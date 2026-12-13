@@ -1,0 +1,74 @@
+# Testing
+
+```sh
+cargo test --workspace            # everything (about a minute on a cold build)
+cargo test --workspace --release  # same tests, optimised
+construct bench 5                 # recompute timings (release build)
+```
+
+Most geometry tests compare against an **analytic answer**: a volume or length computed by hand
+from the dimensions, with tolerance 1e-6 mm³, or 1e-9 relative for STEP round trips. Reference
+volumes never come from another CAD program. The exact values make regressions obvious.
+
+## What is covered (54 tests, all passing on 2026-12-12)
+
+| Crate | Tests | What they check |
+|---|---|---|
+| construct-params | 12 | literals and units, precedence, functions, dimension errors, default units, cycles, CSV, inch documents |
+| construct-sketch | 14 | fully/under-constrained DOF, conflicting constraints named, triangle by distances and angle, tangent circle, arcs and symmetry, dimension edits keep topology, bad expressions are non-fatal, drag moves minimally, regions with holes, nested and separate regions, open/branching issues, stable region keys |
+| construct-geom | 1 | frame transforms |
+| construct-kernel-ogeom | 4 | extrude with hole + lineage, primitive roles + boolean lineage, fillet/shell/transform/mesh, revolve + STEP round trip |
+| construct-model | 1 + 7 | parameter change propagates (exact volume); fillet reference survives an upstream edit; cut/join/shell and rollback; sketch on a face, revolve, pattern, mirror, copy naming; chamfer, combine with kept tools, move/rotate, circular pattern, symmetric and two-sided extents, construction planes; errors are reported, not fatal; JSON round trip |
+| construct-mesh | 5 | printable cube, STL binary/ASCII round trip, hostile files rejected, orientation repair and hole detection, Z section |
+| construct-io | 4 | save/load lossless + atomic + `.bak`; hostile archives refused (zip bomb, unsafe names, newer version); STL/OBJ/3MF exports re-import watertight within 0.5 % volume; STEP export re-imports as an exact solid that can be modelled on |
+| construct-app | 6 | camera project/ray agree; ray–triangle; line tool closes a triangle with shared points and auto-horizontal; rectangle + circle → region with hole, dimension edit to 50, drag follows cursor; constraint options follow the selection; picks named faces and edges on a real ogeom body |
+
+## Kernel bake-off
+
+`tools/kernel-bakeoff/bo-ogeom` and `bo-cadrum` are standalone programs that run the same exact
+cases on each kernel. Run them with `cargo run --release` in each folder; each writes its output
+to `RESULTS.txt`. See docs/KERNEL_BAKEOFF.md.
+
+## GUI checks
+
+The app has a scripted screenshot mode that drives the real UI and captures one frame:
+
+```sh
+construct-app examples/bracket.construct --screenshot out.png [--select-body] [--edit FEATURE_ID] [--tool fillet] [--make]
+```
+
+The pictures in docs/screenshots were made this way and inspected by eye:
+
+* the design view;
+* the sketch editor on feature 1, fully constrained, with parameter-named dimensions;
+* the fillet dialog with live preview;
+* the Make workspace print report.
+
+This covers rendering, layout and the dialogs. It does not cover mouse interaction; that is
+tested at the unit level (sketcher and picking tests above).
+
+## Performance (release, Windows 11, median of 5)
+
+Measured on the developer's PC (see `construct bench`). The model is a plate with N holes:
+
+| Features | Full recompute | + display tessellation | Edit last feature |
+|---|---|---|---|
+| 2 | 6.4 ms | 7.7 ms | 6.5 ms |
+| 11 | 27.7 ms | 31.7 ms | 13.0 ms |
+| 37 | 104.6 ms | 116.8 ms | 23.0 ms |
+
+An earlier build took 754.9 ms for the 37-feature case. Four changes made it 7.2× faster:
+
+* bounding boxes instead of volume integration;
+* one edge→face map per body;
+* face samples instead of per-face area;
+* no full validity check after every operation.
+
+## Not yet tested
+
+* Mouse-driven interaction end to end.
+* Very large models (thousands of features).
+* Files from other CAD systems beyond our own STEP output. Real-world STEP files from other tools
+  are the next import test set.
+* Any comparison against Autodesk Fusion. Nothing is marked "Validated against reference"; see
+  MCP_CAPABILITIES.md.

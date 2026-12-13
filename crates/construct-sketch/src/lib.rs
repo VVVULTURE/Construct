@@ -28,10 +28,20 @@ pub struct SPoint {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum Geom {
-    Line { a: Id, b: Id },
-    Circle { c: Id, r: f64 },
+    Line {
+        a: Id,
+        b: Id,
+    },
+    Circle {
+        c: Id,
+        r: f64,
+    },
     /// Counter-clockwise from `a` to `b` around `c`; `|a-c| = |b-c|` is enforced implicitly.
-    Arc { c: Id, a: Id, b: Id },
+    Arc {
+        c: Id,
+        a: Id,
+        b: Id,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -61,14 +71,43 @@ pub enum Kind {
     Midpoint(Id, Id),
     /// Points `p` and `q` mirror each other about line `l`.
     Symmetric(Id, Id, Id),
-    Distance { a: Id, b: Id, value: String },
-    PointLineDistance { p: Id, l: Id, value: String },
-    HorizontalDistance { a: Id, b: Id, value: String },
-    VerticalDistance { a: Id, b: Id, value: String },
-    Length { l: Id, value: String },
-    Radius { c: Id, value: String },
-    Diameter { c: Id, value: String },
-    Angle { l1: Id, l2: Id, value: String },
+    Distance {
+        a: Id,
+        b: Id,
+        value: String,
+    },
+    PointLineDistance {
+        p: Id,
+        l: Id,
+        value: String,
+    },
+    HorizontalDistance {
+        a: Id,
+        b: Id,
+        value: String,
+    },
+    VerticalDistance {
+        a: Id,
+        b: Id,
+        value: String,
+    },
+    Length {
+        l: Id,
+        value: String,
+    },
+    Radius {
+        c: Id,
+        value: String,
+    },
+    Diameter {
+        c: Id,
+        value: String,
+    },
+    Angle {
+        l1: Id,
+        l2: Id,
+        value: String,
+    },
 }
 
 impl Kind {
@@ -109,11 +148,21 @@ impl Kind {
     pub fn refs(&self) -> Vec<Id> {
         use Kind::*;
         match self {
-            Coincident(a, b) | PointOnCurve(a, b) | HorizontalPoints(a, b) | VerticalPoints(a, b) | Parallel(a, b)
-            | Perpendicular(a, b) | Tangent(a, b) | Equal(a, b) | Concentric(a, b) | Midpoint(a, b) => vec![*a, *b],
+            Coincident(a, b)
+            | PointOnCurve(a, b)
+            | HorizontalPoints(a, b)
+            | VerticalPoints(a, b)
+            | Parallel(a, b)
+            | Perpendicular(a, b)
+            | Tangent(a, b)
+            | Equal(a, b)
+            | Concentric(a, b)
+            | Midpoint(a, b) => vec![*a, *b],
             Horizontal(a) | Vertical(a) => vec![*a],
             Symmetric(a, b, c) => vec![*a, *b, *c],
-            Distance { a, b, .. } | HorizontalDistance { a, b, .. } | VerticalDistance { a, b, .. } => vec![*a, *b],
+            Distance { a, b, .. }
+            | HorizontalDistance { a, b, .. }
+            | VerticalDistance { a, b, .. } => vec![*a, *b],
             PointLineDistance { p, l, .. } => vec![*p, *l],
             Length { l, .. } => vec![*l],
             Radius { c, .. } | Diameter { c, .. } => vec![*c],
@@ -187,13 +236,22 @@ impl Sketch2d {
 
     pub fn add_point(&mut self, x: f64, y: f64) -> Id {
         let id = self.alloc();
-        self.points.push(SPoint { id, x, y, fixed: false });
+        self.points.push(SPoint {
+            id,
+            x,
+            y,
+            fixed: false,
+        });
         id
     }
 
     pub fn add_line(&mut self, a: Id, b: Id) -> Id {
         let id = self.alloc();
-        self.curves.push(SCurve { id, geom: Geom::Line { a, b }, construction: false });
+        self.curves.push(SCurve {
+            id,
+            geom: Geom::Line { a, b },
+            construction: false,
+        });
         id
     }
 
@@ -207,7 +265,11 @@ impl Sketch2d {
     pub fn add_circle(&mut self, c: [f64; 2], r: f64) -> (Id, Id) {
         let pc = self.add_point(c[0], c[1]);
         let id = self.alloc();
-        self.curves.push(SCurve { id, geom: Geom::Circle { c: pc, r }, construction: false });
+        self.curves.push(SCurve {
+            id,
+            geom: Geom::Circle { c: pc, r },
+            construction: false,
+        });
         (id, pc)
     }
 
@@ -217,7 +279,15 @@ impl Sketch2d {
         let pa = self.add_point(c[0] + r * a0.cos(), c[1] + r * a0.sin());
         let pb = self.add_point(c[0] + r * a1.cos(), c[1] + r * a1.sin());
         let id = self.alloc();
-        self.curves.push(SCurve { id, geom: Geom::Arc { c: pc, a: pa, b: pb }, construction: false });
+        self.curves.push(SCurve {
+            id,
+            geom: Geom::Arc {
+                c: pc,
+                a: pa,
+                b: pb,
+            },
+            construction: false,
+        });
         id
     }
 
@@ -230,7 +300,12 @@ impl Sketch2d {
         let b = self.add_point(x1, y0);
         let c = self.add_point(x1, y1);
         let d = self.add_point(x0, y1);
-        let l = [self.add_line(a, b), self.add_line(b, c), self.add_line(c, d), self.add_line(d, a)];
+        let l = [
+            self.add_line(a, b),
+            self.add_line(b, c),
+            self.add_line(c, d),
+            self.add_line(d, a),
+        ];
         self.constrain(Kind::Horizontal(l[0]));
         self.constrain(Kind::Horizontal(l[2]));
         self.constrain(Kind::Vertical(l[1]));
@@ -241,12 +316,18 @@ impl Sketch2d {
     /// Adds a closed polyline through `pts` sharing endpoints. Returns line ids.
     pub fn add_polygon(&mut self, pts: &[[f64; 2]]) -> Vec<Id> {
         let ids: Vec<Id> = pts.iter().map(|p| self.add_point(p[0], p[1])).collect();
-        (0..ids.len()).map(|i| self.add_line(ids[i], ids[(i + 1) % ids.len()])).collect()
+        (0..ids.len())
+            .map(|i| self.add_line(ids[i], ids[(i + 1) % ids.len()]))
+            .collect()
     }
 
     pub fn constrain(&mut self, kind: Kind) -> Id {
         let id = self.alloc();
-        self.constraints.push(Constraint { id, kind, driving: true });
+        self.constraints.push(Constraint {
+            id,
+            kind,
+            driving: true,
+        });
         id
     }
 
@@ -311,18 +392,27 @@ impl Sketch2d {
                 break;
             }
         }
-        let dead_curves: Vec<SCurve> = self.curves.iter().filter(|c| dead.contains(&c.id)).cloned().collect();
+        let dead_curves: Vec<SCurve> = self
+            .curves
+            .iter()
+            .filter(|c| dead.contains(&c.id))
+            .cloned()
+            .collect();
         self.curves.retain(|c| !dead.contains(&c.id));
         for c in dead_curves {
             for p in curve_points(&c.geom) {
-                let used = self.curves.iter().any(|o| curve_points(&o.geom).contains(&p));
+                let used = self
+                    .curves
+                    .iter()
+                    .any(|o| curve_points(&o.geom).contains(&p));
                 if !used {
                     dead.insert(p);
                 }
             }
         }
         self.points.retain(|p| !dead.contains(&p.id));
-        self.constraints.retain(|c| !dead.contains(&c.id) && !c.kind.refs().iter().any(|r| dead.contains(r)));
+        self.constraints
+            .retain(|c| !dead.contains(&c.id) && !c.kind.refs().iter().any(|r| dead.contains(r)));
     }
 
     /// Measures what a dimension constraint currently spans (mm or radians), regardless of
@@ -357,7 +447,11 @@ impl Sketch2d {
                 let (a2, b2) = line(*l2)?;
                 let d1 = [b1[0] - a1[0], b1[1] - a1[1]];
                 let d2 = [b2[0] - a2[0], b2[1] - a2[1]];
-                Some((d1[0] * d2[1] - d1[1] * d2[0]).atan2(d1[0] * d2[0] + d1[1] * d2[1]).abs())
+                Some(
+                    (d1[0] * d2[1] - d1[1] * d2[0])
+                        .atan2(d1[0] * d2[0] + d1[1] * d2[1])
+                        .abs(),
+                )
             }
             _ => None,
         }

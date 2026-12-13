@@ -37,7 +37,13 @@ impl Evaluated {
     /// Evaluates a field expression against these parameters, expecting dimension `want`.
     pub fn eval_field(&self, text: &str, want: Dim) -> Result<f64, ExprError> {
         let e = Expr::parse(text)?;
-        let default = if want == Dim::LENGTH { self.default_length } else if want == Dim::ANGLE { std::f64::consts::PI / 180.0 } else { 1.0 };
+        let default = if want == Dim::LENGTH {
+            self.default_length
+        } else if want == Dim::ANGLE {
+            std::f64::consts::PI / 180.0
+        } else {
+            1.0
+        };
         e.eval_as(want, default, &|n| self.get(n))
     }
 }
@@ -51,7 +57,23 @@ pub fn is_valid_name(name: &str) -> bool {
     c.all(|ch| ch.is_alphanumeric() || ch == '_')
         && !matches!(name, "pi" | "e")
         && crate::units::lookup_unit(name).is_none()
-        && !matches!(name, "sin" | "cos" | "tan" | "asin" | "acos" | "atan" | "atan2" | "sqrt" | "abs" | "floor" | "ceil" | "round" | "min" | "max")
+        && !matches!(
+            name,
+            "sin"
+                | "cos"
+                | "tan"
+                | "asin"
+                | "acos"
+                | "atan"
+                | "atan2"
+                | "sqrt"
+                | "abs"
+                | "floor"
+                | "ceil"
+                | "round"
+                | "min"
+                | "max"
+        )
 }
 
 impl ParamTable {
@@ -66,9 +88,15 @@ impl ParamTable {
     /// Evaluates every parameter in dependency order. Cycles and errors are reported per
     /// parameter; a parameter depending on a failed one fails with the same root cause.
     pub fn evaluate(&self, length_unit: LengthUnit) -> Evaluated {
-        let mut ev = Evaluated { values: BTreeMap::new(), default_length: length_unit.factor() };
-        let parsed: BTreeMap<String, Result<Expr, ExprError>> =
-            self.params.iter().map(|p| (p.name.clone(), Expr::parse(&p.expr))).collect();
+        let mut ev = Evaluated {
+            values: BTreeMap::new(),
+            default_length: length_unit.factor(),
+        };
+        let parsed: BTreeMap<String, Result<Expr, ExprError>> = self
+            .params
+            .iter()
+            .map(|p| (p.name.clone(), Expr::parse(&p.expr)))
+            .collect();
         // Depth-first evaluation with cycle detection.
         fn visit(
             name: &str,
@@ -116,11 +144,20 @@ impl ParamTable {
     }
 
     /// Checks a proposed change before it is applied: valid name, unique, parses, no cycle.
-    pub fn validate_change(&self, old_name: Option<&str>, new: &Param, length_unit: LengthUnit) -> Result<(), String> {
+    pub fn validate_change(
+        &self,
+        old_name: Option<&str>,
+        new: &Param,
+        length_unit: LengthUnit,
+    ) -> Result<(), String> {
         if !is_valid_name(&new.name) {
             return Err(format!("`{}` is not a valid parameter name", new.name));
         }
-        if self.params.iter().any(|p| p.name == new.name && Some(p.name.as_str()) != old_name) {
+        if self
+            .params
+            .iter()
+            .any(|p| p.name == new.name && Some(p.name.as_str()) != old_name)
+        {
             return Err(format!("a parameter named `{}` already exists", new.name));
         }
         Expr::parse(&new.expr).map_err(|e| e.to_string())?;
@@ -140,7 +177,11 @@ impl ParamTable {
     pub fn dependents(&self, name: &str) -> Vec<String> {
         self.params
             .iter()
-            .filter(|p| Expr::parse(&p.expr).map(|e| e.references().contains(name)).unwrap_or(false))
+            .filter(|p| {
+                Expr::parse(&p.expr)
+                    .map(|e| e.references().contains(name))
+                    .unwrap_or(false)
+            })
             .map(|p| p.name.clone())
             .collect()
     }
@@ -149,7 +190,12 @@ impl ParamTable {
     pub fn to_csv(&self) -> String {
         let mut s = String::from("name,expression,comment\n");
         for p in &self.params {
-            s.push_str(&format!("{},{},{}\n", csv(&p.name), csv(&p.expr), csv(&p.comment)));
+            s.push_str(&format!(
+                "{},{},{}\n",
+                csv(&p.name),
+                csv(&p.expr),
+                csv(&p.comment)
+            ));
         }
         s
     }
@@ -163,16 +209,27 @@ impl ParamTable {
             }
             let f = parse_csv_line(line);
             if f.len() < 2 {
-                return Err(format!("line {}: expected at least name and expression", i + 1));
+                return Err(format!(
+                    "line {}: expected at least name and expression",
+                    i + 1
+                ));
             }
-            params.push(Param { name: f[0].clone(), expr: f[1].clone(), comment: f.get(2).cloned().unwrap_or_default() });
+            params.push(Param {
+                name: f[0].clone(),
+                expr: f[1].clone(),
+                comment: f.get(2).cloned().unwrap_or_default(),
+            });
         }
         Ok(ParamTable { params })
     }
 }
 
 fn csv(s: &str) -> String {
-    if s.contains([',', '"', '\n']) { format!("\"{}\"", s.replace('"', "\"\"")) } else { s.to_string() }
+    if s.contains([',', '"', '\n']) {
+        format!("\"{}\"", s.replace('"', "\"\""))
+    } else {
+        s.to_string()
+    }
 }
 
 fn parse_csv_line(line: &str) -> Vec<String> {
@@ -200,28 +257,61 @@ mod tests {
     use super::*;
 
     fn t(ps: &[(&str, &str)]) -> ParamTable {
-        ParamTable { params: ps.iter().map(|(n, e)| Param { name: n.to_string(), expr: e.to_string(), comment: String::new() }).collect() }
+        ParamTable {
+            params: ps
+                .iter()
+                .map(|(n, e)| Param {
+                    name: n.to_string(),
+                    expr: e.to_string(),
+                    comment: String::new(),
+                })
+                .collect(),
+        }
     }
 
     #[test]
     fn evaluates_in_dependency_order() {
-        let tb = t(&[("height", "width / 2"), ("width", "40 mm"), ("area", "width * height")]);
+        let tb = t(&[
+            ("height", "width / 2"),
+            ("width", "40 mm"),
+            ("area", "width * height"),
+        ]);
         let ev = tb.evaluate(LengthUnit::Millimetre);
         assert_eq!(ev.get("height"), Some(Quantity::length_mm(20.0)));
         assert_eq!(ev.get("area").unwrap().dim, Dim::AREA);
-        assert_eq!(ev.eval_field("width + 5", Dim::LENGTH).ok(), None, "bare 5 added to a length is ambiguous");
+        assert_eq!(
+            ev.eval_field("width + 5", Dim::LENGTH).ok(),
+            None,
+            "bare 5 added to a length is ambiguous"
+        );
         assert_eq!(ev.eval_field("width + 5 mm", Dim::LENGTH).unwrap(), 45.0);
         assert_eq!(ev.eval_field("2", Dim::LENGTH).unwrap(), 2.0);
     }
 
     #[test]
     fn detects_cycles_and_propagates_errors() {
-        let tb = t(&[("a", "b + 1 mm"), ("b", "a"), ("c", "a * 2"), ("ok", "3 mm")]);
+        let tb = t(&[
+            ("a", "b + 1 mm"),
+            ("b", "a"),
+            ("c", "a * 2"),
+            ("ok", "3 mm"),
+        ]);
         let ev = tb.evaluate(LengthUnit::Millimetre);
         assert!(matches!(ev.values["a"], Err(ExprError::Cycle(_))));
         assert!(ev.values["c"].is_err());
         assert_eq!(ev.get("ok"), Some(Quantity::length_mm(3.0)));
-        assert!(tb.validate_change(Some("ok"), &Param { name: "ok".into(), expr: "c".into(), comment: String::new() }, LengthUnit::Millimetre).is_err());
+        assert!(
+            tb.validate_change(
+                Some("ok"),
+                &Param {
+                    name: "ok".into(),
+                    expr: "c".into(),
+                    comment: String::new()
+                },
+                LengthUnit::Millimetre
+            )
+            .is_err()
+        );
     }
 
     #[test]
@@ -232,7 +322,18 @@ mod tests {
         assert!(!is_valid_name("pi"));
         assert!(!is_valid_name("sin"));
         let tb = t(&[("a", "1 mm")]);
-        assert!(tb.validate_change(None, &Param { name: "a".into(), expr: "2 mm".into(), comment: String::new() }, LengthUnit::Millimetre).is_err());
+        assert!(
+            tb.validate_change(
+                None,
+                &Param {
+                    name: "a".into(),
+                    expr: "2 mm".into(),
+                    comment: String::new()
+                },
+                LengthUnit::Millimetre
+            )
+            .is_err()
+        );
     }
 
     #[test]

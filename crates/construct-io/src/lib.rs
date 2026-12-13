@@ -72,7 +72,8 @@ pub fn to_bytes(doc: &Document) -> Result<Vec<u8>, IoError> {
     let mut buf = std::io::Cursor::new(Vec::new());
     {
         let mut z = zip::ZipWriter::new(&mut buf);
-        let opts = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
+        let opts = zip::write::SimpleFileOptions::default()
+            .compression_method(zip::CompressionMethod::Deflated);
         let manifest = Manifest {
             format: FORMAT_NAME.into(),
             format_version: construct_model::FORMAT_VERSION,
@@ -92,10 +93,17 @@ pub fn to_bytes(doc: &Document) -> Result<Vec<u8>, IoError> {
     Ok(buf.into_inner())
 }
 
-fn read_entry<R: Read + std::io::Seek>(z: &mut zip::ZipArchive<R>, name: &str) -> Result<Vec<u8>, IoError> {
-    let mut f = z.by_name(name).map_err(|_| fmt_err(format!("the file has no {name}")))?;
+fn read_entry<R: Read + std::io::Seek>(
+    z: &mut zip::ZipArchive<R>,
+    name: &str,
+) -> Result<Vec<u8>, IoError> {
+    let mut f = z
+        .by_name(name)
+        .map_err(|_| fmt_err(format!("the file has no {name}")))?;
     if f.size() > MAX_ENTRY_BYTES {
-        return Err(fmt_err(format!("{name} is larger than {MAX_ENTRY_BYTES} bytes")));
+        return Err(fmt_err(format!(
+            "{name} is larger than {MAX_ENTRY_BYTES} bytes"
+        )));
     }
     let mut out = Vec::new();
     (&mut f).take(MAX_ENTRY_BYTES + 1).read_to_end(&mut out)?;
@@ -106,24 +114,37 @@ fn read_entry<R: Read + std::io::Seek>(z: &mut zip::ZipArchive<R>, name: &str) -
 }
 
 fn safe_attachment_name(n: &str) -> bool {
-    !n.is_empty() && !n.contains('/') && !n.contains('\\') && !n.starts_with('.') && !n.contains("..") && !n.contains(':')
+    !n.is_empty()
+        && !n.contains('/')
+        && !n.contains('\\')
+        && !n.starts_with('.')
+        && !n.contains("..")
+        && !n.contains(':')
 }
 
 /// Parses archive bytes into a document.
 pub fn from_bytes(bytes: &[u8]) -> Result<Document, IoError> {
-    let mut z = zip::ZipArchive::new(std::io::Cursor::new(bytes)).map_err(|e| fmt_err(format!("not a Construct file: {e}")))?;
+    let mut z = zip::ZipArchive::new(std::io::Cursor::new(bytes))
+        .map_err(|e| fmt_err(format!("not a Construct file: {e}")))?;
     if z.len() > MAX_ENTRIES {
         return Err(fmt_err("the archive has too many entries"));
     }
-    let manifest: Manifest = serde_json::from_slice(&read_entry(&mut z, "manifest.json")?).map_err(|e| fmt_err(format!("manifest.json is invalid: {e}")))?;
+    let manifest: Manifest = serde_json::from_slice(&read_entry(&mut z, "manifest.json")?)
+        .map_err(|e| fmt_err(format!("manifest.json is invalid: {e}")))?;
     if manifest.format != FORMAT_NAME {
-        return Err(fmt_err(format!("not a Construct file (format '{}')", manifest.format)));
+        return Err(fmt_err(format!(
+            "not a Construct file (format '{}')",
+            manifest.format
+        )));
     }
-    let text = String::from_utf8(read_entry(&mut z, "document.json")?).map_err(|_| fmt_err("document.json is not UTF-8"))?;
+    let text = String::from_utf8(read_entry(&mut z, "document.json")?)
+        .map_err(|_| fmt_err("document.json is not UTF-8"))?;
     let mut doc = Document::from_json(&text).map_err(fmt_err)?;
     for name in &manifest.attachments {
         if !safe_attachment_name(name) {
-            return Err(fmt_err(format!("refusing attachment with unsafe name {name:?}")));
+            return Err(fmt_err(format!(
+                "refusing attachment with unsafe name {name:?}"
+            )));
         }
         let bytes = read_entry(&mut z, &format!("attachments/{name}"))?;
         doc.attachments.insert(name.clone(), bytes);
@@ -143,10 +164,19 @@ pub fn save(doc: &Document, path: &Path) -> Result<Option<PathBuf>, IoError> {
     // Verify before touching anything on disk.
     let check = from_bytes(&bytes)?;
     if check.to_json() != doc.to_json() || check.attachments != doc.attachments {
-        return Err(fmt_err("internal error: the saved archive does not read back identically; nothing was written"));
+        return Err(fmt_err(
+            "internal error: the saved archive does not read back identically; nothing was written",
+        ));
     }
-    let dir = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
-    let file = path.file_name().ok_or_else(|| fmt_err("no file name"))?.to_string_lossy().to_string();
+    let dir = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    let file = path
+        .file_name()
+        .ok_or_else(|| fmt_err("no file name"))?
+        .to_string_lossy()
+        .to_string();
     let tmp = dir.join(format!(".{file}.tmp-{}", std::process::id()));
     {
         let mut f = std::fs::File::create(&tmp)?;
@@ -169,8 +199,15 @@ pub fn save(doc: &Document, path: &Path) -> Result<Option<PathBuf>, IoError> {
 
 /// Decodes an embedded mesh for the engine (STL, OBJ, 3MF).
 pub fn decode_mesh(name: &str, bytes: &[u8]) -> Result<MeshBody, String> {
-    let m = if name.to_ascii_lowercase().ends_with(".3mf") { threemf::read(bytes)? } else { construct_mesh::read_any(name, bytes)? };
-    Ok(MeshBody { positions: m.positions, indices: m.indices })
+    let m = if name.to_ascii_lowercase().ends_with(".3mf") {
+        threemf::read(bytes)?
+    } else {
+        construct_mesh::read_any(name, bytes)?
+    };
+    Ok(MeshBody {
+        positions: m.positions,
+        indices: m.indices,
+    })
 }
 
 /// An engine with the ogeom-independent pieces of I/O wired in.
@@ -179,13 +216,25 @@ pub fn wire_engine(e: &mut Engine) {
 }
 
 /// The scene's bodies as one mesh per body (visible ones only when `visible_only`).
-pub fn scene_meshes(scene: &Scene, bodies: Option<&[BodyId]>, visible_only: bool) -> Vec<(String, TriMesh)> {
+pub fn scene_meshes(
+    scene: &Scene,
+    bodies: Option<&[BodyId]>,
+    visible_only: bool,
+) -> Vec<(String, TriMesh)> {
     scene
         .bodies
         .iter()
         .filter(|b| bodies.is_none_or(|ids| ids.contains(&b.id)))
         .filter(|b| !visible_only || b.visible)
-        .map(|b| (b.name.clone(), TriMesh { positions: b.mesh.positions.clone(), indices: b.mesh.indices.clone() }))
+        .map(|b| {
+            (
+                b.name.clone(),
+                TriMesh {
+                    positions: b.mesh.positions.clone(),
+                    indices: b.mesh.indices.clone(),
+                },
+            )
+        })
         .collect()
 }
 
@@ -210,7 +259,12 @@ pub enum ExportFormat {
 
 impl ExportFormat {
     pub fn from_path(p: &Path) -> Option<ExportFormat> {
-        match p.extension()?.to_string_lossy().to_ascii_lowercase().as_str() {
+        match p
+            .extension()?
+            .to_string_lossy()
+            .to_ascii_lowercase()
+            .as_str()
+        {
             "stl" => Some(ExportFormat::StlBinary),
             "obj" => Some(ExportFormat::Obj),
             "3mf" => Some(ExportFormat::ThreeMf),
@@ -222,7 +276,12 @@ impl ExportFormat {
 
 /// Exports bodies to bytes. STEP needs the engine (exact B-rep); meshes use the scene's
 /// tessellation (refine with `Engine::quality` before recomputing for finer output).
-pub fn export(engine: &mut Engine, scene: &Scene, bodies: Option<&[BodyId]>, format: ExportFormat) -> Result<Vec<u8>, String> {
+pub fn export(
+    engine: &mut Engine,
+    scene: &Scene,
+    bodies: Option<&[BodyId]>,
+    format: ExportFormat,
+) -> Result<Vec<u8>, String> {
     if format == ExportFormat::Step {
         let mut list = Vec::new();
         for b in &scene.bodies {
@@ -231,13 +290,22 @@ pub fn export(engine: &mut Engine, scene: &Scene, bodies: Option<&[BodyId]>, for
             }
             match b.kind {
                 SceneBodyKind::Solid { h, .. } => list.push((b.name.clone(), h)),
-                SceneBodyKind::Mesh => return Err(format!("{} is a mesh body; STEP export needs solids", b.name)),
+                SceneBodyKind::Mesh => {
+                    return Err(format!(
+                        "{} is a mesh body; STEP export needs solids",
+                        b.name
+                    ));
+                }
             }
         }
         if list.is_empty() {
             return Err("nothing to export".into());
         }
-        return engine.kernel().export_step(&list).map(String::into_bytes).map_err(|e| e.to_string());
+        return engine
+            .kernel()
+            .export_step(&list)
+            .map(String::into_bytes)
+            .map_err(|e| e.to_string());
     }
     let meshes = scene_meshes(scene, bodies, bodies.is_none());
     if meshes.iter().all(|(_, m)| m.indices.is_empty()) {
@@ -245,7 +313,9 @@ pub fn export(engine: &mut Engine, scene: &Scene, bodies: Option<&[BodyId]>, for
     }
     Ok(match format {
         ExportFormat::StlBinary => construct_mesh::write_stl_binary(&merged(&meshes), "Construct"),
-        ExportFormat::StlAscii => construct_mesh::write_stl_ascii(&merged(&meshes), "construct").into_bytes(),
+        ExportFormat::StlAscii => {
+            construct_mesh::write_stl_ascii(&merged(&meshes), "construct").into_bytes()
+        }
         ExportFormat::Obj => construct_mesh::write_obj(&merged(&meshes), "construct").into_bytes(),
         ExportFormat::ThreeMf => threemf::write(&meshes)?,
         ExportFormat::Step => unreachable!(),
@@ -254,21 +324,46 @@ pub fn export(engine: &mut Engine, scene: &Scene, bodies: Option<&[BodyId]>, for
 
 /// The commands that import a file into a document: embed it, then add the import feature.
 pub fn import_commands(path: &Path) -> Result<Vec<construct_model::command::Command>, String> {
-    use construct_model::command::Command;
     use construct_model::FeatureKind;
+    use construct_model::command::Command;
     let bytes = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
-    let name: String = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| "import".into());
-    let name: String = name.chars().map(|c| if c.is_alphanumeric() || c == '.' || c == '-' || c == '_' { c } else { '_' }).collect();
+    let name: String = path
+        .file_name()
+        .map(|n| n.to_string_lossy().to_string())
+        .unwrap_or_else(|| "import".into());
+    let name: String = name
+        .chars()
+        .map(|c| {
+            if c.is_alphanumeric() || c == '.' || c == '-' || c == '_' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
     let name = name.trim_start_matches('.').to_string();
     let lower = name.to_ascii_lowercase();
     let kind = if lower.ends_with(".step") || lower.ends_with(".stp") {
-        FeatureKind::ImportStep { attachment: name.clone() }
+        FeatureKind::ImportStep {
+            attachment: name.clone(),
+        }
     } else if lower.ends_with(".stl") || lower.ends_with(".obj") || lower.ends_with(".3mf") {
         // Validate now so a broken file is refused at import, not later.
         decode_mesh(&name, &bytes)?;
-        FeatureKind::ImportMesh { attachment: name.clone() }
+        FeatureKind::ImportMesh {
+            attachment: name.clone(),
+        }
     } else {
-        return Err(format!("{name}: unsupported import format (STEP, STL, OBJ and 3MF are supported)"));
+        return Err(format!(
+            "{name}: unsupported import format (STEP, STL, OBJ and 3MF are supported)"
+        ));
     };
-    Ok(vec![Command::Attach { name, bytes }, Command::AddFeature { name: None, kind, index: None }])
+    Ok(vec![
+        Command::Attach { name, bytes },
+        Command::AddFeature {
+            name: None,
+            kind,
+            index: None,
+        },
+    ])
 }

@@ -50,12 +50,17 @@ fn dir(v: DVec3) -> KResult<Direction> {
 }
 fn frame(f: &Frame3) -> KResult<Frame> {
     let f = f.normalized();
-    Frame::new(p(f.origin), dir(f.z())?, dir(f.x)?, T).map_err(|e| KernelError::Invalid(e.to_string()))
+    Frame::new(p(f.origin), dir(f.z())?, dir(f.x)?, T)
+        .map_err(|e| KernelError::Invalid(e.to_string()))
 }
 
 impl OgeomSession {
     pub fn new() -> Self {
-        OgeomSession { model: Model::new(), shapes: Vec::new(), index: HashMap::new() }
+        OgeomSession {
+            model: Model::new(),
+            shapes: Vec::new(),
+            index: HashMap::new(),
+        }
     }
 
     fn intern(&mut self, s: &Shape) -> u32 {
@@ -89,7 +94,13 @@ impl OgeomSession {
     }
 
     /// Lineage of `out` from input faces and edges through `hist`.
-    fn lineage(&mut self, out: &Shape, hist: &History, in_faces: &[(Shape, u32)], in_edges: &[(Shape, u32)]) -> KResult<Lineage> {
+    fn lineage(
+        &mut self,
+        out: &Shape,
+        hist: &History,
+        in_faces: &[(Shape, u32)],
+        in_edges: &[(Shape, u32)],
+    ) -> KResult<Lineage> {
         let mut lin = Lineage::default();
         let outs = self.faces_of(out)?;
         for f in outs {
@@ -106,7 +117,9 @@ impl OgeomSession {
                 }
             }
             for (s, h) in in_edges {
-                if hist.generated(s).iter().any(|m| SameKey(m.clone()) == key) || hist.modified(s).iter().any(|m| SameKey(m.clone()) == key) {
+                if hist.generated(s).iter().any(|m| SameKey(m.clone()) == key)
+                    || hist.modified(s).iter().any(|m| SameKey(m.clone()) == key)
+                {
                     parents.push(Parent::Edge(*h));
                 }
             }
@@ -116,31 +129,53 @@ impl OgeomSession {
         Ok(lin)
     }
 
-    fn finish(&mut self, built: Built, in_faces: &[(Shape, u32)], in_edges: &[(Shape, u32)]) -> KResult<OpOut> {
+    fn finish(
+        &mut self,
+        built: Built,
+        in_faces: &[(Shape, u32)],
+        in_edges: &[(Shape, u32)],
+    ) -> KResult<OpOut> {
         let lineage = self.lineage(&built.shape, &built.history, in_faces, in_edges)?;
         let body = self.intern_body(&built.shape)?;
         // Validity is checked once per final body by the model (KernelSession::check), not
         // after every operation: a full check per step made long timelines quadratic.
-        Ok(OpOut { body, lineage, warnings: Vec::new() })
+        Ok(OpOut {
+            body,
+            lineage,
+            warnings: Vec::new(),
+        })
     }
 
-    fn body_faces_edges(&mut self, body: u32) -> KResult<(Shape, Vec<(Shape, u32)>, Vec<(Shape, u32)>)> {
+    fn body_faces_edges(
+        &mut self,
+        body: u32,
+    ) -> KResult<(Shape, Vec<(Shape, u32)>, Vec<(Shape, u32)>)> {
         let s = self.shape(body)?.clone();
         let fs: Vec<Shape> = self.faces_of(&s)?;
         let es: Vec<Shape> = self.edges_of(&s)?;
-        let fs = fs.into_iter().map(|f| {
-            let h = self.intern(&f);
-            (f, h)
-        }).collect();
-        let es = es.into_iter().map(|e| {
-            let h = self.intern(&e);
-            (e, h)
-        }).collect();
+        let fs = fs
+            .into_iter()
+            .map(|f| {
+                let h = self.intern(&f);
+                (f, h)
+            })
+            .collect();
+        let es = es
+            .into_iter()
+            .map(|e| {
+                let h = self.intern(&e);
+                (e, h)
+            })
+            .collect();
         Ok((s, fs, es))
     }
 
     /// Edges of one profile loop, in the frame, with each edge's segment tag.
-    fn loop_edges(&mut self, fr: &Frame3, segs: &[PSeg]) -> KResult<(Vec<Shape>, Vec<(Shape, u32)>)> {
+    fn loop_edges(
+        &mut self,
+        fr: &Frame3,
+        segs: &[PSeg],
+    ) -> KResult<(Vec<Shape>, Vec<(Shape, u32)>)> {
         let mut edges = Vec::new();
         let mut tagged = Vec::new();
         for s in segs {
@@ -149,21 +184,54 @@ impl OgeomSession {
                     let (pa, pb) = (fr.to_world(*a), fr.to_world(*b));
                     let len = (pb - pa).length();
                     if len < 1e-9 {
-                        return Err(KernelError::Invalid("a profile line has zero length".into()));
+                        return Err(KernelError::Invalid(
+                            "a profile line has zero length".into(),
+                        ));
                     }
                     let axis = Axis::new(p(pa), dir(pb - pa)?);
-                    ogeom::algo::make_edge(&mut self.model, Curve::Line(ogeom::geom::LineCurve::new(axis)), (0.0, len), T).map_err(err)?.shape
+                    ogeom::algo::make_edge(
+                        &mut self.model,
+                        Curve::Line(ogeom::geom::LineCurve::new(axis)),
+                        (0.0, len),
+                        T,
+                    )
+                    .map_err(err)?
+                    .shape
                 }
                 PSeg::Arc { c, r, a0, a1, .. } => {
-                    let cf = Frame3 { origin: fr.to_world(*c), x: fr.x, y: fr.y };
-                    let circle = ogeom::math::Circle::new(frame(&cf)?, *r, T).map_err(|e| KernelError::Invalid(e.to_string()))?;
+                    let cf = Frame3 {
+                        origin: fr.to_world(*c),
+                        x: fr.x,
+                        y: fr.y,
+                    };
+                    let circle = ogeom::math::Circle::new(frame(&cf)?, *r, T)
+                        .map_err(|e| KernelError::Invalid(e.to_string()))?;
                     let (lo, hi) = if a1 > a0 { (*a0, *a1) } else { (*a1, *a0) };
-                    ogeom::algo::make_edge(&mut self.model, Curve::Circle(ogeom::geom::CircleCurve::new(circle)), (lo, hi), T).map_err(err)?.shape
+                    ogeom::algo::make_edge(
+                        &mut self.model,
+                        Curve::Circle(ogeom::geom::CircleCurve::new(circle)),
+                        (lo, hi),
+                        T,
+                    )
+                    .map_err(err)?
+                    .shape
                 }
                 PSeg::Circle { c, r, .. } => {
-                    let cf = Frame3 { origin: fr.to_world(*c), x: fr.x, y: fr.y };
-                    let circle = ogeom::math::Circle::new(frame(&cf)?, *r, T).map_err(|e| KernelError::Invalid(e.to_string()))?;
-                    ogeom::algo::make_edge(&mut self.model, Curve::Circle(ogeom::geom::CircleCurve::new(circle)), (0.0, std::f64::consts::TAU), T).map_err(err)?.shape
+                    let cf = Frame3 {
+                        origin: fr.to_world(*c),
+                        x: fr.x,
+                        y: fr.y,
+                    };
+                    let circle = ogeom::math::Circle::new(frame(&cf)?, *r, T)
+                        .map_err(|e| KernelError::Invalid(e.to_string()))?;
+                    ogeom::algo::make_edge(
+                        &mut self.model,
+                        Curve::Circle(ogeom::geom::CircleCurve::new(circle)),
+                        (0.0, std::f64::consts::TAU),
+                        T,
+                    )
+                    .map_err(err)?
+                    .shape
                 }
             };
             tagged.push((e.clone(), s.tag()));
@@ -173,7 +241,11 @@ impl OgeomSession {
     }
 
     /// Planar faces for the regions; also returns every profile edge with its tag.
-    fn region_faces(&mut self, fr: &Frame3, regions: &[PRegion]) -> KResult<(Vec<Shape>, Vec<(Shape, u32)>)> {
+    fn region_faces(
+        &mut self,
+        fr: &Frame3,
+        regions: &[PRegion],
+    ) -> KResult<(Vec<Shape>, Vec<(Shape, u32)>)> {
         if regions.is_empty() {
             return Err(KernelError::Invalid("no profile selected".into()));
         }
@@ -184,7 +256,8 @@ impl OgeomSession {
             let mut wires = Vec::new();
             for lp in std::iter::once(&r.outer).chain(r.holes.iter()) {
                 let (edges, t) = self.loop_edges(fr, lp)?;
-                let wb = ogeom::algo::make_wire_welded(&mut self.model, &edges, 1e-6, T).map_err(err)?;
+                let wb =
+                    ogeom::algo::make_wire_welded(&mut self.model, &edges, 1e-6, T).map_err(err)?;
                 for (e, tag) in t {
                     let mut images = wb.history.modified(&e).to_vec();
                     images.extend(wb.history.generated(&e).iter().cloned());
@@ -195,9 +268,13 @@ impl OgeomSession {
                 }
                 wires.push(wb.shape);
             }
-            let pf = ogeom::algo::faces_from_planar_wires(&mut self.model, plane, &wires, T).map_err(err)?;
+            let pf = ogeom::algo::faces_from_planar_wires(&mut self.model, plane, &wires, T)
+                .map_err(err)?;
             if pf.faces.len() != 1 {
-                return Err(KernelError::Failed(format!("a profile region produced {} faces, expected 1", pf.faces.len())));
+                return Err(KernelError::Failed(format!(
+                    "a profile region produced {} faces, expected 1",
+                    pf.faces.len()
+                )));
             }
             faces.push(pf.faces[0].clone());
         }
@@ -207,20 +284,36 @@ impl OgeomSession {
     /// Fuses several solids into one (used for multi-region extrudes).
     fn fuse_all(&mut self, solids: Vec<Shape>) -> KResult<Shape> {
         let mut it = solids.into_iter();
-        let mut acc = it.next().ok_or_else(|| KernelError::Invalid("nothing to fuse".into()))?;
+        let mut acc = it
+            .next()
+            .ok_or_else(|| KernelError::Invalid("nothing to fuse".into()))?;
         for s in it {
-            acc = ogeom::boolean::fuse(&mut self.model, &acc, &s, T).map_err(err)?.shape;
+            acc = ogeom::boolean::fuse(&mut self.model, &acc, &s, T)
+                .map_err(err)?
+                .shape;
         }
         Ok(acc)
     }
 
-    fn classify_sweep(&mut self, out: &Shape, hists: &[History], tags: &[(Shape, u32)], start: (DVec3, DVec3), end: Option<(DVec3, DVec3)>) -> KResult<Lineage> {
+    fn classify_sweep(
+        &mut self,
+        out: &Shape,
+        hists: &[History],
+        tags: &[(Shape, u32)],
+        start: (DVec3, DVec3),
+        end: Option<(DVec3, DVec3)>,
+    ) -> KResult<Lineage> {
         let mut lin = Lineage::default();
         for f in self.faces_of(out)? {
             let key = SameKey(f.clone());
             let mut parents = Vec::new();
             for (e, tag) in tags {
-                if hists.iter().any(|h| h.generated(e).iter().chain(h.modified(e).iter()).any(|m| SameKey(m.clone()) == key)) {
+                if hists.iter().any(|h| {
+                    h.generated(e)
+                        .iter()
+                        .chain(h.modified(e).iter())
+                        .any(|m| SameKey(m.clone()) == key)
+                }) {
                     parents.push(Parent::ProfileSeg(*tag));
                 }
             }
@@ -249,17 +342,37 @@ impl OgeomSession {
 
     /// Fallback for sweep side faces the history does not name: the profile edge whose
     /// polyline passes closest to the face's sample point projected onto the base plane.
-    fn nearest_seg_tag(&self, f: &Shape, tags: &[(Shape, u32)], base: (DVec3, DVec3)) -> Option<u32> {
+    fn nearest_seg_tag(
+        &self,
+        f: &Shape,
+        tags: &[(Shape, u32)],
+        base: (DVec3, DVec3),
+    ) -> Option<u32> {
         let (pt, _) = ogeom::algo::face_normal(&self.model, f, T).ok()?;
         let q = g(pt);
         let q = q - base.1 * (q - base.0).dot(base.1);
         let mut best: Option<(f64, u32)> = None;
         for (e, tag) in tags {
-            let pts = ogeom::mesh::polyline_of_edge(&self.model, e, Deflection { chord: 0.01, angular: 0.05, min_segments: 8, ..Deflection::default() }, T).ok()?;
+            let pts = ogeom::mesh::polyline_of_edge(
+                &self.model,
+                e,
+                Deflection {
+                    chord: 0.01,
+                    angular: 0.05,
+                    min_segments: 8,
+                    ..Deflection::default()
+                },
+                T,
+            )
+            .ok()?;
             for w in pts.windows(2) {
                 let (a, b) = (g(w[0]), g(w[1]));
                 let ab = b - a;
-                let t = if ab.length_squared() > 0.0 { ((q - a).dot(ab) / ab.length_squared()).clamp(0.0, 1.0) } else { 0.0 };
+                let t = if ab.length_squared() > 0.0 {
+                    ((q - a).dot(ab) / ab.length_squared()).clamp(0.0, 1.0)
+                } else {
+                    0.0
+                };
                 let d = (a + ab * t - q).length();
                 if best.is_none_or(|(bd, _)| d < bd) {
                     best = Some((d, *tag));
@@ -278,11 +391,19 @@ impl KernelSession for OgeomSession {
     fn primitive(&mut self, prim: &Primitive, at: &Frame3) -> KResult<OpOut> {
         let fr = frame(at)?;
         let built = match *prim {
-            Primitive::Box { dx, dy, dz } => ogeom::algo::make_box(&mut self.model, fr, (dx, dy, dz), T),
-            Primitive::Cylinder { r, h } => ogeom::algo::make_cylinder(&mut self.model, fr, r, h, T),
+            Primitive::Box { dx, dy, dz } => {
+                ogeom::algo::make_box(&mut self.model, fr, (dx, dy, dz), T)
+            }
+            Primitive::Cylinder { r, h } => {
+                ogeom::algo::make_cylinder(&mut self.model, fr, r, h, T)
+            }
             Primitive::Sphere { r } => ogeom::algo::make_sphere(&mut self.model, fr, r, T),
-            Primitive::Cone { r1, r2, h } => ogeom::algo::make_cone(&mut self.model, fr, r1, r2, h, T),
-            Primitive::Torus { major, minor } => ogeom::algo::make_torus(&mut self.model, fr, major, minor, T),
+            Primitive::Cone { r1, r2, h } => {
+                ogeom::algo::make_cone(&mut self.model, fr, r1, r2, h, T)
+            }
+            Primitive::Torus { major, minor } => {
+                ogeom::algo::make_torus(&mut self.model, fr, major, minor, T)
+            }
         }
         .map_err(|e| KernelError::Invalid(e.to_string()))?;
         let body = self.intern_body(&built.shape)?;
@@ -295,13 +416,24 @@ impl KernelSession for OgeomSession {
             let n = info.normal;
             let role: &'static str = match prim {
                 Primitive::Box { .. } => {
-                    let c = [(n.dot(x), "+x", "-x"), (n.dot(y), "+y", "-y"), (n.dot(z), "+z", "-z")];
-                    let best = c.iter().max_by(|a, b| a.0.abs().partial_cmp(&b.0.abs()).unwrap()).unwrap();
+                    let c = [
+                        (n.dot(x), "+x", "-x"),
+                        (n.dot(y), "+y", "-y"),
+                        (n.dot(z), "+z", "-z"),
+                    ];
+                    let best = c
+                        .iter()
+                        .max_by(|a, b| a.0.abs().partial_cmp(&b.0.abs()).unwrap())
+                        .unwrap();
                     if best.0 > 0.0 { best.1 } else { best.2 }
                 }
                 Primitive::Cylinder { .. } | Primitive::Cone { .. } => match info.kind {
                     SurfaceKind::Plane => {
-                        if n.dot(z) > 0.0 { "top" } else { "bottom" }
+                        if n.dot(z) > 0.0 {
+                            "top"
+                        } else {
+                            "bottom"
+                        }
                     }
                     _ => "side",
                 },
@@ -310,26 +442,49 @@ impl KernelSession for OgeomSession {
             let h = self.intern(&f);
             lin.faces.push((h, vec![Parent::Role(role.to_string())]));
         }
-        Ok(OpOut { body, lineage: lin, warnings: vec![] })
+        Ok(OpOut {
+            body,
+            lineage: lin,
+            warnings: vec![],
+        })
     }
 
-    fn extrude(&mut self, plane: &Frame3, regions: &[PRegion], start: f64, end: f64) -> KResult<OpOut> {
+    fn extrude(
+        &mut self,
+        plane: &Frame3,
+        regions: &[PRegion],
+        start: f64,
+        end: f64,
+    ) -> KResult<OpOut> {
         if !(start.is_finite() && end.is_finite()) || (end - start).abs() < 1e-9 {
-            return Err(KernelError::Invalid("extrude distance must be non-zero".into()));
+            return Err(KernelError::Invalid(
+                "extrude distance must be non-zero".into(),
+            ));
         }
-        let (lo, hi) = if end > start { (start, end) } else { (end, start) };
+        let (lo, hi) = if end > start {
+            (start, end)
+        } else {
+            (end, start)
+        };
         let n = plane.normalized().z();
         let base = plane.normalized().translated(n * lo);
         let (faces, tags) = self.region_faces(&base, regions)?;
         let mut solids = Vec::new();
         let mut hists = Vec::new();
         for f in &faces {
-            let b = ogeom::algo::make_prism(&mut self.model, f, v3(n * (hi - lo)), T).map_err(err)?;
+            let b =
+                ogeom::algo::make_prism(&mut self.model, f, v3(n * (hi - lo)), T).map_err(err)?;
             solids.push(b.shape);
             hists.push(b.history);
         }
         let fused = self.fuse_all(solids)?;
-        let lineage = self.classify_sweep(&fused, &hists, &tags, (base.origin, n), Some((base.origin + n * (hi - lo), n)))?;
+        let lineage = self.classify_sweep(
+            &fused,
+            &hists,
+            &tags,
+            (base.origin, n),
+            Some((base.origin + n * (hi - lo), n)),
+        )?;
         // ProfileSeg lineage through the fuse of several regions is lost; recover by geometry
         // is not needed for one region. Report it for multi-region extrudes.
         let mut warnings = Vec::new();
@@ -337,16 +492,28 @@ impl KernelSession for OgeomSession {
             warnings.push("some faces of a multi-region extrude have no recorded origin".into());
         }
         let body = self.intern_body(&fused)?;
-        Ok(OpOut { body, lineage, warnings })
+        Ok(OpOut {
+            body,
+            lineage,
+            warnings,
+        })
     }
 
-    fn revolve(&mut self, plane: &Frame3, regions: &[PRegion], axis_origin: DVec3, axis_dir: DVec3, angle: f64) -> KResult<OpOut> {
+    fn revolve(
+        &mut self,
+        plane: &Frame3,
+        regions: &[PRegion],
+        axis_origin: DVec3,
+        axis_dir: DVec3,
+        angle: f64,
+    ) -> KResult<OpOut> {
         let (faces, tags) = self.region_faces(&plane.normalized(), regions)?;
         let axis = Axis::new(p(axis_origin), dir(axis_dir)?);
         let mut solids = Vec::new();
         let mut hists = Vec::new();
         for f in &faces {
-            let b = ogeom::algo::make_revolution(&mut self.model, f, axis, angle.abs(), T).map_err(|e| KernelError::Invalid(e.to_string()))?;
+            let b = ogeom::algo::make_revolution(&mut self.model, f, axis, angle.abs(), T)
+                .map_err(|e| KernelError::Invalid(e.to_string()))?;
             solids.push(b.shape);
             hists.push(b.history);
         }
@@ -356,9 +523,19 @@ impl KernelSession for OgeomSession {
         let n1 = rot * n0;
         let o1 = axis_origin + rot * (plane.origin - axis_origin);
         let full = (angle.abs() - std::f64::consts::TAU).abs() < 1e-9;
-        let lineage = self.classify_sweep(&fused, &hists, &tags, (plane.origin, n0), if full { None } else { Some((o1, n1)) })?;
+        let lineage = self.classify_sweep(
+            &fused,
+            &hists,
+            &tags,
+            (plane.origin, n0),
+            if full { None } else { Some((o1, n1)) },
+        )?;
         let body = self.intern_body(&fused)?;
-        Ok(OpOut { body, lineage, warnings: vec![] })
+        Ok(OpOut {
+            body,
+            lineage,
+            warnings: vec![],
+        })
     }
 
     fn boolean(&mut self, a: BodyH, b: BodyH, op: BoolOp) -> KResult<OpOut> {
@@ -376,38 +553,62 @@ impl KernelSession for OgeomSession {
         let out = self.finish(built, &fa, &edges)?;
         // An empty result is a failure the user must see, not a silent nothing.
         if self.faces_of(self.shape(out.body)?)?.is_empty() {
-            return Err(KernelError::Failed("the boolean produced an empty result".into()));
+            return Err(KernelError::Failed(
+                "the boolean produced an empty result".into(),
+            ));
         }
         Ok(out)
     }
 
     fn fillet(&mut self, body: BodyH, edges: &[EdgeH], radius: f64) -> KResult<OpOut> {
         if !(radius > 0.0) {
-            return Err(KernelError::Invalid("fillet radius must be positive".into()));
+            return Err(KernelError::Invalid(
+                "fillet radius must be positive".into(),
+            ));
         }
         let (s, fs, es) = self.body_faces_edges(body)?;
-        let picked: Vec<Shape> = edges.iter().map(|h| self.shape(*h).cloned()).collect::<KResult<_>>()?;
-        let built = ogeom::fillet::BlendRequest::new().round(picked, radius).build(&mut self.model, &s, T).map_err(err)?;
+        let picked: Vec<Shape> = edges
+            .iter()
+            .map(|h| self.shape(*h).cloned())
+            .collect::<KResult<_>>()?;
+        let built = ogeom::fillet::BlendRequest::new()
+            .round(picked, radius)
+            .build(&mut self.model, &s, T)
+            .map_err(err)?;
         self.finish(built, &fs, &es)
     }
 
     fn chamfer(&mut self, body: BodyH, edges: &[EdgeH], distance: f64) -> KResult<OpOut> {
         if !(distance > 0.0) {
-            return Err(KernelError::Invalid("chamfer distance must be positive".into()));
+            return Err(KernelError::Invalid(
+                "chamfer distance must be positive".into(),
+            ));
         }
         let (s, fs, es) = self.body_faces_edges(body)?;
-        let picked: Vec<Shape> = edges.iter().map(|h| self.shape(*h).cloned()).collect::<KResult<_>>()?;
-        let built = ogeom::fillet::BlendRequest::new().chamfer(picked, distance).build(&mut self.model, &s, T).map_err(err)?;
+        let picked: Vec<Shape> = edges
+            .iter()
+            .map(|h| self.shape(*h).cloned())
+            .collect::<KResult<_>>()?;
+        let built = ogeom::fillet::BlendRequest::new()
+            .chamfer(picked, distance)
+            .build(&mut self.model, &s, T)
+            .map_err(err)?;
         self.finish(built, &fs, &es)
     }
 
     fn shell(&mut self, body: BodyH, open: &[FaceH], thickness: f64) -> KResult<OpOut> {
         if thickness == 0.0 || !thickness.is_finite() {
-            return Err(KernelError::Invalid("shell thickness must be non-zero".into()));
+            return Err(KernelError::Invalid(
+                "shell thickness must be non-zero".into(),
+            ));
         }
         let (s, fs, es) = self.body_faces_edges(body)?;
-        let removed: Vec<Shape> = open.iter().map(|h| self.shape(*h).cloned()).collect::<KResult<_>>()?;
-        let built = ogeom::offset::make_thick_solid(&mut self.model, &s, &removed, thickness, T).map_err(err)?;
+        let removed: Vec<Shape> = open
+            .iter()
+            .map(|h| self.shape(*h).cloned())
+            .collect::<KResult<_>>()?;
+        let built = ogeom::offset::make_thick_solid(&mut self.model, &s, &removed, thickness, T)
+            .map_err(err)?;
         self.finish(built, &fs, &es)
     }
 
@@ -419,37 +620,58 @@ impl KernelSession for OgeomSession {
         };
         let lin = ogeom::math::Matrix3::from_columns(c(0), c(1), c(2));
         let t = m.col(3);
-        let built = match ogeom::math::Transform::from_parts(lin, 1.0, Vector::new(t.x, t.y, t.z), 1e-9) {
-            Ok(tr) => ogeom::algo::transformed(&mut self.model, &s, tr).map_err(err)?,
-            Err(_) => {
-                let gt = ogeom::math::GeneralTransform { linear: lin, translation: Vector::new(t.x, t.y, t.z) };
-                ogeom::algo::general_transformed_shape(&mut self.model, &s, &gt, T).map_err(err)?
-            }
-        };
+        let built =
+            match ogeom::math::Transform::from_parts(lin, 1.0, Vector::new(t.x, t.y, t.z), 1e-9) {
+                Ok(tr) => ogeom::algo::transformed(&mut self.model, &s, tr).map_err(err)?,
+                Err(_) => {
+                    let gt = ogeom::math::GeneralTransform {
+                        linear: lin,
+                        translation: Vector::new(t.x, t.y, t.z),
+                    };
+                    ogeom::algo::general_transformed_shape(&mut self.model, &s, &gt, T)
+                        .map_err(err)?
+                }
+            };
         // Bake placements so every later read of geometry is in world coordinates.
-        let baked = ogeom::algo::baked_where_placed(&mut self.model, &built.shape, T).map_err(err)?;
+        let baked =
+            ogeom::algo::baked_where_placed(&mut self.model, &built.shape, T).map_err(err)?;
         let hist = built.history.then(&baked.history);
         let shape = baked.shape;
         let lineage = self.lineage(&shape, &hist, &fs, &[])?;
         let body = self.intern_body(&shape)?;
-        Ok(OpOut { body, lineage, warnings: vec![] })
+        Ok(OpOut {
+            body,
+            lineage,
+            warnings: vec![],
+        })
     }
 
     fn faces(&self, body: BodyH) -> KResult<Vec<FaceH>> {
         let s = self.shape(body)?;
-        Ok(self.faces_of(s)?.iter().filter_map(|f| self.index.get(&SameKey(f.clone())).copied()).collect())
+        Ok(self
+            .faces_of(s)?
+            .iter()
+            .filter_map(|f| self.index.get(&SameKey(f.clone())).copied())
+            .collect())
     }
 
     fn edges(&self, body: BodyH) -> KResult<Vec<EdgeH>> {
         let s = self.shape(body)?;
-        Ok(self.edges_of(s)?.iter().filter_map(|e| self.index.get(&SameKey(e.clone())).copied()).collect())
+        Ok(self
+            .edges_of(s)?
+            .iter()
+            .filter_map(|e| self.index.get(&SameKey(e.clone())).copied())
+            .collect())
     }
 
     fn edge_faces(&self, body: BodyH, edge: EdgeH) -> KResult<Vec<FaceH>> {
         let s = self.shape(body)?;
         let e = self.shape(edge)?;
         let fs = ogeom::topo::ancestors_of(&self.model, s, e, ShapeType::Face).map_err(err)?;
-        let mut out: Vec<FaceH> = fs.iter().filter_map(|f| self.index.get(&SameKey(f.clone())).copied()).collect();
+        let mut out: Vec<FaceH> = fs
+            .iter()
+            .filter_map(|f| self.index.get(&SameKey(f.clone())).copied())
+            .collect();
         out.sort();
         out.dedup();
         Ok(out)
@@ -457,9 +679,12 @@ impl KernelSession for OgeomSession {
 
     fn edge_face_map(&self, body: BodyH) -> KResult<Vec<(EdgeH, Vec<FaceH>)>> {
         let s = self.shape(body)?;
-        let mut map: std::collections::BTreeMap<EdgeH, Vec<FaceH>> = std::collections::BTreeMap::new();
+        let mut map: std::collections::BTreeMap<EdgeH, Vec<FaceH>> =
+            std::collections::BTreeMap::new();
         for f in self.faces_of(s)? {
-            let Some(fh) = self.index.get(&SameKey(f.clone())).copied() else { continue };
+            let Some(fh) = self.index.get(&SameKey(f.clone())).copied() else {
+                continue;
+            };
             for e in self.edges_of(&f)? {
                 if let Some(eh) = self.index.get(&SameKey(e.clone())).copied() {
                     let v = map.entry(eh).or_default();
@@ -498,7 +723,18 @@ impl KernelSession for OgeomSession {
 
     fn edge_info(&self, edge: EdgeH) -> KResult<EdgeInfo> {
         let e = self.shape(edge)?;
-        let pts = ogeom::mesh::polyline_of_edge(&self.model, e, Deflection { chord: 0.01, angular: 0.1, min_segments: 4, ..Deflection::default() }, T).map_err(err)?;
+        let pts = ogeom::mesh::polyline_of_edge(
+            &self.model,
+            e,
+            Deflection {
+                chord: 0.01,
+                angular: 0.1,
+                min_segments: 4,
+                ..Deflection::default()
+            },
+            T,
+        )
+        .map_err(err)?;
         if pts.is_empty() {
             return Err(KernelError::Failed("edge has no points".into()));
         }
@@ -510,7 +746,11 @@ impl KernelSession for OgeomSession {
         for w in pts.windows(2) {
             let l = (w[1] - w[0]).length();
             if acc + l >= length / 2.0 {
-                let t = if l > 0.0 { (length / 2.0 - acc) / l } else { 0.0 };
+                let t = if l > 0.0 {
+                    (length / 2.0 - acc) / l
+                } else {
+                    0.0
+                };
                 mid = w[0] + (w[1] - w[0]) * t;
                 break;
             }
@@ -518,20 +758,30 @@ impl KernelSession for OgeomSession {
         }
         let data = self.model.node(e).and_then(|n| n.data().as_edge().cloned());
         let kind = match data.as_ref().and_then(|d| d.curve3d()) {
-            Some(ogeom::topo::EdgeRepr::Curve3d { curve, .. }) => match self.model.geometry().curve(*curve) {
-                Some(Curve::Line(_)) => CurveKind::Line,
-                Some(Curve::Circle(_)) => CurveKind::Circle,
-                _ => CurveKind::Other,
-            },
+            Some(ogeom::topo::EdgeRepr::Curve3d { curve, .. }) => {
+                match self.model.geometry().curve(*curve) {
+                    Some(Curve::Line(_)) => CurveKind::Line,
+                    Some(Curve::Circle(_)) => CurveKind::Circle,
+                    _ => CurveKind::Other,
+                }
+            }
             _ => CurveKind::Other,
         };
-        Ok(EdgeInfo { kind, start: pts[0], end: *pts.last().unwrap(), mid, length })
+        Ok(EdgeInfo {
+            kind,
+            start: pts[0],
+            end: *pts.last().unwrap(),
+            mid,
+            length,
+        })
     }
 
     fn mass(&self, body: BodyH) -> KResult<MassProps> {
         let s = self.shape(body)?;
-        let vp = ogeom::algo::volume_properties(&self.model, s, Deflection::default(), T).map_err(err)?;
-        let sp = ogeom::algo::surface_properties(&self.model, s, Deflection::default(), T).map_err(err)?;
+        let vp = ogeom::algo::volume_properties(&self.model, s, Deflection::default(), T)
+            .map_err(err)?;
+        let sp = ogeom::algo::surface_properties(&self.model, s, Deflection::default(), T)
+            .map_err(err)?;
         let bb = ogeom::algo::shape_bounds(&self.model, s, T).map_err(err)?;
         let corners = bb.corners();
         let (mut mn, mut mx) = (DVec3::splat(f64::INFINITY), DVec3::splat(f64::NEG_INFINITY));
@@ -539,7 +789,13 @@ impl KernelSession for OgeomSession {
             mn = mn.min(g(c));
             mx = mx.max(g(c));
         }
-        Ok(MassProps { volume: vp.mass, area: sp.mass, centroid: g(vp.centre), bbox_min: mn, bbox_max: mx })
+        Ok(MassProps {
+            volume: vp.mass,
+            area: sp.mass,
+            centroid: g(vp.centre),
+            bbox_min: mn,
+            bbox_max: mx,
+        })
     }
 
     fn check(&self, body: BodyH) -> KResult<Vec<String>> {
@@ -550,17 +806,34 @@ impl KernelSession for OgeomSession {
 
     fn tessellate(&mut self, body: BodyH, q: Quality) -> KResult<BodyMesh> {
         let s = self.shape(body)?.clone();
-        let defl = Deflection { chord: q.chord, angular: q.angle, min_segments: 8, ..Deflection::default() };
-        let welded = ogeom::mesh::triangulate_with_faces(&self.model, &s, defl, None, T).map_err(err)?;
+        let defl = Deflection {
+            chord: q.chord,
+            angular: q.angle,
+            min_segments: 8,
+            ..Deflection::default()
+        };
+        let welded =
+            ogeom::mesh::triangulate_with_faces(&self.model, &s, defl, None, T).map_err(err)?;
         let mut mesh = BodyMesh::default();
         let tri = &welded.mesh;
-        mesh.positions = tri.positions.iter().map(|p| [p.x as f32, p.y as f32, p.z as f32]).collect();
+        mesh.positions = tri
+            .positions
+            .iter()
+            .map(|p| [p.x as f32, p.y as f32, p.z as f32])
+            .collect();
         mesh.normals = if tri.normals.len() == tri.positions.len() {
-            tri.normals.iter().map(|n| [n.x as f32, n.y as f32, n.z as f32]).collect()
+            tri.normals
+                .iter()
+                .map(|n| [n.x as f32, n.y as f32, n.z as f32])
+                .collect()
         } else {
             vec![[0.0, 0.0, 1.0]; tri.positions.len()]
         };
-        mesh.indices = tri.triangles.iter().flat_map(|t| t.iter().copied()).collect();
+        mesh.indices = tri
+            .triangles
+            .iter()
+            .flat_map(|t| t.iter().copied())
+            .collect();
         // Map exploration-order face indices to handles.
         let face_handles: Vec<u32> = welded.faces.iter().map(|(f, _)| self.intern(f)).collect();
         mesh.faces = face_handles.clone();
@@ -568,7 +841,12 @@ impl KernelSession for OgeomSession {
         for e in self.edges_of(&s)? {
             let eh = self.intern(&e);
             if let Ok(pts) = ogeom::mesh::polyline_of_edge(&self.model, &e, defl, T) {
-                mesh.edges.push((eh, pts.iter().map(|p| [p.x as f32, p.y as f32, p.z as f32]).collect()));
+                mesh.edges.push((
+                    eh,
+                    pts.iter()
+                        .map(|p| [p.x as f32, p.y as f32, p.z as f32])
+                        .collect(),
+                ));
             }
         }
         Ok(mesh)
@@ -588,22 +866,43 @@ impl KernelSession for OgeomSession {
         let mut named: Vec<(String, Shape)> = Vec::new();
         for root in doc.roots() {
             for occ in doc.occurrences_of(root).map_err(err)? {
-                let name = occ.path.rsplit('/').next().unwrap_or("Imported").to_string();
+                let name = occ
+                    .path
+                    .rsplit('/')
+                    .next()
+                    .unwrap_or("Imported")
+                    .to_string();
                 named.push((name, occ.shape));
             }
         }
         if named.is_empty() {
-            named = imp.solids.iter().enumerate().map(|(i, s)| (format!("Solid {}", i + 1), s.clone())).collect();
+            named = imp
+                .solids
+                .iter()
+                .enumerate()
+                .map(|(i, s)| (format!("Solid {}", i + 1), s.clone()))
+                .collect();
         }
         if named.is_empty() {
-            return Err(KernelError::Failed("the STEP file contains no solids".into()));
+            return Err(KernelError::Failed(
+                "the STEP file contains no solids".into(),
+            ));
         }
         let shapes: Vec<Shape> = named.iter().map(|(_, s)| s.clone()).collect();
-        let text = ogeom::io::native::write(doc.model(), &shapes, ogeom::io::native::WriteOptions { triangulations: false }).map_err(err)?;
+        let text = ogeom::io::native::write(
+            doc.model(),
+            &shapes,
+            ogeom::io::native::WriteOptions {
+                triangulations: false,
+            },
+        )
+        .map_err(err)?;
         let absorbed = ogeom::io::native::read_into(&mut self.model, &text).map_err(err)?;
         let mut out = Vec::new();
         for ((name, _), s) in named.into_iter().zip(absorbed.shapes) {
-            let baked = ogeom::algo::baked_where_placed(&mut self.model, &s, T).map_err(err)?.shape;
+            let baked = ogeom::algo::baked_where_placed(&mut self.model, &s, T)
+                .map_err(err)?
+                .shape;
             let h = self.intern_body(&baked)?;
             out.push((name, h));
         }
@@ -613,15 +912,23 @@ impl KernelSession for OgeomSession {
 
 fn face_info_of(model: &Model, f: &Shape) -> KResult<FaceInfo> {
     let (pt, n) = ogeom::algo::face_normal(model, f, T).map_err(err)?;
-    let area = ogeom::algo::surface_properties(model, f, Deflection::default(), T).map(|m| m.mass).unwrap_or(0.0);
-    let data = model.node(f).and_then(|n| n.data().as_face().cloned()).ok_or_else(|| KernelError::Failed("not a face".into()))?;
+    let area = ogeom::algo::surface_properties(model, f, Deflection::default(), T)
+        .map(|m| m.mass)
+        .unwrap_or(0.0);
+    let data = model
+        .node(f)
+        .and_then(|n| n.data().as_face().cloned())
+        .ok_or_else(|| KernelError::Failed("not a face".into()))?;
     let surf = model.geometry().surface(data.surface);
     let (kind, axis) = match surf {
         Some(SurfaceGeometry::Plane(_)) => (SurfaceKind::Plane, None),
         Some(SurfaceGeometry::Cylinder(c)) => {
             let cyl = c.cylinder();
             let fr = cyl.frame();
-            (SurfaceKind::Cylinder, Some((g(fr.origin()), gv(fr.z().vector()), cyl.radius())))
+            (
+                SurfaceKind::Cylinder,
+                Some((g(fr.origin()), gv(fr.z().vector()), cyl.radius())),
+            )
         }
         Some(SurfaceGeometry::Cone(_)) => (SurfaceKind::Cone, None),
         Some(SurfaceGeometry::Sphere(_)) => (SurfaceKind::Sphere, None),
@@ -629,7 +936,17 @@ fn face_info_of(model: &Model, f: &Shape) -> KResult<FaceInfo> {
         _ => (SurfaceKind::Freeform, None),
     };
     let nn = gv(n);
-    Ok(FaceInfo { kind, point: g(pt), normal: if nn.length() > 0.0 { nn.normalize() } else { nn }, area, axis })
+    Ok(FaceInfo {
+        kind,
+        point: g(pt),
+        normal: if nn.length() > 0.0 {
+            nn.normalize()
+        } else {
+            nn
+        },
+        area,
+        axis,
+    })
 }
 
 #[allow(dead_code)]
@@ -643,26 +960,62 @@ mod tests {
     use std::f64::consts::PI;
 
     fn rect(w: f64, h: f64) -> PRegion {
-        let pts = [DVec2::new(0.0, 0.0), DVec2::new(w, 0.0), DVec2::new(w, h), DVec2::new(0.0, h)];
-        PRegion { outer: (0..4).map(|i| PSeg::Line { a: pts[i], b: pts[(i + 1) % 4], tag: i as u32 + 1 }).collect(), holes: vec![] }
+        let pts = [
+            DVec2::new(0.0, 0.0),
+            DVec2::new(w, 0.0),
+            DVec2::new(w, h),
+            DVec2::new(0.0, h),
+        ];
+        PRegion {
+            outer: (0..4)
+                .map(|i| PSeg::Line {
+                    a: pts[i],
+                    b: pts[(i + 1) % 4],
+                    tag: i as u32 + 1,
+                })
+                .collect(),
+            holes: vec![],
+        }
     }
 
     #[test]
     fn extrude_rectangle_with_hole_and_lineage() {
         let mut k = OgeomSession::new();
         let mut r = rect(40.0, 20.0);
-        r.holes.push(vec![PSeg::Circle { c: DVec2::new(20.0, 10.0), r: 5.0, tag: 9 }]);
+        r.holes.push(vec![PSeg::Circle {
+            c: DVec2::new(20.0, 10.0),
+            r: 5.0,
+            tag: 9,
+        }]);
         let out = k.extrude(&Frame3::WORLD, &[r], 0.0, 10.0).unwrap();
         let m = k.mass(out.body).unwrap();
         let exact = (800.0 - PI * 25.0) * 10.0;
         assert!((m.volume - exact).abs() / exact < 1e-6, "{}", m.volume);
         // 4 sides + hole wall + 2 caps
         assert_eq!(out.lineage.faces.len(), 7);
-        let segs: Vec<u32> = out.lineage.faces.iter().flat_map(|(_, p)| p.iter().filter_map(|x| if let Parent::ProfileSeg(t) = x { Some(*t) } else { None })).collect();
+        let segs: Vec<u32> = out
+            .lineage
+            .faces
+            .iter()
+            .flat_map(|(_, p)| {
+                p.iter().filter_map(|x| {
+                    if let Parent::ProfileSeg(t) = x {
+                        Some(*t)
+                    } else {
+                        None
+                    }
+                })
+            })
+            .collect();
         for t in [1, 2, 3, 4, 9] {
             assert!(segs.contains(&t), "seg {t} missing in {:?}", out.lineage);
         }
-        let caps = out.lineage.faces.iter().filter(|(_, p)| p.iter().any(|x| matches!(x, Parent::Cap(_)))).count();
+        let caps = out
+            .lineage
+            .faces
+            .iter()
+            .filter(|(_, p)| p.iter().any(|x| matches!(x, Parent::Cap(_))))
+            .count();
         assert_eq!(caps, 2);
         assert!(k.check(out.body).unwrap().is_empty());
     }
@@ -670,41 +1023,101 @@ mod tests {
     #[test]
     fn primitive_roles_and_boolean_lineage() {
         let mut k = OgeomSession::new();
-        let b = k.primitive(&Primitive::Box { dx: 20.0, dy: 20.0, dz: 10.0 }, &Frame3::WORLD).unwrap();
-        let roles: Vec<&str> = b.lineage.faces.iter().flat_map(|(_, p)| p.iter().filter_map(|x| if let Parent::Role(r) = x { Some(r.as_str()) } else { None })).collect();
+        let b = k
+            .primitive(
+                &Primitive::Box {
+                    dx: 20.0,
+                    dy: 20.0,
+                    dz: 10.0,
+                },
+                &Frame3::WORLD,
+            )
+            .unwrap();
+        let roles: Vec<&str> = b
+            .lineage
+            .faces
+            .iter()
+            .flat_map(|(_, p)| {
+                p.iter().filter_map(|x| {
+                    if let Parent::Role(r) = x {
+                        Some(r.as_str())
+                    } else {
+                        None
+                    }
+                })
+            })
+            .collect();
         let mut sorted = roles.clone();
         sorted.sort();
         assert_eq!(sorted, vec!["+x", "+y", "+z", "-x", "-y", "-z"]);
-        let c = k.primitive(&Primitive::Cylinder { r: 4.0, h: 12.0 }, &Frame3::WORLD.translated(DVec3::new(10.0, 10.0, -1.0))).unwrap();
+        let c = k
+            .primitive(
+                &Primitive::Cylinder { r: 4.0, h: 12.0 },
+                &Frame3::WORLD.translated(DVec3::new(10.0, 10.0, -1.0)),
+            )
+            .unwrap();
         let cut = k.boolean(b.body, c.body, BoolOp::Subtract).unwrap();
         let vol = k.mass(cut.body).unwrap().volume;
         assert!((vol - (4000.0 - PI * 160.0)).abs() < 1e-6);
         // every result face has a parent: the 6 box faces and the cylinder wall
-        assert!(cut.lineage.faces.iter().all(|(_, p)| !p.is_empty()), "{:?}", cut.lineage);
+        assert!(
+            cut.lineage.faces.iter().all(|(_, p)| !p.is_empty()),
+            "{:?}",
+            cut.lineage
+        );
     }
 
     #[test]
     fn fillet_shell_transform_and_mesh() {
         let mut k = OgeomSession::new();
-        let b = k.primitive(&Primitive::Box { dx: 20.0, dy: 20.0, dz: 10.0 }, &Frame3::WORLD).unwrap();
+        let b = k
+            .primitive(
+                &Primitive::Box {
+                    dx: 20.0,
+                    dy: 20.0,
+                    dz: 10.0,
+                },
+                &Frame3::WORLD,
+            )
+            .unwrap();
         // the top edge along y=0
         let edges = k.edges(b.body).unwrap();
-        let e = *edges.iter().find(|e| {
-            let i = k.edge_info(**e).unwrap();
-            (i.mid - DVec3::new(10.0, 0.0, 10.0)).length() < 1e-6
-        }).unwrap();
+        let e = *edges
+            .iter()
+            .find(|e| {
+                let i = k.edge_info(**e).unwrap();
+                (i.mid - DVec3::new(10.0, 0.0, 10.0)).length() < 1e-6
+            })
+            .unwrap();
         assert_eq!(k.edge_faces(b.body, e).unwrap().len(), 2);
         let f = k.fillet(b.body, &[e], 2.0).unwrap();
         let exact = 4000.0 - (1.0 - PI / 4.0) * 4.0 * 20.0;
         assert!((k.mass(f.body).unwrap().volume - exact).abs() < 1e-6);
-        assert!(f.lineage.faces.iter().any(|(_, p)| p.contains(&Parent::Edge(e))), "fillet face from edge");
-        let top = b.lineage.faces.iter().find(|(_, p)| p.contains(&Parent::Role("+z".into()))).unwrap().0;
+        assert!(
+            f.lineage
+                .faces
+                .iter()
+                .any(|(_, p)| p.contains(&Parent::Edge(e))),
+            "fillet face from edge"
+        );
+        let top = b
+            .lineage
+            .faces
+            .iter()
+            .find(|(_, p)| p.contains(&Parent::Role("+z".into())))
+            .unwrap()
+            .0;
         let s = k.shell(b.body, &[top], 1.0).unwrap();
         assert!((k.mass(s.body).unwrap().volume - 1084.0).abs() < 1e-6);
-        let m = glam::DMat4::from_translation(DVec3::new(100.0, 0.0, 0.0)) * glam::DMat4::from_rotation_z(PI / 2.0);
+        let m = glam::DMat4::from_translation(DVec3::new(100.0, 0.0, 0.0))
+            * glam::DMat4::from_rotation_z(PI / 2.0);
         let t = k.transform(b.body, &m).unwrap();
         let mp = k.mass(t.body).unwrap();
-        assert!((mp.volume - 4000.0).abs() < 1e-6 && (mp.centroid - DVec3::new(90.0, 10.0, 5.0)).length() < 1e-6, "{mp:?}");
+        assert!(
+            (mp.volume - 4000.0).abs() < 1e-6
+                && (mp.centroid - DVec3::new(90.0, 10.0, 5.0)).length() < 1e-6,
+            "{mp:?}"
+        );
         assert!(t.lineage.faces.iter().all(|(_, p)| p.len() == 1));
         let mesh = k.tessellate(f.body, Quality::default()).unwrap();
         assert!(mesh.triangle_count() > 12 && mesh.tri_face.len() == mesh.triangle_count());
@@ -720,15 +1133,42 @@ mod tests {
     fn revolve_and_step_round_trip() {
         let mut k = OgeomSession::new();
         // ring profile on the XZ plane (x right, z up): frame x = X, y = Z
-        let plane = Frame3 { origin: DVec3::ZERO, x: DVec3::X, y: DVec3::Z };
-        let pts = [DVec2::new(10.0, 0.0), DVec2::new(15.0, 0.0), DVec2::new(15.0, 8.0), DVec2::new(10.0, 8.0)];
-        let reg = PRegion { outer: (0..4).map(|i| PSeg::Line { a: pts[i], b: pts[(i + 1) % 4], tag: i as u32 }).collect(), holes: vec![] };
-        let r = k.revolve(&plane, &[reg.clone()], DVec3::ZERO, DVec3::Z, 2.0 * PI).unwrap();
+        let plane = Frame3 {
+            origin: DVec3::ZERO,
+            x: DVec3::X,
+            y: DVec3::Z,
+        };
+        let pts = [
+            DVec2::new(10.0, 0.0),
+            DVec2::new(15.0, 0.0),
+            DVec2::new(15.0, 8.0),
+            DVec2::new(10.0, 8.0),
+        ];
+        let reg = PRegion {
+            outer: (0..4)
+                .map(|i| PSeg::Line {
+                    a: pts[i],
+                    b: pts[(i + 1) % 4],
+                    tag: i as u32,
+                })
+                .collect(),
+            holes: vec![],
+        };
+        let r = k
+            .revolve(&plane, &[reg.clone()], DVec3::ZERO, DVec3::Z, 2.0 * PI)
+            .unwrap();
         let v = k.mass(r.body).unwrap().volume;
         assert!((v - PI * 125.0 * 8.0).abs() / v < 1e-6, "{v}");
-        let half = k.revolve(&plane, &[reg], DVec3::ZERO, DVec3::Z, PI).unwrap();
+        let half = k
+            .revolve(&plane, &[reg], DVec3::ZERO, DVec3::Z, PI)
+            .unwrap();
         assert!((k.mass(half.body).unwrap().volume - PI * 125.0 * 4.0).abs() < 1e-3);
-        let caps = half.lineage.faces.iter().filter(|(_, p)| p.iter().any(|x| matches!(x, Parent::Cap(_)))).count();
+        let caps = half
+            .lineage
+            .faces
+            .iter()
+            .filter(|(_, p)| p.iter().any(|x| matches!(x, Parent::Cap(_))))
+            .count();
         assert_eq!(caps, 2);
         let text = k.export_step(&[("ring".into(), r.body)]).unwrap();
         let back = k.import_step(&text).unwrap();

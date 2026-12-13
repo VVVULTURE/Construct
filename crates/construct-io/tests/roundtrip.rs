@@ -7,7 +7,9 @@ use construct_model::*;
 use std::f64::consts::PI;
 
 fn engine() -> Engine {
-    let mut e = Engine::new(Box::new(|| Box::new(construct_kernel_ogeom::OgeomSession::new())));
+    let mut e = Engine::new(Box::new(|| {
+        Box::new(construct_kernel_ogeom::OgeomSession::new())
+    }));
     wire_engine(&mut e);
     e
 }
@@ -22,18 +24,67 @@ fn tmpdir(name: &str) -> std::path::PathBuf {
 fn holed_box() -> Document {
     let mut doc = Document::new("holed box");
     let mut h = History::new();
-    h.apply(&mut doc, &Command::SetParam { name: "size".into(), expr: "30 mm".into(), comment: "edge length".into() }).unwrap();
+    h.apply(
+        &mut doc,
+        &Command::SetParam {
+            name: "size".into(),
+            expr: "30 mm".into(),
+            comment: "edge length".into(),
+        },
+    )
+    .unwrap();
     let b = h
-        .apply(&mut doc, &Command::AddFeature { name: None, kind: FeatureKind::Primitive { kind: PrimitiveKind::Box { x: "size".into(), y: "size".into(), z: "size / 3".into() }, plane: PlaneRef::Origin(OriginPlane::XY), origin: ["0".into(), "0".into(), "0".into()], op: BodyOp::NewBody, targets: vec![] }, index: None })
+        .apply(
+            &mut doc,
+            &Command::AddFeature {
+                name: None,
+                kind: FeatureKind::Primitive {
+                    kind: PrimitiveKind::Box {
+                        x: "size".into(),
+                        y: "size".into(),
+                        z: "size / 3".into(),
+                    },
+                    plane: PlaneRef::Origin(OriginPlane::XY),
+                    origin: ["0".into(), "0".into(), "0".into()],
+                    op: BodyOp::NewBody,
+                    targets: vec![],
+                },
+                index: None,
+            },
+        )
         .unwrap()
         .feature
         .unwrap();
-    h.apply(&mut doc, &Command::AddFeature { name: None, kind: FeatureKind::Primitive { kind: PrimitiveKind::Cylinder { radius: "5".into(), height: "40".into() }, plane: PlaneRef::Origin(OriginPlane::XY), origin: ["15".into(), "15".into(), "-5".into()], op: BodyOp::Cut, targets: vec![BodyId(b, 0)] }, index: None }).unwrap();
+    h.apply(
+        &mut doc,
+        &Command::AddFeature {
+            name: None,
+            kind: FeatureKind::Primitive {
+                kind: PrimitiveKind::Cylinder {
+                    radius: "5".into(),
+                    height: "40".into(),
+                },
+                plane: PlaneRef::Origin(OriginPlane::XY),
+                origin: ["15".into(), "15".into(), "-5".into()],
+                op: BodyOp::Cut,
+                targets: vec![BodyId(b, 0)],
+            },
+            index: None,
+        },
+    )
+    .unwrap();
     doc
 }
 
 fn solid_volume(scene: &construct_model::engine::Scene) -> f64 {
-    scene.bodies.iter().map(|b| match &b.kind { SceneBodyKind::Solid { mass, .. } => mass.as_ref().unwrap().volume, _ => 0.0 }).sum()
+    scene
+        .bodies
+        .iter()
+        .map(|b| match &b.kind {
+            SceneBodyKind::Solid { mass, .. } => mass.as_ref().unwrap().volume,
+            _ => 0.0,
+        })
+        .sum()
 }
 
 #[test]
@@ -41,7 +92,10 @@ fn save_load_is_lossless_atomic_and_keeps_backup() {
     let d = tmpdir("save");
     let p = d.join("part.construct");
     let mut doc = holed_box();
-    doc.attachments.insert("note.stl".into(), construct_mesh::write_stl_binary(&construct_mesh::TriMesh::default(), "x"));
+    doc.attachments.insert(
+        "note.stl".into(),
+        construct_mesh::write_stl_binary(&construct_mesh::TriMesh::default(), "x"),
+    );
     assert!(save(&doc, &p).unwrap().is_none());
     let back = load(&p).unwrap();
     assert_eq!(back, doc);
@@ -52,12 +106,18 @@ fn save_load_is_lossless_atomic_and_keeps_backup() {
     assert_eq!(load(&bak).unwrap().meta.description, "");
     assert_eq!(load(&p).unwrap().meta.description, "v2");
     // no temp files left behind
-    let names: Vec<String> = std::fs::read_dir(&d).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().to_string()).collect();
+    let names: Vec<String> = std::fs::read_dir(&d)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().to_string())
+        .collect();
     assert_eq!(names.len(), 2, "{names:?}");
     // geometry recomputed from the loaded file matches
     let v1 = solid_volume(&engine().recompute(&doc));
     let v2 = solid_volume(&engine().recompute(&back));
-    assert!((v1 - v2).abs() < 1e-9 && (v1 - (9000.0 - PI * 250.0)).abs() < 1e-6, "{v1} {v2}");
+    assert!(
+        (v1 - v2).abs() < 1e-9 && (v1 - (9000.0 - PI * 250.0)).abs() < 1e-6,
+        "{v1} {v2}"
+    );
 }
 
 #[test]
@@ -75,7 +135,8 @@ fn hostile_archives_are_refused() {
     m.start_file("manifest.json", o).unwrap();
     m.write_all(br#"{"format":"construct","format_version":1,"writer":"x","attachments":["../../evil.txt"]}"#).unwrap();
     m.start_file("document.json", o).unwrap();
-    m.write_all(Document::new("e").to_json().as_bytes()).unwrap();
+    m.write_all(Document::new("e").to_json().as_bytes())
+        .unwrap();
     let evil = m.finish().unwrap().into_inner();
     let err = from_bytes(&evil).unwrap_err().to_string();
     assert!(err.contains("unsafe"), "{err}");
@@ -86,24 +147,43 @@ fn mesh_exports_reimport_with_the_same_volume() {
     let d = tmpdir("mesh");
     let doc = holed_box();
     let mut e = engine();
-    e.quality = construct_geom::Quality { chord: 0.01, angle: 0.1 };
+    e.quality = construct_geom::Quality {
+        chord: 0.01,
+        angle: 0.1,
+    };
     let scene = e.recompute(&doc);
     let exact = solid_volume(&scene);
-    for (fmt, ext) in [(ExportFormat::StlBinary, "stl"), (ExportFormat::StlAscii, "stl"), (ExportFormat::Obj, "obj"), (ExportFormat::ThreeMf, "3mf")] {
+    for (fmt, ext) in [
+        (ExportFormat::StlBinary, "stl"),
+        (ExportFormat::StlAscii, "stl"),
+        (ExportFormat::Obj, "obj"),
+        (ExportFormat::ThreeMf, "3mf"),
+    ] {
         let bytes = export(&mut e, &scene, None, fmt).unwrap();
         let name = format!("out.{ext}");
         let m = decode_mesh(&name, &bytes).unwrap();
-        let a = construct_mesh::analyse(&construct_mesh::TriMesh { positions: m.positions, indices: m.indices }, 45.0);
+        let a = construct_mesh::analyse(
+            &construct_mesh::TriMesh {
+                positions: m.positions,
+                indices: m.indices,
+            },
+            45.0,
+        );
         assert!(a.watertight(), "{fmt:?}: {a:?}");
         assert_eq!(a.inconsistent_edges, 0, "{fmt:?}");
         // tessellation is within chord tolerance: volume within 0.5%
-        assert!((a.volume - exact).abs() / exact < 5e-3, "{fmt:?}: {} vs {exact}", a.volume);
+        assert!(
+            (a.volume - exact).abs() / exact < 5e-3,
+            "{fmt:?}: {} vs {exact}",
+            a.volume
+        );
         // import as a mesh body into a new document
         let p = d.join(&name);
         std::fs::write(&p, &bytes).unwrap();
         let mut d2 = Document::new("import");
         let mut h = History::new();
-        h.apply_all(&mut d2, "import", &import_commands(&p).unwrap()).unwrap();
+        h.apply_all(&mut d2, "import", &import_commands(&p).unwrap())
+            .unwrap();
         let s2 = engine().recompute(&d2);
         assert_eq!(s2.errors(), 0, "{:?}", s2.status);
         assert!(matches!(s2.bodies[0].kind, SceneBodyKind::Mesh));
@@ -123,7 +203,8 @@ fn step_export_reimports_as_exact_solid() {
     std::fs::write(&p, &bytes).unwrap();
     let mut d2 = Document::new("imported");
     let mut h = History::new();
-    h.apply_all(&mut d2, "import", &import_commands(&p).unwrap()).unwrap();
+    h.apply_all(&mut d2, "import", &import_commands(&p).unwrap())
+        .unwrap();
     // the import survives a save/load cycle (the STEP is embedded)
     let p2 = d.join("imported.construct");
     save(&d2, &p2).unwrap();
@@ -135,7 +216,19 @@ fn step_export_reimports_as_exact_solid() {
     // and imported solids can be modelled on: fillet nothing, but cut a hole through
     let imp = d3.features[0].id;
     let mut d4 = d3.clone();
-    Command::AddFeature { name: None, kind: FeatureKind::Primitive { kind: PrimitiveKind::Sphere { radius: "3".into() }, plane: PlaneRef::Origin(OriginPlane::XY), origin: ["5".into(), "5".into(), "10".into()], op: BodyOp::Cut, targets: vec![BodyId(imp, 0)] }, index: None }.apply(&mut d4).unwrap();
+    Command::AddFeature {
+        name: None,
+        kind: FeatureKind::Primitive {
+            kind: PrimitiveKind::Sphere { radius: "3".into() },
+            plane: PlaneRef::Origin(OriginPlane::XY),
+            origin: ["5".into(), "5".into(), "10".into()],
+            op: BodyOp::Cut,
+            targets: vec![BodyId(imp, 0)],
+        },
+        index: None,
+    }
+    .apply(&mut d4)
+    .unwrap();
     let s4 = engine().recompute(&d4);
     assert_eq!(s4.errors(), 0, "{:?}", s4.status);
     let v4 = solid_volume(&s4);

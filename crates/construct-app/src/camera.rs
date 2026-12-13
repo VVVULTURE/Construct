@@ -16,7 +16,14 @@ pub struct Camera {
 
 impl Default for Camera {
     fn default() -> Self {
-        let mut c = Camera { target: DVec3::ZERO, distance: 200.0, yaw: 0.0, pitch: 0.0, ortho: false, fov_y: 35f64.to_radians() };
+        let mut c = Camera {
+            target: DVec3::ZERO,
+            distance: 200.0,
+            yaw: 0.0,
+            pitch: 0.0,
+            ortho: false,
+            fov_y: 35f64.to_radians(),
+        };
         c.set_view(View::Iso);
         c
     }
@@ -34,7 +41,15 @@ pub enum View {
 }
 
 impl View {
-    pub const ALL: [View; 7] = [View::Front, View::Back, View::Left, View::Right, View::Top, View::Bottom, View::Iso];
+    pub const ALL: [View; 7] = [
+        View::Front,
+        View::Back,
+        View::Left,
+        View::Right,
+        View::Top,
+        View::Bottom,
+        View::Iso,
+    ];
     pub fn label(self) -> &'static str {
         match self {
             View::Front => "Front",
@@ -66,7 +81,12 @@ pub fn perspective_rh(fov_y: f64, aspect: f64, near: f64, far: f64) -> DMat4 {
     let h = 1.0 / (fov_y / 2.0).tan();
     let w = h / aspect;
     let r = far / (near - far);
-    DMat4::from_cols(DVec4::new(w, 0.0, 0.0, 0.0), DVec4::new(0.0, h, 0.0, 0.0), DVec4::new(0.0, 0.0, r, -1.0), DVec4::new(0.0, 0.0, r * near, 0.0))
+    DMat4::from_cols(
+        DVec4::new(w, 0.0, 0.0, 0.0),
+        DVec4::new(0.0, h, 0.0, 0.0),
+        DVec4::new(0.0, 0.0, r, -1.0),
+        DVec4::new(0.0, 0.0, r * near, 0.0),
+    )
 }
 
 /// Right-handed orthographic projection to wgpu clip space (depth 0..1).
@@ -75,7 +95,12 @@ pub fn orthographic_rh(l: f64, r: f64, b: f64, t: f64, near: f64, far: f64) -> D
         DVec4::new(2.0 / (r - l), 0.0, 0.0, 0.0),
         DVec4::new(0.0, 2.0 / (t - b), 0.0, 0.0),
         DVec4::new(0.0, 0.0, 1.0 / (near - far), 0.0),
-        DVec4::new(-(l + r) / (r - l), -(t + b) / (t - b), near / (near - far), 1.0),
+        DVec4::new(
+            -(l + r) / (r - l),
+            -(t + b) / (t - b),
+            near / (near - far),
+            1.0,
+        ),
     )
 }
 
@@ -101,11 +126,19 @@ impl Camera {
     pub fn look_along(&mut self, n: DVec3) {
         let n = n.normalize();
         self.pitch = n.z.clamp(-1.0, 1.0).asin().clamp(-MAX_PITCH, MAX_PITCH);
-        self.yaw = if n.x.abs() + n.y.abs() < 1e-9 { -std::f64::consts::FRAC_PI_2 } else { n.y.atan2(n.x) };
+        self.yaw = if n.x.abs() + n.y.abs() < 1e-9 {
+            -std::f64::consts::FRAC_PI_2
+        } else {
+            n.y.atan2(n.x)
+        };
     }
 
     pub fn eye_dir(&self) -> DVec3 {
-        DVec3::new(self.pitch.cos() * self.yaw.cos(), self.pitch.cos() * self.yaw.sin(), self.pitch.sin())
+        DVec3::new(
+            self.pitch.cos() * self.yaw.cos(),
+            self.pitch.cos() * self.yaw.sin(),
+            self.pitch.sin(),
+        )
     }
     pub fn eye(&self) -> DVec3 {
         self.target + self.eye_dir() * self.distance
@@ -135,7 +168,10 @@ impl Camera {
             return None;
         }
         let ndc = c.truncate() / c.w;
-        Some(DVec2::new((ndc.x + 1.0) * 0.5 * size.x, (1.0 - ndc.y) * 0.5 * size.y))
+        Some(DVec2::new(
+            (ndc.x + 1.0) * 0.5 * size.x,
+            (1.0 - ndc.y) * 0.5 * size.y,
+        ))
     }
 
     /// Ray through a pixel: origin and unit direction.
@@ -168,7 +204,11 @@ impl Camera {
         // the point on the plane through the target facing the camera
         let n = self.eye_dir();
         let denom = d.dot(n);
-        let anchor = if denom.abs() > 1e-9 { o + d * ((self.target - o).dot(n) / denom) } else { self.target };
+        let anchor = if denom.abs() > 1e-9 {
+            o + d * ((self.target - o).dot(n) / denom)
+        } else {
+            self.target
+        };
         let new_dist = (self.distance * factor).clamp(1e-3, 1e7);
         let k = new_dist / self.distance;
         self.target = anchor + (self.target - anchor) * k;

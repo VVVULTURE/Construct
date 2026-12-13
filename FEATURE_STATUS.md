@@ -1,0 +1,303 @@
+# Feature status
+
+Every feature in the research matrix (`docs/research/CONSTRUCT_FUSION_RESEARCH.md` §23, 169 rows) has exactly one status here.
+Statuses are from a fixed list: Not started · Research required · Architecture designed · In development · Implemented · Tested · Validated against reference · Partially supported · Unsupported · Blocked.
+
+* **Tested** means automated tests in this repository exercise it, usually against an analytic answer (see TESTING.md).
+* **Implemented** means it works and was checked by hand (for UI: real screenshots), without an automated test.
+* **Partially supported** means a useful subset works; the note says what is missing.
+* Nothing is **Validated against reference** yet: no comparison with Autodesk Fusion has been run (see MCP_CAPABILITIES.md).
+
+Last updated 2026-12-12, Construct 0.1.0.
+
+## Summary
+
+* Not started: 118
+* Tested: 25
+* Partially supported: 20
+* Implemented: 3
+* Unsupported: 3
+
+## Foundation
+
+| ID | Feature | Research stage | Priority | Status | Notes |
+|---|---|---|---|---|---|
+| FND-01 | B-Rep topology and geometry core | 1 | Critical | **Tested** | ogeom 0.24.3 B-rep behind the `KernelSession` trait (construct-geom). Kernel tests + 12/12 bake-off cases with analytic answers. |
+| FND-02 | Boolean operations | 1 | Critical | **Tested** | Join/cut/intersect via ogeom; bake-off coplanar/tangent cases and engine tests (`cut_join_shell_and_rollback`, `chamfer_combine_…`). |
+| FND-03 | Tolerant modeling and healing | 1 | Critical | **Partially supported** | Mesh side only: weld + orientation repair in construct-mesh (tested). B-rep stitch/heal is not exposed yet. |
+| FND-04 | Tessellation for display and export | 1 | Critical | **Tested** | Kernel tessellation with chord/angle tolerance; exported meshes are watertight and within 0.5 % volume (io roundtrip test). |
+| FND-05 | Units system | 1 | Critical | **Tested** | mm/cm/m/in/ft, angle and dimensional analysis in construct-params; document units; inch documents tested. |
+| FND-06 | Parameters and expressions | 1 | Critical | **Tested** | Named parameters, expressions with units and functions, cycle detection, CSV; used in every feature field. |
+| FND-07 | Document and object model | 1 | Critical | **Tested** | `Document` + `FeatureKind` + serde-tagged `Command`s; JSON round-trip test is lossless. |
+| FND-08 | Persistent entity identity | 1 | Critical | **Tested** | Lineage-based face/edge names with hint fallback; `fillet_reference_survives_upstream_edit` test. |
+| FND-09 | Undo, redo, transactions | 1 | Critical | **Tested** | Snapshot `History` with labelled undo/redo; used by the app and tests. |
+| FND-10 | 3D viewport and navigation | 1 | Critical | **Implemented** | wgpu viewport (MSAA 4, depth), orbit/pan/zoom, standard views, ortho/persp, fit. Verified by real screenshots (docs/screenshots); camera unit test. |
+| FND-11 | Selection system and filters | 1 | Critical | **Partially supported** | Face/edge/body picking with hover highlight and occlusion test (tested on a real body). No selection filters or window select. |
+
+## Sketch
+
+| ID | Feature | Research stage | Priority | Status | Notes |
+|---|---|---|---|---|---|
+| SK-01 | Sketch creation on plane or face | 1 | Critical | **Tested** | Sketch on origin planes, construction planes and planar faces; face-sketch test. |
+| SK-02 | Curve tools | 1 | Critical | **Partially supported** | Line (chained), rectangle, circle, centre arc, point. No spline, ellipse, slot, polygon, offset, trim/extend, sketch fillet. |
+| SK-03 | Geometric constraints | 1 | Critical | **Tested** | Coincident, on-curve, horizontal, vertical, parallel, perpendicular, tangent, equal, midpoint, concentric, symmetric, fix. |
+| SK-04 | Dimensions | 1 | Critical | **Tested** | Length, distance, radius/diameter, angle — each an expression; edit-in-place in the app. |
+| SK-05 | Constraint solving and definition state | 1 | Critical | **Tested** | Levenberg–Marquardt solver, DOF count, conflicting constraints named, redundancy count, drag solving. |
+| SK-06 | AutoConstrain | 3 | Optional | **Partially supported** | Only while drawing: auto horizontal/vertical within 5 % and endpoint snapping. No AutoConstrain command. |
+| SK-07 | Projected and included geometry | 2 | Essential | **Not started** |  |
+| SK-08 | Sketch patterns and mirror | 2 | Important | **Not started** |  |
+
+## Construction, components and timeline
+
+| ID | Feature | Research stage | Priority | Status | Notes |
+|---|---|---|---|---|---|
+| CP-04 | Construction planes, axes, points and UCS | 1 | Critical | **Partially supported** | Offset construction planes from origin planes or faces (tested). No axes, points, angled/midplane planes or UCS. |
+| CP-01 | Components, bodies and occurrences | 1 | Critical | **Partially supported** | Multiple bodies with names, visibility, colour. No components or occurrences yet. |
+| CP-02 | Timeline and dependency recompute | 2 | Critical | **Tested** | Ordered timeline, suppress, rollback, reorder, cascade delete, incremental recompute with prefix reuse; failures don't stop later features. |
+| CP-03 | Derive and external references | 4 | Important | **Not started** |  |
+| CP-05 | Configurations | 7 | Advanced | **Not started** |  |
+| CP-06 | Configuration rules | 7 | Optional | **Not started** |  |
+| CP-07 | System Modeler and AutoTimeline | 7 | Optional | **Not started** |  |
+| CP-08 | Bill of materials and properties | 4 | Important | **Not started** |  |
+| CP-09 | Materials and appearances library | 2 | Essential | **Partially supported** | Per-body display colour only. No material library. |
+
+## Solid modelling
+
+| ID | Feature | Research stage | Priority | Status | Notes |
+|---|---|---|---|---|---|
+| SO-01 | Extrude | 2 | Critical | **Tested** | One side, symmetric, two sides; new/join/cut/intersect; profile picking. No to-object, taper or thin extrude. |
+| SO-02 | Revolve | 2 | Critical | **Tested** | Revolve about origin axes, sketch lines or edges; ring volume matches analytic. |
+| SO-03 | Sweep | 2 | Essential | **Not started** | ogeom has sweep; not wired up. |
+| SO-04 | Loft | 3 | Essential | **Not started** | ogeom has loft; not wired up. |
+| SO-05 | Rib and Web | 3 | Important | **Not started** |  |
+| SO-06 | Emboss | 3 | Advanced | **Not started** |  |
+| SO-07 | Hole | 2 | Essential | **Not started** | Holes are made today with a sketch + cut or a cylinder cut. |
+| SO-08 | Thread | 3 | Important | **Not started** |  |
+| SO-09 | Primitives | 2 | Essential | **Tested** | Box, cylinder, sphere, cone, torus with position on a plane and body operation. |
+| SO-10 | Coil | 3 | Optional | **Not started** |  |
+| SO-11 | Pipe | 3 | Optional | **Not started** |  |
+| SO-12 | Fillet | 2 | Essential | **Tested** | Constant-radius edge fillet; bake-off and engine tests. No variable radius, setback or rule fillets. |
+| SO-13 | Chamfer | 2 | Essential | **Tested** | Equal-distance chamfer (exact volume test). No two-distance or distance-angle. |
+| SO-14 | Shell | 2 | Essential | **Tested** | Inward shell with removed faces; analytic volume test. |
+| SO-15 | Draft | 3 | Important | **Not started** |  |
+| SO-16 | Combine | 2 | Critical | **Tested** | Join/cut/intersect bodies, keep tools option (tested). |
+| SO-17 | Split body, split face, silhouette split | 2 | Important | **Not started** |  |
+| SO-18 | Boundary fill | 3 | Advanced | **Not started** |  |
+| SO-19 | Patterns | 2 | Essential | **Partially supported** | Linear and circular patterns of bodies (tested). No feature, face or path patterns. |
+| SO-20 | Mirror | 2 | Essential | **Partially supported** | Mirror bodies across planes (tested). No feature/face mirror. |
+| SO-21 | Scale, move, align | 2 | Essential | **Partially supported** | Move/rotate bodies (tested). No scale or align. |
+| SO-22 | Press Pull, offset face, replace face, delete face | 3 | Essential | **Not started** |  |
+| SO-23 | Thicken | 3 | Essential | **Not started** |  |
+
+## Direct modelling
+
+| ID | Feature | Research stage | Priority | Status | Notes |
+|---|---|---|---|---|---|
+| DI-01 | Direct modeling mode and base features | 3 | Important | **Not started** |  |
+| DI-02 | Find Features and Edit Face | 6 | Advanced | **Not started** |  |
+| DI-03 | Automated Modeling | 7 | Optional | **Not started** |  |
+
+## Surfaces
+
+| ID | Feature | Research stage | Priority | Status | Notes |
+|---|---|---|---|---|---|
+| SF-01 | Surface extrude, revolve, sweep, loft, primitives | 3 | Essential | **Not started** |  |
+| SF-02 | Patch | 3 | Essential | **Not started** |  |
+| SF-03 | Ruled and boundary surfaces | 3 | Important | **Not started** |  |
+| SF-04 | Trim, untrim, extend | 3 | Essential | **Not started** |  |
+| SF-05 | Offset surface | 2 | Essential | **Not started** |  |
+| SF-06 | Stitch, unstitch, reverse normal | 3 | Essential | **Not started** |  |
+| SF-07 | Surface analysis | 3 | Important | **Not started** |  |
+
+## Form (T-splines)
+
+| ID | Feature | Research stage | Priority | Status | Notes |
+|---|---|---|---|---|---|
+| FM-01 | Form primitives and creation | 6 | Advanced | **Not started** | Needs a subdivision-surface kernel; none chosen. |
+| FM-02 | Form editing | 6 | Advanced | **Not started** |  |
+
+## Mesh
+
+| ID | Feature | Research stage | Priority | Status | Notes |
+|---|---|---|---|---|---|
+| MS-01 | Mesh import and insert | 2 | Essential | **Tested** | STL (binary/ASCII), OBJ, 3MF imported as mesh bodies, embedded in the document; size limits on read. |
+| MS-02 | Mesh repair | 3 | Important | **Partially supported** | Weld, orientation fix, watertightness/component analysis (tested). No hole filling or remeshing. |
+| MS-03 | Mesh edit | 4 | Important | **Not started** |  |
+| MS-04 | Face groups and mesh sections | 4 | Advanced | **Not started** |  |
+| MS-05 | Mesh to B-Rep conversion | 6 | Advanced | **Not started** |  |
+| MS-06 | Organic mesh conversion | 7 | Optional | **Not started** |  |
+
+## Sheet metal
+
+| ID | Feature | Research stage | Priority | Status | Notes |
+|---|---|---|---|---|---|
+| SM-01 | Sheet metal rules | 3 | Important | **Not started** |  |
+| SM-02 | Flanges | 3 | Important | **Not started** |  |
+| SM-03 | Bend, corner, rip, convert, join by bend | 3 | Important | **Not started** |  |
+| SM-04 | Unfold, refold and flat pattern | 3 | Important | **Not started** |  |
+
+## Plastic
+
+| ID | Feature | Research stage | Priority | Status | Notes |
+|---|---|---|---|---|---|
+| PL-01 | Plastic rules and design advice | 7 | Optional | **Not started** |  |
+| PL-02 | Boss, snap fit, lip/groove, rest | 7 | Advanced | **Not started** |  |
+| PL-03 | Geometric pattern | 7 | Optional | **Not started** |  |
+| PL-04 | Volumetric lattice | 7 | Optional | **Not started** |  |
+
+## Assemblies
+
+| ID | Feature | Research stage | Priority | Status | Notes |
+|---|---|---|---|---|---|
+| AS-01 | Joints and as-built joints | 3 | Essential | **Not started** |  |
+| AS-02 | Assembly constraints | 3 | Essential | **Not started** |  |
+| AS-03 | Joint limits, rest positions, rigid groups | 3 | Essential | **Not started** |  |
+| AS-04 | Motion links and motion study | 4 | Important | **Not started** |  |
+| AS-05 | Contact sets | 4 | Advanced | **Not started** |  |
+| AS-06 | Interference and clearance | 3 | Important | **Not started** |  |
+| AS-07 | Mass properties | 2 | Important | **Partially supported** | Volume, area, centroid, bounding box (exact, tested). No density/material mass or inertia tensor. |
+| AS-08 | Edit in place and top-down design | 4 | Advanced | **Not started** |  |
+
+## Rendering
+
+| ID | Feature | Research stage | Priority | Status | Notes |
+|---|---|---|---|---|---|
+| RN-01 | PBR viewport and appearances | 4 | Important | **Partially supported** | Lambert-shaded MSAA viewport with edges. No PBR materials or environment lighting. |
+| RN-02 | Path-traced local and in-canvas render | 4 | Advanced | **Not started** |  |
+| RN-03 | Cloud render and turntable | 7 | Optional | **Unsupported** | No cloud service; local-first by design. |
+| RN-04 | Lights, decals, texture mapping, camera | 4 | Advanced | **Not started** |  |
+| RN-05 | AI visualization | 7 | Optional | **Not started** |  |
+
+## Animation
+
+| ID | Feature | Research stage | Priority | Status | Notes |
+|---|---|---|---|---|---|
+| AN-01 | Storyboards, exploded views, camera actions | 4 | Optional | **Not started** |  |
+| AN-02 | Video publish | 4 | Optional | **Not started** |  |
+
+## Additive manufacturing
+
+| ID | Feature | Research stage | Priority | Status | Notes |
+|---|---|---|---|---|---|
+| AM-01 | Mesh export for printing | 2 | Essential | **Tested** | STL/3MF/OBJ export at a chosen chord; exports re-import watertight within 0.5 % volume. |
+| AM-02 | Send to external slicer | 2 | Essential | **Partially supported** | Export 3MF/STL for any slicer. No direct hand-off that launches a slicer. |
+| AM-03 | Additive setup, machine and print settings | 5 | Advanced | **Not started** |  |
+| AM-04 | Orientation and arrangement | 5 | Advanced | **Not started** | Overhang analysis exists (see Make workspace), orientation tools do not. |
+| AM-05 | Support structures | 5 | Advanced | **Not started** |  |
+| AM-06 | Slicing and FFF toolpaths with G-code | 5 | Advanced | **Not started** | Only a Z section preview; no slicing or G-code. |
+| AM-07 | SLA/SLS/MJF/binder jet build files | 7 | Optional | **Not started** |  |
+| AM-08 | Metal PBF, eBeam, DED | 7 | Optional | **Not started** |  |
+| AM-09 | Additive process simulation | 7 | Optional | **Not started** |  |
+| AM-10 | Direct printer communication | 7 | Optional | **Not started** |  |
+
+## CAM
+
+| ID | Feature | Research stage | Priority | Status | Notes |
+|---|---|---|---|---|---|
+| CM-01 | Setups, WCS, stock | 5 | Advanced | **Not started** |  |
+| CM-02 | Tool, holder, machine, post libraries | 5 | Advanced | **Not started** |  |
+| CM-03 | 2D and drilling toolpaths | 5 | Advanced | **Not started** |  |
+| CM-04 | 3D milling toolpaths | 5 | Advanced | **Not started** |  |
+| CM-05 | Advanced 3-axis and 3+2 automation | 7 | Optional | **Not started** |  |
+| CM-06 | Multi-axis (4/5-axis) toolpaths | 7 | Optional | **Not started** |  |
+| CM-07 | Turning and turn-mill | 7 | Optional | **Not started** |  |
+| CM-08 | Cutting (waterjet, laser, plasma) | 5 | Optional | **Not started** |  |
+| CM-09 | Toolpath simulation and collision checking | 5 | Advanced | **Not started** |  |
+| CM-10 | Post-processing and NC programs | 5 | Advanced | **Not started** |  |
+| CM-11 | Setup sheets and machining time | 5 | Optional | **Not started** |  |
+| CM-12 | Probing, inspection, part alignment | 7 | Optional | **Not started** |  |
+| CM-13 | Nesting and fabrication | 7 | Optional | **Not started** |  |
+| CM-14 | Machine Connect | 7 | Optional | **Not started** |  |
+
+## Simulation
+
+| ID | Feature | Research stage | Priority | Status | Notes |
+|---|---|---|---|---|---|
+| SI-01 | FE meshing for analysis | 6 | Advanced | **Not started** |  |
+| SI-02 | Materials, loads, constraints, contacts | 6 | Advanced | **Not started** |  |
+| SI-03 | Linear static stress | 6 | Advanced | **Not started** |  |
+| SI-04 | Modal frequencies | 6 | Optional | **Not started** |  |
+| SI-05 | Thermal (steady state) | 6 | Optional | **Not started** |  |
+| SI-06 | Thermal stress | 6 | Optional | **Not started** |  |
+| SI-07 | Structural buckling | 6 | Optional | **Not started** |  |
+| SI-08 | Nonlinear static stress | 7 | Optional | **Not started** |  |
+| SI-09 | Event simulation (dynamic, quasi-static) | 7 | Optional | **Not started** |  |
+| SI-10 | Shape optimization | 7 | Optional | **Not started** |  |
+| SI-11 | Injection molding | 7 | Optional | **Not started** |  |
+| SI-12 | Electronics cooling | 7 | Optional | **Not started** |  |
+| SI-13 | Results, probes, comparison, reports | 6 | Advanced | **Not started** |  |
+| SI-14 | Ansys hand-off | 7 | Optional | **Not started** |  |
+
+## Generative design
+
+| ID | Feature | Research stage | Priority | Status | Notes |
+|---|---|---|---|---|---|
+| GD-01 | Generative study definition | 7 | Optional | **Not started** |  |
+| GD-02 | Cloud outcome generation and exploration | 7 | Optional | **Not started** |  |
+| GD-03 | Design from outcome | 7 | Optional | **Not started** |  |
+
+## Electronics
+
+| ID | Feature | Research stage | Priority | Status | Notes |
+|---|---|---|---|---|---|
+| EC-01 | Schematic capture | 7 | Optional | **Not started** |  |
+| EC-02 | Component libraries | 7 | Optional | **Not started** |  |
+| EC-03 | PCB layout and routing | 7 | Optional | **Not started** |  |
+| EC-04 | DRC, layer stack, 3D PCB, ECAD-MCAD sync | 7 | Optional | **Not started** |  |
+| EC-05 | Manufacturing outputs | 7 | Optional | **Not started** |  |
+| EC-06 | SPICE simulation (ngspice) | 7 | Optional | **Not started** |  |
+| EC-07 | Signal integrity analysis | 7 | Optional | **Not started** |  |
+
+## Drawings
+
+| ID | Feature | Research stage | Priority | Status | Notes |
+|---|---|---|---|---|---|
+| DW-01 | Associative drawing views | 3 | Essential | **Not started** |  |
+| DW-02 | Dimensions and annotations | 3 | Essential | **Not started** |  |
+| DW-03 | GD&T, surface texture, welding symbols | 4 | Advanced | **Not started** |  |
+| DW-04 | Sheets, title blocks, templates, standards | 3 | Important | **Not started** |  |
+| DW-05 | Parts lists, tables, balloons, revisions | 4 | Important | **Not started** |  |
+| DW-06 | Model-based definition (PMI) | 7 | Advanced | **Not started** |  |
+| DW-07 | PDF, DWG, DXF output | 3 | Essential | **Not started** |  |
+
+## Data management
+
+| ID | Feature | Research stage | Priority | Status | Notes |
+|---|---|---|---|---|---|
+| DM-01 | Hubs, projects, folders, cloud documents | 7 | Important | **Unsupported** | Local-first: no hosted hubs. Files work with any sync tool. |
+| DM-02 | Versions, milestones, history | 4 | Essential | **Partially supported** | In-session undo history and `.bak` on save. No stored versions or milestones. |
+| DM-03 | Sharing, roles, comments | 7 | Optional | **Not started** |  |
+| DM-04 | Reservation and collaborative editing | 7 | Optional | **Not started** |  |
+| DM-05 | Offline cache | 1 | Critical | **Implemented** | Everything is local and offline; there is no online dependency to cache. |
+| DM-06 | Change, release, item numbering (Manage) | 7 | Optional | **Not started** |  |
+
+## Import/export
+
+| ID | Feature | Research stage | Priority | Status | Notes |
+|---|---|---|---|---|---|
+| IO-01 | STEP import and export | 2 | Critical | **Tested** | STEP AP214 export/import through ogeom; re-imported solid volume matches to 1e-9 and can be modelled on. |
+| IO-02 | IGES import and export | 3 | Important | **Not started** | ogeom reads/writes IGES; not wired up. |
+| IO-03 | DXF, DWG, SVG | 2 | Essential | **Not started** |  |
+| IO-04 | Mesh formats | 2 | Essential | **Tested** | STL binary/ASCII, OBJ, 3MF read and write (tested). |
+| IO-05 | Native third-party CAD import | 7 | Optional | **Unsupported** | Proprietary formats (f3d, sldprt, ipt…) have no open specification. |
+| IO-06 | Native project format | 1 | Critical | **Tested** | `.construct` zip: manifest + document JSON + attachments; atomic save with verify and `.bak`; zip-bomb and path guards (tested). |
+
+## API and extensibility
+
+| ID | Feature | Research stage | Priority | Status | Notes |
+|---|---|---|---|---|---|
+| AP-01 | Public scripting API | 3 | Essential | **Partially supported** | JSON command scripts run by `construct run`; the command set is the API. No embedded scripting language. |
+| AP-02 | Commands, events, custom UI, add-ins | 4 | Important | **Not started** |  |
+| AP-03 | Custom features | 6 | Advanced | **Not started** |  |
+| AP-04 | MCP servers for agents | 4 | Advanced | **Not started** | Architecture idea: expose `Command` over MCP; not started. |
+| AP-05 | AI assistant | 7 | Optional | **Not started** |  |
+
+## User interface
+
+| ID | Feature | Research stage | Priority | Status | Notes |
+|---|---|---|---|---|---|
+| UI-01 | Workspaces and contextual environments | 2 | Essential | **Partially supported** | Design and Make workspaces. |
+| UI-02 | Toolbar, tabs, panels, marking menu, command search, shortcuts | 2 | Essential | **Partially supported** | Toolbar, menus, keyboard shortcuts. No marking menu or command search. |
+| UI-03 | Browser, timeline bar, canvas manipulators | 1 | Critical | **Partially supported** | Browser (origin, bodies, sketches), timeline with status colours, rollback marker, context menu. No canvas manipulators. |
+| UI-04 | Command dialogs with live preview | 1 | Critical | **Implemented** | Feature dialogs with live preview and expression evaluation; verified by screenshot (docs/screenshots/extrude.png). |
+| UI-05 | Preferences, units, materials, graphics, SpaceMouse | 2 | Important | **Partially supported** | Document units only. No preferences dialog or SpaceMouse. |

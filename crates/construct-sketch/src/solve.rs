@@ -46,7 +46,10 @@ pub struct SolveReport {
 
 impl SolveReport {
     pub fn ok(&self) -> bool {
-        matches!(self.status, SolveStatus::FullyConstrained | SolveStatus::UnderConstrained(_))
+        matches!(
+            self.status,
+            SolveStatus::FullyConstrained | SolveStatus::UnderConstrained(_)
+        )
     }
 }
 
@@ -85,7 +88,15 @@ impl Layout {
             }
         }
         let n = x.len();
-        (Layout { pt, fixed, radius, n }, x)
+        (
+            Layout {
+                pt,
+                fixed,
+                radius,
+                n,
+            },
+            x,
+        )
     }
     fn p(&self, x: &[f64], id: Id) -> [f64; 2] {
         match self.pt.get(&id) {
@@ -110,7 +121,10 @@ enum Row {
 
 impl<'s> System<'s> {
     fn eval(&self, x: &[f64]) -> DVector<f64> {
-        DVector::from_iterator(self.rows.len(), self.rows.iter().map(|(_, Row::Eq(f))| f(&self.lay, x)))
+        DVector::from_iterator(
+            self.rows.len(),
+            self.rows.iter().map(|(_, Row::Eq(f))| f(&self.lay, x)),
+        )
     }
 }
 
@@ -160,7 +174,10 @@ fn norm(a: [f64; 2]) -> f64 {
 
 macro_rules! row {
     ($rows:expr, $cid:expr, |$lay:ident, $x:ident| $body:expr) => {
-        $rows.push(($cid, Row::Eq(Box::new(move |$lay: &Layout, $x: &[f64]| $body))))
+        $rows.push((
+            $cid,
+            Row::Eq(Box::new(move |$lay: &Layout, $x: &[f64]| $body)),
+        ))
     };
 }
 
@@ -170,7 +187,8 @@ fn build<'s>(s: &'s Sketch2d, dims: &BTreeMap<Id, f64>) -> Result<System<'s>, St
     // Implicit: arc end points stay on the arc's circle.
     for c in &s.curves {
         if let Geom::Arc { c: cc, a, b } = c.geom {
-            row!(rows, 0, |l, x| dist(l.p(x, a), l.p(x, cc)) - dist(l.p(x, b), l.p(x, cc)));
+            row!(rows, 0, |l, x| dist(l.p(x, a), l.p(x, cc))
+                - dist(l.p(x, b), l.p(x, cc)));
         }
     }
     for con in &s.constraints {
@@ -187,11 +205,13 @@ fn build<'s>(s: &'s Sketch2d, dims: &BTreeMap<Id, f64>) -> Result<System<'s>, St
                     row!(rows, cid, |l, x| l.p(x, p)[1] - l.p(x, q)[1]);
                 } else {
                     let (pt, cv) = if s.point(p).is_some() { (p, q) } else { (q, p) };
-                    on_curve(s, &mut rows, cid, pt, cv).ok_or_else(|| bad("coincident needs a point"))?;
+                    on_curve(s, &mut rows, cid, pt, cv)
+                        .ok_or_else(|| bad("coincident needs a point"))?;
                 }
             }
             Kind::PointOnCurve(p, c) => {
-                on_curve(s, &mut rows, cid, p, c).ok_or_else(|| bad("point on curve needs a point and a curve"))?;
+                on_curve(s, &mut rows, cid, p, c)
+                    .ok_or_else(|| bad("point on curve needs a point and a curve"))?;
             }
             Kind::Horizontal(l) => {
                 let (a, b) = line_pts(s, l).ok_or_else(|| bad("horizontal needs a line"))?;
@@ -212,13 +232,19 @@ fn build<'s>(s: &'s Sketch2d, dims: &BTreeMap<Id, f64>) -> Result<System<'s>, St
                     let d2 = sub(l.p(x, b2), l.p(x, a2));
                     let n1 = norm(d1).max(1e-12);
                     // scaled to a length: the sideways deviation of l2 over its own length
-                    if par { cross(d1, d2) / n1 } else { dot(d1, d2) / n1 }
+                    if par {
+                        cross(d1, d2) / n1
+                    } else {
+                        dot(d1, d2) / n1
+                    }
                 });
             }
-            Kind::Tangent(c1, c2) => tangent(s, &mut rows, cid, c1, c2).ok_or_else(|| bad("tangent needs a line and a circle/arc, or two circles/arcs"))?,
+            Kind::Tangent(c1, c2) => tangent(s, &mut rows, cid, c1, c2)
+                .ok_or_else(|| bad("tangent needs a line and a circle/arc, or two circles/arcs"))?,
             Kind::Equal(c1, c2) => {
                 if let (Some((a1, b1)), Some((a2, b2))) = (line_pts(s, c1), line_pts(s, c2)) {
-                    row!(rows, cid, |l, x| dist(l.p(x, a1), l.p(x, b1)) - dist(l.p(x, a2), l.p(x, b2)));
+                    row!(rows, cid, |l, x| dist(l.p(x, a1), l.p(x, b1))
+                        - dist(l.p(x, a2), l.p(x, b2)));
                 } else if let (Some((_, r1)), Some((_, r2))) = (round_of(s, c1), round_of(s, c2)) {
                     row!(rows, cid, |l, x| r1.get(l, x) - r2.get(l, x));
                 } else {
@@ -226,20 +252,28 @@ fn build<'s>(s: &'s Sketch2d, dims: &BTreeMap<Id, f64>) -> Result<System<'s>, St
                 }
             }
             Kind::Concentric(c1, c2) => {
-                let (p1, _) = round_of(s, c1).ok_or_else(|| bad("concentric needs circles/arcs"))?;
-                let (p2, _) = round_of(s, c2).ok_or_else(|| bad("concentric needs circles/arcs"))?;
+                let (p1, _) =
+                    round_of(s, c1).ok_or_else(|| bad("concentric needs circles/arcs"))?;
+                let (p2, _) =
+                    round_of(s, c2).ok_or_else(|| bad("concentric needs circles/arcs"))?;
                 row!(rows, cid, |l, x| l.p(x, p1)[0] - l.p(x, p2)[0]);
                 row!(rows, cid, |l, x| l.p(x, p1)[1] - l.p(x, p2)[1]);
             }
             Kind::Midpoint(p, ln) => {
-                let (a, b) = line_pts(s, ln).ok_or_else(|| bad("midpoint needs a point and a line"))?;
-                row!(rows, cid, |l, x| l.p(x, p)[0] - 0.5 * (l.p(x, a)[0] + l.p(x, b)[0]));
-                row!(rows, cid, |l, x| l.p(x, p)[1] - 0.5 * (l.p(x, a)[1] + l.p(x, b)[1]));
+                let (a, b) =
+                    line_pts(s, ln).ok_or_else(|| bad("midpoint needs a point and a line"))?;
+                row!(rows, cid, |l, x| l.p(x, p)[0]
+                    - 0.5 * (l.p(x, a)[0] + l.p(x, b)[0]));
+                row!(rows, cid, |l, x| l.p(x, p)[1]
+                    - 0.5 * (l.p(x, a)[1] + l.p(x, b)[1]));
             }
             Kind::Symmetric(p, q, ln) => {
                 let (a, b) = line_pts(s, ln).ok_or_else(|| bad("symmetric needs a line"))?;
                 row!(rows, cid, |l, x| {
-                    let m = [(l.p(x, p)[0] + l.p(x, q)[0]) / 2.0, (l.p(x, p)[1] + l.p(x, q)[1]) / 2.0];
+                    let m = [
+                        (l.p(x, p)[0] + l.p(x, q)[0]) / 2.0,
+                        (l.p(x, p)[1] + l.p(x, q)[1]) / 2.0,
+                    ];
                     point_line_signed(m, l.p(x, a), l.p(x, b))
                 });
                 row!(rows, cid, |l, x| {
@@ -262,7 +296,13 @@ fn build<'s>(s: &'s Sketch2d, dims: &BTreeMap<Id, f64>) -> Result<System<'s>, St
             Kind::PointLineDistance { p, l: ln, .. } => {
                 let (a, b) = line_pts(s, ln).ok_or_else(|| bad("distance to line needs a line"))?;
                 let v = dims[&cid];
-                row!(rows, cid, |l, x| point_line_signed(l.p(x, p), l.p(x, a), l.p(x, b)).abs() - v);
+                row!(rows, cid, |l, x| point_line_signed(
+                    l.p(x, p),
+                    l.p(x, a),
+                    l.p(x, b)
+                )
+                .abs()
+                    - v);
             }
             Kind::Length { l: ln, .. } => {
                 let (a, b) = line_pts(s, ln).ok_or_else(|| bad("length needs a line"))?;
@@ -270,7 +310,11 @@ fn build<'s>(s: &'s Sketch2d, dims: &BTreeMap<Id, f64>) -> Result<System<'s>, St
                 row!(rows, cid, |l, x| dist(l.p(x, a), l.p(x, b)) - v);
             }
             Kind::Radius { c, .. } | Kind::Diameter { c, .. } => {
-                let k = if matches!(con.kind, Kind::Diameter { .. }) { 2.0 } else { 1.0 };
+                let k = if matches!(con.kind, Kind::Diameter { .. }) {
+                    2.0
+                } else {
+                    1.0
+                };
                 let (_, r) = round_of(s, c).ok_or_else(|| bad("radius needs a circle or arc"))?;
                 let v = dims[&cid];
                 row!(rows, cid, |l, x| k * r.get(l, x) - v);
@@ -296,12 +340,17 @@ fn build<'s>(s: &'s Sketch2d, dims: &BTreeMap<Id, f64>) -> Result<System<'s>, St
 fn on_curve(s: &Sketch2d, rows: &mut Vec<(Id, Row)>, cid: Id, p: Id, c: Id) -> Option<()> {
     s.point(p)?;
     match s.curve(c)?.geom {
-        Geom::Line { a, b } => row!(rows, cid, |l, x| point_line_signed(l.p(x, p), l.p(x, a), l.p(x, b))),
+        Geom::Line { a, b } => row!(rows, cid, |l, x| point_line_signed(
+            l.p(x, p),
+            l.p(x, a),
+            l.p(x, b)
+        )),
         Geom::Circle { c: cc, .. } => {
             let r = Radius::Var(c);
             row!(rows, cid, |l, x| dist(l.p(x, p), l.p(x, cc)) - r.get(l, x))
         }
-        Geom::Arc { c: cc, a, .. } => row!(rows, cid, |l, x| dist(l.p(x, p), l.p(x, cc)) - dist(l.p(x, a), l.p(x, cc))),
+        Geom::Arc { c: cc, a, .. } => row!(rows, cid, |l, x| dist(l.p(x, p), l.p(x, cc))
+            - dist(l.p(x, a), l.p(x, cc))),
     }
     Some(())
 }
@@ -310,9 +359,20 @@ fn tangent(s: &Sketch2d, rows: &mut Vec<(Id, Row)>, cid: Id, c1: Id, c2: Id) -> 
     let lay0 = Layout::new(s);
     let x0 = lay0.1;
     let lay0 = lay0.0;
-    match (line_pts(s, c1), line_pts(s, c2), round_of(s, c1), round_of(s, c2)) {
+    match (
+        line_pts(s, c1),
+        line_pts(s, c2),
+        round_of(s, c1),
+        round_of(s, c2),
+    ) {
         (Some((a, b)), None, None, Some((cc, r))) | (None, Some((a, b)), Some((cc, r)), None) => {
-            row!(rows, cid, |l, x| point_line_signed(l.p(x, cc), l.p(x, a), l.p(x, b)).abs() - r.get(l, x));
+            row!(rows, cid, |l, x| point_line_signed(
+                l.p(x, cc),
+                l.p(x, a),
+                l.p(x, b)
+            )
+            .abs()
+                - r.get(l, x));
         }
         (None, None, Some((p1, r1)), Some((p2, r2))) => {
             // internal or external tangency, chosen from the current configuration
@@ -320,7 +380,11 @@ fn tangent(s: &Sketch2d, rows: &mut Vec<(Id, Row)>, cid: Id, c1: Id, c2: Id) -> 
             let internal = d < r1.get(&lay0, &x0).max(r2.get(&lay0, &x0));
             row!(rows, cid, |l, x| {
                 let d = dist(l.p(x, p1), l.p(x, p2));
-                if internal { d - (r1.get(l, x) - r2.get(l, x)).abs() } else { d - (r1.get(l, x) + r2.get(l, x)) }
+                if internal {
+                    d - (r1.get(l, x) - r2.get(l, x)).abs()
+                } else {
+                    d - (r1.get(l, x) + r2.get(l, x))
+                }
             });
         }
         _ => return None,
@@ -351,7 +415,12 @@ fn jacobian(sys: &System, x: &[f64], r0: &DVector<f64>) -> DMatrix<f64> {
 }
 
 /// Levenberg–Marquardt on residuals `f`, starting at `x`. Returns iterations used.
-fn lm(f: &dyn Fn(&[f64]) -> DVector<f64>, jac: &dyn Fn(&[f64], &DVector<f64>) -> DMatrix<f64>, x: &mut Vec<f64>, tol: f64) -> usize {
+fn lm(
+    f: &dyn Fn(&[f64]) -> DVector<f64>,
+    jac: &dyn Fn(&[f64], &DVector<f64>) -> DMatrix<f64>,
+    x: &mut Vec<f64>,
+    tol: f64,
+) -> usize {
     let mut r = f(x);
     let mut cost = r.norm_squared();
     let mut lambda = 1e-6;
@@ -521,7 +590,8 @@ fn solve_inner(s: &mut Sketch2d, eval: DimEval, drag: Option<(Id, [f64; 2])>) ->
                 determined_points.insert(p.id);
             }
             Some(Some((i, j))) => {
-                let free = (0..null.ncols()).any(|k| null[(*i, k)].abs() > 1e-6 || null[(*j, k)].abs() > 1e-6);
+                let free = (0..null.ncols())
+                    .any(|k| null[(*i, k)].abs() > 1e-6 || null[(*j, k)].abs() > 1e-6);
                 if !free {
                     determined_points.insert(p.id);
                 }
@@ -538,7 +608,16 @@ fn solve_inner(s: &mut Sketch2d, eval: DimEval, drag: Option<(Id, [f64; 2])>) ->
     } else {
         SolveStatus::UnderConstrained(dof)
     };
-    SolveReport { status, dof, conflicting, redundant_equations, dimension_errors, determined_points, iterations, max_residual }
+    SolveReport {
+        status,
+        dof,
+        conflicting,
+        redundant_equations,
+        dimension_errors,
+        determined_points,
+        iterations,
+        max_residual,
+    }
 }
 
 /// Numerical rank of `j` and an orthonormal basis of its null space (as columns).
@@ -562,7 +641,11 @@ fn rank_and_null(j: &DMatrix<f64>) -> (usize, DMatrix<f64>) {
             null_cols.push(vt.row(k).transpose());
         }
     }
-    let null = if null_cols.is_empty() { DMatrix::zeros(n, 0) } else { DMatrix::from_columns(&null_cols) };
+    let null = if null_cols.is_empty() {
+        DMatrix::zeros(n, 0)
+    } else {
+        DMatrix::from_columns(&null_cols)
+    };
     (rank, null)
 }
 
@@ -574,9 +657,16 @@ mod tests {
     fn mm(t: &str, angle: bool) -> Result<f64, String> {
         let t = t.trim();
         if angle {
-            t.trim_end_matches("deg").trim().parse::<f64>().map(|v| v.to_radians()).map_err(|e| e.to_string())
+            t.trim_end_matches("deg")
+                .trim()
+                .parse::<f64>()
+                .map(|v| v.to_radians())
+                .map_err(|e| e.to_string())
         } else {
-            t.trim_end_matches("mm").trim().parse::<f64>().map_err(|e| e.to_string())
+            t.trim_end_matches("mm")
+                .trim()
+                .parse::<f64>()
+                .map_err(|e| e.to_string())
         }
     }
 
@@ -586,13 +676,22 @@ mod tests {
         let l = s.add_rectangle([1.0, 1.0], [9.0, 6.0]);
         let (a, _) = line_pts(&s, l[0]).unwrap();
         s.point_mut(a).unwrap().fixed = true;
-        s.constrain(Length { l: l[0], value: "40 mm".into() });
-        s.constrain(Length { l: l[1], value: "25".into() });
+        s.constrain(Length {
+            l: l[0],
+            value: "40 mm".into(),
+        });
+        s.constrain(Length {
+            l: l[1],
+            value: "25".into(),
+        });
         let rep = solve(&mut s, &mm);
         assert_eq!(rep.status, SolveStatus::FullyConstrained, "{rep:?}");
         let (_, b) = line_pts(&s, l[1]).unwrap();
         let pb = s.pos(b).unwrap();
-        assert!((pb[0] - 41.0).abs() < 1e-8 && (pb[1] - 26.0).abs() < 1e-8, "{pb:?}");
+        assert!(
+            (pb[0] - 41.0).abs() < 1e-8 && (pb[1] - 26.0).abs() < 1e-8,
+            "{pb:?}"
+        );
         assert_eq!(rep.determined_points.len(), 4);
     }
 
@@ -603,7 +702,10 @@ mod tests {
         let rep = solve(&mut s, &mm);
         // 4 points × 2 = 8 vars, 4 constraints → 4 DOF (x, y, width, height)
         assert_eq!(rep.status, SolveStatus::UnderConstrained(4));
-        s.constrain(Length { l: l[0], value: "10".into() });
+        s.constrain(Length {
+            l: l[0],
+            value: "10".into(),
+        });
         assert_eq!(solve(&mut s, &mm).dof, 3);
     }
 
@@ -614,7 +716,10 @@ mod tests {
         s.point_mut(a).unwrap().fixed = true;
         s.constrain(Horizontal(l));
         s.constrain(Vertical(l));
-        let len = s.constrain(Length { l, value: "10".into() });
+        let len = s.constrain(Length {
+            l,
+            value: "10".into(),
+        });
         let rep = solve(&mut s, &mm);
         assert_eq!(rep.status, SolveStatus::Conflicting);
         assert!(!rep.conflicting.is_empty());
@@ -628,14 +733,28 @@ mod tests {
         let (p0, p1) = line_pts(&s, ls[0]).unwrap();
         s.point_mut(p0).unwrap().fixed = true;
         s.constrain(Horizontal(ls[0]));
-        s.constrain(Length { l: ls[0], value: "3".into() });
-        s.constrain(Length { l: ls[1], value: "5".into() });
-        s.constrain(Angle { l1: ls[0], l2: ls[2], value: "90 deg".into() });
+        s.constrain(Length {
+            l: ls[0],
+            value: "3".into(),
+        });
+        s.constrain(Length {
+            l: ls[1],
+            value: "5".into(),
+        });
+        s.constrain(Angle {
+            l1: ls[0],
+            l2: ls[2],
+            value: "90 deg".into(),
+        });
         let rep = solve(&mut s, &mm);
         assert_eq!(rep.status, SolveStatus::FullyConstrained, "{rep:?}");
         let (_, p2) = line_pts(&s, ls[1]).unwrap();
         let q = s.pos(p2).unwrap();
-        assert!((q[0] - 0.0).abs() < 1e-7 && (q[1] - 4.0).abs() < 1e-7, "{q:?} {:?}", s.pos(p1));
+        assert!(
+            (q[0] - 0.0).abs() < 1e-7 && (q[1] - 4.0).abs() < 1e-7,
+            "{q:?} {:?}",
+            s.pos(p1)
+        );
     }
 
     #[test]
@@ -649,7 +768,9 @@ mod tests {
         s.constrain(Tangent(l, c));
         let rep = solve(&mut s, &mm);
         assert!(rep.ok(), "{rep:?}");
-        let Geom::Circle { r, .. } = s.curve(c).unwrap().geom else { panic!() };
+        let Geom::Circle { r, .. } = s.curve(c).unwrap().geom else {
+            panic!()
+        };
         assert!((r - 7.0).abs() < 1e-8);
         assert_eq!(rep.status, SolveStatus::FullyConstrained);
     }
@@ -658,10 +779,15 @@ mod tests {
     fn arc_endpoints_stay_on_circle_and_symmetry() {
         let mut s = Sketch2d::default();
         let arc = s.add_arc([0.0, 0.0], 10.0, 0.0, 1.5);
-        s.constrain(crate::Kind::Radius { c: arc, value: "12".into() });
+        s.constrain(crate::Kind::Radius {
+            c: arc,
+            value: "12".into(),
+        });
         let rep = solve(&mut s, &mm);
         assert!(rep.ok(), "{rep:?}");
-        let Geom::Arc { c, a, b } = s.curve(arc).unwrap().geom else { panic!() };
+        let Geom::Arc { c, a, b } = s.curve(arc).unwrap().geom else {
+            panic!()
+        };
         let (pc, pa, pb) = (s.pos(c).unwrap(), s.pos(a).unwrap(), s.pos(b).unwrap());
         assert!((dist(pc, pa) - 12.0).abs() < 1e-8 && (dist(pc, pb) - 12.0).abs() < 1e-8);
 
@@ -684,8 +810,14 @@ mod tests {
         let l = s.add_rectangle([0.0, 0.0], [10.0, 10.0]);
         let (a, _) = line_pts(&s, l[0]).unwrap();
         s.point_mut(a).unwrap().fixed = true;
-        let w = s.constrain(Length { l: l[0], value: "10".into() });
-        s.constrain(Length { l: l[1], value: "10".into() });
+        let w = s.constrain(Length {
+            l: l[0],
+            value: "10".into(),
+        });
+        s.constrain(Length {
+            l: l[1],
+            value: "10".into(),
+        });
         solve(&mut s, &mm);
         if let Some(c) = s.constraints.iter_mut().find(|c| c.id == w) {
             *c.kind.value_text_mut().unwrap() = "55".into();
@@ -700,7 +832,10 @@ mod tests {
     fn bad_dimension_expression_is_reported_not_fatal() {
         let mut s = Sketch2d::default();
         let (l, _, _) = s.add_line_xy([0.0, 0.0], [10.0, 0.0]);
-        s.constrain(Length { l, value: "oops".into() });
+        s.constrain(Length {
+            l,
+            value: "oops".into(),
+        });
         let rep = solve(&mut s, &mm);
         assert_eq!(rep.status, SolveStatus::InvalidDimension);
         assert_eq!(rep.dimension_errors.len(), 1);
@@ -711,10 +846,16 @@ mod tests {
         let mut s = Sketch2d::default();
         let (l, a, b) = s.add_line_xy([0.0, 0.0], [10.0, 0.0]);
         s.point_mut(a).unwrap().fixed = true;
-        s.constrain(Length { l, value: "10".into() });
+        s.constrain(Length {
+            l,
+            value: "10".into(),
+        });
         let rep = solve_drag(&mut s, &mm, b, [0.0, 20.0]);
         assert!(rep.ok());
         let pb = s.pos(b).unwrap();
-        assert!((pb[0]).abs() < 1e-3 && (pb[1] - 10.0).abs() < 1e-3, "{pb:?}");
+        assert!(
+            (pb[0]).abs() < 1e-3 && (pb[1] - 10.0).abs() < 1e-3,
+            "{pb:?}"
+        );
     }
 }

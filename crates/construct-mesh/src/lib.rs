@@ -25,11 +25,21 @@ impl TriMesh {
             let p = self.positions[k as usize];
             DVec3::new(p[0] as f64, p[1] as f64, p[2] as f64)
         };
-        [v(self.indices[3 * i]), v(self.indices[3 * i + 1]), v(self.indices[3 * i + 2])]
+        [
+            v(self.indices[3 * i]),
+            v(self.indices[3 * i + 1]),
+            v(self.indices[3 * i + 2]),
+        ]
     }
     /// Merges vertices closer than `eps` (exact float equality when `eps` is 0).
     pub fn welded(&self, eps: f32) -> TriMesh {
-        let q = |v: f32| if eps > 0.0 { (v / eps).round() as i64 } else { v.to_bits() as i64 };
+        let q = |v: f32| {
+            if eps > 0.0 {
+                (v / eps).round() as i64
+            } else {
+                v.to_bits() as i64
+            }
+        };
         let mut map: HashMap<(i64, i64, i64), u32> = HashMap::new();
         let mut out = TriMesh::default();
         let mut remap = Vec::with_capacity(self.positions.len());
@@ -48,10 +58,18 @@ impl TriMesh {
         if self.indices.len() % 3 != 0 {
             return Err("index count is not a multiple of 3".into());
         }
-        if let Some(bad) = self.indices.iter().find(|i| **i as usize >= self.positions.len()) {
+        if let Some(bad) = self
+            .indices
+            .iter()
+            .find(|i| **i as usize >= self.positions.len())
+        {
             return Err(format!("index {bad} is out of range"));
         }
-        if self.positions.iter().any(|p| p.iter().any(|v| !v.is_finite())) {
+        if self
+            .positions
+            .iter()
+            .any(|p| p.iter().any(|v| !v.is_finite()))
+        {
             return Err("the mesh has non-finite coordinates".into());
         }
         Ok(())
@@ -65,11 +83,20 @@ pub fn read_stl(bytes: &[u8]) -> Result<TriMesh, String> {
     if bytes.len() >= 84 {
         let n = u32::from_le_bytes([bytes[80], bytes[81], bytes[82], bytes[83]]) as usize;
         if n <= MAX_TRIANGLES && 84 + n * 50 == bytes.len() {
-            let mut m = TriMesh { positions: Vec::with_capacity(n * 3), indices: Vec::with_capacity(n * 3) };
+            let mut m = TriMesh {
+                positions: Vec::with_capacity(n * 3),
+                indices: Vec::with_capacity(n * 3),
+            };
             for t in 0..n {
                 let o = 84 + t * 50 + 12;
                 for v in 0..3 {
-                    let f = |k: usize| f32::from_le_bytes(bytes[o + v * 12 + k * 4..o + v * 12 + k * 4 + 4].try_into().unwrap());
+                    let f = |k: usize| {
+                        f32::from_le_bytes(
+                            bytes[o + v * 12 + k * 4..o + v * 12 + k * 4 + 4]
+                                .try_into()
+                                .unwrap(),
+                        )
+                    };
                     m.positions.push([f(0), f(1), f(2)]);
                     m.indices.push((t * 3 + v) as u32);
                 }
@@ -79,7 +106,8 @@ pub fn read_stl(bytes: &[u8]) -> Result<TriMesh, String> {
             return Ok(m);
         }
     }
-    let text = std::str::from_utf8(bytes).map_err(|_| "not a valid STL file (binary size mismatch, and not text)".to_string())?;
+    let text = std::str::from_utf8(bytes)
+        .map_err(|_| "not a valid STL file (binary size mismatch, and not text)".to_string())?;
     if !text.trim_start().starts_with("solid") {
         return Err("not a valid STL file".into());
     }
@@ -91,7 +119,10 @@ pub fn read_stl(bytes: &[u8]) -> Result<TriMesh, String> {
             Some("vertex") => {
                 let mut v = [0f32; 3];
                 for c in &mut v {
-                    *c = it.next().and_then(|s| s.parse().ok()).ok_or_else(|| format!("line {}: bad vertex", ln + 1))?;
+                    *c = it
+                        .next()
+                        .and_then(|s| s.parse().ok())
+                        .ok_or_else(|| format!("line {}: bad vertex", ln + 1))?;
                 }
                 cur.push(v);
             }
@@ -153,9 +184,17 @@ pub fn write_stl_ascii(m: &TriMesh, name: &str) -> String {
     for i in 0..m.triangle_count() {
         let t = m.tri(i);
         let n = normal(&t);
-        let _ = writeln!(s, "  facet normal {:e} {:e} {:e}\n    outer loop", n.x, n.y, n.z);
+        let _ = writeln!(
+            s,
+            "  facet normal {:e} {:e} {:e}\n    outer loop",
+            n.x, n.y, n.z
+        );
         for v in t {
-            let _ = writeln!(s, "      vertex {:e} {:e} {:e}", v.x as f32, v.y as f32, v.z as f32);
+            let _ = writeln!(
+                s,
+                "      vertex {:e} {:e} {:e}",
+                v.x as f32, v.y as f32, v.z as f32
+            );
         }
         s.push_str("    endloop\n  endfacet\n");
     }
@@ -166,7 +205,8 @@ pub fn write_stl_ascii(m: &TriMesh, name: &str) -> String {
 // ---- OBJ --------------------------------------------------------------------------------
 
 pub fn read_obj(bytes: &[u8]) -> Result<TriMesh, String> {
-    let text = std::str::from_utf8(bytes).map_err(|_| "the OBJ file is not UTF-8 text".to_string())?;
+    let text =
+        std::str::from_utf8(bytes).map_err(|_| "the OBJ file is not UTF-8 text".to_string())?;
     let mut m = TriMesh::default();
     for (ln, line) in text.lines().enumerate() {
         let mut it = line.split_whitespace();
@@ -174,7 +214,10 @@ pub fn read_obj(bytes: &[u8]) -> Result<TriMesh, String> {
             Some("v") => {
                 let mut v = [0f32; 3];
                 for c in &mut v {
-                    *c = it.next().and_then(|s| s.parse().ok()).ok_or_else(|| format!("line {}: bad vertex", ln + 1))?;
+                    *c = it
+                        .next()
+                        .and_then(|s| s.parse().ok())
+                        .ok_or_else(|| format!("line {}: bad vertex", ln + 1))?;
                 }
                 m.positions.push(v);
             }
@@ -182,7 +225,11 @@ pub fn read_obj(bytes: &[u8]) -> Result<TriMesh, String> {
                 let n = m.positions.len() as i64;
                 let idx: Result<Vec<u32>, String> = it
                     .map(|tok| {
-                        let i: i64 = tok.split('/').next().and_then(|s| s.parse().ok()).ok_or_else(|| format!("line {}: bad face index", ln + 1))?;
+                        let i: i64 = tok
+                            .split('/')
+                            .next()
+                            .and_then(|s| s.parse().ok())
+                            .ok_or_else(|| format!("line {}: bad face index", ln + 1))?;
                         let k = if i < 0 { n + i } else { i - 1 };
                         if k < 0 || k >= n {
                             return Err(format!("line {}: face index {i} out of range", ln + 1));
@@ -212,7 +259,10 @@ pub fn read_obj(bytes: &[u8]) -> Result<TriMesh, String> {
 }
 
 pub fn write_obj(m: &TriMesh, name: &str) -> String {
-    let mut s = format!("# Construct\no {}\n", name.replace(char::is_whitespace, "_"));
+    let mut s = format!(
+        "# Construct\no {}\n",
+        name.replace(char::is_whitespace, "_")
+    );
     for p in &m.positions {
         let _ = writeln!(s, "v {} {} {}", p[0], p[1], p[2]);
     }
@@ -230,7 +280,9 @@ pub fn read_any(name: &str, bytes: &[u8]) -> Result<TriMesh, String> {
     } else if lower.ends_with(".obj") {
         read_obj(bytes)
     } else {
-        Err(format!("{name}: unsupported mesh format (STL and OBJ are read here; 3MF via construct-io)"))
+        Err(format!(
+            "{name}: unsupported mesh format (STL and OBJ are read here; 3MF via construct-io)"
+        ))
     }
 }
 
@@ -270,7 +322,11 @@ impl Analysis {
 /// support, measured from vertical (45° is typical); the build plate is the lowest Z.
 pub fn analyse(m: &TriMesh, overhang_deg: f64) -> Analysis {
     let w = m.welded(1e-5);
-    let mut a = Analysis { triangles: w.triangle_count(), vertices: w.positions.len(), ..Default::default() };
+    let mut a = Analysis {
+        triangles: w.triangle_count(),
+        vertices: w.positions.len(),
+        ..Default::default()
+    };
     let mut edges: HashMap<(u32, u32), (u32, i32)> = HashMap::new();
     let (mut mn, mut mx) = (DVec3::splat(f64::INFINITY), DVec3::splat(f64::NEG_INFINITY));
     for p in &w.positions {
@@ -385,7 +441,9 @@ pub fn repair(m: &TriMesh) -> TriMesh {
             let t = tris[i];
             for k in 0..3 {
                 let (u, v) = (t[k], t[(k + 1) % 3]);
-                let Some(ns) = by_edge.get(&(u.min(v), u.max(v))) else { continue };
+                let Some(ns) = by_edge.get(&(u.min(v), u.max(v))) else {
+                    continue;
+                };
                 if ns.len() != 2 {
                     continue;
                 }
@@ -465,7 +523,9 @@ pub fn section_z(m: &TriMesh, h: f64) -> Vec<Vec<[f64; 2]>> {
         let mut line = vec![segs[i].0, segs[i].1];
         loop {
             let end = *line.last().unwrap();
-            let next = starts.get(&key(end)).and_then(|v| v.iter().copied().find(|j| !used[*j]));
+            let next = starts
+                .get(&key(end))
+                .and_then(|v| v.iter().copied().find(|j| !used[*j]));
             let Some(j) = next else { break };
             used[j] = true;
             let (a, b) = segs[j];
@@ -481,9 +541,28 @@ mod tests {
     use super::*;
 
     fn cube() -> TriMesh {
-        let p = [[0., 0., 0.], [10., 0., 0.], [10., 10., 0.], [0., 10., 0.], [0., 0., 10.], [10., 0., 10.], [10., 10., 10.], [0., 10., 10.]];
-        let f: [[u32; 4]; 6] = [[0, 3, 2, 1], [4, 5, 6, 7], [0, 1, 5, 4], [1, 2, 6, 5], [2, 3, 7, 6], [3, 0, 4, 7]];
-        let mut m = TriMesh { positions: p.to_vec(), indices: vec![] };
+        let p = [
+            [0., 0., 0.],
+            [10., 0., 0.],
+            [10., 10., 0.],
+            [0., 10., 0.],
+            [0., 0., 10.],
+            [10., 0., 10.],
+            [10., 10., 10.],
+            [0., 10., 10.],
+        ];
+        let f: [[u32; 4]; 6] = [
+            [0, 3, 2, 1],
+            [4, 5, 6, 7],
+            [0, 1, 5, 4],
+            [1, 2, 6, 5],
+            [2, 3, 7, 6],
+            [3, 0, 4, 7],
+        ];
+        let mut m = TriMesh {
+            positions: p.to_vec(),
+            indices: vec![],
+        };
         for q in f {
             m.indices.extend([q[0], q[1], q[2], q[0], q[2], q[3]]);
         }
@@ -549,8 +628,17 @@ mod tests {
         let s = section_z(&cube(), 5.0);
         assert_eq!(s.len(), 1);
         let l = &s[0];
-        assert!((l[0][0] - l[l.len() - 1][0]).abs() < 1e-9 && (l[0][1] - l[l.len() - 1][1]).abs() < 1e-9, "closed");
-        let area: f64 = l.windows(2).map(|w| w[0][0] * w[1][1] - w[1][0] * w[0][1]).sum::<f64>().abs() / 2.0;
+        assert!(
+            (l[0][0] - l[l.len() - 1][0]).abs() < 1e-9
+                && (l[0][1] - l[l.len() - 1][1]).abs() < 1e-9,
+            "closed"
+        );
+        let area: f64 = l
+            .windows(2)
+            .map(|w| w[0][0] * w[1][1] - w[1][0] * w[0][1])
+            .sum::<f64>()
+            .abs()
+            / 2.0;
         assert!((area - 100.0).abs() < 1e-9);
     }
 }

@@ -51,7 +51,10 @@ pub struct SketchEdit {
 pub const SNAP_PX: f64 = 9.0;
 
 fn eval_fn(ev: &Evaluated) -> impl Fn(&str, bool) -> Result<f64, String> + '_ {
-    move |t: &str, angle: bool| ev.eval_field(t, if angle { Dim::ANGLE } else { Dim::LENGTH }).map_err(|e| e.to_string())
+    move |t: &str, angle: bool| {
+        ev.eval_field(t, if angle { Dim::ANGLE } else { Dim::LENGTH })
+            .map_err(|e| e.to_string())
+    }
 }
 
 pub fn fmt_len(v: f64) -> String {
@@ -92,7 +95,8 @@ impl SketchEdit {
 
     pub fn to_screen(&self, cam: &Camera, size: DVec2, origin: Pos2, p: [f64; 2]) -> Option<Pos2> {
         let w = self.frame.to_world(DVec2::new(p[0], p[1]));
-        cam.project(w, size).map(|s| Pos2::new(origin.x + s.x as f32, origin.y + s.y as f32))
+        cam.project(w, size)
+            .map(|s| Pos2::new(origin.x + s.x as f32, origin.y + s.y as f32))
     }
 
     /// The cursor on the sketch plane.
@@ -125,11 +129,18 @@ impl SketchEdit {
     fn curve_px_dist(&self, cam: &Camera, size: DVec2, px: DVec2, c: &SCurve) -> f64 {
         let pts = self.curve_poly(c);
         let mut best = f64::INFINITY;
-        let proj: Vec<Option<DVec2>> = pts.iter().map(|p| cam.project(self.frame.to_world(DVec2::new(p[0], p[1])), size)).collect();
+        let proj: Vec<Option<DVec2>> = pts
+            .iter()
+            .map(|p| cam.project(self.frame.to_world(DVec2::new(p[0], p[1])), size))
+            .collect();
         for w in proj.windows(2) {
             if let (Some(a), Some(b)) = (w[0], w[1]) {
                 let ab = b - a;
-                let t = if ab.length_squared() > 0.0 { ((px - a).dot(ab) / ab.length_squared()).clamp(0.0, 1.0) } else { 0.0 };
+                let t = if ab.length_squared() > 0.0 {
+                    ((px - a).dot(ab) / ab.length_squared()).clamp(0.0, 1.0)
+                } else {
+                    0.0
+                };
                 best = best.min((a + ab * t - px).length());
             }
         }
@@ -142,13 +153,19 @@ impl SketchEdit {
             Geom::Line { a, b } => vec![s.pos(a).unwrap_or_default(), s.pos(b).unwrap_or_default()],
             Geom::Circle { c: cc, r } => {
                 let p = s.pos(cc).unwrap_or_default();
-                (0..=72).map(|i| {
-                    let t = i as f64 / 72.0 * std::f64::consts::TAU;
-                    [p[0] + r * t.cos(), p[1] + r * t.sin()]
-                }).collect()
+                (0..=72)
+                    .map(|i| {
+                        let t = i as f64 / 72.0 * std::f64::consts::TAU;
+                        [p[0] + r * t.cos(), p[1] + r * t.sin()]
+                    })
+                    .collect()
             }
             Geom::Arc { c: cc, a, b } => {
-                let (pc, pa, pb) = (s.pos(cc).unwrap_or_default(), s.pos(a).unwrap_or_default(), s.pos(b).unwrap_or_default());
+                let (pc, pa, pb) = (
+                    s.pos(cc).unwrap_or_default(),
+                    s.pos(a).unwrap_or_default(),
+                    s.pos(b).unwrap_or_default(),
+                );
                 let r = ((pa[0] - pc[0]).powi(2) + (pa[1] - pc[1]).powi(2)).sqrt();
                 let t0 = (pa[1] - pc[1]).atan2(pa[0] - pc[0]);
                 let mut t1 = (pb[1] - pc[1]).atan2(pb[0] - pc[0]);
@@ -156,10 +173,12 @@ impl SketchEdit {
                     t1 += std::f64::consts::TAU;
                 }
                 let n = (((t1 - t0) / std::f64::consts::TAU) * 72.0).ceil().max(4.0) as usize;
-                (0..=n).map(|i| {
-                    let t = t0 + (t1 - t0) * i as f64 / n as f64;
-                    [pc[0] + r * t.cos(), pc[1] + r * t.sin()]
-                }).collect()
+                (0..=n)
+                    .map(|i| {
+                        let t = t0 + (t1 - t0) * i as f64 / n as f64;
+                        [pc[0] + r * t.cos(), pc[1] + r * t.sin()]
+                    })
+                    .collect()
             }
         }
     }
@@ -183,8 +202,17 @@ impl SketchEdit {
     }
 
     /// Handles a click on the sketch plane. Returns true when the sketch changed.
-    pub fn click(&mut self, cam: &Camera, size: DVec2, px: DVec2, shift: bool, ev: &Evaluated) -> bool {
-        let Some(p) = self.to_plane(cam, size, px) else { return false };
+    pub fn click(
+        &mut self,
+        cam: &Camera,
+        size: DVec2,
+        px: DVec2,
+        shift: bool,
+        ev: &Evaluated,
+    ) -> bool {
+        let Some(p) = self.to_plane(cam, size, px) else {
+            return false;
+        };
         let snap = self.nearest_point(cam, size, px);
         let sp = snap.and_then(|id| self.sketch.pos(id)).unwrap_or(p);
         match self.tool {
@@ -263,7 +291,8 @@ impl SketchEdit {
                     }
                     let lines = self.sketch.add_rectangle(p0, p1);
                     if let Some(s0) = s0
-                        && let Some(Geom::Line { a, .. }) = self.sketch.curve(lines[0]).map(|c| c.geom.clone())
+                        && let Some(Geom::Line { a, .. }) =
+                            self.sketch.curve(lines[0]).map(|c| c.geom.clone())
                     {
                         self.sketch.constrain(Kind::Coincident(a, s0));
                     }
@@ -300,7 +329,12 @@ impl SketchEdit {
                 let a0 = (a[1] - c[1]).atan2(a[0] - c[0]);
                 let a1 = (b[1] - c[1]).atan2(b[0] - c[0]);
                 let id = self.sketch.add_arc(c, r, a0, a1);
-                if let Some(Geom::Arc { c: pc, a: pa, b: pb }) = self.sketch.curve(id).map(|c| c.geom.clone()) {
+                if let Some(Geom::Arc {
+                    c: pc,
+                    a: pa,
+                    b: pb,
+                }) = self.sketch.curve(id).map(|c| c.geom.clone())
+                {
                     for (new, snapped) in [(pc, ids[0]), (pa, ids[1]), (pb, ids[2])] {
                         if let Some(s) = snapped {
                             self.sketch.constrain(Kind::Coincident(new, s));
@@ -321,7 +355,9 @@ impl SketchEdit {
 
     pub fn drag_to(&mut self, cam: &Camera, size: DVec2, px: DVec2, ev: &Evaluated) -> bool {
         let Some(id) = self.drag else { return false };
-        let Some(p) = self.to_plane(cam, size, px) else { return false };
+        let Some(p) = self.to_plane(cam, size, px) else {
+            return false;
+        };
         let f = eval_fn(ev);
         self.report = Some(solve::solve_drag(&mut self.sketch, &f, id, p));
         true
@@ -364,10 +400,16 @@ impl SketchEdit {
     }
 
     fn is_line(&self, id: Id) -> bool {
-        matches!(self.sketch.curve(id).map(|c| &c.geom), Some(Geom::Line { .. }))
+        matches!(
+            self.sketch.curve(id).map(|c| &c.geom),
+            Some(Geom::Line { .. })
+        )
     }
     fn is_round(&self, id: Id) -> bool {
-        matches!(self.sketch.curve(id).map(|c| &c.geom), Some(Geom::Circle { .. } | Geom::Arc { .. }))
+        matches!(
+            self.sketch.curve(id).map(|c| &c.geom),
+            Some(Geom::Circle { .. } | Geom::Arc { .. })
+        )
     }
 
     /// Constraint buttons available for the current selection.
@@ -386,7 +428,9 @@ impl SketchEdit {
                     v.push(("Midpoint", Kind::Midpoint(p[0], c[0])));
                 }
             }
-            (2, 1) if self.is_line(c[0]) => v.push(("Symmetric", Kind::Symmetric(p[0], p[1], c[0]))),
+            (2, 1) if self.is_line(c[0]) => {
+                v.push(("Symmetric", Kind::Symmetric(p[0], p[1], c[0])))
+            }
             (0, 1) if self.is_line(c[0]) => {
                 v.push(("Horizontal", Kind::Horizontal(c[0])));
                 v.push(("Vertical", Kind::Vertical(c[0])));
@@ -419,30 +463,75 @@ impl SketchEdit {
         Some(match (p.len(), c.len()) {
             (0, 1) => match s.curve(c[0])?.geom {
                 Geom::Line { .. } => {
-                    let k = Kind::Length { l: c[0], value: String::new() };
-                    Kind::Length { l: c[0], value: len(&k) }
+                    let k = Kind::Length {
+                        l: c[0],
+                        value: String::new(),
+                    };
+                    Kind::Length {
+                        l: c[0],
+                        value: len(&k),
+                    }
                 }
                 Geom::Circle { .. } => {
-                    let k = Kind::Diameter { c: c[0], value: String::new() };
-                    Kind::Diameter { c: c[0], value: len(&k) }
+                    let k = Kind::Diameter {
+                        c: c[0],
+                        value: String::new(),
+                    };
+                    Kind::Diameter {
+                        c: c[0],
+                        value: len(&k),
+                    }
                 }
                 Geom::Arc { .. } => {
-                    let k = Kind::Radius { c: c[0], value: String::new() };
-                    Kind::Radius { c: c[0], value: len(&k) }
+                    let k = Kind::Radius {
+                        c: c[0],
+                        value: String::new(),
+                    };
+                    Kind::Radius {
+                        c: c[0],
+                        value: len(&k),
+                    }
                 }
             },
             (2, 0) => {
-                let k = Kind::Distance { a: p[0], b: p[1], value: String::new() };
-                Kind::Distance { a: p[0], b: p[1], value: len(&k) }
+                let k = Kind::Distance {
+                    a: p[0],
+                    b: p[1],
+                    value: String::new(),
+                };
+                Kind::Distance {
+                    a: p[0],
+                    b: p[1],
+                    value: len(&k),
+                }
             }
             (1, 1) if self.is_line(c[0]) => {
-                let k = Kind::PointLineDistance { p: p[0], l: c[0], value: String::new() };
-                Kind::PointLineDistance { p: p[0], l: c[0], value: len(&k) }
+                let k = Kind::PointLineDistance {
+                    p: p[0],
+                    l: c[0],
+                    value: String::new(),
+                };
+                Kind::PointLineDistance {
+                    p: p[0],
+                    l: c[0],
+                    value: len(&k),
+                }
             }
             (0, 2) if self.is_line(c[0]) && self.is_line(c[1]) => {
-                let k = Kind::Angle { l1: c[0], l2: c[1], value: String::new() };
-                let v = s.measure(&k).map(|a| format!("{:.3} deg", a.to_degrees())).unwrap_or_else(|| "90 deg".into());
-                Kind::Angle { l1: c[0], l2: c[1], value: v }
+                let k = Kind::Angle {
+                    l1: c[0],
+                    l2: c[1],
+                    value: String::new(),
+                };
+                let v = s
+                    .measure(&k)
+                    .map(|a| format!("{:.3} deg", a.to_degrees()))
+                    .unwrap_or_else(|| "90 deg".into());
+                Kind::Angle {
+                    l1: c[0],
+                    l2: c[1],
+                    value: v,
+                }
             }
             _ => return None,
         })
@@ -454,7 +543,9 @@ impl SketchEdit {
         if let Some(r) = &self.report
             && r.status == SolveStatus::Conflicting
         {
-            self.message = Some("that constraint conflicts with the existing ones; undo it with Delete".into());
+            self.message = Some(
+                "that constraint conflicts with the existing ones; undo it with Delete".into(),
+            );
         }
         id
     }
@@ -492,23 +583,56 @@ impl SketchEdit {
     }
 
     /// Draws the sketch over the viewport.
-    pub fn draw(&self, painter: &egui::Painter, cam: &Camera, size: DVec2, origin: Pos2, hover: Option<DVec2>) {
-        let determined = self.report.as_ref().map(|r| r.determined_points.clone()).unwrap_or_default();
+    pub fn draw(
+        &self,
+        painter: &egui::Painter,
+        cam: &Camera,
+        size: DVec2,
+        origin: Pos2,
+        hover: Option<DVec2>,
+    ) {
+        let determined = self
+            .report
+            .as_ref()
+            .map(|r| r.determined_points.clone())
+            .unwrap_or_default();
         let s = &self.sketch;
-        let conflicting: BTreeSet<Id> = self.report.as_ref().map(|r| r.conflicting.iter().copied().collect()).unwrap_or_default();
+        let conflicting: BTreeSet<Id> = self
+            .report
+            .as_ref()
+            .map(|r| r.conflicting.iter().copied().collect())
+            .unwrap_or_default();
         // plane outline and axes
         let axis = |d: DVec3, col: Color32| {
             let a = cam.project(self.frame.origin - d * 1e4, size);
             let b = cam.project(self.frame.origin + d * 1e4, size);
             if let (Some(a), Some(b)) = (a, b) {
-                painter.line_segment([origin + egui::vec2(a.x as f32, a.y as f32), origin + egui::vec2(b.x as f32, b.y as f32)], Stroke::new(1.0, col));
+                painter.line_segment(
+                    [
+                        origin + egui::vec2(a.x as f32, a.y as f32),
+                        origin + egui::vec2(b.x as f32, b.y as f32),
+                    ],
+                    Stroke::new(1.0, col),
+                );
             }
         };
-        axis(self.frame.x, Color32::from_rgba_unmultiplied(220, 80, 80, 90));
-        axis(self.frame.y, Color32::from_rgba_unmultiplied(80, 200, 80, 90));
+        axis(
+            self.frame.x,
+            Color32::from_rgba_unmultiplied(220, 80, 80, 90),
+        );
+        axis(
+            self.frame.y,
+            Color32::from_rgba_unmultiplied(80, 200, 80, 90),
+        );
         for c in &s.curves {
-            let pts: Vec<Pos2> = self.curve_poly(c).iter().filter_map(|p| self.to_screen(cam, size, origin, *p)).collect();
-            let done = crate::sketcher::curve_points(&c.geom).iter().all(|p| determined.contains(p));
+            let pts: Vec<Pos2> = self
+                .curve_poly(c)
+                .iter()
+                .filter_map(|p| self.to_screen(cam, size, origin, *p))
+                .collect();
+            let done = crate::sketcher::curve_points(&c.geom)
+                .iter()
+                .all(|p| determined.contains(p));
             let col = if self.sel.contains(&c.id) {
                 Color32::from_rgb(255, 170, 40)
             } else if c.construction {
@@ -547,25 +671,56 @@ impl SketchEdit {
                 let mut acc = [0.0, 0.0];
                 let mut n = 0.0;
                 for r in &refs {
-                    let pts: Vec<[f64; 2]> = if let Some(p) = s.pos(*r) { vec![p] } else if let Some(cv) = s.curve(*r) { let v = self.curve_poly(cv); vec![v[v.len() / 2]] } else { vec![] };
+                    let pts: Vec<[f64; 2]> = if let Some(p) = s.pos(*r) {
+                        vec![p]
+                    } else if let Some(cv) = s.curve(*r) {
+                        let v = self.curve_poly(cv);
+                        vec![v[v.len() / 2]]
+                    } else {
+                        vec![]
+                    };
                     for p in pts {
                         acc[0] += p[0];
                         acc[1] += p[1];
                         n += 1.0;
                     }
                 }
-                if n == 0.0 { continue } else { [acc[0] / n, acc[1] / n] }
+                if n == 0.0 {
+                    continue;
+                } else {
+                    [acc[0] / n, acc[1] / n]
+                }
             };
-            let Some(q) = self.to_screen(cam, size, origin, mid) else { continue };
+            let Some(q) = self.to_screen(cam, size, origin, mid) else {
+                continue;
+            };
             let selected = self.sel.contains(&c.id);
             let bad = conflicting.contains(&c.id);
-            let col = if bad { Color32::from_rgb(255, 80, 80) } else if selected { Color32::from_rgb(255, 170, 40) } else if c.kind.is_dimension() { Color32::from_rgb(250, 230, 120) } else { Color32::from_rgb(160, 160, 170) };
+            let col = if bad {
+                Color32::from_rgb(255, 80, 80)
+            } else if selected {
+                Color32::from_rgb(255, 170, 40)
+            } else if c.kind.is_dimension() {
+                Color32::from_rgb(250, 230, 120)
+            } else {
+                Color32::from_rgb(160, 160, 170)
+            };
             let text = match c.kind.value_text() {
                 Some(v) => v.to_string(),
                 None => glyph(&c.kind).to_string(),
             };
-            let off = if c.kind.is_dimension() { egui::vec2(0.0, -12.0) } else { egui::vec2(8.0, 8.0) };
-            painter.text(q + off, egui::Align2::CENTER_CENTER, text, egui::FontId::proportional(if c.kind.is_dimension() { 13.0 } else { 11.0 }), col);
+            let off = if c.kind.is_dimension() {
+                egui::vec2(0.0, -12.0)
+            } else {
+                egui::vec2(8.0, 8.0)
+            };
+            painter.text(
+                q + off,
+                egui::Align2::CENTER_CENTER,
+                text,
+                egui::FontId::proportional(if c.kind.is_dimension() { 13.0 } else { 11.0 }),
+                col,
+            );
         }
         // tool preview
         if let Some(h) = hover
@@ -587,30 +742,57 @@ impl SketchEdit {
                     {
                         painter.line_segment([a, b], pv);
                         let l = ((p[0] - st[0]).powi(2) + (p[1] - st[1]).powi(2)).sqrt();
-                        painter.text(b + egui::vec2(12.0, 12.0), egui::Align2::LEFT_TOP, fmt_len(l), egui::FontId::proportional(12.0), Color32::LIGHT_GRAY);
+                        painter.text(
+                            b + egui::vec2(12.0, 12.0),
+                            egui::Align2::LEFT_TOP,
+                            fmt_len(l),
+                            egui::FontId::proportional(12.0),
+                            Color32::LIGHT_GRAY,
+                        );
                     }
                 }
                 Tool::Rectangle if self.clicks.len() == 1 => {
                     let a = self.clicks[0];
-                    let c = [[a[0], a[1]], [p[0], a[1]], [p[0], p[1]], [a[0], p[1]], [a[0], a[1]]];
+                    let c = [
+                        [a[0], a[1]],
+                        [p[0], a[1]],
+                        [p[0], p[1]],
+                        [a[0], p[1]],
+                        [a[0], a[1]],
+                    ];
                     let pts: Vec<Pos2> = c.iter().filter_map(|q| scr(*q)).collect();
                     painter.line(pts, pv);
                 }
                 Tool::Circle if self.clicks.len() == 1 => {
                     let c = self.clicks[0];
                     let r = ((p[0] - c[0]).powi(2) + (p[1] - c[1]).powi(2)).sqrt();
-                    let pts: Vec<Pos2> = (0..=64).filter_map(|i| {
-                        let t = i as f64 / 64.0 * std::f64::consts::TAU;
-                        scr([c[0] + r * t.cos(), c[1] + r * t.sin()])
-                    }).collect();
+                    let pts: Vec<Pos2> = (0..=64)
+                        .filter_map(|i| {
+                            let t = i as f64 / 64.0 * std::f64::consts::TAU;
+                            scr([c[0] + r * t.cos(), c[1] + r * t.sin()])
+                        })
+                        .collect();
                     painter.line(pts, pv);
                     if let Some(b) = scr(p) {
-                        painter.text(b + egui::vec2(12.0, 12.0), egui::Align2::LEFT_TOP, format!("D {}", fmt_len(2.0 * r)), egui::FontId::proportional(12.0), Color32::LIGHT_GRAY);
+                        painter.text(
+                            b + egui::vec2(12.0, 12.0),
+                            egui::Align2::LEFT_TOP,
+                            format!("D {}", fmt_len(2.0 * r)),
+                            egui::FontId::proportional(12.0),
+                            Color32::LIGHT_GRAY,
+                        );
                     }
                 }
                 Tool::Arc if !self.clicks.is_empty() => {
                     let c = self.clicks[0];
-                    if let (Some(a), Some(b)) = (scr(c), scr(if self.clicks.len() > 1 { self.clicks[1] } else { p })) {
+                    if let (Some(a), Some(b)) = (
+                        scr(c),
+                        scr(if self.clicks.len() > 1 {
+                            self.clicks[1]
+                        } else {
+                            p
+                        }),
+                    ) {
                         painter.line_segment([a, b], pv);
                     }
                 }
@@ -666,7 +848,11 @@ pub fn pick_constraint(se: &SketchEdit, cam: &Camera, size: DVec2, px: DVec2) ->
         }
         let w = se.frame.to_world(DVec2::new(acc[0] / n, acc[1] / n));
         if let Some(q) = cam.project(w, size) {
-            let off = if c.kind.is_dimension() { DVec2::new(0.0, -12.0) } else { DVec2::new(8.0, 8.0) };
+            let off = if c.kind.is_dimension() {
+                DVec2::new(0.0, -12.0)
+            } else {
+                DVec2::new(8.0, 8.0)
+            };
             if (q + off - px).length() < 12.0 {
                 return Some(c.id);
             }
@@ -706,20 +892,36 @@ mod tests {
             se.click(&cam, size, px(&cam, size, x, y), false, &ev);
         }
         assert_eq!(se.sketch.curves.len(), 3);
-        assert_eq!(se.sketch.points.len(), 3, "the last click snapped onto the first point");
+        assert_eq!(
+            se.sketch.points.len(),
+            3,
+            "the last click snapped onto the first point"
+        );
         assert!(se.chain.is_none(), "closing the loop ends the chain");
         // the nearly-horizontal first line was made horizontal
-        assert!(se.sketch.constraints.iter().any(|c| matches!(c.kind, Kind::Horizontal(_))));
+        assert!(
+            se.sketch
+                .constraints
+                .iter()
+                .any(|c| matches!(c.kind, Kind::Horizontal(_)))
+        );
         let (regions, issues) = se.sketch.regions();
         assert!(issues.is_empty(), "{issues:?}");
         assert_eq!(regions.len(), 1);
-        assert!((regions[0].area - 150.0).abs() < 1e-6, "{}", regions[0].area);
+        assert!(
+            (regions[0].area - 150.0).abs() < 1e-6,
+            "{}",
+            regions[0].area
+        );
     }
 
     #[test]
     fn rectangle_circle_dimension_and_drag() {
         let (cam, size) = top_cam();
-        let ev = Evaluated { default_length: 1.0, ..Default::default() };
+        let ev = Evaluated {
+            default_length: 1.0,
+            ..Default::default()
+        };
         let mut se = SketchEdit::new(FeatureId(1), Sketch2d::default(), Frame3::WORLD, true, true);
         se.tool = Tool::Rectangle;
         se.click(&cam, size, px(&cam, size, -20.0, -10.0), false, &ev);
@@ -745,16 +947,31 @@ mod tests {
         assert!(se.report.as_ref().unwrap().ok());
         let (regions, _) = se.sketch.regions();
         let outer = regions[0].outer.polygon();
-        let w = outer.iter().map(|p| p[0]).fold(f64::NEG_INFINITY, f64::max) - outer.iter().map(|p| p[0]).fold(f64::INFINITY, f64::min);
+        let w = outer.iter().map(|p| p[0]).fold(f64::NEG_INFINITY, f64::max)
+            - outer.iter().map(|p| p[0]).fold(f64::INFINITY, f64::min);
         assert!((w - 50.0).abs() < 1e-6, "{w}");
         // drag the circle's centre: it follows the cursor (it is unconstrained)
         se.sel.clear();
         se.begin_drag(&cam, size, px(&cam, size, 0.0, 0.0));
         assert!(se.drag.is_some());
         se.drag_to(&cam, size, px(&cam, size, 3.0, 2.0), &ev);
-        let c = se.sketch.curves.iter().find_map(|c| if let Geom::Circle { c, .. } = c.geom { Some(c) } else { None }).unwrap();
+        let c = se
+            .sketch
+            .curves
+            .iter()
+            .find_map(|c| {
+                if let Geom::Circle { c, .. } = c.geom {
+                    Some(c)
+                } else {
+                    None
+                }
+            })
+            .unwrap();
         let p = se.sketch.pos(c).unwrap();
-        assert!((p[0] - 3.0).abs() < 0.05 && (p[1] - 2.0).abs() < 0.05, "{p:?}");
+        assert!(
+            (p[0] - 3.0).abs() < 0.05 && (p[1] - 2.0).abs() < 0.05,
+            "{p:?}"
+        );
     }
 
     #[test]

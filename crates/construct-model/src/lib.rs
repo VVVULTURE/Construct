@@ -96,7 +96,10 @@ pub enum OriginAxis {
 pub enum AxisRef {
     Origin(OriginAxis),
     /// A line of a sketch, in the sketch's plane.
-    SketchLine { sketch: FeatureId, curve: u32 },
+    SketchLine {
+        sketch: FeatureId,
+        curve: u32,
+    },
     /// A straight edge, or the axis of a circular edge.
     Edge(EdgeRef),
 }
@@ -119,7 +122,12 @@ impl BodyOp {
             BodyOp::Intersect => Some(BoolOp::Intersect),
         }
     }
-    pub const ALL: [BodyOp; 4] = [BodyOp::NewBody, BodyOp::Join, BodyOp::Cut, BodyOp::Intersect];
+    pub const ALL: [BodyOp; 4] = [
+        BodyOp::NewBody,
+        BodyOp::Join,
+        BodyOp::Cut,
+        BodyOp::Intersect,
+    ];
     pub fn label(self) -> &'static str {
         match self {
             BodyOp::NewBody => "New body",
@@ -142,24 +150,61 @@ pub enum Extent {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum PrimitiveKind {
-    Box { x: String, y: String, z: String },
-    Cylinder { radius: String, height: String },
-    Sphere { radius: String },
-    Cone { r1: String, r2: String, height: String },
-    Torus { major: String, minor: String },
+    Box {
+        x: String,
+        y: String,
+        z: String,
+    },
+    Cylinder {
+        radius: String,
+        height: String,
+    },
+    Sphere {
+        radius: String,
+    },
+    Cone {
+        r1: String,
+        r2: String,
+        height: String,
+    },
+    Torus {
+        major: String,
+        minor: String,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum PatternKind {
-    Linear { axis: AxisRef, count: String, spacing: String },
-    Circular { axis: AxisRef, count: String, angle: String },
+    Linear {
+        axis: AxisRef,
+        count: String,
+        spacing: String,
+    },
+    Circular {
+        axis: AxisRef,
+        count: String,
+        angle: String,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum FeatureKind {
-    Sketch { plane: PlaneRef, sketch: Sketch2d },
-    ConstructionPlane { base: PlaneRef, offset: String },
-    Primitive { kind: PrimitiveKind, plane: PlaneRef, origin: [String; 3], op: BodyOp, #[serde(default)] targets: Vec<BodyId> },
+    Sketch {
+        plane: PlaneRef,
+        sketch: Sketch2d,
+    },
+    ConstructionPlane {
+        base: PlaneRef,
+        offset: String,
+    },
+    Primitive {
+        kind: PrimitiveKind,
+        plane: PlaneRef,
+        origin: [String; 3],
+        op: BodyOp,
+        #[serde(default)]
+        targets: Vec<BodyId>,
+    },
     Extrude {
         sketch: FeatureId,
         /// Region keys; empty means every region of the sketch.
@@ -171,18 +216,59 @@ pub enum FeatureKind {
         #[serde(default)]
         targets: Vec<BodyId>,
     },
-    Revolve { sketch: FeatureId, #[serde(default)] profiles: Vec<String>, axis: AxisRef, angle: String, op: BodyOp, #[serde(default)] targets: Vec<BodyId> },
-    Fillet { edges: Vec<EdgeRef>, radius: String },
-    Chamfer { edges: Vec<EdgeRef>, distance: String },
-    Shell { body: BodyId, open_faces: Vec<FaceRef>, thickness: String },
-    Combine { target: BodyId, tools: Vec<BodyId>, op: BodyOp, keep_tools: bool },
-    Move { bodies: Vec<BodyId>, translate: [String; 3], axis: OriginAxis, angle: String },
-    Mirror { bodies: Vec<BodyId>, plane: PlaneRef, join: bool },
-    Pattern { bodies: Vec<BodyId>, kind: PatternKind, join: bool },
+    Revolve {
+        sketch: FeatureId,
+        #[serde(default)]
+        profiles: Vec<String>,
+        axis: AxisRef,
+        angle: String,
+        op: BodyOp,
+        #[serde(default)]
+        targets: Vec<BodyId>,
+    },
+    Fillet {
+        edges: Vec<EdgeRef>,
+        radius: String,
+    },
+    Chamfer {
+        edges: Vec<EdgeRef>,
+        distance: String,
+    },
+    Shell {
+        body: BodyId,
+        open_faces: Vec<FaceRef>,
+        thickness: String,
+    },
+    Combine {
+        target: BodyId,
+        tools: Vec<BodyId>,
+        op: BodyOp,
+        keep_tools: bool,
+    },
+    Move {
+        bodies: Vec<BodyId>,
+        translate: [String; 3],
+        axis: OriginAxis,
+        angle: String,
+    },
+    Mirror {
+        bodies: Vec<BodyId>,
+        plane: PlaneRef,
+        join: bool,
+    },
+    Pattern {
+        bodies: Vec<BodyId>,
+        kind: PatternKind,
+        join: bool,
+    },
     /// A STEP file embedded in the document; bodies come in as dumb solids.
-    ImportStep { attachment: String },
+    ImportStep {
+        attachment: String,
+    },
     /// A triangle mesh (STL/OBJ/3MF) embedded in the document, shown and exported as is.
-    ImportMesh { attachment: String },
+    ImportMesh {
+        attachment: String,
+    },
 }
 
 impl FeatureKind {
@@ -216,13 +302,20 @@ impl FeatureKind {
         let mut v: Vec<&str> = Vec::new();
         match self {
             FeatureKind::Sketch { sketch, .. } => {
-                v.extend(sketch.constraints.iter().filter_map(|c| c.kind.value_text()));
+                v.extend(
+                    sketch
+                        .constraints
+                        .iter()
+                        .filter_map(|c| c.kind.value_text()),
+                );
             }
             FeatureKind::ConstructionPlane { offset, .. } => v.push(offset),
             FeatureKind::Primitive { kind, origin, .. } => {
                 match kind {
                     PrimitiveKind::Box { x, y, z } => v.extend([x.as_str(), y, z]),
-                    PrimitiveKind::Cylinder { radius, height } => v.extend([radius.as_str(), height]),
+                    PrimitiveKind::Cylinder { radius, height } => {
+                        v.extend([radius.as_str(), height])
+                    }
                     PrimitiveKind::Sphere { radius } => v.push(radius),
                     PrimitiveKind::Cone { r1, r2, height } => v.extend([r1.as_str(), r2, height]),
                     PrimitiveKind::Torus { major, minor } => v.extend([major.as_str(), minor]),
@@ -237,7 +330,9 @@ impl FeatureKind {
             FeatureKind::Fillet { radius, .. } => v.push(radius),
             FeatureKind::Chamfer { distance, .. } => v.push(distance),
             FeatureKind::Shell { thickness, .. } => v.push(thickness),
-            FeatureKind::Move { translate, angle, .. } => {
+            FeatureKind::Move {
+                translate, angle, ..
+            } => {
                 v.extend(translate.iter().map(|s| s.as_str()));
                 v.push(angle);
             }
@@ -245,7 +340,10 @@ impl FeatureKind {
                 PatternKind::Linear { count, spacing, .. } => v.extend([count.as_str(), spacing]),
                 PatternKind::Circular { count, angle, .. } => v.extend([count.as_str(), angle]),
             },
-            FeatureKind::Combine { .. } | FeatureKind::Mirror { .. } | FeatureKind::ImportStep { .. } | FeatureKind::ImportMesh { .. } => {}
+            FeatureKind::Combine { .. }
+            | FeatureKind::Mirror { .. }
+            | FeatureKind::ImportStep { .. }
+            | FeatureKind::ImportMesh { .. } => {}
         }
         v
     }
@@ -274,21 +372,34 @@ impl FeatureKind {
         match self {
             FeatureKind::Sketch { plane: p, .. } => plane(p, &mut d),
             FeatureKind::ConstructionPlane { base, .. } => plane(base, &mut d),
-            FeatureKind::Primitive { plane: p, targets, .. } => {
+            FeatureKind::Primitive {
+                plane: p, targets, ..
+            } => {
                 plane(p, &mut d);
                 d.extend(targets.iter().map(|b| b.0));
             }
-            FeatureKind::Extrude { sketch, targets, .. } => {
+            FeatureKind::Extrude {
+                sketch, targets, ..
+            } => {
                 d.insert(*sketch);
                 d.extend(targets.iter().map(|b| b.0));
             }
-            FeatureKind::Revolve { sketch, axis: a, targets, .. } => {
+            FeatureKind::Revolve {
+                sketch,
+                axis: a,
+                targets,
+                ..
+            } => {
                 d.insert(*sketch);
                 axis(a, &mut d);
                 d.extend(targets.iter().map(|b| b.0));
             }
-            FeatureKind::Fillet { edges, .. } | FeatureKind::Chamfer { edges, .. } => d.extend(edges.iter().map(|e| e.body.0)),
-            FeatureKind::Shell { body, open_faces, .. } => {
+            FeatureKind::Fillet { edges, .. } | FeatureKind::Chamfer { edges, .. } => {
+                d.extend(edges.iter().map(|e| e.body.0))
+            }
+            FeatureKind::Shell {
+                body, open_faces, ..
+            } => {
                 d.insert(body.0);
                 d.extend(open_faces.iter().map(|f| f.body.0));
             }
@@ -297,14 +408,18 @@ impl FeatureKind {
                 d.extend(tools.iter().map(|b| b.0));
             }
             FeatureKind::Move { bodies, .. } => d.extend(bodies.iter().map(|b| b.0)),
-            FeatureKind::Mirror { bodies, plane: p, .. } => {
+            FeatureKind::Mirror {
+                bodies, plane: p, ..
+            } => {
                 d.extend(bodies.iter().map(|b| b.0));
                 plane(p, &mut d);
             }
             FeatureKind::Pattern { bodies, kind, .. } => {
                 d.extend(bodies.iter().map(|b| b.0));
                 match kind {
-                    PatternKind::Linear { axis: a, .. } | PatternKind::Circular { axis: a, .. } => axis(a, &mut d),
+                    PatternKind::Linear { axis: a, .. } | PatternKind::Circular { axis: a, .. } => {
+                        axis(a, &mut d)
+                    }
                 }
             }
             FeatureKind::ImportStep { .. } | FeatureKind::ImportMesh { .. } => {}
@@ -356,7 +471,10 @@ impl Default for Document {
     fn default() -> Self {
         Document {
             format_version: FORMAT_VERSION,
-            meta: Meta { name: "Untitled".into(), description: String::new() },
+            meta: Meta {
+                name: "Untitled".into(),
+                description: String::new(),
+            },
             units: LengthUnit::Millimetre,
             params: ParamTable::default(),
             features: Vec::new(),
@@ -372,7 +490,13 @@ impl Default for Document {
 
 impl Document {
     pub fn new(name: &str) -> Self {
-        Document { meta: Meta { name: name.into(), description: String::new() }, ..Default::default() }
+        Document {
+            meta: Meta {
+                name: name.into(),
+                description: String::new(),
+            },
+            ..Default::default()
+        }
     }
     pub fn feature(&self, id: FeatureId) -> Option<&Feature> {
         self.features.iter().find(|f| f.id == id)
@@ -385,7 +509,10 @@ impl Document {
     }
     /// Features before the rollback marker.
     pub fn active(&self) -> &[Feature] {
-        let n = self.rollback.unwrap_or(self.features.len()).min(self.features.len());
+        let n = self
+            .rollback
+            .unwrap_or(self.features.len())
+            .min(self.features.len());
         &self.features[..n]
     }
     /// Features that (directly or transitively) read from `id`.
@@ -400,12 +527,21 @@ impl Document {
                 }
             }
         }
-        self.features.iter().filter(|f| out.contains(&f.id)).map(|f| f.id).collect()
+        self.features
+            .iter()
+            .filter(|f| out.contains(&f.id))
+            .map(|f| f.id)
+            .collect()
     }
     /// A fresh name like "Extrude3" for a feature type.
     pub fn next_name(&self, type_name: &str) -> String {
         let base: String = type_name.split_whitespace().collect();
-        let n = self.features.iter().filter(|f| f.kind.type_name() == type_name).count() + 1;
+        let n = self
+            .features
+            .iter()
+            .filter(|f| f.kind.type_name() == type_name)
+            .count()
+            + 1;
         let mut k = n;
         loop {
             let name = format!("{base}{k}");
@@ -420,11 +556,18 @@ impl Document {
         serde_json::to_string_pretty(self).expect("documents always serialise")
     }
     pub fn from_json(text: &str) -> Result<Document, String> {
-        let probe: serde_json::Value = serde_json::from_str(text).map_err(|e| format!("document.json is not valid JSON: {e}"))?;
-        let v = probe.get("format_version").and_then(|v| v.as_u64()).ok_or("document.json has no format_version")?;
+        let probe: serde_json::Value = serde_json::from_str(text)
+            .map_err(|e| format!("document.json is not valid JSON: {e}"))?;
+        let v = probe
+            .get("format_version")
+            .and_then(|v| v.as_u64())
+            .ok_or("document.json has no format_version")?;
         if v as u32 > FORMAT_VERSION {
-            return Err(format!("this document was written by a newer Construct (format {v}; this build reads up to {FORMAT_VERSION})"));
+            return Err(format!(
+                "this document was written by a newer Construct (format {v}; this build reads up to {FORMAT_VERSION})"
+            ));
         }
-        serde_json::from_value(probe).map_err(|e| format!("document.json does not match the format: {e}"))
+        serde_json::from_value(probe)
+            .map_err(|e| format!("document.json does not match the format: {e}"))
     }
 }

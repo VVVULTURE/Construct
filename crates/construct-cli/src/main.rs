@@ -1,9 +1,9 @@
 //! `construct` — the headless command line.
 
 use construct_io::ExportFormat;
+use construct_model::Document;
 use construct_model::command::{Command, History};
 use construct_model::engine::{Engine, Scene, SceneBodyKind};
-use construct_model::Document;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
@@ -23,7 +23,9 @@ USAGE:
 ";
 
 fn engine() -> Engine {
-    let mut e = Engine::new(Box::new(|| Box::new(construct_kernel_ogeom::OgeomSession::new())));
+    let mut e = Engine::new(Box::new(|| {
+        Box::new(construct_kernel_ogeom::OgeomSession::new())
+    }));
     construct_io::wire_engine(&mut e);
     e
 }
@@ -34,11 +36,18 @@ fn fail(msg: impl std::fmt::Display) -> ExitCode {
 }
 
 fn opt(args: &[String], name: &str) -> Option<String> {
-    args.iter().position(|a| a == name).and_then(|i| args.get(i + 1).cloned())
+    args.iter()
+        .position(|a| a == name)
+        .and_then(|i| args.get(i + 1).cloned())
 }
 
 fn report(doc: &Document, scene: &Scene) {
-    println!("{}  ({} features, units {}, kernel ogeom)", doc.meta.name, doc.features.len(), doc.units.symbol());
+    println!(
+        "{}  ({} features, units {}, kernel ogeom)",
+        doc.meta.name,
+        doc.features.len(),
+        doc.units.symbol()
+    );
     if !doc.params.params.is_empty() {
         println!("parameters:");
         for p in &doc.params.params {
@@ -54,12 +63,30 @@ fn report(doc: &Document, scene: &Scene) {
     for (i, f) in doc.features.iter().enumerate() {
         let st = scene.status.get(&f.id);
         let mark = match st {
-            None => if doc.rollback.is_some_and(|r| i >= r) { "rolled back" } else { "-" },
+            None => {
+                if doc.rollback.is_some_and(|r| i >= r) {
+                    "rolled back"
+                } else {
+                    "-"
+                }
+            }
             Some(s) if !s.ok() => "ERROR",
             Some(s) if !s.warnings.is_empty() => "warning",
-            Some(_) => if f.suppressed { "suppressed" } else { "ok" },
+            Some(_) => {
+                if f.suppressed {
+                    "suppressed"
+                } else {
+                    "ok"
+                }
+            }
         };
-        println!("  {:>3} {:<6} {:<16} {:<12} {mark}", i + 1, f.id.to_string(), f.name, f.kind.type_name());
+        println!(
+            "  {:>3} {:<6} {:<16} {:<12} {mark}",
+            i + 1,
+            f.id.to_string(),
+            f.name,
+            f.kind.type_name()
+        );
         if let Some(s) = st {
             for e in &s.errors {
                 println!("        error: {e}");
@@ -74,14 +101,39 @@ fn report(doc: &Document, scene: &Scene) {
         match &b.kind {
             SceneBodyKind::Solid { mass: Some(m), .. } => println!(
                 "  {:<8} {:<12} volume {:.6} mm3  area {:.6} mm2  bbox [{:.3} {:.3} {:.3}]..[{:.3} {:.3} {:.3}]{}",
-                b.id.to_string(), b.name, m.volume, m.area, m.bbox_min.x, m.bbox_min.y, m.bbox_min.z, m.bbox_max.x, m.bbox_max.y, m.bbox_max.z,
-                if b.problems.is_empty() { String::new() } else { format!("  INVALID: {}", b.problems.len()) }
+                b.id.to_string(),
+                b.name,
+                m.volume,
+                m.area,
+                m.bbox_min.x,
+                m.bbox_min.y,
+                m.bbox_min.z,
+                m.bbox_max.x,
+                m.bbox_max.y,
+                m.bbox_max.z,
+                if b.problems.is_empty() {
+                    String::new()
+                } else {
+                    format!("  INVALID: {}", b.problems.len())
+                }
             ),
-            SceneBodyKind::Solid { mass: None, .. } => println!("  {:<8} {:<12} (mass properties unavailable)", b.id.to_string(), b.name),
-            SceneBodyKind::Mesh => println!("  {:<8} {:<12} mesh, {} triangles", b.id.to_string(), b.name, b.mesh.triangle_count()),
+            SceneBodyKind::Solid { mass: None, .. } => println!(
+                "  {:<8} {:<12} (mass properties unavailable)",
+                b.id.to_string(),
+                b.name
+            ),
+            SceneBodyKind::Mesh => println!(
+                "  {:<8} {:<12} mesh, {} triangles",
+                b.id.to_string(),
+                b.name,
+                b.mesh.triangle_count()
+            ),
         }
     }
-    println!("recompute: {:.1} ms ({} computed, {} reused)", scene.stats.millis, scene.stats.computed, scene.stats.reused);
+    println!(
+        "recompute: {:.1} ms ({} computed, {} reused)",
+        scene.stats.millis, scene.stats.computed, scene.stats.reused
+    );
 }
 
 fn load(p: &str) -> Result<Document, String> {
@@ -89,7 +141,9 @@ fn load(p: &str) -> Result<Document, String> {
 }
 
 fn save(doc: &Document, p: &str) -> Result<(), String> {
-    construct_io::save(doc, Path::new(p)).map(|_| ()).map_err(|e| format!("{p}: {e}"))
+    construct_io::save(doc, Path::new(p))
+        .map(|_| ())
+        .map_err(|e| format!("{p}: {e}"))
 }
 
 fn main() -> ExitCode {
@@ -100,7 +154,10 @@ fn main() -> ExitCode {
     };
     let r: Result<ExitCode, String> = (|| match cmd {
         "--version" | "-V" => {
-            println!("construct {} (kernel ogeom 0.24.3)", env!("CARGO_PKG_VERSION"));
+            println!(
+                "construct {} (kernel ogeom 0.24.3)",
+                env!("CARGO_PKG_VERSION")
+            );
             Ok(ExitCode::SUCCESS)
         }
         "help" | "--help" | "-h" => {
@@ -112,7 +169,12 @@ fn main() -> ExitCode {
             if Path::new(p).exists() {
                 return Err(format!("{p} already exists; refusing to overwrite"));
             }
-            let name = opt(&args, "--name").unwrap_or_else(|| Path::new(p).file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or("Untitled".into()));
+            let name = opt(&args, "--name").unwrap_or_else(|| {
+                Path::new(p)
+                    .file_stem()
+                    .map(|s| s.to_string_lossy().to_string())
+                    .unwrap_or("Untitled".into())
+            });
             save(&Document::new(&name), p)?;
             println!("created {p}");
             Ok(ExitCode::SUCCESS)
@@ -123,18 +185,36 @@ fn main() -> ExitCode {
             let scene = engine().recompute(&doc);
             report(&doc, &scene);
             if cmd == "check" {
-                let deg: f64 = opt(&args, "--overhang").and_then(|s| s.parse().ok()).unwrap_or(45.0);
+                let deg: f64 = opt(&args, "--overhang")
+                    .and_then(|s| s.parse().ok())
+                    .unwrap_or(45.0);
                 println!("print check (overhang limit {deg}°):");
                 for b in &scene.bodies {
-                    let m = construct_mesh::TriMesh { positions: b.mesh.positions.clone(), indices: b.mesh.indices.clone() };
+                    let m = construct_mesh::TriMesh {
+                        positions: b.mesh.positions.clone(),
+                        indices: b.mesh.indices.clone(),
+                    };
                     let a = construct_mesh::analyse(&m, deg);
                     println!(
                         "  {:<12} watertight {}  consistent {}  shells {}  overhang area {:.1} mm2  {}",
-                        b.name, a.watertight(), a.inconsistent_edges == 0, a.components, a.overhang_area, if a.printable() { "PRINTABLE" } else { "NOT PRINTABLE" }
+                        b.name,
+                        a.watertight(),
+                        a.inconsistent_edges == 0,
+                        a.components,
+                        a.overhang_area,
+                        if a.printable() {
+                            "PRINTABLE"
+                        } else {
+                            "NOT PRINTABLE"
+                        }
                     );
                 }
                 let bad = scene.errors() > 0 || scene.bodies.iter().any(|b| !b.problems.is_empty());
-                return Ok(if bad { ExitCode::from(1) } else { ExitCode::SUCCESS });
+                return Ok(if bad {
+                    ExitCode::from(1)
+                } else {
+                    ExitCode::SUCCESS
+                });
             }
             Ok(ExitCode::SUCCESS)
         }
@@ -143,45 +223,86 @@ fn main() -> ExitCode {
             let mut doc = load(p)?;
             let mut h = History::new();
             for kv in &args[2..] {
-                let (k, v) = kv.split_once('=').ok_or_else(|| format!("expected NAME=EXPR, got {kv}"))?;
-                let comment = doc.params.get(k.trim()).map(|p| p.comment.clone()).unwrap_or_default();
-                h.apply(&mut doc, &Command::SetParam { name: k.trim().into(), expr: v.trim().into(), comment }).map_err(|e| e.to_string())?;
+                let (k, v) = kv
+                    .split_once('=')
+                    .ok_or_else(|| format!("expected NAME=EXPR, got {kv}"))?;
+                let comment = doc
+                    .params
+                    .get(k.trim())
+                    .map(|p| p.comment.clone())
+                    .unwrap_or_default();
+                h.apply(
+                    &mut doc,
+                    &Command::SetParam {
+                        name: k.trim().into(),
+                        expr: v.trim().into(),
+                        comment,
+                    },
+                )
+                .map_err(|e| e.to_string())?;
             }
             let scene = engine().recompute(&doc);
             report(&doc, &scene);
             save(&doc, p)?;
-            Ok(if scene.errors() > 0 { ExitCode::from(1) } else { ExitCode::SUCCESS })
+            Ok(if scene.errors() > 0 {
+                ExitCode::from(1)
+            } else {
+                ExitCode::SUCCESS
+            })
         }
         "run" => {
             let p = args.get(1).ok_or("missing file")?;
             let script = args.get(2).ok_or("missing script")?;
-            let mut doc = if Path::new(p).exists() { load(p)? } else { Document::new(Path::new(p).file_stem().map(|s| s.to_string_lossy().to_string()).as_deref().unwrap_or("Untitled")) };
+            let mut doc = if Path::new(p).exists() {
+                load(p)?
+            } else {
+                Document::new(
+                    Path::new(p)
+                        .file_stem()
+                        .map(|s| s.to_string_lossy().to_string())
+                        .as_deref()
+                        .unwrap_or("Untitled"),
+                )
+            };
             let text = std::fs::read_to_string(script).map_err(|e| format!("{script}: {e}"))?;
-            let cmds: Vec<Command> = serde_json::from_str(&text).map_err(|e| format!("{script}: {e}"))?;
+            let cmds: Vec<Command> =
+                serde_json::from_str(&text).map_err(|e| format!("{script}: {e}"))?;
             let mut h = History::new();
-            h.apply_all(&mut doc, "script", &cmds).map_err(|e| format!("script refused, nothing changed: {e}"))?;
+            h.apply_all(&mut doc, "script", &cmds)
+                .map_err(|e| format!("script refused, nothing changed: {e}"))?;
             let scene = engine().recompute(&doc);
             report(&doc, &scene);
             let out = opt(&args, "-o").unwrap_or_else(|| p.clone());
             save(&doc, &out)?;
             println!("saved {out}");
-            Ok(if scene.errors() > 0 { ExitCode::from(1) } else { ExitCode::SUCCESS })
+            Ok(if scene.errors() > 0 {
+                ExitCode::from(1)
+            } else {
+                ExitCode::SUCCESS
+            })
         }
         "import" => {
             let p = args.get(1).ok_or("missing file")?;
             let input = args.get(2).ok_or("missing input")?;
             let mut doc = load(p)?;
             let cmds = construct_io::import_commands(&PathBuf::from(input))?;
-            History::new().apply_all(&mut doc, "import", &cmds).map_err(|e| e.to_string())?;
+            History::new()
+                .apply_all(&mut doc, "import", &cmds)
+                .map_err(|e| e.to_string())?;
             let scene = engine().recompute(&doc);
             report(&doc, &scene);
             save(&doc, p)?;
-            Ok(if scene.errors() > 0 { ExitCode::from(1) } else { ExitCode::SUCCESS })
+            Ok(if scene.errors() > 0 {
+                ExitCode::from(1)
+            } else {
+                ExitCode::SUCCESS
+            })
         }
         "export" => {
             let p = args.get(1).ok_or("missing file")?;
             let out = args.get(2).ok_or("missing output")?;
-            let mut fmt = ExportFormat::from_path(Path::new(out)).ok_or("unknown export format (use .stl .obj .3mf .step)")?;
+            let mut fmt = ExportFormat::from_path(Path::new(out))
+                .ok_or("unknown export format (use .stl .obj .3mf .step)")?;
             if fmt == ExportFormat::StlBinary && args.iter().any(|a| a == "--ascii") {
                 fmt = ExportFormat::StlAscii;
             }
@@ -192,11 +313,16 @@ fn main() -> ExitCode {
             }
             let scene = e.recompute(&doc);
             if scene.errors() > 0 {
-                eprintln!("warning: the model has {} feature error(s); exporting what computed", scene.errors());
+                eprintln!(
+                    "warning: the model has {} feature error(s); exporting what computed",
+                    scene.errors()
+                );
             }
             let bytes = construct_io::export(&mut e, &scene, None, fmt)?;
             if Path::new(out).exists() {
-                return Err(format!("{out} already exists; refusing to overwrite (delete it first)"));
+                return Err(format!(
+                    "{out} already exists; refusing to overwrite (delete it first)"
+                ));
             }
             std::fs::write(out, &bytes).map_err(|e| format!("{out}: {e}"))?;
             println!("wrote {out} ({} bytes)", bytes.len());
@@ -221,9 +347,34 @@ fn bench(runs: usize) {
     fn part(holes: usize, width: f64) -> Document {
         let mut doc = Document::new("bench");
         let mut h = History::new();
-        h.apply(&mut doc, &Command::SetParam { name: "w".into(), expr: format!("{width} mm"), comment: String::new() }).unwrap();
+        h.apply(
+            &mut doc,
+            &Command::SetParam {
+                name: "w".into(),
+                expr: format!("{width} mm"),
+                comment: String::new(),
+            },
+        )
+        .unwrap();
         let b = h
-            .apply(&mut doc, &Command::AddFeature { name: None, kind: FeatureKind::Primitive { kind: PrimitiveKind::Box { x: "200".into(), y: "w".into(), z: "10".into() }, plane: PlaneRef::Origin(OriginPlane::XY), origin: ["0".into(), "0".into(), "0".into()], op: BodyOp::NewBody, targets: vec![] }, index: None })
+            .apply(
+                &mut doc,
+                &Command::AddFeature {
+                    name: None,
+                    kind: FeatureKind::Primitive {
+                        kind: PrimitiveKind::Box {
+                            x: "200".into(),
+                            y: "w".into(),
+                            z: "10".into(),
+                        },
+                        plane: PlaneRef::Origin(OriginPlane::XY),
+                        origin: ["0".into(), "0".into(), "0".into()],
+                        op: BodyOp::NewBody,
+                        targets: vec![],
+                    },
+                    index: None,
+                },
+            )
             .unwrap()
             .feature
             .unwrap();
@@ -231,13 +382,38 @@ fn bench(runs: usize) {
         for i in 0..holes {
             let x = 10.0 + (i % 18) as f64 * 10.0;
             let y = 10.0 + (i / 18) as f64 * 10.0;
-            h.apply(&mut doc, &Command::AddFeature { name: None, kind: FeatureKind::Primitive { kind: PrimitiveKind::Cylinder { radius: "3".into(), height: "20".into() }, plane: PlaneRef::Origin(OriginPlane::XY), origin: [format!("{x}"), format!("{y}"), "-5".into()], op: BodyOp::Cut, targets: vec![body] }, index: None }).unwrap();
+            h.apply(
+                &mut doc,
+                &Command::AddFeature {
+                    name: None,
+                    kind: FeatureKind::Primitive {
+                        kind: PrimitiveKind::Cylinder {
+                            radius: "3".into(),
+                            height: "20".into(),
+                        },
+                        plane: PlaneRef::Origin(OriginPlane::XY),
+                        origin: [format!("{x}"), format!("{y}"), "-5".into()],
+                        op: BodyOp::Cut,
+                        targets: vec![body],
+                    },
+                    index: None,
+                },
+            )
+            .unwrap();
         }
-        let top = FaceRef { body, name: format!("{b}:+z"), hint: None };
+        let top = FaceRef {
+            body,
+            name: format!("{b}:+z"),
+            hint: None,
+        };
         let _ = top;
         doc
     }
-    println!("construct bench — {} runs each, kernel ogeom 0.24.3, release={}", runs, !cfg!(debug_assertions));
+    println!(
+        "construct bench — {} runs each, kernel ogeom 0.24.3, release={}",
+        runs,
+        !cfg!(debug_assertions)
+    );
     for holes in [1usize, 10, 36] {
         let doc = part(holes, 60.0);
         let mut full = Vec::new();
@@ -261,7 +437,11 @@ fn bench(runs: usize) {
         let mut inc = Vec::new();
         for k in 0..runs {
             let mut d2 = doc.clone();
-            if let Some(FeatureKind::Primitive { kind: PrimitiveKind::Cylinder { radius, .. }, .. }) = d2.features.last_mut().map(|f| &mut f.kind) {
+            if let Some(FeatureKind::Primitive {
+                kind: PrimitiveKind::Cylinder { radius, .. },
+                ..
+            }) = d2.features.last_mut().map(|f| &mut f.kind)
+            {
                 *radius = format!("{}", 2.0 + (k % 2) as f64 * 0.5);
             }
             let t = std::time::Instant::now();

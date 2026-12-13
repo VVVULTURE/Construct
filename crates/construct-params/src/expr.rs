@@ -27,7 +27,11 @@ pub enum ExprError {
     #[error("unknown function `{0}`")]
     UnknownFunction(String),
     #[error("`{func}` expects {expected} argument(s), got {got}")]
-    Arity { func: String, expected: usize, got: usize },
+    Arity {
+        func: String,
+        expected: usize,
+        got: usize,
+    },
     #[error("cannot {op} {a} and {b}")]
     DimensionMismatch { op: String, a: String, b: String },
     #[error("expected {expected}, got {got}")]
@@ -61,9 +65,15 @@ impl Expr {
         let mut p = Parser { toks, i: 0 };
         let ast = p.expr()?;
         if p.i < p.toks.len() {
-            return Err(ExprError::Syntax { pos: p.toks[p.i].pos, msg: format!("unexpected `{}`", p.toks[p.i].text()) });
+            return Err(ExprError::Syntax {
+                pos: p.toks[p.i].pos,
+                msg: format!("unexpected `{}`", p.toks[p.i].text()),
+            });
         }
-        Ok(Expr { text: text.to_string(), ast })
+        Ok(Expr {
+            text: text.to_string(),
+            ast,
+        })
     }
 
     /// Names of the parameters this expression reads.
@@ -113,7 +123,10 @@ impl Expr {
         } else if q.dim.is_none() && !want.is_none() {
             Ok(q.value * default_unit)
         } else {
-            Err(ExprError::WrongDimension { expected: want.to_string(), got: q.dim.to_string() })
+            Err(ExprError::WrongDimension {
+                expected: want.to_string(),
+                got: q.dim.to_string(),
+            })
         }
     }
 }
@@ -141,13 +154,23 @@ fn eval_ast(a: &Ast, lookup: &dyn Fn(&str) -> Option<Quantity>) -> Result<Quanti
             match op {
                 '+' | '-' => {
                     let (a, b) = unify(a, b, if *op == '+' { "add" } else { "subtract" })?;
-                    Quantity::new(if *op == '+' { a.value + b.value } else { a.value - b.value }, a.dim)
+                    Quantity::new(
+                        if *op == '+' {
+                            a.value + b.value
+                        } else {
+                            a.value - b.value
+                        },
+                        a.dim,
+                    )
                 }
                 '*' => Quantity::new(a.value * b.value, a.dim.mul(b.dim)),
                 '/' => Quantity::new(a.value / b.value, a.dim.div(b.dim)),
                 '^' => {
                     if !b.dim.is_none() {
-                        return Err(ExprError::WrongDimension { expected: "dimensionless exponent".into(), got: b.dim.to_string() });
+                        return Err(ExprError::WrongDimension {
+                            expected: "dimensionless exponent".into(),
+                            got: b.dim.to_string(),
+                        });
                     }
                     if a.dim.is_none() {
                         Quantity::scalar(a.value.powf(b.value))
@@ -166,7 +189,10 @@ fn eval_ast(a: &Ast, lookup: &dyn Fn(&str) -> Option<Quantity>) -> Result<Quanti
             }
         }
         Ast::Call(f, args) => {
-            let vals = args.iter().map(|x| eval_ast(x, lookup)).collect::<Result<Vec<_>, _>>()?;
+            let vals = args
+                .iter()
+                .map(|x| eval_ast(x, lookup))
+                .collect::<Result<Vec<_>, _>>()?;
             call(f, &vals)?
         }
     })
@@ -178,24 +204,46 @@ fn unify(a: Quantity, b: Quantity, op: &str) -> Result<(Quantity, Quantity), Exp
     if a.dim == b.dim {
         Ok((a, b))
     } else {
-        Err(ExprError::DimensionMismatch { op: op.into(), a: a.dim.to_string(), b: b.dim.to_string() })
+        Err(ExprError::DimensionMismatch {
+            op: op.into(),
+            a: a.dim.to_string(),
+            b: b.dim.to_string(),
+        })
     }
 }
 
 fn call(f: &str, v: &[Quantity]) -> Result<Quantity, ExprError> {
     let arity = |n: usize| -> Result<(), ExprError> {
-        if v.len() == n { Ok(()) } else { Err(ExprError::Arity { func: f.into(), expected: n, got: v.len() }) }
+        if v.len() == n {
+            Ok(())
+        } else {
+            Err(ExprError::Arity {
+                func: f.into(),
+                expected: n,
+                got: v.len(),
+            })
+        }
     };
     let angle_in = |q: Quantity| -> Result<f64, ExprError> {
         // Trig functions accept angles, or plain numbers taken as radians.
         if q.dim == Dim::ANGLE || q.dim.is_none() {
             Ok(q.value)
         } else {
-            Err(ExprError::WrongDimension { expected: "angle".into(), got: q.dim.to_string() })
+            Err(ExprError::WrongDimension {
+                expected: "angle".into(),
+                got: q.dim.to_string(),
+            })
         }
     };
     let scalar_in = |q: Quantity| -> Result<f64, ExprError> {
-        if q.dim.is_none() { Ok(q.value) } else { Err(ExprError::WrongDimension { expected: "dimensionless".into(), got: q.dim.to_string() }) }
+        if q.dim.is_none() {
+            Ok(q.value)
+        } else {
+            Err(ExprError::WrongDimension {
+                expected: "dimensionless".into(),
+                got: q.dim.to_string(),
+            })
+        }
     };
     Ok(match f {
         "sin" | "cos" | "tan" => {
@@ -225,11 +273,19 @@ fn call(f: &str, v: &[Quantity]) -> Result<Quantity, ExprError> {
             arity(1)?;
             let d = v[0].dim;
             if d.length % 2 != 0 || d.angle % 2 != 0 || d.mass % 2 != 0 || d.time % 2 != 0 {
-                return Err(ExprError::WrongDimension { expected: "a square dimension".into(), got: d.to_string() });
+                return Err(ExprError::WrongDimension {
+                    expected: "a square dimension".into(),
+                    got: d.to_string(),
+                });
             }
             Quantity::new(
                 v[0].value.sqrt(),
-                Dim { length: d.length / 2, angle: d.angle / 2, mass: d.mass / 2, time: d.time / 2 },
+                Dim {
+                    length: d.length / 2,
+                    angle: d.angle / 2,
+                    mass: d.mass / 2,
+                    time: d.time / 2,
+                },
             )
         }
         "abs" | "floor" | "ceil" | "round" => {
@@ -247,12 +303,20 @@ fn call(f: &str, v: &[Quantity]) -> Result<Quantity, ExprError> {
         }
         "min" | "max" => {
             if v.is_empty() {
-                return Err(ExprError::Arity { func: f.into(), expected: 1, got: 0 });
+                return Err(ExprError::Arity {
+                    func: f.into(),
+                    expected: 1,
+                    got: 0,
+                });
             }
             let mut acc = v[0];
             for q in &v[1..] {
                 let (a, b) = unify(acc, *q, "compare")?;
-                acc = if (f == "min") == (b.value < a.value) { b } else { a };
+                acc = if (f == "min") == (b.value < a.value) {
+                    b
+                } else {
+                    a
+                };
             }
             acc
         }
@@ -320,22 +384,44 @@ fn lex(s: &str) -> Result<Vec<Token>, ExprError> {
                 }
             }
             let txt: String = b[st..i].iter().collect();
-            let v = txt.parse::<f64>().map_err(|_| ExprError::Syntax { pos, msg: format!("bad number `{txt}`") })?;
-            out.push(Token { tok: Tok::Num(v), pos, spaced });
+            let v = txt.parse::<f64>().map_err(|_| ExprError::Syntax {
+                pos,
+                msg: format!("bad number `{txt}`"),
+            })?;
+            out.push(Token {
+                tok: Tok::Num(v),
+                pos,
+                spaced,
+            });
         } else if c.is_alphabetic() || c == '_' {
             let st = i;
             while i < b.len() && (b[i].is_alphanumeric() || b[i] == '_') {
                 i += 1;
             }
-            out.push(Token { tok: Tok::Ident(b[st..i].iter().collect()), pos, spaced });
+            out.push(Token {
+                tok: Tok::Ident(b[st..i].iter().collect()),
+                pos,
+                spaced,
+            });
         } else if "+-*/^(),".contains(c) {
-            out.push(Token { tok: Tok::Sym(c), pos, spaced });
+            out.push(Token {
+                tok: Tok::Sym(c),
+                pos,
+                spaced,
+            });
             i += 1;
         } else if c == '°' {
-            out.push(Token { tok: Tok::Ident("deg".into()), pos, spaced });
+            out.push(Token {
+                tok: Tok::Ident("deg".into()),
+                pos,
+                spaced,
+            });
             i += 1;
         } else {
-            return Err(ExprError::Syntax { pos, msg: format!("unexpected character `{c}`") });
+            return Err(ExprError::Syntax {
+                pos,
+                msg: format!("unexpected character `{c}`"),
+            });
         }
         spaced = false;
     }
@@ -429,7 +515,10 @@ impl Parser {
                                 break;
                             }
                             if !self.eat(',') {
-                                return Err(ExprError::Syntax { pos: self.pos(), msg: "expected `,` or `)`".into() });
+                                return Err(ExprError::Syntax {
+                                    pos: self.pos(),
+                                    msg: "expected `,` or `)`".into(),
+                                });
                             }
                         }
                     }
@@ -441,12 +530,29 @@ impl Parser {
                 self.i += 1;
                 let e = self.expr()?;
                 if !self.eat(')') {
-                    return Err(ExprError::Syntax { pos: self.pos(), msg: "expected `)`".into() });
+                    return Err(ExprError::Syntax {
+                        pos: self.pos(),
+                        msg: "expected `)`".into(),
+                    });
                 }
                 Ok(e)
             }
-            Some(t) => Err(ExprError::Syntax { pos, msg: format!("unexpected `{}`", Token { tok: t, pos, spaced: false }.text()) }),
-            None => Err(ExprError::Syntax { pos: usize::MAX, msg: "unexpected end of expression".into() }),
+            Some(t) => Err(ExprError::Syntax {
+                pos,
+                msg: format!(
+                    "unexpected `{}`",
+                    Token {
+                        tok: t,
+                        pos,
+                        spaced: false
+                    }
+                    .text()
+                ),
+            }),
+            None => Err(ExprError::Syntax {
+                pos: usize::MAX,
+                msg: "unexpected end of expression".into(),
+            }),
         }
     }
 }
@@ -457,11 +563,14 @@ mod tests {
     use std::f64::consts::PI;
 
     fn ev(s: &str) -> Quantity {
-        Expr::parse(s).unwrap().eval(&|n| match n {
-            "width" => Some(Quantity::length_mm(40.0)),
-            "count" => Some(Quantity::scalar(3.0)),
-            _ => None,
-        }).unwrap()
+        Expr::parse(s)
+            .unwrap()
+            .eval(&|n| match n {
+                "width" => Some(Quantity::length_mm(40.0)),
+                "count" => Some(Quantity::scalar(3.0)),
+                _ => None,
+            })
+            .unwrap()
     }
 
     #[test]
@@ -492,11 +601,20 @@ mod tests {
 
     #[test]
     fn dimension_errors() {
-        let e = Expr::parse("10 mm + 5 deg").unwrap().eval(&|_| None).unwrap_err();
+        let e = Expr::parse("10 mm + 5 deg")
+            .unwrap()
+            .eval(&|_| None)
+            .unwrap_err();
         assert!(matches!(e, ExprError::DimensionMismatch { .. }));
-        let e = Expr::parse("10 mm + 2").unwrap().eval(&|_| None).unwrap_err();
+        let e = Expr::parse("10 mm + 2")
+            .unwrap()
+            .eval(&|_| None)
+            .unwrap_err();
         assert!(matches!(e, ExprError::DimensionMismatch { .. }));
-        let e = Expr::parse("sin(3 mm)").unwrap().eval(&|_| None).unwrap_err();
+        let e = Expr::parse("sin(3 mm)")
+            .unwrap()
+            .eval(&|_| None)
+            .unwrap_err();
         assert!(matches!(e, ExprError::WrongDimension { .. }));
     }
 
@@ -518,6 +636,9 @@ mod tests {
         assert!(Expr::parse("foo(1,").is_err());
         let r = Expr::parse("a + b*sin(c) + pi").unwrap().references();
         assert_eq!(r.into_iter().collect::<Vec<_>>(), vec!["a", "b", "c"]);
-        assert!(matches!(Expr::parse("x").unwrap().eval(&|_| None), Err(ExprError::UnknownName(_))));
+        assert!(matches!(
+            Expr::parse("x").unwrap().eval(&|_| None),
+            Err(ExprError::UnknownName(_))
+        ));
     }
 }

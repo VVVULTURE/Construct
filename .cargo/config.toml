@@ -1,0 +1,4 @@
+# Windows: compile Construct's code with Control Flow Guard (checked by REA's
+# inspect_binary_hardening; see docs/SECURITY_AUDIT.md).
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "control-flow-guard"]

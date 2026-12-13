@@ -1,14 +1,22 @@
 //! The recompute worker: owns the kernel session on its own thread so the UI never blocks.
 
 use construct_io::ExportFormat;
-use construct_model::engine::{Engine, Scene};
 use construct_model::Document;
+use construct_model::engine::{Engine, Scene};
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, Sender, channel};
 
 pub enum Job {
-    Recompute { rev: u64, doc: Box<Document> },
-    Export { doc: Box<Document>, path: PathBuf, format: ExportFormat, chord: f64 },
+    Recompute {
+        rev: u64,
+        doc: Box<Document>,
+    },
+    Export {
+        doc: Box<Document>,
+        path: PathBuf,
+        format: ExportFormat,
+        chord: f64,
+    },
 }
 
 pub enum Done {
@@ -28,7 +36,9 @@ impl Worker {
         std::thread::Builder::new()
             .name("construct-recompute".into())
             .spawn(move || {
-                let mut engine = Engine::new(Box::new(|| Box::new(construct_kernel_ogeom::OgeomSession::new())));
+                let mut engine = Engine::new(Box::new(|| {
+                    Box::new(construct_kernel_ogeom::OgeomSession::new())
+                }));
                 construct_io::wire_engine(&mut engine);
                 while let Ok(mut job) = jobs.recv() {
                     // Coalesce: only the latest pending recompute matters.
@@ -58,10 +68,14 @@ fn run(engine: &mut Engine, job: Job, done: &Sender<Done>) {
     match job {
         Job::Recompute { rev, doc } => {
             // A panic in geometry code must not take the application (and unsaved work) down.
-            let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| engine.recompute(&doc)));
+            let r =
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| engine.recompute(&doc)));
             match r {
                 Ok(scene) => {
-                    let _ = done.send(Done::Scene { rev, scene: Box::new(scene) });
+                    let _ = done.send(Done::Scene {
+                        rev,
+                        scene: Box::new(scene),
+                    });
                 }
                 Err(_) => {
                     engine.reset();
@@ -69,18 +83,29 @@ fn run(engine: &mut Engine, job: Job, done: &Sender<Done>) {
                 }
             }
         }
-        Job::Export { doc, path, format, chord } => {
-            let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| -> Result<String, String> {
-                let old = engine.quality;
-                engine.quality.chord = chord;
-                let scene = engine.recompute(&doc);
-                engine.quality = old;
-                let bytes = construct_io::export(engine, &scene, None, format)?;
-                let tmp = path.with_extension("construct-export-tmp");
-                std::fs::write(&tmp, &bytes).map_err(|e| format!("{}: {e}", path.display()))?;
-                std::fs::rename(&tmp, &path).map_err(|e| format!("{}: {e}", path.display()))?;
-                Ok(format!("Exported {} ({} KB)", path.display(), bytes.len() / 1024))
-            }));
+        Job::Export {
+            doc,
+            path,
+            format,
+            chord,
+        } => {
+            let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(
+                || -> Result<String, String> {
+                    let old = engine.quality;
+                    engine.quality.chord = chord;
+                    let scene = engine.recompute(&doc);
+                    engine.quality = old;
+                    let bytes = construct_io::export(engine, &scene, None, format)?;
+                    let tmp = path.with_extension("construct-export-tmp");
+                    std::fs::write(&tmp, &bytes).map_err(|e| format!("{}: {e}", path.display()))?;
+                    std::fs::rename(&tmp, &path).map_err(|e| format!("{}: {e}", path.display()))?;
+                    Ok(format!(
+                        "Exported {} ({} KB)",
+                        path.display(),
+                        bytes.len() / 1024
+                    ))
+                },
+            ));
             let msg = r.unwrap_or_else(|_| Err("export failed inside the kernel".into()));
             // Restore display tessellation for the next recompute.
             engine.reset();

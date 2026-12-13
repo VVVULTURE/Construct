@@ -1,0 +1,5 @@
+PASS cut box-cylinder (coplanar caps)   got    3497.345175 want    3497.345175 (    2.7 ms)
+     history pairs reported by cut: 7
+PASS identity union+common (sphere)     got    1904.778684 want    1904.778684 (    6.4 ms)
+PASS fuse overlapping coplanar boxes    got    1750.000000 want    1750.000000 (    3.5 ms)
+PASS 20 sequential drill cuts           got   23743.362939 want   23743.362939 (   78.7 ms)

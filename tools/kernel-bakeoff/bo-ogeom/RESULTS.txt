@@ -1,0 +1,12 @@
+PASS cut box-cylinder (coplanar caps)   got    3497.345175 want    3497.345175 (    8.0 ms) valid=true faces=7
+PASS fuse boxes sharing a face          got    2000.000000 want    2000.000000 (    7.3 ms) valid=true faces=10
+PASS fuse overlapping coplanar boxes    got    1750.000000 want    1750.000000 (    8.3 ms) valid=true faces=14
+PASS fuse box + tangent cylinder        got    1785.398163 want    1785.398163 (   11.5 ms) valid=true
+PASS identity union+common (sphere)     got    1904.778684 want    1904.778684 (   14.1 ms) common=113.0973 (exact 113.0973)
+PASS fillet 3 edges at a corner         got    3958.418867 want    3958.418867 (   15.2 ms) valid=true faces=10
+PASS shell box open top, wall 1 (inward) got    1084.000000 want    1084.000000 (    9.1 ms) valid=true
+PASS extrude L profile by 7.5           got    3375.000000 want    3375.000000 (    1.7 ms) history_generated=true
+PASS revolve ring profile 360           got    3141.592654 want    3141.592654 (    6.6 ms) valid=true
+PASS STEP write+read drilled block      got    3497.345175 want    3497.345175 (    5.9 ms) bytes=13810
+PASS history: box faces with modified images = 6, cylinder faces -> outputs = 1
+PASS 20 sequential drill cuts           got   23743.362939 want   23743.362939 (   36.2 ms) valid=true

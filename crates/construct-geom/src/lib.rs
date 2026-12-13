@@ -39,7 +39,11 @@ pub struct Frame3 {
 }
 
 impl Frame3 {
-    pub const WORLD: Frame3 = Frame3 { origin: DVec3::ZERO, x: DVec3::X, y: DVec3::Y };
+    pub const WORLD: Frame3 = Frame3 {
+        origin: DVec3::ZERO,
+        x: DVec3::X,
+        y: DVec3::Y,
+    };
     pub fn z(&self) -> DVec3 {
         self.x.cross(self.y)
     }
@@ -51,26 +55,52 @@ impl Frame3 {
         DVec2::new(d.dot(self.x), d.dot(self.y))
     }
     pub fn translated(&self, d: DVec3) -> Frame3 {
-        Frame3 { origin: self.origin + d, ..*self }
+        Frame3 {
+            origin: self.origin + d,
+            ..*self
+        }
     }
     pub fn matrix(&self) -> DMat4 {
-        DMat4::from_cols(self.x.extend(0.0), self.y.extend(0.0), self.z().extend(0.0), self.origin.extend(1.0))
+        DMat4::from_cols(
+            self.x.extend(0.0),
+            self.y.extend(0.0),
+            self.z().extend(0.0),
+            self.origin.extend(1.0),
+        )
     }
     /// Orthonormalises x and y (keeping x's direction).
     pub fn normalized(&self) -> Frame3 {
         let x = self.x.normalize();
         let z = x.cross(self.y).normalize();
-        Frame3 { origin: self.origin, x, y: z.cross(x) }
+        Frame3 {
+            origin: self.origin,
+            x,
+            y: z.cross(x),
+        }
     }
 }
 
 /// A planar profile segment in the frame's 2D coordinates, tagged with its sketch curve id.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum PSeg {
-    Line { a: DVec2, b: DVec2, tag: u32 },
+    Line {
+        a: DVec2,
+        b: DVec2,
+        tag: u32,
+    },
     /// Counter-clockwise when `a1 > a0`.
-    Arc { c: DVec2, r: f64, a0: f64, a1: f64, tag: u32 },
-    Circle { c: DVec2, r: f64, tag: u32 },
+    Arc {
+        c: DVec2,
+        r: f64,
+        a0: f64,
+        a1: f64,
+        tag: u32,
+    },
+    Circle {
+        c: DVec2,
+        r: f64,
+        tag: u32,
+    },
 }
 
 impl PSeg {
@@ -211,7 +241,10 @@ pub struct Quality {
 
 impl Default for Quality {
     fn default() -> Self {
-        Quality { chord: 0.05, angle: 0.25 }
+        Quality {
+            chord: 0.05,
+            angle: 0.25,
+        }
     }
 }
 
@@ -221,9 +254,22 @@ pub trait KernelSession: Send {
 
     fn primitive(&mut self, p: &Primitive, at: &Frame3) -> KResult<OpOut>;
     /// Extrudes regions on `plane` from `start` to `end` along the plane normal.
-    fn extrude(&mut self, plane: &Frame3, regions: &[PRegion], start: f64, end: f64) -> KResult<OpOut>;
+    fn extrude(
+        &mut self,
+        plane: &Frame3,
+        regions: &[PRegion],
+        start: f64,
+        end: f64,
+    ) -> KResult<OpOut>;
     /// Revolves regions on `plane` about the line through `axis_origin` along `axis_dir`.
-    fn revolve(&mut self, plane: &Frame3, regions: &[PRegion], axis_origin: DVec3, axis_dir: DVec3, angle: f64) -> KResult<OpOut>;
+    fn revolve(
+        &mut self,
+        plane: &Frame3,
+        regions: &[PRegion],
+        axis_origin: DVec3,
+        axis_dir: DVec3,
+        angle: f64,
+    ) -> KResult<OpOut>;
     fn boolean(&mut self, a: BodyH, b: BodyH, op: BoolOp) -> KResult<OpOut>;
     fn fillet(&mut self, body: BodyH, edges: &[EdgeH], radius: f64) -> KResult<OpOut>;
     fn chamfer(&mut self, body: BodyH, edges: &[EdgeH], distance: f64) -> KResult<OpOut>;
@@ -237,7 +283,10 @@ pub trait KernelSession: Send {
     fn edge_faces(&self, body: BodyH, edge: EdgeH) -> KResult<Vec<FaceH>>;
     /// Every edge of the body with the faces it bounds, in one pass.
     fn edge_face_map(&self, body: BodyH) -> KResult<Vec<(EdgeH, Vec<FaceH>)>> {
-        self.edges(body)?.into_iter().map(|e| Ok((e, self.edge_faces(body, e)?))).collect()
+        self.edges(body)?
+            .into_iter()
+            .map(|e| Ok((e, self.edge_faces(body, e)?)))
+            .collect()
     }
     /// Axis-aligned bounds (min, max), cheaper than [`KernelSession::mass`].
     fn bounds(&self, body: BodyH) -> KResult<(DVec3, DVec3)> {
@@ -265,7 +314,11 @@ mod tests {
     use super::*;
     #[test]
     fn frame_round_trip() {
-        let f = Frame3 { origin: DVec3::new(1.0, 2.0, 3.0), x: DVec3::Y, y: DVec3::Z };
+        let f = Frame3 {
+            origin: DVec3::new(1.0, 2.0, 3.0),
+            x: DVec3::Y,
+            y: DVec3::Z,
+        };
         assert_eq!(f.z(), DVec3::X);
         let p = f.to_world(DVec2::new(4.0, 5.0));
         assert_eq!(p, DVec3::new(1.0, 6.0, 8.0));

@@ -219,15 +219,27 @@ impl Engine {
                 prev
             })
             .collect();
-        let reuse = self.cache.iter().zip(hashes.iter()).take_while(|(c, h)| c.hash == **h).count();
-        let mut stats = RecomputeStats { reused: reuse, ..Default::default() };
+        let reuse = self
+            .cache
+            .iter()
+            .zip(hashes.iter())
+            .take_while(|(c, h)| c.hash == **h)
+            .count();
+        let mut stats = RecomputeStats {
+            reused: reuse,
+            ..Default::default()
+        };
         if reuse == 0 && !self.cache.is_empty() {
             // Nothing reusable: start a clean kernel session so memory does not grow forever.
             self.reset();
             stats.kernel_reset = true;
         }
         self.cache.truncate(reuse);
-        let mut state = self.cache.last().map(|c| c.state.clone()).unwrap_or_default();
+        let mut state = self
+            .cache
+            .last()
+            .map(|c| c.state.clone())
+            .unwrap_or_default();
         for (i, f) in active.iter().enumerate().skip(reuse) {
             let mut status = FeatureStatus::default();
             if !f.suppressed {
@@ -238,9 +250,16 @@ impl Engine {
                 }
             }
             stats.computed += 1;
-            self.cache.push(CacheEntry { hash: hashes[i], state: state.clone(), status });
+            self.cache.push(CacheEntry {
+                hash: hashes[i],
+                state: state.clone(),
+                status,
+            });
         }
-        let mut scene = Scene { params: ev, ..Default::default() };
+        let mut scene = Scene {
+            params: ev,
+            ..Default::default()
+        };
         for (f, c) in active.iter().zip(self.cache.iter()) {
             scene.status.insert(f.id, c.status.clone());
         }
@@ -257,13 +276,21 @@ impl Engine {
         let mut n = 0;
         for (id, b) in &state.bodies {
             n += 1;
-            let name = doc.body_names.get(id).cloned().unwrap_or_else(|| format!("Body{n}"));
+            let name = doc
+                .body_names
+                .get(id)
+                .cloned()
+                .unwrap_or_else(|| format!("Body{n}"));
             let visible = !doc.hidden_bodies.contains(id);
             let mesh = if self.tessellate {
                 match self.mesh_cache.get(&b.h) {
                     Some(m) => m.clone(),
                     None => {
-                        let m = Arc::new(self.kernel.tessellate(b.h, self.quality).unwrap_or_default());
+                        let m = Arc::new(
+                            self.kernel
+                                .tessellate(b.h, self.quality)
+                                .unwrap_or_default(),
+                        );
                         self.mesh_cache.insert(b.h, m.clone());
                         m
                     }
@@ -282,19 +309,47 @@ impl Engine {
             let problems = match self.problems_cache.get(&b.h) {
                 Some(p) => p.clone(),
                 None => {
-                    let p = self.kernel.check(b.h).unwrap_or_else(|e| vec![e.to_string()]);
+                    let p = self
+                        .kernel
+                        .check(b.h)
+                        .unwrap_or_else(|e| vec![e.to_string()]);
                     self.problems_cache.insert(b.h, p.clone());
                     p
                 }
             };
-            let face_names = mesh.faces.iter().map(|f| b.names.faces.get(f).cloned().unwrap_or_default()).collect();
-            let edge_names = mesh.edges.iter().map(|(e, _)| b.names.edges.get(e).cloned().unwrap_or_default()).collect();
-            scene.bodies.push(SceneBody { id: *id, name, visible, kind: SceneBodyKind::Solid { h: b.h, mass }, mesh, face_names, edge_names, problems });
+            let face_names = mesh
+                .faces
+                .iter()
+                .map(|f| b.names.faces.get(f).cloned().unwrap_or_default())
+                .collect();
+            let edge_names = mesh
+                .edges
+                .iter()
+                .map(|(e, _)| b.names.edges.get(e).cloned().unwrap_or_default())
+                .collect();
+            scene.bodies.push(SceneBody {
+                id: *id,
+                name,
+                visible,
+                kind: SceneBodyKind::Solid { h: b.h, mass },
+                mesh,
+                face_names,
+                edge_names,
+                problems,
+            });
         }
         for (id, m) in &state.meshes {
             n += 1;
-            let name = doc.body_names.get(id).cloned().unwrap_or_else(|| format!("Mesh{n}"));
-            let mut bm = BodyMesh { positions: m.positions.clone(), indices: m.indices.clone(), ..Default::default() };
+            let name = doc
+                .body_names
+                .get(id)
+                .cloned()
+                .unwrap_or_else(|| format!("Mesh{n}"));
+            let mut bm = BodyMesh {
+                positions: m.positions.clone(),
+                indices: m.indices.clone(),
+                ..Default::default()
+            };
             bm.normals = vertex_normals(&bm.positions, &bm.indices);
             bm.tri_face = vec![0; bm.indices.len() / 3];
             bm.faces = vec![0];
@@ -314,16 +369,22 @@ impl Engine {
     // ---- evaluation helpers ---------------------------------------------------------------
 
     fn len(ev: &Evaluated, t: &str) -> FResult<f64> {
-        ev.eval_field(t, Dim::LENGTH).map_err(|e| format!("'{t}': {e}"))
+        ev.eval_field(t, Dim::LENGTH)
+            .map_err(|e| format!("'{t}': {e}"))
     }
     fn ang(ev: &Evaluated, t: &str) -> FResult<f64> {
-        ev.eval_field(t, Dim::ANGLE).map_err(|e| format!("'{t}': {e}"))
+        ev.eval_field(t, Dim::ANGLE)
+            .map_err(|e| format!("'{t}': {e}"))
     }
     fn count(ev: &Evaluated, t: &str) -> FResult<usize> {
-        let v = ev.eval_field(t, Dim::NONE).map_err(|e| format!("'{t}': {e}"))?;
+        let v = ev
+            .eval_field(t, Dim::NONE)
+            .map_err(|e| format!("'{t}': {e}"))?;
         let n = v.round();
         if !(1.0..=10000.0).contains(&n) || (v - n).abs() > 1e-9 {
-            return Err(format!("count must be a whole number from 1 to 10000, got {v}"));
+            return Err(format!(
+                "count must be a whole number from 1 to 10000, got {v}"
+            ));
         }
         Ok(n as usize)
     }
@@ -331,9 +392,20 @@ impl Engine {
     fn plane_frame(&self, p: &PlaneRef, st: &State, status: &mut FeatureStatus) -> FResult<Frame3> {
         Ok(match p {
             PlaneRef::Origin(OriginPlane::XY) => Frame3::WORLD,
-            PlaneRef::Origin(OriginPlane::XZ) => Frame3 { origin: DVec3::ZERO, x: DVec3::X, y: DVec3::Z },
-            PlaneRef::Origin(OriginPlane::YZ) => Frame3 { origin: DVec3::ZERO, x: DVec3::Y, y: DVec3::Z },
-            PlaneRef::Construction(id) => *st.planes.get(id).ok_or_else(|| format!("construction plane {id} is not available"))?,
+            PlaneRef::Origin(OriginPlane::XZ) => Frame3 {
+                origin: DVec3::ZERO,
+                x: DVec3::X,
+                y: DVec3::Z,
+            },
+            PlaneRef::Origin(OriginPlane::YZ) => Frame3 {
+                origin: DVec3::ZERO,
+                x: DVec3::Y,
+                y: DVec3::Z,
+            },
+            PlaneRef::Construction(id) => *st
+                .planes
+                .get(id)
+                .ok_or_else(|| format!("construction plane {id} is not available"))?,
             PlaneRef::Face(fr) => {
                 let h = self.face(st, fr, status)?;
                 let info = self.kernel.face_info(h).map_err(ke)?;
@@ -346,7 +418,10 @@ impl Engine {
     }
 
     fn face(&self, st: &State, r: &FaceRef, status: &mut FeatureStatus) -> FResult<FaceH> {
-        let b = st.bodies.get(&r.body).ok_or_else(|| format!("body {} is not available", r.body))?;
+        let b = st
+            .bodies
+            .get(&r.body)
+            .ok_or_else(|| format!("body {} is not available", r.body))?;
         let res = naming::resolve_face(self.kernel.as_ref(), &b.names, r);
         if let Some(w) = res.warning(&format!("face {}", r.name)) {
             if matches!(res, Resolution::Lost) {
@@ -358,7 +433,10 @@ impl Engine {
     }
 
     fn edge(&self, st: &State, r: &EdgeRef, status: &mut FeatureStatus) -> FResult<EdgeH> {
-        let b = st.bodies.get(&r.body).ok_or_else(|| format!("body {} is not available", r.body))?;
+        let b = st
+            .bodies
+            .get(&r.body)
+            .ok_or_else(|| format!("body {} is not available", r.body))?;
         let res = naming::resolve_edge(self.kernel.as_ref(), &b.names, r);
         if let Some(w) = res.warning(&format!("edge {}", r.name)) {
             if matches!(res, Resolution::Lost) {
@@ -375,8 +453,14 @@ impl Engine {
             AxisRef::Origin(OriginAxis::Y) => (DVec3::ZERO, DVec3::Y),
             AxisRef::Origin(OriginAxis::Z) => (DVec3::ZERO, DVec3::Z),
             AxisRef::SketchLine { sketch, curve } => {
-                let s = st.sketches.get(sketch).ok_or_else(|| format!("sketch {sketch} is not available"))?;
-                let c = s.sketch.curve(*curve).ok_or_else(|| format!("sketch line {curve} no longer exists"))?;
+                let s = st
+                    .sketches
+                    .get(sketch)
+                    .ok_or_else(|| format!("sketch {sketch} is not available"))?;
+                let c = s
+                    .sketch
+                    .curve(*curve)
+                    .ok_or_else(|| format!("sketch line {curve} no longer exists"))?;
                 let construct_sketch::Geom::Line { a, b } = c.geom else {
                     return Err("the axis must be a sketch line".into());
                 };
@@ -395,31 +479,64 @@ impl Engine {
                         let faces = self.kernel.edge_faces(b.h, h).map_err(ke)?;
                         faces
                             .iter()
-                            .find_map(|f| self.kernel.face_info(*f).ok().and_then(|i| i.axis.map(|(o, d, _)| (o, d))))
+                            .find_map(|f| {
+                                self.kernel
+                                    .face_info(*f)
+                                    .ok()
+                                    .and_then(|i| i.axis.map(|(o, d, _)| (o, d)))
+                            })
                             .ok_or("no axis found for that circular edge")?
                     }
-                    CurveKind::Other => return Err("the axis edge must be straight or circular".into()),
+                    CurveKind::Other => {
+                        return Err("the axis edge must be straight or circular".into());
+                    }
                 }
             }
         })
     }
 
     fn new_body_id(st: &State, fid: FeatureId) -> BodyId {
-        let k = st.bodies.keys().chain(st.meshes.keys()).filter(|b| b.0 == fid).count() as u32;
+        let k = st
+            .bodies
+            .keys()
+            .chain(st.meshes.keys())
+            .filter(|b| b.0 == fid)
+            .count() as u32;
         BodyId(fid, k)
     }
 
     fn name(&self, fid: FeatureId, out: &OpOut, inputs: Vec<&Names>) -> FResult<Arc<Names>> {
-        let ctx = NameCtx { feature: fid, inputs, sweep: false };
-        naming::name_result(self.kernel.as_ref(), out.body, &out.lineage, &ctx).map(Arc::new).map_err(ke)
+        let ctx = NameCtx {
+            feature: fid,
+            inputs,
+            sweep: false,
+        };
+        naming::name_result(self.kernel.as_ref(), out.body, &out.lineage, &ctx)
+            .map(Arc::new)
+            .map_err(ke)
     }
 
     /// Applies a tool body made by feature `fid` with `op` to the state.
-    fn apply_op(&mut self, st: &mut State, fid: FeatureId, op: BodyOp, tool: OpOut, tool_names: Arc<Names>, targets: &[BodyId], status: &mut FeatureStatus) -> FResult<()> {
+    fn apply_op(
+        &mut self,
+        st: &mut State,
+        fid: FeatureId,
+        op: BodyOp,
+        tool: OpOut,
+        tool_names: Arc<Names>,
+        targets: &[BodyId],
+        status: &mut FeatureStatus,
+    ) -> FResult<()> {
         status.warnings.extend(tool.warnings.iter().cloned());
         let Some(bop) = op.bool_op() else {
             let id = Self::new_body_id(st, fid);
-            st.bodies.insert(id, BodyState { h: tool.body, names: tool_names });
+            st.bodies.insert(
+                id,
+                BodyState {
+                    h: tool.body,
+                    names: tool_names,
+                },
+            );
             return Ok(());
         };
         let mut targets: Vec<BodyId> = targets.to_vec();
@@ -432,10 +549,19 @@ impl Engine {
         if targets.is_empty() {
             if op == BodyOp::Join {
                 let id = Self::new_body_id(st, fid);
-                st.bodies.insert(id, BodyState { h: tool.body, names: tool_names });
+                st.bodies.insert(
+                    id,
+                    BodyState {
+                        h: tool.body,
+                        names: tool_names,
+                    },
+                );
                 return Ok(());
             }
-            return Err(format!("{} needs a body to act on, and there is none", op.label()));
+            return Err(format!(
+                "{} needs a body to act on, and there is none",
+                op.label()
+            ));
         }
         for t in &targets {
             if !st.bodies.contains_key(t) {
@@ -445,9 +571,16 @@ impl Engine {
         if op == BodyOp::Join {
             let first = targets[0];
             let mut acc = st.bodies[&first].clone();
-            let mut tool_state = BodyState { h: tool.body, names: tool_names };
+            let mut tool_state = BodyState {
+                h: tool.body,
+                names: tool_names,
+            };
             for (i, t) in targets.iter().enumerate() {
-                let other = if i == 0 { tool_state.clone() } else { st.bodies.remove(t).unwrap() };
+                let other = if i == 0 {
+                    tool_state.clone()
+                } else {
+                    st.bodies.remove(t).unwrap()
+                };
                 let out = self.kernel.boolean(acc.h, other.h, bop).map_err(ke)?;
                 status.warnings.extend(out.warnings.iter().cloned());
                 let names = self.name(fid, &out, vec![&acc.names, &other.names])?;
@@ -477,7 +610,9 @@ impl Engine {
                 Err(KernelError::Failed(m)) if m.contains("empty") => {
                     if op == BodyOp::Intersect || op == BodyOp::Cut {
                         st.bodies.remove(&t);
-                        status.warnings.push(format!("body {t} was entirely removed"));
+                        status
+                            .warnings
+                            .push(format!("body {t} was entirely removed"));
                         changed += 1;
                     }
                 }
@@ -485,13 +620,23 @@ impl Engine {
             }
         }
         if changed == 0 && op == BodyOp::Cut {
-            status.warnings.push("the cut did not touch any body".into());
+            status
+                .warnings
+                .push("the cut did not touch any body".into());
         }
         Ok(())
     }
 
-    fn regions(&self, st: &State, sketch: FeatureId, keys: &[String]) -> FResult<(Frame3, Vec<PRegion>)> {
-        let s = st.sketches.get(&sketch).ok_or_else(|| format!("sketch {sketch} is not available"))?;
+    fn regions(
+        &self,
+        st: &State,
+        sketch: FeatureId,
+        keys: &[String],
+    ) -> FResult<(Frame3, Vec<PRegion>)> {
+        let s = st
+            .sketches
+            .get(&sketch)
+            .ok_or_else(|| format!("sketch {sketch} is not available"))?;
         let chosen: Vec<&Region> = if keys.is_empty() {
             s.regions.iter().collect()
         } else {
@@ -499,7 +644,11 @@ impl Engine {
             for k in keys {
                 match s.regions.iter().find(|r| &r.key == k) {
                     Some(r) => v.push(r),
-                    None => return Err(format!("profile {k} no longer exists in the sketch (its shape changed); reselect it")),
+                    None => {
+                        return Err(format!(
+                            "profile {k} no longer exists in the sketch (its shape changed); reselect it"
+                        ));
+                    }
                 }
             }
             v
@@ -510,18 +659,28 @@ impl Engine {
         Ok((s.frame, chosen.iter().map(|r| to_pregion(r)).collect()))
     }
 
-    fn run(&mut self, doc: &Document, ev: &Evaluated, f: &Feature, st: &mut State, status: &mut FeatureStatus) -> FResult<()> {
+    fn run(
+        &mut self,
+        doc: &Document,
+        ev: &Evaluated,
+        f: &Feature,
+        st: &mut State,
+        status: &mut FeatureStatus,
+    ) -> FResult<()> {
         let fid = f.id;
         match &f.kind {
             FeatureKind::Sketch { plane, sketch } => {
                 let frame = self.plane_frame(plane, st, status)?;
                 let mut s = sketch.clone();
                 let eval = |t: &str, angle: bool| -> Result<f64, String> {
-                    ev.eval_field(t, if angle { Dim::ANGLE } else { Dim::LENGTH }).map_err(|e| e.to_string())
+                    ev.eval_field(t, if angle { Dim::ANGLE } else { Dim::LENGTH })
+                        .map_err(|e| e.to_string())
                 };
                 let report = construct_sketch::solve::solve(&mut s, &eval);
                 match &report.status {
-                    construct_sketch::SolveStatus::Conflicting => status.errors.push(format!("conflicting constraints: {:?}", report.conflicting)),
+                    construct_sketch::SolveStatus::Conflicting => status
+                        .errors
+                        .push(format!("conflicting constraints: {:?}", report.conflicting)),
                     construct_sketch::SolveStatus::InvalidDimension => {
                         for (id, e) in &report.dimension_errors {
                             status.errors.push(format!("dimension {id}: {e}"));
@@ -533,30 +692,80 @@ impl Engine {
                 for i in &issues {
                     status.warnings.push(i.to_string());
                 }
-                st.sketches.insert(fid, Arc::new(SolvedSketch { frame, sketch: s, report, regions, issues }));
+                st.sketches.insert(
+                    fid,
+                    Arc::new(SolvedSketch {
+                        frame,
+                        sketch: s,
+                        report,
+                        regions,
+                        issues,
+                    }),
+                );
             }
             FeatureKind::ConstructionPlane { base, offset } => {
                 let fr = self.plane_frame(base, st, status)?;
                 let d = Self::len(ev, offset)?;
                 st.planes.insert(fid, fr.translated(fr.z() * d));
             }
-            FeatureKind::Primitive { kind, plane, origin, op, targets } => {
+            FeatureKind::Primitive {
+                kind,
+                plane,
+                origin,
+                op,
+                targets,
+            } => {
                 let fr = self.plane_frame(plane, st, status)?;
-                let o = [Self::len(ev, &origin[0])?, Self::len(ev, &origin[1])?, Self::len(ev, &origin[2])?];
-                let at = Frame3 { origin: fr.origin + fr.x * o[0] + fr.y * o[1] + fr.z() * o[2], ..fr };
-                let pos = |v: f64, what: &str| if v > 0.0 { Ok(v) } else { Err(format!("{what} must be positive")) };
+                let o = [
+                    Self::len(ev, &origin[0])?,
+                    Self::len(ev, &origin[1])?,
+                    Self::len(ev, &origin[2])?,
+                ];
+                let at = Frame3 {
+                    origin: fr.origin + fr.x * o[0] + fr.y * o[1] + fr.z() * o[2],
+                    ..fr
+                };
+                let pos = |v: f64, what: &str| {
+                    if v > 0.0 {
+                        Ok(v)
+                    } else {
+                        Err(format!("{what} must be positive"))
+                    }
+                };
                 let prim = match kind {
-                    PrimitiveKind::Box { x, y, z } => Primitive::Box { dx: pos(Self::len(ev, x)?, "length")?, dy: pos(Self::len(ev, y)?, "width")?, dz: pos(Self::len(ev, z)?, "height")? },
-                    PrimitiveKind::Cylinder { radius, height } => Primitive::Cylinder { r: pos(Self::len(ev, radius)?, "radius")?, h: pos(Self::len(ev, height)?, "height")? },
-                    PrimitiveKind::Sphere { radius } => Primitive::Sphere { r: pos(Self::len(ev, radius)?, "radius")? },
-                    PrimitiveKind::Cone { r1, r2, height } => Primitive::Cone { r1: Self::len(ev, r1)?, r2: Self::len(ev, r2)?, h: pos(Self::len(ev, height)?, "height")? },
-                    PrimitiveKind::Torus { major, minor } => Primitive::Torus { major: pos(Self::len(ev, major)?, "major radius")?, minor: pos(Self::len(ev, minor)?, "minor radius")? },
+                    PrimitiveKind::Box { x, y, z } => Primitive::Box {
+                        dx: pos(Self::len(ev, x)?, "length")?,
+                        dy: pos(Self::len(ev, y)?, "width")?,
+                        dz: pos(Self::len(ev, z)?, "height")?,
+                    },
+                    PrimitiveKind::Cylinder { radius, height } => Primitive::Cylinder {
+                        r: pos(Self::len(ev, radius)?, "radius")?,
+                        h: pos(Self::len(ev, height)?, "height")?,
+                    },
+                    PrimitiveKind::Sphere { radius } => Primitive::Sphere {
+                        r: pos(Self::len(ev, radius)?, "radius")?,
+                    },
+                    PrimitiveKind::Cone { r1, r2, height } => Primitive::Cone {
+                        r1: Self::len(ev, r1)?,
+                        r2: Self::len(ev, r2)?,
+                        h: pos(Self::len(ev, height)?, "height")?,
+                    },
+                    PrimitiveKind::Torus { major, minor } => Primitive::Torus {
+                        major: pos(Self::len(ev, major)?, "major radius")?,
+                        minor: pos(Self::len(ev, minor)?, "minor radius")?,
+                    },
                 };
                 let out = self.kernel.primitive(&prim, &at).map_err(ke)?;
                 let names = self.name(fid, &out, vec![])?;
                 self.apply_op(st, fid, *op, out, names, targets, status)?;
             }
-            FeatureKind::Extrude { sketch, profiles, extent, op, targets } => {
+            FeatureKind::Extrude {
+                sketch,
+                profiles,
+                extent,
+                op,
+                targets,
+            } => {
                 let (frame, regions) = self.regions(st, *sketch, profiles)?;
                 let (s, e) = match extent {
                     Extent::Distance(d) => (0.0, Self::len(ev, d)?),
@@ -573,7 +782,14 @@ impl Engine {
                 let names = self.name(fid, &out, vec![])?;
                 self.apply_op(st, fid, *op, out, names, targets, status)?;
             }
-            FeatureKind::Revolve { sketch, profiles, axis, angle, op, targets } => {
+            FeatureKind::Revolve {
+                sketch,
+                profiles,
+                axis,
+                angle,
+                op,
+                targets,
+            } => {
                 let (frame, regions) = self.regions(st, *sketch, profiles)?;
                 let (o, d) = self.axis(axis, st, status)?;
                 if d.dot(frame.z()).abs() > 1e-6 || (o - frame.origin).dot(frame.z()).abs() > 1e-6 {
@@ -583,11 +799,18 @@ impl Engine {
                 if a.abs() < 1e-9 || a.abs() > std::f64::consts::TAU + 1e-9 {
                     return Err("the revolve angle must be between 0 and 360 degrees".into());
                 }
-                let out = self.kernel.revolve(&frame, &regions, o, if a < 0.0 { -d } else { d }, a.abs()).map_err(ke)?;
+                let out = self
+                    .kernel
+                    .revolve(&frame, &regions, o, if a < 0.0 { -d } else { d }, a.abs())
+                    .map_err(ke)?;
                 let names = self.name(fid, &out, vec![])?;
                 self.apply_op(st, fid, *op, out, names, targets, status)?;
             }
-            FeatureKind::Fillet { edges, radius } | FeatureKind::Chamfer { edges, distance: radius } => {
+            FeatureKind::Fillet { edges, radius }
+            | FeatureKind::Chamfer {
+                edges,
+                distance: radius,
+            } => {
                 let r = Self::len(ev, radius)?;
                 if r <= 0.0 {
                     return Err("the size must be positive".into());
@@ -602,15 +825,28 @@ impl Engine {
                 }
                 for (bid, hs) in by_body {
                     let b = st.bodies[&bid].clone();
-                    let out = if matches!(f.kind, FeatureKind::Fillet { .. }) { self.kernel.fillet(b.h, &hs, r) } else { self.kernel.chamfer(b.h, &hs, r) }.map_err(ke)?;
+                    let out = if matches!(f.kind, FeatureKind::Fillet { .. }) {
+                        self.kernel.fillet(b.h, &hs, r)
+                    } else {
+                        self.kernel.chamfer(b.h, &hs, r)
+                    }
+                    .map_err(ke)?;
                     status.warnings.extend(out.warnings.iter().cloned());
                     let names = self.name(fid, &out, vec![&b.names])?;
                     st.bodies.insert(bid, BodyState { h: out.body, names });
                 }
             }
-            FeatureKind::Shell { body, open_faces, thickness } => {
+            FeatureKind::Shell {
+                body,
+                open_faces,
+                thickness,
+            } => {
                 let t = Self::len(ev, thickness)?;
-                let b = st.bodies.get(body).ok_or_else(|| format!("body {body} is not available"))?.clone();
+                let b = st
+                    .bodies
+                    .get(body)
+                    .ok_or_else(|| format!("body {body} is not available"))?
+                    .clone();
                 let mut fs = Vec::new();
                 for r in open_faces {
                     if r.body != *body {
@@ -623,9 +859,18 @@ impl Engine {
                 let names = self.name(fid, &out, vec![&b.names])?;
                 st.bodies.insert(*body, BodyState { h: out.body, names });
             }
-            FeatureKind::Combine { target, tools, op, keep_tools } => {
+            FeatureKind::Combine {
+                target,
+                tools,
+                op,
+                keep_tools,
+            } => {
                 let bop = op.bool_op().ok_or("combine needs Join, Cut or Intersect")?;
-                let mut acc = st.bodies.get(target).ok_or_else(|| format!("body {target} is not available"))?.clone();
+                let mut acc = st
+                    .bodies
+                    .get(target)
+                    .ok_or_else(|| format!("body {target} is not available"))?
+                    .clone();
                 if tools.is_empty() {
                     return Err("no tool bodies selected".into());
                 }
@@ -633,7 +878,11 @@ impl Engine {
                     if t == target {
                         return Err("a body cannot be combined with itself".into());
                     }
-                    let tb = st.bodies.get(t).ok_or_else(|| format!("body {t} is not available"))?.clone();
+                    let tb = st
+                        .bodies
+                        .get(t)
+                        .ok_or_else(|| format!("body {t} is not available"))?
+                        .clone();
                     let out = self.kernel.boolean(acc.h, tb.h, bop).map_err(ke)?;
                     status.warnings.extend(out.warnings.iter().cloned());
                     let names = self.name(fid, &out, vec![&acc.names, &tb.names])?;
@@ -644,8 +893,17 @@ impl Engine {
                 }
                 st.bodies.insert(*target, acc);
             }
-            FeatureKind::Move { bodies, translate, axis, angle } => {
-                let d = DVec3::new(Self::len(ev, &translate[0])?, Self::len(ev, &translate[1])?, Self::len(ev, &translate[2])?);
+            FeatureKind::Move {
+                bodies,
+                translate,
+                axis,
+                angle,
+            } => {
+                let d = DVec3::new(
+                    Self::len(ev, &translate[0])?,
+                    Self::len(ev, &translate[1])?,
+                    Self::len(ev, &translate[2])?,
+                );
                 let a = Self::ang(ev, angle)?;
                 let ax = match axis {
                     OriginAxis::X => DVec3::X,
@@ -654,52 +912,100 @@ impl Engine {
                 };
                 let m = DMat4::from_translation(d) * DMat4::from_axis_angle(ax, a);
                 for id in bodies {
-                    let b = st.bodies.get(id).ok_or_else(|| format!("body {id} is not available"))?.clone();
+                    let b = st
+                        .bodies
+                        .get(id)
+                        .ok_or_else(|| format!("body {id} is not available"))?
+                        .clone();
                     let out = self.kernel.transform(b.h, &m).map_err(ke)?;
                     let names = self.name(fid, &out, vec![&b.names])?;
                     st.bodies.insert(*id, BodyState { h: out.body, names });
                 }
             }
-            FeatureKind::Mirror { bodies, plane, join } => {
+            FeatureKind::Mirror {
+                bodies,
+                plane,
+                join,
+            } => {
                 let fr = self.plane_frame(plane, st, status)?;
                 let n = fr.z().normalize();
-                let refl = DMat4::from_translation(fr.origin) * reflection(n) * DMat4::from_translation(-fr.origin);
+                let refl = DMat4::from_translation(fr.origin)
+                    * reflection(n)
+                    * DMat4::from_translation(-fr.origin);
                 self.copies(st, fid, bodies, &[refl], *join, status)?;
             }
             FeatureKind::Pattern { bodies, kind, join } => {
                 let mats: Vec<DMat4> = match kind {
-                    PatternKind::Linear { axis, count, spacing } => {
+                    PatternKind::Linear {
+                        axis,
+                        count,
+                        spacing,
+                    } => {
                         let (_, d) = self.axis(axis, st, status)?;
                         let n = Self::count(ev, count)?;
                         let s = Self::len(ev, spacing)?;
-                        (1..n).map(|i| DMat4::from_translation(d * s * i as f64)).collect()
+                        (1..n)
+                            .map(|i| DMat4::from_translation(d * s * i as f64))
+                            .collect()
                     }
                     PatternKind::Circular { axis, count, angle } => {
                         let (o, d) = self.axis(axis, st, status)?;
                         let n = Self::count(ev, count)?;
                         let total = Self::ang(ev, angle)?;
                         let full = (total.abs() - std::f64::consts::TAU).abs() < 1e-9;
-                        let step = if full { total / n as f64 } else if n > 1 { total / (n - 1) as f64 } else { 0.0 };
-                        (1..n).map(|i| DMat4::from_translation(o) * DMat4::from_axis_angle(d, step * i as f64) * DMat4::from_translation(-o)).collect()
+                        let step = if full {
+                            total / n as f64
+                        } else if n > 1 {
+                            total / (n - 1) as f64
+                        } else {
+                            0.0
+                        };
+                        (1..n)
+                            .map(|i| {
+                                DMat4::from_translation(o)
+                                    * DMat4::from_axis_angle(d, step * i as f64)
+                                    * DMat4::from_translation(-o)
+                            })
+                            .collect()
                     }
                 };
                 self.copies(st, fid, bodies, &mats, *join, status)?;
             }
             FeatureKind::ImportStep { attachment } => {
-                let bytes = doc.attachments.get(attachment).ok_or_else(|| format!("the embedded file {attachment} is missing"))?;
+                let bytes = doc
+                    .attachments
+                    .get(attachment)
+                    .ok_or_else(|| format!("the embedded file {attachment} is missing"))?;
                 let text = String::from_utf8_lossy(bytes);
                 let bodies = self.kernel.import_step(&text).map_err(ke)?;
                 for (_, h) in bodies {
-                    let lineage = Lineage { faces: self.kernel.faces(h).map_err(ke)?.into_iter().map(|f| (f, vec![])).collect() };
-                    let out = OpOut { body: h, lineage, warnings: vec![] };
+                    let lineage = Lineage {
+                        faces: self
+                            .kernel
+                            .faces(h)
+                            .map_err(ke)?
+                            .into_iter()
+                            .map(|f| (f, vec![]))
+                            .collect(),
+                    };
+                    let out = OpOut {
+                        body: h,
+                        lineage,
+                        warnings: vec![],
+                    };
                     let names = self.name(fid, &out, vec![])?;
                     let id = Self::new_body_id(st, fid);
                     st.bodies.insert(id, BodyState { h, names });
                 }
             }
             FeatureKind::ImportMesh { attachment } => {
-                let bytes = doc.attachments.get(attachment).ok_or_else(|| format!("the embedded file {attachment} is missing"))?;
-                let dec = self.mesh_decoder.ok_or("no mesh reader is available in this build")?;
+                let bytes = doc
+                    .attachments
+                    .get(attachment)
+                    .ok_or_else(|| format!("the embedded file {attachment} is missing"))?;
+                let dec = self
+                    .mesh_decoder
+                    .ok_or("no mesh reader is available in this build")?;
                 let m = dec(attachment, bytes)?;
                 let id = Self::new_body_id(st, fid);
                 st.meshes.insert(id, Arc::new(m));
@@ -708,26 +1014,45 @@ impl Engine {
         Ok(())
     }
 
-    fn copies(&mut self, st: &mut State, fid: FeatureId, bodies: &[BodyId], mats: &[DMat4], join: bool, status: &mut FeatureStatus) -> FResult<()> {
+    fn copies(
+        &mut self,
+        st: &mut State,
+        fid: FeatureId,
+        bodies: &[BodyId],
+        mats: &[DMat4],
+        join: bool,
+        status: &mut FeatureStatus,
+    ) -> FResult<()> {
         if bodies.is_empty() {
             return Err("no bodies selected".into());
         }
         for src in bodies {
-            let b = st.bodies.get(src).ok_or_else(|| format!("body {src} is not available"))?.clone();
+            let b = st
+                .bodies
+                .get(src)
+                .ok_or_else(|| format!("body {src} is not available"))?
+                .clone();
             let mut acc = b.clone();
             for (k, m) in mats.iter().enumerate() {
                 let out = self.kernel.transform(b.h, m).map_err(ke)?;
                 // Copies get names prefixed by their instance so they never collide.
                 let mut pre = Names::default();
                 for (h, n) in &b.names.faces {
-                    pre.faces.insert(*h, format!("{fid}.{}.{}/{n}", src.1, k + 1));
+                    pre.faces
+                        .insert(*h, format!("{fid}.{}.{}/{n}", src.1, k + 1));
                 }
                 let names = self.name(fid, &out, vec![&pre])?;
                 if join {
-                    let u = self.kernel.boolean(acc.h, out.body, BoolOp::Union).map_err(ke)?;
+                    let u = self
+                        .kernel
+                        .boolean(acc.h, out.body, BoolOp::Union)
+                        .map_err(ke)?;
                     status.warnings.extend(u.warnings.iter().cloned());
                     let un = self.name(fid, &u, vec![&acc.names, &names])?;
-                    acc = BodyState { h: u.body, names: un };
+                    acc = BodyState {
+                        h: u.body,
+                        names: un,
+                    };
                 } else {
                     let id = Self::new_body_id(st, fid);
                     st.bodies.insert(id, BodyState { h: out.body, names });
@@ -743,12 +1068,22 @@ impl Engine {
 
 fn boxes_overlap(a: &(DVec3, DVec3), b: &(DVec3, DVec3)) -> bool {
     let e = 1e-6;
-    a.0.x <= b.1.x + e && b.0.x <= a.1.x + e && a.0.y <= b.1.y + e && b.0.y <= a.1.y + e && a.0.z <= b.1.z + e && b.0.z <= a.1.z + e
+    a.0.x <= b.1.x + e
+        && b.0.x <= a.1.x + e
+        && a.0.y <= b.1.y + e
+        && b.0.y <= a.1.y + e
+        && a.0.z <= b.1.z + e
+        && b.0.z <= a.1.z + e
 }
 
 fn reflection(n: DVec3) -> DMat4 {
     let c = |v: DVec3| v - n * 2.0 * v.dot(n);
-    DMat4::from_cols(c(DVec3::X).extend(0.0), c(DVec3::Y).extend(0.0), c(DVec3::Z).extend(0.0), glam::DVec4::W)
+    DMat4::from_cols(
+        c(DVec3::X).extend(0.0),
+        c(DVec3::Y).extend(0.0),
+        c(DVec3::Z).extend(0.0),
+        glam::DVec4::W,
+    )
 }
 
 /// The sketch frame for a planar face: origin at the projection of the world origin, x axis
@@ -756,28 +1091,69 @@ fn reflection(n: DVec3) -> DMat4 {
 pub fn face_frame(point: DVec3, normal: DVec3) -> Frame3 {
     let n = normal.normalize();
     let origin = n * point.dot(n);
-    let x = if n.z.abs() < 0.9 { DVec3::Z.cross(n).normalize() } else { DVec3::X };
+    let x = if n.z.abs() < 0.9 {
+        DVec3::Z.cross(n).normalize()
+    } else {
+        DVec3::X
+    };
     let x = (x - n * x.dot(n)).normalize();
-    Frame3 { origin, x, y: n.cross(x) }
+    Frame3 {
+        origin,
+        x,
+        y: n.cross(x),
+    }
 }
 
 pub fn to_pregion(r: &Region) -> PRegion {
     let conv = |s: &Seg| match s {
-        Seg::Line { a, b, curve } => PSeg::Line { a: DVec2::new(a[0], a[1]), b: DVec2::new(b[0], b[1]), tag: *curve },
-        Seg::Arc { c, r, a0, a1, curve } => PSeg::Arc { c: DVec2::new(c[0], c[1]), r: *r, a0: *a0, a1: *a1, tag: *curve },
-        Seg::Circle { c, r, curve } => PSeg::Circle { c: DVec2::new(c[0], c[1]), r: *r, tag: *curve },
+        Seg::Line { a, b, curve } => PSeg::Line {
+            a: DVec2::new(a[0], a[1]),
+            b: DVec2::new(b[0], b[1]),
+            tag: *curve,
+        },
+        Seg::Arc {
+            c,
+            r,
+            a0,
+            a1,
+            curve,
+        } => PSeg::Arc {
+            c: DVec2::new(c[0], c[1]),
+            r: *r,
+            a0: *a0,
+            a1: *a1,
+            tag: *curve,
+        },
+        Seg::Circle { c, r, curve } => PSeg::Circle {
+            c: DVec2::new(c[0], c[1]),
+            r: *r,
+            tag: *curve,
+        },
     };
-    PRegion { outer: r.outer.segs.iter().map(conv).collect(), holes: r.holes.iter().map(|h| h.segs.iter().map(conv).collect()).collect() }
+    PRegion {
+        outer: r.outer.segs.iter().map(conv).collect(),
+        holes: r
+            .holes
+            .iter()
+            .map(|h| h.segs.iter().map(conv).collect())
+            .collect(),
+    }
 }
 
 pub fn vertex_normals(p: &[[f32; 3]], idx: &[u32]) -> Vec<[f32; 3]> {
     let mut n = vec![glam::Vec3::ZERO; p.len()];
     for t in idx.chunks_exact(3) {
-        let (a, b, c) = (glam::Vec3::from(p[t[0] as usize]), glam::Vec3::from(p[t[1] as usize]), glam::Vec3::from(p[t[2] as usize]));
+        let (a, b, c) = (
+            glam::Vec3::from(p[t[0] as usize]),
+            glam::Vec3::from(p[t[1] as usize]),
+            glam::Vec3::from(p[t[2] as usize]),
+        );
         let fnrm = (b - a).cross(c - a);
         for &i in t {
             n[i as usize] += fnrm;
         }
     }
-    n.into_iter().map(|v| v.normalize_or_zero().to_array()).collect()
+    n.into_iter()
+        .map(|v| v.normalize_or_zero().to_array())
+        .collect()
 }

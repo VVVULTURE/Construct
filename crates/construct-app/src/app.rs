@@ -19,8 +19,16 @@ use std::time::Instant;
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Sel {
-    Face { body: BodyId, name: String, hint: Hint },
-    Edge { body: BodyId, name: String, hint: Hint },
+    Face {
+        body: BodyId,
+        name: String,
+        hint: Hint,
+    },
+    Edge {
+        body: BodyId,
+        name: String,
+        hint: Hint,
+    },
     Body(BodyId),
     Feature(FeatureId),
 }
@@ -107,7 +115,14 @@ pub struct Shot {
     pub image: std::sync::Arc<std::sync::Mutex<Option<std::sync::Arc<egui::ColorImage>>>>,
 }
 
-const PALETTE: [[f32; 3]; 6] = [[0.62, 0.66, 0.72], [0.55, 0.68, 0.58], [0.72, 0.62, 0.50], [0.58, 0.58, 0.74], [0.70, 0.56, 0.62], [0.56, 0.70, 0.72]];
+const PALETTE: [[f32; 3]; 6] = [
+    [0.62, 0.66, 0.72],
+    [0.55, 0.68, 0.58],
+    [0.72, 0.62, 0.50],
+    [0.58, 0.58, 0.74],
+    [0.70, 0.56, 0.62],
+    [0.56, 0.70, 0.72],
+];
 const SEL: [f32; 3] = [1.0, 0.62, 0.15];
 const HOVER: [f32; 3] = [0.95, 0.85, 0.45];
 
@@ -144,7 +159,10 @@ impl App {
             overhang_view: false,
             overhang_deg: 45.0,
             section: None,
-            log: vec![("Welcome to Construct. Start with Sketch or a primitive.".into(), false)],
+            log: vec![(
+                "Welcome to Construct. Start with Sketch or a primitive.".into(),
+                false,
+            )],
             show_params: false,
             new_param: (String::new(), String::new()),
             renaming: None,
@@ -175,8 +193,17 @@ impl App {
     }
 
     fn title(&self) -> String {
-        let name = self.path.as_ref().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| "Untitled".into());
-        format!("{}{} — Construct", name, if self.dirty() { " •" } else { "" })
+        let name = self
+            .path
+            .as_ref()
+            .and_then(|p| p.file_name())
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_else(|| "Untitled".into());
+        format!(
+            "{}{} — Construct",
+            name,
+            if self.dirty() { " •" } else { "" }
+        )
     }
 
     fn apply(&mut self, cmd: Command) -> Option<construct_model::command::Applied> {
@@ -197,8 +224,15 @@ impl App {
         let mut d = self.doc.clone();
         if let Some(dl) = &self.dialog {
             let cmd = match dl.edit {
-                Some(id) => Command::EditFeature { id, kind: dl.kind.clone() },
-                None => Command::AddFeature { name: Some(dl.name.clone()), kind: dl.kind.clone(), index: None },
+                Some(id) => Command::EditFeature {
+                    id,
+                    kind: dl.kind.clone(),
+                },
+                None => Command::AddFeature {
+                    name: Some(dl.name.clone()),
+                    kind: dl.kind.clone(),
+                    index: None,
+                },
             };
             let _ = cmd.apply(&mut d);
         }
@@ -235,7 +269,10 @@ impl App {
         }
         if self.sent != self.want {
             self.sent = self.want;
-            self.worker.send(Job::Recompute { rev: self.want, doc: Box::new(self.shown_doc()) });
+            self.worker.send(Job::Recompute {
+                rev: self.want,
+                doc: Box::new(self.shown_doc()),
+            });
         }
     }
 
@@ -306,7 +343,10 @@ impl App {
 
     fn save(&mut self, as_new: bool) {
         let target = if as_new || self.path.is_none() {
-            rfd::FileDialog::new().add_filter("Construct document", &["construct"]).set_file_name(format!("{}.construct", self.doc.meta.name)).save_file()
+            rfd::FileDialog::new()
+                .add_filter("Construct document", &["construct"])
+                .set_file_name(format!("{}.construct", self.doc.meta.name))
+                .save_file()
         } else {
             self.path.clone()
         };
@@ -325,16 +365,28 @@ impl App {
         self.last_autosave = Instant::now();
         let dir = std::env::temp_dir().join("construct-recovery");
         if std::fs::create_dir_all(&dir).is_ok() {
-            let name: String = self.doc.meta.name.chars().map(|c| if c.is_alphanumeric() { c } else { '_' }).collect();
+            let name: String = self
+                .doc
+                .meta
+                .name
+                .chars()
+                .map(|c| if c.is_alphanumeric() { c } else { '_' })
+                .collect();
             let p = dir.join(format!("{name}.recovery.construct"));
             if construct_io::save(&self.doc, &p).is_ok() {
-                self.log.push((format!("Recovery copy written to {}", p.display()), false));
+                self.log
+                    .push((format!("Recovery copy written to {}", p.display()), false));
             }
         }
     }
 
     fn import(&mut self) {
-        let Some(p) = rfd::FileDialog::new().add_filter("STEP, STL, OBJ, 3MF", &["step", "stp", "stl", "obj", "3mf"]).pick_file() else { return };
+        let Some(p) = rfd::FileDialog::new()
+            .add_filter("STEP, STL, OBJ, 3MF", &["step", "stp", "stl", "obj", "3mf"])
+            .pick_file()
+        else {
+            return;
+        };
         match construct_io::import_commands(&p) {
             Ok(cmds) => match self.hist.apply_all(&mut self.doc, "Import", &cmds) {
                 Ok(_) => {
@@ -355,23 +407,65 @@ impl App {
             ExportFormat::ThreeMf => ("3MF", &["3mf"]),
             ExportFormat::Step => ("STEP", &["step", "stp"]),
         };
-        let Some(p) = rfd::FileDialog::new().add_filter(name, exts).set_file_name(format!("{}.{}", self.doc.meta.name, exts[0])).save_file() else { return };
+        let Some(p) = rfd::FileDialog::new()
+            .add_filter(name, exts)
+            .set_file_name(format!("{}.{}", self.doc.meta.name, exts[0]))
+            .save_file()
+        else {
+            return;
+        };
         self.info(format!("Exporting {}…", p.display()));
-        self.worker.send(Job::Export { doc: Box::new(self.doc.clone()), path: p, format: fmt, chord: self.export_chord });
+        self.worker.send(Job::Export {
+            doc: Box::new(self.doc.clone()),
+            path: p,
+            format: fmt,
+            chord: self.export_chord,
+        });
         self.want += 1; // the worker resets its session after export
     }
 
     // ---- tools ------------------------------------------------------------------------------
 
     fn last_sketch(&self) -> Option<FeatureId> {
-        self.doc.active().iter().rev().find(|f| matches!(f.kind, FeatureKind::Sketch { .. })).map(|f| f.id)
+        self.doc
+            .active()
+            .iter()
+            .rev()
+            .find(|f| matches!(f.kind, FeatureKind::Sketch { .. }))
+            .map(|f| f.id)
     }
 
     fn sel_edges(&self) -> Vec<EdgeRef> {
-        self.sel.iter().filter_map(|s| if let Sel::Edge { body, name, hint } = s { Some(EdgeRef { body: *body, name: name.clone(), hint: Some(*hint) }) } else { None }).collect()
+        self.sel
+            .iter()
+            .filter_map(|s| {
+                if let Sel::Edge { body, name, hint } = s {
+                    Some(EdgeRef {
+                        body: *body,
+                        name: name.clone(),
+                        hint: Some(*hint),
+                    })
+                } else {
+                    None
+                }
+            })
+            .collect()
     }
     fn sel_faces(&self) -> Vec<FaceRef> {
-        self.sel.iter().filter_map(|s| if let Sel::Face { body, name, hint } = s { Some(FaceRef { body: *body, name: name.clone(), hint: Some(*hint) }) } else { None }).collect()
+        self.sel
+            .iter()
+            .filter_map(|s| {
+                if let Sel::Face { body, name, hint } = s {
+                    Some(FaceRef {
+                        body: *body,
+                        name: name.clone(),
+                        hint: Some(*hint),
+                    })
+                } else {
+                    None
+                }
+            })
+            .collect()
     }
     fn sel_bodies(&self) -> Vec<BodyId> {
         let mut v: Vec<BodyId> = Vec::new();
@@ -394,7 +488,12 @@ impl App {
             return;
         }
         let name = self.doc.next_name(kind.type_name());
-        self.dialog = Some(Dialog { edit: None, name, kind, field });
+        self.dialog = Some(Dialog {
+            edit: None,
+            name,
+            kind,
+            field,
+        });
         self.want += 1;
     }
 
@@ -410,54 +509,210 @@ impl App {
                 self.info("Pick a plane: click a planar face, or choose an origin plane in the browser (left).");
             }
             "extrude" => match self.last_sketch() {
-                Some(s) => self.open_dialog(FeatureKind::Extrude { sketch: s, profiles: vec![], extent: Extent::Distance("10 mm".into()), op: BodyOp::NewBody, targets: vec![] }, Field::Profiles),
-                None => self.error("Extrude needs a sketch with a closed profile. Create a sketch first."),
+                Some(s) => self.open_dialog(
+                    FeatureKind::Extrude {
+                        sketch: s,
+                        profiles: vec![],
+                        extent: Extent::Distance("10 mm".into()),
+                        op: BodyOp::NewBody,
+                        targets: vec![],
+                    },
+                    Field::Profiles,
+                ),
+                None => self
+                    .error("Extrude needs a sketch with a closed profile. Create a sketch first."),
             },
             "revolve" => match self.last_sketch() {
-                Some(s) => self.open_dialog(FeatureKind::Revolve { sketch: s, profiles: vec![], axis: AxisRef::Origin(OriginAxis::Z), angle: "360 deg".into(), op: BodyOp::NewBody, targets: vec![] }, Field::Profiles),
+                Some(s) => self.open_dialog(
+                    FeatureKind::Revolve {
+                        sketch: s,
+                        profiles: vec![],
+                        axis: AxisRef::Origin(OriginAxis::Z),
+                        angle: "360 deg".into(),
+                        op: BodyOp::NewBody,
+                        targets: vec![],
+                    },
+                    Field::Profiles,
+                ),
                 None => self.error("Revolve needs a sketch. Create a sketch first."),
             },
-            "box" => self.open_dialog(FeatureKind::Primitive { kind: PrimitiveKind::Box { x: "20 mm".into(), y: "20 mm".into(), z: "20 mm".into() }, plane: xy, origin: z3(), op: BodyOp::NewBody, targets: vec![] }, Field::None),
-            "cylinder" => self.open_dialog(FeatureKind::Primitive { kind: PrimitiveKind::Cylinder { radius: "10 mm".into(), height: "20 mm".into() }, plane: xy, origin: z3(), op: BodyOp::NewBody, targets: vec![] }, Field::None),
-            "sphere" => self.open_dialog(FeatureKind::Primitive { kind: PrimitiveKind::Sphere { radius: "10 mm".into() }, plane: xy, origin: z3(), op: BodyOp::NewBody, targets: vec![] }, Field::None),
-            "cone" => self.open_dialog(FeatureKind::Primitive { kind: PrimitiveKind::Cone { r1: "10 mm".into(), r2: "4 mm".into(), height: "20 mm".into() }, plane: xy, origin: z3(), op: BodyOp::NewBody, targets: vec![] }, Field::None),
-            "torus" => self.open_dialog(FeatureKind::Primitive { kind: PrimitiveKind::Torus { major: "20 mm".into(), minor: "5 mm".into() }, plane: xy, origin: z3(), op: BodyOp::NewBody, targets: vec![] }, Field::None),
-            "fillet" => self.open_dialog(FeatureKind::Fillet { edges: self.sel_edges(), radius: "2 mm".into() }, Field::Edges),
-            "chamfer" => self.open_dialog(FeatureKind::Chamfer { edges: self.sel_edges(), distance: "1 mm".into() }, Field::Edges),
+            "box" => self.open_dialog(
+                FeatureKind::Primitive {
+                    kind: PrimitiveKind::Box {
+                        x: "20 mm".into(),
+                        y: "20 mm".into(),
+                        z: "20 mm".into(),
+                    },
+                    plane: xy,
+                    origin: z3(),
+                    op: BodyOp::NewBody,
+                    targets: vec![],
+                },
+                Field::None,
+            ),
+            "cylinder" => self.open_dialog(
+                FeatureKind::Primitive {
+                    kind: PrimitiveKind::Cylinder {
+                        radius: "10 mm".into(),
+                        height: "20 mm".into(),
+                    },
+                    plane: xy,
+                    origin: z3(),
+                    op: BodyOp::NewBody,
+                    targets: vec![],
+                },
+                Field::None,
+            ),
+            "sphere" => self.open_dialog(
+                FeatureKind::Primitive {
+                    kind: PrimitiveKind::Sphere {
+                        radius: "10 mm".into(),
+                    },
+                    plane: xy,
+                    origin: z3(),
+                    op: BodyOp::NewBody,
+                    targets: vec![],
+                },
+                Field::None,
+            ),
+            "cone" => self.open_dialog(
+                FeatureKind::Primitive {
+                    kind: PrimitiveKind::Cone {
+                        r1: "10 mm".into(),
+                        r2: "4 mm".into(),
+                        height: "20 mm".into(),
+                    },
+                    plane: xy,
+                    origin: z3(),
+                    op: BodyOp::NewBody,
+                    targets: vec![],
+                },
+                Field::None,
+            ),
+            "torus" => self.open_dialog(
+                FeatureKind::Primitive {
+                    kind: PrimitiveKind::Torus {
+                        major: "20 mm".into(),
+                        minor: "5 mm".into(),
+                    },
+                    plane: xy,
+                    origin: z3(),
+                    op: BodyOp::NewBody,
+                    targets: vec![],
+                },
+                Field::None,
+            ),
+            "fillet" => self.open_dialog(
+                FeatureKind::Fillet {
+                    edges: self.sel_edges(),
+                    radius: "2 mm".into(),
+                },
+                Field::Edges,
+            ),
+            "chamfer" => self.open_dialog(
+                FeatureKind::Chamfer {
+                    edges: self.sel_edges(),
+                    distance: "1 mm".into(),
+                },
+                Field::Edges,
+            ),
             "shell" => {
                 let faces = self.sel_faces();
-                let body = faces.first().map(|f| f.body).or_else(|| self.sel_bodies().first().copied());
+                let body = faces
+                    .first()
+                    .map(|f| f.body)
+                    .or_else(|| self.sel_bodies().first().copied());
                 match body {
-                    Some(b) => self.open_dialog(FeatureKind::Shell { body: b, open_faces: faces, thickness: "1 mm".into() }, Field::OpenFaces),
+                    Some(b) => self.open_dialog(
+                        FeatureKind::Shell {
+                            body: b,
+                            open_faces: faces,
+                            thickness: "1 mm".into(),
+                        },
+                        Field::OpenFaces,
+                    ),
                     None => self.error("Select a face (to remove) or a body to shell first."),
                 }
             }
             "combine" => {
                 let b = self.sel_bodies();
                 match b.first() {
-                    Some(t) => self.open_dialog(FeatureKind::Combine { target: *t, tools: b[1..].to_vec(), op: BodyOp::Join, keep_tools: false }, Field::Tools),
+                    Some(t) => self.open_dialog(
+                        FeatureKind::Combine {
+                            target: *t,
+                            tools: b[1..].to_vec(),
+                            op: BodyOp::Join,
+                            keep_tools: false,
+                        },
+                        Field::Tools,
+                    ),
                     None => self.error("Select the target body first (click it), then Combine."),
                 }
             }
-            "move" => self.open_dialog(FeatureKind::Move { bodies: self.sel_bodies(), translate: z3(), axis: OriginAxis::Z, angle: "0 deg".into() }, Field::Bodies),
-            "mirror" => self.open_dialog(FeatureKind::Mirror { bodies: self.sel_bodies(), plane: PlaneRef::Origin(OriginPlane::YZ), join: false }, Field::Bodies),
-            "pattern" => self.open_dialog(FeatureKind::Pattern { bodies: self.sel_bodies(), kind: PatternKind::Linear { axis: AxisRef::Origin(OriginAxis::X), count: "3".into(), spacing: "30 mm".into() }, join: false }, Field::Bodies),
-            "plane" => self.open_dialog(FeatureKind::ConstructionPlane { base: PlaneRef::Origin(OriginPlane::XY), offset: "10 mm".into() }, Field::PlaneFace),
+            "move" => self.open_dialog(
+                FeatureKind::Move {
+                    bodies: self.sel_bodies(),
+                    translate: z3(),
+                    axis: OriginAxis::Z,
+                    angle: "0 deg".into(),
+                },
+                Field::Bodies,
+            ),
+            "mirror" => self.open_dialog(
+                FeatureKind::Mirror {
+                    bodies: self.sel_bodies(),
+                    plane: PlaneRef::Origin(OriginPlane::YZ),
+                    join: false,
+                },
+                Field::Bodies,
+            ),
+            "pattern" => self.open_dialog(
+                FeatureKind::Pattern {
+                    bodies: self.sel_bodies(),
+                    kind: PatternKind::Linear {
+                        axis: AxisRef::Origin(OriginAxis::X),
+                        count: "3".into(),
+                        spacing: "30 mm".into(),
+                    },
+                    join: false,
+                },
+                Field::Bodies,
+            ),
+            "plane" => self.open_dialog(
+                FeatureKind::ConstructionPlane {
+                    base: PlaneRef::Origin(OriginPlane::XY),
+                    offset: "10 mm".into(),
+                },
+                Field::PlaneFace,
+            ),
             _ => {}
         }
     }
 
     fn begin_sketch(&mut self, plane: PlaneRef, frame_guess: construct_geom::Frame3) {
         self.pick_sketch_plane = false;
-        let kind = FeatureKind::Sketch { plane, sketch: Sketch2d::default() };
-        if let Some(a) = self.apply(Command::AddFeature { name: None, kind, index: None })
-            && let Some(fid) = a.feature
+        let kind = FeatureKind::Sketch {
+            plane,
+            sketch: Sketch2d::default(),
+        };
+        if let Some(a) = self.apply(Command::AddFeature {
+            name: None,
+            kind,
+            index: None,
+        }) && let Some(fid) = a.feature
         {
             self.enter_sketch(fid, Sketch2d::default(), frame_guess, false, true);
         }
     }
 
-    fn enter_sketch(&mut self, fid: FeatureId, sk: Sketch2d, frame: construct_geom::Frame3, exact: bool, is_new: bool) {
+    fn enter_sketch(
+        &mut self,
+        fid: FeatureId,
+        sk: Sketch2d,
+        frame: construct_geom::Frame3,
+        exact: bool,
+        is_new: bool,
+    ) {
         let mut se = SketchEdit::new(fid, sk, frame, exact, is_new);
         if let Some(s) = &self.scene {
             se.solve(&s.params);
@@ -469,17 +724,25 @@ impl App {
     }
 
     fn edit_feature(&mut self, id: FeatureId) {
-        let Some(f) = self.doc.feature(id).cloned() else { return };
+        let Some(f) = self.doc.feature(id).cloned() else {
+            return;
+        };
         if self.sketch.is_some() || self.dialog.is_some() {
             self.error("Finish the current command first.");
             return;
         }
         match f.kind {
             FeatureKind::Sketch { sketch, .. } => {
-                let frame = self.scene.as_ref().and_then(|s| s.sketches.get(&id)).map(|s| s.frame);
+                let frame = self
+                    .scene
+                    .as_ref()
+                    .and_then(|s| s.sketches.get(&id))
+                    .map(|s| s.frame);
                 match frame {
                     Some(fr) => self.enter_sketch(id, sketch, fr, true, false),
-                    None => self.error("This sketch's plane is not available (see its error in the timeline)."),
+                    None => self.error(
+                        "This sketch's plane is not available (see its error in the timeline).",
+                    ),
                 }
             }
             kind => {
@@ -488,10 +751,17 @@ impl App {
                     FeatureKind::Fillet { .. } | FeatureKind::Chamfer { .. } => Field::Edges,
                     FeatureKind::Shell { .. } => Field::OpenFaces,
                     FeatureKind::Combine { .. } => Field::Tools,
-                    FeatureKind::Move { .. } | FeatureKind::Mirror { .. } | FeatureKind::Pattern { .. } => Field::Bodies,
+                    FeatureKind::Move { .. }
+                    | FeatureKind::Mirror { .. }
+                    | FeatureKind::Pattern { .. } => Field::Bodies,
                     _ => Field::None,
                 };
-                self.dialog = Some(Dialog { edit: Some(id), name: f.name, kind, field });
+                self.dialog = Some(Dialog {
+                    edit: Some(id),
+                    name: f.name,
+                    kind,
+                    field,
+                });
                 self.want += 1;
             }
         }
@@ -501,8 +771,16 @@ impl App {
         let Some(se) = self.sketch.take() else { return };
         self.cam.ortho = false;
         if keep && se.changed() {
-            if let Some(FeatureKind::Sketch { plane, .. }) = self.doc.feature(se.fid).map(|f| f.kind.clone()) {
-                self.apply(Command::EditFeature { id: se.fid, kind: FeatureKind::Sketch { plane, sketch: se.sketch } });
+            if let Some(FeatureKind::Sketch { plane, .. }) =
+                self.doc.feature(se.fid).map(|f| f.kind.clone())
+            {
+                self.apply(Command::EditFeature {
+                    id: se.fid,
+                    kind: FeatureKind::Sketch {
+                        plane,
+                        sketch: se.sketch,
+                    },
+                });
             }
         } else if !keep && se.is_new && se.original.points.is_empty() {
             // a brand-new sketch that was cancelled: take the empty feature back out
@@ -518,11 +796,21 @@ impl App {
                 if let Some(f) = self.doc.feature(id)
                     && f.name != d.name
                 {
-                    let _ = self.hist.apply(&mut self.doc, &Command::RenameFeature { id, name: d.name.clone() });
+                    let _ = self.hist.apply(
+                        &mut self.doc,
+                        &Command::RenameFeature {
+                            id,
+                            name: d.name.clone(),
+                        },
+                    );
                 }
                 Command::EditFeature { id, kind: d.kind }
             }
-            None => Command::AddFeature { name: Some(d.name), kind: d.kind, index: None },
+            None => Command::AddFeature {
+                name: Some(d.name),
+                kind: d.kind,
+                index: None,
+            },
         };
         if self.apply(cmd).is_some() {
             self.sel.clear();
@@ -539,13 +827,38 @@ impl App {
     fn hit_to_sel(&self, h: &Hit) -> Option<Sel> {
         let s = self.scene.as_ref()?;
         match h {
-            Hit::Face { body, face, point, normal, .. } => {
+            Hit::Face {
+                body,
+                face,
+                point,
+                normal,
+                ..
+            } => {
                 let b = &s.bodies[*body];
-                Some(Sel::Face { body: b.id, name: b.face_names.get(*face)?.clone(), hint: Hint { point: *point, dir: *normal } })
+                Some(Sel::Face {
+                    body: b.id,
+                    name: b.face_names.get(*face)?.clone(),
+                    hint: Hint {
+                        point: *point,
+                        dir: *normal,
+                    },
+                })
             }
-            Hit::Edge { body, edge, point, dir } => {
+            Hit::Edge {
+                body,
+                edge,
+                point,
+                dir,
+            } => {
                 let b = &s.bodies[*body];
-                Some(Sel::Edge { body: b.id, name: b.edge_names.get(*edge)?.clone(), hint: Hint { point: *point, dir: *dir } })
+                Some(Sel::Edge {
+                    body: b.id,
+                    name: b.edge_names.get(*edge)?.clone(),
+                    hint: Hint {
+                        point: *point,
+                        dir: *dir,
+                    },
+                })
             }
         }
     }
@@ -580,20 +893,37 @@ impl App {
             _ => None,
         };
         match (&mut d.kind, field) {
-            (FeatureKind::Extrude { sketch, profiles, .. } | FeatureKind::Revolve { sketch, profiles, .. }, Field::Profiles) => {
+            (
+                FeatureKind::Extrude {
+                    sketch, profiles, ..
+                }
+                | FeatureKind::Revolve {
+                    sketch, profiles, ..
+                },
+                Field::Profiles,
+            ) => {
                 let Some(sc) = scene else { return };
-                let Some(ss) = sc.sketches.get(sketch) else { return };
+                let Some(ss) = sc.sketches.get(sketch) else {
+                    return;
+                };
                 let (o, dir) = self.cam.ray(px, self.viewport_size);
                 let n = ss.frame.z();
                 let den = dir.dot(n);
                 if den.abs() < 1e-9 {
                     return;
                 }
-                let p = ss.frame.to_local(o + dir * ((ss.frame.origin - o).dot(n) / den));
+                let p = ss
+                    .frame
+                    .to_local(o + dir * ((ss.frame.origin - o).dot(n) / den));
                 // the smallest region containing the point
                 let mut best: Option<(f64, String)> = None;
                 for r in &ss.regions {
-                    if construct_sketch::profile::point_in_polygon([p.x, p.y], &r.outer.polygon()) && !r.holes.iter().any(|h| construct_sketch::profile::point_in_polygon([p.x, p.y], &h.polygon())) && best.as_ref().is_none_or(|(a, _)| r.area < *a) {
+                    if construct_sketch::profile::point_in_polygon([p.x, p.y], &r.outer.polygon())
+                        && !r.holes.iter().any(|h| {
+                            construct_sketch::profile::point_in_polygon([p.x, p.y], &h.polygon())
+                        })
+                        && best.as_ref().is_none_or(|(a, _)| r.area < *a)
+                    {
                         best = Some((r.area, r.key.clone()));
                     }
                 }
@@ -607,22 +937,39 @@ impl App {
                     }
                 }
             }
-            (FeatureKind::Extrude { targets, .. } | FeatureKind::Revolve { targets, .. }, Field::Targets) => {
+            (
+                FeatureKind::Extrude { targets, .. } | FeatureKind::Revolve { targets, .. },
+                Field::Targets,
+            ) => {
                 if let Some(b) = body_of(&sel) {
                     toggle(targets, b);
                 }
             }
-            (FeatureKind::Fillet { edges, .. } | FeatureKind::Chamfer { edges, .. }, Field::Edges) => {
+            (
+                FeatureKind::Fillet { edges, .. } | FeatureKind::Chamfer { edges, .. },
+                Field::Edges,
+            ) => {
                 if let Some(Sel::Edge { body, name, hint }) = sel {
                     match edges.iter().position(|e| e.body == body && e.name == name) {
                         Some(i) => {
                             edges.remove(i);
                         }
-                        None => edges.push(EdgeRef { body, name, hint: Some(hint) }),
+                        None => edges.push(EdgeRef {
+                            body,
+                            name,
+                            hint: Some(hint),
+                        }),
                     }
                 }
             }
-            (FeatureKind::Shell { body: sb, open_faces, .. }, Field::OpenFaces) => {
+            (
+                FeatureKind::Shell {
+                    body: sb,
+                    open_faces,
+                    ..
+                },
+                Field::OpenFaces,
+            ) => {
                 if let Some(Sel::Face { body, name, hint }) = sel {
                     if open_faces.is_empty() {
                         *sb = body;
@@ -632,7 +979,11 @@ impl App {
                             Some(i) => {
                                 open_faces.remove(i);
                             }
-                            None => open_faces.push(FaceRef { body, name, hint: Some(hint) }),
+                            None => open_faces.push(FaceRef {
+                                body,
+                                name,
+                                hint: Some(hint),
+                            }),
                         }
                     }
                 }
@@ -649,19 +1000,44 @@ impl App {
                     toggle(tools, b);
                 }
             }
-            (FeatureKind::Move { bodies, .. } | FeatureKind::Mirror { bodies, .. } | FeatureKind::Pattern { bodies, .. }, Field::Bodies) => {
+            (
+                FeatureKind::Move { bodies, .. }
+                | FeatureKind::Mirror { bodies, .. }
+                | FeatureKind::Pattern { bodies, .. },
+                Field::Bodies,
+            ) => {
                 if let Some(b) = body_of(&sel) {
                     toggle(bodies, b);
                 }
             }
-            (FeatureKind::Mirror { plane, .. } | FeatureKind::ConstructionPlane { base: plane, .. }, Field::PlaneFace) | (FeatureKind::Primitive { plane, .. }, Field::PlaneFace) => {
+            (
+                FeatureKind::Mirror { plane, .. }
+                | FeatureKind::ConstructionPlane { base: plane, .. },
+                Field::PlaneFace,
+            )
+            | (FeatureKind::Primitive { plane, .. }, Field::PlaneFace) => {
                 if let Some(Sel::Face { body, name, hint }) = sel {
-                    *plane = PlaneRef::Face(FaceRef { body, name, hint: Some(hint) });
+                    *plane = PlaneRef::Face(FaceRef {
+                        body,
+                        name,
+                        hint: Some(hint),
+                    });
                 }
             }
-            (FeatureKind::Revolve { axis, .. }, Field::AxisEdge) | (FeatureKind::Pattern { kind: PatternKind::Linear { axis, .. } | PatternKind::Circular { axis, .. }, .. }, Field::AxisEdge) => {
+            (FeatureKind::Revolve { axis, .. }, Field::AxisEdge)
+            | (
+                FeatureKind::Pattern {
+                    kind: PatternKind::Linear { axis, .. } | PatternKind::Circular { axis, .. },
+                    ..
+                },
+                Field::AxisEdge,
+            ) => {
                 if let Some(Sel::Edge { body, name, hint }) = sel {
-                    *axis = AxisRef::Edge(EdgeRef { body, name, hint: Some(hint) });
+                    *axis = AxisRef::Edge(EdgeRef {
+                        body,
+                        name,
+                        hint: Some(hint),
+                    });
                 }
             }
             _ => return,
@@ -670,24 +1046,42 @@ impl App {
     }
 
     fn viewport(&mut self, ui: &mut egui::Ui) {
-        let (rect, resp) = ui.allocate_exact_size(ui.available_size(), egui::Sense::click_and_drag());
+        let (rect, resp) =
+            ui.allocate_exact_size(ui.available_size(), egui::Sense::click_and_drag());
         let size = DVec2::new(rect.width().max(1.0) as f64, rect.height().max(1.0) as f64);
         self.viewport_size = size;
         let local = |p: Pos2| DVec2::new((p.x - rect.min.x) as f64, (p.y - rect.min.y) as f64);
-        let (scroll, modifiers, pointer, primary_down, middle_down, secondary_down, delta) = ui.input(|i| {
-            (i.smooth_scroll_delta().y, i.modifiers, i.pointer.hover_pos(), i.pointer.primary_down(), i.pointer.middle_down(), i.pointer.secondary_down(), i.pointer.delta())
-        });
-        let ev = self.scene.as_ref().map(|s| s.params.clone()).unwrap_or_default();
+        let (scroll, modifiers, pointer, primary_down, middle_down, secondary_down, delta) = ui
+            .input(|i| {
+                (
+                    i.smooth_scroll_delta().y,
+                    i.modifiers,
+                    i.pointer.hover_pos(),
+                    i.pointer.primary_down(),
+                    i.pointer.middle_down(),
+                    i.pointer.secondary_down(),
+                    i.pointer.delta(),
+                )
+            });
+        let ev = self
+            .scene
+            .as_ref()
+            .map(|s| s.params.clone())
+            .unwrap_or_default();
         // navigation: middle-drag orbit (shift: pan), right-drag pan, wheel zoom; left-drag orbits when nothing else uses it
-        if resp.hovered() && scroll != 0.0
+        if resp.hovered()
+            && scroll != 0.0
             && let Some(p) = pointer
         {
-            self.cam.zoom_at((-scroll as f64 * 0.0015).exp(), local(p), size);
+            self.cam
+                .zoom_at((-scroll as f64 * 0.0015).exp(), local(p), size);
         }
         let sketch_drag = self.sketch.as_ref().is_some_and(|s| s.drag.is_some());
         if resp.dragged() {
             let (dx, dy) = (delta.x as f64, delta.y as f64);
-            if middle_down && !modifiers.shift || (primary_down && self.sketch.is_none() && !sketch_drag) {
+            if middle_down && !modifiers.shift
+                || (primary_down && self.sketch.is_none() && !sketch_drag)
+            {
                 self.cam.orbit(dx, dy);
             } else if middle_down || secondary_down {
                 self.cam.pan(dx, dy, size.y);
@@ -732,8 +1126,15 @@ impl App {
             self.hover = pointer.filter(|p| rect.contains(*p)).and_then(|p| {
                 let lp = local(p);
                 let s = self.scene.as_ref()?;
-                let edge_first = matches!(self.dialog.as_ref().map(|d| d.field), Some(Field::Edges | Field::AxisEdge)) || self.dialog.is_none();
-                let e = if edge_first { pick::pick_edge(s, &self.cam, lp, size, 6.0) } else { None };
+                let edge_first = matches!(
+                    self.dialog.as_ref().map(|d| d.field),
+                    Some(Field::Edges | Field::AxisEdge)
+                ) || self.dialog.is_none();
+                let e = if edge_first {
+                    pick::pick_edge(s, &self.cam, lp, size, 6.0)
+                } else {
+                    None
+                };
                 e.or_else(|| {
                     let (o, d) = self.cam.ray(lp, size);
                     pick::pick_face(s, o, d)
@@ -745,10 +1146,18 @@ impl App {
                 let hit = self.hover.clone();
                 if self.pick_sketch_plane {
                     if let Some(Hit::Face { point, normal, .. }) = &hit
-                        && let Some(Sel::Face { body, name, hint }) = hit.as_ref().and_then(|h| self.hit_to_sel(h))
+                        && let Some(Sel::Face { body, name, hint }) =
+                            hit.as_ref().and_then(|h| self.hit_to_sel(h))
                     {
                         let fr = construct_model::engine::face_frame(*point, *normal);
-                        self.begin_sketch(PlaneRef::Face(FaceRef { body, name, hint: Some(hint) }), fr);
+                        self.begin_sketch(
+                            PlaneRef::Face(FaceRef {
+                                body,
+                                name,
+                                hint: Some(hint),
+                            }),
+                            fr,
+                        );
                     }
                 } else if self.measure_mode {
                     if let Some(Hit::Face { point, .. } | Hit::Edge { point, .. }) = &hit {
@@ -763,7 +1172,15 @@ impl App {
                     match hit.as_ref().and_then(|h| self.hit_to_sel(h)) {
                         Some(s) => {
                             // a double-click selects the whole body
-                            let s = if resp.double_clicked() { if let Sel::Face { body, .. } | Sel::Edge { body, .. } = &s { Sel::Body(*body) } else { s } } else { s };
+                            let s = if resp.double_clicked() {
+                                if let Sel::Face { body, .. } | Sel::Edge { body, .. } = &s {
+                                    Sel::Body(*body)
+                                } else {
+                                    s
+                                }
+                            } else {
+                                s
+                            };
                             self.toggle_sel(s, modifiers.shift || modifiers.ctrl);
                         }
                         None => {
@@ -781,24 +1198,58 @@ impl App {
         let aspect = size.x / size.y;
         let vp = self.cam.view_proj(aspect).as_mat4();
         let eye = self.cam.eye().as_vec3();
-        let light = (self.cam.eye_dir() + DVec3::new(0.3, 0.2, 0.8)).normalize().as_vec3();
-        ui.painter().rect_filled(rect, 0.0, Color32::from_rgb(38, 40, 46));
-        ui.painter().add(egui_wgpu::Callback::new_paint_callback(rect, ViewportCallback { data: self.draw.clone(), vp, eye, light }));
+        let light = (self.cam.eye_dir() + DVec3::new(0.3, 0.2, 0.8))
+            .normalize()
+            .as_vec3();
+        ui.painter()
+            .rect_filled(rect, 0.0, Color32::from_rgb(38, 40, 46));
+        ui.painter().add(egui_wgpu::Callback::new_paint_callback(
+            rect,
+            ViewportCallback {
+                data: self.draw.clone(),
+                vp,
+                eye,
+                light,
+            },
+        ));
 
         // overlays
         let painter = ui.painter().with_clip_rect(rect);
         if let Some(se) = &self.sketch {
-            se.draw(&painter, &self.cam, size, rect.min, pointer.filter(|p| rect.contains(*p)).map(local));
+            se.draw(
+                &painter,
+                &self.cam,
+                size,
+                rect.min,
+                pointer.filter(|p| rect.contains(*p)).map(local),
+            );
         } else if let (Some(s), Some(d)) = (&self.scene, &self.dialog) {
             // profiles of the sketch being extruded/revolved
-            if let FeatureKind::Extrude { sketch, profiles, .. } | FeatureKind::Revolve { sketch, profiles, .. } = &d.kind
+            if let FeatureKind::Extrude {
+                sketch, profiles, ..
+            }
+            | FeatureKind::Revolve {
+                sketch, profiles, ..
+            } = &d.kind
                 && let Some(ss) = s.sketches.get(sketch)
             {
                 for r in &ss.regions {
                     let on = profiles.is_empty() || profiles.contains(&r.key);
-                    let col = if on { Color32::from_rgb(255, 160, 40) } else { Color32::from_rgb(120, 170, 255) };
+                    let col = if on {
+                        Color32::from_rgb(255, 160, 40)
+                    } else {
+                        Color32::from_rgb(120, 170, 255)
+                    };
                     for lp in std::iter::once(&r.outer).chain(r.holes.iter()) {
-                        let mut pts: Vec<Pos2> = lp.polygon().iter().filter_map(|p| self.cam.project(ss.frame.to_world(DVec2::new(p[0], p[1])), size).map(|q| rect.min + egui::vec2(q.x as f32, q.y as f32))).collect();
+                        let mut pts: Vec<Pos2> = lp
+                            .polygon()
+                            .iter()
+                            .filter_map(|p| {
+                                self.cam
+                                    .project(ss.frame.to_world(DVec2::new(p[0], p[1])), size)
+                                    .map(|q| rect.min + egui::vec2(q.x as f32, q.y as f32))
+                            })
+                            .collect();
                         if let Some(f) = pts.first().copied() {
                             pts.push(f);
                         }
@@ -808,22 +1259,51 @@ impl App {
             }
         }
         if !self.measure.is_empty() {
-            let pts: Vec<Pos2> = self.measure.iter().filter_map(|p| self.cam.project(*p, size).map(|q| rect.min + egui::vec2(q.x as f32, q.y as f32))).collect();
+            let pts: Vec<Pos2> = self
+                .measure
+                .iter()
+                .filter_map(|p| {
+                    self.cam
+                        .project(*p, size)
+                        .map(|q| rect.min + egui::vec2(q.x as f32, q.y as f32))
+                })
+                .collect();
             for p in &pts {
                 painter.circle_filled(*p, 4.0, Color32::from_rgb(255, 220, 60));
             }
             if pts.len() == 2 {
-                painter.line_segment([pts[0], pts[1]], egui::Stroke::new(1.5, Color32::from_rgb(255, 220, 60)));
+                painter.line_segment(
+                    [pts[0], pts[1]],
+                    egui::Stroke::new(1.5, Color32::from_rgb(255, 220, 60)),
+                );
                 let d = (self.measure[1] - self.measure[0]).length();
-                painter.text(pts[0] + (pts[1] - pts[0]) * 0.5 + egui::vec2(0.0, -14.0), egui::Align2::CENTER_CENTER, format!("{:.4} mm", d), egui::FontId::proportional(14.0), Color32::WHITE);
+                painter.text(
+                    pts[0] + (pts[1] - pts[0]) * 0.5 + egui::vec2(0.0, -14.0),
+                    egui::Align2::CENTER_CENTER,
+                    format!("{:.4} mm", d),
+                    egui::FontId::proportional(14.0),
+                    Color32::WHITE,
+                );
             }
         }
         self.view_cube(&painter, rect);
         if self.pick_sketch_plane {
-            painter.text(rect.center_top() + egui::vec2(0.0, 18.0), egui::Align2::CENTER_CENTER, "Select a planar face, or an origin plane in the browser  (Esc cancels)", egui::FontId::proportional(15.0), Color32::from_rgb(255, 220, 120));
+            painter.text(
+                rect.center_top() + egui::vec2(0.0, 18.0),
+                egui::Align2::CENTER_CENTER,
+                "Select a planar face, or an origin plane in the browser  (Esc cancels)",
+                egui::FontId::proportional(15.0),
+                Color32::from_rgb(255, 220, 120),
+            );
         }
         if self.scene.is_none() {
-            painter.text(rect.center(), egui::Align2::CENTER_CENTER, "Computing…", egui::FontId::proportional(16.0), Color32::GRAY);
+            painter.text(
+                rect.center(),
+                egui::Align2::CENTER_CENTER,
+                "Computing…",
+                egui::FontId::proportional(16.0),
+                Color32::GRAY,
+            );
         }
     }
 
@@ -831,30 +1311,55 @@ impl App {
         // An axis tripod in the corner showing orientation.
         let c = rect.right_top() + egui::vec2(-50.0, 50.0);
         let view = self.cam.view();
-        for (d, col, l) in [(DVec3::X, Color32::from_rgb(230, 80, 80), "X"), (DVec3::Y, Color32::from_rgb(90, 210, 90), "Y"), (DVec3::Z, Color32::from_rgb(90, 140, 255), "Z")] {
+        for (d, col, l) in [
+            (DVec3::X, Color32::from_rgb(230, 80, 80), "X"),
+            (DVec3::Y, Color32::from_rgb(90, 210, 90), "Y"),
+            (DVec3::Z, Color32::from_rgb(90, 140, 255), "Z"),
+        ] {
             let v = view.transform_vector3(d);
             let e = c + egui::vec2(v.x as f32 * 32.0, -v.y as f32 * 32.0);
             painter.line_segment([c, e], egui::Stroke::new(2.0, col));
-            painter.text(e, egui::Align2::CENTER_CENTER, l, egui::FontId::proportional(12.0), col);
+            painter.text(
+                e,
+                egui::Align2::CENTER_CENTER,
+                l,
+                egui::FontId::proportional(12.0),
+                col,
+            );
         }
     }
 
     fn sel_matches_face(&self, body: BodyId, name: &str) -> bool {
-        self.sel.iter().any(|s| matches!(s, Sel::Face { body: b, name: n, .. } if *b == body && n == name) || matches!(s, Sel::Body(b) if *b == body))
-            || self.dialog.as_ref().is_some_and(|d| match &d.kind {
-                FeatureKind::Shell { open_faces, .. } => open_faces.iter().any(|f| f.body == body && f.name == name),
-                FeatureKind::Move { bodies, .. } | FeatureKind::Mirror { bodies, .. } | FeatureKind::Pattern { bodies, .. } => bodies.contains(&body),
-                FeatureKind::Combine { target, tools, .. } => *target == body || tools.contains(&body),
-                FeatureKind::Extrude { targets, .. } | FeatureKind::Revolve { targets, .. } => targets.contains(&body),
-                _ => false,
-            })
+        self.sel.iter().any(|s| {
+            matches!(s, Sel::Face { body: b, name: n, .. } if *b == body && n == name)
+                || matches!(s, Sel::Body(b) if *b == body)
+        }) || self.dialog.as_ref().is_some_and(|d| match &d.kind {
+            FeatureKind::Shell { open_faces, .. } => {
+                open_faces.iter().any(|f| f.body == body && f.name == name)
+            }
+            FeatureKind::Move { bodies, .. }
+            | FeatureKind::Mirror { bodies, .. }
+            | FeatureKind::Pattern { bodies, .. } => bodies.contains(&body),
+            FeatureKind::Combine { target, tools, .. } => *target == body || tools.contains(&body),
+            FeatureKind::Extrude { targets, .. } | FeatureKind::Revolve { targets, .. } => {
+                targets.contains(&body)
+            }
+            _ => false,
+        })
     }
 
     fn sel_matches_edge(&self, body: BodyId, name: &str) -> bool {
-        self.sel.iter().any(|s| matches!(s, Sel::Edge { body: b, name: n, .. } if *b == body && n == name))
+        self.sel
+            .iter()
+            .any(|s| matches!(s, Sel::Edge { body: b, name: n, .. } if *b == body && n == name))
             || self.dialog.as_ref().is_some_and(|d| match &d.kind {
-                FeatureKind::Fillet { edges, .. } | FeatureKind::Chamfer { edges, .. } => edges.iter().any(|e| e.body == body && e.name == name),
-                FeatureKind::Revolve { axis: AxisRef::Edge(e), .. } => e.body == body && e.name == name,
+                FeatureKind::Fillet { edges, .. } | FeatureKind::Chamfer { edges, .. } => {
+                    edges.iter().any(|e| e.body == body && e.name == name)
+                }
+                FeatureKind::Revolve {
+                    axis: AxisRef::Edge(e),
+                    ..
+                } => e.body == body && e.name == name,
                 _ => false,
             })
     }
@@ -862,14 +1367,28 @@ impl App {
     fn rebuild_draw(&mut self) {
         let mut h = std::collections::hash_map::DefaultHasher::new();
         self.scene_rev.hash(&mut h);
-        format!("{:?}{:?}{}{}{}{}{:?}{:?}", self.sel, self.hover, self.show_edges, self.show_grid, self.overhang_view, self.overhang_deg, self.section, self.dialog.as_ref().map(|d| format!("{:?}", d.kind))).hash(&mut h);
+        format!(
+            "{:?}{:?}{}{}{}{}{:?}{:?}",
+            self.sel,
+            self.hover,
+            self.show_edges,
+            self.show_grid,
+            self.overhang_view,
+            self.overhang_deg,
+            self.section,
+            self.dialog.as_ref().map(|d| format!("{:?}", d.kind))
+        )
+        .hash(&mut h);
         format!("{:?}", self.doc.body_appearance).hash(&mut h);
         let key = h.finish();
         if key == self.draw_key {
             return;
         }
         self.draw_key = key;
-        let mut dd = DrawData { rev: key, ..Default::default() };
+        let mut dd = DrawData {
+            rev: key,
+            ..Default::default()
+        };
         let hover_face = match &self.hover {
             Some(Hit::Face { body, face, .. }) => Some((*body, *face)),
             _ => None,
@@ -880,12 +1399,22 @@ impl App {
         };
         let limit = (self.overhang_deg as f64).to_radians().sin();
         if let Some(s) = &self.scene {
-            let bed = s.bodies.iter().filter(|b| b.visible).flat_map(|b| b.mesh.positions.iter().map(|p| p[2])).fold(f32::INFINITY, f32::min);
+            let bed = s
+                .bodies
+                .iter()
+                .filter(|b| b.visible)
+                .flat_map(|b| b.mesh.positions.iter().map(|p| p[2]))
+                .fold(f32::INFINITY, f32::min);
             for (bi, b) in s.bodies.iter().enumerate() {
                 if !b.visible {
                     continue;
                 }
-                let base = self.doc.body_appearance.get(&b.id).copied().unwrap_or(PALETTE[bi % PALETTE.len()]);
+                let base = self
+                    .doc
+                    .body_appearance
+                    .get(&b.id)
+                    .copied()
+                    .unwrap_or(PALETTE[bi % PALETTE.len()]);
                 let face_col: Vec<[f32; 3]> = (0..b.mesh.faces.len())
                     .map(|fi| {
                         if self.sel_matches_face(b.id, &b.face_names[fi]) {
@@ -903,14 +1432,22 @@ impl App {
                     let mut col = face_col.get(fi).copied().unwrap_or(base);
                     if self.overhang_view {
                         let p = |k: u32| glam::Vec3::from(m.positions[k as usize]);
-                        let n = (p(t[1]) - p(t[0])).cross(p(t[2]) - p(t[0])).normalize_or_zero();
-                        let on_bed = t.iter().all(|k| (m.positions[*k as usize][2] - bed).abs() < 1e-3);
+                        let n = (p(t[1]) - p(t[0]))
+                            .cross(p(t[2]) - p(t[0]))
+                            .normalize_or_zero();
+                        let on_bed = t
+                            .iter()
+                            .all(|k| (m.positions[*k as usize][2] - bed).abs() < 1e-3);
                         if (n.z as f64) < -limit && !on_bed {
                             col = [0.92, 0.25, 0.22];
                         }
                     }
                     for k in t {
-                        dd.tris.push(Vtx { pos: m.positions[*k as usize], nrm: m.normals[*k as usize], col });
+                        dd.tris.push(Vtx {
+                            pos: m.positions[*k as usize],
+                            nrm: m.normals[*k as usize],
+                            col,
+                        });
                     }
                 }
                 if self.show_edges {
@@ -923,8 +1460,16 @@ impl App {
                             [0.08, 0.08, 0.1]
                         };
                         for w in pts.windows(2) {
-                            dd.lines.push(Vtx { pos: w[0], nrm: [0.0; 3], col });
-                            dd.lines.push(Vtx { pos: w[1], nrm: [0.0; 3], col });
+                            dd.lines.push(Vtx {
+                                pos: w[0],
+                                nrm: [0.0; 3],
+                                col,
+                            });
+                            dd.lines.push(Vtx {
+                                pos: w[1],
+                                nrm: [0.0; 3],
+                                col,
+                            });
                         }
                     }
                 }
@@ -932,11 +1477,22 @@ impl App {
             // section curves (Make workspace)
             if let Some(z) = self.section {
                 for b in s.bodies.iter().filter(|b| b.visible) {
-                    let tm = construct_mesh::TriMesh { positions: b.mesh.positions.clone(), indices: b.mesh.indices.clone() };
+                    let tm = construct_mesh::TriMesh {
+                        positions: b.mesh.positions.clone(),
+                        indices: b.mesh.indices.clone(),
+                    };
                     for pl in construct_mesh::section_z(&tm, z as f64) {
                         for w in pl.windows(2) {
-                            dd.xray_lines.push(Vtx { pos: [w[0][0] as f32, w[0][1] as f32, z], nrm: [0.0; 3], col: [1.0, 0.85, 0.2] });
-                            dd.xray_lines.push(Vtx { pos: [w[1][0] as f32, w[1][1] as f32, z], nrm: [0.0; 3], col: [1.0, 0.85, 0.2] });
+                            dd.xray_lines.push(Vtx {
+                                pos: [w[0][0] as f32, w[0][1] as f32, z],
+                                nrm: [0.0; 3],
+                                col: [1.0, 0.85, 0.2],
+                            });
+                            dd.xray_lines.push(Vtx {
+                                pos: [w[1][0] as f32, w[1][1] as f32, z],
+                                nrm: [0.0; 3],
+                                col: [1.0, 0.85, 0.2],
+                            });
                         }
                     }
                 }
@@ -944,16 +1500,27 @@ impl App {
             // construction planes
             for fr in s.planes.values() {
                 let e = 30.0;
-                let c = [fr.origin + (fr.x + fr.y) * e, fr.origin + (fr.x - fr.y) * e, fr.origin - (fr.x + fr.y) * e, fr.origin - (fr.x - fr.y) * e];
+                let c = [
+                    fr.origin + (fr.x + fr.y) * e,
+                    fr.origin + (fr.x - fr.y) * e,
+                    fr.origin - (fr.x + fr.y) * e,
+                    fr.origin - (fr.x - fr.y) * e,
+                ];
                 for i in 0..4 {
                     for p in [c[i], c[(i + 1) % 4]] {
-                        dd.lines.push(Vtx { pos: p.as_vec3().to_array(), nrm: [0.0; 3], col: [0.9, 0.7, 0.3] });
+                        dd.lines.push(Vtx {
+                            pos: p.as_vec3().to_array(),
+                            nrm: [0.0; 3],
+                            col: [0.9, 0.7, 0.3],
+                        });
                     }
                 }
             }
         }
         if self.show_grid {
-            let step = 10f64.powf((self.cam.distance / 10.0).log10().floor()).max(0.01);
+            let step = 10f64
+                .powf((self.cam.distance / 10.0).log10().floor())
+                .max(0.01);
             let n = 20;
             let ext = step * n as f64;
             let c = |v: f64| (v / step).round() * step;
@@ -961,15 +1528,43 @@ impl App {
             for i in -n..=n {
                 let o = i as f64 * step;
                 let g = [0.27f32, 0.28, 0.32];
-                dd.lines.push(Vtx { pos: [(cx + o) as f32, (cy - ext) as f32, 0.0], nrm: [0.0; 3], col: g });
-                dd.lines.push(Vtx { pos: [(cx + o) as f32, (cy + ext) as f32, 0.0], nrm: [0.0; 3], col: g });
-                dd.lines.push(Vtx { pos: [(cx - ext) as f32, (cy + o) as f32, 0.0], nrm: [0.0; 3], col: g });
-                dd.lines.push(Vtx { pos: [(cx + ext) as f32, (cy + o) as f32, 0.0], nrm: [0.0; 3], col: g });
+                dd.lines.push(Vtx {
+                    pos: [(cx + o) as f32, (cy - ext) as f32, 0.0],
+                    nrm: [0.0; 3],
+                    col: g,
+                });
+                dd.lines.push(Vtx {
+                    pos: [(cx + o) as f32, (cy + ext) as f32, 0.0],
+                    nrm: [0.0; 3],
+                    col: g,
+                });
+                dd.lines.push(Vtx {
+                    pos: [(cx - ext) as f32, (cy + o) as f32, 0.0],
+                    nrm: [0.0; 3],
+                    col: g,
+                });
+                dd.lines.push(Vtx {
+                    pos: [(cx + ext) as f32, (cy + o) as f32, 0.0],
+                    nrm: [0.0; 3],
+                    col: g,
+                });
             }
             let big = (ext * 1.2) as f32;
-            for (a, b, col) in [([-big, 0.0, 0.0], [big, 0.0, 0.0], [0.75, 0.3, 0.3]), ([0.0, -big, 0.0], [0.0, big, 0.0], [0.3, 0.7, 0.3]), ([0.0, 0.0, 0.0], [0.0, 0.0, big / 2.0], [0.35, 0.45, 0.85])] {
-                dd.lines.push(Vtx { pos: a, nrm: [0.0; 3], col });
-                dd.lines.push(Vtx { pos: b, nrm: [0.0; 3], col });
+            for (a, b, col) in [
+                ([-big, 0.0, 0.0], [big, 0.0, 0.0], [0.75, 0.3, 0.3]),
+                ([0.0, -big, 0.0], [0.0, big, 0.0], [0.3, 0.7, 0.3]),
+                ([0.0, 0.0, 0.0], [0.0, 0.0, big / 2.0], [0.35, 0.45, 0.85]),
+            ] {
+                dd.lines.push(Vtx {
+                    pos: a,
+                    nrm: [0.0; 3],
+                    col,
+                });
+                dd.lines.push(Vtx {
+                    pos: b,
+                    nrm: [0.0; 3],
+                    col,
+                });
             }
         }
         self.draw = Arc::new(dd);
@@ -978,18 +1573,31 @@ impl App {
 
 // ---- panels ----------------------------------------------------------------------------------
 
-fn expr_field(ui: &mut egui::Ui, label: &str, text: &mut String, scene: Option<&Scene>, dim: construct_params::Dim) -> bool {
+fn expr_field(
+    ui: &mut egui::Ui,
+    label: &str,
+    text: &mut String,
+    scene: Option<&Scene>,
+    dim: construct_params::Dim,
+) -> bool {
     ui.horizontal(|ui| {
         ui.label(label);
         let r = ui.add(egui::TextEdit::singleline(text).desired_width(120.0));
         if let Some(s) = scene {
             match s.params.eval_field(text, dim) {
                 Ok(v) => {
-                    let shown = if dim == construct_params::Dim::ANGLE { format!("{:.4}°", v.to_degrees()) } else if dim == construct_params::Dim::LENGTH { sketcher::fmt_len(v) } else { format!("{v}") };
+                    let shown = if dim == construct_params::Dim::ANGLE {
+                        format!("{:.4}°", v.to_degrees())
+                    } else if dim == construct_params::Dim::LENGTH {
+                        sketcher::fmt_len(v)
+                    } else {
+                        format!("{v}")
+                    };
                     ui.label(RichText::new(format!("= {shown}")).weak());
                 }
                 Err(e) => {
-                    ui.label(RichText::new("!").color(Color32::from_rgb(255, 110, 90))).on_hover_text(e.to_string());
+                    ui.label(RichText::new("!").color(Color32::from_rgb(255, 110, 90)))
+                        .on_hover_text(e.to_string());
                 }
             }
         }
@@ -1016,202 +1624,388 @@ fn axis_label(a: &AxisRef) -> String {
 
 impl App {
     fn dialog_ui(&mut self, ctx: &egui::Context) {
-        let Some(mut d) = self.dialog.take() else { return };
+        let Some(mut d) = self.dialog.take() else {
+            return;
+        };
         let mut ok = false;
         let mut cancel = false;
         let mut changed = false;
         let scene = self.scene.clone();
         let sc = scene.as_deref();
-        let sketches: Vec<(FeatureId, String)> = self.doc.active().iter().filter(|f| matches!(f.kind, FeatureKind::Sketch { .. })).map(|f| (f.id, f.name.clone())).collect();
-        let body_label = |b: &BodyId| sc.and_then(|s| s.body(*b)).map(|x| x.name.clone()).unwrap_or_else(|| b.to_string());
-        let title = format!("{} {}", if d.edit.is_some() { "Edit" } else { "New" }, d.kind.type_name());
-        egui::Window::new(title).anchor(egui::Align2::RIGHT_TOP, egui::vec2(-10.0, 60.0)).resizable(false).collapsible(false).show(ctx, |ui| {
-            ui.horizontal(|ui| {
-                ui.label("Name");
-                ui.text_edit_singleline(&mut d.name);
-            });
-            ui.separator();
-            let field_btn = |ui: &mut egui::Ui, f: Field, label: String, d: &mut Dialog| {
-                if ui.selectable_label(d.field == f, label).on_hover_text("click, then pick in the viewport").clicked() {
-                    d.field = f;
-                }
-            };
-            use construct_params::Dim;
-            let mut kind = d.kind.clone();
-            match &mut kind {
-                FeatureKind::Extrude { sketch, profiles, extent, op, targets } => {
-                    changed |= sketch_combo(ui, sketch, &sketches);
-                    field_btn(ui, Field::Profiles, format!("Profiles: {}", if profiles.is_empty() { "all".into() } else { profiles.len().to_string() }), &mut d);
-                    let mut mode = match extent {
-                        Extent::Distance(_) => 0,
-                        Extent::Symmetric(_) => 1,
-                        Extent::TwoSides(..) => 2,
-                    };
-                    ui.horizontal(|ui| {
-                        ui.label("Direction");
-                        for (i, l) in ["One side", "Symmetric", "Two sides"].iter().enumerate() {
-                            if ui.selectable_value(&mut mode, i, *l).changed() {
-                                changed = true;
+        let sketches: Vec<(FeatureId, String)> = self
+            .doc
+            .active()
+            .iter()
+            .filter(|f| matches!(f.kind, FeatureKind::Sketch { .. }))
+            .map(|f| (f.id, f.name.clone()))
+            .collect();
+        let body_label = |b: &BodyId| {
+            sc.and_then(|s| s.body(*b))
+                .map(|x| x.name.clone())
+                .unwrap_or_else(|| b.to_string())
+        };
+        let title = format!(
+            "{} {}",
+            if d.edit.is_some() { "Edit" } else { "New" },
+            d.kind.type_name()
+        );
+        egui::Window::new(title)
+            .anchor(egui::Align2::RIGHT_TOP, egui::vec2(-10.0, 60.0))
+            .resizable(false)
+            .collapsible(false)
+            .show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label("Name");
+                    ui.text_edit_singleline(&mut d.name);
+                });
+                ui.separator();
+                let field_btn = |ui: &mut egui::Ui, f: Field, label: String, d: &mut Dialog| {
+                    if ui
+                        .selectable_label(d.field == f, label)
+                        .on_hover_text("click, then pick in the viewport")
+                        .clicked()
+                    {
+                        d.field = f;
+                    }
+                };
+                use construct_params::Dim;
+                let mut kind = d.kind.clone();
+                match &mut kind {
+                    FeatureKind::Extrude {
+                        sketch,
+                        profiles,
+                        extent,
+                        op,
+                        targets,
+                    } => {
+                        changed |= sketch_combo(ui, sketch, &sketches);
+                        field_btn(
+                            ui,
+                            Field::Profiles,
+                            format!(
+                                "Profiles: {}",
+                                if profiles.is_empty() {
+                                    "all".into()
+                                } else {
+                                    profiles.len().to_string()
+                                }
+                            ),
+                            &mut d,
+                        );
+                        let mut mode = match extent {
+                            Extent::Distance(_) => 0,
+                            Extent::Symmetric(_) => 1,
+                            Extent::TwoSides(..) => 2,
+                        };
+                        ui.horizontal(|ui| {
+                            ui.label("Direction");
+                            for (i, l) in ["One side", "Symmetric", "Two sides"].iter().enumerate()
+                            {
+                                if ui.selectable_value(&mut mode, i, *l).changed() {
+                                    changed = true;
+                                }
+                            }
+                        });
+                        let cur = match extent {
+                            Extent::Distance(a) | Extent::Symmetric(a) => a.clone(),
+                            Extent::TwoSides(a, _) => a.clone(),
+                        };
+                        *extent = match (mode, &*extent) {
+                            (0, Extent::Distance(_))
+                            | (1, Extent::Symmetric(_))
+                            | (2, Extent::TwoSides(..)) => extent.clone(),
+                            (0, _) => Extent::Distance(cur),
+                            (1, _) => Extent::Symmetric(cur),
+                            _ => Extent::TwoSides(cur.clone(), cur),
+                        };
+                        match extent {
+                            Extent::Distance(a) => {
+                                changed |= expr_field(ui, "Distance", a, sc, Dim::LENGTH)
+                            }
+                            Extent::Symmetric(a) => {
+                                changed |= expr_field(ui, "Total", a, sc, Dim::LENGTH)
+                            }
+                            Extent::TwoSides(a, b) => {
+                                changed |= expr_field(ui, "Side 1", a, sc, Dim::LENGTH);
+                                changed |= expr_field(ui, "Side 2", b, sc, Dim::LENGTH);
                             }
                         }
-                    });
-                    let cur = match extent {
-                        Extent::Distance(a) | Extent::Symmetric(a) => a.clone(),
-                        Extent::TwoSides(a, _) => a.clone(),
-                    };
-                    *extent = match (mode, &*extent) {
-                        (0, Extent::Distance(_)) | (1, Extent::Symmetric(_)) | (2, Extent::TwoSides(..)) => extent.clone(),
-                        (0, _) => Extent::Distance(cur),
-                        (1, _) => Extent::Symmetric(cur),
-                        _ => Extent::TwoSides(cur.clone(), cur),
-                    };
-                    match extent {
-                        Extent::Distance(a) => changed |= expr_field(ui, "Distance", a, sc, Dim::LENGTH),
-                        Extent::Symmetric(a) => changed |= expr_field(ui, "Total", a, sc, Dim::LENGTH),
-                        Extent::TwoSides(a, b) => {
-                            changed |= expr_field(ui, "Side 1", a, sc, Dim::LENGTH);
-                            changed |= expr_field(ui, "Side 2", b, sc, Dim::LENGTH);
+                        changed |= op_combo(ui, op);
+                        if *op != BodyOp::NewBody {
+                            field_btn(
+                                ui,
+                                Field::Targets,
+                                format!(
+                                    "Bodies: {}",
+                                    if targets.is_empty() {
+                                        "automatic".into()
+                                    } else {
+                                        targets
+                                            .iter()
+                                            .map(body_label)
+                                            .collect::<Vec<_>>()
+                                            .join(", ")
+                                    }
+                                ),
+                                &mut d,
+                            );
                         }
                     }
-                    changed |= op_combo(ui, op);
-                    if *op != BodyOp::NewBody {
-                        field_btn(ui, Field::Targets, format!("Bodies: {}", if targets.is_empty() { "automatic".into() } else { targets.iter().map(body_label).collect::<Vec<_>>().join(", ") }), &mut d);
-                    }
-                }
-                FeatureKind::Revolve { sketch, profiles, axis, angle, op, targets } => {
-                    changed |= sketch_combo(ui, sketch, &sketches);
-                    field_btn(ui, Field::Profiles, format!("Profiles: {}", if profiles.is_empty() { "all".into() } else { profiles.len().to_string() }), &mut d);
-                    changed |= axis_ui(ui, axis, &mut d.field);
-                    changed |= expr_field(ui, "Angle", angle, sc, Dim::ANGLE);
-                    changed |= op_combo(ui, op);
-                    if *op != BodyOp::NewBody {
-                        field_btn(ui, Field::Targets, format!("Bodies: {}", if targets.is_empty() { "automatic".into() } else { targets.len().to_string() }), &mut d);
-                    }
-                }
-                FeatureKind::Primitive { kind: pk, plane, origin, op, targets: _ } => {
-                    match pk {
-                        PrimitiveKind::Box { x, y, z } => {
-                            changed |= expr_field(ui, "Length", x, sc, Dim::LENGTH);
-                            changed |= expr_field(ui, "Width", y, sc, Dim::LENGTH);
-                            changed |= expr_field(ui, "Height", z, sc, Dim::LENGTH);
-                        }
-                        PrimitiveKind::Cylinder { radius, height } => {
-                            changed |= expr_field(ui, "Radius", radius, sc, Dim::LENGTH);
-                            changed |= expr_field(ui, "Height", height, sc, Dim::LENGTH);
-                        }
-                        PrimitiveKind::Sphere { radius } => changed |= expr_field(ui, "Radius", radius, sc, Dim::LENGTH),
-                        PrimitiveKind::Cone { r1, r2, height } => {
-                            changed |= expr_field(ui, "Base radius", r1, sc, Dim::LENGTH);
-                            changed |= expr_field(ui, "Top radius", r2, sc, Dim::LENGTH);
-                            changed |= expr_field(ui, "Height", height, sc, Dim::LENGTH);
-                        }
-                        PrimitiveKind::Torus { major, minor } => {
-                            changed |= expr_field(ui, "Major radius", major, sc, Dim::LENGTH);
-                            changed |= expr_field(ui, "Minor radius", minor, sc, Dim::LENGTH);
-                        }
-                    }
-                    changed |= plane_ui(ui, plane, &mut d.field);
-                    ui.label("Position on the plane");
-                    for (l, t) in ["X", "Y", "Offset"].iter().zip(origin.iter_mut()) {
-                        changed |= expr_field(ui, l, t, sc, Dim::LENGTH);
-                    }
-                    changed |= op_combo(ui, op);
-                }
-                FeatureKind::Fillet { edges, radius } => {
-                    field_btn(ui, Field::Edges, format!("Edges: {}", edges.len()), &mut d);
-                    changed |= expr_field(ui, "Radius", radius, sc, Dim::LENGTH);
-                }
-                FeatureKind::Chamfer { edges, distance } => {
-                    field_btn(ui, Field::Edges, format!("Edges: {}", edges.len()), &mut d);
-                    changed |= expr_field(ui, "Distance", distance, sc, Dim::LENGTH);
-                }
-                FeatureKind::Shell { body, open_faces, thickness } => {
-                    ui.label(format!("Body: {}", body_label(body)));
-                    field_btn(ui, Field::OpenFaces, format!("Faces to remove: {}", open_faces.len()), &mut d);
-                    changed |= expr_field(ui, "Thickness (inside)", thickness, sc, Dim::LENGTH);
-                }
-                FeatureKind::Combine { target, tools, op, keep_tools } => {
-                    field_btn(ui, Field::Target, format!("Target: {}", body_label(target)), &mut d);
-                    field_btn(ui, Field::Tools, format!("Tools: {}", tools.iter().map(body_label).collect::<Vec<_>>().join(", ")), &mut d);
-                    changed |= op_combo(ui, op);
-                    changed |= ui.checkbox(keep_tools, "Keep tool bodies").changed();
-                }
-                FeatureKind::Move { bodies, translate, axis, angle } => {
-                    field_btn(ui, Field::Bodies, format!("Bodies: {}", bodies.iter().map(body_label).collect::<Vec<_>>().join(", ")), &mut d);
-                    for (l, t) in ["ΔX", "ΔY", "ΔZ"].iter().zip(translate.iter_mut()) {
-                        changed |= expr_field(ui, l, t, sc, Dim::LENGTH);
-                    }
-                    ui.horizontal(|ui| {
-                        ui.label("Rotate about");
-                        for a in [OriginAxis::X, OriginAxis::Y, OriginAxis::Z] {
-                            changed |= ui.selectable_value(axis, a, format!("{a:?}")).changed();
-                        }
-                    });
-                    changed |= expr_field(ui, "Angle", angle, sc, Dim::ANGLE);
-                }
-                FeatureKind::Mirror { bodies, plane, join } => {
-                    field_btn(ui, Field::Bodies, format!("Bodies: {}", bodies.iter().map(body_label).collect::<Vec<_>>().join(", ")), &mut d);
-                    changed |= plane_ui(ui, plane, &mut d.field);
-                    changed |= ui.checkbox(join, "Join to original").changed();
-                }
-                FeatureKind::Pattern { bodies, kind: pk, join } => {
-                    field_btn(ui, Field::Bodies, format!("Bodies: {}", bodies.iter().map(body_label).collect::<Vec<_>>().join(", ")), &mut d);
-                    let mut circ = matches!(pk, PatternKind::Circular { .. });
-                    ui.horizontal(|ui| {
-                        changed |= ui.selectable_value(&mut circ, false, "Linear").changed();
-                        changed |= ui.selectable_value(&mut circ, true, "Circular").changed();
-                    });
-                    if circ != matches!(pk, PatternKind::Circular { .. }) {
-                        *pk = if circ { PatternKind::Circular { axis: AxisRef::Origin(OriginAxis::Z), count: "6".into(), angle: "360 deg".into() } } else { PatternKind::Linear { axis: AxisRef::Origin(OriginAxis::X), count: "3".into(), spacing: "30 mm".into() } };
-                    }
-                    match pk {
-                        PatternKind::Linear { axis, count, spacing } => {
-                            changed |= axis_ui(ui, axis, &mut d.field);
-                            changed |= expr_field(ui, "Count", count, sc, Dim::NONE);
-                            changed |= expr_field(ui, "Spacing", spacing, sc, Dim::LENGTH);
-                        }
-                        PatternKind::Circular { axis, count, angle } => {
-                            changed |= axis_ui(ui, axis, &mut d.field);
-                            changed |= expr_field(ui, "Count", count, sc, Dim::NONE);
-                            changed |= expr_field(ui, "Total angle", angle, sc, Dim::ANGLE);
+                    FeatureKind::Revolve {
+                        sketch,
+                        profiles,
+                        axis,
+                        angle,
+                        op,
+                        targets,
+                    } => {
+                        changed |= sketch_combo(ui, sketch, &sketches);
+                        field_btn(
+                            ui,
+                            Field::Profiles,
+                            format!(
+                                "Profiles: {}",
+                                if profiles.is_empty() {
+                                    "all".into()
+                                } else {
+                                    profiles.len().to_string()
+                                }
+                            ),
+                            &mut d,
+                        );
+                        changed |= axis_ui(ui, axis, &mut d.field);
+                        changed |= expr_field(ui, "Angle", angle, sc, Dim::ANGLE);
+                        changed |= op_combo(ui, op);
+                        if *op != BodyOp::NewBody {
+                            field_btn(
+                                ui,
+                                Field::Targets,
+                                format!(
+                                    "Bodies: {}",
+                                    if targets.is_empty() {
+                                        "automatic".into()
+                                    } else {
+                                        targets.len().to_string()
+                                    }
+                                ),
+                                &mut d,
+                            );
                         }
                     }
-                    changed |= ui.checkbox(join, "Join to original").changed();
-                }
-                FeatureKind::ConstructionPlane { base, offset } => {
-                    changed |= plane_ui(ui, base, &mut d.field);
-                    changed |= expr_field(ui, "Offset", offset, sc, Dim::LENGTH);
-                }
-                FeatureKind::Sketch { .. } | FeatureKind::ImportStep { .. } | FeatureKind::ImportMesh { .. } => {
-                    ui.label("Nothing to edit here.");
-                }
-            }
-            if kind != d.kind {
-                d.kind = kind;
-                changed = true;
-            }
-            // live status of the preview
-            if let Some(s) = sc {
-                let id = d.edit.or_else(|| Some(FeatureId(self.doc.next_feature)));
-                if let Some(st) = id.and_then(|i| s.status.get(&i)) {
-                    for e in &st.errors {
-                        ui.colored_label(Color32::from_rgb(255, 110, 90), format!("! {e}"));
+                    FeatureKind::Primitive {
+                        kind: pk,
+                        plane,
+                        origin,
+                        op,
+                        targets: _,
+                    } => {
+                        match pk {
+                            PrimitiveKind::Box { x, y, z } => {
+                                changed |= expr_field(ui, "Length", x, sc, Dim::LENGTH);
+                                changed |= expr_field(ui, "Width", y, sc, Dim::LENGTH);
+                                changed |= expr_field(ui, "Height", z, sc, Dim::LENGTH);
+                            }
+                            PrimitiveKind::Cylinder { radius, height } => {
+                                changed |= expr_field(ui, "Radius", radius, sc, Dim::LENGTH);
+                                changed |= expr_field(ui, "Height", height, sc, Dim::LENGTH);
+                            }
+                            PrimitiveKind::Sphere { radius } => {
+                                changed |= expr_field(ui, "Radius", radius, sc, Dim::LENGTH)
+                            }
+                            PrimitiveKind::Cone { r1, r2, height } => {
+                                changed |= expr_field(ui, "Base radius", r1, sc, Dim::LENGTH);
+                                changed |= expr_field(ui, "Top radius", r2, sc, Dim::LENGTH);
+                                changed |= expr_field(ui, "Height", height, sc, Dim::LENGTH);
+                            }
+                            PrimitiveKind::Torus { major, minor } => {
+                                changed |= expr_field(ui, "Major radius", major, sc, Dim::LENGTH);
+                                changed |= expr_field(ui, "Minor radius", minor, sc, Dim::LENGTH);
+                            }
+                        }
+                        changed |= plane_ui(ui, plane, &mut d.field);
+                        ui.label("Position on the plane");
+                        for (l, t) in ["X", "Y", "Offset"].iter().zip(origin.iter_mut()) {
+                            changed |= expr_field(ui, l, t, sc, Dim::LENGTH);
+                        }
+                        changed |= op_combo(ui, op);
                     }
-                    for w in &st.warnings {
-                        ui.colored_label(Color32::from_rgb(240, 200, 90), format!("• {w}"));
+                    FeatureKind::Fillet { edges, radius } => {
+                        field_btn(ui, Field::Edges, format!("Edges: {}", edges.len()), &mut d);
+                        changed |= expr_field(ui, "Radius", radius, sc, Dim::LENGTH);
+                    }
+                    FeatureKind::Chamfer { edges, distance } => {
+                        field_btn(ui, Field::Edges, format!("Edges: {}", edges.len()), &mut d);
+                        changed |= expr_field(ui, "Distance", distance, sc, Dim::LENGTH);
+                    }
+                    FeatureKind::Shell {
+                        body,
+                        open_faces,
+                        thickness,
+                    } => {
+                        ui.label(format!("Body: {}", body_label(body)));
+                        field_btn(
+                            ui,
+                            Field::OpenFaces,
+                            format!("Faces to remove: {}", open_faces.len()),
+                            &mut d,
+                        );
+                        changed |= expr_field(ui, "Thickness (inside)", thickness, sc, Dim::LENGTH);
+                    }
+                    FeatureKind::Combine {
+                        target,
+                        tools,
+                        op,
+                        keep_tools,
+                    } => {
+                        field_btn(
+                            ui,
+                            Field::Target,
+                            format!("Target: {}", body_label(target)),
+                            &mut d,
+                        );
+                        field_btn(
+                            ui,
+                            Field::Tools,
+                            format!(
+                                "Tools: {}",
+                                tools.iter().map(body_label).collect::<Vec<_>>().join(", ")
+                            ),
+                            &mut d,
+                        );
+                        changed |= op_combo(ui, op);
+                        changed |= ui.checkbox(keep_tools, "Keep tool bodies").changed();
+                    }
+                    FeatureKind::Move {
+                        bodies,
+                        translate,
+                        axis,
+                        angle,
+                    } => {
+                        field_btn(
+                            ui,
+                            Field::Bodies,
+                            format!(
+                                "Bodies: {}",
+                                bodies.iter().map(body_label).collect::<Vec<_>>().join(", ")
+                            ),
+                            &mut d,
+                        );
+                        for (l, t) in ["ΔX", "ΔY", "ΔZ"].iter().zip(translate.iter_mut()) {
+                            changed |= expr_field(ui, l, t, sc, Dim::LENGTH);
+                        }
+                        ui.horizontal(|ui| {
+                            ui.label("Rotate about");
+                            for a in [OriginAxis::X, OriginAxis::Y, OriginAxis::Z] {
+                                changed |= ui.selectable_value(axis, a, format!("{a:?}")).changed();
+                            }
+                        });
+                        changed |= expr_field(ui, "Angle", angle, sc, Dim::ANGLE);
+                    }
+                    FeatureKind::Mirror {
+                        bodies,
+                        plane,
+                        join,
+                    } => {
+                        field_btn(
+                            ui,
+                            Field::Bodies,
+                            format!(
+                                "Bodies: {}",
+                                bodies.iter().map(body_label).collect::<Vec<_>>().join(", ")
+                            ),
+                            &mut d,
+                        );
+                        changed |= plane_ui(ui, plane, &mut d.field);
+                        changed |= ui.checkbox(join, "Join to original").changed();
+                    }
+                    FeatureKind::Pattern {
+                        bodies,
+                        kind: pk,
+                        join,
+                    } => {
+                        field_btn(
+                            ui,
+                            Field::Bodies,
+                            format!(
+                                "Bodies: {}",
+                                bodies.iter().map(body_label).collect::<Vec<_>>().join(", ")
+                            ),
+                            &mut d,
+                        );
+                        let mut circ = matches!(pk, PatternKind::Circular { .. });
+                        ui.horizontal(|ui| {
+                            changed |= ui.selectable_value(&mut circ, false, "Linear").changed();
+                            changed |= ui.selectable_value(&mut circ, true, "Circular").changed();
+                        });
+                        if circ != matches!(pk, PatternKind::Circular { .. }) {
+                            *pk = if circ {
+                                PatternKind::Circular {
+                                    axis: AxisRef::Origin(OriginAxis::Z),
+                                    count: "6".into(),
+                                    angle: "360 deg".into(),
+                                }
+                            } else {
+                                PatternKind::Linear {
+                                    axis: AxisRef::Origin(OriginAxis::X),
+                                    count: "3".into(),
+                                    spacing: "30 mm".into(),
+                                }
+                            };
+                        }
+                        match pk {
+                            PatternKind::Linear {
+                                axis,
+                                count,
+                                spacing,
+                            } => {
+                                changed |= axis_ui(ui, axis, &mut d.field);
+                                changed |= expr_field(ui, "Count", count, sc, Dim::NONE);
+                                changed |= expr_field(ui, "Spacing", spacing, sc, Dim::LENGTH);
+                            }
+                            PatternKind::Circular { axis, count, angle } => {
+                                changed |= axis_ui(ui, axis, &mut d.field);
+                                changed |= expr_field(ui, "Count", count, sc, Dim::NONE);
+                                changed |= expr_field(ui, "Total angle", angle, sc, Dim::ANGLE);
+                            }
+                        }
+                        changed |= ui.checkbox(join, "Join to original").changed();
+                    }
+                    FeatureKind::ConstructionPlane { base, offset } => {
+                        changed |= plane_ui(ui, base, &mut d.field);
+                        changed |= expr_field(ui, "Offset", offset, sc, Dim::LENGTH);
+                    }
+                    FeatureKind::Sketch { .. }
+                    | FeatureKind::ImportStep { .. }
+                    | FeatureKind::ImportMesh { .. } => {
+                        ui.label("Nothing to edit here.");
                     }
                 }
-            }
-            ui.separator();
-            ui.horizontal(|ui| {
-                if ui.button("  OK  ").clicked() {
-                    ok = true;
+                if kind != d.kind {
+                    d.kind = kind;
+                    changed = true;
                 }
-                if ui.button("Cancel").clicked() {
-                    cancel = true;
+                // live status of the preview
+                if let Some(s) = sc {
+                    let id = d.edit.or_else(|| Some(FeatureId(self.doc.next_feature)));
+                    if let Some(st) = id.and_then(|i| s.status.get(&i)) {
+                        for e in &st.errors {
+                            ui.colored_label(Color32::from_rgb(255, 110, 90), format!("! {e}"));
+                        }
+                        for w in &st.warnings {
+                            ui.colored_label(Color32::from_rgb(240, 200, 90), format!("• {w}"));
+                        }
+                    }
                 }
+                ui.separator();
+                ui.horizontal(|ui| {
+                    if ui.button("  OK  ").clicked() {
+                        ok = true;
+                    }
+                    if ui.button("Cancel").clicked() {
+                        cancel = true;
+                    }
+                });
             });
-        });
         if ctx.input(|i| i.key_pressed(egui::Key::Enter)) && !ctx.egui_wants_keyboard_input() {
             ok = true;
         }
@@ -1232,13 +2026,21 @@ impl App {
     }
 
     fn sketch_panel(&mut self, ui: &mut egui::Ui) {
-        let ev = self.scene.as_ref().map(|s| s.params.clone()).unwrap_or_default();
+        let ev = self
+            .scene
+            .as_ref()
+            .map(|s| s.params.clone())
+            .unwrap_or_default();
         let mut finish: Option<bool> = None;
         let Some(se) = &mut self.sketch else { return };
         ui.heading("Sketch");
         ui.horizontal_wrapped(|ui| {
             for (t, l, k) in Tool::ALL {
-                if ui.selectable_label(se.tool == t, l).on_hover_text(format!("shortcut {k}")).clicked() {
+                if ui
+                    .selectable_label(se.tool == t, l)
+                    .on_hover_text(format!("shortcut {k}"))
+                    .clicked()
+                {
                     se.tool = t;
                     se.chain = None;
                     se.clicks.clear();
@@ -1278,10 +2080,24 @@ impl App {
             ui.label("Dimension value (expression)");
             let r = ui.text_edit_singleline(text);
             r.request_focus();
-            let dim = if se.sketch.constraint(cid).is_some_and(|c| c.kind.is_angle()) { construct_params::Dim::ANGLE } else { construct_params::Dim::LENGTH };
+            let dim = if se.sketch.constraint(cid).is_some_and(|c| c.kind.is_angle()) {
+                construct_params::Dim::ANGLE
+            } else {
+                construct_params::Dim::LENGTH
+            };
             match ev.eval_field(text, dim) {
                 Ok(v) => {
-                    ui.label(RichText::new(format!("= {}", if dim == construct_params::Dim::ANGLE { format!("{:.4}°", v.to_degrees()) } else { sketcher::fmt_len(v) })).weak());
+                    ui.label(
+                        RichText::new(format!(
+                            "= {}",
+                            if dim == construct_params::Dim::ANGLE {
+                                format!("{:.4}°", v.to_degrees())
+                            } else {
+                                sketcher::fmt_len(v)
+                            }
+                        ))
+                        .weak(),
+                    );
                 }
                 Err(e) => {
                     ui.colored_label(Color32::from_rgb(255, 110, 90), e.to_string());
@@ -1301,20 +2117,42 @@ impl App {
         ui.separator();
         if let Some(r) = &se.report {
             let (txt, col) = match &r.status {
-                construct_sketch::SolveStatus::FullyConstrained => ("Fully constrained".to_string(), Color32::from_rgb(120, 220, 120)),
-                construct_sketch::SolveStatus::UnderConstrained(n) => (format!("{n} degrees of freedom left"), Color32::from_rgb(120, 180, 255)),
-                construct_sketch::SolveStatus::Conflicting => (format!("Conflicting constraints: {:?}", r.conflicting), Color32::from_rgb(255, 110, 90)),
-                construct_sketch::SolveStatus::InvalidDimension => ("A dimension's value is invalid".into(), Color32::from_rgb(255, 110, 90)),
+                construct_sketch::SolveStatus::FullyConstrained => (
+                    "Fully constrained".to_string(),
+                    Color32::from_rgb(120, 220, 120),
+                ),
+                construct_sketch::SolveStatus::UnderConstrained(n) => (
+                    format!("{n} degrees of freedom left"),
+                    Color32::from_rgb(120, 180, 255),
+                ),
+                construct_sketch::SolveStatus::Conflicting => (
+                    format!("Conflicting constraints: {:?}", r.conflicting),
+                    Color32::from_rgb(255, 110, 90),
+                ),
+                construct_sketch::SolveStatus::InvalidDimension => (
+                    "A dimension's value is invalid".into(),
+                    Color32::from_rgb(255, 110, 90),
+                ),
             };
             ui.colored_label(col, txt);
             if r.redundant_equations > 0 {
-                ui.label(RichText::new(format!("{} redundant constraint equation(s)", r.redundant_equations)).weak());
+                ui.label(
+                    RichText::new(format!(
+                        "{} redundant constraint equation(s)",
+                        r.redundant_equations
+                    ))
+                    .weak(),
+                );
             }
         }
         let (regions, issues) = se.sketch.regions();
         ui.label(format!("{} closed profile(s)", regions.len()));
         for i in issues.iter().take(4) {
-            ui.label(RichText::new(i.to_string()).color(Color32::from_rgb(240, 200, 90)).small());
+            ui.label(
+                RichText::new(i.to_string())
+                    .color(Color32::from_rgb(240, 200, 90))
+                    .small(),
+            );
         }
         if let Some(m) = se.message.take() {
             self.log.push((m, true));
@@ -1341,69 +2179,108 @@ impl App {
         ui.horizontal(|ui| {
             ui.label("Units");
             let mut u = self.doc.units;
-            egui::ComboBox::from_id_salt("units").selected_text(u.symbol()).show_ui(ui, |ui| {
-                for x in construct_params::LengthUnit::ALL {
-                    ui.selectable_value(&mut u, x, x.symbol());
-                }
-            });
+            egui::ComboBox::from_id_salt("units")
+                .selected_text(u.symbol())
+                .show_ui(ui, |ui| {
+                    for x in construct_params::LengthUnit::ALL {
+                        ui.selectable_value(&mut u, x, x.symbol());
+                    }
+                });
             if u != self.doc.units {
                 self.apply(Command::SetUnits { units: u });
             }
         });
         ui.separator();
-        egui::CollapsingHeader::new("Origin").default_open(true).show(ui, |ui| {
-            for (p, l) in [(OriginPlane::XY, "XY plane"), (OriginPlane::XZ, "XZ plane"), (OriginPlane::YZ, "YZ plane")] {
-                let r = ui.selectable_label(false, l);
-                if r.clicked() && self.pick_sketch_plane {
-                    let fr = match p {
-                        OriginPlane::XY => construct_geom::Frame3::WORLD,
-                        OriginPlane::XZ => construct_geom::Frame3 { origin: DVec3::ZERO, x: DVec3::X, y: DVec3::Z },
-                        OriginPlane::YZ => construct_geom::Frame3 { origin: DVec3::ZERO, x: DVec3::Y, y: DVec3::Z },
-                    };
-                    self.begin_sketch(PlaneRef::Origin(p), fr);
-                } else if r.clicked()
-                    && let Some(d) = &mut self.dialog
-                {
-                    match &mut d.kind {
-                        FeatureKind::Mirror { plane, .. } | FeatureKind::ConstructionPlane { base: plane, .. } | FeatureKind::Primitive { plane, .. } => {
-                            *plane = PlaneRef::Origin(p);
-                            self.want += 1;
+        egui::CollapsingHeader::new("Origin")
+            .default_open(true)
+            .show(ui, |ui| {
+                for (p, l) in [
+                    (OriginPlane::XY, "XY plane"),
+                    (OriginPlane::XZ, "XZ plane"),
+                    (OriginPlane::YZ, "YZ plane"),
+                ] {
+                    let r = ui.selectable_label(false, l);
+                    if r.clicked() && self.pick_sketch_plane {
+                        let fr = match p {
+                            OriginPlane::XY => construct_geom::Frame3::WORLD,
+                            OriginPlane::XZ => construct_geom::Frame3 {
+                                origin: DVec3::ZERO,
+                                x: DVec3::X,
+                                y: DVec3::Z,
+                            },
+                            OriginPlane::YZ => construct_geom::Frame3 {
+                                origin: DVec3::ZERO,
+                                x: DVec3::Y,
+                                y: DVec3::Z,
+                            },
+                        };
+                        self.begin_sketch(PlaneRef::Origin(p), fr);
+                    } else if r.clicked()
+                        && let Some(d) = &mut self.dialog
+                    {
+                        match &mut d.kind {
+                            FeatureKind::Mirror { plane, .. }
+                            | FeatureKind::ConstructionPlane { base: plane, .. }
+                            | FeatureKind::Primitive { plane, .. } => {
+                                *plane = PlaneRef::Origin(p);
+                                self.want += 1;
+                            }
+                            _ => {}
                         }
-                        _ => {}
                     }
                 }
-            }
-        });
+            });
         if let Some(s) = self.scene.clone() {
-            egui::CollapsingHeader::new(format!("Bodies ({})", s.bodies.len())).default_open(true).show(ui, |ui| {
-                for b in &s.bodies {
-                    ui.horizontal(|ui| {
-                        let mut vis = b.visible;
-                        if ui.checkbox(&mut vis, "").on_hover_text("show/hide").changed() {
-                            self.apply(Command::SetBodyVisible { body: b.id, visible: vis });
-                        }
-                        let selected = self.sel.contains(&Sel::Body(b.id));
-                        let mut label = b.name.clone();
-                        if matches!(b.kind, SceneBodyKind::Mesh) {
-                            label.push_str(" (mesh)");
-                        }
-                        if !b.problems.is_empty() {
-                            label.push_str(" (!)");
-                        }
-                        if ui.selectable_label(selected, label).clicked() {
-                            self.toggle_sel(Sel::Body(b.id), ui.input(|i| i.modifiers.shift));
-                        }
-                    });
-                }
-            });
-            let sk: Vec<(FeatureId, String)> = self.doc.active().iter().filter(|f| matches!(f.kind, FeatureKind::Sketch { .. })).map(|f| (f.id, f.name.clone())).collect();
-            egui::CollapsingHeader::new(format!("Sketches ({})", sk.len())).default_open(false).show(ui, |ui| {
-                for (id, name) in sk {
-                    if ui.selectable_label(false, &name).on_hover_text("double-click to edit").double_clicked() {
-                        self.edit_feature(id);
+            egui::CollapsingHeader::new(format!("Bodies ({})", s.bodies.len()))
+                .default_open(true)
+                .show(ui, |ui| {
+                    for b in &s.bodies {
+                        ui.horizontal(|ui| {
+                            let mut vis = b.visible;
+                            if ui
+                                .checkbox(&mut vis, "")
+                                .on_hover_text("show/hide")
+                                .changed()
+                            {
+                                self.apply(Command::SetBodyVisible {
+                                    body: b.id,
+                                    visible: vis,
+                                });
+                            }
+                            let selected = self.sel.contains(&Sel::Body(b.id));
+                            let mut label = b.name.clone();
+                            if matches!(b.kind, SceneBodyKind::Mesh) {
+                                label.push_str(" (mesh)");
+                            }
+                            if !b.problems.is_empty() {
+                                label.push_str(" (!)");
+                            }
+                            if ui.selectable_label(selected, label).clicked() {
+                                self.toggle_sel(Sel::Body(b.id), ui.input(|i| i.modifiers.shift));
+                            }
+                        });
                     }
-                }
-            });
+                });
+            let sk: Vec<(FeatureId, String)> = self
+                .doc
+                .active()
+                .iter()
+                .filter(|f| matches!(f.kind, FeatureKind::Sketch { .. }))
+                .map(|f| (f.id, f.name.clone()))
+                .collect();
+            egui::CollapsingHeader::new(format!("Sketches ({})", sk.len()))
+                .default_open(false)
+                .show(ui, |ui| {
+                    for (id, name) in sk {
+                        if ui
+                            .selectable_label(false, &name)
+                            .on_hover_text("double-click to edit")
+                            .double_clicked()
+                        {
+                            self.edit_feature(id);
+                        }
+                    }
+                });
         }
         ui.separator();
         if ui.button("Parameters…").clicked() {
@@ -1428,7 +2305,12 @@ impl App {
             ui.separator();
         }
         if self.sel.is_empty() {
-            ui.label(RichText::new("Select a face, edge or body to inspect it. Double-click selects a whole body.").weak());
+            ui.label(
+                RichText::new(
+                    "Select a face, edge or body to inspect it. Double-click selects a whole body.",
+                )
+                .weak(),
+            );
             return;
         }
         for sel in self.sel.clone() {
@@ -1439,25 +2321,42 @@ impl App {
                         if let SceneBodyKind::Solid { mass: Some(m), .. } = &body.kind {
                             ui.label(format!("Volume {:.4} mm³", m.volume));
                             ui.label(format!("Area {:.4} mm²", m.area));
-                            ui.label(format!("Centroid {:.3}, {:.3}, {:.3}", m.centroid.x, m.centroid.y, m.centroid.z));
+                            ui.label(format!(
+                                "Centroid {:.3}, {:.3}, {:.3}",
+                                m.centroid.x, m.centroid.y, m.centroid.z
+                            ));
                             let e = m.bbox_max - m.bbox_min;
                             ui.label(format!("Size {:.3} × {:.3} × {:.3}", e.x, e.y, e.z));
                         } else {
-                            ui.label(format!("Mesh body, {} triangles", body.mesh.triangle_count()));
+                            ui.label(format!(
+                                "Mesh body, {} triangles",
+                                body.mesh.triangle_count()
+                            ));
                         }
                         if body.problems.is_empty() {
                             ui.colored_label(Color32::from_rgb(120, 220, 120), "Valid solid");
                         } else {
-                            ui.colored_label(Color32::from_rgb(255, 110, 90), format!("{} validity problem(s)", body.problems.len())).on_hover_text(body.problems.join("\n"));
+                            ui.colored_label(
+                                Color32::from_rgb(255, 110, 90),
+                                format!("{} validity problem(s)", body.problems.len()),
+                            )
+                            .on_hover_text(body.problems.join("\n"));
                         }
                         let mut name = body.name.clone();
                         ui.horizontal(|ui| {
                             ui.label("Name");
-                            if ui.text_edit_singleline(&mut name).lost_focus() && name != body.name {
-                                self.apply(Command::RenameBody { body: *b, name: name.clone() });
+                            if ui.text_edit_singleline(&mut name).lost_focus() && name != body.name
+                            {
+                                self.apply(Command::RenameBody {
+                                    body: *b,
+                                    name: name.clone(),
+                                });
                             }
                         });
-                        let mut col = self.doc.body_appearance.get(b).copied().unwrap_or(PALETTE[self.body_index(*b).unwrap_or(0) % PALETTE.len()]);
+                        let mut col =
+                            self.doc.body_appearance.get(b).copied().unwrap_or(
+                                PALETTE[self.body_index(*b).unwrap_or(0) % PALETTE.len()],
+                            );
                         ui.horizontal(|ui| {
                             ui.label("Colour");
                             if ui.color_edit_button_rgb(&mut col).changed() {
@@ -1469,16 +2368,29 @@ impl App {
                 Sel::Face { body, name, hint } => {
                     ui.strong("Face");
                     ui.label(RichText::new(name).monospace().small());
-                    ui.label(format!("on {}", s.body(*body).map(|b| b.name.as_str()).unwrap_or("?")));
-                    ui.label(format!("normal {:.3}, {:.3}, {:.3}", hint.dir.x, hint.dir.y, hint.dir.z));
+                    ui.label(format!(
+                        "on {}",
+                        s.body(*body).map(|b| b.name.as_str()).unwrap_or("?")
+                    ));
+                    ui.label(format!(
+                        "normal {:.3}, {:.3}, {:.3}",
+                        hint.dir.x, hint.dir.y, hint.dir.z
+                    ));
                     if let Some(b) = s.body(*body)
                         && let Some(fi) = b.face_names.iter().position(|n| n == name)
                     {
                         let m = &b.mesh;
-                        let area: f64 = m.indices.chunks_exact(3).zip(m.tri_face.iter()).filter(|(_, f)| **f as usize == fi).map(|(t, _)| {
-                            let p = |k: u32| glam::Vec3::from(m.positions[k as usize]).as_dvec3();
-                            (p(t[1]) - p(t[0])).cross(p(t[2]) - p(t[0])).length() * 0.5
-                        }).sum();
+                        let area: f64 = m
+                            .indices
+                            .chunks_exact(3)
+                            .zip(m.tri_face.iter())
+                            .filter(|(_, f)| **f as usize == fi)
+                            .map(|(t, _)| {
+                                let p =
+                                    |k: u32| glam::Vec3::from(m.positions[k as usize]).as_dvec3();
+                                (p(t[1]) - p(t[0])).cross(p(t[2]) - p(t[0])).length() * 0.5
+                            })
+                            .sum();
                         ui.label(format!("area ≈ {area:.4} mm² (display mesh)"));
                     }
                 }
@@ -1489,7 +2401,12 @@ impl App {
                         && let Some(ei) = b.edge_names.iter().position(|n| n == name)
                     {
                         let pts = &b.mesh.edges[ei].1;
-                        let len: f64 = pts.windows(2).map(|w| (glam::Vec3::from(w[1]) - glam::Vec3::from(w[0])).length() as f64).sum();
+                        let len: f64 = pts
+                            .windows(2)
+                            .map(|w| {
+                                (glam::Vec3::from(w[1]) - glam::Vec3::from(w[0])).length() as f64
+                            })
+                            .sum();
                         ui.label(format!("length ≈ {len:.4} mm (display polyline)"));
                     }
                     let _ = hint;
@@ -1502,25 +2419,45 @@ impl App {
 
     fn make_panel(&mut self, ui: &mut egui::Ui) {
         ui.heading("Make · 3D print");
-        ui.label(RichText::new("Checks run on the display tessellation of each visible body.").weak().small());
+        ui.label(
+            RichText::new("Checks run on the display tessellation of each visible body.")
+                .weak()
+                .small(),
+        );
         ui.add(egui::Slider::new(&mut self.overhang_deg, 20.0..=80.0).text("overhang limit °"));
         ui.checkbox(&mut self.overhang_view, "Show overhangs in red");
         let Some(s) = self.scene.clone() else { return };
         for b in s.bodies.iter().filter(|b| b.visible) {
-            let tm = construct_mesh::TriMesh { positions: b.mesh.positions.clone(), indices: b.mesh.indices.clone() };
+            let tm = construct_mesh::TriMesh {
+                positions: b.mesh.positions.clone(),
+                indices: b.mesh.indices.clone(),
+            };
             let a = construct_mesh::analyse(&tm, self.overhang_deg as f64);
             ui.separator();
             ui.strong(&b.name);
             let ok = |ui: &mut egui::Ui, good: bool, t: &str| {
-                ui.colored_label(if good { Color32::from_rgb(120, 220, 120) } else { Color32::from_rgb(255, 110, 90) }, format!("{} {t}", if good { "OK" } else { "NO" }));
+                ui.colored_label(
+                    if good {
+                        Color32::from_rgb(120, 220, 120)
+                    } else {
+                        Color32::from_rgb(255, 110, 90)
+                    },
+                    format!("{} {t}", if good { "OK" } else { "NO" }),
+                );
             };
             ok(ui, a.watertight(), "watertight");
             ok(ui, a.inconsistent_edges == 0, "consistent orientation");
             ok(ui, a.components == 1, &format!("{} shell(s)", a.components));
-            ui.label(format!("volume {:.2} mm³ · {} triangles", a.volume, a.triangles));
+            ui.label(format!(
+                "volume {:.2} mm³ · {} triangles",
+                a.volume, a.triangles
+            ));
             ui.label(format!("overhang area {:.1} mm²", a.overhang_area));
             let e = a.bbox_max - a.bbox_min;
-            ui.label(format!("footprint {:.1} × {:.1} mm, height {:.1} mm", e.x, e.y, e.z));
+            ui.label(format!(
+                "footprint {:.1} × {:.1} mm, height {:.1} mm",
+                e.x, e.y, e.z
+            ));
         }
         ui.separator();
         let mut on = self.section.is_some();
@@ -1528,11 +2465,20 @@ impl App {
             self.section = if on { Some(0.2) } else { None };
         }
         if let Some(z) = &mut self.section {
-            let top = s.bodies.iter().filter(|b| b.visible).flat_map(|b| b.mesh.positions.iter().map(|p| p[2])).fold(1.0f32, f32::max);
+            let top = s
+                .bodies
+                .iter()
+                .filter(|b| b.visible)
+                .flat_map(|b| b.mesh.positions.iter().map(|p| p[2]))
+                .fold(1.0f32, f32::max);
             ui.add(egui::Slider::new(z, 0.0..=top).text("Z (mm)"));
         }
         ui.separator();
-        ui.add(egui::Slider::new(&mut self.export_chord, 0.002..=0.2).logarithmic(true).text("export chord (mm)"));
+        ui.add(
+            egui::Slider::new(&mut self.export_chord, 0.002..=0.2)
+                .logarithmic(true)
+                .text("export chord (mm)"),
+        );
         ui.horizontal(|ui| {
             if ui.button("Export 3MF…").clicked() {
                 self.export(ExportFormat::ThreeMf);
@@ -1541,7 +2487,11 @@ impl App {
                 self.export(ExportFormat::StlBinary);
             }
         });
-        ui.label(RichText::new("Slicing and G-code are not built in yet: open the 3MF in your slicer.").weak().small());
+        ui.label(
+            RichText::new("Slicing and G-code are not built in yet: open the 3MF in your slicer.")
+                .weak()
+                .small(),
+        );
     }
 
     fn params_window(&mut self, ctx: &egui::Context) {
@@ -1601,14 +2551,19 @@ impl App {
     }
 
     fn timeline(&mut self, ui: &mut egui::Ui) {
-        let status = self.scene.as_ref().map(|s| s.status.clone()).unwrap_or_default();
+        let status = self
+            .scene
+            .as_ref()
+            .map(|s| s.status.clone())
+            .unwrap_or_default();
         let active = self.doc.rollback.unwrap_or(self.doc.features.len());
         let mut action: Option<(FeatureId, &'static str)> = None;
         egui::ScrollArea::horizontal().show(ui, |ui| {
             ui.horizontal(|ui| {
                 for (i, f) in self.doc.features.clone().iter().enumerate() {
                     if i == active {
-                        ui.colored_label(Color32::from_rgb(255, 170, 40), "|").on_hover_text("rollback marker");
+                        ui.colored_label(Color32::from_rgb(255, 170, 40), "|")
+                            .on_hover_text("rollback marker");
                     }
                     let st = status.get(&f.id);
                     let col = if i >= active || f.suppressed {
@@ -1621,7 +2576,10 @@ impl App {
                         Color32::from_rgb(210, 215, 225)
                     };
                     let selected = self.sel.contains(&Sel::Feature(f.id));
-                    let r = ui.add(egui::Button::selectable(selected, RichText::new(f.name.clone()).color(col)));
+                    let r = ui.add(egui::Button::selectable(
+                        selected,
+                        RichText::new(f.name.clone()).color(col),
+                    ));
                     let mut tip = format!("{} · {}", f.kind.type_name(), f.id);
                     if let Some(s) = st {
                         for e in &s.errors {
@@ -1639,7 +2597,25 @@ impl App {
                         action = Some((f.id, "edit"));
                     }
                     r.context_menu(|ui| {
-                        for (k, l) in [("edit", "Edit"), ("rename", "Rename"), (if f.suppressed { "unsuppress" } else { "suppress" }, if f.suppressed { "Unsuppress" } else { "Suppress" }), ("rollto", "Roll back to here"), ("delete", "Delete"), ("delete_all", "Delete with dependents")] {
+                        for (k, l) in [
+                            ("edit", "Edit"),
+                            ("rename", "Rename"),
+                            (
+                                if f.suppressed {
+                                    "unsuppress"
+                                } else {
+                                    "suppress"
+                                },
+                                if f.suppressed {
+                                    "Unsuppress"
+                                } else {
+                                    "Suppress"
+                                },
+                            ),
+                            ("rollto", "Roll back to here"),
+                            ("delete", "Delete"),
+                            ("delete_all", "Delete with dependents"),
+                        ] {
                             if ui.button(l).clicked() {
                                 action = Some((f.id, k));
                                 ui.close();
@@ -1649,7 +2625,11 @@ impl App {
                 }
                 if active >= self.doc.features.len() {
                     ui.colored_label(Color32::from_rgb(255, 170, 40), "|");
-                } else if ui.small_button(">>|").on_hover_text("roll forward to the end").clicked() {
+                } else if ui
+                    .small_button(">>|")
+                    .on_hover_text("roll forward to the end")
+                    .clicked()
+                {
                     self.apply(Command::SetRollback { at: None });
                 }
             });
@@ -1659,20 +2639,32 @@ impl App {
                 "edit" => self.edit_feature(id),
                 "rename" => self.renaming = self.doc.feature(id).map(|f| (id, f.name.clone())),
                 "suppress" => {
-                    self.apply(Command::SuppressFeature { id, suppressed: true });
+                    self.apply(Command::SuppressFeature {
+                        id,
+                        suppressed: true,
+                    });
                 }
                 "unsuppress" => {
-                    self.apply(Command::SuppressFeature { id, suppressed: false });
+                    self.apply(Command::SuppressFeature {
+                        id,
+                        suppressed: false,
+                    });
                 }
                 "rollto" => {
                     let i = self.doc.index_of(id).unwrap_or(0);
                     self.apply(Command::SetRollback { at: Some(i + 1) });
                 }
                 "delete" => {
-                    self.apply(Command::DeleteFeatures { ids: vec![id], cascade: false });
+                    self.apply(Command::DeleteFeatures {
+                        ids: vec![id],
+                        cascade: false,
+                    });
                 }
                 "delete_all" => {
-                    self.apply(Command::DeleteFeatures { ids: vec![id], cascade: true });
+                    self.apply(Command::DeleteFeatures {
+                        ids: vec![id],
+                        cascade: true,
+                    });
                 }
                 _ => {}
             }
@@ -1681,30 +2673,72 @@ impl App {
 
     fn toolbar(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
-            ui.selectable_value(&mut self.workspace, Workspace::Design, RichText::new("DESIGN").strong());
-            ui.selectable_value(&mut self.workspace, Workspace::Make, RichText::new("MAKE").strong());
+            ui.selectable_value(
+                &mut self.workspace,
+                Workspace::Design,
+                RichText::new("DESIGN").strong(),
+            );
+            ui.selectable_value(
+                &mut self.workspace,
+                Workspace::Make,
+                RichText::new("MAKE").strong(),
+            );
             ui.separator();
             let enabled = self.sketch.is_none() && self.dialog.is_none();
             let tool = |ui: &mut egui::Ui, label: &str, key: &str, tip: &str| -> Option<String> {
-                ui.add_enabled(enabled, egui::Button::new(label)).on_hover_text(tip).clicked().then(|| key.to_string())
+                ui.add_enabled(enabled, egui::Button::new(label))
+                    .on_hover_text(tip)
+                    .clicked()
+                    .then(|| key.to_string())
             };
             let mut picked = None;
-            picked = picked.or(tool(ui, "Sketch", "sketch", "Create a sketch on a plane or planar face (S)"));
-            picked = picked.or(tool(ui, "Extrude", "extrude", "Extrude sketch profiles (E)"));
-            picked = picked.or(tool(ui, "Revolve", "revolve", "Revolve sketch profiles about an axis"));
+            picked = picked.or(tool(
+                ui,
+                "Sketch",
+                "sketch",
+                "Create a sketch on a plane or planar face (S)",
+            ));
+            picked = picked.or(tool(
+                ui,
+                "Extrude",
+                "extrude",
+                "Extrude sketch profiles (E)",
+            ));
+            picked = picked.or(tool(
+                ui,
+                "Revolve",
+                "revolve",
+                "Revolve sketch profiles about an axis",
+            ));
             ui.separator();
-            for (l, k) in [("Box", "box"), ("Cylinder", "cylinder"), ("Sphere", "sphere"), ("Cone", "cone"), ("Torus", "torus")] {
+            for (l, k) in [
+                ("Box", "box"),
+                ("Cylinder", "cylinder"),
+                ("Sphere", "sphere"),
+                ("Cone", "cone"),
+                ("Torus", "torus"),
+            ] {
                 picked = picked.or(tool(ui, l, k, "Primitive solid"));
             }
             ui.separator();
             picked = picked.or(tool(ui, "Fillet", "fillet", "Round edges (F)"));
             picked = picked.or(tool(ui, "Chamfer", "chamfer", "Bevel edges"));
             picked = picked.or(tool(ui, "Shell", "shell", "Hollow a body"));
-            picked = picked.or(tool(ui, "Combine", "combine", "Join, cut or intersect bodies"));
+            picked = picked.or(tool(
+                ui,
+                "Combine",
+                "combine",
+                "Join, cut or intersect bodies",
+            ));
             ui.separator();
             picked = picked.or(tool(ui, "Move", "move", "Move/rotate bodies"));
             picked = picked.or(tool(ui, "Mirror", "mirror", "Mirror bodies"));
-            picked = picked.or(tool(ui, "Pattern", "pattern", "Linear or circular pattern of bodies"));
+            picked = picked.or(tool(
+                ui,
+                "Pattern",
+                "pattern",
+                "Linear or circular pattern of bodies",
+            ));
             picked = picked.or(tool(ui, "Plane", "plane", "Offset construction plane"));
             ui.separator();
             if ui.selectable_label(self.measure_mode, "Measure").clicked() {
@@ -1729,7 +2763,10 @@ impl App {
                 if ui.button("Open…").clicked() {
                     ui.close();
                     self.guard(|a| {
-                        if let Some(p) = rfd::FileDialog::new().add_filter("Construct document", &["construct"]).pick_file() {
+                        if let Some(p) = rfd::FileDialog::new()
+                            .add_filter("Construct document", &["construct"])
+                            .pick_file()
+                        {
                             a.open_path(p);
                         }
                     });
@@ -1748,7 +2785,13 @@ impl App {
                     self.import();
                 }
                 ui.menu_button("Export", |ui| {
-                    for (l, f) in [("STEP (exact)…", ExportFormat::Step), ("3MF…", ExportFormat::ThreeMf), ("STL (binary)…", ExportFormat::StlBinary), ("STL (ASCII)…", ExportFormat::StlAscii), ("OBJ…", ExportFormat::Obj)] {
+                    for (l, f) in [
+                        ("STEP (exact)…", ExportFormat::Step),
+                        ("3MF…", ExportFormat::ThreeMf),
+                        ("STL (binary)…", ExportFormat::StlBinary),
+                        ("STL (ASCII)…", ExportFormat::StlAscii),
+                        ("OBJ…", ExportFormat::Obj),
+                    ] {
                         if ui.button(l).clicked() {
                             ui.close();
                             self.export(f);
@@ -1762,12 +2805,24 @@ impl App {
             });
             ui.menu_button("Edit", |ui| {
                 let u = self.hist.can_undo().map(|s| s.to_string());
-                if ui.add_enabled(u.is_some(), egui::Button::new(format!("Undo {}   Ctrl+Z", u.unwrap_or_default()))).clicked() {
+                if ui
+                    .add_enabled(
+                        u.is_some(),
+                        egui::Button::new(format!("Undo {}   Ctrl+Z", u.unwrap_or_default())),
+                    )
+                    .clicked()
+                {
                     self.undo();
                     ui.close();
                 }
                 let r = self.hist.can_redo().map(|s| s.to_string());
-                if ui.add_enabled(r.is_some(), egui::Button::new(format!("Redo {}   Ctrl+Y", r.unwrap_or_default()))).clicked() {
+                if ui
+                    .add_enabled(
+                        r.is_some(),
+                        egui::Button::new(format!("Redo {}   Ctrl+Y", r.unwrap_or_default())),
+                    )
+                    .clicked()
+                {
                     self.redo();
                     ui.close();
                 }
@@ -1793,7 +2848,10 @@ impl App {
                 ui.checkbox(&mut self.show_grid, "Grid");
             });
             ui.menu_button("Help", |ui| {
-                ui.label(format!("Construct {} — GPL-3.0-or-later", env!("CARGO_PKG_VERSION")));
+                ui.label(format!(
+                    "Construct {} — GPL-3.0-or-later",
+                    env!("CARGO_PKG_VERSION")
+                ));
                 ui.label("Geometry kernel: ogeom 0.24.3 (LGPL-2.1)");
                 ui.label("Mouse: middle-drag orbit · shift+middle or right-drag pan · wheel zoom");
                 ui.label("Left-drag on empty space orbits too (outside sketches).");
@@ -1827,13 +2885,33 @@ impl App {
         if ctx.egui_wants_keyboard_input() {
             return;
         }
-        let ev = self.scene.as_ref().map(|s| s.params.clone()).unwrap_or_default();
+        let ev = self
+            .scene
+            .as_ref()
+            .map(|s| s.params.clone())
+            .unwrap_or_default();
         let (z, y, s, keys) = ctx.input_mut(|i| {
             use egui::{Key, KeyboardShortcut, Modifiers};
             let z = i.consume_shortcut(&KeyboardShortcut::new(Modifiers::COMMAND, Key::Z));
             let y = i.consume_shortcut(&KeyboardShortcut::new(Modifiers::COMMAND, Key::Y));
             let s = i.consume_shortcut(&KeyboardShortcut::new(Modifiers::COMMAND, Key::S));
-            let keys: Vec<Key> = [Key::Escape, Key::Delete, Key::F, Key::S, Key::E, Key::L, Key::R, Key::C, Key::A, Key::P, Key::D, Key::X].into_iter().filter(|k| i.key_pressed(*k) && i.modifiers.is_none()).collect();
+            let keys: Vec<Key> = [
+                Key::Escape,
+                Key::Delete,
+                Key::F,
+                Key::S,
+                Key::E,
+                Key::L,
+                Key::R,
+                Key::C,
+                Key::A,
+                Key::P,
+                Key::D,
+                Key::X,
+            ]
+            .into_iter()
+            .filter(|k| i.key_pressed(*k) && i.modifiers.is_none())
+            .collect();
             (z, y, s, keys)
         });
         if z {
@@ -1894,9 +2972,22 @@ impl App {
                     }
                 }
                 Key::Delete => {
-                    let ids: Vec<FeatureId> = self.sel.iter().filter_map(|s| if let Sel::Feature(f) = s { Some(*f) } else { None }).collect();
+                    let ids: Vec<FeatureId> = self
+                        .sel
+                        .iter()
+                        .filter_map(|s| {
+                            if let Sel::Feature(f) = s {
+                                Some(*f)
+                            } else {
+                                None
+                            }
+                        })
+                        .collect();
                     if !ids.is_empty() {
-                        self.apply(Command::DeleteFeatures { ids, cascade: false });
+                        self.apply(Command::DeleteFeatures {
+                            ids,
+                            cascade: false,
+                        });
                         self.sel.clear();
                     }
                 }
@@ -1912,9 +3003,15 @@ impl App {
         ui.horizontal(|ui| {
             if let Some(s) = &self.scene {
                 let errs = s.errors();
-                ui.label(format!("ogeom · recompute {:.0} ms ({} computed, {} reused)", s.stats.millis, s.stats.computed, s.stats.reused));
+                ui.label(format!(
+                    "ogeom · recompute {:.0} ms ({} computed, {} reused)",
+                    s.stats.millis, s.stats.computed, s.stats.reused
+                ));
                 if errs > 0 {
-                    ui.colored_label(Color32::from_rgb(255, 110, 90), format!("{errs} feature error(s) — hover the red timeline items"));
+                    ui.colored_label(
+                        Color32::from_rgb(255, 110, 90),
+                        format!("{errs} feature error(s) — hover the red timeline items"),
+                    );
                 }
             }
             if self.want != self.scene_rev {
@@ -1922,23 +3019,35 @@ impl App {
             }
             ui.separator();
             if let Some((m, err)) = self.log.last() {
-                ui.colored_label(if *err { Color32::from_rgb(255, 110, 90) } else { Color32::from_gray(190) }, m);
+                ui.colored_label(
+                    if *err {
+                        Color32::from_rgb(255, 110, 90)
+                    } else {
+                        Color32::from_gray(190)
+                    },
+                    m,
+                );
             }
         });
     }
 }
 
-
 fn sketch_combo(ui: &mut egui::Ui, sketch: &mut FeatureId, list: &[(FeatureId, String)]) -> bool {
     let before = *sketch;
-    let cur = list.iter().find(|(i, _)| i == sketch).map(|(_, n)| n.clone()).unwrap_or_else(|| sketch.to_string());
+    let cur = list
+        .iter()
+        .find(|(i, _)| i == sketch)
+        .map(|(_, n)| n.clone())
+        .unwrap_or_else(|| sketch.to_string());
     ui.horizontal(|ui| {
         ui.label("Sketch");
-        egui::ComboBox::from_id_salt("sketch-pick").selected_text(cur).show_ui(ui, |ui| {
-            for (id, n) in list {
-                ui.selectable_value(sketch, *id, n);
-            }
-        });
+        egui::ComboBox::from_id_salt("sketch-pick")
+            .selected_text(cur)
+            .show_ui(ui, |ui| {
+                for (id, n) in list {
+                    ui.selectable_value(sketch, *id, n);
+                }
+            });
     });
     before != *sketch
 }
@@ -1959,11 +3068,18 @@ fn plane_ui(ui: &mut egui::Ui, plane: &mut PlaneRef, field: &mut Field) -> bool 
     ui.horizontal(|ui| {
         ui.label("Plane");
         for p in [OriginPlane::XY, OriginPlane::XZ, OriginPlane::YZ] {
-            if ui.selectable_label(*plane == PlaneRef::Origin(p), format!("{p:?}")).clicked() {
+            if ui
+                .selectable_label(*plane == PlaneRef::Origin(p), format!("{p:?}"))
+                .clicked()
+            {
                 *plane = PlaneRef::Origin(p);
             }
         }
-        if ui.selectable_label(*field == Field::PlaneFace, "face…").on_hover_text("then click a planar face").clicked() {
+        if ui
+            .selectable_label(*field == Field::PlaneFace, "face…")
+            .on_hover_text("then click a planar face")
+            .clicked()
+        {
             *field = Field::PlaneFace;
         }
     });
@@ -1978,11 +3094,18 @@ fn axis_ui(ui: &mut egui::Ui, axis: &mut AxisRef, field: &mut Field) -> bool {
     ui.horizontal(|ui| {
         ui.label("Axis");
         for a in [OriginAxis::X, OriginAxis::Y, OriginAxis::Z] {
-            if ui.selectable_label(*axis == AxisRef::Origin(a), format!("{a:?}")).clicked() {
+            if ui
+                .selectable_label(*axis == AxisRef::Origin(a), format!("{a:?}"))
+                .clicked()
+            {
                 *axis = AxisRef::Origin(a);
             }
         }
-        if ui.selectable_label(*field == Field::AxisEdge, "edge…").on_hover_text("then click a straight or circular edge").clicked() {
+        if ui
+            .selectable_label(*field == Field::AxisEdge, "edge…")
+            .on_hover_text("then click a straight or circular edge")
+            .clicked()
+        {
             *field = Field::AxisEdge;
         }
     });
@@ -2016,20 +3139,26 @@ impl eframe::App for App {
         });
         egui::Panel::bottom("status").show(ui, |ui| self.status_bar(ui));
         egui::Panel::bottom("timeline").show(ui, |ui| self.timeline(ui));
-        egui::Panel::left("browser").default_size(220.0).min_size(180.0).show(ui, |ui| {
-            egui::ScrollArea::vertical().show(ui, |ui| self.browser(ui));
-        });
-        egui::Panel::right("inspector").default_size(300.0).min_size(260.0).show(ui, |ui| {
-            egui::ScrollArea::vertical().show(ui, |ui| {
-                if self.sketch.is_some() {
-                    self.sketch_panel(ui);
-                } else if self.workspace == Workspace::Make {
-                    self.make_panel(ui);
-                } else {
-                    self.inspector(ui);
-                }
+        egui::Panel::left("browser")
+            .default_size(220.0)
+            .min_size(180.0)
+            .show(ui, |ui| {
+                egui::ScrollArea::vertical().show(ui, |ui| self.browser(ui));
             });
-        });
+        egui::Panel::right("inspector")
+            .default_size(300.0)
+            .min_size(260.0)
+            .show(ui, |ui| {
+                egui::ScrollArea::vertical().show(ui, |ui| {
+                    if self.sketch.is_some() {
+                        self.sketch_panel(ui);
+                    } else if self.workspace == Workspace::Make {
+                        self.make_panel(ui);
+                    } else {
+                        self.inspector(ui);
+                    }
+                });
+            });
         egui::CentralPanel::no_frame().show(ui, |ui| self.viewport(ui));
         self.dialog_ui(&ctx);
         if self.show_params {
@@ -2037,17 +3166,22 @@ impl eframe::App for App {
         }
         if let Some((id, mut name)) = self.renaming.take() {
             let mut keep = true;
-            egui::Window::new("Rename feature").collapsible(false).show(&ctx, |ui| {
-                let r = ui.text_edit_singleline(&mut name);
-                r.request_focus();
-                if ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-                    self.apply(Command::RenameFeature { id, name: name.clone() });
-                    keep = false;
-                }
-                if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
-                    keep = false;
-                }
-            });
+            egui::Window::new("Rename feature")
+                .collapsible(false)
+                .show(&ctx, |ui| {
+                    let r = ui.text_edit_singleline(&mut name);
+                    r.request_focus();
+                    if ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                        self.apply(Command::RenameFeature {
+                            id,
+                            name: name.clone(),
+                        });
+                        keep = false;
+                    }
+                    if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                        keep = false;
+                    }
+                });
             if keep {
                 self.renaming = Some((id, name));
             }
@@ -2099,7 +3233,11 @@ impl App {
             let path = shot.path.clone();
             let r = (|| -> Result<(), String> {
                 let f = std::fs::File::create(&path).map_err(|e| e.to_string())?;
-                let mut enc = png::Encoder::new(std::io::BufWriter::new(f), img.resolution()[0] as u32, img.resolution()[1] as u32);
+                let mut enc = png::Encoder::new(
+                    std::io::BufWriter::new(f),
+                    img.resolution()[0] as u32,
+                    img.resolution()[1] as u32,
+                );
                 enc.set_color(png::ColorType::Rgba);
                 enc.set_depth(png::BitDepth::Eight);
                 let mut w = enc.write_header().map_err(|e| e.to_string())?;
@@ -2134,7 +3272,11 @@ impl App {
                 self.overhang_view = true;
             }
             if shot.select_body
-                && let Some(b) = self.scene.as_ref().and_then(|s| s.bodies.first()).map(|b| b.id)
+                && let Some(b) = self
+                    .scene
+                    .as_ref()
+                    .and_then(|s| s.bodies.first())
+                    .map(|b| b.id)
             {
                 self.sel = vec![Sel::Body(b)];
             }

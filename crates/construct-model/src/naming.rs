@@ -43,7 +43,12 @@ fn key(p: DVec3) -> (i64, i64, i64) {
 }
 
 /// Assigns names to the faces of an operation's result, then to its edges.
-pub fn name_result(k: &dyn KernelSession, body: construct_geom::BodyH, lineage: &Lineage, ctx: &NameCtx) -> KResult<Names> {
+pub fn name_result(
+    k: &dyn KernelSession,
+    body: construct_geom::BodyH,
+    lineage: &Lineage,
+    ctx: &NameCtx,
+) -> KResult<Names> {
     let fid = ctx.feature;
     let lookup_face = |h: FaceH| ctx.inputs.iter().find_map(|n| n.faces.get(&h).cloned());
     let lookup_edge = |h: EdgeH| ctx.inputs.iter().find_map(|n| n.edges.get(&h).cloned());
@@ -62,7 +67,10 @@ pub fn name_result(k: &dyn KernelSession, body: construct_geom::BodyH, lineage: 
             .collect();
         cands.sort();
         // A face with several origins (merged faces) takes the smallest name: deterministic.
-        let name = cands.into_iter().next().unwrap_or_else(|| format!("{fid}:new"));
+        let name = cands
+            .into_iter()
+            .next()
+            .unwrap_or_else(|| format!("{fid}:new"));
         base.push((*f, name));
     }
     let mut groups: BTreeMap<String, Vec<(FaceH, (i64, i64, i64))>> = BTreeMap::new();
@@ -86,10 +94,17 @@ pub fn name_result(k: &dyn KernelSession, body: construct_geom::BodyH, lineage: 
 }
 
 /// Names edges from the faces they join.
-pub fn name_edges(k: &dyn KernelSession, body: construct_geom::BodyH, names: &mut Names) -> KResult<()> {
+pub fn name_edges(
+    k: &dyn KernelSession,
+    body: construct_geom::BodyH,
+    names: &mut Names,
+) -> KResult<()> {
     let mut groups: BTreeMap<String, Vec<(EdgeH, (i64, i64, i64))>> = BTreeMap::new();
     for (e, adj) in k.edge_face_map(body)? {
-        let mut fs: Vec<String> = adj.iter().map(|f| names.faces.get(f).cloned().unwrap_or_else(|| "?".into())).collect();
+        let mut fs: Vec<String> = adj
+            .iter()
+            .map(|f| names.faces.get(f).cloned().unwrap_or_else(|| "?".into()))
+            .collect();
         fs.sort();
         if fs.len() == 1 {
             fs.push(fs[0].clone());
@@ -144,8 +159,12 @@ impl<T: Copy> Resolution<T> {
     pub fn warning(&self, what: &str) -> Option<String> {
         match self {
             Resolution::Exact(_) => None,
-            Resolution::Piece(_) => Some(format!("{what} was split by an earlier change; the piece nearest the original was used")),
-            Resolution::Geometric(_) => Some(format!("{what} could not be found by name and was matched by position; check it")),
+            Resolution::Piece(_) => Some(format!(
+                "{what} was split by an earlier change; the piece nearest the original was used"
+            )),
+            Resolution::Geometric(_) => Some(format!(
+                "{what} could not be found by name and was matched by position; check it"
+            )),
             Resolution::Lost => Some(format!("{what} no longer exists")),
         }
     }
@@ -160,7 +179,9 @@ fn strip_piece(n: &str) -> &str {
 
 fn related(candidate: &str, wanted: &str) -> bool {
     candidate == wanted
-        || candidate.strip_prefix(wanted).is_some_and(|r| r.starts_with('#'))
+        || candidate
+            .strip_prefix(wanted)
+            .is_some_and(|r| r.starts_with('#'))
         || strip_piece(candidate) == strip_piece(wanted)
 }
 
@@ -174,11 +195,22 @@ pub fn resolve_face(k: &dyn KernelSession, names: &Names, r: &FaceRef) -> Resolu
             Err(_) => f64::INFINITY,
         }
     };
-    let pieces: Vec<FaceH> = names.faces.iter().filter(|(_, n)| related(n, &r.name)).map(|(h, _)| *h).collect();
+    let pieces: Vec<FaceH> = names
+        .faces
+        .iter()
+        .filter(|(_, n)| related(n, &r.name))
+        .map(|(h, _)| *h)
+        .collect();
     if !pieces.is_empty() {
         let best = match &r.hint {
-            Some(hint) => pieces.iter().copied().min_by(|a, b| score(*a, hint).total_cmp(&score(*b, hint))),
-            None => pieces.iter().copied().min_by_key(|h| names.faces[h].clone()),
+            Some(hint) => pieces
+                .iter()
+                .copied()
+                .min_by(|a, b| score(*a, hint).total_cmp(&score(*b, hint))),
+            None => pieces
+                .iter()
+                .copied()
+                .min_by_key(|h| names.faces[h].clone()),
         };
         if let Some(b) = best {
             return Resolution::Piece(b);
@@ -210,7 +242,11 @@ pub fn resolve_edge(k: &dyn KernelSession, names: &Names, r: &EdgeRef) -> Resolu
     if let Some((h, _)) = names.edges.iter().find(|(_, n)| **n == r.name) {
         return Resolution::Exact(*h);
     }
-    let dist = |h: EdgeH, hint: &Hint| -> f64 { k.edge_info(h).map(|i| (i.mid - hint.point).length()).unwrap_or(f64::INFINITY) };
+    let dist = |h: EdgeH, hint: &Hint| -> f64 {
+        k.edge_info(h)
+            .map(|i| (i.mid - hint.point).length())
+            .unwrap_or(f64::INFINITY)
+    };
     // An edge whose faces were renamed by a split: compare face-name sets piecewise.
     let want: Vec<&str> = r.name.split('&').map(strip_piece).collect();
     let pieces: Vec<EdgeH> = names
@@ -224,8 +260,14 @@ pub fn resolve_edge(k: &dyn KernelSession, names: &Names, r: &EdgeRef) -> Resolu
         .collect();
     if !pieces.is_empty() {
         let best = match &r.hint {
-            Some(hint) => pieces.iter().copied().min_by(|a, b| dist(*a, hint).total_cmp(&dist(*b, hint))),
-            None => pieces.iter().copied().min_by_key(|h| names.edges[h].clone()),
+            Some(hint) => pieces
+                .iter()
+                .copied()
+                .min_by(|a, b| dist(*a, hint).total_cmp(&dist(*b, hint))),
+            None => pieces
+                .iter()
+                .copied()
+                .min_by_key(|h| names.edges[h].clone()),
         };
         if let Some(b) = best {
             return Resolution::Piece(b);

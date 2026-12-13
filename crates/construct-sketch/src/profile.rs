@@ -17,11 +17,25 @@ use std::f64::consts::TAU;
 /// One oriented piece of a loop, in sketch coordinates (mm).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum Seg {
-    Line { a: [f64; 2], b: [f64; 2], curve: Id },
+    Line {
+        a: [f64; 2],
+        b: [f64; 2],
+        curve: Id,
+    },
     /// Arc around `c` with radius `r` from angle `a0` to `a1`; counter-clockwise when
     /// `a1 > a0`, clockwise when `a1 < a0`.
-    Arc { c: [f64; 2], r: f64, a0: f64, a1: f64, curve: Id },
-    Circle { c: [f64; 2], r: f64, curve: Id },
+    Arc {
+        c: [f64; 2],
+        r: f64,
+        a0: f64,
+        a1: f64,
+        curve: Id,
+    },
+    Circle {
+        c: [f64; 2],
+        r: f64,
+        curve: Id,
+    },
 }
 
 impl Seg {
@@ -36,15 +50,19 @@ impl Seg {
             Seg::Line { a, b, .. } => vec![*a, *b],
             Seg::Arc { c, r, a0, a1, .. } => {
                 let n = (((a1 - a0).abs() / TAU) * per_turn as f64).ceil().max(2.0) as usize;
-                (0..=n).map(|i| {
-                    let t = a0 + (a1 - a0) * i as f64 / n as f64;
-                    [c[0] + r * t.cos(), c[1] + r * t.sin()]
-                }).collect()
+                (0..=n)
+                    .map(|i| {
+                        let t = a0 + (a1 - a0) * i as f64 / n as f64;
+                        [c[0] + r * t.cos(), c[1] + r * t.sin()]
+                    })
+                    .collect()
             }
-            Seg::Circle { c, r, .. } => (0..per_turn).map(|i| {
-                let t = TAU * i as f64 / per_turn as f64;
-                [c[0] + r * t.cos(), c[1] + r * t.sin()]
-            }).collect(),
+            Seg::Circle { c, r, .. } => (0..per_turn)
+                .map(|i| {
+                    let t = TAU * i as f64 / per_turn as f64;
+                    [c[0] + r * t.cos(), c[1] + r * t.sin()]
+                })
+                .collect(),
         }
     }
 }
@@ -107,19 +125,32 @@ pub enum SketchIssue {
 impl std::fmt::Display for SketchIssue {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            SketchIssue::OpenChain { curves } => write!(f, "open chain of {} curve(s) does not form a profile", curves.len()),
-            SketchIssue::Branching { point } => write!(f, "three or more curves meet at point {point}; branches do not form profiles"),
-            SketchIssue::Crossing { a, b } => write!(f, "curves {a} and {b} cross without a shared point; regions are not split at crossings"),
+            SketchIssue::OpenChain { curves } => write!(
+                f,
+                "open chain of {} curve(s) does not form a profile",
+                curves.len()
+            ),
+            SketchIssue::Branching { point } => write!(
+                f,
+                "three or more curves meet at point {point}; branches do not form profiles"
+            ),
+            SketchIssue::Crossing { a, b } => write!(
+                f,
+                "curves {a} and {b} cross without a shared point; regions are not split at crossings"
+            ),
         }
     }
 }
 
 fn polygon_area(p: &[[f64; 2]]) -> f64 {
     let n = p.len();
-    (0..n).map(|i| {
-        let (a, b) = (p[i], p[(i + 1) % n]);
-        a[0] * b[1] - b[0] * a[1]
-    }).sum::<f64>() * 0.5
+    (0..n)
+        .map(|i| {
+            let (a, b) = (p[i], p[(i + 1) % n]);
+            a[0] * b[1] - b[0] * a[1]
+        })
+        .sum::<f64>()
+        * 0.5
 }
 
 fn polygon_centroid(p: &[[f64; 2]]) -> [f64; 2] {
@@ -144,7 +175,9 @@ pub fn point_in_polygon(pt: [f64; 2], poly: &[[f64; 2]]) -> bool {
     let mut j = n - 1;
     for i in 0..n {
         let (a, b) = (poly[i], poly[j]);
-        if (a[1] > pt[1]) != (b[1] > pt[1]) && pt[0] < (b[0] - a[0]) * (pt[1] - a[1]) / (b[1] - a[1]) + a[0] {
+        if (a[1] > pt[1]) != (b[1] > pt[1])
+            && pt[0] < (b[0] - a[0]) * (pt[1] - a[1]) / (b[1] - a[1]) + a[0]
+        {
             inside = !inside;
         }
         j = i;
@@ -186,10 +219,15 @@ impl Sketch2d {
             }
         }
         // End points that coincide geometrically are joined as well.
-        let ends: Vec<Id> = self.curves.iter().filter(|c| !c.construction).flat_map(|c| match c.geom {
-            Geom::Line { a, b } | Geom::Arc { a, b, .. } => vec![a, b],
-            Geom::Circle { .. } => vec![],
-        }).collect();
+        let ends: Vec<Id> = self
+            .curves
+            .iter()
+            .filter(|c| !c.construction)
+            .flat_map(|c| match c.geom {
+                Geom::Line { a, b } | Geom::Arc { a, b, .. } => vec![a, b],
+                Geom::Circle { .. } => vec![],
+            })
+            .collect();
         for i in 0..ends.len() {
             for j in i + 1..ends.len() {
                 if let (Some(p), Some(q)) = (self.pos(ends[i]), self.pos(ends[j]))
@@ -206,7 +244,13 @@ impl Sketch2d {
             match c.geom {
                 Geom::Circle { c: cc, r } => {
                     if let Some(p) = self.pos(cc) {
-                        loops.push(Loop { segs: vec![Seg::Circle { c: p, r, curve: c.id }] });
+                        loops.push(Loop {
+                            segs: vec![Seg::Circle {
+                                c: p,
+                                r,
+                                curve: c.id,
+                            }],
+                        });
                     }
                 }
                 Geom::Line { a, b } | Geom::Arc { a, b, .. } => {
@@ -234,7 +278,10 @@ impl Sketch2d {
                     }
                 }
             }
-            let curves: BTreeSet<Id> = comp.iter().flat_map(|k| adj[k].iter().map(|(c, _)| *c)).collect();
+            let curves: BTreeSet<Id> = comp
+                .iter()
+                .flat_map(|k| adj[k].iter().map(|(c, _)| *c))
+                .collect();
             let bad: Vec<Id> = comp.iter().copied().filter(|k| adj[k].len() != 2).collect();
             if !bad.is_empty() {
                 if bad.iter().any(|k| adj[k].len() > 2) {
@@ -242,7 +289,9 @@ impl Sketch2d {
                         issues.push(SketchIssue::Branching { point: *k });
                     }
                 } else {
-                    issues.push(SketchIssue::OpenChain { curves: curves.iter().copied().collect() });
+                    issues.push(SketchIssue::OpenChain {
+                        curves: curves.iter().copied().collect(),
+                    });
                 }
                 continue;
             }
@@ -252,7 +301,10 @@ impl Sketch2d {
             let mut cur = n;
             let mut prev_curve: Option<Id> = None;
             loop {
-                let &(cid, next) = adj[&cur].iter().find(|(c, _)| Some(*c) != prev_curve && !used.contains(c)).unwrap_or(&adj[&cur][0]);
+                let &(cid, next) = adj[&cur]
+                    .iter()
+                    .find(|(c, _)| Some(*c) != prev_curve && !used.contains(c))
+                    .unwrap_or(&adj[&cur][0]);
                 if used.contains(&cid) {
                     break;
                 }
@@ -292,7 +344,19 @@ impl Sketch2d {
         match c.geom {
             Geom::Line { a, b } => {
                 let (pa, pb) = (self.pos(a)?, self.pos(b)?);
-                if dsu.find(a) == from { Some(Seg::Line { a: pa, b: pb, curve: cid }) } else { Some(Seg::Line { a: pb, b: pa, curve: cid }) }
+                if dsu.find(a) == from {
+                    Some(Seg::Line {
+                        a: pa,
+                        b: pb,
+                        curve: cid,
+                    })
+                } else {
+                    Some(Seg::Line {
+                        a: pb,
+                        b: pa,
+                        curve: cid,
+                    })
+                }
             }
             Geom::Arc { c: cc, a, b } => {
                 let (pc, pa, pb) = (self.pos(cc)?, self.pos(a)?, self.pos(b)?);
@@ -302,7 +366,23 @@ impl Sketch2d {
                 while t1 <= t0 + 1e-12 {
                     t1 += TAU;
                 }
-                if dsu.find(a) == from { Some(Seg::Arc { c: pc, r, a0: t0, a1: t1, curve: cid }) } else { Some(Seg::Arc { c: pc, r, a0: t1, a1: t0, curve: cid }) }
+                if dsu.find(a) == from {
+                    Some(Seg::Arc {
+                        c: pc,
+                        r,
+                        a0: t0,
+                        a1: t1,
+                        curve: cid,
+                    })
+                } else {
+                    Some(Seg::Arc {
+                        c: pc,
+                        r,
+                        a0: t1,
+                        a1: t0,
+                        curve: cid,
+                    })
+                }
             }
             Geom::Circle { .. } => None,
         }
@@ -315,15 +395,25 @@ impl Sketch2d {
         let areas: Vec<f64> = polys.iter().map(|p| polygon_area(p).abs()).collect();
         // containment depth: how many loops contain loop i (tested by a point of loop i)
         let contains = |outer: usize, inner: usize| -> bool {
-            outer != inner && areas[outer] > areas[inner] && point_in_polygon(polys[inner][0], &polys[outer]) && polys[inner].iter().take(8).all(|p| point_in_polygon(*p, &polys[outer]))
+            outer != inner
+                && areas[outer] > areas[inner]
+                && point_in_polygon(polys[inner][0], &polys[outer])
+                && polys[inner]
+                    .iter()
+                    .take(8)
+                    .all(|p| point_in_polygon(*p, &polys[outer]))
         };
-        let depth: Vec<usize> = (0..loops.len()).map(|i| (0..loops.len()).filter(|&o| contains(o, i)).count()).collect();
+        let depth: Vec<usize> = (0..loops.len())
+            .map(|i| (0..loops.len()).filter(|&o| contains(o, i)).count())
+            .collect();
         let mut regions = Vec::new();
         for i in 0..loops.len() {
             if depth[i] % 2 != 0 {
                 continue;
             }
-            let holes: Vec<usize> = (0..loops.len()).filter(|&h| depth[h] == depth[i] + 1 && contains(i, h)).collect();
+            let holes: Vec<usize> = (0..loops.len())
+                .filter(|&h| depth[h] == depth[i] + 1 && contains(i, h))
+                .collect();
             let mut area = areas[i];
             let c0 = polygon_centroid(&polys[i]);
             let (mut cx, mut cy) = (c0[0] * areas[i], c0[1] * areas[i]);
@@ -333,7 +423,13 @@ impl Sketch2d {
                 cx -= ch[0] * areas[h];
                 cy -= ch[1] * areas[h];
             }
-            let key_of = |l: &Loop| l.curves().iter().map(|c| c.to_string()).collect::<Vec<_>>().join(",");
+            let key_of = |l: &Loop| {
+                l.curves()
+                    .iter()
+                    .map(|c| c.to_string())
+                    .collect::<Vec<_>>()
+                    .join(",")
+            };
             let mut key = key_of(&loops[i]);
             for &h in &holes {
                 key.push('|');
@@ -343,7 +439,13 @@ impl Sketch2d {
             for hl in hole_loops.iter_mut() {
                 hl.reverse(); // holes clockwise
             }
-            regions.push(Region { key, outer: loops[i].clone(), holes: hole_loops, area, centroid: [cx / area, cy / area] });
+            regions.push(Region {
+                key,
+                outer: loops[i].clone(),
+                holes: hole_loops,
+                area,
+                centroid: [cx / area, cy / area],
+            });
         }
         regions.sort_by(|a, b| a.key.cmp(&b.key));
         (regions, issues)
@@ -372,7 +474,9 @@ fn loops_cross(a: &Loop, b: &Loop) -> Option<(Id, Id)> {
 }
 
 fn seg_intersect(p1: [f64; 2], p2: [f64; 2], q1: [f64; 2], q2: [f64; 2]) -> bool {
-    let o = |a: [f64; 2], b: [f64; 2], c: [f64; 2]| (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]);
+    let o = |a: [f64; 2], b: [f64; 2], c: [f64; 2]| {
+        (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])
+    };
     let (d1, d2, d3, d4) = (o(q1, q2, p1), o(q1, q2, p2), o(p1, p2, q1), o(p1, p2, q2));
     // strict crossing only; touching end points are not a crossing
     d1 * d2 < -1e-12 && d3 * d4 < -1e-12
@@ -431,15 +535,27 @@ mod tests {
         s.add_line(c, d);
         let id = s.next_id + 1;
         s.next_id = id;
-        s.curves.push(crate::SCurve { id, geom: Geom::Arc { c: c1, a: b, b: c }, construction: false });
+        s.curves.push(crate::SCurve {
+            id,
+            geom: Geom::Arc { c: c1, a: b, b: c },
+            construction: false,
+        });
         let id2 = s.next_id + 1;
         s.next_id = id2;
-        s.curves.push(crate::SCurve { id: id2, geom: Geom::Arc { c: c0, a: d, b: a }, construction: false });
+        s.curves.push(crate::SCurve {
+            id: id2,
+            geom: Geom::Arc { c: c0, a: d, b: a },
+            construction: false,
+        });
         let (r, issues) = s.regions();
         assert!(issues.is_empty(), "{issues:?}");
         assert_eq!(r.len(), 1);
         let exact = 200.0 + std::f64::consts::PI * 25.0;
-        assert!((r[0].area - exact).abs() / exact < 1e-3, "{} vs {exact}", r[0].area);
+        assert!(
+            (r[0].area - exact).abs() / exact < 1e-3,
+            "{} vs {exact}",
+            r[0].area
+        );
     }
 
     #[test]
@@ -447,7 +563,10 @@ mod tests {
         let mut s = Sketch2d::default();
         let l = s.add_rectangle([0.0, 0.0], [10.0, 10.0]);
         let k0 = s.regions().0[0].key.clone();
-        s.constrain(Kind::Length { l: l[0], value: "30".into() });
+        s.constrain(Kind::Length {
+            l: l[0],
+            value: "30".into(),
+        });
         crate::solve::solve(&mut s, &|t, _| t.parse::<f64>().map_err(|e| e.to_string()));
         assert_eq!(s.regions().0[0].key, k0);
     }

@@ -11,24 +11,77 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "cmd", rename_all = "snake_case")]
 pub enum Command {
-    SetParam { name: String, expr: String, #[serde(default)] comment: String },
-    RenameParam { from: String, to: String },
-    RemoveParam { name: String },
+    SetParam {
+        name: String,
+        expr: String,
+        #[serde(default)]
+        comment: String,
+    },
+    RenameParam {
+        from: String,
+        to: String,
+    },
+    RemoveParam {
+        name: String,
+    },
     /// Adds a feature at the end of the active timeline (or at `index`). The id is assigned.
-    AddFeature { #[serde(default)] name: Option<String>, kind: FeatureKind, #[serde(default)] index: Option<usize> },
-    EditFeature { id: FeatureId, kind: FeatureKind },
-    RenameFeature { id: FeatureId, name: String },
-    SuppressFeature { id: FeatureId, suppressed: bool },
+    AddFeature {
+        #[serde(default)]
+        name: Option<String>,
+        kind: FeatureKind,
+        #[serde(default)]
+        index: Option<usize>,
+    },
+    EditFeature {
+        id: FeatureId,
+        kind: FeatureKind,
+    },
+    RenameFeature {
+        id: FeatureId,
+        name: String,
+    },
+    SuppressFeature {
+        id: FeatureId,
+        suppressed: bool,
+    },
     /// Deletes features; refused when other features depend on them unless `cascade`.
-    DeleteFeatures { ids: Vec<FeatureId>, #[serde(default)] cascade: bool },
-    MoveFeature { id: FeatureId, to: usize },
-    SetRollback { at: Option<usize> },
-    SetBodyVisible { body: BodyId, visible: bool },
-    RenameBody { body: BodyId, name: String },
-    SetBodyColour { body: BodyId, rgb: [f32; 3] },
-    SetUnits { units: LengthUnit },
-    SetMeta { name: String, #[serde(default)] description: String },
-    Attach { name: String, #[serde(with = "b64")] bytes: Vec<u8> },
+    DeleteFeatures {
+        ids: Vec<FeatureId>,
+        #[serde(default)]
+        cascade: bool,
+    },
+    MoveFeature {
+        id: FeatureId,
+        to: usize,
+    },
+    SetRollback {
+        at: Option<usize>,
+    },
+    SetBodyVisible {
+        body: BodyId,
+        visible: bool,
+    },
+    RenameBody {
+        body: BodyId,
+        name: String,
+    },
+    SetBodyColour {
+        body: BodyId,
+        rgb: [f32; 3],
+    },
+    SetUnits {
+        units: LengthUnit,
+    },
+    SetMeta {
+        name: String,
+        #[serde(default)]
+        description: String,
+    },
+    Attach {
+        name: String,
+        #[serde(with = "b64")]
+        bytes: Vec<u8>,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, thiserror::Error)]
@@ -52,10 +105,20 @@ impl Command {
         let inv = |s: String| CommandError::Invalid(s);
         let mut out = Applied::default();
         match self {
-            Command::SetParam { name, expr, comment } => {
-                let p = Param { name: name.clone(), expr: expr.clone(), comment: comment.clone() };
+            Command::SetParam {
+                name,
+                expr,
+                comment,
+            } => {
+                let p = Param {
+                    name: name.clone(),
+                    expr: expr.clone(),
+                    comment: comment.clone(),
+                };
                 let old = doc.params.get(name).map(|_| name.as_str());
-                doc.params.validate_change(old, &p, doc.units).map_err(inv)?;
+                doc.params
+                    .validate_change(old, &p, doc.units)
+                    .map_err(inv)?;
                 match doc.params.params.iter_mut().find(|q| q.name == *name) {
                     Some(q) => *q = p,
                     None => doc.params.params.push(p),
@@ -84,14 +147,21 @@ impl Command {
                 let users = doc.params.dependents(name);
                 let mut feat_users = Vec::new();
                 for f in &doc.features {
-                    if f.kind.expressions().iter().any(|e| construct_params::Expr::parse(e).map(|x| x.references().contains(name)).unwrap_or(false)) {
+                    if f.kind.expressions().iter().any(|e| {
+                        construct_params::Expr::parse(e)
+                            .map(|x| x.references().contains(name))
+                            .unwrap_or(false)
+                    }) {
                         feat_users.push(f.name.clone());
                     }
                 }
                 if !users.is_empty() || !feat_users.is_empty() {
                     let mut all = users;
                     all.extend(feat_users);
-                    return Err(CommandError::InUse { what: format!("parameter '{name}'"), users: all.join(", ") });
+                    return Err(CommandError::InUse {
+                        what: format!("parameter '{name}'"),
+                        users: all.join(", "),
+                    });
                 }
                 doc.params.params.retain(|p| p.name != *name);
             }
@@ -99,9 +169,19 @@ impl Command {
                 check_refs(doc, kind, index.unwrap_or(doc.active().len()))?;
                 let id = FeatureId(doc.next_feature);
                 doc.next_feature += 1;
-                let name = name.clone().unwrap_or_else(|| doc.next_name(kind.type_name()));
+                let name = name
+                    .clone()
+                    .unwrap_or_else(|| doc.next_name(kind.type_name()));
                 let at = index.unwrap_or(doc.active().len()).min(doc.features.len());
-                doc.features.insert(at, Feature { id, name, suppressed: false, kind: kind.clone() });
+                doc.features.insert(
+                    at,
+                    Feature {
+                        id,
+                        name,
+                        suppressed: false,
+                        kind: kind.clone(),
+                    },
+                );
                 if let Some(r) = doc.rollback.as_mut()
                     && at < *r + 1
                 {
@@ -122,20 +202,34 @@ impl Command {
                 if name.trim().is_empty() {
                     return Err(inv("a name cannot be empty".into()));
                 }
-                doc.feature_mut(*id).ok_or(CommandError::NoFeature(*id))?.name = name.trim().to_string();
+                doc.feature_mut(*id)
+                    .ok_or(CommandError::NoFeature(*id))?
+                    .name = name.trim().to_string();
             }
             Command::SuppressFeature { id, suppressed } => {
-                doc.feature_mut(*id).ok_or(CommandError::NoFeature(*id))?.suppressed = *suppressed;
+                doc.feature_mut(*id)
+                    .ok_or(CommandError::NoFeature(*id))?
+                    .suppressed = *suppressed;
             }
             Command::DeleteFeatures { ids, cascade } => {
                 let mut all: BTreeSet<FeatureId> = ids.iter().copied().collect();
                 for id in ids {
                     doc.index_of(*id).ok_or(CommandError::NoFeature(*id))?;
-                    let deps: Vec<FeatureId> = doc.dependents(*id).into_iter().filter(|d| !ids.contains(d)).collect();
+                    let deps: Vec<FeatureId> = doc
+                        .dependents(*id)
+                        .into_iter()
+                        .filter(|d| !ids.contains(d))
+                        .collect();
                     if !deps.is_empty() && !cascade {
-                        let names: Vec<String> = deps.iter().filter_map(|d| doc.feature(*d).map(|f| f.name.clone())).collect();
+                        let names: Vec<String> = deps
+                            .iter()
+                            .filter_map(|d| doc.feature(*d).map(|f| f.name.clone()))
+                            .collect();
                         let what = doc.feature(*id).map(|f| f.name.clone()).unwrap_or_default();
-                        return Err(CommandError::InUse { what, users: names.join(", ") });
+                        return Err(CommandError::InUse {
+                            what,
+                            users: names.join(", "),
+                        });
                     }
                     all.extend(deps);
                 }
@@ -161,7 +255,10 @@ impl Command {
                         if let Some(j) = trial.iter().position(|g| g.id == d)
                             && j > k
                         {
-                            return Err(inv(format!("{} would come before {}, which it uses", f.name, trial[j].name)));
+                            return Err(inv(format!(
+                                "{} would come before {}, which it uses",
+                                f.name, trial[j].name
+                            )));
                         }
                     }
                 }
@@ -171,7 +268,9 @@ impl Command {
                 if let Some(a) = at
                     && *a > doc.features.len()
                 {
-                    return Err(inv("rollback position is past the end of the timeline".into()));
+                    return Err(inv(
+                        "rollback position is past the end of the timeline".into()
+                    ));
                 }
                 doc.rollback = at.filter(|a| *a < doc.features.len());
             }
@@ -194,7 +293,11 @@ impl Command {
                 doc.meta.description = description.clone();
             }
             Command::Attach { name, bytes } => {
-                if name.contains('/') || name.contains('\\') || name.starts_with('.') || name.is_empty() {
+                if name.contains('/')
+                    || name.contains('\\')
+                    || name.starts_with('.')
+                    || name.is_empty()
+                {
                     return Err(inv("attachment names must be plain file names".into()));
                 }
                 doc.attachments.insert(name.clone(), bytes.clone());
@@ -211,7 +314,12 @@ impl Command {
             Command::AddFeature { kind, .. } => format!("Add {}", kind.type_name()),
             Command::EditFeature { .. } => "Edit feature".into(),
             Command::RenameFeature { .. } => "Rename feature".into(),
-            Command::SuppressFeature { suppressed, .. } => if *suppressed { "Suppress" } else { "Unsuppress" }.into(),
+            Command::SuppressFeature { suppressed, .. } => if *suppressed {
+                "Suppress"
+            } else {
+                "Unsuppress"
+            }
+            .into(),
             Command::DeleteFeatures { .. } => "Delete".into(),
             Command::MoveFeature { .. } => "Reorder".into(),
             Command::SetRollback { .. } => "Move rollback marker".into(),
@@ -227,24 +335,36 @@ impl Command {
 
 /// A feature may only refer to features before position `at`.
 fn check_refs(doc: &Document, kind: &FeatureKind, at: usize) -> Result<(), CommandError> {
-    let before: BTreeSet<FeatureId> = doc.features[..at.min(doc.features.len())].iter().map(|f| f.id).collect();
+    let before: BTreeSet<FeatureId> = doc.features[..at.min(doc.features.len())]
+        .iter()
+        .map(|f| f.id)
+        .collect();
     for d in kind.depends_on() {
         if !before.contains(&d) {
-            return Err(CommandError::Invalid(format!("this feature refers to {d}, which is not earlier in the timeline")));
+            return Err(CommandError::Invalid(format!(
+                "this feature refers to {d}, which is not earlier in the timeline"
+            )));
         }
     }
     match kind {
         FeatureKind::Extrude { sketch, .. } | FeatureKind::Revolve { sketch, .. } => {
-            if !matches!(doc.feature(*sketch).map(|f| &f.kind), Some(FeatureKind::Sketch { .. })) {
+            if !matches!(
+                doc.feature(*sketch).map(|f| &f.kind),
+                Some(FeatureKind::Sketch { .. })
+            ) {
                 return Err(CommandError::Invalid(format!("{sketch} is not a sketch")));
             }
         }
         FeatureKind::Sketch { sketch, .. } => {
-            sketch.validate().map_err(|e| CommandError::Invalid(e.to_string()))?;
+            sketch
+                .validate()
+                .map_err(|e| CommandError::Invalid(e.to_string()))?;
         }
         FeatureKind::ImportStep { attachment } | FeatureKind::ImportMesh { attachment } => {
             if !doc.attachments.contains_key(attachment) {
-                return Err(CommandError::Invalid(format!("no embedded file named {attachment}")));
+                return Err(CommandError::Invalid(format!(
+                    "no embedded file named {attachment}"
+                )));
             }
         }
         _ => {}
@@ -252,7 +372,8 @@ fn check_refs(doc: &Document, kind: &FeatureKind, at: usize) -> Result<(), Comma
     // Expressions must at least parse; values are checked at recompute, where errors show
     // on the feature instead of blocking the edit.
     for e in kind.expressions() {
-        construct_params::Expr::parse(e).map_err(|err| CommandError::Invalid(format!("'{e}': {err}")))?;
+        construct_params::Expr::parse(e)
+            .map_err(|err| CommandError::Invalid(format!("'{e}': {err}")))?;
     }
     Ok(())
 }
@@ -290,10 +411,16 @@ fn for_each_expr_mut(kind: &mut FeatureKind, f: &mut dyn FnMut(&mut String)) {
         FeatureKind::Primitive { kind, origin, .. } => {
             match kind {
                 PrimitiveKind::Box { x, y, z } => [x, y, z].into_iter().for_each(&mut *f),
-                PrimitiveKind::Cylinder { radius, height } => [radius, height].into_iter().for_each(&mut *f),
+                PrimitiveKind::Cylinder { radius, height } => {
+                    [radius, height].into_iter().for_each(&mut *f)
+                }
                 PrimitiveKind::Sphere { radius } => f(radius),
-                PrimitiveKind::Cone { r1, r2, height } => [r1, r2, height].into_iter().for_each(&mut *f),
-                PrimitiveKind::Torus { major, minor } => [major, minor].into_iter().for_each(&mut *f),
+                PrimitiveKind::Cone { r1, r2, height } => {
+                    [r1, r2, height].into_iter().for_each(&mut *f)
+                }
+                PrimitiveKind::Torus { major, minor } => {
+                    [major, minor].into_iter().for_each(&mut *f)
+                }
             }
             origin.iter_mut().for_each(&mut *f);
         }
@@ -308,7 +435,9 @@ fn for_each_expr_mut(kind: &mut FeatureKind, f: &mut dyn FnMut(&mut String)) {
         FeatureKind::Fillet { radius, .. } => f(radius),
         FeatureKind::Chamfer { distance, .. } => f(distance),
         FeatureKind::Shell { thickness, .. } => f(thickness),
-        FeatureKind::Move { translate, angle, .. } => {
+        FeatureKind::Move {
+            translate, angle, ..
+        } => {
             translate.iter_mut().for_each(&mut *f);
             f(angle);
         }
@@ -322,7 +451,10 @@ fn for_each_expr_mut(kind: &mut FeatureKind, f: &mut dyn FnMut(&mut String)) {
                 f(angle);
             }
         },
-        FeatureKind::Combine { .. } | FeatureKind::Mirror { .. } | FeatureKind::ImportStep { .. } | FeatureKind::ImportMesh { .. } => {}
+        FeatureKind::Combine { .. }
+        | FeatureKind::Mirror { .. }
+        | FeatureKind::ImportStep { .. }
+        | FeatureKind::ImportMesh { .. } => {}
     }
 }
 
@@ -338,7 +470,10 @@ pub struct History {
 
 impl History {
     pub fn new() -> Self {
-        History { limit: 200, ..Default::default() }
+        History {
+            limit: 200,
+            ..Default::default()
+        }
     }
     /// Applies `cmd`; on success records an undo step. On failure the document is unchanged.
     pub fn apply(&mut self, doc: &mut Document, cmd: &Command) -> Result<Applied, CommandError> {
@@ -360,7 +495,12 @@ impl History {
         }
     }
     /// Applies several commands as one undo step; all or nothing.
-    pub fn apply_all(&mut self, doc: &mut Document, label: &str, cmds: &[Command]) -> Result<Vec<Applied>, CommandError> {
+    pub fn apply_all(
+        &mut self,
+        doc: &mut Document,
+        label: &str,
+        cmds: &[Command],
+    ) -> Result<Vec<Applied>, CommandError> {
         let before = doc.clone();
         let mut outs = Vec::new();
         for c in cmds {
@@ -406,7 +546,9 @@ mod b64 {
     pub fn serialize<S: Serializer>(b: &[u8], s: S) -> Result<S::Ok, S::Error> {
         let mut out = String::new();
         for c in b.chunks(3) {
-            let n = (c[0] as u32) << 16 | (*c.get(1).unwrap_or(&0) as u32) << 8 | *c.get(2).unwrap_or(&0) as u32;
+            let n = (c[0] as u32) << 16
+                | (*c.get(1).unwrap_or(&0) as u32) << 8
+                | *c.get(2).unwrap_or(&0) as u32;
             for i in 0..4 {
                 if i <= c.len() {
                     out.push(A[(n >> (18 - 6 * i) & 63) as usize] as char);
@@ -423,7 +565,11 @@ mod b64 {
         let mut buf = 0u32;
         let mut bits = 0;
         for ch in s.bytes().filter(|c| !c.is_ascii_whitespace() && *c != b'=') {
-            let v = A.iter().position(|a| *a == ch).ok_or_else(|| serde::de::Error::custom("invalid base64"))? as u32;
+            let v = A
+                .iter()
+                .position(|a| *a == ch)
+                .ok_or_else(|| serde::de::Error::custom("invalid base64"))?
+                as u32;
             buf = buf << 6 | v;
             bits += 6;
             if bits >= 8 {

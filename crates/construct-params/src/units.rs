@@ -18,13 +18,48 @@ pub struct Dim {
 }
 
 impl Dim {
-    pub const NONE: Dim = Dim { length: 0, angle: 0, mass: 0, time: 0 };
-    pub const LENGTH: Dim = Dim { length: 1, angle: 0, mass: 0, time: 0 };
-    pub const AREA: Dim = Dim { length: 2, angle: 0, mass: 0, time: 0 };
-    pub const VOLUME: Dim = Dim { length: 3, angle: 0, mass: 0, time: 0 };
-    pub const ANGLE: Dim = Dim { length: 0, angle: 1, mass: 0, time: 0 };
-    pub const MASS: Dim = Dim { length: 0, angle: 0, mass: 1, time: 0 };
-    pub const TIME: Dim = Dim { length: 0, angle: 0, mass: 0, time: 1 };
+    pub const NONE: Dim = Dim {
+        length: 0,
+        angle: 0,
+        mass: 0,
+        time: 0,
+    };
+    pub const LENGTH: Dim = Dim {
+        length: 1,
+        angle: 0,
+        mass: 0,
+        time: 0,
+    };
+    pub const AREA: Dim = Dim {
+        length: 2,
+        angle: 0,
+        mass: 0,
+        time: 0,
+    };
+    pub const VOLUME: Dim = Dim {
+        length: 3,
+        angle: 0,
+        mass: 0,
+        time: 0,
+    };
+    pub const ANGLE: Dim = Dim {
+        length: 0,
+        angle: 1,
+        mass: 0,
+        time: 0,
+    };
+    pub const MASS: Dim = Dim {
+        length: 0,
+        angle: 0,
+        mass: 1,
+        time: 0,
+    };
+    pub const TIME: Dim = Dim {
+        length: 0,
+        angle: 0,
+        mass: 0,
+        time: 1,
+    };
 
     pub fn mul(self, o: Dim) -> Dim {
         Dim {
@@ -43,7 +78,12 @@ impl Dim {
         }
     }
     pub fn powi(self, n: i8) -> Dim {
-        Dim { length: self.length * n, angle: self.angle * n, mass: self.mass * n, time: self.time * n }
+        Dim {
+            length: self.length * n,
+            angle: self.angle * n,
+            mass: self.mass * n,
+            time: self.time * n,
+        }
     }
     pub fn is_none(self) -> bool {
         self == Dim::NONE
@@ -56,7 +96,12 @@ impl fmt::Display for Dim {
             return write!(f, "dimensionless");
         }
         let mut parts = Vec::new();
-        for (name, e) in [("length", self.length), ("angle", self.angle), ("mass", self.mass), ("time", self.time)] {
+        for (name, e) in [
+            ("length", self.length),
+            ("angle", self.angle),
+            ("mass", self.mass),
+            ("time", self.time),
+        ] {
             match e {
                 0 => {}
                 1 => parts.push(name.to_string()),
@@ -80,20 +125,76 @@ const DEG: f64 = std::f64::consts::PI / 180.0;
 
 /// Every unit symbol accepted in expressions.
 pub const UNITS: &[UnitDef] = &[
-    UnitDef { symbol: "mm", dim: Dim::LENGTH, to_internal: 1.0 },
-    UnitDef { symbol: "cm", dim: Dim::LENGTH, to_internal: 10.0 },
-    UnitDef { symbol: "m", dim: Dim::LENGTH, to_internal: 1000.0 },
-    UnitDef { symbol: "um", dim: Dim::LENGTH, to_internal: 0.001 },
-    UnitDef { symbol: "in", dim: Dim::LENGTH, to_internal: 25.4 },
-    UnitDef { symbol: "ft", dim: Dim::LENGTH, to_internal: 304.8 },
-    UnitDef { symbol: "mil", dim: Dim::LENGTH, to_internal: 0.0254 },
-    UnitDef { symbol: "rad", dim: Dim::ANGLE, to_internal: 1.0 },
-    UnitDef { symbol: "deg", dim: Dim::ANGLE, to_internal: DEG },
-    UnitDef { symbol: "kg", dim: Dim::MASS, to_internal: 1.0 },
-    UnitDef { symbol: "g", dim: Dim::MASS, to_internal: 0.001 },
-    UnitDef { symbol: "lb", dim: Dim::MASS, to_internal: 0.453_592_37 },
-    UnitDef { symbol: "s", dim: Dim::TIME, to_internal: 1.0 },
-    UnitDef { symbol: "min", dim: Dim::TIME, to_internal: 60.0 },
+    UnitDef {
+        symbol: "mm",
+        dim: Dim::LENGTH,
+        to_internal: 1.0,
+    },
+    UnitDef {
+        symbol: "cm",
+        dim: Dim::LENGTH,
+        to_internal: 10.0,
+    },
+    UnitDef {
+        symbol: "m",
+        dim: Dim::LENGTH,
+        to_internal: 1000.0,
+    },
+    UnitDef {
+        symbol: "um",
+        dim: Dim::LENGTH,
+        to_internal: 0.001,
+    },
+    UnitDef {
+        symbol: "in",
+        dim: Dim::LENGTH,
+        to_internal: 25.4,
+    },
+    UnitDef {
+        symbol: "ft",
+        dim: Dim::LENGTH,
+        to_internal: 304.8,
+    },
+    UnitDef {
+        symbol: "mil",
+        dim: Dim::LENGTH,
+        to_internal: 0.0254,
+    },
+    UnitDef {
+        symbol: "rad",
+        dim: Dim::ANGLE,
+        to_internal: 1.0,
+    },
+    UnitDef {
+        symbol: "deg",
+        dim: Dim::ANGLE,
+        to_internal: DEG,
+    },
+    UnitDef {
+        symbol: "kg",
+        dim: Dim::MASS,
+        to_internal: 1.0,
+    },
+    UnitDef {
+        symbol: "g",
+        dim: Dim::MASS,
+        to_internal: 0.001,
+    },
+    UnitDef {
+        symbol: "lb",
+        dim: Dim::MASS,
+        to_internal: 0.453_592_37,
+    },
+    UnitDef {
+        symbol: "s",
+        dim: Dim::TIME,
+        to_internal: 1.0,
+    },
+    UnitDef {
+        symbol: "min",
+        dim: Dim::TIME,
+        to_internal: 60.0,
+    },
 ];
 
 pub fn lookup_unit(symbol: &str) -> Option<&'static UnitDef> {
@@ -124,10 +225,17 @@ impl LengthUnit {
     }
     /// Millimetres per one of this unit.
     pub fn factor(self) -> f64 {
-        lookup_unit(self.symbol()).map(|u| u.to_internal).unwrap_or(1.0)
+        lookup_unit(self.symbol())
+            .map(|u| u.to_internal)
+            .unwrap_or(1.0)
     }
-    pub const ALL: [LengthUnit; 5] =
-        [LengthUnit::Millimetre, LengthUnit::Centimetre, LengthUnit::Metre, LengthUnit::Inch, LengthUnit::Foot];
+    pub const ALL: [LengthUnit; 5] = [
+        LengthUnit::Millimetre,
+        LengthUnit::Centimetre,
+        LengthUnit::Metre,
+        LengthUnit::Inch,
+        LengthUnit::Foot,
+    ];
 }
 
 /// A value with its dimension, held in internal units.
@@ -142,13 +250,22 @@ impl Quantity {
         Self { value, dim }
     }
     pub fn scalar(value: f64) -> Self {
-        Self { value, dim: Dim::NONE }
+        Self {
+            value,
+            dim: Dim::NONE,
+        }
     }
     pub fn length_mm(value: f64) -> Self {
-        Self { value, dim: Dim::LENGTH }
+        Self {
+            value,
+            dim: Dim::LENGTH,
+        }
     }
     pub fn angle_rad(value: f64) -> Self {
-        Self { value, dim: Dim::ANGLE }
+        Self {
+            value,
+            dim: Dim::ANGLE,
+        }
     }
 
     /// Formats the value for display in the document's units.
@@ -158,9 +275,17 @@ impl Quantity {
         } else if self.dim == Dim::ANGLE {
             format!("{} deg", trim(self.value / DEG))
         } else if self.dim == Dim::AREA {
-            format!("{} {}²", trim(self.value / length.factor().powi(2)), length.symbol())
+            format!(
+                "{} {}²",
+                trim(self.value / length.factor().powi(2)),
+                length.symbol()
+            )
         } else if self.dim == Dim::VOLUME {
-            format!("{} {}³", trim(self.value / length.factor().powi(3)), length.symbol())
+            format!(
+                "{} {}³",
+                trim(self.value / length.factor().powi(3)),
+                length.symbol()
+            )
         } else if self.dim == Dim::MASS {
             format!("{} kg", trim(self.value))
         } else if self.dim.is_none() {
@@ -178,7 +303,11 @@ pub fn trim(v: f64) -> String {
     }
     let s = format!("{v:.6}");
     let s = s.trim_end_matches('0').trim_end_matches('.');
-    if s == "-0" { "0".to_string() } else { s.to_string() }
+    if s == "-0" {
+        "0".to_string()
+    } else {
+        s.to_string()
+    }
 }
 
 #[cfg(test)]
@@ -195,7 +324,13 @@ mod tests {
     #[test]
     fn display_in_document_units() {
         assert_eq!(Quantity::length_mm(25.4).display(LengthUnit::Inch), "1 in");
-        assert_eq!(Quantity::angle_rad(std::f64::consts::FRAC_PI_2).display(LengthUnit::Millimetre), "90 deg");
-        assert_eq!(Quantity::length_mm(12.5).display(LengthUnit::Millimetre), "12.5 mm");
+        assert_eq!(
+            Quantity::angle_rad(std::f64::consts::FRAC_PI_2).display(LengthUnit::Millimetre),
+            "90 deg"
+        );
+        assert_eq!(
+            Quantity::length_mm(12.5).display(LengthUnit::Millimetre),
+            "12.5 mm"
+        );
     }
 }

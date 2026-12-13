@@ -86,44 +86,128 @@ struct VO {
 
 pub fn init(rs: &egui_wgpu::RenderState) {
     let device = &rs.device;
-    let module = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("construct-viewport"), source: wgpu::ShaderSource::Wgsl(SHADER.into()) });
-    let ubuf = device.create_buffer(&wgpu::BufferDescriptor { label: Some("uniforms"), size: std::mem::size_of::<Uniforms>() as u64, usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
+    let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: Some("construct-viewport"),
+        source: wgpu::ShaderSource::Wgsl(SHADER.into()),
+    });
+    let ubuf = device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("uniforms"),
+        size: std::mem::size_of::<Uniforms>() as u64,
+        usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    });
     let bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
         label: None,
         entries: &[wgpu::BindGroupLayoutEntry {
             binding: 0,
             visibility: wgpu::ShaderStages::VERTEX | wgpu::ShaderStages::FRAGMENT,
-            ty: wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Uniform, has_dynamic_offset: false, min_binding_size: None },
+            ty: wgpu::BindingType::Buffer {
+                ty: wgpu::BufferBindingType::Uniform,
+                has_dynamic_offset: false,
+                min_binding_size: None,
+            },
             count: None,
         }],
     });
-    let bind = device.create_bind_group(&wgpu::BindGroupDescriptor { label: None, layout: &bgl, entries: &[wgpu::BindGroupEntry { binding: 0, resource: ubuf.as_entire_binding() }] });
-    let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: None, bind_group_layouts: &[Some(&bgl)], immediate_size: 0 });
+    let bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: None,
+        layout: &bgl,
+        entries: &[wgpu::BindGroupEntry {
+            binding: 0,
+            resource: ubuf.as_entire_binding(),
+        }],
+    });
+    let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        label: None,
+        bind_group_layouts: &[Some(&bgl)],
+        immediate_size: 0,
+    });
     let attrs = wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Float32x3];
-    let vbl = [Some(wgpu::VertexBufferLayout { array_stride: std::mem::size_of::<Vtx>() as u64, step_mode: wgpu::VertexStepMode::Vertex, attributes: &attrs })];
-    let make = |topo: wgpu::PrimitiveTopology, fs: &str, depth_write: bool, compare: wgpu::CompareFunction, bias: wgpu::DepthBiasState| {
+    let vbl = [Some(wgpu::VertexBufferLayout {
+        array_stride: std::mem::size_of::<Vtx>() as u64,
+        step_mode: wgpu::VertexStepMode::Vertex,
+        attributes: &attrs,
+    })];
+    let make = |topo: wgpu::PrimitiveTopology,
+                fs: &str,
+                depth_write: bool,
+                compare: wgpu::CompareFunction,
+                bias: wgpu::DepthBiasState| {
         device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some(fs),
             layout: Some(&layout),
-            vertex: wgpu::VertexState { module: &module, entry_point: Some("vs"), buffers: &vbl, compilation_options: Default::default() },
+            vertex: wgpu::VertexState {
+                module: &module,
+                entry_point: Some("vs"),
+                buffers: &vbl,
+                compilation_options: Default::default(),
+            },
             fragment: Some(wgpu::FragmentState {
                 module: &module,
                 entry_point: Some(fs),
-                targets: &[Some(wgpu::ColorTargetState { format: rs.target_format, blend: Some(wgpu::BlendState::REPLACE), write_mask: wgpu::ColorWrites::ALL })],
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: rs.target_format,
+                    blend: Some(wgpu::BlendState::REPLACE),
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
                 compilation_options: Default::default(),
             }),
-            primitive: wgpu::PrimitiveState { topology: topo, ..Default::default() },
-            depth_stencil: Some(wgpu::DepthStencilState { format: DEPTH, depth_write_enabled: Some(depth_write), depth_compare: Some(compare), stencil: Default::default(), bias }),
-            multisample: wgpu::MultisampleState { count: MSAA, ..Default::default() },
+            primitive: wgpu::PrimitiveState {
+                topology: topo,
+                ..Default::default()
+            },
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: DEPTH,
+                depth_write_enabled: Some(depth_write),
+                depth_compare: Some(compare),
+                stencil: Default::default(),
+                bias,
+            }),
+            multisample: wgpu::MultisampleState {
+                count: MSAA,
+                ..Default::default()
+            },
             multiview_mask: None,
             cache: None,
         })
     };
     // Faces are pushed back slightly so edges drawn on them win the depth test.
-    let tri = make(wgpu::PrimitiveTopology::TriangleList, "fs_tri", true, wgpu::CompareFunction::Less, wgpu::DepthBiasState { constant: 3, slope_scale: 1.5, clamp: 0.0 });
-    let line = make(wgpu::PrimitiveTopology::LineList, "fs_line", true, wgpu::CompareFunction::LessEqual, Default::default());
-    let xray = make(wgpu::PrimitiveTopology::LineList, "fs_line", false, wgpu::CompareFunction::Always, Default::default());
-    rs.renderer.write().callback_resources.insert(Resources { tri, line, xray, ubuf, bind, rev: u64::MAX, tris: None, lines: None, xlines: None });
+    let tri = make(
+        wgpu::PrimitiveTopology::TriangleList,
+        "fs_tri",
+        true,
+        wgpu::CompareFunction::Less,
+        wgpu::DepthBiasState {
+            constant: 3,
+            slope_scale: 1.5,
+            clamp: 0.0,
+        },
+    );
+    let line = make(
+        wgpu::PrimitiveTopology::LineList,
+        "fs_line",
+        true,
+        wgpu::CompareFunction::LessEqual,
+        Default::default(),
+    );
+    let xray = make(
+        wgpu::PrimitiveTopology::LineList,
+        "fs_line",
+        false,
+        wgpu::CompareFunction::Always,
+        Default::default(),
+    );
+    rs.renderer.write().callback_resources.insert(Resources {
+        tri,
+        line,
+        xray,
+        ubuf,
+        bind,
+        rev: u64::MAX,
+        tris: None,
+        lines: None,
+        xlines: None,
+    });
 }
 
 pub struct ViewportCallback {
@@ -137,25 +221,52 @@ fn upload(device: &wgpu::Device, v: &[Vtx]) -> Option<Buf> {
     if v.is_empty() {
         return None;
     }
-    Some(Buf { buf: device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: None, contents: bytemuck::cast_slice(v), usage: wgpu::BufferUsages::VERTEX }), n: v.len() as u32 })
+    Some(Buf {
+        buf: device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: None,
+            contents: bytemuck::cast_slice(v),
+            usage: wgpu::BufferUsages::VERTEX,
+        }),
+        n: v.len() as u32,
+    })
 }
 
 impl egui_wgpu::CallbackTrait for ViewportCallback {
-    fn prepare(&self, device: &wgpu::Device, queue: &wgpu::Queue, _sd: &egui_wgpu::ScreenDescriptor, _enc: &mut wgpu::CommandEncoder, res: &mut egui_wgpu::CallbackResources) -> Vec<wgpu::CommandBuffer> {
-        let Some(r) = res.get_mut::<Resources>() else { return vec![] };
+    fn prepare(
+        &self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        _sd: &egui_wgpu::ScreenDescriptor,
+        _enc: &mut wgpu::CommandEncoder,
+        res: &mut egui_wgpu::CallbackResources,
+    ) -> Vec<wgpu::CommandBuffer> {
+        let Some(r) = res.get_mut::<Resources>() else {
+            return vec![];
+        };
         if r.rev != self.data.rev {
             r.tris = upload(device, &self.data.tris);
             r.lines = upload(device, &self.data.lines);
             r.xlines = upload(device, &self.data.xray_lines);
             r.rev = self.data.rev;
         }
-        let u = Uniforms { vp: self.vp.to_cols_array_2d(), eye: self.eye.extend(1.0).to_array(), light: self.light.extend(0.0).to_array() };
+        let u = Uniforms {
+            vp: self.vp.to_cols_array_2d(),
+            eye: self.eye.extend(1.0).to_array(),
+            light: self.light.extend(0.0).to_array(),
+        };
         queue.write_buffer(&r.ubuf, 0, bytemuck::bytes_of(&u));
         vec![]
     }
 
-    fn paint(&self, _info: egui::PaintCallbackInfo, pass: &mut wgpu::RenderPass<'static>, res: &egui_wgpu::CallbackResources) {
-        let Some(r) = res.get::<Resources>() else { return };
+    fn paint(
+        &self,
+        _info: egui::PaintCallbackInfo,
+        pass: &mut wgpu::RenderPass<'static>,
+        res: &egui_wgpu::CallbackResources,
+    ) {
+        let Some(r) = res.get::<Resources>() else {
+            return;
+        };
         pass.set_bind_group(0, &r.bind, &[]);
         if let Some(b) = &r.tris {
             pass.set_pipeline(&r.tri);
