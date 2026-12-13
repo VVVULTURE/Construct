@@ -862,6 +862,15 @@ impl App {
                 None => self.error("Patch needs a sketch with a closed profile."),
             },
             "stitch" => self.open_dialog(FeatureKind::Stitch { bodies: self.sel_bodies(), tolerance: "0.01 mm".into() }, Field::Bodies),
+            "boundary_patch" => self.open_dialog(FeatureKind::BoundaryPatch { edges: self.sel_edges(), tangent: false }, Field::Edges),
+            "trim" => match self.sel_bodies().first().copied() {
+                Some(b) => self.open_dialog(FeatureKind::Trim { body: b, tool: TrimTool::Plane(PlaneRef::Origin(OriginPlane::XY)), flip: false }, Field::PlaneFace),
+                None => self.error("Select the surface to trim first."),
+            },
+            "unstitch" => match self.sel_bodies().first().copied() {
+                Some(b) => self.open_dialog(FeatureKind::Unstitch { body: b }, Field::Body),
+                None => self.error("Select a body first."),
+            },
             "reverse" => match self.sel_bodies().first().copied() {
                 Some(b) => self.open_dialog(FeatureKind::ReverseNormal { body: b }, Field::Body),
                 None => self.error("Select a surface body first."),
@@ -995,7 +1004,8 @@ impl App {
             kind => {
                 let field = match &kind {
                     FeatureKind::Extrude { .. } | FeatureKind::Revolve { .. } => Field::Profiles,
-                    FeatureKind::Fillet { .. } | FeatureKind::Chamfer { .. } => Field::Edges,
+                    FeatureKind::Fillet { .. } | FeatureKind::Chamfer { .. } | FeatureKind::BoundaryPatch { .. } => Field::Edges,
+                    FeatureKind::Trim { .. } | FeatureKind::Unstitch { .. } => Field::Body,
                     FeatureKind::Shell { .. } => Field::OpenFaces,
                     FeatureKind::Combine { .. } => Field::Tools,
                     FeatureKind::Move { .. }
@@ -1219,7 +1229,7 @@ impl App {
                 }
             }
             (
-                FeatureKind::Fillet { edges, .. } | FeatureKind::Chamfer { edges, .. },
+                FeatureKind::Fillet { edges, .. } | FeatureKind::Chamfer { edges, .. } | FeatureKind::BoundaryPatch { edges, .. },
                 Field::Edges,
             ) => {
                 if let Some(Sel::Edge { body, name, hint }) = sel {
@@ -1371,7 +1381,25 @@ impl App {
                     *body = b;
                 }
             }
-            (FeatureKind::Split { body, .. } | FeatureKind::Rib { body, .. } | FeatureKind::OffsetBody { body, .. } | FeatureKind::ReverseNormal { body }, Field::Body) => {
+            (FeatureKind::Trim { tool: TrimTool::Body(body), .. }, Field::Tools) => {
+                if let Some(b) = body_of(&sel) {
+                    *body = b;
+                }
+            }
+            (FeatureKind::Trim { tool: TrimTool::Plane(plane), .. }, Field::PlaneFace) => {
+                if let Some(Sel::Face { body, name, hint }) = sel {
+                    *plane = PlaneRef::Face(FaceRef { body, name, hint: Some(hint) });
+                }
+            }
+            (
+                FeatureKind::Split { body, .. }
+                | FeatureKind::Rib { body, .. }
+                | FeatureKind::OffsetBody { body, .. }
+                | FeatureKind::ReverseNormal { body }
+                | FeatureKind::Trim { body, .. }
+                | FeatureKind::Unstitch { body },
+                Field::Body,
+            ) => {
                 if let Some(b) = body_of(&sel) {
                     *body = b;
                 }
@@ -1742,7 +1770,7 @@ impl App {
             .iter()
             .any(|s| matches!(s, Sel::Edge { body: b, name: n, .. } if *b == body && n == name))
             || self.dialog.as_ref().is_some_and(|d| match &d.kind {
-                FeatureKind::Fillet { edges, .. } | FeatureKind::Chamfer { edges, .. } => {
+                FeatureKind::Fillet { edges, .. } | FeatureKind::Chamfer { edges, .. } | FeatureKind::BoundaryPatch { edges, .. } => {
                     edges.iter().any(|e| e.body == body && e.name == name)
                 }
                 FeatureKind::Revolve {
@@ -2602,8 +2630,30 @@ impl App {
                         changed |= expr_field(ui, "Tolerance", tolerance, sc, Dim::LENGTH);
                         ui.label(RichText::new("A closed result becomes a solid.").weak().small());
                     }
-                    FeatureKind::ReverseNormal { body } => {
+                    FeatureKind::ReverseNormal { body } | FeatureKind::Unstitch { body } => {
                         field_btn(ui, Field::Body, format!("Body: {}", body_label(body)), &mut d);
+                    }
+                    FeatureKind::BoundaryPatch { edges, tangent } => {
+                        field_btn(ui, Field::Edges, format!("Edges: {}", edges.len()), &mut d);
+                        changed |= ui.checkbox(tangent, "Tangent to the edges' faces (G1)").changed();
+                    }
+                    FeatureKind::Trim { body, tool, flip } => {
+                        field_btn(ui, Field::Body, format!("Surface: {}", body_label(body)), &mut d);
+                        let mut by_plane = matches!(tool, TrimTool::Plane(_));
+                        ui.horizontal(|ui| {
+                            changed |= ui.radio_value(&mut by_plane, true, "Plane").changed();
+                            changed |= ui.radio_value(&mut by_plane, false, "Body").changed();
+                        });
+                        match (by_plane, &*tool) {
+                            (true, TrimTool::Body(_)) => *tool = TrimTool::Plane(PlaneRef::Origin(OriginPlane::XY)),
+                            (false, TrimTool::Plane(_)) => *tool = TrimTool::Body(*body),
+                            _ => {}
+                        }
+                        match tool {
+                            TrimTool::Plane(plane) => changed |= plane_ui(ui, plane, &mut d.field),
+                            TrimTool::Body(b) => field_btn(ui, Field::Tools, format!("Cutting body: {}", body_label(b)), &mut d),
+                        }
+                        changed |= ui.checkbox(flip, "Keep the other side").changed();
                     }
                     FeatureKind::Rib { body, sketch, curves, thickness, flip } => {
                         field_btn(ui, Field::Body, format!("Body: {}", body_label(body)), &mut d);
@@ -3847,6 +3897,9 @@ impl App {
                 ("Patch", "patch", "Flat surface filling a profile"),
                 ("Stitch", "stitch", "Sew surfaces; closed ones become solids"),
                 ("Reverse Normal", "reverse", "Flip a surface's normals"),
+                ("Boundary Patch", "boundary_patch", "Surface filling a loop of edges"),
+                ("Trim", "trim", "Cut a surface back with a plane or body"),
+                ("Unstitch", "unstitch", "Break a body into its faces"),
                 ("Flange", "flange", "Sheet metal contour flange"),
                 ("Axis", "axis", "Construction axis"),
                 ("Plane at angle", "plane_angle", "Plane through an axis at an angle"),

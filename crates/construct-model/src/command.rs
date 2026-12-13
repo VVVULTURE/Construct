@@ -504,7 +504,11 @@ fn for_each_expr_mut(kind: &mut FeatureKind, f: &mut dyn FnMut(&mut String)) {
         FeatureKind::SurfaceExtrude { distance, .. } => f(distance),
         FeatureKind::SurfaceRevolve { angle, .. } => f(angle),
         FeatureKind::Stitch { tolerance, .. } => f(tolerance),
-        FeatureKind::Patch { .. } | FeatureKind::ReverseNormal { .. } => {}
+        FeatureKind::Patch { .. }
+        | FeatureKind::ReverseNormal { .. }
+        | FeatureKind::BoundaryPatch { .. }
+        | FeatureKind::Trim { .. }
+        | FeatureKind::Unstitch { .. } => {}
         FeatureKind::ContourFlange { thickness, bend_radius, width, .. } => {
             f(thickness);
             f(bend_radius);

@@ -134,6 +134,15 @@ pub enum AxisRef {
     Construction(FeatureId),
 }
 
+/// What a Trim cuts with.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum TrimTool {
+    /// Removes the part on the plane's normal side.
+    Plane(PlaneRef),
+    /// Removes the part inside a solid body.
+    Body(BodyId),
+}
+
 /// A linear static stress study of one body.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct StressStudy {
@@ -523,6 +532,25 @@ pub enum FeatureKind {
         bodies: Vec<BodyId>,
         tolerance: String,
     },
+    /// A surface filling a closed loop of model edges (Patch over a boundary).
+    BoundaryPatch {
+        edges: Vec<EdgeRef>,
+        /// Meet the edges' faces smoothly (G1) rather than only touching them (C0).
+        #[serde(default)]
+        tangent: bool,
+    },
+    /// Cuts a surface back with a plane or another body.
+    Trim {
+        body: BodyId,
+        tool: TrimTool,
+        /// Keep the other side: below the plane, or inside the body.
+        #[serde(default)]
+        flip: bool,
+    },
+    /// Breaks a body into one surface body per face.
+    Unstitch {
+        body: BodyId,
+    },
     /// Turns a body's faces round (surface normal direction).
     ReverseNormal {
         body: BodyId,
@@ -675,6 +703,9 @@ impl FeatureKind {
             FeatureKind::Patch { .. } => "Patch",
             FeatureKind::Stitch { .. } => "Stitch",
             FeatureKind::ReverseNormal { .. } => "Reverse Normal",
+            FeatureKind::BoundaryPatch { .. } => "Boundary Patch",
+            FeatureKind::Trim { .. } => "Trim",
+            FeatureKind::Unstitch { .. } => "Unstitch",
             FeatureKind::ContourFlange { .. } => "Contour Flange",
             FeatureKind::Unfold { .. } => "Unfold",
             FeatureKind::Pipe { .. } => "Pipe",
@@ -751,7 +782,11 @@ impl FeatureKind {
             FeatureKind::SurfaceExtrude { distance, .. } => v.push(distance),
             FeatureKind::SurfaceRevolve { angle, .. } => v.push(angle),
             FeatureKind::Stitch { tolerance, .. } => v.push(tolerance),
-            FeatureKind::Patch { .. } | FeatureKind::ReverseNormal { .. } => {}
+            FeatureKind::Patch { .. }
+            | FeatureKind::ReverseNormal { .. }
+            | FeatureKind::BoundaryPatch { .. }
+            | FeatureKind::Trim { .. }
+            | FeatureKind::Unstitch { .. } => {}
             FeatureKind::ContourFlange { thickness, bend_radius, width, .. } => v.extend([thickness.as_str(), bend_radius, width]),
             FeatureKind::Unfold { k_factor, .. } => v.push(k_factor),
             FeatureKind::Thicken { thickness, .. } => v.push(thickness),
@@ -955,8 +990,18 @@ impl FeatureKind {
                 axis(a, &mut d);
             }
             FeatureKind::Stitch { bodies, .. } => d.extend(bodies.iter().map(|b| b.0)),
-            FeatureKind::ReverseNormal { body } => {
+            FeatureKind::ReverseNormal { body } | FeatureKind::Unstitch { body } => {
                 d.insert(body.0);
+            }
+            FeatureKind::BoundaryPatch { edges, .. } => d.extend(edges.iter().map(|e| e.body.0)),
+            FeatureKind::Trim { body, tool, .. } => {
+                d.insert(body.0);
+                match tool {
+                    TrimTool::Plane(p) => plane(p, &mut d),
+                    TrimTool::Body(b) => {
+                        d.insert(b.0);
+                    }
+                }
             }
             FeatureKind::ContourFlange { sketch, targets, .. } => {
                 d.insert(*sketch);

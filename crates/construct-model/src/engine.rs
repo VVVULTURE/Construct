@@ -1433,6 +1433,55 @@ impl Engine {
                 }
                 st.bodies.insert(bodies[0], BodyState { h: out.body, names });
             }
+            FeatureKind::BoundaryPatch { edges, tangent } => {
+                let mut be = Vec::new();
+                for e in edges {
+                    let h = self.edge(st, e, status)?;
+                    let b = st.bodies.get(&e.body).ok_or_else(|| format!("body {} is not available", e.body))?;
+                    be.push((b.h, h));
+                }
+                let out = self.kernel.fill(&be, *tangent).map_err(ke)?;
+                status.warnings.extend(out.warnings.iter().cloned());
+                let names = self.name(fid, &out, vec![])?;
+                let id = Self::new_body_id(st, fid);
+                st.bodies.insert(id, BodyState { h: out.body, names });
+            }
+            FeatureKind::Trim { body, tool, flip } => {
+                let b = st.bodies.get(body).ok_or_else(|| format!("body {body} is not available"))?.clone();
+                let out = match tool {
+                    TrimTool::Body(t) => {
+                        let tb = st.bodies.get(t).ok_or_else(|| format!("body {t} is not available"))?.clone();
+                        let op = if *flip { BoolOp::Intersect } else { BoolOp::Subtract };
+                        let out = self.kernel.boolean(b.h, tb.h, op).map_err(ke)?;
+                        let names = self.name(fid, &out, vec![&b.names, &tb.names])?;
+                        (out, names)
+                    }
+                    TrimTool::Plane(p) => {
+                        let fr = self.plane_frame(p, st, status)?.normalized();
+                        let (lo, hi) = self.kernel.bounds(b.h).map_err(ke)?;
+                        let size = 4.0 * ((hi - lo).length() + (fr.origin - (lo + hi) / 2.0).length()) + 1.0;
+                        let centre = fr.origin + fr.x * ((lo + hi) / 2.0 - fr.origin).dot(fr.x) + fr.y * ((lo + hi) / 2.0 - fr.origin).dot(fr.y);
+                        // the box covering the side to remove: along the normal, or against it when flipped
+                        let corner = Frame3 { origin: centre - fr.x * size / 2.0 - fr.y * size / 2.0 + fr.z() * if *flip { -size } else { 0.0 }, ..fr };
+                        let bx = self.kernel.primitive(&Primitive::Box { dx: size, dy: size, dz: size }, &corner).map_err(ke)?;
+                        let bnames = self.name(fid, &bx, vec![])?;
+                        let out = self.kernel.boolean(b.h, bx.body, BoolOp::Subtract).map_err(ke)?;
+                        let names = self.name(fid, &out, vec![&b.names, &bnames])?;
+                        (out, names)
+                    }
+                };
+                st.bodies.insert(*body, BodyState { h: out.0.body, names: out.1 });
+            }
+            FeatureKind::Unstitch { body } => {
+                let b = st.bodies.get(body).ok_or_else(|| format!("body {body} is not available"))?.clone();
+                let outs = self.kernel.unstitch(b.h).map_err(ke)?;
+                st.bodies.remove(body);
+                for out in outs {
+                    let names = self.name(fid, &out, vec![&b.names])?;
+                    let id = Self::new_body_id(st, fid);
+                    st.bodies.insert(id, BodyState { h: out.body, names });
+                }
+            }
             FeatureKind::ReverseNormal { body } => {
                 let b = st.bodies.get(body).ok_or_else(|| format!("body {body} is not available"))?.clone();
                 let out = self.kernel.reverse(b.h).map_err(ke)?;

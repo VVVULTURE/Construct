@@ -1298,9 +1298,63 @@ impl KernelSession for OgeomSession {
         Ok((OpOut { body, lineage, warnings }, closed))
     }
 
+    fn fill(&mut self, body_edges: &[(BodyH, EdgeH)], tangent: bool) -> KResult<OpOut> {
+        use ogeom::algo::FillBoundary;
+        use ogeom::geom::Continuity;
+        if body_edges.len() < 2 {
+            return Err(KernelError::Invalid("pick the edges around the opening".into()));
+        }
+        let mut sides = Vec::new();
+        let mut in_edges = Vec::new();
+        for (b, e) in body_edges {
+            let es = self.shape(*e)?.clone();
+            let support = self.edge_faces(*b, *e)?.first().map(|f| self.shape(*f).cloned()).transpose()?;
+            sides.push(FillBoundary {
+                edge: es.clone(),
+                continuity: if tangent && support.is_some() { Continuity::G1 } else { Continuity::C0 },
+                support,
+            });
+            in_edges.push((es, *e));
+        }
+        let filled = ogeom::algo::make_filling_n(&mut self.model, &sides, &[], 1e-3, T).map_err(err)?;
+        let mut warnings = Vec::new();
+        let gap = filled.sides.iter().map(|s| s.gap).fold(0.0, f64::max);
+        if gap > 1e-4 {
+            warnings.push(format!("the patch stands up to {gap:.4} mm off its edges"));
+        }
+        let shape = filled.built.shape.clone();
+        let mut lineage = Lineage::default();
+        for f in self.faces_of(&shape)? {
+            let h = self.intern(&f);
+            lineage.faces.push((h, vec![Parent::Role("fill".into())]));
+        }
+        let body = self.intern_body(&shape)?;
+        let _ = in_edges;
+        Ok(OpOut { body, lineage, warnings })
+    }
+
+    fn unstitch(&mut self, body: BodyH) -> KResult<Vec<OpOut>> {
+        let (_, fs, _) = self.body_faces_edges(body)?;
+        let mut out = Vec::new();
+        for (f, h) in fs {
+            let copy = ogeom::algo::copied(&mut self.model, &f).map_err(err)?;
+            let c = copy.shape.clone();
+            let mut lineage = Lineage::default();
+            for g in self.faces_of(&c)? {
+                let gh = self.intern(&g);
+                lineage.faces.push((gh, vec![Parent::Face(h)]));
+            }
+            let b = self.intern_body(&c)?;
+            out.push(OpOut { body: b, lineage, warnings: vec![] });
+        }
+        Ok(out)
+    }
+
     fn reverse(&mut self, body: BodyH) -> KResult<OpOut> {
-        let (s, fs, _) = self.body_faces_edges(body)?;
-        let r = s.reversed();
+        let (_, fs, _) = self.body_faces_edges(body)?;
+        // each face turned round, gathered back into one shell
+        let flipped: Vec<Shape> = fs.iter().map(|(f, _)| f.reversed()).collect();
+        let r = if flipped.len() == 1 { flipped[0].clone() } else { ogeom::algo::make_shell(&mut self.model, &flipped).map_err(err)?.shape };
         let mut lineage = Lineage::default();
         for f in self.faces_of(&r)? {
             let h = self.intern(&f);

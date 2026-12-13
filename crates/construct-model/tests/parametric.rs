@@ -1386,6 +1386,11 @@ fn surfaces_extrude_revolve_patch_stitch_reverse() {
     assert!((sheet_area(&s, BodyId(ext, 0)) - 500.0).abs() < 1e-6);
     let names = &s.body(BodyId(ext, 0)).unwrap().face_names;
     assert_eq!(names.len(), 2);
+    let normal_sum = |s: &engine::Scene| {
+        let m = &s.body(BodyId(ext, 0)).unwrap().mesh;
+        m.normals.iter().fold([0.0f64; 3], |a, n| [a[0] + n[0] as f64, a[1] + n[1] as f64, a[2] + n[2] as f64])
+    };
+    let before = normal_sum(&s);
     assert!(names.iter().all(|n| n.starts_with(&format!("{ext}:s"))), "{names:?}");
     let cyl_area = 2.0 * PI * 25.0 + 2.0 * PI * 5.0 * 12.0;
     assert!((sheet_area(&s, BodyId(cyl, 0)) - cyl_area).abs() < 1e-6, "{}", sheet_area(&s, BodyId(cyl, 0)));
@@ -1408,6 +1413,10 @@ fn surfaces_extrude_revolve_patch_stitch_reverse() {
     assert!(s.body(BodyId(bottom, 0)).is_none() && s.body(BodyId(top, 0)).is_none());
     assert!(s.status[&st3].warnings.iter().any(|w| w.contains("open edges")), "{:?}", s.status[&st3]);
     assert!((sheet_area(&s, BodyId(ext, 0)) - 500.0).abs() < 1e-6);
+    // reversed: the summed normals point the other way
+    let after = normal_sum(&s);
+    let dot = before[0] * after[0] + before[1] * after[1] + before[2] * after[2];
+    assert!(dot < -0.5 * (before[0].powi(2) + before[1].powi(2) + before[2].powi(2)), "{before:?} {after:?}");
     let _ = (st1, st2, rev);
     // the stitched box is a real solid: a boolean cut through it works
     let cut = add(&mut doc, &mut h, bx("2", "2", "20", ["104", "4", "-5"]));
@@ -1415,4 +1424,63 @@ fn surfaces_extrude_revolve_patch_stitch_reverse() {
     let s = eng.recompute(&doc);
     assert_eq!(s.errors(), 0, "{:?}", s.status);
     assert!((solid(&s, BodyId(walls, 0)).volume - (800.0 - 32.0)).abs() < 1e-6);
+}
+
+#[test]
+fn boundary_patch_trim_and_unstitch() {
+    let mut doc = Document::new("surfaces2");
+    let mut h = History::new();
+    // an open-topped box of surfaces: four walls 8 high on a 10 square, and a floor
+    let mut sq = Sketch2d::default();
+    sq.add_rectangle([0.0, 0.0], [10.0, 10.0]);
+    let sks = sketch_on(&mut doc, &mut h, PlaneRef::Origin(OriginPlane::XY), sq);
+    let walls = add(&mut doc, &mut h, FeatureKind::SurfaceExtrude { sketch: sks, curves: vec![], distance: "8".into(), symmetric: false });
+    let floor = add(&mut doc, &mut h, FeatureKind::Patch { sketch: sks, profiles: vec![] });
+    let mut eng = engine();
+    let s = eng.recompute(&doc);
+    assert_eq!(s.errors(), 0, "{:?}", s.status);
+    // the walls' four top edges, found by position
+    let wb = s.body(BodyId(walls, 0)).unwrap();
+    let top: Vec<EdgeRef> = wb
+        .mesh
+        .edges
+        .iter()
+        .zip(&wb.edge_names)
+        .filter(|((_, pts), _)| pts.iter().all(|p| (p[2] - 8.0).abs() < 1e-4))
+        .map(|(_, n)| EdgeRef { body: BodyId(walls, 0), name: n.clone(), hint: None })
+        .collect();
+    assert_eq!(top.len(), 4, "{:?}", wb.edge_names);
+    let lid = add(&mut doc, &mut h, FeatureKind::BoundaryPatch { edges: top, tangent: false });
+    add(&mut doc, &mut h, FeatureKind::Stitch { bodies: vec![BodyId(walls, 0), BodyId(floor, 0), BodyId(lid, 0)], tolerance: "0.001".into() });
+    let s = eng.recompute(&doc);
+    assert_eq!(s.errors(), 0, "{:?}", s.status);
+    let v = solid(&s, BodyId(walls, 0)).volume;
+    assert!((v - 800.0).abs() < 1e-3, "{v}");
+    // unstitch a 10 × 20 × 30 box into six faces; trim the open L by planes and a box
+    let b = add(&mut doc, &mut h, bx("10", "20", "30", ["50", "0", "0"]));
+    let un = add(&mut doc, &mut h, FeatureKind::Unstitch { body: BodyId(b, 0) });
+    let mut l = Sketch2d::default();
+    l.add_line_xy([0.0, 50.0], [30.0, 50.0]);
+    l.add_line_xy([30.0, 50.0], [30.0, 70.0]);
+    let skl = sketch_on(&mut doc, &mut h, PlaneRef::Origin(OriginPlane::XY), l);
+    let l1 = add(&mut doc, &mut h, FeatureKind::SurfaceExtrude { sketch: skl, curves: vec![], distance: "10".into(), symmetric: false });
+    let l2 = add(&mut doc, &mut h, FeatureKind::SurfaceExtrude { sketch: skl, curves: vec![], distance: "10".into(), symmetric: false });
+    let l3 = add(&mut doc, &mut h, FeatureKind::SurfaceExtrude { sketch: skl, curves: vec![], distance: "10".into(), symmetric: false });
+    let at4 = add(&mut doc, &mut h, FeatureKind::ConstructionPlane { base: PlaneRef::Origin(OriginPlane::XY), offset: "4".into() });
+    add(&mut doc, &mut h, FeatureKind::Trim { body: BodyId(l1, 0), tool: TrimTool::Plane(PlaneRef::Construction(at4)), flip: false });
+    add(&mut doc, &mut h, FeatureKind::Trim { body: BodyId(l2, 0), tool: TrimTool::Plane(PlaneRef::Construction(at4)), flip: true });
+    let cutter = add(&mut doc, &mut h, bx("10", "10", "20", ["-1", "45", "-5"]));
+    add(&mut doc, &mut h, FeatureKind::Trim { body: BodyId(l3, 0), tool: TrimTool::Body(BodyId(cutter, 0)), flip: false });
+    let s = eng.recompute(&doc);
+    assert_eq!(s.errors(), 0, "{:?}", s.status);
+    let faces: Vec<f64> = (0..6).map(|i| sheet_area(&s, BodyId(un, i))).collect();
+    let mut sorted = faces.clone();
+    sorted.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    let want = [200.0, 200.0, 300.0, 300.0, 600.0, 600.0];
+    assert!(sorted.iter().zip(want).all(|(a, b)| (a - b).abs() < 1e-6), "{faces:?}");
+    assert!(s.body(BodyId(b, 0)).is_none());
+    // below z = 4: 50 × 4; above: 50 × 6; the box (x −1..9) removes 9 of the first leg's 30
+    assert!((sheet_area(&s, BodyId(l1, 0)) - 200.0).abs() < 1e-6, "{}", sheet_area(&s, BodyId(l1, 0)));
+    assert!((sheet_area(&s, BodyId(l2, 0)) - 300.0).abs() < 1e-6, "{}", sheet_area(&s, BodyId(l2, 0)));
+    assert!((sheet_area(&s, BodyId(l3, 0)) - 410.0).abs() < 1e-6, "{}", sheet_area(&s, BodyId(l3, 0)));
 }

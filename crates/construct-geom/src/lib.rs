@@ -469,6 +469,15 @@ pub trait KernelSession: Send {
     fn stitch(&mut self, _bodies: &[BodyH], _gap: f64) -> KResult<(OpOut, bool)> {
         Err(KernelError::Unsupported("stitch".into()))
     }
+    /// A surface filling a closed loop of edges; with `tangent`, it meets each edge's own face
+    /// smoothly (G1) instead of only touching it.
+    fn fill(&mut self, _body_edges: &[(BodyH, EdgeH)], _tangent: bool) -> KResult<OpOut> {
+        Err(KernelError::Unsupported("boundary patch".into()))
+    }
+    /// Each face of the body as a body of its own.
+    fn unstitch(&mut self, _body: BodyH) -> KResult<Vec<OpOut>> {
+        Err(KernelError::Unsupported("unstitch".into()))
+    }
     /// The body with every face's normal turned round.
     fn reverse(&mut self, _body: BodyH) -> KResult<OpOut> {
         Err(KernelError::Unsupported("reverse normal".into()))
