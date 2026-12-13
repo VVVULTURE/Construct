@@ -291,7 +291,7 @@ pub fn export(
                 continue;
             }
             match b.kind {
-                SceneBodyKind::Solid { h, .. } => list.push((b.name.clone(), h)),
+                SceneBodyKind::Solid { h, .. } | SceneBodyKind::Sheet { h, .. } => list.push((b.name.clone(), h)),
                 SceneBodyKind::Mesh => {
                     return Err(format!(
                         "{} is a mesh body; STEP and IGES export need solids",

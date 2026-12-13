@@ -1346,3 +1346,73 @@ fn joints_place_and_move_bodies() {
     let hits = eng.interference(&[BodyId(pin, 0), BodyId(plate, 0)], 0.0).unwrap();
     assert!(hits.is_empty(), "{hits:?}");
 }
+
+fn sheet_area(s: &engine::Scene, id: BodyId) -> f64 {
+    match &s.body(id).unwrap_or_else(|| panic!("no body {id}: {:?}", s.status)).kind {
+        SceneBodyKind::Sheet { area, .. } => *area,
+        k => panic!("{id} is not a sheet: {k:?}"),
+    }
+}
+
+#[test]
+fn surfaces_extrude_revolve_patch_stitch_reverse() {
+    let mut doc = Document::new("surfaces");
+    let mut h = History::new();
+    // an open L (30 + 20) extruded 10 as a surface: two faces, area 500, named by segment
+    let mut l = Sketch2d::default();
+    l.add_line_xy([0.0, 0.0], [30.0, 0.0]);
+    l.add_line_xy([30.0, 0.0], [30.0, 20.0]);
+    let skl = sketch_on(&mut doc, &mut h, PlaneRef::Origin(OriginPlane::XY), l);
+    let ext = add(&mut doc, &mut h, FeatureKind::SurfaceExtrude { sketch: skl, curves: vec![], distance: "10".into(), symmetric: false });
+    // a closed cylinder surface: the profile 0,0 → 5,0 → 5,12 → 0,12 on XZ turned about Z
+    let mut c = Sketch2d::default();
+    c.add_line_xy([0.0, 0.0], [5.0, 0.0]);
+    c.add_line_xy([5.0, 0.0], [5.0, 12.0]);
+    c.add_line_xy([5.0, 12.0], [0.0, 12.0]);
+    let skc = sketch_on(&mut doc, &mut h, PlaneRef::Origin(OriginPlane::XZ), c);
+    let cyl = add(&mut doc, &mut h, FeatureKind::SurfaceRevolve { sketch: skc, curves: vec![], axis: AxisRef::Origin(OriginAxis::Z), angle: "360 deg".into() });
+    // a box built from surfaces: four walls extruded from a square, a patch below and one on top
+    let mut sq = Sketch2d::default();
+    sq.add_rectangle([100.0, 0.0], [110.0, 10.0]);
+    let sks = sketch_on(&mut doc, &mut h, PlaneRef::Origin(OriginPlane::XY), sq.clone());
+    let walls = add(&mut doc, &mut h, FeatureKind::SurfaceExtrude { sketch: sks, curves: vec![], distance: "8".into(), symmetric: false });
+    let bottom = add(&mut doc, &mut h, FeatureKind::Patch { sketch: sks, profiles: vec![] });
+    let up = add(&mut doc, &mut h, FeatureKind::ConstructionPlane { base: PlaneRef::Origin(OriginPlane::XY), offset: "8".into() });
+    let skt = sketch_on(&mut doc, &mut h, PlaneRef::Construction(up), sq);
+    let top = add(&mut doc, &mut h, FeatureKind::Patch { sketch: skt, profiles: vec![] });
+    let mut eng = engine();
+    let s = eng.recompute(&doc);
+    assert_eq!(s.errors(), 0, "{:?}", s.status);
+    assert!((sheet_area(&s, BodyId(ext, 0)) - 500.0).abs() < 1e-6);
+    let names = &s.body(BodyId(ext, 0)).unwrap().face_names;
+    assert_eq!(names.len(), 2);
+    assert!(names.iter().all(|n| n.starts_with(&format!("{ext}:s"))), "{names:?}");
+    let cyl_area = 2.0 * PI * 25.0 + 2.0 * PI * 5.0 * 12.0;
+    assert!((sheet_area(&s, BodyId(cyl, 0)) - cyl_area).abs() < 1e-6, "{}", sheet_area(&s, BodyId(cyl, 0)));
+    assert!((sheet_area(&s, BodyId(walls, 0)) - 320.0).abs() < 1e-6);
+    assert!((sheet_area(&s, BodyId(bottom, 0)) - 100.0).abs() < 1e-6);
+    for b in [ext, cyl, walls, bottom, top] {
+        let p = &s.body(BodyId(b, 0)).unwrap().problems;
+        assert!(p.is_empty(), "{b}: {p:?}");
+    }
+    // stitching the closed cylinder surface makes a solid; so do the box's six faces
+    let st1 = add(&mut doc, &mut h, FeatureKind::Stitch { bodies: vec![BodyId(cyl, 0)], tolerance: "0.001".into() });
+    let st2 = add(&mut doc, &mut h, FeatureKind::Stitch { bodies: vec![BodyId(walls, 0), BodyId(bottom, 0), BodyId(top, 0)], tolerance: "0.001".into() });
+    // stitching the open L leaves a surface, with a warning
+    let st3 = add(&mut doc, &mut h, FeatureKind::Stitch { bodies: vec![BodyId(ext, 0)], tolerance: "0.001".into() });
+    let rev = add(&mut doc, &mut h, FeatureKind::ReverseNormal { body: BodyId(ext, 0) });
+    let s = eng.recompute(&doc);
+    assert_eq!(s.errors(), 0, "{:?}", s.status);
+    assert!((solid(&s, BodyId(cyl, 0)).volume - PI * 25.0 * 12.0).abs() < 1e-6);
+    assert!((solid(&s, BodyId(walls, 0)).volume - 800.0).abs() < 1e-6, "{}", solid(&s, BodyId(walls, 0)).volume);
+    assert!(s.body(BodyId(bottom, 0)).is_none() && s.body(BodyId(top, 0)).is_none());
+    assert!(s.status[&st3].warnings.iter().any(|w| w.contains("open edges")), "{:?}", s.status[&st3]);
+    assert!((sheet_area(&s, BodyId(ext, 0)) - 500.0).abs() < 1e-6);
+    let _ = (st1, st2, rev);
+    // the stitched box is a real solid: a boolean cut through it works
+    let cut = add(&mut doc, &mut h, bx("2", "2", "20", ["104", "4", "-5"]));
+    add(&mut doc, &mut h, FeatureKind::Combine { target: BodyId(walls, 0), tools: vec![BodyId(cut, 0)], op: BodyOp::Cut, keep_tools: false });
+    let s = eng.recompute(&doc);
+    assert_eq!(s.errors(), 0, "{:?}", s.status);
+    assert!((solid(&s, BodyId(walls, 0)).volume - (800.0 - 32.0)).abs() < 1e-6);
+}

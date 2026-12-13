@@ -137,6 +137,7 @@ fn report(doc: &Document, scene: &Scene) {
                 b.id.to_string(),
                 b.name
             ),
+            SceneBodyKind::Sheet { area, .. } => println!("  {:<8} {:<12} surface, area {:.6} mm2", b.id.to_string(), b.name, area),
             SceneBodyKind::Mesh => println!(
                 "  {:<8} {:<12} mesh, {} triangles",
                 b.id.to_string(),

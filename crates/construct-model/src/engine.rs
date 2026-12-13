@@ -73,6 +73,8 @@ struct CacheEntry {
 #[derive(Debug, Clone)]
 pub enum SceneBodyKind {
     Solid { h: BodyH, mass: Option<MassProps> },
+    /// A surface body: faces with open edges, no volume.
+    Sheet { h: BodyH, area: f64 },
     Mesh,
 }
 
@@ -381,7 +383,11 @@ impl Engine {
                 id: *id,
                 name,
                 visible,
-                kind: SceneBodyKind::Solid { h: b.h, mass },
+                kind: if self.kernel.is_sheet(b.h) {
+                    SceneBodyKind::Sheet { h: b.h, area: mass.as_ref().map(|m| m.area).unwrap_or(0.0) }
+                } else {
+                    SceneBodyKind::Solid { h: b.h, mass }
+                },
                 mesh,
                 face_names,
                 edge_names,
@@ -1372,6 +1378,64 @@ impl Engine {
                 let segs: Vec<PSeg> = chain.iter().map(to_pseg).collect();
                 let b = st.bodies.get(body).ok_or_else(|| format!("body {body} is not available"))?.clone();
                 let out = self.kernel.rib(b.h, &sk.frame, &segs, t, *flip).map_err(ke)?;
+                let names = self.name(fid, &out, vec![&b.names])?;
+                st.bodies.insert(*body, BodyState { h: out.body, names });
+            }
+            FeatureKind::SurfaceExtrude { sketch, curves, distance, symmetric } => {
+                let d = Self::len(ev, distance)?;
+                let sk = st.sketches.get(sketch).ok_or_else(|| format!("sketch {sketch} is not available"))?.clone();
+                let chain = sk.sketch.chain(&all_if_empty(&sk.sketch, curves))?;
+                let segs: Vec<PSeg> = chain.iter().map(to_pseg).collect();
+                let (a, b) = if *symmetric { (-d.abs() / 2.0, d.abs() / 2.0) } else { (0.0, d) };
+                let out = self.kernel.sheet_extrude(&sk.frame, &segs, a, b).map_err(ke)?;
+                let names = self.name(fid, &out, vec![])?;
+                let id = Self::new_body_id(st, fid);
+                st.bodies.insert(id, BodyState { h: out.body, names });
+            }
+            FeatureKind::SurfaceRevolve { sketch, curves, axis, angle } => {
+                let sk = st.sketches.get(sketch).ok_or_else(|| format!("sketch {sketch} is not available"))?.clone();
+                let chain = sk.sketch.chain(&all_if_empty(&sk.sketch, curves))?;
+                let segs: Vec<PSeg> = chain.iter().map(to_pseg).collect();
+                let (o, d) = self.axis(axis, st, status)?;
+                let a = Self::ang(ev, angle)?;
+                if a.abs() < 1e-9 || a.abs() > std::f64::consts::TAU + 1e-9 {
+                    return Err("the revolve angle must be between 0 and 360 degrees".into());
+                }
+                let out = self.kernel.sheet_revolve(&sk.frame, &segs, o, if a < 0.0 { -d } else { d }, a.abs()).map_err(ke)?;
+                let names = self.name(fid, &out, vec![])?;
+                let id = Self::new_body_id(st, fid);
+                st.bodies.insert(id, BodyState { h: out.body, names });
+            }
+            FeatureKind::Patch { sketch, profiles } => {
+                let (frame, regions) = self.regions(st, *sketch, profiles)?;
+                let out = self.kernel.patch(&frame, &regions).map_err(ke)?;
+                let names = self.name(fid, &out, vec![])?;
+                let id = Self::new_body_id(st, fid);
+                st.bodies.insert(id, BodyState { h: out.body, names });
+            }
+            FeatureKind::Stitch { bodies, tolerance } => {
+                let tol = Self::len(ev, tolerance)?;
+                if bodies.is_empty() {
+                    return Err("pick the surfaces to stitch".into());
+                }
+                let mut hs = Vec::new();
+                let mut inputs = Vec::new();
+                for b in bodies {
+                    let s = st.bodies.get(b).ok_or_else(|| format!("body {b} is not available"))?.clone();
+                    hs.push(s.h);
+                    inputs.push(s.names.clone());
+                }
+                let (out, _solid) = self.kernel.stitch(&hs, tol).map_err(ke)?;
+                status.warnings.extend(out.warnings.iter().cloned());
+                let names = self.name(fid, &out, inputs.iter().map(|n| &**n).collect())?;
+                for b in &bodies[1..] {
+                    st.bodies.remove(b);
+                }
+                st.bodies.insert(bodies[0], BodyState { h: out.body, names });
+            }
+            FeatureKind::ReverseNormal { body } => {
+                let b = st.bodies.get(body).ok_or_else(|| format!("body {body} is not available"))?.clone();
+                let out = self.kernel.reverse(b.h).map_err(ke)?;
                 let names = self.name(fid, &out, vec![&b.names])?;
                 st.bodies.insert(*body, BodyState { h: out.body, names });
             }

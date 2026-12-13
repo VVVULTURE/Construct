@@ -146,6 +146,44 @@ impl OgeomSession {
         })
     }
 
+    /// The wire's own edges, tagged as the profile edges they came from.
+    fn through_weld(&self, w: &Built, tagged: &[(Shape, u32)]) -> Vec<(Shape, u32)> {
+        let mut out = Vec::new();
+        for (e, t) in tagged {
+            let mut any = false;
+            for m in w.history.modified(e).iter().chain(w.history.generated(e).iter()) {
+                out.push((m.clone(), *t));
+                any = true;
+            }
+            if !any {
+                out.push((e.clone(), *t));
+            }
+        }
+        out
+    }
+
+    /// Lineage of a sheet swept from tagged profile edges: each face from the edge that made it.
+    fn sheet_out(&mut self, built: Built, tagged: &[(Shape, u32)]) -> KResult<OpOut> {
+        let mut lineage = Lineage::default();
+        for f in self.faces_of(&built.shape)? {
+            let key = SameKey(f.clone());
+            let parents: Vec<Parent> = tagged
+                .iter()
+                .filter(|(e, _)| built.history.generated(e).iter().any(|m| SameKey(m.clone()) == key))
+                .map(|(_, t)| Parent::ProfileSeg(*t))
+                .collect();
+            let h = self.intern(&f);
+            lineage.faces.push((h, parents));
+        }
+        let body = self.intern_body(&built.shape)?;
+        Ok(OpOut { body, lineage, warnings: vec![] })
+    }
+
+    /// True when the shape holds a solid anywhere inside (a compound of solids).
+    fn has_solid(&self, s: &Shape) -> bool {
+        explore_unique(&self.model, s, ShapeType::Solid).map(|v| !v.is_empty()).unwrap_or(false)
+    }
+
     fn body_faces_edges(
         &mut self,
         body: u32,
@@ -793,6 +831,11 @@ impl KernelSession for OgeomSession {
 
     fn mass(&self, body: BodyH) -> KResult<MassProps> {
         let s = self.shape(body)?;
+        if self.is_sheet(body) {
+            let sp = ogeom::algo::surface_properties(&self.model, s, Deflection::default(), T).map_err(err)?;
+            let (mn, mx) = self.bounds(body)?;
+            return Ok(MassProps { volume: 0.0, area: sp.mass, centroid: g(sp.centre), bbox_min: mn, bbox_max: mx, inertia: [[0.0; 3]; 3] });
+        }
         let vp = ogeom::algo::volume_properties(&self.model, s, Deflection::default(), T)
             .map_err(err)?;
         let sp = ogeom::algo::surface_properties(&self.model, s, Deflection::default(), T)
@@ -817,7 +860,14 @@ impl KernelSession for OgeomSession {
     fn check(&self, body: BodyH) -> KResult<Vec<String>> {
         let s = self.shape(body)?;
         let d = ogeom::algo::check(&self.model, s, T).map_err(err)?;
-        Ok(d.problems.iter().map(|p| format!("{p:?}")).collect())
+        let sheet = self.is_sheet(body);
+        Ok(d
+            .problems
+            .iter()
+            .map(|p| format!("{p:?}"))
+            // a surface is open by design
+            .filter(|t| !(sheet && t.contains("kind: Shell") && t.contains("shell is open")))
+            .collect())
     }
 
     fn tessellate(&mut self, body: BodyH, q: Quality) -> KResult<BodyMesh> {
@@ -1162,6 +1212,115 @@ impl KernelSession for OgeomSession {
         let built = ogeom::offset::make_thick_sheet(&mut self.model, &sheet, thickness, both_sides, T).map_err(err)?;
         let inf: Vec<(Shape, u32)> = fs.into_iter().zip(faces.iter().copied()).collect();
         self.finish(built, &inf, &[])
+    }
+
+    fn sheet_extrude(&mut self, plane: &Frame3, chain: &[PSeg], start: f64, end: f64) -> KResult<OpOut> {
+        if chain.is_empty() {
+            return Err(KernelError::Invalid("pick curves to extrude".into()));
+        }
+        if !(start.is_finite() && end.is_finite()) || (end - start).abs() < 1e-9 {
+            return Err(KernelError::Invalid("extrude distance must be non-zero".into()));
+        }
+        let (lo, hi) = if end > start { (start, end) } else { (end, start) };
+        let fr = plane.normalized();
+        let n = fr.z();
+        let base = fr.translated(n * lo);
+        let (edges, tagged) = self.loop_edges(&base, chain)?;
+        let w = ogeom::algo::make_wire_welded(&mut self.model, &edges, 1e-6, T).map_err(err)?;
+        let built = ogeom::algo::make_prism(&mut self.model, &w.shape, v3(n * (hi - lo)), T).map_err(err)?;
+        let tagged = self.through_weld(&w, &tagged);
+        self.sheet_out(built, &tagged)
+    }
+
+    fn sheet_revolve(&mut self, plane: &Frame3, chain: &[PSeg], axis_origin: DVec3, axis_dir: DVec3, angle: f64) -> KResult<OpOut> {
+        if chain.is_empty() {
+            return Err(KernelError::Invalid("pick curves to revolve".into()));
+        }
+        let fr = plane.normalized();
+        let (edges, tagged) = self.loop_edges(&fr, chain)?;
+        let w = ogeom::algo::make_wire_welded(&mut self.model, &edges, 1e-6, T).map_err(err)?;
+        let axis = Axis::new(p(axis_origin), dir(axis_dir)?);
+        let built = ogeom::algo::make_revolution(&mut self.model, &w.shape, axis, angle.abs(), T).map_err(err)?;
+        let tagged = self.through_weld(&w, &tagged);
+        self.sheet_out(built, &tagged)
+    }
+
+    fn patch(&mut self, plane: &Frame3, regions: &[PRegion]) -> KResult<OpOut> {
+        let (faces, _) = self.region_faces(&plane.normalized(), regions)?;
+        let shape = if faces.len() == 1 {
+            faces[0].clone()
+        } else {
+            ogeom::algo::make_shell(&mut self.model, &faces).map_err(err)?.shape
+        };
+        let mut lineage = Lineage::default();
+        for (i, f) in self.faces_of(&shape)?.iter().enumerate() {
+            let h = self.intern(f);
+            lineage.faces.push((h, vec![Parent::Role(if i == 0 { "patch".into() } else { format!("patch{i}") })]));
+        }
+        let body = self.intern_body(&shape)?;
+        Ok(OpOut { body, lineage, warnings: vec![] })
+    }
+
+    fn stitch(&mut self, bodies: &[BodyH], gap: f64) -> KResult<(OpOut, bool)> {
+        let mut faces = Vec::new();
+        let mut inf = Vec::new();
+        for b in bodies {
+            let (_, fs, _) = self.body_faces_edges(*b)?;
+            for (f, h) in fs {
+                faces.push(f.clone());
+                inf.push((f, h));
+            }
+        }
+        if faces.is_empty() {
+            return Err(KernelError::Invalid("pick bodies to stitch".into()));
+        }
+        let sewn = ogeom::algo::sew_within(&mut self.model, &faces, gap.max(0.0), T).map_err(err)?;
+        if sewn.shells.len() != 1 {
+            return Err(KernelError::Invalid(format!(
+                "the faces make {} separate pieces; stitch surfaces whose edges meet (or raise the tolerance)",
+                sewn.shells.len()
+            )));
+        }
+        let shell = sewn.shells[0].clone();
+        let closed = sewn.free_edges.is_empty() && ogeom::algo::is_shell_closed(&self.model, &shell).map_err(err)?;
+        let (shape, hist) = if closed {
+            let solid = ogeom::algo::make_solid(&mut self.model, &[shell]).map_err(err)?;
+            (solid.shape, sewn.history)
+        } else {
+            (shell, sewn.history)
+        };
+        let lineage = self.lineage(&shape, &hist, &inf, &[])?;
+        let body = self.intern_body(&shape)?;
+        let mut warnings = Vec::new();
+        if !closed {
+            warnings.push(format!("{} open edges remain: the result is a surface, not a solid", sewn.free_edges.len()));
+        }
+        Ok((OpOut { body, lineage, warnings }, closed))
+    }
+
+    fn reverse(&mut self, body: BodyH) -> KResult<OpOut> {
+        let (s, fs, _) = self.body_faces_edges(body)?;
+        let r = s.reversed();
+        let mut lineage = Lineage::default();
+        for f in self.faces_of(&r)? {
+            let h = self.intern(&f);
+            let key = SameKey(f.clone());
+            let parents = fs
+                .iter()
+                .filter(|(o, _)| SameKey(o.clone()) == key || SameKey(o.reversed()) == key)
+                .map(|(_, oh)| Parent::Face(*oh))
+                .collect();
+            lineage.faces.push((h, parents));
+        }
+        let body = self.intern_body(&r)?;
+        Ok(OpOut { body, lineage, warnings: vec![] })
+    }
+
+    fn is_sheet(&self, body: BodyH) -> bool {
+        match self.shape(body) {
+            Ok(s) => !matches!(self.model.kind_of(s), Ok(ShapeType::Solid) | Ok(ShapeType::CompSolid)) && !self.has_solid(s),
+            Err(_) => false,
+        }
     }
 
     fn offset_body(&mut self, body: BodyH, distance: f64, rounded: bool) -> KResult<OpOut> {

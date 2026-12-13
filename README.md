@@ -48,6 +48,7 @@ lists, honestly, which of the 169 researched capabilities exist: most do not yet
   built-in FFF slicer (perimeters, skins, infill, supports) that writes Marlin G-code.
 * **CAM**: 2.5D milling (area clearing, finishing, drilling) and laser/waterjet profile cutting,
   to G-code. No toolpath has been run on a machine yet.
+* **Surfaces**: surface extrude and revolve, planar patch, stitch into solids, reverse normal.
 * **Simulation**: linear static stress (voxel hex mesh, checked against beam theory), with
   materials, fixed faces, forces and pressures, displacement, von Mises and safety factor.
 * **Assembly**: joints between bodies (rigid, revolute, slider, cylindrical, planar, ball) and

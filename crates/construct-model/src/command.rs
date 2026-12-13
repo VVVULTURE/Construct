@@ -375,7 +375,11 @@ fn check_refs(doc: &Document, kind: &FeatureKind, at: usize) -> Result<(), Comma
         }
     }
     match kind {
-        FeatureKind::Extrude { sketch, .. } | FeatureKind::Revolve { sketch, .. } => {
+        FeatureKind::Extrude { sketch, .. }
+        | FeatureKind::Revolve { sketch, .. }
+        | FeatureKind::SurfaceExtrude { sketch, .. }
+        | FeatureKind::SurfaceRevolve { sketch, .. }
+        | FeatureKind::Patch { sketch, .. } => {
             if !matches!(
                 doc.feature(*sketch).map(|f| &f.kind),
                 Some(FeatureKind::Sketch { .. })
@@ -497,6 +501,10 @@ fn for_each_expr_mut(kind: &mut FeatureKind, f: &mut dyn FnMut(&mut String)) {
         }
         FeatureKind::Draft { angle, .. } => f(angle),
         FeatureKind::Rib { thickness, .. } => f(thickness),
+        FeatureKind::SurfaceExtrude { distance, .. } => f(distance),
+        FeatureKind::SurfaceRevolve { angle, .. } => f(angle),
+        FeatureKind::Stitch { tolerance, .. } => f(tolerance),
+        FeatureKind::Patch { .. } | FeatureKind::ReverseNormal { .. } => {}
         FeatureKind::ContourFlange { thickness, bend_radius, width, .. } => {
             f(thickness);
             f(bend_radius);

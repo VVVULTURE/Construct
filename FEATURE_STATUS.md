@@ -12,9 +12,9 @@ Last updated 2026-12-13, Construct 0.1.0.
 
 ## Summary
 
-* Not started: 77
+* Not started: 74
 * Tested: 47
-* Partially supported: 39
+* Partially supported: 42
 * Implemented: 3
 * Unsupported: 3
 
@@ -101,12 +101,12 @@ Last updated 2026-12-13, Construct 0.1.0.
 
 | ID | Feature | Research stage | Priority | Status | Notes |
 |---|---|---|---|---|---|
-| SF-01 | Surface extrude, revolve, sweep, loft, primitives | 3 | Essential | **Not started** |  |
-| SF-02 | Patch | 3 | Essential | **Not started** |  |
+| SF-01 | Surface extrude, revolve, sweep, loft, primitives | 3 | Essential | **Partially supported** | Surface extrude (one side or symmetric) and surface revolve from open or closed sketch chains, as sheet bodies with per-segment face names (tested: areas exact, names). No surface sweep/loft or surface primitives yet. |
+| SF-02 | Patch | 3 | Essential | **Partially supported** | Planar patch filling closed sketch profiles (tested). No patch over 3D edge loops (ogeom make_filling_n not wired yet). |
 | SF-03 | Ruled and boundary surfaces | 3 | Important | **Not started** |  |
 | SF-04 | Trim, untrim, extend | 3 | Essential | **Not started** |  |
 | SF-05 | Offset surface | 2 | Essential | **Partially supported** | Offset body: a whole solid grown or shrunk, with sharp (extended) or rounded joins (tested: exact 1698.44 / 512 / 1728 mm3 on a cube). No offset of surface faces. |
-| SF-06 | Stitch, unstitch, reverse normal | 3 | Essential | **Not started** |  |
+| SF-06 | Stitch, unstitch, reverse normal | 3 | Essential | **Partially supported** | Stitch with a tolerance (sew; a closed result becomes a solid that booleans accept — tested on a revolved cylinder and a six-face box), Reverse Normal. No Unstitch. |
 | SF-07 | Surface analysis | 3 | Important | **Not started** |  |
 
 ## Form (T-splines)

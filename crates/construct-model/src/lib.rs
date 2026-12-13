@@ -493,6 +493,40 @@ pub enum FeatureKind {
         body: BodyId,
         plane: PlaneRef,
     },
+    /// A surface (sheet body) swept from sketch curves along the sketch normal.
+    SurfaceExtrude {
+        sketch: FeatureId,
+        /// Curve ids in the sketch; empty means every curve.
+        #[serde(default)]
+        curves: Vec<u32>,
+        distance: String,
+        #[serde(default)]
+        symmetric: bool,
+    },
+    /// A surface swept from sketch curves about an axis in the sketch plane.
+    SurfaceRevolve {
+        sketch: FeatureId,
+        #[serde(default)]
+        curves: Vec<u32>,
+        axis: AxisRef,
+        angle: String,
+    },
+    /// Flat surfaces filling closed sketch profiles.
+    Patch {
+        sketch: FeatureId,
+        #[serde(default)]
+        profiles: Vec<String>,
+    },
+    /// Sews surfaces (and solids' faces) along edges that meet within `tolerance` into one
+    /// body; a closed result becomes a solid. The first body keeps the result.
+    Stitch {
+        bodies: Vec<BodyId>,
+        tolerance: String,
+    },
+    /// Turns a body's faces round (surface normal direction).
+    ReverseNormal {
+        body: BodyId,
+    },
     /// A thin wall grown from an open chain of sketch curves until it meets the body (Rib).
     Rib {
         body: BodyId,
@@ -636,6 +670,11 @@ impl FeatureKind {
             FeatureKind::Split { .. } => "Split Body",
             FeatureKind::Scale { .. } => "Scale",
             FeatureKind::Rib { .. } => "Rib",
+            FeatureKind::SurfaceExtrude { .. } => "Surface Extrude",
+            FeatureKind::SurfaceRevolve { .. } => "Surface Revolve",
+            FeatureKind::Patch { .. } => "Patch",
+            FeatureKind::Stitch { .. } => "Stitch",
+            FeatureKind::ReverseNormal { .. } => "Reverse Normal",
             FeatureKind::ContourFlange { .. } => "Contour Flange",
             FeatureKind::Unfold { .. } => "Unfold",
             FeatureKind::Pipe { .. } => "Pipe",
@@ -709,6 +748,10 @@ impl FeatureKind {
             }
             FeatureKind::Draft { angle, .. } => v.push(angle),
             FeatureKind::Rib { thickness, .. } => v.push(thickness),
+            FeatureKind::SurfaceExtrude { distance, .. } => v.push(distance),
+            FeatureKind::SurfaceRevolve { angle, .. } => v.push(angle),
+            FeatureKind::Stitch { tolerance, .. } => v.push(tolerance),
+            FeatureKind::Patch { .. } | FeatureKind::ReverseNormal { .. } => {}
             FeatureKind::ContourFlange { thickness, bend_radius, width, .. } => v.extend([thickness.as_str(), bend_radius, width]),
             FeatureKind::Unfold { k_factor, .. } => v.push(k_factor),
             FeatureKind::Thicken { thickness, .. } => v.push(thickness),
@@ -903,6 +946,17 @@ impl FeatureKind {
             FeatureKind::Rib { body, sketch, .. } => {
                 d.insert(body.0);
                 d.insert(*sketch);
+            }
+            FeatureKind::SurfaceExtrude { sketch, .. } | FeatureKind::Patch { sketch, .. } => {
+                d.insert(*sketch);
+            }
+            FeatureKind::SurfaceRevolve { sketch, axis: a, .. } => {
+                d.insert(*sketch);
+                axis(a, &mut d);
+            }
+            FeatureKind::Stitch { bodies, .. } => d.extend(bodies.iter().map(|b| b.0)),
+            FeatureKind::ReverseNormal { body } => {
+                d.insert(body.0);
             }
             FeatureKind::ContourFlange { sketch, targets, .. } => {
                 d.insert(*sketch);

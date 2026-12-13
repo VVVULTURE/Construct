@@ -849,6 +849,23 @@ impl App {
                     self.open_dialog(FeatureKind::Sweep { sketch: prof, profiles: vec![], path: PathRef { sketch: path, curves: vec![] }, op: BodyOp::NewBody, targets: vec![] }, Field::Profiles);
                 }
             }
+            "surf_extrude" => match self.last_sketch() {
+                Some(sk) => self.open_dialog(FeatureKind::SurfaceExtrude { sketch: sk, curves: vec![], distance: "20 mm".into(), symmetric: false }, Field::None),
+                None => self.error("Surface extrude needs a sketch."),
+            },
+            "surf_revolve" => match self.last_sketch() {
+                Some(sk) => self.open_dialog(FeatureKind::SurfaceRevolve { sketch: sk, curves: vec![], axis: AxisRef::Origin(OriginAxis::Z), angle: "360 deg".into() }, Field::None),
+                None => self.error("Surface revolve needs a sketch."),
+            },
+            "patch" => match self.last_sketch() {
+                Some(sk) => self.open_dialog(FeatureKind::Patch { sketch: sk, profiles: vec![] }, Field::Profiles),
+                None => self.error("Patch needs a sketch with a closed profile."),
+            },
+            "stitch" => self.open_dialog(FeatureKind::Stitch { bodies: self.sel_bodies(), tolerance: "0.01 mm".into() }, Field::Bodies),
+            "reverse" => match self.sel_bodies().first().copied() {
+                Some(b) => self.open_dialog(FeatureKind::ReverseNormal { body: b }, Field::Body),
+                None => self.error("Select a surface body first."),
+            },
             "rib" => match (self.last_sketch(), self.sel_bodies().first().copied().or_else(|| self.scene.as_ref().and_then(|s| s.bodies.first().map(|b| b.id)))) {
                 (Some(sk), Some(body)) => self.open_dialog(FeatureKind::Rib { body, sketch: sk, curves: vec![], thickness: "2 mm".into(), flip: false }, Field::Body),
                 _ => self.error("Rib needs a body and a sketch with an open line or chain across it."),
@@ -984,7 +1001,10 @@ impl App {
                     FeatureKind::Move { .. }
                     | FeatureKind::Mirror { .. }
                     | FeatureKind::Pattern { .. }
-                    | FeatureKind::Scale { .. } => Field::Bodies,
+                    | FeatureKind::Scale { .. }
+                    | FeatureKind::Stitch { .. } => Field::Bodies,
+                    FeatureKind::Patch { .. } => Field::Profiles,
+                    FeatureKind::ReverseNormal { .. } => Field::Body,
                     FeatureKind::Draft { .. } | FeatureKind::PressPull { .. } | FeatureKind::DeleteFace { .. } => Field::Faces,
                     FeatureKind::Thread { .. } => Field::Face,
                     FeatureKind::Split { .. } => Field::PlaneFace,
@@ -1144,7 +1164,8 @@ impl App {
                 }
                 | FeatureKind::Coil {
                     sketch, profiles, ..
-                },
+                }
+                | FeatureKind::Patch { sketch, profiles },
                 Field::Profiles,
             ) => {
                 let Some(sc) = scene else { return };
@@ -1333,7 +1354,7 @@ impl App {
                     *face = FaceRef { body, name, hint: Some(hint) };
                 }
             }
-            (FeatureKind::Scale { bodies, .. }, Field::Bodies) => {
+            (FeatureKind::Scale { bodies, .. } | FeatureKind::Stitch { bodies, .. }, Field::Bodies) => {
                 if let Some(b) = body_of(&sel) {
                     toggle(bodies, b);
                 }
@@ -1350,7 +1371,7 @@ impl App {
                     *body = b;
                 }
             }
-            (FeatureKind::Split { body, .. } | FeatureKind::Rib { body, .. } | FeatureKind::OffsetBody { body, .. }, Field::Body) => {
+            (FeatureKind::Split { body, .. } | FeatureKind::Rib { body, .. } | FeatureKind::OffsetBody { body, .. } | FeatureKind::ReverseNormal { body }, Field::Body) => {
                 if let Some(b) = body_of(&sel) {
                     *body = b;
                 }
@@ -1587,7 +1608,8 @@ impl App {
             }
             | FeatureKind::Coil {
                 sketch, profiles, ..
-            } = &d.kind
+            }
+            | FeatureKind::Patch { sketch, profiles } = &d.kind
                 && let Some(ss) = s.sketches.get(sketch)
             {
                 for r in &ss.regions {
@@ -1709,7 +1731,8 @@ impl App {
             }
             FeatureKind::Thread { face, .. } | FeatureKind::Unfold { face, .. } => face.body == body && face.name == name,
             FeatureKind::Split { body: b, .. } => *b == body,
-            FeatureKind::Scale { bodies, .. } => bodies.contains(&body),
+            FeatureKind::Scale { bodies, .. } | FeatureKind::Stitch { bodies, .. } => bodies.contains(&body),
+            FeatureKind::ReverseNormal { body: b } => *b == body,
             _ => false,
         })
     }
@@ -2558,6 +2581,30 @@ impl App {
                         changed |= sketch_combo(ui, &mut path.sketch, &sketches);
                         changed |= op_combo(ui, op);
                     }
+                    FeatureKind::SurfaceExtrude { sketch, curves, distance, symmetric } => {
+                        changed |= sketch_combo(ui, sketch, &sketches);
+                        ui.label(format!("Curves: {}", if curves.is_empty() { "all".to_string() } else { curves.len().to_string() }));
+                        changed |= expr_field(ui, "Distance", distance, sc, Dim::LENGTH);
+                        changed |= ui.checkbox(symmetric, "Symmetric").changed();
+                    }
+                    FeatureKind::SurfaceRevolve { sketch, curves, axis, angle } => {
+                        changed |= sketch_combo(ui, sketch, &sketches);
+                        ui.label(format!("Curves: {}", if curves.is_empty() { "all".to_string() } else { curves.len().to_string() }));
+                        changed |= axis_ui(ui, axis, &mut d.field);
+                        changed |= expr_field(ui, "Angle", angle, sc, Dim::ANGLE);
+                    }
+                    FeatureKind::Patch { sketch, profiles } => {
+                        changed |= sketch_combo(ui, sketch, &sketches);
+                        field_btn(ui, Field::Profiles, format!("Profiles: {}", if profiles.is_empty() { "all".into() } else { profiles.len().to_string() }), &mut d);
+                    }
+                    FeatureKind::Stitch { bodies, tolerance } => {
+                        field_btn(ui, Field::Bodies, format!("Surfaces: {}", bodies.len()), &mut d);
+                        changed |= expr_field(ui, "Tolerance", tolerance, sc, Dim::LENGTH);
+                        ui.label(RichText::new("A closed result becomes a solid.").weak().small());
+                    }
+                    FeatureKind::ReverseNormal { body } => {
+                        field_btn(ui, Field::Body, format!("Body: {}", body_label(body)), &mut d);
+                    }
                     FeatureKind::Rib { body, sketch, curves, thickness, flip } => {
                         field_btn(ui, Field::Body, format!("Body: {}", body_label(body)), &mut d);
                         changed |= sketch_combo(ui, sketch, &sketches);
@@ -2971,6 +3018,9 @@ impl App {
                             if matches!(b.kind, SceneBodyKind::Mesh) {
                                 label.push_str(" (mesh)");
                             }
+                            if matches!(b.kind, SceneBodyKind::Sheet { .. }) {
+                                label.push_str(" (surface)");
+                            }
                             if !b.problems.is_empty() {
                                 label.push_str(" (!)");
                             }
@@ -3084,6 +3134,9 @@ impl App {
                 Sel::Body(b) => {
                     if let Some(body) = s.body(*b) {
                         ui.strong(&body.name);
+                        if let SceneBodyKind::Sheet { area, .. } = &body.kind {
+                            ui.label(format!("Surface, area {area:.4} mm²"));
+                        }
                         if let SceneBodyKind::Solid { mass: Some(m), .. } = &body.kind {
                             ui.label(format!("Volume {:.4} mm³", m.volume));
                             ui.label(format!("Area {:.4} mm²", m.area));
@@ -3789,6 +3842,11 @@ impl App {
                 ("Coil", "coil", "Helical sweep"),
                 ("Pipe", "pipe", "Tube along a path"),
                 ("Rib", "rib", "Wall from an open sketch chain"),
+                ("Surface Extrude", "surf_extrude", "Surface from sketch curves"),
+                ("Surface Revolve", "surf_revolve", "Surface turned from sketch curves"),
+                ("Patch", "patch", "Flat surface filling a profile"),
+                ("Stitch", "stitch", "Sew surfaces; closed ones become solids"),
+                ("Reverse Normal", "reverse", "Flip a surface's normals"),
                 ("Flange", "flange", "Sheet metal contour flange"),
                 ("Axis", "axis", "Construction axis"),
                 ("Plane at angle", "plane_angle", "Plane through an axis at an angle"),

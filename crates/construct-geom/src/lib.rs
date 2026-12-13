@@ -451,6 +451,32 @@ pub trait KernelSession: Send {
     }
     /// Lays a bent sheet flat about one of its planar faces, bends straightened at the neutral
     /// radius r + k·t. Returns the flat body and each bend's two tangent lines (world points).
+    /// A sheet (surface body) swept from a chain of curves along the plane normal, from
+    /// `start` to `end`.
+    fn sheet_extrude(&mut self, _plane: &Frame3, _chain: &[PSeg], _start: f64, _end: f64) -> KResult<OpOut> {
+        Err(KernelError::Unsupported("surface extrude".into()))
+    }
+    /// A sheet swept from a chain of curves about an axis.
+    fn sheet_revolve(&mut self, _plane: &Frame3, _chain: &[PSeg], _axis_origin: DVec3, _axis_dir: DVec3, _angle: f64) -> KResult<OpOut> {
+        Err(KernelError::Unsupported("surface revolve".into()))
+    }
+    /// Flat sheet faces filling closed profiles.
+    fn patch(&mut self, _plane: &Frame3, _regions: &[PRegion]) -> KResult<OpOut> {
+        Err(KernelError::Unsupported("patch".into()))
+    }
+    /// Sews the faces of several bodies along edges that meet within `gap`; a closed result
+    /// becomes a solid (the flag says which).
+    fn stitch(&mut self, _bodies: &[BodyH], _gap: f64) -> KResult<(OpOut, bool)> {
+        Err(KernelError::Unsupported("stitch".into()))
+    }
+    /// The body with every face's normal turned round.
+    fn reverse(&mut self, _body: BodyH) -> KResult<OpOut> {
+        Err(KernelError::Unsupported("reverse normal".into()))
+    }
+    /// True when the body is a sheet (surface) rather than a closed solid.
+    fn is_sheet(&self, _body: BodyH) -> bool {
+        false
+    }
     fn unfold(&mut self, _body: BodyH, _fixed_face: FaceH, _k_factor: f64) -> KResult<(OpOut, Vec<FlatBend>)> {
         Err(KernelError::Unsupported("sheet metal unfold".into()))
     }
