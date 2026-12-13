@@ -13,8 +13,8 @@ Last updated 2026-12-13, Construct 0.1.0.
 ## Summary
 
 * Not started: 98
-* Tested: 38
-* Partially supported: 27
+* Tested: 39
+* Partially supported: 26
 * Implemented: 3
 * Unsupported: 3
 
@@ -51,7 +51,7 @@ Last updated 2026-12-13, Construct 0.1.0.
 
 | ID | Feature | Research stage | Priority | Status | Notes |
 |---|---|---|---|---|---|
-| CP-04 | Construction planes, axes, points and UCS | 1 | Critical | **Partially supported** | Offset construction planes from origin planes or faces (tested). No axes, points, angled/midplane planes or UCS. |
+| CP-04 | Construction planes, axes, points and UCS | 1 | Critical | **Tested** | Construction planes: offset, through three points, at an angle about an axis, midplane of parallel planes; construction axes: two points, along an edge/axis, where two planes meet; all usable by features (tested). No construction points. |
 | CP-01 | Components, bodies and occurrences | 1 | Critical | **Partially supported** | Multiple bodies with names, visibility, colour. No components or occurrences yet. |
 | CP-02 | Timeline and dependency recompute | 2 | Critical | **Tested** | Ordered timeline, suppress, rollback, reorder, cascade delete, incremental recompute with prefix reuse; failures don't stop later features. |
 | CP-03 | Derive and external references | 4 | Important | **Not started** |  |
@@ -65,7 +65,7 @@ Last updated 2026-12-13, Construct 0.1.0.
 
 | ID | Feature | Research stage | Priority | Status | Notes |
 |---|---|---|---|---|---|
-| SO-01 | Extrude | 2 | Critical | **Tested** | One side, symmetric, two sides; new/join/cut/intersect; profile picking; taper angle (frustum volume test). No to-object or thin extrude. |
+| SO-01 | Extrude | 2 | Critical | **Tested** | One side, symmetric, two sides, to a face (parametric: follows the target); new/join/cut/intersect; taper angle (tested). No thin extrude. |
 | SO-02 | Revolve | 2 | Critical | **Tested** | Revolve about origin axes, sketch lines or edges; ring volume matches analytic. |
 | SO-03 | Sweep | 2 | Essential | **Tested** | Profile along a chain of sketch lines/arcs (ogeom pipe shell); volume matches Pappus within 1e-4 (`loft_sweep_coil_thread_features`). No guide rails, twist or scaling. |
 | SO-04 | Loft | 3 | Essential | **Tested** | Ruled or smooth loft through 2+ single-profile sketches; ruled frustum volume exact. Outer loops only; no rails or centreline. |

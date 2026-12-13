@@ -889,6 +889,27 @@ impl KernelSession for OgeomSession {
         Ok(OpOut { body, lineage, warnings: vec![] })
     }
 
+    fn extrude_to_faces(&mut self, plane: &Frame3, regions: &[PRegion], limits: &[FaceH], reverse: bool, taper: f64) -> KResult<OpOut> {
+        if limits.is_empty() {
+            return Err(KernelError::Invalid("pick the face to extrude to".into()));
+        }
+        let fr = plane.normalized();
+        let n = if reverse { -fr.z() } else { fr.z() };
+        let (faces, tags) = self.region_faces(&fr, regions)?;
+        let lim: Vec<Shape> = limits.iter().map(|h| self.shape(*h).cloned()).collect::<KResult<_>>()?;
+        let mut solids = Vec::new();
+        let mut hists = Vec::new();
+        for f in &faces {
+            let b = ogeom::offset::make_prism_until_tapered(&mut self.model, f, dir(n)?, -taper, &lim, 0.0, T).map_err(err)?;
+            solids.push(b.shape);
+            hists.push(b.history);
+        }
+        let fused = self.fuse_all(solids)?;
+        let lineage = self.classify_sweep(&fused, &hists, &tags, (fr.origin, n), None)?;
+        let body = self.intern_body(&fused)?;
+        Ok(OpOut { body, lineage, warnings: vec![] })
+    }
+
     fn draft(&mut self, body: BodyH, faces: &[FaceH], neutral: &Frame3, pull: DVec3, angle: f64) -> KResult<OpOut> {
         if faces.is_empty() {
             return Err(KernelError::Invalid("no faces to draft".into()));

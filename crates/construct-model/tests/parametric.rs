@@ -1041,3 +1041,66 @@ fn contour_flange_and_unfold() {
     assert!((ext[0] - t).abs() < 1e-6 && (ext[1] - w).abs() < 1e-6, "{ext:?}");
     assert!((ext[2] - (straight + bend * (r + 0.44 * t))).abs() < 1e-6, "{ext:?}");
 }
+
+#[test]
+fn extrude_up_to_a_face() {
+    let mut doc = Document::new("to face");
+    let mut h = History::new();
+    // a slab floating at z 30..40, its underside tilted by a 10 degree draft about y
+    let slab = add(&mut doc, &mut h, bx("40", "40", "10", ["-20", "-20", "30"]));
+    let mut s = Sketch2d::default();
+    s.add_circle([0.0, 0.0], 5.0);
+    let sk = sketch_on(&mut doc, &mut h, PlaneRef::Origin(OriginPlane::XY), s);
+    let ex = add(&mut doc, &mut h, FeatureKind::Extrude {
+        sketch: sk,
+        profiles: vec![],
+        extent: Extent::ToFace { face: FaceRef { body: BodyId(slab, 0), name: format!("{slab}:-z"), hint: None }, reverse: false },
+        op: BodyOp::NewBody,
+        targets: vec![],
+        taper: String::new(),
+    });
+    let mut eng = engine();
+    let sc = eng.recompute(&doc);
+    assert_eq!(sc.errors(), 0, "{:?}", sc.status);
+    let v = solid(&sc, BodyId(ex, 0)).volume;
+    assert!((v - PI * 25.0 * 30.0).abs() < 1e-6, "{v}");
+    // the limit moves with the slab: raise it 10
+    let f = doc.features.iter().position(|f| f.id == slab).unwrap();
+    let mut k = doc.features[f].kind.clone();
+    if let FeatureKind::Primitive { origin, .. } = &mut k {
+        origin[2] = "40".into();
+    }
+    h.apply(&mut doc, &Command::EditFeature { id: slab, kind: k }).unwrap();
+    let sc = eng.recompute(&doc);
+    assert!((solid(&sc, BodyId(ex, 0)).volume - PI * 25.0 * 40.0).abs() < 1e-6);
+}
+
+#[test]
+fn construction_axes_and_planes() {
+    let mut doc = Document::new("construction");
+    let mut h = History::new();
+    let s3 = |a: f64, b: f64, c: f64| [a.to_string(), b.to_string(), c.to_string()];
+    // the Z axis as where XZ and YZ meet; revolve an XZ rectangle about it
+    let ax = add(&mut doc, &mut h, FeatureKind::ConstructionAxis { def: AxisDef::PlanesIntersect(PlaneRef::Origin(OriginPlane::XZ), PlaneRef::Origin(OriginPlane::YZ)) });
+    let mut s = Sketch2d::default();
+    s.add_rectangle([5.0, 0.0], [10.0, 10.0]);
+    let sk = sketch_on(&mut doc, &mut h, PlaneRef::Origin(OriginPlane::XZ), s);
+    let rv = add(&mut doc, &mut h, FeatureKind::Revolve { sketch: sk, profiles: vec![], axis: AxisRef::Construction(ax), angle: "360 deg".into(), op: BodyOp::NewBody, targets: vec![] });
+    // a plane through three points at z = 50, and a plane midway between it and XY
+    let p3 = add(&mut doc, &mut h, FeatureKind::ConstructionPlaneBy { def: PlaneDef::ThreePoints(s3(0.0, 0.0, 50.0), s3(1.0, 0.0, 50.0), s3(0.0, 1.0, 50.0)) });
+    let mid = add(&mut doc, &mut h, FeatureKind::ConstructionPlaneBy { def: PlaneDef::Midplane(PlaneRef::Origin(OriginPlane::XY), PlaneRef::Construction(p3)) });
+    // an axis through two points along x at y = 30, and a plane through it at 90 degrees from XY
+    let ax2 = add(&mut doc, &mut h, FeatureKind::ConstructionAxis { def: AxisDef::TwoPoints(s3(0.0, 30.0, 0.0), s3(10.0, 30.0, 0.0)) });
+    let ang = add(&mut doc, &mut h, FeatureKind::ConstructionPlaneBy { def: PlaneDef::AtAngle { axis: AxisRef::Construction(ax2), reference: PlaneRef::Origin(OriginPlane::XY), angle: "90 deg".into() } });
+    let mut eng = engine();
+    let sc = eng.recompute(&doc);
+    assert_eq!(sc.errors(), 0, "{:?}", sc.status);
+    assert!((solid(&sc, BodyId(rv, 0)).volume - PI * 75.0 * 10.0).abs() < 1e-6);
+    let (o, d) = sc.axes[&ax];
+    assert!(o.length() < 1e-9 && (d.z.abs() - 1.0).abs() < 1e-12);
+    assert!((sc.planes[&p3].origin.z - 50.0).abs() < 1e-12 && sc.planes[&p3].z().z.abs() > 1.0 - 1e-12);
+    assert!((sc.planes[&mid].origin.z - 25.0).abs() < 1e-12);
+    // the angled plane contains the axis (y = 30, any x) and stands vertical: normal along ±y
+    let fr = sc.planes[&ang];
+    assert!((fr.origin.y - 30.0).abs() < 1e-12 && fr.z().normalize().y.abs() > 1.0 - 1e-9, "{fr:?}");
+}

@@ -398,6 +398,11 @@ pub trait KernelSession: Send {
     fn section_view(&mut self, _body: BodyH, _plane: &Frame3) -> KResult<(Vec<Vec<DVec2>>, Vec<ViewCurve>)> {
         Err(KernelError::Unsupported("section view".into()))
     }
+    /// Extrude along the sketch normal (or against it, `reverse`) until each profile line meets
+    /// one of the limit faces.
+    fn extrude_to_faces(&mut self, _plane: &Frame3, _regions: &[PRegion], _limits: &[FaceH], _reverse: bool, _taper: f64) -> KResult<OpOut> {
+        Err(KernelError::Unsupported("extrude to object".into()))
+    }
     /// Lays a bent sheet flat about one of its planar faces, bends straightened at the neutral
     /// radius r + k·t. Returns the flat body and each bend's two tangent lines (world points).
     fn unfold(&mut self, _body: BodyH, _fixed_face: FaceH, _k_factor: f64) -> KResult<(OpOut, Vec<FlatBend>)> {

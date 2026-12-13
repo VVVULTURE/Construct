@@ -20,6 +20,8 @@ Every push to `main` publishes a GitHub Release, versioned `<crate version>.<bui
 * Pipe (solid or hollow) and Rib.
 * Physical materials (23 with densities): mass and inertia tensor in the inspector.
 
+* Extrude up to a face (follows the target when it moves).
+* Construction axes (two points, along an edge, two planes) and more construction planes (three points, at an angle, midplane).
 * Sheet metal: Contour Flange and Unfold (flat pattern with K-factor).
 
 ### Drawings

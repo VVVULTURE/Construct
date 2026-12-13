@@ -103,6 +103,29 @@ pub enum AxisRef {
     },
     /// A straight edge, or the axis of a circular edge.
     Edge(EdgeRef),
+    /// A construction axis feature.
+    Construction(FeatureId),
+}
+
+/// How a construction axis is defined.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum AxisDef {
+    TwoPoints([String; 3], [String; 3]),
+    /// A copy of another axis (an edge, a cylinder's axis through its circular edge, a sketch line).
+    Along(AxisRef),
+    /// Where two planes meet.
+    PlanesIntersect(PlaneRef, PlaneRef),
+}
+
+/// More ways to place a construction plane.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum PlaneDef {
+    ThreePoints([String; 3], [String; 3], [String; 3]),
+    /// A plane through `axis`, turned `angle` from `reference` (which must contain the axis
+    /// direction... or be any plane: the angle is measured from its projection).
+    AtAngle { axis: AxisRef, reference: PlaneRef, angle: String },
+    /// Halfway between two parallel planes (or the bisector of two meeting ones).
+    Midplane(PlaneRef, PlaneRef),
 }
 
 /// What a solid feature does with its result.
@@ -147,6 +170,8 @@ pub enum Extent {
     Symmetric(String),
     /// Two independent distances: along the normal and against it.
     TwoSides(String, String),
+    /// Until the profile meets a face (of any body), along the normal or against it.
+    ToFace { face: FaceRef, reverse: bool },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -225,6 +250,12 @@ pub enum FeatureKind {
     ConstructionPlane {
         base: PlaneRef,
         offset: String,
+    },
+    ConstructionPlaneBy {
+        def: PlaneDef,
+    },
+    ConstructionAxis {
+        def: AxisDef,
     },
     Primitive {
         kind: PrimitiveKind,
@@ -434,7 +465,8 @@ impl FeatureKind {
     pub fn type_name(&self) -> &'static str {
         match self {
             FeatureKind::Sketch { .. } => "Sketch",
-            FeatureKind::ConstructionPlane { .. } => "Plane",
+            FeatureKind::ConstructionPlane { .. } | FeatureKind::ConstructionPlaneBy { .. } => "Plane",
+            FeatureKind::ConstructionAxis { .. } => "Axis",
             FeatureKind::Primitive { kind, .. } => match kind {
                 PrimitiveKind::Box { .. } => "Box",
                 PrimitiveKind::Cylinder { .. } => "Cylinder",
@@ -483,6 +515,16 @@ impl FeatureKind {
                 );
             }
             FeatureKind::ConstructionPlane { offset, .. } => v.push(offset),
+            FeatureKind::ConstructionPlaneBy { def } => match def {
+                PlaneDef::ThreePoints(a, b, c) => v.extend(a.iter().chain(b).chain(c).map(|s| s.as_str())),
+                PlaneDef::AtAngle { angle, .. } => v.push(angle),
+                PlaneDef::Midplane(..) => {}
+            },
+            FeatureKind::ConstructionAxis { def } => {
+                if let AxisDef::TwoPoints(a, b) = def {
+                    v.extend(a.iter().chain(b).map(|s| s.as_str()));
+                }
+            }
             FeatureKind::Primitive { kind, origin, .. } => {
                 match kind {
                     PrimitiveKind::Box { x, y, z } => v.extend([x.as_str(), y, z]),
@@ -499,6 +541,7 @@ impl FeatureKind {
                 match extent {
                     Extent::Distance(d) | Extent::Symmetric(d) => v.push(d),
                     Extent::TwoSides(a, b) => v.extend([a.as_str(), b]),
+                    Extent::ToFace { .. } => {}
                 }
                 if !taper.is_empty() {
                     v.push(taper);
@@ -578,10 +621,32 @@ impl FeatureKind {
             AxisRef::Edge(e) => {
                 d.insert(e.body.0);
             }
+            AxisRef::Construction(id) => {
+                d.insert(*id);
+            }
         };
         match self {
             FeatureKind::Sketch { plane: p, .. } => plane(p, &mut d),
             FeatureKind::ConstructionPlane { base, .. } => plane(base, &mut d),
+            FeatureKind::ConstructionPlaneBy { def } => match def {
+                PlaneDef::ThreePoints(..) => {}
+                PlaneDef::AtAngle { axis: a, reference, .. } => {
+                    axis(a, &mut d);
+                    plane(reference, &mut d);
+                }
+                PlaneDef::Midplane(p, q) => {
+                    plane(p, &mut d);
+                    plane(q, &mut d);
+                }
+            },
+            FeatureKind::ConstructionAxis { def } => match def {
+                AxisDef::TwoPoints(..) => {}
+                AxisDef::Along(a) => axis(a, &mut d),
+                AxisDef::PlanesIntersect(p, q) => {
+                    plane(p, &mut d);
+                    plane(q, &mut d);
+                }
+            },
             FeatureKind::Primitive {
                 plane: p, targets, ..
             } => {
@@ -589,10 +654,13 @@ impl FeatureKind {
                 d.extend(targets.iter().map(|b| b.0));
             }
             FeatureKind::Extrude {
-                sketch, targets, ..
+                sketch, targets, extent, ..
             } => {
                 d.insert(*sketch);
                 d.extend(targets.iter().map(|b| b.0));
+                if let Extent::ToFace { face, .. } = extent {
+                    d.insert(face.body.0);
+                }
             }
             FeatureKind::Revolve {
                 sketch,

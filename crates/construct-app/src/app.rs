@@ -777,6 +777,19 @@ impl App {
                 (Some(sk), Some(body)) => self.open_dialog(FeatureKind::Rib { body, sketch: sk, curves: vec![], thickness: "2 mm".into(), flip: false }, Field::Body),
                 _ => self.error("Rib needs a body and a sketch with an open line or chain across it."),
             },
+            "axis" => self.open_dialog(FeatureKind::ConstructionAxis { def: AxisDef::PlanesIntersect(PlaneRef::Origin(OriginPlane::XZ), PlaneRef::Origin(OriginPlane::YZ)) }, Field::None),
+            "plane_angle" => self.open_dialog(
+                FeatureKind::ConstructionPlaneBy { def: PlaneDef::AtAngle { axis: AxisRef::Origin(OriginAxis::Z), reference: PlaneRef::Origin(OriginPlane::XZ), angle: "45 deg".into() } },
+                Field::AxisEdge,
+            ),
+            "plane_3pt" => self.open_dialog(
+                FeatureKind::ConstructionPlaneBy { def: PlaneDef::ThreePoints(z3(), ["10".into(), "0".into(), "0".into()], ["0".into(), "10".into(), "0".into()]) },
+                Field::None,
+            ),
+            "midplane" => self.open_dialog(
+                FeatureKind::ConstructionPlaneBy { def: PlaneDef::Midplane(PlaneRef::Origin(OriginPlane::XY), PlaneRef::Origin(OriginPlane::XY)) },
+                Field::PlaneFace,
+            ),
             "flange" => match self.last_sketch() {
                 Some(sk) => self.open_dialog(FeatureKind::ContourFlange { sketch: sk, curves: vec![], thickness: "1.5 mm".into(), bend_radius: "1.5 mm".into(), width: "20 mm".into(), flip: false, op: BodyOp::NewBody, targets: vec![] }, Field::None),
                 None => self.error("Contour Flange needs a sketch with an open chain of lines."),
@@ -1152,6 +1165,24 @@ impl App {
                     });
                 }
             }
+            (
+                FeatureKind::ConstructionPlaneBy { def: PlaneDef::Midplane(plane, _) }
+                | FeatureKind::ConstructionAxis { def: AxisDef::PlanesIntersect(plane, _) },
+                Field::PlaneFace,
+            ) => {
+                if let Some(Sel::Face { body, name, hint }) = sel {
+                    *plane = PlaneRef::Face(FaceRef { body, name, hint: Some(hint) });
+                }
+            }
+            (
+                FeatureKind::ConstructionAxis { def: AxisDef::Along(axis) }
+                | FeatureKind::ConstructionPlaneBy { def: PlaneDef::AtAngle { axis, .. } },
+                Field::AxisEdge,
+            ) => {
+                if let Some(Sel::Edge { body, name, hint }) = sel {
+                    *axis = AxisRef::Edge(EdgeRef { body, name, hint: Some(hint) });
+                }
+            }
             (FeatureKind::Revolve { axis, .. }, Field::AxisEdge)
             | (
                 FeatureKind::Pattern {
@@ -1176,6 +1207,11 @@ impl App {
                         }
                         None => faces.push(FaceRef { body, name, hint: Some(hint) }),
                     }
+                }
+            }
+            (FeatureKind::Extrude { extent: Extent::ToFace { face, .. }, .. }, Field::Face) => {
+                if let Some(Sel::Face { body, name, hint }) = sel {
+                    *face = FaceRef { body, name, hint: Some(hint) };
                 }
             }
             (FeatureKind::Thread { face, .. } | FeatureKind::Unfold { face, .. }, Field::Face) => {
@@ -1675,6 +1711,12 @@ impl App {
                     }
                 }
             }
+            // construction axes
+            for (o, d) in s.axes.values() {
+                for p in [*o - *d * 60.0, *o + *d * 60.0] {
+                    dd.lines.push(Vtx { pos: p.as_vec3().to_array(), nrm: [0.0; 3], col: [0.3, 0.8, 0.9] });
+                }
+            }
             // construction planes
             for fr in s.planes.values() {
                 let e = 30.0;
@@ -1792,8 +1834,14 @@ fn plane_label(p: &PlaneRef) -> String {
     }
 }
 
+thread_local! {
+    /// The document's construction planes and axes, for the pickers (set each frame).
+    static CONSTRUCTION: std::cell::RefCell<(Vec<(FeatureId, String)>, Vec<(FeatureId, String)>)> = Default::default();
+}
+
 fn axis_label(a: &AxisRef) -> String {
     match a {
+        AxisRef::Construction(id) => format!("axis {id}"),
         AxisRef::Origin(o) => format!("{o:?} axis"),
         AxisRef::SketchLine { curve, .. } => format!("sketch line {curve}"),
         AxisRef::Edge(e) => format!("edge {}", e.name),
@@ -1805,6 +1853,16 @@ impl App {
         let Some(mut d) = self.dialog.take() else {
             return;
         };
+        let upto = d.edit.and_then(|e| self.doc.index_of(e)).unwrap_or(self.doc.features.len());
+        let (mut planes, mut axes) = (Vec::new(), Vec::new());
+        for f in &self.doc.features[..upto] {
+            match f.kind {
+                FeatureKind::ConstructionPlane { .. } | FeatureKind::ConstructionPlaneBy { .. } => planes.push((f.id, f.name.clone())),
+                FeatureKind::ConstructionAxis { .. } => axes.push((f.id, f.name.clone())),
+                _ => {}
+            }
+        }
+        CONSTRUCTION.with(|c| *c.borrow_mut() = (planes, axes));
         let mut ok = false;
         let mut cancel = false;
         let mut changed = false;
@@ -1874,10 +1932,11 @@ impl App {
                             Extent::Distance(_) => 0,
                             Extent::Symmetric(_) => 1,
                             Extent::TwoSides(..) => 2,
+                            Extent::ToFace { .. } => 3,
                         };
                         ui.horizontal(|ui| {
                             ui.label("Direction");
-                            for (i, l) in ["One side", "Symmetric", "Two sides"].iter().enumerate()
+                            for (i, l) in ["One side", "Symmetric", "Two sides", "To face"].iter().enumerate()
                             {
                                 if ui.selectable_value(&mut mode, i, *l).changed() {
                                     changed = true;
@@ -1887,11 +1946,17 @@ impl App {
                         let cur = match extent {
                             Extent::Distance(a) | Extent::Symmetric(a) => a.clone(),
                             Extent::TwoSides(a, _) => a.clone(),
+                            Extent::ToFace { .. } => "10 mm".into(),
                         };
                         *extent = match (mode, &*extent) {
                             (0, Extent::Distance(_))
                             | (1, Extent::Symmetric(_))
-                            | (2, Extent::TwoSides(..)) => extent.clone(),
+                            | (2, Extent::TwoSides(..))
+                            | (3, Extent::ToFace { .. }) => extent.clone(),
+                            (3, _) => {
+                                d.field = Field::Face;
+                                Extent::ToFace { face: FaceRef { body: BodyId(FeatureId(0), 0), name: String::new(), hint: None }, reverse: false }
+                            }
                             (0, _) => Extent::Distance(cur),
                             (1, _) => Extent::Symmetric(cur),
                             _ => Extent::TwoSides(cur.clone(), cur),
@@ -1906,6 +1971,10 @@ impl App {
                             Extent::TwoSides(a, b) => {
                                 changed |= expr_field(ui, "Side 1", a, sc, Dim::LENGTH);
                                 changed |= expr_field(ui, "Side 2", b, sc, Dim::LENGTH);
+                            }
+                            Extent::ToFace { face, reverse } => {
+                                field_btn(ui, Field::Face, format!("To face: {}", if face.name.is_empty() { "(pick one)" } else { face.name.as_str() }), &mut d);
+                                changed |= ui.checkbox(reverse, "Opposite direction").changed();
                             }
                         }
                         changed |= op_combo(ui, op);
@@ -2227,6 +2296,65 @@ impl App {
                         ui.label(format!("Curves: {}", if curves.is_empty() { "all".to_string() } else { curves.len().to_string() }));
                         changed |= expr_field(ui, "Thickness", thickness, sc, Dim::LENGTH);
                         changed |= ui.checkbox(flip, "Grow along the sketch normal").changed();
+                    }
+                    FeatureKind::ConstructionAxis { def } => {
+                        let mut mode = match def {
+                            AxisDef::TwoPoints(..) => 0,
+                            AxisDef::Along(_) => 1,
+                            AxisDef::PlanesIntersect(..) => 2,
+                        };
+                        ui.horizontal(|ui| {
+                            for (i, l) in ["Two points", "Along edge/axis", "Two planes"].iter().enumerate() {
+                                changed |= ui.selectable_value(&mut mode, i, *l).changed();
+                            }
+                        });
+                        let z = || ["0".to_string(), "0".to_string(), "0".to_string()];
+                        match (mode, &*def) {
+                            (0, AxisDef::TwoPoints(..)) | (1, AxisDef::Along(_)) | (2, AxisDef::PlanesIntersect(..)) => {}
+                            (0, _) => *def = AxisDef::TwoPoints(z(), ["0".into(), "0".into(), "10".into()]),
+                            (1, _) => *def = AxisDef::Along(AxisRef::Origin(OriginAxis::Z)),
+                            _ => *def = AxisDef::PlanesIntersect(PlaneRef::Origin(OriginPlane::XZ), PlaneRef::Origin(OriginPlane::YZ)),
+                        }
+                        match def {
+                            AxisDef::TwoPoints(a, b) => {
+                                for (l, p) in [("From", a), ("To", b)] {
+                                    ui.label(l);
+                                    for (c, v) in ["X", "Y", "Z"].iter().zip(p.iter_mut()) {
+                                        changed |= expr_field(ui, c, v, sc, Dim::LENGTH);
+                                    }
+                                }
+                            }
+                            AxisDef::Along(a) => changed |= axis_ui(ui, a, &mut d.field),
+                            AxisDef::PlanesIntersect(p, q) => {
+                                changed |= plane_ui(ui, p, &mut d.field);
+                                let mut f2 = Field::None;
+                                changed |= plane_ui(ui, q, &mut f2);
+                            }
+                        }
+                    }
+                    FeatureKind::ConstructionPlaneBy { def } => {
+                        match def {
+                            PlaneDef::ThreePoints(a, b, c) => {
+                                for (l, p) in [("Point 1", a), ("Point 2", b), ("Point 3", c)] {
+                                    ui.label(l);
+                                    for (cc, v) in ["X", "Y", "Z"].iter().zip(p.iter_mut()) {
+                                        changed |= expr_field(ui, cc, v, sc, Dim::LENGTH);
+                                    }
+                                }
+                            }
+                            PlaneDef::AtAngle { axis, reference, angle } => {
+                                changed |= axis_ui(ui, axis, &mut d.field);
+                                ui.label("Measured from");
+                                let mut f2 = Field::None;
+                                changed |= plane_ui(ui, reference, &mut f2);
+                                changed |= expr_field(ui, "Angle", angle, sc, Dim::ANGLE);
+                            }
+                            PlaneDef::Midplane(p, q) => {
+                                changed |= plane_ui(ui, p, &mut d.field);
+                                let mut f2 = Field::None;
+                                changed |= plane_ui(ui, q, &mut f2);
+                            }
+                        }
                     }
                     FeatureKind::ContourFlange { sketch, thickness, bend_radius, width, flip, op, .. } => {
                         changed |= sketch_combo(ui, sketch, &sketches);
@@ -3072,6 +3200,10 @@ impl App {
                 ("Pipe", "pipe", "Tube along a path"),
                 ("Rib", "rib", "Wall from an open sketch chain"),
                 ("Flange", "flange", "Sheet metal contour flange"),
+                ("Axis", "axis", "Construction axis"),
+                ("Plane at angle", "plane_angle", "Plane through an axis at an angle"),
+                ("Plane 3 pts", "plane_3pt", "Plane through three points"),
+                ("Midplane", "midplane", "Plane halfway between two faces/planes"),
                 ("Unfold", "unfold", "Sheet metal flat pattern"),
                 ("Thread", "thread", "Modelled metric thread"),
                 ("Draft", "draft", "Tilt faces"),
@@ -3422,6 +3554,13 @@ fn plane_ui(ui: &mut egui::Ui, plane: &mut PlaneRef, field: &mut Field) -> bool 
                 *plane = PlaneRef::Origin(p);
             }
         }
+        CONSTRUCTION.with(|c| {
+            for (id, name) in &c.borrow().0 {
+                if ui.selectable_label(*plane == PlaneRef::Construction(*id), name).clicked() {
+                    *plane = PlaneRef::Construction(*id);
+                }
+            }
+        });
         if ui
             .selectable_label(*field == Field::PlaneFace, "face…")
             .on_hover_text("then click a planar face")
@@ -3448,6 +3587,13 @@ fn axis_ui(ui: &mut egui::Ui, axis: &mut AxisRef, field: &mut Field) -> bool {
                 *axis = AxisRef::Origin(a);
             }
         }
+        CONSTRUCTION.with(|c| {
+            for (id, name) in &c.borrow().1 {
+                if ui.selectable_label(*axis == AxisRef::Construction(*id), name).clicked() {
+                    *axis = AxisRef::Construction(*id);
+                }
+            }
+        });
         if ui
             .selectable_label(*field == Field::AxisEdge, "edge…")
             .on_hover_text("then click a straight or circular edge")

@@ -48,6 +48,7 @@ struct State {
     meshes: BTreeMap<BodyId, Arc<MeshBody>>,
     sketches: BTreeMap<FeatureId, Arc<SolvedSketch>>,
     planes: BTreeMap<FeatureId, Frame3>,
+    axes: BTreeMap<FeatureId, (DVec3, DVec3)>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -102,6 +103,7 @@ pub struct Scene {
     pub bodies: Vec<SceneBody>,
     pub sketches: BTreeMap<FeatureId, Arc<SolvedSketch>>,
     pub planes: BTreeMap<FeatureId, Frame3>,
+    pub axes: BTreeMap<FeatureId, (DVec3, DVec3)>,
     pub status: BTreeMap<FeatureId, FeatureStatus>,
     pub params: Evaluated,
     pub stats: RecomputeStats,
@@ -265,6 +267,7 @@ impl Engine {
         }
         scene.sketches = state.sketches.clone();
         scene.planes = state.planes.clone();
+        scene.axes = state.axes.clone();
         self.build_bodies(doc, &state, &mut scene);
         self.last = state;
         stats.millis = t0.elapsed().as_secs_f64() * 1000.0;
@@ -376,6 +379,10 @@ impl Engine {
         ev.eval_field(t, Dim::ANGLE)
             .map_err(|e| format!("'{t}': {e}"))
     }
+    fn point3(ev: &Evaluated, p: &[String; 3]) -> FResult<DVec3> {
+        Ok(DVec3::new(Self::len(ev, &p[0])?, Self::len(ev, &p[1])?, Self::len(ev, &p[2])?))
+    }
+
     fn num(ev: &Evaluated, t: &str) -> FResult<f64> {
         ev.eval_field(t, Dim::NONE).map_err(|e| format!("'{t}': {e}"))
     }
@@ -479,6 +486,7 @@ impl Engine {
             AxisRef::Origin(OriginAxis::X) => (DVec3::ZERO, DVec3::X),
             AxisRef::Origin(OriginAxis::Y) => (DVec3::ZERO, DVec3::Y),
             AxisRef::Origin(OriginAxis::Z) => (DVec3::ZERO, DVec3::Z),
+            AxisRef::Construction(id) => *st.axes.get(id).ok_or_else(|| format!("construction axis {id} is not available"))?,
             AxisRef::SketchLine { sketch, curve } => {
                 let s = st
                     .sketches
@@ -730,6 +738,69 @@ impl Engine {
                     }),
                 );
             }
+            FeatureKind::ConstructionAxis { def } => {
+                let ax = match def {
+                    AxisDef::TwoPoints(a, b) => {
+                        let (pa, pb) = (Self::point3(ev, a)?, Self::point3(ev, b)?);
+                        if (pb - pa).length() < 1e-9 {
+                            return Err("the two points are the same".into());
+                        }
+                        (pa, (pb - pa).normalize())
+                    }
+                    AxisDef::Along(a) => self.axis(a, st, status)?,
+                    AxisDef::PlanesIntersect(p, q) => {
+                        let (f1, f2) = (self.plane_frame(p, st, status)?, self.plane_frame(q, st, status)?);
+                        let (n1, n2) = (f1.z().normalize(), f2.z().normalize());
+                        let d = n1.cross(n2);
+                        if d.length() < 1e-9 {
+                            return Err("the planes are parallel".into());
+                        }
+                        let (h1, h2) = (n1.dot(f1.origin), n2.dot(f2.origin));
+                        let p0 = (n2.cross(d) * h1 + d.cross(n1) * h2) / d.length_squared();
+                        (p0, d.normalize())
+                    }
+                };
+                st.axes.insert(fid, ax);
+            }
+            FeatureKind::ConstructionPlaneBy { def } => {
+                let fr = match def {
+                    PlaneDef::ThreePoints(a, b, c) => {
+                        let (pa, pb, pc) = (Self::point3(ev, a)?, Self::point3(ev, b)?, Self::point3(ev, c)?);
+                        let n = (pb - pa).cross(pc - pa);
+                        if n.length() < 1e-9 {
+                            return Err("the three points are in a line".into());
+                        }
+                        let x = (pb - pa).normalize();
+                        Frame3 { origin: pa, x, y: n.normalize().cross(x) }
+                    }
+                    PlaneDef::AtAngle { axis, reference, angle } => {
+                        let (o, d) = self.axis(axis, st, status)?;
+                        let rf = self.plane_frame(reference, st, status)?;
+                        let a = Self::ang(ev, angle)?;
+                        // the in-reference direction square to the axis, turned about the axis
+                        let mut u = rf.z().cross(d);
+                        if u.length() < 1e-9 {
+                            u = d.any_orthonormal_vector();
+                        }
+                        let u = u.normalize();
+                        let r = glam::DQuat::from_axis_angle(d.normalize(), a) * u;
+                        Frame3 { origin: o, x: d.normalize(), y: r }
+                    }
+                    PlaneDef::Midplane(p, q) => {
+                        let (f1, f2) = (self.plane_frame(p, st, status)?, self.plane_frame(q, st, status)?);
+                        let (n1, mut n2) = (f1.z().normalize(), f2.z().normalize());
+                        if n1.dot(n2) < 0.0 {
+                            n2 = -n2;
+                        }
+                        if n1.cross(n2).length() < 1e-9 {
+                            f1.translated(n1 * (f2.origin - f1.origin).dot(n1) / 2.0)
+                        } else {
+                            return Err("midplane of meeting planes is not supported yet; use two parallel planes".into());
+                        }
+                    }
+                };
+                st.planes.insert(fid, fr);
+            }
             FeatureKind::ConstructionPlane { base, offset } => {
                 let fr = self.plane_frame(base, st, status)?;
                 let d = Self::len(ev, offset)?;
@@ -796,7 +867,15 @@ impl Engine {
             } => {
                 let (frame, regions) = self.regions(st, *sketch, profiles)?;
                 let taper = if taper.trim().is_empty() { 0.0 } else { Self::ang(ev, taper)? };
+                if let Extent::ToFace { face, reverse } = extent {
+                    let h = self.face(st, face, status)?;
+                    let out = self.kernel.extrude_to_faces(&frame, &regions, &[h], *reverse, taper).map_err(ke)?;
+                    let names = self.name(fid, &out, vec![])?;
+                    self.apply_op(st, fid, *op, out, names, targets, status)?;
+                    return Ok(());
+                }
                 let (s, e) = match extent {
+                    Extent::ToFace { .. } => unreachable!(),
                     Extent::Distance(d) => (0.0, Self::len(ev, d)?),
                     Extent::Symmetric(d) => {
                         let d = Self::len(ev, d)?;

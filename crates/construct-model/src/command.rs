@@ -423,6 +423,16 @@ fn for_each_expr_mut(kind: &mut FeatureKind, f: &mut dyn FnMut(&mut String)) {
             }
         }
         FeatureKind::ConstructionPlane { offset, .. } => f(offset),
+        FeatureKind::ConstructionPlaneBy { def } => match def {
+            PlaneDef::ThreePoints(a, b, c) => a.iter_mut().chain(b.iter_mut()).chain(c.iter_mut()).for_each(&mut *f),
+            PlaneDef::AtAngle { angle, .. } => f(angle),
+            PlaneDef::Midplane(..) => {}
+        },
+        FeatureKind::ConstructionAxis { def } => {
+            if let AxisDef::TwoPoints(a, b) = def {
+                a.iter_mut().chain(b.iter_mut()).for_each(&mut *f);
+            }
+        }
         FeatureKind::Primitive { kind, origin, .. } => {
             match kind {
                 PrimitiveKind::Box { x, y, z } => [x, y, z].into_iter().for_each(&mut *f),
@@ -446,6 +456,7 @@ fn for_each_expr_mut(kind: &mut FeatureKind, f: &mut dyn FnMut(&mut String)) {
                     f(a);
                     f(b);
                 }
+                Extent::ToFace { .. } => {}
             }
             if !taper.is_empty() {
                 f(taper);
