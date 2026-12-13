@@ -512,6 +512,12 @@ pub enum FeatureKind {
         body: BodyId,
         kind: PatternKind,
     },
+    /// Mirrors what an earlier feature did to a body across a plane.
+    FeatureMirror {
+        feature: FeatureId,
+        body: BodyId,
+        plane: PlaneRef,
+    },
     /// Holes at sketch points, drilled against the sketch plane's normal.
     Hole {
         sketch: FeatureId,
@@ -780,6 +786,7 @@ impl FeatureKind {
             FeatureKind::Mirror { .. } => "Mirror",
             FeatureKind::Pattern { .. } => "Pattern",
             FeatureKind::FeaturePattern { .. } => "Feature Pattern",
+            FeatureKind::FeatureMirror { .. } => "Feature Mirror",
             FeatureKind::Hole { .. } => "Hole",
             FeatureKind::Draft { .. } => "Draft",
             FeatureKind::Loft { .. } => "Loft",
@@ -929,6 +936,7 @@ impl FeatureKind {
             },
             FeatureKind::Combine { .. }
             | FeatureKind::Mirror { .. }
+            | FeatureKind::FeatureMirror { .. }
             | FeatureKind::ImportStep { .. }
             | FeatureKind::ImportMesh { .. } => {}
         }
@@ -1045,6 +1053,11 @@ impl FeatureKind {
             FeatureKind::Hole { sketch, targets, .. } => {
                 d.insert(*sketch);
                 d.extend(targets.iter().map(|b| b.0));
+            }
+            FeatureKind::FeatureMirror { feature, body, plane: p } => {
+                d.insert(*feature);
+                d.insert(body.0);
+                plane(p, &mut d);
             }
             FeatureKind::FeaturePattern { feature, body, kind } => {
                 d.insert(*feature);

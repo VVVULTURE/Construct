@@ -900,7 +900,7 @@ impl App {
                 Some(b) => self.open_dialog(FeatureKind::Unstitch { body: b }, Field::Body),
                 None => self.error("Select a body first."),
             },
-            "featpattern" => {
+            key @ ("featpattern" | "featmirror") => {
                 // the most recent solid-changing feature, on the selected body (or the first)
                 let body = self.sel_bodies().first().copied().or_else(|| self.scene.as_ref().and_then(|s| s.bodies.first().map(|b| b.id)));
                 let src = self
@@ -912,10 +912,14 @@ impl App {
                     .map(|f| f.id);
                 match (src, body) {
                     (Some(feature), Some(body)) => self.open_dialog(
-                        FeatureKind::FeaturePattern { feature, body, kind: PatternKind::Linear { axis: AxisRef::Origin(OriginAxis::X), count: "3".into(), spacing: "20 mm".into() } },
+                        if key == "featmirror" {
+                            FeatureKind::FeatureMirror { feature, body, plane: PlaneRef::Origin(OriginPlane::YZ) }
+                        } else {
+                            FeatureKind::FeaturePattern { feature, body, kind: PatternKind::Linear { axis: AxisRef::Origin(OriginAxis::X), count: "3".into(), spacing: "20 mm".into() } }
+                        },
                         Field::Body,
                     ),
-                    _ => self.error("Feature Pattern needs a body and an earlier feature that changed it."),
+                    _ => self.error("This needs a body and an earlier feature that changed it."),
                 }
             }
             "reverse" => match self.sel_bodies().first().copied() {
@@ -1061,7 +1065,7 @@ impl App {
                     | FeatureKind::Scale { .. }
                     | FeatureKind::Stitch { .. } => Field::Bodies,
                     FeatureKind::Patch { .. } => Field::Profiles,
-                    FeatureKind::ReverseNormal { .. } => Field::Body,
+                    FeatureKind::ReverseNormal { .. } | FeatureKind::FeaturePattern { .. } | FeatureKind::FeatureMirror { .. } => Field::Body,
                     FeatureKind::Draft { .. } | FeatureKind::PressPull { .. } | FeatureKind::DeleteFace { .. } => Field::Faces,
                     FeatureKind::Thread { .. } => Field::Face,
                     FeatureKind::Split { .. } => Field::PlaneFace,
@@ -1342,6 +1346,7 @@ impl App {
             }
             (
                 FeatureKind::Mirror { plane, .. }
+                | FeatureKind::FeatureMirror { plane, .. }
                 | FeatureKind::ConstructionPlane { base: plane, .. },
                 Field::PlaneFace,
             )
@@ -1462,6 +1467,7 @@ impl App {
                 | FeatureKind::OffsetBody { body, .. }
                 | FeatureKind::ReverseNormal { body }
                 | FeatureKind::FeaturePattern { body, .. }
+                | FeatureKind::FeatureMirror { body, .. }
                 | FeatureKind::Trim { body, .. }
                 | FeatureKind::Unstitch { body },
                 Field::Body,
@@ -1813,6 +1819,7 @@ impl App {
             FeatureKind::Move { bodies, .. }
             | FeatureKind::Mirror { bodies, .. }
             | FeatureKind::Pattern { bodies, .. } => bodies.contains(&body),
+            FeatureKind::FeaturePattern { body: b, .. } | FeatureKind::FeatureMirror { body: b, .. } => *b == body,
             FeatureKind::Combine { target, tools, .. } => *target == body || tools.contains(&body),
             FeatureKind::Extrude { targets, .. }
             | FeatureKind::Revolve { targets, .. }
@@ -2537,7 +2544,7 @@ impl App {
                         changed |= pattern_kind_ui(ui, pk, &mut d.field, sc);
                         changed |= ui.checkbox(join, "Join to original").changed();
                     }
-                    FeatureKind::FeaturePattern { feature, body, kind: pk } => {
+                    FeatureKind::FeaturePattern { feature, body, .. } | FeatureKind::FeatureMirror { feature, body, .. } => {
                         // earlier features of the timeline, by name
                         let earlier: Vec<(FeatureId, String)> = self
                             .doc
@@ -2557,8 +2564,17 @@ impl App {
                             });
                         });
                         field_btn(ui, Field::Body, format!("Body: {}", body_label(body)), &mut d);
-                        changed |= pattern_kind_ui(ui, pk, &mut d.field, sc);
-                        ui.label(RichText::new("Repeats the material the feature added and removed.").weak().small());
+                        match &mut d.kind {
+                            FeatureKind::FeaturePattern { kind: pk, .. } => {
+                                changed |= pattern_kind_ui(ui, pk, &mut d.field, sc);
+                                ui.label(RichText::new("Repeats the material the feature added and removed.").weak().small());
+                            }
+                            FeatureKind::FeatureMirror { plane, .. } => {
+                                changed |= plane_ui(ui, plane, &mut d.field);
+                                ui.label(RichText::new("Mirrors the material the feature added and removed.").weak().small());
+                            }
+                            _ => {}
+                        }
                     }
                     FeatureKind::ConstructionPlane { base, offset } => {
                         changed |= plane_ui(ui, base, &mut d.field);
@@ -3157,6 +3173,7 @@ impl App {
                     {
                         match &mut d.kind {
                             FeatureKind::Mirror { plane, .. }
+                            | FeatureKind::FeatureMirror { plane, .. }
                             | FeatureKind::ConstructionPlane { base: plane, .. }
                             | FeatureKind::Primitive { plane, .. } => {
                                 *plane = PlaneRef::Origin(p);
@@ -4179,6 +4196,7 @@ impl App {
                 "pattern",
                 "Linear or circular pattern of bodies",
             ));
+            picked = picked.or(tool(ui, "Feature Mirror", "featmirror", "Mirror what a feature did across a plane"));
             picked = picked.or(tool(ui, "Feature Pattern", "featpattern", "Repeat what a feature did (a cut, boss or hole) along a pattern"));
             picked = picked.or(tool(ui, "Plane", "plane", "Offset construction plane"));
             ui.separator();

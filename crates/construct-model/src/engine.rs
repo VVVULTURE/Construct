@@ -1200,50 +1200,14 @@ impl Engine {
                 self.copies(st, fid, bodies, &[refl], *join, status)?;
             }
             FeatureKind::FeaturePattern { feature, body, kind } => {
-                let active = doc.active();
-                let here = active.iter().position(|g| g.id == fid).ok_or("feature not in the timeline")?;
-                let src = active.iter().position(|g| g.id == *feature).ok_or_else(|| format!("feature {feature} is not in the timeline"))?;
-                if src >= here {
-                    return Err(format!("feature {feature} comes after this pattern"));
-                }
-                if active[src].suppressed {
-                    return Err(format!("feature {feature} is suppressed"));
-                }
-                // the body just before and just after the feature
-                let after = self.cache[src].state.bodies.get(body).cloned().ok_or_else(|| format!("body {body} does not exist after {feature}"))?;
-                let before = if src == 0 { None } else { self.cache[src - 1].state.bodies.get(body).cloned() };
                 let mats = self.pattern_mats(kind, ev, st, status)?;
-                let cur = st.bodies.get(body).cloned().ok_or_else(|| format!("body {body} is not available"))?;
-                // what the feature did: material added and material removed (None when nothing)
-                let delta = |k: &mut Self, a: BodyH, b: BodyH| -> FResult<Option<BodyH>> {
-                    match k.kernel.boolean(a, b, BoolOp::Subtract) {
-                        Ok(o) => Ok(Some(o.body)),
-                        Err(e) if e.to_string().contains("empty result") => Ok(None),
-                        Err(e) => Err(ke(e)),
-                    }
-                };
-                let (added, removed) = match &before {
-                    Some(b) => (delta(self, after.h, b.h)?, delta(self, b.h, after.h)?),
-                    None => (Some(after.h), None),
-                };
-                if added.is_none() && removed.is_none() {
-                    return Err(format!("feature {feature} did not change body {body}"));
-                }
-                let mut acc = cur;
-                for m in &mats {
-                    for (tool, op) in [(removed, BoolOp::Subtract), (added, BoolOp::Union)] {
-                        let Some(t) = tool else { continue };
-                        let moved = self.kernel.transform(t, m).map_err(ke)?;
-                        let out = match self.kernel.boolean(acc.h, moved.body, op) {
-                            Ok(o) => o,
-                            Err(e) => return Err(format!("an instance could not be applied: {}", ke(e))),
-                        };
-                        status.warnings.extend(out.warnings.iter().cloned());
-                        let names = self.name(fid, &out, vec![&acc.names])?;
-                        acc = BodyState { h: out.body, names };
-                    }
-                }
-                st.bodies.insert(*body, acc);
+                self.repeat_feature(doc, fid, feature, body, &mats, st, status)?;
+            }
+            FeatureKind::FeatureMirror { feature, body, plane } => {
+                let fr = self.plane_frame(plane, st, status)?;
+                let n = fr.z().normalize();
+                let refl = DMat4::from_translation(fr.origin) * reflection(n) * DMat4::from_translation(-fr.origin);
+                self.repeat_feature(doc, fid, feature, body, &[refl], st, status)?;
             }
             FeatureKind::Pattern { bodies, kind, join } => {
                 let mats = self.pattern_mats(kind, ev, st, status)?;
@@ -1782,6 +1746,54 @@ impl Engine {
                 st.meshes.insert(id, Arc::new(m));
             }
         }
+        Ok(())
+    }
+
+    /// Applies again, at each of `mats`, the material `feature` added to and removed from `body`.
+    fn repeat_feature(&mut self, doc: &Document, fid: FeatureId, feature: &FeatureId, body: &BodyId, mats: &[DMat4], st: &mut State, status: &mut FeatureStatus) -> FResult<()> {
+        let active = doc.active();
+        let here = active.iter().position(|g| g.id == fid).ok_or("feature not in the timeline")?;
+        let src = active.iter().position(|g| g.id == *feature).ok_or_else(|| format!("feature {feature} is not in the timeline"))?;
+        if src >= here {
+            return Err(format!("feature {feature} comes after this pattern"));
+        }
+        if active[src].suppressed {
+            return Err(format!("feature {feature} is suppressed"));
+        }
+        // the body just before and just after the feature
+        let after = self.cache[src].state.bodies.get(body).cloned().ok_or_else(|| format!("body {body} does not exist after {feature}"))?;
+        let before = if src == 0 { None } else { self.cache[src - 1].state.bodies.get(body).cloned() };
+        let cur = st.bodies.get(body).cloned().ok_or_else(|| format!("body {body} is not available"))?;
+        // what the feature did: material added and material removed (None when nothing)
+        let delta = |k: &mut Self, a: BodyH, b: BodyH| -> FResult<Option<BodyH>> {
+            match k.kernel.boolean(a, b, BoolOp::Subtract) {
+                Ok(o) => Ok(Some(o.body)),
+                Err(e) if e.to_string().contains("empty result") => Ok(None),
+                Err(e) => Err(ke(e)),
+            }
+        };
+        let (added, removed) = match &before {
+            Some(b) => (delta(self, after.h, b.h)?, delta(self, b.h, after.h)?),
+            None => (Some(after.h), None),
+        };
+        if added.is_none() && removed.is_none() {
+            return Err(format!("feature {feature} did not change body {body}"));
+        }
+        let mut acc = cur;
+        for m in mats {
+            for (tool, op) in [(removed, BoolOp::Subtract), (added, BoolOp::Union)] {
+                let Some(t) = tool else { continue };
+                let moved = self.kernel.transform(t, m).map_err(ke)?;
+                let out = match self.kernel.boolean(acc.h, moved.body, op) {
+                    Ok(o) => o,
+                    Err(e) => return Err(format!("an instance could not be applied: {}", ke(e))),
+                };
+                status.warnings.extend(out.warnings.iter().cloned());
+                let names = self.name(fid, &out, vec![&acc.names])?;
+                acc = BodyState { h: out.body, names };
+            }
+        }
+        st.bodies.insert(*body, acc);
         Ok(())
     }
 

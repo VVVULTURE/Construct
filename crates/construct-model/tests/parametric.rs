@@ -1576,3 +1576,31 @@ fn feature_pattern_repeats_a_cut_and_a_boss() {
     let s = e.recompute(&doc);
     assert!(!s.status[&none].errors.is_empty());
 }
+
+#[test]
+fn feature_mirror_copies_a_pocket_across_a_plane() {
+    let mut doc = Document::new("feature mirror");
+    let mut h = History::new();
+    // a plate centred on x = 0; a 10 × 8 × 3 pocket at x 20..30
+    let plate = add(&mut doc, &mut h, bx("100", "40", "10", ["-50", "0", "0"]));
+    let body = BodyId(plate, 0);
+    let pocket = add(
+        &mut doc,
+        &mut h,
+        FeatureKind::Primitive {
+            kind: PrimitiveKind::Box { x: "10".into(), y: "8".into(), z: "3".into() },
+            plane: PlaneRef::Origin(OriginPlane::XY),
+            origin: ["20", "5", "7"].map(String::from),
+            op: BodyOp::Cut,
+            targets: vec![body],
+        },
+    );
+    add(&mut doc, &mut h, FeatureKind::FeatureMirror { feature: pocket, body, plane: PlaneRef::Origin(OriginPlane::YZ) });
+    let mut e = engine();
+    let s = e.recompute(&doc);
+    assert_eq!(s.errors(), 0, "{:?}", s.status);
+    let m = solid(&s, body);
+    assert!((m.volume - (40000.0 - 2.0 * 240.0)).abs() < 1e-6, "{}", m.volume);
+    // symmetric again: the centroid is back on x = 0
+    assert!(m.centroid.x.abs() < 1e-9, "{}", m.centroid);
+}
