@@ -20,6 +20,7 @@ Every push to `main` publishes a GitHub Release, versioned `<crate version>.<bui
 * Pipe (solid or hollow) and Rib.
 * Physical materials (23 with densities): mass and inertia tensor in the inspector.
 
+* Import DXF and SVG into a sketch (File menu, `construct import-sketch`).
 * Interference and clearance check (app inspector, `construct interference`).
 * Thicken faces, Offset body (sharp or rounded), and Text (emboss/engrave).
 * CAM: 2.5D roughing, wall finishing and peck drilling (`construct mill`), and laser/waterjet profile cutting (`construct cut`), with toolpath preview in the Make workspace.

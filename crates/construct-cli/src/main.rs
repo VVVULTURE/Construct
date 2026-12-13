@@ -28,6 +28,7 @@ USAGE:
                   [--allowance MM] [--no-finish] [--drill MAX_DIA] [--rpm N] [--feed MM_MIN] [--force]
   construct cut <file.construct> <out.nc> [--kerf MM] [--feed MM_MIN] [--power S] [--z MM] [--force]
   construct interference <file.construct> [--clearance MM]
+  construct import-sketch <in.construct> <drawing.dxf|svg> <out.construct> [--force]
   construct bench [N]                                  timed recompute benchmarks
   construct mcp                                        Model Context Protocol server on stdio (for AI agents)
   construct --version
@@ -198,6 +199,39 @@ fn main() -> ExitCode {
             let bytes = construct_io::drawing_bytes(&page, Path::new(out))?;
             std::fs::write(out, &bytes).map_err(|e| format!("{out}: {e}"))?;
             println!("wrote {out}: scale {}, {} items", construct_drawing::scale_label(page.scale), page.items.len());
+            Ok(ExitCode::SUCCESS)
+        }
+        "import-sketch" => {
+            let p = args.get(1).ok_or("missing document")?;
+            let src = args.get(2).ok_or("missing drawing")?;
+            let out = args.get(3).ok_or("missing output document")?;
+            if Path::new(out).exists() && !args.iter().any(|a| a == "--force") {
+                return Err(format!("{out} exists; pass --force to replace it"));
+            }
+            let text = String::from_utf8_lossy(&std::fs::read(src).map_err(|e| format!("{src}: {e}"))?).into_owned();
+            let (sketch, rep) = if src.to_ascii_lowercase().ends_with(".svg") {
+                construct_sketch::import::from_svg(&text)
+            } else {
+                construct_sketch::import::from_dxf(&text)
+            }
+            .map_err(|e| format!("{src}: {e}"))?;
+            let mut doc = load(p)?;
+            let mut h = History::new();
+            let name = Path::new(src).file_stem().map(|s| s.to_string_lossy().into_owned());
+            h.apply(
+                &mut doc,
+                &Command::AddFeature {
+                    name,
+                    kind: construct_model::FeatureKind::Sketch { plane: construct_model::PlaneRef::Origin(construct_model::OriginPlane::XY), sketch },
+                    index: None,
+                },
+            )
+            .map_err(|e| e.to_string())?;
+            construct_io::save(&doc, Path::new(out)).map_err(|e| e.to_string())?;
+            println!(
+                "wrote {out}: {} lines, {} arcs, {} circles, {} curves as line chains; skipped {:?}",
+                rep.lines, rep.arcs, rep.circles, rep.flattened, rep.skipped
+            );
             Ok(ExitCode::SUCCESS)
         }
         "interference" => {

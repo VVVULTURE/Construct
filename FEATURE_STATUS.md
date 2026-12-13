@@ -12,9 +12,9 @@ Last updated 2026-12-13, Construct 0.1.0.
 
 ## Summary
 
-* Not started: 86
+* Not started: 85
 * Tested: 44
-* Partially supported: 33
+* Partially supported: 34
 * Implemented: 3
 * Unsupported: 3
 
@@ -277,7 +277,7 @@ Last updated 2026-12-13, Construct 0.1.0.
 |---|---|---|---|---|---|
 | IO-01 | STEP import and export | 2 | Critical | **Tested** | STEP AP214 export/import through ogeom; re-imported solid volume matches to 1e-9 and can be modelled on. |
 | IO-02 | IGES import and export | 3 | Important | **Tested** | IGES 5.3 export and import of exact solids through ogeom; round trip keeps the volume to 1e-9 (`iges_export_reimports_as_exact_solid`). Open surfaces and wireframe are not imported yet. |
-| IO-03 | DXF, DWG, SVG | 2 | Essential | **Not started** |  |
+| IO-03 | DXF, DWG, SVG | 2 | Essential | **Partially supported** | Import DXF (LINE, CIRCLE, ARC, LWPOLYLINE/POLYLINE with bulges, SPLINE, ELLIPSE, POINT; $INSUNITS) and SVG (line, rect, circle, ellipse, polyline, polygon, path with all commands, group transforms, mm/in/px units) into a sketch, endpoints welded (tested: exact areas, spline within tolerance). Splines/ellipses/Beziers become line chains. Export: drawings as DXF/SVG. No DWG. |
 | IO-04 | Mesh formats | 2 | Essential | **Tested** | STL binary/ASCII, OBJ, 3MF read and write (tested). |
 | IO-05 | Native third-party CAD import | 7 | Optional | **Unsupported** | Proprietary formats (f3d, sldprt, ipt…) have no open specification. |
 | IO-06 | Native project format | 1 | Critical | **Tested** | `.construct` zip: manifest + document JSON + attachments; atomic save with verify and `.bak`; zip-bomb and path guards (tested). |

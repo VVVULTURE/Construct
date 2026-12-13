@@ -43,6 +43,7 @@ lists, honestly, which of the 169 researched capabilities exist: most do not yet
   * `.construct` native format, with atomic save and a backup.
   * STEP and IGES import/export (exact B-rep).
   * STL, OBJ and 3MF import/export.
+  * DXF and SVG import into sketches.
 * **3D printing**: watertightness and orientation checks, overhang analysis, a layer preview, and a
   built-in FFF slicer (perimeters, skins, infill, supports) that writes Marlin G-code.
 * **CAM**: 2.5D milling (area clearing, finishing, drilling) and laser/waterjet profile cutting,

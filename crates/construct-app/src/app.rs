@@ -870,6 +870,35 @@ impl App {
         }
     }
 
+    /// A DXF or SVG drawn into a new sketch on the selected planar face, or the XY plane.
+    fn import_sketch(&mut self) {
+        let Some(path) = rfd::FileDialog::new().add_filter("2D drawing", &["dxf", "svg"]).pick_file() else { return };
+        let text = match std::fs::read(&path) {
+            Ok(b) => String::from_utf8_lossy(&b).into_owned(),
+            Err(e) => return self.error(format!("{}: {e}", path.display())),
+        };
+        let svg = path.extension().is_some_and(|e| e.eq_ignore_ascii_case("svg"));
+        let r = if svg { construct_sketch::import::from_svg(&text) } else { construct_sketch::import::from_dxf(&text) };
+        match r {
+            Err(e) => self.error(format!("{}: {e}", path.display())),
+            Ok((sketch, rep)) => {
+                let plane = self.sel_faces().into_iter().next().map(PlaneRef::Face).unwrap_or(PlaneRef::Origin(OriginPlane::XY));
+                let name = path.file_stem().map(|s| s.to_string_lossy().into_owned());
+                if self.apply(Command::AddFeature { name, kind: FeatureKind::Sketch { plane, sketch }, index: None }).is_some() {
+                    let skipped: Vec<String> = rep.skipped.iter().map(|(k, n)| format!("{n} {k}")).collect();
+                    self.info(format!(
+                        "imported {} lines, {} arcs, {} circles, {} curves as line chains{}",
+                        rep.lines,
+                        rep.arcs,
+                        rep.circles,
+                        rep.flattened,
+                        if skipped.is_empty() { String::new() } else { format!("; skipped {}", skipped.join(", ")) }
+                    ));
+                }
+            }
+        }
+    }
+
     fn enter_sketch(
         &mut self,
         fid: FeatureId,
@@ -3541,6 +3570,10 @@ impl App {
                 if ui.button("Import STEP / IGES / STL / OBJ / 3MF…").clicked() {
                     ui.close();
                     self.import();
+                }
+                if ui.button("Import DXF / SVG as sketch…").clicked() {
+                    ui.close();
+                    self.import_sketch();
                 }
                 if ui.button("Export drawing (SVG / DXF / PDF)…").clicked() {
                     ui.close();

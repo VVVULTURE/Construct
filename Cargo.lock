@@ -672,6 +672,7 @@ dependencies = [
  "construct-kernel-ogeom",
  "construct-mesh",
  "construct-model",
+ "construct-sketch",
  "construct-slice",
  "serde_json",
 ]
@@ -752,6 +753,7 @@ name = "construct-sketch"
 version = "0.1.0"
 dependencies = [
  "construct-params",
+ "glam 0.34.3",
  "nalgebra",
  "serde",
  "serde_json",

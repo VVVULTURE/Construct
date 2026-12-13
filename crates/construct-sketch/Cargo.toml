@@ -8,6 +8,7 @@ license.workspace = true
 [dependencies]
 construct-params.workspace = true
 nalgebra.workspace = true
+glam.workspace = true
 serde.workspace = true
 thiserror.workspace = true
 
