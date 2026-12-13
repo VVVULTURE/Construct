@@ -20,6 +20,7 @@ Every push to `main` publishes a GitHub Release, versioned `<crate version>.<bui
 * Pipe (solid or hollow) and Rib.
 * Physical materials (23 with densities): mass and inertia tensor in the inspector.
 
+* Linear buckling: load factors and mode shapes from the stress study's loads (`construct stress --buckling N`, MCP `run_buckling`, app "Buckling").
 * Surface Loft (smooth or ruled) and Surface Sweep from open or closed sketch curves.
 * Feature Mirror: mirror what a feature did to a body across a plane.
 * Feature Pattern: repeat what a feature (cut, boss, hole) did to a body along a linear or circular pattern.

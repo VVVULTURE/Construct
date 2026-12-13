@@ -111,6 +111,8 @@ pub struct App {
     project_mode: bool,
     study_draft: Option<StressStudy>,
     stress_rx: Option<std::sync::mpsc::Receiver<Result<construct_fea::Results, String>>>,
+    buckle_rx: Option<std::sync::mpsc::Receiver<Result<Vec<f64>, String>>>,
+    buckle_factors: Vec<f64>,
     stress_result: Option<std::sync::Arc<construct_fea::Results>>,
     stress_view: bool,
     auto_orient: bool,
@@ -200,6 +202,8 @@ impl App {
             project_mode: false,
             study_draft: None,
             stress_rx: None,
+            buckle_rx: None,
+            buckle_factors: Vec::new(),
             stress_result: None,
             stress_view: true,
             auto_orient: false,
@@ -3703,6 +3707,20 @@ impl App {
                 });
                 self.stress_rx = Some(rx);
             }
+            if ui.add_enabled(!running && self.buckle_rx.is_none(), egui::Button::new("Buckling")).on_hover_text("lowest buckling load factors for these loads").clicked() {
+                if self.doc.studies.first() != Some(&st) {
+                    self.apply(Command::SetStudies { studies: vec![st.clone()] });
+                }
+                let doc = self.doc.clone();
+                let study = st.clone();
+                let (tx, rx) = std::sync::mpsc::channel();
+                std::thread::spawn(move || {
+                    let mut e = construct_model::engine::Engine::new(Box::new(|| Box::new(construct_kernel_ogeom::OgeomSession::new())));
+                    let sc = e.recompute(&doc);
+                    let _ = tx.send(construct_io::buckling(&sc, &doc, &study, 3).map(|b| b.factors));
+                });
+                self.buckle_rx = Some(rx);
+            }
             if ui.button("Delete study").clicked() {
                 self.apply(Command::SetStudies { studies: vec![] });
                 self.study_draft = None;
@@ -3727,6 +3745,27 @@ impl App {
                     }
                     Err(e) => self.error(e),
                 }
+            }
+        }
+        if let Some(rx) = &self.buckle_rx {
+            ui.horizontal(|ui| {
+                ui.spinner();
+                ui.label("buckling…");
+            });
+            ui.ctx().request_repaint_after(std::time::Duration::from_millis(200));
+            if let Ok(r) = rx.try_recv() {
+                self.buckle_rx = None;
+                match r {
+                    Ok(f) => self.buckle_factors = f,
+                    Err(e) => self.error(e),
+                }
+            }
+        }
+        if !self.buckle_factors.is_empty() {
+            ui.label("Buckling load factors (loads × factor buckle the part):");
+            for (i, f) in self.buckle_factors.iter().enumerate() {
+                let col = if *f >= 3.0 { Color32::from_rgb(120, 220, 120) } else if *f >= 1.0 { Color32::from_rgb(240, 200, 80) } else { Color32::from_rgb(255, 110, 90) };
+                ui.colored_label(col, format!("  mode {}: {:.3}", i + 1, f));
             }
         }
         if let Some(r) = &self.stress_result {

@@ -332,6 +332,13 @@ fn stress_study_on_a_modelled_cantilever() {
     let mean = tip.iter().sum::<f64>() / tip.len() as f64;
     assert!((mean - expect).abs() / expect < 0.02, "{mean} vs {expect}");
     assert!((r.mass_g - 10_000.0 * 2.70 / 1000.0).abs() < 1e-9);
+    // the same beam pushed end-on with 1 kN: Euler fixed–free π²EI/(4L²) = 14 166 N
+    let mut push = doc.studies[0].clone();
+    push.cell = "2.5 mm".into();
+    push.loads = vec![StudyLoad::Force { faces: vec![face("+x")], force: ["-1000".into(), "0".into(), "0".into()] }];
+    let b = construct_io::buckling(&scene, &doc, &push, 1).unwrap();
+    let euler = std::f64::consts::PI.powi(2) * ee * i / (4.0 * 100.0f64.powi(2)) / 1000.0;
+    assert!(b.converged && (b.factors[0] - euler).abs() / euler < 0.04, "{:?} vs {euler}", b.factors);
     // the study is saved with the document
     let d = tmpdir("study");
     let p = d.join("beam.construct");

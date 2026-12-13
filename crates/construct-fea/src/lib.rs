@@ -812,6 +812,201 @@ pub fn modes(mesh: &TriMesh, material: &Material, cell: f64, fixed: &[Patch], co
     Ok(Modes { frequencies, shapes, nodes: sys.nodes, origin: sys.g.origin, cell: sys.g.h, iterations: it, converged })
 }
 
+/// Linear buckling: load factors at which the study's loads make the part buckle.
+#[derive(Debug, Clone)]
+pub struct Buckling {
+    /// Buckling load factors, smallest first: the applied loads times a factor is the load
+    /// at which that mode buckles. Below 1 means the part buckles under the loads as given.
+    pub factors: Vec<f64>,
+    /// Mode shapes per node (unit largest displacement), aligned with `nodes`.
+    pub shapes: Vec<Vec<DVec3>>,
+    pub nodes: Vec<[usize; 3]>,
+    pub origin: DVec3,
+    pub cell: f64,
+    pub iterations: usize,
+    pub converged: bool,
+    /// The static solution the stresses came from.
+    pub max_von_mises: f64,
+}
+
+/// The 9 constant 8×8 matrices P_kl(a, b) = ∫ ∂N_a/∂x_k ∂N_b/∂x_l dV of a cube of side h
+/// (2×2×2 Gauss), so an element's geometric stiffness block is Σ σ_kl P_kl.
+fn cube_geometric(h: f64) -> [[SMatrix<f64, 8, 8>; 3]; 3] {
+    let gp = 1.0 / 3f64.sqrt();
+    let s = 2.0 / h;
+    let det = (h / 2.0).powi(3);
+    let mut p = [[SMatrix::<f64, 8, 8>::zeros(); 3]; 3];
+    for a in [-gp, gp] {
+        for b in [-gp, gp] {
+            for c in [-gp, gp] {
+                let q = [a, b, c];
+                let g: Vec<[f64; 3]> = CORNERS
+                    .iter()
+                    .map(|cn| {
+                        let f = |k: usize| 1.0 + cn[k] * q[k];
+                        [cn[0] * f(1) * f(2) / 8.0 * s, cn[1] * f(0) * f(2) / 8.0 * s, cn[2] * f(0) * f(1) / 8.0 * s]
+                    })
+                    .collect();
+                for k in 0..3 {
+                    for l in 0..3 {
+                        for x in 0..8 {
+                            for y in 0..8 {
+                                p[k][l][(x, y)] += g[x][k] * g[y][l] * det;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    p
+}
+
+/// The lowest `count` linear buckling modes of a supported, loaded part: the static stresses
+/// give the geometric stiffness K_σ, and K φ = −λ K_σ φ is solved by subspace iteration on
+/// K_σ φ = μ K φ (μ = −1/λ) with Rayleigh–Ritz on each step.
+pub fn buckling(mesh: &TriMesh, study: &Study, count: usize) -> Result<Buckling, String> {
+    use nalgebra::{DMatrix, SymmetricEigen};
+    if count == 0 {
+        return Err("ask for at least one mode".into());
+    }
+    if study.loads.is_empty() && study.temperature.is_none() {
+        return Err("buckling needs loads".into());
+    }
+    let stat = solve(mesh, study)?;
+    if !stat.converged {
+        return Err("the static solution did not converge".into());
+    }
+    let sys = System::build(mesh, &study.material, study.cell, &study.fixed)?;
+    let n = sys.ndof();
+    let pk = cube_geometric(sys.g.h);
+    // each element's 8×8 block Σ σ_kl P_kl
+    let blocks: Vec<SMatrix<f64, 8, 8>> = stat
+        .stress
+        .iter()
+        .map(|t| {
+            let sg = [[t[0], t[3], t[5]], [t[3], t[1], t[4]], [t[5], t[4], t[2]]];
+            let mut b = SMatrix::<f64, 8, 8>::zeros();
+            for k in 0..3 {
+                for l in 0..3 {
+                    if sg[k][l] != 0.0 {
+                        b += pk[k][l] * sg[k][l];
+                    }
+                }
+            }
+            b
+        })
+        .collect();
+    let kg = |x: &[f64], y: &mut [f64]| {
+        y.iter_mut().for_each(|v| *v = 0.0);
+        for (c, b) in sys.conn.iter().zip(&blocks) {
+            for (qa, &na) in c.iter().enumerate() {
+                if sys.fixed[na as usize] {
+                    continue;
+                }
+                for (qb, &nb) in c.iter().enumerate() {
+                    if sys.fixed[nb as usize] {
+                        continue;
+                    }
+                    let v = b[(qa, qb)];
+                    for a in 0..3 {
+                        y[3 * na as usize + a] += v * x[3 * nb as usize + a];
+                    }
+                }
+            }
+        }
+    };
+    let p = (2 * count).max(count + 8).min(n);
+    let mut x: Vec<Vec<f64>> = (0..p)
+        .map(|j| {
+            (0..n)
+                .map(|i| {
+                    if !sys.free(i) {
+                        return 0.0;
+                    }
+                    let nd = sys.nodes[i / 3];
+                    let t = (nd[0] as f64 * 0.37 + nd[1] as f64 * 0.61 + nd[2] as f64 * 0.83) * (j + 1) as f64 * 0.1 + (i % 3) as f64 * (j as f64 + 0.5);
+                    t.sin() + if i % 3 == j % 3 { 1.0 } else { 0.0 }
+                })
+                .collect()
+        })
+        .collect();
+    let mut y: Vec<Vec<f64>> = vec![vec![0.0; n]; p];
+    let mut gx = vec![0.0; n];
+    let mut last: Vec<f64> = vec![0.0; count];
+    let mut mus = vec![0.0; p];
+    let mut converged = false;
+    let mut it = 0;
+    let dot = |a: &[f64], b: &[f64]| a.iter().zip(b).map(|(u, v)| u * v).sum::<f64>();
+    while it < 80 {
+        it += 1;
+        // Y = K⁻¹ K_σ X
+        for j in 0..p {
+            kg(&x[j], &mut gx);
+            sys.pcg(&gx, &mut y[j], 1e-10, 50_000);
+        }
+        let mut ky = vec![vec![0.0; n]; p];
+        let mut gy = vec![vec![0.0; n]; p];
+        for j in 0..p {
+            sys.apply(&y[j], &mut ky[j]);
+            kg(&y[j], &mut gy[j]);
+        }
+        let kr = DMatrix::from_fn(p, p, |a, b| dot(&y[a], &ky[b]));
+        let gr = DMatrix::from_fn(p, p, |a, b| dot(&y[a], &gy[b]));
+        let kr = (&kr + kr.transpose()) * 0.5;
+        let gr = (&gr + gr.transpose()) * 0.5;
+        let l = kr.clone().cholesky().ok_or("the trial vectors became dependent; try another cell size")?;
+        let li = l.l().try_inverse().ok_or("singular stiffness projection")?;
+        let a = &li * &gr * li.transpose();
+        let eig = SymmetricEigen::new((&a + a.transpose()) * 0.5);
+        // most negative μ first (compression); those are the positive load factors
+        let mut order: Vec<usize> = (0..p).collect();
+        order.sort_by(|&u, &v| eig.eigenvalues[u].partial_cmp(&eig.eigenvalues[v]).unwrap());
+        let q = li.transpose() * &eig.eigenvectors;
+        let mut xn = vec![vec![0.0; n]; p];
+        for (jj, &col) in order.iter().enumerate() {
+            mus[jj] = eig.eigenvalues[col];
+            for (k, yk) in y.iter().enumerate() {
+                let c = q[(k, col)];
+                if c != 0.0 {
+                    for i in 0..n {
+                        xn[jj][i] += c * yk[i];
+                    }
+                }
+            }
+        }
+        // keep the iterates a sensible size
+        for v in xn.iter_mut() {
+            let m = v.iter().fold(0.0f64, |a, b| a.max(b.abs()));
+            if m > 0.0 {
+                v.iter_mut().for_each(|z| *z /= m);
+            }
+        }
+        x = xn;
+        let now: Vec<f64> = mus[..count].to_vec();
+        let settled = now.iter().zip(&last).all(|(a, b)| (a - b).abs() <= 1e-8 * a.abs());
+        last = now;
+        if settled && it > 2 {
+            converged = true;
+            break;
+        }
+    }
+    if mus[0] >= 0.0 {
+        return Err("these loads do not compress the part anywhere enough to buckle it".into());
+    }
+    let k = mus.iter().take(count).take_while(|m| **m < 0.0).count();
+    let factors: Vec<f64> = mus[..k].iter().map(|m| -1.0 / m).collect();
+    let shapes: Vec<Vec<DVec3>> = x[..k]
+        .iter()
+        .map(|v| {
+            let s: Vec<DVec3> = (0..sys.nodes.len()).map(|q| DVec3::new(v[3 * q], v[3 * q + 1], v[3 * q + 2])).collect();
+            let top = s.iter().map(|d| d.length()).fold(0.0, f64::max).max(1e-300);
+            s.into_iter().map(|d| d / top).collect()
+        })
+        .collect();
+    Ok(Buckling { factors, shapes, nodes: sys.nodes, origin: sys.g.origin, cell: sys.g.h, iterations: it, converged, max_von_mises: stat.max_von_mises })
+}
+
 // --------------------------------------------------------------------- thermal
 
 #[derive(Debug, Clone, PartialEq)]
@@ -1101,6 +1296,32 @@ mod tests {
             rot[3 * n + 1] = c[0];
         }
         assert!((k * rot).abs().max() < 1e-6 * k.abs().max());
+    }
+
+    #[test]
+    fn euler_column_buckles_at_the_critical_load() {
+        // 200×10×10 steel column fixed at x = 0, 1 kN pushing on the free end.
+        // Euler (fixed–free): P = π²EI/(4L²) = 10 281 N, so the first factor is about 10.28;
+        // the square section buckles the same in y and z, so the first two match.
+        let m = Material::STEEL;
+        let mut s = Study::new(m, 2.5);
+        s.fixed.push(end(0.0, 10.0, 10.0));
+        s.loads.push(Load::Force { patch: end(200.0, 10.0, 10.0), force: DVec3::new(-1000.0, 0.0, 0.0) });
+        let r = buckling(&bar(200.0, 10.0, 10.0), &s, 3).unwrap();
+        let euler = std::f64::consts::PI.powi(2) * m.youngs * (1e4 / 12.0) / (4.0 * 200.0f64.powi(2)) / 1000.0;
+        eprintln!("buckling {:?} vs {euler:.3}, its {}", r.factors, r.iterations);
+        assert!(r.converged);
+        assert!((r.factors[0] - euler).abs() / euler < 0.04, "{:?} vs {euler}", r.factors);
+        assert!((r.factors[1] - r.factors[0]).abs() / r.factors[0] < 0.01);
+        // the second pair: fixed–free mode 2 is 9× the first
+        assert!(r.factors[2] > 5.0 * r.factors[0], "{:?}", r.factors);
+        // the free end swings sideways
+        let tip = r.nodes.iter().position(|n| n[0] == 80 && n[1] == 2 && n[2] == 2).unwrap();
+        assert!(r.shapes[0][tip].length() > 0.9 && r.shapes[0][tip].x.abs() < 0.1);
+        // a pull does not buckle
+        let mut t = s.clone();
+        t.loads[0] = Load::Force { patch: end(200.0, 10.0, 10.0), force: DVec3::new(1000.0, 0.0, 0.0) };
+        assert!(buckling(&bar(200.0, 10.0, 10.0), &t, 1).is_err());
     }
 
     #[test]

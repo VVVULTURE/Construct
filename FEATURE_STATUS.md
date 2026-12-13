@@ -12,8 +12,8 @@ Last updated 2026-12-13, Construct 0.1.0.
 
 ## Summary
 
-* Not started: 65
-* Tested: 51
+* Not started: 64
+* Tested: 52
 * Partially supported: 47
 * Implemented: 3
 * Unsupported: 3
@@ -219,7 +219,7 @@ Last updated 2026-12-13, Construct 0.1.0.
 | SI-04 | Modal frequencies | 6 | Optional | **Tested** | construct-fea modes(): lumped mass, subspace iteration with Rayleigh-Ritz over the stress solver's stiffness; steel cantilever first bending pair within 3 % of Euler-Bernoulli (0.2 % seen). 'construct stress --modes N', MCP run_modes. No prestress, no app mode-shape animation yet. |
 | SI-05 | Thermal (steady state) | 6 | Optional | **Tested** | Steady-state conduction on the voxel mesh (trilinear hex), faces held at temperatures, heat flow in, convection to ambient. Tested: linear bar profile exact to 1e-6, convective fin tip within 2 % of 1/cosh(mL) (0.1 % seen), a modelled bar through the document. App Thermal panel with temperature overlay, 'construct thermal', MCP run_thermal. No radiation, contact resistance or internal heat generation. |
 | SI-06 | Thermal stress | 6 | Optional | **Tested** | Thermal strain alpha*dT as an equivalent load, from a uniform rise or a thermal study's node temperatures on the same mesh. Tested: free stretch alpha*dT*L within 0.5 % away from the clamp; restrained stress -E*alpha*dT approached as the bar lengthens (3.1 % at 10:1, 1.0 % at 30:1, the end effect of fully clamped faces); a modelled bar coupled through the document within 3 %. |
-| SI-07 | Structural buckling | 6 | Optional | **Not started** |  |
+| SI-07 | Structural buckling | 6 | Optional | **Tested** | Linear buckling on the voxel hex8 mesh: geometric stiffness from the static stresses, subspace iteration on K_sigma phi = mu K phi. Validated: fixed-free Euler column 10.293 vs 10.281 (0.1%), second mode ~9x, square-section pair equal, a pull refused; and through a modelled document (aluminium box, within 4%). CLI --buckling, MCP run_buckling, app button. No mode-shape display in the app yet. |
 | SI-08 | Nonlinear static stress | 7 | Optional | **Not started** |  |
 | SI-09 | Event simulation (dynamic, quasi-static) | 7 | Optional | **Not started** |  |
 | SI-10 | Shape optimization | 7 | Optional | **Not started** |  |

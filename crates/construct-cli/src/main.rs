@@ -30,8 +30,9 @@ USAGE:
   construct interference <file.construct> [--clearance MM]
   construct import-sketch <in.construct> <drawing.dxf|svg> <out.construct> [--force]
   construct stress <file.construct> [--body f2.0 --fixed FACE[,FACE] --force FACE[,FACE]=FX,FY,FZ
-                  --pressure FACE[,FACE]=MPA --cell MM --material NAME] [--modes N]   (no flags: runs the saved studies;
-                  --modes lists the N lowest natural frequencies with the study's supports instead)
+                  --pressure FACE[,FACE]=MPA --cell MM --material NAME] [--modes N] [--buckling N]   (no flags: runs the saved studies;
+                  --modes lists the N lowest natural frequencies with the study's supports instead;
+                  --buckling lists the N lowest buckling load factors for the study's loads)
   construct thermal <file.construct> [--body f2.0 --temp FACE[,FACE]=C --flow FACE[,FACE]=W
                   --convect FACE[,FACE]=H,AMBIENT --cell MM --material NAME]   (no flags: saved thermal studies)
   construct bom <file.construct> [--csv out.csv [--force]]   (identical bodies counted together)
@@ -414,6 +415,17 @@ fn main() -> ExitCode {
             }
             if studies.is_empty() {
                 return Err("the document has no stress studies; define one with --body, --fixed and --force".into());
+            }
+            if let Some(n) = opt(&args, "--buckling") {
+                let n: usize = n.parse().map_err(|_| "--buckling needs a count")?;
+                for st in &studies {
+                    let b = construct_io::buckling(&scene, &doc, st, n)?;
+                    println!("{}: {} subspace iterations{}", st.name, b.iterations, if b.converged { "" } else { " (NOT converged)" });
+                    for (i, f) in b.factors.iter().enumerate() {
+                        println!("  mode {}: load factor {:.3}{}", i + 1, f, if *f < 1.0 { "  (buckles under the loads as given)" } else { "" });
+                    }
+                }
+                return Ok(ExitCode::SUCCESS);
             }
             if let Some(n) = opt(&args, "--modes") {
                 let n: usize = n.parse().map_err(|_| "--modes needs a count")?;

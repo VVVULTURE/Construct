@@ -192,6 +192,19 @@ impl Server {
                 self.scene = Some(scene);
                 r
             }
+            "run_buckling" => {
+                let count = a.get("count").and_then(|v| v.as_u64()).unwrap_or(3).clamp(1, 20) as usize;
+                self.scene();
+                let scene = self.scene.take().unwrap();
+                let r: Result<String, String> = (|| {
+                    let st = self.doc.studies.first().ok_or("no studies: the first study's body, material, cell, fixed faces and loads are used")?;
+                    let b = construct_io::buckling(&scene, &self.doc, st, count)?;
+                    Ok(b.factors.iter().enumerate().map(|(i, f)| format!("mode {}: load factor {:.4}\n", i + 1, f)).collect::<String>()
+                        + if b.converged { "" } else { "(not converged)\n" })
+                })();
+                self.scene = Some(scene);
+                r
+            }
             "run_stress" => {
                 self.scene();
                 let scene = self.scene.take().unwrap();
@@ -267,6 +280,7 @@ fn tools() -> Vec<Value> {
             json!({}),
             &[],
         ),
+        tool("run_buckling", "Linear buckling load factors of the first study (its loads times the factor buckle the part), lowest first.", json!({ "count": { "type": "integer" } }), &[]),
         tool("run_modes", "Lowest natural frequencies (Hz) of the first study's body with its fixed faces.", json!({ "count": { "type": "integer" } }), &[]),
         tool(
             "run_stress",

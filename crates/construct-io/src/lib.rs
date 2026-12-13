@@ -586,6 +586,12 @@ pub fn modes(scene: &Scene, doc: &Document, study: &construct_model::StressStudy
     construct_fea::modes(&tm, &s.material, s.cell, &s.fixed, count)
 }
 
+/// Linear buckling of a stress study: load factors on its loads, lowest first.
+pub fn buckling(scene: &Scene, doc: &Document, study: &construct_model::StressStudy, count: usize) -> Result<construct_fea::Buckling, String> {
+    let (s, tm) = fea_setup(scene, doc, study)?;
+    construct_fea::buckling(&tm, &s, count)
+}
+
 /// Runs a stress study on its body as the scene has it.
 pub fn stress(scene: &Scene, doc: &Document, study: &construct_model::StressStudy) -> Result<construct_fea::Results, String> {
     let (s, tm) = fea_setup(scene, doc, study)?;
