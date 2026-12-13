@@ -643,6 +643,7 @@ version = "0.1.0"
 dependencies = [
  "bytemuck",
  "construct-drawing",
+ "construct-fea",
  "construct-geom",
  "construct-io",
  "construct-kernel-ogeom",
@@ -674,6 +675,7 @@ dependencies = [
  "construct-model",
  "construct-sketch",
  "construct-slice",
+ "glam 0.34.3",
  "serde_json",
 ]
 
@@ -683,6 +685,16 @@ version = "0.1.0"
 dependencies = [
  "construct-geom",
  "glam 0.34.3",
+ "serde",
+]
+
+[[package]]
+name = "construct-fea"
+version = "0.1.0"
+dependencies = [
+ "construct-mesh",
+ "glam 0.34.3",
+ "nalgebra",
  "serde",
 ]
 
@@ -700,10 +712,13 @@ name = "construct-io"
 version = "0.1.0"
 dependencies = [
  "construct-drawing",
+ "construct-fea",
  "construct-geom",
  "construct-kernel-ogeom",
  "construct-mesh",
  "construct-model",
+ "construct-params",
+ "glam 0.34.3",
  "serde",
  "serde_json",
  "zip",

@@ -12,9 +12,9 @@ Last updated 2026-12-13, Construct 0.1.0.
 
 ## Summary
 
-* Not started: 82
-* Tested: 45
-* Partially supported: 36
+* Not started: 78
+* Tested: 46
+* Partially supported: 39
 * Implemented: 3
 * Unsupported: 3
 
@@ -213,9 +213,9 @@ Last updated 2026-12-13, Construct 0.1.0.
 
 | ID | Feature | Research stage | Priority | Status | Notes |
 |---|---|---|---|---|---|
-| SI-01 | FE meshing for analysis | 6 | Advanced | **Not started** |  |
-| SI-02 | Materials, loads, constraints, contacts | 6 | Advanced | **Not started** |  |
-| SI-03 | Linear static stress | 6 | Advanced | **Not started** |  |
+| SI-01 | FE meshing for analysis | 6 | Advanced | **Partially supported** | Automatic voxel hex mesh at a chosen cell size; staircase boundary, so stresses at curved/sloped faces and re-entrant corners are approximate. No tetrahedral or adaptive meshing. |
+| SI-02 | Materials, loads, constraints, contacts | 6 | Advanced | **Partially supported** | Materials from the library (E, nu, yield, density); fixed faces; forces (spread by area) and pressures on faces. No contacts, bolts, gravity, remote loads or partial constraints. |
+| SI-03 | Linear static stress | 6 | Advanced | **Tested** | construct-fea: linear static stress on a voxel mesh of incompatible-mode hex8 elements, matrix-free Jacobi-PCG (tested against FL/EA within 0.5 %, Timoshenko cantilever deflection within 2 % (0.8 % seen), mid-span bending stress per element within 1 MPa; element rigid-body checks). App Stress panel, 'construct stress', MCP run_stress. Not compared with Fusion or another FEA code. |
 | SI-04 | Modal frequencies | 6 | Optional | **Not started** |  |
 | SI-05 | Thermal (steady state) | 6 | Optional | **Not started** |  |
 | SI-06 | Thermal stress | 6 | Optional | **Not started** |  |
@@ -225,7 +225,7 @@ Last updated 2026-12-13, Construct 0.1.0.
 | SI-10 | Shape optimization | 7 | Optional | **Not started** |  |
 | SI-11 | Injection molding | 7 | Optional | **Not started** |  |
 | SI-12 | Electronics cooling | 7 | Optional | **Not started** |  |
-| SI-13 | Results, probes, comparison, reports | 6 | Advanced | **Not started** |  |
+| SI-13 | Results, probes, comparison, reports | 6 | Advanced | **Partially supported** | Max displacement, max von Mises, safety factor, per-element stress tensors; coloured surface overlay in the app. No probes, comparison or reports. |
 | SI-14 | Ansys hand-off | 7 | Optional | **Not started** |  |
 
 ## Generative design

@@ -404,3 +404,42 @@ pub fn drawing_bytes(page: &construct_drawing::Page, path: &Path) -> Result<Vec<
 pub fn print_mesh(scene: &Scene) -> TriMesh {
     merged(&scene_meshes(scene, None, true))
 }
+
+/// Runs a stress study on its body as the scene has it.
+pub fn stress(scene: &Scene, doc: &Document, study: &construct_model::StressStudy) -> Result<construct_fea::Results, String> {
+    use construct_model::StudyLoad;
+    let b = scene.body(study.body).ok_or_else(|| format!("body {} is not in the model", study.body))?;
+    let pos: Vec<glam::DVec3> = b.mesh.positions.iter().map(|p| glam::DVec3::new(p[0] as f64, p[1] as f64, p[2] as f64)).collect();
+    let patch = |faces: &[construct_model::FaceRef]| -> Result<construct_fea::Patch, String> {
+        let mut out = Vec::new();
+        for f in faces {
+            let fi = b.face_names.iter().position(|n| *n == f.name).ok_or_else(|| format!("face {} is not on the body", f.name))?;
+            for (t, tri) in b.mesh.indices.chunks_exact(3).enumerate() {
+                if b.mesh.tri_face[t] as usize == fi {
+                    out.push([pos[tri[0] as usize], pos[tri[1] as usize], pos[tri[2] as usize]]);
+                }
+            }
+        }
+        Ok(out)
+    };
+    let len = |t: &str| scene.params.eval_field(t, construct_params::Dim::LENGTH).map_err(|e| e.to_string());
+    let num = |t: &str| scene.params.eval_field(t, construct_params::Dim::NONE).map_err(|e| e.to_string());
+    let name = if study.material.is_empty() { doc.body_materials.get(&study.body).cloned().unwrap_or_else(|| "Steel".into()) } else { study.material.clone() };
+    let m = construct_model::material::by_name(&name).ok_or_else(|| format!("unknown material {name}"))?;
+    let mut s = construct_fea::Study::new(
+        construct_fea::Material { youngs: m.youngs, poisson: m.poisson, yield_strength: m.yield_strength, density: m.density },
+        len(&study.cell)?,
+    );
+    if study.fixed.is_empty() {
+        return Err("pick the faces held fixed".into());
+    }
+    s.fixed.push(patch(&study.fixed)?);
+    for l in &study.loads {
+        s.loads.push(match l {
+            StudyLoad::Force { faces, force } => construct_fea::Load::Force { patch: patch(faces)?, force: glam::DVec3::new(num(&force[0])?, num(&force[1])?, num(&force[2])?) },
+            StudyLoad::Pressure { faces, pressure } => construct_fea::Load::Pressure { patch: patch(faces)?, pressure: num(pressure)? },
+        });
+    }
+    let tm = TriMesh { positions: b.mesh.positions.clone(), indices: b.mesh.indices.clone() };
+    construct_fea::solve(&tm, &s)
+}

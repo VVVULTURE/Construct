@@ -104,6 +104,10 @@ pub struct App {
     cut_kerf: f64,
     /// While sketching: clicks project body faces and edges into the sketch.
     project_mode: bool,
+    study_draft: Option<StressStudy>,
+    stress_rx: Option<std::sync::mpsc::Receiver<Result<construct_fea::Results, String>>>,
+    stress_result: Option<std::sync::Arc<construct_fea::Results>>,
+    stress_view: bool,
     clearance: f64,
     interference: Option<Vec<String>>,
     interference_rx: Option<std::sync::mpsc::Receiver<Result<Vec<String>, String>>>,
@@ -183,6 +187,10 @@ impl App {
             cam_preview: None,
             cut_kerf: 0.2,
             project_mode: false,
+            study_draft: None,
+            stress_rx: None,
+            stress_result: None,
+            stress_view: true,
             clearance: 0.0,
             interference: None,
             interference_rx: None,
@@ -1879,6 +1887,32 @@ impl App {
                     }
                 }
             }
+            // stress results: a small coloured cross at each surface element's centre
+            if self.stress_view
+                && let Some(r) = &self.stress_result
+            {
+                let solid: std::collections::HashSet<[usize; 3]> = r.elements.iter().copied().collect();
+                let top = r.max_von_mises.max(1e-12);
+                let k = (r.cell * 0.35) as f32;
+                for (e, ijk) in r.elements.iter().enumerate() {
+                    let [i, j, kk] = *ijk;
+                    let surface = [[1isize, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]].iter().any(|d| {
+                        let n = [i as isize + d[0], j as isize + d[1], kk as isize + d[2]];
+                        n.iter().any(|v| *v < 0) || !solid.contains(&[n[0] as usize, n[1] as usize, n[2] as usize])
+                    });
+                    if !surface {
+                        continue;
+                    }
+                    let t = (r.von_mises[e] / top).clamp(0.0, 1.0) as f32;
+                    let col = [t, 0.25 * (1.0 - (2.0 * t - 1.0).abs()) + 0.1, 1.0 - t];
+                    let c = r.element_centre(e).as_vec3();
+                    for ax in [glam::Vec3::X, glam::Vec3::Y, glam::Vec3::Z] {
+                        for p in [c - ax * k, c + ax * k] {
+                            dd.lines.push(Vtx { pos: p.to_array(), nrm: [0.0; 3], col });
+                        }
+                    }
+                }
+            }
             // joints: a short axis line at each joint origin
             for (o, d) in s.joints.values() {
                 for p in [*o - *d * 8.0, *o + *d * 8.0] {
@@ -3166,6 +3200,129 @@ impl App {
             ui.separator();
         }
         self.interference_ui(ui);
+        self.stress_ui(ui);
+    }
+
+    fn stress_ui(&mut self, ui: &mut egui::Ui) {
+        ui.separator();
+        ui.strong("Stress (linear static)");
+        if self.study_draft.is_none() {
+            self.study_draft = self.doc.studies.first().cloned();
+        }
+        let sel_faces = self.sel_faces();
+        let sel_body = self.sel_bodies().first().copied().or_else(|| sel_faces.first().map(|f| f.body));
+        let Some(mut st) = self.study_draft.clone() else {
+            match sel_body {
+                Some(b) => {
+                    if ui.button("New study on the selected body").clicked() {
+                        self.study_draft = Some(StressStudy { name: "Study 1".into(), body: b, cell: "2 mm".into(), material: String::new(), fixed: vec![], loads: vec![] });
+                    }
+                }
+                None => {
+                    ui.label(RichText::new("Select a body to study.").weak());
+                }
+            }
+            return;
+        };
+        ui.label(format!("Body {}", self.doc.body_names.get(&st.body).cloned().unwrap_or_else(|| st.body.to_string())));
+        egui::ComboBox::from_label("Material")
+            .selected_text(if st.material.is_empty() { "body's own (or steel)".to_string() } else { st.material.clone() })
+            .show_ui(ui, |ui| {
+                ui.selectable_value(&mut st.material, String::new(), "body's own (or steel)");
+                for m in construct_model::material::LIBRARY {
+                    ui.selectable_value(&mut st.material, m.name.to_string(), m.name);
+                }
+            });
+        ui.horizontal(|ui| {
+            ui.label("Cell size");
+            ui.text_edit_singleline(&mut st.cell);
+        });
+        ui.horizontal(|ui| {
+            ui.label(format!("Fixed faces: {}", st.fixed.len()));
+            if ui.add_enabled(!sel_faces.is_empty(), egui::Button::new("Set from selection")).clicked() {
+                st.fixed = sel_faces.clone();
+            }
+        });
+        let mut remove = None;
+        for (i, l) in st.loads.iter_mut().enumerate() {
+            ui.horizontal(|ui| {
+                match l {
+                    StudyLoad::Force { faces, force } => {
+                        ui.label(format!("Force on {} faces (N)", faces.len()));
+                        for c in force.iter_mut() {
+                            ui.add(egui::TextEdit::singleline(c).desired_width(44.0));
+                        }
+                    }
+                    StudyLoad::Pressure { faces, pressure } => {
+                        ui.label(format!("Pressure on {} faces (MPa)", faces.len()));
+                        ui.add(egui::TextEdit::singleline(pressure).desired_width(60.0));
+                    }
+                }
+                if ui.small_button("✕").clicked() {
+                    remove = Some(i);
+                }
+            });
+        }
+        if let Some(i) = remove {
+            st.loads.remove(i);
+        }
+        ui.horizontal(|ui| {
+            let ok = !sel_faces.is_empty();
+            if ui.add_enabled(ok, egui::Button::new("+ Force on selection")).clicked() {
+                st.loads.push(StudyLoad::Force { faces: sel_faces.clone(), force: ["0".into(), "0".into(), "-100".into()] });
+            }
+            if ui.add_enabled(ok, egui::Button::new("+ Pressure on selection")).clicked() {
+                st.loads.push(StudyLoad::Pressure { faces: sel_faces.clone(), pressure: "0.1".into() });
+            }
+        });
+        let running = self.stress_rx.is_some();
+        ui.horizontal(|ui| {
+            if ui.add_enabled(!running, egui::Button::new("Run")).clicked() {
+                if self.doc.studies.first() != Some(&st) {
+                    self.apply(Command::SetStudies { studies: vec![st.clone()] });
+                }
+                let doc = self.doc.clone();
+                let study = st.clone();
+                let (tx, rx) = std::sync::mpsc::channel();
+                std::thread::spawn(move || {
+                    let mut e = construct_model::engine::Engine::new(Box::new(|| Box::new(construct_kernel_ogeom::OgeomSession::new())));
+                    let sc = e.recompute(&doc);
+                    let _ = tx.send(construct_io::stress(&sc, &doc, &study));
+                });
+                self.stress_rx = Some(rx);
+            }
+            if ui.button("Delete study").clicked() {
+                self.apply(Command::SetStudies { studies: vec![] });
+                self.study_draft = None;
+                self.stress_result = None;
+            }
+        });
+        if self.study_draft.is_some() {
+            self.study_draft = Some(st);
+        }
+        if let Some(rx) = &self.stress_rx {
+            ui.horizontal(|ui| {
+                ui.spinner();
+                ui.label("solving…");
+            });
+            ui.ctx().request_repaint_after(std::time::Duration::from_millis(200));
+            if let Ok(r) = rx.try_recv() {
+                self.stress_rx = None;
+                match r {
+                    Ok(r) => self.stress_result = Some(std::sync::Arc::new(r)),
+                    Err(e) => self.error(e),
+                }
+            }
+        }
+        if let Some(r) = &self.stress_result {
+            ui.label(format!("{} elements of {:.3} mm{}", r.elements.len(), r.cell, if r.converged { "" } else { " — NOT converged" }));
+            ui.label(format!("max displacement {:.5} mm", r.max_displacement));
+            ui.label(format!("max von Mises {:.3} MPa", r.max_von_mises));
+            let sf = r.safety_factor;
+            ui.colored_label(if sf >= 2.0 { Color32::from_rgb(120, 220, 120) } else if sf >= 1.0 { Color32::from_rgb(240, 200, 80) } else { Color32::from_rgb(255, 110, 90) }, format!("safety factor {sf:.2}"));
+            ui.checkbox(&mut self.stress_view, "Show von Mises on the model (blue low, red high)");
+            ui.label(RichText::new("Voxel mesh: refine the cell size to check stresses at curves and corners.").weak().small());
+        }
     }
 
     fn make_panel(&mut self, ui: &mut egui::Ui) {

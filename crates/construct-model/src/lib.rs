@@ -47,6 +47,33 @@ impl std::fmt::Display for BodyId {
     }
 }
 
+impl std::str::FromStr for BodyId {
+    type Err = String;
+    /// Parses the `f2.0` form that `Display` writes.
+    fn from_str(t: &str) -> Result<Self, String> {
+        let bad = || format!("not a body id: {t:?}");
+        let (f, i) = t.strip_prefix('f').and_then(|r| r.split_once('.')).ok_or_else(bad)?;
+        Ok(BodyId(FeatureId(f.parse().map_err(|_| bad())?), i.parse().map_err(|_| bad())?))
+    }
+}
+
+/// Maps keyed by body, written with `f2.0` string keys (JSON object keys must be strings).
+mod body_map {
+    use super::BodyId;
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+    use std::collections::BTreeMap;
+
+    pub fn serialize<V: Serialize, S: Serializer>(m: &BTreeMap<BodyId, V>, s: S) -> Result<S::Ok, S::Error> {
+        let keyed: BTreeMap<String, &V> = m.iter().map(|(k, v)| (k.to_string(), v)).collect();
+        keyed.serialize(s)
+    }
+
+    pub fn deserialize<'de, V: Deserialize<'de>, D: Deserializer<'de>>(d: D) -> Result<BTreeMap<BodyId, V>, D::Error> {
+        let keyed: BTreeMap<String, V> = BTreeMap::deserialize(d)?;
+        keyed.into_iter().map(|(k, v)| k.parse().map(|b| (b, v)).map_err(serde::de::Error::custom)).collect()
+    }
+}
+
 /// A geometric hint recorded when a reference was picked, used to repair it when the name no
 /// longer matches exactly.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -105,6 +132,28 @@ pub enum AxisRef {
     Edge(EdgeRef),
     /// A construction axis feature.
     Construction(FeatureId),
+}
+
+/// A linear static stress study of one body.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct StressStudy {
+    pub name: String,
+    pub body: BodyId,
+    /// Mesh cell size (expression).
+    pub cell: String,
+    /// Material from `material::LIBRARY`; empty uses the body's material, else steel.
+    #[serde(default)]
+    pub material: String,
+    pub fixed: Vec<FaceRef>,
+    pub loads: Vec<StudyLoad>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum StudyLoad {
+    /// A total force (N) spread over the faces.
+    Force { faces: Vec<FaceRef>, force: [String; 3] },
+    /// A pressure (MPa) pushing into the faces.
+    Pressure { faces: Vec<FaceRef>, pressure: String },
 }
 
 /// Where a joint attaches: a frame on a body (or in space).
@@ -927,13 +976,16 @@ pub struct Document {
     pub next_feature: u32,
     #[serde(default)]
     pub hidden_bodies: BTreeSet<BodyId>,
-    #[serde(default)]
+    #[serde(default, with = "body_map")]
     pub body_names: BTreeMap<BodyId, String>,
-    #[serde(default)]
+    #[serde(default, with = "body_map")]
     pub body_appearance: BTreeMap<BodyId, [f32; 3]>,
     /// Material names from `material::LIBRARY` (sets density for mass properties).
-    #[serde(default)]
+    #[serde(default, with = "body_map")]
     pub body_materials: BTreeMap<BodyId, String>,
+    /// Stress studies (run on demand; not part of the timeline).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub studies: Vec<StressStudy>,
     /// Embedded files (imports). Stored beside `document.json` in the archive, not inside it.
     #[serde(skip)]
     pub attachments: BTreeMap<String, Vec<u8>>,
@@ -956,6 +1008,7 @@ impl Default for Document {
             body_names: BTreeMap::new(),
             body_appearance: BTreeMap::new(),
             body_materials: BTreeMap::new(),
+            studies: Vec::new(),
             attachments: BTreeMap::new(),
         }
     }

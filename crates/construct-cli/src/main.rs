@@ -14,7 +14,7 @@ construct — headless Construct
 
 USAGE:
   construct new <file.construct> [--name NAME]
-  construct info <file.construct>
+  construct info <file.construct> [--faces]
   construct check <file.construct> [--overhang DEG]   exit 1 if any feature fails
   construct set <file.construct> NAME=EXPR...          set parameters, recompute, save
   construct run <file.construct> <script.json> [-o OUT] apply a JSON list of commands
@@ -29,6 +29,8 @@ USAGE:
   construct cut <file.construct> <out.nc> [--kerf MM] [--feed MM_MIN] [--power S] [--z MM] [--force]
   construct interference <file.construct> [--clearance MM]
   construct import-sketch <in.construct> <drawing.dxf|svg> <out.construct> [--force]
+  construct stress <file.construct> [--body f2.0 --fixed FACE[,FACE] --force FACE[,FACE]=FX,FY,FZ
+                  --pressure FACE[,FACE]=MPA --cell MM --material NAME]   (no flags: runs the saved studies)
   construct bench [N]                                  timed recompute benchmarks
   construct mcp                                        Model Context Protocol server on stdio (for AI agents)
   construct --version
@@ -234,6 +236,62 @@ fn main() -> ExitCode {
             );
             Ok(ExitCode::SUCCESS)
         }
+        "stress" => {
+            let p = args.get(1).ok_or("missing file")?;
+            let doc = load(p)?;
+            let mut e = engine();
+            let scene = e.recompute(&doc);
+            if scene.errors() > 0 {
+                return Err("the document has feature errors; fix them first".into());
+            }
+            let mut studies = doc.studies.clone();
+            if let Some(fixed) = opt(&args, "--fixed") {
+                let body: construct_model::BodyId = opt(&args, "--body").ok_or("--body is needed with --fixed")?.parse()?;
+                let faces = |list: &str| list.split(',').map(|n| construct_model::FaceRef { body, name: n.trim().to_string(), hint: None }).collect::<Vec<_>>();
+                let mut loads = Vec::new();
+                for (i, a) in args.iter().enumerate() {
+                    if a == "--force" || a == "--pressure" {
+                        let v = args.get(i + 1).ok_or(format!("{a} needs FACES=VALUE"))?;
+                        let (fs, val) = v.split_once('=').ok_or(format!("{a} is like FACE=1,2,3"))?;
+                        loads.push(if a == "--force" {
+                            let c: Vec<String> = val.split(',').map(|x| x.trim().to_string()).collect();
+                            if c.len() != 3 {
+                                return Err("--force needs three components FX,FY,FZ (N)".into());
+                            }
+                            construct_model::StudyLoad::Force { faces: faces(fs), force: [c[0].clone(), c[1].clone(), c[2].clone()] }
+                        } else {
+                            construct_model::StudyLoad::Pressure { faces: faces(fs), pressure: val.to_string() }
+                        });
+                    }
+                }
+                studies = vec![construct_model::StressStudy {
+                    name: "command line".into(),
+                    body,
+                    cell: opt(&args, "--cell").unwrap_or_else(|| "2 mm".to_string()),
+                    material: opt(&args, "--material").unwrap_or_default(),
+                    fixed: faces(&fixed),
+                    loads,
+                }];
+            }
+            if studies.is_empty() {
+                return Err("the document has no stress studies; define one with --body, --fixed and --force".into());
+            }
+            for st in &studies {
+                let r = construct_io::stress(&scene, &doc, st)?;
+                println!(
+                    "{}: {} elements ({} mm cells), max displacement {:.6} mm, max von Mises {:.3} MPa, safety factor {:.2}, {} CG iterations{}",
+                    st.name,
+                    r.elements.len(),
+                    r.cell,
+                    r.max_displacement,
+                    r.max_von_mises,
+                    r.safety_factor,
+                    r.iterations,
+                    if r.converged { "" } else { " (NOT converged)" }
+                );
+            }
+            Ok(ExitCode::SUCCESS)
+        }
         "interference" => {
             let p = args.get(1).ok_or("missing file")?;
             let clr = opt(&args, "--clearance").map(|v| v.parse::<f64>().map_err(|_| format!("--clearance: not a number: {v}"))).transpose()?.unwrap_or(0.0);
@@ -383,6 +441,31 @@ fn main() -> ExitCode {
             let doc = load(p)?;
             let scene = engine().recompute(&doc);
             report(&doc, &scene);
+            if args.iter().any(|a| a == "--faces") {
+                // each face's name with its centre and normal (area-weighted over its triangles)
+                for b in &scene.bodies {
+                    println!("faces of {}:", b.id);
+                    for (fi, name) in b.face_names.iter().enumerate() {
+                        let (mut c, mut n, mut area) = (glam::DVec3::ZERO, glam::DVec3::ZERO, 0.0);
+                        for (t, tri) in b.mesh.indices.chunks_exact(3).enumerate() {
+                            if b.mesh.tri_face[t] as usize != fi {
+                                continue;
+                            }
+                            let p = |i: u32| glam::DVec3::from(b.mesh.positions[i as usize].map(|v| v as f64));
+                            let (p0, p1, p2) = (p(tri[0]), p(tri[1]), p(tri[2]));
+                            let cr = (p1 - p0).cross(p2 - p0);
+                            let a = cr.length() / 2.0;
+                            c += (p0 + p1 + p2) / 3.0 * a;
+                            n += cr;
+                            area += a;
+                        }
+                        if area > 0.0 {
+                            let n = n.normalize_or_zero();
+                            println!("  {name:<24} centre [{:.3} {:.3} {:.3}]  normal [{:.3} {:.3} {:.3}]  area {area:.3}", c.x / area, c.y / area, c.z / area, n.x, n.y, n.z);
+                        }
+                    }
+                }
+            }
             if cmd == "check" {
                 let deg: f64 = opt(&args, "--overhang")
                     .and_then(|s| s.parse().ok())

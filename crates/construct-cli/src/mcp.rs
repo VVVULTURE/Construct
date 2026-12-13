@@ -139,6 +139,51 @@ impl Server {
                 std::fs::write(&p, &bytes).map_err(|e| format!("{}: {e}", p.display()))?;
                 Ok(format!("wrote {} ({} bytes)", p.display(), bytes.len()))
             }
+            "list_faces" => {
+                let scene = self.scene();
+                let mut o = String::new();
+                for b in &scene.bodies {
+                    o += &format!("{}:\n", b.id);
+                    for n in &b.face_names {
+                        o += &format!("  {n}\n");
+                    }
+                }
+                Ok(o)
+            }
+            "run_stress" => {
+                self.scene();
+                let scene = self.scene.take().unwrap();
+                let mut out = String::new();
+                let mut err = None;
+                if self.doc.studies.is_empty() {
+                    err = Some("no studies: add one with apply_commands [{\"cmd\":\"set_studies\",\"studies\":[...]}]".to_string());
+                }
+                for st in &self.doc.studies {
+                    match construct_io::stress(&scene, &self.doc, st) {
+                        Ok(r) => {
+                            out += &format!(
+                                "{}: {} elements ({} mm), max displacement {:.6} mm, max von Mises {:.3} MPa, safety factor {:.2}{}\n",
+                                st.name,
+                                r.elements.len(),
+                                r.cell,
+                                r.max_displacement,
+                                r.max_von_mises,
+                                r.safety_factor,
+                                if r.converged { "" } else { " (not converged)" }
+                            )
+                        }
+                        Err(e) => {
+                            err = Some(format!("{}: {e}", st.name));
+                            break;
+                        }
+                    }
+                }
+                self.scene = Some(scene);
+                match err {
+                    Some(e) => Err(e),
+                    None => Ok(out),
+                }
+            }
             other => Err(format!("unknown tool {other}")),
         }
     }
@@ -172,6 +217,13 @@ fn tools() -> Vec<Value> {
         tool("get_summary", "Parameters, timeline with errors, and bodies with volume, mass and face names.", json!({}), &[]),
         tool("get_document_json", "The whole document as JSON.", json!({}), &[]),
         tool("export", "Export visible bodies by extension: .step .iges .stl .obj .3mf.", json!({ "path": path, "overwrite": ow }), &["path"]),
+        tool("list_faces", "Face names of every body, for references in commands and studies.", json!({}), &[]),
+        tool(
+            "run_stress",
+            "Run the document's linear static stress studies (set them with a set_studies command: {\"cmd\":\"set_studies\",\"studies\":[{\"name\":\"s\",\"body\":[2,0],\"cell\":\"1 mm\",\"material\":\"Steel\",\"fixed\":[FaceRef],\"loads\":[{\"Force\":{\"faces\":[FaceRef],\"force\":[\"0\",\"0\",\"-100\"]}}]}]}). Units mm, N, MPa.",
+            json!({}),
+            &[],
+        ),
     ]
 }
 

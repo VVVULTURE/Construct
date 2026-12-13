@@ -66,6 +66,10 @@ pub enum Command {
         name: String,
     },
     /// Sets a body's physical material by library name; empty clears it.
+    /// Replaces the document's stress studies.
+    SetStudies {
+        studies: Vec<StressStudy>,
+    },
     SetBodyMaterial {
         body: BodyId,
         material: String,
@@ -301,6 +305,14 @@ impl Command {
                     return Err(CommandError::Invalid(format!("unknown material '{material}'")));
                 }
             }
+            Command::SetStudies { studies } => {
+                for st in studies {
+                    if !st.material.is_empty() && crate::material::by_name(&st.material).is_none() {
+                        return Err(CommandError::Invalid(format!("unknown material '{}'", st.material)));
+                    }
+                }
+                doc.studies = studies.clone();
+            }
             Command::SetUnits { units } => doc.units = *units,
             Command::SetMeta { name, description } => {
                 doc.meta.name = name.clone();
@@ -341,6 +353,7 @@ impl Command {
             Command::RenameBody { .. } => "Rename body".into(),
             Command::SetBodyColour { .. } => "Body colour".into(),
             Command::SetBodyMaterial { .. } => "Body material".into(),
+            Command::SetStudies { .. } => "Stress study".into(),
             Command::SetUnits { .. } => "Change units".into(),
             Command::SetMeta { .. } => "Document properties".into(),
             Command::Attach { .. } => "Embed file".into(),

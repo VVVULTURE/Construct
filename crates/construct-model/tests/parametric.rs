@@ -581,8 +581,14 @@ fn errors_are_reported_not_fatal() {
 fn json_round_trip_is_lossless_and_scripts_parse() {
     let mut doc = Document::new("rt");
     let mut h = History::new();
-    plate(&mut doc, &mut h);
+    let (_, pf) = plate(&mut doc, &mut h);
+    // per-body maps (names, colours, materials) are written with string keys
+    let b = BodyId(pf, 0);
+    doc.body_names.insert(b, "Plate".into());
+    doc.body_appearance.insert(b, [0.2, 0.4, 0.6]);
+    h.apply(&mut doc, &Command::SetBodyMaterial { body: b, material: "Brass".into() }).unwrap();
     let text = doc.to_json();
+    assert!(text.contains(&format!("\"{b}\"")), "{text}");
     let back = Document::from_json(&text).unwrap();
     assert_eq!(back, doc);
     let script = r#"[{"cmd":"set_param","name":"k","expr":"2 in"},{"cmd":"add_feature","kind":{"Primitive":{"kind":{"Sphere":{"radius":"k"}},"plane":{"Origin":"XY"},"origin":["0","0","0"],"op":"NewBody"}}}]"#;

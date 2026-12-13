@@ -283,3 +283,56 @@ fn drawing_of_a_holed_box_has_true_size_views_and_hidden_hole() {
         std::fs::write(&p, bytes).unwrap();
     }
 }
+
+#[test]
+fn stress_study_on_a_modelled_cantilever() {
+    // a 100×10×10 box in aluminium, its -x face fixed, 100 N down on its +x face
+    let mut doc = Document::new("beam");
+    let mut h = History::new();
+    let f = h
+        .apply(
+            &mut doc,
+            &Command::AddFeature {
+                name: None,
+                kind: FeatureKind::Primitive {
+                    kind: PrimitiveKind::Box { x: "100".into(), y: "10".into(), z: "10".into() },
+                    plane: PlaneRef::Origin(OriginPlane::XY),
+                    origin: ["0".into(), "0".into(), "0".into()],
+                    op: BodyOp::NewBody,
+                    targets: vec![],
+                },
+                index: None,
+            },
+        )
+        .unwrap()
+        .feature
+        .unwrap();
+    let body = BodyId(f, 0);
+    h.apply(&mut doc, &Command::SetBodyMaterial { body, material: "Aluminium 6061".into() }).unwrap();
+    let face = |n: &str| FaceRef { body, name: format!("{f}:{n}"), hint: None };
+    doc.studies.push(StressStudy {
+        name: "tip load".into(),
+        body,
+        cell: "1 mm".into(),
+        material: String::new(),
+        fixed: vec![face("-x")],
+        loads: vec![StudyLoad::Force { faces: vec![face("+x")], force: ["0".into(), "0".into(), "-100".into()] }],
+    });
+    let mut e = engine();
+    let scene = e.recompute(&doc);
+    let r = construct_io::stress(&scene, &doc, &doc.studies[0]).unwrap();
+    assert!(r.converged);
+    // Timoshenko tip deflection for aluminium (E 68.9 GPa, ν 0.33)
+    let (ee, nu) = (68_900.0, 0.33);
+    let i = 1e4 / 12.0;
+    let expect = 100.0 * 1e6 / (3.0 * ee * i) + 100.0 * 100.0 / (5.0 / 6.0 * ee / (2.0 * (1.0 + nu)) * 100.0);
+    let tip: Vec<f64> = r.nodes.iter().zip(&r.displacement).filter(|(n, _)| n[0] == 100).map(|(_, d)| -d.z).collect();
+    let mean = tip.iter().sum::<f64>() / tip.len() as f64;
+    assert!((mean - expect).abs() / expect < 0.02, "{mean} vs {expect}");
+    assert!((r.mass_g - 10_000.0 * 2.70 / 1000.0).abs() < 1e-9);
+    // the study is saved with the document
+    let d = tmpdir("study");
+    let p = d.join("beam.construct");
+    construct_io::save(&doc, &p).unwrap();
+    assert_eq!(construct_io::load(&p).unwrap().studies, doc.studies);
+}

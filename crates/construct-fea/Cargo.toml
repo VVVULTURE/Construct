@@ -1,0 +1,12 @@
+[package]
+name = "construct-fea"
+description = "Linear static stress analysis for Construct: voxel hex meshes, incompatible-mode hex8 elements, conjugate-gradient solve"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+construct-mesh.workspace = true
+glam.workspace = true
+nalgebra.workspace = true
+serde.workspace = true

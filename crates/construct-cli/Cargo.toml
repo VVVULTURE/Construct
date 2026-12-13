@@ -19,3 +19,4 @@ serde_json.workspace = true
 construct-drawing.workspace = true
 construct-slice.workspace = true
 construct-sketch.workspace = true
+glam.workspace = true
