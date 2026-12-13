@@ -317,6 +317,8 @@ fn stress_study_on_a_modelled_cantilever() {
         material: String::new(),
         fixed: vec![face("-x")],
         loads: vec![StudyLoad::Force { faces: vec![face("+x")], force: ["0".into(), "0".into(), "-100".into()] }],
+        delta_t: String::new(),
+        thermal: None,
     });
     let mut e = engine();
     let scene = e.recompute(&doc);
@@ -335,4 +337,74 @@ fn stress_study_on_a_modelled_cantilever() {
     let p = d.join("beam.construct");
     construct_io::save(&doc, &p).unwrap();
     assert_eq!(construct_io::load(&p).unwrap().studies, doc.studies);
+}
+
+#[test]
+fn thermal_study_and_thermal_stress_on_a_modelled_bar() {
+    // aluminium 100×10×10: −x held at 100 °C, 10 W into +x → +x at 100 + QL/(kA) = 159.88 °C
+    let mut doc = Document::new("hot bar");
+    let mut h = History::new();
+    let f = h
+        .apply(
+            &mut doc,
+            &Command::AddFeature {
+                name: None,
+                kind: FeatureKind::Primitive {
+                    kind: PrimitiveKind::Box { x: "100".into(), y: "10".into(), z: "10".into() },
+                    plane: PlaneRef::Origin(OriginPlane::XY),
+                    origin: ["0".into(), "0".into(), "0".into()],
+                    op: BodyOp::NewBody,
+                    targets: vec![],
+                },
+                index: None,
+            },
+        )
+        .unwrap()
+        .feature
+        .unwrap();
+    let body = BodyId(f, 0);
+    h.apply(&mut doc, &Command::SetBodyMaterial { body, material: "Aluminium 6061".into() }).unwrap();
+    let face = |n: &str| FaceRef { body, name: format!("{f}:{n}"), hint: None };
+    h.apply(
+        &mut doc,
+        &Command::SetThermalStudies {
+            studies: vec![ThermalStudyDef {
+                name: "heat".into(),
+                body,
+                cell: "2 mm".into(),
+                material: String::new(),
+                loads: vec![
+                    ThermalLoadDef::Temperature { faces: vec![face("-x")], celsius: "100".into() },
+                    ThermalLoadDef::HeatFlow { faces: vec![face("+x")], watts: "10".into() },
+                ],
+            }],
+        },
+    )
+    .unwrap();
+    let mut e = engine();
+    let scene = e.recompute(&doc);
+    let t = construct_io::thermal(&scene, &doc, &doc.thermal_studies[0]).unwrap();
+    let want = 100.0 + 10.0 * 100.0 / (0.167 * 100.0);
+    assert!((t.max - want).abs() < 1e-6 && (t.min - 100.0).abs() < 1e-9, "{} {}", t.min, t.max);
+    // the same temperatures as a thermal-stress load: the −x end held, free to grow
+    let st = StressStudy {
+        name: "hot stress".into(),
+        body,
+        cell: "2 mm".into(),
+        material: String::new(),
+        fixed: vec![face("-x")],
+        loads: vec![],
+        delta_t: String::new(),
+        thermal: Some(("heat".into(), "100".into())),
+    };
+    let r = construct_io::stress(&scene, &doc, &st).unwrap();
+    // growth of the free end: α ∫ΔT dx = α · (ΔT_end / 2) · L (linear profile from 0)
+    let grow = 23.6e-6 * (want - 100.0) / 2.0 * 100.0;
+    let tip: Vec<f64> = r.nodes.iter().zip(&r.displacement).filter(|(n, _)| n[0] == 50).map(|(_, d)| d.x).collect();
+    let mean = tip.iter().sum::<f64>() / tip.len() as f64;
+    assert!((mean - grow).abs() / grow < 0.03, "{mean} vs {grow}");
+    // a thermal study on another cell size is refused rather than mismatched
+    let mut bad = st.clone();
+    bad.cell = "1 mm".into();
+    assert!(construct_io::stress(&scene, &doc, &bad).unwrap_err().contains("cell size"));
 }

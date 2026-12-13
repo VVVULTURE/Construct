@@ -70,6 +70,10 @@ pub enum Command {
     SetStudies {
         studies: Vec<StressStudy>,
     },
+    /// Replaces the document's thermal studies.
+    SetThermalStudies {
+        studies: Vec<ThermalStudyDef>,
+    },
     SetBodyMaterial {
         body: BodyId,
         material: String,
@@ -313,6 +317,14 @@ impl Command {
                 }
                 doc.studies = studies.clone();
             }
+            Command::SetThermalStudies { studies } => {
+                for st in studies {
+                    if !st.material.is_empty() && crate::material::by_name(&st.material).is_none() {
+                        return Err(CommandError::Invalid(format!("unknown material '{}'", st.material)));
+                    }
+                }
+                doc.thermal_studies = studies.clone();
+            }
             Command::SetUnits { units } => doc.units = *units,
             Command::SetMeta { name, description } => {
                 doc.meta.name = name.clone();
@@ -354,6 +366,7 @@ impl Command {
             Command::SetBodyColour { .. } => "Body colour".into(),
             Command::SetBodyMaterial { .. } => "Body material".into(),
             Command::SetStudies { .. } => "Stress study".into(),
+            Command::SetThermalStudies { .. } => "Thermal study".into(),
             Command::SetUnits { .. } => "Change units".into(),
             Command::SetMeta { .. } => "Document properties".into(),
             Command::Attach { .. } => "Embed file".into(),

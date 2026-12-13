@@ -27,12 +27,18 @@ pub struct Material {
     pub yield_strength: f64,
     /// Density (g/cm³), for reporting mass.
     pub density: f64,
+    /// Thermal conductivity (W/(m·K)).
+    #[serde(default)]
+    pub conductivity: f64,
+    /// Linear thermal expansion (1/K).
+    #[serde(default)]
+    pub expansion: f64,
 }
 
 impl Material {
-    pub const STEEL: Material = Material { youngs: 200_000.0, poisson: 0.3, yield_strength: 250.0, density: 7.85 };
-    pub const ALUMINIUM_6061: Material = Material { youngs: 68_900.0, poisson: 0.33, yield_strength: 276.0, density: 2.70 };
-    pub const PLA: Material = Material { youngs: 3_500.0, poisson: 0.36, yield_strength: 50.0, density: 1.24 };
+    pub const STEEL: Material = Material { youngs: 200_000.0, poisson: 0.3, yield_strength: 250.0, density: 7.85, conductivity: 50.0, expansion: 12e-6 };
+    pub const ALUMINIUM_6061: Material = Material { youngs: 68_900.0, poisson: 0.33, yield_strength: 276.0, density: 2.70, conductivity: 167.0, expansion: 23.6e-6 };
+    pub const PLA: Material = Material { youngs: 3_500.0, poisson: 0.36, yield_strength: 50.0, density: 1.24, conductivity: 0.13, expansion: 68e-6 };
 }
 
 /// A patch of the part's surface: triangles in mm.
@@ -54,14 +60,25 @@ pub struct Study {
     /// Patches held fixed in all directions.
     pub fixed: Vec<Patch>,
     pub loads: Vec<Load>,
+    /// Temperature change from the stress-free state, for thermal expansion.
+    pub temperature: Option<TemperatureField>,
     /// Stop when the residual falls below this fraction of the load.
     pub tolerance: f64,
     pub max_iterations: usize,
 }
 
+/// A temperature rise over the stress-free temperature (K).
+#[derive(Debug, Clone, PartialEq)]
+pub enum TemperatureField {
+    Uniform(f64),
+    /// Per node of a thermal result on the same mesh (same part and cell size), with the
+    /// stress-free reference temperature.
+    Nodes { nodes: Vec<[usize; 3]>, temperature: Vec<f64>, reference: f64 },
+}
+
 impl Study {
     pub fn new(material: Material, cell: f64) -> Self {
-        Study { material, cell, fixed: vec![], loads: vec![], tolerance: 1e-8, max_iterations: 20_000 }
+        Study { material, cell, fixed: vec![], loads: vec![], temperature: None, tolerance: 1e-8, max_iterations: 20_000 }
     }
 }
 
@@ -374,16 +391,20 @@ struct System {
     diag: Vec<f64>,
 }
 
-impl System {
-    fn build(mesh: &TriMesh, m: &Material, cell: f64, fixed_patches: &[Patch]) -> Result<System, String> {
-        if !(m.youngs > 0.0 && m.poisson > -1.0 && m.poisson < 0.5) {
-            return Err("the material needs E > 0 and -1 < ν < 0.5".into());
-        }
+/// The voxel mesh of a part: grid, elements and the nodes they use.
+struct VoxMesh {
+    g: Grid,
+    nodes: Vec<[usize; 3]>,
+    elements: Vec<[usize; 3]>,
+    conn: Vec<[u32; 8]>,
+    node_id: Vec<u32>,
+    nn: [usize; 3],
+}
+
+impl VoxMesh {
+    fn build(mesh: &TriMesh, cell: f64) -> Result<VoxMesh, String> {
         if !(cell > 0.0) {
             return Err("the cell size must be positive".into());
-        }
-        if fixed_patches.is_empty() {
-            return Err("hold at least one face fixed: an unsupported part has no single answer".into());
         }
         let g = voxelise(mesh, cell)?;
         let nn = [g.n[0] + 1, g.n[1] + 1, g.n[2] + 1];
@@ -416,6 +437,23 @@ impl System {
         if elements.is_empty() {
             return Err("the part is thinner than one cell; use a smaller cell size".into());
         }
+        Ok(VoxMesh { g, nodes, elements, conn, node_id, nn })
+    }
+    fn node_of(&self, n: [usize; 3]) -> usize {
+        self.node_id[(n[2] * self.nn[1] + n[1]) * self.nn[0] + n[0]] as usize
+    }
+}
+
+impl System {
+    fn build(mesh: &TriMesh, m: &Material, cell: f64, fixed_patches: &[Patch]) -> Result<System, String> {
+        if !(m.youngs > 0.0 && m.poisson > -1.0 && m.poisson < 0.5) {
+            return Err("the material needs E > 0 and -1 < ν < 0.5".into());
+        }
+        if fixed_patches.is_empty() {
+            return Err("hold at least one face fixed: an unsupported part has no single answer".into());
+        }
+        let VoxMesh { g, nodes, elements, conn, node_id, nn } = VoxMesh::build(mesh, cell)?;
+        let node_key = |n: [usize; 3]| (n[2] * nn[1] + n[1]) * nn[0] + n[0];
         let bf = boundary_faces(&g);
         let r = 0.87 * g.h;
         let mut fixed = vec![false; nodes.len()];
@@ -582,19 +620,65 @@ pub fn solve(mesh: &TriMesh, study: &Study) -> Result<Results, String> {
             }
         }
     }
+    // thermal strain α·ΔT in every direction, as an equivalent load h³·B0ᵀ·D·ε (the
+    // incompatible modes integrate to zero, so they take none of it)
+    let alpha = m.expansion;
+    let lookup: Option<std::collections::HashMap<[usize; 3], f64>> = match &study.temperature {
+        Some(TemperatureField::Nodes { nodes, temperature, reference }) => {
+            if nodes.len() != temperature.len() {
+                return Err("the temperature field does not match its nodes".into());
+            }
+            Some(nodes.iter().copied().zip(temperature.iter().map(|t| t - reference)).collect())
+        }
+        _ => None,
+    };
+    let elem_dt: Vec<f64> = match (&study.temperature, &lookup) {
+        (None, _) => vec![0.0; sys.conn.len()],
+        (Some(TemperatureField::Uniform(dt)), _) => vec![*dt; sys.conn.len()],
+        (Some(TemperatureField::Nodes { .. }), Some(map)) => {
+            let mut v = Vec::with_capacity(sys.conn.len());
+            for c in &sys.conn {
+                let mut sum = 0.0;
+                for &n in c {
+                    sum += *map.get(&sys.nodes[n as usize]).ok_or("the temperature field is from a different mesh: use the same part and cell size")?;
+                }
+                v.push(sum / 8.0);
+            }
+            v
+        }
+        _ => unreachable!(),
+    };
+    if alpha != 0.0 && elem_dt.iter().any(|t| *t != 0.0) {
+        let vol = h * h * h;
+        let bd = sys.b0.transpose() * sys.d;
+        for (c, dt) in sys.conn.iter().zip(&elem_dt) {
+            if *dt == 0.0 {
+                continue;
+            }
+            let e = alpha * dt;
+            let eps = nalgebra::Vector6::new(e, e, e, 0.0, 0.0, 0.0);
+            let fe = bd * eps * vol;
+            for (q, &n) in c.iter().enumerate() {
+                for a in 0..3 {
+                    f[3 * n as usize + a] += fe[3 * q + a];
+                }
+            }
+        }
+    }
     let mut u = vec![0.0; ndof];
     let (iterations, converged) = sys.pcg(&f, &mut u, study.tolerance, study.max_iterations);
     let displacement: Vec<DVec3> = (0..sys.nodes.len()).map(|n| DVec3::new(u[3 * n], u[3 * n + 1], u[3 * n + 2])).collect();
     let mut stress = Vec::with_capacity(sys.conn.len());
     let mut von_mises = Vec::with_capacity(sys.conn.len());
-    for c in &sys.conn {
+    for (c, dt) in sys.conn.iter().zip(&elem_dt) {
         let mut ue = SVector::<f64, 24>::zeros();
         for (q, &n) in c.iter().enumerate() {
             for a in 0..3 {
                 ue[3 * q + a] = u[3 * n as usize + a];
             }
         }
-        let s = sys.d * (sys.b0 * ue);
+        let e = alpha * dt;
+        let s = sys.d * (sys.b0 * ue - nalgebra::Vector6::new(e, e, e, 0.0, 0.0, 0.0));
         let vm = (0.5 * ((s[0] - s[1]).powi(2) + (s[1] - s[2]).powi(2) + (s[2] - s[0]).powi(2)) + 3.0 * (s[3] * s[3] + s[4] * s[4] + s[5] * s[5])).sqrt();
         stress.push([s[0], s[1], s[2], s[3], s[4], s[5]]);
         von_mises.push(vm);
@@ -728,6 +812,205 @@ pub fn modes(mesh: &TriMesh, material: &Material, cell: f64, fixed: &[Patch], co
     Ok(Modes { frequencies, shapes, nodes: sys.nodes, origin: sys.g.origin, cell: sys.g.h, iterations: it, converged })
 }
 
+// --------------------------------------------------------------------- thermal
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum ThermalLoad {
+    /// The patch held at a temperature (°C).
+    Temperature { patch: Patch, celsius: f64 },
+    /// A total heat flow (W) into the part through the patch, spread by area.
+    HeatFlow { patch: Patch, watts: f64 },
+    /// Convection from the patch to surroundings: coefficient in W/(m²·K), ambient in °C.
+    Convection { patch: Patch, coefficient: f64, ambient: f64 },
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct ThermalStudy {
+    pub material: Material,
+    pub cell: f64,
+    pub loads: Vec<ThermalLoad>,
+    pub tolerance: f64,
+    pub max_iterations: usize,
+}
+
+impl ThermalStudy {
+    pub fn new(material: Material, cell: f64) -> Self {
+        ThermalStudy { material, cell, loads: vec![], tolerance: 1e-10, max_iterations: 50_000 }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct ThermalResults {
+    pub origin: DVec3,
+    pub cell: f64,
+    pub elements: Vec<[usize; 3]>,
+    pub nodes: Vec<[usize; 3]>,
+    /// °C at each node.
+    pub temperature: Vec<f64>,
+    pub min: f64,
+    pub max: f64,
+    pub iterations: usize,
+    pub converged: bool,
+}
+
+impl ThermalResults {
+    pub fn node_position(&self, n: usize) -> DVec3 {
+        let [i, j, k] = self.nodes[n];
+        self.origin + DVec3::new(i as f64, j as f64, k as f64) * self.cell
+    }
+    /// The temperature rise over `reference`, for a thermal-stress study on the same mesh.
+    pub fn field(&self, reference: f64) -> TemperatureField {
+        TemperatureField::Nodes { nodes: self.nodes.clone(), temperature: self.temperature.clone(), reference }
+    }
+}
+
+/// The 8×8 conduction matrix of a cube of side `h` for conductivity `k` (2×2×2 Gauss).
+fn cube_conduction(h: f64, k: f64) -> SMatrix<f64, 8, 8> {
+    let gp = 1.0 / 3f64.sqrt();
+    let s = 2.0 / h;
+    let det = (h / 2.0).powi(3);
+    let mut ke = SMatrix::<f64, 8, 8>::zeros();
+    for &a in &[-gp, gp] {
+        for &b in &[-gp, gp] {
+            for &c in &[-gp, gp] {
+                let mut dn = [[0.0; 3]; 8];
+                for (q, cn) in CORNERS.iter().enumerate() {
+                    dn[q] = [
+                        cn[0] * (1.0 + cn[1] * b) * (1.0 + cn[2] * c) / 8.0 * s,
+                        cn[1] * (1.0 + cn[0] * a) * (1.0 + cn[2] * c) / 8.0 * s,
+                        cn[2] * (1.0 + cn[0] * a) * (1.0 + cn[1] * b) / 8.0 * s,
+                    ];
+                }
+                for i in 0..8 {
+                    for j in 0..8 {
+                        ke[(i, j)] += k * (dn[i][0] * dn[j][0] + dn[i][1] * dn[j][1] + dn[i][2] * dn[j][2]) * det;
+                    }
+                }
+            }
+        }
+    }
+    ke
+}
+
+/// Steady-state heat conduction: temperatures held on some faces, heat flowing in through
+/// others, convection to the surroundings. Units: mm, W, °C.
+pub fn thermal(mesh: &TriMesh, study: &ThermalStudy) -> Result<ThermalResults, String> {
+    let k = study.material.conductivity / 1000.0; // W/(mm·K)
+    if !(k > 0.0) {
+        return Err("the material needs a thermal conductivity".into());
+    }
+    let vm = VoxMesh::build(mesh, study.cell)?;
+    let h = vm.g.h;
+    let n = vm.nodes.len();
+    let bf = boundary_faces(&vm.g);
+    let r = 0.87 * h;
+    let area = h * h;
+    let mut fixed: Vec<Option<f64>> = vec![None; n];
+    let mut rhs = vec![0.0; n];
+    let mut conv = vec![0.0; n]; // lumped convection conductance per node (W/K)
+    let mut anchored = false;
+    for load in &study.loads {
+        let patch = match load {
+            ThermalLoad::Temperature { patch, .. } | ThermalLoad::HeatFlow { patch, .. } | ThermalLoad::Convection { patch, .. } => patch,
+        };
+        let hit: Vec<&BFace> = bf.iter().filter(|x| near_patch(x.centre, x.normal, patch, r)).collect();
+        if hit.is_empty() {
+            return Err("no mesh faces lie on a loaded face; try a smaller cell size".into());
+        }
+        for x in &hit {
+            for nd in x.nodes {
+                let id = vm.node_of(nd);
+                match load {
+                    ThermalLoad::Temperature { celsius, .. } => {
+                        fixed[id] = Some(*celsius);
+                        anchored = true;
+                    }
+                    ThermalLoad::HeatFlow { watts, .. } => rhs[id] += watts / hit.len() as f64 / 4.0,
+                    ThermalLoad::Convection { coefficient, ambient, .. } => {
+                        let hc = coefficient / 1e6 * area / 4.0; // W/K per node
+                        conv[id] += hc;
+                        rhs[id] += hc * ambient;
+                        anchored = true;
+                    }
+                }
+            }
+        }
+    }
+    if !anchored {
+        return Err("hold a face at a temperature or give it convection: otherwise the temperature has no level".into());
+    }
+    let ke = cube_conduction(h, k);
+    let mut diag = conv.clone();
+    for c in &vm.conn {
+        for (q, &a) in c.iter().enumerate() {
+            diag[a as usize] += ke[(q, q)];
+        }
+    }
+    let apply = |x: &[f64], y: &mut [f64]| {
+        y.iter_mut().for_each(|v| *v = 0.0);
+        let mut xe = SVector::<f64, 8>::zeros();
+        for c in &vm.conn {
+            for (q, &a) in c.iter().enumerate() {
+                xe[q] = x[a as usize];
+            }
+            let ye = ke * xe;
+            for (q, &a) in c.iter().enumerate() {
+                y[a as usize] += ye[q];
+            }
+        }
+        for i in 0..x.len() {
+            y[i] += conv[i] * x[i];
+        }
+    };
+    // unknowns: the free nodes; fixed ones carry their temperature into the right-hand side
+    let mut t: Vec<f64> = fixed.iter().map(|f| f.unwrap_or(0.0)).collect();
+    let mut kt = vec![0.0; n];
+    apply(&t, &mut kt);
+    let free = |i: usize| fixed[i].is_none();
+    let mut res: Vec<f64> = (0..n).map(|i| if free(i) { rhs[i] - kt[i] } else { 0.0 }).collect();
+    let bnorm = res.iter().map(|v| v * v).sum::<f64>().sqrt().max(1e-300);
+    let mut z: Vec<f64> = (0..n).map(|i| if free(i) { res[i] / diag[i] } else { 0.0 }).collect();
+    let mut p = z.clone();
+    let mut rz: f64 = res.iter().zip(&z).map(|(a, b)| a * b).sum();
+    let mut ap = vec![0.0; n];
+    let mut iterations = 0;
+    let mut converged = res.iter().map(|v| v * v).sum::<f64>().sqrt() <= study.tolerance * bnorm;
+    while !converged && iterations < study.max_iterations {
+        iterations += 1;
+        apply(&p, &mut ap);
+        for i in 0..n {
+            if !free(i) {
+                ap[i] = 0.0;
+            }
+        }
+        let pap: f64 = p.iter().zip(&ap).map(|(a, b)| a * b).sum();
+        if pap <= 0.0 {
+            break;
+        }
+        let alpha = rz / pap;
+        for i in 0..n {
+            t[i] += alpha * p[i];
+            res[i] -= alpha * ap[i];
+        }
+        if res.iter().map(|v| v * v).sum::<f64>().sqrt() <= study.tolerance * bnorm {
+            converged = true;
+            break;
+        }
+        for i in 0..n {
+            z[i] = if free(i) { res[i] / diag[i] } else { 0.0 };
+        }
+        let rz2: f64 = res.iter().zip(&z).map(|(a, b)| a * b).sum();
+        let beta = rz2 / rz;
+        rz = rz2;
+        for i in 0..n {
+            p[i] = z[i] + beta * p[i];
+        }
+    }
+    let min = t.iter().copied().fold(f64::INFINITY, f64::min);
+    let max = t.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+    Ok(ThermalResults { origin: vm.g.origin, cell: h, elements: vm.elements, nodes: vm.nodes, temperature: t, min, max, iterations, converged })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -838,6 +1121,96 @@ mod tests {
         let tip = r.nodes.iter().position(|n| n[0] == 50 && n[1] == 5 && n[2] == 5).unwrap();
         let d = r.shapes[0][tip];
         assert!(d.length() > 0.9 && d.x.abs() < 0.1, "{d}");
+    }
+
+    #[test]
+    fn conduction_and_fin_match_one_dimensional_theory() {
+        // 100 × 10 × 10 steel bar, 100 °C at x = 0, 10 W into x = 100: ΔT = QL/(kA) = 200 K
+        let m = Material::STEEL;
+        let bar_mesh = bar(100.0, 10.0, 10.0);
+        let mut st = ThermalStudy::new(m, 2.0);
+        st.loads.push(ThermalLoad::Temperature { patch: end(0.0, 10.0, 10.0), celsius: 100.0 });
+        st.loads.push(ThermalLoad::HeatFlow { patch: end(100.0, 10.0, 10.0), watts: 10.0 });
+        let r = thermal(&bar_mesh, &st).unwrap();
+        assert!(r.converged);
+        for (nd, t) in r.nodes.iter().zip(&r.temperature) {
+            let x = nd[0] as f64 * 2.0;
+            assert!((t - (100.0 + 2.0 * x)).abs() < 1e-6, "x {x}: {t}");
+        }
+        // the same bar as a fin: base 100 °C, sides cooled at h = 50 W/(m²·K) into 20 °C, tip
+        // insulated. θ_tip/θ_base = 1/cosh(mL), m = √(hP/(kA))
+        let sides: Patch = bar_mesh
+            .indices
+            .chunks_exact(3)
+            .map(|t| [t[0], t[1], t[2]].map(|i| { let p = bar_mesh.positions[i as usize]; DVec3::new(p[0] as f64, p[1] as f64, p[2] as f64) }))
+            .filter(|t| { let n = (t[1] - t[0]).cross(t[2] - t[0]); n.x.abs() < 1e-9 })
+            .collect();
+        let mut st = ThermalStudy::new(m, 1.0);
+        st.loads.push(ThermalLoad::Temperature { patch: end(0.0, 10.0, 10.0), celsius: 100.0 });
+        st.loads.push(ThermalLoad::Convection { patch: sides, coefficient: 50.0, ambient: 20.0 });
+        let r = thermal(&bar_mesh, &st).unwrap();
+        assert!(r.converged);
+        let mm = (50e-6 * 40.0 / (0.05 * 100.0) as f64).sqrt();
+        let tip = 20.0 + 80.0 / (mm * 100.0).cosh();
+        let got: Vec<f64> = r.nodes.iter().zip(&r.temperature).filter(|(n, _)| n[0] == 100).map(|(_, t)| *t).collect();
+        let mean = got.iter().sum::<f64>() / got.len() as f64;
+        eprintln!("fin tip {mean:.3} vs {tip:.3}");
+        assert!((mean - tip).abs() < 0.02 * (tip - 20.0), "{mean} vs {tip}");
+    }
+
+    #[test]
+    fn thermal_expansion_free_and_restrained() {
+        // free to grow from one fixed end: the bar lengthens by α·ΔT·L with little stress away
+        // from the support; held at both ends it carries σ = −E·α·ΔT
+        let m = Material::STEEL;
+        let mut st = Study::new(m, 2.0);
+        st.fixed.push(end(0.0, 10.0, 10.0));
+        st.temperature = Some(TemperatureField::Uniform(100.0));
+        let r = solve(&bar(100.0, 10.0, 10.0), &st).unwrap();
+        assert!(r.converged);
+        // stretch between x = 40 and x = 100, clear of the clamp (where the held face, unable
+        // to swell sideways, adds a little extra growth along the bar)
+        let at = |i: usize| {
+            let v: Vec<f64> = r.nodes.iter().zip(&r.displacement).filter(|(n, _)| n[0] == i).map(|(_, d)| d.x).collect();
+            v.iter().sum::<f64>() / v.len() as f64
+        };
+        let stretch = at(50) - at(20);
+        let want = 12e-6 * 100.0 * 60.0;
+        assert!((stretch - want).abs() / want < 0.005, "{stretch} vs {want}");
+        let far = r.elements.iter().zip(&r.von_mises).filter(|(e, _)| e[0] > 15).map(|(_, v)| *v).fold(0.0, f64::max);
+        assert!(far < 1.0, "stress away from the support {far}");
+        // held at both ends: the clamped ends cannot swell sideways either, which adds stress
+        // there in proportion to (width / length); so check the trend toward −E·α·ΔT as the
+        // bar gets longer
+        let want = -m.youngs * 12e-6 * 100.0;
+        let mut errs = Vec::new();
+        let mut r = None;
+        for len in [100.0f32, 300.0] {
+            let mut st2 = Study::new(m, 2.0);
+            st2.fixed.push(end(0.0, 10.0, 10.0));
+            st2.fixed.push(end(len as f64, 10.0, 10.0));
+            st2.temperature = Some(TemperatureField::Uniform(100.0));
+            let res = solve(&bar(len, 10.0, 10.0), &st2).unwrap();
+            let mid_i = (len / 4.0) as usize;
+            let mid: Vec<f64> = res.elements.iter().zip(&res.stress).filter(|(e, _)| e[0] == mid_i).map(|(_, s)| s[0]).collect();
+            let mean = mid.iter().sum::<f64>() / mid.len() as f64;
+            eprintln!("restrained L {len}: σx {mean:.2} vs {want:.2}");
+            errs.push((mean - want).abs() / want.abs());
+            if len == 100.0 {
+                r = Some(res);
+            }
+        }
+        assert!(errs[0] < 0.04 && errs[1] < errs[0] / 2.5, "{errs:?}");
+        let r = r.unwrap();
+        st.fixed.push(end(100.0, 10.0, 10.0));
+        // a thermal result drives the same: a uniform 120 °C field over a 20 °C reference
+        let mut ts = ThermalStudy::new(m, 2.0);
+        ts.loads.push(ThermalLoad::Temperature { patch: end(0.0, 10.0, 10.0), celsius: 120.0 });
+        let tr = thermal(&bar(100.0, 10.0, 10.0), &ts).unwrap();
+        assert!((tr.min - 120.0).abs() < 1e-9 && (tr.max - 120.0).abs() < 1e-9);
+        st.temperature = Some(tr.field(20.0));
+        let r2 = solve(&bar(100.0, 10.0, 10.0), &st).unwrap();
+        assert!((r2.max_von_mises - r.max_von_mises).abs() < 1e-6 * r.max_von_mises);
     }
 
     #[test]

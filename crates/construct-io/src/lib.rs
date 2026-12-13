@@ -405,6 +405,51 @@ pub fn print_mesh(scene: &Scene) -> TriMesh {
     merged(&scene_meshes(scene, None, true))
 }
 
+/// Triangles of named faces of one scene body.
+fn face_patch(b: &construct_model::engine::SceneBody, faces: &[construct_model::FaceRef]) -> Result<construct_fea::Patch, String> {
+    let pos = |i: u32| {
+        let p = b.mesh.positions[i as usize];
+        glam::DVec3::new(p[0] as f64, p[1] as f64, p[2] as f64)
+    };
+    let mut out = Vec::new();
+    for f in faces {
+        if f.body != b.id {
+            return Err(format!("face {} is on another body", f.name));
+        }
+        let fi = b.face_names.iter().position(|n| *n == f.name).ok_or_else(|| format!("face {} is not on the body", f.name))?;
+        for (t, tri) in b.mesh.indices.chunks_exact(3).enumerate() {
+            if b.mesh.tri_face[t] as usize == fi {
+                out.push([pos(tri[0]), pos(tri[1]), pos(tri[2])]);
+            }
+        }
+    }
+    Ok(out)
+}
+
+fn fea_material(doc: &Document, body: BodyId, name: &str) -> Result<construct_fea::Material, String> {
+    let name = if name.is_empty() { doc.body_materials.get(&body).cloned().unwrap_or_else(|| "Steel".into()) } else { name.to_string() };
+    let m = construct_model::material::by_name(&name).ok_or_else(|| format!("unknown material {name}"))?;
+    Ok(construct_fea::Material { youngs: m.youngs, poisson: m.poisson, yield_strength: m.yield_strength, density: m.density, conductivity: m.conductivity, expansion: m.expansion })
+}
+
+/// Runs a steady-state thermal study on its body as the scene has it.
+pub fn thermal(scene: &Scene, doc: &Document, study: &construct_model::ThermalStudyDef) -> Result<construct_fea::ThermalResults, String> {
+    use construct_model::ThermalLoadDef as L;
+    let b = scene.body(study.body).ok_or_else(|| format!("body {} is not in the model", study.body))?;
+    let len = |t: &str| scene.params.eval_field(t, construct_params::Dim::LENGTH).map_err(|e| e.to_string());
+    let num = |t: &str| scene.params.eval_field(t, construct_params::Dim::NONE).map_err(|e| e.to_string());
+    let mut s = construct_fea::ThermalStudy::new(fea_material(doc, study.body, &study.material)?, len(&study.cell)?);
+    for l in &study.loads {
+        s.loads.push(match l {
+            L::Temperature { faces, celsius } => construct_fea::ThermalLoad::Temperature { patch: face_patch(b, faces)?, celsius: num(celsius)? },
+            L::HeatFlow { faces, watts } => construct_fea::ThermalLoad::HeatFlow { patch: face_patch(b, faces)?, watts: num(watts)? },
+            L::Convection { faces, coefficient, ambient } => construct_fea::ThermalLoad::Convection { patch: face_patch(b, faces)?, coefficient: num(coefficient)?, ambient: num(ambient)? },
+        });
+    }
+    let tm = TriMesh { positions: b.mesh.positions.clone(), indices: b.mesh.indices.clone() };
+    construct_fea::thermal(&tm, &s)
+}
+
 /// The lowest natural frequencies of a study's body, held by the study's fixed faces (its loads
 /// are ignored).
 pub fn modes(scene: &Scene, doc: &Document, study: &construct_model::StressStudy, count: usize) -> Result<construct_fea::Modes, String> {
@@ -421,36 +466,31 @@ pub fn stress(scene: &Scene, doc: &Document, study: &construct_model::StressStud
 fn fea_setup(scene: &Scene, doc: &Document, study: &construct_model::StressStudy) -> Result<(construct_fea::Study, TriMesh), String> {
     use construct_model::StudyLoad;
     let b = scene.body(study.body).ok_or_else(|| format!("body {} is not in the model", study.body))?;
-    let pos: Vec<glam::DVec3> = b.mesh.positions.iter().map(|p| glam::DVec3::new(p[0] as f64, p[1] as f64, p[2] as f64)).collect();
-    let patch = |faces: &[construct_model::FaceRef]| -> Result<construct_fea::Patch, String> {
-        let mut out = Vec::new();
-        for f in faces {
-            let fi = b.face_names.iter().position(|n| *n == f.name).ok_or_else(|| format!("face {} is not on the body", f.name))?;
-            for (t, tri) in b.mesh.indices.chunks_exact(3).enumerate() {
-                if b.mesh.tri_face[t] as usize == fi {
-                    out.push([pos[tri[0] as usize], pos[tri[1] as usize], pos[tri[2] as usize]]);
-                }
-            }
-        }
-        Ok(out)
-    };
     let len = |t: &str| scene.params.eval_field(t, construct_params::Dim::LENGTH).map_err(|e| e.to_string());
     let num = |t: &str| scene.params.eval_field(t, construct_params::Dim::NONE).map_err(|e| e.to_string());
-    let name = if study.material.is_empty() { doc.body_materials.get(&study.body).cloned().unwrap_or_else(|| "Steel".into()) } else { study.material.clone() };
-    let m = construct_model::material::by_name(&name).ok_or_else(|| format!("unknown material {name}"))?;
-    let mut s = construct_fea::Study::new(
-        construct_fea::Material { youngs: m.youngs, poisson: m.poisson, yield_strength: m.yield_strength, density: m.density },
-        len(&study.cell)?,
-    );
+    let mut s = construct_fea::Study::new(fea_material(doc, study.body, &study.material)?, len(&study.cell)?);
     if study.fixed.is_empty() {
         return Err("pick the faces held fixed".into());
     }
-    s.fixed.push(patch(&study.fixed)?);
+    s.fixed.push(face_patch(b, &study.fixed)?);
     for l in &study.loads {
         s.loads.push(match l {
-            StudyLoad::Force { faces, force } => construct_fea::Load::Force { patch: patch(faces)?, force: glam::DVec3::new(num(&force[0])?, num(&force[1])?, num(&force[2])?) },
-            StudyLoad::Pressure { faces, pressure } => construct_fea::Load::Pressure { patch: patch(faces)?, pressure: num(pressure)? },
+            StudyLoad::Force { faces, force } => construct_fea::Load::Force { patch: face_patch(b, faces)?, force: glam::DVec3::new(num(&force[0])?, num(&force[1])?, num(&force[2])?) },
+            StudyLoad::Pressure { faces, pressure } => construct_fea::Load::Pressure { patch: face_patch(b, faces)?, pressure: num(pressure)? },
         });
+    }
+    if let Some((name, reference)) = &study.thermal {
+        let ts = doc.thermal_studies.iter().find(|t| t.name == *name).ok_or_else(|| format!("no thermal study named {name}"))?;
+        if ts.body != study.body {
+            return Err(format!("thermal study {name} is on another body"));
+        }
+        if (len(&ts.cell)? - s.cell).abs() > 1e-9 {
+            return Err(format!("thermal study {name} uses another cell size; use the same for both"));
+        }
+        let tr = thermal(scene, doc, ts)?;
+        s.temperature = Some(tr.field(num(reference)?));
+    } else if !study.delta_t.trim().is_empty() {
+        s.temperature = Some(construct_fea::TemperatureField::Uniform(num(&study.delta_t)?));
     }
     let tm = TriMesh { positions: b.mesh.positions.clone(), indices: b.mesh.indices.clone() };
     Ok((s, tm))

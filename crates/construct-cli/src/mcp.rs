@@ -150,6 +150,29 @@ impl Server {
                 }
                 Ok(o)
             }
+            "run_thermal" => {
+                self.scene();
+                let scene = self.scene.take().unwrap();
+                let mut out = String::new();
+                let mut err = None;
+                if self.doc.thermal_studies.is_empty() {
+                    err = Some("no thermal studies: add one with a set_thermal_studies command".to_string());
+                }
+                for st in &self.doc.thermal_studies {
+                    match construct_io::thermal(&scene, &self.doc, st) {
+                        Ok(r) => out += &format!("{}: {:.3} .. {:.3} °C over {} elements{}\n", st.name, r.min, r.max, r.elements.len(), if r.converged { "" } else { " (not converged)" }),
+                        Err(e) => {
+                            err = Some(format!("{}: {e}", st.name));
+                            break;
+                        }
+                    }
+                }
+                self.scene = Some(scene);
+                match err {
+                    Some(e) => Err(e),
+                    None => Ok(out),
+                }
+            }
             "run_modes" => {
                 let count = a.get("count").and_then(|v| v.as_u64()).unwrap_or(6).clamp(1, 30) as usize;
                 self.scene();
@@ -231,6 +254,12 @@ fn tools() -> Vec<Value> {
         tool("get_document_json", "The whole document as JSON.", json!({}), &[]),
         tool("export", "Export visible bodies by extension: .step .iges .stl .obj .3mf.", json!({ "path": path, "overwrite": ow }), &["path"]),
         tool("list_faces", "Face names of every body, for references in commands and studies.", json!({}), &[]),
+        tool(
+            "run_thermal",
+            "Run the document's steady-state thermal studies (set_thermal_studies: [{\"name\":\"t\",\"body\":[2,0],\"cell\":\"2 mm\",\"material\":\"\",\"loads\":[{\"Temperature\":{\"faces\":[FaceRef],\"celsius\":\"100\"}},{\"HeatFlow\":{\"faces\":[...],\"watts\":\"5\"}},{\"Convection\":{\"faces\":[...],\"coefficient\":\"10\",\"ambient\":\"20\"}}]}]). A stress study's \"thermal\": [\"t\", \"20\"] adds its thermal stress; \"delta_t\" a uniform rise.",
+            json!({}),
+            &[],
+        ),
         tool("run_modes", "Lowest natural frequencies (Hz) of the first study's body with its fixed faces.", json!({ "count": { "type": "integer" } }), &[]),
         tool(
             "run_stress",

@@ -32,6 +32,8 @@ USAGE:
   construct stress <file.construct> [--body f2.0 --fixed FACE[,FACE] --force FACE[,FACE]=FX,FY,FZ
                   --pressure FACE[,FACE]=MPA --cell MM --material NAME] [--modes N]   (no flags: runs the saved studies;
                   --modes lists the N lowest natural frequencies with the study's supports instead)
+  construct thermal <file.construct> [--body f2.0 --temp FACE[,FACE]=C --flow FACE[,FACE]=W
+                  --convect FACE[,FACE]=H,AMBIENT --cell MM --material NAME]   (no flags: saved thermal studies)
   construct bench [N]                                  timed recompute benchmarks
   construct mcp                                        Model Context Protocol server on stdio (for AI agents)
   construct --version
@@ -238,6 +240,61 @@ fn main() -> ExitCode {
             );
             Ok(ExitCode::SUCCESS)
         }
+        "thermal" => {
+            let p = args.get(1).ok_or("missing file")?;
+            let doc = load(p)?;
+            let mut e = engine();
+            let scene = e.recompute(&doc);
+            let mut studies = doc.thermal_studies.clone();
+            if let Some(b) = opt(&args, "--body") {
+                let body: construct_model::BodyId = b.parse()?;
+                let faces = |list: &str| list.split(',').map(|n| construct_model::FaceRef { body, name: n.trim().to_string(), hint: None }).collect::<Vec<_>>();
+                let mut loads = Vec::new();
+                for (i, a) in args.iter().enumerate() {
+                    let v = || args.get(i + 1).ok_or(format!("{a} needs FACES=VALUE")).and_then(|v| v.split_once('=').ok_or(format!("{a} is like FACE=VALUE")));
+                    match a.as_str() {
+                        "--temp" => {
+                            let (f, x) = v()?;
+                            loads.push(construct_model::ThermalLoadDef::Temperature { faces: faces(f), celsius: x.into() });
+                        }
+                        "--flow" => {
+                            let (f, x) = v()?;
+                            loads.push(construct_model::ThermalLoadDef::HeatFlow { faces: faces(f), watts: x.into() });
+                        }
+                        "--convect" => {
+                            let (f, x) = v()?;
+                            let (hc, amb) = x.split_once(',').ok_or("--convect is like FACE=H,AMBIENT")?;
+                            loads.push(construct_model::ThermalLoadDef::Convection { faces: faces(f), coefficient: hc.into(), ambient: amb.into() });
+                        }
+                        _ => {}
+                    }
+                }
+                studies = vec![construct_model::ThermalStudyDef {
+                    name: "command line".into(),
+                    body,
+                    cell: opt(&args, "--cell").unwrap_or_else(|| "2 mm".to_string()),
+                    material: opt(&args, "--material").unwrap_or_default(),
+                    loads,
+                }];
+            }
+            if studies.is_empty() {
+                return Err("the document has no thermal studies; define one with --body and --temp/--flow/--convect".into());
+            }
+            for st in &studies {
+                let r = construct_io::thermal(&scene, &doc, st)?;
+                println!(
+                    "{}: {} elements ({} mm), temperature {:.3} .. {:.3} °C, {} CG iterations{}",
+                    st.name,
+                    r.elements.len(),
+                    r.cell,
+                    r.min,
+                    r.max,
+                    r.iterations,
+                    if r.converged { "" } else { " (NOT converged)" }
+                );
+            }
+            Ok(ExitCode::SUCCESS)
+        }
         "stress" => {
             let p = args.get(1).ok_or("missing file")?;
             let doc = load(p)?;
@@ -273,6 +330,8 @@ fn main() -> ExitCode {
                     material: opt(&args, "--material").unwrap_or_default(),
                     fixed: faces(&fixed),
                     loads,
+                    delta_t: opt(&args, "--delta-t").unwrap_or_default(),
+                    thermal: None,
                 }];
             }
             if studies.is_empty() {

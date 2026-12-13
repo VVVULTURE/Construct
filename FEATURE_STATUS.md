@@ -12,8 +12,8 @@ Last updated 2026-12-13, Construct 0.1.0.
 
 ## Summary
 
-* Not started: 72
-* Tested: 49
+* Not started: 70
+* Tested: 51
 * Partially supported: 42
 * Implemented: 3
 * Unsupported: 3
@@ -217,8 +217,8 @@ Last updated 2026-12-13, Construct 0.1.0.
 | SI-02 | Materials, loads, constraints, contacts | 6 | Advanced | **Partially supported** | Materials from the library (E, nu, yield, density); fixed faces; forces (spread by area) and pressures on faces. No contacts, bolts, gravity, remote loads or partial constraints. |
 | SI-03 | Linear static stress | 6 | Advanced | **Tested** | construct-fea: linear static stress on a voxel mesh of incompatible-mode hex8 elements, matrix-free Jacobi-PCG (tested against FL/EA within 0.5 %, Timoshenko cantilever deflection within 2 % (0.8 % seen), mid-span bending stress per element within 1 MPa; element rigid-body checks). App Stress panel, 'construct stress', MCP run_stress. Not compared with Fusion or another FEA code. |
 | SI-04 | Modal frequencies | 6 | Optional | **Tested** | construct-fea modes(): lumped mass, subspace iteration with Rayleigh-Ritz over the stress solver's stiffness; steel cantilever first bending pair within 3 % of Euler-Bernoulli (0.2 % seen). 'construct stress --modes N', MCP run_modes. No prestress, no app mode-shape animation yet. |
-| SI-05 | Thermal (steady state) | 6 | Optional | **Not started** |  |
-| SI-06 | Thermal stress | 6 | Optional | **Not started** |  |
+| SI-05 | Thermal (steady state) | 6 | Optional | **Tested** | Steady-state conduction on the voxel mesh (trilinear hex), faces held at temperatures, heat flow in, convection to ambient. Tested: linear bar profile exact to 1e-6, convective fin tip within 2 % of 1/cosh(mL) (0.1 % seen), a modelled bar through the document. App Thermal panel with temperature overlay, 'construct thermal', MCP run_thermal. No radiation, contact resistance or internal heat generation. |
+| SI-06 | Thermal stress | 6 | Optional | **Tested** | Thermal strain alpha*dT as an equivalent load, from a uniform rise or a thermal study's node temperatures on the same mesh. Tested: free stretch alpha*dT*L within 0.5 % away from the clamp; restrained stress -E*alpha*dT approached as the bar lengthens (3.1 % at 10:1, 1.0 % at 30:1, the end effect of fully clamped faces); a modelled bar coupled through the document within 3 %. |
 | SI-07 | Structural buckling | 6 | Optional | **Not started** |  |
 | SI-08 | Nonlinear static stress | 7 | Optional | **Not started** |  |
 | SI-09 | Event simulation (dynamic, quasi-static) | 7 | Optional | **Not started** |  |

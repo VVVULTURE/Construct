@@ -20,6 +20,7 @@ Every push to `main` publishes a GitHub Release, versioned `<crate version>.<bui
 * Pipe (solid or hollow) and Rib.
 * Physical materials (23 with densities): mass and inertia tensor in the inspector.
 
+* Thermal analysis (steady state: fixed temperatures, heat flow, convection) and thermal stress (uniform rise or a thermal study's temperatures); materials gained conductivity and expansion. App Thermal panel, `construct thermal`, MCP `run_thermal`.
 * Assembly constraints (Constrain): mate, flush, concentric, angle and parallel, solved together; conflicts reported.
 * Surface bodies: Surface Extrude, Surface Revolve, Patch, Boundary Patch over model edges, Trim (by plane or body), Stitch (closed results become solids), Unstitch and Reverse Normal; surfaces show as "(surface)" with their area and export to STEP/IGES.
 * Modal analysis: natural frequencies and mode shapes (`construct stress --modes N`, MCP `run_modes`).

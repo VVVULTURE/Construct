@@ -112,6 +112,10 @@ pub struct App {
     stress_rx: Option<std::sync::mpsc::Receiver<Result<construct_fea::Results, String>>>,
     stress_result: Option<std::sync::Arc<construct_fea::Results>>,
     stress_view: bool,
+    thermal_draft: Option<ThermalStudyDef>,
+    thermal_rx: Option<std::sync::mpsc::Receiver<Result<construct_fea::ThermalResults, String>>>,
+    thermal_result: Option<std::sync::Arc<construct_fea::ThermalResults>>,
+    thermal_view: bool,
     clearance: f64,
     interference: Option<Vec<String>>,
     interference_rx: Option<std::sync::mpsc::Receiver<Result<Vec<String>, String>>>,
@@ -195,6 +199,10 @@ impl App {
             stress_rx: None,
             stress_result: None,
             stress_view: true,
+            thermal_draft: None,
+            thermal_rx: None,
+            thermal_result: None,
+            thermal_view: true,
             clearance: 0.0,
             interference: None,
             interference_rx: None,
@@ -1992,6 +2000,35 @@ impl App {
                     }
                 }
             }
+            // thermal results: a small coloured cross at each surface node
+            if self.thermal_view
+                && !self.stress_view
+                && let Some(r) = &self.thermal_result
+            {
+                let solid: std::collections::HashSet<[usize; 3]> = r.elements.iter().copied().collect();
+                let span = (r.max - r.min).max(1e-12);
+                let k = (r.cell * 0.3) as f32;
+                for (n, ijk) in r.nodes.iter().enumerate() {
+                    let mut around = 0;
+                    for d in 0..8usize {
+                        let c = [ijk[0] as isize - (d & 1) as isize, ijk[1] as isize - ((d >> 1) & 1) as isize, ijk[2] as isize - ((d >> 2) & 1) as isize];
+                        if c.iter().all(|v| *v >= 0) && solid.contains(&[c[0] as usize, c[1] as usize, c[2] as usize]) {
+                            around += 1;
+                        }
+                    }
+                    if around == 8 {
+                        continue;
+                    }
+                    let t = ((r.temperature[n] - r.min) / span).clamp(0.0, 1.0) as f32;
+                    let col = [t, 0.25 * (1.0 - (2.0 * t - 1.0).abs()) + 0.1, 1.0 - t];
+                    let c = r.node_position(n).as_vec3();
+                    for ax in [glam::Vec3::X, glam::Vec3::Y, glam::Vec3::Z] {
+                        for p in [c - ax * k, c + ax * k] {
+                            dd.lines.push(Vtx { pos: p.to_array(), nrm: [0.0; 3], col });
+                        }
+                    }
+                }
+            }
             // joints: a short axis line at each joint origin
             for (o, d) in s.joints.values() {
                 for p in [*o - *d * 8.0, *o + *d * 8.0] {
@@ -3370,6 +3407,118 @@ impl App {
         }
         self.interference_ui(ui);
         self.stress_ui(ui);
+        self.thermal_ui(ui);
+    }
+
+    fn thermal_ui(&mut self, ui: &mut egui::Ui) {
+        ui.separator();
+        ui.strong("Thermal (steady state)");
+        if self.thermal_draft.is_none() {
+            self.thermal_draft = self.doc.thermal_studies.first().cloned();
+        }
+        let sel_faces = self.sel_faces();
+        let sel_body = self.sel_bodies().first().copied().or_else(|| sel_faces.first().map(|f| f.body));
+        let Some(mut st) = self.thermal_draft.clone() else {
+            match sel_body {
+                Some(b) if ui.button("New thermal study on the selected body").clicked() => {
+                    self.thermal_draft = Some(ThermalStudyDef { name: "Thermal 1".into(), body: b, cell: "2 mm".into(), material: String::new(), loads: vec![] });
+                }
+                Some(_) => {}
+                None => {
+                    ui.label(RichText::new("Select a body to study.").weak());
+                }
+            }
+            return;
+        };
+        ui.horizontal(|ui| {
+            ui.label("Cell size");
+            ui.text_edit_singleline(&mut st.cell);
+        });
+        let mut remove = None;
+        for (i, l) in st.loads.iter_mut().enumerate() {
+            ui.horizontal(|ui| {
+                match l {
+                    ThermalLoadDef::Temperature { faces, celsius } => {
+                        ui.label(format!("{} faces at (°C)", faces.len()));
+                        ui.add(egui::TextEdit::singleline(celsius).desired_width(50.0));
+                    }
+                    ThermalLoadDef::HeatFlow { faces, watts } => {
+                        ui.label(format!("Heat into {} faces (W)", faces.len()));
+                        ui.add(egui::TextEdit::singleline(watts).desired_width(50.0));
+                    }
+                    ThermalLoadDef::Convection { faces, coefficient, ambient } => {
+                        ui.label(format!("Convection on {} faces: h W/m²K", faces.len()));
+                        ui.add(egui::TextEdit::singleline(coefficient).desired_width(40.0));
+                        ui.label("air °C");
+                        ui.add(egui::TextEdit::singleline(ambient).desired_width(40.0));
+                    }
+                }
+                if ui.small_button("✕").clicked() {
+                    remove = Some(i);
+                }
+            });
+        }
+        if let Some(i) = remove {
+            st.loads.remove(i);
+        }
+        ui.horizontal(|ui| {
+            let ok = !sel_faces.is_empty();
+            if ui.add_enabled(ok, egui::Button::new("+ Temperature")).clicked() {
+                st.loads.push(ThermalLoadDef::Temperature { faces: sel_faces.clone(), celsius: "100".into() });
+            }
+            if ui.add_enabled(ok, egui::Button::new("+ Heat")).clicked() {
+                st.loads.push(ThermalLoadDef::HeatFlow { faces: sel_faces.clone(), watts: "5".into() });
+            }
+            if ui.add_enabled(ok, egui::Button::new("+ Convection")).clicked() {
+                st.loads.push(ThermalLoadDef::Convection { faces: sel_faces.clone(), coefficient: "10".into(), ambient: "20".into() });
+            }
+        });
+        let running = self.thermal_rx.is_some();
+        ui.horizontal(|ui| {
+            if ui.add_enabled(!running, egui::Button::new("Run")).clicked() {
+                if self.doc.thermal_studies.first() != Some(&st) {
+                    self.apply(Command::SetThermalStudies { studies: vec![st.clone()] });
+                }
+                let doc = self.doc.clone();
+                let study = st.clone();
+                let (tx, rx) = std::sync::mpsc::channel();
+                std::thread::spawn(move || {
+                    let mut e = construct_model::engine::Engine::new(Box::new(|| Box::new(construct_kernel_ogeom::OgeomSession::new())));
+                    let sc = e.recompute(&doc);
+                    let _ = tx.send(construct_io::thermal(&sc, &doc, &study));
+                });
+                self.thermal_rx = Some(rx);
+            }
+            if ui.button("Delete study").clicked() {
+                self.apply(Command::SetThermalStudies { studies: vec![] });
+                self.thermal_draft = None;
+                self.thermal_result = None;
+            }
+        });
+        if self.thermal_draft.is_some() {
+            self.thermal_draft = Some(st);
+        }
+        if let Some(rx) = &self.thermal_rx {
+            ui.horizontal(|ui| {
+                ui.spinner();
+                ui.label("solving…");
+            });
+            ui.ctx().request_repaint_after(std::time::Duration::from_millis(200));
+            if let Ok(r) = rx.try_recv() {
+                self.thermal_rx = None;
+                match r {
+                    Ok(r) => {
+                        self.thermal_result = Some(std::sync::Arc::new(r));
+                        self.stress_view = false;
+                    }
+                    Err(e) => self.error(e),
+                }
+            }
+        }
+        if let Some(r) = &self.thermal_result {
+            ui.label(format!("{:.2} .. {:.2} °C{}", r.min, r.max, if r.converged { "" } else { " — NOT converged" }));
+            ui.checkbox(&mut self.thermal_view, "Show temperatures on the model (blue cool, red hot)");
+        }
     }
 
     fn stress_ui(&mut self, ui: &mut egui::Ui) {
@@ -3384,7 +3533,7 @@ impl App {
             match sel_body {
                 Some(b) => {
                     if ui.button("New study on the selected body").clicked() {
-                        self.study_draft = Some(StressStudy { name: "Study 1".into(), body: b, cell: "2 mm".into(), material: String::new(), fixed: vec![], loads: vec![] });
+                        self.study_draft = Some(StressStudy { name: "Study 1".into(), body: b, cell: "2 mm".into(), material: String::new(), fixed: vec![], loads: vec![], delta_t: String::new(), thermal: None });
                     }
                 }
                 None => {
@@ -3406,6 +3555,22 @@ impl App {
             ui.label("Cell size");
             ui.text_edit_singleline(&mut st.cell);
         });
+        ui.horizontal(|ui| {
+            ui.label("Temperature rise (K)");
+            ui.add(egui::TextEdit::singleline(&mut st.delta_t).desired_width(60.0));
+        });
+        if let Some(ts) = self.doc.thermal_studies.first().filter(|t| t.body == st.body) {
+            let mut on = st.thermal.is_some();
+            if ui.checkbox(&mut on, format!("Thermal stress from \"{}\" (same cell size)", ts.name)).changed() {
+                st.thermal = if on { Some((ts.name.clone(), "20".into())) } else { None };
+            }
+            if let Some((_, reference)) = &mut st.thermal {
+                ui.horizontal(|ui| {
+                    ui.label("Stress-free at (°C)");
+                    ui.add(egui::TextEdit::singleline(reference).desired_width(50.0));
+                });
+            }
+        }
         ui.horizontal(|ui| {
             ui.label(format!("Fixed faces: {}", st.fixed.len()));
             if ui.add_enabled(!sel_faces.is_empty(), egui::Button::new("Set from selection")).clicked() {
@@ -3478,7 +3643,10 @@ impl App {
             if let Ok(r) = rx.try_recv() {
                 self.stress_rx = None;
                 match r {
-                    Ok(r) => self.stress_result = Some(std::sync::Arc::new(r)),
+                    Ok(r) => {
+                        self.stress_result = Some(std::sync::Arc::new(r));
+                        self.stress_view = true;
+                    }
                     Err(e) => self.error(e),
                 }
             }

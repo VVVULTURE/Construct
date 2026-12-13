@@ -196,6 +196,34 @@ pub struct StressStudy {
     pub material: String,
     pub fixed: Vec<FaceRef>,
     pub loads: Vec<StudyLoad>,
+    /// A uniform temperature rise (K) over the stress-free state; empty for none.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub delta_t: String,
+    /// Thermal stress from a thermal study's temperatures (by name), over this stress-free
+    /// temperature (°C).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thermal: Option<(String, String)>,
+}
+
+/// A steady-state thermal study of one body.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ThermalStudyDef {
+    pub name: String,
+    pub body: BodyId,
+    pub cell: String,
+    #[serde(default)]
+    pub material: String,
+    pub loads: Vec<ThermalLoadDef>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum ThermalLoadDef {
+    /// Faces held at a temperature (°C).
+    Temperature { faces: Vec<FaceRef>, celsius: String },
+    /// Heat flowing in (W), spread over the faces.
+    HeatFlow { faces: Vec<FaceRef>, watts: String },
+    /// Convection to surroundings: coefficient W/(m²·K), ambient °C.
+    Convection { faces: Vec<FaceRef>, coefficient: String, ambient: String },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -1150,6 +1178,8 @@ pub struct Document {
     /// Stress studies (run on demand; not part of the timeline).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub studies: Vec<StressStudy>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub thermal_studies: Vec<ThermalStudyDef>,
     /// Embedded files (imports). Stored beside `document.json` in the archive, not inside it.
     #[serde(skip)]
     pub attachments: BTreeMap<String, Vec<u8>>,
@@ -1173,6 +1203,7 @@ impl Default for Document {
             body_appearance: BTreeMap::new(),
             body_materials: BTreeMap::new(),
             studies: Vec::new(),
+            thermal_studies: Vec::new(),
             attachments: BTreeMap::new(),
         }
     }
