@@ -112,6 +112,7 @@ pub struct App {
     stress_rx: Option<std::sync::mpsc::Receiver<Result<construct_fea::Results, String>>>,
     stress_result: Option<std::sync::Arc<construct_fea::Results>>,
     stress_view: bool,
+    auto_orient: bool,
     thermal_draft: Option<ThermalStudyDef>,
     thermal_rx: Option<std::sync::mpsc::Receiver<Result<construct_fea::ThermalResults, String>>>,
     thermal_result: Option<std::sync::Arc<construct_fea::ThermalResults>>,
@@ -199,6 +200,7 @@ impl App {
             stress_rx: None,
             stress_result: None,
             stress_view: true,
+            auto_orient: false,
             thermal_draft: None,
             thermal_rx: None,
             thermal_result: None,
@@ -3748,6 +3750,8 @@ impl App {
         ui.add(egui::Slider::new(&mut ps.top_layers, 0..=10).text("top layers"));
         ui.add(egui::Slider::new(&mut ps.bottom_layers, 0..=10).text("bottom layers"));
         ui.checkbox(&mut ps.supports, "supports");
+        ui.checkbox(&mut self.auto_orient, "auto-orient (least support, then widest base)");
+        let ps = &mut self.print_settings;
         ui.add(egui::Slider::new(&mut ps.nozzle_temp, 150.0..=300.0).text("nozzle °C"));
         ui.add(egui::Slider::new(&mut ps.bed_temp, 0.0..=120.0).text("bed °C"));
         ui.horizontal(|ui| {
@@ -3779,8 +3783,13 @@ impl App {
         {
             let mesh = construct_io::print_mesh(&s);
             let settings = self.print_settings.clone();
+            let orient = self.auto_orient;
             let (tx, rx) = std::sync::mpsc::channel();
             std::thread::spawn(move || {
+                let mesh = match orient.then(|| construct_mesh::best_orientation(&mesh, 45.0)).flatten() {
+                    Some(o) => construct_mesh::rotated(&mesh, &o),
+                    None => mesh,
+                };
                 let r = construct_slice::slice(&mesh, &settings).map(|sl| construct_slice::gcode(&sl));
                 let _ = tx.send(r);
             });

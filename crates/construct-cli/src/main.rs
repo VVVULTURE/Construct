@@ -23,7 +23,7 @@ USAGE:
   construct drawing <file.construct> <out.svg|dxf|pdf> [--sheet A4|A3|A2|A1|letter|tabloid]
                     [--scale 1:2] [--first-angle] [--no-hidden] [--no-dims] [--parts] [--force]
   construct slice <file.construct> <out.gcode> [--layer MM] [--width MM] [--perimeters N] [--infill PCT]
-                  [--supports] [--nozzle C] [--bed-temp C] [--bed WxH] [--force]
+                  [--supports] [--nozzle C] [--bed-temp C] [--bed WxH] [--orient auto] [--force]
   construct mill <file.construct> <out.nc> [--tool MM] [--flute MM] [--stepover PCT] [--stepdown MM]
                   [--allowance MM] [--no-finish] [--drill MAX_DIA] [--rpm N] [--feed MM_MIN] [--force]
   construct cut <file.construct> <out.nc> [--kerf MM] [--feed MM_MIN] [--power S] [--z MM] [--force]
@@ -505,7 +505,16 @@ fn main() -> ExitCode {
             if scene.errors() > 0 {
                 return Err("the document has feature errors; fix them before slicing".into());
             }
-            let sl = construct_slice::slice(&construct_io::print_mesh(&scene), &s)?;
+            let mut mesh = construct_io::print_mesh(&scene);
+            if opt(&args, "--orient").as_deref() == Some("auto") {
+                let o = construct_mesh::best_orientation(&mesh, 45.0).ok_or("nothing to orient")?;
+                println!(
+                    "orientation: model direction ({:.3}, {:.3}, {:.3}) down; {:.1} mm2 needs support, {:.1} mm2 on the bed, {:.2} mm tall",
+                    o.down.x, o.down.y, o.down.z, o.overhang_area, o.base_area, o.height
+                );
+                mesh = construct_mesh::rotated(&mesh, &o);
+            }
+            let sl = construct_slice::slice(&mesh, &s)?;
             let (g, st) = construct_slice::gcode(&sl);
             std::fs::write(out, g).map_err(|e| format!("{out}: {e}"))?;
             println!(

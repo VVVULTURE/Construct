@@ -461,3 +461,33 @@ fn bill_of_materials_groups_identical_parts_and_fills_the_drawing() {
     let d = tmpdir("bom");
     std::fs::write(d.join("bom.svg"), construct_drawing::to_svg(&page)).unwrap();
 }
+
+#[test]
+fn auto_orientation_stands_a_mushroom_on_its_cap() {
+    // a 10 × 10 × 30 stem under a 40 × 40 × 5 cap: as modelled the cap's underside (1500 mm²)
+    // overhangs; upside down nothing does and the cap is the footprint
+    let mut doc = Document::new("mushroom");
+    let mut h = History::new();
+    let mut add = |doc: &mut Document, kind: FeatureKind| h.apply(doc, &Command::AddFeature { name: None, kind, index: None }).unwrap().feature.unwrap();
+    let bx = |x: &str, z: &str, at: [&str; 3], op: BodyOp| FeatureKind::Primitive {
+        kind: PrimitiveKind::Box { x: x.into(), y: x.into(), z: z.into() },
+        plane: PlaneRef::Origin(OriginPlane::XY),
+        origin: at.map(String::from),
+        op,
+        targets: vec![],
+    };
+    add(&mut doc, bx("10", "30", ["15", "15", "0"], BodyOp::NewBody));
+    add(&mut doc, bx("40", "5", ["0", "0", "30"], BodyOp::Join));
+    let mut e = engine();
+    let scene = e.recompute(&doc);
+    let m = construct_io::print_mesh(&scene);
+    let as_is = construct_mesh::orientation_of(&m, glam::DVec3::NEG_Z, 45.0);
+    assert!((as_is.overhang_area - 1500.0).abs() < 1e-3, "{as_is:?}");
+    let best = construct_mesh::best_orientation(&m, 45.0).unwrap();
+    assert!(best.overhang_area < 1e-6 && (best.base_area - 1600.0).abs() < 1e-3, "{best:?}");
+    assert!((best.down - glam::DVec3::Z).length() < 1e-9, "{best:?}");
+    // turned that way it slices with the cap on the plate: the first layer is the cap's area
+    let turned = construct_mesh::rotated(&m, &best);
+    let a = construct_mesh::analyse(&turned, 45.0);
+    assert!(a.overhang_area < 1e-6 && (a.bbox_max.z - a.bbox_min.z - 35.0).abs() < 1e-4);
+}

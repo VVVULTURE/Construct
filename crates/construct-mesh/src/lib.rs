@@ -642,3 +642,111 @@ mod tests {
         assert!((area - 100.0).abs() < 1e-9);
     }
 }
+
+/// A way to stand a part on the build plate.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Orientation {
+    /// Rotation (unit quaternion x, y, z, w) taking the part from its model pose to print pose.
+    pub rotation: [f64; 4],
+    /// The model direction that ends up pointing down.
+    pub down: DVec3,
+    /// Area needing support (mm²) at the overhang limit, excluding the bed.
+    pub overhang_area: f64,
+    /// Area touching the plate (mm²).
+    pub base_area: f64,
+    pub height: f64,
+}
+
+/// Scores a candidate: the part turned so `down` points at the plate.
+pub fn orientation_of(m: &TriMesh, down: DVec3, overhang_deg: f64) -> Orientation {
+    let q = glam::DQuat::from_rotation_arc(down.normalize(), DVec3::NEG_Z);
+    let pts: Vec<DVec3> = m.positions.iter().map(|p| q * DVec3::new(p[0] as f64, p[1] as f64, p[2] as f64)).collect();
+    let (lo, hi) = pts.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), p| (a.min(p.z), b.max(p.z)));
+    let limit = overhang_deg.to_radians().sin();
+    let (mut over, mut base) = (0.0, 0.0);
+    for t in m.indices.chunks_exact(3) {
+        let (a, b, c) = (pts[t[0] as usize], pts[t[1] as usize], pts[t[2] as usize]);
+        let cr = (b - a).cross(c - a);
+        let area = cr.length() / 2.0;
+        if area < 1e-12 {
+            continue;
+        }
+        let nz = cr.z / (2.0 * area);
+        let on_bed = [a, b, c].iter().all(|p| p.z - lo < 1e-3);
+        if on_bed && nz < -0.999 {
+            base += area;
+        } else if nz < -limit {
+            over += area;
+        }
+    }
+    Orientation { rotation: q.to_array(), down: down.normalize(), overhang_area: over, base_area: base, height: hi - lo }
+}
+
+/// Picks how to stand a part for printing: the least area needing support, then the largest
+/// footprint, then the lowest height. Candidates are the 26 axis and diagonal directions and
+/// the normals of the part's largest flat areas.
+pub fn best_orientation(m: &TriMesh, overhang_deg: f64) -> Option<Orientation> {
+    if m.indices.is_empty() {
+        return None;
+    }
+    let mut cands: Vec<DVec3> = Vec::new();
+    for x in -1..=1 {
+        for y in -1..=1 {
+            for z in -1..=1 {
+                if (x, y, z) != (0, 0, 0) {
+                    cands.push(DVec3::new(x as f64, y as f64, z as f64).normalize());
+                }
+            }
+        }
+    }
+    // flat areas: triangle normals merged within about a degree, by total area
+    let mut groups: Vec<(DVec3, f64)> = Vec::new();
+    for t in m.indices.chunks_exact(3) {
+        let p = |i: u32| DVec3::new(m.positions[i as usize][0] as f64, m.positions[i as usize][1] as f64, m.positions[i as usize][2] as f64);
+        let cr = (p(t[1]) - p(t[0])).cross(p(t[2]) - p(t[0]));
+        let area = cr.length() / 2.0;
+        if area < 1e-12 {
+            continue;
+        }
+        let n = cr / (2.0 * area);
+        match groups.iter_mut().find(|(g, _)| g.dot(n) > 0.9998) {
+            Some(g) => g.1 += area,
+            None => groups.push((n, area)),
+        }
+    }
+    groups.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap());
+    for (n, _) in groups.iter().take(40) {
+        if !cands.iter().any(|c| c.dot(*n) > 0.9998) {
+            cands.push(*n);
+        }
+    }
+    let total: f64 = groups.iter().map(|g| g.1).sum();
+    let tol = 0.002 * total;
+    cands
+        .iter()
+        .map(|d| orientation_of(m, *d, overhang_deg))
+        .min_by(|a, b| {
+            let oa = (a.overhang_area / tol.max(1e-12)).round();
+            let ob = (b.overhang_area / tol.max(1e-12)).round();
+            oa.partial_cmp(&ob)
+                .unwrap()
+                .then(b.base_area.partial_cmp(&a.base_area).unwrap())
+                .then(a.height.partial_cmp(&b.height).unwrap())
+        })
+}
+
+/// The mesh turned by `o.rotation`.
+pub fn rotated(m: &TriMesh, o: &Orientation) -> TriMesh {
+    let q = glam::DQuat::from_array(o.rotation);
+    TriMesh {
+        positions: m
+            .positions
+            .iter()
+            .map(|p| {
+                let v = q * DVec3::new(p[0] as f64, p[1] as f64, p[2] as f64);
+                [v.x as f32, v.y as f32, v.z as f32]
+            })
+            .collect(),
+        indices: m.indices.clone(),
+    }
+}

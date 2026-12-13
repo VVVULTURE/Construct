@@ -12,9 +12,9 @@ Last updated 2026-12-13, Construct 0.1.0.
 
 ## Summary
 
-* Not started: 68
+* Not started: 67
 * Tested: 51
-* Partially supported: 44
+* Partially supported: 45
 * Implemented: 3
 * Unsupported: 3
 
@@ -182,7 +182,7 @@ Last updated 2026-12-13, Construct 0.1.0.
 | AM-01 | Mesh export for printing | 2 | Essential | **Tested** | STL/3MF/OBJ export at a chosen chord; exports re-import watertight within 0.5 % volume. |
 | AM-02 | Send to external slicer | 2 | Essential | **Partially supported** | Export 3MF/STL for any slicer. No direct hand-off that launches a slicer. |
 | AM-03 | Additive setup, machine and print settings | 5 | Advanced | **Partially supported** | Print settings: layer height, line width, perimeters, top/bottom layers, infill, temperatures, speeds, retraction, bed size and height. No saved printer/material profiles. |
-| AM-04 | Orientation and arrangement | 5 | Advanced | **Not started** | Overhang analysis exists (see Make workspace), orientation tools do not. |
+| AM-04 | Orientation and arrangement | 5 | Advanced | **Partially supported** | Automatic print orientation: 26 axis/diagonal directions plus the normals of the largest flat areas, ranked by area needing support, then footprint, then height (tested: a mushroom is stood on its cap with zero overhang). Slicer 'construct slice --orient auto' and an app Make-panel option. No multi-part plate arrangement yet. |
 | AM-05 | Support structures | 5 | Advanced | **Partially supported** | Grid supports under overhangs steeper than an angle, with an xy gap (tested). No tree supports, interface layers or blockers. |
 | AM-06 | Slicing and FFF toolpaths with G-code | 5 | Advanced | **Tested** | construct-slice: layers, perimeters (distance-field iso-lines), top/bottom skins, sparse infill, Marlin G-code with retraction, filament and time estimate; tested on a cube (extruded volume within 4 %), a tube (perimeter radii to 0.06 mm) and a T (supports). In the Make workspace and as 'construct slice'. Not validated on a real printer. |
 | AM-07 | SLA/SLS/MJF/binder jet build files | 7 | Optional | **Not started** |  |

@@ -20,6 +20,7 @@ Every push to `main` publishes a GitHub Release, versioned `<crate version>.<bui
 * Pipe (solid or hollow) and Rib.
 * Physical materials (23 with densities): mass and inertia tensor in the inspector.
 
+* Automatic print orientation (`construct slice --orient auto`, app Make panel).
 * Bill of materials (`construct bom`, CSV, MCP `bom`) and drawing parts lists with item balloons (`construct drawing --parts`; automatic in the app for multi-part drawings).
 * Thermal analysis (steady state: fixed temperatures, heat flow, convection) and thermal stress (uniform rise or a thermal study's temperatures); materials gained conductivity and expansion. App Thermal panel, `construct thermal`, MCP `run_thermal`.
 * Assembly constraints (Constrain): mate, flush, concentric, angle and parallel, solved together; conflicts reported.
