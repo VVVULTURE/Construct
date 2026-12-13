@@ -86,7 +86,7 @@ fn plate(doc: &mut Document, h: &mut History) -> (FeatureId, FeatureId) {
                     profiles: vec![],
                     extent: Extent::Distance("t".into()),
                     op: BodyOp::NewBody,
-                    targets: vec![],
+                    targets: vec![], taper: String::new(),
                 },
                 index: None,
             },
@@ -380,7 +380,7 @@ fn sketch_on_face_revolve_pattern_mirror() {
                     profiles: vec![],
                     extent: Extent::Distance("4".into()),
                     op: BodyOp::Join,
-                    targets: vec![body],
+                    targets: vec![body], taper: String::new(),
                 },
                 index: None,
             },
@@ -566,7 +566,7 @@ fn errors_are_reported_not_fatal() {
                 profiles: vec![],
                 extent: Extent::Distance("1".into()),
                 op: BodyOp::NewBody,
-                targets: vec![],
+                targets: vec![], taper: String::new(),
             },
             index: None,
         },
@@ -752,7 +752,7 @@ fn chamfer_combine_move_circular_pattern_extents_and_planes() {
             profiles: vec![],
             extent: Extent::Symmetric("6".into()),
             op: BodyOp::NewBody,
-            targets: vec![],
+            targets: vec![], taper: String::new(),
         },
     );
     let two = add(
@@ -763,7 +763,7 @@ fn chamfer_combine_move_circular_pattern_extents_and_planes() {
             profiles: vec![],
             extent: Extent::TwoSides("3".into(), "1".into()),
             op: BodyOp::NewBody,
-            targets: vec![],
+            targets: vec![], taper: String::new(),
         },
     );
     let s = eng.recompute(&doc);
@@ -803,4 +803,151 @@ fn chamfer_combine_move_circular_pattern_extents_and_planes() {
         panic!()
     };
     assert!((ms.bbox_min.z + 83.0).abs() < 1e-6);
+}
+
+fn solid(s: &engine::Scene, id: BodyId) -> construct_geom::MassProps {
+    match &s.body(id).unwrap_or_else(|| panic!("no body {id}: {:?}", s.status)).kind {
+        SceneBodyKind::Solid { mass: Some(m), .. } => m.clone(),
+        _ => panic!("not a solid"),
+    }
+}
+
+fn sketch_on(doc: &mut Document, h: &mut History, plane: PlaneRef, s: Sketch2d) -> FeatureId {
+    add(doc, h, FeatureKind::Sketch { plane, sketch: s })
+}
+
+#[test]
+fn holes_simple_counterbore_countersink_and_tip() {
+    let mut doc = Document::new("holes");
+    let mut h = History::new();
+    let b = add(&mut doc, &mut h, bx("60", "20", "10", ["0", "0", "0"]));
+    let body = BodyId(b, 0);
+    // three centre points on the top face
+    let mut s = Sketch2d::default();
+    let p1 = s.add_point(10.0, 10.0);
+    let p2 = s.add_point(30.0, 10.0);
+    let p3 = s.add_point(50.0, 10.0);
+    let sk = sketch_on(&mut doc, &mut h, PlaneRef::Face(FaceRef { body, name: format!("{b}:+z"), hint: None }), s);
+    let hole = |pts: Vec<u32>, kind: HoleKind, depth: HoleDepth, tip: &str| FeatureKind::Hole { sketch: sk, points: pts, kind, diameter: "4".into(), depth, tip_angle: tip.into(), targets: vec![] };
+    add(&mut doc, &mut h, hole(vec![p1], HoleKind::Simple, HoleDepth::ThroughAll, ""));
+    add(&mut doc, &mut h, hole(vec![p2], HoleKind::Counterbore { diameter: "8".into(), depth: "3".into() }, HoleDepth::Distance("6".into()), ""));
+    add(&mut doc, &mut h, hole(vec![p3], HoleKind::Countersink { diameter: "8".into(), angle: "90 deg".into() }, HoleDepth::Distance("6".into()), "118 deg"));
+    let mut eng = engine();
+    let s = eng.recompute(&doc);
+    assert_eq!(s.errors(), 0, "{:?}", s.status);
+    let through = PI * 4.0 * 10.0;
+    let cbore = PI * 16.0 * 3.0 + PI * 4.0 * 3.0;
+    // countersink: cone frustum from r=4 at the top to r=2 at depth 2 (90 deg), then the
+    // cylinder down to 6, then a 118 deg drill point
+    let cs = PI * 2.0 / 3.0 * (16.0 + 4.0 + 8.0) + PI * 4.0 * 4.0 + PI * 4.0 * (2.0 / (59f64.to_radians()).tan()) / 3.0;
+    let v = solid(&s, body).volume;
+    let exact = 12000.0 - through - cbore - cs;
+    assert!((v - exact).abs() < 1e-6, "{v} vs {exact}");
+}
+
+#[test]
+fn taper_draft_presspull_deleteface_split_scale() {
+    let mut doc = Document::new("modify");
+    let mut h = History::new();
+    // tapered extrude of a 20 square by 10, walls leaning in 5 degrees
+    let mut s = Sketch2d::default();
+    s.add_rectangle([-10.0, -10.0], [10.0, 10.0]);
+    let sk = sketch_on(&mut doc, &mut h, PlaneRef::Origin(OriginPlane::XY), s);
+    let ex = add(&mut doc, &mut h, FeatureKind::Extrude { sketch: sk, profiles: vec![], extent: Extent::Distance("10".into()), op: BodyOp::NewBody, targets: vec![], taper: "5 deg".into() });
+    let mut eng = engine();
+    let sc = eng.recompute(&doc);
+    assert_eq!(sc.errors(), 0, "{:?}", sc.status);
+    let top = 20.0 - 20.0 * 5f64.to_radians().tan();
+    let fr = 10.0 / 3.0 * (400.0 + top * top + 20.0 * top);
+    assert!((solid(&sc, BodyId(ex, 0)).volume - fr).abs() < 1e-6);
+
+    // a box: draft its +x face, press-pull its top, split it, scale the halves
+    let b = add(&mut doc, &mut h, bx("20", "20", "20", ["100", "0", "0"]));
+    let body = BodyId(b, 0);
+    add(&mut doc, &mut h, FeatureKind::Draft { faces: vec![FaceRef { body, name: format!("{b}:+x"), hint: None }], plane: PlaneRef::Origin(OriginPlane::XY), angle: "10 deg".into(), flip: false });
+    let sc = eng.recompute(&doc);
+    assert_eq!(sc.errors(), 0, "{:?}", sc.status);
+    let wedge = 0.5 * 20.0 * (20.0 * 10f64.to_radians().tan()) * 20.0;
+    let v1 = 8000.0 - wedge;
+    assert!((solid(&sc, body).volume - v1).abs() < 1e-6, "{}", solid(&sc, body).volume);
+    add(&mut doc, &mut h, FeatureKind::PressPull { faces: vec![FaceRef { body, name: format!("{b}:-y"), hint: None }], distance: "5".into() });
+    let sc = eng.recompute(&doc);
+    assert_eq!(sc.errors(), 0, "{:?}", sc.status);
+    let v2 = v1 * 25.0 / 20.0; // the drafted profile extended 5 in y
+    assert!((solid(&sc, body).volume - v2).abs() < 1e-6, "{}", solid(&sc, body).volume);
+    let pl = add(&mut doc, &mut h, FeatureKind::ConstructionPlane { base: PlaneRef::Origin(OriginPlane::XY), offset: "5".into() });
+    let sp = add(&mut doc, &mut h, FeatureKind::Split { body, plane: PlaneRef::Construction(pl) });
+    let sc = eng.recompute(&doc);
+    assert_eq!(sc.errors(), 0, "{:?}", sc.status);
+    let (up, low) = (solid(&sc, body).volume, solid(&sc, BodyId(sp, 0)).volume);
+    assert!((up + low - v2).abs() < 1e-6, "{up} + {low} vs {v2}");
+    assert!(solid(&sc, body).bbox_min.z > 4.999 && solid(&sc, BodyId(sp, 0)).bbox_max.z < 5.001);
+    // scale the lower half by 2 about its corner: volume x8
+    add(&mut doc, &mut h, FeatureKind::Scale { bodies: vec![BodyId(sp, 0)], factor: "2".into(), point: ["100".into(), "0".into(), "0".into()] });
+    let sc = eng.recompute(&doc);
+    assert_eq!(sc.errors(), 0, "{:?}", sc.status);
+    assert!((solid(&sc, BodyId(sp, 0)).volume - 8.0 * low).abs() < 1e-6 * low);
+    // delete face: a box with a blind hole, delete the hole's two faces
+    let c = add(&mut doc, &mut h, bx("10", "10", "10", ["0", "100", "0"]));
+    let cb = BodyId(c, 0);
+    let mut s = Sketch2d::default();
+    s.add_point(5.0, 105.0);
+    let top = add(&mut doc, &mut h, FeatureKind::ConstructionPlane { base: PlaneRef::Origin(OriginPlane::XY), offset: "10".into() });
+    let hsk = sketch_on(&mut doc, &mut h, PlaneRef::Construction(top), s);
+    let ho = add(&mut doc, &mut h, FeatureKind::Hole { sketch: hsk, points: vec![], kind: HoleKind::Simple, diameter: "4".into(), depth: HoleDepth::Distance("5".into()), tip_angle: String::new(), targets: vec![cb] });
+    let sc = eng.recompute(&doc);
+    assert_eq!(sc.errors(), 0, "{:?}", sc.status);
+    assert!((solid(&sc, cb).volume - (1000.0 - PI * 4.0 * 5.0)).abs() < 1e-6);
+    let hole_faces: Vec<FaceRef> = sc.body(cb).unwrap().face_names.iter().filter(|n| n.starts_with(&format!("{ho}:"))).map(|n| FaceRef { body: cb, name: n.clone(), hint: None }).collect();
+    assert_eq!(hole_faces.len(), 2, "{:?}", sc.body(cb).unwrap().face_names);
+    add(&mut doc, &mut h, FeatureKind::DeleteFace { faces: hole_faces });
+    let sc = eng.recompute(&doc);
+    assert_eq!(sc.errors(), 0, "{:?}", sc.status);
+    assert!((solid(&sc, cb).volume - 1000.0).abs() < 1e-6);
+}
+
+#[test]
+fn loft_sweep_coil_thread_features() {
+    let mut doc = Document::new("shapes");
+    let mut h = History::new();
+    // loft: 10 square on XY, 20 square on a plane 10 up, ruled = frustum
+    let mut a = Sketch2d::default();
+    a.add_rectangle([-5.0, -5.0], [5.0, 5.0]);
+    let ska = sketch_on(&mut doc, &mut h, PlaneRef::Origin(OriginPlane::XY), a);
+    let pl = add(&mut doc, &mut h, FeatureKind::ConstructionPlane { base: PlaneRef::Origin(OriginPlane::XY), offset: "10".into() });
+    let mut b = Sketch2d::default();
+    b.add_rectangle([-10.0, -10.0], [10.0, 10.0]);
+    let skb = sketch_on(&mut doc, &mut h, PlaneRef::Construction(pl), b);
+    let lo = add(&mut doc, &mut h, FeatureKind::Loft { sections: vec![LoftSection { sketch: ska, profile: None }, LoftSection { sketch: skb, profile: None }], ruled: true, op: BodyOp::NewBody, targets: vec![] });
+    // sweep: a radius-1 circle on a plane 100 to the side, along a path drawn on XZ
+    let mut c = Sketch2d::default();
+    c.add_circle([100.0, 0.0], 1.0);
+    let skc = sketch_on(&mut doc, &mut h, PlaneRef::Origin(OriginPlane::XY), c);
+    let mut p = Sketch2d::default();
+    // XZ sketch: x = X, y = Z. Path: up from (100,0) by 10, then a quarter arc of radius 10
+    let (l1, ..) = p.add_line_xy([100.0, 0.0], [100.0, 10.0]);
+    let arc = p.add_arc([110.0, 10.0], 10.0, std::f64::consts::FRAC_PI_2, PI);
+    let skp = sketch_on(&mut doc, &mut h, PlaneRef::Origin(OriginPlane::XZ), p);
+    let sw = add(&mut doc, &mut h, FeatureKind::Sweep { sketch: skc, profiles: vec![], path: PathRef { sketch: skp, curves: vec![arc, l1] }, op: BodyOp::NewBody, targets: vec![] });
+    // coil: radius-1 disc 10 from Z on the XZ plane (x = X, y = Z), 3 turns of pitch 4
+    let mut d = Sketch2d::default();
+    d.add_circle([-200.0 + 210.0, 0.0], 1.0);
+    let skd = sketch_on(&mut doc, &mut h, PlaneRef::Origin(OriginPlane::XZ), d);
+    let co = add(&mut doc, &mut h, FeatureKind::Coil { sketch: skd, profiles: vec![], axis: AxisRef::Origin(OriginAxis::Z), pitch: "4".into(), turns: "3".into(), left_handed: false, op: BodyOp::NewBody, targets: vec![] });
+    // thread a rod
+    let rod = add(&mut doc, &mut h, FeatureKind::Primitive { kind: PrimitiveKind::Cylinder { radius: "5".into(), height: "20".into() }, plane: PlaneRef::Origin(OriginPlane::XY), origin: ["300".into(), "0".into(), "0".into()], op: BodyOp::NewBody, targets: vec![] });
+    add(&mut doc, &mut h, FeatureKind::Thread { face: FaceRef { body: BodyId(rod, 0), name: format!("{rod}:side"), hint: None }, pitch: "1.5".into(), left_handed: false });
+    let mut eng = engine();
+    let s = eng.recompute(&doc);
+    assert_eq!(s.errors(), 0, "{:?}", s.status);
+    let fr = 10.0 / 3.0 * (100.0 + 400.0 + 200.0);
+    assert!((solid(&s, BodyId(lo, 0)).volume - fr).abs() < 1e-6);
+    let swept = PI * (10.0 + PI * 10.0 / 2.0);
+    assert!((solid(&s, BodyId(sw, 0)).volume - swept).abs() / swept < 1e-4, "{}", solid(&s, BodyId(sw, 0)).volume);
+    let coil = PI * 2.0 * PI * 10.0 * 3.0;
+    assert!((solid(&s, BodyId(co, 0)).volume - coil).abs() / coil < 1e-3, "{}", solid(&s, BodyId(co, 0)).volume);
+    let v = solid(&s, BodyId(rod, 0)).volume;
+    assert!(v < PI * 500.0 && v > 0.8 * PI * 500.0);
+    // loft side faces are named from the first profile's curves
+    assert!(s.body(BodyId(lo, 0)).unwrap().face_names.iter().filter(|n| n.contains(":s")).count() >= 4, "{:?}", s.body(BodyId(lo, 0)).unwrap().face_names);
 }

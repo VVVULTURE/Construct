@@ -571,3 +571,127 @@ mod tests {
         assert_eq!(s.regions().0[0].key, k0);
     }
 }
+
+impl Sketch2d {
+    /// The given curves joined end to end into one ordered chain (open or closed), for sweep
+    /// paths and rails. Construction curves may be used. Fails when the curves do not form a
+    /// single unbranched chain.
+    pub fn chain(&self, curves: &[Id]) -> Result<Vec<Seg>, String> {
+        if curves.is_empty() {
+            return Err("no path curves selected".into());
+        }
+        // each curve as (seg, start, end)
+        let mut items: Vec<(Seg, [f64; 2], [f64; 2])> = Vec::new();
+        for id in curves {
+            let c = self.curve(*id).ok_or_else(|| format!("curve {id} does not exist"))?;
+            let item = match c.geom {
+                Geom::Line { a, b } => {
+                    let (pa, pb) = (self.pos(a).ok_or("missing point")?, self.pos(b).ok_or("missing point")?);
+                    (Seg::Line { a: pa, b: pb, curve: c.id }, pa, pb)
+                }
+                Geom::Arc { c: cc, a, b } => {
+                    let (pc, pa, pb) = (self.pos(cc).ok_or("missing point")?, self.pos(a).ok_or("missing point")?, self.pos(b).ok_or("missing point")?);
+                    let r = dist(pc, pa);
+                    let a0 = (pa[1] - pc[1]).atan2(pa[0] - pc[0]);
+                    let mut a1 = (pb[1] - pc[1]).atan2(pb[0] - pc[0]);
+                    while a1 <= a0 {
+                        a1 += std::f64::consts::TAU;
+                    }
+                    (Seg::Arc { c: pc, r, a0, a1, curve: c.id }, pa, pb)
+                }
+                Geom::Circle { c: cc, r } => {
+                    if curves.len() > 1 {
+                        return Err("a circle can only be a path on its own".into());
+                    }
+                    let pc = self.pos(cc).ok_or("missing point")?;
+                    return Ok(vec![Seg::Circle { c: pc, r, curve: c.id }]);
+                }
+            };
+            items.push(item);
+        }
+        let close = |p: [f64; 2], q: [f64; 2]| dist(p, q) < 1e-6;
+        // start from an end that no other curve touches (an open chain), else anywhere
+        let degree = |p: [f64; 2]| items.iter().filter(|(_, s, e)| close(*s, p) || close(*e, p)).count();
+        let start_idx = items.iter().position(|(_, s, e)| degree(*s) == 1 || degree(*e) == 1).unwrap_or(0);
+        let (seg, s, e) = items.remove(start_idx);
+        // degrees were counted including the item itself: an open end has degree 1
+        let open_at_end = degree_of(&items, e, &close) == 0 && degree_of(&items, s, &close) > 0;
+        let (mut out, mut tip) = if open_at_end { (vec![reverse(seg)], s) } else { (vec![seg], e) };
+        while !items.is_empty() {
+            let Some(i) = items.iter().position(|(_, a, b)| close(*a, tip) || close(*b, tip)) else {
+                return Err("the path curves are not connected end to end".into());
+            };
+            let (seg, a, b) = items.remove(i);
+            if close(a, tip) {
+                out.push(seg);
+                tip = b;
+            } else {
+                out.push(reverse(seg));
+                tip = a;
+            }
+        }
+        Ok(out)
+    }
+}
+
+fn degree_of(items: &[(Seg, [f64; 2], [f64; 2])], p: [f64; 2], close: &dyn Fn([f64; 2], [f64; 2]) -> bool) -> usize {
+    items.iter().filter(|(_, s, e)| close(*s, p) || close(*e, p)).count()
+}
+
+/// The same chain walked the other way.
+pub fn reverse_chain(c: Vec<Seg>) -> Vec<Seg> {
+    c.into_iter().rev().map(reverse).collect()
+}
+
+impl Seg {
+    pub fn start(&self) -> [f64; 2] {
+        match *self {
+            Seg::Line { a, .. } => a,
+            Seg::Arc { c, r, a0, .. } => [c[0] + r * a0.cos(), c[1] + r * a0.sin()],
+            Seg::Circle { c, r, .. } => [c[0] + r, c[1]],
+        }
+    }
+    pub fn end(&self) -> [f64; 2] {
+        match *self {
+            Seg::Line { b, .. } => b,
+            Seg::Arc { c, r, a1, .. } => [c[0] + r * a1.cos(), c[1] + r * a1.sin()],
+            Seg::Circle { c, r, .. } => [c[0] + r, c[1]],
+        }
+    }
+}
+
+fn reverse(s: Seg) -> Seg {
+    match s {
+        Seg::Line { a, b, curve } => Seg::Line { a: b, b: a, curve },
+        Seg::Arc { c, r, a0, a1, curve } => Seg::Arc { c, r, a0: a1, a1: a0, curve },
+        c @ Seg::Circle { .. } => c,
+    }
+}
+
+#[cfg(test)]
+mod chain_tests {
+    use super::*;
+    #[test]
+    fn chains_lines_and_arcs_in_any_order_and_direction() {
+        let mut s = Sketch2d::default();
+        let (l1, ..) = s.add_line_xy([0.0, 0.0], [10.0, 0.0]);
+        let arc = s.add_arc([10.0, 5.0], 5.0, -std::f64::consts::FRAC_PI_2, 0.0);
+        let (l2, ..) = s.add_line_xy([15.0, 20.0], [15.0, 5.0]); // reversed on purpose
+        let ch = s.chain(&[l2, l1, arc]).unwrap();
+        let mut ch = ch;
+        if ch[0].curve() != l1 {
+            ch = reverse_chain(ch);
+        }
+        assert_eq!(ch.iter().map(|g| g.curve()).collect::<Vec<_>>(), vec![l1, arc, l2]);
+        // consecutive segments meet
+        for w in ch.windows(2) {
+            assert!(dist(w[0].end(), w[1].start()) < 1e-9, "{:?}", w);
+        }
+        match ch[2] {
+            Seg::Line { a, b, .. } => assert!(dist(a, [15.0, 5.0]) < 1e-9 && dist(b, [15.0, 20.0]) < 1e-9),
+            _ => panic!(),
+        }
+        let (l3, ..) = s.add_line_xy([50.0, 50.0], [60.0, 50.0]);
+        assert!(s.chain(&[l1, l3]).is_err());
+    }
+}

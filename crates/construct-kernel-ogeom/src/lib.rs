@@ -852,6 +852,167 @@ impl KernelSession for OgeomSession {
         Ok(mesh)
     }
 
+    fn extrude_tapered(
+        &mut self,
+        plane: &Frame3,
+        regions: &[PRegion],
+        start: f64,
+        end: f64,
+        taper: f64,
+    ) -> KResult<OpOut> {
+        if taper == 0.0 {
+            return self.extrude(plane, regions, start, end);
+        }
+        if !taper.is_finite() || taper.abs() >= std::f64::consts::FRAC_PI_2 {
+            return Err(KernelError::Invalid("the taper angle must be between -90 and 90 degrees".into()));
+        }
+        let fr = plane.normalized();
+        let n = fr.z();
+        let (faces, tags) = self.region_faces(&fr, regions)?;
+        let mut solids = Vec::new();
+        let mut hists = Vec::new();
+        // Each side grows from the sketch plane, so the taper narrows away from it both ways.
+        for len in [end, start] {
+            if len.abs() < 1e-12 {
+                continue;
+            }
+            for f in &faces {
+                let b = ogeom::algo::make_prism_tapered(&mut self.model, f, v3(n * len), -taper, T).map_err(err)?;
+                solids.push(b.shape);
+                hists.push(b.history);
+            }
+        }
+        let fused = self.fuse_all(solids)?;
+        let lineage = self.classify_sweep(&fused, &hists, &tags, (fr.origin + n * start.min(0.0), n), Some((fr.origin + n * end, n)))?;
+        let body = self.intern_body(&fused)?;
+        Ok(OpOut { body, lineage, warnings: vec![] })
+    }
+
+    fn draft(&mut self, body: BodyH, faces: &[FaceH], neutral: &Frame3, pull: DVec3, angle: f64) -> KResult<OpOut> {
+        if faces.is_empty() {
+            return Err(KernelError::Invalid("no faces to draft".into()));
+        }
+        let (s, fs, es) = self.body_faces_edges(body)?;
+        let picked: Vec<Shape> = faces.iter().map(|h| self.shape(*h).cloned()).collect::<KResult<_>>()?;
+        let plane = ogeom::math::Plane::new(frame(neutral)?);
+        let built = ogeom::offset::apply_draft(&mut self.model, &s, &picked, plane, dir(pull)?, angle, T).map_err(err)?;
+        self.finish(built, &fs, &es)
+    }
+
+    fn offset_faces(&mut self, body: BodyH, faces: &[FaceH], distance: f64) -> KResult<OpOut> {
+        if faces.is_empty() {
+            return Err(KernelError::Invalid("no faces selected".into()));
+        }
+        let (s, fs, es) = self.body_faces_edges(body)?;
+        let picked: Vec<Shape> = faces.iter().map(|h| self.shape(*h).cloned()).collect::<KResult<_>>()?;
+        let built = ogeom::offset::offset_faces(&mut self.model, &s, &picked, distance, T).map_err(err)?;
+        self.finish(built, &fs, &es)
+    }
+
+    fn remove_faces(&mut self, body: BodyH, faces: &[FaceH]) -> KResult<OpOut> {
+        if faces.is_empty() {
+            return Err(KernelError::Invalid("no faces selected".into()));
+        }
+        let (s, fs, es) = self.body_faces_edges(body)?;
+        let picked: Vec<Shape> = faces.iter().map(|h| self.shape(*h).cloned()).collect::<KResult<_>>()?;
+        let built = ogeom::boolean::remove_faces(&mut self.model, &s, &picked, T).map_err(err)?;
+        self.finish(built, &fs, &es)
+    }
+
+    fn loft(&mut self, sections: &[(Frame3, PRegion)], ruled: bool) -> KResult<OpOut> {
+        if sections.len() < 2 {
+            return Err(KernelError::Invalid("a loft needs at least two profiles".into()));
+        }
+        let mut wires = Vec::new();
+        let mut first_tags = Vec::new();
+        for (k, (fr, r)) in sections.iter().enumerate() {
+            if !r.holes.is_empty() {
+                return Err(KernelError::Invalid("loft profiles with holes are not supported yet".into()));
+            }
+            let (edges, t) = self.loop_edges(&fr.normalized(), &r.outer)?;
+            let wb = ogeom::algo::make_wire_welded(&mut self.model, &edges, 1e-6, T).map_err(err)?;
+            if k == 0 {
+                for (e, tag) in t {
+                    let mut images = wb.history.modified(&e).to_vec();
+                    images.extend(wb.history.generated(&e).iter().cloned());
+                    first_tags.push((e, tag));
+                    for im in images {
+                        first_tags.push((im, tag));
+                    }
+                }
+            }
+            wires.push(wb.shape);
+        }
+        let built = ogeom::offset::make_loft_solid(&mut self.model, &wires, &[], ruled, T).map_err(err)?;
+        let (f0, fl) = (sections[0].0.normalized(), sections[sections.len() - 1].0.normalized());
+        let lineage = self.classify_sweep(&built.shape, std::slice::from_ref(&built.history), &first_tags, (f0.origin, f0.z()), Some((fl.origin, fl.z())))?;
+        let body = self.intern_body(&built.shape)?;
+        Ok(OpOut { body, lineage, warnings: vec![] })
+    }
+
+    fn sweep(&mut self, plane: &Frame3, regions: &[PRegion], path_plane: &Frame3, path: &[PSeg]) -> KResult<OpOut> {
+        if path.is_empty() {
+            return Err(KernelError::Invalid("the sweep path is empty".into()));
+        }
+        let fr = plane.normalized();
+        let (faces, tags) = self.region_faces(&fr, regions)?;
+        let (pedges, _) = self.loop_edges(&path_plane.normalized(), path)?;
+        let spine = if pedges.len() == 1 {
+            pedges[0].clone()
+        } else {
+            ogeom::algo::make_wire_welded(&mut self.model, &pedges, 1e-6, T).map_err(err)?.shape
+        };
+        let mut solids = Vec::new();
+        let mut hists = Vec::new();
+        for f in &faces {
+            let b = ogeom::offset::make_pipe_shell(&mut self.model, f, &spine, false, 1e-4, T).map_err(err)?;
+            solids.push(b.shape);
+            hists.push(b.history);
+        }
+        let fused = self.fuse_all(solids)?;
+        let lineage = self.classify_sweep(&fused, &hists, &tags, (fr.origin, fr.z()), None)?;
+        let body = self.intern_body(&fused)?;
+        Ok(OpOut { body, lineage, warnings: vec![] })
+    }
+
+    fn coil(
+        &mut self,
+        plane: &Frame3,
+        regions: &[PRegion],
+        axis_origin: DVec3,
+        axis_dir: DVec3,
+        pitch: f64,
+        turns: f64,
+        left_handed: bool,
+    ) -> KResult<OpOut> {
+        let fr = plane.normalized();
+        let (faces, tags) = self.region_faces(&fr, regions)?;
+        let axis = Axis::new(p(axis_origin), dir(axis_dir)?);
+        let mut solids = Vec::new();
+        let mut hists = Vec::new();
+        for f in &faces {
+            let b = ogeom::offset::make_helical_sweep(&mut self.model, f, axis, pitch, turns, left_handed, 0.0, T).map_err(err)?;
+            solids.push(b.shape);
+            hists.push(b.history);
+        }
+        let fused = self.fuse_all(solids)?;
+        let lineage = self.classify_sweep(&fused, &hists, &tags, (fr.origin, fr.z()), None)?;
+        let body = self.intern_body(&fused)?;
+        Ok(OpOut { body, lineage, warnings: vec![] })
+    }
+
+    fn thread(&mut self, body: BodyH, face: FaceH, pitch: f64, left_handed: bool) -> KResult<OpOut> {
+        if !(pitch > 0.0) {
+            return Err(KernelError::Invalid("the thread pitch must be positive".into()));
+        }
+        let (s, fs, es) = self.body_faces_edges(body)?;
+        let f = self.shape(face)?.clone();
+        let mut form = ogeom::offset::ThreadForm::metric(pitch);
+        form.left_handed = left_handed;
+        let built = ogeom::offset::make_thread(&mut self.model, &s, &f, &form, T).map_err(err)?;
+        self.finish(built, &fs, &es)
+    }
+
     fn export_step(&mut self, bodies: &[(String, BodyH)]) -> KResult<String> {
         let mut doc = ogeom::doc::Document::over(self.model.clone());
         for (name, b) in bodies {
@@ -1175,5 +1336,110 @@ mod tests {
         assert_eq!(back.len(), 1);
         assert_eq!(back[0].0, "ring");
         assert!((k.mass(back[0].1).unwrap().volume - v).abs() / v < 1e-6);
+    }
+
+    fn vol(k: &OgeomSession, h: u32) -> f64 {
+        k.mass(h).unwrap().volume
+    }
+    fn centred_rect(w: f64) -> PRegion {
+        let mut r = rect(w, w);
+        for s in &mut r.outer {
+            if let PSeg::Line { a, b, .. } = s {
+                *a -= DVec2::splat(w / 2.0);
+                *b -= DVec2::splat(w / 2.0);
+            }
+        }
+        r
+    }
+    fn disc(c: DVec2, r: f64) -> PRegion {
+        PRegion { outer: vec![PSeg::Circle { c, r, tag: 1 }], holes: vec![] }
+    }
+    fn frustum(a1: f64, a2: f64, h: f64) -> f64 {
+        h / 3.0 * (a1 + a2 + (a1 * a2).sqrt())
+    }
+    fn face_where(k: &OgeomSession, body: u32, pred: impl Fn(&FaceInfo) -> bool) -> u32 {
+        *k.faces(body).unwrap().iter().find(|f| pred(&k.face_info(**f).unwrap())).expect("face")
+    }
+
+    #[test]
+    fn tapered_extrude_is_a_frustum_narrowing_away_from_the_plane() {
+        let mut k = OgeomSession::new();
+        let t = 5f64.to_radians();
+        let out = k.extrude_tapered(&Frame3::WORLD, &[centred_rect(20.0)], 0.0, 10.0, t).unwrap();
+        let top = 20.0 - 2.0 * 10.0 * t.tan();
+        assert!((vol(&k, out.body) - frustum(400.0, top * top, 10.0)).abs() < 1e-6, "{}", vol(&k, out.body));
+        assert!(k.check(out.body).unwrap().is_empty());
+        // symmetric: both halves narrow away from the sketch plane
+        let out = k.extrude_tapered(&Frame3::WORLD, &[centred_rect(20.0)], -10.0, 10.0, t).unwrap();
+        assert!((vol(&k, out.body) - 2.0 * frustum(400.0, top * top, 10.0)).abs() < 1e-6, "{}", vol(&k, out.body));
+    }
+
+    #[test]
+    fn draft_press_pull_and_delete_face() {
+        let mut k = OgeomSession::new();
+        let b = k.primitive(&Primitive::Box { dx: 20.0, dy: 20.0, dz: 20.0 }, &Frame3::WORLD).unwrap();
+        let px = face_where(&k, b.body, |i| i.normal.x > 0.99);
+        // draft the +x side 10 degrees about the bottom (neutral plane z=0, pull +z): the face
+        // leans in as it rises, removing a wedge
+        let t = 10f64.to_radians();
+        let d = k.draft(b.body, &[px], &Frame3::WORLD, DVec3::Z, t).unwrap();
+        let wedge = 0.5 * 20.0 * (20.0 * t.tan()) * 20.0;
+        assert!((vol(&k, d.body) - (8000.0 - wedge)).abs() < 1e-6, "draft {}", vol(&k, d.body));
+        // press-pull the top up by 5
+        let top = face_where(&k, b.body, |i| i.normal.z > 0.99);
+        let o = k.offset_faces(b.body, &[top], 5.0).unwrap();
+        assert!((vol(&k, o.body) - 10000.0).abs() < 1e-6, "offset {}", vol(&k, o.body));
+        assert!(o.lineage.faces.iter().any(|(_, p)| p.contains(&Parent::Face(top))));
+        // a blind hole, then delete its faces: back to the full box
+        let c = k.primitive(&Primitive::Cylinder { r: 3.0, h: 10.0 }, &Frame3::WORLD.translated(DVec3::new(10.0, 10.0, 12.0))).unwrap();
+        let holed = k.boolean(b.body, c.body, BoolOp::Subtract).unwrap();
+        assert!((vol(&k, holed.body) - (8000.0 - PI * 9.0 * 8.0)).abs() < 1e-6);
+        let hole_faces: Vec<u32> = k
+            .faces(holed.body)
+            .unwrap()
+            .into_iter()
+            .filter(|f| {
+                let i = k.face_info(*f).unwrap();
+                i.kind == SurfaceKind::Cylinder || (i.normal.z > 0.99 && (i.point.z - 12.0).abs() < 1e-6)
+            })
+            .collect();
+        assert_eq!(hole_faces.len(), 2);
+        let healed = k.remove_faces(holed.body, &hole_faces).unwrap();
+        assert!((vol(&k, healed.body) - 8000.0).abs() < 1e-6, "delete {}", vol(&k, healed.body));
+    }
+
+    #[test]
+    fn loft_sweep_and_coil_match_closed_forms() {
+        let mut k = OgeomSession::new();
+        // ruled loft between a 10 square at z=0 and a 20 square at z=10 is a frustum
+        let l = k.loft(&[(Frame3::WORLD, centred_rect(10.0)), (Frame3::WORLD.translated(DVec3::Z * 10.0), centred_rect(20.0))], true).unwrap();
+        assert!((vol(&k, l.body) - frustum(100.0, 400.0, 10.0)).abs() < 1e-6, "loft {}", vol(&k, l.body));
+        assert!(k.check(l.body).unwrap().is_empty());
+        // sweep a radius-1 disc on the XY plane along a path in the XZ plane: up 10, then a
+        // quarter arc of radius 10 (Pappus: area times centroid path length)
+        let xz = Frame3 { origin: DVec3::ZERO, x: DVec3::X, y: DVec3::Z };
+        let path = [
+            PSeg::Line { a: DVec2::new(0.0, 0.0), b: DVec2::new(0.0, 10.0), tag: 1 },
+            PSeg::Arc { c: DVec2::new(10.0, 10.0), r: 10.0, a0: PI, a1: PI / 2.0, tag: 2 },
+        ];
+        let sw = k.sweep(&Frame3::WORLD, &[disc(DVec2::ZERO, 1.0)], &xz, &path).unwrap();
+        let exact = PI * (10.0 + PI * 10.0 / 2.0);
+        assert!((vol(&k, sw.body) - exact).abs() / exact < 1e-4, "sweep {} vs {exact}", vol(&k, sw.body));
+        // a coil: radius-1 disc 10 from the Z axis, 2 turns of pitch 5
+        let c = k.coil(&xz, &[disc(DVec2::new(10.0, 0.0), 1.0)], DVec3::ZERO, DVec3::Z, 5.0, 2.0, false).unwrap();
+        let exact = PI * 2.0 * PI * 10.0 * 2.0;
+        assert!((vol(&k, c.body) - exact).abs() / exact < 1e-3, "coil {} vs {exact}", vol(&k, c.body));
+    }
+
+    #[test]
+    fn thread_cuts_a_metric_groove() {
+        let mut k = OgeomSession::new();
+        let rod = k.primitive(&Primitive::Cylinder { r: 5.0, h: 20.0 }, &Frame3::WORLD).unwrap();
+        let side = face_where(&k, rod.body, |i| i.kind == SurfaceKind::Cylinder);
+        let th = k.thread(rod.body, side, 1.5, false).unwrap();
+        let v0 = PI * 25.0 * 20.0;
+        let v = vol(&k, th.body);
+        assert!(v < v0 && v > 0.8 * v0, "{v} vs {v0}");
+        assert!(k.check(th.body).unwrap().is_empty());
     }
 }

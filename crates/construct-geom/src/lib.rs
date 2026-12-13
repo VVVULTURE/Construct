@@ -303,6 +303,63 @@ pub trait KernelSession: Send {
     fn check(&self, body: BodyH) -> KResult<Vec<String>>;
     fn tessellate(&mut self, body: BodyH, q: Quality) -> KResult<BodyMesh>;
 
+    /// Extrude with draft on the side walls: `taper` > 0 leans the walls inward as they move
+    /// away from the sketch plane (radians).
+    fn extrude_tapered(
+        &mut self,
+        plane: &Frame3,
+        regions: &[PRegion],
+        start: f64,
+        end: f64,
+        taper: f64,
+    ) -> KResult<OpOut> {
+        if taper == 0.0 {
+            return self.extrude(plane, regions, start, end);
+        }
+        Err(KernelError::Unsupported("tapered extrude".into()))
+    }
+    /// Tilts `faces` by `angle` about their intersection with the neutral plane, so they open
+    /// along `pull`.
+    fn draft(&mut self, _body: BodyH, _faces: &[FaceH], _neutral: &Frame3, _pull: DVec3, _angle: f64) -> KResult<OpOut> {
+        Err(KernelError::Unsupported("draft".into()))
+    }
+    /// Moves `faces` along their normals by `distance` (positive: outward), rebuilding the
+    /// neighbours: press-pull / offset face.
+    fn offset_faces(&mut self, _body: BodyH, _faces: &[FaceH], _distance: f64) -> KResult<OpOut> {
+        Err(KernelError::Unsupported("offset faces".into()))
+    }
+    /// Removes `faces` and heals the gap by extending the neighbours (delete face / defeature).
+    fn remove_faces(&mut self, _body: BodyH, _faces: &[FaceH]) -> KResult<OpOut> {
+        Err(KernelError::Unsupported("delete face".into()))
+    }
+    /// A solid through closed `sections` (outer loops of each region, in order).
+    fn loft(&mut self, _sections: &[(Frame3, PRegion)], _ruled: bool) -> KResult<OpOut> {
+        Err(KernelError::Unsupported("loft".into()))
+    }
+    /// Sweeps the regions on `plane` along `path` (segments in `path_plane`, starting at the
+    /// profile).
+    fn sweep(&mut self, _plane: &Frame3, _regions: &[PRegion], _path_plane: &Frame3, _path: &[PSeg]) -> KResult<OpOut> {
+        Err(KernelError::Unsupported("sweep".into()))
+    }
+    /// Sweeps the regions along a helix about the axis: a coil or spring.
+    #[allow(clippy::too_many_arguments)]
+    fn coil(
+        &mut self,
+        _plane: &Frame3,
+        _regions: &[PRegion],
+        _axis_origin: DVec3,
+        _axis_dir: DVec3,
+        _pitch: f64,
+        _turns: f64,
+        _left_handed: bool,
+    ) -> KResult<OpOut> {
+        Err(KernelError::Unsupported("coil".into()))
+    }
+    /// Cuts a modelled thread into a cylindrical face (ISO metric form of `pitch`).
+    fn thread(&mut self, _body: BodyH, _face: FaceH, _pitch: f64, _left_handed: bool) -> KResult<OpOut> {
+        Err(KernelError::Unsupported("thread".into()))
+    }
+
     /// STEP AP214 text for the named bodies.
     fn export_step(&mut self, bodies: &[(String, BodyH)]) -> KResult<String>;
     /// Bodies read from STEP text, with their product names when present.

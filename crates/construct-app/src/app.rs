@@ -45,6 +45,12 @@ enum Field {
     Tools,
     PlaneFace,
     AxisEdge,
+    /// Faces of any body (draft, press-pull, delete face).
+    Faces,
+    /// One cylindrical face (thread).
+    Face,
+    /// One body (split).
+    Body,
 }
 
 struct Dialog {
@@ -515,7 +521,7 @@ impl App {
                         profiles: vec![],
                         extent: Extent::Distance("10 mm".into()),
                         op: BodyOp::NewBody,
-                        targets: vec![],
+                        targets: vec![], taper: String::new(),
                     },
                     Field::Profiles,
                 ),
@@ -685,6 +691,64 @@ impl App {
                 },
                 Field::PlaneFace,
             ),
+            "hole" => match self.last_sketch() {
+                Some(sk) => self.open_dialog(
+                    FeatureKind::Hole {
+                        sketch: sk,
+                        points: vec![],
+                        kind: HoleKind::Simple,
+                        diameter: "5 mm".into(),
+                        depth: HoleDepth::ThroughAll,
+                        tip_angle: "118 deg".into(),
+                        targets: vec![],
+                    },
+                    Field::Targets,
+                ),
+                None => self.error("Hole needs a sketch with points for the hole centres: sketch on the face and place points (P)."),
+            },
+            "draft" => self.open_dialog(
+                FeatureKind::Draft { faces: self.sel_faces(), plane: PlaneRef::Origin(OriginPlane::XY), angle: "3 deg".into(), flip: false },
+                Field::Faces,
+            ),
+            "presspull" => self.open_dialog(FeatureKind::PressPull { faces: self.sel_faces(), distance: "5 mm".into() }, Field::Faces),
+            "deleteface" => self.open_dialog(FeatureKind::DeleteFace { faces: self.sel_faces() }, Field::Faces),
+            "thread" => match self.sel_faces().into_iter().next() {
+                Some(f) => self.open_dialog(FeatureKind::Thread { face: f, pitch: "1.5 mm".into(), left_handed: false }, Field::Face),
+                None => self.error("Select a cylindrical face to thread first."),
+            },
+            "split" => match self.sel_bodies().first() {
+                Some(b) => self.open_dialog(FeatureKind::Split { body: *b, plane: PlaneRef::Origin(OriginPlane::XY) }, Field::PlaneFace),
+                None => self.error("Select the body to split first."),
+            },
+            "scale" => self.open_dialog(
+                FeatureKind::Scale { bodies: self.sel_bodies(), factor: "2".into(), point: z3() },
+                Field::Bodies,
+            ),
+            "loft" => {
+                let sk: Vec<FeatureId> = self.doc.active().iter().filter(|f| matches!(f.kind, FeatureKind::Sketch { .. })).map(|f| f.id).collect();
+                if sk.len() < 2 {
+                    self.error("Loft needs two or more sketches, each with one closed profile.");
+                } else {
+                    let sections = sk[sk.len() - 2..].iter().map(|s| LoftSection { sketch: *s, profile: None }).collect();
+                    self.open_dialog(FeatureKind::Loft { sections, ruled: false, op: BodyOp::NewBody, targets: vec![] }, Field::None);
+                }
+            }
+            "sweep" => {
+                let sk: Vec<FeatureId> = self.doc.active().iter().filter(|f| matches!(f.kind, FeatureKind::Sketch { .. })).map(|f| f.id).collect();
+                if sk.len() < 2 {
+                    self.error("Sweep needs a profile sketch and a path sketch.");
+                } else {
+                    let (prof, path) = (sk[sk.len() - 2], sk[sk.len() - 1]);
+                    self.open_dialog(FeatureKind::Sweep { sketch: prof, profiles: vec![], path: PathRef { sketch: path, curves: vec![] }, op: BodyOp::NewBody, targets: vec![] }, Field::Profiles);
+                }
+            }
+            "coil" => match self.last_sketch() {
+                Some(s) => self.open_dialog(
+                    FeatureKind::Coil { sketch: s, profiles: vec![], axis: AxisRef::Origin(OriginAxis::Z), pitch: "5 mm".into(), turns: "5".into(), left_handed: false, op: BodyOp::NewBody, targets: vec![] },
+                    Field::Profiles,
+                ),
+                None => self.error("Coil needs a sketch with a closed profile (e.g. a circle) beside the axis."),
+            },
             _ => {}
         }
     }
@@ -753,7 +817,13 @@ impl App {
                     FeatureKind::Combine { .. } => Field::Tools,
                     FeatureKind::Move { .. }
                     | FeatureKind::Mirror { .. }
-                    | FeatureKind::Pattern { .. } => Field::Bodies,
+                    | FeatureKind::Pattern { .. }
+                    | FeatureKind::Scale { .. } => Field::Bodies,
+                    FeatureKind::Draft { .. } | FeatureKind::PressPull { .. } | FeatureKind::DeleteFace { .. } => Field::Faces,
+                    FeatureKind::Thread { .. } => Field::Face,
+                    FeatureKind::Split { .. } => Field::PlaneFace,
+                    FeatureKind::Sweep { .. } | FeatureKind::Coil { .. } => Field::Profiles,
+                    FeatureKind::Hole { .. } => Field::Targets,
                     _ => Field::None,
                 };
                 self.dialog = Some(Dialog {
@@ -899,6 +969,12 @@ impl App {
                 }
                 | FeatureKind::Revolve {
                     sketch, profiles, ..
+                }
+                | FeatureKind::Sweep {
+                    sketch, profiles, ..
+                }
+                | FeatureKind::Coil {
+                    sketch, profiles, ..
                 },
                 Field::Profiles,
             ) => {
@@ -938,7 +1014,12 @@ impl App {
                 }
             }
             (
-                FeatureKind::Extrude { targets, .. } | FeatureKind::Revolve { targets, .. },
+                FeatureKind::Extrude { targets, .. }
+                | FeatureKind::Revolve { targets, .. }
+                | FeatureKind::Hole { targets, .. }
+                | FeatureKind::Loft { targets, .. }
+                | FeatureKind::Sweep { targets, .. }
+                | FeatureKind::Coil { targets, .. },
                 Field::Targets,
             ) => {
                 if let Some(b) = body_of(&sel) {
@@ -1038,6 +1119,41 @@ impl App {
                         name,
                         hint: Some(hint),
                     });
+                }
+            }
+            (FeatureKind::Draft { faces, .. } | FeatureKind::PressPull { faces, .. } | FeatureKind::DeleteFace { faces }, Field::Faces) => {
+                if let Some(Sel::Face { body, name, hint }) = sel {
+                    match faces.iter().position(|f| f.body == body && f.name == name) {
+                        Some(i) => {
+                            faces.remove(i);
+                        }
+                        None => faces.push(FaceRef { body, name, hint: Some(hint) }),
+                    }
+                }
+            }
+            (FeatureKind::Thread { face, .. }, Field::Face) => {
+                if let Some(Sel::Face { body, name, hint }) = sel {
+                    *face = FaceRef { body, name, hint: Some(hint) };
+                }
+            }
+            (FeatureKind::Scale { bodies, .. }, Field::Bodies) => {
+                if let Some(b) = body_of(&sel) {
+                    toggle(bodies, b);
+                }
+            }
+            (FeatureKind::Split { body, .. }, Field::Body) => {
+                if let Some(b) = body_of(&sel) {
+                    *body = b;
+                }
+            }
+            (FeatureKind::Draft { plane, .. } | FeatureKind::Split { plane, .. }, Field::PlaneFace) => {
+                if let Some(Sel::Face { body, name, hint }) = sel {
+                    *plane = PlaneRef::Face(FaceRef { body, name, hint: Some(hint) });
+                }
+            }
+            (FeatureKind::Coil { axis, .. }, Field::AxisEdge) => {
+                if let Some(Sel::Edge { body, name, hint }) = sel {
+                    *axis = AxisRef::Edge(EdgeRef { body, name, hint: Some(hint) });
                 }
             }
             _ => return,
@@ -1230,6 +1346,12 @@ impl App {
             }
             | FeatureKind::Revolve {
                 sketch, profiles, ..
+            }
+            | FeatureKind::Sweep {
+                sketch, profiles, ..
+            }
+            | FeatureKind::Coil {
+                sketch, profiles, ..
             } = &d.kind
                 && let Some(ss) = s.sketches.get(sketch)
             {
@@ -1341,9 +1463,18 @@ impl App {
             | FeatureKind::Mirror { bodies, .. }
             | FeatureKind::Pattern { bodies, .. } => bodies.contains(&body),
             FeatureKind::Combine { target, tools, .. } => *target == body || tools.contains(&body),
-            FeatureKind::Extrude { targets, .. } | FeatureKind::Revolve { targets, .. } => {
-                targets.contains(&body)
+            FeatureKind::Extrude { targets, .. }
+            | FeatureKind::Revolve { targets, .. }
+            | FeatureKind::Hole { targets, .. }
+            | FeatureKind::Loft { targets, .. }
+            | FeatureKind::Sweep { targets, .. }
+            | FeatureKind::Coil { targets, .. } => targets.contains(&body),
+            FeatureKind::Draft { faces, .. } | FeatureKind::PressPull { faces, .. } | FeatureKind::DeleteFace { faces } => {
+                faces.iter().any(|f| f.body == body && f.name == name)
             }
+            FeatureKind::Thread { face, .. } => face.body == body && face.name == name,
+            FeatureKind::Split { body: b, .. } => *b == body,
+            FeatureKind::Scale { bodies, .. } => bodies.contains(&body),
             _ => false,
         })
     }
@@ -1676,7 +1807,7 @@ impl App {
                         profiles,
                         extent,
                         op,
-                        targets,
+                        targets, taper,
                     } => {
                         changed |= sketch_combo(ui, sketch, &sketches);
                         field_btn(
@@ -1731,6 +1862,7 @@ impl App {
                             }
                         }
                         changed |= op_combo(ui, op);
+                        changed |= expr_field(ui, "Taper angle", taper, sc, Dim::ANGLE);
                         if *op != BodyOp::NewBody {
                             field_btn(
                                 ui,
@@ -1978,6 +2110,77 @@ impl App {
                     | FeatureKind::ImportStep { .. }
                     | FeatureKind::ImportMesh { .. } => {
                         ui.label("Nothing to edit here.");
+                    }
+                    FeatureKind::Hole { sketch, diameter, depth, tip_angle, .. } => {
+                        changed |= sketch_combo(ui, sketch, &sketches);
+                        changed |= expr_field(ui, "Diameter", diameter, sc, Dim::LENGTH);
+                        let mut thru = matches!(depth, HoleDepth::ThroughAll);
+                        if ui.checkbox(&mut thru, "Through all").changed() {
+                            *depth = if thru { HoleDepth::ThroughAll } else { HoleDepth::Distance("10 mm".into()) };
+                            changed = true;
+                        }
+                        if let HoleDepth::Distance(t) = depth {
+                            changed |= expr_field(ui, "Depth", t, sc, Dim::LENGTH);
+                        }
+                        changed |= expr_field(ui, "Tip angle", tip_angle, sc, Dim::ANGLE);
+                        field_btn(ui, Field::Targets, "Bodies to cut (default: all)".into(), &mut d);
+                    }
+                    FeatureKind::Draft { faces, plane, angle, flip } => {
+                        field_btn(ui, Field::Faces, format!("Faces: {}", faces.len()), &mut d);
+                        changed |= plane_ui(ui, plane, &mut d.field);
+                        changed |= expr_field(ui, "Angle", angle, sc, Dim::ANGLE);
+                        changed |= ui.checkbox(flip, "Flip pull direction").changed();
+                    }
+                    FeatureKind::PressPull { faces, distance } => {
+                        field_btn(ui, Field::Faces, format!("Faces: {}", faces.len()), &mut d);
+                        changed |= expr_field(ui, "Distance", distance, sc, Dim::LENGTH);
+                    }
+                    FeatureKind::DeleteFace { faces } => {
+                        field_btn(ui, Field::Faces, format!("Faces: {}", faces.len()), &mut d);
+                    }
+                    FeatureKind::Thread { face, pitch, left_handed } => {
+                        field_btn(ui, Field::Face, format!("Face: {}", face.name), &mut d);
+                        changed |= expr_field(ui, "Pitch", pitch, sc, Dim::LENGTH);
+                        changed |= ui.checkbox(left_handed, "Left-handed").changed();
+                    }
+                    FeatureKind::Split { body, plane } => {
+                        field_btn(ui, Field::Body, format!("Body: {}", body_label(body)), &mut d);
+                        changed |= plane_ui(ui, plane, &mut d.field);
+                    }
+                    FeatureKind::Scale { bodies, factor, point } => {
+                        field_btn(ui, Field::Bodies, format!("Bodies: {}", bodies.len()), &mut d);
+                        changed |= expr_field(ui, "Factor", factor, sc, Dim::NONE);
+                        for (l, v) in ["X", "Y", "Z"].iter().zip(point.iter_mut()) {
+                            changed |= expr_field(ui, l, v, sc, Dim::LENGTH);
+                        }
+                    }
+                    FeatureKind::Loft { sections, ruled, op, .. } => {
+                        for sec in sections.iter_mut() {
+                            changed |= sketch_combo(ui, &mut sec.sketch, &sketches);
+                        }
+                        if ui.button("Add section").clicked()
+                            && let Some((id, _)) = sketches.last()
+                        {
+                            sections.push(LoftSection { sketch: *id, profile: None });
+                            changed = true;
+                        }
+                        changed |= ui.checkbox(ruled, "Ruled (straight sides)").changed();
+                        changed |= op_combo(ui, op);
+                    }
+                    FeatureKind::Sweep { sketch, profiles, path, op, .. } => {
+                        changed |= sketch_combo(ui, sketch, &sketches);
+                        field_btn(ui, Field::Profiles, format!("Profiles: {}", if profiles.is_empty() { "all".to_string() } else { profiles.len().to_string() }), &mut d);
+                        ui.label("Path sketch (all its curves unless listed):");
+                        changed |= sketch_combo(ui, &mut path.sketch, &sketches);
+                        changed |= op_combo(ui, op);
+                    }
+                    FeatureKind::Coil { sketch, axis, pitch, turns, left_handed, op, .. } => {
+                        changed |= sketch_combo(ui, sketch, &sketches);
+                        changed |= axis_ui(ui, axis, &mut d.field);
+                        changed |= expr_field(ui, "Pitch", pitch, sc, Dim::LENGTH);
+                        changed |= expr_field(ui, "Turns", turns, sc, Dim::NONE);
+                        changed |= ui.checkbox(left_handed, "Left-handed").changed();
+                        changed |= op_combo(ui, op);
                     }
                 }
                 if kind != d.kind {
@@ -2740,6 +2943,21 @@ impl App {
                 "Linear or circular pattern of bodies",
             ));
             picked = picked.or(tool(ui, "Plane", "plane", "Offset construction plane"));
+            ui.separator();
+            for (l, k, t) in [
+                ("Hole", "hole", "Holes at sketch points"),
+                ("Loft", "loft", "Solid through profiles"),
+                ("Sweep", "sweep", "Profile along a path"),
+                ("Coil", "coil", "Helical sweep"),
+                ("Thread", "thread", "Modelled metric thread"),
+                ("Draft", "draft", "Tilt faces"),
+                ("Press Pull", "presspull", "Offset faces"),
+                ("Delete Face", "deleteface", "Remove and heal faces"),
+                ("Split", "split", "Split a body with a plane"),
+                ("Scale", "scale", "Scale bodies"),
+            ] {
+                picked = picked.or(tool(ui, l, k, t));
+            }
             ui.separator();
             if ui.selectable_label(self.measure_mode, "Measure").clicked() {
                 self.measure_mode = !self.measure_mode;

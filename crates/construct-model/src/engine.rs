@@ -376,6 +376,33 @@ impl Engine {
         ev.eval_field(t, Dim::ANGLE)
             .map_err(|e| format!("'{t}': {e}"))
     }
+    fn num(ev: &Evaluated, t: &str) -> FResult<f64> {
+        ev.eval_field(t, Dim::NONE).map_err(|e| format!("'{t}': {e}"))
+    }
+
+    /// Press-pull (`Some(distance)`) or delete faces (`None`), body by body.
+    fn face_op(&mut self, st: &mut State, fid: FeatureId, faces: &[FaceRef], dist: Option<f64>, status: &mut FeatureStatus) -> FResult<()> {
+        if faces.is_empty() {
+            return Err("no faces selected".into());
+        }
+        let mut by_body: BTreeMap<BodyId, Vec<FaceH>> = BTreeMap::new();
+        for r in faces {
+            let h = self.face(st, r, status)?;
+            by_body.entry(r.body).or_default().push(h);
+        }
+        for (bid, hs) in by_body {
+            let b = st.bodies[&bid].clone();
+            let out = match dist {
+                Some(d) => self.kernel.offset_faces(b.h, &hs, d),
+                None => self.kernel.remove_faces(b.h, &hs),
+            }
+            .map_err(ke)?;
+            let names = self.name(fid, &out, vec![&b.names])?;
+            st.bodies.insert(bid, BodyState { h: out.body, names });
+        }
+        Ok(())
+    }
+
     fn count(ev: &Evaluated, t: &str) -> FResult<usize> {
         let v = ev
             .eval_field(t, Dim::NONE)
@@ -765,8 +792,10 @@ impl Engine {
                 extent,
                 op,
                 targets,
+                taper,
             } => {
                 let (frame, regions) = self.regions(st, *sketch, profiles)?;
+                let taper = if taper.trim().is_empty() { 0.0 } else { Self::ang(ev, taper)? };
                 let (s, e) = match extent {
                     Extent::Distance(d) => (0.0, Self::len(ev, d)?),
                     Extent::Symmetric(d) => {
@@ -778,7 +807,7 @@ impl Engine {
                 if (e - s).abs() < 1e-9 {
                     return Err("the extrude distance is zero".into());
                 }
-                let out = self.kernel.extrude(&frame, &regions, s, e).map_err(ke)?;
+                let out = self.kernel.extrude_tapered(&frame, &regions, s, e, taper).map_err(ke)?;
                 let names = self.name(fid, &out, vec![])?;
                 self.apply_op(st, fid, *op, out, names, targets, status)?;
             }
@@ -971,6 +1000,208 @@ impl Engine {
                 };
                 self.copies(st, fid, bodies, &mats, *join, status)?;
             }
+            FeatureKind::Hole { sketch, points, kind, diameter, depth, tip_angle, targets } => {
+                let sk = st.sketches.get(sketch).ok_or_else(|| format!("sketch {sketch} is not available"))?.clone();
+                let used: BTreeSet<u32> = sk.sketch.curves.iter().flat_map(|c| construct_sketch::curve_points(&c.geom)).collect();
+                let ids: Vec<u32> = if points.is_empty() {
+                    sk.sketch.points.iter().map(|p| p.id).filter(|id| !used.contains(id)).collect()
+                } else {
+                    points.clone()
+                };
+                if ids.is_empty() {
+                    return Err("no hole centres: add sketch points (not line ends) or pick some".into());
+                }
+                let r = Self::len(ev, diameter)? / 2.0;
+                if r <= 0.0 {
+                    return Err("the hole diameter must be positive".into());
+                }
+                let tip = if tip_angle.trim().is_empty() { 0.0 } else { Self::ang(ev, tip_angle)? };
+                // the deepest a through-all hole needs to go: across every body's box
+                let reach = || -> f64 {
+                    let mut m: f64 = 1.0;
+                    for b in st.bodies.values() {
+                        if let Ok((lo, hi)) = self.kernel.bounds(b.h) {
+                            m = m.max((hi - lo).length() + (hi.abs().max(lo.abs())).length());
+                        }
+                    }
+                    m * 2.0
+                };
+                let (d, through) = match depth {
+                    HoleDepth::Distance(t) => (Self::len(ev, t)?, false),
+                    HoleDepth::ThroughAll => (reach(), true),
+                };
+                if d <= 0.0 {
+                    return Err("the hole depth must be positive".into());
+                }
+                // profile in (radius, depth-into-material), from the axis outward
+                let mut prof: Vec<DVec2> = vec![DVec2::new(0.0, 0.0)];
+                let mut top_r = r;
+                match kind {
+                    HoleKind::Simple => prof.push(DVec2::new(r, 0.0)),
+                    HoleKind::Counterbore { diameter: cd, depth: cdp } => {
+                        let (cr, cdp) = (Self::len(ev, cd)? / 2.0, Self::len(ev, cdp)?);
+                        if cr <= r || cdp <= 0.0 || cdp >= d {
+                            return Err("the counterbore must be wider than the hole and shallower than it".into());
+                        }
+                        prof.extend([DVec2::new(cr, 0.0), DVec2::new(cr, cdp), DVec2::new(r, cdp)]);
+                        top_r = cr;
+                    }
+                    HoleKind::Countersink { diameter: cd, angle } => {
+                        let (cr, a) = (Self::len(ev, cd)? / 2.0, Self::ang(ev, angle)?);
+                        if cr <= r || !(a > 0.0 && a < std::f64::consts::PI) {
+                            return Err("the countersink must be wider than the hole, with an angle between 0 and 180 degrees".into());
+                        }
+                        let h = (cr - r) / (a / 2.0).tan();
+                        if h >= d {
+                            return Err("the countersink is deeper than the hole".into());
+                        }
+                        prof.extend([DVec2::new(cr, 0.0), DVec2::new(r, h)]);
+                        top_r = cr;
+                    }
+                }
+                let _ = top_r;
+                prof.push(DVec2::new(r, d));
+                if tip > 0.0 && !through {
+                    prof.push(DVec2::new(0.0, d + r / (tip / 2.0).tan()));
+                } else {
+                    prof.push(DVec2::new(0.0, d));
+                }
+                let region = polygon_region(&prof);
+                let n = sk.frame.z();
+                for id in ids {
+                    let p2 = sk.sketch.pos(id).ok_or_else(|| format!("sketch point {id} does not exist"))?;
+                    let c = sk.frame.to_world(DVec2::new(p2[0], p2[1]));
+                    let pf = Frame3 { origin: c, x: sk.frame.x, y: -n };
+                    let out = self.kernel.revolve(&pf, std::slice::from_ref(&region), c, -n, std::f64::consts::TAU).map_err(ke)?;
+                    let names = self.name(fid, &out, vec![])?;
+                    self.apply_op(st, fid, BodyOp::Cut, out, names, targets, status)?;
+                }
+            }
+            FeatureKind::Draft { faces, plane, angle, flip } => {
+                if faces.is_empty() {
+                    return Err("no faces selected".into());
+                }
+                let a = Self::ang(ev, angle)?;
+                let fr = self.plane_frame(plane, st, status)?;
+                let pull = if *flip { -fr.z() } else { fr.z() };
+                let mut by_body: BTreeMap<BodyId, Vec<FaceH>> = BTreeMap::new();
+                for r in faces {
+                    let h = self.face(st, r, status)?;
+                    by_body.entry(r.body).or_default().push(h);
+                }
+                for (bid, hs) in by_body {
+                    let b = st.bodies[&bid].clone();
+                    let out = self.kernel.draft(b.h, &hs, &fr, pull, a).map_err(ke)?;
+                    let names = self.name(fid, &out, vec![&b.names])?;
+                    st.bodies.insert(bid, BodyState { h: out.body, names });
+                }
+            }
+            FeatureKind::PressPull { faces, distance } => {
+                let d = Self::len(ev, distance)?;
+                self.face_op(st, fid, faces, Some(d), status)?;
+            }
+            FeatureKind::DeleteFace { faces } => self.face_op(st, fid, faces, None, status)?,
+            FeatureKind::Loft { sections, ruled, op, targets } => {
+                let mut secs = Vec::new();
+                for s in sections {
+                    let keys: Vec<String> = s.profile.iter().cloned().collect();
+                    let (fr, regs) = self.regions(st, s.sketch, &keys)?;
+                    if regs.len() != 1 {
+                        return Err(format!("sketch {} has {} profiles; pick one for the loft", s.sketch, regs.len()));
+                    }
+                    secs.push((fr, regs.into_iter().next().unwrap()));
+                }
+                let out = self.kernel.loft(&secs, *ruled).map_err(ke)?;
+                let names = self.name(fid, &out, vec![])?;
+                self.apply_op(st, fid, *op, out, names, targets, status)?;
+            }
+            FeatureKind::Sweep { sketch, profiles, path, op, targets } => {
+                let (frame, regions) = self.regions(st, *sketch, profiles)?;
+                let ps = st.sketches.get(&path.sketch).ok_or_else(|| format!("sketch {} is not available", path.sketch))?.clone();
+                let mut chain = ps.sketch.chain(&path.curves)?;
+                // start the path at the end nearest the profile
+                let world = |p: [f64; 2]| ps.frame.to_world(DVec2::new(p[0], p[1]));
+                let pc = frame.origin;
+                if let (Some(a), Some(b)) = (chain.first(), chain.last())
+                    && (world(b.end()) - pc).length() < (world(a.start()) - pc).length() - 1e-9
+                {
+                    chain = construct_sketch::profile::reverse_chain(chain);
+                }
+                let segs: Vec<PSeg> = chain.iter().map(to_pseg).collect();
+                let out = self.kernel.sweep(&frame, &regions, &ps.frame, &segs).map_err(ke)?;
+                let names = self.name(fid, &out, vec![])?;
+                self.apply_op(st, fid, *op, out, names, targets, status)?;
+            }
+            FeatureKind::Coil { sketch, profiles, axis, pitch, turns, left_handed, op, targets } => {
+                let (frame, regions) = self.regions(st, *sketch, profiles)?;
+                let (o, d) = self.axis(axis, st, status)?;
+                if d.dot(frame.z()).abs() > 1e-6 {
+                    return Err("the coil axis must lie in the profile's sketch plane".into());
+                }
+                let (pitch, turns) = (Self::len(ev, pitch)?, Self::num(ev, turns)?);
+                if pitch <= 0.0 || turns <= 0.0 {
+                    return Err("pitch and turns must be positive".into());
+                }
+                let out = self.kernel.coil(&frame, &regions, o, d, pitch, turns, *left_handed).map_err(ke)?;
+                let names = self.name(fid, &out, vec![])?;
+                self.apply_op(st, fid, *op, out, names, targets, status)?;
+            }
+            FeatureKind::Thread { face, pitch, left_handed } => {
+                let p = Self::len(ev, pitch)?;
+                let h = self.face(st, face, status)?;
+                let b = st.bodies.get(&face.body).ok_or_else(|| format!("body {} is not available", face.body))?.clone();
+                let out = self.kernel.thread(b.h, h, p, *left_handed).map_err(ke)?;
+                let names = self.name(fid, &out, vec![&b.names])?;
+                st.bodies.insert(face.body, BodyState { h: out.body, names });
+            }
+            FeatureKind::Split { body, plane } => {
+                let b = st.bodies.get(body).ok_or_else(|| format!("body {body} is not available"))?.clone();
+                let fr = self.plane_frame(plane, st, status)?.normalized();
+                let (lo, hi) = self.kernel.bounds(b.h).map_err(ke)?;
+                let size = 4.0 * ((hi - lo).length() + (fr.origin - (lo + hi) / 2.0).length()) + 1.0;
+                let centre = fr.origin + fr.x * ((lo + hi) / 2.0 - fr.origin).dot(fr.x) + fr.y * ((lo + hi) / 2.0 - fr.origin).dot(fr.y);
+                let corner = |side: f64| Frame3 { origin: centre - fr.x * size / 2.0 - fr.y * size / 2.0 + fr.z() * if side > 0.0 { 0.0 } else { -size }, ..fr };
+                let mut pieces = Vec::new();
+                for side in [-1.0, 1.0] {
+                    // remove the half-space box on `side`, keeping the other half
+                    let bx = self.kernel.primitive(&Primitive::Box { dx: size, dy: size, dz: size }, &corner(side)).map_err(ke)?;
+                    let bnames = self.name(fid, &bx, vec![])?;
+                    match self.kernel.boolean(b.h, bx.body, BoolOp::Subtract) {
+                        Ok(out) => {
+                            let names = self.name(fid, &out, vec![&b.names, &bnames])?;
+                            pieces.push(BodyState { h: out.body, names });
+                        }
+                        Err(KernelError::Failed(m)) if m.contains("empty") => {}
+                        Err(e) => return Err(ke(e)),
+                    }
+                }
+                if pieces.len() < 2 {
+                    return Err("the plane does not cross the body".into());
+                }
+                // the first pass removed the half below the plane, so it kept the piece above
+                let above = pieces.remove(0);
+                let below = pieces.remove(0);
+                st.bodies.insert(*body, above);
+                let id = Self::new_body_id(st, fid);
+                st.bodies.insert(id, below);
+            }
+            FeatureKind::Scale { bodies, factor, point } => {
+                let k = Self::num(ev, factor)?;
+                if !(k > 0.0) {
+                    return Err("the scale factor must be positive".into());
+                }
+                let c = DVec3::new(Self::len(ev, &point[0])?, Self::len(ev, &point[1])?, Self::len(ev, &point[2])?);
+                let m = DMat4::from_translation(c) * DMat4::from_scale(DVec3::splat(k)) * DMat4::from_translation(-c);
+                if bodies.is_empty() {
+                    return Err("no bodies selected".into());
+                }
+                for id in bodies {
+                    let b = st.bodies.get(id).ok_or_else(|| format!("body {id} is not available"))?.clone();
+                    let out = self.kernel.transform(b.h, &m).map_err(ke)?;
+                    let names = self.name(fid, &out, vec![&b.names])?;
+                    st.bodies.insert(*id, BodyState { h: out.body, names });
+                }
+            }
             FeatureKind::ImportStep { attachment } => {
                 let bytes = doc
                     .attachments
@@ -1104,20 +1335,14 @@ pub fn face_frame(point: DVec3, normal: DVec3) -> Frame3 {
     }
 }
 
-pub fn to_pregion(r: &Region) -> PRegion {
-    let conv = |s: &Seg| match s {
+pub fn to_pseg(s: &Seg) -> PSeg {
+    match s {
         Seg::Line { a, b, curve } => PSeg::Line {
             a: DVec2::new(a[0], a[1]),
             b: DVec2::new(b[0], b[1]),
             tag: *curve,
         },
-        Seg::Arc {
-            c,
-            r,
-            a0,
-            a1,
-            curve,
-        } => PSeg::Arc {
+        Seg::Arc { c, r, a0, a1, curve } => PSeg::Arc {
             c: DVec2::new(c[0], c[1]),
             r: *r,
             a0: *a0,
@@ -1129,14 +1354,22 @@ pub fn to_pregion(r: &Region) -> PRegion {
             r: *r,
             tag: *curve,
         },
-    };
+    }
+}
+
+pub fn to_pregion(r: &Region) -> PRegion {
     PRegion {
-        outer: r.outer.segs.iter().map(conv).collect(),
-        holes: r
-            .holes
-            .iter()
-            .map(|h| h.segs.iter().map(conv).collect())
-            .collect(),
+        outer: r.outer.segs.iter().map(to_pseg).collect(),
+        holes: r.holes.iter().map(|h| h.segs.iter().map(to_pseg).collect()).collect(),
+    }
+}
+
+/// A closed polygon profile (local 2D points) with tags 1..n.
+fn polygon_region(pts: &[DVec2]) -> PRegion {
+    let n = pts.len();
+    PRegion {
+        outer: (0..n).map(|i| PSeg::Line { a: pts[i], b: pts[(i + 1) % n], tag: i as u32 + 1 }).collect(),
+        holes: vec![],
     }
 }
 
@@ -1157,3 +1390,4 @@ pub fn vertex_normals(p: &[[f32; 3]], idx: &[u32]) -> Vec<[f32; 3]> {
         .map(|v| v.normalize_or_zero().to_array())
         .collect()
 }
+

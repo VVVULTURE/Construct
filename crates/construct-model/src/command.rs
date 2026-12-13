@@ -424,13 +424,50 @@ fn for_each_expr_mut(kind: &mut FeatureKind, f: &mut dyn FnMut(&mut String)) {
             }
             origin.iter_mut().for_each(&mut *f);
         }
-        FeatureKind::Extrude { extent, .. } => match extent {
-            Extent::Distance(d) | Extent::Symmetric(d) => f(d),
-            Extent::TwoSides(a, b) => {
-                f(a);
-                f(b);
+        FeatureKind::Extrude { extent, taper, .. } => {
+            match extent {
+                Extent::Distance(d) | Extent::Symmetric(d) => f(d),
+                Extent::TwoSides(a, b) => {
+                    f(a);
+                    f(b);
+                }
             }
-        },
+            if !taper.is_empty() {
+                f(taper);
+            }
+        }
+        FeatureKind::Hole { kind, diameter, depth, tip_angle, .. } => {
+            f(diameter);
+            match kind {
+                HoleKind::Simple => {}
+                HoleKind::Counterbore { diameter, depth } => {
+                    f(diameter);
+                    f(depth);
+                }
+                HoleKind::Countersink { diameter, angle } => {
+                    f(diameter);
+                    f(angle);
+                }
+            }
+            if let HoleDepth::Distance(d) = depth {
+                f(d);
+            }
+            if !tip_angle.is_empty() {
+                f(tip_angle);
+            }
+        }
+        FeatureKind::Draft { angle, .. } => f(angle),
+        FeatureKind::Coil { pitch, turns, .. } => {
+            f(pitch);
+            f(turns);
+        }
+        FeatureKind::Thread { pitch, .. } => f(pitch),
+        FeatureKind::PressPull { distance, .. } => f(distance),
+        FeatureKind::Scale { factor, point, .. } => {
+            f(factor);
+            point.iter_mut().for_each(&mut *f);
+        }
+        FeatureKind::Loft { .. } | FeatureKind::Sweep { .. } | FeatureKind::DeleteFace { .. } | FeatureKind::Split { .. } => {}
         FeatureKind::Revolve { angle, .. } => f(angle),
         FeatureKind::Fillet { radius, .. } => f(radius),
         FeatureKind::Chamfer { distance, .. } => f(distance),

@@ -174,6 +174,34 @@ pub enum PrimitiveKind {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum HoleKind {
+    Simple,
+    Counterbore { diameter: String, depth: String },
+    Countersink { diameter: String, angle: String },
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum HoleDepth {
+    Distance(String),
+    ThroughAll,
+}
+
+/// One loft profile: a region of a sketch (`None`: the sketch's only region).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct LoftSection {
+    pub sketch: FeatureId,
+    #[serde(default)]
+    pub profile: Option<String>,
+}
+
+/// Curves of a sketch joined end to end.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PathRef {
+    pub sketch: FeatureId,
+    pub curves: Vec<u32>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum PatternKind {
     Linear {
         axis: AxisRef,
@@ -215,6 +243,10 @@ pub enum FeatureKind {
         /// Bodies a Join/Cut/Intersect acts on; empty means the default (see ARCHITECTURE.md).
         #[serde(default)]
         targets: Vec<BodyId>,
+        /// Draft on the side walls; positive leans them inward away from the sketch plane.
+        /// Empty means none.
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        taper: String,
     },
     Revolve {
         sketch: FeatureId,
@@ -261,6 +293,89 @@ pub enum FeatureKind {
         kind: PatternKind,
         join: bool,
     },
+    /// Holes at sketch points, drilled against the sketch plane's normal.
+    Hole {
+        sketch: FeatureId,
+        /// Sketch point ids; empty means every point not used by a curve.
+        #[serde(default)]
+        points: Vec<u32>,
+        kind: HoleKind,
+        diameter: String,
+        depth: HoleDepth,
+        /// Drill-point angle; empty or "0" means a flat bottom.
+        #[serde(default)]
+        tip_angle: String,
+        #[serde(default)]
+        targets: Vec<BodyId>,
+    },
+    /// Tilts faces about a neutral plane so they open along its normal (or against it).
+    Draft {
+        faces: Vec<FaceRef>,
+        plane: PlaneRef,
+        angle: String,
+        #[serde(default)]
+        flip: bool,
+    },
+    /// A solid through two or more profiles, in order.
+    Loft {
+        sections: Vec<LoftSection>,
+        #[serde(default)]
+        ruled: bool,
+        op: BodyOp,
+        #[serde(default)]
+        targets: Vec<BodyId>,
+    },
+    /// A profile swept along a path of sketch curves.
+    Sweep {
+        sketch: FeatureId,
+        #[serde(default)]
+        profiles: Vec<String>,
+        path: PathRef,
+        op: BodyOp,
+        #[serde(default)]
+        targets: Vec<BodyId>,
+    },
+    /// A profile swept along a helix about an axis in its sketch plane (springs, coils).
+    Coil {
+        sketch: FeatureId,
+        #[serde(default)]
+        profiles: Vec<String>,
+        axis: AxisRef,
+        pitch: String,
+        turns: String,
+        #[serde(default)]
+        left_handed: bool,
+        op: BodyOp,
+        #[serde(default)]
+        targets: Vec<BodyId>,
+    },
+    /// A modelled ISO metric thread cut into a cylindrical face.
+    Thread {
+        face: FaceRef,
+        pitch: String,
+        #[serde(default)]
+        left_handed: bool,
+    },
+    /// Moves faces along their normals, growing or shrinking the body (press-pull, offset face).
+    PressPull {
+        faces: Vec<FaceRef>,
+        distance: String,
+    },
+    /// Removes faces and heals the body (delete face, defeature).
+    DeleteFace {
+        faces: Vec<FaceRef>,
+    },
+    /// Splits a body in two with a plane; the piece on the plane's normal side keeps the id.
+    Split {
+        body: BodyId,
+        plane: PlaneRef,
+    },
+    /// Uniform scale of bodies about a point.
+    Scale {
+        bodies: Vec<BodyId>,
+        factor: String,
+        point: [String; 3],
+    },
     /// A STEP file embedded in the document; bodies come in as dumb solids.
     ImportStep {
         attachment: String,
@@ -292,6 +407,16 @@ impl FeatureKind {
             FeatureKind::Move { .. } => "Move",
             FeatureKind::Mirror { .. } => "Mirror",
             FeatureKind::Pattern { .. } => "Pattern",
+            FeatureKind::Hole { .. } => "Hole",
+            FeatureKind::Draft { .. } => "Draft",
+            FeatureKind::Loft { .. } => "Loft",
+            FeatureKind::Sweep { .. } => "Sweep",
+            FeatureKind::Coil { .. } => "Coil",
+            FeatureKind::Thread { .. } => "Thread",
+            FeatureKind::PressPull { .. } => "Press Pull",
+            FeatureKind::DeleteFace { .. } => "Delete Face",
+            FeatureKind::Split { .. } => "Split Body",
+            FeatureKind::Scale { .. } => "Scale",
             FeatureKind::ImportStep { .. } => "Import STEP",
             FeatureKind::ImportMesh { .. } => "Import mesh",
         }
@@ -322,10 +447,38 @@ impl FeatureKind {
                 }
                 v.extend(origin.iter().map(|s| s.as_str()));
             }
-            FeatureKind::Extrude { extent, .. } => match extent {
-                Extent::Distance(d) | Extent::Symmetric(d) => v.push(d),
-                Extent::TwoSides(a, b) => v.extend([a.as_str(), b]),
-            },
+            FeatureKind::Extrude { extent, taper, .. } => {
+                match extent {
+                    Extent::Distance(d) | Extent::Symmetric(d) => v.push(d),
+                    Extent::TwoSides(a, b) => v.extend([a.as_str(), b]),
+                }
+                if !taper.is_empty() {
+                    v.push(taper);
+                }
+            }
+            FeatureKind::Hole { kind, diameter, depth, tip_angle, .. } => {
+                v.push(diameter);
+                match kind {
+                    HoleKind::Simple => {}
+                    HoleKind::Counterbore { diameter, depth } => v.extend([diameter.as_str(), depth]),
+                    HoleKind::Countersink { diameter, angle } => v.extend([diameter.as_str(), angle]),
+                }
+                if let HoleDepth::Distance(d) = depth {
+                    v.push(d);
+                }
+                if !tip_angle.is_empty() {
+                    v.push(tip_angle);
+                }
+            }
+            FeatureKind::Draft { angle, .. } => v.push(angle),
+            FeatureKind::Coil { pitch, turns, .. } => v.extend([pitch.as_str(), turns]),
+            FeatureKind::Thread { pitch, .. } => v.push(pitch),
+            FeatureKind::PressPull { distance, .. } => v.push(distance),
+            FeatureKind::Scale { factor, point, .. } => {
+                v.push(factor);
+                v.extend(point.iter().map(|s| s.as_str()));
+            }
+            FeatureKind::Loft { .. } | FeatureKind::Sweep { .. } | FeatureKind::DeleteFace { .. } | FeatureKind::Split { .. } => {}
             FeatureKind::Revolve { angle, .. } => v.push(angle),
             FeatureKind::Fillet { radius, .. } => v.push(radius),
             FeatureKind::Chamfer { distance, .. } => v.push(distance),
@@ -422,6 +575,37 @@ impl FeatureKind {
                     }
                 }
             }
+            FeatureKind::Hole { sketch, targets, .. } => {
+                d.insert(*sketch);
+                d.extend(targets.iter().map(|b| b.0));
+            }
+            FeatureKind::Draft { faces, plane: p, .. } => {
+                d.extend(faces.iter().map(|f| f.body.0));
+                plane(p, &mut d);
+            }
+            FeatureKind::Loft { sections, targets, .. } => {
+                d.extend(sections.iter().map(|s| s.sketch));
+                d.extend(targets.iter().map(|b| b.0));
+            }
+            FeatureKind::Sweep { sketch, path, targets, .. } => {
+                d.insert(*sketch);
+                d.insert(path.sketch);
+                d.extend(targets.iter().map(|b| b.0));
+            }
+            FeatureKind::Coil { sketch, axis: a, targets, .. } => {
+                d.insert(*sketch);
+                axis(a, &mut d);
+                d.extend(targets.iter().map(|b| b.0));
+            }
+            FeatureKind::Thread { face, .. } => {
+                d.insert(face.body.0);
+            }
+            FeatureKind::PressPull { faces, .. } | FeatureKind::DeleteFace { faces } => d.extend(faces.iter().map(|f| f.body.0)),
+            FeatureKind::Split { body, plane: p } => {
+                d.insert(body.0);
+                plane(p, &mut d);
+            }
+            FeatureKind::Scale { bodies, .. } => d.extend(bodies.iter().map(|b| b.0)),
             FeatureKind::ImportStep { .. } | FeatureKind::ImportMesh { .. } => {}
         }
         d
