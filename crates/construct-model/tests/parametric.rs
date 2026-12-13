@@ -1162,3 +1162,25 @@ fn thicken_offset_body_and_text() {
     let engraved = solid(&sc, BodyId(p, 0)).volume;
     assert!(((base - engraved) - (embossed - base)).abs() < 1e-6, "{} vs {}", base - engraved, embossed - base);
 }
+
+#[test]
+fn interference_and_clearance() {
+    let mut doc = Document::new("interference");
+    let mut h = History::new();
+    // A and B overlap by 2×10×10; C sits 3 mm from B; D is far away
+    let a = add(&mut doc, &mut h, bx("10", "10", "10", ["0", "0", "0"]));
+    let b = add(&mut doc, &mut h, bx("10", "10", "10", ["8", "0", "0"]));
+    let c = add(&mut doc, &mut h, bx("10", "10", "10", ["21", "0", "0"]));
+    let _d = add(&mut doc, &mut h, bx("10", "10", "10", ["200", "0", "0"]));
+    let mut eng = engine();
+    let sc = eng.recompute(&doc);
+    assert_eq!(sc.errors(), 0);
+    let found = eng.interference(&[], 0.0).unwrap();
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!((found[0].a, found[0].b), (BodyId(a, 0), BodyId(b, 0)));
+    assert!((found[0].volume - 200.0).abs() < 1e-6);
+    let near = eng.interference(&[], 5.0).unwrap();
+    assert_eq!(near.len(), 2, "{near:?}");
+    let bc = near.iter().find(|x| x.b == BodyId(c, 0)).unwrap();
+    assert!((bc.distance - 3.0).abs() < 1e-6 && bc.volume == 0.0, "{bc:?}");
+}

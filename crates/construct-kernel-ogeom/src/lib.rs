@@ -1087,6 +1087,13 @@ impl KernelSession for OgeomSession {
         self.finish(built, &fs, &es)
     }
 
+    fn distance(&self, a: BodyH, b: BodyH) -> KResult<(f64, DVec3, DVec3)> {
+        let (sa, sb) = (self.shape(a)?.clone(), self.shape(b)?.clone());
+        let d = ogeom::algo::distance_between_shapes(&self.model, &sa, &sb, ogeom::intersect::ExtremaOptions::default(), T).map_err(err)?;
+        let p = d.pairs.first().ok_or_else(|| KernelError::Invalid("no nearest points".into()))?;
+        Ok((d.distance, g(p.point_a), g(p.point_b)))
+    }
+
     fn thicken(&mut self, faces: &[FaceH], thickness: f64, both_sides: bool) -> KResult<OpOut> {
         if faces.is_empty() {
             return Err(KernelError::Invalid("pick faces to thicken".into()));

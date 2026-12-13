@@ -27,6 +27,7 @@ USAGE:
   construct mill <file.construct> <out.nc> [--tool MM] [--flute MM] [--stepover PCT] [--stepdown MM]
                   [--allowance MM] [--no-finish] [--drill MAX_DIA] [--rpm N] [--feed MM_MIN] [--force]
   construct cut <file.construct> <out.nc> [--kerf MM] [--feed MM_MIN] [--power S] [--z MM] [--force]
+  construct interference <file.construct> [--clearance MM]
   construct bench [N]                                  timed recompute benchmarks
   construct mcp                                        Model Context Protocol server on stdio (for AI agents)
   construct --version
@@ -198,6 +199,26 @@ fn main() -> ExitCode {
             std::fs::write(out, &bytes).map_err(|e| format!("{out}: {e}"))?;
             println!("wrote {out}: scale {}, {} items", construct_drawing::scale_label(page.scale), page.items.len());
             Ok(ExitCode::SUCCESS)
+        }
+        "interference" => {
+            let p = args.get(1).ok_or("missing file")?;
+            let clr = opt(&args, "--clearance").map(|v| v.parse::<f64>().map_err(|_| format!("--clearance: not a number: {v}"))).transpose()?.unwrap_or(0.0);
+            let doc = load(p)?;
+            let mut e = engine();
+            let scene = e.recompute(&doc);
+            let name = |id: construct_model::BodyId| scene.bodies.iter().find(|b| b.id == id).map(|b| b.name.clone()).unwrap_or_default();
+            let found = e.interference(&[], clr)?;
+            for x in &found {
+                if x.volume > 0.0 {
+                    println!("{} and {} overlap by {:.6} mm3", name(x.a), name(x.b), x.volume);
+                } else {
+                    println!("{} and {} are {:.6} mm apart", name(x.a), name(x.b), x.distance);
+                }
+            }
+            if found.is_empty() {
+                println!("no interference{}", if clr > 0.0 { format!(" and no gaps under {clr} mm") } else { String::new() });
+            }
+            Ok(if found.iter().any(|x| x.volume > 0.0) { ExitCode::from(1) } else { ExitCode::SUCCESS })
         }
         "cut" => {
             let p = args.get(1).ok_or("missing file")?;

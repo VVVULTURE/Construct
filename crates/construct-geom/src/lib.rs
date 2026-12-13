@@ -403,6 +403,11 @@ pub trait KernelSession: Send {
     fn extrude_to_faces(&mut self, _plane: &Frame3, _regions: &[PRegion], _limits: &[FaceH], _reverse: bool, _taper: f64) -> KResult<OpOut> {
         Err(KernelError::Unsupported("extrude to object".into()))
     }
+    /// The smallest distance between two bodies (0 when they touch or overlap) and a nearest
+    /// pair of points.
+    fn distance(&self, _a: BodyH, _b: BodyH) -> KResult<(f64, DVec3, DVec3)> {
+        Err(KernelError::Unsupported("distance".into()))
+    }
     /// A solid made by thickening faces (sewn into one sheet) by `thickness` along their normals
     /// (negative goes inward), or half each way when `both_sides`.
     fn thicken(&mut self, _faces: &[FaceH], _thickness: f64, _both_sides: bool) -> KResult<OpOut> {

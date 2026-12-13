@@ -98,6 +98,9 @@ pub struct App {
     mill_settings: construct_slice::cam::MillSettings,
     cam_preview: Option<construct_slice::cam::Toolpath>,
     cut_kerf: f64,
+    clearance: f64,
+    interference: Option<Vec<String>>,
+    interference_rx: Option<std::sync::mpsc::Receiver<Result<Vec<String>, String>>>,
     slicing: Option<std::sync::mpsc::Receiver<Result<(String, construct_slice::Stats), String>>>,
     section: Option<f32>,
     log: Vec<(String, bool)>,
@@ -173,6 +176,9 @@ impl App {
             mill_settings: construct_slice::cam::MillSettings::default(),
             cam_preview: None,
             cut_kerf: 0.2,
+            clearance: 0.0,
+            interference: None,
+            interference_rx: None,
             slicing: None,
             section: None,
             log: vec![(
@@ -2815,6 +2821,53 @@ impl App {
         }
     }
 
+    fn interference_ui(&mut self, ui: &mut egui::Ui) {
+        ui.separator();
+        ui.strong("Interference");
+        ui.horizontal(|ui| {
+            ui.add(egui::DragValue::new(&mut self.clearance).range(0.0..=100.0).speed(0.1).prefix("clearance ").suffix(" mm"));
+            if self.interference_rx.is_none() && ui.button("Check all bodies").clicked() {
+                let doc = self.doc.clone();
+                let clr = self.clearance;
+                let (tx, rx) = std::sync::mpsc::channel();
+                std::thread::spawn(move || {
+                    let mut e = construct_model::engine::Engine::new(Box::new(|| Box::new(construct_kernel_ogeom::OgeomSession::new())));
+                    let sc = e.recompute(&doc);
+                    let names: std::collections::BTreeMap<BodyId, String> = sc.bodies.iter().map(|b| (b.id, b.name.clone())).collect();
+                    let r = e.interference(&[], clr).map(|v| {
+                        v.iter()
+                            .map(|x| {
+                                let (na, nb) = (names.get(&x.a).cloned().unwrap_or_default(), names.get(&x.b).cloned().unwrap_or_default());
+                                if x.volume > 0.0 { format!("{na} ∩ {nb}: {:.3} mm³ overlap", x.volume) } else { format!("{na} ↔ {nb}: {:.3} mm gap", x.distance) }
+                            })
+                            .collect()
+                    });
+                    let _ = tx.send(r);
+                });
+                self.interference_rx = Some(rx);
+            }
+        });
+        if let Some(rx) = &self.interference_rx {
+            ui.spinner();
+            ui.ctx().request_repaint_after(std::time::Duration::from_millis(200));
+            if let Ok(r) = rx.try_recv() {
+                self.interference_rx = None;
+                match r {
+                    Ok(v) => self.interference = Some(v),
+                    Err(e) => self.error(e),
+                }
+            }
+        }
+        if let Some(v) = &self.interference {
+            if v.is_empty() {
+                ui.colored_label(Color32::from_rgb(120, 220, 120), "No interference found");
+            }
+            for l in v {
+                ui.colored_label(Color32::from_rgb(255, 150, 90), l);
+            }
+        }
+    }
+
     fn inspector(&mut self, ui: &mut egui::Ui) {
         let Some(s) = self.scene.clone() else { return };
         if self.measure_mode {
@@ -2960,6 +3013,7 @@ impl App {
             }
             ui.separator();
         }
+        self.interference_ui(ui);
     }
 
     fn make_panel(&mut self, ui: &mut egui::Ui) {

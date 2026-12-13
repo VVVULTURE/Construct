@@ -140,6 +140,18 @@ fn ke(e: KernelError) -> String {
     e.to_string()
 }
 
+/// Two bodies that overlap (volume > 0) or sit closer than a clearance.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Interference {
+    pub a: BodyId,
+    pub b: BodyId,
+    /// Shared volume (mm³); 0 for a clearance finding.
+    pub volume: f64,
+    /// Gap (mm) for a clearance finding; 0 when they overlap.
+    pub distance: f64,
+    pub points: Option<(DVec3, DVec3)>,
+}
+
 impl Engine {
     pub fn new(make: KernelFactory) -> Engine {
         let kernel = make();
@@ -175,6 +187,37 @@ impl Engine {
     }
 
     /// The kernel handle of a body in the last recompute.
+    /// Every pair of the given bodies (all bodies when empty) that overlap, with the volume
+    /// they share; and, when `clearance` > 0, the pairs closer than it.
+    pub fn interference(&mut self, bodies: &[BodyId], clearance: f64) -> Result<Vec<Interference>, String> {
+        let ids: Vec<BodyId> = if bodies.is_empty() { self.last.bodies.keys().copied().collect() } else { bodies.to_vec() };
+        let hs: Vec<(BodyId, BodyH)> = ids.iter().map(|i| self.body_handle(*i).map(|h| (*i, h)).ok_or_else(|| format!("body {i} is not available"))).collect::<Result<_, _>>()?;
+        let mut out = Vec::new();
+        for i in 0..hs.len() {
+            for j in i + 1..hs.len() {
+                let (a, b) = (hs[i], hs[j]);
+                let (ba, bb) = (self.kernel.bounds(a.1).map_err(|e| e.to_string())?, self.kernel.bounds(b.1).map_err(|e| e.to_string())?);
+                let gap = (ba.0 - bb.1).max(bb.0 - ba.1).max(DVec3::ZERO).length();
+                if gap > clearance.max(0.0) + 1e-9 {
+                    continue;
+                }
+                let shared = match self.kernel.boolean(a.1, b.1, BoolOp::Intersect) {
+                    Ok(o) => self.kernel.mass(o.body).map(|m| m.volume).unwrap_or(0.0),
+                    Err(_) => 0.0,
+                };
+                if shared > 1e-9 {
+                    out.push(Interference { a: a.0, b: b.0, volume: shared, distance: 0.0, points: None });
+                } else if clearance > 0.0 {
+                    let (d, pa, pb) = self.kernel.distance(a.1, b.1).map_err(|e| e.to_string())?;
+                    if d < clearance {
+                        out.push(Interference { a: a.0, b: b.0, volume: 0.0, distance: d, points: Some((pa, pb)) });
+                    }
+                }
+            }
+        }
+        Ok(out)
+    }
+
     pub fn body_handle(&self, id: BodyId) -> Option<BodyH> {
         self.last.bodies.get(&id).map(|b| b.h)
     }

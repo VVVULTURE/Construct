@@ -12,8 +12,8 @@ Last updated 2026-12-13, Construct 0.1.0.
 
 ## Summary
 
-* Not started: 87
-* Tested: 43
+* Not started: 86
+* Tested: 44
 * Partially supported: 33
 * Implemented: 3
 * Unsupported: 3
@@ -154,7 +154,7 @@ Last updated 2026-12-13, Construct 0.1.0.
 | AS-03 | Joint limits, rest positions, rigid groups | 3 | Essential | **Not started** |  |
 | AS-04 | Motion links and motion study | 4 | Important | **Not started** |  |
 | AS-05 | Contact sets | 4 | Advanced | **Not started** |  |
-| AS-06 | Interference and clearance | 3 | Important | **Not started** |  |
+| AS-06 | Interference and clearance | 3 | Important | **Tested** | Interference between every pair of bodies (shared volume by boolean intersection, after a box prefilter) and clearance below a gap with the nearest points (tested: 200 mm3 overlap, 3 mm gap, far body skipped). Bodies, not components: there are no components yet. App inspector and 'construct interference'. |
 | AS-07 | Mass properties | 2 | Important | **Tested** | Volume, area, centroid, bounding box, mass from material density, inertia tensor about the centroid (box tensor checked exactly). |
 | AS-08 | Edit in place and top-down design | 4 | Advanced | **Not started** |  |
 
