@@ -235,7 +235,19 @@ pub trait KernelSession: Send {
     fn faces(&self, body: BodyH) -> KResult<Vec<FaceH>>;
     fn edges(&self, body: BodyH) -> KResult<Vec<EdgeH>>;
     fn edge_faces(&self, body: BodyH, edge: EdgeH) -> KResult<Vec<FaceH>>;
+    /// Every edge of the body with the faces it bounds, in one pass.
+    fn edge_face_map(&self, body: BodyH) -> KResult<Vec<(EdgeH, Vec<FaceH>)>> {
+        self.edges(body)?.into_iter().map(|e| Ok((e, self.edge_faces(body, e)?))).collect()
+    }
+    /// Axis-aligned bounds (min, max), cheaper than [`KernelSession::mass`].
+    fn bounds(&self, body: BodyH) -> KResult<(DVec3, DVec3)> {
+        self.mass(body).map(|m| (m.bbox_min, m.bbox_max))
+    }
     fn face_info(&self, face: FaceH) -> KResult<FaceInfo>;
+    /// A point on the face and the outward normal there; cheaper than [`KernelSession::face_info`].
+    fn face_sample(&self, face: FaceH) -> KResult<(DVec3, DVec3)> {
+        self.face_info(face).map(|i| (i.point, i.normal))
+    }
     fn edge_info(&self, edge: EdgeH) -> KResult<EdgeInfo>;
     fn mass(&self, body: BodyH) -> KResult<MassProps>;
     /// Validity problems; empty when the body is a valid solid.

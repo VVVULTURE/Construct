@@ -1,0 +1,9 @@
+[package]
+name = "construct-mesh"
+description = "Triangle meshes for Construct: STL/OBJ I/O, printability analysis, repair and planar sections"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+glam.workspace = true

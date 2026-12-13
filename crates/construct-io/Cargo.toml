@@ -1,0 +1,17 @@
+[package]
+name = "construct-io"
+description = "Construct file I/O: the native .construct archive, mesh and STEP export, imports"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+construct-model.workspace = true
+construct-mesh.workspace = true
+construct-geom.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+zip.workspace = true
+
+[dev-dependencies]
+construct-kernel-ogeom.workspace = true

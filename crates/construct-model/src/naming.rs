@@ -67,7 +67,7 @@ pub fn name_result(k: &dyn KernelSession, body: construct_geom::BodyH, lineage: 
     }
     let mut groups: BTreeMap<String, Vec<(FaceH, (i64, i64, i64))>> = BTreeMap::new();
     for (f, n) in base {
-        let c = k.face_info(f).map(|i| key(i.point)).unwrap_or((0, 0, 0));
+        let c = k.face_sample(f).map(|(p, _)| key(p)).unwrap_or((0, 0, 0));
         groups.entry(n).or_default().push((f, c));
     }
     let mut names = Names::default();
@@ -88,8 +88,8 @@ pub fn name_result(k: &dyn KernelSession, body: construct_geom::BodyH, lineage: 
 /// Names edges from the faces they join.
 pub fn name_edges(k: &dyn KernelSession, body: construct_geom::BodyH, names: &mut Names) -> KResult<()> {
     let mut groups: BTreeMap<String, Vec<(EdgeH, (i64, i64, i64))>> = BTreeMap::new();
-    for e in k.edges(body)? {
-        let mut fs: Vec<String> = k.edge_faces(body, e)?.iter().map(|f| names.faces.get(f).cloned().unwrap_or_else(|| "?".into())).collect();
+    for (e, adj) in k.edge_face_map(body)? {
+        let mut fs: Vec<String> = adj.iter().map(|f| names.faces.get(f).cloned().unwrap_or_else(|| "?".into())).collect();
         fs.sort();
         if fs.len() == 1 {
             fs.push(fs[0].clone());
@@ -169,8 +169,8 @@ pub fn resolve_face(k: &dyn KernelSession, names: &Names, r: &FaceRef) -> Resolu
         return Resolution::Exact(*h);
     }
     let score = |h: FaceH, hint: &Hint| -> f64 {
-        match k.face_info(h) {
-            Ok(i) => (i.point - hint.point).length() + 100.0 * (1.0 - i.normal.dot(hint.dir)).max(0.0),
+        match k.face_sample(h) {
+            Ok((p, n)) => (p - hint.point).length() + 100.0 * (1.0 - n.dot(hint.dir)).max(0.0),
             Err(_) => f64::INFINITY,
         }
     };
@@ -188,10 +188,10 @@ pub fn resolve_face(k: &dyn KernelSession, names: &Names, r: &FaceRef) -> Resolu
         // Purely geometric: a face whose sample point is near and whose normal agrees.
         let mut best: Option<(f64, FaceH)> = None;
         for h in names.faces.keys() {
-            if let Ok(i) = k.face_info(*h)
-                && i.normal.dot(hint.dir) > 0.999
+            if let Ok((p, n)) = k.face_sample(*h)
+                && n.dot(hint.dir) > 0.999
             {
-                let d = (i.point - hint.point).length();
+                let d = (p - hint.point).length();
                 if best.is_none_or(|(bd, _)| d < bd) {
                     best = Some((d, *h));
                 }

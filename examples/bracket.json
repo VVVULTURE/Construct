@@ -1,0 +1,25 @@
+[
+  {"cmd": "set_meta", "name": "Angle bracket", "description": "Example part built from a command script"},
+  {"cmd": "set_param", "name": "len", "expr": "60 mm", "comment": "bracket length"},
+  {"cmd": "set_param", "name": "leg", "expr": "40 mm", "comment": "leg height and depth"},
+  {"cmd": "set_param", "name": "thk", "expr": "5 mm", "comment": "wall thickness"},
+  {"cmd": "set_param", "name": "hole_d", "expr": "6.5 mm", "comment": "M6 clearance"},
+  {"cmd": "add_feature", "name": "Profile", "kind": {"Sketch": {"plane": {"Origin": "YZ"}, "sketch": {
+    "points": [
+      {"id": 1, "x": 0, "y": 0, "fixed": true}, {"id": 2, "x": 40, "y": 0}, {"id": 3, "x": 40, "y": 5},
+      {"id": 4, "x": 5, "y": 5}, {"id": 5, "x": 5, "y": 40}, {"id": 6, "x": 0, "y": 40}],
+    "curves": [
+      {"id": 11, "geom": {"Line": {"a": 1, "b": 2}}}, {"id": 12, "geom": {"Line": {"a": 2, "b": 3}}},
+      {"id": 13, "geom": {"Line": {"a": 3, "b": 4}}}, {"id": 14, "geom": {"Line": {"a": 4, "b": 5}}},
+      {"id": 15, "geom": {"Line": {"a": 5, "b": 6}}}, {"id": 16, "geom": {"Line": {"a": 6, "b": 1}}}],
+    "constraints": [
+      {"id": 21, "kind": {"Horizontal": 11}}, {"id": 22, "kind": {"Vertical": 12}}, {"id": 23, "kind": {"Horizontal": 13}},
+      {"id": 24, "kind": {"Vertical": 14}}, {"id": 25, "kind": {"Horizontal": 15}}, {"id": 26, "kind": {"Vertical": 16}},
+      {"id": 27, "kind": {"Length": {"l": 11, "value": "leg"}}}, {"id": 28, "kind": {"Length": {"l": 16, "value": "leg"}}},
+      {"id": 29, "kind": {"Length": {"l": 12, "value": "thk"}}}, {"id": 30, "kind": {"Length": {"l": 15, "value": "thk"}}}],
+    "next_id": 40}}}},
+  {"cmd": "add_feature", "name": "Body", "kind": {"Extrude": {"sketch": 1, "extent": {"Distance": "len"}, "op": "NewBody"}}},
+  {"cmd": "add_feature", "name": "Inner fillet", "kind": {"Fillet": {"edges": [{"body": [2, 0], "name": "f2:s13&f2:s14", "hint": null}], "radius": "thk"}}},
+  {"cmd": "add_feature", "name": "Hole 1", "kind": {"Primitive": {"kind": {"Cylinder": {"radius": "hole_d / 2", "height": "3 * thk"}}, "plane": {"Origin": "XY"}, "origin": ["len / 4", "leg / 2 + thk / 2", "-thk"], "op": "Cut", "targets": [[2, 0]]}}},
+  {"cmd": "add_feature", "name": "Hole 2", "kind": {"Primitive": {"kind": {"Cylinder": {"radius": "hole_d / 2", "height": "3 * thk"}}, "plane": {"Origin": "XY"}, "origin": ["3 * len / 4", "leg / 2 + thk / 2", "-thk"], "op": "Cut", "targets": [[2, 0]]}}}
+]

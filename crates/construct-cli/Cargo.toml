@@ -1,0 +1,18 @@
+[package]
+name = "construct-cli"
+description = "Headless Construct: create, script, check and export Construct documents"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "construct"
+path = "src/main.rs"
+
+[dependencies]
+construct-model.workspace = true
+construct-kernel-ogeom.workspace = true
+construct-io.workspace = true
+construct-mesh.workspace = true
+construct-geom.workspace = true
+serde_json.workspace = true

@@ -119,13 +119,9 @@ impl OgeomSession {
     fn finish(&mut self, built: Built, in_faces: &[(Shape, u32)], in_edges: &[(Shape, u32)]) -> KResult<OpOut> {
         let lineage = self.lineage(&built.shape, &built.history, in_faces, in_edges)?;
         let body = self.intern_body(&built.shape)?;
-        let mut warnings = Vec::new();
-        if let Ok(d) = ogeom::algo::check(&self.model, &built.shape, T)
-            && !d.is_valid()
-        {
-            warnings.push(format!("result has {} validity issue(s)", d.problems.len()));
-        }
-        Ok(OpOut { body, lineage, warnings })
+        // Validity is checked once per final body by the model (KernelSession::check), not
+        // after every operation: a full check per step made long timelines quadratic.
+        Ok(OpOut { body, lineage, warnings: Vec::new() })
     }
 
     fn body_faces_edges(&mut self, body: u32) -> KResult<(Shape, Vec<(Shape, u32)>, Vec<(Shape, u32)>)> {
@@ -457,6 +453,43 @@ impl KernelSession for OgeomSession {
         out.sort();
         out.dedup();
         Ok(out)
+    }
+
+    fn edge_face_map(&self, body: BodyH) -> KResult<Vec<(EdgeH, Vec<FaceH>)>> {
+        let s = self.shape(body)?;
+        let mut map: std::collections::BTreeMap<EdgeH, Vec<FaceH>> = std::collections::BTreeMap::new();
+        for f in self.faces_of(s)? {
+            let Some(fh) = self.index.get(&SameKey(f.clone())).copied() else { continue };
+            for e in self.edges_of(&f)? {
+                if let Some(eh) = self.index.get(&SameKey(e.clone())).copied() {
+                    let v = map.entry(eh).or_default();
+                    if !v.contains(&fh) {
+                        v.push(fh);
+                    }
+                }
+            }
+        }
+        for v in map.values_mut() {
+            v.sort();
+        }
+        Ok(map.into_iter().collect())
+    }
+
+    fn bounds(&self, body: BodyH) -> KResult<(DVec3, DVec3)> {
+        let s = self.shape(body)?;
+        let bb = ogeom::algo::shape_bounds(&self.model, s, T).map_err(err)?;
+        let (mut mn, mut mx) = (DVec3::splat(f64::INFINITY), DVec3::splat(f64::NEG_INFINITY));
+        for c in bb.corners() {
+            mn = mn.min(g(c));
+            mx = mx.max(g(c));
+        }
+        Ok((mn, mx))
+    }
+
+    fn face_sample(&self, face: FaceH) -> KResult<(DVec3, DVec3)> {
+        let (p, n) = ogeom::algo::face_normal(&self.model, self.shape(face)?, T).map_err(err)?;
+        let n = gv(n);
+        Ok((g(p), if n.length() > 0.0 { n.normalize() } else { n }))
     }
 
     fn face_info(&self, face: FaceH) -> KResult<FaceInfo> {

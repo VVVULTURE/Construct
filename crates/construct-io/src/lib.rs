@@ -1,0 +1,274 @@
+//! File I/O.
+//!
+//! **The native format** (`.construct`) is a zip archive:
+//!
+//! ```text
+//! manifest.json        format name, version, writer, attachment list
+//! document.json        the Document (parameters, sketches, timeline, …) as JSON
+//! attachments/<name>   embedded imports, byte for byte
+//! ```
+//!
+//! It holds no geometry: opening a file replays the timeline. Saving is atomic: the archive
+//! is written to a temporary file in the same folder, read back and checked, then moved over
+//! the target; the previous file is kept as `<name>.construct.bak`.
+//!
+//! Imported files are data: nothing in them is ever executed.
+
+pub mod threemf;
+
+use construct_mesh::TriMesh;
+use construct_model::engine::{Engine, MeshBody, Scene, SceneBodyKind};
+use construct_model::{BodyId, Document};
+use serde::{Deserialize, Serialize};
+use std::io::{Read, Write};
+use std::path::{Path, PathBuf};
+
+pub const FORMAT_NAME: &str = "construct";
+/// Largest single entry read from an archive (zip-bomb guard).
+pub const MAX_ENTRY_BYTES: u64 = 512 * 1024 * 1024;
+/// Most entries read from an archive.
+pub const MAX_ENTRIES: usize = 10_000;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Manifest {
+    pub format: String,
+    pub format_version: u32,
+    pub writer: String,
+    pub attachments: Vec<String>,
+}
+
+#[derive(Debug)]
+pub enum IoError {
+    Io(std::io::Error),
+    Format(String),
+}
+
+impl std::fmt::Display for IoError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            IoError::Io(e) => write!(f, "{e}"),
+            IoError::Format(e) => write!(f, "{e}"),
+        }
+    }
+}
+impl std::error::Error for IoError {}
+impl From<std::io::Error> for IoError {
+    fn from(e: std::io::Error) -> Self {
+        IoError::Io(e)
+    }
+}
+impl From<zip::result::ZipError> for IoError {
+    fn from(e: zip::result::ZipError) -> Self {
+        IoError::Format(format!("archive error: {e}"))
+    }
+}
+
+fn fmt_err(s: impl Into<String>) -> IoError {
+    IoError::Format(s.into())
+}
+
+/// Serialises a document to archive bytes.
+pub fn to_bytes(doc: &Document) -> Result<Vec<u8>, IoError> {
+    let mut buf = std::io::Cursor::new(Vec::new());
+    {
+        let mut z = zip::ZipWriter::new(&mut buf);
+        let opts = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
+        let manifest = Manifest {
+            format: FORMAT_NAME.into(),
+            format_version: construct_model::FORMAT_VERSION,
+            writer: format!("Construct {}", env!("CARGO_PKG_VERSION")),
+            attachments: doc.attachments.keys().cloned().collect(),
+        };
+        z.start_file("manifest.json", opts)?;
+        z.write_all(serde_json::to_string_pretty(&manifest).unwrap().as_bytes())?;
+        z.start_file("document.json", opts)?;
+        z.write_all(doc.to_json().as_bytes())?;
+        for (name, bytes) in &doc.attachments {
+            z.start_file(format!("attachments/{name}"), opts)?;
+            z.write_all(bytes)?;
+        }
+        z.finish()?;
+    }
+    Ok(buf.into_inner())
+}
+
+fn read_entry<R: Read + std::io::Seek>(z: &mut zip::ZipArchive<R>, name: &str) -> Result<Vec<u8>, IoError> {
+    let mut f = z.by_name(name).map_err(|_| fmt_err(format!("the file has no {name}")))?;
+    if f.size() > MAX_ENTRY_BYTES {
+        return Err(fmt_err(format!("{name} is larger than {MAX_ENTRY_BYTES} bytes")));
+    }
+    let mut out = Vec::new();
+    (&mut f).take(MAX_ENTRY_BYTES + 1).read_to_end(&mut out)?;
+    if out.len() as u64 > MAX_ENTRY_BYTES {
+        return Err(fmt_err(format!("{name} expands past the size limit")));
+    }
+    Ok(out)
+}
+
+fn safe_attachment_name(n: &str) -> bool {
+    !n.is_empty() && !n.contains('/') && !n.contains('\\') && !n.starts_with('.') && !n.contains("..") && !n.contains(':')
+}
+
+/// Parses archive bytes into a document.
+pub fn from_bytes(bytes: &[u8]) -> Result<Document, IoError> {
+    let mut z = zip::ZipArchive::new(std::io::Cursor::new(bytes)).map_err(|e| fmt_err(format!("not a Construct file: {e}")))?;
+    if z.len() > MAX_ENTRIES {
+        return Err(fmt_err("the archive has too many entries"));
+    }
+    let manifest: Manifest = serde_json::from_slice(&read_entry(&mut z, "manifest.json")?).map_err(|e| fmt_err(format!("manifest.json is invalid: {e}")))?;
+    if manifest.format != FORMAT_NAME {
+        return Err(fmt_err(format!("not a Construct file (format '{}')", manifest.format)));
+    }
+    let text = String::from_utf8(read_entry(&mut z, "document.json")?).map_err(|_| fmt_err("document.json is not UTF-8"))?;
+    let mut doc = Document::from_json(&text).map_err(fmt_err)?;
+    for name in &manifest.attachments {
+        if !safe_attachment_name(name) {
+            return Err(fmt_err(format!("refusing attachment with unsafe name {name:?}")));
+        }
+        let bytes = read_entry(&mut z, &format!("attachments/{name}"))?;
+        doc.attachments.insert(name.clone(), bytes);
+    }
+    Ok(doc)
+}
+
+pub fn load(path: &Path) -> Result<Document, IoError> {
+    let bytes = std::fs::read(path)?;
+    from_bytes(&bytes)
+}
+
+/// Saves atomically, keeping the previous version as `.bak`. Returns the backup path if one
+/// was made.
+pub fn save(doc: &Document, path: &Path) -> Result<Option<PathBuf>, IoError> {
+    let bytes = to_bytes(doc)?;
+    // Verify before touching anything on disk.
+    let check = from_bytes(&bytes)?;
+    if check.to_json() != doc.to_json() || check.attachments != doc.attachments {
+        return Err(fmt_err("internal error: the saved archive does not read back identically; nothing was written"));
+    }
+    let dir = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
+    let file = path.file_name().ok_or_else(|| fmt_err("no file name"))?.to_string_lossy().to_string();
+    let tmp = dir.join(format!(".{file}.tmp-{}", std::process::id()));
+    {
+        let mut f = std::fs::File::create(&tmp)?;
+        f.write_all(&bytes)?;
+        f.sync_all()?;
+    }
+    let mut backup = None;
+    if path.exists() {
+        let bak = dir.join(format!("{file}.bak"));
+        std::fs::copy(path, &bak)?;
+        backup = Some(bak);
+    }
+    std::fs::rename(&tmp, path).inspect_err(|_| {
+        let _ = std::fs::remove_file(&tmp);
+    })?;
+    Ok(backup)
+}
+
+// ---- meshes ------------------------------------------------------------------------------
+
+/// Decodes an embedded mesh for the engine (STL, OBJ, 3MF).
+pub fn decode_mesh(name: &str, bytes: &[u8]) -> Result<MeshBody, String> {
+    let m = if name.to_ascii_lowercase().ends_with(".3mf") { threemf::read(bytes)? } else { construct_mesh::read_any(name, bytes)? };
+    Ok(MeshBody { positions: m.positions, indices: m.indices })
+}
+
+/// An engine with the ogeom-independent pieces of I/O wired in.
+pub fn wire_engine(e: &mut Engine) {
+    e.mesh_decoder = Some(decode_mesh);
+}
+
+/// The scene's bodies as one mesh per body (visible ones only when `visible_only`).
+pub fn scene_meshes(scene: &Scene, bodies: Option<&[BodyId]>, visible_only: bool) -> Vec<(String, TriMesh)> {
+    scene
+        .bodies
+        .iter()
+        .filter(|b| bodies.is_none_or(|ids| ids.contains(&b.id)))
+        .filter(|b| !visible_only || b.visible)
+        .map(|b| (b.name.clone(), TriMesh { positions: b.mesh.positions.clone(), indices: b.mesh.indices.clone() }))
+        .collect()
+}
+
+fn merged(meshes: &[(String, TriMesh)]) -> TriMesh {
+    let mut out = TriMesh::default();
+    for (_, m) in meshes {
+        let base = out.positions.len() as u32;
+        out.positions.extend_from_slice(&m.positions);
+        out.indices.extend(m.indices.iter().map(|i| i + base));
+    }
+    out
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ExportFormat {
+    StlBinary,
+    StlAscii,
+    Obj,
+    ThreeMf,
+    Step,
+}
+
+impl ExportFormat {
+    pub fn from_path(p: &Path) -> Option<ExportFormat> {
+        match p.extension()?.to_string_lossy().to_ascii_lowercase().as_str() {
+            "stl" => Some(ExportFormat::StlBinary),
+            "obj" => Some(ExportFormat::Obj),
+            "3mf" => Some(ExportFormat::ThreeMf),
+            "step" | "stp" => Some(ExportFormat::Step),
+            _ => None,
+        }
+    }
+}
+
+/// Exports bodies to bytes. STEP needs the engine (exact B-rep); meshes use the scene's
+/// tessellation (refine with `Engine::quality` before recomputing for finer output).
+pub fn export(engine: &mut Engine, scene: &Scene, bodies: Option<&[BodyId]>, format: ExportFormat) -> Result<Vec<u8>, String> {
+    if format == ExportFormat::Step {
+        let mut list = Vec::new();
+        for b in &scene.bodies {
+            if bodies.is_some_and(|ids| !ids.contains(&b.id)) || (bodies.is_none() && !b.visible) {
+                continue;
+            }
+            match b.kind {
+                SceneBodyKind::Solid { h, .. } => list.push((b.name.clone(), h)),
+                SceneBodyKind::Mesh => return Err(format!("{} is a mesh body; STEP export needs solids", b.name)),
+            }
+        }
+        if list.is_empty() {
+            return Err("nothing to export".into());
+        }
+        return engine.kernel().export_step(&list).map(String::into_bytes).map_err(|e| e.to_string());
+    }
+    let meshes = scene_meshes(scene, bodies, bodies.is_none());
+    if meshes.iter().all(|(_, m)| m.indices.is_empty()) {
+        return Err("nothing to export (no tessellated bodies)".into());
+    }
+    Ok(match format {
+        ExportFormat::StlBinary => construct_mesh::write_stl_binary(&merged(&meshes), "Construct"),
+        ExportFormat::StlAscii => construct_mesh::write_stl_ascii(&merged(&meshes), "construct").into_bytes(),
+        ExportFormat::Obj => construct_mesh::write_obj(&merged(&meshes), "construct").into_bytes(),
+        ExportFormat::ThreeMf => threemf::write(&meshes)?,
+        ExportFormat::Step => unreachable!(),
+    })
+}
+
+/// The commands that import a file into a document: embed it, then add the import feature.
+pub fn import_commands(path: &Path) -> Result<Vec<construct_model::command::Command>, String> {
+    use construct_model::command::Command;
+    use construct_model::FeatureKind;
+    let bytes = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let name: String = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| "import".into());
+    let name: String = name.chars().map(|c| if c.is_alphanumeric() || c == '.' || c == '-' || c == '_' { c } else { '_' }).collect();
+    let name = name.trim_start_matches('.').to_string();
+    let lower = name.to_ascii_lowercase();
+    let kind = if lower.ends_with(".step") || lower.ends_with(".stp") {
+        FeatureKind::ImportStep { attachment: name.clone() }
+    } else if lower.ends_with(".stl") || lower.ends_with(".obj") || lower.ends_with(".3mf") {
+        // Validate now so a broken file is refused at import, not later.
+        decode_mesh(&name, &bytes)?;
+        FeatureKind::ImportMesh { attachment: name.clone() }
+    } else {
+        return Err(format!("{name}: unsupported import format (STEP, STL, OBJ and 3MF are supported)"));
+    };
+    Ok(vec![Command::Attach { name, bytes }, Command::AddFeature { name: None, kind, index: None }])
+}

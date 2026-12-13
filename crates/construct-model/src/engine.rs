@@ -457,11 +457,11 @@ impl Engine {
             st.bodies.insert(first, acc);
             return Ok(());
         }
-        let tool_box = self.kernel.mass(tool.body).ok();
+        let tool_box = self.kernel.bounds(tool.body).ok();
         let mut changed = 0;
         for t in targets {
             let b = st.bodies[&t].clone();
-            if let (Some(tb), Ok(bb)) = (&tool_box, self.kernel.mass(b.h))
+            if let (Some(tb), Ok(bb)) = (&tool_box, self.kernel.bounds(b.h))
                 && op == BodyOp::Cut
                 && !boxes_overlap(tb, &bb)
             {
@@ -741,9 +741,9 @@ impl Engine {
     }
 }
 
-fn boxes_overlap(a: &MassProps, b: &MassProps) -> bool {
+fn boxes_overlap(a: &(DVec3, DVec3), b: &(DVec3, DVec3)) -> bool {
     let e = 1e-6;
-    a.bbox_min.x <= b.bbox_max.x + e && b.bbox_min.x <= a.bbox_max.x + e && a.bbox_min.y <= b.bbox_max.y + e && b.bbox_min.y <= a.bbox_max.y + e && a.bbox_min.z <= b.bbox_max.z + e && b.bbox_min.z <= a.bbox_max.z + e
+    a.0.x <= b.1.x + e && b.0.x <= a.1.x + e && a.0.y <= b.1.y + e && b.0.y <= a.1.y + e && a.0.z <= b.1.z + e && b.0.z <= a.1.z + e
 }
 
 fn reflection(n: DVec3) -> DMat4 {
