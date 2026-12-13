@@ -7,6 +7,35 @@ real `tools/list` and `tools/call` responses captured on 2026-12-12; nothing is 
 **Construct does not depend on either server.** Both were development aids only. Construct builds
 and runs with neither installed.
 
+## Construct's own MCP server (`construct mcp`)
+
+Construct ships a Model Context Protocol server in its command-line tool, so AI agents can
+build and inspect designs. Run it as a stdio server:
+
+```json
+{ "mcpServers": { "construct": { "command": "construct", "args": ["mcp"] } } }
+```
+
+(On Windows the installer's optional "add to PATH" task makes `construct` available; otherwise
+give the full path to `construct.exe`. The AppImage runs it as `Construct.AppImage cli mcp`.)
+
+It speaks JSON-RPC 2.0, one message per line, protocol version 2025-06-18. Tools:
+
+| Tool | What it does |
+|---|---|
+| `command_reference` | How commands are written, with a complete example script |
+| `new_document`, `open_document`, `save_document` | One open document at a time |
+| `apply_commands` | A list of `Command` JSON objects applied atomically, then recomputed; returns the summary |
+| `undo`, `redo` | Snapshot history |
+| `get_summary` | Parameters, timeline status with errors, bodies with volume, area, centroid, box, mass, face names |
+| `get_document_json` | The whole document |
+| `export` | STEP, IGES, STL, OBJ or 3MF by file extension |
+
+Agents can do nothing a `construct run` script could not. Files are written only at paths the agent
+names, and an existing file is never replaced unless the call passes `overwrite: true`.
+Tested by `mcp::tests::an_agent_builds_checks_saves_and_exports` and by a stdio smoke run of the
+release binary.
+
 ## Autodesk Fusion MCP (Fusion's built-in MCP server)
 
 ### Discovery

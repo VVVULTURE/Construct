@@ -12,8 +12,8 @@ Last updated 2026-12-13, Construct 0.1.0.
 
 ## Summary
 
-* Not started: 106
-* Tested: 35
+* Not started: 105
+* Tested: 36
 * Partially supported: 22
 * Implemented: 3
 * Unsupported: 3
@@ -289,7 +289,7 @@ Last updated 2026-12-13, Construct 0.1.0.
 | AP-01 | Public scripting API | 3 | Essential | **Partially supported** | JSON command scripts run by `construct run`; the command set is the API. No embedded scripting language. |
 | AP-02 | Commands, events, custom UI, add-ins | 4 | Important | **Not started** |  |
 | AP-03 | Custom features | 6 | Advanced | **Not started** |  |
-| AP-04 | MCP servers for agents | 4 | Advanced | **Not started** | Architecture idea: expose `Command` over MCP; not started. |
+| AP-04 | MCP servers for agents | 4 | Advanced | **Tested** | construct mcp: stdio MCP server exposing the Command API (apply, undo, summary, save, export); see MCP_CAPABILITIES.md. |
 | AP-05 | AI assistant | 7 | Optional | **Not started** |  |
 
 ## User interface

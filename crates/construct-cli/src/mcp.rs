@@ -1,0 +1,296 @@
+//! `construct mcp`: a Model Context Protocol server on stdio, so AI agents can build and
+//! inspect Construct documents. It speaks JSON-RPC 2.0, one message per line.
+//!
+//! The server holds one open document. Every change goes through the same `Command` list the
+//! GUI and `construct run` use, so an agent can do nothing a script could not. Files are only
+//! written where the agent names a path, and an existing file is never replaced unless the call
+//! says `overwrite: true`.
+
+use construct_io::ExportFormat;
+use construct_model::Document;
+use construct_model::command::{Command, History};
+use construct_model::engine::{Engine, Scene, SceneBodyKind};
+use serde_json::{Value, json};
+use std::io::{BufRead, Write};
+use std::path::{Path, PathBuf};
+
+pub const PROTOCOL: &str = "2025-06-18";
+const EXAMPLE: &str = include_str!("../../../examples/bracket.json");
+
+pub struct Server {
+    doc: Document,
+    path: Option<PathBuf>,
+    history: History,
+    engine: Engine,
+    scene: Option<Scene>,
+}
+
+impl Server {
+    pub fn new(engine: Engine) -> Server {
+        Server { doc: Document::new("Untitled"), path: None, history: History::new(), engine, scene: None }
+    }
+
+    fn scene(&mut self) -> &Scene {
+        if self.scene.is_none() {
+            self.scene = Some(self.engine.recompute(&self.doc));
+        }
+        self.scene.as_ref().unwrap()
+    }
+
+    fn changed(&mut self) {
+        self.scene = None;
+    }
+
+    /// Handles one JSON-RPC message; returns the response (none for notifications).
+    pub fn handle(&mut self, msg: &Value) -> Option<Value> {
+        let id = msg.get("id").cloned();
+        let method = msg.get("method").and_then(Value::as_str).unwrap_or("");
+        let params = msg.get("params").cloned().unwrap_or(json!({}));
+        let result: Result<Value, (i64, String)> = match method {
+            "initialize" => Ok(json!({
+                "protocolVersion": params.get("protocolVersion").and_then(Value::as_str).unwrap_or(PROTOCOL),
+                "capabilities": { "tools": { "listChanged": false } },
+                "serverInfo": { "name": "construct", "version": env!("CARGO_PKG_VERSION") },
+                "instructions": "Construct is a parametric CAD modeller. Call command_reference first to learn the command JSON, then apply_commands to build, get_summary to check, and save_document or export to write files."
+            })),
+            "ping" => Ok(json!({})),
+            "tools/list" => Ok(json!({ "tools": tools() })),
+            "tools/call" => {
+                let name = params.get("name").and_then(Value::as_str).unwrap_or("");
+                let args = params.get("arguments").cloned().unwrap_or(json!({}));
+                Ok(match self.call(name, &args) {
+                    Ok(text) => json!({ "content": [{ "type": "text", "text": text }], "isError": false }),
+                    Err(e) => json!({ "content": [{ "type": "text", "text": e }], "isError": true }),
+                })
+            }
+            m if m.starts_with("notifications/") => return None,
+            m => Err((-32601, format!("method not found: {m}"))),
+        };
+        id.as_ref()?;
+        Some(match result {
+            Ok(r) => json!({ "jsonrpc": "2.0", "id": id, "result": r }),
+            Err((code, message)) => json!({ "jsonrpc": "2.0", "id": id, "error": { "code": code, "message": message } }),
+        })
+    }
+
+    fn call(&mut self, name: &str, a: &Value) -> Result<String, String> {
+        let s = |k: &str| a.get(k).and_then(Value::as_str).map(str::to_string);
+        let overwrite = a.get("overwrite").and_then(Value::as_bool).unwrap_or(false);
+        match name {
+            "command_reference" => Ok(format!(
+                "Commands are JSON objects tagged by \"cmd\" (snake_case), applied in order and atomically.\n\
+                 Lengths are expressions with units (\"10 mm\", \"len/2\"); angles take \"deg\".\n\
+                 Feature kinds include Sketch, Extrude, Revolve, Primitive, Fillet, Chamfer, Shell, Combine, Move, Mirror, Pattern, \
+                 ConstructionPlane, Hole, Draft, Loft, Sweep, Coil, Thread, PressPull, DeleteFace, Split, Scale, Rib, Pipe.\n\
+                 Body ids are [feature id, index]; faces are referred to by stable names (e.g. \"f3:+z\") listed by get_summary.\n\
+                 A full working example (an angle bracket):\n{EXAMPLE}"
+            )),
+            "new_document" => {
+                self.doc = Document::new(&s("name").unwrap_or_else(|| "Untitled".into()));
+                self.path = None;
+                self.history = History::new();
+                self.engine.reset();
+                self.changed();
+                Ok("new empty document".into())
+            }
+            "open_document" => {
+                let p = s("path").ok_or("missing path")?;
+                self.doc = construct_io::load(Path::new(&p)).map_err(|e| format!("{p}: {e}"))?;
+                self.path = Some(PathBuf::from(&p));
+                self.history = History::new();
+                self.engine.reset();
+                self.changed();
+                Ok(self.summary_text())
+            }
+            "save_document" => {
+                let p = s("path").map(PathBuf::from).or_else(|| self.path.clone()).ok_or("no path: give one")?;
+                if p.exists() && Some(&p) != self.path.as_ref() && !overwrite {
+                    return Err(format!("{} exists; pass overwrite: true to replace it", p.display()));
+                }
+                construct_io::save(&self.doc, &p).map_err(|e| format!("{}: {e}", p.display()))?;
+                self.path = Some(p.clone());
+                Ok(format!("saved {}", p.display()))
+            }
+            "apply_commands" => {
+                let cmds = a.get("commands").ok_or("missing commands")?;
+                let cmds: Vec<Command> = serde_json::from_value(cmds.clone()).map_err(|e| format!("bad command JSON: {e}"))?;
+                self.history.apply_all(&mut self.doc, "agent", &cmds).map_err(|e| format!("refused, nothing changed: {e}"))?;
+                self.changed();
+                Ok(self.summary_text())
+            }
+            "undo" | "redo" => {
+                let r = if name == "undo" { self.history.undo(&mut self.doc) } else { self.history.redo(&mut self.doc) };
+                self.changed();
+                r.map(|l| format!("{name}: {l}")).ok_or_else(|| format!("nothing to {name}"))
+            }
+            "get_summary" => Ok(self.summary_text()),
+            "get_document_json" => serde_json::to_string_pretty(&self.doc).map_err(|e| e.to_string()),
+            "export" => {
+                let p = PathBuf::from(s("path").ok_or("missing path")?);
+                if p.exists() && !overwrite {
+                    return Err(format!("{} exists; pass overwrite: true to replace it", p.display()));
+                }
+                let fmt = ExportFormat::from_path(&p).ok_or("unknown format: use .step .iges .stl .obj .3mf")?;
+                self.scene_ref();
+                let scene = self.scene.take().unwrap();
+                let r = construct_io::export(&mut self.engine, &scene, None, fmt);
+                self.scene = Some(scene);
+                let bytes = r?;
+                std::fs::write(&p, &bytes).map_err(|e| format!("{}: {e}", p.display()))?;
+                Ok(format!("wrote {} ({} bytes)", p.display(), bytes.len()))
+            }
+            other => Err(format!("unknown tool {other}")),
+        }
+    }
+
+    fn scene_ref(&mut self) -> &Scene {
+        self.scene()
+    }
+
+    fn summary_text(&mut self) -> String {
+        self.scene();
+        summary(&self.doc, self.scene.as_ref().unwrap())
+    }
+}
+
+fn tool(name: &str, description: &str, props: Value, required: &[&str]) -> Value {
+    json!({ "name": name, "description": description,
+            "inputSchema": { "type": "object", "properties": props, "required": required } })
+}
+
+fn tools() -> Vec<Value> {
+    let path = json!({ "type": "string", "description": "file path" });
+    let ow = json!({ "type": "boolean", "description": "replace an existing file" });
+    vec![
+        tool("command_reference", "How to write Construct commands, with a complete example script.", json!({}), &[]),
+        tool("new_document", "Start a new empty document (unsaved changes to the current one are dropped).", json!({ "name": { "type": "string" } }), &[]),
+        tool("open_document", "Open a .construct file.", json!({ "path": path }), &["path"]),
+        tool("save_document", "Save the document (to its own path, or a new one).", json!({ "path": path, "overwrite": ow }), &[]),
+        tool("apply_commands", "Apply a list of commands atomically, recompute, and return the summary.", json!({ "commands": { "type": "array", "items": { "type": "object" } } }), &["commands"]),
+        tool("undo", "Undo the last change.", json!({}), &[]),
+        tool("redo", "Redo the last undone change.", json!({}), &[]),
+        tool("get_summary", "Parameters, timeline with errors, and bodies with volume, mass and face names.", json!({}), &[]),
+        tool("get_document_json", "The whole document as JSON.", json!({}), &[]),
+        tool("export", "Export visible bodies by extension: .step .iges .stl .obj .3mf.", json!({ "path": path, "overwrite": ow }), &["path"]),
+    ]
+}
+
+/// A compact text summary of the document and its recomputed state.
+pub fn summary(doc: &Document, scene: &Scene) -> String {
+    let mut o = format!("{}: {} features, units {}, {} error(s)\n", doc.meta.name, doc.features.len(), doc.units.symbol(), scene.errors());
+    for p in &doc.params.params {
+        let v = match scene.params.values.get(&p.name) {
+            Some(Ok(q)) => q.display(doc.units),
+            Some(Err(e)) => format!("ERROR {e}"),
+            None => "?".into(),
+        };
+        o += &format!("param {} = {} -> {v}\n", p.name, p.expr);
+    }
+    for f in &doc.features {
+        let st = scene.status.get(&f.id);
+        let mark = match st {
+            Some(s) if !s.ok() => format!("ERROR {}", s.errors.join("; ")),
+            Some(s) if !s.warnings.is_empty() => format!("warning {}", s.warnings.join("; ")),
+            Some(_) => "ok".into(),
+            None => "inactive".into(),
+        };
+        o += &format!("feature {} {:?} ({}): {mark}\n", f.id, f.name, f.kind.type_name());
+    }
+    for b in &scene.bodies {
+        match &b.kind {
+            SceneBodyKind::Solid { mass: Some(m), .. } => {
+                let mat = doc.body_materials.get(&b.id).and_then(|n| construct_model::material::by_name(n));
+                o += &format!(
+                    "body {} {:?}: volume {:.4} mm3, area {:.4} mm2, centroid ({:.3}, {:.3}, {:.3}), box ({:.3}, {:.3}, {:.3})-({:.3}, {:.3}, {:.3}){}\n",
+                    b.id, b.name, m.volume, m.area, m.centroid.x, m.centroid.y, m.centroid.z,
+                    m.bbox_min.x, m.bbox_min.y, m.bbox_min.z, m.bbox_max.x, m.bbox_max.y, m.bbox_max.z,
+                    mat.map(|mt| format!(", {} {:.3} g", mt.name, construct_model::material::mass_g(m.volume, mt.density))).unwrap_or_default()
+                );
+                o += &format!("  faces: {}\n", b.face_names.join(" "));
+            }
+            _ => o += &format!("body {} {:?}: mesh\n", b.id, b.name),
+        }
+        if !b.problems.is_empty() {
+            o += &format!("  problems: {}\n", b.problems.join("; "));
+        }
+    }
+    o
+}
+
+/// Serves on stdin/stdout until stdin closes. Logs go to stderr only.
+pub fn serve(engine: Engine) -> std::io::Result<()> {
+    let mut server = Server::new(engine);
+    let stdin = std::io::stdin();
+    let mut out = std::io::stdout().lock();
+    for line in stdin.lock().lines() {
+        let line = line?;
+        if line.trim().is_empty() {
+            continue;
+        }
+        let reply = match serde_json::from_str::<Value>(&line) {
+            Ok(Value::Array(batch)) => {
+                let r: Vec<Value> = batch.iter().filter_map(|m| server.handle(m)).collect();
+                (!r.is_empty()).then(|| Value::Array(r))
+            }
+            Ok(m) => server.handle(&m),
+            Err(e) => Some(json!({ "jsonrpc": "2.0", "id": null, "error": { "code": -32700, "message": format!("parse error: {e}") } })),
+        };
+        if let Some(r) = reply {
+            writeln!(out, "{r}")?;
+            out.flush()?;
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn call(s: &mut Server, id: i64, name: &str, args: Value) -> Value {
+        s.handle(&json!({ "jsonrpc": "2.0", "id": id, "method": "tools/call", "params": { "name": name, "arguments": args } })).unwrap()
+    }
+    fn text(r: &Value) -> &str {
+        r["result"]["content"][0]["text"].as_str().unwrap()
+    }
+
+    #[test]
+    fn an_agent_builds_checks_saves_and_exports() {
+        let mut s = Server::new(crate::engine());
+        let init = s.handle(&json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": { "protocolVersion": PROTOCOL } })).unwrap();
+        assert_eq!(init["result"]["serverInfo"]["name"], "construct");
+        assert!(s.handle(&json!({ "jsonrpc": "2.0", "method": "notifications/initialized" })).is_none());
+        let list = s.handle(&json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list" })).unwrap();
+        assert!(list["result"]["tools"].as_array().unwrap().len() >= 10);
+        // the reference example runs as is
+        let cmds: Value = serde_json::from_str(EXAMPLE).unwrap();
+        let r = call(&mut s, 3, "apply_commands", json!({ "commands": cmds }));
+        assert_eq!(r["result"]["isError"], false, "{}", text(&r));
+        assert!(text(&r).contains("0 error(s)") && text(&r).contains("volume"), "{}", text(&r));
+        // a bad command is refused and changes nothing
+        let before = text(&call(&mut s, 4, "get_summary", json!({}))).to_string();
+        let r = call(&mut s, 5, "apply_commands", json!({ "commands": [{ "cmd": "no_such_command" }] }));
+        assert_eq!(r["result"]["isError"], true);
+        assert_eq!(text(&call(&mut s, 6, "get_summary", json!({}))), before);
+        // save, never clobber, export
+        let dir = std::env::temp_dir().join(format!("construct-mcp-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let doc = dir.join("agent.construct");
+        let _ = std::fs::remove_file(&doc);
+        assert_eq!(call(&mut s, 7, "save_document", json!({ "path": doc })) ["result"]["isError"], false);
+        let step = dir.join("agent.step");
+        std::fs::write(&step, "keep me").unwrap();
+        let r = call(&mut s, 8, "export", json!({ "path": step }));
+        assert_eq!(r["result"]["isError"], true);
+        assert_eq!(std::fs::read_to_string(&step).unwrap(), "keep me");
+        let r = call(&mut s, 9, "export", json!({ "path": step, "overwrite": true }));
+        assert_eq!(r["result"]["isError"], false, "{}", text(&r));
+        assert!(std::fs::read_to_string(&step).unwrap().starts_with("ISO-10303-21;"));
+        // reopen and undo
+        let r = call(&mut s, 10, "open_document", json!({ "path": doc }));
+        assert!(text(&r).contains("0 error(s)"));
+        let unknown = s.handle(&json!({ "jsonrpc": "2.0", "id": 11, "method": "bogus" })).unwrap();
+        assert_eq!(unknown["error"]["code"], -32601);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

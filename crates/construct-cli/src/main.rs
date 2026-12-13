@@ -7,6 +7,8 @@ use construct_model::engine::{Engine, Scene, SceneBodyKind};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
+mod mcp;
+
 const USAGE: &str = "\
 construct — headless Construct
 
@@ -19,6 +21,7 @@ USAGE:
   construct import <file.construct> <part.step|iges|stl|obj|3mf>
   construct export <file.construct> <out.stl|obj|3mf|step|iges> [--ascii] [--chord MM]
   construct bench [N]                                  timed recompute benchmarks
+  construct mcp                                        Model Context Protocol server on stdio (for AI agents)
   construct --version
 ";
 
@@ -160,7 +163,11 @@ fn main() -> ExitCode {
             );
             Ok(ExitCode::SUCCESS)
         }
-        "help" | "--help" | "-h" => {
+        "mcp" => {
+            mcp::serve(engine()).map_err(|e| e.to_string())?;
+            Ok(ExitCode::SUCCESS)
+        }
+                "help" | "--help" | "-h" => {
             print!("{USAGE}");
             Ok(ExitCode::SUCCESS)
         }

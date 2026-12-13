@@ -24,6 +24,10 @@ Every push to `main` publishes a GitHub Release, versioned `<crate version>.<bui
 
 * IGES import and export of exact solids.
 
+### Automation
+
+* `construct mcp`: a Model Context Protocol server, so AI agents can build, check and export designs.
+
 ### Packaging
 
 * Every update to `main` now publishes a Release with the Windows installer, the portable zip, the .deb, the AppImage and the tarball.
