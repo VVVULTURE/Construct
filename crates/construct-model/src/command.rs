@@ -490,6 +490,14 @@ fn for_each_expr_mut(kind: &mut FeatureKind, f: &mut dyn FnMut(&mut String)) {
             f(width);
         }
         FeatureKind::Unfold { k_factor, .. } => f(k_factor),
+        FeatureKind::Thicken { thickness, .. } => f(thickness),
+        FeatureKind::OffsetBody { distance, .. } => f(distance),
+        FeatureKind::Text { position, height, stroke, depth, .. } => {
+            position.iter_mut().for_each(&mut *f);
+            f(height);
+            f(stroke);
+            f(depth);
+        }
         FeatureKind::Pipe { diameter, wall, .. } => {
             f(diameter);
             if !wall.is_empty() {

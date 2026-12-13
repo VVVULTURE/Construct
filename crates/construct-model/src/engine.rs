@@ -1334,6 +1334,37 @@ impl Engine {
                 let names = self.name(fid, &out, vec![])?;
                 self.apply_op(st, fid, *op, out, names, targets, status)?;
             }
+            FeatureKind::Thicken { faces, thickness, symmetric, op, targets } => {
+                if faces.is_empty() {
+                    return Err("no faces selected".into());
+                }
+                let t = Self::len(ev, thickness)?;
+                let hs: Vec<FaceH> = faces.iter().map(|r| self.face(st, r, status)).collect::<FResult<_>>()?;
+                let out = self.kernel.thicken(&hs, t, *symmetric).map_err(ke)?;
+                let parents: Vec<BodyId> = faces.iter().map(|f| f.body).collect();
+                let olds: Vec<_> = parents.iter().filter_map(|b| st.bodies.get(b)).map(|b| b.names.clone()).collect();
+                let names = self.name(fid, &out, olds.iter().map(|n| &**n).collect())?;
+                self.apply_op(st, fid, *op, out, names, targets, status)?;
+            }
+            FeatureKind::OffsetBody { body, distance, rounded } => {
+                let d = Self::len(ev, distance)?;
+                let b = st.bodies.get(body).ok_or_else(|| format!("body {body} is not available"))?.clone();
+                let out = self.kernel.offset_body(b.h, d, *rounded).map_err(ke)?;
+                let names = self.name(fid, &out, vec![&b.names])?;
+                st.bodies.insert(*body, BodyState { h: out.body, names });
+            }
+            FeatureKind::Text { plane, text, position, height, stroke, depth, op, targets } => {
+                let fr = self.plane_frame(plane, st, status)?;
+                let (x, y) = (Self::len(ev, &position[0])?, Self::len(ev, &position[1])?);
+                let (h, w, d) = (Self::len(ev, height)?, Self::len(ev, stroke)?, Self::len(ev, depth)?);
+                if !(h > 0.0 && w > 0.0) {
+                    return Err("text height and stroke must be positive".into());
+                }
+                let fr = fr.translated(fr.x * x + fr.y * y);
+                let out = self.kernel.text_solid(&fr, text, h, w, d).map_err(ke)?;
+                let names = self.name(fid, &out, vec![])?;
+                self.apply_op(st, fid, *op, out, names, targets, status)?;
+            }
             FeatureKind::Scale { bodies, factor, point } => {
                 let k = Self::num(ev, factor)?;
                 if !(k > 0.0) {

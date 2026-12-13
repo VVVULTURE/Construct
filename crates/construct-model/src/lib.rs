@@ -413,6 +413,37 @@ pub enum FeatureKind {
         flip: bool,
     },
     /// A tube swept along sketch curves (Pipe): round, optionally hollow.
+    /// A solid from faces thickened along their normals.
+    Thicken {
+        faces: Vec<FaceRef>,
+        thickness: String,
+        #[serde(default)]
+        symmetric: bool,
+        op: BodyOp,
+        #[serde(default)]
+        targets: Vec<BodyId>,
+    },
+    /// Grows or shrinks a whole body by a distance.
+    OffsetBody {
+        body: BodyId,
+        distance: String,
+        /// Round the edges that open up (else the faces run on and corners stay sharp).
+        #[serde(default)]
+        rounded: bool,
+    },
+    /// Single-stroke text extruded from a plane: embossed (join) or engraved (cut).
+    Text {
+        plane: PlaneRef,
+        text: String,
+        /// Start of the baseline, in the plane's x/y.
+        position: [String; 2],
+        height: String,
+        stroke: String,
+        depth: String,
+        op: BodyOp,
+        #[serde(default)]
+        targets: Vec<BodyId>,
+    },
     Pipe {
         path: PathRef,
         diameter: String,
@@ -497,6 +528,9 @@ impl FeatureKind {
             FeatureKind::ContourFlange { .. } => "Contour Flange",
             FeatureKind::Unfold { .. } => "Unfold",
             FeatureKind::Pipe { .. } => "Pipe",
+            FeatureKind::Thicken { .. } => "Thicken",
+            FeatureKind::OffsetBody { .. } => "Offset body",
+            FeatureKind::Text { .. } => "Text",
             FeatureKind::ImportStep { .. } => "Import STEP",
             FeatureKind::ImportMesh { .. } => "Import mesh",
         }
@@ -565,6 +599,12 @@ impl FeatureKind {
             FeatureKind::Rib { thickness, .. } => v.push(thickness),
             FeatureKind::ContourFlange { thickness, bend_radius, width, .. } => v.extend([thickness.as_str(), bend_radius, width]),
             FeatureKind::Unfold { k_factor, .. } => v.push(k_factor),
+            FeatureKind::Thicken { thickness, .. } => v.push(thickness),
+            FeatureKind::OffsetBody { distance, .. } => v.push(distance),
+            FeatureKind::Text { position, height, stroke, depth, .. } => {
+                v.extend(position.iter().map(|s| s.as_str()));
+                v.extend([height.as_str(), stroke.as_str(), depth.as_str()]);
+            }
             FeatureKind::Pipe { diameter, wall, .. } => {
                 v.push(diameter);
                 if !wall.is_empty() {
@@ -741,6 +781,17 @@ impl FeatureKind {
             }
             FeatureKind::Unfold { face, .. } => {
                 d.insert(face.body.0);
+            }
+            FeatureKind::Thicken { faces, targets, .. } => {
+                d.extend(faces.iter().map(|f| f.body.0));
+                d.extend(targets.iter().map(|b| b.0));
+            }
+            FeatureKind::OffsetBody { body, .. } => {
+                d.insert(body.0);
+            }
+            FeatureKind::Text { plane: p, targets, .. } => {
+                plane(p, &mut d);
+                d.extend(targets.iter().map(|b| b.0));
             }
             FeatureKind::Pipe { path, targets, .. } => {
                 d.insert(path.sketch);

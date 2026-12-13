@@ -25,7 +25,8 @@ lists, honestly, which of the 169 researched capabilities exist: most do not yet
 * **Solid features**: extrude (one side, symmetric, two sides or up to a face, with taper),
   revolve, loft, sweep, coil, thread, hole (simple, counterbore, countersink), rib, pipe, box,
   cylinder, sphere, cone, torus, fillet, chamfer, shell, draft, press-pull, delete face, split,
-  scale, combine, move/rotate, mirror and linear/circular pattern.
+  scale, thicken, offset body, text (emboss/engrave), combine, move/rotate, mirror and
+  linear/circular pattern.
 * **Construction geometry**: planes (offset, three points, at an angle, midplane) and axes
   (two points, along an edge, where two planes meet).
 * **Sheet metal**: contour flange from an open sketch chain, and unfold to a flat pattern with a

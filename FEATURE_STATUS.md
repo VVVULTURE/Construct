@@ -12,9 +12,9 @@ Last updated 2026-12-13, Construct 0.1.0.
 
 ## Summary
 
-* Not started: 90
-* Tested: 42
-* Partially supported: 31
+* Not started: 87
+* Tested: 43
+* Partially supported: 33
 * Implemented: 3
 * Unsupported: 3
 
@@ -70,7 +70,7 @@ Last updated 2026-12-13, Construct 0.1.0.
 | SO-03 | Sweep | 2 | Essential | **Tested** | Profile along a chain of sketch lines/arcs (ogeom pipe shell); volume matches Pappus within 1e-4 (`loft_sweep_coil_thread_features`). No guide rails, twist or scaling. |
 | SO-04 | Loft | 3 | Essential | **Tested** | Ruled or smooth loft through 2+ single-profile sketches; ruled frustum volume exact. Outer loops only; no rails or centreline. |
 | SO-05 | Rib and Web | 3 | Important | **Partially supported** | Rib from an open sketch chain grown until it meets the body (exact web volume tested). No Web (multiple ribs) command yet. |
-| SO-06 | Emboss | 3 | Advanced | **Not started** |  |
+| SO-06 | Emboss | 3 | Advanced | **Partially supported** | Text feature: single-stroke font embossed (join) or engraved (cut) on a plane or planar face (tested: emboss and engrave volumes match). Text only, flat faces only; no wrapping onto curved faces, no sketch profiles. |
 | SO-07 | Hole | 2 | Essential | **Tested** | Simple, counterbore and countersink holes at sketch points, blind or through-all, drill-point tip; exact volume test. No tapped/cosmetic thread data or hole table. |
 | SO-08 | Thread | 3 | Important | **Tested** | Modelled ISO metric thread on a cylindrical face (ogeom `make_thread`), right or left hand. No cosmetic threads or thread standards table. |
 | SO-09 | Primitives | 2 | Essential | **Tested** | Box, cylinder, sphere, cone, torus with position on a plane and body operation. |
@@ -87,7 +87,7 @@ Last updated 2026-12-13, Construct 0.1.0.
 | SO-20 | Mirror | 2 | Essential | **Partially supported** | Mirror bodies across planes (tested). No feature/face mirror. |
 | SO-21 | Scale, move, align | 2 | Essential | **Partially supported** | Move/rotate bodies and uniform scale about a point (tested, volume ×k³). No non-uniform scale or align. |
 | SO-22 | Press Pull, offset face, replace face, delete face | 3 | Essential | **Partially supported** | Press Pull / offset face and delete face with healing (tested). No replace face. |
-| SO-23 | Thicken | 3 | Essential | **Not started** |  |
+| SO-23 | Thicken | 3 | Essential | **Tested** | Thicken one face or several touching faces (sewn) by a thickness, one side or both; new body/join/cut/intersect (tested: exact volumes, placement). Surface bodies cannot be thickened yet because Construct has no surface bodies. |
 
 ## Direct modelling
 
@@ -105,7 +105,7 @@ Last updated 2026-12-13, Construct 0.1.0.
 | SF-02 | Patch | 3 | Essential | **Not started** |  |
 | SF-03 | Ruled and boundary surfaces | 3 | Important | **Not started** |  |
 | SF-04 | Trim, untrim, extend | 3 | Essential | **Not started** |  |
-| SF-05 | Offset surface | 2 | Essential | **Not started** |  |
+| SF-05 | Offset surface | 2 | Essential | **Partially supported** | Offset body: a whole solid grown or shrunk, with sharp (extended) or rounded joins (tested: exact 1698.44 / 512 / 1728 mm3 on a cube). No offset of surface faces. |
 | SF-06 | Stitch, unstitch, reverse normal | 3 | Essential | **Not started** |  |
 | SF-07 | Surface analysis | 3 | Important | **Not started** |  |
 

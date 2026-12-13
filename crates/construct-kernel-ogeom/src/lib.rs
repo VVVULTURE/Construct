@@ -1087,6 +1087,43 @@ impl KernelSession for OgeomSession {
         self.finish(built, &fs, &es)
     }
 
+    fn thicken(&mut self, faces: &[FaceH], thickness: f64, both_sides: bool) -> KResult<OpOut> {
+        if faces.is_empty() {
+            return Err(KernelError::Invalid("pick faces to thicken".into()));
+        }
+        let fs: Vec<Shape> = faces.iter().map(|f| self.shape(*f).cloned()).collect::<KResult<_>>()?;
+        let sheet = if fs.len() == 1 {
+            fs[0].clone()
+        } else {
+            let sewn = ogeom::algo::sew(&mut self.model, &fs, T).map_err(err)?;
+            if sewn.shells.len() != 1 {
+                return Err(KernelError::Invalid(format!("the faces make {} separate pieces; thicken faces that touch", sewn.shells.len())));
+            }
+            sewn.shells[0].clone()
+        };
+        let built = ogeom::offset::make_thick_sheet(&mut self.model, &sheet, thickness, both_sides, T).map_err(err)?;
+        let inf: Vec<(Shape, u32)> = fs.into_iter().zip(faces.iter().copied()).collect();
+        self.finish(built, &inf, &[])
+    }
+
+    fn offset_body(&mut self, body: BodyH, distance: f64, rounded: bool) -> KResult<OpOut> {
+        let (s, fs, es) = self.body_faces_edges(body)?;
+        let join = if rounded { ogeom::offset::Join::Arc } else { ogeom::offset::Join::Intersection };
+        let built = ogeom::offset::offset_shape_with(&mut self.model, &s, distance, join, T).map_err(err)?;
+        self.finish(built, &fs, &es)
+    }
+
+    fn text_solid(&mut self, plane: &Frame3, text: &str, height: f64, stroke: f64, depth: f64) -> KResult<OpOut> {
+        if text.trim().is_empty() {
+            return Err(KernelError::Invalid("the text is empty".into()));
+        }
+        let fr = plane.normalized();
+        let faces = ogeom::offset::make_text_faces(&mut self.model, text, &frame(&fr)?, height, stroke, T).map_err(err)?;
+        let n = fr.z().normalize() * depth;
+        let built = ogeom::algo::make_prism(&mut self.model, &faces.shape, v3(n), T).map_err(err)?;
+        self.finish(built, &[], &[])
+    }
+
     fn project_view(&mut self, bodies: &[BodyH], toward_eye: DVec3, up: DVec3) -> KResult<Vec<ViewCurve>> {
         let shapes: Vec<Shape> = bodies.iter().map(|b| self.shape(*b).cloned()).collect::<KResult<_>>()?;
         let shape = if shapes.len() == 1 {

@@ -1104,3 +1104,61 @@ fn construction_axes_and_planes() {
     let fr = sc.planes[&ang];
     assert!((fr.origin.y - 30.0).abs() < 1e-12 && fr.z().normalize().y.abs() > 1.0 - 1e-9, "{fr:?}");
 }
+
+#[test]
+fn thicken_offset_body_and_text() {
+    let mut doc = Document::new("thicken");
+    let mut h = History::new();
+    let mut eng = engine();
+    // thicken the top of a 10 mm cube by 2 mm (one side) and by 2 mm split both ways
+    let b = add(&mut doc, &mut h, bx("10", "10", "10", ["0", "0", "0"]));
+    let top = FaceRef { body: BodyId(b, 0), name: format!("{b}:+z"), hint: None };
+    let t1 = add(&mut doc, &mut h, FeatureKind::Thicken { faces: vec![top.clone()], thickness: "2".into(), symmetric: false, op: BodyOp::NewBody, targets: vec![] });
+    let t2 = add(&mut doc, &mut h, FeatureKind::Thicken { faces: vec![top], thickness: "2".into(), symmetric: true, op: BodyOp::NewBody, targets: vec![] });
+    // offset copies: a cube grown by 1 (rounded edges and corners) and one shrunk by 1
+    let c1 = add(&mut doc, &mut h, bx("10", "10", "10", ["50", "0", "0"]));
+    let c2 = add(&mut doc, &mut h, bx("10", "10", "10", ["100", "0", "0"]));
+    let c3 = add(&mut doc, &mut h, bx("10", "10", "10", ["150", "0", "0"]));
+    add(&mut doc, &mut h, FeatureKind::OffsetBody { body: BodyId(c1, 0), distance: "1".into(), rounded: true });
+    add(&mut doc, &mut h, FeatureKind::OffsetBody { body: BodyId(c2, 0), distance: "-1".into(), rounded: true });
+    add(&mut doc, &mut h, FeatureKind::OffsetBody { body: BodyId(c3, 0), distance: "1".into(), rounded: false });
+    let sc = eng.recompute(&doc);
+    assert_eq!(sc.errors(), 0, "{:?}", sc.status);
+    let v = |id| solid(&sc, id).volume;
+    assert!((v(BodyId(t1, 0)) - 200.0).abs() < 1e-6, "{}", v(BodyId(t1, 0)));
+    assert!((v(BodyId(t2, 0)) - 200.0).abs() < 1e-6);
+    // the one-sided sheet sits on the top face, the symmetric one straddles it
+    let bb = |id: BodyId| solid(&sc, id).centroid;
+    assert!((bb(BodyId(t1, 0)).z - 11.0).abs() < 1e-6 || (bb(BodyId(t1, 0)).z - 9.0).abs() < 1e-6);
+    assert!((bb(BodyId(t2, 0)).z - 10.0).abs() < 1e-6);
+    let grown = 1000.0 + 600.0 + 30.0 * PI + 4.0 / 3.0 * PI;
+    assert!((v(BodyId(c1, 0)) - grown).abs() < 1e-3, "{} vs {grown}", v(BodyId(c1, 0)));
+    assert!((v(BodyId(c2, 0)) - 512.0).abs() < 1e-6, "{}", v(BodyId(c2, 0)));
+    assert!((v(BodyId(c3, 0)) - 1728.0).abs() < 1e-6, "{}", v(BodyId(c3, 0)));
+
+    // text: embossed onto and engraved into a plate's top face
+    let mut doc = Document::new("text");
+    let mut h = History::new();
+    let p = add(&mut doc, &mut h, bx("60", "20", "5", ["0", "0", "0"]));
+    let base = solid(&eng.recompute(&doc), BodyId(p, 0)).volume;
+    let face = PlaneRef::Face(FaceRef { body: BodyId(p, 0), name: format!("{p}:+z"), hint: None });
+    let tx = add(
+        &mut doc,
+        &mut h,
+        FeatureKind::Text { plane: face.clone(), text: "HI".into(), position: ["5".into(), "5".into()], height: "8".into(), stroke: "1".into(), depth: "1".into(), op: BodyOp::Join, targets: vec![BodyId(p, 0)] },
+    );
+    let sc = eng.recompute(&doc);
+    assert_eq!(sc.errors(), 0, "{:?}", sc.status);
+    let embossed = solid(&sc, BodyId(p, 0)).volume;
+    assert!(embossed > base + 10.0, "{embossed} vs {base}");
+    assert_eq!(sc.bodies.len(), 1);
+    // engrave instead: the same ink volume comes out of the plate
+    if let FeatureKind::Text { depth, op, .. } = &mut doc.features.iter_mut().find(|f| f.id == tx).unwrap().kind {
+        *depth = "-1".into();
+        *op = BodyOp::Cut;
+    }
+    let sc = eng.recompute(&doc);
+    assert_eq!(sc.errors(), 0, "{:?}", sc.status);
+    let engraved = solid(&sc, BodyId(p, 0)).volume;
+    assert!(((base - engraved) - (embossed - base)).abs() < 1e-6, "{} vs {}", base - engraved, embossed - base);
+}

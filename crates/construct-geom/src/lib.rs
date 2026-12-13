@@ -403,6 +403,21 @@ pub trait KernelSession: Send {
     fn extrude_to_faces(&mut self, _plane: &Frame3, _regions: &[PRegion], _limits: &[FaceH], _reverse: bool, _taper: f64) -> KResult<OpOut> {
         Err(KernelError::Unsupported("extrude to object".into()))
     }
+    /// A solid made by thickening faces (sewn into one sheet) by `thickness` along their normals
+    /// (negative goes inward), or half each way when `both_sides`.
+    fn thicken(&mut self, _faces: &[FaceH], _thickness: f64, _both_sides: bool) -> KResult<OpOut> {
+        Err(KernelError::Unsupported("thicken".into()))
+    }
+    /// The body grown (positive) or shrunk (negative) by `distance` all round; `rounded` rounds
+    /// the edges and corners that open up (the true parallel body), else faces run on to meet.
+    fn offset_body(&mut self, _body: BodyH, _distance: f64, _rounded: bool) -> KResult<OpOut> {
+        Err(KernelError::Unsupported("offset body".into()))
+    }
+    /// Text in the plane's xy (single-stroke font drawn with a round pen `stroke` wide,
+    /// capitals `height` tall, starting at the plane origin) extruded `depth` along the normal.
+    fn text_solid(&mut self, _plane: &Frame3, _text: &str, _height: f64, _stroke: f64, _depth: f64) -> KResult<OpOut> {
+        Err(KernelError::Unsupported("text".into()))
+    }
     /// Lays a bent sheet flat about one of its planar faces, bends straightened at the neutral
     /// radius r + k·t. Returns the flat body and each bend's two tangent lines (world points).
     fn unfold(&mut self, _body: BodyH, _fixed_face: FaceH, _k_factor: f64) -> KResult<(OpOut, Vec<FlatBend>)> {

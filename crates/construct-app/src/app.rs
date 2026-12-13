@@ -751,6 +751,31 @@ impl App {
                 FeatureKind::Draft { faces: self.sel_faces(), plane: PlaneRef::Origin(OriginPlane::XY), angle: "3 deg".into(), flip: false },
                 Field::Faces,
             ),
+            "thicken" => self.open_dialog(
+                FeatureKind::Thicken { faces: self.sel_faces(), thickness: "2 mm".into(), symmetric: false, op: BodyOp::NewBody, targets: vec![] },
+                Field::Faces,
+            ),
+            "offsetbody" => match self.sel_bodies().first() {
+                Some(b) => self.open_dialog(FeatureKind::OffsetBody { body: *b, distance: "1 mm".into(), rounded: true }, Field::Body),
+                None => self.error("Select the body to offset first."),
+            },
+            "text" => {
+                let plane = self.sel_faces().into_iter().next().map(PlaneRef::Face).unwrap_or(PlaneRef::Origin(OriginPlane::XY));
+                let on_face = matches!(plane, PlaneRef::Face(_));
+                self.open_dialog(
+                    FeatureKind::Text {
+                        plane,
+                        text: "Construct".into(),
+                        position: ["0".into(), "0".into()],
+                        height: "8 mm".into(),
+                        stroke: "1 mm".into(),
+                        depth: "1 mm".into(),
+                        op: if on_face { BodyOp::Join } else { BodyOp::NewBody },
+                        targets: vec![],
+                    },
+                    Field::PlaneFace,
+                )
+            }
             "presspull" => self.open_dialog(FeatureKind::PressPull { faces: self.sel_faces(), distance: "5 mm".into() }, Field::Faces),
             "deleteface" => self.open_dialog(FeatureKind::DeleteFace { faces: self.sel_faces() }, Field::Faces),
             "thread" => match self.sel_faces().into_iter().next() {
@@ -1089,7 +1114,9 @@ impl App {
                 | FeatureKind::Hole { targets, .. }
                 | FeatureKind::Loft { targets, .. }
                 | FeatureKind::Sweep { targets, .. }
-                | FeatureKind::Coil { targets, .. },
+                | FeatureKind::Coil { targets, .. }
+                | FeatureKind::Thicken { targets, .. }
+                | FeatureKind::Text { targets, .. },
                 Field::Targets,
             ) => {
                 if let Some(b) = body_of(&sel) {
@@ -1209,7 +1236,10 @@ impl App {
                     });
                 }
             }
-            (FeatureKind::Draft { faces, .. } | FeatureKind::PressPull { faces, .. } | FeatureKind::DeleteFace { faces }, Field::Faces) => {
+            (
+                FeatureKind::Draft { faces, .. } | FeatureKind::PressPull { faces, .. } | FeatureKind::DeleteFace { faces } | FeatureKind::Thicken { faces, .. },
+                Field::Faces,
+            ) => {
                 if let Some(Sel::Face { body, name, hint }) = sel {
                     match faces.iter().position(|f| f.body == body && f.name == name) {
                         Some(i) => {
@@ -1234,12 +1264,12 @@ impl App {
                     toggle(bodies, b);
                 }
             }
-            (FeatureKind::Split { body, .. } | FeatureKind::Rib { body, .. }, Field::Body) => {
+            (FeatureKind::Split { body, .. } | FeatureKind::Rib { body, .. } | FeatureKind::OffsetBody { body, .. }, Field::Body) => {
                 if let Some(b) = body_of(&sel) {
                     *body = b;
                 }
             }
-            (FeatureKind::Draft { plane, .. } | FeatureKind::Split { plane, .. }, Field::PlaneFace) => {
+            (FeatureKind::Draft { plane, .. } | FeatureKind::Split { plane, .. } | FeatureKind::Text { plane, .. }, Field::PlaneFace) => {
                 if let Some(Sel::Face { body, name, hint }) = sel {
                     *plane = PlaneRef::Face(FaceRef { body, name, hint: Some(hint) });
                 }
@@ -2292,6 +2322,36 @@ impl App {
                         field_btn(ui, Field::Face, format!("Face: {}", face.name), &mut d);
                         changed |= expr_field(ui, "Pitch", pitch, sc, Dim::LENGTH);
                         changed |= ui.checkbox(left_handed, "Left-handed").changed();
+                    }
+                    FeatureKind::Thicken { faces, thickness, symmetric, op, .. } => {
+                        field_btn(ui, Field::Faces, format!("Faces: {}", faces.len()), &mut d);
+                        changed |= expr_field(ui, "Thickness", thickness, sc, Dim::LENGTH);
+                        changed |= ui.checkbox(symmetric, "Both sides (half each way)").changed();
+                        changed |= op_combo(ui, op);
+                        if *op != BodyOp::NewBody {
+                            field_btn(ui, Field::Targets, "Bodies (default: automatic)".into(), &mut d);
+                        }
+                    }
+                    FeatureKind::OffsetBody { body, distance, rounded } => {
+                        field_btn(ui, Field::Body, format!("Body: {}", body_label(body)), &mut d);
+                        changed |= expr_field(ui, "Distance (negative shrinks)", distance, sc, Dim::LENGTH);
+                        changed |= ui.checkbox(rounded, "Round opened edges").changed();
+                    }
+                    FeatureKind::Text { plane, text, position, height, stroke, depth, op, .. } => {
+                        changed |= plane_ui(ui, plane, &mut d.field);
+                        ui.horizontal(|ui| {
+                            ui.label("Text");
+                            changed |= ui.text_edit_singleline(text).changed();
+                        });
+                        changed |= expr_field(ui, "X", &mut position[0], sc, Dim::LENGTH);
+                        changed |= expr_field(ui, "Y", &mut position[1], sc, Dim::LENGTH);
+                        changed |= expr_field(ui, "Height", height, sc, Dim::LENGTH);
+                        changed |= expr_field(ui, "Stroke width", stroke, sc, Dim::LENGTH);
+                        changed |= expr_field(ui, "Depth (negative goes in)", depth, sc, Dim::LENGTH);
+                        changed |= op_combo(ui, op);
+                        if *op != BodyOp::NewBody {
+                            field_btn(ui, Field::Targets, "Bodies (default: automatic)".into(), &mut d);
+                        }
                     }
                     FeatureKind::Split { body, plane } => {
                         field_btn(ui, Field::Body, format!("Body: {}", body_label(body)), &mut d);
@@ -3377,6 +3437,9 @@ impl App {
                 ("Press Pull", "presspull", "Offset faces"),
                 ("Delete Face", "deleteface", "Remove and heal faces"),
                 ("Split", "split", "Split a body with a plane"),
+                ("Thicken", "thicken", "Thicken faces into a solid"),
+                ("Offset body", "offsetbody", "Grow or shrink a whole body"),
+                ("Text", "text", "Emboss or engrave text"),
                 ("Scale", "scale", "Scale bodies"),
             ] {
                 picked = picked.or(tool(ui, l, k, t));
