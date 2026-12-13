@@ -900,6 +900,24 @@ impl App {
                 Some(b) => self.open_dialog(FeatureKind::Unstitch { body: b }, Field::Body),
                 None => self.error("Select a body first."),
             },
+            "featpattern" => {
+                // the most recent solid-changing feature, on the selected body (or the first)
+                let body = self.sel_bodies().first().copied().or_else(|| self.scene.as_ref().and_then(|s| s.bodies.first().map(|b| b.id)));
+                let src = self
+                    .doc
+                    .active()
+                    .iter()
+                    .rev()
+                    .find(|f| !matches!(f.kind, FeatureKind::Sketch { .. } | FeatureKind::ConstructionPlane { .. } | FeatureKind::ConstructionPlaneBy { .. } | FeatureKind::ConstructionAxis { .. }))
+                    .map(|f| f.id);
+                match (src, body) {
+                    (Some(feature), Some(body)) => self.open_dialog(
+                        FeatureKind::FeaturePattern { feature, body, kind: PatternKind::Linear { axis: AxisRef::Origin(OriginAxis::X), count: "3".into(), spacing: "20 mm".into() } },
+                        Field::Body,
+                    ),
+                    _ => self.error("Feature Pattern needs a body and an earlier feature that changed it."),
+                }
+            }
             "reverse" => match self.sel_bodies().first().copied() {
                 Some(b) => self.open_dialog(FeatureKind::ReverseNormal { body: b }, Field::Body),
                 None => self.error("Select a surface body first."),
@@ -1359,6 +1377,10 @@ impl App {
                 FeatureKind::Pattern {
                     kind: PatternKind::Linear { axis, .. } | PatternKind::Circular { axis, .. },
                     ..
+                }
+                | FeatureKind::FeaturePattern {
+                    kind: PatternKind::Linear { axis, .. } | PatternKind::Circular { axis, .. },
+                    ..
                 },
                 Field::AxisEdge,
             ) => {
@@ -1439,6 +1461,7 @@ impl App {
                 | FeatureKind::Rib { body, .. }
                 | FeatureKind::OffsetBody { body, .. }
                 | FeatureKind::ReverseNormal { body }
+                | FeatureKind::FeaturePattern { body, .. }
                 | FeatureKind::Trim { body, .. }
                 | FeatureKind::Unstitch { body },
                 Field::Body,
@@ -2511,43 +2534,31 @@ impl App {
                             ),
                             &mut d,
                         );
-                        let mut circ = matches!(pk, PatternKind::Circular { .. });
-                        ui.horizontal(|ui| {
-                            changed |= ui.selectable_value(&mut circ, false, "Linear").changed();
-                            changed |= ui.selectable_value(&mut circ, true, "Circular").changed();
-                        });
-                        if circ != matches!(pk, PatternKind::Circular { .. }) {
-                            *pk = if circ {
-                                PatternKind::Circular {
-                                    axis: AxisRef::Origin(OriginAxis::Z),
-                                    count: "6".into(),
-                                    angle: "360 deg".into(),
-                                }
-                            } else {
-                                PatternKind::Linear {
-                                    axis: AxisRef::Origin(OriginAxis::X),
-                                    count: "3".into(),
-                                    spacing: "30 mm".into(),
-                                }
-                            };
-                        }
-                        match pk {
-                            PatternKind::Linear {
-                                axis,
-                                count,
-                                spacing,
-                            } => {
-                                changed |= axis_ui(ui, axis, &mut d.field);
-                                changed |= expr_field(ui, "Count", count, sc, Dim::NONE);
-                                changed |= expr_field(ui, "Spacing", spacing, sc, Dim::LENGTH);
-                            }
-                            PatternKind::Circular { axis, count, angle } => {
-                                changed |= axis_ui(ui, axis, &mut d.field);
-                                changed |= expr_field(ui, "Count", count, sc, Dim::NONE);
-                                changed |= expr_field(ui, "Total angle", angle, sc, Dim::ANGLE);
-                            }
-                        }
+                        changed |= pattern_kind_ui(ui, pk, &mut d.field, sc);
                         changed |= ui.checkbox(join, "Join to original").changed();
+                    }
+                    FeatureKind::FeaturePattern { feature, body, kind: pk } => {
+                        // earlier features of the timeline, by name
+                        let earlier: Vec<(FeatureId, String)> = self
+                            .doc
+                            .active()
+                            .iter()
+                            .take_while(|f| Some(f.id) != d.edit)
+                            .filter(|f| !matches!(f.kind, FeatureKind::Sketch { .. }))
+                            .map(|f| (f.id, format!("{} ({})", f.name, f.kind.type_name())))
+                            .collect();
+                        let cur = earlier.iter().find(|(i, _)| i == feature).map(|(_, n)| n.clone()).unwrap_or_else(|| feature.to_string());
+                        ui.horizontal(|ui| {
+                            ui.label("Feature");
+                            egui::ComboBox::from_id_salt("featpattern-src").selected_text(cur).show_ui(ui, |ui| {
+                                for (id, n) in &earlier {
+                                    changed |= ui.selectable_value(feature, *id, n).changed();
+                                }
+                            });
+                        });
+                        field_btn(ui, Field::Body, format!("Body: {}", body_label(body)), &mut d);
+                        changed |= pattern_kind_ui(ui, pk, &mut d.field, sc);
+                        ui.label(RichText::new("Repeats the material the feature added and removed.").weak().small());
                     }
                     FeatureKind::ConstructionPlane { base, offset } => {
                         changed |= plane_ui(ui, base, &mut d.field);
@@ -4168,6 +4179,7 @@ impl App {
                 "pattern",
                 "Linear or circular pattern of bodies",
             ));
+            picked = picked.or(tool(ui, "Feature Pattern", "featpattern", "Repeat what a feature did (a cut, boss or hole) along a pattern"));
             picked = picked.or(tool(ui, "Plane", "plane", "Offset construction plane"));
             ui.separator();
             for (l, k, t) in [
@@ -4504,6 +4516,36 @@ impl App {
             }
         });
     }
+}
+
+fn pattern_kind_ui(ui: &mut egui::Ui, pk: &mut PatternKind, field: &mut Field, sc: Option<&Scene>) -> bool {
+    use construct_params::Dim;
+    let mut changed = false;
+    let mut circ = matches!(pk, PatternKind::Circular { .. });
+    ui.horizontal(|ui| {
+        changed |= ui.selectable_value(&mut circ, false, "Linear").changed();
+        changed |= ui.selectable_value(&mut circ, true, "Circular").changed();
+    });
+    if circ != matches!(pk, PatternKind::Circular { .. }) {
+        *pk = if circ {
+            PatternKind::Circular { axis: AxisRef::Origin(OriginAxis::Z), count: "6".into(), angle: "360 deg".into() }
+        } else {
+            PatternKind::Linear { axis: AxisRef::Origin(OriginAxis::X), count: "3".into(), spacing: "30 mm".into() }
+        };
+    }
+    match pk {
+        PatternKind::Linear { axis, count, spacing } => {
+            changed |= axis_ui(ui, axis, field);
+            changed |= expr_field(ui, "Count", count, sc, Dim::NONE);
+            changed |= expr_field(ui, "Spacing", spacing, sc, Dim::LENGTH);
+        }
+        PatternKind::Circular { axis, count, angle } => {
+            changed |= axis_ui(ui, axis, field);
+            changed |= expr_field(ui, "Count", count, sc, Dim::NONE);
+            changed |= expr_field(ui, "Total angle", angle, sc, Dim::ANGLE);
+        }
+    }
+    changed
 }
 
 fn sketch_combo(ui: &mut egui::Ui, sketch: &mut FeatureId, list: &[(FeatureId, String)]) -> bool {

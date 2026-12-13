@@ -600,7 +600,7 @@ fn for_each_expr_mut(kind: &mut FeatureKind, f: &mut dyn FnMut(&mut String)) {
             translate.iter_mut().for_each(&mut *f);
             f(angle);
         }
-        FeatureKind::Pattern { kind, .. } => match kind {
+        FeatureKind::Pattern { kind, .. } | FeatureKind::FeaturePattern { kind, .. } => match kind {
             PatternKind::Linear { count, spacing, .. } => {
                 f(count);
                 f(spacing);

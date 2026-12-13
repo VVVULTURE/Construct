@@ -20,6 +20,7 @@ Every push to `main` publishes a GitHub Release, versioned `<crate version>.<bui
 * Pipe (solid or hollow) and Rib.
 * Physical materials (23 with densities): mass and inertia tensor in the inspector.
 
+* Feature Pattern: repeat what a feature (cut, boss, hole) did to a body along a linear or circular pattern.
 * Components: bodies that move together in joints and constraints and count as one BOM part (`construct component`, MCP `set_components`).
 * Milling stock simulation: gouge and leftover-material check (`construct mill` reports it; app "Simulate stock").
 * Automatic print orientation (`construct slice --orient auto`, app Make panel).

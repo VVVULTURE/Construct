@@ -505,6 +505,13 @@ pub enum FeatureKind {
         kind: PatternKind,
         join: bool,
     },
+    /// Repeats what an earlier feature did to a body (the material it added and removed)
+    /// along a linear or circular pattern.
+    FeaturePattern {
+        feature: FeatureId,
+        body: BodyId,
+        kind: PatternKind,
+    },
     /// Holes at sketch points, drilled against the sketch plane's normal.
     Hole {
         sketch: FeatureId,
@@ -772,6 +779,7 @@ impl FeatureKind {
             FeatureKind::Move { .. } => "Move",
             FeatureKind::Mirror { .. } => "Mirror",
             FeatureKind::Pattern { .. } => "Pattern",
+            FeatureKind::FeaturePattern { .. } => "Feature Pattern",
             FeatureKind::Hole { .. } => "Hole",
             FeatureKind::Draft { .. } => "Draft",
             FeatureKind::Loft { .. } => "Loft",
@@ -915,7 +923,7 @@ impl FeatureKind {
                 v.extend(translate.iter().map(|s| s.as_str()));
                 v.push(angle);
             }
-            FeatureKind::Pattern { kind, .. } => match kind {
+            FeatureKind::Pattern { kind, .. } | FeatureKind::FeaturePattern { kind, .. } => match kind {
                 PatternKind::Linear { count, spacing, .. } => v.extend([count.as_str(), spacing]),
                 PatternKind::Circular { count, angle, .. } => v.extend([count.as_str(), angle]),
             },
@@ -1037,6 +1045,13 @@ impl FeatureKind {
             FeatureKind::Hole { sketch, targets, .. } => {
                 d.insert(*sketch);
                 d.extend(targets.iter().map(|b| b.0));
+            }
+            FeatureKind::FeaturePattern { feature, body, kind } => {
+                d.insert(*feature);
+                d.insert(body.0);
+                match kind {
+                    PatternKind::Linear { axis: a, .. } | PatternKind::Circular { axis: a, .. } => axis(a, &mut d),
+                }
             }
             FeatureKind::Draft { faces, plane: p, .. } => {
                 d.extend(faces.iter().map(|f| f.body.0));

@@ -1535,3 +1535,44 @@ fn assembly_constraints_seat_a_pin_in_a_hole() {
     let s = eng.recompute(&doc);
     assert!(s.status[&con].errors.iter().any(|e| e.contains("cannot all hold")), "{:?}", s.status[&con]);
 }
+
+#[test]
+fn feature_pattern_repeats_a_cut_and_a_boss() {
+    let mut doc = Document::new("feature pattern");
+    let mut h = History::new();
+    let plate = add(&mut doc, &mut h, bx("100", "40", "10", ["0", "0", "0"]));
+    let body = BodyId(plate, 0);
+    let with = |k: FeatureKind, op: BodyOp| match k {
+        FeatureKind::Primitive { kind, plane, origin, .. } => FeatureKind::Primitive { kind, plane, origin, op, targets: vec![body] },
+        _ => unreachable!(),
+    };
+    // a 10 × 10 × 4 pocket at x 5..15, then a 6 × 6 × 5 boss at x 5..11 on the far side
+    let pocket = add(&mut doc, &mut h, with(bx("10", "10", "4", ["5", "5", "6"]), BodyOp::Cut));
+    let boss = add(&mut doc, &mut h, with(bx("6", "6", "5", ["5", "28", "10"]), BodyOp::Join));
+    let lin = |count: &str, spacing: &str| PatternKind::Linear { axis: AxisRef::Origin(OriginAxis::X), count: count.into(), spacing: spacing.into() };
+    let pp = add(&mut doc, &mut h, FeatureKind::FeaturePattern { feature: pocket, body, kind: lin("4", "20 mm") });
+    let bp = add(&mut doc, &mut h, FeatureKind::FeaturePattern { feature: boss, body, kind: lin("3", "30") });
+    let mut e = engine();
+    let s = e.recompute(&doc);
+    assert_eq!(s.errors(), 0, "{:?}", s.status);
+    // 40000 − 4 pockets of 400 + 3 bosses of 180
+    let v = volume(&s, body);
+    assert!((v - (40000.0 - 1600.0 + 540.0)).abs() < 1e-6, "{v}");
+    let m = solid(&s, body);
+    assert!((m.bbox_max.z - 15.0).abs() < 1e-3, "{}", m.bbox_max.z);
+    // the plate grows: the pattern follows the edit (count is an expression)
+    let mut h2 = History::new();
+    let Some(f) = doc.feature(pp).cloned() else { panic!() };
+    let FeatureKind::FeaturePattern { feature, body: b, .. } = f.kind else { panic!() };
+    h2.apply(&mut doc, &Command::EditFeature { id: pp, kind: FeatureKind::FeaturePattern { feature, body: b, kind: lin("2", "20") } }).unwrap();
+    let s = e.recompute(&doc);
+    assert!((volume(&s, body) - (40000.0 - 800.0 + 540.0)).abs() < 1e-6);
+    // a pattern of a later feature, or one that changed nothing, is an error
+    let bad = add(&mut doc, &mut h2, FeatureKind::FeaturePattern { feature: bp, body, kind: lin("2", "20") });
+    let s = e.recompute(&doc);
+    assert!(s.status[&bad].errors.is_empty(), "patterning a pattern works: {:?}", s.status[&bad]);
+    let other = add(&mut doc, &mut h2, bx("5", "5", "5", ["200", "0", "0"]));
+    let none = add(&mut doc, &mut h2, FeatureKind::FeaturePattern { feature: other, body, kind: lin("2", "20") });
+    let s = e.recompute(&doc);
+    assert!(!s.status[&none].errors.is_empty());
+}

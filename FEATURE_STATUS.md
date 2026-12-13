@@ -83,7 +83,7 @@ Last updated 2026-12-13, Construct 0.1.0.
 | SO-16 | Combine | 2 | Critical | **Tested** | Join/cut/intersect bodies, keep tools option (tested). |
 | SO-17 | Split body, split face, silhouette split | 2 | Important | **Partially supported** | Split body by a plane (tested: pieces add up to the original). No split by face/surface, split face or silhouette split. |
 | SO-18 | Boundary fill | 3 | Advanced | **Not started** |  |
-| SO-19 | Patterns | 2 | Essential | **Partially supported** | Linear and circular patterns of bodies (tested). No feature, face or path patterns. |
+| SO-19 | Patterns | 2 | Essential | **Partially supported** | Linear and circular patterns of bodies; Feature Pattern repeats the material an earlier feature added and removed (tested exact: 4 pockets + 3 bosses, follows count edits, refuses a feature that changed nothing). App, MCP. No face or path patterns, no per-instance suppression. |
 | SO-20 | Mirror | 2 | Essential | **Partially supported** | Mirror bodies across planes (tested). No feature/face mirror. |
 | SO-21 | Scale, move, align | 2 | Essential | **Partially supported** | Move/rotate bodies and uniform scale about a point (tested, volume ×k³). No non-uniform scale or align. |
 | SO-22 | Press Pull, offset face, replace face, delete face | 3 | Essential | **Partially supported** | Press Pull / offset face and delete face with healing (tested). No replace face. |
