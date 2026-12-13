@@ -1,0 +1,772 @@
+//! In-viewport sketch editing.
+
+use crate::camera::Camera;
+use construct_geom::Frame3;
+use construct_model::FeatureId;
+use construct_params::{Dim, Evaluated};
+use construct_sketch::{Geom, Id, Kind, SCurve, Sketch2d, SolveReport, SolveStatus, solve};
+use egui::{Color32, Pos2, Stroke};
+use glam::{DVec2, DVec3};
+use std::collections::BTreeSet;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Tool {
+    Select,
+    Line,
+    Rectangle,
+    Circle,
+    Arc,
+    Point,
+}
+
+impl Tool {
+    pub const ALL: [(Tool, &'static str, &'static str); 6] = [
+        (Tool::Select, "Select", "S"),
+        (Tool::Line, "Line", "L"),
+        (Tool::Rectangle, "Rectangle", "R"),
+        (Tool::Circle, "Circle", "C"),
+        (Tool::Arc, "Arc", "A"),
+        (Tool::Point, "Point", "P"),
+    ];
+}
+
+pub struct SketchEdit {
+    pub fid: FeatureId,
+    pub original: Sketch2d,
+    pub sketch: Sketch2d,
+    pub frame: Frame3,
+    pub frame_exact: bool,
+    pub tool: Tool,
+    pub chain: Option<Id>,
+    pub clicks: Vec<[f64; 2]>,
+    pub snap_ids: Vec<Option<Id>>,
+    pub sel: BTreeSet<Id>,
+    pub drag: Option<Id>,
+    pub dim_edit: Option<(Id, String)>,
+    pub report: Option<SolveReport>,
+    pub message: Option<String>,
+    pub is_new: bool,
+}
+
+pub const SNAP_PX: f64 = 9.0;
+
+fn eval_fn(ev: &Evaluated) -> impl Fn(&str, bool) -> Result<f64, String> + '_ {
+    move |t: &str, angle: bool| ev.eval_field(t, if angle { Dim::ANGLE } else { Dim::LENGTH }).map_err(|e| e.to_string())
+}
+
+pub fn fmt_len(v: f64) -> String {
+    let s = format!("{v:.4}");
+    let s = s.trim_end_matches('0').trim_end_matches('.');
+    format!("{s} mm")
+}
+
+impl SketchEdit {
+    pub fn new(fid: FeatureId, sketch: Sketch2d, frame: Frame3, exact: bool, is_new: bool) -> Self {
+        SketchEdit {
+            fid,
+            original: sketch.clone(),
+            sketch,
+            frame,
+            frame_exact: exact,
+            tool: if is_new { Tool::Line } else { Tool::Select },
+            chain: None,
+            clicks: vec![],
+            snap_ids: vec![],
+            sel: BTreeSet::new(),
+            drag: None,
+            dim_edit: None,
+            report: None,
+            message: None,
+            is_new,
+        }
+    }
+
+    pub fn solve(&mut self, ev: &Evaluated) {
+        let f = eval_fn(ev);
+        self.report = Some(solve::solve(&mut self.sketch, &f));
+    }
+
+    pub fn changed(&self) -> bool {
+        self.sketch != self.original
+    }
+
+    pub fn to_screen(&self, cam: &Camera, size: DVec2, origin: Pos2, p: [f64; 2]) -> Option<Pos2> {
+        let w = self.frame.to_world(DVec2::new(p[0], p[1]));
+        cam.project(w, size).map(|s| Pos2::new(origin.x + s.x as f32, origin.y + s.y as f32))
+    }
+
+    /// The cursor on the sketch plane.
+    pub fn to_plane(&self, cam: &Camera, size: DVec2, px: DVec2) -> Option<[f64; 2]> {
+        let (o, d) = cam.ray(px, size);
+        let n = self.frame.z();
+        let den = d.dot(n);
+        if den.abs() < 1e-9 {
+            return None;
+        }
+        let t = (self.frame.origin - o).dot(n) / den;
+        let p = self.frame.to_local(o + d * t);
+        Some([p.x, p.y])
+    }
+
+    fn nearest_point(&self, cam: &Camera, size: DVec2, px: DVec2) -> Option<Id> {
+        let mut best: Option<(f64, Id)> = None;
+        for p in &self.sketch.points {
+            let w = self.frame.to_world(DVec2::new(p.x, p.y));
+            if let Some(s) = cam.project(w, size) {
+                let d = (s - px).length();
+                if d < SNAP_PX && best.is_none_or(|(bd, _)| d < bd) {
+                    best = Some((d, p.id));
+                }
+            }
+        }
+        best.map(|(_, id)| id)
+    }
+
+    fn curve_px_dist(&self, cam: &Camera, size: DVec2, px: DVec2, c: &SCurve) -> f64 {
+        let pts = self.curve_poly(c);
+        let mut best = f64::INFINITY;
+        let proj: Vec<Option<DVec2>> = pts.iter().map(|p| cam.project(self.frame.to_world(DVec2::new(p[0], p[1])), size)).collect();
+        for w in proj.windows(2) {
+            if let (Some(a), Some(b)) = (w[0], w[1]) {
+                let ab = b - a;
+                let t = if ab.length_squared() > 0.0 { ((px - a).dot(ab) / ab.length_squared()).clamp(0.0, 1.0) } else { 0.0 };
+                best = best.min((a + ab * t - px).length());
+            }
+        }
+        best
+    }
+
+    pub fn curve_poly(&self, c: &SCurve) -> Vec<[f64; 2]> {
+        let s = &self.sketch;
+        match c.geom {
+            Geom::Line { a, b } => vec![s.pos(a).unwrap_or_default(), s.pos(b).unwrap_or_default()],
+            Geom::Circle { c: cc, r } => {
+                let p = s.pos(cc).unwrap_or_default();
+                (0..=72).map(|i| {
+                    let t = i as f64 / 72.0 * std::f64::consts::TAU;
+                    [p[0] + r * t.cos(), p[1] + r * t.sin()]
+                }).collect()
+            }
+            Geom::Arc { c: cc, a, b } => {
+                let (pc, pa, pb) = (s.pos(cc).unwrap_or_default(), s.pos(a).unwrap_or_default(), s.pos(b).unwrap_or_default());
+                let r = ((pa[0] - pc[0]).powi(2) + (pa[1] - pc[1]).powi(2)).sqrt();
+                let t0 = (pa[1] - pc[1]).atan2(pa[0] - pc[0]);
+                let mut t1 = (pb[1] - pc[1]).atan2(pb[0] - pc[0]);
+                while t1 <= t0 {
+                    t1 += std::f64::consts::TAU;
+                }
+                let n = (((t1 - t0) / std::f64::consts::TAU) * 72.0).ceil().max(4.0) as usize;
+                (0..=n).map(|i| {
+                    let t = t0 + (t1 - t0) * i as f64 / n as f64;
+                    [pc[0] + r * t.cos(), pc[1] + r * t.sin()]
+                }).collect()
+            }
+        }
+    }
+
+    fn pick(&self, cam: &Camera, size: DVec2, px: DVec2) -> Option<Id> {
+        if let Some(p) = self.nearest_point(cam, size, px) {
+            return Some(p);
+        }
+        let mut best: Option<(f64, Id)> = None;
+        for c in &self.sketch.curves {
+            let d = self.curve_px_dist(cam, size, px, c);
+            if d < SNAP_PX && best.is_none_or(|(bd, _)| d < bd) {
+                best = Some((d, c.id));
+            }
+        }
+        best.map(|(_, id)| id)
+    }
+
+    fn point_at(&mut self, snap: Option<Id>, p: [f64; 2]) -> Id {
+        snap.unwrap_or_else(|| self.sketch.add_point(p[0], p[1]))
+    }
+
+    /// Handles a click on the sketch plane. Returns true when the sketch changed.
+    pub fn click(&mut self, cam: &Camera, size: DVec2, px: DVec2, shift: bool, ev: &Evaluated) -> bool {
+        let Some(p) = self.to_plane(cam, size, px) else { return false };
+        let snap = self.nearest_point(cam, size, px);
+        let sp = snap.and_then(|id| self.sketch.pos(id)).unwrap_or(p);
+        match self.tool {
+            Tool::Select => {
+                match self.pick(cam, size, px) {
+                    Some(id) => {
+                        if !shift {
+                            self.sel.clear();
+                        }
+                        if !self.sel.remove(&id) {
+                            self.sel.insert(id);
+                        }
+                    }
+                    None if !shift => self.sel.clear(),
+                    None => {}
+                }
+                false
+            }
+            Tool::Point => {
+                if snap.is_none() {
+                    self.sketch.add_point(p[0], p[1]);
+                    return true;
+                }
+                false
+            }
+            Tool::Line => {
+                match self.chain {
+                    None => {
+                        let id = self.point_at(snap, sp);
+                        self.chain = Some(id);
+                        snap.is_none()
+                    }
+                    Some(start) => {
+                        if Some(start) == snap {
+                            return false;
+                        }
+                        let a = self.sketch.pos(start).unwrap_or_default();
+                        let mut q = sp;
+                        let (dx, dy) = (q[0] - a[0], q[1] - a[1]);
+                        let horiz = snap.is_none() && dy.abs() < dx.abs() * 0.05;
+                        let vert = snap.is_none() && dx.abs() < dy.abs() * 0.05;
+                        if horiz {
+                            q[1] = a[1];
+                        }
+                        if vert {
+                            q[0] = a[0];
+                        }
+                        let b = self.point_at(snap, q);
+                        let l = self.sketch.add_line(start, b);
+                        if horiz {
+                            self.sketch.constrain(Kind::Horizontal(l));
+                        } else if vert {
+                            self.sketch.constrain(Kind::Vertical(l));
+                        }
+                        // Closing onto an existing point ends the chain.
+                        self.chain = if snap.is_some() { None } else { Some(b) };
+                        self.solve(ev);
+                        true
+                    }
+                }
+            }
+            Tool::Rectangle | Tool::Circle => {
+                self.clicks.push(sp);
+                self.snap_ids.push(snap);
+                if self.clicks.len() < 2 {
+                    return false;
+                }
+                let (p0, p1) = (self.clicks[0], self.clicks[1]);
+                let s0 = self.snap_ids[0];
+                self.clicks.clear();
+                self.snap_ids.clear();
+                if self.tool == Tool::Rectangle {
+                    if (p1[0] - p0[0]).abs() < 1e-6 || (p1[1] - p0[1]).abs() < 1e-6 {
+                        self.message = Some("a rectangle needs a width and a height".into());
+                        return false;
+                    }
+                    let lines = self.sketch.add_rectangle(p0, p1);
+                    if let Some(s0) = s0
+                        && let Some(Geom::Line { a, .. }) = self.sketch.curve(lines[0]).map(|c| c.geom.clone())
+                    {
+                        self.sketch.constrain(Kind::Coincident(a, s0));
+                    }
+                } else {
+                    let r = ((p1[0] - p0[0]).powi(2) + (p1[1] - p0[1]).powi(2)).sqrt();
+                    if r < 1e-6 {
+                        return false;
+                    }
+                    let (cid, center) = self.sketch.add_circle(p0, r);
+                    if let Some(s0) = s0 {
+                        // reuse the snapped point as the centre
+                        if let Some(c) = self.sketch.curves.iter_mut().find(|c| c.id == cid) {
+                            c.geom = Geom::Circle { c: s0, r };
+                        }
+                        self.sketch.delete(&[center]);
+                    }
+                }
+                self.solve(ev);
+                true
+            }
+            Tool::Arc => {
+                self.clicks.push(sp);
+                self.snap_ids.push(snap);
+                if self.clicks.len() < 3 {
+                    return false;
+                }
+                let (c, a, b) = (self.clicks[0], self.clicks[1], self.clicks[2]);
+                let ids = std::mem::take(&mut self.snap_ids);
+                self.clicks.clear();
+                let r = ((a[0] - c[0]).powi(2) + (a[1] - c[1]).powi(2)).sqrt();
+                if r < 1e-6 {
+                    return false;
+                }
+                let a0 = (a[1] - c[1]).atan2(a[0] - c[0]);
+                let a1 = (b[1] - c[1]).atan2(b[0] - c[0]);
+                let id = self.sketch.add_arc(c, r, a0, a1);
+                if let Some(Geom::Arc { c: pc, a: pa, b: pb }) = self.sketch.curve(id).map(|c| c.geom.clone()) {
+                    for (new, snapped) in [(pc, ids[0]), (pa, ids[1]), (pb, ids[2])] {
+                        if let Some(s) = snapped {
+                            self.sketch.constrain(Kind::Coincident(new, s));
+                        }
+                    }
+                }
+                self.solve(ev);
+                true
+            }
+        }
+    }
+
+    pub fn begin_drag(&mut self, cam: &Camera, size: DVec2, px: DVec2) {
+        if self.tool == Tool::Select {
+            self.drag = self.nearest_point(cam, size, px);
+        }
+    }
+
+    pub fn drag_to(&mut self, cam: &Camera, size: DVec2, px: DVec2, ev: &Evaluated) -> bool {
+        let Some(id) = self.drag else { return false };
+        let Some(p) = self.to_plane(cam, size, px) else { return false };
+        let f = eval_fn(ev);
+        self.report = Some(solve::solve_drag(&mut self.sketch, &f, id, p));
+        true
+    }
+
+    pub fn escape(&mut self) -> bool {
+        let busy = self.chain.is_some() || !self.clicks.is_empty() || self.dim_edit.is_some();
+        self.chain = None;
+        self.clicks.clear();
+        self.snap_ids.clear();
+        self.dim_edit = None;
+        if !busy {
+            if self.tool != Tool::Select {
+                self.tool = Tool::Select;
+                return true;
+            }
+            if !self.sel.is_empty() {
+                self.sel.clear();
+                return true;
+            }
+            return false;
+        }
+        true
+    }
+
+    fn sel_split(&self) -> (Vec<Id>, Vec<Id>, Vec<Id>) {
+        let mut pts = vec![];
+        let mut curves = vec![];
+        let mut cons = vec![];
+        for id in &self.sel {
+            if self.sketch.point(*id).is_some() {
+                pts.push(*id);
+            } else if self.sketch.curve(*id).is_some() {
+                curves.push(*id);
+            } else if self.sketch.constraint(*id).is_some() {
+                cons.push(*id);
+            }
+        }
+        (pts, curves, cons)
+    }
+
+    fn is_line(&self, id: Id) -> bool {
+        matches!(self.sketch.curve(id).map(|c| &c.geom), Some(Geom::Line { .. }))
+    }
+    fn is_round(&self, id: Id) -> bool {
+        matches!(self.sketch.curve(id).map(|c| &c.geom), Some(Geom::Circle { .. } | Geom::Arc { .. }))
+    }
+
+    /// Constraint buttons available for the current selection.
+    pub fn constraint_options(&self) -> Vec<(&'static str, Kind)> {
+        let (p, c, _) = self.sel_split();
+        let mut v = Vec::new();
+        match (p.len(), c.len()) {
+            (2, 0) => {
+                v.push(("Coincident", Kind::Coincident(p[0], p[1])));
+                v.push(("Horizontal", Kind::HorizontalPoints(p[0], p[1])));
+                v.push(("Vertical", Kind::VerticalPoints(p[0], p[1])));
+            }
+            (1, 1) => {
+                v.push(("On curve", Kind::PointOnCurve(p[0], c[0])));
+                if self.is_line(c[0]) {
+                    v.push(("Midpoint", Kind::Midpoint(p[0], c[0])));
+                }
+            }
+            (2, 1) if self.is_line(c[0]) => v.push(("Symmetric", Kind::Symmetric(p[0], p[1], c[0]))),
+            (0, 1) if self.is_line(c[0]) => {
+                v.push(("Horizontal", Kind::Horizontal(c[0])));
+                v.push(("Vertical", Kind::Vertical(c[0])));
+            }
+            (0, 2) => {
+                let (a, b) = (c[0], c[1]);
+                if self.is_line(a) && self.is_line(b) {
+                    v.push(("Parallel", Kind::Parallel(a, b)));
+                    v.push(("Perpendicular", Kind::Perpendicular(a, b)));
+                    v.push(("Equal", Kind::Equal(a, b)));
+                }
+                if self.is_round(a) && self.is_round(b) {
+                    v.push(("Concentric", Kind::Concentric(a, b)));
+                    v.push(("Equal", Kind::Equal(a, b)));
+                }
+                if self.is_round(a) || self.is_round(b) {
+                    v.push(("Tangent", Kind::Tangent(a, b)));
+                }
+            }
+            _ => {}
+        }
+        v
+    }
+
+    /// The dimension for the current selection, with its current value as text.
+    pub fn dimension_option(&self) -> Option<Kind> {
+        let (p, c, _) = self.sel_split();
+        let s = &self.sketch;
+        let len = |k: &Kind| s.measure(k).map(fmt_len).unwrap_or_else(|| "10 mm".into());
+        Some(match (p.len(), c.len()) {
+            (0, 1) => match s.curve(c[0])?.geom {
+                Geom::Line { .. } => {
+                    let k = Kind::Length { l: c[0], value: String::new() };
+                    Kind::Length { l: c[0], value: len(&k) }
+                }
+                Geom::Circle { .. } => {
+                    let k = Kind::Diameter { c: c[0], value: String::new() };
+                    Kind::Diameter { c: c[0], value: len(&k) }
+                }
+                Geom::Arc { .. } => {
+                    let k = Kind::Radius { c: c[0], value: String::new() };
+                    Kind::Radius { c: c[0], value: len(&k) }
+                }
+            },
+            (2, 0) => {
+                let k = Kind::Distance { a: p[0], b: p[1], value: String::new() };
+                Kind::Distance { a: p[0], b: p[1], value: len(&k) }
+            }
+            (1, 1) if self.is_line(c[0]) => {
+                let k = Kind::PointLineDistance { p: p[0], l: c[0], value: String::new() };
+                Kind::PointLineDistance { p: p[0], l: c[0], value: len(&k) }
+            }
+            (0, 2) if self.is_line(c[0]) && self.is_line(c[1]) => {
+                let k = Kind::Angle { l1: c[0], l2: c[1], value: String::new() };
+                let v = s.measure(&k).map(|a| format!("{:.3} deg", a.to_degrees())).unwrap_or_else(|| "90 deg".into());
+                Kind::Angle { l1: c[0], l2: c[1], value: v }
+            }
+            _ => return None,
+        })
+    }
+
+    pub fn add_constraint(&mut self, k: Kind, ev: &Evaluated) -> Id {
+        let id = self.sketch.constrain(k);
+        self.solve(ev);
+        if let Some(r) = &self.report
+            && r.status == SolveStatus::Conflicting
+        {
+            self.message = Some("that constraint conflicts with the existing ones; undo it with Delete".into());
+        }
+        id
+    }
+
+    pub fn toggle_construction(&mut self) -> bool {
+        let (_, c, _) = self.sel_split();
+        for id in &c {
+            if let Some(cv) = self.sketch.curves.iter_mut().find(|x| x.id == *id) {
+                cv.construction = !cv.construction;
+            }
+        }
+        !c.is_empty()
+    }
+
+    pub fn toggle_fix(&mut self, ev: &Evaluated) -> bool {
+        let (p, _, _) = self.sel_split();
+        for id in &p {
+            if let Some(pt) = self.sketch.point_mut(*id) {
+                pt.fixed = !pt.fixed;
+            }
+        }
+        self.solve(ev);
+        !p.is_empty()
+    }
+
+    pub fn delete_selection(&mut self, ev: &Evaluated) -> bool {
+        if self.sel.is_empty() {
+            return false;
+        }
+        let ids: Vec<Id> = self.sel.iter().copied().collect();
+        self.sketch.delete(&ids);
+        self.sel.clear();
+        self.solve(ev);
+        true
+    }
+
+    /// Draws the sketch over the viewport.
+    pub fn draw(&self, painter: &egui::Painter, cam: &Camera, size: DVec2, origin: Pos2, hover: Option<DVec2>) {
+        let determined = self.report.as_ref().map(|r| r.determined_points.clone()).unwrap_or_default();
+        let s = &self.sketch;
+        let conflicting: BTreeSet<Id> = self.report.as_ref().map(|r| r.conflicting.iter().copied().collect()).unwrap_or_default();
+        // plane outline and axes
+        let axis = |d: DVec3, col: Color32| {
+            let a = cam.project(self.frame.origin - d * 1e4, size);
+            let b = cam.project(self.frame.origin + d * 1e4, size);
+            if let (Some(a), Some(b)) = (a, b) {
+                painter.line_segment([origin + egui::vec2(a.x as f32, a.y as f32), origin + egui::vec2(b.x as f32, b.y as f32)], Stroke::new(1.0, col));
+            }
+        };
+        axis(self.frame.x, Color32::from_rgba_unmultiplied(220, 80, 80, 90));
+        axis(self.frame.y, Color32::from_rgba_unmultiplied(80, 200, 80, 90));
+        for c in &s.curves {
+            let pts: Vec<Pos2> = self.curve_poly(c).iter().filter_map(|p| self.to_screen(cam, size, origin, *p)).collect();
+            let done = crate::sketcher::curve_points(&c.geom).iter().all(|p| determined.contains(p));
+            let col = if self.sel.contains(&c.id) {
+                Color32::from_rgb(255, 170, 40)
+            } else if c.construction {
+                Color32::from_rgb(220, 140, 60)
+            } else if done {
+                Color32::from_rgb(235, 235, 235)
+            } else {
+                Color32::from_rgb(90, 170, 255)
+            };
+            if c.construction {
+                for w in pts.windows(2).step_by(2) {
+                    painter.line_segment([w[0], w[1]], Stroke::new(1.0, col));
+                }
+            } else {
+                painter.line(pts, Stroke::new(2.0, col));
+            }
+        }
+        for p in &s.points {
+            if let Some(q) = self.to_screen(cam, size, origin, [p.x, p.y]) {
+                let col = if self.sel.contains(&p.id) {
+                    Color32::from_rgb(255, 170, 40)
+                } else if p.fixed {
+                    Color32::from_rgb(255, 90, 90)
+                } else if determined.contains(&p.id) {
+                    Color32::WHITE
+                } else {
+                    Color32::from_rgb(90, 170, 255)
+                };
+                painter.circle_filled(q, 3.0, col);
+            }
+        }
+        // constraints: dimension values and glyphs
+        for c in &s.constraints {
+            let refs = c.kind.refs();
+            let mid = {
+                let mut acc = [0.0, 0.0];
+                let mut n = 0.0;
+                for r in &refs {
+                    let pts: Vec<[f64; 2]> = if let Some(p) = s.pos(*r) { vec![p] } else if let Some(cv) = s.curve(*r) { let v = self.curve_poly(cv); vec![v[v.len() / 2]] } else { vec![] };
+                    for p in pts {
+                        acc[0] += p[0];
+                        acc[1] += p[1];
+                        n += 1.0;
+                    }
+                }
+                if n == 0.0 { continue } else { [acc[0] / n, acc[1] / n] }
+            };
+            let Some(q) = self.to_screen(cam, size, origin, mid) else { continue };
+            let selected = self.sel.contains(&c.id);
+            let bad = conflicting.contains(&c.id);
+            let col = if bad { Color32::from_rgb(255, 80, 80) } else if selected { Color32::from_rgb(255, 170, 40) } else if c.kind.is_dimension() { Color32::from_rgb(250, 230, 120) } else { Color32::from_rgb(160, 160, 170) };
+            let text = match c.kind.value_text() {
+                Some(v) => v.to_string(),
+                None => glyph(&c.kind).to_string(),
+            };
+            let off = if c.kind.is_dimension() { egui::vec2(0.0, -12.0) } else { egui::vec2(8.0, 8.0) };
+            painter.text(q + off, egui::Align2::CENTER_CENTER, text, egui::FontId::proportional(if c.kind.is_dimension() { 13.0 } else { 11.0 }), col);
+        }
+        // tool preview
+        if let Some(h) = hover
+            && let Some(p) = self.to_plane(cam, size, h)
+        {
+            let snap = self.nearest_point(cam, size, h);
+            if let Some(sid) = snap
+                && let Some(sp) = s.pos(sid)
+                && let Some(q) = self.to_screen(cam, size, origin, sp)
+            {
+                painter.circle_stroke(q, 7.0, Stroke::new(1.5, Color32::from_rgb(255, 220, 80)));
+            }
+            let pv = Stroke::new(1.0, Color32::from_rgb(150, 200, 255));
+            let scr = |p: [f64; 2]| self.to_screen(cam, size, origin, p);
+            match self.tool {
+                Tool::Line => {
+                    if let Some(st) = self.chain.and_then(|c| s.pos(c))
+                        && let (Some(a), Some(b)) = (scr(st), scr(p))
+                    {
+                        painter.line_segment([a, b], pv);
+                        let l = ((p[0] - st[0]).powi(2) + (p[1] - st[1]).powi(2)).sqrt();
+                        painter.text(b + egui::vec2(12.0, 12.0), egui::Align2::LEFT_TOP, fmt_len(l), egui::FontId::proportional(12.0), Color32::LIGHT_GRAY);
+                    }
+                }
+                Tool::Rectangle if self.clicks.len() == 1 => {
+                    let a = self.clicks[0];
+                    let c = [[a[0], a[1]], [p[0], a[1]], [p[0], p[1]], [a[0], p[1]], [a[0], a[1]]];
+                    let pts: Vec<Pos2> = c.iter().filter_map(|q| scr(*q)).collect();
+                    painter.line(pts, pv);
+                }
+                Tool::Circle if self.clicks.len() == 1 => {
+                    let c = self.clicks[0];
+                    let r = ((p[0] - c[0]).powi(2) + (p[1] - c[1]).powi(2)).sqrt();
+                    let pts: Vec<Pos2> = (0..=64).filter_map(|i| {
+                        let t = i as f64 / 64.0 * std::f64::consts::TAU;
+                        scr([c[0] + r * t.cos(), c[1] + r * t.sin()])
+                    }).collect();
+                    painter.line(pts, pv);
+                    if let Some(b) = scr(p) {
+                        painter.text(b + egui::vec2(12.0, 12.0), egui::Align2::LEFT_TOP, format!("D {}", fmt_len(2.0 * r)), egui::FontId::proportional(12.0), Color32::LIGHT_GRAY);
+                    }
+                }
+                Tool::Arc if !self.clicks.is_empty() => {
+                    let c = self.clicks[0];
+                    if let (Some(a), Some(b)) = (scr(c), scr(if self.clicks.len() > 1 { self.clicks[1] } else { p })) {
+                        painter.line_segment([a, b], pv);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
+pub fn curve_points(g: &Geom) -> Vec<Id> {
+    construct_sketch::curve_points(g)
+}
+
+pub fn glyph(k: &Kind) -> &'static str {
+    match k {
+        Kind::Coincident(..) => "C",
+        Kind::PointOnCurve(..) => "On",
+        Kind::Horizontal(_) | Kind::HorizontalPoints(..) => "H",
+        Kind::Vertical(_) | Kind::VerticalPoints(..) => "V",
+        Kind::Parallel(..) => "//",
+        Kind::Perpendicular(..) => "Perp",
+        Kind::Tangent(..) => "T",
+        Kind::Equal(..) => "=",
+        Kind::Concentric(..) => "Conc",
+        Kind::Midpoint(..) => "M",
+        Kind::Symmetric(..) => "S",
+        _ => "",
+    }
+}
+
+/// Picks a constraint label under the cursor (for selecting/editing dimensions).
+pub fn pick_constraint(se: &SketchEdit, cam: &Camera, size: DVec2, px: DVec2) -> Option<Id> {
+    let s = &se.sketch;
+    for c in &s.constraints {
+        let refs = c.kind.refs();
+        let mut acc = [0.0, 0.0];
+        let mut n = 0.0;
+        for r in &refs {
+            if let Some(p) = s.pos(*r) {
+                acc[0] += p[0];
+                acc[1] += p[1];
+                n += 1.0;
+            } else if let Some(cv) = s.curve(*r) {
+                let v = se.curve_poly(cv);
+                let m = v[v.len() / 2];
+                acc[0] += m[0];
+                acc[1] += m[1];
+                n += 1.0;
+            }
+        }
+        if n == 0.0 {
+            continue;
+        }
+        let w = se.frame.to_world(DVec2::new(acc[0] / n, acc[1] / n));
+        if let Some(q) = cam.project(w, size) {
+            let off = if c.kind.is_dimension() { DVec2::new(0.0, -12.0) } else { DVec2::new(8.0, 8.0) };
+            if (q + off - px).length() < 12.0 {
+                return Some(c.id);
+            }
+        }
+    }
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::camera::Camera;
+
+    /// A camera looking straight down at the XY plane, 1 px = 0.1 mm around the origin.
+    fn top_cam() -> (Camera, DVec2) {
+        let mut c = Camera::default();
+        c.ortho = true;
+        c.look_along(DVec3::Z);
+        c.target = DVec3::ZERO;
+        let size = DVec2::new(1000.0, 1000.0);
+        // half-height in world units = distance * tan(fov/2); make it 50 mm
+        c.distance = 50.0 / (c.fov_y / 2.0).tan();
+        (c, size)
+    }
+
+    fn px(c: &Camera, size: DVec2, x: f64, y: f64) -> DVec2 {
+        c.project(DVec3::new(x, y, 0.0), size).unwrap()
+    }
+
+    #[test]
+    fn line_tool_closes_a_triangle_with_shared_points() {
+        let (cam, size) = top_cam();
+        let ev = Evaluated::default();
+        let mut se = SketchEdit::new(FeatureId(1), Sketch2d::default(), Frame3::WORLD, true, true);
+        se.tool = Tool::Line;
+        for (x, y) in [(0.0, 0.0), (20.0, 0.3), (10.0, 15.0), (0.0, 0.0)] {
+            se.click(&cam, size, px(&cam, size, x, y), false, &ev);
+        }
+        assert_eq!(se.sketch.curves.len(), 3);
+        assert_eq!(se.sketch.points.len(), 3, "the last click snapped onto the first point");
+        assert!(se.chain.is_none(), "closing the loop ends the chain");
+        // the nearly-horizontal first line was made horizontal
+        assert!(se.sketch.constraints.iter().any(|c| matches!(c.kind, Kind::Horizontal(_))));
+        let (regions, issues) = se.sketch.regions();
+        assert!(issues.is_empty(), "{issues:?}");
+        assert_eq!(regions.len(), 1);
+        assert!((regions[0].area - 150.0).abs() < 1e-6, "{}", regions[0].area);
+    }
+
+    #[test]
+    fn rectangle_circle_dimension_and_drag() {
+        let (cam, size) = top_cam();
+        let ev = Evaluated { default_length: 1.0, ..Default::default() };
+        let mut se = SketchEdit::new(FeatureId(1), Sketch2d::default(), Frame3::WORLD, true, true);
+        se.tool = Tool::Rectangle;
+        se.click(&cam, size, px(&cam, size, -20.0, -10.0), false, &ev);
+        se.click(&cam, size, px(&cam, size, 20.0, 10.0), false, &ev);
+        se.tool = Tool::Circle;
+        se.click(&cam, size, px(&cam, size, 0.0, 0.0), false, &ev);
+        se.click(&cam, size, px(&cam, size, 5.0, 0.0), false, &ev);
+        let (regions, _) = se.sketch.regions();
+        assert_eq!(regions.len(), 1);
+        assert_eq!(regions[0].holes.len(), 1);
+        // select the bottom edge and dimension it to 50
+        se.tool = Tool::Select;
+        se.click(&cam, size, px(&cam, size, 0.0, -10.0), false, &ev);
+        assert_eq!(se.sel.len(), 1);
+        let k = se.dimension_option().expect("a line gives a length");
+        assert!(matches!(k, Kind::Length { .. }));
+        assert_eq!(k.value_text(), Some("40 mm"));
+        let id = se.add_constraint(k, &ev);
+        if let Some(c) = se.sketch.constraints.iter_mut().find(|c| c.id == id) {
+            *c.kind.value_text_mut().unwrap() = "50".into();
+        }
+        se.solve(&ev);
+        assert!(se.report.as_ref().unwrap().ok());
+        let (regions, _) = se.sketch.regions();
+        let outer = regions[0].outer.polygon();
+        let w = outer.iter().map(|p| p[0]).fold(f64::NEG_INFINITY, f64::max) - outer.iter().map(|p| p[0]).fold(f64::INFINITY, f64::min);
+        assert!((w - 50.0).abs() < 1e-6, "{w}");
+        // drag the circle's centre: it follows the cursor (it is unconstrained)
+        se.sel.clear();
+        se.begin_drag(&cam, size, px(&cam, size, 0.0, 0.0));
+        assert!(se.drag.is_some());
+        se.drag_to(&cam, size, px(&cam, size, 3.0, 2.0), &ev);
+        let c = se.sketch.curves.iter().find_map(|c| if let Geom::Circle { c, .. } = c.geom { Some(c) } else { None }).unwrap();
+        let p = se.sketch.pos(c).unwrap();
+        assert!((p[0] - 3.0).abs() < 0.05 && (p[1] - 2.0).abs() < 0.05, "{p:?}");
+    }
+
+    #[test]
+    fn constraint_options_follow_the_selection() {
+        let mut se = SketchEdit::new(FeatureId(1), Sketch2d::default(), Frame3::WORLD, true, true);
+        let (l1, a, _) = se.sketch.add_line_xy([0.0, 0.0], [10.0, 1.0]);
+        let (l2, ..) = se.sketch.add_line_xy([0.0, 5.0], [10.0, 7.0]);
+        se.sel = [l1, l2].into_iter().collect();
+        let names: Vec<&str> = se.constraint_options().iter().map(|(n, _)| *n).collect();
+        assert_eq!(names, vec!["Parallel", "Perpendicular", "Equal"]);
+        se.sel = [a, l2].into_iter().collect();
+        let names: Vec<&str> = se.constraint_options().iter().map(|(n, _)| *n).collect();
+        assert!(names.contains(&"On curve") && names.contains(&"Midpoint"));
+    }
+}

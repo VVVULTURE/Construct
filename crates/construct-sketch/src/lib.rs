@@ -179,7 +179,8 @@ pub enum SketchError {
 }
 
 impl Sketch2d {
-    fn alloc(&mut self) -> Id {
+    /// Allocates a fresh id.
+    pub fn alloc(&mut self) -> Id {
         self.next_id += 1;
         self.next_id
     }

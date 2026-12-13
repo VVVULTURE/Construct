@@ -1,0 +1,4 @@
+* text=auto eol=lf
+*.construct binary
+*.stl binary
+*.3mf binary

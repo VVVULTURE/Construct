@@ -1,0 +1,28 @@
+[package]
+name = "construct-app"
+description = "Construct desktop application"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "construct-app"
+path = "src/main.rs"
+
+[dependencies]
+construct-model.workspace = true
+construct-kernel-ogeom.workspace = true
+construct-io.workspace = true
+construct-mesh.workspace = true
+construct-geom.workspace = true
+construct-sketch.workspace = true
+construct-params.workspace = true
+glam.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+eframe = { version = "0.38", default-features = false, features = ["wgpu", "default_fonts", "accesskit"] }
+egui-wgpu = "0.38"
+bytemuck = { version = "1.25.2", features = ["derive"] }
+rfd = "0.18.0"
+egui = { version = "0.38", default-features = false }
+png = "0.18"

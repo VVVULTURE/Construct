@@ -1,0 +1,2157 @@
+//! Application state and UI.
+
+use crate::camera::{Camera, View};
+use crate::gpu::{DrawData, ViewportCallback, Vtx};
+use crate::pick::{self, Hit};
+use crate::sketcher::{self, SketchEdit, Tool};
+use crate::worker::{Done, Job, Worker};
+use construct_io::ExportFormat;
+use construct_model::command::{Command, History};
+use construct_model::engine::{Scene, SceneBodyKind};
+use construct_model::sketch::Sketch2d;
+use construct_model::*;
+use egui::{Color32, Pos2, RichText};
+use glam::{DVec2, DVec3};
+use std::hash::{Hash, Hasher};
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::Instant;
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Sel {
+    Face { body: BodyId, name: String, hint: Hint },
+    Edge { body: BodyId, name: String, hint: Hint },
+    Body(BodyId),
+    Feature(FeatureId),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Field {
+    None,
+    Profiles,
+    Edges,
+    OpenFaces,
+    Bodies,
+    Targets,
+    Target,
+    Tools,
+    PlaneFace,
+    AxisEdge,
+}
+
+struct Dialog {
+    edit: Option<FeatureId>,
+    name: String,
+    kind: FeatureKind,
+    field: Field,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Workspace {
+    Design,
+    Make,
+}
+
+enum Confirm {
+    Discard(Box<dyn FnOnce(&mut App)>),
+}
+
+pub struct App {
+    doc: Document,
+    hist: History,
+    path: Option<PathBuf>,
+    saved_revision: u64,
+    worker: Worker,
+    sent: u64,
+    want: u64,
+    scene: Option<Box<Scene>>,
+    scene_rev: u64,
+    cam: Camera,
+    fitted: bool,
+    sel: Vec<Sel>,
+    hover: Option<Hit>,
+    dialog: Option<Dialog>,
+    sketch: Option<SketchEdit>,
+    pick_sketch_plane: bool,
+    workspace: Workspace,
+    draw: Arc<DrawData>,
+    draw_key: u64,
+    show_edges: bool,
+    show_grid: bool,
+    overhang_view: bool,
+    overhang_deg: f32,
+    section: Option<f32>,
+    log: Vec<(String, bool)>,
+    show_params: bool,
+    new_param: (String, String),
+    renaming: Option<(FeatureId, String)>,
+    confirm: Option<Confirm>,
+    last_autosave: Instant,
+    export_chord: f64,
+    allow_close: bool,
+    viewport_size: DVec2,
+    measure: Vec<DVec3>,
+    measure_mode: bool,
+    /// Automation for documentation/testing: (output path, frames to wait, actions done).
+    pub shot: Option<Shot>,
+}
+
+pub struct Shot {
+    pub path: PathBuf,
+    pub frames: u32,
+    pub edit: Option<u32>,
+    pub tool: Option<String>,
+    pub make: bool,
+    pub select_body: bool,
+    pub requested: bool,
+    pub image: std::sync::Arc<std::sync::Mutex<Option<std::sync::Arc<egui::ColorImage>>>>,
+}
+
+const PALETTE: [[f32; 3]; 6] = [[0.62, 0.66, 0.72], [0.55, 0.68, 0.58], [0.72, 0.62, 0.50], [0.58, 0.58, 0.74], [0.70, 0.56, 0.62], [0.56, 0.70, 0.72]];
+const SEL: [f32; 3] = [1.0, 0.62, 0.15];
+const HOVER: [f32; 3] = [0.95, 0.85, 0.45];
+
+impl App {
+    pub fn new(cc: &eframe::CreationContext, open: Option<PathBuf>) -> Self {
+        if let Some(rs) = cc.wgpu_render_state.as_ref() {
+            crate::gpu::init(rs);
+        }
+        let mut style = (*cc.egui_ctx.global_style()).clone();
+        style.spacing.item_spacing = egui::vec2(6.0, 5.0);
+        cc.egui_ctx.set_global_style(style);
+        let mut app = App {
+            doc: Document::new("Untitled"),
+            hist: History::new(),
+            path: None,
+            saved_revision: 0,
+            worker: Worker::spawn(cc.egui_ctx.clone()),
+            sent: 0,
+            want: 1,
+            scene: None,
+            scene_rev: 0,
+            cam: Camera::default(),
+            fitted: false,
+            sel: vec![],
+            hover: None,
+            dialog: None,
+            sketch: None,
+            pick_sketch_plane: false,
+            workspace: Workspace::Design,
+            draw: Arc::new(DrawData::default()),
+            draw_key: 0,
+            show_edges: true,
+            show_grid: true,
+            overhang_view: false,
+            overhang_deg: 45.0,
+            section: None,
+            log: vec![("Welcome to Construct. Start with Sketch or a primitive.".into(), false)],
+            show_params: false,
+            new_param: (String::new(), String::new()),
+            renaming: None,
+            confirm: None,
+            last_autosave: Instant::now(),
+            export_chord: 0.01,
+            allow_close: false,
+            viewport_size: DVec2::new(800.0, 600.0),
+            measure: vec![],
+            measure_mode: false,
+            shot: None,
+        };
+        if let Some(p) = open {
+            app.open_path(p);
+        }
+        app
+    }
+
+    fn info(&mut self, m: impl Into<String>) {
+        self.log.push((m.into(), false));
+    }
+    fn error(&mut self, m: impl Into<String>) {
+        self.log.push((m.into(), true));
+    }
+
+    fn dirty(&self) -> bool {
+        self.hist.revision != self.saved_revision
+    }
+
+    fn title(&self) -> String {
+        let name = self.path.as_ref().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| "Untitled".into());
+        format!("{}{} — Construct", name, if self.dirty() { " •" } else { "" })
+    }
+
+    fn apply(&mut self, cmd: Command) -> Option<construct_model::command::Applied> {
+        match self.hist.apply(&mut self.doc, &cmd) {
+            Ok(a) => {
+                self.want += 1;
+                Some(a)
+            }
+            Err(e) => {
+                self.error(format!("{}: {e}", cmd.label()));
+                None
+            }
+        }
+    }
+
+    /// The document as it should be shown: with the open dialog's draft applied.
+    fn shown_doc(&self) -> Document {
+        let mut d = self.doc.clone();
+        if let Some(dl) = &self.dialog {
+            let cmd = match dl.edit {
+                Some(id) => Command::EditFeature { id, kind: dl.kind.clone() },
+                None => Command::AddFeature { name: Some(dl.name.clone()), kind: dl.kind.clone(), index: None },
+            };
+            let _ = cmd.apply(&mut d);
+        }
+        if let Some(se) = &self.sketch
+            && let Some(f) = d.feature_mut(se.fid)
+            && let FeatureKind::Sketch { sketch, .. } = &mut f.kind
+        {
+            *sketch = se.sketch.clone();
+        }
+        d
+    }
+
+    fn pump(&mut self) {
+        while let Ok(d) = self.worker.rx.try_recv() {
+            match d {
+                Done::Scene { rev, scene } => {
+                    if rev >= self.scene_rev {
+                        self.scene_rev = rev;
+                        if let Some(se) = &mut self.sketch
+                            && let Some(s) = scene.sketches.get(&se.fid)
+                        {
+                            se.frame = s.frame;
+                            se.frame_exact = true;
+                        }
+                        self.scene = Some(scene);
+                        if !self.fitted {
+                            self.fit();
+                        }
+                    }
+                }
+                Done::Message(Ok(m)) => self.info(m),
+                Done::Message(Err(m)) => self.error(m),
+            }
+        }
+        if self.sent != self.want {
+            self.sent = self.want;
+            self.worker.send(Job::Recompute { rev: self.want, doc: Box::new(self.shown_doc()) });
+        }
+    }
+
+    fn fit(&mut self) {
+        let Some(s) = &self.scene else { return };
+        let (mut mn, mut mx) = (DVec3::splat(f64::INFINITY), DVec3::splat(f64::NEG_INFINITY));
+        for b in s.bodies.iter().filter(|b| b.visible) {
+            for p in &b.mesh.positions {
+                let v = DVec3::new(p[0] as f64, p[1] as f64, p[2] as f64);
+                mn = mn.min(v);
+                mx = mx.max(v);
+            }
+        }
+        if mn.is_finite() {
+            self.cam.fit(mn, mx);
+            self.fitted = true;
+        } else {
+            self.cam.fit(DVec3::splat(-50.0), DVec3::splat(50.0));
+        }
+    }
+
+    // ---- files ------------------------------------------------------------------------------
+
+    fn guard(&mut self, then: impl FnOnce(&mut App) + 'static) {
+        if self.dirty() {
+            self.confirm = Some(Confirm::Discard(Box::new(then)));
+        } else {
+            then(self);
+        }
+    }
+
+    fn reset_doc(&mut self, doc: Document, path: Option<PathBuf>) {
+        self.doc = doc;
+        self.hist = History::new();
+        self.saved_revision = 0;
+        self.path = path;
+        self.sel.clear();
+        self.dialog = None;
+        self.sketch = None;
+        self.fitted = false;
+        self.want += 1;
+    }
+
+    fn open_path(&mut self, p: PathBuf) {
+        match construct_io::load(&p) {
+            Ok(d) => {
+                self.info(format!("Opened {}", p.display()));
+                self.reset_doc(d, Some(p));
+            }
+            Err(e) => self.error(format!("Could not open {}: {e}", p.display())),
+        }
+    }
+
+    fn save_to(&mut self, p: PathBuf) -> bool {
+        match construct_io::save(&self.doc, &p) {
+            Ok(_) => {
+                self.saved_revision = self.hist.revision;
+                self.info(format!("Saved {}", p.display()));
+                self.path = Some(p);
+                true
+            }
+            Err(e) => {
+                self.error(format!("Save failed, nothing was overwritten: {e}"));
+                false
+            }
+        }
+    }
+
+    fn save(&mut self, as_new: bool) {
+        let target = if as_new || self.path.is_none() {
+            rfd::FileDialog::new().add_filter("Construct document", &["construct"]).set_file_name(format!("{}.construct", self.doc.meta.name)).save_file()
+        } else {
+            self.path.clone()
+        };
+        if let Some(mut p) = target {
+            if p.extension().is_none() {
+                p.set_extension("construct");
+            }
+            self.save_to(p);
+        }
+    }
+
+    fn autosave(&mut self) {
+        if !self.dirty() || self.last_autosave.elapsed().as_secs() < 120 {
+            return;
+        }
+        self.last_autosave = Instant::now();
+        let dir = std::env::temp_dir().join("construct-recovery");
+        if std::fs::create_dir_all(&dir).is_ok() {
+            let name: String = self.doc.meta.name.chars().map(|c| if c.is_alphanumeric() { c } else { '_' }).collect();
+            let p = dir.join(format!("{name}.recovery.construct"));
+            if construct_io::save(&self.doc, &p).is_ok() {
+                self.log.push((format!("Recovery copy written to {}", p.display()), false));
+            }
+        }
+    }
+
+    fn import(&mut self) {
+        let Some(p) = rfd::FileDialog::new().add_filter("STEP, STL, OBJ, 3MF", &["step", "stp", "stl", "obj", "3mf"]).pick_file() else { return };
+        match construct_io::import_commands(&p) {
+            Ok(cmds) => match self.hist.apply_all(&mut self.doc, "Import", &cmds) {
+                Ok(_) => {
+                    self.want += 1;
+                    self.fitted = false;
+                    self.info(format!("Imported {}", p.display()));
+                }
+                Err(e) => self.error(e.to_string()),
+            },
+            Err(e) => self.error(e),
+        }
+    }
+
+    fn export(&mut self, fmt: ExportFormat) {
+        let (name, exts): (&str, &[&str]) = match fmt {
+            ExportFormat::StlBinary | ExportFormat::StlAscii => ("STL", &["stl"]),
+            ExportFormat::Obj => ("OBJ", &["obj"]),
+            ExportFormat::ThreeMf => ("3MF", &["3mf"]),
+            ExportFormat::Step => ("STEP", &["step", "stp"]),
+        };
+        let Some(p) = rfd::FileDialog::new().add_filter(name, exts).set_file_name(format!("{}.{}", self.doc.meta.name, exts[0])).save_file() else { return };
+        self.info(format!("Exporting {}…", p.display()));
+        self.worker.send(Job::Export { doc: Box::new(self.doc.clone()), path: p, format: fmt, chord: self.export_chord });
+        self.want += 1; // the worker resets its session after export
+    }
+
+    // ---- tools ------------------------------------------------------------------------------
+
+    fn last_sketch(&self) -> Option<FeatureId> {
+        self.doc.active().iter().rev().find(|f| matches!(f.kind, FeatureKind::Sketch { .. })).map(|f| f.id)
+    }
+
+    fn sel_edges(&self) -> Vec<EdgeRef> {
+        self.sel.iter().filter_map(|s| if let Sel::Edge { body, name, hint } = s { Some(EdgeRef { body: *body, name: name.clone(), hint: Some(*hint) }) } else { None }).collect()
+    }
+    fn sel_faces(&self) -> Vec<FaceRef> {
+        self.sel.iter().filter_map(|s| if let Sel::Face { body, name, hint } = s { Some(FaceRef { body: *body, name: name.clone(), hint: Some(*hint) }) } else { None }).collect()
+    }
+    fn sel_bodies(&self) -> Vec<BodyId> {
+        let mut v: Vec<BodyId> = Vec::new();
+        for s in &self.sel {
+            let b = match s {
+                Sel::Body(b) => *b,
+                Sel::Face { body, .. } | Sel::Edge { body, .. } => *body,
+                _ => continue,
+            };
+            if !v.contains(&b) {
+                v.push(b);
+            }
+        }
+        v
+    }
+
+    fn open_dialog(&mut self, kind: FeatureKind, field: Field) {
+        if self.sketch.is_some() {
+            self.error("Finish the sketch first.");
+            return;
+        }
+        let name = self.doc.next_name(kind.type_name());
+        self.dialog = Some(Dialog { edit: None, name, kind, field });
+        self.want += 1;
+    }
+
+    fn start_tool(&mut self, t: &str) {
+        let z3 = || ["0".to_string(), "0".to_string(), "0".to_string()];
+        let xy = PlaneRef::Origin(OriginPlane::XY);
+        match t {
+            "sketch" => {
+                if self.sketch.is_some() {
+                    return;
+                }
+                self.pick_sketch_plane = true;
+                self.info("Pick a plane: click a planar face, or choose an origin plane in the browser (left).");
+            }
+            "extrude" => match self.last_sketch() {
+                Some(s) => self.open_dialog(FeatureKind::Extrude { sketch: s, profiles: vec![], extent: Extent::Distance("10 mm".into()), op: BodyOp::NewBody, targets: vec![] }, Field::Profiles),
+                None => self.error("Extrude needs a sketch with a closed profile. Create a sketch first."),
+            },
+            "revolve" => match self.last_sketch() {
+                Some(s) => self.open_dialog(FeatureKind::Revolve { sketch: s, profiles: vec![], axis: AxisRef::Origin(OriginAxis::Z), angle: "360 deg".into(), op: BodyOp::NewBody, targets: vec![] }, Field::Profiles),
+                None => self.error("Revolve needs a sketch. Create a sketch first."),
+            },
+            "box" => self.open_dialog(FeatureKind::Primitive { kind: PrimitiveKind::Box { x: "20 mm".into(), y: "20 mm".into(), z: "20 mm".into() }, plane: xy, origin: z3(), op: BodyOp::NewBody, targets: vec![] }, Field::None),
+            "cylinder" => self.open_dialog(FeatureKind::Primitive { kind: PrimitiveKind::Cylinder { radius: "10 mm".into(), height: "20 mm".into() }, plane: xy, origin: z3(), op: BodyOp::NewBody, targets: vec![] }, Field::None),
+            "sphere" => self.open_dialog(FeatureKind::Primitive { kind: PrimitiveKind::Sphere { radius: "10 mm".into() }, plane: xy, origin: z3(), op: BodyOp::NewBody, targets: vec![] }, Field::None),
+            "cone" => self.open_dialog(FeatureKind::Primitive { kind: PrimitiveKind::Cone { r1: "10 mm".into(), r2: "4 mm".into(), height: "20 mm".into() }, plane: xy, origin: z3(), op: BodyOp::NewBody, targets: vec![] }, Field::None),
+            "torus" => self.open_dialog(FeatureKind::Primitive { kind: PrimitiveKind::Torus { major: "20 mm".into(), minor: "5 mm".into() }, plane: xy, origin: z3(), op: BodyOp::NewBody, targets: vec![] }, Field::None),
+            "fillet" => self.open_dialog(FeatureKind::Fillet { edges: self.sel_edges(), radius: "2 mm".into() }, Field::Edges),
+            "chamfer" => self.open_dialog(FeatureKind::Chamfer { edges: self.sel_edges(), distance: "1 mm".into() }, Field::Edges),
+            "shell" => {
+                let faces = self.sel_faces();
+                let body = faces.first().map(|f| f.body).or_else(|| self.sel_bodies().first().copied());
+                match body {
+                    Some(b) => self.open_dialog(FeatureKind::Shell { body: b, open_faces: faces, thickness: "1 mm".into() }, Field::OpenFaces),
+                    None => self.error("Select a face (to remove) or a body to shell first."),
+                }
+            }
+            "combine" => {
+                let b = self.sel_bodies();
+                match b.first() {
+                    Some(t) => self.open_dialog(FeatureKind::Combine { target: *t, tools: b[1..].to_vec(), op: BodyOp::Join, keep_tools: false }, Field::Tools),
+                    None => self.error("Select the target body first (click it), then Combine."),
+                }
+            }
+            "move" => self.open_dialog(FeatureKind::Move { bodies: self.sel_bodies(), translate: z3(), axis: OriginAxis::Z, angle: "0 deg".into() }, Field::Bodies),
+            "mirror" => self.open_dialog(FeatureKind::Mirror { bodies: self.sel_bodies(), plane: PlaneRef::Origin(OriginPlane::YZ), join: false }, Field::Bodies),
+            "pattern" => self.open_dialog(FeatureKind::Pattern { bodies: self.sel_bodies(), kind: PatternKind::Linear { axis: AxisRef::Origin(OriginAxis::X), count: "3".into(), spacing: "30 mm".into() }, join: false }, Field::Bodies),
+            "plane" => self.open_dialog(FeatureKind::ConstructionPlane { base: PlaneRef::Origin(OriginPlane::XY), offset: "10 mm".into() }, Field::PlaneFace),
+            _ => {}
+        }
+    }
+
+    fn begin_sketch(&mut self, plane: PlaneRef, frame_guess: construct_geom::Frame3) {
+        self.pick_sketch_plane = false;
+        let kind = FeatureKind::Sketch { plane, sketch: Sketch2d::default() };
+        if let Some(a) = self.apply(Command::AddFeature { name: None, kind, index: None })
+            && let Some(fid) = a.feature
+        {
+            self.enter_sketch(fid, Sketch2d::default(), frame_guess, false, true);
+        }
+    }
+
+    fn enter_sketch(&mut self, fid: FeatureId, sk: Sketch2d, frame: construct_geom::Frame3, exact: bool, is_new: bool) {
+        let mut se = SketchEdit::new(fid, sk, frame, exact, is_new);
+        if let Some(s) = &self.scene {
+            se.solve(&s.params);
+        }
+        self.cam.look_along(frame.z());
+        self.cam.ortho = true;
+        self.sketch = Some(se);
+        self.sel.clear();
+    }
+
+    fn edit_feature(&mut self, id: FeatureId) {
+        let Some(f) = self.doc.feature(id).cloned() else { return };
+        if self.sketch.is_some() || self.dialog.is_some() {
+            self.error("Finish the current command first.");
+            return;
+        }
+        match f.kind {
+            FeatureKind::Sketch { sketch, .. } => {
+                let frame = self.scene.as_ref().and_then(|s| s.sketches.get(&id)).map(|s| s.frame);
+                match frame {
+                    Some(fr) => self.enter_sketch(id, sketch, fr, true, false),
+                    None => self.error("This sketch's plane is not available (see its error in the timeline)."),
+                }
+            }
+            kind => {
+                let field = match &kind {
+                    FeatureKind::Extrude { .. } | FeatureKind::Revolve { .. } => Field::Profiles,
+                    FeatureKind::Fillet { .. } | FeatureKind::Chamfer { .. } => Field::Edges,
+                    FeatureKind::Shell { .. } => Field::OpenFaces,
+                    FeatureKind::Combine { .. } => Field::Tools,
+                    FeatureKind::Move { .. } | FeatureKind::Mirror { .. } | FeatureKind::Pattern { .. } => Field::Bodies,
+                    _ => Field::None,
+                };
+                self.dialog = Some(Dialog { edit: Some(id), name: f.name, kind, field });
+                self.want += 1;
+            }
+        }
+    }
+
+    fn finish_sketch(&mut self, keep: bool) {
+        let Some(se) = self.sketch.take() else { return };
+        self.cam.ortho = false;
+        if keep && se.changed() {
+            if let Some(FeatureKind::Sketch { plane, .. }) = self.doc.feature(se.fid).map(|f| f.kind.clone()) {
+                self.apply(Command::EditFeature { id: se.fid, kind: FeatureKind::Sketch { plane, sketch: se.sketch } });
+            }
+        } else if !keep && se.is_new && se.original.points.is_empty() {
+            // a brand-new sketch that was cancelled: take the empty feature back out
+            self.hist.undo(&mut self.doc);
+        }
+        self.want += 1;
+    }
+
+    fn commit_dialog(&mut self) {
+        let Some(d) = self.dialog.take() else { return };
+        let cmd = match d.edit {
+            Some(id) => {
+                if let Some(f) = self.doc.feature(id)
+                    && f.name != d.name
+                {
+                    let _ = self.hist.apply(&mut self.doc, &Command::RenameFeature { id, name: d.name.clone() });
+                }
+                Command::EditFeature { id, kind: d.kind }
+            }
+            None => Command::AddFeature { name: Some(d.name), kind: d.kind, index: None },
+        };
+        if self.apply(cmd).is_some() {
+            self.sel.clear();
+        }
+        self.want += 1;
+    }
+
+    // ---- viewport ---------------------------------------------------------------------------
+
+    fn body_index(&self, id: BodyId) -> Option<usize> {
+        self.scene.as_ref()?.bodies.iter().position(|b| b.id == id)
+    }
+
+    fn hit_to_sel(&self, h: &Hit) -> Option<Sel> {
+        let s = self.scene.as_ref()?;
+        match h {
+            Hit::Face { body, face, point, normal, .. } => {
+                let b = &s.bodies[*body];
+                Some(Sel::Face { body: b.id, name: b.face_names.get(*face)?.clone(), hint: Hint { point: *point, dir: *normal } })
+            }
+            Hit::Edge { body, edge, point, dir } => {
+                let b = &s.bodies[*body];
+                Some(Sel::Edge { body: b.id, name: b.edge_names.get(*edge)?.clone(), hint: Hint { point: *point, dir: *dir } })
+            }
+        }
+    }
+
+    fn toggle_sel(&mut self, s: Sel, additive: bool) {
+        if let Some(i) = self.sel.iter().position(|x| *x == s) {
+            self.sel.remove(i);
+        } else {
+            if !additive {
+                self.sel.clear();
+            }
+            self.sel.push(s);
+        }
+    }
+
+    /// A click in the viewport while a feature dialog is collecting references.
+    fn dialog_pick(&mut self, hit: Option<Hit>, px: DVec2) {
+        let Some(d) = &self.dialog else { return };
+        let field = d.field;
+        let sel = hit.as_ref().and_then(|h| self.hit_to_sel(h));
+        let scene = self.scene.as_deref();
+        let d = self.dialog.as_mut().unwrap();
+        let toggle = |v: &mut Vec<BodyId>, b: BodyId| {
+            if let Some(i) = v.iter().position(|x| *x == b) {
+                v.remove(i);
+            } else {
+                v.push(b);
+            }
+        };
+        let body_of = |s: &Option<Sel>| match s {
+            Some(Sel::Face { body, .. }) | Some(Sel::Edge { body, .. }) => Some(*body),
+            _ => None,
+        };
+        match (&mut d.kind, field) {
+            (FeatureKind::Extrude { sketch, profiles, .. } | FeatureKind::Revolve { sketch, profiles, .. }, Field::Profiles) => {
+                let Some(sc) = scene else { return };
+                let Some(ss) = sc.sketches.get(sketch) else { return };
+                let (o, dir) = self.cam.ray(px, self.viewport_size);
+                let n = ss.frame.z();
+                let den = dir.dot(n);
+                if den.abs() < 1e-9 {
+                    return;
+                }
+                let p = ss.frame.to_local(o + dir * ((ss.frame.origin - o).dot(n) / den));
+                // the smallest region containing the point
+                let mut best: Option<(f64, String)> = None;
+                for r in &ss.regions {
+                    if construct_sketch::profile::point_in_polygon([p.x, p.y], &r.outer.polygon()) && !r.holes.iter().any(|h| construct_sketch::profile::point_in_polygon([p.x, p.y], &h.polygon())) && best.as_ref().is_none_or(|(a, _)| r.area < *a) {
+                        best = Some((r.area, r.key.clone()));
+                    }
+                }
+                if let Some((_, k)) = best {
+                    if profiles.is_empty() {
+                        profiles.push(k);
+                    } else if let Some(i) = profiles.iter().position(|x| *x == k) {
+                        profiles.remove(i);
+                    } else {
+                        profiles.push(k);
+                    }
+                }
+            }
+            (FeatureKind::Extrude { targets, .. } | FeatureKind::Revolve { targets, .. }, Field::Targets) => {
+                if let Some(b) = body_of(&sel) {
+                    toggle(targets, b);
+                }
+            }
+            (FeatureKind::Fillet { edges, .. } | FeatureKind::Chamfer { edges, .. }, Field::Edges) => {
+                if let Some(Sel::Edge { body, name, hint }) = sel {
+                    match edges.iter().position(|e| e.body == body && e.name == name) {
+                        Some(i) => {
+                            edges.remove(i);
+                        }
+                        None => edges.push(EdgeRef { body, name, hint: Some(hint) }),
+                    }
+                }
+            }
+            (FeatureKind::Shell { body: sb, open_faces, .. }, Field::OpenFaces) => {
+                if let Some(Sel::Face { body, name, hint }) = sel {
+                    if open_faces.is_empty() {
+                        *sb = body;
+                    }
+                    if body == *sb {
+                        match open_faces.iter().position(|f| f.name == name) {
+                            Some(i) => {
+                                open_faces.remove(i);
+                            }
+                            None => open_faces.push(FaceRef { body, name, hint: Some(hint) }),
+                        }
+                    }
+                }
+            }
+            (FeatureKind::Combine { target, .. }, Field::Target) => {
+                if let Some(b) = body_of(&sel) {
+                    *target = b;
+                }
+            }
+            (FeatureKind::Combine { tools, target, .. }, Field::Tools) => {
+                if let Some(b) = body_of(&sel)
+                    && b != *target
+                {
+                    toggle(tools, b);
+                }
+            }
+            (FeatureKind::Move { bodies, .. } | FeatureKind::Mirror { bodies, .. } | FeatureKind::Pattern { bodies, .. }, Field::Bodies) => {
+                if let Some(b) = body_of(&sel) {
+                    toggle(bodies, b);
+                }
+            }
+            (FeatureKind::Mirror { plane, .. } | FeatureKind::ConstructionPlane { base: plane, .. }, Field::PlaneFace) | (FeatureKind::Primitive { plane, .. }, Field::PlaneFace) => {
+                if let Some(Sel::Face { body, name, hint }) = sel {
+                    *plane = PlaneRef::Face(FaceRef { body, name, hint: Some(hint) });
+                }
+            }
+            (FeatureKind::Revolve { axis, .. }, Field::AxisEdge) | (FeatureKind::Pattern { kind: PatternKind::Linear { axis, .. } | PatternKind::Circular { axis, .. }, .. }, Field::AxisEdge) => {
+                if let Some(Sel::Edge { body, name, hint }) = sel {
+                    *axis = AxisRef::Edge(EdgeRef { body, name, hint: Some(hint) });
+                }
+            }
+            _ => return,
+        }
+        self.want += 1;
+    }
+
+    fn viewport(&mut self, ui: &mut egui::Ui) {
+        let (rect, resp) = ui.allocate_exact_size(ui.available_size(), egui::Sense::click_and_drag());
+        let size = DVec2::new(rect.width().max(1.0) as f64, rect.height().max(1.0) as f64);
+        self.viewport_size = size;
+        let local = |p: Pos2| DVec2::new((p.x - rect.min.x) as f64, (p.y - rect.min.y) as f64);
+        let (scroll, modifiers, pointer, primary_down, middle_down, secondary_down, delta) = ui.input(|i| {
+            (i.smooth_scroll_delta().y, i.modifiers, i.pointer.hover_pos(), i.pointer.primary_down(), i.pointer.middle_down(), i.pointer.secondary_down(), i.pointer.delta())
+        });
+        let ev = self.scene.as_ref().map(|s| s.params.clone()).unwrap_or_default();
+        // navigation: middle-drag orbit (shift: pan), right-drag pan, wheel zoom; left-drag orbits when nothing else uses it
+        if resp.hovered() && scroll != 0.0
+            && let Some(p) = pointer
+        {
+            self.cam.zoom_at((-scroll as f64 * 0.0015).exp(), local(p), size);
+        }
+        let sketch_drag = self.sketch.as_ref().is_some_and(|s| s.drag.is_some());
+        if resp.dragged() {
+            let (dx, dy) = (delta.x as f64, delta.y as f64);
+            if middle_down && !modifiers.shift || (primary_down && self.sketch.is_none() && !sketch_drag) {
+                self.cam.orbit(dx, dy);
+            } else if middle_down || secondary_down {
+                self.cam.pan(dx, dy, size.y);
+            }
+        }
+        // sketch interaction
+        if let Some(se) = &mut self.sketch {
+            if resp.drag_started_by(egui::PointerButton::Primary)
+                && let Some(p) = resp.interact_pointer_pos()
+            {
+                se.begin_drag(&self.cam, size, local(p - delta));
+            }
+            if resp.dragged_by(egui::PointerButton::Primary)
+                && let Some(p) = pointer
+            {
+                se.drag_to(&self.cam, size, local(p), &ev);
+            }
+            if resp.drag_stopped() {
+                se.drag = None;
+            }
+            if resp.clicked()
+                && let Some(p) = resp.interact_pointer_pos()
+            {
+                if let Some(cid) = sketcher::pick_constraint(se, &self.cam, size, local(p)) {
+                    if !modifiers.shift {
+                        se.sel.clear();
+                    }
+                    se.sel.insert(cid);
+                    if let Some(v) = se.sketch.constraint(cid).and_then(|c| c.kind.value_text()) {
+                        se.dim_edit = Some((cid, v.to_string()));
+                    }
+                } else {
+                    se.click(&self.cam, size, local(p), modifiers.shift, &ev);
+                }
+            }
+            if resp.secondary_clicked() {
+                se.chain = None;
+                se.clicks.clear();
+            }
+        } else {
+            // hover + pick
+            self.hover = pointer.filter(|p| rect.contains(*p)).and_then(|p| {
+                let lp = local(p);
+                let s = self.scene.as_ref()?;
+                let edge_first = matches!(self.dialog.as_ref().map(|d| d.field), Some(Field::Edges | Field::AxisEdge)) || self.dialog.is_none();
+                let e = if edge_first { pick::pick_edge(s, &self.cam, lp, size, 6.0) } else { None };
+                e.or_else(|| {
+                    let (o, d) = self.cam.ray(lp, size);
+                    pick::pick_face(s, o, d)
+                })
+            });
+            if resp.clicked()
+                && let Some(p) = resp.interact_pointer_pos()
+            {
+                let hit = self.hover.clone();
+                if self.pick_sketch_plane {
+                    if let Some(Hit::Face { point, normal, .. }) = &hit
+                        && let Some(Sel::Face { body, name, hint }) = hit.as_ref().and_then(|h| self.hit_to_sel(h))
+                    {
+                        let fr = construct_model::engine::face_frame(*point, *normal);
+                        self.begin_sketch(PlaneRef::Face(FaceRef { body, name, hint: Some(hint) }), fr);
+                    }
+                } else if self.measure_mode {
+                    if let Some(Hit::Face { point, .. } | Hit::Edge { point, .. }) = &hit {
+                        if self.measure.len() >= 2 {
+                            self.measure.clear();
+                        }
+                        self.measure.push(*point);
+                    }
+                } else if self.dialog.is_some() {
+                    self.dialog_pick(hit, local(p));
+                } else {
+                    match hit.as_ref().and_then(|h| self.hit_to_sel(h)) {
+                        Some(s) => {
+                            // a double-click selects the whole body
+                            let s = if resp.double_clicked() { if let Sel::Face { body, .. } | Sel::Edge { body, .. } = &s { Sel::Body(*body) } else { s } } else { s };
+                            self.toggle_sel(s, modifiers.shift || modifiers.ctrl);
+                        }
+                        None => {
+                            if !modifiers.shift {
+                                self.sel.clear();
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // GPU draw
+        self.rebuild_draw();
+        let aspect = size.x / size.y;
+        let vp = self.cam.view_proj(aspect).as_mat4();
+        let eye = self.cam.eye().as_vec3();
+        let light = (self.cam.eye_dir() + DVec3::new(0.3, 0.2, 0.8)).normalize().as_vec3();
+        ui.painter().rect_filled(rect, 0.0, Color32::from_rgb(38, 40, 46));
+        ui.painter().add(egui_wgpu::Callback::new_paint_callback(rect, ViewportCallback { data: self.draw.clone(), vp, eye, light }));
+
+        // overlays
+        let painter = ui.painter().with_clip_rect(rect);
+        if let Some(se) = &self.sketch {
+            se.draw(&painter, &self.cam, size, rect.min, pointer.filter(|p| rect.contains(*p)).map(local));
+        } else if let (Some(s), Some(d)) = (&self.scene, &self.dialog) {
+            // profiles of the sketch being extruded/revolved
+            if let FeatureKind::Extrude { sketch, profiles, .. } | FeatureKind::Revolve { sketch, profiles, .. } = &d.kind
+                && let Some(ss) = s.sketches.get(sketch)
+            {
+                for r in &ss.regions {
+                    let on = profiles.is_empty() || profiles.contains(&r.key);
+                    let col = if on { Color32::from_rgb(255, 160, 40) } else { Color32::from_rgb(120, 170, 255) };
+                    for lp in std::iter::once(&r.outer).chain(r.holes.iter()) {
+                        let mut pts: Vec<Pos2> = lp.polygon().iter().filter_map(|p| self.cam.project(ss.frame.to_world(DVec2::new(p[0], p[1])), size).map(|q| rect.min + egui::vec2(q.x as f32, q.y as f32))).collect();
+                        if let Some(f) = pts.first().copied() {
+                            pts.push(f);
+                        }
+                        painter.line(pts, egui::Stroke::new(if on { 2.5 } else { 1.2 }, col));
+                    }
+                }
+            }
+        }
+        if !self.measure.is_empty() {
+            let pts: Vec<Pos2> = self.measure.iter().filter_map(|p| self.cam.project(*p, size).map(|q| rect.min + egui::vec2(q.x as f32, q.y as f32))).collect();
+            for p in &pts {
+                painter.circle_filled(*p, 4.0, Color32::from_rgb(255, 220, 60));
+            }
+            if pts.len() == 2 {
+                painter.line_segment([pts[0], pts[1]], egui::Stroke::new(1.5, Color32::from_rgb(255, 220, 60)));
+                let d = (self.measure[1] - self.measure[0]).length();
+                painter.text(pts[0] + (pts[1] - pts[0]) * 0.5 + egui::vec2(0.0, -14.0), egui::Align2::CENTER_CENTER, format!("{:.4} mm", d), egui::FontId::proportional(14.0), Color32::WHITE);
+            }
+        }
+        self.view_cube(&painter, rect);
+        if self.pick_sketch_plane {
+            painter.text(rect.center_top() + egui::vec2(0.0, 18.0), egui::Align2::CENTER_CENTER, "Select a planar face, or an origin plane in the browser  (Esc cancels)", egui::FontId::proportional(15.0), Color32::from_rgb(255, 220, 120));
+        }
+        if self.scene.is_none() {
+            painter.text(rect.center(), egui::Align2::CENTER_CENTER, "Computing…", egui::FontId::proportional(16.0), Color32::GRAY);
+        }
+    }
+
+    fn view_cube(&mut self, painter: &egui::Painter, rect: egui::Rect) {
+        // An axis tripod in the corner showing orientation.
+        let c = rect.right_top() + egui::vec2(-50.0, 50.0);
+        let view = self.cam.view();
+        for (d, col, l) in [(DVec3::X, Color32::from_rgb(230, 80, 80), "X"), (DVec3::Y, Color32::from_rgb(90, 210, 90), "Y"), (DVec3::Z, Color32::from_rgb(90, 140, 255), "Z")] {
+            let v = view.transform_vector3(d);
+            let e = c + egui::vec2(v.x as f32 * 32.0, -v.y as f32 * 32.0);
+            painter.line_segment([c, e], egui::Stroke::new(2.0, col));
+            painter.text(e, egui::Align2::CENTER_CENTER, l, egui::FontId::proportional(12.0), col);
+        }
+    }
+
+    fn sel_matches_face(&self, body: BodyId, name: &str) -> bool {
+        self.sel.iter().any(|s| matches!(s, Sel::Face { body: b, name: n, .. } if *b == body && n == name) || matches!(s, Sel::Body(b) if *b == body))
+            || self.dialog.as_ref().is_some_and(|d| match &d.kind {
+                FeatureKind::Shell { open_faces, .. } => open_faces.iter().any(|f| f.body == body && f.name == name),
+                FeatureKind::Move { bodies, .. } | FeatureKind::Mirror { bodies, .. } | FeatureKind::Pattern { bodies, .. } => bodies.contains(&body),
+                FeatureKind::Combine { target, tools, .. } => *target == body || tools.contains(&body),
+                FeatureKind::Extrude { targets, .. } | FeatureKind::Revolve { targets, .. } => targets.contains(&body),
+                _ => false,
+            })
+    }
+
+    fn sel_matches_edge(&self, body: BodyId, name: &str) -> bool {
+        self.sel.iter().any(|s| matches!(s, Sel::Edge { body: b, name: n, .. } if *b == body && n == name))
+            || self.dialog.as_ref().is_some_and(|d| match &d.kind {
+                FeatureKind::Fillet { edges, .. } | FeatureKind::Chamfer { edges, .. } => edges.iter().any(|e| e.body == body && e.name == name),
+                FeatureKind::Revolve { axis: AxisRef::Edge(e), .. } => e.body == body && e.name == name,
+                _ => false,
+            })
+    }
+
+    fn rebuild_draw(&mut self) {
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        self.scene_rev.hash(&mut h);
+        format!("{:?}{:?}{}{}{}{}{:?}{:?}", self.sel, self.hover, self.show_edges, self.show_grid, self.overhang_view, self.overhang_deg, self.section, self.dialog.as_ref().map(|d| format!("{:?}", d.kind))).hash(&mut h);
+        format!("{:?}", self.doc.body_appearance).hash(&mut h);
+        let key = h.finish();
+        if key == self.draw_key {
+            return;
+        }
+        self.draw_key = key;
+        let mut dd = DrawData { rev: key, ..Default::default() };
+        let hover_face = match &self.hover {
+            Some(Hit::Face { body, face, .. }) => Some((*body, *face)),
+            _ => None,
+        };
+        let hover_edge = match &self.hover {
+            Some(Hit::Edge { body, edge, .. }) => Some((*body, *edge)),
+            _ => None,
+        };
+        let limit = (self.overhang_deg as f64).to_radians().sin();
+        if let Some(s) = &self.scene {
+            let bed = s.bodies.iter().filter(|b| b.visible).flat_map(|b| b.mesh.positions.iter().map(|p| p[2])).fold(f32::INFINITY, f32::min);
+            for (bi, b) in s.bodies.iter().enumerate() {
+                if !b.visible {
+                    continue;
+                }
+                let base = self.doc.body_appearance.get(&b.id).copied().unwrap_or(PALETTE[bi % PALETTE.len()]);
+                let face_col: Vec<[f32; 3]> = (0..b.mesh.faces.len())
+                    .map(|fi| {
+                        if self.sel_matches_face(b.id, &b.face_names[fi]) {
+                            SEL
+                        } else if hover_face == Some((bi, fi)) {
+                            HOVER
+                        } else {
+                            base
+                        }
+                    })
+                    .collect();
+                let m = &b.mesh;
+                for (ti, t) in m.indices.chunks_exact(3).enumerate() {
+                    let fi = m.tri_face.get(ti).copied().unwrap_or(0) as usize;
+                    let mut col = face_col.get(fi).copied().unwrap_or(base);
+                    if self.overhang_view {
+                        let p = |k: u32| glam::Vec3::from(m.positions[k as usize]);
+                        let n = (p(t[1]) - p(t[0])).cross(p(t[2]) - p(t[0])).normalize_or_zero();
+                        let on_bed = t.iter().all(|k| (m.positions[*k as usize][2] - bed).abs() < 1e-3);
+                        if (n.z as f64) < -limit && !on_bed {
+                            col = [0.92, 0.25, 0.22];
+                        }
+                    }
+                    for k in t {
+                        dd.tris.push(Vtx { pos: m.positions[*k as usize], nrm: m.normals[*k as usize], col });
+                    }
+                }
+                if self.show_edges {
+                    for (ei, (_, pts)) in m.edges.iter().enumerate() {
+                        let col = if self.sel_matches_edge(b.id, &b.edge_names[ei]) {
+                            SEL
+                        } else if hover_edge == Some((bi, ei)) {
+                            HOVER
+                        } else {
+                            [0.08, 0.08, 0.1]
+                        };
+                        for w in pts.windows(2) {
+                            dd.lines.push(Vtx { pos: w[0], nrm: [0.0; 3], col });
+                            dd.lines.push(Vtx { pos: w[1], nrm: [0.0; 3], col });
+                        }
+                    }
+                }
+            }
+            // section curves (Make workspace)
+            if let Some(z) = self.section {
+                for b in s.bodies.iter().filter(|b| b.visible) {
+                    let tm = construct_mesh::TriMesh { positions: b.mesh.positions.clone(), indices: b.mesh.indices.clone() };
+                    for pl in construct_mesh::section_z(&tm, z as f64) {
+                        for w in pl.windows(2) {
+                            dd.xray_lines.push(Vtx { pos: [w[0][0] as f32, w[0][1] as f32, z], nrm: [0.0; 3], col: [1.0, 0.85, 0.2] });
+                            dd.xray_lines.push(Vtx { pos: [w[1][0] as f32, w[1][1] as f32, z], nrm: [0.0; 3], col: [1.0, 0.85, 0.2] });
+                        }
+                    }
+                }
+            }
+            // construction planes
+            for fr in s.planes.values() {
+                let e = 30.0;
+                let c = [fr.origin + (fr.x + fr.y) * e, fr.origin + (fr.x - fr.y) * e, fr.origin - (fr.x + fr.y) * e, fr.origin - (fr.x - fr.y) * e];
+                for i in 0..4 {
+                    for p in [c[i], c[(i + 1) % 4]] {
+                        dd.lines.push(Vtx { pos: p.as_vec3().to_array(), nrm: [0.0; 3], col: [0.9, 0.7, 0.3] });
+                    }
+                }
+            }
+        }
+        if self.show_grid {
+            let step = 10f64.powf((self.cam.distance / 10.0).log10().floor()).max(0.01);
+            let n = 20;
+            let ext = step * n as f64;
+            let c = |v: f64| (v / step).round() * step;
+            let (cx, cy) = (c(self.cam.target.x), c(self.cam.target.y));
+            for i in -n..=n {
+                let o = i as f64 * step;
+                let g = [0.27f32, 0.28, 0.32];
+                dd.lines.push(Vtx { pos: [(cx + o) as f32, (cy - ext) as f32, 0.0], nrm: [0.0; 3], col: g });
+                dd.lines.push(Vtx { pos: [(cx + o) as f32, (cy + ext) as f32, 0.0], nrm: [0.0; 3], col: g });
+                dd.lines.push(Vtx { pos: [(cx - ext) as f32, (cy + o) as f32, 0.0], nrm: [0.0; 3], col: g });
+                dd.lines.push(Vtx { pos: [(cx + ext) as f32, (cy + o) as f32, 0.0], nrm: [0.0; 3], col: g });
+            }
+            let big = (ext * 1.2) as f32;
+            for (a, b, col) in [([-big, 0.0, 0.0], [big, 0.0, 0.0], [0.75, 0.3, 0.3]), ([0.0, -big, 0.0], [0.0, big, 0.0], [0.3, 0.7, 0.3]), ([0.0, 0.0, 0.0], [0.0, 0.0, big / 2.0], [0.35, 0.45, 0.85])] {
+                dd.lines.push(Vtx { pos: a, nrm: [0.0; 3], col });
+                dd.lines.push(Vtx { pos: b, nrm: [0.0; 3], col });
+            }
+        }
+        self.draw = Arc::new(dd);
+    }
+}
+
+// ---- panels ----------------------------------------------------------------------------------
+
+fn expr_field(ui: &mut egui::Ui, label: &str, text: &mut String, scene: Option<&Scene>, dim: construct_params::Dim) -> bool {
+    ui.horizontal(|ui| {
+        ui.label(label);
+        let r = ui.add(egui::TextEdit::singleline(text).desired_width(120.0));
+        if let Some(s) = scene {
+            match s.params.eval_field(text, dim) {
+                Ok(v) => {
+                    let shown = if dim == construct_params::Dim::ANGLE { format!("{:.4}°", v.to_degrees()) } else if dim == construct_params::Dim::LENGTH { sketcher::fmt_len(v) } else { format!("{v}") };
+                    ui.label(RichText::new(format!("= {shown}")).weak());
+                }
+                Err(e) => {
+                    ui.label(RichText::new("!").color(Color32::from_rgb(255, 110, 90))).on_hover_text(e.to_string());
+                }
+            }
+        }
+        r.changed()
+    })
+    .inner
+}
+
+fn plane_label(p: &PlaneRef) -> String {
+    match p {
+        PlaneRef::Origin(o) => format!("{o:?} plane"),
+        PlaneRef::Face(f) => format!("face {}", f.name),
+        PlaneRef::Construction(id) => format!("plane {id}"),
+    }
+}
+
+fn axis_label(a: &AxisRef) -> String {
+    match a {
+        AxisRef::Origin(o) => format!("{o:?} axis"),
+        AxisRef::SketchLine { curve, .. } => format!("sketch line {curve}"),
+        AxisRef::Edge(e) => format!("edge {}", e.name),
+    }
+}
+
+impl App {
+    fn dialog_ui(&mut self, ctx: &egui::Context) {
+        let Some(mut d) = self.dialog.take() else { return };
+        let mut ok = false;
+        let mut cancel = false;
+        let mut changed = false;
+        let scene = self.scene.clone();
+        let sc = scene.as_deref();
+        let sketches: Vec<(FeatureId, String)> = self.doc.active().iter().filter(|f| matches!(f.kind, FeatureKind::Sketch { .. })).map(|f| (f.id, f.name.clone())).collect();
+        let body_label = |b: &BodyId| sc.and_then(|s| s.body(*b)).map(|x| x.name.clone()).unwrap_or_else(|| b.to_string());
+        let title = format!("{} {}", if d.edit.is_some() { "Edit" } else { "New" }, d.kind.type_name());
+        egui::Window::new(title).anchor(egui::Align2::RIGHT_TOP, egui::vec2(-10.0, 60.0)).resizable(false).collapsible(false).show(ctx, |ui| {
+            ui.horizontal(|ui| {
+                ui.label("Name");
+                ui.text_edit_singleline(&mut d.name);
+            });
+            ui.separator();
+            let field_btn = |ui: &mut egui::Ui, f: Field, label: String, d: &mut Dialog| {
+                if ui.selectable_label(d.field == f, label).on_hover_text("click, then pick in the viewport").clicked() {
+                    d.field = f;
+                }
+            };
+            use construct_params::Dim;
+            let mut kind = d.kind.clone();
+            match &mut kind {
+                FeatureKind::Extrude { sketch, profiles, extent, op, targets } => {
+                    changed |= sketch_combo(ui, sketch, &sketches);
+                    field_btn(ui, Field::Profiles, format!("Profiles: {}", if profiles.is_empty() { "all".into() } else { profiles.len().to_string() }), &mut d);
+                    let mut mode = match extent {
+                        Extent::Distance(_) => 0,
+                        Extent::Symmetric(_) => 1,
+                        Extent::TwoSides(..) => 2,
+                    };
+                    ui.horizontal(|ui| {
+                        ui.label("Direction");
+                        for (i, l) in ["One side", "Symmetric", "Two sides"].iter().enumerate() {
+                            if ui.selectable_value(&mut mode, i, *l).changed() {
+                                changed = true;
+                            }
+                        }
+                    });
+                    let cur = match extent {
+                        Extent::Distance(a) | Extent::Symmetric(a) => a.clone(),
+                        Extent::TwoSides(a, _) => a.clone(),
+                    };
+                    *extent = match (mode, &*extent) {
+                        (0, Extent::Distance(_)) | (1, Extent::Symmetric(_)) | (2, Extent::TwoSides(..)) => extent.clone(),
+                        (0, _) => Extent::Distance(cur),
+                        (1, _) => Extent::Symmetric(cur),
+                        _ => Extent::TwoSides(cur.clone(), cur),
+                    };
+                    match extent {
+                        Extent::Distance(a) => changed |= expr_field(ui, "Distance", a, sc, Dim::LENGTH),
+                        Extent::Symmetric(a) => changed |= expr_field(ui, "Total", a, sc, Dim::LENGTH),
+                        Extent::TwoSides(a, b) => {
+                            changed |= expr_field(ui, "Side 1", a, sc, Dim::LENGTH);
+                            changed |= expr_field(ui, "Side 2", b, sc, Dim::LENGTH);
+                        }
+                    }
+                    changed |= op_combo(ui, op);
+                    if *op != BodyOp::NewBody {
+                        field_btn(ui, Field::Targets, format!("Bodies: {}", if targets.is_empty() { "automatic".into() } else { targets.iter().map(body_label).collect::<Vec<_>>().join(", ") }), &mut d);
+                    }
+                }
+                FeatureKind::Revolve { sketch, profiles, axis, angle, op, targets } => {
+                    changed |= sketch_combo(ui, sketch, &sketches);
+                    field_btn(ui, Field::Profiles, format!("Profiles: {}", if profiles.is_empty() { "all".into() } else { profiles.len().to_string() }), &mut d);
+                    changed |= axis_ui(ui, axis, &mut d.field);
+                    changed |= expr_field(ui, "Angle", angle, sc, Dim::ANGLE);
+                    changed |= op_combo(ui, op);
+                    if *op != BodyOp::NewBody {
+                        field_btn(ui, Field::Targets, format!("Bodies: {}", if targets.is_empty() { "automatic".into() } else { targets.len().to_string() }), &mut d);
+                    }
+                }
+                FeatureKind::Primitive { kind: pk, plane, origin, op, targets: _ } => {
+                    match pk {
+                        PrimitiveKind::Box { x, y, z } => {
+                            changed |= expr_field(ui, "Length", x, sc, Dim::LENGTH);
+                            changed |= expr_field(ui, "Width", y, sc, Dim::LENGTH);
+                            changed |= expr_field(ui, "Height", z, sc, Dim::LENGTH);
+                        }
+                        PrimitiveKind::Cylinder { radius, height } => {
+                            changed |= expr_field(ui, "Radius", radius, sc, Dim::LENGTH);
+                            changed |= expr_field(ui, "Height", height, sc, Dim::LENGTH);
+                        }
+                        PrimitiveKind::Sphere { radius } => changed |= expr_field(ui, "Radius", radius, sc, Dim::LENGTH),
+                        PrimitiveKind::Cone { r1, r2, height } => {
+                            changed |= expr_field(ui, "Base radius", r1, sc, Dim::LENGTH);
+                            changed |= expr_field(ui, "Top radius", r2, sc, Dim::LENGTH);
+                            changed |= expr_field(ui, "Height", height, sc, Dim::LENGTH);
+                        }
+                        PrimitiveKind::Torus { major, minor } => {
+                            changed |= expr_field(ui, "Major radius", major, sc, Dim::LENGTH);
+                            changed |= expr_field(ui, "Minor radius", minor, sc, Dim::LENGTH);
+                        }
+                    }
+                    changed |= plane_ui(ui, plane, &mut d.field);
+                    ui.label("Position on the plane");
+                    for (l, t) in ["X", "Y", "Offset"].iter().zip(origin.iter_mut()) {
+                        changed |= expr_field(ui, l, t, sc, Dim::LENGTH);
+                    }
+                    changed |= op_combo(ui, op);
+                }
+                FeatureKind::Fillet { edges, radius } => {
+                    field_btn(ui, Field::Edges, format!("Edges: {}", edges.len()), &mut d);
+                    changed |= expr_field(ui, "Radius", radius, sc, Dim::LENGTH);
+                }
+                FeatureKind::Chamfer { edges, distance } => {
+                    field_btn(ui, Field::Edges, format!("Edges: {}", edges.len()), &mut d);
+                    changed |= expr_field(ui, "Distance", distance, sc, Dim::LENGTH);
+                }
+                FeatureKind::Shell { body, open_faces, thickness } => {
+                    ui.label(format!("Body: {}", body_label(body)));
+                    field_btn(ui, Field::OpenFaces, format!("Faces to remove: {}", open_faces.len()), &mut d);
+                    changed |= expr_field(ui, "Thickness (inside)", thickness, sc, Dim::LENGTH);
+                }
+                FeatureKind::Combine { target, tools, op, keep_tools } => {
+                    field_btn(ui, Field::Target, format!("Target: {}", body_label(target)), &mut d);
+                    field_btn(ui, Field::Tools, format!("Tools: {}", tools.iter().map(body_label).collect::<Vec<_>>().join(", ")), &mut d);
+                    changed |= op_combo(ui, op);
+                    changed |= ui.checkbox(keep_tools, "Keep tool bodies").changed();
+                }
+                FeatureKind::Move { bodies, translate, axis, angle } => {
+                    field_btn(ui, Field::Bodies, format!("Bodies: {}", bodies.iter().map(body_label).collect::<Vec<_>>().join(", ")), &mut d);
+                    for (l, t) in ["ΔX", "ΔY", "ΔZ"].iter().zip(translate.iter_mut()) {
+                        changed |= expr_field(ui, l, t, sc, Dim::LENGTH);
+                    }
+                    ui.horizontal(|ui| {
+                        ui.label("Rotate about");
+                        for a in [OriginAxis::X, OriginAxis::Y, OriginAxis::Z] {
+                            changed |= ui.selectable_value(axis, a, format!("{a:?}")).changed();
+                        }
+                    });
+                    changed |= expr_field(ui, "Angle", angle, sc, Dim::ANGLE);
+                }
+                FeatureKind::Mirror { bodies, plane, join } => {
+                    field_btn(ui, Field::Bodies, format!("Bodies: {}", bodies.iter().map(body_label).collect::<Vec<_>>().join(", ")), &mut d);
+                    changed |= plane_ui(ui, plane, &mut d.field);
+                    changed |= ui.checkbox(join, "Join to original").changed();
+                }
+                FeatureKind::Pattern { bodies, kind: pk, join } => {
+                    field_btn(ui, Field::Bodies, format!("Bodies: {}", bodies.iter().map(body_label).collect::<Vec<_>>().join(", ")), &mut d);
+                    let mut circ = matches!(pk, PatternKind::Circular { .. });
+                    ui.horizontal(|ui| {
+                        changed |= ui.selectable_value(&mut circ, false, "Linear").changed();
+                        changed |= ui.selectable_value(&mut circ, true, "Circular").changed();
+                    });
+                    if circ != matches!(pk, PatternKind::Circular { .. }) {
+                        *pk = if circ { PatternKind::Circular { axis: AxisRef::Origin(OriginAxis::Z), count: "6".into(), angle: "360 deg".into() } } else { PatternKind::Linear { axis: AxisRef::Origin(OriginAxis::X), count: "3".into(), spacing: "30 mm".into() } };
+                    }
+                    match pk {
+                        PatternKind::Linear { axis, count, spacing } => {
+                            changed |= axis_ui(ui, axis, &mut d.field);
+                            changed |= expr_field(ui, "Count", count, sc, Dim::NONE);
+                            changed |= expr_field(ui, "Spacing", spacing, sc, Dim::LENGTH);
+                        }
+                        PatternKind::Circular { axis, count, angle } => {
+                            changed |= axis_ui(ui, axis, &mut d.field);
+                            changed |= expr_field(ui, "Count", count, sc, Dim::NONE);
+                            changed |= expr_field(ui, "Total angle", angle, sc, Dim::ANGLE);
+                        }
+                    }
+                    changed |= ui.checkbox(join, "Join to original").changed();
+                }
+                FeatureKind::ConstructionPlane { base, offset } => {
+                    changed |= plane_ui(ui, base, &mut d.field);
+                    changed |= expr_field(ui, "Offset", offset, sc, Dim::LENGTH);
+                }
+                FeatureKind::Sketch { .. } | FeatureKind::ImportStep { .. } | FeatureKind::ImportMesh { .. } => {
+                    ui.label("Nothing to edit here.");
+                }
+            }
+            if kind != d.kind {
+                d.kind = kind;
+                changed = true;
+            }
+            // live status of the preview
+            if let Some(s) = sc {
+                let id = d.edit.or_else(|| Some(FeatureId(self.doc.next_feature)));
+                if let Some(st) = id.and_then(|i| s.status.get(&i)) {
+                    for e in &st.errors {
+                        ui.colored_label(Color32::from_rgb(255, 110, 90), format!("! {e}"));
+                    }
+                    for w in &st.warnings {
+                        ui.colored_label(Color32::from_rgb(240, 200, 90), format!("• {w}"));
+                    }
+                }
+            }
+            ui.separator();
+            ui.horizontal(|ui| {
+                if ui.button("  OK  ").clicked() {
+                    ok = true;
+                }
+                if ui.button("Cancel").clicked() {
+                    cancel = true;
+                }
+            });
+        });
+        if ctx.input(|i| i.key_pressed(egui::Key::Enter)) && !ctx.egui_wants_keyboard_input() {
+            ok = true;
+        }
+        if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+            cancel = true;
+        }
+        if changed {
+            self.want += 1;
+        }
+        if cancel {
+            self.want += 1;
+            return;
+        }
+        self.dialog = Some(d);
+        if ok {
+            self.commit_dialog();
+        }
+    }
+
+    fn sketch_panel(&mut self, ui: &mut egui::Ui) {
+        let ev = self.scene.as_ref().map(|s| s.params.clone()).unwrap_or_default();
+        let mut finish: Option<bool> = None;
+        let Some(se) = &mut self.sketch else { return };
+        ui.heading("Sketch");
+        ui.horizontal_wrapped(|ui| {
+            for (t, l, k) in Tool::ALL {
+                if ui.selectable_label(se.tool == t, l).on_hover_text(format!("shortcut {k}")).clicked() {
+                    se.tool = t;
+                    se.chain = None;
+                    se.clicks.clear();
+                }
+            }
+        });
+        ui.separator();
+        ui.label(RichText::new("Constraints (select geometry first)").weak());
+        let opts = se.constraint_options();
+        ui.horizontal_wrapped(|ui| {
+            for (l, k) in opts {
+                if ui.button(l).clicked() {
+                    se.add_constraint(k, &ev);
+                    se.sel.clear();
+                }
+            }
+            if let Some(k) = se.dimension_option()
+                && ui.button("Dimension (D)").clicked()
+            {
+                let id = se.add_constraint(k.clone(), &ev);
+                se.dim_edit = Some((id, k.value_text().unwrap_or("").to_string()));
+                se.sel.clear();
+            }
+            if ui.button("Fix/unfix").clicked() {
+                se.toggle_fix(&ev);
+            }
+            if ui.button("Construction (X)").clicked() {
+                se.toggle_construction();
+            }
+            if ui.button("Delete").clicked() {
+                se.delete_selection(&ev);
+            }
+        });
+        if let Some((cid, text)) = &mut se.dim_edit {
+            let cid = *cid;
+            ui.separator();
+            ui.label("Dimension value (expression)");
+            let r = ui.text_edit_singleline(text);
+            r.request_focus();
+            let dim = if se.sketch.constraint(cid).is_some_and(|c| c.kind.is_angle()) { construct_params::Dim::ANGLE } else { construct_params::Dim::LENGTH };
+            match ev.eval_field(text, dim) {
+                Ok(v) => {
+                    ui.label(RichText::new(format!("= {}", if dim == construct_params::Dim::ANGLE { format!("{:.4}°", v.to_degrees()) } else { sketcher::fmt_len(v) })).weak());
+                }
+                Err(e) => {
+                    ui.colored_label(Color32::from_rgb(255, 110, 90), e.to_string());
+                }
+            }
+            if ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                let t = text.clone();
+                if let Some(c) = se.sketch.constraints.iter_mut().find(|c| c.id == cid)
+                    && let Some(v) = c.kind.value_text_mut()
+                {
+                    *v = t;
+                }
+                se.dim_edit = None;
+                se.solve(&ev);
+            }
+        }
+        ui.separator();
+        if let Some(r) = &se.report {
+            let (txt, col) = match &r.status {
+                construct_sketch::SolveStatus::FullyConstrained => ("Fully constrained".to_string(), Color32::from_rgb(120, 220, 120)),
+                construct_sketch::SolveStatus::UnderConstrained(n) => (format!("{n} degrees of freedom left"), Color32::from_rgb(120, 180, 255)),
+                construct_sketch::SolveStatus::Conflicting => (format!("Conflicting constraints: {:?}", r.conflicting), Color32::from_rgb(255, 110, 90)),
+                construct_sketch::SolveStatus::InvalidDimension => ("A dimension's value is invalid".into(), Color32::from_rgb(255, 110, 90)),
+            };
+            ui.colored_label(col, txt);
+            if r.redundant_equations > 0 {
+                ui.label(RichText::new(format!("{} redundant constraint equation(s)", r.redundant_equations)).weak());
+            }
+        }
+        let (regions, issues) = se.sketch.regions();
+        ui.label(format!("{} closed profile(s)", regions.len()));
+        for i in issues.iter().take(4) {
+            ui.label(RichText::new(i.to_string()).color(Color32::from_rgb(240, 200, 90)).small());
+        }
+        if let Some(m) = se.message.take() {
+            self.log.push((m, true));
+        }
+        ui.separator();
+        ui.horizontal(|ui| {
+            if ui.button("Finish sketch").clicked() {
+                finish = Some(true);
+            }
+            if ui.button("Cancel").clicked() {
+                finish = Some(false);
+            }
+        });
+        ui.label(RichText::new("Left-click: draw/select · drag a point to move it · right-click: end line · middle-drag: orbit · right-drag: pan · wheel: zoom").weak().small());
+        if let Some(k) = finish {
+            self.finish_sketch(k);
+        }
+    }
+
+    fn browser(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal(|ui| {
+            ui.heading(&self.doc.meta.name);
+        });
+        ui.horizontal(|ui| {
+            ui.label("Units");
+            let mut u = self.doc.units;
+            egui::ComboBox::from_id_salt("units").selected_text(u.symbol()).show_ui(ui, |ui| {
+                for x in construct_params::LengthUnit::ALL {
+                    ui.selectable_value(&mut u, x, x.symbol());
+                }
+            });
+            if u != self.doc.units {
+                self.apply(Command::SetUnits { units: u });
+            }
+        });
+        ui.separator();
+        egui::CollapsingHeader::new("Origin").default_open(true).show(ui, |ui| {
+            for (p, l) in [(OriginPlane::XY, "XY plane"), (OriginPlane::XZ, "XZ plane"), (OriginPlane::YZ, "YZ plane")] {
+                let r = ui.selectable_label(false, l);
+                if r.clicked() && self.pick_sketch_plane {
+                    let fr = match p {
+                        OriginPlane::XY => construct_geom::Frame3::WORLD,
+                        OriginPlane::XZ => construct_geom::Frame3 { origin: DVec3::ZERO, x: DVec3::X, y: DVec3::Z },
+                        OriginPlane::YZ => construct_geom::Frame3 { origin: DVec3::ZERO, x: DVec3::Y, y: DVec3::Z },
+                    };
+                    self.begin_sketch(PlaneRef::Origin(p), fr);
+                } else if r.clicked()
+                    && let Some(d) = &mut self.dialog
+                {
+                    match &mut d.kind {
+                        FeatureKind::Mirror { plane, .. } | FeatureKind::ConstructionPlane { base: plane, .. } | FeatureKind::Primitive { plane, .. } => {
+                            *plane = PlaneRef::Origin(p);
+                            self.want += 1;
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        });
+        if let Some(s) = self.scene.clone() {
+            egui::CollapsingHeader::new(format!("Bodies ({})", s.bodies.len())).default_open(true).show(ui, |ui| {
+                for b in &s.bodies {
+                    ui.horizontal(|ui| {
+                        let mut vis = b.visible;
+                        if ui.checkbox(&mut vis, "").on_hover_text("show/hide").changed() {
+                            self.apply(Command::SetBodyVisible { body: b.id, visible: vis });
+                        }
+                        let selected = self.sel.contains(&Sel::Body(b.id));
+                        let mut label = b.name.clone();
+                        if matches!(b.kind, SceneBodyKind::Mesh) {
+                            label.push_str(" (mesh)");
+                        }
+                        if !b.problems.is_empty() {
+                            label.push_str(" (!)");
+                        }
+                        if ui.selectable_label(selected, label).clicked() {
+                            self.toggle_sel(Sel::Body(b.id), ui.input(|i| i.modifiers.shift));
+                        }
+                    });
+                }
+            });
+            let sk: Vec<(FeatureId, String)> = self.doc.active().iter().filter(|f| matches!(f.kind, FeatureKind::Sketch { .. })).map(|f| (f.id, f.name.clone())).collect();
+            egui::CollapsingHeader::new(format!("Sketches ({})", sk.len())).default_open(false).show(ui, |ui| {
+                for (id, name) in sk {
+                    if ui.selectable_label(false, &name).on_hover_text("double-click to edit").double_clicked() {
+                        self.edit_feature(id);
+                    }
+                }
+            });
+        }
+        ui.separator();
+        if ui.button("Parameters…").clicked() {
+            self.show_params = !self.show_params;
+        }
+    }
+
+    fn inspector(&mut self, ui: &mut egui::Ui) {
+        let Some(s) = self.scene.clone() else { return };
+        if self.measure_mode {
+            ui.heading("Measure");
+            ui.label("Click two points on faces or edges.");
+            if self.measure.len() == 2 {
+                let d = self.measure[1] - self.measure[0];
+                ui.label(format!("Distance {:.6} mm", d.length()));
+                ui.label(format!("ΔX {:.6}  ΔY {:.6}  ΔZ {:.6}", d.x, d.y, d.z));
+            }
+            if ui.button("Done").clicked() {
+                self.measure_mode = false;
+                self.measure.clear();
+            }
+            ui.separator();
+        }
+        if self.sel.is_empty() {
+            ui.label(RichText::new("Select a face, edge or body to inspect it. Double-click selects a whole body.").weak());
+            return;
+        }
+        for sel in self.sel.clone() {
+            match &sel {
+                Sel::Body(b) => {
+                    if let Some(body) = s.body(*b) {
+                        ui.strong(&body.name);
+                        if let SceneBodyKind::Solid { mass: Some(m), .. } = &body.kind {
+                            ui.label(format!("Volume {:.4} mm³", m.volume));
+                            ui.label(format!("Area {:.4} mm²", m.area));
+                            ui.label(format!("Centroid {:.3}, {:.3}, {:.3}", m.centroid.x, m.centroid.y, m.centroid.z));
+                            let e = m.bbox_max - m.bbox_min;
+                            ui.label(format!("Size {:.3} × {:.3} × {:.3}", e.x, e.y, e.z));
+                        } else {
+                            ui.label(format!("Mesh body, {} triangles", body.mesh.triangle_count()));
+                        }
+                        if body.problems.is_empty() {
+                            ui.colored_label(Color32::from_rgb(120, 220, 120), "Valid solid");
+                        } else {
+                            ui.colored_label(Color32::from_rgb(255, 110, 90), format!("{} validity problem(s)", body.problems.len())).on_hover_text(body.problems.join("\n"));
+                        }
+                        let mut name = body.name.clone();
+                        ui.horizontal(|ui| {
+                            ui.label("Name");
+                            if ui.text_edit_singleline(&mut name).lost_focus() && name != body.name {
+                                self.apply(Command::RenameBody { body: *b, name: name.clone() });
+                            }
+                        });
+                        let mut col = self.doc.body_appearance.get(b).copied().unwrap_or(PALETTE[self.body_index(*b).unwrap_or(0) % PALETTE.len()]);
+                        ui.horizontal(|ui| {
+                            ui.label("Colour");
+                            if ui.color_edit_button_rgb(&mut col).changed() {
+                                self.doc.body_appearance.insert(*b, col);
+                            }
+                        });
+                    }
+                }
+                Sel::Face { body, name, hint } => {
+                    ui.strong("Face");
+                    ui.label(RichText::new(name).monospace().small());
+                    ui.label(format!("on {}", s.body(*body).map(|b| b.name.as_str()).unwrap_or("?")));
+                    ui.label(format!("normal {:.3}, {:.3}, {:.3}", hint.dir.x, hint.dir.y, hint.dir.z));
+                    if let Some(b) = s.body(*body)
+                        && let Some(fi) = b.face_names.iter().position(|n| n == name)
+                    {
+                        let m = &b.mesh;
+                        let area: f64 = m.indices.chunks_exact(3).zip(m.tri_face.iter()).filter(|(_, f)| **f as usize == fi).map(|(t, _)| {
+                            let p = |k: u32| glam::Vec3::from(m.positions[k as usize]).as_dvec3();
+                            (p(t[1]) - p(t[0])).cross(p(t[2]) - p(t[0])).length() * 0.5
+                        }).sum();
+                        ui.label(format!("area ≈ {area:.4} mm² (display mesh)"));
+                    }
+                }
+                Sel::Edge { name, hint, body } => {
+                    ui.strong("Edge");
+                    ui.label(RichText::new(name).monospace().small());
+                    if let Some(b) = s.body(*body)
+                        && let Some(ei) = b.edge_names.iter().position(|n| n == name)
+                    {
+                        let pts = &b.mesh.edges[ei].1;
+                        let len: f64 = pts.windows(2).map(|w| (glam::Vec3::from(w[1]) - glam::Vec3::from(w[0])).length() as f64).sum();
+                        ui.label(format!("length ≈ {len:.4} mm (display polyline)"));
+                    }
+                    let _ = hint;
+                }
+                Sel::Feature(_) => {}
+            }
+            ui.separator();
+        }
+    }
+
+    fn make_panel(&mut self, ui: &mut egui::Ui) {
+        ui.heading("Make · 3D print");
+        ui.label(RichText::new("Checks run on the display tessellation of each visible body.").weak().small());
+        ui.add(egui::Slider::new(&mut self.overhang_deg, 20.0..=80.0).text("overhang limit °"));
+        ui.checkbox(&mut self.overhang_view, "Show overhangs in red");
+        let Some(s) = self.scene.clone() else { return };
+        for b in s.bodies.iter().filter(|b| b.visible) {
+            let tm = construct_mesh::TriMesh { positions: b.mesh.positions.clone(), indices: b.mesh.indices.clone() };
+            let a = construct_mesh::analyse(&tm, self.overhang_deg as f64);
+            ui.separator();
+            ui.strong(&b.name);
+            let ok = |ui: &mut egui::Ui, good: bool, t: &str| {
+                ui.colored_label(if good { Color32::from_rgb(120, 220, 120) } else { Color32::from_rgb(255, 110, 90) }, format!("{} {t}", if good { "OK" } else { "NO" }));
+            };
+            ok(ui, a.watertight(), "watertight");
+            ok(ui, a.inconsistent_edges == 0, "consistent orientation");
+            ok(ui, a.components == 1, &format!("{} shell(s)", a.components));
+            ui.label(format!("volume {:.2} mm³ · {} triangles", a.volume, a.triangles));
+            ui.label(format!("overhang area {:.1} mm²", a.overhang_area));
+            let e = a.bbox_max - a.bbox_min;
+            ui.label(format!("footprint {:.1} × {:.1} mm, height {:.1} mm", e.x, e.y, e.z));
+        }
+        ui.separator();
+        let mut on = self.section.is_some();
+        if ui.checkbox(&mut on, "Layer section preview").changed() {
+            self.section = if on { Some(0.2) } else { None };
+        }
+        if let Some(z) = &mut self.section {
+            let top = s.bodies.iter().filter(|b| b.visible).flat_map(|b| b.mesh.positions.iter().map(|p| p[2])).fold(1.0f32, f32::max);
+            ui.add(egui::Slider::new(z, 0.0..=top).text("Z (mm)"));
+        }
+        ui.separator();
+        ui.add(egui::Slider::new(&mut self.export_chord, 0.002..=0.2).logarithmic(true).text("export chord (mm)"));
+        ui.horizontal(|ui| {
+            if ui.button("Export 3MF…").clicked() {
+                self.export(ExportFormat::ThreeMf);
+            }
+            if ui.button("Export STL…").clicked() {
+                self.export(ExportFormat::StlBinary);
+            }
+        });
+        ui.label(RichText::new("Slicing and G-code are not built in yet: open the 3MF in your slicer.").weak().small());
+    }
+
+    fn params_window(&mut self, ctx: &egui::Context) {
+        let mut open = self.show_params;
+        let s = self.scene.clone();
+        let mut cmds: Vec<Command> = vec![];
+        egui::Window::new("Parameters").open(&mut open).default_width(520.0).show(ctx, |ui| {
+            egui::Grid::new("params").striped(true).num_columns(4).show(ui, |ui| {
+                ui.strong("Name");
+                ui.strong("Expression");
+                ui.strong("Value");
+                ui.strong("Comment");
+                ui.end_row();
+                for p in self.doc.params.params.clone() {
+                    ui.label(&p.name);
+                    let id = egui::Id::unique(("construct-param-expr", &p.name));
+                    let mut text = ui.data_mut(|d| d.get_temp::<String>(id)).unwrap_or_else(|| p.expr.clone());
+                    let r = ui.add(egui::TextEdit::singleline(&mut text).desired_width(140.0));
+                    if r.changed() {
+                        ui.data_mut(|d| d.insert_temp(id, text.clone()));
+                    }
+                    if r.lost_focus() {
+                        ui.data_mut(|d| d.remove::<String>(id));
+                        if text != p.expr {
+                            cmds.push(Command::SetParam { name: p.name.clone(), expr: text, comment: p.comment.clone() });
+                        }
+                    }
+                    match s.as_ref().and_then(|s| s.params.values.get(&p.name)) {
+                        Some(Ok(q)) => ui.label(q.display(self.doc.units)),
+                        Some(Err(e)) => ui.colored_label(Color32::from_rgb(255, 110, 90), e.to_string()),
+                        None => ui.label("…"),
+                    };
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new(&p.comment).weak());
+                        if ui.small_button("x").on_hover_text("remove").clicked() {
+                            cmds.push(Command::RemoveParam { name: p.name.clone() });
+                        }
+                    });
+                    ui.end_row();
+                }
+            });
+            ui.separator();
+            ui.horizontal(|ui| {
+                ui.add(egui::TextEdit::singleline(&mut self.new_param.0).hint_text("name").desired_width(90.0));
+                ui.add(egui::TextEdit::singleline(&mut self.new_param.1).hint_text("expression, e.g. 20 mm").desired_width(160.0));
+                if ui.button("Add").clicked() && !self.new_param.0.is_empty() {
+                    cmds.push(Command::SetParam { name: self.new_param.0.trim().into(), expr: self.new_param.1.trim().into(), comment: String::new() });
+                    self.new_param = (String::new(), String::new());
+                }
+            });
+            ui.label(RichText::new("Use parameter names in any dimension or feature field, e.g. `width / 2 + 3 mm`.").weak().small());
+        });
+        self.show_params = open;
+        for c in cmds {
+            self.apply(c);
+        }
+    }
+
+    fn timeline(&mut self, ui: &mut egui::Ui) {
+        let status = self.scene.as_ref().map(|s| s.status.clone()).unwrap_or_default();
+        let active = self.doc.rollback.unwrap_or(self.doc.features.len());
+        let mut action: Option<(FeatureId, &'static str)> = None;
+        egui::ScrollArea::horizontal().show(ui, |ui| {
+            ui.horizontal(|ui| {
+                for (i, f) in self.doc.features.clone().iter().enumerate() {
+                    if i == active {
+                        ui.colored_label(Color32::from_rgb(255, 170, 40), "|").on_hover_text("rollback marker");
+                    }
+                    let st = status.get(&f.id);
+                    let col = if i >= active || f.suppressed {
+                        Color32::from_gray(110)
+                    } else if st.is_some_and(|s| !s.ok()) {
+                        Color32::from_rgb(255, 100, 90)
+                    } else if st.is_some_and(|s| !s.warnings.is_empty()) {
+                        Color32::from_rgb(240, 200, 90)
+                    } else {
+                        Color32::from_rgb(210, 215, 225)
+                    };
+                    let selected = self.sel.contains(&Sel::Feature(f.id));
+                    let r = ui.add(egui::Button::selectable(selected, RichText::new(f.name.clone()).color(col)));
+                    let mut tip = format!("{} · {}", f.kind.type_name(), f.id);
+                    if let Some(s) = st {
+                        for e in &s.errors {
+                            tip.push_str(&format!("\nerror: {e}"));
+                        }
+                        for w in &s.warnings {
+                            tip.push_str(&format!("\nwarning: {w}"));
+                        }
+                    }
+                    let r = r.on_hover_text(tip);
+                    if r.clicked() {
+                        self.sel = vec![Sel::Feature(f.id)];
+                    }
+                    if r.double_clicked() {
+                        action = Some((f.id, "edit"));
+                    }
+                    r.context_menu(|ui| {
+                        for (k, l) in [("edit", "Edit"), ("rename", "Rename"), (if f.suppressed { "unsuppress" } else { "suppress" }, if f.suppressed { "Unsuppress" } else { "Suppress" }), ("rollto", "Roll back to here"), ("delete", "Delete"), ("delete_all", "Delete with dependents")] {
+                            if ui.button(l).clicked() {
+                                action = Some((f.id, k));
+                                ui.close();
+                            }
+                        }
+                    });
+                }
+                if active >= self.doc.features.len() {
+                    ui.colored_label(Color32::from_rgb(255, 170, 40), "|");
+                } else if ui.small_button(">>|").on_hover_text("roll forward to the end").clicked() {
+                    self.apply(Command::SetRollback { at: None });
+                }
+            });
+        });
+        if let Some((id, a)) = action {
+            match a {
+                "edit" => self.edit_feature(id),
+                "rename" => self.renaming = self.doc.feature(id).map(|f| (id, f.name.clone())),
+                "suppress" => {
+                    self.apply(Command::SuppressFeature { id, suppressed: true });
+                }
+                "unsuppress" => {
+                    self.apply(Command::SuppressFeature { id, suppressed: false });
+                }
+                "rollto" => {
+                    let i = self.doc.index_of(id).unwrap_or(0);
+                    self.apply(Command::SetRollback { at: Some(i + 1) });
+                }
+                "delete" => {
+                    self.apply(Command::DeleteFeatures { ids: vec![id], cascade: false });
+                }
+                "delete_all" => {
+                    self.apply(Command::DeleteFeatures { ids: vec![id], cascade: true });
+                }
+                _ => {}
+            }
+        }
+    }
+
+    fn toolbar(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal(|ui| {
+            ui.selectable_value(&mut self.workspace, Workspace::Design, RichText::new("DESIGN").strong());
+            ui.selectable_value(&mut self.workspace, Workspace::Make, RichText::new("MAKE").strong());
+            ui.separator();
+            let enabled = self.sketch.is_none() && self.dialog.is_none();
+            let tool = |ui: &mut egui::Ui, label: &str, key: &str, tip: &str| -> Option<String> {
+                ui.add_enabled(enabled, egui::Button::new(label)).on_hover_text(tip).clicked().then(|| key.to_string())
+            };
+            let mut picked = None;
+            picked = picked.or(tool(ui, "Sketch", "sketch", "Create a sketch on a plane or planar face (S)"));
+            picked = picked.or(tool(ui, "Extrude", "extrude", "Extrude sketch profiles (E)"));
+            picked = picked.or(tool(ui, "Revolve", "revolve", "Revolve sketch profiles about an axis"));
+            ui.separator();
+            for (l, k) in [("Box", "box"), ("Cylinder", "cylinder"), ("Sphere", "sphere"), ("Cone", "cone"), ("Torus", "torus")] {
+                picked = picked.or(tool(ui, l, k, "Primitive solid"));
+            }
+            ui.separator();
+            picked = picked.or(tool(ui, "Fillet", "fillet", "Round edges (F)"));
+            picked = picked.or(tool(ui, "Chamfer", "chamfer", "Bevel edges"));
+            picked = picked.or(tool(ui, "Shell", "shell", "Hollow a body"));
+            picked = picked.or(tool(ui, "Combine", "combine", "Join, cut or intersect bodies"));
+            ui.separator();
+            picked = picked.or(tool(ui, "Move", "move", "Move/rotate bodies"));
+            picked = picked.or(tool(ui, "Mirror", "mirror", "Mirror bodies"));
+            picked = picked.or(tool(ui, "Pattern", "pattern", "Linear or circular pattern of bodies"));
+            picked = picked.or(tool(ui, "Plane", "plane", "Offset construction plane"));
+            ui.separator();
+            if ui.selectable_label(self.measure_mode, "Measure").clicked() {
+                self.measure_mode = !self.measure_mode;
+                self.measure.clear();
+            }
+            if let Some(k) = picked {
+                self.start_tool(&k);
+            }
+        });
+    }
+
+    fn menu(&mut self, ui: &mut egui::Ui) {
+        egui::MenuBar::new().ui(ui, |ui| {
+            ui.menu_button("File", |ui| {
+                if ui.button("New").clicked() {
+                    ui.close();
+                    self.guard(|a| {
+                        a.reset_doc(Document::new("Untitled"), None);
+                    });
+                }
+                if ui.button("Open…").clicked() {
+                    ui.close();
+                    self.guard(|a| {
+                        if let Some(p) = rfd::FileDialog::new().add_filter("Construct document", &["construct"]).pick_file() {
+                            a.open_path(p);
+                        }
+                    });
+                }
+                if ui.button("Save   Ctrl+S").clicked() {
+                    ui.close();
+                    self.save(false);
+                }
+                if ui.button("Save as…").clicked() {
+                    ui.close();
+                    self.save(true);
+                }
+                ui.separator();
+                if ui.button("Import STEP / STL / OBJ / 3MF…").clicked() {
+                    ui.close();
+                    self.import();
+                }
+                ui.menu_button("Export", |ui| {
+                    for (l, f) in [("STEP (exact)…", ExportFormat::Step), ("3MF…", ExportFormat::ThreeMf), ("STL (binary)…", ExportFormat::StlBinary), ("STL (ASCII)…", ExportFormat::StlAscii), ("OBJ…", ExportFormat::Obj)] {
+                        if ui.button(l).clicked() {
+                            ui.close();
+                            self.export(f);
+                        }
+                    }
+                });
+                ui.separator();
+                if ui.button("Quit").clicked() {
+                    ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+                }
+            });
+            ui.menu_button("Edit", |ui| {
+                let u = self.hist.can_undo().map(|s| s.to_string());
+                if ui.add_enabled(u.is_some(), egui::Button::new(format!("Undo {}   Ctrl+Z", u.unwrap_or_default()))).clicked() {
+                    self.undo();
+                    ui.close();
+                }
+                let r = self.hist.can_redo().map(|s| s.to_string());
+                if ui.add_enabled(r.is_some(), egui::Button::new(format!("Redo {}   Ctrl+Y", r.unwrap_or_default()))).clicked() {
+                    self.redo();
+                    ui.close();
+                }
+                if ui.button("Parameters…").clicked() {
+                    self.show_params = true;
+                    ui.close();
+                }
+            });
+            ui.menu_button("View", |ui| {
+                for v in View::ALL {
+                    if ui.button(v.label()).clicked() {
+                        self.cam.set_view(v);
+                        ui.close();
+                    }
+                }
+                ui.separator();
+                if ui.button("Fit all   F").clicked() {
+                    self.fit();
+                    ui.close();
+                }
+                ui.checkbox(&mut self.cam.ortho, "Orthographic");
+                ui.checkbox(&mut self.show_edges, "Edges");
+                ui.checkbox(&mut self.show_grid, "Grid");
+            });
+            ui.menu_button("Help", |ui| {
+                ui.label(format!("Construct {} — GPL-3.0-or-later", env!("CARGO_PKG_VERSION")));
+                ui.label("Geometry kernel: ogeom 0.24.3 (LGPL-2.1)");
+                ui.label("Mouse: middle-drag orbit · shift+middle or right-drag pan · wheel zoom");
+                ui.label("Left-drag on empty space orbits too (outside sketches).");
+                ui.label("Keys: S sketch · E extrude · F fit · Del delete · Esc cancel");
+            });
+        });
+    }
+
+    fn undo(&mut self) {
+        if self.sketch.is_some() {
+            return;
+        }
+        self.dialog = None;
+        if let Some(l) = self.hist.undo(&mut self.doc) {
+            self.info(format!("Undid {l}"));
+            self.want += 1;
+        }
+    }
+    fn redo(&mut self) {
+        if self.sketch.is_some() {
+            return;
+        }
+        self.dialog = None;
+        if let Some(l) = self.hist.redo(&mut self.doc) {
+            self.info(format!("Redid {l}"));
+            self.want += 1;
+        }
+    }
+
+    fn shortcuts(&mut self, ctx: &egui::Context) {
+        if ctx.egui_wants_keyboard_input() {
+            return;
+        }
+        let ev = self.scene.as_ref().map(|s| s.params.clone()).unwrap_or_default();
+        let (z, y, s, keys) = ctx.input_mut(|i| {
+            use egui::{Key, KeyboardShortcut, Modifiers};
+            let z = i.consume_shortcut(&KeyboardShortcut::new(Modifiers::COMMAND, Key::Z));
+            let y = i.consume_shortcut(&KeyboardShortcut::new(Modifiers::COMMAND, Key::Y));
+            let s = i.consume_shortcut(&KeyboardShortcut::new(Modifiers::COMMAND, Key::S));
+            let keys: Vec<Key> = [Key::Escape, Key::Delete, Key::F, Key::S, Key::E, Key::L, Key::R, Key::C, Key::A, Key::P, Key::D, Key::X].into_iter().filter(|k| i.key_pressed(*k) && i.modifiers.is_none()).collect();
+            (z, y, s, keys)
+        });
+        if z {
+            self.undo();
+        }
+        if y {
+            self.redo();
+        }
+        if s {
+            self.save(false);
+        }
+        use egui::Key;
+        let mut fit = false;
+        if let Some(se) = &mut self.sketch {
+            for k in keys {
+                match k {
+                    Key::Escape => {
+                        if !se.escape() {
+                            self.finish_sketch(true);
+                            return;
+                        }
+                    }
+                    Key::Delete => {
+                        se.delete_selection(&ev);
+                    }
+                    Key::L => se.tool = Tool::Line,
+                    Key::R => se.tool = Tool::Rectangle,
+                    Key::C => se.tool = Tool::Circle,
+                    Key::A => se.tool = Tool::Arc,
+                    Key::P => se.tool = Tool::Point,
+                    Key::S => se.tool = Tool::Select,
+                    Key::X => {
+                        se.toggle_construction();
+                    }
+                    Key::D => {
+                        if let Some(kd) = se.dimension_option() {
+                            let id = se.add_constraint(kd.clone(), &ev);
+                            se.dim_edit = Some((id, kd.value_text().unwrap_or("").to_string()));
+                            se.sel.clear();
+                        }
+                    }
+                    Key::F => fit = true,
+                    _ => {}
+                }
+            }
+            if fit {
+                self.fit();
+            }
+            return;
+        }
+        for k in keys {
+            match k {
+                Key::Escape => {
+                    self.pick_sketch_plane = false;
+                    self.measure_mode = false;
+                    if self.dialog.is_none() {
+                        self.sel.clear();
+                    }
+                }
+                Key::Delete => {
+                    let ids: Vec<FeatureId> = self.sel.iter().filter_map(|s| if let Sel::Feature(f) = s { Some(*f) } else { None }).collect();
+                    if !ids.is_empty() {
+                        self.apply(Command::DeleteFeatures { ids, cascade: false });
+                        self.sel.clear();
+                    }
+                }
+                Key::F => self.fit(),
+                Key::S if self.dialog.is_none() => self.start_tool("sketch"),
+                Key::E if self.dialog.is_none() => self.start_tool("extrude"),
+                _ => {}
+            }
+        }
+    }
+
+    fn status_bar(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal(|ui| {
+            if let Some(s) = &self.scene {
+                let errs = s.errors();
+                ui.label(format!("ogeom · recompute {:.0} ms ({} computed, {} reused)", s.stats.millis, s.stats.computed, s.stats.reused));
+                if errs > 0 {
+                    ui.colored_label(Color32::from_rgb(255, 110, 90), format!("{errs} feature error(s) — hover the red timeline items"));
+                }
+            }
+            if self.want != self.scene_rev {
+                ui.spinner();
+            }
+            ui.separator();
+            if let Some((m, err)) = self.log.last() {
+                ui.colored_label(if *err { Color32::from_rgb(255, 110, 90) } else { Color32::from_gray(190) }, m);
+            }
+        });
+    }
+}
+
+
+fn sketch_combo(ui: &mut egui::Ui, sketch: &mut FeatureId, list: &[(FeatureId, String)]) -> bool {
+    let before = *sketch;
+    let cur = list.iter().find(|(i, _)| i == sketch).map(|(_, n)| n.clone()).unwrap_or_else(|| sketch.to_string());
+    ui.horizontal(|ui| {
+        ui.label("Sketch");
+        egui::ComboBox::from_id_salt("sketch-pick").selected_text(cur).show_ui(ui, |ui| {
+            for (id, n) in list {
+                ui.selectable_value(sketch, *id, n);
+            }
+        });
+    });
+    before != *sketch
+}
+
+fn op_combo(ui: &mut egui::Ui, op: &mut BodyOp) -> bool {
+    let before = *op;
+    ui.horizontal(|ui| {
+        ui.label("Operation");
+        for o in BodyOp::ALL {
+            ui.selectable_value(op, o, o.label());
+        }
+    });
+    before != *op
+}
+
+fn plane_ui(ui: &mut egui::Ui, plane: &mut PlaneRef, field: &mut Field) -> bool {
+    let before = plane.clone();
+    ui.horizontal(|ui| {
+        ui.label("Plane");
+        for p in [OriginPlane::XY, OriginPlane::XZ, OriginPlane::YZ] {
+            if ui.selectable_label(*plane == PlaneRef::Origin(p), format!("{p:?}")).clicked() {
+                *plane = PlaneRef::Origin(p);
+            }
+        }
+        if ui.selectable_label(*field == Field::PlaneFace, "face…").on_hover_text("then click a planar face").clicked() {
+            *field = Field::PlaneFace;
+        }
+    });
+    if matches!(plane, PlaneRef::Face(_)) {
+        ui.label(RichText::new(plane_label(plane)).weak().small());
+    }
+    before != *plane
+}
+
+fn axis_ui(ui: &mut egui::Ui, axis: &mut AxisRef, field: &mut Field) -> bool {
+    let before = axis.clone();
+    ui.horizontal(|ui| {
+        ui.label("Axis");
+        for a in [OriginAxis::X, OriginAxis::Y, OriginAxis::Z] {
+            if ui.selectable_label(*axis == AxisRef::Origin(a), format!("{a:?}")).clicked() {
+                *axis = AxisRef::Origin(a);
+            }
+        }
+        if ui.selectable_label(*field == Field::AxisEdge, "edge…").on_hover_text("then click a straight or circular edge").clicked() {
+            *field = Field::AxisEdge;
+        }
+    });
+    if matches!(axis, AxisRef::Edge(_)) {
+        ui.label(RichText::new(axis_label(axis)).weak().small());
+    }
+    before != *axis
+}
+
+impl eframe::App for App {
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        let ctx = ui.ctx().clone();
+        self.pump();
+        self.drive_shot(&ctx);
+        self.autosave();
+        ctx.send_viewport_cmd(egui::ViewportCommand::Title(self.title()));
+        if ctx.input(|i| i.viewport().close_requested()) && self.dirty() && !self.allow_close {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            self.confirm = Some(Confirm::Discard(Box::new(|a: &mut App| {
+                a.allow_close = true;
+                a.saved_revision = a.hist.revision;
+            })));
+        }
+        if self.allow_close {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        }
+        self.shortcuts(&ctx);
+        egui::Panel::top("menu").show(ui, |ui| {
+            self.menu(ui);
+            self.toolbar(ui);
+        });
+        egui::Panel::bottom("status").show(ui, |ui| self.status_bar(ui));
+        egui::Panel::bottom("timeline").show(ui, |ui| self.timeline(ui));
+        egui::Panel::left("browser").default_size(220.0).min_size(180.0).show(ui, |ui| {
+            egui::ScrollArea::vertical().show(ui, |ui| self.browser(ui));
+        });
+        egui::Panel::right("inspector").default_size(300.0).min_size(260.0).show(ui, |ui| {
+            egui::ScrollArea::vertical().show(ui, |ui| {
+                if self.sketch.is_some() {
+                    self.sketch_panel(ui);
+                } else if self.workspace == Workspace::Make {
+                    self.make_panel(ui);
+                } else {
+                    self.inspector(ui);
+                }
+            });
+        });
+        egui::CentralPanel::no_frame().show(ui, |ui| self.viewport(ui));
+        self.dialog_ui(&ctx);
+        if self.show_params {
+            self.params_window(&ctx);
+        }
+        if let Some((id, mut name)) = self.renaming.take() {
+            let mut keep = true;
+            egui::Window::new("Rename feature").collapsible(false).show(&ctx, |ui| {
+                let r = ui.text_edit_singleline(&mut name);
+                r.request_focus();
+                if ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                    self.apply(Command::RenameFeature { id, name: name.clone() });
+                    keep = false;
+                }
+                if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                    keep = false;
+                }
+            });
+            if keep {
+                self.renaming = Some((id, name));
+            }
+        }
+        if let Some(Confirm::Discard(then)) = self.confirm.take() {
+            let mut choice = None;
+            egui::Modal::new(egui::Id::unique("construct-confirm")).show(&ctx, |ui| {
+                ui.heading("Unsaved changes");
+                ui.label("Save your changes first?");
+                ui.horizontal(|ui| {
+                    if ui.button("Save").clicked() {
+                        choice = Some(0);
+                    }
+                    if ui.button("Discard").clicked() {
+                        choice = Some(1);
+                    }
+                    if ui.button("Cancel").clicked() {
+                        choice = Some(2);
+                    }
+                });
+            });
+            match choice {
+                Some(0) => {
+                    self.save(false);
+                    if !self.dirty() {
+                        then(self);
+                    }
+                }
+                Some(1) => then(self),
+                Some(2) => {}
+                _ => self.confirm = Some(Confirm::Discard(then)),
+            }
+        }
+        if self.want != self.scene_rev {
+            ctx.request_repaint_after(std::time::Duration::from_millis(30));
+        }
+    }
+}
+
+impl App {
+    /// Scripted screenshot: waits for the scene, applies the requested state, captures one
+    /// frame to PNG and closes. Used to document and check the real UI.
+    fn drive_shot(&mut self, ctx: &egui::Context) {
+        let Some(shot) = &mut self.shot else { return };
+        ctx.request_repaint();
+        // capture result?
+        let img = shot.image.lock().ok().and_then(|mut g| g.take());
+        if let Some(img) = img {
+            let path = shot.path.clone();
+            let r = (|| -> Result<(), String> {
+                let f = std::fs::File::create(&path).map_err(|e| e.to_string())?;
+                let mut enc = png::Encoder::new(std::io::BufWriter::new(f), img.resolution()[0] as u32, img.resolution()[1] as u32);
+                enc.set_color(png::ColorType::Rgba);
+                enc.set_depth(png::BitDepth::Eight);
+                let mut w = enc.write_header().map_err(|e| e.to_string())?;
+                let bytes: Vec<u8> = img.pixels().iter().flat_map(|p| p.to_array()).collect();
+                w.write_image_data(&bytes).map_err(|e| e.to_string())
+            })();
+            match r {
+                Ok(()) => println!("screenshot written to {}", path.display()),
+                Err(e) => eprintln!("screenshot failed: {e}"),
+            }
+            self.allow_close = true;
+            self.saved_revision = self.hist.revision;
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            return;
+        }
+        if self.scene.is_none() || self.want != self.scene_rev {
+            return;
+        }
+        if shot.frames == 30 {
+            if let Some(id) = shot.edit.take() {
+                self.edit_feature(FeatureId(id));
+            }
+            let shot = self.shot.as_mut().unwrap();
+            if let Some(t) = shot.tool.take() {
+                let make = shot.make;
+                self.start_tool(&t);
+                let _ = make;
+            }
+            let shot = self.shot.as_mut().unwrap();
+            if shot.make {
+                self.workspace = Workspace::Make;
+                self.overhang_view = true;
+            }
+            if shot.select_body
+                && let Some(b) = self.scene.as_ref().and_then(|s| s.bodies.first()).map(|b| b.id)
+            {
+                self.sel = vec![Sel::Body(b)];
+            }
+        }
+        let shot = self.shot.as_mut().unwrap();
+        if shot.frames > 0 {
+            shot.frames -= 1;
+        } else if !shot.requested {
+            shot.requested = true;
+            let slot = shot.image.clone();
+            let c2 = ctx.clone();
+            ctx.request_screenshot(move |img| {
+                if let Ok(mut g) = slot.lock() {
+                    *g = Some(img);
+                }
+                c2.request_repaint();
+            });
+        }
+    }
+}
