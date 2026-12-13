@@ -2,3 +2,7 @@
 **/target
 *.construct.bak
 /scratch
+dist/
+portable/
+Construct.AppDir/
+appimagetool

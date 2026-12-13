@@ -1,0 +1,136 @@
+name: Build and package
+
+# Every push and pull request: test on Windows and Linux and build the installers as artifacts.
+# A tag like v0.1.0: also publish a GitHub Release with the installers attached.
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+
+jobs:
+  test:
+    name: Test (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022, ubuntu-22.04]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Linux build dependencies
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y pkg-config libxkbcommon-dev libwayland-dev libx11-dev libxcursor-dev libxrandr-dev libxi-dev
+      - run: cargo test --workspace --locked
+
+  windows:
+    name: Windows installer
+    needs: test
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Build release binaries
+        run: cargo build --release --locked -p construct-app -p construct-cli
+      - name: Version
+        id: v
+        shell: pwsh
+        run: |
+          $v = (cargo metadata --no-deps --format-version 1 | ConvertFrom-Json).packages | Where-Object name -eq 'construct-app' | Select-Object -First 1 -ExpandProperty version
+          "version=$v" >> $env:GITHUB_OUTPUT
+      - name: Install Inno Setup if missing
+        shell: pwsh
+        run: |
+          if (-not (Test-Path "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe")) { choco install innosetup -y --no-progress }
+      - name: Build installer
+        shell: pwsh
+        working-directory: packaging/windows
+        run: '& "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" /DAppVersion=${{ steps.v.outputs.version }} construct.iss'
+      - name: Portable zip
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force portable | Out-Null
+          Copy-Item target/release/construct-app.exe, target/release/construct.exe, LICENSE, README.md portable/
+          Compress-Archive -Path portable/* -DestinationPath dist/Construct-${{ steps.v.outputs.version }}-windows-x64-portable.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows
+          path: dist/*
+
+  linux:
+    name: Linux packages (.deb, AppImage)
+    needs: test
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Build dependencies
+        run: sudo apt-get update && sudo apt-get install -y pkg-config libxkbcommon-dev libwayland-dev libx11-dev libxcursor-dev libxrandr-dev libxi-dev file desktop-file-utils
+      - name: Build release binaries
+        run: cargo build --release --locked -p construct-app -p construct-cli
+      - name: Version
+        id: v
+        run: echo "version=$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[] | select(.name=="construct-app") | .version')" >> "$GITHUB_OUTPUT"
+      - name: .deb package
+        run: |
+          cargo install cargo-deb --locked
+          mkdir -p dist
+          cargo deb -p construct-app --no-build --output dist/construct-cad_${{ steps.v.outputs.version }}_amd64.deb
+          dpkg-deb --info dist/*.deb
+          dpkg-deb --contents dist/*.deb
+      - name: AppImage
+        run: |
+          desktop-file-validate packaging/linux/construct.desktop
+          A=Construct.AppDir
+          mkdir -p $A/usr/bin $A/usr/share/applications $A/usr/share/icons/hicolor/256x256/apps $A/usr/share/mime/packages
+          cp target/release/construct-app target/release/construct $A/usr/bin/
+          cp packaging/linux/AppRun $A/AppRun && chmod +x $A/AppRun
+          cp packaging/linux/construct.desktop $A/construct.desktop
+          cp packaging/linux/construct.desktop $A/usr/share/applications/
+          cp packaging/icons/construct-256.png $A/construct.png
+          cp packaging/icons/construct-256.png $A/usr/share/icons/hicolor/256x256/apps/construct.png
+          cp packaging/linux/construct-mime.xml $A/usr/share/mime/packages/construct.xml
+          curl -fsSL -o appimagetool https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage
+          chmod +x appimagetool
+          ARCH=x86_64 ./appimagetool --appimage-extract-and-run $A dist/Construct-${{ steps.v.outputs.version }}-linux-x86_64.AppImage
+      - name: Smoke test the packaged CLI
+        run: |
+          ./dist/Construct-*.AppImage --appimage-extract-and-run cli --version
+          ./dist/Construct-*.AppImage --appimage-extract-and-run cli new /tmp/t.construct
+          ./dist/Construct-*.AppImage --appimage-extract-and-run cli run /tmp/t.construct examples/bracket.json
+          ./dist/Construct-*.AppImage --appimage-extract-and-run cli check /tmp/t.construct
+      - name: Portable tarball
+        run: tar -C target/release -czf dist/Construct-${{ steps.v.outputs.version }}-linux-x86_64.tar.gz construct-app construct
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux
+          path: dist/*
+
+  release:
+    name: Publish release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [windows, linux]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: dist/*
+          generate_release_notes: true

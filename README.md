@@ -37,6 +37,19 @@ lists, honestly, which of the 169 researched capabilities exist: most do not yet
   section preview, and 3MF/STL export at a chosen tolerance.
 * **Headless CLI**: the same engine as the app, for scripts and CI.
 
+## Install
+
+Download from [Releases](https://github.com/VVVULTURE/Construct/releases):
+
+| System | File |
+|---|---|
+| Windows 10/11 (x64) | `Construct-…-windows-x64-setup.exe` (installer: Start menu, `.construct` file type, optional `construct` on PATH), or the portable `.zip` |
+| Debian, Ubuntu, Mint… | `construct-cad_…_amd64.deb` (`sudo apt install ./construct-cad_…_amd64.deb`) |
+| Any x86_64 Linux | `Construct-…-linux-x86_64.AppImage` (`chmod +x` and run; `./Construct….AppImage cli --help` runs the command-line tool) |
+
+Each push to `main` also builds these installers as workflow artifacts (Actions tab). The
+installers are unsigned, so Windows SmartScreen will warn on first run.
+
 ## Build and run
 
 Needs Rust 1.90 or later (developed on 1.99.1) and a GPU with Vulkan, DirectX 12 or Metal.

@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Construct
+GenericName=Parametric CAD
+Comment=Open-source parametric 3D CAD
+Exec=construct-app %f
+Icon=construct
+Terminal=false
+Categories=Graphics;Engineering;3DGraphics;
+MimeType=application/x-construct;
+Keywords=CAD;3D;modelling;sketch;STEP;STL;3MF;
+StartupWMClass=construct-app

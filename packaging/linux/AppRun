@@ -1,0 +1,7 @@
+#!/bin/sh
+# AppImage entry point. "construct-app" starts the GUI; "construct" in argv[1] runs the CLI:
+#   ./Construct.AppImage                 -> desktop app
+#   ./Construct.AppImage cli export ...  -> command-line tool
+HERE="$(dirname "$(readlink -f "$0")")"
+if [ "$1" = "cli" ]; then shift; exec "$HERE/usr/bin/construct" "$@"; fi
+exec "$HERE/usr/bin/construct-app" "$@"

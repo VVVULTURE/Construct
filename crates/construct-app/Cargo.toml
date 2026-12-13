@@ -20,9 +20,38 @@ construct-params.workspace = true
 glam.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-eframe = { version = "0.38", default-features = false, features = ["wgpu", "default_fonts", "accesskit"] }
+eframe = { version = "0.38", default-features = false, features = ["wgpu", "default_fonts", "accesskit", "clipboard", "x11", "wayland"] }
 egui-wgpu = "0.38"
 bytemuck = { version = "1.25.2", features = ["derive"] }
 rfd = "0.18.0"
 egui = { version = "0.38", default-features = false }
 png = "0.18"
+
+[build-dependencies]
+winresource = "0.1"
+
+# `cargo deb -p construct-app` (Linux .deb). Paths starting with target/release are the build outputs.
+[package.metadata.deb]
+name = "construct-cad"
+maintainer = "Construct contributors <148487197+VVVULTURE@users.noreply.github.com>"
+copyright = "Construct contributors, GPL-3.0-or-later"
+license-file = ["../../LICENSE", "0"]
+extended-description = """Open-source parametric 3D CAD: constrained sketches, features driven by \
+parameters, a feature timeline, STEP/STL/OBJ/3MF import and export, and 3D-print checks."""
+section = "graphics"
+priority = "optional"
+depends = "$auto"
+recommends = "xdg-desktop-portal, libvulkan1"
+assets = [
+    ["target/release/construct-app", "usr/bin/", "755"],
+    ["target/release/construct", "usr/bin/", "755"],
+    ["../../packaging/linux/construct.desktop", "usr/share/applications/", "644"],
+    ["../../packaging/linux/construct-mime.xml", "usr/share/mime/packages/construct.xml", "644"],
+    ["../../packaging/icons/construct-256.png", "usr/share/icons/hicolor/256x256/apps/construct.png", "644"],
+    ["../../packaging/icons/construct-128.png", "usr/share/icons/hicolor/128x128/apps/construct.png", "644"],
+    ["../../packaging/icons/construct-64.png", "usr/share/icons/hicolor/64x64/apps/construct.png", "644"],
+    ["../../packaging/icons/construct-48.png", "usr/share/icons/hicolor/48x48/apps/construct.png", "644"],
+    ["../../packaging/icons/construct-32.png", "usr/share/icons/hicolor/32x32/apps/construct.png", "644"],
+    ["../../README.md", "usr/share/doc/construct-cad/README.md", "644"],
+    ["../../examples/bracket.json", "usr/share/doc/construct-cad/examples/bracket.json", "644"],
+]
