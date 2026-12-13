@@ -1,0 +1,15 @@
+[package]
+name = "construct-sketch"
+description = "2D sketch entities, geometric and dimensional constraints, the constraint solver and profile extraction"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+construct-params.workspace = true
+nalgebra.workspace = true
+serde.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true

@@ -1,0 +1,11 @@
+[package]
+name = "bo-ogeom"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+ogeom = "0.24.3"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1

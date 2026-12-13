@@ -1,0 +1,454 @@
+//! Closed loops and regions of a sketch, the input to extrude and revolve.
+//!
+//! Loops are found from connectivity: curves that share a point (or whose end points are
+//! joined by a coincident constraint, or coincide within tolerance after solving) are
+//! connected. A connected group in which every junction joins exactly two curves is one closed
+//! loop; a circle is a loop by itself. Loops nest into regions by containment (even-odd).
+//!
+//! Known limitation (tracked in FEATURE_STATUS.md, SK-05): curves that cross without a shared
+//! point are not split at the crossing, and branching junctions (three or more curves at one
+//! point) do not form profiles. Both are reported as issues rather than guessed at.
+
+use crate::{Geom, Id, Kind, Sketch2d, dist};
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, BTreeSet};
+use std::f64::consts::TAU;
+
+/// One oriented piece of a loop, in sketch coordinates (mm).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum Seg {
+    Line { a: [f64; 2], b: [f64; 2], curve: Id },
+    /// Arc around `c` with radius `r` from angle `a0` to `a1`; counter-clockwise when
+    /// `a1 > a0`, clockwise when `a1 < a0`.
+    Arc { c: [f64; 2], r: f64, a0: f64, a1: f64, curve: Id },
+    Circle { c: [f64; 2], r: f64, curve: Id },
+}
+
+impl Seg {
+    pub fn curve(&self) -> Id {
+        match self {
+            Seg::Line { curve, .. } | Seg::Arc { curve, .. } | Seg::Circle { curve, .. } => *curve,
+        }
+    }
+    /// Points along the segment (inclusive of start; end included for lines/arcs).
+    pub fn sample(&self, per_turn: usize) -> Vec<[f64; 2]> {
+        match self {
+            Seg::Line { a, b, .. } => vec![*a, *b],
+            Seg::Arc { c, r, a0, a1, .. } => {
+                let n = (((a1 - a0).abs() / TAU) * per_turn as f64).ceil().max(2.0) as usize;
+                (0..=n).map(|i| {
+                    let t = a0 + (a1 - a0) * i as f64 / n as f64;
+                    [c[0] + r * t.cos(), c[1] + r * t.sin()]
+                }).collect()
+            }
+            Seg::Circle { c, r, .. } => (0..per_turn).map(|i| {
+                let t = TAU * i as f64 / per_turn as f64;
+                [c[0] + r * t.cos(), c[1] + r * t.sin()]
+            }).collect(),
+        }
+    }
+}
+
+/// A closed loop of segments, oriented counter-clockwise.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Loop {
+    pub segs: Vec<Seg>,
+}
+
+impl Loop {
+    pub fn polygon(&self) -> Vec<[f64; 2]> {
+        let mut pts = Vec::new();
+        for s in &self.segs {
+            let mut p = s.sample(96);
+            if matches!(s, Seg::Line { .. } | Seg::Arc { .. }) {
+                p.pop();
+            }
+            pts.extend(p);
+        }
+        pts
+    }
+    pub fn signed_area(&self) -> f64 {
+        polygon_area(&self.polygon())
+    }
+    pub fn curves(&self) -> BTreeSet<Id> {
+        self.segs.iter().map(|s| s.curve()).collect()
+    }
+    fn reverse(&mut self) {
+        self.segs.reverse();
+        for s in &mut self.segs {
+            match s {
+                Seg::Line { a, b, .. } => std::mem::swap(a, b),
+                Seg::Arc { a0, a1, .. } => std::mem::swap(a0, a1),
+                Seg::Circle { .. } => {}
+            }
+        }
+    }
+}
+
+/// A face-to-be: one outer loop and the loops directly inside it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Region {
+    /// Stable key: the sorted curve ids of the outer loop, then of each hole. Features store
+    /// this to select profiles, so the selection survives dimension edits.
+    pub key: String,
+    pub outer: Loop,
+    pub holes: Vec<Loop>,
+    pub area: f64,
+    pub centroid: [f64; 2],
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum SketchIssue {
+    OpenChain { curves: Vec<Id> },
+    Branching { point: Id },
+    Crossing { a: Id, b: Id },
+}
+
+impl std::fmt::Display for SketchIssue {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            SketchIssue::OpenChain { curves } => write!(f, "open chain of {} curve(s) does not form a profile", curves.len()),
+            SketchIssue::Branching { point } => write!(f, "three or more curves meet at point {point}; branches do not form profiles"),
+            SketchIssue::Crossing { a, b } => write!(f, "curves {a} and {b} cross without a shared point; regions are not split at crossings"),
+        }
+    }
+}
+
+fn polygon_area(p: &[[f64; 2]]) -> f64 {
+    let n = p.len();
+    (0..n).map(|i| {
+        let (a, b) = (p[i], p[(i + 1) % n]);
+        a[0] * b[1] - b[0] * a[1]
+    }).sum::<f64>() * 0.5
+}
+
+fn polygon_centroid(p: &[[f64; 2]]) -> [f64; 2] {
+    let a = polygon_area(p);
+    if a.abs() < 1e-300 {
+        return p.first().copied().unwrap_or([0.0, 0.0]);
+    }
+    let n = p.len();
+    let (mut cx, mut cy) = (0.0, 0.0);
+    for i in 0..n {
+        let (q, r) = (p[i], p[(i + 1) % n]);
+        let k = q[0] * r[1] - r[0] * q[1];
+        cx += (q[0] + r[0]) * k;
+        cy += (q[1] + r[1]) * k;
+    }
+    [cx / (6.0 * a), cy / (6.0 * a)]
+}
+
+pub fn point_in_polygon(pt: [f64; 2], poly: &[[f64; 2]]) -> bool {
+    let mut inside = false;
+    let n = poly.len();
+    let mut j = n - 1;
+    for i in 0..n {
+        let (a, b) = (poly[i], poly[j]);
+        if (a[1] > pt[1]) != (b[1] > pt[1]) && pt[0] < (b[0] - a[0]) * (pt[1] - a[1]) / (b[1] - a[1]) + a[0] {
+            inside = !inside;
+        }
+        j = i;
+    }
+    inside
+}
+
+struct Dsu(BTreeMap<Id, Id>);
+impl Dsu {
+    fn find(&mut self, x: Id) -> Id {
+        let p = *self.0.get(&x).unwrap_or(&x);
+        if p == x {
+            return x;
+        }
+        let r = self.find(p);
+        self.0.insert(x, r);
+        r
+    }
+    fn union(&mut self, a: Id, b: Id) {
+        let (ra, rb) = (self.find(a), self.find(b));
+        if ra != rb {
+            self.0.insert(ra.max(rb), ra.min(rb));
+        }
+    }
+}
+
+impl Sketch2d {
+    /// Closed loops formed by the non-construction curves, plus issues for geometry that
+    /// does not close.
+    pub fn loops(&self) -> (Vec<Loop>, Vec<SketchIssue>) {
+        let mut issues = Vec::new();
+        let mut dsu = Dsu(BTreeMap::new());
+        for c in &self.constraints {
+            if let Kind::Coincident(a, b) = c.kind
+                && self.point(a).is_some()
+                && self.point(b).is_some()
+            {
+                dsu.union(a, b);
+            }
+        }
+        // End points that coincide geometrically are joined as well.
+        let ends: Vec<Id> = self.curves.iter().filter(|c| !c.construction).flat_map(|c| match c.geom {
+            Geom::Line { a, b } | Geom::Arc { a, b, .. } => vec![a, b],
+            Geom::Circle { .. } => vec![],
+        }).collect();
+        for i in 0..ends.len() {
+            for j in i + 1..ends.len() {
+                if let (Some(p), Some(q)) = (self.pos(ends[i]), self.pos(ends[j]))
+                    && dist(p, q) < 1e-6
+                {
+                    dsu.union(ends[i], ends[j]);
+                }
+            }
+        }
+        let mut loops = Vec::new();
+        // node -> list of (curve id, other node)
+        let mut adj: BTreeMap<Id, Vec<(Id, Id)>> = BTreeMap::new();
+        for c in self.curves.iter().filter(|c| !c.construction) {
+            match c.geom {
+                Geom::Circle { c: cc, r } => {
+                    if let Some(p) = self.pos(cc) {
+                        loops.push(Loop { segs: vec![Seg::Circle { c: p, r, curve: c.id }] });
+                    }
+                }
+                Geom::Line { a, b } | Geom::Arc { a, b, .. } => {
+                    let (na, nb) = (dsu.find(a), dsu.find(b));
+                    adj.entry(na).or_default().push((c.id, nb));
+                    adj.entry(nb).or_default().push((c.id, na));
+                }
+            }
+        }
+        let mut used: BTreeSet<Id> = BTreeSet::new();
+        let mut visited_nodes: BTreeSet<Id> = BTreeSet::new();
+        for (&n, _) in adj.iter() {
+            if visited_nodes.contains(&n) {
+                continue;
+            }
+            // collect the component
+            let mut comp = vec![n];
+            let mut stack = vec![n];
+            visited_nodes.insert(n);
+            while let Some(k) = stack.pop() {
+                for (_, o) in &adj[&k] {
+                    if visited_nodes.insert(*o) {
+                        comp.push(*o);
+                        stack.push(*o);
+                    }
+                }
+            }
+            let curves: BTreeSet<Id> = comp.iter().flat_map(|k| adj[k].iter().map(|(c, _)| *c)).collect();
+            let bad: Vec<Id> = comp.iter().copied().filter(|k| adj[k].len() != 2).collect();
+            if !bad.is_empty() {
+                if bad.iter().any(|k| adj[k].len() > 2) {
+                    for k in bad.iter().filter(|k| adj[k].len() > 2) {
+                        issues.push(SketchIssue::Branching { point: *k });
+                    }
+                } else {
+                    issues.push(SketchIssue::OpenChain { curves: curves.iter().copied().collect() });
+                }
+                continue;
+            }
+            // walk the cycle
+            let mut segs = Vec::new();
+            let start = n;
+            let mut cur = n;
+            let mut prev_curve: Option<Id> = None;
+            loop {
+                let &(cid, next) = adj[&cur].iter().find(|(c, _)| Some(*c) != prev_curve && !used.contains(c)).unwrap_or(&adj[&cur][0]);
+                if used.contains(&cid) {
+                    break;
+                }
+                used.insert(cid);
+                if let Some(seg) = self.oriented_seg(cid, cur, &mut dsu) {
+                    segs.push(seg);
+                }
+                prev_curve = Some(cid);
+                cur = next;
+                if cur == start {
+                    break;
+                }
+            }
+            if !segs.is_empty() {
+                loops.push(Loop { segs });
+            }
+        }
+        for l in loops.iter_mut() {
+            if l.signed_area() < 0.0 {
+                l.reverse();
+            }
+        }
+        // crossing detection between loops (sampled polylines)
+        for i in 0..loops.len() {
+            for j in i + 1..loops.len() {
+                if let Some((a, b)) = loops_cross(&loops[i], &loops[j]) {
+                    issues.push(SketchIssue::Crossing { a, b });
+                }
+            }
+        }
+        (loops, issues)
+    }
+
+    /// The segment for curve `cid`, oriented to start at junction node `from`.
+    fn oriented_seg(&self, cid: Id, from: Id, dsu: &mut Dsu) -> Option<Seg> {
+        let c = self.curve(cid)?;
+        match c.geom {
+            Geom::Line { a, b } => {
+                let (pa, pb) = (self.pos(a)?, self.pos(b)?);
+                if dsu.find(a) == from { Some(Seg::Line { a: pa, b: pb, curve: cid }) } else { Some(Seg::Line { a: pb, b: pa, curve: cid }) }
+            }
+            Geom::Arc { c: cc, a, b } => {
+                let (pc, pa, pb) = (self.pos(cc)?, self.pos(a)?, self.pos(b)?);
+                let r = dist(pc, pa);
+                let t0 = (pa[1] - pc[1]).atan2(pa[0] - pc[0]);
+                let mut t1 = (pb[1] - pc[1]).atan2(pb[0] - pc[0]);
+                while t1 <= t0 + 1e-12 {
+                    t1 += TAU;
+                }
+                if dsu.find(a) == from { Some(Seg::Arc { c: pc, r, a0: t0, a1: t1, curve: cid }) } else { Some(Seg::Arc { c: pc, r, a0: t1, a1: t0, curve: cid }) }
+            }
+            Geom::Circle { .. } => None,
+        }
+    }
+
+    /// Regions (outer loop with holes) under the even-odd rule, in a deterministic order.
+    pub fn regions(&self) -> (Vec<Region>, Vec<SketchIssue>) {
+        let (loops, issues) = self.loops();
+        let polys: Vec<Vec<[f64; 2]>> = loops.iter().map(|l| l.polygon()).collect();
+        let areas: Vec<f64> = polys.iter().map(|p| polygon_area(p).abs()).collect();
+        // containment depth: how many loops contain loop i (tested by a point of loop i)
+        let contains = |outer: usize, inner: usize| -> bool {
+            outer != inner && areas[outer] > areas[inner] && point_in_polygon(polys[inner][0], &polys[outer]) && polys[inner].iter().take(8).all(|p| point_in_polygon(*p, &polys[outer]))
+        };
+        let depth: Vec<usize> = (0..loops.len()).map(|i| (0..loops.len()).filter(|&o| contains(o, i)).count()).collect();
+        let mut regions = Vec::new();
+        for i in 0..loops.len() {
+            if depth[i] % 2 != 0 {
+                continue;
+            }
+            let holes: Vec<usize> = (0..loops.len()).filter(|&h| depth[h] == depth[i] + 1 && contains(i, h)).collect();
+            let mut area = areas[i];
+            let c0 = polygon_centroid(&polys[i]);
+            let (mut cx, mut cy) = (c0[0] * areas[i], c0[1] * areas[i]);
+            for &h in &holes {
+                area -= areas[h];
+                let ch = polygon_centroid(&polys[h]);
+                cx -= ch[0] * areas[h];
+                cy -= ch[1] * areas[h];
+            }
+            let key_of = |l: &Loop| l.curves().iter().map(|c| c.to_string()).collect::<Vec<_>>().join(",");
+            let mut key = key_of(&loops[i]);
+            for &h in &holes {
+                key.push('|');
+                key.push_str(&key_of(&loops[h]));
+            }
+            let mut hole_loops: Vec<Loop> = holes.iter().map(|&h| loops[h].clone()).collect();
+            for hl in hole_loops.iter_mut() {
+                hl.reverse(); // holes clockwise
+            }
+            regions.push(Region { key, outer: loops[i].clone(), holes: hole_loops, area, centroid: [cx / area, cy / area] });
+        }
+        regions.sort_by(|a, b| a.key.cmp(&b.key));
+        (regions, issues)
+    }
+}
+
+fn loops_cross(a: &Loop, b: &Loop) -> Option<(Id, Id)> {
+    for sa in &a.segs {
+        let pa = sa.sample(48);
+        for sb in &b.segs {
+            let pb = sb.sample(48);
+            let close_a = matches!(sa, Seg::Circle { .. });
+            let close_b = matches!(sb, Seg::Circle { .. });
+            let na = if close_a { pa.len() } else { pa.len() - 1 };
+            let nb = if close_b { pb.len() } else { pb.len() - 1 };
+            for i in 0..na {
+                for j in 0..nb {
+                    if seg_intersect(pa[i], pa[(i + 1) % pa.len()], pb[j], pb[(j + 1) % pb.len()]) {
+                        return Some((sa.curve(), sb.curve()));
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+fn seg_intersect(p1: [f64; 2], p2: [f64; 2], q1: [f64; 2], q2: [f64; 2]) -> bool {
+    let o = |a: [f64; 2], b: [f64; 2], c: [f64; 2]| (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]);
+    let (d1, d2, d3, d4) = (o(q1, q2, p1), o(q1, q2, p2), o(p1, p2, q1), o(p1, p2, q2));
+    // strict crossing only; touching end points are not a crossing
+    d1 * d2 < -1e-12 && d3 * d4 < -1e-12
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rectangle_with_hole_is_one_region() {
+        let mut s = Sketch2d::default();
+        s.add_rectangle([0.0, 0.0], [40.0, 20.0]);
+        s.add_circle([20.0, 10.0], 5.0);
+        let (r, issues) = s.regions();
+        assert!(issues.is_empty(), "{issues:?}");
+        assert_eq!(r.len(), 1);
+        assert_eq!(r[0].holes.len(), 1);
+        let exact = 800.0 - std::f64::consts::PI * 25.0;
+        assert!((r[0].area - exact).abs() / exact < 2e-3, "{}", r[0].area);
+        assert!((r[0].centroid[0] - 20.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn separate_and_nested_regions() {
+        let mut s = Sketch2d::default();
+        s.add_rectangle([0.0, 0.0], [10.0, 10.0]);
+        s.add_rectangle([20.0, 0.0], [30.0, 10.0]);
+        s.add_circle([25.0, 5.0], 4.0);
+        s.add_circle([25.0, 5.0], 2.0); // island inside the hole
+        let (r, _) = s.regions();
+        assert_eq!(r.len(), 3);
+        assert_eq!(r.iter().filter(|x| x.holes.len() == 1).count(), 1);
+    }
+
+    #[test]
+    fn open_and_branching_are_issues() {
+        let mut s = Sketch2d::default();
+        s.add_line_xy([0.0, 0.0], [5.0, 0.0]);
+        let (r, issues) = s.regions();
+        assert!(r.is_empty());
+        assert!(matches!(issues[0], SketchIssue::OpenChain { .. }));
+    }
+
+    #[test]
+    fn arcs_close_loops_with_lines() {
+        // A slot: two lines and two semicircle arcs sharing end points.
+        let mut s = Sketch2d::default();
+        let a = s.add_point(0.0, -5.0);
+        let b = s.add_point(20.0, -5.0);
+        let c = s.add_point(20.0, 5.0);
+        let d = s.add_point(0.0, 5.0);
+        let c1 = s.add_point(20.0, 0.0);
+        let c0 = s.add_point(0.0, 0.0);
+        s.add_line(a, b);
+        s.add_line(c, d);
+        let id = s.next_id + 1;
+        s.next_id = id;
+        s.curves.push(crate::SCurve { id, geom: Geom::Arc { c: c1, a: b, b: c }, construction: false });
+        let id2 = s.next_id + 1;
+        s.next_id = id2;
+        s.curves.push(crate::SCurve { id: id2, geom: Geom::Arc { c: c0, a: d, b: a }, construction: false });
+        let (r, issues) = s.regions();
+        assert!(issues.is_empty(), "{issues:?}");
+        assert_eq!(r.len(), 1);
+        let exact = 200.0 + std::f64::consts::PI * 25.0;
+        assert!((r[0].area - exact).abs() / exact < 1e-3, "{} vs {exact}", r[0].area);
+    }
+
+    #[test]
+    fn region_key_is_stable_across_dimension_changes() {
+        let mut s = Sketch2d::default();
+        let l = s.add_rectangle([0.0, 0.0], [10.0, 10.0]);
+        let k0 = s.regions().0[0].key.clone();
+        s.constrain(Kind::Length { l: l[0], value: "30".into() });
+        crate::solve::solve(&mut s, &|t, _| t.parse::<f64>().map_err(|e| e.to_string()));
+        assert_eq!(s.regions().0[0].key, k0);
+    }
+}

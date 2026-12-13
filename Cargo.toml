@@ -1,0 +1,39 @@
+[workspace]
+resolver = "3"
+members = ["crates/construct-params", "crates/construct-sketch"]
+exclude = ["tools/kernel-bakeoff"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-or-later"
+repository = "https://github.com/VVVULTURE/Construct"
+rust-version = "1.90"
+
+[workspace.dependencies]
+construct-params = { path = "crates/construct-params" }
+construct-sketch = { path = "crates/construct-sketch" }
+construct-geom = { path = "crates/construct-geom" }
+construct-kernel-ogeom = { path = "crates/construct-kernel-ogeom" }
+construct-model = { path = "crates/construct-model" }
+construct-io = { path = "crates/construct-io" }
+construct-mesh = { path = "crates/construct-mesh" }
+construct-render = { path = "crates/construct-render" }
+ogeom = "=0.24.3"
+glam = { version = "0.34", features = ["serde"] }
+nalgebra = "0.35"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+zip = { version = "9", default-features = false, features = ["deflate"] }
+tracing = "0.1"
+
+[profile.dev.package."*"]
+opt-level = 2
+
+[profile.dev]
+opt-level = 1
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
