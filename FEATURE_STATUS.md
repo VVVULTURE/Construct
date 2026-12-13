@@ -12,9 +12,9 @@ Last updated 2026-12-13, Construct 0.1.0.
 
 ## Summary
 
-* Not started: 95
-* Tested: 40
-* Partially supported: 28
+* Not started: 90
+* Tested: 42
+* Partially supported: 31
 * Implemented: 3
 * Unsupported: 3
 
@@ -194,17 +194,17 @@ Last updated 2026-12-13, Construct 0.1.0.
 
 | ID | Feature | Research stage | Priority | Status | Notes |
 |---|---|---|---|---|---|
-| CM-01 | Setups, WCS, stock | 5 | Advanced | **Not started** |  |
+| CM-01 | Setups, WCS, stock | 5 | Advanced | **Partially supported** | Stock = part box + margin and extra top; WCS = model origin. No setup objects or fixtures. |
 | CM-02 | Tool, holder, machine, post libraries | 5 | Advanced | **Not started** |  |
-| CM-03 | 2D and drilling toolpaths | 5 | Advanced | **Not started** |  |
+| CM-03 | 2D and drilling toolpaths | 5 | Advanced | **Tested** | 2.5D area clearing at step-downs (tool reaches from above; union of sections), finishing wall pass, G83 peck drilling of vertical round holes found automatically; tested for no gouging and full pocket coverage on an analytic part. No adaptive/trochoidal clearing, ramping or tabs; drills at the tool's diameter. |
 | CM-04 | 3D milling toolpaths | 5 | Advanced | **Not started** |  |
 | CM-05 | Advanced 3-axis and 3+2 automation | 7 | Optional | **Not started** |  |
 | CM-06 | Multi-axis (4/5-axis) toolpaths | 7 | Optional | **Not started** |  |
 | CM-07 | Turning and turn-mill | 7 | Optional | **Not started** |  |
-| CM-08 | Cutting (waterjet, laser, plasma) | 5 | Optional | **Not started** |  |
+| CM-08 | Cutting (waterjet, laser, plasma) | 5 | Optional | **Tested** | Profile cutting at half-kerf offset, holes before outlines, M3/M5 per contour with pierce dwell (tested: path radius, size and length). |
 | CM-09 | Toolpath simulation and collision checking | 5 | Advanced | **Not started** |  |
-| CM-10 | Post-processing and NC programs | 5 | Advanced | **Not started** |  |
-| CM-11 | Setup sheets and machining time | 5 | Optional | **Not started** |  |
+| CM-10 | Post-processing and NC programs | 5 | Advanced | **Partially supported** | One generic metric post (G21/G90, M3/M5, G83, M30), GRBL/Fanuc style. No machine-specific post library. |
+| CM-11 | Setup sheets and machining time | 5 | Optional | **Partially supported** | Cutting length and time estimate at programmed feeds. No setup sheet document. |
 | CM-12 | Probing, inspection, part alignment | 7 | Optional | **Not started** |  |
 | CM-13 | Nesting and fabrication | 7 | Optional | **Not started** |  |
 | CM-14 | Machine Connect | 7 | Optional | **Not started** |  |

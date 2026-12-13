@@ -44,6 +44,8 @@ lists, honestly, which of the 169 researched capabilities exist: most do not yet
   * STL, OBJ and 3MF import/export.
 * **3D printing**: watertightness and orientation checks, overhang analysis, a layer preview, and a
   built-in FFF slicer (perimeters, skins, infill, supports) that writes Marlin G-code.
+* **CAM**: 2.5D milling (area clearing, finishing, drilling) and laser/waterjet profile cutting,
+  to G-code. No toolpath has been run on a machine yet.
 * **Headless CLI**: the same engine as the app, for scripts and CI (`construct slice`,
   `construct drawing`, `construct export` and more).
 * **MCP server**: `construct mcp` lets AI assistants build and edit models through the same
@@ -106,7 +108,7 @@ Try the example: `construct new bracket.construct`, then
 | `construct-mesh` | triangle meshes: STL/OBJ, analysis, repair, sections |
 | `construct-io` | `.construct` archives, 3MF, export, import, drawings |
 | `construct-drawing` | 2D drawing sheets: layout, PDF/SVG/DXF writers |
-| `construct-slice` | FFF slicer and G-code |
+| `construct-slice` | FFF slicer, 2.5D CAM and cutting, G-code |
 | `construct-cli` | the `construct` command-line tool |
 | `construct-app` | the desktop app (egui + wgpu) |
 

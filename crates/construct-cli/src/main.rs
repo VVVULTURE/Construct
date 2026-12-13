@@ -24,6 +24,9 @@ USAGE:
                     [--scale 1:2] [--first-angle] [--no-hidden] [--no-dims] [--force]
   construct slice <file.construct> <out.gcode> [--layer MM] [--width MM] [--perimeters N] [--infill PCT]
                   [--supports] [--nozzle C] [--bed-temp C] [--bed WxH] [--force]
+  construct mill <file.construct> <out.nc> [--tool MM] [--flute MM] [--stepover PCT] [--stepdown MM]
+                  [--allowance MM] [--no-finish] [--drill MAX_DIA] [--rpm N] [--feed MM_MIN] [--force]
+  construct cut <file.construct> <out.nc> [--kerf MM] [--feed MM_MIN] [--power S] [--z MM] [--force]
   construct bench [N]                                  timed recompute benchmarks
   construct mcp                                        Model Context Protocol server on stdio (for AI agents)
   construct --version
@@ -194,6 +197,68 @@ fn main() -> ExitCode {
             let bytes = construct_io::drawing_bytes(&page, Path::new(out))?;
             std::fs::write(out, &bytes).map_err(|e| format!("{out}: {e}"))?;
             println!("wrote {out}: scale {}, {} items", construct_drawing::scale_label(page.scale), page.items.len());
+            Ok(ExitCode::SUCCESS)
+        }
+        "cut" => {
+            let p = args.get(1).ok_or("missing file")?;
+            let out = args.get(2).ok_or("missing output .nc")?;
+            if Path::new(out).exists() && !args.iter().any(|a| a == "--force") {
+                return Err(format!("{out} exists; pass --force to replace it"));
+            }
+            let mut c = construct_slice::cam::CutSettings::default();
+            let num = |name: &str| -> Result<Option<f64>, String> {
+                opt(&args, name).map(|v| v.parse::<f64>().map_err(|_| format!("{name}: not a number: {v}"))).transpose()
+            };
+            if let Some(v) = num("--kerf")? { c.kerf = v; }
+            if let Some(v) = num("--feed")? { c.feed = v; }
+            if let Some(v) = num("--power")? { c.power = v; }
+            c.z = num("--z")?;
+            let doc = load(p)?;
+            let mut e = engine();
+            let scene = e.recompute(&doc);
+            if scene.errors() > 0 {
+                return Err("the document has feature errors; fix them first".into());
+            }
+            let (loops, g, len) = construct_slice::cam::profile_cut(&construct_io::print_mesh(&scene), &c)?;
+            std::fs::write(out, g).map_err(|e| format!("{out}: {e}"))?;
+            println!("wrote {out}: {} contours, cut length {len:.0} mm, about {:.1} min", loops.len(), len / c.feed);
+            Ok(ExitCode::SUCCESS)
+        }
+        "mill" => {
+            let p = args.get(1).ok_or("missing file")?;
+            let out = args.get(2).ok_or("missing output .nc")?;
+            if Path::new(out).exists() && !args.iter().any(|a| a == "--force") {
+                return Err(format!("{out} exists; pass --force to replace it"));
+            }
+            let mut m = construct_slice::cam::MillSettings::default();
+            let num = |name: &str| -> Result<Option<f64>, String> {
+                opt(&args, name).map(|v| v.parse::<f64>().map_err(|_| format!("{name}: not a number: {v}"))).transpose()
+            };
+            if let Some(v) = num("--tool")? { m.tool.diameter = v; }
+            if let Some(v) = num("--flute")? { m.tool.flute_length = v; }
+            if let Some(v) = num("--stepover")? { m.stepover = v / 100.0; }
+            if let Some(v) = num("--stepdown")? { m.stepdown = v; }
+            if let Some(v) = num("--allowance")? { m.allowance = v; }
+            if let Some(v) = num("--drill")? { m.drill_max_diameter = v; }
+            if let Some(v) = num("--rpm")? { m.spindle_rpm = v; }
+            if let Some(v) = num("--feed")? { m.feed = v; }
+            m.finish = !args.iter().any(|a| a == "--no-finish");
+            let doc = load(p)?;
+            let mut e = engine();
+            let scene = e.recompute(&doc);
+            if scene.errors() > 0 {
+                return Err("the document has feature errors; fix them first".into());
+            }
+            let tp = construct_slice::cam::plan(&construct_io::print_mesh(&scene), &m)?;
+            let (g, st) = construct_slice::cam::mill_gcode(&tp);
+            std::fs::write(out, g).map_err(|e| format!("{out}: {e}"))?;
+            println!(
+                "wrote {out}: {} passes, {} holes drilled, cutting {:.0} mm, about {:.1} min",
+                tp.passes.len(),
+                tp.holes.len(),
+                st.cutting_length,
+                st.time_min
+            );
             Ok(ExitCode::SUCCESS)
         }
         "slice" => {

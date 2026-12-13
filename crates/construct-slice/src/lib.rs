@@ -9,6 +9,8 @@
 //! This handles any topology (holes, islands, thin walls) without polygon offsetting; positions
 //! are accurate to about half a cell.
 
+pub mod cam;
+
 use construct_mesh::TriMesh;
 use glam::{DVec2, DVec3};
 use serde::{Deserialize, Serialize};

@@ -95,6 +95,9 @@ pub struct App {
     overhang_view: bool,
     overhang_deg: f32,
     print_settings: construct_slice::Settings,
+    mill_settings: construct_slice::cam::MillSettings,
+    cam_preview: Option<construct_slice::cam::Toolpath>,
+    cut_kerf: f64,
     slicing: Option<std::sync::mpsc::Receiver<Result<(String, construct_slice::Stats), String>>>,
     section: Option<f32>,
     log: Vec<(String, bool)>,
@@ -167,6 +170,9 @@ impl App {
             overhang_view: false,
             overhang_deg: 45.0,
             print_settings: construct_slice::Settings::default(),
+            mill_settings: construct_slice::cam::MillSettings::default(),
+            cam_preview: None,
+            cut_kerf: 0.2,
             slicing: None,
             section: None,
             log: vec![(
@@ -1715,6 +1721,30 @@ impl App {
                     }
                 }
             }
+            // CAM toolpath preview
+            if let Some(tp) = &self.cam_preview {
+                for p in &tp.passes {
+                    let col = match p.kind {
+                        construct_slice::cam::MoveKind::Rough => [0.95, 0.65, 0.2],
+                        construct_slice::cam::MoveKind::Finish => [0.3, 0.9, 0.4],
+                        construct_slice::cam::MoveKind::Drill => [0.9, 0.3, 0.9],
+                    };
+                    if p.kind == construct_slice::cam::MoveKind::Drill {
+                        let c = p.pts[0];
+                        for z in [p.z, tp.stock_max.z + 2.0] {
+                            dd.lines.push(Vtx { pos: [c.x as f32, c.y as f32, z as f32], nrm: [0.0; 3], col });
+                        }
+                        continue;
+                    }
+                    let n = p.pts.len();
+                    let segs = if p.closed { n } else { n.saturating_sub(1) };
+                    for i in 0..segs {
+                        for q in [p.pts[i], p.pts[(i + 1) % n]] {
+                            dd.lines.push(Vtx { pos: [q.x as f32, q.y as f32, p.z as f32], nrm: [0.0; 3], col });
+                        }
+                    }
+                }
+            }
             // construction axes
             for (o, d) in s.axes.values() {
                 for p in [*o - *d * 60.0, *o + *d * 60.0] {
@@ -2977,6 +3007,13 @@ impl App {
                 }
             }
         } else if ui.button("Slice to G-code…").clicked() {
+            self.slice_start(&s);
+        }
+        self.mill_ui(ui, &s);
+    }
+
+    fn slice_start(&mut self, s: &Scene) {
+        {
             let mesh = construct_io::print_mesh(&s);
             let settings = self.print_settings.clone();
             let (tx, rx) = std::sync::mpsc::channel();
@@ -2986,6 +3023,75 @@ impl App {
             });
             self.slicing = Some(rx);
         }
+    }
+
+    fn mill_ui(&mut self, ui: &mut egui::Ui, s: &Scene) {
+        ui.separator();
+        ui.strong("Mill (2.5D CAM)");
+        let m = &mut self.mill_settings;
+        ui.add(egui::Slider::new(&mut m.tool.diameter, 0.5..=25.0).text("tool Ø mm"));
+        ui.add(egui::Slider::new(&mut m.tool.flute_length, 2.0..=80.0).text("flute length mm"));
+        let mut so = m.stepover * 100.0;
+        if ui.add(egui::Slider::new(&mut so, 5.0..=100.0).text("stepover % of Ø")).changed() {
+            m.stepover = so / 100.0;
+        }
+        ui.add(egui::Slider::new(&mut m.stepdown, 0.1..=10.0).text("stepdown mm"));
+        ui.add(egui::Slider::new(&mut m.allowance, 0.0..=2.0).text("roughing allowance mm"));
+        ui.checkbox(&mut m.finish, "finishing pass on walls");
+        ui.add(egui::Slider::new(&mut m.stock_margin, 0.0..=30.0).text("stock margin mm"));
+        ui.add(egui::Slider::new(&mut m.stock_top, 0.0..=10.0).text("stock above part mm"));
+        ui.add(egui::Slider::new(&mut m.drill_max_diameter, 0.0..=25.0).text("drill holes up to Ø mm"));
+        ui.add(egui::Slider::new(&mut m.spindle_rpm, 1000.0..=30000.0).text("spindle rpm"));
+        ui.add(egui::Slider::new(&mut m.feed, 50.0..=5000.0).text("feed mm/min"));
+        ui.add(egui::Slider::new(&mut m.plunge_feed, 20.0..=2000.0).text("plunge mm/min"));
+        ui.horizontal(|ui| {
+            if ui.button("Preview toolpaths").clicked() {
+                match construct_slice::cam::plan(&construct_io::print_mesh(s), &self.mill_settings) {
+                    Ok(tp) => {
+                        let (_, st) = construct_slice::cam::mill_gcode(&tp);
+                        self.info(format!("{} passes, {} holes, about {:.1} min", tp.passes.len(), tp.holes.len(), st.time_min));
+                        self.cam_preview = Some(tp);
+                    }
+                    Err(e) => self.error(e),
+                }
+            }
+            if self.cam_preview.is_some() && ui.button("Hide").clicked() {
+                self.cam_preview = None;
+            }
+            if ui.button("Save G-code…").clicked() {
+                match construct_slice::cam::plan(&construct_io::print_mesh(s), &self.mill_settings) {
+                    Ok(tp) => {
+                        let (g, st) = construct_slice::cam::mill_gcode(&tp);
+                        if let Some(p) = rfd::FileDialog::new().add_filter("G-code", &["nc", "gcode", "tap"]).set_file_name(format!("{}.nc", self.doc.meta.name)).save_file() {
+                            match std::fs::write(&p, g) {
+                                Ok(()) => self.info(format!("cutting {:.0} mm, about {:.1} min: {}", st.cutting_length, st.time_min, p.display())),
+                                Err(e) => self.error(format!("{}: {e}", p.display())),
+                            }
+                        }
+                        self.cam_preview = Some(tp);
+                    }
+                    Err(e) => self.error(e),
+                }
+            }
+        });
+        ui.horizontal(|ui| {
+            ui.add(egui::DragValue::new(&mut self.cut_kerf).range(0.0..=5.0).speed(0.01).prefix("kerf ").suffix(" mm"));
+            if ui.button("Profile cut G-code (laser/waterjet)…").clicked() {
+                let c = construct_slice::cam::CutSettings { kerf: self.cut_kerf, ..Default::default() };
+                match construct_slice::cam::profile_cut(&construct_io::print_mesh(s), &c) {
+                    Ok((loops, g, len)) => {
+                        if let Some(p) = rfd::FileDialog::new().add_filter("G-code", &["nc", "gcode"]).set_file_name(format!("{}-cut.nc", self.doc.meta.name)).save_file() {
+                            match std::fs::write(&p, g) {
+                                Ok(()) => self.info(format!("{} contours, {len:.0} mm of cut: {}", loops.len(), p.display())),
+                                Err(e) => self.error(format!("{}: {e}", p.display())),
+                            }
+                        }
+                    }
+                    Err(e) => self.error(e),
+                }
+            }
+        });
+        ui.label(RichText::new("Check toolpaths in a simulator before cutting: no machine has run them yet.").weak().small());
     }
 
     fn save_gcode(&mut self, g: String, st: construct_slice::Stats) {

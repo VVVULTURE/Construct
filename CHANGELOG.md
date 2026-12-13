@@ -20,6 +20,7 @@ Every push to `main` publishes a GitHub Release, versioned `<crate version>.<bui
 * Pipe (solid or hollow) and Rib.
 * Physical materials (23 with densities): mass and inertia tensor in the inspector.
 
+* CAM: 2.5D roughing, wall finishing and peck drilling (`construct mill`), and laser/waterjet profile cutting (`construct cut`), with toolpath preview in the Make workspace.
 * FFF slicer (construct-slice): perimeters, skins, infill, supports and Marlin G-code, in the Make workspace and as `construct slice`.
 * Extrude up to a face (follows the target when it moves).
 * Construction axes (two points, along an edge, two planes) and more construction planes (three points, at an angle, midplane).
