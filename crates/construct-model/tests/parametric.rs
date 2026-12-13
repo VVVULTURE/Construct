@@ -69,6 +69,7 @@ fn plate(doc: &mut Document, h: &mut History) -> (FeatureId, FeatureId) {
                 kind: FeatureKind::Sketch {
                     plane: PlaneRef::Origin(OriginPlane::XY),
                     sketch: s,
+                    projected: vec![],
                 },
                 index: None,
             },
@@ -363,6 +364,7 @@ fn sketch_on_face_revolve_pattern_mirror() {
                         hint: None,
                     }),
                     sketch: s,
+                    projected: vec![],
                 },
                 index: None,
             },
@@ -405,6 +407,7 @@ fn sketch_on_face_revolve_pattern_mirror() {
                 kind: FeatureKind::Sketch {
                     plane: PlaneRef::Origin(OriginPlane::XZ),
                     sketch: r,
+                    projected: vec![],
                 },
                 index: None,
             },
@@ -742,7 +745,8 @@ fn chamfer_combine_move_circular_pattern_extents_and_planes() {
         FeatureKind::Sketch {
             plane: PlaneRef::Construction(pl),
             sketch: sk,
-        },
+                    projected: vec![],
+                },
     );
     let sym = add(
         &mut doc,
@@ -813,7 +817,7 @@ fn solid(s: &engine::Scene, id: BodyId) -> construct_geom::MassProps {
 }
 
 fn sketch_on(doc: &mut Document, h: &mut History, plane: PlaneRef, s: Sketch2d) -> FeatureId {
-    add(doc, h, FeatureKind::Sketch { plane, sketch: s })
+    add(doc, h, FeatureKind::Sketch { plane, sketch: s, projected: vec![] })
 }
 
 #[test]
@@ -1183,4 +1187,49 @@ fn interference_and_clearance() {
     assert_eq!(near.len(), 2, "{near:?}");
     let bc = near.iter().find(|x| x.b == BodyId(c, 0)).unwrap();
     assert!((bc.distance - 3.0).abs() < 1e-6 && bc.volume == 0.0, "{bc:?}");
+}
+
+#[test]
+fn projected_face_outline_is_associative() {
+    let mut doc = Document::new("project");
+    let mut h = History::new();
+    // a 20×20×10 box with a Ø10 hole through its middle
+    h.apply(&mut doc, &Command::SetParam { name: "w".into(), expr: "20 mm".into(), comment: String::new() }).unwrap();
+    let b = add(&mut doc, &mut h, bx("w", "20", "10", ["0", "0", "0"]));
+    let body = BodyId(b, 0);
+    add(
+        &mut doc,
+        &mut h,
+        FeatureKind::Primitive {
+            kind: PrimitiveKind::Cylinder { radius: "5".into(), height: "10".into() },
+            plane: PlaneRef::Origin(OriginPlane::XY),
+            origin: ["w / 2".into(), "10".into(), "0".into()],
+            op: BodyOp::Cut,
+            targets: vec![body],
+        },
+    );
+    // a sketch on a plane 30 mm up that only projects the box's top face, then extruded 5 mm
+    let up = add(&mut doc, &mut h, FeatureKind::ConstructionPlane { base: PlaneRef::Origin(OriginPlane::XY), offset: "30".into() });
+    let sk = add(
+        &mut doc,
+        &mut h,
+        FeatureKind::Sketch { plane: PlaneRef::Construction(up), sketch: Sketch2d::default(), projected: vec![ProjectRef::Face(FaceRef { body, name: format!("{b}:+z"), hint: None })] },
+    );
+    let e = add(&mut doc, &mut h, FeatureKind::Extrude { sketch: sk, profiles: vec![], extent: Extent::Distance("5".into()), op: BodyOp::NewBody, targets: vec![], taper: String::new() });
+    let mut eng = engine();
+    let sc = eng.recompute(&doc);
+    assert_eq!(sc.errors(), 0, "{:?}", sc.status);
+    let v = solid(&sc, BodyId(e, 0)).volume;
+    assert!((v - 5.0 * (400.0 - 25.0 * PI)).abs() < 1e-6, "{v}");
+    // the projection follows the box when it is made wider
+    h.apply(&mut doc, &Command::SetParam { name: "w".into(), expr: "30 mm".into(), comment: String::new() }).unwrap();
+    let sc = eng.recompute(&doc);
+    assert_eq!(sc.errors(), 0, "{:?}", sc.status);
+    let v = solid(&sc, BodyId(e, 0)).volume;
+    assert!((v - 5.0 * (600.0 - 25.0 * PI)).abs() < 1e-6, "{v}");
+    // and survives a JSON round trip
+    let json = serde_json::to_string(&doc).unwrap();
+    assert!(json.contains("projected"));
+    let back: Document = serde_json::from_str(&json).unwrap();
+    assert_eq!(back, doc);
 }

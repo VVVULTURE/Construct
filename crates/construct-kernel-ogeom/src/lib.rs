@@ -1087,6 +1087,42 @@ impl KernelSession for OgeomSession {
         self.finish(built, &fs, &es)
     }
 
+    fn face_edges(&mut self, face: FaceH) -> KResult<Vec<EdgeH>> {
+        let f = self.shape(face)?.clone();
+        let es = self.edges_of(&f)?;
+        Ok(es.iter().map(|e| self.intern(e)).collect())
+    }
+
+    fn project_edges(&mut self, edges: &[EdgeH], plane: &Frame3) -> KResult<Vec<Projected2>> {
+        use ogeom::algo::ProjectedCurve as P;
+        let fr = plane.normalized();
+        let pl = ogeom::math::Plane::new(frame(&fr)?);
+        let local = |p: DVec3| DVec2::new((p - fr.origin).dot(fr.x.normalize()), (p - fr.origin).dot(fr.y.normalize()));
+        let mut out = Vec::new();
+        for e in edges {
+            let s = self.shape(*e)?.clone();
+            let pr = ogeom::algo::project_edge_onto_plane(&self.model, &s, &pl, T).map_err(err)?;
+            let p2 = |p: ogeom::math::Point2| DVec2::new(p.x, p.y);
+            match pr {
+                P::Point(_) => {}
+                P::Line { start, end } => out.push(Projected2::Line(p2(start), p2(end))),
+                P::Circle { centre, radius, range } => {
+                    if range.1 - range.0 >= std::f64::consts::TAU - 1e-9 {
+                        out.push(Projected2::Circle { c: p2(centre), r: radius });
+                    } else {
+                        out.push(Projected2::Arc { c: p2(centre), r: radius, a0: range.0, a1: range.1 });
+                    }
+                }
+                _ => {
+                    // anything else: the edge's own polyline, projected
+                    let pts = ogeom::mesh::polyline_of_edge(&self.model, &s, Deflection { chord: 0.01, angular: 0.05, min_segments: 8, ..Deflection::default() }, T).map_err(err)?;
+                    out.push(Projected2::Chain(pts.iter().map(|q| local(g(*q))).collect()));
+                }
+            }
+        }
+        Ok(out)
+    }
+
     fn distance(&self, a: BodyH, b: BodyH) -> KResult<(f64, DVec3, DVec3)> {
         let (sa, sb) = (self.shape(a)?.clone(), self.shape(b)?.clone());
         let d = ogeom::algo::distance_between_shapes(&self.model, &sa, &sb, ogeom::intersect::ExtremaOptions::default(), T).map_err(err)?;

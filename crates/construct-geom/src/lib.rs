@@ -211,6 +211,17 @@ pub struct FlatBend {
     pub lines: [(DVec3, DVec3); 2],
 }
 
+/// An edge projected onto a plane, in the plane's x/y.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Projected2 {
+    Line(DVec2, DVec2),
+    /// Counter-clockwise from a0 to a1.
+    Arc { c: DVec2, r: f64, a0: f64, a1: f64 },
+    Circle { c: DVec2, r: f64 },
+    /// Ellipses, splines and other curves, as points within 0.01 mm.
+    Chain(Vec<DVec2>),
+}
+
 /// One polyline of a drawing view.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ViewCurve {
@@ -402,6 +413,15 @@ pub trait KernelSession: Send {
     /// one of the limit faces.
     fn extrude_to_faces(&mut self, _plane: &Frame3, _regions: &[PRegion], _limits: &[FaceH], _reverse: bool, _taper: f64) -> KResult<OpOut> {
         Err(KernelError::Unsupported("extrude to object".into()))
+    }
+    /// The edges bounding a face (outer loop and holes).
+    fn face_edges(&mut self, _face: FaceH) -> KResult<Vec<EdgeH>> {
+        Err(KernelError::Unsupported("face edges".into()))
+    }
+    /// Edges projected square onto a plane. Edges along the plane's normal (which project to a
+    /// point) are left out.
+    fn project_edges(&mut self, _edges: &[EdgeH], _plane: &Frame3) -> KResult<Vec<Projected2>> {
+        Err(KernelError::Unsupported("project edges".into()))
     }
     /// The smallest distance between two bodies (0 when they touch or overlap) and a nearest
     /// pair of points.

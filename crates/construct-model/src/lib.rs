@@ -107,6 +107,14 @@ pub enum AxisRef {
     Construction(FeatureId),
 }
 
+/// Geometry projected into a sketch.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum ProjectRef {
+    Edge(EdgeRef),
+    /// Every edge bounding the face.
+    Face(FaceRef),
+}
+
 /// How a construction axis is defined.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum AxisDef {
@@ -246,6 +254,9 @@ pub enum FeatureKind {
     Sketch {
         plane: PlaneRef,
         sketch: Sketch2d,
+        /// Body edges and face outlines projected into the sketch, recomputed with the model.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        projected: Vec<ProjectRef>,
     },
     ConstructionPlane {
         base: PlaneRef,
@@ -666,7 +677,15 @@ impl FeatureKind {
             }
         };
         match self {
-            FeatureKind::Sketch { plane: p, .. } => plane(p, &mut d),
+            FeatureKind::Sketch { plane: p, projected, .. } => {
+                plane(p, &mut d);
+                for r in projected {
+                    d.insert(match r {
+                        ProjectRef::Edge(e) => e.body.0,
+                        ProjectRef::Face(f) => f.body.0,
+                    });
+                }
+            }
             FeatureKind::ConstructionPlane { base, .. } => plane(base, &mut d),
             FeatureKind::ConstructionPlaneBy { def } => match def {
                 PlaneDef::ThreePoints(..) => {}

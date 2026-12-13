@@ -747,14 +747,33 @@ impl Engine {
     ) -> FResult<()> {
         let fid = f.id;
         match &f.kind {
-            FeatureKind::Sketch { plane, sketch } => {
+            FeatureKind::Sketch { plane, sketch, projected } => {
                 let frame = self.plane_frame(plane, st, status)?;
                 let mut s = sketch.clone();
+                let mut proj = Vec::new();
+                if !projected.is_empty() {
+                    let mut edges = Vec::new();
+                    for r in projected {
+                        match r {
+                            ProjectRef::Edge(e) => edges.push(self.edge(st, e, status)?),
+                            ProjectRef::Face(f) => {
+                                let h = self.face(st, f, status)?;
+                                edges.extend(self.kernel.face_edges(h).map_err(ke)?);
+                            }
+                        }
+                    }
+                    edges.sort_unstable();
+                    edges.dedup();
+                    proj = self.kernel.project_edges(&edges, &frame).map_err(ke)?;
+                }
                 let eval = |t: &str, angle: bool| -> Result<f64, String> {
                     ev.eval_field(t, if angle { Dim::ANGLE } else { Dim::LENGTH })
                         .map_err(|e| e.to_string())
                 };
                 let report = construct_sketch::solve::solve(&mut s, &eval);
+                if !proj.is_empty() {
+                    construct_sketch::import::add_projected(&mut s, &proj.iter().map(to_proj).collect::<Vec<_>>());
+                }
                 match &report.status {
                     construct_sketch::SolveStatus::Conflicting => status
                         .errors
@@ -1729,3 +1748,13 @@ pub fn vertex_normals(p: &[[f32; 3]], idx: &[u32]) -> Vec<[f32; 3]> {
         .collect()
 }
 
+fn to_proj(p: &construct_geom::Projected2) -> construct_sketch::import::Proj {
+    use construct_geom::Projected2 as P;
+    use construct_sketch::import::Proj;
+    match p {
+        P::Line(a, b) => Proj::Line([a.x, a.y], [b.x, b.y]),
+        P::Arc { c, r, a0, a1 } => Proj::Arc([c.x, c.y], *r, *a0, *a1),
+        P::Circle { c, r } => Proj::Circle([c.x, c.y], *r),
+        P::Chain(v) => Proj::Chain(v.iter().map(|q| [q.x, q.y]).collect()),
+    }
+}

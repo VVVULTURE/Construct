@@ -222,7 +222,7 @@ fn main() -> ExitCode {
                 &mut doc,
                 &Command::AddFeature {
                     name,
-                    kind: construct_model::FeatureKind::Sketch { plane: construct_model::PlaneRef::Origin(construct_model::OriginPlane::XY), sketch },
+                    kind: construct_model::FeatureKind::Sketch { plane: construct_model::PlaneRef::Origin(construct_model::OriginPlane::XY), sketch, projected: vec![] },
                     index: None,
                 },
             )

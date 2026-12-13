@@ -12,8 +12,8 @@ Last updated 2026-12-13, Construct 0.1.0.
 
 ## Summary
 
-* Not started: 85
-* Tested: 44
+* Not started: 84
+* Tested: 45
 * Partially supported: 34
 * Implemented: 3
 * Unsupported: 3
@@ -44,7 +44,7 @@ Last updated 2026-12-13, Construct 0.1.0.
 | SK-04 | Dimensions | 1 | Critical | **Tested** | Length, distance, radius/diameter, angle — each an expression; edit-in-place in the app. |
 | SK-05 | Constraint solving and definition state | 1 | Critical | **Tested** | Levenberg–Marquardt solver, DOF count, conflicting constraints named, redundancy count, drag solving. |
 | SK-06 | AutoConstrain | 3 | Optional | **Partially supported** | Only while drawing: auto horizontal/vertical within 5 % and endpoint snapping. No AutoConstrain command. |
-| SK-07 | Projected and included geometry | 2 | Essential | **Not started** |  |
+| SK-07 | Projected and included geometry | 2 | Essential | **Tested** | Project body edges or whole face outlines into a sketch; exact lines, arcs and circles via the kernel's plane projection (other curves as chains), kept on the sketch feature and recomputed so they follow the model (tested: hole outline, parameter change, JSON round trip). Projected geometry is fixed and forms profiles; it cannot yet carry sketch constraints. No intersect/include-3D modes. |
 | SK-08 | Sketch patterns and mirror | 2 | Important | **Tested** | Mirror curves about a line (with Symmetric constraints), circular and rectangular sketch patterns (tested). |
 
 ## Construction, components and timeline

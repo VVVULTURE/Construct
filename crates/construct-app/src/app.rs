@@ -98,6 +98,8 @@ pub struct App {
     mill_settings: construct_slice::cam::MillSettings,
     cam_preview: Option<construct_slice::cam::Toolpath>,
     cut_kerf: f64,
+    /// While sketching: clicks project body faces and edges into the sketch.
+    project_mode: bool,
     clearance: f64,
     interference: Option<Vec<String>>,
     interference_rx: Option<std::sync::mpsc::Receiver<Result<Vec<String>, String>>>,
@@ -176,6 +178,7 @@ impl App {
             mill_settings: construct_slice::cam::MillSettings::default(),
             cam_preview: None,
             cut_kerf: 0.2,
+            project_mode: false,
             clearance: 0.0,
             interference: None,
             interference_rx: None,
@@ -859,6 +862,7 @@ impl App {
         let kind = FeatureKind::Sketch {
             plane,
             sketch: Sketch2d::default(),
+            projected: vec![],
         };
         if let Some(a) = self.apply(Command::AddFeature {
             name: None,
@@ -884,7 +888,7 @@ impl App {
             Ok((sketch, rep)) => {
                 let plane = self.sel_faces().into_iter().next().map(PlaneRef::Face).unwrap_or(PlaneRef::Origin(OriginPlane::XY));
                 let name = path.file_stem().map(|s| s.to_string_lossy().into_owned());
-                if self.apply(Command::AddFeature { name, kind: FeatureKind::Sketch { plane, sketch }, index: None }).is_some() {
+                if self.apply(Command::AddFeature { name, kind: FeatureKind::Sketch { plane, sketch, projected: vec![] }, index: None }).is_some() {
                     let skipped: Vec<String> = rep.skipped.iter().map(|(k, n)| format!("{n} {k}")).collect();
                     self.info(format!(
                         "imported {} lines, {} arcs, {} circles, {} curves as line chains{}",
@@ -969,9 +973,10 @@ impl App {
 
     fn finish_sketch(&mut self, keep: bool) {
         let Some(se) = self.sketch.take() else { return };
+        self.project_mode = false;
         self.cam.ortho = false;
         if keep && se.changed() {
-            if let Some(FeatureKind::Sketch { plane, .. }) =
+            if let Some(FeatureKind::Sketch { plane, projected, .. }) =
                 self.doc.feature(se.fid).map(|f| f.kind.clone())
             {
                 self.apply(Command::EditFeature {
@@ -979,12 +984,14 @@ impl App {
                     kind: FeatureKind::Sketch {
                         plane,
                         sketch: se.sketch,
+                        projected,
                     },
                 });
             }
         } else if !keep && se.is_new && se.original.points.is_empty() {
-            // a brand-new sketch that was cancelled: take the empty feature back out
-            self.hist.undo(&mut self.doc);
+            // a brand-new sketch that was cancelled: take the empty feature back out (projecting
+            // into it may have added edits since, so delete it rather than undo one step)
+            self.apply(Command::DeleteFeatures { ids: vec![se.fid], cascade: true });
         }
         self.want += 1;
     }
@@ -1362,7 +1369,33 @@ impl App {
             }
         }
         // sketch interaction
-        if let Some(se) = &mut self.sketch {
+        if self.sketch.is_some() && self.project_mode {
+            self.hover = pointer.filter(|p| rect.contains(*p)).and_then(|p| {
+                let lp = local(p);
+                let s = self.scene.as_ref()?;
+                pick::pick_edge(s, &self.cam, lp, size, 6.0).or_else(|| {
+                    let (o, d) = self.cam.ray(lp, size);
+                    pick::pick_face(s, o, d)
+                })
+            });
+            if resp.clicked() {
+                let hit = self.hover.clone();
+                let fid = self.sketch.as_ref().map(|se| se.fid);
+                let r = match hit.as_ref().and_then(|h| self.hit_to_sel(h)) {
+                    Some(Sel::Face { body, name, hint }) => Some(ProjectRef::Face(FaceRef { body, name, hint: Some(hint) })),
+                    Some(Sel::Edge { body, name, hint }) => Some(ProjectRef::Edge(EdgeRef { body, name, hint: Some(hint) })),
+                    _ => None,
+                };
+                if let (Some(fid), Some(r)) = (fid, r)
+                    && let Some(FeatureKind::Sketch { plane, sketch, mut projected }) = self.doc.feature(fid).map(|f| f.kind.clone())
+                {
+                    if !projected.contains(&r) {
+                        projected.push(r);
+                        self.apply(Command::EditFeature { id: fid, kind: FeatureKind::Sketch { plane, sketch, projected } });
+                    }
+                }
+            }
+        } else if let Some(se) = &mut self.sketch {
             if resp.drag_started_by(egui::PointerButton::Primary)
                 && let Some(p) = resp.interact_pointer_pos()
             {
@@ -2573,6 +2606,24 @@ impl App {
             .map(|s| s.params.clone())
             .unwrap_or_default();
         let mut finish: Option<bool> = None;
+        // projected geometry (kept on the feature, recomputed with the model)
+        if let Some(fid) = self.sketch.as_ref().map(|se| se.fid) {
+            let n = match self.doc.feature(fid).map(|f| &f.kind) {
+                Some(FeatureKind::Sketch { projected, .. }) => projected.len(),
+                _ => 0,
+            };
+            ui.horizontal(|ui| {
+                ui.toggle_value(&mut self.project_mode, "Project")
+                    .on_hover_text("Click faces (their outlines) or edges of bodies to project them into this sketch. They follow the model.");
+                ui.label(format!("{n} projected"));
+                if n > 0
+                    && ui.button("Clear").clicked()
+                    && let Some(FeatureKind::Sketch { plane, sketch, .. }) = self.doc.feature(fid).map(|f| f.kind.clone())
+                {
+                    self.apply(Command::EditFeature { id: fid, kind: FeatureKind::Sketch { plane, sketch, projected: vec![] } });
+                }
+            });
+        }
         let Some(se) = &mut self.sketch else { return };
         ui.heading("Sketch");
         ui.horizontal_wrapped(|ui| {

@@ -318,6 +318,48 @@ fn emit_poly(b: &mut Builder, verts: &[(DVec2, f64)], closed: bool) {
     }
 }
 
+/// Geometry projected from the model into a sketch (sketch coordinates).
+#[derive(Debug, Clone, PartialEq)]
+pub enum Proj {
+    Line([f64; 2], [f64; 2]),
+    Arc([f64; 2], f64, f64, f64),
+    Circle([f64; 2], f64),
+    Chain(Vec<[f64; 2]>),
+}
+
+/// First id given to projected geometry: far above anything a user's sketch allocates, so
+/// the projected curves (rebuilt on every recompute) never collide with the user's ids.
+pub const PROJECTED_ID_BASE: Id = 0x4000_0000;
+
+/// Adds projected geometry to a solved sketch as fixed points and curves that take part in
+/// profiles. Its ends are welded to each other and to the sketch's own points where they meet.
+pub fn add_projected(s: &mut Sketch2d, items: &[Proj]) {
+    let saved = s.next_id;
+    s.next_id = s.next_id.max(PROJECTED_ID_BASE);
+    let mut b = Builder { s: std::mem::take(s), weld: HashMap::new(), rep: ImportReport::default(), skipped: HashMap::new() };
+    for p in &b.s.points {
+        b.weld.insert(((p.x * 1e6).round() as i64, (p.y * 1e6).round() as i64), p.id);
+    }
+    let first = b.s.next_id;
+    for it in items {
+        match it {
+            Proj::Line(a, c) => b.line(DVec2::from(*a), DVec2::from(*c)),
+            Proj::Arc(c, r, a0, a1) => b.arc(DVec2::from(*c), *r, *a0, *a1),
+            Proj::Circle(c, r) => b.circle(DVec2::from(*c), *r),
+            Proj::Chain(v) => {
+                let pts: Vec<DVec2> = v.iter().map(|q| DVec2::from(*q)).collect();
+                b.chain(&pts, false);
+            }
+        }
+    }
+    for p in b.s.points.iter_mut().filter(|p| p.id > first) {
+        p.fixed = true;
+    }
+    *s = b.s;
+    // the stored sketch's counter is not advanced by projection
+    let _ = saved;
+}
+
 // ---------------------------------------------------------------- SVG
 
 /// A tag from an SVG file: name, attributes, and whether it opens a group.
