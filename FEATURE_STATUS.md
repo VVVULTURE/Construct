@@ -12,9 +12,9 @@ Last updated 2026-12-13, Construct 0.1.0.
 
 ## Summary
 
-* Not started: 105
-* Tested: 36
-* Partially supported: 22
+* Not started: 98
+* Tested: 38
+* Partially supported: 27
 * Implemented: 3
 * Unsupported: 3
 
@@ -131,10 +131,10 @@ Last updated 2026-12-13, Construct 0.1.0.
 
 | ID | Feature | Research stage | Priority | Status | Notes |
 |---|---|---|---|---|---|
-| SM-01 | Sheet metal rules | 3 | Important | **Not started** |  |
-| SM-02 | Flanges | 3 | Important | **Not started** |  |
+| SM-01 | Sheet metal rules | 3 | Important | **Partially supported** | Thickness, inner bend radius and K-factor are set per feature. No shared sheet metal rule library. |
+| SM-02 | Flanges | 3 | Important | **Partially supported** | Contour flange from an open chain of lines with bends at corners (exact volume test). No edge flange. |
 | SM-03 | Bend, corner, rip, convert, join by bend | 3 | Important | **Not started** |  |
-| SM-04 | Unfold, refold and flat pattern | 3 | Important | **Not started** |  |
+| SM-04 | Unfold, refold and flat pattern | 3 | Important | **Tested** | Unfold to a flat pattern about a planar face, bends at neutral radius r + k·t (exact flat volume and length tested). No refold command (suppress the Unfold feature instead). |
 
 ## Plastic
 
@@ -252,13 +252,13 @@ Last updated 2026-12-13, Construct 0.1.0.
 
 | ID | Feature | Research stage | Priority | Status | Notes |
 |---|---|---|---|---|---|
-| DW-01 | Associative drawing views | 3 | Essential | **Not started** |  |
-| DW-02 | Dimensions and annotations | 3 | Essential | **Not started** |  |
+| DW-01 | Associative drawing views | 3 | Essential | **Partially supported** | Front/top/right/isometric views from hidden-line projection (ogeom HLR), regenerated from the model on export; third or first angle; auto standard scale (tested on a real holed box). No section or detail views on the sheet, no drawing document yet. |
+| DW-02 | Dimensions and annotations | 3 | Essential | **Partially supported** | Overall width/height dimensions on each orthographic view. No user-placed dimensions or annotations. |
 | DW-03 | GD&T, surface texture, welding symbols | 4 | Advanced | **Not started** |  |
-| DW-04 | Sheets, title blocks, templates, standards | 3 | Important | **Not started** |  |
+| DW-04 | Sheets, title blocks, templates, standards | 3 | Important | **Partially supported** | A4/A3/A2/A1/Letter/Tabloid landscape sheets with border and title block (title, scale, units, projection). No templates or standards settings. |
 | DW-05 | Parts lists, tables, balloons, revisions | 4 | Important | **Not started** |  |
 | DW-06 | Model-based definition (PMI) | 7 | Advanced | **Not started** |  |
-| DW-07 | PDF, DWG, DXF output | 3 | Essential | **Not started** |  |
+| DW-07 | PDF, DWG, DXF output | 3 | Essential | **Tested** | Drawing export as PDF (structure-checked), SVG and DXF R12 (VISIBLE/HIDDEN/DIMENSION layers). No DWG. |
 
 ## Data management
 

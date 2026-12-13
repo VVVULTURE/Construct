@@ -16,3 +16,4 @@ construct-io.workspace = true
 construct-mesh.workspace = true
 construct-geom.workspace = true
 serde_json.workspace = true
+construct-drawing.workspace = true

@@ -1198,6 +1198,32 @@ impl Engine {
                 let names = self.name(fid, &out, vec![&b.names])?;
                 st.bodies.insert(*body, BodyState { h: out.body, names });
             }
+            FeatureKind::ContourFlange { sketch, curves, thickness, bend_radius, width, flip, op, targets } => {
+                let (t, r, w) = (Self::len(ev, thickness)?, Self::len(ev, bend_radius)?, Self::len(ev, width)?);
+                if t <= 0.0 || r < 0.0 || w <= 0.0 {
+                    return Err("thickness and width must be positive, the bend radius not negative".into());
+                }
+                let sk = st.sketches.get(sketch).ok_or_else(|| format!("sketch {sketch} is not available"))?.clone();
+                let chain = sk.sketch.chain(&all_if_empty(&sk.sketch, curves))?;
+                let region = flange_region(&chain, t, r, *flip)?;
+                let out = self.kernel.extrude(&sk.frame, &[region], 0.0, w).map_err(ke)?;
+                let names = self.name(fid, &out, vec![])?;
+                self.apply_op(st, fid, *op, out, names, targets, status)?;
+            }
+            FeatureKind::Unfold { face, k_factor } => {
+                let k = Self::num(ev, k_factor)?;
+                if !(0.0..=1.0).contains(&k) {
+                    return Err("the K-factor is between 0 and 1".into());
+                }
+                let h = self.face(st, face, status)?;
+                let b = st.bodies.get(&face.body).ok_or_else(|| format!("body {} is not available", face.body))?.clone();
+                let (out, bends) = self.kernel.unfold(b.h, h, k).map_err(ke)?;
+                if bends.is_empty() {
+                    status.warnings.push("no bends found: the body is already flat".into());
+                }
+                let names = self.name(fid, &out, vec![])?;
+                st.bodies.insert(face.body, BodyState { h: out.body, names });
+            }
             FeatureKind::Pipe { path, diameter, wall, op, targets } => {
                 let r = Self::len(ev, diameter)? / 2.0;
                 if r <= 0.0 {
@@ -1412,6 +1438,106 @@ pub fn to_pregion(r: &Region) -> PRegion {
         outer: r.outer.segs.iter().map(to_pseg).collect(),
         holes: r.holes.iter().map(|h| h.segs.iter().map(to_pseg).collect()).collect(),
     }
+}
+
+/// The closed 2D band of a contour flange: the chain filleted at each corner (bends), offset
+/// by the thickness to one side, and capped at both ends.
+fn flange_region(chain: &[Seg], t: f64, r: f64, flip: bool) -> Result<PRegion, String> {
+    let mut pts: Vec<DVec2> = Vec::new();
+    for s in chain {
+        match s {
+            Seg::Line { a, b, .. } => {
+                if pts.is_empty() {
+                    pts.push(DVec2::new(a[0], a[1]));
+                }
+                pts.push(DVec2::new(b[0], b[1]));
+            }
+            _ => return Err("a contour flange is drawn with lines only; bends are added at the corners".into()),
+        }
+    }
+    if pts.len() < 2 || (pts[0] - pts[pts.len() - 1]).length() < 1e-9 {
+        return Err("a contour flange needs an open chain of lines".into());
+    }
+    // the sheet lies to the left of travel (or right when flipped): d is the signed offset
+    let d = if flip { -t } else { t };
+    let mut side_a: Vec<PSeg> = Vec::new();
+    let mut side_b: Vec<PSeg> = Vec::new();
+    let left = |u: DVec2| DVec2::new(-u.y, u.x);
+    let mut start = pts[0];
+    let mut tag = 1u32;
+    for i in 1..pts.len() {
+        let p = pts[i];
+        let dir_in = (p - pts[i - 1]).normalize();
+        let (end, arc) = if i + 1 < pts.len() {
+            let dir_out = (pts[i + 1] - p).normalize();
+            let turn = dir_in.perp_dot(dir_out);
+            if turn.abs() < 1e-9 {
+                return Err("two lines of the chain are in line: join them".into());
+            }
+            // the inside of the bend: a left turn bends toward the left side
+            let sheet_inside = (turn > 0.0) != flip;
+            let ra = if sheet_inside { r + t } else { r };
+            let (u1, u2) = (-dir_in, dir_out);
+            let half = u1.dot(u2).clamp(-1.0, 1.0).acos() / 2.0;
+            let dist = ra / half.tan();
+            if dist > (p - pts[i - 1]).length() + 1e-9 || dist > (pts[i + 1] - p).length() + 1e-9 {
+                return Err("a line is too short for its bend radius".into());
+            }
+            let (t1, t2) = (p + u1 * dist, p + u2 * dist);
+            let c = p + (u1 + u2).normalize() * (ra / half.sin());
+            let a0 = (t1 - c).y.atan2((t1 - c).x);
+            let sweep = (std::f64::consts::PI - 2.0 * half) * turn.signum();
+            (t1, Some((c, ra, a0, sweep, t2, turn > 0.0)))
+        } else {
+            (p, None)
+        };
+        let n = left(dir_in) * d;
+        side_a.push(PSeg::Line { a: start, b: end, tag });
+        side_b.push(PSeg::Line { a: start + n, b: end + n, tag: tag + 1000 });
+        tag += 1;
+        if let Some((c, ra, a0, sweep, t2, left_turn)) = arc {
+            side_a.push(PSeg::Arc { c, r: ra, a0, a1: a0 + sweep, tag });
+            // the offset side shares the centre; it is nearer it on the turn's inside
+            let rb = if left_turn { ra - d } else { ra + d };
+            side_b.push(PSeg::Arc { c, r: rb, a0, a1: a0 + sweep, tag: tag + 1000 });
+            tag += 1;
+            start = t2;
+        }
+    }
+    let rev = |s: &PSeg| match *s {
+        PSeg::Line { a, b, tag } => PSeg::Line { a: b, b: a, tag },
+        PSeg::Arc { c, r, a0, a1, tag } => PSeg::Arc { c, r, a0: a1, a1: a0, tag },
+        ref o => o.clone(),
+    };
+    let end = |s: &PSeg| match *s {
+        PSeg::Line { b, .. } => b,
+        PSeg::Arc { c, r, a1, .. } => c + DVec2::new(a1.cos(), a1.sin()) * r,
+        PSeg::Circle { c, .. } => c,
+    };
+    let begin = |s: &PSeg| match *s {
+        PSeg::Line { a, .. } => a,
+        PSeg::Arc { c, r, a0, .. } => c + DVec2::new(a0.cos(), a0.sin()) * r,
+        PSeg::Circle { c, .. } => c,
+    };
+    let mut outer = side_a.clone();
+    outer.push(PSeg::Line { a: end(side_a.last().unwrap()), b: end(side_b.last().unwrap()), tag: 2000 });
+    outer.extend(side_b.iter().rev().map(rev));
+    outer.push(PSeg::Line { a: begin(&side_b[0]), b: begin(&side_a[0]), tag: 2001 });
+    // counter-clockwise outer loop
+    let mut area = 0.0;
+    for s in &outer {
+        let (a, b) = (begin(s), end(s));
+        area += a.perp_dot(b);
+        if let PSeg::Arc { c, r, a0, a1, .. } = *s {
+            // the arc's bulge beyond its chord
+            area += r * r * ((a1 - a0) - (a1 - a0).sin());
+            let _ = c;
+        }
+    }
+    if area < 0.0 {
+        outer = outer.iter().rev().map(rev).collect();
+    }
+    Ok(PRegion { outer, holes: vec![] })
 }
 
 /// The listed curves, or every non-construction curve when the list is empty.

@@ -202,6 +202,22 @@ pub struct EdgeInfo {
     pub length: f64,
 }
 
+/// A bend of a flat pattern: its angle, inner radius, and the two tangent lines where the bend
+/// allowance starts and ends.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FlatBend {
+    pub angle: f64,
+    pub inner_radius: f64,
+    pub lines: [(DVec3, DVec3); 2],
+}
+
+/// One polyline of a drawing view.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ViewCurve {
+    pub points: Vec<DVec2>,
+    pub hidden: bool,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct MassProps {
     pub volume: f64,
@@ -371,6 +387,21 @@ pub trait KernelSession: Send {
     /// in the plane, or along the plane's normal when `along_normal`.
     fn rib(&mut self, _body: BodyH, _plane: &Frame3, _chain: &[PSeg], _thickness: f64, _along_normal: bool) -> KResult<OpOut> {
         Err(KernelError::Unsupported("rib".into()))
+    }
+    /// Hidden-line projection of bodies for a drawing view looking along `-toward_eye`, `up`
+    /// steadying the sheet. Polylines in sheet coordinates (mm), each flagged hidden or not.
+    fn project_view(&mut self, _bodies: &[BodyH], _toward_eye: DVec3, _up: DVec3) -> KResult<Vec<ViewCurve>> {
+        Err(KernelError::Unsupported("drawing projection".into()))
+    }
+    /// Section view: cut at `plane` (material on its +z side removed), returning the cut
+    /// outline loops in the plane's (x, y) and the projected remainder seen along -z.
+    fn section_view(&mut self, _body: BodyH, _plane: &Frame3) -> KResult<(Vec<Vec<DVec2>>, Vec<ViewCurve>)> {
+        Err(KernelError::Unsupported("section view".into()))
+    }
+    /// Lays a bent sheet flat about one of its planar faces, bends straightened at the neutral
+    /// radius r + k·t. Returns the flat body and each bend's two tangent lines (world points).
+    fn unfold(&mut self, _body: BodyH, _fixed_face: FaceH, _k_factor: f64) -> KResult<(OpOut, Vec<FlatBend>)> {
+        Err(KernelError::Unsupported("sheet metal unfold".into()))
     }
     /// IGES 5.3 text of the bodies (manifold solids, entity 186).
     fn export_iges(&mut self, _bodies: &[(String, BodyH)]) -> KResult<String> {

@@ -1066,6 +1066,40 @@ impl KernelSession for OgeomSession {
         self.finish(built, &fs, &es)
     }
 
+    fn project_view(&mut self, bodies: &[BodyH], toward_eye: DVec3, up: DVec3) -> KResult<Vec<ViewCurve>> {
+        let shapes: Vec<Shape> = bodies.iter().map(|b| self.shape(*b).cloned()).collect::<KResult<_>>()?;
+        let shape = if shapes.len() == 1 {
+            shapes[0].clone()
+        } else {
+            ogeom::algo::make_compound(&mut self.model, &shapes).map_err(err)?.shape
+        };
+        let view = ogeom::hlr::View::looking(v3(-toward_eye), v3(up), T).map_err(err)?;
+        let d = ogeom::hlr::project(&self.model, &shape, &view, Deflection { chord: 0.02, angular: 0.1, ..Deflection::default() }, T).map_err(err)?;
+        Ok(view_curves(&d))
+    }
+
+    fn section_view(&mut self, body: BodyH, plane: &Frame3) -> KResult<(Vec<Vec<DVec2>>, Vec<ViewCurve>)> {
+        let s = self.shape(body)?.clone();
+        let pl = ogeom::math::Plane::new(frame(&plane.normalized())?);
+        let sv = ogeom::hlr::section(&mut self.model, &s, &pl, Deflection { chord: 0.02, angular: 0.1, ..Deflection::default() }, T).map_err(err)?;
+        let outline = sv.outline.iter().map(|l| l.iter().map(|p| DVec2::new(p.x, p.y)).collect()).collect();
+        Ok((outline, view_curves(&sv.drawing)))
+    }
+
+    fn unfold(&mut self, body: BodyH, fixed_face: FaceH, k_factor: f64) -> KResult<(OpOut, Vec<FlatBend>)> {
+        let s = self.shape(body)?.clone();
+        let f = self.shape(fixed_face)?.clone();
+        let u = ogeom::offset::unfold_sheet(&mut self.model, &s, &f, k_factor, T).map_err(err)?;
+        let bends = u
+            .bends
+            .iter()
+            .map(|b| FlatBend { angle: b.angle, inner_radius: b.inner_radius, lines: b.lines.map(|(a, c)| (g(a), g(c))) })
+            .collect();
+        let body = self.intern_body(&u.shape)?;
+        let faces = self.faces(body)?;
+        Ok((OpOut { body, lineage: Lineage { faces: faces.into_iter().map(|f| (f, vec![])).collect() }, warnings: vec![] }, bends))
+    }
+
     fn export_iges(&mut self, bodies: &[(String, BodyH)]) -> KResult<String> {
         let mut doc = ogeom::doc::Document::over(self.model.clone());
         for (name, b) in bodies {
@@ -1112,6 +1146,15 @@ impl OgeomSession {
         }
         Ok(out)
     }
+}
+
+fn view_curves(d: &ogeom::hlr::Drawing) -> Vec<ViewCurve> {
+    d.curves()
+        .map(|c| ViewCurve {
+            points: c.points.iter().map(|p| DVec2::new(p.x, p.y)).collect(),
+            hidden: c.visibility == ogeom::hlr::Visibility::Hidden,
+        })
+        .collect()
 }
 
 fn face_info_of(model: &Model, f: &Shape) -> KResult<FaceInfo> {

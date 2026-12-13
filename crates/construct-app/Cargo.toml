@@ -13,6 +13,7 @@ path = "src/main.rs"
 construct-model.workspace = true
 construct-kernel-ogeom.workspace = true
 construct-io.workspace = true
+construct-drawing.workspace = true
 construct-mesh.workspace = true
 construct-geom.workspace = true
 construct-sketch.workspace = true

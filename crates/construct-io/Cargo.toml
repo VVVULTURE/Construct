@@ -9,6 +9,7 @@ license.workspace = true
 construct-model.workspace = true
 construct-mesh.workspace = true
 construct-geom.workspace = true
+construct-drawing.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 zip.workspace = true

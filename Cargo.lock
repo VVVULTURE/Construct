@@ -642,6 +642,7 @@ name = "construct-app"
 version = "0.1.0"
 dependencies = [
  "bytemuck",
+ "construct-drawing",
  "construct-geom",
  "construct-io",
  "construct-kernel-ogeom",
@@ -664,12 +665,22 @@ dependencies = [
 name = "construct-cli"
 version = "0.1.0"
 dependencies = [
+ "construct-drawing",
  "construct-geom",
  "construct-io",
  "construct-kernel-ogeom",
  "construct-mesh",
  "construct-model",
  "serde_json",
+]
+
+[[package]]
+name = "construct-drawing"
+version = "0.1.0"
+dependencies = [
+ "construct-geom",
+ "glam 0.34.3",
+ "serde",
 ]
 
 [[package]]
@@ -685,6 +696,7 @@ dependencies = [
 name = "construct-io"
 version = "0.1.0"
 dependencies = [
+ "construct-drawing",
  "construct-geom",
  "construct-kernel-ogeom",
  "construct-mesh",

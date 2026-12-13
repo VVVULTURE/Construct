@@ -1,0 +1,11 @@
+[package]
+name = "construct-drawing"
+description = "2D technical drawings for Construct: sheet layout, dimensions and SVG/DXF/PDF writers"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+construct-geom.workspace = true
+glam.workspace = true
+serde.workspace = true

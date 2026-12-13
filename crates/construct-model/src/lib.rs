@@ -392,6 +392,28 @@ pub enum FeatureKind {
         #[serde(default)]
         targets: Vec<BodyId>,
     },
+    /// Sheet metal: an open chain of sketch lines becomes a sheet of `thickness` with bends of
+    /// inner radius `bend_radius` at its corners, extruded `width` from the sketch plane.
+    ContourFlange {
+        sketch: FeatureId,
+        #[serde(default)]
+        curves: Vec<u32>,
+        thickness: String,
+        bend_radius: String,
+        width: String,
+        /// Put the thickness on the right of the chain instead of the left.
+        #[serde(default)]
+        flip: bool,
+        op: BodyOp,
+        #[serde(default)]
+        targets: Vec<BodyId>,
+    },
+    /// Sheet metal: lays a bent sheet flat about a planar face (its flat pattern), bends
+    /// straightened at the neutral radius r + k·t.
+    Unfold {
+        face: FaceRef,
+        k_factor: String,
+    },
     /// Uniform scale of bodies about a point.
     Scale {
         bodies: Vec<BodyId>,
@@ -440,6 +462,8 @@ impl FeatureKind {
             FeatureKind::Split { .. } => "Split Body",
             FeatureKind::Scale { .. } => "Scale",
             FeatureKind::Rib { .. } => "Rib",
+            FeatureKind::ContourFlange { .. } => "Contour Flange",
+            FeatureKind::Unfold { .. } => "Unfold",
             FeatureKind::Pipe { .. } => "Pipe",
             FeatureKind::ImportStep { .. } => "Import STEP",
             FeatureKind::ImportMesh { .. } => "Import mesh",
@@ -496,6 +520,8 @@ impl FeatureKind {
             }
             FeatureKind::Draft { angle, .. } => v.push(angle),
             FeatureKind::Rib { thickness, .. } => v.push(thickness),
+            FeatureKind::ContourFlange { thickness, bend_radius, width, .. } => v.extend([thickness.as_str(), bend_radius, width]),
+            FeatureKind::Unfold { k_factor, .. } => v.push(k_factor),
             FeatureKind::Pipe { diameter, wall, .. } => {
                 v.push(diameter);
                 if !wall.is_empty() {
@@ -640,6 +666,13 @@ impl FeatureKind {
             FeatureKind::Rib { body, sketch, .. } => {
                 d.insert(body.0);
                 d.insert(*sketch);
+            }
+            FeatureKind::ContourFlange { sketch, targets, .. } => {
+                d.insert(*sketch);
+                d.extend(targets.iter().map(|b| b.0));
+            }
+            FeatureKind::Unfold { face, .. } => {
+                d.insert(face.body.0);
             }
             FeatureKind::Pipe { path, targets, .. } => {
                 d.insert(path.sketch);

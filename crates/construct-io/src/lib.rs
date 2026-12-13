@@ -368,3 +368,35 @@ pub fn import_commands(path: &Path) -> Result<Vec<construct_model::command::Comm
         },
     ])
 }
+
+/// Projects the visible solids into the standard views and lays them out on a sheet.
+pub fn drawing(engine: &mut Engine, scene: &Scene, spec: &construct_drawing::Spec) -> Result<construct_drawing::Page, String> {
+    use construct_drawing::ViewKind;
+    let hs: Vec<_> = scene
+        .bodies
+        .iter()
+        .filter(|b| b.visible)
+        .filter_map(|b| if let SceneBodyKind::Solid { h, .. } = b.kind { Some(h) } else { None })
+        .collect();
+    if hs.is_empty() {
+        return Err("no visible solid bodies to draw".into());
+    }
+    let mut views = Vec::new();
+    for kind in [ViewKind::Front, ViewKind::Top, ViewKind::Right, ViewKind::Iso] {
+        let (eye, up) = kind.camera();
+        let curves = engine.kernel().project_view(&hs, eye, up).map_err(|e| format!("{} view: {e}", kind.label()))?;
+        views.push((kind, curves));
+    }
+    construct_drawing::layout(&views, spec)
+}
+
+/// The drawing as file bytes, by extension: .svg, .dxf or .pdf.
+pub fn drawing_bytes(page: &construct_drawing::Page, path: &Path) -> Result<Vec<u8>, String> {
+    match path.extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).as_deref() {
+        Some("svg") => Ok(construct_drawing::to_svg(page).into_bytes()),
+        Some("dxf") => Ok(construct_drawing::to_dxf(page).into_bytes()),
+        Some("pdf") => Ok(construct_drawing::pdf::to_pdf(page)),
+        _ => Err("drawings are written as .svg, .dxf or .pdf".into()),
+    }
+}
+

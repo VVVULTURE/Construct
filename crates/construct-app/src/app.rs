@@ -406,6 +406,36 @@ impl App {
         }
     }
 
+    fn export_drawing(&mut self) {
+        let Some(p) = rfd::FileDialog::new()
+            .add_filter("PDF", &["pdf"])
+            .add_filter("SVG", &["svg"])
+            .add_filter("DXF", &["dxf"])
+            .set_file_name(format!("{}.pdf", self.doc.meta.name))
+            .save_file()
+        else {
+            return;
+        };
+        let Some(scene) = self.scene.clone() else {
+            self.error("Nothing to draw yet.");
+            return;
+        };
+        let spec = construct_drawing::Spec { title: self.doc.meta.name.clone(), ..Default::default() };
+        let mut engine = construct_model::engine::Engine::new(Box::new(|| Box::new(construct_kernel_ogeom::OgeomSession::new())));
+        construct_io::wire_engine(&mut engine);
+        engine.tessellate = false;
+        // a private engine: the drawing needs kernel handles, so recompute the document in it
+        let own = engine.recompute(&self.doc);
+        let _ = scene;
+        match construct_io::drawing(&mut engine, &own, &spec).and_then(|page| construct_io::drawing_bytes(&page, &p)) {
+            Ok(bytes) => match std::fs::write(&p, bytes) {
+                Ok(()) => self.info(&format!("Drawing written to {}", p.display())),
+                Err(e) => self.error(&format!("{}: {e}", p.display())),
+            },
+            Err(e) => self.error(&e),
+        }
+    }
+
     fn export(&mut self, fmt: ExportFormat) {
         let (name, exts): (&str, &[&str]) = match fmt {
             ExportFormat::StlBinary | ExportFormat::StlAscii => ("STL", &["stl"]),
@@ -746,6 +776,14 @@ impl App {
             "rib" => match (self.last_sketch(), self.sel_bodies().first().copied().or_else(|| self.scene.as_ref().and_then(|s| s.bodies.first().map(|b| b.id)))) {
                 (Some(sk), Some(body)) => self.open_dialog(FeatureKind::Rib { body, sketch: sk, curves: vec![], thickness: "2 mm".into(), flip: false }, Field::Body),
                 _ => self.error("Rib needs a body and a sketch with an open line or chain across it."),
+            },
+            "flange" => match self.last_sketch() {
+                Some(sk) => self.open_dialog(FeatureKind::ContourFlange { sketch: sk, curves: vec![], thickness: "1.5 mm".into(), bend_radius: "1.5 mm".into(), width: "20 mm".into(), flip: false, op: BodyOp::NewBody, targets: vec![] }, Field::None),
+                None => self.error("Contour Flange needs a sketch with an open chain of lines."),
+            },
+            "unfold" => match self.sel_faces().into_iter().next() {
+                Some(f) => self.open_dialog(FeatureKind::Unfold { face: f, k_factor: "0.44".into() }, Field::Face),
+                None => self.error("Select the planar face of the sheet that stays put, then Unfold."),
             },
             "pipe" => match self.last_sketch() {
                 Some(sk) => self.open_dialog(FeatureKind::Pipe { path: PathRef { sketch: sk, curves: vec![] }, diameter: "5 mm".into(), wall: String::new(), op: BodyOp::NewBody, targets: vec![] }, Field::None),
@@ -1140,7 +1178,7 @@ impl App {
                     }
                 }
             }
-            (FeatureKind::Thread { face, .. }, Field::Face) => {
+            (FeatureKind::Thread { face, .. } | FeatureKind::Unfold { face, .. }, Field::Face) => {
                 if let Some(Sel::Face { body, name, hint }) = sel {
                     *face = FaceRef { body, name, hint: Some(hint) };
                 }
@@ -1481,7 +1519,7 @@ impl App {
             FeatureKind::Draft { faces, .. } | FeatureKind::PressPull { faces, .. } | FeatureKind::DeleteFace { faces } => {
                 faces.iter().any(|f| f.body == body && f.name == name)
             }
-            FeatureKind::Thread { face, .. } => face.body == body && face.name == name,
+            FeatureKind::Thread { face, .. } | FeatureKind::Unfold { face, .. } => face.body == body && face.name == name,
             FeatureKind::Split { body: b, .. } => *b == body,
             FeatureKind::Scale { bodies, .. } => bodies.contains(&body),
             _ => false,
@@ -2189,6 +2227,19 @@ impl App {
                         ui.label(format!("Curves: {}", if curves.is_empty() { "all".to_string() } else { curves.len().to_string() }));
                         changed |= expr_field(ui, "Thickness", thickness, sc, Dim::LENGTH);
                         changed |= ui.checkbox(flip, "Grow along the sketch normal").changed();
+                    }
+                    FeatureKind::ContourFlange { sketch, thickness, bend_radius, width, flip, op, .. } => {
+                        changed |= sketch_combo(ui, sketch, &sketches);
+                        ui.label("An open chain of lines; bends are added at its corners.");
+                        changed |= expr_field(ui, "Thickness", thickness, sc, Dim::LENGTH);
+                        changed |= expr_field(ui, "Bend radius (inner)", bend_radius, sc, Dim::LENGTH);
+                        changed |= expr_field(ui, "Width", width, sc, Dim::LENGTH);
+                        changed |= ui.checkbox(flip, "Thickness on the other side").changed();
+                        changed |= op_combo(ui, op);
+                    }
+                    FeatureKind::Unfold { face, k_factor } => {
+                        field_btn(ui, Field::Face, format!("Fixed face: {}", face.name), &mut d);
+                        changed |= expr_field(ui, "K-factor", k_factor, sc, Dim::NONE);
                     }
                     FeatureKind::Pipe { path, diameter, wall, op, .. } => {
                         ui.label("Path sketch (all its curves unless listed):");
@@ -3020,6 +3071,8 @@ impl App {
                 ("Coil", "coil", "Helical sweep"),
                 ("Pipe", "pipe", "Tube along a path"),
                 ("Rib", "rib", "Wall from an open sketch chain"),
+                ("Flange", "flange", "Sheet metal contour flange"),
+                ("Unfold", "unfold", "Sheet metal flat pattern"),
                 ("Thread", "thread", "Modelled metric thread"),
                 ("Draft", "draft", "Tilt faces"),
                 ("Press Pull", "presspull", "Offset faces"),
@@ -3072,6 +3125,10 @@ impl App {
                 if ui.button("Import STEP / IGES / STL / OBJ / 3MF…").clicked() {
                     ui.close();
                     self.import();
+                }
+                if ui.button("Export drawing (SVG / DXF / PDF)…").clicked() {
+                    ui.close();
+                    self.export_drawing();
                 }
                 ui.menu_button("Export", |ui| {
                     for (l, f) in [

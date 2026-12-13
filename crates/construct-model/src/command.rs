@@ -473,6 +473,12 @@ fn for_each_expr_mut(kind: &mut FeatureKind, f: &mut dyn FnMut(&mut String)) {
         }
         FeatureKind::Draft { angle, .. } => f(angle),
         FeatureKind::Rib { thickness, .. } => f(thickness),
+        FeatureKind::ContourFlange { thickness, bend_radius, width, .. } => {
+            f(thickness);
+            f(bend_radius);
+            f(width);
+        }
+        FeatureKind::Unfold { k_factor, .. } => f(k_factor),
         FeatureKind::Pipe { diameter, wall, .. } => {
             f(diameter);
             if !wall.is_empty() {

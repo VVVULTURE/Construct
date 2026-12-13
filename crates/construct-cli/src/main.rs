@@ -20,6 +20,8 @@ USAGE:
   construct run <file.construct> <script.json> [-o OUT] apply a JSON list of commands
   construct import <file.construct> <part.step|iges|stl|obj|3mf>
   construct export <file.construct> <out.stl|obj|3mf|step|iges> [--ascii] [--chord MM]
+  construct drawing <file.construct> <out.svg|dxf|pdf> [--sheet A4|A3|A2|A1|letter|tabloid]
+                    [--scale 1:2] [--first-angle] [--no-hidden] [--no-dims] [--force]
   construct bench [N]                                  timed recompute benchmarks
   construct mcp                                        Model Context Protocol server on stdio (for AI agents)
   construct --version
@@ -161,6 +163,35 @@ fn main() -> ExitCode {
                 "construct {} (kernel ogeom 0.24.3)",
                 env!("CARGO_PKG_VERSION")
             );
+            Ok(ExitCode::SUCCESS)
+        }
+        "drawing" => {
+            let p = args.get(1).ok_or("missing file")?;
+            let out = args.get(2).ok_or("missing output (.svg .dxf .pdf)")?;
+            if Path::new(out).exists() && !args.iter().any(|a| a == "--force") {
+                return Err(format!("{out} exists; pass --force to replace it"));
+            }
+            let doc = load(p)?;
+            let mut e = engine();
+            let scene = e.recompute(&doc);
+            let mut spec = construct_drawing::Spec { title: doc.meta.name.clone(), ..Default::default() };
+            if let Some(sh) = opt(&args, "--sheet") {
+                spec.sheet = construct_drawing::SheetSize::parse(&sh).ok_or(format!("unknown sheet {sh}"))?;
+            }
+            if let Some(sc) = opt(&args, "--scale") {
+                let (a, b) = sc.split_once(':').ok_or("scale is like 1:2 or 2:1")?;
+                let (a, b): (f64, f64) = (a.trim().parse().map_err(|_| "bad scale")?, b.trim().parse().map_err(|_| "bad scale")?);
+                spec.scale = Some(a / b);
+            }
+            if args.iter().any(|a| a == "--first-angle") {
+                spec.projection = construct_drawing::Projection::FirstAngle;
+            }
+            spec.show_hidden = !args.iter().any(|a| a == "--no-hidden");
+            spec.dimensions = !args.iter().any(|a| a == "--no-dims");
+            let page = construct_io::drawing(&mut e, &scene, &spec)?;
+            let bytes = construct_io::drawing_bytes(&page, Path::new(out))?;
+            std::fs::write(out, &bytes).map_err(|e| format!("{out}: {e}"))?;
+            println!("wrote {out}: scale {}, {} items", construct_drawing::scale_label(page.scale), page.items.len());
             Ok(ExitCode::SUCCESS)
         }
         "mcp" => {

@@ -996,3 +996,48 @@ fn pipe_rib_material_and_inertia() {
     assert!((i[2][2] - izz).abs() / izz < 1e-9, "{} vs {izz}", i[2][2]);
     assert!(i[0][1].abs() < 1e-6);
 }
+
+#[test]
+fn contour_flange_and_unfold() {
+    let mut doc = Document::new("sheet");
+    let mut h = History::new();
+    // an L: 50 along +x then 30 up +y, sheet 2 thick on the left, inner bend radius 1, 20 wide
+    let mut s = Sketch2d::default();
+    let a = s.add_point(0.0, 0.0);
+    let b = s.add_point(50.0, 0.0);
+    let c = s.add_point(50.0, 30.0);
+    s.add_line(a, b);
+    s.add_line(b, c);
+    let sk = sketch_on(&mut doc, &mut h, PlaneRef::Origin(OriginPlane::XY), s);
+    let fl = add(&mut doc, &mut h, FeatureKind::ContourFlange { sketch: sk, curves: vec![], thickness: "2".into(), bend_radius: "1".into(), width: "20".into(), flip: false, op: BodyOp::NewBody, targets: vec![] });
+    let mut eng = engine();
+    let sc = eng.recompute(&doc);
+    assert_eq!(sc.errors(), 0, "{:?}", sc.status);
+    // left turn: the chain is the outside (radius r + t = 3); straights lose 3 each at the bend
+    let (t, r, w) = (2.0, 1.0, 20.0);
+    let bend = std::f64::consts::FRAC_PI_2;
+    let straight = (50.0 - 3.0) + (30.0 - 3.0);
+    let folded = w * t * (straight + bend * (r + t / 2.0));
+    let v = solid(&sc, BodyId(fl, 0)).volume;
+    assert!((v - folded).abs() < 1e-6, "folded {v} vs {folded}");
+    // unfold about the flange's big flat face on the x leg (the +y side face, z up: the inner
+    // face of the x leg has normal +y)
+    let names = sc.body(BodyId(fl, 0)).unwrap().face_names.clone();
+    let fixed = names.iter().find(|n| {
+        let fr = FaceRef { body: BodyId(fl, 0), name: (*n).clone(), hint: None };
+        let _ = fr;
+        n.contains(":s1")
+    }).cloned().unwrap_or_else(|| panic!("{names:?}"));
+    add(&mut doc, &mut h, FeatureKind::Unfold { face: FaceRef { body: BodyId(fl, 0), name: fixed, hint: None }, k_factor: "0.44".into() });
+    let sc = eng.recompute(&doc);
+    assert_eq!(sc.errors(), 0, "{:?}", sc.status);
+    let flat = w * t * (straight + bend * (r + 0.44 * t));
+    let m = solid(&sc, BodyId(fl, 0));
+    assert!((m.volume - flat).abs() < 1e-6, "flat {} vs {flat}", m.volume);
+    // flat: one extent is the thickness
+    let e = m.bbox_max - m.bbox_min;
+    let mut ext = [e.x, e.y, e.z];
+    ext.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    assert!((ext[0] - t).abs() < 1e-6 && (ext[1] - w).abs() < 1e-6, "{ext:?}");
+    assert!((ext[2] - (straight + bend * (r + 0.44 * t))).abs() < 1e-6, "{ext:?}");
+}

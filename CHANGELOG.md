@@ -20,6 +20,12 @@ Every push to `main` publishes a GitHub Release, versioned `<crate version>.<bui
 * Pipe (solid or hollow) and Rib.
 * Physical materials (23 with densities): mass and inertia tensor in the inspector.
 
+* Sheet metal: Contour Flange and Unfold (flat pattern with K-factor).
+
+### Drawings
+
+* Front, top, right and isometric views with hidden lines and overall dimensions, on a sheet with a title block; PDF, SVG or DXF (`construct drawing`, or File > Export drawing).
+
 ### Files
 
 * IGES import and export of exact solids.

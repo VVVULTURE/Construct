@@ -256,3 +256,30 @@ fn iges_export_reimports_as_exact_solid() {
     let v = solid_volume(&s2);
     assert!((v - exact).abs() / exact < 1e-9, "{v} vs {exact}");
 }
+
+#[test]
+fn drawing_of_a_holed_box_has_true_size_views_and_hidden_hole() {
+    let doc = holed_box();
+    let mut e = engine();
+    let scene = e.recompute(&doc);
+    let spec = construct_drawing::Spec { scale: Some(1.0), ..Default::default() };
+    let page = construct_io::drawing(&mut e, &scene, &spec).unwrap();
+    use construct_drawing::{Item, Pen};
+    let texts: Vec<String> = page.items.iter().filter_map(|i| if let Item::Text { text, .. } = i { Some(text.clone()) } else { None }).collect();
+    // 30 × 10 front, 30 × 30 top, 30 × 10 right: overall dimensions read the model sizes
+    assert_eq!(texts.iter().filter(|t| *t == "30").count(), 4, "{texts:?}");
+    assert_eq!(texts.iter().filter(|t| *t == "10").count(), 2, "{texts:?}");
+    // the through hole shows as hidden lines in the front and right views
+    let hidden = page.items.iter().filter(|i| matches!(i, Item::Line { pen: Pen::Hidden, .. })).count();
+    assert!(hidden >= 4, "hidden lines: {hidden}");
+    let d = tmpdir("drawing");
+    for ext in ["svg", "dxf", "pdf"] {
+        let p = d.join(format!("box.{ext}"));
+        let bytes = construct_io::drawing_bytes(&page, &p).unwrap();
+        assert!(bytes.len() > 1000);
+        if ext == "pdf" {
+            construct_drawing::pdf::check(&bytes).unwrap();
+        }
+        std::fs::write(&p, bytes).unwrap();
+    }
+}
