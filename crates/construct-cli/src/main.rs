@@ -16,8 +16,8 @@ USAGE:
   construct check <file.construct> [--overhang DEG]   exit 1 if any feature fails
   construct set <file.construct> NAME=EXPR...          set parameters, recompute, save
   construct run <file.construct> <script.json> [-o OUT] apply a JSON list of commands
-  construct import <file.construct> <part.step|stl|obj|3mf>
-  construct export <file.construct> <out.stl|obj|3mf|step> [--ascii] [--chord MM]
+  construct import <file.construct> <part.step|iges|stl|obj|3mf>
+  construct export <file.construct> <out.stl|obj|3mf|step|iges> [--ascii] [--chord MM]
   construct bench [N]                                  timed recompute benchmarks
   construct --version
 ";
@@ -302,7 +302,7 @@ fn main() -> ExitCode {
             let p = args.get(1).ok_or("missing file")?;
             let out = args.get(2).ok_or("missing output")?;
             let mut fmt = ExportFormat::from_path(Path::new(out))
-                .ok_or("unknown export format (use .stl .obj .3mf .step)")?;
+                .ok_or("unknown export format (use .stl .obj .3mf .step .iges)")?;
             if fmt == ExportFormat::StlBinary && args.iter().any(|a| a == "--ascii") {
                 fmt = ExportFormat::StlAscii;
             }

@@ -7,6 +7,7 @@
 
 pub mod profile;
 pub mod solve;
+pub mod tools;
 
 use serde::{Deserialize, Serialize};
 

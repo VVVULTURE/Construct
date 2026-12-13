@@ -1,0 +1,827 @@
+//! Sketch editing tools: the commands a CAD sketcher offers beyond drawing single curves.
+//! Each acts on a `Sketch2d` directly and adds constraints where they keep the design intent
+//! (tangent fillets, equal polygon sides); the solver then keeps those relations when the
+//! sketch is edited.
+
+use crate::*;
+use std::f64::consts::{PI, TAU};
+
+type P = [f64; 2];
+
+fn sub(a: P, b: P) -> P {
+    [a[0] - b[0], a[1] - b[1]]
+}
+fn add(a: P, b: P) -> P {
+    [a[0] + b[0], a[1] + b[1]]
+}
+fn mul(a: P, k: f64) -> P {
+    [a[0] * k, a[1] * k]
+}
+fn dot(a: P, b: P) -> f64 {
+    a[0] * b[0] + a[1] * b[1]
+}
+fn cross(a: P, b: P) -> f64 {
+    a[0] * b[1] - a[1] * b[0]
+}
+fn len(a: P) -> f64 {
+    dot(a, a).sqrt()
+}
+fn unit(a: P) -> P {
+    let l = len(a);
+    [a[0] / l, a[1] / l]
+}
+fn ang(c: P, p: P) -> f64 {
+    (p[1] - c[1]).atan2(p[0] - c[0])
+}
+/// Angle `a` measured counter-clockwise from `from`, in [0, 2π).
+fn ccw_from(from: f64, a: f64) -> f64 {
+    (a - from).rem_euclid(TAU)
+}
+
+/// Centre of the circle through three points, or `None` if they are collinear.
+pub fn circumcentre(a: P, b: P, c: P) -> Option<P> {
+    let d = 2.0 * (a[0] * (b[1] - c[1]) + b[0] * (c[1] - a[1]) + c[0] * (a[1] - b[1]));
+    if d.abs() < 1e-12 {
+        return None;
+    }
+    let (a2, b2, c2) = (dot(a, a), dot(b, b), dot(c, c));
+    Some([
+        (a2 * (b[1] - c[1]) + b2 * (c[1] - a[1]) + c2 * (a[1] - b[1])) / d,
+        (a2 * (c[0] - b[0]) + b2 * (a[0] - c[0]) + c2 * (b[0] - a[0])) / d,
+    ])
+}
+
+/// A curve's geometry resolved to coordinates.
+#[derive(Debug, Clone, Copy)]
+enum Prim {
+    Line(P, P),
+    Circle(P, f64),
+    /// centre, radius, start angle, CCW sweep
+    Arc(P, f64, f64, f64),
+}
+
+impl Prim {
+    /// Parameter of a point on (or near) the curve: 0..1 along a line, CCW angle from the
+    /// start for arcs and circles (from +x for circles).
+    fn param(&self, p: P) -> f64 {
+        match *self {
+            Prim::Line(a, b) => dot(sub(p, a), sub(b, a)) / dot(sub(b, a), sub(b, a)),
+            Prim::Circle(c, _) => ccw_from(0.0, ang(c, p)),
+            Prim::Arc(c, _, s, _) => ccw_from(s, ang(c, p)),
+        }
+    }
+    fn at(&self, t: f64) -> P {
+        match *self {
+            Prim::Line(a, b) => add(a, mul(sub(b, a), t)),
+            Prim::Circle(c, r) => [c[0] + r * t.cos(), c[1] + r * t.sin()],
+            Prim::Arc(c, r, s, _) => [c[0] + r * (s + t).cos(), c[1] + r * (s + t).sin()],
+        }
+    }
+    fn span(&self) -> f64 {
+        match *self {
+            Prim::Line(..) => 1.0,
+            Prim::Circle(..) => TAU,
+            Prim::Arc(_, _, _, sw) => sw,
+        }
+    }
+    fn on(&self, p: P, eps: f64) -> bool {
+        match *self {
+            Prim::Line(..) => {
+                let t = self.param(p);
+                (-1e-9..=1.0 + 1e-9).contains(&t) && len(sub(self.at(t), p)) < eps
+            }
+            Prim::Circle(c, r) => (len(sub(p, c)) - r).abs() < eps,
+            Prim::Arc(c, r, _, sw) => (len(sub(p, c)) - r).abs() < eps && self.param(p) <= sw + 1e-9,
+        }
+    }
+}
+
+/// Intersections of the full (unbounded) supports: infinite lines and whole circles.
+fn support_hits(p: &Prim, q: &Prim) -> Vec<P> {
+    fn circle(p: &Prim) -> Option<(P, f64)> {
+        match *p {
+            Prim::Circle(c, r) | Prim::Arc(c, r, _, _) => Some((c, r)),
+            Prim::Line(..) => None,
+        }
+    }
+    match (p, q) {
+        (Prim::Line(a, b), Prim::Line(c, d)) => {
+            let (r, s) = (sub(*b, *a), sub(*d, *c));
+            let den = cross(r, s);
+            if den.abs() < 1e-12 {
+                return vec![];
+            }
+            let t = cross(sub(*c, *a), s) / den;
+            vec![add(*a, mul(r, t))]
+        }
+        (Prim::Line(a, b), o) | (o, Prim::Line(a, b)) => {
+            let (c, r) = circle(o).unwrap();
+            let d = unit(sub(*b, *a));
+            let f = sub(*a, c);
+            let bb = dot(f, d);
+            let disc = bb * bb - (dot(f, f) - r * r);
+            if disc < -1e-12 {
+                return vec![];
+            }
+            let sq = disc.max(0.0).sqrt();
+            let mut v = vec![add(*a, mul(d, -bb - sq))];
+            if sq > 1e-12 {
+                v.push(add(*a, mul(d, -bb + sq)));
+            }
+            v
+        }
+        _ => {
+            let ((c0, r0), (c1, r1)) = (circle(p).unwrap(), circle(q).unwrap());
+            let dv = sub(c1, c0);
+            let d = len(dv);
+            if d < 1e-12 || d > r0 + r1 + 1e-12 || d < (r0 - r1).abs() - 1e-12 {
+                return vec![];
+            }
+            let a = (r0 * r0 - r1 * r1 + d * d) / (2.0 * d);
+            let h = (r0 * r0 - a * a).max(0.0).sqrt();
+            let m = add(c0, mul(dv, a / d));
+            let n = [-dv[1] / d, dv[0] / d];
+            let mut v = vec![add(m, mul(n, h))];
+            if h > 1e-12 {
+                v.push(add(m, mul(n, -h)));
+            }
+            v
+        }
+    }
+}
+
+impl Sketch2d {
+    fn xy(&self, id: Id) -> Result<P, String> {
+        self.pos(id).ok_or_else(|| format!("point {id} does not exist"))
+    }
+
+    fn prim(&self, curve: Id) -> Result<Prim, String> {
+        let c = self.curve(curve).ok_or_else(|| format!("curve {curve} does not exist"))?;
+        Ok(match c.geom {
+            Geom::Line { a, b } => Prim::Line(self.xy(a)?, self.xy(b)?),
+            Geom::Circle { c, r } => Prim::Circle(self.xy(c)?, r),
+            Geom::Arc { c, a, b } => {
+                let (cc, pa, pb) = (self.xy(c)?, self.xy(a)?, self.xy(b)?);
+                let s = ang(cc, pa);
+                let mut sw = ccw_from(s, ang(cc, pb));
+                if sw < 1e-12 {
+                    sw = TAU;
+                }
+                Prim::Arc(cc, len(sub(pa, cc)), s, sw)
+            }
+        })
+    }
+
+    fn push_curve(&mut self, geom: Geom, construction: bool) -> Id {
+        let id = self.alloc();
+        self.curves.push(SCurve { id, geom, construction });
+        id
+    }
+
+    fn arc_by_points(&mut self, c: Id, a: Id, b: Id) -> Id {
+        self.push_curve(Geom::Arc { c, a, b }, false)
+    }
+
+    /// Circle through three points. Returns the circle id.
+    pub fn add_circle_3pt(&mut self, a: P, b: P, c: P) -> Result<Id, String> {
+        let o = circumcentre(a, b, c).ok_or("the three points are in a line")?;
+        Ok(self.add_circle(o, len(sub(a, o))).0)
+    }
+
+    /// Arc from `a` through `m` to `b`. Returns the arc id.
+    pub fn add_arc_3pt(&mut self, a: P, m: P, b: P) -> Result<Id, String> {
+        let o = circumcentre(a, m, b).ok_or("the three points are in a line")?;
+        let pc = self.add_point(o[0], o[1]);
+        let pa = self.add_point(a[0], a[1]);
+        let pb = self.add_point(b[0], b[1]);
+        // CCW from a to b passes through m, or else the arc runs the other way
+        let (s, e, mm) = (ang(o, a), ang(o, b), ang(o, m));
+        Ok(if ccw_from(s, mm) < ccw_from(s, e) { self.arc_by_points(pc, pa, pb) } else { self.arc_by_points(pc, pb, pa) })
+    }
+
+    /// Rectangle from its centre and one corner, with a construction diagonal whose midpoint is
+    /// the centre. Returns the four sides (bottom, right, top, left).
+    pub fn add_center_rectangle(&mut self, c: P, corner: P) -> [Id; 4] {
+        let d = sub(corner, c);
+        let l = self.add_rectangle(sub(c, d), add(c, d));
+        let pc = self.add_point(c[0], c[1]);
+        let (a, b) = match (self.curve(l[0]).map(|x| x.geom.clone()), self.curve(l[2]).map(|x| x.geom.clone())) {
+            (Some(Geom::Line { a, .. }), Some(Geom::Line { a: c2, .. })) => (a, c2),
+            _ => unreachable!(),
+        };
+        let diag = self.push_curve(Geom::Line { a, b }, true);
+        self.constrain(Kind::Midpoint(pc, diag));
+        l
+    }
+
+    /// Regular polygon with `n` sides around `c`. `inscribed`: the vertices lie on radius `r`;
+    /// otherwise the sides touch it. Adds a construction circle with the vertices on it and
+    /// equal sides. Returns the side ids.
+    pub fn add_regular_polygon(&mut self, c: P, r: f64, n: usize, inscribed: bool, start_angle: f64) -> Result<Vec<Id>, String> {
+        if !(3..=1000).contains(&n) || r <= 0.0 {
+            return Err("a polygon needs 3 to 1000 sides and a positive radius".into());
+        }
+        let rv = if inscribed { r } else { r / (PI / n as f64).cos() };
+        let off = if inscribed { 0.0 } else { PI / n as f64 };
+        let pts: Vec<P> = (0..n).map(|i| {
+            let a = start_angle + off + TAU * i as f64 / n as f64;
+            [c[0] + rv * a.cos(), c[1] + rv * a.sin()]
+        }).collect();
+        let sides = self.add_polygon(&pts);
+        let (circ, _) = self.add_circle(c, rv);
+        if let Some(x) = self.curves.iter_mut().find(|x| x.id == circ) {
+            x.construction = true;
+        }
+        for &s in &sides {
+            if let Some(Geom::Line { a, .. }) = self.curve(s).map(|x| x.geom.clone()) {
+                self.constrain(Kind::PointOnCurve(a, circ));
+            }
+        }
+        for w in sides.windows(2) {
+            self.constrain(Kind::Equal(w[0], w[1]));
+        }
+        Ok(sides)
+    }
+
+    /// Centre-to-centre slot of half-width `r`: two lines and two end arcs, tangent.
+    /// Returns [line, arc, line, arc].
+    pub fn add_slot(&mut self, c0: P, c1: P, r: f64) -> Result<[Id; 4], String> {
+        let d = sub(c1, c0);
+        if len(d) < 1e-9 || r <= 0.0 {
+            return Err("a slot needs two different centres and a positive width".into());
+        }
+        let u = unit(d);
+        let n = [-u[1], u[0]];
+        let p = |c: P, k: f64| add(c, mul(n, k * r));
+        let (q0, q1, q2, q3) = (p(c0, -1.0), p(c1, -1.0), p(c1, 1.0), p(c0, 1.0));
+        let ids: Vec<Id> = [q0, q1, q2, q3].iter().map(|q| self.add_point(q[0], q[1])).collect();
+        let pc0 = self.add_point(c0[0], c0[1]);
+        let pc1 = self.add_point(c1[0], c1[1]);
+        let l0 = self.add_line(ids[0], ids[1]);
+        let a1 = self.arc_by_points(pc1, ids[1], ids[2]);
+        let l1 = self.add_line(ids[2], ids[3]);
+        let a0 = self.arc_by_points(pc0, ids[3], ids[0]);
+        for (l, a) in [(l0, a1), (l1, a1), (l1, a0), (l0, a0)] {
+            self.constrain(Kind::Tangent(l, a));
+        }
+        self.constrain(Kind::Equal(a0, a1));
+        Ok([l0, a1, l1, a0])
+    }
+
+    /// The two lines meeting at `corner` (and their far ends' direction from it).
+    fn corner_lines(&self, corner: Id) -> Result<[(Id, P); 2], String> {
+        let p = self.xy(corner)?;
+        let mut v = Vec::new();
+        for c in &self.curves {
+            if let Geom::Line { a, b } = c.geom {
+                if a == corner {
+                    v.push((c.id, unit(sub(self.xy(b)?, p))));
+                } else if b == corner {
+                    v.push((c.id, unit(sub(self.xy(a)?, p))));
+                }
+            } else if curve_points(&c.geom).contains(&corner) && !matches!(c.geom, Geom::Circle { .. }) {
+                return Err("fillet and chamfer work on corners between two lines".into());
+            }
+        }
+        if v.len() != 2 {
+            return Err(format!("point {corner} is not a corner of exactly two lines"));
+        }
+        Ok([v[0], v[1]])
+    }
+
+    /// Moves the end of `line` that is at `old` to the new point `new`.
+    fn retarget(&mut self, line: Id, old: Id, new: Id) {
+        if let Some(c) = self.curves.iter_mut().find(|c| c.id == line)
+            && let Geom::Line { a, b } = &mut c.geom
+        {
+            if *a == old {
+                *a = new;
+            } else if *b == old {
+                *b = new;
+            }
+        }
+    }
+
+    /// Drops a point no curve uses any more, with constraints on it.
+    fn drop_if_unused(&mut self, p: Id) {
+        if !self.curves.iter().any(|c| curve_points(&c.geom).contains(&p)) {
+            self.points.retain(|x| x.id != p);
+            self.constraints.retain(|c| !c.kind.refs().contains(&p));
+        }
+    }
+
+    /// Rounds the corner between two lines with a tangent arc of radius `r` (expression text
+    /// `value` becomes its Radius dimension). Returns the arc id.
+    pub fn fillet_corner(&mut self, corner: Id, r: f64, value: &str) -> Result<Id, String> {
+        let p = self.xy(corner)?;
+        let [(l1, u1), (l2, u2)] = self.corner_lines(corner)?;
+        let half = dot(u1, u2).clamp(-1.0, 1.0).acos() / 2.0;
+        if half < 1e-6 || (PI / 2.0 - half) < 1e-6 {
+            return Err("the lines are parallel at this corner".into());
+        }
+        let d = r / half.tan();
+        let (len1, len2) = (self.line_len(l1)?, self.line_len(l2)?);
+        if d >= len1 - 1e-9 || d >= len2 - 1e-9 {
+            return Err(format!("radius {r} is too big for these lines"));
+        }
+        let t1 = add(p, mul(u1, d));
+        let t2 = add(p, mul(u2, d));
+        let c = add(p, mul(unit(add(u1, u2)), r / half.sin()));
+        let (pt1, pt2, pc) = (self.add_point(t1[0], t1[1]), self.add_point(t2[0], t2[1]), self.add_point(c[0], c[1]));
+        self.retarget(l1, corner, pt1);
+        self.retarget(l2, corner, pt2);
+        let arc = if cross(sub(t1, c), sub(t2, c)) > 0.0 { self.arc_by_points(pc, pt1, pt2) } else { self.arc_by_points(pc, pt2, pt1) };
+        self.constrain(Kind::Tangent(l1, arc));
+        self.constrain(Kind::Tangent(l2, arc));
+        self.constrain(Kind::Radius { c: arc, value: value.to_string() });
+        self.drop_if_unused(corner);
+        Ok(arc)
+    }
+
+    /// Cuts the corner between two lines with a line `d` back along each. Returns its id.
+    pub fn chamfer_corner(&mut self, corner: Id, d: f64) -> Result<Id, String> {
+        let p = self.xy(corner)?;
+        let [(l1, u1), (l2, u2)] = self.corner_lines(corner)?;
+        if d <= 0.0 || d >= self.line_len(l1)? - 1e-9 || d >= self.line_len(l2)? - 1e-9 {
+            return Err(format!("chamfer {d} does not fit these lines"));
+        }
+        let (t1, t2) = (add(p, mul(u1, d)), add(p, mul(u2, d)));
+        let (pt1, pt2) = (self.add_point(t1[0], t1[1]), self.add_point(t2[0], t2[1]));
+        self.retarget(l1, corner, pt1);
+        self.retarget(l2, corner, pt2);
+        let l = self.add_line(pt1, pt2);
+        self.drop_if_unused(corner);
+        Ok(l)
+    }
+
+    fn line_len(&self, l: Id) -> Result<f64, String> {
+        match self.prim(l)? {
+            Prim::Line(a, b) => Ok(len(sub(b, a))),
+            _ => Err(format!("curve {l} is not a line")),
+        }
+    }
+
+    /// Where other curves cross `curve`, as sorted parameters strictly inside it.
+    fn cuts_on(&self, curve: Id) -> Result<Vec<f64>, String> {
+        let me = self.prim(curve)?;
+        let mut ts = Vec::new();
+        for o in &self.curves {
+            if o.id == curve {
+                continue;
+            }
+            let other = self.prim(o.id)?;
+            for h in support_hits(&me, &other) {
+                if me.on(h, 1e-7) && other.on(h, 1e-7) {
+                    let t = me.param(h);
+                    let span = me.span();
+                    let eps = if let Prim::Line(..) = me { 1e-9 } else { 1e-9 };
+                    if matches!(me, Prim::Circle(..)) || (t > eps && t < span - eps) {
+                        ts.push(t);
+                    }
+                }
+            }
+        }
+        ts.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        ts.dedup_by(|a, b| (*a - *b).abs() < 1e-9);
+        Ok(ts)
+    }
+
+    /// Removes the piece of `curve` around `pick` between its nearest crossings with other
+    /// curves (or its ends). A curve that nothing crosses is deleted whole.
+    pub fn trim(&mut self, curve: Id, pick: P) -> Result<(), String> {
+        let me = self.prim(curve)?;
+        let cuts = self.cuts_on(curve)?;
+        let t = me.param(pick).clamp(0.0, me.span());
+        let geom = self.curve(curve).unwrap().geom.clone();
+        if cuts.is_empty() || (matches!(me, Prim::Circle(..)) && cuts.len() < 2) {
+            self.delete(&[curve]);
+            return Ok(());
+        }
+        let new_pt = |s: &mut Sketch2d, t: f64| {
+            let q = me.at(t);
+            s.add_point(q[0], q[1])
+        };
+        match (me, geom) {
+            (Prim::Circle(..), Geom::Circle { c, .. }) => {
+                // the circle becomes the arc outside the picked gap
+                let i = cuts.iter().position(|&x| x > t).unwrap_or(0);
+                let hi = cuts[i];
+                let lo = cuts[(i + cuts.len() - 1) % cuts.len()];
+                let (pa, pb) = (new_pt(self, hi), new_pt(self, lo));
+                let cur = self.curves.iter_mut().find(|x| x.id == curve).unwrap();
+                cur.geom = Geom::Arc { c, a: pa, b: pb };
+            }
+            (_, Geom::Line { a, b }) | (_, Geom::Arc { a, b, .. }) => {
+                let lo = cuts.iter().rev().find(|&&x| x < t).copied();
+                let hi = cuts.iter().find(|&&x| x > t).copied();
+                let set = |s: &mut Sketch2d, which_a: bool, p: Id| {
+                    let cur = s.curves.iter_mut().find(|x| x.id == curve).unwrap();
+                    match &mut cur.geom {
+                        Geom::Line { a, b } | Geom::Arc { a, b, .. } => *(if which_a { a } else { b }) = p,
+                        Geom::Circle { .. } => {}
+                    }
+                };
+                match (lo, hi) {
+                    (None, Some(h)) => {
+                        let p = new_pt(self, h);
+                        set(self, true, p);
+                        self.drop_if_unused(a);
+                    }
+                    (Some(l), None) => {
+                        let p = new_pt(self, l);
+                        set(self, false, p);
+                        self.drop_if_unused(b);
+                    }
+                    (Some(l), Some(h)) => {
+                        let (pl, ph) = (new_pt(self, l), new_pt(self, h));
+                        set(self, false, pl);
+                        let g = match self.curve(curve).unwrap().geom {
+                            Geom::Arc { c, .. } => Geom::Arc { c, a: ph, b },
+                            _ => Geom::Line { a: ph, b },
+                        };
+                        let constr = self.curve(curve).unwrap().construction;
+                        self.push_curve(g, constr);
+                    }
+                    (None, None) => self.delete(&[curve]),
+                }
+            }
+            _ => unreachable!(),
+        }
+        Ok(())
+    }
+
+    /// Splits `curve` at every crossing with other curves. Returns the pieces' ids.
+    pub fn break_at_crossings(&mut self, curve: Id) -> Result<Vec<Id>, String> {
+        let me = self.prim(curve)?;
+        let cuts = self.cuts_on(curve)?;
+        let geom = self.curve(curve).unwrap().geom.clone();
+        let constr = self.curve(curve).unwrap().construction;
+        let mut out = vec![curve];
+        match geom {
+            Geom::Line { b, .. } | Geom::Arc { b, .. } => {
+                let pts: Vec<Id> = cuts.iter().map(|&t| { let q = me.at(t); self.add_point(q[0], q[1]) }).collect();
+                if pts.is_empty() {
+                    return Ok(out);
+                }
+                let c = if let Geom::Arc { c, .. } = geom { Some(c) } else { None };
+                let cur = self.curves.iter_mut().find(|x| x.id == curve).unwrap();
+                match &mut cur.geom {
+                    Geom::Line { b: bb, .. } | Geom::Arc { b: bb, .. } => *bb = pts[0],
+                    _ => {}
+                }
+                let mut ends = pts.clone();
+                ends.push(b);
+                for w in ends.windows(2) {
+                    let g = match c { Some(c) => Geom::Arc { c, a: w[0], b: w[1] }, None => Geom::Line { a: w[0], b: w[1] } };
+                    out.push(self.push_curve(g, constr));
+                }
+            }
+            Geom::Circle { c, .. } => {
+                if cuts.len() < 2 {
+                    return Ok(out);
+                }
+                let pts: Vec<Id> = cuts.iter().map(|&t| { let q = me.at(t); self.add_point(q[0], q[1]) }).collect();
+                let cur = self.curves.iter_mut().find(|x| x.id == curve).unwrap();
+                cur.geom = Geom::Arc { c, a: pts[0], b: pts[1] };
+                for i in 1..pts.len() {
+                    out.push(self.push_curve(Geom::Arc { c, a: pts[i], b: pts[(i + 1) % pts.len()] }, constr));
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    /// Offsets a chain of connected lines and arcs (or one circle) by `d`; positive is to the
+    /// left of the chain's direction as `Sketch2d::chain` orders it, so for a counter-clockwise
+    /// closed loop positive offsets go inward. Corners are joined by extending or trimming the
+    /// offset curves to meet. Returns the new curve ids in chain order.
+    pub fn offset_curves(&mut self, curves: &[Id], d: f64) -> Result<Vec<Id>, String> {
+        if d == 0.0 {
+            return Err("the offset distance is zero".into());
+        }
+        let chain = self.chain(curves)?;
+        if let [Seg::Circle { c, r, .. }] = chain.as_slice() {
+            let nr = r + d;
+            if nr <= 0.0 {
+                return Err("the offset collapses the circle".into());
+            }
+            return Ok(vec![self.add_circle(*c, nr).0]);
+        }
+        let closed = len(sub(chain[0].start(), chain[chain.len() - 1].end())) < 1e-7;
+        // offset supports
+        let mut prims = Vec::new();
+        for s in &chain {
+            prims.push(match *s {
+                Seg::Line { a, b, .. } => {
+                    let u = unit(sub(b, a));
+                    let n = [-u[1], u[0]];
+                    (Prim::Line(add(a, mul(n, d)), add(b, mul(n, d))), true, 0.0)
+                }
+                Seg::Arc { c, r, a0, a1, .. } => {
+                    // CCW travel has the centre on the left
+                    let nr = if a1 > a0 { r - d } else { r + d };
+                    if nr <= 1e-9 {
+                        return Err("the offset collapses an arc".into());
+                    }
+                    (Prim::Circle(c, nr), a1 > a0, nr)
+                }
+                Seg::Circle { .. } => return Err("a circle can only be offset on its own".into()),
+            });
+        }
+        let n = chain.len();
+        let start_of = |k: usize, prims: &Vec<(Prim, bool, f64)>| -> P {
+            // the offset of the segment's own start point
+            match (&chain[k], prims[k].0) {
+                (Seg::Line { .. }, Prim::Line(a, _)) => a,
+                (s, Prim::Circle(c, r)) => add(c, mul(unit(sub(s.start(), c)), r)),
+                _ => unreachable!(),
+            }
+        };
+        let end_of = |k: usize, prims: &Vec<(Prim, bool, f64)>| -> P {
+            match (&chain[k], prims[k].0) {
+                (Seg::Line { .. }, Prim::Line(_, b)) => b,
+                (s, Prim::Circle(c, r)) => add(c, mul(unit(sub(s.end(), c)), r)),
+                _ => unreachable!(),
+            }
+        };
+        // joint k is between segment k-1 and k
+        let mut joints: Vec<P> = Vec::new();
+        for k in 0..=n {
+            if (k == 0 || k == n) && !closed {
+                joints.push(if k == 0 { start_of(0, &prims) } else { end_of(n - 1, &prims) });
+                continue;
+            }
+            let (i, j) = ((k + n - 1) % n, k % n);
+            let (e, s) = (end_of(i, &prims), start_of(j, &prims));
+            if len(sub(e, s)) < 1e-7 {
+                joints.push(e);
+                continue;
+            }
+            let orig = chain[j].start();
+            let hits = support_hits(&prims[i].0, &prims[j].0);
+            let best = hits.into_iter().min_by(|a, b| len(sub(*a, orig)).partial_cmp(&len(sub(*b, orig))).unwrap());
+            joints.push(best.ok_or("offset curves do not meet at a corner (try a smaller distance)")?);
+        }
+        if closed {
+            joints[n] = joints[0];
+        }
+        let mut pids: Vec<Id> = joints[..n].iter().map(|q| self.add_point(q[0], q[1])).collect();
+        pids.push(if closed { pids[0] } else { let q = joints[n]; self.add_point(q[0], q[1]) });
+        let mut out = Vec::new();
+        for k in 0..n {
+            let (pa, pb) = (pids[k], pids[k + 1]);
+            out.push(match prims[k].0 {
+                Prim::Line(..) => self.add_line(pa, pb),
+                Prim::Circle(c, _) => {
+                    let pc = self.add_point(c[0], c[1]);
+                    if prims[k].1 { self.arc_by_points(pc, pa, pb) } else { self.arc_by_points(pc, pb, pa) }
+                }
+                _ => unreachable!(),
+            });
+        }
+        Ok(out)
+    }
+
+    /// Mirrors curves about a line, adding Symmetric constraints between each point and its
+    /// image. Returns the new curve ids.
+    pub fn mirror_curves(&mut self, curves: &[Id], about: Id) -> Result<Vec<Id>, String> {
+        let (la, lb) = match self.curve(about).map(|c| c.geom.clone()) {
+            Some(Geom::Line { a, b }) => (self.xy(a)?, self.xy(b)?),
+            _ => return Err("mirror about a line".into()),
+        };
+        let u = unit(sub(lb, la));
+        let refl = |p: P| {
+            let v = sub(p, la);
+            let along = mul(u, dot(v, u));
+            add(la, sub(mul(along, 2.0), v))
+        };
+        let mut map: std::collections::BTreeMap<Id, Id> = Default::default();
+        let mut img = |s: &mut Sketch2d, p: Id| -> Result<Id, String> {
+            if let Some(q) = map.get(&p) {
+                return Ok(*q);
+            }
+            let r = refl(s.xy(p)?);
+            let q = s.add_point(r[0], r[1]);
+            s.constrain(Kind::Symmetric(p, q, about));
+            map.insert(p, q);
+            Ok(q)
+        };
+        let mut out = Vec::new();
+        for &id in curves {
+            if id == about {
+                continue;
+            }
+            let c = self.curve(id).ok_or_else(|| format!("curve {id} does not exist"))?.clone();
+            let g = match c.geom {
+                Geom::Line { a, b } => Geom::Line { a: img(self, a)?, b: img(self, b)? },
+                Geom::Circle { c: cc, r } => Geom::Circle { c: img(self, cc)?, r },
+                // reflection reverses orientation
+                Geom::Arc { c: cc, a, b } => Geom::Arc { c: img(self, cc)?, a: img(self, b)?, b: img(self, a)? },
+            };
+            out.push(self.push_curve(g, c.construction));
+        }
+        Ok(out)
+    }
+
+    /// Copies curves by each transform (an affine map of points). Returns the copies' ids.
+    fn copy_curves(&mut self, curves: &[Id], f: &dyn Fn(P) -> P) -> Result<Vec<Id>, String> {
+        let mut map: std::collections::BTreeMap<Id, Id> = Default::default();
+        let mut out = Vec::new();
+        for &id in curves {
+            let c = self.curve(id).ok_or_else(|| format!("curve {id} does not exist"))?.clone();
+            let mut img = |s: &mut Sketch2d, p: Id| -> Result<Id, String> {
+                if let Some(q) = map.get(&p) {
+                    return Ok(*q);
+                }
+                let r = f(s.xy(p)?);
+                let q = s.add_point(r[0], r[1]);
+                map.insert(p, q);
+                Ok(q)
+            };
+            let g = match c.geom {
+                Geom::Line { a, b } => Geom::Line { a: img(self, a)?, b: img(self, b)? },
+                Geom::Circle { c: cc, r } => Geom::Circle { c: img(self, cc)?, r },
+                Geom::Arc { c: cc, a, b } => Geom::Arc { c: img(self, cc)?, a: img(self, a)?, b: img(self, b)? },
+            };
+            out.push(self.push_curve(g, c.construction));
+        }
+        Ok(out)
+    }
+
+    /// Rectangular pattern: copies at (i·dx, j·dy) for i < nx, j < ny, except (0, 0).
+    pub fn pattern_curves_rect(&mut self, curves: &[Id], dx: P, nx: usize, dy: P, ny: usize) -> Result<Vec<Id>, String> {
+        if nx == 0 || ny == 0 || nx * ny > 10000 {
+            return Err("pattern counts must be 1 or more, 10000 copies at most".into());
+        }
+        let mut out = Vec::new();
+        for i in 0..nx {
+            for j in 0..ny {
+                if i == 0 && j == 0 {
+                    continue;
+                }
+                let off = add(mul(dx, i as f64), mul(dy, j as f64));
+                out.extend(self.copy_curves(curves, &|p| add(p, off))?);
+            }
+        }
+        Ok(out)
+    }
+
+    /// Circular pattern of `n` instances (including the original) spread over `total` radians
+    /// about `c`; a full turn spaces them evenly.
+    pub fn pattern_curves_circular(&mut self, curves: &[Id], c: P, n: usize, total: f64) -> Result<Vec<Id>, String> {
+        if !(2..=10000).contains(&n) {
+            return Err("a circular pattern needs 2 to 10000 instances".into());
+        }
+        let step = if (total.abs() - TAU).abs() < 1e-9 { total / n as f64 } else { total / (n - 1) as f64 };
+        let mut out = Vec::new();
+        for k in 1..n {
+            let a = step * k as f64;
+            let (s, co) = a.sin_cos();
+            out.extend(self.copy_curves(curves, &|p| {
+                let v = sub(p, c);
+                add(c, [v[0] * co - v[1] * s, v[0] * s + v[1] * co])
+            })?);
+        }
+        Ok(out)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::solve::SolveStatus;
+
+    fn seg_area(sg: &Seg) -> f64 {
+        match *sg {
+            Seg::Line { a, b, .. } => cross(a, b) / 2.0,
+            Seg::Arc { c, r, a0, a1, .. } => {
+                0.5 * (r * r * (a1 - a0) + c[0] * r * (a1.sin() - a0.sin()) - c[1] * r * (a1.cos() - a0.cos()))
+            }
+            Seg::Circle { r, .. } => PI * r * r,
+        }
+    }
+    fn loop_area(l: &crate::Loop) -> f64 {
+        l.segs.iter().map(seg_area).sum::<f64>().abs()
+    }
+    /// Exact areas of the sketch's regions (outer minus holes).
+    fn region_areas(s: &Sketch2d) -> Vec<f64> {
+        s.regions().0.iter().map(|r| loop_area(&r.outer) - r.holes.iter().map(loop_area).sum::<f64>()).collect()
+    }
+    fn area(s: &Sketch2d) -> f64 {
+        region_areas(s).iter().sum()
+    }
+    fn solves(s: &mut Sketch2d) -> bool {
+        let mm = |t: &str, _a: bool| t.trim_end_matches(" mm").trim().parse::<f64>().map_err(|e| e.to_string());
+        let rep = crate::solve::solve(s, &mm);
+        !matches!(rep.status, SolveStatus::Conflicting | SolveStatus::InvalidDimension)
+    }
+
+    #[test]
+    fn fillet_and_chamfer_corners() {
+        let mut s = Sketch2d::default();
+        let l = s.add_rectangle([0.0, 0.0], [20.0, 10.0]);
+        let corner = match s.curve(l[0]).unwrap().geom { Geom::Line { b, .. } => b, _ => unreachable!() };
+        s.fillet_corner(corner, 2.0, "2 mm").unwrap();
+        let expect = 200.0 - (4.0 - PI);
+        assert!((area(&s) - expect).abs() < 1e-9, "{}", area(&s));
+        let c2 = match s.curve(l[2]).unwrap().geom { Geom::Line { b, .. } => b, _ => unreachable!() };
+        s.chamfer_corner(c2, 3.0).unwrap();
+        assert!((area(&s) - (expect - 4.5)).abs() < 1e-9);
+        assert!(s.validate().is_ok());
+        assert!(solves(&mut s));
+        assert!((area(&s) - (expect - 4.5)).abs() < 1e-6, "after solve {}", area(&s));
+    }
+
+    #[test]
+    fn slot_polygon_three_point_shapes() {
+        let mut s = Sketch2d::default();
+        s.add_slot([0.0, 0.0], [10.0, 0.0], 2.0).unwrap();
+        assert!((area(&s) - (40.0 + PI * 4.0)).abs() < 1e-9, "{}", area(&s));
+        let mut s = Sketch2d::default();
+        s.add_regular_polygon([0.0, 0.0], 5.0, 6, false, 0.0).unwrap();
+        // circumscribed hexagon about r=5: area 2·√3·r²
+        assert!((area(&s) - 2.0 * 3f64.sqrt() * 25.0).abs() < 1e-9, "{}", area(&s));
+        let mut s = Sketch2d::default();
+        s.add_circle_3pt([1.0, 0.0], [0.0, 1.0], [-1.0, 0.0]).unwrap();
+        assert!((area(&s) - PI).abs() < 1e-9);
+        let mut s = Sketch2d::default();
+        let a = s.add_arc_3pt([1.0, 0.0], [0.0, -1.0], [-1.0, 0.0]).unwrap();
+        // the arc must pass through (0,-1): it is the lower half
+        let p = s.prim(a).unwrap();
+        assert!(p.on([0.0, -1.0], 1e-9) && !p.on([0.0, 1.0], 1e-9));
+        let mut s = Sketch2d::default();
+        s.add_center_rectangle([5.0, 5.0], [8.0, 7.0]);
+        assert!((area(&s) - 24.0).abs() < 1e-9);
+        assert!(solves(&mut s));
+    }
+
+    #[test]
+    fn trim_and_break() {
+        // a plus sign: trimming the right arm of the horizontal leaves an L-free T
+        let mut s = Sketch2d::default();
+        let (h, ..) = s.add_line_xy([-10.0, 0.0], [10.0, 0.0]);
+        let (v, ..) = s.add_line_xy([0.0, -10.0], [0.0, 10.0]);
+        s.trim(h, [5.0, 0.0]).unwrap();
+        assert!((s.line_len(h).unwrap() - 10.0).abs() < 1e-9);
+        // trim the middle of a line crossed twice
+        let (v2, ..) = s.add_line_xy([-5.0, -10.0], [-5.0, 10.0]);
+        let (h2, ..) = s.add_line_xy([-20.0, 5.0], [20.0, 5.0]);
+        let n = s.curves.len();
+        s.trim(h2, [-2.0, 5.0]).unwrap();
+        assert_eq!(s.curves.len(), n + 1);
+        let _ = (v, v2);
+        // circle crossed by a line: trimming the top leaves the lower arc
+        let mut s = Sketch2d::default();
+        let (c, _) = s.add_circle([0.0, 0.0], 5.0);
+        s.add_line_xy([-10.0, 0.0], [10.0, 0.0]);
+        s.trim(c, [0.0, 5.0]).unwrap();
+        let p = s.prim(c).unwrap();
+        assert!(p.on([0.0, -5.0], 1e-9) && !p.on([0.0, 5.0], 1e-9));
+        // trimming the top half of the line too gives a closed half disc
+        let l = s.curves.iter().find(|x| matches!(x.geom, Geom::Line { .. })).unwrap().id;
+        s.trim(l, [8.0, 0.0]).unwrap();
+        s.trim(l, [-8.0, 0.0]).unwrap();
+        assert!((area(&s) - PI * 12.5).abs() < 1e-9, "{}", area(&s));
+        // break a line crossed twice into three
+        let mut s = Sketch2d::default();
+        let (l, ..) = s.add_line_xy([0.0, 0.0], [30.0, 0.0]);
+        s.add_line_xy([10.0, -1.0], [10.0, 1.0]);
+        s.add_line_xy([20.0, -1.0], [20.0, 1.0]);
+        assert_eq!(s.break_at_crossings(l).unwrap().len(), 3);
+    }
+
+    #[test]
+    fn offset_mirror_pattern() {
+        // offsetting a slot inward by 1 gives a slot of half-width 1
+        let mut s = Sketch2d::default();
+        let ids = s.add_slot([0.0, 0.0], [10.0, 0.0], 2.0).unwrap();
+        let before = area(&s);
+        let new = s.offset_curves(&ids, 1.0).unwrap();
+        assert_eq!(new.len(), 4);
+        let inner = 20.0 + PI;
+        // the inner slot becomes a hole: the ring between them is the outer area minus it
+        let regs = region_areas(&s);
+        assert!(regs.iter().any(|a| (a - (before - inner)).abs() < 1e-6), "{regs:?}");
+        // a square offset outward (negative for CCW) by 1 joins its corners sharply
+        let mut s = Sketch2d::default();
+        let sq = s.add_rectangle([0.0, 0.0], [10.0, 10.0]);
+        let out = s.offset_curves(&sq, -1.0).unwrap();
+        assert_eq!(out.len(), 4);
+        let total = area(&s);
+        assert!((total - 44.0).abs() < 1e-6, "ring between 12 and 10 squares: {total}");
+        // mirror an arc+line about the y axis
+        let mut s = Sketch2d::default();
+        let (axis, ..) = s.add_line_xy([0.0, -10.0], [0.0, 10.0]);
+        let arc = s.add_arc([5.0, 0.0], 2.0, 0.0, PI / 2.0);
+        let m = s.mirror_curves(&[arc], axis).unwrap();
+        let p = s.prim(m[0]).unwrap();
+        assert!(p.on([-7.0, 0.0], 1e-9) && p.on([-5.0, 2.0], 1e-9) && !p.on([-3.0, 0.0], 1e-9));
+        assert!(solves(&mut s));
+        // patterns
+        let mut s = Sketch2d::default();
+        let (c, _) = s.add_circle([10.0, 0.0], 1.0);
+        assert_eq!(s.pattern_curves_circular(&[c], [0.0, 0.0], 6, TAU).unwrap().len(), 5);
+        assert_eq!(s.pattern_curves_rect(&[c], [5.0, 0.0], 3, [0.0, 5.0], 2).unwrap().len(), 5);
+        assert!((area(&s) - 11.0 * PI).abs() < 1e-9);
+    }
+}

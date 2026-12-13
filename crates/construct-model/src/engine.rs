@@ -1208,7 +1208,13 @@ impl Engine {
                     .get(attachment)
                     .ok_or_else(|| format!("the embedded file {attachment} is missing"))?;
                 let text = String::from_utf8_lossy(bytes);
-                let bodies = self.kernel.import_step(&text).map_err(ke)?;
+                let lower = attachment.to_ascii_lowercase();
+                let bodies = if lower.ends_with(".igs") || lower.ends_with(".iges") {
+                    self.kernel.import_iges(&text)
+                } else {
+                    self.kernel.import_step(&text)
+                }
+                .map_err(ke)?;
                 for (_, h) in bodies {
                     let lineage = Lineage {
                         faces: self

@@ -17,17 +17,44 @@ pub enum Tool {
     Circle,
     Arc,
     Point,
+    CenterRect,
+    Circle3,
+    Arc3,
+    Polygon,
+    Slot,
+    Fillet,
+    Chamfer,
+    Trim,
+    Break,
 }
 
 impl Tool {
-    pub const ALL: [(Tool, &'static str, &'static str); 6] = [
+    pub const ALL: [(Tool, &'static str, &'static str); 15] = [
         (Tool::Select, "Select", "S"),
         (Tool::Line, "Line", "L"),
         (Tool::Rectangle, "Rectangle", "R"),
+        (Tool::CenterRect, "Centre rect", "-"),
         (Tool::Circle, "Circle", "C"),
+        (Tool::Circle3, "3-pt circle", "-"),
         (Tool::Arc, "Arc", "A"),
+        (Tool::Arc3, "3-pt arc", "-"),
+        (Tool::Polygon, "Polygon", "-"),
+        (Tool::Slot, "Slot", "-"),
         (Tool::Point, "Point", "P"),
+        (Tool::Fillet, "Fillet", "-"),
+        (Tool::Chamfer, "Chamfer", "-"),
+        (Tool::Trim, "Trim", "T"),
+        (Tool::Break, "Break", "-"),
     ];
+
+    /// How many clicks a drawing tool takes, for the click-collecting tools.
+    fn clicks(self) -> usize {
+        match self {
+            Tool::CenterRect | Tool::Polygon => 2,
+            Tool::Circle3 | Tool::Arc3 | Tool::Slot => 3,
+            _ => 0,
+        }
+    }
 }
 
 pub struct SketchEdit {
@@ -46,6 +73,10 @@ pub struct SketchEdit {
     pub report: Option<SolveReport>,
     pub message: Option<String>,
     pub is_new: bool,
+    /// Value for fillet radius, chamfer distance, offset distance (an expression).
+    pub tool_value: String,
+    pub polygon_sides: usize,
+    pub polygon_inscribed: bool,
 }
 
 pub const SNAP_PX: f64 = 9.0;
@@ -81,7 +112,66 @@ impl SketchEdit {
             report: None,
             message: None,
             is_new,
+            tool_value: "2 mm".into(),
+            polygon_sides: 6,
+            polygon_inscribed: true,
         }
+    }
+
+    fn tool_len(&self, ev: &Evaluated) -> Result<f64, String> {
+        ev.eval_field(&self.tool_value, Dim::LENGTH).map_err(|e| e.to_string())
+    }
+
+    /// Runs a sketch edit; on error the sketch is left as it was and the message shown.
+    fn try_edit(&mut self, ev: &Evaluated, f: impl FnOnce(&mut Sketch2d) -> Result<(), String>) -> bool {
+        let before = self.sketch.clone();
+        match f(&mut self.sketch) {
+            Ok(()) => {
+                self.sel.clear();
+                self.solve(ev);
+                true
+            }
+            Err(e) => {
+                self.sketch = before;
+                self.message = Some(e);
+                false
+            }
+        }
+    }
+
+    /// Offsets the selected curves (a connected chain, or one circle).
+    pub fn offset_selection(&mut self, ev: &Evaluated, flip: bool) -> bool {
+        let curves: Vec<Id> = self.sel.iter().copied().filter(|i| self.sketch.curve(*i).is_some()).collect();
+        if curves.is_empty() {
+            self.message = Some("select the curves to offset".into());
+            return false;
+        }
+        let d = match self.tool_len(ev) {
+            Ok(d) => if flip { -d } else { d },
+            Err(e) => {
+                self.message = Some(e);
+                return false;
+            }
+        };
+        self.try_edit(ev, |s| s.offset_curves(&curves, d).map(|_| ()))
+    }
+
+    /// Mirrors the selected curves about the last selected line.
+    pub fn mirror_selection(&mut self, ev: &Evaluated) -> bool {
+        let curves: Vec<Id> = self.sel.iter().copied().filter(|i| self.sketch.curve(*i).is_some()).collect();
+        let Some(axis) = curves.iter().rev().copied().find(|i| self.is_line(*i)) else {
+            self.message = Some("select curves and a line to mirror about".into());
+            return false;
+        };
+        let rest: Vec<Id> = curves.into_iter().filter(|i| *i != axis).collect();
+        self.try_edit(ev, |s| s.mirror_curves(&rest, axis).map(|_| ()))
+    }
+
+    /// Circular pattern of the selected curves about the sketch origin (or a selected point).
+    pub fn pattern_selection(&mut self, ev: &Evaluated, n: usize) -> bool {
+        let curves: Vec<Id> = self.sel.iter().copied().filter(|i| self.sketch.curve(*i).is_some()).collect();
+        let centre = self.sel.iter().find_map(|i| self.sketch.pos(*i)).unwrap_or([0.0, 0.0]);
+        self.try_edit(ev, |s| s.pattern_curves_circular(&curves, centre, n, std::f64::consts::TAU).map(|_| ()))
     }
 
     pub fn solve(&mut self, ev: &Evaluated) {
@@ -313,6 +403,71 @@ impl SketchEdit {
                 self.solve(ev);
                 true
             }
+            Tool::Fillet | Tool::Chamfer => {
+                let Some(corner) = snap else {
+                    self.message = Some("click the corner point between two lines".into());
+                    return false;
+                };
+                let d = match self.tool_len(ev) {
+                    Ok(d) => d,
+                    Err(e) => {
+                        self.message = Some(e);
+                        return false;
+                    }
+                };
+                let text = self.tool_value.clone();
+                let fillet = self.tool == Tool::Fillet;
+                self.try_edit(ev, |s| if fillet { s.fillet_corner(corner, d, &text).map(|_| ()) } else { s.chamfer_corner(corner, d).map(|_| ()) })
+            }
+            Tool::Trim | Tool::Break => {
+                let mut best: Option<(f64, Id)> = None;
+                for c in &self.sketch.curves {
+                    let d = self.curve_px_dist(cam, size, px, c);
+                    if d < SNAP_PX && best.is_none_or(|(bd, _)| d < bd) {
+                        best = Some((d, c.id));
+                    }
+                }
+                let Some((_, cid)) = best else { return false };
+                let trim = self.tool == Tool::Trim;
+                self.try_edit(ev, |s| if trim { s.trim(cid, p) } else { s.break_at_crossings(cid).map(|_| ()) })
+            }
+            t if t.clicks() > 0 => {
+                self.clicks.push(sp);
+                self.snap_ids.push(snap);
+                if self.clicks.len() < t.clicks() {
+                    return false;
+                }
+                let c = std::mem::take(&mut self.clicks);
+                self.snap_ids.clear();
+                let (sides, insc) = (self.polygon_sides, self.polygon_inscribed);
+                self.try_edit(ev, |s| match t {
+                    Tool::CenterRect => {
+                        if (c[1][0] - c[0][0]).abs() < 1e-6 || (c[1][1] - c[0][1]).abs() < 1e-6 {
+                            return Err("a rectangle needs a width and a height".into());
+                        }
+                        s.add_center_rectangle(c[0], c[1]);
+                        Ok(())
+                    }
+                    Tool::Polygon => {
+                        let (dx, dy) = (c[1][0] - c[0][0], c[1][1] - c[0][1]);
+                        s.add_regular_polygon(c[0], dx.hypot(dy), sides, insc, dy.atan2(dx)).map(|_| ())
+                    }
+                    Tool::Circle3 => s.add_circle_3pt(c[0], c[1], c[2]).map(|_| ()),
+                    Tool::Arc3 => s.add_arc_3pt(c[0], c[2], c[1]).map(|_| ()),
+                    Tool::Slot => {
+                        // third click: any point on the slot's edge sets its half-width
+                        let (a, b, w) = (c[0], c[1], c[2]);
+                        let (ux, uy) = (b[0] - a[0], b[1] - a[1]);
+                        let l = ux.hypot(uy);
+                        if l < 1e-9 {
+                            return Err("a slot needs two different centres".into());
+                        }
+                        let r = ((w[0] - a[0]) * -uy + (w[1] - a[1]) * ux).abs() / l;
+                        s.add_slot(a, b, r).map(|_| ())
+                    }
+                    _ => Ok(()),
+                })
+            }
             Tool::Arc => {
                 self.clicks.push(sp);
                 self.snap_ids.push(snap);
@@ -344,6 +499,7 @@ impl SketchEdit {
                 self.solve(ev);
                 true
             }
+            _ => false,
         }
     }
 
@@ -782,6 +938,13 @@ impl SketchEdit {
                             Color32::LIGHT_GRAY,
                         );
                     }
+                }
+                t if t.clicks() > 0 && !self.clicks.is_empty() => {
+                    let mut pts: Vec<Pos2> = self.clicks.iter().filter_map(|q| scr(*q)).collect();
+                    if let Some(b) = scr(p) {
+                        pts.push(b);
+                    }
+                    painter.line(pts, pv);
                 }
                 Tool::Arc if !self.clicks.is_empty() => {
                     let c = self.clicks[0];

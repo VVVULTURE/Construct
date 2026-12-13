@@ -364,6 +364,14 @@ pub trait KernelSession: Send {
     fn export_step(&mut self, bodies: &[(String, BodyH)]) -> KResult<String>;
     /// Bodies read from STEP text, with their product names when present.
     fn import_step(&mut self, text: &str) -> KResult<Vec<(String, BodyH)>>;
+    /// IGES 5.3 text of the bodies (manifold solids, entity 186).
+    fn export_iges(&mut self, _bodies: &[(String, BodyH)]) -> KResult<String> {
+        Err(KernelError::Unsupported("IGES export".into()))
+    }
+    /// Solids read from IGES text (closed surface groups are sewn into solids).
+    fn import_iges(&mut self, _text: &str) -> KResult<Vec<(String, BodyH)>> {
+        Err(KernelError::Unsupported("IGES import".into()))
+    }
 }
 
 #[cfg(test)]

@@ -12,8 +12,8 @@ Last updated 2026-12-13, Construct 0.1.0.
 
 ## Summary
 
-* Not started: 110
-* Tested: 31
+* Not started: 108
+* Tested: 33
 * Partially supported: 22
 * Implemented: 3
 * Unsupported: 3
@@ -39,13 +39,13 @@ Last updated 2026-12-13, Construct 0.1.0.
 | ID | Feature | Research stage | Priority | Status | Notes |
 |---|---|---|---|---|---|
 | SK-01 | Sketch creation on plane or face | 1 | Critical | **Tested** | Sketch on origin planes, construction planes and planar faces; face-sketch test. |
-| SK-02 | Curve tools | 1 | Critical | **Partially supported** | Line (chained), rectangle, circle, centre arc, point. No spline, ellipse, slot, polygon, offset, trim/extend, sketch fillet. |
+| SK-02 | Curve tools | 1 | Critical | **Partially supported** | Line, rectangle, centre rectangle, circle, 3-point circle, centre arc, 3-point arc, regular polygon, slot, point; fillet, chamfer, trim, break, offset (tested in construct-sketch `tools`). No spline, ellipse, conic or extend. |
 | SK-03 | Geometric constraints | 1 | Critical | **Tested** | Coincident, on-curve, horizontal, vertical, parallel, perpendicular, tangent, equal, midpoint, concentric, symmetric, fix. |
 | SK-04 | Dimensions | 1 | Critical | **Tested** | Length, distance, radius/diameter, angle — each an expression; edit-in-place in the app. |
 | SK-05 | Constraint solving and definition state | 1 | Critical | **Tested** | Levenberg–Marquardt solver, DOF count, conflicting constraints named, redundancy count, drag solving. |
 | SK-06 | AutoConstrain | 3 | Optional | **Partially supported** | Only while drawing: auto horizontal/vertical within 5 % and endpoint snapping. No AutoConstrain command. |
 | SK-07 | Projected and included geometry | 2 | Essential | **Not started** |  |
-| SK-08 | Sketch patterns and mirror | 2 | Important | **Not started** |  |
+| SK-08 | Sketch patterns and mirror | 2 | Important | **Tested** | Mirror curves about a line (with Symmetric constraints), circular and rectangular sketch patterns (tested). |
 
 ## Construction, components and timeline
 
@@ -276,7 +276,7 @@ Last updated 2026-12-13, Construct 0.1.0.
 | ID | Feature | Research stage | Priority | Status | Notes |
 |---|---|---|---|---|---|
 | IO-01 | STEP import and export | 2 | Critical | **Tested** | STEP AP214 export/import through ogeom; re-imported solid volume matches to 1e-9 and can be modelled on. |
-| IO-02 | IGES import and export | 3 | Important | **Not started** | ogeom reads/writes IGES; not wired up. |
+| IO-02 | IGES import and export | 3 | Important | **Tested** | IGES 5.3 export and import of exact solids through ogeom; round trip keeps the volume to 1e-9 (`iges_export_reimports_as_exact_solid`). Open surfaces and wireframe are not imported yet. |
 | IO-03 | DXF, DWG, SVG | 2 | Essential | **Not started** |  |
 | IO-04 | Mesh formats | 2 | Essential | **Tested** | STL binary/ASCII, OBJ, 3MF read and write (tested). |
 | IO-05 | Native third-party CAD import | 7 | Optional | **Unsupported** | Proprietary formats (f3d, sldprt, ipt…) have no open specification. |

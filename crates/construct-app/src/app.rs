@@ -388,7 +388,7 @@ impl App {
 
     fn import(&mut self) {
         let Some(p) = rfd::FileDialog::new()
-            .add_filter("STEP, STL, OBJ, 3MF", &["step", "stp", "stl", "obj", "3mf"])
+            .add_filter("STEP, IGES, STL, OBJ, 3MF", &["step", "stp", "iges", "igs", "stl", "obj", "3mf"])
             .pick_file()
         else {
             return;
@@ -412,6 +412,7 @@ impl App {
             ExportFormat::Obj => ("OBJ", &["obj"]),
             ExportFormat::ThreeMf => ("3MF", &["3mf"]),
             ExportFormat::Step => ("STEP", &["step", "stp"]),
+            ExportFormat::Iges => ("IGES", &["igs", "iges"]),
         };
         let Some(p) = rfd::FileDialog::new()
             .add_filter(name, exts)
@@ -2277,6 +2278,27 @@ impl App {
                 se.delete_selection(&ev);
             }
         });
+        ui.horizontal_wrapped(|ui| {
+            ui.label("Value");
+            ui.add(egui::TextEdit::singleline(&mut se.tool_value).desired_width(70.0))
+                .on_hover_text("fillet radius, chamfer and offset distance (an expression)");
+            if ui.button("Offset").on_hover_text("offset the selected chain inward/left").clicked() {
+                se.offset_selection(&ev, false);
+            }
+            if ui.button("Offset (other side)").clicked() {
+                se.offset_selection(&ev, true);
+            }
+            if ui.button("Mirror").on_hover_text("select curves, then the mirror line last").clicked() {
+                se.mirror_selection(&ev);
+            }
+            ui.add(egui::DragValue::new(&mut se.polygon_sides).range(3..=64).prefix("sides "));
+            ui.checkbox(&mut se.polygon_inscribed, "inscribed");
+            if ui.button("Circular pattern").on_hover_text("copies of the selected curves around the selected point (or the origin); count = sides").clicked() {
+                let n = se.polygon_sides;
+                se.pattern_selection(&ev, n);
+            }
+        });
+
         if let Some((cid, text)) = &mut se.dim_edit {
             let cid = *cid;
             ui.separator();
@@ -2998,13 +3020,14 @@ impl App {
                     self.save(true);
                 }
                 ui.separator();
-                if ui.button("Import STEP / STL / OBJ / 3MF…").clicked() {
+                if ui.button("Import STEP / IGES / STL / OBJ / 3MF…").clicked() {
                     ui.close();
                     self.import();
                 }
                 ui.menu_button("Export", |ui| {
                     for (l, f) in [
                         ("STEP (exact)…", ExportFormat::Step),
+                        ("IGES (exact)…", ExportFormat::Iges),
                         ("3MF…", ExportFormat::ThreeMf),
                         ("STL (binary)…", ExportFormat::StlBinary),
                         ("STL (ASCII)…", ExportFormat::StlAscii),

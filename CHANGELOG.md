@@ -13,6 +13,14 @@ Every push to `main` publishes a GitHub Release, versioned `<crate version>.<bui
 * Loft (ruled or smooth), Sweep along a chain of sketch lines and arcs, Coil, and modelled metric Thread.
 * Each of these has a toolbar button and an edit dialog, and tests that check exact volumes.
 
+### Sketcher
+
+* New tools: centre rectangle, 3-point circle and arc, regular polygon, slot, fillet, chamfer, trim, break, offset, mirror and circular pattern.
+
+### Files
+
+* IGES import and export of exact solids.
+
 ### Packaging
 
 * Every update to `main` now publishes a Release with the Windows installer, the portable zip, the .deb, the AppImage and the tarball.

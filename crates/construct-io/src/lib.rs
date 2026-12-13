@@ -255,6 +255,7 @@ pub enum ExportFormat {
     Obj,
     ThreeMf,
     Step,
+    Iges,
 }
 
 impl ExportFormat {
@@ -269,6 +270,7 @@ impl ExportFormat {
             "obj" => Some(ExportFormat::Obj),
             "3mf" => Some(ExportFormat::ThreeMf),
             "step" | "stp" => Some(ExportFormat::Step),
+            "iges" | "igs" => Some(ExportFormat::Iges),
             _ => None,
         }
     }
@@ -282,7 +284,7 @@ pub fn export(
     bodies: Option<&[BodyId]>,
     format: ExportFormat,
 ) -> Result<Vec<u8>, String> {
-    if format == ExportFormat::Step {
+    if matches!(format, ExportFormat::Step | ExportFormat::Iges) {
         let mut list = Vec::new();
         for b in &scene.bodies {
             if bodies.is_some_and(|ids| !ids.contains(&b.id)) || (bodies.is_none() && !b.visible) {
@@ -292,7 +294,7 @@ pub fn export(
                 SceneBodyKind::Solid { h, .. } => list.push((b.name.clone(), h)),
                 SceneBodyKind::Mesh => {
                     return Err(format!(
-                        "{} is a mesh body; STEP export needs solids",
+                        "{} is a mesh body; STEP and IGES export need solids",
                         b.name
                     ));
                 }
@@ -301,9 +303,8 @@ pub fn export(
         if list.is_empty() {
             return Err("nothing to export".into());
         }
-        return engine
-            .kernel()
-            .export_step(&list)
+        let k = engine.kernel();
+        return if format == ExportFormat::Step { k.export_step(&list) } else { k.export_iges(&list) }
             .map(String::into_bytes)
             .map_err(|e| e.to_string());
     }
@@ -318,7 +319,7 @@ pub fn export(
         }
         ExportFormat::Obj => construct_mesh::write_obj(&merged(&meshes), "construct").into_bytes(),
         ExportFormat::ThreeMf => threemf::write(&meshes)?,
-        ExportFormat::Step => unreachable!(),
+        ExportFormat::Step | ExportFormat::Iges => unreachable!(),
     })
 }
 
@@ -343,7 +344,7 @@ pub fn import_commands(path: &Path) -> Result<Vec<construct_model::command::Comm
         .collect();
     let name = name.trim_start_matches('.').to_string();
     let lower = name.to_ascii_lowercase();
-    let kind = if lower.ends_with(".step") || lower.ends_with(".stp") {
+    let kind = if lower.ends_with(".step") || lower.ends_with(".stp") || lower.ends_with(".iges") || lower.ends_with(".igs") {
         FeatureKind::ImportStep {
             attachment: name.clone(),
         }
@@ -355,7 +356,7 @@ pub fn import_commands(path: &Path) -> Result<Vec<construct_model::command::Comm
         }
     } else {
         return Err(format!(
-            "{name}: unsupported import format (STEP, STL, OBJ and 3MF are supported)"
+            "{name}: unsupported import format (STEP, IGES, STL, OBJ and 3MF are supported)"
         ));
     };
     Ok(vec![

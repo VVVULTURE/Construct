@@ -234,3 +234,25 @@ fn step_export_reimports_as_exact_solid() {
     let v4 = solid_volume(&s4);
     assert!((v4 - (exact - 2.0 / 3.0 * PI * 27.0)).abs() < 1e-6, "{v4}");
 }
+
+#[test]
+fn iges_export_reimports_as_exact_solid() {
+    let d = tmpdir("iges");
+    let doc = holed_box();
+    let mut e = engine();
+    let scene = e.recompute(&doc);
+    let exact = solid_volume(&scene);
+    let bytes = export(&mut e, &scene, None, ExportFormat::Iges).unwrap();
+    let text = String::from_utf8_lossy(&bytes);
+    // fixed 80-column records, start section first
+    assert!(text.lines().next().is_some_and(|l| l.len() == 80 && l.as_bytes()[72] == b'S'), "{}", &text[..200.min(text.len())]);
+    let p = d.join("part.igs");
+    std::fs::write(&p, &bytes).unwrap();
+    let mut d2 = Document::new("imported");
+    let mut h = History::new();
+    h.apply_all(&mut d2, "import", &import_commands(&p).unwrap()).unwrap();
+    let s2 = engine().recompute(&d2);
+    assert_eq!(s2.errors(), 0, "{:?}", s2.status);
+    let v = solid_volume(&s2);
+    assert!((v - exact).abs() / exact < 1e-9, "{v} vs {exact}");
+}

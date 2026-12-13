@@ -1049,9 +1049,38 @@ impl KernelSession for OgeomSession {
                 "the STEP file contains no solids".into(),
             ));
         }
+        self.absorb(doc.model(), named)
+    }
+
+    fn export_iges(&mut self, bodies: &[(String, BodyH)]) -> KResult<String> {
+        let mut doc = ogeom::doc::Document::over(self.model.clone());
+        for (name, b) in bodies {
+            doc.add_part(name.clone(), self.shape(*b)?.clone());
+        }
+        ogeom::io::write_iges(&doc, T).map_err(err)
+    }
+
+    fn import_iges(&mut self, text: &str) -> KResult<Vec<(String, BodyH)>> {
+        let imp = ogeom::io::read_iges(text, T).map_err(err)?;
+        let named: Vec<(String, Shape)> = imp.solids.iter().enumerate().map(|(i, s)| (format!("Solid {}", i + 1), s.clone())).collect();
+        if named.is_empty() {
+            return Err(KernelError::Failed(format!(
+                "the IGES file contains no closed solids ({} open surface groups, {} wires)",
+                imp.sheets.len(),
+                imp.wires.len()
+            )));
+        }
+        self.absorb(imp.document.model(), named)
+    }
+}
+
+impl OgeomSession {
+    /// Copies shapes from another model into this session (through the native format, so
+    /// nothing of the other model is shared) and bakes their placements.
+    fn absorb(&mut self, from: &Model, named: Vec<(String, Shape)>) -> KResult<Vec<(String, BodyH)>> {
         let shapes: Vec<Shape> = named.iter().map(|(_, s)| s.clone()).collect();
         let text = ogeom::io::native::write(
-            doc.model(),
+            from,
             &shapes,
             ogeom::io::native::WriteOptions {
                 triangulations: false,
