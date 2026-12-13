@@ -12,8 +12,8 @@ Last updated 2026-12-13, Construct 0.1.0.
 
 ## Summary
 
-* Not started: 108
-* Tested: 33
+* Not started: 106
+* Tested: 35
 * Partially supported: 22
 * Implemented: 3
 * Unsupported: 3
@@ -59,7 +59,7 @@ Last updated 2026-12-13, Construct 0.1.0.
 | CP-06 | Configuration rules | 7 | Optional | **Not started** |  |
 | CP-07 | System Modeler and AutoTimeline | 7 | Optional | **Not started** |  |
 | CP-08 | Bill of materials and properties | 4 | Important | **Not started** |  |
-| CP-09 | Materials and appearances library | 2 | Essential | **Partially supported** | Per-body display colour only. No material library. |
+| CP-09 | Materials and appearances library | 2 | Essential | **Partially supported** | Per-body colour, and a physical-material library (23 materials with densities) for mass. No appearance/texture library. |
 
 ## Solid modelling
 
@@ -69,13 +69,13 @@ Last updated 2026-12-13, Construct 0.1.0.
 | SO-02 | Revolve | 2 | Critical | **Tested** | Revolve about origin axes, sketch lines or edges; ring volume matches analytic. |
 | SO-03 | Sweep | 2 | Essential | **Tested** | Profile along a chain of sketch lines/arcs (ogeom pipe shell); volume matches Pappus within 1e-4 (`loft_sweep_coil_thread_features`). No guide rails, twist or scaling. |
 | SO-04 | Loft | 3 | Essential | **Tested** | Ruled or smooth loft through 2+ single-profile sketches; ruled frustum volume exact. Outer loops only; no rails or centreline. |
-| SO-05 | Rib and Web | 3 | Important | **Not started** |  |
+| SO-05 | Rib and Web | 3 | Important | **Partially supported** | Rib from an open sketch chain grown until it meets the body (exact web volume tested). No Web (multiple ribs) command yet. |
 | SO-06 | Emboss | 3 | Advanced | **Not started** |  |
 | SO-07 | Hole | 2 | Essential | **Tested** | Simple, counterbore and countersink holes at sketch points, blind or through-all, drill-point tip; exact volume test. No tapped/cosmetic thread data or hole table. |
 | SO-08 | Thread | 3 | Important | **Tested** | Modelled ISO metric thread on a cylindrical face (ogeom `make_thread`), right or left hand. No cosmetic threads or thread standards table. |
 | SO-09 | Primitives | 2 | Essential | **Tested** | Box, cylinder, sphere, cone, torus with position on a plane and body operation. |
 | SO-10 | Coil | 3 | Optional | **Tested** | Helical sweep of a profile about an axis in its sketch plane: pitch, turns, handedness; volume within 1e-3. No taper or spiral modes. |
-| SO-11 | Pipe | 3 | Optional | **Not started** |  |
+| SO-11 | Pipe | 3 | Optional | **Tested** | Round pipe along sketch lines/arcs, solid or hollow; exact volume test. No square/triangular sections. |
 | SO-12 | Fillet | 2 | Essential | **Tested** | Constant-radius edge fillet; bake-off and engine tests. No variable radius, setback or rule fillets. |
 | SO-13 | Chamfer | 2 | Essential | **Tested** | Equal-distance chamfer (exact volume test). No two-distance or distance-angle. |
 | SO-14 | Shell | 2 | Essential | **Tested** | Inward shell with removed faces; analytic volume test. |
@@ -155,7 +155,7 @@ Last updated 2026-12-13, Construct 0.1.0.
 | AS-04 | Motion links and motion study | 4 | Important | **Not started** |  |
 | AS-05 | Contact sets | 4 | Advanced | **Not started** |  |
 | AS-06 | Interference and clearance | 3 | Important | **Not started** |  |
-| AS-07 | Mass properties | 2 | Important | **Partially supported** | Volume, area, centroid, bounding box (exact, tested). No density/material mass or inertia tensor. |
+| AS-07 | Mass properties | 2 | Important | **Tested** | Volume, area, centroid, bounding box, mass from material density, inertia tensor about the centroid (box tensor checked exactly). |
 | AS-08 | Edit in place and top-down design | 4 | Advanced | **Not started** |  |
 
 ## Rendering

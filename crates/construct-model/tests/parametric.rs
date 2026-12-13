@@ -951,3 +951,48 @@ fn loft_sweep_coil_thread_features() {
     // loft side faces are named from the first profile's curves
     assert!(s.body(BodyId(lo, 0)).unwrap().face_names.iter().filter(|n| n.contains(":s")).count() >= 4, "{:?}", s.body(BodyId(lo, 0)).unwrap().face_names);
 }
+
+#[test]
+fn pipe_rib_material_and_inertia() {
+    let mut doc = Document::new("pipe-rib");
+    let mut h = History::new();
+    // pipe: hollow, along a line 20 long on the XY plane
+    let mut p = Sketch2d::default();
+    p.add_line_xy([0.0, 0.0], [20.0, 0.0]);
+    let skp = sketch_on(&mut doc, &mut h, PlaneRef::Origin(OriginPlane::XY), p);
+    let pipe = add(&mut doc, &mut h, FeatureKind::Pipe { path: PathRef { sketch: skp, curves: vec![] }, diameter: "4".into(), wall: "1".into(), op: BodyOp::NewBody, targets: vec![] });
+    // rib: an L of two plates in the XZ plane, braced by a diagonal sketched on the XZ plane
+    // (sketch x = X, sketch y = Z), 2 thick, centred on y = 0..10 → plates span y 0..10
+    let base = add(&mut doc, &mut h, bx("40", "10", "5", ["100", "0", "0"]));
+    let wall = add(&mut doc, &mut h, bx("5", "10", "40", ["100", "0", "0"]));
+    add(&mut doc, &mut h, FeatureKind::Combine { target: BodyId(base, 0), tools: vec![BodyId(wall, 0)], op: BodyOp::Join, keep_tools: false });
+    // rib plane: XZ offset to y = 5 (middle of the plates)
+    let mid = add(&mut doc, &mut h, FeatureKind::ConstructionPlane { base: PlaneRef::Origin(OriginPlane::XZ), offset: "-5".into() });
+    let mut r = Sketch2d::default();
+    r.add_line_xy([105.0, 25.0], [125.0, 5.0]);
+    let skr = sketch_on(&mut doc, &mut h, PlaneRef::Construction(mid), r);
+    add(&mut doc, &mut h, FeatureKind::Rib { body: BodyId(base, 0), sketch: skr, curves: vec![], thickness: "2".into(), flip: false });
+    let mut eng = engine();
+    let s = eng.recompute(&doc);
+    assert_eq!(s.errors(), 0, "{:?}", s.status);
+    let pv = solid(&s, BodyId(pipe, 0)).volume;
+    assert!((pv - PI * (4.0 - 1.0) * 20.0).abs() < 1e-6, "pipe {pv}");
+    // the rib fills the triangle under the diagonal between the plates: corner (105,5), legs 20
+    let l_volume = 40.0 * 10.0 * 5.0 + 5.0 * 10.0 * 35.0;
+    let rv = solid(&s, BodyId(base, 0)).volume;
+    let tri = 0.5 * 20.0 * 20.0 * 2.0;
+    assert!((rv - (l_volume + tri)).abs() < 1e-6, "rib {rv} vs {}", l_volume + tri);
+    // materials: steel, mass and the inertia of a box about its centroid
+    let b = add(&mut doc, &mut h, bx("10", "20", "30", ["0", "100", "0"]));
+    h.apply(&mut doc, &Command::SetBodyMaterial { body: BodyId(b, 0), material: "Steel".into() }).unwrap();
+    assert!(h.apply(&mut doc, &Command::SetBodyMaterial { body: BodyId(b, 0), material: "Unobtainium".into() }).is_err());
+    let s = eng.recompute(&doc);
+    let m = solid(&s, BodyId(b, 0));
+    let mt = construct_model::material::by_name(&doc.body_materials[&BodyId(b, 0)]).unwrap();
+    assert!((construct_model::material::mass_g(m.volume, mt.density) - 6000.0 * 7.85 / 1000.0).abs() < 1e-9);
+    let i = construct_model::material::inertia_g_mm2(&m, mt.density);
+    let mass = 47.1;
+    let izz = mass * (100.0 + 400.0) / 12.0;
+    assert!((i[2][2] - izz).abs() / izz < 1e-9, "{} vs {izz}", i[2][2]);
+    assert!(i[0][1].abs() < 1e-6);
+}

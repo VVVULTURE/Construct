@@ -10,6 +10,7 @@
 
 pub mod command;
 pub mod engine;
+pub mod material;
 pub mod naming;
 
 use construct_geom::BoolOp;
@@ -370,6 +371,27 @@ pub enum FeatureKind {
         body: BodyId,
         plane: PlaneRef,
     },
+    /// A thin wall grown from an open chain of sketch curves until it meets the body (Rib).
+    Rib {
+        body: BodyId,
+        sketch: FeatureId,
+        curves: Vec<u32>,
+        thickness: String,
+        /// Grow against the sketch plane's normal instead of in the plane.
+        #[serde(default)]
+        flip: bool,
+    },
+    /// A tube swept along sketch curves (Pipe): round, optionally hollow.
+    Pipe {
+        path: PathRef,
+        diameter: String,
+        /// Wall thickness; empty means solid.
+        #[serde(default)]
+        wall: String,
+        op: BodyOp,
+        #[serde(default)]
+        targets: Vec<BodyId>,
+    },
     /// Uniform scale of bodies about a point.
     Scale {
         bodies: Vec<BodyId>,
@@ -417,6 +439,8 @@ impl FeatureKind {
             FeatureKind::DeleteFace { .. } => "Delete Face",
             FeatureKind::Split { .. } => "Split Body",
             FeatureKind::Scale { .. } => "Scale",
+            FeatureKind::Rib { .. } => "Rib",
+            FeatureKind::Pipe { .. } => "Pipe",
             FeatureKind::ImportStep { .. } => "Import STEP",
             FeatureKind::ImportMesh { .. } => "Import mesh",
         }
@@ -471,6 +495,13 @@ impl FeatureKind {
                 }
             }
             FeatureKind::Draft { angle, .. } => v.push(angle),
+            FeatureKind::Rib { thickness, .. } => v.push(thickness),
+            FeatureKind::Pipe { diameter, wall, .. } => {
+                v.push(diameter);
+                if !wall.is_empty() {
+                    v.push(wall);
+                }
+            }
             FeatureKind::Coil { pitch, turns, .. } => v.extend([pitch.as_str(), turns]),
             FeatureKind::Thread { pitch, .. } => v.push(pitch),
             FeatureKind::PressPull { distance, .. } => v.push(distance),
@@ -606,6 +637,14 @@ impl FeatureKind {
                 plane(p, &mut d);
             }
             FeatureKind::Scale { bodies, .. } => d.extend(bodies.iter().map(|b| b.0)),
+            FeatureKind::Rib { body, sketch, .. } => {
+                d.insert(body.0);
+                d.insert(*sketch);
+            }
+            FeatureKind::Pipe { path, targets, .. } => {
+                d.insert(path.sketch);
+                d.extend(targets.iter().map(|b| b.0));
+            }
             FeatureKind::ImportStep { .. } | FeatureKind::ImportMesh { .. } => {}
         }
         d
@@ -646,6 +685,9 @@ pub struct Document {
     pub body_names: BTreeMap<BodyId, String>,
     #[serde(default)]
     pub body_appearance: BTreeMap<BodyId, [f32; 3]>,
+    /// Material names from `material::LIBRARY` (sets density for mass properties).
+    #[serde(default)]
+    pub body_materials: BTreeMap<BodyId, String>,
     /// Embedded files (imports). Stored beside `document.json` in the archive, not inside it.
     #[serde(skip)]
     pub attachments: BTreeMap<String, Vec<u8>>,
@@ -667,6 +709,7 @@ impl Default for Document {
             hidden_bodies: BTreeSet::new(),
             body_names: BTreeMap::new(),
             body_appearance: BTreeMap::new(),
+            body_materials: BTreeMap::new(),
             attachments: BTreeMap::new(),
         }
     }

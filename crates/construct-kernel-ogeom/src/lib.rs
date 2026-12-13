@@ -795,6 +795,7 @@ impl KernelSession for OgeomSession {
             centroid: g(vp.centre),
             bbox_min: mn,
             bbox_max: mx,
+            inertia: vp.inertia.rows,
         })
     }
 
@@ -1050,6 +1051,19 @@ impl KernelSession for OgeomSession {
             ));
         }
         self.absorb(doc.model(), named)
+    }
+
+    fn rib(&mut self, body: BodyH, plane: &Frame3, chain: &[PSeg], thickness: f64, along_normal: bool) -> KResult<OpOut> {
+        if chain.is_empty() {
+            return Err(KernelError::Invalid("the rib needs curves".into()));
+        }
+        let fr = plane.normalized();
+        let (s, fs, es) = self.body_faces_edges(body)?;
+        let (edges, _) = self.loop_edges(&fr, chain)?;
+        let wire = ogeom::algo::make_wire_welded(&mut self.model, &edges, 1e-6, T).map_err(err)?.shape;
+        let pl = ogeom::math::Plane::new(frame(&fr)?);
+        let built = ogeom::offset::make_rib(&mut self.model, &s, &wire, pl, (thickness / 2.0, thickness / 2.0), along_normal, T).map_err(err)?;
+        self.finish(built, &fs, &es)
     }
 
     fn export_iges(&mut self, bodies: &[(String, BodyH)]) -> KResult<String> {

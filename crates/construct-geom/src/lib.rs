@@ -209,6 +209,9 @@ pub struct MassProps {
     pub centroid: DVec3,
     pub bbox_min: DVec3,
     pub bbox_max: DVec3,
+    /// Inertia tensor about the centroid at unit density (mm⁵); rows of a symmetric matrix.
+    #[serde(default)]
+    pub inertia: [[f64; 3]; 3],
 }
 
 /// A display/export tessellation of one body.
@@ -364,6 +367,11 @@ pub trait KernelSession: Send {
     fn export_step(&mut self, bodies: &[(String, BodyH)]) -> KResult<String>;
     /// Bodies read from STEP text, with their product names when present.
     fn import_step(&mut self, text: &str) -> KResult<Vec<(String, BodyH)>>;
+    /// A rib: a wall of `thickness` grown from an open chain in `plane` until it meets `body`;
+    /// in the plane, or along the plane's normal when `along_normal`.
+    fn rib(&mut self, _body: BodyH, _plane: &Frame3, _chain: &[PSeg], _thickness: f64, _along_normal: bool) -> KResult<OpOut> {
+        Err(KernelError::Unsupported("rib".into()))
+    }
     /// IGES 5.3 text of the bodies (manifold solids, entity 186).
     fn export_iges(&mut self, _bodies: &[(String, BodyH)]) -> KResult<String> {
         Err(KernelError::Unsupported("IGES export".into()))

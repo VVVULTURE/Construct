@@ -1118,7 +1118,7 @@ impl Engine {
             FeatureKind::Sweep { sketch, profiles, path, op, targets } => {
                 let (frame, regions) = self.regions(st, *sketch, profiles)?;
                 let ps = st.sketches.get(&path.sketch).ok_or_else(|| format!("sketch {} is not available", path.sketch))?.clone();
-                let mut chain = ps.sketch.chain(&path.curves)?;
+                let mut chain = ps.sketch.chain(&all_if_empty(&ps.sketch, &path.curves))?;
                 // start the path at the end nearest the profile
                 let world = |p: [f64; 2]| ps.frame.to_world(DVec2::new(p[0], p[1]));
                 let pc = frame.origin;
@@ -1184,6 +1184,50 @@ impl Engine {
                 st.bodies.insert(*body, above);
                 let id = Self::new_body_id(st, fid);
                 st.bodies.insert(id, below);
+            }
+            FeatureKind::Rib { body, sketch, curves, thickness, flip } => {
+                let t = Self::len(ev, thickness)?;
+                if t <= 0.0 {
+                    return Err("the rib thickness must be positive".into());
+                }
+                let sk = st.sketches.get(sketch).ok_or_else(|| format!("sketch {sketch} is not available"))?.clone();
+                let chain = sk.sketch.chain(&all_if_empty(&sk.sketch, curves))?;
+                let segs: Vec<PSeg> = chain.iter().map(to_pseg).collect();
+                let b = st.bodies.get(body).ok_or_else(|| format!("body {body} is not available"))?.clone();
+                let out = self.kernel.rib(b.h, &sk.frame, &segs, t, *flip).map_err(ke)?;
+                let names = self.name(fid, &out, vec![&b.names])?;
+                st.bodies.insert(*body, BodyState { h: out.body, names });
+            }
+            FeatureKind::Pipe { path, diameter, wall, op, targets } => {
+                let r = Self::len(ev, diameter)? / 2.0;
+                if r <= 0.0 {
+                    return Err("the pipe diameter must be positive".into());
+                }
+                let w = if wall.trim().is_empty() { None } else { Some(Self::len(ev, wall)?) };
+                if w.is_some_and(|w| w <= 0.0 || w >= r) {
+                    return Err("the wall must be thinner than the pipe's radius".into());
+                }
+                let ps = st.sketches.get(&path.sketch).ok_or_else(|| format!("sketch {} is not available", path.sketch))?.clone();
+                let chain = ps.sketch.chain(&all_if_empty(&ps.sketch, &path.curves))?;
+                let first = chain.first().ok_or("the pipe path is empty")?;
+                let t2 = match *first {
+                    Seg::Line { a, b, .. } => DVec2::new(b[0] - a[0], b[1] - a[1]),
+                    Seg::Arc { a0, a1, .. } => DVec2::new(-a0.sin(), a0.cos()) * (a1 - a0).signum(),
+                    Seg::Circle { .. } => DVec2::new(0.0, 1.0),
+                };
+                let s0 = first.start();
+                let o = ps.frame.to_world(DVec2::new(s0[0], s0[1]));
+                let z = (ps.frame.x * t2.x + ps.frame.y * t2.y).normalize();
+                let x = ps.frame.z().normalize();
+                let pf = Frame3 { origin: o, x, y: z.cross(x) };
+                let region = PRegion {
+                    outer: vec![PSeg::Circle { c: DVec2::ZERO, r, tag: 1 }],
+                    holes: w.map(|w| vec![vec![PSeg::Circle { c: DVec2::ZERO, r: r - w, tag: 2 }]]).unwrap_or_default(),
+                };
+                let segs: Vec<PSeg> = chain.iter().map(to_pseg).collect();
+                let out = self.kernel.sweep(&pf, &[region], &ps.frame, &segs).map_err(ke)?;
+                let names = self.name(fid, &out, vec![])?;
+                self.apply_op(st, fid, *op, out, names, targets, status)?;
             }
             FeatureKind::Scale { bodies, factor, point } => {
                 let k = Self::num(ev, factor)?;
@@ -1367,6 +1411,15 @@ pub fn to_pregion(r: &Region) -> PRegion {
     PRegion {
         outer: r.outer.segs.iter().map(to_pseg).collect(),
         holes: r.holes.iter().map(|h| h.segs.iter().map(to_pseg).collect()).collect(),
+    }
+}
+
+/// The listed curves, or every non-construction curve when the list is empty.
+fn all_if_empty(s: &construct_sketch::Sketch2d, curves: &[u32]) -> Vec<u32> {
+    if curves.is_empty() {
+        s.curves.iter().filter(|c| !c.construction).map(|c| c.id).collect()
+    } else {
+        curves.to_vec()
     }
 }
 

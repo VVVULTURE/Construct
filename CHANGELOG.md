@@ -17,6 +17,9 @@ Every push to `main` publishes a GitHub Release, versioned `<crate version>.<bui
 
 * New tools: centre rectangle, 3-point circle and arc, regular polygon, slot, fillet, chamfer, trim, break, offset, mirror and circular pattern.
 
+* Pipe (solid or hollow) and Rib.
+* Physical materials (23 with densities): mass and inertia tensor in the inspector.
+
 ### Files
 
 * IGES import and export of exact solids.

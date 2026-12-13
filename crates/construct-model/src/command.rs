@@ -65,6 +65,11 @@ pub enum Command {
         body: BodyId,
         name: String,
     },
+    /// Sets a body's physical material by library name; empty clears it.
+    SetBodyMaterial {
+        body: BodyId,
+        material: String,
+    },
     SetBodyColour {
         body: BodyId,
         rgb: [f32; 3],
@@ -287,6 +292,15 @@ impl Command {
             Command::SetBodyColour { body, rgb } => {
                 doc.body_appearance.insert(*body, *rgb);
             }
+            Command::SetBodyMaterial { body, material } => {
+                if material.is_empty() {
+                    doc.body_materials.remove(body);
+                } else if crate::material::by_name(material).is_some() {
+                    doc.body_materials.insert(*body, material.clone());
+                } else {
+                    return Err(CommandError::Invalid(format!("unknown material '{material}'")));
+                }
+            }
             Command::SetUnits { units } => doc.units = *units,
             Command::SetMeta { name, description } => {
                 doc.meta.name = name.clone();
@@ -326,6 +340,7 @@ impl Command {
             Command::SetBodyVisible { .. } => "Show/hide body".into(),
             Command::RenameBody { .. } => "Rename body".into(),
             Command::SetBodyColour { .. } => "Body colour".into(),
+            Command::SetBodyMaterial { .. } => "Body material".into(),
             Command::SetUnits { .. } => "Change units".into(),
             Command::SetMeta { .. } => "Document properties".into(),
             Command::Attach { .. } => "Embed file".into(),
@@ -457,6 +472,13 @@ fn for_each_expr_mut(kind: &mut FeatureKind, f: &mut dyn FnMut(&mut String)) {
             }
         }
         FeatureKind::Draft { angle, .. } => f(angle),
+        FeatureKind::Rib { thickness, .. } => f(thickness),
+        FeatureKind::Pipe { diameter, wall, .. } => {
+            f(diameter);
+            if !wall.is_empty() {
+                f(wall);
+            }
+        }
         FeatureKind::Coil { pitch, turns, .. } => {
             f(pitch);
             f(turns);

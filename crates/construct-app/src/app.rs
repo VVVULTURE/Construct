@@ -743,6 +743,14 @@ impl App {
                     self.open_dialog(FeatureKind::Sweep { sketch: prof, profiles: vec![], path: PathRef { sketch: path, curves: vec![] }, op: BodyOp::NewBody, targets: vec![] }, Field::Profiles);
                 }
             }
+            "rib" => match (self.last_sketch(), self.sel_bodies().first().copied().or_else(|| self.scene.as_ref().and_then(|s| s.bodies.first().map(|b| b.id)))) {
+                (Some(sk), Some(body)) => self.open_dialog(FeatureKind::Rib { body, sketch: sk, curves: vec![], thickness: "2 mm".into(), flip: false }, Field::Body),
+                _ => self.error("Rib needs a body and a sketch with an open line or chain across it."),
+            },
+            "pipe" => match self.last_sketch() {
+                Some(sk) => self.open_dialog(FeatureKind::Pipe { path: PathRef { sketch: sk, curves: vec![] }, diameter: "5 mm".into(), wall: String::new(), op: BodyOp::NewBody, targets: vec![] }, Field::None),
+                None => self.error("Pipe needs a sketch with a path of lines and arcs."),
+            },
             "coil" => match self.last_sketch() {
                 Some(s) => self.open_dialog(
                     FeatureKind::Coil { sketch: s, profiles: vec![], axis: AxisRef::Origin(OriginAxis::Z), pitch: "5 mm".into(), turns: "5".into(), left_handed: false, op: BodyOp::NewBody, targets: vec![] },
@@ -1142,7 +1150,7 @@ impl App {
                     toggle(bodies, b);
                 }
             }
-            (FeatureKind::Split { body, .. }, Field::Body) => {
+            (FeatureKind::Split { body, .. } | FeatureKind::Rib { body, .. }, Field::Body) => {
                 if let Some(b) = body_of(&sel) {
                     *body = b;
                 }
@@ -2175,6 +2183,27 @@ impl App {
                         changed |= sketch_combo(ui, &mut path.sketch, &sketches);
                         changed |= op_combo(ui, op);
                     }
+                    FeatureKind::Rib { body, sketch, curves, thickness, flip } => {
+                        field_btn(ui, Field::Body, format!("Body: {}", body_label(body)), &mut d);
+                        changed |= sketch_combo(ui, sketch, &sketches);
+                        ui.label(format!("Curves: {}", if curves.is_empty() { "all".to_string() } else { curves.len().to_string() }));
+                        changed |= expr_field(ui, "Thickness", thickness, sc, Dim::LENGTH);
+                        changed |= ui.checkbox(flip, "Grow along the sketch normal").changed();
+                    }
+                    FeatureKind::Pipe { path, diameter, wall, op, .. } => {
+                        ui.label("Path sketch (all its curves unless listed):");
+                        changed |= sketch_combo(ui, &mut path.sketch, &sketches);
+                        changed |= expr_field(ui, "Diameter", diameter, sc, Dim::LENGTH);
+                        let mut hollow = !wall.is_empty();
+                        if ui.checkbox(&mut hollow, "Hollow").changed() {
+                            *wall = if hollow { "1 mm".into() } else { String::new() };
+                            changed = true;
+                        }
+                        if hollow {
+                            changed |= expr_field(ui, "Wall", wall, sc, Dim::LENGTH);
+                        }
+                        changed |= op_combo(ui, op);
+                    }
                     FeatureKind::Coil { sketch, axis, pitch, turns, left_handed, op, .. } => {
                         changed |= sketch_combo(ui, sketch, &sketches);
                         changed |= axis_ui(ui, axis, &mut d.field);
@@ -2552,6 +2581,24 @@ impl App {
                             ));
                             let e = m.bbox_max - m.bbox_min;
                             ui.label(format!("Size {:.3} × {:.3} × {:.3}", e.x, e.y, e.z));
+                            let cur = self.doc.body_materials.get(b).cloned().unwrap_or_default();
+                            let mut pick = cur.clone();
+                            egui::ComboBox::from_label("Material")
+                                .selected_text(if cur.is_empty() { "(none)" } else { cur.as_str() })
+                                .show_ui(ui, |ui| {
+                                    ui.selectable_value(&mut pick, String::new(), "(none)");
+                                    for mt in construct_model::material::LIBRARY {
+                                        ui.selectable_value(&mut pick, mt.name.to_string(), format!("{} ({} g/cm³)", mt.name, mt.density));
+                                    }
+                                });
+                            if pick != cur {
+                                self.apply(Command::SetBodyMaterial { body: *b, material: pick });
+                            }
+                            if let Some(mt) = construct_model::material::by_name(&cur) {
+                                ui.label(format!("Mass {:.3} g", construct_model::material::mass_g(m.volume, mt.density)));
+                                let i = construct_model::material::inertia_g_mm2(m, mt.density);
+                                ui.label(RichText::new(format!("Inertia about centroid (g·mm²)\nIxx {:.4e}  Iyy {:.4e}  Izz {:.4e}\nIxy {:.4e}  Iyz {:.4e}  Ixz {:.4e}", i[0][0], i[1][1], i[2][2], i[0][1], i[1][2], i[0][2])).small());
+                            }
                         } else {
                             ui.label(format!(
                                 "Mesh body, {} triangles",
@@ -2971,6 +3018,8 @@ impl App {
                 ("Loft", "loft", "Solid through profiles"),
                 ("Sweep", "sweep", "Profile along a path"),
                 ("Coil", "coil", "Helical sweep"),
+                ("Pipe", "pipe", "Tube along a path"),
+                ("Rib", "rib", "Wall from an open sketch chain"),
                 ("Thread", "thread", "Modelled metric thread"),
                 ("Draft", "draft", "Tilt faces"),
                 ("Press Pull", "presspull", "Offset faces"),
