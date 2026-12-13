@@ -12,9 +12,9 @@ Last updated 2026-12-13, Construct 0.1.0.
 
 ## Summary
 
-* Not started: 70
+* Not started: 68
 * Tested: 51
-* Partially supported: 42
+* Partially supported: 44
 * Implemented: 3
 * Unsupported: 3
 
@@ -58,7 +58,7 @@ Last updated 2026-12-13, Construct 0.1.0.
 | CP-05 | Configurations | 7 | Advanced | **Not started** |  |
 | CP-06 | Configuration rules | 7 | Optional | **Not started** |  |
 | CP-07 | System Modeler and AutoTimeline | 7 | Optional | **Not started** |  |
-| CP-08 | Bill of materials and properties | 4 | Important | **Not started** |  |
+| CP-08 | Bill of materials and properties | 4 | Important | **Partially supported** | Bill of materials from the visible solids: identical bodies (same material, volume, area) counted together, with material, volume and mass; CSV export ('construct bom', MCP bom). Tested. No components or custom properties (part numbers, vendors) yet. |
 | CP-09 | Materials and appearances library | 2 | Essential | **Partially supported** | Per-body colour, and a physical-material library (23 materials with densities) for mass. No appearance/texture library. |
 
 ## Solid modelling
@@ -256,7 +256,7 @@ Last updated 2026-12-13, Construct 0.1.0.
 | DW-02 | Dimensions and annotations | 3 | Essential | **Partially supported** | Overall width/height dimensions on each orthographic view. No user-placed dimensions or annotations. |
 | DW-03 | GD&T, surface texture, welding symbols | 4 | Advanced | **Not started** |  |
 | DW-04 | Sheets, title blocks, templates, standards | 3 | Important | **Partially supported** | A4/A3/A2/A1/Letter/Tabloid landscape sheets with border and title block (title, scale, units, projection). No templates or standards settings. |
-| DW-05 | Parts lists, tables, balloons, revisions | 4 | Important | **Not started** |  |
+| DW-05 | Parts lists, tables, balloons, revisions | 4 | Important | **Partially supported** | Parts list table above the title block and numbered item balloons on the isometric view from the BOM (app drawings with more than one part, 'construct drawing --parts'); tested and checked visually. No revision table, custom tables or balloon placement editing. |
 | DW-06 | Model-based definition (PMI) | 7 | Advanced | **Not started** |  |
 | DW-07 | PDF, DWG, DXF output | 3 | Essential | **Tested** | Drawing export as PDF (structure-checked), SVG and DXF R12 (VISIBLE/HIDDEN/DIMENSION layers). No DWG. |
 

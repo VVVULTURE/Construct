@@ -408,3 +408,56 @@ fn thermal_study_and_thermal_stress_on_a_modelled_bar() {
     bad.cell = "1 mm".into();
     assert!(construct_io::stress(&scene, &doc, &bad).unwrap_err().contains("cell size"));
 }
+
+#[test]
+fn bill_of_materials_groups_identical_parts_and_fills_the_drawing() {
+    // a plate and three identical pins (one in brass, two in steel): three rows
+    let mut doc = Document::new("bom");
+    let mut h = History::new();
+    let mut add = |doc: &mut Document, kind: FeatureKind| h.apply(doc, &Command::AddFeature { name: None, kind, index: None }).unwrap().feature.unwrap();
+    let bx = |x: &str, at: [&str; 3]| FeatureKind::Primitive {
+        kind: PrimitiveKind::Box { x: x.into(), y: "20".into(), z: "5".into() },
+        plane: PlaneRef::Origin(OriginPlane::XY),
+        origin: at.map(String::from),
+        op: BodyOp::NewBody,
+        targets: vec![],
+    };
+    let pin = |at: [&str; 3]| FeatureKind::Primitive {
+        kind: PrimitiveKind::Cylinder { radius: "2".into(), height: "15".into() },
+        plane: PlaneRef::Origin(OriginPlane::XY),
+        origin: at.map(String::from),
+        op: BodyOp::NewBody,
+        targets: vec![],
+    };
+    let plate = add(&mut doc, bx("60", ["0", "0", "0"]));
+    let p1 = add(&mut doc, pin(["10", "10", "5"]));
+    let p2 = add(&mut doc, pin(["30", "10", "5"]));
+    let p3 = add(&mut doc, pin(["50", "10", "5"]));
+    let mut hh = History::new();
+    for (b, m) in [(plate, "Aluminium 6061"), (p1, "Steel"), (p2, "Steel"), (p3, "Brass")] {
+        hh.apply(&mut doc, &Command::SetBodyMaterial { body: BodyId(b, 0), material: m.into() }).unwrap();
+    }
+    let mut e = engine();
+    let scene = e.recompute(&doc);
+    let rows = construct_io::bom(&scene, &doc);
+    assert_eq!(rows.len(), 3, "{rows:?}");
+    assert_eq!((rows[0].qty, rows[1].qty, rows[2].qty), (1, 2, 1));
+    assert_eq!(rows[1].bodies, vec![BodyId(p1, 0), BodyId(p2, 0)]);
+    let pin_v = PI * 4.0 * 15.0;
+    assert!((rows[1].volume - pin_v).abs() < 1e-6);
+    assert!((rows[1].mass_g.unwrap() - pin_v * 7.85 / 1000.0).abs() < 1e-9);
+    assert!((rows[0].mass_g.unwrap() - 6000.0 * 2.70 / 1000.0).abs() < 1e-9);
+    let csv = construct_io::bom_csv(&rows);
+    assert_eq!(csv.lines().count(), 4);
+    assert!(csv.lines().nth(2).unwrap().starts_with("2,"));
+    // the drawing carries the table and one balloon per row
+    let spec = construct_drawing::Spec { scale: Some(1.0), ..Default::default() };
+    let page = construct_io::drawing_with_bom(&mut e, &scene, &doc, &spec).unwrap();
+    use construct_drawing::Item;
+    let texts: Vec<String> = page.items.iter().filter_map(|i| if let Item::Text { text, .. } = i { Some(text.clone()) } else { None }).collect();
+    for t in ["ITEM", "Aluminium 6061", "Steel", "Brass", "16.2"] {
+        assert!(texts.iter().any(|x| x == t), "{t} missing");
+    }
+    let d = tmpdir("bom");
+    std::fs::write(d.join("bom.svg"), construct_drawing::to_svg(&page)).unwrap();
+}

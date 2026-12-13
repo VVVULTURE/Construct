@@ -369,6 +369,70 @@ pub fn import_commands(path: &Path) -> Result<Vec<construct_model::command::Comm
     ])
 }
 
+/// One line of a bill of materials: identical visible solids (same material, volume and
+/// area) counted together.
+#[derive(Debug, Clone, PartialEq)]
+pub struct BomRow {
+    pub item: u32,
+    pub name: String,
+    pub material: String,
+    pub qty: u32,
+    /// Of one, mm³.
+    pub volume: f64,
+    /// Of one, grams (when the material is set).
+    pub mass_g: Option<f64>,
+    pub bodies: Vec<BodyId>,
+    /// Centroid of the first body.
+    pub centroid: glam::DVec3,
+}
+
+pub fn bom(scene: &Scene, doc: &Document) -> Vec<BomRow> {
+    let mut rows: Vec<BomRow> = Vec::new();
+    let mut areas: Vec<f64> = Vec::new();
+    for b in scene.bodies.iter().filter(|b| b.visible) {
+        let SceneBodyKind::Solid { mass: Some(m), .. } = &b.kind else { continue };
+        let material = doc.body_materials.get(&b.id).cloned().unwrap_or_default();
+        let same = |r: &BomRow, a: f64| r.material == material && (r.volume - m.volume).abs() <= 1e-6 * m.volume.abs().max(1.0) && (a - m.area).abs() <= 1e-6 * m.area.max(1.0);
+        if let Some(i) = rows.iter().zip(&areas).position(|(r, a)| same(r, *a)) {
+            rows[i].qty += 1;
+            rows[i].bodies.push(b.id);
+            continue;
+        }
+        let mass_g = construct_model::material::by_name(&material).map(|mt| construct_model::material::mass_g(m.volume, mt.density));
+        rows.push(BomRow {
+            item: rows.len() as u32 + 1,
+            name: b.name.clone(),
+            material,
+            qty: 1,
+            volume: m.volume,
+            mass_g,
+            bodies: vec![b.id],
+            centroid: m.centroid,
+        });
+        areas.push(m.area);
+    }
+    rows
+}
+
+/// The BOM as CSV (RFC 4180 quoting).
+pub fn bom_csv(rows: &[BomRow]) -> String {
+    let q = |s: &str| if s.contains([',', '"', '\n']) { format!("\"{}\"", s.replace('"', "\"\"")) } else { s.to_string() };
+    let mut o = String::from("item,name,material,qty,volume_mm3,mass_g,bodies\n");
+    for r in rows {
+        o += &format!(
+            "{},{},{},{},{:.4},{},{}\n",
+            r.item,
+            q(&r.name),
+            q(&r.material),
+            r.qty,
+            r.volume,
+            r.mass_g.map(|m| format!("{m:.4}")).unwrap_or_default(),
+            q(&r.bodies.iter().map(|b| b.to_string()).collect::<Vec<_>>().join(" "))
+        );
+    }
+    o
+}
+
 /// Projects the visible solids into the standard views and lays them out on a sheet.
 pub fn drawing(engine: &mut Engine, scene: &Scene, spec: &construct_drawing::Spec) -> Result<construct_drawing::Page, String> {
     use construct_drawing::ViewKind;
@@ -388,6 +452,18 @@ pub fn drawing(engine: &mut Engine, scene: &Scene, spec: &construct_drawing::Spe
         views.push((kind, curves));
     }
     construct_drawing::layout(&views, spec)
+}
+
+/// A drawing with a parts list and item balloons from the document's bill of materials.
+pub fn drawing_with_bom(engine: &mut Engine, scene: &Scene, doc: &Document, spec: &construct_drawing::Spec) -> Result<construct_drawing::Page, String> {
+    let rows = bom(scene, doc);
+    let mut spec = spec.clone();
+    spec.parts = rows
+        .iter()
+        .map(|r| construct_drawing::PartRow { item: r.item, name: r.name.clone(), material: r.material.clone(), qty: r.qty, mass_g: r.mass_g })
+        .collect();
+    spec.balloons = rows.iter().map(|r| construct_drawing::Balloon { item: r.item, at: r.centroid }).collect();
+    drawing(engine, scene, &spec)
 }
 
 /// The drawing as file bytes, by extension: .svg, .dxf or .pdf.

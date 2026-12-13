@@ -96,6 +96,40 @@ pub struct Spec {
     pub title: String,
     pub drawn_by: String,
     pub date: String,
+    /// Rows of the parts list, drawn above the title block.
+    #[serde(default)]
+    pub parts: Vec<PartRow>,
+    /// Item balloons on the isometric view, at model points.
+    #[serde(default)]
+    pub balloons: Vec<Balloon>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PartRow {
+    pub item: u32,
+    pub name: String,
+    pub material: String,
+    pub qty: u32,
+    /// Mass of one, in grams.
+    pub mass_g: Option<f64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Balloon {
+    pub item: u32,
+    /// The model point the leader points at.
+    pub at: glam::DVec3,
+}
+
+impl ViewKind {
+    /// Where a model point lands in this view's own 2D coordinates (as the projected curves).
+    pub fn project(self, p: glam::DVec3) -> DVec2 {
+        let (eye, up) = self.camera();
+        let eye = eye.normalize();
+        let right = up.cross(eye).normalize();
+        let y = eye.cross(right);
+        DVec2::new(p.dot(right), p.dot(y))
+    }
 }
 
 impl Default for Spec {
@@ -109,6 +143,8 @@ impl Default for Spec {
             title: "Untitled".into(),
             drawn_by: String::new(),
             date: String::new(),
+            parts: Vec::new(),
+            balloons: Vec::new(),
         }
     }
 }
@@ -199,9 +235,12 @@ pub fn layout(views: &[(ViewKind, Vec<ViewCurve>)], spec: &Spec) -> Result<Page,
     let front = get(ViewKind::Front).ok_or("the front view is empty: nothing to draw")?;
     let ext = |k: ViewKind| get(k).map(|((lo, hi), _)| hi - lo).unwrap_or(DVec2::ZERO);
     let (ef, et, er, ei) = (ext(ViewKind::Front), ext(ViewKind::Top), ext(ViewKind::Right), ext(ViewKind::Iso));
-    // the area for views: the sheet inside the border, above the title block
-    let area_lo = DVec2::new(MARGIN + 5.0, MARGIN + TITLE_H + 5.0);
-    let area = size - DVec2::new(2.0 * MARGIN + 10.0, 2.0 * MARGIN + TITLE_H + 10.0);
+    // the area for views: the sheet inside the border, above the title block (and the parts
+    // list over it)
+    const ROW: f64 = 6.0;
+    let table_h = if spec.parts.is_empty() { 0.0 } else { ROW * (spec.parts.len() + 1) as f64 };
+    let area_lo = DVec2::new(MARGIN + 5.0, MARGIN + TITLE_H + table_h + 5.0);
+    let area = size - DVec2::new(2.0 * MARGIN + 10.0, 2.0 * MARGIN + TITLE_H + table_h + 10.0);
     // grid: [side or iso] columns, [top] rows. Room needed at scale k:
     let need = |k: f64| -> DVec2 {
         let w = (ef.x + er.x.max(0.0) + ei.x.max(0.0)) * k + GAP * 2.0 + if spec.dimensions { 30.0 } else { 0.0 };
@@ -269,8 +308,62 @@ pub fn layout(views: &[(ViewKind, Vec<ViewCurve>)], spec: &Spec) -> Result<Page,
     let right_x = if third { front_lo.x + ef.x * k + GAP } else { front_lo.x - GAP - er.x * k };
     place(ViewKind::Right, DVec2::new(right_x, front_lo.y), &mut items);
     // isometric in the upper right of the area
-    let iso_lo = DVec2::new(area_lo.x + area.x - ei.x * k, area_lo.y + area.y - ei.y * k);
+    // (leaving room around it for balloons)
+    let room = if spec.balloons.is_empty() { 0.0 } else { 20.0 };
+    let iso_lo = DVec2::new(area_lo.x + area.x - ei.x * k - room, area_lo.y + area.y - ei.y * k - room);
     place(ViewKind::Iso, iso_lo, &mut items);
+    // balloons on the isometric view: a leader from the point out to a numbered circle
+    if let Some(((lo, hi), _)) = get(ViewKind::Iso) {
+        let map = |p: DVec2| iso_lo + (p - lo) * k;
+        let centre = map((lo + hi) / 2.0);
+        for b in &spec.balloons {
+            let a = map(ViewKind::Iso.project(b.at));
+            let out = (a - centre).normalize_or(DVec2::new(1.0, 1.0).normalize());
+            let c = a + out * 14.0;
+            let rad = 4.0;
+            items.push(Item::Line { pts: vec![a, c - out * rad], pen: Pen::Thin });
+            items.push(Item::Fill { pts: vec![a + DVec2::new(0.7, 0.0), a + DVec2::new(-0.35, 0.6), a + DVec2::new(-0.35, -0.6)] });
+            let circle: Vec<DVec2> = (0..=24).map(|i| c + DVec2::from_angle(i as f64 / 24.0 * std::f64::consts::TAU) * rad).collect();
+            items.push(Item::Line { pts: circle, pen: Pen::Thin });
+            items.push(Item::Text { at: c - DVec2::new(0.0, 1.2), height: 3.5, text: b.item.to_string(), anchor: Anchor::Middle });
+        }
+    }
+    // the parts list: a table above the title block, header at the bottom, items reading up
+    if !spec.parts.is_empty() {
+        let widths = [14.0, 62.0, 50.0, 14.0, 30.0];
+        let x0 = tb_lo.x;
+        let y0 = MARGIN + TITLE_H;
+        let rows = spec.parts.len() + 1;
+        let top = y0 + ROW * rows as f64;
+        items.push(rect(DVec2::new(x0, y0), DVec2::new(tb_hi.x, top), Pen::Frame));
+        for i in 1..rows {
+            let y = y0 + ROW * i as f64;
+            items.push(Item::Line { pts: vec![DVec2::new(x0, y), DVec2::new(tb_hi.x, y)], pen: Pen::Thin });
+        }
+        let mut x = x0;
+        for w in &widths[..widths.len() - 1] {
+            x += w;
+            items.push(Item::Line { pts: vec![DVec2::new(x, y0), DVec2::new(x, top)], pen: Pen::Thin });
+        }
+        let row_text = |items: &mut Vec<Item>, r: usize, cells: [String; 5]| {
+            let mut x = x0;
+            for (c, w) in cells.into_iter().zip(widths) {
+                // keep text inside its cell: about 0.6 × height per character
+                let max = ((w - 3.0) / (3.0 * 0.6)) as usize;
+                let c = if c.chars().count() > max { c.chars().take(max.saturating_sub(1)).collect::<String>() + "…" } else { c };
+                items.push(Item::Text { at: DVec2::new(x + 1.5, y0 + ROW * r as f64 + 1.8), height: 3.0, text: c, anchor: Anchor::Start });
+                x += w;
+            }
+        };
+        row_text(&mut items, 0, ["ITEM".into(), "NAME".into(), "MATERIAL".into(), "QTY".into(), "MASS g".into()]);
+        for (i, p) in spec.parts.iter().enumerate() {
+            row_text(
+                &mut items,
+                i + 1,
+                [p.item.to_string(), p.name.clone(), p.material.clone(), p.qty.to_string(), p.mass_g.map(|m| format!("{m:.1}")).unwrap_or_default()],
+            );
+        }
+    }
     let _ = front;
     Ok(Page { size, scale: k, items })
 }
@@ -493,6 +586,21 @@ mod tests {
 
     #[test]
     fn writers_are_well_formed() {
+        // a parts list and a balloon: the table sits on the title block, the balloon's leader
+        // starts at the projected point
+        let spec = Spec {
+            parts: vec![PartRow { item: 1, name: "Bracket".into(), material: "Steel".into(), qty: 2, mass_g: Some(12.5) }],
+            balloons: vec![Balloon { item: 1, at: glam::DVec3::ZERO }],
+            ..Spec::default()
+        };
+        let pl = layout(&views(), &spec).unwrap();
+        let texts: Vec<&str> = pl.items.iter().filter_map(|i| if let Item::Text { text, .. } = i { Some(text.as_str()) } else { None }).collect();
+        for t in ["ITEM", "Bracket", "Steel", "2", "12.5", "1"] {
+            assert!(texts.contains(&t), "{t} missing: {texts:?}");
+        }
+        let iso = ViewKind::Iso.project(glam::DVec3::new(1.0, -1.0, 1.0));
+        assert!(iso.length() < 1e-12, "the eye direction projects to the view centre: {iso}");
+        assert!((ViewKind::Front.project(glam::DVec3::new(3.0, 7.0, 5.0)) - DVec2::new(3.0, 5.0)).length() < 1e-12);
         let page = layout(&views(), &Spec { title: "Bracket <A&B>".into(), ..Spec::default() }).unwrap();
         let svg = to_svg(&page);
         assert!(svg.starts_with("<?xml") && svg.trim_end().ends_with("</svg>"));

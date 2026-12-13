@@ -470,7 +470,10 @@ impl App {
         // a private engine: the drawing needs kernel handles, so recompute the document in it
         let own = engine.recompute(&self.doc);
         let _ = scene;
-        match construct_io::drawing(&mut engine, &own, &spec).and_then(|page| construct_io::drawing_bytes(&page, &p)) {
+        // a parts list with balloons once there is more than one part
+        let parts = own.bodies.iter().filter(|b| b.visible && matches!(b.kind, SceneBodyKind::Solid { .. })).count() > 1;
+        let page = if parts { construct_io::drawing_with_bom(&mut engine, &own, &self.doc, &spec) } else { construct_io::drawing(&mut engine, &own, &spec) };
+        match page.and_then(|page| construct_io::drawing_bytes(&page, &p)) {
             Ok(bytes) => match std::fs::write(&p, bytes) {
                 Ok(()) => self.info(&format!("Drawing written to {}", p.display())),
                 Err(e) => self.error(&format!("{}: {e}", p.display())),

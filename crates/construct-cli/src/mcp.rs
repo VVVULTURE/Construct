@@ -139,6 +139,11 @@ impl Server {
                 std::fs::write(&p, &bytes).map_err(|e| format!("{}: {e}", p.display()))?;
                 Ok(format!("wrote {} ({} bytes)", p.display(), bytes.len()))
             }
+            "bom" => {
+                self.scene();
+                let rows = construct_io::bom(self.scene.as_ref().unwrap(), &self.doc);
+                Ok(construct_io::bom_csv(&rows))
+            }
             "list_faces" => {
                 let scene = self.scene();
                 let mut o = String::new();
@@ -253,6 +258,7 @@ fn tools() -> Vec<Value> {
         tool("get_summary", "Parameters, timeline with errors, and bodies with volume, mass and face names.", json!({}), &[]),
         tool("get_document_json", "The whole document as JSON.", json!({}), &[]),
         tool("export", "Export visible bodies by extension: .step .iges .stl .obj .3mf.", json!({ "path": path, "overwrite": ow }), &["path"]),
+        tool("bom", "Bill of materials as CSV: identical visible solids counted together, with material and mass.", json!({}), &[]),
         tool("list_faces", "Face names of every body, for references in commands and studies.", json!({}), &[]),
         tool(
             "run_thermal",

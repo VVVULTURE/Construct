@@ -21,7 +21,7 @@ USAGE:
   construct import <file.construct> <part.step|iges|stl|obj|3mf>
   construct export <file.construct> <out.stl|obj|3mf|step|iges> [--ascii] [--chord MM]
   construct drawing <file.construct> <out.svg|dxf|pdf> [--sheet A4|A3|A2|A1|letter|tabloid]
-                    [--scale 1:2] [--first-angle] [--no-hidden] [--no-dims] [--force]
+                    [--scale 1:2] [--first-angle] [--no-hidden] [--no-dims] [--parts] [--force]
   construct slice <file.construct> <out.gcode> [--layer MM] [--width MM] [--perimeters N] [--infill PCT]
                   [--supports] [--nozzle C] [--bed-temp C] [--bed WxH] [--force]
   construct mill <file.construct> <out.nc> [--tool MM] [--flute MM] [--stepover PCT] [--stepdown MM]
@@ -34,6 +34,7 @@ USAGE:
                   --modes lists the N lowest natural frequencies with the study's supports instead)
   construct thermal <file.construct> [--body f2.0 --temp FACE[,FACE]=C --flow FACE[,FACE]=W
                   --convect FACE[,FACE]=H,AMBIENT --cell MM --material NAME]   (no flags: saved thermal studies)
+  construct bom <file.construct> [--csv out.csv [--force]]   (identical bodies counted together)
   construct bench [N]                                  timed recompute benchmarks
   construct mcp                                        Model Context Protocol server on stdio (for AI agents)
   construct --version
@@ -201,10 +202,41 @@ fn main() -> ExitCode {
             }
             spec.show_hidden = !args.iter().any(|a| a == "--no-hidden");
             spec.dimensions = !args.iter().any(|a| a == "--no-dims");
-            let page = construct_io::drawing(&mut e, &scene, &spec)?;
+            let page = if args.iter().any(|a| a == "--parts") {
+                construct_io::drawing_with_bom(&mut e, &scene, &doc, &spec)?
+            } else {
+                construct_io::drawing(&mut e, &scene, &spec)?
+            };
             let bytes = construct_io::drawing_bytes(&page, Path::new(out))?;
             std::fs::write(out, &bytes).map_err(|e| format!("{out}: {e}"))?;
             println!("wrote {out}: scale {}, {} items", construct_drawing::scale_label(page.scale), page.items.len());
+            Ok(ExitCode::SUCCESS)
+        }
+        "bom" => {
+            let p = args.get(1).ok_or("missing file")?;
+            let doc = load(p)?;
+            let scene = engine().recompute(&doc);
+            let rows = construct_io::bom(&scene, &doc);
+            if let Some(out) = opt(&args, "--csv") {
+                if Path::new(&out).exists() && !args.iter().any(|a| a == "--force") {
+                    return Err(format!("{out} exists; pass --force to replace it"));
+                }
+                std::fs::write(&out, construct_io::bom_csv(&rows)).map_err(|e| format!("{out}: {e}"))?;
+                println!("wrote {out}: {} rows", rows.len());
+            } else {
+                println!("{:<5} {:<20} {:<22} {:>4} {:>14} {:>10}", "item", "name", "material", "qty", "volume mm3", "mass g");
+                for r in &rows {
+                    println!(
+                        "{:<5} {:<20} {:<22} {:>4} {:>14.3} {:>10}",
+                        r.item,
+                        r.name,
+                        if r.material.is_empty() { "-" } else { &r.material },
+                        r.qty,
+                        r.volume,
+                        r.mass_g.map(|m| format!("{m:.2}")).unwrap_or_else(|| "-".into())
+                    );
+                }
+            }
             Ok(ExitCode::SUCCESS)
         }
         "import-sketch" => {
