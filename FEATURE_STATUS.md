@@ -12,9 +12,9 @@ Last updated 2026-12-13, Construct 0.1.0.
 
 ## Summary
 
-* Not started: 98
-* Tested: 39
-* Partially supported: 26
+* Not started: 95
+* Tested: 40
+* Partially supported: 28
 * Implemented: 3
 * Unsupported: 3
 
@@ -181,10 +181,10 @@ Last updated 2026-12-13, Construct 0.1.0.
 |---|---|---|---|---|---|
 | AM-01 | Mesh export for printing | 2 | Essential | **Tested** | STL/3MF/OBJ export at a chosen chord; exports re-import watertight within 0.5 % volume. |
 | AM-02 | Send to external slicer | 2 | Essential | **Partially supported** | Export 3MF/STL for any slicer. No direct hand-off that launches a slicer. |
-| AM-03 | Additive setup, machine and print settings | 5 | Advanced | **Not started** |  |
+| AM-03 | Additive setup, machine and print settings | 5 | Advanced | **Partially supported** | Print settings: layer height, line width, perimeters, top/bottom layers, infill, temperatures, speeds, retraction, bed size and height. No saved printer/material profiles. |
 | AM-04 | Orientation and arrangement | 5 | Advanced | **Not started** | Overhang analysis exists (see Make workspace), orientation tools do not. |
-| AM-05 | Support structures | 5 | Advanced | **Not started** |  |
-| AM-06 | Slicing and FFF toolpaths with G-code | 5 | Advanced | **Not started** | Only a Z section preview; no slicing or G-code. |
+| AM-05 | Support structures | 5 | Advanced | **Partially supported** | Grid supports under overhangs steeper than an angle, with an xy gap (tested). No tree supports, interface layers or blockers. |
+| AM-06 | Slicing and FFF toolpaths with G-code | 5 | Advanced | **Tested** | construct-slice: layers, perimeters (distance-field iso-lines), top/bottom skins, sparse infill, Marlin G-code with retraction, filament and time estimate; tested on a cube (extruded volume within 4 %), a tube (perimeter radii to 0.06 mm) and a T (supports). In the Make workspace and as 'construct slice'. Not validated on a real printer. |
 | AM-07 | SLA/SLS/MJF/binder jet build files | 7 | Optional | **Not started** |  |
 | AM-08 | Metal PBF, eBeam, DED | 7 | Optional | **Not started** |  |
 | AM-09 | Additive process simulation | 7 | Optional | **Not started** |  |

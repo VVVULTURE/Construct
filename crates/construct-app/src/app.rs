@@ -94,6 +94,8 @@ pub struct App {
     show_grid: bool,
     overhang_view: bool,
     overhang_deg: f32,
+    print_settings: construct_slice::Settings,
+    slicing: Option<std::sync::mpsc::Receiver<Result<(String, construct_slice::Stats), String>>>,
     section: Option<f32>,
     log: Vec<(String, bool)>,
     show_params: bool,
@@ -164,6 +166,8 @@ impl App {
             show_grid: true,
             overhang_view: false,
             overhang_deg: 45.0,
+            print_settings: construct_slice::Settings::default(),
+            slicing: None,
             section: None,
             log: vec![(
                 "Welcome to Construct. Start with Sketch or a primitive.".into(),
@@ -2938,11 +2942,68 @@ impl App {
                 self.export(ExportFormat::StlBinary);
             }
         });
-        ui.label(
-            RichText::new("Slicing and G-code are not built in yet: open the 3MF in your slicer.")
-                .weak()
-                .small(),
-        );
+        ui.separator();
+        ui.strong("Slice (FFF, Marlin G-code)");
+        let ps = &mut self.print_settings;
+        ui.add(egui::Slider::new(&mut ps.layer_height, 0.05..=0.4).text("layer height mm"));
+        ui.add(egui::Slider::new(&mut ps.line_width, 0.2..=1.0).text("line width mm"));
+        ui.add(egui::Slider::new(&mut ps.perimeters, 1..=6).text("perimeters"));
+        let mut infill = ps.infill_density * 100.0;
+        if ui.add(egui::Slider::new(&mut infill, 0.0..=100.0).text("infill %")).changed() {
+            ps.infill_density = infill / 100.0;
+        }
+        ui.add(egui::Slider::new(&mut ps.top_layers, 0..=10).text("top layers"));
+        ui.add(egui::Slider::new(&mut ps.bottom_layers, 0..=10).text("bottom layers"));
+        ui.checkbox(&mut ps.supports, "supports");
+        ui.add(egui::Slider::new(&mut ps.nozzle_temp, 150.0..=300.0).text("nozzle °C"));
+        ui.add(egui::Slider::new(&mut ps.bed_temp, 0.0..=120.0).text("bed °C"));
+        ui.horizontal(|ui| {
+            ui.label("bed");
+            ui.add(egui::DragValue::new(&mut ps.bed[0]).suffix(" mm"));
+            ui.label("×");
+            ui.add(egui::DragValue::new(&mut ps.bed[1]).suffix(" mm"));
+        });
+        if let Some(rx) = &self.slicing {
+            ui.horizontal(|ui| {
+                ui.spinner();
+                ui.label("slicing…");
+            });
+            ui.ctx().request_repaint_after(std::time::Duration::from_millis(200));
+            if let Ok(r) = rx.try_recv() {
+                self.slicing = None;
+                match r {
+                    Err(e) => self.error(e),
+                    Ok((g, st)) => self.save_gcode(g, st),
+                }
+            }
+        } else if ui.button("Slice to G-code…").clicked() {
+            let mesh = construct_io::print_mesh(&s);
+            let settings = self.print_settings.clone();
+            let (tx, rx) = std::sync::mpsc::channel();
+            std::thread::spawn(move || {
+                let r = construct_slice::slice(&mesh, &settings).map(|sl| construct_slice::gcode(&sl));
+                let _ = tx.send(r);
+            });
+            self.slicing = Some(rx);
+        }
+    }
+
+    fn save_gcode(&mut self, g: String, st: construct_slice::Stats) {
+        {
+            {
+                {
+                    if let Some(p) = rfd::FileDialog::new().add_filter("G-code", &["gcode"]).set_file_name(format!("{}.gcode", self.doc.meta.name)).save_file() {
+                        match std::fs::write(&p, g) {
+                            Ok(()) => self.info(format!(
+                                "{} layers, {:.2} m filament ({:.1} cm³), about {:.0} min: {}",
+                                st.layers, st.filament_length / 1000.0, st.volume / 1000.0, st.time / 60.0, p.display()
+                            )),
+                            Err(e) => self.error(format!("{}: {e}", p.display())),
+                        }
+                    }
+                }
+            }
+        }
     }
 
     fn params_window(&mut self, ctx: &egui::Context) {

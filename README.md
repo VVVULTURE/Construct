@@ -18,24 +18,39 @@ lists, honestly, which of the 169 researched capabilities exist: most do not yet
 
 * **Parameters and units**: named parameters with expressions (`len / 4 + 2 mm`, `sqrt(a^2+b^2)`)
   and dimension checking. Any dimension or feature field takes an expression.
-* **Sketcher**: lines, rectangles, circles, arcs and points, with 12 geometric constraints and
-  driving dimensions. A Levenberg–Marquardt solver reports degrees of freedom and names conflicting
-  constraints. Points can be dragged, and closed profiles are found automatically.
-* **Solid features**: extrude (one side, symmetric or two sides), revolve, box, cylinder, sphere,
-  cone, torus, fillet, chamfer, shell, combine (join/cut/intersect), move/rotate, mirror,
-  linear/circular pattern, and offset construction planes.
+* **Sketcher**: lines, rectangles (corner and centre), circles (centre and 3-point), arcs
+  (centre and 3-point), polygons, slots and points, with 12 geometric constraints and driving
+  dimensions. Fillet, chamfer, trim, break, offset, mirror and rectangular/circular pattern tools.
+  A Levenberg–Marquardt solver reports degrees of freedom and names conflicting constraints.
+* **Solid features**: extrude (one side, symmetric, two sides or up to a face, with taper),
+  revolve, loft, sweep, coil, thread, hole (simple, counterbore, countersink), rib, pipe, box,
+  cylinder, sphere, cone, torus, fillet, chamfer, shell, draft, press-pull, delete face, split,
+  scale, combine, move/rotate, mirror and linear/circular pattern.
+* **Construction geometry**: planes (offset, three points, at an angle, midplane) and axes
+  (two points, along an edge, where two planes meet).
+* **Sheet metal**: contour flange from an open sketch chain, and unfold to a flat pattern with a
+  K-factor.
 * **Parametric timeline**: suppress, roll back, reorder and delete with dependents. Recompute is
   incremental, and a failed feature reports its error without breaking the rest.
 * **Stable references**: faces and edges are named from how they were made (`f2:s13&f2:s14` is the
   edge between the sides from sketch curves 13 and 14 of feature 2). A fillet therefore stays on
   its edge when upstream dimensions change.
+* **Materials**: 23 physical materials; mass, centre of mass and inertia tensor.
+* **Drawings**: front/top/right/iso views with hidden lines, automatic scale, overall dimensions and
+  a title block, to PDF, SVG or DXF.
 * **Files**:
   * `.construct` native format, with atomic save and a backup.
-  * STEP import/export (exact B-rep).
+  * STEP and IGES import/export (exact B-rep).
   * STL, OBJ and 3MF import/export.
-* **3D printing**: watertightness and orientation checks, overhang analysis and colouring, a layer
-  section preview, and 3MF/STL export at a chosen tolerance.
-* **Headless CLI**: the same engine as the app, for scripts and CI.
+* **3D printing**: watertightness and orientation checks, overhang analysis, a layer preview, and a
+  built-in FFF slicer (perimeters, skins, infill, supports) that writes Marlin G-code.
+* **Headless CLI**: the same engine as the app, for scripts and CI (`construct slice`,
+  `construct drawing`, `construct export` and more).
+* **MCP server**: `construct mcp` lets AI assistants build and edit models through the same
+  command layer as the app.
+
+None of this has been checked against Autodesk Fusion yet; see FEATURE_STATUS.md for what is
+tested and how.
 
 ## Install
 
@@ -89,7 +104,9 @@ Try the example: `construct new bracket.construct`, then
 | `construct-kernel-ogeom` | the kernel backend on [ogeom](https://crates.io/crates/ogeom) |
 | `construct-model` | document, features, persistent naming, recompute engine, commands, undo |
 | `construct-mesh` | triangle meshes: STL/OBJ, analysis, repair, sections |
-| `construct-io` | `.construct` archives, 3MF, export, import |
+| `construct-io` | `.construct` archives, 3MF, export, import, drawings |
+| `construct-drawing` | 2D drawing sheets: layout, PDF/SVG/DXF writers |
+| `construct-slice` | FFF slicer and G-code |
 | `construct-cli` | the `construct` command-line tool |
 | `construct-app` | the desktop app (egui + wgpu) |
 

@@ -400,3 +400,7 @@ pub fn drawing_bytes(page: &construct_drawing::Page, path: &Path) -> Result<Vec<
     }
 }
 
+/// The visible bodies as one mesh (mm), for slicing.
+pub fn print_mesh(scene: &Scene) -> TriMesh {
+    merged(&scene_meshes(scene, None, true))
+}

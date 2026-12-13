@@ -22,6 +22,8 @@ USAGE:
   construct export <file.construct> <out.stl|obj|3mf|step|iges> [--ascii] [--chord MM]
   construct drawing <file.construct> <out.svg|dxf|pdf> [--sheet A4|A3|A2|A1|letter|tabloid]
                     [--scale 1:2] [--first-angle] [--no-hidden] [--no-dims] [--force]
+  construct slice <file.construct> <out.gcode> [--layer MM] [--width MM] [--perimeters N] [--infill PCT]
+                  [--supports] [--nozzle C] [--bed-temp C] [--bed WxH] [--force]
   construct bench [N]                                  timed recompute benchmarks
   construct mcp                                        Model Context Protocol server on stdio (for AI agents)
   construct --version
@@ -192,6 +194,45 @@ fn main() -> ExitCode {
             let bytes = construct_io::drawing_bytes(&page, Path::new(out))?;
             std::fs::write(out, &bytes).map_err(|e| format!("{out}: {e}"))?;
             println!("wrote {out}: scale {}, {} items", construct_drawing::scale_label(page.scale), page.items.len());
+            Ok(ExitCode::SUCCESS)
+        }
+        "slice" => {
+            let p = args.get(1).ok_or("missing file")?;
+            let out = args.get(2).ok_or("missing output .gcode")?;
+            if Path::new(out).exists() && !args.iter().any(|a| a == "--force") {
+                return Err(format!("{out} exists; pass --force to replace it"));
+            }
+            let mut s = construct_slice::Settings::default();
+            let num = |name: &str| -> Result<Option<f64>, String> {
+                opt(&args, name).map(|v| v.parse::<f64>().map_err(|_| format!("{name}: not a number: {v}"))).transpose()
+            };
+            if let Some(v) = num("--layer")? { s.layer_height = v; s.first_layer_height = v.max(0.2); }
+            if let Some(v) = num("--width")? { s.line_width = v; }
+            if let Some(v) = num("--perimeters")? { s.perimeters = v as usize; }
+            if let Some(v) = num("--infill")? { s.infill_density = v / 100.0; }
+            if let Some(v) = num("--nozzle")? { s.nozzle_temp = v; }
+            if let Some(v) = num("--bed-temp")? { s.bed_temp = v; }
+            if let Some(b) = opt(&args, "--bed") {
+                let (w, h) = b.split_once('x').ok_or("--bed is like 220x220")?;
+                s.bed = [w.parse().map_err(|_| "bad --bed")?, h.parse().map_err(|_| "bad --bed")?];
+            }
+            s.supports = args.iter().any(|a| a == "--supports");
+            let doc = load(p)?;
+            let mut e = engine();
+            let scene = e.recompute(&doc);
+            if scene.errors() > 0 {
+                return Err("the document has feature errors; fix them before slicing".into());
+            }
+            let sl = construct_slice::slice(&construct_io::print_mesh(&scene), &s)?;
+            let (g, st) = construct_slice::gcode(&sl);
+            std::fs::write(out, g).map_err(|e| format!("{out}: {e}"))?;
+            println!(
+                "wrote {out}: {} layers, {:.2} m of filament ({:.2} cm3), about {:.0} min",
+                st.layers,
+                st.filament_length / 1000.0,
+                st.volume / 1000.0,
+                st.time / 60.0
+            );
             Ok(ExitCode::SUCCESS)
         }
         "mcp" => {
