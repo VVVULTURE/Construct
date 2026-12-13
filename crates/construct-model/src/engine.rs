@@ -49,6 +49,7 @@ struct State {
     sketches: BTreeMap<FeatureId, Arc<SolvedSketch>>,
     planes: BTreeMap<FeatureId, Frame3>,
     axes: BTreeMap<FeatureId, (DVec3, DVec3)>,
+    joints: BTreeMap<FeatureId, (DVec3, DVec3)>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -104,6 +105,8 @@ pub struct Scene {
     pub sketches: BTreeMap<FeatureId, Arc<SolvedSketch>>,
     pub planes: BTreeMap<FeatureId, Frame3>,
     pub axes: BTreeMap<FeatureId, (DVec3, DVec3)>,
+    /// Joint origins and axes, for display.
+    pub joints: BTreeMap<FeatureId, (DVec3, DVec3)>,
     pub status: BTreeMap<FeatureId, FeatureStatus>,
     pub params: Evaluated,
     pub stats: RecomputeStats,
@@ -311,6 +314,7 @@ impl Engine {
         scene.sketches = state.sketches.clone();
         scene.planes = state.planes.clone();
         scene.axes = state.axes.clone();
+        scene.joints = state.joints.clone();
         self.build_bodies(doc, &state, &mut scene);
         self.last = state;
         stats.millis = t0.elapsed().as_secs_f64() * 1000.0;
@@ -422,6 +426,38 @@ impl Engine {
         ev.eval_field(t, Dim::ANGLE)
             .map_err(|e| format!("'{t}': {e}"))
     }
+    /// A joint origin as a frame: origin, x, and z = x × y along the attachment's normal.
+    fn joint_frame(&mut self, o: &JointOrigin, st: &State, ev: &Evaluated, status: &mut FeatureStatus) -> FResult<Frame3> {
+        match o {
+            JointOrigin::Point(p) => Ok(Frame3 { origin: Self::point3(ev, p)?, x: DVec3::X, y: DVec3::Y }),
+            JointOrigin::Face(f) => {
+                let h = self.face(st, f, status)?;
+                let fi = self.kernel.face_info(h).map_err(ke)?;
+                if fi.kind != construct_geom::SurfaceKind::Plane {
+                    return Err("a joint attaches to a planar face or a circular edge".into());
+                }
+                let fr = face_frame(fi.centroid, fi.normal);
+                Ok(Frame3 { origin: fi.centroid, ..fr })
+            }
+            JointOrigin::Circle(e) => {
+                let h = self.edge(st, e, status)?;
+                let info = self.kernel.edge_info(h).map_err(ke)?;
+                let (c, mut axis, _) = info.circle.ok_or("a joint attaches to a planar face or a circular edge")?;
+                // point the axis out of the material: along the normal of the planar face it bounds
+                let bh = st.bodies.get(&e.body).ok_or_else(|| format!("body {} is not available", e.body))?.h;
+                for fh in self.kernel.edge_faces(bh, h).map_err(ke)? {
+                    let fi = self.kernel.face_info(fh).map_err(ke)?;
+                    if fi.kind == construct_geom::SurfaceKind::Plane && fi.normal.cross(axis).length() < 1e-6 {
+                        axis = fi.normal.normalize();
+                        break;
+                    }
+                }
+                let fr = face_frame(c, axis);
+                Ok(Frame3 { origin: c, ..fr })
+            }
+        }
+    }
+
     fn point3(ev: &Evaluated, p: &[String; 3]) -> FResult<DVec3> {
         Ok(DVec3::new(Self::len(ev, &p[0])?, Self::len(ev, &p[1])?, Self::len(ev, &p[2])?))
     }
@@ -1395,6 +1431,44 @@ impl Engine {
                 let out = self.kernel.sweep(&pf, &[region], &ps.frame, &segs).map_err(ke)?;
                 let names = self.name(fid, &out, vec![])?;
                 self.apply_op(st, fid, *op, out, names, targets, status)?;
+            }
+            FeatureKind::Joint { moving, on_moving, target, kind, angle, offset, slide, tilt, flip } => {
+                let opt = |t: &str, ang: bool| -> FResult<f64> {
+                    if t.trim().is_empty() {
+                        Ok(0.0)
+                    } else if ang {
+                        Self::ang(ev, t)
+                    } else {
+                        Self::len(ev, t)
+                    }
+                };
+                let fm = self.joint_frame(on_moving, st, ev, status)?;
+                let ft = self.joint_frame(target, st, ev, status)?;
+                let (a, d) = (opt(angle, true)?, opt(offset, false)?);
+                let (sx, sy) = (opt(&slide[0], false)?, opt(&slide[1], false)?);
+                let tl = opt(tilt, true)?;
+                // which motions each kind allows
+                let (a, d, sx, sy, tl) = match kind {
+                    JointKind::Rigid => (a, d, 0.0, 0.0, 0.0),
+                    JointKind::Revolute => (a, d, 0.0, 0.0, 0.0),
+                    JointKind::Slider => (a, d, 0.0, 0.0, 0.0),
+                    JointKind::Cylindrical => (a, d, 0.0, 0.0, 0.0),
+                    JointKind::Planar => (a, d, sx, sy, 0.0),
+                    JointKind::Ball => (a, d, 0.0, 0.0, tl),
+                };
+                let mat = |f: &Frame3| {
+                    let z = f.z().normalize();
+                    let x = f.x.normalize();
+                    DMat4::from_cols(x.extend(0.0), z.cross(x).extend(0.0), z.extend(0.0), f.origin.extend(1.0))
+                };
+                let mate = if *flip { DMat4::IDENTITY } else { DMat4::from_rotation_x(std::f64::consts::PI) };
+                let motion = DMat4::from_translation(DVec3::new(sx, sy, d)) * DMat4::from_rotation_z(a) * DMat4::from_rotation_x(tl);
+                let m = mat(&ft) * motion * mate * mat(&fm).inverse();
+                let b = st.bodies.get(moving).ok_or_else(|| format!("body {moving} is not available"))?.clone();
+                let out = self.kernel.transform(b.h, &m).map_err(ke)?;
+                let names = self.name(fid, &out, vec![&b.names])?;
+                st.bodies.insert(*moving, BodyState { h: out.body, names });
+                st.joints.insert(fid, (ft.origin, ft.z().normalize()));
             }
             FeatureKind::Thicken { faces, thickness, symmetric, op, targets } => {
                 if faces.is_empty() {

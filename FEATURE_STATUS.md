@@ -12,9 +12,9 @@ Last updated 2026-12-13, Construct 0.1.0.
 
 ## Summary
 
-* Not started: 84
+* Not started: 82
 * Tested: 45
-* Partially supported: 34
+* Partially supported: 36
 * Implemented: 3
 * Unsupported: 3
 
@@ -149,9 +149,9 @@ Last updated 2026-12-13, Construct 0.1.0.
 
 | ID | Feature | Research stage | Priority | Status | Notes |
 |---|---|---|---|---|---|
-| AS-01 | Joints and as-built joints | 3 | Essential | **Not started** |  |
+| AS-01 | Joints and as-built joints | 3 | Essential | **Partially supported** | Joint feature between bodies: rigid, revolute, slider, cylindrical, planar and ball, attached at planar-face centroids or circular-edge centres (axis out of the material), mate or align, with angle/offset/slide/tilt values that are parameters (tested: rigid seat, 45 deg revolute + offset, pin seated in a hole with zero interference). Bodies, not components; joints place bodies in timeline order, they are not solved as a mechanism; no as-built joints. |
 | AS-02 | Assembly constraints | 3 | Essential | **Not started** |  |
-| AS-03 | Joint limits, rest positions, rigid groups | 3 | Essential | **Not started** |  |
+| AS-03 | Joint limits, rest positions, rigid groups | 3 | Essential | **Partially supported** | Joint motion values are expressions, so they can be driven by parameters. No limits, rest positions or rigid groups. |
 | AS-04 | Motion links and motion study | 4 | Important | **Not started** |  |
 | AS-05 | Contact sets | 4 | Advanced | **Not started** |  |
 | AS-06 | Interference and clearance | 3 | Important | **Tested** | Interference between every pair of bodies (shared volume by boolean intersection, after a box prefilter) and clearance below a gap with the nearest points (tested: 200 mm3 overlap, 3 mm gap, far body skipped). Bodies, not components: there are no components yet. App inspector and 'construct interference'. |

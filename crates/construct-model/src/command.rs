@@ -491,6 +491,17 @@ fn for_each_expr_mut(kind: &mut FeatureKind, f: &mut dyn FnMut(&mut String)) {
         }
         FeatureKind::Unfold { k_factor, .. } => f(k_factor),
         FeatureKind::Thicken { thickness, .. } => f(thickness),
+        FeatureKind::Joint { on_moving, target, angle, offset, slide, tilt, .. } => {
+            for o in [on_moving, target] {
+                if let JointOrigin::Point(p) = o {
+                    p.iter_mut().for_each(&mut *f);
+                }
+            }
+            f(angle);
+            f(offset);
+            slide.iter_mut().for_each(&mut *f);
+            f(tilt);
+        }
         FeatureKind::OffsetBody { distance, .. } => f(distance),
         FeatureKind::Text { position, height, stroke, depth, .. } => {
             position.iter_mut().for_each(&mut *f);

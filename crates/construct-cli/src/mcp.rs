@@ -81,7 +81,7 @@ impl Server {
                 "Commands are JSON objects tagged by \"cmd\" (snake_case), applied in order and atomically.\n\
                  Lengths are expressions with units (\"10 mm\", \"len/2\"); angles take \"deg\".\n\
                  Feature kinds include Sketch, Extrude, Revolve, Primitive, Fillet, Chamfer, Shell, Combine, Move, Mirror, Pattern, \
-                 ConstructionPlane, ConstructionPlaneBy, ConstructionAxis, Hole, (a Sketch may carry projected: [{{\"Face\": FaceRef}} or {{\"Edge\": EdgeRef}}]), Draft, Loft, Sweep, Coil, Thread, PressPull, DeleteFace, Split, Scale, Rib, Pipe, Thicken, OffsetBody, Text, ContourFlange, Unfold.\n\
+                 ConstructionPlane, ConstructionPlaneBy, ConstructionAxis, Joint, Hole, (a Sketch may carry projected: [{{\"Face\": FaceRef}} or {{\"Edge\": EdgeRef}}]), Draft, Loft, Sweep, Coil, Thread, PressPull, DeleteFace, Split, Scale, Rib, Pipe, Thicken, OffsetBody, Text, ContourFlange, Unfold.\n\
                  Body ids are [feature id, index]; faces are referred to by stable names (e.g. \"f3:+z\") listed by get_summary.\n\
                  A full working example (an angle bracket):\n{EXAMPLE}"
             )),

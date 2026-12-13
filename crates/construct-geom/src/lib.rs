@@ -184,6 +184,9 @@ pub struct FaceInfo {
     pub area: f64,
     /// Axis origin, direction and radius for cylinders/cones/spheres/tori.
     pub axis: Option<(DVec3, DVec3, f64)>,
+    /// Area centroid.
+    #[serde(default)]
+    pub centroid: DVec3,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -200,6 +203,9 @@ pub struct EdgeInfo {
     pub end: DVec3,
     pub mid: DVec3,
     pub length: f64,
+    /// Centre, unit axis and radius of a circular edge.
+    #[serde(default)]
+    pub circle: Option<(DVec3, DVec3, f64)>,
 }
 
 /// A bend of a flat pattern: its angle, inner radius, and the two tangent lines where the bend

@@ -107,6 +107,37 @@ pub enum AxisRef {
     Construction(FeatureId),
 }
 
+/// Where a joint attaches: a frame on a body (or in space).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum JointOrigin {
+    /// The centroid of a planar face, z along its outward normal.
+    Face(FaceRef),
+    /// The centre of a circular edge, z along its axis pointing out of the material.
+    Circle(EdgeRef),
+    /// A point in space, z up.
+    Point([String; 3]),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum JointKind {
+    #[default]
+    Rigid,
+    /// Turns about the joint's z: `angle` is its motion.
+    Revolute,
+    /// Slides along z: `offset` is its motion.
+    Slider,
+    /// Turns and slides about/along z.
+    Cylindrical,
+    /// Slides in the xy plane and turns about z.
+    Planar,
+    /// Turns about the joint point.
+    Ball,
+}
+
+impl JointKind {
+    pub const ALL: [JointKind; 6] = [JointKind::Rigid, JointKind::Revolute, JointKind::Slider, JointKind::Cylindrical, JointKind::Planar, JointKind::Ball];
+}
+
 /// Geometry projected into a sketch.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum ProjectRef {
@@ -424,6 +455,26 @@ pub enum FeatureKind {
         flip: bool,
     },
     /// A tube swept along sketch curves (Pipe): round, optionally hollow.
+    /// Places a body by joining a frame on it to a frame on another body (or in space), then
+    /// sets the joint's motion values. Faces mate (normals opposed) unless `flip`.
+    Joint {
+        moving: BodyId,
+        on_moving: JointOrigin,
+        target: JointOrigin,
+        kind: JointKind,
+        /// Turn about the joint's z (revolute, cylindrical, planar, ball; a fixed turn for rigid).
+        angle: String,
+        /// Move along the joint's z (slider, cylindrical; a fixed gap for rigid).
+        offset: String,
+        /// Planar joints: slide in the joint's x and y.
+        #[serde(default)]
+        slide: [String; 2],
+        /// Ball joints: tilt about the joint's x after turning about z.
+        #[serde(default)]
+        tilt: String,
+        #[serde(default)]
+        flip: bool,
+    },
     /// A solid from faces thickened along their normals.
     Thicken {
         faces: Vec<FaceRef>,
@@ -540,6 +591,7 @@ impl FeatureKind {
             FeatureKind::Unfold { .. } => "Unfold",
             FeatureKind::Pipe { .. } => "Pipe",
             FeatureKind::Thicken { .. } => "Thicken",
+            FeatureKind::Joint { .. } => "Joint",
             FeatureKind::OffsetBody { .. } => "Offset body",
             FeatureKind::Text { .. } => "Text",
             FeatureKind::ImportStep { .. } => "Import STEP",
@@ -611,6 +663,15 @@ impl FeatureKind {
             FeatureKind::ContourFlange { thickness, bend_radius, width, .. } => v.extend([thickness.as_str(), bend_radius, width]),
             FeatureKind::Unfold { k_factor, .. } => v.push(k_factor),
             FeatureKind::Thicken { thickness, .. } => v.push(thickness),
+            FeatureKind::Joint { on_moving, target, angle, offset, slide, tilt, .. } => {
+                for o in [on_moving, target] {
+                    if let JointOrigin::Point(p) = o {
+                        v.extend(p.iter().map(|s| s.as_str()));
+                    }
+                }
+                // the motion values are optional: empty means zero
+                v.extend([angle.as_str(), offset.as_str(), slide[0].as_str(), slide[1].as_str(), tilt.as_str()].into_iter().filter(|e| !e.trim().is_empty()));
+            }
             FeatureKind::OffsetBody { distance, .. } => v.push(distance),
             FeatureKind::Text { position, height, stroke, depth, .. } => {
                 v.extend(position.iter().map(|s| s.as_str()));
@@ -800,6 +861,20 @@ impl FeatureKind {
             }
             FeatureKind::Unfold { face, .. } => {
                 d.insert(face.body.0);
+            }
+            FeatureKind::Joint { moving, on_moving, target, .. } => {
+                d.insert(moving.0);
+                for o in [on_moving, target] {
+                    match o {
+                        JointOrigin::Face(f) => {
+                            d.insert(f.body.0);
+                        }
+                        JointOrigin::Circle(e) => {
+                            d.insert(e.body.0);
+                        }
+                        JointOrigin::Point(_) => {}
+                    }
+                }
             }
             FeatureKind::Thicken { faces, targets, .. } => {
                 d.extend(faces.iter().map(|f| f.body.0));

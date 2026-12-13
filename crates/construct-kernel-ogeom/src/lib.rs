@@ -767,12 +767,27 @@ impl KernelSession for OgeomSession {
             }
             _ => CurveKind::Other,
         };
+        // a circle's centre and axis from three of its (world) points
+        let circle = if kind == CurveKind::Circle && pts.len() >= 4 {
+            let n = pts.len() - 1;
+            let (a, b, c) = (pts[0], pts[n / 3], pts[2 * n / 3]);
+            let (ab, ac) = (b - a, c - a);
+            let nrm = ab.cross(ac);
+            let l2 = nrm.length_squared();
+            (l2 > 1e-24).then(|| {
+                let centre = a + (nrm.cross(ab) * ac.length_squared() + ac.cross(nrm) * ab.length_squared()) / (2.0 * l2);
+                (centre, nrm.normalize(), (a - centre).length())
+            })
+        } else {
+            None
+        };
         Ok(EdgeInfo {
             kind,
             start: pts[0],
             end: *pts.last().unwrap(),
             mid,
             length,
+            circle,
         })
     }
 
@@ -1260,9 +1275,9 @@ fn view_curves(d: &ogeom::hlr::Drawing) -> Vec<ViewCurve> {
 
 fn face_info_of(model: &Model, f: &Shape) -> KResult<FaceInfo> {
     let (pt, n) = ogeom::algo::face_normal(model, f, T).map_err(err)?;
-    let area = ogeom::algo::surface_properties(model, f, Deflection::default(), T)
-        .map(|m| m.mass)
-        .unwrap_or(0.0);
+    let sp = ogeom::algo::surface_properties(model, f, Deflection::default(), T).ok();
+    let area = sp.as_ref().map(|m| m.mass).unwrap_or(0.0);
+    let centroid = sp.as_ref().map(|m| g(m.centre)).unwrap_or(g(pt));
     let data = model
         .node(f)
         .and_then(|n| n.data().as_face().cloned())
@@ -1294,6 +1309,7 @@ fn face_info_of(model: &Model, f: &Shape) -> KResult<FaceInfo> {
         },
         area,
         axis,
+        centroid,
     })
 }
 

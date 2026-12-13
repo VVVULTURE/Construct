@@ -1233,3 +1233,110 @@ fn projected_face_outline_is_associative() {
     let back: Document = serde_json::from_str(&json).unwrap();
     assert_eq!(back, doc);
 }
+
+/// The name of a body's circular edge lying in the plane z = z0 (from the display polylines).
+fn circle_edge_at(sc: &engine::Scene, id: BodyId, z0: f32) -> String {
+    let b = sc.body(id).unwrap();
+    for (i, (_, pts)) in b.mesh.edges.iter().enumerate() {
+        if pts.len() > 8 && pts.iter().all(|p| (p[2] - z0).abs() < 1e-4) {
+            return b.edge_names[i].clone();
+        }
+    }
+    panic!("no circular edge at z = {z0}");
+}
+
+#[test]
+fn joints_place_and_move_bodies() {
+    let mut doc = Document::new("joints");
+    let mut h = History::new();
+    // a 20×20×5 plate at x = 50 with a Ø6 hole through its middle, and a 10 mm cube
+    let plate = add(&mut doc, &mut h, bx("20", "20", "5", ["50", "0", "0"]));
+    add(
+        &mut doc,
+        &mut h,
+        FeatureKind::Primitive {
+            kind: PrimitiveKind::Cylinder { radius: "3".into(), height: "5".into() },
+            plane: PlaneRef::Origin(OriginPlane::XY),
+            origin: ["60".into(), "10".into(), "0".into()],
+            op: BodyOp::Cut,
+            targets: vec![BodyId(plate, 0)],
+        },
+    );
+    let cube = add(&mut doc, &mut h, bx("10", "10", "10", ["0", "0", "0"]));
+    let face = |b: FeatureId, n: &str| JointOrigin::Face(FaceRef { body: BodyId(b, 0), name: format!("{b}:{n}"), hint: None });
+    let j = add(
+        &mut doc,
+        &mut h,
+        FeatureKind::Joint {
+            moving: BodyId(cube, 0),
+            on_moving: face(cube, "-z"),
+            target: face(plate, "+z"),
+            kind: JointKind::Rigid,
+            angle: String::new(),
+            offset: String::new(),
+            slide: Default::default(),
+            tilt: String::new(),
+            flip: false,
+        },
+    );
+    let mut eng = engine();
+    let sc = eng.recompute(&doc);
+    assert_eq!(sc.errors(), 0, "{:?}", sc.status);
+    let close = |a: glam::DVec3, b: glam::DVec3| (a - b).length() < 1e-6;
+    let m = solid(&sc, BodyId(cube, 0));
+    // the cube sits centred on the plate's top: the plate's face centroid is pulled off-centre
+    // by nothing (the hole is in the middle), so the cube spans x 55..65, y 5..15, z 5..15
+    assert!(close(m.bbox_min, glam::DVec3::new(55.0, 5.0, 5.0)) && close(m.bbox_max, glam::DVec3::new(65.0, 15.0, 15.0)), "{:?} {:?}", m.bbox_min, m.bbox_max);
+    // a revolute joint turned 45° and lifted 3: the corners reach 5√2 from the axis
+    if let FeatureKind::Joint { kind, angle, offset, .. } = &mut doc.features.iter_mut().find(|f| f.id == j).unwrap().kind {
+        *kind = JointKind::Revolute;
+        *angle = "45 deg".into();
+        *offset = "3".into();
+    }
+    let sc = eng.recompute(&doc);
+    assert_eq!(sc.errors(), 0, "{:?}", sc.status);
+    let m = solid(&sc, BodyId(cube, 0));
+    let r = 5.0 * 2f64.sqrt();
+    assert!(close(m.bbox_min, glam::DVec3::new(60.0 - r, 10.0 - r, 8.0)) && close(m.bbox_max, glam::DVec3::new(60.0 + r, 10.0 + r, 18.0)), "{:?} {:?}", m.bbox_min, m.bbox_max);
+    assert!((m.volume - 1000.0).abs() < 1e-6);
+
+    // a Ø6 pin, 10 long, seated in the hole by its bottom edge on the hole's top rim, pushed
+    // 5 down so it passes through the plate
+    let pin = add(
+        &mut doc,
+        &mut h,
+        FeatureKind::Primitive {
+            kind: PrimitiveKind::Cylinder { radius: "3".into(), height: "10".into() },
+            plane: PlaneRef::Origin(OriginPlane::XY),
+            origin: ["-40".into(), "0".into(), "0".into()],
+            op: BodyOp::NewBody,
+            targets: vec![],
+        },
+    );
+    let sc = eng.recompute(&doc);
+    let pin_edge = circle_edge_at(&sc, BodyId(pin, 0), 0.0);
+    let rim = circle_edge_at(&sc, BodyId(plate, 0), 5.0);
+    add(
+        &mut doc,
+        &mut h,
+        FeatureKind::Joint {
+            moving: BodyId(pin, 0),
+            on_moving: JointOrigin::Circle(EdgeRef { body: BodyId(pin, 0), name: pin_edge, hint: None }),
+            target: JointOrigin::Circle(EdgeRef { body: BodyId(plate, 0), name: rim, hint: None }),
+            kind: JointKind::Cylindrical,
+            angle: String::new(),
+            offset: "-5".into(),
+            slide: Default::default(),
+            tilt: String::new(),
+            flip: false,
+        },
+    );
+    let sc = eng.recompute(&doc);
+    assert_eq!(sc.errors(), 0, "{:?}", sc.status);
+    let m = solid(&sc, BodyId(pin, 0));
+    assert!((m.centroid.truncate() - glam::DVec2::new(60.0, 10.0)).length() < 1e-6, "{:?}", m.centroid);
+    assert!((m.bbox_min.z - 0.0).abs() < 1e-6 && (m.bbox_max.z - 10.0).abs() < 1e-6, "{:?} {:?}", m.bbox_min, m.bbox_max);
+    // the pin fills the hole exactly: no overlap with the plate
+    let hits = eng.interference(&[BodyId(pin, 0), BodyId(plate, 0)], 0.0).unwrap();
+    assert!(hits.is_empty(), "{hits:?}");
+}

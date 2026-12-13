@@ -51,6 +51,10 @@ enum Field {
     Face,
     /// One body (split).
     Body,
+    /// A joint's origin on the moving body (a planar face or circular edge).
+    JointA,
+    /// A joint's origin on the other body.
+    JointB,
 }
 
 struct Dialog {
@@ -760,6 +764,26 @@ impl App {
                 FeatureKind::Draft { faces: self.sel_faces(), plane: PlaneRef::Origin(OriginPlane::XY), angle: "3 deg".into(), flip: false },
                 Field::Faces,
             ),
+            "joint" => {
+                let moving = self.sel_bodies().first().copied().or_else(|| self.sel_faces().first().map(|f| f.body));
+                match moving {
+                    Some(b) => self.open_dialog(
+                        FeatureKind::Joint {
+                            moving: b,
+                            on_moving: JointOrigin::Point(z3()),
+                            target: JointOrigin::Point(z3()),
+                            kind: JointKind::Rigid,
+                            angle: String::new(),
+                            offset: String::new(),
+                            slide: Default::default(),
+                            tilt: String::new(),
+                            flip: false,
+                        },
+                        Field::JointA,
+                    ),
+                    None => self.error("Select the body to move first."),
+                }
+            }
             "thicken" => self.open_dialog(
                 FeatureKind::Thicken { faces: self.sel_faces(), thickness: "2 mm".into(), symmetric: false, op: BodyOp::NewBody, targets: vec![] },
                 Field::Faces,
@@ -1306,6 +1330,18 @@ impl App {
                     toggle(bodies, b);
                 }
             }
+            (FeatureKind::Joint { on_moving: o, .. }, Field::JointA) | (FeatureKind::Joint { target: o, .. }, Field::JointB) => {
+                match sel {
+                    Some(Sel::Face { body, name, hint }) => *o = JointOrigin::Face(FaceRef { body, name, hint: Some(hint) }),
+                    Some(Sel::Edge { body, name, hint }) => *o = JointOrigin::Circle(EdgeRef { body, name, hint: Some(hint) }),
+                    _ => {}
+                }
+            }
+            (FeatureKind::Joint { moving: body, .. }, Field::Body) => {
+                if let Some(b) = body_of(&sel) {
+                    *body = b;
+                }
+            }
             (FeatureKind::Split { body, .. } | FeatureKind::Rib { body, .. } | FeatureKind::OffsetBody { body, .. }, Field::Body) => {
                 if let Some(b) = body_of(&sel) {
                     *body = b;
@@ -1435,7 +1471,7 @@ impl App {
                 let s = self.scene.as_ref()?;
                 let edge_first = matches!(
                     self.dialog.as_ref().map(|d| d.field),
-                    Some(Field::Edges | Field::AxisEdge)
+                    Some(Field::Edges | Field::AxisEdge | Field::JointA | Field::JointB)
                 ) || self.dialog.is_none();
                 let e = if edge_first {
                     pick::pick_edge(s, &self.cam, lp, size, 6.0)
@@ -1841,6 +1877,12 @@ impl App {
                             dd.lines.push(Vtx { pos: [q.x as f32, q.y as f32, p.z as f32], nrm: [0.0; 3], col });
                         }
                     }
+                }
+            }
+            // joints: a short axis line at each joint origin
+            for (o, d) in s.joints.values() {
+                for p in [*o - *d * 8.0, *o + *d * 8.0] {
+                    dd.lines.push(Vtx { pos: p.as_vec3().to_array(), nrm: [0.0; 3], col: [0.95, 0.85, 0.2] });
                 }
             }
             // construction axes
@@ -2390,6 +2432,36 @@ impl App {
                         field_btn(ui, Field::Face, format!("Face: {}", face.name), &mut d);
                         changed |= expr_field(ui, "Pitch", pitch, sc, Dim::LENGTH);
                         changed |= ui.checkbox(left_handed, "Left-handed").changed();
+                    }
+                    FeatureKind::Joint { moving, on_moving, target, kind, angle, offset, slide, tilt, flip } => {
+                        let lab = |o: &JointOrigin| match o {
+                            JointOrigin::Face(f) => format!("face {}", f.name),
+                            JointOrigin::Circle(e) => format!("circle {}", e.name),
+                            JointOrigin::Point(_) => "point (pick a face or circular edge)".to_string(),
+                        };
+                        field_btn(ui, Field::Body, format!("Moving body: {}", body_label(moving)), &mut d);
+                        field_btn(ui, Field::JointA, format!("On it: {}", lab(on_moving)), &mut d);
+                        field_btn(ui, Field::JointB, format!("To: {}", lab(target)), &mut d);
+                        if let JointOrigin::Point(p) = target {
+                            for (l, v) in ["X", "Y", "Z"].iter().zip(p.iter_mut()) {
+                                changed |= expr_field(ui, l, v, sc, Dim::LENGTH);
+                            }
+                        }
+                        egui::ComboBox::from_label("Type").selected_text(format!("{kind:?}")).show_ui(ui, |ui| {
+                            for k in JointKind::ALL {
+                                changed |= ui.selectable_value(kind, k, format!("{k:?}")).changed();
+                            }
+                        });
+                        changed |= expr_field(ui, "Angle", angle, sc, Dim::ANGLE);
+                        changed |= expr_field(ui, "Offset", offset, sc, Dim::LENGTH);
+                        if *kind == JointKind::Planar {
+                            changed |= expr_field(ui, "Slide X", &mut slide[0], sc, Dim::LENGTH);
+                            changed |= expr_field(ui, "Slide Y", &mut slide[1], sc, Dim::LENGTH);
+                        }
+                        if *kind == JointKind::Ball {
+                            changed |= expr_field(ui, "Tilt", tilt, sc, Dim::ANGLE);
+                        }
+                        changed |= ui.checkbox(flip, "Flip (align instead of mate)").changed();
                     }
                     FeatureKind::Thicken { faces, thickness, symmetric, op, .. } => {
                         field_btn(ui, Field::Faces, format!("Faces: {}", faces.len()), &mut d);
@@ -3572,6 +3644,7 @@ impl App {
                 ("Delete Face", "deleteface", "Remove and heal faces"),
                 ("Split", "split", "Split a body with a plane"),
                 ("Thicken", "thicken", "Thicken faces into a solid"),
+                ("Joint", "joint", "Join a body to another by faces or circular edges"),
                 ("Offset body", "offsetbody", "Grow or shrink a whole body"),
                 ("Text", "text", "Emboss or engrave text"),
                 ("Scale", "scale", "Scale bodies"),
