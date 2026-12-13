@@ -20,6 +20,7 @@ Every push to `main` publishes a GitHub Release, versioned `<crate version>.<bui
 * Pipe (solid or hollow) and Rib.
 * Physical materials (23 with densities): mass and inertia tensor in the inspector.
 
+* Modal analysis: natural frequencies and mode shapes (`construct stress --modes N`, MCP `run_modes`).
 * Linear static stress analysis (construct-fea): app Stress panel, `construct stress`, MCP `run_stress`; studies saved in the document.
 * `construct info --faces` lists face names with centres and normals; MCP `list_faces`.
 * Fixed: documents with renamed, coloured or material-assigned bodies failed to save (per-body maps now use string keys).

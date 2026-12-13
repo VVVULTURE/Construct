@@ -357,77 +357,213 @@ fn boundary_faces(g: &Grid) -> Vec<BFace> {
 
 // --------------------------------------------------------------------- solve
 
+/// A meshed, supported part: everything both static and modal analyses need.
+struct System {
+    g: Grid,
+    nodes: Vec<[usize; 3]>,
+    elements: Vec<[usize; 3]>,
+    conn: Vec<[u32; 8]>,
+    fixed: Vec<bool>,
+    fixed_nodes: usize,
+    node_id: Vec<u32>,
+    nn: [usize; 3],
+    bf: Vec<BFace>,
+    d: M6,
+    ke: SMatrix<f64, 24, 24>,
+    b0: SMatrix<f64, 6, 24>,
+    diag: Vec<f64>,
+}
+
+impl System {
+    fn build(mesh: &TriMesh, m: &Material, cell: f64, fixed_patches: &[Patch]) -> Result<System, String> {
+        if !(m.youngs > 0.0 && m.poisson > -1.0 && m.poisson < 0.5) {
+            return Err("the material needs E > 0 and -1 < ν < 0.5".into());
+        }
+        if !(cell > 0.0) {
+            return Err("the cell size must be positive".into());
+        }
+        if fixed_patches.is_empty() {
+            return Err("hold at least one face fixed: an unsupported part has no single answer".into());
+        }
+        let g = voxelise(mesh, cell)?;
+        let nn = [g.n[0] + 1, g.n[1] + 1, g.n[2] + 1];
+        let node_key = |n: [usize; 3]| (n[2] * nn[1] + n[1]) * nn[0] + n[0];
+        let mut node_id = vec![u32::MAX; nn[0] * nn[1] * nn[2]];
+        let mut nodes: Vec<[usize; 3]> = Vec::new();
+        let mut elements: Vec<[usize; 3]> = Vec::new();
+        let mut conn: Vec<[u32; 8]> = Vec::new();
+        for k in 0..g.n[2] {
+            for j in 0..g.n[1] {
+                for i in 0..g.n[0] {
+                    if !g.solid[g.idx(i, j, k)] {
+                        continue;
+                    }
+                    let mut c = [0u32; 8];
+                    for (q, cn) in CORNERS.iter().enumerate() {
+                        let n = [i + (cn[0] > 0.0) as usize, j + (cn[1] > 0.0) as usize, k + (cn[2] > 0.0) as usize];
+                        let key = node_key(n);
+                        if node_id[key] == u32::MAX {
+                            node_id[key] = nodes.len() as u32;
+                            nodes.push(n);
+                        }
+                        c[q] = node_id[key];
+                    }
+                    elements.push([i, j, k]);
+                    conn.push(c);
+                }
+            }
+        }
+        if elements.is_empty() {
+            return Err("the part is thinner than one cell; use a smaller cell size".into());
+        }
+        let bf = boundary_faces(&g);
+        let r = 0.87 * g.h;
+        let mut fixed = vec![false; nodes.len()];
+        for f in &bf {
+            if fixed_patches.iter().any(|p| near_patch(f.centre, f.normal, p, r)) {
+                for n in f.nodes {
+                    fixed[node_id[node_key(n)] as usize] = true;
+                }
+            }
+        }
+        let fixed_nodes = fixed.iter().filter(|x| **x).count();
+        if fixed_nodes == 0 {
+            return Err("no mesh faces lie on the fixed faces; try a smaller cell size".into());
+        }
+        let d = elasticity(m);
+        let (ke, b0) = cube_stiffness(g.h, &d);
+        let mut diag = vec![0.0; nodes.len() * 3];
+        for c in &conn {
+            for (q, &n) in c.iter().enumerate() {
+                for a in 0..3 {
+                    diag[3 * n as usize + a] += ke[(3 * q + a, 3 * q + a)];
+                }
+            }
+        }
+        Ok(System { g, nodes, elements, conn, fixed, fixed_nodes, node_id, nn, bf, d, ke, b0, diag })
+    }
+
+    fn ndof(&self) -> usize {
+        self.nodes.len() * 3
+    }
+    fn free(&self, dof: usize) -> bool {
+        !self.fixed[dof / 3]
+    }
+    fn node_of(&self, n: [usize; 3]) -> usize {
+        self.node_id[(n[2] * self.nn[1] + n[1]) * self.nn[0] + n[0]] as usize
+    }
+
+    /// y = K x on the free dofs (fixed rows and columns act as identity-free zeros).
+    fn apply(&self, x: &[f64], y: &mut [f64]) {
+        y.iter_mut().for_each(|v| *v = 0.0);
+        let mut ue = SVector::<f64, 24>::zeros();
+        for c in &self.conn {
+            for (q, &n) in c.iter().enumerate() {
+                for a in 0..3 {
+                    let i = 3 * n as usize + a;
+                    ue[3 * q + a] = if self.fixed[n as usize] { 0.0 } else { x[i] };
+                }
+            }
+            let fe = self.ke * ue;
+            for (q, &n) in c.iter().enumerate() {
+                for a in 0..3 {
+                    y[3 * n as usize + a] += fe[3 * q + a];
+                }
+            }
+        }
+        for (i, v) in y.iter_mut().enumerate() {
+            if !self.free(i) {
+                *v = 0.0;
+            }
+        }
+    }
+
+    /// Solves K u = f by Jacobi-preconditioned CG from `u` as the first guess.
+    fn pcg(&self, f: &[f64], u: &mut [f64], tol: f64, max_it: usize) -> (usize, bool) {
+        let n = self.ndof();
+        let fnorm = f.iter().enumerate().filter(|(i, _)| self.free(*i)).map(|(_, v)| v * v).sum::<f64>().sqrt();
+        if fnorm == 0.0 {
+            u.iter_mut().for_each(|v| *v = 0.0);
+            return (0, true);
+        }
+        let mut ap = vec![0.0; n];
+        self.apply(u, &mut ap);
+        let mut rr: Vec<f64> = (0..n).map(|i| if self.free(i) { f[i] - ap[i] } else { 0.0 }).collect();
+        let pre = |r: &[f64], z: &mut [f64]| {
+            for i in 0..r.len() {
+                z[i] = if self.free(i) && self.diag[i] > 0.0 { r[i] / self.diag[i] } else { 0.0 };
+            }
+        };
+        let mut z = vec![0.0; n];
+        pre(&rr, &mut z);
+        let mut p = z.clone();
+        let mut rz: f64 = rr.iter().zip(&z).map(|(a, b)| a * b).sum();
+        let mut it = 0;
+        if rr.iter().map(|v| v * v).sum::<f64>().sqrt() <= tol * fnorm {
+            return (0, true);
+        }
+        while it < max_it {
+            it += 1;
+            self.apply(&p, &mut ap);
+            let pap: f64 = p.iter().zip(&ap).map(|(a, b)| a * b).sum();
+            if pap <= 0.0 {
+                break;
+            }
+            let alpha = rz / pap;
+            for i in 0..n {
+                u[i] += alpha * p[i];
+                rr[i] -= alpha * ap[i];
+            }
+            if rr.iter().map(|v| v * v).sum::<f64>().sqrt() <= tol * fnorm {
+                for i in 0..n {
+                    if !self.free(i) {
+                        u[i] = 0.0;
+                    }
+                }
+                return (it, true);
+            }
+            pre(&rr, &mut z);
+            let rz2: f64 = rr.iter().zip(&z).map(|(a, b)| a * b).sum();
+            let beta = rz2 / rz;
+            rz = rz2;
+            for i in 0..n {
+                p[i] = z[i] + beta * p[i];
+            }
+        }
+        (it, false)
+    }
+
+    /// Lumped mass per dof (tonnes, the unit that goes with N, mm and s): each element's mass
+    /// shared equally by its 8 nodes.
+    fn lumped_mass(&self, density_g_cm3: f64) -> Vec<f64> {
+        let rho = density_g_cm3 * 1e-9; // t/mm³
+        let me = rho * self.g.h.powi(3) / 8.0;
+        let mut m = vec![0.0; self.ndof()];
+        for c in &self.conn {
+            for &n in c {
+                for a in 0..3 {
+                    m[3 * n as usize + a] += me;
+                }
+            }
+        }
+        m
+    }
+}
+
 /// Runs a linear static study on a closed mesh.
 pub fn solve(mesh: &TriMesh, study: &Study) -> Result<Results, String> {
     let m = &study.material;
-    if !(m.youngs > 0.0 && m.poisson > -1.0 && m.poisson < 0.5) {
-        return Err("the material needs E > 0 and -1 < ν < 0.5".into());
-    }
-    if !(study.cell > 0.0) {
-        return Err("the cell size must be positive".into());
-    }
-    if study.fixed.is_empty() {
-        return Err("hold at least one face fixed: an unsupported part has no single answer".into());
-    }
-    let g = voxelise(mesh, study.cell)?;
-    let h = g.h;
-    // elements and node numbering
-    let nn = [g.n[0] + 1, g.n[1] + 1, g.n[2] + 1];
-    let node_key = |n: [usize; 3]| (n[2] * nn[1] + n[1]) * nn[0] + n[0];
-    let mut node_id = vec![u32::MAX; nn[0] * nn[1] * nn[2]];
-    let mut nodes: Vec<[usize; 3]> = Vec::new();
-    let mut elements: Vec<[usize; 3]> = Vec::new();
-    let mut conn: Vec<[u32; 8]> = Vec::new();
-    for k in 0..g.n[2] {
-        for j in 0..g.n[1] {
-            for i in 0..g.n[0] {
-                if !g.solid[g.idx(i, j, k)] {
-                    continue;
-                }
-                let mut c = [0u32; 8];
-                for (q, cn) in CORNERS.iter().enumerate() {
-                    let n = [i + (cn[0] > 0.0) as usize, j + (cn[1] > 0.0) as usize, k + (cn[2] > 0.0) as usize];
-                    let key = node_key(n);
-                    if node_id[key] == u32::MAX {
-                        node_id[key] = nodes.len() as u32;
-                        nodes.push(n);
-                    }
-                    c[q] = node_id[key];
-                }
-                elements.push([i, j, k]);
-                conn.push(c);
-            }
-        }
-    }
-    if elements.is_empty() {
-        return Err("the part is thinner than one cell; use a smaller cell size".into());
-    }
-    let ndof = nodes.len() * 3;
-    let bf = boundary_faces(&g);
-    // a cell's boundary face sits within half a cell of a flat face, and within about
-    // 0.87 cells of a sloped or curved one
+    let sys = System::build(mesh, m, study.cell, &study.fixed)?;
+    let h = sys.g.h;
+    let ndof = sys.ndof();
     let r = 0.87 * h;
-    // supports
-    let mut fixed = vec![false; nodes.len()];
-    for f in &bf {
-        if study.fixed.iter().any(|p| near_patch(f.centre, f.normal, p, r)) {
-            for n in f.nodes {
-                fixed[node_id[node_key(n)] as usize] = true;
-            }
-        }
-    }
-    let fixed_nodes = fixed.iter().filter(|x| **x).count();
-    if fixed_nodes == 0 {
-        return Err("no mesh faces lie on the fixed faces; try a smaller cell size".into());
-    }
-    // loads
     let mut f = vec![0.0f64; ndof];
     let mut loaded_faces = 0;
     for load in &study.loads {
         let patch = match load {
             Load::Force { patch, .. } | Load::Pressure { patch, .. } => patch,
         };
-        let hit: Vec<&BFace> = bf.iter().filter(|x| near_patch(x.centre, x.normal, patch, r)).collect();
+        let hit: Vec<&BFace> = sys.bf.iter().filter(|x| near_patch(x.centre, x.normal, patch, r)).collect();
         if hit.is_empty() {
             return Err("no mesh faces lie on a loaded face; try a smaller cell size".into());
         }
@@ -439,118 +575,39 @@ pub fn solve(mesh: &TriMesh, study: &Study) -> Result<Results, String> {
                 Load::Pressure { pressure, .. } => -x.normal * *pressure * area,
             };
             for n in x.nodes {
-                let id = node_id[node_key(n)] as usize;
+                let id = sys.node_of(n);
                 for a in 0..3 {
                     f[3 * id + a] += fv[a] / 4.0;
                 }
             }
         }
     }
-    let d = elasticity(m);
-    let (ke, b0) = cube_stiffness(h, &d);
-    // Jacobi preconditioner
-    let mut diag = vec![0.0; ndof];
-    for c in &conn {
-        for (q, &n) in c.iter().enumerate() {
-            for a in 0..3 {
-                diag[3 * n as usize + a] += ke[(3 * q + a, 3 * q + a)];
-            }
-        }
-    }
-    let free = |dof: usize| !fixed[dof / 3];
-    let apply = |x: &[f64], y: &mut [f64]| {
-        y.iter_mut().for_each(|v| *v = 0.0);
-        let mut ue = SVector::<f64, 24>::zeros();
-        for c in &conn {
-            for (q, &n) in c.iter().enumerate() {
-                for a in 0..3 {
-                    ue[3 * q + a] = x[3 * n as usize + a];
-                }
-            }
-            let fe = ke * ue;
-            for (q, &n) in c.iter().enumerate() {
-                for a in 0..3 {
-                    y[3 * n as usize + a] += fe[3 * q + a];
-                }
-            }
-        }
-        for (i, v) in y.iter_mut().enumerate() {
-            if !free(i) {
-                *v = 0.0;
-            }
-        }
-    };
-    for (i, v) in f.iter_mut().enumerate() {
-        if !free(i) {
-            *v = 0.0;
-        }
-    }
-    let fnorm = f.iter().map(|v| v * v).sum::<f64>().sqrt();
     let mut u = vec![0.0; ndof];
-    let mut iterations = 0;
-    let mut converged = fnorm == 0.0;
-    if !converged {
-        let mut rr = f.clone();
-        let pre = |r: &[f64], z: &mut [f64]| {
-            for i in 0..r.len() {
-                z[i] = if free(i) && diag[i] > 0.0 { r[i] / diag[i] } else { 0.0 };
-            }
-        };
-        let mut z = vec![0.0; ndof];
-        pre(&rr, &mut z);
-        let mut p = z.clone();
-        let mut rz: f64 = rr.iter().zip(&z).map(|(a, b)| a * b).sum();
-        let mut ap = vec![0.0; ndof];
-        while iterations < study.max_iterations {
-            iterations += 1;
-            apply(&p, &mut ap);
-            let pap: f64 = p.iter().zip(&ap).map(|(a, b)| a * b).sum();
-            if pap <= 0.0 {
-                break;
-            }
-            let alpha = rz / pap;
-            for i in 0..ndof {
-                u[i] += alpha * p[i];
-                rr[i] -= alpha * ap[i];
-            }
-            let rn = rr.iter().map(|v| v * v).sum::<f64>().sqrt();
-            if rn <= study.tolerance * fnorm {
-                converged = true;
-                break;
-            }
-            pre(&rr, &mut z);
-            let rz2: f64 = rr.iter().zip(&z).map(|(a, b)| a * b).sum();
-            let beta = rz2 / rz;
-            rz = rz2;
-            for i in 0..ndof {
-                p[i] = z[i] + beta * p[i];
-            }
-        }
-    }
-    let displacement: Vec<DVec3> = (0..nodes.len()).map(|n| DVec3::new(u[3 * n], u[3 * n + 1], u[3 * n + 2])).collect();
-    let mut stress = Vec::with_capacity(conn.len());
-    let mut von_mises = Vec::with_capacity(conn.len());
-    for c in &conn {
+    let (iterations, converged) = sys.pcg(&f, &mut u, study.tolerance, study.max_iterations);
+    let displacement: Vec<DVec3> = (0..sys.nodes.len()).map(|n| DVec3::new(u[3 * n], u[3 * n + 1], u[3 * n + 2])).collect();
+    let mut stress = Vec::with_capacity(sys.conn.len());
+    let mut von_mises = Vec::with_capacity(sys.conn.len());
+    for c in &sys.conn {
         let mut ue = SVector::<f64, 24>::zeros();
         for (q, &n) in c.iter().enumerate() {
             for a in 0..3 {
                 ue[3 * q + a] = u[3 * n as usize + a];
             }
         }
-        let s = d * (b0 * ue);
+        let s = sys.d * (sys.b0 * ue);
         let vm = (0.5 * ((s[0] - s[1]).powi(2) + (s[1] - s[2]).powi(2) + (s[2] - s[0]).powi(2)) + 3.0 * (s[3] * s[3] + s[4] * s[4] + s[5] * s[5])).sqrt();
         stress.push([s[0], s[1], s[2], s[3], s[4], s[5]]);
         von_mises.push(vm);
     }
     let max_displacement = displacement.iter().map(|d| d.length()).fold(0.0, f64::max);
     let max_von_mises = von_mises.iter().copied().fold(0.0, f64::max);
-    let mass_g = elements.len() as f64 * h * h * h * m.density / 1000.0;
+    let mass_g = sys.elements.len() as f64 * h * h * h * m.density / 1000.0;
     Ok(Results {
-        origin: g.origin,
+        origin: sys.g.origin,
         cell: h,
-        dims: g.n,
-        elements,
-        nodes,
+        dims: sys.g.n,
+        elements: sys.elements,
+        nodes: sys.nodes,
         displacement,
         von_mises,
         stress,
@@ -560,9 +617,115 @@ pub fn solve(mesh: &TriMesh, study: &Study) -> Result<Results, String> {
         iterations,
         converged,
         mass_g,
-        fixed_nodes,
+        fixed_nodes: sys.fixed_nodes,
         loaded_faces,
     })
+}
+
+#[derive(Debug, Clone)]
+pub struct Modes {
+    /// Natural frequencies (Hz), lowest first.
+    pub frequencies: Vec<f64>,
+    /// Mode shapes per node (unit largest displacement), aligned with `nodes`.
+    pub shapes: Vec<Vec<DVec3>>,
+    pub nodes: Vec<[usize; 3]>,
+    pub origin: DVec3,
+    pub cell: f64,
+    /// Subspace iterations used, and whether the frequencies settled.
+    pub iterations: usize,
+    pub converged: bool,
+}
+
+/// The lowest `count` natural frequencies and mode shapes of a supported part, by subspace
+/// iteration (K X = M Y solved with warm-started CG) with Rayleigh–Ritz on each step.
+pub fn modes(mesh: &TriMesh, material: &Material, cell: f64, fixed: &[Patch], count: usize) -> Result<Modes, String> {
+    use nalgebra::{DMatrix, SymmetricEigen};
+    if count == 0 {
+        return Err("ask for at least one mode".into());
+    }
+    if !(material.density > 0.0) {
+        return Err("the material needs a density".into());
+    }
+    let sys = System::build(mesh, material, cell, fixed)?;
+    let n = sys.ndof();
+    let mass = sys.lumped_mass(material.density);
+    let p = (2 * count).max(count + 8).min(n);
+    // starting vectors: smooth shapes over the part, plus a little variety
+    let mut x: Vec<Vec<f64>> = (0..p)
+        .map(|j| {
+            (0..n)
+                .map(|i| {
+                    if !sys.free(i) {
+                        return 0.0;
+                    }
+                    let nd = sys.nodes[i / 3];
+                    let t = (nd[0] as f64 * 0.37 + nd[1] as f64 * 0.61 + nd[2] as f64 * 0.83) * (j + 1) as f64 * 0.1 + (i % 3) as f64 * (j as f64 + 0.5);
+                    t.sin() + if i % 3 == j % 3 { 1.0 } else { 0.0 }
+                })
+                .collect()
+        })
+        .collect();
+    let mut y: Vec<Vec<f64>> = vec![vec![0.0; n]; p];
+    let mut last: Vec<f64> = vec![0.0; count];
+    let mut lambdas = vec![0.0; p];
+    let mut converged = false;
+    let mut it = 0;
+    while it < 60 {
+        it += 1;
+        // Y = K⁻¹ M X (warm start from the previous Y)
+        for j in 0..p {
+            let rhs: Vec<f64> = (0..n).map(|i| mass[i] * x[j][i]).collect();
+            sys.pcg(&rhs, &mut y[j], 1e-10, 50_000);
+        }
+        // Rayleigh–Ritz: Kr = Yᵀ K Y, Mr = Yᵀ M Y
+        let mut ky = vec![vec![0.0; n]; p];
+        for j in 0..p {
+            sys.apply(&y[j], &mut ky[j]);
+        }
+        let dot = |a: &[f64], b: &[f64]| a.iter().zip(b).map(|(u, v)| u * v).sum::<f64>();
+        let kr = DMatrix::from_fn(p, p, |a, b| dot(&y[a], &ky[b]));
+        let mr = DMatrix::from_fn(p, p, |a, b| y[a].iter().zip(&y[b]).zip(&mass).map(|((u, v), m)| u * v * m).sum::<f64>());
+        let kr = (&kr + kr.transpose()) * 0.5;
+        let mr = (&mr + mr.transpose()) * 0.5;
+        let l = mr.clone().cholesky().ok_or("the trial vectors became dependent; try another cell size")?;
+        let li = l.l().try_inverse().ok_or("singular mass projection")?;
+        let a = &li * &kr * li.transpose();
+        let eig = SymmetricEigen::new((&a + a.transpose()) * 0.5);
+        let mut order: Vec<usize> = (0..p).collect();
+        order.sort_by(|&u, &v| eig.eigenvalues[u].partial_cmp(&eig.eigenvalues[v]).unwrap());
+        // Ritz vectors: X = Y · Lᵀ⁻¹ · Q
+        let q = li.transpose() * &eig.eigenvectors;
+        let mut xn = vec![vec![0.0; n]; p];
+        for (jj, &col) in order.iter().enumerate() {
+            lambdas[jj] = eig.eigenvalues[col];
+            for (k, yk) in y.iter().enumerate() {
+                let c = q[(k, col)];
+                if c != 0.0 {
+                    for i in 0..n {
+                        xn[jj][i] += c * yk[i];
+                    }
+                }
+            }
+        }
+        x = xn;
+        let now: Vec<f64> = lambdas[..count].to_vec();
+        let settled = now.iter().zip(&last).all(|(a, b)| (a - b).abs() <= 1e-8 * a.abs());
+        last = now;
+        if settled && it > 2 {
+            converged = true;
+            break;
+        }
+    }
+    let frequencies: Vec<f64> = lambdas[..count].iter().map(|l| l.max(0.0).sqrt() / (2.0 * std::f64::consts::PI)).collect();
+    let shapes: Vec<Vec<DVec3>> = x[..count]
+        .iter()
+        .map(|v| {
+            let s: Vec<DVec3> = (0..sys.nodes.len()).map(|k| DVec3::new(v[3 * k], v[3 * k + 1], v[3 * k + 2])).collect();
+            let top = s.iter().map(|d| d.length()).fold(0.0, f64::max).max(1e-300);
+            s.into_iter().map(|d| d / top).collect()
+        })
+        .collect();
+    Ok(Modes { frequencies, shapes, nodes: sys.nodes, origin: sys.g.origin, cell: sys.g.h, iterations: it, converged })
 }
 
 #[cfg(test)]
@@ -655,6 +818,26 @@ mod tests {
             rot[3 * n + 1] = c[0];
         }
         assert!((k * rot).abs().max() < 1e-6 * k.abs().max());
+    }
+
+    #[test]
+    fn cantilever_natural_frequencies() {
+        // 100×10×10 steel cantilever. Euler–Bernoulli: f = (βL)²/(2π) √(EI/(ρAL⁴)), βL = 1.8751
+        // for the first bending mode and 4.6941 for the second; the square section bends the same
+        // way in y and z, so the modes come in pairs.
+        let m = Material::STEEL;
+        let r = modes(&bar(100.0, 10.0, 10.0), &m, 2.0, &[end(0.0, 10.0, 10.0)], 4).unwrap();
+        assert!(r.converged, "{} iterations", r.iterations);
+        let i = 1e4 / 12.0;
+        let k = (m.youngs * i / (m.density * 1e-9 * 100.0 * 1e8)).sqrt() / (2.0 * std::f64::consts::PI);
+        let f1 = 1.8751f64.powi(2) * k;
+        eprintln!("modes {:?} vs f1 {f1:.1}, its {}", r.frequencies, r.iterations);
+        assert!((r.frequencies[0] - f1).abs() / f1 < 0.03, "{:?} vs {f1}", r.frequencies);
+        assert!((r.frequencies[1] - f1).abs() / f1 < 0.03, "{:?}", r.frequencies);
+        // the first shape moves the free end most, and sideways (y or z), not along x
+        let tip = r.nodes.iter().position(|n| n[0] == 50 && n[1] == 5 && n[2] == 5).unwrap();
+        let d = r.shapes[0][tip];
+        assert!(d.length() > 0.9 && d.x.abs() < 0.1, "{d}");
     }
 
     #[test]

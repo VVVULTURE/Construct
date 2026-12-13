@@ -405,8 +405,20 @@ pub fn print_mesh(scene: &Scene) -> TriMesh {
     merged(&scene_meshes(scene, None, true))
 }
 
+/// The lowest natural frequencies of a study's body, held by the study's fixed faces (its loads
+/// are ignored).
+pub fn modes(scene: &Scene, doc: &Document, study: &construct_model::StressStudy, count: usize) -> Result<construct_fea::Modes, String> {
+    let (s, tm) = fea_setup(scene, doc, study)?;
+    construct_fea::modes(&tm, &s.material, s.cell, &s.fixed, count)
+}
+
 /// Runs a stress study on its body as the scene has it.
 pub fn stress(scene: &Scene, doc: &Document, study: &construct_model::StressStudy) -> Result<construct_fea::Results, String> {
+    let (s, tm) = fea_setup(scene, doc, study)?;
+    construct_fea::solve(&tm, &s)
+}
+
+fn fea_setup(scene: &Scene, doc: &Document, study: &construct_model::StressStudy) -> Result<(construct_fea::Study, TriMesh), String> {
     use construct_model::StudyLoad;
     let b = scene.body(study.body).ok_or_else(|| format!("body {} is not in the model", study.body))?;
     let pos: Vec<glam::DVec3> = b.mesh.positions.iter().map(|p| glam::DVec3::new(p[0] as f64, p[1] as f64, p[2] as f64)).collect();
@@ -441,5 +453,5 @@ pub fn stress(scene: &Scene, doc: &Document, study: &construct_model::StressStud
         });
     }
     let tm = TriMesh { positions: b.mesh.positions.clone(), indices: b.mesh.indices.clone() };
-    construct_fea::solve(&tm, &s)
+    Ok((s, tm))
 }

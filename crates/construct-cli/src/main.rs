@@ -30,7 +30,8 @@ USAGE:
   construct interference <file.construct> [--clearance MM]
   construct import-sketch <in.construct> <drawing.dxf|svg> <out.construct> [--force]
   construct stress <file.construct> [--body f2.0 --fixed FACE[,FACE] --force FACE[,FACE]=FX,FY,FZ
-                  --pressure FACE[,FACE]=MPA --cell MM --material NAME]   (no flags: runs the saved studies)
+                  --pressure FACE[,FACE]=MPA --cell MM --material NAME] [--modes N]   (no flags: runs the saved studies;
+                  --modes lists the N lowest natural frequencies with the study's supports instead)
   construct bench [N]                                  timed recompute benchmarks
   construct mcp                                        Model Context Protocol server on stdio (for AI agents)
   construct --version
@@ -275,6 +276,17 @@ fn main() -> ExitCode {
             }
             if studies.is_empty() {
                 return Err("the document has no stress studies; define one with --body, --fixed and --force".into());
+            }
+            if let Some(n) = opt(&args, "--modes") {
+                let n: usize = n.parse().map_err(|_| "--modes needs a count")?;
+                for st in &studies {
+                    let m = construct_io::modes(&scene, &doc, st, n)?;
+                    println!("{}: {} subspace iterations{}", st.name, m.iterations, if m.converged { "" } else { " (NOT converged)" });
+                    for (i, f) in m.frequencies.iter().enumerate() {
+                        println!("  mode {}: {:.2} Hz", i + 1, f);
+                    }
+                }
+                return Ok(ExitCode::SUCCESS);
             }
             for st in &studies {
                 let r = construct_io::stress(&scene, &doc, st)?;

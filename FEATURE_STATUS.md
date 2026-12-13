@@ -12,8 +12,8 @@ Last updated 2026-12-13, Construct 0.1.0.
 
 ## Summary
 
-* Not started: 78
-* Tested: 46
+* Not started: 77
+* Tested: 47
 * Partially supported: 39
 * Implemented: 3
 * Unsupported: 3
@@ -216,7 +216,7 @@ Last updated 2026-12-13, Construct 0.1.0.
 | SI-01 | FE meshing for analysis | 6 | Advanced | **Partially supported** | Automatic voxel hex mesh at a chosen cell size; staircase boundary, so stresses at curved/sloped faces and re-entrant corners are approximate. No tetrahedral or adaptive meshing. |
 | SI-02 | Materials, loads, constraints, contacts | 6 | Advanced | **Partially supported** | Materials from the library (E, nu, yield, density); fixed faces; forces (spread by area) and pressures on faces. No contacts, bolts, gravity, remote loads or partial constraints. |
 | SI-03 | Linear static stress | 6 | Advanced | **Tested** | construct-fea: linear static stress on a voxel mesh of incompatible-mode hex8 elements, matrix-free Jacobi-PCG (tested against FL/EA within 0.5 %, Timoshenko cantilever deflection within 2 % (0.8 % seen), mid-span bending stress per element within 1 MPa; element rigid-body checks). App Stress panel, 'construct stress', MCP run_stress. Not compared with Fusion or another FEA code. |
-| SI-04 | Modal frequencies | 6 | Optional | **Not started** |  |
+| SI-04 | Modal frequencies | 6 | Optional | **Tested** | construct-fea modes(): lumped mass, subspace iteration with Rayleigh-Ritz over the stress solver's stiffness; steel cantilever first bending pair within 3 % of Euler-Bernoulli (0.2 % seen). 'construct stress --modes N', MCP run_modes. No prestress, no app mode-shape animation yet. |
 | SI-05 | Thermal (steady state) | 6 | Optional | **Not started** |  |
 | SI-06 | Thermal stress | 6 | Optional | **Not started** |  |
 | SI-07 | Structural buckling | 6 | Optional | **Not started** |  |

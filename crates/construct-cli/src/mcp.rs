@@ -150,6 +150,19 @@ impl Server {
                 }
                 Ok(o)
             }
+            "run_modes" => {
+                let count = a.get("count").and_then(|v| v.as_u64()).unwrap_or(6).clamp(1, 30) as usize;
+                self.scene();
+                let scene = self.scene.take().unwrap();
+                let r: Result<String, String> = (|| {
+                    let st = self.doc.studies.first().ok_or("no studies: the first study's body, material, cell and fixed faces are used")?;
+                    let m = construct_io::modes(&scene, &self.doc, st, count)?;
+                    Ok(m.frequencies.iter().enumerate().map(|(i, f)| format!("mode {}: {:.3} Hz\n", i + 1, f)).collect::<String>()
+                        + if m.converged { "" } else { "(not converged)\n" })
+                })();
+                self.scene = Some(scene);
+                r
+            }
             "run_stress" => {
                 self.scene();
                 let scene = self.scene.take().unwrap();
@@ -218,6 +231,7 @@ fn tools() -> Vec<Value> {
         tool("get_document_json", "The whole document as JSON.", json!({}), &[]),
         tool("export", "Export visible bodies by extension: .step .iges .stl .obj .3mf.", json!({ "path": path, "overwrite": ow }), &["path"]),
         tool("list_faces", "Face names of every body, for references in commands and studies.", json!({}), &[]),
+        tool("run_modes", "Lowest natural frequencies (Hz) of the first study's body with its fixed faces.", json!({ "count": { "type": "integer" } }), &[]),
         tool(
             "run_stress",
             "Run the document's linear static stress studies (set them with a set_studies command: {\"cmd\":\"set_studies\",\"studies\":[{\"name\":\"s\",\"body\":[2,0],\"cell\":\"1 mm\",\"material\":\"Steel\",\"fixed\":[FaceRef],\"loads\":[{\"Force\":{\"faces\":[FaceRef],\"force\":[\"0\",\"0\",\"-100\"]}}]}]}). Units mm, N, MPa.",
