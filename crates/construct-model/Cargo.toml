@@ -1,0 +1,18 @@
+[package]
+name = "construct-model"
+description = "Construct's parametric document: parameters, sketches, the feature timeline, persistent naming, recompute and commands"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+construct-params.workspace = true
+construct-sketch.workspace = true
+construct-geom.workspace = true
+glam.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+construct-kernel-ogeom.workspace = true

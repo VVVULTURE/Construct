@@ -1,0 +1,11 @@
+[package]
+name = "construct-kernel-ogeom"
+description = "Construct's KernelSession implemented on the pure-Rust ogeom B-rep kernel (LGPL-2.1-only)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+construct-geom.workspace = true
+ogeom.workspace = true
+glam.workspace = true

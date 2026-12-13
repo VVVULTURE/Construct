@@ -1,0 +1,11 @@
+[package]
+name = "construct-geom"
+description = "The geometry-kernel contract of Construct: backend-neutral types and the KernelSession trait"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+glam.workspace = true
+serde.workspace = true
+thiserror.workspace = true

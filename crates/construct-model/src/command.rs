@@ -1,0 +1,436 @@
+//! Typed commands: the only way a document changes.
+//!
+//! The GUI, the CLI and scripts all build [`Command`]s; they serialise to JSON, so a list of
+//! commands is a script (`construct run script.json`). [`History`] gives undo/redo by keeping
+//! document snapshots, which is simple and exact; documents are small next to their geometry.
+
+use crate::*;
+use construct_params::Param;
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "cmd", rename_all = "snake_case")]
+pub enum Command {
+    SetParam { name: String, expr: String, #[serde(default)] comment: String },
+    RenameParam { from: String, to: String },
+    RemoveParam { name: String },
+    /// Adds a feature at the end of the active timeline (or at `index`). The id is assigned.
+    AddFeature { #[serde(default)] name: Option<String>, kind: FeatureKind, #[serde(default)] index: Option<usize> },
+    EditFeature { id: FeatureId, kind: FeatureKind },
+    RenameFeature { id: FeatureId, name: String },
+    SuppressFeature { id: FeatureId, suppressed: bool },
+    /// Deletes features; refused when other features depend on them unless `cascade`.
+    DeleteFeatures { ids: Vec<FeatureId>, #[serde(default)] cascade: bool },
+    MoveFeature { id: FeatureId, to: usize },
+    SetRollback { at: Option<usize> },
+    SetBodyVisible { body: BodyId, visible: bool },
+    RenameBody { body: BodyId, name: String },
+    SetBodyColour { body: BodyId, rgb: [f32; 3] },
+    SetUnits { units: LengthUnit },
+    SetMeta { name: String, #[serde(default)] description: String },
+    Attach { name: String, #[serde(with = "b64")] bytes: Vec<u8> },
+}
+
+#[derive(Debug, Clone, PartialEq, thiserror::Error)]
+pub enum CommandError {
+    #[error("{0}")]
+    Invalid(String),
+    #[error("no feature {0}")]
+    NoFeature(FeatureId),
+    #[error("{what} is used by {users}; delete those too, or edit them first")]
+    InUse { what: String, users: String },
+}
+
+/// The outcome of applying a command: e.g. the id of an added feature.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Applied {
+    pub feature: Option<FeatureId>,
+}
+
+impl Command {
+    pub fn apply(&self, doc: &mut Document) -> Result<Applied, CommandError> {
+        let inv = |s: String| CommandError::Invalid(s);
+        let mut out = Applied::default();
+        match self {
+            Command::SetParam { name, expr, comment } => {
+                let p = Param { name: name.clone(), expr: expr.clone(), comment: comment.clone() };
+                let old = doc.params.get(name).map(|_| name.as_str());
+                doc.params.validate_change(old, &p, doc.units).map_err(inv)?;
+                match doc.params.params.iter_mut().find(|q| q.name == *name) {
+                    Some(q) => *q = p,
+                    None => doc.params.params.push(p),
+                }
+            }
+            Command::RenameParam { from, to } => {
+                if !construct_params::is_valid_name(to) {
+                    return Err(inv(format!("'{to}' is not a valid parameter name")));
+                }
+                if doc.params.get(to).is_some() {
+                    return Err(inv(format!("a parameter named '{to}' already exists")));
+                }
+                let Some(p) = doc.params.params.iter_mut().find(|q| q.name == *from) else {
+                    return Err(inv(format!("no parameter '{from}'")));
+                };
+                p.name = to.clone();
+                // Rewrite references in parameters and every feature expression.
+                for q in doc.params.params.iter_mut() {
+                    q.expr = rename_ident(&q.expr, from, to);
+                }
+                for f in doc.features.iter_mut() {
+                    for_each_expr_mut(&mut f.kind, &mut |e| *e = rename_ident(e, from, to));
+                }
+            }
+            Command::RemoveParam { name } => {
+                let users = doc.params.dependents(name);
+                let mut feat_users = Vec::new();
+                for f in &doc.features {
+                    if f.kind.expressions().iter().any(|e| construct_params::Expr::parse(e).map(|x| x.references().contains(name)).unwrap_or(false)) {
+                        feat_users.push(f.name.clone());
+                    }
+                }
+                if !users.is_empty() || !feat_users.is_empty() {
+                    let mut all = users;
+                    all.extend(feat_users);
+                    return Err(CommandError::InUse { what: format!("parameter '{name}'"), users: all.join(", ") });
+                }
+                doc.params.params.retain(|p| p.name != *name);
+            }
+            Command::AddFeature { name, kind, index } => {
+                check_refs(doc, kind, index.unwrap_or(doc.active().len()))?;
+                let id = FeatureId(doc.next_feature);
+                doc.next_feature += 1;
+                let name = name.clone().unwrap_or_else(|| doc.next_name(kind.type_name()));
+                let at = index.unwrap_or(doc.active().len()).min(doc.features.len());
+                doc.features.insert(at, Feature { id, name, suppressed: false, kind: kind.clone() });
+                if let Some(r) = doc.rollback.as_mut()
+                    && at < *r + 1
+                {
+                    *r += 1;
+                }
+                out.feature = Some(id);
+            }
+            Command::EditFeature { id, kind } => {
+                let i = doc.index_of(*id).ok_or(CommandError::NoFeature(*id))?;
+                if std::mem::discriminant(&doc.features[i].kind) != std::mem::discriminant(kind) {
+                    return Err(inv("a feature's type cannot change".into()));
+                }
+                check_refs(doc, kind, i)?;
+                doc.features[i].kind = kind.clone();
+                out.feature = Some(*id);
+            }
+            Command::RenameFeature { id, name } => {
+                if name.trim().is_empty() {
+                    return Err(inv("a name cannot be empty".into()));
+                }
+                doc.feature_mut(*id).ok_or(CommandError::NoFeature(*id))?.name = name.trim().to_string();
+            }
+            Command::SuppressFeature { id, suppressed } => {
+                doc.feature_mut(*id).ok_or(CommandError::NoFeature(*id))?.suppressed = *suppressed;
+            }
+            Command::DeleteFeatures { ids, cascade } => {
+                let mut all: BTreeSet<FeatureId> = ids.iter().copied().collect();
+                for id in ids {
+                    doc.index_of(*id).ok_or(CommandError::NoFeature(*id))?;
+                    let deps: Vec<FeatureId> = doc.dependents(*id).into_iter().filter(|d| !ids.contains(d)).collect();
+                    if !deps.is_empty() && !cascade {
+                        let names: Vec<String> = deps.iter().filter_map(|d| doc.feature(*d).map(|f| f.name.clone())).collect();
+                        let what = doc.feature(*id).map(|f| f.name.clone()).unwrap_or_default();
+                        return Err(CommandError::InUse { what, users: names.join(", ") });
+                    }
+                    all.extend(deps);
+                }
+                let before = doc.features.len();
+                let active = doc.active().iter().filter(|f| all.contains(&f.id)).count();
+                doc.features.retain(|f| !all.contains(&f.id));
+                if let Some(r) = doc.rollback.as_mut() {
+                    *r = r.saturating_sub(active).min(doc.features.len());
+                }
+                debug_assert!(doc.features.len() < before);
+                doc.hidden_bodies.retain(|b| !all.contains(&b.0));
+                doc.body_names.retain(|b, _| !all.contains(&b.0));
+            }
+            Command::MoveFeature { id, to } => {
+                let i = doc.index_of(*id).ok_or(CommandError::NoFeature(*id))?;
+                let to = (*to).min(doc.features.len() - 1);
+                let mut trial = doc.features.clone();
+                let f = trial.remove(i);
+                trial.insert(to, f);
+                // A feature may not move before what it reads, nor after what reads it.
+                for (k, f) in trial.iter().enumerate() {
+                    for d in f.kind.depends_on() {
+                        if let Some(j) = trial.iter().position(|g| g.id == d)
+                            && j > k
+                        {
+                            return Err(inv(format!("{} would come before {}, which it uses", f.name, trial[j].name)));
+                        }
+                    }
+                }
+                doc.features = trial;
+            }
+            Command::SetRollback { at } => {
+                if let Some(a) = at
+                    && *a > doc.features.len()
+                {
+                    return Err(inv("rollback position is past the end of the timeline".into()));
+                }
+                doc.rollback = at.filter(|a| *a < doc.features.len());
+            }
+            Command::SetBodyVisible { body, visible } => {
+                if *visible {
+                    doc.hidden_bodies.remove(body);
+                } else {
+                    doc.hidden_bodies.insert(*body);
+                }
+            }
+            Command::RenameBody { body, name } => {
+                doc.body_names.insert(*body, name.clone());
+            }
+            Command::SetBodyColour { body, rgb } => {
+                doc.body_appearance.insert(*body, *rgb);
+            }
+            Command::SetUnits { units } => doc.units = *units,
+            Command::SetMeta { name, description } => {
+                doc.meta.name = name.clone();
+                doc.meta.description = description.clone();
+            }
+            Command::Attach { name, bytes } => {
+                if name.contains('/') || name.contains('\\') || name.starts_with('.') || name.is_empty() {
+                    return Err(inv("attachment names must be plain file names".into()));
+                }
+                doc.attachments.insert(name.clone(), bytes.clone());
+            }
+        }
+        Ok(out)
+    }
+
+    pub fn label(&self) -> String {
+        match self {
+            Command::SetParam { name, .. } => format!("Set {name}"),
+            Command::RenameParam { from, to } => format!("Rename {from} to {to}"),
+            Command::RemoveParam { name } => format!("Remove {name}"),
+            Command::AddFeature { kind, .. } => format!("Add {}", kind.type_name()),
+            Command::EditFeature { .. } => "Edit feature".into(),
+            Command::RenameFeature { .. } => "Rename feature".into(),
+            Command::SuppressFeature { suppressed, .. } => if *suppressed { "Suppress" } else { "Unsuppress" }.into(),
+            Command::DeleteFeatures { .. } => "Delete".into(),
+            Command::MoveFeature { .. } => "Reorder".into(),
+            Command::SetRollback { .. } => "Move rollback marker".into(),
+            Command::SetBodyVisible { .. } => "Show/hide body".into(),
+            Command::RenameBody { .. } => "Rename body".into(),
+            Command::SetBodyColour { .. } => "Body colour".into(),
+            Command::SetUnits { .. } => "Change units".into(),
+            Command::SetMeta { .. } => "Document properties".into(),
+            Command::Attach { .. } => "Embed file".into(),
+        }
+    }
+}
+
+/// A feature may only refer to features before position `at`.
+fn check_refs(doc: &Document, kind: &FeatureKind, at: usize) -> Result<(), CommandError> {
+    let before: BTreeSet<FeatureId> = doc.features[..at.min(doc.features.len())].iter().map(|f| f.id).collect();
+    for d in kind.depends_on() {
+        if !before.contains(&d) {
+            return Err(CommandError::Invalid(format!("this feature refers to {d}, which is not earlier in the timeline")));
+        }
+    }
+    match kind {
+        FeatureKind::Extrude { sketch, .. } | FeatureKind::Revolve { sketch, .. } => {
+            if !matches!(doc.feature(*sketch).map(|f| &f.kind), Some(FeatureKind::Sketch { .. })) {
+                return Err(CommandError::Invalid(format!("{sketch} is not a sketch")));
+            }
+        }
+        FeatureKind::Sketch { sketch, .. } => {
+            sketch.validate().map_err(|e| CommandError::Invalid(e.to_string()))?;
+        }
+        FeatureKind::ImportStep { attachment } | FeatureKind::ImportMesh { attachment } => {
+            if !doc.attachments.contains_key(attachment) {
+                return Err(CommandError::Invalid(format!("no embedded file named {attachment}")));
+            }
+        }
+        _ => {}
+    }
+    // Expressions must at least parse; values are checked at recompute, where errors show
+    // on the feature instead of blocking the edit.
+    for e in kind.expressions() {
+        construct_params::Expr::parse(e).map_err(|err| CommandError::Invalid(format!("'{e}': {err}")))?;
+    }
+    Ok(())
+}
+
+fn rename_ident(text: &str, from: &str, to: &str) -> String {
+    let mut out = String::new();
+    let chars: Vec<char> = text.chars().collect();
+    let mut i = 0;
+    while i < chars.len() {
+        if chars[i].is_alphabetic() || chars[i] == '_' {
+            let s = i;
+            while i < chars.len() && (chars[i].is_alphanumeric() || chars[i] == '_') {
+                i += 1;
+            }
+            let word: String = chars[s..i].iter().collect();
+            out.push_str(if word == from { to } else { &word });
+        } else {
+            out.push(chars[i]);
+            i += 1;
+        }
+    }
+    out
+}
+
+fn for_each_expr_mut(kind: &mut FeatureKind, f: &mut dyn FnMut(&mut String)) {
+    match kind {
+        FeatureKind::Sketch { sketch, .. } => {
+            for c in sketch.constraints.iter_mut() {
+                if let Some(t) = c.kind.value_text_mut() {
+                    f(t);
+                }
+            }
+        }
+        FeatureKind::ConstructionPlane { offset, .. } => f(offset),
+        FeatureKind::Primitive { kind, origin, .. } => {
+            match kind {
+                PrimitiveKind::Box { x, y, z } => [x, y, z].into_iter().for_each(&mut *f),
+                PrimitiveKind::Cylinder { radius, height } => [radius, height].into_iter().for_each(&mut *f),
+                PrimitiveKind::Sphere { radius } => f(radius),
+                PrimitiveKind::Cone { r1, r2, height } => [r1, r2, height].into_iter().for_each(&mut *f),
+                PrimitiveKind::Torus { major, minor } => [major, minor].into_iter().for_each(&mut *f),
+            }
+            origin.iter_mut().for_each(&mut *f);
+        }
+        FeatureKind::Extrude { extent, .. } => match extent {
+            Extent::Distance(d) | Extent::Symmetric(d) => f(d),
+            Extent::TwoSides(a, b) => {
+                f(a);
+                f(b);
+            }
+        },
+        FeatureKind::Revolve { angle, .. } => f(angle),
+        FeatureKind::Fillet { radius, .. } => f(radius),
+        FeatureKind::Chamfer { distance, .. } => f(distance),
+        FeatureKind::Shell { thickness, .. } => f(thickness),
+        FeatureKind::Move { translate, angle, .. } => {
+            translate.iter_mut().for_each(&mut *f);
+            f(angle);
+        }
+        FeatureKind::Pattern { kind, .. } => match kind {
+            PatternKind::Linear { count, spacing, .. } => {
+                f(count);
+                f(spacing);
+            }
+            PatternKind::Circular { count, angle, .. } => {
+                f(count);
+                f(angle);
+            }
+        },
+        FeatureKind::Combine { .. } | FeatureKind::Mirror { .. } | FeatureKind::ImportStep { .. } | FeatureKind::ImportMesh { .. } => {}
+    }
+}
+
+/// Snapshot undo/redo.
+#[derive(Debug, Default)]
+pub struct History {
+    undo: Vec<(String, Document)>,
+    redo: Vec<(String, Document)>,
+    pub limit: usize,
+    /// Increments on every change; the GUI compares it to decide when to recompute/save.
+    pub revision: u64,
+}
+
+impl History {
+    pub fn new() -> Self {
+        History { limit: 200, ..Default::default() }
+    }
+    /// Applies `cmd`; on success records an undo step. On failure the document is unchanged.
+    pub fn apply(&mut self, doc: &mut Document, cmd: &Command) -> Result<Applied, CommandError> {
+        let before = doc.clone();
+        match cmd.apply(doc) {
+            Ok(a) => {
+                self.undo.push((cmd.label(), before));
+                if self.undo.len() > self.limit.max(1) {
+                    self.undo.remove(0);
+                }
+                self.redo.clear();
+                self.revision += 1;
+                Ok(a)
+            }
+            Err(e) => {
+                *doc = before;
+                Err(e)
+            }
+        }
+    }
+    /// Applies several commands as one undo step; all or nothing.
+    pub fn apply_all(&mut self, doc: &mut Document, label: &str, cmds: &[Command]) -> Result<Vec<Applied>, CommandError> {
+        let before = doc.clone();
+        let mut outs = Vec::new();
+        for c in cmds {
+            match c.apply(doc) {
+                Ok(a) => outs.push(a),
+                Err(e) => {
+                    *doc = before;
+                    return Err(e);
+                }
+            }
+        }
+        self.undo.push((label.to_string(), before));
+        self.redo.clear();
+        self.revision += 1;
+        Ok(outs)
+    }
+    pub fn undo(&mut self, doc: &mut Document) -> Option<String> {
+        let (label, prev) = self.undo.pop()?;
+        let cur = std::mem::replace(doc, prev);
+        self.redo.push((label.clone(), cur));
+        self.revision += 1;
+        Some(label)
+    }
+    pub fn redo(&mut self, doc: &mut Document) -> Option<String> {
+        let (label, next) = self.redo.pop()?;
+        let cur = std::mem::replace(doc, next);
+        self.undo.push((label.clone(), cur));
+        self.revision += 1;
+        Some(label)
+    }
+    pub fn can_undo(&self) -> Option<&str> {
+        self.undo.last().map(|(l, _)| l.as_str())
+    }
+    pub fn can_redo(&self) -> Option<&str> {
+        self.redo.last().map(|(l, _)| l.as_str())
+    }
+}
+
+/// Base64 for embedded bytes in JSON scripts.
+mod b64 {
+    use serde::{Deserialize, Deserializer, Serializer};
+    const A: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    pub fn serialize<S: Serializer>(b: &[u8], s: S) -> Result<S::Ok, S::Error> {
+        let mut out = String::new();
+        for c in b.chunks(3) {
+            let n = (c[0] as u32) << 16 | (*c.get(1).unwrap_or(&0) as u32) << 8 | *c.get(2).unwrap_or(&0) as u32;
+            for i in 0..4 {
+                if i <= c.len() {
+                    out.push(A[(n >> (18 - 6 * i) & 63) as usize] as char);
+                } else {
+                    out.push('=');
+                }
+            }
+        }
+        s.serialize_str(&out)
+    }
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<u8>, D::Error> {
+        let s = String::deserialize(d)?;
+        let mut out = Vec::new();
+        let mut buf = 0u32;
+        let mut bits = 0;
+        for ch in s.bytes().filter(|c| !c.is_ascii_whitespace() && *c != b'=') {
+            let v = A.iter().position(|a| *a == ch).ok_or_else(|| serde::de::Error::custom("invalid base64"))? as u32;
+            buf = buf << 6 | v;
+            bits += 6;
+            if bits >= 8 {
+                bits -= 8;
+                out.push((buf >> bits & 0xff) as u8);
+            }
+        }
+        Ok(out)
+    }
+}

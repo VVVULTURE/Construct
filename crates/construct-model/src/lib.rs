@@ -1,0 +1,430 @@
+//! The parametric document.
+//!
+//! A [`Document`] is pure data: parameters, an ordered timeline of [`Feature`]s and a rollback
+//! marker. It never holds kernel geometry. The [`engine::Engine`] replays the timeline through a
+//! [`construct_geom::KernelSession`] to produce a [`engine::Scene`]. Every change to a document
+//! goes through a [`command::Command`], which is what undo, scripting and the CLI share.
+//!
+//! Persistent references to faces and edges are names derived from operation lineage
+//! (see [`naming`]), never kernel handles, so they survive recompute.
+
+pub mod command;
+pub mod engine;
+pub mod naming;
+
+use construct_geom::BoolOp;
+use construct_params::{LengthUnit, ParamTable};
+use construct_sketch::Sketch2d;
+use glam::DVec3;
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, BTreeSet};
+
+pub use construct_geom as geom;
+pub use construct_params as params;
+pub use construct_sketch as sketch;
+
+/// The document format version this build writes. Readers accept this and older.
+pub const FORMAT_VERSION: u32 = 1;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub struct FeatureId(pub u32);
+
+impl std::fmt::Display for FeatureId {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "f{}", self.0)
+    }
+}
+
+/// A body's identity: the feature that created it and its index among that feature's bodies.
+/// A body keeps its id while later features join to it, cut it, fillet it and so on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub struct BodyId(pub FeatureId, pub u32);
+
+impl std::fmt::Display for BodyId {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}.{}", self.0, self.1)
+    }
+}
+
+/// A geometric hint recorded when a reference was picked, used to repair it when the name no
+/// longer matches exactly.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct Hint {
+    pub point: DVec3,
+    /// Face normal, or edge direction (unsigned) for edges.
+    pub dir: DVec3,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FaceRef {
+    pub body: BodyId,
+    pub name: String,
+    pub hint: Option<Hint>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct EdgeRef {
+    pub body: BodyId,
+    pub name: String,
+    pub hint: Option<Hint>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum OriginPlane {
+    XY,
+    XZ,
+    YZ,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum PlaneRef {
+    Origin(OriginPlane),
+    /// A planar face.
+    Face(FaceRef),
+    /// A construction plane feature.
+    Construction(FeatureId),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum OriginAxis {
+    X,
+    Y,
+    Z,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum AxisRef {
+    Origin(OriginAxis),
+    /// A line of a sketch, in the sketch's plane.
+    SketchLine { sketch: FeatureId, curve: u32 },
+    /// A straight edge, or the axis of a circular edge.
+    Edge(EdgeRef),
+}
+
+/// What a solid feature does with its result.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum BodyOp {
+    NewBody,
+    Join,
+    Cut,
+    Intersect,
+}
+
+impl BodyOp {
+    pub fn bool_op(self) -> Option<BoolOp> {
+        match self {
+            BodyOp::NewBody => None,
+            BodyOp::Join => Some(BoolOp::Union),
+            BodyOp::Cut => Some(BoolOp::Subtract),
+            BodyOp::Intersect => Some(BoolOp::Intersect),
+        }
+    }
+    pub const ALL: [BodyOp; 4] = [BodyOp::NewBody, BodyOp::Join, BodyOp::Cut, BodyOp::Intersect];
+    pub fn label(self) -> &'static str {
+        match self {
+            BodyOp::NewBody => "New body",
+            BodyOp::Join => "Join",
+            BodyOp::Cut => "Cut",
+            BodyOp::Intersect => "Intersect",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum Extent {
+    /// One side, along the plane normal (negative values go the other way).
+    Distance(String),
+    /// Centred on the sketch plane; the value is the total length.
+    Symmetric(String),
+    /// Two independent distances: along the normal and against it.
+    TwoSides(String, String),
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum PrimitiveKind {
+    Box { x: String, y: String, z: String },
+    Cylinder { radius: String, height: String },
+    Sphere { radius: String },
+    Cone { r1: String, r2: String, height: String },
+    Torus { major: String, minor: String },
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum PatternKind {
+    Linear { axis: AxisRef, count: String, spacing: String },
+    Circular { axis: AxisRef, count: String, angle: String },
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum FeatureKind {
+    Sketch { plane: PlaneRef, sketch: Sketch2d },
+    ConstructionPlane { base: PlaneRef, offset: String },
+    Primitive { kind: PrimitiveKind, plane: PlaneRef, origin: [String; 3], op: BodyOp, #[serde(default)] targets: Vec<BodyId> },
+    Extrude {
+        sketch: FeatureId,
+        /// Region keys; empty means every region of the sketch.
+        #[serde(default)]
+        profiles: Vec<String>,
+        extent: Extent,
+        op: BodyOp,
+        /// Bodies a Join/Cut/Intersect acts on; empty means the default (see ARCHITECTURE.md).
+        #[serde(default)]
+        targets: Vec<BodyId>,
+    },
+    Revolve { sketch: FeatureId, #[serde(default)] profiles: Vec<String>, axis: AxisRef, angle: String, op: BodyOp, #[serde(default)] targets: Vec<BodyId> },
+    Fillet { edges: Vec<EdgeRef>, radius: String },
+    Chamfer { edges: Vec<EdgeRef>, distance: String },
+    Shell { body: BodyId, open_faces: Vec<FaceRef>, thickness: String },
+    Combine { target: BodyId, tools: Vec<BodyId>, op: BodyOp, keep_tools: bool },
+    Move { bodies: Vec<BodyId>, translate: [String; 3], axis: OriginAxis, angle: String },
+    Mirror { bodies: Vec<BodyId>, plane: PlaneRef, join: bool },
+    Pattern { bodies: Vec<BodyId>, kind: PatternKind, join: bool },
+    /// A STEP file embedded in the document; bodies come in as dumb solids.
+    ImportStep { attachment: String },
+    /// A triangle mesh (STL/OBJ/3MF) embedded in the document, shown and exported as is.
+    ImportMesh { attachment: String },
+}
+
+impl FeatureKind {
+    pub fn type_name(&self) -> &'static str {
+        match self {
+            FeatureKind::Sketch { .. } => "Sketch",
+            FeatureKind::ConstructionPlane { .. } => "Plane",
+            FeatureKind::Primitive { kind, .. } => match kind {
+                PrimitiveKind::Box { .. } => "Box",
+                PrimitiveKind::Cylinder { .. } => "Cylinder",
+                PrimitiveKind::Sphere { .. } => "Sphere",
+                PrimitiveKind::Cone { .. } => "Cone",
+                PrimitiveKind::Torus { .. } => "Torus",
+            },
+            FeatureKind::Extrude { .. } => "Extrude",
+            FeatureKind::Revolve { .. } => "Revolve",
+            FeatureKind::Fillet { .. } => "Fillet",
+            FeatureKind::Chamfer { .. } => "Chamfer",
+            FeatureKind::Shell { .. } => "Shell",
+            FeatureKind::Combine { .. } => "Combine",
+            FeatureKind::Move { .. } => "Move",
+            FeatureKind::Mirror { .. } => "Mirror",
+            FeatureKind::Pattern { .. } => "Pattern",
+            FeatureKind::ImportStep { .. } => "Import STEP",
+            FeatureKind::ImportMesh { .. } => "Import mesh",
+        }
+    }
+
+    /// Every expression the feature evaluates (including sketch dimensions).
+    pub fn expressions(&self) -> Vec<&str> {
+        let mut v: Vec<&str> = Vec::new();
+        match self {
+            FeatureKind::Sketch { sketch, .. } => {
+                v.extend(sketch.constraints.iter().filter_map(|c| c.kind.value_text()));
+            }
+            FeatureKind::ConstructionPlane { offset, .. } => v.push(offset),
+            FeatureKind::Primitive { kind, origin, .. } => {
+                match kind {
+                    PrimitiveKind::Box { x, y, z } => v.extend([x.as_str(), y, z]),
+                    PrimitiveKind::Cylinder { radius, height } => v.extend([radius.as_str(), height]),
+                    PrimitiveKind::Sphere { radius } => v.push(radius),
+                    PrimitiveKind::Cone { r1, r2, height } => v.extend([r1.as_str(), r2, height]),
+                    PrimitiveKind::Torus { major, minor } => v.extend([major.as_str(), minor]),
+                }
+                v.extend(origin.iter().map(|s| s.as_str()));
+            }
+            FeatureKind::Extrude { extent, .. } => match extent {
+                Extent::Distance(d) | Extent::Symmetric(d) => v.push(d),
+                Extent::TwoSides(a, b) => v.extend([a.as_str(), b]),
+            },
+            FeatureKind::Revolve { angle, .. } => v.push(angle),
+            FeatureKind::Fillet { radius, .. } => v.push(radius),
+            FeatureKind::Chamfer { distance, .. } => v.push(distance),
+            FeatureKind::Shell { thickness, .. } => v.push(thickness),
+            FeatureKind::Move { translate, angle, .. } => {
+                v.extend(translate.iter().map(|s| s.as_str()));
+                v.push(angle);
+            }
+            FeatureKind::Pattern { kind, .. } => match kind {
+                PatternKind::Linear { count, spacing, .. } => v.extend([count.as_str(), spacing]),
+                PatternKind::Circular { count, angle, .. } => v.extend([count.as_str(), angle]),
+            },
+            FeatureKind::Combine { .. } | FeatureKind::Mirror { .. } | FeatureKind::ImportStep { .. } | FeatureKind::ImportMesh { .. } => {}
+        }
+        v
+    }
+
+    /// Features this one reads from.
+    pub fn depends_on(&self) -> BTreeSet<FeatureId> {
+        let mut d = BTreeSet::new();
+        let plane = |p: &PlaneRef, d: &mut BTreeSet<FeatureId>| match p {
+            PlaneRef::Origin(_) => {}
+            PlaneRef::Face(f) => {
+                d.insert(f.body.0);
+            }
+            PlaneRef::Construction(id) => {
+                d.insert(*id);
+            }
+        };
+        let axis = |a: &AxisRef, d: &mut BTreeSet<FeatureId>| match a {
+            AxisRef::Origin(_) => {}
+            AxisRef::SketchLine { sketch, .. } => {
+                d.insert(*sketch);
+            }
+            AxisRef::Edge(e) => {
+                d.insert(e.body.0);
+            }
+        };
+        match self {
+            FeatureKind::Sketch { plane: p, .. } => plane(p, &mut d),
+            FeatureKind::ConstructionPlane { base, .. } => plane(base, &mut d),
+            FeatureKind::Primitive { plane: p, targets, .. } => {
+                plane(p, &mut d);
+                d.extend(targets.iter().map(|b| b.0));
+            }
+            FeatureKind::Extrude { sketch, targets, .. } => {
+                d.insert(*sketch);
+                d.extend(targets.iter().map(|b| b.0));
+            }
+            FeatureKind::Revolve { sketch, axis: a, targets, .. } => {
+                d.insert(*sketch);
+                axis(a, &mut d);
+                d.extend(targets.iter().map(|b| b.0));
+            }
+            FeatureKind::Fillet { edges, .. } | FeatureKind::Chamfer { edges, .. } => d.extend(edges.iter().map(|e| e.body.0)),
+            FeatureKind::Shell { body, open_faces, .. } => {
+                d.insert(body.0);
+                d.extend(open_faces.iter().map(|f| f.body.0));
+            }
+            FeatureKind::Combine { target, tools, .. } => {
+                d.insert(target.0);
+                d.extend(tools.iter().map(|b| b.0));
+            }
+            FeatureKind::Move { bodies, .. } => d.extend(bodies.iter().map(|b| b.0)),
+            FeatureKind::Mirror { bodies, plane: p, .. } => {
+                d.extend(bodies.iter().map(|b| b.0));
+                plane(p, &mut d);
+            }
+            FeatureKind::Pattern { bodies, kind, .. } => {
+                d.extend(bodies.iter().map(|b| b.0));
+                match kind {
+                    PatternKind::Linear { axis: a, .. } | PatternKind::Circular { axis: a, .. } => axis(a, &mut d),
+                }
+            }
+            FeatureKind::ImportStep { .. } | FeatureKind::ImportMesh { .. } => {}
+        }
+        d
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Feature {
+    pub id: FeatureId,
+    pub name: String,
+    #[serde(default)]
+    pub suppressed: bool,
+    pub kind: FeatureKind,
+}
+
+/// Document-level metadata.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Meta {
+    pub name: String,
+    #[serde(default)]
+    pub description: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Document {
+    pub format_version: u32,
+    pub meta: Meta,
+    pub units: LengthUnit,
+    pub params: ParamTable,
+    pub features: Vec<Feature>,
+    /// Number of active features (the rollback marker); `None` means all.
+    #[serde(default)]
+    pub rollback: Option<usize>,
+    pub next_feature: u32,
+    #[serde(default)]
+    pub hidden_bodies: BTreeSet<BodyId>,
+    #[serde(default)]
+    pub body_names: BTreeMap<BodyId, String>,
+    #[serde(default)]
+    pub body_appearance: BTreeMap<BodyId, [f32; 3]>,
+    /// Embedded files (imports). Stored beside `document.json` in the archive, not inside it.
+    #[serde(skip)]
+    pub attachments: BTreeMap<String, Vec<u8>>,
+}
+
+impl Default for Document {
+    fn default() -> Self {
+        Document {
+            format_version: FORMAT_VERSION,
+            meta: Meta { name: "Untitled".into(), description: String::new() },
+            units: LengthUnit::Millimetre,
+            params: ParamTable::default(),
+            features: Vec::new(),
+            rollback: None,
+            next_feature: 1,
+            hidden_bodies: BTreeSet::new(),
+            body_names: BTreeMap::new(),
+            body_appearance: BTreeMap::new(),
+            attachments: BTreeMap::new(),
+        }
+    }
+}
+
+impl Document {
+    pub fn new(name: &str) -> Self {
+        Document { meta: Meta { name: name.into(), description: String::new() }, ..Default::default() }
+    }
+    pub fn feature(&self, id: FeatureId) -> Option<&Feature> {
+        self.features.iter().find(|f| f.id == id)
+    }
+    pub fn feature_mut(&mut self, id: FeatureId) -> Option<&mut Feature> {
+        self.features.iter_mut().find(|f| f.id == id)
+    }
+    pub fn index_of(&self, id: FeatureId) -> Option<usize> {
+        self.features.iter().position(|f| f.id == id)
+    }
+    /// Features before the rollback marker.
+    pub fn active(&self) -> &[Feature] {
+        let n = self.rollback.unwrap_or(self.features.len()).min(self.features.len());
+        &self.features[..n]
+    }
+    /// Features that (directly or transitively) read from `id`.
+    pub fn dependents(&self, id: FeatureId) -> Vec<FeatureId> {
+        let mut out: BTreeSet<FeatureId> = BTreeSet::new();
+        let mut frontier = vec![id];
+        while let Some(x) = frontier.pop() {
+            for f in &self.features {
+                if !out.contains(&f.id) && f.kind.depends_on().contains(&x) {
+                    out.insert(f.id);
+                    frontier.push(f.id);
+                }
+            }
+        }
+        self.features.iter().filter(|f| out.contains(&f.id)).map(|f| f.id).collect()
+    }
+    /// A fresh name like "Extrude3" for a feature type.
+    pub fn next_name(&self, type_name: &str) -> String {
+        let base: String = type_name.split_whitespace().collect();
+        let n = self.features.iter().filter(|f| f.kind.type_name() == type_name).count() + 1;
+        let mut k = n;
+        loop {
+            let name = format!("{base}{k}");
+            if !self.features.iter().any(|f| f.name == name) {
+                return name;
+            }
+            k += 1;
+        }
+    }
+    /// The serialisable state of the document, without attachments.
+    pub fn to_json(&self) -> String {
+        serde_json::to_string_pretty(self).expect("documents always serialise")
+    }
+    pub fn from_json(text: &str) -> Result<Document, String> {
+        let probe: serde_json::Value = serde_json::from_str(text).map_err(|e| format!("document.json is not valid JSON: {e}"))?;
+        let v = probe.get("format_version").and_then(|v| v.as_u64()).ok_or("document.json has no format_version")?;
+        if v as u32 > FORMAT_VERSION {
+            return Err(format!("this document was written by a newer Construct (format {v}; this build reads up to {FORMAT_VERSION})"));
+        }
+        serde_json::from_value(probe).map_err(|e| format!("document.json does not match the format: {e}"))
+    }
+}
