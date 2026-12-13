@@ -1,7 +1,8 @@
 name: Build and package
 
-# Every push and pull request: test on Windows and Linux and build the installers as artifacts.
-# A tag like v0.1.0: also publish a GitHub Release with the installers attached.
+# Every push and pull request: test on Windows and Linux and build the installers.
+# Every push to main (and any v* tag): publish a GitHub Release with the installers attached,
+# versioned <Cargo version>.<run number>, e.g. v0.1.0.12.
 on:
   push:
     branches: [main]
@@ -48,7 +49,7 @@ jobs:
         shell: pwsh
         run: |
           $v = (cargo metadata --no-deps --format-version 1 | ConvertFrom-Json).packages | Where-Object name -eq 'construct-app' | Select-Object -First 1 -ExpandProperty version
-          "version=$v" >> $env:GITHUB_OUTPUT
+          "version=$v.${{ github.run_number }}" >> $env:GITHUB_OUTPUT
       - name: Install Inno Setup if missing
         shell: pwsh
         run: |
@@ -82,12 +83,12 @@ jobs:
         run: cargo build --release --locked -p construct-app -p construct-cli
       - name: Version
         id: v
-        run: echo "version=$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[] | select(.name=="construct-app") | .version')" >> "$GITHUB_OUTPUT"
+        run: echo "version=$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[] | select(.name=="construct-app") | .version').${{ github.run_number }}" >> "$GITHUB_OUTPUT"
       - name: .deb package
         run: |
           cargo install cargo-deb --locked
           mkdir -p dist
-          cargo deb -p construct-app --no-build --output dist/construct-cad_${{ steps.v.outputs.version }}_amd64.deb
+          cargo deb -p construct-app --no-build --deb-version ${{ steps.v.outputs.version }} --output dist/construct-cad_${{ steps.v.outputs.version }}_amd64.deb
           dpkg-deb --info dist/*.deb
           dpkg-deb --contents dist/*.deb
       - name: AppImage
@@ -120,7 +121,7 @@ jobs:
 
   release:
     name: Publish release
-    if: startsWith(github.ref, 'refs/tags/v')
+    if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
     needs: [windows, linux]
     runs-on: ubuntu-latest
     permissions:
@@ -130,7 +131,21 @@ jobs:
         with:
           path: dist
           merge-multiple: true
+      - name: Release version
+        id: v
+        run: |
+          f=$(ls dist/*-windows-x64-setup.exe | head -1)
+          v=$(basename "$f" | sed -E 's/^Construct-(.*)-windows-x64-setup\.exe$/\1/')
+          echo "version=$v" >> "$GITHUB_OUTPUT"
       - uses: softprops/action-gh-release@v2
         with:
+          tag_name: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || format('v{0}', steps.v.outputs.version) }}
+          target_commitish: ${{ github.sha }}
+          name: Construct ${{ steps.v.outputs.version }}
+          make_latest: true
           files: dist/*
           generate_release_notes: true
+          body: |
+            Windows 11: download `Construct-${{ steps.v.outputs.version }}-windows-x64-setup.exe` and run it (or the portable zip).
+            Linux: the `.deb` (Debian/Ubuntu: `sudo apt install ./construct-cad_*.deb`), the AppImage (`chmod +x`, then run), or the tarball.
+            Built from ${{ github.sha }}. Construct is early: see FEATURE_STATUS.md for what works.

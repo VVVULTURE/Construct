@@ -8,13 +8,13 @@ Statuses are from a fixed list: Not started · Research required · Architecture
 * **Partially supported** means a useful subset works; the note says what is missing.
 * Nothing is **Validated against reference** yet: no comparison with Autodesk Fusion has been run (see MCP_CAPABILITIES.md).
 
-Last updated 2026-12-12, Construct 0.1.0.
+Last updated 2026-12-13, Construct 0.1.0.
 
 ## Summary
 
-* Not started: 118
-* Tested: 25
-* Partially supported: 20
+* Not started: 110
+* Tested: 31
+* Partially supported: 22
 * Implemented: 3
 * Unsupported: 3
 
@@ -65,28 +65,28 @@ Last updated 2026-12-12, Construct 0.1.0.
 
 | ID | Feature | Research stage | Priority | Status | Notes |
 |---|---|---|---|---|---|
-| SO-01 | Extrude | 2 | Critical | **Tested** | One side, symmetric, two sides; new/join/cut/intersect; profile picking. No to-object, taper or thin extrude. |
+| SO-01 | Extrude | 2 | Critical | **Tested** | One side, symmetric, two sides; new/join/cut/intersect; profile picking; taper angle (frustum volume test). No to-object or thin extrude. |
 | SO-02 | Revolve | 2 | Critical | **Tested** | Revolve about origin axes, sketch lines or edges; ring volume matches analytic. |
-| SO-03 | Sweep | 2 | Essential | **Not started** | ogeom has sweep; not wired up. |
-| SO-04 | Loft | 3 | Essential | **Not started** | ogeom has loft; not wired up. |
+| SO-03 | Sweep | 2 | Essential | **Tested** | Profile along a chain of sketch lines/arcs (ogeom pipe shell); volume matches Pappus within 1e-4 (`loft_sweep_coil_thread_features`). No guide rails, twist or scaling. |
+| SO-04 | Loft | 3 | Essential | **Tested** | Ruled or smooth loft through 2+ single-profile sketches; ruled frustum volume exact. Outer loops only; no rails or centreline. |
 | SO-05 | Rib and Web | 3 | Important | **Not started** |  |
 | SO-06 | Emboss | 3 | Advanced | **Not started** |  |
-| SO-07 | Hole | 2 | Essential | **Not started** | Holes are made today with a sketch + cut or a cylinder cut. |
-| SO-08 | Thread | 3 | Important | **Not started** |  |
+| SO-07 | Hole | 2 | Essential | **Tested** | Simple, counterbore and countersink holes at sketch points, blind or through-all, drill-point tip; exact volume test. No tapped/cosmetic thread data or hole table. |
+| SO-08 | Thread | 3 | Important | **Tested** | Modelled ISO metric thread on a cylindrical face (ogeom `make_thread`), right or left hand. No cosmetic threads or thread standards table. |
 | SO-09 | Primitives | 2 | Essential | **Tested** | Box, cylinder, sphere, cone, torus with position on a plane and body operation. |
-| SO-10 | Coil | 3 | Optional | **Not started** |  |
+| SO-10 | Coil | 3 | Optional | **Tested** | Helical sweep of a profile about an axis in its sketch plane: pitch, turns, handedness; volume within 1e-3. No taper or spiral modes. |
 | SO-11 | Pipe | 3 | Optional | **Not started** |  |
 | SO-12 | Fillet | 2 | Essential | **Tested** | Constant-radius edge fillet; bake-off and engine tests. No variable radius, setback or rule fillets. |
 | SO-13 | Chamfer | 2 | Essential | **Tested** | Equal-distance chamfer (exact volume test). No two-distance or distance-angle. |
 | SO-14 | Shell | 2 | Essential | **Tested** | Inward shell with removed faces; analytic volume test. |
-| SO-15 | Draft | 3 | Important | **Not started** |  |
+| SO-15 | Draft | 3 | Important | **Tested** | Fixed-plane draft of chosen faces about a neutral plane, either pull direction; exact wedge volume. No parting-line draft. |
 | SO-16 | Combine | 2 | Critical | **Tested** | Join/cut/intersect bodies, keep tools option (tested). |
-| SO-17 | Split body, split face, silhouette split | 2 | Important | **Not started** |  |
+| SO-17 | Split body, split face, silhouette split | 2 | Important | **Partially supported** | Split body by a plane (tested: pieces add up to the original). No split by face/surface, split face or silhouette split. |
 | SO-18 | Boundary fill | 3 | Advanced | **Not started** |  |
 | SO-19 | Patterns | 2 | Essential | **Partially supported** | Linear and circular patterns of bodies (tested). No feature, face or path patterns. |
 | SO-20 | Mirror | 2 | Essential | **Partially supported** | Mirror bodies across planes (tested). No feature/face mirror. |
-| SO-21 | Scale, move, align | 2 | Essential | **Partially supported** | Move/rotate bodies (tested). No scale or align. |
-| SO-22 | Press Pull, offset face, replace face, delete face | 3 | Essential | **Not started** |  |
+| SO-21 | Scale, move, align | 2 | Essential | **Partially supported** | Move/rotate bodies and uniform scale about a point (tested, volume ×k³). No non-uniform scale or align. |
+| SO-22 | Press Pull, offset face, replace face, delete face | 3 | Essential | **Partially supported** | Press Pull / offset face and delete face with healing (tested). No replace face. |
 | SO-23 | Thicken | 3 | Essential | **Not started** |  |
 
 ## Direct modelling

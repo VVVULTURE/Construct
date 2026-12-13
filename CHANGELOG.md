@@ -1,5 +1,22 @@
 # Changelog
 
+Every push to `main` publishes a GitHub Release, versioned `<crate version>.<build number>`.
+
+## Unreleased (0.1.x builds)
+
+### Modelling
+
+* Hole: simple, counterbore and countersink holes at sketch points, blind or through all, with an optional drill-point tip.
+* Extrude taper angle.
+* Draft, Press Pull (offset faces) and Delete Face.
+* Split Body by a plane, and uniform Scale about a point.
+* Loft (ruled or smooth), Sweep along a chain of sketch lines and arcs, Coil, and modelled metric Thread.
+* Each of these has a toolbar button and an edit dialog, and tests that check exact volumes.
+
+### Packaging
+
+* Every update to `main` now publishes a Release with the Windows installer, the portable zip, the .deb, the AppImage and the tarball.
+
 ## 0.1.0 — 2026-12-12 (unreleased)
 
 First working version.
