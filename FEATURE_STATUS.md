@@ -12,8 +12,8 @@ Last updated 2026-12-13, Construct 0.1.0.
 
 ## Summary
 
-* Not started: 63
-* Tested: 52
+* Not started: 62
+* Tested: 53
 * Partially supported: 48
 * Implemented: 3
 * Unsupported: 3
@@ -121,8 +121,8 @@ Last updated 2026-12-13, Construct 0.1.0.
 | ID | Feature | Research stage | Priority | Status | Notes |
 |---|---|---|---|---|---|
 | MS-01 | Mesh import and insert | 2 | Essential | **Tested** | STL (binary/ASCII), OBJ, 3MF imported as mesh bodies, embedded in the document; size limits on read. |
-| MS-02 | Mesh repair | 3 | Important | **Partially supported** | Weld, orientation fix, watertightness/component analysis (tested). No hole filling or remeshing. |
-| MS-03 | Mesh edit | 4 | Important | **Not started** |  |
+| MS-02 | Mesh repair | 3 | Important | **Tested** | Weld, degenerate/duplicate removal, consistent outward orientation, watertightness/component analysis, and hole filling (fan per boundary loop; tested: open cube closes to exactly 1000 mm3 and printable, open sphere cap closes, closed meshes untouched); as a Mesh Edit timeline feature (tested end-to-end from an imported STL). No remeshing. |
+| MS-03 | Mesh edit | 4 | Important | **Partially supported** | Mesh Edit feature: Taubin smoothing (tested: noise spread cut by >70% with volume held within 2%) and vertex-cluster reduction (tested: >3x fewer triangles, bbox within 1.5 mm, volume within 10%). App dialog, MCP. No sculpting, plane cut, or per-face-group edits. |
 | MS-04 | Face groups and mesh sections | 4 | Advanced | **Not started** |  |
 | MS-05 | Mesh to B-Rep conversion | 6 | Advanced | **Not started** |  |
 | MS-06 | Organic mesh conversion | 7 | Optional | **Not started** |  |

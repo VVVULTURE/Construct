@@ -882,6 +882,13 @@ impl App {
                     self.open_dialog(FeatureKind::Sweep { sketch: prof, profiles: vec![], path: PathRef { sketch: path, curves: vec![] }, op: BodyOp::NewBody, targets: vec![] }, Field::Profiles);
                 }
             }
+            "meshedit" => {
+                let mesh = self.sel_bodies().into_iter().find(|b| self.scene.as_ref().and_then(|s| s.body(*b)).is_some_and(|x| matches!(x.kind, SceneBodyKind::Mesh)));
+                match mesh {
+                    Some(body) => self.open_dialog(FeatureKind::MeshEdit { body, op: MeshOp::FillHoles }, Field::Body),
+                    None => self.error("Select an imported mesh body first."),
+                }
+            }
             "surf_loft" | "surf_sweep" => {
                 let sk: Vec<FeatureId> = self.doc.active().iter().filter(|f| matches!(f.kind, FeatureKind::Sketch { .. })).map(|f| f.id).collect();
                 if sk.len() < 2 {
@@ -1483,6 +1490,7 @@ impl App {
                 | FeatureKind::ReverseNormal { body }
                 | FeatureKind::FeaturePattern { body, .. }
                 | FeatureKind::FeatureMirror { body, .. }
+                | FeatureKind::MeshEdit { body, .. }
                 | FeatureKind::Trim { body, .. }
                 | FeatureKind::Unstitch { body },
                 Field::Body,
@@ -2760,6 +2768,40 @@ impl App {
                         ui.label("Path sketch (all its curves unless listed):");
                         changed |= sketch_combo(ui, &mut path.sketch, &sketches);
                         changed |= op_combo(ui, op);
+                    }
+                    FeatureKind::MeshEdit { body, op } => {
+                        field_btn(ui, Field::Body, format!("Mesh: {}", body_label(body)), &mut d);
+                        let cur = match op {
+                            MeshOp::Repair => 0,
+                            MeshOp::FillHoles => 1,
+                            MeshOp::Smooth { .. } => 2,
+                            MeshOp::Reduce { .. } => 3,
+                        };
+                        let mut pick = cur;
+                        ui.horizontal(|ui| {
+                            for (i, l) in ["Repair", "Fill holes", "Smooth", "Reduce"].iter().enumerate() {
+                                ui.selectable_value(&mut pick, i, *l);
+                            }
+                        });
+                        if pick != cur {
+                            *op = match pick {
+                                0 => MeshOp::Repair,
+                                1 => MeshOp::FillHoles,
+                                2 => MeshOp::Smooth { iterations: "5".into(), factor: "0.5".into() },
+                                _ => MeshOp::Reduce { cell: "1 mm".into() },
+                            };
+                            changed = true;
+                        }
+                        match op {
+                            MeshOp::Smooth { iterations, factor } => {
+                                changed |= expr_field(ui, "Passes", iterations, sc, Dim::NONE);
+                                changed |= expr_field(ui, "Factor (0–1)", factor, sc, Dim::NONE);
+                            }
+                            MeshOp::Reduce { cell } => {
+                                changed |= expr_field(ui, "Merge within", cell, sc, Dim::LENGTH);
+                            }
+                            _ => {}
+                        }
                     }
                     FeatureKind::SurfaceLoft { sections, ruled } => {
                         let mut drop = None;
@@ -4290,6 +4332,7 @@ impl App {
                 ("Pipe", "pipe", "Tube along a path"),
                 ("Rib", "rib", "Wall from an open sketch chain"),
                 ("Surface Extrude", "surf_extrude", "Surface from sketch curves"),
+                ("Mesh Edit", "meshedit", "Repair, fill holes, smooth or reduce an imported mesh"),
                 ("Surface Loft", "surf_loft", "Surface through sketch curve sections (ruled option)"),
                 ("Surface Sweep", "surf_sweep", "Surface from a curve swept along a path"),
                 ("Surface Revolve", "surf_revolve", "Surface turned from sketch curves"),

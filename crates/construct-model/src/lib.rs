@@ -184,6 +184,19 @@ pub enum TrimTool {
     Body(BodyId),
 }
 
+/// What a mesh edit does.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum MeshOp {
+    /// Weld, drop degenerate and duplicate triangles, and orient consistently outward.
+    Repair,
+    /// Close each hole with a fan of triangles.
+    FillHoles,
+    /// Taubin smoothing: passes and factor (0..1).
+    Smooth { iterations: String, factor: String },
+    /// Fewer triangles by merging vertices on a grid of this size.
+    Reduce { cell: String },
+}
+
 /// A component: named bodies that move together (joints and constraints move the whole
 /// component) and count as one part in the bill of materials.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -512,6 +525,11 @@ pub enum FeatureKind {
         body: BodyId,
         kind: PatternKind,
     },
+    /// Edits an imported mesh body in place.
+    MeshEdit {
+        body: BodyId,
+        op: MeshOp,
+    },
     /// A surface lofted through sketch curve chains, one per section, in order.
     SurfaceLoft {
         /// (sketch, curves; empty = all of the sketch's curves)
@@ -801,6 +819,7 @@ impl FeatureKind {
             FeatureKind::FeaturePattern { .. } => "Feature Pattern",
             FeatureKind::FeatureMirror { .. } => "Feature Mirror",
             FeatureKind::SurfaceLoft { .. } => "Surface Loft",
+            FeatureKind::MeshEdit { .. } => "Mesh Edit",
             FeatureKind::SurfaceSweep { .. } => "Surface Sweep",
             FeatureKind::Hole { .. } => "Hole",
             FeatureKind::Draft { .. } => "Draft",
@@ -945,6 +964,8 @@ impl FeatureKind {
                 v.extend(translate.iter().map(|s| s.as_str()));
                 v.push(angle);
             }
+            FeatureKind::MeshEdit { op: MeshOp::Smooth { iterations, factor }, .. } => v.extend([iterations.as_str(), factor]),
+            FeatureKind::MeshEdit { op: MeshOp::Reduce { cell }, .. } => v.push(cell),
             FeatureKind::Pattern { kind, .. } | FeatureKind::FeaturePattern { kind, .. } => match kind {
                 PatternKind::Linear { count, spacing, .. } => v.extend([count.as_str(), spacing]),
                 PatternKind::Circular { count, angle, .. } => v.extend([count.as_str(), angle]),
@@ -954,6 +975,7 @@ impl FeatureKind {
             | FeatureKind::FeatureMirror { .. }
             | FeatureKind::SurfaceLoft { .. }
             | FeatureKind::SurfaceSweep { .. }
+            | FeatureKind::MeshEdit { op: MeshOp::Repair | MeshOp::FillHoles, .. }
             | FeatureKind::ImportStep { .. }
             | FeatureKind::ImportMesh { .. } => {}
         }
@@ -1072,6 +1094,9 @@ impl FeatureKind {
                 d.extend(targets.iter().map(|b| b.0));
             }
             FeatureKind::SurfaceLoft { sections, .. } => d.extend(sections.iter().map(|s| s.0)),
+            FeatureKind::MeshEdit { body, .. } => {
+                d.insert(body.0);
+            }
             FeatureKind::SurfaceSweep { sketch, path_sketch, .. } => {
                 d.insert(*sketch);
                 d.insert(*path_sketch);

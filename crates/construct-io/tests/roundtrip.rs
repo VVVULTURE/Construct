@@ -564,3 +564,52 @@ fn components_move_together_and_count_as_parts() {
     construct_io::save(&doc, &p).unwrap();
     assert_eq!(construct_io::load(&p).unwrap().components, doc.components);
 }
+
+#[test]
+fn mesh_edit_fills_holes_in_an_imported_mesh_and_checks_its_input() {
+    // an open-topped 10 mm cube as STL
+    let s = 10.0f32;
+    let positions = vec![[0., 0., 0.], [s, 0., 0.], [s, s, 0.], [0., s, 0.], [0., 0., s], [s, 0., s], [s, s, s], [0., s, s]];
+    let indices = vec![0, 2, 1, 0, 3, 2, 0, 1, 5, 0, 5, 4, 1, 2, 6, 1, 6, 5, 2, 3, 7, 2, 7, 6, 3, 0, 4, 3, 4, 7];
+    let d = tmpdir("meshedit");
+    let stl = d.join("open box.stl");
+    std::fs::write(&stl, construct_mesh::write_stl_binary(&construct_mesh::TriMesh { positions, indices }, "open")).unwrap();
+    let mut doc = Document::new("mesh edit");
+    let mut h = History::new();
+    for c in construct_io::import_commands(&stl).unwrap() {
+        h.apply(&mut doc, &c).unwrap();
+    }
+    let imp = doc.features.last().unwrap().id;
+    let body = BodyId(imp, 0);
+    let mut e = engine();
+    let mesh_of = |s: &engine::Scene| {
+        let b = s.body(body).unwrap();
+        construct_mesh::TriMesh { positions: b.mesh.positions.clone(), indices: b.mesh.indices.clone() }
+    };
+    let s0 = e.recompute(&doc);
+    assert!(!construct_mesh::analyse(&mesh_of(&s0), 45.0).watertight());
+    let fill = h.apply(&mut doc, &Command::AddFeature { name: None, kind: FeatureKind::MeshEdit { body, op: MeshOp::FillHoles }, index: None }).unwrap().feature.unwrap();
+    let s1 = e.recompute(&doc);
+    assert_eq!(s1.errors(), 0, "{:?}", s1.status);
+    let a = construct_mesh::analyse(&mesh_of(&s1), 45.0);
+    assert!(a.printable() && (a.volume - 1000.0).abs() < 1e-3, "{a:?}");
+    // a second fill finds nothing and says so
+    let again = h.apply(&mut doc, &Command::AddFeature { name: None, kind: FeatureKind::MeshEdit { body, op: MeshOp::FillHoles }, index: None }).unwrap().feature.unwrap();
+    let s2 = e.recompute(&doc);
+    assert!(s2.status[&again].errors.is_empty() && !s2.status[&again].warnings.is_empty());
+    // smoothing takes expressions and refuses a bad factor
+    let bad = h.apply(&mut doc, &Command::AddFeature { name: None, kind: FeatureKind::MeshEdit { body, op: MeshOp::Smooth { iterations: "3".into(), factor: "1.5".into() } }, index: None }).unwrap().feature.unwrap();
+    let s3 = e.recompute(&doc);
+    assert!(!s3.status[&bad].errors.is_empty());
+    // an edit on a solid body is refused
+    let b = h.apply(&mut doc, &Command::AddFeature { name: None, kind: FeatureKind::Primitive { kind: PrimitiveKind::Box { x: "5".into(), y: "5".into(), z: "5".into() }, plane: PlaneRef::Origin(OriginPlane::XY), origin: ["50".into(), "0".into(), "0".into()], op: BodyOp::NewBody, targets: vec![] }, index: None }).unwrap().feature.unwrap();
+    let on_solid = h.apply(&mut doc, &Command::AddFeature { name: None, kind: FeatureKind::MeshEdit { body: BodyId(b, 0), op: MeshOp::FillHoles }, index: None }).unwrap().feature.unwrap();
+    let s4 = e.recompute(&doc);
+    assert!(!s4.status[&on_solid].errors.is_empty());
+    let _ = fill;
+    // the edits survive a save
+    let p = d.join("m.construct");
+    construct_io::save(&doc, &p).unwrap();
+    let back = construct_io::load(&p).unwrap();
+    assert_eq!(back.features.len(), doc.features.len());
+}

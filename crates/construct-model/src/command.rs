@@ -600,6 +600,11 @@ fn for_each_expr_mut(kind: &mut FeatureKind, f: &mut dyn FnMut(&mut String)) {
             translate.iter_mut().for_each(&mut *f);
             f(angle);
         }
+        FeatureKind::MeshEdit { op: MeshOp::Smooth { iterations, factor }, .. } => {
+            f(iterations);
+            f(factor);
+        }
+        FeatureKind::MeshEdit { op: MeshOp::Reduce { cell }, .. } => f(cell),
         FeatureKind::Pattern { kind, .. } | FeatureKind::FeaturePattern { kind, .. } => match kind {
             PatternKind::Linear { count, spacing, .. } => {
                 f(count);
@@ -615,6 +620,7 @@ fn for_each_expr_mut(kind: &mut FeatureKind, f: &mut dyn FnMut(&mut String)) {
         | FeatureKind::FeatureMirror { .. }
         | FeatureKind::SurfaceLoft { .. }
         | FeatureKind::SurfaceSweep { .. }
+        | FeatureKind::MeshEdit { op: MeshOp::Repair | MeshOp::FillHoles, .. }
         | FeatureKind::ImportStep { .. }
         | FeatureKind::ImportMesh { .. } => {}
     }

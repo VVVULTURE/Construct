@@ -1436,6 +1436,33 @@ impl Engine {
                 let id = Self::new_body_id(st, fid);
                 st.bodies.insert(id, BodyState { h: out.body, names });
             }
+            FeatureKind::MeshEdit { body, op } => {
+                let mb = st.meshes.get(body).ok_or_else(|| format!("{body} is not a mesh body"))?.clone();
+                let tm = construct_mesh::TriMesh { positions: mb.positions.clone(), indices: mb.indices.clone() };
+                let out = match op {
+                    MeshOp::Repair => construct_mesh::repair(&tm),
+                    MeshOp::FillHoles => {
+                        let (m, n) = construct_mesh::fill_holes(&tm);
+                        if n == 0 {
+                            status.warnings.push("the mesh has no holes".into());
+                        }
+                        m
+                    }
+                    MeshOp::Smooth { iterations, factor } => {
+                        let n = Self::count(ev, iterations)?;
+                        let f = Self::num(ev, factor)?;
+                        if !(f > 0.0 && f < 1.0) {
+                            return Err("the smoothing factor must be between 0 and 1".into());
+                        }
+                        construct_mesh::smooth(&tm, n, f)
+                    }
+                    MeshOp::Reduce { cell } => construct_mesh::reduce(&tm, Self::len(ev, cell)?),
+                };
+                if out.indices.is_empty() {
+                    return Err("the edit left no triangles".into());
+                }
+                st.meshes.insert(*body, Arc::new(MeshBody { positions: out.positions, indices: out.indices }));
+            }
             FeatureKind::SurfaceLoft { sections, ruled } => {
                 let mut secs = Vec::new();
                 for (sketch, curves) in sections {

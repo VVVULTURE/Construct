@@ -750,3 +750,250 @@ pub fn rotated(m: &TriMesh, o: &Orientation) -> TriMesh {
         indices: m.indices.clone(),
     }
 }
+
+/// Closes each hole (a loop of edges used by one triangle) with a fan of triangles about the
+/// loop's centre, facing the same way as its neighbours. Returns the mesh and the holes closed.
+pub fn fill_holes(m: &TriMesh) -> (TriMesh, usize) {
+    let mut w = m.welded(1e-5);
+    // directed boundary edges: an edge (a, b) of a triangle whose reverse (b, a) is not used
+    let mut dir: HashMap<(u32, u32), usize> = HashMap::new();
+    for t in w.indices.chunks_exact(3) {
+        for (a, b) in [(t[0], t[1]), (t[1], t[2]), (t[2], t[0])] {
+            *dir.entry((a, b)).or_default() += 1;
+        }
+    }
+    // the hole runs opposite to its neighbours' edges: follow (b, a) for every open (a, b)
+    let mut next: HashMap<u32, u32> = HashMap::new();
+    for (&(a, b), _) in dir.iter() {
+        if !dir.contains_key(&(b, a)) {
+            next.insert(b, a);
+        }
+    }
+    let mut filled = 0;
+    let mut done = std::collections::HashSet::new();
+    let starts: Vec<u32> = {
+        let mut v: Vec<u32> = next.keys().copied().collect();
+        v.sort();
+        v
+    };
+    for s in starts {
+        if done.contains(&s) {
+            continue;
+        }
+        let mut lp = vec![s];
+        let mut cur = s;
+        let mut ok = false;
+        while let Some(&n) = next.get(&cur) {
+            done.insert(cur);
+            if n == s {
+                ok = true;
+                break;
+            }
+            if lp.len() > next.len() || done.contains(&n) {
+                break;
+            }
+            lp.push(n);
+            cur = n;
+        }
+        if !ok || lp.len() < 3 {
+            continue;
+        }
+        let c = lp.iter().fold(DVec3::ZERO, |acc, &i| {
+            let p = w.positions[i as usize];
+            acc + DVec3::new(p[0] as f64, p[1] as f64, p[2] as f64)
+        }) / lp.len() as f64;
+        if lp.len() == 3 {
+            w.indices.extend([lp[0], lp[1], lp[2]]);
+        } else {
+            let ci = w.positions.len() as u32;
+            w.positions.push([c.x as f32, c.y as f32, c.z as f32]);
+            for k in 0..lp.len() {
+                w.indices.extend([lp[k], lp[(k + 1) % lp.len()], ci]);
+            }
+        }
+        filled += 1;
+    }
+    (w, filled)
+}
+
+/// Taubin λ|μ smoothing: shrink-free Laplacian smoothing over `iterations` passes.
+/// Boundary vertices stay put.
+pub fn smooth(m: &TriMesh, iterations: usize, lambda: f64) -> TriMesh {
+    let w = m.welded(1e-5);
+    let n = w.positions.len();
+    let mut nb: Vec<Vec<u32>> = vec![Vec::new(); n];
+    let mut use_count: HashMap<(u32, u32), u32> = HashMap::new();
+    for t in w.indices.chunks_exact(3) {
+        for (a, b) in [(t[0], t[1]), (t[1], t[2]), (t[2], t[0])] {
+            if !nb[a as usize].contains(&b) {
+                nb[a as usize].push(b);
+            }
+            if !nb[b as usize].contains(&a) {
+                nb[b as usize].push(a);
+            }
+            *use_count.entry((a.min(b), a.max(b))).or_default() += 1;
+        }
+    }
+    let mut fixed = vec![false; n];
+    for (&(a, b), &c) in &use_count {
+        if c != 2 {
+            fixed[a as usize] = true;
+            fixed[b as usize] = true;
+        }
+    }
+    let mut p: Vec<DVec3> = w.positions.iter().map(|q| DVec3::new(q[0] as f64, q[1] as f64, q[2] as f64)).collect();
+    let mu = -lambda / (1.0 - 0.1 * lambda); // pass band k ≈ 0.1
+    for _ in 0..iterations {
+        for f in [lambda, mu] {
+            let q = p.clone();
+            for i in 0..n {
+                if fixed[i] || nb[i].is_empty() {
+                    continue;
+                }
+                let avg = nb[i].iter().fold(DVec3::ZERO, |a, &j| a + q[j as usize]) / nb[i].len() as f64;
+                p[i] = q[i] + (avg - q[i]) * f;
+            }
+        }
+    }
+    TriMesh { positions: p.iter().map(|v| [v.x as f32, v.y as f32, v.z as f32]).collect(), indices: w.indices }
+}
+
+/// Fewer triangles by vertex clustering on a grid of `cell` mm: vertices in a cell merge at
+/// their mean, and triangles that collapse are dropped.
+pub fn reduce(m: &TriMesh, cell: f64) -> TriMesh {
+    if !(cell > 0.0) {
+        return m.clone();
+    }
+    let mut key_of: HashMap<(i64, i64, i64), u32> = HashMap::new();
+    let mut sums: Vec<(DVec3, f64)> = Vec::new();
+    let mut map = Vec::with_capacity(m.positions.len());
+    for q in &m.positions {
+        let p = DVec3::new(q[0] as f64, q[1] as f64, q[2] as f64);
+        let k = ((p.x / cell).floor() as i64, (p.y / cell).floor() as i64, (p.z / cell).floor() as i64);
+        let id = *key_of.entry(k).or_insert_with(|| {
+            sums.push((DVec3::ZERO, 0.0));
+            sums.len() as u32 - 1
+        });
+        sums[id as usize].0 += p;
+        sums[id as usize].1 += 1.0;
+        map.push(id);
+    }
+    let positions: Vec<[f32; 3]> = sums.iter().map(|(s, n)| {
+        let v = *s / *n;
+        [v.x as f32, v.y as f32, v.z as f32]
+    }).collect();
+    let mut seen = std::collections::HashSet::new();
+    let mut indices = Vec::new();
+    for t in m.indices.chunks_exact(3) {
+        let [a, b, c] = [map[t[0] as usize], map[t[1] as usize], map[t[2] as usize]];
+        if a == b || b == c || a == c {
+            continue;
+        }
+        let mut k = [a, b, c];
+        k.sort();
+        if seen.insert(k) {
+            indices.extend([a, b, c]);
+        }
+    }
+    TriMesh { positions, indices }
+}
+
+#[cfg(test)]
+mod edit_tests {
+    use super::*;
+
+    /// A UV sphere of radius r.
+    fn sphere(r: f64, nu: usize, nv: usize) -> TriMesh {
+        let mut positions = vec![[0.0, 0.0, r as f32]];
+        for j in 1..nv {
+            let th = std::f64::consts::PI * j as f64 / nv as f64;
+            for i in 0..nu {
+                let ph = std::f64::consts::TAU * i as f64 / nu as f64;
+                positions.push([(r * th.sin() * ph.cos()) as f32, (r * th.sin() * ph.sin()) as f32, (r * th.cos()) as f32]);
+            }
+        }
+        positions.push([0.0, 0.0, -r as f32]);
+        let bottom = positions.len() as u32 - 1;
+        let ring = |j: usize, i: usize| 1 + (j * nu + i % nu) as u32;
+        let mut indices = Vec::new();
+        for i in 0..nu {
+            indices.extend([0, ring(0, i), ring(0, i + 1)]);
+        }
+        for j in 0..nv - 2 {
+            for i in 0..nu {
+                indices.extend([ring(j, i), ring(j + 1, i), ring(j + 1, i + 1)]);
+                indices.extend([ring(j, i), ring(j + 1, i + 1), ring(j, i + 1)]);
+            }
+        }
+        for i in 0..nu {
+            indices.extend([bottom, ring(nv - 2, i + 1), ring(nv - 2, i)]);
+        }
+        TriMesh { positions, indices }
+    }
+
+    #[test]
+    fn holes_are_filled_into_a_watertight_outward_mesh() {
+        // a cube missing its top (two triangles): one square hole
+        let s = 10.0f32;
+        let positions = vec![[0., 0., 0.], [s, 0., 0.], [s, s, 0.], [0., s, 0.], [0., 0., s], [s, 0., s], [s, s, s], [0., s, s]];
+        let mut indices = vec![0, 2, 1, 0, 3, 2, 0, 1, 5, 0, 5, 4, 1, 2, 6, 1, 6, 5, 2, 3, 7, 2, 7, 6, 3, 0, 4, 3, 4, 7];
+        let open = TriMesh { positions: positions.clone(), indices: indices.clone() };
+        assert!(!analyse(&open, 45.0).watertight());
+        let (f, n) = fill_holes(&open);
+        assert_eq!(n, 1);
+        let a = analyse(&f, 45.0);
+        assert!(a.printable(), "{a:?}");
+        assert!((a.volume - 1000.0).abs() < 1e-3, "{}", a.volume);
+        // a closed mesh is left alone
+        indices.extend([4, 5, 6, 4, 6, 7]);
+        let (g, n) = fill_holes(&TriMesh { positions, indices });
+        assert_eq!(n, 0);
+        assert_eq!(g.triangle_count(), 12);
+        // a sphere with a band of triangles removed (two holes... one ring hole) closes up too
+        let sp = sphere(10.0, 24, 12);
+        let mut cut = sp.clone();
+        cut.indices.drain(0..3 * 24); // the top cap fan
+        let (c, n) = fill_holes(&cut);
+        assert_eq!(n, 1);
+        assert!(analyse(&c, 45.0).printable());
+    }
+
+    #[test]
+    fn smoothing_removes_noise_without_shrinking() {
+        let sp = sphere(10.0, 32, 16);
+        let v0 = analyse(&sp, 45.0).volume;
+        // push every other vertex out by 0.5 mm
+        let mut noisy = sp.clone();
+        for (i, p) in noisy.positions.iter_mut().enumerate() {
+            if i % 2 == 1 {
+                let v = DVec3::new(p[0] as f64, p[1] as f64, p[2] as f64);
+                let v = v * (1.0 + 0.5 / v.length());
+                *p = [v.x as f32, v.y as f32, v.z as f32];
+            }
+        }
+        // spread of the radii about their mean (the noise also moved the mean out by 0.25)
+        let radius_err = |m: &TriMesh| {
+            let r: Vec<f64> = m.positions.iter().map(|p| DVec3::new(p[0] as f64, p[1] as f64, p[2] as f64).length()).collect();
+            let mean = r.iter().sum::<f64>() / r.len() as f64;
+            (r.iter().map(|x| (x - mean).powi(2)).sum::<f64>() / r.len() as f64).sqrt()
+        };
+        let before = radius_err(&noisy);
+        let s = smooth(&noisy, 10, 0.5);
+        let after = radius_err(&s);
+        assert!(after < before * 0.3, "{before} → {after}");
+        // Taubin keeps the volume (plain Laplacian would shrink it)
+        let v = analyse(&s, 45.0).volume;
+        let vn = analyse(&noisy, 45.0).volume;
+        assert!((v - vn).abs() / vn < 0.02, "{v} vs noisy {vn} (clean {v0})");
+    }
+
+    #[test]
+    fn reduction_cuts_triangles_and_keeps_the_shape() {
+        let sp = sphere(10.0, 64, 32);
+        let r = reduce(&sp, 2.0);
+        assert!(r.triangle_count() * 3 < sp.triangle_count(), "{} of {}", r.triangle_count(), sp.triangle_count());
+        let (a, b) = (analyse(&sp, 45.0), analyse(&r, 45.0));
+        assert!((a.bbox_max - b.bbox_max).length() < 1.5 && (a.bbox_min - b.bbox_min).length() < 1.5);
+        assert!((a.volume - b.volume).abs() / a.volume < 0.1, "{} vs {}", a.volume, b.volume);
+    }
+}
