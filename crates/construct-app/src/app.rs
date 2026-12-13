@@ -105,6 +105,7 @@ pub struct App {
     print_settings: construct_slice::Settings,
     mill_settings: construct_slice::cam::MillSettings,
     cam_preview: Option<construct_slice::cam::Toolpath>,
+    sim_rx: Option<std::sync::mpsc::Receiver<Result<construct_slice::cam::Simulation, String>>>,
     cut_kerf: f64,
     /// While sketching: clicks project body faces and edges into the sketch.
     project_mode: bool,
@@ -194,6 +195,7 @@ impl App {
             print_settings: construct_slice::Settings::default(),
             mill_settings: construct_slice::cam::MillSettings::default(),
             cam_preview: None,
+            sim_rx: None,
             cut_kerf: 0.2,
             project_mode: false,
             study_draft: None,
@@ -3827,6 +3829,16 @@ impl App {
                     Err(e) => self.error(e),
                 }
             }
+            if self.sim_rx.is_none() && ui.button("Simulate stock").on_hover_text("cut the stock along the toolpath and look for gouges and material left").clicked() {
+                let mesh = construct_io::print_mesh(s);
+                let ms = self.mill_settings.clone();
+                let (tx, rx) = std::sync::mpsc::channel();
+                std::thread::spawn(move || {
+                    let r = construct_slice::cam::plan(&mesh, &ms).and_then(|tp| construct_slice::cam::simulate(&mesh, &tp, (ms.tool.diameter / 30.0).max(0.05), 2.0 * ms.cell));
+                    let _ = tx.send(r);
+                });
+                self.sim_rx = Some(rx);
+            }
             if self.cam_preview.is_some() && ui.button("Hide").clicked() {
                 self.cam_preview = None;
             }
@@ -3846,6 +3858,33 @@ impl App {
                 }
             }
         });
+        if let Some(rx) = &self.sim_rx {
+            ui.horizontal(|ui| {
+                ui.spinner();
+                ui.label("simulating…");
+            });
+            ui.ctx().request_repaint_after(std::time::Duration::from_millis(200));
+            if let Ok(r) = rx.try_recv() {
+                self.sim_rx = None;
+                match r {
+                    Ok(sim) => {
+                        let msg = format!(
+                            "{:.0} mm³ removed; {}; up to {:.3} mm left on the part (mean {:.3})",
+                            sim.removed_volume,
+                            if sim.gouged_cells == 0 { "no gouges".to_string() } else { format!("GOUGES in {} cells, up to {:.3} mm", sim.gouged_cells, sim.max_gouge) },
+                            sim.max_rest,
+                            sim.mean_rest
+                        );
+                        if sim.gouged_cells == 0 {
+                            self.info(msg);
+                        } else {
+                            self.error(msg);
+                        }
+                    }
+                    Err(e) => self.error(e),
+                }
+            }
+        }
         ui.horizontal(|ui| {
             ui.add(egui::DragValue::new(&mut self.cut_kerf).range(0.0..=5.0).speed(0.01).prefix("kerf ").suffix(" mm"));
             if ui.button("Profile cut G-code (laser/waterjet)…").clicked() {

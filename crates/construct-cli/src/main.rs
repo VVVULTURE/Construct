@@ -466,8 +466,19 @@ fn main() -> ExitCode {
             if scene.errors() > 0 {
                 return Err("the document has feature errors; fix them first".into());
             }
-            let tp = construct_slice::cam::plan(&construct_io::print_mesh(&scene), &m)?;
+            let mesh = construct_io::print_mesh(&scene);
+            let tp = construct_slice::cam::plan(&mesh, &m)?;
             let (g, st) = construct_slice::cam::mill_gcode(&tp);
+            if !args.iter().any(|a| a == "--no-sim") {
+                let sim = construct_slice::cam::simulate(&mesh, &tp, (m.tool.diameter / 30.0).max(0.05), 2.0 * m.cell)?;
+                println!(
+                    "simulated: {:.0} mm3 removed; {}; material left on the part up to {:.3} mm (mean {:.3})",
+                    sim.removed_volume,
+                    if sim.gouged_cells == 0 { "no gouges".to_string() } else { format!("GOUGES in {} cells, up to {:.3} mm deep", sim.gouged_cells, sim.max_gouge) },
+                    sim.max_rest,
+                    sim.mean_rest
+                );
+            }
             std::fs::write(out, g).map_err(|e| format!("{out}: {e}"))?;
             println!(
                 "wrote {out}: {} passes, {} holes drilled, cutting {:.0} mm, about {:.1} min",

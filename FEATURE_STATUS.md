@@ -12,9 +12,9 @@ Last updated 2026-12-13, Construct 0.1.0.
 
 ## Summary
 
-* Not started: 67
+* Not started: 66
 * Tested: 51
-* Partially supported: 45
+* Partially supported: 46
 * Implemented: 3
 * Unsupported: 3
 
@@ -202,7 +202,7 @@ Last updated 2026-12-13, Construct 0.1.0.
 | CM-06 | Multi-axis (4/5-axis) toolpaths | 7 | Optional | **Not started** |  |
 | CM-07 | Turning and turn-mill | 7 | Optional | **Not started** |  |
 | CM-08 | Cutting (waterjet, laser, plasma) | 5 | Optional | **Tested** | Profile cutting at half-kerf offset, holes before outlines, M3/M5 per contour with pierce dwell (tested: path radius, size and length). |
-| CM-09 | Toolpath simulation and collision checking | 5 | Advanced | **Not started** |  |
+| CM-09 | Toolpath simulation and collision checking | 5 | Advanced | **Partially supported** | Stock simulation on a top-down height grid: flat end mill and drills follow the toolpath; reports removed volume, gouges into the part (with a side tolerance for the planner's own accuracy) and material left. Tested: a pocket plan cuts nothing below the part even with no tolerance, and a pass dropped 1 mm is caught exactly. 'construct mill' prints it; app 'Simulate stock'. No holder/machine collision checking or animated playback. |
 | CM-10 | Post-processing and NC programs | 5 | Advanced | **Partially supported** | One generic metric post (G21/G90, M3/M5, G83, M30), GRBL/Fanuc style. No machine-specific post library. |
 | CM-11 | Setup sheets and machining time | 5 | Optional | **Partially supported** | Cutting length and time estimate at programmed feeds. No setup sheet document. |
 | CM-12 | Probing, inspection, part alignment | 7 | Optional | **Not started** |  |

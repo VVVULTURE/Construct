@@ -373,6 +373,182 @@ pub fn profile_cut(mesh: &TriMesh, s: &CutSettings) -> Result<(Vec<Vec<DVec2>>, 
     Ok((loops, o, len))
 }
 
+/// What cutting the stock along a toolpath leaves, on a height grid seen from above.
+#[derive(Debug, Clone)]
+pub struct Simulation {
+    pub origin: DVec2,
+    pub cell: f64,
+    pub dims: [usize; 2],
+    /// Stock height left in each cell (row-major, x fastest).
+    pub stock: Vec<f64>,
+    /// The part's top surface in each cell; `NEG_INFINITY` where there is no part.
+    pub part: Vec<f64>,
+    pub removed_volume: f64,
+    /// Deepest cut below the part's surface (mm); 0 when nothing is gouged.
+    pub max_gouge: f64,
+    pub gouged_cells: usize,
+    /// Material left above the part's surface: the most anywhere, and the mean over the part.
+    pub max_rest: f64,
+    pub mean_rest: f64,
+}
+
+/// Simulates a flat end mill (and drills) following `tp` through a block of stock, and
+/// compares what is left with the part. 3-axis, top-down: undercuts are out of reach anyway.
+/// Cuts within `side_tolerance` of a wall (the planner's own accuracy, about two of its cells)
+/// are not counted as gouges; cuts into floors and tops are, at any depth.
+pub fn simulate(mesh: &TriMesh, tp: &Toolpath, cell: f64, side_tolerance: f64) -> Result<Simulation, String> {
+    if !(cell > 0.0) {
+        return Err("the simulation cell must be positive".into());
+    }
+    let lo = DVec2::new(tp.stock_min.x, tp.stock_min.y);
+    let size = DVec2::new(tp.stock_max.x, tp.stock_max.y) - lo;
+    let nx = (size.x / cell).ceil() as usize;
+    let ny = (size.y / cell).ceil() as usize;
+    if nx * ny > 40_000_000 {
+        return Err("the stock is too large for this cell size; use a coarser cell".into());
+    }
+    let top = tp.stock_max.z;
+    let mut stock = vec![top; nx * ny];
+    let centre = |i: usize, j: usize| lo + DVec2::new((i as f64 + 0.5) * cell, (j as f64 + 0.5) * cell);
+    // the part's top surface: highest triangle over each cell centre
+    let mut part = vec![f64::NEG_INFINITY; nx * ny];
+    for t in mesh.indices.chunks_exact(3) {
+        let v = |k: usize| {
+            let p = mesh.positions[t[k] as usize];
+            DVec3::new(p[0] as f64, p[1] as f64, p[2] as f64)
+        };
+        let (a, b, c) = (v(0), v(1), v(2));
+        let (a2, b2, c2) = (a.truncate(), b.truncate(), c.truncate());
+        let den = (b2 - a2).perp_dot(c2 - a2);
+        if den.abs() < 1e-12 {
+            continue; // vertical triangles add nothing seen from above
+        }
+        let mn = a2.min(b2).min(c2);
+        let mx = a2.max(b2).max(c2);
+        let i0 = (((mn.x - lo.x) / cell - 0.5).floor().max(0.0)) as usize;
+        let i1 = ((((mx.x - lo.x) / cell - 0.5).ceil()).max(0.0) as usize).min(nx.saturating_sub(1));
+        let j0 = (((mn.y - lo.y) / cell - 0.5).floor().max(0.0)) as usize;
+        let j1 = ((((mx.y - lo.y) / cell - 0.5).ceil()).max(0.0) as usize).min(ny.saturating_sub(1));
+        for j in j0..=j1 {
+            for i in i0..=i1 {
+                let q = centre(i, j);
+                let w1 = (q - a2).perp_dot(c2 - a2) / den;
+                let w2 = (b2 - a2).perp_dot(q - a2) / den;
+                let w0 = 1.0 - w1 - w2;
+                if w0 >= -1e-9 && w1 >= -1e-9 && w2 >= -1e-9 {
+                    let z = w0 * a.z + w1 * b.z + w2 * c.z;
+                    let k = j * nx + i;
+                    if z > part[k] {
+                        part[k] = z;
+                    }
+                }
+            }
+        }
+    }
+    // cut: every cell within the cutter's radius of the centre path goes down to the pass depth
+    let mut cut = |p: DVec2, q: DVec2, z: f64, r: f64| {
+        let mn = p.min(q) - DVec2::splat(r);
+        let mx = p.max(q) + DVec2::splat(r);
+        let i0 = (((mn.x - lo.x) / cell - 0.5).floor().max(0.0)) as usize;
+        let i1 = ((((mx.x - lo.x) / cell - 0.5).ceil()).max(0.0) as usize).min(nx.saturating_sub(1));
+        let j0 = (((mn.y - lo.y) / cell - 0.5).floor().max(0.0)) as usize;
+        let j1 = ((((mx.y - lo.y) / cell - 0.5).ceil()).max(0.0) as usize).min(ny.saturating_sub(1));
+        let d = q - p;
+        let l2 = d.length_squared();
+        for j in j0..=j1 {
+            for i in i0..=i1 {
+                let c = centre(i, j);
+                let t = if l2 > 0.0 { ((c - p).dot(d) / l2).clamp(0.0, 1.0) } else { 0.0 };
+                if (p + d * t - c).length_squared() <= r * r {
+                    let k = j * nx + i;
+                    if z < stock[k] {
+                        stock[k] = z;
+                    }
+                }
+            }
+        }
+    };
+    let r_tool = tp.settings.tool.diameter / 2.0;
+    for pass in &tp.passes {
+        if pass.pts.is_empty() {
+            continue;
+        }
+        let r = if pass.kind == MoveKind::Drill {
+            tp.holes.iter().find(|h| (h.0 - pass.pts[0]).length() < 1e-6).map(|h| h.1 / 2.0).unwrap_or(r_tool)
+        } else {
+            r_tool
+        };
+        let n = pass.pts.len();
+        if n == 1 {
+            cut(pass.pts[0], pass.pts[0], pass.z, r);
+            continue;
+        }
+        for k in 0..n - 1 {
+            cut(pass.pts[k], pass.pts[k + 1], pass.z, r);
+        }
+        if pass.closed {
+            cut(pass.pts[n - 1], pass.pts[0], pass.z, r);
+        }
+    }
+    // the part as checked for gouges: shrunk sideways by the tolerance (each cell takes the
+    // lowest part height around it)
+    let reach = (side_tolerance.max(0.0) / cell).ceil() as isize;
+    let mut checked = part.clone();
+    if reach > 0 {
+        let mut tmp = part.clone();
+        for j in 0..ny {
+            for i in 0..nx {
+                let mut m = f64::INFINITY;
+                for di in -reach..=reach {
+                    let ii = i as isize + di;
+                    m = m.min(if ii < 0 || ii >= nx as isize { f64::NEG_INFINITY } else { part[j * nx + ii as usize] });
+                }
+                tmp[j * nx + i] = m;
+            }
+        }
+        for j in 0..ny {
+            for i in 0..nx {
+                let mut m = f64::INFINITY;
+                for dj in -reach..=reach {
+                    let jj = j as isize + dj;
+                    m = m.min(if jj < 0 || jj >= ny as isize { f64::NEG_INFINITY } else { tmp[jj as usize * nx + i] });
+                }
+                checked[j * nx + i] = m;
+            }
+        }
+    }
+    let area = cell * cell;
+    let removed_volume = stock.iter().map(|h| (top - h) * area).sum();
+    let tol = 1e-6;
+    let (mut max_gouge, mut gouged_cells, mut max_rest, mut sum_rest, mut part_cells) = (0.0f64, 0usize, 0.0f64, 0.0, 0usize);
+    for k in 0..stock.len() {
+        // gouges against the part shrunk by the side tolerance; material left against the part
+        // as it is
+        if checked[k] > f64::NEG_INFINITY && stock[k] - checked[k] < -tol {
+            gouged_cells += 1;
+            max_gouge = max_gouge.max(checked[k] - stock[k]);
+        }
+        if part[k] > f64::NEG_INFINITY {
+            part_cells += 1;
+            let d = (stock[k] - part[k]).max(0.0);
+            max_rest = max_rest.max(d);
+            sum_rest += d;
+        }
+    }
+    Ok(Simulation {
+        origin: lo,
+        cell,
+        dims: [nx, ny],
+        stock,
+        part,
+        removed_volume,
+        max_gouge,
+        gouged_cells,
+        max_rest,
+        mean_rest: if part_cells > 0 { sum_rest / part_cells as f64 } else { 0.0 },
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -457,6 +633,31 @@ mod tests {
         let (g, st) = mill_gcode(&tp);
         assert!(g.contains("M3 S12000") && g.trim_end().lines().rev().nth(1).unwrap().starts_with("M30"));
         assert!(st.cutting_length > 0.0 && st.time_min > 0.0);
+    }
+
+    #[test]
+    fn simulation_finds_no_gouge_and_catches_a_bad_pass() {
+        let s = MillSettings { allowance: 0.0, stepdown: 2.5, ..MillSettings::default() };
+        let m = pocket_block();
+        let tp = plan(&m, &s).unwrap();
+        let strict = simulate(&m, &tp, 0.1, 0.0).unwrap();
+        assert_eq!(strict.gouged_cells, 0, "even with no side tolerance: {}", strict.max_gouge);
+        let sim = simulate(&m, &tp, 0.1, 0.1).unwrap();
+        // the pocket floor (z 5) and the top (z 10): nothing cut below the part
+        assert_eq!(sim.gouged_cells, 0, "gouge {}", sim.max_gouge);
+        // what is left over the part is the pocket's corners (the round tool cannot reach in)
+        // and nothing more than a corner's worth: r(1 − 1/√2)·√2 across, 5 deep
+        assert!(sim.max_rest <= 5.0 + 1e-9, "{}", sim.max_rest);
+        let r = s.tool.diameter / 2.0;
+        let corner_area = 4.0 * (r * r - std::f64::consts::PI * r * r / 4.0);
+        let left: f64 = sim.stock.iter().zip(&sim.part).filter(|(h, p)| **p > f64::NEG_INFINITY && **h - **p > 0.05).count() as f64 * 0.01;
+        assert!(left < corner_area * 1.3 + 2.0, "uncut area {left} vs corners {corner_area}");
+        // a pass dropped 1 mm too deep inside the pocket is caught
+        let mut bad = tp.clone();
+        let k = bad.passes.iter().position(|p| (p.z - 5.0).abs() < 1e-9 && p.pts.iter().all(|q| q.x.abs() < 10.0 && q.y.abs() < 10.0)).expect("a pocket floor pass");
+        bad.passes[k].z = 4.0;
+        let sim = simulate(&m, &bad, 0.1, 0.1).unwrap();
+        assert!(sim.gouged_cells > 0 && (sim.max_gouge - 1.0).abs() < 1e-9, "{} {}", sim.gouged_cells, sim.max_gouge);
     }
 
     #[test]
