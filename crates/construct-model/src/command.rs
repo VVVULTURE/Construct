@@ -613,6 +613,8 @@ fn for_each_expr_mut(kind: &mut FeatureKind, f: &mut dyn FnMut(&mut String)) {
         FeatureKind::Combine { .. }
         | FeatureKind::Mirror { .. }
         | FeatureKind::FeatureMirror { .. }
+        | FeatureKind::SurfaceLoft { .. }
+        | FeatureKind::SurfaceSweep { .. }
         | FeatureKind::ImportStep { .. }
         | FeatureKind::ImportMesh { .. } => {}
     }

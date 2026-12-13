@@ -1232,6 +1232,40 @@ impl KernelSession for OgeomSession {
         self.sheet_out(built, &tagged)
     }
 
+    fn sheet_loft(&mut self, sections: &[(Frame3, Vec<PSeg>)], ruled: bool) -> KResult<OpOut> {
+        if sections.len() < 2 {
+            return Err(KernelError::Invalid("a loft needs at least two sections".into()));
+        }
+        let mut wires = Vec::new();
+        let mut first = Vec::new();
+        for (k, (fr, chain)) in sections.iter().enumerate() {
+            if chain.is_empty() {
+                return Err(KernelError::Invalid(format!("section {} has no curves", k + 1)));
+            }
+            let (edges, tagged) = self.loop_edges(&fr.normalized(), chain)?;
+            let w = ogeom::algo::make_wire_welded(&mut self.model, &edges, 1e-6, T).map_err(err)?;
+            if k == 0 {
+                first = self.through_weld(&w, &tagged);
+            }
+            wires.push(w.shape);
+        }
+        let built = ogeom::offset::make_loft_surface(&mut self.model, &wires, false, &[], ruled, T).map_err(err)?;
+        self.sheet_out(built, &first)
+    }
+
+    fn sheet_sweep(&mut self, plane: &Frame3, chain: &[PSeg], path_plane: &Frame3, path: &[PSeg]) -> KResult<OpOut> {
+        if chain.is_empty() || path.is_empty() {
+            return Err(KernelError::Invalid("pick a profile and a path".into()));
+        }
+        let (edges, tagged) = self.loop_edges(&plane.normalized(), chain)?;
+        let w = ogeom::algo::make_wire_welded(&mut self.model, &edges, 1e-6, T).map_err(err)?;
+        let (pedges, _) = self.loop_edges(&path_plane.normalized(), path)?;
+        let spine = if pedges.len() == 1 { pedges[0].clone() } else { ogeom::algo::make_wire_welded(&mut self.model, &pedges, 1e-6, T).map_err(err)?.shape };
+        let built = ogeom::offset::make_sweep_surface(&mut self.model, &w.shape, &spine, &ogeom::offset::PipeLaw::RotationMinimizing, T).map_err(err)?;
+        let tagged = self.through_weld(&w, &tagged);
+        self.sheet_out(built, &tagged)
+    }
+
     fn sheet_revolve(&mut self, plane: &Frame3, chain: &[PSeg], axis_origin: DVec3, axis_dir: DVec3, angle: f64) -> KResult<OpOut> {
         if chain.is_empty() {
             return Err(KernelError::Invalid("pick curves to revolve".into()));

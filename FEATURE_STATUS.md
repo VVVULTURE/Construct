@@ -12,9 +12,9 @@ Last updated 2026-12-13, Construct 0.1.0.
 
 ## Summary
 
-* Not started: 66
+* Not started: 65
 * Tested: 51
-* Partially supported: 46
+* Partially supported: 47
 * Implemented: 3
 * Unsupported: 3
 
@@ -101,9 +101,9 @@ Last updated 2026-12-13, Construct 0.1.0.
 
 | ID | Feature | Research stage | Priority | Status | Notes |
 |---|---|---|---|---|---|
-| SF-01 | Surface extrude, revolve, sweep, loft, primitives | 3 | Essential | **Partially supported** | Surface extrude (one side or symmetric) and surface revolve from open or closed sketch chains, as sheet bodies with per-segment face names (tested: areas exact, names). No surface sweep/loft or surface primitives yet. |
+| SF-01 | Surface extrude, revolve, sweep, loft, primitives | 3 | Essential | **Partially supported** | Surface extrude (one side or symmetric), surface revolve, surface loft (smooth or ruled, any number of sections) and surface sweep (rotation-minimizing) from open or closed sketch chains, as sheet bodies with per-segment face names (tested: areas exact against closed forms: frustum side, flat strip, cylinder, swept arc strip). No surface primitives yet. |
 | SF-02 | Patch | 3 | Essential | **Partially supported** | Planar patch over closed sketch profiles, and Boundary Patch filling a loop of model edges (C0 tested: lid closes an open box into an exact 800 mm3 solid; G1 option wired, not separately verified). No interior guide points. |
-| SF-03 | Ruled and boundary surfaces | 3 | Important | **Not started** |  |
+| SF-03 | Ruled and boundary surfaces | 3 | Important | **Partially supported** | Ruled surfaces between sketch curve chains (Surface Loft, ruled; tested exact: frustum side and flat strip). No boundary surface from 4 edge curves with guide rails yet. |
 | SF-04 | Trim, untrim, extend | 3 | Essential | **Partially supported** | Trim a surface with a plane (either side) or a solid body (outside or inside), areas tested exact. No trim by another surface, untrim or extend yet. |
 | SF-05 | Offset surface | 2 | Essential | **Partially supported** | Offset body: a whole solid grown or shrunk, with sharp (extended) or rounded joins (tested: exact 1698.44 / 512 / 1728 mm3 on a cube). No offset of surface faces. |
 | SF-06 | Stitch, unstitch, reverse normal | 3 | Essential | **Tested** | Stitch with tolerance (closed result becomes a solid that booleans accept), Unstitch into one body per face (areas checked), Reverse Normal (tessellated normals checked to flip). |

@@ -1604,3 +1604,59 @@ fn feature_mirror_copies_a_pocket_across_a_plane() {
     // symmetric again: the centroid is back on x = 0
     assert!(m.centroid.x.abs() < 1e-9, "{}", m.centroid);
 }
+
+#[test]
+fn surface_loft_ruled_and_sweep() {
+    let mut doc = Document::new("loft sweep");
+    let mut h = History::new();
+    let up = add(&mut doc, &mut h, FeatureKind::ConstructionPlane { base: PlaneRef::Origin(OriginPlane::XY), offset: "10".into() });
+    // ruled loft between a radius-5 circle at z 0 and a radius-10 circle at z 10: a frustum's side
+    let mut c1 = Sketch2d::default();
+    c1.add_circle([0.0, 0.0], 5.0);
+    let mut c2 = Sketch2d::default();
+    c2.add_circle([0.0, 0.0], 10.0);
+    let s1 = sketch_on(&mut doc, &mut h, PlaneRef::Origin(OriginPlane::XY), c1);
+    let s2 = sketch_on(&mut doc, &mut h, PlaneRef::Construction(up), c2);
+    let frustum = add(&mut doc, &mut h, FeatureKind::SurfaceLoft { sections: vec![(s1, vec![]), (s2, vec![])], ruled: true });
+    // ruled between two parallel 10 mm lines, 5 apart sideways and 10 up: a flat strip
+    let mut l1 = Sketch2d::default();
+    l1.add_line_xy([50.0, 0.0], [60.0, 0.0]);
+    let mut l2 = Sketch2d::default();
+    l2.add_line_xy([50.0, 5.0], [60.0, 5.0]);
+    let sl1 = sketch_on(&mut doc, &mut h, PlaneRef::Origin(OriginPlane::XY), l1);
+    let sl2 = sketch_on(&mut doc, &mut h, PlaneRef::Construction(up), l2);
+    let strip = add(&mut doc, &mut h, FeatureKind::SurfaceLoft { sections: vec![(sl1, vec![]), (sl2, vec![])], ruled: true });
+    // a 10 mm line along Y swept along a quarter arc of radius 20 in the XZ plane
+    let mut prof = Sketch2d::default();
+    prof.add_line_xy([0.0, -5.0], [0.0, 5.0]);
+    let sp = sketch_on(&mut doc, &mut h, PlaneRef::Origin(OriginPlane::XY), prof);
+    let mut path = Sketch2d::default();
+    path.add_arc([20.0, 0.0], 20.0, PI / 2.0, PI);
+    let spath = sketch_on(&mut doc, &mut h, PlaneRef::Origin(OriginPlane::XZ), path);
+    let swept = add(&mut doc, &mut h, FeatureKind::SurfaceSweep { sketch: sp, curves: vec![], path_sketch: spath, path_curves: vec![] });
+    // smooth loft through three equal circles at z 0, 10, 20 (off to the side): a cylinder
+    let up2 = add(&mut doc, &mut h, FeatureKind::ConstructionPlane { base: PlaneRef::Origin(OriginPlane::XY), offset: "20".into() });
+    let ring = |doc: &mut Document, h: &mut History, plane: PlaneRef| {
+        let mut c = Sketch2d::default();
+        c.add_circle([-50.0, 0.0], 5.0);
+        sketch_on(doc, h, plane, c)
+    };
+    let r0 = ring(&mut doc, &mut h, PlaneRef::Origin(OriginPlane::XY));
+    let r1 = ring(&mut doc, &mut h, PlaneRef::Construction(up));
+    let r2 = ring(&mut doc, &mut h, PlaneRef::Construction(up2));
+    let tube = add(&mut doc, &mut h, FeatureKind::SurfaceLoft { sections: vec![(r0, vec![]), (r1, vec![]), (r2, vec![])], ruled: false });
+    let mut e = engine();
+    let s = e.recompute(&doc);
+    assert_eq!(s.errors(), 0, "{:?}", s.status);
+    let side = PI * 15.0 * (25.0f64 + 100.0).sqrt();
+    assert!((sheet_area(&s, BodyId(frustum, 0)) - side).abs() < 1e-4, "{} vs {side}", sheet_area(&s, BodyId(frustum, 0)));
+    assert!((sheet_area(&s, BodyId(strip, 0)) - 10.0 * 125.0f64.sqrt()).abs() < 1e-6, "{}", sheet_area(&s, BodyId(strip, 0)));
+    assert!((sheet_area(&s, BodyId(swept, 0)) - 10.0 * 10.0 * PI).abs() < 1e-3, "{}", sheet_area(&s, BodyId(swept, 0)));
+    assert!((sheet_area(&s, BodyId(tube, 0)) - 2.0 * PI * 5.0 * 20.0).abs() < 1e-3, "{}", sheet_area(&s, BodyId(tube, 0)));
+    for b in [frustum, strip, swept, tube] {
+        let body = s.body(BodyId(b, 0)).unwrap();
+        assert!(matches!(body.kind, SceneBodyKind::Sheet { .. }));
+        assert!(body.problems.is_empty(), "{b}: {:?}", body.problems);
+        assert!(body.face_names.iter().all(|n| n.starts_with(&format!("{b}:s"))), "{:?}", body.face_names);
+    }
+}

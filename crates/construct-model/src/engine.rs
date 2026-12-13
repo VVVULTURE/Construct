@@ -1436,6 +1436,28 @@ impl Engine {
                 let id = Self::new_body_id(st, fid);
                 st.bodies.insert(id, BodyState { h: out.body, names });
             }
+            FeatureKind::SurfaceLoft { sections, ruled } => {
+                let mut secs = Vec::new();
+                for (sketch, curves) in sections {
+                    let sk = st.sketches.get(sketch).ok_or_else(|| format!("sketch {sketch} is not available"))?.clone();
+                    let chain = sk.sketch.chain(&all_if_empty(&sk.sketch, curves))?;
+                    secs.push((sk.frame, chain.iter().map(to_pseg).collect::<Vec<PSeg>>()));
+                }
+                let out = self.kernel.sheet_loft(&secs, *ruled).map_err(ke)?;
+                let names = self.name(fid, &out, vec![])?;
+                let id = Self::new_body_id(st, fid);
+                st.bodies.insert(id, BodyState { h: out.body, names });
+            }
+            FeatureKind::SurfaceSweep { sketch, curves, path_sketch, path_curves } => {
+                let sk = st.sketches.get(sketch).ok_or_else(|| format!("sketch {sketch} is not available"))?.clone();
+                let pk = st.sketches.get(path_sketch).ok_or_else(|| format!("sketch {path_sketch} is not available"))?.clone();
+                let chain: Vec<PSeg> = sk.sketch.chain(&all_if_empty(&sk.sketch, curves))?.iter().map(to_pseg).collect();
+                let path: Vec<PSeg> = pk.sketch.chain(&all_if_empty(&pk.sketch, path_curves))?.iter().map(to_pseg).collect();
+                let out = self.kernel.sheet_sweep(&sk.frame, &chain, &pk.frame, &path).map_err(ke)?;
+                let names = self.name(fid, &out, vec![])?;
+                let id = Self::new_body_id(st, fid);
+                st.bodies.insert(id, BodyState { h: out.body, names });
+            }
             FeatureKind::Patch { sketch, profiles } => {
                 let (frame, regions) = self.regions(st, *sketch, profiles)?;
                 let out = self.kernel.patch(&frame, &regions).map_err(ke)?;

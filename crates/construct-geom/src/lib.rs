@@ -456,6 +456,15 @@ pub trait KernelSession: Send {
     fn sheet_extrude(&mut self, _plane: &Frame3, _chain: &[PSeg], _start: f64, _end: f64) -> KResult<OpOut> {
         Err(KernelError::Unsupported("surface extrude".into()))
     }
+    /// A sheet lofted through chains of curves (open or closed), straight between them when
+    /// `ruled`.
+    fn sheet_loft(&mut self, _sections: &[(Frame3, Vec<PSeg>)], _ruled: bool) -> KResult<OpOut> {
+        Err(KernelError::Unsupported("surface loft".into()))
+    }
+    /// A sheet swept from a chain of curves along a path.
+    fn sheet_sweep(&mut self, _plane: &Frame3, _chain: &[PSeg], _path_plane: &Frame3, _path: &[PSeg]) -> KResult<OpOut> {
+        Err(KernelError::Unsupported("surface sweep".into()))
+    }
     /// A sheet swept from a chain of curves about an axis.
     fn sheet_revolve(&mut self, _plane: &Frame3, _chain: &[PSeg], _axis_origin: DVec3, _axis_dir: DVec3, _angle: f64) -> KResult<OpOut> {
         Err(KernelError::Unsupported("surface revolve".into()))

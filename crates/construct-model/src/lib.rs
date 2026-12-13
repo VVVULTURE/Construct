@@ -512,6 +512,19 @@ pub enum FeatureKind {
         body: BodyId,
         kind: PatternKind,
     },
+    /// A surface lofted through sketch curve chains, one per section, in order.
+    SurfaceLoft {
+        /// (sketch, curves; empty = all of the sketch's curves)
+        sections: Vec<(FeatureId, Vec<u32>)>,
+        ruled: bool,
+    },
+    /// A surface swept from a profile chain along a path chain.
+    SurfaceSweep {
+        sketch: FeatureId,
+        curves: Vec<u32>,
+        path_sketch: FeatureId,
+        path_curves: Vec<u32>,
+    },
     /// Mirrors what an earlier feature did to a body across a plane.
     FeatureMirror {
         feature: FeatureId,
@@ -787,6 +800,8 @@ impl FeatureKind {
             FeatureKind::Pattern { .. } => "Pattern",
             FeatureKind::FeaturePattern { .. } => "Feature Pattern",
             FeatureKind::FeatureMirror { .. } => "Feature Mirror",
+            FeatureKind::SurfaceLoft { .. } => "Surface Loft",
+            FeatureKind::SurfaceSweep { .. } => "Surface Sweep",
             FeatureKind::Hole { .. } => "Hole",
             FeatureKind::Draft { .. } => "Draft",
             FeatureKind::Loft { .. } => "Loft",
@@ -937,6 +952,8 @@ impl FeatureKind {
             FeatureKind::Combine { .. }
             | FeatureKind::Mirror { .. }
             | FeatureKind::FeatureMirror { .. }
+            | FeatureKind::SurfaceLoft { .. }
+            | FeatureKind::SurfaceSweep { .. }
             | FeatureKind::ImportStep { .. }
             | FeatureKind::ImportMesh { .. } => {}
         }
@@ -1053,6 +1070,11 @@ impl FeatureKind {
             FeatureKind::Hole { sketch, targets, .. } => {
                 d.insert(*sketch);
                 d.extend(targets.iter().map(|b| b.0));
+            }
+            FeatureKind::SurfaceLoft { sections, .. } => d.extend(sections.iter().map(|s| s.0)),
+            FeatureKind::SurfaceSweep { sketch, path_sketch, .. } => {
+                d.insert(*sketch);
+                d.insert(*path_sketch);
             }
             FeatureKind::FeatureMirror { feature, body, plane: p } => {
                 d.insert(*feature);

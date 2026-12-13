@@ -878,6 +878,17 @@ impl App {
                     self.open_dialog(FeatureKind::Sweep { sketch: prof, profiles: vec![], path: PathRef { sketch: path, curves: vec![] }, op: BodyOp::NewBody, targets: vec![] }, Field::Profiles);
                 }
             }
+            "surf_loft" | "surf_sweep" => {
+                let sk: Vec<FeatureId> = self.doc.active().iter().filter(|f| matches!(f.kind, FeatureKind::Sketch { .. })).map(|f| f.id).collect();
+                if sk.len() < 2 {
+                    self.error("This needs two sketches (two sections, or a profile and a path).");
+                } else if t == "surf_loft" {
+                    let sections = sk[sk.len() - 2..].iter().map(|s| (*s, vec![])).collect();
+                    self.open_dialog(FeatureKind::SurfaceLoft { sections, ruled: false }, Field::None);
+                } else {
+                    self.open_dialog(FeatureKind::SurfaceSweep { sketch: sk[sk.len() - 2], curves: vec![], path_sketch: sk[sk.len() - 1], path_curves: vec![] }, Field::None);
+                }
+            }
             "surf_extrude" => match self.last_sketch() {
                 Some(sk) => self.open_dialog(FeatureKind::SurfaceExtrude { sketch: sk, curves: vec![], distance: "20 mm".into(), symmetric: false }, Field::None),
                 None => self.error("Surface extrude needs a sketch."),
@@ -2746,6 +2757,38 @@ impl App {
                         changed |= sketch_combo(ui, &mut path.sketch, &sketches);
                         changed |= op_combo(ui, op);
                     }
+                    FeatureKind::SurfaceLoft { sections, ruled } => {
+                        let mut drop = None;
+                        for (i, sec) in sections.iter_mut().enumerate() {
+                            ui.push_id(("surf-loft-sec", i), |ui| {
+                                ui.horizontal(|ui| {
+                                    changed |= sketch_combo(ui, &mut sec.0, &sketches);
+                                    if ui.small_button("✕").on_hover_text("remove this section").clicked() {
+                                        drop = Some(i);
+                                    }
+                                });
+                            });
+                        }
+                        if let Some(i) = drop
+                            && sections.len() > 2
+                        {
+                            sections.remove(i);
+                            changed = true;
+                        }
+                        if ui.button("Add section").clicked()
+                            && let Some((id, _)) = sketches.last()
+                        {
+                            sections.push((*id, vec![]));
+                            changed = true;
+                        }
+                        changed |= ui.checkbox(ruled, "Ruled (straight between sections)").changed();
+                        ui.label(RichText::new("Each section uses all of its sketch's curves, open or closed.").weak().small());
+                    }
+                    FeatureKind::SurfaceSweep { sketch, path_sketch, .. } => {
+                        ui.push_id("surf-sweep-prof", |ui| changed |= sketch_combo(ui, sketch, &sketches));
+                        ui.label("Path sketch:");
+                        ui.push_id("surf-sweep-path", |ui| changed |= sketch_combo(ui, path_sketch, &sketches));
+                    }
                     FeatureKind::SurfaceExtrude { sketch, curves, distance, symmetric } => {
                         changed |= sketch_combo(ui, sketch, &sketches);
                         ui.label(format!("Curves: {}", if curves.is_empty() { "all".to_string() } else { curves.len().to_string() }));
@@ -4208,6 +4251,8 @@ impl App {
                 ("Pipe", "pipe", "Tube along a path"),
                 ("Rib", "rib", "Wall from an open sketch chain"),
                 ("Surface Extrude", "surf_extrude", "Surface from sketch curves"),
+                ("Surface Loft", "surf_loft", "Surface through sketch curve sections (ruled option)"),
+                ("Surface Sweep", "surf_sweep", "Surface from a curve swept along a path"),
                 ("Surface Revolve", "surf_revolve", "Surface turned from sketch curves"),
                 ("Patch", "patch", "Flat surface filling a profile"),
                 ("Stitch", "stitch", "Sew surfaces; closed ones become solids"),
