@@ -8,6 +8,7 @@
 //! Persistent references to faces and edges are names derived from operation lineage
 //! (see [`naming`]), never kernel handles, so they survive recompute.
 
+pub mod asm;
 pub mod command;
 pub mod engine;
 pub mod material;
@@ -132,6 +133,46 @@ pub enum AxisRef {
     Edge(EdgeRef),
     /// A construction axis feature.
     Construction(FeatureId),
+}
+
+/// Geometry an assembly constraint refers to.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum GeoRef {
+    /// A planar face (its plane) or a cylindrical/conical face (its axis).
+    Face(FaceRef),
+    /// A circular edge (its axis) or a straight edge (its line).
+    Edge(EdgeRef),
+    Plane(PlaneRef),
+    Axis(AxisRef),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum AsmKind {
+    /// Faces against each other, `value` apart.
+    Mate,
+    /// Faces facing the same way, `value` apart.
+    Flush,
+    /// Axes in line.
+    Concentric,
+    /// `value` between the normals or axes.
+    Angle,
+    Parallel,
+}
+
+impl AsmKind {
+    pub const ALL: [AsmKind; 5] = [AsmKind::Mate, AsmKind::Flush, AsmKind::Concentric, AsmKind::Angle, AsmKind::Parallel];
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AsmConstraint {
+    pub kind: AsmKind,
+    /// On the moving body.
+    pub a: GeoRef,
+    /// Fixed: another body, or the origin and construction geometry.
+    pub b: GeoRef,
+    /// Gap (Mate, Flush) or angle (Angle); empty means zero.
+    #[serde(default)]
+    pub value: String,
 }
 
 /// What a Trim cuts with.
@@ -547,6 +588,11 @@ pub enum FeatureKind {
         #[serde(default)]
         flip: bool,
     },
+    /// Places a body so that assembly constraints between its geometry and fixed geometry hold.
+    Constrain {
+        moving: BodyId,
+        constraints: Vec<AsmConstraint>,
+    },
     /// Breaks a body into one surface body per face.
     Unstitch {
         body: BodyId,
@@ -706,6 +752,7 @@ impl FeatureKind {
             FeatureKind::BoundaryPatch { .. } => "Boundary Patch",
             FeatureKind::Trim { .. } => "Trim",
             FeatureKind::Unstitch { .. } => "Unstitch",
+            FeatureKind::Constrain { .. } => "Constrain",
             FeatureKind::ContourFlange { .. } => "Contour Flange",
             FeatureKind::Unfold { .. } => "Unfold",
             FeatureKind::Pipe { .. } => "Pipe",
@@ -782,6 +829,7 @@ impl FeatureKind {
             FeatureKind::SurfaceExtrude { distance, .. } => v.push(distance),
             FeatureKind::SurfaceRevolve { angle, .. } => v.push(angle),
             FeatureKind::Stitch { tolerance, .. } => v.push(tolerance),
+            FeatureKind::Constrain { constraints, .. } => v.extend(constraints.iter().map(|c| c.value.as_str()).filter(|t| !t.trim().is_empty())),
             FeatureKind::Patch { .. }
             | FeatureKind::ReverseNormal { .. }
             | FeatureKind::BoundaryPatch { .. }
@@ -994,6 +1042,23 @@ impl FeatureKind {
                 d.insert(body.0);
             }
             FeatureKind::BoundaryPatch { edges, .. } => d.extend(edges.iter().map(|e| e.body.0)),
+            FeatureKind::Constrain { moving, constraints } => {
+                d.insert(moving.0);
+                for c in constraints {
+                    for g in [&c.a, &c.b] {
+                        match g {
+                            GeoRef::Face(f) => {
+                                d.insert(f.body.0);
+                            }
+                            GeoRef::Edge(e) => {
+                                d.insert(e.body.0);
+                            }
+                            GeoRef::Plane(p) => plane(p, &mut d),
+                            GeoRef::Axis(a) => axis(a, &mut d),
+                        }
+                    }
+                }
+            }
             FeatureKind::Trim { body, tool, .. } => {
                 d.insert(body.0);
                 match tool {

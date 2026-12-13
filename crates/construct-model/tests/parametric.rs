@@ -1484,3 +1484,54 @@ fn boundary_patch_trim_and_unstitch() {
     assert!((sheet_area(&s, BodyId(l2, 0)) - 300.0).abs() < 1e-6, "{}", sheet_area(&s, BodyId(l2, 0)));
     assert!((sheet_area(&s, BodyId(l3, 0)) - 410.0).abs() < 1e-6, "{}", sheet_area(&s, BodyId(l3, 0)));
 }
+
+#[test]
+fn assembly_constraints_seat_a_pin_in_a_hole() {
+    let mut doc = Document::new("asm");
+    let mut h = History::new();
+    let cyl = |r: &str, ht: &str, at: [&str; 3], op: BodyOp, targets: Vec<BodyId>| FeatureKind::Primitive {
+        kind: PrimitiveKind::Cylinder { radius: r.into(), height: ht.into() },
+        plane: PlaneRef::Origin(OriginPlane::XY),
+        origin: [at[0].into(), at[1].into(), at[2].into()],
+        op,
+        targets,
+    };
+    let plate = add(&mut doc, &mut h, bx("40", "40", "10", ["0", "0", "0"]));
+    let hole = add(&mut doc, &mut h, cyl("3", "30", ["20", "20", "-5"], BodyOp::Cut, vec![BodyId(plate, 0)]));
+    // the pin starts off somewhere else, tipped over about x by 90 degrees
+    let pin = add(&mut doc, &mut h, cyl("3", "20", ["100", "50", "7"], BodyOp::NewBody, vec![]));
+    add(&mut doc, &mut h, FeatureKind::Move { bodies: vec![BodyId(pin, 0)], translate: ["0".into(), "0".into(), "0".into()], axis: OriginAxis::X, angle: "90 deg".into() });
+    let face = |b: FeatureId, n: String| FaceRef { body: BodyId(b, 0), name: n, hint: None };
+    let con = add(
+        &mut doc,
+        &mut h,
+        FeatureKind::Constrain {
+            moving: BodyId(pin, 0),
+            constraints: vec![
+                AsmConstraint { kind: AsmKind::Mate, a: GeoRef::Face(face(pin, format!("{pin}:bottom"))), b: GeoRef::Face(face(plate, format!("{plate}:+z"))), value: "2 mm".into() },
+                AsmConstraint { kind: AsmKind::Concentric, a: GeoRef::Face(face(pin, format!("{pin}:side"))), b: GeoRef::Face(face(plate, format!("{hole}:side"))), value: String::new() },
+            ],
+        },
+    );
+    let mut eng = engine();
+    let s = eng.recompute(&doc);
+    assert_eq!(s.errors(), 0, "{:?}", s.status);
+    let m = solid(&s, BodyId(pin, 0));
+    // seated 2 above the plate's top, standing on the hole's axis
+    assert!((m.bbox_min.z - 12.0).abs() < 1e-6 && (m.bbox_max.z - 32.0).abs() < 1e-6, "{:?} {:?}", m.bbox_min, m.bbox_max);
+    assert!((m.centroid.x - 20.0).abs() < 1e-6 && (m.centroid.y - 20.0).abs() < 1e-6, "{:?}", m.centroid);
+    // the gap follows a parameter-style edit, and a conflicting constraint is reported
+    let mut kind = doc.feature(con).unwrap().kind.clone();
+    if let FeatureKind::Constrain { constraints, .. } = &mut kind {
+        constraints[0].value = "0".into();
+    }
+    h.apply(&mut doc, &Command::EditFeature { id: con, kind: kind.clone() }).unwrap();
+    let s = eng.recompute(&doc);
+    assert!((solid(&s, BodyId(pin, 0)).bbox_min.z - 10.0).abs() < 1e-6);
+    if let FeatureKind::Constrain { constraints, .. } = &mut kind {
+        constraints.push(AsmConstraint { kind: AsmKind::Flush, a: GeoRef::Face(face(pin, format!("{pin}:bottom"))), b: GeoRef::Face(face(plate, format!("{plate}:+z"))), value: String::new() });
+    }
+    h.apply(&mut doc, &Command::EditFeature { id: con, kind }).unwrap();
+    let s = eng.recompute(&doc);
+    assert!(s.status[&con].errors.iter().any(|e| e.contains("cannot all hold")), "{:?}", s.status[&con]);
+}

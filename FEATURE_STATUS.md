@@ -12,8 +12,8 @@ Last updated 2026-12-13, Construct 0.1.0.
 
 ## Summary
 
-* Not started: 73
-* Tested: 48
+* Not started: 72
+* Tested: 49
 * Partially supported: 42
 * Implemented: 3
 * Unsupported: 3
@@ -150,7 +150,7 @@ Last updated 2026-12-13, Construct 0.1.0.
 | ID | Feature | Research stage | Priority | Status | Notes |
 |---|---|---|---|---|---|
 | AS-01 | Joints and as-built joints | 3 | Essential | **Partially supported** | Joint feature between bodies: rigid, revolute, slider, cylindrical, planar and ball, attached at planar-face centroids or circular-edge centres (axis out of the material), mate or align, with angle/offset/slide/tilt values that are parameters (tested: rigid seat, 45 deg revolute + offset, pin seated in a hole with zero interference). Bodies, not components; joints place bodies in timeline order, they are not solved as a mechanism; no as-built joints. |
-| AS-02 | Assembly constraints | 3 | Essential | **Not started** |  |
+| AS-02 | Assembly constraints | 3 | Essential | **Tested** | Constrain feature: mate, flush (with gap), concentric (cylindrical faces, circular or straight edges, construction axes), angle and parallel between a moving body and fixed geometry, solved together by Levenberg-Marquardt over the body's 6 DOF; conflicts are reported. Tested: pin seated in a hole from a tipped-over start, gap edit, conflict detection; solver unit tests. One moving body per feature (no simultaneous multi-body solve). |
 | AS-03 | Joint limits, rest positions, rigid groups | 3 | Essential | **Partially supported** | Joint motion values are expressions, so they can be driven by parameters. No limits, rest positions or rigid groups. |
 | AS-04 | Motion links and motion study | 4 | Important | **Not started** |  |
 | AS-05 | Contact sets | 4 | Advanced | **Not started** |  |

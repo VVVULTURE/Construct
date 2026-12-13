@@ -464,6 +464,42 @@ impl Engine {
         }
     }
 
+    /// The plane or axis an assembly constraint item stands for.
+    fn geo(&mut self, g: &GeoRef, st: &State, status: &mut FeatureStatus) -> FResult<crate::asm::Geo> {
+        use crate::asm::Geo;
+        use construct_geom::{CurveKind, SurfaceKind};
+        match g {
+            GeoRef::Face(f) => {
+                let h = self.face(st, f, status)?;
+                let fi = self.kernel.face_info(h).map_err(ke)?;
+                match (fi.kind, fi.axis) {
+                    (SurfaceKind::Plane, _) => Ok(Geo::Plane { p: fi.centroid, n: fi.normal.normalize() }),
+                    (_, Some((o, d, _))) => Ok(Geo::Axis { p: o, d: d.normalize() }),
+                    _ => Err(format!("face {} is neither flat nor round", f.name)),
+                }
+            }
+            GeoRef::Edge(e) => {
+                let h = self.edge(st, e, status)?;
+                let info = self.kernel.edge_info(h).map_err(ke)?;
+                if let Some((c, axis, _)) = info.circle {
+                    Ok(Geo::Axis { p: c, d: axis.normalize() })
+                } else if info.kind == CurveKind::Line {
+                    Ok(Geo::Axis { p: info.start, d: (info.end - info.start).normalize() })
+                } else {
+                    Err(format!("edge {} is neither straight nor circular", e.name))
+                }
+            }
+            GeoRef::Plane(p) => {
+                let fr = self.plane_frame(p, st, status)?.normalized();
+                Ok(Geo::Plane { p: fr.origin, n: fr.z().normalize() })
+            }
+            GeoRef::Axis(a) => {
+                let (o, d) = self.axis(a, st, status)?;
+                Ok(Geo::Axis { p: o, d: d.normalize() })
+            }
+        }
+    }
+
     fn point3(ev: &Evaluated, p: &[String; 3]) -> FResult<DVec3> {
         Ok(DVec3::new(Self::len(ev, &p[0])?, Self::len(ev, &p[1])?, Self::len(ev, &p[2])?))
     }
@@ -1471,6 +1507,50 @@ impl Engine {
                     }
                 };
                 st.bodies.insert(*body, BodyState { h: out.0.body, names: out.1 });
+            }
+            FeatureKind::Constrain { moving, constraints } => {
+                use crate::asm::Rel;
+                let mut cons = Vec::new();
+                for (i, c) in constraints.iter().enumerate() {
+                    let on = |g: &GeoRef| match g {
+                        GeoRef::Face(f) => f.body == *moving,
+                        GeoRef::Edge(e) => e.body == *moving,
+                        _ => false,
+                    };
+                    if !on(&c.a) {
+                        return Err(format!("constraint {}: its first item must be on the moving body {moving}", i + 1));
+                    }
+                    if on(&c.b) {
+                        return Err(format!("constraint {}: its second item must not be on the moving body", i + 1));
+                    }
+                    let v = |ang: bool| -> FResult<f64> {
+                        if c.value.trim().is_empty() {
+                            Ok(0.0)
+                        } else if ang {
+                            Self::ang(ev, &c.value)
+                        } else {
+                            Self::len(ev, &c.value)
+                        }
+                    };
+                    let rel = match c.kind {
+                        AsmKind::Mate => Rel::Mate(v(false)?),
+                        AsmKind::Flush => Rel::Flush(v(false)?),
+                        AsmKind::Concentric => Rel::Concentric,
+                        AsmKind::Angle => Rel::Angle(v(true)?),
+                        AsmKind::Parallel => Rel::Parallel,
+                    };
+                    let a = self.geo(&c.a, st, status)?;
+                    let b = self.geo(&c.b, st, status)?;
+                    cons.push((a, b, rel));
+                }
+                let s = crate::asm::solve(&cons)?;
+                if s.residual > 1e-6 {
+                    return Err(format!("the constraints cannot all hold together (off by {:.4}); remove one that conflicts", s.residual));
+                }
+                let b = st.bodies.get(moving).ok_or_else(|| format!("body {moving} is not available"))?.clone();
+                let out = self.kernel.transform(b.h, &s.transform).map_err(ke)?;
+                let names = self.name(fid, &out, vec![&b.names])?;
+                st.bodies.insert(*moving, BodyState { h: out.body, names });
             }
             FeatureKind::Unstitch { body } => {
                 let b = st.bodies.get(body).ok_or_else(|| format!("body {body} is not available"))?.clone();

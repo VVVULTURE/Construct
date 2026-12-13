@@ -749,6 +749,7 @@ dependencies = [
  "construct-params",
  "construct-sketch",
  "glam 0.34.3",
+ "nalgebra",
  "serde",
  "serde_json",
  "thiserror 2.0.21",

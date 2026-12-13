@@ -55,6 +55,10 @@ enum Field {
     JointA,
     /// A joint's origin on the other body.
     JointB,
+    /// An assembly constraint's item on the moving body, by constraint index.
+    ConA(u8),
+    /// An assembly constraint's fixed item.
+    ConB(u8),
 }
 
 struct Dialog {
@@ -772,6 +776,16 @@ impl App {
                 FeatureKind::Draft { faces: self.sel_faces(), plane: PlaneRef::Origin(OriginPlane::XY), angle: "3 deg".into(), flip: false },
                 Field::Faces,
             ),
+            "constrain" => match self.sel_bodies().first().copied().or_else(|| self.sel_faces().first().map(|f| f.body)) {
+                Some(b) => self.open_dialog(
+                    FeatureKind::Constrain {
+                        moving: b,
+                        constraints: vec![AsmConstraint { kind: AsmKind::Mate, a: GeoRef::Plane(PlaneRef::Origin(OriginPlane::XY)), b: GeoRef::Plane(PlaneRef::Origin(OriginPlane::XY)), value: String::new() }],
+                    },
+                    Field::ConA(0),
+                ),
+                None => self.error("Select the body to move first."),
+            },
             "joint" => {
                 let moving = self.sel_bodies().first().copied().or_else(|| self.sel_faces().first().map(|f| f.body));
                 match moving {
@@ -1376,9 +1390,23 @@ impl App {
                     _ => {}
                 }
             }
-            (FeatureKind::Joint { moving: body, .. }, Field::Body) => {
+            (FeatureKind::Joint { moving: body, .. } | FeatureKind::Constrain { moving: body, .. }, Field::Body) => {
                 if let Some(b) = body_of(&sel) {
                     *body = b;
+                }
+            }
+            (FeatureKind::Constrain { constraints, .. }, Field::ConA(i) | Field::ConB(i)) => {
+                let g = match sel {
+                    Some(Sel::Face { body, name, hint }) => Some(GeoRef::Face(FaceRef { body, name, hint: Some(hint) })),
+                    Some(Sel::Edge { body, name, hint }) => Some(GeoRef::Edge(EdgeRef { body, name, hint: Some(hint) })),
+                    _ => None,
+                };
+                if let (Some(g), Some(c)) = (g, constraints.get_mut(i as usize)) {
+                    if matches!(field, Field::ConA(_)) {
+                        c.a = g;
+                    } else {
+                        c.b = g;
+                    }
                 }
             }
             (FeatureKind::Trim { tool: TrimTool::Body(body), .. }, Field::Tools) => {
@@ -2517,6 +2545,44 @@ impl App {
                         field_btn(ui, Field::Face, format!("Face: {}", face.name), &mut d);
                         changed |= expr_field(ui, "Pitch", pitch, sc, Dim::LENGTH);
                         changed |= ui.checkbox(left_handed, "Left-handed").changed();
+                    }
+                    FeatureKind::Constrain { moving, constraints } => {
+                        let lab = |g: &GeoRef| match g {
+                            GeoRef::Face(f) => format!("face {}", f.name),
+                            GeoRef::Edge(e) => format!("edge {}", e.name),
+                            GeoRef::Plane(p) => format!("plane {p:?}"),
+                            GeoRef::Axis(a) => format!("axis {a:?}"),
+                        };
+                        field_btn(ui, Field::Body, format!("Moving body: {}", body_label(moving)), &mut d);
+                        let mut remove = None;
+                        for (i, c) in constraints.iter_mut().enumerate() {
+                            ui.separator();
+                            ui.horizontal(|ui| {
+                                egui::ComboBox::from_id_salt(("asm_kind", i)).selected_text(format!("{:?}", c.kind)).show_ui(ui, |ui| {
+                                    for k in AsmKind::ALL {
+                                        changed |= ui.selectable_value(&mut c.kind, k, format!("{k:?}")).changed();
+                                    }
+                                });
+                                if ui.small_button("✕").clicked() {
+                                    remove = Some(i);
+                                }
+                            });
+                            field_btn(ui, Field::ConA(i as u8), format!("Moving: {}", lab(&c.a)), &mut d);
+                            field_btn(ui, Field::ConB(i as u8), format!("To: {}", lab(&c.b)), &mut d);
+                            match c.kind {
+                                AsmKind::Mate | AsmKind::Flush => changed |= expr_field(ui, "Gap", &mut c.value, sc, Dim::LENGTH),
+                                AsmKind::Angle => changed |= expr_field(ui, "Angle", &mut c.value, sc, Dim::ANGLE),
+                                _ => {}
+                            }
+                        }
+                        if let Some(i) = remove {
+                            constraints.remove(i);
+                            changed = true;
+                        }
+                        if constraints.len() < 6 && ui.button("+ Constraint").clicked() {
+                            constraints.push(AsmConstraint { kind: AsmKind::Mate, a: GeoRef::Plane(PlaneRef::Origin(OriginPlane::XY)), b: GeoRef::Plane(PlaneRef::Origin(OriginPlane::XY)), value: String::new() });
+                            d.field = Field::ConA((constraints.len() - 1) as u8);
+                        }
                     }
                     FeatureKind::Joint { moving, on_moving, target, kind, angle, offset, slide, tilt, flip } => {
                         let lab = |o: &JointOrigin| match o {
@@ -3900,6 +3966,7 @@ impl App {
                 ("Boundary Patch", "boundary_patch", "Surface filling a loop of edges"),
                 ("Trim", "trim", "Cut a surface back with a plane or body"),
                 ("Unstitch", "unstitch", "Break a body into its faces"),
+                ("Constrain", "constrain", "Place a body by mate/flush/concentric/angle constraints"),
                 ("Flange", "flange", "Sheet metal contour flange"),
                 ("Axis", "axis", "Construction axis"),
                 ("Plane at angle", "plane_angle", "Plane through an axis at an angle"),

@@ -52,7 +52,7 @@ lists, honestly, which of the 169 researched capabilities exist: most do not yet
   solids, unstitch, reverse normal.
 * **Simulation**: linear static stress (voxel hex mesh, checked against beam theory), with
   materials, fixed faces, forces and pressures, displacement, von Mises and safety factor.
-* **Assembly**: joints between bodies (rigid, revolute, slider, cylindrical, planar, ball) and
+* **Assembly**: constraints (mate, flush, concentric, angle, parallel), joints between bodies (rigid, revolute, slider, cylindrical, planar, ball) and
   interference/clearance checks.
 * **Headless CLI**: the same engine as the app, for scripts and CI (`construct slice`,
   `construct drawing`, `construct export` and more).

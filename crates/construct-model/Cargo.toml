@@ -10,6 +10,7 @@ construct-params.workspace = true
 construct-sketch.workspace = true
 construct-geom.workspace = true
 glam.workspace = true
+nalgebra.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
