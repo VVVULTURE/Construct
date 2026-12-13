@@ -491,3 +491,69 @@ fn auto_orientation_stands_a_mushroom_on_its_cap() {
     let a = construct_mesh::analyse(&turned, 45.0);
     assert!(a.overhang_area < 1e-6 && (a.bbox_max.z - a.bbox_min.z - 35.0).abs() < 1e-4);
 }
+
+#[test]
+fn components_move_together_and_count_as_parts() {
+    let mut doc = Document::new("components");
+    let mut h = History::new();
+    let mut add = |doc: &mut Document, kind: FeatureKind| h.apply(doc, &Command::AddFeature { name: None, kind, index: None }).unwrap().feature.unwrap();
+    let prim = |kind: PrimitiveKind, at: [&str; 3], op: BodyOp, targets: Vec<BodyId>| FeatureKind::Primitive { kind, plane: PlaneRef::Origin(OriginPlane::XY), origin: at.map(String::from), op, targets };
+    let bx = |x: &str, y: &str, z: &str| PrimitiveKind::Box { x: x.into(), y: y.into(), z: z.into() };
+    let cyl = |r: &str, ht: &str| PrimitiveKind::Cylinder { radius: r.into(), height: ht.into() };
+    let plate = add(&mut doc, prim(bx("60", "20", "10"), ["0", "0", "0"], BodyOp::NewBody, vec![]));
+    let hole = add(&mut doc, prim(cyl("3", "30"), ["15", "10", "-5"], BodyOp::Cut, vec![BodyId(plate, 0)]));
+    // two pin + washer pairs off to the side
+    let pin1 = add(&mut doc, prim(cyl("3", "20"), ["100", "0", "0"], BodyOp::NewBody, vec![]));
+    let wsh1 = add(&mut doc, prim(bx("10", "10", "1"), ["95", "-5", "15"], BodyOp::NewBody, vec![]));
+    let pin2 = add(&mut doc, prim(cyl("3", "20"), ["150", "0", "0"], BodyOp::NewBody, vec![]));
+    let wsh2 = add(&mut doc, prim(bx("10", "10", "1"), ["145", "-5", "15"], BodyOp::NewBody, vec![]));
+    let mut hh = History::new();
+    let comp = |n: &str, a: FeatureId, b: FeatureId| Component { name: n.into(), bodies: vec![BodyId(a, 0), BodyId(b, 0)], part_number: "P-100".into() };
+    hh.apply(&mut doc, &Command::SetComponents { components: vec![comp("Pin A", pin1, wsh1), comp("Pin B", pin2, wsh2)] }).unwrap();
+    // a body in two components is refused
+    assert!(hh.apply(&mut doc, &Command::SetComponents { components: vec![comp("X", pin1, wsh1), comp("Y", pin1, wsh2)] }).is_err());
+    let mut e = engine();
+    let before = e.recompute(&doc);
+    let centre = |s: &engine::Scene, f: FeatureId| match &s.body(BodyId(f, 0)).unwrap().kind {
+        SceneBodyKind::Solid { mass: Some(m), .. } => m.centroid,
+        _ => panic!(),
+    };
+    let (p0, w0) = (centre(&before, pin1), centre(&before, wsh1));
+    // seat pin A in the hole: its washer comes along
+    let face = |b: FeatureId, n: String| FaceRef { body: BodyId(b, 0), name: n, hint: None };
+    let mut h2 = History::new();
+    h2.apply(
+        &mut doc,
+        &Command::AddFeature {
+            name: None,
+            kind: FeatureKind::Constrain {
+                moving: BodyId(pin1, 0),
+                constraints: vec![
+                    AsmConstraint { kind: AsmKind::Mate, a: GeoRef::Face(face(pin1, format!("{pin1}:bottom"))), b: GeoRef::Face(face(plate, format!("{plate}:+z"))), value: String::new() },
+                    AsmConstraint { kind: AsmKind::Concentric, a: GeoRef::Face(face(pin1, format!("{pin1}:side"))), b: GeoRef::Face(face(plate, format!("{hole}:side"))), value: String::new() },
+                ],
+            },
+            index: None,
+        },
+    )
+    .unwrap();
+    let after = e.recompute(&doc);
+    assert_eq!(after.errors(), 0, "{:?}", after.status);
+    let (p1, w1) = (centre(&after, pin1), centre(&after, wsh1));
+    assert!((p1.x - 15.0).abs() < 1e-6 && (p1.y - 10.0).abs() < 1e-6, "{p1}");
+    // the washer moved the same way (and kept its place on the pin)
+    assert!(((w1 - p1) - (w0 - p0)).length() < 1e-6, "{} vs {}", w1 - p1, w0 - p0);
+    assert!((centre(&after, pin2) - centre(&before, pin2)).length() < 1e-9);
+    // bill of materials: the plate, and the two identical pin components as one row of 2
+    let rows = construct_io::bom(&after, &doc);
+    assert_eq!(rows.len(), 2, "{rows:?}");
+    let pins = rows.iter().find(|r| r.name == "Pin A").unwrap();
+    assert_eq!(pins.qty, 2);
+    assert_eq!(pins.bodies.len(), 4);
+    assert!((pins.volume - (PI * 9.0 * 20.0 + 100.0)).abs() < 1e-6);
+    // components survive saving
+    let d = tmpdir("components");
+    let p = d.join("c.construct");
+    construct_io::save(&doc, &p).unwrap();
+    assert_eq!(construct_io::load(&p).unwrap().components, doc.components);
+}

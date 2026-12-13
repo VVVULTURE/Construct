@@ -52,13 +52,13 @@ Last updated 2026-12-13, Construct 0.1.0.
 | ID | Feature | Research stage | Priority | Status | Notes |
 |---|---|---|---|---|---|
 | CP-04 | Construction planes, axes, points and UCS | 1 | Critical | **Tested** | Construction planes: offset, through three points, at an angle about an axis, midplane of parallel planes; construction axes: two points, along an edge/axis, where two planes meet; all usable by features (tested). No construction points. |
-| CP-01 | Components, bodies and occurrences | 1 | Critical | **Partially supported** | Multiple bodies with names, visibility, colour. No components or occurrences yet. |
+| CP-01 | Components, bodies and occurrences | 1 | Critical | **Partially supported** | Bodies with names, visibility, colour; components group bodies (name, part number): joints and assembly constraints move the whole component, and the BOM counts a component as one part, identical components as quantity (tested). CLI 'construct component', MCP set_components. No nested components, occurrences/instancing or external references yet. |
 | CP-02 | Timeline and dependency recompute | 2 | Critical | **Tested** | Ordered timeline, suppress, rollback, reorder, cascade delete, incremental recompute with prefix reuse; failures don't stop later features. |
 | CP-03 | Derive and external references | 4 | Important | **Not started** |  |
 | CP-05 | Configurations | 7 | Advanced | **Not started** |  |
 | CP-06 | Configuration rules | 7 | Optional | **Not started** |  |
 | CP-07 | System Modeler and AutoTimeline | 7 | Optional | **Not started** |  |
-| CP-08 | Bill of materials and properties | 4 | Important | **Partially supported** | Bill of materials from the visible solids: identical bodies (same material, volume, area) counted together, with material, volume and mass; CSV export ('construct bom', MCP bom). Tested. No components or custom properties (part numbers, vendors) yet. |
+| CP-08 | Bill of materials and properties | 4 | Important | **Partially supported** | BOM rows per component or loose solid, identical parts counted together, material and mass; CSV, CLI, MCP, drawing parts list with balloons (tested). Part numbers stored on components; no custom properties table. |
 | CP-09 | Materials and appearances library | 2 | Essential | **Partially supported** | Per-body colour, and a physical-material library (23 materials with densities) for mass. No appearance/texture library. |
 
 ## Solid modelling

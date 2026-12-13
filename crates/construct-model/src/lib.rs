@@ -184,6 +184,17 @@ pub enum TrimTool {
     Body(BodyId),
 }
 
+/// A component: named bodies that move together (joints and constraints move the whole
+/// component) and count as one part in the bill of materials.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Component {
+    pub name: String,
+    pub bodies: Vec<BodyId>,
+    /// Part number for the bill of materials.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub part_number: String,
+}
+
 /// A linear static stress study of one body.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct StressStudy {
@@ -1180,6 +1191,8 @@ pub struct Document {
     pub studies: Vec<StressStudy>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub thermal_studies: Vec<ThermalStudyDef>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub components: Vec<Component>,
     /// Embedded files (imports). Stored beside `document.json` in the archive, not inside it.
     #[serde(skip)]
     pub attachments: BTreeMap<String, Vec<u8>>,
@@ -1204,12 +1217,26 @@ impl Default for Document {
             body_materials: BTreeMap::new(),
             studies: Vec::new(),
             thermal_studies: Vec::new(),
+            components: Vec::new(),
             attachments: BTreeMap::new(),
         }
     }
 }
 
 impl Document {
+    /// The component holding `body`, if any.
+    pub fn component_of(&self, body: BodyId) -> Option<&Component> {
+        self.components.iter().find(|c| c.bodies.contains(&body))
+    }
+
+    /// The bodies that move with `body`: its component's, or just itself.
+    pub fn rigid_group(&self, body: BodyId) -> Vec<BodyId> {
+        match self.component_of(body) {
+            Some(c) => c.bodies.clone(),
+            None => vec![body],
+        }
+    }
+
     pub fn new(name: &str) -> Self {
         Document {
             meta: Meta {

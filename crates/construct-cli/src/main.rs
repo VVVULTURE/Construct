@@ -35,6 +35,7 @@ USAGE:
   construct thermal <file.construct> [--body f2.0 --temp FACE[,FACE]=C --flow FACE[,FACE]=W
                   --convect FACE[,FACE]=H,AMBIENT --cell MM --material NAME]   (no flags: saved thermal studies)
   construct bom <file.construct> [--csv out.csv [--force]]   (identical bodies counted together)
+  construct component <file.construct> [NAME BODY... [--part-number PN] | --remove NAME | --list]   (bodies that move together and count as one part)
   construct bench [N]                                  timed recompute benchmarks
   construct mcp                                        Model Context Protocol server on stdio (for AI agents)
   construct --version
@@ -237,6 +238,51 @@ fn main() -> ExitCode {
                     );
                 }
             }
+            Ok(ExitCode::SUCCESS)
+        }
+        "component" => {
+            // construct component FILE NAME BODY... [--part-number PN] | --remove NAME | --list
+            let p = args.get(1).ok_or("missing file")?;
+            let mut doc = load(p)?;
+            if args.iter().any(|a| a == "--list") || args.len() == 2 {
+                for c in &doc.components {
+                    let ids: Vec<String> = c.bodies.iter().map(|b| b.to_string()).collect();
+                    println!("{}{}: {}", c.name, if c.part_number.is_empty() { String::new() } else { format!(" ({})", c.part_number) }, ids.join(" "));
+                }
+                return Ok(ExitCode::SUCCESS);
+            }
+            let mut comps = doc.components.clone();
+            if let Some(name) = opt(&args, "--remove") {
+                let n = comps.len();
+                comps.retain(|c| c.name != name);
+                if comps.len() == n {
+                    return Err(format!("no component named {name}"));
+                }
+            } else {
+                let name = args.get(2).ok_or("missing component name")?.clone();
+                let pn = opt(&args, "--part-number").unwrap_or_default();
+                let mut bodies = Vec::new();
+                let mut skip = false;
+                for a in &args[3..] {
+                    if skip {
+                        skip = false;
+                        continue;
+                    }
+                    if a == "--part-number" {
+                        skip = true;
+                        continue;
+                    }
+                    bodies.push(a.parse::<construct_model::BodyId>().map_err(|e| format!("{a}: {e}"))?);
+                }
+                if bodies.is_empty() {
+                    return Err("give the bodies (e.g. f2.0) that make up the component".into());
+                }
+                comps.retain(|c| c.name != name);
+                comps.push(construct_model::Component { name, bodies, part_number: pn });
+            }
+            History::new().apply(&mut doc, &Command::SetComponents { components: comps }).map_err(|e| e.to_string())?;
+            save(&doc, p)?;
+            println!("{} components", doc.components.len());
             Ok(ExitCode::SUCCESS)
         }
         "import-sketch" => {

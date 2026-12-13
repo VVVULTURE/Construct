@@ -70,6 +70,10 @@ pub enum Command {
     SetStudies {
         studies: Vec<StressStudy>,
     },
+    /// Replaces the document's components.
+    SetComponents {
+        components: Vec<Component>,
+    },
     /// Replaces the document's thermal studies.
     SetThermalStudies {
         studies: Vec<ThermalStudyDef>,
@@ -317,6 +321,20 @@ impl Command {
                 }
                 doc.studies = studies.clone();
             }
+            Command::SetComponents { components } => {
+                let mut seen = std::collections::BTreeSet::new();
+                for c in components {
+                    if c.name.trim().is_empty() {
+                        return Err(CommandError::Invalid("a component needs a name".into()));
+                    }
+                    for b in &c.bodies {
+                        if !seen.insert(*b) {
+                            return Err(CommandError::Invalid(format!("body {b} is in two components")));
+                        }
+                    }
+                }
+                doc.components = components.clone();
+            }
             Command::SetThermalStudies { studies } => {
                 for st in studies {
                     if !st.material.is_empty() && crate::material::by_name(&st.material).is_none() {
@@ -367,6 +385,7 @@ impl Command {
             Command::SetBodyMaterial { .. } => "Body material".into(),
             Command::SetStudies { .. } => "Stress study".into(),
             Command::SetThermalStudies { .. } => "Thermal study".into(),
+            Command::SetComponents { .. } => "Components".into(),
             Command::SetUnits { .. } => "Change units".into(),
             Command::SetMeta { .. } => "Document properties".into(),
             Command::Attach { .. } => "Embed file".into(),

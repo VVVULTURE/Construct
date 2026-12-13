@@ -261,6 +261,8 @@ impl Engine {
         let active = doc.active();
         let mut seed = std::collections::hash_map::DefaultHasher::new();
         format!("{:?}", doc.units).hash(&mut seed);
+        // components decide what joints and constraints move
+        format!("{:?}", doc.components).hash(&mut seed);
         let mut prev = seed.finish();
         let hashes: Vec<u64> = active
             .iter()
@@ -462,6 +464,21 @@ impl Engine {
                 Ok(Frame3 { origin: c, ..fr })
             }
         }
+    }
+
+    /// Moves `body` and the rest of its component rigidly by `m`.
+    fn move_group(&mut self, st: &mut State, fid: FeatureId, doc: &Document, body: BodyId, m: &DMat4) -> FResult<()> {
+        if !st.bodies.contains_key(&body) {
+            return Err(format!("body {body} is not available"));
+        }
+        for id in doc.rigid_group(body) {
+            // a component may list bodies made later in the timeline: move those present
+            let Some(b) = st.bodies.get(&id).cloned() else { continue };
+            let out = self.kernel.transform(b.h, m).map_err(ke)?;
+            let names = self.name(fid, &out, vec![&b.names])?;
+            st.bodies.insert(id, BodyState { h: out.body, names });
+        }
+        Ok(())
     }
 
     /// The plane or axis an assembly constraint item stands for.
@@ -1512,9 +1529,10 @@ impl Engine {
                 use crate::asm::Rel;
                 let mut cons = Vec::new();
                 for (i, c) in constraints.iter().enumerate() {
+                    let group = doc.rigid_group(*moving);
                     let on = |g: &GeoRef| match g {
-                        GeoRef::Face(f) => f.body == *moving,
-                        GeoRef::Edge(e) => e.body == *moving,
+                        GeoRef::Face(f) => group.contains(&f.body),
+                        GeoRef::Edge(e) => group.contains(&e.body),
                         _ => false,
                     };
                     if !on(&c.a) {
@@ -1547,10 +1565,7 @@ impl Engine {
                 if s.residual > 1e-6 {
                     return Err(format!("the constraints cannot all hold together (off by {:.4}); remove one that conflicts", s.residual));
                 }
-                let b = st.bodies.get(moving).ok_or_else(|| format!("body {moving} is not available"))?.clone();
-                let out = self.kernel.transform(b.h, &s.transform).map_err(ke)?;
-                let names = self.name(fid, &out, vec![&b.names])?;
-                st.bodies.insert(*moving, BodyState { h: out.body, names });
+                self.move_group(st, fid, doc, *moving, &s.transform)?;
             }
             FeatureKind::Unstitch { body } => {
                 let b = st.bodies.get(body).ok_or_else(|| format!("body {body} is not available"))?.clone();
@@ -1657,10 +1672,7 @@ impl Engine {
                 let mate = if *flip { DMat4::IDENTITY } else { DMat4::from_rotation_x(std::f64::consts::PI) };
                 let motion = DMat4::from_translation(DVec3::new(sx, sy, d)) * DMat4::from_rotation_z(a) * DMat4::from_rotation_x(tl);
                 let m = mat(&ft) * motion * mate * mat(&fm).inverse();
-                let b = st.bodies.get(moving).ok_or_else(|| format!("body {moving} is not available"))?.clone();
-                let out = self.kernel.transform(b.h, &m).map_err(ke)?;
-                let names = self.name(fid, &out, vec![&b.names])?;
-                st.bodies.insert(*moving, BodyState { h: out.body, names });
+                self.move_group(st, fid, doc, *moving, &m)?;
                 st.joints.insert(fid, (ft.origin, ft.z().normalize()));
             }
             FeatureKind::Thicken { faces, thickness, symmetric, op, targets } => {

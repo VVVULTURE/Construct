@@ -387,29 +387,82 @@ pub struct BomRow {
 }
 
 pub fn bom(scene: &Scene, doc: &Document) -> Vec<BomRow> {
+    // parts: each component (its visible solids together), and each solid in none
+    struct Unit {
+        name: String,
+        bodies: Vec<BodyId>,
+        material: String,
+        volume: f64,
+        area: f64,
+        mass: Option<f64>,
+        centroid: glam::DVec3,
+        sig: Vec<(String, i64, i64)>,
+    }
+    let solid = |id: BodyId| {
+        scene.body(id).filter(|b| b.visible).and_then(|b| if let SceneBodyKind::Solid { mass: Some(m), .. } = &b.kind { Some(m.clone()) } else { None })
+    };
+    let mut units: Vec<Unit> = Vec::new();
+    let mut push = |name: String, ids: Vec<BodyId>| {
+        let mut u = Unit { name, bodies: vec![], material: String::new(), volume: 0.0, area: 0.0, mass: Some(0.0), centroid: glam::DVec3::ZERO, sig: vec![] };
+        let mut mats: Vec<String> = Vec::new();
+        for id in ids {
+            let Some(m) = solid(id) else { continue };
+            let mat = doc.body_materials.get(&id).cloned().unwrap_or_default();
+            u.mass = match (u.mass, construct_model::material::by_name(&mat)) {
+                (Some(acc), Some(mt)) => Some(acc + construct_model::material::mass_g(m.volume, mt.density)),
+                _ => None,
+            };
+            if u.bodies.is_empty() {
+                u.centroid = m.centroid;
+            }
+            u.volume += m.volume;
+            u.area += m.area;
+            u.bodies.push(id);
+            // identical parts: same materials, volumes and areas (to a part in a million)
+            u.sig.push((mat.clone(), (m.volume * 1e3).round() as i64, (m.area * 1e3).round() as i64));
+            if !mats.contains(&mat) {
+                mats.push(mat);
+            }
+        }
+        if u.bodies.is_empty() {
+            return;
+        }
+        u.sig.sort();
+        u.material = mats.join(" + ");
+        units.push(u);
+    };
+    for c in &doc.components {
+        push(c.name.clone(), c.bodies.clone());
+    }
+    for b in &scene.bodies {
+        if doc.component_of(b.id).is_none() {
+            push(b.name.clone(), vec![b.id]);
+        }
+    }
     let mut rows: Vec<BomRow> = Vec::new();
-    let mut areas: Vec<f64> = Vec::new();
-    for b in scene.bodies.iter().filter(|b| b.visible) {
-        let SceneBodyKind::Solid { mass: Some(m), .. } = &b.kind else { continue };
-        let material = doc.body_materials.get(&b.id).cloned().unwrap_or_default();
-        let same = |r: &BomRow, a: f64| r.material == material && (r.volume - m.volume).abs() <= 1e-6 * m.volume.abs().max(1.0) && (a - m.area).abs() <= 1e-6 * m.area.max(1.0);
-        if let Some(i) = rows.iter().zip(&areas).position(|(r, a)| same(r, *a)) {
+    let mut sigs: Vec<Vec<(String, i64, i64)>> = Vec::new();
+    for u in units {
+        let close = |s: &Vec<(String, i64, i64)>| {
+            s.len() == u.sig.len()
+                && s.iter().zip(&u.sig).all(|(a, b)| a.0 == b.0 && (a.1 - b.1).abs() <= (a.1.abs() / 1_000_000).max(1) && (a.2 - b.2).abs() <= (a.2.abs() / 1_000_000).max(1))
+        };
+        if let Some(i) = sigs.iter().position(close) {
             rows[i].qty += 1;
-            rows[i].bodies.push(b.id);
+            rows[i].bodies.extend(u.bodies);
             continue;
         }
-        let mass_g = construct_model::material::by_name(&material).map(|mt| construct_model::material::mass_g(m.volume, mt.density));
+        let _ = u.area;
         rows.push(BomRow {
             item: rows.len() as u32 + 1,
-            name: b.name.clone(),
-            material,
+            name: u.name,
+            material: u.material,
             qty: 1,
-            volume: m.volume,
-            mass_g,
-            bodies: vec![b.id],
-            centroid: m.centroid,
+            volume: u.volume,
+            mass_g: u.mass,
+            bodies: u.bodies,
+            centroid: u.centroid,
         });
-        areas.push(m.area);
+        sigs.push(u.sig);
     }
     rows
 }
