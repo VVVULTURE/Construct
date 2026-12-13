@@ -35,6 +35,8 @@ USAGE:
                   --buckling lists the N lowest buckling load factors for the study's loads)
   construct thermal <file.construct> [--body f2.0 --temp FACE[,FACE]=C --flow FACE[,FACE]=W
                   --convect FACE[,FACE]=H,AMBIENT --cell MM --material NAME]   (no flags: saved thermal studies)
+  construct nest <file.construct> <out.nc> [--sheet WxH --spacing MM --kerf MM --qty N --svg out.svg --no-rotate --force]
+                  (lays each part flat and nests the copies on one sheet for laser/router cutting)
   construct bom <file.construct> [--csv out.csv [--force]]   (identical bodies counted together)
   construct component <file.construct> [NAME BODY... [--part-number PN] | --remove NAME | --list]   (bodies that move together and count as one part)
   construct bench [N]                                  timed recompute benchmarks
@@ -497,6 +499,71 @@ fn main() -> ExitCode {
             let (loops, g, len) = construct_slice::cam::profile_cut(&construct_io::print_mesh(&scene), &c)?;
             std::fs::write(out, g).map_err(|e| format!("{out}: {e}"))?;
             println!("wrote {out}: {} contours, cut length {len:.0} mm, about {:.1} min", loops.len(), len / c.feed);
+            Ok(ExitCode::SUCCESS)
+        }
+        "nest" => {
+            // construct nest FILE out.nc [--sheet WxH] [--spacing MM] [--kerf MM] [--qty N] [--svg out.svg] [--no-rotate] [--force]
+            let p = args.get(1).ok_or("missing file")?;
+            let out = args.get(2).ok_or("missing output .nc")?;
+            let force = args.iter().any(|a| a == "--force");
+            let svg = opt(&args, "--svg");
+            for f in std::iter::once(out.clone()).chain(svg.clone()) {
+                if Path::new(&f).exists() && !force {
+                    return Err(format!("{f} exists; pass --force to replace it"));
+                }
+            }
+            let num = |name: &str| -> Result<Option<f64>, String> {
+                opt(&args, name).map(|v| v.parse::<f64>().map_err(|_| format!("{name}: not a number: {v}"))).transpose()
+            };
+            let mut ns = construct_slice::nest::NestSettings::default();
+            if let Some(v) = opt(&args, "--sheet") {
+                let (w, h) = v.split_once(['x', 'X']).ok_or("--sheet is WIDTHxHEIGHT in mm")?;
+                ns.sheet = [w.trim().parse().map_err(|_| "--sheet width")?, h.trim().parse().map_err(|_| "--sheet height")?];
+            }
+            if let Some(v) = num("--spacing")? { ns.spacing = v; }
+            if args.iter().any(|a| a == "--no-rotate") { ns.rotations = vec![0.0]; }
+            let mut c = construct_slice::cam::CutSettings::default();
+            if let Some(v) = num("--kerf")? { c.kerf = v; }
+            if let Some(v) = num("--feed")? { c.feed = v; }
+            let mult = num("--qty")?.unwrap_or(1.0).max(0.0) as usize;
+            let doc = load(p)?;
+            let mut e = engine();
+            let scene = e.recompute(&doc);
+            if scene.errors() > 0 {
+                return Err("the document has feature errors; fix them first".into());
+            }
+            // one part per BOM row (identical bodies are copies), each laid flat on its widest side
+            let mut parts = Vec::new();
+            for row in construct_io::bom(&scene, &doc) {
+                let meshes = construct_io::scene_meshes(&scene, Some(&row.bodies[..1]), true);
+                let mut m = construct_mesh::TriMesh::default();
+                for (_, x) in &meshes {
+                    let base = m.positions.len() as u32;
+                    m.positions.extend_from_slice(&x.positions);
+                    m.indices.extend(x.indices.iter().map(|i| i + base));
+                }
+                if let Some(o) = construct_mesh::best_orientation(&m, 45.0) {
+                    m = construct_mesh::rotated(&m, &o);
+                }
+                parts.push(construct_slice::nest::NestPart { name: row.name.clone(), mesh: m, qty: row.qty as usize * mult });
+            }
+            let n = construct_slice::nest::nest(&parts, &ns)?;
+            let (g, len) = construct_slice::nest::nest_gcode(&parts, &n, &c)?;
+            std::fs::write(out, g).map_err(|e| format!("{out}: {e}"))?;
+            if let Some(f) = &svg {
+                std::fs::write(f, construct_slice::nest::nest_svg(&parts, &n, &ns)?).map_err(|e| format!("{f}: {e}"))?;
+            }
+            println!(
+                "wrote {out}: {} parts on a {}x{} mm sheet ({:.1}% used), cut length {len:.0} mm, about {:.1} min",
+                n.placements.len(),
+                ns.sheet[0],
+                ns.sheet[1],
+                n.utilisation * 100.0,
+                len / c.feed
+            );
+            for (pi, k) in &n.unplaced {
+                println!("  did not fit: {} x {}", k, parts[*pi].name);
+            }
             Ok(ExitCode::SUCCESS)
         }
         "mill" => {

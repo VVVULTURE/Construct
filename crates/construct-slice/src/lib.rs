@@ -10,6 +10,7 @@
 //! are accurate to about half a cell.
 
 pub mod cam;
+pub mod nest;
 
 use construct_mesh::TriMesh;
 use glam::{DVec2, DVec3};

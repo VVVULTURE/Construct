@@ -20,6 +20,7 @@ Every push to `main` publishes a GitHub Release, versioned `<crate version>.<bui
 * Pipe (solid or hollow) and Rib.
 * Physical materials (23 with densities): mass and inertia tensor in the inspector.
 
+* Nesting: flat parts laid flat and packed onto a sheet (bottom-left fill, right-angle rotations, gap) with cut G-code and an SVG preview (`construct nest`).
 * Linear buckling: load factors and mode shapes from the stress study's loads (`construct stress --buckling N`, MCP `run_buckling`, app "Buckling").
 * Surface Loft (smooth or ruled) and Surface Sweep from open or closed sketch curves.
 * Feature Mirror: mirror what a feature did to a body across a plane.

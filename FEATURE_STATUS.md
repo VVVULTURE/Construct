@@ -12,9 +12,9 @@ Last updated 2026-12-13, Construct 0.1.0.
 
 ## Summary
 
-* Not started: 64
+* Not started: 63
 * Tested: 52
-* Partially supported: 47
+* Partially supported: 48
 * Implemented: 3
 * Unsupported: 3
 
@@ -206,7 +206,7 @@ Last updated 2026-12-13, Construct 0.1.0.
 | CM-10 | Post-processing and NC programs | 5 | Advanced | **Partially supported** | One generic metric post (G21/G90, M3/M5, G83, M30), GRBL/Fanuc style. No machine-specific post library. |
 | CM-11 | Setup sheets and machining time | 5 | Optional | **Partially supported** | Cutting length and time estimate at programmed feeds. No setup sheet document. |
 | CM-12 | Probing, inspection, part alignment | 7 | Optional | **Not started** |  |
-| CM-13 | Nesting and fabrication | 7 | Optional | **Not started** |  |
+| CM-13 | Nesting and fabrication | 7 | Optional | **Partially supported** | Nesting on one sheet: each part laid flat, silhouette rasterised per rotation and grown by half the gap, bottom-left fill largest first; cut G-code (kerf-offset outlines, holes first) and SVG preview. Tested: 9 rectangles packed with no overlap and the full gap, sizes that do not fit reported, a part that only fits turned is turned. CLI 'construct nest'. No true-shape interlocking beyond the raster, multiple sheets, or common-line cutting. |
 | CM-14 | Machine Connect | 7 | Optional | **Not started** |  |
 
 ## Simulation
