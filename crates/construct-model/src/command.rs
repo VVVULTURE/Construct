@@ -627,6 +627,11 @@ fn for_each_expr_mut(kind: &mut FeatureKind, f: &mut dyn FnMut(&mut String)) {
             f(width);
         }
         FeatureKind::Unfold { k_factor, .. } => f(k_factor),
+        FeatureKind::Bend { angle, bend_radius, k_factor, .. } => {
+            f(angle);
+            f(bend_radius);
+            f(k_factor);
+        }
         FeatureKind::Thicken { thickness, .. } => f(thickness),
         FeatureKind::Joint { on_moving, target, angle, offset, slide, tilt, limits, .. } => {
             limits.angle.iter_mut().chain(limits.offset.iter_mut()).filter(|s| !s.trim().is_empty()).for_each(&mut *f);

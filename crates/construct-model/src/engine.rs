@@ -1635,6 +1635,117 @@ impl Engine {
                 let names = self.name(fid, &out, vec![])?;
                 st.bodies.insert(face.body, BodyState { h: out.body, names });
             }
+            FeatureKind::Bend { face, sketch, line, angle, bend_radius, k_factor, flip } => {
+                let th = Self::ang(ev, angle)?;
+                let r = Self::len(ev, bend_radius)?;
+                let k = Self::num(ev, k_factor)?;
+                if th == 0.0 || th.abs() >= std::f64::consts::PI {
+                    return Err("the bend angle must be between -180° and 180°, not 0".into());
+                }
+                if r < 0.0 || !(0.0..=1.0).contains(&k) {
+                    return Err("the bend radius must not be negative and the K-factor is between 0 and 1".into());
+                }
+                let fh = self.face(st, face, status)?;
+                let b = st.bodies.get(&face.body).ok_or_else(|| format!("body {} is not available", face.body))?.clone();
+                let fi = self.kernel.face_info(fh).map_err(ke)?;
+                if fi.kind != construct_geom::SurfaceKind::Plane {
+                    return Err("bend from a flat face of the sheet".into());
+                }
+                let sk = st.sketches.get(sketch).ok_or_else(|| format!("sketch {sketch} is not available"))?.clone();
+                let seg = sk.sketch.chain(&[*line])?.first().cloned().ok_or("the bend line is missing")?;
+                let Seg::Line { a, b: bb, .. } = seg else {
+                    return Err("the bend line must be a straight sketch line".into());
+                };
+                let (pa, pb) = (sk.frame.to_world(DVec2::new(a[0], a[1])), sk.frame.to_world(DVec2::new(bb[0], bb[1])));
+                let n = fi.normal.normalize();
+                // the line, dropped onto the face's plane
+                let onto = |p: DVec3| p - n * (p - fi.point).dot(n);
+                let (pa, pb) = (onto(pa), onto(pb));
+                let mut u = (pb - pa).try_normalize().ok_or("the bend line has no length")?;
+                if (sk.frame.to_world(DVec2::new(bb[0], bb[1])) - sk.frame.to_world(DVec2::new(a[0], a[1]))).cross(n).length() < 1e-9 {
+                    return Err("the bend line runs along the face's normal".into());
+                }
+                if *flip {
+                    u = -u;
+                }
+                // local frame: x along the line, z out of the face, y toward the moving side
+                let lf = Frame3 { origin: pa, x: u, y: n.cross(u) };
+                let w = DMat4::from_cols(lf.x.extend(0.0), lf.y.extend(0.0), lf.z().extend(0.0), lf.origin.extend(1.0));
+                let local = self.kernel.transform(b.h, &w.inverse()).map_err(ke)?;
+                let (lo, hi) = self.kernel.bounds(local.body).map_err(ke)?;
+                // exact levels of a body's flat faces facing along ±axis (bounds carry the
+                // kernel's tolerance pad)
+                let levels = |s: &Self, body: BodyH, axis: usize| -> FResult<(f64, f64)> {
+                    let (mut mn, mut mx) = (f64::INFINITY, f64::NEG_INFINITY);
+                    for f in s.kernel.faces(body).map_err(ke)? {
+                        let fi = s.kernel.face_info(f).map_err(ke)?;
+                        if fi.kind == construct_geom::SurfaceKind::Plane && fi.normal[axis].abs() > 1.0 - 1e-9 {
+                            mn = mn.min(fi.point[axis]);
+                            mx = mx.max(fi.point[axis]);
+                        }
+                    }
+                    if mn.is_finite() { Ok((mn, mx)) } else { Err("the sheet has no flat faces across that direction".into()) }
+                };
+                let (zlo, zhi) = levels(self, local.body, 2)?;
+                let t = zhi - zlo;
+                if zhi.abs() > 1e-9 * (1.0 + t) || t <= 1e-9 || lo.z < zlo - 1e-6 {
+                    return Err("the face is not the top or bottom of a flat sheet".into());
+                }
+                if hi.y <= 1e-9 || lo.y >= -1e-9 {
+                    return Err("the bend line does not cross the sheet".into());
+                }
+                let ba = (r + k * t) * th.abs();
+                if hi.y <= ba + 1e-9 {
+                    return Err(format!("the sheet past the bend line ({:.3}) is shorter than the bend allowance ({ba:.3})", hi.y));
+                }
+                // pieces in the local frame: the fixed side (y ≤ 0), the strip the bend takes
+                // (0..BA), and the moving side (y ≥ BA)
+                let span = (hi - lo).length() * 2.0 + 10.0;
+                let cut = |s: &mut Self, y0: f64, y1: f64| -> FResult<Option<BodyH>> {
+                    let bx = s.kernel.primitive(&Primitive::Box { dx: span, dy: y1 - y0, dz: span }, &Frame3 { origin: DVec3::new(lo.x - span / 4.0, y0, -span / 2.0), x: DVec3::X, y: DVec3::Y }).map_err(ke)?;
+                    match s.kernel.boolean(local.body, bx.body, BoolOp::Intersect) {
+                        Ok(o) => Ok(Some(o.body)),
+                        Err(KernelError::Failed(m)) if m.contains("empty") => Ok(None),
+                        Err(e) => Err(ke(e)),
+                    }
+                };
+                let near = cut(self, lo.y - 1.0, 0.0)?.ok_or("nothing on the fixed side of the bend line")?;
+                let strip = cut(self, 0.0, ba)?.ok_or("nothing under the bend")?;
+                let far = cut(self, ba, hi.y + 1.0)?.ok_or("nothing on the moving side of the bend line")?;
+                // the strip must be a plain band of the sheet: width × t × BA
+                let (sx0, sx1) = levels(self, strip, 0)?;
+                let (slo, shi) = (DVec3::new(sx0, 0.0, 0.0), DVec3::new(sx1, 0.0, 0.0));
+                let width = shi.x - slo.x;
+                let sv = self.kernel.mass(strip).map_err(ke)?.volume;
+                if (sv - width * t * ba).abs() > 1e-6 * (1.0 + width * t * ba) {
+                    return Err("the sheet under the bend must be a plain band (no holes or notches across the bend)".into());
+                }
+                // the bend axis: r above the top face (up) or r below the bottom face (down)
+                let up = th > 0.0;
+                let cz = if up { r } else { -t - r };
+                let rot = DMat4::from_translation(DVec3::new(0.0, 0.0, cz)) * DMat4::from_rotation_x(th) * DMat4::from_translation(DVec3::new(0.0, 0.0, -cz));
+                let far_moved = self.kernel.transform(far, &(rot * DMat4::from_translation(DVec3::new(0.0, -ba, 0.0)))).map_err(ke)?;
+                // the bend: the band's section (x across the sheet, through its thickness) turned
+                // about the axis
+                let sec = Frame3 { origin: DVec3::ZERO, x: DVec3::X, y: DVec3::Z };
+                let region = PRegion {
+                    outer: vec![
+                        PSeg::Line { a: DVec2::new(slo.x, -t), b: DVec2::new(shi.x, -t), tag: 1 },
+                        PSeg::Line { a: DVec2::new(shi.x, -t), b: DVec2::new(shi.x, 0.0), tag: 2 },
+                        PSeg::Line { a: DVec2::new(shi.x, 0.0), b: DVec2::new(slo.x, 0.0), tag: 3 },
+                        PSeg::Line { a: DVec2::new(slo.x, 0.0), b: DVec2::new(slo.x, -t), tag: 4 },
+                    ],
+                    holes: vec![],
+                };
+                let bend = self.kernel.revolve(&sec, &[region], DVec3::new(0.0, 0.0, cz), DVec3::X, th).map_err(ke)?;
+                let joined = self.kernel.boolean(near, bend.body, BoolOp::Union).map_err(ke)?;
+                let joined = self.kernel.boolean(joined.body, far_moved.body, BoolOp::Union).map_err(ke)?;
+                // one face per side of the sheet again (the unions leave the sides in pieces)
+                let joined = self.kernel.unify(joined.body).map_err(ke)?;
+                let out = self.kernel.transform(joined.body, &w).map_err(ke)?;
+                let names = self.name(fid, &out, vec![])?;
+                st.bodies.insert(face.body, BodyState { h: out.body, names });
+            }
             FeatureKind::Pipe { path, diameter, wall, op, targets } => {
                 let r = Self::len(ev, diameter)? / 2.0;
                 if r <= 0.0 {

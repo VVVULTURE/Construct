@@ -1733,3 +1733,63 @@ fn configurations_switch_parameters_and_suppression() {
     let back: Document = serde_json::from_str(&j).unwrap();
     assert_eq!(back.configurations, doc.configurations);
 }
+
+#[test]
+fn bend_a_flat_sheet_and_unfold_it_back() {
+    // a 40 × 60 × 2 plate; bend 90° up along y = 30 with r = 3, k = 0.5
+    let (t, r) = (2.0, 3.0);
+    let mut doc = Document::new("bend");
+    let mut h = History::new();
+    let plate = add(&mut doc, &mut h, bx("40", "60", "2", ["0", "0", "0"]));
+    let mut s = Sketch2d::default();
+    let (ln, _, _) = s.add_line_xy([0.0, 30.0], [40.0, 30.0]);
+    let sk = add(&mut doc, &mut h, FeatureKind::Sketch { plane: PlaneRef::Origin(OriginPlane::XY), sketch: s, projected: vec![] });
+    let bend = |angle: &str, k: &str| FeatureKind::Bend { face: FaceRef { body: BodyId(plate, 0), name: format!("{plate}:+z"), hint: None }, sketch: sk, line: ln, angle: angle.into(), bend_radius: "3".into(), k_factor: k.into(), flip: false };
+    let fb = add(&mut doc, &mut h, bend("90 deg", "0.5"));
+    let mut eng = engine();
+    let sc = eng.recompute(&doc);
+    assert_eq!(sc.errors(), 0, "{:?}", sc.status);
+    let m = solid(&sc, BodyId(plate, 0));
+    let ba = (r + 0.5 * t) * std::f64::consts::FRAC_PI_2;
+    // with the neutral layer at mid-thickness the volume is kept
+    // (the kernel integrates the curved bend to about 1e-9 relative)
+    assert!((m.volume - 40.0 * 60.0 * 2.0).abs() < 4800.0 * 1e-8, "{}", m.volume);
+    // the flange stands at y 33..35, from the bend's top (z = 5) up the rest of its length
+    let top = 2.0 + r + (30.0 - ba);
+    assert!((m.bbox_max.y - 35.0).abs() < 1e-6 && (m.bbox_max.z - top).abs() < 1e-6 && m.bbox_min.y.abs() < 1e-6 && m.bbox_min.z.abs() < 1e-6, "{:?} {:?} want z {top}", m.bbox_min, m.bbox_max);
+    // unfolding about the base's bottom face gives the plate back
+    let b = sc.body(BodyId(plate, 0)).unwrap();
+    let mut area = vec![(0.0f64, glam::DVec3::ZERO); b.face_names.len()];
+    for (k, tri) in b.mesh.indices.chunks_exact(3).enumerate() {
+        let p = |i: u32| glam::DVec3::from_array(b.mesh.positions[i as usize].map(|v| v as f64));
+        let c = (p(tri[1]) - p(tri[0])).cross(p(tri[2]) - p(tri[0]));
+        let f = b.mesh.tri_face[k] as usize;
+        area[f].0 += c.length() / 2.0;
+        area[f].1 += c;
+    }
+    let bottom = (0..area.len()).filter(|&f| area[f].1.normalize().z < -0.999).max_by(|a, b| area[*a].0.total_cmp(&area[*b].0)).unwrap();
+    let fixed = b.face_names[bottom].clone();
+    add(&mut doc, &mut h, FeatureKind::Unfold { face: FaceRef { body: BodyId(plate, 0), name: fixed, hint: None }, k_factor: "0.5".into() });
+    let sc = eng.recompute(&doc);
+    assert_eq!(sc.errors(), 0, "{:?}", sc.status);
+    let m = solid(&sc, BodyId(plate, 0));
+    assert!((m.volume - 4800.0).abs() < 4800.0 * 1e-8, "{}", m.volume);
+    let e = m.bbox_max - m.bbox_min;
+    assert!((e.x - 40.0).abs() < 1e-6 && (e.y - 60.0).abs() < 1e-6 && (e.z - 2.0).abs() < 1e-6, "{e:?}");
+    // a downward bend with k = 0.3 takes (r + 0.3 t)·θ and hangs below the plate
+    let unfold = doc.features.last().unwrap().id;
+    h.apply(&mut doc, &Command::DeleteFeatures { ids: vec![unfold], cascade: false }).unwrap();
+    h.apply(&mut doc, &Command::EditFeature { id: fb, kind: bend("-90 deg", "0.3") }).unwrap();
+    let sc = eng.recompute(&doc);
+    assert_eq!(sc.errors(), 0, "{:?}", sc.status);
+    let m = solid(&sc, BodyId(plate, 0));
+    let ba = (r + 0.3 * t) * std::f64::consts::FRAC_PI_2;
+    assert!((m.bbox_min.z - -(r + (30.0 - ba))).abs() < 1e-6 && (m.bbox_max.y - 35.0).abs() < 1e-6, "{:?}", m.bbox_min);
+    // too short past the line, and a bend line off the sheet, are refused
+    let mut long = bend("179 deg", "0.5");
+    if let FeatureKind::Bend { bend_radius, .. } = &mut long {
+        *bend_radius = "20".into();
+    }
+    h.apply(&mut doc, &Command::EditFeature { id: fb, kind: long }).unwrap();
+    assert!(eng.recompute(&doc).errors() > 0);
+}

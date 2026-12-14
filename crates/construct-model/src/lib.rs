@@ -809,6 +809,20 @@ pub enum FeatureKind {
         face: FaceRef,
         k_factor: String,
     },
+    /// Sheet metal: bends a flat sheet along a sketch line on one of its faces. The side of
+    /// the line away from the sketch's left (or right, with `flip`) swings up out of the face
+    /// (a positive angle) or down (negative) about a bend of inner radius `bend_radius`; the
+    /// flat length the bend takes is the bend allowance (r + k·t)·angle.
+    Bend {
+        face: FaceRef,
+        sketch: FeatureId,
+        line: u32,
+        angle: String,
+        bend_radius: String,
+        k_factor: String,
+        #[serde(default)]
+        flip: bool,
+    },
     /// Uniform scale of bodies about a point.
     Scale {
         bodies: Vec<BodyId>,
@@ -874,6 +888,7 @@ impl FeatureKind {
             FeatureKind::Constrain { .. } => "Constrain",
             FeatureKind::ContourFlange { .. } => "Contour Flange",
             FeatureKind::Unfold { .. } => "Unfold",
+            FeatureKind::Bend { .. } => "Bend",
             FeatureKind::Pipe { .. } => "Pipe",
             FeatureKind::Thicken { .. } => "Thicken",
             FeatureKind::Joint { .. } => "Joint",
@@ -956,6 +971,7 @@ impl FeatureKind {
             | FeatureKind::Unstitch { .. } => {}
             FeatureKind::ContourFlange { thickness, bend_radius, width, .. } => v.extend([thickness.as_str(), bend_radius, width]),
             FeatureKind::Unfold { k_factor, .. } => v.push(k_factor),
+            FeatureKind::Bend { angle, bend_radius, k_factor, .. } => v.extend([angle.as_str(), bend_radius, k_factor]),
             FeatureKind::Thicken { thickness, .. } => v.push(thickness),
             FeatureKind::Joint { on_moving, target, angle, offset, slide, tilt, limits, .. } => {
                 v.extend(limits.angle.iter().chain(&limits.offset).map(|s| s.as_str()).filter(|s| !s.trim().is_empty()));
@@ -1220,6 +1236,10 @@ impl FeatureKind {
             }
             FeatureKind::Unfold { face, .. } => {
                 d.insert(face.body.0);
+            }
+            FeatureKind::Bend { face, sketch, .. } => {
+                d.insert(face.body.0);
+                d.insert(*sketch);
             }
             FeatureKind::Joint { moving, on_moving, target, .. } => {
                 d.insert(moving.0);

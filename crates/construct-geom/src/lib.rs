@@ -500,6 +500,10 @@ pub trait KernelSession: Send {
     fn is_sheet(&self, _body: BodyH) -> bool {
         false
     }
+    /// Merges faces that lie on the same surface (coplanar pieces left by booleans).
+    fn unify(&mut self, body: BodyH) -> KResult<OpOut> {
+        Ok(OpOut { body, lineage: Lineage::default(), warnings: vec![] })
+    }
     fn unfold(&mut self, _body: BodyH, _fixed_face: FaceH, _k_factor: f64) -> KResult<(OpOut, Vec<FlatBend>)> {
         Err(KernelError::Unsupported("sheet metal unfold".into()))
     }

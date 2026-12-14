@@ -1455,6 +1455,14 @@ impl KernelSession for OgeomSession {
         Ok((outline, view_curves(&sv.drawing)))
     }
 
+    fn unify(&mut self, body: BodyH) -> KResult<OpOut> {
+        let s = self.shape(body)?.clone();
+        let (u, _) = ogeom::heal::unify_same_domain(&mut self.model, &s, T).map_err(err)?;
+        let body = self.intern_body(&u.shape)?;
+        let faces = self.faces(body)?;
+        Ok(OpOut { body, lineage: Lineage { faces: faces.into_iter().map(|f| (f, vec![])).collect() }, warnings: vec![] })
+    }
+
     fn unfold(&mut self, body: BodyH, fixed_face: FaceH, k_factor: f64) -> KResult<(OpOut, Vec<FlatBend>)> {
         let s = self.shape(body)?.clone();
         let f = self.shape(fixed_face)?.clone();

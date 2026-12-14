@@ -970,6 +970,19 @@ impl App {
                 Some(sk) => self.open_dialog(FeatureKind::ContourFlange { sketch: sk, curves: vec![], thickness: "1.5 mm".into(), bend_radius: "1.5 mm".into(), width: "20 mm".into(), flip: false, op: BodyOp::NewBody, targets: vec![] }, Field::None),
                 None => self.error("Contour Flange needs a sketch with an open chain of lines."),
             },
+            "bend" => match (self.sel_faces().into_iter().next(), self.last_sketch()) {
+                (Some(f), Some(sk)) => {
+                    let line = self.doc.features.iter().find(|x| x.id == sk).and_then(|x| match &x.kind {
+                        FeatureKind::Sketch { sketch, .. } => sketch.curves.iter().find(|c| !c.construction && matches!(c.geom, construct_model::sketch::Geom::Line { .. })).map(|c| c.id),
+                        _ => None,
+                    });
+                    match line {
+                        Some(line) => self.open_dialog(FeatureKind::Bend { face: f, sketch: sk, line, angle: "90 deg".into(), bend_radius: "1.5 mm".into(), k_factor: "0.44".into(), flip: false }, Field::Face),
+                        None => self.error("Bend needs a sketch with a straight line on the sheet's face."),
+                    }
+                }
+                _ => self.error("Sketch the bend line on the sheet, then select the sheet's face and choose Bend."),
+            },
             "unfold" => match self.sel_faces().into_iter().next() {
                 Some(f) => self.open_dialog(FeatureKind::Unfold { face: f, k_factor: "0.44".into() }, Field::Face),
                 None => self.error("Select the planar face of the sheet that stays put, then Unfold."),
@@ -1438,7 +1451,7 @@ impl App {
                     *face = FaceRef { body, name, hint: Some(hint) };
                 }
             }
-            (FeatureKind::Thread { face, .. } | FeatureKind::Unfold { face, .. }, Field::Face) => {
+            (FeatureKind::Thread { face, .. } | FeatureKind::Unfold { face, .. } | FeatureKind::Bend { face, .. }, Field::Face) => {
                 if let Some(Sel::Face { body, name, hint }) = sel {
                     *face = FaceRef { body, name, hint: Some(hint) };
                 }
@@ -1854,7 +1867,7 @@ impl App {
             FeatureKind::Draft { faces, .. } | FeatureKind::PressPull { faces, .. } | FeatureKind::DeleteFace { faces } => {
                 faces.iter().any(|f| f.body == body && f.name == name)
             }
-            FeatureKind::Thread { face, .. } | FeatureKind::Unfold { face, .. } => face.body == body && face.name == name,
+            FeatureKind::Thread { face, .. } | FeatureKind::Unfold { face, .. } | FeatureKind::Bend { face, .. } => face.body == body && face.name == name,
             FeatureKind::Split { body: b, .. } => *b == body,
             FeatureKind::Scale { bodies, .. } | FeatureKind::Stitch { bodies, .. } => bodies.contains(&body),
             FeatureKind::ReverseNormal { body: b } => *b == body,
@@ -2259,6 +2272,16 @@ impl App {
             .iter()
             .filter(|f| matches!(f.kind, FeatureKind::Sketch { .. }))
             .map(|f| (f.id, f.name.clone()))
+            .collect();
+        // each sketch's straight lines (for picking a bend line)
+        let sketch_lines: Vec<(FeatureId, Vec<u32>)> = self
+            .doc
+            .features
+            .iter()
+            .filter_map(|f| match &f.kind {
+                FeatureKind::Sketch { sketch, .. } => Some((f.id, sketch.curves.iter().filter(|c| !c.construction && matches!(c.geom, construct_model::sketch::Geom::Line { .. })).map(|c| c.id).collect())),
+                _ => None,
+            })
             .collect();
         let body_label = |b: &BodyId| {
             sc.and_then(|s| s.body(*b))
@@ -2970,6 +2993,21 @@ impl App {
                     FeatureKind::Unfold { face, k_factor } => {
                         field_btn(ui, Field::Face, format!("Fixed face: {}", face.name), &mut d);
                         changed |= expr_field(ui, "K-factor", k_factor, sc, Dim::NONE);
+                    }
+                    FeatureKind::Bend { face, sketch, line, angle, bend_radius, k_factor, flip } => {
+                        field_btn(ui, Field::Face, format!("Sheet face: {}", face.name), &mut d);
+                        ui.label("Bend line sketch:");
+                        changed |= sketch_combo(ui, sketch, &sketches);
+                        let lines = sketch_lines.iter().find(|(id, _)| id == sketch).map(|(_, l)| l.clone()).unwrap_or_default();
+                        egui::ComboBox::from_label("Bend line").selected_text(format!("line {line}")).show_ui(ui, |ui| {
+                            for l in &lines {
+                                changed |= ui.selectable_value(line, *l, format!("line {l}")).changed();
+                            }
+                        });
+                        changed |= expr_field(ui, "Angle (+ up, - down)", angle, sc, Dim::ANGLE);
+                        changed |= expr_field(ui, "Bend radius (inner)", bend_radius, sc, Dim::LENGTH);
+                        changed |= expr_field(ui, "K-factor", k_factor, sc, Dim::NONE);
+                        changed |= ui.checkbox(flip, "Bend the other side").changed();
                     }
                     FeatureKind::Pipe { path, diameter, wall, op, .. } => {
                         ui.label("Path sketch (all its curves unless listed):");
@@ -4386,6 +4424,7 @@ impl App {
                 ("Plane at angle", "plane_angle", "Plane through an axis at an angle"),
                 ("Plane 3 pts", "plane_3pt", "Plane through three points"),
                 ("Midplane", "midplane", "Plane halfway between two faces/planes"),
+                ("Bend", "bend", "Sheet metal: bend a flat sheet along a sketch line"),
                 ("Unfold", "unfold", "Sheet metal flat pattern"),
                 ("Thread", "thread", "Modelled metric thread"),
                 ("Draft", "draft", "Tilt faces"),
