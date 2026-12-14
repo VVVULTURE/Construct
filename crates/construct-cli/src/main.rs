@@ -41,6 +41,8 @@ USAGE:
   construct surface <file.construct> <body> [--pull X,Y,Z] [--min-draft DEG]   (curvature and draft per face)
   construct motion <file.construct> <param> <from> <to> [--steps N] [--unit deg|mm] [--clearance MM]
                   (drives a parameter through a range and checks for collisions at each step)
+  construct turn <file.construct> <out.nc> [--axis x|y|z] [--stock D] [--doc MM] [--allowance MM] [--plunge DEG]
+                  (lathe roughing and finishing of the part's turned profile)
   construct finish <file.construct> <out.nc> [--cutter ball|flat] [--tool D] [--stepover MM] [--along-y] [--margin MM]
                   (3D parallel finishing by drop-cutter)
   construct bom <file.construct> [--csv out.csv [--force]]   (identical bodies counted together)
@@ -724,6 +726,55 @@ fn main() -> ExitCode {
             for (pi, k) in &n.unplaced {
                 println!("  did not fit: {} x {}", k, parts[*pi].name);
             }
+            Ok(ExitCode::SUCCESS)
+        }
+        "turn" => {
+            // construct turn FILE OUT.nc [--axis x|y|z] [--stock D] [--doc MM] [--allowance MM] [--plunge DEG] [--rpm N] [--force]
+            let p = args.get(1).ok_or("missing file")?;
+            let out = args.get(2).ok_or("missing output .nc")?;
+            if Path::new(out).exists() && !args.iter().any(|a| a == "--force") {
+                return Err(format!("{out} exists; pass --force to replace it"));
+            }
+            let mut t = construct_slice::turn::TurnSettings::default();
+            let num = |name: &str| -> Result<Option<f64>, String> { opt(&args, name).map(|v| v.parse::<f64>().map_err(|_| format!("{name}: not a number: {v}"))).transpose() };
+            if let Some(v) = num("--stock")? { t.stock_diameter = v; }
+            if let Some(v) = num("--doc")? { t.depth_of_cut = v; }
+            if let Some(v) = num("--allowance")? { t.allowance = v; }
+            if let Some(v) = num("--plunge")? { t.max_plunge_angle = v; }
+            if let Some(v) = num("--rpm")? { t.spindle_rpm = v; }
+            let doc = load(p)?;
+            let mut e = engine();
+            let scene = e.recompute(&doc);
+            if scene.errors() > 0 {
+                return Err("the document has feature errors; fix them first".into());
+            }
+            let mut mesh = construct_io::print_mesh(&scene);
+            // the spindle axis becomes z, through the middle of the part's box
+            let axis = opt(&args, "--axis").unwrap_or_else(|| "z".into());
+            for v in mesh.positions.iter_mut() {
+                *v = match axis.as_str() {
+                    "z" => *v,
+                    "x" => [v[1], v[2], v[0]],
+                    "y" => [v[2], v[0], v[1]],
+                    o => return Err(format!("--axis: x, y or z, not {o}")),
+                };
+            }
+            let (lo, hi) = mesh.positions.iter().fold(([f32::MAX; 2], [f32::MIN; 2]), |(l, h), p| ([l[0].min(p[0]), l[1].min(p[1])], [h[0].max(p[0]), h[1].max(p[1])]));
+            let c = [(lo[0] + hi[0]) / 2.0, (lo[1] + hi[1]) / 2.0];
+            for v in mesh.positions.iter_mut() {
+                v[0] -= c[0];
+                v[1] -= c[1];
+            }
+            let path = construct_slice::turn::plan(&mesh, &t)?;
+            std::fs::write(out, construct_slice::turn::gcode(&path)).map_err(|e| e.to_string())?;
+            let filled = path.reach.iter().zip(&path.profile).filter(|(r, p)| *r - *p > 1e-6).count();
+            println!(
+                "stock Ø{:.2}, {} roughing passes, finish {} points{} -> {out}",
+                path.stock_radius * 2.0,
+                path.rough.len(),
+                path.finish.len(),
+                if filled > 0 { format!("; {:.1} mm of recess the tool cannot dive into at {}°", filled as f64 * t.step, t.max_plunge_angle) } else { String::new() }
+            );
             Ok(ExitCode::SUCCESS)
         }
         "finish" => {

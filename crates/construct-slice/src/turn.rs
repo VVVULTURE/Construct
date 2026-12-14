@@ -1,0 +1,312 @@
+//! Turning: the part spins about the z axis; its turned envelope (largest radius at each z)
+//! is roughed from round stock in passes toward the chuck (−z) and finished in one pass,
+//! for a tool that cannot plunge steeper than its relief allows.
+
+use super::*;
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TurnSettings {
+    /// Stock diameter (mm); 0 = the part's largest diameter plus 2 mm.
+    pub stock_diameter: f64,
+    /// Radial depth of each roughing pass (mm).
+    pub depth_of_cut: f64,
+    /// Material left on the radius for the finishing pass (mm).
+    pub allowance: f64,
+    /// The steepest the tool can dive toward the chuck, from the z axis (degrees; 90 = straight in).
+    pub max_plunge_angle: f64,
+    /// Sampling along z (mm).
+    pub step: f64,
+    /// Feed per revolution (mm/rev) for roughing and finishing.
+    pub rough_feed: f64,
+    pub finish_feed: f64,
+    pub spindle_rpm: f64,
+    /// Face the end of the stock first.
+    pub face: bool,
+    /// How far past the part's end the stock sticks out (mm).
+    pub face_stock: f64,
+}
+
+impl Default for TurnSettings {
+    fn default() -> Self {
+        TurnSettings { stock_diameter: 0.0, depth_of_cut: 1.0, allowance: 0.2, max_plunge_angle: 30.0, step: 0.05, rough_feed: 0.25, finish_feed: 0.08, spindle_rpm: 1200.0, face: true, face_stock: 1.0 }
+    }
+}
+
+/// A turning job: (z, radius) paths, each cut toward the chuck.
+#[derive(Debug, Clone)]
+pub struct TurnPath {
+    pub zs: Vec<f64>,
+    /// Largest radius of the part at each z.
+    pub profile: Vec<f64>,
+    /// What the tool can reach from outside (the profile, with recesses it cannot dive into
+    /// left filled).
+    pub reach: Vec<f64>,
+    pub facing: Vec<DVec2>,
+    pub rough: Vec<Vec<DVec2>>,
+    pub finish: Vec<DVec2>,
+    pub stock_radius: f64,
+    pub z_end: f64,
+    pub settings: TurnSettings,
+}
+
+/// The part's largest radius about the z axis at height z (−∞ if nothing is there).
+fn radius_at(tris: &[[DVec3; 3]], z: f64) -> f64 {
+    let mut best = f64::NEG_INFINITY;
+    for t in tris {
+        let (lo, hi) = (t[0].z.min(t[1].z).min(t[2].z), t[0].z.max(t[1].z).max(t[2].z));
+        if z < lo || z > hi {
+            continue;
+        }
+        // the plane cuts the triangle along a segment; the distance from the axis is convex
+        // along it, so the largest is at an end
+        for (a, b) in [(t[0], t[1]), (t[1], t[2]), (t[2], t[0])] {
+            let (za, zb) = (a.z, b.z);
+            if (za - z) * (zb - z) > 0.0 {
+                continue;
+            }
+            let p = if (zb - za).abs() < 1e-12 {
+                // an edge lying in the plane: both ends count
+                best = best.max(a.truncate().length());
+                b
+            } else {
+                a + (b - a) * ((z - za) / (zb - za))
+            };
+            best = best.max(p.truncate().length());
+        }
+    }
+    best
+}
+
+pub fn plan(mesh: &TriMesh, s: &TurnSettings) -> Result<TurnPath, String> {
+    if !(s.depth_of_cut > 0.0 && s.step > 0.0 && s.allowance >= 0.0) {
+        return Err("the depth of cut and step must be positive and the allowance not negative".into());
+    }
+    if !(s.max_plunge_angle > 0.0 && s.max_plunge_angle <= 90.0) {
+        return Err("the plunge angle must be in (0, 90] degrees".into());
+    }
+    let tris: Vec<[DVec3; 3]> = mesh
+        .indices
+        .chunks_exact(3)
+        .map(|t| {
+            let v = |i: u32| {
+                let p = mesh.positions[i as usize];
+                DVec3::new(p[0] as f64, p[1] as f64, p[2] as f64)
+            };
+            [v(t[0]), v(t[1]), v(t[2])]
+        })
+        .collect();
+    if tris.is_empty() {
+        return Err("nothing to turn".into());
+    }
+    let (z0, z1) = tris.iter().flatten().fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), p| (a.min(p.z), b.max(p.z)));
+    let n = ((z1 - z0) / s.step).ceil() as usize;
+    if n > 2_000_000 {
+        return Err("the part is too long for this step".into());
+    }
+    // the step grid, plus each vertex height and just either side of it, so steps in the
+    // profile come out square
+    let mut zs: Vec<f64> = (0..=n).map(|i| (z0 + i as f64 * s.step).min(z1)).collect();
+    for p in tris.iter().flatten() {
+        for z in [p.z - 1e-4, p.z, p.z + 1e-4] {
+            if z >= z0 && z <= z1 {
+                zs.push(z);
+            }
+        }
+    }
+    zs.sort_by(f64::total_cmp);
+    zs.dedup_by(|a, b| (*a - *b).abs() < 1e-9);
+    let n = zs.len() - 1;
+    let profile: Vec<f64> = zs.iter().map(|&z| radius_at(&tris, z).max(0.0)).collect();
+    let rmax = profile.iter().copied().fold(0.0, f64::max);
+    let stock_radius = if s.stock_diameter > 0.0 { s.stock_diameter / 2.0 } else { rmax + 1.0 };
+    if stock_radius < rmax - 1e-9 {
+        return Err(format!("the stock (Ø{:.3}) is smaller than the part (Ø{:.3})", stock_radius * 2.0, rmax * 2.0));
+    }
+    // reach: moving toward the chuck the tool can drop by at most tan(angle) per mm of z
+    let slope = if s.max_plunge_angle >= 90.0 { f64::INFINITY } else { s.max_plunge_angle.to_radians().tan() };
+    let mut reach = profile.clone();
+    for i in (0..n).rev() {
+        let dz = zs[i + 1] - zs[i];
+        reach[i] = reach[i].max(reach[i + 1] - slope * dz);
+    }
+    let floor: Vec<f64> = reach.iter().map(|r| r + s.allowance).collect();
+    // roughing: levels from the stock down. Each pass runs from the free end toward the
+    // chuck at its level, or on the floor where the floor stands above the level, for as long
+    // as there is material over the floor (the floor below the previous level); where the
+    // floor reaches the previous level the pass is done (a shoulder).
+    let mut rough = Vec::new();
+    let lowest = floor.iter().copied().fold(f64::INFINITY, f64::min);
+    let mut prev = stock_radius;
+    while prev > lowest + 1e-9 {
+        let level = (prev - s.depth_of_cut).max(lowest);
+        let mut pass = Vec::new();
+        for i in (0..=n).rev() {
+            if floor[i] >= prev - 1e-9 {
+                // the tool backs straight out from here (the G-code retracts in X)
+                break;
+            }
+            pass.push(DVec2::new(zs[i], level.max(floor[i])));
+        }
+        if pass.len() >= 2 {
+            rough.push(simplify2(&pass));
+        }
+        prev = level;
+    }
+    let finish = simplify2(&(0..=n).rev().map(|i| DVec2::new(zs[i], reach[i])).collect::<Vec<_>>());
+    let z_end = z1 + s.face_stock.max(0.0);
+    let facing = if s.face && s.face_stock > 0.0 { vec![DVec2::new(z1, stock_radius + 1.0), DVec2::new(z1, 0.0)] } else { vec![] };
+    Ok(TurnPath { zs, profile, reach, facing, rough, finish, stock_radius, z_end, settings: s.clone() })
+}
+
+/// Drops points on straight runs (collinear within 1e-6 mm, the mesh being f32).
+fn simplify2(p: &[DVec2]) -> Vec<DVec2> {
+    if p.len() < 3 {
+        return p.to_vec();
+    }
+    let mut out = vec![p[0]];
+    for i in 1..p.len() - 1 {
+        let (a, b, c) = (*out.last().unwrap(), p[i], p[i + 1]);
+        if ((b - a).perp_dot(c - a)).abs() > 1e-6 * (c - a).length().max(1.0) {
+            out.push(b);
+        }
+    }
+    out.push(p[p.len() - 1]);
+    out
+}
+
+/// Lathe G-code: X is the diameter, Z along the spindle; feeds per revolution.
+pub fn gcode(t: &TurnPath) -> String {
+    let s = &t.settings;
+    let mut o = String::new();
+    let x = |r: f64| 2.0 * r;
+    let safe_x = x(t.stock_radius + 2.0);
+    let safe_z = t.z_end + 2.0;
+    let _ = writeln!(o, "(generated by Construct {}: turning, stock diameter {:.3}, part along Z)", env!("CARGO_PKG_VERSION"), x(t.stock_radius));
+    o += "G18 G21 G90 G95 G7 (XZ plane, mm, absolute, feed per rev, diameter mode)\n";
+    let _ = writeln!(o, "G97 S{:.0} M3", s.spindle_rpm);
+    let _ = writeln!(o, "G0 X{safe_x:.3} Z{safe_z:.3}");
+    if !t.facing.is_empty() {
+        o += "(face)\n";
+        let _ = writeln!(o, "G0 X{:.3} Z{:.4}", x(t.facing[0].y), t.facing[0].x);
+        let _ = writeln!(o, "G1 X{:.3} F{:.3}", x(t.facing[1].y), s.rough_feed);
+        let _ = writeln!(o, "G0 Z{safe_z:.3}");
+    }
+    let run = |o: &mut String, pass: &[DVec2], feed: f64| {
+        let Some(f) = pass.first() else { return };
+        let _ = writeln!(o, "G0 X{:.3}", x(f.y));
+        let _ = writeln!(o, "G1 Z{:.4} F{:.3}", f.x, feed);
+        for p in &pass[1..] {
+            let _ = writeln!(o, "G1 X{:.4} Z{:.4}", x(p.y), p.x);
+        }
+        // off the part radially, then back to the end
+        let _ = writeln!(o, "G0 X{safe_x:.3}\nG0 Z{safe_z:.3}");
+    };
+    o += "(rough)\n";
+    for p in &t.rough {
+        run(&mut o, p, s.rough_feed);
+    }
+    o += "(finish)\n";
+    run(&mut o, &t.finish, s.finish_feed);
+    o += "M5\nM30\n";
+    o
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A solid of revolution about z from a (z, r) profile, closed with end caps.
+    fn revolve(profile: &[(f64, f64)], seg: usize) -> TriMesh {
+        let mut positions = Vec::new();
+        for &(z, r) in profile {
+            for k in 0..seg {
+                let a = std::f64::consts::TAU * k as f64 / seg as f64;
+                positions.push([(r * a.cos()) as f32, (r * a.sin()) as f32, z as f32]);
+            }
+        }
+        let mut indices = Vec::new();
+        let id = |j: usize, k: usize| (j * seg + k % seg) as u32;
+        for j in 0..profile.len() - 1 {
+            for k in 0..seg {
+                indices.extend([id(j, k), id(j, k + 1), id(j + 1, k + 1), id(j, k), id(j + 1, k + 1), id(j + 1, k)]);
+            }
+        }
+        let c0 = positions.len() as u32;
+        positions.push([0.0, 0.0, profile[0].0 as f32]);
+        let c1 = positions.len() as u32;
+        positions.push([0.0, 0.0, profile.last().unwrap().0 as f32]);
+        let last = profile.len() - 1;
+        for k in 0..seg {
+            indices.extend([c0, id(0, k + 1), id(0, k)]);
+            indices.extend([c1, id(last, k), id(last, k + 1)]);
+        }
+        TriMesh { positions, indices }
+    }
+
+    fn at(t: &TurnPath, z: f64) -> usize {
+        t.zs.iter().position(|v| (v - z).abs() < 1e-9).unwrap()
+    }
+
+    #[test]
+    fn stepped_shaft_profile_roughing_and_finish() {
+        // Ø20 for z 0..30, Ø12 for z 30..50
+        let m = revolve(&[(0.0, 10.0), (30.0, 10.0), (30.0, 6.0), (50.0, 6.0)], 64);
+        let s = TurnSettings { stock_diameter: 25.0, step: 0.5, ..Default::default() };
+        let t = plan(&m, &s).unwrap();
+        assert!((t.profile[at(&t, 10.0)] - 10.0).abs() < 1e-5 && (t.profile[at(&t, 40.0)] - 6.0).abs() < 1e-5);
+        // a step up toward the chuck is a shoulder: the tool reaches the whole profile
+        for (r, p) in t.reach.iter().zip(&t.profile) {
+            assert!((r - p).abs() < 1e-5);
+        }
+        // no roughing point inside the allowance, and nothing more than a depth of cut left
+        for pass in &t.rough {
+            for q in pass {
+                let i = t.zs.partition_point(|z| *z < q.x - 1e-9).min(t.zs.len() - 1);
+                assert!(q.y >= t.reach[i] + s.allowance - 1e-9, "pass at {q} cuts into the allowance");
+            }
+        }
+        for (i, z) in t.zs.iter().enumerate() {
+            // the lowest any pass goes at this z (passes are polylines in z)
+            let lowest = t
+                .rough
+                .iter()
+                .flat_map(|p| p.windows(2))
+                .filter_map(|w| {
+                    let (a, b) = (w[0], w[1]);
+                    let (lo, hi) = (a.x.min(b.x), a.x.max(b.x));
+                    if *z < lo - 1e-9 || *z > hi + 1e-9 {
+                        return None;
+                    }
+                    Some(if (b.x - a.x).abs() < 1e-12 { a.y.min(b.y) } else { a.y + (b.y - a.y) * (z - a.x) / (b.x - a.x) })
+                })
+                .fold(t.stock_radius, f64::min);
+            // roughing leaves exactly the allowance everywhere
+            assert!((lowest - (t.reach[i] + s.allowance)).abs() < 1e-6, "at z {z}: {lowest} left over {}", t.reach[i]);
+        }
+        // the finish is the profile: 4 corners after simplification (end, step down, step, chuck)
+        assert_eq!(t.finish.len(), 4, "{:?}", t.finish);
+        let g = gcode(&t);
+        assert!((t.finish[1] - DVec2::new(30.0001, 6.0)).length() < 1e-5 && (t.finish[2] - DVec2::new(30.0, 10.0)).length() < 1e-5, "{:?}", t.finish);
+        assert!(g.contains("G7") && g.contains("X12.0000 Z30.0001") && g.contains("X20.0000 Z30.0000"), "{g}");
+    }
+
+    #[test]
+    fn a_groove_is_only_reached_as_far_as_the_tool_can_dive() {
+        // Ø20 with a Ø14 groove at z 20..25
+        let m = revolve(&[(0.0, 10.0), (20.0, 10.0), (20.0, 7.0), (25.0, 7.0), (25.0, 10.0), (40.0, 10.0)], 64);
+        let s = TurnSettings { stock_diameter: 22.0, step: 0.5, max_plunge_angle: 30.0, ..Default::default() };
+        let t = plan(&m, &s).unwrap();
+        let tan = 30f64.to_radians().tan();
+        for z in [21.0, 22.0, 24.0] {
+            let want = 10.0 - tan * (25.0 - z);
+            assert!((t.reach[at(&t, z)] - want).abs() < 1e-5, "z {z}: {} vs {want}", t.reach[at(&t, z)]);
+        }
+        // the wall at z = 20 faces the end, so the tool climbs it
+        assert!((t.reach[at(&t, 19.5)] - 10.0).abs() < 1e-5);
+        // a grooving tool (straight in) reaches the bottom
+        let t90 = plan(&m, &TurnSettings { max_plunge_angle: 90.0, ..s.clone() }).unwrap();
+        assert!((t90.reach[at(&t90, 22.0)] - 7.0).abs() < 1e-5);
+        // a stock smaller than the part is refused
+        assert!(plan(&m, &TurnSettings { stock_diameter: 18.0, ..s }).is_err());
+    }
+}

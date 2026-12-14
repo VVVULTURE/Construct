@@ -12,8 +12,8 @@ Last updated 2026-12-13, Construct 0.1.0.
 
 ## Summary
 
-* Not started: 56
-* Partially supported: 54
+* Partially supported: 55
+* Not started: 55
 * Tested: 53
 * Implemented: 3
 * Unsupported: 3
@@ -200,7 +200,7 @@ Last updated 2026-12-13, Construct 0.1.0.
 | CM-04 | 3D milling toolpaths | 5 | Advanced | **Partially supported** | 3D parallel (raster) finishing with ball or flat end mills by exact drop-cutter against the part's triangles (facet, edge, vertex contact), adaptive refinement plus simplification held within a tolerance (tested: ball over a dome matches the offset sphere and never gouges any vertex; flat and ball over a block match the analytic heights exactly). CLI 'construct finish'. No 3D roughing, scallop/pencil/contour strategies, holder collision or rest machining. |
 | CM-05 | Advanced 3-axis and 3+2 automation | 7 | Optional | **Not started** |  |
 | CM-06 | Multi-axis (4/5-axis) toolpaths | 7 | Optional | **Not started** |  |
-| CM-07 | Turning and turn-mill | 7 | Optional | **Not started** |  |
+| CM-07 | Turning and turn-mill | 7 | Optional | **Partially supported** | Turning (2-axis lathe): turned envelope of the part about an axis, reach limited by the tool's maximum plunge angle, facing, roughing in depth-of-cut levels that leave exactly the allowance, a finishing pass along the profile, G7 diameter-mode G18 G-code (tested: stepped shaft profile/roughing/finish exact; groove reach = tan(plunge) limit; 90-degree grooving reaches the bottom). CLI 'construct turn'. No tool nose radius compensation, threading, boring/ID work, parting, or turn-mill. |
 | CM-08 | Cutting (waterjet, laser, plasma) | 5 | Optional | **Tested** | Profile cutting at half-kerf offset, holes before outlines, M3/M5 per contour with pierce dwell (tested: path radius, size and length). |
 | CM-09 | Toolpath simulation and collision checking | 5 | Advanced | **Partially supported** | Stock simulation on a top-down height grid: flat end mill and drills follow the toolpath; reports removed volume, gouges into the part (with a side tolerance for the planner's own accuracy) and material left. Tested: a pocket plan cuts nothing below the part even with no tolerance, and a pass dropped 1 mm is caught exactly. 'construct mill' prints it; app 'Simulate stock'. No holder/machine collision checking or animated playback. |
 | CM-10 | Post-processing and NC programs | 5 | Advanced | **Partially supported** | One generic metric post (G21/G90, M3/M5, G83, M30), GRBL/Fanuc style. No machine-specific post library. |
