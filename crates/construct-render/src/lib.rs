@@ -689,9 +689,11 @@ mod tests {
         let mut gold = cube(Vec3::ZERO, 40.0);
         gold.color = [1.0, 0.75, 0.2];
         gold.finish = Finish::metal(0.02);
-        let top = render(&[gold], &cam, &s, None);
+        // the sun off to one side, so the mirror shows sky rather than the sun itself
+        let side_sun = Settings { sun: Vec3::new(1.0, 0.0, 1.0).normalize(), ..s };
+        let top = render(&[gold], &cam, &side_sun, None);
         let c = top.pixel(32, 32);
-        assert!(c[0] > c[2] + 30, "gold reflects warm: {c:?}");
+        assert!(c[0] as i32 > c[2] as i32 + 30, "gold reflects warm: {c:?}");
     }
 
     #[test]
