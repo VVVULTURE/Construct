@@ -12,9 +12,9 @@ Last updated 2026-12-14, Construct 0.1.0.
 
 ## Summary
 
-* Partially supported: 61
+* Partially supported: 62
 * Tested: 53
-* Not started: 49
+* Not started: 48
 * Implemented: 3
 * Unsupported: 3
 
@@ -287,7 +287,7 @@ Last updated 2026-12-14, Construct 0.1.0.
 | ID | Feature | Research stage | Priority | Status | Notes |
 |---|---|---|---|---|---|
 | AP-01 | Public scripting API | 3 | Essential | **Partially supported** | JSON command scripts run by `construct run`; the command set is the API. No embedded scripting language. |
-| AP-02 | Commands, events, custom UI, add-ins | 4 | Important | **Not started** |  |
+| AP-02 | Commands, events, custom UI, add-ins | 4 | Important | **Partially supported** | Add-ins are JSON command scripts with named inputs (`{{name}}` substituted on the parsed tree, so inputs cannot change structure); app Add-ins menu (folder next to ui.json, input dialog, one undo step, refused as a whole), `construct run --input`; example `examples/addins/mounting-plate.json` tested to build the expected volume. Data only, by design: no code add-ins, events or custom UI panels. |
 | AP-03 | Custom features | 6 | Advanced | **Not started** |  |
 | AP-04 | MCP servers for agents | 4 | Advanced | **Tested** | construct mcp: stdio MCP server exposing the Command API (apply, undo, summary, save, export); see MCP_CAPABILITIES.md. |
 | AP-05 | AI assistant | 7 | Optional | **Not started** |  |

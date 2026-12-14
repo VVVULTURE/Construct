@@ -17,7 +17,7 @@ USAGE:
   construct info <file.construct> [--faces]
   construct check <file.construct> [--overhang DEG]   exit 1 if any feature fails
   construct set <file.construct> NAME=EXPR...          set parameters, recompute, save
-  construct run <file.construct> <script.json> [-o OUT] apply a JSON list of commands
+  construct run <file.construct> <script.json> [-o OUT] [--input NAME=VALUE]...   apply a JSON command list or add-in
   construct import <file.construct> <part.step|iges|stl|obj|3mf>
   construct export <file.construct> <out.stl|obj|3mf|step|iges> [--ascii] [--chord MM]
   construct drawing <file.construct> <out.svg|dxf|pdf> [--sheet A4|A3|A2|A1|letter|tabloid]
@@ -1167,9 +1167,18 @@ fn main() -> ExitCode {
                         .unwrap_or("Untitled"),
                 )
             };
-            let text = std::fs::read_to_string(script).map_err(|e| format!("{script}: {e}"))?;
-            let cmds: Vec<Command> =
-                serde_json::from_str(&text).map_err(|e| format!("{script}: {e}"))?;
+            // a bare command list, or an add-in with inputs (--input NAME=VALUE, repeatable)
+            let addin = construct_io::addin::AddIn::load(Path::new(script)).map_err(|e| format!("{script}: {e}"))?;
+            let mut vals = addin.defaults();
+            for (i, a) in args.iter().enumerate() {
+                if a == "--input" {
+                    let kv = args.get(i + 1).ok_or("--input needs NAME=VALUE")?;
+                    let (k, v) = kv.split_once('=').ok_or("--input needs NAME=VALUE")?;
+                    let at = addin.inputs.iter().position(|x| x.name == k).ok_or_else(|| format!("{script} has no input {k}"))?;
+                    vals[at] = v.to_string();
+                }
+            }
+            let cmds: Vec<Command> = addin.commands(&vals).map_err(|e| format!("{script}: {e}"))?;
             let mut h = History::new();
             h.apply_all(&mut doc, "script", &cmds)
                 .map_err(|e| format!("script refused, nothing changed: {e}"))?;

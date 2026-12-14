@@ -21,6 +21,7 @@ Every push to `main` publishes a GitHub Release, versioned `<crate version>.<bui
 * Physical materials (23 with densities): mass and inertia tensor in the inspector.
 
 * New interface: a workspace switcher (Design, Surface, Sheet Metal, Mesh, Simulation, Manufacture, Render, Drawing) that picks the whole toolbar; tools grouped in dropdowns (CREATE, MODIFY, ASSEMBLE, CONSTRUCT, INSPECT, INSERT…) with the common ones pinned above them; pin or unpin any tool, or take it out of its menu (Customize), saved between sessions. Hand-drawn icons, a calmer dark theme, studio gradient backgrounds. The toolbar wraps instead of running off the window.
+* Add-ins: reusable JSON command scripts with inputs (Add-ins menu, input dialog, one undo step; `construct run … --input NAME=VALUE`). Example: examples/addins/mounting-plate.json.
 * Ray-traced renders (new construct-render crate): soft sun shadows, sky light with a bounce, clear-coat highlights and a ground shadow catcher. Render workspace → Ray-traced render (size, quality, progress bar, Save PNG), and `construct render FILE OUT.png [--view] [--size] [--samples]`.
 * Sketch dimensions drawn like a drawing: extension and dimension lines with arrows, radius/diameter leaders, angle arcs, and named values shown with their result ("leg = 40 mm"); constraints as small badges.
 * Browser icons with eye toggles.

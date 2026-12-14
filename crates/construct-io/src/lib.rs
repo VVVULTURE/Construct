@@ -14,6 +14,7 @@
 //!
 //! Imported files are data: nothing in them is ever executed.
 
+pub mod addin;
 pub mod threemf;
 
 use std::collections::BTreeMap;

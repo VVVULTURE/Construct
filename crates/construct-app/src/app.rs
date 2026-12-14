@@ -106,6 +106,8 @@ pub struct App {
     radial: Option<egui::Pos2>,
     last_tool: Option<&'static str>,
     raytrace: RayTrace,
+    addins: Vec<Result<construct_io::addin::AddIn, (std::path::PathBuf, String)>>,
+    addin_open: Option<(construct_io::addin::AddIn, Vec<String>)>,
     /// Shading triangles of each shown sketch's profiles, keyed by the solved sketch.
     profile_tris: std::collections::BTreeMap<FeatureId, (usize, Arc<Vec<[[f64; 2]; 3]>>)>,
     overhang_view: bool,
@@ -212,6 +214,8 @@ impl App {
             radial: None,
             last_tool: None,
             raytrace: RayTrace::default(),
+            addins: addin_dir().map(|d| construct_io::addin::scan(&d)).unwrap_or_default(),
+            addin_open: None,
             profile_tris: Default::default(),
             overhang_view: false,
             overhang_deg: 45.0,
@@ -4921,6 +4925,110 @@ impl App {
     }
 
     /// Which tools sit on the toolbar and in the menus of the current workspace.
+    fn addins_menu(&mut self, ui: &mut egui::Ui) {
+        if self.addins.is_empty() {
+            ui.label(RichText::new("No add-ins yet.").weak());
+        }
+        let mut open = None;
+        for a in &self.addins {
+            match a {
+                Ok(a) => {
+                    let r = ui.button(&a.name);
+                    let r = if a.description.is_empty() { r } else { r.on_hover_text(&a.description) };
+                    if r.clicked() {
+                        open = Some(a.clone());
+                        ui.close();
+                    }
+                }
+                Err((p, e)) => {
+                    ui.label(RichText::new(format!("⚠ {}", p.file_name().map(|f| f.to_string_lossy().to_string()).unwrap_or_default())).color(Color32::from_rgb(230, 150, 90)))
+                        .on_hover_text(e);
+                }
+            }
+        }
+        ui.separator();
+        if ui.button("Run a script file…").clicked() {
+            ui.close();
+            if let Some(p) = rfd::FileDialog::new().add_filter("Construct add-in", &["json"]).pick_file() {
+                match construct_io::addin::AddIn::load(&p) {
+                    Ok(a) => open = Some(a),
+                    Err(e) => self.error(format!("{}: {e}", p.display())),
+                }
+            }
+        }
+        if let Some(d) = addin_dir() {
+            if ui.button("Open add-ins folder").clicked() {
+                ui.close();
+                let _ = std::fs::create_dir_all(&d);
+                ui.ctx().open_url(egui::OpenUrl::new_tab(format!("file:///{}", d.display().to_string().replace('\\', "/"))));
+            }
+            if ui.button("Reload").clicked() {
+                self.addins = construct_io::addin::scan(&d);
+            }
+        }
+        ui.label(RichText::new("Add-ins are JSON command scripts: data, never code. Each run is one undo step.").small().weak());
+        if let Some(a) = open {
+            let v = a.defaults();
+            if a.inputs.is_empty() {
+                self.run_addin(&a, &v);
+            } else {
+                self.addin_open = Some((a, v));
+            }
+        }
+    }
+
+    fn addin_window(&mut self, ctx: &egui::Context) {
+        let Some((a, mut vals)) = self.addin_open.take() else { return };
+        let mut keep = true;
+        let mut run = false;
+        egui::Window::new(&a.name).collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0]).show(ctx, |ui| {
+            if !a.description.is_empty() {
+                ui.label(&a.description);
+            }
+            egui::Grid::new("addin_inputs").num_columns(2).show(ui, |ui| {
+                for (inp, v) in a.inputs.iter().zip(vals.iter_mut()) {
+                    ui.label(if inp.label.is_empty() { &inp.name } else { &inp.label });
+                    ui.text_edit_singleline(v);
+                    ui.end_row();
+                }
+            });
+            ui.horizontal(|ui| {
+                run = ui.button("Run").clicked();
+                keep = !ui.button("Cancel").clicked();
+            });
+        });
+        if run {
+            if self.run_addin(&a, &vals) {
+                return;
+            }
+        }
+        if keep {
+            self.addin_open = Some((a, vals));
+        }
+    }
+
+    /// Applies an add-in's commands as one step; nothing changes if any is refused.
+    fn run_addin(&mut self, a: &construct_io::addin::AddIn, vals: &[String]) -> bool {
+        let cmds = match a.commands(vals) {
+            Ok(c) => c,
+            Err(e) => {
+                self.error(format!("{}: {e}", a.name));
+                return false;
+            }
+        };
+        match self.hist.apply_all(&mut self.doc, &a.name, &cmds) {
+            Ok(_) => {
+                self.want += 1;
+                self.info(format!("{}: {} commands", a.name, cmds.len()));
+                true
+            }
+            Err(e) => {
+                self.error(format!("{} refused, nothing changed: {e}", a.name));
+                false
+            }
+        }
+    }
+
     fn customize_window(&mut self, ctx: &egui::Context) {
         let space = self.ui_cfg.space;
         let mut open = self.customize;
@@ -5278,6 +5386,9 @@ impl App {
                 ui.checkbox(&mut self.show_edges, "Edges");
                 ui.checkbox(&mut self.show_grid, "Grid");
                 ui.checkbox(&mut self.show_sketches, "Sketches");
+            });
+            ui.menu_button("Add-ins", |ui| {
+                self.addins_menu(ui);
             });
             ui.menu_button("Help", |ui| {
                 ui.label(format!(
@@ -5663,6 +5774,9 @@ impl eframe::App for App {
             });
         egui::CentralPanel::no_frame().show(ui, |ui| self.viewport(ui));
         self.dialog_ui(&ctx);
+        if self.addin_open.is_some() {
+            self.addin_window(&ctx);
+        }
         if self.customize {
             self.customize_window(&ctx);
         }
@@ -6227,4 +6341,9 @@ struct RayJob {
     rows: usize,
     handle: Option<std::thread::JoinHandle<construct_render::Image>>,
     started: std::time::Instant,
+}
+
+/// Where add-ins live: next to the toolbar settings.
+fn addin_dir() -> Option<std::path::PathBuf> {
+    crate::workspace::UiSettings::path().and_then(|p| p.parent().map(|d| d.join("addins")))
 }

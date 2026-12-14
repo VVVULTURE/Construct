@@ -1,0 +1,23 @@
+{
+  "name": "Mounting plate",
+  "description": "A flat plate with a clearance hole near each corner. Its holes cut every body below them, so run it in a new design or where the plate stands alone.",
+  "inputs": [
+    { "name": "w", "label": "Width", "default": "80 mm" },
+    { "name": "d", "label": "Depth", "default": "50 mm" },
+    { "name": "t", "label": "Thickness", "default": "4 mm" },
+    { "name": "hole", "label": "Hole diameter", "default": "4.5 mm" },
+    { "name": "inset", "label": "Hole inset", "default": "6 mm" }
+  ],
+  "commands": [
+    { "cmd": "set_param", "name": "plate_w", "expr": "{{w}}", "comment": "Mounting plate width" },
+    { "cmd": "set_param", "name": "plate_d", "expr": "{{d}}", "comment": "Mounting plate depth" },
+    { "cmd": "set_param", "name": "plate_t", "expr": "{{t}}", "comment": "Mounting plate thickness" },
+    { "cmd": "set_param", "name": "plate_hole", "expr": "{{hole}}", "comment": "Mounting plate hole diameter" },
+    { "cmd": "set_param", "name": "plate_inset", "expr": "{{inset}}", "comment": "Hole centre from each edge" },
+    { "cmd": "add_feature", "name": "Plate", "kind": { "Primitive": { "kind": { "Box": { "x": "plate_w", "y": "plate_d", "z": "plate_t" } }, "plane": { "Origin": "XY" }, "origin": ["0 mm", "0 mm", "0 mm"], "op": "NewBody" } } },
+    { "cmd": "add_feature", "name": "Plate hole 1", "kind": { "Primitive": { "kind": { "Cylinder": { "radius": "plate_hole / 2", "height": "3 * plate_t" } }, "plane": { "Origin": "XY" }, "origin": ["plate_inset", "plate_inset", "-plate_t"], "op": "Cut" } } },
+    { "cmd": "add_feature", "name": "Plate hole 2", "kind": { "Primitive": { "kind": { "Cylinder": { "radius": "plate_hole / 2", "height": "3 * plate_t" } }, "plane": { "Origin": "XY" }, "origin": ["plate_w - plate_inset", "plate_inset", "-plate_t"], "op": "Cut" } } },
+    { "cmd": "add_feature", "name": "Plate hole 3", "kind": { "Primitive": { "kind": { "Cylinder": { "radius": "plate_hole / 2", "height": "3 * plate_t" } }, "plane": { "Origin": "XY" }, "origin": ["plate_inset", "plate_d - plate_inset", "-plate_t"], "op": "Cut" } } },
+    { "cmd": "add_feature", "name": "Plate hole 4", "kind": { "Primitive": { "kind": { "Cylinder": { "radius": "plate_hole / 2", "height": "3 * plate_t" } }, "plane": { "Origin": "XY" }, "origin": ["plate_w - plate_inset", "plate_d - plate_inset", "-plate_t"], "op": "Cut" } } }
+  ]
+}
