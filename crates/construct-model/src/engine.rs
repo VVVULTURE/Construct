@@ -1666,7 +1666,7 @@ impl Engine {
                 let names = self.name(fid, &out, vec![])?;
                 self.apply_op(st, fid, *op, out, names, targets, status)?;
             }
-            FeatureKind::Joint { moving, on_moving, target, kind, angle, offset, slide, tilt, flip } => {
+            FeatureKind::Joint { moving, on_moving, target, kind, angle, offset, slide, tilt, flip, limits } => {
                 let opt = |t: &str, ang: bool| -> FResult<f64> {
                     if t.trim().is_empty() {
                         Ok(0.0)
@@ -1678,7 +1678,26 @@ impl Engine {
                 };
                 let fm = self.joint_frame(on_moving, st, ev, status)?;
                 let ft = self.joint_frame(target, st, ev, status)?;
-                let (a, d) = (opt(angle, true)?, opt(offset, false)?);
+                let (mut a, mut d) = (opt(angle, true)?, opt(offset, false)?);
+                // limits: a motion past one is held there
+                let bound = |pair: &[String; 2], ang: bool| -> FResult<(f64, f64)> {
+                    let lo = if pair[0].trim().is_empty() { f64::NEG_INFINITY } else { opt(&pair[0], ang)? };
+                    let hi = if pair[1].trim().is_empty() { f64::INFINITY } else { opt(&pair[1], ang)? };
+                    if lo > hi {
+                        return Err("a joint limit's low end is above its high end".into());
+                    }
+                    Ok((lo, hi))
+                };
+                let (alo, ahi) = bound(&limits.angle, true)?;
+                let (dlo, dhi) = bound(&limits.offset, false)?;
+                if a < alo || a > ahi {
+                    status.warnings.push(format!("the angle is held at its limit ({:.2}°)", a.clamp(alo, ahi).to_degrees()));
+                    a = a.clamp(alo, ahi);
+                }
+                if d < dlo || d > dhi {
+                    status.warnings.push(format!("the offset is held at its limit ({:.3})", d.clamp(dlo, dhi)));
+                    d = d.clamp(dlo, dhi);
+                }
                 let (sx, sy) = (opt(&slide[0], false)?, opt(&slide[1], false)?);
                 let tl = opt(tilt, true)?;
                 // which motions each kind allows

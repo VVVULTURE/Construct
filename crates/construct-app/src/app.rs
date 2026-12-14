@@ -819,6 +819,7 @@ impl App {
                             slide: Default::default(),
                             tilt: String::new(),
                             flip: false,
+                            limits: Default::default(),
                         },
                         Field::JointA,
                     ),
@@ -2678,7 +2679,7 @@ impl App {
                             d.field = Field::ConA((constraints.len() - 1) as u8);
                         }
                     }
-                    FeatureKind::Joint { moving, on_moving, target, kind, angle, offset, slide, tilt, flip } => {
+                    FeatureKind::Joint { moving, on_moving, target, kind, angle, offset, slide, tilt, flip, limits } => {
                         let lab = |o: &JointOrigin| match o {
                             JointOrigin::Face(f) => format!("face {}", f.name),
                             JointOrigin::Circle(e) => format!("circle {}", e.name),
@@ -2707,6 +2708,16 @@ impl App {
                             changed |= expr_field(ui, "Tilt", tilt, sc, Dim::ANGLE);
                         }
                         changed |= ui.checkbox(flip, "Flip (align instead of mate)").changed();
+                        ui.collapsing("Limits (empty = free)", |ui| {
+                            if *kind != JointKind::Slider {
+                                changed |= expr_field(ui, "Angle min", &mut limits.angle[0], sc, Dim::ANGLE);
+                                changed |= expr_field(ui, "Angle max", &mut limits.angle[1], sc, Dim::ANGLE);
+                            }
+                            if matches!(kind, JointKind::Slider | JointKind::Cylindrical) {
+                                changed |= expr_field(ui, "Offset min", &mut limits.offset[0], sc, Dim::LENGTH);
+                                changed |= expr_field(ui, "Offset max", &mut limits.offset[1], sc, Dim::LENGTH);
+                            }
+                        });
                     }
                     FeatureKind::Thicken { faces, thickness, symmetric, op, .. } => {
                         field_btn(ui, Field::Faces, format!("Faces: {}", faces.len()), &mut d);

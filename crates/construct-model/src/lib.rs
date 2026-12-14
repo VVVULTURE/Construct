@@ -285,6 +285,21 @@ pub enum JointKind {
     Ball,
 }
 
+/// Lowest and highest joint motion; empty strings leave that end free.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct JointLimits {
+    #[serde(default)]
+    pub angle: [String; 2],
+    #[serde(default)]
+    pub offset: [String; 2],
+}
+
+impl JointLimits {
+    pub fn is_empty(&self) -> bool {
+        self.angle.iter().chain(&self.offset).all(|s| s.trim().is_empty())
+    }
+}
+
 impl JointKind {
     pub const ALL: [JointKind; 6] = [JointKind::Rigid, JointKind::Revolute, JointKind::Slider, JointKind::Cylindrical, JointKind::Planar, JointKind::Ball];
 }
@@ -714,6 +729,9 @@ pub enum FeatureKind {
         tilt: String,
         #[serde(default)]
         flip: bool,
+        /// Motion limits; a motion beyond one is held at it.
+        #[serde(default, skip_serializing_if = "JointLimits::is_empty")]
+        limits: JointLimits,
     },
     /// A solid from faces thickened along their normals.
     Thicken {
@@ -926,7 +944,8 @@ impl FeatureKind {
             FeatureKind::ContourFlange { thickness, bend_radius, width, .. } => v.extend([thickness.as_str(), bend_radius, width]),
             FeatureKind::Unfold { k_factor, .. } => v.push(k_factor),
             FeatureKind::Thicken { thickness, .. } => v.push(thickness),
-            FeatureKind::Joint { on_moving, target, angle, offset, slide, tilt, .. } => {
+            FeatureKind::Joint { on_moving, target, angle, offset, slide, tilt, limits, .. } => {
+                v.extend(limits.angle.iter().chain(&limits.offset).map(|s| s.as_str()).filter(|s| !s.trim().is_empty()));
                 for o in [on_moving, target] {
                     if let JointOrigin::Point(p) = o {
                         v.extend(p.iter().map(|s| s.as_str()));

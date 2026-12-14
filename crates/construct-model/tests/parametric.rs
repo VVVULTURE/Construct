@@ -1283,6 +1283,7 @@ fn joints_place_and_move_bodies() {
             slide: Default::default(),
             tilt: String::new(),
             flip: false,
+            limits: Default::default(),
         },
     );
     let mut eng = engine();
@@ -1305,6 +1306,28 @@ fn joints_place_and_move_bodies() {
     let r = 5.0 * 2f64.sqrt();
     assert!(close(m.bbox_min, glam::DVec3::new(60.0 - r, 10.0 - r, 8.0)) && close(m.bbox_max, glam::DVec3::new(60.0 + r, 10.0 + r, 18.0)), "{:?} {:?}", m.bbox_min, m.bbox_max);
     assert!((m.volume - 1000.0).abs() < 1e-6);
+    // limits: angle 0..30°, offset up to 2 → the 45° / 3 drive is held at 30° / 2, with warnings
+    if let FeatureKind::Joint { limits, .. } = &mut doc.features.iter_mut().find(|f| f.id == j).unwrap().kind {
+        limits.angle = ["0 deg".into(), "30 deg".into()];
+        limits.offset = [String::new(), "2".into()];
+    }
+    let sc = eng.recompute(&doc);
+    assert_eq!(sc.errors(), 0, "{:?}", sc.status);
+    assert_eq!(sc.status[&j].warnings.len(), 2, "{:?}", sc.status[&j]);
+    let m = solid(&sc, BodyId(cube, 0));
+    // a 10 square turned 30°: half-width 5(cos 30° + sin 30°)
+    let hw = 5.0 * (30f64.to_radians().cos() + 30f64.to_radians().sin());
+    assert!(close(m.bbox_min, glam::DVec3::new(60.0 - hw, 10.0 - hw, 7.0)) && close(m.bbox_max, glam::DVec3::new(60.0 + hw, 10.0 + hw, 17.0)), "{:?} {:?}", m.bbox_min, m.bbox_max);
+    // reversed limits are an error; clearing them frees the joint again
+    if let FeatureKind::Joint { limits, .. } = &mut doc.features.iter_mut().find(|f| f.id == j).unwrap().kind {
+        limits.angle = ["40 deg".into(), "10 deg".into()];
+    }
+    assert!(!eng.recompute(&doc).status[&j].errors.is_empty());
+    if let FeatureKind::Joint { limits, .. } = &mut doc.features.iter_mut().find(|f| f.id == j).unwrap().kind {
+        *limits = Default::default();
+    }
+    let sc = eng.recompute(&doc);
+    assert!(sc.status[&j].warnings.is_empty());
 
     // a Ø6 pin, 10 long, seated in the hole by its bottom edge on the hole's top rim, pushed
     // 5 down so it passes through the plate
@@ -1335,6 +1358,7 @@ fn joints_place_and_move_bodies() {
             slide: Default::default(),
             tilt: String::new(),
             flip: false,
+            limits: Default::default(),
         },
     );
     let sc = eng.recompute(&doc);
