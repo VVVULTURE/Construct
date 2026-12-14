@@ -457,7 +457,7 @@ impl App {
         }
     }
 
-    fn export_drawing(&mut self) {
+    fn export_drawing(&mut self, explode: f64) {
         let Some(p) = rfd::FileDialog::new()
             .add_filter("PDF", &["pdf"])
             .add_filter("SVG", &["svg"])
@@ -471,7 +471,7 @@ impl App {
             self.error("Nothing to draw yet.");
             return;
         };
-        let spec = construct_drawing::Spec { title: self.doc.meta.name.clone(), ..Default::default() };
+        let spec = construct_drawing::Spec { title: self.doc.meta.name.clone(), explode, ..Default::default() };
         let mut engine = construct_model::engine::Engine::new(Box::new(|| Box::new(construct_kernel_ogeom::OgeomSession::new())));
         construct_io::wire_engine(&mut engine);
         engine.tessellate = false;
@@ -4423,7 +4423,11 @@ impl App {
                 }
                 if ui.button("Export drawing (SVG / DXF / PDF)…").clicked() {
                     ui.close();
-                    self.export_drawing();
+                    self.export_drawing(0.0);
+                }
+                if ui.button("Export exploded drawing…").on_hover_text("the isometric view with the parts pulled apart").clicked() {
+                    ui.close();
+                    self.export_drawing(1.0);
                 }
                 ui.menu_button("Export", |ui| {
                     for (l, f) in [

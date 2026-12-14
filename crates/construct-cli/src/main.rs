@@ -21,7 +21,7 @@ USAGE:
   construct import <file.construct> <part.step|iges|stl|obj|3mf>
   construct export <file.construct> <out.stl|obj|3mf|step|iges> [--ascii] [--chord MM]
   construct drawing <file.construct> <out.svg|dxf|pdf> [--sheet A4|A3|A2|A1|letter|tabloid]
-                    [--scale 1:2] [--first-angle] [--no-hidden] [--no-dims] [--parts] [--force]
+                    [--scale 1:2] [--first-angle] [--no-hidden] [--no-dims] [--parts] [--explode F] [--force]
   construct slice <file.construct> <out.gcode> [--layer MM] [--width MM] [--perimeters N] [--infill PCT]
                   [--supports] [--nozzle C] [--bed-temp C] [--bed WxH] [--orient auto] [--force]
   construct mill <file.construct> <out.nc> [--tool MM] [--flute MM] [--stepover PCT] [--stepdown MM]
@@ -206,6 +206,9 @@ fn main() -> ExitCode {
             }
             spec.show_hidden = !args.iter().any(|a| a == "--no-hidden");
             spec.dimensions = !args.iter().any(|a| a == "--no-dims");
+            if let Some(x) = opt(&args, "--explode") {
+                spec.explode = x.parse().map_err(|_| "--explode takes a factor, e.g. 1")?;
+            }
             let page = if args.iter().any(|a| a == "--parts") {
                 construct_io::drawing_with_bom(&mut e, &scene, &doc, &spec)?
             } else {

@@ -102,6 +102,10 @@ pub struct Spec {
     /// Item balloons on the isometric view, at model points.
     #[serde(default)]
     pub balloons: Vec<Balloon>,
+    /// Exploded isometric view: each part moved away from the assembly's centre by this
+    /// times its distance (0 = not exploded).
+    #[serde(default)]
+    pub explode: f64,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -145,6 +149,7 @@ impl Default for Spec {
             date: String::new(),
             parts: Vec::new(),
             balloons: Vec::new(),
+            explode: 0.0,
         }
     }
 }
@@ -296,7 +301,7 @@ pub fn layout(views: &[(ViewKind, Vec<ViewCurve>)], spec: &Spec) -> Result<Page,
             items.push(Item::Line { pts: c.points.iter().map(|p| map(*p)).collect(), pen: if c.hidden { Pen::Hidden } else { Pen::Visible } });
         }
         let e = (hi - lo) * k;
-        items.push(Item::Text { at: lo_sheet + DVec2::new(e.x / 2.0, -dim_room - 7.0), height: 3.5, text: kind.label().into(), anchor: Anchor::Middle });
+        items.push(Item::Text { at: lo_sheet + DVec2::new(e.x / 2.0, -dim_room - 7.0), height: 3.5, text: if kind == ViewKind::Iso && spec.explode != 0.0 { "EXPLODED ISOMETRIC".into() } else { kind.label().into() }, anchor: Anchor::Middle });
         if spec.dimensions && kind != ViewKind::Iso {
             dimension(items, lo_sheet, lo_sheet + DVec2::new(e.x, 0.0), -8.0, hi.x - lo.x, true);
             dimension(items, lo_sheet, lo_sheet + DVec2::new(0.0, e.y), -8.0, hi.y - lo.y, false);

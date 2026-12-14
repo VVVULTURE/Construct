@@ -16,6 +16,7 @@
 
 pub mod threemf;
 
+use std::collections::BTreeMap;
 use construct_mesh::TriMesh;
 use construct_model::engine::{Engine, MeshBody, Scene, SceneBodyKind};
 use construct_model::{BodyId, Document};
@@ -488,20 +489,74 @@ pub fn bom_csv(rows: &[BomRow]) -> String {
 
 /// Projects the visible solids into the standard views and lays them out on a sheet.
 pub fn drawing(engine: &mut Engine, scene: &Scene, spec: &construct_drawing::Spec) -> Result<construct_drawing::Page, String> {
-    use construct_drawing::ViewKind;
-    let hs: Vec<_> = scene
+    let offsets = if spec.explode != 0.0 { explode_offsets(scene, None, spec.explode) } else { BTreeMap::new() };
+    drawing_at(engine, scene, spec, &offsets)
+}
+
+/// How far each visible solid moves in an exploded view: every rigid group (a component, or
+/// a body in none) moves away from the centre of the whole by `factor` times its distance,
+/// the centres being volume-weighted centroids.
+pub fn explode_offsets(scene: &Scene, doc: Option<&Document>, factor: f64) -> BTreeMap<BodyId, glam::DVec3> {
+    let mut groups: Vec<Vec<BodyId>> = Vec::new();
+    let solids: Vec<(BodyId, f64, glam::DVec3)> = scene
         .bodies
         .iter()
         .filter(|b| b.visible)
-        .filter_map(|b| if let SceneBodyKind::Solid { h, .. } = b.kind { Some(h) } else { None })
+        .filter_map(|b| if let SceneBodyKind::Solid { mass: Some(m), .. } = &b.kind { Some((b.id, m.volume, m.centroid)) } else { None })
         .collect();
-    if hs.is_empty() {
+    for (id, _, _) in &solids {
+        if groups.iter().any(|g| g.contains(id)) {
+            continue;
+        }
+        let g = doc.map(|d| d.rigid_group(*id)).unwrap_or_else(|| vec![*id]);
+        groups.push(g.into_iter().filter(|b| solids.iter().any(|s| s.0 == *b)).collect());
+    }
+    let centre = |ids: &[BodyId]| {
+        let (v, m) = solids.iter().filter(|s| ids.contains(&s.0)).fold((0.0, glam::DVec3::ZERO), |(v, m), s| (v + s.1, m + s.2 * s.1));
+        if v > 0.0 { m / v } else { glam::DVec3::ZERO }
+    };
+    let all: Vec<BodyId> = solids.iter().map(|s| s.0).collect();
+    let c = centre(&all);
+    let mut out = BTreeMap::new();
+    for g in &groups {
+        let d = (centre(g) - c) * factor;
+        for id in g {
+            out.insert(*id, d);
+        }
+    }
+    out
+}
+
+fn drawing_at(engine: &mut Engine, scene: &Scene, spec: &construct_drawing::Spec, offsets: &BTreeMap<BodyId, glam::DVec3>) -> Result<construct_drawing::Page, String> {
+    use construct_drawing::ViewKind;
+    let bodies: Vec<(BodyId, construct_geom::BodyH)> = scene
+        .bodies
+        .iter()
+        .filter(|b| b.visible)
+        .filter_map(|b| if let SceneBodyKind::Solid { h, .. } = b.kind { Some((b.id, h)) } else { None })
+        .collect();
+    if bodies.is_empty() {
         return Err("no visible solid bodies to draw".into());
+    }
+    let hs: Vec<_> = bodies.iter().map(|b| b.1).collect();
+    // the isometric view of an exploded drawing uses moved copies
+    let mut iso = hs.clone();
+    if !offsets.is_empty() {
+        iso.clear();
+        for (id, h) in &bodies {
+            let d = offsets.get(id).copied().unwrap_or_default();
+            if d.length() < 1e-12 {
+                iso.push(*h);
+            } else {
+                iso.push(engine.kernel().transform(*h, &glam::DMat4::from_translation(d)).map_err(|e| format!("exploded view: {e}"))?.body);
+            }
+        }
     }
     let mut views = Vec::new();
     for kind in [ViewKind::Front, ViewKind::Top, ViewKind::Right, ViewKind::Iso] {
         let (eye, up) = kind.camera();
-        let curves = engine.kernel().project_view(&hs, eye, up).map_err(|e| format!("{} view: {e}", kind.label()))?;
+        let set = if kind == ViewKind::Iso { &iso } else { &hs };
+        let curves = engine.kernel().project_view(set, eye, up).map_err(|e| format!("{} view: {e}", kind.label()))?;
         views.push((kind, curves));
     }
     construct_drawing::layout(&views, spec)
@@ -515,8 +570,13 @@ pub fn drawing_with_bom(engine: &mut Engine, scene: &Scene, doc: &Document, spec
         .iter()
         .map(|r| construct_drawing::PartRow { item: r.item, name: r.name.clone(), material: r.material.clone(), qty: r.qty, mass_g: r.mass_g })
         .collect();
-    spec.balloons = rows.iter().map(|r| construct_drawing::Balloon { item: r.item, at: r.centroid }).collect();
-    drawing(engine, scene, &spec)
+    let offsets = if spec.explode != 0.0 { explode_offsets(scene, Some(doc), spec.explode) } else { BTreeMap::new() };
+    // balloons point at the part where the (possibly exploded) view shows it
+    spec.balloons = rows
+        .iter()
+        .map(|r| construct_drawing::Balloon { item: r.item, at: r.centroid + r.bodies.first().and_then(|b| offsets.get(b)).copied().unwrap_or_default() })
+        .collect();
+    drawing_at(engine, scene, &spec, &offsets)
 }
 
 /// The drawing as file bytes, by extension: .svg, .dxf or .pdf.

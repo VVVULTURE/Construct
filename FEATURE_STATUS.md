@@ -12,9 +12,9 @@ Last updated 2026-12-13, Construct 0.1.0.
 
 ## Summary
 
-* Not started: 62
+* Not started: 61
 * Tested: 53
-* Partially supported: 48
+* Partially supported: 49
 * Implemented: 3
 * Unsupported: 3
 
@@ -172,7 +172,7 @@ Last updated 2026-12-13, Construct 0.1.0.
 
 | ID | Feature | Research stage | Priority | Status | Notes |
 |---|---|---|---|---|---|
-| AN-01 | Storyboards, exploded views, camera actions | 4 | Optional | **Not started** |  |
+| AN-01 | Storyboards, exploded views, camera actions | 4 | Optional | **Partially supported** | Exploded views on drawings: each rigid group (component, or loose body) moved from the volume-weighted assembly centre by a factor, balloons following (tested: centre held, components move as one, view changes; rendered and checked). CLI --explode, app menu. No storyboards, animated explode or camera actions. |
 | AN-02 | Video publish | 4 | Optional | **Not started** |  |
 
 ## Additive manufacturing

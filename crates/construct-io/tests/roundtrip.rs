@@ -467,6 +467,29 @@ fn bill_of_materials_groups_identical_parts_and_fills_the_drawing() {
     }
     let d = tmpdir("bom");
     std::fs::write(d.join("bom.svg"), construct_drawing::to_svg(&page)).unwrap();
+    // exploded: each part moves away from the volume-weighted centre, which stays put
+    let off = construct_io::explode_offsets(&scene, Some(&doc), 1.5);
+    assert_eq!(off.len(), 4);
+    let vol = |b: FeatureId| match &scene.body(BodyId(b, 0)).unwrap().kind {
+        SceneBodyKind::Solid { mass: Some(m), .. } => (m.volume, m.centroid),
+        _ => panic!(),
+    };
+    let moment = [plate, p1, p2, p3].iter().fold(glam::DVec3::ZERO, |a, b| a + off[&BodyId(*b, 0)] * vol(*b).0);
+    assert!(moment.length() < 1e-6, "{moment}");
+    // the pins stand on the plate, so they rise and the plate drops
+    assert!(off[&BodyId(p1, 0)].z > 0.0 && off[&BodyId(plate, 0)].z < 0.0);
+    // offsets are 1.5 × (part centre − whole centre): p1 and p3 sit symmetrically in x
+    assert!((off[&BodyId(p1, 0)].x + off[&BodyId(p3, 0)].x - 2.0 * off[&BodyId(p2, 0)].x).abs() < 1e-6);
+    // a component moves as one: pins 1 and 2 grouped share one offset
+    let mut grouped = doc.clone();
+    grouped.components = vec![Component { name: "pair".into(), bodies: vec![BodyId(p1, 0), BodyId(p2, 0)], part_number: String::new() }];
+    let og = construct_io::explode_offsets(&scene, Some(&grouped), 1.5);
+    assert!((og[&BodyId(p1, 0)] - og[&BodyId(p2, 0)]).length() < 1e-12);
+    let ex = construct_drawing::Spec { explode: 1.5, ..Default::default() };
+    let page = construct_io::drawing_with_bom(&mut e, &scene, &doc, &ex).unwrap();
+    let plain = construct_io::drawing_with_bom(&mut e, &scene, &doc, &construct_drawing::Spec::default()).unwrap();
+    assert!(page.items != plain.items && page.scale <= plain.scale);
+    std::fs::write(d.join("bom-exploded.svg"), construct_drawing::to_svg(&page)).unwrap();
 }
 
 #[test]

@@ -20,6 +20,7 @@ Every push to `main` publishes a GitHub Release, versioned `<crate version>.<bui
 * Pipe (solid or hollow) and Rib.
 * Physical materials (23 with densities): mass and inertia tensor in the inspector.
 
+* Exploded drawings: the isometric view with parts (components move as one) pulled apart from the assembly centre, balloons following (`construct drawing --explode F`, app menu).
 * Joint limits: angle and offset ranges; a drive past a limit is held there with a warning.
 * Mesh Edit feature: repair, fill holes, Taubin smoothing and vertex-cluster reduction of imported meshes.
 * Nesting: flat parts laid flat and packed onto a sheet (bottom-left fill, right-angle rotations, gap) with cut G-code and an SVG preview (`construct nest`).
