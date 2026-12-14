@@ -21,7 +21,7 @@ USAGE:
   construct import <file.construct> <part.step|iges|stl|obj|3mf>
   construct export <file.construct> <out.stl|obj|3mf|step|iges> [--ascii] [--chord MM]
   construct drawing <file.construct> <out.svg|dxf|pdf> [--sheet A4|A3|A2|A1|letter|tabloid]
-                    [--scale 1:2] [--first-angle] [--no-hidden] [--no-dims] [--parts] [--explode F] [--force]
+                    [--scale 1:2] [--first-angle] [--no-hidden] [--no-dims] [--parts] [--explode F] [--annotations FILE.json] [--force]
   construct slice <file.construct> <out.gcode> [--layer MM] [--width MM] [--perimeters N] [--infill PCT]
                   [--supports] [--nozzle C] [--bed-temp C] [--bed WxH] [--orient auto] [--force]
   construct mill <file.construct> <out.nc> [--tool MM] [--flute MM] [--stepover PCT] [--stepdown MM]
@@ -219,6 +219,11 @@ fn main() -> ExitCode {
             spec.dimensions = !args.iter().any(|a| a == "--no-dims");
             if let Some(x) = opt(&args, "--explode") {
                 spec.explode = x.parse().map_err(|_| "--explode takes a factor, e.g. 1")?;
+            }
+            if let Some(f) = opt(&args, "--annotations") {
+                // a JSON list of annotations (data only)
+                let text = std::fs::read_to_string(&f).map_err(|e| format!("{f}: {e}"))?;
+                spec.annotations = serde_json::from_str(&text).map_err(|e| format!("{f}: {e}"))?;
             }
             let page = if args.iter().any(|a| a == "--parts") {
                 construct_io::drawing_with_bom(&mut e, &scene, &doc, &spec)?

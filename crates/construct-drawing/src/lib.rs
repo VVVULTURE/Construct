@@ -106,6 +106,78 @@ pub struct Spec {
     /// times its distance (0 = not exploded).
     #[serde(default)]
     pub explode: f64,
+    /// GD&T frames, datum symbols, surface texture, weld symbols and notes.
+    #[serde(default)]
+    pub annotations: Vec<Annotation>,
+}
+
+/// A drawing annotation with a leader to a model point in one view.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Annotation {
+    pub view: ViewKind,
+    /// The model point the leader points at.
+    pub at: glam::DVec3,
+    /// Where the symbol sits from that point, in sheet mm (zero: 12 mm up and right).
+    #[serde(default)]
+    pub offset: [f64; 2],
+    pub kind: AnnotationKind,
+}
+
+/// Geometric characteristics (ASME Y14.5 / ISO 1101).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Characteristic {
+    Straightness,
+    Flatness,
+    Circularity,
+    Cylindricity,
+    ProfileOfLine,
+    ProfileOfSurface,
+    Angularity,
+    Perpendicularity,
+    Parallelism,
+    Position,
+    Concentricity,
+    Symmetry,
+    CircularRunout,
+    TotalRunout,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum MaterialCondition {
+    Mmc,
+    Lmc,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Removal {
+    /// Any process.
+    Any,
+    /// Material removal required (bar over the symbol).
+    Required,
+    /// Material removal prohibited (circle in the symbol).
+    Prohibited,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum WeldKind {
+    Fillet,
+    SquareGroove,
+    VGroove,
+    BevelGroove,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum AnnotationKind {
+    /// A feature control frame: symbol, tolerance (with Ø for a diametral zone and an
+    /// optional material condition), then datum references.
+    FeatureControl { characteristic: Characteristic, tolerance: String, #[serde(default)] diameter: bool, #[serde(default)] condition: Option<MaterialCondition>, #[serde(default)] datums: Vec<String> },
+    /// A datum feature symbol: a filled triangle on the feature, the letter in a box.
+    Datum { letter: String },
+    /// Surface texture: the check symbol with its roughness (e.g. "Ra 1.6").
+    SurfaceTexture { roughness: String, removal: Removal },
+    /// A weld symbol: reference line, arrow, the weld on the arrow side, the other side, or both.
+    Weld { kind: WeldKind, size: String, #[serde(default)] arrow_side: bool, #[serde(default)] other_side: bool, #[serde(default)] all_around: bool },
+    Note { text: String },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -149,6 +221,7 @@ impl Default for Spec {
             date: String::new(),
             parts: Vec::new(),
             balloons: Vec::new(),
+            annotations: Vec::new(),
             explode: 0.0,
         }
     }
@@ -204,6 +277,185 @@ pub struct Page {
     pub size: DVec2,
     pub scale: f64,
     pub items: Vec<Item>,
+}
+
+fn circle(c: DVec2, r: f64, a0: f64, a1: f64, n: usize) -> Vec<DVec2> {
+    (0..=n).map(|i| c + DVec2::from_angle(a0 + (a1 - a0) * i as f64 / n as f64) * r).collect()
+}
+
+fn arrowhead(items: &mut Vec<Item>, tip: DVec2, from: DVec2) {
+    arrowhead_sized(items, tip, from, 2.5);
+}
+
+fn arrowhead_sized(items: &mut Vec<Item>, tip: DVec2, from: DVec2, len: f64) {
+    let d = (tip - from).normalize_or(DVec2::X);
+    let n = d.perp();
+    items.push(Item::Fill { pts: vec![tip, tip - d * len + n * len * 0.24, tip - d * len - n * len * 0.24] });
+}
+
+/// The characteristic's symbol drawn in lines in a cell centred on `c` (half-size `h`).
+pub fn characteristic_symbol(ch: Characteristic, c: DVec2, h: f64) -> Vec<Item> {
+    use std::f64::consts::{PI, TAU};
+    let l = |pts: Vec<DVec2>| Item::Line { pts, pen: Pen::Thin };
+    let v = |x: f64, y: f64| c + DVec2::new(x, y) * h;
+    let mut o = Vec::new();
+    match ch {
+        Characteristic::Straightness => o.push(l(vec![v(-0.9, 0.0), v(0.9, 0.0)])),
+        Characteristic::Flatness => o.push(l(vec![v(-0.9, -0.45), v(0.5, -0.45), v(0.9, 0.45), v(-0.5, 0.45), v(-0.9, -0.45)])),
+        Characteristic::Circularity => o.push(l(circle(c, 0.75 * h, 0.0, TAU, 32))),
+        Characteristic::Cylindricity => {
+            o.push(l(circle(c, 0.55 * h, 0.0, TAU, 32)));
+            o.push(l(vec![v(-0.85, -0.75), v(-0.15, 0.75)]));
+            o.push(l(vec![v(0.15, -0.75), v(0.85, 0.75)]));
+        }
+        Characteristic::ProfileOfLine => o.push(l(circle(v(0.0, -0.4), 0.8 * h, 0.0, PI, 24))),
+        Characteristic::ProfileOfSurface => {
+            let mut p = circle(v(0.0, -0.4), 0.8 * h, 0.0, PI, 24);
+            p.push(p[0]);
+            o.push(l(p));
+        }
+        Characteristic::Angularity => o.push(l(vec![v(0.9, -0.7), v(-0.9, -0.7), v(0.7, 0.45)])),
+        Characteristic::Perpendicularity => {
+            o.push(l(vec![v(-0.9, -0.75), v(0.9, -0.75)]));
+            o.push(l(vec![v(0.0, -0.75), v(0.0, 0.85)]));
+        }
+        Characteristic::Parallelism => {
+            o.push(l(vec![v(-0.75, -0.75), v(-0.15, 0.75)]));
+            o.push(l(vec![v(0.15, -0.75), v(0.75, 0.75)]));
+        }
+        Characteristic::Position => {
+            o.push(l(circle(c, 0.55 * h, 0.0, TAU, 32)));
+            o.push(l(vec![v(-0.9, 0.0), v(0.9, 0.0)]));
+            o.push(l(vec![v(0.0, -0.9), v(0.0, 0.9)]));
+        }
+        Characteristic::Concentricity => {
+            o.push(l(circle(c, 0.4 * h, 0.0, TAU, 24)));
+            o.push(l(circle(c, 0.8 * h, 0.0, TAU, 32)));
+        }
+        Characteristic::Symmetry => {
+            o.push(l(vec![v(-0.9, 0.0), v(0.9, 0.0)]));
+            o.push(l(vec![v(-0.55, 0.45), v(0.55, 0.45)]));
+            o.push(l(vec![v(-0.55, -0.45), v(0.55, -0.45)]));
+        }
+        Characteristic::CircularRunout => {
+            o.push(l(vec![v(-0.5, -0.8), v(0.35, 0.65)]));
+            arrowhead_sized(&mut o, v(0.5, 0.9), v(-0.5, -0.8), 0.5 * h);
+        }
+        Characteristic::TotalRunout => {
+            o.push(l(vec![v(-0.9, -0.8), v(0.5, -0.8)]));
+            o.push(l(vec![v(-0.9, -0.8), v(-0.45, 0.55)]));
+            o.push(l(vec![v(0.1, -0.8), v(0.55, 0.55)]));
+            arrowhead_sized(&mut o, v(-0.35, 0.85), v(-0.9, -0.8), 0.5 * h);
+            arrowhead_sized(&mut o, v(0.65, 0.85), v(0.1, -0.8), 0.5 * h);
+        }
+    }
+    o
+}
+
+/// Draws an annotation with its leader from the model point `at` to `to`.
+fn annotate(items: &mut Vec<Item>, at: DVec2, to: DVec2, kind: &AnnotationKind) {
+    const TH: f64 = 3.5; // text height
+    const CW: f64 = TH * 0.6; // about a character's width
+    let thin = |pts: Vec<DVec2>| Item::Line { pts, pen: Pen::Thin };
+    let rect = |lo: DVec2, hi: DVec2| thin(vec![lo, DVec2::new(hi.x, lo.y), hi, DVec2::new(lo.x, hi.y), lo]);
+    let text = |at: DVec2, s: String, anchor: Anchor| Item::Text { at, height: TH, text: s, anchor };
+    match kind {
+        AnnotationKind::FeatureControl { characteristic, tolerance, diameter, condition, datums } => {
+            let hgt = 7.0;
+            let tol = format!("{}{}", if *diameter { "Ø" } else { "" }, tolerance);
+            let tol_w = tol.chars().count() as f64 * CW + 3.0 + if condition.is_some() { 5.0 } else { 0.0 };
+            let mut widths = vec![hgt, tol_w];
+            widths.extend(datums.iter().map(|d| (d.chars().count() as f64 * CW + 3.0).max(hgt)));
+            let total: f64 = widths.iter().sum();
+            let lo = DVec2::new(to.x, to.y - hgt / 2.0);
+            items.push(rect(lo, lo + DVec2::new(total, hgt)));
+            let mut x = lo.x;
+            for w in &widths[..widths.len() - 1] {
+                x += w;
+                items.push(thin(vec![DVec2::new(x, lo.y), DVec2::new(x, lo.y + hgt)]));
+            }
+            items.extend(characteristic_symbol(*characteristic, lo + DVec2::splat(hgt / 2.0), hgt * 0.35));
+            let ty = lo.y + hgt / 2.0 - TH * 0.35;
+            items.push(text(DVec2::new(lo.x + hgt + 1.5, ty), tol.clone(), Anchor::Start));
+            if let Some(m) = condition {
+                let c = DVec2::new(lo.x + hgt + tol_w - 3.5, lo.y + hgt / 2.0);
+                items.push(thin(circle(c, 2.1, 0.0, std::f64::consts::TAU, 24)));
+                items.push(Item::Text { at: c - DVec2::new(0.0, 1.0), height: 2.6, text: if *m == MaterialCondition::Mmc { "M".into() } else { "L".into() }, anchor: Anchor::Middle });
+            }
+            let mut x = lo.x + hgt + tol_w;
+            for (d, w) in datums.iter().zip(&widths[2..]) {
+                items.push(text(DVec2::new(x + w / 2.0, ty), d.clone(), Anchor::Middle));
+                x += w;
+            }
+            // leader from the frame's left end to the feature
+            items.push(thin(vec![DVec2::new(to.x, to.y), at]));
+            arrowhead(items, at, to);
+        }
+        AnnotationKind::Datum { letter } => {
+            let s = 7.0;
+            let lo = to - DVec2::new(s / 2.0, 0.0);
+            items.push(rect(lo, lo + DVec2::splat(s)));
+            items.push(text(DVec2::new(to.x, lo.y + s / 2.0 - TH * 0.35), letter.clone(), Anchor::Middle));
+            items.push(thin(vec![to, at]));
+            // the filled datum triangle standing on the feature
+            let d = (to - at).normalize_or(DVec2::Y);
+            let n = d.perp();
+            items.push(Item::Fill { pts: vec![at + n * 1.8, at - n * 1.8, at + d * 3.0] });
+        }
+        AnnotationKind::SurfaceTexture { roughness, removal } => {
+            // the symbol's point sits on the leader's end; short leg 60° left, long leg 60° right
+            let p = to;
+            let short = p + DVec2::new(-2.5, 4.33);
+            let long = p + DVec2::new(5.0, 8.66);
+            items.push(thin(vec![short, p, long]));
+            match removal {
+                Removal::Any => {}
+                Removal::Required => items.push(thin(vec![short, DVec2::new(p.x + 2.5, short.y)])),
+                Removal::Prohibited => items.push(thin(circle(p + DVec2::new(0.0, 1.9), 1.4, 0.0, std::f64::consts::TAU, 20))),
+            }
+            items.push(thin(vec![long, long + DVec2::new(roughness.chars().count() as f64 * CW + 2.0, 0.0)]));
+            items.push(text(long + DVec2::new(1.0, 1.0), roughness.clone(), Anchor::Start));
+            items.push(thin(vec![p, at]));
+            arrowhead(items, at, p);
+        }
+        AnnotationKind::Weld { kind, size, arrow_side, other_side, all_around } => {
+            let len = 24.0;
+            items.push(thin(vec![to, to + DVec2::new(len, 0.0)]));
+            // tail
+            items.push(thin(vec![to + DVec2::new(len, 0.0), to + DVec2::new(len + 3.0, 3.0)]));
+            items.push(thin(vec![to + DVec2::new(len, 0.0), to + DVec2::new(len + 3.0, -3.0)]));
+            items.push(thin(vec![to, at]));
+            arrowhead(items, at, to);
+            if *all_around {
+                items.push(thin(circle(to, 1.6, 0.0, std::f64::consts::TAU, 20)));
+            }
+            let sides: Vec<f64> = [(*arrow_side || !*other_side, -1.0), (*other_side, 1.0)].iter().filter(|(on, _)| *on).map(|(_, s)| *s).collect();
+            let cx = to.x + 10.0;
+            for sd in sides {
+                let y = to.y;
+                let q = |dx: f64, dy: f64| DVec2::new(cx + dx, y + dy * sd);
+                match kind {
+                    WeldKind::Fillet => items.push(thin(vec![q(0.0, 0.0), q(0.0, 4.0), q(4.0, 0.0)])),
+                    WeldKind::SquareGroove => {
+                        items.push(thin(vec![q(0.0, 0.0), q(0.0, 4.0)]));
+                        items.push(thin(vec![q(2.0, 0.0), q(2.0, 4.0)]));
+                    }
+                    WeldKind::VGroove => items.push(thin(vec![q(-2.3, 4.0), q(0.0, 0.0), q(2.3, 4.0)])),
+                    WeldKind::BevelGroove => items.push(thin(vec![q(0.0, 4.0), q(0.0, 0.0), q(4.0, 4.0)])),
+                }
+                if !size.is_empty() {
+                    items.push(text(DVec2::new(cx - 1.5, y + if sd < 0.0 { -1.6 - TH } else { 1.2 }), size.clone(), Anchor::End));
+                }
+            }
+        }
+        AnnotationKind::Note { text: t } => {
+            items.push(thin(vec![to, at]));
+            arrowhead(items, at, to);
+            let w = t.chars().count() as f64 * CW;
+            items.push(thin(vec![to, to + DVec2::new(w + 2.0, 0.0)]));
+            items.push(text(to + DVec2::new(1.0, 1.0), t.clone(), Anchor::Start));
+        }
+    }
 }
 
 /// Standard drawing scales, largest first.
@@ -332,6 +584,17 @@ pub fn layout(views: &[(ViewKind, Vec<ViewCurve>)], spec: &Spec) -> Result<Page,
             items.push(Item::Line { pts: circle, pen: Pen::Thin });
             items.push(Item::Text { at: c - DVec2::new(0.0, 1.2), height: 3.5, text: b.item.to_string(), anchor: Anchor::Middle });
         }
+    }
+    // annotations, in the view they belong to
+    let placed = [(ViewKind::Front, front_lo), (ViewKind::Top, DVec2::new(front_lo.x, top_y)), (ViewKind::Right, DVec2::new(right_x, front_lo.y)), (ViewKind::Iso, iso_lo)];
+    for a in &spec.annotations {
+        let Some(&(_, lo_sheet)) = placed.iter().find(|(v, _)| *v == a.view) else { continue };
+        let Some(((lo, _), _)) = get(a.view) else {
+            return Err(format!("the {} view is empty: nothing to annotate", a.view.label()));
+        };
+        let at = lo_sheet + (a.view.project(a.at) - lo) * k;
+        let off = if a.offset == [0.0, 0.0] { DVec2::new(12.0, 12.0) } else { DVec2::from(a.offset) };
+        annotate(&mut items, at, at + off, &a.kind);
     }
     // the parts list: a table above the title block, header at the bottom, items reading up
     if !spec.parts.is_empty() {
@@ -556,6 +819,75 @@ mod tests {
             (ViewKind::Right, rect(60.0, 30.0, false)),
             (ViewKind::Iso, rect(120.0, 80.0, false)),
         ]
+    }
+
+    #[test]
+    fn annotations_point_at_their_features() {
+        let corner = glam::DVec3::new(100.0, 0.0, 30.0);
+        let kinds = vec![
+            AnnotationKind::FeatureControl { characteristic: Characteristic::Position, tolerance: "0.05".into(), diameter: true, condition: Some(MaterialCondition::Mmc), datums: vec!["A".into(), "B".into(), "C".into()] },
+            AnnotationKind::Datum { letter: "A".into() },
+            AnnotationKind::SurfaceTexture { roughness: "Ra 1.6".into(), removal: Removal::Required },
+            AnnotationKind::Weld { kind: WeldKind::Fillet, size: "5".into(), arrow_side: true, other_side: true, all_around: true },
+            AnnotationKind::Note { text: "BREAK SHARP EDGES".into() },
+        ];
+        let spec = Spec { annotations: kinds.iter().map(|k| Annotation { view: ViewKind::Front, at: corner, offset: [0.0, 0.0], kind: k.clone() }).collect(), ..Default::default() };
+        let page = layout(&views(), &spec).unwrap();
+        let plain = layout(&views(), &Spec::default()).unwrap();
+        // where the front view's top-right corner landed: its outline is the first visible
+        // rectangle 100 model mm wide
+        let k = page.scale;
+        let outline = page
+            .items
+            .iter()
+            .find_map(|i| match i {
+                Item::Line { pts, pen: Pen::Visible } if pts.len() == 5 && ((pts[1].x - pts[0].x) - 100.0 * k).abs() < 1e-9 && ((pts[2].y - pts[1].y) - 30.0 * k).abs() < 1e-9 => Some(pts.clone()),
+                _ => None,
+            })
+            .unwrap();
+        let tip = outline[2];
+        // every annotation's leader reaches the corner: an arrowhead or datum triangle there
+        let fills_at_tip = page.items.iter().filter(|i| matches!(i, Item::Fill { pts } if (pts[0] - tip).length() < 1e-9 || pts.iter().any(|p| (*p - tip).length() < 2.0))).count();
+        assert!(fills_at_tip >= 5, "{fills_at_tip}");
+        let texts: Vec<&str> = page.items.iter().filter_map(|i| if let Item::Text { text, .. } = i { Some(text.as_str()) } else { None }).collect();
+        for t in ["Ø0.05", "M", "A", "B", "C", "Ra 1.6", "5", "BREAK SHARP EDGES"] {
+            assert!(texts.contains(&t), "{t} missing from {texts:?}");
+        }
+        assert!(page.items.len() > plain.items.len() + 20);
+        // the frame: symbol cell 7 wide, tolerance cell, three datum cells, as one rectangle
+        let frame = page.items.iter().find_map(|i| match i {
+            Item::Line { pts, pen: Pen::Thin } if pts.len() == 5 && (pts[2].y - pts[0].y - 7.0).abs() < 1e-9 && pts[1].x - pts[0].x > 30.0 => Some(pts[1].x - pts[0].x),
+            _ => None,
+        });
+        let want = 7.0 + (5.0 * 2.1 + 3.0 + 5.0) + 3.0 * 7.0;
+        assert!(frame.is_some_and(|w| (w - want).abs() < 1e-9), "{frame:?} vs {want}");
+        let svg = to_svg(&page);
+        assert!(svg.contains("Ø0.05") && svg.contains("Ra 1.6"));
+        assert!(to_dxf(&page).contains("BREAK SHARP EDGES"));
+        // every characteristic draws something, inside its cell
+        let all = [
+            Characteristic::Straightness, Characteristic::Flatness, Characteristic::Circularity, Characteristic::Cylindricity, Characteristic::ProfileOfLine, Characteristic::ProfileOfSurface, Characteristic::Angularity,
+            Characteristic::Perpendicularity, Characteristic::Parallelism, Characteristic::Position, Characteristic::Concentricity, Characteristic::Symmetry, Characteristic::CircularRunout, Characteristic::TotalRunout,
+        ];
+        let mut shapes = std::collections::BTreeSet::new();
+        for ch in all {
+            let items = characteristic_symbol(ch, DVec2::ZERO, 2.0);
+            assert!(!items.is_empty());
+            for i in &items {
+                let pts = match i {
+                    Item::Line { pts, .. } | Item::Fill { pts } => pts,
+                    Item::Text { .. } => unreachable!(),
+                };
+                assert!(pts.iter().all(|p| p.x.abs() <= 2.0 + 1e-9 && p.y.abs() <= 2.0 + 1e-9), "{ch:?} leaves its cell");
+            }
+            shapes.insert(format!("{items:?}"));
+        }
+        assert_eq!(shapes.len(), all.len(), "two characteristics draw the same");
+        // a view with nothing in it cannot be annotated
+        let mut v = views();
+        v.retain(|(k, _)| *k != ViewKind::Right);
+        let bad = Spec { annotations: vec![Annotation { view: ViewKind::Right, at: corner, offset: [0.0, 0.0], kind: AnnotationKind::Datum { letter: "B".into() } }], ..Default::default() };
+        assert!(layout(&v, &bad).is_err());
     }
 
     #[test]

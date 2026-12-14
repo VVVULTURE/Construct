@@ -12,9 +12,9 @@ Last updated 2026-12-13, Construct 0.1.0.
 
 ## Summary
 
-* Partially supported: 56
-* Not started: 54
+* Partially supported: 57
 * Tested: 53
+* Not started: 53
 * Implemented: 3
 * Unsupported: 3
 
@@ -254,7 +254,7 @@ Last updated 2026-12-13, Construct 0.1.0.
 |---|---|---|---|---|---|
 | DW-01 | Associative drawing views | 3 | Essential | **Partially supported** | Front/top/right/isometric views from hidden-line projection (ogeom HLR), regenerated from the model on export; third or first angle; auto standard scale (tested on a real holed box). No section or detail views on the sheet, no drawing document yet. |
 | DW-02 | Dimensions and annotations | 3 | Essential | **Partially supported** | Overall width/height dimensions on each orthographic view. No user-placed dimensions or annotations. |
-| DW-03 | GD&T, surface texture, welding symbols | 4 | Advanced | **Not started** |  |
+| DW-03 | GD&T, surface texture, welding symbols | 4 | Advanced | **Partially supported** | Drawing annotations from a JSON list: feature control frames (14 characteristic symbols in line geometry, diametral zone, MMC/LMC, datum refs), datum feature symbols, surface texture (any/removal required/prohibited, roughness), weld symbols (fillet/square/V/bevel, arrow/other/both sides, all-around), leader notes; attached to model points in a view, carried to SVG/DXF/PDF (tested: leaders reach the projected feature, frame cell widths, every symbol distinct and inside its cell; rendered and checked visually). No interactive placement in the app, no automatic layout around dimensions, symbols not stored in the document. |
 | DW-04 | Sheets, title blocks, templates, standards | 3 | Important | **Partially supported** | A4/A3/A2/A1/Letter/Tabloid landscape sheets with border and title block (title, scale, units, projection). No templates or standards settings. |
 | DW-05 | Parts lists, tables, balloons, revisions | 4 | Important | **Partially supported** | Parts list table above the title block and numbered item balloons on the isometric view from the BOM (app drawings with more than one part, 'construct drawing --parts'); tested and checked visually. No revision table, custom tables or balloon placement editing. |
 | DW-06 | Model-based definition (PMI) | 7 | Advanced | **Not started** |  |
