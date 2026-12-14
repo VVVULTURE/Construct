@@ -14,6 +14,7 @@ pub mod nest;
 pub mod cam3d;
 pub mod turn;
 pub mod resin;
+pub mod tools;
 
 use construct_mesh::TriMesh;
 use glam::{DVec2, DVec3};

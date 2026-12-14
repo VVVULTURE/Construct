@@ -26,6 +26,7 @@ USAGE:
                   [--supports] [--nozzle C] [--bed-temp C] [--bed WxH] [--orient auto] [--force]
   construct mill <file.construct> <out.nc> [--tool MM] [--flute MM] [--stepover PCT] [--stepdown MM]
                   [--allowance MM] [--no-finish] [--drill MAX_DIA] [--rpm N] [--feed MM_MIN] [--force]
+                  [--tool-name NAME [--material MAT --max-rpm N]] [--post generic|grbl|linuxcnc|fanuc]
   construct cut <file.construct> <out.nc> [--kerf MM] [--feed MM_MIN] [--power S] [--z MM] [--force]
   construct interference <file.construct> [--clearance MM]
   construct import-sketch <in.construct> <drawing.dxf|svg> <out.construct> [--force]
@@ -972,6 +973,37 @@ fn main() -> ExitCode {
             let num = |name: &str| -> Result<Option<f64>, String> {
                 opt(&args, name).map(|v| v.parse::<f64>().map_err(|_| format!("{name}: not a number: {v}"))).transpose()
             };
+            // a library cutter, and speeds and feeds for a workpiece material, first; explicit
+            // numbers after override them
+            let mut tool_number = 1;
+            if let Some(name) = opt(&args, "--tool-name") {
+                let lib = construct_slice::tools::load_library(&tool_library_path())?;
+                let t = lib.iter().find(|t| t.name.eq_ignore_ascii_case(&name)).ok_or_else(|| {
+                    format!("no tool named {name}; the library has: {}", lib.iter().map(|t| t.name.as_str()).collect::<Vec<_>>().join(", "))
+                })?;
+                m.tool = t.cam_tool();
+                tool_number = t.number;
+                if let Some(mat) = opt(&args, "--material") {
+                    let max = num("--max-rpm")?.unwrap_or(24000.0);
+                    let sf = construct_slice::tools::speeds_feeds(t, &mat, max).ok_or_else(|| {
+                        format!("unknown material {mat}; one of: {}", construct_slice::tools::WORK_MATERIALS.iter().map(|m| m.0).collect::<Vec<_>>().join(", "))
+                    })?;
+                    m.spindle_rpm = sf.rpm;
+                    m.feed = sf.feed;
+                    m.plunge_feed = sf.plunge;
+                    m.stepdown = sf.stepdown;
+                    if sf.stepover > 0.0 {
+                        m.stepover = sf.stepover;
+                    }
+                    println!("{} in {mat}: {:.0} rpm{}, feed {:.0} mm/min, plunge {:.0}, depth of cut {} mm (starting values)", t.name, sf.rpm, if sf.rpm_limited { " (spindle limit)" } else { "" }, sf.feed, sf.plunge, sf.stepdown);
+                }
+            } else if opt(&args, "--material").is_some() {
+                return Err("--material needs --tool-name".into());
+            }
+            let post = match opt(&args, "--post") {
+                Some(v) => construct_slice::tools::Post::parse(&v).ok_or("--post is generic, grbl, linuxcnc or fanuc")?,
+                None => construct_slice::tools::Post::Generic,
+            };
             if let Some(v) = num("--tool")? { m.tool.diameter = v; }
             if let Some(v) = num("--flute")? { m.tool.flute_length = v; }
             if let Some(v) = num("--stepover")? { m.stepover = v / 100.0; }
@@ -1000,9 +1032,11 @@ fn main() -> ExitCode {
                     sim.mean_rest
                 );
             }
+            let g = construct_slice::tools::post_process(&g, post, tool_number);
             std::fs::write(out, g).map_err(|e| format!("{out}: {e}"))?;
             println!(
-                "wrote {out}: {} passes, {} holes drilled, cutting {:.0} mm, about {:.1} min",
+                "wrote {out} ({} post): {} passes, {} holes drilled, cutting {:.0} mm, about {:.1} min",
+                post.label(),
                 tp.passes.len(),
                 tp.holes.len(),
                 st.cutting_length,
@@ -1397,4 +1431,14 @@ fn bench(runs: usize) {
             med(&mut inc)
         );
     }
+}
+
+/// The cutter library shared with the app (next to its settings).
+fn tool_library_path() -> std::path::PathBuf {
+    let base = if cfg!(windows) {
+        std::env::var_os("APPDATA").map(std::path::PathBuf::from)
+    } else {
+        std::env::var_os("XDG_CONFIG_HOME").map(std::path::PathBuf::from).or_else(|| std::env::var_os("HOME").map(|h| std::path::PathBuf::from(h).join(".config")))
+    };
+    base.unwrap_or_else(|| std::path::PathBuf::from(".")).join("Construct").join("tools.json")
 }

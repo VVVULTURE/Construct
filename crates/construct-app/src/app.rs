@@ -106,6 +106,7 @@ pub struct App {
     radial: Option<egui::Pos2>,
     last_tool: Option<&'static str>,
     raytrace: RayTrace,
+    camlib: CamLib,
     confirm_bake: bool,
     addins: Vec<Result<construct_io::addin::AddIn, (std::path::PathBuf, String)>>,
     addin_open: Option<(construct_io::addin::AddIn, Vec<String>)>,
@@ -215,6 +216,7 @@ impl App {
             radial: None,
             last_tool: None,
             raytrace: RayTrace::default(),
+            camlib: CamLib::load(),
             confirm_bake: false,
             addins: addin_dir().map(|d| construct_io::addin::scan(&d)).unwrap_or_default(),
             addin_open: None,
@@ -4228,6 +4230,24 @@ impl App {
     }
 
     fn make_panel(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal(|ui| {
+            for (i, (icon, l)) in [("print", "Additive"), ("mill", "Subtractive")].iter().enumerate() {
+                let on = self.camlib.tab == i as u8;
+                let r = ui.add(egui::Button::selectable(on, format!("    {l}")).min_size(egui::vec2(120.0, 28.0)));
+                crate::icons::paint(ui.painter(), egui::Rect::from_min_size(r.rect.min + egui::vec2(6.0, 5.0), egui::vec2(18.0, 18.0)), icon);
+                if r.clicked() {
+                    self.camlib.tab = i as u8;
+                }
+            }
+        });
+        ui.separator();
+        if self.camlib.tab == 1 {
+            ui.heading("Make · Mill");
+            ui.label(RichText::new("2.5D roughing, wall finishing and drilling for a 3-axis mill.").weak().small());
+            let Some(s) = self.scene.clone() else { return };
+            self.mill_ui(ui, &s);
+            return;
+        }
         ui.heading("Make · 3D print");
         ui.label(
             RichText::new("Checks run on the display tessellation of each visible body.")
@@ -4336,7 +4356,6 @@ impl App {
         } else if ui.button("Slice to G-code…").clicked() {
             self.slice_start(&s);
         }
-        self.mill_ui(ui, &s);
     }
 
     fn slice_start(&mut self, s: &Scene) {
@@ -4357,9 +4376,94 @@ impl App {
         }
     }
 
+    /// Cutter library, starting speeds and feeds, and the post-processor.
+    fn cam_library_ui(&mut self, ui: &mut egui::Ui) {
+        use construct_slice::tools::{Post, WORK_MATERIALS, speeds_feeds};
+        let lib = &mut self.camlib;
+        let mut picked = None;
+        ui.horizontal(|ui| {
+            ui.label("Cutter");
+            egui::ComboBox::from_id_salt("cam_tool")
+                .width(190.0)
+                .selected_text(lib.selected.and_then(|i| lib.tools.get(i)).map(|t| t.name.as_str()).unwrap_or("Custom"))
+                .show_ui(ui, |ui| {
+                    for (i, t) in lib.tools.iter().enumerate() {
+                        if ui.selectable_label(lib.selected == Some(i), &t.name).on_hover_text(format!("T{} · {} · Ø{} mm · {} flutes · {} mm flutes", t.number, t.kind.label(), t.diameter, t.flutes, t.flute_length)).clicked() {
+                            picked = Some(i);
+                        }
+                    }
+                });
+        });
+        if let Some(i) = picked {
+            lib.selected = Some(i);
+            self.mill_settings.tool = lib.tools[i].cam_tool();
+        }
+        ui.horizontal(|ui| {
+            ui.label("Material");
+            egui::ComboBox::from_id_salt("cam_work").width(150.0).selected_text(WORK_MATERIALS[lib.material].0).show_ui(ui, |ui| {
+                for (i, m) in WORK_MATERIALS.iter().enumerate() {
+                    ui.selectable_value(&mut lib.material, i, m.0);
+                }
+            });
+            ui.label("max rpm");
+            ui.add(egui::DragValue::new(&mut lib.max_rpm).range(1000.0..=60000.0).speed(100.0));
+        });
+        let tool = lib.selected.and_then(|i| lib.tools.get(i)).cloned();
+        ui.horizontal(|ui| {
+            if ui.add_enabled(tool.is_some(), egui::Button::new("Set speeds & feeds")).on_hover_text("Starting values for the cutter and material; adjust for your machine").clicked()
+                && let Some(t) = &tool
+                && let Some(sf) = speeds_feeds(t, WORK_MATERIALS[lib.material].0, lib.max_rpm)
+            {
+                let m = &mut self.mill_settings;
+                m.spindle_rpm = sf.rpm;
+                m.feed = sf.feed;
+                m.plunge_feed = sf.plunge;
+                m.stepdown = sf.stepdown;
+                if sf.stepover > 0.0 {
+                    m.stepover = sf.stepover;
+                }
+                lib.note = format!("{:.0} rpm{}, {:.0} mm/min, {} mm deep", sf.rpm, if sf.rpm_limited { " (spindle limit)" } else { "" }, sf.feed, sf.stepdown);
+            }
+            ui.label("Post");
+            egui::ComboBox::from_id_salt("cam_post").selected_text(lib.post.label()).show_ui(ui, |ui| {
+                for p in Post::ALL {
+                    ui.selectable_value(&mut lib.post, p, p.label());
+                }
+            });
+        });
+        if !lib.note.is_empty() {
+            ui.label(RichText::new(&lib.note).small().weak());
+        }
+        let mut save_err = None;
+        ui.horizontal(|ui| {
+            ui.add(egui::TextEdit::singleline(&mut lib.new_name).hint_text("name").desired_width(120.0));
+            if ui.add_enabled(!lib.new_name.trim().is_empty(), egui::Button::new("Save cutter")).on_hover_text("Add the current tool settings to the library").clicked() {
+                let t = &self.mill_settings.tool;
+                let name = lib.new_name.trim().to_string();
+                let number = lib.tools.iter().map(|t| t.number).max().unwrap_or(0) + 1;
+                let entry = construct_slice::tools::LibTool { name: name.clone(), kind: construct_slice::tools::CutterKind::FlatEnd, diameter: t.diameter, flutes: t.flutes, flute_length: t.flute_length, stickout: t.flute_length + t.diameter * 2.0, carbide: true, number };
+                match lib.tools.iter().position(|x| x.name == name) {
+                    Some(i) => {
+                        lib.tools[i] = construct_slice::tools::LibTool { number: lib.tools[i].number, ..entry };
+                        lib.selected = Some(i);
+                    }
+                    None => {
+                        lib.tools.push(entry);
+                        lib.selected = Some(lib.tools.len() - 1);
+                    }
+                }
+                lib.new_name.clear();
+                save_err = lib.save().err();
+            }
+        });
+        if let Some(e) = save_err {
+            self.error(format!("Could not save the tool library: {e}"));
+        }
+    }
+
     fn mill_ui(&mut self, ui: &mut egui::Ui, s: &Scene) {
-        ui.separator();
-        ui.strong("Mill (2.5D CAM)");
+        ui.strong("Tool, material and post");
+        self.cam_library_ui(ui);
         let m = &mut self.mill_settings;
         ui.add(egui::Slider::new(&mut m.tool.diameter, 0.5..=25.0).text("tool Ø mm"));
         ui.add(egui::Slider::new(&mut m.tool.flute_length, 2.0..=80.0).text("flute length mm"));
@@ -4404,6 +4508,8 @@ impl App {
                 match construct_slice::cam::plan(&construct_io::print_mesh(s), &self.mill_settings) {
                     Ok(tp) => {
                         let (g, st) = construct_slice::cam::mill_gcode(&tp);
+                        let number = self.camlib.selected.and_then(|i| self.camlib.tools.get(i)).map(|t| t.number).unwrap_or(1);
+                        let g = construct_slice::tools::post_process(&g, self.camlib.post, number);
                         if let Some(p) = rfd::FileDialog::new().add_filter("G-code", &["nc", "gcode", "tap"]).set_file_name(format!("{}.nc", self.doc.meta.name)).save_file() {
                             match std::fs::write(&p, g) {
                                 Ok(()) => self.info(format!("cutting {:.0} mm, about {:.1} min: {}", st.cutting_length, st.time_min, p.display())),
@@ -5962,10 +6068,16 @@ impl App {
                 let _ = make;
             }
             let shot = self.shot.as_mut().unwrap();
-            if let Some(sp) = shot.space.take()
-                && let Some(s) = Space::ALL.into_iter().find(|s| s.key() == sp)
-            {
-                self.ui_cfg.space = s;
+            if let Some(sp) = shot.space.take() {
+                // "mill" opens Manufacture on its subtractive tab
+                let key = if sp == "mill" { "manufacture" } else { sp.as_str() };
+                if let Some(s) = Space::ALL.into_iter().find(|s| s.key() == key) {
+                    self.ui_cfg.space = s;
+                }
+                if sp == "mill" {
+                    self.camlib.tab = 1;
+                    self.camlib.selected = Some(4);
+                }
             }
             let shot = self.shot.as_mut().unwrap();
             if let Some(t) = shot.sketch_tool.take()
@@ -6431,4 +6543,32 @@ struct RayJob {
 /// Where add-ins live: next to the toolbar settings.
 fn addin_dir() -> Option<std::path::PathBuf> {
     crate::workspace::UiSettings::path().and_then(|p| p.parent().map(|d| d.join("addins")))
+}
+
+struct CamLib {
+    /// Manufacture panel tab: 0 additive, 1 subtractive
+    tab: u8,
+    tools: Vec<construct_slice::tools::LibTool>,
+    selected: Option<usize>,
+    material: usize,
+    max_rpm: f64,
+    post: construct_slice::tools::Post,
+    new_name: String,
+    note: String,
+    path: Option<std::path::PathBuf>,
+}
+
+impl CamLib {
+    /// The saved library (next to the toolbar settings), or the built-in one.
+    fn load() -> CamLib {
+        let path = crate::workspace::UiSettings::path().and_then(|p| p.parent().map(|d| d.join("tools.json")));
+        let tools = path.as_deref().and_then(|p| construct_slice::tools::load_library(p).ok()).unwrap_or_else(construct_slice::tools::builtin_library);
+        CamLib { tab: 0, tools, selected: None, material: 0, max_rpm: 24000.0, post: construct_slice::tools::Post::Generic, new_name: String::new(), note: String::new(), path }
+    }
+    fn save(&self) -> Result<(), String> {
+        match &self.path {
+            Some(p) => construct_slice::tools::save_library(p, &self.tools),
+            None => Err("no settings folder".into()),
+        }
+    }
 }
