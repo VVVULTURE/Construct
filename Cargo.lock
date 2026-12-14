@@ -668,6 +668,7 @@ name = "construct-cli"
 version = "0.1.0"
 dependencies = [
  "construct-drawing",
+ "construct-fea",
  "construct-geom",
  "construct-io",
  "construct-kernel-ogeom",

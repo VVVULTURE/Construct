@@ -20,6 +20,7 @@ Every push to `main` publishes a GitHub Release, versioned `<crate version>.<bui
 * Pipe (solid or hollow) and Rib.
 * Physical materials (23 with densities): mass and inertia tensor in the inspector.
 
+* Topology optimisation: minimum-compliance SIMP on a stress study's body to a target volume fraction, with the result as an STL shape (`construct stress --optimize VF --shape out.stl`, MCP `run_topology`).
 * 3D milling: parallel finishing with a ball or flat end mill by drop-cutter (vertex, edge and facet contact), adaptive refinement and tolerance-bounded simplification (`construct finish`).
 * Motion study: drive a parameter through a range and check every body pair for collisions and tight gaps at each step (`construct motion`, MCP `motion_study`).
 * Configurations: named sets of parameter values and feature suppression, captured and switched in one undoable step (`construct config`, app Parameters window, MCP).

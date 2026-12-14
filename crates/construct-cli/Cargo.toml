@@ -14,6 +14,7 @@ construct-model.workspace = true
 construct-kernel-ogeom.workspace = true
 construct-io.workspace = true
 construct-mesh.workspace = true
+construct-fea.workspace = true
 construct-geom.workspace = true
 serde_json.workspace = true
 construct-drawing.workspace = true

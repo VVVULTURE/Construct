@@ -389,6 +389,8 @@ struct System {
     ke: SMatrix<f64, 24, 24>,
     b0: SMatrix<f64, 6, 24>,
     diag: Vec<f64>,
+    /// Stiffness factor of each element (1 for solid; topology optimisation varies it).
+    scale: Vec<f64>,
 }
 
 /// The voxel mesh of a part: grid, elements and the nodes they use.
@@ -478,11 +480,57 @@ impl System {
                 }
             }
         }
-        Ok(System { g, nodes, elements, conn, fixed, fixed_nodes, node_id, nn, bf, d, ke, b0, diag })
+        let scale = vec![1.0; conn.len()];
+        Ok(System { g, nodes, elements, conn, fixed, fixed_nodes, node_id, nn, bf, d, ke, b0, diag, scale })
     }
 
     fn ndof(&self) -> usize {
         self.nodes.len() * 3
+    }
+
+    /// Sets each element's stiffness factor and rebuilds the preconditioner.
+    fn set_scale(&mut self, scale: Vec<f64>) {
+        self.diag.iter_mut().for_each(|v| *v = 0.0);
+        for (c, sc) in self.conn.iter().zip(&scale) {
+            for (q, &n) in c.iter().enumerate() {
+                for a in 0..3 {
+                    self.diag[3 * n as usize + a] += sc * self.ke[(3 * q + a, 3 * q + a)];
+                }
+            }
+        }
+        self.scale = scale;
+    }
+
+    /// The load vector for these loads, and how many mesh faces carry them.
+    fn load_vector(&self, loads: &[Load]) -> Result<(Vec<f64>, usize), String> {
+        let h = self.g.h;
+        let r = 0.87 * h;
+        let mut f = vec![0.0f64; self.ndof()];
+        let mut loaded_faces = 0;
+        for load in loads {
+            let patch = match load {
+                Load::Force { patch, .. } | Load::Pressure { patch, .. } => patch,
+            };
+            let hit: Vec<&BFace> = self.bf.iter().filter(|x| near_patch(x.centre, x.normal, patch, r)).collect();
+            if hit.is_empty() {
+                return Err("no mesh faces lie on a loaded face; try a smaller cell size".into());
+            }
+            loaded_faces += hit.len();
+            let area = h * h;
+            for x in &hit {
+                let fv = match load {
+                    Load::Force { force, .. } => *force / hit.len() as f64,
+                    Load::Pressure { pressure, .. } => -x.normal * *pressure * area,
+                };
+                for n in x.nodes {
+                    let id = self.node_of(n);
+                    for a in 0..3 {
+                        f[3 * id + a] += fv[a] / 4.0;
+                    }
+                }
+            }
+        }
+        Ok((f, loaded_faces))
     }
     fn free(&self, dof: usize) -> bool {
         !self.fixed[dof / 3]
@@ -495,14 +543,14 @@ impl System {
     fn apply(&self, x: &[f64], y: &mut [f64]) {
         y.iter_mut().for_each(|v| *v = 0.0);
         let mut ue = SVector::<f64, 24>::zeros();
-        for c in &self.conn {
+        for (c, sc) in self.conn.iter().zip(&self.scale) {
             for (q, &n) in c.iter().enumerate() {
                 for a in 0..3 {
                     let i = 3 * n as usize + a;
                     ue[3 * q + a] = if self.fixed[n as usize] { 0.0 } else { x[i] };
                 }
             }
-            let fe = self.ke * ue;
+            let fe = self.ke * ue * *sc;
             for (q, &n) in c.iter().enumerate() {
                 for a in 0..3 {
                     y[3 * n as usize + a] += fe[3 * q + a];
@@ -594,32 +642,7 @@ pub fn solve(mesh: &TriMesh, study: &Study) -> Result<Results, String> {
     let sys = System::build(mesh, m, study.cell, &study.fixed)?;
     let h = sys.g.h;
     let ndof = sys.ndof();
-    let r = 0.87 * h;
-    let mut f = vec![0.0f64; ndof];
-    let mut loaded_faces = 0;
-    for load in &study.loads {
-        let patch = match load {
-            Load::Force { patch, .. } | Load::Pressure { patch, .. } => patch,
-        };
-        let hit: Vec<&BFace> = sys.bf.iter().filter(|x| near_patch(x.centre, x.normal, patch, r)).collect();
-        if hit.is_empty() {
-            return Err("no mesh faces lie on a loaded face; try a smaller cell size".into());
-        }
-        loaded_faces += hit.len();
-        let area = h * h;
-        for x in &hit {
-            let fv = match load {
-                Load::Force { force, .. } => *force / hit.len() as f64,
-                Load::Pressure { pressure, .. } => -x.normal * *pressure * area,
-            };
-            for n in x.nodes {
-                let id = sys.node_of(n);
-                for a in 0..3 {
-                    f[3 * id + a] += fv[a] / 4.0;
-                }
-            }
-        }
-    }
+    let (mut f, loaded_faces) = sys.load_vector(&study.loads)?;
     // thermal strain α·ΔT in every direction, as an equivalent load h³·B0ᵀ·D·ε (the
     // incompatible modes integrate to zero, so they take none of it)
     let alpha = m.expansion;
@@ -704,6 +727,250 @@ pub fn solve(mesh: &TriMesh, study: &Study) -> Result<Results, String> {
         fixed_nodes: sys.fixed_nodes,
         loaded_faces,
     })
+}
+
+// ---------------------------------------------------------- topology optimisation
+
+/// Settings for minimum-compliance topology optimisation (SIMP).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Topology {
+    /// Fraction of the design space's volume to keep (0..1].
+    pub volume_fraction: f64,
+    /// SIMP penalty.
+    pub penalty: f64,
+    /// Sensitivity filter radius in cells (≥ 1).
+    pub filter_radius: f64,
+    pub max_iterations: usize,
+    /// Stop when no element's density changes by more than this.
+    pub change_tolerance: f64,
+    /// Keep the elements on the fixed and loaded faces solid.
+    pub keep_supports: bool,
+}
+
+impl Default for Topology {
+    fn default() -> Self {
+        Topology { volume_fraction: 0.4, penalty: 3.0, filter_radius: 1.5, max_iterations: 60, change_tolerance: 0.01, keep_supports: true }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct TopologyResult {
+    pub origin: DVec3,
+    pub cell: f64,
+    pub dims: [usize; 3],
+    pub elements: Vec<[usize; 3]>,
+    /// Density of each element in [0, 1].
+    pub density: Vec<f64>,
+    /// Compliance (N·mm) after each iteration, with the starting design first.
+    pub compliance: Vec<f64>,
+    /// Compliance of the design with every element above half density solid and the rest
+    /// empty (N·mm).
+    pub solid_compliance: f64,
+    /// Volume fraction of that solid design.
+    pub solid_fraction: f64,
+    pub iterations: usize,
+    pub converged: bool,
+}
+
+impl TopologyResult {
+    /// The boundary of the elements at or above `threshold`, as a closed triangle mesh.
+    pub fn shape(&self, threshold: f64) -> TriMesh {
+        let [nx, ny, nz] = self.dims;
+        let mut solid = vec![false; nx * ny * nz];
+        let idx = |i: usize, j: usize, k: usize| (k * ny + j) * nx + i;
+        for (e, d) in self.elements.iter().zip(&self.density) {
+            if *d >= threshold {
+                solid[idx(e[0], e[1], e[2])] = true;
+            }
+        }
+        let at = |i: i64, j: i64, k: i64| i >= 0 && j >= 0 && k >= 0 && (i as usize) < nx && (j as usize) < ny && (k as usize) < nz && solid[idx(i as usize, j as usize, k as usize)];
+        let mut positions: Vec<[f32; 3]> = Vec::new();
+        let mut map = std::collections::HashMap::new();
+        let mut vert = |p: [usize; 3]| -> u32 {
+            *map.entry(p).or_insert_with(|| {
+                let q = self.origin + DVec3::new(p[0] as f64, p[1] as f64, p[2] as f64) * self.cell;
+                positions.push([q.x as f32, q.y as f32, q.z as f32]);
+                (positions.len() - 1) as u32
+            })
+        };
+        let mut indices = Vec::new();
+        for k in 0..nz {
+            for j in 0..ny {
+                for i in 0..nx {
+                    if !solid[idx(i, j, k)] {
+                        continue;
+                    }
+                    let (a, b, c) = (i as i64, j as i64, k as i64);
+                    // each open side: its 4 corners, counter-clockwise seen from outside
+                    let sides: [([i64; 3], [[usize; 3]; 4]); 6] = [
+                        ([-1, 0, 0], [[i, j, k], [i, j, k + 1], [i, j + 1, k + 1], [i, j + 1, k]]),
+                        ([1, 0, 0], [[i + 1, j, k], [i + 1, j + 1, k], [i + 1, j + 1, k + 1], [i + 1, j, k + 1]]),
+                        ([0, -1, 0], [[i, j, k], [i + 1, j, k], [i + 1, j, k + 1], [i, j, k + 1]]),
+                        ([0, 1, 0], [[i, j + 1, k], [i, j + 1, k + 1], [i + 1, j + 1, k + 1], [i + 1, j + 1, k]]),
+                        ([0, 0, -1], [[i, j, k], [i, j + 1, k], [i + 1, j + 1, k], [i + 1, j, k]]),
+                        ([0, 0, 1], [[i, j, k + 1], [i + 1, j, k + 1], [i + 1, j + 1, k + 1], [i, j + 1, k + 1]]),
+                    ];
+                    for (d, q) in sides {
+                        if at(a + d[0], b + d[1], c + d[2]) {
+                            continue;
+                        }
+                        let v: Vec<u32> = q.iter().map(|p| vert(*p)).collect();
+                        indices.extend([v[0], v[1], v[2], v[0], v[2], v[3]]);
+                    }
+                }
+            }
+        }
+        TriMesh { positions, indices }
+    }
+}
+
+/// Minimum-compliance topology optimisation of a part under a static study: the part is the
+/// design space; material is taken away until `volume_fraction` of it is left, keeping the
+/// part as stiff as it can be under the loads. SIMP with a sensitivity filter and the
+/// optimality-criteria update (after Sigmund's 99-line method, in 3D).
+pub fn topology(mesh: &TriMesh, study: &Study, t: &Topology) -> Result<TopologyResult, String> {
+    if !(t.volume_fraction > 0.0 && t.volume_fraction <= 1.0) {
+        return Err("the volume fraction must be in (0, 1]".into());
+    }
+    if !(t.penalty >= 1.0) || !(t.filter_radius >= 1.0) {
+        return Err("the penalty and the filter radius must be at least 1".into());
+    }
+    if study.loads.is_empty() {
+        return Err("give at least one load".into());
+    }
+    let mut sys = System::build(mesh, &study.material, study.cell, &study.fixed)?;
+    let (f, _) = sys.load_vector(&study.loads)?;
+    let ne = sys.conn.len();
+    let h = sys.g.h;
+    // elements on the supports and the loads stay solid
+    let mut keep = vec![false; ne];
+    if t.keep_supports {
+        for (e, c) in sys.conn.iter().enumerate() {
+            keep[e] = c.iter().any(|&n| sys.fixed[n as usize] || (0..3).any(|a| f[3 * n as usize + a] != 0.0));
+        }
+    }
+    let design: Vec<usize> = (0..ne).filter(|e| !keep[*e]).collect();
+    let n_keep = ne - design.len();
+    // the design elements share what is left after the kept ones
+    let target = (t.volume_fraction * ne as f64 - n_keep as f64).max(0.0);
+    if design.is_empty() {
+        return Err("every element is on a support or a load: nothing to optimise".into());
+    }
+    let vf_design = (target / design.len() as f64).clamp(0.001, 1.0);
+    let mut x = vec![1.0; ne];
+    for &e in &design {
+        x[e] = vf_design;
+    }
+    // filter neighbours (by element grid position)
+    let rmin = t.filter_radius;
+    let reach = rmin.ceil() as i64;
+    let mut pos = std::collections::HashMap::new();
+    for (e, el) in sys.elements.iter().enumerate() {
+        pos.insert(*el, e);
+    }
+    let neigh: Vec<Vec<(usize, f64)>> = sys
+        .elements
+        .iter()
+        .map(|el| {
+            let mut v = Vec::new();
+            for dk in -reach..=reach {
+                for dj in -reach..=reach {
+                    for di in -reach..=reach {
+                        let d = ((di * di + dj * dj + dk * dk) as f64).sqrt();
+                        if d >= rmin {
+                            continue;
+                        }
+                        let q = [el[0] as i64 + di, el[1] as i64 + dj, el[2] as i64 + dk];
+                        if q.iter().any(|v| *v < 0) {
+                            continue;
+                        }
+                        if let Some(&o) = pos.get(&[q[0] as usize, q[1] as usize, q[2] as usize]) {
+                            v.push((o, rmin - d));
+                        }
+                    }
+                }
+            }
+            v
+        })
+        .collect();
+    let emin = 1e-4;
+    let p = t.penalty;
+    let ndof = sys.ndof();
+    let mut u = vec![0.0; ndof];
+    let mut compliance = Vec::new();
+    let elem_ce = |sys: &System, u: &[f64]| -> Vec<f64> {
+        sys.conn
+            .iter()
+            .map(|c| {
+                let mut ue = SVector::<f64, 24>::zeros();
+                for (q, &n) in c.iter().enumerate() {
+                    for a in 0..3 {
+                        ue[3 * q + a] = u[3 * n as usize + a];
+                    }
+                }
+                (ue.transpose() * sys.ke * ue)[0]
+            })
+            .collect()
+    };
+    let mut converged = false;
+    let mut iterations = 0;
+    for it in 0..=t.max_iterations {
+        sys.set_scale(x.iter().map(|v| emin + v.powf(p) * (1.0 - emin)).collect());
+        let (_, ok) = sys.pcg(&f, &mut u, 1e-6, study.max_iterations);
+        if !ok {
+            return Err("the solver did not converge; try a larger cell size".into());
+        }
+        let ce = elem_ce(&sys, &u);
+        let c: f64 = ce.iter().zip(&sys.scale).map(|(a, b)| a * b).sum();
+        compliance.push(c);
+        if it == t.max_iterations || converged {
+            break;
+        }
+        iterations = it + 1;
+        // sensitivities and the filter
+        let dc: Vec<f64> = (0..ne).map(|e| -p * x[e].powf(p - 1.0) * (1.0 - emin) * ce[e]).collect();
+        let dcf: Vec<f64> = (0..ne)
+            .map(|e| {
+                let (mut num, mut den) = (0.0, 0.0);
+                for &(o, w) in &neigh[e] {
+                    num += w * x[o] * dc[o];
+                    den += w;
+                }
+                num / (x[e].max(1e-3) * den)
+            })
+            .collect();
+        // optimality criteria with bisection on the volume multiplier
+        let (mut l1, mut l2) = (0.0, 1e9);
+        let mv = 0.2;
+        let mut xn = x.clone();
+        while (l2 - l1) / (l1 + l2) > 1e-4 {
+            let lm = 0.5 * (l1 + l2);
+            for &e in &design {
+                let b = (-dcf[e] / lm).max(0.0).sqrt();
+                xn[e] = (x[e] * b).clamp((x[e] - mv).max(0.001), (x[e] + mv).min(1.0));
+            }
+            let vol: f64 = design.iter().map(|&e| xn[e]).sum();
+            if vol > target {
+                l1 = lm;
+            } else {
+                l2 = lm;
+            }
+        }
+        let change = design.iter().map(|&e| (xn[e] - x[e]).abs()).fold(0.0, f64::max);
+        x = xn;
+        if change < t.change_tolerance {
+            converged = true;
+        }
+    }
+    // the thresholded design
+    let solid: Vec<bool> = x.iter().map(|v| *v >= 0.5).collect();
+    sys.set_scale(solid.iter().map(|s| if *s { 1.0 } else { 1e-6 }).collect());
+    let mut us = u.clone();
+    sys.pcg(&f, &mut us, 1e-8, study.max_iterations.max(20_000));
+    let solid_compliance: f64 = f.iter().zip(&us).map(|(a, b)| a * b).sum();
+    let solid_fraction = solid.iter().filter(|s| **s).count() as f64 / ne as f64;
+    let _ = h;
+    Ok(TopologyResult { origin: sys.g.origin, cell: sys.g.h, dims: sys.g.n, elements: sys.elements, density: x, compliance, solid_compliance, solid_fraction, iterations, converged })
 }
 
 #[derive(Debug, Clone)]
@@ -1224,6 +1491,48 @@ mod tests {
         let c = DVec3::new(x0, w, t);
         let d = DVec3::new(x0, 0.0, t);
         vec![[a, b, c], [a, c, d]]
+    }
+
+    #[test]
+    fn topology_optimisation_beats_a_plain_beam_of_the_same_mass() {
+        // a 60 × 2 × 20 cantilever (x long, z tall), fixed at x = 0, 100 N down on x = 60
+        let (l, w, t) = (60.0, 2.0, 20.0);
+        let mut s = Study::new(Material::STEEL, 1.0);
+        s.fixed.push(end(0.0, w, t));
+        s.loads.push(Load::Force { patch: end(l, w, t), force: DVec3::new(0.0, 0.0, -100.0) });
+        let topo = Topology { volume_fraction: 0.5, max_iterations: 80, ..Default::default() };
+        let r = topology(&bar(l as f32, w as f32, t as f32), &s, &topo).unwrap();
+        let ne = r.elements.len();
+        assert_eq!(ne, 60 * 2 * 20);
+        // the volume is held
+        let vol: f64 = r.density.iter().sum::<f64>() / ne as f64;
+        assert!((vol - 0.5).abs() < 0.01, "{vol}");
+        // compliance falls from the uniform start, and the result is nearly black and white
+        let (c0, c1) = (r.compliance[0], *r.compliance.last().unwrap());
+        eprintln!("topology: {} iterations, compliance {c0:.4} -> {c1:.4}, solid {:.4} at fraction {:.3}", r.iterations, r.solid_compliance, r.solid_fraction);
+        assert!(c1 < 0.5 * c0, "{c0} -> {c1}");
+        let grey = r.density.iter().filter(|d| **d > 0.2 && **d < 0.8).count() as f64 / ne as f64;
+        assert!(grey < 0.25, "grey fraction {grey}");
+        // the same mass as a plain beam (half the height, on the same supports and load) is
+        // much less stiff than the optimised layout
+        let hb = 10.0;
+        let mut sb = Study::new(Material::STEEL, 1.0);
+        sb.fixed.push(end(0.0, w, hb));
+        sb.loads.push(Load::Force { patch: end(l, w, hb), force: DVec3::new(0.0, 0.0, -100.0) });
+        let full = topology(&bar(l as f32, w as f32, hb as f32), &sb, &Topology { volume_fraction: 1.0, max_iterations: 0, ..Default::default() }).unwrap();
+        let beam = full.compliance[0];
+        eprintln!("half-height beam compliance {beam:.4}");
+        assert!((r.solid_fraction - 0.5).abs() < 0.05, "{}", r.solid_fraction);
+        assert!(r.solid_compliance < 0.6 * beam, "optimised {} vs beam {beam}", r.solid_compliance);
+        // its shape is a closed mesh with the solid elements' volume
+        let m = r.shape(0.5);
+        let solid = r.density.iter().filter(|d| **d >= 0.5).count() as f64;
+        let mut v = 0.0;
+        for tri in m.indices.chunks_exact(3) {
+            let q = |i: u32| DVec3::from_array(m.positions[i as usize].map(|x| x as f64));
+            v += q(tri[0]).dot(q(tri[1]).cross(q(tri[2]))) / 6.0;
+        }
+        assert!((v - solid).abs() < 1e-3, "{v} vs {solid}");
     }
 
     #[test]

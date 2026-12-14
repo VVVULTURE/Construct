@@ -259,6 +259,40 @@ impl Server {
                 self.scene = Some(scene);
                 r
             }
+            "run_topology" => {
+                let vf = a.get("volume_fraction").and_then(Value::as_f64).ok_or("give volume_fraction, e.g. 0.4")?;
+                let iterations = a.get("iterations").and_then(Value::as_u64).unwrap_or(60).clamp(1, 300) as usize;
+                let out = s("shape_stl");
+                if let Some(o) = &out
+                    && std::path::Path::new(o).exists()
+                {
+                    return Err(format!("{o} exists; give a new file name"));
+                }
+                self.scene();
+                let scene = self.scene.take().unwrap();
+                let r: Result<String, String> = (|| {
+                    let st = self.doc.studies.first().ok_or("no studies: the first study's body, material, cell, fixed faces and loads are used")?;
+                    let t = construct_fea::Topology { volume_fraction: vf, max_iterations: iterations, ..Default::default() };
+                    let r = construct_io::topology(&scene, &self.doc, st, &t)?;
+                    let mut o = format!(
+                        "{} elements, {} iterations{}; compliance {:.4} -> {:.4} N mm; solid design {:.1}% of the volume, compliance {:.4} N mm\n",
+                        r.elements.len(),
+                        r.iterations,
+                        if r.converged { "" } else { " (stopped at the limit)" },
+                        r.compliance[0],
+                        r.compliance.last().unwrap(),
+                        r.solid_fraction * 100.0,
+                        r.solid_compliance
+                    );
+                    if let Some(p) = &out {
+                        std::fs::write(p, construct_mesh::write_stl_binary(&r.shape(0.5), "Construct topology")).map_err(|e| e.to_string())?;
+                        o += &format!("shape written to {p}\n");
+                    }
+                    Ok(o)
+                })();
+                self.scene = Some(scene);
+                r
+            }
             "run_stress" => {
                 self.scene();
                 let scene = self.scene.take().unwrap();
@@ -336,6 +370,7 @@ fn tools() -> Vec<Value> {
             json!({}),
             &[],
         ),
+        tool("run_topology", "Topology optimisation of the first study's body: keeps volume_fraction of it where it stiffens the part most under the study's supports and loads; optionally writes the shape as STL (a new file).", json!({ "volume_fraction": { "type": "number" }, "iterations": { "type": "integer" }, "shape_stl": { "type": "string" } }), &["volume_fraction"]),
         tool("run_buckling", "Linear buckling load factors of the first study (its loads times the factor buckle the part), lowest first.", json!({ "count": { "type": "integer" } }), &[]),
         tool("run_modes", "Lowest natural frequencies (Hz) of the first study's body with its fixed faces.", json!({ "count": { "type": "integer" } }), &[]),
         tool(

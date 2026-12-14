@@ -12,9 +12,9 @@ Last updated 2026-12-13, Construct 0.1.0.
 
 ## Summary
 
-* Not started: 57
+* Not started: 56
+* Partially supported: 54
 * Tested: 53
-* Partially supported: 53
 * Implemented: 3
 * Unsupported: 3
 
@@ -222,7 +222,7 @@ Last updated 2026-12-13, Construct 0.1.0.
 | SI-07 | Structural buckling | 6 | Optional | **Tested** | Linear buckling on the voxel hex8 mesh: geometric stiffness from the static stresses, subspace iteration on K_sigma phi = mu K phi. Validated: fixed-free Euler column 10.293 vs 10.281 (0.1%), second mode ~9x, square-section pair equal, a pull refused; and through a modelled document (aluminium box, within 4%). CLI --buckling, MCP run_buckling, app button. No mode-shape display in the app yet. |
 | SI-08 | Nonlinear static stress | 7 | Optional | **Not started** |  |
 | SI-09 | Event simulation (dynamic, quasi-static) | 7 | Optional | **Not started** |  |
-| SI-10 | Shape optimization | 7 | Optional | **Not started** |  |
+| SI-10 | Shape optimization | 7 | Optional | **Partially supported** | Topology (shape) optimisation: minimum-compliance SIMP on the voxel FEA mesh with a sensitivity filter and optimality-criteria update, supports and loaded faces kept solid, thresholded shape out as a closed voxel STL (tested: 60x20 cantilever at 50% volume converges to a Michell truss; volume held to 1%; its solid design is 4.6x stiffer than a plain beam of the same mass). CLI stress --optimize, MCP run_topology. No manufacturing constraints (symmetry, overhang, milling), no smooth surface output, single load case. |
 | SI-11 | Injection molding | 7 | Optional | **Not started** |  |
 | SI-12 | Electronics cooling | 7 | Optional | **Not started** |  |
 | SI-13 | Results, probes, comparison, reports | 6 | Advanced | **Partially supported** | Max displacement, max von Mises, safety factor, per-element stress tensors; coloured surface overlay in the app. No probes, comparison or reports. |

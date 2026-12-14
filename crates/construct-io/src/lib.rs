@@ -790,6 +790,12 @@ pub fn buckling(scene: &Scene, doc: &Document, study: &construct_model::StressSt
     construct_fea::buckling(&tm, &s, count)
 }
 
+/// Topology optimisation of a stress study's body under its supports and loads.
+pub fn topology(scene: &Scene, doc: &Document, study: &construct_model::StressStudy, t: &construct_fea::Topology) -> Result<construct_fea::TopologyResult, String> {
+    let (s, tm) = fea_setup(scene, doc, study)?;
+    construct_fea::topology(&tm, &s, t)
+}
+
 /// Runs a stress study on its body as the scene has it.
 pub fn stress(scene: &Scene, doc: &Document, study: &construct_model::StressStudy) -> Result<construct_fea::Results, String> {
     let (s, tm) = fea_setup(scene, doc, study)?;

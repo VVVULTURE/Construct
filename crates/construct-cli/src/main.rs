@@ -32,7 +32,8 @@ USAGE:
   construct stress <file.construct> [--body f2.0 --fixed FACE[,FACE] --force FACE[,FACE]=FX,FY,FZ
                   --pressure FACE[,FACE]=MPA --cell MM --material NAME] [--modes N] [--buckling N]   (no flags: runs the saved studies;
                   --modes lists the N lowest natural frequencies with the study's supports instead;
-                  --buckling lists the N lowest buckling load factors for the study's loads)
+                  --buckling lists the N lowest buckling load factors for the study's loads;
+                  --optimize VF [--iterations N] [--shape out.stl --overwrite] keeps VF of the volume where it stiffens the part most)
   construct thermal <file.construct> [--body f2.0 --temp FACE[,FACE]=C --flow FACE[,FACE]=W
                   --convect FACE[,FACE]=H,AMBIENT --cell MM --material NAME]   (no flags: saved thermal studies)
   construct nest <file.construct> <out.nc> [--sheet WxH --spacing MM --kerf MM --qty N --svg out.svg --no-rotate --force]
@@ -506,6 +507,38 @@ fn main() -> ExitCode {
             }
             if studies.is_empty() {
                 return Err("the document has no stress studies; define one with --body, --fixed and --force".into());
+            }
+            if let Some(v) = opt(&args, "--optimize") {
+                let vf: f64 = v.parse::<f64>().map_err(|_| "--optimize needs a volume fraction, e.g. 0.4")?;
+                let mut t = construct_fea::Topology { volume_fraction: vf, ..Default::default() };
+                if let Some(n) = opt(&args, "--iterations") {
+                    t.max_iterations = n.parse().map_err(|_| "--iterations: a count")?;
+                }
+                let out = opt(&args, "--shape");
+                if let Some(o) = &out
+                    && Path::new(o).exists()
+                    && !args.iter().any(|a| a == "--overwrite")
+                {
+                    return Err(format!("{o} exists; pass --overwrite to replace it"));
+                }
+                let st = &studies[0];
+                let r = construct_io::topology(&scene, &doc, st, &t)?;
+                println!(
+                    "{}: {} elements, {} iterations{}; compliance {:.4} -> {:.4} N mm",
+                    st.name,
+                    r.elements.len(),
+                    r.iterations,
+                    if r.converged { "" } else { " (stopped at the limit)" },
+                    r.compliance[0],
+                    r.compliance.last().unwrap()
+                );
+                println!("solid design: {:.1}% of the volume, compliance {:.4} N mm", r.solid_fraction * 100.0, r.solid_compliance);
+                if let Some(o) = out {
+                    let m = r.shape(0.5);
+                    std::fs::write(&o, construct_mesh::write_stl_binary(&m, "Construct topology")).map_err(|e| e.to_string())?;
+                    println!("shape -> {o} (import it as a mesh to model over it)");
+                }
+                return Ok(ExitCode::SUCCESS);
             }
             if let Some(n) = opt(&args, "--buckling") {
                 let n: usize = n.parse().map_err(|_| "--buckling needs a count")?;
