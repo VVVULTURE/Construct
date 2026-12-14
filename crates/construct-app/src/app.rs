@@ -1521,6 +1521,7 @@ impl App {
                 | FeatureKind::FeaturePattern { body, .. }
                 | FeatureKind::FeatureMirror { body, .. }
                 | FeatureKind::MeshEdit { body, .. }
+                | FeatureKind::MeshToBrep { body, .. }
                 | FeatureKind::Trim { body, .. }
                 | FeatureKind::Unstitch { body },
                 Field::Body,
