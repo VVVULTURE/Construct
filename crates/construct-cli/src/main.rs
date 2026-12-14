@@ -39,6 +39,7 @@ USAGE:
                   (lays each part flat and nests the copies on one sheet for laser/router cutting)
   construct surface <file.construct> <body> [--pull X,Y,Z] [--min-draft DEG]   (curvature and draft per face)
   construct bom <file.construct> [--csv out.csv [--force]]   (identical bodies counted together)
+  construct config <file.construct> [--capture NAME] [--apply NAME] [--remove NAME]   (named parameter/suppression sets)
   construct component <file.construct> [NAME BODY... [--part-number PN] | --remove NAME | --list]   (bodies that move together and count as one part)
   construct bench [N]                                  timed recompute benchmarks
   construct mcp                                        Model Context Protocol server on stdio (for AI agents)
@@ -288,6 +289,42 @@ fn main() -> ExitCode {
                         r.mass_g.map(|m| format!("{m:.2}")).unwrap_or_else(|| "-".into())
                     );
                 }
+            }
+            Ok(ExitCode::SUCCESS)
+        }
+        "config" => {
+            // construct config FILE [--list] [--capture NAME] [--apply NAME] [--remove NAME]
+            let p = args.get(1).ok_or("missing file")?;
+            let mut doc = load(p)?;
+            let mut h = History::new();
+            let mut changed = false;
+            if let Some(n) = opt(&args, "--capture") {
+                h.apply(&mut doc, &Command::CaptureConfiguration { name: n }).map_err(|e| e.to_string())?;
+                changed = true;
+            }
+            if let Some(n) = opt(&args, "--apply") {
+                h.apply(&mut doc, &Command::ApplyConfiguration { name: n }).map_err(|e| e.to_string())?;
+                changed = true;
+            }
+            if let Some(n) = opt(&args, "--remove") {
+                let rest: Vec<_> = doc.configurations.iter().filter(|c| c.name != n).cloned().collect();
+                if rest.len() == doc.configurations.len() {
+                    return Err(format!("no configuration named {n}"));
+                }
+                h.apply(&mut doc, &Command::SetConfigurations { configurations: rest }).map_err(|e| e.to_string())?;
+                changed = true;
+            }
+            if changed {
+                save(&doc, p)?;
+            }
+            for c in &doc.configurations {
+                let mark = if doc.active_configuration.as_deref() == Some(c.name.as_str()) { "*" } else { " " };
+                let sup = c.suppressed.iter().filter(|(_, s)| *s).count();
+                let vals: Vec<String> = c.params.iter().map(|(n, e)| format!("{n}={e}")).collect();
+                println!("{mark} {}: {} ({} suppressed)", c.name, vals.join(", "), sup);
+            }
+            if doc.configurations.is_empty() {
+                println!("no configurations (capture one with --capture NAME)");
             }
             Ok(ExitCode::SUCCESS)
         }

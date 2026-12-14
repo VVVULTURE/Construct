@@ -1684,3 +1684,52 @@ fn surface_loft_ruled_and_sweep() {
         assert!(body.face_names.iter().all(|n| n.starts_with(&format!("{b}:s"))), "{:?}", body.face_names);
     }
 }
+
+#[test]
+fn configurations_switch_parameters_and_suppression() {
+    let mut doc = Document::new("configs");
+    let mut h = History::new();
+    h.apply(&mut doc, &Command::SetParam { name: "side".into(), expr: "10 mm".into(), comment: "cube side".into() }).unwrap();
+    let cube = add(&mut doc, &mut h, bx("side", "side", "side", ["0", "0", "0"]));
+    let hole = add(
+        &mut doc,
+        &mut h,
+        FeatureKind::Primitive {
+            kind: PrimitiveKind::Cylinder { radius: "2".into(), height: "100".into() },
+            plane: PlaneRef::Origin(OriginPlane::XY),
+            origin: ["side/2".into(), "side/2".into(), "-10".into()],
+            op: BodyOp::Cut,
+            targets: vec![BodyId(cube, 0)],
+        },
+    );
+    h.apply(&mut doc, &Command::CaptureConfiguration { name: "small".into() }).unwrap();
+    h.apply(&mut doc, &Command::SetParam { name: "side".into(), expr: "20 mm".into(), comment: "cube side".into() }).unwrap();
+    h.apply(&mut doc, &Command::SuppressFeature { id: hole, suppressed: true }).unwrap();
+    h.apply(&mut doc, &Command::CaptureConfiguration { name: "large solid".into() }).unwrap();
+    assert_eq!(doc.configurations.len(), 2);
+    let mut e = engine();
+    let body = BodyId(cube, 0);
+    assert!((volume(&e.recompute(&doc), body) - 8000.0).abs() < 1e-6);
+    h.apply(&mut doc, &Command::ApplyConfiguration { name: "small".into() }).unwrap();
+    assert_eq!(doc.active_configuration.as_deref(), Some("small"));
+    let v = volume(&e.recompute(&doc), body);
+    assert!((v - (1000.0 - PI * 4.0 * 10.0)).abs() < 1e-6, "{v}");
+    // the parameter keeps its comment
+    assert_eq!(doc.params.get("side").unwrap().comment, "cube side");
+    h.apply(&mut doc, &Command::ApplyConfiguration { name: "large solid".into() }).unwrap();
+    assert!((volume(&e.recompute(&doc), body) - 8000.0).abs() < 1e-6);
+    // one undo takes back the whole switch
+    h.undo(&mut doc);
+    assert_eq!(doc.active_configuration.as_deref(), Some("small"));
+    assert!(!doc.feature(hole).unwrap().suppressed);
+    // unknown names and parameters are refused
+    assert!(h.apply(&mut doc, &Command::ApplyConfiguration { name: "nope".into() }).is_err());
+    let bad = Configuration { name: "x".into(), params: vec![("nope".into(), "1".into())], suppressed: vec![] };
+    assert!(h.apply(&mut doc, &Command::SetConfigurations { configurations: vec![bad] }).is_err());
+    let dup = doc.configurations[0].clone();
+    assert!(h.apply(&mut doc, &Command::SetConfigurations { configurations: vec![dup.clone(), dup] }).is_err());
+    // they round-trip through JSON
+    let j = serde_json::to_string(&doc).unwrap();
+    let back: Document = serde_json::from_str(&j).unwrap();
+    assert_eq!(back.configurations, doc.configurations);
+}

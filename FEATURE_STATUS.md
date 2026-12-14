@@ -12,9 +12,9 @@ Last updated 2026-12-13, Construct 0.1.0.
 
 ## Summary
 
-* Not started: 60
+* Not started: 59
 * Tested: 53
-* Partially supported: 50
+* Partially supported: 51
 * Implemented: 3
 * Unsupported: 3
 
@@ -55,7 +55,7 @@ Last updated 2026-12-13, Construct 0.1.0.
 | CP-01 | Components, bodies and occurrences | 1 | Critical | **Partially supported** | Bodies with names, visibility, colour; components group bodies (name, part number): joints and assembly constraints move the whole component, and the BOM counts a component as one part, identical components as quantity (tested). CLI 'construct component', MCP set_components. No nested components, occurrences/instancing or external references yet. |
 | CP-02 | Timeline and dependency recompute | 2 | Critical | **Tested** | Ordered timeline, suppress, rollback, reorder, cascade delete, incremental recompute with prefix reuse; failures don't stop later features. |
 | CP-03 | Derive and external references | 4 | Important | **Not started** |  |
-| CP-05 | Configurations | 7 | Advanced | **Not started** |  |
+| CP-05 | Configurations | 7 | Advanced | **Partially supported** | Configurations: named sets of parameter expressions and feature suppression; capture from the current state, apply in one undoable command, validated (unknown params/features, duplicate names refused), saved with the document (tested). CLI 'construct config', app Parameters window, MCP. No configuration table, per-configuration materials/appearances or joints. |
 | CP-06 | Configuration rules | 7 | Optional | **Not started** |  |
 | CP-07 | System Modeler and AutoTimeline | 7 | Optional | **Not started** |  |
 | CP-08 | Bill of materials and properties | 4 | Important | **Partially supported** | BOM rows per component or loose solid, identical parts counted together, material and mass; CSV, CLI, MCP, drawing parts list with balloons (tested). Part numbers stored on components; no custom properties table. |

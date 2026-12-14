@@ -184,6 +184,19 @@ pub enum TrimTool {
     Body(BodyId),
 }
 
+/// A named variant of the design: applying it sets these parameters and suppresses or
+/// restores these features.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Configuration {
+    pub name: String,
+    /// Parameter name → expression.
+    #[serde(default)]
+    pub params: Vec<(String, String)>,
+    /// Feature → suppressed.
+    #[serde(default)]
+    pub suppressed: Vec<(FeatureId, bool)>,
+}
+
 /// What a mesh edit does.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum MeshOp {
@@ -1287,6 +1300,12 @@ pub struct Document {
     pub thermal_studies: Vec<ThermalStudyDef>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub components: Vec<Component>,
+    /// Named variants of the design: parameter values and feature suppression.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub configurations: Vec<Configuration>,
+    /// The configuration last applied, if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active_configuration: Option<String>,
     /// Embedded files (imports). Stored beside `document.json` in the archive, not inside it.
     #[serde(skip)]
     pub attachments: BTreeMap<String, Vec<u8>>,
@@ -1312,6 +1331,8 @@ impl Default for Document {
             studies: Vec::new(),
             thermal_studies: Vec::new(),
             components: Vec::new(),
+            configurations: Vec::new(),
+            active_configuration: None,
             attachments: BTreeMap::new(),
         }
     }

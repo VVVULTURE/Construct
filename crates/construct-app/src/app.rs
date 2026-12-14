@@ -4091,6 +4091,33 @@ impl App {
         let s = self.scene.clone();
         let mut cmds: Vec<Command> = vec![];
         egui::Window::new("Parameters").open(&mut open).default_width(520.0).show(ctx, |ui| {
+            // configurations: named parameter values and suppression
+            ui.horizontal(|ui| {
+                ui.label("Configuration");
+                let cur = self.doc.active_configuration.clone().unwrap_or_else(|| "(none)".into());
+                egui::ComboBox::from_id_salt("config-pick").selected_text(cur).show_ui(ui, |ui| {
+                    for c in &self.doc.configurations {
+                        if ui.selectable_label(self.doc.active_configuration.as_deref() == Some(c.name.as_str()), &c.name).clicked() {
+                            cmds.push(Command::ApplyConfiguration { name: c.name.clone() });
+                        }
+                    }
+                });
+                let id = egui::Id::unique("construct-config-name");
+                let mut name = ui.data_mut(|d| d.get_temp::<String>(id)).unwrap_or_default();
+                ui.add(egui::TextEdit::singleline(&mut name).hint_text("name").desired_width(110.0));
+                if ui.add_enabled(!name.trim().is_empty(), egui::Button::new("Capture")).on_hover_text("save the current parameters and suppressed features under this name").clicked() {
+                    cmds.push(Command::CaptureConfiguration { name: name.trim().to_string() });
+                    name.clear();
+                }
+                ui.data_mut(|d| d.insert_temp(id, name));
+                if let Some(a) = self.doc.active_configuration.clone()
+                    && ui.small_button("Delete").on_hover_text(format!("delete configuration {a}")).clicked()
+                {
+                    let rest: Vec<_> = self.doc.configurations.iter().filter(|c| c.name != a).cloned().collect();
+                    cmds.push(Command::SetConfigurations { configurations: rest });
+                }
+            });
+            ui.separator();
             egui::Grid::new("params").striped(true).num_columns(4).show(ui, |ui| {
                 ui.strong("Name");
                 ui.strong("Expression");

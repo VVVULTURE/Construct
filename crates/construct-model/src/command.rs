@@ -70,6 +70,19 @@ pub enum Command {
     SetStudies {
         studies: Vec<StressStudy>,
     },
+    /// Replaces the document's configurations.
+    SetConfigurations {
+        configurations: Vec<Configuration>,
+    },
+    /// Records the current parameter values and feature suppression as a configuration
+    /// (replacing one of the same name).
+    CaptureConfiguration {
+        name: String,
+    },
+    /// Sets the parameters and suppression a configuration holds.
+    ApplyConfiguration {
+        name: String,
+    },
     /// Replaces the document's components.
     SetComponents {
         components: Vec<Component>,
@@ -321,6 +334,63 @@ impl Command {
                 }
                 doc.studies = studies.clone();
             }
+            Command::SetConfigurations { configurations } => {
+                let mut names = std::collections::BTreeSet::new();
+                for c in configurations {
+                    if c.name.trim().is_empty() || !names.insert(c.name.clone()) {
+                        return Err(inv(format!("configuration names must be unique and not empty ('{}')", c.name)));
+                    }
+                    for (p, _) in &c.params {
+                        if doc.params.get(p).is_none() {
+                            return Err(inv(format!("configuration {}: no parameter named {p}", c.name)));
+                        }
+                    }
+                    for (f, _) in &c.suppressed {
+                        if !doc.features.iter().any(|x| x.id == *f) {
+                            return Err(inv(format!("configuration {}: no feature {f}", c.name)));
+                        }
+                    }
+                }
+                doc.configurations = configurations.clone();
+                if doc.active_configuration.as_ref().is_some_and(|a| !names.contains(a)) {
+                    doc.active_configuration = None;
+                }
+            }
+            Command::CaptureConfiguration { name } => {
+                if name.trim().is_empty() {
+                    return Err(inv("a configuration needs a name".into()));
+                }
+                let c = Configuration {
+                    name: name.clone(),
+                    params: doc.params.params.iter().map(|p| (p.name.clone(), p.expr.clone())).collect(),
+                    suppressed: doc.features.iter().map(|f| (f.id, f.suppressed)).collect(),
+                };
+                match doc.configurations.iter_mut().find(|x| x.name == *name) {
+                    Some(x) => *x = c,
+                    None => doc.configurations.push(c),
+                }
+                doc.active_configuration = Some(name.clone());
+            }
+            Command::ApplyConfiguration { name } => {
+                let c = doc.configurations.iter().find(|x| x.name == *name).cloned().ok_or_else(|| inv(format!("no configuration named {name}")))?;
+                for (pn, expr) in &c.params {
+                    let Some(old) = doc.params.get(pn).cloned() else {
+                        return Err(inv(format!("configuration {name}: parameter {pn} no longer exists")));
+                    };
+                    let p = Param { name: pn.clone(), expr: expr.clone(), comment: old.comment.clone() };
+                    doc.params.validate_change(Some(pn), &p, doc.units).map_err(inv)?;
+                    if let Some(q) = doc.params.params.iter_mut().find(|q| q.name == *pn) {
+                        *q = p;
+                    }
+                }
+                for (fid, sup) in &c.suppressed {
+                    // features deleted since the configuration was captured are skipped
+                    if let Some(f) = doc.features.iter_mut().find(|f| f.id == *fid) {
+                        f.suppressed = *sup;
+                    }
+                }
+                doc.active_configuration = Some(name.clone());
+            }
             Command::SetComponents { components } => {
                 let mut seen = std::collections::BTreeSet::new();
                 for c in components {
@@ -386,6 +456,9 @@ impl Command {
             Command::SetStudies { .. } => "Stress study".into(),
             Command::SetThermalStudies { .. } => "Thermal study".into(),
             Command::SetComponents { .. } => "Components".into(),
+            Command::SetConfigurations { .. } => "Configurations".into(),
+            Command::CaptureConfiguration { name } => format!("Capture configuration {name}"),
+            Command::ApplyConfiguration { name } => format!("Configuration {name}"),
             Command::SetUnits { .. } => "Change units".into(),
             Command::SetMeta { .. } => "Document properties".into(),
             Command::Attach { .. } => "Embed file".into(),
