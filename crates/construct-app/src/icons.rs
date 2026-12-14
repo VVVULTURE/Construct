@@ -331,6 +331,15 @@ pub fn paint(p: &Painter, r: Rect, key: &str) {
             }
             s.line(&[(0.10, 0.74), (0.10, 0.94), (0.90, 0.94), (0.90, 0.74)], INK);
         }
+        "bake" => {
+            // a solid above a timeline that is struck out
+            s.cube(0.26, 0.10, 0.40, 0.30);
+            for i in 0..4 {
+                let x = 0.16 + i as f32 * 0.19;
+                s.fill_plain(&[(x, 0.78), (x + 0.13, 0.78), (x + 0.13, 0.90), (x, 0.90)], BLUE);
+            }
+            s.line(&[(0.10, 0.96), (0.90, 0.72)], RED);
+        }
         "surf_extrude" | "surface" => s.sheet(BLUE),
         "surf_revolve" => {
             s.dashed((0.20, 0.04), (0.20, 0.96), INK);

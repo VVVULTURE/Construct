@@ -106,6 +106,7 @@ pub struct App {
     radial: Option<egui::Pos2>,
     last_tool: Option<&'static str>,
     raytrace: RayTrace,
+    confirm_bake: bool,
     addins: Vec<Result<construct_io::addin::AddIn, (std::path::PathBuf, String)>>,
     addin_open: Option<(construct_io::addin::AddIn, Vec<String>)>,
     /// Shading triangles of each shown sketch's profiles, keyed by the solved sketch.
@@ -214,6 +215,7 @@ impl App {
             radial: None,
             last_tool: None,
             raytrace: RayTrace::default(),
+            confirm_bake: false,
             addins: addin_dir().map(|d| construct_io::addin::scan(&d)).unwrap_or_default(),
             addin_open: None,
             profile_tris: Default::default(),
@@ -4844,6 +4846,7 @@ impl App {
             "params" => self.show_params = !self.show_params,
             "import" => self.import(),
             "derive" => self.derive_from_file(),
+            "bake" => self.confirm_bake = true,
             "import_sketch" => self.import_sketch(),
             "export_drawing" => self.export_drawing(0.0),
             "export_exploded" => self.export_drawing(1.0),
@@ -4907,6 +4910,37 @@ impl App {
             self.run_tool(k);
         } else if close {
             self.radial = None;
+        }
+    }
+
+    fn bake_window(&mut self, ctx: &egui::Context) {
+        let mut close = false;
+        let mut go = false;
+        egui::Window::new("Bake history").collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0]).show(ctx, |ui| {
+            ui.label("Replace every feature in the timeline with the solids as they are now.");
+            ui.label("Parameters, colours and materials stay. Edit the result directly: press-pull,\nmove, fillet, cut. Undo (Ctrl+Z) brings the history back.");
+            ui.horizontal(|ui| {
+                go = ui.button("Bake").clicked();
+                close = ui.button("Cancel").clicked();
+            });
+        });
+        if go {
+            close = true;
+            let mut e = construct_model::engine::Engine::new(Box::new(|| Box::new(construct_kernel_ogeom::OgeomSession::new())));
+            construct_io::wire_engine(&mut e);
+            let sc = e.recompute(&self.doc);
+            let cmds = construct_io::bake_commands(&mut e, &sc, &self.doc);
+            match cmds.and_then(|c| self.hist.apply_all(&mut self.doc, "Bake history", &c).map_err(|e| e.to_string())) {
+                Ok(_) => {
+                    self.sel.clear();
+                    self.want += 1;
+                    self.info("History baked into one base feature");
+                }
+                Err(e) => self.error(format!("Bake history: {e}")),
+            }
+        }
+        if close {
+            self.confirm_bake = false;
         }
     }
 
@@ -5814,6 +5848,9 @@ impl eframe::App for App {
         self.dialog_ui(&ctx);
         if self.addin_open.is_some() {
             self.addin_window(&ctx);
+        }
+        if self.confirm_bake {
+            self.bake_window(&ctx);
         }
         if self.customize {
             self.customize_window(&ctx);

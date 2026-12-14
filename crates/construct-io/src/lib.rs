@@ -959,3 +959,107 @@ mod look_tests {
         }
     }
 }
+
+/// Commands that replace a design's history with its current solids (Fusion's "do not
+/// capture design history" applied to what is already there): every feature is deleted, the
+/// solids are embedded as one exact STEP base feature, and their colours and materials carry
+/// over. Parameters stay. One undoable step when applied with `History::apply_all`.
+pub fn bake_commands(engine: &mut Engine, scene: &Scene, doc: &Document) -> Result<Vec<construct_model::command::Command>, String> {
+    use construct_model::command::Command;
+    if doc.rollback.is_some_and(|r| r < doc.features.len()) {
+        return Err("move the timeline marker to the end first".into());
+    }
+    if scene.errors() > 0 {
+        return Err("fix the features with errors first".into());
+    }
+    let mut ids = vec![];
+    for b in &scene.bodies {
+        match b.kind {
+            SceneBodyKind::Solid { .. } | SceneBodyKind::Sheet { .. } => ids.push(b.id),
+            SceneBodyKind::Mesh => return Err(format!("{} is a mesh body; only solids and surfaces can be baked", b.name)),
+        }
+    }
+    if ids.is_empty() {
+        return Err("there are no bodies to keep".into());
+    }
+    let step = export(engine, scene, Some(&ids), ExportFormat::Step)?;
+    let mut key = "base.step".to_string();
+    let mut n = 2;
+    while doc.attachments.contains_key(&key) {
+        key = format!("base-{n}.step");
+        n += 1;
+    }
+    let fid = construct_model::FeatureId(doc.next_feature);
+    let mut cmds = vec![
+        Command::DeleteFeatures { ids: doc.features.iter().map(|f| f.id).collect(), cascade: true },
+        Command::Attach { name: key.clone(), bytes: step },
+        Command::AddFeature { name: Some("Base".into()), kind: construct_model::FeatureKind::ImportStep { attachment: key }, index: None },
+    ];
+    for (i, old) in ids.iter().enumerate() {
+        let new = construct_model::BodyId(fid, i as u32);
+        if let Some(rgb) = doc.body_appearance.get(old) {
+            cmds.push(Command::SetBodyColour { body: new, rgb: *rgb });
+        }
+        if let Some(m) = doc.body_materials.get(old) {
+            cmds.push(Command::SetBodyMaterial { body: new, material: m.clone() });
+        }
+    }
+    Ok(cmds)
+}
+
+#[cfg(test)]
+mod bake_tests {
+    use super::*;
+    use construct_model::command::{Command, History};
+
+    #[test]
+    fn baking_keeps_the_shape_and_drops_the_history() {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/bracket.construct");
+        let mut doc = load(&path).unwrap();
+        let mut e = Engine::new(Box::new(|| Box::new(construct_kernel_ogeom::OgeomSession::new())));
+        wire_engine(&mut e);
+        let before = e.recompute(&doc);
+        let vol = |s: &Scene| -> Vec<f64> {
+            s.bodies.iter().filter_map(|b| match &b.kind { SceneBodyKind::Solid { mass: Some(m), .. } => Some(m.volume), _ => None }).collect()
+        };
+        let v0 = vol(&before);
+        let first = before.bodies[0].id;
+        let mut h = History::new();
+        h.apply(&mut doc, &Command::SetBodyMaterial { body: first, material: "Brass".into() }).unwrap();
+        let before = e.recompute(&doc);
+        let cmds = bake_commands(&mut e, &before, &doc).unwrap();
+        let n_params = doc.params.params.len();
+        h.apply_all(&mut doc, "Bake", &cmds).unwrap();
+        assert_eq!(doc.features.len(), 1);
+        assert_eq!(doc.params.params.len(), n_params);
+        let after = e.recompute(&doc);
+        assert_eq!(after.errors(), 0);
+        let v1 = vol(&after);
+        assert_eq!(v0.len(), v1.len());
+        for (a, b) in v0.iter().zip(&v1) {
+            assert!((a - b).abs() < a * 1e-3, "{a} vs {b}");
+        }
+        assert_eq!(doc.body_materials.get(&after.bodies[0].id).map(String::as_str), Some("Brass"));
+        // a press-pull style edit works on the baked base: cut a hole through it
+        let base = after.bodies[0].id;
+        h.apply(&mut doc, &Command::AddFeature {
+            name: None,
+            kind: construct_model::FeatureKind::Primitive {
+                kind: construct_model::PrimitiveKind::Cylinder { radius: "3 mm".into(), height: "200 mm".into() },
+                plane: construct_model::PlaneRef::Origin(construct_model::OriginPlane::YZ),
+                origin: ["20 mm".into(), "2 mm".into(), "-100 mm".into()],
+                op: construct_model::BodyOp::Cut,
+                targets: vec![base],
+            },
+            index: None,
+        })
+        .unwrap();
+        let cut = e.recompute(&doc);
+        assert_eq!(cut.errors(), 0);
+        assert!(vol(&cut)[0] < v1[0]);
+        // undo brings the history back in one step
+        h.undo(&mut doc);
+        h.undo(&mut doc);
+        assert!(doc.features.len() > 1);
+    }
+}

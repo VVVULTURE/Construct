@@ -38,6 +38,7 @@ USAGE:
                   --convect FACE[,FACE]=H,AMBIENT --cell MM --material NAME]   (no flags: saved thermal studies)
   construct nest <file.construct> <out.nc> [--sheet WxH --spacing MM --kerf MM --qty N --svg out.svg --no-rotate --force]
                   (lays each part flat and nests the copies on one sheet for laser/router cutting)
+  construct bake <file.construct> (-o OUT | --in-place) [--force]   (replace the timeline with the current solids, for direct editing)
   construct render <file.construct> <out.png> [--view iso|front|top|...] [--size WxH] [--samples N] [--force]   (ray-traced image)
   construct surface <file.construct> <body> [--pull X,Y,Z] [--min-draft DEG]   (curvature and draft per face)
   construct motion <file.construct> <param> <from> <to> [--steps N] [--unit deg|mm] [--clearance MM]
@@ -237,6 +238,29 @@ fn main() -> ExitCode {
             std::fs::write(out, &bytes).map_err(|e| format!("{out}: {e}"))?;
             println!("wrote {out}: scale {}, {} items", construct_drawing::scale_label(page.scale), page.items.len());
             Ok(ExitCode::SUCCESS)
+        }
+        "bake" => {
+            // construct bake FILE (-o OUT | --in-place) [--force]
+            let p = args.get(1).ok_or("missing file")?;
+            let out = match (opt(&args, "-o"), args.iter().any(|a| a == "--in-place")) {
+                (Some(o), false) => o,
+                (None, true) => p.clone(),
+                _ => return Err("give -o OUT.construct, or --in-place to replace the file's history".into()),
+            };
+            if out != *p && Path::new(&out).exists() && !args.iter().any(|a| a == "--force") {
+                return Err(format!("{out} already exists; refusing to overwrite (use --force)"));
+            }
+            let mut doc = load(p)?;
+            let mut e = engine();
+            let scene = e.recompute(&doc);
+            let n = doc.features.len();
+            let cmds = construct_io::bake_commands(&mut e, &scene, &doc)?;
+            History::new().apply_all(&mut doc, "Bake history", &cmds).map_err(|e| format!("bake refused, nothing changed: {e}"))?;
+            let after = engine().recompute(&doc);
+            report(&doc, &after);
+            save(&doc, &out)?;
+            println!("baked {n} features into one base feature; saved {out}");
+            Ok(if after.errors() > 0 { ExitCode::from(1) } else { ExitCode::SUCCESS })
         }
         "render" => {
             // construct render FILE OUT.png [--view iso] [--size 1600x1000] [--samples 32] [--force]

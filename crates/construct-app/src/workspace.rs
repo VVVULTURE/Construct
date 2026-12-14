@@ -118,6 +118,7 @@ pub const TOOLS: &[ToolDef] = &[
     ToolDef { key: "measure", label: "Measure", tip: "Distance between two picked points" },
     ToolDef { key: "import", label: "Import", tip: "Import STEP / IGES / STL / OBJ / 3MF" },
     ToolDef { key: "derive", label: "Derive", tip: "Bring the bodies of another Construct design" },
+    ToolDef { key: "bake", label: "Bake history", tip: "Replace the timeline with the current solids, for direct editing (one undo step)" },
     ToolDef { key: "import_sketch", label: "DXF/SVG", tip: "Import a DXF or SVG as a sketch" },
     ToolDef { key: "surf_extrude", label: "Extrude", tip: "Surface from sketch curves" },
     ToolDef { key: "surf_revolve", label: "Revolve", tip: "Surface turned from sketch curves" },
@@ -159,7 +160,7 @@ pub fn groups(space: Space) -> Groups {
     match space {
         Space::Design => &[
             ("CREATE", &["sketch", "extrude", "revolve", "sweep", "loft", "rib", "hole", "thread", "coil", "pipe", "box", "cylinder", "sphere", "cone", "torus", "text", "pattern", "mirror", "featpattern", "featmirror", "thicken"]),
-            ("MODIFY", &["presspull", "fillet", "chamfer", "shell", "draft", "scale", "combine", "split", "offsetbody", "deleteface", "move", "params"]),
+            ("MODIFY", &["presspull", "fillet", "chamfer", "shell", "draft", "scale", "combine", "split", "offsetbody", "deleteface", "move", "params", "bake"]),
             ("ASSEMBLE", &["joint", "constrain"]),
             ("CONSTRUCT", &["plane", "plane_angle", "plane_3pt", "midplane", "axis"]),
             ("INSPECT", &["measure", "interference"]),

@@ -12,9 +12,9 @@ Last updated 2026-12-14, Construct 0.1.0.
 
 ## Summary
 
-* Partially supported: 63
+* Partially supported: 64
 * Tested: 53
-* Not started: 47
+* Not started: 46
 * Implemented: 3
 * Unsupported: 3
 
@@ -93,7 +93,7 @@ Last updated 2026-12-14, Construct 0.1.0.
 
 | ID | Feature | Research stage | Priority | Status | Notes |
 |---|---|---|---|---|---|
-| DI-01 | Direct modeling mode and base features | 3 | Important | **Not started** |  |
+| DI-01 | Direct modeling mode and base features | 3 | Important | **Partially supported** | Bake history (Design → Modify, `construct bake`): every feature is replaced by one exact STEP base feature of the current solids; parameters, colours and materials carry over; later features (press-pull, fillet, cut, move) edit the base; one undo step restores the history. Test: volumes kept, material kept, a cut on the base works, undo restores. No history-free mode that skips the timeline as you work, no base-feature edit container; components and studies that named old bodies must be re-pointed. |
 | DI-02 | Find Features and Edit Face | 6 | Advanced | **Not started** |  |
 | DI-03 | Automated Modeling | 7 | Optional | **Not started** |  |
 
