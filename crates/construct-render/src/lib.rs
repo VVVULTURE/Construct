@@ -9,12 +9,41 @@
 use glam::Vec3;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-/// One body: triangles (indices into positions) and its colour (linear RGB, 0..1).
+/// One body: triangles (indices into positions), its colour (linear RGB, 0..1) and finish.
 #[derive(Debug, Clone)]
 pub struct Mesh {
     pub positions: Vec<[f32; 3]>,
     pub indices: Vec<u32>,
     pub color: [f32; 3],
+    pub finish: Finish,
+}
+
+/// How a surface reflects light.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Finish {
+    /// 0 for plastics, paint, wood; 1 for bare metal (reflections take the colour).
+    pub metal: f32,
+    /// 0 is a mirror, 1 fully blurred.
+    pub roughness: f32,
+    /// 0 opaque; above 0 lets light through tinted by the colour (glass, clear plastic).
+    pub transmission: f32,
+}
+
+impl Default for Finish {
+    /// Glossy plastic.
+    fn default() -> Self {
+        Finish { metal: 0.0, roughness: 0.3, transmission: 0.0 }
+    }
+}
+
+impl Finish {
+    pub const MATTE: Finish = Finish { metal: 0.0, roughness: 0.85, transmission: 0.0 };
+    pub fn metal(roughness: f32) -> Finish {
+        Finish { metal: 1.0, roughness, transmission: 0.0 }
+    }
+    pub fn clear(tint: f32) -> Finish {
+        Finish { metal: 0.0, roughness: 0.02, transmission: tint }
+    }
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -148,6 +177,7 @@ pub struct Scene {
     tris: Vec<Tri>,
     nodes: Vec<Node>,
     colors: Vec<Vec3>,
+    finishes: Vec<Finish>,
     ground_z: f32,
     extent: f32,
 }
@@ -156,6 +186,8 @@ struct Hit {
     t: f32,
     n: Vec3,
     color: Vec3,
+    finish: Finish,
+    ground: bool,
 }
 
 impl Scene {
@@ -205,6 +237,7 @@ impl Scene {
             tris,
             nodes: vec![],
             colors: meshes.iter().map(|m| Vec3::from(m.color)).collect(),
+            finishes: meshes.iter().map(|m| m.finish).collect(),
             ground_z: mn.z - (mx - mn).length() * 1e-4,
             extent: (mx - mn).length().max(1e-3),
         };
@@ -323,28 +356,50 @@ impl Scene {
         best
     }
 
-    fn occluded(&self, o: Vec3, d: Vec3, tmax: f32) -> bool {
-        self.trace_tri(o, d, tmax).is_some()
+    /// How much light gets through along a ray: 1 when clear, 0 when blocked, between for
+    /// light passing through clear bodies (tinted by their colour).
+    fn transmittance(&self, o: Vec3, d: Vec3, eps: f32) -> Vec3 {
+        let mut o = o;
+        let mut tr = Vec3::ONE;
+        for _ in 0..8 {
+            let Some((i, t, ..)) = self.trace_tri(o, d, f32::INFINITY) else { return tr };
+            let m = self.tris[i].mesh as usize;
+            let f = self.finishes[m];
+            if f.transmission <= 0.0 {
+                return Vec3::ZERO;
+            }
+            // each surface crossed passes `transmission` of the light, coloured by the body
+            tr *= self.colors[m].lerp(Vec3::ONE, 0.5) * f.transmission.sqrt();
+            if tr.max_element() < 0.01 {
+                return Vec3::ZERO;
+            }
+            o += d * (t + eps);
+        }
+        tr
     }
 
     fn hit(&self, o: Vec3, d: Vec3, ground: bool, ground_color: Vec3) -> Option<Hit> {
         let mut best = self.trace_tri(o, d, f32::INFINITY).map(|(i, t, u, v)| {
             let tr = &self.tris[i];
             let mut n = (tr.na * (1.0 - u - v) + tr.nb * u + tr.nc * v).normalize_or_zero();
-            let gn = tr.e1.cross(tr.e2).normalize_or_zero();
+            let gn0 = tr.e1.cross(tr.e2).normalize_or_zero();
+            let back = gn0.dot(d) > 0.0;
             // facing the viewer
-            let gn = if gn.dot(d) > 0.0 { -gn } else { gn };
+            let gn = if back { -gn0 } else { gn0 };
+            if back {
+                n = -n;
+            }
             if n.dot(gn) <= 0.0 {
                 n = gn;
             }
-            Hit { t, n, color: self.colors[tr.mesh as usize] }
+            Hit { t, n, color: self.colors[tr.mesh as usize], finish: self.finishes[tr.mesh as usize], ground: false }
         });
         if ground && d.z < -1e-6 {
             let t = (self.ground_z - o.z) / d.z;
             let p = o + d * t;
             let far = self.extent * 40.0;
             if t > 0.0 && best.as_ref().is_none_or(|h| t < h.t) && (p.x * p.x + p.y * p.y).sqrt() < far + o.truncate().length() {
-                best = Some(Hit { t, n: Vec3::Z, color: ground_color });
+                best = Some(Hit { t, n: Vec3::Z, color: ground_color, finish: Finish::MATTE, ground: true });
             }
         }
         best
@@ -394,38 +449,79 @@ fn sun_sample(s: &Settings, r: &mut Rng) -> Vec3 {
     (s.sun + t * (rad * phi.cos()) + b * (rad * phi.sin())).normalize()
 }
 
+/// A direction around `r` spread by roughness (a cosine-power lobe).
+fn glossy_dir(r: Vec3, n: Vec3, rough: f32, rng: &mut Rng) -> Vec3 {
+    if rough < 0.01 {
+        return r;
+    }
+    let e = 2.0 / (rough * rough).max(1e-4) - 2.0;
+    let (u1, u2) = (rng.next(), rng.next());
+    let cos_t = u1.powf(1.0 / (e + 1.0));
+    let sin_t = (1.0 - cos_t * cos_t).max(0.0).sqrt();
+    let phi = std::f32::consts::TAU * u2;
+    let (t, b) = basis(r);
+    let d = (t * (sin_t * phi.cos()) + b * (sin_t * phi.sin()) + r * cos_t).normalize();
+    if d.dot(n) <= 0.0 { r } else { d }
+}
+
+/// Light arriving along a ray, `depth` bounces deep.
 fn shade(sc: &Scene, s: &Settings, o: Vec3, d: Vec3, r: &mut Rng) -> Vec3 {
+    radiance(sc, s, o, d, r, 0)
+}
+
+fn radiance(sc: &Scene, s: &Settings, o: Vec3, d: Vec3, r: &mut Rng, depth: u32) -> Vec3 {
     let Some(h) = sc.hit(o, d, s.ground, s.ground_color) else { return sky(s, d) };
     let p = o + d * h.t;
     let eps = sc.extent * 2e-5 + 1e-5;
     let po = p + h.n * eps;
-    // sun
+    let f = h.finish;
+    let deep = depth >= 3;
+    // sun, through any clear bodies on the way
     let l = sun_sample(s, r);
     let ndl = h.n.dot(l).max(0.0);
-    let direct = if ndl > 0.0 && !sc.occluded(po, l, f32::INFINITY) { ndl * s.sun_strength } else { 0.0 };
-    // sky and one bounce
-    let bd = cosine_dir(h.n, r);
-    let indirect = match sc.hit(po, bd, s.ground, s.ground_color) {
-        None => sky(s, bd),
-        Some(h2) => {
-            let p2 = po + bd * h2.t + h2.n * eps;
-            let l2 = sun_sample(s, r);
-            let lit = if h2.n.dot(l2) > 0.0 && !sc.occluded(p2, l2, f32::INFINITY) { h2.n.dot(l2) * s.sun_strength } else { 0.0 };
-            h2.color * (lit + 0.25) * 0.8
-        }
-    };
-    let mut c = h.color * (Vec3::splat(direct) + indirect);
-    // clear coat: Schlick reflectance of the sky (not on the ground)
-    if h.n != Vec3::Z || h.color != s.ground_color {
-        let cos = (-d).dot(h.n).clamp(0.0, 1.0);
-        let f = 0.04 + 0.96 * (1.0 - cos).powi(5);
-        let rd = d - h.n * 2.0 * d.dot(h.n);
-        let refl = if sc.occluded(po, rd, f32::INFINITY) { Vec3::splat(0.05) } else { sky(s, rd) };
-        // the sun's own highlight
-        let hl = (rd.dot(s.sun).max(0.0)).powf(400.0) * if direct > 0.0 { 6.0 } else { 0.0 };
-        c = c * (1.0 - f) + (refl + Vec3::splat(hl)) * f;
+    let sun = if ndl > 0.0 { sc.transmittance(po, l, eps) * (ndl * s.sun_strength) } else { Vec3::ZERO };
+    // diffuse: sky and one bounce (only from the first hit, to keep it quick)
+    let diffuse_w = (1.0 - f.metal) * (1.0 - f.transmission);
+    let mut c = Vec3::ZERO;
+    if diffuse_w > 0.0 {
+        let indirect = if deep {
+            Vec3::splat(0.25)
+        } else {
+            let bd = cosine_dir(h.n, r);
+            match sc.hit(po, bd, s.ground, s.ground_color) {
+                None => sky(s, bd),
+                Some(h2) => {
+                    let p2 = po + bd * h2.t + h2.n * eps;
+                    let l2 = sun_sample(s, r);
+                    let lit = if h2.n.dot(l2) > 0.0 { sc.transmittance(p2, l2, eps) * (h2.n.dot(l2) * s.sun_strength) } else { Vec3::ZERO };
+                    h2.color * (lit + Vec3::splat(0.25)) * 0.8
+                }
+            }
+        };
+        c += h.color * (sun + indirect) * diffuse_w;
     }
-    c
+    if h.ground {
+        return c;
+    }
+    // reflection: Schlick Fresnel, coloured for metal, blurred by roughness
+    let cos = (-d).dot(h.n).clamp(0.0, 1.0);
+    let f0 = Vec3::splat(0.04).lerp(h.color, f.metal);
+    let fres = f0 + (Vec3::ONE - f0) * (1.0 - cos).powi(5);
+    let rd = d - h.n * 2.0 * d.dot(h.n);
+    let gd = glossy_dir(rd, h.n, f.roughness, r);
+    let refl = if deep { sky(s, gd) * 0.5 } else { radiance(sc, s, po, gd, r, depth + 1) };
+    // the sun's own highlight, wider when rough
+    let shin = 2.0 / (f.roughness * f.roughness).max(2e-3);
+    let hl = (rd.dot(s.sun).max(0.0)).powf(shin) * (shin + 2.0) / 8.0 * sun.max_element().min(s.sun_strength) * 0.25;
+    let spec = (refl + Vec3::splat(hl)) * fres;
+    // clear bodies: what lies behind, tinted, where the light is not reflected
+    if f.transmission > 0.0 {
+        let through = if deep { sky(s, d) } else { radiance(sc, s, p - h.n * eps, d, r, depth + 1) };
+        let tint = h.color.lerp(Vec3::ONE, 0.5);
+        c += through * tint * f.transmission * (Vec3::ONE - fres);
+        return c + spec;
+    }
+    c * (Vec3::ONE - fres * (1.0 - f.metal)) + spec
 }
 
 fn tonemap(c: Vec3) -> [u8; 3] {
@@ -516,7 +612,7 @@ mod tests {
             }
             indices.extend([base, base + 1, base + 2, base, base + 2, base + 3]);
         }
-        Mesh { positions, indices, color: [0.7, 0.72, 0.78] }
+        Mesh { positions, indices, color: [0.7, 0.72, 0.78], finish: Finish::default() }
     }
 
     #[test]
@@ -564,6 +660,38 @@ mod tests {
         // deterministic
         assert_eq!(render(&meshes, &cam, &s, None), img);
         assert!(img.png().unwrap().starts_with(&[0x89, b'P', b'N', b'G']));
+    }
+
+    #[test]
+    fn clear_bodies_let_light_through_and_metal_tints_reflections() {
+        // a slab above the ground, lit from straight above: its shadow is dark when opaque
+        // and much lighter when it is glass
+        let slab = |finish| {
+            let mut m = cube(Vec3::new(0.0, 0.0, 30.0), 10.0);
+            m.finish = finish;
+            m
+        };
+        let floor = cube(Vec3::new(20.0, 20.0, -0.5), 1.0); // keeps the ground plane at z = -1
+        let cam = Camera { eye: Vec3::new(0.0, 0.0, 300.0), target: Vec3::ZERO, up: Vec3::Y, fov_y: 0.25, ortho_half_height: None };
+        let s = Settings { width: 64, height: 64, samples: 8, sun: Vec3::Z, sun_radius: 0.01, threads: 4, ..Default::default() };
+        // light reaching the ground straight under the slab, seen from the side
+        let under = |finish| {
+            let sc = Scene::new(&[slab(finish), floor.clone()]);
+            let o = Vec3::new(-100.0, 1.0, 20.0);
+            let d = (Vec3::new(1.0, 1.0, -1.0) - o).normalize();
+            let mut rng = Rng(77);
+            (0..400).map(|_| shade(&sc, &s, o, d, &mut rng)).sum::<Vec3>() / 400.0
+        };
+        let (glass, opaque) = (under(Finish::clear(0.95)), under(Finish::default()));
+        assert!(glass.length() > opaque.length() * 1.5, "glass {glass} opaque {opaque}");
+        // a gold mirror seen from above reflects a yellow sky; plastic of the same colour does
+        // not tint its reflection
+        let mut gold = cube(Vec3::ZERO, 40.0);
+        gold.color = [1.0, 0.75, 0.2];
+        gold.finish = Finish::metal(0.02);
+        let top = render(&[gold], &cam, &s, None);
+        let c = top.pixel(32, 32);
+        assert!(c[0] > c[2] + 30, "gold reflects warm: {c:?}");
     }
 
     #[test]

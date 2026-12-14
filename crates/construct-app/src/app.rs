@@ -263,6 +263,16 @@ impl App {
         app
     }
 
+    /// A body's colour (sRGB): the one picked for it, else its material's, else the palette's.
+    fn body_colour(&self, id: BodyId, index: usize) -> [f32; 3] {
+        self.doc
+            .body_appearance
+            .get(&id)
+            .copied()
+            .or_else(|| self.doc.body_materials.get(&id).and_then(|m| construct_io::material_look(m)).map(|l| l.0))
+            .unwrap_or(PALETTE[index % PALETTE.len()])
+    }
+
     fn info(&mut self, m: impl Into<String>) {
         self.log.push((m.into(), false));
     }
@@ -2186,7 +2196,7 @@ impl App {
             self.dialog.as_ref().map(|d| format!("{:?}", d.kind))
         )
         .hash(&mut h);
-        format!("{:?}", self.doc.body_appearance).hash(&mut h);
+        format!("{:?}{:?}", self.doc.body_appearance, self.doc.body_materials).hash(&mut h);
         let key = h.finish();
         if key == self.draw_key {
             return;
@@ -2216,12 +2226,7 @@ impl App {
                 if !b.visible {
                     continue;
                 }
-                let base = self
-                    .doc
-                    .body_appearance
-                    .get(&b.id)
-                    .copied()
-                    .unwrap_or(PALETTE[bi % PALETTE.len()]);
+                let base = self.body_colour(b.id, bi);
                 let face_col: Vec<[f32; 3]> = (0..b.mesh.faces.len())
                     .map(|fi| {
                         if self.sel_matches_face(b.id, &b.face_names[fi]) {
@@ -3868,10 +3873,7 @@ impl App {
                                 });
                             }
                         });
-                        let mut col =
-                            self.doc.body_appearance.get(b).copied().unwrap_or(
-                                PALETTE[self.body_index(*b).unwrap_or(0) % PALETTE.len()],
-                            );
+                        let mut col = self.body_colour(*b, self.body_index(*b).unwrap_or(0));
                         ui.horizontal(|ui| {
                             ui.label("Colour");
                             if ui.color_edit_button_rgb(&mut col).changed() {
@@ -5105,7 +5107,7 @@ impl App {
         let bodies: Vec<(BodyId, String, [f32; 3])> = self
             .scene
             .as_ref()
-            .map(|s| s.bodies.iter().map(|b| (b.id, b.name.clone(), self.doc.body_appearance.get(&b.id).copied().unwrap_or(PALETTE[(b.id.1 as usize) % PALETTE.len()]))).collect())
+            .map(|s| s.bodies.iter().enumerate().map(|(i, b)| (b.id, b.name.clone(), self.body_colour(b.id, i))).collect())
             .unwrap_or_default();
         if bodies.is_empty() {
             ui.label(RichText::new("No bodies yet.").weak());
@@ -5116,8 +5118,29 @@ impl App {
                     self.apply(Command::SetBodyColour { body: id, rgb });
                 }
                 ui.label(name);
+                let cur = self.doc.body_materials.get(&id).cloned().unwrap_or_default();
+                let mut pick = None;
+                egui::ComboBox::from_id_salt(("rt_mat", id))
+                    .width(130.0)
+                    .selected_text(if cur.is_empty() { "Plastic (default)" } else { cur.as_str() })
+                    .show_ui(ui, |ui| {
+                        if ui.selectable_label(cur.is_empty(), "Plastic (default)").clicked() {
+                            pick = Some(String::new());
+                        }
+                        for m in construct_model::material::LIBRARY {
+                            if ui.selectable_label(cur == m.name, m.name).clicked() {
+                                pick = Some(m.name.to_string());
+                            }
+                        }
+                    });
+                if let Some(m) = pick
+                    && m != cur
+                {
+                    self.apply(Command::SetBodyMaterial { body: id, material: m });
+                }
             });
         }
+        ui.label(RichText::new("The material sets the finish (metal, plastic, clear) and, until you pick a colour, the colour. It also sets mass and strength.").small().weak());
         ui.separator();
         ui.strong("Image");
         ui.label(RichText::new("Saves exactly what the viewport shows, at screen resolution.").small().weak());
@@ -5149,6 +5172,12 @@ impl App {
                 ui.selectable_value(&mut rt.quality, i, *l);
             }
         });
+        egui::CollapsingHeader::new("Light").default_open(false).show(ui, |ui| {
+            ui.add(egui::Slider::new(&mut rt.sun_az, -180.0..=180.0).text("Sun direction °"));
+            ui.add(egui::Slider::new(&mut rt.sun_el, 5.0..=90.0).text("Sun height °"));
+            ui.add(egui::Slider::new(&mut rt.sun_strength, 0.2..=4.0).text("Brightness"));
+            ui.checkbox(&mut rt.ground, "Ground and shadow");
+        });
         let busy = rt.job.is_some();
         if busy {
             let (done, rows) = rt.job.as_ref().map(|j| (j.progress.load(std::sync::atomic::Ordering::Relaxed), j.rows)).unwrap_or((0, 1));
@@ -5170,7 +5199,16 @@ impl App {
                 self.error("Nothing visible to render.".to_string());
             } else {
                 let (w, h) = RT_SIZES[rt.size].1;
-                let st = construct_render::Settings { width: w, height: h, samples: RT_QUALITY[rt.quality].1, ..Default::default() };
+                let (az, el) = (rt.sun_az.to_radians(), rt.sun_el.to_radians());
+                let st = construct_render::Settings {
+                    width: w,
+                    height: h,
+                    samples: RT_QUALITY[rt.quality].1,
+                    sun: glam::Vec3::new(el.cos() * az.cos(), el.cos() * az.sin(), el.sin()),
+                    sun_strength: rt.sun_strength,
+                    ground: rt.ground,
+                    ..Default::default()
+                };
                 let c = &self.cam;
                 let v = |d: glam::DVec3| glam::Vec3::new(d.x as f32, d.y as f32, d.z as f32);
                 let cam = construct_render::Camera {
@@ -6326,14 +6364,24 @@ fn eye_toggle(ui: &mut egui::Ui, on: &mut bool) -> egui::Response {
 const RT_SIZES: [(&str, (usize, usize)); 4] = [("800 × 500", (800, 500)), ("1280 × 800", (1280, 800)), ("1920 × 1080", (1920, 1080)), ("3840 × 2160", (3840, 2160))];
 const RT_QUALITY: [(&str, usize); 3] = [("Draft", 8), ("Good", 32), ("Final", 128)];
 
-#[derive(Default)]
 struct RayTrace {
     size: usize,
     quality: usize,
+    /// sun direction: degrees around Z from +X, and above the ground
+    sun_az: f32,
+    sun_el: f32,
+    sun_strength: f32,
+    ground: bool,
     job: Option<RayJob>,
     texture: Option<egui::TextureHandle>,
     image: Option<construct_render::Image>,
     secs: f64,
+}
+
+impl Default for RayTrace {
+    fn default() -> Self {
+        RayTrace { size: 0, quality: 0, sun_az: -127.0, sun_el: 50.0, sun_strength: 1.7, ground: true, job: None, texture: None, image: None, secs: 0.0 }
+    }
 }
 
 struct RayJob {

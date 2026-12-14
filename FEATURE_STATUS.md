@@ -12,9 +12,9 @@ Last updated 2026-12-14, Construct 0.1.0.
 
 ## Summary
 
-* Partially supported: 62
+* Partially supported: 63
 * Tested: 53
-* Not started: 48
+* Not started: 47
 * Implemented: 3
 * Unsupported: 3
 
@@ -165,7 +165,7 @@ Last updated 2026-12-14, Construct 0.1.0.
 | RN-01 | PBR viewport and appearances | 4 | Important | **Partially supported** | Lambert-shaded MSAA viewport with edges. No PBR materials or environment lighting. |
 | RN-02 | Path-traced local and in-canvas render | 4 | Advanced | **Partially supported** | Local CPU path tracer (construct-render): BVH, soft sun shadows, sky light with one bounce, clear coat, ground shadow catcher; Render workspace renders the current view on a background thread with progress; `construct render` CLI. Tests: BVH vs brute force, shadow side, determinism, progress. No progressive in-canvas render, no materials beyond colour, no GPU. |
 | RN-03 | Cloud render and turntable | 7 | Optional | **Unsupported** | No cloud service; local-first by design. |
-| RN-04 | Lights, decals, texture mapping, camera | 4 | Advanced | **Not started** |  |
+| RN-04 | Lights, decals, texture mapping, camera | 4 | Advanced | **Partially supported** | Sun direction/height/brightness and ground shadow in the Render workspace; renders use the current camera (perspective or orthographic); each library material has a finish (metal, plastic roughness, clear) and colour. Tests: clear bodies pass light, metal tints reflections, every library material has a look. No decals, textures, extra lights or depth of field. |
 | RN-05 | AI visualization | 7 | Optional | **Not started** |  |
 
 ## Animation

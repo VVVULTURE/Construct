@@ -871,15 +871,59 @@ pub const BODY_PALETTE: [[f32; 3]; 6] = [
     [0.56, 0.70, 0.72],
 ];
 
+/// How a library material looks: its usual colour (sRGB) and finish.
+pub fn material_look(name: &str) -> Option<([f32; 3], construct_render::Finish)> {
+    use construct_render::Finish;
+    let plastic = |r: f32| Finish { metal: 0.0, roughness: r, transmission: 0.0 };
+    Some(match name {
+        "Steel" => ([0.56, 0.57, 0.58], Finish::metal(0.3)),
+        "Stainless steel 304" => ([0.66, 0.66, 0.67], Finish::metal(0.15)),
+        "Aluminium 6061" | "Aluminium 7075" => ([0.82, 0.83, 0.85], Finish::metal(0.25)),
+        "Titanium Ti-6Al-4V" => ([0.54, 0.52, 0.50], Finish::metal(0.3)),
+        "Brass" => ([0.88, 0.72, 0.38], Finish::metal(0.15)),
+        "Copper" => ([0.93, 0.58, 0.44], Finish::metal(0.15)),
+        "Cast iron" => ([0.35, 0.35, 0.36], Finish::metal(0.6)),
+        "PLA" => ([0.90, 0.90, 0.88], plastic(0.4)),
+        "PETG" => ([0.80, 0.86, 0.90], plastic(0.2)),
+        "ABS" => ([0.22, 0.22, 0.24], plastic(0.45)),
+        "Nylon PA12" => ([0.84, 0.83, 0.80], plastic(0.7)),
+        "Polycarbonate" => ([0.92, 0.95, 0.97], Finish::clear(0.85)),
+        "Acetal (POM)" => ([0.93, 0.93, 0.91], plastic(0.35)),
+        "HDPE" => ([0.92, 0.92, 0.90], plastic(0.5)),
+        "Acrylic (PMMA)" => ([0.94, 0.97, 0.98], Finish::clear(0.92)),
+        "TPU" => ([0.18, 0.18, 0.20], plastic(0.75)),
+        "Resin (standard SLA)" => ([0.62, 0.64, 0.66], plastic(0.2)),
+        "Oak" => ([0.56, 0.43, 0.31], plastic(0.7)),
+        "Plywood" => ([0.72, 0.62, 0.47], plastic(0.8)),
+        "Glass" => ([0.86, 0.95, 0.93], Finish::clear(0.9)),
+        "Concrete" => ([0.62, 0.61, 0.58], Finish::MATTE),
+        "Rubber" => ([0.12, 0.12, 0.13], Finish::MATTE),
+        _ => return None,
+    })
+}
+
 /// The visible bodies of a scene as render meshes, in their appearance colours.
 pub fn render_meshes(scene: &construct_model::engine::Scene, doc: &Document) -> Vec<construct_render::Mesh> {
     scene
         .bodies
         .iter()
-        .filter(|b| b.visible && !b.mesh.indices.is_empty())
-        .map(|b| {
-            let srgb = doc.body_appearance.get(&b.id).copied().unwrap_or(BODY_PALETTE[(b.id.1 as usize) % BODY_PALETTE.len()]);
-            construct_render::Mesh { positions: b.mesh.positions.clone(), indices: b.mesh.indices.clone(), color: srgb.map(|c| c.clamp(0.0, 1.0).powf(2.2)) }
+        .enumerate()
+        .filter(|(_, b)| b.visible && !b.mesh.indices.is_empty())
+        .map(|(i, b)| {
+            let look = doc.body_materials.get(&b.id).and_then(|m| material_look(m));
+            // an explicit colour wins; otherwise the material's own, otherwise the palette
+            let srgb = doc
+                .body_appearance
+                .get(&b.id)
+                .copied()
+                .or(look.map(|l| l.0))
+                .unwrap_or(BODY_PALETTE[i % BODY_PALETTE.len()]);
+            construct_render::Mesh {
+                positions: b.mesh.positions.clone(),
+                indices: b.mesh.indices.clone(),
+                color: srgb.map(|c| c.clamp(0.0, 1.0).powf(2.2)),
+                finish: look.map(|l| l.1).unwrap_or_default(),
+            }
         })
         .collect()
 }
@@ -903,4 +947,15 @@ pub fn render_view(scene: &construct_model::engine::Scene, doc: &Document, view:
     };
     let cam = construct_render::Camera::fit(&meshes, yaw, pitch);
     Ok(construct_render::render(&meshes, &cam, settings, None))
+}
+
+#[cfg(test)]
+mod look_tests {
+    /// Every library material has a render look, so a material never renders as the default grey.
+    #[test]
+    fn every_library_material_has_a_look() {
+        for m in construct_model::material::LIBRARY {
+            assert!(super::material_look(m.name).is_some(), "{}", m.name);
+        }
+    }
 }
