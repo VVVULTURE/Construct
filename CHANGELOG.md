@@ -20,6 +20,10 @@ Every push to `main` publishes a GitHub Release, versioned `<crate version>.<bui
 * Pipe (solid or hollow) and Rib.
 * Physical materials (23 with densities): mass and inertia tensor in the inspector.
 
+* New interface: a workspace switcher (Design, Surface, Sheet Metal, Mesh, Simulation, Manufacture, Render, Drawing) that picks the whole toolbar; tools grouped in dropdowns (CREATE, MODIFY, ASSEMBLE, CONSTRUCT, INSPECT, INSERT…) with the common ones pinned above them; pin or unpin any tool, or take it out of its menu (Customize), saved between sessions. Hand-drawn icons, a calmer dark theme, studio gradient backgrounds. The toolbar wraps instead of running off the window.
+* Sketches stay visible after you finish them (show/hide each in the browser, or all from View).
+* Sketch snapping: endpoints, midpoints, centres, quadrants, intersections, points on curves, the origin, alignment with existing points (dashed guides), angle steps and a zoom-aware grid, each with a Fusion-style marker; snaps become constraints (midpoint, on curve, coincident) so they hold through edits. Alt places freely.
+* Render workspace: body colours, backgrounds, save the viewport as a PNG. Simulation and Manufacture workspaces hold the studies and toolpaths.
 * Mesh to B-Rep: a closed mesh becomes a real solid with a flat face per triangle, or with faces on one plane merged, ready for booleans and fillets (app tool, MCP).
 * Derive: bring the bodies of another Construct design into this one as an embedded, recomputed copy (exact B-rep through STEP), all or by name, nested derives allowed, refreshed from the source with `construct derive <host> --update` (CLI, app File menu).
 * Sheet metal Edge Flange: a bent flange of given length along a straight edge of a flat sheet (app tool, MCP); unfolds to the full flat length.

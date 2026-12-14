@@ -1,0 +1,357 @@
+//! Workspaces (Design, Surface, Sheet Metal, Mesh, Simulation, Manufacture, Render, Drawing),
+//! the tool catalogue, each workspace's dropdown groups and default toolbar, and the user's
+//! saved toolbar/menu choices and snap settings.
+
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::PathBuf;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+pub enum Space {
+    Design,
+    Surface,
+    SheetMetal,
+    Mesh,
+    Simulation,
+    Manufacture,
+    Render,
+    Drawing,
+}
+
+impl Space {
+    pub const ALL: [Space; 8] = [
+        Space::Design,
+        Space::Surface,
+        Space::SheetMetal,
+        Space::Mesh,
+        Space::Simulation,
+        Space::Manufacture,
+        Space::Render,
+        Space::Drawing,
+    ];
+    pub fn label(self) -> &'static str {
+        match self {
+            Space::Design => "DESIGN",
+            Space::Surface => "SURFACE",
+            Space::SheetMetal => "SHEET METAL",
+            Space::Mesh => "MESH",
+            Space::Simulation => "SIMULATION",
+            Space::Manufacture => "MANUFACTURE",
+            Space::Render => "RENDER",
+            Space::Drawing => "DRAWING",
+        }
+    }
+    pub fn blurb(self) -> &'static str {
+        match self {
+            Space::Design => "Parametric solid modelling",
+            Space::Surface => "Surfaces, patches and stitching",
+            Space::SheetMetal => "Flanges, bends and flat patterns",
+            Space::Mesh => "Repair and convert imported meshes",
+            Space::Simulation => "Stress, thermal, interference",
+            Space::Manufacture => "3D printing and CNC toolpaths",
+            Space::Render => "Appearance and images",
+            Space::Drawing => "2D drawings from the model",
+        }
+    }
+    pub fn key(self) -> &'static str {
+        match self {
+            Space::Design => "design",
+            Space::Surface => "surface",
+            Space::SheetMetal => "sheetmetal",
+            Space::Mesh => "mesh",
+            Space::Simulation => "simulation",
+            Space::Manufacture => "manufacture",
+            Space::Render => "render",
+            Space::Drawing => "drawing",
+        }
+    }
+}
+
+pub struct ToolDef {
+    pub key: &'static str,
+    pub label: &'static str,
+    pub tip: &'static str,
+}
+
+/// Every command a toolbar or dropdown can hold.
+pub const TOOLS: &[ToolDef] = &[
+    ToolDef { key: "sketch", label: "Sketch", tip: "Create a sketch on a plane or planar face (S)" },
+    ToolDef { key: "extrude", label: "Extrude", tip: "Extrude sketch profiles (E)" },
+    ToolDef { key: "revolve", label: "Revolve", tip: "Revolve sketch profiles about an axis" },
+    ToolDef { key: "sweep", label: "Sweep", tip: "Sweep a profile along a path" },
+    ToolDef { key: "loft", label: "Loft", tip: "Solid through profiles" },
+    ToolDef { key: "rib", label: "Rib", tip: "Wall from an open sketch chain" },
+    ToolDef { key: "hole", label: "Hole", tip: "Holes at sketch points" },
+    ToolDef { key: "thread", label: "Thread", tip: "Modelled metric thread" },
+    ToolDef { key: "coil", label: "Coil", tip: "Helical sweep" },
+    ToolDef { key: "pipe", label: "Pipe", tip: "Tube along a path" },
+    ToolDef { key: "box", label: "Box", tip: "Box primitive" },
+    ToolDef { key: "cylinder", label: "Cylinder", tip: "Cylinder primitive" },
+    ToolDef { key: "sphere", label: "Sphere", tip: "Sphere primitive" },
+    ToolDef { key: "cone", label: "Cone", tip: "Cone primitive" },
+    ToolDef { key: "torus", label: "Torus", tip: "Torus primitive" },
+    ToolDef { key: "text", label: "Text", tip: "Emboss or engrave text" },
+    ToolDef { key: "pattern", label: "Pattern", tip: "Linear or circular pattern of bodies" },
+    ToolDef { key: "mirror", label: "Mirror", tip: "Mirror bodies across a plane" },
+    ToolDef { key: "featpattern", label: "Feature Pattern", tip: "Repeat what a feature did (a cut, boss or hole) along a pattern" },
+    ToolDef { key: "featmirror", label: "Feature Mirror", tip: "Mirror what a feature did across a plane" },
+    ToolDef { key: "thicken", label: "Thicken", tip: "Thicken faces into a solid" },
+    ToolDef { key: "presspull", label: "Press Pull", tip: "Offset faces" },
+    ToolDef { key: "fillet", label: "Fillet", tip: "Round edges (F)" },
+    ToolDef { key: "chamfer", label: "Chamfer", tip: "Bevel edges" },
+    ToolDef { key: "shell", label: "Shell", tip: "Hollow a body" },
+    ToolDef { key: "draft", label: "Draft", tip: "Tilt faces" },
+    ToolDef { key: "scale", label: "Scale", tip: "Scale bodies" },
+    ToolDef { key: "combine", label: "Combine", tip: "Join, cut or intersect bodies" },
+    ToolDef { key: "split", label: "Split Body", tip: "Split a body with a plane" },
+    ToolDef { key: "offsetbody", label: "Offset Body", tip: "Grow or shrink a whole body" },
+    ToolDef { key: "deleteface", label: "Delete Face", tip: "Remove and heal faces" },
+    ToolDef { key: "move", label: "Move/Copy", tip: "Move or rotate bodies" },
+    ToolDef { key: "params", label: "Parameters", tip: "Change the named parameters and configurations" },
+    ToolDef { key: "joint", label: "Joint", tip: "Join a body to another by faces or circular edges" },
+    ToolDef { key: "constrain", label: "Constrain", tip: "Place a body by mate/flush/concentric/angle constraints" },
+    ToolDef { key: "plane", label: "Offset Plane", tip: "Construction plane offset from a plane or face" },
+    ToolDef { key: "plane_angle", label: "Plane at Angle", tip: "Plane through an axis at an angle" },
+    ToolDef { key: "plane_3pt", label: "Plane 3 Points", tip: "Plane through three points" },
+    ToolDef { key: "midplane", label: "Midplane", tip: "Plane halfway between two faces/planes" },
+    ToolDef { key: "axis", label: "Axis", tip: "Construction axis" },
+    ToolDef { key: "measure", label: "Measure", tip: "Distance between two picked points" },
+    ToolDef { key: "import", label: "Import", tip: "Import STEP / IGES / STL / OBJ / 3MF" },
+    ToolDef { key: "derive", label: "Derive", tip: "Bring the bodies of another Construct design" },
+    ToolDef { key: "import_sketch", label: "DXF/SVG", tip: "Import a DXF or SVG as a sketch" },
+    ToolDef { key: "surf_extrude", label: "Extrude", tip: "Surface from sketch curves" },
+    ToolDef { key: "surf_revolve", label: "Revolve", tip: "Surface turned from sketch curves" },
+    ToolDef { key: "surf_loft", label: "Loft", tip: "Surface through sketch curve sections" },
+    ToolDef { key: "surf_sweep", label: "Sweep", tip: "Surface from a curve swept along a path" },
+    ToolDef { key: "patch", label: "Patch", tip: "Flat surface filling a profile" },
+    ToolDef { key: "boundary_patch", label: "Boundary Fill", tip: "Surface filling a loop of edges" },
+    ToolDef { key: "trim", label: "Trim", tip: "Cut a surface back with a plane or body" },
+    ToolDef { key: "stitch", label: "Stitch", tip: "Sew surfaces; closed ones become solids" },
+    ToolDef { key: "unstitch", label: "Unstitch", tip: "Break a body into its faces" },
+    ToolDef { key: "reverse", label: "Reverse Normal", tip: "Flip a surface's normals" },
+    ToolDef { key: "flange", label: "Flange", tip: "Sheet metal contour flange" },
+    ToolDef { key: "edge_flange", label: "Edge Flange", tip: "A bent flange along a straight edge" },
+    ToolDef { key: "bend", label: "Bend", tip: "Bend a flat sheet along a sketch line" },
+    ToolDef { key: "unfold", label: "Unfold", tip: "Flat pattern" },
+    ToolDef { key: "meshedit", label: "Mesh Edit", tip: "Repair, fill holes, smooth or reduce a mesh" },
+    ToolDef { key: "mesh2brep", label: "Mesh to B-Rep", tip: "Turn a closed mesh into a solid" },
+    ToolDef { key: "stress", label: "Static Stress", tip: "Linear static stress study" },
+    ToolDef { key: "thermal", label: "Thermal", tip: "Steady thermal study" },
+    ToolDef { key: "interference", label: "Interference", tip: "Find bodies that overlap or come too close" },
+    ToolDef { key: "print", label: "3D Print", tip: "Check, orient and slice for FFF printing" },
+    ToolDef { key: "mill", label: "Milling", tip: "2.5D milling toolpaths and G-code" },
+    ToolDef { key: "appearance", label: "Appearance", tip: "Body colours" },
+    ToolDef { key: "scene", label: "Scene", tip: "Background, edges and lighting look" },
+    ToolDef { key: "capture", label: "Capture Image", tip: "Save the viewport as a PNG image" },
+    ToolDef { key: "export_drawing", label: "Drawing", tip: "Export a drawing (SVG / DXF / PDF)" },
+    ToolDef { key: "export_exploded", label: "Exploded", tip: "Export an exploded isometric drawing" },
+    ToolDef { key: "fit", label: "Fit", tip: "Fit the model in the view (F)" },
+];
+
+pub fn tool(key: &str) -> Option<&'static ToolDef> {
+    TOOLS.iter().find(|t| t.key == key)
+}
+
+pub type Groups = &'static [(&'static str, &'static [&'static str])];
+
+/// The dropdown groups of a workspace, left to right.
+pub fn groups(space: Space) -> Groups {
+    match space {
+        Space::Design => &[
+            ("CREATE", &["sketch", "extrude", "revolve", "sweep", "loft", "rib", "hole", "thread", "coil", "pipe", "box", "cylinder", "sphere", "cone", "torus", "text", "pattern", "mirror", "featpattern", "featmirror", "thicken"]),
+            ("MODIFY", &["presspull", "fillet", "chamfer", "shell", "draft", "scale", "combine", "split", "offsetbody", "deleteface", "move", "params"]),
+            ("ASSEMBLE", &["joint", "constrain"]),
+            ("CONSTRUCT", &["plane", "plane_angle", "plane_3pt", "midplane", "axis"]),
+            ("INSPECT", &["measure", "interference"]),
+            ("INSERT", &["import", "derive", "import_sketch"]),
+        ],
+        Space::Surface => &[
+            ("CREATE", &["sketch", "surf_extrude", "surf_revolve", "surf_loft", "surf_sweep", "patch", "boundary_patch", "thicken"]),
+            ("MODIFY", &["trim", "stitch", "unstitch", "reverse", "split", "move", "scale"]),
+            ("CONSTRUCT", &["plane", "plane_angle", "plane_3pt", "midplane", "axis"]),
+            ("INSPECT", &["measure"]),
+            ("INSERT", &["import", "import_sketch"]),
+        ],
+        Space::SheetMetal => &[
+            ("CREATE", &["sketch", "flange", "edge_flange", "bend", "extrude", "hole"]),
+            ("MODIFY", &["unfold", "fillet", "chamfer", "combine", "move", "params"]),
+            ("CONSTRUCT", &["plane", "plane_angle", "midplane", "axis"]),
+            ("INSPECT", &["measure"]),
+        ],
+        Space::Mesh => &[
+            ("PREPARE", &["import", "meshedit"]),
+            ("MODIFY", &["mesh2brep", "move", "scale", "combine"]),
+            ("INSPECT", &["measure"]),
+        ],
+        Space::Simulation => &[("STUDIES", &["stress", "thermal", "interference"]), ("INSPECT", &["measure"])],
+        Space::Manufacture => &[("ADDITIVE", &["print"]), ("MILLING", &["mill"]), ("INSPECT", &["measure"])],
+        Space::Render => &[("SETUP", &["appearance", "scene"]), ("RENDER", &["capture"])],
+        Space::Drawing => &[("EXPORT", &["export_drawing", "export_exploded"])],
+    }
+}
+
+/// The tools shown on a workspace's toolbar out of the box.
+pub fn default_bar(space: Space) -> &'static [&'static str] {
+    match space {
+        Space::Design => &["sketch", "extrude", "revolve", "hole", "box", "presspull", "fillet", "chamfer", "shell", "combine", "move", "joint", "plane", "measure", "import"],
+        Space::Surface => &["sketch", "surf_extrude", "surf_revolve", "surf_loft", "patch", "trim", "stitch", "plane", "measure"],
+        Space::SheetMetal => &["sketch", "flange", "edge_flange", "bend", "unfold", "plane", "measure"],
+        Space::Mesh => &["import", "meshedit", "mesh2brep", "measure"],
+        Space::Simulation => &["stress", "thermal", "interference", "measure"],
+        Space::Manufacture => &["print", "mill", "measure"],
+        Space::Render => &["appearance", "scene", "capture"],
+        Space::Drawing => &["export_drawing", "export_exploded"],
+    }
+}
+
+/// The user's choices, saved between sessions.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct UiSettings {
+    pub space: Space,
+    /// Per workspace key: the tools on its toolbar (absent: the defaults).
+    pub bars: BTreeMap<String, Vec<String>>,
+    /// Per workspace key: tools taken out of its dropdowns.
+    pub hidden: BTreeMap<String, BTreeSet<String>>,
+    pub snap_objects: bool,
+    pub snap_grid: bool,
+    pub snap_angle: bool,
+    pub snap_align: bool,
+    pub angle_step: f64,
+    pub sketch_grid: bool,
+    /// Viewport background: 0 dark gradient, 1 light gradient, 2 flat.
+    pub background: u8,
+    pub icon_labels: bool,
+}
+
+impl Default for UiSettings {
+    fn default() -> Self {
+        UiSettings {
+            space: Space::Design,
+            bars: BTreeMap::new(),
+            hidden: BTreeMap::new(),
+            snap_objects: true,
+            snap_grid: true,
+            snap_angle: true,
+            snap_align: true,
+            angle_step: 15.0,
+            sketch_grid: true,
+            background: 0,
+            icon_labels: true,
+        }
+    }
+}
+
+impl UiSettings {
+    pub fn path() -> Option<PathBuf> {
+        let base = if cfg!(windows) {
+            std::env::var_os("APPDATA").map(PathBuf::from)
+        } else {
+            std::env::var_os("XDG_CONFIG_HOME")
+                .map(PathBuf::from)
+                .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))
+        }?;
+        Some(base.join("Construct").join("ui.json"))
+    }
+
+    pub fn load() -> Self {
+        Self::path()
+            .and_then(|p| std::fs::read(p).ok())
+            .and_then(|b| serde_json::from_slice(&b).ok())
+            .unwrap_or_default()
+    }
+
+    pub fn save(&self) -> Result<(), String> {
+        let p = Self::path().ok_or("no settings folder")?;
+        if let Some(d) = p.parent() {
+            std::fs::create_dir_all(d).map_err(|e| e.to_string())?;
+        }
+        // write then rename, so a crash never leaves half a file
+        let tmp = p.with_extension("json.tmp");
+        std::fs::write(&tmp, serde_json::to_vec_pretty(self).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
+        std::fs::rename(&tmp, &p).map_err(|e| e.to_string())
+    }
+
+    pub fn bar(&self, space: Space) -> Vec<String> {
+        self.bars
+            .get(space.key())
+            .cloned()
+            .unwrap_or_else(|| default_bar(space).iter().map(|s| s.to_string()).collect())
+    }
+
+    pub fn on_bar(&self, space: Space, key: &str) -> bool {
+        self.bar(space).iter().any(|k| k == key)
+    }
+
+    pub fn set_on_bar(&mut self, space: Space, key: &str, on: bool) {
+        let mut bar = self.bar(space);
+        bar.retain(|k| k != key);
+        if on {
+            // keep the dropdown order so pinned tools sit where they belong
+            let order: Vec<&str> = groups(space).iter().flat_map(|(_, t)| t.iter().copied()).collect();
+            let pos = order.iter().position(|k| *k == key).unwrap_or(usize::MAX);
+            let at = bar.iter().position(|k| order.iter().position(|o| o == k).unwrap_or(usize::MAX) > pos).unwrap_or(bar.len());
+            bar.insert(at, key.to_string());
+        }
+        self.bars.insert(space.key().into(), bar);
+    }
+
+    pub fn in_menu(&self, space: Space, key: &str) -> bool {
+        !self.hidden.get(space.key()).is_some_and(|h| h.contains(key))
+    }
+
+    pub fn set_in_menu(&mut self, space: Space, key: &str, on: bool) {
+        let h = self.hidden.entry(space.key().into()).or_default();
+        if on {
+            h.remove(key);
+        } else {
+            h.insert(key.into());
+        }
+    }
+
+    pub fn reset(&mut self, space: Space) {
+        self.bars.remove(space.key());
+        self.hidden.remove(space.key());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_listed_tool_is_in_the_catalogue() {
+        for sp in Space::ALL {
+            for (_, tools) in groups(sp) {
+                for k in *tools {
+                    assert!(tool(k).is_some(), "{k} in {sp:?}");
+                }
+            }
+            for k in default_bar(sp) {
+                assert!(tool(k).is_some(), "{k}");
+                assert!(groups(sp).iter().any(|(_, t)| t.contains(k)), "{k} on the {sp:?} bar but in none of its menus");
+            }
+        }
+    }
+
+    #[test]
+    fn pinning_keeps_menu_order_and_round_trips() {
+        let mut s = UiSettings::default();
+        assert!(s.on_bar(Space::Design, "fillet"));
+        s.set_on_bar(Space::Design, "fillet", false);
+        assert!(!s.on_bar(Space::Design, "fillet"));
+        s.set_on_bar(Space::Design, "loft", true);
+        let bar = s.bar(Space::Design);
+        let i = |k: &str| bar.iter().position(|x| x == k).unwrap();
+        assert!(i("revolve") < i("loft") && i("loft") < i("hole"), "{bar:?}");
+        s.set_in_menu(Space::Design, "torus", false);
+        let back: UiSettings = serde_json::from_slice(&serde_json::to_vec(&s).unwrap()).unwrap();
+        assert!(!back.in_menu(Space::Design, "torus") && back.in_menu(Space::Design, "box"));
+        assert_eq!(back.bar(Space::Design), bar);
+        let mut r = back.clone();
+        r.reset(Space::Design);
+        assert!(r.on_bar(Space::Design, "fillet") && r.in_menu(Space::Design, "torus"));
+        // other workspaces are untouched
+        assert_eq!(back.bar(Space::Surface), UiSettings::default().bar(Space::Surface));
+    }
+}

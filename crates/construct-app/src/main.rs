@@ -5,9 +5,11 @@
 mod app;
 mod camera;
 mod gpu;
+mod icons;
 mod pick;
 mod sketcher;
 mod worker;
+mod workspace;
 
 fn main() -> eframe::Result {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -27,6 +29,12 @@ fn main() -> eframe::Result {
         tool: flag("--tool"),
         make: args.iter().any(|a| a == "--make"),
         select_body: args.iter().any(|a| a == "--select-body"),
+        hover: flag("--hover").and_then(|v| {
+            let (x, y) = v.split_once(',')?;
+            Some(egui::pos2(x.parse().ok()?, y.parse().ok()?))
+        }),
+        sketch_tool: flag("--sketch-tool"),
+        space: flag("--workspace"),
         requested: false,
         image: Default::default(),
     });
@@ -37,6 +45,8 @@ fn main() -> eframe::Result {
                 .with_app_id("construct-app")
                 .with_inner_size([1400.0, 900.0])
                 .with_min_inner_size([900.0, 600.0]);
+            // a scripted screenshot renders off to the side, out of the way
+            let vb = if args.iter().any(|a| a == "--screenshot") { vb.with_position([-3000.0, 0.0]).with_taskbar(false) } else { vb };
             match window_icon() {
                 Some(i) => vb.with_icon(i),
                 None => vb,
@@ -52,6 +62,10 @@ fn main() -> eframe::Result {
         options,
         Box::new(move |cc| {
             let mut a = app::App::new(cc, open);
+            if shot.is_some() {
+                // scripted shots use the stock layout, never the user's saved one
+                a.ui_cfg = Default::default();
+            }
             a.shot = shot;
             Ok(Box::new(a))
         }),

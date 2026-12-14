@@ -61,6 +61,10 @@ pub enum Command {
         body: BodyId,
         visible: bool,
     },
+    SetSketchVisible {
+        sketch: FeatureId,
+        visible: bool,
+    },
     RenameBody {
         body: BodyId,
         name: String,
@@ -304,6 +308,13 @@ impl Command {
                 }
                 doc.rollback = at.filter(|a| *a < doc.features.len());
             }
+            Command::SetSketchVisible { sketch, visible } => {
+                if *visible {
+                    doc.hidden_sketches.remove(sketch);
+                } else {
+                    doc.hidden_sketches.insert(*sketch);
+                }
+            }
             Command::SetBodyVisible { body, visible } => {
                 if *visible {
                     doc.hidden_bodies.remove(body);
@@ -450,6 +461,7 @@ impl Command {
             Command::MoveFeature { .. } => "Reorder".into(),
             Command::SetRollback { .. } => "Move rollback marker".into(),
             Command::SetBodyVisible { .. } => "Show/hide body".into(),
+            Command::SetSketchVisible { .. } => "Show/hide sketch".into(),
             Command::RenameBody { .. } => "Rename body".into(),
             Command::SetBodyColour { .. } => "Body colour".into(),
             Command::SetBodyMaterial { .. } => "Body material".into(),

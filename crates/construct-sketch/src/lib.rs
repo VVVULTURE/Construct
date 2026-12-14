@@ -9,6 +9,7 @@ pub mod profile;
 pub mod solve;
 pub mod tools;
 pub mod import;
+pub mod snap;
 
 use serde::{Deserialize, Serialize};
 

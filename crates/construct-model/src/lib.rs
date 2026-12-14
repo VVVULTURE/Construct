@@ -1353,6 +1353,9 @@ pub struct Document {
     pub next_feature: u32,
     #[serde(default)]
     pub hidden_bodies: BTreeSet<BodyId>,
+    /// Sketches not drawn in the viewport.
+    #[serde(default)]
+    pub hidden_sketches: BTreeSet<FeatureId>,
     #[serde(default, with = "body_map")]
     pub body_names: BTreeMap<BodyId, String>,
     #[serde(default, with = "body_map")]
@@ -1392,6 +1395,7 @@ impl Default for Document {
             rollback: None,
             next_feature: 1,
             hidden_bodies: BTreeSet::new(),
+            hidden_sketches: BTreeSet::new(),
             body_names: BTreeMap::new(),
             body_appearance: BTreeMap::new(),
             body_materials: BTreeMap::new(),

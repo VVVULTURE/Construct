@@ -1,0 +1,578 @@
+//! Hand-drawn vector icons for the toolbar, the dropdowns and the workspace switcher.
+//! Each is drawn on a unit square (0,0 top-left .. 1,1 bottom-right) with a small set of
+//! pens: shaded solids in cool greys, new geometry in blue, actions in orange.
+
+use egui::{Color32, Painter, Pos2, Rect, Shape, Stroke};
+
+pub const INK: Color32 = Color32::from_rgb(208, 214, 224);
+pub const BLUE: Color32 = Color32::from_rgb(70, 165, 255);
+pub const ORANGE: Color32 = Color32::from_rgb(255, 160, 64);
+const TOP: Color32 = Color32::from_rgb(178, 190, 208);
+const FRONT: Color32 = Color32::from_rgb(132, 146, 168);
+const SIDE: Color32 = Color32::from_rgb(98, 110, 132);
+const EDGE: Color32 = Color32::from_rgb(34, 38, 46);
+const RED: Color32 = Color32::from_rgb(235, 80, 70);
+const GREEN: Color32 = Color32::from_rgb(90, 200, 120);
+
+struct Pen<'a> {
+    p: &'a Painter,
+    r: Rect,
+    w: f32,
+}
+
+impl Pen<'_> {
+    fn pt(&self, x: f32, y: f32) -> Pos2 {
+        Pos2::new(self.r.min.x + x * self.r.width(), self.r.min.y + y * self.r.height())
+    }
+    fn pts(&self, v: &[(f32, f32)]) -> Vec<Pos2> {
+        v.iter().map(|(x, y)| self.pt(*x, *y)).collect()
+    }
+    fn line(&self, v: &[(f32, f32)], c: Color32) {
+        self.p.add(Shape::line(self.pts(v), Stroke::new(self.w, c)));
+    }
+    fn thin(&self, v: &[(f32, f32)], c: Color32) {
+        self.p.add(Shape::line(self.pts(v), Stroke::new(self.w * 0.7, c)));
+    }
+    fn closed(&self, v: &[(f32, f32)], c: Color32) {
+        self.p.add(Shape::closed_line(self.pts(v), Stroke::new(self.w, c)));
+    }
+    fn fill(&self, v: &[(f32, f32)], f: Color32) {
+        self.p.add(Shape::convex_polygon(self.pts(v), f, Stroke::new(self.w * 0.6, EDGE)));
+    }
+    fn fill_plain(&self, v: &[(f32, f32)], f: Color32) {
+        self.p.add(Shape::convex_polygon(self.pts(v), f, Stroke::NONE));
+    }
+    fn dashed(&self, a: (f32, f32), b: (f32, f32), c: Color32) {
+        let n = 6;
+        for i in (0..n).step_by(2) {
+            let t0 = i as f32 / n as f32;
+            let t1 = (i + 1) as f32 / n as f32;
+            self.thin(&[(a.0 + (b.0 - a.0) * t0, a.1 + (b.1 - a.1) * t0), (a.0 + (b.0 - a.0) * t1, a.1 + (b.1 - a.1) * t1)], c);
+        }
+    }
+    fn circle(&self, x: f32, y: f32, rad: f32, fill: Option<Color32>, c: Color32) {
+        let r = rad * self.r.width();
+        match fill {
+            Some(f) => self.p.circle(self.pt(x, y), r, f, Stroke::new(self.w * 0.7, c)),
+            None => self.p.circle_stroke(self.pt(x, y), r, Stroke::new(self.w, c)),
+        };
+    }
+    fn ellipse_pts(&self, x: f32, y: f32, rx: f32, ry: f32, a0: f32, a1: f32) -> Vec<(f32, f32)> {
+        let n = 28;
+        (0..=n)
+            .map(|i| {
+                let t = (a0 + (a1 - a0) * i as f32 / n as f32).to_radians();
+                (x + rx * t.cos(), y + ry * t.sin())
+            })
+            .collect()
+    }
+    fn ellipse(&self, x: f32, y: f32, rx: f32, ry: f32, c: Color32) {
+        self.closed(&self.ellipse_pts(x, y, rx, ry, 0.0, 360.0), c);
+    }
+    fn arc(&self, x: f32, y: f32, rx: f32, ry: f32, a0: f32, a1: f32, c: Color32) {
+        self.line(&self.ellipse_pts(x, y, rx, ry, a0, a1), c);
+    }
+    fn arrow(&self, a: (f32, f32), b: (f32, f32), c: Color32) {
+        self.line(&[a, b], c);
+        let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+        let l = (dx * dx + dy * dy).sqrt().max(1e-6);
+        let (ux, uy) = (dx / l, dy / l);
+        let h = 0.13;
+        self.p.add(Shape::convex_polygon(
+            self.pts(&[b, (b.0 - ux * h - uy * h * 0.6, b.1 - uy * h + ux * h * 0.6), (b.0 - ux * h + uy * h * 0.6, b.1 - uy * h - ux * h * 0.6)]),
+            c,
+            Stroke::NONE,
+        ));
+    }
+    /// A shaded box seen from above-right: front face at (x, y+d)..(x+s, y+d+h).
+    fn cube(&self, x: f32, y: f32, s: f32, h: f32) {
+        let d = s * 0.38;
+        self.fill(&[(x, y + d), (x + d, y), (x + s + d, y), (x + s, y + d)], TOP);
+        self.fill(&[(x + s, y + d), (x + s + d, y), (x + s + d, y + h), (x + s, y + d + h)], SIDE);
+        self.fill(&[(x, y + d), (x + s, y + d), (x + s, y + d + h), (x, y + d + h)], FRONT);
+    }
+    fn plate(&self, x: f32, y: f32, w: f32, d: f32, c: Color32) {
+        self.fill(&[(x, y + d), (x + d, y), (x + w + d, y), (x + w, y + d)], c);
+    }
+    fn sheet(&self, c: Color32) {
+        let v = [(0.12, 0.70), (0.30, 0.52), (0.48, 0.62), (0.66, 0.44), (0.84, 0.56)];
+        self.line(&v, c);
+        let up: Vec<(f32, f32)> = v.iter().map(|(x, y)| (*x, y - 0.32)).collect();
+        self.line(&up, c);
+        self.thin(&[v[0], up[0]], c);
+        self.thin(&[v[4], up[4]], c);
+    }
+}
+
+/// Draws the icon for a tool or workspace key into `r`. Unknown keys get a lettered tile.
+pub fn paint(p: &Painter, r: Rect, key: &str) {
+    let pen = Pen { p, r, w: (r.width() / 14.0).clamp(1.2, 2.4) };
+    let s = &pen;
+    match key {
+        "sketch" => {
+            s.closed(&[(0.12, 0.30), (0.70, 0.30), (0.70, 0.84), (0.12, 0.84)], BLUE);
+            s.circle(0.12, 0.30, 0.04, Some(BLUE), BLUE);
+            s.circle(0.70, 0.84, 0.04, Some(BLUE), BLUE);
+            s.fill(&[(0.52, 0.62), (0.84, 0.10), (0.94, 0.18), (0.62, 0.70)], ORANGE);
+            s.fill(&[(0.52, 0.62), (0.62, 0.70), (0.48, 0.76)], INK);
+        }
+        "extrude" => {
+            s.plate(0.08, 0.66, 0.56, 0.22, Color32::from_rgba_unmultiplied(70, 165, 255, 90));
+            s.cube(0.08, 0.28, 0.56, 0.38);
+            s.arrow((0.50, 0.42), (0.50, 0.04), ORANGE);
+        }
+        "revolve" => {
+            s.dashed((0.50, 0.04), (0.50, 0.96), INK);
+            s.fill(&[(0.50, 0.24), (0.74, 0.24), (0.74, 0.76), (0.50, 0.76)], FRONT);
+            s.closed(&[(0.50, 0.24), (0.74, 0.24), (0.74, 0.76), (0.50, 0.76)], BLUE);
+            s.arc(0.50, 0.50, 0.40, 0.16, 200.0, 340.0, ORANGE);
+            s.arrow((0.86, 0.42), (0.88, 0.50), ORANGE);
+        }
+        "sweep" | "pipe" => {
+            s.arc(0.10, 0.90, 0.72, 0.72, 270.0, 360.0, if key == "sweep" { BLUE } else { INK });
+            s.arc(0.10, 0.90, 0.52, 0.52, 270.0, 360.0, INK);
+            s.ellipse(0.10, 0.28, 0.06, 0.10, if key == "sweep" { ORANGE } else { INK });
+            s.ellipse(0.72, 0.90, 0.10, 0.05, INK);
+        }
+        "loft" => {
+            s.ellipse(0.50, 0.80, 0.36, 0.12, BLUE);
+            s.closed(&[(0.36, 0.14), (0.64, 0.14), (0.64, 0.26), (0.36, 0.26)], BLUE);
+            s.line(&[(0.14, 0.80), (0.36, 0.20)], INK);
+            s.line(&[(0.86, 0.80), (0.64, 0.20)], INK);
+        }
+        "rib" => {
+            s.cube(0.10, 0.52, 0.70, 0.18);
+            s.fill(&[(0.40, 0.52), (0.50, 0.16), (0.56, 0.16), (0.46, 0.52)], BLUE);
+        }
+        "hole" | "featpattern" => {
+            s.cube(0.08, 0.30, 0.66, 0.30);
+            if key == "hole" {
+                s.p.add(Shape::ellipse_filled(s.pt(0.46, 0.43), egui::vec2(0.16 * r.width(), 0.07 * r.height()), EDGE));
+                s.arrow((0.46, 0.02), (0.46, 0.30), ORANGE);
+            } else {
+                for (x, y) in [(0.26, 0.40), (0.48, 0.40), (0.38, 0.50), (0.60, 0.50)] {
+                    s.p.add(Shape::ellipse_filled(s.pt(x, y), egui::vec2(0.06 * r.width(), 0.03 * r.height()), BLUE));
+                }
+            }
+        }
+        "thread" => {
+            s.fill(&[(0.28, 0.14), (0.72, 0.14), (0.72, 0.86), (0.28, 0.86)], FRONT);
+            for i in 0..5 {
+                let y = 0.20 + i as f32 * 0.14;
+                s.line(&[(0.26, y + 0.07), (0.74, y)], ORANGE);
+            }
+        }
+        "coil" => {
+            for i in 0..4 {
+                let y = 0.22 + i as f32 * 0.17;
+                s.arc(0.50, y, 0.34, 0.08, 0.0, 180.0, if i % 2 == 0 { BLUE } else { INK });
+                s.arc(0.50, y + 0.085, 0.34, 0.08, 180.0, 360.0, INK);
+            }
+        }
+        "box" | "design" => s.cube(0.08, 0.14, 0.58, 0.52),
+        "cylinder" => {
+            s.fill(&[(0.18, 0.26), (0.82, 0.26), (0.82, 0.76), (0.18, 0.76)], FRONT);
+            s.p.add(Shape::ellipse_filled(s.pt(0.50, 0.76), egui::vec2(0.32 * r.width(), 0.10 * r.height()), FRONT));
+            s.p.add(Shape::ellipse_filled(s.pt(0.50, 0.26), egui::vec2(0.32 * r.width(), 0.10 * r.height()), TOP));
+            s.ellipse(0.50, 0.26, 0.32, 0.10, EDGE);
+        }
+        "sphere" => {
+            s.circle(0.50, 0.50, 0.38, Some(FRONT), EDGE);
+            s.circle(0.40, 0.38, 0.12, Some(TOP), TOP);
+            s.arc(0.50, 0.50, 0.38, 0.11, 0.0, 180.0, EDGE);
+        }
+        "cone" => {
+            s.p.add(Shape::ellipse_filled(s.pt(0.50, 0.78), egui::vec2(0.34 * r.width(), 0.10 * r.height()), FRONT));
+            s.fill(&[(0.50, 0.10), (0.84, 0.78), (0.16, 0.78)], FRONT);
+            s.fill(&[(0.50, 0.10), (0.60, 0.78), (0.40, 0.78)], TOP);
+        }
+        "torus" => {
+            s.p.add(Shape::ellipse_filled(s.pt(0.50, 0.52), egui::vec2(0.42 * r.width(), 0.26 * r.height()), FRONT));
+            s.p.add(Shape::ellipse_filled(s.pt(0.50, 0.48), egui::vec2(0.16 * r.width(), 0.08 * r.height()), EDGE));
+            s.arc(0.50, 0.52, 0.42, 0.26, 180.0, 360.0, TOP);
+        }
+        "text" => {
+            s.line(&[(0.16, 0.86), (0.40, 0.14), (0.64, 0.86)], BLUE);
+            s.line(&[(0.25, 0.60), (0.55, 0.60)], BLUE);
+            s.line(&[(0.68, 0.40), (0.90, 0.40)], INK);
+            s.line(&[(0.79, 0.40), (0.79, 0.86)], INK);
+        }
+        "pattern" => {
+            for (x, y) in [(0.04, 0.10), (0.50, 0.10), (0.04, 0.54), (0.50, 0.54)] {
+                s.cube(x, y, 0.28, 0.20);
+            }
+        }
+        "mirror" | "featmirror" => {
+            s.dashed((0.50, 0.04), (0.50, 0.96), BLUE);
+            s.fill(&[(0.08, 0.78), (0.42, 0.78), (0.42, 0.24)], FRONT);
+            s.closed(&[(0.92, 0.78), (0.58, 0.78), (0.58, 0.24)], if key == "mirror" { ORANGE } else { BLUE });
+        }
+        "thicken" => {
+            s.sheet(BLUE);
+            s.arrow((0.50, 0.92), (0.50, 0.66), ORANGE);
+        }
+        "presspull" => {
+            s.cube(0.10, 0.34, 0.56, 0.34);
+            s.fill(&[(0.10, 0.55), (0.31, 0.34), (0.87, 0.34), (0.66, 0.55)], BLUE);
+            s.arrow((0.48, 0.44), (0.48, 0.04), ORANGE);
+        }
+        "fillet" | "chamfer" => {
+            s.fill(&[(0.12, 0.14), (0.40, 0.14), (0.40, 0.88), (0.12, 0.88)], FRONT);
+            s.fill(&[(0.12, 0.60), (0.88, 0.60), (0.88, 0.88), (0.12, 0.88)], FRONT);
+            if key == "fillet" {
+                s.fill_plain(&[(0.40, 0.60), (0.40, 0.42), (0.58, 0.60)], FRONT);
+                s.arc(0.58, 0.42, 0.18, 0.18, 90.0, 180.0, ORANGE);
+            } else {
+                s.fill_plain(&[(0.40, 0.60), (0.40, 0.40), (0.60, 0.60)], FRONT);
+                s.line(&[(0.40, 0.40), (0.60, 0.60)], ORANGE);
+            }
+        }
+        "shell" => {
+            s.cube(0.08, 0.20, 0.60, 0.50);
+            s.fill(&[(0.20, 0.36), (0.30, 0.28), (0.68, 0.28), (0.58, 0.36)], EDGE);
+        }
+        "draft" => {
+            s.fill(&[(0.28, 0.18), (0.72, 0.18), (0.86, 0.84), (0.14, 0.84)], FRONT);
+            s.dashed((0.72, 0.18), (0.72, 0.84), ORANGE);
+            s.arc(0.72, 0.84, 0.14, 0.14, 270.0, 282.0, ORANGE);
+        }
+        "scale" => {
+            s.closed(&[(0.10, 0.30), (0.70, 0.30), (0.70, 0.90), (0.10, 0.90)], INK);
+            s.fill(&[(0.10, 0.62), (0.38, 0.62), (0.38, 0.90), (0.10, 0.90)], FRONT);
+            s.arrow((0.40, 0.60), (0.86, 0.14), ORANGE);
+        }
+        "combine" => {
+            s.circle(0.38, 0.50, 0.28, Some(FRONT), EDGE);
+            s.circle(0.62, 0.50, 0.28, None, BLUE);
+        }
+        "split" => {
+            s.cube(0.08, 0.20, 0.60, 0.50);
+            s.line(&[(0.02, 0.86), (0.98, 0.20)], ORANGE);
+        }
+        "offsetbody" => {
+            s.fill(&[(0.24, 0.24), (0.76, 0.24), (0.76, 0.76), (0.24, 0.76)], FRONT);
+            for (a, b) in [((0.10, 0.10), (0.90, 0.10)), ((0.90, 0.10), (0.90, 0.90)), ((0.90, 0.90), (0.10, 0.90)), ((0.10, 0.90), (0.10, 0.10))] {
+                s.dashed(a, b, BLUE);
+            }
+        }
+        "deleteface" => {
+            s.cube(0.08, 0.20, 0.60, 0.50);
+            s.line(&[(0.20, 0.50), (0.56, 0.86)], RED);
+            s.line(&[(0.56, 0.50), (0.20, 0.86)], RED);
+        }
+        "move" => {
+            for (a, b) in [((0.5, 0.5), (0.5, 0.06)), ((0.5, 0.5), (0.5, 0.94)), ((0.5, 0.5), (0.06, 0.5)), ((0.5, 0.5), (0.94, 0.5))] {
+                s.arrow(a, b, ORANGE);
+            }
+            s.circle(0.5, 0.5, 0.08, Some(INK), INK);
+        }
+        "params" => {
+            s.line(&[(0.48, 0.14), (0.38, 0.14), (0.32, 0.22), (0.24, 0.86), (0.16, 0.92)], INK);
+            s.line(&[(0.18, 0.42), (0.46, 0.42)], INK);
+            s.line(&[(0.56, 0.44), (0.86, 0.84)], BLUE);
+            s.line(&[(0.86, 0.44), (0.56, 0.84)], BLUE);
+        }
+        "joint" | "constrain" => {
+            s.cube(0.02, 0.44, 0.38, 0.30);
+            s.cube(0.46, 0.14, 0.38, 0.30);
+            if key == "joint" {
+                s.circle(0.50, 0.50, 0.12, Some(BLUE), EDGE);
+                s.circle(0.50, 0.50, 0.04, Some(INK), INK);
+            } else {
+                s.line(&[(0.30, 0.56), (0.62, 0.34)], ORANGE);
+                s.circle(0.30, 0.56, 0.05, Some(ORANGE), ORANGE);
+                s.circle(0.62, 0.34, 0.05, Some(ORANGE), ORANGE);
+            }
+        }
+        "plane" | "plane_angle" | "plane_3pt" | "midplane" => {
+            let fill = Color32::from_rgba_unmultiplied(230, 170, 60, 70);
+            match key {
+                "plane_angle" => {
+                    s.fill_plain(&[(0.10, 0.70), (0.40, 0.50), (0.94, 0.50), (0.64, 0.70)], Color32::from_rgba_unmultiplied(150, 160, 180, 80));
+                    s.fill_plain(&[(0.30, 0.86), (0.30, 0.20), (0.74, 0.06), (0.74, 0.72)], fill);
+                    s.closed(&[(0.30, 0.86), (0.30, 0.20), (0.74, 0.06), (0.74, 0.72)], ORANGE);
+                }
+                "midplane" => {
+                    s.plate(0.06, 0.76, 0.60, 0.20, FRONT);
+                    s.plate(0.06, 0.14, 0.60, 0.20, FRONT);
+                    s.fill_plain(&[(0.06, 0.62), (0.26, 0.42), (0.86, 0.42), (0.66, 0.62)], fill);
+                    s.closed(&[(0.06, 0.62), (0.26, 0.42), (0.86, 0.42), (0.66, 0.62)], ORANGE);
+                }
+                _ => {
+                    s.fill_plain(&[(0.06, 0.78), (0.34, 0.30), (0.94, 0.30), (0.66, 0.78)], fill);
+                    s.closed(&[(0.06, 0.78), (0.34, 0.30), (0.94, 0.30), (0.66, 0.78)], ORANGE);
+                    if key == "plane_3pt" {
+                        for (x, y) in [(0.30, 0.66), (0.50, 0.42), (0.72, 0.62)] {
+                            s.circle(x, y, 0.05, Some(BLUE), BLUE);
+                        }
+                    }
+                }
+            }
+        }
+        "axis" => {
+            s.line(&[(0.12, 0.88), (0.88, 0.12)], ORANGE);
+            s.circle(0.12, 0.88, 0.05, Some(ORANGE), ORANGE);
+            s.circle(0.88, 0.12, 0.05, Some(ORANGE), ORANGE);
+            s.dashed((0.30, 0.20), (0.80, 0.70), INK);
+        }
+        "measure" => {
+            s.fill(&[(0.06, 0.40), (0.94, 0.40), (0.94, 0.66), (0.06, 0.66)], Color32::from_rgb(214, 186, 110));
+            for i in 1..8 {
+                let x = 0.06 + i as f32 * 0.11;
+                s.thin(&[(x, 0.40), (x, if i % 2 == 0 { 0.54 } else { 0.48 })], EDGE);
+            }
+        }
+        "import" | "derive" | "import_sketch" => {
+            s.fill(&[(0.22, 0.06), (0.66, 0.06), (0.80, 0.20), (0.80, 0.76), (0.22, 0.76)], Color32::from_rgb(196, 204, 216));
+            match key {
+                "import" => s.arrow((0.50, 0.20), (0.50, 0.66), BLUE),
+                "derive" => s.cube(0.30, 0.30, 0.28, 0.22),
+                _ => s.arc(0.50, 0.50, 0.16, 0.16, 180.0, 450.0, BLUE),
+            }
+            s.line(&[(0.10, 0.74), (0.10, 0.94), (0.90, 0.94), (0.90, 0.74)], INK);
+        }
+        "surf_extrude" | "surface" => s.sheet(BLUE),
+        "surf_revolve" => {
+            s.dashed((0.20, 0.04), (0.20, 0.96), INK);
+            s.arc(0.20, 0.50, 0.66, 0.40, 270.0, 450.0, BLUE);
+            s.arc(0.20, 0.50, 0.40, 0.24, 270.0, 450.0, INK);
+        }
+        "surf_loft" => {
+            s.arc(0.50, 0.24, 0.36, 0.12, 180.0, 360.0, BLUE);
+            s.arc(0.50, 0.80, 0.36, 0.12, 0.0, 180.0, BLUE);
+            s.thin(&[(0.14, 0.24), (0.14, 0.80)], INK);
+            s.thin(&[(0.86, 0.24), (0.86, 0.80)], INK);
+        }
+        "surf_sweep" => {
+            s.arc(0.10, 0.90, 0.70, 0.70, 270.0, 360.0, BLUE);
+            s.thin(&[(0.10, 0.20), (0.10, 0.44)], INK);
+            s.thin(&[(0.80, 0.90), (0.56, 0.90)], INK);
+            s.arc(0.10, 0.90, 0.46, 0.46, 270.0, 360.0, INK);
+        }
+        "patch" | "boundary_patch" => {
+            let v = [(0.14, 0.60), (0.40, 0.16), (0.86, 0.30), (0.80, 0.80), (0.30, 0.88)];
+            s.fill_plain(&v, Color32::from_rgba_unmultiplied(70, 165, 255, 80));
+            if key == "patch" {
+                s.closed(&v, BLUE);
+            } else {
+                for i in 0..5 {
+                    s.dashed(v[i], v[(i + 1) % 5], ORANGE);
+                }
+            }
+        }
+        "trim" => {
+            s.sheet(INK);
+            s.line(&[(0.60, 0.04), (0.44, 0.96)], ORANGE);
+        }
+        "stitch" | "unstitch" => {
+            let gap = if key == "stitch" { 0.0 } else { 0.08 };
+            s.fill(&[(0.06, 0.30), (0.46 - gap, 0.30), (0.46 - gap, 0.78), (0.06, 0.78)], FRONT);
+            s.fill(&[(0.54 + gap, 0.30), (0.94, 0.30), (0.94, 0.78), (0.54 + gap, 0.78)], FRONT);
+            if key == "stitch" {
+                s.line(&[(0.44, 0.36), (0.56, 0.44), (0.44, 0.52), (0.56, 0.60), (0.44, 0.68)], ORANGE);
+            }
+        }
+        "reverse" => {
+            s.sheet(INK);
+            s.arrow((0.48, 0.48), (0.48, 0.10), ORANGE);
+            s.arrow((0.56, 0.40), (0.56, 0.86), BLUE);
+        }
+        "flange" | "sheetmetal" => {
+            s.fill(&[(0.10, 0.84), (0.62, 0.84), (0.62, 0.74), (0.10, 0.74)], FRONT);
+            s.fill(&[(0.62, 0.84), (0.72, 0.84), (0.72, 0.14), (0.62, 0.14)], SIDE);
+            s.fill(&[(0.62, 0.14), (0.72, 0.14), (0.92, 0.04), (0.82, 0.04)], TOP);
+        }
+        "edge_flange" => {
+            s.plate(0.06, 0.70, 0.58, 0.24, FRONT);
+            s.fill(&[(0.64, 0.70), (0.88, 0.46), (0.88, 0.10), (0.64, 0.34)], Color32::from_rgba_unmultiplied(70, 165, 255, 150));
+            s.closed(&[(0.64, 0.70), (0.88, 0.46), (0.88, 0.10), (0.64, 0.34)], BLUE);
+        }
+        "bend" => {
+            s.line(&[(0.08, 0.84), (0.46, 0.84)], INK);
+            s.arc(0.46, 0.60, 0.24, 0.24, 0.0, 90.0, ORANGE);
+            s.line(&[(0.70, 0.60), (0.70, 0.12)], INK);
+            s.line(&[(0.08, 0.74), (0.46, 0.74)], INK);
+            s.arc(0.46, 0.60, 0.14, 0.14, 0.0, 90.0, ORANGE);
+            s.line(&[(0.60, 0.60), (0.60, 0.12)], INK);
+        }
+        "unfold" => {
+            s.plate(0.04, 0.50, 0.70, 0.30, FRONT);
+            s.dashed((0.30, 0.80), (0.60, 0.50), ORANGE);
+            s.dashed((0.50, 0.80), (0.80, 0.50), ORANGE);
+        }
+        "meshedit" | "mesh" => {
+            let v = [(0.10, 0.80), (0.40, 0.16), (0.70, 0.80), (0.90, 0.30), (0.50, 0.52)];
+            for (a, b) in [(0, 1), (1, 2), (2, 0), (1, 3), (3, 2), (0, 4), (4, 1), (4, 2), (4, 3)] {
+                s.thin(&[v[a], v[b]], INK);
+            }
+            for p in v {
+                s.circle(p.0, p.1, 0.04, Some(BLUE), BLUE);
+            }
+        }
+        "mesh2brep" => {
+            let v = [(0.04, 0.74), (0.22, 0.30), (0.40, 0.74)];
+            s.closed(&v, INK);
+            s.thin(&[(0.13, 0.52), (0.31, 0.52), (0.22, 0.74), (0.13, 0.52)], INK);
+            s.arrow((0.44, 0.52), (0.60, 0.52), ORANGE);
+            s.cube(0.62, 0.34, 0.24, 0.30);
+        }
+        "stress" | "simulation" => {
+            let cols = [Color32::from_rgb(50, 90, 230), Color32::from_rgb(40, 190, 220), GREEN, Color32::from_rgb(240, 210, 60), RED];
+            for (i, c) in cols.iter().enumerate() {
+                let x = 0.08 + i as f32 * 0.17;
+                s.fill_plain(&[(x, 0.40), (x + 0.17, 0.40), (x + 0.17, 0.62), (x, 0.62)], *c);
+            }
+            s.closed(&[(0.08, 0.40), (0.93, 0.40), (0.93, 0.62), (0.08, 0.62)], EDGE);
+            s.arrow((0.86, 0.08), (0.86, 0.38), ORANGE);
+            s.line(&[(0.04, 0.28), (0.04, 0.74)], INK);
+        }
+        "thermal" => {
+            s.circle(0.50, 0.78, 0.14, Some(RED), EDGE);
+            s.fill(&[(0.42, 0.10), (0.58, 0.10), (0.58, 0.68), (0.42, 0.68)], Color32::from_rgb(230, 230, 236));
+            s.fill_plain(&[(0.46, 0.40), (0.54, 0.40), (0.54, 0.72), (0.46, 0.72)], RED);
+        }
+        "interference" => {
+            s.fill(&[(0.08, 0.30), (0.58, 0.30), (0.58, 0.80), (0.08, 0.80)], FRONT);
+            s.fill(&[(0.40, 0.14), (0.90, 0.14), (0.90, 0.64), (0.40, 0.64)], Color32::from_rgba_unmultiplied(132, 146, 168, 170));
+            s.fill_plain(&[(0.40, 0.30), (0.58, 0.30), (0.58, 0.64), (0.40, 0.64)], RED);
+        }
+        "print" | "manufacture" => {
+            for i in 0..4 {
+                let y = 0.86 - i as f32 * 0.09;
+                s.fill(&[(0.14, y - 0.08), (0.86, y - 0.08), (0.86, y), (0.14, y)], if i == 3 { BLUE } else { FRONT });
+            }
+            s.fill(&[(0.40, 0.06), (0.60, 0.06), (0.60, 0.30), (0.50, 0.44), (0.40, 0.30)], INK);
+        }
+        "mill" => {
+            s.cube(0.06, 0.56, 0.70, 0.18);
+            s.fill(&[(0.40, 0.04), (0.56, 0.04), (0.56, 0.56), (0.40, 0.56)], Color32::from_rgb(200, 206, 216));
+            for i in 0..4 {
+                let y = 0.26 + i as f32 * 0.08;
+                s.thin(&[(0.40, y + 0.06), (0.56, y)], EDGE);
+            }
+        }
+        "appearance" => {
+            s.circle(0.50, 0.52, 0.40, Some(Color32::from_rgb(214, 196, 160)), EDGE);
+            for (x, y, c) in [(0.32, 0.36, RED), (0.52, 0.28, BLUE), (0.70, 0.40, GREEN), (0.66, 0.62, ORANGE)] {
+                s.circle(x, y, 0.08, Some(c), EDGE);
+            }
+            s.circle(0.36, 0.64, 0.09, Some(EDGE), EDGE);
+        }
+        "scene" | "render" => {
+            s.fill_plain(&[(0.04, 0.10), (0.96, 0.10), (0.96, 0.62), (0.04, 0.62)], Color32::from_rgb(80, 120, 180));
+            s.fill_plain(&[(0.04, 0.62), (0.96, 0.62), (0.96, 0.92), (0.04, 0.92)], Color32::from_rgb(90, 96, 108));
+            s.circle(0.72, 0.30, 0.10, Some(Color32::from_rgb(255, 220, 120)), Color32::from_rgb(255, 220, 120));
+            s.cube(0.16, 0.40, 0.30, 0.24);
+        }
+        "capture" => {
+            s.fill(&[(0.08, 0.30), (0.92, 0.30), (0.92, 0.84), (0.08, 0.84)], Color32::from_rgb(120, 128, 142));
+            s.fill(&[(0.34, 0.18), (0.62, 0.18), (0.68, 0.30), (0.28, 0.30)], Color32::from_rgb(120, 128, 142));
+            s.circle(0.50, 0.57, 0.18, Some(EDGE), INK);
+            s.circle(0.50, 0.57, 0.08, Some(BLUE), BLUE);
+        }
+        "export_drawing" | "drawing" => {
+            s.fill(&[(0.08, 0.14), (0.92, 0.14), (0.92, 0.86), (0.08, 0.86)], Color32::from_rgb(232, 234, 238));
+            s.thin(&[(0.18, 0.66), (0.42, 0.66), (0.42, 0.30), (0.18, 0.30), (0.18, 0.66)], EDGE);
+            s.thin(&[(0.54, 0.66), (0.80, 0.66), (0.80, 0.42), (0.54, 0.42), (0.54, 0.66)], EDGE);
+            s.thin(&[(0.60, 0.80), (0.92, 0.80)], EDGE);
+        }
+        "export_exploded" => {
+            s.cube(0.04, 0.56, 0.30, 0.20);
+            s.cube(0.36, 0.30, 0.30, 0.20);
+            s.cube(0.62, 0.04, 0.26, 0.18);
+            s.dashed((0.30, 0.62), (0.44, 0.44), BLUE);
+        }
+        "fit" => {
+            for (a, b, c) in [((0.10, 0.34), (0.10, 0.10), (0.34, 0.10)), ((0.66, 0.10), (0.90, 0.10), (0.90, 0.34)), ((0.90, 0.66), (0.90, 0.90), (0.66, 0.90)), ((0.34, 0.90), (0.10, 0.90), (0.10, 0.66))] {
+                s.line(&[a, b, c], INK);
+            }
+            s.cube(0.26, 0.26, 0.36, 0.30);
+        }
+        "sk_select" => {
+            s.fill(&[(0.24, 0.08), (0.24, 0.80), (0.42, 0.62), (0.72, 0.62)], INK);
+            s.line(&[(0.46, 0.66), (0.62, 0.94)], INK);
+        }
+        "sk_line" => {
+            s.line(&[(0.14, 0.84), (0.86, 0.16)], BLUE);
+            s.circle(0.14, 0.84, 0.07, Some(INK), INK);
+            s.circle(0.86, 0.16, 0.07, Some(INK), INK);
+        }
+        "sk_rect" | "sk_crect" => {
+            s.closed(&[(0.12, 0.22), (0.88, 0.22), (0.88, 0.78), (0.12, 0.78)], BLUE);
+            if key == "sk_rect" {
+                s.circle(0.12, 0.78, 0.06, Some(INK), INK);
+                s.circle(0.88, 0.22, 0.06, Some(INK), INK);
+            } else {
+                s.circle(0.50, 0.50, 0.06, Some(INK), INK);
+                s.circle(0.88, 0.22, 0.06, Some(INK), INK);
+            }
+        }
+        "sk_circle" | "sk_circle3" => {
+            s.circle(0.50, 0.50, 0.36, None, BLUE);
+            if key == "sk_circle" {
+                s.circle(0.50, 0.50, 0.05, Some(INK), INK);
+                s.thin(&[(0.50, 0.50), (0.76, 0.24)], INK);
+            } else {
+                for (x, y) in [(0.14, 0.50), (0.68, 0.19), (0.68, 0.81)] {
+                    s.circle(x, y, 0.06, Some(INK), INK);
+                }
+            }
+        }
+        "sk_arc" | "sk_arc3" => {
+            s.arc(0.50, 0.66, 0.38, 0.38, 180.0, 360.0, BLUE);
+            s.circle(0.12, 0.66, 0.06, Some(INK), INK);
+            s.circle(0.88, 0.66, 0.06, Some(INK), INK);
+            if key == "sk_arc" {
+                s.circle(0.50, 0.66, 0.05, Some(INK), INK);
+            } else {
+                s.circle(0.50, 0.28, 0.06, Some(INK), INK);
+            }
+        }
+        "sk_polygon" => {
+            let v: Vec<(f32, f32)> = (0..6).map(|i| {
+                let t = (i as f32 * 60.0 + 30.0).to_radians();
+                (0.5 + 0.38 * t.cos(), 0.5 + 0.38 * t.sin())
+            }).collect();
+            s.closed(&v, BLUE);
+        }
+        "sk_slot" => {
+            s.arc(0.30, 0.50, 0.20, 0.20, 90.0, 270.0, BLUE);
+            s.arc(0.70, 0.50, 0.20, 0.20, 270.0, 450.0, BLUE);
+            s.line(&[(0.30, 0.30), (0.70, 0.30)], BLUE);
+            s.line(&[(0.30, 0.70), (0.70, 0.70)], BLUE);
+        }
+        "sk_point" => {
+            s.circle(0.50, 0.50, 0.09, Some(BLUE), BLUE);
+            s.thin(&[(0.50, 0.16), (0.50, 0.34)], INK);
+            s.thin(&[(0.50, 0.66), (0.50, 0.84)], INK);
+            s.thin(&[(0.16, 0.50), (0.34, 0.50)], INK);
+            s.thin(&[(0.66, 0.50), (0.84, 0.50)], INK);
+        }
+        "sk_fillet" => {
+            s.line(&[(0.16, 0.90), (0.16, 0.50)], INK);
+            s.arc(0.50, 0.50, 0.34, 0.34, 180.0, 270.0, BLUE);
+            s.line(&[(0.50, 0.16), (0.90, 0.16)], INK);
+        }
+        "sk_chamfer" => {
+            s.line(&[(0.16, 0.90), (0.16, 0.50)], INK);
+            s.line(&[(0.16, 0.50), (0.50, 0.16)], BLUE);
+            s.line(&[(0.50, 0.16), (0.90, 0.16)], INK);
+        }
+        "sk_trim" | "sk_break" => {
+            s.line(&[(0.10, 0.50), (0.90, 0.50)], BLUE);
+            s.line(&[(0.50, 0.10), (0.50, 0.90)], INK);
+            if key == "sk_trim" {
+                s.dashed((0.56, 0.50), (0.90, 0.50), RED);
+                s.line(&[(0.66, 0.40), (0.80, 0.60)], RED);
+                s.line(&[(0.80, 0.40), (0.66, 0.60)], RED);
+            } else {
+                s.circle(0.50, 0.50, 0.08, Some(ORANGE), ORANGE);
+            }
+        }
+        _ => {
+            s.fill(&[(0.10, 0.10), (0.90, 0.10), (0.90, 0.90), (0.10, 0.90)], Color32::from_rgb(70, 78, 92));
+            let l: String = key.chars().next().map(|c| c.to_ascii_uppercase().to_string()).unwrap_or_default();
+            p.text(r.center(), egui::Align2::CENTER_CENTER, l, egui::FontId::proportional(r.height() * 0.55), INK);
+        }
+    }
+}

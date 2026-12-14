@@ -3,6 +3,7 @@
 use crate::camera::{Camera, View};
 use crate::gpu::{DrawData, ViewportCallback, Vtx};
 use crate::pick::{self, Hit};
+use crate::workspace::Space;
 use crate::sketcher::{self, SketchEdit, Tool};
 use crate::worker::{Done, Job, Worker};
 use construct_io::ExportFormat;
@@ -68,11 +69,6 @@ struct Dialog {
     field: Field,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Workspace {
-    Design,
-    Make,
-}
 
 enum Confirm {
     Discard(Box<dyn FnOnce(&mut App)>),
@@ -95,11 +91,17 @@ pub struct App {
     dialog: Option<Dialog>,
     sketch: Option<SketchEdit>,
     pick_sketch_plane: bool,
-    workspace: Workspace,
+    pub ui_cfg: crate::workspace::UiSettings,
+    customize: bool,
+    capture: Option<PathBuf>,
+    capture_pending: bool,
+    capture_slot: std::sync::Arc<std::sync::Mutex<Option<std::sync::Arc<egui::ColorImage>>>>,
+    viewport_rect: egui::Rect,
     draw: Arc<DrawData>,
     draw_key: u64,
     show_edges: bool,
     show_grid: bool,
+    show_sketches: bool,
     overhang_view: bool,
     overhang_deg: f32,
     print_settings: construct_slice::Settings,
@@ -147,6 +149,10 @@ pub struct Shot {
     pub tool: Option<String>,
     pub make: bool,
     pub select_body: bool,
+    /// A pretend pointer position (screen points) for showing hover feedback.
+    pub hover: Option<egui::Pos2>,
+    pub sketch_tool: Option<String>,
+    pub space: Option<String>,
     pub requested: bool,
     pub image: std::sync::Arc<std::sync::Mutex<Option<std::sync::Arc<egui::ColorImage>>>>,
 }
@@ -167,9 +173,7 @@ impl App {
         if let Some(rs) = cc.wgpu_render_state.as_ref() {
             crate::gpu::init(rs);
         }
-        let mut style = (*cc.egui_ctx.global_style()).clone();
-        style.spacing.item_spacing = egui::vec2(6.0, 5.0);
-        cc.egui_ctx.set_global_style(style);
+        apply_style(&cc.egui_ctx);
         let mut app = App {
             doc: Document::new("Untitled"),
             hist: History::new(),
@@ -187,11 +191,17 @@ impl App {
             dialog: None,
             sketch: None,
             pick_sketch_plane: false,
-            workspace: Workspace::Design,
+            ui_cfg: crate::workspace::UiSettings::load(),
+            customize: false,
+            capture: None,
+            capture_pending: false,
+            capture_slot: Default::default(),
+            viewport_rect: egui::Rect::NOTHING,
             draw: Arc::new(DrawData::default()),
             draw_key: 0,
             show_edges: true,
             show_grid: true,
+            show_sketches: true,
             overhang_view: false,
             overhang_deg: 45.0,
             print_settings: construct_slice::Settings::default(),
@@ -1556,7 +1566,7 @@ impl App {
                 (
                     i.smooth_scroll_delta().y,
                     i.modifiers,
-                    i.pointer.hover_pos(),
+                    self.shot.as_ref().and_then(|s| s.hover).or(i.pointer.hover_pos()),
                     i.pointer.primary_down(),
                     i.pointer.middle_down(),
                     i.pointer.secondary_down(),
@@ -1727,8 +1737,8 @@ impl App {
         let light = (self.cam.eye_dir() + DVec3::new(0.3, 0.2, 0.8))
             .normalize()
             .as_vec3();
-        ui.painter()
-            .rect_filled(rect, 0.0, Color32::from_rgb(38, 40, 46));
+        self.viewport_rect = rect;
+        paint_background(ui.painter(), rect, self.ui_cfg.background);
         ui.painter().add(egui_wgpu::Callback::new_paint_callback(
             rect,
             ViewportCallback {
@@ -1741,6 +1751,47 @@ impl App {
 
         // overlays
         let painter = ui.painter().with_clip_rect(rect);
+        // finished sketches stay visible (each can be hidden in the browser)
+        if self.show_sketches
+            && let Some(s) = &self.scene
+        {
+            let editing = self.sketch.as_ref().map(|se| se.fid);
+            let to_px = |w: DVec3| self.cam.project(w, size).map(|q| rect.min + egui::vec2(q.x as f32, q.y as f32));
+            for (fid, ss) in &s.sketches {
+                if Some(*fid) == editing || self.doc.hidden_sketches.contains(fid) {
+                    continue;
+                }
+                let selected = self.sel.iter().any(|x| matches!(x, Sel::Feature(f) if f == fid));
+                for c in &ss.sketch.curves {
+                    let pts: Vec<Pos2> = sketcher::curve_poly(&ss.sketch, c)
+                        .iter()
+                        .filter_map(|p| to_px(ss.frame.to_world(DVec2::new(p[0], p[1]))))
+                        .collect();
+                    let col = if selected {
+                        Color32::from_rgb(255, 176, 60)
+                    } else if c.construction {
+                        Color32::from_rgba_unmultiplied(230, 150, 70, 150)
+                    } else {
+                        Color32::from_rgb(110, 175, 255)
+                    };
+                    if c.construction {
+                        for w in pts.windows(2).step_by(2) {
+                            painter.line_segment([w[0], w[1]], egui::Stroke::new(1.0, col));
+                        }
+                    } else {
+                        painter.line(pts, egui::Stroke::new(if selected { 2.2 } else { 1.5 }, col));
+                    }
+                }
+                for p in &ss.sketch.points {
+                    let lone = !ss.sketch.curves.iter().any(|c| sketcher::curve_points(&c.geom).contains(&p.id));
+                    if (lone || p.fixed)
+                        && let Some(q) = to_px(ss.frame.to_world(DVec2::new(p.x, p.y)))
+                    {
+                        painter.circle_filled(q, 2.5, Color32::from_rgb(110, 175, 255));
+                    }
+                }
+            }
+        }
         if let Some(se) = &self.sketch {
             se.draw(
                 &painter,
@@ -3142,19 +3193,56 @@ impl App {
         }
         let Some(se) = &mut self.sketch else { return };
         ui.heading("Sketch");
-        ui.horizontal_wrapped(|ui| {
-            for (t, l, k) in Tool::ALL {
-                if ui
-                    .selectable_label(se.tool == t, l)
-                    .on_hover_text(format!("shortcut {k}"))
-                    .clicked()
-                {
-                    se.tool = t;
+        egui::Grid::new("sketch-tools").num_columns(3).spacing([4.0, 4.0]).show(ui, |ui| {
+            for (i, (t, l, k)) in Tool::ALL.iter().enumerate() {
+                let (rect, resp) = ui.allocate_exact_size(egui::vec2(88.0, 30.0), egui::Sense::click());
+                let on = se.tool == *t;
+                let p = ui.painter();
+                if on {
+                    p.rect_filled(rect, 5.0, Color32::from_rgb(0, 92, 160));
+                } else if resp.hovered() {
+                    p.rect_filled(rect, 5.0, Color32::from_rgb(56, 61, 72));
+                }
+                crate::icons::paint(p, egui::Rect::from_min_size(rect.min + egui::vec2(4.0, 4.0), egui::vec2(22.0, 22.0)), sketch_icon(*t));
+                p.text(rect.min + egui::vec2(30.0, 15.0), egui::Align2::LEFT_CENTER, *l, egui::FontId::proportional(12.0), Color32::from_rgb(224, 228, 236));
+                let resp = resp.on_hover_text(if *k == "-" { l.to_string() } else { format!("{l} ({k})") });
+                if resp.clicked() {
+                    se.tool = *t;
                     se.chain = None;
                     se.clicks.clear();
                 }
+                if i % 3 == 2 {
+                    ui.end_row();
+                }
             }
         });
+        ui.add_space(4.0);
+        let cfg = &mut self.ui_cfg;
+        let mut snap_changed = false;
+        ui.horizontal_wrapped(|ui| {
+            ui.label(RichText::new("Snap").strong());
+            snap_changed |= ui.toggle_value(&mut cfg.snap_objects, "Points").on_hover_text("ends, midpoints, centres, quadrants, crossings, curves, origin").changed();
+            snap_changed |= ui.toggle_value(&mut cfg.snap_grid, "Grid").on_hover_text("round to the grid (it refines as you zoom)").changed();
+            snap_changed |= ui.toggle_value(&mut cfg.snap_angle, "Angles").on_hover_text("lines snap to multiples of the angle step").changed();
+            snap_changed |= ui.toggle_value(&mut cfg.snap_align, "Align").on_hover_text("line up with existing points (dashed guides)").changed();
+            egui::ComboBox::from_id_salt("angle-step")
+                .width(58.0)
+                .selected_text(format!("{}°", cfg.angle_step))
+                .show_ui(ui, |ui| {
+                    for a in [5.0, 15.0, 30.0, 45.0, 90.0] {
+                        snap_changed |= ui.selectable_value(&mut cfg.angle_step, a, format!("{a}°")).changed();
+                    }
+                });
+            snap_changed |= ui.toggle_value(&mut cfg.sketch_grid, "Show grid").changed();
+        });
+        ui.label(RichText::new(format!("grid {} mm · hold Alt to place freely", fmt_step(se.opts.grid_step))).small().weak());
+        if snap_changed {
+            se.opts = snap_opts(cfg);
+            if self.shot.is_none() {
+                let _ = cfg.save();
+            }
+        }
+        let Some(se) = &mut self.sketch else { return };
         ui.separator();
         ui.label(RichText::new("Constraints (select geometry first)").weak());
         let opts = se.constraint_options();
@@ -3402,16 +3490,22 @@ impl App {
                 .map(|f| (f.id, f.name.clone()))
                 .collect();
             egui::CollapsingHeader::new(format!("Sketches ({})", sk.len()))
-                .default_open(false)
+                .default_open(true)
                 .show(ui, |ui| {
                     for (id, name) in sk {
-                        if ui
-                            .selectable_label(false, &name)
-                            .on_hover_text("double-click to edit")
-                            .double_clicked()
-                        {
-                            self.edit_feature(id);
-                        }
+                        ui.horizontal(|ui| {
+                            let mut vis = !self.doc.hidden_sketches.contains(&id);
+                            if ui.checkbox(&mut vis, "").on_hover_text("show in the viewport").changed() {
+                                self.apply(Command::SetSketchVisible { sketch: id, visible: vis });
+                            }
+                            let on = self.sel.contains(&Sel::Feature(id));
+                            let r = ui.selectable_label(on, &name).on_hover_text("click to highlight · double-click to edit");
+                            if r.double_clicked() {
+                                self.edit_feature(id);
+                            } else if r.clicked() {
+                                self.sel = vec![Sel::Feature(id)];
+                            }
+                        });
                     }
                 });
         }
@@ -3616,9 +3710,10 @@ impl App {
             }
             ui.separator();
         }
-        self.interference_ui(ui);
-        self.stress_ui(ui);
-        self.thermal_ui(ui);
+        if self.sel.is_empty() && !self.measure_mode {
+            ui.add_space(6.0);
+            ui.label(RichText::new("Stress, thermal and interference studies are in the SIMULATION workspace; printing and toolpaths in MANUFACTURE.").small().weak());
+        }
     }
 
     fn thermal_ui(&mut self, ui: &mut egui::Ui) {
@@ -4366,128 +4461,364 @@ impl App {
         }
     }
 
+    /// Fusion-style command bar: the workspace switcher on the left, then each dropdown group
+    /// with its pinned tools above its name. Wraps instead of running off the window.
     fn toolbar(&mut self, ui: &mut egui::Ui) {
+        let space = self.ui_cfg.space;
+        let enabled = self.sketch.is_none() && self.dialog.is_none();
+        let mut picked: Option<&'static str> = None;
+        let mut save = false;
         ui.horizontal(|ui| {
-            ui.selectable_value(
-                &mut self.workspace,
-                Workspace::Design,
-                RichText::new("DESIGN").strong(),
-            );
-            ui.selectable_value(
-                &mut self.workspace,
-                Workspace::Make,
-                RichText::new("MAKE").strong(),
-            );
-            ui.separator();
-            let enabled = self.sketch.is_none() && self.dialog.is_none();
-            let tool = |ui: &mut egui::Ui, label: &str, key: &str, tip: &str| -> Option<String> {
-                ui.add_enabled(enabled, egui::Button::new(label))
-                    .on_hover_text(tip)
-                    .clicked()
-                    .then(|| key.to_string())
-            };
-            let mut picked = None;
-            picked = picked.or(tool(
-                ui,
-                "Sketch",
-                "sketch",
-                "Create a sketch on a plane or planar face (S)",
-            ));
-            picked = picked.or(tool(
-                ui,
-                "Extrude",
-                "extrude",
-                "Extrude sketch profiles (E)",
-            ));
-            picked = picked.or(tool(
-                ui,
-                "Revolve",
-                "revolve",
-                "Revolve sketch profiles about an axis",
-            ));
-            ui.separator();
-            for (l, k) in [
-                ("Box", "box"),
-                ("Cylinder", "cylinder"),
-                ("Sphere", "sphere"),
-                ("Cone", "cone"),
-                ("Torus", "torus"),
-            ] {
-                picked = picked.or(tool(ui, l, k, "Primitive solid"));
+            self.workspace_switcher(ui);
+            ui.add_space(4.0);
+            let (sep, _) = ui.allocate_exact_size(egui::vec2(1.0, 52.0), egui::Sense::hover());
+            ui.painter().rect_filled(sep, 0.0, Color32::from_rgb(56, 60, 70));
+            ui.add_space(4.0);
+            ui.horizontal_wrapped(|ui| {
+                for (gname, tools) in crate::workspace::groups(space) {
+                    let bar: Vec<&'static str> = tools.iter().copied().filter(|k| self.ui_cfg.on_bar(space, k)).collect();
+                    ui.vertical(|ui| {
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 2.0;
+                            if bar.is_empty() {
+                                ui.add_space(30.0);
+                            }
+                            for k in &bar {
+                                let active = self.tool_active(k);
+                                let r = tool_button(ui, k, enabled || self.always_enabled(k), active, self.ui_cfg.icon_labels);
+                                if r.clicked() {
+                                    picked = Some(k);
+                                }
+                                r.context_menu(|ui| {
+                                    if ui.button("Remove from toolbar").clicked() {
+                                        self.ui_cfg.set_on_bar(space, k, false);
+                                        save = true;
+                                        ui.close();
+                                    }
+                                    if ui.button("Customize…").clicked() {
+                                        self.customize = true;
+                                        ui.close();
+                                    }
+                                });
+                            }
+                        });
+                        let title = RichText::new(format!("{gname}     ")).size(11.0).strong().color(Color32::from_rgb(170, 178, 192));
+                        let mr = ui.menu_button(title, |ui| {
+                            ui.set_min_width(250.0);
+                            for k in tools.iter().copied() {
+                                if !self.ui_cfg.in_menu(space, k) {
+                                    continue;
+                                }
+                                let pinned = self.ui_cfg.on_bar(space, k);
+                                match menu_row(ui, k, pinned, enabled || self.always_enabled(k)) {
+                                    MenuRow::Run => {
+                                        picked = Some(k);
+                                        ui.close();
+                                    }
+                                    MenuRow::Pin => {
+                                        self.ui_cfg.set_on_bar(space, k, !pinned);
+                                        save = true;
+                                    }
+                                    MenuRow::None => {}
+                                }
+                            }
+                            ui.separator();
+                            if ui.button("Customize toolbar and menus…").clicked() {
+                                self.customize = true;
+                                ui.close();
+                            }
+                        });
+                        caret(ui.painter(), mr.response.rect);
+                    });
+                    let (sep, _) = ui.allocate_exact_size(egui::vec2(1.0, 52.0), egui::Sense::hover());
+                    ui.painter().rect_filled(sep.shrink2(egui::vec2(0.0, 6.0)), 0.0, Color32::from_rgb(52, 56, 64));
+                }
+            });
+        });
+        if save {
+            self.save_ui();
+        }
+        if let Some(k) = picked {
+            self.run_tool(k);
+        }
+    }
+
+    /// Tools that work while a sketch or dialog is open.
+    fn always_enabled(&self, k: &str) -> bool {
+        matches!(k, "measure" | "params" | "fit" | "capture" | "scene" | "appearance")
+    }
+
+    fn tool_active(&self, k: &str) -> bool {
+        match k {
+            "measure" => self.measure_mode,
+            "params" => self.show_params,
+            _ => false,
+        }
+    }
+
+    fn workspace_switcher(&mut self, ui: &mut egui::Ui) {
+        let space = self.ui_cfg.space;
+        let (rect, resp) = ui.allocate_exact_size(egui::vec2(150.0, 52.0), egui::Sense::click());
+        let hov = resp.hovered();
+        ui.painter().rect_filled(rect, 6.0, if hov { Color32::from_rgb(52, 56, 66) } else { Color32::from_rgb(42, 45, 53) });
+        ui.painter().rect_stroke(rect, 6.0, egui::Stroke::new(1.0, Color32::from_rgb(64, 69, 80)), egui::StrokeKind::Inside);
+        let ir = egui::Rect::from_min_size(rect.min + egui::vec2(8.0, 10.0), egui::vec2(32.0, 32.0));
+        crate::icons::paint(ui.painter(), ir, space.key());
+        ui.painter().text(
+            egui::pos2(ir.max.x + 8.0, rect.center().y - 7.0),
+            egui::Align2::LEFT_CENTER,
+            space.label(),
+            egui::FontId::proportional(13.5),
+            Color32::from_rgb(232, 236, 242),
+        );
+        ui.painter().text(
+            egui::pos2(ir.max.x + 8.0, rect.center().y + 9.0),
+            egui::Align2::LEFT_CENTER,
+            "workspace",
+            egui::FontId::proportional(10.5),
+            Color32::from_rgb(140, 148, 162),
+        );
+        caret(ui.painter(), rect.shrink2(egui::vec2(4.0, 0.0)));
+        let resp = resp.on_hover_text("Switch workspace: each has its own toolbar and menus");
+        egui::Popup::menu(&resp).show(|ui| {
+            ui.set_min_width(290.0);
+            for sp in Space::ALL {
+                let (r, row) = ui.allocate_exact_size(egui::vec2(290.0, 40.0), egui::Sense::click());
+                if row.hovered() || sp == space {
+                    ui.painter().rect_filled(r, 4.0, if sp == space { Color32::from_rgb(0, 96, 168) } else { Color32::from_rgb(56, 60, 70) });
+                }
+                crate::icons::paint(ui.painter(), egui::Rect::from_min_size(r.min + egui::vec2(6.0, 6.0), egui::vec2(28.0, 28.0)), sp.key());
+                ui.painter().text(r.min + egui::vec2(44.0, 12.0), egui::Align2::LEFT_CENTER, sp.label(), egui::FontId::proportional(13.0), Color32::from_rgb(235, 238, 244));
+                ui.painter().text(r.min + egui::vec2(44.0, 28.0), egui::Align2::LEFT_CENTER, sp.blurb(), egui::FontId::proportional(10.5), Color32::from_rgb(150, 158, 172));
+                if row.clicked() {
+                    self.set_space(sp);
+                    ui.close();
+                }
             }
-            ui.separator();
-            picked = picked.or(tool(ui, "Fillet", "fillet", "Round edges (F)"));
-            picked = picked.or(tool(ui, "Chamfer", "chamfer", "Bevel edges"));
-            picked = picked.or(tool(ui, "Shell", "shell", "Hollow a body"));
-            picked = picked.or(tool(
-                ui,
-                "Combine",
-                "combine",
-                "Join, cut or intersect bodies",
-            ));
-            ui.separator();
-            picked = picked.or(tool(ui, "Move", "move", "Move/rotate bodies"));
-            picked = picked.or(tool(ui, "Mirror", "mirror", "Mirror bodies"));
-            picked = picked.or(tool(
-                ui,
-                "Pattern",
-                "pattern",
-                "Linear or circular pattern of bodies",
-            ));
-            picked = picked.or(tool(ui, "Feature Mirror", "featmirror", "Mirror what a feature did across a plane"));
-            picked = picked.or(tool(ui, "Feature Pattern", "featpattern", "Repeat what a feature did (a cut, boss or hole) along a pattern"));
-            picked = picked.or(tool(ui, "Plane", "plane", "Offset construction plane"));
-            ui.separator();
-            for (l, k, t) in [
-                ("Hole", "hole", "Holes at sketch points"),
-                ("Loft", "loft", "Solid through profiles"),
-                ("Sweep", "sweep", "Profile along a path"),
-                ("Coil", "coil", "Helical sweep"),
-                ("Pipe", "pipe", "Tube along a path"),
-                ("Rib", "rib", "Wall from an open sketch chain"),
-                ("Surface Extrude", "surf_extrude", "Surface from sketch curves"),
-                ("Mesh Edit", "meshedit", "Repair, fill holes, smooth or reduce an imported mesh"),
-                ("Mesh to B-Rep", "mesh2brep", "Turn a closed mesh into a solid (flat faces)"),
-                ("Surface Loft", "surf_loft", "Surface through sketch curve sections (ruled option)"),
-                ("Surface Sweep", "surf_sweep", "Surface from a curve swept along a path"),
-                ("Surface Revolve", "surf_revolve", "Surface turned from sketch curves"),
-                ("Patch", "patch", "Flat surface filling a profile"),
-                ("Stitch", "stitch", "Sew surfaces; closed ones become solids"),
-                ("Reverse Normal", "reverse", "Flip a surface's normals"),
-                ("Boundary Patch", "boundary_patch", "Surface filling a loop of edges"),
-                ("Trim", "trim", "Cut a surface back with a plane or body"),
-                ("Unstitch", "unstitch", "Break a body into its faces"),
-                ("Constrain", "constrain", "Place a body by mate/flush/concentric/angle constraints"),
-                ("Flange", "flange", "Sheet metal contour flange"),
-                ("Axis", "axis", "Construction axis"),
-                ("Plane at angle", "plane_angle", "Plane through an axis at an angle"),
-                ("Plane 3 pts", "plane_3pt", "Plane through three points"),
-                ("Midplane", "midplane", "Plane halfway between two faces/planes"),
-                ("Edge Flange", "edge_flange", "Sheet metal: a bent flange along a straight edge"),
-                ("Bend", "bend", "Sheet metal: bend a flat sheet along a sketch line"),
-                ("Unfold", "unfold", "Sheet metal flat pattern"),
-                ("Thread", "thread", "Modelled metric thread"),
-                ("Draft", "draft", "Tilt faces"),
-                ("Press Pull", "presspull", "Offset faces"),
-                ("Delete Face", "deleteface", "Remove and heal faces"),
-                ("Split", "split", "Split a body with a plane"),
-                ("Thicken", "thicken", "Thicken faces into a solid"),
-                ("Joint", "joint", "Join a body to another by faces or circular edges"),
-                ("Offset body", "offsetbody", "Grow or shrink a whole body"),
-                ("Text", "text", "Emboss or engrave text"),
-                ("Scale", "scale", "Scale bodies"),
-            ] {
-                picked = picked.or(tool(ui, l, k, t));
-            }
-            ui.separator();
-            if ui.selectable_label(self.measure_mode, "Measure").clicked() {
+        });
+    }
+
+    fn set_space(&mut self, sp: Space) {
+        if self.ui_cfg.space != sp {
+            self.ui_cfg.space = sp;
+            self.overhang_view = sp == Space::Manufacture && self.overhang_view;
+            self.save_ui();
+        }
+    }
+
+    fn save_ui(&mut self) {
+        if self.shot.is_some() {
+            return;
+        }
+        if let Err(e) = self.ui_cfg.save() {
+            self.error(format!("Could not save the toolbar settings: {e}"));
+        }
+    }
+
+    /// Runs a toolbar/menu command.
+    fn run_tool(&mut self, k: &str) {
+        match k {
+            "measure" => {
                 self.measure_mode = !self.measure_mode;
                 self.measure.clear();
             }
-            if let Some(k) = picked {
-                self.start_tool(&k);
+            "params" => self.show_params = !self.show_params,
+            "import" => self.import(),
+            "derive" => self.derive_from_file(),
+            "import_sketch" => self.import_sketch(),
+            "export_drawing" => self.export_drawing(0.0),
+            "export_exploded" => self.export_drawing(1.0),
+            "fit" => self.fit(),
+            "stress" | "thermal" | "interference" => self.set_space(Space::Simulation),
+            "print" | "mill" => self.set_space(Space::Manufacture),
+            "appearance" | "scene" => self.set_space(Space::Render),
+            "capture" => {
+                if let Some(p) = rfd::FileDialog::new().add_filter("PNG image", &["png"]).set_file_name("render.png").save_file() {
+                    self.capture = Some(p);
+                }
+            }
+            _ => self.start_tool(k),
+        }
+    }
+
+    fn derive_from_file(&mut self) {
+        if let Some(p) = rfd::FileDialog::new().add_filter("Construct", &["construct"]).pick_file() {
+            match construct_io::derive_commands(&self.doc, &p, vec![]) {
+                Ok(cmds) => match self.hist.apply_all(&mut self.doc, "Derive", &cmds) {
+                    Ok(_) => {
+                        self.want += 1;
+                        self.fitted = false;
+                        self.info(format!("Derived the bodies of {}", p.display()));
+                    }
+                    Err(e) => self.error(e.to_string()),
+                },
+                Err(e) => self.error(e),
+            }
+        }
+    }
+
+    /// Which tools sit on the toolbar and in the menus of the current workspace.
+    fn customize_window(&mut self, ctx: &egui::Context) {
+        let space = self.ui_cfg.space;
+        let mut open = self.customize;
+        let mut save = false;
+        egui::Window::new(format!("Customize · {}", space.label()))
+            .open(&mut open)
+            .default_width(420.0)
+            .collapsible(false)
+            .show(ctx, |ui| {
+                ui.label(RichText::new("Tick a tool to keep it in its dropdown, or pin it to the toolbar above. Saved for next time.").small());
+                ui.add_space(4.0);
+                egui::ScrollArea::vertical().max_height(460.0).show(ui, |ui| {
+                    for (gname, tools) in crate::workspace::groups(space) {
+                        ui.add_space(4.0);
+                        ui.strong(*gname);
+                        egui::Grid::new(format!("cust-{gname}")).num_columns(3).spacing([14.0, 2.0]).striped(true).show(ui, |ui| {
+                            for k in tools.iter().copied() {
+                                let Some(t) = crate::workspace::tool(k) else { continue };
+                                ui.horizontal(|ui| {
+                                    let (r, _) = ui.allocate_exact_size(egui::vec2(20.0, 20.0), egui::Sense::hover());
+                                    crate::icons::paint(ui.painter(), r, k);
+                                    ui.label(t.label);
+                                });
+                                let mut m = self.ui_cfg.in_menu(space, k);
+                                if ui.checkbox(&mut m, "in menu").changed() {
+                                    self.ui_cfg.set_in_menu(space, k, m);
+                                    save = true;
+                                }
+                                let mut b = self.ui_cfg.on_bar(space, k);
+                                if ui.checkbox(&mut b, "on toolbar").changed() {
+                                    self.ui_cfg.set_on_bar(space, k, b);
+                                    save = true;
+                                }
+                                ui.end_row();
+                            }
+                        });
+                    }
+                });
+                ui.separator();
+                ui.horizontal(|ui| {
+                    if ui.checkbox(&mut self.ui_cfg.icon_labels, "Show names under toolbar icons").changed() {
+                        save = true;
+                    }
+                    if ui.button("Reset this workspace").clicked() {
+                        self.ui_cfg.reset(space);
+                        save = true;
+                    }
+                });
+            });
+        self.customize = open;
+        if save {
+            self.save_ui();
+        }
+    }
+
+    fn render_panel(&mut self, ui: &mut egui::Ui) {
+        ui.heading("Render");
+        ui.strong("Scene");
+        let mut save = false;
+        ui.horizontal(|ui| {
+            for (i, l) in ["Dark studio", "Light studio", "Flat"].iter().enumerate() {
+                save |= ui.selectable_value(&mut self.ui_cfg.background, i as u8, *l).changed();
             }
         });
+        ui.checkbox(&mut self.show_edges, "Edges");
+        ui.checkbox(&mut self.show_grid, "Ground grid");
+        ui.checkbox(&mut self.show_sketches, "Sketches");
+        ui.checkbox(&mut self.cam.ortho, "Orthographic camera");
+        if save {
+            self.save_ui();
+        }
+        ui.separator();
+        ui.strong("Appearance");
+        let bodies: Vec<(BodyId, String, [f32; 3])> = self
+            .scene
+            .as_ref()
+            .map(|s| s.bodies.iter().map(|b| (b.id, b.name.clone(), self.doc.body_appearance.get(&b.id).copied().unwrap_or(PALETTE[(b.id.1 as usize) % PALETTE.len()]))).collect())
+            .unwrap_or_default();
+        if bodies.is_empty() {
+            ui.label(RichText::new("No bodies yet.").weak());
+        }
+        for (id, name, mut rgb) in bodies {
+            ui.horizontal(|ui| {
+                if ui.color_edit_button_rgb(&mut rgb).changed() {
+                    self.apply(Command::SetBodyColour { body: id, rgb });
+                }
+                ui.label(name);
+            });
+        }
+        ui.separator();
+        ui.strong("Image");
+        ui.label(RichText::new("Saves exactly what the viewport shows, at screen resolution.").small().weak());
+        if ui.button("Capture image…").clicked() {
+            self.run_tool("capture");
+        }
+    }
+
+    fn drawing_panel(&mut self, ui: &mut egui::Ui) {
+        ui.heading("Drawing");
+        ui.label("A sheet with front, top, right and isometric views, hidden lines dashed, dimensions and a title block, from the visible bodies.");
+        ui.add_space(6.0);
+        if ui.button("Export drawing (SVG / DXF / PDF)…").clicked() {
+            self.export_drawing(0.0);
+        }
+        if ui.button("Export exploded drawing…").clicked() {
+            self.export_drawing(1.0);
+        }
+        ui.add_space(6.0);
+        ui.label(RichText::new("GD&T, datums, surface and weld symbols: `construct drawing --annotations FILE.json` (CLI).").small().weak());
+    }
+
+    /// Saves a pending viewport capture once the screenshot arrives.
+    fn drive_capture(&mut self, ctx: &egui::Context) {
+        let img = self.capture_slot.lock().ok().and_then(|mut g| g.take());
+        if let Some(img) = img
+            && let Some(path) = self.capture.take()
+        {
+            let ppp = ctx.pixels_per_point();
+            let r = self.viewport_rect;
+            let (x0, y0) = ((r.min.x * ppp).max(0.0) as usize, (r.min.y * ppp).max(0.0) as usize);
+            let (w, h) = (img.resolution()[0], img.resolution()[1]);
+            let (x1, y1) = (((r.max.x * ppp) as usize).min(w), ((r.max.y * ppp) as usize).min(h));
+            let res = (|| -> Result<(), String> {
+                if x1 <= x0 || y1 <= y0 {
+                    return Err("the viewport is empty".into());
+                }
+                let mut bytes = Vec::with_capacity((x1 - x0) * (y1 - y0) * 4);
+                for y in y0..y1 {
+                    for x in x0..x1 {
+                        bytes.extend_from_slice(&img.pixels()[y * w + x].to_array());
+                    }
+                }
+                let f = std::fs::File::create(&path).map_err(|e| e.to_string())?;
+                let mut enc = png::Encoder::new(std::io::BufWriter::new(f), (x1 - x0) as u32, (y1 - y0) as u32);
+                enc.set_color(png::ColorType::Rgba);
+                enc.set_depth(png::BitDepth::Eight);
+                enc.write_header().map_err(|e| e.to_string())?.write_image_data(&bytes).map_err(|e| e.to_string())
+            })();
+            match res {
+                Ok(()) => self.info(format!("Image saved to {}", path.display())),
+                Err(e) => self.error(format!("Could not save the image: {e}")),
+            }
+        } else if self.capture.is_some() && !self.capture_requested() {
+            let slot = self.capture_slot.clone();
+            let c2 = ctx.clone();
+            *self.capture_slot.lock().unwrap() = None;
+            self.capture_pending = true;
+            ctx.request_screenshot(move |img| {
+                if let Ok(mut g) = slot.lock() {
+                    *g = Some(img);
+                }
+                c2.request_repaint();
+            });
+        }
+        if self.capture.is_none() {
+            self.capture_pending = false;
+        }
+    }
+
+    fn capture_requested(&self) -> bool {
+        self.capture_pending
     }
 
     fn menu(&mut self, ui: &mut egui::Ui) {
@@ -4525,19 +4856,7 @@ impl App {
                 }
                 if ui.button("Derive from a Construct design…").clicked() {
                     ui.close();
-                    if let Some(p) = rfd::FileDialog::new().add_filter("Construct", &["construct"]).pick_file() {
-                        match construct_io::derive_commands(&self.doc, &p, vec![]) {
-                            Ok(cmds) => match self.hist.apply_all(&mut self.doc, "Derive", &cmds) {
-                                Ok(_) => {
-                                    self.want += 1;
-                                    self.fitted = false;
-                                    self.info(format!("Derived the bodies of {}", p.display()));
-                                }
-                                Err(e) => self.error(e.to_string()),
-                            },
-                            Err(e) => self.error(e),
-                        }
-                    }
+                    self.derive_from_file();
                 }
                 if ui.button("Import DXF / SVG as sketch…").clicked() {
                     ui.close();
@@ -4614,6 +4933,7 @@ impl App {
                 ui.checkbox(&mut self.cam.ortho, "Orthographic");
                 ui.checkbox(&mut self.show_edges, "Edges");
                 ui.checkbox(&mut self.show_grid, "Grid");
+                ui.checkbox(&mut self.show_sketches, "Sketches");
             });
             ui.menu_button("Help", |ui| {
                 ui.label(format!(
@@ -4945,10 +5265,26 @@ impl eframe::App for App {
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         }
         self.shortcuts(&ctx);
-        egui::Panel::top("menu").show(ui, |ui| {
-            self.menu(ui);
-            self.toolbar(ui);
-        });
+        if let Some(se) = &mut self.sketch {
+            let gs = se.opts.grid_step;
+            se.opts = snap_opts(&self.ui_cfg);
+            se.opts.grid_step = gs;
+            se.show_grid = self.ui_cfg.sketch_grid;
+            if ctx.input(|i| i.modifiers.alt) {
+                se.opts.objects = false;
+                se.opts.grid = false;
+                se.opts.angle = false;
+                se.opts.align = false;
+            }
+        }
+        egui::Panel::top("menu")
+            .frame(egui::Frame::new().fill(Color32::from_rgb(30, 32, 38)).inner_margin(egui::Margin::symmetric(8, 4)))
+            .show(ui, |ui| {
+                self.menu(ui);
+                ui.add_space(2.0);
+                self.toolbar(ui);
+                ui.add_space(2.0);
+            });
         egui::Panel::bottom("status").show(ui, |ui| self.status_bar(ui));
         egui::Panel::bottom("timeline").show(ui, |ui| self.timeline(ui));
         egui::Panel::left("browser")
@@ -4964,15 +5300,28 @@ impl eframe::App for App {
                 egui::ScrollArea::vertical().show(ui, |ui| {
                     if self.sketch.is_some() {
                         self.sketch_panel(ui);
-                    } else if self.workspace == Workspace::Make {
-                        self.make_panel(ui);
                     } else {
-                        self.inspector(ui);
+                        match self.ui_cfg.space {
+                            Space::Manufacture => self.make_panel(ui),
+                            Space::Simulation => {
+                                ui.heading("Simulation");
+                                self.stress_ui(ui);
+                                self.thermal_ui(ui);
+                                self.interference_ui(ui);
+                            }
+                            Space::Render => self.render_panel(ui),
+                            Space::Drawing => self.drawing_panel(ui),
+                            _ => self.inspector(ui),
+                        }
                     }
                 });
             });
         egui::CentralPanel::no_frame().show(ui, |ui| self.viewport(ui));
         self.dialog_ui(&ctx);
+        if self.customize {
+            self.customize_window(&ctx);
+        }
+        self.drive_capture(&ctx);
         if self.show_params {
             self.params_window(&ctx);
         }
@@ -5079,8 +5428,21 @@ impl App {
                 let _ = make;
             }
             let shot = self.shot.as_mut().unwrap();
+            if let Some(sp) = shot.space.take()
+                && let Some(s) = Space::ALL.into_iter().find(|s| s.key() == sp)
+            {
+                self.ui_cfg.space = s;
+            }
+            let shot = self.shot.as_mut().unwrap();
+            if let Some(t) = shot.sketch_tool.take()
+                && let Some(se) = &mut self.sketch
+                && let Some((tool, ..)) = Tool::ALL.iter().find(|(_, l, _)| l.to_lowercase() == t.to_lowercase())
+            {
+                se.tool = *tool;
+            }
+            let shot = self.shot.as_mut().unwrap();
             if shot.make {
-                self.workspace = Workspace::Make;
+                self.ui_cfg.space = Space::Manufacture;
                 self.overhang_view = true;
             }
             if shot.select_body
@@ -5108,4 +5470,189 @@ impl App {
             });
         }
     }
+}
+
+/// The app's look: a calm dark theme with a blue accent, rounded controls and soft shadows.
+fn apply_style(ctx: &egui::Context) {
+    let mut style = (*ctx.global_style()).clone();
+    let mut v = egui::Visuals::dark();
+    let rgb = Color32::from_rgb;
+    v.panel_fill = rgb(34, 36, 42);
+    v.window_fill = rgb(40, 43, 50);
+    v.extreme_bg_color = rgb(24, 26, 31);
+    v.faint_bg_color = rgb(39, 42, 49);
+    v.selection.bg_fill = rgb(0, 112, 196);
+    v.selection.stroke = egui::Stroke::new(1.0, rgb(200, 228, 255));
+    v.hyperlink_color = rgb(100, 180, 255);
+    v.window_stroke = egui::Stroke::new(1.0, rgb(60, 64, 74));
+    v.window_corner_radius = egui::CornerRadius::same(8);
+    v.menu_corner_radius = egui::CornerRadius::same(6);
+    v.window_shadow = egui::epaint::Shadow { offset: [0, 6], blur: 18, spread: 0, color: Color32::from_black_alpha(110) };
+    v.popup_shadow = egui::epaint::Shadow { offset: [0, 4], blur: 12, spread: 0, color: Color32::from_black_alpha(100) };
+    let w = &mut v.widgets;
+    w.noninteractive.bg_fill = rgb(34, 36, 42);
+    w.noninteractive.bg_stroke = egui::Stroke::new(1.0, rgb(52, 56, 64));
+    w.noninteractive.fg_stroke = egui::Stroke::new(1.0, rgb(196, 202, 212));
+    for (st, bg, fg) in [
+        (&mut w.inactive, rgb(48, 51, 59), rgb(214, 219, 228)),
+        (&mut w.hovered, rgb(62, 67, 78), rgb(240, 243, 248)),
+        (&mut w.active, rgb(0, 104, 184), rgb(255, 255, 255)),
+        (&mut w.open, rgb(56, 60, 70), rgb(240, 243, 248)),
+    ] {
+        st.bg_fill = bg;
+        st.weak_bg_fill = bg;
+        st.fg_stroke = egui::Stroke::new(1.0, fg);
+        st.corner_radius = egui::CornerRadius::same(4);
+    }
+    w.inactive.bg_stroke = egui::Stroke::new(1.0, rgb(60, 64, 74));
+    w.hovered.bg_stroke = egui::Stroke::new(1.0, rgb(90, 140, 200));
+    style.visuals = v;
+    style.spacing.item_spacing = egui::vec2(6.0, 5.0);
+    style.spacing.button_padding = egui::vec2(8.0, 3.0);
+    style.spacing.menu_margin = egui::Margin::same(6);
+    style.spacing.window_margin = egui::Margin::same(10);
+    style.spacing.interact_size.y = 22.0;
+    use egui::{FontId, TextStyle};
+    style.text_styles.insert(TextStyle::Heading, FontId::proportional(17.0));
+    style.text_styles.insert(TextStyle::Body, FontId::proportional(13.5));
+    style.text_styles.insert(TextStyle::Button, FontId::proportional(13.5));
+    style.text_styles.insert(TextStyle::Small, FontId::proportional(11.0));
+    ctx.set_global_style(style);
+}
+
+/// The viewport backdrop: 0 dark studio gradient, 1 light studio gradient, 2 flat.
+fn paint_background(p: &egui::Painter, rect: egui::Rect, kind: u8) {
+    let (top, bottom) = match kind {
+        1 => (Color32::from_rgb(232, 236, 242), Color32::from_rgb(178, 188, 202)),
+        2 => (Color32::from_rgb(38, 40, 46), Color32::from_rgb(38, 40, 46)),
+        _ => (Color32::from_rgb(62, 67, 78), Color32::from_rgb(24, 26, 31)),
+    };
+    let mut m = egui::Mesh::default();
+    m.colored_vertex(rect.left_top(), top);
+    m.colored_vertex(rect.right_top(), top);
+    m.colored_vertex(rect.right_bottom(), bottom);
+    m.colored_vertex(rect.left_bottom(), bottom);
+    m.add_triangle(0, 1, 2);
+    m.add_triangle(0, 2, 3);
+    p.add(egui::Shape::mesh(m));
+}
+
+/// A toolbar button: a hand-drawn icon (and optionally its name), highlighted when active.
+fn tool_button(ui: &mut egui::Ui, key: &str, enabled: bool, active: bool, label: bool) -> egui::Response {
+    let t = crate::workspace::tool(key);
+    let size = if label { egui::vec2(52.0, 46.0) } else { egui::vec2(34.0, 34.0) };
+    let (rect, resp) = ui.allocate_exact_size(size, if enabled { egui::Sense::click() } else { egui::Sense::hover() });
+    let p = ui.painter();
+    if active {
+        p.rect_filled(rect, 5.0, Color32::from_rgb(0, 92, 160));
+    } else if enabled && resp.is_pointer_button_down_on() {
+        p.rect_filled(rect, 5.0, Color32::from_rgb(70, 76, 90));
+    } else if enabled && resp.hovered() {
+        p.rect_filled(rect, 5.0, Color32::from_rgb(56, 61, 72));
+        p.rect_stroke(rect, 5.0, egui::Stroke::new(1.0, Color32::from_rgb(78, 120, 170)), egui::StrokeKind::Inside);
+    }
+    let ir = egui::Rect::from_center_size(egui::pos2(rect.center().x, rect.min.y + 17.0), egui::vec2(26.0, 26.0));
+    let mut pp = p.clone();
+    if !enabled {
+        pp.set_opacity(0.35);
+    }
+    crate::icons::paint(&pp, ir, key);
+    if label && let Some(t) = t {
+        pp.text(egui::pos2(rect.center().x, rect.max.y - 7.0), egui::Align2::CENTER_CENTER, t.label, egui::FontId::proportional(10.0), Color32::from_rgb(196, 202, 212));
+    }
+    match t {
+        Some(t) => resp.on_hover_ui(|ui| {
+            ui.strong(t.label);
+            ui.label(t.tip);
+            if !enabled {
+                ui.label(RichText::new("Finish the sketch or dialog first.").small().weak());
+            }
+        }),
+        None => resp,
+    }
+}
+
+enum MenuRow {
+    None,
+    Run,
+    Pin,
+}
+
+/// A dropdown row: icon, name, and a pin that puts the tool on (or takes it off) the toolbar.
+fn menu_row(ui: &mut egui::Ui, key: &str, pinned: bool, enabled: bool) -> MenuRow {
+    let Some(t) = crate::workspace::tool(key) else { return MenuRow::None };
+    let w = ui.available_width().max(250.0);
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(w, 28.0), egui::Sense::click());
+    let pin_rect = egui::Rect::from_min_max(egui::pos2(rect.max.x - 28.0, rect.min.y), rect.max);
+    let pin = ui.interact(pin_rect, resp.id.with("pin"), egui::Sense::click());
+    let p = ui.painter();
+    if resp.hovered() || pin.hovered() {
+        p.rect_filled(rect, 4.0, Color32::from_rgb(56, 62, 74));
+    }
+    let mut pp = p.clone();
+    if !enabled {
+        pp.set_opacity(0.4);
+    }
+    crate::icons::paint(&pp, egui::Rect::from_min_size(rect.min + egui::vec2(6.0, 3.0), egui::vec2(22.0, 22.0)), key);
+    pp.text(rect.min + egui::vec2(36.0, 14.0), egui::Align2::LEFT_CENTER, t.label, egui::FontId::proportional(13.0), Color32::from_rgb(226, 230, 238));
+    // the pin
+    let c = pin_rect.center();
+    let col = if pinned { Color32::from_rgb(80, 170, 255) } else if pin.hovered() { Color32::from_rgb(180, 186, 198) } else { Color32::from_rgb(92, 98, 112) };
+    p.circle(c + egui::vec2(0.0, -3.0), 4.0, if pinned { col } else { Color32::TRANSPARENT }, egui::Stroke::new(1.4, col));
+    p.line_segment([c + egui::vec2(0.0, 1.0), c + egui::vec2(0.0, 8.0)], egui::Stroke::new(1.4, col));
+    let pin = pin.on_hover_text(if pinned { "Unpin from the toolbar" } else { "Pin to the toolbar" });
+    if pin.clicked() {
+        return MenuRow::Pin;
+    }
+    let resp = resp.on_hover_text(t.tip);
+    if resp.clicked() && enabled {
+        return MenuRow::Run;
+    }
+    MenuRow::None
+}
+
+fn snap_opts(c: &crate::workspace::UiSettings) -> construct_sketch::snap::SnapOpts {
+    construct_sketch::snap::SnapOpts {
+        objects: c.snap_objects,
+        grid: c.snap_grid,
+        angle: c.snap_angle,
+        align: c.snap_align,
+        angle_step_deg: c.angle_step,
+        ..Default::default()
+    }
+}
+
+fn fmt_step(v: f64) -> String {
+    let s = format!("{v:.4}");
+    s.trim_end_matches('0').trim_end_matches('.').to_string()
+}
+
+fn sketch_icon(t: Tool) -> &'static str {
+    match t {
+        Tool::Select => "sk_select",
+        Tool::Line => "sk_line",
+        Tool::Rectangle => "sk_rect",
+        Tool::CenterRect => "sk_crect",
+        Tool::Circle => "sk_circle",
+        Tool::Circle3 => "sk_circle3",
+        Tool::Arc => "sk_arc",
+        Tool::Arc3 => "sk_arc3",
+        Tool::Polygon => "sk_polygon",
+        Tool::Slot => "sk_slot",
+        Tool::Point => "sk_point",
+        Tool::Fillet => "sk_fillet",
+        Tool::Chamfer => "sk_chamfer",
+        Tool::Trim => "sk_trim",
+        Tool::Break => "sk_break",
+    }
+}
+
+/// A small down-pointing triangle at the right end of a dropdown control.
+fn caret(p: &egui::Painter, r: egui::Rect) {
+    let c = egui::pos2(r.max.x - 11.0, r.center().y + 1.0);
+    p.add(egui::Shape::convex_polygon(
+        vec![c + egui::vec2(-4.0, -2.5), c + egui::vec2(4.0, -2.5), c + egui::vec2(0.0, 2.5)],
+        Color32::from_rgb(170, 178, 192),
+        egui::Stroke::NONE,
+    ));
 }

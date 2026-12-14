@@ -4,6 +4,7 @@ use crate::camera::Camera;
 use construct_geom::Frame3;
 use construct_model::FeatureId;
 use construct_params::{Dim, Evaluated};
+use construct_sketch::snap::{Snap, SnapKind, SnapOpts};
 use construct_sketch::{Geom, Id, Kind, SCurve, Sketch2d, SolveReport, SolveStatus, solve};
 use egui::{Color32, Pos2, Stroke};
 use glam::{DVec2, DVec3};
@@ -77,6 +78,12 @@ pub struct SketchEdit {
     pub tool_value: String,
     pub polygon_sides: usize,
     pub polygon_inscribed: bool,
+    /// Snapping switches (set from the app's saved settings).
+    pub opts: SnapOpts,
+    pub show_grid: bool,
+    /// Snaps of the clicks of the shape being drawn, and the points before it began.
+    pending: Vec<Snap>,
+    op_before: Option<BTreeSet<Id>>,
 }
 
 pub const SNAP_PX: f64 = 9.0;
@@ -115,6 +122,10 @@ impl SketchEdit {
             tool_value: "2 mm".into(),
             polygon_sides: 6,
             polygon_inscribed: true,
+            opts: SnapOpts::default(),
+            show_grid: true,
+            pending: vec![],
+            op_before: None,
         }
     }
 
@@ -202,6 +213,48 @@ impl SketchEdit {
         Some([p.x, p.y])
     }
 
+    /// Screen pixels per millimetre on the sketch plane around `p`.
+    pub fn px_per_mm(&self, cam: &Camera, size: DVec2, p: [f64; 2]) -> f64 {
+        let o = cam.project(self.frame.to_world(DVec2::new(p[0], p[1])), size);
+        let x = cam.project(self.frame.to_world(DVec2::new(p[0] + 1.0, p[1])), size);
+        let y = cam.project(self.frame.to_world(DVec2::new(p[0], p[1] + 1.0)), size);
+        match (o, x, y) {
+            (Some(o), Some(x), Some(y)) => (((x - o).length() + (y - o).length()) / 2.0).max(1e-9),
+            _ => 1.0,
+        }
+    }
+
+    /// The grid spacing shown and snapped to at this zoom (mm).
+    pub fn grid_step(&self, cam: &Camera, size: DVec2) -> f64 {
+        let c = self.to_plane(cam, size, size / 2.0).unwrap_or([0.0, 0.0]);
+        construct_sketch::snap::grid_step(self.px_per_mm(cam, size, c), 14.0)
+    }
+
+    /// The previous point of the shape being drawn, for angle snaps.
+    fn reference(&self) -> Option<[f64; 2]> {
+        match self.tool {
+            Tool::Line => self.chain.and_then(|c| self.sketch.pos(c)),
+            Tool::Arc | Tool::Slot | Tool::Polygon | Tool::Arc3 | Tool::Circle3 => self.clicks.last().copied(),
+            _ => None,
+        }
+    }
+
+    /// Where the cursor snaps to, with what it snapped to.
+    pub fn snap_at(&self, cam: &Camera, size: DVec2, px: DVec2) -> Option<Snap> {
+        let p = self.to_plane(cam, size, px)?;
+        let mut o = self.opts;
+        o.grid_step = self.grid_step(cam, size);
+        if matches!(self.tool, Tool::Select | Tool::Trim | Tool::Break) {
+            return Some(Snap { p, kind: SnapKind::Free, guides: vec![] });
+        }
+        if matches!(self.tool, Tool::Fillet | Tool::Chamfer) {
+            o.grid = false;
+            o.align = false;
+            o.angle = false;
+        }
+        Some(construct_sketch::snap::snap(&self.sketch, p, self.px_per_mm(cam, size, p), self.reference(), &o))
+    }
+
     fn nearest_point(&self, cam: &Camera, size: DVec2, px: DVec2) -> Option<Id> {
         let mut best: Option<(f64, Id)> = None;
         for p in &self.sketch.points {
@@ -238,7 +291,13 @@ impl SketchEdit {
     }
 
     pub fn curve_poly(&self, c: &SCurve) -> Vec<[f64; 2]> {
-        let s = &self.sketch;
+        curve_poly(&self.sketch, c)
+    }
+}
+
+/// A curve as a polyline in sketch coordinates.
+pub fn curve_poly(s: &Sketch2d, c: &SCurve) -> Vec<[f64; 2]> {
+    {
         match c.geom {
             Geom::Line { a, b } => vec![s.pos(a).unwrap_or_default(), s.pos(b).unwrap_or_default()],
             Geom::Circle { c: cc, r } => {
@@ -272,7 +331,9 @@ impl SketchEdit {
             }
         }
     }
+}
 
+impl SketchEdit {
     fn pick(&self, cam: &Camera, size: DVec2, px: DVec2) -> Option<Id> {
         if let Some(p) = self.nearest_point(cam, size, px) {
             return Some(p);
@@ -300,11 +361,67 @@ impl SketchEdit {
         shift: bool,
         ev: &Evaluated,
     ) -> bool {
-        let Some(p) = self.to_plane(cam, size, px) else {
+        let Some(sn) = self.snap_at(cam, size, px) else {
             return false;
         };
-        let snap = self.nearest_point(cam, size, px);
-        let sp = snap.and_then(|id| self.sketch.pos(id)).unwrap_or(p);
+        let drawing = !matches!(self.tool, Tool::Select | Tool::Trim | Tool::Break | Tool::Fillet | Tool::Chamfer);
+        if self.clicks.is_empty() {
+            self.pending.clear();
+            self.op_before = None;
+        }
+        if self.op_before.is_none() {
+            self.op_before = Some(self.sketch.points.iter().map(|p| p.id).collect());
+        }
+        let snap = match sn.kind {
+            SnapKind::Origin if drawing => Some(construct_sketch::snap::origin_point(&mut self.sketch)),
+            k => k.point(),
+        };
+        self.pending.push(sn.clone());
+        let changed = self.click_at(cam, size, px, shift, ev, snap, sn.p, sn.p);
+        if self.clicks.is_empty() {
+            let snaps = std::mem::take(&mut self.pending);
+            let before = self.op_before.take().unwrap_or_default();
+            if changed && drawing {
+                let mut any = false;
+                for sn in &snaps {
+                    let target = sn.kind.point();
+                    let newp = self
+                        .sketch
+                        .points
+                        .iter()
+                        .filter(|q| !before.contains(&q.id) && Some(q.id) != target)
+                        .map(|q| ((q.x - sn.p[0]).hypot(q.y - sn.p[1]), q.id))
+                        .filter(|(d, _)| *d < 1e-6)
+                        .min_by(|a, b| a.0.total_cmp(&b.0))
+                        .map(|(_, id)| id);
+                    let Some(np) = newp else { continue };
+                    if let Some(t) = target
+                        && self.sketch.constraints.iter().any(|c| c.kind == Kind::Coincident(np, t) || c.kind == Kind::Coincident(t, np))
+                    {
+                        continue;
+                    }
+                    any |= !construct_sketch::snap::anchor(&mut self.sketch, sn, np).is_empty();
+                }
+                if any {
+                    self.solve(ev);
+                }
+            }
+        }
+        changed
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn click_at(
+        &mut self,
+        cam: &Camera,
+        size: DVec2,
+        px: DVec2,
+        shift: bool,
+        ev: &Evaluated,
+        snap: Option<Id>,
+        sp: [f64; 2],
+        p: [f64; 2],
+    ) -> bool {
         match self.tool {
             Tool::Select => {
                 match self.pick(cam, size, px) {
@@ -342,8 +459,8 @@ impl SketchEdit {
                         let a = self.sketch.pos(start).unwrap_or_default();
                         let mut q = sp;
                         let (dx, dy) = (q[0] - a[0], q[1] - a[1]);
-                        let horiz = snap.is_none() && dy.abs() < dx.abs() * 0.05;
-                        let vert = snap.is_none() && dx.abs() < dy.abs() * 0.05;
+                        let horiz = snap.is_none() && dy.abs() < 1e-9 && dx.abs() > 1e-9;
+                        let vert = snap.is_none() && dx.abs() < 1e-9 && dy.abs() > 1e-9;
                         if horiz {
                             q[1] = a[1];
                         }
@@ -379,13 +496,7 @@ impl SketchEdit {
                         self.message = Some("a rectangle needs a width and a height".into());
                         return false;
                     }
-                    let lines = self.sketch.add_rectangle(p0, p1);
-                    if let Some(s0) = s0
-                        && let Some(Geom::Line { a, .. }) =
-                            self.sketch.curve(lines[0]).map(|c| c.geom.clone())
-                    {
-                        self.sketch.constrain(Kind::Coincident(a, s0));
-                    }
+                    self.sketch.add_rectangle(p0, p1);
                 } else {
                     let r = ((p1[0] - p0[0]).powi(2) + (p1[1] - p0[1]).powi(2)).sqrt();
                     if r < 1e-6 {
@@ -524,6 +635,8 @@ impl SketchEdit {
         self.chain = None;
         self.clicks.clear();
         self.snap_ids.clear();
+        self.pending.clear();
+        self.op_before = None;
         self.dim_edit = None;
         if !busy {
             if self.tool != Tool::Select {
@@ -739,6 +852,118 @@ impl SketchEdit {
     }
 
     /// Draws the sketch over the viewport.
+    /// The sketch grid: minor lines every grid step, major every five, axes through the origin.
+    fn draw_grid(&self, painter: &egui::Painter, cam: &Camera, size: DVec2, origin: Pos2) {
+        let corners = [DVec2::ZERO, DVec2::new(size.x, 0.0), size, DVec2::new(0.0, size.y)];
+        let pts: Vec<[f64; 2]> = corners.iter().filter_map(|c| self.to_plane(cam, size, *c)).collect();
+        if pts.len() < 4 {
+            return;
+        }
+        let lim = 1e4;
+        let (mut x0, mut x1, mut y0, mut y1) = (f64::MAX, f64::MIN, f64::MAX, f64::MIN);
+        for p in &pts {
+            x0 = x0.min(p[0]);
+            x1 = x1.max(p[0]);
+            y0 = y0.min(p[1]);
+            y1 = y1.max(p[1]);
+        }
+        let (x0, x1, y0, y1) = (x0.max(-lim), x1.min(lim), y0.max(-lim), y1.min(lim));
+        let mut g = self.grid_step(cam, size);
+        while ((x1 - x0) / g).max((y1 - y0) / g) > 400.0 {
+            g *= 5.0;
+        }
+        let minor = Color32::from_rgba_unmultiplied(170, 185, 210, 16);
+        let major = Color32::from_rgba_unmultiplied(170, 185, 210, 38);
+        let line = |a: [f64; 2], b: [f64; 2], col: Color32| {
+            if let (Some(a), Some(b)) = (self.to_screen(cam, size, origin, a), self.to_screen(cam, size, origin, b)) {
+                painter.line_segment([a, b], Stroke::new(1.0, col));
+            }
+        };
+        let mut i = (x0 / g).floor() as i64;
+        while (i as f64) * g <= x1 {
+            let x = i as f64 * g;
+            line([x, y0], [x, y1], if i % 5 == 0 { major } else { minor });
+            i += 1;
+        }
+        let mut j = (y0 / g).floor() as i64;
+        while (j as f64) * g <= y1 {
+            let y = j as f64 * g;
+            line([x0, y], [x1, y], if j % 5 == 0 { major } else { minor });
+            j += 1;
+        }
+    }
+
+    /// The snap marker (Fusion-style glyph per kind), its name and any alignment guides.
+    fn draw_snap(&self, painter: &egui::Painter, cam: &Camera, size: DVec2, origin: Pos2, sn: &Snap) {
+        let Some(q) = self.to_screen(cam, size, origin, sn.p) else { return };
+        let guide = Color32::from_rgba_unmultiplied(110, 200, 255, 170);
+        for (a, b) in &sn.guides {
+            if let (Some(a), Some(b)) = (self.to_screen(cam, size, origin, *a), self.to_screen(cam, size, origin, *b)) {
+                let d = b - a;
+                let n = (d.length() / 6.0).floor().max(1.0) as usize;
+                for k in (0..n).step_by(2) {
+                    let t0 = k as f32 / n as f32;
+                    let t1 = ((k + 1) as f32 / n as f32).min(1.0);
+                    painter.line_segment([a + d * t0, a + d * t1], Stroke::new(1.0, guide));
+                }
+            }
+        }
+        let col = Color32::from_rgb(255, 196, 64);
+        let st = Stroke::new(1.6, col);
+        let r = 6.0;
+        match sn.kind {
+            SnapKind::Point(_) => {
+                painter.rect_stroke(egui::Rect::from_center_size(q, egui::vec2(2.0 * r, 2.0 * r)), 0.0, st, egui::StrokeKind::Middle);
+            }
+            SnapKind::Center(_) => {
+                painter.circle_stroke(q, r, st);
+                painter.circle_filled(q, 1.8, col);
+            }
+            SnapKind::Midpoint(_) => {
+                let pts = vec![q + egui::vec2(0.0, -r), q + egui::vec2(r * 0.9, r * 0.6), q + egui::vec2(-r * 0.9, r * 0.6), q + egui::vec2(0.0, -r)];
+                painter.line(pts, st);
+            }
+            SnapKind::Quadrant { .. } => {
+                let pts = vec![q + egui::vec2(0.0, -r), q + egui::vec2(r, 0.0), q + egui::vec2(0.0, r), q + egui::vec2(-r, 0.0), q + egui::vec2(0.0, -r)];
+                painter.line(pts, st);
+            }
+            SnapKind::Intersection(..) => {
+                painter.line_segment([q + egui::vec2(-r, -r), q + egui::vec2(r, r)], st);
+                painter.line_segment([q + egui::vec2(-r, r), q + egui::vec2(r, -r)], st);
+            }
+            SnapKind::OnCurve(_) => {
+                painter.circle_stroke(q, r * 0.7, st);
+                painter.line_segment([q + egui::vec2(-r, r), q + egui::vec2(r, -r)], st);
+            }
+            SnapKind::Origin => {
+                painter.circle_stroke(q, r, st);
+                painter.line_segment([q + egui::vec2(-r - 3.0, 0.0), q + egui::vec2(r + 3.0, 0.0)], st);
+                painter.line_segment([q + egui::vec2(0.0, -r - 3.0), q + egui::vec2(0.0, r + 3.0)], st);
+            }
+            SnapKind::Angle(_) | SnapKind::Aligned => {
+                painter.circle_filled(q, 3.0, guide);
+            }
+            SnapKind::Grid => {
+                let gs = Stroke::new(1.2, Color32::from_rgba_unmultiplied(200, 210, 230, 200));
+                painter.line_segment([q + egui::vec2(-4.0, 0.0), q + egui::vec2(4.0, 0.0)], gs);
+                painter.line_segment([q + egui::vec2(0.0, -4.0), q + egui::vec2(0.0, 4.0)], gs);
+            }
+            SnapKind::Free => {}
+        }
+        let label = match sn.kind {
+            SnapKind::Angle(d) => format!("{d:.0}°"),
+            k => k.label().to_string(),
+        };
+        if !label.is_empty() && !matches!(sn.kind, SnapKind::Grid) {
+            let font = egui::FontId::proportional(11.0);
+            let galley = painter.layout_no_wrap(label, font, Color32::from_rgb(20, 22, 26));
+            let at = q + egui::vec2(10.0, -22.0);
+            let bg = egui::Rect::from_min_size(at, galley.size()).expand2(egui::vec2(4.0, 1.5));
+            painter.rect_filled(bg, 3.0, Color32::from_rgba_unmultiplied(255, 205, 90, 230));
+            painter.galley(at, galley, Color32::BLACK);
+        }
+    }
+
     pub fn draw(
         &self,
         painter: &egui::Painter,
@@ -780,6 +1005,9 @@ impl SketchEdit {
             self.frame.y,
             Color32::from_rgba_unmultiplied(80, 200, 80, 90),
         );
+        if self.show_grid {
+            self.draw_grid(painter, cam, size, origin);
+        }
         for c in &s.curves {
             let pts: Vec<Pos2> = self
                 .curve_poly(c)
@@ -880,16 +1108,11 @@ impl SketchEdit {
         }
         // tool preview
         if let Some(h) = hover
-            && let Some(p) = self.to_plane(cam, size, h)
+            && let Some(sn) = self.snap_at(cam, size, h)
         {
-            let snap = self.nearest_point(cam, size, h);
-            if let Some(sid) = snap
-                && let Some(sp) = s.pos(sid)
-                && let Some(q) = self.to_screen(cam, size, origin, sp)
-            {
-                painter.circle_stroke(q, 7.0, Stroke::new(1.5, Color32::from_rgb(255, 220, 80)));
-            }
-            let pv = Stroke::new(1.0, Color32::from_rgb(150, 200, 255));
+            let p = sn.p;
+            self.draw_snap(painter, cam, size, origin, &sn);
+            let pv = Stroke::new(1.5, Color32::from_rgb(120, 190, 255));
             let scr = |p: [f64; 2]| self.to_screen(cam, size, origin, p);
             match self.tool {
                 Tool::Line => {
@@ -1050,6 +1273,7 @@ mod tests {
         let (cam, size) = top_cam();
         let ev = Evaluated::default();
         let mut se = SketchEdit::new(FeatureId(1), Sketch2d::default(), Frame3::WORLD, true, true);
+        se.opts = SnapOpts { grid: false, align: false, ..Default::default() };
         se.tool = Tool::Line;
         for (x, y) in [(0.0, 0.0), (20.0, 0.3), (10.0, 15.0), (0.0, 0.0)] {
             se.click(&cam, size, px(&cam, size, x, y), false, &ev);
@@ -1086,6 +1310,8 @@ mod tests {
             ..Default::default()
         };
         let mut se = SketchEdit::new(FeatureId(1), Sketch2d::default(), Frame3::WORLD, true, true);
+        // free placement: this test is about dimensions and dragging
+        se.opts = SnapOpts { objects: false, grid: false, angle: false, align: false, ..Default::default() };
         se.tool = Tool::Rectangle;
         se.click(&cam, size, px(&cam, size, -20.0, -10.0), false, &ev);
         se.click(&cam, size, px(&cam, size, 20.0, 10.0), false, &ev);
@@ -1135,6 +1361,52 @@ mod tests {
             (p[0] - 3.0).abs() < 0.05 && (p[1] - 2.0).abs() < 0.05,
             "{p:?}"
         );
+    }
+
+    #[test]
+    fn snapped_clicks_become_constraints() {
+        let (cam, size) = top_cam();
+        let ev = Evaluated::default();
+        let mut se = SketchEdit::new(FeatureId(1), Sketch2d::default(), Frame3::WORLD, true, true);
+        se.tool = Tool::Line;
+        // 10 px per mm: the grid is 2 mm. Start a line near the origin, end it off-grid.
+        se.click(&cam, size, px(&cam, size, 0.3, -0.2), false, &ev);
+        se.click(&cam, size, px(&cam, size, 20.7, 0.4), false, &ev);
+        se.escape();
+        let pts: Vec<[f64; 2]> = se.sketch.points.iter().map(|p| [p.x, p.y]).collect();
+        assert!(pts.contains(&[0.0, 0.0]), "{pts:?}");
+        assert!(pts.contains(&[20.0, 0.0]), "{pts:?}");
+        let origin = se.sketch.points.iter().find(|p| p.x == 0.0 && p.y == 0.0).unwrap();
+        assert!(origin.fixed, "an origin snap uses the fixed origin point");
+        assert!(se.sketch.constraints.iter().any(|c| matches!(c.kind, Kind::Horizontal(_))));
+        // a second line from the first one's midpoint, straight up (angle snap 90°)
+        let l1 = se.sketch.curves[0].id;
+        se.click(&cam, size, px(&cam, size, 10.3, 0.2), false, &ev);
+        se.click(&cam, size, px(&cam, size, 10.4, 12.1), false, &ev);
+        se.escape();
+        assert!(se.sketch.constraints.iter().any(|c| matches!(c.kind, Kind::Midpoint(_, l) if l == l1)), "{:?}", se.sketch.constraints);
+        assert!(se.sketch.constraints.iter().any(|c| matches!(c.kind, Kind::Vertical(_))));
+        // the midpoint follows when the first line grows
+        let end = se.sketch.points.iter().find(|p| p.x == 20.0).unwrap().id;
+        se.begin_drag(&cam, size, px(&cam, size, 20.0, 0.0));
+        se.tool = Tool::Select;
+        se.drag = Some(end);
+        se.drag_to(&cam, size, px(&cam, size, 30.0, 0.0), &ev);
+        let foot = se.sketch.curves[1].geom.clone();
+        let Geom::Line { a, .. } = foot else { panic!() };
+        let p = se.sketch.pos(a).unwrap();
+        assert!((p[0] - 15.0).abs() < 1e-6 && p[1].abs() < 1e-6, "{p:?}");
+        // a circle centred on a line end, and a line ending on its quadrant
+        se.tool = Tool::Circle;
+        se.click(&cam, size, px(&cam, size, 30.2, 0.1), false, &ev);
+        se.click(&cam, size, px(&cam, size, 35.0, 0.0), false, &ev);
+        let circle = se.sketch.curves.last().unwrap().id;
+        assert!(matches!(se.sketch.curve(circle).unwrap().geom, Geom::Circle { c, .. } if c == end));
+        se.tool = Tool::Line;
+        se.click(&cam, size, px(&cam, size, 40.0, 20.0), false, &ev);
+        se.click(&cam, size, px(&cam, size, 30.2, 5.1), false, &ev);
+        assert!(se.sketch.constraints.iter().any(|c| matches!(c.kind, Kind::PointOnCurve(_, k) if k == circle)), "quadrant: on the circle");
+        assert!(se.report.as_ref().is_some_and(|r| r.ok()));
     }
 
     #[test]
