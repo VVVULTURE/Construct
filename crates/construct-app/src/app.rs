@@ -3623,7 +3623,10 @@ impl App {
                     (OriginPlane::XZ, "XZ plane"),
                     (OriginPlane::YZ, "YZ plane"),
                 ] {
-                    let r = ui.selectable_label(false, l);
+                    let r = ui.horizontal(|ui| {
+                        small_icon(ui, "plane");
+                        ui.selectable_label(false, l)
+                    }).inner;
                     if r.clicked() && self.pick_sketch_plane {
                         let fr = match p {
                             OriginPlane::XY => construct_geom::Frame3::WORLD,
@@ -3662,16 +3665,18 @@ impl App {
                     for b in &s.bodies {
                         ui.horizontal(|ui| {
                             let mut vis = b.visible;
-                            if ui
-                                .checkbox(&mut vis, "")
-                                .on_hover_text("show/hide")
-                                .changed()
-                            {
+                            let icon = match b.kind {
+                                SceneBodyKind::Solid { .. } => "box",
+                                SceneBodyKind::Mesh => "meshedit",
+                                _ => "surf_extrude",
+                            };
+                            if eye_toggle(ui, &mut vis).changed() {
                                 self.apply(Command::SetBodyVisible {
                                     body: b.id,
                                     visible: vis,
                                 });
                             }
+                            small_icon(ui, icon);
                             let selected = self.sel.contains(&Sel::Body(b.id));
                             let mut label = b.name.clone();
                             if matches!(b.kind, SceneBodyKind::Mesh) {
@@ -3702,7 +3707,9 @@ impl App {
                     for (id, name) in sk {
                         ui.horizontal(|ui| {
                             let mut vis = !self.doc.hidden_sketches.contains(&id);
-                            if ui.checkbox(&mut vis, "").on_hover_text("show in the viewport").changed() {
+                            let changed = eye_toggle(ui, &mut vis).changed();
+                            small_icon(ui, "sketch");
+                            if changed {
                                 self.apply(Command::SetSketchVisible { sketch: id, visible: vis });
                             }
                             let on = self.sel.contains(&Sel::Feature(id));
@@ -6084,4 +6091,37 @@ mod model_snap_tests {
         let sn = construct_sketch::snap::snap_with(&construct_sketch::Sketch2d::default(), &m, [50.2, 9.7], 10.0, None, &Default::default());
         assert_eq!((sn.kind, sn.p), (construct_sketch::snap::SnapKind::ModelCorner, [50.0, 10.0]));
     }
+}
+
+/// A 16-point icon inline in a row.
+fn small_icon(ui: &mut egui::Ui, key: &str) {
+    let (r, _) = ui.allocate_exact_size(egui::vec2(16.0, 16.0), egui::Sense::hover());
+    crate::icons::paint(ui.painter(), r, key);
+}
+
+/// Show/hide as an eye (open when shown), like the browser in Fusion.
+fn eye_toggle(ui: &mut egui::Ui, on: &mut bool) -> egui::Response {
+    let (r, mut resp) = ui.allocate_exact_size(egui::vec2(18.0, 16.0), egui::Sense::click());
+    if resp.clicked() {
+        *on = !*on;
+        resp.mark_changed();
+    }
+    let col = if resp.hovered() {
+        Color32::from_rgb(120, 190, 255)
+    } else if *on {
+        Color32::from_rgb(196, 202, 214)
+    } else {
+        Color32::from_rgb(92, 98, 112)
+    };
+    let c = r.center();
+    let p = ui.painter();
+    let lid = |s: f32| -> Vec<egui::Pos2> { (0..=12).map(|i| { let t = i as f32 / 12.0; c + egui::vec2((t - 0.5) * 14.0, s * (1.0 - (2.0 * t - 1.0).powi(2)) * 5.0) }).collect() };
+    p.add(egui::Shape::line(lid(-1.0), egui::Stroke::new(1.3, col)));
+    p.add(egui::Shape::line(lid(1.0), egui::Stroke::new(1.3, col)));
+    if *on {
+        p.circle_filled(c, 2.4, col);
+    } else {
+        p.line_segment([c + egui::vec2(-6.0, 5.0), c + egui::vec2(6.0, -5.0)], egui::Stroke::new(1.3, col));
+    }
+    resp.on_hover_text(if *on { "Hide" } else { "Show" })
 }
