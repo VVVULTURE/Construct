@@ -1422,3 +1422,67 @@ mod tests {
         assert!(names.contains(&"On curve") && names.contains(&"Midpoint"));
     }
 }
+
+/// Triangles covering sketch regions (holes left open), for shading closed profiles.
+pub fn region_triangles(regions: &[construct_sketch::profile::Region]) -> Vec<[[f64; 2]; 3]> {
+    use spade::{ConstrainedDelaunayTriangulation, Point2, Triangulation};
+    let inside = |p: [f64; 2], poly: &[[f64; 2]]| {
+        let mut c = false;
+        let n = poly.len();
+        for i in 0..n {
+            let (a, b) = (poly[i], poly[(i + n - 1) % n]);
+            if (a[1] > p[1]) != (b[1] > p[1]) && p[0] < (b[0] - a[0]) * (p[1] - a[1]) / (b[1] - a[1]) + a[0] {
+                c = !c;
+            }
+        }
+        c
+    };
+    let mut out = vec![];
+    for r in regions {
+        let outer = r.outer.polygon();
+        let holes: Vec<Vec<[f64; 2]>> = r.holes.iter().map(|h| h.polygon()).collect();
+        let mut cdt: ConstrainedDelaunayTriangulation<Point2<f64>> = ConstrainedDelaunayTriangulation::new();
+        for lp in std::iter::once(&outer).chain(holes.iter()) {
+            let hs: Vec<_> = lp.iter().filter_map(|p| cdt.insert(Point2::new(p[0], p[1])).ok()).collect();
+            for i in 0..hs.len() {
+                let (a, b) = (hs[i], hs[(i + 1) % hs.len()]);
+                if a != b && cdt.can_add_constraint(a, b) {
+                    cdt.add_constraint(a, b);
+                }
+            }
+        }
+        for f in cdt.inner_faces() {
+            let v = f.vertices().map(|v| {
+                let p = v.position();
+                [p.x, p.y]
+            });
+            let c = [(v[0][0] + v[1][0] + v[2][0]) / 3.0, (v[0][1] + v[1][1] + v[2][1]) / 3.0];
+            if inside(c, &outer) && !holes.iter().any(|h| inside(c, h)) {
+                out.push(v);
+            }
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod region_tests {
+    use construct_sketch::Sketch2d;
+
+    #[test]
+    fn shading_covers_a_profile_minus_its_hole() {
+        let mut s = Sketch2d::default();
+        s.add_rectangle([0.0, 0.0], [20.0, 10.0]);
+        s.add_circle([10.0, 5.0], 3.0);
+        let (regions, _) = s.regions();
+        let outer: Vec<_> = regions.iter().filter(|r| !r.holes.is_empty()).cloned().collect();
+        let tris = super::region_triangles(&outer);
+        let area: f64 = tris
+            .iter()
+            .map(|t| ((t[1][0] - t[0][0]) * (t[2][1] - t[0][1]) - (t[2][0] - t[0][0]) * (t[1][1] - t[0][1])).abs() / 2.0)
+            .sum();
+        // the hole is a polygon inscribed in the circle, so a touch more area than exact
+        let want = outer[0].area;
+        assert!((area - want).abs() < 0.02 * want, "{area} vs {want}");
+    }
+}

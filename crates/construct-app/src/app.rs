@@ -102,6 +102,8 @@ pub struct App {
     show_edges: bool,
     show_grid: bool,
     show_sketches: bool,
+    /// Shading triangles of each shown sketch's profiles, keyed by the solved sketch.
+    profile_tris: std::collections::BTreeMap<FeatureId, (usize, Arc<Vec<[[f64; 2]; 3]>>)>,
     overhang_view: bool,
     overhang_deg: f32,
     print_settings: construct_slice::Settings,
@@ -202,6 +204,7 @@ impl App {
             show_edges: true,
             show_grid: true,
             show_sketches: true,
+            profile_tris: Default::default(),
             overhang_view: false,
             overhang_deg: 45.0,
             print_settings: construct_slice::Settings::default(),
@@ -1755,7 +1758,36 @@ impl App {
         if self.show_sketches
             && let Some(s) = &self.scene
         {
+            for (fid, ss) in &s.sketches {
+                let key = Arc::as_ptr(ss) as usize;
+                if self.profile_tris.get(fid).is_none_or(|(k, _)| *k != key) {
+                    self.profile_tris.insert(*fid, (key, Arc::new(sketcher::region_triangles(&ss.regions))));
+                }
+            }
+        }
+        if self.show_sketches
+            && let Some(s) = &self.scene
+        {
             let editing = self.sketch.as_ref().map(|se| se.fid);
+            for (fid, ss) in &s.sketches {
+                if Some(*fid) == editing || self.doc.hidden_sketches.contains(fid) {
+                    continue;
+                }
+                let Some((_, tris)) = self.profile_tris.get(fid) else { continue };
+                let mut m = egui::Mesh::default();
+                let fill = Color32::from_rgba_unmultiplied(80, 150, 240, 38);
+                for t in tris.iter() {
+                    let q: Vec<Pos2> = t.iter().filter_map(|p| self.cam.project(ss.frame.to_world(DVec2::new(p[0], p[1])), size).map(|q| rect.min + egui::vec2(q.x as f32, q.y as f32))).collect();
+                    if q.len() == 3 {
+                        let i = m.vertices.len() as u32;
+                        for v in q {
+                            m.colored_vertex(v, fill);
+                        }
+                        m.add_triangle(i, i + 1, i + 2);
+                    }
+                }
+                painter.add(egui::Shape::mesh(m));
+            }
             let to_px = |w: DVec3| self.cam.project(w, size).map(|q| rect.min + egui::vec2(q.x as f32, q.y as f32));
             for (fid, ss) in &s.sketches {
                 if Some(*fid) == editing || self.doc.hidden_sketches.contains(fid) {
@@ -1870,7 +1902,8 @@ impl App {
                 );
             }
         }
-        self.view_cube(&painter, rect);
+        self.extrude_handle(ui, &painter, rect, size);
+        self.view_cube(ui, &painter, rect);
         if self.pick_sketch_plane {
             painter.text(
                 rect.center_top() + egui::vec2(0.0, 18.0),
@@ -1891,25 +1924,185 @@ impl App {
         }
     }
 
-    fn view_cube(&mut self, painter: &egui::Painter, rect: egui::Rect) {
-        // An axis tripod in the corner showing orientation.
-        let c = rect.right_top() + egui::vec2(-50.0, 50.0);
+    /// Fusion-style distance arrow for an Extrude dialog: drag its head to set the distance.
+    fn extrude_handle(&mut self, ui: &mut egui::Ui, painter: &egui::Painter, rect: egui::Rect, size: DVec2) {
+        let Some(d) = &self.dialog else { return };
+        let FeatureKind::Extrude { sketch, profiles, extent, .. } = &d.kind else { return };
+        let (expr, sym) = match extent {
+            Extent::Distance(e) => (e.clone(), false),
+            Extent::Symmetric(e) => (e.clone(), true),
+            Extent::TwoSides(e, _) => (e.clone(), false),
+            Extent::ToFace { .. } => return,
+        };
+        let Some(sc) = &self.scene else { return };
+        let Some(ss) = sc.sketches.get(sketch) else { return };
+        // area-weighted centre of the chosen profiles
+        let (mut cx, mut cy, mut a) = (0.0, 0.0, 0.0);
+        for rg in ss.regions.iter().filter(|r| profiles.is_empty() || profiles.contains(&r.key)) {
+            cx += rg.centroid[0] * rg.area;
+            cy += rg.centroid[1] * rg.area;
+            a += rg.area;
+        }
+        if a <= 0.0 {
+            return;
+        }
+        let base = ss.frame.to_world(DVec2::new(cx / a, cy / a));
+        let dir = ss.frame.z();
+        let Ok(val) = sc.params.eval_field(&expr, construct_params::Dim::LENGTH) else { return };
+        let reach = if sym { val / 2.0 } else { val };
+        let tip = base + dir * reach;
+        let to = |w: DVec3| self.cam.project(w, size).map(|q| rect.min + egui::vec2(q.x as f32, q.y as f32));
+        let (Some(b), Some(t)) = (to(base), to(tip)) else { return };
+        let handle = egui::Rect::from_center_size(t, egui::vec2(22.0, 22.0));
+        let resp = ui.interact(handle, egui::Id::unique("extrude-handle"), egui::Sense::drag());
+        let hot = resp.hovered() || resp.dragged();
+        let col = if hot { Color32::from_rgb(255, 196, 90) } else { Color32::from_rgb(70, 165, 255) };
+        painter.line_segment([b, t], egui::Stroke::new(2.0, col));
+        painter.circle(b, 3.0, col, egui::Stroke::NONE);
+        // arrow head pointing along the extrusion
+        let dv = t - b;
+        let u = if dv.length() > 1e-3 { dv.normalized() } else { egui::vec2(0.0, -1.0) * reach.signum() as f32 };
+        let n = egui::vec2(-u.y, u.x);
+        painter.add(egui::Shape::convex_polygon(vec![t + u * 9.0, t - u * 3.0 + n * 6.0, t - u * 3.0 - n * 6.0], col, egui::Stroke::new(1.0, Color32::from_rgb(20, 22, 28))));
+        // the value box beside it
+        let label = format!("{} mm", fmt_step((val * 100.0).round() / 100.0));
+        let galley = painter.layout_no_wrap(label, egui::FontId::proportional(12.5), Color32::from_rgb(235, 238, 244));
+        let at = t + n * 16.0 + egui::vec2(6.0, -8.0);
+        let bg = egui::Rect::from_min_size(at, galley.size()).expand2(egui::vec2(6.0, 3.0));
+        painter.rect_filled(bg, 4.0, Color32::from_rgba_unmultiplied(28, 30, 36, 230));
+        painter.rect_stroke(bg, 4.0, egui::Stroke::new(1.0, col), egui::StrokeKind::Outside);
+        painter.galley(at, galley, Color32::WHITE);
+        if hot {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::Grab);
+        }
+        if resp.dragged()
+            && let Some(p) = resp.interact_pointer_pos()
+        {
+            // closest point on the extrusion line to the cursor ray
+            let (o, v) = self.cam.ray(DVec2::new((p.x - rect.min.x) as f64, (p.y - rect.min.y) as f64), size);
+            let w0 = base - o;
+            let (aa, bb, cc, dd, ee) = (dir.dot(dir), dir.dot(v), v.dot(v), dir.dot(w0), v.dot(w0));
+            let den = aa * cc - bb * bb;
+            if den.abs() > 1e-12 {
+                let tt = (bb * ee - cc * dd) / den;
+                // whole tenths of a millimetre (whole millimetres beyond 50)
+                let step = if tt.abs() > 50.0 { 1.0 } else { 0.1 };
+                let mut nv = (tt / step).round() * step;
+                if sym {
+                    nv = (2.0 * nv).abs();
+                }
+                if nv.abs() < 1e-9 {
+                    nv = if tt >= 0.0 { step } else { -step };
+                }
+                let text = format!("{} mm", fmt_step(nv));
+                if let Some(dl) = &mut self.dialog
+                    && let FeatureKind::Extrude { extent, .. } = &mut dl.kind
+                {
+                    match extent {
+                        Extent::Distance(e) | Extent::Symmetric(e) | Extent::TwoSides(e, _) if *e != text => {
+                            *e = text;
+                            self.want += 1;
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
+    }
+
+    /// The view cube: the model's orientation as a labelled cube (click a face for that view,
+    /// drag it to orbit), the home view above it, and the axis tripod at its corner.
+    fn view_cube(&mut self, ui: &mut egui::Ui, painter: &egui::Painter, rect: egui::Rect) {
+        let c = rect.right_top() + egui::vec2(-62.0, 66.0);
+        let half = 26.0f32;
+        let area = egui::Rect::from_center_size(c, egui::vec2(110.0, 110.0));
+        let resp = ui.interact(area, egui::Id::unique("view-cube"), egui::Sense::click_and_drag());
         let view = self.cam.view();
+        let to_scr = |v: DVec3| {
+            let q = view.transform_vector3(v);
+            (c + egui::vec2(q.x as f32 * half, -q.y as f32 * half), q.z)
+        };
+        // faces: normal, label, the view it stands for
+        let faces = [
+            (DVec3::NEG_Y, "FRONT", View::Front),
+            (DVec3::Y, "BACK", View::Back),
+            (DVec3::X, "RIGHT", View::Right),
+            (DVec3::NEG_X, "LEFT", View::Left),
+            (DVec3::Z, "TOP", View::Top),
+            (DVec3::NEG_Z, "BOTTOM", View::Bottom),
+        ];
+        let hover = resp.hover_pos();
+        let mut drawn: Vec<(f64, Vec<egui::Pos2>, &str, View)> = vec![];
+        for (n, label, v) in faces {
+            let nz = view.transform_vector3(n).z;
+            if nz <= 1e-3 {
+                continue;
+            }
+            // two in-face directions
+            let (u, w) = if n.z.abs() > 0.5 { (DVec3::X, DVec3::Y) } else { (n.cross(DVec3::Z).normalize(), DVec3::Z) };
+            let pts: Vec<egui::Pos2> = [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)].iter().map(|(a, b)| to_scr(n + u * *a + w * *b).0).collect();
+            drawn.push((nz, pts, label, v));
+        }
+        drawn.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let inside = |p: egui::Pos2, poly: &[egui::Pos2]| {
+            let mut sign = 0.0f32;
+            for i in 0..poly.len() {
+                let (a, b) = (poly[i], poly[(i + 1) % poly.len()]);
+                let cr = (b - a).x * (p - a).y - (b - a).y * (p - a).x;
+                if cr.abs() < 1e-6 {
+                    continue;
+                }
+                if sign == 0.0 {
+                    sign = cr.signum();
+                } else if cr.signum() != sign {
+                    return false;
+                }
+            }
+            true
+        };
+        let hovered_face = hover.and_then(|h| drawn.iter().rev().find(|(_, poly, ..)| inside(h, poly)).map(|f| f.3));
+        // the tripod from the cube's back-left-bottom corner
+        let corner = DVec3::new(-1.0, -1.0, -1.0);
+        let (o, _) = to_scr(corner);
         for (d, col, l) in [
             (DVec3::X, Color32::from_rgb(230, 80, 80), "X"),
             (DVec3::Y, Color32::from_rgb(90, 210, 90), "Y"),
             (DVec3::Z, Color32::from_rgb(90, 140, 255), "Z"),
         ] {
-            let v = view.transform_vector3(d);
-            let e = c + egui::vec2(v.x as f32 * 32.0, -v.y as f32 * 32.0);
-            painter.line_segment([c, e], egui::Stroke::new(2.0, col));
-            painter.text(
-                e,
-                egui::Align2::CENTER_CENTER,
-                l,
-                egui::FontId::proportional(12.0),
-                col,
-            );
+            let (e, _) = to_scr(corner + d * 2.9);
+            painter.line_segment([o, e], egui::Stroke::new(2.0, col));
+            painter.text(e, egui::Align2::CENTER_CENTER, l, egui::FontId::proportional(11.0), col);
+        }
+        for (nz, poly, label, v) in &drawn {
+            let shade = (150.0 + 70.0 * *nz as f32) as u8;
+            let fill = if Some(*v) == hovered_face { Color32::from_rgb(90, 160, 235) } else { Color32::from_rgba_unmultiplied(shade, shade.saturating_add(4), shade.saturating_add(12), 235) };
+            painter.add(egui::Shape::convex_polygon(poly.clone(), fill, egui::Stroke::new(1.0, Color32::from_rgb(70, 76, 90))));
+            if *nz > 0.25 {
+                let ctr = poly.iter().fold(egui::Vec2::ZERO, |a, p| a + p.to_vec2()) / 4.0;
+                let size = (9.5 * (*nz as f32).sqrt()).max(6.0);
+                painter.text(ctr.to_pos2(), egui::Align2::CENTER_CENTER, *label, egui::FontId::proportional(size), Color32::from_rgb(40, 44, 54));
+            }
+        }
+        // home
+        let home = egui::Rect::from_center_size(c + egui::vec2(-48.0, -50.0), egui::vec2(18.0, 18.0));
+        let hr = ui.interact(home, egui::Id::unique("view-home"), egui::Sense::click()).on_hover_text("Home view (fit all)");
+        let hc = if hr.hovered() { Color32::from_rgb(120, 190, 255) } else { Color32::from_rgb(170, 178, 192) };
+        let hp = |x: f32, y: f32| home.min + egui::vec2(x * 18.0, y * 18.0);
+        painter.add(egui::Shape::closed_line(vec![hp(0.15, 0.5), hp(0.5, 0.15), hp(0.85, 0.5), hp(0.75, 0.5), hp(0.75, 0.85), hp(0.25, 0.85), hp(0.25, 0.5)], egui::Stroke::new(1.5, hc)));
+        if hr.clicked() {
+            self.cam.set_view(View::Iso);
+            self.fit();
+        }
+        if resp.dragged() {
+            let d = resp.drag_delta();
+            self.cam.orbit(d.x as f64, d.y as f64);
+        } else if resp.clicked()
+            && let Some(v) = hovered_face
+        {
+            self.cam.set_view(v);
+        }
+        if resp.hovered() {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
         }
     }
 
@@ -2270,7 +2463,9 @@ fn expr_field(
     ui.horizontal(|ui| {
         ui.label(label);
         let r = ui.add(egui::TextEdit::singleline(text).desired_width(120.0));
-        if let Some(s) = scene {
+        if let Some(s) = scene
+            && !(label.contains("Taper") && text.trim().is_empty())
+        {
             match s.params.eval_field(text, dim) {
                 Ok(v) => {
                     let shown = if dim == construct_params::Dim::ANGLE {
@@ -2363,7 +2558,7 @@ impl App {
             d.kind.type_name()
         );
         egui::Window::new(title)
-            .anchor(egui::Align2::RIGHT_TOP, egui::vec2(-10.0, 60.0))
+            .anchor(egui::Align2::RIGHT_TOP, egui::vec2(-12.0, 264.0))
             .resizable(false)
             .collapsible(false)
             .show(ctx, |ui| {
@@ -4366,10 +4561,7 @@ impl App {
                         Color32::from_rgb(210, 215, 225)
                     };
                     let selected = self.sel.contains(&Sel::Feature(f.id));
-                    let r = ui.add(egui::Button::selectable(
-                        selected,
-                        RichText::new(f.name.clone()).color(col),
-                    ));
+                    let r = timeline_item(ui, feature_icon(&f.kind), &f.name, col, selected, i >= active || f.suppressed);
                     let mut tip = format!("{} · {}", f.kind.type_name(), f.id);
                     if let Some(s) = st {
                         for e in &s.errors {
@@ -5655,4 +5847,90 @@ fn caret(p: &egui::Painter, r: egui::Rect) {
         Color32::from_rgb(170, 178, 192),
         egui::Stroke::NONE,
     ));
+}
+
+/// The icon key for a feature kind (timeline, browser).
+fn feature_icon(k: &FeatureKind) -> &'static str {
+    use construct_model::PrimitiveKind as P;
+    match k {
+        FeatureKind::Sketch { .. } => "sketch",
+        FeatureKind::ConstructionPlane { .. } | FeatureKind::ConstructionPlaneBy { .. } => "plane",
+        FeatureKind::ConstructionAxis { .. } => "axis",
+        FeatureKind::Primitive { kind, .. } => match kind {
+            P::Box { .. } => "box",
+            P::Cylinder { .. } => "cylinder",
+            P::Sphere { .. } => "sphere",
+            P::Cone { .. } => "cone",
+            P::Torus { .. } => "torus",
+        },
+        FeatureKind::Extrude { .. } => "extrude",
+        FeatureKind::Revolve { .. } => "revolve",
+        FeatureKind::Fillet { .. } => "fillet",
+        FeatureKind::Chamfer { .. } => "chamfer",
+        FeatureKind::Shell { .. } => "shell",
+        FeatureKind::Combine { .. } => "combine",
+        FeatureKind::Move { .. } => "move",
+        FeatureKind::Mirror { .. } => "mirror",
+        FeatureKind::Pattern { .. } => "pattern",
+        FeatureKind::FeaturePattern { .. } => "featpattern",
+        FeatureKind::FeatureMirror { .. } => "featmirror",
+        FeatureKind::SurfaceLoft { .. } => "surf_loft",
+        FeatureKind::MeshEdit { .. } => "meshedit",
+        FeatureKind::SurfaceSweep { .. } => "surf_sweep",
+        FeatureKind::Hole { .. } => "hole",
+        FeatureKind::Draft { .. } => "draft",
+        FeatureKind::Loft { .. } => "loft",
+        FeatureKind::Sweep { .. } => "sweep",
+        FeatureKind::Coil { .. } => "coil",
+        FeatureKind::Thread { .. } => "thread",
+        FeatureKind::PressPull { .. } => "presspull",
+        FeatureKind::DeleteFace { .. } => "deleteface",
+        FeatureKind::Split { .. } => "split",
+        FeatureKind::Scale { .. } => "scale",
+        FeatureKind::Rib { .. } => "rib",
+        FeatureKind::SurfaceExtrude { .. } => "surf_extrude",
+        FeatureKind::SurfaceRevolve { .. } => "surf_revolve",
+        FeatureKind::Patch { .. } => "patch",
+        FeatureKind::Stitch { .. } => "stitch",
+        FeatureKind::ReverseNormal { .. } => "reverse",
+        FeatureKind::BoundaryPatch { .. } => "boundary_patch",
+        FeatureKind::Trim { .. } => "trim",
+        FeatureKind::Unstitch { .. } => "unstitch",
+        FeatureKind::Constrain { .. } => "constrain",
+        FeatureKind::ContourFlange { .. } => "flange",
+        FeatureKind::Unfold { .. } => "unfold",
+        FeatureKind::Bend { .. } => "bend",
+        FeatureKind::EdgeFlange { .. } => "edge_flange",
+        FeatureKind::Pipe { .. } => "pipe",
+        FeatureKind::Thicken { .. } => "thicken",
+        FeatureKind::Joint { .. } => "joint",
+        FeatureKind::OffsetBody { .. } => "offsetbody",
+        FeatureKind::Text { .. } => "text",
+        FeatureKind::ImportStep { .. } | FeatureKind::ImportMesh { .. } => "import",
+        FeatureKind::Derive { .. } => "derive",
+        FeatureKind::MeshToBrep { .. } => "mesh2brep",
+    }
+}
+
+/// A timeline entry: the feature's icon and name on a rounded tile.
+fn timeline_item(ui: &mut egui::Ui, icon: &str, name: &str, col: Color32, selected: bool, dim: bool) -> egui::Response {
+    let galley = ui.painter().layout_no_wrap(name.to_string(), egui::FontId::proportional(12.0), col);
+    let w = 30.0 + galley.size().x + 10.0;
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(w, 28.0), egui::Sense::click());
+    let p = ui.painter();
+    let bg = if selected {
+        Color32::from_rgb(0, 92, 160)
+    } else if resp.hovered() {
+        Color32::from_rgb(58, 63, 74)
+    } else {
+        Color32::from_rgb(44, 47, 55)
+    };
+    p.rect_filled(rect, 5.0, bg);
+    let mut pp = p.clone();
+    if dim {
+        pp.set_opacity(0.4);
+    }
+    crate::icons::paint(&pp, egui::Rect::from_min_size(rect.min + egui::vec2(5.0, 4.0), egui::vec2(20.0, 20.0)), icon);
+    pp.galley(rect.min + egui::vec2(30.0, 14.0 - galley.size().y / 2.0), galley, col);
+    resp
 }
