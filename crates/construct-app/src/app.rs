@@ -2642,6 +2642,15 @@ impl App {
                     | FeatureKind::ImportMesh { .. } => {
                         ui.label("Nothing to edit here.");
                     }
+                    FeatureKind::Derive { bodies, source, .. } => {
+                        ui.label(format!("From: {source}"));
+                        let mut list = bodies.join(", ");
+                        if ui.add(egui::TextEdit::singleline(&mut list).hint_text("all bodies")).on_hover_text("names of the bodies to bring, separated by commas").changed() {
+                            *bodies = list.split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect();
+                            changed = true;
+                        }
+                        ui.label("Run `construct derive <file> --update` to refresh the copy from its source.");
+                    }
                     FeatureKind::Hole { sketch, diameter, depth, tip_angle, .. } => {
                         changed |= sketch_combo(ui, sketch, &sketches);
                         changed |= expr_field(ui, "Diameter", diameter, sc, Dim::LENGTH);
@@ -4500,6 +4509,22 @@ impl App {
                 if ui.button("Import STEP / IGES / STL / OBJ / 3MF…").clicked() {
                     ui.close();
                     self.import();
+                }
+                if ui.button("Derive from a Construct design…").clicked() {
+                    ui.close();
+                    if let Some(p) = rfd::FileDialog::new().add_filter("Construct", &["construct"]).pick_file() {
+                        match construct_io::derive_commands(&self.doc, &p, vec![]) {
+                            Ok(cmds) => match self.hist.apply_all(&mut self.doc, "Derive", &cmds) {
+                                Ok(_) => {
+                                    self.want += 1;
+                                    self.fitted = false;
+                                    self.info(format!("Derived the bodies of {}", p.display()));
+                                }
+                                Err(e) => self.error(e.to_string()),
+                            },
+                            Err(e) => self.error(e),
+                        }
+                    }
                 }
                 if ui.button("Import DXF / SVG as sketch…").clicked() {
                     ui.close();

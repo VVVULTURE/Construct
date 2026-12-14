@@ -48,6 +48,8 @@ USAGE:
   construct finish <file.construct> <out.nc> [--cutter ball|flat] [--tool D] [--stepover MM] [--along-y] [--margin MM]
                   (3D parallel finishing by drop-cutter)
   construct bom <file.construct> [--csv out.csv [--force]]   (identical bodies counted together)
+  construct derive <host.construct> <source.construct> [--bodies NAME,NAME]   (embed another design's bodies)
+  construct derive <host.construct> --update   (refresh embedded copies from their source files)
   construct config <file.construct> [--capture NAME] [--apply NAME] [--remove NAME]   (named parameter/suppression sets)
   construct component <file.construct> [NAME BODY... [--part-number PN] | --remove NAME | --list]   (bodies that move together and count as one part)
   construct bench [N]                                  timed recompute benchmarks
@@ -304,6 +306,52 @@ fn main() -> ExitCode {
                     );
                 }
             }
+            Ok(ExitCode::SUCCESS)
+        }
+        "derive" => {
+            // construct derive HOST SOURCE [--bodies A,B]   |   construct derive HOST --update
+            let p = args.get(1).ok_or("missing host file")?;
+            let mut doc = load(p)?;
+            let mut h = History::new();
+            if args.iter().any(|a| a == "--update") {
+                let mut updated = 0;
+                let derives: Vec<(String, String)> = doc.features.iter().filter_map(|f| match &f.kind {
+                    construct_model::FeatureKind::Derive { attachment, source, .. } => Some((attachment.clone(), source.clone())),
+                    _ => None,
+                }).collect();
+                for (att, source) in derives {
+                    if source.is_empty() || !Path::new(&source).exists() {
+                        println!("{att}: source {source:?} not found; kept the embedded copy");
+                        continue;
+                    }
+                    let src = load(&source)?;
+                    let bytes = construct_io::derived_copy(&src)?;
+                    if doc.attachments.get(&att) != Some(&bytes) {
+                        doc.attachments.insert(att.clone(), bytes);
+                        updated += 1;
+                        println!("{att}: updated from {source}");
+                    } else {
+                        println!("{att}: up to date");
+                    }
+                }
+                if updated > 0 {
+                    save(&doc, p)?;
+                }
+                return Ok(ExitCode::SUCCESS);
+            }
+            let sp = args.get(2).filter(|a| !a.starts_with("--")).ok_or("missing source file (or --update)")?;
+            let bodies: Vec<String> = opt(&args, "--bodies").map(|v| v.split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect()).unwrap_or_default();
+            for c in construct_io::derive_commands(&doc, Path::new(sp), bodies)? {
+                h.apply(&mut doc, &c).map_err(|e| e.to_string())?;
+            }
+            let mut e = engine();
+            let scene = e.recompute(&doc);
+            if scene.errors() > 0 {
+                let first = scene.status.values().flat_map(|s| s.errors.iter()).next().cloned().unwrap_or_default();
+                return Err(format!("not saved: {first}"));
+            }
+            save(&doc, p)?;
+            println!("derived {} bodies from {sp} into {p}", scene.bodies.iter().filter(|b| doc.features.last().is_some_and(|f| b.id.0 == f.id)).count());
             Ok(ExitCode::SUCCESS)
         }
         "config" => {

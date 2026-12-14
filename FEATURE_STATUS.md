@@ -12,9 +12,9 @@ Last updated 2026-12-13, Construct 0.1.0.
 
 ## Summary
 
-* Partially supported: 58
+* Partially supported: 59
 * Tested: 53
-* Not started: 52
+* Not started: 51
 * Implemented: 3
 * Unsupported: 3
 
@@ -54,7 +54,7 @@ Last updated 2026-12-13, Construct 0.1.0.
 | CP-04 | Construction planes, axes, points and UCS | 1 | Critical | **Tested** | Construction planes: offset, through three points, at an angle about an axis, midplane of parallel planes; construction axes: two points, along an edge/axis, where two planes meet; all usable by features (tested). No construction points. |
 | CP-01 | Components, bodies and occurrences | 1 | Critical | **Partially supported** | Bodies with names, visibility, colour; components group bodies (name, part number): joints and assembly constraints move the whole component, and the BOM counts a component as one part, identical components as quantity (tested). CLI 'construct component', MCP set_components. No nested components, occurrences/instancing or external references yet. |
 | CP-02 | Timeline and dependency recompute | 2 | Critical | **Tested** | Ordered timeline, suppress, rollback, reorder, cascade delete, incremental recompute with prefix reuse; failures don't stop later features. |
-| CP-03 | Derive and external references | 4 | Important | **Not started** |  |
+| CP-03 | Derive and external references | 4 | Important | **Partially supported** | Derive: another Construct design embedded as a copy and recomputed in its own engine, its solids (all or by name) brought across as exact B-rep via STEP, modelled on like any body, nested derives (8 deep), refresh from the source path (tested: volumes, body filter, a cut on a derived body, update after a source parameter change, two-level nesting, missing copy). CLI derive/--update, app File menu. No live link or change notification, parameters/sketches not derived, no placement on derive. |
 | CP-05 | Configurations | 7 | Advanced | **Partially supported** | Configurations: named sets of parameter expressions and feature suppression; capture from the current state, apply in one undoable command, validated (unknown params/features, duplicate names refused), saved with the document (tested). CLI 'construct config', app Parameters window, MCP. No configuration table, per-configuration materials/appearances or joints. |
 | CP-06 | Configuration rules | 7 | Optional | **Not started** |  |
 | CP-07 | System Modeler and AutoTimeline | 7 | Optional | **Not started** |  |

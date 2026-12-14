@@ -197,6 +197,14 @@ pub struct Configuration {
     pub suppressed: Vec<(FeatureId, bool)>,
 }
 
+/// A derived document as embedded: the document and its own embedded files.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DerivedSource {
+    pub document: Document,
+    #[serde(default)]
+    pub attachments: BTreeMap<String, Vec<u8>>,
+}
+
 /// What a mesh edit does.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum MeshOp {
@@ -839,6 +847,16 @@ pub enum FeatureKind {
         factor: String,
         point: [String; 3],
     },
+    /// Bodies of another Construct document, embedded as a copy (`attachment` holds a
+    /// [`DerivedSource`]) and recomputed with it; `bodies` names the solids to bring (all when
+    /// empty). `source` is where the copy came from, for updating it.
+    Derive {
+        attachment: String,
+        #[serde(default)]
+        bodies: Vec<String>,
+        #[serde(default)]
+        source: String,
+    },
     /// A STEP file embedded in the document; bodies come in as dumb solids.
     ImportStep {
         attachment: String,
@@ -906,6 +924,7 @@ impl FeatureKind {
             FeatureKind::OffsetBody { .. } => "Offset body",
             FeatureKind::Text { .. } => "Text",
             FeatureKind::ImportStep { .. } => "Import STEP",
+            FeatureKind::Derive { .. } => "Derive",
             FeatureKind::ImportMesh { .. } => "Import mesh",
         }
     }
@@ -1037,6 +1056,7 @@ impl FeatureKind {
             | FeatureKind::SurfaceSweep { .. }
             | FeatureKind::MeshEdit { op: MeshOp::Repair | MeshOp::FillHoles, .. }
             | FeatureKind::ImportStep { .. }
+            | FeatureKind::Derive { .. }
             | FeatureKind::ImportMesh { .. } => {}
         }
         v
@@ -1285,7 +1305,7 @@ impl FeatureKind {
                 d.insert(path.sketch);
                 d.extend(targets.iter().map(|b| b.0));
             }
-            FeatureKind::ImportStep { .. } | FeatureKind::ImportMesh { .. } => {}
+            FeatureKind::ImportStep { .. } | FeatureKind::ImportMesh { .. } | FeatureKind::Derive { .. } => {}
         }
         d
     }

@@ -707,6 +707,7 @@ fn for_each_expr_mut(kind: &mut FeatureKind, f: &mut dyn FnMut(&mut String)) {
         | FeatureKind::SurfaceSweep { .. }
         | FeatureKind::MeshEdit { op: MeshOp::Repair | MeshOp::FillHoles, .. }
         | FeatureKind::ImportStep { .. }
+        | FeatureKind::Derive { .. }
         | FeatureKind::ImportMesh { .. } => {}
     }
 }

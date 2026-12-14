@@ -1834,3 +1834,67 @@ fn edge_flange_on_a_plate_unfolds_to_the_full_length() {
     let e = m.bbox_max - m.bbox_min;
     assert!((e.y - (60.0 + ba + l)).abs() < 1e-6 && (e.z - t).abs() < 1e-6, "{e:?}");
 }
+
+#[test]
+fn derive_brings_bodies_from_another_document() {
+    // the source: a 20 × 20 × 10 block with a Ø6 hole, and a separate 10 mm cube
+    let mut src = Document::new("source");
+    let mut hs = History::new();
+    hs.apply(&mut src, &Command::SetParam { name: "side".into(), expr: "20 mm".into(), comment: String::new() }).unwrap();
+    let blk = add(&mut src, &mut hs, bx("side", "side", "10", ["0", "0", "0"]));
+    add(
+        &mut src,
+        &mut hs,
+        FeatureKind::Primitive { kind: PrimitiveKind::Cylinder { radius: "3".into(), height: "30".into() }, plane: PlaneRef::Origin(OriginPlane::XY), origin: ["10".into(), "10".into(), "-10".into()], op: BodyOp::Cut, targets: vec![BodyId(blk, 0)] },
+    );
+    add(&mut src, &mut hs, bx("10", "10", "10", ["50", "0", "0"]));
+    let mut eng = engine();
+    let ssc = eng.recompute(&src);
+    assert_eq!(ssc.errors(), 0);
+    let names: Vec<String> = ssc.bodies.iter().map(|b| b.name.clone()).collect();
+    let embed = |doc: &mut Document, from: &Document, key: &str| {
+        doc.attachments.insert(key.into(), serde_json::to_vec(&DerivedSource { document: from.clone(), attachments: from.attachments.clone() }).unwrap());
+    };
+    let mut host = Document::new("host");
+    let mut hh = History::new();
+    embed(&mut host, &src, "derive-source.json");
+    let d = add(&mut host, &mut hh, FeatureKind::Derive { attachment: "derive-source.json".into(), bodies: vec![], source: "source.construct".into() });
+    let sc = eng.recompute(&host);
+    assert_eq!(sc.errors(), 0, "{:?}", sc.status);
+    let block = 4000.0 - PI * 9.0 * 10.0;
+    let mut vols: Vec<f64> = sc.bodies.iter().map(|b| solid(&sc, b.id).volume).collect();
+    vols.sort_by(f64::total_cmp);
+    assert_eq!(vols.len(), 2);
+    assert!((vols[0] - 1000.0).abs() < 1e-6 && (vols[1] - block).abs() < 1e-6, "{vols:?}");
+    // the derived bodies are solids to model on: cut a corner off the block
+    let blk_id = sc.bodies.iter().find(|b| (solid(&sc, b.id).volume - block).abs() < 1e-6).unwrap().id;
+    add(&mut host, &mut hh, FeatureKind::Primitive { kind: PrimitiveKind::Box { x: "5".into(), y: "5".into(), z: "20".into() }, plane: PlaneRef::Origin(OriginPlane::XY), origin: ["-1".into(), "-1".into(), "-5".into()], op: BodyOp::Cut, targets: vec![blk_id] });
+    let sc = eng.recompute(&host);
+    assert_eq!(sc.errors(), 0, "{:?}", sc.status);
+    assert!((solid(&sc, blk_id).volume - (block - 4.0 * 4.0 * 10.0)).abs() < 1e-6);
+    // pick one body by name
+    let only = names.iter().find(|n| **n != names[0]).unwrap().clone();
+    hh.apply(&mut host, &Command::EditFeature { id: d, kind: FeatureKind::Derive { attachment: "derive-source.json".into(), bodies: vec![only.clone()], source: String::new() } }).unwrap();
+    let sc = eng.recompute(&host);
+    assert_eq!(sc.bodies.len(), 1, "{:?}", sc.status);
+    hh.apply(&mut host, &Command::EditFeature { id: d, kind: FeatureKind::Derive { attachment: "derive-source.json".into(), bodies: vec!["nope".into()], source: String::new() } }).unwrap();
+    assert!(eng.recompute(&host).errors() > 0);
+    hh.apply(&mut host, &Command::EditFeature { id: d, kind: FeatureKind::Derive { attachment: "derive-source.json".into(), bodies: vec![], source: String::new() } }).unwrap();
+    // updating the copy from a changed source changes the host
+    hs.apply(&mut src, &Command::SetParam { name: "side".into(), expr: "30 mm".into(), comment: String::new() }).unwrap();
+    embed(&mut host, &src, "derive-source.json");
+    let sc = eng.recompute(&host);
+    assert_eq!(sc.errors(), 0, "{:?}", sc.status);
+    assert!(sc.bodies.iter().any(|b| (solid(&sc, b.id).volume - (9000.0 - PI * 9.0 * 10.0 - 160.0)).abs() < 1e-6), "{:?}", sc.bodies.iter().map(|b| solid(&sc, b.id).volume).collect::<Vec<_>>());
+    // a document deriving the host (which derives the source) works through both levels
+    let mut outer = Document::new("outer");
+    let mut ho = History::new();
+    embed(&mut outer, &host, "derive-host.json");
+    add(&mut outer, &mut ho, FeatureKind::Derive { attachment: "derive-host.json".into(), bodies: vec![], source: String::new() });
+    let sc = eng.recompute(&outer);
+    assert_eq!(sc.errors(), 0, "{:?}", sc.status);
+    assert_eq!(sc.bodies.len(), 2);
+    // a missing copy is an error, not a crash
+    outer.attachments.clear();
+    assert!(eng.recompute(&outer).errors() > 0);
+}

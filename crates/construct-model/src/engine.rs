@@ -123,11 +123,14 @@ impl Scene {
     }
 }
 
-pub type KernelFactory = Box<dyn Fn() -> Box<dyn KernelSession> + Send>;
+pub type KernelFactory = Box<dyn Fn() -> Box<dyn KernelSession> + Send + Sync>;
 
 pub struct Engine {
-    make: KernelFactory,
+    make: Arc<dyn Fn() -> Box<dyn KernelSession> + Send + Sync>,
     kernel: Box<dyn KernelSession>,
+    /// How many Derive features deep this engine is (a derived document's own engine is one
+    /// deeper).
+    depth: u32,
     cache: Vec<CacheEntry>,
     mesh_cache: HashMap<BodyH, Arc<BodyMesh>>,
     mass_cache: HashMap<BodyH, Option<MassProps>>,
@@ -161,8 +164,9 @@ impl Engine {
     pub fn new(make: KernelFactory) -> Engine {
         let kernel = make();
         Engine {
-            make,
+            make: Arc::from(make),
             kernel,
+            depth: 0,
             cache: Vec::new(),
             mesh_cache: HashMap::new(),
             mass_cache: HashMap::new(),
@@ -247,7 +251,7 @@ impl Engine {
             }
         }
         match &f.kind {
-            FeatureKind::ImportStep { attachment } | FeatureKind::ImportMesh { attachment } => {
+            FeatureKind::ImportStep { attachment } | FeatureKind::ImportMesh { attachment } | FeatureKind::Derive { attachment, .. } => {
                 doc.attachments.get(attachment).hash(&mut h);
             }
             _ => {}
@@ -1952,6 +1956,53 @@ impl Engine {
                     let out = self.kernel.transform(b.h, &m).map_err(ke)?;
                     let names = self.name(fid, &out, vec![&b.names])?;
                     st.bodies.insert(*id, BodyState { h: out.body, names });
+                }
+            }
+            FeatureKind::Derive { attachment, bodies, .. } => {
+                if self.depth >= 8 {
+                    return Err("derived documents are nested more than 8 deep".into());
+                }
+                let bytes = doc.attachments.get(attachment).ok_or_else(|| format!("the derived document {attachment} is missing"))?;
+                let src: DerivedSource = serde_json::from_slice(bytes).map_err(|e| format!("the derived document {attachment} is unreadable: {e}"))?;
+                let mut sub_doc = src.document;
+                sub_doc.attachments = src.attachments;
+                let make = self.make.clone();
+                let mut sub = Engine::new(Box::new(move || make()));
+                sub.depth = self.depth + 1;
+                sub.tessellate = false;
+                let scene = sub.recompute(&sub_doc);
+                if scene.errors() > 0 {
+                    let first = scene.status.values().flat_map(|s| s.errors.iter()).next().cloned().unwrap_or_default();
+                    return Err(format!("the derived document {} has {} error(s): {first}", sub_doc.meta.name, scene.errors()));
+                }
+                let mut picked = Vec::new();
+                for b in &scene.bodies {
+                    if !matches!(b.kind, SceneBodyKind::Solid { .. }) || (!bodies.is_empty() && !bodies.iter().any(|n| *n == b.name)) {
+                        continue;
+                    }
+                    let h = sub.body_handle(b.id).ok_or_else(|| format!("body {} of the derived document is not available", b.id))?;
+                    picked.push((b.name.clone(), h));
+                }
+                for n in bodies {
+                    if !picked.iter().any(|(p, _)| p == n) {
+                        return Err(format!("the derived document has no solid body named {n}"));
+                    }
+                }
+                if picked.is_empty() {
+                    return Err("the derived document has no solid bodies".into());
+                }
+                // across kernels through STEP (exact B-rep)
+                let step = sub.kernel.export_step(&picked).map_err(ke)?;
+                let got = self.kernel.import_step(&step).map_err(ke)?;
+                if got.len() != picked.len() {
+                    status.warnings.push(format!("{} of {} bodies came across", got.len(), picked.len()));
+                }
+                for (_, h) in got {
+                    let lineage = Lineage { faces: self.kernel.faces(h).map_err(ke)?.into_iter().map(|f| (f, vec![])).collect() };
+                    let out = OpOut { body: h, lineage, warnings: vec![] };
+                    let names = self.name(fid, &out, vec![])?;
+                    let id = Self::new_body_id(st, fid);
+                    st.bodies.insert(id, BodyState { h, names });
                 }
             }
             FeatureKind::ImportStep { attachment } => {
