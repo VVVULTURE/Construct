@@ -784,7 +784,9 @@ version = "0.1.0"
 dependencies = [
  "construct-mesh",
  "glam 0.34.3",
+ "png",
  "serde",
+ "zip",
 ]
 
 [[package]]

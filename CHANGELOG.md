@@ -20,6 +20,7 @@ Every push to `main` publishes a GitHub Release, versioned `<crate version>.<bui
 * Pipe (solid or hollow) and Rib.
 * Physical materials (23 with densities): mass and inertia tensor in the inspector.
 
+* Resin printing: anti-aliased layer images packed as an SL1-style zip (config.ini + PNG per layer), the part centred and turned to fit the screen, resin volume and print time (`construct resin`).
 * Turning: lathe facing, roughing and finishing of a part's turned profile in diameter-mode G-code, with recesses limited by the tool's plunge angle (`construct turn`).
 * Topology optimisation: minimum-compliance SIMP on a stress study's body to a target volume fraction, with the result as an STL shape (`construct stress --optimize VF --shape out.stl`, MCP `run_topology`).
 * 3D milling: parallel finishing with a ball or flat end mill by drop-cutter (vertex, edge and facet contact), adaptive refinement and tolerance-bounded simplification (`construct finish`).

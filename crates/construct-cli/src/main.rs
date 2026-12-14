@@ -41,6 +41,8 @@ USAGE:
   construct surface <file.construct> <body> [--pull X,Y,Z] [--min-draft DEG]   (curvature and draft per face)
   construct motion <file.construct> <param> <from> <to> [--steps N] [--unit deg|mm] [--clearance MM]
                   (drives a parameter through a range and checks for collisions at each step)
+  construct resin <file.construct> <out.sl1> [--res WxH] [--pixel MM] [--layer MM] [--exposure S] [--aa N] [--orient auto]
+                  (resin printer layer images, SL1-style zip)
   construct turn <file.construct> <out.nc> [--axis x|y|z] [--stock D] [--doc MM] [--allowance MM] [--plunge DEG]
                   (lathe roughing and finishing of the part's turned profile)
   construct finish <file.construct> <out.nc> [--cutter ball|flat] [--tool D] [--stepover MM] [--along-y] [--margin MM]
@@ -726,6 +728,43 @@ fn main() -> ExitCode {
             for (pi, k) in &n.unplaced {
                 println!("  did not fit: {} x {}", k, parts[*pi].name);
             }
+            Ok(ExitCode::SUCCESS)
+        }
+        "resin" => {
+            // construct resin FILE OUT.sl1 [--res WxH] [--pixel MM] [--layer MM] [--exposure S] [--bottom-exposure S] [--bottom-layers N] [--aa N] [--orient auto] [--force]
+            let p = args.get(1).ok_or("missing file")?;
+            let out = args.get(2).ok_or("missing output .sl1")?;
+            if Path::new(out).exists() && !args.iter().any(|a| a == "--force") {
+                return Err(format!("{out} exists; pass --force to replace it"));
+            }
+            let mut r = construct_slice::resin::ResinSettings::default();
+            let num = |name: &str| -> Result<Option<f64>, String> { opt(&args, name).map(|v| v.parse::<f64>().map_err(|_| format!("{name}: not a number: {v}"))).transpose() };
+            if let Some(v) = opt(&args, "--res") {
+                let (a, b) = v.split_once('x').ok_or("--res is WIDTHxHEIGHT in pixels")?;
+                r.resolution = [a.parse().map_err(|_| "--res width")?, b.parse().map_err(|_| "--res height")?];
+            }
+            if let Some(v) = num("--pixel")? { r.pixel = v; }
+            if let Some(v) = num("--layer")? { r.layer_height = v; }
+            if let Some(v) = num("--exposure")? { r.exposure = v; }
+            if let Some(v) = num("--bottom-exposure")? { r.bottom_exposure = v; }
+            if let Some(v) = num("--bottom-layers")? { r.bottom_layers = v as u32; }
+            if let Some(v) = num("--aa")? { r.supersample = v as u32; }
+            let doc = load(p)?;
+            let mut e = engine();
+            let scene = e.recompute(&doc);
+            if scene.errors() > 0 {
+                return Err("the document has feature errors; fix them first".into());
+            }
+            let mut mesh = construct_io::print_mesh(&scene);
+            if opt(&args, "--orient").as_deref() == Some("auto") {
+                if let Some(o) = construct_mesh::best_orientation(&mesh, 45.0) {
+                    mesh = construct_mesh::rotated(&mesh, &o);
+                }
+            }
+            let job = construct_slice::resin::slice(&mesh, &r)?;
+            let name = Path::new(p).file_stem().and_then(|s| s.to_str()).unwrap_or("construct");
+            std::fs::write(out, construct_slice::resin::write_zip(&job, name)?).map_err(|e| e.to_string())?;
+            println!("{} layers of {}x{} px, {:.2} ml of resin, about {:.0} min -> {out}", job.layers.len(), r.resolution[0], r.resolution[1], job.volume_ml, job.print_seconds / 60.0);
             Ok(ExitCode::SUCCESS)
         }
         "turn" => {

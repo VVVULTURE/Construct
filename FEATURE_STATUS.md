@@ -12,8 +12,8 @@ Last updated 2026-12-13, Construct 0.1.0.
 
 ## Summary
 
-* Partially supported: 55
-* Not started: 55
+* Partially supported: 56
+* Not started: 54
 * Tested: 53
 * Implemented: 3
 * Unsupported: 3
@@ -185,7 +185,7 @@ Last updated 2026-12-13, Construct 0.1.0.
 | AM-04 | Orientation and arrangement | 5 | Advanced | **Partially supported** | Automatic print orientation: 26 axis/diagonal directions plus the normals of the largest flat areas, ranked by area needing support, then footprint, then height (tested: a mushroom is stood on its cap with zero overhang). Slicer 'construct slice --orient auto' and an app Make-panel option. No multi-part plate arrangement yet. |
 | AM-05 | Support structures | 5 | Advanced | **Partially supported** | Grid supports under overhangs steeper than an angle, with an xy gap (tested). No tree supports, interface layers or blockers. |
 | AM-06 | Slicing and FFF toolpaths with G-code | 5 | Advanced | **Tested** | construct-slice: layers, perimeters (distance-field iso-lines), top/bottom skins, sparse infill, Marlin G-code with retraction, filament and time estimate; tested on a cube (extruded volume within 4 %), a tube (perimeter radii to 0.06 mm) and a T (supports). In the Make workspace and as 'construct slice'. Not validated on a real printer. |
-| AM-07 | SLA/SLS/MJF/binder jet build files | 7 | Optional | **Not started** |  |
+| AM-07 | SLA/SLS/MJF/binder jet build files | 7 | Optional | **Partially supported** | Masked-SLA/DLP resin: per-layer greyscale images anti-aliased (exact x coverage, supersampled y), part centred and quarter-turned to fit, SL1-style zip with config.ini and numbered PNGs, resin volume and print-time estimate (tested: block and cylinder section areas within the sampling bound; PNGs decode back to the same pixels; config keys). CLI 'construct resin'. Not tried on a physical printer; no supports, hollowing or ChituBox/CTB formats; SLS/MJF/binder jet not done. |
 | AM-08 | Metal PBF, eBeam, DED | 7 | Optional | **Not started** |  |
 | AM-09 | Additive process simulation | 7 | Optional | **Not started** |  |
 | AM-10 | Direct printer communication | 7 | Optional | **Not started** |  |

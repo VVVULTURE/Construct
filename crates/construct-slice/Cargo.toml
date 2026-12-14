@@ -9,3 +9,5 @@ license.workspace = true
 construct-mesh.workspace = true
 glam.workspace = true
 serde.workspace = true
+png = "0.18"
+zip.workspace = true

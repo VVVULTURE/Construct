@@ -13,6 +13,7 @@ pub mod cam;
 pub mod nest;
 pub mod cam3d;
 pub mod turn;
+pub mod resin;
 
 use construct_mesh::TriMesh;
 use glam::{DVec2, DVec3};
@@ -153,7 +154,7 @@ fn set(b: &mut Bits, i: usize) {
 }
 
 /// The section of the mesh at height z, as segments.
-fn section(pos: &[DVec3], idx: &[u32], z: f64) -> Vec<(DVec2, DVec2)> {
+pub(crate) fn section(pos: &[DVec3], idx: &[u32], z: f64) -> Vec<(DVec2, DVec2)> {
     let mut out = Vec::new();
     for t in idx.chunks_exact(3) {
         let p = [pos[t[0] as usize], pos[t[1] as usize], pos[t[2] as usize]];
