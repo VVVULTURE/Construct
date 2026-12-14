@@ -1,0 +1,10 @@
+[package]
+name = "construct-render"
+description = "Offline ray-traced renders of Construct models: BVH, soft sun shadows, sky light bounce, clear-coat highlights, ground shadow catcher"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+glam.workspace = true
+png = "0.18"

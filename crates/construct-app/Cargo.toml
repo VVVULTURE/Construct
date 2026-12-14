@@ -21,6 +21,7 @@ construct-geom.workspace = true
 construct-sketch.workspace = true
 construct-params.workspace = true
 glam.workspace = true
+construct-render.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 eframe = { version = "0.38", default-features = false, features = ["wgpu", "default_fonts", "accesskit", "clipboard", "x11", "wayland"] }

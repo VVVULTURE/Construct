@@ -12,6 +12,7 @@ construct-geom.workspace = true
 construct-drawing.workspace = true
 construct-fea.workspace = true
 construct-params.workspace = true
+construct-render.workspace = true
 glam.workspace = true
 serde.workspace = true
 serde_json.workspace = true

@@ -859,3 +859,47 @@ fn fea_setup(scene: &Scene, doc: &Document, study: &construct_model::StressStudy
     let tm = TriMesh { positions: b.mesh.positions.clone(), indices: b.mesh.indices.clone() };
     Ok((s, tm))
 }
+
+/// Default body colours (sRGB), the same order the app uses.
+pub const BODY_PALETTE: [[f32; 3]; 6] = [
+    [0.62, 0.66, 0.72],
+    [0.55, 0.68, 0.58],
+    [0.72, 0.62, 0.50],
+    [0.58, 0.58, 0.74],
+    [0.70, 0.56, 0.62],
+    [0.56, 0.70, 0.72],
+];
+
+/// The visible bodies of a scene as render meshes, in their appearance colours.
+pub fn render_meshes(scene: &construct_model::engine::Scene, doc: &Document) -> Vec<construct_render::Mesh> {
+    scene
+        .bodies
+        .iter()
+        .filter(|b| b.visible && !b.mesh.indices.is_empty())
+        .map(|b| {
+            let srgb = doc.body_appearance.get(&b.id).copied().unwrap_or(BODY_PALETTE[(b.id.1 as usize) % BODY_PALETTE.len()]);
+            construct_render::Mesh { positions: b.mesh.positions.clone(), indices: b.mesh.indices.clone(), color: srgb.map(|c| c.clamp(0.0, 1.0).powf(2.2)) }
+        })
+        .collect()
+}
+
+/// Renders a document's visible bodies from a named view (iso, front, back, left, right,
+/// top, bottom).
+pub fn render_view(scene: &construct_model::engine::Scene, doc: &Document, view: &str, settings: &construct_render::Settings) -> Result<construct_render::Image, String> {
+    let meshes = render_meshes(scene, doc);
+    if meshes.is_empty() {
+        return Err("nothing visible to render".into());
+    }
+    let (yaw, pitch) = match view {
+        "iso" | "home" => (-55.0, 30.0),
+        "front" => (-90.0, 0.0),
+        "back" => (90.0, 0.0),
+        "right" => (0.0, 0.0),
+        "left" => (180.0, 0.0),
+        "top" => (-90.0, 89.5),
+        "bottom" => (-90.0, -89.5),
+        v => return Err(format!("unknown view {v} (iso, front, back, left, right, top, bottom)")),
+    };
+    let cam = construct_render::Camera::fit(&meshes, yaw, pitch);
+    Ok(construct_render::render(&meshes, &cam, settings, None))
+}

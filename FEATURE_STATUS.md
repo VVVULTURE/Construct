@@ -8,13 +8,13 @@ Statuses are from a fixed list: Not started · Research required · Architecture
 * **Partially supported** means a useful subset works; the note says what is missing.
 * Nothing is **Validated against reference** yet: no comparison with Autodesk Fusion has been run (see MCP_CAPABILITIES.md).
 
-Last updated 2026-12-13, Construct 0.1.0.
+Last updated 2026-12-14, Construct 0.1.0.
 
 ## Summary
 
-* Partially supported: 60
+* Partially supported: 61
 * Tested: 53
-* Not started: 50
+* Not started: 49
 * Implemented: 3
 * Unsupported: 3
 
@@ -163,7 +163,7 @@ Last updated 2026-12-13, Construct 0.1.0.
 | ID | Feature | Research stage | Priority | Status | Notes |
 |---|---|---|---|---|---|
 | RN-01 | PBR viewport and appearances | 4 | Important | **Partially supported** | Lambert-shaded MSAA viewport with edges. No PBR materials or environment lighting. |
-| RN-02 | Path-traced local and in-canvas render | 4 | Advanced | **Not started** |  |
+| RN-02 | Path-traced local and in-canvas render | 4 | Advanced | **Partially supported** | Local CPU path tracer (construct-render): BVH, soft sun shadows, sky light with one bounce, clear coat, ground shadow catcher; Render workspace renders the current view on a background thread with progress; `construct render` CLI. Tests: BVH vs brute force, shadow side, determinism, progress. No progressive in-canvas render, no materials beyond colour, no GPU. |
 | RN-03 | Cloud render and turntable | 7 | Optional | **Unsupported** | No cloud service; local-first by design. |
 | RN-04 | Lights, decals, texture mapping, camera | 4 | Advanced | **Not started** |  |
 | RN-05 | AI visualization | 7 | Optional | **Not started** |  |

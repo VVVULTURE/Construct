@@ -650,6 +650,7 @@ dependencies = [
  "construct-mesh",
  "construct-model",
  "construct-params",
+ "construct-render",
  "construct-sketch",
  "construct-slice",
  "eframe",
@@ -675,6 +676,7 @@ dependencies = [
  "construct-kernel-ogeom",
  "construct-mesh",
  "construct-model",
+ "construct-render",
  "construct-sketch",
  "construct-slice",
  "glam 0.34.3",
@@ -720,6 +722,7 @@ dependencies = [
  "construct-mesh",
  "construct-model",
  "construct-params",
+ "construct-render",
  "glam 0.34.3",
  "serde",
  "serde_json",
@@ -765,6 +768,14 @@ dependencies = [
  "serde",
  "serde_json",
  "thiserror 2.0.21",
+]
+
+[[package]]
+name = "construct-render"
+version = "0.1.0"
+dependencies = [
+ "glam 0.34.3",
+ "png",
 ]
 
 [[package]]

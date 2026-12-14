@@ -38,6 +38,7 @@ USAGE:
                   --convect FACE[,FACE]=H,AMBIENT --cell MM --material NAME]   (no flags: saved thermal studies)
   construct nest <file.construct> <out.nc> [--sheet WxH --spacing MM --kerf MM --qty N --svg out.svg --no-rotate --force]
                   (lays each part flat and nests the copies on one sheet for laser/router cutting)
+  construct render <file.construct> <out.png> [--view iso|front|top|...] [--size WxH] [--samples N] [--force]   (ray-traced image)
   construct surface <file.construct> <body> [--pull X,Y,Z] [--min-draft DEG]   (curvature and draft per face)
   construct motion <file.construct> <param> <from> <to> [--steps N] [--unit deg|mm] [--clearance MM]
                   (drives a parameter through a range and checks for collisions at each step)
@@ -235,6 +236,36 @@ fn main() -> ExitCode {
             let bytes = construct_io::drawing_bytes(&page, Path::new(out))?;
             std::fs::write(out, &bytes).map_err(|e| format!("{out}: {e}"))?;
             println!("wrote {out}: scale {}, {} items", construct_drawing::scale_label(page.scale), page.items.len());
+            Ok(ExitCode::SUCCESS)
+        }
+        "render" => {
+            // construct render FILE OUT.png [--view iso] [--size 1600x1000] [--samples 32] [--force]
+            let p = args.get(1).ok_or("missing file")?;
+            let out = args.get(2).filter(|a| !a.starts_with("--")).ok_or("missing output PNG")?;
+            if Path::new(out).exists() && !args.iter().any(|a| a == "--force") {
+                return Err(format!("{out} already exists; refusing to overwrite (use --force)"));
+            }
+            let mut st = construct_render::Settings::default();
+            if let Some(v) = opt(&args, "--size") {
+                let (w, h) = v.split_once('x').ok_or("--size is WIDTHxHEIGHT")?;
+                st.width = w.parse().map_err(|_| "--size width")?;
+                st.height = h.parse().map_err(|_| "--size height")?;
+                if st.width == 0 || st.height == 0 || st.width * st.height > 64_000_000 {
+                    return Err("--size must be between 1x1 and 64 megapixels".into());
+                }
+            }
+            if let Some(v) = opt(&args, "--samples") {
+                st.samples = v.parse().map_err(|_| "--samples is a count")?;
+                st.samples = st.samples.clamp(1, 4096);
+            }
+            let view = opt(&args, "--view").unwrap_or_else(|| "iso".into());
+            let doc = load(p)?;
+            let mut e = engine();
+            let scene = e.recompute(&doc);
+            let t = std::time::Instant::now();
+            let img = construct_io::render_view(&scene, &doc, &view, &st)?;
+            std::fs::write(out, img.png()?).map_err(|e| format!("{out}: {e}"))?;
+            println!("rendered {}x{} at {} samples per pixel in {:.1} s to {out}", img.width, img.height, st.samples, t.elapsed().as_secs_f64());
             Ok(ExitCode::SUCCESS)
         }
         "surface" => {

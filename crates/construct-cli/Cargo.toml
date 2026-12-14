@@ -21,3 +21,4 @@ construct-drawing.workspace = true
 construct-slice.workspace = true
 construct-sketch.workspace = true
 glam.workspace = true
+construct-render.workspace = true

@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/construct-params", "crates/construct-sketch", "crates/construct-geom", "crates/construct-kernel-ogeom", "crates/construct-model", "crates/construct-mesh", "crates/construct-io", "crates/construct-drawing", "crates/construct-slice", "crates/construct-fea", "crates/construct-cli", "crates/construct-app"]
+members = ["crates/construct-params", "crates/construct-sketch", "crates/construct-geom", "crates/construct-kernel-ogeom", "crates/construct-model", "crates/construct-mesh", "crates/construct-render", "crates/construct-io", "crates/construct-drawing", "crates/construct-slice", "crates/construct-fea", "crates/construct-cli", "crates/construct-app"]
 exclude = ["tools/kernel-bakeoff"]
 
 [workspace.package]

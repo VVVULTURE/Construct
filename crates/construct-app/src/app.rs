@@ -105,6 +105,7 @@ pub struct App {
     /// The right-click marking menu: where it opened.
     radial: Option<egui::Pos2>,
     last_tool: Option<&'static str>,
+    raytrace: RayTrace,
     /// Shading triangles of each shown sketch's profiles, keyed by the solved sketch.
     profile_tris: std::collections::BTreeMap<FeatureId, (usize, Arc<Vec<[[f64; 2]; 3]>>)>,
     overhang_view: bool,
@@ -210,6 +211,7 @@ impl App {
             show_sketches: true,
             radial: None,
             last_tool: None,
+            raytrace: RayTrace::default(),
             profile_tris: Default::default(),
             overhang_view: false,
             overhang_deg: 45.0,
@@ -5014,6 +5016,87 @@ impl App {
         if ui.button("Capture image…").clicked() {
             self.run_tool("capture");
         }
+        ui.separator();
+        self.raytrace_ui(ui);
+    }
+
+    /// Ray-traced still from the current view, rendered on a background thread.
+    fn raytrace_ui(&mut self, ui: &mut egui::Ui) {
+        ui.strong("Ray-traced render");
+        ui.label(RichText::new("Soft sun shadows, sky light and a clear-coat finish, from the current view.").small().weak());
+        let rt = &mut self.raytrace;
+        ui.horizontal(|ui| {
+            ui.label("Size");
+            egui::ComboBox::from_id_salt("rt_size")
+                .selected_text(RT_SIZES[rt.size].0)
+                .show_ui(ui, |ui| {
+                    for (i, s) in RT_SIZES.iter().enumerate() {
+                        ui.selectable_value(&mut rt.size, i, s.0);
+                    }
+                });
+        });
+        ui.horizontal(|ui| {
+            ui.label("Quality");
+            for (i, (l, _)) in RT_QUALITY.iter().enumerate() {
+                ui.selectable_value(&mut rt.quality, i, *l);
+            }
+        });
+        let busy = rt.job.is_some();
+        if busy {
+            let (done, rows) = rt.job.as_ref().map(|j| (j.progress.load(std::sync::atomic::Ordering::Relaxed), j.rows)).unwrap_or((0, 1));
+            ui.add(egui::ProgressBar::new(done as f32 / rows.max(1) as f32).show_percentage().animate(true));
+            ui.ctx().request_repaint_after(std::time::Duration::from_millis(100));
+            let finished = rt.job.as_ref().is_some_and(|j| j.handle.as_ref().is_some_and(|h| h.is_finished()));
+            if finished {
+                let job = rt.job.take().unwrap();
+                if let Some(Ok(img)) = job.handle.map(|h| h.join()) {
+                    let ci = egui::ColorImage::from_rgba_unmultiplied([img.width, img.height], &img.rgba);
+                    rt.texture = Some(ui.ctx().load_texture("raytrace", ci, egui::TextureOptions::LINEAR));
+                    rt.secs = job.started.elapsed().as_secs_f64();
+                    rt.image = Some(img);
+                }
+            }
+        } else if ui.button("Render").clicked() {
+            let meshes = self.scene.as_ref().map(|sc| construct_io::render_meshes(sc, &self.doc)).unwrap_or_default();
+            if meshes.is_empty() {
+                self.error("Nothing visible to render.".to_string());
+            } else {
+                let (w, h) = RT_SIZES[rt.size].1;
+                let st = construct_render::Settings { width: w, height: h, samples: RT_QUALITY[rt.quality].1, ..Default::default() };
+                let c = &self.cam;
+                let v = |d: glam::DVec3| glam::Vec3::new(d.x as f32, d.y as f32, d.z as f32);
+                let cam = construct_render::Camera {
+                    eye: v(c.eye()),
+                    target: v(c.target),
+                    up: glam::Vec3::Z,
+                    fov_y: c.fov_y as f32,
+                    ortho_half_height: c.ortho.then(|| (c.distance * (c.fov_y / 2.0).tan()) as f32),
+                };
+                let progress = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+                let p2 = progress.clone();
+                let handle = std::thread::Builder::new()
+                    .name("raytrace".into())
+                    .spawn(move || construct_render::render(&meshes, &cam, &st, Some(&p2)))
+                    .ok();
+                rt.job = Some(RayJob { progress, rows: h, handle, started: std::time::Instant::now() });
+            }
+        }
+        let rt = &mut self.raytrace;
+        if let (Some(tex), Some(img)) = (&rt.texture, &rt.image) {
+            let wpx = ui.available_width();
+            let hpx = wpx * img.height as f32 / img.width as f32;
+            ui.add(egui::Image::new((tex.id(), egui::vec2(wpx, hpx))));
+            ui.label(RichText::new(format!("{}×{} in {:.1} s", img.width, img.height, rt.secs)).small().weak());
+            if ui.button("Save PNG…").clicked()
+                && let Some(p) = rfd::FileDialog::new().add_filter("PNG image", &["png"]).set_file_name("render.png").save_file()
+            {
+                // the system dialog has already asked before replacing an existing file
+                match img.png().and_then(|b| std::fs::write(&p, b).map_err(|e| e.to_string())) {
+                    Ok(()) => self.info(format!("Saved {}", p.display())),
+                    Err(e) => self.error(format!("Could not save: {e}")),
+                }
+            }
+        }
     }
 
     fn drawing_panel(&mut self, ui: &mut egui::Ui) {
@@ -6124,4 +6207,24 @@ fn eye_toggle(ui: &mut egui::Ui, on: &mut bool) -> egui::Response {
         p.line_segment([c + egui::vec2(-6.0, 5.0), c + egui::vec2(6.0, -5.0)], egui::Stroke::new(1.3, col));
     }
     resp.on_hover_text(if *on { "Hide" } else { "Show" })
+}
+
+const RT_SIZES: [(&str, (usize, usize)); 4] = [("800 × 500", (800, 500)), ("1280 × 800", (1280, 800)), ("1920 × 1080", (1920, 1080)), ("3840 × 2160", (3840, 2160))];
+const RT_QUALITY: [(&str, usize); 3] = [("Draft", 8), ("Good", 32), ("Final", 128)];
+
+#[derive(Default)]
+struct RayTrace {
+    size: usize,
+    quality: usize,
+    job: Option<RayJob>,
+    texture: Option<egui::TextureHandle>,
+    image: Option<construct_render::Image>,
+    secs: f64,
+}
+
+struct RayJob {
+    progress: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    rows: usize,
+    handle: Option<std::thread::JoinHandle<construct_render::Image>>,
+    started: std::time::Instant,
 }
