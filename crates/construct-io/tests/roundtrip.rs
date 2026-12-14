@@ -636,3 +636,45 @@ fn mesh_edit_fills_holes_in_an_imported_mesh_and_checks_its_input() {
     let back = construct_io::load(&p).unwrap();
     assert_eq!(back.features.len(), doc.features.len());
 }
+
+#[test]
+fn curvature_and_draft_analysis() {
+    let mut doc = Document::new("analysis");
+    let mut h = History::new();
+    let mut add = |doc: &mut Document, kind: PrimitiveKind, at: [&str; 3]| {
+        h.apply(doc, &Command::AddFeature { name: None, kind: FeatureKind::Primitive { kind, plane: PlaneRef::Origin(OriginPlane::XY), origin: at.map(String::from), op: BodyOp::NewBody, targets: vec![] }, index: None }).unwrap().feature.unwrap()
+    };
+    let cyl = add(&mut doc, PrimitiveKind::Cylinder { radius: "5".into(), height: "20".into() }, ["0", "0", "0"]);
+    let sph = add(&mut doc, PrimitiveKind::Sphere { radius: "10".into() }, ["50", "0", "0"]);
+    let bx = add(&mut doc, PrimitiveKind::Box { x: "10".into(), y: "10".into(), z: "10".into() }, ["100", "0", "0"]);
+    let cone = add(&mut doc, PrimitiveKind::Cone { r1: "10".into(), r2: "5".into(), height: "10".into() }, ["150", "0", "0"]);
+    let mut e = engine();
+    let scene = e.recompute(&doc);
+    assert_eq!(scene.errors(), 0);
+    let c = construct_io::curvature(&mut e, &scene, BodyId(cyl, 0), 6).unwrap();
+    let side = c.iter().find(|f| f.face.ends_with(":side")).unwrap();
+    // convex reads negative: the side bends at −1/5 one way and not at all the other
+    assert!(side.samples > 0 && (side.min + 0.2).abs() < 1e-6 && side.max.abs() < 1e-6, "{side:?}");
+    assert!((side.min_radius - 5.0).abs() < 1e-6);
+    let s = construct_io::curvature(&mut e, &scene, BodyId(sph, 0), 6).unwrap();
+    assert!(s.iter().all(|f| (f.min + 0.1).abs() < 1e-6 && (f.max + 0.1).abs() < 1e-6), "{s:?}");
+    let b = construct_io::curvature(&mut e, &scene, BodyId(bx, 0), 4).unwrap();
+    assert!(b.len() == 6 && b.iter().all(|f| f.min.abs() < 1e-9 && f.max.abs() < 1e-9 && f.min_radius.is_infinite()));
+    // draft against +Z: box walls 0°, top +90°, bottom −90°
+    let d = construct_io::draft_analysis(&scene, BodyId(bx, 0), glam::DVec3::Z).unwrap();
+    let get = |n: &str| d.iter().find(|f| f.face.ends_with(n)).unwrap();
+    assert!(get(":+z").min > 89.99 && get(":-z").max < -89.99);
+    for w in [":+x", ":-x", ":+y", ":-y"] {
+        assert!(get(w).min.abs() < 1e-6 && get(w).max.abs() < 1e-6, "{:?}", get(w));
+    }
+    assert!((d.iter().map(|f| f.area).sum::<f64>() - 600.0).abs() < 1e-6);
+    // the cylinder's side has no draft anywhere
+    let dc = construct_io::draft_analysis(&scene, BodyId(cyl, 0), glam::DVec3::Z).unwrap();
+    let side = dc.iter().find(|f| f.face.ends_with(":side")).unwrap();
+    assert!(side.min.abs() < 1e-3 && side.max.abs() < 1e-3, "{side:?}");
+    // a cone narrowing upward 10 → 5 over 10: its side leans atan(5/10) = 26.57° toward +Z
+    let dk = construct_io::draft_analysis(&scene, BodyId(cone, 0), glam::DVec3::Z).unwrap();
+    let side = dk.iter().filter(|f| f.min > -89.0 && f.max < 89.0).max_by(|a, b| a.area.partial_cmp(&b.area).unwrap()).unwrap();
+    let want = (0.5f64).atan().to_degrees();
+    assert!((side.min - want).abs() < 1e-3 && (side.max - want).abs() < 1e-3, "{side:?} vs {want}");
+}

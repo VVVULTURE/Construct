@@ -12,9 +12,9 @@ Last updated 2026-12-13, Construct 0.1.0.
 
 ## Summary
 
-* Not started: 61
+* Not started: 60
 * Tested: 53
-* Partially supported: 49
+* Partially supported: 50
 * Implemented: 3
 * Unsupported: 3
 
@@ -107,7 +107,7 @@ Last updated 2026-12-13, Construct 0.1.0.
 | SF-04 | Trim, untrim, extend | 3 | Essential | **Partially supported** | Trim a surface with a plane (either side) or a solid body (outside or inside), areas tested exact. No trim by another surface, untrim or extend yet. |
 | SF-05 | Offset surface | 2 | Essential | **Partially supported** | Offset body: a whole solid grown or shrunk, with sharp (extended) or rounded joins (tested: exact 1698.44 / 512 / 1728 mm3 on a cube). No offset of surface faces. |
 | SF-06 | Stitch, unstitch, reverse normal | 3 | Essential | **Tested** | Stitch with tolerance (closed result becomes a solid that booleans accept), Unstitch into one body per face (areas checked), Reverse Normal (tessellated normals checked to flip). |
-| SF-07 | Surface analysis | 3 | Important | **Not started** |  |
+| SF-07 | Surface analysis | 3 | Important | **Partially supported** | Curvature analysis per face from the kernel (principal curvatures on a grid, tightest radius; tested exact: cylinder -1/5 and 0, sphere -1/10 both ways, flat faces 0) and draft analysis against a pull direction from surface normals (tested: box walls 0, top/bottom +-90, cone side atan(1/2) to 0.001 deg). CLI 'construct surface', MCP surface_analysis. No zebra/curvature-comb display in the viewport yet. |
 
 ## Form (T-splines)
 

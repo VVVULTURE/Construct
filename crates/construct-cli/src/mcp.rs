@@ -141,6 +141,35 @@ impl Server {
                 std::fs::write(&p, &bytes).map_err(|e| format!("{}: {e}", p.display()))?;
                 Ok(format!("wrote {} ({} bytes)", p.display(), bytes.len()))
             }
+            "surface_analysis" => {
+                let body: construct_model::BodyId = s("body").ok_or("give body, e.g. \"f2.0\"")?.parse().map_err(|e| format!("body: {e}"))?;
+                let pull = a.get("pull").and_then(Value::as_array).map(|v| v.iter().filter_map(Value::as_f64).collect::<Vec<f64>>()).unwrap_or_else(|| vec![0.0, 0.0, 1.0]);
+                if pull.len() != 3 {
+                    return Err("pull is [x, y, z]".into());
+                }
+                self.scene();
+                let scene = self.scene.take().unwrap();
+                let r = (|| -> Result<String, String> {
+                    let c = construct_io::curvature(&mut self.engine, &scene, body, 8)?;
+                    let d = construct_io::draft_analysis(&scene, body, glam::DVec3::new(pull[0], pull[1], pull[2]))?;
+                    let mut o = String::from("face, min curvature 1/mm, max curvature 1/mm, tightest radius mm, min draft deg, max draft deg\n");
+                    for f in &c {
+                        let dr = d.iter().find(|x| x.face == f.face);
+                        o += &format!(
+                            "{}, {:.5}, {:.5}, {}, {}, {}\n",
+                            f.face,
+                            f.min,
+                            f.max,
+                            if f.min_radius.is_finite() { format!("{:.3}", f.min_radius) } else { "flat".into() },
+                            dr.map(|x| format!("{:.2}", x.min)).unwrap_or_default(),
+                            dr.map(|x| format!("{:.2}", x.max)).unwrap_or_default()
+                        );
+                    }
+                    Ok(o)
+                })();
+                self.scene = Some(scene);
+                r
+            }
             "bom" => {
                 self.scene();
                 let rows = construct_io::bom(self.scene.as_ref().unwrap(), &self.doc);
@@ -273,6 +302,7 @@ fn tools() -> Vec<Value> {
         tool("get_summary", "Parameters, timeline with errors, and bodies with volume, mass and face names.", json!({}), &[]),
         tool("get_document_json", "The whole document as JSON.", json!({}), &[]),
         tool("export", "Export visible bodies by extension: .step .iges .stl .obj .3mf.", json!({ "path": path, "overwrite": ow }), &["path"]),
+        tool("surface_analysis", "Per-face curvature (principal curvatures, tightest radius) and draft angles against a pull direction for one body.", json!({ "body": { "type": "string" }, "pull": { "type": "array", "items": { "type": "number" } } }), &["body"]),
         tool("bom", "Bill of materials as CSV: identical visible solids counted together, with material and mass.", json!({}), &[]),
         tool("list_faces", "Face names of every body, for references in commands and studies.", json!({}), &[]),
         tool(

@@ -857,6 +857,12 @@ impl KernelSession for OgeomSession {
         })
     }
 
+    fn face_curvature(&self, face: FaceH, density: usize) -> KResult<Vec<(DVec3, f64, f64)>> {
+        let s = self.shape(face)?;
+        let v = ogeom::fillet::face_curvature_samples(&self.model, s, density.max(1), T).map_err(err)?;
+        Ok(v.into_iter().map(|(p, c)| (g(p), c.min, c.max)).collect())
+    }
+
     fn check(&self, body: BodyH) -> KResult<Vec<String>> {
         let s = self.shape(body)?;
         let d = ogeom::algo::check(&self.model, s, T).map_err(err)?;

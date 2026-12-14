@@ -589,6 +589,97 @@ pub fn drawing_bytes(page: &construct_drawing::Page, path: &Path) -> Result<Vec<
     }
 }
 
+/// Curvature of one face: the smallest and largest principal curvatures over its samples
+/// (1/mm; convex reads negative), and the tightest radius (mm; infinite when flat).
+#[derive(Debug, Clone, PartialEq)]
+pub struct FaceCurvature {
+    pub face: String,
+    pub min: f64,
+    pub max: f64,
+    pub min_radius: f64,
+    pub samples: usize,
+}
+
+/// Curvature of every face of a body.
+pub fn curvature(engine: &mut Engine, scene: &Scene, body: BodyId, density: usize) -> Result<Vec<FaceCurvature>, String> {
+    let b = scene.body(body).ok_or_else(|| format!("body {body} is not in the model"))?;
+    let mut out = Vec::new();
+    for (i, fh) in b.mesh.faces.iter().enumerate() {
+        let s = engine.kernel().face_curvature(*fh, density).map_err(|e| format!("{}: {e}", b.face_names[i]))?;
+        let (mut lo, mut hi) = (f64::INFINITY, f64::NEG_INFINITY);
+        let mut kmax = 0.0f64;
+        for (_, a, c) in &s {
+            lo = lo.min(*a);
+            hi = hi.max(*c);
+            kmax = kmax.max(a.abs()).max(c.abs());
+        }
+        out.push(FaceCurvature {
+            face: b.face_names[i].clone(),
+            min: if s.is_empty() { 0.0 } else { lo },
+            max: if s.is_empty() { 0.0 } else { hi },
+            min_radius: if kmax > 1e-12 { 1.0 / kmax } else { f64::INFINITY },
+            samples: s.len(),
+        });
+    }
+    Ok(out)
+}
+
+/// Draft of one face against a pull direction: the smallest and largest angle (degrees)
+/// between its surface and the pull, positive where it faces along the pull.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FaceDraft {
+    pub face: String,
+    pub min: f64,
+    pub max: f64,
+    pub area: f64,
+}
+
+/// Draft analysis of a body's faces from its tessellation: a face whose draft lies within
+/// `limit` degrees of zero (either side) cannot release from a mould pulled along `pull`.
+pub fn draft_analysis(scene: &Scene, body: BodyId, pull: glam::DVec3) -> Result<Vec<FaceDraft>, String> {
+    let b = scene.body(body).ok_or_else(|| format!("body {body} is not in the model"))?;
+    let d = pull.try_normalize().ok_or("the pull direction is zero")?;
+    let mut out: Vec<FaceDraft> = b.face_names.iter().map(|n| FaceDraft { face: n.clone(), min: f64::INFINITY, max: f64::NEG_INFINITY, area: 0.0 }).collect();
+    let p = |i: u32| {
+        let v = b.mesh.positions[i as usize];
+        glam::DVec3::new(v[0] as f64, v[1] as f64, v[2] as f64)
+    };
+    // the surface's own normals at the mesh vertices (facets of curved faces lean a little)
+    let has_normals = b.mesh.normals.len() == b.mesh.positions.len();
+    for (t, tri) in b.mesh.indices.chunks_exact(3).enumerate() {
+        let c = (p(tri[1]) - p(tri[0])).cross(p(tri[2]) - p(tri[0]));
+        let area = c.length() / 2.0;
+        if area < 1e-12 {
+            continue;
+        }
+        let f = &mut out[b.mesh.tri_face[t] as usize];
+        // a vertex shared with a neighbouring face may carry that face's normal: use a vertex
+        // normal only where it agrees with the facet's
+        let facet = c / (2.0 * area);
+        // (thin slivers along a rim lean further than the surface: when some of their vertex
+        // normals agree, those stand for the triangle; the facet only when none does)
+        let ns: Vec<glam::DVec3> = if has_normals {
+            let ok: Vec<glam::DVec3> = tri
+                .iter()
+                .filter_map(|&i| {
+                    let n = b.mesh.normals[i as usize];
+                    glam::DVec3::new(n[0] as f64, n[1] as f64, n[2] as f64).try_normalize().filter(|n| n.dot(facet) > 20f64.to_radians().cos())
+                })
+                .collect();
+            if ok.is_empty() { vec![facet] } else { ok }
+        } else {
+            vec![facet]
+        };
+        for n in ns {
+            let ang = n.dot(d).clamp(-1.0, 1.0).asin().to_degrees();
+            f.min = f.min.min(ang);
+            f.max = f.max.max(ang);
+        }
+        f.area += area;
+    }
+    Ok(out.into_iter().filter(|f| f.area > 0.0).collect())
+}
+
 /// The visible bodies as one mesh (mm), for slicing.
 pub fn print_mesh(scene: &Scene) -> TriMesh {
     merged(&scene_meshes(scene, None, true))

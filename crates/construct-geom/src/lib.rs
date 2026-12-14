@@ -337,6 +337,11 @@ pub trait KernelSession: Send {
     fn mass(&self, body: BodyH) -> KResult<MassProps>;
     /// Validity problems; empty when the body is a valid solid.
     fn check(&self, body: BodyH) -> KResult<Vec<String>>;
+    /// Principal curvatures sampled on a `density`² grid over a face: (point, min, max),
+    /// signed so a convex face reads negative.
+    fn face_curvature(&self, _face: FaceH, _density: usize) -> KResult<Vec<(DVec3, f64, f64)>> {
+        Err(KernelError::Unsupported("curvature analysis".into()))
+    }
     fn tessellate(&mut self, body: BodyH, q: Quality) -> KResult<BodyMesh>;
 
     /// Extrude with draft on the side walls: `taper` > 0 leans the walls inward as they move

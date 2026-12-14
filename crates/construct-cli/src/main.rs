@@ -37,6 +37,7 @@ USAGE:
                   --convect FACE[,FACE]=H,AMBIENT --cell MM --material NAME]   (no flags: saved thermal studies)
   construct nest <file.construct> <out.nc> [--sheet WxH --spacing MM --kerf MM --qty N --svg out.svg --no-rotate --force]
                   (lays each part flat and nests the copies on one sheet for laser/router cutting)
+  construct surface <file.construct> <body> [--pull X,Y,Z] [--min-draft DEG]   (curvature and draft per face)
   construct bom <file.construct> [--csv out.csv [--force]]   (identical bodies counted together)
   construct component <file.construct> [NAME BODY... [--part-number PN] | --remove NAME | --list]   (bodies that move together and count as one part)
   construct bench [N]                                  timed recompute benchmarks
@@ -217,6 +218,50 @@ fn main() -> ExitCode {
             let bytes = construct_io::drawing_bytes(&page, Path::new(out))?;
             std::fs::write(out, &bytes).map_err(|e| format!("{out}: {e}"))?;
             println!("wrote {out}: scale {}, {} items", construct_drawing::scale_label(page.scale), page.items.len());
+            Ok(ExitCode::SUCCESS)
+        }
+        "surface" => {
+            // construct surface FILE BODY [--pull X,Y,Z] [--min-draft DEG]
+            let p = args.get(1).ok_or("missing file")?;
+            let body: construct_model::BodyId = args.get(2).ok_or("missing body (e.g. f2.0)")?.parse().map_err(|e| format!("body: {e}"))?;
+            let pull = match opt(&args, "--pull") {
+                Some(v) => {
+                    let n: Vec<f64> = v.split(',').map(|x| x.trim().parse::<f64>()).collect::<Result<_, _>>().map_err(|_| "--pull is X,Y,Z")?;
+                    if n.len() != 3 {
+                        return Err("--pull is X,Y,Z".into());
+                    }
+                    glam::DVec3::new(n[0], n[1], n[2])
+                }
+                None => glam::DVec3::Z,
+            };
+            let min_draft: f64 = opt(&args, "--min-draft").map(|v| v.parse().map_err(|_| "--min-draft: degrees")).transpose()?.unwrap_or(1.0);
+            let doc = load(p)?;
+            let mut e = engine();
+            let scene = e.recompute(&doc);
+            let c = construct_io::curvature(&mut e, &scene, body, 8)?;
+            let d = construct_io::draft_analysis(&scene, body, pull)?;
+            println!("{:<22} {:>12} {:>12} {:>10} {:>9} {:>9}", "face", "k min 1/mm", "k max 1/mm", "radius", "draft min", "draft max");
+            let mut low = 0;
+            for f in &c {
+                let dr = d.iter().find(|x| x.face == f.face);
+                let (dmin, dmax) = dr.map(|x| (x.min, x.max)).unwrap_or((f64::NAN, f64::NAN));
+                // a face that crosses zero draft (other than a flat top or bottom) cannot release
+                let warn = dmin.abs() < min_draft || dmax.abs() < min_draft || (dmin < 0.0 && dmax > 0.0);
+                if warn {
+                    low += 1;
+                }
+                println!(
+                    "{:<22} {:>12.5} {:>12.5} {:>10} {:>9.2} {:>9.2}{}",
+                    f.face,
+                    f.min,
+                    f.max,
+                    if f.min_radius.is_finite() { format!("{:.3}", f.min_radius) } else { "flat".into() },
+                    dmin,
+                    dmax,
+                    if warn { "  < draft" } else { "" }
+                );
+            }
+            println!("{low} face(s) with less than {min_draft}° of draft along ({}, {}, {})", pull.x, pull.y, pull.z);
             Ok(ExitCode::SUCCESS)
         }
         "bom" => {
