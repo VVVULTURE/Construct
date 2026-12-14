@@ -979,6 +979,164 @@ impl SketchEdit {
         }
     }
 
+    /// Where a constraint is drawn: a dimension's extension and dimension lines, arrows, arc
+    /// and label, or a badge beside its geometry. Shared by drawing and picking.
+    pub fn dim_layout(&self, c: &construct_sketch::Constraint, cam: &Camera, size: DVec2, origin: Pos2) -> Option<DimLayout> {
+        let s = &self.sketch;
+        let scr = |p: [f64; 2]| self.to_screen(cam, size, origin, p);
+        let line = |id: Id| match s.curve(id)?.geom {
+            Geom::Line { a, b } => Some((s.pos(a)?, s.pos(b)?)),
+            _ => None,
+        };
+        // the sketch's middle on screen, to put dimensions on the outside
+        let centre = {
+            let n = s.points.len().max(1) as f64;
+            let (x, y) = s.points.iter().fold((0.0, 0.0), |a, p| (a.0 + p.x, a.1 + p.y));
+            scr([x / n, y / n]).unwrap_or(origin)
+        };
+        let mut lay = DimLayout::default();
+        let linear = |lay: &mut DimLayout, a: Pos2, b: Pos2| {
+            let d = b - a;
+            if d.length() < 2.0 {
+                lay.label = a + egui::vec2(0.0, -14.0);
+                return;
+            }
+            let u = d.normalized();
+            let mut n = egui::vec2(-u.y, u.x);
+            let mid = a + d / 2.0;
+            if (mid + n * 10.0 - centre).length() < (mid - centre).length() {
+                n = -n;
+            }
+            let off = 24.0;
+            let (a2, b2) = (a + n * off, b + n * off);
+            lay.lines.push([a + n * 4.0, a + n * (off + 5.0)]);
+            lay.lines.push([b + n * 4.0, b + n * (off + 5.0)]);
+            lay.lines.push([a2, b2]);
+            lay.arrows.push((a2, -u));
+            lay.arrows.push((b2, u));
+            lay.label = a2 + (b2 - a2) / 2.0;
+        };
+        match c.kind {
+            Kind::Length { l, .. } => {
+                let (a, b) = line(l)?;
+                linear(&mut lay, scr(a)?, scr(b)?);
+            }
+            Kind::Distance { a, b, .. } => linear(&mut lay, scr(s.pos(a)?)?, scr(s.pos(b)?)?),
+            Kind::PointLineDistance { p, l, .. } => {
+                let q = s.pos(p)?;
+                let (a, b) = line(l)?;
+                let d = [b[0] - a[0], b[1] - a[1]];
+                let t = ((q[0] - a[0]) * d[0] + (q[1] - a[1]) * d[1]) / (d[0] * d[0] + d[1] * d[1]).max(1e-18);
+                let foot = [a[0] + d[0] * t, a[1] + d[1] * t];
+                linear(&mut lay, scr(foot)?, scr(q)?);
+            }
+            Kind::HorizontalDistance { a, b, .. } | Kind::VerticalDistance { a, b, .. } => {
+                let (pa, pb) = (s.pos(a)?, s.pos(b)?);
+                let horiz = matches!(c.kind, Kind::HorizontalDistance { .. });
+                let ppm = self.px_per_mm(cam, size, pa);
+                let off = 24.0 / ppm;
+                let (qa, qb) = if horiz {
+                    let y = pa[1].max(pb[1]) + off;
+                    ([pa[0], y], [pb[0], y])
+                } else {
+                    let x = pa[0].max(pb[0]) + off;
+                    ([x, pa[1]], [x, pb[1]])
+                };
+                let (sa, sb, ea, eb) = (scr(pa)?, scr(pb)?, scr(qa)?, scr(qb)?);
+                lay.lines.push([sa, ea]);
+                lay.lines.push([sb, eb]);
+                lay.lines.push([ea, eb]);
+                let u = if (eb - ea).length() > 1e-3 { (eb - ea).normalized() } else { egui::vec2(1.0, 0.0) };
+                lay.arrows.push((ea, -u));
+                lay.arrows.push((eb, u));
+                lay.label = ea + (eb - ea) / 2.0;
+            }
+            Kind::Radius { c: cid, .. } | Kind::Diameter { c: cid, .. } => {
+                let (ctr, r) = match s.curve(cid)?.geom {
+                    Geom::Circle { c, r } => (s.pos(c)?, r),
+                    Geom::Arc { c, a, .. } => {
+                        let (pc, pa) = (s.pos(c)?, s.pos(a)?);
+                        (pc, (pa[0] - pc[0]).hypot(pa[1] - pc[1]))
+                    }
+                    _ => return None,
+                };
+                let k = std::f64::consts::FRAC_1_SQRT_2;
+                let rim = scr([ctr[0] + r * k, ctr[1] + r * k])?;
+                let sc = scr(ctr)?;
+                let u = if (rim - sc).length() > 1e-3 { (rim - sc).normalized() } else { egui::vec2(0.7, -0.7) };
+                if matches!(c.kind, Kind::Diameter { .. }) {
+                    let far = scr([ctr[0] - r * k, ctr[1] - r * k])?;
+                    lay.lines.push([far, rim + u * 22.0]);
+                    lay.arrows.push((far, -u));
+                } else {
+                    lay.lines.push([sc, rim + u * 22.0]);
+                }
+                lay.arrows.push((rim, u));
+                lay.label = rim + u * 34.0;
+            }
+            Kind::Angle { l1, l2, .. } => {
+                let (a1, b1) = line(l1)?;
+                let (a2, b2) = line(l2)?;
+                let d1 = [b1[0] - a1[0], b1[1] - a1[1]];
+                let d2 = [b2[0] - a2[0], b2[1] - a2[1]];
+                let den = d1[0] * d2[1] - d1[1] * d2[0];
+                if den.abs() < 1e-12 {
+                    lay.label = scr([(a1[0] + b2[0]) / 2.0, (a1[1] + b2[1]) / 2.0])?;
+                } else {
+                    let t = ((a2[0] - a1[0]) * d2[1] - (a2[1] - a1[1]) * d2[0]) / den;
+                    let x = [a1[0] + d1[0] * t, a1[1] + d1[1] * t];
+                    // each line's direction away from the crossing, toward its far end
+                    let away = |a: [f64; 2], b: [f64; 2]| {
+                        let (da, db) = ((a[0] - x[0]).hypot(a[1] - x[1]), (b[0] - x[0]).hypot(b[1] - x[1]));
+                        let f = if da > db { a } else { b };
+                        (f[1] - x[1]).atan2(f[0] - x[0])
+                    };
+                    let (t1, mut t2) = (away(a1, b1), away(a2, b2));
+                    while t2 - t1 > std::f64::consts::PI {
+                        t2 -= std::f64::consts::TAU;
+                    }
+                    while t1 - t2 > std::f64::consts::PI {
+                        t2 += std::f64::consts::TAU;
+                    }
+                    let rr = 40.0 / self.px_per_mm(cam, size, x);
+                    lay.arc = (0..=24)
+                        .filter_map(|i| {
+                            let t = t1 + (t2 - t1) * i as f64 / 24.0;
+                            scr([x[0] + rr * t.cos(), x[1] + rr * t.sin()])
+                        })
+                        .collect();
+                    let tm = (t1 + t2) / 2.0;
+                    lay.label = scr([x[0] + rr * 1.45 * tm.cos(), x[1] + rr * 1.45 * tm.sin()])?;
+                }
+            }
+            _ => {
+                // a badge beside the geometry it ties
+                let mut acc = [0.0, 0.0];
+                let mut n = 0.0;
+                for r in c.kind.refs() {
+                    let q = if let Some(p) = s.pos(r) {
+                        Some(p)
+                    } else {
+                        s.curve(r).map(|cv| {
+                            let v = curve_poly(s, cv);
+                            v[v.len() / 2]
+                        })
+                    };
+                    if let Some(q) = q {
+                        acc[0] += q[0];
+                        acc[1] += q[1];
+                        n += 1.0;
+                    }
+                }
+                if n == 0.0 {
+                    return None;
+                }
+                lay.label = scr([acc[0] / n, acc[1] / n])? + egui::vec2(10.0, 10.0);
+            }
+        }
+        Some(lay)
+    }
+
     pub fn draw(
         &self,
         painter: &egui::Painter,
@@ -1063,63 +1221,44 @@ impl SketchEdit {
                 painter.circle_filled(q, 3.0, col);
             }
         }
-        // constraints: dimension values and glyphs
+        // constraints: dimensions drawn as on a drawing, the rest as small badges
         for c in &s.constraints {
-            let refs = c.kind.refs();
-            let mid = {
-                let mut acc = [0.0, 0.0];
-                let mut n = 0.0;
-                for r in &refs {
-                    let pts: Vec<[f64; 2]> = if let Some(p) = s.pos(*r) {
-                        vec![p]
-                    } else if let Some(cv) = s.curve(*r) {
-                        let v = self.curve_poly(cv);
-                        vec![v[v.len() / 2]]
-                    } else {
-                        vec![]
-                    };
-                    for p in pts {
-                        acc[0] += p[0];
-                        acc[1] += p[1];
-                        n += 1.0;
-                    }
-                }
-                if n == 0.0 {
-                    continue;
-                } else {
-                    [acc[0] / n, acc[1] / n]
-                }
-            };
-            let Some(q) = self.to_screen(cam, size, origin, mid) else {
-                continue;
-            };
+            let Some(lay) = self.dim_layout(c, cam, size, origin) else { continue };
             let selected = self.sel.contains(&c.id);
             let bad = conflicting.contains(&c.id);
+            let dim = c.kind.is_dimension();
             let col = if bad {
-                Color32::from_rgb(255, 80, 80)
+                Color32::from_rgb(255, 90, 80)
             } else if selected {
-                Color32::from_rgb(255, 170, 40)
-            } else if c.kind.is_dimension() {
-                Color32::from_rgb(250, 230, 120)
+                Color32::from_rgb(255, 176, 60)
+            } else if dim {
+                Color32::from_rgb(240, 222, 130)
             } else {
-                Color32::from_rgb(160, 160, 170)
+                Color32::from_rgb(170, 176, 190)
             };
-            let text = match c.kind.value_text() {
-                Some(v) => v.to_string(),
-                None => glyph(&c.kind).to_string(),
-            };
-            let off = if c.kind.is_dimension() {
-                egui::vec2(0.0, -12.0)
+            let st = Stroke::new(1.0, col);
+            for l in &lay.lines {
+                painter.line_segment(*l, st);
+            }
+            if lay.arc.len() > 1 {
+                painter.line(lay.arc.clone(), st);
+            }
+            for (tip, dir) in &lay.arrows {
+                let d = if dir.length() > 1e-3 { dir.normalized() } else { egui::vec2(1.0, 0.0) };
+                let n = egui::vec2(-d.y, d.x);
+                painter.add(egui::Shape::convex_polygon(vec![*tip, *tip - d * 8.0 + n * 3.0, *tip - d * 8.0 - n * 3.0], col, Stroke::NONE));
+            }
+            let text = if dim { dim_text(s, &c.kind) } else { glyph(&c.kind).to_string() };
+            let font = egui::FontId::proportional(if dim { 12.5 } else { 10.0 });
+            let galley = painter.layout_no_wrap(text, font, if dim { Color32::from_rgb(20, 22, 28) } else { col });
+            let r = egui::Rect::from_center_size(lay.label, galley.size()).expand2(if dim { egui::vec2(5.0, 2.0) } else { egui::vec2(3.0, 1.0) });
+            if dim {
+                painter.rect_filled(r, 3.0, if bad { Color32::from_rgb(255, 120, 110) } else if selected { Color32::from_rgb(255, 190, 90) } else { Color32::from_rgb(240, 222, 130) });
             } else {
-                egui::vec2(8.0, 8.0)
-            };
-            painter.text(
-                q + off,
-                egui::Align2::CENTER_CENTER,
-                text,
-                egui::FontId::proportional(if c.kind.is_dimension() { 13.0 } else { 11.0 }),
-                col,
-            );
+                painter.rect_filled(r, 3.0, Color32::from_rgba_unmultiplied(30, 32, 38, 220));
+                painter.rect_stroke(r, 3.0, Stroke::new(1.0, col), egui::StrokeKind::Inside);
+            }
+            painter.galley(r.min + egui::vec2(if dim { 5.0 } else { 3.0 }, if dim { 2.0 } else { 1.0 }), galley, Color32::BLACK);
         }
         // tool preview
         if let Some(h) = hover
@@ -1226,40 +1365,43 @@ pub fn glyph(k: &Kind) -> &'static str {
 
 /// Picks a constraint label under the cursor (for selecting/editing dimensions).
 pub fn pick_constraint(se: &SketchEdit, cam: &Camera, size: DVec2, px: DVec2) -> Option<Id> {
-    let s = &se.sketch;
-    for c in &s.constraints {
-        let refs = c.kind.refs();
-        let mut acc = [0.0, 0.0];
-        let mut n = 0.0;
-        for r in &refs {
-            if let Some(p) = s.pos(*r) {
-                acc[0] += p[0];
-                acc[1] += p[1];
-                n += 1.0;
-            } else if let Some(cv) = s.curve(*r) {
-                let v = se.curve_poly(cv);
-                let m = v[v.len() / 2];
-                acc[0] += m[0];
-                acc[1] += m[1];
-                n += 1.0;
-            }
-        }
-        if n == 0.0 {
-            continue;
-        }
-        let w = se.frame.to_world(DVec2::new(acc[0] / n, acc[1] / n));
-        if let Some(q) = cam.project(w, size) {
-            let off = if c.kind.is_dimension() {
-                DVec2::new(0.0, -12.0)
-            } else {
-                DVec2::new(8.0, 8.0)
-            };
-            if (q + off - px).length() < 12.0 {
-                return Some(c.id);
-            }
-        }
+    let at = Pos2::new(px.x as f32, px.y as f32);
+    se.sketch
+        .constraints
+        .iter()
+        .filter_map(|c| se.dim_layout(c, cam, size, Pos2::ZERO).map(|l| (c.id, l.label)))
+        .map(|(id, l)| (id, (l - at).length()))
+        .filter(|(_, d)| *d < 14.0)
+        .min_by(|a, b| a.1.total_cmp(&b.1))
+        .map(|(id, _)| id)
+}
+
+/// A dimension's text: its expression, with the value when the expression is not a number.
+fn dim_text(s: &Sketch2d, k: &Kind) -> String {
+    let expr = k.value_text().unwrap_or("").trim().to_string();
+    let plain = expr.trim_end_matches("mm").trim_end_matches("deg").trim_end_matches('°').trim().parse::<f64>().is_ok();
+    let prefix = match k {
+        Kind::Radius { .. } => "R ",
+        Kind::Diameter { .. } => "Ø ",
+        _ => "",
+    };
+    if plain {
+        return format!("{prefix}{expr}");
     }
-    None
+    match s.measure(k) {
+        Some(v) if k.is_angle() => format!("{prefix}{expr} = {:.2}°", v.to_degrees()),
+        Some(v) => format!("{prefix}{expr} = {}", fmt_len(v)),
+        None => format!("{prefix}{expr}"),
+    }
+}
+
+/// How a constraint is drawn on screen.
+#[derive(Debug, Clone, Default)]
+pub struct DimLayout {
+    pub label: Pos2,
+    pub lines: Vec<[Pos2; 2]>,
+    pub arrows: Vec<(Pos2, egui::Vec2)>,
+    pub arc: Vec<Pos2>,
 }
 
 #[cfg(test)]
