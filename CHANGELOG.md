@@ -20,6 +20,7 @@ Every push to `main` publishes a GitHub Release, versioned `<crate version>.<bui
 * Pipe (solid or hollow) and Rib.
 * Physical materials (23 with densities): mass and inertia tensor in the inspector.
 
+* Mesh to B-Rep: a closed mesh becomes a real solid with a flat face per triangle, or with faces on one plane merged, ready for booleans and fillets (app tool, MCP).
 * Derive: bring the bodies of another Construct design into this one as an embedded, recomputed copy (exact B-rep through STEP), all or by name, nested derives allowed, refreshed from the source with `construct derive <host> --update` (CLI, app File menu).
 * Sheet metal Edge Flange: a bent flange of given length along a straight edge of a flat sheet (app tool, MCP); unfolds to the full flat length.
 * Sheet metal Bend: bend a flat sheet up or down along a sketch line with an inner radius and K-factor; the flat length used is the bend allowance, so Unfold gives the original sheet back (app tool, MCP).

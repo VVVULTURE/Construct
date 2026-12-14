@@ -500,6 +500,11 @@ pub trait KernelSession: Send {
     fn is_sheet(&self, _body: BodyH) -> bool {
         false
     }
+    /// A solid with a flat face per triangle of a closed, consistently outward mesh (points
+    /// shared by index); with `merge`, faces on the same plane become one.
+    fn mesh_to_brep(&mut self, _positions: &[DVec3], _triangles: &[[usize; 3]], _merge: bool) -> KResult<OpOut> {
+        Err(KernelError::Unsupported("mesh to B-rep".into()))
+    }
     /// Merges faces that lie on the same surface (coplanar pieces left by booleans).
     fn unify(&mut self, body: BodyH) -> KResult<OpOut> {
         Ok(OpOut { body, lineage: Lineage::default(), warnings: vec![] })

@@ -841,6 +841,13 @@ pub enum FeatureKind {
         bend_radius: String,
         k_factor: String,
     },
+    /// Turns a closed mesh body into a solid: a flat face per triangle, faces on one plane
+    /// merged when `merge_planar` (so a mesh of a machined part gets its flat faces back).
+    MeshToBrep {
+        body: BodyId,
+        #[serde(default)]
+        merge_planar: bool,
+    },
     /// Uniform scale of bodies about a point.
     Scale {
         bodies: Vec<BodyId>,
@@ -925,6 +932,7 @@ impl FeatureKind {
             FeatureKind::Text { .. } => "Text",
             FeatureKind::ImportStep { .. } => "Import STEP",
             FeatureKind::Derive { .. } => "Derive",
+            FeatureKind::MeshToBrep { .. } => "Mesh to B-Rep",
             FeatureKind::ImportMesh { .. } => "Import mesh",
         }
     }
@@ -1057,6 +1065,7 @@ impl FeatureKind {
             | FeatureKind::MeshEdit { op: MeshOp::Repair | MeshOp::FillHoles, .. }
             | FeatureKind::ImportStep { .. }
             | FeatureKind::Derive { .. }
+            | FeatureKind::MeshToBrep { .. }
             | FeatureKind::ImportMesh { .. } => {}
         }
         v
@@ -1306,6 +1315,9 @@ impl FeatureKind {
                 d.extend(targets.iter().map(|b| b.0));
             }
             FeatureKind::ImportStep { .. } | FeatureKind::ImportMesh { .. } | FeatureKind::Derive { .. } => {}
+            FeatureKind::MeshToBrep { body, .. } => {
+                d.insert(body.0);
+            }
         }
         d
     }

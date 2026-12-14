@@ -12,9 +12,9 @@ Last updated 2026-12-13, Construct 0.1.0.
 
 ## Summary
 
-* Partially supported: 59
+* Partially supported: 60
 * Tested: 53
-* Not started: 51
+* Not started: 50
 * Implemented: 3
 * Unsupported: 3
 
@@ -124,7 +124,7 @@ Last updated 2026-12-13, Construct 0.1.0.
 | MS-02 | Mesh repair | 3 | Important | **Tested** | Weld, degenerate/duplicate removal, consistent outward orientation, watertightness/component analysis, and hole filling (fan per boundary loop; tested: open cube closes to exactly 1000 mm3 and printable, open sphere cap closes, closed meshes untouched); as a Mesh Edit timeline feature (tested end-to-end from an imported STL). No remeshing. |
 | MS-03 | Mesh edit | 4 | Important | **Partially supported** | Mesh Edit feature: Taubin smoothing (tested: noise spread cut by >70% with volume held within 2%) and vertex-cluster reduction (tested: >3x fewer triangles, bbox within 1.5 mm, volume within 10%). App dialog, MCP. No sculpting, plane cut, or per-face-group edits. |
 | MS-04 | Face groups and mesh sections | 4 | Advanced | **Not started** |  |
-| MS-05 | Mesh to B-Rep conversion | 6 | Advanced | **Not started** |  |
+| MS-05 | Mesh to B-Rep conversion | 6 | Advanced | **Partially supported** | Mesh to B-Rep (faceted): closed meshes repaired then built as a solid with a flat face per triangle, coplanar faces optionally merged (tested: an L-shaped STL becomes 8 faces / 20 unmerged, exact volume 750, then drilled exactly). App tool, MCP. No prismatic fitting of cylinders/curved surfaces (the 'organic' T-spline route); limited to 200k triangles. |
 | MS-06 | Organic mesh conversion | 7 | Optional | **Not started** |  |
 
 ## Sheet metal

@@ -883,6 +883,13 @@ impl App {
                     self.open_dialog(FeatureKind::Sweep { sketch: prof, profiles: vec![], path: PathRef { sketch: path, curves: vec![] }, op: BodyOp::NewBody, targets: vec![] }, Field::Profiles);
                 }
             }
+            "mesh2brep" => {
+                let mesh = self.sel_bodies().into_iter().find(|b| self.scene.as_ref().and_then(|s| s.body(*b)).is_some_and(|x| matches!(x.kind, SceneBodyKind::Mesh)));
+                match mesh {
+                    Some(body) => self.open_dialog(FeatureKind::MeshToBrep { body, merge_planar: true }, Field::Body),
+                    None => self.error("Select a closed mesh body first."),
+                }
+            }
             "meshedit" => {
                 let mesh = self.sel_bodies().into_iter().find(|b| self.scene.as_ref().and_then(|s| s.body(*b)).is_some_and(|x| matches!(x.kind, SceneBodyKind::Mesh)));
                 match mesh {
@@ -2822,6 +2829,10 @@ impl App {
                         changed |= sketch_combo(ui, &mut path.sketch, &sketches);
                         changed |= op_combo(ui, op);
                     }
+                    FeatureKind::MeshToBrep { body, merge_planar } => {
+                        field_btn(ui, Field::Body, format!("Mesh: {}", body_label(body)), &mut d);
+                        changed |= ui.checkbox(merge_planar, "Merge faces on the same plane").changed();
+                    }
                     FeatureKind::MeshEdit { body, op } => {
                         field_btn(ui, Field::Body, format!("Mesh: {}", body_label(body)), &mut d);
                         let cur = match op {
@@ -4435,6 +4446,7 @@ impl App {
                 ("Rib", "rib", "Wall from an open sketch chain"),
                 ("Surface Extrude", "surf_extrude", "Surface from sketch curves"),
                 ("Mesh Edit", "meshedit", "Repair, fill holes, smooth or reduce an imported mesh"),
+                ("Mesh to B-Rep", "mesh2brep", "Turn a closed mesh into a solid (flat faces)"),
                 ("Surface Loft", "surf_loft", "Surface through sketch curve sections (ruled option)"),
                 ("Surface Sweep", "surf_sweep", "Surface from a curve swept along a path"),
                 ("Surface Revolve", "surf_revolve", "Surface turned from sketch curves"),

@@ -1524,6 +1524,23 @@ impl Engine {
                 let id = Self::new_body_id(st, fid);
                 st.bodies.insert(id, BodyState { h: out.body, names });
             }
+            FeatureKind::MeshToBrep { body, merge_planar } => {
+                let mb = st.meshes.get(body).ok_or_else(|| format!("{body} is not a mesh body"))?.clone();
+                let tm = construct_mesh::repair(&construct_mesh::TriMesh { positions: mb.positions.clone(), indices: mb.indices.clone() });
+                let tris = tm.indices.len() / 3;
+                if tris > 200_000 {
+                    return Err(format!("{tris} triangles is too many for a faceted solid; reduce the mesh first (Mesh Edit)"));
+                }
+                if !construct_mesh::analyse(&tm, 45.0).watertight() {
+                    return Err("the mesh has holes; fill them first (Mesh Edit)".into());
+                }
+                let pos: Vec<DVec3> = tm.positions.iter().map(|p| DVec3::new(p[0] as f64, p[1] as f64, p[2] as f64)).collect();
+                let tri: Vec<[usize; 3]> = tm.indices.chunks_exact(3).map(|t| [t[0] as usize, t[1] as usize, t[2] as usize]).collect();
+                let out = self.kernel.mesh_to_brep(&pos, &tri, *merge_planar).map_err(ke)?;
+                let names = self.name(fid, &out, vec![])?;
+                st.meshes.remove(body);
+                st.bodies.insert(*body, BodyState { h: out.body, names });
+            }
             FeatureKind::MeshEdit { body, op } => {
                 let mb = st.meshes.get(body).ok_or_else(|| format!("{body} is not a mesh body"))?.clone();
                 let tm = construct_mesh::TriMesh { positions: mb.positions.clone(), indices: mb.indices.clone() };

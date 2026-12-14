@@ -1455,6 +1455,19 @@ impl KernelSession for OgeomSession {
         Ok((outline, view_curves(&sv.drawing)))
     }
 
+    fn mesh_to_brep(&mut self, positions: &[DVec3], triangles: &[[usize; 3]], merge: bool) -> KResult<OpOut> {
+        let pts: Vec<Point> = positions.iter().map(|v| p(*v)).collect();
+        let rings: Vec<Vec<usize>> = triangles.iter().map(|t| t.to_vec()).collect();
+        let (built, _) = ogeom::algo::make_faceted_solid(&mut self.model, &pts, &rings, &[], T).map_err(err)?;
+        let mut shape = built.shape;
+        if merge {
+            shape = ogeom::heal::unify_same_domain(&mut self.model, &shape, T).map_err(err)?.0.shape;
+        }
+        let body = self.intern_body(&shape)?;
+        let faces = self.faces(body)?;
+        Ok(OpOut { body, lineage: Lineage { faces: faces.into_iter().map(|f| (f, vec![])).collect() }, warnings: vec![] })
+    }
+
     fn unify(&mut self, body: BodyH) -> KResult<OpOut> {
         let s = self.shape(body)?.clone();
         let (u, _) = ogeom::heal::unify_same_domain(&mut self.model, &s, T).map_err(err)?;

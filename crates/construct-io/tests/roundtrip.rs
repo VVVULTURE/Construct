@@ -706,3 +706,57 @@ fn motion_study_finds_where_parts_collide() {
     assert_eq!(doc.params.get("d").unwrap().expr, "0 mm");
     assert!(construct_io::motion_study(&mut e, &doc, "nope", 0.0, 1.0, "mm", 2, 0.0).is_err());
 }
+
+#[test]
+fn mesh_to_brep_gives_a_solid_to_model_on() {
+    // a 20 × 10 × 5 block as STL triangles, with an L-shaped notch so it is not convex
+    let d = tmpdir("mesh2brep");
+    let stl = d.join("block.stl");
+    let s = |x: f32, y: f32, z: f32| [x, y, z];
+    // the L prism: outline (0,0) (20,0) (20,10) (10,10) (10,5) (0,5) extruded 5 in z
+    let outline = [(0.0, 0.0), (20.0, 0.0), (20.0, 10.0), (10.0, 10.0), (10.0, 5.0), (0.0, 5.0)];
+    let mut positions = Vec::new();
+    for z in [0.0, 5.0] {
+        for (x, y) in outline {
+            positions.push(s(x, y, z));
+        }
+    }
+    let mut indices: Vec<u32> = vec![
+        // bottom (normal −z): reversed fan of the outline split into two rectangles
+        0, 4, 1, 0, 5, 4, 1, 3, 2, 1, 4, 3,
+        // top (+z)
+        6, 7, 10, 6, 10, 11, 7, 8, 9, 7, 9, 10,
+    ];
+    for i in 0..6u32 {
+        let j = (i + 1) % 6;
+        indices.extend([i, j, j + 6, i, j + 6, i + 6]);
+    }
+    std::fs::write(&stl, construct_mesh::write_stl_binary(&construct_mesh::TriMesh { positions, indices }, "L")).unwrap();
+    let mut doc = Document::new("mesh to brep");
+    let mut h = History::new();
+    for c in construct_io::import_commands(&stl).unwrap() {
+        h.apply(&mut doc, &c).unwrap();
+    }
+    let body = BodyId(doc.features.last().unwrap().id, 0);
+    let conv = h.apply(&mut doc, &Command::AddFeature { name: None, kind: FeatureKind::MeshToBrep { body, merge_planar: true }, index: None }).unwrap().feature.unwrap();
+    let mut e = engine();
+    let sc = e.recompute(&doc);
+    assert_eq!(sc.errors(), 0, "{:?}", sc.status);
+    let b = sc.body(body).unwrap();
+    assert!(matches!(b.kind, engine::SceneBodyKind::Solid { .. }));
+    // 8 faces: top, bottom and six walls
+    assert_eq!(b.face_names.len(), 8, "{:?}", b.face_names);
+    let SceneBodyKind::Solid { mass: Some(m), .. } = &b.kind else { panic!() };
+    assert!((m.volume - 750.0).abs() < 1e-6, "{}", m.volume);
+    // without merging, a face per triangle
+    h.apply(&mut doc, &Command::EditFeature { id: conv, kind: FeatureKind::MeshToBrep { body, merge_planar: false } }).unwrap();
+    let sc = e.recompute(&doc);
+    assert_eq!(sc.body(body).unwrap().face_names.len(), 20);
+    h.apply(&mut doc, &Command::EditFeature { id: conv, kind: FeatureKind::MeshToBrep { body, merge_planar: true } }).unwrap();
+    // a real solid: drill it
+    h.apply(&mut doc, &Command::AddFeature { name: None, kind: FeatureKind::Primitive { kind: PrimitiveKind::Cylinder { radius: "2".into(), height: "20".into() }, plane: PlaneRef::Origin(OriginPlane::XY), origin: ["15".into(), "5".into(), "-5".into()], op: BodyOp::Cut, targets: vec![body] }, index: None }).unwrap();
+    let sc = e.recompute(&doc);
+    assert_eq!(sc.errors(), 0, "{:?}", sc.status);
+    let SceneBodyKind::Solid { mass: Some(m), .. } = &sc.body(body).unwrap().kind else { panic!() };
+    assert!((m.volume - (750.0 - std::f64::consts::PI * 4.0 * 5.0)).abs() < 1e-6, "{}", m.volume);
+}
