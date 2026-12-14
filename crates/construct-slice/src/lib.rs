@@ -11,6 +11,7 @@
 
 pub mod cam;
 pub mod nest;
+pub mod cam3d;
 
 use construct_mesh::TriMesh;
 use glam::{DVec2, DVec3};

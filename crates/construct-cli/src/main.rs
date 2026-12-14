@@ -40,6 +40,8 @@ USAGE:
   construct surface <file.construct> <body> [--pull X,Y,Z] [--min-draft DEG]   (curvature and draft per face)
   construct motion <file.construct> <param> <from> <to> [--steps N] [--unit deg|mm] [--clearance MM]
                   (drives a parameter through a range and checks for collisions at each step)
+  construct finish <file.construct> <out.nc> [--cutter ball|flat] [--tool D] [--stepover MM] [--along-y] [--margin MM]
+                  (3D parallel finishing by drop-cutter)
   construct bom <file.construct> [--csv out.csv [--force]]   (identical bodies counted together)
   construct config <file.construct> [--capture NAME] [--apply NAME] [--remove NAME]   (named parameter/suppression sets)
   construct component <file.construct> [NAME BODY... [--part-number PN] | --remove NAME | --list]   (bodies that move together and count as one part)
@@ -689,6 +691,44 @@ fn main() -> ExitCode {
             for (pi, k) in &n.unplaced {
                 println!("  did not fit: {} x {}", k, parts[*pi].name);
             }
+            Ok(ExitCode::SUCCESS)
+        }
+        "finish" => {
+            // construct finish FILE OUT.nc [--cutter ball|flat] [--tool D] [--stepover MM] [--step MM] [--along-y] [--margin MM] [--floor Z] [--tolerance MM] [--rpm] [--feed] [--force]
+            let p = args.get(1).ok_or("missing file")?;
+            let out = args.get(2).ok_or("missing output .nc")?;
+            if Path::new(out).exists() && !args.iter().any(|a| a == "--force") {
+                return Err(format!("{out} exists; pass --force to replace it"));
+            }
+            use construct_slice::cam3d::{Cutter, Finish3d};
+            let mut f = Finish3d::default();
+            let num = |name: &str| -> Result<Option<f64>, String> { opt(&args, name).map(|v| v.parse::<f64>().map_err(|_| format!("{name}: not a number: {v}"))).transpose() };
+            f.cutter = match opt(&args, "--cutter").as_deref() {
+                None | Some("ball") => Cutter::Ball,
+                Some("flat") => Cutter::Flat,
+                Some(o) => return Err(format!("--cutter: ball or flat, not {o}")),
+            };
+            if let Some(v) = num("--tool")? { f.diameter = v; }
+            if let Some(v) = num("--stepover")? { f.stepover = v; }
+            if let Some(v) = num("--step")? { f.step = v; }
+            if let Some(v) = num("--margin")? { f.margin = v; }
+            if let Some(v) = num("--floor")? { f.floor = v; }
+            if let Some(v) = num("--tolerance")? { f.tolerance = v; }
+            if let Some(v) = num("--rpm")? { f.spindle_rpm = v; }
+            if let Some(v) = num("--feed")? { f.feed = v; }
+            f.along_y = args.iter().any(|a| a == "--along-y");
+            let doc = load(p)?;
+            let mut e = engine();
+            let scene = e.recompute(&doc);
+            if scene.errors() > 0 {
+                return Err("the document has feature errors; fix them first".into());
+            }
+            let mesh = construct_io::print_mesh(&scene);
+            let path = construct_slice::cam3d::finish(&mesh, &f)?;
+            let (g, len) = construct_slice::cam3d::finish_gcode(&path);
+            std::fs::write(out, g).map_err(|e| e.to_string())?;
+            let pts: usize = path.lines.iter().map(|l| l.len()).sum();
+            println!("{} lines, {} points, {:.0} mm of cutting (about {:.1} min) -> {out}", path.lines.len(), pts, len, len / f.feed);
             Ok(ExitCode::SUCCESS)
         }
         "mill" => {

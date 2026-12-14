@@ -20,6 +20,7 @@ Every push to `main` publishes a GitHub Release, versioned `<crate version>.<bui
 * Pipe (solid or hollow) and Rib.
 * Physical materials (23 with densities): mass and inertia tensor in the inspector.
 
+* 3D milling: parallel finishing with a ball or flat end mill by drop-cutter (vertex, edge and facet contact), adaptive refinement and tolerance-bounded simplification (`construct finish`).
 * Motion study: drive a parameter through a range and check every body pair for collisions and tight gaps at each step (`construct motion`, MCP `motion_study`).
 * Configurations: named sets of parameter values and feature suppression, captured and switched in one undoable step (`construct config`, app Parameters window, MCP).
 * Surface analysis: per-face principal curvatures and tightest radius (exact, from the kernel) and draft angles against a pull direction (`construct surface`, MCP `surface_analysis`).
