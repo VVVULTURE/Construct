@@ -20,6 +20,12 @@ pub enum SnapKind {
     OnCurve(Id),
     /// The sketch origin.
     Origin,
+    /// A corner of the model lying in the sketch plane.
+    ModelCorner,
+    /// The middle of a straight model edge in the sketch plane.
+    ModelMidpoint,
+    /// On a model edge in the sketch plane.
+    ModelEdge,
     /// A whole-number multiple of the angle step from the reference point (degrees).
     Angle(f64),
     /// Lined up with existing points (the guides say which).
@@ -38,6 +44,9 @@ impl SnapKind {
             SnapKind::Intersection(..) => "Intersection",
             SnapKind::OnCurve(_) => "On curve",
             SnapKind::Origin => "Origin",
+            SnapKind::ModelCorner => "Model corner",
+            SnapKind::ModelMidpoint => "Edge midpoint",
+            SnapKind::ModelEdge => "Model edge",
             SnapKind::Angle(_) => "Angle",
             SnapKind::Aligned => "Aligned",
             SnapKind::Grid => "Grid",
@@ -226,9 +235,21 @@ fn intersections(p: &Prim, q: &Prim) -> Vec<[f64; 2]> {
     }
 }
 
+/// Model geometry in the sketch plane, in sketch coordinates: edge polylines (their ends are
+/// corners) offered as snap targets alongside the sketch's own.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ModelSnaps {
+    pub edges: Vec<Vec<[f64; 2]>>,
+}
+
 /// Where a click at `cursor` should land. `reference` is the previous point of the shape
 /// being drawn (for angle snaps); `px_per_mm` turns the pixel tolerance into millimetres.
 pub fn snap(s: &Sketch2d, cursor: [f64; 2], px_per_mm: f64, reference: Option<[f64; 2]>, o: &SnapOpts) -> Snap {
+    snap_with(s, &ModelSnaps::default(), cursor, px_per_mm, reference, o)
+}
+
+/// [`snap`], also snapping to model corners and edges lying in the sketch plane.
+pub fn snap_with(s: &Sketch2d, model: &ModelSnaps, cursor: [f64; 2], px_per_mm: f64, reference: Option<[f64; 2]>, o: &SnapOpts) -> Snap {
     let tol = o.tol_px / px_per_mm.max(1e-12);
     let free = Snap { p: cursor, kind: SnapKind::Free, guides: vec![] };
     if o.objects {
@@ -292,6 +313,17 @@ pub fn snap(s: &Sketch2d, cursor: [f64; 2], px_per_mm: f64, reference: Option<[f
                 }
             }
         }
+        // model corners and straight-edge midpoints
+        for e in &model.edges {
+            if let (Some(a), Some(b)) = (e.first(), e.last()) {
+                offer(dist(*a, cursor), *a, SnapKind::ModelCorner, &mut best);
+                offer(dist(*b, cursor), *b, SnapKind::ModelCorner, &mut best);
+                if e.len() == 2 {
+                    let m = [(a[0] + b[0]) / 2.0, (a[1] + b[1]) / 2.0];
+                    offer(dist(m, cursor), m, SnapKind::ModelMidpoint, &mut best);
+                }
+            }
+        }
         if let Some((_, sn)) = best {
             return sn;
         }
@@ -303,6 +335,17 @@ pub fn snap(s: &Sketch2d, cursor: [f64; 2], px_per_mm: f64, reference: Option<[f
             .min_by(|a, b| a.0.total_cmp(&b.0));
         if let Some((_, id, q)) = on {
             return Snap { p: q, kind: SnapKind::OnCurve(id), guides: vec![] };
+        }
+        let on_model = model
+            .edges
+            .iter()
+            .flat_map(|e| e.windows(2))
+            .filter_map(|w| nearest_on(&Prim::Seg(w[0], w[1]), cursor))
+            .map(|q| (dist(q, cursor), q))
+            .filter(|(d, _)| *d <= tol)
+            .min_by(|a, b| a.0.total_cmp(&b.0));
+        if let Some((_, q)) = on_model {
+            return Snap { p: q, kind: SnapKind::ModelEdge, guides: vec![] };
         }
     }
     // angle from the reference point
@@ -337,7 +380,8 @@ pub fn snap(s: &Sketch2d, cursor: [f64; 2], px_per_mm: f64, reference: Option<[f
     if o.align {
         let mut bx: Option<(f64, [f64; 2])> = None;
         let mut by: Option<(f64, [f64; 2])> = None;
-        let anchors = s.points.iter().map(|p| [p.x, p.y]).chain(std::iter::once([0.0, 0.0]));
+        let corners = model.edges.iter().flat_map(|e| [e.first().copied(), e.last().copied()]).flatten();
+        let anchors = s.points.iter().map(|p| [p.x, p.y]).chain(std::iter::once([0.0, 0.0])).chain(corners);
         for q in anchors {
             let dx = (q[0] - cursor[0]).abs();
             let dy = (q[1] - cursor[1]).abs();
@@ -480,6 +524,26 @@ mod tests {
         s.add_arc([0.0, 0.0], 5.0, 0.0, std::f64::consts::PI);
         let sn = snap(&s, [4.0, -3.0], 10.0, None, &SnapOpts { grid: false, ..opts() });
         assert!(!matches!(sn.kind, SnapKind::Intersection(..)), "{sn:?}");
+    }
+
+    #[test]
+    fn model_corners_edges_and_midpoints() {
+        let s = Sketch2d::default();
+        let model = ModelSnaps { edges: vec![vec![[10.0, 10.0], [30.0, 10.0]], vec![[30.0, 10.0], [30.0, 25.0], [28.0, 30.0]]] };
+        let o = SnapOpts { grid: false, ..opts() };
+        let c = snap_with(&s, &model, [29.7, 10.4], 10.0, None, &o);
+        assert_eq!((c.kind, c.p), (SnapKind::ModelCorner, [30.0, 10.0]));
+        let m = snap_with(&s, &model, [20.3, 9.8], 10.0, None, &o);
+        assert_eq!((m.kind, m.p), (SnapKind::ModelMidpoint, [20.0, 10.0]));
+        let e = snap_with(&s, &model, [30.3, 18.0], 10.0, None, &o);
+        assert_eq!((e.kind, e.p), (SnapKind::ModelEdge, [30.0, 18.0]));
+        // lined up with a model corner
+        let a = snap_with(&s, &model, [50.0, 30.05], 10.0, None, &o);
+        assert_eq!((a.kind, a.p[1]), (SnapKind::Aligned, 30.0));
+        // model snaps make no constraints (there is nothing in the sketch to tie to)
+        let mut s2 = Sketch2d::default();
+        let p = s2.add_point(30.0, 10.0);
+        assert!(anchor(&mut s2, &c, p).is_empty());
     }
 
     #[test]

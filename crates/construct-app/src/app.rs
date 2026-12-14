@@ -102,6 +102,9 @@ pub struct App {
     show_edges: bool,
     show_grid: bool,
     show_sketches: bool,
+    /// The right-click marking menu: where it opened.
+    radial: Option<egui::Pos2>,
+    last_tool: Option<&'static str>,
     /// Shading triangles of each shown sketch's profiles, keyed by the solved sketch.
     profile_tris: std::collections::BTreeMap<FeatureId, (usize, Arc<Vec<[[f64; 2]; 3]>>)>,
     overhang_view: bool,
@@ -154,6 +157,7 @@ pub struct Shot {
     /// A pretend pointer position (screen points) for showing hover feedback.
     pub hover: Option<egui::Pos2>,
     pub sketch_tool: Option<String>,
+    pub radial: Option<egui::Pos2>,
     pub space: Option<String>,
     pub requested: bool,
     pub image: std::sync::Arc<std::sync::Mutex<Option<std::sync::Arc<egui::ColorImage>>>>,
@@ -204,6 +208,8 @@ impl App {
             show_edges: true,
             show_grid: true,
             show_sketches: true,
+            radial: None,
+            last_tool: None,
             profile_tris: Default::default(),
             overhang_view: false,
             overhang_deg: 45.0,
@@ -321,11 +327,12 @@ impl App {
                 Done::Scene { rev, scene } => {
                     if rev >= self.scene_rev {
                         self.scene_rev = rev;
-                        if let Some(se) = &mut self.sketch
-                            && let Some(s) = scene.sketches.get(&se.fid)
-                        {
-                            se.frame = s.frame;
-                            se.frame_exact = true;
+                        if let Some(se) = &mut self.sketch {
+                            if let Some(s) = scene.sketches.get(&se.fid) {
+                                se.frame = s.frame;
+                                se.frame_exact = true;
+                            }
+                            se.model = model_snaps(&scene, &se.frame);
                         }
                         self.scene = Some(scene);
                         if !self.fitted {
@@ -1083,6 +1090,7 @@ impl App {
         let mut se = SketchEdit::new(fid, sk, frame, exact, is_new);
         if let Some(s) = &self.scene {
             se.solve(&s.params);
+            se.model = model_snaps(s, &frame);
         }
         self.cam.look_along(frame.z());
         self.cam.ortho = true;
@@ -1662,6 +1670,9 @@ impl App {
             }
         } else {
             // hover + pick
+            if resp.secondary_clicked() && self.dialog.is_none() {
+                self.radial = resp.interact_pointer_pos();
+            }
             self.hover = pointer.filter(|p| rect.contains(*p)).and_then(|p| {
                 let lp = local(p);
                 let s = self.scene.as_ref()?;
@@ -1904,6 +1915,7 @@ impl App {
         }
         self.extrude_handle(ui, &painter, rect, size);
         self.view_cube(ui, &painter, rect);
+        self.radial_menu(ui);
         if self.pick_sketch_plane {
             painter.text(
                 rect.center_top() + egui::vec2(0.0, 18.0),
@@ -4829,7 +4841,57 @@ impl App {
                     self.capture = Some(p);
                 }
             }
-            _ => self.start_tool(k),
+            _ => {
+                self.last_tool = crate::workspace::tool(k).map(|t| t.key);
+                self.start_tool(k);
+            }
+        }
+    }
+
+    /// The right-click marking menu: eight commands around the pointer, the last one used on top.
+    fn radial_menu(&mut self, ui: &mut egui::Ui) {
+        let Some(c) = self.radial else { return };
+        let repeat = self.last_tool.unwrap_or("sketch");
+        let items: [(&str, &str); 8] = [
+            (repeat, "Repeat"),
+            ("extrude", ""),
+            ("fillet", ""),
+            ("presspull", ""),
+            ("fit", ""),
+            ("measure", ""),
+            ("move", ""),
+            ("sketch", ""),
+        ];
+        let p = ui.ctx().layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::unique("radial")));
+        p.add(egui::Shape::ellipse_filled(c, egui::vec2(150.0, 104.0), Color32::from_rgba_unmultiplied(20, 22, 28, 80)));
+        p.circle(c, 14.0, Color32::from_rgba_unmultiplied(40, 44, 52, 230), egui::Stroke::new(1.0, Color32::from_rgb(90, 96, 110)));
+        let mut picked = None;
+        for (i, (k, tag)) in items.iter().enumerate() {
+            let Some(t) = crate::workspace::tool(k) else { continue };
+            let a = (i as f32) * std::f32::consts::TAU / 8.0 - std::f32::consts::FRAC_PI_2;
+            let at = c + egui::vec2(a.cos() * 118.0, a.sin() * 78.0);
+            let text = if tag.is_empty() { t.label.to_string() } else { format!("{tag} {}", t.label) };
+            let galley = p.layout_no_wrap(text, egui::FontId::proportional(12.5), Color32::from_rgb(232, 236, 242));
+            let w = galley.size().x + 34.0;
+            let rect = egui::Rect::from_center_size(at, egui::vec2(w, 28.0));
+            let resp = ui.interact(rect, egui::Id::unique(("radial-item", i)), egui::Sense::click());
+            let bg = if resp.hovered() { Color32::from_rgb(0, 104, 184) } else { Color32::from_rgba_unmultiplied(44, 48, 57, 245) };
+            p.rect(rect, 14.0, bg, egui::Stroke::new(1.0, Color32::from_rgb(78, 84, 98)), egui::StrokeKind::Inside);
+            crate::icons::paint(&p, egui::Rect::from_min_size(rect.min + egui::vec2(7.0, 4.0), egui::vec2(20.0, 20.0)), k);
+            p.galley(rect.min + egui::vec2(29.0, 14.0 - galley.size().y / 2.0), galley, Color32::WHITE);
+            if resp.hovered() {
+                p.line_segment([c, at], egui::Stroke::new(1.5, Color32::from_rgb(0, 140, 230)));
+            }
+            if resp.clicked() {
+                picked = Some(*k);
+            }
+        }
+        let close = ui.input(|i| i.key_pressed(egui::Key::Escape) || (i.pointer.button_clicked(egui::PointerButton::Primary) && picked.is_none()));
+        if let Some(k) = picked {
+            self.radial = None;
+            self.run_tool(k);
+        } else if close {
+            self.radial = None;
         }
     }
 
@@ -5136,6 +5198,7 @@ impl App {
                 ui.label("Mouse: middle-drag orbit · shift+middle or right-drag pan · wheel zoom");
                 ui.label("Left-drag on empty space orbits too (outside sketches).");
                 ui.label("Keys: S sketch · E extrude · F fit · Del delete · Esc cancel");
+                ui.label("Right-click the model for the marking menu (repeat last command). Alt while sketching places points freely.");
             });
         });
     }
@@ -5633,6 +5696,11 @@ impl App {
                 se.tool = *tool;
             }
             let shot = self.shot.as_mut().unwrap();
+            if let Some(p) = shot.radial.take() {
+                self.radial = Some(p);
+                self.last_tool = Some("fillet");
+            }
+            let shot = self.shot.as_mut().unwrap();
             if shot.make {
                 self.ui_cfg.space = Space::Manufacture;
                 self.overhang_view = true;
@@ -5933,4 +6001,87 @@ fn timeline_item(ui: &mut egui::Ui, icon: &str, name: &str, col: Color32, select
     crate::icons::paint(&pp, egui::Rect::from_min_size(rect.min + egui::vec2(5.0, 4.0), egui::vec2(20.0, 20.0)), icon);
     pp.galley(rect.min + egui::vec2(30.0, 14.0 - galley.size().y / 2.0), galley, col);
     resp
+}
+
+/// The model's edges that lie in a sketch plane, in sketch coordinates, for snapping.
+fn model_snaps(s: &Scene, frame: &construct_geom::Frame3) -> construct_sketch::snap::ModelSnaps {
+    let mut edges = vec![];
+    for b in s.bodies.iter().filter(|b| b.visible) {
+        for (_, pl) in &b.mesh.edges {
+            let local: Vec<DVec3> = pl
+                .iter()
+                .map(|p| {
+                    let w = DVec3::new(p[0] as f64, p[1] as f64, p[2] as f64);
+                    frame.to_local(w).extend((w - frame.origin).dot(frame.z()))
+                })
+                .collect();
+            // display polylines are f32: allow a few micrometres
+            if local.len() >= 2 && local.iter().all(|p| p.z.abs() < 2e-3) {
+                // straight edges keep just their ends (so their midpoint is offered)
+                let a = local[0].truncate();
+                let z = local[local.len() - 1].truncate();
+                let d = z - a;
+                let l = d.length();
+                // a closed loop (a circle) starts where it ends: never "straight"
+                let straight = l > 1e-6 && local.iter().all(|p| ((p.truncate() - a).perp_dot(d) / l).abs() < 1e-4);
+                let pts: Vec<[f64; 2]> = if straight { vec![[a.x, a.y], [z.x, z.y]] } else { local.iter().map(|p| [p.x, p.y]).collect() };
+                edges.push(pts);
+            }
+        }
+    }
+    construct_sketch::snap::ModelSnaps { edges }
+}
+
+#[cfg(test)]
+mod model_snap_tests {
+    use super::*;
+    use construct_model::*;
+
+    #[test]
+    fn model_edges_in_the_sketch_plane_become_snap_targets() {
+        let mut doc = Document::new("snap");
+        Command::AddFeature {
+            name: None,
+            kind: FeatureKind::Primitive {
+                kind: PrimitiveKind::Cylinder { radius: "5".into(), height: "10".into() },
+                plane: PlaneRef::Origin(OriginPlane::XY),
+                origin: ["0".into(), "0".into(), "0".into()],
+                op: BodyOp::NewBody,
+                targets: vec![],
+            },
+            index: None,
+        }
+        .apply(&mut doc)
+        .unwrap();
+        Command::AddFeature {
+            name: None,
+            kind: FeatureKind::Primitive {
+                kind: PrimitiveKind::Box { x: "20".into(), y: "10".into(), z: "4".into() },
+                plane: PlaneRef::Origin(OriginPlane::XY),
+                origin: ["30".into(), "0".into(), "0".into()],
+                op: BodyOp::NewBody,
+                targets: vec![],
+            },
+            index: None,
+        }
+        .apply(&mut doc)
+        .unwrap();
+        let mut e = construct_model::engine::Engine::new(Box::new(|| Box::new(construct_kernel_ogeom::OgeomSession::new())));
+        let scene = e.recompute(&doc);
+        assert_eq!(scene.errors(), 0);
+        let frame = |z: f64| construct_geom::Frame3 { origin: DVec3::new(0.0, 0.0, z), ..construct_geom::Frame3::WORLD };
+        // on the floor: the box's four bottom edges (straight, two points each) and the circle
+        let m = model_snaps(&scene, &frame(0.0));
+        let straight = m.edges.iter().filter(|e| e.len() == 2).count();
+        assert_eq!(straight, 4, "{:?}", m.edges);
+        let round: Vec<&Vec<[f64; 2]>> = m.edges.iter().filter(|e| e.len() > 2).collect();
+        assert!(!round.is_empty());
+        assert!(round.iter().flat_map(|e| e.iter()).all(|p| ((p[0] * p[0] + p[1] * p[1]).sqrt() - 5.0).abs() < 1e-3));
+        // at the box top only the box's top edges; nothing between
+        assert_eq!(model_snaps(&scene, &frame(4.0)).edges.len(), 4);
+        assert!(model_snaps(&scene, &frame(7.0)).edges.is_empty());
+        // a box corner snaps
+        let sn = construct_sketch::snap::snap_with(&construct_sketch::Sketch2d::default(), &m, [50.2, 9.7], 10.0, None, &Default::default());
+        assert_eq!((sn.kind, sn.p), (construct_sketch::snap::SnapKind::ModelCorner, [50.0, 10.0]));
+    }
 }

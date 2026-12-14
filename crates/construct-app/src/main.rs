@@ -34,6 +34,10 @@ fn main() -> eframe::Result {
             Some(egui::pos2(x.parse().ok()?, y.parse().ok()?))
         }),
         sketch_tool: flag("--sketch-tool"),
+        radial: flag("--radial").and_then(|v| {
+            let (x, y) = v.split_once(',')?;
+            Some(egui::pos2(x.parse().ok()?, y.parse().ok()?))
+        }),
         space: flag("--workspace"),
         requested: false,
         image: Default::default(),

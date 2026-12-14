@@ -81,6 +81,8 @@ pub struct SketchEdit {
     /// Snapping switches (set from the app's saved settings).
     pub opts: SnapOpts,
     pub show_grid: bool,
+    /// Model edges lying in the sketch plane (set by the app from the scene).
+    pub model: construct_sketch::snap::ModelSnaps,
     /// Snaps of the clicks of the shape being drawn, and the points before it began.
     pending: Vec<Snap>,
     op_before: Option<BTreeSet<Id>>,
@@ -124,6 +126,7 @@ impl SketchEdit {
             polygon_inscribed: true,
             opts: SnapOpts::default(),
             show_grid: true,
+            model: Default::default(),
             pending: vec![],
             op_before: None,
         }
@@ -252,7 +255,7 @@ impl SketchEdit {
             o.align = false;
             o.angle = false;
         }
-        Some(construct_sketch::snap::snap(&self.sketch, p, self.px_per_mm(cam, size, p), self.reference(), &o))
+        Some(construct_sketch::snap::snap_with(&self.sketch, &self.model, p, self.px_per_mm(cam, size, p), self.reference(), &o))
     }
 
     fn nearest_point(&self, cam: &Camera, size: DVec2, px: DVec2) -> Option<Id> {
@@ -912,6 +915,18 @@ impl SketchEdit {
         let st = Stroke::new(1.6, col);
         let r = 6.0;
         match sn.kind {
+            SnapKind::ModelCorner => {
+                painter.rect_filled(egui::Rect::from_center_size(q, egui::vec2(2.0 * r, 2.0 * r)), 0.0, Color32::from_rgba_unmultiplied(255, 196, 64, 60));
+                painter.rect_stroke(egui::Rect::from_center_size(q, egui::vec2(2.0 * r, 2.0 * r)), 0.0, st, egui::StrokeKind::Middle);
+            }
+            SnapKind::ModelMidpoint => {
+                let pts = vec![q + egui::vec2(0.0, -r), q + egui::vec2(r * 0.9, r * 0.6), q + egui::vec2(-r * 0.9, r * 0.6)];
+                painter.add(egui::Shape::convex_polygon(pts, Color32::from_rgba_unmultiplied(255, 196, 64, 60), st));
+            }
+            SnapKind::ModelEdge => {
+                painter.circle_stroke(q, r * 0.7, st);
+                painter.line_segment([q + egui::vec2(-r, 0.0), q + egui::vec2(r, 0.0)], st);
+            }
             SnapKind::Point(_) => {
                 painter.rect_stroke(egui::Rect::from_center_size(q, egui::vec2(2.0 * r, 2.0 * r)), 0.0, st, egui::StrokeKind::Middle);
             }
