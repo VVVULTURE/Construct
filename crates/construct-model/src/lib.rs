@@ -823,6 +823,16 @@ pub enum FeatureKind {
         #[serde(default)]
         flip: bool,
     },
+    /// Sheet metal: a flange of `length` (flat, past the bend) along a straight edge of a flat
+    /// sheet, bent by `angle` (positive: out of the larger face at the edge) with inner radius
+    /// `bend_radius`.
+    EdgeFlange {
+        edge: EdgeRef,
+        length: String,
+        angle: String,
+        bend_radius: String,
+        k_factor: String,
+    },
     /// Uniform scale of bodies about a point.
     Scale {
         bodies: Vec<BodyId>,
@@ -889,6 +899,7 @@ impl FeatureKind {
             FeatureKind::ContourFlange { .. } => "Contour Flange",
             FeatureKind::Unfold { .. } => "Unfold",
             FeatureKind::Bend { .. } => "Bend",
+            FeatureKind::EdgeFlange { .. } => "Edge Flange",
             FeatureKind::Pipe { .. } => "Pipe",
             FeatureKind::Thicken { .. } => "Thicken",
             FeatureKind::Joint { .. } => "Joint",
@@ -972,6 +983,7 @@ impl FeatureKind {
             FeatureKind::ContourFlange { thickness, bend_radius, width, .. } => v.extend([thickness.as_str(), bend_radius, width]),
             FeatureKind::Unfold { k_factor, .. } => v.push(k_factor),
             FeatureKind::Bend { angle, bend_radius, k_factor, .. } => v.extend([angle.as_str(), bend_radius, k_factor]),
+            FeatureKind::EdgeFlange { length, angle, bend_radius, k_factor, .. } => v.extend([length.as_str(), angle, bend_radius, k_factor]),
             FeatureKind::Thicken { thickness, .. } => v.push(thickness),
             FeatureKind::Joint { on_moving, target, angle, offset, slide, tilt, limits, .. } => {
                 v.extend(limits.angle.iter().chain(&limits.offset).map(|s| s.as_str()).filter(|s| !s.trim().is_empty()));
@@ -1240,6 +1252,9 @@ impl FeatureKind {
             FeatureKind::Bend { face, sketch, .. } => {
                 d.insert(face.body.0);
                 d.insert(*sketch);
+            }
+            FeatureKind::EdgeFlange { edge, .. } => {
+                d.insert(edge.body.0);
             }
             FeatureKind::Joint { moving, on_moving, target, .. } => {
                 d.insert(moving.0);

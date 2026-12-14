@@ -132,7 +132,7 @@ Last updated 2026-12-13, Construct 0.1.0.
 | ID | Feature | Research stage | Priority | Status | Notes |
 |---|---|---|---|---|---|
 | SM-01 | Sheet metal rules | 3 | Important | **Partially supported** | Thickness, inner bend radius and K-factor are set per feature. No shared sheet metal rule library. |
-| SM-02 | Flanges | 3 | Important | **Partially supported** | Contour flange from an open chain of lines with bends at corners (exact volume test). No edge flange. |
+| SM-02 | Flanges | 3 | Important | **Partially supported** | Contour flange from an open chain of lines with bends at corners (exact volume test). Edge flange on a straight edge of a flat sheet: length past the bend, angle either way, inner radius, K-factor (tested: exact volume and flange position; unfolds to 60 + BA + L). No partial-width flanges, miter/relief options or flanges on bent sheets' curved edges. |
 | SM-03 | Bend, corner, rip, convert, join by bend | 3 | Important | **Partially supported** | Bend: a flat sheet bent up or down along a sketch line (inner radius, K-factor, either side), the bend allowance (r + k t) * angle taken from the flat length, faces re-unified so the result unfolds (tested: 90 deg bend keeps the volume at k = 0.5, exact flange position; Unfold returns the original 40x60x2 plate; downward bend at k = 0.3; too-short sheets refused). No corner relief, rip, convert-to-sheet-metal or join by bend. |
 | SM-04 | Unfold, refold and flat pattern | 3 | Important | **Tested** | Unfold to a flat pattern about a planar face, bends at neutral radius r + k·t (exact flat volume and length tested). No refold command (suppress the Unfold feature instead). |
 

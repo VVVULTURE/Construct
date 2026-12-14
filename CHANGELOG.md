@@ -20,6 +20,7 @@ Every push to `main` publishes a GitHub Release, versioned `<crate version>.<bui
 * Pipe (solid or hollow) and Rib.
 * Physical materials (23 with densities): mass and inertia tensor in the inspector.
 
+* Sheet metal Edge Flange: a bent flange of given length along a straight edge of a flat sheet (app tool, MCP); unfolds to the full flat length.
 * Sheet metal Bend: bend a flat sheet up or down along a sketch line with an inner radius and K-factor; the flat length used is the bend allowance, so Unfold gives the original sheet back (app tool, MCP).
 * Drawing annotations: GD&T feature control frames (all 14 characteristics drawn as line symbols, Ø zones, MMC/LMC, datum references), datum feature symbols, surface texture symbols, weld symbols and leader notes, attached to model points in any view (`construct drawing --annotations FILE.json`).
 * Resin printing: anti-aliased layer images packed as an SL1-style zip (config.ini + PNG per layer), the part centred and turned to fit the screen, resin volume and print time (`construct resin`).

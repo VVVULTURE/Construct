@@ -1793,3 +1793,44 @@ fn bend_a_flat_sheet_and_unfold_it_back() {
     h.apply(&mut doc, &Command::EditFeature { id: fb, kind: long }).unwrap();
     assert!(eng.recompute(&doc).errors() > 0);
 }
+
+#[test]
+fn edge_flange_on_a_plate_unfolds_to_the_full_length() {
+    let (t, r, l) = (2.0, 2.0, 15.0);
+    let mut doc = Document::new("edge flange");
+    let mut h = History::new();
+    let plate = add(&mut doc, &mut h, bx("40", "60", "2", ["0", "0", "0"]));
+    let mut eng = engine();
+    let sc = eng.recompute(&doc);
+    // the top edge along y = 60
+    let b = sc.body(BodyId(plate, 0)).unwrap();
+    let on = |p: &[f32; 3], y: f32, z: f32| (p[1] - y).abs() < 1e-5 && (p[2] - z).abs() < 1e-5;
+    let k = b.mesh.edges.iter().position(|(_, pts)| pts.iter().all(|p| on(p, 60.0, 2.0))).unwrap();
+    let edge = EdgeRef { body: BodyId(plate, 0), name: b.edge_names[k].clone(), hint: None };
+    add(&mut doc, &mut h, FeatureKind::EdgeFlange { edge, length: "15".into(), angle: "90 deg".into(), bend_radius: "2".into(), k_factor: "0.5".into() });
+    let sc = eng.recompute(&doc);
+    assert_eq!(sc.errors(), 0, "{:?}", sc.status);
+    let m = solid(&sc, BodyId(plate, 0));
+    let ba = (r + 0.5 * t) * std::f64::consts::FRAC_PI_2;
+    let want = 40.0 * t * (60.0 + ba + l);
+    assert!((m.volume - want).abs() < want * 1e-8, "{} vs {want}", m.volume);
+    // the flange stands at y 62..64, its top 2 + r + L up
+    assert!((m.bbox_max.y - (60.0 + r + t)).abs() < 1e-6 && (m.bbox_max.z - (t + r + l)).abs() < 1e-6, "{:?}", m.bbox_max);
+    // unfolded about the plate's bottom, it is 60 + BA + L long
+    let b = sc.body(BodyId(plate, 0)).unwrap();
+    let mut area = vec![(0.0f64, glam::DVec3::ZERO); b.face_names.len()];
+    for (q, tri) in b.mesh.indices.chunks_exact(3).enumerate() {
+        let p = |i: u32| glam::DVec3::from_array(b.mesh.positions[i as usize].map(|v| v as f64));
+        let c = (p(tri[1]) - p(tri[0])).cross(p(tri[2]) - p(tri[0]));
+        let f = b.mesh.tri_face[q] as usize;
+        area[f].0 += c.length() / 2.0;
+        area[f].1 += c;
+    }
+    let bottom = (0..area.len()).filter(|&f| area[f].1.normalize().z < -0.999).max_by(|a, b| area[*a].0.total_cmp(&area[*b].0)).unwrap();
+    add(&mut doc, &mut h, FeatureKind::Unfold { face: FaceRef { body: BodyId(plate, 0), name: b.face_names[bottom].clone(), hint: None }, k_factor: "0.5".into() });
+    let sc = eng.recompute(&doc);
+    assert_eq!(sc.errors(), 0, "{:?}", sc.status);
+    let m = solid(&sc, BodyId(plate, 0));
+    let e = m.bbox_max - m.bbox_min;
+    assert!((e.y - (60.0 + ba + l)).abs() < 1e-6 && (e.z - t).abs() < 1e-6, "{e:?}");
+}

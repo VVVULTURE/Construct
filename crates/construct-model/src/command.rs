@@ -627,6 +627,12 @@ fn for_each_expr_mut(kind: &mut FeatureKind, f: &mut dyn FnMut(&mut String)) {
             f(width);
         }
         FeatureKind::Unfold { k_factor, .. } => f(k_factor),
+        FeatureKind::EdgeFlange { length, angle, bend_radius, k_factor, .. } => {
+            f(length);
+            f(angle);
+            f(bend_radius);
+            f(k_factor);
+        }
         FeatureKind::Bend { angle, bend_radius, k_factor, .. } => {
             f(angle);
             f(bend_radius);

@@ -970,6 +970,10 @@ impl App {
                 Some(sk) => self.open_dialog(FeatureKind::ContourFlange { sketch: sk, curves: vec![], thickness: "1.5 mm".into(), bend_radius: "1.5 mm".into(), width: "20 mm".into(), flip: false, op: BodyOp::NewBody, targets: vec![] }, Field::None),
                 None => self.error("Contour Flange needs a sketch with an open chain of lines."),
             },
+            "edge_flange" => match self.sel_edges().into_iter().next() {
+                Some(e) => self.open_dialog(FeatureKind::EdgeFlange { edge: e, length: "10 mm".into(), angle: "90 deg".into(), bend_radius: "1.5 mm".into(), k_factor: "0.44".into() }, Field::AxisEdge),
+                None => self.error("Select a straight edge of a flat sheet, then Edge Flange."),
+            },
             "bend" => match (self.sel_faces().into_iter().next(), self.last_sketch()) {
                 (Some(f), Some(sk)) => {
                     let line = self.doc.features.iter().find(|x| x.id == sk).and_then(|x| match &x.kind {
@@ -1313,6 +1317,11 @@ impl App {
             ) => {
                 if let Some(b) = body_of(&sel) {
                     toggle(targets, b);
+                }
+            }
+            (FeatureKind::EdgeFlange { edge, .. }, Field::AxisEdge) => {
+                if let Some(Sel::Edge { body, name, hint }) = sel {
+                    *edge = EdgeRef { body, name, hint: Some(hint) };
                 }
             }
             (
@@ -1883,6 +1892,7 @@ impl App {
                 FeatureKind::Fillet { edges, .. } | FeatureKind::Chamfer { edges, .. } | FeatureKind::BoundaryPatch { edges, .. } => {
                     edges.iter().any(|e| e.body == body && e.name == name)
                 }
+                FeatureKind::EdgeFlange { edge, .. } => edge.body == body && edge.name == name,
                 FeatureKind::Revolve {
                     axis: AxisRef::Edge(e),
                     ..
@@ -2992,6 +3002,13 @@ impl App {
                     }
                     FeatureKind::Unfold { face, k_factor } => {
                         field_btn(ui, Field::Face, format!("Fixed face: {}", face.name), &mut d);
+                        changed |= expr_field(ui, "K-factor", k_factor, sc, Dim::NONE);
+                    }
+                    FeatureKind::EdgeFlange { edge, length, angle, bend_radius, k_factor } => {
+                        field_btn(ui, Field::AxisEdge, format!("Edge: {}", edge.name), &mut d);
+                        changed |= expr_field(ui, "Length (past the bend)", length, sc, Dim::LENGTH);
+                        changed |= expr_field(ui, "Angle (+ out of the sheet's face)", angle, sc, Dim::ANGLE);
+                        changed |= expr_field(ui, "Bend radius (inner)", bend_radius, sc, Dim::LENGTH);
                         changed |= expr_field(ui, "K-factor", k_factor, sc, Dim::NONE);
                     }
                     FeatureKind::Bend { face, sketch, line, angle, bend_radius, k_factor, flip } => {
@@ -4424,6 +4441,7 @@ impl App {
                 ("Plane at angle", "plane_angle", "Plane through an axis at an angle"),
                 ("Plane 3 pts", "plane_3pt", "Plane through three points"),
                 ("Midplane", "midplane", "Plane halfway between two faces/planes"),
+                ("Edge Flange", "edge_flange", "Sheet metal: a bent flange along a straight edge"),
                 ("Bend", "bend", "Sheet metal: bend a flat sheet along a sketch line"),
                 ("Unfold", "unfold", "Sheet metal flat pattern"),
                 ("Thread", "thread", "Modelled metric thread"),
