@@ -589,6 +589,53 @@ pub fn drawing_bytes(page: &construct_drawing::Page, path: &Path) -> Result<Vec<
     }
 }
 
+/// One step of a motion study.
+#[derive(Debug, Clone)]
+pub struct MotionStep {
+    /// The driving parameter's value, as an expression.
+    pub value: String,
+    /// Overlapping body pairs and their shared volume (mm³), and pairs closer than the
+    /// clearance with their gap (mm).
+    pub clashes: Vec<construct_model::engine::Interference>,
+    /// Feature errors at this step (a joint at a limit, a failed solve, …).
+    pub errors: Vec<String>,
+    pub warnings: Vec<String>,
+}
+
+/// Drives a parameter from `from` to `to` in `steps` equal steps (the parameter's unit is
+/// `unit`, e.g. "deg" or "mm"), recomputing at each and checking every pair of bodies for
+/// overlap and for gaps under `clearance`. The document is left as it was.
+pub fn motion_study(engine: &mut Engine, doc: &Document, param: &str, from: f64, to: f64, unit: &str, steps: usize, clearance: f64) -> Result<Vec<MotionStep>, String> {
+    if doc.params.get(param).is_none() {
+        return Err(format!("no parameter named {param}"));
+    }
+    if steps == 0 || steps > 10_000 {
+        return Err("steps must be between 1 and 10000".into());
+    }
+    let mut d = doc.clone();
+    let mut out = Vec::with_capacity(steps + 1);
+    for k in 0..=steps {
+        let v = from + (to - from) * k as f64 / steps as f64;
+        let value = format!("{v} {unit}").trim().to_string();
+        let comment = d.params.get(param).map(|p| p.comment.clone()).unwrap_or_default();
+        construct_model::command::Command::SetParam { name: param.into(), expr: value.clone(), comment }
+            .apply(&mut d)
+            .map_err(|e| format!("{param} = {value}: {e}"))?;
+        let scene = engine.recompute(&d);
+        let mut errors = Vec::new();
+        let mut warnings = Vec::new();
+        for f in d.active() {
+            if let Some(st) = scene.status.get(&f.id) {
+                errors.extend(st.errors.iter().map(|e| format!("{}: {e}", f.name)));
+                warnings.extend(st.warnings.iter().map(|e| format!("{}: {e}", f.name)));
+            }
+        }
+        let clashes = if errors.is_empty() { engine.interference(&[], clearance)? } else { Vec::new() };
+        out.push(MotionStep { value, clashes, errors, warnings });
+    }
+    Ok(out)
+}
+
 /// Curvature of one face: the smallest and largest principal curvatures over its samples
 /// (1/mm; convex reads negative), and the tightest radius (mm; infinite when flat).
 #[derive(Debug, Clone, PartialEq)]

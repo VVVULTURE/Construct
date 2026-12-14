@@ -12,9 +12,9 @@ Last updated 2026-12-13, Construct 0.1.0.
 
 ## Summary
 
-* Not started: 59
+* Not started: 58
 * Tested: 53
-* Partially supported: 51
+* Partially supported: 52
 * Implemented: 3
 * Unsupported: 3
 
@@ -152,7 +152,7 @@ Last updated 2026-12-13, Construct 0.1.0.
 | AS-01 | Joints and as-built joints | 3 | Essential | **Partially supported** | Joint feature between bodies: rigid, revolute, slider, cylindrical, planar and ball, attached at planar-face centroids or circular-edge centres (axis out of the material), mate or align, with angle/offset/slide/tilt values that are parameters (tested: rigid seat, 45 deg revolute + offset, pin seated in a hole with zero interference). Bodies, not components; joints place bodies in timeline order, they are not solved as a mechanism; no as-built joints. |
 | AS-02 | Assembly constraints | 3 | Essential | **Tested** | Constrain feature: mate, flush (with gap), concentric (cylindrical faces, circular or straight edges, construction axes), angle and parallel between a moving body and fixed geometry, solved together by Levenberg-Marquardt over the body's 6 DOF; conflicts are reported. Tested: pin seated in a hole from a tipped-over start, gap edit, conflict detection; solver unit tests. One moving body per feature (no simultaneous multi-body solve). |
 | AS-03 | Joint limits, rest positions, rigid groups | 3 | Essential | **Partially supported** | Joint motion values are expressions (parameter-driven); angle and offset limits hold a motion at its limit with a warning (tested: 45 deg / 3 drive held at 30 deg / 2, reversed limits refused); rigid groups via components (joints and constraints move a whole component, tested). No rest positions. |
-| AS-04 | Motion links and motion study | 4 | Important | **Not started** |  |
+| AS-04 | Motion links and motion study | 4 | Important | **Partially supported** | Motion study: a driving parameter (any joint angle/offset or dimension) stepped through a range, recomputing and checking every body pair for overlap volume and gaps under a clearance at each step (tested: a sliding cube hits a block at exactly the expected steps with exact overlap volumes 500/1000/500 mm3; clearance gap reported; the document left untouched). CLI 'construct motion', MCP motion_study. No motion links between joints, animation playback or contact physics. |
 | AS-05 | Contact sets | 4 | Advanced | **Not started** |  |
 | AS-06 | Interference and clearance | 3 | Important | **Tested** | Interference between every pair of bodies (shared volume by boolean intersection, after a box prefilter) and clearance below a gap with the nearest points (tested: 200 mm3 overlap, 3 mm gap, far body skipped). Bodies, not components: there are no components yet. App inspector and 'construct interference'. |
 | AS-07 | Mass properties | 2 | Important | **Tested** | Volume, area, centroid, bounding box, mass from material density, inertia tensor about the centroid (box tensor checked exactly). |

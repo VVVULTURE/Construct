@@ -678,3 +678,31 @@ fn curvature_and_draft_analysis() {
     let want = (0.5f64).atan().to_degrees();
     assert!((side.min - want).abs() < 1e-3 && (side.max - want).abs() < 1e-3, "{side:?} vs {want}");
 }
+
+#[test]
+fn motion_study_finds_where_parts_collide() {
+    // a 10 mm cube driven along x by `d` toward a block at x 30..40 (y and z overlap)
+    let mut doc = Document::new("motion");
+    let mut h = History::new();
+    h.apply(&mut doc, &Command::SetParam { name: "d".into(), expr: "0 mm".into(), comment: "travel".into() }).unwrap();
+    let prim = |x: &str, at: [&str; 3]| FeatureKind::Primitive { kind: PrimitiveKind::Box { x: x.into(), y: "10".into(), z: "10".into() }, plane: PlaneRef::Origin(OriginPlane::XY), origin: at.map(String::from), op: BodyOp::NewBody, targets: vec![] };
+    h.apply(&mut doc, &Command::AddFeature { name: None, kind: prim("10", ["d", "0", "0"]), index: None }).unwrap();
+    h.apply(&mut doc, &Command::AddFeature { name: None, kind: prim("10", ["30", "0", "0"]), index: None }).unwrap();
+    let mut e = engine();
+    // d = 0, 5, …, 40: the cube's right face (10 + d) passes 30 after d = 20; it leaves the
+    // block at d = 40 (touching, no shared volume)
+    let st = construct_io::motion_study(&mut e, &doc, "d", 0.0, 40.0, "mm", 8, 0.0).unwrap();
+    assert_eq!(st.len(), 9);
+    let clash: Vec<bool> = st.iter().map(|s| s.clashes.iter().any(|c| c.volume > 0.0)).collect();
+    assert_eq!(clash, vec![false, false, false, false, false, true, true, true, false], "{:?}", st.iter().map(|s| (&s.value, s.clashes.len())).collect::<Vec<_>>());
+    // the overlap grows then shrinks: 500, 1000, 500 mm³ at d = 25, 30, 35
+    let v: Vec<f64> = st[5..8].iter().map(|s| s.clashes[0].volume).collect();
+    assert!((v[0] - 500.0).abs() < 1e-6 && (v[1] - 1000.0).abs() < 1e-6 && (v[2] - 500.0).abs() < 1e-6, "{v:?}");
+    // with a 3 mm clearance: at d = 15 the gap is 5 (fine), at d = 18 it is 2 (reported)
+    let st = construct_io::motion_study(&mut e, &doc, "d", 15.0, 18.0, "mm", 1, 3.0).unwrap();
+    assert!(st[0].clashes.is_empty());
+    assert!(st[1].clashes.iter().any(|c| c.volume == 0.0 && (c.distance - 2.0).abs() < 1e-6), "{:?}", st[1].clashes);
+    // the document itself is untouched, and an unknown parameter is refused
+    assert_eq!(doc.params.get("d").unwrap().expr, "0 mm");
+    assert!(construct_io::motion_study(&mut e, &doc, "nope", 0.0, 1.0, "mm", 2, 0.0).is_err());
+}

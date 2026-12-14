@@ -142,6 +142,29 @@ impl Server {
                 std::fs::write(&p, &bytes).map_err(|e| format!("{}: {e}", p.display()))?;
                 Ok(format!("wrote {} ({} bytes)", p.display(), bytes.len()))
             }
+            "motion_study" => {
+                let param = s("param").ok_or("give param")?;
+                let num = |k: &str| a.get(k).and_then(Value::as_f64).ok_or(format!("give {k}"));
+                let (from, to) = (num("from")?, num("to")?);
+                let steps = a.get("steps").and_then(Value::as_u64).unwrap_or(10).clamp(1, 1000) as usize;
+                let unit = s("unit").unwrap_or_default();
+                let clr = a.get("clearance").and_then(Value::as_f64).unwrap_or(0.0);
+                let st = construct_io::motion_study(&mut self.engine, &self.doc, &param, from, to, &unit, steps, clr)?;
+                self.scene = None;
+                let mut o = String::new();
+                for x in &st {
+                    o += &format!("{param} = {}: ", x.value);
+                    if !x.errors.is_empty() {
+                        o += &format!("error {}\n", x.errors.join("; "));
+                    } else if x.clashes.is_empty() {
+                        o += "clear\n";
+                    } else {
+                        let v: Vec<String> = x.clashes.iter().map(|c| if c.volume > 0.0 { format!("{} x {} overlap {:.3} mm3", c.a, c.b, c.volume) } else { format!("{} x {} gap {:.3} mm", c.a, c.b, c.distance) }).collect();
+                        o += &format!("{}\n", v.join("; "));
+                    }
+                }
+                Ok(o)
+            }
             "surface_analysis" => {
                 let body: construct_model::BodyId = s("body").ok_or("give body, e.g. \"f2.0\"")?.parse().map_err(|e| format!("body: {e}"))?;
                 let pull = a.get("pull").and_then(Value::as_array).map(|v| v.iter().filter_map(Value::as_f64).collect::<Vec<f64>>()).unwrap_or_else(|| vec![0.0, 0.0, 1.0]);
@@ -303,6 +326,7 @@ fn tools() -> Vec<Value> {
         tool("get_summary", "Parameters, timeline with errors, and bodies with volume, mass and face names.", json!({}), &[]),
         tool("get_document_json", "The whole document as JSON.", json!({}), &[]),
         tool("export", "Export visible bodies by extension: .step .iges .stl .obj .3mf.", json!({ "path": path, "overwrite": ow }), &["path"]),
+        tool("motion_study", "Drive a parameter from `from` to `to` in `steps` (unit e.g. deg or mm), checking every body pair for overlap (and gaps under `clearance`) at each step. The document is not changed.", json!({ "param": { "type": "string" }, "from": { "type": "number" }, "to": { "type": "number" }, "steps": { "type": "integer" }, "unit": { "type": "string" }, "clearance": { "type": "number" } }), &["param", "from", "to"]),
         tool("surface_analysis", "Per-face curvature (principal curvatures, tightest radius) and draft angles against a pull direction for one body.", json!({ "body": { "type": "string" }, "pull": { "type": "array", "items": { "type": "number" } } }), &["body"]),
         tool("bom", "Bill of materials as CSV: identical visible solids counted together, with material and mass.", json!({}), &[]),
         tool("list_faces", "Face names of every body, for references in commands and studies.", json!({}), &[]),

@@ -38,6 +38,8 @@ USAGE:
   construct nest <file.construct> <out.nc> [--sheet WxH --spacing MM --kerf MM --qty N --svg out.svg --no-rotate --force]
                   (lays each part flat and nests the copies on one sheet for laser/router cutting)
   construct surface <file.construct> <body> [--pull X,Y,Z] [--min-draft DEG]   (curvature and draft per face)
+  construct motion <file.construct> <param> <from> <to> [--steps N] [--unit deg|mm] [--clearance MM]
+                  (drives a parameter through a range and checks for collisions at each step)
   construct bom <file.construct> [--csv out.csv [--force]]   (identical bodies counted together)
   construct config <file.construct> [--capture NAME] [--apply NAME] [--remove NAME]   (named parameter/suppression sets)
   construct component <file.construct> [NAME BODY... [--part-number PN] | --remove NAME | --list]   (bodies that move together and count as one part)
@@ -560,6 +562,44 @@ fn main() -> ExitCode {
                 println!("no interference{}", if clr > 0.0 { format!(" and no gaps under {clr} mm") } else { String::new() });
             }
             Ok(if found.iter().any(|x| x.volume > 0.0) { ExitCode::from(1) } else { ExitCode::SUCCESS })
+        }
+        "motion" => {
+            // construct motion FILE PARAM FROM TO [--steps N] [--unit deg|mm] [--clearance MM]
+            let p = args.get(1).ok_or("missing file")?;
+            let param = args.get(2).ok_or("missing parameter name")?;
+            let num = |i: usize, what: &str| -> Result<f64, String> { args.get(i).ok_or(format!("missing {what}"))?.parse::<f64>().map_err(|_| format!("{what}: not a number")) };
+            let (from, to) = (num(3, "FROM")?, num(4, "TO")?);
+            let steps: usize = opt(&args, "--steps").map(|v| v.parse().map_err(|_| "--steps: a count")).transpose()?.unwrap_or(10);
+            let unit = opt(&args, "--unit").unwrap_or_default();
+            let clr = opt(&args, "--clearance").map(|v| v.parse::<f64>().map_err(|_| "--clearance: mm")).transpose()?.unwrap_or(0.0);
+            let doc = load(p)?;
+            let mut e = engine();
+            let study = construct_io::motion_study(&mut e, &doc, param, from, to, &unit, steps, clr)?;
+            let scene = e.recompute(&doc);
+            let name = |id: construct_model::BodyId| scene.bodies.iter().find(|b| b.id == id).map(|b| b.name.clone()).unwrap_or_else(|| id.to_string());
+            let mut hits = 0;
+            for st in &study {
+                let mut line = format!("{param} = {:<12}", st.value);
+                if !st.errors.is_empty() {
+                    line += &format!(" ERROR {}", st.errors.join("; "));
+                } else if st.clashes.is_empty() {
+                    line += " clear";
+                } else {
+                    hits += 1;
+                    let parts: Vec<String> = st
+                        .clashes
+                        .iter()
+                        .map(|x| if x.volume > 0.0 { format!("{} x {} overlap {:.3} mm3", name(x.a), name(x.b), x.volume) } else { format!("{} x {} gap {:.3} mm", name(x.a), name(x.b), x.distance) })
+                        .collect();
+                    line += &format!(" {}", parts.join("; "));
+                }
+                if !st.warnings.is_empty() {
+                    line += &format!("  ({})", st.warnings.join("; "));
+                }
+                println!("{line}");
+            }
+            println!("{hits} of {} positions clash", study.len());
+            Ok(if hits > 0 { ExitCode::from(1) } else { ExitCode::SUCCESS })
         }
         "cut" => {
             let p = args.get(1).ok_or("missing file")?;
