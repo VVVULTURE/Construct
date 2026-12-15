@@ -202,6 +202,24 @@ pub fn paint(p: &Painter, r: Rect, key: &str) {
                 s.cube(x, y, 0.28, 0.20);
             }
         }
+        "circpattern" => {
+            s.arc(0.50, 0.52, 0.34, 0.30, 0.0, 360.0, BLUE);
+            for (x, y) in [(0.36, 0.06), (0.70, 0.36), (0.36, 0.66), (0.02, 0.36)] {
+                s.cube(x, y, 0.20, 0.16);
+            }
+        }
+        "pathpattern" => {
+            let path: Vec<(f32, f32)> = (0..=16)
+                .map(|i| {
+                    let t = i as f32 / 16.0;
+                    (0.06 + 0.88 * t, 0.62 - 0.30 * (t * std::f32::consts::TAU).sin())
+                })
+                .collect();
+            s.line(&path, BLUE);
+            for (x, y) in [(0.04, 0.42), (0.40, 0.48), (0.74, 0.62)] {
+                s.cube(x, y, 0.20, 0.14);
+            }
+        }
         "mirror" | "featmirror" => {
             s.dashed((0.50, 0.04), (0.50, 0.96), BLUE);
             s.fill(&[(0.08, 0.78), (0.42, 0.78), (0.42, 0.24)], FRONT);

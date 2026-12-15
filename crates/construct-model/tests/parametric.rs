@@ -2070,3 +2070,54 @@ fn non_uniform_scale() {
     }
     assert!(engine().recompute(&d2).errors() > 0);
 }
+
+/// Pattern along a path: round a circle with the copies turning with the path (the same as a
+/// circular pattern), and along a line part of the way with the copies kept as they are.
+#[test]
+fn pattern_along_a_path() {
+    let bbox = |s: &construct_model::engine::Scene, id: BodyId| match &s.body(id).unwrap().kind {
+        SceneBodyKind::Solid { mass: Some(m), .. } => (m.bbox_min, m.bbox_max),
+        _ => panic!("{id:?}"),
+    };
+    let mut doc = Document::new("path pattern");
+    let mut h = History::new();
+    // a 20 x 10 block centred on the circle's start point (50, 0)
+    let a = add(&mut doc, &mut h, bx("20", "10", "10", ["40", "-5", "0"]));
+    let mut ring = Sketch2d::default();
+    ring.add_circle([0.0, 0.0], 50.0);
+    let rs = sketch_on(&mut doc, &mut h, PlaneRef::Origin(OriginPlane::XY), ring);
+    let p = add(&mut doc, &mut h, FeatureKind::Pattern {
+        bodies: vec![BodyId(a, 0)],
+        kind: PatternKind::Path { path: PathRef { sketch: rs, curves: vec![] }, count: "4".into(), distance: String::new(), orient: true },
+        join: false,
+    });
+    // a cube patterned 60 along a 100 line, 4 copies, kept square to the axes
+    let b = add(&mut doc, &mut h, bx("10", "10", "10", ["0", "200", "0"]));
+    let mut line = Sketch2d::default();
+    line.add_line_xy([5.0, 205.0], [105.0, 205.0]);
+    let ls = sketch_on(&mut doc, &mut h, PlaneRef::Origin(OriginPlane::XY), line);
+    let q = add(&mut doc, &mut h, FeatureKind::Pattern {
+        bodies: vec![BodyId(b, 0)],
+        kind: PatternKind::Path { path: PathRef { sketch: ls, curves: vec![] }, count: "4".into(), distance: "60".into(), orient: false },
+        join: false,
+    });
+    let s = engine().recompute(&doc);
+    assert_eq!(s.errors(), 0, "{:?}", s.status);
+    // copy 1 of the ring is a quarter turn round: centred on (0, 50), 10 wide and 20 deep
+    let (lo, hi) = bbox(&s, BodyId(p, 0));
+    assert!((lo.x + 5.0).abs() < 1e-6 && (hi.x - 5.0).abs() < 1e-6 && (lo.y - 40.0).abs() < 1e-6 && (hi.y - 60.0).abs() < 1e-6, "{lo:?} {hi:?}");
+    let (lo, hi) = bbox(&s, BodyId(p, 1));
+    assert!((lo.x + 60.0).abs() < 1e-6 && (hi.x + 40.0).abs() < 1e-6, "{lo:?} {hi:?}");
+    assert!(s.body(BodyId(p, 3)).is_none(), "the count includes the original");
+    // the line copies sit 20, 40 and 60 along x
+    for (k, dx) in [(0u32, 20.0), (1, 40.0), (2, 60.0)] {
+        let (lo, hi) = bbox(&s, BodyId(q, k));
+        assert!((lo.x - dx).abs() < 1e-6 && (hi.x - dx - 10.0).abs() < 1e-6 && (lo.y - 200.0).abs() < 1e-6, "{k}: {lo:?} {hi:?}");
+    }
+    // a distance past the path's end is refused
+    let mut d2 = doc.clone();
+    if let Some(FeatureKind::Pattern { kind: PatternKind::Path { distance, .. }, .. }) = d2.features.last_mut().map(|f| &mut f.kind) {
+        *distance = "150".into();
+    }
+    assert!(engine().recompute(&d2).errors() > 0);
+}

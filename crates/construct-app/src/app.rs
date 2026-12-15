@@ -819,6 +819,25 @@ impl App {
                 },
                 Field::Bodies,
             ),
+            "circpattern" => self.open_dialog(
+                FeatureKind::Pattern {
+                    bodies: self.sel_bodies(),
+                    kind: PatternKind::Circular { axis: AxisRef::Origin(OriginAxis::Z), count: "6".into(), angle: "360 deg".into() },
+                    join: false,
+                },
+                Field::Bodies,
+            ),
+            "pathpattern" => match self.last_sketch() {
+                Some(sk) => self.open_dialog(
+                    FeatureKind::Pattern {
+                        bodies: self.sel_bodies(),
+                        kind: PatternKind::Path { path: PathRef { sketch: sk, curves: vec![] }, count: "5".into(), distance: String::new(), orient: true },
+                        join: false,
+                    },
+                    Field::Bodies,
+                ),
+                None => self.error("Pattern on Path needs a sketch with the path (lines, arcs or a spline)."),
+            },
             "plane" => self.open_dialog(
                 FeatureKind::ConstructionPlane {
                     base: PlaneRef::Origin(OriginPlane::XY),
@@ -3093,7 +3112,7 @@ impl App {
                             ),
                             &mut d,
                         );
-                        changed |= pattern_kind_ui(ui, pk, &mut d.field, sc);
+                        changed |= pattern_kind_ui(ui, pk, &mut d.field, sc, &sketches);
                         changed |= ui.checkbox(join, "Join to original").changed();
                     }
                     FeatureKind::FeaturePattern { feature, body, .. } | FeatureKind::FeatureMirror { feature, body, .. } => {
@@ -3118,7 +3137,7 @@ impl App {
                         field_btn(ui, Field::Body, format!("Body: {}", body_label(body)), &mut d);
                         match &mut d.kind {
                             FeatureKind::FeaturePattern { kind: pk, .. } => {
-                                changed |= pattern_kind_ui(ui, pk, &mut d.field, sc);
+                                changed |= pattern_kind_ui(ui, pk, &mut d.field, sc, &sketches);
                                 ui.label(RichText::new("Repeats the material the feature added and removed.").weak().small());
                             }
                             FeatureKind::FeatureMirror { plane, .. } => {
@@ -6044,19 +6063,34 @@ impl App {
     }
 }
 
-fn pattern_kind_ui(ui: &mut egui::Ui, pk: &mut PatternKind, field: &mut Field, sc: Option<&Scene>) -> bool {
+fn pattern_kind_ui(ui: &mut egui::Ui, pk: &mut PatternKind, field: &mut Field, sc: Option<&Scene>, sketches: &[(FeatureId, String)]) -> bool {
     use construct_params::Dim;
     let mut changed = false;
-    let mut circ = matches!(pk, PatternKind::Circular { .. });
+    let cur = match pk {
+        PatternKind::Linear { .. } => 0,
+        PatternKind::Circular { .. } => 1,
+        PatternKind::Path { .. } => 2,
+    };
+    let mut want = cur;
     ui.horizontal(|ui| {
-        changed |= ui.selectable_value(&mut circ, false, "Linear").changed();
-        changed |= ui.selectable_value(&mut circ, true, "Circular").changed();
+        ui.label("Type");
+        ui.selectable_value(&mut want, 0, "Linear");
+        ui.selectable_value(&mut want, 1, "Circular");
+        ui.add_enabled_ui(!sketches.is_empty(), |ui| ui.selectable_value(&mut want, 2, "Path"))
+            .inner
+            .on_disabled_hover_text("Draw a sketch with the path first");
     });
-    if circ != matches!(pk, PatternKind::Circular { .. }) {
-        *pk = if circ {
-            PatternKind::Circular { axis: AxisRef::Origin(OriginAxis::Z), count: "6".into(), angle: "360 deg".into() }
-        } else {
-            PatternKind::Linear { axis: AxisRef::Origin(OriginAxis::X), count: "3".into(), spacing: "30 mm".into() }
+    if want != cur {
+        changed = true;
+        *pk = match want {
+            1 => PatternKind::Circular { axis: AxisRef::Origin(OriginAxis::Z), count: "6".into(), angle: "360 deg".into() },
+            2 => PatternKind::Path {
+                path: PathRef { sketch: sketches.last().map(|s| s.0).unwrap_or(FeatureId(0)), curves: vec![] },
+                count: "5".into(),
+                distance: String::new(),
+                orient: true,
+            },
+            _ => PatternKind::Linear { axis: AxisRef::Origin(OriginAxis::X), count: "3".into(), spacing: "30 mm".into() },
         };
     }
     match pk {
@@ -6069,6 +6103,24 @@ fn pattern_kind_ui(ui: &mut egui::Ui, pk: &mut PatternKind, field: &mut Field, s
             changed |= axis_ui(ui, axis, field);
             changed |= expr_field(ui, "Count", count, sc, Dim::NONE);
             changed |= expr_field(ui, "Total angle", angle, sc, Dim::ANGLE);
+        }
+        PatternKind::Path { path, count, distance, orient } => {
+            ui.label("Path sketch (all its curves, as one chain):");
+            changed |= sketch_combo(ui, &mut path.sketch, sketches);
+            changed |= expr_field(ui, "Count", count, sc, Dim::NONE);
+            let mut whole = distance.is_empty();
+            if ui.checkbox(&mut whole, "Along the whole path").changed() {
+                *distance = if whole { String::new() } else { "50 mm".into() };
+                changed = true;
+            }
+            if !whole {
+                changed |= expr_field(ui, "Distance", distance, sc, Dim::LENGTH);
+            }
+            ui.horizontal(|ui| {
+                ui.label("Orientation");
+                changed |= ui.selectable_value(orient, false, "Identical").changed();
+                changed |= ui.selectable_value(orient, true, "Path direction").changed();
+            });
         }
     }
     changed
@@ -6757,7 +6809,6 @@ fn model_snaps(s: &Scene, frame: &construct_geom::Frame3) -> construct_sketch::s
 #[cfg(test)]
 mod model_snap_tests {
     use super::*;
-    use construct_model::*;
 
     #[test]
     fn model_edges_in_the_sketch_plane_become_snap_targets() {

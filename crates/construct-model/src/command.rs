@@ -722,6 +722,12 @@ fn for_each_expr_mut(kind: &mut FeatureKind, f: &mut dyn FnMut(&mut String)) {
                 f(count);
                 f(angle);
             }
+            PatternKind::Path { count, distance, .. } => {
+                f(count);
+                if !distance.trim().is_empty() {
+                    f(distance);
+                }
+            }
         },
         FeatureKind::Combine { .. }
         | FeatureKind::Mirror { .. }

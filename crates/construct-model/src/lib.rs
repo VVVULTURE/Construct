@@ -465,6 +465,17 @@ pub enum PatternKind {
         count: String,
         angle: String,
     },
+    /// Copies spaced evenly along a sketch path by arc length, `distance` from the path's
+    /// start to the last copy (empty: the whole path). With `orient`, each copy turns with
+    /// the path's tangent in the sketch plane; otherwise it keeps its orientation.
+    Path {
+        path: PathRef,
+        count: String,
+        #[serde(default)]
+        distance: String,
+        #[serde(default)]
+        orient: bool,
+    },
 }
 
 /// How a chamfer is sized (Fusion's chamfer types).
@@ -1097,6 +1108,12 @@ impl FeatureKind {
             FeatureKind::Pattern { kind, .. } | FeatureKind::FeaturePattern { kind, .. } => match kind {
                 PatternKind::Linear { count, spacing, .. } => v.extend([count.as_str(), spacing]),
                 PatternKind::Circular { count, angle, .. } => v.extend([count.as_str(), angle]),
+                PatternKind::Path { count, distance, .. } => {
+                    v.push(count);
+                    if !distance.trim().is_empty() {
+                        v.push(distance);
+                    }
+                }
             },
             FeatureKind::Combine { .. }
             | FeatureKind::Mirror { .. }
@@ -1217,6 +1234,9 @@ impl FeatureKind {
                     PatternKind::Linear { axis: a, .. } | PatternKind::Circular { axis: a, .. } => {
                         axis(a, &mut d)
                     }
+                    PatternKind::Path { path, .. } => {
+                        d.insert(path.sketch);
+                    }
                 }
             }
             FeatureKind::Hole { sketch, targets, .. } => {
@@ -1241,6 +1261,9 @@ impl FeatureKind {
                 d.insert(body.0);
                 match kind {
                     PatternKind::Linear { axis: a, .. } | PatternKind::Circular { axis: a, .. } => axis(a, &mut d),
+                    PatternKind::Path { path, .. } => {
+                        d.insert(path.sketch);
+                    }
                 }
             }
             FeatureKind::Draft { faces, plane: p, .. } => {

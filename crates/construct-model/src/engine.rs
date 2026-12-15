@@ -2183,6 +2183,48 @@ impl Engine {
                     })
                     .collect()
             }
+            PatternKind::Path { path, count, distance, orient } => {
+                use construct_sketch::profile::{chain_length, chain_point};
+                let ps = st.sketches.get(&path.sketch).ok_or_else(|| format!("sketch {} is not available", path.sketch))?.clone();
+                let chain = ps.sketch.chain(&all_if_empty(&ps.sketch, &path.curves))?;
+                let n = Self::count(ev, count)?;
+                let total = chain_length(&chain);
+                if !(total > 0.0) {
+                    return Err("the pattern path has no length".into());
+                }
+                let closed = chain.first().zip(chain.last()).is_some_and(|(a, b)| {
+                    let (s, e) = (a.start(), b.end());
+                    ((s[0] - e[0]).powi(2) + (s[1] - e[1]).powi(2)).sqrt() < 1e-9
+                });
+                let dist = if distance.trim().is_empty() { total } else { Self::len(ev, distance)? };
+                if !(dist > 0.0) || dist > total + 1e-9 {
+                    return Err(format!("the distance must be between 0 and the path's length ({total:.3})"));
+                }
+                // a closed path patterned all the way round spaces n copies over the loop
+                let step = if closed && (dist - total).abs() < 1e-9 {
+                    dist / n as f64
+                } else if n > 1 {
+                    dist / (n - 1) as f64
+                } else {
+                    0.0
+                };
+                let (p0, t0) = chain_point(&chain, 0.0).ok_or("the pattern path is empty")?;
+                let w0 = ps.frame.to_world(DVec2::new(p0[0], p0[1]));
+                let nz = ps.frame.z().normalize();
+                let a0 = t0[1].atan2(t0[0]);
+                (1..n)
+                    .map(|i| {
+                        let (p, t) = chain_point(&chain, step * i as f64).unwrap_or((p0, t0));
+                        let w = ps.frame.to_world(DVec2::new(p[0], p[1]));
+                        if *orient {
+                            let da = t[1].atan2(t[0]) - a0;
+                            DMat4::from_translation(w) * DMat4::from_axis_angle(nz, da) * DMat4::from_translation(-w0)
+                        } else {
+                            DMat4::from_translation(w - w0)
+                        }
+                    })
+                    .collect()
+            }
         };
         Ok(mats)
     }

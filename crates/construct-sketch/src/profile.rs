@@ -683,6 +683,93 @@ fn degree_of(items: &[(Seg, [f64; 2], [f64; 2])], p: [f64; 2], close: &dyn Fn([f
     items.iter().filter(|(_, s, e)| close(*s, p) || close(*e, p)).count()
 }
 
+/// Points along one segment, dense enough for arc-length measurement of curved ones.
+fn seg_polyline(s: &Seg) -> Vec<[f64; 2]> {
+    match s {
+        Seg::Line { a, b, .. } => vec![*a, *b],
+        Seg::Circle { c, r, .. } => (0..=256)
+            .map(|i| {
+                let t = std::f64::consts::TAU * i as f64 / 256.0;
+                [c[0] + r * t.cos(), c[1] + r * t.sin()]
+            })
+            .collect(),
+        Seg::Arc { .. } => s.sample(1024),
+        Seg::Spline { n, .. } => n.sample(64),
+    }
+}
+
+/// The total length of a chain (lines and arcs exact, splines measured on a dense polyline).
+pub fn chain_length(chain: &[Seg]) -> f64 {
+    chain
+        .iter()
+        .map(|s| match s {
+            Seg::Line { a, b, .. } => dist(*a, *b),
+            Seg::Arc { r, a0, a1, .. } => r * (a1 - a0).abs(),
+            Seg::Circle { r, .. } => std::f64::consts::TAU * r,
+            Seg::Spline { .. } => seg_polyline(s).windows(2).map(|w| dist(w[0], w[1])).sum(),
+        })
+        .sum()
+}
+
+/// The point and unit tangent at arc length `d` along a chain (clamped to its ends).
+pub fn chain_point(chain: &[Seg], d: f64) -> Option<([f64; 2], [f64; 2])> {
+    // a circular piece from angle s0 to s1 (signed direction)
+    let round = |c: [f64; 2], r: f64, s0: f64, s1: f64, along: f64| {
+        let l = r * (s1 - s0).abs();
+        let f = if l > 0.0 { (along / l).min(1.0) } else { 0.0 };
+        let t = s0 + (s1 - s0) * f;
+        let sg = (s1 - s0).signum();
+        ([c[0] + r * t.cos(), c[1] + r * t.sin()], [-t.sin() * sg, t.cos() * sg])
+    };
+    let mut left = d.max(0.0);
+    for (i, s) in chain.iter().enumerate() {
+        let last = i + 1 == chain.len();
+        match s {
+            Seg::Line { a, b, .. } => {
+                let l = dist(*a, *b);
+                if left <= l || last {
+                    let t = if l > 0.0 { (left / l).min(1.0) } else { 0.0 };
+                    let u = if l > 0.0 { [(b[0] - a[0]) / l, (b[1] - a[1]) / l] } else { [1.0, 0.0] };
+                    return Some(([a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t], u));
+                }
+                left -= l;
+            }
+            Seg::Arc { c, r, a0, a1, .. } => {
+                let l = r * (a1 - a0).abs();
+                if left <= l || last {
+                    return Some(round(*c, *r, *a0, *a1, left));
+                }
+                left -= l;
+            }
+            Seg::Circle { c, r, .. } => {
+                let l = std::f64::consts::TAU * r;
+                if left <= l || last {
+                    return Some(round(*c, *r, 0.0, std::f64::consts::TAU, left));
+                }
+                left -= l;
+            }
+            Seg::Spline { .. } => {
+                let pts = seg_polyline(s);
+                for w in pts.windows(2) {
+                    let l = dist(w[0], w[1]);
+                    if left <= l {
+                        let t = if l > 0.0 { left / l } else { 0.0 };
+                        let u = if l > 0.0 { [(w[1][0] - w[0][0]) / l, (w[1][1] - w[0][1]) / l] } else { [1.0, 0.0] };
+                        return Some(([w[0][0] + (w[1][0] - w[0][0]) * t, w[0][1] + (w[1][1] - w[0][1]) * t], u));
+                    }
+                    left -= l;
+                }
+                if last {
+                    let n = pts.len();
+                    let l = dist(pts[n - 2], pts[n - 1]).max(1e-300);
+                    return Some((pts[n - 1], [(pts[n - 1][0] - pts[n - 2][0]) / l, (pts[n - 1][1] - pts[n - 2][1]) / l]));
+                }
+            }
+        }
+    }
+    None
+}
+
 /// The same chain walked the other way.
 pub fn reverse_chain(c: Vec<Seg>) -> Vec<Seg> {
     c.into_iter().rev().map(reverse).collect()
@@ -748,5 +835,30 @@ mod chain_tests {
         }
         let (l3, ..) = s.add_line_xy([50.0, 50.0], [60.0, 50.0]);
         assert!(s.chain(&[l1, l3]).is_err());
+    }
+}
+
+#[cfg(test)]
+mod chain_point_tests {
+    use super::*;
+    #[test]
+    fn points_along_lines_and_arcs_by_arc_length() {
+        let mut s = Sketch2d::default();
+        let (l1, ..) = s.add_line_xy([0.0, 0.0], [10.0, 0.0]);
+        let arc = s.add_arc([10.0, 5.0], 5.0, -std::f64::consts::FRAC_PI_2, std::f64::consts::FRAC_PI_2);
+        let ch = s.chain(&[l1, arc]).unwrap();
+        let ch = if ch[0].curve() == l1 { ch } else { reverse_chain(ch) };
+        let total = chain_length(&ch);
+        assert!((total - (10.0 + 5.0 * std::f64::consts::PI)).abs() < 1e-9);
+        let (p, t) = chain_point(&ch, 4.0).unwrap();
+        assert!(dist(p, [4.0, 0.0]) < 1e-9 && dist(t, [1.0, 0.0]) < 1e-9);
+        // a quarter of the way round the arc: 45 degrees past the bottom
+        let (p, t) = chain_point(&ch, 10.0 + 5.0 * std::f64::consts::FRAC_PI_4).unwrap();
+        let a = -std::f64::consts::FRAC_PI_4;
+        assert!(dist(p, [10.0 + 5.0 * a.cos(), 5.0 + 5.0 * a.sin()]) < 1e-9, "{p:?}");
+        assert!(dist(t, [-a.sin(), a.cos()]) < 1e-9, "{t:?}");
+        // the end, and beyond it, is the arc's end heading back in -x
+        let (p, t) = chain_point(&ch, total + 3.0).unwrap();
+        assert!(dist(p, [10.0, 10.0]) < 1e-9 && dist(t, [-1.0, 0.0]) < 1e-9, "{p:?} {t:?}");
     }
 }

@@ -91,7 +91,9 @@ pub const TOOLS: &[ToolDef] = &[
     ToolDef { key: "cone", label: "Cone", tip: "Cone primitive" },
     ToolDef { key: "torus", label: "Torus", tip: "Torus primitive" },
     ToolDef { key: "text", label: "Text", tip: "Emboss or engrave text" },
-    ToolDef { key: "pattern", label: "Pattern", tip: "Linear or circular pattern of bodies" },
+    ToolDef { key: "pattern", label: "Rectangular Pattern", tip: "Copies of bodies in a row along an axis" },
+    ToolDef { key: "circpattern", label: "Circular Pattern", tip: "Copies of bodies round an axis" },
+    ToolDef { key: "pathpattern", label: "Pattern on Path", tip: "Copies of bodies spaced along a sketch path, optionally turning with it" },
     ToolDef { key: "mirror", label: "Mirror", tip: "Mirror bodies across a plane" },
     ToolDef { key: "featpattern", label: "Feature Pattern", tip: "Repeat what a feature did (a cut, boss or hole) along a pattern" },
     ToolDef { key: "featmirror", label: "Feature Mirror", tip: "Mirror what a feature did across a plane" },
@@ -159,7 +161,7 @@ pub type Groups = &'static [(&'static str, &'static [&'static str])];
 pub fn groups(space: Space) -> Groups {
     match space {
         Space::Design => &[
-            ("CREATE", &["sketch", "extrude", "revolve", "sweep", "loft", "rib", "hole", "thread", "coil", "pipe", "box", "cylinder", "sphere", "cone", "torus", "text", "pattern", "mirror", "featpattern", "featmirror", "thicken"]),
+            ("CREATE", &["sketch", "extrude", "revolve", "sweep", "loft", "rib", "hole", "thread", "coil", "pipe", "box", "cylinder", "sphere", "cone", "torus", "text", "pattern", "circpattern", "pathpattern", "mirror", "featpattern", "featmirror", "thicken"]),
             ("MODIFY", &["presspull", "fillet", "chamfer", "shell", "draft", "scale", "combine", "split", "offsetbody", "deleteface", "move", "params", "bake"]),
             ("ASSEMBLE", &["joint", "constrain"]),
             ("CONSTRUCT", &["plane", "plane_angle", "plane_3pt", "midplane", "axis"]),
