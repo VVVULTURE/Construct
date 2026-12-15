@@ -169,6 +169,9 @@ impl Sketch2d {
                 }
                 Prim::Arc(cc, len(sub(pa, cc)), s, sw)
             }
+            Geom::Spline { .. } | Geom::Ellipse { .. } => {
+                return Err("this tool works on lines, arcs and circles, not splines or ellipses".into())
+            }
         })
     }
 
@@ -418,7 +421,7 @@ impl Sketch2d {
                     let cur = s.curves.iter_mut().find(|x| x.id == curve).unwrap();
                     match &mut cur.geom {
                         Geom::Line { a, b } | Geom::Arc { a, b, .. } => *(if which_a { a } else { b }) = p,
-                        Geom::Circle { .. } => {}
+                        _ => {}
                     }
                 };
                 match (lo, hi) {
@@ -487,6 +490,7 @@ impl Sketch2d {
                     out.push(self.push_curve(Geom::Arc { c, a: pts[i], b: pts[(i + 1) % pts.len()] }, constr));
                 }
             }
+            Geom::Spline { .. } | Geom::Ellipse { .. } => unreachable!("prim() refuses these"),
         }
         Ok(out)
     }
@@ -526,6 +530,7 @@ impl Sketch2d {
                     (Prim::Circle(c, nr), a1 > a0, nr)
                 }
                 Seg::Circle { .. } => return Err("a circle can only be offset on its own".into()),
+                Seg::Spline { .. } => return Err("offsetting splines and ellipses is not supported yet".into()),
             });
         }
         let n = chain.len();
@@ -617,6 +622,11 @@ impl Sketch2d {
                 Geom::Circle { c: cc, r } => Geom::Circle { c: img(self, cc)?, r },
                 // reflection reverses orientation
                 Geom::Arc { c: cc, a, b } => Geom::Arc { c: img(self, cc)?, a: img(self, b)?, b: img(self, a)? },
+                Geom::Spline { pts, closed } => Geom::Spline {
+                    pts: pts.iter().map(|p| img(self, *p)).collect::<Result<_, _>>()?,
+                    closed,
+                },
+                Geom::Ellipse { c: cc, a, rb } => Geom::Ellipse { c: img(self, cc)?, a: img(self, a)?, rb },
             };
             out.push(self.push_curve(g, c.construction));
         }
@@ -642,6 +652,11 @@ impl Sketch2d {
                 Geom::Line { a, b } => Geom::Line { a: img(self, a)?, b: img(self, b)? },
                 Geom::Circle { c: cc, r } => Geom::Circle { c: img(self, cc)?, r },
                 Geom::Arc { c: cc, a, b } => Geom::Arc { c: img(self, cc)?, a: img(self, a)?, b: img(self, b)? },
+                Geom::Spline { pts, closed } => Geom::Spline {
+                    pts: pts.iter().map(|p| img(self, *p)).collect::<Result<_, _>>()?,
+                    closed,
+                },
+                Geom::Ellipse { c: cc, a, rb } => Geom::Ellipse { c: img(self, cc)?, a: img(self, a)?, rb },
             };
             out.push(self.push_curve(g, c.construction));
         }
@@ -698,6 +713,7 @@ mod tests {
                 0.5 * (r * r * (a1 - a0) + c[0] * r * (a1.sin() - a0.sin()) - c[1] * r * (a1.cos() - a0.cos()))
             }
             Seg::Circle { r, .. } => PI * r * r,
+            Seg::Spline { ref n, .. } => n.sample(64).windows(2).map(|w| (w[0][0] * w[1][1] - w[0][1] * w[1][0]) / 2.0).sum(),
         }
     }
     fn loop_area(l: &crate::Loop) -> f64 {

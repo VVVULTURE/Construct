@@ -27,10 +27,12 @@ pub enum Tool {
     Chamfer,
     Trim,
     Break,
+    Spline,
+    Ellipse,
 }
 
 impl Tool {
-    pub const ALL: [(Tool, &'static str, &'static str); 15] = [
+    pub const ALL: [(Tool, &'static str, &'static str); 17] = [
         (Tool::Select, "Select", "S"),
         (Tool::Line, "Line", "L"),
         (Tool::Rectangle, "Rectangle", "R"),
@@ -41,6 +43,8 @@ impl Tool {
         (Tool::Arc3, "3-pt arc", "-"),
         (Tool::Polygon, "Polygon", "-"),
         (Tool::Slot, "Slot", "-"),
+        (Tool::Spline, "Spline", "-"),
+        (Tool::Ellipse, "Ellipse", "-"),
         (Tool::Point, "Point", "P"),
         (Tool::Fillet, "Fillet", "-"),
         (Tool::Chamfer, "Chamfer", "-"),
@@ -52,7 +56,7 @@ impl Tool {
     fn clicks(self) -> usize {
         match self {
             Tool::CenterRect | Tool::Polygon => 2,
-            Tool::Circle3 | Tool::Arc3 | Tool::Slot => 3,
+            Tool::Circle3 | Tool::Arc3 | Tool::Slot | Tool::Ellipse => 3,
             _ => 0,
         }
     }
@@ -237,7 +241,9 @@ impl SketchEdit {
     fn reference(&self) -> Option<[f64; 2]> {
         match self.tool {
             Tool::Line => self.chain.and_then(|c| self.sketch.pos(c)),
-            Tool::Arc | Tool::Slot | Tool::Polygon | Tool::Arc3 | Tool::Circle3 => self.clicks.last().copied(),
+            Tool::Arc | Tool::Slot | Tool::Polygon | Tool::Arc3 | Tool::Circle3 | Tool::Spline | Tool::Ellipse => {
+                self.clicks.last().copied()
+            }
             _ => None,
         }
     }
@@ -300,6 +306,13 @@ impl SketchEdit {
 
 /// A curve as a polyline in sketch coordinates.
 pub fn curve_poly(s: &Sketch2d, c: &SCurve) -> Vec<[f64; 2]> {
+    if matches!(c.geom, Geom::Spline { .. } | Geom::Ellipse { .. }) {
+        return match s.nurbs(c.id) {
+            Some(n) => n.sample(16),
+            // not fittable (e.g. points stacked): show the control polyline
+            None => construct_sketch::curve_points(&c.geom).iter().filter_map(|p| s.pos(*p)).collect(),
+        };
+    }
     {
         match c.geom {
             Geom::Line { a, b } => vec![s.pos(a).unwrap_or_default(), s.pos(b).unwrap_or_default()],
@@ -332,6 +345,7 @@ pub fn curve_poly(s: &Sketch2d, c: &SCurve) -> Vec<[f64; 2]> {
                     })
                     .collect()
             }
+            Geom::Spline { .. } | Geom::Ellipse { .. } => unreachable!(),
         }
     }
 }
@@ -579,8 +593,39 @@ impl SketchEdit {
                         let r = ((w[0] - a[0]) * -uy + (w[1] - a[1]) * ux).abs() / l;
                         s.add_slot(a, b, r).map(|_| ())
                     }
+                    Tool::Ellipse => {
+                        // centre, end of the major radius, then any point setting the minor radius
+                        let (cc, a, w) = (c[0], c[1], c[2]);
+                        let (ux, uy) = (a[0] - cc[0], a[1] - cc[1]);
+                        let l = ux.hypot(uy);
+                        if l < 1e-9 {
+                            return Err("an ellipse needs a major radius".into());
+                        }
+                        let rb = ((w[0] - cc[0]) * -uy + (w[1] - cc[1]) * ux).abs() / l;
+                        if rb < 1e-6 {
+                            return Err("an ellipse needs a minor radius".into());
+                        }
+                        s.add_ellipse(cc, a, rb);
+                        Ok(())
+                    }
                     _ => Ok(()),
                 })
+            }
+            Tool::Spline => {
+                // clicking the first point closes the spline; clicking the last one again ends it
+                if self.clicks.len() >= 3
+                    && (snap.is_some() && snap == self.snap_ids[0] || dist2(sp, self.clicks[0]) < 1e-9)
+                {
+                    return self.finish_spline(ev, true);
+                }
+                if let Some(l) = self.clicks.last()
+                    && dist2(*l, sp) < 1e-9
+                {
+                    return self.finish_spline(ev, false);
+                }
+                self.clicks.push(sp);
+                self.snap_ids.push(snap);
+                false
             }
             Tool::Arc => {
                 self.clicks.push(sp);
@@ -615,6 +660,33 @@ impl SketchEdit {
             }
             _ => false,
         }
+    }
+
+    /// Ends a spline being drawn (Enter, or clicking its last point again). Returns true
+    /// when a spline was added.
+    pub fn finish_spline(&mut self, ev: &Evaluated, closed: bool) -> bool {
+        if self.tool != Tool::Spline {
+            return false;
+        }
+        let clicks = std::mem::take(&mut self.clicks);
+        let snaps = std::mem::take(&mut self.snap_ids);
+        if clicks.len() < 2 {
+            return false;
+        }
+        if construct_sketch::spline::fit_spline(&clicks, closed).is_err() {
+            self.message = Some("a spline needs distinct points (three for a closed one)".into());
+            return false;
+        }
+        // snapped clicks reuse the existing points, so the spline stays attached to them
+        let ids: Vec<Id> = clicks
+            .iter()
+            .zip(&snaps)
+            .map(|(p, sn)| sn.unwrap_or_else(|| self.sketch.add_point(p[0], p[1])))
+            .collect();
+        let id = self.sketch.alloc();
+        self.sketch.curves.push(SCurve { id, geom: Geom::Spline { pts: ids, closed }, construction: false });
+        self.solve(ev);
+        true
     }
 
     pub fn begin_drag(&mut self, cam: &Camera, size: DVec2, px: DVec2) {
@@ -764,6 +836,7 @@ impl SketchEdit {
                         value: len(&k),
                     }
                 }
+                Geom::Spline { .. } | Geom::Ellipse { .. } => return None,
             },
             (2, 0) => {
                 let k = Kind::Distance {
@@ -1316,6 +1389,50 @@ impl SketchEdit {
                         );
                     }
                 }
+                Tool::Spline if !self.clicks.is_empty() => {
+                    let mut q = self.clicks.clone();
+                    if dist2(*q.last().unwrap(), p) > 1e-9 {
+                        q.push(p);
+                    }
+                    let line: Vec<[f64; 2]> = match construct_sketch::spline::fit_spline(&q, false) {
+                        Ok(n) => n.sample(16),
+                        Err(_) => q.clone(),
+                    };
+                    painter.line(line.iter().filter_map(|x| scr(*x)).collect(), pv);
+                    for c in &self.clicks {
+                        if let Some(c) = scr(*c) {
+                            painter.circle_filled(c, 3.5, Color32::from_rgb(120, 190, 255));
+                        }
+                    }
+                    if let Some(b) = scr(p) {
+                        painter.text(
+                            b + egui::vec2(12.0, 12.0),
+                            egui::Align2::LEFT_TOP,
+                            "click the last point again or press Enter to finish; the first point closes it",
+                            egui::FontId::proportional(11.0),
+                            Color32::LIGHT_GRAY,
+                        );
+                    }
+                }
+                Tool::Ellipse if !self.clicks.is_empty() => {
+                    let c = self.clicks[0];
+                    let (a, rb) = if self.clicks.len() == 1 {
+                        let l = dist2(c, p).sqrt();
+                        (p, l * 0.5)
+                    } else {
+                        let a = self.clicks[1];
+                        let (ux, uy) = (a[0] - c[0], a[1] - c[1]);
+                        let l = ux.hypot(uy).max(1e-9);
+                        (a, ((p[0] - c[0]) * -uy + (p[1] - c[1]) * ux).abs() / l)
+                    };
+                    if dist2(a, c) > 1e-12 && rb > 1e-9 {
+                        let e = construct_sketch::spline::ellipse(c, [a[0] - c[0], a[1] - c[1]], rb);
+                        painter.line(e.sample(16).iter().filter_map(|x| scr(*x)).collect(), pv);
+                    }
+                    if let (Some(s0), Some(s1)) = (scr(c), scr(a)) {
+                        painter.line_segment([s0, s1], Stroke::new(1.0, Color32::from_rgb(120, 190, 255)));
+                    }
+                }
                 t if t.clicks() > 0 && !self.clicks.is_empty() => {
                     let mut pts: Vec<Pos2> = self.clicks.iter().filter_map(|q| scr(*q)).collect();
                     if let Some(b) = scr(p) {
@@ -1344,6 +1461,10 @@ impl SketchEdit {
 
 pub fn curve_points(g: &Geom) -> Vec<Id> {
     construct_sketch::curve_points(g)
+}
+
+fn dist2(a: [f64; 2], b: [f64; 2]) -> f64 {
+    (a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2)
 }
 
 pub fn glyph(k: &Kind) -> &'static str {

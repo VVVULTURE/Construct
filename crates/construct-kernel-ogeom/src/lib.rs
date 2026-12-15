@@ -271,6 +271,22 @@ impl OgeomSession {
                     .map_err(err)?
                     .shape
                 }
+                PSeg::Spline { degree, knots, ctrl, weights, .. } => {
+                    let kv = ogeom::math::KnotVector::new(knots.clone(), *degree)
+                        .map_err(|e| KernelError::Invalid(e.to_string()))?;
+                    let pts = ctrl
+                        .iter()
+                        .zip(weights)
+                        .map(|(c, w)| ogeom::math::Weighted::new(p(fr.to_world(*c)), *w, T))
+                        .collect::<Result<Vec<_>, _>>()
+                        .map_err(|e| KernelError::Invalid(e.to_string()))?;
+                    let curve = ogeom::geom::BSplineCurve::rational(kv, pts)
+                        .map_err(|e| KernelError::Invalid(e.to_string()))?;
+                    let range = (knots[*degree], knots[knots.len() - 1 - *degree]);
+                    ogeom::algo::make_edge(&mut self.model, Curve::BSpline(curve), range, T)
+                        .map_err(err)?
+                        .shape
+                }
             };
             tagged.push((e.clone(), s.tag()));
             edges.push(e);

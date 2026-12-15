@@ -82,7 +82,7 @@ impl Layout {
         }
         let mut radius = HashMap::new();
         for c in &s.curves {
-            if let Geom::Circle { r, .. } = c.geom {
+            if let Geom::Circle { r, .. } | Geom::Ellipse { rb: r, .. } = c.geom {
                 radius.insert(c.id, x.len());
                 x.push(r);
             }
@@ -351,6 +351,20 @@ fn on_curve(s: &Sketch2d, rows: &mut Vec<(Id, Row)>, cid: Id, p: Id, c: Id) -> O
         }
         Geom::Arc { c: cc, a, .. } => row!(rows, cid, |l, x| dist(l.p(x, p), l.p(x, cc))
             - dist(l.p(x, a), l.p(x, cc))),
+        Geom::Ellipse { c: cc, a, .. } => {
+            // implicit ellipse equation in the ellipse's own frame, scaled to a length
+            let rb = Radius::Var(c);
+            row!(rows, cid, |l, x| {
+                let (pc, pa, q) = (l.p(x, cc), l.p(x, a), l.p(x, p));
+                let ra = dist(pa, pc).max(1e-9);
+                let u = [(pa[0] - pc[0]) / ra, (pa[1] - pc[1]) / ra];
+                let d = sub(q, pc);
+                let (lx, ly) = (dot(d, u), cross(u, d));
+                let b = rb.get(l, x).abs().max(1e-9);
+                ((lx / ra).powi(2) + (ly / b).powi(2)).sqrt() * ra.min(b) - ra.min(b)
+            })
+        }
+        Geom::Spline { .. } => return None,
     }
     Some(())
 }
@@ -560,7 +574,7 @@ fn solve_inner(s: &mut Sketch2d, eval: DimEval, drag: Option<(Id, [f64; 2])>) ->
         }
     }
     for c in s.curves.iter_mut() {
-        if let Geom::Circle { r, .. } = &mut c.geom
+        if let Geom::Circle { r, .. } | Geom::Ellipse { rb: r, .. } = &mut c.geom
             && let Some(i) = sys.lay.radius.get(&c.id)
         {
             *r = x[*i].abs();

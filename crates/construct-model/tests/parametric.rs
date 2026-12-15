@@ -1898,3 +1898,87 @@ fn derive_brings_bodies_from_another_document() {
     outer.attachments.clear();
     assert!(eng.recompute(&outer).errors() > 0);
 }
+
+/// Splines and ellipses become exact kernel edges: an ellipse extrudes to pi a b h, a closed
+/// spline through points on a circle to nearly the cylinder, and an open spline closed by
+/// two lines to a region whose area matches the sampled sketch area.
+#[test]
+fn spline_and_ellipse_profiles_extrude_exactly() {
+    let mut doc = Document::new("splines");
+    let mut h = History::default();
+    let sketch = |doc: &mut Document, h: &mut History, s: Sketch2d| -> FeatureId {
+        h.apply(
+            doc,
+            &Command::AddFeature {
+                name: None,
+                kind: FeatureKind::Sketch {
+                    plane: PlaneRef::Origin(OriginPlane::XY),
+                    sketch: s,
+                    projected: vec![],
+                },
+                index: None,
+            },
+        )
+        .unwrap()
+        .feature
+        .unwrap()
+    };
+    let extrude = |doc: &mut Document, h: &mut History, sk: FeatureId| -> FeatureId {
+        h.apply(
+            doc,
+            &Command::AddFeature {
+                name: None,
+                kind: FeatureKind::Extrude {
+                    sketch: sk,
+                    profiles: vec![],
+                    extent: Extent::Distance("10".into()),
+                    op: BodyOp::NewBody,
+                    targets: vec![],
+                    taper: String::new(),
+                },
+                index: None,
+            },
+        )
+        .unwrap()
+        .feature
+        .unwrap()
+    };
+    // ellipse 20 x 8 (semi-axes), tilted
+    let mut s = Sketch2d::default();
+    let a = 30f64.to_radians();
+    s.add_ellipse([0.0, 0.0], [20.0 * a.cos(), 20.0 * a.sin()], 8.0);
+    let sk = sketch(&mut doc, &mut h, s);
+    let e = extrude(&mut doc, &mut h, sk);
+    // closed spline through 12 points on a circle of radius 10, off to the side
+    let mut s = Sketch2d::default();
+    let pts: Vec<[f64; 2]> = (0..12)
+        .map(|i| {
+            let t = i as f64 * std::f64::consts::TAU / 12.0;
+            [60.0 + 10.0 * t.cos(), 10.0 * t.sin()]
+        })
+        .collect();
+    s.add_spline(&pts, true);
+    let sk = sketch(&mut doc, &mut h, s);
+    let c = extrude(&mut doc, &mut h, sk);
+    // open spline arch closed by a bottom line and two sides
+    let mut s = Sketch2d::default();
+    let (_, ids) = s.add_spline(&[[0.0, 40.0], [10.0, 55.0], [20.0, 58.0], [30.0, 52.0], [40.0, 40.0]], false);
+    let b0 = s.add_point(0.0, 30.0);
+    let b1 = s.add_point(40.0, 30.0);
+    s.add_line(ids[4], b1);
+    s.add_line(b1, b0);
+    s.add_line(b0, ids[0]);
+    let area = s.regions().0[0].area;
+    let sk = sketch(&mut doc, &mut h, s);
+    let arch = extrude(&mut doc, &mut h, sk);
+
+    let mut eng = engine();
+    let scene = eng.recompute(&doc);
+    assert_eq!(scene.errors(), 0, "{:?}", scene.status);
+    let ve = volume(&scene, BodyId(e, 0));
+    assert!((ve - PI * 20.0 * 8.0 * 10.0).abs() < 1e-3 * ve, "ellipse {ve}");
+    let vc = volume(&scene, BodyId(c, 0));
+    assert!((vc - PI * 100.0 * 10.0).abs() < 0.01 * vc, "closed spline {vc}");
+    let va = volume(&scene, BodyId(arch, 0));
+    assert!((va - area * 10.0).abs() < 2e-3 * va, "arch {va} vs {}", area * 10.0);
+}

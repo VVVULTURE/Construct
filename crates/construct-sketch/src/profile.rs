@@ -36,12 +36,29 @@ pub enum Seg {
         r: f64,
         curve: Id,
     },
+    /// A spline or ellipse as an exact clamped NURBS, oriented start to end. A closed one
+    /// (ellipse, closed spline) is a loop on its own, like a circle.
+    Spline {
+        n: crate::spline::Nurbs2,
+        curve: Id,
+    },
 }
 
 impl Seg {
     pub fn curve(&self) -> Id {
         match self {
-            Seg::Line { curve, .. } | Seg::Arc { curve, .. } | Seg::Circle { curve, .. } => *curve,
+            Seg::Line { curve, .. }
+            | Seg::Arc { curve, .. }
+            | Seg::Circle { curve, .. }
+            | Seg::Spline { curve, .. } => *curve,
+        }
+    }
+    /// Whether this segment closes on itself (circle, ellipse, closed spline).
+    pub fn is_closed(&self) -> bool {
+        match self {
+            Seg::Circle { .. } => true,
+            Seg::Spline { n, .. } => n.is_closed(),
+            _ => false,
         }
     }
     /// Points along the segment (inclusive of start; end included for lines/arcs).
@@ -63,6 +80,7 @@ impl Seg {
                     [c[0] + r * t.cos(), c[1] + r * t.sin()]
                 })
                 .collect(),
+            Seg::Spline { n, .. } => n.sample((per_turn / 6).max(8)),
         }
     }
 }
@@ -78,7 +96,7 @@ impl Loop {
         let mut pts = Vec::new();
         for s in &self.segs {
             let mut p = s.sample(96);
-            if matches!(s, Seg::Line { .. } | Seg::Arc { .. }) {
+            if !matches!(s, Seg::Circle { .. }) {
                 p.pop();
             }
             pts.extend(p);
@@ -98,6 +116,7 @@ impl Loop {
                 Seg::Line { a, b, .. } => std::mem::swap(a, b),
                 Seg::Arc { a0, a1, .. } => std::mem::swap(a0, a1),
                 Seg::Circle { .. } => {}
+                Seg::Spline { n, .. } => *n = n.reversed(),
             }
         }
     }
@@ -223,9 +242,9 @@ impl Sketch2d {
             .curves
             .iter()
             .filter(|c| !c.construction)
-            .flat_map(|c| match c.geom {
-                Geom::Line { a, b } | Geom::Arc { a, b, .. } => vec![a, b],
-                Geom::Circle { .. } => vec![],
+            .flat_map(|c| match c.geom.ends() {
+                Some((a, b)) => vec![a, b],
+                None => vec![],
             })
             .collect();
         for i in 0..ends.len() {
@@ -241,19 +260,25 @@ impl Sketch2d {
         // node -> list of (curve id, other node)
         let mut adj: BTreeMap<Id, Vec<(Id, Id)>> = BTreeMap::new();
         for c in self.curves.iter().filter(|c| !c.construction) {
-            match c.geom {
+            match &c.geom {
                 Geom::Circle { c: cc, r } => {
-                    if let Some(p) = self.pos(cc) {
+                    if let Some(p) = self.pos(*cc) {
                         loops.push(Loop {
                             segs: vec![Seg::Circle {
                                 c: p,
-                                r,
+                                r: *r,
                                 curve: c.id,
                             }],
                         });
                     }
                 }
-                Geom::Line { a, b } | Geom::Arc { a, b, .. } => {
+                g if g.is_closed() => {
+                    if let Some(n) = self.nurbs(c.id) {
+                        loops.push(Loop { segs: vec![Seg::Spline { n, curve: c.id }] });
+                    }
+                }
+                g => {
+                    let Some((a, b)) = g.ends() else { continue };
                     let (na, nb) = (dsu.find(a), dsu.find(b));
                     adj.entry(na).or_default().push((c.id, nb));
                     adj.entry(nb).or_default().push((c.id, na));
@@ -384,7 +409,15 @@ impl Sketch2d {
                     })
                 }
             }
-            Geom::Circle { .. } => None,
+            Geom::Spline { ref pts, closed: false } => {
+                let n = self.nurbs(cid)?;
+                if dsu.find(pts[0]) == from {
+                    Some(Seg::Spline { n, curve: cid })
+                } else {
+                    Some(Seg::Spline { n: n.reversed(), curve: cid })
+                }
+            }
+            _ => None,
         }
     }
 
@@ -585,6 +618,18 @@ impl Sketch2d {
         for id in curves {
             let c = self.curve(*id).ok_or_else(|| format!("curve {id} does not exist"))?;
             let item = match c.geom {
+                Geom::Spline { closed: false, .. } => {
+                    let n = self.nurbs(c.id).ok_or("the spline cannot be fitted")?;
+                    let (a, b) = (n.eval(n.domain().0), n.eval(n.domain().1));
+                    (Seg::Spline { n, curve: c.id }, a, b)
+                }
+                Geom::Spline { .. } | Geom::Ellipse { .. } => {
+                    if curves.len() > 1 {
+                        return Err("a closed curve can only be a path on its own".into());
+                    }
+                    let n = self.nurbs(c.id).ok_or("the curve cannot be built")?;
+                    return Ok(vec![Seg::Spline { n, curve: c.id }]);
+                }
                 Geom::Line { a, b } => {
                     let (pa, pb) = (self.pos(a).ok_or("missing point")?, self.pos(b).ok_or("missing point")?);
                     (Seg::Line { a: pa, b: pb, curve: c.id }, pa, pb)
@@ -645,17 +690,25 @@ pub fn reverse_chain(c: Vec<Seg>) -> Vec<Seg> {
 
 impl Seg {
     pub fn start(&self) -> [f64; 2] {
+        if let Seg::Spline { n, .. } = self {
+            return n.eval(n.domain().0);
+        }
         match *self {
             Seg::Line { a, .. } => a,
             Seg::Arc { c, r, a0, .. } => [c[0] + r * a0.cos(), c[1] + r * a0.sin()],
             Seg::Circle { c, r, .. } => [c[0] + r, c[1]],
+            Seg::Spline { .. } => unreachable!(),
         }
     }
     pub fn end(&self) -> [f64; 2] {
+        if let Seg::Spline { n, .. } = self {
+            return n.eval(n.domain().1);
+        }
         match *self {
             Seg::Line { b, .. } => b,
             Seg::Arc { c, r, a1, .. } => [c[0] + r * a1.cos(), c[1] + r * a1.sin()],
             Seg::Circle { c, r, .. } => [c[0] + r, c[1]],
+            Seg::Spline { .. } => unreachable!(),
         }
     }
 }
@@ -665,6 +718,8 @@ fn reverse(s: Seg) -> Seg {
         Seg::Line { a, b, curve } => Seg::Line { a: b, b: a, curve },
         Seg::Arc { c, r, a0, a1, curve } => Seg::Arc { c, r, a0: a1, a1: a0, curve },
         c @ Seg::Circle { .. } => c,
+        Seg::Spline { n, curve } if !n.is_closed() => Seg::Spline { n: n.reversed(), curve },
+        c @ Seg::Spline { .. } => c,
     }
 }
 

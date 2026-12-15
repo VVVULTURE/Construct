@@ -101,12 +101,24 @@ pub enum PSeg {
         r: f64,
         tag: u32,
     },
+    /// A clamped NURBS (spline or ellipse), start to end; closed when its first and last
+    /// control points coincide.
+    Spline {
+        degree: usize,
+        knots: Vec<f64>,
+        ctrl: Vec<DVec2>,
+        weights: Vec<f64>,
+        tag: u32,
+    },
 }
 
 impl PSeg {
     pub fn tag(&self) -> u32 {
         match self {
-            PSeg::Line { tag, .. } | PSeg::Arc { tag, .. } | PSeg::Circle { tag, .. } => *tag,
+            PSeg::Line { tag, .. }
+            | PSeg::Arc { tag, .. }
+            | PSeg::Circle { tag, .. }
+            | PSeg::Spline { tag, .. } => *tag,
         }
     }
 }

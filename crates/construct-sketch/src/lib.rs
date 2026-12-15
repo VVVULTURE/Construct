@@ -10,6 +10,7 @@ pub mod solve;
 pub mod tools;
 pub mod import;
 pub mod snap;
+pub mod spline;
 
 use serde::{Deserialize, Serialize};
 
@@ -45,6 +46,34 @@ pub enum Geom {
         a: Id,
         b: Id,
     },
+    /// Fit-point spline: the smooth (cubic) curve through `pts` in order; closed splines
+    /// return to the first point with a smooth join.
+    Spline {
+        pts: Vec<Id>,
+        #[serde(default)]
+        closed: bool,
+    },
+    /// Full ellipse: centre `c`, `a` the end of the major radius, `rb` the minor radius.
+    Ellipse {
+        c: Id,
+        a: Id,
+        rb: f64,
+    },
+}
+
+impl Geom {
+    /// Whether the curve is a closed loop on its own (circle, ellipse, closed spline).
+    pub fn is_closed(&self) -> bool {
+        matches!(self, Geom::Circle { .. } | Geom::Ellipse { .. } | Geom::Spline { closed: true, .. })
+    }
+    /// End points of an open curve (lines, arcs, open splines).
+    pub fn ends(&self) -> Option<(Id, Id)> {
+        match self {
+            Geom::Line { a, b } | Geom::Arc { a, b, .. } => Some((*a, *b)),
+            Geom::Spline { pts, closed: false } if pts.len() >= 2 => Some((pts[0], pts[pts.len() - 1])),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -276,6 +305,50 @@ impl Sketch2d {
         (id, pc)
     }
 
+    /// Adds a fit-point spline through new points. Returns the curve id and the point ids.
+    pub fn add_spline(&mut self, pts: &[[f64; 2]], closed: bool) -> (Id, Vec<Id>) {
+        let ids: Vec<Id> = pts.iter().map(|p| self.add_point(p[0], p[1])).collect();
+        let id = self.alloc();
+        self.curves.push(SCurve {
+            id,
+            geom: Geom::Spline { pts: ids.clone(), closed },
+            construction: false,
+        });
+        (id, ids)
+    }
+
+    /// Adds an ellipse from its centre, the end of its major radius and its minor radius.
+    pub fn add_ellipse(&mut self, c: [f64; 2], major_end: [f64; 2], rb: f64) -> (Id, Id, Id) {
+        let pc = self.add_point(c[0], c[1]);
+        let pa = self.add_point(major_end[0], major_end[1]);
+        let id = self.alloc();
+        self.curves.push(SCurve {
+            id,
+            geom: Geom::Ellipse { c: pc, a: pa, rb },
+            construction: false,
+        });
+        (id, pc, pa)
+    }
+
+    /// The exact NURBS of a spline or ellipse curve at the current point positions.
+    pub fn nurbs(&self, id: Id) -> Option<spline::Nurbs2> {
+        match &self.curve(id)?.geom {
+            Geom::Spline { pts, closed } => {
+                let p: Option<Vec<[f64; 2]>> = pts.iter().map(|i| self.pos(*i)).collect();
+                spline::fit_spline(&p?, *closed).ok()
+            }
+            Geom::Ellipse { c, a, rb } => {
+                let (pc, pa) = (self.pos(*c)?, self.pos(*a)?);
+                let major = [pa[0] - pc[0], pa[1] - pc[1]];
+                if dist(pc, pa) < 1e-9 || *rb <= 0.0 {
+                    return None;
+                }
+                Some(spline::ellipse(pc, major, *rb))
+            }
+            _ => None,
+        }
+    }
+
     /// Adds a counter-clockwise arc from angle `a0` to `a1` (radians).
     pub fn add_arc(&mut self, c: [f64; 2], r: f64, a0: f64, a1: f64) -> Id {
         let pc = self.add_point(c[0], c[1]);
@@ -353,15 +426,20 @@ impl Sketch2d {
     /// Checks every reference resolves to an entity of the right kind.
     pub fn validate(&self) -> Result<(), SketchError> {
         for c in &self.curves {
-            let pts = match c.geom {
-                Geom::Line { a, b } => vec![a, b],
+            let pts = match &c.geom {
                 Geom::Circle { c, r } => {
-                    if !(r.is_finite() && r > 0.0) {
+                    if !(r.is_finite() && *r > 0.0) {
                         return Err(SketchError::Invalid(format!("circle {} has radius {r}", c)));
                     }
-                    vec![c]
+                    vec![*c]
                 }
-                Geom::Arc { c, a, b } => vec![c, a, b],
+                Geom::Ellipse { rb, .. } if !(rb.is_finite() && *rb > 0.0) => {
+                    return Err(SketchError::Invalid(format!("ellipse {} has minor radius {rb}", c.id)));
+                }
+                Geom::Spline { pts, closed } if pts.len() < if *closed { 3 } else { 2 } => {
+                    return Err(SketchError::Invalid(format!("spline {} has too few points", c.id)));
+                }
+                g => curve_points(g),
             };
             for p in pts {
                 self.point(p).ok_or(SketchError::Missing(p))?;
@@ -462,10 +540,12 @@ impl Sketch2d {
 }
 
 pub fn curve_points(g: &Geom) -> Vec<Id> {
-    match *g {
-        Geom::Line { a, b } => vec![a, b],
-        Geom::Circle { c, .. } => vec![c],
-        Geom::Arc { c, a, b } => vec![c, a, b],
+    match g {
+        Geom::Line { a, b } => vec![*a, *b],
+        Geom::Circle { c, .. } => vec![*c],
+        Geom::Arc { c, a, b } => vec![*c, *a, *b],
+        Geom::Spline { pts, .. } => pts.clone(),
+        Geom::Ellipse { c, a, .. } => vec![*c, *a],
     }
 }
 

@@ -1858,6 +1858,11 @@ impl Engine {
                     Seg::Line { a, b, .. } => DVec2::new(b[0] - a[0], b[1] - a[1]),
                     Seg::Arc { a0, a1, .. } => DVec2::new(-a0.sin(), a0.cos()) * (a1 - a0).signum(),
                     Seg::Circle { .. } => DVec2::new(0.0, 1.0),
+                    Seg::Spline { ref n, .. } => {
+                        let (u0, u1) = n.domain();
+                        let (p, q) = (n.eval(u0), n.eval(u0 + (u1 - u0) * 1e-6));
+                        DVec2::new(q[0] - p[0], q[1] - p[1])
+                    }
                 };
                 let s0 = first.start();
                 let o = ps.frame.to_world(DVec2::new(s0[0], s0[1]));
@@ -2266,6 +2271,13 @@ pub fn to_pseg(s: &Seg) -> PSeg {
             r: *r,
             tag: *curve,
         },
+        Seg::Spline { n, curve } => PSeg::Spline {
+            degree: n.degree,
+            knots: n.knots.clone(),
+            ctrl: n.ctrl.iter().map(|c| DVec2::new(c[0], c[1])).collect(),
+            weights: n.weights.clone(),
+            tag: *curve,
+        },
     }
 }
 
@@ -2349,11 +2361,13 @@ fn flange_region(chain: &[Seg], t: f64, r: f64, flip: bool) -> Result<PRegion, S
         PSeg::Line { b, .. } => b,
         PSeg::Arc { c, r, a1, .. } => c + DVec2::new(a1.cos(), a1.sin()) * r,
         PSeg::Circle { c, .. } => c,
+        PSeg::Spline { ref ctrl, .. } => ctrl[ctrl.len() - 1],
     };
     let begin = |s: &PSeg| match *s {
         PSeg::Line { a, .. } => a,
         PSeg::Arc { c, r, a0, .. } => c + DVec2::new(a0.cos(), a0.sin()) * r,
         PSeg::Circle { c, .. } => c,
+        PSeg::Spline { ref ctrl, .. } => ctrl[0],
     };
     let mut outer = side_a.clone();
     outer.push(PSeg::Line { a: end(side_a.last().unwrap()), b: end(side_b.last().unwrap()), tag: 2000 });

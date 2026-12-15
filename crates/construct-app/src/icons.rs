@@ -550,6 +550,23 @@ pub fn paint(p: &Painter, r: Rect, key: &str) {
             s.line(&[(0.30, 0.30), (0.70, 0.30)], BLUE);
             s.line(&[(0.30, 0.70), (0.70, 0.70)], BLUE);
         }
+        "sk_spline" => {
+            let v: Vec<(f32, f32)> = (0..=24)
+                .map(|i| {
+                    let t = i as f32 / 24.0;
+                    (0.10 + 0.80 * t, 0.55 - 0.30 * (t * 6.2832).sin() * (1.0 - 0.3 * t))
+                })
+                .collect();
+            s.line(&v, BLUE);
+            for (x, y) in [(0.10, 0.55), (0.30, 0.27), (0.62, 0.78), (0.90, 0.55)] {
+                s.circle(x, y, 0.055, Some(INK), INK);
+            }
+        }
+        "sk_ellipse" => {
+            s.arc(0.50, 0.50, 0.40, 0.24, 0.0, 360.0, BLUE);
+            s.circle(0.50, 0.50, 0.05, Some(INK), INK);
+            s.thin(&[(0.50, 0.50), (0.90, 0.50)], INK);
+        }
         "sk_point" => {
             s.circle(0.50, 0.50, 0.09, Some(BLUE), BLUE);
             s.thin(&[(0.50, 0.16), (0.50, 0.34)], INK);

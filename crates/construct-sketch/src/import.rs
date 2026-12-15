@@ -813,6 +813,7 @@ mod tests {
             Seg::Line { a, b, .. } => (a[0] * b[1] - a[1] * b[0]) / 2.0,
             Seg::Arc { c, r, a0, a1, .. } => 0.5 * (r * r * (a1 - a0) + c[0] * r * (a1.sin() - a0.sin()) - c[1] * r * (a1.cos() - a0.cos())),
             Seg::Circle { r, .. } => PI * r * r,
+            Seg::Spline { ref n, .. } => n.sample(64).windows(2).map(|w| (w[0][0] * w[1][1] - w[0][1] * w[1][0]) / 2.0).sum(),
         }
     }
     fn loop_area(l: &crate::Loop) -> f64 {

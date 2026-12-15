@@ -2243,6 +2243,7 @@ impl App {
                     })
                     .collect();
                 let m = &b.mesh;
+                let normals = face_normals(m);
                 for (ti, t) in m.indices.chunks_exact(3).enumerate() {
                     let fi = m.tri_face.get(ti).copied().unwrap_or(0) as usize;
                     let mut col = face_col.get(fi).copied().unwrap_or(base);
@@ -2258,10 +2259,10 @@ impl App {
                             col = [0.92, 0.25, 0.22];
                         }
                     }
-                    for k in t {
+                    for (j, k) in t.iter().enumerate() {
                         dd.tris.push(Vtx {
                             pos: m.positions[*k as usize],
-                            nrm: m.normals[*k as usize],
+                            nrm: normals[ti * 3 + j],
                             col,
                         });
                     }
@@ -5630,6 +5631,7 @@ impl App {
                 Key::P,
                 Key::D,
                 Key::X,
+                Key::Enter,
             ]
             .into_iter()
             .filter(|k| i.key_pressed(*k) && i.modifiers.is_none())
@@ -5676,6 +5678,9 @@ impl App {
                         }
                     }
                     Key::F => fit = true,
+                    Key::Enter => {
+                        se.finish_spline(&ev, false);
+                    }
                     _ => {}
                 }
             }
@@ -6273,6 +6278,36 @@ fn snap_opts(c: &crate::workspace::UiSettings) -> construct_sketch::snap::SnapOp
     }
 }
 
+/// A normal per triangle corner that never smooths across a face boundary. The kernel's
+/// mesh shares vertices between faces, so a cylinder's rim vertex carries the side's normal
+/// and the flat cap shaded from it shows a fan of false gradients. Each corner keeps the
+/// kernel's (analytic) normal when it agrees with its own face's local surface, and takes the
+/// face-local average of triangle normals otherwise.
+fn face_normals(m: &construct_geom::BodyMesh) -> Vec<[f32; 3]> {
+    use glam::Vec3;
+    let p = |k: u32| Vec3::from(m.positions[k as usize]);
+    let mut acc: std::collections::HashMap<(u32, u32), Vec3> = std::collections::HashMap::new();
+    for (ti, t) in m.indices.chunks_exact(3).enumerate() {
+        let f = m.tri_face.get(ti).copied().unwrap_or(0);
+        let n = (p(t[1]) - p(t[0])).cross(p(t[2]) - p(t[0])); // area-weighted
+        for k in t {
+            *acc.entry((*k, f)).or_insert(Vec3::ZERO) += n;
+        }
+    }
+    let cos_limit = 35f32.to_radians().cos();
+    let mut out = Vec::with_capacity(m.indices.len());
+    for (ti, t) in m.indices.chunks_exact(3).enumerate() {
+        let f = m.tri_face.get(ti).copied().unwrap_or(0);
+        for k in t {
+            let local = acc.get(&(*k, f)).copied().unwrap_or(Vec3::Z).normalize_or_zero();
+            let orig = m.normals.get(*k as usize).map(|n| Vec3::from(*n)).unwrap_or(local);
+            let n = if local == Vec3::ZERO || orig.dot(local).abs() >= cos_limit { orig } else { local };
+            out.push(n.to_array());
+        }
+    }
+    out
+}
+
 fn fmt_step(v: f64) -> String {
     let s = format!("{v:.4}");
     s.trim_end_matches('0').trim_end_matches('.').to_string()
@@ -6290,6 +6325,8 @@ fn sketch_icon(t: Tool) -> &'static str {
         Tool::Arc3 => "sk_arc3",
         Tool::Polygon => "sk_polygon",
         Tool::Slot => "sk_slot",
+        Tool::Spline => "sk_spline",
+        Tool::Ellipse => "sk_ellipse",
         Tool::Point => "sk_point",
         Tool::Fillet => "sk_fillet",
         Tool::Chamfer => "sk_chamfer",

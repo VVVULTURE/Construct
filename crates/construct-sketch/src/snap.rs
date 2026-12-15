@@ -123,6 +123,7 @@ fn prim(s: &Sketch2d, g: &Geom) -> Option<Prim> {
             }
             Prim::Circ(pc, r, Some((t0, t1)))
         }
+        Geom::Spline { .. } | Geom::Ellipse { .. } => return None,
     })
 }
 
