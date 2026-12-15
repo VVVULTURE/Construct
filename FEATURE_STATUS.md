@@ -32,7 +32,7 @@ Last updated 2026-12-14, Construct 0.1.0.
 | FND-08 | Persistent entity identity | 1 | Critical | **Tested** | Lineage-based face/edge names with hint fallback; `fillet_reference_survives_upstream_edit` test. |
 | FND-09 | Undo, redo, transactions | 1 | Critical | **Tested** | Snapshot `History` with labelled undo/redo; used by the app and tests. |
 | FND-10 | 3D viewport and navigation | 1 | Critical | **Implemented** | wgpu viewport (MSAA 4, depth), orbit/pan/zoom, standard views, ortho/persp, fit. Verified by real screenshots (docs/screenshots); camera unit test. |
-| FND-11 | Selection system and filters | 1 | Critical | **Partially supported** | Face/edge/body picking with hover highlight and occlusion test (tested on a real body). No selection filters or window select. |
+| FND-11 | Selection system and filters | 1 | Critical | **Partially supported** | Face/edge/body picking with hover highlight and occlusion test (tested on a real body). Window selection (left-drag right: wholly inside) and crossing selection (left-drag left: anything touched) of bodies, faces or edges, judged by display-mesh vertices (tested: one of two cubes, its 6 faces and 12 edges, half-window vs crossing). SELECT dropdown: body or face/edge priority, body/face/edge filters, left-drag window or orbit; saved. No freeform/paint selection, no sketch or feature filters, no select-through. |
 
 ## Sketch
 

@@ -147,6 +147,8 @@ pub struct App {
     viewport_size: DVec2,
     measure: Vec<DVec3>,
     measure_mode: bool,
+    /// Where a window selection drag started (screen points).
+    win_start: Option<Pos2>,
     /// Automation for documentation/testing: (output path, frames to wait, actions done).
     pub shot: Option<Shot>,
 }
@@ -166,6 +168,8 @@ pub struct Shot {
     /// Visual style index and zebra stripes for the shot.
     pub style: Option<u8>,
     pub zebra: bool,
+    /// Start of a pretend selection window (screen points); `hover` is its other corner.
+    pub window: Option<egui::Pos2>,
     pub requested: bool,
     pub image: std::sync::Arc<std::sync::Mutex<Option<std::sync::Arc<egui::ColorImage>>>>,
 }
@@ -260,6 +264,7 @@ impl App {
             viewport_size: DVec2::new(800.0, 600.0),
             measure: vec![],
             measure_mode: false,
+            win_start: None,
             shot: None,
         };
         if let Some(p) = open {
@@ -1619,14 +1624,61 @@ impl App {
                 .zoom_at((-scroll as f64 * 0.0015).exp(), local(p), size);
         }
         let sketch_drag = self.sketch.as_ref().is_some_and(|s| s.drag.is_some());
+        // a left-drag that starts on empty space draws a selection window (Fusion), unless
+        // the user chose left-drag orbiting
+        let free = self.sketch.is_none() && self.dialog.is_none() && !self.pick_sketch_plane && !self.measure_mode;
+        if resp.drag_started_by(egui::PointerButton::Primary)
+            && free
+            && self.ui_cfg.window_select
+            && self.hover.is_none()
+        {
+            self.win_start = resp.interact_pointer_pos().map(|p| p - delta);
+        }
         if resp.dragged() {
             let (dx, dy) = (delta.x as f64, delta.y as f64);
             if middle_down && !modifiers.shift
-                || (primary_down && self.sketch.is_none() && !sketch_drag)
+                || (primary_down && self.sketch.is_none() && !sketch_drag && self.win_start.is_none())
             {
                 self.cam.orbit(dx, dy);
             } else if middle_down || secondary_down {
                 self.cam.pan(dx, dy, size.y);
+            }
+        }
+        if let Some(a) = self.win_start
+            && (resp.drag_stopped() || !primary_down)
+        {
+            self.win_start = None;
+            if let (Some(b), Some(s)) = (pointer, self.scene.as_ref()) {
+                let what = if self.ui_cfg.sel_priority == 1 || !(self.ui_cfg.sel_faces || self.ui_cfg.sel_edges) {
+                    pick::WinWhat::Bodies
+                } else if self.ui_cfg.sel_faces {
+                    pick::WinWhat::Faces
+                } else {
+                    pick::WinWhat::Edges
+                };
+                // dragged rightwards: a window (wholly inside); leftwards: crossing (any part)
+                let crossing = b.x < a.x;
+                let items = pick::window_pick(s, &self.cam, size, local(a), local(b), crossing, what);
+                let sels: Vec<Sel> = items
+                    .iter()
+                    .filter_map(|it| {
+                        let bd = &s.bodies[it.body];
+                        let hint = Hint { point: it.point, dir: it.dir };
+                        Some(match (what, it.index) {
+                            (pick::WinWhat::Faces, Some(i)) => Sel::Face { body: bd.id, name: bd.face_names.get(i)?.clone(), hint },
+                            (pick::WinWhat::Edges, Some(i)) => Sel::Edge { body: bd.id, name: bd.edge_names.get(i)?.clone(), hint },
+                            _ => Sel::Body(bd.id),
+                        })
+                    })
+                    .collect();
+                if !(modifiers.shift || modifiers.ctrl) {
+                    self.sel.clear();
+                }
+                for x in sels {
+                    if !self.sel.contains(&x) {
+                        self.sel.push(x);
+                    }
+                }
             }
         }
         // sketch interaction
@@ -1697,16 +1749,21 @@ impl App {
             self.hover = pointer.filter(|p| rect.contains(*p)).and_then(|p| {
                 let lp = local(p);
                 let s = self.scene.as_ref()?;
+                let free = self.dialog.is_none();
+                let cfg = &self.ui_cfg;
                 let edge_first = matches!(
                     self.dialog.as_ref().map(|d| d.field),
                     Some(Field::Edges | Field::AxisEdge | Field::JointA | Field::JointB)
-                ) || self.dialog.is_none();
+                ) || (free && cfg.sel_edges && cfg.sel_priority != 1);
                 let e = if edge_first {
                     pick::pick_edge(s, &self.cam, lp, size, 6.0)
                 } else {
                     None
                 };
                 e.or_else(|| {
+                    if free && !(cfg.sel_faces || cfg.sel_bodies) {
+                        return None;
+                    }
                     let (o, d) = self.cam.ray(lp, size);
                     pick::pick_face(s, o, d)
                 })
@@ -1742,8 +1799,11 @@ impl App {
                 } else {
                     match hit.as_ref().and_then(|h| self.hit_to_sel(h)) {
                         Some(s) => {
-                            // a double-click selects the whole body
-                            let s = if resp.double_clicked() {
+                            // body priority (or faces filtered out) picks whole bodies; a
+                            // double-click selects the whole body too
+                            let whole = self.ui_cfg.sel_priority == 1
+                                || (matches!(s, Sel::Face { .. }) && !self.ui_cfg.sel_faces);
+                            let s = if resp.double_clicked() || whole {
                                 if let Sel::Face { body, .. } | Sel::Edge { body, .. } = &s {
                                     Sel::Body(*body)
                                 } else {
@@ -1940,6 +2000,21 @@ impl App {
         self.extrude_handle(ui, &painter, rect, size);
         self.view_cube(ui, &painter, rect);
         self.nav_bar(ui, rect);
+        let ptr = self.shot.as_ref().and_then(|s| s.hover).or(ui.input(|i| i.pointer.hover_pos()));
+        if let (Some(a), Some(b)) = (self.win_start, ptr) {
+            let r = egui::Rect::from_two_pos(a, b);
+            if b.x >= a.x {
+                // window: wholly-inside items, solid blue
+                painter.rect(r, 0.0, Color32::from_rgba_unmultiplied(40, 120, 220, 40), egui::Stroke::new(1.0, Color32::from_rgb(80, 160, 255)), egui::StrokeKind::Inside);
+            } else {
+                // crossing: anything touched, dashed green
+                painter.rect_filled(r, 0.0, Color32::from_rgba_unmultiplied(60, 190, 110, 36));
+                let c = [r.left_top(), r.right_top(), r.right_bottom(), r.left_bottom(), r.left_top()];
+                for w in c.windows(2) {
+                    painter.extend(egui::Shape::dashed_line(&[w[0], w[1]], egui::Stroke::new(1.0, Color32::from_rgb(90, 220, 140)), 6.0, 4.0));
+                }
+            }
+        }
         self.radial_menu(ui);
         if self.pick_sketch_plane {
             painter.text(
@@ -4951,6 +5026,7 @@ impl App {
                     let (sep, _) = ui.allocate_exact_size(egui::vec2(1.0, 52.0), egui::Sense::hover());
                     ui.painter().rect_filled(sep.shrink2(egui::vec2(0.0, 6.0)), 0.0, Color32::from_rgb(52, 56, 64));
                 }
+                save |= self.select_group(ui);
             });
         });
         if save {
@@ -4959,6 +5035,54 @@ impl App {
         if let Some(k) = picked {
             self.run_tool(k);
         }
+    }
+
+    /// The SELECT dropdown at the end of the toolbar: selection priority, filters and how a
+    /// left-drag behaves. Returns true when a setting changed.
+    fn select_group(&mut self, ui: &mut egui::Ui) -> bool {
+        let mut save = false;
+        ui.vertical(|ui| {
+            let (r, resp) = ui.allocate_exact_size(egui::vec2(56.0, 46.0), egui::Sense::click());
+            if resp.hovered() {
+                ui.painter().rect_filled(r, 5.0, Color32::from_rgb(56, 61, 72));
+            }
+            let icon = if self.ui_cfg.sel_priority == 1 { "box" } else { "sk_select" };
+            crate::icons::paint(ui.painter(), egui::Rect::from_center_size(r.center() - egui::vec2(0.0, 6.0), egui::vec2(26.0, 26.0)), icon);
+            if self.ui_cfg.icon_labels {
+                ui.painter().text(r.center_bottom() - egui::vec2(0.0, 6.0), egui::Align2::CENTER_CENTER, "Select", egui::FontId::proportional(10.5), Color32::from_rgb(200, 206, 216));
+            }
+            let resp = resp.on_hover_text("Selection priority and filters");
+            let title = RichText::new("SELECT     ").size(11.0).strong().color(Color32::from_rgb(170, 178, 192));
+            let mr = ui.menu_button(title, |ui| {
+                ui.set_min_width(260.0);
+                save |= self.select_menu(ui);
+            });
+            caret(ui.painter(), mr.response.rect);
+            egui::Popup::menu(&resp).show(|ui| {
+                ui.set_min_width(260.0);
+                save |= self.select_menu(ui);
+            });
+        });
+        save
+    }
+
+    fn select_menu(&mut self, ui: &mut egui::Ui) -> bool {
+        let c = &mut self.ui_cfg;
+        let mut ch = false;
+        ui.label(RichText::new("Selection priority").strong());
+        ch |= ui.radio_value(&mut c.sel_priority, 0, "Faces and edges").changed();
+        ch |= ui.radio_value(&mut c.sel_priority, 1, "Bodies").on_hover_text("A click or window picks whole bodies").changed();
+        ui.separator();
+        ui.label(RichText::new("Selection filters").strong());
+        ch |= ui.checkbox(&mut c.sel_bodies, "Bodies").changed();
+        ch |= ui.checkbox(&mut c.sel_faces, "Faces").changed();
+        ch |= ui.checkbox(&mut c.sel_edges, "Edges").changed();
+        ui.separator();
+        ch |= ui
+            .checkbox(&mut c.window_select, "Left-drag draws a selection window")
+            .on_hover_text("Drag right for a window (items wholly inside), left for a crossing selection (anything touched). Off: left-drag orbits.")
+            .changed();
+        ch
     }
 
     /// Tools that work while a sketch or dialog is open.
@@ -5670,7 +5794,7 @@ impl App {
                 ));
                 ui.label("Geometry kernel: ogeom 0.24.3 (LGPL-2.1)");
                 ui.label("Mouse: middle-drag orbit · shift+middle or right-drag pan · wheel zoom");
-                ui.label("Left-drag on empty space orbits too (outside sketches).");
+                ui.label("Left-drag on empty space: drag right for a window selection, left for a crossing selection (Select menu: or orbit instead).");
                 ui.label("Keys: S sketch · E extrude · F fit · Del delete · Esc cancel");
                 ui.label("Right-click the model for the marking menu (repeat last command). Alt while sketching places points freely.");
             });
@@ -6172,6 +6296,9 @@ impl App {
             }
             if shot.zebra {
                 self.ui_cfg.zebra = true;
+            }
+            if let Some(w) = shot.window.take() {
+                self.win_start = Some(w);
             }
             if let Some(sp) = shot.space.take() {
                 // "mill" opens Manufacture on its subtractive tab

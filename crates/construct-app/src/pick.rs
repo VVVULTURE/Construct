@@ -158,6 +158,97 @@ pub fn pick_edge(scene: &Scene, cam: &Camera, px: DVec2, size: DVec2, tol_px: f6
     best.map(|(_, h)| h)
 }
 
+/// What a window selection collects.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WinWhat {
+    Bodies,
+    Faces,
+    Edges,
+}
+
+/// One item caught by a window selection: body index, face or edge index (None for a
+/// body), and a hint point and direction on it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct WinItem {
+    pub body: usize,
+    pub index: Option<usize>,
+    pub point: DVec3,
+    pub dir: DVec3,
+}
+
+/// Window selection between screen corners `a` and `b`. A window (`crossing` false) takes
+/// items lying wholly inside; a crossing selection takes items with any part inside. Items
+/// are judged by their display-mesh vertices (edges by their polyline points), so a long
+/// triangle crossing the box with no vertex inside is not caught by a crossing selection.
+pub fn window_pick(scene: &Scene, cam: &Camera, size: DVec2, a: DVec2, b: DVec2, crossing: bool, what: WinWhat) -> Vec<WinItem> {
+    let (lo, hi) = (a.min(b), a.max(b));
+    let inside = |p: DVec3| cam.project(p, size).is_some_and(|q| q.x >= lo.x && q.x <= hi.x && q.y >= lo.y && q.y <= hi.y);
+    let caught = |pts: &mut dyn Iterator<Item = DVec3>| -> bool {
+        let mut any = false;
+        let mut all = true;
+        let mut n = 0;
+        for p in pts {
+            n += 1;
+            if inside(p) {
+                any = true;
+            } else {
+                all = false;
+            }
+            if crossing && any {
+                return true;
+            }
+            if !crossing && !all {
+                return false;
+            }
+        }
+        n > 0 && if crossing { any } else { all }
+    };
+    let mut out = Vec::new();
+    for (bi, body) in scene.bodies.iter().enumerate() {
+        if !body.visible {
+            continue;
+        }
+        let m = &body.mesh;
+        let pos = |k: u32| v(m.positions[k as usize]);
+        match what {
+            WinWhat::Bodies => {
+                if caught(&mut m.positions.iter().map(|p| v(*p))) {
+                    let c = m.positions.iter().map(|p| v(*p)).sum::<DVec3>() / m.positions.len().max(1) as f64;
+                    out.push(WinItem { body: bi, index: None, point: c, dir: DVec3::Z });
+                }
+            }
+            WinWhat::Faces => {
+                let mut per_face: Vec<Vec<u32>> = vec![Vec::new(); m.faces.len()];
+                for (ti, t) in m.indices.chunks_exact(3).enumerate() {
+                    if let Some(f) = m.tri_face.get(ti).and_then(|f| per_face.get_mut(*f as usize)) {
+                        f.extend_from_slice(t);
+                    }
+                }
+                for (fi, ks) in per_face.iter().enumerate() {
+                    if ks.is_empty() || !caught(&mut ks.iter().map(|k| pos(*k))) {
+                        continue;
+                    }
+                    let c = ks.iter().map(|k| pos(*k)).sum::<DVec3>() / ks.len() as f64;
+                    let t = &ks[0..3];
+                    let n = (pos(t[1]) - pos(t[0])).cross(pos(t[2]) - pos(t[0])).normalize_or_zero();
+                    out.push(WinItem { body: bi, index: Some(fi), point: c, dir: n });
+                }
+            }
+            WinWhat::Edges => {
+                for (ei, (_, pts)) in m.edges.iter().enumerate() {
+                    if pts.len() < 2 || !caught(&mut pts.iter().map(|p| v(*p))) {
+                        continue;
+                    }
+                    let mid = pts.len() / 2;
+                    let (p0, p1) = (v(pts[mid.saturating_sub(1)]), v(pts[mid.min(pts.len() - 1)]));
+                    out.push(WinItem { body: bi, index: Some(ei), point: (p0 + p1) / 2.0, dir: (p1 - p0).normalize_or_zero() });
+                }
+            }
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -243,5 +334,52 @@ mod scene_tests {
         let name = &scene.bodies[body].edge_names[edge];
         assert_eq!(name, "f1:+z&f1:-y");
         assert!((point - target).length() < 0.5);
+    }
+
+    #[test]
+    fn window_and_crossing_selection() {
+        let mut doc = Document::new("win");
+        for (x, name) in [(0.0, "a"), (40.0, "b")] {
+            Command::AddFeature {
+                name: Some(name.into()),
+                kind: FeatureKind::Primitive {
+                    kind: PrimitiveKind::Box { x: "10".into(), y: "10".into(), z: "10".into() },
+                    plane: PlaneRef::Origin(OriginPlane::XY),
+                    origin: [format!("{x}"), "0".into(), "0".into()],
+                    op: BodyOp::NewBody,
+                    targets: vec![],
+                },
+                index: None,
+            }
+            .apply(&mut doc)
+            .unwrap();
+        }
+        let mut e = Engine::new(Box::new(|| Box::new(construct_kernel_ogeom::OgeomSession::new())));
+        let scene = e.recompute(&doc);
+        let mut cam = Camera::default();
+        cam.fit(DVec3::ZERO, DVec3::new(50.0, 10.0, 10.0));
+        let size = DVec2::new(800.0, 600.0);
+        // a box around the first cube's corners on screen
+        let corners: Vec<DVec2> = (0..8)
+            .map(|i| DVec3::new((i & 1) as f64 * 10.0, ((i >> 1) & 1) as f64 * 10.0, ((i >> 2) & 1) as f64 * 10.0))
+            .map(|p| cam.project(p, size).unwrap())
+            .collect();
+        let lo = corners.iter().fold(DVec2::splat(f64::INFINITY), |a, b| a.min(*b)) - DVec2::splat(2.0);
+        let hi = corners.iter().fold(DVec2::splat(f64::NEG_INFINITY), |a, b| a.max(*b)) + DVec2::splat(2.0);
+        let w = window_pick(&scene, &cam, size, lo, hi, false, WinWhat::Bodies);
+        assert_eq!(w.len(), 1, "{w:?}");
+        assert_eq!(scene.bodies[w[0].body].id, scene.bodies[0].id);
+        assert!(scene.bodies[0].mesh.positions.iter().all(|p| p[0] <= 10.0 + 1e-4));
+        assert_eq!(window_pick(&scene, &cam, size, lo, hi, false, WinWhat::Faces).len(), 6);
+        assert_eq!(window_pick(&scene, &cam, size, lo, hi, false, WinWhat::Edges).len(), 12);
+        // half the cube: a window catches less, a crossing still catches the body
+        let mid = DVec2::new((lo.x + hi.x) / 2.0, hi.y);
+        assert!(window_pick(&scene, &cam, size, lo, mid, false, WinWhat::Bodies).is_empty());
+        let c = window_pick(&scene, &cam, size, lo, mid, true, WinWhat::Bodies);
+        assert_eq!(c.len(), 1);
+        let f_half = window_pick(&scene, &cam, size, lo, mid, false, WinWhat::Faces).len();
+        assert!(f_half < 6);
+        // an empty patch of screen far from both
+        assert!(window_pick(&scene, &cam, size, DVec2::new(1.0, 1.0), DVec2::new(5.0, 5.0), true, WinWhat::Bodies).is_empty());
     }
 }

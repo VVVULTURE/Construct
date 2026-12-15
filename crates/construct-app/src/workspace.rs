@@ -228,6 +228,14 @@ pub struct UiSettings {
     /// Shade bodies by their material's finish (metal, roughness, clear).
     pub finishes: bool,
     pub zebra: bool,
+    /// Selection filters (what a click or window may select) and priority: 0 faces and
+    /// edges, 1 whole bodies.
+    pub sel_bodies: bool,
+    pub sel_faces: bool,
+    pub sel_edges: bool,
+    pub sel_priority: u8,
+    /// Left-drag on empty space draws a selection window (else it orbits).
+    pub window_select: bool,
 }
 
 impl Default for UiSettings {
@@ -247,6 +255,11 @@ impl Default for UiSettings {
             visual_style: 0,
             finishes: true,
             zebra: false,
+            sel_bodies: true,
+            sel_faces: true,
+            sel_edges: true,
+            sel_priority: 0,
+            window_select: true,
         }
     }
 }
