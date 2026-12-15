@@ -223,6 +223,11 @@ pub struct UiSettings {
     /// Viewport background: 0 dark gradient, 1 light gradient, 2 flat.
     pub background: u8,
     pub icon_labels: bool,
+    /// Index into `gpu::Style::ALL`.
+    pub visual_style: u8,
+    /// Shade bodies by their material's finish (metal, roughness, clear).
+    pub finishes: bool,
+    pub zebra: bool,
 }
 
 impl Default for UiSettings {
@@ -239,6 +244,9 @@ impl Default for UiSettings {
             sketch_grid: true,
             background: 0,
             icon_labels: true,
+            visual_style: 0,
+            finishes: true,
+            zebra: false,
         }
     }
 }

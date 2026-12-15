@@ -99,7 +99,6 @@ pub struct App {
     viewport_rect: egui::Rect,
     draw: Arc<DrawData>,
     draw_key: u64,
-    show_edges: bool,
     show_grid: bool,
     show_sketches: bool,
     /// The right-click marking menu: where it opened.
@@ -164,6 +163,9 @@ pub struct Shot {
     pub sketch_tool: Option<String>,
     pub radial: Option<egui::Pos2>,
     pub space: Option<String>,
+    /// Visual style index and zebra stripes for the shot.
+    pub style: Option<u8>,
+    pub zebra: bool,
     pub requested: bool,
     pub image: std::sync::Arc<std::sync::Mutex<Option<std::sync::Arc<egui::ColorImage>>>>,
 }
@@ -210,7 +212,6 @@ impl App {
             viewport_rect: egui::Rect::NOTHING,
             draw: Arc::new(DrawData::default()),
             draw_key: 0,
-            show_edges: true,
             show_grid: true,
             show_sketches: true,
             radial: None,
@@ -1780,6 +1781,9 @@ impl App {
                 vp,
                 eye,
                 light,
+                style: crate::gpu::Style::from_u8(self.ui_cfg.visual_style),
+                zebra: self.ui_cfg.zebra,
+                finishes: self.ui_cfg.finishes,
             },
         ));
 
@@ -1935,6 +1939,7 @@ impl App {
         }
         self.extrude_handle(ui, &painter, rect, size);
         self.view_cube(ui, &painter, rect);
+        self.nav_bar(ui, rect);
         self.radial_menu(ui);
         if self.pick_sketch_plane {
             painter.text(
@@ -2044,6 +2049,89 @@ impl App {
 
     /// The view cube: the model's orientation as a labelled cube (click a face for that view,
     /// drag it to orbit), the home view above it, and the axis tripod at its corner.
+    /// Surface finish of a body for the viewport: from its physical material, else glossy
+    /// plastic.
+    fn body_finish(&self, id: BodyId) -> [f32; 3] {
+        let f = self
+            .doc
+            .body_materials
+            .get(&id)
+            .and_then(|m| construct_io::material_look(m))
+            .map(|(_, f)| f)
+            .unwrap_or_default();
+        [f.metal, f.roughness, f.transmission]
+    }
+
+    /// Visual style, material finishes and zebra choices. Returns true when one changed.
+    fn style_menu(&mut self, ui: &mut egui::Ui) -> bool {
+        let mut changed = false;
+        for (st, label) in crate::gpu::Style::ALL {
+            changed |= ui.radio_value(&mut self.ui_cfg.visual_style, st.index(), label).changed();
+        }
+        ui.separator();
+        changed |= ui
+            .checkbox(&mut self.ui_cfg.finishes, "Material finishes")
+            .on_hover_text("Shade metals, plastics and glass by their material, with studio reflections")
+            .changed();
+        changed |= ui
+            .checkbox(&mut self.ui_cfg.zebra, "Zebra stripes")
+            .on_hover_text("Reflection stripes: they kink where faces meet without tangency and jump where curvature jumps")
+            .changed();
+        changed
+    }
+
+    /// Fusion's navigation bar: a strip at the bottom of the viewport with view and display
+    /// controls.
+    fn nav_bar(&mut self, ui: &mut egui::Ui, rect: egui::Rect) {
+        let items: [(&str, &str, bool); 6] = [
+            ("fit", "Fit all (F)", false),
+            ("nav_home", "Home view", false),
+            ("nav_ortho", if self.cam.ortho { "Orthographic: click for perspective" } else { "Perspective: click for orthographic" }, self.cam.ortho),
+            ("nav_style", "Display settings: visual style, finishes, zebra", false),
+            ("zebra", "Zebra analysis", self.ui_cfg.zebra),
+            ("grid", "Ground grid", self.show_grid),
+        ];
+        let w = items.len() as f32 * 34.0 + 14.0;
+        let bar = egui::Rect::from_center_size(rect.center_bottom() + egui::vec2(0.0, -26.0), egui::vec2(w, 34.0));
+        let p = ui.painter_at(rect);
+        p.rect_filled(bar, 8.0, Color32::from_rgba_unmultiplied(30, 33, 40, 228));
+        p.rect_stroke(bar, 8.0, egui::Stroke::new(1.0, Color32::from_rgb(70, 76, 88)), egui::StrokeKind::Inside);
+        let mut save = false;
+        for (i, (icon, tip, on)) in items.iter().enumerate() {
+            let r = egui::Rect::from_min_size(bar.min + egui::vec2(7.0 + i as f32 * 34.0, 3.0), egui::vec2(28.0, 28.0));
+            let resp = ui.interact(r, ui.scope_id().with(("nav", i)), egui::Sense::click()).on_hover_text(*tip);
+            if *on {
+                p.rect_filled(r, 5.0, Color32::from_rgb(0, 92, 160));
+            } else if resp.hovered() {
+                p.rect_filled(r, 5.0, Color32::from_rgb(56, 61, 72));
+            }
+            crate::icons::paint(&p, r.shrink(4.0), icon);
+            if i == 3 {
+                egui::Popup::menu(&resp).show(|ui| {
+                    ui.set_min_width(220.0);
+                    ui.label(RichText::new("Visual style").strong());
+                    save |= self.style_menu(ui);
+                });
+            }
+            if resp.clicked() {
+                match i {
+                    0 => self.fit(),
+                    1 => self.cam.set_view(View::Iso),
+                    2 => self.cam.ortho = !self.cam.ortho,
+                    4 => {
+                        self.ui_cfg.zebra = !self.ui_cfg.zebra;
+                        save = true;
+                    }
+                    5 => self.show_grid = !self.show_grid,
+                    _ => {}
+                }
+            }
+        }
+        if save {
+            self.save_ui();
+        }
+    }
+
     fn view_cube(&mut self, ui: &mut egui::Ui, painter: &egui::Painter, rect: egui::Rect) {
         let c = rect.right_top() + egui::vec2(-62.0, 66.0);
         let half = 26.0f32;
@@ -2192,7 +2280,7 @@ impl App {
             "{:?}{:?}{}{}{}{}{:?}{:?}",
             self.sel,
             self.hover,
-            self.show_edges,
+            self.ui_cfg.visual_style,
             self.show_grid,
             self.overhang_view,
             self.overhang_deg,
@@ -2244,6 +2332,7 @@ impl App {
                     .collect();
                 let m = &b.mesh;
                 let normals = face_normals(m);
+                let fin = self.body_finish(b.id);
                 for (ti, t) in m.indices.chunks_exact(3).enumerate() {
                     let fi = m.tri_face.get(ti).copied().unwrap_or(0) as usize;
                     let mut col = face_col.get(fi).copied().unwrap_or(base);
@@ -2264,27 +2353,28 @@ impl App {
                             pos: m.positions[*k as usize],
                             nrm: normals[ti * 3 + j],
                             col,
+                            fin,
                         });
                     }
                 }
-                if self.show_edges {
+                if crate::gpu::Style::from_u8(self.ui_cfg.visual_style).edges() {
                     for (ei, (_, pts)) in m.edges.iter().enumerate() {
                         let col = if self.sel_matches_edge(b.id, &b.edge_names[ei]) {
                             SEL
                         } else if hover_edge == Some((bi, ei)) {
                             HOVER
                         } else {
-                            [0.08, 0.08, 0.1]
+                            if self.ui_cfg.visual_style == crate::gpu::Style::Wireframe.index() { [0.78, 0.82, 0.88] } else { [0.08, 0.08, 0.1] }
                         };
                         for w in pts.windows(2) {
-                            dd.lines.push(Vtx {
+                            dd.edges.push(Vtx {
                                 pos: w[0],
-                                nrm: [0.0; 3],
+                                nrm: [0.0; 3], fin: crate::gpu::NO_FINISH,
                                 col,
                             });
-                            dd.lines.push(Vtx {
+                            dd.edges.push(Vtx {
                                 pos: w[1],
-                                nrm: [0.0; 3],
+                                nrm: [0.0; 3], fin: crate::gpu::NO_FINISH,
                                 col,
                             });
                         }
@@ -2302,12 +2392,12 @@ impl App {
                         for w in pl.windows(2) {
                             dd.xray_lines.push(Vtx {
                                 pos: [w[0][0] as f32, w[0][1] as f32, z],
-                                nrm: [0.0; 3],
+                                nrm: [0.0; 3], fin: crate::gpu::NO_FINISH,
                                 col: [1.0, 0.85, 0.2],
                             });
                             dd.xray_lines.push(Vtx {
                                 pos: [w[1][0] as f32, w[1][1] as f32, z],
-                                nrm: [0.0; 3],
+                                nrm: [0.0; 3], fin: crate::gpu::NO_FINISH,
                                 col: [1.0, 0.85, 0.2],
                             });
                         }
@@ -2325,7 +2415,7 @@ impl App {
                     if p.kind == construct_slice::cam::MoveKind::Drill {
                         let c = p.pts[0];
                         for z in [p.z, tp.stock_max.z + 2.0] {
-                            dd.lines.push(Vtx { pos: [c.x as f32, c.y as f32, z as f32], nrm: [0.0; 3], col });
+                            dd.lines.push(Vtx { pos: [c.x as f32, c.y as f32, z as f32], nrm: [0.0; 3], fin: crate::gpu::NO_FINISH, col });
                         }
                         continue;
                     }
@@ -2333,7 +2423,7 @@ impl App {
                     let segs = if p.closed { n } else { n.saturating_sub(1) };
                     for i in 0..segs {
                         for q in [p.pts[i], p.pts[(i + 1) % n]] {
-                            dd.lines.push(Vtx { pos: [q.x as f32, q.y as f32, p.z as f32], nrm: [0.0; 3], col });
+                            dd.lines.push(Vtx { pos: [q.x as f32, q.y as f32, p.z as f32], nrm: [0.0; 3], fin: crate::gpu::NO_FINISH, col });
                         }
                     }
                 }
@@ -2359,7 +2449,7 @@ impl App {
                     let c = r.element_centre(e).as_vec3();
                     for ax in [glam::Vec3::X, glam::Vec3::Y, glam::Vec3::Z] {
                         for p in [c - ax * k, c + ax * k] {
-                            dd.lines.push(Vtx { pos: p.to_array(), nrm: [0.0; 3], col });
+                            dd.lines.push(Vtx { pos: p.to_array(), nrm: [0.0; 3], fin: crate::gpu::NO_FINISH, col });
                         }
                     }
                 }
@@ -2388,7 +2478,7 @@ impl App {
                     let c = r.node_position(n).as_vec3();
                     for ax in [glam::Vec3::X, glam::Vec3::Y, glam::Vec3::Z] {
                         for p in [c - ax * k, c + ax * k] {
-                            dd.lines.push(Vtx { pos: p.to_array(), nrm: [0.0; 3], col });
+                            dd.lines.push(Vtx { pos: p.to_array(), nrm: [0.0; 3], fin: crate::gpu::NO_FINISH, col });
                         }
                     }
                 }
@@ -2396,13 +2486,13 @@ impl App {
             // joints: a short axis line at each joint origin
             for (o, d) in s.joints.values() {
                 for p in [*o - *d * 8.0, *o + *d * 8.0] {
-                    dd.lines.push(Vtx { pos: p.as_vec3().to_array(), nrm: [0.0; 3], col: [0.95, 0.85, 0.2] });
+                    dd.lines.push(Vtx { pos: p.as_vec3().to_array(), nrm: [0.0; 3], fin: crate::gpu::NO_FINISH, col: [0.95, 0.85, 0.2] });
                 }
             }
             // construction axes
             for (o, d) in s.axes.values() {
                 for p in [*o - *d * 60.0, *o + *d * 60.0] {
-                    dd.lines.push(Vtx { pos: p.as_vec3().to_array(), nrm: [0.0; 3], col: [0.3, 0.8, 0.9] });
+                    dd.lines.push(Vtx { pos: p.as_vec3().to_array(), nrm: [0.0; 3], fin: crate::gpu::NO_FINISH, col: [0.3, 0.8, 0.9] });
                 }
             }
             // construction planes
@@ -2418,7 +2508,7 @@ impl App {
                     for p in [c[i], c[(i + 1) % 4]] {
                         dd.lines.push(Vtx {
                             pos: p.as_vec3().to_array(),
-                            nrm: [0.0; 3],
+                            nrm: [0.0; 3], fin: crate::gpu::NO_FINISH,
                             col: [0.9, 0.7, 0.3],
                         });
                     }
@@ -2438,22 +2528,22 @@ impl App {
                 let g = [0.27f32, 0.28, 0.32];
                 dd.lines.push(Vtx {
                     pos: [(cx + o) as f32, (cy - ext) as f32, 0.0],
-                    nrm: [0.0; 3],
+                    nrm: [0.0; 3], fin: crate::gpu::NO_FINISH,
                     col: g,
                 });
                 dd.lines.push(Vtx {
                     pos: [(cx + o) as f32, (cy + ext) as f32, 0.0],
-                    nrm: [0.0; 3],
+                    nrm: [0.0; 3], fin: crate::gpu::NO_FINISH,
                     col: g,
                 });
                 dd.lines.push(Vtx {
                     pos: [(cx - ext) as f32, (cy + o) as f32, 0.0],
-                    nrm: [0.0; 3],
+                    nrm: [0.0; 3], fin: crate::gpu::NO_FINISH,
                     col: g,
                 });
                 dd.lines.push(Vtx {
                     pos: [(cx + ext) as f32, (cy + o) as f32, 0.0],
-                    nrm: [0.0; 3],
+                    nrm: [0.0; 3], fin: crate::gpu::NO_FINISH,
                     col: g,
                 });
             }
@@ -2465,12 +2555,12 @@ impl App {
             ] {
                 dd.lines.push(Vtx {
                     pos: a,
-                    nrm: [0.0; 3],
+                    nrm: [0.0; 3], fin: crate::gpu::NO_FINISH,
                     col,
                 });
                 dd.lines.push(Vtx {
                     pos: b,
-                    nrm: [0.0; 3],
+                    nrm: [0.0; 3], fin: crate::gpu::NO_FINISH,
                     col,
                 });
             }
@@ -5236,7 +5326,7 @@ impl App {
                 save |= ui.selectable_value(&mut self.ui_cfg.background, i as u8, *l).changed();
             }
         });
-        ui.checkbox(&mut self.show_edges, "Edges");
+        save |= self.style_menu(ui);
         ui.checkbox(&mut self.show_grid, "Ground grid");
         ui.checkbox(&mut self.show_sketches, "Sketches");
         ui.checkbox(&mut self.cam.ortho, "Orthographic camera");
@@ -5562,7 +5652,11 @@ impl App {
                     ui.close();
                 }
                 ui.checkbox(&mut self.cam.ortho, "Orthographic");
-                ui.checkbox(&mut self.show_edges, "Edges");
+                ui.menu_button("Visual style", |ui| {
+                    if self.style_menu(ui) {
+                        self.save_ui();
+                    }
+                });
                 ui.checkbox(&mut self.show_grid, "Grid");
                 ui.checkbox(&mut self.show_sketches, "Sketches");
             });
@@ -6073,6 +6167,12 @@ impl App {
                 let _ = make;
             }
             let shot = self.shot.as_mut().unwrap();
+            if let Some(st) = shot.style.take() {
+                self.ui_cfg.visual_style = st;
+            }
+            if shot.zebra {
+                self.ui_cfg.zebra = true;
+            }
             if let Some(sp) = shot.space.take() {
                 // "mill" opens Manufacture on its subtractive tab
                 let key = if sp == "mill" { "manufacture" } else { sp.as_str() };
@@ -6607,5 +6707,42 @@ impl CamLib {
             Some(p) => construct_slice::tools::save_library(p, &self.tools),
             None => Err("no settings folder".into()),
         }
+    }
+}
+
+#[cfg(test)]
+mod shading_tests {
+    use super::*;
+
+    /// A flat cap fanned from a rim vertex that the kernel's welded mesh gave the side
+    /// face's (horizontal) normal: the cap's corners must come out vertical, the side's keep
+    /// their analytic normal.
+    #[test]
+    fn corner_normals_do_not_smooth_across_faces() {
+        let mut m = construct_geom::BodyMesh::default();
+        // vertex 0..2 on the cap (z = 1), 3 below vertex 1 on the side
+        m.positions = vec![[0.0, 0.0, 1.0], [1.0, 0.0, 1.0], [0.0, 1.0, 1.0], [1.0, 0.0, 0.0]];
+        m.normals = vec![[0.0, 0.0, 1.0], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]];
+        // cap triangle (face 0), side triangle (face 1) sharing vertex 1
+        m.indices = vec![0, 1, 2, 1, 3, 2];
+        m.tri_face = vec![0, 1];
+        m.faces = vec![10, 11];
+        let n = face_normals(&m);
+        assert_eq!(n.len(), 6);
+        // the cap's corner at vertex 1 is vertical now, not the side's normal
+        assert!((n[1][2] - 1.0).abs() < 1e-6, "{:?}", n[1]);
+        assert!((n[0][2] - 1.0).abs() < 1e-6 && (n[2][2] - 1.0).abs() < 1e-6);
+        // the side triangle's vertex 3 keeps the kernel normal (it agrees with its face
+        // within the crease limit or is replaced by the face's own normal, never the cap's)
+        assert!(n[4][2].abs() < 0.9, "{:?}", n[4]);
+    }
+
+    #[test]
+    fn visual_styles_round_trip_and_wireframe_has_edges() {
+        for (s, _) in crate::gpu::Style::ALL {
+            assert_eq!(crate::gpu::Style::from_u8(s.index()), s);
+        }
+        assert_eq!(crate::gpu::Style::from_u8(200), crate::gpu::Style::ShadedEdges);
+        assert!(crate::gpu::Style::Wireframe.edges() && !crate::gpu::Style::Shaded.edges());
     }
 }

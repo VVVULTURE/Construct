@@ -39,6 +39,8 @@ fn main() -> eframe::Result {
             Some(egui::pos2(x.parse().ok()?, y.parse().ok()?))
         }),
         space: flag("--workspace"),
+        style: flag("--style").and_then(|v| v.parse().ok()),
+        zebra: args.iter().any(|a| a == "--zebra"),
         requested: false,
         image: Default::default(),
     });

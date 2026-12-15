@@ -14,6 +14,38 @@ pub struct Vtx {
     pub pos: [f32; 3],
     pub nrm: [f32; 3],
     pub col: [f32; 3],
+    /// Surface finish: metalness, roughness, clearness (0..1 each).
+    pub fin: [f32; 3],
+}
+
+/// A plain matte-plastic finish for lines and overlays.
+pub const NO_FINISH: [f32; 3] = [0.0, 0.5, 0.0];
+
+/// How the viewport draws bodies (Fusion's visual styles).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Style {
+    ShadedEdges,
+    Shaded,
+    ShadedHidden,
+    Wireframe,
+}
+
+impl Style {
+    pub const ALL: [(Style, &'static str); 4] = [
+        (Style::ShadedEdges, "Shaded with visible edges"),
+        (Style::Shaded, "Shaded"),
+        (Style::ShadedHidden, "Shaded with hidden edges"),
+        (Style::Wireframe, "Wireframe"),
+    ];
+    pub fn from_u8(v: u8) -> Style {
+        Style::ALL.get(v as usize).map(|s| s.0).unwrap_or(Style::ShadedEdges)
+    }
+    pub fn index(self) -> u8 {
+        Style::ALL.iter().position(|s| s.0 == self).unwrap_or(0) as u8
+    }
+    pub fn edges(self) -> bool {
+        self != Style::Shaded
+    }
 }
 
 /// Geometry to draw; replaced wholesale when the scene, colours or selection change.
@@ -22,6 +54,8 @@ pub struct DrawData {
     pub rev: u64,
     pub tris: Vec<Vtx>,
     pub lines: Vec<Vtx>,
+    /// Body edges: drawn like lines, and dashed where hidden in that visual style.
+    pub edges: Vec<Vtx>,
     /// Lines drawn without depth test (overlays such as section curves).
     pub xray_lines: Vec<Vtx>,
 }
@@ -32,6 +66,8 @@ struct Uniforms {
     vp: [[f32; 4]; 4],
     eye: [f32; 4],
     light: [f32; 4],
+    /// x: zebra stripes, y: material finishes, z: stripe count, w: unused
+    mode: [f32; 4],
 }
 
 struct Buf {
@@ -43,44 +79,95 @@ pub struct Resources {
     tri: wgpu::RenderPipeline,
     line: wgpu::RenderPipeline,
     xray: wgpu::RenderPipeline,
+    hidden: wgpu::RenderPipeline,
     ubuf: wgpu::Buffer,
     bind: wgpu::BindGroup,
     rev: u64,
     tris: Option<Buf>,
     lines: Option<Buf>,
+    edges: Option<Buf>,
     xlines: Option<Buf>,
 }
 
 const SHADER: &str = r#"
-struct U { vp: mat4x4<f32>, eye: vec4<f32>, light: vec4<f32>, };
+struct U { vp: mat4x4<f32>, eye: vec4<f32>, light: vec4<f32>, mode: vec4<f32>, };
 @group(0) @binding(0) var<uniform> u: U;
 struct VO {
     @builtin(position) pos: vec4<f32>,
     @location(0) n: vec3<f32>,
     @location(1) c: vec3<f32>,
     @location(2) w: vec3<f32>,
+    @location(3) f: vec3<f32>,
 };
-@vertex fn vs(@location(0) p: vec3<f32>, @location(1) n: vec3<f32>, @location(2) c: vec3<f32>) -> VO {
+@vertex fn vs(@location(0) p: vec3<f32>, @location(1) n: vec3<f32>, @location(2) c: vec3<f32>, @location(3) f: vec3<f32>) -> VO {
     var o: VO;
     o.pos = u.vp * vec4<f32>(p, 1.0);
-    o.n = n; o.c = c; o.w = p;
+    o.n = n; o.c = c; o.w = p; o.f = f;
     return o;
+}
+// A soft studio environment: bright overhead softbox, grey walls, dark floor.
+fn env(r: vec3<f32>) -> vec3<f32> {
+    let up = r.z;
+    let floor = vec3<f32>(0.22, 0.22, 0.23);
+    let wall = vec3<f32>(0.55, 0.57, 0.61);
+    let top = vec3<f32>(0.95, 0.96, 0.98);
+    var c = mix(floor, wall, smoothstep(-0.25, 0.05, up));
+    c = mix(c, top, smoothstep(0.35, 0.85, up));
+    // a horizon strip light, which gives curved metal its tell-tale streak
+    c += vec3<f32>(0.55) * smoothstep(0.07, 0.0, abs(up - 0.12));
+    return c;
 }
 @fragment fn fs_tri(v: VO) -> @location(0) vec4<f32> {
     var n = normalize(v.n);
     let vd = normalize(u.eye.xyz - v.w);
     if (dot(n, vd) < 0.0) { n = -n; }
+    let r = reflect(-vd, n);
+    if (u.mode.x > 0.5) {
+        // zebra: stripes of the reflected direction, so their flow shows curvature and
+        // their breaks show where faces meet without tangency or curvature continuity
+        // tubes of light along world X: the stripe is the reflected ray's angle about X
+        let t = atan2(r.z, r.y) * u.mode.z / 3.14159;
+        let w = max(fwidth(t), 1e-4);
+        let s = clamp(sin(t * 3.14159) / (w * 3.14159 * 1.5) * 0.5 + 0.5, 0.0, 1.0);
+        let z = mix(vec3<f32>(0.06), vec3<f32>(0.96), s);
+        return vec4<f32>(z, 1.0);
+    }
     let l = normalize(u.light.xyz);
     let key = max(dot(n, l), 0.0);
     let head = max(dot(n, vd), 0.0);
     let h = normalize(l + vd);
-    let spec = pow(max(dot(n, h), 0.0), 48.0) * 0.25;
     let sky = 0.5 + 0.5 * n.z;
-    let col = v.c * (0.18 + 0.12 * sky + 0.45 * head + 0.30 * key) + vec3<f32>(spec);
+    if (u.mode.y < 0.5) {
+        let spec = pow(max(dot(n, h), 0.0), 48.0) * 0.25;
+        let col = v.c * (0.18 + 0.12 * sky + 0.45 * head + 0.30 * key) + vec3<f32>(spec);
+        return vec4<f32>(col, 1.0);
+    }
+    let metal = v.f.x;
+    let rough = clamp(v.f.y, 0.03, 1.0);
+    let clear = v.f.z;
+    let diffuse = v.c * (0.16 + 0.12 * sky + 0.42 * head + 0.30 * key);
+    let f0 = mix(vec3<f32>(0.04), v.c, metal);
+    let fres = f0 + (vec3<f32>(1.0) - f0) * pow(1.0 - head, 5.0);
+    // rough surfaces see a blurred environment: lean toward the normal's view of it
+    let blur = mix(env(r), env(n) * 0.8 + vec3<f32>(0.08), rough * rough);
+    let refl = blur * fres * (1.0 - 0.6 * rough);
+    let shin = mix(400.0, 8.0, rough);
+    let spec = pow(max(dot(n, h), 0.0), shin) * (1.0 - rough) * 0.9;
+    // metals have no diffuse, but a real studio lights them from every side
+    let metal_fill = v.c * metal * (0.22 + 0.25 * key + 0.15 * head);
+    var col = diffuse * (1.0 - metal) + metal_fill + refl + vec3<f32>(spec) * mix(vec3<f32>(1.0), v.c, metal);
+    // clear materials: a darker, cooler body with stronger edge reflection
+    col = mix(col, v.c * 0.25 + env(r) * (0.15 + 0.85 * pow(1.0 - head, 3.0)) + vec3<f32>(spec), clear);
     return vec4<f32>(col, 1.0);
 }
 @fragment fn fs_line(v: VO) -> @location(0) vec4<f32> {
     return vec4<f32>(v.c, 1.0);
+}
+@fragment fn fs_hidden(v: VO) -> @location(0) vec4<f32> {
+    // hidden edges: dashed by screen position, faded toward grey
+    let d = fract((v.pos.x + v.pos.y) / 9.0);
+    if (d > 0.55) { discard; }
+    return vec4<f32>(mix(v.c, vec3<f32>(0.55, 0.58, 0.64), 0.75), 1.0);
 }
 "#;
 
@@ -122,7 +209,7 @@ pub fn init(rs: &egui_wgpu::RenderState) {
         bind_group_layouts: &[Some(&bgl)],
         immediate_size: 0,
     });
-    let attrs = wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Float32x3];
+    let attrs = wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Float32x3, 3 => Float32x3];
     let vbl = [Some(wgpu::VertexBufferLayout {
         array_stride: std::mem::size_of::<Vtx>() as u64,
         step_mode: wgpu::VertexStepMode::Vertex,
@@ -197,15 +284,24 @@ pub fn init(rs: &egui_wgpu::RenderState) {
         wgpu::CompareFunction::Always,
         Default::default(),
     );
+    let hidden = make(
+        wgpu::PrimitiveTopology::LineList,
+        "fs_hidden",
+        false,
+        wgpu::CompareFunction::Greater,
+        Default::default(),
+    );
     rs.renderer.write().callback_resources.insert(Resources {
         tri,
         line,
         xray,
+        hidden,
         ubuf,
         bind,
         rev: u64::MAX,
         tris: None,
         lines: None,
+        edges: None,
         xlines: None,
     });
 }
@@ -215,6 +311,9 @@ pub struct ViewportCallback {
     pub vp: glam::Mat4,
     pub eye: glam::Vec3,
     pub light: glam::Vec3,
+    pub style: Style,
+    pub zebra: bool,
+    pub finishes: bool,
 }
 
 fn upload(device: &wgpu::Device, v: &[Vtx]) -> Option<Buf> {
@@ -246,6 +345,7 @@ impl egui_wgpu::CallbackTrait for ViewportCallback {
         if r.rev != self.data.rev {
             r.tris = upload(device, &self.data.tris);
             r.lines = upload(device, &self.data.lines);
+            r.edges = upload(device, &self.data.edges);
             r.xlines = upload(device, &self.data.xray_lines);
             r.rev = self.data.rev;
         }
@@ -253,6 +353,12 @@ impl egui_wgpu::CallbackTrait for ViewportCallback {
             vp: self.vp.to_cols_array_2d(),
             eye: self.eye.extend(1.0).to_array(),
             light: self.light.extend(0.0).to_array(),
+            mode: [
+                if self.zebra { 1.0 } else { 0.0 },
+                if self.finishes { 1.0 } else { 0.0 },
+                14.0,
+                0.0,
+            ],
         };
         queue.write_buffer(&r.ubuf, 0, bytemuck::bytes_of(&u));
         vec![]
@@ -268,7 +374,9 @@ impl egui_wgpu::CallbackTrait for ViewportCallback {
             return;
         };
         pass.set_bind_group(0, &r.bind, &[]);
-        if let Some(b) = &r.tris {
+        if let Some(b) = &r.tris
+            && self.style != Style::Wireframe
+        {
             pass.set_pipeline(&r.tri);
             pass.set_vertex_buffer(0, b.buf.slice(..));
             pass.draw(0..b.n, 0..1);
@@ -277,6 +385,15 @@ impl egui_wgpu::CallbackTrait for ViewportCallback {
             pass.set_pipeline(&r.line);
             pass.set_vertex_buffer(0, b.buf.slice(..));
             pass.draw(0..b.n, 0..1);
+        }
+        if let Some(b) = &r.edges {
+            pass.set_pipeline(&r.line);
+            pass.set_vertex_buffer(0, b.buf.slice(..));
+            pass.draw(0..b.n, 0..1);
+            if self.style == Style::ShadedHidden {
+                pass.set_pipeline(&r.hidden);
+                pass.draw(0..b.n, 0..1);
+            }
         }
         if let Some(b) = &r.xlines {
             pass.set_pipeline(&r.xray);

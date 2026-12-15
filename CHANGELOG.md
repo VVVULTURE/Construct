@@ -29,6 +29,7 @@ Every push to `main` publishes a GitHub Release, versioned `<crate version>.<bui
 * Sketch dimensions drawn like a drawing: extension and dimension lines with arrows, radius/diameter leaders, angle arcs, and named values shown with their result ("leg = 40 mm"); constraints as small badges.
 * Browser icons with eye toggles.
 * Sketch splines and ellipses: Spline (click fit points; click the last point again or press Enter to finish, click the first point to close) and Ellipse (centre, major radius, minor radius). Both are exact curves in the kernel, so they extrude, revolve, cut and sweep like lines and arcs.
+* Navigation bar at the bottom of the viewport (fit, home, perspective/orthographic, display settings, zebra, grid) and Fusion's visual styles: shaded with visible edges, shaded, shaded with hidden edges (dashed), wireframe. Bodies shade by their material's finish (metal, plastic, glass) with studio reflections, and zebra stripes show surface continuity. Choices are saved.
 * Flat faces now shade flat: the caps of cylinders and other faces bordered by curved faces no longer show a fan of false shading.
 * Sketch snapping reaches the model too: corners, edge midpoints and edges lying in the sketch plane, with alignment to model corners.
 * Right-click marking menu around the pointer (repeat the last command, sketch, extrude, fillet, press pull, move, measure, fit).
