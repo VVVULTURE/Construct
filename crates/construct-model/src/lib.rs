@@ -587,6 +587,14 @@ pub enum FeatureKind {
         plane: PlaneRef,
         join: bool,
     },
+    /// Surface Extend: grows a surface body's faces past free edges by `distance` along the
+    /// surface; `natural` continues each surface as itself, else it runs on along its tangent.
+    Extend {
+        edges: Vec<EdgeRef>,
+        distance: String,
+        #[serde(default)]
+        natural: bool,
+    },
     Pattern {
         bodies: Vec<BodyId>,
         kind: PatternKind,
@@ -932,6 +940,7 @@ impl FeatureKind {
             FeatureKind::Revolve { .. } => "Revolve",
             FeatureKind::Fillet { .. } => "Fillet",
             FeatureKind::Chamfer { .. } => "Chamfer",
+            FeatureKind::Extend { .. } => "Extend",
             FeatureKind::Shell { .. } => "Shell",
             FeatureKind::Combine { .. } => "Combine",
             FeatureKind::Move { .. } => "Move",
@@ -1090,6 +1099,7 @@ impl FeatureKind {
                     v.push(radius_end);
                 }
             }
+            FeatureKind::Extend { distance, .. } => v.push(distance),
             FeatureKind::Chamfer { distance, second, .. } => {
                 v.push(distance);
                 if !second.trim().is_empty() {
@@ -1208,7 +1218,7 @@ impl FeatureKind {
                 axis(a, &mut d);
                 d.extend(targets.iter().map(|b| b.0));
             }
-            FeatureKind::Fillet { edges, .. } | FeatureKind::Chamfer { edges, .. } => {
+            FeatureKind::Fillet { edges, .. } | FeatureKind::Chamfer { edges, .. } | FeatureKind::Extend { edges, .. } => {
                 d.extend(edges.iter().map(|e| e.body.0))
             }
             FeatureKind::Shell {

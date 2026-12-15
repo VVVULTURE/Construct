@@ -1211,6 +1211,30 @@ impl Engine {
                     st.bodies.insert(bid, BodyState { h: out.body, names });
                 }
             }
+            FeatureKind::Extend { edges, distance, natural } => {
+                let d = Self::len(ev, distance)?;
+                if !(d > 0.0) {
+                    return Err("the extension must be positive".into());
+                }
+                if edges.is_empty() {
+                    return Err("no edges selected".into());
+                }
+                let mut by_body: BTreeMap<BodyId, Vec<EdgeH>> = BTreeMap::new();
+                for e in edges {
+                    let h = self.edge(st, e, status)?;
+                    by_body.entry(e.body).or_default().push(h);
+                }
+                for (bid, hs) in by_body {
+                    let b = st.bodies[&bid].clone();
+                    if !self.kernel.is_sheet(b.h) {
+                        return Err(format!("body {bid} is a solid: Extend grows surface bodies (use Press Pull on a solid)"));
+                    }
+                    let out = self.kernel.extend(b.h, &hs, d, *natural).map_err(ke)?;
+                    status.warnings.extend(out.warnings.iter().cloned());
+                    let names = self.name(fid, &out, vec![&b.names])?;
+                    st.bodies.insert(bid, BodyState { h: out.body, names });
+                }
+            }
             FeatureKind::Shell {
                 body,
                 open_faces,

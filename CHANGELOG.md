@@ -32,6 +32,8 @@ Every push to `main` publishes a GitHub Release, versioned `<crate version>.<bui
 * Navigation bar at the bottom of the viewport (fit, home, perspective/orthographic, display settings, zebra, grid) and Fusion's visual styles: shaded with visible edges, shaded, shaded with hidden edges (dashed), wireframe. Bodies shade by their material's finish (metal, plastic, glass) with studio reflections, and zebra stripes show surface continuity. Choices are saved.
 * Window and crossing selection: left-drag on empty space draws a box (right: items wholly inside, left: anything touched). A SELECT dropdown on the toolbar sets body or face/edge priority, filters, and whether left-drag selects or orbits.
 * Chamfer types (equal, two distances, distance and angle, with Flip) and variable-radius fillets (start and end radius) in the Fillet and Chamfer dialogs.
+* Surface Extend (SURFACE > MODIFY): grow a surface past its free edges, Natural or Tangent.
+* Toolbar groups with nothing pinned keep their title in line.
 * INSPECT gains Zebra Analysis, Draft Analysis and Curvature Map Analysis, each shading the bodies in the viewport with a settings and colour-key panel.
 * Pattern on Path, plus separate Rectangular Pattern and Circular Pattern commands in CREATE (as in Fusion); the Pattern dialog's type switch now has Linear, Circular and Path.
 * Non-uniform scale: the Scale dialog's Non-uniform type scales bodies by separate X, Y and Z factors (circles become ellipses).

@@ -521,6 +521,12 @@ pub trait KernelSession: Send {
     fn fill(&mut self, _body_edges: &[(BodyH, EdgeH)], _tangent: bool) -> KResult<OpOut> {
         Err(KernelError::Unsupported("boundary patch".into()))
     }
+    /// A sheet's faces grown past the given free (boundary) edges by `length`, along the
+    /// surface: `natural` continues each surface as itself (a cylinder stays a cylinder);
+    /// otherwise it runs on straight along its tangent (G1 at the old edge).
+    fn extend(&mut self, _body: BodyH, _edges: &[EdgeH], _length: f64, _natural: bool) -> KResult<OpOut> {
+        Err(KernelError::Unsupported("extend".into()))
+    }
     /// Each face of the body as a body of its own.
     fn unstitch(&mut self, _body: BodyH) -> KResult<Vec<OpOut>> {
         Err(KernelError::Unsupported("unstitch".into()))

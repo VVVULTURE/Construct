@@ -2121,3 +2121,65 @@ fn pattern_along_a_path() {
     }
     assert!(engine().recompute(&d2).errors() > 0);
 }
+
+/// Surface Extend: a flat strip grown past its top edge; a quarter-cylinder sheet grown
+/// naturally round the circle past its straight edge, and along its tangent past its top arc
+/// (straight up the rulings); a tangent extension across the curved direction is refused
+/// with a clear message rather than approximated.
+#[test]
+fn surface_extend_natural_and_tangent() {
+    let edges_where = |s: &engine::Scene, id: BodyId, keep: &dyn Fn(&[[f32; 3]]) -> bool| -> Vec<EdgeRef> {
+        let b = s.body(id).unwrap();
+        b.mesh.edges.iter().zip(&b.edge_names).filter(|((_, pts), _)| keep(pts)).map(|(_, n)| EdgeRef { body: id, name: n.clone(), hint: None }).collect()
+    };
+    let mut doc = Document::new("extend");
+    let mut h = History::new();
+    // a 30 x 10 strip standing on the x axis
+    let mut l = Sketch2d::default();
+    l.add_line_xy([0.0, 0.0], [30.0, 0.0]);
+    let sk = sketch_on(&mut doc, &mut h, PlaneRef::Origin(OriginPlane::XY), l);
+    let strip = add(&mut doc, &mut h, FeatureKind::SurfaceExtrude { sketch: sk, curves: vec![], distance: "10".into(), symmetric: false });
+    // a quarter cylinder r 10, 20 tall, from (110,0) round to (100,10)
+    let mut a = Sketch2d::default();
+    a.add_arc([100.0, 0.0], 10.0, 0.0, std::f64::consts::FRAC_PI_2);
+    let ska = sketch_on(&mut doc, &mut h, PlaneRef::Origin(OriginPlane::XY), a);
+    let q1 = add(&mut doc, &mut h, FeatureKind::SurfaceExtrude { sketch: ska, curves: vec![], distance: "20".into(), symmetric: false });
+    let q2 = add(&mut doc, &mut h, FeatureKind::SurfaceExtrude { sketch: ska, curves: vec![], distance: "20".into(), symmetric: false });
+    let mut eng = engine();
+    let s = eng.recompute(&doc);
+    assert_eq!(s.errors(), 0, "{:?}", s.status);
+    let top = edges_where(&s, BodyId(strip, 0), &|p| p.iter().all(|p| (p[2] - 10.0).abs() < 1e-4));
+    let side = edges_where(&s, BodyId(q1, 0), &|p| p.iter().all(|p| (p[0] - 100.0).abs() < 1e-3 && (p[1] - 10.0).abs() < 1e-3));
+    let arc_top = edges_where(&s, BodyId(q2, 0), &|p| p.iter().all(|p| (p[2] - 20.0).abs() < 1e-4));
+    assert_eq!((top.len(), side.len(), arc_top.len()), (1, 1, 1));
+    add(&mut doc, &mut h, FeatureKind::Extend { edges: top, distance: "5".into(), natural: true });
+    add(&mut doc, &mut h, FeatureKind::Extend { edges: side.clone(), distance: "5".into(), natural: true });
+    add(&mut doc, &mut h, FeatureKind::Extend { edges: arc_top, distance: "5".into(), natural: false });
+    let s = eng.recompute(&doc);
+    assert_eq!(s.errors(), 0, "{:?}", s.status);
+    assert!((sheet_area(&s, BodyId(strip, 0)) - 450.0).abs() < 1e-6, "{}", sheet_area(&s, BodyId(strip, 0)));
+    let quarter = 0.5 * PI * 10.0 * 20.0;
+    // round the circle: 5 of arc length over the 20 height
+    let a1 = sheet_area(&s, BodyId(q1, 0));
+    assert!((a1 - (quarter + 100.0)).abs() < 1e-6 * quarter, "{a1}");
+    // up the rulings: the quarter arc's length times 5
+    let a2 = sheet_area(&s, BodyId(q2, 0));
+    assert!((a2 - quarter * 25.0 / 20.0).abs() < 1e-6 * quarter, "{a2}");
+    // the natural extension stays on the circle: x reaches 100 - 10 sin(0.5 rad), y stays <= 10
+    let m = &s.body(BodyId(q1, 0)).unwrap().mesh;
+    let lo_x = m.positions.iter().map(|p| p[0] as f64).fold(f64::MAX, f64::min);
+    let hi_y = m.positions.iter().map(|p| p[1] as f64).fold(f64::MIN, f64::max);
+    assert!((lo_x - (100.0 - 10.0 * 0.5f64.sin())).abs() < 1e-3 && hi_y < 10.0 + 1e-3, "{lo_x} {hi_y}");
+    let hi_z = s.body(BodyId(q2, 0)).unwrap().mesh.positions.iter().map(|p| p[2] as f64).fold(f64::MIN, f64::max);
+    assert!((hi_z - 25.0).abs() < 1e-4, "{hi_z}");
+    // tangent across the curved direction: refused, saying why
+    let mut d2 = doc.clone();
+    add(&mut d2, &mut h, FeatureKind::Extend { edges: side, distance: "5".into(), natural: false });
+    let s2 = engine().recompute(&d2);
+    let msg = format!("{:?}", s2.status);
+    assert!(s2.errors() > 0 && msg.contains("use Natural"), "{msg}");
+    // a solid's edge is refused
+    let b = add(&mut doc, &mut h, bx("10", "10", "10", ["0", "50", "0"]));
+    add(&mut doc, &mut h, FeatureKind::Extend { edges: vec![EdgeRef { body: BodyId(b, 0), name: format!("{b}:+z&{b}:-y"), hint: None }], distance: "5".into(), natural: true });
+    assert!(eng.recompute(&doc).errors() > 0);
+}

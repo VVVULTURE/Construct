@@ -995,6 +995,7 @@ impl App {
             },
             "stitch" => self.open_dialog(FeatureKind::Stitch { bodies: self.sel_bodies(), tolerance: "0.01 mm".into() }, Field::Bodies),
             "boundary_patch" => self.open_dialog(FeatureKind::BoundaryPatch { edges: self.sel_edges(), tangent: false }, Field::Edges),
+            "extend" => self.open_dialog(FeatureKind::Extend { edges: self.sel_edges(), distance: "10 mm".into(), natural: true }, Field::Edges),
             "trim" => match self.sel_bodies().first().copied() {
                 Some(b) => self.open_dialog(FeatureKind::Trim { body: b, tool: TrimTool::Plane(PlaneRef::Origin(OriginPlane::XY)), flip: false }, Field::PlaneFace),
                 None => self.error("Select the surface to trim first."),
@@ -1176,7 +1177,7 @@ impl App {
             kind => {
                 let field = match &kind {
                     FeatureKind::Extrude { .. } | FeatureKind::Revolve { .. } => Field::Profiles,
-                    FeatureKind::Fillet { .. } | FeatureKind::Chamfer { .. } | FeatureKind::BoundaryPatch { .. } => Field::Edges,
+                    FeatureKind::Fillet { .. } | FeatureKind::Chamfer { .. } | FeatureKind::BoundaryPatch { .. } | FeatureKind::Extend { .. } => Field::Edges,
                     FeatureKind::Trim { .. } | FeatureKind::Unstitch { .. } => Field::Body,
                     FeatureKind::Shell { .. } => Field::OpenFaces,
                     FeatureKind::Combine { .. } => Field::Tools,
@@ -1406,7 +1407,10 @@ impl App {
                 }
             }
             (
-                FeatureKind::Fillet { edges, .. } | FeatureKind::Chamfer { edges, .. } | FeatureKind::BoundaryPatch { edges, .. },
+                FeatureKind::Fillet { edges, .. }
+                | FeatureKind::Chamfer { edges, .. }
+                | FeatureKind::BoundaryPatch { edges, .. }
+                | FeatureKind::Extend { edges, .. },
                 Field::Edges,
             ) => {
                 if let Some(Sel::Edge { body, name, hint }) = sel {
@@ -3106,6 +3110,15 @@ impl App {
                         } else {
                             changed |= expr_field(ui, "Radius", radius, sc, Dim::LENGTH);
                         }
+                    }
+                    FeatureKind::Extend { edges, distance, natural } => {
+                        field_btn(ui, Field::Edges, format!("Free edges: {}", edges.len()), &mut d);
+                        changed |= expr_field(ui, "Distance", distance, sc, Dim::LENGTH);
+                        ui.horizontal(|ui| {
+                            ui.label("Extend type");
+                            changed |= ui.selectable_value(natural, true, "Natural").on_hover_text("The surface continues as itself").changed();
+                            changed |= ui.selectable_value(natural, false, "Tangent").on_hover_text("The surface runs on straight along its tangent").changed();
+                        });
                     }
                     FeatureKind::Chamfer { edges, distance, kind, second, flip } => {
                         field_btn(ui, Field::Edges, format!("Edges: {}", edges.len()), &mut d);
@@ -5180,7 +5193,8 @@ impl App {
                         ui.horizontal(|ui| {
                             ui.spacing_mut().item_spacing.x = 2.0;
                             if bar.is_empty() {
-                                ui.add_space(30.0);
+                                // keep the group's title in line with its neighbours'
+                                ui.allocate_exact_size(egui::vec2(30.0, 46.0), egui::Sense::hover());
                             }
                             for k in &bar {
                                 let active = self.tool_active(k);
@@ -6837,6 +6851,7 @@ fn feature_icon(k: &FeatureKind) -> &'static str {
     use construct_model::PrimitiveKind as P;
     match k {
         FeatureKind::Sketch { .. } => "sketch",
+        FeatureKind::Extend { .. } => "extend",
         FeatureKind::ConstructionPlane { .. } | FeatureKind::ConstructionPlaneBy { .. } => "plane",
         FeatureKind::ConstructionAxis { .. } => "axis",
         FeatureKind::Primitive { kind, .. } => match kind {

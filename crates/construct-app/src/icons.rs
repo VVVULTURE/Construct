@@ -376,6 +376,13 @@ pub fn paint(p: &Painter, r: Rect, key: &str) {
             s.thin(&[(0.80, 0.90), (0.56, 0.90)], INK);
             s.arc(0.10, 0.90, 0.46, 0.46, 270.0, 360.0, INK);
         }
+        "extend" => {
+            // a curved sheet with its grown strip dashed on beyond the edge
+            s.fill(&[(0.08, 0.80), (0.52, 0.80), (0.62, 0.30), (0.18, 0.30)], BLUE);
+            s.dashed((0.62, 0.30), (0.92, 0.30), ORANGE);
+            s.dashed((0.52, 0.80), (0.82, 0.80), ORANGE);
+            s.line(&[(0.92, 0.30), (0.82, 0.80)], ORANGE);
+        }
         "patch" | "boundary_patch" => {
             let v = [(0.14, 0.60), (0.40, 0.16), (0.86, 0.30), (0.80, 0.80), (0.30, 0.88)];
             s.fill_plain(&v, Color32::from_rgba_unmultiplied(70, 165, 255, 80));

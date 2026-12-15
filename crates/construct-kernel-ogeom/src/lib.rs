@@ -1472,6 +1472,58 @@ impl KernelSession for OgeomSession {
         Ok(OpOut { body, lineage, warnings: vec![] })
     }
 
+    fn extend(&mut self, body: BodyH, edges: &[EdgeH], length: f64, natural: bool) -> KResult<OpOut> {
+        if !(length > 0.0 && length.is_finite()) {
+            return Err(KernelError::Invalid("the extension must be positive".into()));
+        }
+        if edges.is_empty() {
+            return Err(KernelError::Invalid("no edges to extend".into()));
+        }
+        let (s0, fs, es) = self.body_faces_edges(body)?;
+        let picked: Vec<Shape> = edges.iter().map(|h| self.shape(*h).cloned()).collect::<KResult<_>>()?;
+        let mode = if natural {
+            ogeom::algo::Extension::Natural
+        } else {
+            ogeom::algo::Extension::Linear { continuity: ogeom::geom::Continuity::G1 }
+        };
+        let mut cur = s0;
+        let mut hist: Option<History> = None;
+        for e0 in picked {
+            // the edge as it stands in the shape so far
+            let e = match &hist {
+                None => e0.clone(),
+                Some(h) => h.modified(&e0).first().cloned().unwrap_or(e0.clone()),
+            };
+            let faces = ogeom::topo::ancestors_of(&self.model, &cur, &e, ShapeType::Face).map_err(err)?;
+            if faces.len() != 1 {
+                return Err(KernelError::Invalid(
+                    "only free edges of a surface can be extended (this edge is shared by two faces, or is not on the body)".into(),
+                ));
+            }
+            let grown = ogeom::algo::extend_face(&mut self.model, &faces[0], &e, length, mode, T).map_err(|x| {
+                let m = x.to_string();
+                if m.contains("curved parameter line") {
+                    KernelError::Unsupported(
+                        "a tangent extension of a cylinder, cone, sphere or torus across its curved direction; use Natural there".into(),
+                    )
+                } else {
+                    err(x)
+                }
+            })?;
+            let mut rs = ogeom::algo::Reshape::new();
+            rs.replace(&faces[0], grown.shape.clone());
+            let applied = rs.apply(&mut self.model, &cur).map_err(err)?;
+            let step = grown.history.then(&applied.history);
+            hist = Some(match hist {
+                None => step,
+                Some(h) => h.then(&step),
+            });
+            cur = applied.shape;
+        }
+        let built = Built { shape: cur, history: hist.unwrap_or_default() };
+        self.finish(built, &fs, &es)
+    }
+
     fn is_sheet(&self, body: BodyH) -> bool {
         match self.shape(body) {
             Ok(s) => !matches!(self.model.kind_of(s), Ok(ShapeType::Solid) | Ok(ShapeType::CompSolid)) && !self.has_solid(s),

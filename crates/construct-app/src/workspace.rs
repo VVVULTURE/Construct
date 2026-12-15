@@ -132,6 +132,7 @@ pub const TOOLS: &[ToolDef] = &[
     ToolDef { key: "patch", label: "Patch", tip: "Flat surface filling a profile" },
     ToolDef { key: "boundary_patch", label: "Boundary Fill", tip: "Surface filling a loop of edges" },
     ToolDef { key: "trim", label: "Trim", tip: "Cut a surface back with a plane or body" },
+    ToolDef { key: "extend", label: "Extend", tip: "Grow a surface past its free edges, naturally or along its tangent" },
     ToolDef { key: "stitch", label: "Stitch", tip: "Sew surfaces; closed ones become solids" },
     ToolDef { key: "unstitch", label: "Unstitch", tip: "Break a body into its faces" },
     ToolDef { key: "reverse", label: "Reverse Normal", tip: "Flip a surface's normals" },
@@ -173,7 +174,7 @@ pub fn groups(space: Space) -> Groups {
         ],
         Space::Surface => &[
             ("CREATE", &["sketch", "surf_extrude", "surf_revolve", "surf_loft", "surf_sweep", "patch", "boundary_patch", "thicken"]),
-            ("MODIFY", &["trim", "stitch", "unstitch", "reverse", "split", "move", "scale"]),
+            ("MODIFY", &["trim", "extend", "stitch", "unstitch", "reverse", "split", "move", "scale"]),
             ("CONSTRUCT", &["plane", "plane_angle", "plane_3pt", "midplane", "axis"]),
             ("INSPECT", &["measure"]),
             ("INSERT", &["import", "import_sketch"]),
