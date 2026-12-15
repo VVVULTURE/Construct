@@ -931,6 +931,12 @@ pub fn render_meshes(scene: &construct_model::engine::Scene, doc: &Document) -> 
 /// Renders a document's visible bodies from a named view (iso, front, back, left, right,
 /// top, bottom).
 pub fn render_view(scene: &construct_model::engine::Scene, doc: &Document, view: &str, settings: &construct_render::Settings) -> Result<construct_render::Image, String> {
+    let (meshes, cam) = render_setup(scene, doc, view)?;
+    Ok(construct_render::render(&meshes, &cam, settings, None))
+}
+
+/// The visible bodies as render meshes and a camera fitted to them from a named view.
+pub fn render_setup(scene: &construct_model::engine::Scene, doc: &Document, view: &str) -> Result<(Vec<construct_render::Mesh>, construct_render::Camera), String> {
     let meshes = render_meshes(scene, doc);
     if meshes.is_empty() {
         return Err("nothing visible to render".into());
@@ -946,7 +952,7 @@ pub fn render_view(scene: &construct_model::engine::Scene, doc: &Document, view:
         v => return Err(format!("unknown view {v} (iso, front, back, left, right, top, bottom)")),
     };
     let cam = construct_render::Camera::fit(&meshes, yaw, pitch);
-    Ok(construct_render::render(&meshes, &cam, settings, None))
+    Ok((meshes, cam))
 }
 
 #[cfg(test)]

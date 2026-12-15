@@ -69,6 +69,107 @@ impl Camera {
         let d = r / (fov / 2.0).sin() * 1.08;
         Camera { eye: c + dir * d, target: c, up: Vec3::Z, fov_y: fov, ortho_half_height: None }
     }
+
+    /// The camera carried `angle` radians round the vertical through its target (a turntable
+    /// frame): same distance, same height.
+    pub fn orbited(&self, angle: f32) -> Camera {
+        let (s, c) = angle.sin_cos();
+        let d = self.eye - self.target;
+        let e = Vec3::new(d.x * c - d.y * s, d.x * s + d.y * c, d.z);
+        Camera { eye: self.target + e, ..self.clone() }
+    }
+}
+
+/// A lighting environment: sun, sky and ground (Fusion's environment library, in spirit).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Environment {
+    pub name: &'static str,
+    /// Sun direction: degrees round Z from +X, and above the horizon.
+    pub sun_azimuth: f32,
+    pub sun_elevation: f32,
+    pub sun_strength: f32,
+    /// Angular radius of the sun (radians): larger gives softer shadows.
+    pub sun_radius: f32,
+    pub sky_top: Vec3,
+    pub sky_horizon: Vec3,
+    pub ground_color: Vec3,
+}
+
+/// The built-in environments; the first is the default.
+pub const ENVIRONMENTS: [Environment; 6] = [
+    Environment {
+        name: "Studio",
+        sun_azimuth: -127.0,
+        sun_elevation: 50.0,
+        sun_strength: 1.7,
+        sun_radius: 0.06,
+        sky_top: Vec3::new(0.30, 0.40, 0.58),
+        sky_horizon: Vec3::new(0.70, 0.74, 0.80),
+        ground_color: Vec3::new(0.34, 0.35, 0.37),
+    },
+    Environment {
+        name: "Sharp highlights",
+        sun_azimuth: -140.0,
+        sun_elevation: 35.0,
+        sun_strength: 2.4,
+        sun_radius: 0.012,
+        sky_top: Vec3::new(0.10, 0.12, 0.16),
+        sky_horizon: Vec3::new(0.45, 0.46, 0.50),
+        ground_color: Vec3::new(0.22, 0.22, 0.23),
+    },
+    Environment {
+        name: "Overcast",
+        sun_azimuth: -110.0,
+        sun_elevation: 70.0,
+        sun_strength: 0.7,
+        sun_radius: 0.45,
+        sky_top: Vec3::new(0.78, 0.80, 0.84),
+        sky_horizon: Vec3::new(0.86, 0.87, 0.89),
+        ground_color: Vec3::new(0.42, 0.42, 0.42),
+    },
+    Environment {
+        name: "Warm light",
+        sun_azimuth: -150.0,
+        sun_elevation: 22.0,
+        sun_strength: 2.0,
+        sun_radius: 0.05,
+        sky_top: Vec3::new(0.42, 0.36, 0.30),
+        sky_horizon: Vec3::new(0.95, 0.72, 0.48),
+        ground_color: Vec3::new(0.40, 0.34, 0.28),
+    },
+    Environment {
+        name: "Cool light",
+        sun_azimuth: -60.0,
+        sun_elevation: 55.0,
+        sun_strength: 1.5,
+        sun_radius: 0.08,
+        sky_top: Vec3::new(0.22, 0.36, 0.62),
+        sky_horizon: Vec3::new(0.62, 0.74, 0.90),
+        ground_color: Vec3::new(0.30, 0.33, 0.37),
+    },
+    Environment {
+        name: "Dark sky",
+        sun_azimuth: -120.0,
+        sun_elevation: 40.0,
+        sun_strength: 2.2,
+        sun_radius: 0.04,
+        sky_top: Vec3::new(0.02, 0.02, 0.03),
+        sky_horizon: Vec3::new(0.10, 0.10, 0.12),
+        ground_color: Vec3::new(0.10, 0.10, 0.11),
+    },
+];
+
+impl Environment {
+    /// The environment named (any case), if built in.
+    pub fn named(name: &str) -> Option<Environment> {
+        ENVIRONMENTS.iter().copied().find(|e| e.name.eq_ignore_ascii_case(name.trim()))
+    }
+
+    /// The unit direction towards the sun.
+    pub fn sun_dir(&self) -> Vec3 {
+        let (az, el) = (self.sun_azimuth.to_radians(), self.sun_elevation.to_radians());
+        Vec3::new(el.cos() * az.cos(), el.cos() * az.sin(), el.sin())
+    }
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -86,7 +187,34 @@ pub struct Settings {
     pub sky_horizon: Vec3,
     pub ground: bool,
     pub ground_color: Vec3,
+    /// How much the ground mirrors what stands on it (0 matte .. 1 polished).
+    pub ground_reflection: f32,
+    /// A plain backdrop (display colour, sRGB 0..1) seen behind the model instead of the sky;
+    /// lighting still comes from the environment.
+    pub background: Option<Vec3>,
+    /// Brightness multiplier before tone mapping (1 = as lit).
+    pub exposure: f32,
     pub threads: usize,
+}
+
+impl Settings {
+    /// These settings with the sun moved to `dir` (towards the sun) at `strength`.
+    pub fn with_sun(mut self, dir: Vec3, strength: f32) -> Settings {
+        self.sun = dir.normalize_or(Vec3::Z);
+        self.sun_strength = strength;
+        self
+    }
+
+    /// These settings lit by `env`.
+    pub fn with_environment(mut self, env: &Environment) -> Settings {
+        self.sun = env.sun_dir();
+        self.sun_strength = env.sun_strength;
+        self.sun_radius = env.sun_radius;
+        self.sky_top = env.sky_top;
+        self.sky_horizon = env.sky_horizon;
+        self.ground_color = env.ground_color;
+        self
+    }
 }
 
 impl Default for Settings {
@@ -102,6 +230,9 @@ impl Default for Settings {
             sky_horizon: Vec3::new(0.70, 0.74, 0.80),
             ground: true,
             ground_color: Vec3::new(0.34, 0.35, 0.37),
+            ground_reflection: 0.0,
+            background: None,
+            exposure: 1.0,
             threads: std::thread::available_parallelism().map(|n| n.get().saturating_sub(1).max(1)).unwrap_or(2),
         }
     }
@@ -464,9 +595,13 @@ fn glossy_dir(r: Vec3, n: Vec3, rough: f32, rng: &mut Rng) -> Vec3 {
     if d.dot(n) <= 0.0 { r } else { d }
 }
 
-/// Light arriving along a ray, `depth` bounces deep.
-fn shade(sc: &Scene, s: &Settings, o: Vec3, d: Vec3, r: &mut Rng) -> Vec3 {
-    radiance(sc, s, o, d, r, 0)
+/// Light arriving along a camera ray; `None` where a backdrop is set and the ray misses
+/// everything (the backdrop is drawn as its own colour, not lit or tone mapped).
+fn shade(sc: &Scene, s: &Settings, o: Vec3, d: Vec3, r: &mut Rng) -> Option<Vec3> {
+    if s.background.is_some() && sc.hit(o, d, s.ground, s.ground_color).is_none() {
+        return None;
+    }
+    Some(radiance(sc, s, o, d, r, 0))
 }
 
 fn radiance(sc: &Scene, s: &Settings, o: Vec3, d: Vec3, r: &mut Rng, depth: u32) -> Vec3 {
@@ -501,6 +636,15 @@ fn radiance(sc: &Scene, s: &Settings, o: Vec3, d: Vec3, r: &mut Rng, depth: u32)
         c += h.color * (sun + indirect) * diffuse_w;
     }
     if h.ground {
+        if s.ground_reflection > 0.0 && !deep {
+            // a polished floor: a Fresnel-weighted mirror image over the shadowed ground
+            let cos = (-d).dot(h.n).clamp(0.0, 1.0);
+            let k = s.ground_reflection.clamp(0.0, 1.0);
+            let fres = k * (0.04 + 0.96 * (1.0 - cos).powi(5)).max(0.35 * k);
+            let rd = d - h.n * 2.0 * d.dot(h.n);
+            let refl = radiance(sc, s, po, rd, r, depth + 1);
+            return c * (1.0 - fres) + refl * fres;
+        }
         return c;
     }
     // reflection: Schlick Fresnel, coloured for metal, blurred by roughness
@@ -563,6 +707,7 @@ pub fn render_scene(sc: &Scene, cam: &Camera, s: &Settings, progress: Option<&At
                     for x in 0..w {
                         let mut rng = Rng(0x9E37_79B9_7F4A_7C15 ^ ((y as u64) << 32 | x as u64).wrapping_mul(0x2545_F491_4F6C_DD1D) | 1);
                         let mut acc = Vec3::ZERO;
+                        let mut misses = 0usize;
                         let n = s.samples.max(1);
                         for k in 0..n {
                             // jittered within the pixel (stratified along a short sequence)
@@ -574,9 +719,17 @@ pub fn render_scene(sc: &Scene, cam: &Camera, s: &Settings, progress: Option<&At
                                 Some(_) => (cam.eye + right * sx + up * sy, fwd),
                                 None => (cam.eye, (fwd + right * sx + up * sy).normalize()),
                             };
-                            acc += shade(sc, s, o, d, &mut rng);
+                            match shade(sc, s, o, d, &mut rng) {
+                                Some(c) => acc += c,
+                                None => misses += 1,
+                            }
                         }
-                        let c = tonemap(acc / n as f32);
+                        let hits = n - misses;
+                        let lit = if hits > 0 { tonemap(acc / hits as f32 * s.exposure) } else { [0; 3] };
+                        // edge pixels blend the lit model with the backdrop, in display space
+                        let bg = s.background.map(|b| [b.x, b.y, b.z].map(|v| (v.clamp(0.0, 1.0) * 255.0 + 0.5) as u8)).unwrap_or([0; 3]);
+                        let f = misses as f32 / n as f32;
+                        let c: [u8; 3] = std::array::from_fn(|i| (lit[i] as f32 * (1.0 - f) + bg[i] as f32 * f + 0.5) as u8);
                         row[x * 4..x * 4 + 4].copy_from_slice(&[c[0], c[1], c[2], 255]);
                     }
                     if let Some(p) = progress {
@@ -680,7 +833,7 @@ mod tests {
             let o = Vec3::new(-100.0, 1.0, 20.0);
             let d = (Vec3::new(1.0, 1.0, -1.0) - o).normalize();
             let mut rng = Rng(77);
-            (0..400).map(|_| shade(&sc, &s, o, d, &mut rng)).sum::<Vec3>() / 400.0
+            (0..400).map(|_| shade(&sc, &s, o, d, &mut rng).unwrap()).sum::<Vec3>() / 400.0
         };
         let (glass, opaque) = (under(Finish::clear(0.95)), under(Finish::default()));
         assert!(glass.length() > opaque.length() * 1.5, "glass {glass} opaque {opaque}");
@@ -706,5 +859,49 @@ mod tests {
         assert_eq!(p.load(Ordering::Relaxed), 30);
         // the fitted model fills the middle
         assert_ne!(img.pixel(20, 15), img.pixel(0, 0));
+    }
+
+    #[test]
+    fn environments_backdrop_exposure_reflections_and_turntable() {
+        let meshes = vec![cube(Vec3::new(0.0, 0.0, 5.0), 10.0)];
+        let cam = Camera::fit(&meshes, -55.0, 20.0);
+        let base = Settings { width: 48, height: 32, samples: 4, threads: 4, ..Default::default() };
+        let mean = |img: &Image| img.rgba.chunks(4).map(|p| p[0] as f64 + p[1] as f64 + p[2] as f64).sum::<f64>() / (img.width * img.height) as f64;
+        // every environment is named, unit-sunned and renders; dark sky is darker than overcast
+        let mut means = vec![];
+        for e in ENVIRONMENTS {
+            assert_eq!(Environment::named(&e.name.to_uppercase()), Some(e));
+            assert!((e.sun_dir().length() - 1.0).abs() < 1e-5 && e.sun_dir().z > 0.0, "{}", e.name);
+            means.push((e.name, mean(&render(&meshes, &cam, &base.clone().with_environment(&e), None))));
+        }
+        let m = |n: &str| means.iter().find(|x| x.0 == n).unwrap().1;
+        assert!(m("Dark sky") < m("Overcast") * 0.75 && m("Sharp highlights") < m("Studio"), "{means:?}");
+        assert_eq!(Settings::default().with_environment(&ENVIRONMENTS[0]).sun_strength, Settings::default().sun_strength);
+        // a backdrop fills the corners exactly, with the ground off
+        let bg = Settings { ground: false, background: Some(Vec3::new(1.0, 0.0, 1.0)), ..base.clone() };
+        let img = render(&meshes, &cam, &bg, None);
+        assert_eq!(img.pixel(0, 0), [255, 0, 255, 255]);
+        assert_ne!(img.pixel(24, 16), [255, 0, 255, 255], "the model is lit, not backdrop");
+        // exposure brightens
+        let bright = Settings { exposure: 2.0, ..base.clone() };
+        assert!(mean(&render(&meshes, &cam, &bright, None)) > mean(&render(&meshes, &cam, &base, None)) * 1.1);
+        // a polished floor mirrors a red cube: the ground just in front of it turns red
+        let mut red = cube(Vec3::new(0.0, 0.0, 5.0), 10.0);
+        red.color = [0.9, 0.05, 0.05];
+        let low = Camera { eye: Vec3::new(-60.0, 0.0, 3.0), target: Vec3::new(0.0, 0.0, 0.0), up: Vec3::Z, fov_y: 0.5, ortho_half_height: None };
+        let plain = Settings { width: 64, height: 48, samples: 16, threads: 4, ..Default::default() };
+        let polished = Settings { ground_reflection: 0.9, ..plain.clone() };
+        let (a, b) = (render(&[red.clone()], &low, &plain, None), render(&[red], &low, &polished, None));
+        let redness = |img: &Image| {
+            // the band of floor just below the cube's base, in the middle of the frame
+            (img.height * 3 / 4..img.height).map(|y| { let p = img.pixel(32, y); p[0] as f64 - p[2] as f64 }).sum::<f64>()
+        };
+        assert!(redness(&b) > redness(&a) + 50.0, "{} vs {}", redness(&b), redness(&a));
+        // a turntable frame keeps distance and height, and four quarter turns come home
+        let c4 = (0..4).fold(cam.clone(), |c, _| c.orbited(std::f32::consts::FRAC_PI_2));
+        assert!((c4.eye - cam.eye).length() < 1e-3);
+        let c1 = cam.orbited(std::f32::consts::FRAC_PI_2);
+        assert!(((c1.eye - c1.target).length() - (cam.eye - cam.target).length()).abs() < 1e-3 && (c1.eye.z - cam.eye.z).abs() < 1e-4);
+        assert!((c1.eye - cam.eye).length() > 1.0);
     }
 }

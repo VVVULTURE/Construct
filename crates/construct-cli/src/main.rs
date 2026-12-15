@@ -40,7 +40,10 @@ USAGE:
   construct nest <file.construct> <out.nc> [--sheet WxH --spacing MM --kerf MM --qty N --svg out.svg --no-rotate --force]
                   (lays each part flat and nests the copies on one sheet for laser/router cutting)
   construct bake <file.construct> (-o OUT | --in-place) [--force]   (replace the timeline with the current solids, for direct editing)
-  construct render <file.construct> <out.png> [--view iso|front|top|...] [--size WxH] [--samples N] [--force]   (ray-traced image)
+  construct render <file.construct> <out.png> [--view iso|front|top|...] [--size WxH] [--samples N]
+                   [--environment Studio|\"Sharp highlights\"|Overcast|\"Warm light\"|\"Cool light\"|\"Dark sky\"]
+                   [--exposure X] [--ground-reflection 0..1] [--background R,G,B] [--no-ground]
+                   [--turntable N (writes out_000.png ..)] [--force]   (ray-traced image)
   construct surface <file.construct> <body> [--pull X,Y,Z] [--min-draft DEG]   (curvature and draft per face)
   construct motion <file.construct> <param> <from> <to> [--steps N] [--unit deg|mm] [--clearance MM]
                   (drives a parameter through a range and checks for collisions at each step)
@@ -264,13 +267,53 @@ fn main() -> ExitCode {
             Ok(if after.errors() > 0 { ExitCode::from(1) } else { ExitCode::SUCCESS })
         }
         "render" => {
-            // construct render FILE OUT.png [--view iso] [--size 1600x1000] [--samples 32] [--force]
+            // construct render FILE OUT.png [--view iso] [--size 1600x1000] [--samples 32]
+            //   [--environment NAME] [--exposure X] [--ground-reflection 0..1] [--background R,G,B]
+            //   [--no-ground] [--turntable N] [--force]
             let p = args.get(1).ok_or("missing file")?;
             let out = args.get(2).filter(|a| !a.starts_with("--")).ok_or("missing output PNG")?;
-            if Path::new(out).exists() && !args.iter().any(|a| a == "--force") {
-                return Err(format!("{out} already exists; refusing to overwrite (use --force)"));
+            let frames: Option<usize> = opt(&args, "--turntable").map(|v| v.parse().map_err(|_| "--turntable is a frame count")).transpose()?;
+            if frames.is_some_and(|n| !(1..=720).contains(&n)) {
+                return Err("--turntable takes 1 to 720 frames".into());
+            }
+            let outs: Vec<std::path::PathBuf> = match frames {
+                None => vec![Path::new(out).to_path_buf()],
+                Some(n) => {
+                    let o = Path::new(out);
+                    let stem = o.file_stem().and_then(|s| s.to_str()).unwrap_or("turntable");
+                    let dir = o.parent().map(|d| d.to_path_buf()).unwrap_or_default();
+                    (0..n).map(|i| dir.join(format!("{stem}_{i:03}.png"))).collect()
+                }
+            };
+            if let Some(e) = outs.iter().find(|o| o.exists())
+                && !args.iter().any(|a| a == "--force")
+            {
+                return Err(format!("{} already exists; refusing to overwrite (use --force)", e.display()));
             }
             let mut st = construct_render::Settings::default();
+            if let Some(v) = opt(&args, "--environment") {
+                let env = construct_render::Environment::named(&v).ok_or_else(|| {
+                    let names: Vec<&str> = construct_render::ENVIRONMENTS.iter().map(|e| e.name).collect();
+                    format!("unknown environment {v} ({})", names.join(", "))
+                })?;
+                st = st.with_environment(&env);
+            }
+            if let Some(v) = opt(&args, "--exposure") {
+                st.exposure = v.parse::<f32>().ok().filter(|x| *x > 0.0 && *x <= 16.0).ok_or("--exposure is a number between 0 and 16")?;
+            }
+            if let Some(v) = opt(&args, "--ground-reflection") {
+                st.ground_reflection = v.parse::<f32>().ok().filter(|x| (0.0..=1.0).contains(x)).ok_or("--ground-reflection is between 0 and 1")?;
+            }
+            if let Some(v) = opt(&args, "--background") {
+                let c: Vec<f32> = v.split(',').map(|x| x.trim().parse::<f32>()).collect::<Result<_, _>>().map_err(|_| "--background is R,G,B (0-255)")?;
+                if c.len() != 3 || c.iter().any(|x| !(0.0..=255.0).contains(x)) {
+                    return Err("--background is R,G,B (0-255)".into());
+                }
+                st.background = Some(glam::Vec3::new(c[0], c[1], c[2]) / 255.0);
+            }
+            if args.iter().any(|a| a == "--no-ground") {
+                st.ground = false;
+            }
             if let Some(v) = opt(&args, "--size") {
                 let (w, h) = v.split_once('x').ok_or("--size is WIDTHxHEIGHT")?;
                 st.width = w.parse().map_err(|_| "--size width")?;
@@ -288,9 +331,20 @@ fn main() -> ExitCode {
             let mut e = engine();
             let scene = e.recompute(&doc);
             let t = std::time::Instant::now();
-            let img = construct_io::render_view(&scene, &doc, &view, &st)?;
-            std::fs::write(out, img.png()?).map_err(|e| format!("{out}: {e}"))?;
-            println!("rendered {}x{} at {} samples per pixel in {:.1} s to {out}", img.width, img.height, st.samples, t.elapsed().as_secs_f64());
+            if frames.is_none() {
+                let img = construct_io::render_view(&scene, &doc, &view, &st)?;
+                std::fs::write(out, img.png()?).map_err(|e| format!("{out}: {e}"))?;
+                println!("rendered {}x{} at {} samples per pixel in {:.1} s to {out}", img.width, img.height, st.samples, t.elapsed().as_secs_f64());
+            } else {
+                let (meshes, cam) = construct_io::render_setup(&scene, &doc, &view)?;
+                let sc = construct_render::Scene::new(&meshes);
+                let n = outs.len();
+                for (i, o) in outs.iter().enumerate() {
+                    let img = construct_render::render_scene(&sc, &cam.orbited(std::f32::consts::TAU * i as f32 / n as f32), &st, None);
+                    std::fs::write(o, img.png()?).map_err(|e| format!("{}: {e}", o.display()))?;
+                }
+                println!("rendered a {n}-frame turntable ({}x{}, {} samples) in {:.1} s: {} .. {}", st.width, st.height, st.samples, t.elapsed().as_secs_f64(), outs[0].display(), outs[n - 1].display());
+            }
             Ok(ExitCode::SUCCESS)
         }
         "surface" => {

@@ -5695,17 +5695,18 @@ impl App {
 
     fn render_panel(&mut self, ui: &mut egui::Ui) {
         ui.heading("Render");
-        ui.strong("Scene");
         let mut save = false;
-        ui.horizontal(|ui| {
-            for (i, l) in ["Dark studio", "Light studio", "Flat"].iter().enumerate() {
-                save |= ui.selectable_value(&mut self.ui_cfg.background, i as u8, *l).changed();
-            }
+        egui::CollapsingHeader::new(RichText::new("Viewport display").strong()).default_open(false).show(ui, |ui| {
+            ui.horizontal(|ui| {
+                for (i, l) in ["Dark studio", "Light studio", "Flat"].iter().enumerate() {
+                    save |= ui.selectable_value(&mut self.ui_cfg.background, i as u8, *l).changed();
+                }
+            });
+            save |= self.style_menu(ui);
+            ui.checkbox(&mut self.show_grid, "Ground grid");
+            ui.checkbox(&mut self.show_sketches, "Sketches");
+            ui.checkbox(&mut self.cam.ortho, "Orthographic camera");
         });
-        save |= self.style_menu(ui);
-        ui.checkbox(&mut self.show_grid, "Ground grid");
-        ui.checkbox(&mut self.show_sketches, "Sketches");
-        ui.checkbox(&mut self.cam.ortho, "Orthographic camera");
         if save {
             self.save_ui();
         }
@@ -5779,11 +5780,35 @@ impl App {
                 ui.selectable_value(&mut rt.quality, i, *l);
             }
         });
-        egui::CollapsingHeader::new("Light").default_open(false).show(ui, |ui| {
+        ui.horizontal(|ui| {
+            ui.label("Environment");
+            let before = rt.env;
+            egui::ComboBox::from_id_salt("rt_env")
+                .selected_text(construct_render::ENVIRONMENTS[rt.env].name)
+                .show_ui(ui, |ui| {
+                    for (i, e) in construct_render::ENVIRONMENTS.iter().enumerate() {
+                        ui.selectable_value(&mut rt.env, i, e.name);
+                    }
+                });
+            if rt.env != before {
+                // the environment brings its own sun; the sliders below fine-tune it
+                let e = construct_render::ENVIRONMENTS[rt.env];
+                rt.sun_az = e.sun_azimuth;
+                rt.sun_el = e.sun_elevation;
+                rt.sun_strength = e.sun_strength;
+            }
+        });
+        egui::CollapsingHeader::new("Scene settings").default_open(false).show(ui, |ui| {
             ui.add(egui::Slider::new(&mut rt.sun_az, -180.0..=180.0).text("Sun direction °"));
             ui.add(egui::Slider::new(&mut rt.sun_el, 5.0..=90.0).text("Sun height °"));
-            ui.add(egui::Slider::new(&mut rt.sun_strength, 0.2..=4.0).text("Brightness"));
-            ui.checkbox(&mut rt.ground, "Ground and shadow");
+            ui.add(egui::Slider::new(&mut rt.sun_strength, 0.2..=4.0).text("Sun brightness"));
+            ui.add(egui::Slider::new(&mut rt.exposure, 0.25..=4.0).logarithmic(true).text("Exposure"));
+            ui.checkbox(&mut rt.ground, "Ground plane and shadow");
+            ui.add_enabled(rt.ground, egui::Slider::new(&mut rt.ground_reflection, 0.0..=1.0).text("Ground reflections"));
+            ui.horizontal(|ui| {
+                ui.checkbox(&mut rt.solid_bg, "Solid background");
+                ui.add_enabled_ui(rt.solid_bg, |ui| ui.color_edit_button_srgba(&mut rt.bg));
+            });
         });
         let busy = rt.job.is_some();
         if busy {
@@ -5806,16 +5831,7 @@ impl App {
                 self.error("Nothing visible to render.".to_string());
             } else {
                 let (w, h) = RT_SIZES[rt.size].1;
-                let (az, el) = (rt.sun_az.to_radians(), rt.sun_el.to_radians());
-                let st = construct_render::Settings {
-                    width: w,
-                    height: h,
-                    samples: RT_QUALITY[rt.quality].1,
-                    sun: glam::Vec3::new(el.cos() * az.cos(), el.cos() * az.sin(), el.sin()),
-                    sun_strength: rt.sun_strength,
-                    ground: rt.ground,
-                    ..Default::default()
-                };
+                let st = rt.settings(w, h);
                 let c = &self.cam;
                 let v = |d: glam::DVec3| glam::Vec3::new(d.x as f32, d.y as f32, d.z as f32);
                 let cam = construct_render::Camera {
@@ -5849,6 +5865,79 @@ impl App {
                     Err(e) => self.error(format!("Could not save: {e}")),
                 }
             }
+        }
+        self.turntable_ui(ui);
+    }
+
+    /// Turntable: frames orbiting the model, saved as numbered PNGs (render_000.png, …).
+    fn turntable_ui(&mut self, ui: &mut egui::Ui) {
+        ui.separator();
+        ui.strong("Turntable");
+        ui.label(RichText::new("The camera circles the model; each frame is rendered at the size and quality above and saved as a numbered PNG.").small().weak());
+        let rt = &mut self.raytrace;
+        if let Some(job) = &rt.turntable {
+            let done = job.progress.load(std::sync::atomic::Ordering::Relaxed);
+            ui.add(egui::ProgressBar::new(done as f32 / job.rows.max(1) as f32).show_percentage().animate(true));
+            ui.ctx().request_repaint_after(std::time::Duration::from_millis(200));
+            if job.handle.as_ref().is_some_and(|h| h.is_finished()) {
+                let job = rt.turntable.take().unwrap();
+                match job.handle.map(|h| h.join()) {
+                    Some(Ok(Ok(msg))) => self.info(msg),
+                    Some(Ok(Err(e))) => self.error(format!("Turntable stopped: {e}")),
+                    _ => self.error("The turntable render failed.".to_string()),
+                }
+            }
+            return;
+        }
+        ui.horizontal(|ui| {
+            ui.label("Frames");
+            for n in [12usize, 24, 36, 72] {
+                ui.selectable_value(&mut rt.turntable_frames, n, n.to_string());
+            }
+        });
+        if ui.button("Render turntable…").clicked() {
+            let Some(first) = rfd::FileDialog::new().add_filter("PNG image", &["png"]).set_file_name("turntable.png").save_file() else {
+                return;
+            };
+            let meshes = self.scene.as_ref().map(|sc| construct_io::render_meshes(sc, &self.doc)).unwrap_or_default();
+            if meshes.is_empty() {
+                self.error("Nothing visible to render.".to_string());
+                return;
+            }
+            let rt = &self.raytrace;
+            let n = rt.turntable_frames;
+            let paths = turntable_paths(&first, n);
+            // never replace earlier frames silently
+            if let Some(p) = paths.iter().find(|p| p.exists()) {
+                self.error(format!("{} already exists; choose another name or move the old frames", p.display()));
+                return;
+            }
+            let (w, h) = RT_SIZES[rt.size].1;
+            let st = rt.settings(w, h);
+            let c = &self.cam;
+            let v = |d: glam::DVec3| glam::Vec3::new(d.x as f32, d.y as f32, d.z as f32);
+            let cam = construct_render::Camera {
+                eye: v(c.eye()),
+                target: v(c.target),
+                up: glam::Vec3::Z,
+                fov_y: c.fov_y as f32,
+                ortho_half_height: c.ortho.then(|| (c.distance * (c.fov_y / 2.0).tan()) as f32),
+            };
+            let progress = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+            let p2 = progress.clone();
+            let handle = std::thread::Builder::new()
+                .name("turntable".into())
+                .spawn(move || -> Result<String, String> {
+                    let sc = construct_render::Scene::new(&meshes);
+                    for (i, path) in paths.iter().enumerate() {
+                        let a = std::f32::consts::TAU * i as f32 / n as f32;
+                        let img = construct_render::render_scene(&sc, &cam.orbited(a), &st, Some(&p2));
+                        std::fs::write(path, img.png()?).map_err(|e| format!("{}: {e}", path.display()))?;
+                    }
+                    Ok(format!("Saved {n} turntable frames to {}", paths[0].parent().map(|d| d.display().to_string()).unwrap_or_default()))
+                })
+                .ok();
+            self.raytrace.turntable = Some(TurnJob { progress, rows: h * n, handle });
         }
     }
 
@@ -7074,6 +7163,15 @@ struct RayTrace {
     sun_el: f32,
     sun_strength: f32,
     ground: bool,
+    /// Index into construct_render::ENVIRONMENTS.
+    env: usize,
+    exposure: f32,
+    ground_reflection: f32,
+    /// A solid backdrop instead of the environment's sky.
+    solid_bg: bool,
+    bg: Color32,
+    turntable_frames: usize,
+    turntable: Option<TurnJob>,
     job: Option<RayJob>,
     texture: Option<egui::TextureHandle>,
     image: Option<construct_render::Image>,
@@ -7082,7 +7180,52 @@ struct RayTrace {
 
 impl Default for RayTrace {
     fn default() -> Self {
-        RayTrace { size: 0, quality: 0, sun_az: -127.0, sun_el: 50.0, sun_strength: 1.7, ground: true, job: None, texture: None, image: None, secs: 0.0 }
+        RayTrace {
+            size: 0,
+            quality: 0,
+            sun_az: -127.0,
+            sun_el: 50.0,
+            sun_strength: 1.7,
+            ground: true,
+            env: 0,
+            exposure: 1.0,
+            ground_reflection: 0.0,
+            solid_bg: false,
+            bg: Color32::from_rgb(236, 238, 242),
+            turntable_frames: 36,
+            turntable: None,
+            job: None,
+            texture: None,
+            image: None,
+            secs: 0.0,
+        }
+    }
+}
+
+/// A turntable being rendered frame by frame to numbered PNGs.
+struct TurnJob {
+    progress: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    rows: usize,
+    handle: Option<std::thread::JoinHandle<Result<String, String>>>,
+}
+
+impl RayTrace {
+    /// The renderer's settings for these choices at `w` x `h`.
+    fn settings(&self, w: usize, h: usize) -> construct_render::Settings {
+        let env = construct_render::ENVIRONMENTS[self.env.min(construct_render::ENVIRONMENTS.len() - 1)];
+        let (az, el) = (self.sun_az.to_radians(), self.sun_el.to_radians());
+        construct_render::Settings {
+            width: w,
+            height: h,
+            samples: RT_QUALITY[self.quality].1,
+            ground: self.ground,
+            ground_reflection: self.ground_reflection,
+            exposure: self.exposure,
+            background: self.solid_bg.then(|| glam::Vec3::new(self.bg.r() as f32, self.bg.g() as f32, self.bg.b() as f32) / 255.0),
+            ..Default::default()
+        }
+        .with_environment(&env)
+        .with_sun(glam::Vec3::new(el.cos() * az.cos(), el.cos() * az.sin(), el.sin()), self.sun_strength)
     }
 }
 
@@ -7174,5 +7317,22 @@ fn draft_dir_vec(i: u8) -> [f32; 3] {
         3 => [0.0, 0.0, -1.0],
         4 => [0.0, -1.0, 0.0],
         _ => [-1.0, 0.0, 0.0],
+    }
+}
+
+/// The numbered frame files for a turntable chosen as `first` (turntable.png gives
+/// turntable_000.png, turntable_001.png, …).
+fn turntable_paths(first: &std::path::Path, n: usize) -> Vec<std::path::PathBuf> {
+    let stem = first.file_stem().and_then(|s| s.to_str()).unwrap_or("turntable");
+    let dir = first.parent().map(|d| d.to_path_buf()).unwrap_or_default();
+    (0..n).map(|i| dir.join(format!("{stem}_{i:03}.png"))).collect()
+}
+
+#[cfg(test)]
+mod turntable_tests {
+    #[test]
+    fn frames_are_numbered_beside_the_chosen_file() {
+        let p = super::turntable_paths(std::path::Path::new("out/spin.png"), 3);
+        assert_eq!(p, ["out/spin_000.png", "out/spin_001.png", "out/spin_002.png"].map(std::path::PathBuf::from));
     }
 }
