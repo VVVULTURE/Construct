@@ -66,8 +66,11 @@ struct Uniforms {
     vp: [[f32; 4]; 4],
     eye: [f32; 4],
     light: [f32; 4],
-    /// x: zebra stripes, y: material finishes, z: stripe count, w: unused
+    /// x: zebra stripes, y: material finishes, z: stripe count, w: analysis (0 none,
+    /// 1 draft, 2 curvature map)
     mode: [f32; 4],
+    /// Draft: pull direction and sin(threshold angle). Curvature: w is the reference radius.
+    ana: [f32; 4],
 }
 
 struct Buf {
@@ -90,7 +93,7 @@ pub struct Resources {
 }
 
 const SHADER: &str = r#"
-struct U { vp: mat4x4<f32>, eye: vec4<f32>, light: vec4<f32>, mode: vec4<f32>, };
+struct U { vp: mat4x4<f32>, eye: vec4<f32>, light: vec4<f32>, mode: vec4<f32>, ana: vec4<f32>, };
 @group(0) @binding(0) var<uniform> u: U;
 struct VO {
     @builtin(position) pos: vec4<f32>,
@@ -122,6 +125,33 @@ fn env(r: vec3<f32>) -> vec3<f32> {
     let vd = normalize(u.eye.xyz - v.w);
     if (dot(n, vd) < 0.0) { n = -n; }
     let r = reflect(-vd, n);
+    let shade = 0.55 + 0.45 * max(dot(n, vd), 0.0);
+    if (u.mode.w > 0.5 && u.mode.w < 1.5) {
+        // draft analysis: the face's angle to the pull direction, from its outward normal.
+        // Green: positive draft past the threshold; red: negative; yellow: within it.
+        let s = dot(normalize(v.n), normalize(u.ana.xyz));
+        let t = max(u.ana.w, 1e-4);
+        let band = max(fwidth(s), 1e-4);
+        let pos = smoothstep(t - band, t + band, s);
+        let neg = smoothstep(t - band, t + band, -s);
+        var c = vec3<f32>(0.98, 0.84, 0.18);
+        c = mix(c, vec3<f32>(0.20, 0.78, 0.30), pos);
+        c = mix(c, vec3<f32>(0.90, 0.22, 0.20), neg);
+        return vec4<f32>(c * shade, 1.0);
+    }
+    if (u.mode.w > 1.5) {
+        // curvature map: how fast the display normal turns per unit length (1/radius),
+        // scaled so the reference radius sits in the middle of the scale
+        let nn = normalize(v.n);
+        let kx = length(dpdx(nn)) / max(length(dpdx(v.w)), 1e-6);
+        let ky = length(dpdy(nn)) / max(length(dpdy(v.w)), 1e-6);
+        let x = clamp(max(kx, ky) * u.ana.w * 0.5, 0.0, 1.0);
+        var c = mix(vec3<f32>(0.15, 0.35, 0.95), vec3<f32>(0.15, 0.85, 0.85), smoothstep(0.0, 0.25, x));
+        c = mix(c, vec3<f32>(0.25, 0.85, 0.30), smoothstep(0.25, 0.5, x));
+        c = mix(c, vec3<f32>(0.98, 0.88, 0.20), smoothstep(0.5, 0.75, x));
+        c = mix(c, vec3<f32>(0.92, 0.22, 0.18), smoothstep(0.75, 1.0, x));
+        return vec4<f32>(c * shade, 1.0);
+    }
     if (u.mode.x > 0.5) {
         // zebra: stripes of the reflected direction, so their flow shows curvature and
         // their breaks show where faces meet without tangency or curvature continuity
@@ -314,6 +344,10 @@ pub struct ViewportCallback {
     pub style: Style,
     pub zebra: bool,
     pub finishes: bool,
+    /// 0 none, 1 draft analysis, 2 curvature map.
+    pub analysis: u8,
+    /// Draft: pull direction and sin(threshold); curvature: w = reference radius.
+    pub ana: [f32; 4],
 }
 
 fn upload(device: &wgpu::Device, v: &[Vtx]) -> Option<Buf> {
@@ -357,8 +391,9 @@ impl egui_wgpu::CallbackTrait for ViewportCallback {
                 if self.zebra { 1.0 } else { 0.0 },
                 if self.finishes { 1.0 } else { 0.0 },
                 14.0,
-                0.0,
+                self.analysis as f32,
             ],
+            ana: self.ana,
         };
         queue.write_buffer(&r.ubuf, 0, bytemuck::bytes_of(&u));
         vec![]

@@ -118,6 +118,9 @@ pub const TOOLS: &[ToolDef] = &[
     ToolDef { key: "midplane", label: "Midplane", tip: "Plane halfway between two faces/planes" },
     ToolDef { key: "axis", label: "Axis", tip: "Construction axis" },
     ToolDef { key: "measure", label: "Measure", tip: "Distance between two picked points" },
+    ToolDef { key: "zebra", label: "Zebra Analysis", tip: "Reflection stripes: they kink where faces meet without tangency" },
+    ToolDef { key: "draftana", label: "Draft Analysis", tip: "Colour faces by their draft angle to a pull direction: green positive, red negative, yellow under the threshold" },
+    ToolDef { key: "curvana", label: "Curvature Map Analysis", tip: "Colour surfaces by how tightly they curve, from flat (blue) to tight (red)" },
     ToolDef { key: "import", label: "Import", tip: "Import STEP / IGES / STL / OBJ / 3MF" },
     ToolDef { key: "derive", label: "Derive", tip: "Bring the bodies of another Construct design" },
     ToolDef { key: "bake", label: "Bake history", tip: "Replace the timeline with the current solids, for direct editing (one undo step)" },
@@ -165,7 +168,7 @@ pub fn groups(space: Space) -> Groups {
             ("MODIFY", &["presspull", "fillet", "chamfer", "shell", "draft", "scale", "combine", "split", "offsetbody", "deleteface", "move", "params", "bake"]),
             ("ASSEMBLE", &["joint", "constrain"]),
             ("CONSTRUCT", &["plane", "plane_angle", "plane_3pt", "midplane", "axis"]),
-            ("INSPECT", &["measure", "interference"]),
+            ("INSPECT", &["measure", "interference", "zebra", "draftana", "curvana"]),
             ("INSERT", &["import", "derive", "import_sketch"]),
         ],
         Space::Surface => &[
@@ -230,6 +233,14 @@ pub struct UiSettings {
     /// Shade bodies by their material's finish (metal, roughness, clear).
     pub finishes: bool,
     pub zebra: bool,
+    /// Viewport analysis shading: 0 none, 1 draft, 2 curvature map.
+    pub analysis: u8,
+    /// Draft analysis pull direction: 0 +Z, 1 +Y, 2 +X, 3 -Z, 4 -Y, 5 -X.
+    pub draft_dir: u8,
+    /// Draft analysis threshold in degrees.
+    pub draft_angle: f32,
+    /// Curvature map reference radius (mm): curvature 1/r sits mid-scale.
+    pub curv_radius: f32,
     /// Selection filters (what a click or window may select) and priority: 0 faces and
     /// edges, 1 whole bodies.
     pub sel_bodies: bool,
@@ -257,6 +268,10 @@ impl Default for UiSettings {
             visual_style: 0,
             finishes: true,
             zebra: false,
+            analysis: 0,
+            draft_dir: 0,
+            draft_angle: 1.0,
+            curv_radius: 10.0,
             sel_bodies: true,
             sel_faces: true,
             sel_edges: true,

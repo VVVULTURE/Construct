@@ -168,6 +168,10 @@ pub struct Shot {
     /// Visual style index and zebra stripes for the shot.
     pub style: Option<u8>,
     pub zebra: bool,
+    /// A toolbar dropdown to show open, by its group name (e.g. INSPECT).
+    pub menu: Option<String>,
+    /// Analysis shading for the shot: 1 draft, 2 curvature map.
+    pub analysis: Option<u8>,
     /// Start of a pretend selection window (screen points); `hover` is its other corner.
     pub window: Option<egui::Pos2>,
     pub requested: bool,
@@ -1867,6 +1871,8 @@ impl App {
                 style: crate::gpu::Style::from_u8(self.ui_cfg.visual_style),
                 zebra: self.ui_cfg.zebra,
                 finishes: self.ui_cfg.finishes,
+                analysis: self.ui_cfg.analysis,
+                ana: self.analysis_uniform(),
             },
         ));
 
@@ -2023,6 +2029,7 @@ impl App {
         self.extrude_handle(ui, &painter, rect, size);
         self.view_cube(ui, &painter, rect);
         self.nav_bar(ui, rect);
+        self.analysis_panel(ui, rect);
         let ptr = self.shot.as_ref().and_then(|s| s.hover).or(ui.input(|i| i.pointer.hover_pos()));
         if let (Some(a), Some(b)) = (self.win_start, ptr) {
             let r = egui::Rect::from_two_pos(a, b);
@@ -2171,11 +2178,127 @@ impl App {
             .checkbox(&mut self.ui_cfg.finishes, "Material finishes")
             .on_hover_text("Shade metals, plastics and glass by their material, with studio reflections")
             .changed();
-        changed |= ui
+        if ui
             .checkbox(&mut self.ui_cfg.zebra, "Zebra stripes")
             .on_hover_text("Reflection stripes: they kink where faces meet without tangency and jump where curvature jumps")
-            .changed();
+            .changed()
+        {
+            changed = true;
+            if self.ui_cfg.zebra {
+                self.ui_cfg.analysis = 0;
+            }
+        }
+        ui.horizontal(|ui| {
+            ui.label("Analysis");
+            for (a, l) in [(0u8, "None"), (1, "Draft"), (2, "Curvature")] {
+                if ui.selectable_value(&mut self.ui_cfg.analysis, a, l).changed() {
+                    changed = true;
+                    if a != 0 {
+                        self.ui_cfg.zebra = false;
+                    }
+                }
+            }
+        });
         changed
+    }
+
+    /// The analysis shader's parameters for the current mode.
+    fn analysis_uniform(&self) -> [f32; 4] {
+        match self.ui_cfg.analysis {
+            1 => {
+                let d = draft_dir_vec(self.ui_cfg.draft_dir);
+                [d[0], d[1], d[2], self.ui_cfg.draft_angle.to_radians().sin()]
+            }
+            2 => [0.0, 0.0, 0.0, self.ui_cfg.curv_radius.max(1e-3)],
+            _ => [0.0; 4],
+        }
+    }
+
+    /// Turns an analysis on (or off when it is the one shown); zebra and the colour
+    /// analyses exclude each other, as each repaints the bodies.
+    fn toggle_analysis(&mut self, k: &str) {
+        match k {
+            "zebra" => {
+                self.ui_cfg.zebra = !self.ui_cfg.zebra;
+                if self.ui_cfg.zebra {
+                    self.ui_cfg.analysis = 0;
+                }
+            }
+            "draftana" | "curvana" => {
+                let a = if k == "draftana" { 1 } else { 2 };
+                self.ui_cfg.analysis = if self.ui_cfg.analysis == a { 0 } else { a };
+                if self.ui_cfg.analysis != 0 {
+                    self.ui_cfg.zebra = false;
+                }
+            }
+            _ => {}
+        }
+        self.save_ui();
+    }
+
+    /// The settings and colour key of the analysis on show, at the viewport's bottom left.
+    fn analysis_panel(&mut self, ui: &mut egui::Ui, rect: egui::Rect) {
+        let a = self.ui_cfg.analysis;
+        if a == 0 {
+            return;
+        }
+        let mut close = false;
+        let mut save = false;
+        egui::Area::new(ui.scope_id().with("analysis"))
+            .fixed_pos(rect.left_bottom() + egui::vec2(12.0, -150.0))
+            .show(ui.ctx(), |ui| {
+                egui::Frame::popup(ui.style()).show(ui, |ui| {
+                    ui.set_width(250.0);
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new(if a == 1 { "Draft Analysis" } else { "Curvature Map Analysis" }).strong());
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            close |= ui.small_button("Close").clicked();
+                        });
+                    });
+                    let key = |ui: &mut egui::Ui, cols: &[(Color32, &str)]| {
+                        ui.horizontal(|ui| {
+                            for (c, l) in cols {
+                                let (r, _) = ui.allocate_exact_size(egui::vec2(12.0, 12.0), egui::Sense::hover());
+                                ui.painter().rect_filled(r, 2.0, *c);
+                                ui.label(RichText::new(*l).small());
+                            }
+                        });
+                    };
+                    if a == 1 {
+                        ui.horizontal(|ui| {
+                            ui.label("Pull");
+                            egui::ComboBox::from_id_salt("draft_dir")
+                                .selected_text(DRAFT_DIRS[self.ui_cfg.draft_dir as usize % 6])
+                                .show_ui(ui, |ui| {
+                                    for (i, l) in DRAFT_DIRS.iter().enumerate() {
+                                        save |= ui.selectable_value(&mut self.ui_cfg.draft_dir, i as u8, *l).changed();
+                                    }
+                                });
+                            ui.label("Threshold");
+                            save |= ui
+                                .add(egui::DragValue::new(&mut self.ui_cfg.draft_angle).range(0.0..=45.0).speed(0.1).suffix(" deg"))
+                                .changed();
+                        });
+                        key(ui, &[(Color32::from_rgb(51, 199, 77), "positive"), (Color32::from_rgb(250, 214, 46), "under threshold"), (Color32::from_rgb(230, 56, 51), "negative")]);
+                    } else {
+                        ui.horizontal(|ui| {
+                            ui.label("Reference radius");
+                            save |= ui
+                                .add(egui::DragValue::new(&mut self.ui_cfg.curv_radius).range(0.01..=1.0e5).speed(0.2).suffix(" mm"))
+                                .changed();
+                        });
+                        key(ui, &[(Color32::from_rgb(38, 89, 242), "flat"), (Color32::from_rgb(64, 217, 77), "r = ref"), (Color32::from_rgb(235, 56, 46), "r <= ref/2")]);
+                        ui.label(RichText::new("Read from the display mesh: an indication, not a measurement. INSPECT > surface analysis gives exact values.").small().weak());
+                    }
+                });
+            });
+        if close {
+            self.ui_cfg.analysis = 0;
+            save = true;
+        }
+        if save {
+            self.save_ui();
+        }
     }
 
     /// Fusion's navigation bar: a strip at the bottom of the viewport with view and display
@@ -2216,10 +2339,7 @@ impl App {
                     0 => self.fit(),
                     1 => self.cam.set_view(View::Iso),
                     2 => self.cam.ortho = !self.cam.ortho,
-                    4 => {
-                        self.ui_cfg.zebra = !self.ui_cfg.zebra;
-                        save = true;
-                    }
+                    4 => self.toggle_analysis("zebra"),
                     5 => self.show_grid = !self.show_grid,
                     _ => {}
                 }
@@ -5108,6 +5228,20 @@ impl App {
                             }
                         });
                         caret(ui.painter(), mr.response.rect);
+                        // screenshot mode: show this dropdown as if it were open
+                        if self.shot.as_ref().and_then(|s| s.menu.as_deref()) == Some(gname) {
+                            egui::Area::new(ui.scope_id().with(("shotmenu", gname)))
+                                .fixed_pos(mr.response.rect.left_bottom() + egui::vec2(0.0, 2.0))
+                                .order(egui::Order::Foreground)
+                                .show(ui.ctx(), |ui| {
+                                    egui::Frame::menu(ui.style()).show(ui, |ui| {
+                                        ui.set_width(250.0);
+                                        for k in tools.iter().copied().filter(|k| self.ui_cfg.in_menu(space, k)) {
+                                            menu_row(ui, k, self.ui_cfg.on_bar(space, k), enabled || self.always_enabled(k));
+                                        }
+                                    });
+                                });
+                        }
                     });
                     let (sep, _) = ui.allocate_exact_size(egui::vec2(1.0, 52.0), egui::Sense::hover());
                     ui.painter().rect_filled(sep.shrink2(egui::vec2(0.0, 6.0)), 0.0, Color32::from_rgb(52, 56, 64));
@@ -5173,13 +5307,16 @@ impl App {
 
     /// Tools that work while a sketch or dialog is open.
     fn always_enabled(&self, k: &str) -> bool {
-        matches!(k, "measure" | "params" | "fit" | "capture" | "scene" | "appearance")
+        matches!(k, "measure" | "params" | "fit" | "capture" | "scene" | "appearance" | "zebra" | "draftana" | "curvana")
     }
 
     fn tool_active(&self, k: &str) -> bool {
         match k {
             "measure" => self.measure_mode,
             "params" => self.show_params,
+            "zebra" => self.ui_cfg.zebra,
+            "draftana" => self.ui_cfg.analysis == 1,
+            "curvana" => self.ui_cfg.analysis == 2,
             _ => false,
         }
     }
@@ -5251,6 +5388,7 @@ impl App {
                 self.measure.clear();
             }
             "params" => self.show_params = !self.show_params,
+            "zebra" | "draftana" | "curvana" => self.toggle_analysis(k),
             "import" => self.import(),
             "derive" => self.derive_from_file(),
             "bake" => self.confirm_bake = true,
@@ -6416,6 +6554,9 @@ impl App {
             if shot.zebra {
                 self.ui_cfg.zebra = true;
             }
+            if let Some(a) = shot.analysis.take() {
+                self.ui_cfg.analysis = a;
+            }
             if let Some(w) = shot.window.take() {
                 self.win_start = Some(w);
             }
@@ -6989,5 +7130,19 @@ mod shading_tests {
         }
         assert_eq!(crate::gpu::Style::from_u8(200), crate::gpu::Style::ShadedEdges);
         assert!(crate::gpu::Style::Wireframe.edges() && !crate::gpu::Style::Shaded.edges());
+    }
+}
+
+const DRAFT_DIRS: [&str; 6] = ["+Z", "+Y", "+X", "-Z", "-Y", "-X"];
+
+/// The draft analysis pull direction for its index in `DRAFT_DIRS`.
+fn draft_dir_vec(i: u8) -> [f32; 3] {
+    match i % 6 {
+        0 => [0.0, 0.0, 1.0],
+        1 => [0.0, 1.0, 0.0],
+        2 => [1.0, 0.0, 0.0],
+        3 => [0.0, 0.0, -1.0],
+        4 => [0.0, -1.0, 0.0],
+        _ => [-1.0, 0.0, 0.0],
     }
 }

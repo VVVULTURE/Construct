@@ -592,6 +592,22 @@ pub fn paint(p: &Painter, r: Rect, key: &str) {
                 s.line(&[(0.50 - half + 0.02, y + 0.03), (0.50, y - 0.03), (0.50 + half - 0.02, y + 0.03)], Color32::from_rgb(30, 32, 38));
             }
         }
+        "draftana" => {
+            // a tapered block: green top, yellow walls, red underside, and the pull arrow
+            s.fill_plain(&[(0.26, 0.30), (0.74, 0.30), (0.84, 0.70), (0.16, 0.70)], Color32::from_rgb(250, 214, 46));
+            s.fill_plain(&[(0.26, 0.30), (0.74, 0.30), (0.66, 0.22), (0.34, 0.22)], Color32::from_rgb(51, 199, 77));
+            s.fill_plain(&[(0.16, 0.70), (0.84, 0.70), (0.76, 0.80), (0.24, 0.80)], Color32::from_rgb(230, 56, 51));
+            s.arrow((0.50, 0.20), (0.50, 0.02), BLUE);
+        }
+        "curvana" => {
+            // a bump coloured from flat blue to a tight red crown
+            let cols = [(38, 89, 242), (38, 200, 210), (64, 217, 77), (250, 214, 46), (235, 56, 46)];
+            for (i, c) in cols.iter().enumerate() {
+                let w = 0.42 - i as f32 * 0.08;
+                let y = 0.84 - i as f32 * 0.13;
+                s.fill_plain(&[(0.50 - w, 0.84), (0.50 - w * 0.75, y), (0.50 + w * 0.75, y), (0.50 + w, 0.84)], Color32::from_rgb(c.0, c.1, c.2));
+            }
+        }
         "grid" => {
             for k in 0..4 {
                 let t = 0.14 + k as f32 * 0.24;
