@@ -85,7 +85,7 @@ Last updated 2026-12-14, Construct 0.1.0.
 | SO-18 | Boundary fill | 3 | Advanced | **Not started** |  |
 | SO-19 | Patterns | 2 | Essential | **Partially supported** | Linear and circular patterns of bodies; Feature Pattern repeats the material an earlier feature added and removed (tested exact: 4 pockets + 3 bosses, follows count edits, refuses a feature that changed nothing). App, MCP. No face or path patterns, no per-instance suppression. |
 | SO-20 | Mirror | 2 | Essential | **Partially supported** | Mirror bodies across planes; Feature Mirror mirrors the material an earlier feature added and removed (tested: pocket mirrored, exact volume, centroid back on the plane). App, MCP. No face mirror. |
-| SO-21 | Scale, move, align | 2 | Essential | **Partially supported** | Move/rotate bodies and uniform scale about a point (tested, volume ×k³). No non-uniform scale or align. |
+| SO-21 | Scale, move, align | 2 | Essential | **Partially supported** | Move/rotate bodies; uniform scale about a point (tested, volume x k^3); non-uniform scale by X/Y/Z factors about a point, which turns analytic faces into exact NURBS (tested: a cylinder scaled (2, 1, 3) has volume x6 to 1e-4 and the elliptic extents; a box keeps its flat faces; zero factors refused). No align. |
 | SO-22 | Press Pull, offset face, replace face, delete face | 3 | Essential | **Partially supported** | Press Pull / offset face and delete face with healing (tested). No replace face. |
 | SO-23 | Thicken | 3 | Essential | **Tested** | Thicken one face or several touching faces (sewn) by a thickness, one side or both; new body/join/cut/intersect (tested: exact volumes, placement). Surface bodies cannot be thickened yet because Construct has no surface bodies. |
 

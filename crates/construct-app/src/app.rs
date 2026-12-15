@@ -912,7 +912,7 @@ impl App {
                 None => self.error("Select the body to split first."),
             },
             "scale" => self.open_dialog(
-                FeatureKind::Scale { bodies: self.sel_bodies(), factor: "2".into(), point: z3() },
+                FeatureKind::Scale { bodies: self.sel_bodies(), factor: "2".into(), point: z3(), xyz: None },
                 Field::Bodies,
             ),
             "loft" => {
@@ -3290,9 +3290,28 @@ impl App {
                         field_btn(ui, Field::Body, format!("Body: {}", body_label(body)), &mut d);
                         changed |= plane_ui(ui, plane, &mut d.field);
                     }
-                    FeatureKind::Scale { bodies, factor, point } => {
+                    FeatureKind::Scale { bodies, factor, point, xyz } => {
                         field_btn(ui, Field::Bodies, format!("Bodies: {}", bodies.len()), &mut d);
-                        changed |= expr_field(ui, "Factor", factor, sc, Dim::NONE);
+                        ui.horizontal(|ui| {
+                            ui.label("Scale type");
+                            if ui.selectable_label(xyz.is_none(), "Uniform").clicked() && xyz.is_some() {
+                                *xyz = None;
+                                changed = true;
+                            }
+                            if ui.selectable_label(xyz.is_some(), "Non-uniform").clicked() && xyz.is_none() {
+                                *xyz = Some([factor.clone(), factor.clone(), factor.clone()]);
+                                changed = true;
+                            }
+                        });
+                        match xyz {
+                            None => changed |= expr_field(ui, "Factor", factor, sc, Dim::NONE),
+                            Some(v) => {
+                                for (l, t) in ["X factor", "Y factor", "Z factor"].iter().zip(v.iter_mut()) {
+                                    changed |= expr_field(ui, l, t, sc, Dim::NONE);
+                                }
+                            }
+                        }
+                        ui.label("Scale about");
                         for (l, v) in ["X", "Y", "Z"].iter().zip(point.iter_mut()) {
                             changed |= expr_field(ui, l, v, sc, Dim::LENGTH);
                         }

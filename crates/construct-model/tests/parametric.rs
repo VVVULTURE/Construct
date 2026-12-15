@@ -898,7 +898,7 @@ fn taper_draft_presspull_deleteface_split_scale() {
     assert!((up + low - v2).abs() < 1e-6, "{up} + {low} vs {v2}");
     assert!(solid(&sc, body).bbox_min.z > 4.999 && solid(&sc, BodyId(sp, 0)).bbox_max.z < 5.001);
     // scale the lower half by 2 about its corner: volume x8
-    add(&mut doc, &mut h, FeatureKind::Scale { bodies: vec![BodyId(sp, 0)], factor: "2".into(), point: ["100".into(), "0".into(), "0".into()] });
+    add(&mut doc, &mut h, FeatureKind::Scale { bodies: vec![BodyId(sp, 0)], factor: "2".into(), point: ["100".into(), "0".into(), "0".into()], xyz: None });
     let sc = eng.recompute(&doc);
     assert_eq!(sc.errors(), 0, "{:?}", sc.status);
     assert!((solid(&sc, BodyId(sp, 0)).volume - 8.0 * low).abs() < 1e-6 * low);
@@ -2028,4 +2028,45 @@ fn unequal_chamfers_and_variable_fillet() {
     let vd = volume(&s, BodyId(d, 0));
     let removed = (1.0 - PI / 4.0) * 20.0 * (1.0 + 4.0 + 16.0) / 3.0;
     assert!(((8000.0 - vd) - removed).abs() < 0.01 * removed, "removed {} vs {removed}", 8000.0 - vd);
+}
+
+/// Non-uniform scale: a cylinder r 5 h 10 scaled (2, 1, 3) becomes an elliptic cylinder of
+/// semi-axes 10 and 5, height 30: volume x6 exactly, and its round face is no longer a
+/// cylinder; a box scaled the same way keeps flat faces and its volume x6.
+#[test]
+fn non_uniform_scale() {
+    let mut doc = Document::new("scale");
+    let mut h = History::new();
+    let cyl = add(&mut doc, &mut h, FeatureKind::Primitive {
+        kind: PrimitiveKind::Cylinder { radius: "5".into(), height: "10".into() },
+        plane: PlaneRef::Origin(OriginPlane::XY),
+        origin: ["0".into(), "0".into(), "0".into()],
+        op: BodyOp::NewBody,
+        targets: vec![],
+    });
+    let b = add(&mut doc, &mut h, bx("10", "10", "10", ["40", "0", "0"]));
+    add(&mut doc, &mut h, FeatureKind::Scale {
+        bodies: vec![BodyId(cyl, 0), BodyId(b, 0)],
+        factor: "1".into(),
+        point: ["0".into(), "0".into(), "0".into()],
+        xyz: Some(["2".into(), "1".into(), "3".into()]),
+    });
+    let mut eng = engine();
+    let s = eng.recompute(&doc);
+    assert_eq!(s.errors(), 0, "{:?}", s.status);
+    let vc = volume(&s, BodyId(cyl, 0));
+    assert!((vc - PI * 10.0 * 5.0 * 30.0).abs() < 1e-4 * vc, "{vc}");
+    let vb = volume(&s, BodyId(b, 0));
+    assert!((vb - 6000.0).abs() < 1e-6, "{vb}");
+    let SceneBodyKind::Solid { mass: Some(m), .. } = &s.body(BodyId(cyl, 0)).unwrap().kind else { panic!() };
+    assert!((m.bbox_max.x - 10.0).abs() < 1e-3 && (m.bbox_max.y - 5.0).abs() < 1e-3 && (m.bbox_max.z - 30.0).abs() < 1e-3, "{:?}", m.bbox_max);
+    // the box moved with the scale centre: x from 80 to 100
+    let SceneBodyKind::Solid { mass: Some(mb), .. } = &s.body(BodyId(b, 0)).unwrap().kind else { panic!() };
+    assert!((mb.bbox_min.x - 80.0).abs() < 1e-3 && (mb.bbox_max.x - 100.0).abs() < 1e-3, "{:?}", (mb.bbox_min, mb.bbox_max));
+    // a zero factor is refused
+    let mut d2 = doc.clone();
+    if let Some(f) = d2.features.iter_mut().find(|f| matches!(f.kind, FeatureKind::Scale { .. })) {
+        f.kind = FeatureKind::Scale { bodies: vec![BodyId(b, 0)], factor: "1".into(), point: ["0".into(), "0".into(), "0".into()], xyz: Some(["2".into(), "0".into(), "1".into()]) };
+    }
+    assert!(engine().recompute(&d2).errors() > 0);
 }

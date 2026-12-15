@@ -682,9 +682,10 @@ fn for_each_expr_mut(kind: &mut FeatureKind, f: &mut dyn FnMut(&mut String)) {
         }
         FeatureKind::Thread { pitch, .. } => f(pitch),
         FeatureKind::PressPull { distance, .. } => f(distance),
-        FeatureKind::Scale { factor, point, .. } => {
+        FeatureKind::Scale { factor, point, xyz, .. } => {
             f(factor);
             point.iter_mut().for_each(&mut *f);
+            xyz.iter_mut().flatten().for_each(&mut *f);
         }
         FeatureKind::Loft { .. } | FeatureKind::Sweep { .. } | FeatureKind::DeleteFace { .. } | FeatureKind::Split { .. } => {}
         FeatureKind::Revolve { angle, .. } => f(angle),

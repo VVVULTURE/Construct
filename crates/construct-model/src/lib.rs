@@ -875,11 +875,14 @@ pub enum FeatureKind {
         #[serde(default)]
         merge_planar: bool,
     },
-    /// Uniform scale of bodies about a point.
+    /// Scale of bodies about a point: uniform by `factor`, or non-uniform by `xyz` along the
+    /// world axes when it is set (circles become ellipses, so faces turn into exact NURBS).
     Scale {
         bodies: Vec<BodyId>,
         factor: String,
         point: [String; 3],
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        xyz: Option<[String; 3]>,
     },
     /// Bodies of another Construct document, embedded as a copy (`attachment` holds a
     /// [`DerivedSource`]) and recomputed with it; `bodies` names the solids to bring (all when
@@ -1063,9 +1066,10 @@ impl FeatureKind {
             FeatureKind::Coil { pitch, turns, .. } => v.extend([pitch.as_str(), turns]),
             FeatureKind::Thread { pitch, .. } => v.push(pitch),
             FeatureKind::PressPull { distance, .. } => v.push(distance),
-            FeatureKind::Scale { factor, point, .. } => {
+            FeatureKind::Scale { factor, point, xyz, .. } => {
                 v.push(factor);
                 v.extend(point.iter().map(|s| s.as_str()));
+                v.extend(xyz.iter().flatten().map(|s| s.as_str()));
             }
             FeatureKind::Loft { .. } | FeatureKind::Sweep { .. } | FeatureKind::DeleteFace { .. } | FeatureKind::Split { .. } => {}
             FeatureKind::Revolve { angle, .. } => v.push(angle),

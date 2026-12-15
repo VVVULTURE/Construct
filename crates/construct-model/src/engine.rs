@@ -1985,13 +1985,16 @@ impl Engine {
                 let names = self.name(fid, &out, vec![])?;
                 self.apply_op(st, fid, *op, out, names, targets, status)?;
             }
-            FeatureKind::Scale { bodies, factor, point } => {
-                let k = Self::num(ev, factor)?;
-                if !(k > 0.0) {
-                    return Err("the scale factor must be positive".into());
+            FeatureKind::Scale { bodies, factor, point, xyz } => {
+                let k = match xyz {
+                    None => DVec3::splat(Self::num(ev, factor)?),
+                    Some(v) => DVec3::new(Self::num(ev, &v[0])?, Self::num(ev, &v[1])?, Self::num(ev, &v[2])?),
+                };
+                if !(k.min_element() > 0.0) {
+                    return Err("scale factors must be positive".into());
                 }
                 let c = DVec3::new(Self::len(ev, &point[0])?, Self::len(ev, &point[1])?, Self::len(ev, &point[2])?);
-                let m = DMat4::from_translation(c) * DMat4::from_scale(DVec3::splat(k)) * DMat4::from_translation(-c);
+                let m = DMat4::from_translation(c) * DMat4::from_scale(k) * DMat4::from_translation(-c);
                 if bodies.is_empty() {
                     return Err("no bodies selected".into());
                 }
