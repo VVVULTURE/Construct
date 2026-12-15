@@ -1211,6 +1211,26 @@ impl Engine {
                     st.bodies.insert(bid, BodyState { h: out.body, names });
                 }
             }
+            FeatureKind::Align { body, from, to, flush, offset, angle } => {
+                if from.body != *body {
+                    return Err("the face to move must be on the moving body".into());
+                }
+                if to.body == *body {
+                    return Err("the target face must be on another body".into());
+                }
+                let off = if offset.trim().is_empty() { 0.0 } else { Self::len(ev, offset)? };
+                let ang = if angle.trim().is_empty() { 0.0 } else { Self::ang(ev, angle)? };
+                let (fh, th) = (self.face(st, from, status)?, self.face(st, to, status)?);
+                let (fi, ti) = (self.kernel.face_info(fh).map_err(ke)?, self.kernel.face_info(th).map_err(ke)?);
+                if fi.kind != SurfaceKind::Plane || ti.kind != SurfaceKind::Plane {
+                    return Err("Align needs two flat faces".into());
+                }
+                let m = align_matrix(fi.centroid, fi.normal, ti.centroid, ti.normal, *flush, off, ang);
+                let b = st.bodies.get(body).ok_or_else(|| format!("body {body} is not available"))?.clone();
+                let out = self.kernel.transform(b.h, &m).map_err(ke)?;
+                let names = self.name(fid, &out, vec![&b.names])?;
+                st.bodies.insert(*body, BodyState { h: out.body, names });
+            }
             FeatureKind::SplitFace { faces, sketch, curves } => {
                 if faces.is_empty() {
                     return Err("no faces selected".into());
@@ -2588,4 +2608,20 @@ fn connected_curves(s: &construct_sketch::Sketch2d, ids: &[u32]) -> Vec<Vec<u32>
         groups.entry(r).or_default().push(ends[i].0);
     }
     groups.into_values().collect()
+}
+
+/// The rigid motion taking a face at `cf` with normal `nf` onto one at `ct` with normal `nt`:
+/// normals opposed (mated) or the same way (`flush`), centres together, then `offset` along
+/// `nt` and turned `angle` about it.
+pub fn align_matrix(cf: DVec3, nf: DVec3, ct: DVec3, nt: DVec3, flush: bool, offset: f64, angle: f64) -> DMat4 {
+    let nt = nt.normalize();
+    let want = if flush { nt } else { -nt };
+    let nf = nf.normalize();
+    // a half turn about any axis square to the normal when the two are exactly opposite
+    let q = if nf.dot(want) < -1.0 + 1e-12 {
+        glam::DQuat::from_axis_angle(nf.any_orthonormal_vector(), std::f64::consts::PI)
+    } else {
+        glam::DQuat::from_rotation_arc(nf, want)
+    };
+    DMat4::from_translation(ct + nt * offset) * DMat4::from_axis_angle(nt, angle) * DMat4::from_quat(q) * DMat4::from_translation(-cf)
 }

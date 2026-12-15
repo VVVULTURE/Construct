@@ -263,6 +263,11 @@ pub fn paint(p: &Painter, r: Rect, key: &str) {
             s.circle(0.38, 0.50, 0.28, Some(FRONT), EDGE);
             s.circle(0.62, 0.50, 0.28, None, BLUE);
         }
+        "align" => {
+            s.cube(0.06, 0.56, 0.40, 0.30);
+            s.cube(0.52, 0.14, 0.40, 0.30);
+            s.arrow((0.40, 0.40), (0.56, 0.60), ORANGE);
+        }
         "splitface" => {
             s.cube(0.08, 0.20, 0.70, 0.56);
             s.line(&[(0.30, 0.26), (0.56, 0.44), (0.40, 0.94)], ORANGE);

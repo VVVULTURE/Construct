@@ -2237,3 +2237,44 @@ fn split_face_with_sketch_curves() {
     add(&mut doc, &mut h, FeatureKind::SplitFace { faces: vec![FaceRef { body: BodyId(a, 0), name: format!("{a}:-z"), hint: None }], sketch: k3, curves: vec![] });
     assert!(eng.recompute(&doc).errors() > 0);
 }
+
+/// Align: a cube's bottom mated onto a plate's top (centred, then offset 2), flush the other
+/// way, and a side face mated with a 45 degree turn.
+#[test]
+fn align_faces_mate_flush_offset_and_turn() {
+    let bb = |s: &engine::Scene, id: BodyId| match &s.body(id).unwrap().kind {
+        SceneBodyKind::Solid { mass: Some(m), .. } => (m.bbox_min, m.bbox_max),
+        _ => panic!(),
+    };
+    let close = |a: glam::DVec3, b: [f64; 3]| (a - glam::DVec3::from_array(b)).length() < 1e-6;
+    let fr = |f: FeatureId, n: &str| FaceRef { body: BodyId(f, 0), name: format!("{f}:{n}"), hint: None };
+    let run = |from: &str, flush: bool, offset: &str, angle: &str| {
+        let mut doc = Document::new("align");
+        let mut h = History::new();
+        let a = add(&mut doc, &mut h, bx("10", "10", "10", ["0", "0", "0"]));
+        let b = add(&mut doc, &mut h, bx("20", "20", "5", ["50", "50", "0"]));
+        add(&mut doc, &mut h, FeatureKind::Align { body: BodyId(a, 0), from: fr(a, from), to: fr(b, "+z"), flush, offset: offset.into(), angle: angle.into() });
+        let s = engine().recompute(&doc);
+        assert_eq!(s.errors(), 0, "{:?}", s.status);
+        let v = solid(&s, BodyId(a, 0)).volume;
+        assert!((v - 1000.0).abs() < 1e-6);
+        bb(&s, BodyId(a, 0))
+    };
+    let (lo, hi) = run("-z", false, "", "");
+    assert!(close(lo, [55.0, 55.0, 5.0]) && close(hi, [65.0, 65.0, 15.0]), "{lo:?} {hi:?}");
+    let (lo, hi) = run("-z", false, "2", "");
+    assert!(close(lo, [55.0, 55.0, 7.0]) && close(hi, [65.0, 65.0, 17.0]), "{lo:?} {hi:?}");
+    // flush: the cube's top lies in the plate's top plane, the cube below it
+    let (lo, hi) = run("+z", true, "", "");
+    assert!(close(lo, [55.0, 55.0, -5.0]) && close(hi, [65.0, 65.0, 5.0]), "{lo:?} {hi:?}");
+    // a side face mated, turned 45 degrees about the plate's normal
+    let (lo, hi) = run("+x", false, "", "45 deg");
+    let r = 5.0 * 2f64.sqrt();
+    assert!(close(lo, [60.0 - r, 60.0 - r, 5.0]) && close(hi, [60.0 + r, 60.0 + r, 15.0]), "{lo:?} {hi:?}");
+    // a face on the moving body as the target is refused
+    let mut doc = Document::new("bad");
+    let mut h = History::new();
+    let a = add(&mut doc, &mut h, bx("10", "10", "10", ["0", "0", "0"]));
+    add(&mut doc, &mut h, FeatureKind::Align { body: BodyId(a, 0), from: fr(a, "-z"), to: fr(a, "+z"), flush: false, offset: String::new(), angle: String::new() });
+    assert!(engine().recompute(&doc).errors() > 0);
+}

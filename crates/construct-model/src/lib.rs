@@ -587,6 +587,20 @@ pub enum FeatureKind {
         plane: PlaneRef,
         join: bool,
     },
+    /// Align: moves a body so its planar face `from` lands on the planar face `to` (of another
+    /// body): centroids together, normals opposed (mated) or the same way (`flush`), then
+    /// `offset` apart along the target's normal and turned `angle` about it.
+    Align {
+        body: BodyId,
+        from: FaceRef,
+        to: FaceRef,
+        #[serde(default)]
+        flush: bool,
+        #[serde(default)]
+        offset: String,
+        #[serde(default)]
+        angle: String,
+    },
     /// Split Face: cuts faces along a sketch's curves (all of them when `curves` is empty),
     /// carried onto the faces along the sketch plane's normal. The body stays one body.
     SplitFace {
@@ -950,6 +964,7 @@ impl FeatureKind {
             FeatureKind::Chamfer { .. } => "Chamfer",
             FeatureKind::Extend { .. } => "Extend",
             FeatureKind::SplitFace { .. } => "Split Face",
+            FeatureKind::Align { .. } => "Align",
             FeatureKind::Shell { .. } => "Shell",
             FeatureKind::Combine { .. } => "Combine",
             FeatureKind::Move { .. } => "Move",
@@ -1110,6 +1125,13 @@ impl FeatureKind {
             }
             FeatureKind::Extend { distance, .. } => v.push(distance),
             FeatureKind::SplitFace { .. } => {}
+            FeatureKind::Align { offset, angle, .. } => {
+                for t in [offset, angle] {
+                    if !t.trim().is_empty() {
+                        v.push(t);
+                    }
+                }
+            }
             FeatureKind::Chamfer { distance, second, .. } => {
                 v.push(distance);
                 if !second.trim().is_empty() {
@@ -1227,6 +1249,11 @@ impl FeatureKind {
                 d.insert(*sketch);
                 axis(a, &mut d);
                 d.extend(targets.iter().map(|b| b.0));
+            }
+            FeatureKind::Align { body, from, to, .. } => {
+                d.insert(body.0);
+                d.insert(from.body.0);
+                d.insert(to.body.0);
             }
             FeatureKind::SplitFace { faces, sketch, .. } => {
                 d.insert(*sketch);

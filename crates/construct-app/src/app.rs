@@ -52,6 +52,8 @@ enum Field {
     Face,
     /// One body (split).
     Body,
+    /// Align's target face (on another body).
+    ToFace,
     /// A joint's origin on the moving body (a planar face or circular edge).
     JointA,
     /// A joint's origin on the other body.
@@ -793,6 +795,14 @@ impl App {
                     ),
                     None => self.error("Select the target body first (click it), then Combine."),
                 }
+            }
+            "align" => {
+                let faces = self.sel_faces();
+                let none = || FaceRef { body: BodyId(FeatureId(0), 0), name: String::new(), hint: None };
+                let from = faces.first().cloned().unwrap_or_else(none);
+                let to = faces.get(1).cloned().unwrap_or_else(none);
+                let field = if from.name.is_empty() { Field::Face } else { Field::ToFace };
+                self.open_dialog(FeatureKind::Align { body: from.body, from, to, flush: false, offset: "0 mm".into(), angle: "0 deg".into() }, field);
             }
             "move" => self.open_dialog(
                 FeatureKind::Move {
@@ -1556,6 +1566,17 @@ impl App {
             (FeatureKind::Thread { face, .. } | FeatureKind::Unfold { face, .. } | FeatureKind::Bend { face, .. }, Field::Face) => {
                 if let Some(Sel::Face { body, name, hint }) = sel {
                     *face = FaceRef { body, name, hint: Some(hint) };
+                }
+            }
+            (FeatureKind::Align { body: moving, from, .. }, Field::Face) => {
+                if let Some(Sel::Face { body, name, hint }) = sel {
+                    *moving = body;
+                    *from = FaceRef { body, name, hint: Some(hint) };
+                }
+            }
+            (FeatureKind::Align { to, .. }, Field::ToFace) => {
+                if let Some(Sel::Face { body, name, hint }) = sel {
+                    *to = FaceRef { body, name, hint: Some(hint) };
                 }
             }
             (FeatureKind::Scale { bodies, .. } | FeatureKind::Stitch { bodies, .. }, Field::Bodies) => {
@@ -3319,6 +3340,19 @@ impl App {
                         }
                         changed |= expr_field(ui, "Tip angle", tip_angle, sc, Dim::ANGLE);
                         field_btn(ui, Field::Targets, "Bodies to cut (default: all)".into(), &mut d);
+                    }
+                    FeatureKind::Align { from, to, flush, offset, angle, .. } => {
+                        let lab = |f: &FaceRef| if f.name.is_empty() { "(pick a flat face)".to_string() } else { f.name.clone() };
+                        field_btn(ui, Field::Face, format!("Move face: {}", lab(from)), &mut d);
+                        field_btn(ui, Field::ToFace, format!("Onto face: {}", lab(to)), &mut d);
+                        ui.horizontal(|ui| {
+                            ui.label("Direction");
+                            changed |= ui.selectable_value(flush, false, "Mate (face to face)").changed();
+                            changed |= ui.selectable_value(flush, true, "Flush (same way)").changed();
+                        });
+                        changed |= expr_field(ui, "Offset", offset, sc, Dim::LENGTH);
+                        changed |= expr_field(ui, "Angle", angle, sc, Dim::ANGLE);
+                        ui.label(RichText::new("The moving body turns so the faces' normals line up, and slides so their centres meet.").small().weak());
                     }
                     FeatureKind::SplitFace { faces, sketch, .. } => {
                         field_btn(ui, Field::Faces, format!("Faces to split: {}", faces.len()), &mut d);
@@ -6956,6 +6990,7 @@ fn feature_icon(k: &FeatureKind) -> &'static str {
         FeatureKind::Sketch { .. } => "sketch",
         FeatureKind::Extend { .. } => "extend",
         FeatureKind::SplitFace { .. } => "splitface",
+        FeatureKind::Align { .. } => "align",
         FeatureKind::ConstructionPlane { .. } | FeatureKind::ConstructionPlaneBy { .. } => "plane",
         FeatureKind::ConstructionAxis { .. } => "axis",
         FeatureKind::Primitive { kind, .. } => match kind {
