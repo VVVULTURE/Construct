@@ -123,6 +123,15 @@ impl PSeg {
     }
 }
 
+/// The second size of an unequal chamfer.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum ChamferSecond {
+    /// A distance along the edge's other face.
+    Distance(f64),
+    /// The bevel's angle from the first face, in radians.
+    Angle(f64),
+}
+
 /// One face-to-be: an outer loop (counter-clockwise) and holes (clockwise).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PRegion {
@@ -321,6 +330,18 @@ pub trait KernelSession: Send {
     fn boolean(&mut self, a: BodyH, b: BodyH, op: BoolOp) -> KResult<OpOut>;
     fn fillet(&mut self, body: BodyH, edges: &[EdgeH], radius: f64) -> KResult<OpOut>;
     fn chamfer(&mut self, body: BodyH, edges: &[EdgeH], distance: f64) -> KResult<OpOut>;
+    /// An unequal chamfer: `d1` along one face of each edge and, on the other, a second
+    /// distance or the bevel's angle from the first face. The first face is the first of the
+    /// edge's two faces, or the second when `flip`.
+    fn chamfer_asym(&mut self, body: BodyH, edges: &[EdgeH], d1: f64, second: ChamferSecond, flip: bool) -> KResult<OpOut> {
+        let _ = (body, edges, d1, second, flip);
+        Err(KernelError::Unsupported("unequal chamfers".into()))
+    }
+    /// A round whose radius runs linearly from `start` to `end` along the chain of edges.
+    fn fillet_variable(&mut self, body: BodyH, edges: &[EdgeH], start: f64, end: f64) -> KResult<OpOut> {
+        let _ = (body, edges, start, end);
+        Err(KernelError::Unsupported("variable-radius fillets".into()))
+    }
     /// Hollows `body` with walls `thickness` thick (positive: inward), removing `open` faces.
     fn shell(&mut self, body: BodyH, open: &[FaceH], thickness: f64) -> KResult<OpOut>;
     /// A transformed copy of `body` (rigid or mirror). Lineage maps each face to its source.

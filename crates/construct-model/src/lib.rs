@@ -467,6 +467,21 @@ pub enum PatternKind {
     },
 }
 
+/// How a chamfer is sized (Fusion's chamfer types).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ChamferType {
+    #[default]
+    Equal,
+    TwoDistances,
+    DistanceAngle,
+}
+
+impl ChamferType {
+    pub fn is_equal(&self) -> bool {
+        *self == ChamferType::Equal
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum FeatureKind {
     Sketch {
@@ -522,10 +537,22 @@ pub enum FeatureKind {
     Fillet {
         edges: Vec<EdgeRef>,
         radius: String,
+        /// Variable radius: the radius at the end of each edge (empty: constant radius).
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        radius_end: String,
     },
     Chamfer {
         edges: Vec<EdgeRef>,
         distance: String,
+        /// Equal distance, two distances, or a distance and an angle.
+        #[serde(default, skip_serializing_if = "ChamferType::is_equal")]
+        kind: ChamferType,
+        /// The second distance or the angle (empty for an equal chamfer).
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        second: String,
+        /// Measure the first distance along each edge's other face.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        flip: bool,
     },
     Shell {
         body: BodyId,
@@ -1042,8 +1069,18 @@ impl FeatureKind {
             }
             FeatureKind::Loft { .. } | FeatureKind::Sweep { .. } | FeatureKind::DeleteFace { .. } | FeatureKind::Split { .. } => {}
             FeatureKind::Revolve { angle, .. } => v.push(angle),
-            FeatureKind::Fillet { radius, .. } => v.push(radius),
-            FeatureKind::Chamfer { distance, .. } => v.push(distance),
+            FeatureKind::Fillet { radius, radius_end, .. } => {
+                v.push(radius);
+                if !radius_end.trim().is_empty() {
+                    v.push(radius_end);
+                }
+            }
+            FeatureKind::Chamfer { distance, second, .. } => {
+                v.push(distance);
+                if !second.trim().is_empty() {
+                    v.push(second);
+                }
+            }
             FeatureKind::Shell { thickness, .. } => v.push(thickness),
             FeatureKind::Move {
                 translate, angle, ..

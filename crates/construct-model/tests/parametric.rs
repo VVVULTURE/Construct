@@ -173,6 +173,7 @@ fn fillet_reference_survives_upstream_edit() {
                         hint: None,
                     }],
                     radius: "3".into(),
+                    radius_end: String::new(),
                 },
                 index: None,
             },
@@ -516,6 +517,7 @@ fn errors_are_reported_not_fatal() {
                         hint: None,
                     }],
                     radius: "1".into(),
+                    radius_end: String::new(),
                 },
                 index: None,
             },
@@ -651,6 +653,9 @@ fn chamfer_combine_move_circular_pattern_extents_and_planes() {
                 hint: None,
             }],
             distance: "2".into(),
+            kind: ChamferType::Equal,
+            second: String::new(),
+            flip: false,
         },
     );
     let mut eng = engine();
@@ -1981,4 +1986,46 @@ fn spline_and_ellipse_profiles_extrude_exactly() {
     assert!((vc - PI * 100.0 * 10.0).abs() < 0.01 * vc, "closed spline {vc}");
     let va = volume(&scene, BodyId(arch, 0));
     assert!((va - area * 10.0).abs() < 2e-3 * va, "arch {va} vs {}", area * 10.0);
+}
+
+/// Unequal chamfers and a variable-radius fillet on a 20 mm cube's top front edge.
+#[test]
+fn unequal_chamfers_and_variable_fillet() {
+    let edge = |f: FeatureId| vec![EdgeRef { body: BodyId(f, 0), name: format!("{f}:+z&{f}:-y"), hint: None }];
+    let mut doc = Document::new("blends");
+    let mut h = History::new();
+    // two distances 2 and 5: removes a right triangle 2 x 5 / 2 along 20 mm
+    let a = add(&mut doc, &mut h, bx("20", "20", "20", ["0", "0", "0"]));
+    add(&mut doc, &mut h, FeatureKind::Chamfer { edges: edge(a), distance: "2".into(), kind: ChamferType::TwoDistances, second: "5".into(), flip: false });
+    // the same, flipped: the same volume, the bevel the other way round
+    let b = add(&mut doc, &mut h, bx("20", "20", "20", ["40", "0", "0"]));
+    add(&mut doc, &mut h, FeatureKind::Chamfer { edges: edge(b), distance: "2".into(), kind: ChamferType::TwoDistances, second: "5".into(), flip: true });
+    // distance 3 at 60 degrees: the other leg is 3 tan 60
+    let c = add(&mut doc, &mut h, bx("20", "20", "20", ["80", "0", "0"]));
+    add(&mut doc, &mut h, FeatureKind::Chamfer { edges: edge(c), distance: "3".into(), kind: ChamferType::DistanceAngle, second: "60 deg".into(), flip: false });
+    // variable fillet 1 -> 4 along the edge
+    let d = add(&mut doc, &mut h, bx("20", "20", "20", ["120", "0", "0"]));
+    add(&mut doc, &mut h, FeatureKind::Fillet { edges: edge(d), radius: "1".into(), radius_end: "4".into() });
+    let mut eng = engine();
+    let s = eng.recompute(&doc);
+    assert_eq!(s.errors(), 0, "{:?}", s.status);
+    let va = volume(&s, BodyId(a, 0));
+    assert!((va - (8000.0 - 0.5 * 2.0 * 5.0 * 20.0)).abs() < 1e-6, "{va}");
+    let vb = volume(&s, BodyId(b, 0));
+    assert!((vb - va).abs() < 1e-6, "{vb}");
+    // flipping moves the material: the centroids differ in y and z
+    let cen = |id: BodyId| match &s.body(id).unwrap().kind {
+        SceneBodyKind::Solid { mass: Some(m), .. } => m.centroid,
+        _ => panic!(),
+    };
+    let (ca, cb) = (cen(BodyId(a, 0)), cen(BodyId(b, 0)));
+    assert!(((ca.y - cb.y).abs() + (ca.z - cb.z).abs()) > 1e-3, "{ca:?} {cb:?}");
+    let vc = volume(&s, BodyId(c, 0));
+    let leg = 3.0 * 60f64.to_radians().tan();
+    assert!((vc - (8000.0 - 0.5 * 3.0 * leg * 20.0)).abs() < 1e-6, "{vc} vs {}", 8000.0 - 0.5 * 3.0 * leg * 20.0);
+    // a round of radius r removes (1 - pi/4) r^2 per unit length; with r linear in length
+    // the removed volume is (1 - pi/4) L (r0^2 + r0 r1 + r1^2) / 3
+    let vd = volume(&s, BodyId(d, 0));
+    let removed = (1.0 - PI / 4.0) * 20.0 * (1.0 + 4.0 + 16.0) / 3.0;
+    assert!(((8000.0 - vd) - removed).abs() < 0.01 * removed, "removed {} vs {removed}", 8000.0 - vd);
 }

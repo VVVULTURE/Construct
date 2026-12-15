@@ -743,6 +743,7 @@ impl App {
                 FeatureKind::Fillet {
                     edges: self.sel_edges(),
                     radius: "2 mm".into(),
+                    radius_end: String::new(),
                 },
                 Field::Edges,
             ),
@@ -750,6 +751,9 @@ impl App {
                 FeatureKind::Chamfer {
                     edges: self.sel_edges(),
                     distance: "1 mm".into(),
+                    kind: ChamferType::Equal,
+                    second: String::new(),
+                    flip: false,
                 },
                 Field::Edges,
             ),
@@ -2942,13 +2946,57 @@ impl App {
                         }
                         changed |= op_combo(ui, op);
                     }
-                    FeatureKind::Fillet { edges, radius } => {
+                    FeatureKind::Fillet { edges, radius, radius_end } => {
                         field_btn(ui, Field::Edges, format!("Edges: {}", edges.len()), &mut d);
-                        changed |= expr_field(ui, "Radius", radius, sc, Dim::LENGTH);
+                        let mut variable = !radius_end.is_empty();
+                        ui.horizontal(|ui| {
+                            ui.label("Radius type");
+                            if ui.selectable_value(&mut variable, false, "Constant").clicked() {
+                                radius_end.clear();
+                                changed = true;
+                            }
+                            if ui.selectable_value(&mut variable, true, "Variable").clicked() && radius_end.is_empty() {
+                                *radius_end = radius.clone();
+                                changed = true;
+                            }
+                        });
+                        if variable {
+                            changed |= expr_field(ui, "Start radius", radius, sc, Dim::LENGTH);
+                            changed |= expr_field(ui, "End radius", radius_end, sc, Dim::LENGTH);
+                            ui.label(RichText::new("The radius runs linearly along each edge or chain.").small().weak());
+                        } else {
+                            changed |= expr_field(ui, "Radius", radius, sc, Dim::LENGTH);
+                        }
                     }
-                    FeatureKind::Chamfer { edges, distance } => {
+                    FeatureKind::Chamfer { edges, distance, kind, second, flip } => {
                         field_btn(ui, Field::Edges, format!("Edges: {}", edges.len()), &mut d);
-                        changed |= expr_field(ui, "Distance", distance, sc, Dim::LENGTH);
+                        ui.horizontal(|ui| {
+                            ui.label("Chamfer type");
+                            for (k, l) in [(ChamferType::Equal, "Equal"), (ChamferType::TwoDistances, "Two distances"), (ChamferType::DistanceAngle, "Distance and angle")] {
+                                if ui.selectable_value(kind, k, l).clicked() {
+                                    *second = match k {
+                                        ChamferType::Equal => String::new(),
+                                        ChamferType::TwoDistances => distance.clone(),
+                                        ChamferType::DistanceAngle => "45 deg".into(),
+                                    };
+                                    changed = true;
+                                }
+                            }
+                        });
+                        match kind {
+                            ChamferType::Equal => changed |= expr_field(ui, "Distance", distance, sc, Dim::LENGTH),
+                            ChamferType::TwoDistances => {
+                                changed |= expr_field(ui, "Distance 1", distance, sc, Dim::LENGTH);
+                                changed |= expr_field(ui, "Distance 2", second, sc, Dim::LENGTH);
+                            }
+                            ChamferType::DistanceAngle => {
+                                changed |= expr_field(ui, "Distance", distance, sc, Dim::LENGTH);
+                                changed |= expr_field(ui, "Angle", second, sc, Dim::ANGLE);
+                            }
+                        }
+                        if *kind != ChamferType::Equal {
+                            changed |= ui.checkbox(flip, "Flip (swap the faces)").changed();
+                        }
                     }
                     FeatureKind::Shell {
                         body,

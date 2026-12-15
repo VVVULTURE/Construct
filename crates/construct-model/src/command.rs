@@ -688,8 +688,18 @@ fn for_each_expr_mut(kind: &mut FeatureKind, f: &mut dyn FnMut(&mut String)) {
         }
         FeatureKind::Loft { .. } | FeatureKind::Sweep { .. } | FeatureKind::DeleteFace { .. } | FeatureKind::Split { .. } => {}
         FeatureKind::Revolve { angle, .. } => f(angle),
-        FeatureKind::Fillet { radius, .. } => f(radius),
-        FeatureKind::Chamfer { distance, .. } => f(distance),
+        FeatureKind::Fillet { radius, radius_end, .. } => {
+            f(radius);
+            if !radius_end.trim().is_empty() {
+                f(radius_end);
+            }
+        }
+        FeatureKind::Chamfer { distance, second, .. } => {
+            f(distance);
+            if !second.trim().is_empty() {
+                f(second);
+            }
+        }
         FeatureKind::Shell { thickness, .. } => f(thickness),
         FeatureKind::Move {
             translate, angle, ..

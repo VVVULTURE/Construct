@@ -650,6 +650,52 @@ impl KernelSession for OgeomSession {
         self.finish(built, &fs, &es)
     }
 
+    fn chamfer_asym(&mut self, body: BodyH, edges: &[EdgeH], d1: f64, second: ChamferSecond, flip: bool) -> KResult<OpOut> {
+        if !(d1 > 0.0) {
+            return Err(KernelError::Invalid("chamfer distance must be positive".into()));
+        }
+        match second {
+            ChamferSecond::Distance(d) if !(d > 0.0) => {
+                return Err(KernelError::Invalid("the second chamfer distance must be positive".into()));
+            }
+            ChamferSecond::Angle(a) if !(a > 0.0 && a < std::f64::consts::FRAC_PI_2) => {
+                return Err(KernelError::Invalid("the chamfer angle must be between 0 and 90 degrees".into()));
+            }
+            _ => {}
+        }
+        let (s, fs, es) = self.body_faces_edges(body)?;
+        let mut req = ogeom::fillet::BlendRequest::new();
+        for h in edges {
+            let e = self.shape(*h)?.clone();
+            let faces = ogeom::topo::ancestors_of(&self.model, &s, &e, ShapeType::Face).map_err(err)?;
+            if faces.len() != 2 {
+                return Err(KernelError::Invalid("an unequal chamfer needs an edge between two faces".into()));
+            }
+            let face = faces[if flip { 1 } else { 0 }].clone();
+            let spec = match second {
+                ChamferSecond::Distance(d) => ogeom::fillet::Chamfer::Distances { face, on_face: d1, on_other: d },
+                ChamferSecond::Angle(a) => ogeom::fillet::Chamfer::Angle { face, distance: d1, angle: a },
+            };
+            req = req.edge(e, spec);
+        }
+        let built = req.build(&mut self.model, &s, T).map_err(err)?;
+        self.finish(built, &fs, &es)
+    }
+
+    fn fillet_variable(&mut self, body: BodyH, edges: &[EdgeH], start: f64, end: f64) -> KResult<OpOut> {
+        if !(start > 0.0 && end > 0.0) {
+            return Err(KernelError::Invalid("fillet radii must be positive".into()));
+        }
+        let (s, fs, es) = self.body_faces_edges(body)?;
+        let mut req = ogeom::fillet::BlendRequest::new();
+        for h in edges {
+            let e = self.shape(*h)?.clone();
+            req = req.edge(e, ogeom::fillet::BlendSection::RoundLaw(ogeom::fillet::RadiusLaw::Linear { start, end }));
+        }
+        let built = req.build(&mut self.model, &s, T).map_err(err)?;
+        self.finish(built, &fs, &es)
+    }
+
     fn shell(&mut self, body: BodyH, open: &[FaceH], thickness: f64) -> KResult<OpOut> {
         if thickness == 0.0 || !thickness.is_finite() {
             return Err(KernelError::Invalid(

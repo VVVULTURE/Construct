@@ -76,8 +76,8 @@ Last updated 2026-12-14, Construct 0.1.0.
 | SO-09 | Primitives | 2 | Essential | **Tested** | Box, cylinder, sphere, cone, torus with position on a plane and body operation. |
 | SO-10 | Coil | 3 | Optional | **Tested** | Helical sweep of a profile about an axis in its sketch plane: pitch, turns, handedness; volume within 1e-3. No taper or spiral modes. |
 | SO-11 | Pipe | 3 | Optional | **Tested** | Round pipe along sketch lines/arcs, solid or hollow; exact volume test. No square/triangular sections. |
-| SO-12 | Fillet | 2 | Essential | **Tested** | Constant-radius edge fillet; bake-off and engine tests. No variable radius, setback or rule fillets. |
-| SO-13 | Chamfer | 2 | Essential | **Tested** | Equal-distance chamfer (exact volume test). No two-distance or distance-angle. |
+| SO-12 | Fillet | 2 | Essential | **Tested** | Constant-radius edge fillet; variable radius running linearly from a start to an end radius along each edge or chain (tested: removed volume (1 - pi/4) L (r0^2 + r0 r1 + r1^2) / 3 within 1 %). No setback, rule or full-round fillets; no radius points along the edge in the app (the kernel supports them). |
+| SO-13 | Chamfer | 2 | Essential | **Tested** | Equal distance, two distances and distance-angle chamfers with a flip to swap the faces (tested exact: 2 x 5 and 3 at 60 deg bevels on a cube edge, flipped centroid moves, same volume). Corners where three bevels meet use the kernel's facet. |
 | SO-14 | Shell | 2 | Essential | **Tested** | Inward shell with removed faces; analytic volume test. |
 | SO-15 | Draft | 3 | Important | **Tested** | Fixed-plane draft of chosen faces about a neutral plane, either pull direction; exact wedge volume. No parting-line draft. |
 | SO-16 | Combine | 2 | Critical | **Tested** | Join/cut/intersect bodies, keep tools option (tested). |

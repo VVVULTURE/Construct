@@ -1159,15 +1159,31 @@ impl Engine {
                 let names = self.name(fid, &out, vec![])?;
                 self.apply_op(st, fid, *op, out, names, targets, status)?;
             }
-            FeatureKind::Fillet { edges, radius }
+            FeatureKind::Fillet { edges, radius, .. }
             | FeatureKind::Chamfer {
                 edges,
                 distance: radius,
+                ..
             } => {
                 let r = Self::len(ev, radius)?;
                 if r <= 0.0 {
                     return Err("the size must be positive".into());
                 }
+                // the variable radius's end, or the unequal chamfer's second size
+                let second: Option<construct_geom::ChamferSecond> = match &f.kind {
+                    FeatureKind::Chamfer { kind: crate::ChamferType::TwoDistances, second, .. } => {
+                        Some(construct_geom::ChamferSecond::Distance(Self::len(ev, second)?))
+                    }
+                    FeatureKind::Chamfer { kind: crate::ChamferType::DistanceAngle, second, .. } => {
+                        Some(construct_geom::ChamferSecond::Angle(Self::ang(ev, second)?))
+                    }
+                    _ => None,
+                };
+                let r_end = match &f.kind {
+                    FeatureKind::Fillet { radius_end, .. } if !radius_end.trim().is_empty() => Some(Self::len(ev, radius_end)?),
+                    _ => None,
+                };
+                let flip = matches!(f.kind, FeatureKind::Chamfer { flip: true, .. });
                 if edges.is_empty() {
                     return Err("no edges selected".into());
                 }
@@ -1179,9 +1195,15 @@ impl Engine {
                 for (bid, hs) in by_body {
                     let b = st.bodies[&bid].clone();
                     let out = if matches!(f.kind, FeatureKind::Fillet { .. }) {
-                        self.kernel.fillet(b.h, &hs, r)
+                        match r_end {
+                            Some(r1) if (r1 - r).abs() > 1e-12 => self.kernel.fillet_variable(b.h, &hs, r, r1),
+                            _ => self.kernel.fillet(b.h, &hs, r),
+                        }
                     } else {
-                        self.kernel.chamfer(b.h, &hs, r)
+                        match second {
+                            Some(s2) => self.kernel.chamfer_asym(b.h, &hs, r, s2, flip),
+                            None => self.kernel.chamfer(b.h, &hs, r),
+                        }
                     }
                     .map_err(ke)?;
                     status.warnings.extend(out.warnings.iter().cloned());
