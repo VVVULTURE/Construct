@@ -559,7 +559,8 @@ fn for_each_expr_mut(kind: &mut FeatureKind, f: &mut dyn FnMut(&mut String)) {
         FeatureKind::ConstructionPlane { offset, .. } => f(offset),
         FeatureKind::ConstructionPlaneBy { def } => match def {
             PlaneDef::ThreePoints(a, b, c) => a.iter_mut().chain(b.iter_mut()).chain(c.iter_mut()).for_each(&mut *f),
-            PlaneDef::AtAngle { angle, .. } => f(angle),
+            PlaneDef::AtAngle { angle, .. } | PlaneDef::Tangent { angle, .. } => f(angle),
+            PlaneDef::AlongPath { at, .. } => f(at),
             PlaneDef::Midplane(..) => {}
         },
         FeatureKind::ConstructionAxis { def } => {

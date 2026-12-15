@@ -58,6 +58,8 @@ pub struct DrawData {
     pub edges: Vec<Vtx>,
     /// Lines drawn without depth test (overlays such as section curves).
     pub xray_lines: Vec<Vtx>,
+    /// Translucent triangles (construction planes): hidden by bodies in front, hiding nothing.
+    pub glass: Vec<Vtx>,
 }
 
 #[repr(C)]
@@ -90,6 +92,8 @@ pub struct Resources {
     lines: Option<Buf>,
     edges: Option<Buf>,
     xlines: Option<Buf>,
+    glass_pipe: wgpu::RenderPipeline,
+    glass: Option<Buf>,
 }
 
 const SHADER: &str = r#"
@@ -193,6 +197,9 @@ fn env(r: vec3<f32>) -> vec3<f32> {
 @fragment fn fs_line(v: VO) -> @location(0) vec4<f32> {
     return vec4<f32>(v.c, 1.0);
 }
+@fragment fn fs_glass(v: VO) -> @location(0) vec4<f32> {
+    return vec4<f32>(v.c, 0.18);
+}
 @fragment fn fs_hidden(v: VO) -> @location(0) vec4<f32> {
     // hidden edges: dashed by screen position, faded toward grey
     let d = fract((v.pos.x + v.pos.y) / 9.0);
@@ -264,7 +271,7 @@ pub fn init(rs: &egui_wgpu::RenderState) {
                 entry_point: Some(fs),
                 targets: &[Some(wgpu::ColorTargetState {
                     format: rs.target_format,
-                    blend: Some(wgpu::BlendState::REPLACE),
+                    blend: Some(if fs == "fs_glass" { wgpu::BlendState::ALPHA_BLENDING } else { wgpu::BlendState::REPLACE }),
                     write_mask: wgpu::ColorWrites::ALL,
                 })],
                 compilation_options: Default::default(),
@@ -321,6 +328,13 @@ pub fn init(rs: &egui_wgpu::RenderState) {
         wgpu::CompareFunction::Greater,
         Default::default(),
     );
+    let glass_pipe = make(
+        wgpu::PrimitiveTopology::TriangleList,
+        "fs_glass",
+        false,
+        wgpu::CompareFunction::LessEqual,
+        Default::default(),
+    );
     rs.renderer.write().callback_resources.insert(Resources {
         tri,
         line,
@@ -333,6 +347,8 @@ pub fn init(rs: &egui_wgpu::RenderState) {
         lines: None,
         edges: None,
         xlines: None,
+        glass_pipe,
+        glass: None,
     });
 }
 
@@ -381,6 +397,7 @@ impl egui_wgpu::CallbackTrait for ViewportCallback {
             r.lines = upload(device, &self.data.lines);
             r.edges = upload(device, &self.data.edges);
             r.xlines = upload(device, &self.data.xray_lines);
+            r.glass = upload(device, &self.data.glass);
             r.rev = self.data.rev;
         }
         let u = Uniforms {
@@ -429,6 +446,11 @@ impl egui_wgpu::CallbackTrait for ViewportCallback {
                 pass.set_pipeline(&r.hidden);
                 pass.draw(0..b.n, 0..1);
             }
+        }
+        if let Some(b) = &r.glass {
+            pass.set_pipeline(&r.glass_pipe);
+            pass.set_vertex_buffer(0, b.buf.slice(..));
+            pass.draw(0..b.n, 0..1);
         }
         if let Some(b) = &r.xlines {
             pass.set_pipeline(&r.xray);

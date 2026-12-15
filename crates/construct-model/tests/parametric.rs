@@ -2303,3 +2303,56 @@ fn web_makes_a_rib_per_line() {
     }
     assert!(engine().recompute(&d2).errors() > 0);
 }
+
+/// More construction geometry: axis through a cylinder, axis normal to a face, tangent plane,
+/// plane along a path, and the bisector midplane of two meeting planes.
+#[test]
+fn construction_tangent_path_axes_and_bisector() {
+    let mut doc = Document::new("construct2");
+    let mut h = History::new();
+    let cyl = add(
+        &mut doc,
+        &mut h,
+        FeatureKind::Primitive {
+            kind: PrimitiveKind::Cylinder { radius: "5".into(), height: "20".into() },
+            plane: PlaneRef::Origin(OriginPlane::XY),
+            origin: ["10".into(), "0".into(), "0".into()],
+            op: BodyOp::NewBody,
+            targets: vec![],
+        },
+    );
+    let fr = |n: &str| FaceRef { body: BodyId(cyl, 0), name: format!("{cyl}:{n}"), hint: None };
+    let through = add(&mut doc, &mut h, FeatureKind::ConstructionAxis { def: AxisDef::ThroughFace(fr("side")) });
+    let normal = add(&mut doc, &mut h, FeatureKind::ConstructionAxis { def: AxisDef::NormalToFace(fr("top")) });
+    let t0 = add(&mut doc, &mut h, FeatureKind::ConstructionPlaneBy { def: PlaneDef::Tangent { face: fr("side"), reference: PlaneRef::Origin(OriginPlane::XZ), angle: "0 deg".into() } });
+    let t90 = add(&mut doc, &mut h, FeatureKind::ConstructionPlaneBy { def: PlaneDef::Tangent { face: fr("side"), reference: PlaneRef::Origin(OriginPlane::XZ), angle: "90 deg".into() } });
+    let bis = add(&mut doc, &mut h, FeatureKind::ConstructionPlaneBy { def: PlaneDef::Midplane(PlaneRef::Origin(OriginPlane::XY), PlaneRef::Origin(OriginPlane::YZ)) });
+    let mut p = Sketch2d::default();
+    p.add_line_xy([0.0, 0.0], [20.0, 0.0]);
+    let skp = sketch_on(&mut doc, &mut h, PlaneRef::Origin(OriginPlane::XY), p);
+    let along = add(&mut doc, &mut h, FeatureKind::ConstructionPlaneBy { def: PlaneDef::AlongPath { path: PathRef { sketch: skp, curves: vec![] }, at: "0.25".into() } });
+    // a flat face is refused as a cylinder
+    let bad = add(&mut doc, &mut h, FeatureKind::ConstructionAxis { def: AxisDef::ThroughFace(fr("top")) });
+    let s = engine().recompute(&doc);
+    assert!(!s.status[&bad].ok());
+    assert_eq!(s.errors(), 1, "{:?}", s.status);
+    let (o, d) = s.axes[&through];
+    assert!((o.x - 10.0).abs() < 1e-9 && o.y.abs() < 1e-9 && (d.z.abs() - 1.0).abs() < 1e-9, "{o:?} {d:?}");
+    let (o, d) = s.axes[&normal];
+    assert!((o - glam::DVec3::new(10.0, 0.0, 20.0)).length() < 1e-9 && (d.z - 1.0).abs() < 1e-9, "{o:?} {d:?}");
+    // tangent planes touch the cylinder 5 from its axis and contain the axis direction
+    for (id, normal_axis) in [(t0, 1usize), (t90, 0)] {
+        let f = s.planes[&id];
+        let n = f.z().normalize();
+        assert!((n.to_array()[normal_axis].abs() - 1.0).abs() < 1e-9, "{f:?}");
+        let dist = (f.origin - glam::DVec3::new(10.0, 0.0, f.origin.z)).length();
+        assert!((dist - 5.0).abs() < 1e-9 && (f.origin.z - 10.0).abs() < 1e-9, "{f:?}");
+    }
+    // XY and YZ meet along Y; the bisector's normal is half-way between Z and X
+    let f = s.planes[&bis];
+    let n = f.z().normalize();
+    assert!(n.y.abs() < 1e-9 && (n.x.abs() - n.z.abs()).abs() < 1e-9 && f.origin.x.abs() < 1e-9 && f.origin.z.abs() < 1e-9, "{f:?}");
+    // a quarter of the way along a 20 long line in x: at x = 5, square to x
+    let f = s.planes[&along];
+    assert!((f.origin - glam::DVec3::new(5.0, 0.0, 0.0)).length() < 1e-9 && (f.z().normalize().x.abs() - 1.0).abs() < 1e-9, "{f:?}");
+}

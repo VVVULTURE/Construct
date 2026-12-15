@@ -1061,6 +1061,22 @@ impl App {
                 FeatureKind::ConstructionPlaneBy { def: PlaneDef::ThreePoints(z3(), ["10".into(), "0".into(), "0".into()], ["0".into(), "10".into(), "0".into()]) },
                 Field::None,
             ),
+            "plane_tangent" => {
+                let face = self.sel_faces().first().cloned().unwrap_or(FaceRef { body: BodyId(FeatureId(0), 0), name: String::new(), hint: None });
+                self.open_dialog(FeatureKind::ConstructionPlaneBy { def: PlaneDef::Tangent { face, reference: PlaneRef::Origin(OriginPlane::XZ), angle: "0 deg".into() } }, Field::Face);
+            }
+            "plane_path" => match self.last_sketch() {
+                Some(sk) => self.open_dialog(FeatureKind::ConstructionPlaneBy { def: PlaneDef::AlongPath { path: PathRef { sketch: sk, curves: vec![] }, at: "0.5".into() } }, Field::None),
+                None => self.error("Plane Along Path needs a sketch with a line, arc or spline chain."),
+            },
+            "axis_cyl" => {
+                let face = self.sel_faces().first().cloned().unwrap_or(FaceRef { body: BodyId(FeatureId(0), 0), name: String::new(), hint: None });
+                self.open_dialog(FeatureKind::ConstructionAxis { def: AxisDef::ThroughFace(face) }, Field::Face);
+            }
+            "axis_normal" => {
+                let face = self.sel_faces().first().cloned().unwrap_or(FaceRef { body: BodyId(FeatureId(0), 0), name: String::new(), hint: None });
+                self.open_dialog(FeatureKind::ConstructionAxis { def: AxisDef::NormalToFace(face) }, Field::Face);
+            }
             "midplane" => self.open_dialog(
                 FeatureKind::ConstructionPlaneBy { def: PlaneDef::Midplane(PlaneRef::Origin(OriginPlane::XY), PlaneRef::Origin(OriginPlane::XY)) },
                 Field::PlaneFace,
@@ -1576,6 +1592,15 @@ impl App {
                 if let Some(Sel::Face { body, name, hint }) = sel {
                     *moving = body;
                     *from = FaceRef { body, name, hint: Some(hint) };
+                }
+            }
+            (
+                FeatureKind::ConstructionPlaneBy { def: PlaneDef::Tangent { face, .. } }
+                | FeatureKind::ConstructionAxis { def: AxisDef::ThroughFace(face) | AxisDef::NormalToFace(face) },
+                Field::Face,
+            ) => {
+                if let Some(Sel::Face { body, name, hint }) = sel {
+                    *face = FaceRef { body, name, hint: Some(hint) };
                 }
             }
             (FeatureKind::Align { to, .. }, Field::ToFace) => {
@@ -2744,21 +2769,31 @@ impl App {
                     dd.lines.push(Vtx { pos: p.as_vec3().to_array(), nrm: [0.0; 3], fin: crate::gpu::NO_FINISH, col: [0.95, 0.85, 0.2] });
                 }
             }
+            // construction geometry is drawn in proportion to the model
+            let (mut mn, mut mx) = (glam::Vec3::INFINITY, glam::Vec3::NEG_INFINITY);
+            for p in s.bodies.iter().filter(|b| b.visible).flat_map(|b| b.mesh.positions.iter()) {
+                mn = mn.min(glam::Vec3::from_array(*p));
+                mx = mx.max(glam::Vec3::from_array(*p));
+            }
+            let half = if mn.is_finite() { ((mx - mn).length() as f64 * 0.5).max(1e-3) } else { 50.0 };
             // construction axes
             for (o, d) in s.axes.values() {
-                for p in [*o - *d * 60.0, *o + *d * 60.0] {
+                for p in [*o - *d * half * 1.5, *o + *d * half * 1.5] {
                     dd.lines.push(Vtx { pos: p.as_vec3().to_array(), nrm: [0.0; 3], fin: crate::gpu::NO_FINISH, col: [0.3, 0.8, 0.9] });
                 }
             }
             // construction planes
             for fr in s.planes.values() {
-                let e = 30.0;
+                let e = half * 0.6;
                 let c = [
                     fr.origin + (fr.x + fr.y) * e,
                     fr.origin + (fr.x - fr.y) * e,
                     fr.origin - (fr.x + fr.y) * e,
                     fr.origin - (fr.x - fr.y) * e,
                 ];
+                for i in [0, 1, 2, 0, 2, 3] {
+                    dd.glass.push(Vtx { pos: c[i].as_vec3().to_array(), nrm: [0.0; 3], fin: crate::gpu::NO_FINISH, col: [0.95, 0.65, 0.2] });
+                }
                 for i in 0..4 {
                     for p in [c[i], c[(i + 1) % 4]] {
                         dd.lines.push(Vtx {
@@ -3673,20 +3708,39 @@ impl App {
                             AxisDef::TwoPoints(..) => 0,
                             AxisDef::Along(_) => 1,
                             AxisDef::PlanesIntersect(..) => 2,
+                            AxisDef::ThroughFace(_) => 3,
+                            AxisDef::NormalToFace(_) => 4,
                         };
-                        ui.horizontal(|ui| {
-                            for (i, l) in ["Two points", "Along edge/axis", "Two planes"].iter().enumerate() {
-                                changed |= ui.selectable_value(&mut mode, i, *l).changed();
-                            }
-                        });
+                        egui::ComboBox::from_label("Type")
+                            .selected_text(["Two points", "Along edge/axis", "Two planes", "Through cylinder/cone", "Normal to face"][mode])
+                            .show_ui(ui, |ui| {
+                                for (i, l) in ["Two points", "Along edge/axis", "Two planes", "Through cylinder/cone", "Normal to face"].iter().enumerate() {
+                                    changed |= ui.selectable_value(&mut mode, i, *l).changed();
+                                }
+                            });
                         let z = || ["0".to_string(), "0".to_string(), "0".to_string()];
+                        let none = || FaceRef { body: BodyId(FeatureId(0), 0), name: String::new(), hint: None };
                         match (mode, &*def) {
-                            (0, AxisDef::TwoPoints(..)) | (1, AxisDef::Along(_)) | (2, AxisDef::PlanesIntersect(..)) => {}
+                            (0, AxisDef::TwoPoints(..)) | (1, AxisDef::Along(_)) | (2, AxisDef::PlanesIntersect(..)) | (3, AxisDef::ThroughFace(_)) | (4, AxisDef::NormalToFace(_)) => {}
                             (0, _) => *def = AxisDef::TwoPoints(z(), ["0".into(), "0".into(), "10".into()]),
                             (1, _) => *def = AxisDef::Along(AxisRef::Origin(OriginAxis::Z)),
+                            (3, _) => {
+                                *def = AxisDef::ThroughFace(none());
+                                d.field = Field::Face;
+                            }
+                            (4, _) => {
+                                *def = AxisDef::NormalToFace(none());
+                                d.field = Field::Face;
+                            }
                             _ => *def = AxisDef::PlanesIntersect(PlaneRef::Origin(OriginPlane::XZ), PlaneRef::Origin(OriginPlane::YZ)),
                         }
                         match def {
+                            AxisDef::ThroughFace(f) => {
+                                field_btn(ui, Field::Face, format!("Cylinder/cone face: {}", if f.name.is_empty() { "(pick one)" } else { f.name.as_str() }), &mut d);
+                            }
+                            AxisDef::NormalToFace(f) => {
+                                field_btn(ui, Field::Face, format!("Flat face: {}", if f.name.is_empty() { "(pick one)" } else { f.name.as_str() }), &mut d);
+                            }
                             AxisDef::TwoPoints(a, b) => {
                                 for (l, p) in [("From", a), ("To", b)] {
                                     ui.label(l);
@@ -3724,6 +3778,19 @@ impl App {
                                 changed |= plane_ui(ui, p, &mut d.field);
                                 let mut f2 = Field::None;
                                 changed |= plane_ui(ui, q, &mut f2);
+                                ui.label(RichText::new("Parallel planes: halfway between. Planes that meet: the bisector through their line.").small().weak());
+                            }
+                            PlaneDef::Tangent { face, reference, angle } => {
+                                field_btn(ui, Field::Face, format!("Cylinder face: {}", if face.name.is_empty() { "(pick one)" } else { face.name.as_str() }), &mut d);
+                                ui.label("Touching on the side facing");
+                                let mut f2 = Field::None;
+                                changed |= plane_ui(ui, reference, &mut f2);
+                                changed |= expr_field(ui, "Angle round the axis", angle, sc, Dim::ANGLE);
+                            }
+                            PlaneDef::AlongPath { path, at } => {
+                                changed |= sketch_combo(ui, &mut path.sketch, &sketches);
+                                changed |= expr_field(ui, "Position (0 start .. 1 end)", at, sc, Dim::NONE);
+                                ui.label(RichText::new("The plane is square to the path there, so a profile sketched on it can be swept.").small().weak());
                             }
                         }
                     }

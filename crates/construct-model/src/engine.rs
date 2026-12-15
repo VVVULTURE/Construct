@@ -993,6 +993,18 @@ impl Engine {
                         (pa, (pb - pa).normalize())
                     }
                     AxisDef::Along(a) => self.axis(a, st, status)?,
+                    AxisDef::ThroughFace(f) => {
+                        let fi = self.kernel.face_info(self.face(st, f, status)?).map_err(ke)?;
+                        let (o, d, _) = fi.axis.ok_or("the face has no axis: pick a cylindrical, conical, spherical or toroidal face")?;
+                        (o, d.normalize())
+                    }
+                    AxisDef::NormalToFace(f) => {
+                        let fi = self.kernel.face_info(self.face(st, f, status)?).map_err(ke)?;
+                        if fi.kind != SurfaceKind::Plane {
+                            return Err("pick a flat face".into());
+                        }
+                        (fi.centroid, fi.normal.normalize())
+                    }
                     AxisDef::PlanesIntersect(p, q) => {
                         let (f1, f2) = (self.plane_frame(p, st, status)?, self.plane_frame(q, st, status)?);
                         let (n1, n2) = (f1.z().normalize(), f2.z().normalize());
@@ -1040,8 +1052,47 @@ impl Engine {
                         if n1.cross(n2).length() < 1e-9 {
                             f1.translated(n1 * (f2.origin - f1.origin).dot(n1) / 2.0)
                         } else {
-                            return Err("midplane of meeting planes is not supported yet; use two parallel planes".into());
+                            // planes that meet: the bisector of the angle between them, through
+                            // the line where they cross (the narrower of the two bisectors)
+                            let d = n1.cross(n2);
+                            let (h1, h2) = (n1.dot(f1.origin), n2.dot(f2.origin));
+                            let p0 = (n2.cross(d) * h1 + d.cross(n1) * h2) / d.length_squared();
+                            let (d, n) = (d.normalize(), (n1 + n2).normalize());
+                            Frame3 { origin: p0, x: d, y: n.cross(d) }
                         }
+                    }
+                    PlaneDef::Tangent { face, reference, angle } => {
+                        let fi = self.kernel.face_info(self.face(st, face, status)?).map_err(ke)?;
+                        if fi.kind != SurfaceKind::Cylinder {
+                            return Err("a tangent plane needs a cylindrical face".into());
+                        }
+                        let (o, d, r) = fi.axis.ok_or("the cylinder has no axis")?;
+                        let d = d.normalize();
+                        let rf = self.plane_frame(reference, st, status)?;
+                        let a = Self::ang(ev, angle)?;
+                        // the side of the cylinder facing along the reference's normal, turned
+                        let mut u = rf.z() - d * rf.z().dot(d);
+                        if u.length() < 1e-9 {
+                            u = d.any_orthonormal_vector();
+                        }
+                        let radial = glam::DQuat::from_axis_angle(d, a) * u.normalize();
+                        // the touching line passes through the face's own height along the axis
+                        let along = (fi.centroid - o).dot(d);
+                        Frame3 { origin: o + d * along + radial * r, x: d, y: radial.cross(d) }
+                    }
+                    PlaneDef::AlongPath { path, at } => {
+                        use construct_sketch::profile::{chain_length, chain_point};
+                        let t = Self::num(ev, at)?;
+                        if !(0.0..=1.0).contains(&t) {
+                            return Err("the position along the path is a fraction from 0 (start) to 1 (end)".into());
+                        }
+                        let ps = st.sketches.get(&path.sketch).ok_or_else(|| format!("sketch {} is not available", path.sketch))?.clone();
+                        let chain = ps.sketch.chain(&all_if_empty(&ps.sketch, &path.curves))?;
+                        let (p, tan) = chain_point(&chain, t * chain_length(&chain)).ok_or("the path is empty")?;
+                        let o = ps.frame.to_world(DVec2::new(p[0], p[1]));
+                        let tw = (ps.frame.x * tan[0] + ps.frame.y * tan[1]).normalize();
+                        let nz = ps.frame.z().normalize();
+                        Frame3 { origin: o, x: nz, y: tw.cross(nz) }
                     }
                 };
                 st.planes.insert(fid, fr);

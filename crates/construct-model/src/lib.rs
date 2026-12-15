@@ -341,6 +341,10 @@ pub enum AxisDef {
     Along(AxisRef),
     /// Where two planes meet.
     PlanesIntersect(PlaneRef, PlaneRef),
+    /// The axis of a cylindrical, conical, spherical or toroidal face.
+    ThroughFace(FaceRef),
+    /// Square to a flat face, through its centre.
+    NormalToFace(FaceRef),
 }
 
 /// More ways to place a construction plane.
@@ -352,6 +356,11 @@ pub enum PlaneDef {
     AtAngle { axis: AxisRef, reference: PlaneRef, angle: String },
     /// Halfway between two parallel planes (or the bisector of two meeting ones).
     Midplane(PlaneRef, PlaneRef),
+    /// Tangent to a cylindrical face, `angle` round its axis from the side facing along
+    /// `reference`'s normal.
+    Tangent { face: FaceRef, reference: PlaneRef, angle: String },
+    /// Square to a sketch path at `at` (0 = its start, 1 = its end) of the way along it.
+    AlongPath { path: PathRef, at: String },
 }
 
 /// What a solid feature does with its result.
@@ -1030,7 +1039,8 @@ impl FeatureKind {
             FeatureKind::ConstructionPlane { offset, .. } => v.push(offset),
             FeatureKind::ConstructionPlaneBy { def } => match def {
                 PlaneDef::ThreePoints(a, b, c) => v.extend(a.iter().chain(b).chain(c).map(|s| s.as_str())),
-                PlaneDef::AtAngle { angle, .. } => v.push(angle),
+                PlaneDef::AtAngle { angle, .. } | PlaneDef::Tangent { angle, .. } => v.push(angle),
+                PlaneDef::AlongPath { at, .. } => v.push(at),
                 PlaneDef::Midplane(..) => {}
             },
             FeatureKind::ConstructionAxis { def } => {
@@ -1220,9 +1230,19 @@ impl FeatureKind {
                     plane(p, &mut d);
                     plane(q, &mut d);
                 }
+                PlaneDef::Tangent { face, reference, .. } => {
+                    d.insert(face.body.0);
+                    plane(reference, &mut d);
+                }
+                PlaneDef::AlongPath { path, .. } => {
+                    d.insert(path.sketch);
+                }
             },
             FeatureKind::ConstructionAxis { def } => match def {
                 AxisDef::TwoPoints(..) => {}
+                AxisDef::ThroughFace(f) | AxisDef::NormalToFace(f) => {
+                    d.insert(f.body.0);
+                }
                 AxisDef::Along(a) => axis(a, &mut d),
                 AxisDef::PlanesIntersect(p, q) => {
                     plane(p, &mut d);

@@ -32,6 +32,7 @@ Every push to `main` publishes a GitHub Release, versioned `<crate version>.<bui
 * Navigation bar at the bottom of the viewport (fit, home, perspective/orthographic, display settings, zebra, grid) and Fusion's visual styles: shaded with visible edges, shaded, shaded with hidden edges (dashed), wireframe. Bodies shade by their material's finish (metal, plastic, glass) with studio reflections, and zebra stripes show surface continuity. Choices are saved.
 * Window and crossing selection: left-drag on empty space draws a box (right: items wholly inside, left: anything touched). A SELECT dropdown on the toolbar sets body or face/edge priority, filters, and whether left-drag selects or orbits.
 * Chamfer types (equal, two distances, distance and angle, with Flip) and variable-radius fillets (start and end radius) in the Fillet and Chamfer dialogs.
+* CONSTRUCT: Tangent Plane, Plane Along Path, Axis Through Cylinder, Axis Normal to Face; Midplane also bisects planes that meet. Planes are translucent and sized to the model.
 * Web (CREATE): each separate line of a sketch becomes a rib.
 * Align (MODIFY): put one body's flat face onto another's, mated or flush, with offset and angle.
 * Render scene settings: environment library, exposure, ground reflections, solid background; turntable renders to numbered PNGs (app and `construct render --turntable N`).

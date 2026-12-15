@@ -317,13 +317,23 @@ pub fn paint(p: &Painter, r: Rect, key: &str) {
                 s.circle(0.62, 0.34, 0.05, Some(ORANGE), ORANGE);
             }
         }
-        "plane" | "plane_angle" | "plane_3pt" | "midplane" => {
+        "plane" | "plane_angle" | "plane_3pt" | "midplane" | "plane_tangent" | "plane_path" => {
             let fill = Color32::from_rgba_unmultiplied(230, 170, 60, 70);
             match key {
                 "plane_angle" => {
                     s.fill_plain(&[(0.10, 0.70), (0.40, 0.50), (0.94, 0.50), (0.64, 0.70)], Color32::from_rgba_unmultiplied(150, 160, 180, 80));
                     s.fill_plain(&[(0.30, 0.86), (0.30, 0.20), (0.74, 0.06), (0.74, 0.72)], fill);
                     s.closed(&[(0.30, 0.86), (0.30, 0.20), (0.74, 0.06), (0.74, 0.72)], ORANGE);
+                }
+                "plane_tangent" => {
+                    s.p.add(Shape::ellipse_stroke(s.pt(0.36, 0.56), egui::vec2(0.24 * r.width(), 0.24 * r.height()), Stroke::new(1.5, BLUE)));
+                    s.fill_plain(&[(0.60, 0.94), (0.60, 0.18), (0.80, 0.06), (0.80, 0.82)], fill);
+                    s.closed(&[(0.60, 0.94), (0.60, 0.18), (0.80, 0.06), (0.80, 0.82)], ORANGE);
+                }
+                "plane_path" => {
+                    s.line(&[(0.08, 0.80), (0.30, 0.52), (0.56, 0.46), (0.92, 0.20)], BLUE);
+                    s.fill_plain(&[(0.40, 0.84), (0.40, 0.24), (0.62, 0.10), (0.62, 0.70)], fill);
+                    s.closed(&[(0.40, 0.84), (0.40, 0.24), (0.62, 0.10), (0.62, 0.70)], ORANGE);
                 }
                 "midplane" => {
                     s.plate(0.06, 0.76, 0.60, 0.20, FRONT);
@@ -341,6 +351,15 @@ pub fn paint(p: &Painter, r: Rect, key: &str) {
                     }
                 }
             }
+        }
+        "axis_cyl" | "axis_normal" => {
+            if key == "axis_cyl" {
+                s.fill(&[(0.26, 0.30), (0.74, 0.30), (0.74, 0.80), (0.26, 0.80)], Color32::from_rgb(170, 180, 196));
+                s.p.add(Shape::ellipse_filled(s.pt(0.50, 0.30), egui::vec2(0.24 * r.width(), 0.08 * r.height()), Color32::from_rgb(206, 214, 226)));
+            } else {
+                s.cube(0.14, 0.56, 0.72, 0.30);
+            }
+            s.line(&[(0.50, 0.04), (0.50, 0.96)], ORANGE);
         }
         "axis" => {
             s.line(&[(0.12, 0.88), (0.88, 0.12)], ORANGE);
