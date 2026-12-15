@@ -802,7 +802,7 @@ impl KernelSession for OgeomSession {
 
     fn bounds(&self, body: BodyH) -> KResult<(DVec3, DVec3)> {
         let s = self.shape(body)?;
-        let bb = ogeom::algo::shape_bounds(&self.model, s, T).map_err(err)?;
+        let bb = ogeom::algo::tight_bounds(&self.model, s, T).or_else(|_| ogeom::algo::shape_bounds(&self.model, s, T)).map_err(err)?;
         let (mut mn, mut mx) = (DVec3::splat(f64::INFINITY), DVec3::splat(f64::NEG_INFINITY));
         for c in bb.corners() {
             mn = mn.min(g(c));
@@ -902,7 +902,7 @@ impl KernelSession for OgeomSession {
             .map_err(err)?;
         let sp = ogeom::algo::surface_properties(&self.model, s, Deflection::default(), T)
             .map_err(err)?;
-        let bb = ogeom::algo::shape_bounds(&self.model, s, T).map_err(err)?;
+        let bb = ogeom::algo::tight_bounds(&self.model, s, T).or_else(|_| ogeom::algo::shape_bounds(&self.model, s, T)).map_err(err)?;
         let corners = bb.corners();
         let (mut mn, mut mx) = (DVec3::splat(f64::INFINITY), DVec3::splat(f64::NEG_INFINITY));
         for c in corners {
@@ -1470,6 +1470,54 @@ impl KernelSession for OgeomSession {
         }
         let body = self.intern_body(&r)?;
         Ok(OpOut { body, lineage, warnings: vec![] })
+    }
+
+    fn split_faces(&mut self, body: BodyH, faces: &[FaceH], plane: &Frame3, chains: &[Vec<PSeg>]) -> KResult<OpOut> {
+        if faces.is_empty() {
+            return Err(KernelError::Invalid("no faces to split".into()));
+        }
+        if chains.is_empty() {
+            return Err(KernelError::Invalid("no splitting curves".into()));
+        }
+        let fr = plane.normalized();
+        let dir = Direction::new(v3(fr.z()), T).map_err(err)?;
+        let mut tools = Vec::new();
+        for chain in chains {
+            let (edges, _) = self.loop_edges(&fr, chain)?;
+            let w = ogeom::algo::make_wire_welded(&mut self.model, &edges, 1e-6, T).map_err(err)?;
+            tools.push(w.shape);
+        }
+        let (s0, fs, es) = self.body_faces_edges(body)?;
+        let picked: Vec<Shape> = faces.iter().map(|h| self.shape(*h).cloned()).collect::<KResult<_>>()?;
+        let mut cur = s0;
+        let mut hist: Option<History> = None;
+        let mut cut_any = false;
+        for f0 in picked {
+            let f = match &hist {
+                None => vec![f0.clone()],
+                Some(h) => {
+                    let m = h.modified(&f0);
+                    if m.is_empty() { vec![f0.clone()] } else { m.to_vec() }
+                }
+            };
+            for face in f {
+                let opts = ogeom::heal::SplitOptions { skip_misses: true, ..Default::default() };
+                let sp = ogeom::heal::split_face_with(&mut self.model, &cur, &face, &tools, ogeom::heal::Projection::Along(dir), opts, T).map_err(err)?;
+                if sp.missed.len() < tools.len() {
+                    cut_any = true;
+                }
+                hist = Some(match hist {
+                    None => sp.built.history.clone(),
+                    Some(h) => h.then(&sp.built.history),
+                });
+                cur = sp.built.shape;
+            }
+        }
+        if !cut_any {
+            return Err(KernelError::Invalid("the curves cross none of the faces (they are carried along the sketch plane's normal)".into()));
+        }
+        let built = Built { shape: cur, history: hist.unwrap_or_default() };
+        self.finish(built, &fs, &es)
     }
 
     fn extend(&mut self, body: BodyH, edges: &[EdgeH], length: f64, natural: bool) -> KResult<OpOut> {

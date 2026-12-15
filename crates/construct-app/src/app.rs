@@ -930,6 +930,10 @@ impl App {
                 Some(f) => self.open_dialog(FeatureKind::Thread { face: f, pitch: "1.5 mm".into(), left_handed: false }, Field::Face),
                 None => self.error("Select a cylindrical face to thread first."),
             },
+            "splitface" => match self.last_sketch() {
+                Some(sk) => self.open_dialog(FeatureKind::SplitFace { faces: self.sel_faces(), sketch: sk, curves: vec![] }, Field::Faces),
+                None => self.error("Split Face needs a sketch with the splitting curves (drawn over the faces)."),
+            },
             "split" => match self.sel_bodies().first() {
                 Some(b) => self.open_dialog(FeatureKind::Split { body: *b, plane: PlaneRef::Origin(OriginPlane::XY) }, Field::PlaneFace),
                 None => self.error("Select the body to split first."),
@@ -1188,7 +1192,7 @@ impl App {
                     | FeatureKind::Stitch { .. } => Field::Bodies,
                     FeatureKind::Patch { .. } => Field::Profiles,
                     FeatureKind::ReverseNormal { .. } | FeatureKind::FeaturePattern { .. } | FeatureKind::FeatureMirror { .. } => Field::Body,
-                    FeatureKind::Draft { .. } | FeatureKind::PressPull { .. } | FeatureKind::DeleteFace { .. } => Field::Faces,
+                    FeatureKind::Draft { .. } | FeatureKind::PressPull { .. } | FeatureKind::DeleteFace { .. } | FeatureKind::SplitFace { .. } => Field::Faces,
                     FeatureKind::Thread { .. } => Field::Face,
                     FeatureKind::Split { .. } => Field::PlaneFace,
                     FeatureKind::Sweep { .. } | FeatureKind::Coil { .. } => Field::Profiles,
@@ -1528,7 +1532,11 @@ impl App {
                 }
             }
             (
-                FeatureKind::Draft { faces, .. } | FeatureKind::PressPull { faces, .. } | FeatureKind::DeleteFace { faces } | FeatureKind::Thicken { faces, .. },
+                FeatureKind::Draft { faces, .. }
+                | FeatureKind::PressPull { faces, .. }
+                | FeatureKind::DeleteFace { faces }
+                | FeatureKind::Thicken { faces, .. }
+                | FeatureKind::SplitFace { faces, .. },
                 Field::Faces,
             ) => {
                 if let Some(Sel::Face { body, name, hint }) = sel {
@@ -2467,7 +2475,7 @@ impl App {
             | FeatureKind::Loft { targets, .. }
             | FeatureKind::Sweep { targets, .. }
             | FeatureKind::Coil { targets, .. } => targets.contains(&body),
-            FeatureKind::Draft { faces, .. } | FeatureKind::PressPull { faces, .. } | FeatureKind::DeleteFace { faces } => {
+            FeatureKind::Draft { faces, .. } | FeatureKind::PressPull { faces, .. } | FeatureKind::DeleteFace { faces } | FeatureKind::SplitFace { faces, .. } => {
                 faces.iter().any(|f| f.body == body && f.name == name)
             }
             FeatureKind::Thread { face, .. } | FeatureKind::Unfold { face, .. } | FeatureKind::Bend { face, .. } => face.body == body && face.name == name,
@@ -3311,6 +3319,12 @@ impl App {
                         }
                         changed |= expr_field(ui, "Tip angle", tip_angle, sc, Dim::ANGLE);
                         field_btn(ui, Field::Targets, "Bodies to cut (default: all)".into(), &mut d);
+                    }
+                    FeatureKind::SplitFace { faces, sketch, .. } => {
+                        field_btn(ui, Field::Faces, format!("Faces to split: {}", faces.len()), &mut d);
+                        ui.label("Splitting sketch (all its curves):");
+                        changed |= sketch_combo(ui, sketch, &sketches);
+                        ui.label(RichText::new("The curves are carried onto the faces along the sketch's normal.").small().weak());
                     }
                     FeatureKind::Draft { faces, plane, angle, flip } => {
                         field_btn(ui, Field::Faces, format!("Faces: {}", faces.len()), &mut d);
@@ -6852,6 +6866,7 @@ fn feature_icon(k: &FeatureKind) -> &'static str {
     match k {
         FeatureKind::Sketch { .. } => "sketch",
         FeatureKind::Extend { .. } => "extend",
+        FeatureKind::SplitFace { .. } => "splitface",
         FeatureKind::ConstructionPlane { .. } | FeatureKind::ConstructionPlaneBy { .. } => "plane",
         FeatureKind::ConstructionAxis { .. } => "axis",
         FeatureKind::Primitive { kind, .. } => match kind {

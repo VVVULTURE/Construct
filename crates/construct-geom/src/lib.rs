@@ -521,6 +521,12 @@ pub trait KernelSession: Send {
     fn fill(&mut self, _body_edges: &[(BodyH, EdgeH)], _tangent: bool) -> KResult<OpOut> {
         Err(KernelError::Unsupported("boundary patch".into()))
     }
+    /// The faces cut along sketch curves carried onto them along the sketch plane's normal
+    /// (each chain of curves meeting end to end is one cut). Returns the body with the
+    /// pieces in place; a face no curve crosses is left whole.
+    fn split_faces(&mut self, _body: BodyH, _faces: &[FaceH], _plane: &Frame3, _chains: &[Vec<PSeg>]) -> KResult<OpOut> {
+        Err(KernelError::Unsupported("split face".into()))
+    }
     /// A sheet's faces grown past the given free (boundary) edges by `length`, along the
     /// surface: `natural` continues each surface as itself (a cylinder stays a cylinder);
     /// otherwise it runs on straight along its tangent (G1 at the old edge).

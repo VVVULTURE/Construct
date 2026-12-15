@@ -106,6 +106,7 @@ pub const TOOLS: &[ToolDef] = &[
     ToolDef { key: "scale", label: "Scale", tip: "Scale bodies" },
     ToolDef { key: "combine", label: "Combine", tip: "Join, cut or intersect bodies" },
     ToolDef { key: "split", label: "Split Body", tip: "Split a body with a plane" },
+    ToolDef { key: "splitface", label: "Split Face", tip: "Cut faces along a sketch's curves, carried onto them along the sketch's normal" },
     ToolDef { key: "offsetbody", label: "Offset Body", tip: "Grow or shrink a whole body" },
     ToolDef { key: "deleteface", label: "Delete Face", tip: "Remove and heal faces" },
     ToolDef { key: "move", label: "Move/Copy", tip: "Move or rotate bodies" },
@@ -166,7 +167,7 @@ pub fn groups(space: Space) -> Groups {
     match space {
         Space::Design => &[
             ("CREATE", &["sketch", "extrude", "revolve", "sweep", "loft", "rib", "hole", "thread", "coil", "pipe", "box", "cylinder", "sphere", "cone", "torus", "text", "pattern", "circpattern", "pathpattern", "mirror", "featpattern", "featmirror", "thicken"]),
-            ("MODIFY", &["presspull", "fillet", "chamfer", "shell", "draft", "scale", "combine", "split", "offsetbody", "deleteface", "move", "params", "bake"]),
+            ("MODIFY", &["presspull", "fillet", "chamfer", "shell", "draft", "scale", "combine", "splitface", "split", "offsetbody", "deleteface", "move", "params", "bake"]),
             ("ASSEMBLE", &["joint", "constrain"]),
             ("CONSTRUCT", &["plane", "plane_angle", "plane_3pt", "midplane", "axis"]),
             ("INSPECT", &["measure", "interference", "zebra", "draftana", "curvana"]),

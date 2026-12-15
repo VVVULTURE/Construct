@@ -1211,6 +1211,30 @@ impl Engine {
                     st.bodies.insert(bid, BodyState { h: out.body, names });
                 }
             }
+            FeatureKind::SplitFace { faces, sketch, curves } => {
+                if faces.is_empty() {
+                    return Err("no faces selected".into());
+                }
+                let sk = st.sketches.get(sketch).ok_or_else(|| format!("sketch {sketch} is not available"))?.clone();
+                let ids = all_if_empty(&sk.sketch, curves);
+                let mut chains = Vec::new();
+                for group in connected_curves(&sk.sketch, &ids) {
+                    let chain = sk.sketch.chain(&group)?;
+                    chains.push(chain.iter().map(to_pseg).collect::<Vec<PSeg>>());
+                }
+                let mut by_body: BTreeMap<BodyId, Vec<FaceH>> = BTreeMap::new();
+                for r in faces {
+                    let h = self.face(st, r, status)?;
+                    by_body.entry(r.body).or_default().push(h);
+                }
+                for (bid, hs) in by_body {
+                    let b = st.bodies[&bid].clone();
+                    let out = self.kernel.split_faces(b.h, &hs, &sk.frame, &chains).map_err(ke)?;
+                    status.warnings.extend(out.warnings.iter().cloned());
+                    let names = self.name(fid, &out, vec![&b.names])?;
+                    st.bodies.insert(bid, BodyState { h: out.body, names });
+                }
+            }
             FeatureKind::Extend { edges, distance, natural } => {
                 let d = Self::len(ev, distance)?;
                 if !(d > 0.0) {
@@ -2526,4 +2550,42 @@ fn to_proj(p: &construct_geom::Projected2) -> construct_sketch::import::Proj {
         P::Circle { c, r } => Proj::Circle([c.x, c.y], *r),
         P::Chain(v) => Proj::Chain(v.iter().map(|q| [q.x, q.y]).collect()),
     }
+}
+
+/// The curves grouped into chains that meet end to end (by end point position); a closed
+/// curve is a group of its own.
+fn connected_curves(s: &construct_sketch::Sketch2d, ids: &[u32]) -> Vec<Vec<u32>> {
+    let key = |p: [f64; 2]| ((p[0] * 1e6).round() as i64, (p[1] * 1e6).round() as i64);
+    let ends: Vec<(u32, Option<((i64, i64), (i64, i64))>)> = ids
+        .iter()
+        .filter_map(|id| s.curve(*id).map(|c| (*id, c)))
+        .map(|(id, c)| {
+            let e = c.geom.ends().and_then(|(a, b)| Some((key(s.pos(a)?), key(s.pos(b)?))));
+            (id, e)
+        })
+        .collect();
+    let mut parent: Vec<usize> = (0..ends.len()).collect();
+    fn root(p: &mut [usize], mut i: usize) -> usize {
+        while p[i] != i {
+            p[i] = p[p[i]];
+            i = p[i];
+        }
+        i
+    }
+    for i in 0..ends.len() {
+        for j in i + 1..ends.len() {
+            if let (Some((a0, a1)), Some((b0, b1))) = (ends[i].1, ends[j].1)
+                && (a0 == b0 || a0 == b1 || a1 == b0 || a1 == b1)
+            {
+                let (ri, rj) = (root(&mut parent, i), root(&mut parent, j));
+                parent[ri] = rj;
+            }
+        }
+    }
+    let mut groups: std::collections::BTreeMap<usize, Vec<u32>> = std::collections::BTreeMap::new();
+    for i in 0..ends.len() {
+        let r = root(&mut parent, i);
+        groups.entry(r).or_default().push(ends[i].0);
+    }
+    groups.into_values().collect()
 }

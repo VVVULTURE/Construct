@@ -2183,3 +2183,57 @@ fn surface_extend_natural_and_tangent() {
     add(&mut doc, &mut h, FeatureKind::Extend { edges: vec![EdgeRef { body: BodyId(b, 0), name: format!("{b}:+z&{b}:-y"), hint: None }], distance: "5".into(), natural: true });
     assert!(eng.recompute(&doc).errors() > 0);
 }
+
+/// Split Face: a line across a box's top cuts it in two; a circle inside another box's top
+/// cuts out a disc; the solids keep their volume and gain the faces.
+#[test]
+fn split_face_with_sketch_curves() {
+    let mut doc = Document::new("split face");
+    let mut h = History::new();
+    let a = add(&mut doc, &mut h, bx("20", "20", "10", ["0", "0", "0"]));
+    let b = add(&mut doc, &mut h, bx("20", "20", "10", ["50", "0", "0"]));
+    // the sketch sits above both boxes: the curves are carried down onto the tops
+    let up = add(&mut doc, &mut h, FeatureKind::ConstructionPlane { base: PlaneRef::Origin(OriginPlane::XY), offset: "30".into() });
+    let mut s1 = Sketch2d::default();
+    s1.add_line_xy([-5.0, 8.0], [25.0, 8.0]);
+    let k1 = sketch_on(&mut doc, &mut h, PlaneRef::Construction(up), s1);
+    let mut s2 = Sketch2d::default();
+    s2.add_circle([60.0, 10.0], 4.0);
+    let k2 = sketch_on(&mut doc, &mut h, PlaneRef::Construction(up), s2);
+    add(&mut doc, &mut h, FeatureKind::SplitFace { faces: vec![FaceRef { body: BodyId(a, 0), name: format!("{a}:+z"), hint: None }], sketch: k1, curves: vec![] });
+    add(&mut doc, &mut h, FeatureKind::SplitFace { faces: vec![FaceRef { body: BodyId(b, 0), name: format!("{b}:+z"), hint: None }], sketch: k2, curves: vec![] });
+    let mut eng = engine();
+    let s = eng.recompute(&doc);
+    assert_eq!(s.errors(), 0, "{:?}", s.status);
+    for id in [a, b] {
+        let v = solid(&s, BodyId(id, 0)).volume;
+        assert!((v - 4000.0).abs() < 1e-6, "{id}: {v}");
+        assert_eq!(s.body(BodyId(id, 0)).unwrap().face_names.len(), 7, "{id}: {:?}", s.body(BodyId(id, 0)).unwrap().face_names);
+    }
+    // the top pieces' areas: 20 x 8 and 20 x 12; the disc pi 16 and the rest 400 - pi 16
+    let areas = |id: FeatureId| -> Vec<f64> {
+        let body = s.body(BodyId(id, 0)).unwrap();
+        let m = &body.mesh;
+        let mut per = vec![0.0f64; m.faces.len()];
+        for (t, f) in m.indices.chunks(3).zip(&m.tri_face) {
+            let p = |i: u32| glam::DVec3::from_array(m.positions[i as usize].map(|x| x as f64));
+            let (p0, p1, p2) = (p(t[0]), p(t[1]), p(t[2]));
+            if p0.z > 9.999 && p1.z > 9.999 && p2.z > 9.999 {
+                per[*f as usize] += 0.5 * (p1 - p0).cross(p2 - p0).length();
+            }
+        }
+        let mut v: Vec<f64> = per.into_iter().filter(|x| *x > 1e-6).collect();
+        v.sort_by(|x, y| x.partial_cmp(y).unwrap());
+        v
+    };
+    let ta = areas(a);
+    assert!(ta.len() == 2 && (ta[0] - 160.0).abs() < 1e-3 && (ta[1] - 240.0).abs() < 1e-3, "{ta:?}");
+    let tb = areas(b);
+    assert!(tb.len() == 2 && (tb[0] - PI * 16.0).abs() < 0.05 * PI * 16.0 && (tb[0] + tb[1] - 400.0).abs() < 1e-3, "{tb:?}");
+    // curves that miss the face are refused
+    let mut s3 = Sketch2d::default();
+    s3.add_line_xy([200.0, 0.0], [210.0, 0.0]);
+    let k3 = sketch_on(&mut doc, &mut h, PlaneRef::Construction(up), s3);
+    add(&mut doc, &mut h, FeatureKind::SplitFace { faces: vec![FaceRef { body: BodyId(a, 0), name: format!("{a}:-z"), hint: None }], sketch: k3, curves: vec![] });
+    assert!(eng.recompute(&doc).errors() > 0);
+}

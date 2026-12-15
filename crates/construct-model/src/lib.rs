@@ -587,6 +587,14 @@ pub enum FeatureKind {
         plane: PlaneRef,
         join: bool,
     },
+    /// Split Face: cuts faces along a sketch's curves (all of them when `curves` is empty),
+    /// carried onto the faces along the sketch plane's normal. The body stays one body.
+    SplitFace {
+        faces: Vec<FaceRef>,
+        sketch: FeatureId,
+        #[serde(default)]
+        curves: Vec<u32>,
+    },
     /// Surface Extend: grows a surface body's faces past free edges by `distance` along the
     /// surface; `natural` continues each surface as itself, else it runs on along its tangent.
     Extend {
@@ -941,6 +949,7 @@ impl FeatureKind {
             FeatureKind::Fillet { .. } => "Fillet",
             FeatureKind::Chamfer { .. } => "Chamfer",
             FeatureKind::Extend { .. } => "Extend",
+            FeatureKind::SplitFace { .. } => "Split Face",
             FeatureKind::Shell { .. } => "Shell",
             FeatureKind::Combine { .. } => "Combine",
             FeatureKind::Move { .. } => "Move",
@@ -1100,6 +1109,7 @@ impl FeatureKind {
                 }
             }
             FeatureKind::Extend { distance, .. } => v.push(distance),
+            FeatureKind::SplitFace { .. } => {}
             FeatureKind::Chamfer { distance, second, .. } => {
                 v.push(distance);
                 if !second.trim().is_empty() {
@@ -1217,6 +1227,10 @@ impl FeatureKind {
                 d.insert(*sketch);
                 axis(a, &mut d);
                 d.extend(targets.iter().map(|b| b.0));
+            }
+            FeatureKind::SplitFace { faces, sketch, .. } => {
+                d.insert(*sketch);
+                d.extend(faces.iter().map(|f| f.body.0));
             }
             FeatureKind::Fillet { edges, .. } | FeatureKind::Chamfer { edges, .. } | FeatureKind::Extend { edges, .. } => {
                 d.extend(edges.iter().map(|e| e.body.0))
