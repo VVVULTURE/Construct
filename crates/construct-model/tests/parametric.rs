@@ -986,7 +986,7 @@ fn pipe_rib_material_and_inertia() {
     let mut r = Sketch2d::default();
     r.add_line_xy([105.0, 25.0], [125.0, 5.0]);
     let skr = sketch_on(&mut doc, &mut h, PlaneRef::Construction(mid), r);
-    add(&mut doc, &mut h, FeatureKind::Rib { body: BodyId(base, 0), sketch: skr, curves: vec![], thickness: "2".into(), flip: false });
+    add(&mut doc, &mut h, FeatureKind::Rib { body: BodyId(base, 0), sketch: skr, curves: vec![], thickness: "2".into(), flip: false, web: false });
     let mut eng = engine();
     let s = eng.recompute(&doc);
     assert_eq!(s.errors(), 0, "{:?}", s.status);
@@ -2277,4 +2277,29 @@ fn align_faces_mate_flush_offset_and_turn() {
     let a = add(&mut doc, &mut h, bx("10", "10", "10", ["0", "0", "0"]));
     add(&mut doc, &mut h, FeatureKind::Align { body: BodyId(a, 0), from: fr(a, "-z"), to: fr(a, "+z"), flush: false, offset: String::new(), angle: String::new() });
     assert!(engine().recompute(&doc).errors() > 0);
+}
+
+/// Web: two separate lines sketched above a plate become two ribs at once, each grown down
+/// to the plate (2 thick, 30 long, 15 tall).
+#[test]
+fn web_makes_a_rib_per_line() {
+    let mut doc = Document::new("web");
+    let mut h = History::new();
+    let base = add(&mut doc, &mut h, bx("40", "30", "5", ["0", "0", "0"]));
+    let up = add(&mut doc, &mut h, FeatureKind::ConstructionPlane { base: PlaneRef::Origin(OriginPlane::XY), offset: "20".into() });
+    let mut w = Sketch2d::default();
+    w.add_line_xy([12.0, 0.0], [12.0, 30.0]);
+    w.add_line_xy([28.0, 0.0], [28.0, 30.0]);
+    let sk = sketch_on(&mut doc, &mut h, PlaneRef::Construction(up), w);
+    add(&mut doc, &mut h, FeatureKind::Rib { body: BodyId(base, 0), sketch: sk, curves: vec![], thickness: "2".into(), flip: true, web: true });
+    let s = engine().recompute(&doc);
+    assert_eq!(s.errors(), 0, "{:?}", s.status);
+    let v = solid(&s, BodyId(base, 0)).volume;
+    assert!((v - (40.0 * 30.0 * 5.0 + 2.0 * 2.0 * 30.0 * 15.0)).abs() < 1e-6, "{v}");
+    // as one Rib (not a web) the two separate lines do not make a chain: refused
+    let mut d2 = doc.clone();
+    if let Some(FeatureKind::Rib { web, .. }) = d2.features.last_mut().map(|f| &mut f.kind) {
+        *web = false;
+    }
+    assert!(engine().recompute(&d2).errors() > 0);
 }

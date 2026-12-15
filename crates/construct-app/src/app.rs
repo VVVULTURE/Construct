@@ -1045,8 +1045,12 @@ impl App {
                 None => self.error("Select a surface body first."),
             },
             "rib" => match (self.last_sketch(), self.sel_bodies().first().copied().or_else(|| self.scene.as_ref().and_then(|s| s.bodies.first().map(|b| b.id)))) {
-                (Some(sk), Some(body)) => self.open_dialog(FeatureKind::Rib { body, sketch: sk, curves: vec![], thickness: "2 mm".into(), flip: false }, Field::Body),
+                (Some(sk), Some(body)) => self.open_dialog(FeatureKind::Rib { body, sketch: sk, curves: vec![], thickness: "2 mm".into(), flip: false, web: false }, Field::Body),
                 _ => self.error("Rib needs a body and a sketch with an open line or chain across it."),
+            },
+            "web" => match (self.last_sketch(), self.sel_bodies().first().copied().or_else(|| self.scene.as_ref().and_then(|s| s.bodies.first().map(|b| b.id)))) {
+                (Some(sk), Some(body)) => self.open_dialog(FeatureKind::Rib { body, sketch: sk, curves: vec![], thickness: "2 mm".into(), flip: false, web: true }, Field::Body),
+                _ => self.error("Web needs a body and a sketch with open lines across it (each becomes a rib)."),
             },
             "axis" => self.open_dialog(FeatureKind::ConstructionAxis { def: AxisDef::PlanesIntersect(PlaneRef::Origin(OriginPlane::XZ), PlaneRef::Origin(OriginPlane::YZ)) }, Field::None),
             "plane_angle" => self.open_dialog(
@@ -3652,8 +3656,13 @@ impl App {
                         }
                         changed |= ui.checkbox(flip, "Keep the other side").changed();
                     }
-                    FeatureKind::Rib { body, sketch, curves, thickness, flip } => {
+                    FeatureKind::Rib { body, sketch, curves, thickness, flip, web } => {
                         field_btn(ui, Field::Body, format!("Body: {}", body_label(body)), &mut d);
+                        ui.horizontal(|ui| {
+                            ui.label("Type");
+                            changed |= ui.selectable_value(web, false, "Rib (one chain)").changed();
+                            changed |= ui.selectable_value(web, true, "Web (each line a rib)").changed();
+                        });
                         changed |= sketch_combo(ui, sketch, &sketches);
                         ui.label(format!("Curves: {}", if curves.is_empty() { "all".to_string() } else { curves.len().to_string() }));
                         changed |= expr_field(ui, "Thickness", thickness, sc, Dim::LENGTH);
@@ -7024,6 +7033,7 @@ fn feature_icon(k: &FeatureKind) -> &'static str {
         FeatureKind::DeleteFace { .. } => "deleteface",
         FeatureKind::Split { .. } => "split",
         FeatureKind::Scale { .. } => "scale",
+        FeatureKind::Rib { web: true, .. } => "web",
         FeatureKind::Rib { .. } => "rib",
         FeatureKind::SurfaceExtrude { .. } => "surf_extrude",
         FeatureKind::SurfaceRevolve { .. } => "surf_revolve",

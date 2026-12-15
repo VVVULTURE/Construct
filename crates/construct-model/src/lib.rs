@@ -797,6 +797,10 @@ pub enum FeatureKind {
         /// Grow against the sketch plane's normal instead of in the plane.
         #[serde(default)]
         flip: bool,
+        /// Web: every separate chain of curves in the sketch becomes its own rib (a network
+        /// of thin walls) instead of the curves making one chain.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        web: bool,
     },
     /// A tube swept along sketch curves (Pipe): round, optionally hollow.
     /// Places a body by joining a frame on it to a frame on another body (or in space), then

@@ -69,7 +69,7 @@ Last updated 2026-12-14, Construct 0.1.0.
 | SO-02 | Revolve | 2 | Critical | **Tested** | Revolve about origin axes, sketch lines or edges; ring volume matches analytic. |
 | SO-03 | Sweep | 2 | Essential | **Tested** | Profile along a chain of sketch lines/arcs (ogeom pipe shell); volume matches Pappus within 1e-4 (`loft_sweep_coil_thread_features`). No guide rails, twist or scaling. |
 | SO-04 | Loft | 3 | Essential | **Tested** | Ruled or smooth loft through 2+ single-profile sketches; ruled frustum volume exact. Outer loops only; no rails or centreline. |
-| SO-05 | Rib and Web | 3 | Important | **Partially supported** | Rib from an open sketch chain grown until it meets the body (exact web volume tested). No Web (multiple ribs) command yet. |
+| SO-05 | Rib and Web | 3 | Important | **Tested** | Rib from an open sketch chain grown until it meets the body (exact volume tested); Web makes every separate chain in the sketch its own rib in one feature (tested exact: two ribs dropped onto a plate, 2 x 30 x 15 each; the same lines as one Rib refused). |
 | SO-06 | Emboss | 3 | Advanced | **Partially supported** | Text feature: single-stroke font embossed (join) or engraved (cut) on a plane or planar face (tested: emboss and engrave volumes match). Text only, flat faces only; no wrapping onto curved faces, no sketch profiles. |
 | SO-07 | Hole | 2 | Essential | **Tested** | Simple, counterbore and countersink holes at sketch points, blind or through-all, drill-point tip; exact volume test. No tapped/cosmetic thread data or hole table. |
 | SO-08 | Thread | 3 | Important | **Tested** | Modelled ISO metric thread on a cylindrical face (ogeom `make_thread`), right or left hand. No cosmetic threads or thread standards table. |

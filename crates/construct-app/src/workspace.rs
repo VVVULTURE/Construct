@@ -81,6 +81,7 @@ pub const TOOLS: &[ToolDef] = &[
     ToolDef { key: "sweep", label: "Sweep", tip: "Sweep a profile along a path" },
     ToolDef { key: "loft", label: "Loft", tip: "Solid through profiles" },
     ToolDef { key: "rib", label: "Rib", tip: "Wall from an open sketch chain" },
+    ToolDef { key: "web", label: "Web", tip: "A network of ribs: each separate open line in the sketch becomes a wall" },
     ToolDef { key: "hole", label: "Hole", tip: "Holes at sketch points" },
     ToolDef { key: "thread", label: "Thread", tip: "Modelled metric thread" },
     ToolDef { key: "coil", label: "Coil", tip: "Helical sweep" },
@@ -167,7 +168,7 @@ pub type Groups = &'static [(&'static str, &'static [&'static str])];
 pub fn groups(space: Space) -> Groups {
     match space {
         Space::Design => &[
-            ("CREATE", &["sketch", "extrude", "revolve", "sweep", "loft", "rib", "hole", "thread", "coil", "pipe", "box", "cylinder", "sphere", "cone", "torus", "text", "pattern", "circpattern", "pathpattern", "mirror", "featpattern", "featmirror", "thicken"]),
+            ("CREATE", &["sketch", "extrude", "revolve", "sweep", "loft", "rib", "web", "hole", "thread", "coil", "pipe", "box", "cylinder", "sphere", "cone", "torus", "text", "pattern", "circpattern", "pathpattern", "mirror", "featpattern", "featmirror", "thicken"]),
             ("MODIFY", &["presspull", "fillet", "chamfer", "shell", "draft", "scale", "combine", "splitface", "split", "offsetbody", "deleteface", "move", "align", "params", "bake"]),
             ("ASSEMBLE", &["joint", "constrain"]),
             ("CONSTRUCT", &["plane", "plane_angle", "plane_3pt", "midplane", "axis"]),

@@ -1576,18 +1576,26 @@ impl Engine {
                 let id = Self::new_body_id(st, fid);
                 st.bodies.insert(id, below);
             }
-            FeatureKind::Rib { body, sketch, curves, thickness, flip } => {
+            FeatureKind::Rib { body, sketch, curves, thickness, flip, web } => {
                 let t = Self::len(ev, thickness)?;
                 if t <= 0.0 {
                     return Err("the rib thickness must be positive".into());
                 }
                 let sk = st.sketches.get(sketch).ok_or_else(|| format!("sketch {sketch} is not available"))?.clone();
-                let chain = sk.sketch.chain(&all_if_empty(&sk.sketch, curves))?;
-                let segs: Vec<PSeg> = chain.iter().map(to_pseg).collect();
-                let b = st.bodies.get(body).ok_or_else(|| format!("body {body} is not available"))?.clone();
-                let out = self.kernel.rib(b.h, &sk.frame, &segs, t, *flip).map_err(ke)?;
-                let names = self.name(fid, &out, vec![&b.names])?;
-                st.bodies.insert(*body, BodyState { h: out.body, names });
+                let ids = all_if_empty(&sk.sketch, curves);
+                let groups = if *web { connected_curves(&sk.sketch, &ids) } else { vec![ids] };
+                let mut b = st.bodies.get(body).ok_or_else(|| format!("body {body} is not available"))?.clone();
+                for (k, g) in groups.iter().enumerate() {
+                    let chain = sk.sketch.chain(g)?;
+                    let segs: Vec<PSeg> = chain.iter().map(to_pseg).collect();
+                    let out = self
+                        .kernel
+                        .rib(b.h, &sk.frame, &segs, t, *flip)
+                        .map_err(|e| if *web { format!("web rib {} of {}: {}", k + 1, groups.len(), ke(e)) } else { ke(e) })?;
+                    let names = self.name(fid, &out, vec![&b.names])?;
+                    b = BodyState { h: out.body, names };
+                }
+                st.bodies.insert(*body, b);
             }
             FeatureKind::SurfaceExtrude { sketch, curves, distance, symmetric } => {
                 let d = Self::len(ev, distance)?;
