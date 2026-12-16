@@ -2568,7 +2568,7 @@ impl App {
             self.dialog.as_ref().map(|d| format!("{:?}", d.kind))
         )
         .hash(&mut h);
-        format!("{:?}{:?}", self.doc.body_appearance, self.doc.body_materials).hash(&mut h);
+        format!("{:?}{:?}{:?}", self.doc.body_appearance, self.doc.body_materials, self.doc.hidden_sketches).hash(&mut h);
         let key = h.finish();
         if key == self.draw_key {
             return;
@@ -2777,13 +2777,13 @@ impl App {
             }
             let half = if mn.is_finite() { ((mx - mn).length() as f64 * 0.5).max(1e-3) } else { 50.0 };
             // construction axes
-            for (o, d) in s.axes.values() {
+            for (_, (o, d)) in s.axes.iter().filter(|(id, _)| !self.doc.hidden_sketches.contains(id)) {
                 for p in [*o - *d * half * 1.5, *o + *d * half * 1.5] {
                     dd.lines.push(Vtx { pos: p.as_vec3().to_array(), nrm: [0.0; 3], fin: crate::gpu::NO_FINISH, col: [0.3, 0.8, 0.9] });
                 }
             }
             // construction planes
-            for fr in s.planes.values() {
+            for (_, fr) in s.planes.iter().filter(|(id, _)| !self.doc.hidden_sketches.contains(id)) {
                 let e = half * 0.6;
                 let c = [
                     fr.origin + (fr.x + fr.y) * e,
@@ -4218,21 +4218,27 @@ impl App {
                         });
                     }
                 });
-            let sk: Vec<(FeatureId, String)> = self
-                .doc
-                .active()
-                .iter()
-                .filter(|f| matches!(f.kind, FeatureKind::Sketch { .. }))
-                .map(|f| (f.id, f.name.clone()))
-                .collect();
-            egui::CollapsingHeader::new(format!("Sketches ({})", sk.len()))
+            let folder = |want: fn(&FeatureKind) -> Option<&'static str>| -> Vec<(FeatureId, String, &'static str)> {
+                self.doc.active().iter().filter_map(|f| want(&f.kind).map(|icon| (f.id, f.name.clone(), icon))).collect()
+            };
+            let sk = folder(|k| matches!(k, FeatureKind::Sketch { .. }).then_some("sketch"));
+            let con = folder(|k| match k {
+                FeatureKind::ConstructionPlane { .. } | FeatureKind::ConstructionPlaneBy { .. } => Some("plane"),
+                FeatureKind::ConstructionAxis { .. } => Some("axis"),
+                _ => None,
+            });
+            for (title, items) in [("Sketches", sk), ("Construction", con)] {
+                if title == "Construction" && items.is_empty() {
+                    continue;
+                }
+                egui::CollapsingHeader::new(format!("{title} ({})", items.len())).id_salt(title)
                 .default_open(true)
                 .show(ui, |ui| {
-                    for (id, name) in sk {
+                    for (id, name, icon) in items {
                         ui.horizontal(|ui| {
                             let mut vis = !self.doc.hidden_sketches.contains(&id);
                             let changed = eye_toggle(ui, &mut vis).changed();
-                            small_icon(ui, "sketch");
+                            small_icon(ui, icon);
                             if changed {
                                 self.apply(Command::SetSketchVisible { sketch: id, visible: vis });
                             }
@@ -4246,6 +4252,7 @@ impl App {
                         });
                     }
                 });
+            }
         }
         ui.separator();
         if ui.button("Parameters…").clicked() {
