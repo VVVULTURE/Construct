@@ -1494,6 +1494,7 @@ pub struct Document {
     pub hidden_bodies: BTreeSet<BodyId>,
     /// Sketches not drawn in the viewport.
     #[serde(default)]
+    /// Also holds hidden construction planes and axes: all are features by id.
     pub hidden_sketches: BTreeSet<FeatureId>,
     #[serde(default, with = "body_map")]
     pub body_names: BTreeMap<BodyId, String>,
