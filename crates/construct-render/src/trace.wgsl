@@ -13,6 +13,7 @@ struct Params {
     ground: vec4f,
     bg: vec4f,
     misc: vec4f,
+    lens: vec4f,
     dims: vec4u,
 };
 
@@ -316,6 +317,14 @@ fn main(@builtin(global_invocation_id) gid: vec3u) {
             o = o + p.right.xyz * sx + p.up.xyz * sy;
         } else {
             d = normalize(d + p.right.xyz * sx + p.up.xyz * sy);
+            if (p.lens.x > 0.0) {
+                // a thin lens: rays from across its disc meet at the focus distance
+                let fp = o + d * (p.lens.y / dot(d, p.fwd.xyz));
+                let rr = p.lens.x * sqrt(rnd());
+                let phi = TAU * rnd();
+                o = o + p.right.xyz * (rr * cos(phi)) + p.up.xyz * (rr * sin(phi));
+                d = normalize(fp - o);
+            }
         }
         var c = radiance(o, d);
         // guard the sum against the odd invalid value

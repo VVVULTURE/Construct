@@ -49,6 +49,7 @@ struct Params {
     ground: [f32; 4],  // w: ground height
     bg: [f32; 4],      // w: 1 when there is a solid backdrop
     misc: [f32; 4],    // x: extent, y: ground reflection, z: exposure, w: node count
+    lens: [f32; 4],    // x: lens radius, y: focus distance
     dims: [u32; 4],    // width, height, samples so far, samples this dispatch
 }
 
@@ -234,6 +235,8 @@ impl GpuTracer {
         };
         p.misc[1] = s.ground_reflection.clamp(0.0, 1.0);
         p.misc[2] = s.exposure;
+        let focus = s.focus_distance.unwrap_or((cam.target - cam.eye).length()).max(1e-6);
+        p.lens = [s.depth_of_field.max(0.0) * focus, focus, 0.0, 0.0];
         self.samples = 0;
         let mut enc = self.device.create_command_encoder(&Default::default());
         enc.clear_buffer(&self.acc, 0, None);

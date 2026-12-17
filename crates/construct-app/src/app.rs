@@ -5890,6 +5890,7 @@ impl App {
         ui.label(RichText::new("Path traced on the graphics card. Orbit, pan and zoom (or use the view cube) to frame the shot, then press Start.").small().weak());
         let running = self.raytrace.session.as_ref().is_some_and(|s| s.running);
         let rt = &mut self.raytrace;
+        let cam = &mut self.cam;
         ui.add_enabled_ui(!running, |ui| {
             ui.horizontal(|ui| {
                 ui.label("Size");
@@ -5940,6 +5941,22 @@ impl App {
                     ui.checkbox(&mut rt.solid_bg, "Solid background");
                     ui.add_enabled_ui(rt.solid_bg, |ui| ui.color_edit_button_srgba(&mut rt.bg));
                 });
+                ui.separator();
+                ui.label(RichText::new("Camera").strong());
+                // focal length on a 35 mm frame (24 mm tall): the viewport follows it too
+                let mut mm = focal_length_mm(cam.fov_y);
+                ui.add_enabled_ui(!cam.ortho, |ui| {
+                    if ui.add(egui::Slider::new(&mut mm, 14.0..=300.0).logarithmic(true).suffix(" mm").text("Focal length")).changed() {
+                        cam.fov_y = fov_for_focal_length(mm);
+                    }
+                    ui.horizontal(|ui| {
+                        ui.checkbox(&mut rt.dof, "Depth of field").on_hover_text("Focused on the point the view orbits around: orbit or zoom to that point first");
+                        ui.add_enabled(rt.dof, egui::Slider::new(&mut rt.dof_amount, 0.002..=0.15).logarithmic(true).text("Blur"));
+                    });
+                });
+                if cam.ortho {
+                    ui.label(RichText::new("Orthographic view: switch to perspective (navigation bar) for focal length and depth of field.").small().weak());
+                }
             });
         });
         ui.add_space(4.0);
@@ -7470,6 +7487,9 @@ struct RayTrace {
     turntable_frames: usize,
     turntable: Option<TurnJob>,
     session: Option<RenderSession>,
+    /// Depth of field, and its lens radius as a fraction of the focus distance.
+    dof: bool,
+    dof_amount: f32,
 }
 
 impl Default for RayTrace {
@@ -7489,6 +7509,8 @@ impl Default for RayTrace {
             turntable_frames: 36,
             turntable: None,
             session: None,
+            dof: false,
+            dof_amount: 0.02,
         }
     }
 }
@@ -7529,6 +7551,7 @@ impl RayTrace {
             ground: self.ground,
             ground_reflection: self.ground_reflection,
             exposure: self.exposure,
+            depth_of_field: if self.dof { self.dof_amount } else { 0.0 },
             background: self.solid_bg.then(|| glam::Vec3::new(self.bg.r() as f32, self.bg.g() as f32, self.bg.b() as f32) / 255.0),
             ..Default::default()
         }
@@ -7642,4 +7665,26 @@ fn icon_button(ui: &mut egui::Ui, label: &str, play: bool) -> egui::Response {
         ui.painter().rect_filled(egui::Rect::from_center_size(c, egui::vec2(12.0, 12.0)), 2.0, col);
     }
     r
+}
+
+/// The focal length (mm, on a 35 mm frame 24 mm tall) for a vertical field of view.
+fn focal_length_mm(fov_y: f64) -> f64 {
+    12.0 / (fov_y / 2.0).tan()
+}
+
+/// The vertical field of view for a focal length (mm, 35 mm frame).
+fn fov_for_focal_length(mm: f64) -> f64 {
+    2.0 * (12.0 / mm.max(1.0)).atan()
+}
+
+#[cfg(test)]
+mod lens_tests {
+    #[test]
+    fn focal_length_round_trips_and_matches_photography() {
+        // a "normal" 50 mm lens sees about 27 degrees vertically on a 35 mm frame
+        assert!((super::fov_for_focal_length(50.0).to_degrees() - 26.99).abs() < 0.01);
+        for mm in [14.0, 35.0, 85.0, 300.0] {
+            assert!((super::focal_length_mm(super::fov_for_focal_length(mm)) - mm).abs() < 1e-9);
+        }
+    }
 }

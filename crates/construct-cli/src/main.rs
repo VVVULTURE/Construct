@@ -43,7 +43,8 @@ USAGE:
   construct render <file.construct> <out.png | --turntable N FOLDER> [--view iso|front|top|...] [--size WxH]
                    [--quality draft|normal|excellent | --samples N] [--cpu]
                    [--environment Studio|\"Sharp highlights\"|Overcast|\"Warm light\"|\"Cool light\"|\"Dark sky\"]
-                   [--exposure X] [--ground-reflection 0..1] [--background R,G,B] [--no-ground] [--force]
+                   [--exposure X] [--ground-reflection 0..1] [--background R,G,B] [--no-ground]
+                   [--dof AMOUNT (lens radius / focus distance, e.g. 0.02)] [--force]
                    (path-traced on the GPU, or the CPU with --cpu or when there is no GPU; a turntable
                    writes frame_000.png .. into FOLDER)
   construct surface <file.construct> <body> [--pull X,Y,Z] [--min-draft DEG]   (curvature and draft per face)
@@ -320,6 +321,9 @@ fn main() -> ExitCode {
                     return Err("--background is R,G,B (0-255)".into());
                 }
                 st.background = Some(glam::Vec3::new(c[0], c[1], c[2]) / 255.0);
+            }
+            if let Some(v) = opt(&args, "--dof") {
+                st.depth_of_field = v.parse::<f32>().ok().filter(|x| (0.0..=0.5).contains(x)).ok_or("--dof is between 0 and 0.5")?;
             }
             if args.iter().any(|a| a == "--no-ground") {
                 st.ground = false;

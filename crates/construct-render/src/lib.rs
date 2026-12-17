@@ -210,6 +210,11 @@ pub struct Settings {
     pub background: Option<Vec3>,
     /// Brightness multiplier before tone mapping (1 = as lit).
     pub exposure: f32,
+    /// Depth of field: the lens radius as a fraction of the focus distance (0 = everything
+    /// sharp). Perspective views only.
+    pub depth_of_field: f32,
+    /// Distance from the eye that is in focus; `None` focuses on the camera's target.
+    pub focus_distance: Option<f32>,
     pub threads: usize,
 }
 
@@ -249,6 +254,8 @@ impl Default for Settings {
             ground_reflection: 0.0,
             background: None,
             exposure: 1.0,
+            depth_of_field: 0.0,
+            focus_distance: None,
             threads: std::thread::available_parallelism().map(|n| n.get().saturating_sub(1).max(1)).unwrap_or(2),
         }
     }
@@ -684,6 +691,20 @@ fn radiance(sc: &Scene, s: &Settings, o: Vec3, d: Vec3, r: &mut Rng, depth: u32)
     c * (Vec3::ONE - fres * (1.0 - f.metal)) + spec
 }
 
+/// A camera ray through a thin lens of radius `r` focused at `focus` along `fwd` (a pinhole
+/// when `r` is 0).
+fn lens_ray(eye: Vec3, fwd: Vec3, right: Vec3, up: Vec3, d: Vec3, focus: f32, r: f32, rng: &mut Rng) -> (Vec3, Vec3) {
+    if r <= 0.0 {
+        return (eye, d);
+    }
+    let target = eye + d * (focus / d.dot(fwd));
+    let (u1, u2) = (rng.next(), rng.next());
+    let rr = r * u1.sqrt();
+    let phi = std::f32::consts::TAU * u2;
+    let o = eye + right * (rr * phi.cos()) + up * (rr * phi.sin());
+    (o, (target - o).normalize())
+}
+
 fn tonemap(c: Vec3) -> [u8; 3] {
     // ACES fit (Narkowicz), then sRGB gamma
     let f = |x: f32| {
@@ -709,6 +730,8 @@ pub fn render_scene(sc: &Scene, cam: &Camera, s: &Settings, progress: Option<&At
         Some(hh) => hh,
         None => (cam.fov_y / 2.0).tan(),
     };
+    let focus = s.focus_distance.unwrap_or((cam.target - cam.eye).length()).max(1e-6);
+    let lens_r = s.depth_of_field.max(0.0) * focus;
     let mut rgba = vec![0u8; w * h * 4];
     let threads = s.threads.clamp(1, 64);
     let rows: Vec<&mut [u8]> = rgba.chunks_mut(w * 4).collect();
@@ -733,7 +756,7 @@ pub fn render_scene(sc: &Scene, cam: &Camera, s: &Settings, progress: Option<&At
                             let sy = (1.0 - (y as f32 + jy) / h as f32 * 2.0) * half_h;
                             let (o, d) = match cam.ortho_half_height {
                                 Some(_) => (cam.eye + right * sx + up * sy, fwd),
-                                None => (cam.eye, (fwd + right * sx + up * sy).normalize()),
+                                None => lens_ray(cam.eye, fwd, right, up, (fwd + right * sx + up * sy).normalize(), focus, lens_r, &mut rng),
                             };
                             match shade(sc, s, o, d, &mut rng) {
                                 Some(c) => acc += c,
@@ -1010,6 +1033,28 @@ mod tests {
         let after = t.read().unwrap();
         assert_ne!(before.rgba, after.rgba);
         assert_eq!((after.width, after.height), (48, 32));
+        // depth of field: focused on the cube, a far cube blurs (its edge spreads over more
+        // pixels) while the near one stays put; the same on the CPU
+        let two = vec![cube(Vec3::new(0.0, 0.0, 5.0), 10.0), cube(Vec3::new(40.0, 120.0, 5.0), 10.0)];
+        let sc2 = Scene::new(&two);
+        let cam2 = Camera { eye: Vec3::new(0.0, -60.0, 5.0), target: Vec3::new(0.0, 0.0, 5.0), up: Vec3::Z, fov_y: 0.5, ortho_half_height: None };
+        let sharp = Settings { width: 96, height: 64, samples: 64, ground: false, background: Some(Vec3::ZERO), ..Default::default() };
+        let blur = Settings { depth_of_field: 0.08, ..sharp };
+        // grey pixels (partly covered) measure the blur along a row through the far cube's edge
+        let soft = |im: &Image| (60..im.width).flat_map(|x| (20..44).map(move |y| (x, y))).filter(|&(x, y)| (25..200).contains(&im.pixel(x, y)[1])).count();
+        for (a, b) in [
+            (gpu::render_gpu(&dev, &q, &sc2, &cam2, &sharp).unwrap(), gpu::render_gpu(&dev, &q, &sc2, &cam2, &blur).unwrap()),
+            (render_scene(&sc2, &cam2, &sharp, None), render_scene(&sc2, &cam2, &blur, None)),
+        ] {
+            if let Ok(dir) = std::env::var("CONSTRUCT_RENDER_DUMP") {
+                let _ = std::fs::write(format!("{dir}/dof_a.png"), a.png().unwrap());
+                let _ = std::fs::write(format!("{dir}/dof_b.png"), b.png().unwrap());
+            }
+            assert!(soft(&b) > 2 * soft(&a) + 4, "blurred edge {} vs sharp {}", soft(&b), soft(&a));
+            // the focused cube's centre is the same colour either way
+            let (pa, pb) = (a.pixel(48, 40), b.pixel(48, 40));
+            assert!((0..3).all(|i| (pa[i] as i32 - pb[i] as i32).abs() < 12), "{pa:?} {pb:?}");
+        }
         // the quality presets
         assert_eq!(quality("excellent"), Some(Some(512)));
         assert_eq!(quality("Infinite"), Some(None));
