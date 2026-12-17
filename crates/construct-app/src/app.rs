@@ -107,6 +107,8 @@ pub struct App {
     radial: Option<egui::Pos2>,
     last_tool: Option<&'static str>,
     raytrace: RayTrace,
+    /// The window's GPU (shared by the in-canvas renderer).
+    wgpu: Option<egui_wgpu::RenderState>,
     camlib: CamLib,
     confirm_bake: bool,
     addins: Vec<Result<construct_io::addin::AddIn, (std::path::PathBuf, String)>>,
@@ -176,6 +178,8 @@ pub struct Shot {
     pub analysis: Option<u8>,
     /// Start of a pretend selection window (screen points); `hover` is its other corner.
     pub window: Option<egui::Pos2>,
+    /// Start an in-canvas render at this quality (Draft, Normal, ...) and wait for it.
+    pub render: Option<String>,
     pub requested: bool,
     pub image: std::sync::Arc<std::sync::Mutex<Option<std::sync::Arc<egui::ColorImage>>>>,
 }
@@ -227,6 +231,7 @@ impl App {
             radial: None,
             last_tool: None,
             raytrace: RayTrace::default(),
+            wgpu: cc.wgpu_render_state.clone(),
             camlib: CamLib::load(),
             confirm_bake: false,
             addins: addin_dir().map(|d| construct_io::addin::scan(&d)).unwrap_or_default(),
@@ -1937,6 +1942,8 @@ impl App {
                 ana: self.analysis_uniform(),
             },
         ));
+
+        self.paint_render(ui, rect);
 
         // overlays
         let painter = ui.painter().with_clip_rect(rect);
@@ -5876,128 +5883,276 @@ impl App {
         self.raytrace_ui(ui);
     }
 
-    /// Ray-traced still from the current view, rendered on a background thread.
+    /// The in-canvas render: set up the view, then Start; the GPU refines the image in the
+    /// viewport until the chosen quality is reached (or, for Infinite, until Stop).
     fn raytrace_ui(&mut self, ui: &mut egui::Ui) {
-        ui.strong("Ray-traced render");
-        ui.label(RichText::new("Soft sun shadows, sky light and a clear-coat finish, from the current view.").small().weak());
+        ui.strong("Render");
+        ui.label(RichText::new("Path traced on the graphics card. Orbit, pan and zoom (or use the view cube) to frame the shot, then press Start.").small().weak());
+        let running = self.raytrace.session.as_ref().is_some_and(|s| s.running);
         let rt = &mut self.raytrace;
-        ui.horizontal(|ui| {
-            ui.label("Size");
-            egui::ComboBox::from_id_salt("rt_size")
-                .selected_text(RT_SIZES[rt.size].0)
-                .show_ui(ui, |ui| {
-                    for (i, s) in RT_SIZES.iter().enumerate() {
-                        ui.selectable_value(&mut rt.size, i, s.0);
-                    }
-                });
-        });
-        ui.horizontal(|ui| {
-            ui.label("Quality");
-            for (i, (l, _)) in RT_QUALITY.iter().enumerate() {
-                ui.selectable_value(&mut rt.quality, i, *l);
-            }
-        });
-        ui.horizontal(|ui| {
-            ui.label("Environment");
-            let before = rt.env;
-            egui::ComboBox::from_id_salt("rt_env")
-                .selected_text(construct_render::ENVIRONMENTS[rt.env].name)
-                .show_ui(ui, |ui| {
-                    for (i, e) in construct_render::ENVIRONMENTS.iter().enumerate() {
-                        ui.selectable_value(&mut rt.env, i, e.name);
-                    }
-                });
-            if rt.env != before {
-                // the environment brings its own sun; the sliders below fine-tune it
-                let e = construct_render::ENVIRONMENTS[rt.env];
-                rt.sun_az = e.sun_azimuth;
-                rt.sun_el = e.sun_elevation;
-                rt.sun_strength = e.sun_strength;
-            }
-        });
-        egui::CollapsingHeader::new("Scene settings").default_open(false).show(ui, |ui| {
-            ui.add(egui::Slider::new(&mut rt.sun_az, -180.0..=180.0).text("Sun direction °"));
-            ui.add(egui::Slider::new(&mut rt.sun_el, 5.0..=90.0).text("Sun height °"));
-            ui.add(egui::Slider::new(&mut rt.sun_strength, 0.2..=4.0).text("Sun brightness"));
-            ui.add(egui::Slider::new(&mut rt.exposure, 0.25..=4.0).logarithmic(true).text("Exposure"));
-            ui.checkbox(&mut rt.ground, "Ground plane and shadow");
-            ui.add_enabled(rt.ground, egui::Slider::new(&mut rt.ground_reflection, 0.0..=1.0).text("Ground reflections"));
+        ui.add_enabled_ui(!running, |ui| {
             ui.horizontal(|ui| {
-                ui.checkbox(&mut rt.solid_bg, "Solid background");
-                ui.add_enabled_ui(rt.solid_bg, |ui| ui.color_edit_button_srgba(&mut rt.bg));
+                ui.label("Size");
+                egui::ComboBox::from_id_salt("rt_size")
+                    .selected_text(RT_SIZES[rt.size].0)
+                    .show_ui(ui, |ui| {
+                        for (i, s) in RT_SIZES.iter().enumerate() {
+                            ui.selectable_value(&mut rt.size, i, s.0);
+                        }
+                    });
+            });
+            ui.horizontal(|ui| {
+                ui.label("Quality");
+                for (i, (l, n)) in construct_render::QUALITY.iter().enumerate() {
+                    let tip = match n {
+                        Some(n) => format!("{n} samples per pixel"),
+                        None => "Keeps refining until you press Stop".to_string(),
+                    };
+                    ui.selectable_value(&mut rt.quality, i, *l).on_hover_text(tip);
+                }
+            });
+            ui.horizontal(|ui| {
+                ui.label("Environment");
+                let before = rt.env;
+                egui::ComboBox::from_id_salt("rt_env")
+                    .selected_text(construct_render::ENVIRONMENTS[rt.env].name)
+                    .show_ui(ui, |ui| {
+                        for (i, e) in construct_render::ENVIRONMENTS.iter().enumerate() {
+                            ui.selectable_value(&mut rt.env, i, e.name);
+                        }
+                    });
+                if rt.env != before {
+                    // the environment brings its own sun; the sliders below fine-tune it
+                    let e = construct_render::ENVIRONMENTS[rt.env];
+                    rt.sun_az = e.sun_azimuth;
+                    rt.sun_el = e.sun_elevation;
+                    rt.sun_strength = e.sun_strength;
+                }
+            });
+            egui::CollapsingHeader::new("Scene settings").default_open(false).show(ui, |ui| {
+                ui.add(egui::Slider::new(&mut rt.sun_az, -180.0..=180.0).text("Sun direction °"));
+                ui.add(egui::Slider::new(&mut rt.sun_el, 5.0..=90.0).text("Sun height °"));
+                ui.add(egui::Slider::new(&mut rt.sun_strength, 0.2..=4.0).text("Sun brightness"));
+                ui.add(egui::Slider::new(&mut rt.exposure, 0.25..=4.0).logarithmic(true).text("Exposure"));
+                ui.checkbox(&mut rt.ground, "Ground plane and shadow");
+                ui.add_enabled(rt.ground, egui::Slider::new(&mut rt.ground_reflection, 0.0..=1.0).text("Ground reflections"));
+                ui.horizontal(|ui| {
+                    ui.checkbox(&mut rt.solid_bg, "Solid background");
+                    ui.add_enabled_ui(rt.solid_bg, |ui| ui.color_edit_button_srgba(&mut rt.bg));
+                });
             });
         });
-        let busy = rt.job.is_some();
-        if busy {
-            let (done, rows) = rt.job.as_ref().map(|j| (j.progress.load(std::sync::atomic::Ordering::Relaxed), j.rows)).unwrap_or((0, 1));
-            ui.add(egui::ProgressBar::new(done as f32 / rows.max(1) as f32).show_percentage().animate(true));
-            ui.ctx().request_repaint_after(std::time::Duration::from_millis(100));
-            let finished = rt.job.as_ref().is_some_and(|j| j.handle.as_ref().is_some_and(|h| h.is_finished()));
-            if finished {
-                let job = rt.job.take().unwrap();
-                if let Some(Ok(img)) = job.handle.map(|h| h.join()) {
-                    let ci = egui::ColorImage::from_rgba_unmultiplied([img.width, img.height], &img.rgba);
-                    rt.texture = Some(ui.ctx().load_texture("raytrace", ci, egui::TextureOptions::LINEAR));
-                    rt.secs = job.started.elapsed().as_secs_f64();
-                    rt.image = Some(img);
+        ui.add_space(4.0);
+        let mut start = false;
+        let mut save = false;
+        let mut clear = false;
+        match &mut self.raytrace.session {
+            Some(s) if s.running => {
+                let n = s.tracer.samples();
+                match s.target {
+                    Some(t) => {
+                        ui.add(egui::ProgressBar::new(n as f32 / t.max(1) as f32).text(format!("{n} / {t} samples")));
+                    }
+                    None => {
+                        ui.horizontal(|ui| {
+                            ui.spinner();
+                            ui.label(format!("{n} samples (Infinite)"));
+                        });
+                    }
                 }
+                if icon_button(ui, "Stop", false).clicked() {
+                    s.running = false;
+                    s.secs = s.started.elapsed().as_secs_f64();
+                }
+                ui.label(RichText::new("The view stays where it is until you stop.").small().weak());
             }
-        } else if ui.button("Render").clicked() {
-            let meshes = self.scene.as_ref().map(|sc| construct_io::render_meshes(sc, &self.doc)).unwrap_or_default();
-            if meshes.is_empty() {
-                self.error("Nothing visible to render.".to_string());
-            } else {
-                let (w, h) = RT_SIZES[rt.size].1;
-                let st = rt.settings(w, h);
-                let c = &self.cam;
-                let v = |d: glam::DVec3| glam::Vec3::new(d.x as f32, d.y as f32, d.z as f32);
-                let cam = construct_render::Camera {
-                    eye: v(c.eye()),
-                    target: v(c.target),
-                    up: glam::Vec3::Z,
-                    fov_y: c.fov_y as f32,
-                    ortho_half_height: c.ortho.then(|| (c.distance * (c.fov_y / 2.0).tan()) as f32),
-                };
-                let progress = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
-                let p2 = progress.clone();
-                let handle = std::thread::Builder::new()
-                    .name("raytrace".into())
-                    .spawn(move || construct_render::render(&meshes, &cam, &st, Some(&p2)))
-                    .ok();
-                rt.job = Some(RayJob { progress, rows: h, handle, started: std::time::Instant::now() });
+            other => {
+                if icon_button(ui, "Start render", true).clicked() {
+                    start = true;
+                }
+                if let Some(s) = other {
+                    let (w, h) = s.tracer.size();
+                    ui.label(RichText::new(format!("{w}×{h}, {} samples in {:.1} s. Moving the view returns to the live preview.", s.tracer.samples(), s.secs)).small().weak());
+                    ui.horizontal(|ui| {
+                        save = ui.button("Save image…").clicked();
+                        clear = ui.button("Clear").clicked();
+                    });
+                }
             }
         }
-        let rt = &mut self.raytrace;
-        if let (Some(tex), Some(img)) = (&rt.texture, &rt.image) {
-            let wpx = ui.available_width();
-            let hpx = wpx * img.height as f32 / img.width as f32;
-            ui.add(egui::Image::new((tex.id(), egui::vec2(wpx, hpx))));
-            ui.label(RichText::new(format!("{}×{} in {:.1} s", img.width, img.height, rt.secs)).small().weak());
-            if ui.button("Save PNG…").clicked()
-                && let Some(p) = rfd::FileDialog::new().add_filter("PNG image", &["png"]).set_file_name("render.png").save_file()
-            {
-                // the system dialog has already asked before replacing an existing file
-                match img.png().and_then(|b| std::fs::write(&p, b).map_err(|e| e.to_string())) {
-                    Ok(()) => self.info(format!("Saved {}", p.display())),
-                    Err(e) => self.error(format!("Could not save: {e}")),
-                }
+        if start {
+            let ctx = ui.ctx().clone();
+            self.start_render(&ctx);
+        }
+        if clear {
+            self.drop_render();
+        }
+        if save
+            && let Some(s) = &self.raytrace.session
+            && let Some(p) = rfd::FileDialog::new().add_filter("PNG image", &["png"]).set_file_name("render.png").save_file()
+        {
+            // the system dialog has already asked before replacing an existing file
+            match s.tracer.read().and_then(|img| img.png()).and_then(|b| std::fs::write(&p, b).map_err(|e| e.to_string())) {
+                Ok(()) => self.info(format!("Saved {}", p.display())),
+                Err(e) => self.error(format!("Could not save: {e}")),
             }
         }
         self.turntable_ui(ui);
     }
 
-    /// Turntable: frames orbiting the model, saved as numbered PNGs (render_000.png, …).
+    /// The renderer's camera for the current view.
+    fn render_camera(&self) -> construct_render::Camera {
+        let c = &self.cam;
+        let v = |d: glam::DVec3| glam::Vec3::new(d.x as f32, d.y as f32, d.z as f32);
+        construct_render::Camera {
+            eye: v(c.eye()),
+            target: v(c.target),
+            up: glam::Vec3::Z,
+            fov_y: c.fov_y as f32,
+            ortho_half_height: c.ortho.then(|| (c.distance * (c.fov_y / 2.0).tan()) as f32),
+        }
+    }
+
+    /// The image size for the chosen option: the viewport's own pixels, or a fixed size.
+    fn render_size(&self, ctx: &egui::Context) -> (u32, u32) {
+        match RT_SIZES[self.raytrace.size].1 {
+            (0, 0) => {
+                let ppp = ctx.pixels_per_point();
+                ((self.viewport_rect.width() * ppp).round().max(16.0) as u32, (self.viewport_rect.height() * ppp).round().max(16.0) as u32)
+            }
+            (w, h) => (w as u32, h as u32),
+        }
+    }
+
+    /// Uploads the visible bodies to the GPU and starts refining from the current view.
+    fn start_render(&mut self, ctx: &egui::Context) {
+        let Some(rs) = self.wgpu.clone() else {
+            self.error("Rendering needs the graphics card, and this window has none.".to_string());
+            return;
+        };
+        let meshes = self.scene.as_ref().map(|sc| construct_io::render_meshes(sc, &self.doc)).unwrap_or_default();
+        if meshes.is_empty() {
+            self.error("Nothing visible to render.".to_string());
+            return;
+        }
+        self.drop_render();
+        let (w, h) = self.render_size(ctx);
+        let st = self.raytrace.settings(w as usize, h as usize);
+        let sc = construct_render::Scene::new(&meshes);
+        match construct_render::gpu::GpuTracer::new(&rs.device, &rs.queue, &sc, w, h) {
+            Ok(mut tracer) => {
+                tracer.restart(&self.render_camera(), &st);
+                let view = tracer.texture().create_view(&Default::default());
+                let tex = rs.renderer.write().register_native_texture(&rs.device, &view, egui_wgpu::wgpu::FilterMode::Linear);
+                self.raytrace.session = Some(RenderSession {
+                    tracer,
+                    tex,
+                    cam: self.cam,
+                    target: construct_render::QUALITY[self.raytrace.quality].1,
+                    running: true,
+                    started: std::time::Instant::now(),
+                    secs: 0.0,
+                    idle: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true)),
+                });
+            }
+            Err(e) => self.error(format!("Could not start the render: {e}")),
+        }
+    }
+
+    fn drop_render(&mut self) {
+        if let Some(s) = self.raytrace.session.take()
+            && let Some(rs) = &self.wgpu
+        {
+            rs.renderer.write().free_texture(&s.tex);
+        }
+    }
+
+    /// Each frame: queue more samples while rendering (one batch at a time, so the GPU never
+    /// falls behind the window), keep the view fixed meanwhile, and drop a finished render
+    /// once the view moves.
+    fn drive_render(&mut self, ctx: &egui::Context) {
+        let in_render = self.ui_cfg.space == Space::Render;
+        let Some(s) = &mut self.raytrace.session else { return };
+        if !s.running {
+            if self.cam != s.cam || !in_render {
+                self.drop_render();
+            }
+            return;
+        }
+        if !in_render {
+            s.running = false;
+            s.secs = s.started.elapsed().as_secs_f64();
+            return;
+        }
+        self.cam = s.cam;
+        s.tracer.poll();
+        if s.idle.load(std::sync::atomic::Ordering::Acquire) {
+            let left = s.target.map(|t| t.saturating_sub(s.tracer.samples()));
+            if left == Some(0) {
+                s.running = false;
+                s.secs = s.started.elapsed().as_secs_f64();
+            } else {
+                let (w, h) = s.tracer.size();
+                let per = (3_000_000 / (w * h).max(1)).clamp(1, 16);
+                let spp = left.map_or(per, |l| per.min(l));
+                s.idle.store(false, std::sync::atomic::Ordering::Release);
+                let flag = s.idle.clone();
+                let c2 = ctx.clone();
+                s.tracer.step_then(spp, move || {
+                    flag.store(true, std::sync::atomic::Ordering::Release);
+                    c2.request_repaint();
+                });
+            }
+        }
+        ctx.request_repaint();
+    }
+
+    /// The render, drawn over the viewport (letterboxed to its size), with its status.
+    fn paint_render(&self, ui: &egui::Ui, rect: egui::Rect) {
+        let Some(s) = &self.raytrace.session else { return };
+        if self.ui_cfg.space != Space::Render {
+            return;
+        }
+        let (w, h) = s.tracer.size();
+        let aspect = w as f32 / h as f32;
+        let fit = if rect.width() / rect.height() > aspect {
+            egui::Rect::from_center_size(rect.center(), egui::vec2(rect.height() * aspect, rect.height()))
+        } else {
+            egui::Rect::from_center_size(rect.center(), egui::vec2(rect.width(), rect.width() / aspect))
+        };
+        let p = ui.painter().with_clip_rect(rect);
+        p.rect_filled(rect, 0.0, Color32::from_rgb(24, 25, 29));
+        p.image(s.tex, fit, egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), Color32::WHITE);
+        let n = s.tracer.samples();
+        let text = if s.running {
+            match s.target {
+                Some(t) => format!("Rendering  {n} / {t} samples  ·  {:.1} s  ·  Stop to move the view", s.started.elapsed().as_secs_f64()),
+                None => format!("Rendering  {n} samples (Infinite)  ·  {:.1} s  ·  Stop when it looks right", s.started.elapsed().as_secs_f64()),
+            }
+        } else {
+            format!("Rendered  {n} samples in {:.1} s  ·  move the view to return to the live preview", s.secs)
+        };
+        let galley = p.layout_no_wrap(text, egui::FontId::proportional(13.0), Color32::from_gray(235));
+        let at = rect.left_top() + egui::vec2(12.0, 10.0);
+        p.rect_filled(egui::Rect::from_min_size(at, galley.size()).expand2(egui::vec2(8.0, 4.0)), 6.0, Color32::from_black_alpha(170));
+        p.galley(at, galley, Color32::WHITE);
+    }
+
+    /// Turntable: frames orbiting the model, rendered on the GPU into one chosen folder
+    /// (frame_000.png, frame_001.png, ...).
     fn turntable_ui(&mut self, ui: &mut egui::Ui) {
         ui.separator();
         ui.strong("Turntable");
-        ui.label(RichText::new("The camera circles the model; each frame is rendered at the size and quality above and saved as a numbered PNG.").small().weak());
-        let rt = &mut self.raytrace;
-        if let Some(job) = &rt.turntable {
+        ui.label(RichText::new("The camera circles the model from the current view; every frame goes into the folder you choose. Infinite quality renders turntable frames at Excellent.").small().weak());
+        if let Some(job) = &self.raytrace.turntable {
             let done = job.progress.load(std::sync::atomic::Ordering::Relaxed);
-            ui.add(egui::ProgressBar::new(done as f32 / job.rows.max(1) as f32).show_percentage().animate(true));
+            ui.add(egui::ProgressBar::new(done as f32 / job.frames.max(1) as f32).text(format!("frame {done} of {}", job.frames)));
+            if ui.button("Cancel").clicked() {
+                job.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+            }
             ui.ctx().request_repaint_after(std::time::Duration::from_millis(200));
             if job.handle.as_ref().is_some_and(|h| h.is_finished()) {
-                let job = rt.turntable.take().unwrap();
+                let job = self.raytrace.turntable.take().unwrap();
                 match job.handle.map(|h| h.join()) {
                     Some(Ok(Ok(msg))) => self.info(msg),
                     Some(Ok(Err(e))) => self.error(format!("Turntable stopped: {e}")),
@@ -6006,14 +6161,15 @@ impl App {
             }
             return;
         }
+        let running = self.raytrace.session.as_ref().is_some_and(|s| s.running);
         ui.horizontal(|ui| {
             ui.label("Frames");
             for n in [12usize, 24, 36, 72] {
-                ui.selectable_value(&mut rt.turntable_frames, n, n.to_string());
+                ui.selectable_value(&mut self.raytrace.turntable_frames, n, n.to_string());
             }
         });
-        if ui.button("Render turntable…").clicked() {
-            let Some(first) = rfd::FileDialog::new().add_filter("PNG image", &["png"]).set_file_name("turntable.png").save_file() else {
+        if ui.add_enabled(!running, egui::Button::new("Render turntable to folder…")).clicked() {
+            let Some(dir) = rfd::FileDialog::new().set_title("Folder for the turntable frames").pick_folder() else {
                 return;
             };
             let meshes = self.scene.as_ref().map(|sc| construct_io::render_meshes(sc, &self.doc)).unwrap_or_default();
@@ -6021,40 +6177,42 @@ impl App {
                 self.error("Nothing visible to render.".to_string());
                 return;
             }
-            let rt = &self.raytrace;
-            let n = rt.turntable_frames;
-            let paths = turntable_paths(&first, n);
+            let n = self.raytrace.turntable_frames;
+            let paths = construct_render::turntable_paths(&dir, n);
             // never replace earlier frames silently
             if let Some(p) = paths.iter().find(|p| p.exists()) {
-                self.error(format!("{} already exists; choose another name or move the old frames", p.display()));
+                self.error(format!("{} already exists; choose an empty folder or move the old frames", p.display()));
                 return;
             }
-            let (w, h) = RT_SIZES[rt.size].1;
-            let st = rt.settings(w, h);
-            let c = &self.cam;
-            let v = |d: glam::DVec3| glam::Vec3::new(d.x as f32, d.y as f32, d.z as f32);
-            let cam = construct_render::Camera {
-                eye: v(c.eye()),
-                target: v(c.target),
-                up: glam::Vec3::Z,
-                fov_y: c.fov_y as f32,
-                ortho_half_height: c.ortho.then(|| (c.distance * (c.fov_y / 2.0).tan()) as f32),
-            };
+            let ctx = ui.ctx().clone();
+            let (w, h) = self.render_size(&ctx);
+            let mut st = self.raytrace.settings(w as usize, h as usize);
+            st.samples = construct_render::QUALITY[self.raytrace.quality].1.unwrap_or(512) as usize;
+            let cam = self.render_camera();
+            let gpu = self.wgpu.as_ref().map(|rs| (rs.device.clone(), rs.queue.clone()));
             let progress = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
-            let p2 = progress.clone();
+            let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let (p2, c2) = (progress.clone(), cancel.clone());
             let handle = std::thread::Builder::new()
                 .name("turntable".into())
                 .spawn(move || -> Result<String, String> {
                     let sc = construct_render::Scene::new(&meshes);
                     for (i, path) in paths.iter().enumerate() {
-                        let a = std::f32::consts::TAU * i as f32 / n as f32;
-                        let img = construct_render::render_scene(&sc, &cam.orbited(a), &st, Some(&p2));
+                        if c2.load(std::sync::atomic::Ordering::Relaxed) {
+                            return Ok(format!("Turntable cancelled after {i} of {n} frames in {}", dir.display()));
+                        }
+                        let c = cam.orbited(std::f32::consts::TAU * i as f32 / n as f32);
+                        let img = match &gpu {
+                            Some((d, q)) => construct_render::gpu::render_gpu(d, q, &sc, &c, &st)?,
+                            None => construct_render::render_scene(&sc, &c, &st, None),
+                        };
                         std::fs::write(path, img.png()?).map_err(|e| format!("{}: {e}", path.display()))?;
+                        p2.store(i + 1, std::sync::atomic::Ordering::Relaxed);
                     }
-                    Ok(format!("Saved {n} turntable frames to {}", paths[0].parent().map(|d| d.display().to_string()).unwrap_or_default()))
+                    Ok(format!("Saved {n} turntable frames to {}", dir.display()))
                 })
                 .ok();
-            self.raytrace.turntable = Some(TurnJob { progress, rows: h * n, handle });
+            self.raytrace.turntable = Some(TurnJob { progress, frames: n, cancel, handle });
         }
     }
 
@@ -6599,6 +6757,7 @@ impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         self.pump();
+        self.drive_render(&ctx);
         self.drive_shot(&ctx);
         self.autosave();
         ctx.send_viewport_cmd(egui::ViewportCommand::Title(self.title()));
@@ -6813,6 +6972,15 @@ impl App {
                 se.tool = *tool;
             }
             let shot = self.shot.as_mut().unwrap();
+            if let Some(q) = &shot.render {
+                // the Render workspace now; the render a few frames later, once its panels
+                // have settled the viewport's size
+                self.ui_cfg.space = Space::Render;
+                if let Some(i) = construct_render::QUALITY.iter().position(|(n, _)| n.eq_ignore_ascii_case(q)) {
+                    self.raytrace.quality = i;
+                }
+            }
+            let shot = self.shot.as_mut().unwrap();
             if let Some(p) = shot.radial.take() {
                 self.radial = Some(p);
                 self.last_tool = Some("fillet");
@@ -6833,7 +7001,17 @@ impl App {
             }
         }
         let shot = self.shot.as_mut().unwrap();
-        if shot.frames > 0 {
+        if shot.frames == 25
+            && shot.render.take().is_some()
+        {
+            self.start_render(ctx);
+        }
+        // a render with a sample target is waited for
+        let waiting = self.raytrace.session.as_ref().is_some_and(|s| s.running && s.target.is_some());
+        let shot = self.shot.as_mut().unwrap();
+        if waiting {
+            shot.frames = shot.frames.max(2);
+        } else if shot.frames > 0 {
             shot.frames -= 1;
         } else if !shot.requested {
             shot.requested = true;
@@ -7271,11 +7449,11 @@ fn eye_toggle(ui: &mut egui::Ui, on: &mut bool) -> egui::Response {
     resp.on_hover_text(if *on { "Hide" } else { "Show" })
 }
 
-const RT_SIZES: [(&str, (usize, usize)); 4] = [("800 × 500", (800, 500)), ("1280 × 800", (1280, 800)), ("1920 × 1080", (1920, 1080)), ("3840 × 2160", (3840, 2160))];
-const RT_QUALITY: [(&str, usize); 3] = [("Draft", 8), ("Good", 32), ("Final", 128)];
+const RT_SIZES: [(&str, (usize, usize)); 5] = [("Viewport", (0, 0)), ("1280 × 800", (1280, 800)), ("1920 × 1080", (1920, 1080)), ("2560 × 1440", (2560, 1440)), ("3840 × 2160", (3840, 2160))];
 
 struct RayTrace {
     size: usize,
+    /// Index into construct_render::QUALITY.
     quality: usize,
     /// sun direction: degrees around Z from +X, and above the ground
     sun_az: f32,
@@ -7291,17 +7469,14 @@ struct RayTrace {
     bg: Color32,
     turntable_frames: usize,
     turntable: Option<TurnJob>,
-    job: Option<RayJob>,
-    texture: Option<egui::TextureHandle>,
-    image: Option<construct_render::Image>,
-    secs: f64,
+    session: Option<RenderSession>,
 }
 
 impl Default for RayTrace {
     fn default() -> Self {
         RayTrace {
             size: 0,
-            quality: 0,
+            quality: 1,
             sun_az: -127.0,
             sun_el: 50.0,
             sun_strength: 1.7,
@@ -7313,18 +7488,32 @@ impl Default for RayTrace {
             bg: Color32::from_rgb(236, 238, 242),
             turntable_frames: 36,
             turntable: None,
-            job: None,
-            texture: None,
-            image: None,
-            secs: 0.0,
+            session: None,
         }
     }
 }
 
-/// A turntable being rendered frame by frame to numbered PNGs.
+/// A progressive render on the GPU, shown in the viewport.
+struct RenderSession {
+    tracer: construct_render::gpu::GpuTracer,
+    /// The tracer's image, registered with egui.
+    tex: egui::TextureId,
+    /// The view it was started from (fixed while it runs).
+    cam: crate::camera::Camera,
+    /// Samples per pixel to stop at; `None` for Infinite.
+    target: Option<u32>,
+    running: bool,
+    started: std::time::Instant,
+    secs: f64,
+    /// Set when the last batch of samples is done.
+    idle: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
+
+/// A turntable being rendered frame by frame into a folder.
 struct TurnJob {
     progress: std::sync::Arc<std::sync::atomic::AtomicUsize>,
-    rows: usize,
+    frames: usize,
+    cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
     handle: Option<std::thread::JoinHandle<Result<String, String>>>,
 }
 
@@ -7336,7 +7525,7 @@ impl RayTrace {
         construct_render::Settings {
             width: w,
             height: h,
-            samples: RT_QUALITY[self.quality].1,
+            samples: construct_render::QUALITY[self.quality].1.unwrap_or(512) as usize,
             ground: self.ground,
             ground_reflection: self.ground_reflection,
             exposure: self.exposure,
@@ -7346,13 +7535,6 @@ impl RayTrace {
         .with_environment(&env)
         .with_sun(glam::Vec3::new(el.cos() * az.cos(), el.cos() * az.sin(), el.sin()), self.sun_strength)
     }
-}
-
-struct RayJob {
-    progress: std::sync::Arc<std::sync::atomic::AtomicUsize>,
-    rows: usize,
-    handle: Option<std::thread::JoinHandle<construct_render::Image>>,
-    started: std::time::Instant,
 }
 
 /// Where add-ins live: next to the toolbar settings.
@@ -7440,18 +7622,24 @@ fn draft_dir_vec(i: u8) -> [f32; 3] {
 }
 
 /// The numbered frame files for a turntable chosen as `first` (turntable.png gives
-/// turntable_000.png, turntable_001.png, …).
-fn turntable_paths(first: &std::path::Path, n: usize) -> Vec<std::path::PathBuf> {
-    let stem = first.file_stem().and_then(|s| s.to_str()).unwrap_or("turntable");
-    let dir = first.parent().map(|d| d.to_path_buf()).unwrap_or_default();
-    (0..n).map(|i| dir.join(format!("{stem}_{i:03}.png"))).collect()
-}
-
 #[cfg(test)]
 mod turntable_tests {
     #[test]
-    fn frames_are_numbered_beside_the_chosen_file() {
-        let p = super::turntable_paths(std::path::Path::new("out/spin.png"), 3);
-        assert_eq!(p, ["out/spin_000.png", "out/spin_001.png", "out/spin_002.png"].map(std::path::PathBuf::from));
+    fn frames_are_numbered_in_the_chosen_folder() {
+        let p = construct_render::turntable_paths(std::path::Path::new("out"), 3);
+        assert_eq!(p, ["out/frame_000.png", "out/frame_001.png", "out/frame_002.png"].map(std::path::PathBuf::from));
     }
+}
+
+/// A wide button with a drawn play (`play`) or stop symbol before its label.
+fn icon_button(ui: &mut egui::Ui, label: &str, play: bool) -> egui::Response {
+    let r = ui.add(egui::Button::new(RichText::new(format!("      {label}")).strong()).min_size(egui::vec2(140.0, 28.0)));
+    let c = egui::pos2(r.rect.left() + 18.0, r.rect.center().y);
+    let col = if play { Color32::from_rgb(110, 200, 120) } else { Color32::from_rgb(230, 110, 100) };
+    if play {
+        ui.painter().add(egui::Shape::convex_polygon(vec![c + egui::vec2(-5.0, -7.0), c + egui::vec2(7.0, 0.0), c + egui::vec2(-5.0, 7.0)], col, egui::Stroke::NONE));
+    } else {
+        ui.painter().rect_filled(egui::Rect::from_center_size(c, egui::vec2(12.0, 12.0)), 2.0, col);
+    }
+    r
 }

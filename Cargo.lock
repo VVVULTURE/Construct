@@ -774,8 +774,11 @@ dependencies = [
 name = "construct-render"
 version = "0.1.0"
 dependencies = [
+ "bytemuck",
  "glam 0.34.3",
  "png",
+ "pollster",
+ "wgpu",
 ]
 
 [[package]]

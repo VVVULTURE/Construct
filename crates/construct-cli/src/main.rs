@@ -40,10 +40,12 @@ USAGE:
   construct nest <file.construct> <out.nc> [--sheet WxH --spacing MM --kerf MM --qty N --svg out.svg --no-rotate --force]
                   (lays each part flat and nests the copies on one sheet for laser/router cutting)
   construct bake <file.construct> (-o OUT | --in-place) [--force]   (replace the timeline with the current solids, for direct editing)
-  construct render <file.construct> <out.png> [--view iso|front|top|...] [--size WxH] [--samples N]
+  construct render <file.construct> <out.png | --turntable N FOLDER> [--view iso|front|top|...] [--size WxH]
+                   [--quality draft|normal|excellent | --samples N] [--cpu]
                    [--environment Studio|\"Sharp highlights\"|Overcast|\"Warm light\"|\"Cool light\"|\"Dark sky\"]
-                   [--exposure X] [--ground-reflection 0..1] [--background R,G,B] [--no-ground]
-                   [--turntable N (writes out_000.png ..)] [--force]   (ray-traced image)
+                   [--exposure X] [--ground-reflection 0..1] [--background R,G,B] [--no-ground] [--force]
+                   (path-traced on the GPU, or the CPU with --cpu or when there is no GPU; a turntable
+                   writes frame_000.png .. into FOLDER)
   construct surface <file.construct> <body> [--pull X,Y,Z] [--min-draft DEG]   (curvature and draft per face)
   construct motion <file.construct> <param> <from> <to> [--steps N] [--unit deg|mm] [--clearance MM]
                   (drives a parameter through a range and checks for collisions at each step)
@@ -271,18 +273,26 @@ fn main() -> ExitCode {
             //   [--environment NAME] [--exposure X] [--ground-reflection 0..1] [--background R,G,B]
             //   [--no-ground] [--turntable N] [--force]
             let p = args.get(1).ok_or("missing file")?;
-            let out = args.get(2).filter(|a| !a.starts_with("--")).ok_or("missing output PNG")?;
             let frames: Option<usize> = opt(&args, "--turntable").map(|v| v.parse().map_err(|_| "--turntable is a frame count")).transpose()?;
             if frames.is_some_and(|n| !(1..=720).contains(&n)) {
                 return Err("--turntable takes 1 to 720 frames".into());
             }
+            // the output: a PNG, or for a turntable the folder that takes the frames (the
+            // argument after the frame count, or the one after the file)
+            let out = match frames {
+                Some(_) => args.iter().position(|a| a == "--turntable").and_then(|i| args.get(i + 2)).filter(|a| !a.starts_with("--")).or(args.get(2).filter(|a| !a.starts_with("--"))),
+                None => args.get(2).filter(|a| !a.starts_with("--")),
+            }
+            .ok_or(if frames.is_some() { "missing output folder for the turntable" } else { "missing output PNG" })?;
             let outs: Vec<std::path::PathBuf> = match frames {
                 None => vec![Path::new(out).to_path_buf()],
                 Some(n) => {
-                    let o = Path::new(out);
-                    let stem = o.file_stem().and_then(|s| s.to_str()).unwrap_or("turntable");
-                    let dir = o.parent().map(|d| d.to_path_buf()).unwrap_or_default();
-                    (0..n).map(|i| dir.join(format!("{stem}_{i:03}.png"))).collect()
+                    let dir = Path::new(out);
+                    if dir.extension().is_some_and(|e| e.eq_ignore_ascii_case("png")) {
+                        return Err(format!("{out}: a turntable goes into a folder, not a PNG file"));
+                    }
+                    std::fs::create_dir_all(dir).map_err(|e| format!("{out}: {e}"))?;
+                    construct_render::turntable_paths(dir, n)
                 }
             };
             if let Some(e) = outs.iter().find(|o| o.exists())
@@ -322,28 +332,54 @@ fn main() -> ExitCode {
                     return Err("--size must be between 1x1 and 64 megapixels".into());
                 }
             }
+            // the GPU unless asked for the CPU or there is none
+            let gpu = if args.iter().any(|a| a == "--cpu") {
+                None
+            } else {
+                match construct_render::gpu::headless_device() {
+                    Ok(d) => Some(d),
+                    Err(e) => {
+                        eprintln!("{e}; rendering on the CPU");
+                        None
+                    }
+                }
+            };
+            st.samples = if gpu.is_some() { 128 } else { 16 };
+            if let Some(v) = opt(&args, "--quality") {
+                st.samples = match construct_render::quality(&v) {
+                    Some(Some(n)) => n as usize,
+                    Some(None) => return Err("Infinite quality only applies in the app (it renders until stopped); use --samples".into()),
+                    None => return Err(format!("unknown quality {v} (draft, normal, excellent)")),
+                };
+            }
             if let Some(v) = opt(&args, "--samples") {
                 st.samples = v.parse().map_err(|_| "--samples is a count")?;
-                st.samples = st.samples.clamp(1, 4096);
+                st.samples = st.samples.clamp(1, 65536);
             }
             let view = opt(&args, "--view").unwrap_or_else(|| "iso".into());
             let doc = load(p)?;
             let mut e = engine();
             let scene = e.recompute(&doc);
             let t = std::time::Instant::now();
+            let (meshes, cam) = construct_io::render_setup(&scene, &doc, &view)?;
+            let sc = construct_render::Scene::new(&meshes);
+            let n = outs.len();
+            let on = match &gpu {
+                Some((.., name)) => format!("GPU ({name})"),
+                None => "CPU".to_string(),
+            };
+            for (i, o) in outs.iter().enumerate() {
+                let c = if frames.is_some() { cam.orbited(std::f32::consts::TAU * i as f32 / n as f32) } else { cam };
+                let img = match &gpu {
+                    Some((dev, q, _)) => construct_render::gpu::render_gpu(dev, q, &sc, &c, &st)?,
+                    None => construct_render::render_scene(&sc, &c, &st, None),
+                };
+                std::fs::write(o, img.png()?).map_err(|e| format!("{}: {e}", o.display()))?;
+            }
             if frames.is_none() {
-                let img = construct_io::render_view(&scene, &doc, &view, &st)?;
-                std::fs::write(out, img.png()?).map_err(|e| format!("{out}: {e}"))?;
-                println!("rendered {}x{} at {} samples per pixel in {:.1} s to {out}", img.width, img.height, st.samples, t.elapsed().as_secs_f64());
+                println!("rendered {}x{} at {} samples per pixel on the {on} in {:.1} s to {out}", st.width, st.height, st.samples, t.elapsed().as_secs_f64());
             } else {
-                let (meshes, cam) = construct_io::render_setup(&scene, &doc, &view)?;
-                let sc = construct_render::Scene::new(&meshes);
-                let n = outs.len();
-                for (i, o) in outs.iter().enumerate() {
-                    let img = construct_render::render_scene(&sc, &cam.orbited(std::f32::consts::TAU * i as f32 / n as f32), &st, None);
-                    std::fs::write(o, img.png()?).map_err(|e| format!("{}: {e}", o.display()))?;
-                }
-                println!("rendered a {n}-frame turntable ({}x{}, {} samples) in {:.1} s: {} .. {}", st.width, st.height, st.samples, t.elapsed().as_secs_f64(), outs[0].display(), outs[n - 1].display());
+                println!("rendered a {n}-frame turntable ({}x{}, {} samples) on the {on} in {:.1} s into {out}: {} .. {}", st.width, st.height, st.samples, t.elapsed().as_secs_f64(), outs[0].display(), outs[n - 1].display());
             }
             Ok(ExitCode::SUCCESS)
         }

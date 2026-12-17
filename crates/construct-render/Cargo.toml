@@ -8,3 +8,6 @@ license.workspace = true
 [dependencies]
 glam.workspace = true
 png = "0.18"
+wgpu = "30"
+pollster = "1.0"
+bytemuck = { version = "1.25.2", features = ["derive"] }

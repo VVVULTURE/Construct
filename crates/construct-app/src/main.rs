@@ -47,6 +47,7 @@ fn main() -> eframe::Result {
             let (x, y) = v.split_once(',')?;
             Some(egui::pos2(x.parse().ok()?, y.parse().ok()?))
         }),
+        render: flag("--render"),
         requested: false,
         image: Default::default(),
     });

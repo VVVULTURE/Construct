@@ -1,0 +1,324 @@
+//! The path tracer on the GPU: a wgpu compute shader that adds samples to an accumulation
+//! buffer, progressively, and writes the tone-mapped image to a texture.
+//!
+//! The same scene (triangles in the CPU's bounding-volume hierarchy, smooth corner normals,
+//! finishes) and the same lighting model (sun with soft shadows through clear bodies, sky,
+//! ground shadow catcher with optional reflections, solid backdrop, exposure, ACES tone map)
+//! as the CPU renderer, traced as a full multi-bounce path per sample.
+//!
+//! [`GpuTracer`] runs on a device it is given (the app shares its window's device and shows
+//! [`GpuTracer::texture`] directly); [`headless_device`] makes one for the command line.
+
+use crate::{Camera, Image, Scene, Settings};
+use glam::Vec3;
+use wgpu::util::DeviceExt;
+
+const SHADER: &str = include_str!("trace.wgsl");
+const WG: u32 = 8;
+
+/// A device and queue of its own, for rendering without a window.
+pub fn headless_device() -> Result<(wgpu::Device, wgpu::Queue, String), String> {
+    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+    let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+        power_preference: wgpu::PowerPreference::HighPerformance,
+        force_fallback_adapter: false,
+        compatible_surface: None,
+        ..Default::default()
+    }))
+    .map_err(|e| format!("no GPU adapter: {e}"))?;
+    let name = adapter.get_info().name;
+    let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+        label: Some("construct-render"),
+        required_limits: wgpu::Limits::downlevel_defaults().using_resolution(adapter.limits()),
+        ..Default::default()
+    }))
+    .map_err(|e| format!("GPU device: {e}"))?;
+    Ok((device, queue, name))
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+struct Params {
+    eye: [f32; 4],
+    fwd: [f32; 4],   // w: half height of the view (tan(fov/2), or ortho half height)
+    right: [f32; 4], // w: aspect
+    up: [f32; 4],    // w: 1 orthographic
+    sun: [f32; 4],   // w: strength
+    sky_top: [f32; 4], // w: sun angular radius
+    sky_hor: [f32; 4], // w: 1 when there is a ground
+    ground: [f32; 4],  // w: ground height
+    bg: [f32; 4],      // w: 1 when there is a solid backdrop
+    misc: [f32; 4],    // x: extent, y: ground reflection, z: exposure, w: node count
+    dims: [u32; 4],    // width, height, samples so far, samples this dispatch
+}
+
+/// A progressive GPU render of one scene at one size.
+pub struct GpuTracer {
+    device: wgpu::Device,
+    queue: wgpu::Queue,
+    pipeline: wgpu::ComputePipeline,
+    bind: wgpu::BindGroup,
+    params: wgpu::Buffer,
+    acc: wgpu::Buffer,
+    out: wgpu::Texture,
+    base: Params,
+    width: u32,
+    height: u32,
+    samples: u32,
+}
+
+fn v4(v: Vec3, w: f32) -> [f32; 4] {
+    [v.x, v.y, v.z, w]
+}
+
+impl GpuTracer {
+    /// Uploads `scene` and makes buffers for a `width` x `height` image.
+    pub fn new(device: &wgpu::Device, queue: &wgpu::Queue, scene: &Scene, width: u32, height: u32) -> Result<GpuTracer, String> {
+        let (width, height) = (width.max(1), height.max(1));
+        let lim = device.limits();
+        if width > lim.max_texture_dimension_2d || height > lim.max_texture_dimension_2d {
+            return Err(format!("{width}×{height} is larger than this GPU's {} pixel limit", lim.max_texture_dimension_2d));
+        }
+        // triangles: a(+mesh), e1, e2, na, nb, nc; nodes: min(+first), max(+count); materials
+        let mut tris: Vec<[f32; 4]> = Vec::with_capacity(scene.tris.len() * 6 + 6);
+        for t in &scene.tris {
+            tris.push(v4(t.a, f32::from_bits(t.mesh)));
+            tris.extend([v4(t.e1, 0.0), v4(t.e2, 0.0), v4(t.na, 0.0), v4(t.nb, 0.0), v4(t.nc, 0.0)]);
+        }
+        let mut nodes: Vec<[f32; 4]> = Vec::with_capacity(scene.nodes.len() * 2 + 2);
+        for n in &scene.nodes {
+            nodes.push(v4(n.min, f32::from_bits(n.first)));
+            nodes.push(v4(n.max, f32::from_bits(n.count)));
+        }
+        let mut mats: Vec<[f32; 4]> = vec![];
+        for (c, f) in scene.colors.iter().zip(&scene.finishes) {
+            mats.push(v4(*c, f.metal));
+            mats.push([f.roughness, f.transmission, 0.0, 0.0]);
+        }
+        // a binding may not be empty
+        for v in [&mut tris, &mut nodes, &mut mats] {
+            if v.is_empty() {
+                v.push([0.0; 4]);
+            }
+        }
+        let biggest = (tris.len() * 16) as u64;
+        if biggest > lim.max_storage_buffer_binding_size as u64 {
+            return Err(format!("the model has too many triangles for this GPU ({} MB of {} MB)", biggest >> 20, lim.max_storage_buffer_binding_size >> 20));
+        }
+        let storage = |label: &str, data: &[[f32; 4]]| {
+            device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some(label), contents: bytemuck::cast_slice(data), usage: wgpu::BufferUsages::STORAGE })
+        };
+        let (tb, nb, mb) = (storage("tris", &tris), storage("nodes", &nodes), storage("mats", &mats));
+        let params = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("params"),
+            size: std::mem::size_of::<Params>() as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let acc = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("accumulation"),
+            size: width as u64 * height as u64 * 16,
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let tex = |label: &str, format: wgpu::TextureFormat, usage: wgpu::TextureUsages| {
+            device.create_texture(&wgpu::TextureDescriptor {
+                label: Some(label),
+                size: wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format,
+                usage,
+                view_formats: &[],
+            })
+        };
+        // sRGB-encoded bytes in a plain unorm texture: what egui samples (it works in gamma space)
+        let out = tex("render", wgpu::TextureFormat::Rgba8Unorm, wgpu::TextureUsages::STORAGE_BINDING | wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_SRC);
+        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("trace"), source: wgpu::ShaderSource::Wgsl(SHADER.into()) });
+        let ro = |b: u32| wgpu::BindGroupLayoutEntry {
+            binding: b,
+            visibility: wgpu::ShaderStages::COMPUTE,
+            ty: wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Storage { read_only: true }, has_dynamic_offset: false, min_binding_size: None },
+            count: None,
+        };
+        let bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("trace"),
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::COMPUTE,
+                    ty: wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Uniform, has_dynamic_offset: false, min_binding_size: None },
+                    count: None,
+                },
+                ro(1),
+                ro(2),
+                ro(3),
+                wgpu::BindGroupLayoutEntry {
+                    binding: 4,
+                    visibility: wgpu::ShaderStages::COMPUTE,
+                    ty: wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Storage { read_only: false }, has_dynamic_offset: false, min_binding_size: None },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 5,
+                    visibility: wgpu::ShaderStages::COMPUTE,
+                    ty: wgpu::BindingType::StorageTexture { access: wgpu::StorageTextureAccess::WriteOnly, format: wgpu::TextureFormat::Rgba8Unorm, view_dimension: wgpu::TextureViewDimension::D2 },
+                    count: None,
+                },
+            ],
+        });
+        let out_view = out.create_view(&Default::default());
+        let bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("trace"),
+            layout: &bgl,
+            entries: &[
+                wgpu::BindGroupEntry { binding: 0, resource: params.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 1, resource: tb.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 2, resource: nb.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 3, resource: mb.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 4, resource: acc.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 5, resource: wgpu::BindingResource::TextureView(&out_view) },
+            ],
+        });
+        let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: None, bind_group_layouts: &[Some(&bgl)], immediate_size: 0 });
+        let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+            label: Some("trace"),
+            layout: Some(&layout),
+            module: &module,
+            entry_point: Some("main"),
+            compilation_options: Default::default(),
+            cache: None,
+        });
+        let mut base: Params = bytemuck::Zeroable::zeroed();
+        base.misc = [scene.extent, 0.0, 1.0, scene.nodes.len() as f32];
+        base.ground[3] = scene.ground_z;
+        base.dims = [width, height, 0, 1];
+        Ok(GpuTracer { device: device.clone(), queue: queue.clone(), pipeline, bind, params, acc, out, base, width, height, samples: 0 })
+    }
+
+    pub fn size(&self) -> (u32, u32) {
+        (self.width, self.height)
+    }
+
+    /// Samples per pixel so far.
+    pub fn samples(&self) -> u32 {
+        self.samples
+    }
+
+    /// The image (Rgba8Unorm holding sRGB-encoded values, as egui expects), updated by every
+    /// [`step`](Self::step).
+    pub fn texture(&self) -> &wgpu::Texture {
+        &self.out
+    }
+
+    /// Starts again from no samples, seen by `cam` and lit by `s` (its size and sample count
+    /// are not used: the size is fixed at creation and samples come from [`step`](Self::step)).
+    pub fn restart(&mut self, cam: &Camera, s: &Settings) {
+        let fwd = (cam.target - cam.eye).normalize();
+        let right = fwd.cross(cam.up).normalize_or(Vec3::X);
+        let up = right.cross(fwd);
+        let half_h = cam.ortho_half_height.unwrap_or((cam.fov_y / 2.0).tan());
+        let p = &mut self.base;
+        p.eye = v4(cam.eye, 0.0);
+        p.fwd = v4(fwd, half_h);
+        p.right = v4(right, self.width as f32 / self.height as f32);
+        p.up = v4(up, if cam.ortho_half_height.is_some() { 1.0 } else { 0.0 });
+        p.sun = v4(s.sun.normalize_or(Vec3::Z), s.sun_strength);
+        p.sky_top = v4(s.sky_top, s.sun_radius);
+        p.sky_hor = v4(s.sky_horizon, if s.ground { 1.0 } else { 0.0 });
+        p.ground = v4(s.ground_color, p.ground[3]);
+        p.bg = match s.background {
+            Some(b) => v4(b, 1.0),
+            None => [0.0; 4],
+        };
+        p.misc[1] = s.ground_reflection.clamp(0.0, 1.0);
+        p.misc[2] = s.exposure;
+        self.samples = 0;
+        let mut enc = self.device.create_command_encoder(&Default::default());
+        enc.clear_buffer(&self.acc, 0, None);
+        self.queue.submit([enc.finish()]);
+    }
+
+    /// Adds `spp` samples per pixel (queued on the GPU; this does not wait for them).
+    pub fn step(&mut self, spp: u32) {
+        let spp = spp.max(1);
+        let mut p = self.base;
+        p.dims = [self.width, self.height, self.samples, spp];
+        self.queue.write_buffer(&self.params, 0, bytemuck::bytes_of(&p));
+        let mut enc = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("trace") });
+        {
+            let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("trace"), timestamp_writes: None });
+            pass.set_pipeline(&self.pipeline);
+            pass.set_bind_group(0, &self.bind, &[]);
+            pass.dispatch_workgroups(self.width.div_ceil(WG), self.height.div_ceil(WG), 1);
+        }
+        self.queue.submit([enc.finish()]);
+        self.samples += spp;
+    }
+
+    /// [`step`](Self::step), then `done` once the GPU has finished those samples (call
+    /// [`poll`](Self::poll) now and then for it to run), so steps never pile up.
+    pub fn step_then(&mut self, spp: u32, done: impl FnOnce() + Send + 'static) {
+        self.step(spp);
+        self.queue.on_submitted_work_done(done);
+    }
+
+    /// Lets finished work report back without waiting.
+    pub fn poll(&self) {
+        let _ = self.device.poll(wgpu::PollType::Poll);
+    }
+
+    /// Waits for the queued samples to finish.
+    pub fn wait(&self) {
+        let _ = self.device.poll(wgpu::PollType::wait_indefinitely());
+    }
+
+    /// The image as it stands (waits for the GPU).
+    pub fn read(&self) -> Result<Image, String> {
+        let (w, h) = (self.width as usize, self.height as usize);
+        let row = (w * 4).next_multiple_of(256);
+        let buf = self.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("readback"),
+            size: (row * h) as u64,
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        let mut enc = self.device.create_command_encoder(&Default::default());
+        enc.copy_texture_to_buffer(
+            self.out.as_image_copy(),
+            wgpu::TexelCopyBufferInfo { buffer: &buf, layout: wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(row as u32), rows_per_image: Some(h as u32) } },
+            wgpu::Extent3d { width: self.width, height: self.height, depth_or_array_layers: 1 },
+        );
+        self.queue.submit([enc.finish()]);
+        let slice = buf.slice(..);
+        let (tx, rx) = std::sync::mpsc::channel();
+        slice.map_async(wgpu::MapMode::Read, move |r| {
+            let _ = tx.send(r);
+        });
+        self.device.poll(wgpu::PollType::wait_indefinitely()).map_err(|e| format!("GPU: {e}"))?;
+        rx.recv().map_err(|e| e.to_string())?.map_err(|e| format!("GPU readback: {e}"))?;
+        let data = slice.get_mapped_range().map_err(|e| format!("GPU readback: {e:?}"))?;
+        let mut rgba = Vec::with_capacity(w * h * 4);
+        for y in 0..h {
+            rgba.extend_from_slice(&data[y * row..y * row + w * 4]);
+        }
+        drop(data);
+        buf.unmap();
+        Ok(Image { width: w, height: h, rgba })
+    }
+}
+
+/// Renders `s.samples` samples per pixel on the GPU and reads the image back.
+pub fn render_gpu(device: &wgpu::Device, queue: &wgpu::Queue, scene: &Scene, cam: &Camera, s: &Settings) -> Result<Image, String> {
+    let mut t = GpuTracer::new(device, queue, scene, s.width as u32, s.height as u32)?;
+    t.restart(cam, s);
+    let total = s.samples.max(1) as u32;
+    // a few samples per dispatch keeps each one short (desktops reset GPUs that hang)
+    let per = (4_000_000 / (s.width * s.height).max(1)).clamp(1, 16) as u32;
+    while t.samples() < total {
+        t.step(per.min(total - t.samples()));
+        t.wait();
+    }
+    t.read()
+}

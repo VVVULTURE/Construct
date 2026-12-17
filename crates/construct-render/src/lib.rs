@@ -9,6 +9,22 @@
 use glam::Vec3;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+pub mod gpu;
+
+/// Render quality, by Fusion's names: samples per pixel, or `None` to keep refining until
+/// stopped (Infinite).
+pub const QUALITY: [(&str, Option<u32>); 4] = [("Draft", Some(32)), ("Normal", Some(128)), ("Excellent", Some(512)), ("Infinite", None)];
+
+/// The files of an `n`-frame turntable in `dir`: frame_000.png, frame_001.png, ...
+pub fn turntable_paths(dir: &std::path::Path, n: usize) -> Vec<std::path::PathBuf> {
+    (0..n).map(|i| dir.join(format!("frame_{i:03}.png"))).collect()
+}
+
+/// The samples for a quality name (case ignored), with Infinite as `None`.
+pub fn quality(name: &str) -> Option<Option<u32>> {
+    QUALITY.iter().find(|(n, _)| n.eq_ignore_ascii_case(name)).map(|(_, s)| *s)
+}
+
 /// One body: triangles (indices into positions), its colour (linear RGB, 0..1) and finish.
 #[derive(Debug, Clone)]
 pub struct Mesh {
@@ -903,5 +919,100 @@ mod tests {
         let c1 = cam.orbited(std::f32::consts::FRAC_PI_2);
         assert!(((c1.eye - c1.target).length() - (cam.eye - cam.target).length()).abs() < 1e-3 && (c1.eye.z - cam.eye.z).abs() < 1e-4);
         assert!((c1.eye - cam.eye).length() > 1.0);
+    }
+
+    /// The GPU tracer against the CPU one on the same lit cube: both see the model in the
+    /// same place, the shadow on the ground, similar brightness, an exact backdrop; more
+    /// samples settle the noise. Skipped (with a note) where there is no GPU adapter.
+    #[test]
+    fn gpu_matches_cpu_and_converges() {
+        let Ok((dev, q, name)) = gpu::headless_device() else {
+            eprintln!("no GPU adapter: GPU render test skipped");
+            return;
+        };
+        eprintln!("GPU: {name}");
+        let meshes = vec![cube(Vec3::new(0.0, 0.0, 5.0), 10.0)];
+        let sc = Scene::new(&meshes);
+        let cam = Camera::fit(&meshes, -60.0, 30.0);
+        let s = Settings { width: 96, height: 64, samples: 64, ..Default::default() };
+        let g = gpu::render_gpu(&dev, &q, &sc, &cam, &s).unwrap();
+        let c = render_scene(&sc, &cam, &s, None);
+        if let Ok(dir) = std::env::var("CONSTRUCT_RENDER_DUMP") {
+            let _ = std::fs::write(format!("{dir}/gpu.png"), g.png().unwrap());
+            let _ = std::fs::write(format!("{dir}/cpu.png"), c.png().unwrap());
+        }
+        let lum = |im: &Image, x: usize, y: usize| {
+            let p = im.pixel(x, y);
+            (p[0] as f32 + p[1] as f32 + p[2] as f32) / 3.0
+        };
+        let mean = |im: &Image| {
+            let mut t = 0.0;
+            for y in 0..im.height {
+                for x in 0..im.width {
+                    t += lum(im, x, y);
+                }
+            }
+            t / (im.width * im.height) as f32
+        };
+        let (mg, mc) = (mean(&g), mean(&c));
+        assert!((mg - mc).abs() < 0.2 * mc, "GPU mean {mg} vs CPU {mc}");
+        // the same pixels show the model: compare silhouettes against the sky (the sky is the
+        // same colour in both), without the ground, whose colour is close to the horizon's
+        let s0 = Settings { ground: false, ..s };
+        let (g, c) = (gpu::render_gpu(&dev, &q, &sc, &cam, &s0).unwrap(), render_scene(&sc, &cam, &s0, None));
+        let sky_px = c.pixel(0, 0);
+        assert_eq!(g.pixel(0, 0)[3], 255);
+        let differs = |im: &Image, x: usize, y: usize| {
+            let p = im.pixel(x, y);
+            (0..3).map(|i| (p[i] as i32 - sky_px[i] as i32).abs()).max().unwrap() > 24
+        };
+        let mut agree = 0;
+        for y in 0..s.height {
+            for x in 0..s.width {
+                agree += (differs(&g, x, y) == differs(&c, x, y)) as usize;
+            }
+        }
+        assert!(agree as f32 > 0.93 * (s.width * s.height) as f32, "silhouettes agree on {agree} pixels");
+        // a backdrop is exact where the rays miss
+        let sb = Settings { background: Some(Vec3::new(1.0, 0.0, 0.0)), ground: false, ..s };
+        let gb = gpu::render_gpu(&dev, &q, &sc, &cam, &sb).unwrap();
+        assert_eq!(&gb.pixel(0, 0)[..3], &[255, 0, 0]);
+        // more samples: two renders with different sample counts converge (less noise)
+        let noise = |n: usize| {
+            let a = gpu::render_gpu(&dev, &q, &sc, &cam, &Settings { samples: n, ..s }).unwrap();
+            let b = gpu::render_gpu(&dev, &q, &sc, &cam, &Settings { samples: 4 * n, ..s }).unwrap();
+            let mut d = 0.0;
+            for y in 0..s.height {
+                for x in 0..s.width {
+                    d += (lum(&a, x, y) - lum(&b, x, y)).abs();
+                }
+            }
+            d / (s.width * s.height) as f32
+        };
+        let (n1, n2) = (noise(2), noise(32));
+        assert!(n2 < n1 * 0.6, "noise {n1} -> {n2}");
+        // progressive use, as the app drives it: samples add up, a restart starts again from
+        // none and shows the new view
+        let mut t = gpu::GpuTracer::new(&dev, &q, &sc, 48, 32).unwrap();
+        t.restart(&cam, &s);
+        let fired = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let f2 = fired.clone();
+        t.step(3);
+        t.step_then(5, move || f2.store(true, std::sync::atomic::Ordering::SeqCst));
+        t.wait();
+        t.poll();
+        assert!(fired.load(std::sync::atomic::Ordering::SeqCst));
+        assert_eq!(t.samples(), 8);
+        let before = t.read().unwrap();
+        t.restart(&cam.orbited(std::f32::consts::PI), &s);
+        assert_eq!(t.samples(), 0);
+        t.step(8);
+        let after = t.read().unwrap();
+        assert_ne!(before.rgba, after.rgba);
+        assert_eq!((after.width, after.height), (48, 32));
+        // the quality presets
+        assert_eq!(quality("excellent"), Some(Some(512)));
+        assert_eq!(quality("Infinite"), Some(None));
+        assert_eq!(quality("ultra"), None);
     }
 }
