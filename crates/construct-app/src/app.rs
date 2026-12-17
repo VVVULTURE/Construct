@@ -6213,6 +6213,7 @@ impl App {
                 ui.selectable_value(&mut self.raytrace.turntable_frames, n, n.to_string());
             }
         });
+        ui.checkbox(&mut self.raytrace.turntable_gif, "Also save turntable.gif (loops, up to 800 px wide)");
         if ui.add_enabled(!running, egui::Button::new("Render turntable to folder…")).clicked() {
             let Some(dir) = rfd::FileDialog::new().set_title("Folder for the turntable frames").pick_folder() else {
                 return;
@@ -6224,8 +6225,9 @@ impl App {
             }
             let n = self.raytrace.turntable_frames;
             let paths = construct_render::turntable_paths(&dir, n);
+            let gif_path = self.raytrace.turntable_gif.then(|| dir.join("turntable.gif"));
             // never replace earlier frames silently
-            if let Some(p) = paths.iter().find(|p| p.exists()) {
+            if let Some(p) = paths.iter().chain(gif_path.iter()).find(|p| p.exists()) {
                 self.error(format!("{} already exists; choose an empty folder or move the old frames", p.display()));
                 return;
             }
@@ -6242,6 +6244,10 @@ impl App {
                 .name("turntable".into())
                 .spawn(move || -> Result<String, String> {
                     let sc = construct_render::Scene::new(&meshes);
+                    let mut gif = match &gif_path {
+                        Some(g) => Some(construct_render::GifWriter::create(g, st.width, st.height, 800, 12.0)?),
+                        None => None,
+                    };
                     for (i, path) in paths.iter().enumerate() {
                         if c2.load(std::sync::atomic::Ordering::Relaxed) {
                             return Ok(format!("Turntable cancelled after {i} of {n} frames in {}", dir.display()));
@@ -6252,6 +6258,9 @@ impl App {
                             None => construct_render::render_scene(&sc, &c, &st, None),
                         };
                         std::fs::write(path, img.png()?).map_err(|e| format!("{}: {e}", path.display()))?;
+                        if let Some(g) = &mut gif {
+                            g.add(&img)?;
+                        }
                         p2.store(i + 1, std::sync::atomic::Ordering::Relaxed);
                     }
                     Ok(format!("Saved {n} turntable frames to {}", dir.display()))
@@ -7518,6 +7527,8 @@ struct RayTrace {
     /// Depth of field, and its lens radius as a fraction of the focus distance.
     dof: bool,
     dof_amount: f32,
+    /// Also write the turntable as a looping GIF.
+    turntable_gif: bool,
 }
 
 impl Default for RayTrace {
@@ -7539,6 +7550,7 @@ impl Default for RayTrace {
             session: None,
             dof: false,
             dof_amount: 0.02,
+            turntable_gif: true,
         }
     }
 }

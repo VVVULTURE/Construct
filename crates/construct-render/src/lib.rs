@@ -20,6 +20,69 @@ pub fn turntable_paths(dir: &std::path::Path, n: usize) -> Vec<std::path::PathBu
     (0..n).map(|i| dir.join(format!("frame_{i:03}.png"))).collect()
 }
 
+/// An animated GIF written a frame at a time (so a long turntable never sits in memory),
+/// looping forever. Frames wider than `max_width` are scaled down to it (box filter).
+pub struct GifWriter {
+    enc: gif::Encoder<std::io::BufWriter<std::fs::File>>,
+    width: usize,
+    height: usize,
+    delay_cs: u16,
+}
+
+impl GifWriter {
+    /// A new GIF at `path` for frames of `w` x `h`, shown `fps` frames a second. Refuses to
+    /// replace an existing file.
+    pub fn create(path: &std::path::Path, w: usize, h: usize, max_width: usize, fps: f32) -> Result<GifWriter, String> {
+        let k = w.div_ceil(max_width.max(1)).max(1);
+        let (width, height) = ((w / k).max(1), (h / k).max(1));
+        if width > 65535 || height > 65535 {
+            return Err("the image is too large for a GIF".into());
+        }
+        let f = std::fs::OpenOptions::new().write(true).create_new(true).open(path).map_err(|e| format!("{}: {e}", path.display()))?;
+        let mut enc = gif::Encoder::new(std::io::BufWriter::new(f), width as u16, height as u16, &[]).map_err(|e| e.to_string())?;
+        enc.set_repeat(gif::Repeat::Infinite).map_err(|e| e.to_string())?;
+        Ok(GifWriter { enc, width, height, delay_cs: (100.0 / fps.clamp(1.0, 50.0)).round() as u16 })
+    }
+
+    /// Adds a frame (scaled to the GIF's size).
+    pub fn add(&mut self, img: &Image) -> Result<(), String> {
+        let mut px = img.scaled(self.width, self.height).rgba;
+        let mut frame = gif::Frame::from_rgba_speed(self.width as u16, self.height as u16, &mut px, 10);
+        frame.delay = self.delay_cs;
+        self.enc.write_frame(&frame).map_err(|e| e.to_string())
+    }
+}
+
+impl Image {
+    /// This image box-filtered down to `w` x `h` (the same size returns a copy).
+    pub fn scaled(&self, w: usize, h: usize) -> Image {
+        if (w, h) == (self.width, self.height) {
+            return self.clone();
+        }
+        let mut rgba = vec![0u8; w * h * 4];
+        for y in 0..h {
+            let (y0, y1) = (y * self.height / h, ((y + 1) * self.height / h).max(y * self.height / h + 1));
+            for x in 0..w {
+                let (x0, x1) = (x * self.width / w, ((x + 1) * self.width / w).max(x * self.width / w + 1));
+                let mut acc = [0u32; 4];
+                for yy in y0..y1.min(self.height) {
+                    for xx in x0..x1.min(self.width) {
+                        let p = self.pixel(xx, yy);
+                        for c in 0..4 {
+                            acc[c] += p[c] as u32;
+                        }
+                    }
+                }
+                let n = ((y1.min(self.height) - y0) * (x1.min(self.width) - x0)).max(1) as u32;
+                for c in 0..4 {
+                    rgba[(y * w + x) * 4 + c] = (acc[c] / n) as u8;
+                }
+            }
+        }
+        Image { width: w, height: h, rgba }
+    }
+}
+
 /// The samples for a quality name (case ignored), with Infinite as `None`.
 pub fn quality(name: &str) -> Option<Option<u32>> {
     QUALITY.iter().find(|(n, _)| n.eq_ignore_ascii_case(name)).map(|(_, s)| *s)
@@ -1192,5 +1255,39 @@ mod tests {
         assert_eq!(quality("excellent"), Some(Some(512)));
         assert_eq!(quality("Infinite"), Some(None));
         assert_eq!(quality("ultra"), None);
+    }
+
+    /// A turntable GIF: frames added one at a time, scaled down to the width limit, looping;
+    /// it decodes back to the same number of frames, and an existing file is not replaced.
+    #[test]
+    fn turntable_gif_streams_frames_and_scales_them() {
+        let dir = std::env::temp_dir().join(format!("construct-gif-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("turntable.gif");
+        let _ = std::fs::remove_file(&path);
+        let meshes = vec![cube(Vec3::new(0.0, 0.0, 5.0), 10.0)];
+        let sc = Scene::new(&meshes);
+        let cam = Camera::fit(&meshes, -60.0, 30.0);
+        let s = Settings { width: 120, height: 80, samples: 2, ..Default::default() };
+        let mut g = GifWriter::create(&path, 120, 80, 60, 12.0).unwrap();
+        for i in 0..3 {
+            g.add(&render_scene(&sc, &cam.orbited(i as f32), &s, None)).unwrap();
+        }
+        drop(g);
+        let mut opts = gif::DecodeOptions::new();
+        opts.set_color_output(gif::ColorOutput::RGBA);
+        let mut dec = opts.read_info(std::fs::File::open(&path).unwrap()).unwrap();
+        assert_eq!((dec.width(), dec.height()), (60, 40));
+        let mut n = 0;
+        while let Some(f) = dec.read_next_frame().unwrap() {
+            assert_eq!(f.delay, 8);
+            n += 1;
+        }
+        assert_eq!(n, 3);
+        assert!(GifWriter::create(&path, 120, 80, 60, 12.0).is_err());
+        // box filtering keeps a flat colour flat
+        let flat = Image { width: 4, height: 4, rgba: [10u8, 20, 30, 255].repeat(16) };
+        assert_eq!(flat.scaled(2, 2).rgba, [10u8, 20, 30, 255].repeat(4));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -44,7 +44,7 @@ USAGE:
                    [--quality draft|normal|excellent | --samples N] [--cpu]
                    [--environment Studio|\"Sharp highlights\"|Overcast|\"Warm light\"|\"Cool light\"|\"Dark sky\"]
                    [--exposure X] [--ground-reflection 0..1] [--background R,G,B] [--no-ground]
-                   [--dof AMOUNT (lens radius / focus distance, e.g. 0.02)] [--force]
+                   [--dof AMOUNT (lens radius / focus distance, e.g. 0.02)] [--gif (turntable.gif too)] [--force]
                    (path-traced on the GPU, or the CPU with --cpu or when there is no GPU; a turntable
                    writes frame_000.png .. into FOLDER)
   construct surface <file.construct> <body> [--pull X,Y,Z] [--min-draft DEG]   (curvature and draft per face)
@@ -296,6 +296,16 @@ fn main() -> ExitCode {
                     construct_render::turntable_paths(dir, n)
                 }
             };
+            let gif_path = (frames.is_some() && args.iter().any(|a| a == "--gif")).then(|| Path::new(out).join("turntable.gif"));
+            if let Some(g) = &gif_path
+                && g.exists()
+            {
+                if args.iter().any(|a| a == "--force") {
+                    std::fs::remove_file(g).map_err(|e| format!("{}: {e}", g.display()))?;
+                } else {
+                    return Err(format!("{} already exists; refusing to overwrite (use --force)", g.display()));
+                }
+            }
             if let Some(e) = outs.iter().find(|o| o.exists())
                 && !args.iter().any(|a| a == "--force")
             {
@@ -372,6 +382,10 @@ fn main() -> ExitCode {
                 Some((.., name)) => format!("GPU ({name})"),
                 None => "CPU".to_string(),
             };
+            let mut gif = match &gif_path {
+                Some(g) => Some(construct_render::GifWriter::create(g, st.width, st.height, 800, 12.0)?),
+                None => None,
+            };
             for (i, o) in outs.iter().enumerate() {
                 let c = if frames.is_some() { cam.orbited(std::f32::consts::TAU * i as f32 / n as f32) } else { cam };
                 let img = match &gpu {
@@ -379,6 +393,9 @@ fn main() -> ExitCode {
                     None => construct_render::render_scene(&sc, &c, &st, None),
                 };
                 std::fs::write(o, img.png()?).map_err(|e| format!("{}: {e}", o.display()))?;
+                if let Some(g) = &mut gif {
+                    g.add(&img)?;
+                }
             }
             if frames.is_none() {
                 println!("rendered {}x{} at {} samples per pixel on the {on} in {:.1} s to {out}", st.width, st.height, st.samples, t.elapsed().as_secs_f64());
