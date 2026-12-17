@@ -73,6 +73,8 @@ struct Uniforms {
     mode: [f32; 4],
     /// Draft: pull direction and sin(threshold angle). Curvature: w is the reference radius.
     ana: [f32; 4],
+    /// x: the model's size, for the scale of procedural textures.
+    ext: [f32; 4],
 }
 
 struct Buf {
@@ -97,7 +99,7 @@ pub struct Resources {
 }
 
 const SHADER: &str = r#"
-struct U { vp: mat4x4<f32>, eye: vec4<f32>, light: vec4<f32>, mode: vec4<f32>, ana: vec4<f32>, };
+struct U { vp: mat4x4<f32>, eye: vec4<f32>, light: vec4<f32>, mode: vec4<f32>, ana: vec4<f32>, ext: vec4<f32>, };
 @group(0) @binding(0) var<uniform> u: U;
 struct VO {
     @builtin(position) pos: vec4<f32>,
@@ -177,10 +179,18 @@ fn env(r: vec3<f32>) -> vec3<f32> {
         return vec4<f32>(col, 1.0);
     }
     let metal = v.f.x;
-    let rough = clamp(v.f.y, 0.03, 1.0);
-    let clear = v.f.z;
-    let diffuse = v.c * (0.16 + 0.12 * sky + 0.42 * head + 0.30 * key);
-    let f0 = mix(vec3<f32>(0.04), v.c, metal);
+    // z packs the clear amount (0..1) and the texture pattern (in steps of 2)
+    let pat = floor(v.f.z * 0.5 + 0.01);
+    let clear = v.f.z - pat * 2.0;
+    var base = v.c;
+    var rough = clamp(v.f.y, 0.03, 1.0);
+    if (pat > 0.5) {
+        let pr = pattern_shade(u32(pat), v.w, normalize(v.n), base, rough, u.ext.x);
+        base = pr.xyz;
+        rough = clamp(pr.w, 0.03, 1.0);
+    }
+    let diffuse = base * (0.16 + 0.12 * sky + 0.42 * head + 0.30 * key);
+    let f0 = mix(vec3<f32>(0.04), base, metal);
     let fres = f0 + (vec3<f32>(1.0) - f0) * pow(1.0 - head, 5.0);
     // rough surfaces see a blurred environment: lean toward the normal's view of it
     let blur = mix(env(r), env(n) * 0.8 + vec3<f32>(0.08), rough * rough);
@@ -188,10 +198,10 @@ fn env(r: vec3<f32>) -> vec3<f32> {
     let shin = mix(400.0, 8.0, rough);
     let spec = pow(max(dot(n, h), 0.0), shin) * (1.0 - rough) * 0.9;
     // metals have no diffuse, but a real studio lights them from every side
-    let metal_fill = v.c * metal * (0.22 + 0.25 * key + 0.15 * head);
-    var col = diffuse * (1.0 - metal) + metal_fill + refl + vec3<f32>(spec) * mix(vec3<f32>(1.0), v.c, metal);
+    let metal_fill = base * metal * (0.22 + 0.25 * key + 0.15 * head);
+    var col = diffuse * (1.0 - metal) + metal_fill + refl + vec3<f32>(spec) * mix(vec3<f32>(1.0), base, metal);
     // clear materials: a darker, cooler body with stronger edge reflection
-    col = mix(col, v.c * 0.25 + env(r) * (0.15 + 0.85 * pow(1.0 - head, 3.0)) + vec3<f32>(spec), clear);
+    col = mix(col, base * 0.25 + env(r) * (0.15 + 0.85 * pow(1.0 - head, 3.0)) + vec3<f32>(spec), clear);
     return vec4<f32>(col, 1.0);
 }
 @fragment fn fs_line(v: VO) -> @location(0) vec4<f32> {
@@ -212,7 +222,7 @@ pub fn init(rs: &egui_wgpu::RenderState) {
     let device = &rs.device;
     let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some("construct-viewport"),
-        source: wgpu::ShaderSource::Wgsl(SHADER.into()),
+        source: wgpu::ShaderSource::Wgsl(format!("{SHADER}\n{}", construct_render::gpu::PATTERNS_WGSL).into()),
     });
     let ubuf = device.create_buffer(&wgpu::BufferDescriptor {
         label: Some("uniforms"),
@@ -364,6 +374,8 @@ pub struct ViewportCallback {
     pub analysis: u8,
     /// Draft: pull direction and sin(threshold); curvature: w = reference radius.
     pub ana: [f32; 4],
+    /// The model's size (procedural texture scale).
+    pub extent: f32,
 }
 
 fn upload(device: &wgpu::Device, v: &[Vtx]) -> Option<Buf> {
@@ -411,6 +423,7 @@ impl egui_wgpu::CallbackTrait for ViewportCallback {
                 self.analysis as f32,
             ],
             ana: self.ana,
+            ext: [self.extent, 0.0, 0.0, 0.0],
         };
         queue.write_buffer(&r.ubuf, 0, bytemuck::bytes_of(&u));
         vec![]

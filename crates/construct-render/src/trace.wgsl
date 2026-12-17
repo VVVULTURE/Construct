@@ -117,6 +117,7 @@ struct Hit {
     metal: f32,
     rough: f32,
     trans: f32,
+    pattern: u32,
 };
 
 fn hit(o: vec3f, d: vec3f) -> Hit {
@@ -140,14 +141,14 @@ fn hit(o: vec3f, d: vec3f) -> Hit {
         let m = bitcast<u32>(a.w);
         let m0 = mats[m * 2u];
         let m1 = mats[m * 2u + 1u];
-        h = Hit(true, false, tr.t, n, m0.xyz, m0.w, m1.x, m1.y);
+        h = Hit(true, false, tr.t, n, m0.xyz, m0.w, m1.x, m1.y, u32(m1.z + 0.5));
     }
     if (p.sky_hor.w > 0.5 && d.z < -1e-6) {
         let t = (p.ground.w - o.z) / d.z;
         let q = o + d * t;
         let far = p.misc.x * 40.0 + length(o.xy);
         if (t > 0.0 && t < h.t && length(q.xy) < far) {
-            h = Hit(true, true, t, vec3f(0.0, 0.0, 1.0), p.ground.xyz, 0.0, 0.85, 0.0);
+            h = Hit(true, true, t, vec3f(0.0, 0.0, 1.0), p.ground.xyz, 0.0, 0.85, 0.0, 0u);
         }
     }
     return h;
@@ -232,7 +233,7 @@ fn radiance(o0: vec3f, d0: vec3f) -> vec4f {
     var col = vec3f(0.0);
     let eps = p.misc.x * 2e-5 + 1e-5;
     for (var bounce = 0; bounce < 6; bounce += 1) {
-        let h = hit(o, d);
+        var h = hit(o, d);
         if (!h.ok) {
             if (bounce == 0 && p.bg.w > 0.5) { return vec4f(0.0, 0.0, 0.0, 1.0); }
             col += thr * sky(d);
@@ -240,6 +241,11 @@ fn radiance(o0: vec3f, d0: vec3f) -> vec4f {
         }
         let pt = o + d * h.t;
         let po = pt + h.n * eps;
+        if (h.pattern > 0u) {
+            let pr = pattern_shade(h.pattern, pt, h.n, h.color, h.rough, p.misc.x);
+            h.color = pr.xyz;
+            h.rough = pr.w;
+        }
         let cosv = clamp(dot(-d, h.n), 0.0, 1.0);
         if (h.ground) {
             let k = p.misc.y;

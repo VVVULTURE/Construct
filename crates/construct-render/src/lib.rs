@@ -43,22 +43,129 @@ pub struct Finish {
     pub roughness: f32,
     /// 0 opaque; above 0 lets light through tinted by the colour (glass, clear plastic).
     pub transmission: f32,
+    /// A procedural texture laid over the colour and roughness.
+    pub pattern: Pattern,
+}
+
+/// Procedural surface textures, worked out from the position on the surface (so they need
+/// no UV mapping) at a scale tied to millimetres and the model's size.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Pattern {
+    #[default]
+    None,
+    /// Growth rings and fibres, the grain running along X.
+    Wood,
+    /// Fine streaks along X with varying roughness (brushed or machined metal).
+    Brushed,
+    /// A woven carbon-fibre cloth (plain weave), on whichever plane the face mostly lies.
+    Carbon,
+    /// Mottled grey with flecks (concrete, stone, cast surfaces).
+    Speckle,
+}
+
+impl Pattern {
+    pub const ALL: [Pattern; 5] = [Pattern::None, Pattern::Wood, Pattern::Brushed, Pattern::Carbon, Pattern::Speckle];
+    pub fn name(self) -> &'static str {
+        match self {
+            Pattern::None => "None",
+            Pattern::Wood => "Wood",
+            Pattern::Brushed => "Brushed",
+            Pattern::Carbon => "Carbon fibre",
+            Pattern::Speckle => "Speckle",
+        }
+    }
+    /// The id the shaders use (0 none .. 4 speckle).
+    pub fn id(self) -> u32 {
+        self as u32
+    }
+}
+
+fn hash3(x: i32, y: i32, z: i32) -> f32 {
+    let mut h = (x as u32).wrapping_mul(73856093) ^ (y as u32).wrapping_mul(19349663) ^ (z as u32).wrapping_mul(83492791);
+    // pcg, as in the shader
+    let s = h.wrapping_mul(747796405).wrapping_add(2891336453);
+    let w = ((s >> ((s >> 28) + 4)) ^ s).wrapping_mul(277803737);
+    h = (w >> 22) ^ w;
+    (h >> 8) as f32 / 16777216.0
+}
+
+/// Smooth value noise in 0..1.
+fn noise(p: Vec3) -> f32 {
+    let i = p.floor();
+    let f = p - i;
+    let u = f * f * (Vec3::splat(3.0) - 2.0 * f);
+    let (x, y, z) = (i.x as i32, i.y as i32, i.z as i32);
+    let l = |a: f32, b: f32, t: f32| a + (b - a) * t;
+    l(
+        l(l(hash3(x, y, z), hash3(x + 1, y, z), u.x), l(hash3(x, y + 1, z), hash3(x + 1, y + 1, z), u.x), u.y),
+        l(l(hash3(x, y, z + 1), hash3(x + 1, y, z + 1), u.x), l(hash3(x, y + 1, z + 1), hash3(x + 1, y + 1, z + 1), u.x), u.y),
+        u.z,
+    )
+}
+
+fn fbm(p: Vec3) -> f32 {
+    (noise(p) * 0.57 + noise(p * 2.03) * 0.29 + noise(p * 4.07) * 0.14).clamp(0.0, 1.0)
+}
+
+/// The colour and roughness of a patterned surface at `p` with normal `n`; `extent` is the
+/// model's size (patterns grow on big models so they do not shimmer into grey).
+pub fn pattern_shade(pattern: Pattern, p: Vec3, n: Vec3, color: Vec3, rough: f32, extent: f32) -> (Vec3, f32) {
+    match pattern {
+        Pattern::None => (color, rough),
+        Pattern::Wood => {
+            let ring = (extent / 45.0).max(1.2);
+            let q = p / ring;
+            let r = (q.y * q.y + q.z * q.z).sqrt() + 1.4 * fbm(Vec3::new(q.x * 0.08, q.y * 0.6, q.z * 0.6));
+            let t = r.fract();
+            let late = smooth(0.0, 0.12, t) * (1.0 - smooth(0.45, 0.8, t));
+            let fibre = noise(Vec3::new(q.x * 0.15, q.y * 9.0, q.z * 9.0));
+            (color * (1.12 - 0.42 * late) * (0.94 + 0.12 * fibre), rough)
+        }
+        Pattern::Brushed => {
+            let w = (extent / 2500.0).max(0.01);
+            let s = fbm(Vec3::new(p.x / (w * 300.0), p.y / w, p.z / w));
+            (color * (0.95 + 0.1 * s), (rough * (0.75 + 0.5 * s)).clamp(0.02, 1.0))
+        }
+        Pattern::Carbon => {
+            let cell = (extent / 60.0).max(3.0);
+            let a = n.abs();
+            let (u, v) = if a.z >= a.x && a.z >= a.y { (p.x, p.y) } else if a.y >= a.x { (p.x, p.z) } else { (p.y, p.z) };
+            let (u, v) = (u / cell, v / cell);
+            let across = (u.floor() as i64 + v.floor() as i64).rem_euclid(2) == 0;
+            // each tow is brightest along its middle and dark at its edges and in the gaps
+            let side = if across { v.fract() } else { u.fract() };
+            let tow = (std::f32::consts::PI * side).sin();
+            let sheen = if across { 1.0 } else { 0.72 };
+            (color * (0.45 + 0.9 * tow * sheen), (rough * (1.6 - tow)).clamp(0.05, 1.0))
+        }
+        Pattern::Speckle => {
+            let s = (extent / 400.0).max(0.15);
+            let m = fbm(p / (s * 12.0));
+            let fleck = if noise(p / s) > 0.84 { 0.78 } else { 1.0 };
+            (color * (0.84 + 0.3 * m) * fleck, rough)
+        }
+    }
+}
+
+fn smooth(a: f32, b: f32, x: f32) -> f32 {
+    let t = ((x - a) / (b - a)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
 }
 
 impl Default for Finish {
     /// Glossy plastic.
     fn default() -> Self {
-        Finish { metal: 0.0, roughness: 0.3, transmission: 0.0 }
+        Finish { metal: 0.0, roughness: 0.3, transmission: 0.0, pattern: Pattern::None }
     }
 }
 
 impl Finish {
-    pub const MATTE: Finish = Finish { metal: 0.0, roughness: 0.85, transmission: 0.0 };
+    pub const MATTE: Finish = Finish { metal: 0.0, roughness: 0.85, transmission: 0.0, pattern: Pattern::None };
     pub fn metal(roughness: f32) -> Finish {
-        Finish { metal: 1.0, roughness, transmission: 0.0 }
+        Finish { metal: 1.0, roughness, transmission: 0.0, pattern: Pattern::None }
     }
     pub fn clear(tint: f32) -> Finish {
-        Finish { metal: 0.0, roughness: 0.02, transmission: tint }
+        Finish { metal: 0.0, roughness: 0.02, transmission: tint, pattern: Pattern::None }
     }
 }
 
@@ -628,8 +735,11 @@ fn shade(sc: &Scene, s: &Settings, o: Vec3, d: Vec3, r: &mut Rng) -> Option<Vec3
 }
 
 fn radiance(sc: &Scene, s: &Settings, o: Vec3, d: Vec3, r: &mut Rng, depth: u32) -> Vec3 {
-    let Some(h) = sc.hit(o, d, s.ground, s.ground_color) else { return sky(s, d) };
+    let Some(mut h) = sc.hit(o, d, s.ground, s.ground_color) else { return sky(s, d) };
     let p = o + d * h.t;
+    if h.finish.pattern != Pattern::None {
+        (h.color, h.finish.roughness) = pattern_shade(h.finish.pattern, p, h.n, h.color, h.finish.roughness, sc.extent);
+    }
     let eps = sc.extent * 2e-5 + 1e-5;
     let po = p + h.n * eps;
     let f = h.finish;
@@ -1054,6 +1164,29 @@ mod tests {
             // the focused cube's centre is the same colour either way
             let (pa, pb) = (a.pixel(48, 40), b.pixel(48, 40));
             assert!((0..3).all(|i| (pa[i] as i32 - pb[i] as i32).abs() < 12), "{pa:?} {pb:?}");
+        }
+        // patterns: a wood or carbon cube shows far more variation across a face than a plain
+        // one, on both tracers
+        let spread = |im: &Image| {
+            let v: Vec<f32> = (30..66).flat_map(|x| (22..42).map(move |y| (x, y))).map(|(x, y)| lum(im, x, y)).collect();
+            let m = v.iter().sum::<f32>() / v.len() as f32;
+            (v.iter().map(|a| (a - m) * (a - m)).sum::<f32>() / v.len() as f32).sqrt()
+        };
+        let face_on = Camera { eye: Vec3::new(0.0, -40.0, 5.0), target: Vec3::new(0.0, 0.0, 5.0), up: Vec3::Z, fov_y: 0.5, ortho_half_height: None };
+        let flat = Settings { width: 96, height: 64, samples: 64, ground: false, ..Default::default() };
+        for pat in [Pattern::Wood, Pattern::Carbon] {
+            let mut plain = cube(Vec3::new(0.0, 0.0, 5.0), 10.0);
+            plain.color = [0.55, 0.42, 0.3];
+            plain.finish = Finish::MATTE;
+            let mut textured = plain.clone();
+            textured.finish.pattern = pat;
+            let (sp, st) = (Scene::new(&[plain]), Scene::new(&[textured]));
+            for (a, b) in [
+                (gpu::render_gpu(&dev, &q, &sp, &face_on, &flat).unwrap(), gpu::render_gpu(&dev, &q, &st, &face_on, &flat).unwrap()),
+                (render_scene(&sp, &face_on, &flat, None), render_scene(&st, &face_on, &flat, None)),
+            ] {
+                assert!(spread(&b) > 2.0 * spread(&a) + 3.0, "{pat:?}: {} vs plain {}", spread(&b), spread(&a));
+            }
         }
         // the quality presets
         assert_eq!(quality("excellent"), Some(Some(512)));

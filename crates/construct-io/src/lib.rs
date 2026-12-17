@@ -873,12 +873,13 @@ pub const BODY_PALETTE: [[f32; 3]; 6] = [
 
 /// How a library material looks: its usual colour (sRGB) and finish.
 pub fn material_look(name: &str) -> Option<([f32; 3], construct_render::Finish)> {
-    use construct_render::Finish;
-    let plastic = |r: f32| Finish { metal: 0.0, roughness: r, transmission: 0.0 };
+    use construct_render::{Finish, Pattern};
+    let plastic = |r: f32| Finish { roughness: r, ..Finish::default() };
+    let with = |f: Finish, pattern: Pattern| Finish { pattern, ..f };
     Some(match name {
         "Steel" => ([0.56, 0.57, 0.58], Finish::metal(0.3)),
-        "Stainless steel 304" => ([0.66, 0.66, 0.67], Finish::metal(0.15)),
-        "Aluminium 6061" | "Aluminium 7075" => ([0.82, 0.83, 0.85], Finish::metal(0.25)),
+        "Stainless steel 304" => ([0.66, 0.66, 0.67], with(Finish::metal(0.15), Pattern::Brushed)),
+        "Aluminium 6061" | "Aluminium 7075" => ([0.82, 0.83, 0.85], with(Finish::metal(0.25), Pattern::Brushed)),
         "Titanium Ti-6Al-4V" => ([0.54, 0.52, 0.50], Finish::metal(0.3)),
         "Brass" => ([0.88, 0.72, 0.38], Finish::metal(0.15)),
         "Copper" => ([0.93, 0.58, 0.44], Finish::metal(0.15)),
@@ -893,10 +894,11 @@ pub fn material_look(name: &str) -> Option<([f32; 3], construct_render::Finish)>
         "Acrylic (PMMA)" => ([0.94, 0.97, 0.98], Finish::clear(0.92)),
         "TPU" => ([0.18, 0.18, 0.20], plastic(0.75)),
         "Resin (standard SLA)" => ([0.62, 0.64, 0.66], plastic(0.2)),
-        "Oak" => ([0.56, 0.43, 0.31], plastic(0.7)),
-        "Plywood" => ([0.72, 0.62, 0.47], plastic(0.8)),
+        "Oak" => ([0.56, 0.43, 0.31], with(plastic(0.7), Pattern::Wood)),
+        "Plywood" => ([0.72, 0.62, 0.47], with(plastic(0.8), Pattern::Wood)),
+        "Carbon fibre (CFRP)" => ([0.16, 0.16, 0.17], with(plastic(0.2), Pattern::Carbon)),
         "Glass" => ([0.86, 0.95, 0.93], Finish::clear(0.9)),
-        "Concrete" => ([0.62, 0.61, 0.58], Finish::MATTE),
+        "Concrete" => ([0.62, 0.61, 0.58], with(Finish::MATTE, Pattern::Speckle)),
         "Rubber" => ([0.12, 0.12, 0.13], Finish::MATTE),
         _ => return None,
     })

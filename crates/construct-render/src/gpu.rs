@@ -13,6 +13,8 @@ use crate::{Camera, Image, Scene, Settings};
 use glam::Vec3;
 use wgpu::util::DeviceExt;
 
+/// The procedural textures in WGSL, for any shader that draws Construct's materials.
+pub const PATTERNS_WGSL: &str = include_str!("patterns.wgsl");
 const SHADER: &str = include_str!("trace.wgsl");
 const WG: u32 = 8;
 
@@ -94,7 +96,7 @@ impl GpuTracer {
         let mut mats: Vec<[f32; 4]> = vec![];
         for (c, f) in scene.colors.iter().zip(&scene.finishes) {
             mats.push(v4(*c, f.metal));
-            mats.push([f.roughness, f.transmission, 0.0, 0.0]);
+            mats.push([f.roughness, f.transmission, f.pattern.id() as f32, 0.0]);
         }
         // a binding may not be empty
         for v in [&mut tris, &mut nodes, &mut mats] {
@@ -136,7 +138,7 @@ impl GpuTracer {
         };
         // sRGB-encoded bytes in a plain unorm texture: what egui samples (it works in gamma space)
         let out = tex("render", wgpu::TextureFormat::Rgba8Unorm, wgpu::TextureUsages::STORAGE_BINDING | wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_SRC);
-        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("trace"), source: wgpu::ShaderSource::Wgsl(SHADER.into()) });
+        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("trace"), source: wgpu::ShaderSource::Wgsl(format!("{SHADER}\n{PATTERNS_WGSL}").into()) });
         let ro = |b: u32| wgpu::BindGroupLayoutEntry {
             binding: b,
             visibility: wgpu::ShaderStages::COMPUTE,

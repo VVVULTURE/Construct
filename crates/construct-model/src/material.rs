@@ -43,6 +43,7 @@ pub const LIBRARY: &[Material] = &[
     Material { name: "Plywood", density: 0.60, youngs: 8000.0, poisson: 0.3, yield_strength: 30.0, conductivity: 0.13, expansion: 6.0e-6 },
     Material { name: "Glass", density: 2.50, youngs: 70000.0, poisson: 0.22, yield_strength: 40.0, conductivity: 1.0, expansion: 9.0e-6 },
     Material { name: "Concrete", density: 2.40, youngs: 30000.0, poisson: 0.2, yield_strength: 3.0, conductivity: 1.7, expansion: 12.0e-6 },
+    Material { name: "Carbon fibre (CFRP)", density: 1.60, youngs: 50000.0, poisson: 0.30, yield_strength: 500.0, conductivity: 5.0, expansion: 2.0e-6 },
     Material { name: "Rubber", density: 1.10, youngs: 5.0, poisson: 0.49, yield_strength: 15.0, conductivity: 0.16, expansion: 220.0e-6 },
 ];
 

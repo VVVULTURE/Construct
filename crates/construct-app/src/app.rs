@@ -107,6 +107,8 @@ pub struct App {
     radial: Option<egui::Pos2>,
     last_tool: Option<&'static str>,
     raytrace: RayTrace,
+    /// The visible model's size (bounding box diagonal), for texture scale.
+    model_extent: f32,
     /// The window's GPU (shared by the in-canvas renderer).
     wgpu: Option<egui_wgpu::RenderState>,
     camlib: CamLib,
@@ -232,6 +234,7 @@ impl App {
             last_tool: None,
             raytrace: RayTrace::default(),
             wgpu: cc.wgpu_render_state.clone(),
+            model_extent: 100.0,
             camlib: CamLib::load(),
             confirm_bake: false,
             addins: addin_dir().map(|d| construct_io::addin::scan(&d)).unwrap_or_default(),
@@ -1944,6 +1947,7 @@ impl App {
                 finishes: self.ui_cfg.finishes,
                 analysis: self.ui_cfg.analysis,
                 ana: self.analysis_uniform(),
+                extent: self.model_extent,
             },
         ));
 
@@ -2240,7 +2244,8 @@ impl App {
             .and_then(|m| construct_io::material_look(m))
             .map(|(_, f)| f)
             .unwrap_or_default();
-        [f.metal, f.roughness, f.transmission]
+        // the texture pattern rides on the clear amount, in steps of 2 (the shader splits them)
+        [f.metal, f.roughness, f.transmission.min(0.99) + 2.0 * f.pattern.id() as f32]
     }
 
     /// Visual style, material finishes and zebra choices. Returns true when one changed.
@@ -2790,6 +2795,7 @@ impl App {
                 mx = mx.max(glam::Vec3::from_array(*p));
             }
             let half = if mn.is_finite() { ((mx - mn).length() as f64 * 0.5).max(1e-3) } else { 50.0 };
+            self.model_extent = (half * 2.0) as f32;
             // construction axes
             for (_, (o, d)) in s.axes.iter().filter(|(id, _)| !self.doc.hidden_sketches.contains(id)) {
                 for p in [*o - *d * half * 1.5, *o + *d * half * 1.5] {
