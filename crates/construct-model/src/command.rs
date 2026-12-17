@@ -103,6 +103,11 @@ pub enum Command {
         body: BodyId,
         rgb: [f32; 3],
     },
+    /// The body's appearance texture (one of `TEXTURES`), or "" for the material's own.
+    SetBodyTexture {
+        body: BodyId,
+        texture: String,
+    },
     SetUnits {
         units: LengthUnit,
     },
@@ -328,6 +333,15 @@ impl Command {
             Command::SetBodyColour { body, rgb } => {
                 doc.body_appearance.insert(*body, *rgb);
             }
+            Command::SetBodyTexture { body, texture } => {
+                if texture.is_empty() {
+                    doc.body_textures.remove(body);
+                } else if crate::TEXTURES.contains(&texture.as_str()) {
+                    doc.body_textures.insert(*body, texture.clone());
+                } else {
+                    return Err(CommandError::Invalid(format!("unknown texture '{texture}' ({})", crate::TEXTURES.join(", "))));
+                }
+            }
             Command::SetBodyMaterial { body, material } => {
                 if material.is_empty() {
                     doc.body_materials.remove(body);
@@ -464,6 +478,7 @@ impl Command {
             Command::SetSketchVisible { .. } => "Show/hide sketch".into(),
             Command::RenameBody { .. } => "Rename body".into(),
             Command::SetBodyColour { .. } => "Body colour".into(),
+            Command::SetBodyTexture { .. } => "Body texture".into(),
             Command::SetBodyMaterial { .. } => "Body material".into(),
             Command::SetStudies { .. } => "Stress study".into(),
             Command::SetThermalStudies { .. } => "Thermal study".into(),

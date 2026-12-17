@@ -904,6 +904,15 @@ pub fn material_look(name: &str) -> Option<([f32; 3], construct_render::Finish)>
     })
 }
 
+/// A body's finish: its material's, with its own texture choice (if any) laid on.
+pub fn body_finish(doc: &Document, body: construct_model::BodyId) -> construct_render::Finish {
+    let mut f = doc.body_materials.get(&body).and_then(|m| material_look(m)).map(|l| l.1).unwrap_or_default();
+    if let Some(t) = doc.body_textures.get(&body) {
+        f.pattern = construct_render::Pattern::ALL.into_iter().find(|p| p.name() == t).unwrap_or_default();
+    }
+    f
+}
+
 /// The visible bodies of a scene as render meshes, in their appearance colours.
 pub fn render_meshes(scene: &construct_model::engine::Scene, doc: &Document) -> Vec<construct_render::Mesh> {
     scene
@@ -924,7 +933,7 @@ pub fn render_meshes(scene: &construct_model::engine::Scene, doc: &Document) -> 
                 positions: b.mesh.positions.clone(),
                 indices: b.mesh.indices.clone(),
                 color: srgb.map(|c| c.clamp(0.0, 1.0).powf(2.2)),
-                finish: look.map(|l| l.1).unwrap_or_default(),
+                finish: body_finish(doc, b.id),
             }
         })
         .collect()
@@ -965,6 +974,31 @@ mod look_tests {
         for m in construct_model::material::LIBRARY {
             assert!(super::material_look(m.name).is_some(), "{}", m.name);
         }
+        // every texture name maps to a render pattern, and the names agree
+        for t in construct_model::TEXTURES {
+            assert!(construct_render::Pattern::ALL.iter().any(|p| p.name() == t), "{t}");
+        }
+    }
+
+    /// A body's texture choice overrides its material's, survives saving, and an unknown
+    /// name is refused.
+    #[test]
+    fn texture_overrides_the_material_and_round_trips() {
+        use construct_model::{command::Command, BodyId, Document, FeatureId};
+        use construct_render::Pattern;
+        let mut doc = Document::new("t");
+        let b = BodyId(FeatureId(1), 0);
+        Command::SetBodyMaterial { body: b, material: "Oak".into() }.apply(&mut doc).unwrap();
+        assert_eq!(super::body_finish(&doc, b).pattern, Pattern::Wood);
+        Command::SetBodyTexture { body: b, texture: "Carbon fibre".into() }.apply(&mut doc).unwrap();
+        assert_eq!(super::body_finish(&doc, b).pattern, Pattern::Carbon);
+        Command::SetBodyTexture { body: b, texture: "None".into() }.apply(&mut doc).unwrap();
+        assert_eq!(super::body_finish(&doc, b).pattern, Pattern::None);
+        let back: Document = serde_json::from_str(&serde_json::to_string(&doc).unwrap()).unwrap();
+        assert_eq!(back.body_textures.get(&b).map(String::as_str), Some("None"));
+        Command::SetBodyTexture { body: b, texture: String::new() }.apply(&mut doc).unwrap();
+        assert_eq!(super::body_finish(&doc, b).pattern, Pattern::Wood);
+        assert!(Command::SetBodyTexture { body: b, texture: "Marble".into() }.apply(&mut doc).is_err());
     }
 }
 
@@ -1010,6 +1044,9 @@ pub fn bake_commands(engine: &mut Engine, scene: &Scene, doc: &Document) -> Resu
         }
         if let Some(m) = doc.body_materials.get(old) {
             cmds.push(Command::SetBodyMaterial { body: new, material: m.clone() });
+        }
+        if let Some(t) = doc.body_textures.get(old) {
+            cmds.push(Command::SetBodyTexture { body: new, texture: t.clone() });
         }
     }
     Ok(cmds)

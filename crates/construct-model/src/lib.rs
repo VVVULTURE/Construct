@@ -1503,6 +1503,10 @@ pub struct Document {
     /// Material names from `material::LIBRARY` (sets density for mass properties).
     #[serde(default, with = "body_map")]
     pub body_materials: BTreeMap<BodyId, String>,
+    /// Appearance textures chosen per body (a name from `TEXTURES`), overriding the one the
+    /// material brings; absent: the material's.
+    #[serde(default, with = "body_map", skip_serializing_if = "BTreeMap::is_empty")]
+    pub body_textures: BTreeMap<BodyId, String>,
     /// Stress studies (run on demand; not part of the timeline).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub studies: Vec<StressStudy>,
@@ -1539,6 +1543,7 @@ impl Default for Document {
             body_names: BTreeMap::new(),
             body_appearance: BTreeMap::new(),
             body_materials: BTreeMap::new(),
+            body_textures: BTreeMap::new(),
             studies: Vec::new(),
             thermal_studies: Vec::new(),
             components: Vec::new(),
@@ -1645,3 +1650,6 @@ impl Document {
             .map_err(|e| format!("document.json does not match the format: {e}"))
     }
 }
+
+/// Appearance textures a body can show (procedural: no image files): "None" is plain.
+pub const TEXTURES: [&str; 5] = ["None", "Wood", "Brushed", "Carbon fibre", "Speckle"];

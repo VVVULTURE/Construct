@@ -2237,13 +2237,7 @@ impl App {
     /// Surface finish of a body for the viewport: from its physical material, else glossy
     /// plastic.
     fn body_finish(&self, id: BodyId) -> [f32; 3] {
-        let f = self
-            .doc
-            .body_materials
-            .get(&id)
-            .and_then(|m| construct_io::material_look(m))
-            .map(|(_, f)| f)
-            .unwrap_or_default();
+        let f = construct_io::body_finish(&self.doc, id);
         // the texture pattern rides on the clear amount, in steps of 2 (the shader splits them)
         [f.metal, f.roughness, f.transmission.min(0.99) + 2.0 * f.pattern.id() as f32]
     }
@@ -2587,7 +2581,7 @@ impl App {
             self.dialog.as_ref().map(|d| format!("{:?}", d.kind))
         )
         .hash(&mut h);
-        format!("{:?}{:?}{:?}", self.doc.body_appearance, self.doc.body_materials, self.doc.hidden_sketches).hash(&mut h);
+        format!("{:?}{:?}{:?}{:?}", self.doc.body_appearance, self.doc.body_materials, self.doc.body_textures, self.doc.hidden_sketches).hash(&mut h);
         let key = h.finish();
         if key == self.draw_key {
             return;
@@ -5882,6 +5876,27 @@ impl App {
                     && m != cur
                 {
                     self.apply(Command::SetBodyMaterial { body: id, material: m });
+                }
+                // the texture: the material's own unless chosen
+                let tex = self.doc.body_textures.get(&id).cloned().unwrap_or_default();
+                let mut tpick = None;
+                egui::ComboBox::from_id_salt(("rt_tex", id))
+                    .width(90.0)
+                    .selected_text(if tex.is_empty() { "Texture: auto" } else { tex.as_str() })
+                    .show_ui(ui, |ui| {
+                        if ui.selectable_label(tex.is_empty(), "From material").clicked() {
+                            tpick = Some(String::new());
+                        }
+                        for t in construct_model::TEXTURES {
+                            if ui.selectable_label(tex == t, t).clicked() {
+                                tpick = Some(t.to_string());
+                            }
+                        }
+                    });
+                if let Some(t) = tpick
+                    && t != tex
+                {
+                    self.apply(Command::SetBodyTexture { body: id, texture: t });
                 }
             });
         }
