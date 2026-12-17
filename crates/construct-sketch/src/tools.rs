@@ -841,3 +841,176 @@ mod tests {
         assert!((area(&s) - 11.0 * PI).abs() < 1e-9);
     }
 }
+
+impl Sketch2d {
+    /// AutoConstrain: adds the relations the drawing already nearly has (coincident ends,
+    /// horizontal and vertical lines, tangent line-arc joins, equal radii, parallel and
+    /// perpendicular lines), within `tol` mm and `tol_deg` degrees. Each is kept only if the
+    /// solver confirms it removes a degree of freedom without conflict or redundancy, so the
+    /// sketch is never over-constrained. Returns the added constraints (solved in place).
+    pub fn auto_constrain(&mut self, eval: crate::solve::DimEval, tol: f64, tol_deg: f64) -> Vec<Id> {
+        use crate::solve::{solve, SolveStatus};
+        let tol = tol.max(1e-9);
+        let ang = tol_deg.to_radians().max(1e-9);
+        let base = solve(&mut self.clone(), eval);
+        if matches!(base.status, SolveStatus::Conflicting | SolveStatus::InvalidDimension) {
+            return Vec::new();
+        }
+        let has = |s: &Sketch2d, k: &Kind| s.constraints.iter().any(|c| &c.kind == k);
+        let mut cands: Vec<Kind> = Vec::new();
+        // coincident: curve end/centre points close together
+        let mut owned: Vec<(Id, Id)> = Vec::new(); // (point, curve)
+        for c in &self.curves {
+            for p in curve_points(&c.geom) {
+                owned.push((p, c.id));
+            }
+        }
+        for i in 0..owned.len() {
+            for j in i + 1..owned.len() {
+                let ((p, cp), (q, cq)) = (owned[i], owned[j]);
+                if p == q || cp == cq {
+                    continue;
+                }
+                if let (Some(a), Some(b)) = (self.pos(p), self.pos(q))
+                    && (a[0] - b[0]).hypot(a[1] - b[1]) < tol
+                {
+                    cands.push(Kind::Coincident(p, q));
+                }
+            }
+        }
+        let lines: Vec<(Id, P, P)> = self
+            .curves
+            .iter()
+            .filter_map(|c| match c.geom {
+                Geom::Line { a, b } => Some((c.id, self.pos(a)?, self.pos(b)?)),
+                _ => None,
+            })
+            .collect();
+        let dir = |a: P, b: P| (b[1] - a[1]).atan2(b[0] - a[0]);
+        // the angle between two directions, folded to 0..90 degrees
+        let fold = |t: f64| {
+            let t = t.rem_euclid(PI);
+            t.min(PI - t)
+        };
+        // tangent: a line whose end sits on an arc end, square to the radius there
+        let rounds: Vec<(Id, P, f64, Vec<P>)> = self
+            .curves
+            .iter()
+            .filter_map(|c| match c.geom {
+                Geom::Circle { c: cc, r } => Some((c.id, self.pos(cc)?, r, vec![])),
+                Geom::Arc { c: cc, a, b } => {
+                    let (o, pa, pb) = (self.pos(cc)?, self.pos(a)?, self.pos(b)?);
+                    Some((c.id, o, (pa[0] - o[0]).hypot(pa[1] - o[1]), vec![pa, pb]))
+                }
+                _ => None,
+            })
+            .collect();
+        for &(l, a, b) in &lines {
+            for (arc, o, r, ends) in &rounds {
+                for e in ends {
+                    for (p, q) in [(a, b), (b, a)] {
+                        if (p[0] - e[0]).hypot(p[1] - e[1]) < tol {
+                            let radial = dir(*o, p);
+                            if (fold(dir(p, q) - radial) - PI / 2.0).abs() < ang && *r > tol {
+                                cands.push(Kind::Tangent(l, *arc));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        // after tangency, so a join keeps its tangent intent when a line is also level
+        for &(l, a, b) in &lines {
+            let t = dir(a, b);
+            if fold(t) < ang {
+                cands.push(Kind::Horizontal(l));
+            } else if (fold(t) - PI / 2.0).abs() < ang {
+                cands.push(Kind::Vertical(l));
+            }
+        }
+        for i in 0..rounds.len() {
+            for j in i + 1..rounds.len() {
+                if (rounds[i].2 - rounds[j].2).abs() < tol {
+                    cands.push(Kind::Equal(rounds[i].0, rounds[j].0));
+                }
+            }
+        }
+        for i in 0..lines.len() {
+            for j in i + 1..lines.len() {
+                let d = fold(dir(lines[i].1, lines[i].2) - dir(lines[j].1, lines[j].2));
+                if d < ang {
+                    cands.push(Kind::Parallel(lines[i].0, lines[j].0));
+                } else if (d - PI / 2.0).abs() < ang {
+                    cands.push(Kind::Perpendicular(lines[i].0, lines[j].0));
+                }
+            }
+        }
+        let mut added = Vec::new();
+        let (mut dof, red) = (base.dof, base.redundant_equations);
+        for k in cands.into_iter().take(400) {
+            if has(self, &k) {
+                continue;
+            }
+            let mut trial = self.clone();
+            let id = trial.constrain(k);
+            let rep = solve(&mut trial, eval);
+            if rep.ok() && rep.dof < dof && rep.redundant_equations <= red && rep.max_residual < 1e-6 {
+                dof = rep.dof;
+                *self = trial;
+                added.push(id);
+            }
+        }
+        added
+    }
+}
+
+#[cfg(test)]
+mod auto_constrain_tests {
+    use super::*;
+    use crate::solve::{solve, SolveStatus};
+
+    fn mm(t: &str, _: bool) -> Result<f64, String> {
+        t.parse::<f64>().map_err(|e| e.to_string())
+    }
+
+    /// A hand-drawn, slightly crooked closed outline (four loose lines plus a tangent arc):
+    /// AutoConstrain joins the ends, squares the lines and makes the arc tangent, leaving
+    /// only position and size free; a second run adds nothing, and nothing conflicts.
+    #[test]
+    fn auto_constrain_cleans_up_a_rough_sketch() {
+        let mut s = Sketch2d::default();
+        // a loose rectangle-ish loop: ends 0.2 mm apart, lines 0.5 degree off
+        s.add_line_xy([0.0, 0.0], [40.0, 0.3]);
+        s.add_line_xy([40.1, 0.2], [40.2, 20.0]);
+        s.add_line_xy([40.0, 20.1], [0.1, 19.8]);
+        s.add_line_xy([0.0, 19.9], [-0.1, 0.1]);
+        let before = solve(&mut s.clone(), &mm).dof;
+        assert_eq!(before, 16);
+        let added = s.auto_constrain(&mm, 0.5, 1.0);
+        let rep = solve(&mut s, &mm);
+        assert!(rep.ok(), "{rep:?}");
+        assert_eq!(rep.redundant_equations, 0);
+        // closed (4 coincidences) and squared (2 horizontal, 2 vertical): x, y, width, height
+        assert_eq!(rep.status, SolveStatus::UnderConstrained(4), "{added:?}");
+        assert!(s.auto_constrain(&mm, 0.5, 1.0).is_empty());
+        // the loop is now exactly closed and square
+        for c in &s.curves {
+            if let Geom::Line { a, b } = c.geom {
+                let (pa, pb) = (s.pos(a).unwrap(), s.pos(b).unwrap());
+                assert!((pa[0] - pb[0]).abs() < 1e-7 || (pa[1] - pb[1]).abs() < 1e-7);
+            }
+        }
+
+        // a line that runs into an arc end, nearly square to its radius, becomes tangent;
+        // a far-off pair stays loose
+        let mut t = Sketch2d::default();
+        let arc = t.add_arc([0.0, 0.0], 10.0, 0.0, PI / 2.0);
+        t.add_line_xy([0.05, 10.0], [-30.0, 10.3]);
+        t.add_line_xy([50.0, 50.0], [60.0, 73.0]);
+        let added = t.auto_constrain(&mm, 0.2, 1.0);
+        let kinds: Vec<&Kind> = added.iter().map(|i| &t.constraint(*i).unwrap().kind).collect();
+        assert!(kinds.iter().any(|k| matches!(k, Kind::Tangent(_, a) if *a == arc)), "{kinds:?}");
+        assert!(kinds.iter().any(|k| matches!(k, Kind::Coincident(..))), "{kinds:?}");
+        assert!(solve(&mut t, &mm).ok());
+    }
+}

@@ -4014,6 +4014,13 @@ impl App {
             if ui.button("Delete").clicked() {
                 se.delete_selection(&ev);
             }
+            if ui
+                .button("AutoConstrain")
+                .on_hover_text("add the relations the drawing nearly has: joined ends, horizontal/vertical, tangent, equal radii, parallel, perpendicular (never over-constrains)")
+                .clicked()
+            {
+                se.auto_constrain(&ev);
+            }
         });
         ui.horizontal_wrapped(|ui| {
             ui.label("Value");

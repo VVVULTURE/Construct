@@ -380,6 +380,28 @@ fn tangent(s: &Sketch2d, rows: &mut Vec<(Id, Row)>, cid: Id, c1: Id, c2: Id) -> 
         round_of(s, c2),
     ) {
         (Some((a, b)), None, None, Some((cc, r))) | (None, Some((a, b)), Some((cc, r)), None) => {
+            // where the line ends on the arc's end, tangency is "square to the radius there":
+            // the distance form has zero slope at that touch point and would look redundant
+            let arc = if line_pts(s, c1).is_some() { c2 } else { c1 };
+            let joined = |p: Id, q: Id| {
+                p == q
+                    || s.constraints.iter().any(|k| matches!(k.kind, Kind::Coincident(u, v) if (u == p && v == q) || (u == q && v == p)))
+            };
+            let end = match s.curve(arc).map(|c| &c.geom) {
+                Some(Geom::Arc { a: ea, b: eb, .. }) => [(a, b, *ea), (a, b, *eb), (b, a, *ea), (b, a, *eb)]
+                    .into_iter()
+                    .find(|(p, _, e)| joined(*p, *e))
+                    .map(|(p, q, _)| (p, q)),
+                _ => None,
+            };
+            if let Some((p, q)) = end {
+                row!(rows, cid, |l, x| {
+                    let (pp, pq, pc) = (l.p(x, p), l.p(x, q), l.p(x, cc));
+                    let (u, w) = ([pq[0] - pp[0], pq[1] - pp[1]], [pp[0] - pc[0], pp[1] - pc[1]]);
+                    (u[0] * w[0] + u[1] * w[1]) / (u[0].hypot(u[1]).max(1e-12))
+                });
+                return Some(());
+            }
             row!(rows, cid, |l, x| point_line_signed(
                 l.p(x, cc),
                 l.p(x, a),

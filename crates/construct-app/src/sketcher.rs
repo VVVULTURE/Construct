@@ -157,6 +157,15 @@ impl SketchEdit {
         }
     }
 
+    /// AutoConstrain: adds the near-true relations (0.5 mm, 1 degree) and reports how many.
+    pub fn auto_constrain(&mut self, ev: &Evaluated) -> usize {
+        let f = eval_fn(ev);
+        let n = self.sketch.auto_constrain(&f, 0.5, 1.0).len();
+        self.solve(ev);
+        self.message = Some(if n == 0 { "AutoConstrain: nothing to add".into() } else { format!("AutoConstrain added {n} constraint{}", if n == 1 { "" } else { "s" }) });
+        n
+    }
+
     /// Offsets the selected curves (a connected chain, or one circle).
     pub fn offset_selection(&mut self, ev: &Evaluated, flip: bool) -> bool {
         let curves: Vec<Id> = self.sel.iter().copied().filter(|i| self.sketch.curve(*i).is_some()).collect();
