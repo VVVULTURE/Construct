@@ -1738,6 +1738,10 @@ impl App {
                 self.cam.pan(dx, dy, size.y);
             }
         }
+        // a running render holds the view where it started
+        if let Some(c) = self.raytrace.session.as_ref().filter(|s| s.running).map(|s| s.cam) {
+            self.cam = c;
+        }
         if let Some(a) = self.win_start
             && (resp.drag_stopped() || !primary_down)
         {
@@ -2098,6 +2102,9 @@ impl App {
         self.extrude_handle(ui, &painter, rect, size);
         self.view_cube(ui, &painter, rect);
         self.nav_bar(ui, rect);
+        if let Some(c) = self.raytrace.session.as_ref().filter(|s| s.running).map(|s| s.cam) {
+            self.cam = c;
+        }
         self.analysis_panel(ui, rect);
         let ptr = self.shot.as_ref().and_then(|s| s.hover).or(ui.input(|i| i.pointer.hover_pos()));
         if let (Some(a), Some(b)) = (self.win_start, ptr) {
