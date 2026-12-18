@@ -205,6 +205,26 @@ impl Grid {
     }
 }
 
+/// The error a solver gives when it was stopped through [`with_stop`].
+pub const STOPPED: &str = "stopped";
+
+thread_local! {
+    static STOP: std::cell::RefCell<Option<std::sync::Arc<std::sync::atomic::AtomicBool>>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Runs `f` (which calls any of the solvers here) so that setting `stop` from another thread
+/// ends it early, with [`STOPPED`] as its error.
+pub fn with_stop<T>(stop: std::sync::Arc<std::sync::atomic::AtomicBool>, f: impl FnOnce() -> T) -> T {
+    STOP.with(|s| *s.borrow_mut() = Some(stop));
+    let out = f();
+    STOP.with(|s| *s.borrow_mut() = None);
+    out
+}
+
+fn stopped() -> bool {
+    STOP.with(|s| s.borrow().as_ref().is_some_and(|s| s.load(std::sync::atomic::Ordering::Relaxed)))
+}
+
 /// Voxels whose centres are inside the closed mesh (parity along +z rays).
 fn voxelise(mesh: &TriMesh, h: f64) -> Result<Grid, String> {
     let pos: Vec<DVec3> = mesh.positions.iter().map(|p| DVec3::new(p[0] as f64, p[1] as f64, p[2] as f64)).collect();
@@ -589,6 +609,9 @@ impl System {
             return (0, true);
         }
         while it < max_it {
+            if stopped() {
+                break;
+            }
             it += 1;
             self.apply(&p, &mut ap);
             let pap: f64 = p.iter().zip(&ap).map(|(a, b)| a * b).sum();
@@ -690,6 +713,9 @@ pub fn solve(mesh: &TriMesh, study: &Study) -> Result<Results, String> {
     }
     let mut u = vec![0.0; ndof];
     let (iterations, converged) = sys.pcg(&f, &mut u, study.tolerance, study.max_iterations);
+    if stopped() {
+        return Err(STOPPED.into());
+    }
     let displacement: Vec<DVec3> = (0..sys.nodes.len()).map(|n| DVec3::new(u[3 * n], u[3 * n + 1], u[3 * n + 2])).collect();
     let mut stress = Vec::with_capacity(sys.conn.len());
     let mut von_mises = Vec::with_capacity(sys.conn.len());
@@ -917,6 +943,9 @@ pub fn topology(mesh: &TriMesh, study: &Study, t: &Topology) -> Result<TopologyR
     for it in 0..=t.max_iterations {
         sys.set_scale(x.iter().map(|v| emin + v.powf(p) * (1.0 - emin)).collect());
         let (_, ok) = sys.pcg(&f, &mut u, 1e-6, study.max_iterations);
+        if stopped() {
+            return Err(STOPPED.into());
+        }
         if !ok {
             return Err("the solver did not converge; try a larger cell size".into());
         }
@@ -1027,6 +1056,9 @@ pub fn modes(mesh: &TriMesh, material: &Material, cell: f64, fixed: &[Patch], co
         for j in 0..p {
             let rhs: Vec<f64> = (0..n).map(|i| mass[i] * x[j][i]).collect();
             sys.pcg(&rhs, &mut y[j], 1e-10, 50_000);
+            if stopped() {
+                return Err(STOPPED.into());
+            }
         }
         // Rayleigh–Ritz: Kr = Yᵀ K Y, Mr = Yᵀ M Y
         let mut ky = vec![vec![0.0; n]; p];
@@ -1211,6 +1243,9 @@ pub fn buckling(mesh: &TriMesh, study: &Study, count: usize) -> Result<Buckling,
         for j in 0..p {
             kg(&x[j], &mut gx);
             sys.pcg(&gx, &mut y[j], 1e-10, 50_000);
+            if stopped() {
+                return Err(STOPPED.into());
+            }
         }
         let mut ky = vec![vec![0.0; n]; p];
         let mut gy = vec![vec![0.0; n]; p];
@@ -1438,6 +1473,9 @@ pub fn thermal(mesh: &TriMesh, study: &ThermalStudy) -> Result<ThermalResults, S
     let mut iterations = 0;
     let mut converged = res.iter().map(|v| v * v).sum::<f64>().sqrt() <= study.tolerance * bnorm;
     while !converged && iterations < study.max_iterations {
+        if stopped() {
+            return Err(STOPPED.into());
+        }
         iterations += 1;
         apply(&p, &mut ap);
         for i in 0..n {
@@ -1482,6 +1520,20 @@ mod tests {
         let positions = vec![p(0., 0., 0.), p(1., 0., 0.), p(1., 1., 0.), p(0., 1., 0.), p(0., 0., 1.), p(1., 0., 1.), p(1., 1., 1.), p(0., 1., 1.)];
         let indices = vec![0, 2, 1, 0, 3, 2, 4, 5, 6, 4, 6, 7, 0, 1, 5, 0, 5, 4, 1, 2, 6, 1, 6, 5, 2, 3, 7, 2, 7, 6, 3, 0, 4, 3, 4, 7];
         TriMesh { positions, indices }
+    }
+
+    /// A solver that is told to stop says so, and a later run on the same thread is not affected.
+    #[test]
+    fn a_stopped_solver_ends_with_its_own_error() {
+        let steel = Material { youngs: 200_000.0, poisson: 0.29, yield_strength: 250.0, density: 7.85, conductivity: 50.0, expansion: 12e-6 };
+        let mut s = Study::new(steel, 2.0);
+        s.fixed.push(end(0.0, 6.0, 6.0));
+        s.loads.push(Load::Force { patch: end(30.0, 6.0, 6.0), force: DVec3::new(0.0, 0.0, -10.0) });
+        let m = bar(30.0, 6.0, 6.0);
+        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
+        assert_eq!(with_stop(stop.clone(), || solve(&m, &s)).unwrap_err(), STOPPED);
+        assert_eq!(with_stop(stop, || modes(&m, &steel, 2.0, &s.fixed, 1)).unwrap_err(), STOPPED);
+        assert!(solve(&m, &s).unwrap().converged);
     }
 
     /// The end face x = x0 of a bar as a patch.

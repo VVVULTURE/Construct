@@ -18,6 +18,9 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Instant;
 
+#[path = "sim.rs"]
+mod sim;
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum Sel {
     Face {
@@ -128,6 +131,7 @@ pub struct App {
     cut_kerf: f64,
     /// While sketching: clicks project body faces and edges into the sketch.
     project_mode: bool,
+    sim: sim::SimUi,
     study_draft: Option<StressStudy>,
     stress_rx: Option<std::sync::mpsc::Receiver<Result<construct_fea::Results, String>>>,
     buckle_rx: Option<std::sync::mpsc::Receiver<Result<Vec<f64>, String>>>,
@@ -159,6 +163,9 @@ pub struct App {
     script_events: std::collections::VecDeque<Vec<egui::Event>>,
     script_last: egui::Pos2,
     script_resume: Option<Instant>,
+    script_solving: bool,
+    /// Edges to draw of bodies with very many, by body, with the mesh they are for.
+    folds: std::cell::RefCell<std::collections::HashMap<BodyId, (Arc<construct_geom::BodyMesh>, Arc<Vec<bool>>)>>,
     /// A tool chosen before anything it can use was selected, and what to click for it.
     waiting: Option<(String, String)>,
     /// A canvas handle being dragged.
@@ -207,6 +214,8 @@ pub enum InputStep {
     /// Let real time pass (milliseconds): clicks further apart than egui's double-click
     /// window (0.3 s) count separately, as a person's would.
     Pause(u64),
+    /// Wait until no study is being solved (at most this many seconds).
+    Solve(u64),
 }
 
 #[derive(Debug, Clone, serde::Deserialize)]
@@ -308,6 +317,7 @@ impl App {
             sim_rx: None,
             cut_kerf: 0.2,
             project_mode: false,
+            sim: Default::default(),
             study_draft: None,
             stress_rx: None,
             buckle_rx: None,
@@ -338,6 +348,8 @@ impl App {
             script_events: Default::default(),
             script_last: egui::Pos2::ZERO,
             script_resume: None,
+            script_solving: false,
+            folds: Default::default(),
             waiting: None,
             handle_drag: None,
             handle_rects: Default::default(),
@@ -508,6 +520,8 @@ impl App {
         self.sel.clear();
         self.dialog = None;
         self.sketch = None;
+        self.reset_sim();
+        self.waiting = None;
         self.fitted = false;
         self.want += 1;
     }
@@ -780,8 +794,12 @@ impl App {
         if self.dialog.is_some() || self.sketch.is_some() {
             self.waiting = None;
         } else if !self.sel.is_empty()
-            && let Some((t, _)) = self.waiting.take()
+            && let Some((t, what)) = self.waiting.take()
         {
+            // the request has been answered
+            if self.log.last().is_some_and(|l| l.0.trim_end_matches('.') == what) {
+                self.log.pop();
+            }
             self.start_tool(&t);
         }
     }
@@ -2211,6 +2229,7 @@ impl App {
                     }
                 } else if self.dialog.is_some() {
                     self.dialog_pick(hit, local(p));
+                } else if self.sim_click(&hit) {
                 } else {
                     match hit.as_ref().and_then(|h| self.hit_to_sel(h)) {
                         Some(s) => {
@@ -2446,6 +2465,10 @@ impl App {
         }
         self.radial_menu(ui);
         self.feed_waiting();
+        self.sim_arrows(&painter);
+        if let Some(t) = self.sim_prompt() {
+            painter.text(rect.center_top() + egui::vec2(0.0, 18.0), egui::Align2::CENTER_CENTER, t, egui::FontId::proportional(15.0), Color32::from_rgb(255, 220, 120));
+        }
         if let Some((_, what)) = &self.waiting {
             painter.text(
                 rect.center_top() + egui::vec2(0.0, 18.0),
@@ -3150,6 +3173,23 @@ impl App {
             })
     }
 
+    /// For a body with very many edges (a converted mesh), which of them to draw: those where
+    /// the surface folds. All of them would paint it black.
+    fn folds_of(&self, id: BodyId, m: &Arc<construct_geom::BodyMesh>) -> Option<Arc<Vec<bool>>> {
+        if m.edges.len() < 20_000 {
+            return None;
+        }
+        let mut kept = self.folds.borrow_mut();
+        match kept.get(&id) {
+            Some((of, f)) if Arc::ptr_eq(of, m) => Some(f.clone()),
+            _ => {
+                let f = Arc::new(fold_edges(m, 25f64.to_radians()));
+                kept.insert(id, (m.clone(), f.clone()));
+                Some(f)
+            }
+        }
+    }
+
     fn rebuild_draw(&mut self) {
         let mut h = std::collections::hash_map::DefaultHasher::new();
         self.scene_rev.hash(&mut h);
@@ -3166,6 +3206,7 @@ impl App {
         )
         .hash(&mut h);
         (self.ui_cfg.space == Space::Simulation).hash(&mut h);
+        self.sim_key().hash(&mut h);
         format!("{:?}{:?}{:?}{:?}", self.doc.body_appearance, self.doc.body_materials, self.doc.body_textures, self.doc.hidden_sketches).hash(&mut h);
         let key = h.finish();
         if key == self.draw_key {
@@ -3199,7 +3240,9 @@ impl App {
                 let base = self.body_colour(b.id, bi);
                 let face_col: Vec<[f32; 3]> = (0..b.mesh.faces.len())
                     .map(|fi| {
-                        if self.sel_matches_face(b.id, &b.face_names[fi]) {
+                        if let Some(c) = self.sim_face(b.id, &b.face_names[fi]) {
+                            c
+                        } else if self.sel_matches_face(b.id, &b.face_names[fi]) {
                             SEL
                         } else if hover_face == Some((bi, fi)) {
                             HOVER
@@ -3211,7 +3254,13 @@ impl App {
                 let m = &b.mesh;
                 let normals = face_normals(m);
                 let fin = self.body_finish(b.id);
-                for (ti, t) in m.indices.chunks_exact(3).enumerate() {
+                // a study's answer is painted over the whole part
+                let painted = self.sim_paint(b.id, m, &normals);
+                if let Some(v) = &painted {
+                    dd.tris.extend_from_slice(v);
+                }
+                let own = if painted.is_some() { &[][..] } else { &m.indices[..] };
+                for (ti, t) in own.chunks_exact(3).enumerate() {
                     let fi = m.tri_face.get(ti).copied().unwrap_or(0) as usize;
                     let mut col = face_col.get(fi).copied().unwrap_or(base);
                     if self.overhang_view {
@@ -3236,7 +3285,11 @@ impl App {
                     }
                 }
                 if crate::gpu::Style::from_u8(self.ui_cfg.visual_style).edges() {
+                    let folds = self.folds_of(b.id, m);
                     for (ei, (_, pts)) in m.edges.iter().enumerate() {
+                        if folds.as_ref().is_some_and(|f| !f[ei]) && hover_edge != Some((bi, ei)) && !self.sel_matches_edge(b.id, &b.edge_names[ei]) {
+                            continue;
+                        }
                         let col = if self.sel_matches_edge(b.id, &b.edge_names[ei]) {
                             SEL
                         } else if hover_edge == Some((bi, ei)) {
@@ -3302,63 +3355,6 @@ impl App {
                     for i in 0..segs {
                         for q in [p.pts[i], p.pts[(i + 1) % n]] {
                             dd.lines.push(Vtx { pos: [q.x as f32, q.y as f32, p.z as f32], nrm: [0.0; 3], fin: crate::gpu::NO_FINISH, col });
-                        }
-                    }
-                }
-            }
-            // stress results: a small coloured cross at each surface element's centre
-            if self.stress_view
-                && self.ui_cfg.space == Space::Simulation
-                && let Some(r) = &self.stress_result
-            {
-                let solid: std::collections::HashSet<[usize; 3]> = r.elements.iter().copied().collect();
-                let top = r.max_von_mises.max(1e-12);
-                let k = (r.cell * 0.35) as f32;
-                for (e, ijk) in r.elements.iter().enumerate() {
-                    let [i, j, kk] = *ijk;
-                    let surface = [[1isize, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]].iter().any(|d| {
-                        let n = [i as isize + d[0], j as isize + d[1], kk as isize + d[2]];
-                        n.iter().any(|v| *v < 0) || !solid.contains(&[n[0] as usize, n[1] as usize, n[2] as usize])
-                    });
-                    if !surface {
-                        continue;
-                    }
-                    let t = (r.von_mises[e] / top).clamp(0.0, 1.0) as f32;
-                    let col = [t, 0.25 * (1.0 - (2.0 * t - 1.0).abs()) + 0.1, 1.0 - t];
-                    let c = r.element_centre(e).as_vec3();
-                    for ax in [glam::Vec3::X, glam::Vec3::Y, glam::Vec3::Z] {
-                        for p in [c - ax * k, c + ax * k] {
-                            dd.lines.push(Vtx { pos: p.to_array(), nrm: [0.0; 3], fin: crate::gpu::NO_FINISH, col });
-                        }
-                    }
-                }
-            }
-            // thermal results: a small coloured cross at each surface node
-            if self.thermal_view
-                && !self.stress_view
-                && self.ui_cfg.space == Space::Simulation
-                && let Some(r) = &self.thermal_result
-            {
-                let solid: std::collections::HashSet<[usize; 3]> = r.elements.iter().copied().collect();
-                let span = (r.max - r.min).max(1e-12);
-                let k = (r.cell * 0.3) as f32;
-                for (n, ijk) in r.nodes.iter().enumerate() {
-                    let mut around = 0;
-                    for d in 0..8usize {
-                        let c = [ijk[0] as isize - (d & 1) as isize, ijk[1] as isize - ((d >> 1) & 1) as isize, ijk[2] as isize - ((d >> 2) & 1) as isize];
-                        if c.iter().all(|v| *v >= 0) && solid.contains(&[c[0] as usize, c[1] as usize, c[2] as usize]) {
-                            around += 1;
-                        }
-                    }
-                    if around == 8 {
-                        continue;
-                    }
-                    let t = ((r.temperature[n] - r.min) / span).clamp(0.0, 1.0) as f32;
-                    let col = [t, 0.25 * (1.0 - (2.0 * t - 1.0).abs()) + 0.1, 1.0 - t];
-                    let c = r.node_position(n).as_vec3();
-                    for ax in [glam::Vec3::X, glam::Vec3::Y, glam::Vec3::Z] {
-                        for p in [c - ax * k, c + ax * k] {
-                            dd.lines.push(Vtx { pos: p.to_array(), nrm: [0.0; 3], fin: crate::gpu::NO_FINISH, col });
                         }
                     }
                 }
@@ -4891,53 +4887,6 @@ impl App {
         }
     }
 
-    fn interference_ui(&mut self, ui: &mut egui::Ui) {
-        ui.separator();
-        ui.strong("Interference");
-        ui.horizontal(|ui| {
-            ui.add(egui::DragValue::new(&mut self.clearance).range(0.0..=100.0).speed(0.1).prefix("clearance ").suffix(" mm"));
-            if self.interference_rx.is_none() && ui.button("Check all bodies").clicked() {
-                let doc = self.doc.clone();
-                let clr = self.clearance;
-                let (tx, rx) = std::sync::mpsc::channel();
-                std::thread::spawn(move || {
-                    let mut e = construct_model::engine::Engine::new(Box::new(|| Box::new(construct_kernel_ogeom::OgeomSession::new())));
-                    let sc = e.recompute(&doc);
-                    let names: std::collections::BTreeMap<BodyId, String> = sc.bodies.iter().map(|b| (b.id, b.name.clone())).collect();
-                    let r = e.interference(&[], clr).map(|v| {
-                        v.iter()
-                            .map(|x| {
-                                let (na, nb) = (names.get(&x.a).cloned().unwrap_or_default(), names.get(&x.b).cloned().unwrap_or_default());
-                                if x.volume > 0.0 { format!("{na} ∩ {nb}: {:.3} mm³ overlap", x.volume) } else { format!("{na} ↔ {nb}: {:.3} mm gap", x.distance) }
-                            })
-                            .collect()
-                    });
-                    let _ = tx.send(r);
-                });
-                self.interference_rx = Some(rx);
-            }
-        });
-        if let Some(rx) = &self.interference_rx {
-            ui.spinner();
-            ui.ctx().request_repaint_after(std::time::Duration::from_millis(200));
-            if let Ok(r) = rx.try_recv() {
-                self.interference_rx = None;
-                match r {
-                    Ok(v) => self.interference = Some(v),
-                    Err(e) => self.error(e),
-                }
-            }
-        }
-        if let Some(v) = &self.interference {
-            if v.is_empty() {
-                ui.colored_label(Color32::from_rgb(120, 220, 120), "No interference found");
-            }
-            for l in v {
-                ui.colored_label(Color32::from_rgb(255, 150, 90), l);
-            }
-        }
-    }
-
     fn inspector(&mut self, ui: &mut egui::Ui) {
         let Some(s) = self.scene.clone() else { return };
         if self.measure_mode {
@@ -5082,293 +5031,6 @@ impl App {
                 Sel::Feature(_) => {}
             }
             ui.separator();
-        }
-    }
-
-    fn thermal_ui(&mut self, ui: &mut egui::Ui) {
-        ui.separator();
-        ui.strong("Thermal (steady state)");
-        if self.thermal_draft.is_none() {
-            self.thermal_draft = self.doc.thermal_studies.first().cloned();
-        }
-        let sel_faces = self.sel_faces();
-        let sel_body = self.sel_bodies().first().copied().or_else(|| sel_faces.first().map(|f| f.body));
-        let Some(mut st) = self.thermal_draft.clone() else {
-            match sel_body {
-                Some(b) if ui.button("New thermal study on the selected body").clicked() => {
-                    self.thermal_draft = Some(ThermalStudyDef { name: "Thermal 1".into(), body: b, cell: "2 mm".into(), material: String::new(), loads: vec![] });
-                }
-                Some(_) => {}
-                None => {
-                    ui.label(RichText::new("Select a body to study.").weak());
-                }
-            }
-            return;
-        };
-        ui.horizontal(|ui| {
-            ui.label("Cell size");
-            ui.text_edit_singleline(&mut st.cell);
-        });
-        let mut remove = None;
-        for (i, l) in st.loads.iter_mut().enumerate() {
-            ui.horizontal(|ui| {
-                match l {
-                    ThermalLoadDef::Temperature { faces, celsius } => {
-                        ui.label(format!("{} faces at (°C)", faces.len()));
-                        ui.add(egui::TextEdit::singleline(celsius).desired_width(50.0));
-                    }
-                    ThermalLoadDef::HeatFlow { faces, watts } => {
-                        ui.label(format!("Heat into {} faces (W)", faces.len()));
-                        ui.add(egui::TextEdit::singleline(watts).desired_width(50.0));
-                    }
-                    ThermalLoadDef::Convection { faces, coefficient, ambient } => {
-                        ui.label(format!("Convection on {} faces: h W/m²K", faces.len()));
-                        ui.add(egui::TextEdit::singleline(coefficient).desired_width(40.0));
-                        ui.label("air °C");
-                        ui.add(egui::TextEdit::singleline(ambient).desired_width(40.0));
-                    }
-                }
-                if ui.small_button("✕").clicked() {
-                    remove = Some(i);
-                }
-            });
-        }
-        if let Some(i) = remove {
-            st.loads.remove(i);
-        }
-        ui.horizontal(|ui| {
-            let ok = !sel_faces.is_empty();
-            if ui.add_enabled(ok, egui::Button::new("+ Temperature")).clicked() {
-                st.loads.push(ThermalLoadDef::Temperature { faces: sel_faces.clone(), celsius: "100".into() });
-            }
-            if ui.add_enabled(ok, egui::Button::new("+ Heat")).clicked() {
-                st.loads.push(ThermalLoadDef::HeatFlow { faces: sel_faces.clone(), watts: "5".into() });
-            }
-            if ui.add_enabled(ok, egui::Button::new("+ Convection")).clicked() {
-                st.loads.push(ThermalLoadDef::Convection { faces: sel_faces.clone(), coefficient: "10".into(), ambient: "20".into() });
-            }
-        });
-        let running = self.thermal_rx.is_some();
-        ui.horizontal(|ui| {
-            if ui.add_enabled(!running, egui::Button::new("Run")).clicked() {
-                if self.doc.thermal_studies.first() != Some(&st) {
-                    self.apply(Command::SetThermalStudies { studies: vec![st.clone()] });
-                }
-                let doc = self.doc.clone();
-                let study = st.clone();
-                let (tx, rx) = std::sync::mpsc::channel();
-                std::thread::spawn(move || {
-                    let mut e = construct_model::engine::Engine::new(Box::new(|| Box::new(construct_kernel_ogeom::OgeomSession::new())));
-                    let sc = e.recompute(&doc);
-                    let _ = tx.send(construct_io::thermal(&sc, &doc, &study));
-                });
-                self.thermal_rx = Some(rx);
-            }
-            if ui.button("Delete study").clicked() {
-                self.apply(Command::SetThermalStudies { studies: vec![] });
-                self.thermal_draft = None;
-                self.thermal_result = None;
-            }
-        });
-        if self.thermal_draft.is_some() {
-            self.thermal_draft = Some(st);
-        }
-        if let Some(rx) = &self.thermal_rx {
-            ui.horizontal(|ui| {
-                ui.spinner();
-                ui.label("solving…");
-            });
-            ui.ctx().request_repaint_after(std::time::Duration::from_millis(200));
-            if let Ok(r) = rx.try_recv() {
-                self.thermal_rx = None;
-                match r {
-                    Ok(r) => {
-                        self.thermal_result = Some(std::sync::Arc::new(r));
-                        self.stress_view = false;
-                    }
-                    Err(e) => self.error(e),
-                }
-            }
-        }
-        if let Some(r) = &self.thermal_result {
-            ui.label(format!("{:.2} .. {:.2} °C{}", r.min, r.max, if r.converged { "" } else { " — NOT converged" }));
-            ui.checkbox(&mut self.thermal_view, "Show temperatures on the model (blue cool, red hot)");
-        }
-    }
-
-    fn stress_ui(&mut self, ui: &mut egui::Ui) {
-        ui.separator();
-        ui.strong("Stress (linear static)");
-        if self.study_draft.is_none() {
-            self.study_draft = self.doc.studies.first().cloned();
-        }
-        let sel_faces = self.sel_faces();
-        let sel_body = self.sel_bodies().first().copied().or_else(|| sel_faces.first().map(|f| f.body));
-        let Some(mut st) = self.study_draft.clone() else {
-            match sel_body {
-                Some(b) => {
-                    if ui.button("New study on the selected body").clicked() {
-                        self.study_draft = Some(StressStudy { name: "Study 1".into(), body: b, cell: "2 mm".into(), material: String::new(), fixed: vec![], loads: vec![], delta_t: String::new(), thermal: None });
-                    }
-                }
-                None => {
-                    ui.label(RichText::new("Select a body to study.").weak());
-                }
-            }
-            return;
-        };
-        ui.label(format!("Body {}", self.doc.body_names.get(&st.body).cloned().unwrap_or_else(|| st.body.to_string())));
-        egui::ComboBox::from_label("Material")
-            .selected_text(if st.material.is_empty() { "body's own (or steel)".to_string() } else { st.material.clone() })
-            .show_ui(ui, |ui| {
-                ui.selectable_value(&mut st.material, String::new(), "body's own (or steel)");
-                for m in construct_model::material::LIBRARY {
-                    ui.selectable_value(&mut st.material, m.name.to_string(), m.name);
-                }
-            });
-        ui.horizontal(|ui| {
-            ui.label("Cell size");
-            ui.text_edit_singleline(&mut st.cell);
-        });
-        ui.horizontal(|ui| {
-            ui.label("Temperature rise (K)");
-            ui.add(egui::TextEdit::singleline(&mut st.delta_t).desired_width(60.0));
-        });
-        if let Some(ts) = self.doc.thermal_studies.first().filter(|t| t.body == st.body) {
-            let mut on = st.thermal.is_some();
-            if ui.checkbox(&mut on, format!("Thermal stress from \"{}\" (same cell size)", ts.name)).changed() {
-                st.thermal = if on { Some((ts.name.clone(), "20".into())) } else { None };
-            }
-            if let Some((_, reference)) = &mut st.thermal {
-                ui.horizontal(|ui| {
-                    ui.label("Stress-free at (°C)");
-                    ui.add(egui::TextEdit::singleline(reference).desired_width(50.0));
-                });
-            }
-        }
-        ui.horizontal(|ui| {
-            ui.label(format!("Fixed faces: {}", st.fixed.len()));
-            if ui.add_enabled(!sel_faces.is_empty(), egui::Button::new("Set from selection")).clicked() {
-                st.fixed = sel_faces.clone();
-            }
-        });
-        let mut remove = None;
-        for (i, l) in st.loads.iter_mut().enumerate() {
-            ui.horizontal(|ui| {
-                match l {
-                    StudyLoad::Force { faces, force } => {
-                        ui.label(format!("Force on {} faces (N)", faces.len()));
-                        for c in force.iter_mut() {
-                            ui.add(egui::TextEdit::singleline(c).desired_width(44.0));
-                        }
-                    }
-                    StudyLoad::Pressure { faces, pressure } => {
-                        ui.label(format!("Pressure on {} faces (MPa)", faces.len()));
-                        ui.add(egui::TextEdit::singleline(pressure).desired_width(60.0));
-                    }
-                }
-                if ui.small_button("✕").clicked() {
-                    remove = Some(i);
-                }
-            });
-        }
-        if let Some(i) = remove {
-            st.loads.remove(i);
-        }
-        ui.horizontal(|ui| {
-            let ok = !sel_faces.is_empty();
-            if ui.add_enabled(ok, egui::Button::new("+ Force on selection")).clicked() {
-                st.loads.push(StudyLoad::Force { faces: sel_faces.clone(), force: ["0".into(), "0".into(), "-100".into()] });
-            }
-            if ui.add_enabled(ok, egui::Button::new("+ Pressure on selection")).clicked() {
-                st.loads.push(StudyLoad::Pressure { faces: sel_faces.clone(), pressure: "0.1".into() });
-            }
-        });
-        let running = self.stress_rx.is_some();
-        ui.horizontal(|ui| {
-            if ui.add_enabled(!running, egui::Button::new("Run")).clicked() {
-                if self.doc.studies.first() != Some(&st) {
-                    self.apply(Command::SetStudies { studies: vec![st.clone()] });
-                }
-                let doc = self.doc.clone();
-                let study = st.clone();
-                let (tx, rx) = std::sync::mpsc::channel();
-                std::thread::spawn(move || {
-                    let mut e = construct_model::engine::Engine::new(Box::new(|| Box::new(construct_kernel_ogeom::OgeomSession::new())));
-                    let sc = e.recompute(&doc);
-                    let _ = tx.send(construct_io::stress(&sc, &doc, &study));
-                });
-                self.stress_rx = Some(rx);
-            }
-            if ui.add_enabled(!running && self.buckle_rx.is_none(), egui::Button::new("Buckling")).on_hover_text("lowest buckling load factors for these loads").clicked() {
-                if self.doc.studies.first() != Some(&st) {
-                    self.apply(Command::SetStudies { studies: vec![st.clone()] });
-                }
-                let doc = self.doc.clone();
-                let study = st.clone();
-                let (tx, rx) = std::sync::mpsc::channel();
-                std::thread::spawn(move || {
-                    let mut e = construct_model::engine::Engine::new(Box::new(|| Box::new(construct_kernel_ogeom::OgeomSession::new())));
-                    let sc = e.recompute(&doc);
-                    let _ = tx.send(construct_io::buckling(&sc, &doc, &study, 3).map(|b| b.factors));
-                });
-                self.buckle_rx = Some(rx);
-            }
-            if ui.button("Delete study").clicked() {
-                self.apply(Command::SetStudies { studies: vec![] });
-                self.study_draft = None;
-                self.stress_result = None;
-            }
-        });
-        if self.study_draft.is_some() {
-            self.study_draft = Some(st);
-        }
-        if let Some(rx) = &self.stress_rx {
-            ui.horizontal(|ui| {
-                ui.spinner();
-                ui.label("solving…");
-            });
-            ui.ctx().request_repaint_after(std::time::Duration::from_millis(200));
-            if let Ok(r) = rx.try_recv() {
-                self.stress_rx = None;
-                match r {
-                    Ok(r) => {
-                        self.stress_result = Some(std::sync::Arc::new(r));
-                        self.stress_view = true;
-                    }
-                    Err(e) => self.error(e),
-                }
-            }
-        }
-        if let Some(rx) = &self.buckle_rx {
-            ui.horizontal(|ui| {
-                ui.spinner();
-                ui.label("buckling…");
-            });
-            ui.ctx().request_repaint_after(std::time::Duration::from_millis(200));
-            if let Ok(r) = rx.try_recv() {
-                self.buckle_rx = None;
-                match r {
-                    Ok(f) => self.buckle_factors = f,
-                    Err(e) => self.error(e),
-                }
-            }
-        }
-        if !self.buckle_factors.is_empty() {
-            ui.label("Buckling load factors (loads × factor buckle the part):");
-            for (i, f) in self.buckle_factors.iter().enumerate() {
-                let col = if *f >= 3.0 { Color32::from_rgb(120, 220, 120) } else if *f >= 1.0 { Color32::from_rgb(240, 200, 80) } else { Color32::from_rgb(255, 110, 90) };
-                ui.colored_label(col, format!("  mode {}: {:.3}", i + 1, f));
-            }
-        }
-        if let Some(r) = &self.stress_result {
-            ui.label(format!("{} elements of {:.3} mm{}", r.elements.len(), r.cell, if r.converged { "" } else { " — NOT converged" }));
-            ui.label(format!("max displacement {:.5} mm", r.max_displacement));
-            ui.label(format!("max von Mises {:.3} MPa", r.max_von_mises));
-            let sf = r.safety_factor;
-            ui.colored_label(if sf >= 2.0 { Color32::from_rgb(120, 220, 120) } else if sf >= 1.0 { Color32::from_rgb(240, 200, 80) } else { Color32::from_rgb(255, 110, 90) }, format!("safety factor {sf:.2}"));
-            ui.checkbox(&mut self.stress_view, "Show von Mises on the model (blue low, red high)");
-            ui.label(RichText::new("Voxel mesh: refine the cell size to check stresses at curves and corners.").weak().small());
         }
     }
 
@@ -6495,6 +6157,7 @@ impl App {
     fn set_space(&mut self, sp: Space) {
         if self.ui_cfg.space != sp {
             self.ui_cfg.space = sp;
+            self.sim.pick = None;
             self.overhang_view = sp == Space::Manufacture && self.overhang_view;
             self.save_ui();
         }
@@ -6525,7 +6188,11 @@ impl App {
             "export_drawing" => self.export_drawing(0.0),
             "export_exploded" => self.export_drawing(1.0),
             "fit" => self.fit(),
-            "stress" | "thermal" | "interference" => self.set_space(Space::Simulation),
+            "stress" | "thermal" | "interference" => {
+                self.set_space(Space::Simulation);
+                self.sim.pick = None;
+                self.sim.tab = ["stress", "thermal", "interference"].iter().position(|x| *x == k).unwrap_or(0) as u8;
+            }
             "print" | "mill" => self.set_space(Space::Manufacture),
             "appearance" | "scene" => self.set_space(Space::Render),
             "capture" => {
@@ -7565,6 +7232,7 @@ impl App {
                 Key::Escape => {
                     self.pick_sketch_plane = false;
                     self.waiting = None;
+                    self.sim.pick = None;
                     self.measure_mode = false;
                     if self.dialog.is_none() {
                         self.sel.clear();
@@ -8043,10 +7711,7 @@ impl eframe::App for App {
                         match self.ui_cfg.space {
                             Space::Manufacture => self.make_panel(ui),
                             Space::Simulation => {
-                                ui.heading("Simulation");
-                                self.stress_ui(ui);
-                                self.thermal_ui(ui);
-                                self.interference_ui(ui);
+                                self.simulation_panel(ui);
                             }
                             Space::Render => self.render_panel(ui),
                             Space::Drawing => self.drawing_panel(ui),
@@ -8256,6 +7921,11 @@ impl App {
                 self.script_resume = Some(Instant::now() + std::time::Duration::from_millis(ms));
                 vec![vec![]]
             }
+            InputStep::Solve(s) => {
+                self.script_resume = Some(Instant::now() + std::time::Duration::from_secs(s));
+                self.script_solving = true;
+                vec![vec![]]
+            }
         }
     }
 
@@ -8286,6 +7956,9 @@ impl App {
                     let names: Vec<String> = self.doc.features.iter().map(|f| if f.suppressed { format!("~{}", f.name) } else { f.name.clone() }).collect();
                     println!("timeline: {names:?} marker {:?} undo steps {}", self.doc.rollback, self.hist.undo_len());
                     println!("dialog: {}", self.dialog.as_ref().map(|d| serde_json::to_string(&d.kind).unwrap_or_default()).unwrap_or_else(|| "none".into()));
+                    if self.ui_cfg.space == Space::Simulation {
+                        self.sim_report();
+                    }
                     println!("waiting: {:?}", self.waiting.as_ref().map(|w| &w.1));
                     for b in self.scene.iter().flat_map(|s| &s.bodies) {
                         if let SceneBodyKind::Solid { mass: Some(m), .. } = &b.kind {
@@ -8380,6 +8053,10 @@ impl App {
             shot.input_ready = true;
         }
         // scripted input: one step a frame, each once the model has caught up
+        if self.script_solving && !self.solving() {
+            (self.script_solving, self.script_resume) = (false, None);
+        }
+        let shot = self.shot.as_mut().unwrap();
         let paused = self.script_resume.is_some_and(|t| Instant::now() < t);
         if shot.input_ready && self.script_events.is_empty() && !shot.input.is_empty() && !paused {
             let step = shot.input.remove(0);
@@ -8595,6 +8272,35 @@ fn face_normals(m: &construct_geom::BodyMesh) -> Vec<[f32; 3]> {
         }
     }
     out
+}
+
+/// Which of a mesh's edges have faces on their two sides turned by more than `angle` from each
+/// other. An edge with a face on one side only counts as a fold.
+fn fold_edges(m: &construct_geom::BodyMesh, angle: f64) -> Vec<bool> {
+    type End = [i32; 3];
+    // places equal to within rounding get the same key
+    let grid = m.positions.iter().flatten().fold(0f32, |a, v| a.max(v.abs())).max(1e-6) * 1e-6;
+    let key = |a: [f32; 3], b: [f32; 3]| -> (End, End) {
+        let (a, b) = (a.map(|v| (v / grid).round() as i32), b.map(|v| (v / grid).round() as i32));
+        if a < b { (a, b) } else { (b, a) }
+    };
+    let mut sides: std::collections::HashMap<(End, End), (DVec3, Option<DVec3>)> = std::collections::HashMap::with_capacity(m.indices.len() / 2);
+    for t in m.indices.chunks_exact(3) {
+        let q = [0, 1, 2].map(|i| m.positions[t[i] as usize]);
+        let p = q.map(|v| DVec3::from(v.map(|x| x as f64)));
+        let n = (p[1] - p[0]).cross(p[2] - p[0]).normalize_or_zero();
+        for i in 0..3 {
+            sides.entry(key(q[i], q[(i + 1) % 3])).and_modify(|s| s.1 = Some(n)).or_insert((n, None));
+        }
+    }
+    let limit = angle.cos();
+    m.edges
+        .iter()
+        .map(|(_, pts)| match (pts.first(), pts.last()) {
+            (Some(a), Some(b)) => sides.get(&key(*a, *b)).is_some_and(|(n, k)| k.is_none_or(|k| n.dot(k) <= limit)),
+            _ => false,
+        })
+        .collect()
 }
 
 /// Where a canvas handle's drag began.
@@ -9604,6 +9310,19 @@ mod handle_tests {
             assert!(l.chars().all(|c| !cube_glyph(c).1.is_empty()), "{l}");
             assert!(cube_label_strokes(l).iter().flatten().all(|[x, y]| x.abs() < 0.95 && y.abs() < 0.5), "{l}");
         }
+    }
+
+    /// Two squares meeting at 90°, the first split into two flat triangles.
+    #[test]
+    fn only_folded_edges_are_kept() {
+        let m = construct_geom::BodyMesh {
+            positions: vec![[0.0, 0.0, 3e-15], [1.0, 0.0, 0.0], [1.0, 1.0, 0.0], [0.0, 1.0, -0.0], [1.0, 0.0, 1.0], [1.0, 1.0, 1.0]],
+            indices: vec![0, 1, 2, 0, 2, 3, 1, 4, 5, 1, 5, 2],
+            edges: vec![(1, vec![[0.0, 0.0, 0.0], [1.0, 1.0, 0.0]]), (2, vec![[1.0, 0.0, 0.0], [1.0, 1.0, 0.0]]), (3, vec![[0.0, 1.0, 0.0], [0.0, 0.0, 0.0]])],
+            ..Default::default()
+        };
+        // the diagonal is flat, the shared side folds, the outer side has only one face
+        assert_eq!(fold_edges(&m, 0.4), [false, true, true]);
     }
 
     #[test]

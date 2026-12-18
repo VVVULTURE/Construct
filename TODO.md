@@ -42,7 +42,8 @@ FEATURE_STATUS honest; work at low priority (the user may be gaming).
       the rest is the kernel building and checking faces and edges, which only runs on the CPU.
       Mass was the slowest part and is now about 9 times faster.
   - [ ] the kernel's check is now about half the time (8.6 s for 297k triangles): look for a quicker one
-- [ ] **Simulation made easy**: minimum required inputs clearly stated and easy to see
+- [x] **Simulation made easy**: minimum required inputs clearly stated and easy to see
+  - [ ] buckling is slow (21 s for a 1,900-cell column, over a minute for a chunky 3,000-cell block): a faster solver
 - [x] **Studies hidden** outside the Simulation workspace
 
 ## Done earlier (2026-12-16/17), for reference
