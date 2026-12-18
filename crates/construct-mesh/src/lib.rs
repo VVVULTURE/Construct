@@ -3,6 +3,8 @@
 //! Readers treat files as untrusted data: sizes are checked against the file length before
 //! anything is allocated, counts are capped, and malformed input is an error, never a panic.
 
+pub mod groups;
+
 use glam::DVec3;
 use std::collections::HashMap;
 use std::fmt::Write as _;

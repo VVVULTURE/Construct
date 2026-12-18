@@ -209,6 +209,7 @@ pub fn decode_mesh(name: &str, bytes: &[u8]) -> Result<MeshBody, String> {
     Ok(MeshBody {
         positions: m.positions,
         indices: m.indices,
+        groups: vec![],
     })
 }
 

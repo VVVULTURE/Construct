@@ -760,3 +760,82 @@ fn mesh_to_brep_gives_a_solid_to_model_on() {
     let SceneBodyKind::Solid { mass: Some(m), .. } = &sc.body(body).unwrap().kind else { panic!() };
     assert!((m.volume - (750.0 - std::f64::consts::PI * 4.0 * 5.0)).abs() < 1e-6, "{}", m.volume);
 }
+
+/// A 48-sided cylinder (radius 5, height 10) as an STL: face groups, combining and deleting
+/// them, a section taken as a sketch and extruded, and moving a mesh.
+#[test]
+fn mesh_face_groups_and_sections() {
+    use construct_model::{Extent, ProjectRef};
+    let n = 48u32;
+    let mut positions: Vec<[f32; 3]> = Vec::new();
+    for z in [0.0f32, 10.0] {
+        positions.extend((0..n).map(|i| (std::f64::consts::TAU * i as f64 / n as f64).sin_cos()).map(|(s, c)| [(5.0 * c) as f32, (5.0 * s) as f32, z]));
+    }
+    positions.extend([[0.0, 0.0, 0.0], [0.0, 0.0, 10.0]]);
+    let indices: Vec<u32> = (0..n).flat_map(|i| { let j = (i + 1) % n; [i, j, n + j, i, n + j, n + i, 2 * n, j, i, 2 * n + 1, n + i, n + j] }).collect();
+    let d = tmpdir("meshgroups");
+    let stl = d.join("rod.stl");
+    std::fs::write(&stl, construct_mesh::write_stl_binary(&construct_mesh::TriMesh { positions, indices }, "rod")).unwrap();
+    let mut doc = Document::new("groups");
+    let mut h = History::new();
+    for c in construct_io::import_commands(&stl).unwrap() {
+        h.apply(&mut doc, &c).unwrap();
+    }
+    let body = BodyId(doc.features.last().unwrap().id, 0);
+    let mut e = engine();
+    let add = |doc: &mut Document, h: &mut History, kind: FeatureKind| h.apply(doc, &Command::AddFeature { name: None, kind, index: None }).unwrap().feature.unwrap();
+    let edit = |op: MeshOp| FeatureKind::MeshEdit { body, op };
+    let names = |s: &engine::Scene| s.body(body).unwrap().face_names.clone();
+    assert_eq!(names(&e.recompute(&doc)), ["mesh"]);
+    // combining before there are groups says what to do
+    let early = add(&mut doc, &mut h, edit(MeshOp::CombineGroups { groups: vec![1, 2] }));
+    assert!(e.recompute(&doc).status[&early].errors[0].contains("no face groups"));
+    h.apply(&mut doc, &Command::EditFeature { id: early, kind: edit(MeshOp::FaceGroups { angle: "25 deg".into() }) }).unwrap();
+    let s = e.recompute(&doc);
+    assert_eq!(s.errors(), 0, "{:?}", s.status);
+    assert_eq!(names(&s), ["g1", "g2", "g3"]);
+    // the section at mid height is one circle, and extrudes to an exact cylinder
+    let section = |offset: &str| FeatureKind::Sketch { plane: PlaneRef::Origin(OriginPlane::XY), sketch: Default::default(), projected: vec![ProjectRef::MeshSection { body, offset: offset.into(), tolerance: "0.01".into() }] };
+    let sk = add(&mut doc, &mut h, section("5"));
+    let ex = add(&mut doc, &mut h, FeatureKind::Extrude { sketch: sk, profiles: vec![], extent: Extent::Distance("10".into()), op: BodyOp::NewBody, targets: vec![], taper: String::new(), faces: vec![] });
+    let s = e.recompute(&doc);
+    assert_eq!(s.errors(), 0, "{:?}", s.status);
+    let engine::SceneBodyKind::Solid { mass: Some(m), .. } = &s.body(BodyId(ex, 0)).unwrap().kind else { panic!() };
+    assert!((m.volume - std::f64::consts::PI * 250.0).abs() < 1e-2, "{}", m.volume);
+    // a cut above the part warns, and the extrude has nothing to work on
+    h.apply(&mut doc, &Command::EditFeature { id: sk, kind: section("50") }).unwrap();
+    let s = e.recompute(&doc);
+    assert!(s.status[&sk].warnings.iter().any(|w| w.contains("does not reach")) && !s.status[&ex].errors.is_empty());
+    h.apply(&mut doc, &Command::EditFeature { id: sk, kind: section("5") }).unwrap();
+    // combine the side with one cap (the lowest number stays), then delete the other cap
+    let c = add(&mut doc, &mut h, edit(MeshOp::CombineGroups { groups: vec![3, 1] }));
+    assert_eq!(names(&e.recompute(&doc)), ["g1", "g2"]);
+    let del = add(&mut doc, &mut h, edit(MeshOp::DeleteGroups { groups: vec![2] }));
+    let s = e.recompute(&doc);
+    assert_eq!(names(&s), ["g1"]);
+    assert_eq!(s.body(body).unwrap().mesh.indices.len() / 3, 144);
+    // a group that is not there
+    h.apply(&mut doc, &Command::EditFeature { id: c, kind: edit(MeshOp::CombineGroups { groups: vec![1, 9] }) }).unwrap();
+    assert!(e.recompute(&doc).status[&c].errors[0].contains("g9"));
+    h.apply(&mut doc, &Command::EditFeature { id: c, kind: edit(MeshOp::CombineGroups { groups: vec![3, 1] }) }).unwrap();
+    // smoothing keeps the groups; filling the hole rebuilds the mesh and says they are gone
+    add(&mut doc, &mut h, edit(MeshOp::Smooth { iterations: "1".into(), factor: "0.3".into() }));
+    assert_eq!(names(&e.recompute(&doc)), ["g1"]);
+    let fill = add(&mut doc, &mut h, edit(MeshOp::FillHoles));
+    let s = e.recompute(&doc);
+    assert_eq!(names(&s), ["mesh"]);
+    assert!(s.status[&fill].warnings.iter().any(|w| w.contains("groups are gone")));
+    // meshes move and scale like any body
+    let mv = add(&mut doc, &mut h, FeatureKind::Move { bodies: vec![body], translate: ["100".into(), "0".into(), "0".into()], axis: construct_model::OriginAxis::Z, angle: "90 deg".into() });
+    add(&mut doc, &mut h, FeatureKind::Scale { bodies: vec![body], factor: "2".into(), point: ["100".into(), "0".into(), "0".into()], xyz: None });
+    let s = e.recompute(&doc);
+    assert!(s.status[&mv].ok(), "{:?}", s.status[&mv]);
+    let xs = s.body(body).unwrap().mesh.positions.iter().map(|p| p[0]);
+    let (low, high) = xs.fold((f32::INFINITY, f32::NEG_INFINITY), |(l, h), x| (l.min(x), h.max(x)));
+    assert!((low + high - 200.0).abs() < 0.05 && high - low > 18.0 && high - low < 20.1, "{low} {high}");
+    // all of it survives a save
+    let p = d.join("g.construct");
+    construct_io::save(&doc, &p).unwrap();
+    assert_eq!(construct_io::load(&p).unwrap().features, doc.features);
+    let _ = del;
+}

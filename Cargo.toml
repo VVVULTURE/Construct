@@ -40,3 +40,11 @@ opt-level = 1
 [profile.release]
 lto = "thin"
 codegen-units = 1
+
+# For working on Construct: the same optimisation as release without the slow whole-program
+# step, and only what changed is rebuilt. CI tests and ships the release profile.
+[profile.quick]
+inherits = "release"
+lto = false
+codegen-units = 16
+incremental = true

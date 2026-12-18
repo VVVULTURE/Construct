@@ -1181,6 +1181,25 @@ impl App {
                     None => self.wait_for(t, "a closed mesh body"),
                 }
             }
+            "facegroups" | "combinegroups" | "deletegroups" | "meshsection" => {
+                // a mesh picked beforehand, by itself or by its groups; else the only one there is
+                let is_mesh = |b: &BodyId| self.scene.as_ref().and_then(|s| s.body(*b)).is_some_and(|x| matches!(x.kind, SceneBodyKind::Mesh));
+                let all: Vec<BodyId> = self.scene.iter().flat_map(|s| &s.bodies).filter(|b| b.visible && matches!(b.kind, SceneBodyKind::Mesh)).map(|b| b.id).collect();
+                let Some(body) = self.sel_bodies().into_iter().find(is_mesh).or(if all.len() == 1 { Some(all[0]) } else { None }) else {
+                    return self.wait_for(t, "a mesh body");
+                };
+                let groups: Vec<u32> = self.sel.iter().filter_map(|s| if let Sel::Face { body: b, name, .. } = s && *b == body { group_number(name) } else { None }).collect();
+                match t {
+                    "meshsection" => {
+                        let plane = PlaneRef::Origin(OriginPlane::XY);
+                        let offset = self.scene.as_ref().and_then(|s| middle_offset(s, body, &plane)).unwrap_or_else(|| "0 mm".into());
+                        self.open_dialog(FeatureKind::Sketch { plane, sketch: Sketch2d::default(), projected: vec![ProjectRef::MeshSection { body, offset, tolerance: "0.05 mm".into() }] }, Field::Body);
+                    }
+                    "facegroups" => self.open_dialog(FeatureKind::MeshEdit { body, op: MeshOp::FaceGroups { angle: "25 deg".into() } }, Field::Body),
+                    "combinegroups" => self.open_dialog(FeatureKind::MeshEdit { body, op: MeshOp::CombineGroups { groups } }, Field::Faces),
+                    _ => self.open_dialog(FeatureKind::MeshEdit { body, op: MeshOp::DeleteGroups { groups } }, Field::Faces),
+                }
+            }
             "meshedit" => {
                 let mesh = self.sel_bodies().into_iter().find(|b| self.scene.as_ref().and_then(|s| s.body(*b)).is_some_and(|x| matches!(x.kind, SceneBodyKind::Mesh)));
                 match mesh {
@@ -1918,6 +1937,33 @@ impl App {
                     }
                 }
             }
+            (FeatureKind::MeshEdit { body, op: MeshOp::CombineGroups { groups } | MeshOp::DeleteGroups { groups } }, Field::Faces) => {
+                if let Some(Sel::Face { body: b, name, .. }) = sel
+                    && b == *body
+                    && let Some(g) = group_number(&name)
+                {
+                    match groups.iter().position(|x| *x == g) {
+                        Some(i) => {
+                            groups.remove(i);
+                        }
+                        None => groups.push(g),
+                    }
+                }
+            }
+            (FeatureKind::Sketch { projected, .. }, Field::Body) => {
+                if let Some(b) = body_of(&sel) {
+                    for p in projected {
+                        if let ProjectRef::MeshSection { body, .. } = p {
+                            *body = b;
+                        }
+                    }
+                }
+            }
+            (FeatureKind::Sketch { plane, .. }, Field::PlaneFace) => {
+                if let Some(Sel::Face { body, name, hint }) = sel {
+                    *plane = PlaneRef::Face(FaceRef { body, name, hint: Some(hint) });
+                }
+            }
             (FeatureKind::Extrude { extent: Extent::ToFace { face, .. }, .. }, Field::Face) => {
                 if let Some(Sel::Face { body, name, hint }) = sel {
                     *face = FaceRef { body, name, hint: Some(hint) };
@@ -2443,6 +2489,7 @@ impl App {
         self.cell_badges(ui, &painter, rect, size);
         self.blend_handle(ui, &painter, rect, size);
         self.shell_handle(ui, &painter, rect, size);
+        self.section_handle(ui, &painter, rect, size);
         self.view_cube(ui, &painter, rect);
         self.nav_bar(ui, rect);
         if let Some(c) = self.raytrace.session.as_ref().filter(|s| s.running).map(|s| s.cam) {
@@ -2742,6 +2789,43 @@ impl App {
                 && *thickness != text
             {
                 *thickness = text;
+                self.want += 1;
+            }
+        }
+    }
+
+    /// Mesh Section: the cut drawn at its height, with an arrow that moves it.
+    fn section_handle(&mut self, ui: &mut egui::Ui, painter: &egui::Painter, rect: egui::Rect, size: DVec2) {
+        let Some(d) = &self.dialog else { return };
+        let FeatureKind::Sketch { projected, .. } = &d.kind else { return };
+        let Some(ProjectRef::MeshSection { body, offset, .. }) = projected.iter().find(|p| matches!(p, ProjectRef::MeshSection { .. })) else { return };
+        let id = d.edit.unwrap_or(FeatureId(self.doc.next_feature));
+        let Some(sc) = &self.scene else { return };
+        let Ok(val) = sc.params.eval_field(offset, construct_params::Dim::LENGTH) else { return };
+        let (Some(b), Some(sk)) = (sc.body(*body), sc.sketches.get(&id)) else { return };
+        let frame = sk.frame;
+        let (mut low, mut high) = (DVec2::INFINITY, DVec2::NEG_INFINITY);
+        for p in &b.mesh.positions {
+            let q = frame.to_local(DVec3::from(p.map(|v| v as f64)));
+            low = low.min(DVec2::new(q.x, q.y));
+            high = high.max(DVec2::new(q.x, q.y));
+        }
+        if !low.is_finite() {
+            return;
+        }
+        let up = frame.z() * val;
+        let corners = [low, DVec2::new(high.x, low.y), high, DVec2::new(low.x, high.y), low];
+        let outline: Vec<egui::Pos2> = corners.iter().filter_map(|c| self.cam.project(frame.to_world(*c) + up, size)).map(|q| rect.min + egui::vec2(q.x as f32, q.y as f32)).collect();
+        painter.add(egui::Shape::line(outline, egui::Stroke::new(1.5, Color32::from_rgb(242, 153, 51))));
+        let centre = frame.to_world((low + high) / 2.0) + up;
+        if let Some(nv) = self.linear_handle(ui, painter, rect, size, "section", centre, frame.z(), val, Color32::from_rgb(70, 165, 255), true) {
+            let text = format!("{} mm", fmt_step(nv));
+            if let Some(dl) = &mut self.dialog
+                && let FeatureKind::Sketch { projected, .. } = &mut dl.kind
+                && let Some(ProjectRef::MeshSection { offset, .. }) = projected.iter_mut().find(|p| matches!(p, ProjectRef::MeshSection { .. }))
+                && *offset != text
+            {
+                *offset = text;
                 self.want += 1;
             }
         }
@@ -3274,6 +3358,7 @@ impl App {
             FeatureKind::Split { body: b, .. } => *b == body,
             FeatureKind::Scale { bodies, .. } | FeatureKind::Stitch { bodies, .. } => bodies.contains(&body),
             FeatureKind::ReverseNormal { body: b } => *b == body,
+            FeatureKind::MeshEdit { body: b, op: MeshOp::CombineGroups { groups } | MeshOp::DeleteGroups { groups } } => *b == body && group_number(name).is_some_and(|g| groups.contains(&g)),
             _ => false,
         })
     }
@@ -3368,13 +3453,15 @@ impl App {
                             SEL
                         } else if hover_face == Some((bi, fi)) {
                             HOVER
+                        } else if let Some(g) = group_number(&b.face_names[fi]).filter(|_| matches!(b.kind, SceneBodyKind::Mesh)) {
+                            group_colour(g)
                         } else {
                             base
                         }
                     })
                     .collect();
                 let m = &b.mesh;
-                let normals = face_normals(m);
+                let normals = if matches!(b.kind, SceneBodyKind::Mesh) { construct_mesh::groups::corner_normals(&m.positions, &m.indices, 30.0) } else { face_normals(m) };
                 let fin = self.body_finish(b.id);
                 // a study's answer is painted over the whole part
                 let painted = self.sim_paint(b.id, m, &normals);
@@ -4085,6 +4172,21 @@ impl App {
                         changed |= plane_ui(ui, base, &mut d.field);
                         changed |= expr_field(ui, "Offset", offset, sc, Dim::LENGTH);
                     }
+                    FeatureKind::Sketch { plane, projected, .. } if projected.iter().any(|p| matches!(p, ProjectRef::MeshSection { .. })) => {
+                        for p in projected.iter_mut() {
+                            let ProjectRef::MeshSection { body, offset, tolerance } = p else { continue };
+                            field_btn_for(ui, Field::Body, format!("Mesh: {}", body_label(body)), &mut d.field);
+                            if plane_ui(ui, plane, &mut d.field) {
+                                if let Some(o) = sc.and_then(|s| middle_offset(s, *body, plane)) {
+                                    *offset = o;
+                                }
+                                changed = true;
+                            }
+                            changed |= expr_field(ui, "Cut height", offset, sc, Dim::LENGTH);
+                            changed |= expr_field(ui, "Fit within", tolerance, sc, Dim::LENGTH);
+                            ui.label(RichText::new("The outline is drawn on the plane itself. It follows the mesh, and works like any sketch: extrude it, or open it to draw more.").weak().small());
+                        }
+                    }
                     FeatureKind::Sketch { .. }
                     | FeatureKind::ImportStep { .. }
                     | FeatureKind::ImportMesh { .. } => {
@@ -4325,10 +4427,13 @@ impl App {
                             MeshOp::FillHoles => 1,
                             MeshOp::Smooth { .. } => 2,
                             MeshOp::Reduce { .. } => 3,
+                            MeshOp::FaceGroups { .. } => 4,
+                            MeshOp::CombineGroups { .. } => 5,
+                            MeshOp::DeleteGroups { .. } => 6,
                         };
                         let mut pick = cur;
-                        ui.horizontal(|ui| {
-                            for (i, l) in ["Repair", "Fill holes", "Smooth", "Reduce"].iter().enumerate() {
+                        ui.horizontal_wrapped(|ui| {
+                            for (i, l) in ["Repair", "Fill holes", "Smooth", "Reduce", "Face groups", "Combine groups", "Delete groups"].iter().enumerate() {
                                 ui.selectable_value(&mut pick, i, *l);
                             }
                         });
@@ -4337,8 +4442,12 @@ impl App {
                                 0 => MeshOp::Repair,
                                 1 => MeshOp::FillHoles,
                                 2 => MeshOp::Smooth { iterations: "5".into(), factor: "0.5".into() },
-                                _ => MeshOp::Reduce { cell: "1 mm".into() },
+                                3 => MeshOp::Reduce { cell: "1 mm".into() },
+                                4 => MeshOp::FaceGroups { angle: "25 deg".into() },
+                                5 => MeshOp::CombineGroups { groups: vec![] },
+                                _ => MeshOp::DeleteGroups { groups: vec![] },
                             };
+                            d.field = if pick >= 5 { Field::Faces } else { Field::Body };
                             changed = true;
                         }
                         match op {
@@ -4348,6 +4457,16 @@ impl App {
                             }
                             MeshOp::Reduce { cell } => {
                                 changed |= expr_field(ui, "Merge within", cell, sc, Dim::LENGTH);
+                            }
+                            MeshOp::FaceGroups { angle } => {
+                                changed |= expr_field(ui, "Split at edges sharper than", angle, sc, Dim::ANGLE);
+                                if let Some(b) = sc.and_then(|s| s.body(*body)).filter(|b| b.face_names.iter().all(|n| group_number(n).is_some())) {
+                                    ui.label(format!("{} groups", b.face_names.len()));
+                                }
+                            }
+                            MeshOp::CombineGroups { groups } | MeshOp::DeleteGroups { groups } => {
+                                field_btn_for(ui, Field::Faces, format!("Groups: {}", groups.len()), &mut d.field);
+                                ui.label(RichText::new("Click groups on the mesh; click one again to take it out.").weak().small());
                             }
                             _ => {}
                         }
@@ -7485,6 +7604,35 @@ fn pattern_kind_ui(ui: &mut egui::Ui, pk: &mut PatternKind, field: &mut Field, s
     changed
 }
 
+/// The number in a mesh face group's name ("g3").
+fn group_number(name: &str) -> Option<u32> {
+    name.strip_prefix('g')?.parse().ok()
+}
+
+/// A muted colour for a face group, far from those of the groups numbered next to it.
+fn group_colour(g: u32) -> [f32; 3] {
+    let h = (g as f32 * 0.618_034).fract();
+    let c = egui::ecolor::Hsva::new(h, 0.42, 0.72, 1.0).to_rgb();
+    [c[0], c[1], c[2]]
+}
+
+/// Half way through a body from an origin plane, as an offset along the plane's normal.
+fn middle_offset(s: &Scene, body: BodyId, plane: &PlaneRef) -> Option<String> {
+    let n = match plane {
+        PlaneRef::Origin(OriginPlane::XY) => DVec3::Z,
+        PlaneRef::Origin(OriginPlane::XZ) => DVec3::NEG_Y,
+        PlaneRef::Origin(OriginPlane::YZ) => DVec3::X,
+        _ => return None,
+    };
+    let (mut low, mut high) = (f64::INFINITY, f64::NEG_INFINITY);
+    for p in &s.body(body)?.mesh.positions {
+        let d = DVec3::from(p.map(|v| v as f64)).dot(n);
+        low = low.min(d);
+        high = high.max(d);
+    }
+    low.is_finite().then(|| format!("{} mm", fmt_step(((low + high) * 50.0).round() / 100.0)))
+}
+
 /// The triangles a Mesh to B-Rep would convert, when there are enough to warn about.
 fn many_triangles(s: &Scene, kind: &FeatureKind) -> Option<usize> {
     let FeatureKind::MeshToBrep { body, .. } = kind else { return None };
@@ -7524,8 +7672,12 @@ fn clicked_place(f: &FaceRef) -> [String; 3] {
 
 /// A dialog's pick field: click it, then pick in the viewport.
 fn field_btn(ui: &mut egui::Ui, f: Field, label: String, d: &mut Dialog) {
-    if ui.selectable_label(d.field == f, label).on_hover_text("click, then pick in the viewport").clicked() {
-        d.field = f;
+    field_btn_for(ui, f, label, &mut d.field);
+}
+
+fn field_btn_for(ui: &mut egui::Ui, f: Field, label: String, field: &mut Field) {
+    if ui.selectable_label(*field == f, label).on_hover_text("click, then pick in the viewport").clicked() {
+        *field = f;
     }
 }
 
@@ -8618,6 +8770,7 @@ fn caret(p: &egui::Painter, r: egui::Rect) {
 fn feature_icon(k: &FeatureKind) -> &'static str {
     use construct_model::PrimitiveKind as P;
     match k {
+        FeatureKind::Sketch { projected, .. } if projected.iter().any(|p| matches!(p, construct_model::ProjectRef::MeshSection { .. })) => "meshsection",
         FeatureKind::Sketch { .. } => "sketch",
         FeatureKind::Extend { .. } => "extend",
         FeatureKind::SplitFace { .. } => "splitface",
@@ -8644,6 +8797,9 @@ fn feature_icon(k: &FeatureKind) -> &'static str {
         FeatureKind::FeaturePattern { .. } => "featpattern",
         FeatureKind::FeatureMirror { .. } => "featmirror",
         FeatureKind::SurfaceLoft { .. } => "surf_loft",
+        FeatureKind::MeshEdit { op: MeshOp::FaceGroups { .. }, .. } => "facegroups",
+        FeatureKind::MeshEdit { op: MeshOp::CombineGroups { .. }, .. } => "combinegroups",
+        FeatureKind::MeshEdit { op: MeshOp::DeleteGroups { .. }, .. } => "deletegroups",
         FeatureKind::MeshEdit { .. } => "meshedit",
         FeatureKind::SurfaceSweep { .. } => "surf_sweep",
         FeatureKind::Hole { .. } => "hole",

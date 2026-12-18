@@ -216,6 +216,13 @@ pub enum MeshOp {
     Smooth { iterations: String, factor: String },
     /// Fewer triangles by merging vertices on a grid of this size.
     Reduce { cell: String },
+    /// Split the mesh into face groups at edges sharper than this angle.
+    FaceGroups { angle: String },
+    /// Make one group of these (numbered as in their names, g1, g2, ...); it takes the lowest
+    /// number and the others keep theirs.
+    CombineGroups { groups: Vec<u32> },
+    /// Take these groups' triangles out of the mesh, leaving holes.
+    DeleteGroups { groups: Vec<u32> },
 }
 
 /// A component: named bodies that move together (joints and constraints move the whole
@@ -331,6 +338,9 @@ pub enum ProjectRef {
     Edge(EdgeRef),
     /// Every edge bounding the face.
     Face(FaceRef),
+    /// Where a mesh body crosses the plane at `offset` from the sketch's, as lines, arcs and
+    /// circles that pass within `tolerance` of it.
+    MeshSection { body: BodyId, offset: String, tolerance: String },
 }
 
 /// How a construction axis is defined.
@@ -1061,7 +1071,12 @@ impl FeatureKind {
     pub fn expressions(&self) -> Vec<&str> {
         let mut v: Vec<&str> = Vec::new();
         match self {
-            FeatureKind::Sketch { sketch, .. } => {
+            FeatureKind::Sketch { sketch, projected, .. } => {
+                for p in projected {
+                    if let ProjectRef::MeshSection { offset, tolerance, .. } = p {
+                        v.extend([offset.as_str(), tolerance]);
+                    }
+                }
                 v.extend(
                     sketch
                         .constraints
@@ -1194,6 +1209,7 @@ impl FeatureKind {
             }
             FeatureKind::MeshEdit { op: MeshOp::Smooth { iterations, factor }, .. } => v.extend([iterations.as_str(), factor]),
             FeatureKind::MeshEdit { op: MeshOp::Reduce { cell }, .. } => v.push(cell),
+            FeatureKind::MeshEdit { op: MeshOp::FaceGroups { angle }, .. } => v.push(angle),
             FeatureKind::Pattern { kind, .. } | FeatureKind::FeaturePattern { kind, .. } => match kind {
                 PatternKind::Linear { count, spacing, .. } => v.extend([count.as_str(), spacing]),
                 PatternKind::Circular { count, angle, .. } => v.extend([count.as_str(), angle]),
@@ -1209,7 +1225,7 @@ impl FeatureKind {
             | FeatureKind::FeatureMirror { .. }
             | FeatureKind::SurfaceLoft { .. }
             | FeatureKind::SurfaceSweep { .. }
-            | FeatureKind::MeshEdit { op: MeshOp::Repair | MeshOp::FillHoles, .. }
+            | FeatureKind::MeshEdit { op: MeshOp::Repair | MeshOp::FillHoles | MeshOp::CombineGroups { .. } | MeshOp::DeleteGroups { .. }, .. }
             | FeatureKind::ImportStep { .. }
             | FeatureKind::Derive { .. }
             | FeatureKind::MeshToBrep { .. }
@@ -1249,6 +1265,7 @@ impl FeatureKind {
                     d.insert(match r {
                         ProjectRef::Edge(e) => e.body.0,
                         ProjectRef::Face(f) => f.body.0,
+                        ProjectRef::MeshSection { body, .. } => body.0,
                     });
                 }
             }

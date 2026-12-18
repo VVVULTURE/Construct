@@ -38,6 +38,10 @@ Every push to `main` publishes a GitHub Release, versioned `<crate version>.<bui
 * Fillet and Chamfer take a face (all the edges round it). Hole, Sketch, Text and the primitives start where a flat face was clicked.
 * Mesh to B-Rep has no triangle limit any more: over 200,000 triangles it says about how much memory it needs and converts when you press OK. A million triangles took 70 s and 10.7 GB on the development PC. Mass properties of solids with only flat faces are about 9 times faster.
 * View cube: each label is drawn in the plane of its wall, and the cube is a little larger.
+* Face Groups split a mesh into coloured areas at its sharp edges; groups can be selected, combined and deleted.
+* Mesh Section: a sketch where a plane cuts a mesh, as real lines, arcs and circles. Drag the cut up and down; the sketch follows the mesh and extrudes like any other.
+* Move and Scale work on mesh bodies.
+* Meshes are shaded with crisp edges (a flat top used to look hollow).
 * Drag a knob round a ring on the canvas to set a Revolve's angle or a Move's rotation, in whole degrees and past half a turn.
 * Simulation is new: pick Strength, Heat or Collisions and follow numbered steps. Each is marked REQUIRED, done or optional, the Run button lists what is still missing, and faces can be picked before or after the step that uses them. The detail is sized to the part for you.
 * Study results are painted on the part itself with a colour scale, next to a plain answer (holds, close to its limit, fails). Held faces show green, loaded faces red with an arrow. A running study has a Stop button, and a result that no longer matches the design says so.

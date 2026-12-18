@@ -26,6 +26,7 @@ FEATURE_STATUS honest; work at low priority (the user may be gaming).
 - [x] SO-18 Boundary Fill
 - [x] Fillet radius and chamfer distance arrows
 - [x] More canvas handles: shell thickness, revolve angle, Move rotation ring
+- [x] MS-04 face groups and mesh sections
 - [ ] **Every remaining feature in FEATURE_STATUS.md** implemented and verified, one at a time
       (Not started first, then Partially supported gaps).
 

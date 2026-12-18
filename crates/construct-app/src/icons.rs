@@ -473,6 +473,22 @@ pub fn paint(p: &Painter, r: Rect, key: &str) {
             s.dashed((0.30, 0.80), (0.60, 0.50), ORANGE);
             s.dashed((0.50, 0.80), (0.80, 0.50), ORANGE);
         }
+        "facegroups" | "combinegroups" | "deletegroups" => {
+            let v = [(0.10, 0.80), (0.40, 0.16), (0.62, 0.80), (0.90, 0.30)];
+            if key == "deletegroups" {
+                s.closed(&[v[0], v[1], v[2]], INK);
+            } else {
+                s.fill(&[v[0], v[1], v[2]], BLUE);
+            }
+            s.fill(&[v[1], v[3], v[2]], if key == "combinegroups" { BLUE } else { ORANGE });
+        }
+        "meshsection" => {
+            let v = [(0.10, 0.85), (0.50, 0.12), (0.90, 0.85)];
+            for (a, b) in [(0, 1), (1, 2), (2, 0)] {
+                s.thin(&[v[a], v[b]], INK);
+            }
+            s.line(&[(0.02, 0.55), (0.98, 0.55)], ORANGE);
+        }
         "meshedit" | "mesh" => {
             let v = [(0.10, 0.80), (0.40, 0.16), (0.70, 0.80), (0.90, 0.30), (0.50, 0.52)];
             for (a, b) in [(0, 1), (1, 2), (2, 0), (1, 3), (3, 2), (0, 4), (4, 1), (4, 2), (4, 3)] {

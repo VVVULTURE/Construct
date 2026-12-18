@@ -13,8 +13,8 @@ Last updated 2026-12-18, Construct 0.1.0.
 ## Summary
 
 * Partially supported: 62
-* Tested: 56
-* Not started: 44
+* Tested: 57
+* Not started: 43
 * Implemented: 5
 * Unsupported: 2
 
@@ -122,8 +122,8 @@ Last updated 2026-12-18, Construct 0.1.0.
 |---|---|---|---|---|---|
 | MS-01 | Mesh import and insert | 2 | Essential | **Tested** | STL (binary/ASCII), OBJ, 3MF imported as mesh bodies, embedded in the document; size limits on read. |
 | MS-02 | Mesh repair | 3 | Important | **Tested** | Weld, degenerate/duplicate removal, consistent outward orientation, watertightness/component analysis, and hole filling (fan per boundary loop; tested: open cube closes to exactly 1000 mm3 and printable, open sphere cap closes, closed meshes untouched); as a Mesh Edit timeline feature (tested end-to-end from an imported STL). No remeshing. |
-| MS-03 | Mesh edit | 4 | Important | **Partially supported** | Mesh Edit feature: Taubin smoothing (tested: noise spread cut by >70% with volume held within 2%) and vertex-cluster reduction (tested: >3x fewer triangles, bbox within 1.5 mm, volume within 10%). App dialog, MCP. No sculpting, plane cut, or per-face-group edits. |
-| MS-04 | Face groups and mesh sections | 4 | Advanced | **Not started** |  |
+| MS-03 | Mesh edit | 4 | Important | **Partially supported** | Mesh Edit feature: Taubin smoothing (tested: noise spread cut by >70% with volume held within 2%), vertex-cluster reduction (tested: >3x fewer triangles, bbox within 1.5 mm, volume within 10%), and deleting face groups (tested). Mesh bodies can be moved, rotated and scaled (tested). App dialog, MCP. No sculpting or plane cut. |
+| MS-04 | Face groups and mesh sections | 4 | Advanced | **Tested** | Face groups split a mesh at edges sharper than an angle (slivers never bridge two groups); groups are coloured, selectable, combined and deleted, kept through smoothing, and reported gone when an edit rebuilds the mesh. Mesh Section: a parametric sketch of where a plane at a height cuts the mesh, fitted with lines, arcs and circles within a tolerance (tested: a 48-sided rod cut across is one circle of radius 5 and extrudes to pi*250 mm3 within 0.01; a rounded bar gives 4 lines and 4 arcs; polygons stay polygons; open meshes give open chains). App tools, drag arrow for the height (replayed through the app), MCP. Cuts one plane per section; no guided face-group types. |
 | MS-05 | Mesh to B-Rep conversion | 6 | Advanced | **Partially supported** | Mesh to B-Rep (faceted): closed meshes repaired then built as a solid with a flat face per triangle, coplanar faces optionally merged (tested: an L-shaped STL becomes 8 faces / 20 unmerged, exact volume 750, then drilled exactly). App tool, MCP. No prismatic fitting of cylinders/curved surfaces (the 'organic' T-spline route); no triangle limit (a warning above 200k; 1M measured at 70 s and 10.7 GB). |
 | MS-06 | Organic mesh conversion | 7 | Optional | **Not started** |  |
 

@@ -22,6 +22,22 @@ use std::time::Instant;
 pub struct MeshBody {
     pub positions: Vec<[f32; 3]>,
     pub indices: Vec<u32>,
+    /// The face group of each triangle, numbered from 1; empty while the mesh has none.
+    pub groups: Vec<u32>,
+}
+
+impl MeshBody {
+    /// The body moved by `m` (turned the right way out again if `m` mirrors).
+    fn transformed(&self, m: &DMat4) -> MeshBody {
+        let mut out = self.clone();
+        for p in &mut out.positions {
+            *p = m.transform_point3(DVec3::from(p.map(|v| v as f64))).as_vec3().to_array();
+        }
+        if m.determinant() < 0.0 {
+            out.indices.chunks_exact_mut(3).for_each(|t| t.swap(1, 2));
+        }
+        out
+    }
 }
 
 /// Decodes an imported mesh attachment by file name; supplied by the I/O layer.
@@ -429,15 +445,24 @@ impl Engine {
                 ..Default::default()
             };
             bm.normals = vertex_normals(&bm.positions, &bm.indices);
-            bm.tri_face = vec![0; bm.indices.len() / 3];
-            bm.faces = vec![0];
+            // each face group is a face of its own, named by its number
+            let mut face_names = vec!["mesh".to_string()];
+            if m.groups.is_empty() {
+                bm.tri_face = vec![0; bm.indices.len() / 3];
+            } else {
+                let ids: std::collections::BTreeSet<u32> = m.groups.iter().copied().collect();
+                let at: HashMap<u32, u32> = ids.iter().enumerate().map(|(i, g)| (*g, i as u32)).collect();
+                bm.tri_face = m.groups.iter().map(|g| at[g]).collect();
+                face_names = ids.iter().map(|g| format!("g{g}")).collect();
+            }
+            bm.faces = (0..face_names.len() as u32).collect();
             scene.bodies.push(SceneBody {
                 id: *id,
                 name,
                 visible: !doc.hidden_bodies.contains(id),
                 kind: SceneBodyKind::Mesh,
                 mesh: Arc::new(bm),
-                face_names: vec!["mesh".into()],
+                face_names,
                 edge_names: vec![],
                 problems: vec![],
             });
@@ -1164,6 +1189,7 @@ impl Engine {
                 let frame = self.plane_frame(plane, st, status)?;
                 let mut s = sketch.clone();
                 let mut proj = Vec::new();
+                let mut cut = Vec::new();
                 if !projected.is_empty() {
                     let mut edges = Vec::new();
                     for r in projected {
@@ -1172,6 +1198,27 @@ impl Engine {
                             ProjectRef::Face(f) => {
                                 let h = self.face(st, f, status)?;
                                 edges.extend(self.kernel.face_edges(h).map_err(ke)?);
+                            }
+                            ProjectRef::MeshSection { body, offset, tolerance } => {
+                                let m = st.meshes.get(body).ok_or_else(|| format!("{body} is not a mesh body"))?;
+                                let (off, tol) = (Self::len(ev, offset)?, Self::len(ev, tolerance)?);
+                                if tol <= 0.0 {
+                                    return Err("the section's tolerance must be above zero".into());
+                                }
+                                let tm = construct_mesh::TriMesh { positions: m.positions.clone(), indices: m.indices.clone() };
+                                let lines = construct_mesh::groups::section(&tm, frame.origin + frame.z() * off, frame.x, frame.y);
+                                if lines.is_empty() {
+                                    status.warnings.push("the mesh does not reach the cut: change its height or the plane".into());
+                                }
+                                for piece in lines.iter().flat_map(|l| construct_mesh::groups::fit(l, tol)) {
+                                    use construct_mesh::groups::Piece;
+                                    use construct_sketch::import::Proj;
+                                    cut.push(match piece {
+                                        Piece::Line(a, b) => Proj::Line(a, b),
+                                        Piece::Arc(c, r, a, b) => Proj::Arc(c, r, a, b),
+                                        Piece::Circle(c, r) => Proj::Circle(c, r),
+                                    });
+                                }
                             }
                         }
                     }
@@ -1184,8 +1231,10 @@ impl Engine {
                         .map_err(|e| e.to_string())
                 };
                 let report = construct_sketch::solve::solve(&mut s, &eval);
-                if !proj.is_empty() {
-                    construct_sketch::import::add_projected(&mut s, &proj.iter().map(to_proj).collect::<Vec<_>>());
+                let mut items: Vec<_> = proj.iter().map(to_proj).collect();
+                items.append(&mut cut);
+                if !items.is_empty() {
+                    construct_sketch::import::add_projected(&mut s, &items);
                 }
                 match &report.status {
                     construct_sketch::SolveStatus::Conflicting => status
@@ -1641,6 +1690,10 @@ impl Engine {
                 };
                 let m = DMat4::from_translation(d) * DMat4::from_axis_angle(ax, a);
                 for id in bodies {
+                    if let Some(mesh) = st.meshes.get_mut(id) {
+                        *mesh = Arc::new(mesh.transformed(&m));
+                        continue;
+                    }
                     let b = st
                         .bodies
                         .get(id)
@@ -1931,7 +1984,44 @@ impl Engine {
             FeatureKind::MeshEdit { body, op } => {
                 let mb = st.meshes.get(body).ok_or_else(|| format!("{body} is not a mesh body"))?.clone();
                 let tm = construct_mesh::TriMesh { positions: mb.positions.clone(), indices: mb.indices.clone() };
+                // the triangles of the listed groups, each of which must exist
+                let within = |list: &[u32]| -> FResult<Vec<bool>> {
+                    if mb.groups.is_empty() {
+                        return Err("the mesh has no face groups yet: make them first (Mesh Edit > Face groups)".into());
+                    }
+                    if let Some(g) = list.iter().find(|g| !mb.groups.contains(g)) {
+                        return Err(format!("the mesh has no face group g{g}"));
+                    }
+                    Ok(mb.groups.iter().map(|g| list.contains(g)).collect())
+                };
+                let mut groups = vec![];
                 let out = match op {
+                    MeshOp::FaceGroups { angle } => {
+                        let a = Self::ang(ev, angle)?.to_degrees();
+                        if !(a > 0.0 && a < 180.0) {
+                            return Err("the angle must be between 0 and 180 degrees".into());
+                        }
+                        groups = construct_mesh::groups::face_groups(&tm, a);
+                        tm
+                    }
+                    MeshOp::CombineGroups { groups: list } => {
+                        let hit = within(list)?;
+                        let Some(low) = list.iter().min().filter(|_| list.len() > 1) else {
+                            return Err("click two or more face groups to combine".into());
+                        };
+                        groups = mb.groups.iter().zip(hit).map(|(g, h)| if h { *low } else { *g }).collect();
+                        tm
+                    }
+                    MeshOp::DeleteGroups { groups: list } => {
+                        let hit = within(list)?;
+                        if list.is_empty() {
+                            return Err("click the face groups to delete".into());
+                        }
+                        let mut m = tm;
+                        m.indices = m.indices.chunks_exact(3).zip(&hit).filter(|(_, h)| !**h).flat_map(|(t, _)| t.iter().copied()).collect();
+                        groups = mb.groups.iter().zip(&hit).filter(|(_, h)| !**h).map(|(g, _)| *g).collect();
+                        m
+                    }
                     MeshOp::Repair => construct_mesh::repair(&tm),
                     MeshOp::FillHoles => {
                         let (m, n) = construct_mesh::fill_holes(&tm);
@@ -1953,7 +2043,13 @@ impl Engine {
                 if out.indices.is_empty() {
                     return Err("the edit left no triangles".into());
                 }
-                st.meshes.insert(*body, Arc::new(MeshBody { positions: out.positions, indices: out.indices }));
+                // smoothing moves corners and keeps every triangle; the others rebuild the mesh
+                if matches!(op, MeshOp::Smooth { .. }) && out.indices.len() == mb.indices.len() {
+                    groups = mb.groups.clone();
+                } else if groups.is_empty() && !mb.groups.is_empty() {
+                    status.warnings.push("this edit rebuilt the mesh, so its face groups are gone".into());
+                }
+                st.meshes.insert(*body, Arc::new(MeshBody { positions: out.positions, indices: out.indices, groups }));
             }
             FeatureKind::SurfaceLoft { sections, ruled } => {
                 let mut secs = Vec::new();
@@ -2364,6 +2460,10 @@ impl Engine {
                     return Err("no bodies selected".into());
                 }
                 for id in bodies {
+                    if let Some(mesh) = st.meshes.get_mut(id) {
+                        *mesh = Arc::new(mesh.transformed(&m));
+                        continue;
+                    }
                     let b = st.bodies.get(id).ok_or_else(|| format!("body {id} is not available"))?.clone();
                     let out = self.kernel.transform(b.h, &m).map_err(ke)?;
                     let names = self.name(fid, &out, vec![&b.names])?;

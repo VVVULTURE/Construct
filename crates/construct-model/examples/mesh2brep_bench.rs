@@ -37,7 +37,7 @@ fn engine_run(n: usize, merge: bool) {
     let mut e = Engine::new(Box::new(|| Box::new(construct_kernel_ogeom::OgeomSession::new())));
     e.mesh_decoder = Some(|name, _| {
         let (p, t) = ball(name.parse().unwrap());
-        Ok(engine::MeshBody { positions: p.iter().map(|v| v.as_vec3().to_array()).collect(), indices: t.iter().flatten().map(|i| *i as u32).collect() })
+        Ok(engine::MeshBody { positions: p.iter().map(|v| v.as_vec3().to_array()).collect(), indices: t.iter().flatten().map(|i| *i as u32).collect(), groups: vec![] })
     });
     let mut doc = Document::new("bench");
     doc.attachments.insert(n.to_string(), vec![0]);

@@ -566,7 +566,13 @@ fn rename_ident(text: &str, from: &str, to: &str) -> String {
 
 fn for_each_expr_mut(kind: &mut FeatureKind, f: &mut dyn FnMut(&mut String)) {
     match kind {
-        FeatureKind::Sketch { sketch, .. } => {
+        FeatureKind::Sketch { sketch, projected, .. } => {
+            for p in projected.iter_mut() {
+                if let crate::ProjectRef::MeshSection { offset, tolerance, .. } = p {
+                    f(offset);
+                    f(tolerance);
+                }
+            }
             for c in sketch.constraints.iter_mut() {
                 if let Some(t) = c.kind.value_text_mut() {
                     f(t);
@@ -740,6 +746,7 @@ fn for_each_expr_mut(kind: &mut FeatureKind, f: &mut dyn FnMut(&mut String)) {
             f(factor);
         }
         FeatureKind::MeshEdit { op: MeshOp::Reduce { cell }, .. } => f(cell),
+        FeatureKind::MeshEdit { op: MeshOp::FaceGroups { angle }, .. } => f(angle),
         FeatureKind::Pattern { kind, .. } | FeatureKind::FeaturePattern { kind, .. } => match kind {
             PatternKind::Linear { count, spacing, .. } => {
                 f(count);
@@ -761,7 +768,7 @@ fn for_each_expr_mut(kind: &mut FeatureKind, f: &mut dyn FnMut(&mut String)) {
         | FeatureKind::FeatureMirror { .. }
         | FeatureKind::SurfaceLoft { .. }
         | FeatureKind::SurfaceSweep { .. }
-        | FeatureKind::MeshEdit { op: MeshOp::Repair | MeshOp::FillHoles, .. }
+        | FeatureKind::MeshEdit { op: MeshOp::Repair | MeshOp::FillHoles | MeshOp::CombineGroups { .. } | MeshOp::DeleteGroups { .. }, .. }
         | FeatureKind::ImportStep { .. }
         | FeatureKind::Derive { .. }
         | FeatureKind::MeshToBrep { .. }
