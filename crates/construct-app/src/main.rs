@@ -9,6 +9,7 @@ mod home;
 mod icons;
 mod pick;
 mod sketcher;
+mod slicer;
 mod worker;
 mod workspace;
 

@@ -38,6 +38,7 @@ Every push to `main` publishes a GitHub Release, versioned `<crate version>.<bui
 * Fillet and Chamfer take a face (all the edges round it). Hole, Sketch, Text and the primitives start where a flat face was clicked.
 * Mesh to B-Rep has no triangle limit any more: over 200,000 triangles it says about how much memory it needs and converts when you press OK. A million triangles took 70 s and 10.7 GB on the development PC. Mass properties of solids with only flat faces are about 9 times faster.
 * View cube: each label is drawn in the plane of its wall, and the cube is a little larger.
+* Send to slicer: one button in Manufacture opens the part in OrcaSlicer, Bambu Studio, PrusaSlicer, Cura and others found on the computer, or any program you choose.
 * Face Groups split a mesh into coloured areas at its sharp edges; groups can be selected, combined and deleted.
 * Mesh Section: a sketch where a plane cuts a mesh, as real lines, arcs and circles. Drag the cut up and down; the sketch follows the mesh and extrudes like any other.
 * Move and Scale work on mesh bodies.

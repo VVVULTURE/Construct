@@ -172,6 +172,8 @@ pub struct App {
     handle_drag: Option<HandleDrag>,
     /// Canvas handles as last drawn (scripted input targets "handle:KEY").
     handle_rects: std::collections::HashMap<String, egui::Rect>,
+    /// The slicers installed here, once looked for.
+    slicers: Option<Vec<(String, PathBuf)>>,
     /// Command search rows as last drawn (scripted input targets "row:N").
     search_rows: Vec<egui::Rect>,
     confirm: Option<Confirm>,
@@ -353,6 +355,7 @@ impl App {
             waiting: None,
             handle_drag: None,
             handle_rects: Default::default(),
+            slicers: None,
             search_rows: vec![],
             confirm: None,
             last_autosave: Instant::now(),
@@ -673,8 +676,69 @@ impl App {
             path: p,
             format: fmt,
             chord: self.export_chord,
+            open_with: None,
         });
         self.want += 1; // the worker resets its session after export
+    }
+
+    /// The visible solids as a 3MF, opened in the chosen slicer.
+    fn send_to_slicer(&mut self, program: PathBuf) {
+        match crate::slicer::print_file(&self.doc.meta.name) {
+            Err(e) => self.error(e),
+            Ok(path) => {
+                self.info(format!("Sending to {}…", program.file_stem().unwrap_or_default().to_string_lossy()));
+                self.worker.send(Job::Export { doc: Box::new(self.doc.clone()), path, format: ExportFormat::ThreeMf, chord: self.export_chord, open_with: Some(program) });
+                self.want += 1;
+            }
+        }
+    }
+
+    /// The button that sends the print to a slicer, and the choice of which.
+    fn slicer_ui(&mut self, ui: &mut egui::Ui) {
+        // looked for once: it reads folders
+        if self.slicers.is_none() {
+            let mut found = crate::slicer::installed();
+            if let Some(p) = std::env::var_os("CONSTRUCT_SLICER").map(PathBuf::from) {
+                found.insert(0, (p.file_stem().unwrap_or_default().to_string_lossy().into_owned(), p));
+            }
+            self.slicers = Some(found);
+        }
+        let found = self.slicers.clone().unwrap_or_default();
+        let chosen = self.ui_cfg.slicer.clone().filter(|p| p.is_file()).map(|p| (found.iter().find(|f| f.1 == p).map(|f| f.0.clone()).unwrap_or_else(|| p.file_stem().unwrap_or_default().to_string_lossy().into_owned()), p));
+        let now = chosen.or_else(|| found.first().cloned());
+        let any = self.scene.as_ref().is_some_and(|s| s.bodies.iter().any(|b| b.visible));
+        ui.horizontal(|ui| {
+            if let Some((name, program)) = &now {
+                let r = ui.add_enabled(any, egui::Button::new(format!("Send to {name}"))).on_hover_text(format!("Exports the visible bodies as 3MF and opens them in {}", program.display()));
+                self.handle_rects.insert("slicer-send".into(), r.rect);
+                if r.clicked() {
+                    self.send_to_slicer(program.clone());
+                }
+            } else {
+                ui.label("No slicer found.");
+            }
+            ui.menu_button(if now.is_some() { "Change" } else { "Choose…" }, |ui| {
+                let mut pick = None;
+                for (name, program) in &found {
+                    if ui.button(name).on_hover_text(program.display().to_string()).clicked() {
+                        pick = Some(program.clone());
+                    }
+                }
+                if ui.button("Other program…").clicked() {
+                    let mut f = rfd::FileDialog::new().set_title("The slicer's program");
+                    if cfg!(windows) {
+                        f = f.add_filter("Program", &["exe"]);
+                    }
+                    pick = f.pick_file();
+                    ui.close();
+                }
+                if pick.is_some() {
+                    self.ui_cfg.slicer = pick;
+                    self.save_ui();
+                    ui.close();
+                }
+            });
+        });
     }
 
     // ---- tools ------------------------------------------------------------------------------
@@ -5363,6 +5427,7 @@ impl App {
                 self.export(ExportFormat::StlBinary);
             }
         });
+        self.slicer_ui(ui);
         ui.separator();
         ui.strong("Slice (FFF, Marlin G-code)");
         let ps = &mut self.print_settings;

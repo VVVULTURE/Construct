@@ -15,6 +15,8 @@ pub enum Job {
         doc: Box<Document>,
         path: PathBuf,
         format: ExportFormat,
+        /// Open the file in this program once it is written.
+        open_with: Option<std::path::PathBuf>,
         chord: f64,
     },
 }
@@ -88,6 +90,7 @@ fn run(engine: &mut Engine, job: Job, done: &Sender<Done>) {
             path,
             format,
             chord,
+            open_with,
         } => {
             let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(
                 || -> Result<String, String> {
@@ -99,6 +102,10 @@ fn run(engine: &mut Engine, job: Job, done: &Sender<Done>) {
                     let tmp = path.with_extension("construct-export-tmp");
                     std::fs::write(&tmp, &bytes).map_err(|e| format!("{}: {e}", path.display()))?;
                     std::fs::rename(&tmp, &path).map_err(|e| format!("{}: {e}", path.display()))?;
+                    if let Some(program) = &open_with {
+                        crate::slicer::open(program, &path)?;
+                        return Ok(format!("Sent {} to {}", path.display(), program.file_stem().unwrap_or_default().to_string_lossy()));
+                    }
                     Ok(format!(
                         "Exported {} ({} KB)",
                         path.display(),

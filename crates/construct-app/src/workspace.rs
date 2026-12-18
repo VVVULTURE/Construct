@@ -318,6 +318,8 @@ pub struct UiSettings {
     pub sel_priority: u8,
     /// Left-drag on empty space draws a selection window (else it orbits).
     pub window_select: bool,
+    /// The slicer prints are sent to; none: the first one found.
+    pub slicer: Option<std::path::PathBuf>,
 }
 
 impl Default for UiSettings {
@@ -346,6 +348,7 @@ impl Default for UiSettings {
             sel_edges: true,
             sel_priority: 0,
             window_select: true,
+            slicer: None,
         }
     }
 }
