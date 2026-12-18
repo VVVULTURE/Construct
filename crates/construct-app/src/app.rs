@@ -211,6 +211,8 @@ pub enum InputStep {
     Replace(String),
     /// Start a toolbar command by its key, e.g. "extrude".
     Tool(String),
+    /// Turn the wheel where the pointer is, in points (negative: down a panel).
+    Scroll(f32),
     /// Let frames pass.
     Wait(u32),
     /// Let real time pass (milliseconds): clicks further apart than egui's double-click
@@ -8256,6 +8258,11 @@ impl App {
             InputStep::Tool(k) => {
                 self.run_tool(&k);
                 vec![vec![]]
+            }
+            InputStep::Scroll(by) => {
+                let wheel = Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta: egui::vec2(0.0, by), phase: egui::TouchPhase::Move, source: egui::MouseWheelSource::Wheel, modifiers: Modifiers::NONE };
+                // the panel glides to its place over some frames
+                std::iter::once(vec![wheel]).chain((0..30).map(|_| vec![])).collect()
             }
             InputStep::Wait(n) => (0..n).map(|_| vec![]).collect(),
             InputStep::Pause(ms) => {

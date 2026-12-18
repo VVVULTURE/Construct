@@ -294,6 +294,10 @@ impl Server {
                 r
             }
             "run_stress" => {
+                let points: Vec<glam::DVec3> = match a.get("points") {
+                    None | Some(Value::Null) => vec![],
+                    Some(v) => serde_json::from_value::<Vec<[f64; 3]>>(v.clone()).map_err(|e| format!("points: {e}"))?.into_iter().map(glam::DVec3::from_array).collect(),
+                };
                 self.scene();
                 let scene = self.scene.take().unwrap();
                 let mut out = String::new();
@@ -313,7 +317,15 @@ impl Server {
                                 r.max_von_mises,
                                 r.safety_factor,
                                 if r.converged { "" } else { " (not converged)" }
-                            )
+                            );
+                            let (s, d) = (construct_fea::Field::stress(&r), construct_fea::Field::movement(&r));
+                            for p in &points {
+                                let [x, y, z] = p.to_array();
+                                out += &match (s.at(*p), d.at(*p)) {
+                                    (Some(s), Some(d)) => format!("  at {x}, {y}, {z}: {s:.4} MPa, moves {d:.6} mm\n"),
+                                    _ => format!("  at {x}, {y}, {z}: not on the part\n"),
+                                };
+                            }
                         }
                         Err(e) => {
                             err = Some(format!("{}: {e}", st.name));
@@ -375,8 +387,8 @@ fn tools() -> Vec<Value> {
         tool("run_modes", "Lowest natural frequencies (Hz) of the first study's body with its fixed faces.", json!({ "count": { "type": "integer" } }), &[]),
         tool(
             "run_stress",
-            "Run the document's linear static stress studies (set them with a set_studies command: {\"cmd\":\"set_studies\",\"studies\":[{\"name\":\"s\",\"body\":[2,0],\"cell\":\"1 mm\",\"material\":\"Steel\",\"fixed\":[FaceRef],\"loads\":[{\"Force\":{\"faces\":[FaceRef],\"force\":[\"0\",\"0\",\"-100\"]}}]}]}). Units mm, N, MPa.",
-            json!({}),
+            "Run the document's linear static stress studies (set them with a set_studies command: {\"cmd\":\"set_studies\",\"studies\":[{\"name\":\"s\",\"body\":[2,0],\"cell\":\"1 mm\",\"material\":\"Steel\",\"fixed\":[FaceRef],\"loads\":[{\"Force\":{\"faces\":[FaceRef],\"force\":[\"0\",\"0\",\"-100\"]}}]}]}). Units mm, N, MPa. points reads the stress and movement at places on the part.",
+            json!({ "points": { "type": "array", "items": { "type": "array", "items": { "type": "number" } }, "description": "optional places [x, y, z] in mm to read the result at" } }),
             &[],
         ),
     ]
@@ -459,6 +471,27 @@ mod tests {
     }
     fn text(r: &Value) -> &str {
         r["result"]["content"][0]["text"].as_str().unwrap()
+    }
+
+    /// A 10 x 10 bar pulled by 1000 N reads 10 MPa in the middle, and nothing off the part.
+    #[test]
+    fn stress_is_read_at_points() {
+        let mut s = Server::new(crate::engine());
+        let face = |n: &str| json!({ "body": [1, 0], "name": format!("f1:{n}") });
+        let cmds = json!([
+            { "cmd": "add_feature", "name": "Bar", "kind": { "Primitive": { "kind": { "Box": { "x": "100", "y": "10", "z": "10" } }, "plane": { "Origin": "XY" }, "origin": ["0", "0", "0"], "op": "NewBody", "targets": [] } } },
+            { "cmd": "set_studies", "studies": [{ "name": "pull", "body": [1, 0], "cell": "2 mm", "material": "Steel", "fixed": [face("-x")], "loads": [{ "Force": { "faces": [face("+x")], "force": ["1000", "0", "0"] } }] }] }
+        ]);
+        let r = call(&mut s, 1, "apply_commands", json!({ "commands": cmds }));
+        assert_eq!(r["result"]["isError"], false, "{}", text(&r));
+        let r = call(&mut s, 2, "run_stress", json!({ "points": [[50, 5, 10], [50, 5, 90]] }));
+        assert_eq!(r["result"]["isError"], false, "{}", text(&r));
+        let t = text(&r);
+        let line = t.lines().find(|l| l.contains("at 50, 5, 10:")).unwrap_or_else(|| panic!("{t}"));
+        let mpa: f64 = line.split(": ").nth(1).unwrap().split(' ').next().unwrap().parse().unwrap();
+        assert!((mpa - 10.0).abs() < 0.05, "{line}");
+        assert!(t.contains("at 50, 5, 90: not on the part"), "{t}");
+        assert_eq!(call(&mut s, 3, "run_stress", json!({ "points": "middle" }))["result"]["isError"], true);
     }
 
     #[test]

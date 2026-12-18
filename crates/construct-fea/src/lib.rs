@@ -117,6 +117,75 @@ impl Results {
     }
 }
 
+/// Values at the corners of a solver's cells, to read anywhere on the part.
+pub struct Field {
+    pub origin: DVec3,
+    pub cell: f64,
+    pub values: std::collections::HashMap<[i64; 3], f64>,
+    pub low: f64,
+    pub high: f64,
+}
+
+impl Field {
+    /// Each corner takes the mean stress of the cells round it.
+    pub fn stress(r: &Results) -> Field {
+        let mut sums: std::collections::HashMap<[i64; 3], (f64, f64)> = Default::default();
+        for (e, v) in r.elements.iter().zip(&r.von_mises) {
+            for d in 0..8usize {
+                let k = [e[0] + (d & 1), e[1] + ((d >> 1) & 1), e[2] + ((d >> 2) & 1)].map(|x| x as i64);
+                let s = sums.entry(k).or_default();
+                *s = (s.0 + v, s.1 + 1.0);
+            }
+        }
+        Field { origin: r.origin, cell: r.cell, values: sums.into_iter().map(|(k, (s, n))| (k, s / n)).collect(), low: 0.0, high: r.max_von_mises }
+    }
+
+    /// How far each point moves (mm).
+    pub fn movement(r: &Results) -> Field {
+        Field { origin: r.origin, cell: r.cell, values: r.nodes.iter().zip(&r.displacement).map(|(n, d)| (n.map(|x| x as i64), d.length())).collect(), low: 0.0, high: r.max_displacement }
+    }
+
+    pub fn heat(r: &ThermalResults) -> Field {
+        Field { origin: r.origin, cell: r.cell, values: r.nodes.iter().zip(&r.temperature).map(|(n, t)| (n.map(|x| x as i64), *t)).collect(), low: r.min, high: r.max }
+    }
+
+    /// The value at a point: blended from the corners round it that belong to the part, else
+    /// the nearest corner's (the surface of a curved part is not quite on the cells).
+    pub fn at(&self, p: DVec3) -> Option<f64> {
+        let q = (p - self.origin) / self.cell;
+        let b = q.floor();
+        let f = q - b;
+        let base = b.to_array().map(|x| x as i64);
+        let (mut sum, mut weight) = (0.0, 0.0);
+        for d in 0..8i64 {
+            let c = [d & 1, (d >> 1) & 1, (d >> 2) & 1];
+            if let Some(v) = self.values.get(&[base[0] + c[0], base[1] + c[1], base[2] + c[2]]) {
+                let w: f64 = (0..3).map(|i| if c[i] == 1 { f[i] } else { 1.0 - f[i] }).product();
+                sum += v * w;
+                weight += w;
+            }
+        }
+        if weight > 1e-6 {
+            return Some(sum / weight);
+        }
+        let mut best: Option<(f64, f64)> = None;
+        for i in -2..=3 {
+            for j in -2..=3 {
+                for k in -2..=3 {
+                    let c = [base[0] + i, base[1] + j, base[2] + k];
+                    if let Some(v) = self.values.get(&c) {
+                        let far = (DVec3::from_array(c.map(|x| x as f64)) - q).length_squared();
+                        if best.is_none_or(|x| far < x.0) {
+                            best = Some((far, *v));
+                        }
+                    }
+                }
+            }
+        }
+        best.map(|b| b.1)
+    }
+}
+
 // --------------------------------------------------------------------- element
 
 /// Corner signs of the 8 nodes in (ξ, η, ζ).
@@ -1793,6 +1862,34 @@ mod tests {
         st.temperature = Some(tr.field(20.0));
         let r2 = solve(&bar(100.0, 10.0, 10.0), &st).unwrap();
         assert!((r2.max_von_mises - r.max_von_mises).abs() < 1e-6 * r.max_von_mises);
+    }
+
+    /// Readings at points against the theory for a pulled bar and a wall with two temperatures.
+    #[test]
+    fn fields_read_the_result_at_a_point() {
+        let m = Material::STEEL;
+        let mut st = Study::new(m, 2.0);
+        st.fixed.push(end(0.0, 10.0, 10.0));
+        st.loads.push(Load::Force { patch: end(100.0, 10.0, 10.0), force: DVec3::new(1000.0, 0.0, 0.0) });
+        let r = solve(&bar(100.0, 10.0, 10.0), &st).unwrap();
+        // F/A = 10 MPa away from the ends, on the surface and inside, on and between corners
+        let (s, d) = (Field::stress(&r), Field::movement(&r));
+        for p in [DVec3::new(50.0, 5.0, 10.0), DVec3::new(51.3, 4.1, 3.7)] {
+            assert!((s.at(p).unwrap() - 10.0).abs() < 0.05, "{:?}", s.at(p));
+        }
+        // the stretch between two points is σ/E times their distance
+        let stretch = d.at(DVec3::new(81.0, 5.0, 5.0)).unwrap() - d.at(DVec3::new(41.0, 5.0, 5.0)).unwrap();
+        let want = 10.0 / m.youngs * 40.0;
+        assert!((stretch - want).abs() / want < 0.01, "{stretch} vs {want}");
+        assert_eq!(d.high, r.max_displacement);
+        // far from the part there is nothing to read
+        assert!(s.at(DVec3::new(50.0, 5.0, 60.0)).is_none());
+
+        let mut ts = ThermalStudy::new(m, 2.0);
+        ts.loads.push(ThermalLoad::Temperature { patch: end(0.0, 10.0, 10.0), celsius: 20.0 });
+        ts.loads.push(ThermalLoad::Temperature { patch: end(100.0, 10.0, 10.0), celsius: 120.0 });
+        let h = Field::heat(&thermal(&bar(100.0, 10.0, 10.0), &ts).unwrap());
+        assert!((h.at(DVec3::new(33.0, 2.5, 10.0)).unwrap() - 53.0).abs() < 1e-3);
     }
 
     #[test]

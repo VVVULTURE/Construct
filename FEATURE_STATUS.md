@@ -225,7 +225,7 @@ Last updated 2026-12-18, Construct 0.1.0.
 | SI-10 | Shape optimization | 7 | Optional | **Partially supported** | Topology (shape) optimisation: minimum-compliance SIMP on the voxel FEA mesh with a sensitivity filter and optimality-criteria update, supports and loaded faces kept solid, thresholded shape out as a closed voxel STL (tested: 60x20 cantilever at 50% volume converges to a Michell truss; volume held to 1%; its solid design is 4.6x stiffer than a plain beam of the same mass). CLI stress --optimize, MCP run_topology. No manufacturing constraints (symmetry, overhang, milling), no smooth surface output, single load case. |
 | SI-11 | Injection molding | 7 | Optional | **Not started** |  |
 | SI-12 | Electronics cooling | 7 | Optional | **Not started** |  |
-| SI-13 | Results, probes, comparison, reports | 6 | Advanced | **Partially supported** | Max displacement, max von Mises, safety factor, per-element stress tensors; coloured surface overlay in the app. No probes, comparison or reports. |
+| SI-13 | Results, probes, comparison, reports | 6 | Advanced | **Partially supported** | Stress or movement, or temperature, painted on the part with a scale; values read at clicked points (tested against F/A, sigma/E and linear conduction; also MCP run_stress points); the last 6 stress runs compared side by side, shown again, and checked against another detail for settling (5%); report saved as a web page (names escaped, tested). Checked in the app by scripted clicks. Not done: animation, bent shape, a picture in the report, several views at once; runs and points are not saved with the design. |
 | SI-14 | Ansys hand-off | 7 | Optional | **Not started** |  |
 
 ## Generative design

@@ -29,6 +29,7 @@ FEATURE_STATUS honest; work at low priority (the user may be gaming).
 - [x] MS-04 face groups and mesh sections
 - [x] AM-02 send to an installed slicer
 - [x] AS-05 joints that stop at contact
+- [x] SI-13 result points, comparing runs, reports (left: animation, a picture in the report)
 - [ ] **Every remaining feature in FEATURE_STATUS.md** implemented and verified, one at a time
       (Not started first, then Partially supported gaps).
 

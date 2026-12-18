@@ -8,6 +8,7 @@ mod gpu;
 mod home;
 mod icons;
 mod pick;
+mod report;
 mod sketcher;
 mod slicer;
 mod worker;
