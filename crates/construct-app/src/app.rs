@@ -177,6 +177,8 @@ pub struct App {
     /// Command search rows as last drawn (scripted input targets "row:N").
     search_rows: Vec<egui::Rect>,
     confirm: Option<Confirm>,
+    /// The version history window, when open.
+    pub(crate) versions: Option<crate::versions::Versions>,
     last_autosave: Instant,
     export_chord: f64,
     allow_close: bool,
@@ -360,6 +362,7 @@ impl App {
             slicers: None,
             search_rows: vec![],
             confirm: None,
+            versions: None,
             last_autosave: Instant::now(),
             export_chord: 0.01,
             allow_close: false,
@@ -387,10 +390,10 @@ impl App {
             .unwrap_or(PALETTE[index % PALETTE.len()])
     }
 
-    fn info(&mut self, m: impl Into<String>) {
+    pub(crate) fn info(&mut self, m: impl Into<String>) {
         self.log.push((m.into(), false));
     }
-    fn error(&mut self, m: impl Into<String>) {
+    pub(crate) fn error(&mut self, m: impl Into<String>) {
         self.log.push((m.into(), true));
     }
 
@@ -526,6 +529,7 @@ impl App {
         self.dialog = None;
         self.sketch = None;
         self.reset_sim();
+        self.versions = None;
         self.waiting = None;
         self.fitted = false;
         self.want += 1;
@@ -543,8 +547,31 @@ impl App {
         }
     }
 
+    /// The file the design is saved in.
+    pub(crate) fn file(&self) -> Option<PathBuf> {
+        self.path.clone()
+    }
+
+    /// Where a window's buttons are, for scripted input.
+    pub(crate) fn mark_handles(&mut self, marks: Vec<(String, egui::Rect)>) {
+        self.handle_rects.extend(marks);
+    }
+
+    /// Puts an earlier version on screen as an unsaved change of the same file.
+    pub(crate) fn open_version(&mut self, id: u32, d: Document) {
+        self.guard(move |a| {
+            let p = a.path.clone();
+            a.reset_doc(d, p);
+            a.saved_revision = u64::MAX;
+            a.info(format!("Version {id} is on screen. Save to make it the newest version."));
+        });
+    }
+
     fn save_to(&mut self, p: PathBuf) -> bool {
-        match construct_io::save(&self.doc, &p) {
+        // a design saved over another one does not take on its versions
+        let same = self.path.as_ref() == Some(&p);
+        let saved = if same || !p.exists() { construct_io::save(&self.doc, &p) } else { construct_io::save_fresh(&self.doc, &p) };
+        match saved {
             Ok(_) => {
                 self.saved_revision = self.hist.revision;
                 self.info(format!("Saved {}", p.display()));
@@ -556,6 +583,9 @@ impl App {
                     self.home_ui.thumb_from_meshes(&p, setup);
                 }
                 self.path = Some(p);
+                if self.versions.is_some() {
+                    self.open_versions();
+                }
                 true
             }
             Err(e) => {
@@ -597,7 +627,7 @@ impl App {
                 .map(|c| if c.is_alphanumeric() { c } else { '_' })
                 .collect();
             let p = dir.join(format!("{name}.recovery.construct"));
-            if construct_io::save(&self.doc, &p).is_ok() {
+            if construct_io::save_fresh(&self.doc, &p).is_ok() {
                 self.log
                     .push((format!("Recovery copy written to {}", p.display()), false));
             }
@@ -6490,6 +6520,7 @@ impl App {
                 self.measure.clear();
             }
             "params" => self.show_params = !self.show_params,
+            "versions" => self.open_versions(),
             "zebra" | "draftana" | "curvana" => self.toggle_analysis(k),
             "import" => self.import(),
             "derive" => self.derive_from_file(),
@@ -7324,6 +7355,10 @@ impl App {
                     ui.close();
                     self.save(true);
                 }
+                if ui.add_enabled(self.path.is_some(), egui::Button::new("Version history…")).on_hover_text("every save keeps a version: look at them, name them, bring one back").clicked() {
+                    ui.close();
+                    self.open_versions();
+                }
                 ui.separator();
                 if ui.button("Import STEP / IGES / STL / OBJ / 3MF…").clicked() {
                     ui.close();
@@ -8072,6 +8107,9 @@ impl eframe::App for App {
         }
         if self.confirm_bake {
             self.bake_window(&ctx);
+        }
+        if self.versions.is_some() {
+            self.versions_window(&ctx);
         }
         if self.customize {
             self.customize_window(&ctx);

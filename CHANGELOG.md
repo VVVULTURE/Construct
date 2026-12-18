@@ -38,6 +38,7 @@ Every push to `main` publishes a GitHub Release, versioned `<crate version>.<bui
 * Fillet and Chamfer take a face (all the edges round it). Hole, Sketch, Text and the primitives start where a flat face was clicked.
 * Mesh to B-Rep has no triangle limit any more: over 200,000 triangles it says about how much memory it needs and converts when you press OK. A million triangles took 70 s and 10.7 GB on the development PC. Mass properties of solids with only flat faces are about 9 times faster.
 * View cube: each label is drawn in the plane of its wall, and the cube is a little larger.
+* Version history (File menu): every save keeps a version inside the design file. See what changed in each, name milestones, bring one back, or remove them before passing the file on. Also `construct versions` and `construct restore`.
 * Simulation results: click the part to read the value there, see stress or movement, compare runs and be told whether the numbers have settled, and save a report.
 * Joints can stop where the moving body first touches another one, and say which and where.
 * Send to slicer: one button in Manufacture opens the part in OrcaSlicer, Bambu Studio, PrusaSlicer, Cura and others found on the computer, or any program you choose.

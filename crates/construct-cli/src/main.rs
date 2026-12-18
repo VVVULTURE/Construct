@@ -15,6 +15,8 @@ construct — headless Construct
 USAGE:
   construct new <file.construct> [--name NAME]
   construct info <file.construct> [--faces]
+  construct versions <file.construct> [--name N NAME] [--clear]   list the versions kept, name one, or keep only the newest
+  construct restore <file.construct> <N> <out.construct>   write version N to a new file
   construct check <file.construct> [--overhang DEG]   exit 1 if any feature fails
   construct set <file.construct> NAME=EXPR...          set parameters, recompute, save
   construct run <file.construct> <script.json> [-o OUT] [--input NAME=VALUE]...   apply a JSON command list or add-in
@@ -1224,6 +1226,45 @@ fn main() -> ExitCode {
             });
             save(&Document::new(&name), p)?;
             println!("created {p}");
+            Ok(ExitCode::SUCCESS)
+        }
+        "versions" => {
+            use construct_io::versions;
+            let p = Path::new(args.get(1).ok_or("missing file")?);
+            let v = if let Some(i) = args.iter().position(|a| a == "--name") {
+                let id = args.get(i + 1).and_then(|n| n.parse().ok()).ok_or("--name needs a version number and a name")?;
+                versions::name(p, id, args.get(i + 2).ok_or("--name needs a version number and a name")?)
+            } else if args.iter().any(|a| a == "--clear") {
+                versions::clear(p)
+            } else {
+                versions::list(p)
+            }
+            .map_err(|e| format!("{}: {e}", p.display()))?;
+            let mut before: Option<Document> = None;
+            for x in &v {
+                println!("{:>4}  {}  {}", x.id, versions::date(x.saved), x.name);
+                let d = x.design().map_err(|e| e.to_string())?;
+                for l in before.iter().flat_map(|b| versions::changes(b, &d)) {
+                    println!("        {l}");
+                }
+                before = Some(d);
+            }
+            if v.is_empty() {
+                println!("no versions kept yet: each save adds one");
+            }
+            Ok(ExitCode::SUCCESS)
+        }
+        "restore" => {
+            let p = args.get(1).ok_or("missing file")?;
+            let id: u32 = args.get(2).and_then(|n| n.parse().ok()).ok_or("missing version number")?;
+            let out = args.get(3).ok_or("missing output file")?;
+            if Path::new(out).exists() {
+                return Err(format!("{out} already exists; refusing to overwrite"));
+            }
+            let v = construct_io::versions::list(Path::new(p)).map_err(|e| format!("{p}: {e}"))?;
+            let v = v.iter().find(|v| v.id == id).ok_or_else(|| format!("{p} has no version {id}"))?;
+            save(&v.design().map_err(|e| e.to_string())?, out)?;
+            println!("version {id} written to {out}");
             Ok(ExitCode::SUCCESS)
         }
         "info" | "check" => {

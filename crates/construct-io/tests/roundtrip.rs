@@ -121,6 +121,79 @@ fn save_load_is_lossless_atomic_and_keeps_backup() {
 }
 
 #[test]
+fn every_save_keeps_a_version_that_can_be_brought_back() {
+    use construct_io::versions;
+    let d = tmpdir("versions");
+    let p = d.join("part.construct");
+    // a file written before versions existed
+    let mut doc = holed_box();
+    let big: Vec<u8> = (0..200_000u32).flat_map(|i| i.wrapping_mul(2_654_435_761).to_le_bytes()).collect();
+    doc.attachments.insert("scan.stl".into(), big);
+    std::fs::write(&p, to_bytes(&doc).unwrap()).unwrap();
+    assert!(versions::list(&p).unwrap().is_empty());
+    let first = doc.clone();
+    let size = std::fs::metadata(&p).unwrap().len();
+    doc.meta.description = "two".into();
+    doc.features[0].name = "Base".into();
+    save(&doc, &p).unwrap();
+    // saving the same design again adds nothing
+    save(&doc, &p).unwrap();
+    let second = doc.clone();
+    doc.attachments.clear();
+    doc.features.pop();
+    save(&doc, &p).unwrap();
+    let v = versions::list(&p).unwrap();
+    assert_eq!(v.iter().map(|x| x.id).collect::<Vec<_>>(), [1, 2, 3]);
+    for (v, d) in v.iter().zip([&first, &second, &doc]) {
+        let got = v.design().unwrap();
+        assert_eq!((&got, &got.attachments), (d, &d.attachments));
+    }
+    assert_eq!(load(&p).unwrap(), doc);
+    // the embedded file two versions share is stored once
+    assert!(std::fs::metadata(&p).unwrap().len() < size + 20_000);
+    // the old design still builds
+    assert!((solid_volume(&engine().recompute(&v[0].design().unwrap())) - (9000.0 - PI * 250.0)).abs() < 1e-6);
+    let c = versions::changes(&first, &second);
+    assert!(c.iter().any(|l| l.starts_with("Renamed ") && l.ends_with(" to Base")), "{c:?}");
+    assert!(versions::changes(&second, &doc).iter().any(|l| l.starts_with("Deleted ")));
+    assert!(versions::changes(&doc, &doc).is_empty());
+    // a milestone, then only the newest
+    assert_eq!(versions::name(&p, 2, " Sent to print ").unwrap()[1].name, "Sent to print");
+    assert!(versions::name(&p, 9, "x").is_err());
+    assert_eq!(versions::list(&p).unwrap()[1].name, "Sent to print");
+    assert_eq!(load(&p).unwrap(), doc);
+    assert_eq!(versions::clear(&p).unwrap().len(), 1);
+    assert_eq!((versions::list(&p).unwrap()[0].id, load(&p).unwrap()), (3, doc.clone()));
+    // a recovery copy carries none
+    let r = d.join("r.construct");
+    construct_io::save_fresh(&doc, &r).unwrap();
+    assert!(versions::list(&r).unwrap().is_empty());
+}
+
+#[test]
+fn a_damaged_history_never_stops_a_save_or_gets_lost() {
+    use construct_io::versions;
+    use std::io::Write;
+    let d = tmpdir("bad-history");
+    let p = d.join("part.construct");
+    let doc = holed_box();
+    for bad in [r#"not json"#, r#"[{"id":1,"saved":0,"document":"history/7"}]"#, r#"[{"id":1,"saved":0,"document":"document.json","files":{"../x":"document.json"}}]"#, r#"[{"id":2,"saved":0,"document":"document.json"},{"id":2,"saved":0,"document":"document.json"}]"#] {
+        let mut z = zip::ZipWriter::new_append(std::io::Cursor::new(to_bytes(&doc).unwrap())).unwrap();
+        z.start_file("history.json", zip::write::SimpleFileOptions::default()).unwrap();
+        z.write_all(bad.as_bytes()).unwrap();
+        let bytes = z.finish().unwrap().into_inner();
+        std::fs::write(&p, &bytes).unwrap();
+        // the design opens all the same
+        assert_eq!(load(&p).unwrap(), doc);
+        assert!(versions::list(&p).is_err(), "{bad}");
+        save(&doc, &p).unwrap();
+        assert_eq!(versions::list(&p).unwrap().len(), 1);
+        let whole = (1..9).map(|n| d.join(format!("part.construct.history-{n}.bak"))).take_while(|p| p.exists()).last().unwrap();
+        assert_eq!(std::fs::read(whole).unwrap(), bytes);
+    }
+}
+
+#[test]
 fn hostile_archives_are_refused() {
     assert!(from_bytes(b"not a zip").is_err());
     // a zip with an attachment name that tries to escape

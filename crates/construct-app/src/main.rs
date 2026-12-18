@@ -10,6 +10,7 @@ mod icons;
 mod pick;
 mod report;
 mod sketcher;
+mod versions;
 mod slicer;
 mod worker;
 mod workspace;

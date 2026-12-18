@@ -6,6 +6,7 @@
 //! manifest.json        format name, version, writer, attachment list
 //! document.json        the Document (parameters, sketches, timeline, …) as JSON
 //! attachments/<name>   embedded imports, byte for byte
+//! history.json         earlier versions (see `versions`), their content in history/<n>
 //! ```
 //!
 //! It holds no geometry: opening a file replays the timeline. Saving is atomic: the archive
@@ -16,6 +17,7 @@
 
 pub mod addin;
 pub mod threemf;
+pub mod versions;
 
 use std::collections::BTreeMap;
 use construct_mesh::TriMesh;
@@ -71,6 +73,11 @@ fn fmt_err(s: impl Into<String>) -> IoError {
 
 /// Serialises a document to archive bytes.
 pub fn to_bytes(doc: &Document) -> Result<Vec<u8>, IoError> {
+    archive(doc, &[])
+}
+
+fn archive(doc: &Document, versions: &[versions::Version]) -> Result<Vec<u8>, IoError> {
+    let json = doc.to_json();
     let mut buf = std::io::Cursor::new(Vec::new());
     {
         let mut z = zip::ZipWriter::new(&mut buf);
@@ -85,11 +92,12 @@ pub fn to_bytes(doc: &Document) -> Result<Vec<u8>, IoError> {
         z.start_file("manifest.json", opts)?;
         z.write_all(serde_json::to_string_pretty(&manifest).unwrap().as_bytes())?;
         z.start_file("document.json", opts)?;
-        z.write_all(doc.to_json().as_bytes())?;
+        z.write_all(json.as_bytes())?;
         for (name, bytes) in &doc.attachments {
             z.start_file(format!("attachments/{name}"), opts)?;
             z.write_all(bytes)?;
         }
+        versions::write(&mut z, doc, &json, versions)?;
         z.finish()?;
     }
     Ok(buf.into_inner())
@@ -159,42 +167,70 @@ pub fn load(path: &Path) -> Result<Document, IoError> {
     from_bytes(&bytes)
 }
 
-/// Saves atomically, keeping the previous version as `.bak`. Returns the backup path if one
-/// was made.
+/// Saves atomically, keeping the previous file as `.bak` and adding the design to the versions
+/// kept in the file. Returns the backup path if one was made.
 pub fn save(doc: &Document, path: &Path) -> Result<Option<PathBuf>, IoError> {
-    let bytes = to_bytes(doc)?;
+    let old = std::fs::read(path).ok();
+    let secs = |t: std::time::SystemTime| t.duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+    let old_time = std::fs::metadata(path).and_then(|m| m.modified()).map_or(0, secs);
+    let versions = match versions::after_save(old.as_deref(), old_time, doc, &doc.to_json(), secs(std::time::SystemTime::now())) {
+        Ok(v) => v,
+        // a damaged history cannot be carried on: the file holding it is kept whole
+        Err(_) => {
+            let name = path.file_name().unwrap_or_default().to_string_lossy();
+            let free = (1..).map(|n| path.with_file_name(format!("{name}.history-{n}.bak"))).find(|p| !p.exists()).expect("some number is free");
+            std::fs::copy(path, free)?;
+            versions::after_save(None, 0, doc, &doc.to_json(), secs(std::time::SystemTime::now()))?
+        }
+    };
+    save_with(doc, path, &versions)
+}
+
+/// Saves without any earlier versions, for a new file or a recovery copy.
+pub fn save_fresh(doc: &Document, path: &Path) -> Result<Option<PathBuf>, IoError> {
+    save_with(doc, path, &[])
+}
+
+fn save_with(doc: &Document, path: &Path, versions: &[versions::Version]) -> Result<Option<PathBuf>, IoError> {
+    let bytes = archive(doc, versions)?;
     // Verify before touching anything on disk.
-    let check = from_bytes(&bytes)?;
-    if check.to_json() != doc.to_json() || check.attachments != doc.attachments {
+    check(&bytes, doc, versions)?;
+    let mut backup = None;
+    if path.exists() {
+        let file = path.file_name().ok_or_else(|| fmt_err("no file name"))?.to_string_lossy();
+        let bak = path.with_file_name(format!("{file}.bak"));
+        std::fs::copy(path, &bak)?;
+        backup = Some(bak);
+    }
+    replace_file(path, &bytes)?;
+    Ok(backup)
+}
+
+fn check(bytes: &[u8], doc: &Document, versions: &[versions::Version]) -> Result<(), IoError> {
+    let read = from_bytes(bytes)?;
+    if read.to_json() != doc.to_json() || read.attachments != doc.attachments || versions::from_archive(bytes)? != versions {
         return Err(fmt_err(
             "internal error: the saved archive does not read back identically; nothing was written",
         ));
     }
-    let dir = path
-        .parent()
-        .filter(|p| !p.as_os_str().is_empty())
-        .unwrap_or(Path::new("."));
-    let file = path
-        .file_name()
-        .ok_or_else(|| fmt_err("no file name"))?
-        .to_string_lossy()
-        .to_string();
-    let tmp = dir.join(format!(".{file}.tmp-{}", std::process::id()));
-    {
+    Ok(())
+}
+
+/// Writes a file in one step, so a failure leaves the old one as it was.
+fn replace_file(path: &Path, bytes: &[u8]) -> Result<(), IoError> {
+    let file = path.file_name().ok_or_else(|| fmt_err("no file name"))?.to_string_lossy();
+    let tmp = path.with_file_name(format!(".{file}.tmp-{}", std::process::id()));
+    let written = (|| {
         let mut f = std::fs::File::create(&tmp)?;
-        f.write_all(&bytes)?;
+        f.write_all(bytes)?;
         f.sync_all()?;
-    }
-    let mut backup = None;
-    if path.exists() {
-        let bak = dir.join(format!("{file}.bak"));
-        std::fs::copy(path, &bak)?;
-        backup = Some(bak);
-    }
-    std::fs::rename(&tmp, path).inspect_err(|_| {
+        drop(f);
+        std::fs::rename(&tmp, path)
+    })();
+    written.inspect_err(|_| {
         let _ = std::fs::remove_file(&tmp);
     })?;
-    Ok(backup)
+    Ok(())
 }
 
 // ---- meshes ------------------------------------------------------------------------------

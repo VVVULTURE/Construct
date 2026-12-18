@@ -12,8 +12,8 @@ Last updated 2026-12-18, Construct 0.1.0.
 
 ## Summary
 
-* Partially supported: 61
-* Tested: 59
+* Tested: 60
+* Partially supported: 60
 * Not started: 42
 * Implemented: 5
 * Unsupported: 2
@@ -265,7 +265,7 @@ Last updated 2026-12-18, Construct 0.1.0.
 | ID | Feature | Research stage | Priority | Status | Notes |
 |---|---|---|---|---|---|
 | DM-01 | Hubs, projects, folders, cloud documents | 7 | Important | **Unsupported** | Local-first: no hosted hubs. Files work with any sync tool. A local Home page stands in for Fusion's data panel: recent designs as cards with a rendered thumbnail (drawn in the background, cached beside the settings and redrawn when the file is newer), name and last use, search, double-click to open (unsaved-changes guard), right-click Open / Open containing folder / Copy path / Duplicate (never replaces a file) / Rename (refuses taken, invalid and reserved names) / Remove from list (the file is untouched), shown at start when no file is given. Tested: unit tests for the list, file actions and thumbnails, and real input replayed through the app (open, duplicate, remove, refused and accepted rename, save refreshing the thumbnail, Home button, search). Open containing folder and Copy path were not clicked in tests (they would open Explorer and replace the clipboard on the test machine). |
-| DM-02 | Versions, milestones, history | 4 | Essential | **Partially supported** | In-session undo history and `.bak` on save. No stored versions or milestones. |
+| DM-02 | Versions, milestones, history | 4 | Essential | **Tested** | Every save adds a version inside the .construct file (shared content stored once, the last 50 and all named ones kept, 256 MB limit); File > Version history lists them with what changed, names milestones, opens one as an unsaved change, or removes the earlier ones; CLI versions and restore. Tested: exact round trip with embedded files, a file from before versions, a damaged history (the old file is kept whole), thinning, dates; the window by scripted clicks. Local only: no branches, no cloud; versions are compared as a list of changes, not side by side. |
 | DM-03 | Sharing, roles, comments | 7 | Optional | **Not started** |  |
 | DM-04 | Reservation and collaborative editing | 7 | Optional | **Not started** |  |
 | DM-05 | Offline cache | 1 | Critical | **Implemented** | Everything is local and offline; there is no online dependency to cache. |
