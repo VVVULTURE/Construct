@@ -280,7 +280,7 @@ pub fn default_bar(space: Space) -> &'static [&'static str] {
 }
 
 /// The user's choices, saved between sessions.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct UiSettings {
     pub space: Space,
@@ -320,6 +320,18 @@ pub struct UiSettings {
     pub window_select: bool,
     /// The slicer prints are sent to; none: the first one found.
     pub slicer: Option<std::path::PathBuf>,
+    /// Middle-drag pans and Shift+middle orbits, as in Fusion (else the other way round).
+    pub middle_pans: bool,
+    /// Turning the wheel away zooms out.
+    pub zoom_reversed: bool,
+    /// How far one turn of the wheel zooms; 1 is usual.
+    pub zoom_speed: f32,
+    /// The size of text and controls; 1 is usual.
+    pub scale: f32,
+    /// The unit a new design starts in.
+    pub new_units: construct_params::LengthUnit,
+    /// Minutes between recovery copies of unsaved work.
+    pub recovery_minutes: u32,
 }
 
 impl Default for UiSettings {
@@ -349,6 +361,12 @@ impl Default for UiSettings {
             sel_priority: 0,
             window_select: true,
             slicer: None,
+            middle_pans: false,
+            zoom_reversed: false,
+            zoom_speed: 1.0,
+            scale: 1.0,
+            new_units: Default::default(),
+            recovery_minutes: 2,
         }
     }
 }
@@ -370,6 +388,39 @@ impl UiSettings {
             .and_then(|p| std::fs::read(p).ok())
             .and_then(|b| serde_json::from_slice(&b).ok())
             .unwrap_or_default()
+    }
+
+    /// How much bigger or smaller a wheel turn makes the view's width.
+    pub fn zoom_by(&self, scroll: f32) -> f64 {
+        let speed = if self.zoom_speed.is_finite() { self.zoom_speed.clamp(0.1, 5.0) } else { 1.0 };
+        let way = if self.zoom_reversed { 1.0 } else { -1.0 };
+        (way * scroll as f64 * 0.0015 * speed as f64).exp()
+    }
+
+    /// The scale as set, held to what stays usable.
+    pub fn safe_scale(&self) -> f32 {
+        if self.scale.is_finite() { self.scale.clamp(0.75, 2.0) } else { 1.0 }
+    }
+
+    /// The preferences window's settings as they come; toolbars and the rest stay.
+    pub fn reset_prefs(&mut self) {
+        let d = Self::default();
+        *self = UiSettings {
+            middle_pans: d.middle_pans,
+            zoom_reversed: d.zoom_reversed,
+            zoom_speed: d.zoom_speed,
+            scale: d.scale,
+            background: d.background,
+            new_units: d.new_units,
+            recovery_minutes: d.recovery_minutes,
+            slicer: d.slicer,
+            ..std::mem::take(self)
+        };
+    }
+
+    /// A new, empty design in the chosen unit.
+    pub fn new_design(&self) -> construct_model::Document {
+        construct_model::Document { units: self.new_units, ..construct_model::Document::new("Untitled") }
     }
 
     pub fn save(&self) -> Result<(), String> {
@@ -429,6 +480,25 @@ impl UiSettings {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn preferences_reset_alone_and_hold_bad_values() {
+        let mut s = UiSettings { middle_pans: true, scale: 1.5, new_units: construct_params::LengthUnit::Inch, zoom_reversed: true, ..Default::default() };
+        s.set_on_bar(Space::Design, "web", true);
+        assert_eq!(s.new_design().units, construct_params::LengthUnit::Inch);
+        assert!(s.zoom_by(100.0) > 1.0);
+        let bar = s.bar(Space::Design);
+        s.reset_prefs();
+        assert_eq!((s.middle_pans, s.scale, s.bar(Space::Design)), (false, 1.0, bar));
+        assert!(s.zoom_by(100.0) < 1.0);
+        // a settings file edited by hand
+        (s.scale, s.zoom_speed) = (90.0, f32::NAN);
+        assert_eq!((s.safe_scale(), s.zoom_by(0.0)), (2.0, 1.0));
+        assert!(s.zoom_by(100.0).is_finite());
+        // an older file without these settings
+        let old: UiSettings = serde_json::from_str("{\"background\":1}").unwrap();
+        assert_eq!((old.background, old.recovery_minutes, old.scale), (1, 2, 1.0));
+    }
 
     /// Command search: Sketch first when empty (then only this workspace), prefix matches
     /// before word matches, commands from other workspaces found with their workspace and

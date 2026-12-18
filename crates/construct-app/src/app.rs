@@ -100,6 +100,12 @@ pub struct App {
     pick_sketch_plane: bool,
     pub ui_cfg: crate::workspace::UiSettings,
     customize: bool,
+    /// The preferences window is open.
+    pub(crate) prefs: bool,
+    /// A preference was changed and is not saved yet.
+    pub(crate) prefs_changed: bool,
+    /// The interface size last applied.
+    pub(crate) scale_set: f32,
     capture: Option<PathBuf>,
     capture_pending: bool,
     capture_slot: std::sync::Arc<std::sync::Mutex<Option<std::sync::Arc<egui::ColorImage>>>>,
@@ -205,6 +211,8 @@ pub enum InputStep {
     DoubleClick(Target),
     /// Right-click.
     Context(Target),
+    /// Drag with the middle button from one place to another.
+    Middle(Target, Target),
     /// A key by egui name, e.g. "Delete".
     Key(String),
     /// Typed text (into whatever has keyboard focus).
@@ -297,6 +305,9 @@ impl App {
             pick_sketch_plane: false,
             ui_cfg: crate::workspace::UiSettings::load(),
             customize: false,
+            prefs: false,
+            prefs_changed: false,
+            scale_set: 1.0,
             capture: None,
             capture_pending: false,
             capture_slot: Default::default(),
@@ -372,6 +383,7 @@ impl App {
             win_start: None,
             shot: None,
         };
+        app.start_design();
         if let Some(p) = open {
             app.open_path(p);
         } else if !app.home_ui.recent.items.is_empty() {
@@ -567,6 +579,13 @@ impl App {
         });
     }
 
+    /// Starts the untouched first design over in the chosen unit.
+    pub fn start_design(&mut self) {
+        if self.path.is_none() && self.doc.features.is_empty() {
+            self.doc = self.ui_cfg.new_design();
+        }
+    }
+
     fn save_to(&mut self, p: PathBuf) -> bool {
         // a design saved over another one does not take on its versions
         let same = self.path.as_ref() == Some(&p);
@@ -613,7 +632,7 @@ impl App {
     }
 
     fn autosave(&mut self) {
-        if !self.dirty() || self.last_autosave.elapsed().as_secs() < 120 {
+        if !self.dirty() || self.last_autosave.elapsed().as_secs() < 60 * self.ui_cfg.recovery_minutes.max(1) as u64 {
             return;
         }
         self.last_autosave = Instant::now();
@@ -2186,13 +2205,13 @@ impl App {
             .as_ref()
             .map(|s| s.params.clone())
             .unwrap_or_default();
-        // navigation: middle-drag orbit (shift: pan), right-drag pan, wheel zoom; left-drag orbits when nothing else uses it
+        // navigation: middle-drag orbit (shift: pan; the other way round if so chosen), right-drag pan, wheel zoom; left-drag orbits when nothing else uses it
         if resp.hovered()
             && scroll != 0.0
             && let Some(p) = pointer
         {
             self.cam
-                .zoom_at((-scroll as f64 * 0.0015).exp(), local(p), size);
+                .zoom_at(self.ui_cfg.zoom_by(scroll), local(p), size);
         }
         let sketch_drag = self.sketch.as_ref().is_some_and(|s| s.drag.is_some());
         // a left-drag that starts on empty space draws a selection window (Fusion), unless
@@ -2207,7 +2226,7 @@ impl App {
         }
         if resp.dragged() {
             let (dx, dy) = (delta.x as f64, delta.y as f64);
-            if middle_down && !modifiers.shift
+            if middle_down && modifiers.shift == self.ui_cfg.middle_pans
                 || (primary_down && self.sketch.is_none() && !sketch_drag && self.win_start.is_none())
             {
                 self.cam.orbit(dx, dy);
@@ -5824,7 +5843,7 @@ impl App {
             ui.add_space(16.0);
             if ui.button("New design").clicked() {
                 self.guard(|a| {
-                    a.reset_doc(Document::new("Untitled"), None);
+                    a.reset_doc(a.ui_cfg.new_design(), None);
                     a.home = false;
                 });
             }
@@ -6305,7 +6324,15 @@ impl App {
             ui.horizontal_wrapped(|ui| {
                 for (gname, tools) in crate::workspace::groups(space) {
                     let bar: Vec<&'static str> = tools.iter().copied().filter(|k| self.ui_cfg.on_bar(space, k)).collect();
-                    ui.vertical(|ui| {
+                    // a group that does not fit in what is left of the row starts the next one;
+                    // its width is the last frame's, or at least its title's
+                    let key = egui::Id::unique(("toolbar-group", space.key(), gname, bar.len(), self.ui_cfg.icon_labels));
+                    let text = ui.painter().layout_no_wrap(format!("{gname}     "), egui::FontId::proportional(11.0), Color32::WHITE).size().x;
+                    let need = ui.data(|d| d.get_temp::<f32>(key)).unwrap_or(0.0).max(text + 2.0 * ui.spacing().button_padding.x);
+                    if need > ui.available_size_before_wrap().x {
+                        ui.end_row();
+                    }
+                    let group = ui.vertical(|ui| {
                         ui.horizontal(|ui| {
                             ui.spacing_mut().item_spacing.x = 2.0;
                             if bar.is_empty() {
@@ -6373,6 +6400,7 @@ impl App {
                                 });
                         }
                     });
+                    ui.data_mut(|d| d.insert_temp(key, group.response.rect.width()));
                     let (sep, _) = ui.allocate_exact_size(egui::vec2(1.0, 52.0), egui::Sense::hover());
                     ui.painter().rect_filled(sep.shrink2(egui::vec2(0.0, 6.0)), 0.0, Color32::from_rgb(52, 56, 64));
                 }
@@ -6503,7 +6531,7 @@ impl App {
         }
     }
 
-    fn save_ui(&mut self) {
+    pub(crate) fn save_ui(&mut self) {
         if self.shot.is_some() {
             return;
         }
@@ -6521,6 +6549,7 @@ impl App {
             }
             "params" => self.show_params = !self.show_params,
             "versions" => self.open_versions(),
+            "prefs" => self.prefs = true,
             "zebra" | "draftana" | "curvana" => self.toggle_analysis(k),
             "import" => self.import(),
             "derive" => self.derive_from_file(),
@@ -7333,7 +7362,7 @@ impl App {
                 if ui.button("New").clicked() {
                     ui.close();
                     self.guard(|a| {
-                        a.reset_doc(Document::new("Untitled"), None);
+                        a.reset_doc(a.ui_cfg.new_design(), None);
                     });
                 }
                 if ui.button("Open…").clicked() {
@@ -7401,6 +7430,11 @@ impl App {
                 }
             });
             ui.menu_button("Edit", |ui| {
+                if ui.button("Preferences…").clicked() {
+                    ui.close();
+                    self.prefs = true;
+                }
+                ui.separator();
                 let u = self.hist.can_undo().map(|s| s.to_string());
                 if ui
                     .add_enabled(
@@ -7458,7 +7492,7 @@ impl App {
                     env!("CARGO_PKG_VERSION")
                 ));
                 ui.label("Geometry kernel: ogeom 0.24.3 (LGPL-2.1)");
-                ui.label("Mouse: middle-drag orbit · shift+middle or right-drag pan · wheel zoom");
+                ui.label(if self.ui_cfg.middle_pans { "Mouse: middle or right-drag pan · shift+middle orbit · wheel zoom" } else { "Mouse: middle-drag orbit · shift+middle or right-drag pan · wheel zoom" });
                 ui.label("Left-drag on empty space: drag right for a window selection, left for a crossing selection (Select menu: or orbit instead).");
                 ui.label("Keys: S command search (S then Enter starts a sketch) · E extrude · F fit · Del delete · Esc cancel");
                 ui.label("Right-click the model for the marking menu (repeat last command). Alt while sketching places points freely.");
@@ -8111,6 +8145,7 @@ impl eframe::App for App {
         if self.versions.is_some() {
             self.versions_window(&ctx);
         }
+        self.prefs_window(&ctx);
         if self.customize {
             self.customize_window(&ctx);
         }
@@ -8275,6 +8310,14 @@ impl App {
                 v.push(vec![]);
                 v
             }
+            InputStep::Middle(a, b) => {
+                let (Some(a), Some(b)) = (pt(&a), pt(&b)) else { return vec![] };
+                self.script_last = b;
+                let mut v = vec![vec![Event::PointerMoved(a)], vec![btn(a, PointerButton::Middle, true)]];
+                v.extend((1..=6).map(|k| vec![Event::PointerMoved(a + (b - a) * (k as f32 / 6.0))]));
+                v.extend([vec![btn(b, PointerButton::Middle, false)], vec![]]);
+                v
+            }
             InputStep::Key(k) => {
                 // "Ctrl+S" style: Ctrl (the command key) held with the key
                 let (mods, name) = match k.strip_prefix("Ctrl+") {
@@ -8345,6 +8388,7 @@ impl App {
                     if self.ui_cfg.space == Space::Simulation {
                         self.sim_report();
                     }
+                    println!("view: from {:.3} units {} scale {}", self.cam.eye_dir(), self.doc.units.symbol(), ctx.zoom_factor());
                     println!("waiting: {:?}", self.waiting.as_ref().map(|w| &w.1));
                     for b in self.scene.iter().flat_map(|s| &s.bodies) {
                         if let SceneBodyKind::Solid { mass: Some(m), .. } = &b.kind {

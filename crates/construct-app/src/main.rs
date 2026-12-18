@@ -8,6 +8,7 @@ mod gpu;
 mod home;
 mod icons;
 mod pick;
+mod prefs;
 mod report;
 mod sketcher;
 mod versions;
@@ -100,6 +101,7 @@ fn main() -> eframe::Result {
             if shot.is_some() {
                 // scripted shots use the stock layout, never the user's saved one
                 a.ui_cfg = Default::default();
+                a.start_design();
             }
             a.shot = shot;
             if home_flag {
