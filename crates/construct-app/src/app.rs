@@ -868,6 +868,10 @@ impl App {
                     None => self.error("Select a face (to remove) or a body to shell first."),
                 }
             }
+            "bfill" => self.open_dialog(
+                FeatureKind::BoundaryFill { tools: self.sel_bodies(), planes: vec![], cells: vec![], op: BodyOp::NewBody, targets: vec![], remove_tools: false },
+                Field::Tools,
+            ),
             "combine" => {
                 let b = self.sel_bodies();
                 match b.first() {
@@ -1301,7 +1305,7 @@ impl App {
                     FeatureKind::Fillet { .. } | FeatureKind::Chamfer { .. } | FeatureKind::BoundaryPatch { .. } | FeatureKind::Extend { .. } => Field::Edges,
                     FeatureKind::Trim { .. } | FeatureKind::Unstitch { .. } => Field::Body,
                     FeatureKind::Shell { .. } => Field::OpenFaces,
-                    FeatureKind::Combine { .. } => Field::Tools,
+                    FeatureKind::Combine { .. } | FeatureKind::BoundaryFill { .. } => Field::Tools,
                     FeatureKind::Move { .. }
                     | FeatureKind::Mirror { .. }
                     | FeatureKind::Pattern { .. }
@@ -1576,6 +1580,27 @@ impl App {
             (FeatureKind::Combine { target, .. }, Field::Target) => {
                 if let Some(b) = body_of(&sel) {
                     *target = b;
+                }
+            }
+            (FeatureKind::BoundaryFill { tools, .. }, Field::Tools) => {
+                if let Some(b) = body_of(&sel) {
+                    toggle(tools, b);
+                }
+            }
+            (FeatureKind::BoundaryFill { targets, .. }, Field::Targets) => {
+                if let Some(b) = body_of(&sel) {
+                    toggle(targets, b);
+                }
+            }
+            (FeatureKind::BoundaryFill { planes, .. }, Field::PlaneFace) => {
+                if let Some(Sel::Face { body, name, hint }) = sel {
+                    let p = PlaneRef::Face(FaceRef { body, name, hint: Some(hint) });
+                    match planes.iter().position(|q| matches!((q, &p), (PlaneRef::Face(a), PlaneRef::Face(b)) if a.body == b.body && a.name == b.name)) {
+                        Some(i) => {
+                            planes.remove(i);
+                        }
+                        None => planes.push(p),
+                    }
                 }
             }
             (FeatureKind::Combine { tools, target, .. }, Field::Tools) => {
@@ -2185,6 +2210,7 @@ impl App {
         self.extrude_handle(ui, &painter, rect, size);
         self.presspull_handle(ui, &painter, rect, size);
         self.move_handles(ui, &painter, rect, size);
+        self.cell_badges(ui, &painter, rect, size);
         self.view_cube(ui, &painter, rect);
         self.nav_bar(ui, rect);
         if let Some(c) = self.raytrace.session.as_ref().filter(|s| s.running).map(|s| s.cam) {
@@ -2316,6 +2342,51 @@ impl App {
                 *distance = text;
                 self.want += 1;
             }
+        }
+    }
+
+    /// Boundary Fill: a numbered badge at each cell's centre; click one to keep or drop it.
+    fn cell_badges(&mut self, ui: &mut egui::Ui, painter: &egui::Painter, rect: egui::Rect, size: DVec2) {
+        let Some(d) = &self.dialog else { return };
+        let FeatureKind::BoundaryFill { cells, .. } = &d.kind else { return };
+        let id = d.edit.unwrap_or(FeatureId(self.doc.next_feature));
+        let Some(found) = self.scene.as_ref().and_then(|s| s.status.get(&id)).map(|s| s.cells.clone()) else { return };
+        let kept = cells.clone();
+        let mut clicked = None;
+        let mut placed = Vec::new();
+        for (i, c) in found.iter().enumerate() {
+            let n = i + 1;
+            let Some(q) = self.cam.project(c.centroid, size) else { continue };
+            let mut p = rect.min + egui::vec2(q.x as f32, q.y as f32);
+            // cells with the same centre (a pocket inside a ring) side by side
+            while placed.iter().any(|o: &egui::Pos2| o.distance(p) < 22.0) {
+                p.x += 24.0;
+            }
+            placed.push(p);
+            if !rect.contains(p) {
+                continue;
+            }
+            let on = kept.is_empty() || kept.contains(&n);
+            let r = egui::Rect::from_center_size(p, egui::vec2(22.0, 22.0));
+            let resp = ui.interact(r, egui::Id::unique(("bfill-cell", n)), egui::Sense::click());
+            self.handle_rects.insert(format!("cell{n}"), r);
+            let fill = if on { Color32::from_rgb(240, 140, 40) } else { Color32::from_rgb(70, 74, 84) };
+            let ring = if resp.hovered() { Color32::WHITE } else { Color32::from_rgb(20, 22, 28) };
+            painter.circle(p, 10.0, fill, egui::Stroke::new(1.5, ring));
+            painter.text(p, egui::Align2::CENTER_CENTER, n.to_string(), egui::FontId::proportional(12.0), Color32::WHITE);
+            if resp.hovered() {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+            }
+            if resp.clicked() {
+                clicked = Some(n);
+            }
+        }
+        if let Some(n) = clicked
+            && let Some(dl) = &mut self.dialog
+            && let FeatureKind::BoundaryFill { cells, .. } = &mut dl.kind
+            && toggle_cell(cells, n, found.len())
+        {
+            self.want += 1;
         }
     }
 
@@ -2742,6 +2813,7 @@ impl App {
             | FeatureKind::Pattern { bodies, .. } => bodies.contains(&body),
             FeatureKind::FeaturePattern { body: b, .. } | FeatureKind::FeatureMirror { body: b, .. } => *b == body,
             FeatureKind::Combine { target, tools, .. } => *target == body || tools.contains(&body),
+            FeatureKind::BoundaryFill { tools, targets, .. } => tools.contains(&body) || targets.contains(&body),
             FeatureKind::Extrude { targets, .. }
             | FeatureKind::Revolve { targets, .. }
             | FeatureKind::Hole { targets, .. }
@@ -3479,6 +3551,47 @@ impl App {
                         );
                         changed |= op_combo(ui, op);
                         changed |= ui.checkbox(keep_tools, "Keep tool bodies").changed();
+                    }
+                    FeatureKind::BoundaryFill { tools, planes, cells, op, targets, remove_tools } => {
+                        field_btn(ui, Field::Tools, format!("Tools: {}", if tools.is_empty() { "click bodies".into() } else { tools.iter().map(body_label).collect::<Vec<_>>().join(", ") }), &mut d);
+                        changed |= planes_ui(ui, planes, &mut d.field);
+                        // the cells the preview found
+                        let id = d.edit.unwrap_or(FeatureId(self.doc.next_feature));
+                        let found = sc.and_then(|s| s.status.get(&id)).map(|s| s.cells.clone()).unwrap_or_default();
+                        if found.is_empty() {
+                            ui.label(RichText::new("No cells yet: pick tool bodies (and planes) that enclose space.").weak());
+                        } else {
+                            ui.horizontal(|ui| {
+                                ui.label(format!("Cells ({} found)", found.len()));
+                                if ui.small_button("All").clicked() && !cells.is_empty() {
+                                    cells.clear();
+                                    changed = true;
+                                }
+                            });
+                            ui.label(RichText::new("Tick cells here or click their numbers on the canvas.").weak().small());
+                            egui::ScrollArea::vertical().max_height(150.0).show(ui, |ui| {
+                                for (i, c) in found.iter().enumerate() {
+                                    let n = i + 1;
+                                    let mut on = cells.is_empty() || cells.contains(&n);
+                                    let text = format!(
+                                        "{n}  {}  {} mm³  at ({}, {}, {})",
+                                        if c.inside { "inside" } else { "pocket" },
+                                        fmt_step((c.volume * 100.0).round() / 100.0),
+                                        fmt_step((c.centroid.x * 100.0).round() / 100.0),
+                                        fmt_step((c.centroid.y * 100.0).round() / 100.0),
+                                        fmt_step((c.centroid.z * 100.0).round() / 100.0)
+                                    );
+                                    if ui.checkbox(&mut on, text).changed() {
+                                        changed |= toggle_cell(cells, n, found.len());
+                                    }
+                                }
+                            });
+                        }
+                        changed |= op_combo(ui, op);
+                        if *op != BodyOp::NewBody {
+                            field_btn(ui, Field::Targets, format!("Bodies: {}", if targets.is_empty() { "automatic".into() } else { targets.iter().map(body_label).collect::<Vec<_>>().join(", ") }), &mut d);
+                        }
+                        changed |= ui.checkbox(remove_tools, "Remove tools").changed();
                     }
                     FeatureKind::Move {
                         bodies,
@@ -7329,6 +7442,64 @@ fn op_combo(ui: &mut egui::Ui, op: &mut BodyOp) -> bool {
     before != *op
 }
 
+/// Ticks or unticks Boundary Fill cell `n` of `count`; an empty list means every cell. The
+/// last ticked cell cannot be unticked. Returns true when the list changed.
+fn toggle_cell(cells: &mut Vec<usize>, n: usize, count: usize) -> bool {
+    let mut on: Vec<usize> = if cells.is_empty() { (1..=count).collect() } else { cells.clone() };
+    match on.iter().position(|&k| k == n) {
+        Some(i) if on.len() > 1 => {
+            on.remove(i);
+        }
+        Some(_) => return false,
+        None => {
+            on.push(n);
+            on.sort_unstable();
+        }
+    }
+    *cells = if on.len() == count && (1..=count).all(|k| on.contains(&k)) { vec![] } else { on };
+    true
+}
+
+/// Several planes: origin and construction planes toggle; "face…" then picks planar faces.
+fn planes_ui(ui: &mut egui::Ui, planes: &mut Vec<PlaneRef>, field: &mut Field) -> bool {
+    let before = planes.clone();
+    ui.horizontal_wrapped(|ui| {
+        ui.label("Planes");
+        let have = planes.clone();
+        let mut flip = |p: PlaneRef, on: bool| {
+            if on {
+                planes.retain(|q| *q != p);
+            } else {
+                planes.push(p);
+            }
+        };
+        for p in [OriginPlane::XY, OriginPlane::XZ, OriginPlane::YZ] {
+            let pr = PlaneRef::Origin(p);
+            let on = have.contains(&pr);
+            if ui.selectable_label(on, format!("{p:?}")).clicked() {
+                flip(pr, on);
+            }
+        }
+        CONSTRUCTION.with(|c| {
+            for (id, name) in &c.borrow().0 {
+                let pr = PlaneRef::Construction(*id);
+                let on = have.contains(&pr);
+                if ui.selectable_label(on, name).clicked() {
+                    flip(pr, on);
+                }
+            }
+        });
+        if ui.selectable_label(*field == Field::PlaneFace, "face…").on_hover_text("then click planar faces").clicked() {
+            *field = Field::PlaneFace;
+        }
+    });
+    let faces = planes.iter().filter(|p| matches!(p, PlaneRef::Face(_))).count();
+    if faces > 0 {
+        ui.label(RichText::new(format!("{faces} face plane(s)")).weak().small());
+    }
+    before != *planes
+}
+
 fn plane_ui(ui: &mut egui::Ui, plane: &mut PlaneRef, field: &mut Field) -> bool {
     let before = plane.clone();
     ui.horizontal(|ui| {
@@ -8110,6 +8281,7 @@ fn feature_icon(k: &FeatureKind) -> &'static str {
         FeatureKind::Chamfer { .. } => "chamfer",
         FeatureKind::Shell { .. } => "shell",
         FeatureKind::Combine { .. } => "combine",
+        FeatureKind::BoundaryFill { .. } => "bfill",
         FeatureKind::Move { .. } => "move",
         FeatureKind::Mirror { .. } => "mirror",
         FeatureKind::Pattern { .. } => "pattern",
@@ -8912,5 +9084,20 @@ mod handle_tests {
         assert_eq!(snap_length(73.6), 74.0);
         assert_eq!(snap_length(-0.04), 0.0);
         assert_eq!(fmt_step(snap_length(-0.04)), "0");
+    }
+
+    /// Boundary Fill cell ticks: an empty list is every cell; unticking from it lists the
+    /// rest; ticking them all again goes back to empty; the last cell stays ticked.
+    #[test]
+    fn boundary_fill_cell_ticks() {
+        let mut c = vec![];
+        assert!(toggle_cell(&mut c, 2, 3));
+        assert_eq!(c, vec![1, 3]);
+        assert!(toggle_cell(&mut c, 1, 3));
+        assert_eq!(c, vec![3]);
+        assert!(!toggle_cell(&mut c, 3, 3));
+        assert_eq!(c, vec![3]);
+        assert!(toggle_cell(&mut c, 1, 3) && toggle_cell(&mut c, 2, 3));
+        assert!(c.is_empty());
     }
 }

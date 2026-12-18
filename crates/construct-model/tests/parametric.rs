@@ -2356,3 +2356,73 @@ fn construction_tangent_path_axes_and_bisector() {
     let f = s.planes[&along];
     assert!((f.origin - glam::DVec3::new(5.0, 0.0, 0.0)).length() < 1e-9 && (f.z().normalize().x.abs() - 1.0).abs() < 1e-9, "{f:?}");
 }
+
+/// Boundary Fill: overlapping tools make three cells; planes cut a ring and close off the
+/// pocket inside it; cells are kept by number, joined to a target, and the tools removed.
+#[test]
+fn boundary_fill_cells_pockets_and_ops() {
+    let mut eng = engine();
+    let mut doc = Document::new("bfill");
+    let mut h = History::new();
+    let a = add(&mut doc, &mut h, bx("20", "20", "20", ["0", "0", "0"]));
+    let b = add(&mut doc, &mut h, bx("20", "20", "20", ["10", "0", "0"]));
+    let tools = vec![BodyId(a, 0), BodyId(b, 0)];
+    let f = add(&mut doc, &mut h, FeatureKind::BoundaryFill { tools: tools.clone(), planes: vec![], cells: vec![2], op: BodyOp::NewBody, targets: vec![], remove_tools: false });
+    let sc = eng.recompute(&doc);
+    assert_eq!(sc.errors(), 0, "{:?}", sc.status);
+    let cells = &sc.status[&f].cells;
+    assert_eq!(cells.len(), 3, "{cells:?}");
+    for (c, x) in cells.iter().zip([5.0, 15.0, 25.0]) {
+        assert!((c.volume - 4000.0).abs() < 1e-6 && (c.centroid.x - x).abs() < 1e-6 && c.inside, "{c:?}");
+    }
+    let m = solid(&sc, BodyId(f, 0));
+    assert!((m.volume - 4000.0).abs() < 1e-6 && (m.bbox_min.x - 10.0).abs() < 1e-6 && (m.bbox_max.x - 20.0).abs() < 1e-6, "{m:?}");
+    assert!(sc.body(BodyId(a, 0)).is_some(), "tools kept");
+    // a cell number that does not exist is refused, naming how many there are
+    h.apply(&mut doc, &Command::EditFeature { id: f, kind: FeatureKind::BoundaryFill { tools: tools.clone(), planes: vec![], cells: vec![4], op: BodyOp::NewBody, targets: vec![], remove_tools: false } }).unwrap();
+    let sc = eng.recompute(&doc);
+    assert!(sc.status[&f].errors.iter().any(|e| e.contains("no cell 4") && e.contains("3 cells")), "{:?}", sc.status[&f]);
+    h.apply(&mut doc, &Command::DeleteFeatures { ids: vec![f], cascade: false }).unwrap();
+
+    // a ring (30 x 30 x 10 with a 10 x 10 hole) and planes at z = 2 and z = 8
+    let r = add(&mut doc, &mut h, bx("30", "30", "10", ["100", "0", "0"]));
+    let hole = add(&mut doc, &mut h, bx("10", "10", "10", ["110", "10", "0"]));
+    add(&mut doc, &mut h, FeatureKind::Combine { target: BodyId(r, 0), tools: vec![BodyId(hole, 0)], op: BodyOp::Cut, keep_tools: false });
+    let p2 = add(&mut doc, &mut h, FeatureKind::ConstructionPlane { base: PlaneRef::Origin(OriginPlane::XY), offset: "2".into() });
+    let p8 = add(&mut doc, &mut h, FeatureKind::ConstructionPlane { base: PlaneRef::Origin(OriginPlane::XY), offset: "8".into() });
+    let ring = BodyId(r, 0);
+    let planes = vec![PlaneRef::Construction(p2), PlaneRef::Construction(p8)];
+    let kind = |cells: Vec<usize>, op: BodyOp, targets: Vec<BodyId>, remove_tools: bool| FeatureKind::BoundaryFill { tools: vec![ring], planes: planes.clone(), cells, op, targets, remove_tools };
+    let f = add(&mut doc, &mut h, kind(vec![], BodyOp::NewBody, vec![], false));
+    let sc = eng.recompute(&doc);
+    assert_eq!(sc.errors(), 0, "{:?}", sc.status);
+    let cells = sc.status[&f].cells.clone();
+    // three ring slices (z 0-2, 2-8, 8-10) and the pocket in the hole between the planes; the
+    // hole above and below the planes is open, so it is no cell
+    let got: Vec<(f64, f64, bool)> = cells.iter().map(|c| (c.centroid.z, c.volume, c.inside)).collect();
+    let want = [(1.0, 1600.0, true), (5.0, 4800.0, true), (5.0, 600.0, false), (9.0, 1600.0, true)];
+    assert_eq!(got.len(), 4, "{got:?}");
+    for (g, w) in got.iter().zip(want) {
+        assert!((g.0 - w.0).abs() < 1e-6 && (g.1 - w.1).abs() < 1e-6 && g.2 == w.2, "{got:?}");
+    }
+    assert!(cells.iter().all(|c| (c.centroid.x - 115.0).abs() < 1e-6 && (c.centroid.y - 15.0).abs() < 1e-6));
+    let total: f64 = (0..4).map(|k| solid(&sc, BodyId(f, k)).volume).sum();
+    assert!((total - 8600.0).abs() < 1e-6, "{total}");
+    // the pocket alone, joined to the ring: the ring with its hole plugged between the planes
+    h.apply(&mut doc, &Command::EditFeature { id: f, kind: kind(vec![3], BodyOp::Join, vec![ring], false) }).unwrap();
+    let sc = eng.recompute(&doc);
+    assert_eq!(sc.errors(), 0, "{:?}", sc.status);
+    assert!((solid(&sc, ring).volume - 8600.0).abs() < 1e-6, "{}", solid(&sc, ring).volume);
+    assert!(sc.body(BodyId(f, 0)).is_none());
+    // the pocket as a new body, tool removed
+    h.apply(&mut doc, &Command::EditFeature { id: f, kind: kind(vec![3], BodyOp::NewBody, vec![], true) }).unwrap();
+    let sc = eng.recompute(&doc);
+    assert_eq!(sc.errors(), 0, "{:?}", sc.status);
+    assert!(sc.body(ring).is_none(), "tool removed");
+    let m = solid(&sc, BodyId(f, 0));
+    assert!((m.volume - 600.0).abs() < 1e-6 && (m.bbox_min.z - 2.0).abs() < 1e-6 && (m.bbox_max.z - 8.0).abs() < 1e-6, "{m:?}");
+    // removing a tool that is also the target is refused
+    h.apply(&mut doc, &Command::EditFeature { id: f, kind: kind(vec![3], BodyOp::Join, vec![ring], true) }).unwrap();
+    let sc = eng.recompute(&doc);
+    assert!(sc.status[&f].errors.iter().any(|e| e.contains("both a tool")), "{:?}", sc.status[&f]);
+}

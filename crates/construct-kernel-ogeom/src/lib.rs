@@ -1435,6 +1435,23 @@ impl KernelSession for OgeomSession {
         Ok(OpOut { body, lineage, warnings })
     }
 
+    fn solids(&mut self, body: BodyH) -> KResult<Vec<OpOut>> {
+        let s = self.shape(body)?.clone();
+        let solids = explore_unique(&self.model, &s, ShapeType::Solid).map_err(err)?;
+        let parts = if solids.len() <= 1 { vec![s] } else { solids };
+        let mut out = Vec::new();
+        for p in parts {
+            let b = self.intern_body(&p)?;
+            let mut lineage = Lineage::default();
+            for f in self.faces_of(&p)? {
+                let h = self.intern(&f);
+                lineage.faces.push((h, vec![Parent::Face(h)]));
+            }
+            out.push(OpOut { body: b, lineage, warnings: vec![] });
+        }
+        Ok(out)
+    }
+
     fn unstitch(&mut self, body: BodyH) -> KResult<Vec<OpOut>> {
         let (_, fs, _) = self.body_faces_edges(body)?;
         let mut out = Vec::new();

@@ -533,6 +533,11 @@ pub trait KernelSession: Send {
     fn extend(&mut self, _body: BodyH, _edges: &[EdgeH], _length: f64, _natural: bool) -> KResult<OpOut> {
         Err(KernelError::Unsupported("extend".into()))
     }
+    /// The body's separate solids, each as a body of its own (the body itself when it is one).
+    fn solids(&mut self, body: BodyH) -> KResult<Vec<OpOut>> {
+        let faces = self.faces(body)?;
+        Ok(vec![OpOut { body, lineage: Lineage { faces: faces.into_iter().map(|f| (f, vec![Parent::Face(f)])).collect() }, warnings: vec![] }])
+    }
     /// Each face of the body as a body of its own.
     fn unstitch(&mut self, _body: BodyH) -> KResult<Vec<OpOut>> {
         Err(KernelError::Unsupported("unstitch".into()))

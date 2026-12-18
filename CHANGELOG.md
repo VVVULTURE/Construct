@@ -32,6 +32,7 @@ Every push to `main` publishes a GitHub Release, versioned `<crate version>.<bui
 * Navigation bar at the bottom of the viewport (fit, home, perspective/orthographic, display settings, zebra, grid) and Fusion's visual styles: shaded with visible edges, shaded, shaded with hidden edges (dashed), wireframe. Bodies shade by their material's finish (metal, plastic, glass) with studio reflections, and zebra stripes show surface continuity. Choices are saved.
 * Window and crossing selection: left-drag on empty space draws a box (right: items wholly inside, left: anything touched). A SELECT dropdown on the toolbar sets body or face/edge priority, filters, and whether left-drag selects or orbits.
 * Chamfer types (equal, two distances, distance and angle, with Flip) and variable-radius fillets (start and end radius) in the Fillet and Chamfer dialogs.
+* Boundary Fill: solids from the cells that tool bodies and planes enclose, chosen in a list or by clicking numbered badges on the canvas.
 * Drag arrows on the canvas for Press Pull and Move (X/Y/Z), like Extrude's.
 * Command search: press S and type to find any command in any workspace; Enter runs it (S then Enter still starts a sketch).
 * Home page: your recent designs as picture cards (thumbnails drawn automatically), with search; double-click to open, right-click to open its folder, copy its path, duplicate, rename or remove it from the list.

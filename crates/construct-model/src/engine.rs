@@ -56,6 +56,17 @@ struct State {
 pub struct FeatureStatus {
     pub errors: Vec<String>,
     pub warnings: Vec<String>,
+    /// Boundary Fill: every cell found, in number order (cell 1 first).
+    pub cells: Vec<CellInfo>,
+}
+
+/// One region a Boundary Fill found.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CellInfo {
+    pub centroid: DVec3,
+    pub volume: f64,
+    /// Inside a tool body (false: an empty pocket the tools and planes close off).
+    pub inside: bool,
 }
 
 impl FeatureStatus {
@@ -775,6 +786,181 @@ impl Engine {
         naming::name_result(self.kernel.as_ref(), out.body, &out.lineage, &ctx)
             .map(Arc::new)
             .map_err(ke)
+    }
+
+    /// The separate solids of a kernel result, each named from `inputs`.
+    fn solid_pieces(&mut self, fid: FeatureId, out: &OpOut, inputs: Vec<&Names>) -> FResult<Vec<BodyState>> {
+        let names = self.name(fid, out, inputs)?;
+        let mut v = Vec::new();
+        for p in self.kernel.solids(out.body).map_err(ke)? {
+            let n = self.name(fid, &p, vec![&names])?;
+            v.push(BodyState { h: p.body, names: n });
+        }
+        Ok(v)
+    }
+
+    /// `a op b` as separate solids; nothing when the result is empty.
+    fn bool_pieces(&mut self, fid: FeatureId, a: &BodyState, b: &BodyState, op: BoolOp) -> FResult<Vec<BodyState>> {
+        match self.kernel.boolean(a.h, b.h, op) {
+            Ok(out) => self.solid_pieces(fid, &out, vec![&a.names, &b.names]),
+            Err(KernelError::Failed(m)) if m.contains("empty") => Ok(vec![]),
+            Err(e) => Err(ke(e)),
+        }
+    }
+
+    /// Boundary Fill: see [`FeatureKind::BoundaryFill`].
+    #[allow(clippy::too_many_arguments)]
+    fn boundary_fill(
+        &mut self,
+        st: &mut State,
+        fid: FeatureId,
+        tools: &[BodyId],
+        planes: &[PlaneRef],
+        keep: &[usize],
+        op: BodyOp,
+        targets: &[BodyId],
+        remove_tools: bool,
+        status: &mut FeatureStatus,
+    ) -> FResult<()> {
+        if tools.is_empty() {
+            return Err("Boundary Fill needs at least one tool body (planes alone enclose no space)".into());
+        }
+        let mut tb = Vec::new();
+        for t in tools {
+            if tb.iter().any(|(id, _)| id == t) {
+                continue;
+            }
+            let b = st.bodies.get(t).ok_or_else(|| format!("body {t} is not available"))?.clone();
+            if self.kernel.is_sheet(b.h) {
+                return Err(format!("tool {t} is a surface; Boundary Fill takes solid tool bodies"));
+            }
+            tb.push((*t, b));
+        }
+        // the space the tools take up, with a margin round it
+        let (mut lo, mut hi) = (DVec3::splat(f64::INFINITY), DVec3::splat(f64::NEG_INFINITY));
+        for (_, b) in &tb {
+            let (l, h) = self.kernel.bounds(b.h).map_err(ke)?;
+            lo = lo.min(l);
+            hi = hi.max(h);
+        }
+        let margin = 0.1 * (hi - lo).length() + 1.0;
+        let (blo, bhi) = (lo - DVec3::splat(margin), hi + DVec3::splat(margin));
+        let bx = self
+            .kernel
+            .primitive(&Primitive::Box { dx: bhi.x - blo.x, dy: bhi.y - blo.y, dz: bhi.z - blo.z }, &Frame3 { origin: blo, ..Frame3::WORLD })
+            .map_err(ke)?;
+        let bnames = self.name(fid, &bx, vec![])?;
+        let world = BodyState { h: bx.body, names: bnames };
+
+        // cells inside the tools: each new tool splits every cell so far into the part inside
+        // it and the part outside it, and adds what of it no earlier cell covers
+        let mut inside: Vec<BodyState> = Vec::new();
+        for (_, t) in &tb {
+            let mut next = Vec::new();
+            let mut rest = vec![t.clone()];
+            for c in &inside {
+                next.extend(self.bool_pieces(fid, c, t, BoolOp::Intersect)?);
+                next.extend(self.bool_pieces(fid, c, t, BoolOp::Subtract)?);
+                let mut r2 = Vec::new();
+                for r in &rest {
+                    r2.extend(self.bool_pieces(fid, r, c, BoolOp::Subtract)?);
+                }
+                rest = r2;
+            }
+            next.extend(rest);
+            inside = next;
+        }
+        // the space outside every tool, inside the margin box
+        let mut outside = vec![world];
+        for (_, t) in &tb {
+            let mut next = Vec::new();
+            for o in &outside {
+                next.extend(self.bool_pieces(fid, o, t, BoolOp::Subtract)?);
+            }
+            outside = next;
+        }
+        // planes cut every cell they cross
+        let size = 4.0 * (bhi - blo).length() + 1.0;
+        for p in planes {
+            let fr = self.plane_frame(p, st, status)?.normalized();
+            let centre = (blo + bhi) / 2.0;
+            let c = fr.origin + fr.x * (centre - fr.origin).dot(fr.x) + fr.y * (centre - fr.origin).dot(fr.y);
+            let mut halves = Vec::new();
+            for side in [-1.0, 1.0] {
+                let corner = Frame3 { origin: c - fr.x * size / 2.0 - fr.y * size / 2.0 + fr.z() * if side > 0.0 { 0.0 } else { -size }, ..fr };
+                let hb = self.kernel.primitive(&Primitive::Box { dx: size, dy: size, dz: size }, &corner).map_err(ke)?;
+                let hn = self.name(fid, &hb, vec![])?;
+                halves.push(BodyState { h: hb.body, names: hn });
+            }
+            for set in [&mut inside, &mut outside] {
+                let mut next = Vec::new();
+                for c in set.iter() {
+                    for h in &halves {
+                        next.extend(self.bool_pieces(fid, c, h, BoolOp::Intersect)?);
+                    }
+                }
+                *set = next;
+            }
+        }
+        // an empty pocket counts only when it is closed off: clear of the margin box's sides
+        let gap = margin * 0.5;
+        let mut found: Vec<(BodyState, CellInfo)> = Vec::new();
+        for (set, is_in) in [(inside, true), (outside, false)] {
+            for c in set {
+                let (l, h) = self.kernel.bounds(c.h).map_err(ke)?;
+                if !is_in && ((l - blo).min_element() < gap || (bhi - h).min_element() < gap) {
+                    continue;
+                }
+                let m = self.kernel.mass(c.h).map_err(ke)?;
+                if m.volume <= 1e-9 {
+                    continue;
+                }
+                found.push((c, CellInfo { centroid: m.centroid, volume: m.volume, inside: is_in }));
+            }
+        }
+        let key = |v: f64| (v * 1e4).round() as i64;
+        // centroid order; where two share a centroid, the tool's inside first, then the larger
+        found.sort_by_key(|(_, i)| (key(i.centroid.x), key(i.centroid.y), key(i.centroid.z), !i.inside, -key(i.volume)));
+        status.cells = found.iter().map(|(_, i)| i.clone()).collect();
+        if found.is_empty() {
+            return Err("the tools and planes enclose no region".into());
+        }
+        let mut chosen = Vec::new();
+        if keep.is_empty() {
+            chosen.extend(found.iter().map(|(c, _)| c.clone()));
+        } else {
+            for &k in keep {
+                let (c, _) = found
+                    .get(k.wrapping_sub(1))
+                    .ok_or_else(|| format!("there is no cell {k} (the tools and planes make {} cells)", found.len()))?;
+                chosen.push(c.clone());
+            }
+        }
+        if remove_tools {
+            for (id, _) in &tb {
+                if targets.contains(id) {
+                    return Err(format!("body {id} is both a tool being removed and a target"));
+                }
+                st.bodies.remove(id);
+            }
+        }
+        if op == BodyOp::NewBody {
+            for c in chosen {
+                let id = Self::new_body_id(st, fid);
+                st.bodies.insert(id, c);
+            }
+            return Ok(());
+        }
+        // the kept cells together, as one tool
+        let mut acc = chosen[0].clone();
+        for c in &chosen[1..] {
+            let out = self.kernel.boolean(acc.h, c.h, BoolOp::Union).map_err(ke)?;
+            let names = self.name(fid, &out, vec![&acc.names, &c.names])?;
+            acc = BodyState { h: out.body, names };
+        }
+        let out = OpOut { body: acc.h, lineage: Lineage { faces: self.kernel.faces(acc.h).map_err(ke)?.into_iter().map(|f| (f, vec![Parent::Face(f)])).collect() }, warnings: vec![] };
+        let names = self.name(fid, &out, vec![&acc.names])?;
+        self.apply_op(st, fid, op, out, names, targets, status)
     }
 
     /// Applies a tool body made by feature `fid` with `op` to the state.
@@ -1595,6 +1781,9 @@ impl Engine {
                 let out = self.kernel.thread(b.h, h, p, *left_handed).map_err(ke)?;
                 let names = self.name(fid, &out, vec![&b.names])?;
                 st.bodies.insert(face.body, BodyState { h: out.body, names });
+            }
+            FeatureKind::BoundaryFill { tools, planes, cells, op, targets, remove_tools } => {
+                self.boundary_fill(st, fid, tools, planes, cells, *op, targets, *remove_tools, status)?;
             }
             FeatureKind::Split { body, plane } => {
                 let b = st.bodies.get(body).ok_or_else(|| format!("body {body} is not available"))?.clone();

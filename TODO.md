@@ -23,6 +23,7 @@ FEATURE_STATUS honest; work at low priority (the user may be gaming).
 - [x] Audit stale FEATURE_STATUS rows UI-01, UI-02 (and add command search, the UI-02 gap)
 - [ ] Audit the remaining FEATURE_STATUS rows against the code as each is worked on
 - [x] Canvas manipulators: Extrude (existed), Press Pull, Move X/Y/Z arrows
+- [x] SO-18 Boundary Fill
 - [ ] More canvas handles: fillet radius, shell thickness, chamfer distance, revolve angle, Move rotation ring
 - [ ] **Every remaining feature in FEATURE_STATUS.md** implemented and verified, one at a time
       (Not started first, then Partially supported gaps).

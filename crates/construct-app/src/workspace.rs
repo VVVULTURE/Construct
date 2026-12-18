@@ -99,6 +99,7 @@ pub const TOOLS: &[ToolDef] = &[
     ToolDef { key: "featpattern", label: "Feature Pattern", tip: "Repeat what a feature did (a cut, boss or hole) along a pattern" },
     ToolDef { key: "featmirror", label: "Feature Mirror", tip: "Mirror what a feature did across a plane" },
     ToolDef { key: "thicken", label: "Thicken", tip: "Thicken faces into a solid" },
+    ToolDef { key: "bfill", label: "Boundary Fill", tip: "Turn the regions that bodies and planes enclose into solids" },
     ToolDef { key: "presspull", label: "Press Pull", tip: "Offset faces" },
     ToolDef { key: "fillet", label: "Fillet", tip: "Round edges (F)" },
     ToolDef { key: "chamfer", label: "Chamfer", tip: "Bevel edges" },
@@ -227,7 +228,7 @@ pub type Groups = &'static [(&'static str, &'static [&'static str])];
 pub fn groups(space: Space) -> Groups {
     match space {
         Space::Design => &[
-            ("CREATE", &["sketch", "extrude", "revolve", "sweep", "loft", "rib", "web", "hole", "thread", "coil", "pipe", "box", "cylinder", "sphere", "cone", "torus", "text", "pattern", "circpattern", "pathpattern", "mirror", "featpattern", "featmirror", "thicken"]),
+            ("CREATE", &["sketch", "extrude", "revolve", "sweep", "loft", "rib", "web", "hole", "thread", "coil", "pipe", "box", "cylinder", "sphere", "cone", "torus", "text", "pattern", "circpattern", "pathpattern", "mirror", "featpattern", "featmirror", "thicken", "bfill"]),
             ("MODIFY", &["presspull", "fillet", "chamfer", "shell", "draft", "scale", "combine", "splitface", "split", "offsetbody", "deleteface", "move", "align", "params", "bake"]),
             ("ASSEMBLE", &["joint", "constrain"]),
             ("CONSTRUCT", &["plane", "midplane", "plane_angle", "plane_tangent", "plane_3pt", "plane_path", "axis", "axis_cyl", "axis_normal"]),
@@ -235,7 +236,7 @@ pub fn groups(space: Space) -> Groups {
             ("INSERT", &["import", "derive", "import_sketch"]),
         ],
         Space::Surface => &[
-            ("CREATE", &["sketch", "surf_extrude", "surf_revolve", "surf_loft", "surf_sweep", "patch", "boundary_patch", "thicken"]),
+            ("CREATE", &["sketch", "surf_extrude", "surf_revolve", "surf_loft", "surf_sweep", "patch", "boundary_patch", "thicken", "bfill"]),
             ("MODIFY", &["trim", "extend", "stitch", "unstitch", "reverse", "split", "move", "scale"]),
             ("CONSTRUCT", &["plane", "midplane", "plane_angle", "plane_tangent", "plane_3pt", "plane_path", "axis", "axis_cyl", "axis_normal"]),
             ("INSPECT", &["measure"]),

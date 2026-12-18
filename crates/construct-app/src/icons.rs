@@ -265,6 +265,11 @@ pub fn paint(p: &Painter, r: Rect, key: &str) {
             s.fill(&[(0.10, 0.62), (0.38, 0.62), (0.38, 0.90), (0.10, 0.90)], FRONT);
             s.arrow((0.40, 0.60), (0.86, 0.14), ORANGE);
         }
+        "bfill" => {
+            s.circle(0.38, 0.50, 0.28, None, EDGE);
+            s.circle(0.62, 0.50, 0.28, None, EDGE);
+            s.circle(0.50, 0.50, 0.11, Some(ORANGE), ORANGE);
+        }
         "combine" => {
             s.circle(0.38, 0.50, 0.28, Some(FRONT), EDGE);
             s.circle(0.62, 0.50, 0.28, None, BLUE);

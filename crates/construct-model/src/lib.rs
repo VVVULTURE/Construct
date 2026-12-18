@@ -734,6 +734,23 @@ pub enum FeatureKind {
     DeleteFace {
         faces: Vec<FaceRef>,
     },
+    /// Solids from the regions (cells) that tool bodies and planes enclose: the tools' insides,
+    /// cut apart where tools overlap and where planes cross them, and the empty pockets the tools
+    /// and planes close off between them. Cells are numbered by centroid (x, then y, then z);
+    /// `cells` keeps those numbers (from 1; empty keeps them all). New Body makes a body of
+    /// each kept cell; Join, Cut and Intersect apply them together to `targets`.
+    BoundaryFill {
+        tools: Vec<BodyId>,
+        #[serde(default)]
+        planes: Vec<PlaneRef>,
+        #[serde(default)]
+        cells: Vec<usize>,
+        op: BodyOp,
+        #[serde(default)]
+        targets: Vec<BodyId>,
+        #[serde(default)]
+        remove_tools: bool,
+    },
     /// Splits a body in two with a plane; the piece on the plane's normal side keeps the id.
     Split {
         body: BodyId,
@@ -997,6 +1014,7 @@ impl FeatureKind {
             FeatureKind::PressPull { .. } => "Press Pull",
             FeatureKind::DeleteFace { .. } => "Delete Face",
             FeatureKind::Split { .. } => "Split Body",
+            FeatureKind::BoundaryFill { .. } => "Boundary Fill",
             FeatureKind::Scale { .. } => "Scale",
             FeatureKind::Rib { .. } => "Rib",
             FeatureKind::SurfaceExtrude { .. } => "Surface Extrude",
@@ -1129,7 +1147,7 @@ impl FeatureKind {
                 v.extend(point.iter().map(|s| s.as_str()));
                 v.extend(xyz.iter().flatten().map(|s| s.as_str()));
             }
-            FeatureKind::Loft { .. } | FeatureKind::Sweep { .. } | FeatureKind::DeleteFace { .. } | FeatureKind::Split { .. } => {}
+            FeatureKind::Loft { .. } | FeatureKind::Sweep { .. } | FeatureKind::DeleteFace { .. } | FeatureKind::Split { .. } | FeatureKind::BoundaryFill { .. } => {}
             FeatureKind::Revolve { angle, .. } => v.push(angle),
             FeatureKind::Fillet { radius, radius_end, .. } => {
                 v.push(radius);
@@ -1366,6 +1384,12 @@ impl FeatureKind {
             FeatureKind::Split { body, plane: p } => {
                 d.insert(body.0);
                 plane(p, &mut d);
+            }
+            FeatureKind::BoundaryFill { tools, planes, targets, .. } => {
+                d.extend(tools.iter().chain(targets).map(|b| b.0));
+                for p in planes {
+                    plane(p, &mut d);
+                }
             }
             FeatureKind::Scale { bodies, .. } => d.extend(bodies.iter().map(|b| b.0)),
             FeatureKind::Rib { body, sketch, .. } => {
