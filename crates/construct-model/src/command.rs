@@ -507,6 +507,8 @@ fn check_refs(doc: &Document, kind: &FeatureKind, at: usize) -> Result<(), Comma
         }
     }
     match kind {
+        // faces as profiles: no sketch needed
+        FeatureKind::Extrude { faces, .. } | FeatureKind::Revolve { faces, .. } if !faces.is_empty() => {}
         FeatureKind::Extrude { sketch, .. }
         | FeatureKind::Revolve { sketch, .. }
         | FeatureKind::SurfaceExtrude { sketch, .. }

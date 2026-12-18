@@ -29,6 +29,18 @@ FEATURE_STATUS honest; work at low priority (the user may be gaming).
 - [ ] **Every remaining feature in FEATURE_STATUS.md** implemented and verified, one at a time
       (Not started first, then Partially supported gaps).
 
+## Requested 2026-12-18
+
+- [x] **Select first or tool first, same result**: click a face then a tool (e.g. Extrude), or the
+      tool then the face. Tools that act on a whole body take the body of whatever was clicked
+      (face, edge or body).
+  - [x] Extrude a face directly (no sketch needed), both orders
+  - [x] every other tool audited for both orders
+- [x] **View cube labels** drawn in the plane of their wall (skewed with it), not just scaled
+- [ ] **Mesh to solid: no triangle limit**, only a warning; run as much as possible on the GPU
+- [ ] **Simulation made easy**: minimum required inputs clearly stated and easy to see
+- [x] **Studies hidden** outside the Simulation workspace
+
 ## Done earlier (2026-12-16/17), for reference
 
 - [x] GPU path-traced render: frame the view with the view cube, Start/Stop, Draft/Normal/Excellent/Infinite

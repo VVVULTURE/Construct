@@ -543,6 +543,9 @@ pub enum FeatureKind {
         /// Empty means none.
         #[serde(default, skip_serializing_if = "String::is_empty")]
         taper: String,
+        /// Flat faces used as the profiles instead of a sketch (which is then ignored).
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        faces: Vec<FaceRef>,
     },
     Revolve {
         sketch: FeatureId,
@@ -553,6 +556,9 @@ pub enum FeatureKind {
         op: BodyOp,
         #[serde(default)]
         targets: Vec<BodyId>,
+        /// Flat faces used as the profiles instead of a sketch (which is then ignored).
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        faces: Vec<FaceRef>,
     },
     Fillet {
         edges: Vec<EdgeRef>,
@@ -1274,9 +1280,12 @@ impl FeatureKind {
                 d.extend(targets.iter().map(|b| b.0));
             }
             FeatureKind::Extrude {
-                sketch, targets, extent, ..
+                sketch, targets, extent, faces, ..
             } => {
-                d.insert(*sketch);
+                if faces.is_empty() {
+                    d.insert(*sketch);
+                }
+                d.extend(faces.iter().map(|f| f.body.0));
                 d.extend(targets.iter().map(|b| b.0));
                 if let Extent::ToFace { face, .. } = extent {
                     d.insert(face.body.0);
@@ -1286,9 +1295,13 @@ impl FeatureKind {
                 sketch,
                 axis: a,
                 targets,
+                faces,
                 ..
             } => {
-                d.insert(*sketch);
+                if faces.is_empty() {
+                    d.insert(*sketch);
+                }
+                d.extend(faces.iter().map(|f| f.body.0));
                 axis(a, &mut d);
                 d.extend(targets.iter().map(|b| b.0));
             }

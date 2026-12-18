@@ -65,8 +65,8 @@ Last updated 2026-12-14, Construct 0.1.0.
 
 | ID | Feature | Research stage | Priority | Status | Notes |
 |---|---|---|---|---|---|
-| SO-01 | Extrude | 2 | Critical | **Tested** | One side, symmetric, two sides, to a face (parametric: follows the target); new/join/cut/intersect; taper angle (tested). No thin extrude. |
-| SO-02 | Revolve | 2 | Critical | **Tested** | Revolve about origin axes, sketch lines or edges; ring volume matches analytic. |
+| SO-01 | Extrude | 2 | Critical | **Tested** | One side, symmetric, two sides, to a face (parametric: follows the target); new/join/cut/intersect; taper angle (tested); flat faces as profiles without a sketch (`extrude_and_revolve_faces`). No thin extrude. |
+| SO-02 | Revolve | 2 | Critical | **Tested** | Revolve about origin axes, sketch lines or edges; ring volume matches analytic; flat faces as profiles (tested). |
 | SO-03 | Sweep | 2 | Essential | **Tested** | Profile along a chain of sketch lines/arcs (ogeom pipe shell); volume matches Pappus within 1e-4 (`loft_sweep_coil_thread_features`). No guide rails, twist or scaling. |
 | SO-04 | Loft | 3 | Essential | **Tested** | Ruled or smooth loft through 2+ single-profile sketches; ruled frustum volume exact. Outer loops only; no rails or centreline. |
 | SO-05 | Rib and Web | 3 | Important | **Tested** | Rib from an open sketch chain grown until it meets the body (exact volume tested); Web makes every separate chain in the sketch its own rib in one feature (tested exact: two ribs dropped onto a plate, 2 x 30 x 15 each; the same lines as one Rib refused). |

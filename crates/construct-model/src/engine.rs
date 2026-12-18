@@ -58,6 +58,8 @@ pub struct FeatureStatus {
     pub warnings: Vec<String>,
     /// Boundary Fill: every cell found, in number order (cell 1 first).
     pub cells: Vec<CellInfo>,
+    /// Extrude or Revolve of a face: the first face's centre and outward normal.
+    pub anchor: Option<(DVec3, DVec3)>,
 }
 
 /// One region a Boundary Fill found.
@@ -1106,6 +1108,45 @@ impl Engine {
         Ok((s.frame, chosen.iter().map(|r| to_pregion(r)).collect()))
     }
 
+    /// What an Extrude or Revolve sweeps: each face's own outline when faces are given, else
+    /// the sketch's chosen profiles. Records the first one's centre and normal in the status.
+    fn profile_sets(&mut self, st: &State, sketch: FeatureId, keys: &[String], faces: &[FaceRef], status: &mut FeatureStatus) -> FResult<Vec<(Frame3, Vec<PRegion>)>> {
+        if faces.is_empty() {
+            if sketch.0 == 0 {
+                return Err("pick a flat face or a sketch profile".into());
+            }
+            return Ok(vec![self.regions(st, sketch, keys)?]);
+        }
+        let mut v = Vec::new();
+        for f in faces {
+            let h = self.face(st, f, status)?;
+            let info = self.kernel.face_info(h).map_err(ke)?;
+            if info.kind != SurfaceKind::Plane {
+                return Err(format!("face {} is curved; pick a flat face (Press Pull and Thicken take curved ones)", f.name));
+            }
+            if v.is_empty() {
+                status.anchor = Some((info.centroid, info.normal.normalize()));
+            }
+            let frame = face_frame(info.point, info.normal);
+            let edges = self.kernel.face_edges(h).map_err(ke)?;
+            let proj: Vec<_> = self.kernel.project_edges(&edges, &frame).map_err(ke)?.iter().map(to_proj).collect();
+            let mut s = construct_sketch::Sketch2d::default();
+            construct_sketch::import::add_projected(&mut s, &proj);
+            let (regions, _) = s.regions();
+            // the outline's region that is the face itself, not one of its holes
+            let (p, _) = self.kernel.face_sample(h).map_err(ke)?;
+            let q = frame.to_local(p);
+            let inside = |l: &construct_sketch::profile::Loop| construct_sketch::profile::point_in_polygon([q.x, q.y], &l.polygon());
+            let r = regions
+                .iter()
+                .filter(|r| inside(&r.outer) && !r.holes.iter().any(inside))
+                .min_by(|a, b| a.area.total_cmp(&b.area))
+                .ok_or_else(|| format!("the outline of face {} does not close", f.name))?;
+            v.push((frame, vec![to_pregion(r)]));
+        }
+        Ok(v)
+    }
+
     fn run(
         &mut self,
         doc: &Document,
@@ -1339,25 +1380,12 @@ impl Engine {
                 let names = self.name(fid, &out, vec![])?;
                 self.apply_op(st, fid, *op, out, names, targets, status)?;
             }
-            FeatureKind::Extrude {
-                sketch,
-                profiles,
-                extent,
-                op,
-                targets,
-                taper,
-            } => {
-                let (frame, regions) = self.regions(st, *sketch, profiles)?;
+            FeatureKind::Extrude { sketch, profiles, extent, op, targets, taper, faces } => {
+                let sets = self.profile_sets(st, *sketch, profiles, faces, status)?;
+                let targets = &face_targets(*op, targets, faces);
                 let taper = if taper.trim().is_empty() { 0.0 } else { Self::ang(ev, taper)? };
-                if let Extent::ToFace { face, reverse } = extent {
-                    let h = self.face(st, face, status)?;
-                    let out = self.kernel.extrude_to_faces(&frame, &regions, &[h], *reverse, taper).map_err(ke)?;
-                    let names = self.name(fid, &out, vec![])?;
-                    self.apply_op(st, fid, *op, out, names, targets, status)?;
-                    return Ok(());
-                }
-                let (s, e) = match extent {
-                    Extent::ToFace { .. } => unreachable!(),
+                let span = match extent {
+                    Extent::ToFace { .. } => (0.0, 0.0),
                     Extent::Distance(d) => (0.0, Self::len(ev, d)?),
                     Extent::Symmetric(d) => {
                         let d = Self::len(ev, d)?;
@@ -1365,36 +1393,42 @@ impl Engine {
                     }
                     Extent::TwoSides(a, b) => (-Self::len(ev, b)?, Self::len(ev, a)?),
                 };
-                if (e - s).abs() < 1e-9 {
-                    return Err("the extrude distance is zero".into());
+                let mut tools = Vec::new();
+                for (frame, regions) in &sets {
+                    tools.push(if let Extent::ToFace { face, reverse } = extent {
+                        let h = self.face(st, face, status)?;
+                        self.kernel.extrude_to_faces(frame, regions, &[h], *reverse, taper).map_err(ke)?
+                    } else {
+                        if (span.1 - span.0).abs() < 1e-9 {
+                            return Err("the extrude distance is zero".into());
+                        }
+                        self.kernel.extrude_tapered(frame, regions, span.0, span.1, taper).map_err(ke)?
+                    });
                 }
-                let out = self.kernel.extrude_tapered(&frame, &regions, s, e, taper).map_err(ke)?;
-                let names = self.name(fid, &out, vec![])?;
-                self.apply_op(st, fid, *op, out, names, targets, status)?;
+                for out in tools {
+                    let names = self.name(fid, &out, vec![])?;
+                    self.apply_op(st, fid, *op, out, names, targets, status)?;
+                }
             }
-            FeatureKind::Revolve {
-                sketch,
-                profiles,
-                axis,
-                angle,
-                op,
-                targets,
-            } => {
-                let (frame, regions) = self.regions(st, *sketch, profiles)?;
+            FeatureKind::Revolve { sketch, profiles, axis, angle, op, targets, faces } => {
+                let sets = self.profile_sets(st, *sketch, profiles, faces, status)?;
+                let targets = &face_targets(*op, targets, faces);
                 let (o, d) = self.axis(axis, st, status)?;
-                if d.dot(frame.z()).abs() > 1e-6 || (o - frame.origin).dot(frame.z()).abs() > 1e-6 {
-                    return Err("the revolve axis must lie in the sketch plane".into());
-                }
                 let a = Self::ang(ev, angle)?;
                 if a.abs() < 1e-9 || a.abs() > std::f64::consts::TAU + 1e-9 {
                     return Err("the revolve angle must be between 0 and 360 degrees".into());
                 }
-                let out = self
-                    .kernel
-                    .revolve(&frame, &regions, o, if a < 0.0 { -d } else { d }, a.abs())
-                    .map_err(ke)?;
-                let names = self.name(fid, &out, vec![])?;
-                self.apply_op(st, fid, *op, out, names, targets, status)?;
+                let mut tools = Vec::new();
+                for (frame, regions) in &sets {
+                    if d.dot(frame.z()).abs() > 1e-6 || (o - frame.origin).dot(frame.z()).abs() > 1e-6 {
+                        return Err(if faces.is_empty() { "the revolve axis must lie in the sketch plane" } else { "the revolve axis must lie in the face's plane (one of its straight edges will do)" }.into());
+                    }
+                    tools.push(self.kernel.revolve(frame, regions, o, if a < 0.0 { -d } else { d }, a.abs()).map_err(ke)?);
+                }
+                for out in tools {
+                    let names = self.name(fid, &out, vec![])?;
+                    self.apply_op(st, fid, *op, out, names, targets, status)?;
+                }
             }
             FeatureKind::Fillet { edges, radius, .. }
             | FeatureKind::Chamfer {
@@ -2807,6 +2841,20 @@ pub fn vertex_normals(p: &[[f32; 3]], idx: &[u32]) -> Vec<[f32; 3]> {
     n.into_iter()
         .map(|v| v.normalize_or_zero().to_array())
         .collect()
+}
+
+/// A face extruded or revolved into its own body: Join and Intersect act on that body unless
+/// others are named.
+fn face_targets(op: BodyOp, targets: &[BodyId], faces: &[FaceRef]) -> Vec<BodyId> {
+    let mut v = targets.to_vec();
+    if v.is_empty() && matches!(op, BodyOp::Join | BodyOp::Intersect) {
+        for f in faces {
+            if !v.contains(&f.body) {
+                v.push(f.body);
+            }
+        }
+    }
+    v
 }
 
 fn to_proj(p: &construct_geom::Projected2) -> construct_sketch::import::Proj {

@@ -87,7 +87,7 @@ fn plate(doc: &mut Document, h: &mut History) -> (FeatureId, FeatureId) {
                     profiles: vec![],
                     extent: Extent::Distance("t".into()),
                     op: BodyOp::NewBody,
-                    targets: vec![], taper: String::new(),
+                    targets: vec![], taper: String::new(), faces: vec![],
                 },
                 index: None,
             },
@@ -383,7 +383,7 @@ fn sketch_on_face_revolve_pattern_mirror() {
                     profiles: vec![],
                     extent: Extent::Distance("4".into()),
                     op: BodyOp::Join,
-                    targets: vec![body], taper: String::new(),
+                    targets: vec![body], taper: String::new(), faces: vec![],
                 },
                 index: None,
             },
@@ -427,7 +427,7 @@ fn sketch_on_face_revolve_pattern_mirror() {
                     axis: AxisRef::Origin(OriginAxis::Z),
                     angle: "360 deg".into(),
                     op: BodyOp::NewBody,
-                    targets: vec![],
+                    targets: vec![], faces: vec![],
                 },
                 index: None,
             },
@@ -571,7 +571,7 @@ fn errors_are_reported_not_fatal() {
                 profiles: vec![],
                 extent: Extent::Distance("1".into()),
                 op: BodyOp::NewBody,
-                targets: vec![], taper: String::new(),
+                targets: vec![], taper: String::new(), faces: vec![],
             },
             index: None,
         },
@@ -767,7 +767,7 @@ fn chamfer_combine_move_circular_pattern_extents_and_planes() {
             profiles: vec![],
             extent: Extent::Symmetric("6".into()),
             op: BodyOp::NewBody,
-            targets: vec![], taper: String::new(),
+            targets: vec![], taper: String::new(), faces: vec![],
         },
     );
     let two = add(
@@ -778,7 +778,7 @@ fn chamfer_combine_move_circular_pattern_extents_and_planes() {
             profiles: vec![],
             extent: Extent::TwoSides("3".into(), "1".into()),
             op: BodyOp::NewBody,
-            targets: vec![], taper: String::new(),
+            targets: vec![], taper: String::new(), faces: vec![],
         },
     );
     let s = eng.recompute(&doc);
@@ -868,7 +868,7 @@ fn taper_draft_presspull_deleteface_split_scale() {
     let mut s = Sketch2d::default();
     s.add_rectangle([-10.0, -10.0], [10.0, 10.0]);
     let sk = sketch_on(&mut doc, &mut h, PlaneRef::Origin(OriginPlane::XY), s);
-    let ex = add(&mut doc, &mut h, FeatureKind::Extrude { sketch: sk, profiles: vec![], extent: Extent::Distance("10".into()), op: BodyOp::NewBody, targets: vec![], taper: "5 deg".into() });
+    let ex = add(&mut doc, &mut h, FeatureKind::Extrude { sketch: sk, profiles: vec![], extent: Extent::Distance("10".into()), op: BodyOp::NewBody, targets: vec![], taper: "5 deg".into(), faces: vec![] });
     let mut eng = engine();
     let sc = eng.recompute(&doc);
     assert_eq!(sc.errors(), 0, "{:?}", sc.status);
@@ -1072,7 +1072,7 @@ fn extrude_up_to_a_face() {
         extent: Extent::ToFace { face: FaceRef { body: BodyId(slab, 0), name: format!("{slab}:-z"), hint: None }, reverse: false },
         op: BodyOp::NewBody,
         targets: vec![],
-        taper: String::new(),
+        taper: String::new(), faces: vec![],
     });
     let mut eng = engine();
     let sc = eng.recompute(&doc);
@@ -1100,7 +1100,7 @@ fn construction_axes_and_planes() {
     let mut s = Sketch2d::default();
     s.add_rectangle([5.0, 0.0], [10.0, 10.0]);
     let sk = sketch_on(&mut doc, &mut h, PlaneRef::Origin(OriginPlane::XZ), s);
-    let rv = add(&mut doc, &mut h, FeatureKind::Revolve { sketch: sk, profiles: vec![], axis: AxisRef::Construction(ax), angle: "360 deg".into(), op: BodyOp::NewBody, targets: vec![] });
+    let rv = add(&mut doc, &mut h, FeatureKind::Revolve { sketch: sk, profiles: vec![], axis: AxisRef::Construction(ax), angle: "360 deg".into(), op: BodyOp::NewBody, targets: vec![], faces: vec![] });
     // a plane through three points at z = 50, and a plane midway between it and XY
     let p3 = add(&mut doc, &mut h, FeatureKind::ConstructionPlaneBy { def: PlaneDef::ThreePoints(s3(0.0, 0.0, 50.0), s3(1.0, 0.0, 50.0), s3(0.0, 1.0, 50.0)) });
     let mid = add(&mut doc, &mut h, FeatureKind::ConstructionPlaneBy { def: PlaneDef::Midplane(PlaneRef::Origin(OriginPlane::XY), PlaneRef::Construction(p3)) });
@@ -1226,7 +1226,7 @@ fn projected_face_outline_is_associative() {
         &mut h,
         FeatureKind::Sketch { plane: PlaneRef::Construction(up), sketch: Sketch2d::default(), projected: vec![ProjectRef::Face(FaceRef { body, name: format!("{b}:+z"), hint: None })] },
     );
-    let e = add(&mut doc, &mut h, FeatureKind::Extrude { sketch: sk, profiles: vec![], extent: Extent::Distance("5".into()), op: BodyOp::NewBody, targets: vec![], taper: String::new() });
+    let e = add(&mut doc, &mut h, FeatureKind::Extrude { sketch: sk, profiles: vec![], extent: Extent::Distance("5".into()), op: BodyOp::NewBody, targets: vec![], taper: String::new(), faces: vec![] });
     let mut eng = engine();
     let sc = eng.recompute(&doc);
     assert_eq!(sc.errors(), 0, "{:?}", sc.status);
@@ -1939,7 +1939,7 @@ fn spline_and_ellipse_profiles_extrude_exactly() {
                     extent: Extent::Distance("10".into()),
                     op: BodyOp::NewBody,
                     targets: vec![],
-                    taper: String::new(),
+                    taper: String::new(), faces: vec![],
                 },
                 index: None,
             },
@@ -2425,4 +2425,65 @@ fn boundary_fill_cells_pockets_and_ops() {
     h.apply(&mut doc, &Command::EditFeature { id: f, kind: kind(vec![3], BodyOp::Join, vec![ring], true) }).unwrap();
     let sc = eng.recompute(&doc);
     assert!(sc.status[&f].errors.iter().any(|e| e.contains("both a tool")), "{:?}", sc.status[&f]);
+}
+
+/// Extrude and Revolve take flat faces as profiles: a face with a hole keeps its hole, joins its
+/// own body by default, cuts inward, follows the face when the model changes, and refuses
+/// curved faces.
+#[test]
+fn extrude_and_revolve_faces() {
+    let mut eng = engine();
+    let mut doc = Document::new("faces");
+    let mut h = History::new();
+    let a = add(&mut doc, &mut h, bx("30", "20", "10", ["0", "0", "0"]));
+    let ba = BodyId(a, 0);
+    // a 5 mm radius hole through it, and an unrelated later body (automatic Join must not take it)
+    add(&mut doc, &mut h, FeatureKind::Primitive { kind: PrimitiveKind::Cylinder { radius: "5".into(), height: "10".into() }, plane: PlaneRef::Origin(OriginPlane::XY), origin: ["10".into(), "10".into(), "0".into()], op: BodyOp::Cut, targets: vec![ba] });
+    let far = BodyId(add(&mut doc, &mut h, bx("5", "5", "5", ["100", "0", "0"])), 0);
+    let top_area = 600.0 - PI * 25.0;
+    let face = |n: &str| FaceRef { body: ba, name: format!("{a}:{n}"), hint: None };
+    let ex = |d: &str, op: BodyOp, faces: Vec<FaceRef>| FeatureKind::Extrude { sketch: FeatureId(0), profiles: vec![], extent: Extent::Distance(d.into()), op, targets: vec![], taper: String::new(), faces };
+    let f = add(&mut doc, &mut h, ex("4", BodyOp::Join, vec![face("+z")]));
+    let sc = eng.recompute(&doc);
+    assert_eq!(sc.errors(), 0, "{:?}", sc.status);
+    assert!((solid(&sc, ba).volume - top_area * 14.0).abs() < 1e-6, "{}", solid(&sc, ba).volume);
+    assert!((solid(&sc, ba).bbox_max.z - 14.0).abs() < 1e-6);
+    assert!((solid(&sc, far).volume - 125.0).abs() < 1e-9, "the other body is untouched");
+    let (c, n) = sc.status[&f].anchor.unwrap();
+    assert!((c.z - 10.0).abs() < 1e-6 && (n - glam::DVec3::Z).length() < 1e-9);
+    let edit = |doc: &mut Document, h: &mut History, kind: FeatureKind| {
+        h.apply(doc, &Command::EditFeature { id: f, kind }).unwrap();
+    };
+    // inward, cutting
+    edit(&mut doc, &mut h, ex("-4", BodyOp::Cut, vec![face("+z")]));
+    let sc = eng.recompute(&doc);
+    assert_eq!(sc.errors(), 0, "{:?}", sc.status);
+    assert!((solid(&sc, ba).volume - top_area * 6.0).abs() < 1e-6, "{}", solid(&sc, ba).volume);
+    // a new body from two faces at once: one body each
+    edit(&mut doc, &mut h, ex("3", BodyOp::NewBody, vec![face("+x"), face("+z")]));
+    let sc = eng.recompute(&doc);
+    assert_eq!(sc.errors(), 0, "{:?}", sc.status);
+    assert!((solid(&sc, BodyId(f, 0)).volume - 600.0).abs() < 1e-6 && (solid(&sc, BodyId(f, 1)).volume - top_area * 3.0).abs() < 1e-6);
+    // both joined to the body they are on
+    edit(&mut doc, &mut h, ex("3", BodyOp::Join, vec![face("+x"), face("+z")]));
+    let sc = eng.recompute(&doc);
+    assert_eq!(sc.errors(), 0, "{:?}", sc.status);
+    assert!((solid(&sc, ba).volume - (top_area * 13.0 + 600.0)).abs() < 1e-6, "{}", solid(&sc, ba).volume);
+    // the profile follows the model: a longer block
+    h.apply(&mut doc, &Command::EditFeature { id: a, kind: bx("40", "20", "10", ["0", "0", "0"]) }).unwrap();
+    edit(&mut doc, &mut h, ex("4", BodyOp::Join, vec![face("+z")]));
+    let sc = eng.recompute(&doc);
+    assert!((solid(&sc, ba).volume - (800.0 - PI * 25.0) * 14.0).abs() < 1e-6);
+    // revolve the 20 x 10 end face (at x = 40) a quarter turn about its bottom edge
+    let rv = add(&mut doc, &mut h, FeatureKind::Revolve { sketch: FeatureId(0), profiles: vec![], axis: AxisRef::Edge(EdgeRef { body: ba, name: format!("{a}:+x&{a}:-z"), hint: None }), angle: "90 deg".into(), op: BodyOp::NewBody, targets: vec![], faces: vec![face("+x")] });
+    let sc = eng.recompute(&doc);
+    assert_eq!(sc.errors(), 0, "{:?}", sc.status);
+    assert!((solid(&sc, BodyId(rv, 0)).volume - PI * 100.0 / 4.0 * 20.0).abs() < 1e-6, "{}", solid(&sc, BodyId(rv, 0)).volume);
+    // a curved face is refused with what to use instead
+    let hole = sc.body(ba).unwrap().face_names.iter().find(|n| !n.starts_with(&format!("{a}:"))).unwrap().clone();
+    edit(&mut doc, &mut h, ex("3", BodyOp::Join, vec![FaceRef { body: ba, name: hole, hint: None }]));
+    let sc = eng.recompute(&doc);
+    assert!(sc.status[&f].errors.iter().any(|e| e.contains("curved")), "{:?}", sc.status[&f]);
+    // nothing picked at all
+    assert!(h.apply(&mut doc, &Command::EditFeature { id: f, kind: ex("3", BodyOp::Join, vec![]) }).is_err());
 }

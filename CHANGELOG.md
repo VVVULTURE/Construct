@@ -33,7 +33,12 @@ Every push to `main` publishes a GitHub Release, versioned `<crate version>.<bui
 * Window and crossing selection: left-drag on empty space draws a box (right: items wholly inside, left: anything touched). A SELECT dropdown on the toolbar sets body or face/edge priority, filters, and whether left-drag selects or orbits.
 * Chamfer types (equal, two distances, distance and angle, with Flip) and variable-radius fillets (start and end radius) in the Fillet and Chamfer dialogs.
 * Boundary Fill: solids from the cells that tool bodies and planes enclose, chosen in a list or by clicking numbered badges on the canvas.
-* Drag arrows on the canvas for Press Pull, Move (X/Y/Z), Fillet radius and Chamfer distance, like Extrude's.
+* Select first or tool first: click a face, edge or body and then a tool, or the tool and then what it works on; the result is the same. Tools for whole bodies take the body of whatever was clicked. A tool that needs something first says what to click and waits for it.
+* Extrude and Revolve take flat faces as profiles, with no sketch. Pulling a face joins, pushing it in cuts.
+* Fillet and Chamfer take a face (all the edges round it). Hole, Sketch, Text and the primitives start where a flat face was clicked.
+* View cube: each label is drawn in the plane of its wall, and the cube is a little larger.
+* Stress and thermal results show only in the Simulation workspace.
+* Drag arrows on the canvas for Press Pull, Move (X/Y/Z), Fillet radius, Chamfer distance and Shell thickness, like Extrude's.
 * Command search: press S and type to find any command in any workspace; Enter runs it (S then Enter still starts a sketch).
 * Home page: your recent designs as picture cards (thumbnails drawn automatically), with search; double-click to open, right-click to open its folder, copy its path, duplicate, rename or remove it from the list.
 * Timeline bar like Fusion's: playback buttons, a tool icon per feature, a history marker you drag like a slider (the model follows live), drag features to reorder, double-click to edit, right-click to suppress, roll back or delete.
