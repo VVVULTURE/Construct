@@ -90,6 +90,6 @@ user's list). A target `T` is
 `back`, `play`, `forward`, `end` (playback buttons), `home` (Home button), `card:N`
 (Home page card), `item:KEY` (Home right-click item: open, reveal, copy, dup, rename, remove),
 `row:N` (command search result), `handle:KEY` (canvas arrows: presspull, move-x, move-y,
-move-z; cell1, cell2… for Boundary Fill badges). Any name takes an offset: `handle:presspull@0,-60`. A name is resolved when its
+move-z, fillet, chamfer; cell1, cell2… for Boundary Fill badges). Any name takes an offset: `handle:presspull@0,-60`. A name is resolved when its
 step runs, so for a drag give the end point as coordinates (the handle moves meanwhile). Example, drag the history marker
 before feature 2: `[{"down":"marker"},{"move":"gap:2"},{"up":"gap:2"},{"wait":5}]`.

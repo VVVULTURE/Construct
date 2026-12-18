@@ -2211,6 +2211,7 @@ impl App {
         self.presspull_handle(ui, &painter, rect, size);
         self.move_handles(ui, &painter, rect, size);
         self.cell_badges(ui, &painter, rect, size);
+        self.blend_handle(ui, &painter, rect, size);
         self.view_cube(ui, &painter, rect);
         self.nav_bar(ui, rect);
         if let Some(c) = self.raytrace.session.as_ref().filter(|s| s.running).map(|s| s.cam) {
@@ -2341,6 +2342,46 @@ impl App {
             {
                 *distance = text;
                 self.want += 1;
+            }
+        }
+    }
+
+    /// Fillet radius / chamfer distance: an arrow on the first edge's round (or bevel) face in
+    /// the preview, pointing into the material; dragging it in makes the blend bigger.
+    fn blend_handle(&mut self, ui: &mut egui::Ui, painter: &egui::Painter, rect: egui::Rect, size: DVec2) {
+        let Some(d) = &self.dialog else { return };
+        let (edges, expr, key) = match &d.kind {
+            FeatureKind::Fillet { edges, radius, .. } => (edges, radius, "fillet"),
+            FeatureKind::Chamfer { edges, distance, .. } => (edges, distance, "chamfer"),
+            _ => return,
+        };
+        let Some(e) = edges.first().cloned() else { return };
+        let id = d.edit.unwrap_or(FeatureId(self.doc.next_feature));
+        let Some(sc) = &self.scene else { return };
+        let Ok(val) = sc.params.eval_field(expr, construct_params::Dim::LENGTH) else { return };
+        let face = format!("{id}:blend[{}]", e.name);
+        // while dragging, the drag's own line is used, so a failed preview does not stop it
+        let (c, n) = match face_centre_normal(sc, e.body, &face) {
+            Some(x) => x,
+            None if self.handle_drag.as_ref().is_some_and(|h| h.key == key) => {
+                let h = self.handle_drag.as_ref().unwrap();
+                (h.base, -h.dir)
+            }
+            None => return,
+        };
+        if let Some(nv) = self.linear_handle(ui, painter, rect, size, key, c, -n, val, Color32::from_rgb(70, 165, 255), true) {
+            let nv = nv.max(0.1);
+            let text = format!("{} mm", fmt_step(nv));
+            if let Some(dl) = &mut self.dialog {
+                let slot = match &mut dl.kind {
+                    FeatureKind::Fillet { radius, .. } => radius,
+                    FeatureKind::Chamfer { distance, .. } => distance,
+                    _ => return,
+                };
+                if *slot != text {
+                    *slot = text;
+                    self.want += 1;
+                }
             }
         }
     }
