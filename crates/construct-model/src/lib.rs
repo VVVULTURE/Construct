@@ -320,11 +320,15 @@ pub struct JointLimits {
     pub angle: [String; 2],
     #[serde(default)]
     pub offset: [String; 2],
+    /// Stop where the moving bodies first touch another solid on the way from rest (no turn
+    /// and no offset, or the nearest limit) to the joint's values.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub contact: bool,
 }
 
 impl JointLimits {
     pub fn is_empty(&self) -> bool {
-        self.angle.iter().chain(&self.offset).all(|s| s.trim().is_empty())
+        !self.contact && self.angle.iter().chain(&self.offset).all(|s| s.trim().is_empty())
     }
 }
 

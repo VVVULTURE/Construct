@@ -2491,3 +2491,66 @@ fn extrude_and_revolve_faces() {
     // nothing picked at all
     assert!(h.apply(&mut doc, &Command::EditFeature { id: f, kind: ex("3", BodyOp::Join, vec![]) }).is_err());
 }
+
+/// Joints that stop at contact: a slide onto a thin plate, a swing onto a post, parts that
+/// already touch, and a motion that ends before anything is in the way.
+#[test]
+fn joints_stop_where_bodies_touch() {
+    let point = || JointOrigin::Point(["0".into(), "0".into(), "0".into()]);
+    let joint = |moving: BodyId, kind: JointKind, angle: &str, offset: &str, contact: bool| FeatureKind::Joint {
+        moving,
+        on_moving: point(),
+        target: point(),
+        kind,
+        angle: angle.into(),
+        offset: offset.into(),
+        slide: Default::default(),
+        tilt: String::new(),
+        flip: true,
+        limits: JointLimits { contact, ..Default::default() },
+    };
+    let mut eng = engine();
+    let mut doc = Document::new("slide");
+    let mut h = History::new();
+    let cube = BodyId(add(&mut doc, &mut h, bx("10", "10", "10", ["0", "0", "0"])), 0);
+    // the floor touches the cube all along; the ceiling is 1 mm thick, 20 mm above it
+    add(&mut doc, &mut h, bx("40", "40", "5", ["-10", "-10", "-5"]));
+    let wall = add(&mut doc, &mut h, bx("5", "40", "90", ["10", "-10", "0"]));
+    let ceiling = BodyId(add(&mut doc, &mut h, bx("20", "20", "1", ["-10", "-5", "30"])), 0);
+    h.apply(&mut doc, &Command::RenameBody { body: ceiling, name: "Ceiling".into() }).unwrap();
+    let j = add(&mut doc, &mut h, joint(cube, JointKind::Slider, "", "100", true));
+    let sc = eng.recompute(&doc);
+    assert_eq!(sc.errors(), 0, "{:?}", sc.status);
+    let z = solid(&sc, cube).bbox_min.z;
+    assert!(z <= 20.0 + 1e-6 && z > 20.0 - 2e-4, "{z}");
+    assert!(sc.status[&j].warnings[0].contains("Ceiling at 20.0") || sc.status[&j].warnings[0].contains("Ceiling at 19.999"), "{:?}", sc.status[&j].warnings);
+    // short of it, and without contact, the values are taken as they are
+    for (to, contact) in [("15", true), ("100", false)] {
+        h.apply(&mut doc, &Command::EditFeature { id: j, kind: joint(cube, JointKind::Slider, "", to, contact) }).unwrap();
+        let sc = eng.recompute(&doc);
+        assert!(sc.status[&j].warnings.is_empty(), "{:?}", sc.status[&j]);
+        assert!((solid(&sc, cube).bbox_min.z - to.parse::<f64>().unwrap()).abs() < 1e-6);
+    }
+    let _ = wall;
+
+    // an arm 4 wide turning about z: its leading side is 4 from the axis, and first meets the
+    // post's corner at (14, 20)
+    let mut doc = Document::new("swing");
+    let arm = BodyId(add(&mut doc, &mut h, bx("40", "4", "5", ["0", "0", "0"])), 0);
+    add(&mut doc, &mut h, bx("4", "4", "20", ["10", "20", "-5"]));
+    let j = add(&mut doc, &mut h, joint(arm, JointKind::Revolute, "170 deg", "", true));
+    let sc = eng.recompute(&doc);
+    assert_eq!(sc.errors(), 0, "{:?}", sc.status);
+    let want = 20f64.atan2(14.0) - (4.0 / 14f64.hypot(20.0)).asin();
+    let c = solid(&sc, arm).centroid;
+    let got = c.y.atan2(c.x) - 2f64.atan2(20.0);
+    assert!((got - want).abs().to_degrees() < 0.01, "{} {}", got.to_degrees(), want.to_degrees());
+    let post = doc.features[1].name.clone();
+    assert_eq!(sc.status[&j].warnings, [format!("stopped by contact with {post} at 45.58°")]);
+    // the other way round there is nothing until the far side of the post
+    h.apply(&mut doc, &Command::EditFeature { id: j, kind: joint(arm, JointKind::Revolute, "-90 deg", "", true) }).unwrap();
+    let sc = eng.recompute(&doc);
+    assert!(sc.status[&j].warnings.is_empty(), "{:?}", sc.status[&j]);
+    // and it survives a save
+    assert_eq!(serde_json::from_str::<Document>(&serde_json::to_string(&doc).unwrap()).unwrap(), doc);
+}

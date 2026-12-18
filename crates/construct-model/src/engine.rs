@@ -526,6 +526,80 @@ impl Engine {
         Ok(())
     }
 
+    /// How far along a motion (`pose` at 0 to 1) the bodies `group` get before they run into
+    /// another solid, and which one; None when nothing is in the way. Bodies that touch or
+    /// overlap at the start only count once they overlap by more than they did there. `turn`
+    /// (radians, about an axis through `centre`) and `slide` (mm) are the motion's size.
+    fn first_contact(&mut self, st: &State, group: &[BodyId], pose: &dyn Fn(f64) -> DMat4, centre: DVec3, turn: f64, slide: f64) -> FResult<Option<(f64, BodyId)>> {
+        let solids = |k: &Self, inside: bool| -> Vec<(BodyId, BodyH)> { st.bodies.iter().filter(|(id, b)| group.contains(id) == inside && !k.kernel.is_sheet(b.h)).map(|(id, b)| (*id, b.h)).collect() };
+        let (ours, others) = (solids(self, true), solids(self, false));
+        if ours.is_empty() || others.is_empty() || turn + slide <= 0.0 {
+            return Ok(None);
+        }
+        // a plate's 2V/A is its thickness, so steps of half the two thinnest parts together
+        // cannot carry one through the other
+        let mut thin = [f64::INFINITY; 2];
+        for (k, list) in [&ours, &others].into_iter().enumerate() {
+            for (_, h) in list {
+                let m = self.kernel.mass(*h).map_err(ke)?;
+                thin[k] = thin[k].min(2.0 * m.volume / m.area);
+            }
+        }
+        let start = pose(0.0);
+        let mut reach = 0f64;
+        for (_, h) in &ours {
+            let (lo, hi) = self.kernel.bounds(*h).map_err(ke)?;
+            for c in 0..8 {
+                let p = DVec3::new(if c & 1 == 0 { lo.x } else { hi.x }, if c & 2 == 0 { lo.y } else { hi.y }, if c & 4 == 0 { lo.z } else { hi.z });
+                reach = reach.max((start.transform_point3(p) - centre).length());
+            }
+        }
+        let travel = turn * (reach + slide) + slide;
+        let steps = (travel / ((thin[0] + thin[1]) / 2.0)).ceil().max(8.0);
+        if steps > 2000.0 {
+            return Err("the parts are too thin for so long a motion: shorten it, or turn off stopping at contact".into());
+        }
+        // the volume shared with each other body at `t`
+        let shared = |k: &mut Self, t: f64| -> FResult<Vec<f64>> {
+            let m = pose(t);
+            let mut out = vec![0.0; others.len()];
+            for (_, h) in &ours {
+                let moved = k.kernel.transform(*h, &m).map_err(ke)?.body;
+                let a = k.kernel.bounds(moved).map_err(ke)?;
+                for (i, (_, o)) in others.iter().enumerate() {
+                    let b = k.kernel.bounds(*o).map_err(ke)?;
+                    if (a.0 - b.1).max(b.0 - a.1).max_element() > 1e-9 {
+                        continue;
+                    }
+                    if let Ok(x) = k.kernel.boolean(moved, *o, BoolOp::Intersect) {
+                        out[i] += k.kernel.mass(x.body).map(|m| m.volume).unwrap_or(0.0);
+                    }
+                }
+            }
+            Ok(out)
+        };
+        let before = shared(self, 0.0)?;
+        let hit = |now: &[f64]| (0..now.len()).filter(|i| now[*i] > before[*i] * (1.0 + 1e-6) + 1e-9).max_by(|i, j| (now[*i] - before[*i]).total_cmp(&(now[*j] - before[*j])));
+        let mut free = 0.0;
+        for s in 1..=steps as usize {
+            let t = s as f64 / steps;
+            if let Some(mut which) = hit(&shared(self, t)?) {
+                // close in on the contact to a ten-thousandth of a millimetre
+                let mut stop = t;
+                while (stop - free) * travel > 1e-4 {
+                    let mid = (free + stop) / 2.0;
+                    match hit(&shared(self, mid)?) {
+                        Some(w) => (stop, which) = (mid, w),
+                        None => free = mid,
+                    }
+                }
+                return Ok(Some((free, others[which].0)));
+            }
+            free = t;
+        }
+        Ok(None)
+    }
+
     /// The plane or axis an assembly constraint item stands for.
     fn geo(&mut self, g: &GeoRef, st: &State, status: &mut FeatureStatus) -> FResult<crate::asm::Geo> {
         use crate::asm::Geo;
@@ -2409,9 +2483,31 @@ impl Engine {
                     let x = f.x.normalize();
                     DMat4::from_cols(x.extend(0.0), z.cross(x).extend(0.0), z.extend(0.0), f.origin.extend(1.0))
                 };
+                let rest = (0f64.clamp(alo, ahi), 0f64.clamp(dlo, dhi));
                 let mate = if *flip { DMat4::IDENTITY } else { DMat4::from_rotation_x(std::f64::consts::PI) };
-                let motion = DMat4::from_translation(DVec3::new(sx, sy, d)) * DMat4::from_rotation_z(a) * DMat4::from_rotation_x(tl);
-                let m = mat(&ft) * motion * mate * mat(&fm).inverse();
+                let pose = |t: f64| {
+                    let on = |from: f64, to: f64| from + (to - from) * t;
+                    let motion = DMat4::from_translation(DVec3::new(sx * t, sy * t, on(rest.1, d))) * DMat4::from_rotation_z(on(rest.0, a)) * DMat4::from_rotation_x(tl * t);
+                    mat(&ft) * motion * mate * mat(&fm).inverse()
+                };
+                let mut t = 1.0;
+                if limits.contact {
+                    let turn = (a - rest.0).abs() + tl.abs();
+                    let slide = DVec3::new(sx, sy, d - rest.1).length();
+                    if let Some((free, other)) = self.first_contact(st, &doc.rigid_group(*moving), &pose, ft.origin, turn, slide)? {
+                        t = free;
+                        let mut at = Vec::new();
+                        if turn > 0.0 {
+                            at.push(format!("{:.2}°", (rest.0 + (a - rest.0) * t).to_degrees()));
+                        }
+                        if slide > 0.0 {
+                            at.push(format!("{:.3} mm", if sx == 0.0 && sy == 0.0 { rest.1 + (d - rest.1) * t } else { slide * t }));
+                        }
+                        let name = doc.body_names.get(&other).cloned().or_else(|| doc.feature(other.0).map(|f| f.name.clone())).unwrap_or_else(|| format!("body {other}"));
+                        status.warnings.push(format!("stopped by contact with {name} at {}", at.join(", ")));
+                    }
+                }
+                let m = pose(t);
                 self.move_group(st, fid, doc, *moving, &m)?;
                 st.joints.insert(fid, (ft.origin, ft.z().normalize()));
             }

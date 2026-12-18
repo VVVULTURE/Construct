@@ -4383,6 +4383,7 @@ impl App {
                             changed |= expr_field(ui, "Tilt", tilt, sc, Dim::ANGLE);
                         }
                         changed |= ui.checkbox(flip, "Flip (align instead of mate)").changed();
+                        changed |= ui.checkbox(&mut limits.contact, "Stop where it touches another body").on_hover_text("Follows the motion from rest to these values and stops at the first contact").changed();
                         ui.collapsing("Limits (empty = free)", |ui| {
                             if *kind != JointKind::Slider {
                                 changed |= expr_field(ui, "Angle min", &mut limits.angle[0], sc, Dim::ANGLE);
@@ -6430,7 +6431,8 @@ impl App {
             egui::pos2(ir.max.x + 8.0, rect.center().y - 7.0),
             egui::Align2::LEFT_CENTER,
             space.label(),
-            egui::FontId::proportional(13.5),
+            // the longest names end before the arrow
+            egui::FontId::proportional(if space.label().len() > 10 { 11.5 } else { 13.5 }),
             Color32::from_rgb(232, 236, 242),
         );
         ui.painter().text(
