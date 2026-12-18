@@ -75,7 +75,7 @@ pub struct ToolDef {
 
 /// Every command a toolbar or dropdown can hold.
 pub const TOOLS: &[ToolDef] = &[
-    ToolDef { key: "sketch", label: "Sketch", tip: "Create a sketch on a plane or planar face (S)" },
+    ToolDef { key: "sketch", label: "Sketch", tip: "Create a sketch on a plane or planar face (S, Enter)" },
     ToolDef { key: "extrude", label: "Extrude", tip: "Extrude sketch profiles (E)" },
     ToolDef { key: "revolve", label: "Revolve", tip: "Revolve sketch profiles about an axis" },
     ToolDef { key: "sweep", label: "Sweep", tip: "Sweep a profile along a path" },
@@ -164,6 +164,61 @@ pub const TOOLS: &[ToolDef] = &[
 
 pub fn tool(key: &str) -> Option<&'static ToolDef> {
     TOOLS.iter().find(|t| t.key == key)
+}
+
+/// One command search result: the tool, the workspace and dropdown that hold it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Found {
+    pub key: &'static str,
+    pub space: Space,
+    pub group: &'static str,
+}
+
+/// Command search (Fusion's S box): every command of every workspace, the current
+/// workspace's first, best matches first: the name starting with the query, then a word of
+/// it, then the name containing it, then its description. An empty query suggests Sketch
+/// and then the current workspace's commands. At most `limit` results.
+pub fn search(query: &str, current: Space, limit: usize) -> Vec<Found> {
+    let q = query.trim().to_lowercase();
+    let mut all: Vec<Found> = Vec::new();
+    let order = std::iter::once(current).chain(Space::ALL.into_iter().filter(|s| *s != current));
+    for space in order {
+        for (group, keys) in groups(space) {
+            for key in keys.iter().copied() {
+                if tool(key).is_some() && !all.iter().any(|f| f.key == key) {
+                    all.push(Found { key, space, group });
+                }
+            }
+        }
+    }
+    if q.is_empty() {
+        if let Some(i) = all.iter().position(|f| f.key == "sketch") {
+            let f = all.remove(i);
+            all.insert(0, f);
+        }
+        all.retain(|f| f.space == current || f.key == "sketch");
+        all.truncate(limit);
+        return all;
+    }
+    let score = |f: &Found| -> Option<u8> {
+        let t = tool(f.key)?;
+        let label = t.label.to_lowercase();
+        if label.starts_with(&q) {
+            Some(0)
+        } else if label.split(|c: char| !c.is_alphanumeric()).any(|w| w.starts_with(&q)) {
+            Some(1)
+        } else if label.contains(&q) {
+            Some(2)
+        } else if t.tip.to_lowercase().contains(&q) || f.key.contains(&q) {
+            Some(3)
+        } else {
+            None
+        }
+    };
+    let mut hits: Vec<(u8, usize, Found)> = all.iter().enumerate().filter_map(|(i, f)| score(f).map(|s| (s, i, *f))).collect();
+    // stable: by score, then the current workspace's first (the collection order)
+    hits.sort_by_key(|(s, i, _)| (*s, *i));
+    hits.into_iter().map(|(_, _, f)| f).take(limit).collect()
 }
 
 pub type Groups = &'static [(&'static str, &'static [&'static str])];
@@ -365,6 +420,33 @@ impl UiSettings {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Command search: Sketch first when empty (then only this workspace), prefix matches
+    /// before word matches, commands from other workspaces found with their workspace and
+    /// dropdown, descriptions searched, each command once, nothing for nonsense.
+    #[test]
+    fn command_search_ranks_and_finds_every_workspace() {
+        let empty = search("", Space::Render, 12);
+        assert_eq!(empty[0].key, "sketch");
+        assert!(empty[1..].iter().all(|f| f.space == Space::Render), "{empty:?}");
+        let f = search("fla", Space::Design, 12);
+        assert_eq!((f[0].key, f[0].space, f[0].group), ("flange", Space::SheetMetal, "CREATE"));
+        // "pat": names starting with it come before names with a word starting with it
+        let p = search("pat", Space::Design, 30);
+        let first_word_only = p.iter().position(|f| !tool(f.key).unwrap().label.to_lowercase().starts_with("pat")).unwrap();
+        assert!(p[first_word_only..].iter().all(|f| !tool(f.key).unwrap().label.to_lowercase().starts_with("pat")), "{p:?}");
+        assert!(p.iter().any(|f| f.key == "pattern") && p.iter().any(|f| f.key == "circpattern"));
+        assert_eq!(search("round edges", Space::Design, 5)[0].key, "fillet");
+        assert!(search("zzqx", Space::Design, 5).is_empty());
+        let all = search("e", Space::Design, 1000);
+        let mut keys: Vec<&str> = all.iter().map(|f| f.key).collect();
+        keys.sort();
+        keys.dedup();
+        assert_eq!(keys.len(), all.len());
+        // the current workspace's own copy wins (fillet is in Design and Sheet Metal)
+        assert_eq!(search("fillet", Space::SheetMetal, 3)[0].space, Space::SheetMetal);
+        assert_eq!(search("fillet", Space::Design, 3)[0].space, Space::Design);
+    }
 
     #[test]
     fn every_listed_tool_is_in_the_catalogue() {

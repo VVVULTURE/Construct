@@ -148,6 +148,8 @@ pub struct App {
     renaming: Option<(FeatureId, String)>,
     /// The timeline's drag and playback state.
     tl: TimelineUi,
+    /// The command search box (S), when open: the query and the highlighted result.
+    cmd_search: Option<(String, usize)>,
     /// The Home page (recent designs) is showing instead of the design.
     pub home: bool,
     home_ui: HomeUi,
@@ -155,6 +157,8 @@ pub struct App {
     script_events: std::collections::VecDeque<Vec<egui::Event>>,
     script_last: egui::Pos2,
     script_resume: Option<Instant>,
+    /// Command search rows as last drawn (scripted input targets "row:N").
+    search_rows: Vec<egui::Rect>,
     confirm: Option<Confirm>,
     last_autosave: Instant,
     export_chord: f64,
@@ -320,9 +324,11 @@ impl App {
             tl: TimelineUi::default(),
             home: false,
             home_ui: HomeUi::new(),
+            cmd_search: None,
             script_events: Default::default(),
             script_last: egui::Pos2::ZERO,
             script_resume: None,
+            search_rows: vec![],
             confirm: None,
             last_autosave: Instant::now(),
             export_chord: 0.01,
@@ -5447,6 +5453,89 @@ impl App {
         }
     }
 
+    /// The command search box: type to find any command in any workspace; arrows move,
+    /// Enter runs, Escape or a click outside closes.
+    fn command_search(&mut self, ctx: &egui::Context) {
+        let Some((mut query, mut sel)) = self.cmd_search.take() else { return };
+        let space = self.ui_cfg.space;
+        let results = crate::workspace::search(&query, space, 12);
+        let (down, up, enter, esc) = ctx.input_mut(|i| {
+            use egui::{Key, Modifiers};
+            (
+                i.consume_key(Modifiers::NONE, Key::ArrowDown),
+                i.consume_key(Modifiers::NONE, Key::ArrowUp),
+                i.consume_key(Modifiers::NONE, Key::Enter),
+                i.consume_key(Modifiers::NONE, Key::Escape),
+            )
+        });
+        if down {
+            sel += 1;
+        }
+        if up {
+            sel = sel.saturating_sub(1);
+        }
+        sel = sel.min(results.len().saturating_sub(1));
+        let mut keep = !esc;
+        let mut run: Option<crate::workspace::Found> = None;
+        let screen = ctx.content_rect();
+        let area = egui::Area::new(egui::Id::unique("command_search"))
+            .order(egui::Order::Foreground)
+            .fixed_pos(egui::pos2(screen.center().x - 230.0, screen.top() + 140.0))
+            .show(ctx, |ui| {
+                egui::Frame::menu(ui.style()).inner_margin(egui::Margin::same(8)).show(ui, |ui| {
+                    ui.set_width(460.0);
+                    let r = ui.add(egui::TextEdit::singleline(&mut query).hint_text("Search commands (Enter runs, Esc closes)").desired_width(f32::INFINITY));
+                    r.request_focus();
+                    if r.changed() {
+                        sel = 0;
+                    }
+                    ui.add_space(4.0);
+                    if results.is_empty() {
+                        ui.label(RichText::new("No command matches").weak());
+                    }
+                    self.search_rows.clear();
+                    for (i, f) in results.iter().enumerate() {
+                        let Some(t) = crate::workspace::tool(f.key) else { continue };
+                        let (rect, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 28.0), egui::Sense::click());
+                        self.search_rows.push(rect);
+                        let p = ui.painter();
+                        if i == sel || resp.hovered() {
+                            p.rect_filled(rect, 4.0, if i == sel { Color32::from_rgb(0, 92, 160) } else { Color32::from_rgb(56, 62, 74) });
+                        }
+                        crate::icons::paint(p, egui::Rect::from_min_size(rect.min + egui::vec2(6.0, 3.0), egui::vec2(22.0, 22.0)), f.key);
+                        p.text(rect.min + egui::vec2(36.0, 14.0), egui::Align2::LEFT_CENTER, t.label, egui::FontId::proportional(13.5), Color32::from_rgb(232, 236, 244));
+                        let hint = if f.space == space { f.group.to_string() } else { format!("{} › {}", f.space.label(), f.group) };
+                        p.text(rect.right_center() - egui::vec2(8.0, 0.0), egui::Align2::RIGHT_CENTER, hint, egui::FontId::proportional(11.0), Color32::from_rgb(150, 158, 172));
+                        if resp.on_hover_text(t.tip).clicked() {
+                            run = Some(*f);
+                        }
+                    }
+                });
+            });
+        let outside = ctx.input(|i| i.pointer.any_pressed() && i.pointer.interact_pos().is_some_and(|p| !area.response.rect.contains(p)));
+        if outside {
+            keep = false;
+        }
+        if enter {
+            run = results.get(sel).copied();
+        }
+        if let Some(f) = run {
+            keep = false;
+            if f.space != self.ui_cfg.space {
+                self.ui_cfg.space = f.space;
+                self.info(format!("{} workspace", f.space.label()));
+            }
+            if (self.sketch.is_none() && self.dialog.is_none()) || self.always_enabled(f.key) {
+                self.run_tool(f.key);
+            } else {
+                self.error("Finish or cancel the current command first".to_string());
+            }
+        }
+        if keep {
+            self.cmd_search = Some((query, sel));
+        }
+    }
+
     /// Sets the shown rollback position without recording it (marker drag and playback
     /// preview it live; the final position is applied once, as one undo step).
     fn preview_rollback(&mut self, at: Option<usize>) {
@@ -6826,7 +6915,7 @@ impl App {
                 ui.label("Geometry kernel: ogeom 0.24.3 (LGPL-2.1)");
                 ui.label("Mouse: middle-drag orbit · shift+middle or right-drag pan · wheel zoom");
                 ui.label("Left-drag on empty space: drag right for a window selection, left for a crossing selection (Select menu: or orbit instead).");
-                ui.label("Keys: S sketch · E extrude · F fit · Del delete · Esc cancel");
+                ui.label("Keys: S command search (S then Enter starts a sketch) · E extrude · F fit · Del delete · Esc cancel");
                 ui.label("Right-click the model for the marking menu (repeat last command). Alt while sketching places points freely.");
             });
         });
@@ -6968,7 +7057,8 @@ impl App {
                     }
                 }
                 Key::F => self.fit(),
-                Key::S if self.dialog.is_none() => self.start_tool("sketch"),
+                // Fusion's S: the command search, with Sketch on top (S, Enter starts a sketch)
+                Key::S if self.dialog.is_none() && !self.home => self.cmd_search = Some((String::new(), 0)),
                 Key::E if self.dialog.is_none() => self.start_tool("extrude"),
                 _ => {}
             }
@@ -7254,6 +7344,7 @@ impl eframe::App for App {
         egui::CentralPanel::no_frame().show(ui, |ui| self.viewport(ui));
         }
         self.dialog_ui(&ctx);
+        self.command_search(&ctx);
         if self.addin_open.is_some() {
             self.addin_window(&ctx);
         }
@@ -7334,6 +7425,9 @@ impl App {
             Target::Named(n) => {
                 if n == "marker" {
                     return self.tl.marker.map(|r| r.center());
+                }
+                if let Some(i) = n.strip_prefix("row:").and_then(|i| i.parse::<usize>().ok()) {
+                    return self.search_rows.get(i).map(|r| r.center());
                 }
                 if n == "home" {
                     return self.home_ui.button.map(|r| r.center());
@@ -7455,6 +7549,7 @@ impl App {
                     // what the scripted input did to the design, for the test to check
                     let names: Vec<String> = self.doc.features.iter().map(|f| if f.suppressed { format!("~{}", f.name) } else { f.name.clone() }).collect();
                     println!("timeline: {names:?} marker {:?} undo steps {}", self.doc.rollback, self.hist.undo_len());
+                    println!("workspace: {}", self.ui_cfg.space.label());
                     println!("home: shown {} open {:?} recent {:?}", self.home, self.path.as_ref().and_then(|p| p.file_name()), self.home_ui.recent.items.iter().map(|r| r.path.file_name().map(|f| f.to_string_lossy().to_string()).unwrap_or_default()).collect::<Vec<_>>());
                 }
                 Err(e) => eprintln!("screenshot failed: {e}"),

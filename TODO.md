@@ -20,7 +20,8 @@ FEATURE_STATUS honest; work at low priority (the user may be gaming).
   - [x] right-click menu: Open, Open containing folder, Copy path, Duplicate, Rename,
         Remove from list (never deletes files silently)
   - [x] thumbnails saved when a design is saved
-- [ ] Audit stale FEATURE_STATUS rows (UI-01 lists only Design/Make; UI-02 says no marking menu, but one exists)
+- [x] Audit stale FEATURE_STATUS rows UI-01, UI-02 (and add command search, the UI-02 gap)
+- [ ] Audit the remaining FEATURE_STATUS rows against the code as each is worked on
 - [ ] Canvas manipulators (drag arrows for extrude distance, move) — UI-03 gap
 - [ ] **Every remaining feature in FEATURE_STATUS.md** implemented and verified, one at a time
       (Not started first, then Partially supported gaps).
