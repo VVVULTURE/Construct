@@ -264,7 +264,7 @@ Last updated 2026-12-14, Construct 0.1.0.
 
 | ID | Feature | Research stage | Priority | Status | Notes |
 |---|---|---|---|---|---|
-| DM-01 | Hubs, projects, folders, cloud documents | 7 | Important | **Unsupported** | Local-first: no hosted hubs. Files work with any sync tool. |
+| DM-01 | Hubs, projects, folders, cloud documents | 7 | Important | **Unsupported** | Local-first: no hosted hubs. Files work with any sync tool. A local Home page stands in for Fusion's data panel: recent designs as cards with a rendered thumbnail (drawn in the background, cached beside the settings and redrawn when the file is newer), name and last use, search, double-click to open (unsaved-changes guard), right-click Open / Open containing folder / Copy path / Duplicate (never replaces a file) / Rename (refuses taken, invalid and reserved names) / Remove from list (the file is untouched), shown at start when no file is given. Tested: unit tests for the list, file actions and thumbnails, and real input replayed through the app (open, duplicate, remove, refused and accepted rename, save refreshing the thumbnail, Home button, search). Open containing folder and Copy path were not clicked in tests (they would open Explorer and replace the clipboard on the test machine). |
 | DM-02 | Versions, milestones, history | 4 | Essential | **Partially supported** | In-session undo history and `.bak` on save. No stored versions or milestones. |
 | DM-03 | Sharing, roles, comments | 7 | Optional | **Not started** |  |
 | DM-04 | Reservation and collaborative editing | 7 | Optional | **Not started** |  |

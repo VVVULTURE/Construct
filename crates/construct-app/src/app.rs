@@ -14,7 +14,7 @@ use construct_model::*;
 use egui::{Color32, Pos2, RichText};
 use glam::{DVec2, DVec3};
 use std::hash::{Hash, Hasher};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -148,9 +148,13 @@ pub struct App {
     renaming: Option<(FeatureId, String)>,
     /// The timeline's drag and playback state.
     tl: TimelineUi,
+    /// The Home page (recent designs) is showing instead of the design.
+    pub home: bool,
+    home_ui: HomeUi,
     /// Events queued by scripted input for the coming frames.
     script_events: std::collections::VecDeque<Vec<egui::Event>>,
     script_last: egui::Pos2,
+    script_resume: Option<Instant>,
     confirm: Option<Confirm>,
     last_autosave: Instant,
     export_chord: f64,
@@ -180,8 +184,15 @@ pub enum InputStep {
     Context(Target),
     /// A key by egui name, e.g. "Delete".
     Key(String),
+    /// Typed text (into whatever has keyboard focus).
+    Text(String),
+    /// Ctrl+A (select all), then the text.
+    Replace(String),
     /// Let frames pass.
     Wait(u32),
+    /// Let real time pass (milliseconds): clicks further apart than egui's double-click
+    /// window (0.3 s) count separately, as a person's would.
+    Pause(u64),
 }
 
 #[derive(Debug, Clone, serde::Deserialize)]
@@ -307,8 +318,11 @@ impl App {
             new_param: (String::new(), String::new()),
             renaming: None,
             tl: TimelineUi::default(),
+            home: false,
+            home_ui: HomeUi::new(),
             script_events: Default::default(),
             script_last: egui::Pos2::ZERO,
+            script_resume: None,
             confirm: None,
             last_autosave: Instant::now(),
             export_chord: 0.01,
@@ -321,6 +335,8 @@ impl App {
         };
         if let Some(p) = open {
             app.open_path(p);
+        } else if !app.home_ui.recent.items.is_empty() {
+            app.home = true;
         }
         app
     }
@@ -479,7 +495,9 @@ impl App {
         match construct_io::load(&p) {
             Ok(d) => {
                 self.info(format!("Opened {}", p.display()));
+                self.home_ui.used(&p, &d.meta.name);
                 self.reset_doc(d, Some(p));
+                self.home = false;
             }
             Err(e) => self.error(format!("Could not open {}: {e}", p.display())),
         }
@@ -490,6 +508,13 @@ impl App {
             Ok(_) => {
                 self.saved_revision = self.hist.revision;
                 self.info(format!("Saved {}", p.display()));
+                self.home_ui.used(&p, &self.doc.meta.name);
+                // a fresh thumbnail of what was saved, drawn in the background
+                if let Some(sc) = &self.scene
+                    && let Ok(setup) = construct_io::render_setup(sc, &self.doc, "iso")
+                {
+                    self.home_ui.thumb_from_meshes(&p, setup);
+                }
                 self.path = Some(p);
                 true
             }
@@ -5249,6 +5274,179 @@ impl App {
         }
     }
 
+    /// The Home page: recent designs as cards with a picture of each; double-click opens,
+    /// right-click for more.
+    fn home_page(&mut self, ui: &mut egui::Ui) {
+        let mut open: Option<PathBuf> = None;
+        let mut act: Option<(PathBuf, &'static str)> = None;
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("Home").size(24.0).strong());
+            ui.add_space(16.0);
+            if ui.button("New design").clicked() {
+                self.guard(|a| {
+                    a.reset_doc(Document::new("Untitled"), None);
+                    a.home = false;
+                });
+            }
+            if ui.button("Open…").clicked() {
+                self.guard(|a| {
+                    if let Some(p) = rfd::FileDialog::new().add_filter("Construct document", &["construct"]).pick_file() {
+                        a.open_path(p);
+                    }
+                });
+            }
+            if ui.button("Back to the design").on_hover_text(format!("{}", self.doc.meta.name)).clicked() {
+                self.home = false;
+            }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.add(egui::TextEdit::singleline(&mut self.home_ui.search).hint_text("Search designs").desired_width(220.0));
+            });
+        });
+        ui.add_space(10.0);
+        let q = self.home_ui.search.trim().to_lowercase();
+        let items: Vec<crate::home::Recent> = self
+            .home_ui
+            .recent
+            .items
+            .iter()
+            .filter(|r| q.is_empty() || r.name.to_lowercase().contains(&q) || r.path.to_string_lossy().to_lowercase().contains(&q))
+            .cloned()
+            .collect();
+        ui.label(RichText::new(format!("Recent designs ({})", items.len())).size(15.0).color(Color32::from_rgb(190, 196, 208)));
+        ui.add_space(6.0);
+        self.home_ui.cards.clear();
+        if self.home_ui.recent.items.is_empty() {
+            ui.add_space(30.0);
+            ui.label(RichText::new("No recent designs yet. Designs you open or save appear here.").weak());
+            return;
+        }
+        let ctx = ui.ctx().clone();
+        egui::ScrollArea::vertical().show(ui, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = egui::vec2(14.0, 14.0);
+                for r in &items {
+                    let exists = r.path.is_file();
+                    let tex = if exists { self.home_ui.thumb(&ctx, &r.path) } else { None };
+                    let (rect, resp) = ui.allocate_exact_size(egui::vec2(HOME_CARD.x, HOME_CARD.y), egui::Sense::click());
+                    self.home_ui.cards.push((r.path.clone(), rect));
+                    let selected = self.home_ui.selected.as_deref() == Some(r.path.as_path());
+                    paint_home_card(ui, rect, r, tex.as_ref(), exists, resp.hovered(), selected, self.home_ui.busy(&r.path));
+                    let resp = resp.on_hover_text(r.path.display().to_string());
+                    if resp.clicked() {
+                        self.home_ui.selected = Some(r.path.clone());
+                    }
+                    if resp.double_clicked() {
+                        if exists {
+                            open = Some(r.path.clone());
+                        } else {
+                            self.error(format!("{} no longer exists", r.path.display()));
+                        }
+                    }
+                    resp.context_menu(|ui| {
+                        self.home_ui.selected = Some(r.path.clone());
+                        let items: [(&'static str, &str, bool); 6] = [
+                            ("open", "Open", exists),
+                            ("reveal", "Open containing folder", exists),
+                            ("copy", "Copy path", true),
+                            ("dup", "Duplicate", exists),
+                            ("rename", "Rename…", exists),
+                            ("remove", "Remove from list", true),
+                        ];
+                        for (k, l, on) in items {
+                            let b = ui.add_enabled(on, egui::Button::new(l));
+                            self.home_ui.menu_items.insert(k, b.rect);
+                            if b.clicked() {
+                                act = Some((r.path.clone(), k));
+                                ui.close();
+                            }
+                        }
+                    });
+                }
+            });
+        });
+        if let Some(p) = open {
+            self.guard(move |a| a.open_path(p));
+        }
+        if let Some((p, k)) = act {
+            match k {
+                "open" => self.guard(move |a| a.open_path(p)),
+                "reveal" => {
+                    if let Err(e) = crate::home::reveal(&p) {
+                        self.error(format!("Could not show the folder: {e}"));
+                    }
+                }
+                "copy" => {
+                    ctx.copy_text(p.display().to_string());
+                    self.info(format!("Copied {}", p.display()));
+                }
+                "dup" => match crate::home::duplicate(&p) {
+                    Ok(to) => {
+                        let name = self.home_ui.recent.items.iter().find(|r| r.path == p).map(|r| r.name.clone()).unwrap_or_default();
+                        self.home_ui.used(&to, &name);
+                        self.info(format!("Duplicated to {}", to.display()));
+                    }
+                    Err(e) => self.error(format!("Could not duplicate: {e}")),
+                },
+                "rename" => {
+                    let stem = p.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
+                    self.home_ui.renaming = Some((p, stem, None));
+                }
+                "remove" => {
+                    self.home_ui.recent.remove(&p);
+                    self.home_ui.save();
+                    // its cached picture goes too (only the cache: the design is untouched)
+                    if let Some(d) = &self.home_ui.dir {
+                        let _ = std::fs::remove_file(crate::home::thumb_path(d, &p));
+                    }
+                    self.home_ui.thumbs.remove(&p);
+                    self.info(format!("Removed {} from the list (the file is untouched)", p.display()));
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// The Home page's rename window.
+    fn home_windows(&mut self, ctx: &egui::Context) {
+        let Some((p, mut name, mut err)) = self.home_ui.renaming.take() else { return };
+        let mut keep = true;
+        let mut go = false;
+        egui::Window::new("Rename design file").collapsible(false).resizable(false).show(ctx, |ui| {
+            ui.label(RichText::new(p.display().to_string()).small().weak());
+            let r = ui.text_edit_singleline(&mut name);
+            r.request_focus();
+            if let Some(e) = &err {
+                ui.colored_label(Color32::from_rgb(255, 110, 100), e);
+            }
+            ui.horizontal(|ui| {
+                go |= ui.button("Rename").clicked();
+                if ui.button("Cancel").clicked() {
+                    keep = false;
+                }
+            });
+            go |= ui.input(|i| i.key_pressed(egui::Key::Enter));
+            if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                keep = false;
+            }
+        });
+        if go {
+            match crate::home::rename(&p, &name) {
+                Ok(to) => {
+                    self.home_ui.renamed(&p, &to);
+                    if self.path.as_deref().is_some_and(|cur| cur == p) {
+                        self.path = Some(to.clone());
+                    }
+                    self.info(format!("Renamed to {}", to.display()));
+                    keep = false;
+                }
+                Err(e) => err = Some(e),
+            }
+        }
+        if keep {
+            self.home_ui.renaming = Some((p, name, err));
+        }
+    }
+
     /// Sets the shown rollback position without recording it (marker drag and playback
     /// preview it live; the final position is applied once, as one undo step).
     fn preview_rollback(&mut self, at: Option<usize>) {
@@ -6488,7 +6686,20 @@ impl App {
 
     fn menu(&mut self, ui: &mut egui::Ui) {
         egui::MenuBar::new().ui(ui, |ui| {
+            let (hr, hresp) = ui.allocate_exact_size(egui::vec2(24.0, 20.0), egui::Sense::click());
+            if self.home || hresp.hovered() {
+                ui.painter().rect_filled(hr, 4.0, if self.home { Color32::from_rgb(0, 92, 160) } else { Color32::from_rgb(58, 63, 74) });
+            }
+            crate::icons::paint(ui.painter(), egui::Rect::from_center_size(hr.center(), egui::vec2(16.0, 16.0)), "nav_home");
+            self.home_ui.button = Some(hr);
+            if hresp.on_hover_text(if self.home { "Back to the design" } else { "Home: recent designs" }).clicked() {
+                self.home = !self.home;
+            }
             ui.menu_button("File", |ui| {
+                if ui.button("Home (recent designs)").clicked() {
+                    ui.close();
+                    self.home = true;
+                }
                 if ui.button("New").clicked() {
                     ui.close();
                     self.guard(|a| {
@@ -6998,11 +7209,18 @@ impl eframe::App for App {
             .frame(egui::Frame::new().fill(Color32::from_rgb(30, 32, 38)).inner_margin(egui::Margin::symmetric(8, 4)))
             .show(ui, |ui| {
                 self.menu(ui);
-                ui.add_space(2.0);
-                self.toolbar(ui);
+                if !self.home {
+                    ui.add_space(2.0);
+                    self.toolbar(ui);
+                }
                 ui.add_space(2.0);
             });
         egui::Panel::bottom("status").show(ui, |ui| self.status_bar(ui));
+        self.home_ui.pump(&ctx);
+        if self.home {
+            egui::CentralPanel::default().frame(egui::Frame::new().fill(Color32::from_rgb(28, 30, 35)).inner_margin(egui::Margin::same(18))).show(ui, |ui| self.home_page(ui));
+            self.home_windows(&ctx);
+        } else {
         egui::Panel::bottom("timeline").show(ui, |ui| self.timeline(ui));
         egui::Panel::left("browser")
             .default_size(220.0)
@@ -7034,6 +7252,7 @@ impl eframe::App for App {
                 });
             });
         egui::CentralPanel::no_frame().show(ui, |ui| self.viewport(ui));
+        }
         self.dialog_ui(&ctx);
         if self.addin_open.is_some() {
             self.addin_window(&ctx);
@@ -7116,6 +7335,15 @@ impl App {
                 if n == "marker" {
                     return self.tl.marker.map(|r| r.center());
                 }
+                if n == "home" {
+                    return self.home_ui.button.map(|r| r.center());
+                }
+                if let Some(k) = n.strip_prefix("item:") {
+                    return self.home_ui.menu_items.get(k).map(|r| r.center());
+                }
+                if let Some(i) = n.strip_prefix("card:").and_then(|i| i.parse::<usize>().ok()) {
+                    return self.home_ui.cards.get(i).map(|(_, r)| r.center());
+                }
                 if let Some(b) = ["start", "back", "play", "forward", "end"].iter().position(|k| n == k) {
                     return self.tl.buttons.get(b).map(|r| r.center());
                 }
@@ -7176,14 +7404,28 @@ impl App {
                 v
             }
             InputStep::Key(k) => {
-                let Some(key) = Key::from_name(&k) else {
+                // "Ctrl+S" style: Ctrl (the command key) held with the key
+                let (mods, name) = match k.strip_prefix("Ctrl+") {
+                    Some(rest) => (Modifiers::COMMAND, rest.to_string()),
+                    None => (Modifiers::NONE, k.clone()),
+                };
+                let Some(key) = Key::from_name(&name) else {
                     eprintln!("scripted input: unknown key {k}");
                     return vec![];
                 };
-                let ev = |pressed| Event::Key { key, physical_key: None, pressed, repeat: false, modifiers: Modifiers::NONE };
+                let ev = |pressed| Event::Key { key, physical_key: None, pressed, repeat: false, modifiers: mods };
                 vec![vec![ev(true)], vec![ev(false)], vec![]]
             }
+            InputStep::Text(t) => vec![vec![Event::Text(t)], vec![]],
+            InputStep::Replace(t) => {
+                let all = |pressed| Event::Key { key: Key::A, physical_key: None, pressed, repeat: false, modifiers: Modifiers::COMMAND };
+                vec![vec![all(true)], vec![all(false)], vec![Event::Text(t)], vec![]]
+            }
             InputStep::Wait(n) => (0..n).map(|_| vec![]).collect(),
+            InputStep::Pause(ms) => {
+                self.script_resume = Some(Instant::now() + std::time::Duration::from_millis(ms));
+                vec![vec![]]
+            }
         }
     }
 
@@ -7213,6 +7455,7 @@ impl App {
                     // what the scripted input did to the design, for the test to check
                     let names: Vec<String> = self.doc.features.iter().map(|f| if f.suppressed { format!("~{}", f.name) } else { f.name.clone() }).collect();
                     println!("timeline: {names:?} marker {:?} undo steps {}", self.doc.rollback, self.hist.undo_len());
+                    println!("home: shown {} open {:?} recent {:?}", self.home, self.path.as_ref().and_then(|p| p.file_name()), self.home_ui.recent.items.iter().map(|r| r.path.file_name().map(|f| f.to_string_lossy().to_string()).unwrap_or_default()).collect::<Vec<_>>());
                 }
                 Err(e) => eprintln!("screenshot failed: {e}"),
             }
@@ -7299,7 +7542,8 @@ impl App {
             shot.input_ready = true;
         }
         // scripted input: one step a frame, each once the model has caught up
-        if shot.input_ready && self.script_events.is_empty() && !shot.input.is_empty() {
+        let paused = self.script_resume.is_some_and(|t| Instant::now() < t);
+        if shot.input_ready && self.script_events.is_empty() && !shot.input.is_empty() && !paused {
             let step = shot.input.remove(0);
             shot.frames = shot.frames.max(15);
             let events = self.script_step(step);
@@ -7617,6 +7861,192 @@ fn feature_icon(k: &FeatureKind) -> &'static str {
         FeatureKind::Derive { .. } => "derive",
         FeatureKind::MeshToBrep { .. } => "mesh2brep",
     }
+}
+
+const HOME_CARD: egui::Vec2 = egui::vec2(232.0, 206.0);
+const THUMB_W: usize = 464;
+const THUMB_H: usize = 290;
+
+enum Thumb {
+    /// Being drawn in the background.
+    Busy,
+    Ready(egui::TextureHandle),
+    Failed,
+}
+
+/// The Home page's state: the recent list, thumbnail textures and background thumbnail work.
+struct HomeUi {
+    recent: crate::home::RecentList,
+    dir: Option<PathBuf>,
+    thumbs: std::collections::HashMap<PathBuf, Thumb>,
+    tx: std::sync::mpsc::Sender<(PathBuf, Result<(), String>)>,
+    rx: std::sync::mpsc::Receiver<(PathBuf, Result<(), String>)>,
+    /// One background thumbnail at a time; the rest wait here.
+    queue: Vec<PathBuf>,
+    running: bool,
+    search: String,
+    selected: Option<PathBuf>,
+    renaming: Option<(PathBuf, String, Option<String>)>,
+    /// Card rectangles drawn this frame (scripted input targets "card:N").
+    cards: Vec<(PathBuf, egui::Rect)>,
+    button: Option<egui::Rect>,
+    /// Right-click menu items as last drawn (scripted input targets "item:KEY").
+    menu_items: std::collections::HashMap<&'static str, egui::Rect>,
+}
+
+impl HomeUi {
+    fn new() -> HomeUi {
+        let dir = crate::home::data_dir();
+        let recent = dir.as_deref().map(crate::home::RecentList::load).unwrap_or_default();
+        let (tx, rx) = std::sync::mpsc::channel();
+        HomeUi { recent, dir, thumbs: Default::default(), tx, rx, queue: vec![], running: false, search: String::new(), selected: None, renaming: None, cards: vec![], button: None, menu_items: Default::default() }
+    }
+
+    fn save(&self) {
+        if let Some(d) = &self.dir {
+            let _ = self.recent.save(d);
+        }
+    }
+
+    /// A design was opened or saved.
+    fn used(&mut self, p: &Path, name: &str) {
+        self.recent.touch(p, name);
+        self.save();
+    }
+
+    fn renamed(&mut self, from: &Path, to: &Path) {
+        self.recent.renamed(from, to);
+        self.save();
+        if let Some(d) = &self.dir {
+            let (a, b) = (crate::home::thumb_path(d, from), crate::home::thumb_path(d, to));
+            let _ = std::fs::rename(a, b);
+        }
+        self.thumbs.remove(from);
+        self.thumbs.remove(to);
+        if self.selected.as_deref() == Some(from) {
+            self.selected = Some(to.to_path_buf());
+        }
+    }
+
+    fn busy(&self, p: &Path) -> bool {
+        matches!(self.thumbs.get(p), Some(Thumb::Busy))
+    }
+
+    /// A design's picture: from the cache when fresh, else drawn in the background.
+    fn thumb(&mut self, ctx: &egui::Context, p: &Path) -> Option<egui::TextureHandle> {
+        match self.thumbs.get(p) {
+            Some(Thumb::Ready(t)) => return Some(t.clone()),
+            Some(Thumb::Busy) | Some(Thumb::Failed) => return None,
+            None => {}
+        }
+        let dir = self.dir.clone()?;
+        let tp = crate::home::thumb_path(&dir, p);
+        if crate::home::thumb_fresh(&tp, p)
+            && let Some(img) = load_png(&tp)
+        {
+            let t = ctx.load_texture(format!("thumb:{}", p.display()), img, egui::TextureOptions::LINEAR);
+            self.thumbs.insert(p.to_path_buf(), Thumb::Ready(t.clone()));
+            return Some(t);
+        }
+        self.thumbs.insert(p.to_path_buf(), Thumb::Busy);
+        self.queue.push(p.to_path_buf());
+        None
+    }
+
+    /// A thumbnail from meshes already prepared (just saved): drawn in the background.
+    fn thumb_from_meshes(&mut self, p: &Path, setup: (Vec<construct_render::Mesh>, construct_render::Camera)) {
+        let Some(dir) = self.dir.clone() else { return };
+        let (tx, p) = (self.tx.clone(), p.to_path_buf());
+        self.thumbs.insert(p.clone(), Thumb::Busy);
+        std::thread::spawn(move || {
+            let (meshes, mut cam) = setup;
+            cam.fov_y *= 0.85;
+            let st = construct_render::Settings { width: THUMB_W, height: THUMB_H, samples: 6, ground: false, background: Some(glam::Vec3::new(0.15, 0.16, 0.19)), threads: 2, ..Default::default() };
+            let img = construct_render::render(&meshes, &cam, &st, None);
+            let r = img.png().map_err(|e| e.to_string()).and_then(|b| crate::home::write_thumb(&dir, &p, &b).map(|_| ()));
+            let _ = tx.send((p, r));
+        });
+    }
+
+    /// Starts queued thumbnail work and takes finished results.
+    fn pump(&mut self, ctx: &egui::Context) {
+        while let Ok((p, r)) = self.rx.try_recv() {
+            self.running = false;
+            match r {
+                // loaded from the cache on the next draw
+                Ok(()) => {
+                    self.thumbs.remove(&p);
+                }
+                Err(_) => {
+                    self.thumbs.insert(p, Thumb::Failed);
+                }
+            }
+            ctx.request_repaint();
+        }
+        if self.running || self.queue.is_empty() {
+            if self.running {
+                ctx.request_repaint_after(std::time::Duration::from_millis(100));
+            }
+            return;
+        }
+        let Some(dir) = self.dir.clone() else { return };
+        let p = self.queue.remove(0);
+        self.running = true;
+        let tx = self.tx.clone();
+        std::thread::spawn(move || {
+            // reading a design only parses it: nothing in the file is run
+            let r = construct_io::load(&p).map_err(|e| e.to_string()).and_then(|doc| {
+                let mut e = construct_model::engine::Engine::new(Box::new(|| Box::new(construct_kernel_ogeom::OgeomSession::new())));
+                let img = construct_io::thumbnail(&mut e, &doc, THUMB_W, THUMB_H)?;
+                let png = img.png().map_err(|e| e.to_string())?;
+                crate::home::write_thumb(&dir, &p, &png).map(|_| ())
+            });
+            let _ = tx.send((p, r));
+        });
+        ctx.request_repaint_after(std::time::Duration::from_millis(100));
+    }
+}
+
+fn load_png(p: &Path) -> Option<egui::ColorImage> {
+    let f = std::fs::File::open(p).ok()?;
+    let mut r = png::Decoder::new(std::io::BufReader::new(f)).read_info().ok()?;
+    let mut buf = vec![0; r.output_buffer_size()?];
+    let info = r.next_frame(&mut buf).ok()?;
+    buf.truncate(info.buffer_size());
+    let size = [info.width as usize, info.height as usize];
+    match info.color_type {
+        png::ColorType::Rgba => Some(egui::ColorImage::from_rgba_unmultiplied(size, &buf)),
+        png::ColorType::Rgb => Some(egui::ColorImage::from_rgb(size, &buf)),
+        _ => None,
+    }
+}
+
+/// One design on the Home page: its picture, name, and when it was last used.
+#[allow(clippy::too_many_arguments)]
+fn paint_home_card(ui: &egui::Ui, rect: egui::Rect, r: &crate::home::Recent, tex: Option<&egui::TextureHandle>, exists: bool, hovered: bool, selected: bool, busy: bool) {
+    let p = ui.painter();
+    let bg = if hovered { Color32::from_rgb(48, 52, 62) } else { Color32::from_rgb(40, 43, 51) };
+    p.rect_filled(rect, 8.0, bg);
+    if selected {
+        p.rect_stroke(rect, 8.0, egui::Stroke::new(2.0, Color32::from_rgb(40, 140, 230)), egui::StrokeKind::Inside);
+    }
+    let pic = egui::Rect::from_min_size(rect.min + egui::vec2(6.0, 6.0), egui::vec2(rect.width() - 12.0, (rect.width() - 12.0) * THUMB_H as f32 / THUMB_W as f32));
+    p.rect_filled(pic, 6.0, Color32::from_rgb(38, 41, 49));
+    match tex {
+        Some(t) => {
+            p.add(egui::Shape::image(t.id(), pic, egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), Color32::WHITE));
+        }
+        None => {
+            let msg = if !exists { "File not found" } else if busy { "Drawing preview…" } else { "No preview" };
+            p.text(pic.center(), egui::Align2::CENTER_CENTER, msg, egui::FontId::proportional(13.0), Color32::from_gray(130));
+        }
+    }
+    let name = if r.name.is_empty() { r.path.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default() } else { r.name.clone() };
+    let file = r.path.file_name().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
+    let col = if exists { Color32::from_rgb(230, 234, 242) } else { Color32::from_gray(140) };
+    let clip = p.with_clip_rect(rect.shrink(6.0));
+    clip.text(egui::pos2(rect.left() + 10.0, pic.bottom() + 9.0), egui::Align2::LEFT_TOP, name, egui::FontId::proportional(15.0), col);
+    clip.text(egui::pos2(rect.left() + 10.0, pic.bottom() + 30.0), egui::Align2::LEFT_TOP, format!("{file} · {}", crate::home::when(r.used)), egui::FontId::proportional(11.5), Color32::from_gray(150));
 }
 
 const TL_CELL: f32 = 26.0;

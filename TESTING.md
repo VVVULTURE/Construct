@@ -80,7 +80,13 @@ events through the app, one step a frame, after the design loads, then takes the
 prints the timeline (feature names, `~` = suppressed), the marker and the undo count. The
 design file is never saved in screenshot mode. Steps:
 `{"click": T}`, `{"double_click": T}`, `{"context": T}` (right-click), `{"down": T}`,
-`{"move": T}`, `{"up": T}`, `{"key": "Delete"}`, `{"wait": frames}`. A target `T` is
+`{"move": T}`, `{"up": T}`, `{"key": "Delete"}` (or `"Ctrl+S"`), `{"text": "abc"}`,
+`{"replace": "abc"}` (Ctrl+A then text), `{"wait": frames}`, `{"pause": ms}` (real time;
+frames run fast, so separate clicks need a pause of 400+ ms or egui counts a double or
+triple click). Home page: `--home` shows it at start; set `CONSTRUCT_CONFIG_DIR` to a test
+folder holding `recent.json` (screenshot runs otherwise use a throwaway folder, never the
+user's list). A target `T` is
 `[x, y]` in screen points or a name: `marker`, `cell:N`, `gap:N` (timeline), `start`,
-`back`, `play`, `forward`, `end` (playback buttons). Example, drag the history marker
+`back`, `play`, `forward`, `end` (playback buttons), `home` (Home button), `card:N`
+(Home page card), `item:KEY` (Home right-click item: open, reveal, copy, dup, rename, remove). Example, drag the history marker
 before feature 2: `[{"down":"marker"},{"move":"gap:2"},{"up":"gap:2"},{"wait":5}]`.

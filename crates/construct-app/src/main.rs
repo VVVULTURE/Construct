@@ -5,6 +5,7 @@
 mod app;
 mod camera;
 mod gpu;
+mod home;
 mod icons;
 mod pick;
 mod sketcher;
@@ -63,6 +64,12 @@ fn main() -> eframe::Result {
         requested: false,
         image: Default::default(),
     });
+    // screenshot runs keep their own recent list, never the user's
+    let shot_dir = (shot.is_some() && std::env::var_os("CONSTRUCT_CONFIG_DIR").is_none()).then(|| std::env::temp_dir().join(format!("construct-shot-{}", std::process::id())));
+    if let Some(d) = &shot_dir {
+        home::set_dir_override(d.clone());
+    }
+    let home_flag = args.iter().any(|a| a == "--home");
     let options = eframe::NativeOptions {
         viewport: {
             let vb = egui::ViewportBuilder::default()
@@ -82,7 +89,7 @@ fn main() -> eframe::Result {
         multisampling: gpu::MSAA as u16,
         ..Default::default()
     };
-    eframe::run_native(
+    let r = eframe::run_native(
         "Construct",
         options,
         Box::new(move |cc| {
@@ -92,9 +99,17 @@ fn main() -> eframe::Result {
                 a.ui_cfg = Default::default();
             }
             a.shot = shot;
+            if home_flag {
+                a.home = true;
+            }
             Ok(Box::new(a))
         }),
-    )
+    );
+    // a screenshot run's throwaway recent list and thumbnails (a folder this run named)
+    if let Some(d) = shot_dir {
+        let _ = std::fs::remove_dir_all(d);
+    }
+    r
 }
 
 fn window_icon() -> Option<egui::IconData> {

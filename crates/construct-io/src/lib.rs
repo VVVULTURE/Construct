@@ -946,6 +946,35 @@ pub fn render_view(scene: &construct_model::engine::Scene, doc: &Document, view:
     Ok(construct_render::render(&meshes, &cam, settings, None))
 }
 
+/// A small picture of a design for lists of files (the Home page): its visible bodies from
+/// the home (isometric) view, path traced on the processor at a few samples, on a dark
+/// backdrop. Recomputes the design with `engine`; an empty design is an error.
+pub fn thumbnail(engine: &mut Engine, doc: &Document, width: usize, height: usize) -> Result<construct_render::Image, String> {
+    wire_engine(engine);
+    let scene = engine.recompute(doc);
+    thumbnail_of(&scene, doc, width, height)
+}
+
+/// A thumbnail of an already computed scene (see `thumbnail`).
+pub fn thumbnail_of(scene: &construct_model::engine::Scene, doc: &Document, width: usize, height: usize) -> Result<construct_render::Image, String> {
+    let (meshes, mut cam) = render_setup(scene, doc, "iso")?;
+    // the fitted view leaves a margin for big renders; a thumbnail fills its frame
+    cam.fov_y *= 0.85;
+    if let Some(h) = &mut cam.ortho_half_height {
+        *h *= 0.85;
+    }
+    // a dark backdrop with no floor: light parts stand out, and it matches the app's cards
+    let st = construct_render::Settings {
+        width: width.max(8),
+        height: height.max(8),
+        samples: 6,
+        ground: false,
+        background: Some(glam::Vec3::new(0.15, 0.16, 0.19)),
+        ..Default::default()
+    };
+    Ok(construct_render::render(&meshes, &cam, &st, None))
+}
+
 /// The visible bodies as render meshes and a camera fitted to them from a named view.
 pub fn render_setup(scene: &construct_model::engine::Scene, doc: &Document, view: &str) -> Result<(Vec<construct_render::Mesh>, construct_render::Camera), String> {
     let meshes = render_meshes(scene, doc);
@@ -968,6 +997,44 @@ pub fn render_setup(scene: &construct_model::engine::Scene, doc: &Document, view
 
 #[cfg(test)]
 mod look_tests {
+    /// A thumbnail shows the design: the right size, and a good share of its pixels differ
+    /// from the empty backdrop; an empty design is refused.
+    #[test]
+    fn thumbnail_shows_the_design() {
+        use construct_model::{command::Command, BodyOp, Document, FeatureKind, OriginPlane, PlaneRef, PrimitiveKind};
+        let mut doc = Document::new("t");
+        let mut e = construct_model::engine::Engine::new(Box::new(|| Box::new(construct_kernel_ogeom::OgeomSession::new())));
+        assert!(super::thumbnail(&mut e, &doc, 64, 40).is_err());
+        Command::AddFeature {
+            name: None,
+            kind: FeatureKind::Primitive {
+                kind: PrimitiveKind::Box { x: "40".into(), y: "20".into(), z: "10".into() },
+                plane: PlaneRef::Origin(OriginPlane::XY),
+                origin: ["0".into(), "0".into(), "0".into()],
+                op: BodyOp::NewBody,
+                targets: vec![],
+            },
+            index: None,
+        }
+        .apply(&mut doc)
+        .unwrap();
+        let img = super::thumbnail(&mut e, &doc, 64, 40).unwrap();
+        if let Ok(p) = std::env::var("CONSTRUCT_THUMB_DUMP") {
+            std::fs::write(p, img.png().unwrap()).unwrap();
+        }
+        assert_eq!((img.width, img.height), (64, 40));
+        // the backdrop is the top-left corner's colour; count pixels clearly unlike it
+        let bg = img.pixel(0, 0);
+        let differs = (0..40)
+            .flat_map(|y| (0..64).map(move |x| (x, y)))
+            .filter(|&(x, y)| {
+                let p = img.pixel(x, y);
+                (0..3).map(|c| (p[c] as i32 - bg[c] as i32).abs()).sum::<i32>() > 40
+            })
+            .count();
+        assert!(differs > 64 * 40 / 6, "only {differs} pixels show the part");
+    }
+
     /// Every library material has a render look, so a material never renders as the default grey.
     #[test]
     fn every_library_material_has_a_look() {

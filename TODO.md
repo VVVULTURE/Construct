@@ -14,12 +14,13 @@ FEATURE_STATUS honest; work at low priority (the user may be gaming).
   - [x] edit past features (double-click / right-click Edit) and delete them (right-click, Delete key)
   - [x] drag a feature to reorder it, where its dependencies allow
   - [x] rolled-back features greyed; suppressed, warning and error states shown
-- [ ] **Home menu** like Fusion's data panel / home:
-  - [ ] grid of recent designs with a thumbnail image and the name
-  - [ ] double-click opens a design
-  - [ ] right-click menu: Open, Open containing folder, Copy path, Duplicate, Rename,
+- [x] **Home menu** like Fusion's data panel / home:
+  - [x] grid of recent designs with a thumbnail image and the name
+  - [x] double-click opens a design
+  - [x] right-click menu: Open, Open containing folder, Copy path, Duplicate, Rename,
         Remove from list (never deletes files silently)
-  - [ ] thumbnails saved when a design is saved
+  - [x] thumbnails saved when a design is saved
+- [ ] Audit stale FEATURE_STATUS rows (UI-01 lists only Design/Make; UI-02 says no marking menu, but one exists)
 - [ ] Canvas manipulators (drag arrows for extrude distance, move) — UI-03 gap
 - [ ] **Every remaining feature in FEATURE_STATUS.md** implemented and verified, one at a time
       (Not started first, then Partially supported gaps).
