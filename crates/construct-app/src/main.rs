@@ -48,6 +48,18 @@ fn main() -> eframe::Result {
             Some(egui::pos2(x.parse().ok()?, y.parse().ok()?))
         }),
         render: flag("--render"),
+        // scripted input, for testing interaction: a JSON list of steps (see app::InputStep)
+        input: match flag("--input") {
+            Some(p) => match std::fs::read_to_string(&p).map_err(|e| e.to_string()).and_then(|t| serde_json::from_str(&t).map_err(|e| e.to_string())) {
+                Ok(v) => v,
+                Err(e) => {
+                    eprintln!("--input {p}: {e}");
+                    std::process::exit(2);
+                }
+            },
+            None => Vec::new(),
+        },
+        input_ready: false,
         requested: false,
         image: Default::default(),
     });

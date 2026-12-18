@@ -1,0 +1,32 @@
+# Construct working todo list
+
+The standing list Claude works through. Resume from the first open item after any pause.
+Rules (from the user): no guessing or assuming; verify every feature (tests plus screenshots
+for UI); commit and push verified work (CI releases installers on each push); keep
+FEATURE_STATUS honest; work at low priority (the user may be gaming).
+
+## Requested 2026-12-17
+
+- [x] **Fusion-style timeline bar** along the bottom:
+  - [x] playback controls: go to start, step back, step forward, go to end
+  - [x] a rollback marker you can drag (a slider) to move back and forth through history
+  - [x] each feature shown as a small icon of the tool that made it (name on hover)
+  - [x] edit past features (double-click / right-click Edit) and delete them (right-click, Delete key)
+  - [x] drag a feature to reorder it, where its dependencies allow
+  - [x] rolled-back features greyed; suppressed, warning and error states shown
+- [ ] **Home menu** like Fusion's data panel / home:
+  - [ ] grid of recent designs with a thumbnail image and the name
+  - [ ] double-click opens a design
+  - [ ] right-click menu: Open, Open containing folder, Copy path, Duplicate, Rename,
+        Remove from list (never deletes files silently)
+  - [ ] thumbnails saved when a design is saved
+- [ ] Canvas manipulators (drag arrows for extrude distance, move) — UI-03 gap
+- [ ] **Every remaining feature in FEATURE_STATUS.md** implemented and verified, one at a time
+      (Not started first, then Partially supported gaps).
+
+## Done earlier (2026-12-16/17), for reference
+
+- [x] GPU path-traced render: frame the view with the view cube, Start/Stop, Draft/Normal/Excellent/Infinite
+- [x] Turntable into one user-chosen folder (+ looping GIF)
+- [x] Depth of field, focal length; procedural textures; per-body texture choice
+- [x] Sketch AutoConstrain

@@ -72,3 +72,15 @@ An earlier build took 754.9 ms for the 37-feature case. Four changes made it 7.2
   are the next import test set.
 * Any comparison against Autodesk Fusion. Nothing is marked "Validated against reference"; see
   MCP_CAPABILITIES.md.
+
+## Scripted UI input
+
+`construct-app FILE --screenshot OUT.png --input STEPS.json` replays real pointer and key
+events through the app, one step a frame, after the design loads, then takes the shot and
+prints the timeline (feature names, `~` = suppressed), the marker and the undo count. The
+design file is never saved in screenshot mode. Steps:
+`{"click": T}`, `{"double_click": T}`, `{"context": T}` (right-click), `{"down": T}`,
+`{"move": T}`, `{"up": T}`, `{"key": "Delete"}`, `{"wait": frames}`. A target `T` is
+`[x, y]` in screen points or a name: `marker`, `cell:N`, `gap:N` (timeline), `start`,
+`back`, `play`, `forward`, `end` (playback buttons). Example, drag the history marker
+before feature 2: `[{"down":"marker"},{"move":"gap:2"},{"up":"gap:2"},{"wait":5}]`.

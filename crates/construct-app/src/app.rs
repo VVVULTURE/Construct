@@ -146,6 +146,11 @@ pub struct App {
     show_params: bool,
     new_param: (String, String),
     renaming: Option<(FeatureId, String)>,
+    /// The timeline's drag and playback state.
+    tl: TimelineUi,
+    /// Events queued by scripted input for the coming frames.
+    script_events: std::collections::VecDeque<Vec<egui::Event>>,
+    script_last: egui::Pos2,
     confirm: Option<Confirm>,
     last_autosave: Instant,
     export_chord: f64,
@@ -157,6 +162,33 @@ pub struct App {
     win_start: Option<Pos2>,
     /// Automation for documentation/testing: (output path, frames to wait, actions done).
     pub shot: Option<Shot>,
+}
+
+/// One step of scripted input (screenshot mode `--input FILE`). Targets are screen points
+/// `[x, y]` or named places the UI records: "marker" (the timeline's history marker),
+/// "cell:N" (timeline feature N, from 0), "gap:N" (the gap before timeline feature N).
+#[derive(Debug, Clone, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum InputStep {
+    Move(Target),
+    Down(Target),
+    Up(Target),
+    /// Press and release (one frame each).
+    Click(Target),
+    DoubleClick(Target),
+    /// Right-click.
+    Context(Target),
+    /// A key by egui name, e.g. "Delete".
+    Key(String),
+    /// Let frames pass.
+    Wait(u32),
+}
+
+#[derive(Debug, Clone, serde::Deserialize)]
+#[serde(untagged)]
+pub enum Target {
+    At([f32; 2]),
+    Named(String),
 }
 
 pub struct Shot {
@@ -182,6 +214,9 @@ pub struct Shot {
     pub window: Option<egui::Pos2>,
     /// Start an in-canvas render at this quality (Draft, Normal, ...) and wait for it.
     pub render: Option<String>,
+    /// Scripted input replayed one step per frame once the design has loaded.
+    pub input: Vec<InputStep>,
+    pub input_ready: bool,
     pub requested: bool,
     pub image: std::sync::Arc<std::sync::Mutex<Option<std::sync::Arc<egui::ColorImage>>>>,
 }
@@ -271,6 +306,9 @@ impl App {
             show_params: false,
             new_param: (String::new(), String::new()),
             renaming: None,
+            tl: TimelineUi::default(),
+            script_events: Default::default(),
+            script_last: egui::Pos2::ZERO,
             confirm: None,
             last_autosave: Instant::now(),
             export_chord: 0.01,
@@ -351,6 +389,10 @@ impl App {
                 },
             };
             let _ = cmd.apply(&mut d);
+        }
+        // the history marker while it is dragged or played
+        if let Some(at) = self.tl.preview {
+            d.rollback = (at < d.features.len()).then_some(at);
         }
         if let Some(se) = &self.sketch
             && let Some(f) = d.feature_mut(se.fid)
@@ -5207,34 +5249,118 @@ impl App {
         }
     }
 
+    /// Sets the shown rollback position without recording it (marker drag and playback
+    /// preview it live; the final position is applied once, as one undo step).
+    fn preview_rollback(&mut self, at: Option<usize>) {
+        if self.tl.preview != at {
+            self.tl.preview = at;
+            self.want += 1;
+        }
+    }
+
+    /// Applies a rollback position (marker index 0..=n; n is the end).
+    fn roll_to(&mut self, at: usize) {
+        let n = self.doc.features.len();
+        let cur = self.doc.rollback.unwrap_or(n);
+        self.tl.preview = None;
+        self.want += 1;
+        if at.min(n) != cur {
+            self.apply(Command::SetRollback { at: (at < n).then_some(at) });
+        }
+    }
+
+    /// Fusion-style timeline along the bottom: playback controls, then every feature as a
+    /// small icon of the tool that made it, and the rollback marker, which drags like a
+    /// slider. Drag a feature to reorder it; double-click to edit; right-click for more.
     fn timeline(&mut self, ui: &mut egui::Ui) {
-        let status = self
-            .scene
-            .as_ref()
-            .map(|s| s.status.clone())
-            .unwrap_or_default();
-        let active = self.doc.rollback.unwrap_or(self.doc.features.len());
+        let status = self.scene.as_ref().map(|s| s.status.clone()).unwrap_or_default();
+        let n = self.doc.features.len();
+        let active = self.doc.rollback.unwrap_or(n);
+        // playback: one step every 0.35 s, shown as a preview, applied when it stops
+        if let Some(next) = self.tl.playing {
+            let now = ui.input(|i| i.time);
+            if now >= next {
+                let cur = self.tl.preview.unwrap_or(active);
+                if cur >= n {
+                    self.tl.playing = None;
+                    self.roll_to(n);
+                } else {
+                    self.preview_rollback(Some(cur + 1));
+                    self.tl.playing = Some(now + 0.35);
+                }
+            }
+            ui.ctx().request_repaint_after(std::time::Duration::from_millis(50));
+        }
+        let shown = self.tl.preview.unwrap_or(active).min(n);
         let mut action: Option<(FeatureId, &'static str)> = None;
-        egui::ScrollArea::horizontal().show(ui, |ui| {
-            ui.horizontal(|ui| {
-                for (i, f) in self.doc.features.clone().iter().enumerate() {
-                    if i == active {
-                        ui.colored_label(Color32::from_rgb(255, 170, 40), "|")
-                            .on_hover_text("rollback marker");
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 2.0;
+            let playing = self.tl.playing.is_some();
+            self.tl.buttons.clear();
+            for (k, tip) in [
+                (TlButton::Start, "Go to start"),
+                (TlButton::Back, "Step back one feature"),
+                (if playing { TlButton::Pause } else { TlButton::Play }, if playing { "Stop playback" } else { "Play the history forward" }),
+                (TlButton::Forward, "Step forward one feature"),
+                (TlButton::End, "Go to end"),
+            ] {
+                let br = timeline_button(ui, k);
+                self.tl.buttons.push(br.rect);
+                if br.on_hover_text(tip).clicked() {
+                    let cur = self.tl.preview.unwrap_or(active);
+                    match k {
+                        TlButton::Start => self.roll_to(0),
+                        TlButton::Back => self.roll_to(cur.saturating_sub(1)),
+                        TlButton::Forward => self.roll_to((cur + 1).min(n)),
+                        TlButton::End => self.roll_to(n),
+                        TlButton::Play => {
+                            // from the end, play from the start
+                            if cur >= n {
+                                self.preview_rollback(Some(0));
+                            }
+                            self.tl.playing = Some(ui.input(|i| i.time) + 0.35);
+                        }
+                        TlButton::Pause => {
+                            self.tl.playing = None;
+                            self.roll_to(cur);
+                        }
                     }
+                    if !matches!(k, TlButton::Play | TlButton::Pause) {
+                        self.tl.playing = None;
+                    }
+                }
+            }
+            let (sep, _) = ui.allocate_exact_size(egui::vec2(9.0, TL_CELL), egui::Sense::hover());
+            ui.painter().rect_filled(egui::Rect::from_center_size(sep.center(), egui::vec2(1.0, TL_CELL - 6.0)), 0.0, Color32::from_rgb(70, 74, 84));
+            egui::ScrollArea::horizontal().id_salt("timeline_track").show(ui, |ui| {
+                let left = ui.cursor().min.x + 2.0;
+                let width = n as f32 * TL_PITCH + TL_MARKER + 8.0;
+                let (track, _) = ui.allocate_exact_size(egui::vec2(width, TL_CELL + 6.0), egui::Sense::hover());
+                let top = track.min.y + 3.0;
+                let pointer = ui.input(|i| i.pointer.interact_pos());
+                let feats = self.doc.features.clone();
+                self.tl.cells.clear();
+                self.tl.left = left;
+                for (i, f) in feats.iter().enumerate() {
+                    let x = tl_cell_x(left, i, shown);
+                    let rect = egui::Rect::from_min_size(egui::pos2(x, top), egui::vec2(TL_CELL, TL_CELL));
+                    self.tl.cells.push(rect);
+                    let r = ui.interact(rect, ui.scope_id().with(("tl", f.id)), egui::Sense::click_and_drag());
                     let st = status.get(&f.id);
-                    let col = if i >= active || f.suppressed {
-                        Color32::from_gray(110)
-                    } else if st.is_some_and(|s| !s.ok()) {
-                        Color32::from_rgb(255, 100, 90)
+                    let state = if st.is_some_and(|s| !s.ok()) {
+                        CellState::Error
                     } else if st.is_some_and(|s| !s.warnings.is_empty()) {
-                        Color32::from_rgb(240, 200, 90)
+                        CellState::Warning
                     } else {
-                        Color32::from_rgb(210, 215, 225)
+                        CellState::Ok
                     };
                     let selected = self.sel.contains(&Sel::Feature(f.id));
-                    let r = timeline_item(ui, feature_icon(&f.kind), &f.name, col, selected, i >= active || f.suppressed);
-                    let mut tip = format!("{} · {}", f.kind.type_name(), f.id);
+                    let dragging = self.tl.moving.is_some_and(|(id, _)| id == f.id);
+                    paint_timeline_cell(ui.painter(), rect, feature_icon(&f.kind), selected, r.hovered() || dragging, i >= shown, f.suppressed, state);
+                    let mut tip = format!("{}  ({})", f.name, f.kind.type_name());
+                    if f.suppressed {
+                        tip.push_str("\nsuppressed");
+                    }
                     if let Some(s) = st {
                         for e in &s.errors {
                             tip.push_str(&format!("\nerror: {e}"));
@@ -5243,33 +5369,44 @@ impl App {
                             tip.push_str(&format!("\nwarning: {w}"));
                         }
                     }
+                    tip.push_str("\ndouble-click to edit · drag to reorder · right-click for more");
                     let r = r.on_hover_text(tip);
                     if r.clicked() {
-                        self.sel = vec![Sel::Feature(f.id)];
+                        if ui.input(|i| i.modifiers.command || i.modifiers.shift) {
+                            if let Some(k) = self.sel.iter().position(|s| *s == Sel::Feature(f.id)) {
+                                self.sel.remove(k);
+                            } else {
+                                self.sel.push(Sel::Feature(f.id));
+                            }
+                        } else {
+                            self.sel = vec![Sel::Feature(f.id)];
+                        }
                     }
                     if r.double_clicked() {
                         action = Some((f.id, "edit"));
                     }
+                    if r.dragged()
+                        && let Some(p) = pointer
+                    {
+                        self.tl.moving = Some((f.id, tl_slot(left, p.x, n, shown)));
+                    }
+                    if r.drag_stopped()
+                        && let Some((id, slot)) = self.tl.moving.take()
+                        && let Some(to) = tl_move_target(i, slot)
+                    {
+                        self.apply(Command::MoveFeature { id, to });
+                    }
                     r.context_menu(|ui| {
-                        for (k, l) in [
-                            ("edit", "Edit"),
+                        let items: [(&'static str, &str); 7] = [
+                            ("edit", "Edit Feature"),
                             ("rename", "Rename"),
-                            (
-                                if f.suppressed {
-                                    "unsuppress"
-                                } else {
-                                    "suppress"
-                                },
-                                if f.suppressed {
-                                    "Unsuppress"
-                                } else {
-                                    "Suppress"
-                                },
-                            ),
-                            ("rollto", "Roll back to here"),
+                            (if f.suppressed { "unsuppress" } else { "suppress" }, if f.suppressed { "Unsuppress Feature" } else { "Suppress Feature" }),
+                            ("rollto", "Roll History Marker Here"),
+                            ("rollbefore", "Roll History Marker Before This"),
                             ("delete", "Delete"),
-                            ("delete_all", "Delete with dependents"),
-                        ] {
+                            ("delete_all", "Delete With Dependents"),
+                        ];
+                        for (k, l) in items {
                             if ui.button(l).clicked() {
                                 action = Some((f.id, k));
                                 ui.close();
@@ -5277,14 +5414,28 @@ impl App {
                         }
                     });
                 }
-                if active >= self.doc.features.len() {
-                    ui.colored_label(Color32::from_rgb(255, 170, 40), "|");
-                } else if ui
-                    .small_button(">>|")
-                    .on_hover_text("roll forward to the end")
-                    .clicked()
+                // the insertion line while reordering
+                if let Some((_, slot)) = self.tl.moving {
+                    let x = tl_cell_x(left, slot, shown) - 1.0;
+                    ui.painter().rect_filled(egui::Rect::from_min_size(egui::pos2(x - 1.5, top - 2.0), egui::vec2(3.0, TL_CELL + 4.0)), 1.0, Color32::from_rgb(80, 170, 255));
+                }
+                // the rollback marker: drag it like a slider
+                let mx = left + shown as f32 * TL_PITCH;
+                let mrect = egui::Rect::from_min_size(egui::pos2(mx, top - 2.0), egui::vec2(TL_MARKER, TL_CELL + 4.0));
+                self.tl.marker = Some(mrect);
+                let mr = ui.interact(mrect.expand2(egui::vec2(3.0, 0.0)), ui.scope_id().with("tl_marker"), egui::Sense::drag());
+                paint_timeline_marker(ui.painter(), mrect, mr.hovered() || mr.dragged());
+                let mr = mr.on_hover_cursor(egui::CursorIcon::ResizeHorizontal).on_hover_text("History marker: drag to roll the design back or forward");
+                if mr.dragged()
+                    && let Some(p) = pointer
                 {
-                    self.apply(Command::SetRollback { at: None });
+                    self.tl.playing = None;
+                    let at = tl_marker_index(left, p.x, n);
+                    self.preview_rollback(Some(at));
+                }
+                if mr.drag_stopped() {
+                    let at = self.tl.preview.unwrap_or(active);
+                    self.roll_to(at);
                 }
             });
         });
@@ -5293,32 +5444,24 @@ impl App {
                 "edit" => self.edit_feature(id),
                 "rename" => self.renaming = self.doc.feature(id).map(|f| (id, f.name.clone())),
                 "suppress" => {
-                    self.apply(Command::SuppressFeature {
-                        id,
-                        suppressed: true,
-                    });
+                    self.apply(Command::SuppressFeature { id, suppressed: true });
                 }
                 "unsuppress" => {
-                    self.apply(Command::SuppressFeature {
-                        id,
-                        suppressed: false,
-                    });
+                    self.apply(Command::SuppressFeature { id, suppressed: false });
                 }
                 "rollto" => {
                     let i = self.doc.index_of(id).unwrap_or(0);
-                    self.apply(Command::SetRollback { at: Some(i + 1) });
+                    self.roll_to(i + 1);
+                }
+                "rollbefore" => {
+                    let i = self.doc.index_of(id).unwrap_or(0);
+                    self.roll_to(i);
                 }
                 "delete" => {
-                    self.apply(Command::DeleteFeatures {
-                        ids: vec![id],
-                        cascade: false,
-                    });
+                    self.apply(Command::DeleteFeatures { ids: vec![id], cascade: false });
                 }
                 "delete_all" => {
-                    self.apply(Command::DeleteFeatures {
-                        ids: vec![id],
-                        cascade: true,
-                    });
+                    self.apply(Command::DeleteFeatures { ids: vec![id], cascade: true });
                 }
                 _ => {}
             }
@@ -6815,6 +6958,12 @@ fn axis_ui(ui: &mut egui::Ui, axis: &mut AxisRef, field: &mut Field) -> bool {
 }
 
 impl eframe::App for App {
+    fn raw_input_hook(&mut self, _ctx: &egui::Context, raw: &mut egui::RawInput) {
+        if let Some(ev) = self.script_events.pop_front() {
+            raw.events.extend(ev);
+        }
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         self.pump();
@@ -6959,6 +7108,85 @@ impl eframe::App for App {
 impl App {
     /// Scripted screenshot: waits for the scene, applies the requested state, captures one
     /// frame to PNG and closes. Used to document and check the real UI.
+    /// The point a scripted-input target names.
+    fn script_point(&self, t: &Target) -> Option<egui::Pos2> {
+        match t {
+            Target::At([x, y]) => Some(egui::pos2(*x, *y)),
+            Target::Named(n) => {
+                if n == "marker" {
+                    return self.tl.marker.map(|r| r.center());
+                }
+                if let Some(b) = ["start", "back", "play", "forward", "end"].iter().position(|k| n == k) {
+                    return self.tl.buttons.get(b).map(|r| r.center());
+                }
+                let (k, i) = n.split_once(':')?;
+                let i: usize = i.parse().ok()?;
+                match k {
+                    "cell" => self.tl.cells.get(i).map(|r| r.center()),
+                    "gap" => {
+                        let y = self.tl.cells.first()?.center().y;
+                        let x = self.tl.cells.get(i).map(|r| r.left() + 1.0).or_else(|| self.tl.cells.last().map(|r| r.right() + 4.0))?;
+                        Some(egui::pos2(x, y))
+                    }
+                    _ => None,
+                }
+            }
+        }
+    }
+
+    /// The frames of events one scripted step makes (a drag moves in several frames).
+    fn script_step(&mut self, step: InputStep) -> Vec<Vec<egui::Event>> {
+        use egui::{Event, Key, Modifiers, PointerButton};
+        let btn = |pos, button, pressed| Event::PointerButton { pos, button, pressed, modifiers: Modifiers::NONE };
+        let pt = |t: &Target| {
+            let p = self.script_point(t);
+            if p.is_none() {
+                eprintln!("scripted input: no such target {t:?}");
+            }
+            p
+        };
+        match step.clone() {
+            InputStep::Move(t) => {
+                let Some(p) = pt(&t) else { return vec![] };
+                // glide there in steps, so drags register as motion
+                let from = self.script_last;
+                self.script_last = p;
+                (1..=6).map(|k| vec![Event::PointerMoved(from + (p - from) * (k as f32 / 6.0))]).collect()
+            }
+            InputStep::Down(t) => {
+                let Some(p) = pt(&t) else { return vec![] };
+                self.script_last = p;
+                vec![vec![Event::PointerMoved(p)], vec![btn(p, PointerButton::Primary, true)]]
+            }
+            InputStep::Up(t) => {
+                let Some(p) = pt(&t) else { return vec![] };
+                self.script_last = p;
+                vec![vec![Event::PointerMoved(p)], vec![btn(p, PointerButton::Primary, false)], vec![]]
+            }
+            InputStep::Click(t) | InputStep::Context(t) | InputStep::DoubleClick(t) => {
+                let Some(p) = pt(&t) else { return vec![] };
+                self.script_last = p;
+                let b = if matches!(step, InputStep::Context(_)) { PointerButton::Secondary } else { PointerButton::Primary };
+                let mut v = vec![vec![Event::PointerMoved(p)], vec![btn(p, b, true)], vec![btn(p, b, false)]];
+                if matches!(step, InputStep::DoubleClick(_)) {
+                    v.push(vec![btn(p, b, true)]);
+                    v.push(vec![btn(p, b, false)]);
+                }
+                v.push(vec![]);
+                v
+            }
+            InputStep::Key(k) => {
+                let Some(key) = Key::from_name(&k) else {
+                    eprintln!("scripted input: unknown key {k}");
+                    return vec![];
+                };
+                let ev = |pressed| Event::Key { key, physical_key: None, pressed, repeat: false, modifiers: Modifiers::NONE };
+                vec![vec![ev(true)], vec![ev(false)], vec![]]
+            }
+            InputStep::Wait(n) => (0..n).map(|_| vec![]).collect(),
+        }
+    }
+
     fn drive_shot(&mut self, ctx: &egui::Context) {
         let Some(shot) = &mut self.shot else { return };
         ctx.request_repaint();
@@ -6980,7 +7208,12 @@ impl App {
                 w.write_image_data(&bytes).map_err(|e| e.to_string())
             })();
             match r {
-                Ok(()) => println!("screenshot written to {}", path.display()),
+                Ok(()) => {
+                    println!("screenshot written to {}", path.display());
+                    // what the scripted input did to the design, for the test to check
+                    let names: Vec<String> = self.doc.features.iter().map(|f| if f.suppressed { format!("~{}", f.name) } else { f.name.clone() }).collect();
+                    println!("timeline: {names:?} marker {:?} undo steps {}", self.doc.rollback, self.hist.undo_len());
+                }
                 Err(e) => eprintln!("screenshot failed: {e}"),
             }
             self.allow_close = true;
@@ -7062,6 +7295,20 @@ impl App {
             }
         }
         let shot = self.shot.as_mut().unwrap();
+        if shot.frames <= 20 {
+            shot.input_ready = true;
+        }
+        // scripted input: one step a frame, each once the model has caught up
+        if shot.input_ready && self.script_events.is_empty() && !shot.input.is_empty() {
+            let step = shot.input.remove(0);
+            shot.frames = shot.frames.max(15);
+            let events = self.script_step(step);
+            self.script_events.extend(events);
+        }
+        let shot = self.shot.as_mut().unwrap();
+        if !shot.input.is_empty() || !self.script_events.is_empty() {
+            shot.frames = shot.frames.max(15);
+        }
         if shot.frames == 25
             && shot.render.take().is_some()
         {
@@ -7372,27 +7619,148 @@ fn feature_icon(k: &FeatureKind) -> &'static str {
     }
 }
 
-/// A timeline entry: the feature's icon and name on a rounded tile.
-fn timeline_item(ui: &mut egui::Ui, icon: &str, name: &str, col: Color32, selected: bool, dim: bool) -> egui::Response {
-    let galley = ui.painter().layout_no_wrap(name.to_string(), egui::FontId::proportional(12.0), col);
-    let w = 30.0 + galley.size().x + 10.0;
-    let (rect, resp) = ui.allocate_exact_size(egui::vec2(w, 28.0), egui::Sense::click());
+const TL_CELL: f32 = 26.0;
+const TL_PITCH: f32 = 28.0;
+const TL_MARKER: f32 = 10.0;
+
+/// The left edge of timeline cell `i` when the marker sits at `marker` (cells after the
+/// marker shift right to make room for it).
+fn tl_cell_x(left: f32, i: usize, marker: usize) -> f32 {
+    left + i as f32 * TL_PITCH + if i >= marker { TL_MARKER + 2.0 } else { 0.0 }
+}
+
+/// The marker position (0..=n) nearest pointer x.
+fn tl_marker_index(left: f32, x: f32, n: usize) -> usize {
+    (((x - left) / TL_PITCH).round().max(0.0) as usize).min(n)
+}
+
+/// The gap (0..=n) a dragged feature would drop into, with the marker at `marker`.
+fn tl_slot(left: f32, x: f32, n: usize, marker: usize) -> usize {
+    // past the marker the cells sit one marker-width further right
+    let x = if x > left + marker as f32 * TL_PITCH + TL_MARKER / 2.0 { x - (TL_MARKER + 2.0) } else { x };
+    (((x - left) / TL_PITCH).round().max(0.0) as usize).min(n)
+}
+
+/// The index to move feature `from` to when dropped in gap `slot`; None when it stays put.
+fn tl_move_target(from: usize, slot: usize) -> Option<usize> {
+    let to = if slot > from { slot - 1 } else { slot };
+    (to != from).then_some(to)
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum TlButton {
+    Start,
+    Back,
+    Play,
+    Pause,
+    Forward,
+    End,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum CellState {
+    Ok,
+    Warning,
+    Error,
+}
+
+/// Timeline state that is not part of the document.
+#[derive(Default)]
+struct TimelineUi {
+    /// The marker position shown while it is dragged or played (not yet applied).
+    preview: Option<usize>,
+    /// When the next playback step is due (seconds of UI time).
+    playing: Option<f64>,
+    /// A feature being dragged to a new place, and the gap it would drop into.
+    moving: Option<(FeatureId, usize)>,
+    /// Where the cells and marker were drawn last frame (for scripted input).
+    cells: Vec<egui::Rect>,
+    marker: Option<egui::Rect>,
+    left: f32,
+    /// Playback buttons: start, back, play/pause, forward, end.
+    buttons: Vec<egui::Rect>,
+}
+
+/// A playback button (drawn, since the UI font has no media glyphs).
+fn timeline_button(ui: &mut egui::Ui, k: TlButton) -> egui::Response {
+    let (rect, r) = ui.allocate_exact_size(egui::vec2(22.0, TL_CELL), egui::Sense::click());
     let p = ui.painter();
+    if r.hovered() {
+        p.rect_filled(rect, 4.0, Color32::from_rgb(58, 63, 74));
+    }
+    let col = if r.hovered() { Color32::WHITE } else { Color32::from_rgb(200, 205, 215) };
+    let c = rect.center();
+    let tri = |dir: f32, cx: f32| {
+        vec![egui::pos2(cx - 4.0 * dir, c.y - 5.0), egui::pos2(cx + 4.0 * dir, c.y), egui::pos2(cx - 4.0 * dir, c.y + 5.0)]
+    };
+    let bar = |x: f32| egui::Rect::from_min_size(egui::pos2(x, c.y - 5.0), egui::vec2(2.0, 10.0));
+    let fill = |pts: Vec<egui::Pos2>| p.add(egui::Shape::convex_polygon(pts, col, egui::Stroke::NONE));
+    match k {
+        TlButton::Start => {
+            p.rect_filled(bar(c.x - 5.0), 0.0, col);
+            fill(tri(-1.0, c.x + 1.5));
+        }
+        TlButton::Back => {
+            fill(tri(-1.0, c.x - 2.0));
+            fill(tri(-1.0, c.x + 4.0));
+        }
+        TlButton::Play => {
+            fill(tri(1.0, c.x + 0.5));
+        }
+        TlButton::Pause => {
+            p.rect_filled(bar(c.x - 3.5), 0.0, col);
+            p.rect_filled(bar(c.x + 1.5), 0.0, col);
+        }
+        TlButton::Forward => {
+            fill(tri(1.0, c.x - 4.0));
+            fill(tri(1.0, c.x + 2.0));
+        }
+        TlButton::End => {
+            fill(tri(1.0, c.x - 1.5));
+            p.rect_filled(bar(c.x + 3.0), 0.0, col);
+        }
+    }
+    r
+}
+
+/// One timeline cell: the tool's icon on a tile; dimmed past the marker, struck through
+/// when suppressed, underlined amber or red for warnings and errors.
+#[allow(clippy::too_many_arguments)]
+fn paint_timeline_cell(p: &egui::Painter, rect: egui::Rect, icon: &str, selected: bool, hovered: bool, rolled_back: bool, suppressed: bool, state: CellState) {
     let bg = if selected {
         Color32::from_rgb(0, 92, 160)
-    } else if resp.hovered() {
-        Color32::from_rgb(58, 63, 74)
+    } else if hovered {
+        Color32::from_rgb(62, 67, 79)
     } else {
         Color32::from_rgb(44, 47, 55)
     };
-    p.rect_filled(rect, 5.0, bg);
+    p.rect_filled(rect, 4.0, bg);
     let mut pp = p.clone();
-    if dim {
-        pp.set_opacity(0.4);
+    if rolled_back || suppressed {
+        pp.set_opacity(0.35);
     }
-    crate::icons::paint(&pp, egui::Rect::from_min_size(rect.min + egui::vec2(5.0, 4.0), egui::vec2(20.0, 20.0)), icon);
-    pp.galley(rect.min + egui::vec2(30.0, 14.0 - galley.size().y / 2.0), galley, col);
-    resp
+    crate::icons::paint(&pp, rect.shrink(3.0), icon);
+    if suppressed {
+        p.line_segment([rect.left_bottom() + egui::vec2(4.0, -4.0), rect.right_top() + egui::vec2(-4.0, 4.0)], egui::Stroke::new(1.5, Color32::from_rgb(220, 90, 80)));
+    }
+    let under = match state {
+        CellState::Ok => None,
+        CellState::Warning => Some(Color32::from_rgb(240, 190, 60)),
+        CellState::Error => Some(Color32::from_rgb(235, 80, 70)),
+    };
+    if let Some(c) = under {
+        p.rect_filled(egui::Rect::from_min_max(egui::pos2(rect.left() + 2.0, rect.bottom() - 3.0), egui::pos2(rect.right() - 2.0, rect.bottom() - 1.0)), 1.0, c);
+    }
+}
+
+/// The history marker: an orange grip bar.
+fn paint_timeline_marker(p: &egui::Painter, rect: egui::Rect, hot: bool) {
+    let col = if hot { Color32::from_rgb(255, 190, 80) } else { Color32::from_rgb(240, 160, 40) };
+    let bar = egui::Rect::from_center_size(rect.center(), egui::vec2(5.0, rect.height()));
+    p.rect_filled(bar, 2.0, col);
+    for dy in [-4.0f32, 0.0, 4.0] {
+        p.line_segment([egui::pos2(bar.left() + 1.0, rect.center().y + dy), egui::pos2(bar.right() - 1.0, rect.center().y + dy)], egui::Stroke::new(1.0, Color32::from_rgb(120, 70, 10)));
+    }
 }
 
 /// The model's edges that lie in a sketch plane, in sketch coordinates, for snapping.
@@ -7733,5 +8101,74 @@ mod lens_tests {
         for mm in [14.0, 35.0, 85.0, 300.0] {
             assert!((super::focal_length_mm(super::fov_for_focal_length(mm)) - mm).abs() < 1e-9);
         }
+    }
+}
+
+#[cfg(test)]
+mod timeline_tests {
+    use super::*;
+
+    /// The timeline's geometry: cells after the marker make room for it, the marker snaps
+    /// to the nearest gap, a dragged feature drops into the gap under the pointer (allowing
+    /// for the marker), and dropping a feature next to itself leaves it in place.
+    #[test]
+    fn timeline_marker_and_reorder_maths() {
+        let left = 100.0;
+        assert_eq!(tl_cell_x(left, 0, 3), 100.0);
+        assert_eq!(tl_cell_x(left, 2, 3), 100.0 + 2.0 * TL_PITCH);
+        assert_eq!(tl_cell_x(left, 3, 3), 100.0 + 3.0 * TL_PITCH + TL_MARKER + 2.0);
+        // the marker: nearest gap, clamped to 0..=n
+        assert_eq!(tl_marker_index(left, 50.0, 5), 0);
+        assert_eq!(tl_marker_index(left, left + 2.4 * TL_PITCH, 5), 2);
+        assert_eq!(tl_marker_index(left, left + 2.6 * TL_PITCH, 5), 3);
+        assert_eq!(tl_marker_index(left, 10_000.0, 5), 5);
+        // drop slots: the left edge of each drawn cell is its own gap, before and after the marker
+        for marker in 0..=5 {
+            for i in 0..=5 {
+                assert_eq!(tl_slot(left, tl_cell_x(left, i, marker) + 1.0, 5, marker), i, "marker {marker} cell {i}");
+            }
+        }
+        // moves: right past itself counts the gap it leaves; next to itself stays put
+        assert_eq!(tl_move_target(1, 4), Some(3));
+        assert_eq!(tl_move_target(3, 0), Some(0));
+        assert_eq!(tl_move_target(2, 2), None);
+        assert_eq!(tl_move_target(2, 3), None);
+    }
+
+    /// The rollback preview changes only what is shown: the document keeps its marker until
+    /// the drag ends, and then one SetRollback records it (one undo step).
+    #[test]
+    fn rollback_preview_is_shown_but_not_recorded() {
+        use construct_model::command::History;
+        let mut doc = Document::new("t");
+        for k in 0..3 {
+            Command::AddFeature {
+                name: Some(format!("B{k}")),
+                kind: FeatureKind::Primitive {
+                    kind: construct_model::PrimitiveKind::Box { x: "1".into(), y: "1".into(), z: "1".into() },
+                    plane: construct_model::PlaneRef::Origin(construct_model::OriginPlane::XY),
+                    origin: ["0".into(), "0".into(), "0".into()],
+                    op: construct_model::BodyOp::NewBody,
+                    targets: vec![],
+                },
+                index: None,
+            }
+            .apply(&mut doc)
+            .unwrap();
+        }
+        let mut shown = doc.clone();
+        // what shown_doc does with a preview at 1
+        let at = 1usize;
+        shown.rollback = (at < shown.features.len()).then_some(at);
+        assert_eq!(shown.rollback, Some(1));
+        assert_eq!(doc.rollback, None);
+        let mut h = History::new();
+        h.apply(&mut doc, &Command::SetRollback { at: Some(1) }).unwrap();
+        assert_eq!(doc.rollback, Some(1));
+        h.undo(&mut doc).unwrap();
+        assert_eq!(doc.rollback, None);
+        // the end position is stored as "no rollback"
+        h.apply(&mut doc, &Command::SetRollback { at: Some(3) }).unwrap();
+        assert_eq!(doc.rollback, None);
     }
 }

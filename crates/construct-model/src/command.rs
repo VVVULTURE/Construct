@@ -840,6 +840,10 @@ impl History {
         self.revision += 1;
         Some(label)
     }
+    /// How many undo steps are recorded.
+    pub fn undo_len(&self) -> usize {
+        self.undo.len()
+    }
     pub fn can_undo(&self) -> Option<&str> {
         self.undo.last().map(|(l, _)| l.as_str())
     }
