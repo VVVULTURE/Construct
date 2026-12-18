@@ -411,7 +411,9 @@ impl App {
     /// The document as it should be shown: with the open dialog's draft applied.
     fn shown_doc(&self) -> Document {
         let mut d = self.doc.clone();
-        if let Some(dl) = &self.dialog {
+        // a huge mesh converts when OK is pressed, not as a preview the moment the dialog opens
+        let held = |dl: &Dialog| dl.edit.is_none() && self.scene.as_ref().is_some_and(|s| many_triangles(s, &dl.kind).is_some());
+        if let Some(dl) = self.dialog.as_ref().filter(|dl| !held(dl)) {
             let cmd = match dl.edit {
                 Some(id) => Command::EditFeature {
                     id,
@@ -4191,6 +4193,12 @@ impl App {
                     FeatureKind::MeshToBrep { body, merge_planar } => {
                         field_btn(ui, Field::Body, format!("Mesh: {}", body_label(body)), &mut d);
                         changed |= ui.checkbox(merge_planar, "Merge faces on the same plane").changed();
+                        if let Some(n) = sc.and_then(|s| many_triangles(s, &d.kind)) {
+                            ui.colored_label(
+                                Color32::from_rgb(240, 200, 90),
+                                format!("{} triangles: converting can take minutes and about {:.0} GB of memory, and the solid will be slow to work with. Press OK to convert anyway, or make the mesh lighter first (Mesh Edit > Reduce).", grouped(n), (construct_model::solid_memory_gb(n)).max(1.0)),
+                            );
+                        }
                     }
                     FeatureKind::MeshEdit { body, op } => {
                         field_btn(ui, Field::Body, format!("Mesh: {}", body_label(body)), &mut d);
@@ -7687,6 +7695,26 @@ fn pattern_kind_ui(ui: &mut egui::Ui, pk: &mut PatternKind, field: &mut Field, s
     changed
 }
 
+/// The triangles a Mesh to B-Rep would convert, when there are enough to warn about.
+fn many_triangles(s: &Scene, kind: &FeatureKind) -> Option<usize> {
+    let FeatureKind::MeshToBrep { body, .. } = kind else { return None };
+    let b = s.body(*body).filter(|b| matches!(b.kind, SceneBodyKind::Mesh))?;
+    Some(b.mesh.indices.len() / 3).filter(|n| *n > construct_model::MANY_TRIANGLES)
+}
+
+/// 1234567 as "1,234,567".
+fn grouped(n: usize) -> String {
+    let t = n.to_string();
+    let mut out = String::new();
+    for (i, c) in t.chars().enumerate() {
+        if i > 0 && (t.len() - i).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(c);
+    }
+    out
+}
+
 /// Pulling a face out of its body adds to it and pushing it in cuts, as in Fusion; a New Body
 /// or Intersect choice stays.
 fn face_op(op: BodyOp, distance: f64) -> BodyOp {
@@ -9576,6 +9604,11 @@ mod handle_tests {
             assert!(l.chars().all(|c| !cube_glyph(c).1.is_empty()), "{l}");
             assert!(cube_label_strokes(l).iter().flatten().all(|[x, y]| x.abs() < 0.95 && y.abs() < 0.5), "{l}");
         }
+    }
+
+    #[test]
+    fn counts_are_grouped_in_thousands() {
+        assert_eq!([grouped(7), grouped(999), grouped(1000), grouped(1234567)], ["7", "999", "1,000", "1,234,567"]);
     }
 
     /// An edge belongs to the two faces its name joins, however the names are numbered.

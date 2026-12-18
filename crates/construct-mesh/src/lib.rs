@@ -7,8 +7,8 @@ use glam::DVec3;
 use std::collections::HashMap;
 use std::fmt::Write as _;
 
-/// Most triangles a reader accepts (about 2.5 GB of binary STL).
-pub const MAX_TRIANGLES: usize = 50_000_000;
+/// Most triangles a reader accepts: as many as 32-bit vertex numbers can tell apart.
+pub const MAX_TRIANGLES: usize = u32::MAX as usize / 3;
 
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct TriMesh {

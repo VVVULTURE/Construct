@@ -36,6 +36,7 @@ Every push to `main` publishes a GitHub Release, versioned `<crate version>.<bui
 * Select first or tool first: click a face, edge or body and then a tool, or the tool and then what it works on; the result is the same. Tools for whole bodies take the body of whatever was clicked. A tool that needs something first says what to click and waits for it.
 * Extrude and Revolve take flat faces as profiles, with no sketch. Pulling a face joins, pushing it in cuts.
 * Fillet and Chamfer take a face (all the edges round it). Hole, Sketch, Text and the primitives start where a flat face was clicked.
+* Mesh to B-Rep has no triangle limit any more: over 200,000 triangles it says about how much memory it needs and converts when you press OK. A million triangles took 70 s and 10.7 GB on the development PC. Mass properties of solids with only flat faces are about 9 times faster.
 * View cube: each label is drawn in the plane of its wall, and the cube is a little larger.
 * Stress and thermal results show only in the Simulation workspace.
 * Drag arrows on the canvas for Press Pull, Move (X/Y/Z), Fillet radius, Chamfer distance and Shell thickness, like Extrude's.

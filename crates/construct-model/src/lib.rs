@@ -981,6 +981,15 @@ pub enum FeatureKind {
     },
 }
 
+/// Above this many triangles a mesh still converts to a solid, with a warning that it is slow.
+pub const MANY_TRIANGLES: usize = 200_000;
+
+/// Roughly the memory converting that many triangles takes: 3.1 GB was measured for 300 000
+/// and 10.7 GB for a million.
+pub fn solid_memory_gb(triangles: usize) -> f64 {
+    triangles as f64 * 10.7e-6
+}
+
 impl FeatureKind {
     pub fn type_name(&self) -> &'static str {
         match self {

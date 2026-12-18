@@ -1900,8 +1900,8 @@ impl Engine {
                 let mb = st.meshes.get(body).ok_or_else(|| format!("{body} is not a mesh body"))?.clone();
                 let tm = construct_mesh::repair(&construct_mesh::TriMesh { positions: mb.positions.clone(), indices: mb.indices.clone() });
                 let tris = tm.indices.len() / 3;
-                if tris > 200_000 {
-                    return Err(format!("{tris} triangles is too many for a faceted solid; reduce the mesh first (Mesh Edit)"));
+                if tris > crate::MANY_TRIANGLES {
+                    status.warnings.push(format!("a solid of {tris} facets: later features on it will be slow. Mesh Edit > Reduce on the mesh makes it lighter."));
                 }
                 if !construct_mesh::analyse(&tm, 45.0).watertight() {
                     return Err("the mesh has holes; fill them first (Mesh Edit)".into());

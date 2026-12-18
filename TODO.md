@@ -37,7 +37,11 @@ FEATURE_STATUS honest; work at low priority (the user may be gaming).
   - [x] Extrude a face directly (no sketch needed), both orders
   - [x] every other tool audited for both orders
 - [x] **View cube labels** drawn in the plane of their wall (skewed with it), not just scaled
-- [ ] **Mesh to solid: no triangle limit**, only a warning; run as much as possible on the GPU
+- [x] **Mesh to solid: no triangle limit**, only a warning. GPU: measured, not worth it. The maths a
+      GPU could do (planes, areas, fold angles) takes 3 ms of a 14 s conversion of 297k triangles;
+      the rest is the kernel building and checking faces and edges, which only runs on the CPU.
+      Mass was the slowest part and is now about 9 times faster.
+  - [ ] the kernel's check is now about half the time (8.6 s for 297k triangles): look for a quicker one
 - [ ] **Simulation made easy**: minimum required inputs clearly stated and easy to see
 - [x] **Studies hidden** outside the Simulation workspace
 

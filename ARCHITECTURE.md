@@ -133,7 +133,7 @@ A `.construct` file is a zip archive holding:
 Load and save rules:
 
 * **Loading** refuses a newer format version, unsafe member names (absolute, `..`, drive letters), members that
-  expand past 512 MiB, and more than 10 000 entries. Mesh readers stop at 50 million triangles.
+  expand past 512 MiB, and more than 10 000 entries. Mesh readers stop where 32-bit vertex numbers run out (about 1.4 billion triangles).
 * **Saving** writes a temporary file, reads it back to verify it, keeps the old file as `.bak`, and
   then renames. A failed save never damages the existing file.
 * The CLI's `new` and `export` refuse to overwrite existing files.

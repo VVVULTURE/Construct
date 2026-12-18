@@ -898,6 +898,9 @@ impl KernelSession for OgeomSession {
             let (mn, mx) = self.bounds(body)?;
             return Ok(MassProps { volume: 0.0, area: sp.mass, centroid: g(sp.centre), bbox_min: mn, bbox_max: mx, inertia: [[0.0; 3]; 3] });
         }
+        if let Some(m) = self.flat_mass(s)? {
+            return Ok(m);
+        }
         let vp = ogeom::algo::volume_properties(&self.model, s, Deflection::default(), T)
             .map_err(err)?;
         let sp = ogeom::algo::surface_properties(&self.model, s, Deflection::default(), T)
@@ -1692,6 +1695,31 @@ impl KernelSession for OgeomSession {
 }
 
 impl OgeomSession {
+    /// The mass of a solid with only flat faces and straight edges, summed over its triangles:
+    /// exact for those, and far quicker than integrating every face of a converted mesh.
+    /// None for any other solid.
+    fn flat_mass(&self, s: &Shape) -> KResult<Option<MassProps>> {
+        for f in self.faces_of(s)? {
+            let data = self.model.node(&f).and_then(|n| n.data().as_face().cloned());
+            if !data.is_some_and(|d| matches!(self.model.geometry().surface(d.surface), Some(SurfaceGeometry::Plane(_)))) {
+                return Ok(None);
+            }
+        }
+        for e in self.edges_of(s)? {
+            let data = self.model.node(&e).and_then(|n| n.data().as_edge().cloned());
+            let straight = match data.as_ref().and_then(|d| d.curve3d()) {
+                Some(ogeom::topo::EdgeRepr::Curve3d { curve, .. }) => matches!(self.model.geometry().curve(*curve), Some(Curve::Line(_))),
+                _ => false,
+            };
+            if !straight {
+                return Ok(None);
+            }
+        }
+        let Ok(w) = ogeom::mesh::triangulate_with_faces(&self.model, s, Deflection::default(), None, T) else { return Ok(None) };
+        let pts: Vec<DVec3> = w.mesh.positions.iter().map(|q| g(*q)).collect();
+        Ok(triangles_mass(&pts, &w.mesh.triangles))
+    }
+
     /// Copies shapes from another model into this session (through the native format, so
     /// nothing of the other model is shared) and bakes their placements.
     fn absorb(&mut self, from: &Model, named: Vec<(String, Shape)>) -> KResult<Vec<(String, BodyH)>> {
@@ -1724,6 +1752,48 @@ fn view_curves(d: &ogeom::hlr::Drawing) -> Vec<ViewCurve> {
             hidden: c.visibility == ogeom::hlr::Visibility::Hidden,
         })
         .collect()
+}
+
+/// Volume, area, centroid, box and inertia inside a closed, outward-wound triangle mesh.
+fn triangles_mass(pts: &[DVec3], tris: &[[u32; 3]]) -> Option<MassProps> {
+    let (mut mn, mut mx) = (DVec3::splat(f64::INFINITY), DVec3::splat(f64::NEG_INFINITY));
+    for q in pts {
+        mn = mn.min(*q);
+        mx = mx.max(*q);
+    }
+    let o = (mn + mx) * 0.5; // near the solid, so little is lost to cancellation
+    let (mut vol, mut area, mut first, mut second) = (0.0, 0.0, DVec3::ZERO, [[0.0f64; 3]; 3]);
+    for t in tris {
+        let [a, b, c] = t.map(|i| pts[i as usize] - o);
+        area += (b - a).cross(c - a).length() / 2.0;
+        // the signed tetrahedron from `o`
+        let d = a.dot(b.cross(c));
+        let sum = a + b + c;
+        vol += d / 6.0;
+        first += sum * (d / 24.0);
+        for (i, row) in second.iter_mut().enumerate() {
+            for (j, v) in row.iter_mut().enumerate() {
+                *v += d / 120.0 * (sum[i] * sum[j] + a[i] * a[j] + b[i] * b[j] + c[i] * c[j]);
+            }
+        }
+    }
+    if !(vol > 0.0 && vol.is_finite()) {
+        return None;
+    }
+    let c = first / vol;
+    for (i, row) in second.iter_mut().enumerate() {
+        for (j, v) in row.iter_mut().enumerate() {
+            *v -= vol * c[i] * c[j];
+        }
+    }
+    let trace = second[0][0] + second[1][1] + second[2][2];
+    let mut inertia = [[0.0; 3]; 3];
+    for i in 0..3 {
+        for j in 0..3 {
+            inertia[i][j] = if i == j { trace } else { 0.0 } - second[i][j];
+        }
+    }
+    Some(MassProps { volume: vol, area, centroid: c + o, bbox_min: mn, bbox_max: mx, inertia })
 }
 
 fn face_info_of(model: &Model, f: &Shape) -> KResult<FaceInfo> {
@@ -1793,6 +1863,40 @@ mod tests {
                 .collect(),
             holes: vec![],
         }
+    }
+
+    /// The quick mass of flat solids agrees with the kernel's integration, on a tilted
+    /// non-convex solid with a square pocket; solids with any curved face do not use it.
+    #[test]
+    fn flat_mass_matches_the_integrated_mass() {
+        let mut k = OgeomSession::new();
+        let z = DVec3::new(1.0, 2.0, 3.0).normalize();
+        let fr = Frame3 { origin: DVec3::new(120.0, -40.0, 15.0), x: z.any_orthonormal_vector(), y: z.cross(z.any_orthonormal_vector()) };
+        let mut reg = rect(40.0, 20.0);
+        let q = [DVec2::new(5.0, 5.0), DVec2::new(5.0, 15.0), DVec2::new(12.0, 15.0), DVec2::new(12.0, 5.0)];
+        reg.holes.push((0..4).map(|i| PSeg::Line { a: q[i], b: q[(i + 1) % 4], tag: 10 + i as u32 }).collect());
+        let b = k.extrude(&fr, &[reg], 0.0, 7.0).unwrap().body;
+        let s = k.shape(b).unwrap().clone();
+        let m = k.flat_mass(&s).unwrap().expect("all faces are flat");
+        let vp = ogeom::algo::volume_properties(&k.model, &s, Deflection::default(), T).unwrap();
+        let sp = ogeom::algo::surface_properties(&k.model, &s, Deflection::default(), T).unwrap();
+        let close = |a: f64, b: f64, what: &str| assert!((a - b).abs() < 1e-9 * a.abs().max(b.abs()).max(1.0), "{what}: {a} {b}");
+        close(m.volume, (800.0 - 70.0) * 7.0, "volume");
+        close(m.volume, vp.mass, "volume");
+        close(m.area, sp.mass, "area");
+        let c = g(vp.centre);
+        for i in 0..3 {
+            close(m.centroid[i], c[i], "centroid");
+            for j in 0..3 {
+                assert!((m.inertia[i][j] - vp.inertia.rows[i][j]).abs() < 1e-8 * vp.inertia.rows[0][0].abs(), "inertia {i}{j}: {} {}", m.inertia[i][j], vp.inertia.rows[i][j]);
+            }
+        }
+        // the box comes from the corners
+        let want = k.bounds(b).unwrap();
+        assert!((m.bbox_min - want.0).length() < 1e-5 && (m.bbox_max - want.1).length() < 1e-5, "{m:?} {want:?}");
+        let cyl = k.primitive(&Primitive::Cylinder { r: 3.0, h: 5.0 }, &Frame3::WORLD).unwrap().body;
+        let s = k.shape(cyl).unwrap().clone();
+        assert!(k.flat_mass(&s).unwrap().is_none());
     }
 
     #[test]
