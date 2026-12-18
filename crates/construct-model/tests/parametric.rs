@@ -2479,6 +2479,10 @@ fn extrude_and_revolve_faces() {
     let sc = eng.recompute(&doc);
     assert_eq!(sc.errors(), 0, "{:?}", sc.status);
     assert!((solid(&sc, BodyId(rv, 0)).volume - PI * 100.0 / 4.0 * 20.0).abs() < 1e-6, "{}", solid(&sc, BodyId(rv, 0)).volume);
+    // the axis and the face's centre, for the angle handle on the canvas
+    let (o, d, c) = sc.status[&rv].spin.unwrap();
+    assert!((o.x - 40.0).abs() < 1e-9 && o.z.abs() < 1e-9 && (d.y.abs() - 1.0).abs() < 1e-9);
+    assert!((c - glam::DVec3::new(40.0, 10.0, 5.0)).length() < 1e-6, "{c}");
     // a curved face is refused with what to use instead
     let hole = sc.body(ba).unwrap().face_names.iter().find(|n| !n.starts_with(&format!("{a}:"))).unwrap().clone();
     edit(&mut doc, &mut h, ex("3", BodyOp::Join, vec![FaceRef { body: ba, name: hole, hint: None }]));

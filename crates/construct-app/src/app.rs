@@ -2439,6 +2439,7 @@ impl App {
         self.extrude_handle(ui, &painter, rect, size);
         self.presspull_handle(ui, &painter, rect, size);
         self.move_handles(ui, &painter, rect, size);
+        self.revolve_handle(ui, &painter, rect, size);
         self.cell_badges(ui, &painter, rect, size);
         self.blend_handle(ui, &painter, rect, size);
         self.shell_handle(ui, &painter, rect, size);
@@ -2553,7 +2554,7 @@ impl App {
             && let Some(p) = resp.interact_pointer_pos()
             && let Some(t0) = param(&self.cam, p, base)
         {
-            self.handle_drag = Some(HandleDrag { key: key.to_string(), base, dir, v0: value, t0 });
+            self.handle_drag = Some(HandleDrag { key: key.to_string(), base, dir, side: DVec3::ZERO, v0: value, t0 });
             return None;
         }
         if resp.drag_stopped() {
@@ -2568,6 +2569,98 @@ impl App {
             return Some(snap_length(d.v0 + (tt - d.t0)));
         }
         None
+    }
+
+    /// A ring on the canvas that sets an angle by dragging its knob round `axis`. `side`
+    /// reaches from `centre` to where the knob is at 0 degrees. Returns the new value in whole
+    /// degrees while dragging. Not shown when the ring is seen edge on.
+    #[allow(clippy::too_many_arguments)]
+    fn angle_handle(&mut self, ui: &mut egui::Ui, painter: &egui::Painter, rect: egui::Rect, size: DVec2, key: &str, centre: DVec3, axis: DVec3, side: DVec3, value: f64) -> Option<f64> {
+        // while dragging, keep the ring where the drag began
+        let drag = self.handle_drag.as_ref().filter(|d| d.key == key).cloned();
+        let (centre, axis, side) = match &drag {
+            Some(d) => (d.base, d.dir, d.side),
+            None => (centre, axis.normalize_or_zero(), side),
+        };
+        if side.length() < 1e-9 {
+            return None;
+        }
+        let (_, v) = self.cam.ray(self.cam.project(centre, size)?, size);
+        if v.dot(axis).abs() < 0.05 && drag.is_none() {
+            return None;
+        }
+        let at = |deg: f64| self.cam.project(centre + glam::DQuat::from_axis_angle(axis, deg.to_radians()) * side, size).map(|q| rect.min + egui::vec2(q.x as f32, q.y as f32));
+        let knob = at(value)?;
+        let handle = egui::Rect::from_center_size(knob, egui::vec2(22.0, 22.0));
+        let resp = ui.interact(handle, egui::Id::unique(("canvas-handle", key)), egui::Sense::drag());
+        self.handle_rects.insert(key.to_string(), handle);
+        let hot = resp.hovered() || resp.dragged();
+        let c = if hot { Color32::from_rgb(255, 196, 90) } else { Color32::from_rgb(70, 165, 255) };
+        let ring: Vec<egui::Pos2> = (0..=72).filter_map(|i| at(i as f64 * 5.0)).collect();
+        painter.add(egui::Shape::line(ring, egui::Stroke::new(1.0, c.gamma_multiply(0.45))));
+        // the angle turned so far
+        let n = ((value.abs() / 5.0).ceil() as usize).clamp(1, 72);
+        let arc: Vec<egui::Pos2> = (0..=n).filter_map(|i| at(value * i as f64 / n as f64)).collect();
+        painter.add(egui::Shape::line(arc, egui::Stroke::new(2.5, c)));
+        if let Some(z) = at(0.0) {
+            painter.circle(z, 3.0, c, egui::Stroke::NONE);
+        }
+        painter.circle(knob, 6.5, c, egui::Stroke::new(1.0, Color32::from_rgb(20, 22, 28)));
+        let galley = painter.layout_no_wrap(format!("{}°", fmt_step((value * 100.0).round() / 100.0)), egui::FontId::proportional(12.5), Color32::from_rgb(235, 238, 244));
+        let to = knob + egui::vec2(16.0, -24.0);
+        let bg = egui::Rect::from_min_size(to, galley.size()).expand2(egui::vec2(6.0, 3.0));
+        painter.rect_filled(bg, 4.0, Color32::from_rgba_unmultiplied(28, 30, 36, 230));
+        painter.rect_stroke(bg, 4.0, egui::Stroke::new(1.0, c), egui::StrokeKind::Outside);
+        painter.galley(to, galley, Color32::WHITE);
+        if hot {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::Grab);
+        }
+        let angle = |cam: &crate::camera::Camera, p: egui::Pos2| {
+            let (o, v) = cam.ray(DVec2::new((p.x - rect.min.x) as f64, (p.y - rect.min.y) as f64), size);
+            ring_angle(centre, axis, side, o, v)
+        };
+        if resp.drag_started()
+            && let Some(p) = resp.interact_pointer_pos()
+            && let Some(t0) = angle(&self.cam, p)
+        {
+            self.handle_drag = Some(HandleDrag { key: key.to_string(), base: centre, dir: axis, side, v0: value, t0 });
+            return None;
+        }
+        if resp.drag_stopped() {
+            self.handle_drag = None;
+            return None;
+        }
+        if resp.dragged()
+            && let Some(d) = drag
+            && let Some(p) = resp.interact_pointer_pos()
+            && let Some(t) = angle(&self.cam, p)
+        {
+            return Some(nearest_turn(d.v0 + t - d.t0, value));
+        }
+        None
+    }
+
+    /// Revolve: a knob on the circle the profile's centre travels.
+    fn revolve_handle(&mut self, ui: &mut egui::Ui, painter: &egui::Painter, rect: egui::Rect, size: DVec2) {
+        let Some(d) = &self.dialog else { return };
+        let FeatureKind::Revolve { angle, .. } = &d.kind else { return };
+        let Some(sc) = &self.scene else { return };
+        let id = d.edit.unwrap_or(FeatureId(self.doc.next_feature));
+        let Some((o, dir, start)) = sc.status.get(&id).and_then(|s| s.spin) else { return };
+        let Ok(val) = sc.params.eval_field(angle, construct_params::Dim::ANGLE) else { return };
+        let centre = o + dir * (start - o).dot(dir);
+        if let Some(nv) = self.angle_handle(ui, painter, rect, size, "revolve", centre, dir, start - centre, val.to_degrees()) {
+            // 0 degrees makes nothing, and a full turn is the most there is
+            let nv = if nv == 0.0 { 1.0 } else { nv.clamp(-360.0, 360.0) };
+            let text = format!("{} deg", fmt_step(nv));
+            if let Some(dl) = &mut self.dialog
+                && let FeatureKind::Revolve { angle, .. } = &mut dl.kind
+                && *angle != text
+            {
+                *angle = text;
+                self.want += 1;
+            }
+        }
     }
 
     /// Press Pull: an arrow on the (first) face along its outward normal.
@@ -2716,6 +2809,10 @@ impl App {
             return;
         }
         let centre = (mn + mx) * 0.5;
+        let (about, turn) = match &d.kind {
+            FeatureKind::Move { axis, angle, .. } => (*axis, sc.params.eval_field(angle, construct_params::Dim::ANGLE).ok()),
+            _ => return,
+        };
         let vals: Vec<f64> = translate.iter().map(|e| sc.params.eval_field(e, construct_params::Dim::LENGTH).unwrap_or(0.0)).collect();
         let axes = [
             ("move-x", DVec3::X, Color32::from_rgb(235, 80, 70)),
@@ -2732,6 +2829,31 @@ impl App {
                     translate[i] = text;
                     self.want += 1;
                 }
+            }
+        }
+        // the rotation ring, about the axis through the (moved) origin, level with the bodies
+        let Some(turn) = turn else { return };
+        let (axis, side) = match about {
+            OriginAxis::X => (DVec3::X, DVec3::new(0.0, 1.0, 1.0)),
+            OriginAxis::Y => (DVec3::Y, DVec3::new(1.0, 0.0, 1.0)),
+            OriginAxis::Z => (DVec3::Z, DVec3::new(1.0, 1.0, 0.0)),
+        };
+        let pivot = DVec3::new(vals[0], vals[1], vals[2]);
+        let hub = pivot + axis * (centre - pivot).dot(axis);
+        // as wide as the bodies are far from the axis, and at least 110 px on screen
+        let Some(px) = self.cam.project(hub, size) else { return };
+        let ((o, v), (o2, v2)) = (self.cam.ray(px, size), self.cam.ray(px + DVec2::X, size));
+        let depth = (hub - o).dot(v);
+        let per = (o2 + v2 * (depth / v2.dot(v)) - (o + v * depth)).length();
+        let radius = (centre - hub).length().max(110.0 * per);
+        if let Some(nv) = self.angle_handle(ui, painter, rect, size, "move-turn", hub, axis, side.normalize() * radius, turn.to_degrees()) {
+            let text = format!("{} deg", fmt_step(nv));
+            if let Some(dl) = &mut self.dialog
+                && let FeatureKind::Move { angle, .. } = &mut dl.kind
+                && *angle != text
+            {
+                *angle = text;
+                self.want += 1;
             }
         }
     }
@@ -8309,8 +8431,35 @@ struct HandleDrag {
     key: String,
     base: DVec3,
     dir: DVec3,
+    /// Rotation handles: where 0° is, from `base`.
+    side: DVec3,
     v0: f64,
     t0: f64,
+}
+
+/// The angle in degrees (-180 to 180) about `axis` through `centre`, from the direction
+/// `side`, of the point where the ray `o + s * v` meets the ring's plane. None when the plane is
+/// seen edge on or lies behind.
+fn ring_angle(centre: DVec3, axis: DVec3, side: DVec3, o: DVec3, v: DVec3) -> Option<f64> {
+    let den = v.dot(axis);
+    if den.abs() < 0.05 {
+        return None;
+    }
+    let s = (centre - o).dot(axis) / den;
+    if s < 0.0 {
+        return None;
+    }
+    let q = o + v * s - centre;
+    let x = side.normalize_or_zero();
+    let (a, b) = (q.dot(x), q.dot(axis.cross(x)));
+    (a.hypot(b) > 1e-9).then(|| b.atan2(a).to_degrees())
+}
+
+/// `angle` by whole turns to the one nearest `near`, in whole degrees.
+fn nearest_turn(angle: f64, near: f64) -> f64 {
+    let r = (angle + 360.0 * ((near - angle) / 360.0).round()).round();
+    // no "-0"
+    if r == 0.0 { 0.0 } else { r }
 }
 
 /// The parameter along the line `base + t * dir` (unit dir) of its point nearest the ray
@@ -9276,6 +9425,24 @@ mod timeline_tests {
 #[cfg(test)]
 mod handle_tests {
     use super::*;
+
+    /// The rotation maths: the angle under the pointer follows the right hand about the axis,
+    /// from either side of the ring; edge on there is none; and it goes on past half a turn.
+    #[test]
+    fn ring_angles_and_turns() {
+        let (c, ax, side) = (DVec3::new(1.0, 2.0, 3.0), DVec3::Z, DVec3::X * 4.0);
+        let down = |x: f64, y: f64| ring_angle(c, ax, side, DVec3::new(x, y, 50.0), -DVec3::Z).unwrap();
+        assert!((down(9.0, 2.0) - 0.0).abs() < 1e-9);
+        assert!((down(1.0, 7.0) - 90.0).abs() < 1e-9);
+        assert!((down(1.0, -7.0) + 90.0).abs() < 1e-9);
+        assert!((ring_angle(c, ax, side, DVec3::new(1.0, 7.0, -50.0), DVec3::Z).unwrap() - 90.0).abs() < 1e-9);
+        assert!(ring_angle(c, ax, side, DVec3::new(-50.0, 0.0, 3.5), DVec3::X).is_none());
+        assert!(ring_angle(c, ax, side, DVec3::new(0.0, 0.0, 50.0), DVec3::Z).is_none(), "behind");
+        assert_eq!(nearest_turn(-170.0, 179.0), 190.0);
+        assert_eq!(nearest_turn(175.2, -178.0), -185.0);
+        assert_eq!(nearest_turn(-0.3, 2.0), 0.0);
+        assert!(nearest_turn(-0.3, 2.0).is_sign_positive());
+    }
 
     /// The handle maths: the nearest point of a line to a ray, parallel lines refused, and
     /// lengths snapped to tenths (whole millimetres past 50) without a negative zero.

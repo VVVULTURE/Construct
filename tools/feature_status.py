@@ -15,6 +15,6 @@ for m in re.finditer(r'^\| [A-Z]+-\d+ \|.*?\*\*([^*]+)\*\*', s, re.M):
     counts[m.group(1)] = counts.get(m.group(1), 0) + 1
 i = s.index('## Summary'); j = s.index('\n## ', i + 3)
 s = s[:i] + '## Summary\n\n' + '\n'.join(f'* {k}: {v}' for k, v in sorted(counts.items(), key=lambda x: -x[1])) + '\n' + s[j:]
-s = re.sub(r'Last updated \d{4}-\d{2}-\d{2}', 'Last updated 2026-12-13', s)
+s = re.sub(r'Last updated \d{4}-\d{2}-\d{2}', 'Last updated ' + __import__('datetime').date.today().isoformat(), s)
 open(p, 'w', encoding='utf-8', newline='\n').write(s)
 print(counts)

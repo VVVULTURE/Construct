@@ -25,7 +25,7 @@ FEATURE_STATUS honest; work at low priority (the user may be gaming).
 - [x] Canvas manipulators: Extrude (existed), Press Pull, Move X/Y/Z arrows
 - [x] SO-18 Boundary Fill
 - [x] Fillet radius and chamfer distance arrows
-- [ ] More canvas handles: shell thickness, revolve angle, Move rotation ring
+- [x] More canvas handles: shell thickness, revolve angle, Move rotation ring
 - [ ] **Every remaining feature in FEATURE_STATUS.md** implemented and verified, one at a time
       (Not started first, then Partially supported gaps).
 

@@ -60,6 +60,9 @@ pub struct FeatureStatus {
     pub cells: Vec<CellInfo>,
     /// Extrude or Revolve of a face: the first face's centre and outward normal.
     pub anchor: Option<(DVec3, DVec3)>,
+    /// Revolve: a point of the axis, its unit direction, and the centre of what is turned
+    /// (where it starts).
+    pub spin: Option<(DVec3, DVec3, DVec3)>,
 }
 
 /// One region a Boundary Fill found.
@@ -1414,6 +1417,18 @@ impl Engine {
                 let sets = self.profile_sets(st, *sketch, profiles, faces, status)?;
                 let targets = &face_targets(*op, targets, faces);
                 let (o, d) = self.axis(axis, st, status)?;
+                let start = if faces.is_empty() {
+                    let s = &st.sketches[sketch];
+                    let (mut c, mut area) = (DVec2::ZERO, 0.0);
+                    for r in s.regions.iter().filter(|r| profiles.is_empty() || profiles.contains(&r.key)) {
+                        c += DVec2::from(r.centroid) * r.area;
+                        area += r.area;
+                    }
+                    s.frame.to_world(c / area)
+                } else {
+                    status.anchor.ok_or("no face to revolve")?.0
+                };
+                status.spin = Some((o, d, start));
                 let a = Self::ang(ev, angle)?;
                 if a.abs() < 1e-9 || a.abs() > std::f64::consts::TAU + 1e-9 {
                     return Err("the revolve angle must be between 0 and 360 degrees".into());
