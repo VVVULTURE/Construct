@@ -157,6 +157,10 @@ pub struct App {
     script_events: std::collections::VecDeque<Vec<egui::Event>>,
     script_last: egui::Pos2,
     script_resume: Option<Instant>,
+    /// A canvas handle being dragged.
+    handle_drag: Option<HandleDrag>,
+    /// Canvas handles as last drawn (scripted input targets "handle:KEY").
+    handle_rects: std::collections::HashMap<String, egui::Rect>,
     /// Command search rows as last drawn (scripted input targets "row:N").
     search_rows: Vec<egui::Rect>,
     confirm: Option<Confirm>,
@@ -328,6 +332,8 @@ impl App {
             script_events: Default::default(),
             script_last: egui::Pos2::ZERO,
             script_resume: None,
+            handle_drag: None,
+            handle_rects: Default::default(),
             search_rows: vec![],
             confirm: None,
             last_autosave: Instant::now(),
@@ -2177,6 +2183,8 @@ impl App {
             }
         }
         self.extrude_handle(ui, &painter, rect, size);
+        self.presspull_handle(ui, &painter, rect, size);
+        self.move_handles(ui, &painter, rect, size);
         self.view_cube(ui, &painter, rect);
         self.nav_bar(ui, rect);
         if let Some(c) = self.raytrace.session.as_ref().filter(|s| s.running).map(|s| s.cam) {
@@ -2216,6 +2224,135 @@ impl App {
                 egui::FontId::proportional(16.0),
                 Color32::GRAY,
             );
+        }
+    }
+
+    /// A Fusion-style arrow on the canvas that sets a distance by dragging. It starts at
+    /// `base` (the geometry where it is now) along `dir`; dragging changes the value by how
+    /// far the pointer moves along that line, from where the drag began (so it never jumps
+    /// while the preview recomputes). Returns the new value while dragging.
+    #[allow(clippy::too_many_arguments)]
+    fn linear_handle(&mut self, ui: &mut egui::Ui, painter: &egui::Painter, rect: egui::Rect, size: DVec2, key: &str, base: DVec3, dir: DVec3, value: f64, col: Color32, label: bool) -> Option<f64> {
+        let dir = dir.normalize_or_zero();
+        if dir == DVec3::ZERO {
+            return None;
+        }
+        // while dragging, draw from where the drag began, moved by the change so far
+        let drag = self.handle_drag.as_ref().filter(|d| d.key == key).cloned();
+        let base = match &drag {
+            Some(d) => d.base + d.dir * (value - d.v0),
+            None => base,
+        };
+        let to = |w: DVec3| self.cam.project(w, size).map(|q| rect.min + egui::vec2(q.x as f32, q.y as f32));
+        let b = to(base)?;
+        // a fixed on-screen length: 70 px along the direction
+        let probe = to(base + dir)?;
+        let per = (probe - b).length() as f64;
+        if per < 1e-6 {
+            return None;
+        }
+        let t = to(base + dir * (70.0 / per))?;
+        let handle = egui::Rect::from_center_size(t, egui::vec2(22.0, 22.0));
+        let resp = ui.interact(handle, egui::Id::unique(("canvas-handle", key)), egui::Sense::drag());
+        self.handle_rects.insert(key.to_string(), handle);
+        let hot = resp.hovered() || resp.dragged();
+        let c = if hot { Color32::from_rgb(255, 196, 90) } else { col };
+        painter.line_segment([b, t], egui::Stroke::new(2.0, c));
+        painter.circle(b, 3.0, c, egui::Stroke::NONE);
+        let u = (t - b).normalized();
+        let n = egui::vec2(-u.y, u.x);
+        painter.add(egui::Shape::convex_polygon(vec![t + u * 9.0, t - u * 3.0 + n * 6.0, t - u * 3.0 - n * 6.0], c, egui::Stroke::new(1.0, Color32::from_rgb(20, 22, 28))));
+        if label || hot {
+            let text = format!("{} mm", fmt_step((value * 100.0).round() / 100.0));
+            let galley = painter.layout_no_wrap(text, egui::FontId::proportional(12.5), Color32::from_rgb(235, 238, 244));
+            let at = t + n * 16.0 + egui::vec2(6.0, -8.0);
+            let bg = egui::Rect::from_min_size(at, galley.size()).expand2(egui::vec2(6.0, 3.0));
+            painter.rect_filled(bg, 4.0, Color32::from_rgba_unmultiplied(28, 30, 36, 230));
+            painter.rect_stroke(bg, 4.0, egui::Stroke::new(1.0, c), egui::StrokeKind::Outside);
+            painter.galley(at, galley, Color32::WHITE);
+        }
+        if hot {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::Grab);
+        }
+        let param = |cam: &crate::camera::Camera, p: egui::Pos2, base: DVec3| -> Option<f64> {
+            let (o, v) = cam.ray(DVec2::new((p.x - rect.min.x) as f64, (p.y - rect.min.y) as f64), size);
+            line_param_nearest_ray(base, dir, o, v)
+        };
+        if resp.drag_started()
+            && let Some(p) = resp.interact_pointer_pos()
+            && let Some(t0) = param(&self.cam, p, base)
+        {
+            self.handle_drag = Some(HandleDrag { key: key.to_string(), base, dir, v0: value, t0 });
+            return None;
+        }
+        if resp.drag_stopped() {
+            self.handle_drag = None;
+            return None;
+        }
+        if resp.dragged()
+            && let Some(d) = drag
+            && let Some(p) = resp.interact_pointer_pos()
+            && let Some(tt) = param(&self.cam, p, d.base)
+        {
+            return Some(snap_length(d.v0 + (tt - d.t0)));
+        }
+        None
+    }
+
+    /// Press Pull: an arrow on the (first) face along its outward normal.
+    fn presspull_handle(&mut self, ui: &mut egui::Ui, painter: &egui::Painter, rect: egui::Rect, size: DVec2) {
+        let Some(d) = &self.dialog else { return };
+        let FeatureKind::PressPull { faces, distance } = &d.kind else { return };
+        let Some(f) = faces.first().cloned() else { return };
+        let Some(sc) = &self.scene else { return };
+        let Ok(val) = sc.params.eval_field(distance, construct_params::Dim::LENGTH) else { return };
+        let Some((c, n)) = face_centre_normal(sc, f.body, &f.name) else { return };
+        if let Some(nv) = self.linear_handle(ui, painter, rect, size, "presspull", c, n, val, Color32::from_rgb(70, 165, 255), true) {
+            let text = format!("{} mm", fmt_step(nv));
+            if let Some(dl) = &mut self.dialog
+                && let FeatureKind::PressPull { distance, .. } = &mut dl.kind
+                && *distance != text
+            {
+                *distance = text;
+                self.want += 1;
+            }
+        }
+    }
+
+    /// Move: red, green and blue arrows along X, Y and Z from the bodies' centre.
+    fn move_handles(&mut self, ui: &mut egui::Ui, painter: &egui::Painter, rect: egui::Rect, size: DVec2) {
+        let Some(d) = &self.dialog else { return };
+        let FeatureKind::Move { bodies, translate, .. } = &d.kind else { return };
+        let Some(sc) = &self.scene else { return };
+        let (mut mn, mut mx) = (DVec3::splat(f64::INFINITY), DVec3::splat(f64::NEG_INFINITY));
+        for b in sc.bodies.iter().filter(|b| bodies.contains(&b.id)) {
+            for p in &b.mesh.positions {
+                let v = DVec3::new(p[0] as f64, p[1] as f64, p[2] as f64);
+                mn = mn.min(v);
+                mx = mx.max(v);
+            }
+        }
+        if !mn.is_finite() {
+            return;
+        }
+        let centre = (mn + mx) * 0.5;
+        let vals: Vec<f64> = translate.iter().map(|e| sc.params.eval_field(e, construct_params::Dim::LENGTH).unwrap_or(0.0)).collect();
+        let axes = [
+            ("move-x", DVec3::X, Color32::from_rgb(235, 80, 70)),
+            ("move-y", DVec3::Y, Color32::from_rgb(90, 200, 90)),
+            ("move-z", DVec3::Z, Color32::from_rgb(70, 140, 255)),
+        ];
+        for (i, (key, dir, col)) in axes.into_iter().enumerate() {
+            if let Some(nv) = self.linear_handle(ui, painter, rect, size, key, centre, dir, vals[i], col, false) {
+                let text = format!("{} mm", fmt_step(nv));
+                if let Some(dl) = &mut self.dialog
+                    && let FeatureKind::Move { translate, .. } = &mut dl.kind
+                    && translate[i] != text
+                {
+                    translate[i] = text;
+                    self.want += 1;
+                }
+            }
         }
     }
 
@@ -7420,6 +7557,14 @@ impl App {
     /// frame to PNG and closes. Used to document and check the real UI.
     /// The point a scripted-input target names.
     fn script_point(&self, t: &Target) -> Option<egui::Pos2> {
+        // "name@dx,dy": a named place moved by an offset in points
+        if let Target::Named(n) = t
+            && let Some((name, off)) = n.split_once('@')
+        {
+            let (dx, dy) = off.split_once(',')?;
+            let p = self.script_point(&Target::Named(name.to_string()))?;
+            return Some(p + egui::vec2(dx.trim().parse().ok()?, dy.trim().parse().ok()?));
+        }
         match t {
             Target::At([x, y]) => Some(egui::pos2(*x, *y)),
             Target::Named(n) => {
@@ -7428,6 +7573,9 @@ impl App {
                 }
                 if let Some(i) = n.strip_prefix("row:").and_then(|i| i.parse::<usize>().ok()) {
                     return self.search_rows.get(i).map(|r| r.center());
+                }
+                if let Some(k) = n.strip_prefix("handle:") {
+                    return self.handle_rects.get(k).map(|r| r.center());
                 }
                 if n == "home" {
                     return self.home_ui.button.map(|r| r.center());
@@ -7852,6 +8000,54 @@ fn face_normals(m: &construct_geom::BodyMesh) -> Vec<[f32; 3]> {
         }
     }
     out
+}
+
+/// Where a canvas handle's drag began.
+#[derive(Clone)]
+struct HandleDrag {
+    key: String,
+    base: DVec3,
+    dir: DVec3,
+    v0: f64,
+    t0: f64,
+}
+
+/// The parameter along the line `base + t * dir` (unit dir) of its point nearest the ray
+/// `o + s * v`; None when they are parallel.
+fn line_param_nearest_ray(base: DVec3, dir: DVec3, o: DVec3, v: DVec3) -> Option<f64> {
+    let w0 = base - o;
+    let (a, b, c, d, e) = (dir.dot(dir), dir.dot(v), v.dot(v), dir.dot(w0), v.dot(w0));
+    let den = a * c - b * b;
+    (den.abs() > 1e-12).then(|| (b * e - c * d) / den)
+}
+
+/// Dragged lengths in whole tenths of a millimetre, whole millimetres beyond 50.
+fn snap_length(v: f64) -> f64 {
+    let step = if v.abs() > 50.0 { 1.0 } else { 0.1 };
+    let r = (v / step).round() * step;
+    // no "-0"
+    if r == 0.0 { 0.0 } else { r }
+}
+
+/// A named face's area-weighted centre and outward normal in a scene.
+fn face_centre_normal(sc: &Scene, body: BodyId, name: &str) -> Option<(DVec3, DVec3)> {
+    let b = sc.bodies.iter().find(|b| b.id == body)?;
+    let fi = b.face_names.iter().position(|n| n == name)? as u32;
+    let m = &b.mesh;
+    let (mut c, mut n, mut area) = (DVec3::ZERO, DVec3::ZERO, 0.0);
+    for (ti, t) in m.indices.chunks_exact(3).enumerate() {
+        if m.tri_face.get(ti) != Some(&fi) {
+            continue;
+        }
+        let p = |k: u32| DVec3::from(m.positions[k as usize].map(|v| v as f64));
+        let (a, bb, cc) = (p(t[0]), p(t[1]), p(t[2]));
+        let cr = (bb - a).cross(cc - a);
+        let ar = cr.length() * 0.5;
+        c += (a + bb + cc) / 3.0 * ar;
+        n += cr;
+        area += ar;
+    }
+    (area > 0.0).then(|| (c / area, n.normalize_or_zero()))
 }
 
 fn fmt_step(v: f64) -> String {
@@ -8695,5 +8891,26 @@ mod timeline_tests {
         // the end position is stored as "no rollback"
         h.apply(&mut doc, &Command::SetRollback { at: Some(3) }).unwrap();
         assert_eq!(doc.rollback, None);
+    }
+}
+
+#[cfg(test)]
+mod handle_tests {
+    use super::*;
+
+    /// The handle maths: the nearest point of a line to a ray, parallel lines refused, and
+    /// lengths snapped to tenths (whole millimetres past 50) without a negative zero.
+    #[test]
+    fn handle_line_and_snapping() {
+        // line along X through the origin; a ray straight down through x = 7
+        let t = line_param_nearest_ray(DVec3::ZERO, DVec3::X, DVec3::new(7.0, 3.0, 10.0), DVec3::new(0.0, 0.0, -1.0)).unwrap();
+        assert!((t - 7.0).abs() < 1e-12);
+        let t = line_param_nearest_ray(DVec3::new(0.0, 0.0, 5.0), DVec3::Z, DVec3::new(10.0, 0.0, 0.0), DVec3::new(-1.0, 0.0, 1.0).normalize()).unwrap();
+        assert!((t - 5.0).abs() < 1e-9, "{t}");
+        assert!(line_param_nearest_ray(DVec3::ZERO, DVec3::X, DVec3::Y, DVec3::X).is_none());
+        assert_eq!(snap_length(12.34), 12.3);
+        assert_eq!(snap_length(73.6), 74.0);
+        assert_eq!(snap_length(-0.04), 0.0);
+        assert_eq!(fmt_step(snap_length(-0.04)), "0");
     }
 }
