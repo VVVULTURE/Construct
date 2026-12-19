@@ -218,6 +218,30 @@ struct SheetEnd {
     n: DVec3,
 }
 
+/// The plane all points of a parting line lie in, looking along `dir`.
+fn parting_plane(pts: &[DVec3], dir: DVec3) -> FResult<Frame3> {
+    let Some(&o) = pts.first() else { return Err("nothing round turns away from that direction: split the body with a plane instead".into()) };
+    let far = |f: &dyn Fn(DVec3) -> f64| pts.iter().copied().max_by(|a, b| f(*a).total_cmp(&f(*b))).unwrap_or(o);
+    let a = far(&|p| p.distance(o));
+    let x = (a - o).try_normalize().ok_or("the parting line is a single point")?;
+    let b = far(&|p| (p - o).cross(x).length());
+    let size = a.distance(o);
+    if (b - o).cross(x).length() < 1e-3 * size {
+        return Err("the parting line is one straight line, which many planes contain: split the body with a plane instead".into());
+    }
+    let mut z = x.cross(b - o).normalize();
+    if z.dot(dir) < 0.0 {
+        z = -z;
+    }
+    if z.dot(dir) < 1e-6 {
+        return Err("the parting line lies in a plane along the direction, which would not part the body".into());
+    }
+    if pts.iter().any(|p| (*p - o).dot(z).abs() > 1e-5 * size.max(1.0)) {
+        return Err("the parting line does not lie in one plane: split only the faces, or split the body with a surface".into());
+    }
+    Ok(Frame3 { origin: o, x, y: z.cross(x) })
+}
+
 /// Whether a round face looks away from its axis.
 fn outward(fi: &construct_geom::FaceInfo) -> bool {
     fi.axis.is_some_and(|(o, d, _)| {
@@ -3122,6 +3146,47 @@ impl Engine {
             }
             FeatureKind::BoundaryFill { tools, planes, cells, op, targets, remove_tools } => {
                 self.boundary_fill(st, fid, tools, planes, cells, *op, targets, *remove_tools, status)?;
+            }
+            FeatureKind::SilhouetteSplit { body, along, faces_only } => {
+                let b = st.bodies.get(body).ok_or_else(|| format!("body {body} is not available"))?.clone();
+                let dir = self.axis(along, st, status)?.1.normalize();
+                if *faces_only {
+                    let out = self.kernel.split_silhouette(b.h, dir).map_err(ke)?;
+                    let names = self.name(fid, &out, vec![&b.names])?;
+                    st.bodies.insert(*body, BodyState { h: out.body, names });
+                    return Ok(());
+                }
+                if self.kernel.is_sheet(b.h) {
+                    return Err("a surface can only have its faces split here; Trim cuts surfaces".into());
+                }
+                let fr = parting_plane(&self.kernel.silhouette_points(b.h, dir).map_err(ke)?, dir)?;
+                let mut pieces = Vec::new();
+                for side in [-1.0, 1.0] {
+                    pieces.extend(self.without_side(fid, &b, &fr, side)?.map(|p| p.1));
+                }
+                let [above, below]: [BodyState; 2] = pieces.try_into().map_err(|_| "the parting plane does not cross the body")?;
+                // each half should come away without catching
+                for (h, way) in [(above.h, 1.0), (below.h, -1.0)] {
+                    let m = self.kernel.tessellate(h, Default::default()).map_err(ke)?;
+                    let (mut all, mut wrong) = (0.0, 0.0);
+                    for t in m.indices.chunks(3) {
+                        let [p, q, r] = [t[0], t[1], t[2]].map(|i| DVec3::from(m.positions[i as usize].map(f64::from)));
+                        let n = (q - p).cross(r - p);
+                        let on = [p, q, r].iter().any(|p| (*p - fr.origin).dot(fr.z()).abs() < 1e-3);
+                        all += n.length();
+                        if !on && n.dot(dir) * way < -0.1 * n.length() {
+                            wrong += n.length();
+                        }
+                    }
+                    // (the flat facets of a round face may lean over a little along the line)
+                    if wrong > 1e-3 * all {
+                        status.warnings.push("a part of one half faces the other way (a hollow or an undercut): check that the halves come apart".into());
+                        break;
+                    }
+                }
+                st.bodies.insert(*body, above);
+                let id = Self::new_body_id(st, fid);
+                st.bodies.insert(id, below);
             }
             FeatureKind::Split { body, plane, tool } => {
                 let b = st.bodies.get(body).ok_or_else(|| format!("body {body} is not available"))?.clone();

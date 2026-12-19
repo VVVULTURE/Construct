@@ -114,6 +114,7 @@ pub const TOOLS: &[ToolDef] = &[
     ToolDef { key: "scale", label: "Scale", tip: "Scale bodies" },
     ToolDef { key: "combine", label: "Combine", tip: "Join, cut or intersect bodies" },
     ToolDef { key: "split", label: "Split Body", tip: "Split a body with a plane" },
+    ToolDef { key: "silhouette", label: "Silhouette Split", tip: "Split a body where its round faces turn away from a direction, like the parting line of a mould" },
     ToolDef { key: "splitface", label: "Split Face", tip: "Cut faces along a sketch's curves, carried onto them along the sketch's normal" },
     ToolDef { key: "surf_offset", label: "Offset", tip: "A new surface standing off faces by a distance" },
     ToolDef { key: "offsetbody", label: "Offset Body", tip: "Grow or shrink a whole body" },
@@ -273,7 +274,7 @@ pub fn groups(space: Space) -> Groups {
     match space {
         Space::Design => &[
             ("CREATE", &["sketch", "extrude", "revolve", "sweep", "loft", "rib", "web", "boss", "snap", "lip", "rest", "hole", "thread", "coil", "pipe", "box", "cylinder", "sphere", "cone", "torus", "text", "pattern", "circpattern", "pathpattern", "mirror", "featpattern", "featmirror", "facepattern", "facemirror", "thicken", "bfill"]),
-            ("MODIFY", &["presspull", "fillet", "chamfer", "shell", "draft", "scale", "combine", "splitface", "split", "offsetbody", "replaceface", "deleteface", "move", "align", "params", "bake"]),
+            ("MODIFY", &["presspull", "fillet", "chamfer", "shell", "draft", "scale", "combine", "splitface", "split", "silhouette", "offsetbody", "replaceface", "deleteface", "move", "align", "params", "bake"]),
             ("ASSEMBLE", &["component", "occurrence", "joint", "asbuilt", "constrain"]),
             ("CONSTRUCT", &["plane", "midplane", "plane_angle", "plane_tangent", "plane_3pt", "plane_path", "axis", "axis_cyl", "axis_normal"]),
             ("INSPECT", &["measure", "interference", "zebra", "draftana", "curvana"]),

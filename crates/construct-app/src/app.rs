@@ -1443,6 +1443,10 @@ impl App {
                 Some(f) => self.open_dialog(FeatureKind::Thread { face: f, pitch: "1.5 mm".into(), left_handed: false }, Field::Face),
                 None => self.wait_for(t, "the cylindrical face to thread"),
             },
+            "silhouette" => match self.sel_bodies().first() {
+                Some(b) => self.open_dialog(FeatureKind::SilhouetteSplit { body: *b, along: AxisRef::Origin(OriginAxis::Z), faces_only: false }, Field::Body),
+                None => self.wait_for(t, "the body to split"),
+            },
             "splitface" => match self.last_sketch() {
                 Some(sk) => self.open_dialog(FeatureKind::SplitFace { faces: self.sel_faces(), sketch: sk, curves: vec![] }, Field::Faces),
                 None => self.error("Split Face needs a sketch with the splitting curves (drawn over the faces)."),
@@ -2306,7 +2310,8 @@ impl App {
                 }
             }
             (
-                FeatureKind::ConstructionAxis { def: AxisDef::Along(axis) }
+                FeatureKind::SilhouetteSplit { along: axis, .. }
+                | FeatureKind::ConstructionAxis { def: AxisDef::Along(axis) }
                 | FeatureKind::ConstructionPlaneBy { def: PlaneDef::AtAngle { axis, .. } },
                 Field::AxisEdge,
             ) => {
@@ -2513,6 +2518,7 @@ impl App {
             }
             (
                 FeatureKind::Split { body, .. }
+                | FeatureKind::SilhouetteSplit { body, .. }
                 | FeatureKind::Boss { body, .. }
                 | FeatureKind::Rest { body, .. }
                 | FeatureKind::Snap { body, .. }
@@ -3889,7 +3895,7 @@ impl App {
             FeatureKind::Lip { face, .. } | FeatureKind::Thread { face, .. } | FeatureKind::Unfold { face, .. } | FeatureKind::Bend { face, .. } | FeatureKind::ReplaceFace { face, .. } => face.body == body && face.name == name,
             FeatureKind::Rip { along: RipAlong::Face(f), .. } => f.body == body && f.name == name,
             FeatureKind::Align { with, from, to, .. } => with.contains(&body) || [from, to].into_iter().any(|o| matches!(o, AlignOn::Face(f) if f.body == body && f.name == name)),
-            FeatureKind::Split { body: b, .. } => *b == body,
+            FeatureKind::Split { body: b, .. } | FeatureKind::SilhouetteSplit { body: b, .. } => *b == body,
             FeatureKind::Scale { bodies, .. } | FeatureKind::Stitch { bodies, .. } => bodies.contains(&body),
             FeatureKind::ReverseNormal { body: b } => *b == body,
             FeatureKind::MeshEdit { body: b, op: MeshOp::CombineGroups { groups } | MeshOp::DeleteGroups { groups } } => *b == body && group_number(name).is_some_and(|g| groups.contains(&g)),
@@ -5157,6 +5163,18 @@ impl App {
                         if *op != BodyOp::NewBody {
                             field_btn(ui, Field::Targets, "Bodies (default: automatic)".into(), &mut d);
                         }
+                    }
+                    FeatureKind::SilhouetteSplit { body, along, faces_only } => {
+                        field_btn(ui, Field::Body, format!("Body: {}", body_label(body)), &mut d);
+                        ui.label("Seen along");
+                        changed |= axis_ui(ui, along, &mut d.field, Field::AxisEdge);
+                        ui.horizontal(|ui| {
+                            for (v, t, tip) in [(false, "Two bodies", "cut through at the parting line, which must lie in one plane"), (true, "Faces only", "the body stays one; its faces are divided")] {
+                                let r = ui.selectable_value(faces_only, v, t).on_hover_text(tip);
+                                split_marks.push((format!("silhouette-{t}"), r.rect));
+                                changed |= r.changed();
+                            }
+                        });
                     }
                     FeatureKind::Split { body, plane, tool } => {
                         field_btn(ui, Field::Body, format!("Body: {}", body_label(body)), &mut d);
@@ -10176,6 +10194,7 @@ fn feature_icon(k: &FeatureKind) -> &'static str {
         FeatureKind::DeleteFace { .. } => "deleteface",
         FeatureKind::ReplaceFace { .. } => "replaceface",
         FeatureKind::Split { .. } => "split",
+        FeatureKind::SilhouetteSplit { .. } => "silhouette",
         FeatureKind::Scale { .. } => "scale",
         FeatureKind::Rib { web: true, .. } => "web",
         FeatureKind::Rib { .. } => "rib",

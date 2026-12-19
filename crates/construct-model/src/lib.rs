@@ -954,6 +954,15 @@ pub enum FeatureKind {
         #[serde(default)]
         curves: Vec<u32>,
     },
+    /// Silhouette Split: cuts a body where its round faces turn away from a direction, as the
+    /// parting line of a mould would run.
+    SilhouetteSplit {
+        body: BodyId,
+        along: AxisRef,
+        /// Only its faces; else it becomes two bodies, for which the line must lie in one plane.
+        #[serde(default)]
+        faces_only: bool,
+    },
     /// Surface Extend: grows a surface body's faces past free edges by `distance` along the
     /// surface; `natural` continues each surface as itself, else it runs on along its tangent.
     Extend {
@@ -1493,6 +1502,7 @@ impl FeatureKind {
             FeatureKind::Chamfer { .. } => "Chamfer",
             FeatureKind::Extend { .. } => "Extend",
             FeatureKind::SplitFace { .. } => "Split Face",
+            FeatureKind::SilhouetteSplit { .. } => "Silhouette Split",
             FeatureKind::Align { .. } => "Align",
             FeatureKind::Shell { .. } => "Shell",
             FeatureKind::Combine { .. } => "Combine",
@@ -1686,7 +1696,7 @@ impl FeatureKind {
                 v.extend(point.iter().map(|s| s.as_str()));
                 v.extend(xyz.iter().flatten().map(|s| s.as_str()));
             }
-            FeatureKind::Loft { .. } | FeatureKind::Sweep { .. } | FeatureKind::DeleteFace { .. } | FeatureKind::ReplaceFace { .. } | FeatureKind::Split { .. } | FeatureKind::BoundaryFill { .. } => {}
+            FeatureKind::Loft { .. } | FeatureKind::Sweep { .. } | FeatureKind::DeleteFace { .. } | FeatureKind::ReplaceFace { .. } | FeatureKind::Split { .. } | FeatureKind::SilhouetteSplit { .. } | FeatureKind::BoundaryFill { .. } => {}
             FeatureKind::Revolve { angle, .. } => v.push(angle),
             FeatureKind::Fillet { radius, radius_end, .. } => {
                 v.push(radius);
@@ -1964,6 +1974,10 @@ impl FeatureKind {
                 });
             }
             FeatureKind::PressPull { faces, .. } | FeatureKind::DeleteFace { faces } => d.extend(faces.iter().map(|f| f.body.0)),
+            FeatureKind::SilhouetteSplit { body, along, .. } => {
+                d.insert(body.0);
+                axis(along, &mut d);
+            }
             FeatureKind::Split { body, plane: p, tool } => {
                 d.insert(body.0);
                 match tool {

@@ -541,6 +541,14 @@ pub trait KernelSession: Send {
     /// A solid or a sheet cut in two by surfaces: the part on the side their normals point to, then the
     /// rest. The surfaces (faces of one body, all of a sheet's or one face of a solid) must
     /// cross the whole solid; a round face closed on itself goes on past its ends.
+    /// Points along the lines where the round faces of a body turn away from a direction.
+    fn silhouette_points(&self, _body: BodyH, _dir: DVec3) -> KResult<Vec<DVec3>> {
+        Err(KernelError::Unsupported("silhouettes".into()))
+    }
+    /// Cuts the faces of a body along those lines.
+    fn split_silhouette(&mut self, _body: BodyH, _dir: DVec3) -> KResult<OpOut> {
+        Err(KernelError::Unsupported("silhouettes".into()))
+    }
     fn split_by_faces(&mut self, _body: BodyH, _faces: &[FaceH]) -> KResult<[OpOut; 2]> {
         Err(KernelError::Unsupported("splitting by a surface".into()))
     }

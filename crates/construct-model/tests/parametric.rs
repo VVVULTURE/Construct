@@ -4913,3 +4913,176 @@ fn corner_closure_runs_flanges_together() {
     let e = close(&mut eng, &doc, [edge_at(&sc, body, [40.0, -o, z]), edge_at(&sc, body, [40.0 + o, 0.0, z])], "1", "", false, "").err();
     assert!(e.as_ref().is_some_and(|e| e.contains("square to the sheet")), "{e:?}");
 }
+
+/// Bodies cut where they turn away from a direction, against worked-out areas and volumes.
+#[test]
+fn silhouette_split_parts_round_bodies() {
+    use std::f64::consts::PI;
+    let mut eng = engine();
+    let prim = |kind: PrimitiveKind, at: [&str; 3], op: BodyOp, targets: Vec<BodyId>| FeatureKind::Primitive { kind, plane: PlaneRef::Origin(OriginPlane::XY), origin: at.map(String::from), op, targets };
+    let axis = AxisRef::Origin;
+    let split = |eng: &mut Engine, doc: &Document, body: BodyId, along: OriginAxis, faces_only: bool| -> Result<(engine::Scene, FeatureId), String> {
+        let mut doc = doc.clone();
+        let id = add(&mut doc, &mut History::new(), FeatureKind::SilhouetteSplit { body, along: axis(along), faces_only });
+        let sc = eng.recompute(&doc);
+        match sc.status[&id].errors.first() {
+            Some(e) => Err(e.clone()),
+            None => Ok((sc, id)),
+        }
+    };
+    let ball = || PrimitiveKind::Sphere { radius: "10".into() };
+    let rod = || PrimitiveKind::Cylinder { radius: "5".into(), height: "20".into() };
+    let cone = || PrimitiveKind::Cone { r1: "8".into(), r2: "3".into(), height: "20".into() };
+    let ring = || PrimitiveKind::Torus { major: "20".into(), minor: "5".into() };
+    let whole = |k: &PrimitiveKind| match k {
+        PrimitiveKind::Sphere { .. } => 4.0 / 3.0 * PI * 1000.0,
+        PrimitiveKind::Cylinder { .. } => PI * 25.0 * 20.0,
+        PrimitiveKind::Cone { .. } => PI * 20.0 / 3.0 * (64.0 + 24.0 + 9.0),
+        _ => 2.0 * PI * PI * 20.0 * 25.0,
+    };
+    for (kind, along, halves) in [(ball(), OriginAxis::Z, true), (ball(), OriginAxis::X, true), (ball(), OriginAxis::Y, true), (rod(), OriginAxis::X, true), (rod(), OriginAxis::Y, true), (cone(), OriginAxis::Y, true), (ring(), OriginAxis::Z, true), (rod(), OriginAxis::Z, false)] {
+        let what = format!("{kind:?} {along:?}");
+        let mut doc = Document::new("round");
+        let body = BodyId(add(&mut doc, &mut History::new(), prim(kind.clone(), ["0", "0", "0"], BodyOp::NewBody, vec![])), 0);
+        let was = eng.recompute(&doc);
+        let (faces, v, area) = (was.body(body).unwrap().face_names.len(), solid(&was, body).volume, solid(&was, body).area);
+        assert!((v - whole(&kind)).abs() < 1e-6 * v, "{what}: {v}");
+        if !halves {
+            for only in [true, false] {
+                let e = split(&mut eng, &doc, body, along, only).err();
+                assert!(e.as_ref().is_some_and(|e| e.contains("turns away")), "{what}: {e:?}");
+            }
+            continue;
+        }
+        let (sc, _) = split(&mut eng, &doc, body, along, true).unwrap_or_else(|e| panic!("{what}: {e}"));
+        let b = sc.body(body).unwrap();
+        assert!(b.problems.is_empty() && b.face_names.len() > faces, "{what}: {:?} {:?}", b.face_names, b.problems);
+        let m = solid(&sc, body);
+        assert!((m.volume - v).abs() < 1e-6 * v && (m.area - area).abs() < 1e-6 * area, "{what}: {} {} vs {v} {area}", m.volume, m.area);
+        // no face shows both its sides any more
+        let i = match along { OriginAxis::X => 0, OriginAxis::Y => 1, OriginAxis::Z => 2 };
+        for f in 0..b.face_names.len() {
+            let mut seen = [false; 2];
+            for (k, t) in b.mesh.indices.chunks(3).enumerate() {
+                if b.mesh.tri_face[k] as usize == f {
+                    let p = |j: usize| glam::DVec3::from(b.mesh.positions[t[j] as usize].map(f64::from));
+                    let n = (p(1) - p(0)).cross(p(2) - p(0)).normalize_or_zero()[i];
+                    seen[0] |= n > 0.2;
+                    seen[1] |= n < -0.2;
+                }
+            }
+            assert!(seen != [true; 2], "{what}: {}", b.face_names[f]);
+        }
+        let (sc, id) = split(&mut eng, &doc, body, along, false).unwrap_or_else(|e| panic!("{what}: {e}"));
+        assert!(sc.status[&id].warnings.is_empty(), "{what}: {:?}", sc.status[&id]);
+        let (a, b) = (solid(&sc, body), solid(&sc, BodyId(id, 0)));
+        assert!((a.volume - v / 2.0).abs() < 1e-6 * v && (b.volume - v / 2.0).abs() < 1e-6 * v, "{what}: {} {}", a.volume, b.volume);
+        assert!(a.centroid[i] > b.centroid[i], "{what}: the half towards the direction keeps the body");
+    }
+    // a hollow ball: its halves are shells, with a warning about the hollow
+    let mut doc = Document::new("hollow");
+    let mut h = History::new();
+    let body = BodyId(add(&mut doc, &mut h, prim(ball(), ["0", "0", "0"], BodyOp::NewBody, vec![])), 0);
+    add(&mut doc, &mut h, prim(PrimitiveKind::Sphere { radius: "8".into() }, ["0", "0", "0"], BodyOp::Cut, vec![body]));
+    let (sc, id) = split(&mut eng, &doc, body, OriginAxis::Z, false).unwrap();
+    let want = 2.0 / 3.0 * PI * (1000.0 - 512.0);
+    assert!((solid(&sc, body).volume - want).abs() < 1e-6 * want && (solid(&sc, BodyId(id, 0)).volume - want).abs() < 1e-6 * want);
+    assert!(sc.status[&id].warnings.iter().any(|w| w.contains("hollow")));
+    // two balls at different heights have no parting plane, but their faces can be split
+    let mut doc = Document::new("step");
+    let body = BodyId(add(&mut doc, &mut h, prim(ball(), ["0", "0", "0"], BodyOp::NewBody, vec![])), 0);
+    add(&mut doc, &mut h, prim(ball(), ["12", "0", "4"], BodyOp::Join, vec![body]));
+    assert!(split(&mut eng, &doc, body, OriginAxis::Z, false).is_err_and(|e| e.contains("one plane")));
+    let was = solid(&eng.recompute(&doc), body).volume;
+    let (sc, _) = split(&mut eng, &doc, body, OriginAxis::Z, true).unwrap();
+    assert!((solid(&sc, body).volume - was).abs() < 1e-6 * was && sc.body(body).unwrap().face_names.len() >= 4);
+    // and a box has nothing round
+    let mut doc = Document::new("box");
+    let body = BodyId(add(&mut doc, &mut h, bx("10", "10", "10", ["0", "0", "0"])), 0);
+    assert!(split(&mut eng, &doc, body, OriginAxis::Z, false).is_err_and(|e| e.contains("nothing round")));
+}
+
+/// Dividing faces leaves the volume and the outside as they were, whatever the shape and the
+/// direction: the kernel's own splitter passed broken balls and rings as sound.
+#[test]
+fn silhouette_faces_stay_sound() {
+    let mut eng = engine();
+    let prim = |kind: PrimitiveKind, at: [&str; 3], op: BodyOp, targets: Vec<BodyId>| FeatureKind::Primitive { kind, plane: PlaneRef::Origin(OriginPlane::XY), origin: at.map(String::from), op, targets };
+    let ball = || PrimitiveKind::Sphere { radius: "10".into() };
+    let sbox = || PrimitiveKind::Box { x: "40".into(), y: "40".into(), z: "40".into() };
+    let ring = || PrimitiveKind::Torus { major: "20".into(), minor: "5".into() };
+    let rod = || PrimitiveKind::Cylinder { radius: "5".into(), height: "20".into() };
+    let cone = || PrimitiveKind::Cone { r1: "8".into(), r2: "3".into(), height: "20".into() };
+    let cbox = |x: &str, y: &str, z: &str| PrimitiveKind::Box { x: x.into(), y: y.into(), z: z.into() };
+    type Case = (&'static str, PrimitiveKind, Vec<(PrimitiveKind, [&'static str; 3], BodyOp)>, bool);
+    let cases: Vec<Case> = vec![
+        ("ring", ring(), vec![], false),
+        ("half ring", ring(), vec![(cbox("60", "60", "60"), ["-30", "0", "-30"], BodyOp::Cut)], false),
+        ("quarter ring", ring(), vec![(cbox("60", "60", "60"), ["-30", "0", "-30"], BodyOp::Cut), (cbox("60", "60", "60"), ["0", "-30", "-30"], BodyOp::Cut)], false),
+        ("rod", rod(), vec![], false),
+        ("rod flat", rod(), vec![(sbox(), ["2", "-20", "-5"], BodyOp::Cut)], false),
+        ("rod notched", rod(), vec![(cbox("40", "40", "4"), ["2", "-20", "8"], BodyOp::Cut)], false),
+        ("cone", cone(), vec![], false),
+        ("cone notched", cone(), vec![(cbox("40", "40", "4"), ["2", "-20", "8"], BodyOp::Cut)], false),
+        ("ball", ball(), vec![], false),
+        ("ball cut above", ball(), vec![(sbox(), ["-20", "-20", "5"], BodyOp::Cut)], false),
+        ("ball cut in front", ball(), vec![(sbox(), ["5", "-20", "-20"], BodyOp::Cut)], false),
+        ("ball cut behind", ball(), vec![(sbox(), ["-45", "-20", "-20"], BodyOp::Cut)], false),
+        ("ball with rod", ball(), vec![(PrimitiveKind::Cylinder { radius: "4".into(), height: "20".into() }, ["0", "0", "0"], BodyOp::Join)], false),
+        ("hollow ball", ball(), vec![(PrimitiveKind::Sphere { radius: "8".into() }, ["0", "0", "0"], BodyOp::Cut)], false),
+        ("rounded box", cbox("20", "16", "12"), vec![], true),
+        ("bored ball", ball(), vec![(PrimitiveKind::Cylinder { radius: "3".into(), height: "40".into() }, ["0", "0", "-20"], BodyOp::Cut)], false),
+    ];
+    for (what, first, more, round) in cases {
+        for (dn, dir) in [("x", ["1", "0"]), ("y", ["0", "1"]), ("z", ["0", "0"]), ("xy", ["1", "1"]), ("-x y", ["-3", "1"]), ("slant", ["1", "2"])] {
+            let mut doc = Document::new("p");
+            let mut h = History::new();
+            let body = BodyId(add(&mut doc, &mut h, prim(first.clone(), ["0", "0", "0"], BodyOp::NewBody, vec![])), 0);
+            if round {
+                let sc = eng.recompute(&doc);
+                let edges = sc.body(body).unwrap().edge_names.iter().map(|n| EdgeRef { body, name: n.clone(), hint: None }).collect();
+                add(&mut doc, &mut h, FeatureKind::Fillet { edges, radius: "3".into(), radius_end: String::new() });
+            }
+            for (k, at, op) in &more { add(&mut doc, &mut h, prim(k.clone(), *at, op.clone(), vec![body])); }
+            let was = solid(&eng.recompute(&doc), body);
+            let along = match dn {
+                "x" => AxisRef::Origin(OriginAxis::X),
+                "y" => AxisRef::Origin(OriginAxis::Y),
+                "z" => AxisRef::Origin(OriginAxis::Z),
+                _ => {
+                    let mut sk = Sketch2d::default();
+                    let plane = if dn == "slant" { OriginPlane::XZ } else { OriginPlane::XY };
+                    let a = sk.add_point(0.0, 0.0);
+                    let b = sk.add_point(dir[0].parse().unwrap(), dir[1].parse().unwrap());
+                    let l = sk.add_line(a, b);
+                    let sid = add(&mut doc, &mut h, FeatureKind::Sketch { plane: PlaneRef::Origin(plane), sketch: sk, projected: Default::default() });
+                    AxisRef::SketchLine { sketch: sid, curve: l }
+                }
+            };
+            let id = add(&mut doc, &mut h, FeatureKind::SilhouetteSplit { body, along, faces_only: true });
+            let sc = eng.recompute(&doc);
+            let errors = sc.status[&id].errors.join(" ");
+            let want = match (what, dn) {
+                (w, "slant") if w.contains("ring") => "aslant",
+                (w, "z") if w.starts_with("rod") || w.starts_with("cone") => "nothing to split",
+                ("rounded box", "x" | "y" | "z") => "nothing to split",
+                _ => "",
+            };
+            if !want.is_empty() {
+                assert!(errors.contains(want), "{what} / {dn}: {errors}");
+                continue;
+            }
+            assert!(errors.is_empty(), "{what} / {dn}: {errors}");
+            let (m, b) = (solid(&sc, body), sc.body(body).unwrap());
+            assert!(b.problems.is_empty(), "{what} / {dn}: {:?}", b.problems);
+            assert!((m.volume - was.volume).abs() < 1e-6 * was.volume && (m.area - was.area).abs() < 1e-6 * was.area, "{what} / {dn}: {} {} vs {} {}", m.volume, m.area, was.volume, was.area);
+            // outer and inner, front and back
+            let n = b.face_names.len();
+            match (what, dn) {
+                ("ball", _) | ("ring", "z") => assert_eq!(n, 2, "{what} / {dn}"),
+                ("ring", "y") | ("quarter ring", "x" | "y" | "z") => assert_eq!(n, 4, "{what} / {dn}"),
+                _ => {}
+            }
+        }
+    }
+}

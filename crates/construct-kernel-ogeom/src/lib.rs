@@ -171,6 +171,191 @@ impl OgeomSession {
         Ok(lin)
     }
 
+    /// Sheets that cross a ball or a ring where it turns away from `dir`; none for any other
+    /// face, or a ring seen aslant, where no plain surface does.
+    fn round_cutters(&mut self, f: &Shape, dir: DVec3) -> KResult<Option<Vec<Shape>>> {
+        let Some(surf) = self.model.node(f).and_then(|n| n.data().as_face()).and_then(|d| self.model.geometry().surface(d.surface)).cloned() else { return Ok(None) };
+        let at = f.transform(self.model.datums()).map_err(err)?;
+        let z = dir.normalize();
+        match ogeom::geom::Transformable::transformed(&surf, &at, T).map_err(err)? {
+            SurfaceGeometry::Sphere(b) => Ok(Some(vec![self.disk(g(b.sphere().centre()), z, b.sphere().radius() * 1.5)?])),
+            SurfaceGeometry::Torus(t) => {
+                let t = t.torus();
+                let (o, axis, major, minor) = (g(t.frame().origin()), gv(t.frame().z().vector()), t.major_radius(), t.minor_radius());
+                let flat = self.disk(o, z, (major + minor) * 1.5)?;
+                if axis.cross(z).length() < 1e-9 {
+                    Ok(Some(vec![flat]))
+                } else if axis.dot(z).abs() < 1e-9 {
+                    // the top and bottom circles, and the two where it goes out of sight
+                    let rim = self.circle(o - axis * minor * 1.5, axis, major)?;
+                    let drum = ogeom::algo::make_prism(&mut self.model, &rim, v3(axis * minor * 3.0), T).map_err(err)?.shape;
+                    Ok(Some(vec![flat, drum]))
+                } else {
+                    Ok(None)
+                }
+            }
+            _ => Ok(None),
+        }
+    }
+
+    fn circle(&mut self, o: DVec3, z: DVec3, r: f64) -> KResult<Shape> {
+        let x = z.any_orthonormal_vector();
+        let circle = ogeom::math::Circle::new(frame(&Frame3 { origin: o, x, y: z.cross(x) })?, r, T).map_err(err)?;
+        Ok(ogeom::algo::make_edge(&mut self.model, Curve::Circle(ogeom::geom::CircleCurve::new(circle)), (0.0, std::f64::consts::TAU), T).map_err(err)?.shape)
+    }
+
+    fn disk(&mut self, o: DVec3, z: DVec3, r: f64) -> KResult<Shape> {
+        let rim = self.circle(o, z, r)?;
+        let wire = ogeom::algo::make_wire(&mut self.model, &[rim], T).map_err(err)?.shape;
+        let x = z.any_orthonormal_vector();
+        let plane = SurfaceGeometry::Plane(ogeom::geom::PlaneSurface::new(ogeom::math::Plane::new(frame(&Frame3 { origin: o, x, y: z.cross(x) })?)));
+        Ok(ogeom::algo::make_face(&mut self.model, plane, &[wire], T).map_err(err)?.shape)
+    }
+
+    /// Cuts the balls and rings of a shape with sheets crossing them, keeping whose face each
+    /// piece is, and tells which handles are done. (Splitting along the line itself goes wrong
+    /// in the kernel where it meets a pole or a piece reaches across a seam.)
+    fn split_rounds(&mut self, shape: &mut Shape, faces: &mut Vec<(Shape, u32)>, dir: DVec3, merge: bool) -> KResult<(bool, Vec<u32>)> {
+        let mut pieces = Vec::new();
+        let (mut cut, mut done) = (false, Vec::new());
+        for (f, h) in faces.iter() {
+            if let Some(cutters) = self.round_cutters(f, dir)? {
+                done.push(*h);
+                let mut parts = vec![f.clone()];
+                for by in &cutters {
+                    let mut next = Vec::new();
+                    for q in &parts {
+                        let got = ogeom::boolean::split_sheet(&mut self.model, q, by, T).map_err(err)?;
+                        let got = self.faces_of(&got.shape)?;
+                        if got.len() > 1 { next.extend(got) } else { next.push(q.clone()) }
+                    }
+                    parts = next;
+                }
+                // a ring also came apart along its seams: pieces facing the same way are one again
+                if merge && parts.len() > 2 {
+                    let (mut to, mut away) = (Vec::new(), Vec::new());
+                    for q in parts {
+                        if face_info_of(&self.model, &q)?.normal.dot(dir) > 0.0 { to.push(q) } else { away.push(q) }
+                    }
+                    parts = Vec::new();
+                    for side in [to, away].into_iter().filter(|s| !s.is_empty()) {
+                        for shell in ogeom::algo::sew(&mut self.model, &side, T).map_err(err)?.shells {
+                            let one = ogeom::heal::unify_same_domain(&mut self.model, &shell, T).map_err(err)?.0.shape;
+                            parts.extend(self.faces_of(&one)?);
+                        }
+                    }
+                }
+                if parts.len() > 1 {
+                    cut = true;
+                    pieces.extend(parts.into_iter().map(|q| (q, *h)));
+                    continue;
+                }
+            }
+            pieces.push((f.clone(), *h));
+        }
+        if !cut {
+            return Ok((false, done));
+        }
+        let solids = explore_unique(&self.model, shape, ShapeType::Solid).map_err(err)?;
+        if solids.len() > 1 {
+            return Err(KernelError::Unsupported("dividing the balls and rings of a body in several lumps".into()));
+        }
+        let all: Vec<Shape> = pieces.iter().map(|p| p.0.clone()).collect();
+        // the neighbours' edges are cut where the new corners stand on them
+        let sewn = ogeom::algo::sew_within(&mut self.model, &all, 1e-6, T).map_err(err)?;
+        let built = if solids.is_empty() {
+            match sewn.shells.as_slice() {
+                [one] => one.clone(),
+                many => ogeom::algo::make_compound(&mut self.model, many).map_err(err)?.shape,
+            }
+        } else {
+            if !sewn.free_edges.is_empty() {
+                return Err(KernelError::Failed("the divided faces do not close up again".into()));
+            }
+            // the outer shell first: the one that reaches furthest
+            let mut shells = Vec::new();
+            for s in &sewn.shells {
+                let b = ogeom::algo::shape_bounds(&self.model, s, T).map_err(err)?;
+                shells.push((b.diagonal(), s.clone()));
+            }
+            shells.sort_by(|a, b| b.0.total_cmp(&a.0));
+            let shells: Vec<Shape> = shells.into_iter().map(|s| s.1).collect();
+            ogeom::algo::make_solid(&mut self.model, &shells).map_err(err)?.shape
+        };
+        let mut now = Vec::new();
+        for q in self.faces_of(&built)? {
+            let key = SameKey(q.clone());
+            let Some((_, h)) = pieces.iter().find(|(s, _)| SameKey(s.clone()) == key || sewn.history.modified(s).iter().any(|m| SameKey(m.clone()) == key)) else {
+                return Err(KernelError::Failed("a face was lost while dividing the round ones".into()));
+            };
+            now.push((q, *h));
+        }
+        *shape = built;
+        *faces = now;
+        Ok((true, done))
+    }
+
+    /// Cuts the faces of a body where they turn away from `dir`.
+    fn divide_at_silhouette(&mut self, body: BodyH, dir: DVec3, merge: bool) -> KResult<OpOut> {
+        let was = self.mass(body)?;
+        let (mut s0, mut fs, es) = self.body_faces_edges(body)?;
+        let (mut cut_any, done) = self.split_rounds(&mut s0, &mut fs, dir, merge)?;
+        let found = ogeom::hlr::exact::silhouettes(&self.model, &s0, v3(dir), T).map_err(err)?;
+        let mut cur = s0;
+        let mut hist: Option<History> = None;
+        for (f0, h0) in &fs {
+            if done.contains(h0) {
+                continue;
+            }
+            let mut tools = Vec::new();
+            for s in found.iter().filter(|s| s.face.node() == f0.node()) {
+                // a straight one goes on past the face, where it is cut off exactly
+                let range = match &s.curve {
+                    Curve::Line(_) => (s.range.0 - 1.0, s.range.1 + 1.0),
+                    _ => s.range,
+                };
+                tools.push(ogeom::algo::make_edge(&mut self.model, s.curve.clone(), range, T).map_err(err)?.shape);
+            }
+            if tools.is_empty() {
+                continue;
+            }
+            let now = match &hist {
+                None => vec![f0.clone()],
+                Some(h) => match h.modified(f0) {
+                    [] => vec![f0.clone()],
+                    m => m.to_vec(),
+                },
+            };
+            for face in now {
+                let opts = ogeom::heal::SplitOptions { skip_misses: true, ..Default::default() };
+                // exact curves lie on the face; fitted ones are taken to it
+                let sp = match ogeom::heal::split_face_with(&mut self.model, &cur, &face, &tools, ogeom::heal::Projection::OnFace, opts, T) {
+                    Ok(sp) => sp,
+                    Err(_) => ogeom::heal::split_face_with(&mut self.model, &cur, &face, &tools, ogeom::heal::Projection::AlongNormals, opts, T)
+                        .map_err(|e| KernelError::Unsupported(format!("dividing one of the round faces along its line, such as a ring seen aslant ({e})")))?,
+                };
+                if sp.missed.len() < tools.len() {
+                    cut_any = true;
+                    hist = Some(match hist {
+                        None => sp.built.history.clone(),
+                        Some(h) => h.then(&sp.built.history),
+                    });
+                    cur = sp.built.shape;
+                }
+            }
+        }
+        if !cut_any {
+            return Err(KernelError::Invalid("no round face turns away from that direction part of the way across it: there is nothing to split".into()));
+        }
+        let out = self.finish(Built { shape: cur, history: hist.unwrap_or_default() }, &fs, &es)?;
+        // dividing faces changes neither what the body holds nor its outside
+        let now = self.mass(out.body)?;
+        if (now.volume - was.volume).abs() > 1e-5 * was.volume.abs() || (now.area - was.area).abs() > 1e-5 * was.area {
+            return Err(KernelError::Failed("the faces could not be divided without damaging the body".into()));
+        }
+        Ok(out)
+    }
+
     /// Do the edges a cut made in a sheet, those not on one of its own, all lie on `faces`?
     fn cut_lies_on(&mut self, pieces: &[OpOut; 2], own: &[(Shape, u32)], faces: &[FaceH]) -> KResult<bool> {
         let own: Vec<Shape> = own.iter().map(|e| e.0.clone()).collect();
@@ -1738,6 +1923,25 @@ impl KernelSession for OgeomSession {
         }
         let built = Built { shape: cur, history: hist.unwrap_or_default() };
         self.finish(built, &fs, &es)
+    }
+
+    fn silhouette_points(&self, body: BodyH, dir: DVec3) -> KResult<Vec<DVec3>> {
+        let mut out = Vec::new();
+        for s in ogeom::hlr::exact::silhouettes(&self.model, self.shape(body)?, v3(dir), T).map_err(err)? {
+            let line = ogeom::mesh::discretize(&s.curve, s.range, Deflection { chord: 0.01, angular: 0.1, min_segments: 4, ..Deflection::default() }, T).map_err(err)?;
+            out.extend(line.points.into_iter().map(g));
+        }
+        Ok(out)
+    }
+
+    fn split_silhouette(&mut self, body: BodyH, dir: DVec3) -> KResult<OpOut> {
+        // a ring's pieces may not go together again across its seams: then they stay apart
+        if let Ok(out) = self.divide_at_silhouette(body, dir, true) {
+            if self.check(out.body)?.is_empty() {
+                return Ok(out);
+            }
+        }
+        self.divide_at_silhouette(body, dir, false)
     }
 
     fn split_by_faces(&mut self, body: BodyH, faces: &[FaceH]) -> KResult<[OpOut; 2]> {

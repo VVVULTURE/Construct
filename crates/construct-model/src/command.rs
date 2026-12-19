@@ -961,7 +961,7 @@ fn for_each_expr_mut(kind: &mut FeatureKind, f: &mut dyn FnMut(&mut String)) {
             point.iter_mut().for_each(&mut *f);
             xyz.iter_mut().flatten().for_each(&mut *f);
         }
-        FeatureKind::Loft { .. } | FeatureKind::Sweep { .. } | FeatureKind::DeleteFace { .. } | FeatureKind::ReplaceFace { .. } | FeatureKind::Split { .. } | FeatureKind::BoundaryFill { .. } => {}
+        FeatureKind::Loft { .. } | FeatureKind::Sweep { .. } | FeatureKind::DeleteFace { .. } | FeatureKind::ReplaceFace { .. } | FeatureKind::Split { .. } | FeatureKind::SilhouetteSplit { .. } | FeatureKind::BoundaryFill { .. } => {}
         FeatureKind::Revolve { angle, .. } => f(angle),
         FeatureKind::Fillet { radius, radius_end, .. } => {
             f(radius);
