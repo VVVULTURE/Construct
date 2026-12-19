@@ -195,6 +195,9 @@ impl Drawing {
             if n.at == NoteAt::Sheet && !table && !matches!(n.kind, AnnotationKind::Note { .. }) {
                 return bad("only a note or a table can stand on the sheet by itself".into());
             }
+            if n.kind == AnnotationKind::Holes && !matches!(n.at, NoteAt::Point(..)) {
+                return bad("a hole table measures from a corner or centre: it needs one to stand on".into());
+            }
             if let AnnotationKind::Table { rows } = &n.kind {
                 let (most, across) = construct_drawing::TABLE;
                 let cols = rows.first().map_or(0, Vec::len);
@@ -289,6 +292,14 @@ mod tests {
         assert!(!t(NoteAt::Sheet, &[&["A", "B"], &["1"]]) && !t(NoteAt::Sheet, &[]) && !t(NoteAt::Sheet, &[&[]]));
         assert!(!t(NoteAt::Sheet, &[&["A"][..]; 61]) && !t(NoteAt::Sheet, &[&["A"; 13]]));
         let edge = EdgeRef { body: crate::BodyId(crate::FeatureId(1), 0), name: "e".into(), hint: None };
-        assert!(!t(NoteAt::Point(ViewKind::Front, PointRef::End(edge, false)), &[&["A"]]));
+        assert!(!t(NoteAt::Point(ViewKind::Front, PointRef::End(edge.clone(), false)), &[&["A"]]));
+        // one of holes measures from a point
+        let holes = |at| {
+            let mut d = Drawing::new("a", "b");
+            d.notes = vec![DrawingNote { at, offset: [50.0, 50.0], kind: AnnotationKind::Holes }];
+            d.check().is_ok()
+        };
+        assert!(holes(NoteAt::Point(ViewKind::Top, PointRef::End(edge.clone(), false))));
+        assert!(!holes(NoteAt::Sheet) && !holes(NoteAt::Edge(ViewKind::Top, edge, 0.5)));
     }
 }

@@ -30,6 +30,7 @@ enum SheetTool {
     Detail,
     Note,
     Table,
+    Holes,
     Frame,
     Datum,
     Texture,
@@ -51,6 +52,7 @@ impl SheetTool {
             "draw_detail" => SheetTool::Detail,
             "draw_note" => SheetTool::Note,
             "draw_table" => SheetTool::Table,
+            "draw_holes" => SheetTool::Holes,
             "draw_frame" => SheetTool::Frame,
             "draw_datum" => SheetTool::Datum,
             "draw_texture" => SheetTool::Texture,
@@ -63,6 +65,7 @@ impl SheetTool {
     fn symbol(self, d: &Drawing) -> Option<AnnotationKind> {
         Some(match self {
             SheetTool::Note => AnnotationKind::Note { text: "NOTE".into() },
+            SheetTool::Holes => AnnotationKind::Holes,
             SheetTool::Table => AnnotationKind::Table { rows: vec![vec!["ITEM".into(), "VALUE".into()], vec![String::new(); 2], vec![String::new(); 2]] },
             SheetTool::Frame => AnnotationKind::FeatureControl { characteristic: Characteristic::Position, tolerance: "0.1".into(), diameter: false, condition: None, datums: vec![] },
             SheetTool::Datum => AnnotationKind::Datum { letter: next_datum(d).to_string() },
@@ -211,6 +214,10 @@ fn needs(d: &Drawing) -> Drawing {
     n.spec.sections = d.spec.sections.clone();
     n.spec.omit = d.spec.omit.clone();
     n.spec.explode = d.spec.explode;
+    // holes are looked for when a table lists them, wherever it stands
+    if d.notes.iter().any(|x| x.kind == AnnotationKind::Holes) {
+        n.notes = vec![DrawingNote { at: NoteAt::Sheet, offset: [0.0; 2], kind: AnnotationKind::Holes }];
+    }
     n
 }
 
@@ -847,7 +854,12 @@ impl App {
                         status = Some("Click where it goes".into());
                     } else {
                         let v = over(c);
-                        let found = v.filter(|_| tool != SheetTool::Table).and_then(|v| snap(drawn, &d, &v, c, reach, true));
+                        let found = match tool {
+                            SheetTool::Table => None,
+                            // measured from a point, in a view that shows holes end on
+                            SheetTool::Holes => v.filter(|v| !matches!(v.kind, ViewKind::Iso | ViewKind::Detail(_)) && !d.spec.cuts(v.kind)).and_then(|v| snap(drawn, &d, &v, c, reach, false)),
+                            _ => v.and_then(|v| snap(drawn, &d, &v, c, reach, true)),
+                        };
                         if tool == SheetTool::Table && let Ok((items, _)) = sheet::mark(None, 0, c, &kind) {
                             self.sheet_items(&painter, &items, blue);
                         }
@@ -865,6 +877,7 @@ impl App {
                         status = Some(match tool {
                             SheetTool::Note => "Click the edge or corner it is about, or an empty place on the sheet",
                             SheetTool::Table => "Click where its top left corner goes",
+                            SheetTool::Holes => "Hole table: click the corner or centre that counts as 0, on the view that shows the holes",
                             _ => "Click the edge or corner it belongs to",
                         }.into());
                     }
@@ -1269,6 +1282,9 @@ impl App {
                     let r = ui.add(egui::TextEdit::multiline(text).desired_rows(3).desired_width(200.0));
                     first(&mut marks, r);
                 }
+                AnnotationKind::Holes => {
+                    ui.add(egui::Label::new(RichText::new("Lists the round holes that open toward this view, measured from the corner or centre it was placed on. It follows the model.").weak()).wrap());
+                }
                 AnnotationKind::Table { rows } => {
                     let cols = rows.first().map_or(1, Vec::len).max(1);
                     // as many cells abreast as the panel is wide, the rest is scrolled to
@@ -1477,6 +1493,7 @@ impl App {
             for (k, t, l, tip) in [
                 ("draw_note", SheetTool::Note, "Note", "words with a leader to an edge or corner, or standing on the sheet"),
                 ("draw_table", SheetTool::Table, "Table", "a table of your own, its first row the heading"),
+                ("draw_holes", SheetTool::Holes, "Hole Table", "the holes a view shows, with where they are and their sizes"),
                 ("draw_frame", SheetTool::Frame, "Tolerance", "a feature control frame on an edge or corner"),
                 ("draw_datum", SheetTool::Datum, "Datum", "name an edge as a datum"),
                 ("draw_texture", SheetTool::Texture, "Finish", "a surface texture symbol"),

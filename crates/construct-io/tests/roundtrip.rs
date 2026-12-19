@@ -1708,3 +1708,92 @@ fn placed_copies_count_as_the_same_part() {
     let r = rows(&doc);
     assert!(r.len() == 2 && r[0].1 == 2 && r[0].2 == 750_000 && r[1].1 == 1 && r[1].2 < 750_000, "{r:?}");
 }
+
+/// A hole table lists the holes that open toward its view, however they were made, and nothing
+/// else that is round.
+#[test]
+fn a_hole_table_finds_the_holes_of_a_view() {
+    use construct_drawing::{AnnotationKind, Item, ViewKind};
+    use construct_model::drawing::{Drawing, DrawingNote, NoteAt};
+    let (mut doc, mut h) = (Document::new("holes"), History::new());
+    let mut add = |doc: &mut Document, kind, at: [f64; 3], op, targets| h.apply(doc, &Command::AddFeature { name: None, kind: FeatureKind::Primitive { kind, plane: PlaneRef::Origin(OriginPlane::XY), origin: at.map(|v| v.to_string()), op, targets }, index: None }).unwrap().feature.unwrap();
+    let block = |x: &str, y: &str, z: &str| PrimitiveKind::Box { x: x.into(), y: y.into(), z: z.into() };
+    let round = |r: &str, h: &str| PrimitiveKind::Cylinder { radius: r.into(), height: h.into() };
+    let cone = |a: &str, b: &str, h: &str| PrimitiveKind::Cone { r1: a.into(), r2: b.into(), height: h.into() };
+    let plate = BodyId(add(&mut doc, block("120", "40", "20"), [0.0; 3], BodyOp::NewBody, vec![]), 0);
+    for (kind, at) in [
+        (round("5", "20"), [10.0, 10.0, 0.0]),
+        (round("5", "20"), [10.0, 30.0, 0.0]),
+        (round("3", "12"), [30.0, 30.0, 8.0]),
+        // counterbored
+        (round("3.3", "20"), [50.0, 10.0, 0.0]),
+        (round("5.5", "5"), [50.0, 10.0, 15.0]),
+        // countersunk
+        (round("3", "20"), [70.0, 30.0, 0.0]),
+        (cone("3", "6", "3"), [70.0, 30.0, 17.0]),
+        // with a drill's point
+        (round("4", "12"), [90.0, 10.0, 8.0]),
+        (cone("0", "4", "2"), [90.0, 10.0, 6.0]),
+        // from below only
+        (round("2.5", "6"), [70.0, 10.0, 0.0]),
+        // a slot
+        (round("3", "20"), [104.0, 30.0, 0.0]),
+        (round("3", "20"), [111.0, 30.0, 0.0]),
+        (block("7", "6", "20"), [104.0, 27.0, 0.0]),
+    ] {
+        add(&mut doc, kind, at, BodyOp::Cut, vec![plate]);
+    }
+    // a stud
+    add(&mut doc, round("4", "5"), [30.0, 10.0, 20.0], BodyOp::Join, vec![plate]);
+    // a hollow box with a hole in its top and its bottom, one above the other
+    let hollow = BodyId(add(&mut doc, block("30", "30", "30"), [150.0, 0.0, 0.0], BodyOp::NewBody, vec![]), 0);
+    add(&mut doc, block("20", "20", "20"), [155.0, 5.0, 5.0], BodyOp::Cut, vec![hollow]);
+    add(&mut doc, round("2", "30"), [165.0, 15.0, 0.0], BodyOp::Cut, vec![hollow]);
+    let mut e = engine();
+    let scene = e.recompute(&doc);
+    assert_eq!(scene.errors(), 0, "{:?}", scene.status);
+    let mut d = Drawing::new("Sheet 1", "holes");
+    d.spec.dimensions = false;
+    let drawn = construct_io::drawing::draw(&mut e, &scene, &doc, &d, &mut Default::default()).unwrap();
+    assert!(drawn.holes.is_empty(), "looked for though nothing lists them");
+    let zero = glam::DVec3::new(0.0, 0.0, 20.0);
+    let i = drawn.edges.iter().position(|x| x.straight() && x.ends().contains(&zero)).unwrap();
+    let corner = drawn.end_ref(i, drawn.edges[i].ends()[1] == zero);
+    let mut table = |view, doc: &Document| {
+        let scene = e.recompute(doc);
+        d.notes = vec![DrawingNote { at: NoteAt::Point(view, corner.clone()), offset: [0.0, 90.0], kind: AnnotationKind::Holes }];
+        let drawn = construct_io::drawing::draw(&mut e, &scene, doc, &d, &mut Default::default()).unwrap();
+        let (page, faults) = drawn.page(&d).unwrap();
+        // the cells, row by row, and the names beside the holes
+        let Some(b) = page.marks.first().cloned() else { return (Vec::new(), Vec::new(), faults) };
+        let texts: Vec<(glam::DVec2, String)> = page.items.iter().filter_map(|i| if let Item::Text { at, text, .. } = i { Some((*at, text.clone())) } else { None }).collect();
+        let (mut cells, rest): (Vec<_>, Vec<_>) = texts.into_iter().partition(|t| (t.0 - b.centre).abs().cmple(b.half).all());
+        cells.sort_by(|a, b| b.0.y.total_cmp(&a.0.y).then(a.0.x.total_cmp(&b.0.x)));
+        let rows: Vec<String> = cells.chunks(4).map(|c| c.iter().map(|t| t.1.as_str()).collect::<Vec<_>>().join(" | ")).collect();
+        let v = *page.views.iter().find(|v| v.kind == view).unwrap();
+        (rows, rest.into_iter().map(|(p, t)| (v.to_view(p), t)).collect(), faults)
+    };
+    let (rows, names, faults) = table(ViewKind::Top, &doc);
+    assert!(faults.is_empty(), "{faults:?}");
+    assert_eq!(rows, [
+        "HOLE | X | Y | SIZE",
+        "A1 | 165 | 15 | Ø4 THRU",
+        "B1 | 70 | 30 | Ø6 THRU, CSK Ø12 × 90°",
+        "C1 | 30 | 30 | Ø6 × 12 DEEP",
+        "D1 | 50 | 10 | Ø6.6 THRU, CBORE Ø11 × 5 DEEP",
+        "E1 | 90 | 10 | Ø8 × 12 DEEP",
+        "F1 | 10 | 30 | Ø10 THRU",
+        "F2 | 10 | 10 | Ø10 THRU",
+    ]);
+    for (n, x, y) in [("A1", 165.0, 15.0), ("D1", 50.0, 10.0), ("F2", 10.0, 10.0)] {
+        let at: Vec<_> = names.iter().filter(|t| t.1 == n).collect();
+        assert!(at.len() == 1 && at[0].0.distance(glam::DVec2::new(x, y)) < 12.0, "{n}: {at:?}");
+    }
+    // none opens toward the front
+    let (rows, _, faults) = table(ViewKind::Front, &doc);
+    assert!(rows.is_empty() && faults.len() == 1 && faults[0].1.contains("no round hole"), "{faults:?}");
+    // the hollow box gone, so is its hole
+    doc.features.truncate(doc.features.len() - 3);
+    let (rows, _, _) = table(ViewKind::Top, &doc);
+    assert!(rows.len() == 7 && rows[1] == "A1 | 70 | 30 | Ø6 THRU, CSK Ø12 × 90°", "{rows:?}");
+}

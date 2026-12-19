@@ -17,6 +17,7 @@
 
 pub mod addin;
 pub mod drawing;
+mod holes;
 pub mod threemf;
 pub mod versions;
 

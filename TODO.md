@@ -83,6 +83,7 @@ FEATURE_STATUS honest; work at low priority (the user may be gaming).
 - [x] Components in the app, and components inside components (CP-01); repeated occurrences of one component are still to do
 - [x] Boss, snap fit, and lip and groove (PL-02); rest is still to do
 - [x] Tables of one's own on drawings (DW-05)
+- [x] Hole tables that follow the model (DW-05)
 - [x] Components placed again, following their original (CP-01)
 - [x] Rest (PL-02)
 - [x] Balloons that can be moved, properties in the drawing's parts list (DW-05, CP-08)

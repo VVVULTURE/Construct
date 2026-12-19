@@ -397,6 +397,89 @@ pub struct Round {
     pub rims: Vec<(f64, f64)>,
 }
 
+/// A round hole, seen at the end it opens by. One that goes through is there once for each end.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Hole {
+    /// The middle of its opening.
+    pub at: DVec3,
+    /// Out of the opening.
+    pub dir: DVec3,
+    /// Of its narrowest part.
+    pub radius: f64,
+    /// How deep that goes from the opening, without a drill's point; none when it goes through.
+    pub depth: Option<f64>,
+    pub thread: Option<String>,
+    /// The wider parts before it: radius and depth from the opening.
+    pub wider: Vec<(f64, f64)>,
+    /// A countersink at the opening: its widest radius and its whole angle in degrees.
+    pub sink: Option<(f64, f64)>,
+}
+
+/// The heading of a hole table.
+pub const HOLES: [&str; 4] = ["HOLE", "X", "Y", "SIZE"];
+
+/// The rows of a hole table under their heading, and each hole's name with where it goes.
+/// Holes of one size share a letter; X and Y are the view's own, from `origin`.
+fn hole_rows(spec: &Spec, v: &Placed, curves: &[ViewCurve], origin: DVec3) -> Result<(Vec<Vec<String>>, Vec<(DVec2, String)>), String> {
+    if matches!(v.kind, ViewKind::Iso | ViewKind::Detail(_)) || spec.cuts(v.kind) {
+        return Err("a hole table belongs to a front, top, right or auxiliary view".into());
+    }
+    let ax = axes(spec, v.kind)?;
+    let per = unit_mm(&spec.unit).unwrap_or(1.0);
+    let num = |x: f64| Some(trim_to(x / per, spec.decimals)).filter(|t| t != "-0").unwrap_or("0".into());
+    let sees = |h: &Hole| {
+        let at = ax.project(h.at);
+        let rim = |r: f64| curves.iter().filter(|c| !c.hidden).flat_map(|c| &c.points).filter(|p| (p.distance(at) - r).abs() < 1e-4 * r.max(1.0)).count() > 2;
+        h.dir.dot(ax.eye) > 1.0 - 1e-9 && (rim(h.radius) || h.wider.iter().any(|w| rim(w.0)) || h.sink.is_some_and(|s| rim(s.0)))
+    };
+    // of two behind one another, the one in front
+    let mut seen: Vec<&Hole> = spec.holes.iter().filter(|h| sees(h)).collect();
+    seen.sort_by(|a, b| b.at.dot(ax.eye).total_cmp(&a.at.dot(ax.eye)));
+    let mut front: Vec<(&Hole, DVec2)> = Vec::new();
+    for h in seen {
+        let at = ax.project(h.at);
+        if !front.iter().any(|f| f.1.distance(at) < 1e-6) {
+            front.push((h, at));
+        }
+    }
+    if front.is_empty() {
+        return Err("no round hole opens toward this view".into());
+    }
+    let size = |h: &Hole| {
+        let mut t = h.thread.clone().unwrap_or(format!("Ø{}", num(h.radius * 2.0)));
+        t += &h.depth.map_or(" THRU".into(), |d| format!(" × {} DEEP", num(d)));
+        for (r, d) in &h.wider {
+            t += &format!(", CBORE Ø{} × {} DEEP", num(r * 2.0), num(*d));
+        }
+        if let Some((r, a)) = h.sink {
+            t += &format!(", CSK Ø{} × {}°", num(r * 2.0), trim_to(a, spec.decimals));
+        }
+        t
+    };
+    let mut all: Vec<(f64, String, DVec2, f64)> = front.iter().map(|(h, at)| (h.radius, size(h), *at, h.wider.iter().map(|w| w.0).chain(h.sink.map(|s| s.0)).fold(h.radius, f64::max))).collect();
+    // by size, then as one reads: down the view, and across
+    let near = |a: f64, b: f64| if (a - b).abs() < 1e-6 { std::cmp::Ordering::Equal } else { a.total_cmp(&b) };
+    all.sort_by(|a, b| near(a.0, b.0).then_with(|| a.1.cmp(&b.1)).then_with(|| near(b.2.y, a.2.y)).then_with(|| a.2.x.total_cmp(&b.2.x)));
+    let o = ax.project(origin);
+    let (mut rows, mut names) = (vec![HOLES.map(String::from).to_vec()], Vec::new());
+    let (mut group, mut n) = (0, 0);
+    for (i, (_, size, at, wide)) in all.iter().enumerate() {
+        (group, n) = if i == 0 { (0, 1) } else if all[i - 1].1 == *size { (group, n + 1) } else { (group + 1, 1) };
+        // A to Z, then AA, AB and on
+        let (mut letters, mut g) = (String::new(), group + 1);
+        while g > 0 {
+            letters.insert(0, char::from(b'A' + ((g - 1) % 26) as u8));
+            g = (g - 1) / 26;
+        }
+        let name = format!("{letters}{n}");
+        rows.push(vec![name.clone(), num(at.x - o.x), num(at.y - o.y), size.clone()]);
+        if !v.hides(*at) {
+            names.push((v.to_sheet(*at) + DVec2::splat(wide * v.scale * std::f64::consts::FRAC_1_SQRT_2 + 0.6), name));
+        }
+    }
+    Ok((rows, names))
+}
+
 /// How far centre lines run past what they belong to, in sheet mm.
 const PAST: f64 = 3.0;
 
@@ -1330,6 +1413,24 @@ pub fn compose(views: &[ViewData], spec: &Spec) -> Result<(Page, Vec<(Part, Stri
                 }
             },
         };
+        if m.kind == AnnotationKind::Holes
+            && let (Some((kind, p)), Some(tip)) = (m.at, tip)
+        {
+            let v = placed.iter().find(|v| v.kind == kind).expect("found above");
+            let curves = views.iter().find(|x| x.kind == kind).map_or(&[][..], |x| &x.curves);
+            match hole_rows(spec, v, curves, p).and_then(|(rows, names)| Ok((mark(None, m.id, tip + m.offset, &AnnotationKind::Table { rows })?, names))) {
+                Ok(((i, b), names)) => {
+                    items.extend(i);
+                    marks.push(DimBox { anchor: tip, ..b });
+                    items.extend(names.into_iter().map(|(at, text)| Item::Text { at, height: 2.5, text, anchor: Anchor::Start }));
+                    // what is measured from
+                    items.push(line(circle(tip, 1.2, 0.0, std::f64::consts::TAU, 16), Pen::Thin));
+                    items.push(Item::Text { at: tip + DVec2::new(-1.6, -3.6), height: 2.5, text: "0,0".into(), anchor: Anchor::End });
+                }
+                Err(e) => faults.push((Part::Mark(m.id), e)),
+            }
+            continue;
+        }
         match mark(tip, m.id, m.offset, &m.kind) {
             Ok((i, b)) => {
                 items.extend(i);

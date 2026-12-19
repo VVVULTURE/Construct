@@ -174,6 +174,9 @@ pub struct Spec {
     /// The round features, worked out from the model each time.
     #[serde(skip)]
     pub rounds: Vec<sheet::Round>,
+    /// The holes a hole table lists, worked out from the model each time.
+    #[serde(skip)]
+    pub holes: Vec<sheet::Hole>,
 }
 
 impl Spec {
@@ -284,6 +287,9 @@ pub enum AnnotationKind {
     Note { text: String },
     /// A table of one's own: rows of cells, the first row its heading.
     Table { rows: Vec<Vec<String>> },
+    /// A table of the round holes that open toward its view, worked out from the model each
+    /// time, with where each is from the corner or centre it stands on.
+    Holes,
 }
 
 /// The most rows and columns a table may have.
@@ -375,6 +381,7 @@ impl Default for Spec {
             decimals: 3,
             centres: true,
             rounds: Vec::new(),
+            holes: Vec::new(),
         }
     }
 }
@@ -646,6 +653,8 @@ fn annotate(items: &mut Vec<Item>, at: DVec2, to: DVec2, kind: &AnnotationKind) 
             }
         }
         AnnotationKind::Table { rows } => table_lines(items, to, rows),
+        // its rows are known only with the model: the heading stands for it until then
+        AnnotationKind::Holes => table_lines(items, to, &[sheet::HOLES.map(String::from).to_vec()]),
         AnnotationKind::Note { text: t } => {
             items.push(thin(vec![to, at]));
             arrowhead(items, at, to);

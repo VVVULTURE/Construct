@@ -54,6 +54,8 @@ impl DrawEdge {
 pub struct Drawn {
     pub views: Vec<ViewData>,
     pub edges: Vec<DrawEdge>,
+    /// The round holes, when a table lists them.
+    pub holes: Vec<sheet::Hole>,
     pub parts: Vec<PartRow>,
     pub balloons: Vec<Balloon>,
     /// The bodies each balloon is for.
@@ -126,8 +128,10 @@ pub fn draw(engine: &mut Engine, scene: &Scene, doc: &Document, d: &Drawing, cac
     let offsets = if d.spec.explode != 0.0 { explode_offsets(scene, Some(doc), d.spec.explode) } else { BTreeMap::new() };
     let views = views(engine, scene, &d.spec, &offsets, cache)?;
     let edges = edges(engine, scene, Some(doc))?;
+    let listed = d.notes.iter().any(|n| n.kind == construct_drawing::AnnotationKind::Holes);
+    let holes = if listed { crate::holes::find(engine, scene, &edges)? } else { Vec::new() };
     let (parts, balloons, ballooned) = if d.parts_list { parts(scene, doc, &offsets) } else { Default::default() };
-    Ok(Drawn { views, edges, parts, balloons, ballooned })
+    Ok(Drawn { views, edges, holes, parts, balloons, ballooned })
 }
 
 /// The named edges of the visible solids, with their threads when the design is given.
@@ -310,6 +314,7 @@ impl Drawn {
         let mut spec = d.spec.clone();
         spec.parts = self.parts.clone();
         spec.balloons = self.balloons.clone();
+        spec.holes = self.holes.clone();
         for (b, bodies) in spec.balloons.iter_mut().zip(&self.ballooned) {
             b.offset = d.balloons.iter().find(|m| bodies.contains(&m.0)).map(|m| m.1);
         }
