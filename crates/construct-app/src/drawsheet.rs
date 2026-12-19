@@ -29,6 +29,7 @@ enum SheetTool {
     Break,
     Detail,
     Note,
+    Table,
     Frame,
     Datum,
     Texture,
@@ -49,6 +50,7 @@ impl SheetTool {
             "draw_break" => SheetTool::Break,
             "draw_detail" => SheetTool::Detail,
             "draw_note" => SheetTool::Note,
+            "draw_table" => SheetTool::Table,
             "draw_frame" => SheetTool::Frame,
             "draw_datum" => SheetTool::Datum,
             "draw_texture" => SheetTool::Texture,
@@ -61,6 +63,7 @@ impl SheetTool {
     fn symbol(self, d: &Drawing) -> Option<AnnotationKind> {
         Some(match self {
             SheetTool::Note => AnnotationKind::Note { text: "NOTE".into() },
+            SheetTool::Table => AnnotationKind::Table { rows: vec![vec!["ITEM".into(), "VALUE".into()], vec![String::new(); 2], vec![String::new(); 2]] },
             SheetTool::Frame => AnnotationKind::FeatureControl { characteristic: Characteristic::Position, tolerance: "0.1".into(), diameter: false, condition: None, datums: vec![] },
             SheetTool::Datum => AnnotationKind::Datum { letter: next_datum(d).to_string() },
             SheetTool::Texture => AnnotationKind::SurfaceTexture { roughness: "Ra 3.2".into(), removal: Removal::Required },
@@ -844,7 +847,10 @@ impl App {
                         status = Some("Click where it goes".into());
                     } else {
                         let v = over(c);
-                        let found = v.and_then(|v| snap(drawn, &d, &v, c, reach, true));
+                        let found = v.filter(|_| tool != SheetTool::Table).and_then(|v| snap(drawn, &d, &v, c, reach, true));
+                        if tool == SheetTool::Table && let Ok((items, _)) = sheet::mark(None, 0, c, &kind) {
+                            self.sheet_items(&painter, &items, blue);
+                        }
                         if let (Some(p), Some(v)) = (&found, v) {
                             self.sheet_pick(&painter, drawn, &d, &v, p, orange);
                             if click {
@@ -853,10 +859,14 @@ impl App {
                                     Pick::Edge(i, e) => NoteAt::Edge(v.kind, e.clone(), part_way(drawn, &d, &v, *i, c)),
                                 });
                             }
-                        } else if click && tool == SheetTool::Note && c.cmpge(DVec2::ZERO).all() && c.cmple(size).all() {
+                        } else if click && matches!(tool, SheetTool::Note | SheetTool::Table) && c.cmpge(DVec2::ZERO).all() && c.cmple(size).all() {
                             done = Some(DrawingNote { at: NoteAt::Sheet, offset: c.to_array(), kind });
                         }
-                        status = Some(if tool == SheetTool::Note { "Click the edge or corner it is about, or an empty place on the sheet" } else { "Click the edge or corner it belongs to" }.into());
+                        status = Some(match tool {
+                            SheetTool::Note => "Click the edge or corner it is about, or an empty place on the sheet",
+                            SheetTool::Table => "Click where its top left corner goes",
+                            _ => "Click the edge or corner it belongs to",
+                        }.into());
                     }
                     if let Some(n) = done {
                         d.notes.push(n);
@@ -1259,6 +1269,41 @@ impl App {
                     let r = ui.add(egui::TextEdit::multiline(text).desired_rows(3).desired_width(200.0));
                     first(&mut marks, r);
                 }
+                AnnotationKind::Table { rows } => {
+                    let cols = rows.first().map_or(1, Vec::len).max(1);
+                    // as many cells abreast as the panel is wide, the rest is scrolled to
+                    let wide = (230.0 / cols as f32 - 4.0).max(48.0);
+                    egui::ScrollArea::both().id_salt("table").max_height(220.0).show(ui, |ui| {
+                        egui::Grid::new("table-cells").spacing([3.0, 3.0]).show(ui, |ui| {
+                            for (r, cells) in rows.iter_mut().enumerate() {
+                                for (c, t) in cells.iter_mut().enumerate() {
+                                    let e = ui.add(egui::TextEdit::singleline(t).desired_width(wide));
+                                    marks.push((format!("table-{r}-{c}"), e.rect));
+                                    if r == 0 && c == 0 && focus {
+                                        e.request_focus();
+                                    }
+                                }
+                                ui.end_row();
+                            }
+                        });
+                    });
+                    let (most, across) = construct_drawing::TABLE;
+                    let many = rows.len();
+                    ui.horizontal_wrapped(|ui| {
+                        for (key, on, text) in [("row", many < most, "+ Row"), ("less", many > 1, "− Row"), ("column", cols < across, "+ Column"), ("narrower", cols > 1, "− Column")] {
+                            let b = ui.add_enabled(on, egui::Button::new(text)).on_hover_text("at the end");
+                            marks.push((format!("table-{key}"), b.rect));
+                            if b.clicked() {
+                                match key {
+                                    "row" => rows.push(vec![String::new(); cols]),
+                                    "less" => drop(rows.pop()),
+                                    "column" => rows.iter_mut().for_each(|r| r.push(String::new())),
+                                    _ => rows.iter_mut().for_each(|r| drop(r.pop())),
+                                }
+                            }
+                        }
+                    });
+                }
                 AnnotationKind::FeatureControl { characteristic, tolerance, diameter, condition, datums } => {
                     row(ui, "Controls", &mut |ui| {
                         let name = SHAPES.iter().find(|x| x.0 == *characteristic).map_or("", |x| x.1);
@@ -1431,6 +1476,7 @@ impl App {
         ui.horizontal_wrapped(|ui| {
             for (k, t, l, tip) in [
                 ("draw_note", SheetTool::Note, "Note", "words with a leader to an edge or corner, or standing on the sheet"),
+                ("draw_table", SheetTool::Table, "Table", "a table of your own, its first row the heading"),
                 ("draw_frame", SheetTool::Frame, "Tolerance", "a feature control frame on an edge or corner"),
                 ("draw_datum", SheetTool::Datum, "Datum", "name an edge as a datum"),
                 ("draw_texture", SheetTool::Texture, "Finish", "a surface texture symbol"),

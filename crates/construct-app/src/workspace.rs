@@ -191,6 +191,7 @@ pub const TOOLS: &[ToolDef] = &[
     ToolDef { key: "draw_chamfer", label: "Chamfer", tip: "Click the slanted edge, then the straight edge beside it: 2 × 45°" },
     ToolDef { key: "draw_jog", label: "Jogged Radius", tip: "A radius with a broken line, for an arc whose centre is far off" },
     ToolDef { key: "draw_dim", label: "Dimension", tip: "Dimension an edge, two points or two edges on the sheet" },
+    ToolDef { key: "draw_table", label: "Table", tip: "A table of your own on the sheet, its first row the heading" },
     ToolDef { key: "draw_note", label: "Note", tip: "Words with a leader to an edge or corner, or standing on the sheet" },
     ToolDef { key: "draw_frame", label: "Tolerance", tip: "A feature control frame: flatness, position, runout and the rest" },
     ToolDef { key: "draw_datum", label: "Datum", tip: "Name an edge as a datum for tolerance frames" },
@@ -295,7 +296,7 @@ pub fn groups(space: Space) -> Groups {
         Space::Simulation => &[("STUDIES", &["stress", "thermal", "interference"]), ("INSPECT", &["measure"])],
         Space::Manufacture => &[("ADDITIVE", &["print"]), ("MILLING", &["mill"]), ("INSPECT", &["measure"])],
         Space::Render => &[("SETUP", &["appearance", "scene"]), ("RENDER", &["capture"])],
-        Space::Drawing => &[("DRAWING VIEWS", &["draw_section", "draw_aux", "draw_detail", "draw_break"]), ("DIMENSIONS", &["draw_dim", "draw_arc", "draw_chamfer", "draw_jog", "draw_chain", "draw_baseline", "draw_ordinate"]), ("SYMBOLS", &["draw_note", "draw_frame", "draw_datum", "draw_texture", "draw_weld"]), ("EXPORT", &["export_drawing", "export_exploded"])],
+        Space::Drawing => &[("DRAWING VIEWS", &["draw_section", "draw_aux", "draw_detail", "draw_break"]), ("DIMENSIONS", &["draw_dim", "draw_arc", "draw_chamfer", "draw_jog", "draw_chain", "draw_baseline", "draw_ordinate"]), ("SYMBOLS", &["draw_note", "draw_table", "draw_frame", "draw_datum", "draw_texture", "draw_weld"]), ("EXPORT", &["export_drawing", "export_exploded"])],
     }
 }
 

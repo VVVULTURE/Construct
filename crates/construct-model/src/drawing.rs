@@ -191,8 +191,22 @@ impl Drawing {
             }
         }
         for n in &self.notes {
-            if n.at == NoteAt::Sheet && !matches!(n.kind, AnnotationKind::Note { .. }) {
-                return bad("only a note can stand on the sheet by itself".into());
+            let table = matches!(n.kind, AnnotationKind::Table { .. });
+            if n.at == NoteAt::Sheet && !table && !matches!(n.kind, AnnotationKind::Note { .. }) {
+                return bad("only a note or a table can stand on the sheet by itself".into());
+            }
+            if let AnnotationKind::Table { rows } = &n.kind {
+                let (most, across) = construct_drawing::TABLE;
+                let cols = rows.first().map_or(0, Vec::len);
+                if n.at != NoteAt::Sheet {
+                    return bad("a table stands on the sheet, not on an edge or corner".into());
+                }
+                if cols == 0 || rows.iter().any(|r| r.len() != cols) {
+                    return bad("every row of a table needs the same number of cells, at least one".into());
+                }
+                if rows.len() > most || cols > across {
+                    return bad(format!("a table may have {most} rows and {across} columns at most"));
+                }
             }
             if n.offset.iter().any(|v| !v.is_finite()) || matches!(n.at, NoteAt::Edge(_, _, t) if !(0.0..=1.0).contains(&t)) {
                 return bad("a symbol is nowhere on the sheet".into());
@@ -261,5 +275,20 @@ mod tests {
             s.apply(&mut d);
             d.check().unwrap();
         }
+    }
+
+    #[test]
+    fn tables_are_whole_and_stand_on_the_sheet() {
+        let t = |at, rows: &[&[&str]]| {
+            let mut d = Drawing::new("a", "b");
+            let rows = rows.iter().map(|r| r.iter().map(|c| c.to_string()).collect()).collect();
+            d.notes = vec![DrawingNote { at, offset: [50.0, 50.0], kind: AnnotationKind::Table { rows } }];
+            d.check().is_ok()
+        };
+        assert!(t(NoteAt::Sheet, &[&["A", "B"], &["1", ""]]) && t(NoteAt::Sheet, &[&["A"]]));
+        assert!(!t(NoteAt::Sheet, &[&["A", "B"], &["1"]]) && !t(NoteAt::Sheet, &[]) && !t(NoteAt::Sheet, &[&[]]));
+        assert!(!t(NoteAt::Sheet, &[&["A"][..]; 61]) && !t(NoteAt::Sheet, &[&["A"; 13]]));
+        let edge = EdgeRef { body: crate::BodyId(crate::FeatureId(1), 0), name: "e".into(), hint: None };
+        assert!(!t(NoteAt::Point(ViewKind::Front, PointRef::End(edge, false)), &[&["A"]]));
     }
 }

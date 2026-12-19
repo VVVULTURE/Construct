@@ -282,7 +282,12 @@ pub enum AnnotationKind {
     /// A weld symbol: reference line, arrow, the weld on the arrow side, the other side, or both.
     Weld { kind: WeldKind, size: String, #[serde(default)] arrow_side: bool, #[serde(default)] other_side: bool, #[serde(default)] all_around: bool },
     Note { text: String },
+    /// A table of one's own: rows of cells, the first row its heading.
+    Table { rows: Vec<Vec<String>> },
 }
+
+/// The most rows and columns a table may have.
+pub const TABLE: (usize, usize) = (60, 12);
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PartRow {
@@ -520,6 +525,30 @@ fn note_lines(items: &mut Vec<Item>, at: DVec2, text: &str) {
     }
 }
 
+/// A table hanging down from its top left corner, each column as wide as its longest words.
+fn table_lines(items: &mut Vec<Item>, at: DVec2, rows: &[Vec<String>]) {
+    let cols = rows.iter().map(Vec::len).max().unwrap_or(0);
+    let wide = |c: usize| rows.iter().filter_map(|r| r.get(c)).map(|t| t.chars().count()).max().unwrap_or(0);
+    let mut x = vec![at.x];
+    for c in 0..cols {
+        x.push(x[c] + (wide(c) as f64 * 3.0 * 0.6 + 3.0).max(10.0));
+    }
+    let y = |r: usize| at.y - ROW * r as f64;
+    let (right, low) = (x[cols], y(rows.len()));
+    for r in 1..rows.len() {
+        items.push(Item::Line { pts: vec![DVec2::new(at.x, y(r)), DVec2::new(right, y(r))], pen: if r == 1 { Pen::Frame } else { Pen::Thin } });
+    }
+    for x in &x[1..cols.max(1)] {
+        items.push(Item::Line { pts: vec![DVec2::new(*x, low), DVec2::new(*x, at.y)], pen: Pen::Thin });
+    }
+    items.push(Item::Line { pts: vec![at, DVec2::new(right, at.y), DVec2::new(right, low), DVec2::new(at.x, low), at], pen: Pen::Frame });
+    for (r, cells) in rows.iter().enumerate() {
+        for (c, t) in cells.iter().enumerate().filter(|(_, t)| !t.is_empty()) {
+            items.push(Item::Text { at: DVec2::new(x[c] + 1.5, y(r + 1) + 1.8), height: 3.0, text: t.clone(), anchor: Anchor::Start });
+        }
+    }
+}
+
 fn annotate(items: &mut Vec<Item>, at: DVec2, to: DVec2, kind: &AnnotationKind) {
     const TH: f64 = 3.5; // text height
     const CW: f64 = TH * 0.6; // about a character's width
@@ -616,6 +645,7 @@ fn annotate(items: &mut Vec<Item>, at: DVec2, to: DVec2, kind: &AnnotationKind) 
                 }
             }
         }
+        AnnotationKind::Table { rows } => table_lines(items, to, rows),
         AnnotationKind::Note { text: t } => {
             items.push(thin(vec![to, at]));
             arrowhead(items, at, to);

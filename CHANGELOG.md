@@ -13,6 +13,7 @@ Every push to `main` publishes a GitHub Release, versioned `<crate version>.<bui
 * Loft (ruled or smooth), Sweep along a chain of sketch lines and arcs, Coil, and modelled metric Thread.
 * Each of these has a toolbar button and an edit dialog, and tests that check exact volumes.
 
+* Drawings: tables of your own on the sheet.
 * Components can be placed again: the copies follow the original and are joined on their own (ASSEMBLE > Place Again).
 * Rest: a flat landing across a sloping or curved thin wall, under CREATE.
 * Drawings: balloons can be dragged where they should go, and the listed properties of bodies are columns of the parts list.

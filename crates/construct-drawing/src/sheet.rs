@@ -488,6 +488,7 @@ pub fn mark(tip: Option<DVec2>, id: usize, offset: DVec2, kind: &AnnotationKind)
     match (tip, kind) {
         (Some(tip), _) => annotate(&mut items, tip, tip + offset, kind),
         (None, AnnotationKind::Note { text }) => note_lines(&mut items, offset, text),
+        (None, AnnotationKind::Table { rows }) => table_lines(&mut items, offset, rows),
         (None, _) => return Err("this symbol needs an edge or a point to stand on".into()),
     }
     let (mut lo, mut hi) = (DVec2::MAX, DVec2::MIN);
@@ -1623,6 +1624,23 @@ mod tests {
         spec.decimals = 2;
         let (page, _) = compose(&views, &spec).unwrap();
         assert!(texts(&page).contains(&"1.97") && texts(&page).iter().any(|t| t.contains("UNITS in")));
+    }
+
+    /// A table hangs from where it stands, its words inside their cells.
+    #[test]
+    fn tables_fit_their_words() {
+        let rows: Vec<Vec<String>> = [["HOLE", "SIZE"], ["A", "M6 THROUGH, BOTH SIDES"], ["B", ""]].iter().map(|r| r.map(String::from).to_vec()).collect();
+        let spec = Spec { marks: vec![Mark { id: 0, at: None, offset: DVec2::new(100.0, 200.0), kind: AnnotationKind::Table { rows } }], ..Default::default() };
+        let (page, faults) = compose(&block(), &spec).unwrap();
+        assert!(faults.is_empty(), "{faults:?}");
+        // 10 wide at least (4 letters are 7.2 and 3 of margin, so 10.2); 22 letters are 39.6 + 3
+        let b = &page.marks[0];
+        assert!((b.centre - b.half).distance(DVec2::new(100.0, 182.0)) < 1e-9 && (b.centre + b.half).distance(DVec2::new(152.8, 200.0)) < 1e-9, "{b:?}");
+        let t = |s: &str| page.items.iter().find_map(|i| if let Item::Text { at, text, height, .. } = i { (text == s).then_some((at.x, at.x + s.chars().count() as f64 * height * 0.6, at.y)) } else { None }).unwrap();
+        for (s, lo, hi, low) in [("HOLE", 100.0, 110.2, 194.0), ("SIZE", 110.2, 152.8, 194.0), ("A", 100.0, 110.2, 188.0), ("M6 THROUGH, BOTH SIDES", 110.2, 152.8, 188.0), ("B", 100.0, 110.2, 182.0)] {
+            let (a, b, y) = t(s);
+            assert!(a > lo && b < hi && y > low && y + 3.0 < low + 6.0, "{s}");
+        }
     }
 
     /// A balloon stands where it was put, its leader on the part; properties are columns.
