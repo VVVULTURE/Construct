@@ -470,7 +470,7 @@ pub fn bom(scene: &Scene, doc: &Document) -> Vec<BomRow> {
         scene.body(id).filter(|b| b.visible).and_then(|b| if let SceneBodyKind::Solid { mass: Some(m), .. } = &b.kind { Some(m.clone()) } else { None })
     };
     let mut units: Vec<Unit> = Vec::new();
-    let mut push = |name: String, ids: Vec<BodyId>| {
+    let mut push = |name: String, number: &str, ids: Vec<BodyId>| {
         let mut u = Unit { name, bodies: vec![], material: String::new(), volume: 0.0, area: 0.0, mass: Some(0.0), centroid: glam::DVec3::ZERO, sig: vec![], props: vec![] };
         let mut mats: Vec<String> = Vec::new();
         for id in ids {
@@ -502,16 +502,20 @@ pub fn bom(scene: &Scene, doc: &Document) -> Vec<BomRow> {
         if u.bodies.is_empty() {
             return;
         }
+        if !number.is_empty() {
+            u.props.retain(|(n, _)| n.to_lowercase() != "part number");
+            u.props.insert(0, ("Part number".into(), vec![number.into()]));
+        }
         u.sig.sort();
         u.material = mats.join(" + ");
         units.push(u);
     };
     for c in &doc.components {
-        push(c.name.clone(), c.bodies.clone());
+        push(c.name.clone(), &c.part_number, c.bodies.clone());
     }
     for b in &scene.bodies {
         if doc.component_of(b.id).is_none() {
-            push(b.name.clone(), vec![b.id]);
+            push(b.name.clone(), "", vec![b.id]);
         }
     }
     let mut rows: Vec<BomRow> = Vec::new();
@@ -601,7 +605,8 @@ pub fn explode_offsets(scene: &Scene, doc: Option<&Document>, factor: f64) -> BT
         if groups.iter().any(|g| g.contains(id)) {
             continue;
         }
-        let g = doc.map(|d| d.rigid_group(*id)).unwrap_or_else(|| vec![*id]);
+        // each component by itself, also those inside another
+        let g = doc.and_then(|d| d.component_of(*id)).map_or_else(|| vec![*id], |c| c.bodies.clone());
         groups.push(g.into_iter().filter(|b| solids.iter().any(|s| s.0 == *b)).collect());
     }
     let centre = |ids: &[BodyId]| {

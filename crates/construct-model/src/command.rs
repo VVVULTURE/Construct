@@ -523,17 +523,7 @@ impl Command {
                 doc.active_configuration = Some(name.clone());
             }
             Command::SetComponents { components } => {
-                let mut seen = std::collections::BTreeSet::new();
-                for c in components {
-                    if c.name.trim().is_empty() {
-                        return Err(CommandError::Invalid("a component needs a name".into()));
-                    }
-                    for b in &c.bodies {
-                        if !seen.insert(*b) {
-                            return Err(CommandError::Invalid(format!("body {b} is in two components")));
-                        }
-                    }
-                }
+                crate::component::check(components).map_err(CommandError::Invalid)?;
                 doc.components = components.clone();
             }
             Command::SetThermalStudies { studies } => {

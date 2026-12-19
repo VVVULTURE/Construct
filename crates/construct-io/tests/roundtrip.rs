@@ -893,7 +893,7 @@ fn bill_of_materials_groups_identical_parts_and_fills_the_drawing() {
     assert!(l[2].ends_with(",\"Acme, Inc\",") && l[3].ends_with(",Other,2"), "{csv}");
     // in one component they are told together
     set(&mut told, p1, vec![prop("Vendor", "Acme", true)]).unwrap();
-    told.components = vec![Component { name: "pair".into(), bodies: vec![BodyId(p1, 0), BodyId(p2, 0)], part_number: String::new() }];
+    told.components = vec![Component { name: "pair".into(), bodies: vec![BodyId(p1, 0), BodyId(p2, 0)], ..Default::default() }];
     let r = construct_io::bom(&scene, &told);
     assert_eq!(r[0].properties, [("Vendor".to_string(), "Acme + Other".to_string()), ("Cost".to_string(), "2".to_string())]);
     for bad in [vec![prop(" ", "x", true)], vec![prop("A", "", true), prop("a ", "", true)], vec![prop("A", "two\nlines", true)]] {
@@ -930,7 +930,7 @@ fn bill_of_materials_groups_identical_parts_and_fills_the_drawing() {
     assert!((off[&BodyId(p1, 0)].x + off[&BodyId(p3, 0)].x - 2.0 * off[&BodyId(p2, 0)].x).abs() < 1e-6);
     // a component moves as one: pins 1 and 2 grouped share one offset
     let mut grouped = doc.clone();
-    grouped.components = vec![Component { name: "pair".into(), bodies: vec![BodyId(p1, 0), BodyId(p2, 0)], part_number: String::new() }];
+    grouped.components = vec![Component { name: "pair".into(), bodies: vec![BodyId(p1, 0), BodyId(p2, 0)], ..Default::default() }];
     let og = construct_io::explode_offsets(&scene, Some(&grouped), 1.5);
     assert!((og[&BodyId(p1, 0)] - og[&BodyId(p2, 0)]).length() < 1e-12);
     let ex = construct_drawing::Spec { explode: 1.5, ..Default::default() };
@@ -986,7 +986,7 @@ fn components_move_together_and_count_as_parts() {
     let pin2 = add(&mut doc, prim(cyl("3", "20"), ["150", "0", "0"], BodyOp::NewBody, vec![]));
     let wsh2 = add(&mut doc, prim(bx("10", "10", "1"), ["145", "-5", "15"], BodyOp::NewBody, vec![]));
     let mut hh = History::new();
-    let comp = |n: &str, a: FeatureId, b: FeatureId| Component { name: n.into(), bodies: vec![BodyId(a, 0), BodyId(b, 0)], part_number: "P-100".into() };
+    let comp = |n: &str, a: FeatureId, b: FeatureId| Component { name: n.into(), bodies: vec![BodyId(a, 0), BodyId(b, 0)], part_number: "P-100".into(), ..Default::default() };
     hh.apply(&mut doc, &Command::SetComponents { components: vec![comp("Pin A", pin1, wsh1), comp("Pin B", pin2, wsh2)] }).unwrap();
     // a body in two components is refused
     assert!(hh.apply(&mut doc, &Command::SetComponents { components: vec![comp("X", pin1, wsh1), comp("Y", pin1, wsh2)] }).is_err());
@@ -1028,12 +1028,70 @@ fn components_move_together_and_count_as_parts() {
     let pins = rows.iter().find(|r| r.name == "Pin A").unwrap();
     assert_eq!(pins.qty, 2);
     assert_eq!(pins.bodies.len(), 4);
+    // the part number is told, and another one makes another part
+    assert_eq!(pins.properties, [("Part number".to_string(), "P-100".to_string())]);
+    let mut other = doc.clone();
+    other.components[1].part_number = "P-200".into();
+    assert_eq!(construct_io::bom(&after, &other).iter().map(|r| r.qty).collect::<Vec<_>>(), [1, 1, 1]);
     assert!((pins.volume - (PI * 9.0 * 20.0 + 100.0)).abs() < 1e-6);
     // components survive saving
     let d = tmpdir("components");
     let p = d.join("c.construct");
     construct_io::save(&doc, &p).unwrap();
     assert_eq!(construct_io::load(&p).unwrap().components, doc.components);
+
+    // pin 2 and its washer a component each, the washer's inside the pin's, in an assembly
+    let part = |n: &str, parent: &str, b: &[FeatureId]| Component { name: n.into(), parent: parent.into(), bodies: b.iter().map(|b| BodyId(*b, 0)).collect(), ..Default::default() };
+    let nested = vec![part("Kit", "", &[]), part("Washer", "Pin", &[wsh2]), part("Pin", "Kit", &[pin2])];
+    hh.apply(&mut doc, &Command::SetComponents { components: nested.clone() }).unwrap();
+    construct_io::save(&doc, &p).unwrap();
+    assert_eq!(construct_io::load(&p).unwrap().components, nested);
+    // every part is told by itself, and the assembly has no row of its own
+    let rows = construct_io::bom(&after, &doc);
+    let mut names: Vec<&str> = rows.iter().map(|r| r.name.as_str()).collect();
+    names.sort();
+    assert_eq!(names, ["Body1", "Pin", "Washer"], "{rows:?}");
+    // moving the pin takes the washer inside it along; moving the washer leaves the pin
+    for (moving, pin_goes) in [(pin2, true), (wsh2, false)] {
+        let mut d = doc.clone();
+        let on = if pin_goes { format!("{pin2}:bottom") } else { format!("{wsh2}:-z") };
+        let kind = FeatureKind::Constrain { moving: BodyId(moving, 0), constraints: vec![AsmConstraint { kind: AsmKind::Mate, a: GeoRef::Face(face(moving, on)), b: GeoRef::Face(face(plate, format!("{plate}:+z"))), value: String::new() }] };
+        History::new().apply(&mut d, &Command::AddFeature { name: None, kind, index: None }).unwrap();
+        let s = e.recompute(&d);
+        assert_eq!(s.errors(), 0, "{:?}", s.status);
+        let went = |b| centre(&s, b) - centre(&after, b);
+        assert!(went(wsh2).length() > 1.0);
+        assert!(if pin_goes { (went(pin2) - went(wsh2)).length() < 1e-6 } else { went(pin2).length() < 1e-9 }, "{} {}", went(pin2), went(wsh2));
+    }
+    // what cannot be is refused and changes nothing
+    let set = |d: &mut Document, c: Vec<Component>| History::new().apply(d, &Command::SetComponents { components: c }).map(|_| ()).map_err(|e| e.to_string());
+    for (bad, why) in [
+        (vec![part("A", "B", &[]), part("B", "A", &[])], "inside itself"),
+        (vec![part("A", "A", &[])], "inside itself"),
+        (vec![part("A", "B", &[]), part("B", "C", &[]), part("C", "B", &[])], "inside itself"),
+        (vec![part("A", "Nowhere", &[])], "which there is not"),
+        (vec![part("A", "", &[]), part("A", "", &[])], "two components called A"),
+        (vec![part(" ", "", &[])], "needs a name"),
+    ] {
+        assert!(set(&mut doc, bad).unwrap_err().contains(why), "{why}");
+        assert_eq!(doc.components, nested);
+    }
+    // a file damaged into a loop neither hangs nor crashes
+    let mut looped = doc.clone();
+    looped.components[0].parent = "Washer".into();
+    assert_eq!(looped.rigid_group(BodyId(pin2, 0)).len(), 2);
+    construct_io::bom(&e.recompute(&looped), &looped);
+    // renaming keeps what is inside; taking the middle one away leaves its things in the kit
+    let mut c = nested.clone();
+    component::rename(&mut c, "Pin", "Bolt");
+    assert_eq!((c[1].parent.as_str(), c[2].name.as_str()), ("Bolt", "Bolt"));
+    component::dissolve(&mut c, "Bolt").unwrap();
+    assert_eq!(c, [part("Kit", "", &[pin2]), part("Washer", "Kit", &[wsh2])]);
+    component::dissolve(&mut c, "Kit").unwrap();
+    assert_eq!(c, [part("Washer", "", &[wsh2])]);
+    component::put(&mut c, &[BodyId(wsh2, 0)], "");
+    assert_eq!(c, [part("Washer", "", &[])]);
+    assert!(component::dissolve(&mut c, "Kit").is_err());
 }
 
 #[test]

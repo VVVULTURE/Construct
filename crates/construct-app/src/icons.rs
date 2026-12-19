@@ -327,6 +327,11 @@ pub fn paint(p: &Painter, r: Rect, key: &str) {
             s.line(&[(0.56, 0.44), (0.86, 0.84)], BLUE);
             s.line(&[(0.86, 0.44), (0.56, 0.84)], BLUE);
         }
+        "component" => {
+            s.cube(0.28, 0.10, 0.36, 0.28);
+            s.cube(0.02, 0.48, 0.36, 0.28);
+            s.cube(0.50, 0.48, 0.36, 0.28);
+        }
         "asbuilt" => {
             s.cube(0.06, 0.40, 0.70, 0.30);
             s.circle(0.30, 0.56, 0.12, Some(BLUE), EDGE);

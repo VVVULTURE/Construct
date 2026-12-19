@@ -1,0 +1,268 @@
+//! The components in the browser: a tree to make, fill, nest, name and hide them in.
+
+use super::*;
+use construct_model::component::{self, Component};
+
+/// The window that names a component.
+pub struct Naming {
+    of: String,
+    name: String,
+    part_number: String,
+}
+
+/// What was chosen in the tree, done once it is drawn.
+enum Act {
+    New { parent: String, bodies: Vec<BodyId> },
+    Put(Vec<BodyId>, String),
+    Into { name: String, parent: String },
+    Name(String),
+    Dissolve(String),
+    Show(Vec<BodyId>, bool),
+    Select(Vec<BodyId>, bool),
+}
+
+#[derive(Default)]
+struct Tree {
+    acts: Vec<Act>,
+    marks: Vec<(String, egui::Rect)>,
+}
+
+impl Tree {
+    fn item(&mut self, ui: &mut egui::Ui, key: &str, text: &str, act: Act) {
+        let r = ui.button(text);
+        self.marks.push((format!("comp-{key}"), r.rect));
+        if r.clicked() {
+            self.acts.push(act);
+            ui.close();
+        }
+    }
+}
+
+impl App {
+    /// The component tree, then the bodies in none.
+    pub(super) fn components_ui(&mut self, ui: &mut egui::Ui, s: &Scene) {
+        let mut t = Tree::default();
+        let all = self.doc.components.clone();
+        if !all.is_empty() {
+            egui::CollapsingHeader::new(format!("Components ({})", all.len())).id_salt("components").default_open(true).show(ui, |ui| {
+                for c in all.iter().filter(|c| c.parent.is_empty()) {
+                    self.component_row(ui, s, &all, c, 0, &mut t);
+                }
+            });
+        }
+        let loose: Vec<&SceneBody> = s.bodies.iter().filter(|b| self.doc.component_of(b.id).is_none()).collect();
+        if !loose.is_empty() || all.is_empty() {
+            egui::CollapsingHeader::new(format!("Bodies ({})", loose.len())).id_salt("bodies").default_open(true).show(ui, |ui| {
+                for b in loose {
+                    self.body_row(ui, &all, b, &mut t);
+                }
+            });
+        }
+        self.mark_handles(t.marks);
+        for a in t.acts {
+            self.component_act(a);
+        }
+    }
+
+    fn component_row(&mut self, ui: &mut egui::Ui, s: &Scene, all: &[Component], c: &Component, depth: usize, t: &mut Tree) {
+        // a damaged file could hold a loop; the command refuses one
+        if depth > all.len() {
+            return;
+        }
+        let within = component::with_parts(all, &c.name);
+        let bodies: Vec<BodyId> = within.iter().flat_map(|c| c.bodies.iter().copied()).filter(|b| s.body(*b).is_some()).collect();
+        let id = ui.make_persistent_id(("component", &c.name));
+        egui::collapsing_header::CollapsingState::load_with_default_open(ui.ctx(), id, true)
+            .show_header(ui, |ui| {
+                let mut vis = bodies.is_empty() || bodies.iter().any(|b| s.body(*b).is_some_and(|b| b.visible));
+                let r = eye_toggle(ui, &mut vis);
+                t.marks.push((format!("comp-eye-{}", c.name), r.rect));
+                if r.changed() {
+                    t.acts.push(Act::Show(bodies.clone(), vis));
+                }
+                small_icon(ui, "component");
+                let on = !bodies.is_empty() && bodies.iter().all(|b| self.sel.contains(&Sel::Body(*b)));
+                let tip = if c.part_number.is_empty() { "right-click for more".to_string() } else { format!("part number {} · right-click for more", c.part_number) };
+                let r = ui.selectable_label(on, &c.name).on_hover_text(tip);
+                t.marks.push((format!("comp-{}", c.name), r.rect));
+                if r.double_clicked() {
+                    t.acts.push(Act::Name(c.name.clone()));
+                } else if r.clicked() {
+                    t.acts.push(Act::Select(bodies.clone(), ui.input(|i| i.modifiers.shift)));
+                }
+                r.context_menu(|ui| {
+                    let chosen = self.sel_bodies();
+                    let others: Vec<BodyId> = chosen.into_iter().filter(|b| !c.bodies.contains(b)).collect();
+                    t.item(ui, "new-in", "New Component Inside", Act::New { parent: c.name.clone(), bodies: vec![] });
+                    if !others.is_empty() {
+                        let text = format!("Move {} Selected {} Here", others.len(), if others.len() == 1 { "Body" } else { "Bodies" });
+                        t.item(ui, "put", &text, Act::Put(others, c.name.clone()));
+                    }
+                    let places: Vec<&Component> = all.iter().filter(|p| p.name != c.parent && !within.iter().any(|w| w.name == p.name)).collect();
+                    if !c.parent.is_empty() || !places.is_empty() {
+                        let r = ui.menu_button("Move Into", |ui| {
+                            if !c.parent.is_empty() {
+                                t.item(ui, "into-top", "(the design)", Act::Into { name: c.name.clone(), parent: String::new() });
+                            }
+                            for p in places {
+                                t.item(ui, &format!("into-{}", p.name), &p.name, Act::Into { name: c.name.clone(), parent: p.name.clone() });
+                            }
+                        });
+                        t.marks.push(("comp-into".into(), r.response.rect));
+                    }
+                    t.item(ui, "name", "Name and Part Number…", Act::Name(c.name.clone()));
+                    t.item(ui, "dissolve", "Dissolve (keeps what is in it)", Act::Dissolve(c.name.clone()));
+                });
+            })
+            .body(|ui| {
+                for inner in all.iter().filter(|o| o.parent == c.name) {
+                    self.component_row(ui, s, all, inner, depth + 1, t);
+                }
+                for b in s.bodies.iter().filter(|b| c.bodies.contains(&b.id)) {
+                    self.body_row(ui, all, b, t);
+                }
+                if bodies.is_empty() && within.len() == 1 {
+                    ui.label(RichText::new("empty").small().weak());
+                }
+            });
+    }
+
+    fn body_row(&mut self, ui: &mut egui::Ui, all: &[Component], b: &SceneBody, t: &mut Tree) {
+        ui.horizontal(|ui| {
+            let mut vis = b.visible;
+            let (icon, what) = match b.kind {
+                SceneBodyKind::Solid { .. } => ("box", ""),
+                SceneBodyKind::Mesh => ("meshedit", " (mesh)"),
+                SceneBodyKind::Sheet { .. } => ("surf_extrude", " (surface)"),
+            };
+            if eye_toggle(ui, &mut vis).changed() {
+                t.acts.push(Act::Show(vec![b.id], vis));
+            }
+            small_icon(ui, icon);
+            let label = format!("{}{what}{}", b.name, if b.problems.is_empty() { "" } else { " (!)" });
+            let r = ui.selectable_label(self.sel.contains(&Sel::Body(b.id)), label);
+            t.marks.push((format!("row-{}", b.id), r.rect));
+            if r.clicked() {
+                t.acts.push(Act::Select(vec![b.id], ui.input(|i| i.modifiers.shift)));
+            }
+            r.context_menu(|ui| {
+                // the selection when this body is part of it, else this body
+                let sel = self.sel_bodies();
+                let these = if sel.contains(&b.id) { sel } else { vec![b.id] };
+                let home = self.doc.component_of(b.id).map(|c| c.name.clone()).unwrap_or_default();
+                t.item(ui, "new", "New Component From This", Act::New { parent: home.clone(), bodies: these.clone() });
+                let places: Vec<&Component> = all.iter().filter(|c| c.name != home).collect();
+                if !places.is_empty() {
+                    let r = ui.menu_button("Move To Component", |ui| {
+                        for p in places {
+                            t.item(ui, &format!("to-{}", p.name), &p.name, Act::Put(these.clone(), p.name.clone()));
+                        }
+                    });
+                    t.marks.push(("comp-to".into(), r.response.rect));
+                }
+                if !home.is_empty() {
+                    t.item(ui, "out", "Take Out of Its Component", Act::Put(these, String::new()));
+                }
+            });
+        });
+    }
+
+    /// The New Component tool: from the selected bodies, inside the component they share.
+    pub(super) fn new_component(&mut self) {
+        let bodies = self.sel_bodies();
+        let homes: Vec<String> = bodies.iter().map(|b| self.doc.component_of(*b).map(|c| c.name.clone()).unwrap_or_default()).collect();
+        let parent = homes.first().filter(|h| homes.iter().all(|o| o == *h)).cloned().unwrap_or_default();
+        self.component_act(Act::New { parent, bodies });
+    }
+
+    fn set_components(&mut self, components: Vec<Component>) {
+        if components != self.doc.components {
+            self.apply(Command::SetComponents { components });
+        }
+    }
+
+    fn component_act(&mut self, a: Act) {
+        let mut all = self.doc.components.clone();
+        match a {
+            Act::New { parent, bodies } => {
+                let name = (1..).map(|i| format!("Component{i}")).find(|n| !all.iter().any(|c| c.name == *n)).unwrap_or_default();
+                all.push(Component { name: name.clone(), parent, ..Default::default() });
+                component::put(&mut all, &bodies, &name);
+                self.set_components(all);
+                self.info(format!("Made {name}. Double-click it in the browser to name it."));
+            }
+            Act::Put(bodies, name) => {
+                component::put(&mut all, &bodies, &name);
+                self.set_components(all);
+            }
+            Act::Into { name, parent } => {
+                if let Some(c) = all.iter_mut().find(|c| c.name == name) {
+                    c.parent = parent;
+                }
+                self.set_components(all);
+            }
+            Act::Name(of) => {
+                self.naming = all.iter().find(|c| c.name == of).map(|c| Naming { name: c.name.clone(), part_number: c.part_number.clone(), of });
+            }
+            Act::Dissolve(name) => match component::dissolve(&mut all, &name) {
+                Ok(()) => self.set_components(all),
+                Err(e) => self.error(e),
+            },
+            Act::Show(bodies, visible) => {
+                let cmds: Vec<Command> = bodies.into_iter().map(|body| Command::SetBodyVisible { body, visible }).collect();
+                match self.hist.apply_all(&mut self.doc, "Show/hide", &cmds) {
+                    Ok(_) => self.want += 1,
+                    Err(e) => self.error(e.to_string()),
+                }
+            }
+            Act::Select(bodies, add) => {
+                if let [b] = bodies[..] {
+                    self.toggle_sel(Sel::Body(b), add);
+                } else {
+                    if !add {
+                        self.sel.clear();
+                    }
+                    for b in bodies.into_iter().map(Sel::Body) {
+                        if !self.sel.contains(&b) {
+                            self.sel.push(b);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// The window that names a component, while one is being named.
+    pub(super) fn component_window(&mut self, ctx: &egui::Context) {
+        let Some(mut n) = self.naming.take() else { return };
+        let (mut open, mut done, mut marks) = (true, false, Vec::new());
+        egui::Window::new("Component").default_pos([260.0, 180.0]).collapsible(false).resizable(false).open(&mut open).show(ctx, |ui| {
+            egui::Grid::new("component-name").num_columns(2).show(ui, |ui| {
+                for (key, label, text) in [("name", "Name", &mut n.name), ("number", "Part number", &mut n.part_number)] {
+                    ui.label(label);
+                    marks.push((format!("component-{key}"), ui.text_edit_singleline(text).rect));
+                    ui.end_row();
+                }
+            });
+            let name = n.name.trim();
+            let taken = name != n.of && self.doc.components.iter().any(|c| c.name == name);
+            if taken {
+                ui.colored_label(Color32::from_rgb(255, 110, 90), format!("There is a component called {name} already."));
+            }
+            let ok = ui.add_enabled(!name.is_empty() && !taken, egui::Button::new("OK"));
+            marks.push(("component-ok".into(), ok.rect));
+            done = ok.clicked() || (ok.enabled() && ui.input(|i| i.key_pressed(egui::Key::Enter)));
+        });
+        self.mark_handles(marks);
+        if done {
+            let mut all = self.doc.components.clone();
+            component::rename(&mut all, &n.of, n.name.trim());
+            if let Some(c) = all.iter_mut().find(|c| c.name == n.name.trim()) {
+                c.part_number = n.part_number.trim().into();
+            }
+            self.set_components(all);
+        } else if open && !ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+            self.naming = Some(n);
+        }
+    }
+}

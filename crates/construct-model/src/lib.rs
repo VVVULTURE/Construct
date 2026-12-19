@@ -10,6 +10,7 @@
 
 pub mod asm;
 pub mod command;
+pub mod component;
 pub mod drawing;
 pub mod engine;
 pub mod look;
@@ -20,6 +21,7 @@ pub mod naming;
 pub mod thread;
 mod wall;
 
+pub use component::Component;
 use construct_geom::BoolOp;
 use construct_params::{LengthUnit, ParamTable};
 use construct_sketch::Sketch2d;
@@ -320,17 +322,6 @@ pub enum KeepSide {
     Above,
     Below,
     Both,
-}
-
-/// A component: named bodies that move together (joints and constraints move the whole
-/// component) and count as one part in the bill of materials.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct Component {
-    pub name: String,
-    pub bodies: Vec<BodyId>,
-    /// Part number for the bill of materials.
-    #[serde(default, skip_serializing_if = "String::is_empty")]
-    pub part_number: String,
 }
 
 /// A linear static stress study of one body.
@@ -1988,19 +1979,6 @@ impl Default for Document {
 }
 
 impl Document {
-    /// The component holding `body`, if any.
-    pub fn component_of(&self, body: BodyId) -> Option<&Component> {
-        self.components.iter().find(|c| c.bodies.contains(&body))
-    }
-
-    /// The bodies that move with `body`: its component's, or just itself.
-    pub fn rigid_group(&self, body: BodyId) -> Vec<BodyId> {
-        match self.component_of(body) {
-            Some(c) => c.bodies.clone(),
-            None => vec![body],
-        }
-    }
-
     pub fn new(name: &str) -> Self {
         Document {
             meta: Meta {

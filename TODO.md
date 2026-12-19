@@ -80,6 +80,7 @@ FEATURE_STATUS honest; work at low priority (the user may be gaming).
 - [x] **Work package for the other AI** (folder "Other AI Work/Work Package 2026-12-19", not in git):
       control-point splines and conics, faster buckling, gravity and sliding supports, support interfaces,
       nesting on several sheets, gyroid lattice, user guide. Crates it has: sketch, fea, slice, mesh.
+- [x] Components in the app, and components inside components (CP-01); repeated occurrences of one component are still to do
 - [ ] **Check the package's result the same way** when it comes back, then bring it in.
 
 ## Done earlier (2026-12-16/17), for reference

@@ -8,7 +8,7 @@ use crate::sketcher::{self, SketchEdit, Tool};
 use crate::worker::{Done, Job, Worker};
 use construct_io::ExportFormat;
 use construct_model::command::{Command, History};
-use construct_model::engine::{Scene, SceneBodyKind};
+use construct_model::engine::{Scene, SceneBody, SceneBodyKind};
 use construct_model::sketch::Sketch2d;
 use construct_model::*;
 use egui::{Color32, Pos2, RichText};
@@ -24,6 +24,8 @@ mod sim;
 mod sheetrule;
 #[path = "measure.rs"]
 mod measure;
+#[path = "comps.rs"]
+mod comps;
 #[path = "props.rs"]
 mod props;
 #[path = "looks.rs"]
@@ -143,6 +145,7 @@ pub struct App {
     sheet: drawsheet::SheetUi,
     looks: looks::LooksUi,
     props: props::PropsUi,
+    naming: Option<comps::Naming>,
     /// The visible model's size (bounding box diagonal), for texture scale.
     model_extent: f32,
     /// The window's GPU (shared by the in-canvas renderer).
@@ -359,6 +362,7 @@ impl App {
             sheet: Default::default(),
             looks: Default::default(),
             props: Default::default(),
+            naming: None,
             wgpu: cc.wgpu_render_state.clone(),
             model_extent: 100.0,
             camlib: CamLib::load(),
@@ -1320,6 +1324,7 @@ impl App {
                 ),
                 None => self.wait_for(t, "the body to move"),
             },
+            "component" => self.new_component(),
             "joint" | "asbuilt" => {
                 let as_built = t == "asbuilt";
                 let moving = self.sel_bodies().first().copied().or_else(|| self.sel_faces().first().map(|f| f.body));
@@ -5684,41 +5689,7 @@ impl App {
                 }
             });
         if let Some(s) = self.scene.clone() {
-            egui::CollapsingHeader::new(format!("Bodies ({})", s.bodies.len()))
-                .default_open(true)
-                .show(ui, |ui| {
-                    for b in &s.bodies {
-                        ui.horizontal(|ui| {
-                            let mut vis = b.visible;
-                            let icon = match b.kind {
-                                SceneBodyKind::Solid { .. } => "box",
-                                SceneBodyKind::Mesh => "meshedit",
-                                _ => "surf_extrude",
-                            };
-                            if eye_toggle(ui, &mut vis).changed() {
-                                self.apply(Command::SetBodyVisible {
-                                    body: b.id,
-                                    visible: vis,
-                                });
-                            }
-                            small_icon(ui, icon);
-                            let selected = self.sel.contains(&Sel::Body(b.id));
-                            let mut label = b.name.clone();
-                            if matches!(b.kind, SceneBodyKind::Mesh) {
-                                label.push_str(" (mesh)");
-                            }
-                            if matches!(b.kind, SceneBodyKind::Sheet { .. }) {
-                                label.push_str(" (surface)");
-                            }
-                            if !b.problems.is_empty() {
-                                label.push_str(" (!)");
-                            }
-                            if ui.selectable_label(selected, label).clicked() {
-                                self.toggle_sel(Sel::Body(b.id), ui.input(|i| i.modifiers.shift));
-                            }
-                        });
-                    }
-                });
+            self.components_ui(ui, &s);
             let folder = |want: fn(&FeatureKind) -> Option<&'static str>| -> Vec<(FeatureId, String, &'static str)> {
                 self.doc.active().iter().filter_map(|f| want(&f.kind).map(|icon| (f.id, f.name.clone(), icon))).collect()
             };
@@ -5796,14 +5767,15 @@ impl App {
                             ui.label(format!("Size {:.3} × {:.3} × {:.3}", e.x, e.y, e.z));
                             let cur = self.doc.body_materials.get(b).cloned().unwrap_or_default();
                             let mut pick = cur.clone();
-                            egui::ComboBox::from_label("Material")
+                            // one for each body when several are selected
+                            ui.push_id(b, |ui| egui::ComboBox::from_label("Material")
                                 .selected_text(if cur.is_empty() { "(none)" } else { cur.as_str() })
                                 .show_ui(ui, |ui| {
                                     ui.selectable_value(&mut pick, String::new(), "(none)");
                                     for mt in construct_model::material::LIBRARY {
                                         ui.selectable_value(&mut pick, mt.name.to_string(), format!("{} ({} g/cm³)", mt.name, mt.density));
                                     }
-                                });
+                                }));
                             if pick != cur {
                                 self.apply(Command::SetBodyMaterial { body: *b, material: pick });
                             }
@@ -8898,6 +8870,7 @@ impl eframe::App for App {
         }
         self.prefs_window(&ctx);
         self.rule_window(&ctx);
+        self.component_window(&ctx);
         if self.customize {
             self.customize_window(&ctx);
         }
@@ -9155,6 +9128,8 @@ impl App {
                         self.sheet_report();
                     }
                     println!("view: from {:.3} units {} scale {}", self.cam.eye_dir(), self.doc.units.symbol(), ctx.zoom_factor());
+                    println!("components: {:?}", self.doc.components.iter().map(|c| format!("{} in [{}] {:?} {}", c.name, c.parent, c.bodies.iter().map(|b| b.to_string()).collect::<Vec<_>>(), c.part_number)).collect::<Vec<_>>());
+                    println!("shown: {:?} selected {}", self.scene.iter().flat_map(|s| &s.bodies).filter(|b| b.visible).map(|b| b.id.to_string()).collect::<Vec<_>>(), self.sel.len());
                     println!("waiting: {:?}", self.waiting.as_ref().map(|w| &w.1));
                     for b in self.scene.iter().flat_map(|s| &s.bodies) {
                         if let SceneBodyKind::Solid { mass: Some(m), .. } = &b.kind {
