@@ -11,9 +11,10 @@ use serde::{Deserialize, Serialize};
 use std::fmt::Write;
 
 pub mod pdf;
+pub mod fits;
 pub mod sheet;
 
-pub use sheet::{DetailDef, Dim, DimDir, DimShape, Placed, SectionDef, ViewData};
+pub use sheet::{DetailDef, Dim, DimDir, DimShape, Placed, SectionDef, Tolerance, ViewData};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum SheetSize {

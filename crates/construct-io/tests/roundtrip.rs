@@ -439,7 +439,7 @@ fn a_saved_drawing_cuts_enlarges_and_follows_the_model() {
     let ord = (left.clone(), right.clone());
     let back = drawn.edges[near([0.0, 40.0, 0.0], [60.0, 40.0, 0.0])].to_ref();
     let front = drawn.edges[bottom].to_ref();
-    let dim = |view, kind| DrawingDim { view, kind, offset: [0.0, -15.0], prefix: String::new(), suffix: String::new() };
+    let dim = |view, kind| DrawingDim { view, kind, offset: [0.0, -15.0], prefix: String::new(), suffix: String::new(), tolerance: None };
     d.dims = vec![
         dim(ViewKind::Front, DimKind::Linear { a: left.clone(), b: right, dir: DimDir::Horizontal }),
         dim(ViewKind::Top, DimKind::Round { edge: hole.clone(), diameter: true }),
@@ -448,6 +448,7 @@ fn a_saved_drawing_cuts_enlarges_and_follows_the_model() {
         dim(ViewKind::Front, DimKind::Ordinate { origin: ord.1, at: ord.0, dir: DimDir::Horizontal }),
     ];
     d.dims[4].prefix = "ORD ".into();
+    d.dims[1].tolerance = Some(construct_drawing::Tolerance::Fit { class: "H7".into(), figures: true });
     // a note half way along the front edge, a datum on the hole, a loose note
     let note = |t: &str| AnnotationKind::Note { text: t.into() };
     d.notes = vec![
@@ -460,7 +461,7 @@ fn a_saved_drawing_cuts_enlarges_and_follows_the_model() {
     let (page, faults) = drawn.page(&d).unwrap();
     let t = texts(&page);
     assert!(faults.is_empty(), "{faults:?}");
-    for want in ["60", "Ø10", "30", "40", "ORD 60", "SECTION A-A"] {
+    for want in ["60", "Ø10 H7", "+0.015", "30", "40", "ORD 60", "SECTION A-A"] {
         assert_eq!(t.iter().filter(|x| *x == want).count(), 1, "{want}: {t:?}");
     }
     std::fs::write(dir.join("section.svg"), construct_drawing::to_svg(&page)).unwrap();

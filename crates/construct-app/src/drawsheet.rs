@@ -226,7 +226,69 @@ fn measure(drawn: &Drawn, d: &Drawing, v: &Placed, picks: &[Pick], cursor: DVec2
         }
         _ => return None,
     };
-    Some(DrawingDim { view: v.kind, kind, offset: [0.0, 0.0], prefix: String::new(), suffix: String::new() })
+    Some(DrawingDim { view: v.kind, kind, offset: [0.0, 0.0], prefix: String::new(), suffix: String::new(), tolerance: None })
+}
+
+/// What a dimension allows: nothing said, ±, two deviations, two limits or a fit.
+fn tolerance_ui(ui: &mut egui::Ui, d: &mut DrawingDim, unit: &str, marks: &mut Vec<(String, egui::Rect)>) {
+    use construct_drawing::Tolerance as T;
+    let angle = matches!(d.kind, DimKind::Angle { .. });
+    let fits = matches!(d.kind, DimKind::Linear { .. } | DimKind::Between { .. } | DimKind::Round { diameter: true, .. });
+    let per = if angle { 1.0 } else { construct_drawing::unit_mm(unit).unwrap_or(1.0) };
+    // what there was carries over to the next kind
+    let (upper, lower) = match &d.tolerance {
+        Some(T::Equal(t)) => (*t, -*t),
+        Some(T::Deviations { upper, lower } | T::Limits { upper, lower }) => (*upper, *lower),
+        _ => (0.1, -0.1),
+    };
+    let kinds = [
+        ("None", None),
+        ("± both ways", Some(T::Equal(upper.abs().max(lower.abs())))),
+        ("Upper and lower", Some(T::Deviations { upper, lower })),
+        ("Limits", Some(T::Limits { upper, lower })),
+        ("Fit", Some(T::Fit { class: "H7".into(), figures: false })),
+    ];
+    let same = |a: &Option<T>, b: &Option<T>| a.as_ref().map(std::mem::discriminant) == b.as_ref().map(std::mem::discriminant);
+    ui.horizontal(|ui| {
+        ui.label("Tolerance");
+        let now = kinds.iter().find(|k| same(&k.1, &d.tolerance)).map_or("", |k| k.0);
+        let r = egui::ComboBox::from_id_salt("dim-tolerance").selected_text(now).show_ui(ui, |ui| {
+            for (i, (name, k)) in kinds.iter().enumerate() {
+                if matches!(k, Some(T::Fit { .. })) && !fits {
+                    continue;
+                }
+                let r = ui.selectable_label(same(k, &d.tolerance), *name);
+                marks.push((format!("tol-{i}"), r.rect));
+                if r.clicked() && !same(k, &d.tolerance) {
+                    d.tolerance = k.clone();
+                }
+            }
+        });
+        marks.push(("tol-kind".into(), r.response.rect));
+    });
+    let amount = |ui: &mut egui::Ui, marks: &mut Vec<(String, egui::Rect)>, key: &str, label: &str, v: &mut f64, least: f64| {
+        ui.label(label);
+        let mut x = *v / per;
+        let r = ui.add(egui::DragValue::new(&mut x).range(least..=f64::INFINITY).speed(0.001).max_decimals(6).suffix(if angle { "°" } else { "" }));
+        marks.push((format!("tol-{key}"), r.rect));
+        if r.changed() {
+            *v = x * per;
+        }
+    };
+    ui.horizontal(|ui| match &mut d.tolerance {
+        None => {}
+        Some(T::Equal(t)) => amount(ui, marks, "equal", "±", t, 0.0),
+        Some(T::Deviations { upper, lower } | T::Limits { upper, lower }) => {
+            amount(ui, marks, "upper", "Upper", upper, f64::NEG_INFINITY);
+            amount(ui, marks, "lower", "Lower", lower, f64::NEG_INFINITY);
+        }
+        Some(T::Fit { class, figures }) => {
+            ui.label("Class");
+            marks.push(("tol-class".into(), ui.add(egui::TextEdit::singleline(class).desired_width(60.0).hint_text("H7")).rect));
+            let r = ui.checkbox(figures, "Figures").on_hover_text("also write how far the size may be off, from ISO 286 (up to 400 mm)");
+            marks.push(("tol-figures".into(), r.rect));
+        }
+    });
 }
 
 /// The dimension with its text at `cursor`, and how it looks there.
@@ -254,7 +316,7 @@ fn run_start(drawn: &Drawn, d: &Drawing, v: &Placed, tool: SheetTool, picks: &[P
     let (origin, at, dir) = (a.clone(), b.clone(), *dir);
     let one = |at: PointRef, p: DVec2| {
         let level = if dir == DimDir::Horizontal { DVec2::new(0.0, cursor.y - p.y) } else { DVec2::new(cursor.x - p.x, 0.0) };
-        DrawingDim { view: v.kind, kind: DimKind::Ordinate { origin: origin.clone(), at, dir }, offset: level.to_array(), prefix: String::new(), suffix: String::new() }
+        DrawingDim { view: v.kind, kind: DimKind::Ordinate { origin: origin.clone(), at, dir }, offset: level.to_array(), prefix: String::new(), suffix: String::new(), tolerance: None }
     };
     Some(vec![one(origin.clone(), *pa), one(at, *pb)])
 }
@@ -284,7 +346,7 @@ fn run_next(drawn: &Drawn, d: &Drawing, v: &Placed, page: &Page, run: &[usize], 
     if taken.filter_map(|r| drawn.point(r).ok()).any(|q| (v.to_sheet(ax.project(q)) - at).dot(u).abs() < 1e-6) {
         return Err("Already measured: click the next corner or centre, Esc when done".into());
     }
-    let new = |kind| DrawingDim { view: v.kind, kind, offset: [0.0, 0.0], prefix: String::new(), suffix: String::new() };
+    let new = |kind| DrawingDim { view: v.kind, kind, offset: [0.0, 0.0], prefix: String::new(), suffix: String::new(), tolerance: None };
     if tool != SheetTool::Ordinate {
         let mut level = line.centre.dot(n);
         if tool == SheetTool::Baseline {
@@ -325,7 +387,10 @@ fn snap(drawn: &Drawn, d: &Drawing, v: &Placed, at: DVec2, reach: f64, edges: bo
     let mut best: Option<(f64, f64, Pick)> = None;
     for (i, e) in drawn.edges.iter().enumerate() {
         let ends = if e.info.circle.is_some() && e.info.start.distance(e.info.end) < 1e-9 { vec![] } else { vec![(e.info.start, Some(false)), (e.info.end, Some(true))] };
-        for (p, end) in ends.into_iter().chain(e.info.circle.map(|c| (c.0, None))) {
+        // where two arcs of one circle join there is no corner
+        let joint = |p: DVec3| e.info.circle.is_some() && drawn.rim(e).any(|o| !std::ptr::eq(o, e) && o.ends().iter().any(|q| q.distance(p) < 1e-6));
+        let ends = ends.into_iter().filter(|(p, _)| !joint(*p));
+        for (p, end) in ends.chain(e.info.circle.map(|c| (c.0, None))) {
             let dist = on(p).distance(at);
             if dist <= reach && shown(p) && better(&best, dist, p.dot(ax.eye)) {
                 let r = end.map_or_else(|| PointRef::Centre(e.to_ref()), |end| drawn.end_ref(i, end));
@@ -333,9 +398,16 @@ fn snap(drawn: &Drawn, d: &Drawing, v: &Placed, at: DVec2, reach: f64, edges: bo
             }
         }
     }
-    if best.is_some() || !edges {
+    // the centre of a small circle is in reach from its rim, which then goes by what is closer
+    let round = |p: &Pick| match p {
+        Pick::Point(PointRef::Centre(e), _) => drawn.find(e).filter(|e| e.info.circle.is_some_and(|c| c.1.dot(ax.eye).abs() > 0.5)),
+        _ => None,
+    };
+    let centre = best.as_ref().and_then(|b| round(&b.2).map(|e| (b.0, e)));
+    if !edges || best.is_some() && centre.is_none() {
         return best.map(|b| b.2);
     }
+    let point = best.take();
     for (i, e) in drawn.edges.iter().enumerate() {
         if !(e.straight() || e.info.circle.is_some()) {
             continue;
@@ -351,6 +423,12 @@ fn snap(drawn: &Drawn, d: &Drawing, v: &Placed, at: DVec2, reach: f64, edges: bo
             if dist <= reach * 0.8 && better(&best, dist, w[0].dot(ax.eye)) {
                 best = Some((dist, w[0].dot(ax.eye), Pick::Edge(i, e.to_ref())));
             }
+        }
+    }
+    if let Some((dist, e)) = centre {
+        let rim = |p: &Pick| matches!(p, Pick::Edge(i, _) if drawn.rim(e).any(|o| std::ptr::eq(o, &drawn.edges[*i])));
+        if !best.as_ref().is_some_and(|b| b.0 < dist && rim(&b.2)) {
+            best = point;
         }
     }
     best.map(|b| b.2)
@@ -1355,8 +1433,9 @@ impl App {
                 ui.label("Before");
                 marks.push(("sheet-before".into(), ui.add(egui::TextEdit::singleline(&mut x.prefix).desired_width(60.0).hint_text("2x ")).rect));
                 ui.label("After");
-                marks.push(("sheet-after".into(), ui.add(egui::TextEdit::singleline(&mut x.suffix).desired_width(70.0).hint_text(" ±0.1")).rect));
+                marks.push(("sheet-after".into(), ui.add(egui::TextEdit::singleline(&mut x.suffix).desired_width(70.0).hint_text(" THRU")).rect));
             });
+            tolerance_ui(ui, x, &d.spec.unit, &mut marks);
             if ui.button("Delete dimension").clicked() {
                 d.dims.remove(i);
                 self.sheet.sel = None;

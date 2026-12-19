@@ -97,6 +97,120 @@ pub struct Dim {
     pub offset: DVec2,
     pub prefix: String,
     pub suffix: String,
+    pub tolerance: Option<Tolerance>,
+}
+
+/// How far a size may be off. Amounts are in mm, or degrees on an angle.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum Tolerance {
+    /// As much either way: 30 ±0.1.
+    Equal(f64),
+    /// The upper and lower deviation one over the other after the size.
+    Deviations { upper: f64, lower: f64 },
+    /// The largest and smallest size one over the other, in place of the size.
+    Limits { upper: f64, lower: f64 },
+    /// A class such as H7, or a fit such as H7/g6; `figures` writes the deviations of a class
+    /// after it.
+    Fit { class: String, figures: bool },
+}
+
+/// What a dimension says: words before, two figures one over the other, and words after.
+struct Words {
+    before: String,
+    stack: Option<(String, String)>,
+    after: String,
+}
+
+/// The height of figures written one over the other.
+const SMALL: f64 = 2.5;
+
+impl Words {
+    /// `value` in mm or degrees; `size` for one a fit makes sense on.
+    fn of(spec: &Spec, d: &Dim, sym: &str, value: f64, angle: bool, size: bool) -> Result<Words, String> {
+        let per = if angle { 1.0 } else { unit_mm(&spec.unit).ok_or_else(|| format!("unknown unit {}", spec.unit))? };
+        let deg = if angle { "°" } else { "" };
+        // a tolerance is finer than the size: to the micrometre in every unit
+        let places = spec.decimals.max(if angle { 3 } else { 3 + per.log10().ceil().max(0.0) as u8 });
+        let fine = |x: f64| trim_to(x / per, places);
+        let same = |a: f64, b: f64| {
+            let n = [a, b].map(|x| fine(x).split_once('.').map_or(0, |(_, f)| f.len())).into_iter().max().unwrap_or(0);
+            [a, b].map(|x| format!("{:.n$}", x / per))
+        };
+        let stacked = |upper: f64, lower: f64| {
+            let t = same(upper, lower);
+            let [u, l] = [(upper, &t[0]), (lower, &t[1])].map(|(x, t)| {
+                let zero = t.chars().all(|c| matches!(c, '0' | '.' | '-'));
+                if zero { "0".to_string() } else { format!("{}{t}{deg}", if x > 0.0 { "+" } else { "" }) }
+            });
+            (u, l)
+        };
+        let order = |upper: f64, lower: f64| if upper >= lower && upper.is_finite() && lower.is_finite() { Ok(()) } else { Err("its upper tolerance is below the lower one".to_string()) };
+        let number = format!("{}{sym}{}{deg}", d.prefix, trim_to(value / per, spec.decimals));
+        let mut w = Words { before: number, stack: None, after: d.suffix.clone() };
+        match &d.tolerance {
+            None => {}
+            Some(Tolerance::Equal(t)) => {
+                if !(*t >= 0.0 && t.is_finite()) {
+                    return Err("its tolerance is below zero".into());
+                }
+                w.before += &format!(" ±{}{deg}", fine(*t));
+            }
+            Some(Tolerance::Deviations { upper, lower }) => {
+                order(*upper, *lower)?;
+                w.stack = Some(stacked(*upper, *lower));
+            }
+            Some(Tolerance::Limits { upper, lower }) => {
+                order(*upper, *lower)?;
+                w.before = format!("{}{sym}", d.prefix);
+                let [u, l] = same(value + upper, value + lower);
+                w.stack = Some((format!("{u}{deg}"), format!("{l}{deg}")));
+            }
+            Some(Tolerance::Fit { class, figures }) => {
+                if !size {
+                    return Err("a fit is for a diameter or the width of something".into());
+                }
+                w.before += &format!(" {}", class.trim());
+                if *figures {
+                    let (lower, upper) = crate::fits::deviations(class, value)?;
+                    w.stack = Some(stacked(upper, lower));
+                }
+            }
+        }
+        if w.stack.is_none() {
+            w.before += &std::mem::take(&mut w.after);
+        }
+        Ok(w)
+    }
+
+    fn widths(&self) -> (f64, f64, f64) {
+        let stack = self.stack.as_ref().map_or(0.0, |(a, b)| a.chars().count().max(b.chars().count()) as f64 * SMALL * 0.6 + 1.0);
+        (width(&self.before), stack, width(&self.after))
+    }
+
+    /// Half the room they take up, with a margin.
+    fn half(&self) -> DVec2 {
+        let (a, b, c) = self.widths();
+        DVec2::new((a + b + c) / 2.0 + 1.0, if self.stack.is_some() { SMALL * 1.15 } else { TEXT / 2.0 } + 0.8)
+    }
+
+    fn write(self, items: &mut Vec<Item>, t: DVec2) {
+        let base = DVec2::new(0.0, TEXT * 0.36);
+        let (a, b, c) = self.widths();
+        let Some((upper, lower)) = self.stack else {
+            items.push(label_at(t - base, self.before));
+            return;
+        };
+        let x = t.x - (a + b + c) / 2.0 + a;
+        let mut put = |at: DVec2, height: f64, text: String, anchor| {
+            if !text.is_empty() {
+                items.push(Item::Text { at, height, text, anchor });
+            }
+        };
+        put(DVec2::new(x, t.y) - base, TEXT, self.before, Anchor::End);
+        put(DVec2::new(x + 0.6, t.y + SMALL * 0.2), SMALL, upper, Anchor::Start);
+        put(DVec2::new(x + 0.6, t.y - SMALL * 0.95), SMALL, lower, Anchor::Start);
+        put(DVec2::new(x + b, t.y) - base, TEXT, self.after, Anchor::Start);
+    }
 }
 
 /// Where a dimension's text ended up, and the point its offset counts from.
@@ -523,12 +637,10 @@ fn flat(a: &Axes, d: DVec3) -> bool {
 pub fn dimension(spec: &Spec, v: &Placed, d: &Dim) -> Result<(Vec<Item>, DimBox), String> {
     let ax = axes(spec, v.kind)?;
     let at = |p: DVec3| v.to_sheet(ax.project(p));
-    let per = unit_mm(&spec.unit).ok_or_else(|| format!("unknown unit {}", spec.unit))?;
-    let number = |x: f64| trim_to(x / per, spec.decimals);
     let mut items = Vec::new();
-    let full = |sym: &str, n: String| format!("{}{sym}{n}{}", d.prefix, d.suffix);
+    let full = |sym: &str, value: f64, size: bool| Words::of(spec, d, sym, value, false, size);
     // the straight kind: between two sheet points along `u`
-    let mut straight = |a: DVec2, b: DVec2, u: DVec2, text: String| {
+    let mut straight = |a: DVec2, b: DVec2, u: DVec2, text: Words| {
         let n = u.perp();
         let mid = (a + b) / 2.0;
         let level = mid.dot(n) + d.offset.dot(n);
@@ -540,7 +652,7 @@ pub fn dimension(spec: &Spec, v: &Placed, d: &Dim) -> Result<(Vec<Item>, DimBox)
                 items.push(line(vec![p + w * 1.5, q + w * 2.0], Pen::Thin));
             }
         }
-        let half = DVec2::new(width(&text) / 2.0 + 1.0, TEXT / 2.0 + 0.8);
+        let half = text.half();
         // the line is broken where the text stands on it
         let gap = (half.x / u.x.abs().max(1e-9)).min(half.y / u.y.abs().max(1e-9));
         let (s0, s1) = if da.dot(u) <= db.dot(u) { (da.dot(u), db.dot(u)) } else { (db.dot(u), da.dot(u)) };
@@ -559,7 +671,7 @@ pub fn dimension(spec: &Spec, v: &Placed, d: &Dim) -> Result<(Vec<Item>, DimBox)
             let w = if inside { w } else { -w };
             arrowhead(&mut items, o + u * tip, o + u * (tip + w));
         }
-        items.push(label_at(t - DVec2::new(0.0, TEXT * 0.36), text));
+        text.write(&mut items, t);
         DimBox { id: d.id, anchor: mid, centre: t, half }
     };
     let b = match &d.shape {
@@ -578,7 +690,7 @@ pub fn dimension(spec: &Spec, v: &Placed, d: &Dim) -> Result<(Vec<Item>, DimBox)
             if value < 1e-9 {
                 return Err("the two points are level in this direction".into());
             }
-            straight(at(*a), at(*b), u, full("", number(value)))
+            straight(at(*a), at(*b), u, full("", value, true)?)
         }
         DimShape::Ordinate { origin, at: to, dir } => {
             if v.kind == ViewKind::Iso || matches!(v.kind, ViewKind::Detail(n) if spec.details.iter().any(|x| x.name == n && x.of == ViewKind::Iso)) {
@@ -589,8 +701,8 @@ pub fn dimension(spec: &Spec, v: &Placed, d: &Dim) -> Result<(Vec<Item>, DimBox)
                 DimDir::Vertical => (DVec2::Y, DVec2::X),
                 DimDir::Aligned => return Err("an ordinate is measured across or up".into()),
             };
-            let text = full("", number((ax.project(*to) - ax.project(*origin)).dot(u).abs()));
-            let half = DVec2::new(width(&text) / 2.0 + 1.0, TEXT / 2.0 + 0.8);
+            let text = full("", (ax.project(*to) - ax.project(*origin)).dot(u).abs(), false)?;
+            let half = text.half();
             let p = at(*to);
             let t = p + d.offset;
             let side = if d.offset.dot(n) < 0.0 { -1.0 } else { 1.0 };
@@ -606,18 +718,18 @@ pub fn dimension(spec: &Spec, v: &Placed, d: &Dim) -> Result<(Vec<Item>, DimBox)
                 pts.push(p + u * d.offset.dot(u) + n * side * reach);
                 items.push(line(pts, Pen::Thin));
             }
-            items.push(label_at(t - DVec2::new(0.0, TEXT * 0.36), text));
+            text.write(&mut items, t);
             DimBox { id: d.id, anchor: p, centre: t, half }
         }
         DimShape::Round { centre, axis, radius, diameter } => {
             let axis = axis.normalize_or_zero();
             let c = at(*centre);
             let r = radius * v.scale;
-            let text = if *diameter { full("Ø", number(radius * 2.0)) } else { full("R", number(*radius)) };
+            let text = if *diameter { full("Ø", radius * 2.0, true) } else { full("R", *radius, false) }?;
             if axis.dot(ax.eye).abs() > 1.0 - 1e-9 {
                 let dir = d.offset.normalize_or(DVec2::new(1.0, 1.0).normalize());
                 let t = c + if d.offset == DVec2::ZERO { dir * (r + 12.0) } else { d.offset };
-                let half = DVec2::new(width(&text) / 2.0 + 1.0, TEXT / 2.0 + 0.8);
+                let half = text.half();
                 let rim = c + dir * r;
                 // from the edge of the text to the circle
                 let edge = t - dir * (half.x / dir.x.abs().max(1e-9)).min(half.y / dir.y.abs().max(1e-9));
@@ -627,7 +739,7 @@ pub fn dimension(spec: &Spec, v: &Placed, d: &Dim) -> Result<(Vec<Item>, DimBox)
                     items.push(line(vec![from, rim], Pen::Thin));
                     arrowhead(&mut items, rim, from);
                 }
-                items.push(label_at(t - DVec2::new(0.0, TEXT * 0.36), text));
+                text.write(&mut items, t);
                 DimBox { id: d.id, anchor: c, centre: t, half }
             } else {
                 // seen at an angle or from the side, its long axis is still its true size
@@ -653,8 +765,8 @@ pub fn dimension(spec: &Spec, v: &Placed, d: &Dim) -> Result<(Vec<Item>, DimBox)
             let (ra, rb) = (da * sa, db * sb);
             let turn = ra.perp_dot(rb).atan2(ra.dot(rb));
             let radius = off.length().max(4.0);
-            let text = full("", format!("{}°", trim_to(turn.abs().to_degrees(), spec.decimals)));
-            let half = DVec2::new(width(&text) / 2.0 + 1.0, TEXT / 2.0 + 0.8);
+            let text = Words::of(spec, d, "", turn.abs().to_degrees(), true, false)?;
+            let half = text.half();
             let t = corner + off.normalize() * radius;
             for (pts, ray) in [(pa, ra), (pb, rb)] {
                 let reach = pts.iter().map(|p| (*p - corner).dot(ray)).fold(0.0, f64::max);
@@ -680,7 +792,7 @@ pub fn dimension(spec: &Spec, v: &Placed, d: &Dim) -> Result<(Vec<Item>, DimBox)
             let step = (3.0 / (radius * turn.abs())).min(0.4);
             arrowhead(&mut items, on(0.0), on(step));
             arrowhead(&mut items, on(1.0), on(1.0 - step));
-            items.push(label_at(t - DVec2::new(0.0, TEXT * 0.36), text));
+            text.write(&mut items, t);
             DimBox { id: d.id, anchor: corner, centre: t, half }
         }
     };
@@ -1143,7 +1255,7 @@ mod tests {
     #[test]
     fn dimensions_say_what_they_measure() {
         let views = block();
-        let dim = |id, view, shape| Dim { id, view, shape, offset: DVec2::new(0.0, 12.0), prefix: String::new(), suffix: String::new() };
+        let dim = |id, view, shape| Dim { id, view, shape, offset: DVec2::new(0.0, 12.0), prefix: String::new(), suffix: String::new(), tolerance: None };
         let (o, far) = (DVec3::ZERO, DVec3::new(30.0, 5.0, 40.0));
         let mut spec = Spec { dimensions: false, ..Default::default() };
         let linear = |dir| DimShape::Linear { a: o, b: far, dir };
@@ -1177,11 +1289,59 @@ mod tests {
     }
 
     #[test]
+    fn tolerances_are_written_after_the_size() {
+        let dim = |tolerance| Dim {
+            id: 0, view: ViewKind::Front, offset: DVec2::new(0.0, 12.0), prefix: "2x ".into(), suffix: " THRU".into(), tolerance: Some(tolerance),
+            shape: DimShape::Round { centre: DVec3::ZERO, axis: DVec3::Y, radius: 5.0, diameter: true },
+        };
+        let say = |t: Tolerance, unit: &str| {
+            let spec = Spec { dimensions: false, unit: unit.into(), dims: vec![dim(t)], ..Default::default() };
+            let (page, faults) = compose(&block(), &spec).unwrap();
+            let Some(b) = page.dims.first() else { return Err(faults[0].1.clone()) };
+            // what is written around it, left to right and down
+            let mut t: Vec<(DVec2, String)> = page.items.iter().filter_map(|i| if let Item::Text { at, text, .. } = i { Some((*at, text.clone())) } else { None }).filter(|(at, _)| (*at - b.centre).abs().cmple(b.half).all()).collect();
+            t.sort_by(|a, b| a.0.x.total_cmp(&b.0.x).then(b.0.y.total_cmp(&a.0.y)));
+            Ok(t.into_iter().map(|t| t.1).collect::<Vec<_>>().join("|"))
+        };
+        let dev = |upper, lower| Tolerance::Deviations { upper, lower };
+        let fit = |c: &str, figures| Tolerance::Fit { class: c.into(), figures };
+        for (t, unit, want) in [
+            (Tolerance::Equal(0.1), "mm", "2x Ø10 ±0.1 THRU"),
+            (Tolerance::Equal(0.127), "in", "2x Ø0.394 ±0.005 THRU"),
+            (dev(0.2, -0.05), "mm", "2x Ø10|+0.20|-0.05| THRU"),
+            (dev(0.0, -0.0254), "in", "2x Ø0.394|0|-0.001| THRU"),
+            (Tolerance::Limits { upper: 0.2, lower: -0.1 }, "mm", "2x Ø|10.2|9.9| THRU"),
+            (Tolerance::Limits { upper: 0.015, lower: 0.0 }, "mm", "2x Ø|10.015|10.000| THRU"),
+            (fit("H7", false), "mm", "2x Ø10 H7 THRU"),
+            (fit("H7/g6", false), "mm", "2x Ø10 H7/g6 THRU"),
+            (fit("H7", true), "mm", "2x Ø10 H7|+0.015|0| THRU"),
+            (fit("g6", true), "mm", "2x Ø10 g6|-0.005|-0.014| THRU"),
+        ] {
+            assert_eq!(say(t, unit).as_deref(), Ok(want));
+        }
+        for t in [dev(-0.1, 0.1), Tolerance::Equal(-0.1), fit("H7/g6", true), fit("Z9", true)] {
+            assert!(say(t.clone(), "mm").is_err(), "{t:?}");
+        }
+        // an angle in degrees, and a fit that means nothing on one
+        let angle = |t| {
+            let d = Dim { shape: DimShape::Angle { a: [DVec3::ZERO, DVec3::X], b: [DVec3::ZERO, DVec3::new(1.0, 0.0, 1.0)] }, prefix: String::new(), suffix: String::new(), ..dim(t) };
+            let spec = Spec { dimensions: false, dims: vec![d], unit: "in".into(), ..Default::default() };
+            let (page, faults) = compose(&block(), &spec).unwrap();
+            let t = texts(&page).into_iter().map(String::from).collect::<Vec<_>>();
+            (t, faults.len())
+        };
+        assert!(angle(Tolerance::Equal(0.5)).0.contains(&"135° ±0.5°".to_string()));
+        let (t, _) = angle(dev(1.0, -0.5));
+        assert!(t.contains(&"+1.0°".to_string()) && t.contains(&"-0.5°".to_string()), "{t:?}");
+        assert_eq!(angle(fit("H7", false)).1, 1);
+    }
+
+    #[test]
     fn ordinates_are_written_at_the_end_of_a_line_from_the_point() {
         let views = block();
         let mut spec = Spec { dimensions: false, ..Default::default() };
         let ord = |id, x: f64, z: f64, dir, offset: (f64, f64)| Dim {
-            id, view: ViewKind::Front, offset: offset.into(), prefix: String::new(), suffix: String::new(),
+            id, view: ViewKind::Front, offset: offset.into(), prefix: String::new(), suffix: String::new(), tolerance: None,
             shape: DimShape::Ordinate { origin: DVec3::ZERO, at: DVec3::new(x, 5.0, z), dir },
         };
         let (across, up) = (DimDir::Horizontal, DimDir::Vertical);
@@ -1207,7 +1367,7 @@ mod tests {
     fn a_dimensions_text_goes_where_it_is_put() {
         let views = block();
         let mut spec = Spec { dimensions: false, ..Default::default() };
-        spec.dims = vec![Dim { id: 9, view: ViewKind::Front, shape: DimShape::Linear { a: DVec3::ZERO, b: DVec3::new(60.0, 0.0, 0.0), dir: DimDir::Horizontal }, offset: DVec2::new(7.0, -11.0), prefix: String::new(), suffix: String::new() }];
+        spec.dims = vec![Dim { id: 9, view: ViewKind::Front, shape: DimShape::Linear { a: DVec3::ZERO, b: DVec3::new(60.0, 0.0, 0.0), dir: DimDir::Horizontal }, offset: DVec2::new(7.0, -11.0), prefix: String::new(), suffix: String::new(), tolerance: None }];
         let (page, _) = compose(&views, &spec).unwrap();
         let b = &page.dims[0];
         assert!(b.id == 9 && (b.centre - b.anchor - DVec2::new(7.0, -11.0)).length() < 1e-9);

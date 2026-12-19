@@ -56,6 +56,8 @@ pub struct DrawingDim {
     pub prefix: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub suffix: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tolerance: Option<construct_drawing::Tolerance>,
 }
 
 /// A point of the model a dimension starts from.

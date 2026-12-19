@@ -255,7 +255,7 @@ impl Drawn {
             }
             DimKind::Angle { a, b } => DimShape::Angle { a: line(a)?, b: line(b)? },
         };
-        Ok(Dim { id, view: d.view, shape, offset: DVec2::from(d.offset), prefix: d.prefix.clone(), suffix: d.suffix.clone() })
+        Ok(Dim { id, view: d.view, shape, offset: DVec2::from(d.offset), prefix: d.prefix.clone(), suffix: d.suffix.clone(), tolerance: d.tolerance.clone() })
     }
 
     /// The finished sheet, and the dimensions that could not be drawn with why.
