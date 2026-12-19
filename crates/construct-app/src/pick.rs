@@ -383,3 +383,64 @@ mod scene_tests {
         assert!(window_pick(&scene, &cam, size, DVec2::new(1.0, 1.0), DVec2::new(5.0, 5.0), true, WinWhat::Bodies).is_empty());
     }
 }
+
+/// For each edge that is part of a circle the kernel made of two arcs, the other arc.
+pub fn rims(edges: &[&[[f32; 3]]]) -> Vec<Option<usize>> {
+    let mut out = vec![None; edges.len()];
+    let key = |p: [f32; 3]| p.map(f32::to_bits);
+    // two arcs of one circle meet at both ends, at the very same vertices
+    let mut seen: std::collections::HashMap<_, Vec<usize>> = Default::default();
+    for (i, e) in edges.iter().enumerate() {
+        let [a, .., b] = e else { continue };
+        let (a, b) = (key(*a), key(*b));
+        if a == b || e.len() < 3 {
+            continue;
+        }
+        seen.entry(if a < b { (a, b) } else { (b, a) }).or_default().push(i);
+    }
+    let v = |p: [f32; 3]| glam::Vec3::from(p).as_dvec3();
+    for same in seen.values() {
+        for (n, &i) in same.iter().enumerate() {
+            for &j in &same[n + 1..] {
+                let (p, m, q) = (v(edges[i][0]), v(edges[i][edges[i].len() / 2]), v(edges[i][edges[i].len() - 1]));
+                let (ab, ac) = (m - p, q - p);
+                let nrm = ab.cross(ac);
+                let l2 = nrm.length_squared();
+                if l2 < 1e-18 || out[i].is_some() || out[j].is_some() {
+                    continue;
+                }
+                let c = p + (nrm.cross(ab) * ac.length_squared() + ac.cross(nrm) * ab.length_squared()) / (2.0 * l2);
+                let r = p.distance(c);
+                let n = nrm.normalize();
+                // by the size of the arc: nearly straight edges fit a circle of any size
+                let slack = 1e-3 * ac.length().max(ab.length()) + 1e-4;
+                let on = |e: usize| edges[e].iter().all(|x| ((v(*x) - c).length() - r).abs() < slack && (v(*x) - c).dot(n).abs() < slack);
+                // the other arc goes round the other side of the line between their ends
+                let other = v(edges[j][edges[j].len() / 2]);
+                let side = |x: glam::DVec3| ac.cross(x - p).dot(n);
+                if on(i) && on(j) && side(m) * side(other) < 0.0 {
+                    (out[i], out[j]) = (Some(j), Some(i));
+                }
+            }
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod rim_tests {
+    #[test]
+    fn the_two_halves_of_a_rim_find_each_other() {
+        let arc = |c: [f32; 3], r: f32, from: f32, to: f32| (0..=12).map(|i| { let a = (from + (to - from) * i as f32 / 12.0).to_radians(); [c[0] + r * a.cos(), c[1] + r * a.sin(), c[2]] }).collect::<Vec<_>>();
+        let (a, mut b) = (arc([5.0, 5.0, 2.0], 3.0, 0.0, 180.0), arc([5.0, 5.0, 2.0], 3.0, 180.0, 360.0));
+        // a D shape: the same ends, but one side straight; and a bulge of another radius
+        (b[0], b[12]) = (a[12], a[0]);
+        let flat: Vec<[f32; 3]> = vec![a[0], [5.0, 5.0, 2.0], a[12]];
+        let other = arc([5.0, 5.0, 9.0], 3.0, 0.0, 180.0);
+        assert_eq!(super::rims(&[&flat, &a, &other, &b]), vec![None, Some(3), None, Some(1)]);
+        let mut oval = b.clone();
+        oval[6][1] -= 1.0;
+        assert_eq!(super::rims(&[&a, &oval]), vec![None, None]);
+        assert_eq!(super::rims(&[]), vec![]);
+    }
+}

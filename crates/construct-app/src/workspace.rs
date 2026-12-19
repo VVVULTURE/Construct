@@ -166,6 +166,11 @@ pub const TOOLS: &[ToolDef] = &[
     ToolDef { key: "draw_section", label: "Section", tip: "Draw a line across a view to see the part cut there" },
     ToolDef { key: "draw_detail", label: "Detail", tip: "Circle a small part of a view to draw it larger" },
     ToolDef { key: "draw_dim", label: "Dimension", tip: "Dimension an edge, two points or two edges on the sheet" },
+    ToolDef { key: "draw_note", label: "Note", tip: "Words with a leader to an edge or corner, or standing on the sheet" },
+    ToolDef { key: "draw_frame", label: "Tolerance", tip: "A feature control frame: flatness, position, runout and the rest" },
+    ToolDef { key: "draw_datum", label: "Datum", tip: "Name an edge as a datum for tolerance frames" },
+    ToolDef { key: "draw_texture", label: "Finish", tip: "A surface texture symbol with its roughness" },
+    ToolDef { key: "draw_weld", label: "Weld", tip: "A weld symbol" },
     ToolDef { key: "export_drawing", label: "Export", tip: "Save the drawing as PDF, SVG or DXF" },
     ToolDef { key: "export_exploded", label: "Exploded", tip: "Export an exploded isometric drawing" },
     ToolDef { key: "fit", label: "Fit", tip: "Fit the model in the view (F)" },
@@ -265,7 +270,7 @@ pub fn groups(space: Space) -> Groups {
         Space::Simulation => &[("STUDIES", &["stress", "thermal", "interference"]), ("INSPECT", &["measure"])],
         Space::Manufacture => &[("ADDITIVE", &["print"]), ("MILLING", &["mill"]), ("INSPECT", &["measure"])],
         Space::Render => &[("SETUP", &["appearance", "scene"]), ("RENDER", &["capture"])],
-        Space::Drawing => &[("DRAWING VIEWS", &["draw_section", "draw_detail"]), ("DIMENSIONS", &["draw_dim"]), ("EXPORT", &["export_drawing", "export_exploded"])],
+        Space::Drawing => &[("DRAWING VIEWS", &["draw_section", "draw_detail"]), ("DIMENSIONS", &["draw_dim"]), ("SYMBOLS", &["draw_note", "draw_frame", "draw_datum", "draw_texture", "draw_weld"]), ("EXPORT", &["export_drawing", "export_exploded"])],
     }
 }
 
@@ -279,7 +284,7 @@ pub fn default_bar(space: Space) -> &'static [&'static str] {
         Space::Simulation => &["stress", "thermal", "interference", "measure"],
         Space::Manufacture => &["print", "mill", "measure"],
         Space::Render => &["appearance", "scene", "capture"],
-        Space::Drawing => &["draw_section", "draw_detail", "draw_dim", "export_drawing", "export_exploded"],
+        Space::Drawing => &["draw_section", "draw_detail", "draw_dim", "draw_note", "draw_frame", "draw_datum", "draw_texture", "draw_weld", "export_drawing", "export_exploded"],
     }
 }
 

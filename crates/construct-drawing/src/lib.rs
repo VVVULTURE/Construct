@@ -126,6 +126,12 @@ pub struct Spec {
     /// Dimensions, worked out from the model they are tied to each time.
     #[serde(skip)]
     pub dims: Vec<Dim>,
+    /// Symbols and notes, worked out from the model they are tied to each time.
+    #[serde(skip)]
+    pub marks: Vec<sheet::Mark>,
+    /// The revision table in the top right corner.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub revisions: Vec<Revision>,
     /// Views moved by hand: where their centre is on the sheet.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub placed: Vec<(ViewKind, [f64; 2])>,
@@ -158,6 +164,17 @@ pub fn unit_mm(unit: &str) -> Option<f64> {
         "ft" => 304.8,
         _ => return None,
     })
+}
+
+/// A row of the revision table.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Revision {
+    pub rev: String,
+    pub what: String,
+    #[serde(default)]
+    pub date: String,
+    #[serde(default)]
+    pub by: String,
 }
 
 /// A drawing annotation with a leader to a model point in one view.
@@ -271,6 +288,8 @@ impl Default for Spec {
             parts: Vec::new(),
             balloons: Vec::new(),
             annotations: Vec::new(),
+            marks: Vec::new(),
+            revisions: Vec::new(),
             explode: 0.0,
             sections: Vec::new(),
             details: Vec::new(),
@@ -337,6 +356,8 @@ pub struct Page {
     pub views: Vec<Placed>,
     /// Where the text of each placed dimension is.
     pub dims: Vec<sheet::DimBox>,
+    /// Where each placed symbol or note is.
+    pub marks: Vec<sheet::DimBox>,
 }
 
 fn circle(c: DVec2, r: f64, a0: f64, a1: f64, n: usize) -> Vec<DVec2> {
@@ -413,6 +434,13 @@ pub fn characteristic_symbol(ch: Characteristic, c: DVec2, h: f64) -> Vec<Item> 
 }
 
 /// Draws an annotation with its leader from the model point `at` to `to`.
+/// Lines of a note standing on `at`, the last one lowest.
+fn note_lines(items: &mut Vec<Item>, at: DVec2, text: &str) {
+    for (i, l) in text.lines().rev().enumerate() {
+        items.push(Item::Text { at: at + DVec2::new(0.0, i as f64 * 5.0), height: 3.5, text: l.into(), anchor: Anchor::Start });
+    }
+}
+
 fn annotate(items: &mut Vec<Item>, at: DVec2, to: DVec2, kind: &AnnotationKind) {
     const TH: f64 = 3.5; // text height
     const CW: f64 = TH * 0.6; // about a character's width
@@ -427,7 +455,8 @@ fn annotate(items: &mut Vec<Item>, at: DVec2, to: DVec2, kind: &AnnotationKind) 
             let mut widths = vec![hgt, tol_w];
             widths.extend(datums.iter().map(|d| (d.chars().count() as f64 * CW + 3.0).max(hgt)));
             let total: f64 = widths.iter().sum();
-            let lo = DVec2::new(to.x, to.y - hgt / 2.0);
+            // on whichever side of the leader keeps it clear of the frame
+            let lo = DVec2::new(if to.x < at.x { to.x - total } else { to.x }, to.y - hgt / 2.0);
             items.push(rect(lo, lo + DVec2::new(total, hgt)));
             let mut x = lo.x;
             for w in &widths[..widths.len() - 1] {
@@ -447,7 +476,7 @@ fn annotate(items: &mut Vec<Item>, at: DVec2, to: DVec2, kind: &AnnotationKind) 
                 items.push(text(DVec2::new(x + w / 2.0, ty), d.clone(), Anchor::Middle));
                 x += w;
             }
-            // leader from the frame's left end to the feature
+            // leader from the frame's near end to the feature
             items.push(thin(vec![DVec2::new(to.x, to.y), at]));
             arrowhead(items, at, to);
         }
@@ -511,9 +540,10 @@ fn annotate(items: &mut Vec<Item>, at: DVec2, to: DVec2, kind: &AnnotationKind) 
         AnnotationKind::Note { text: t } => {
             items.push(thin(vec![to, at]));
             arrowhead(items, at, to);
-            let w = t.chars().count() as f64 * CW;
-            items.push(thin(vec![to, to + DVec2::new(w + 2.0, 0.0)]));
-            items.push(text(to + DVec2::new(1.0, 1.0), t.clone(), Anchor::Start));
+            let w = t.lines().map(|l| l.chars().count()).max().unwrap_or(0) as f64 * CW + 2.0;
+            let x = if to.x < at.x { to.x - w } else { to.x };
+            items.push(thin(vec![DVec2::new(x, to.y), DVec2::new(x + w, to.y)]));
+            note_lines(items, DVec2::new(x + 1.0, to.y + 1.0), t);
         }
     }
 }
@@ -551,6 +581,7 @@ const TITLE_W: f64 = 170.0;
 const GAP: f64 = 25.0;
 /// Height of a row of the parts list.
 const ROW: f64 = 6.0;
+const REV_W: f64 = 140.0;
 
 /// Lays out views (model-space curves, mm) on the sheet.
 pub fn layout(views: &[(ViewKind, Vec<ViewCurve>)], spec: &Spec) -> Result<Page, String> {
@@ -584,6 +615,34 @@ fn frame(spec: &Spec, k: f64) -> Vec<Item> {
         Projection::ThirdAngle => "3RD ANGLE",
         Projection::FirstAngle => "1ST ANGLE",
     }));
+    // revisions: a table hanging from the top right corner, newest lowest
+    if !spec.revisions.is_empty() {
+        let widths = [12.0, 80.0, 26.0, 22.0];
+        let (x0, x1, top) = (size.x - MARGIN - REV_W, size.x - MARGIN, size.y - MARGIN);
+        let rows = spec.revisions.len() + 1;
+        let low = top - ROW * rows as f64;
+        items.push(rect(DVec2::new(x0, low), DVec2::new(x1, top), Pen::Frame));
+        for i in 1..rows {
+            let y = top - ROW * i as f64;
+            items.push(Item::Line { pts: vec![DVec2::new(x0, y), DVec2::new(x1, y)], pen: Pen::Thin });
+        }
+        let mut x = x0;
+        for (c, w) in widths.into_iter().enumerate() {
+            if c > 0 {
+                items.push(Item::Line { pts: vec![DVec2::new(x, low), DVec2::new(x, top)], pen: Pen::Thin });
+            }
+            for r in 0..rows {
+                let t = match r.checked_sub(1).map(|i| &spec.revisions[i]) {
+                    None => ["REV", "DESCRIPTION", "DATE", "BY"][c],
+                    Some(v) => [&v.rev, &v.what, &v.date, &v.by][c],
+                };
+                let max = ((w - 3.0) / (3.0 * 0.6)) as usize;
+                let t = if t.chars().count() > max { t.chars().take(max.saturating_sub(1)).collect::<String>() + "…" } else { t.to_string() };
+                items.push(Item::Text { at: DVec2::new(x + 1.5, top - ROW * (r + 1) as f64 + 1.8), height: 3.0, text: t, anchor: Anchor::Start });
+            }
+            x += w;
+        }
+    }
     // the parts list: a table above the title block, header at the bottom, items reading up
     if !spec.parts.is_empty() {
         let widths = [14.0, 62.0, 50.0, 14.0, 30.0];

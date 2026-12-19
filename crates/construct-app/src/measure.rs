@@ -280,6 +280,7 @@ impl App {
     /// For scripted checks.
     pub(super) fn measure_report(&self) {
         println!("measured: {:?}", self.measure_rows());
+        println!("selected: {:?}", self.sel.iter().map(|s| match s { Sel::Face { name, .. } | Sel::Edge { name, .. } => name.clone(), o => format!("{o:?}") }).collect::<Vec<_>>());
     }
 }
 

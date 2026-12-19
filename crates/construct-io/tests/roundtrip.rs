@@ -359,10 +359,20 @@ fn drawing_of_a_holed_box_has_true_size_views_and_hidden_hole() {
 
 /// A 60 × 40 × 20 block with a Ø10 hole down its middle and a separate plate behind it:
 /// sections, a detail, and dimensions that follow the model.
+fn d_front(d: &construct_model::drawing::Drawing) -> EdgeRef {
+    let construct_model::drawing::DimKind::Between { a, .. } = &d.dims[3].kind else { panic!() };
+    a.clone()
+}
+
+fn d_hole(d: &construct_model::drawing::Drawing) -> construct_model::drawing::PointRef {
+    let construct_model::drawing::DimKind::Linear { b, .. } = &d.dims[2].kind else { panic!() };
+    b.clone()
+}
+
 #[test]
 fn a_saved_drawing_cuts_enlarges_and_follows_the_model() {
-    use construct_drawing::{DetailDef, DimDir, Item, SectionDef, ViewKind};
-    use construct_model::drawing::{DimKind, Drawing, DrawingDim, PointRef};
+    use construct_drawing::{AnnotationKind, DetailDef, DimDir, Item, SectionDef, ViewKind};
+    use construct_model::drawing::{DimKind, Drawing, DrawingDim, DrawingNote, NoteAt, PointRef};
     let mut doc = Document::new("drawn");
     let mut h = History::new();
     h.apply(&mut doc, &Command::SetParam { name: "w".into(), expr: "60 mm".into(), comment: String::new() }).unwrap();
@@ -411,6 +421,14 @@ fn a_saved_drawing_cuts_enlarges_and_follows_the_model() {
         dim(ViewKind::Top, DimKind::Linear { a: left, b: PointRef::Centre(hole), dir: DimDir::Horizontal }),
         dim(ViewKind::Top, DimKind::Between { a: front, b: back }),
     ];
+    // a note half way along the front edge, a datum on the hole, a loose note
+    let note = |t: &str| AnnotationKind::Note { text: t.into() };
+    d.notes = vec![
+        DrawingNote { at: NoteAt::Edge(ViewKind::Front, d_front(&d), 0.5), offset: [10.0, -10.0], kind: note("HALF WAY") },
+        DrawingNote { at: NoteAt::Point(ViewKind::Top, d_hole(&d)), offset: [20.0, 20.0], kind: AnnotationKind::Datum { letter: "A".into() } },
+        DrawingNote { at: NoteAt::Sheet, offset: [200.0, 60.0], kind: note("DEBURR ALL EDGES") },
+    ];
+    assert_eq!(construct_model::drawing::next_datum(&d), 'B');
     let texts = |p: &construct_drawing::Page| p.items.iter().filter_map(|i| if let Item::Text { text, .. } = i { Some(text.clone()) } else { None }).collect::<Vec<_>>();
     let (page, faults) = drawn.page(&d).unwrap();
     let t = texts(&page);
@@ -431,13 +449,18 @@ fn a_saved_drawing_cuts_enlarges_and_follows_the_model() {
     let drawn = construct_io::drawing::draw(&mut e, &scene, &doc, &d, &mut Default::default()).unwrap();
     let (page, faults) = drawn.page(&d).unwrap();
     assert!(faults.is_empty() && texts(&page).contains(&"75".to_string()), "{faults:?} {:?}", texts(&page));
+    // the note is still half way along the longer edge
+    let front = page.views.iter().find(|v| v.kind == ViewKind::Front).unwrap();
+    assert!(page.marks[0].anchor.distance(front.at + glam::DVec2::new(37.5 * front.scale, 0.0)) < 1e-9, "{:?} {front:?}", page.marks[0]);
+    assert!(texts(&page).contains(&"DEBURR ALL EDGES".to_string()));
     // without the hole its dimensions are left out and named; the others stay
     let cyl = doc.features[1].id;
     h.apply(&mut doc, &Command::DeleteFeatures { ids: vec![cyl], cascade: false }).unwrap();
     let scene = e.recompute(&doc);
     let drawn = construct_io::drawing::draw(&mut e, &scene, &doc, &d, &mut Default::default()).unwrap();
     let (_, faults) = drawn.page(&d).unwrap();
-    assert_eq!(faults.iter().map(|f| f.0).collect::<Vec<_>>(), vec![1, 2], "{faults:?}");
+    use construct_drawing::sheet::Part;
+    assert_eq!(faults.iter().map(|f| f.0).collect::<Vec<_>>(), vec![Part::Dim(1), Part::Dim(2), Part::Mark(1)], "{faults:?}");
     // a line past the part is an error, and two things with one letter are refused
     d.spec.sections[0].line = [[0.0, 90.0], [60.0, 90.0]];
     assert!(construct_io::drawing::draw(&mut e, &scene, &doc, &d, &mut Default::default()).unwrap_err().contains("does not cross"));

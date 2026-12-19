@@ -3,9 +3,10 @@
 //! only what it sent back.
 
 use super::*;
-use construct_drawing::{Anchor, DetailDef, DimDir, Item, Page, Pen, Placed, Projection, SectionDef, SheetSize, ViewKind, sheet};
+use construct_drawing::sheet::Part;
+use construct_drawing::{AnnotationKind, Anchor, Characteristic, MaterialCondition, Removal, Revision, WeldKind, DetailDef, DimDir, Item, Page, Pen, Placed, Projection, SectionDef, SheetSize, ViewKind, sheet};
 use construct_io::drawing::{Cache, Drawn};
-use construct_model::drawing::{DimKind, Drawing, DrawingDim, PointRef, next_letter};
+use construct_model::drawing::{DimKind, Drawing, DrawingDim, DrawingNote, NoteAt, PointRef, next_datum, next_letter};
 use std::sync::mpsc;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -13,7 +14,56 @@ enum SheetTool {
     Dim,
     Section,
     Detail,
+    Note,
+    Frame,
+    Datum,
+    Texture,
+    Weld,
 }
+
+impl SheetTool {
+    fn of(key: &str) -> SheetTool {
+        match key {
+            "draw_section" => SheetTool::Section,
+            "draw_detail" => SheetTool::Detail,
+            "draw_note" => SheetTool::Note,
+            "draw_frame" => SheetTool::Frame,
+            "draw_datum" => SheetTool::Datum,
+            "draw_texture" => SheetTool::Texture,
+            "draw_weld" => SheetTool::Weld,
+            _ => SheetTool::Dim,
+        }
+    }
+
+    /// What a symbol tool places, to be filled in afterwards.
+    fn symbol(self, d: &Drawing) -> Option<AnnotationKind> {
+        Some(match self {
+            SheetTool::Note => AnnotationKind::Note { text: "NOTE".into() },
+            SheetTool::Frame => AnnotationKind::FeatureControl { characteristic: Characteristic::Position, tolerance: "0.1".into(), diameter: false, condition: None, datums: vec![] },
+            SheetTool::Datum => AnnotationKind::Datum { letter: next_datum(d).to_string() },
+            SheetTool::Texture => AnnotationKind::SurfaceTexture { roughness: "Ra 3.2".into(), removal: Removal::Required },
+            SheetTool::Weld => AnnotationKind::Weld { kind: WeldKind::Fillet, size: "3".into(), arrow_side: true, other_side: false, all_around: false },
+            SheetTool::Dim | SheetTool::Section | SheetTool::Detail => return None,
+        })
+    }
+}
+
+const SHAPES: [(Characteristic, &str); 14] = [
+    (Characteristic::Straightness, "Straightness"),
+    (Characteristic::Flatness, "Flatness"),
+    (Characteristic::Circularity, "Circularity"),
+    (Characteristic::Cylindricity, "Cylindricity"),
+    (Characteristic::ProfileOfLine, "Profile of a line"),
+    (Characteristic::ProfileOfSurface, "Profile of a surface"),
+    (Characteristic::Angularity, "Angularity"),
+    (Characteristic::Perpendicularity, "Perpendicularity"),
+    (Characteristic::Parallelism, "Parallelism"),
+    (Characteristic::Position, "Position"),
+    (Characteristic::Concentricity, "Concentricity"),
+    (Characteristic::Symmetry, "Symmetry"),
+    (Characteristic::CircularRunout, "Circular runout"),
+    (Characteristic::TotalRunout, "Total runout"),
+];
 
 /// Something on a view a dimension can start from.
 #[derive(Debug, Clone, PartialEq)]
@@ -27,6 +77,7 @@ enum Pick {
 enum Grab {
     View(ViewKind, DVec2),
     Dim(usize, DVec2),
+    Mark(usize, DVec2),
 }
 
 struct Ask {
@@ -51,7 +102,7 @@ pub(crate) struct SheetUi {
     drawn: Option<Arc<Drawn>>,
     error: Option<String>,
     /// The sheet as laid out, for this drawing and answer.
-    page: Option<(Drawing, u64, Result<(Page, Vec<(usize, String)>), String>)>,
+    page: Option<(Drawing, u64, Result<(Page, Vec<(Part, String)>), String>)>,
     /// Sheet point at the middle of the canvas, and points per sheet mm.
     centre: DVec2,
     zoom: f64,
@@ -64,7 +115,11 @@ pub(crate) struct SheetUi {
     grab: Option<Grab>,
     /// Changes not yet in the document (a drag or a text field still being used).
     draft: Option<Drawing>,
-    sel: Option<usize>,
+    sel: Option<Part>,
+    /// What the symbol being placed points at.
+    mark: Option<NoteAt>,
+    /// Put the keyboard in the new symbol's first field.
+    focus: bool,
 }
 
 impl SheetUi {
@@ -76,6 +131,7 @@ impl SheetUi {
         self.view = None;
         self.picks.clear();
         self.from = None;
+        self.mark = None;
     }
 }
 
@@ -212,6 +268,24 @@ fn snap(drawn: &Drawn, d: &Drawing, v: &Placed, at: DVec2, reach: f64, edges: bo
     best.map(|b| b.2)
 }
 
+/// How far along an edge (0 to 1) the pointer is on a view.
+fn part_way(drawn: &Drawn, d: &Drawing, v: &Placed, edge: usize, at: DVec2) -> f64 {
+    let Ok(ax) = sheet::axes(&d.spec, v.kind) else { return 0.5 };
+    let line = &drawn.edges[edge].line;
+    let (mut best, mut gone, mut found) = (f64::MAX, 0.0, 0.0);
+    for w in line.windows(2) {
+        let (p, q) = (v.to_sheet(ax.project(w[0])), v.to_sheet(ax.project(w[1])));
+        let t = ((at - p).dot(q - p) / (q - p).length_squared().max(1e-18)).clamp(0.0, 1.0);
+        let l = w[0].distance(w[1]);
+        let dist = (p + (q - p) * t).distance(at);
+        if dist < best {
+            (best, found) = (dist, gone + l * t);
+        }
+        gone += l;
+    }
+    if gone > 0.0 { (found / gone).clamp(0.0, 1.0) } else { 0.5 }
+}
+
 impl App {
     /// The drawing on screen: the saved one with the change being made, or a first sheet that
     /// is saved once something on it is changed.
@@ -253,32 +327,31 @@ impl App {
         self.set_space(Space::Drawing);
         self.sheet.drop_tool();
         self.sheet.sel = None;
-        self.sheet.tool = match k {
-            "draw_section" => Some(SheetTool::Section),
-            "draw_detail" => Some(SheetTool::Detail),
-            _ => Some(SheetTool::Dim),
-        };
+        self.sheet.tool = Some(SheetTool::of(k));
     }
 
     /// Keys on the sheet; true when it was one of its own.
     pub(super) fn sheet_key(&mut self, k: egui::Key) -> bool {
         match k {
             egui::Key::Escape => {
-                if self.sheet.picks.is_empty() && self.sheet.from.is_none() {
+                if self.sheet.picks.is_empty() && self.sheet.from.is_none() && self.sheet.mark.is_none() {
                     self.sheet.tool = None;
                     self.sheet.sel = None;
                 }
                 self.sheet.picks.clear();
                 self.sheet.from = None;
+                self.sheet.mark = None;
                 self.sheet.view = None;
             }
             egui::Key::Delete => {
                 let Some(i) = self.sheet.sel.take() else { return false };
                 let mut d = self.current_drawing();
-                if i < d.dims.len() {
-                    d.dims.remove(i);
-                    self.store_drawing(d);
+                match i {
+                    Part::Dim(i) if i < d.dims.len() => drop(d.dims.remove(i)),
+                    Part::Mark(i) if i < d.notes.len() => drop(d.notes.remove(i)),
+                    _ => return true,
                 }
+                self.store_drawing(d);
             }
             egui::Key::F => self.sheet.fitted = None,
             egui::Key::D => self.sheet_tool("draw_dim"),
@@ -439,7 +512,7 @@ impl App {
                             }
                             (None, Some(Ok((x, _)))) => {
                                 d.dims.push(x);
-                                self.sheet.sel = Some(d.dims.len() - 1);
+                                self.sheet.sel = Some(Part::Dim(d.dims.len() - 1));
                                 self.sheet.picks.clear();
                                 self.sheet.view = None;
                                 self.store_drawing(d.clone());
@@ -456,6 +529,50 @@ impl App {
                         }
                         .into(),
                     ));
+                }
+                Some(tool) if tool.symbol(&d).is_some() => {
+                    let Some(kind) = tool.symbol(&d) else { return };
+                    let mut done = None;
+                    if let Some(at) = self.sheet.mark.clone() {
+                        let tip = drawn.note_point(&at).ok().flatten().and_then(|(k, p)| {
+                            let v = page.views.iter().find(|v| v.kind == k)?;
+                            Some(v.to_sheet(sheet::axes(&d.spec, k).ok()?.project(p)))
+                        });
+                        match tip {
+                            Some(tip) => {
+                                if let Ok((items, _)) = sheet::mark(Some(tip), 0, c - tip, &kind) {
+                                    self.sheet_items(&painter, &items, blue);
+                                }
+                                if click && tip.distance(c) > 1.0 {
+                                    done = Some(DrawingNote { at, offset: (c - tip).to_array(), kind });
+                                }
+                            }
+                            None => self.sheet.mark = None,
+                        }
+                        status = Some("Click where it goes".into());
+                    } else {
+                        let v = over(c);
+                        let found = v.and_then(|v| snap(drawn, &d, &v, c, reach, true));
+                        if let (Some(p), Some(v)) = (&found, v) {
+                            self.sheet_pick(&painter, drawn, &d, &v, p, orange);
+                            if click {
+                                self.sheet.mark = Some(match p {
+                                    Pick::Point(r, _) => NoteAt::Point(v.kind, r.clone()),
+                                    Pick::Edge(i, e) => NoteAt::Edge(v.kind, e.clone(), part_way(drawn, &d, &v, *i, c)),
+                                });
+                            }
+                        } else if click && tool == SheetTool::Note && c.cmpge(DVec2::ZERO).all() && c.cmple(size).all() {
+                            done = Some(DrawingNote { at: NoteAt::Sheet, offset: c.to_array(), kind });
+                        }
+                        status = Some(if tool == SheetTool::Note { "Click the edge or corner it is about, or an empty place on the sheet" } else { "Click the edge or corner it belongs to" }.into());
+                    }
+                    if let Some(n) = done {
+                        d.notes.push(n);
+                        self.sheet.drop_tool();
+                        self.sheet.sel = Some(Part::Mark(d.notes.len() - 1));
+                        self.sheet.focus = true;
+                        self.store_drawing(d.clone());
+                    }
                 }
                 Some(tool) => {
                     let fits = |k: ViewKind| match tool {
@@ -516,25 +633,36 @@ impl App {
                 }
                 None => {
                     // dimensions and views are dragged where they should go
-                    let on_text = |p: DVec2| page.dims.iter().find(|b| (p - b.centre).abs().cmple(b.half + 1.0).all());
+                    let inside = |b: &&sheet::DimBox, p: DVec2| (p - b.centre).abs().cmple(b.half + 1.0).all();
+                    let on_text = |p: DVec2| page.marks.iter().find(|b| inside(b, p)).map(|b| (Part::Mark(b.id), b)).or_else(|| page.dims.iter().find(|b| inside(b, p)).map(|b| (Part::Dim(b.id), b)));
                     if resp.drag_started_by(egui::PointerButton::Primary) {
-                        let start = resp.interact_pointer_pos().map(|p| to_sheet(&self.sheet, p - delta)).unwrap_or(c);
+                        // where the button went down, not where the pointer was once it counted as a drag
+                        let start = ui.input(|i| i.pointer.press_origin()).map(|p| to_sheet(&self.sheet, p)).unwrap_or(c);
                         self.sheet.grab = match (on_text(start), over(start)) {
-                            (Some(b), _) => {
-                                self.sheet.sel = Some(b.id);
-                                Some(Grab::Dim(b.id, b.centre - start - b.anchor))
+                            (Some((part, b)), _) => {
+                                self.sheet.sel = Some(part);
+                                match part {
+                                    Part::Dim(i) => Some(Grab::Dim(i, b.centre - start - b.anchor)),
+                                    Part::Mark(i) => d.notes.get(i).map(|n| Grab::Mark(i, DVec2::from(n.offset) - start)),
+                                }
                             }
                             (None, Some(v)) => Some(Grab::View(v.kind, v.centre() - start)),
                             _ => None,
                         };
                     }
                     if click {
-                        self.sheet.sel = on_text(c).map(|b| b.id);
+                        self.sheet.sel = on_text(c).map(|b| b.0);
                     }
                     match self.sheet.grab {
                         Some(Grab::Dim(i, off)) if resp.dragged() => {
                             // a dimension whose place did not resolve has no anchor and is not here
                             if let Some(x) = d.dims.get_mut(i) {
+                                x.offset = (c + off).to_array();
+                                self.sheet.draft = Some(d.clone());
+                            }
+                        }
+                        Some(Grab::Mark(i, off)) if resp.dragged() => {
+                            if let Some(x) = d.notes.get_mut(i) {
                                 x.offset = (c + off).to_array();
                                 self.sheet.draft = Some(d.clone());
                             }
@@ -549,7 +677,7 @@ impl App {
                         }
                         _ => {}
                     }
-                    if let Some(b) = on_text(c) {
+                    if let Some((_, b)) = on_text(c) {
                         self.sheet_box(&painter, b.centre - b.half, b.centre + b.half, orange);
                         ui.ctx().set_cursor_icon(egui::CursorIcon::Grab);
                     } else if let Some(v) = over(c) {
@@ -558,7 +686,12 @@ impl App {
                     }
                 }
             }
-            if let Some(b) = self.sheet.sel.and_then(|i| page.dims.iter().find(|b| b.id == i)) {
+            let chosen = match self.sheet.sel {
+                Some(Part::Dim(i)) => page.dims.iter().find(|b| b.id == i),
+                Some(Part::Mark(i)) => page.marks.iter().find(|b| b.id == i),
+                None => None,
+            };
+            if let Some(b) = chosen {
                 self.sheet_box(&painter, b.centre - b.half, b.centre + b.half, blue);
             }
         }
@@ -601,8 +734,11 @@ impl App {
             }
             Pick::Edge(i, _) => {
                 let Ok(ax) = sheet::axes(&d.spec, v.kind) else { return };
-                let pts = drawn.edges[*i].line.iter().map(|p| self.sheet_point(v.to_sheet(ax.project(*p)))).collect();
-                painter.add(egui::Shape::line(pts, egui::Stroke::new(3.0, c)));
+                let e = &drawn.edges[*i];
+                for o in std::iter::once(e).chain(drawn.rim(e)) {
+                    let pts = o.line.iter().map(|p| self.sheet_point(v.to_sheet(ax.project(*p)))).collect();
+                    painter.add(egui::Shape::line(pts, egui::Stroke::new(3.0, c)));
+                }
             }
         }
     }
@@ -675,6 +811,11 @@ impl App {
         ui.label(RichText::new("ADD TO THE SHEET").small().weak());
         ui.horizontal_wrapped(|ui| {
             for (k, t, l, tip) in [
+                ("draw_note", SheetTool::Note, "Note", "words with a leader to an edge or corner, or standing on the sheet"),
+                ("draw_frame", SheetTool::Frame, "Tolerance", "a feature control frame on an edge or corner"),
+                ("draw_datum", SheetTool::Datum, "Datum", "name an edge as a datum"),
+                ("draw_texture", SheetTool::Texture, "Finish", "a surface texture symbol"),
+                ("draw_weld", SheetTool::Weld, "Weld", "a weld symbol"),
                 ("draw_dim", SheetTool::Dim, "Dimension (D)", "click an edge, two points, or two edges, then where it goes"),
                 ("draw_section", SheetTool::Section, "Section view", "draw a line across the front, top or right view to see the inside"),
                 ("draw_detail", SheetTool::Detail, "Detail view", "circle a small part to draw it larger"),
@@ -686,7 +827,7 @@ impl App {
                 }
             }
         });
-        ui.label(RichText::new("Drag a view or a dimension to move it.").small().weak());
+        ui.label(RichText::new("Drag a view, dimension or symbol to move it.").small().weak());
         ui.separator();
 
         let s = &mut d.spec;
@@ -794,11 +935,142 @@ impl App {
                 s.details.retain(|x| !dead.contains(&ViewKind::Detail(x.name)));
                 s.placed.retain(|p| !dead.contains(&p.0));
                 d.dims.retain(|x| !dead.contains(&x.view));
+                d.notes.retain(|x| x.at.view().is_none_or(|v| !dead.contains(&v)));
                 self.sheet.sel = None;
             }
         }
 
-        if let Some(i) = self.sheet.sel.filter(|i| *i < d.dims.len()) {
+        let head = egui::CollapsingHeader::new(format!("Revisions ({})", d.spec.revisions.len())).id_salt("sheet-revisions").show(ui, |ui| {
+            let mut drop = None;
+            for (i, r) in d.spec.revisions.iter_mut().enumerate() {
+                ui.horizontal(|ui| {
+                    ui.add(egui::TextEdit::singleline(&mut r.rev).desired_width(22.0));
+                    marks.push((format!("sheet-rev{i}"), ui.add(egui::TextEdit::singleline(&mut r.what).desired_width(160.0).hint_text("what changed")).rect));
+                    if ui.button("×").on_hover_text("delete").clicked() {
+                        drop = Some(i);
+                    }
+                });
+                ui.horizontal(|ui| {
+                    ui.add_space(30.0);
+                    ui.add(egui::TextEdit::singleline(&mut r.date).desired_width(95.0).hint_text("date"));
+                    ui.add(egui::TextEdit::singleline(&mut r.by).desired_width(60.0).hint_text("by"));
+                });
+            }
+            if let Some(i) = drop {
+                d.spec.revisions.remove(i);
+            }
+            let r = ui.button("Add revision").on_hover_text("a row in the table at the top right of the sheet");
+            marks.push(("sheet-revision".into(), r.rect));
+            if r.clicked() {
+                let last = d.spec.revisions.last().and_then(|r| r.rev.chars().next());
+                // the next letter, I, O and Q left out; numbers count on
+                let rev = match last {
+                    None => "A".to_string(),
+                    Some(c) if c.is_ascii_digit() => d.spec.revisions.last().and_then(|r| r.rev.parse::<u32>().ok()).map(|n| (n + 1).to_string()).unwrap_or_default(),
+                    Some(c) => ('A'..='Z').filter(|x| !"IOQ".contains(*x)).find(|x| *x > c.to_ascii_uppercase()).map(String::from).unwrap_or_default(),
+                };
+                let date = chrono::Local::now().format("%Y-%m-%d").to_string();
+                d.spec.revisions.push(Revision { rev, what: String::new(), date, by: d.spec.drawn_by.clone() });
+            }
+        });
+        marks.push(("sheet-revisions".into(), head.header_response.rect));
+
+        if let Some(Part::Mark(i)) = self.sheet.sel.filter(|p| matches!(p, Part::Mark(i) if *i < d.notes.len())) {
+            ui.separator();
+            ui.label(RichText::new("SELECTED SYMBOL").small().weak());
+            let focus = std::mem::take(&mut self.sheet.focus);
+            let first = |marks: &mut Vec<(String, egui::Rect)>, r: egui::Response| {
+                marks.push(("sheet-symbol".into(), r.rect));
+                if focus {
+                    r.request_focus();
+                }
+            };
+            let row = |ui: &mut egui::Ui, l: &str, add: &mut dyn FnMut(&mut egui::Ui)| {
+                // wrapped: a row wider than the panel would widen it and shift the sheet
+                ui.horizontal_wrapped(|ui| {
+                    ui.add_sized([70.0, 18.0], egui::Label::new(l));
+                    add(ui);
+                });
+            };
+            match &mut d.notes[i].kind {
+                AnnotationKind::Note { text } => {
+                    let r = ui.add(egui::TextEdit::multiline(text).desired_rows(3).desired_width(200.0));
+                    first(&mut marks, r);
+                }
+                AnnotationKind::FeatureControl { characteristic, tolerance, diameter, condition, datums } => {
+                    row(ui, "Controls", &mut |ui| {
+                        let name = SHAPES.iter().find(|x| x.0 == *characteristic).map_or("", |x| x.1);
+                        egui::ComboBox::from_id_salt("frame-kind").selected_text(name).show_ui(ui, |ui| {
+                            for (k, l) in SHAPES {
+                                ui.selectable_value(characteristic, k, l);
+                            }
+                        });
+                    });
+                    row(ui, "Tolerance", &mut |ui| {
+                        ui.checkbox(diameter, "Ø").on_hover_text("a round zone");
+                        let r = ui.add(egui::TextEdit::singleline(tolerance).desired_width(60.0));
+                        first(&mut marks, r);
+                    });
+                    row(ui, "Condition", &mut |ui| {
+                        ui.selectable_value(condition, None, "None");
+                        ui.selectable_value(condition, Some(MaterialCondition::Mmc), "MMC").on_hover_text("at maximum material");
+                        ui.selectable_value(condition, Some(MaterialCondition::Lmc), "LMC").on_hover_text("at least material");
+                    });
+                    row(ui, "Datums", &mut |ui| {
+                        let mut three: [String; 3] = std::array::from_fn(|k| datums.get(k).cloned().unwrap_or_default());
+                        let mut changed = false;
+                        for (k, t) in three.iter_mut().enumerate() {
+                            let r = ui.add(egui::TextEdit::singleline(t).desired_width(24.0));
+                            marks.push((format!("sheet-datum{k}"), r.rect));
+                            changed |= r.changed();
+                        }
+                        if changed {
+                            *datums = three.into_iter().map(|t| t.trim().to_string()).filter(|t| !t.is_empty()).collect();
+                        }
+                    });
+                }
+                AnnotationKind::Datum { letter } => row(ui, "Letter", &mut |ui| {
+                    let r = ui.add(egui::TextEdit::singleline(letter).desired_width(30.0));
+                    first(&mut marks, r);
+                }),
+                AnnotationKind::SurfaceTexture { roughness, removal } => {
+                    row(ui, "Roughness", &mut |ui| {
+                        let r = ui.add(egui::TextEdit::singleline(roughness).desired_width(80.0));
+                        first(&mut marks, r);
+                    });
+                    row(ui, "Machining", &mut |ui| {
+                        for (k, l) in [(Removal::Any, "Any"), (Removal::Required, "Required"), (Removal::Prohibited, "Not allowed")] {
+                            ui.selectable_value(removal, k, l);
+                        }
+                    });
+                }
+                AnnotationKind::Weld { kind, size, arrow_side, other_side, all_around } => {
+                    row(ui, "Weld", &mut |ui| {
+                        let names = [(WeldKind::Fillet, "Fillet"), (WeldKind::SquareGroove, "Square groove"), (WeldKind::VGroove, "V groove"), (WeldKind::BevelGroove, "Bevel groove")];
+                        egui::ComboBox::from_id_salt("weld-kind").selected_text(names.iter().find(|n| n.0 == *kind).map_or("", |n| n.1)).show_ui(ui, |ui| {
+                            for (k, l) in names {
+                                ui.selectable_value(kind, k, l);
+                            }
+                        });
+                    });
+                    row(ui, "Size", &mut |ui| {
+                        let r = ui.add(egui::TextEdit::singleline(size).desired_width(60.0));
+                        first(&mut marks, r);
+                    });
+                    ui.horizontal_wrapped(|ui| {
+                        ui.checkbox(arrow_side, "Arrow side");
+                        ui.checkbox(other_side, "Other side");
+                        ui.checkbox(all_around, "All round");
+                    });
+                }
+            }
+            if ui.button("Delete symbol").clicked() {
+                d.notes.remove(i);
+                self.sheet.sel = None;
+            }
+        }
+
+        if let Some(Part::Dim(i)) = self.sheet.sel.filter(|p| matches!(p, Part::Dim(i) if *i < d.dims.len())) {
             ui.separator();
             ui.label(RichText::new("SELECTED DIMENSION").small().weak());
             let x = &mut d.dims[i];
@@ -835,9 +1107,13 @@ impl App {
         };
         if !faults.is_empty() {
             ui.separator();
-            ui.colored_label(Color32::from_rgb(240, 200, 90), format!("{} dimension{} left off the sheet:", faults.len(), if faults.len() == 1 { "" } else { "s" }));
-            for (_, why) in &faults {
-                ui.label(format!("• {why}"));
+            ui.colored_label(Color32::from_rgb(240, 200, 90), "Left off the sheet:");
+            for (what, why) in &faults {
+                let (n, i) = match what {
+                    Part::Dim(i) => ("Dimension", i),
+                    Part::Mark(i) => ("Symbol", i),
+                };
+                ui.label(format!("• {n} {}: {why}", i + 1));
             }
             let r = ui.button("Delete these");
             marks.push(("sheet-faults".into(), r.rect));
@@ -845,7 +1121,12 @@ impl App {
                 let mut i = 0;
                 d.dims.retain(|_| {
                     i += 1;
-                    !faults.iter().any(|f| f.0 == i - 1)
+                    !faults.iter().any(|f| f.0 == Part::Dim(i - 1))
+                });
+                let mut i = 0;
+                d.notes.retain(|_| {
+                    i += 1;
+                    !faults.iter().any(|f| f.0 == Part::Mark(i - 1))
                 });
                 self.sheet.sel = None;
             }
@@ -860,7 +1141,7 @@ impl App {
             self.sheet.draft = Some(d);
         }
         if let Some(k) = tool {
-            if self.sheet.tool.is_some() && self.sheet.tool == Some(match k { "draw_dim" => SheetTool::Dim, "draw_section" => SheetTool::Section, _ => SheetTool::Detail }) {
+            if self.sheet.tool == Some(SheetTool::of(k)) {
                 self.sheet.drop_tool();
             } else {
                 self.sheet_tool(k);
@@ -909,7 +1190,7 @@ impl App {
         let page = construct_io::drawing::draw(&mut engine, &scene, &self.doc, &d, &mut Cache::new()).and_then(|x| x.page(&d));
         match page.and_then(|(page, faults)| Ok((construct_io::drawing_bytes(&page, &p)?, faults.len()))) {
             Ok((bytes, lost)) => match std::fs::write(&p, bytes) {
-                Ok(()) if lost > 0 => self.error(format!("Drawing written to {}, without {lost} dimension(s) whose edges are gone", p.display())),
+                Ok(()) if lost > 0 => self.error(format!("Drawing written to {}, without {lost} dimension(s) or symbol(s) whose edges are gone", p.display())),
                 Ok(()) => self.info(format!("Drawing written to {}", p.display())),
                 Err(e) => self.error(format!("{}: {e}", p.display())),
             },
@@ -924,7 +1205,7 @@ impl App {
             Some((_, _, Err(e))) => (vec![format!("error {e}")], vec![]),
             None => (vec![], vec![]),
         };
-        println!("sheet: {} drawings, views {dims:?} faults {faults:?} error {:?}", self.doc.drawings.len(), self.sheet.error);
+        println!("sheet: canvas {:.0} wide, {} drawings, views {dims:?} faults {faults:?} error {:?}", self.viewport_rect.width(), self.doc.drawings.len(), self.sheet.error);
         for d in &self.doc.drawings {
             println!("drawing: {}", serde_json::to_string(d).unwrap_or_default());
         }

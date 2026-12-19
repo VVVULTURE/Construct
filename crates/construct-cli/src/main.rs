@@ -225,8 +225,9 @@ fn main() -> ExitCode {
                     None => doc.drawings.first().ok_or("the design has no saved drawings")?,
                 };
                 let (page, faults) = construct_io::drawing::draw(&mut e, &scene, &doc, d, &mut Default::default())?.page(d)?;
-                for (i, why) in &faults {
-                    eprintln!("dimension {} left out: {why}", i + 1);
+                for (what, why) in &faults {
+                    let (n, i) = match what { construct_drawing::sheet::Part::Dim(i) => ("dimension", i), construct_drawing::sheet::Part::Mark(i) => ("symbol", i) };
+                    eprintln!("{n} {} left out: {why}", i + 1);
                 }
                 let bytes = construct_io::drawing_bytes(&page, Path::new(out))?;
                 std::fs::write(out, &bytes).map_err(|e| format!("{out}: {e}"))?;

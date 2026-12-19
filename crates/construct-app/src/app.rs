@@ -41,6 +41,16 @@ pub enum Sel {
     Feature(FeatureId),
 }
 
+impl Sel {
+    /// The same thing, wherever on it was clicked.
+    fn same(&self, o: &Sel) -> bool {
+        match (self, o) {
+            (Sel::Face { body: a, name: n, .. }, Sel::Face { body: b, name: m, .. }) | (Sel::Edge { body: a, name: n, .. }, Sel::Edge { body: b, name: m, .. }) => a == b && n == m,
+            _ => self == o,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Field {
     None,
@@ -177,6 +187,8 @@ pub struct App {
     script_solving: bool,
     /// Edges to draw of bodies with very many, by body, with the mesh they are for.
     folds: std::cell::RefCell<std::collections::HashMap<BodyId, (Arc<construct_geom::BodyMesh>, Arc<Vec<bool>>)>>,
+    /// For each body's edges, the other half of the circle it is half of.
+    rims: std::cell::RefCell<std::collections::HashMap<BodyId, (Arc<construct_geom::BodyMesh>, Arc<Vec<Option<usize>>>)>>,
     /// A tool chosen before anything it can use was selected, and what to click for it.
     waiting: Option<(String, String)>,
     /// A canvas handle being dragged.
@@ -372,6 +384,7 @@ impl App {
             script_resume: None,
             script_solving: false,
             folds: Default::default(),
+            rims: Default::default(),
             waiting: None,
             handle_drag: None,
             handle_rects: Default::default(),
@@ -1653,9 +1666,11 @@ impl App {
                 dir,
             } => {
                 let b = &s.bodies[*body];
+                // either half of a round rim stands for the whole of it
+                let edge = self.rims_of(b.id, &b.mesh).get(*edge).copied().flatten().map_or(*edge, |o| o.min(*edge));
                 Some(Sel::Edge {
                     body: b.id,
-                    name: b.edge_names.get(*edge)?.clone(),
+                    name: b.edge_names.get(edge)?.clone(),
                     hint: Hint {
                         point: *point,
                         dir: *dir,
@@ -1666,7 +1681,7 @@ impl App {
     }
 
     fn toggle_sel(&mut self, s: Sel, additive: bool) {
-        if let Some(i) = self.sel.iter().position(|x| *x == s) {
+        if let Some(i) = self.sel.iter().position(|x| x.same(&s)) {
             self.sel.remove(i);
         } else {
             if !additive {
@@ -2199,7 +2214,7 @@ impl App {
             && self.ui_cfg.window_select
             && self.hover.is_none()
         {
-            self.win_start = resp.interact_pointer_pos().map(|p| p - delta);
+            self.win_start = ui.input(|i| i.pointer.press_origin());
         }
         if resp.dragged() {
             let (dx, dy) = (delta.x as f64, delta.y as f64);
@@ -2237,7 +2252,10 @@ impl App {
                         let hint = Hint { point: it.point, dir: it.dir };
                         Some(match (what, it.index) {
                             (pick::WinWhat::Faces, Some(i)) => Sel::Face { body: bd.id, name: bd.face_names.get(i)?.clone(), hint },
-                            (pick::WinWhat::Edges, Some(i)) => Sel::Edge { body: bd.id, name: bd.edge_names.get(i)?.clone(), hint },
+                            (pick::WinWhat::Edges, Some(i)) => {
+                                let i = self.rims_of(bd.id, &bd.mesh).get(i).copied().flatten().map_or(i, |o| o.min(i));
+                                Sel::Edge { body: bd.id, name: bd.edge_names.get(i)?.clone(), hint }
+                            }
                             _ => Sel::Body(bd.id),
                         })
                     })
@@ -2246,7 +2264,7 @@ impl App {
                     self.sel.clear();
                 }
                 for x in sels {
-                    if !self.sel.contains(&x) {
+                    if !self.sel.iter().any(|y| y.same(&x)) {
                         self.sel.push(x);
                     }
                 }
@@ -2281,9 +2299,9 @@ impl App {
             }
         } else if let Some(se) = &mut self.sketch {
             if resp.drag_started_by(egui::PointerButton::Primary)
-                && let Some(p) = resp.interact_pointer_pos()
+                && let Some(p) = ui.input(|i| i.pointer.press_origin())
             {
-                se.begin_drag(&self.cam, size, local(p - delta));
+                se.begin_drag(&self.cam, size, local(p));
             }
             if resp.dragged_by(egui::PointerButton::Primary)
                 && let Some(p) = pointer
@@ -3466,6 +3484,18 @@ impl App {
         }
     }
 
+    fn rims_of(&self, id: BodyId, m: &Arc<construct_geom::BodyMesh>) -> Arc<Vec<Option<usize>>> {
+        let mut kept = self.rims.borrow_mut();
+        if let Some((of, r)) = kept.get(&id)
+            && Arc::ptr_eq(of, m)
+        {
+            return r.clone();
+        }
+        let r = Arc::new(pick::rims(&m.edges.iter().map(|e| e.1.as_slice()).collect::<Vec<_>>()));
+        kept.insert(id, (m.clone(), r.clone()));
+        r
+    }
+
     fn rebuild_draw(&mut self) {
         let mut h = std::collections::hash_map::DefaultHasher::new();
         self.scene_rev.hash(&mut h);
@@ -3565,13 +3595,17 @@ impl App {
                 }
                 if crate::gpu::Style::from_u8(self.ui_cfg.visual_style).edges() {
                     let folds = self.folds_of(b.id, m);
+                    let rims = self.rims_of(b.id, m);
                     for (ei, (_, pts)) in m.edges.iter().enumerate() {
-                        if folds.as_ref().is_some_and(|f| !f[ei]) && hover_edge != Some((bi, ei)) && !self.sel_matches_edge(b.id, &b.edge_names[ei]) {
+                        let both = [Some(ei), rims[ei]];
+                        let chosen = both.iter().flatten().any(|e| self.sel_matches_edge(b.id, &b.edge_names[*e]));
+                        let hovered = hover_edge.is_some_and(|h| h.0 == bi && both.contains(&Some(h.1)));
+                        if folds.as_ref().is_some_and(|f| !f[ei]) && !hovered && !chosen {
                             continue;
                         }
-                        let col = if self.sel_matches_edge(b.id, &b.edge_names[ei]) {
+                        let col = if chosen {
                             SEL
-                        } else if hover_edge == Some((bi, ei)) {
+                        } else if hovered {
                             HOVER
                         } else {
                             if self.ui_cfg.visual_style == crate::gpu::Style::Wireframe.index() { [0.78, 0.82, 0.88] } else { [0.08, 0.08, 0.1] }
@@ -6502,7 +6536,7 @@ impl App {
             "import_sketch" => self.import_sketch(),
             "export_drawing" => self.export_drawing(0.0),
             "export_exploded" => self.export_drawing(1.0),
-            "draw_dim" | "draw_section" | "draw_detail" => self.sheet_tool(k),
+            "draw_dim" | "draw_section" | "draw_detail" | "draw_note" | "draw_frame" | "draw_datum" | "draw_texture" | "draw_weld" => self.sheet_tool(k),
             "fit" => self.fit(),
             "stress" | "thermal" | "interference" => {
                 self.set_space(Space::Simulation);

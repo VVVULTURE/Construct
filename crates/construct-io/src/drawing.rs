@@ -3,7 +3,8 @@
 use crate::{bom, explode_offsets};
 use construct_drawing::{Balloon, Dim, DimDir, DimShape, Page, PartRow, Spec, ViewData, ViewKind, sheet};
 use construct_geom::{CurveKind, EdgeInfo, Frame3, Quality};
-use construct_model::drawing::{DimKind, Drawing, DrawingDim, PointRef};
+use construct_model::drawing::{DimKind, Drawing, DrawingDim, PointRef, NoteAt};
+use construct_drawing::sheet::Part;
 use construct_model::engine::{Engine, Scene, SceneBodyKind};
 use construct_model::{BodyId, Document, EdgeRef, Hint};
 use glam::{DVec2, DVec3};
@@ -24,6 +25,19 @@ pub struct DrawEdge {
 impl DrawEdge {
     pub fn to_ref(&self) -> EdgeRef {
         EdgeRef { body: self.body, name: self.name.clone(), hint: Some(Hint { point: self.info.mid, dir: (self.info.end - self.info.start).normalize_or_zero() }) }
+    }
+    /// The point this part of the way (0 to 1) along it.
+    pub fn along(&self, t: f64) -> DVec3 {
+        let total: f64 = self.line.windows(2).map(|w| w[0].distance(w[1])).sum();
+        let mut left = total * t.clamp(0.0, 1.0);
+        for w in self.line.windows(2) {
+            let l = w[0].distance(w[1]);
+            if left <= l && l > 0.0 {
+                return w[0] + (w[1] - w[0]) * (left / l);
+            }
+            left -= l;
+        }
+        self.line.last().copied().unwrap_or(self.info.end)
     }
     pub fn ends(&self) -> [DVec3; 2] {
         [self.info.start, self.info.end]
@@ -130,9 +144,14 @@ impl Drawn {
 
     /// How much of its circle the body has edges along: a whole rim is often several arcs.
     pub fn round_length(&self, e: &DrawEdge) -> f64 {
-        let Some((c, n, r)) = e.info.circle else { return 0.0 };
-        let same = |o: &&DrawEdge| o.body == e.body && o.info.circle.is_some_and(|(c2, n2, r2)| c.distance(c2) < 1e-6 && (r - r2).abs() < 1e-6 && n.cross(n2).length() < 1e-6);
-        self.edges.iter().filter(same).map(|o| o.info.length).sum()
+        self.rim(e).map(|o| o.info.length).sum()
+    }
+
+    /// The arcs that lie on the same circle as a round edge, itself among them.
+    pub fn rim<'a>(&'a self, e: &DrawEdge) -> impl Iterator<Item = &'a DrawEdge> + use<'a> {
+        let (body, circle) = (e.body, e.info.circle);
+        let same = move |o: &&DrawEdge| o.body == body && matches!((circle, o.info.circle), (Some((c, n, r)), Some((c2, n2, r2))) if c.distance(c2) < 1e-6 && (r - r2).abs() < 1e-6 && n.cross(n2).length() < 1e-6);
+        self.edges.iter().filter(same)
     }
 
     /// A lasting way to say "this end of this edge".
@@ -161,6 +180,15 @@ impl Drawn {
             PointRef::Centre(e) => get(e)?.info.circle.map(|c| c.0).ok_or_else(|| "its edge is no longer round".into()),
             PointRef::End(e, end) => Ok(get(e)?.ends()[usize::from(*end)]),
         }
+    }
+
+    /// Where a symbol's leader ends now; none for a note standing on the sheet.
+    pub fn note_point(&self, at: &NoteAt) -> Result<Option<(ViewKind, DVec3)>, String> {
+        Ok(match at {
+            NoteAt::Sheet => None,
+            NoteAt::Point(v, p) => Some((*v, self.point(p)?)),
+            NoteAt::Edge(v, e, t) => Some((*v, self.find(e).ok_or("the edge it was on is gone")?.along(*t))),
+        })
     }
 
     /// A dimension as it measures the model now.
@@ -194,7 +222,7 @@ impl Drawn {
     }
 
     /// The finished sheet, and the dimensions that could not be drawn with why.
-    pub fn page(&self, d: &Drawing) -> Result<(Page, Vec<(usize, String)>), String> {
+    pub fn page(&self, d: &Drawing) -> Result<(Page, Vec<(Part, String)>), String> {
         let mut spec = d.spec.clone();
         spec.parts = self.parts.clone();
         spec.balloons = self.balloons.clone();
@@ -202,7 +230,13 @@ impl Drawn {
         for (i, x) in d.dims.iter().enumerate() {
             match self.resolve(&spec, i, x) {
                 Ok(x) => spec.dims.push(x),
-                Err(e) => faults.push((i, e)),
+                Err(e) => faults.push((Part::Dim(i), e)),
+            }
+        }
+        for (i, n) in d.notes.iter().enumerate() {
+            match self.note_point(&n.at) {
+                Ok(at) => spec.marks.push(sheet::Mark { id: i, at, offset: DVec2::from(n.offset), kind: n.kind.clone() }),
+                Err(e) => faults.push((Part::Mark(i), e)),
             }
         }
         let mut views = self.views.clone();

@@ -99,6 +99,54 @@ pub struct DimBox {
     pub half: DVec2,
 }
 
+/// Something on the sheet, by its place in its list.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Part {
+    Dim(usize),
+    Mark(usize),
+}
+
+/// A symbol or note, with what it points at.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Mark {
+    pub id: usize,
+    /// The view and the model point its leader ends on; none for a note standing on the sheet.
+    pub at: Option<(ViewKind, DVec3)>,
+    /// From that point to the symbol, or where on the sheet the note stands.
+    pub offset: DVec2,
+    pub kind: AnnotationKind,
+}
+
+/// A mark drawn with its leader's end at `tip` on the sheet, and the box round all but the
+/// leader.
+pub fn mark(tip: Option<DVec2>, id: usize, offset: DVec2, kind: &AnnotationKind) -> Result<(Vec<Item>, DimBox), String> {
+    let mut items = Vec::new();
+    match (tip, kind) {
+        (Some(tip), _) => annotate(&mut items, tip, tip + offset, kind),
+        (None, AnnotationKind::Note { text }) => note_lines(&mut items, offset, text),
+        (None, _) => return Err("this symbol needs an edge or a point to stand on".into()),
+    }
+    let (mut lo, mut hi) = (DVec2::MAX, DVec2::MIN);
+    let mut grow = |p: DVec2| (lo, hi) = (lo.min(p), hi.max(p));
+    for i in &items {
+        match i {
+            Item::Line { pts, .. } if !tip.is_some_and(|t| pts.iter().any(|p| p.distance(t) < 1e-9)) => pts.iter().for_each(|p| grow(*p)),
+            Item::Text { at, height, text, anchor } => {
+                let w = text.chars().count().max(1) as f64 * height * 0.6;
+                let x = at.x - match anchor { Anchor::Start => 0.0, Anchor::Middle => w / 2.0, Anchor::End => w };
+                grow(DVec2::new(x, at.y));
+                grow(DVec2::new(x + w, at.y + height));
+            }
+            _ => {}
+        }
+    }
+    if lo.x > hi.x {
+        // an empty note is still somewhere
+        (lo, hi) = (tip.unwrap_or(DVec2::ZERO) + offset, tip.unwrap_or(DVec2::ZERO) + offset + TEXT);
+    }
+    Ok((items, DimBox { id, anchor: tip.unwrap_or(DVec2::ZERO), centre: (lo + hi) / 2.0, half: (hi - lo) / 2.0 }))
+}
+
 const TEXT: f64 = 3.5;
 const HATCH: f64 = 3.0;
 
@@ -242,7 +290,8 @@ fn place(views: &[ViewData], spec: &Spec, k: f64, tight: bool) -> Result<Option<
     let room = if spec.dimensions { 15.0 } else { 0.0 };
     let table = if spec.parts.is_empty() { 0.0 } else { ROW * (spec.parts.len() + 1) as f64 };
     let area_lo = DVec2::new(MARGIN + 5.0, MARGIN + TITLE_H + table + 5.0);
-    let area = size - DVec2::new(2.0 * MARGIN + 10.0, 2.0 * MARGIN + TITLE_H + table + 10.0);
+    let revs = if spec.revisions.is_empty() { 0.0 } else { ROW * (spec.revisions.len() + 1) as f64 };
+    let area = size - DVec2::new(2.0 * MARGIN + 10.0, 2.0 * MARGIN + TITLE_H + table + revs + 10.0);
     let edge = |kind: ViewKind| -> Option<(DVec2, DVec2)> {
         if let ViewKind::Detail(n) = kind {
             let d = spec.details.iter().find(|d| d.name == n)?;
@@ -285,6 +334,7 @@ fn place(views: &[ViewData], spec: &Spec, k: f64, tight: bool) -> Result<Option<
         (p.at - DVec2::new(l + 5.0, b + 9.0), p.at + p.size + 5.0)
     };
     let block: Rect = (DVec2::new(size.x - MARGIN - TITLE_W, MARGIN), DVec2::new(size.x - MARGIN, MARGIN + TITLE_H + table));
+    let corner: Option<Rect> = (revs > 0.0).then(|| (size - MARGIN - DVec2::new(REV_W, revs), size - MARGIN));
     for v in views.iter().filter(|v| matches!(v.kind, ViewKind::Section(_) | ViewKind::Detail(_))) {
         let (of, factor) = match v.kind {
             ViewKind::Section(n) => (spec.sections.iter().find(|s| s.name == n).map(|s| s.of), 1.0),
@@ -301,7 +351,7 @@ fn place(views: &[ViewData], spec: &Spec, k: f64, tight: bool) -> Result<Option<
             continue;
         }
         let near = out.iter().find(|q| Some(q.kind) == of).map_or(size / 2.0, |q| q.centre());
-        let busy: Vec<Rect> = out.iter().map(taken).chain([block]).collect();
+        let busy: Vec<Rect> = out.iter().map(taken).chain([block]).chain(corner).collect();
         let (low, high) = (DVec2::splat(MARGIN + 6.0) + DVec2::new(0.0, 8.0), size - MARGIN - 6.0 - e);
         let mut best: Option<(f64, DVec2)> = None;
         // in line with the view it belongs to, or every 4 mm
@@ -509,9 +559,9 @@ fn cut_line(items: &mut Vec<Item>, v: &Placed, s: &SectionDef) -> Result<(), Str
     Ok(())
 }
 
-/// The whole sheet: frame, views, parts list, annotations and dimensions. A dimension that
-/// cannot be drawn is left out and its reason returned with its number.
-pub fn compose(views: &[ViewData], spec: &Spec) -> Result<(Page, Vec<(usize, String)>), String> {
+/// The whole sheet: frame, views, parts list, annotations and dimensions. A dimension or symbol
+/// that cannot be drawn is left out and returned with why.
+pub fn compose(views: &[ViewData], spec: &Spec) -> Result<(Page, Vec<(Part, String)>), String> {
     let size = spec.sheet.mm();
     let (k, placed) = match spec.scale {
         Some(k) if k > 0.0 && k.is_finite() => (k, place(views, spec, k, false)?),
@@ -612,7 +662,7 @@ pub fn compose(views: &[ViewData], spec: &Spec) -> Result<(Page, Vec<(usize, Str
     let mut dims = Vec::new();
     for d in &spec.dims {
         let Some(v) = placed.iter().find(|v| v.kind == d.view) else {
-            faults.push((d.id, "its view is not on the sheet".into()));
+            faults.push((Part::Dim(d.id), "its view is not on the sheet".into()));
             continue;
         };
         match dimension(spec, v, d) {
@@ -620,10 +670,30 @@ pub fn compose(views: &[ViewData], spec: &Spec) -> Result<(Page, Vec<(usize, Str
                 items.extend(i);
                 dims.push(b);
             }
-            Err(e) => faults.push((d.id, e)),
+            Err(e) => faults.push((Part::Dim(d.id), e)),
         }
     }
-    Ok((Page { size, scale: k, items, views: placed, dims }, faults))
+    let mut marks = Vec::new();
+    for m in &spec.marks {
+        let tip = match m.at {
+            None => None,
+            Some((kind, p)) => match placed.iter().find(|v| v.kind == kind) {
+                Some(v) => Some(v.to_sheet(axes(spec, kind)?.project(p))),
+                None => {
+                    faults.push((Part::Mark(m.id), "its view is not on the sheet".into()));
+                    continue;
+                }
+            },
+        };
+        match mark(tip, m.id, m.offset, &m.kind) {
+            Ok((i, b)) => {
+                items.extend(i);
+                marks.push(b);
+            }
+            Err(e) => faults.push((Part::Mark(m.id), e)),
+        }
+    }
+    Ok((Page { size, scale: k, items, views: placed, dims, marks }, faults))
 }
 
 #[cfg(test)]
@@ -666,6 +736,49 @@ mod tests {
             }
         }
         assert!(SectionDef { name: 'A', of: ViewKind::Iso, line: [[0.0; 2], [1.0; 2]], flip: false }.axes().is_err());
+    }
+
+    #[test]
+    fn notes_symbols_and_revisions_find_their_place() {
+        let note = |t: &str| AnnotationKind::Note { text: t.into() };
+        let frame = AnnotationKind::FeatureControl { characteristic: Characteristic::Flatness, tolerance: "0.1".into(), diameter: false, condition: None, datums: vec!["A".into()] };
+        let corner = DVec3::new(60.0, 0.0, 20.0);
+        let m = |id, at, offset: [f64; 2], kind| Mark { id, at, offset: DVec2::from(offset), kind };
+        let spec = Spec {
+            marks: vec![
+                m(0, Some((ViewKind::Front, corner)), [15.0, 10.0], note("TWO\nLINES")),
+                m(1, Some((ViewKind::Front, corner)), [-15.0, 10.0], note("LEFT")),
+                m(2, Some((ViewKind::Front, corner)), [-15.0, 30.0], frame.clone()),
+                m(3, None, [200.0, 100.0], note("LOOSE")),
+                m(4, None, [200.0, 100.0], frame),
+                m(5, Some((ViewKind::Section('Z'), corner)), [1.0, 1.0], note("LOST")),
+            ],
+            ..Default::default()
+        };
+        let (page, faults) = compose(&block(), &spec).unwrap();
+        assert_eq!(faults.iter().map(|f| f.0).collect::<Vec<_>>(), vec![Part::Mark(4), Part::Mark(5)]);
+        let b = |i| page.marks.iter().find(|b| b.id == i).unwrap();
+        let tip = page.views[0].at + page.views[0].size;
+        assert!(b(0).anchor.distance(tip) < 1e-9 && b(0).centre.x > tip.x + 15.0 && (b(0).centre - b(0).half).distance(tip + DVec2::new(15.0, 10.0)) < 1e-9);
+        // to the left of the leader the words and the frame stay left of it
+        for i in [1, 2] {
+            assert!(b(i).centre.x + b(i).half.x <= tip.x - 15.0 + 1e-9, "{:?}", b(i));
+        }
+        let t = |s: &str| page.items.iter().find_map(|i| if let Item::Text { at, text, .. } = i { (text == s).then_some(*at) } else { None });
+        assert!(t("TWO").unwrap().y > t("LINES").unwrap().y && t("LOOSE").unwrap() == DVec2::new(200.0, 100.0) && t("LOST").is_none());
+        // the revision table fills the top right corner and the views keep clear of it
+        let iso = ViewData { kind: ViewKind::Iso, curves: rect(70.0, 60.0), cut: vec![] };
+        let views: Vec<_> = block().into_iter().chain([iso]).collect();
+        let rev = |r: &str, w: &str| Revision { rev: r.into(), what: w.into(), date: "2026-12-18".into(), by: "VJ".into() };
+        let spec = Spec { revisions: vec![rev("A", "FIRST ISSUE"), rev("B", &"LONG ".repeat(20))], ..Default::default() };
+        let (page, _) = compose(&views, &spec).unwrap();
+        let low = page.size - MARGIN - DVec2::new(REV_W, 3.0 * ROW);
+        for v in &page.views {
+            let hi = v.at + v.size;
+            assert!(hi.x <= low.x || hi.y <= low.y, "{v:?} under the table");
+        }
+        let all = texts(&page);
+        assert!(all.contains(&"FIRST ISSUE") && all.contains(&"2026-12-18") && all.iter().any(|t| t.starts_with("LONG") && t.ends_with('…')));
     }
 
     #[test]
@@ -746,7 +859,7 @@ mod tests {
         }
         // straight above the corner is past the 45° line, so the angle is the one beyond it
         assert!(t.contains(&"135°"), "{t:?}");
-        assert_eq!(faults.iter().map(|f| f.0).collect::<Vec<_>>(), vec![6, 7]);
+        assert_eq!(faults.iter().map(|f| f.0).collect::<Vec<_>>(), vec![Part::Dim(6), Part::Dim(7)]);
         assert_eq!(page.dims.len(), 6);
         // in inches with two places
         spec.unit = "in".into();
