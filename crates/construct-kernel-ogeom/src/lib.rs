@@ -171,6 +171,13 @@ impl OgeomSession {
         Ok(lin)
     }
 
+    /// `s` without what stands in front of a plane between two x in it.
+    fn cut_window(&mut self, s: &Shape, fr: &Frame3, (x0, x1): (f64, f64), far: f64) -> KResult<Shape> {
+        let corner = Frame3 { origin: fr.origin + fr.x * x0 - fr.y * far, ..*fr };
+        let tool = ogeom::algo::make_box(&mut self.model, frame(&corner)?, (x1 - x0, 2.0 * far, far), T).map_err(err)?;
+        Ok(ogeom::boolean::cut(&mut self.model, s, &tool.shape, T).map_err(err)?.shape)
+    }
+
     /// `s` within `tool` and outside it; none when either is empty or is bounded by a face the
     /// tool only has to close it (`walls`).
     fn halves(&mut self, s: &Shape, tool: &Shape, faces: &[(Shape, u32)], edges: &[(Shape, u32)], walls: &[u32]) -> KResult<Option<[OpOut; 2]>> {
@@ -1828,7 +1835,7 @@ impl KernelSession for OgeomSession {
         self.view_curves(&shape, &d, toward_eye)
     }
 
-    fn section_bodies(&mut self, bodies: &[BodyH], plane: &Frame3) -> KResult<(Vec<Vec<Vec<DVec2>>>, Vec<ViewCurve>)> {
+    fn section_bodies(&mut self, bodies: &[BodyH], plane: &Frame3, half: Option<(f64, bool)>) -> KResult<(Vec<Vec<Vec<DVec2>>>, Vec<ViewCurve>)> {
         let fr = plane.normalized();
         let n = fr.z();
         let pl = ogeom::math::Plane::new(frame(&fr)?);
@@ -1836,20 +1843,58 @@ impl KernelSession for OgeomSession {
         let (mut cuts, mut left) = (Vec::new(), Vec::new());
         for b in bodies {
             let s = self.shape(*b)?.clone();
-            // how far it reaches either side of the plane
+            // how far it reaches either side of the plane, and of where a half section stops
             let m = self.tessellate(*b, Quality::default())?;
-            let reach = m.positions.iter().map(|p| (DVec3::from(p.map(|v| v as f64)) - fr.origin).dot(n));
-            let (low, high) = reach.fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), d| (a.min(d), b.max(d)));
-            if high <= 1e-4 {
-                // wholly behind the plane: seen, not cut
+            let (mut low, mut high, mut far) = (DVec3::INFINITY, DVec3::NEG_INFINITY, 1.0f64);
+            for p in &m.positions {
+                let d = DVec3::from(p.map(|v| v as f64)) - fr.origin;
+                let d = DVec3::new(d.dot(fr.x), d.dot(fr.y), d.dot(n));
+                (low, high, far) = (low.min(d), high.max(d), far.max(d.abs().max_element()));
+            }
+            // is all of it, or none of it, on the side that is cut away
+            let (all, none) = match half {
+                None => (true, false),
+                Some((x, true)) => (low.x >= x - 1e-4, high.x <= x + 1e-4),
+                Some((x, false)) => (high.x <= x + 1e-4, low.x >= x - 1e-4),
+            };
+            if high.z <= 1e-4 || none {
+                // wholly behind the plane or beside the cut: seen, not cut
                 cuts.push(vec![]);
                 left.push(s);
-            } else if low >= -1e-4 {
+                continue;
+            }
+            if low.z >= -1e-4 && all {
                 cuts.push(vec![]);
+                continue;
+            }
+            let far = far * 2.0 + 10.0;
+            let (x0, x1) = match half {
+                None => (-far, far),
+                Some((x, true)) => (x, far),
+                Some((x, false)) => (-far, x),
+            };
+            let v = if low.z >= -1e-4 {
+                None
+            } else if half.is_none() {
+                Some(ogeom::hlr::section(&mut self.model, &s, &pl, fine, T))
             } else {
-                let v = ogeom::hlr::section(&mut self.model, &s, &pl, fine, T).map_err(err)?;
-                cuts.push(v.outline.iter().map(|l| l.iter().map(|p| DVec2::new(p.x, p.y)).collect()).collect());
-                left.push(v.remainder);
+                Some(ogeom::hlr::broken_section(&mut self.model, &s, &pl, (x0, -far), (x1, far), fine, T))
+            };
+            match v {
+                Some(Ok(v)) => {
+                    cuts.push(v.outline.iter().map(|l| l.iter().map(|p| DVec2::new(p.x, p.y)).collect()).collect());
+                    left.push(v.remainder);
+                }
+                // the plane only meets it on the side that stays: what stands in front still goes
+                None => {
+                    cuts.push(vec![]);
+                    left.push(self.cut_window(&s, &fr, (x0, x1), far)?);
+                }
+                Some(Err(e)) if half.is_some() && e.to_string().contains("misses the solid") => {
+                    cuts.push(vec![]);
+                    left.push(self.cut_window(&s, &fr, (x0, x1), far)?);
+                }
+                Some(Err(e)) => return Err(err(e)),
             }
         }
         if left.is_empty() {

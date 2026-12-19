@@ -450,8 +450,9 @@ pub trait KernelSession: Send {
     }
     /// What is left of the bodies on the far side of the plane (its z points to the eye), seen
     /// square on, in the plane's x/y as if its origin were the model's: the closed loops where
-    /// each body is cut (none for a body the plane misses), and the drawing.
-    fn section_bodies(&mut self, _bodies: &[BodyH], _plane: &Frame3) -> KResult<(Vec<Vec<Vec<DVec2>>>, Vec<ViewCurve>)> {
+    /// each body is cut (none for a body the plane misses), and the drawing. With `half`, an x
+    /// in the plane and whether the side beyond it is the one cut away: the rest stays whole.
+    fn section_bodies(&mut self, _bodies: &[BodyH], _plane: &Frame3, _half: Option<(f64, bool)>) -> KResult<(Vec<Vec<Vec<DVec2>>>, Vec<ViewCurve>)> {
         Err(KernelError::Unsupported("section views".into()))
     }
     /// Extrude along the sketch normal (or against it, `reverse`) until each profile line meets

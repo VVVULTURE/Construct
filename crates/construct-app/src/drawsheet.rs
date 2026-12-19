@@ -311,9 +311,11 @@ fn snap(drawn: &Drawn, d: &Drawing, v: &Placed, at: DVec2, reach: f64, edges: bo
     let ax = sheet::axes(&d.spec, v.kind).ok()?;
     let detail = if let ViewKind::Detail(n) = v.kind { d.spec.details.iter().find(|x| x.name == n) } else { None };
     let base = detail.map_or(v.kind, |x| x.of);
+    let half = if let ViewKind::Section(n) = base { d.spec.sections.iter().find(|s| s.name == n)?.split().ok()? } else { None };
     let shown = |p: DVec3| {
         // a section does not show what is cut away, nor a detail what is outside its circle
-        !(matches!(base, ViewKind::Section(_)) && (p - ax.on).dot(ax.eye) > 1e-6) && detail.is_none_or(|x| ax.project(p).distance(DVec2::from(x.at)) <= x.radius + 1e-9)
+        let cut = |x: f64| half.is_none_or(|(at, right)| if right { x > at + 1e-6 } else { x < at - 1e-6 });
+        !(matches!(base, ViewKind::Section(_)) && (p - ax.on).dot(ax.eye) > 1e-6 && cut(ax.project(p).x)) && detail.is_none_or(|x| ax.project(p).distance(DVec2::from(x.at)) <= x.radius + 1e-9)
     };
     let on = |p: DVec3| v.to_sheet(ax.project(p));
     let better = |best: &Option<(f64, f64, Pick)>, dist: f64, depth: f64| best.as_ref().is_none_or(|b| dist < b.0 - 1e-6 || (dist < b.0 + 1e-6 && depth > b.1 + 1e-9));
@@ -779,7 +781,7 @@ impl App {
                                 if let Some(name) = next_letter(&d.spec) {
                                     let to = v.to_view(at);
                                     if tool == SheetTool::Section {
-                                        d.spec.sections.push(SectionDef { name, of: v.kind, line: [from.to_array(), to.to_array()], flip: false });
+                                        d.spec.sections.push(SectionDef { name, of: v.kind, line: [from.to_array(), to.to_array()], flip: false, half: false });
                                     } else {
                                         d.spec.details.push(DetailDef { name, of: v.kind, at: from.to_array(), radius: from.distance(to), factor: 2.0 });
                                     }
@@ -1137,6 +1139,11 @@ impl App {
                     marks.push((format!("sheet-flip{}", x.name), r.rect));
                     if r.clicked() {
                         x.flip = !x.flip;
+                    }
+                    let r = ui.selectable_label(x.half, "Half").on_hover_text("Cut away only the side where the line starts, as far as its end, and show the rest from outside. Draw the line from that side to the middle of the part.");
+                    marks.push((format!("sheet-half{}", x.name), r.rect));
+                    if r.clicked() {
+                        x.half = !x.half;
                     }
                     let r = ui.button("×").on_hover_text("delete");
                     marks.push((format!("sheet-drop{}", x.name), r.rect));

@@ -410,7 +410,7 @@ fn a_saved_drawing_cuts_enlarges_and_follows_the_model() {
     let mut d = Drawing::new("Sheet 1", "drawn");
     d.spec.dimensions = false;
     // through the hole, seen from the front: a line across the top view, looked at from below it
-    d.spec.sections = vec![SectionDef { name: 'A', of: ViewKind::Top, line: [[0.0, 20.0], [60.0, 20.0]], flip: true }];
+    d.spec.sections = vec![SectionDef { name: 'A', of: ViewKind::Top, line: [[0.0, 20.0], [60.0, 20.0]], flip: true, half: false }];
     d.spec.details = vec![DetailDef { name: 'B', of: ViewKind::Section('A'), at: [30.0, 10.0], radius: 9.0, factor: 2.0 }];
     let mut cache = Default::default();
     let drawn = construct_io::drawing::draw(&mut e, &scene, &doc, &d, &mut cache).unwrap();
@@ -502,6 +502,81 @@ fn a_saved_drawing_cuts_enlarges_and_follows_the_model() {
     assert!(construct_io::drawing::draw(&mut e, &scene, &doc, &d, &mut Default::default()).unwrap_err().contains("does not cross"));
     d.spec.details[0].name = 'A';
     assert!(h.apply(&mut doc, &Command::SetDrawings { drawings: vec![d] }).is_err());
+}
+
+/// Half sections, worked out by hand: only the quarter in front, on the side the line starts, is
+/// taken away.
+#[test]
+fn a_half_section_shows_both_sides() {
+    use construct_drawing::{Item, Pen, SectionDef, ViewKind};
+    use construct_model::drawing::Drawing;
+    let mut doc = Document::new("half");
+    let mut h = History::new();
+    let mut add = |kind, at: [&str; 3], op, targets| h.apply(&mut doc, &Command::AddFeature { name: None, kind: FeatureKind::Primitive { kind, plane: PlaneRef::Origin(OriginPlane::XY), origin: at.map(String::from), op, targets }, index: None }).unwrap().feature.unwrap();
+    let bx = |x: &str, y: &str, z: &str| PrimitiveKind::Box { x: x.into(), y: y.into(), z: z.into() };
+    let block = BodyId(add(bx("60", "40", "20"), ["0", "0", "0"], BodyOp::NewBody, vec![]), 0);
+    add(PrimitiveKind::Cylinder { radius: "5".into(), height: "20".into() }, ["30", "20", "0"], BodyOp::Cut, vec![block]);
+    // wholly in front of the plane, across where the cut stops
+    add(bx("20", "5", "10"), ["20", "-10", "30"], BodyOp::NewBody, vec![]);
+    // an L that meets the plane only on the side that stays: its front arm reaches over to x 4
+    let l = BodyId(add(bx("41", "5", "10"), ["4", "10", "50"], BodyOp::NewBody, vec![]), 0);
+    add(bx("10", "15", "10"), ["35", "15", "50"], BodyOp::Join, vec![l]);
+    let mut e = engine();
+    let scene = e.recompute(&doc);
+    assert_eq!(scene.errors(), 0, "{:?}", scene.status);
+    let mut d = Drawing::new("Sheet 1", "half");
+    d.spec.dimensions = false;
+    let area = |l: &Vec<glam::DVec2>| (0..l.len()).map(|i| l[i].perp_dot(l[(i + 1) % l.len()])).sum::<f64>().abs() / 2.0;
+    let mut cache = Default::default();
+    // cut away to the left of the middle, then to the right of it
+    for (start, cut_x, uprights) in [
+        (0.0, [0.0, 25.0], vec![0.0, 25.0, 60.0, 40.0, 45.0]),
+        (60.0, [35.0, 60.0], vec![0.0, 35.0, 60.0, 20.0, 4.0]),
+    ] {
+        d.spec.sections = vec![SectionDef { name: 'A', of: ViewKind::Top, line: [[start, 20.0], [30.0, 20.0]], flip: true, half: true }];
+        let drawn = construct_io::drawing::draw(&mut e, &scene, &doc, &d, &mut cache).unwrap();
+        let v = drawn.views.iter().find(|v| v.kind == ViewKind::Section('A')).unwrap();
+        // one of the two areas beside the hole
+        let first: Vec<f64> = v.cut[0].iter().map(area).collect();
+        assert!(first.len() == 1 && (first[0] - 500.0).abs() < 1e-6, "{first:?}");
+        let xs = v.cut[0][0].iter().fold((f64::MAX, f64::MIN), |m, p| (m.0.min(p.x), m.1.max(p.x)));
+        assert!((xs.0 - cut_x[0]).abs() < 1e-6 && (xs.1 - cut_x[1]).abs() < 1e-6, "{xs:?}");
+        assert!(v.cut[1].is_empty());
+        // the uprights on show, but for the one where the cut stops
+        let mut got: Vec<f64> = Vec::new();
+        for c in v.curves.iter().filter(|c| !c.hidden) {
+            for w in c.points.windows(2).filter(|w| (w[0].x - w[1].x).abs() < 1e-6 && (w[0].y - w[1].y).abs() > 1e-6) {
+                if (w[0].x - 30.0).abs() > 1e-6 && !got.iter().any(|g| (g - w[0].x).abs() < 1e-6) {
+                    got.push(w[0].x);
+                }
+            }
+        }
+        let mut want = uprights.clone();
+        // the L from the right: cut back to the middle, it meets the plane from 35 to 45
+        if start == 60.0 {
+            assert!((v.cut[2].iter().map(area).sum::<f64>() - 100.0).abs() < 1e-6, "{:?}", v.cut[2]);
+            want.extend([35.0, 45.0]);
+        } else {
+            assert!(v.cut[2].is_empty());
+        }
+        for x in &got {
+            assert!(want.iter().any(|w| (w - x).abs() < 1e-6), "{x} in {got:?}");
+        }
+        for x in &uprights {
+            assert!(got.iter().any(|w| (w - x).abs() < 1e-6), "{x} not in {got:?}");
+        }
+        // on the sheet the middle is a centre line, with no edge on it
+        let (page, faults) = drawn.page(&d).unwrap();
+        assert!(faults.is_empty());
+        let p = page.views.iter().find(|v| v.kind == ViewKind::Section('A')).unwrap();
+        let mid = p.to_sheet(glam::DVec2::new(30.0, 0.0)).x;
+        let on = |want: Pen| page.items.iter().filter(|i| matches!(i, Item::Line { pts, pen, .. } if *pen == want && pts.iter().all(|q| (q.x - mid).abs() < 1e-4 && q.y > p.at.y - 4.0 && q.y < p.at.y + p.size.y + 4.0))).count();
+        assert!(on(Pen::Centre) > 2 && on(Pen::Visible) == 0);
+    }
+    // the whole section again, from the same cache
+    d.spec.sections[0].half = false;
+    let drawn = construct_io::drawing::draw(&mut e, &scene, &doc, &d, &mut cache).unwrap();
+    assert_eq!(drawn.views.iter().find(|v| v.kind == ViewKind::Section('A')).unwrap().cut[0].len(), 2);
 }
 
 #[test]
