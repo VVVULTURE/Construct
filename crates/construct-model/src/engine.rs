@@ -76,6 +76,8 @@ pub struct FeatureStatus {
     pub warnings: Vec<String>,
     /// Boundary Fill: every cell found, in number order (cell 1 first).
     pub cells: Vec<CellInfo>,
+    /// Patterns: the middle of every copy, left out or not, from copy 2 on.
+    pub copies: Vec<DVec3>,
     /// Extrude or Revolve of a face: the first face's centre and outward normal.
     pub anchor: Option<(DVec3, DVec3)>,
     /// Revolve: a point of the axis, its unit direction, and the centre of what is turned
@@ -1905,21 +1907,23 @@ impl Engine {
                 let refl = DMat4::from_translation(fr.origin)
                     * reflection(n)
                     * DMat4::from_translation(-fr.origin);
-                self.copies(st, fid, bodies, &[refl], *join, status)?;
+                self.copies(st, fid, bodies, &[refl], &[], *join, status)?;
             }
-            FeatureKind::FeaturePattern { feature, body, kind } => {
+            FeatureKind::FeaturePattern { feature, body, kind, skip } => {
                 let mats = self.pattern_mats(kind, ev, st, status)?;
-                self.repeat_feature(doc, fid, feature, body, &mats, st, status)?;
+                self.repeat_feature(doc, fid, feature, body, &mats, skip, st, status)?;
             }
             FeatureKind::FeatureMirror { feature, body, plane } => {
                 let fr = self.plane_frame(plane, st, status)?;
                 let n = fr.z().normalize();
                 let refl = DMat4::from_translation(fr.origin) * reflection(n) * DMat4::from_translation(-fr.origin);
-                self.repeat_feature(doc, fid, feature, body, &[refl], st, status)?;
+                self.repeat_feature(doc, fid, feature, body, &[refl], &[], st, status)?;
             }
-            FeatureKind::Pattern { bodies, kind, join } => {
+            FeatureKind::Pattern { bodies, kind, join, skip } => {
                 let mats = self.pattern_mats(kind, ev, st, status)?;
-                self.copies(st, fid, bodies, &mats, *join, status)?;
+                let middle = bodies.iter().filter_map(|b| self.kernel.bounds(st.bodies.get(b)?.h).ok()).reduce(|a, b| (a.0.min(b.0), a.1.max(b.1))).map(|(lo, hi)| (lo + hi) / 2.0);
+                status.copies = middle.map_or(vec![], |c| mats.iter().map(|m| m.transform_point3(c)).collect());
+                self.copies(st, fid, bodies, &mats, skip, *join, status)?;
             }
             FeatureKind::Hole { sketch, points, kind, diameter, depth, tip_angle, targets } => {
                 let sk = st.sketches.get(sketch).ok_or_else(|| format!("sketch {sketch} is not available"))?.clone();
@@ -2910,7 +2914,7 @@ impl Engine {
     }
 
     /// Applies again, at each of `mats`, the material `feature` added to and removed from `body`.
-    fn repeat_feature(&mut self, doc: &Document, fid: FeatureId, feature: &FeatureId, body: &BodyId, mats: &[DMat4], st: &mut State, status: &mut FeatureStatus) -> FResult<()> {
+    fn repeat_feature(&mut self, doc: &Document, fid: FeatureId, feature: &FeatureId, body: &BodyId, mats: &[DMat4], skip: &[u32], st: &mut State, status: &mut FeatureStatus) -> FResult<()> {
         let active = doc.active();
         let here = active.iter().position(|g| g.id == fid).ok_or("feature not in the timeline")?;
         let src = active.iter().position(|g| g.id == *feature).ok_or_else(|| format!("feature {feature} is not in the timeline"))?;
@@ -2939,8 +2943,11 @@ impl Engine {
         if added.is_none() && removed.is_none() {
             return Err(format!("feature {feature} did not change body {body}"));
         }
+        if let Some((lo, hi)) = removed.or(added).and_then(|b| self.kernel.bounds(b).ok()) {
+            status.copies = mats.iter().map(|m| m.transform_point3((lo + hi) / 2.0)).collect();
+        }
         let mut acc = cur;
-        for m in mats {
+        for (_, m) in mats.iter().enumerate().filter(|(k, _)| !skip.contains(&(*k as u32 + 2))) {
             for (tool, op) in [(removed, BoolOp::Subtract), (added, BoolOp::Union)] {
                 let Some(t) = tool else { continue };
                 let moved = self.kernel.transform(t, m).map_err(ke)?;
@@ -3043,20 +3050,21 @@ impl Engine {
         fid: FeatureId,
         bodies: &[BodyId],
         mats: &[DMat4],
+        skip: &[u32],
         join: bool,
         status: &mut FeatureStatus,
     ) -> FResult<()> {
         if bodies.is_empty() {
             return Err("no bodies selected".into());
         }
-        for src in bodies {
+        for (s, src) in bodies.iter().enumerate() {
             let b = st
                 .bodies
                 .get(src)
                 .ok_or_else(|| format!("body {src} is not available"))?
                 .clone();
             let mut acc = b.clone();
-            for (k, m) in mats.iter().enumerate() {
+            for (k, m) in mats.iter().enumerate().filter(|(k, _)| !skip.contains(&(*k as u32 + 2))) {
                 let out = self.kernel.transform(b.h, m).map_err(ke)?;
                 // Copies get names prefixed by their instance so they never collide.
                 let mut pre = Names::default();
@@ -3077,7 +3085,8 @@ impl Engine {
                         names: un,
                     };
                 } else {
-                    let id = Self::new_body_id(st, fid);
+                    // a copy keeps its number whichever others are left out
+                    let id = BodyId(fid, (s * mats.len() + k) as u32);
                     st.bodies.insert(id, BodyState { h: out.body, names });
                 }
             }

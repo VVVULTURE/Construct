@@ -1233,6 +1233,7 @@ impl App {
                         spacing: "30 mm".into(),
                     },
                     join: false,
+                    skip: vec![],
                 },
                 Field::Bodies,
             ),
@@ -1241,6 +1242,7 @@ impl App {
                     bodies: self.sel_bodies(),
                     kind: PatternKind::Circular { axis: AxisRef::Origin(OriginAxis::Z), count: "6".into(), angle: "360 deg".into() },
                     join: false,
+                    skip: vec![],
                 },
                 Field::Bodies,
             ),
@@ -1250,6 +1252,7 @@ impl App {
                         bodies: self.sel_bodies(),
                         kind: PatternKind::Path { path: PathRef { sketch: sk, curves: vec![] }, count: "5".into(), distance: String::new(), orient: true },
                         join: false,
+                        skip: vec![],
                     },
                     Field::Bodies,
                 ),
@@ -1482,7 +1485,7 @@ impl App {
                         if key == "featmirror" {
                             FeatureKind::FeatureMirror { feature, body, plane: PlaneRef::Origin(OriginPlane::YZ) }
                         } else {
-                            FeatureKind::FeaturePattern { feature, body, kind: PatternKind::Linear { axis: AxisRef::Origin(OriginAxis::X), count: "3".into(), spacing: "20 mm".into() } }
+                            FeatureKind::FeaturePattern { feature, body, kind: PatternKind::Linear { axis: AxisRef::Origin(OriginAxis::X), count: "3".into(), spacing: "20 mm".into() }, skip: vec![] }
                         },
                         Field::Body,
                     ),
@@ -2712,6 +2715,7 @@ impl App {
         self.move_handles(ui, &painter, rect, size);
         self.revolve_handle(ui, &painter, rect, size);
         self.cell_badges(ui, &painter, rect, size);
+        self.copy_badges(ui, &painter, rect, size);
         self.blend_handle(ui, &painter, rect, size);
         self.shell_handle(ui, &painter, rect, size);
         self.section_handle(ui, &painter, rect, size);
@@ -3062,6 +3066,61 @@ impl App {
                 *offset = text;
                 self.want += 1;
             }
+        }
+    }
+
+    /// Patterns: a numbered badge on each copy; click one to leave it out or put it back.
+    fn copy_badges(&mut self, ui: &mut egui::Ui, painter: &egui::Painter, rect: egui::Rect, size: DVec2) {
+        let Some(d) = &self.dialog else { return };
+        let (FeatureKind::Pattern { skip, .. } | FeatureKind::FeaturePattern { skip, .. }) = &d.kind else { return };
+        let id = d.edit.unwrap_or(FeatureId(self.doc.next_feature));
+        let Some(at) = self.scene.as_ref().and_then(|s| s.status.get(&id)).map(|s| s.copies.clone()) else { return };
+        if at.len() > MAX_BADGES {
+            return;
+        }
+        let out = skip.clone();
+        let mut clicked = None;
+        let mut placed: Vec<egui::Pos2> = Vec::new();
+        for (i, c) in at.iter().enumerate() {
+            let n = i as u32 + 2;
+            let Some(q) = self.cam.project(*c, size) else { continue };
+            let mut p = rect.min + egui::vec2(q.x as f32, q.y as f32);
+            // copies turned about their own middle side by side
+            while placed.iter().any(|o| o.distance(p) < 4.0) {
+                p.x += 22.0;
+            }
+            placed.push(p);
+            if !rect.contains(p) {
+                continue;
+            }
+            let r = egui::Rect::from_center_size(p, egui::vec2(20.0, 20.0));
+            let resp = ui.interact(r, egui::Id::unique(("pattern-copy", n)), egui::Sense::click()).on_hover_text(if out.contains(&n) { "Left out: click to put it back" } else { "Click to leave this copy out" });
+            self.handle_rects.insert(format!("copy{n}"), r);
+            let fill = if out.contains(&n) { Color32::from_rgb(70, 74, 84) } else { Color32::from_rgb(40, 130, 210) };
+            let ring = if resp.hovered() { Color32::WHITE } else { Color32::from_rgb(20, 22, 28) };
+            painter.circle(p, 9.0, fill, egui::Stroke::new(1.5, ring));
+            painter.text(p, egui::Align2::CENTER_CENTER, n.to_string(), egui::FontId::proportional(11.0), if out.contains(&n) { Color32::GRAY } else { Color32::WHITE });
+            if resp.hovered() {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+            }
+            if resp.clicked() {
+                clicked = Some(n);
+            }
+        }
+        if let Some(n) = clicked
+            && let Some(dl) = &mut self.dialog
+            && let FeatureKind::Pattern { skip, .. } | FeatureKind::FeaturePattern { skip, .. } = &mut dl.kind
+        {
+            match skip.iter().position(|k| *k == n) {
+                Some(i) => {
+                    skip.remove(i);
+                }
+                None => {
+                    skip.push(n);
+                    skip.sort_unstable();
+                }
+            }
+            self.want += 1;
         }
     }
 
@@ -4402,6 +4461,7 @@ impl App {
                         bodies,
                         kind: pk,
                         join,
+                        skip,
                     } => {
                         field_btn(
                             ui,
@@ -4413,6 +4473,8 @@ impl App {
                             &mut d,
                         );
                         changed |= pattern_kind_ui(ui, pk, &mut d.field, sc, &sketches);
+                        let made = sc.and_then(|s| s.status.get(&d.edit.unwrap_or(FeatureId(self.doc.next_feature)))).map_or(0, |s| s.copies.len());
+                        changed |= left_out_ui(ui, skip, made);
                         changed |= ui.checkbox(join, "Join to original").changed();
                     }
                     FeatureKind::FeaturePattern { feature, body, .. } | FeatureKind::FeatureMirror { feature, body, .. } => {
@@ -4436,8 +4498,10 @@ impl App {
                         });
                         field_btn(ui, Field::Body, format!("Body: {}", body_label(body)), &mut d);
                         match &mut d.kind {
-                            FeatureKind::FeaturePattern { kind: pk, .. } => {
+                            FeatureKind::FeaturePattern { kind: pk, skip, .. } => {
                                 changed |= pattern_kind_ui(ui, pk, &mut d.field, sc, &sketches);
+                                let made = sc.and_then(|s| s.status.get(&d.edit.unwrap_or(FeatureId(self.doc.next_feature)))).map_or(0, |s| s.copies.len());
+                                changed |= left_out_ui(ui, skip, made);
                                 ui.label(RichText::new("Repeats the material the feature added and removed.").weak().small());
                             }
                             FeatureKind::FeatureMirror { plane, .. } => {
@@ -8121,6 +8185,27 @@ impl App {
             }
         });
     }
+}
+
+/// Patterns with more copies than this have no badges on the canvas.
+const MAX_BADGES: usize = 200;
+
+/// The copies a pattern leaves out, of `count` copies beside the original.
+fn left_out_ui(ui: &mut egui::Ui, skip: &mut Vec<u32>, count: usize) -> bool {
+    let mut changed = false;
+    if !skip.is_empty() {
+        ui.horizontal_wrapped(|ui| {
+            ui.label(format!("Left out: {}", skip.iter().map(u32::to_string).collect::<Vec<_>>().join(", ")));
+            if ui.small_button("Put all back").clicked() {
+                skip.clear();
+                changed = true;
+            }
+        });
+    }
+    if (1..=MAX_BADGES).contains(&count) {
+        ui.label(RichText::new("Click a copy's number on the canvas to leave it out.").weak().small());
+    }
+    changed
 }
 
 fn pattern_kind_ui(ui: &mut egui::Ui, pk: &mut PatternKind, field: &mut Field, sc: Option<&Scene>, sketches: &[(FeatureId, String)]) -> bool {

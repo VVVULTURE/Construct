@@ -715,6 +715,9 @@ pub enum FeatureKind {
         bodies: Vec<BodyId>,
         kind: PatternKind,
         join: bool,
+        /// Copies left out, numbered along the pattern with the original as 1.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        skip: Vec<u32>,
     },
     /// Repeats what an earlier feature did to a body (the material it added and removed)
     /// along a linear or circular pattern.
@@ -722,6 +725,9 @@ pub enum FeatureKind {
         feature: FeatureId,
         body: BodyId,
         kind: PatternKind,
+        /// Copies left out, numbered along the pattern with the original as 1.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        skip: Vec<u32>,
     },
     /// Edits an imported mesh body in place.
     MeshEdit {
@@ -1496,7 +1502,7 @@ impl FeatureKind {
                 d.insert(body.0);
                 plane(p, &mut d);
             }
-            FeatureKind::FeaturePattern { feature, body, kind } => {
+            FeatureKind::FeaturePattern { feature, body, kind, .. } => {
                 d.insert(*feature);
                 d.insert(body.0);
                 match kind {

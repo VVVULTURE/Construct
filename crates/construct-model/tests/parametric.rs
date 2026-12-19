@@ -449,6 +449,7 @@ fn sketch_on_face_revolve_pattern_mirror() {
                         spacing: "40".into(),
                     },
                     join: false,
+                    skip: vec![],
                 },
                 index: None,
             },
@@ -720,6 +721,7 @@ fn chamfer_combine_move_circular_pattern_extents_and_planes() {
                 angle: "360 deg".into(),
             },
             join: false,
+            skip: vec![],
         },
     );
     let s = eng.recompute(&doc);
@@ -1723,6 +1725,52 @@ fn assembly_constraints_seat_a_pin_in_a_hole() {
     assert!(s.status[&con].errors.iter().any(|e| e.contains("cannot all hold")), "{:?}", s.status[&con]);
 }
 
+/// Copies can be left out of a pattern; the others keep their places, ids and names.
+#[test]
+fn pattern_copies_can_be_left_out() {
+    let (mut doc, mut h) = (Document::new("skip"), History::new());
+    let plate = BodyId(add(&mut doc, &mut h, bx("100", "40", "10", ["0", "0", "0"])), 0);
+    let peg = BodyId(add(&mut doc, &mut h, bx("4", "4", "4", ["0", "60", "0"])), 0);
+    let cut = add(&mut doc, &mut h, FeatureKind::Primitive { kind: PrimitiveKind::Box { x: "10".into(), y: "10".into(), z: "4".into() }, plane: PlaneRef::Origin(OriginPlane::XY), origin: ["5".into(), "5".into(), "6".into()], op: BodyOp::Cut, targets: vec![plate] });
+    let lin = || PatternKind::Linear { axis: AxisRef::Origin(OriginAxis::X), count: "4".into(), spacing: "20".into() };
+    let bodies = |skip: &[u32], join| FeatureKind::Pattern { bodies: vec![peg, plate], kind: lin(), join, skip: skip.to_vec() };
+    let cuts = |skip: &[u32]| FeatureKind::FeaturePattern { feature: cut, body: plate, kind: lin(), skip: skip.to_vec() };
+    let c = add(&mut doc, &mut h, cuts(&[3]));
+    let mut e = engine();
+    let s = e.recompute(&doc);
+    assert_eq!(s.errors(), 0, "{:?}", s.status);
+    // pockets at 5, 25 and 65: copy 3 (45) is left out
+    let m = solid(&s, plate);
+    assert!((m.volume - (40000.0 - 3.0 * 400.0)).abs() < 1e-6);
+    let want = (40000.0 * 50.0 - 400.0 * (10.0 + 30.0 + 70.0)) / 38800.0;
+    assert!((m.centroid.x - want).abs() < 1e-9, "{}", m.centroid.x);
+    let at = &s.status[&c].copies;
+    assert_eq!(at.len(), 3);
+    for (i, p) in at.iter().enumerate() {
+        assert!(p.distance(glam::DVec3::new(30.0 + 20.0 * i as f64, 10.0, 8.0)) < 1e-3, "{p}");
+    }
+    let p = add(&mut doc, &mut h, bodies(&[], false));
+    let ids = |s: &engine::Scene| s.bodies.iter().map(|b| b.id).filter(|b| b.0 == p).map(|b| b.1).collect::<Vec<_>>();
+    let all = e.recompute(&doc);
+    assert_eq!(ids(&all), [0, 1, 2, 3, 4, 5]);
+    // without copy 3, and a number past the end, which counts for nothing
+    h.apply(&mut doc, &Command::EditFeature { id: p, kind: bodies(&[3, 9], false) }).unwrap();
+    let s = e.recompute(&doc);
+    assert_eq!(s.errors(), 0);
+    assert_eq!(ids(&s), [0, 2, 3, 5]);
+    for k in [0, 2, 3, 5] {
+        let (a, b) = (solid(&all, BodyId(p, k)), solid(&s, BodyId(p, k)));
+        assert!(a.centroid.distance(b.centroid) < 1e-12);
+        assert_eq!(all.body(BodyId(p, k)).unwrap().face_names, s.body(BodyId(p, k)).unwrap().face_names);
+    }
+    // joined: the peg and two of its three copies in one body
+    h.apply(&mut doc, &Command::EditFeature { id: p, kind: FeatureKind::Pattern { bodies: vec![peg], kind: lin(), join: true, skip: vec![2] } }).unwrap();
+    let s = e.recompute(&doc);
+    let m = solid(&s, peg);
+    assert!((m.volume - 3.0 * 64.0).abs() < 1e-9);
+    assert!((m.centroid.x - (2.0 + 42.0 + 62.0) / 3.0).abs() < 1e-9);
+}
+
 #[test]
 fn feature_pattern_repeats_a_cut_and_a_boss() {
     let mut doc = Document::new("feature pattern");
@@ -1737,8 +1785,8 @@ fn feature_pattern_repeats_a_cut_and_a_boss() {
     let pocket = add(&mut doc, &mut h, with(bx("10", "10", "4", ["5", "5", "6"]), BodyOp::Cut));
     let boss = add(&mut doc, &mut h, with(bx("6", "6", "5", ["5", "28", "10"]), BodyOp::Join));
     let lin = |count: &str, spacing: &str| PatternKind::Linear { axis: AxisRef::Origin(OriginAxis::X), count: count.into(), spacing: spacing.into() };
-    let pp = add(&mut doc, &mut h, FeatureKind::FeaturePattern { feature: pocket, body, kind: lin("4", "20 mm") });
-    let bp = add(&mut doc, &mut h, FeatureKind::FeaturePattern { feature: boss, body, kind: lin("3", "30") });
+    let pp = add(&mut doc, &mut h, FeatureKind::FeaturePattern { feature: pocket, body, kind: lin("4", "20 mm"), skip: vec![] });
+    let bp = add(&mut doc, &mut h, FeatureKind::FeaturePattern { feature: boss, body, kind: lin("3", "30"), skip: vec![] });
     let mut e = engine();
     let s = e.recompute(&doc);
     assert_eq!(s.errors(), 0, "{:?}", s.status);
@@ -1751,15 +1799,15 @@ fn feature_pattern_repeats_a_cut_and_a_boss() {
     let mut h2 = History::new();
     let Some(f) = doc.feature(pp).cloned() else { panic!() };
     let FeatureKind::FeaturePattern { feature, body: b, .. } = f.kind else { panic!() };
-    h2.apply(&mut doc, &Command::EditFeature { id: pp, kind: FeatureKind::FeaturePattern { feature, body: b, kind: lin("2", "20") } }).unwrap();
+    h2.apply(&mut doc, &Command::EditFeature { id: pp, kind: FeatureKind::FeaturePattern { feature, body: b, kind: lin("2", "20"), skip: vec![] } }).unwrap();
     let s = e.recompute(&doc);
     assert!((volume(&s, body) - (40000.0 - 800.0 + 540.0)).abs() < 1e-6);
     // a pattern of a later feature, or one that changed nothing, is an error
-    let bad = add(&mut doc, &mut h2, FeatureKind::FeaturePattern { feature: bp, body, kind: lin("2", "20") });
+    let bad = add(&mut doc, &mut h2, FeatureKind::FeaturePattern { feature: bp, body, kind: lin("2", "20"), skip: vec![] });
     let s = e.recompute(&doc);
     assert!(s.status[&bad].errors.is_empty(), "patterning a pattern works: {:?}", s.status[&bad]);
     let other = add(&mut doc, &mut h2, bx("5", "5", "5", ["200", "0", "0"]));
-    let none = add(&mut doc, &mut h2, FeatureKind::FeaturePattern { feature: other, body, kind: lin("2", "20") });
+    let none = add(&mut doc, &mut h2, FeatureKind::FeaturePattern { feature: other, body, kind: lin("2", "20"), skip: vec![] });
     let s = e.recompute(&doc);
     assert!(!s.status[&none].errors.is_empty());
 }
@@ -2453,6 +2501,7 @@ fn pattern_along_a_path() {
         bodies: vec![BodyId(a, 0)],
         kind: PatternKind::Path { path: PathRef { sketch: rs, curves: vec![] }, count: "4".into(), distance: String::new(), orient: true },
         join: false,
+        skip: vec![],
     });
     // a cube patterned 60 along a 100 line, 4 copies, kept square to the axes
     let b = add(&mut doc, &mut h, bx("10", "10", "10", ["0", "200", "0"]));
@@ -2463,6 +2512,7 @@ fn pattern_along_a_path() {
         bodies: vec![BodyId(b, 0)],
         kind: PatternKind::Path { path: PathRef { sketch: ls, curves: vec![] }, count: "4".into(), distance: "60".into(), orient: false },
         join: false,
+        skip: vec![],
     });
     let s = engine().recompute(&doc);
     assert_eq!(s.errors(), 0, "{:?}", s.status);
