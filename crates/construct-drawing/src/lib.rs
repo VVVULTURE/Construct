@@ -98,6 +98,9 @@ impl ViewKind {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Spec {
     pub sheet: SheetSize,
+    /// The sheet stands upright.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub portrait: bool,
     pub projection: Projection,
     /// Model-to-sheet scale (sheet mm per model mm); `None` picks a standard scale that fits.
     pub scale: Option<f64>,
@@ -159,6 +162,14 @@ pub struct Spec {
     /// The round features, worked out from the model each time.
     #[serde(skip)]
     pub rounds: Vec<sheet::Round>,
+}
+
+impl Spec {
+    /// Width and height of the sheet in mm.
+    pub fn size(&self) -> DVec2 {
+        let s = self.sheet.mm();
+        if self.portrait { DVec2::new(s.y, s.x) } else { s }
+    }
 }
 
 fn mm() -> String {
@@ -293,6 +304,7 @@ impl Default for Spec {
     fn default() -> Self {
         Spec {
             sheet: SheetSize::A3,
+            portrait: false,
             projection: Projection::ThirdAngle,
             scale: None,
             show_hidden: true,
@@ -626,7 +638,7 @@ pub fn layout(views: &[(ViewKind, Vec<ViewCurve>)], spec: &Spec) -> Result<Page,
 
 /// The sheet's border, title block and parts list.
 fn frame(spec: &Spec, k: f64) -> Vec<Item> {
-    let size = spec.sheet.mm();
+    let size = spec.size();
     let mut items = Vec::new();
     // frame and title block
     let rect = |lo: DVec2, hi: DVec2, pen: Pen| Item::Line { pts: vec![lo, DVec2::new(hi.x, lo.y), hi, DVec2::new(lo.x, hi.y), lo], pen };

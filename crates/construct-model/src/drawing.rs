@@ -115,6 +115,7 @@ impl Template {
 
 fn settings(to: &mut Spec, from: &Spec) {
     to.sheet = from.sheet;
+    to.portrait = from.portrait;
     to.projection = from.projection;
     to.scale = from.scale;
     to.show_hidden = from.show_hidden;
@@ -196,6 +197,7 @@ mod tests {
     fn a_template_sets_up_a_sheet_and_leaves_its_content() {
         let mut from = Drawing::new("One", "Bracket");
         from.spec.sheet = SheetSize::A2;
+        from.spec.portrait = true;
         from.spec.company = "ACME".into();
         from.spec.number = "P-1".into();
         from.spec.general = "±0.2".into();
@@ -208,6 +210,7 @@ mod tests {
         to.spec.number = "P-2".into();
         to.spec.details = vec![DetailDef { name: 'A', of: ViewKind::Right, at: [0.0; 2], radius: 5.0, factor: 2.0 }];
         t.apply(&mut to);
+        assert!(to.spec.portrait);
         assert_eq!((to.spec.sheet, to.spec.company.as_str(), to.spec.general.as_str()), (SheetSize::A2, "ACME", "±0.2"));
         assert_eq!((to.name.as_str(), to.spec.title.as_str(), to.spec.number.as_str(), to.notes.len(), to.spec.details.len()), ("Two", "Lid", "P-2", 0, 1));
         // the right view carries the detail, so it stays

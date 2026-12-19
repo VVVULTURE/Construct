@@ -396,18 +396,22 @@ fn caption(spec: &Spec, kind: ViewKind, scale: f64, sheet: f64) -> String {
 
 type Rect = (DVec2, DVec2);
 
+/// Room for the name under a view.
+const CAPTION: f64 = 6.0;
+
 fn overlap(a: &Rect, b: &Rect) -> bool {
     a.0.x < b.1.x && b.0.x < a.1.x && a.0.y < b.1.y && b.0.y < a.1.y
 }
 
 /// Every view placed on the sheet at scale `k`; `tight` refuses a scale that leaves no room.
 fn place(views: &[ViewData], spec: &Spec, k: f64, tight: bool) -> Result<Option<Vec<Placed>>, String> {
-    let size = spec.sheet.mm();
+    let size = spec.size();
     let room = if spec.dimensions { 15.0 } else { 0.0 };
     let table = if spec.parts.is_empty() { 0.0 } else { ROW * (spec.parts.len() + 1) as f64 };
-    let area_lo = DVec2::new(MARGIN + 5.0, MARGIN + title_h(spec) + table + 5.0);
+    // the names under the lowest views stay clear of the title block
+    let area_lo = DVec2::new(MARGIN + 5.0, MARGIN + title_h(spec) + table + 5.0 + CAPTION);
     let revs = if spec.revisions.is_empty() { 0.0 } else { ROW * (spec.revisions.len() + 1) as f64 };
-    let area = size - DVec2::new(2.0 * MARGIN + 10.0, 2.0 * MARGIN + title_h(spec) + table + revs + 10.0);
+    let area = size - DVec2::new(2.0 * MARGIN + 10.0, 2.0 * MARGIN + title_h(spec) + table + revs + 10.0 + CAPTION);
     let edge = |kind: ViewKind| -> Option<(DVec2, DVec2)> {
         if let ViewKind::Detail(n) = kind {
             let d = spec.details.iter().find(|d| d.name == n)?;
@@ -419,12 +423,22 @@ fn place(views: &[ViewData], spec: &Spec, k: f64, tight: bool) -> Result<Option<
     let front = edge(ViewKind::Front).ok_or("the front view is empty: nothing to draw")?;
     let (ef, et, er, ei) = (front.1 - front.0, ext(ViewKind::Top), ext(ViewKind::Right), ext(ViewKind::Iso));
     let dims = if spec.dimensions { 30.0 } else { 0.0 };
-    let need = DVec2::new((ef.x + er.x + ei.x) * k + GAP * 2.0 + dims, (ef.y + et.y).max(ei.y) * k + GAP + dims);
+    // room around the isometric view for balloons
+    let pad = if spec.balloons.is_empty() { 0.0 } else { 20.0 };
+    let third = spec.projection == Projection::ThirdAngle;
+    // across an upright sheet there is no room for three views: the isometric view goes in the
+    // corner that the top and right views leave free
+    let corner_iso = spec.portrait && ei.x > 0.0;
+    let need = if corner_iso {
+        let iso = ei * k + 2.0 * pad;
+        DVec2::new(ef.x * k + (er.x * k).max(iso.x) + GAP + dims, (et.y * k).max(iso.y) + ef.y * k + GAP + dims)
+    } else {
+        DVec2::new((ef.x + er.x + ei.x) * k + GAP * 2.0 + dims, (ef.y + et.y).max(ei.y) * k + GAP + dims)
+    };
     if tight && (need.x > area.x || need.y > area.y) {
         return Ok(None);
     }
     let moved = |kind: ViewKind| spec.placed.iter().find(|p| p.0 == kind).map(|p| DVec2::from(p.1));
-    let third = spec.projection == Projection::ThirdAngle;
     let mut out: Vec<Placed> = Vec::new();
     let put = |out: &mut Vec<Placed>, kind: ViewKind, at: DVec2| {
         if let Some((lo, hi)) = edge(kind) {
@@ -433,6 +447,7 @@ fn place(views: &[ViewData], spec: &Spec, k: f64, tight: bool) -> Result<Option<
     };
     let f = match moved(ViewKind::Front) {
         Some(c) => c - ef * k / 2.0,
+        None if corner_iso && !third => area_lo + room + DVec2::new((er.x * k).max(ei.x * k + 2.0 * pad), (et.y * k).max(ei.y * k + 2.0 * pad)) + GAP,
         None => area_lo + room + if third { DVec2::ZERO } else { DVec2::new(if er.x > 0.0 { er.x * k + GAP } else { 0.0 }, if et.y > 0.0 { et.y * k + GAP } else { 0.0 }) },
     };
     put(&mut out, ViewKind::Front, f);
@@ -441,9 +456,8 @@ fn place(views: &[ViewData], spec: &Spec, k: f64, tight: bool) -> Result<Option<
     put(&mut out, ViewKind::Top, DVec2::new(f.x, top));
     let right = moved(ViewKind::Right).map_or(if third { f.x + ef.x * k + GAP } else { f.x - GAP - er.x * k }, |c| c.x - er.x * k / 2.0);
     put(&mut out, ViewKind::Right, DVec2::new(right, f.y));
-    // the isometric view goes upper right, with room around it for balloons
-    let pad = if spec.balloons.is_empty() { 0.0 } else { 20.0 };
-    put(&mut out, ViewKind::Iso, moved(ViewKind::Iso).map_or(area_lo + area - ei * k - pad, |c| c - ei * k / 2.0));
+    // the isometric view goes upper right, or under the right view where that is to the left
+    put(&mut out, ViewKind::Iso, moved(ViewKind::Iso).map_or(if corner_iso && !third { area_lo + pad } else { area_lo + area - ei * k - pad }, |c| c - ei * k / 2.0));
     // sections and details: where the user put them, else the nearest free place to their view
     let taken = |p: &Placed| -> Rect {
         let (l, b) = if matches!(p.kind, ViewKind::Front | ViewKind::Top | ViewKind::Right) { (room, room) } else { (0.0, 0.0) };
@@ -731,7 +745,7 @@ fn cut_line(items: &mut Vec<Item>, v: &Placed, s: &SectionDef) -> Result<(), Str
 /// The whole sheet: frame, views, parts list, annotations and dimensions. A dimension or symbol
 /// that cannot be drawn is left out and returned with why.
 pub fn compose(views: &[ViewData], spec: &Spec) -> Result<(Page, Vec<(Part, String)>), String> {
-    let size = spec.sheet.mm();
+    let size = spec.size();
     let (k, placed) = match spec.scale {
         Some(k) if k > 0.0 && k.is_finite() => (k, place(views, spec, k, false)?),
         Some(_) => return Err("the scale must be positive".into()),
@@ -811,7 +825,13 @@ pub fn compose(views: &[ViewData], spec: &Spec) -> Result<(Page, Vec<(Part, Stri
             items.push(line(circle(v.centre(), v.size.x / 2.0, 0.0, std::f64::consts::TAU, 72), Pen::Thin));
         }
         let overall = spec.dimensions && matches!(v.kind, ViewKind::Front | ViewKind::Top | ViewKind::Right);
-        let drop = if matches!(v.kind, ViewKind::Section(_) | ViewKind::Detail(_)) { 0.0 } else { room };
+        // under the overall sizes, or the balloons, where there are any
+        let bare = match v.kind {
+            ViewKind::Section(_) | ViewKind::Detail(_) => true,
+            ViewKind::Iso => spec.balloons.is_empty(),
+            _ => false,
+        };
+        let drop = if bare { 0.0 } else { room };
         items.push(label_at(v.at + DVec2::new(v.size.x / 2.0, -drop - 7.0), caption(spec, v.kind, v.scale, k)));
         if overall {
             let per = unit_mm(&spec.unit).ok_or_else(|| format!("unknown unit {}", spec.unit))?;
@@ -907,6 +927,43 @@ mod tests {
     }
     fn texts(p: &Page) -> Vec<&str> {
         p.items.iter().filter_map(|i| if let Item::Text { text, .. } = i { Some(text.as_str()) } else { None }).collect()
+    }
+
+    #[test]
+    fn upright_sheets_keep_their_views_apart() {
+        let iso = |w, h| ViewData { kind: ViewKind::Iso, curves: rect(w, h), cut: vec![] };
+        for sheet in [SheetSize::A4, SheetSize::A3, SheetSize::Letter, SheetSize::Tabloid] {
+            for projection in [Projection::ThirdAngle, Projection::FirstAngle] {
+                for (dimensions, general) in [(true, ""), (false, "±0.1")] {
+                    let spec = Spec { sheet, portrait: true, projection, dimensions, general: general.into(), ..Default::default() };
+                    let views: Vec<_> = block().into_iter().chain([iso(70.0, 60.0)]).collect();
+                    let (page, faults) = compose(&views, &spec).unwrap();
+                    assert!(faults.is_empty());
+                    assert_eq!(page.size, DVec2::new(sheet.mm().y, sheet.mm().x));
+                    let boxes: Vec<Rect> = page.views.iter().map(|p| (p.at, p.at + p.size)).collect();
+                    let title: Rect = (DVec2::new(page.size.x - MARGIN - TITLE_W, MARGIN), DVec2::new(page.size.x - MARGIN, MARGIN + title_h(&spec)));
+                    assert_eq!(boxes.len(), views.len());
+                    let names: Vec<DVec2> = page.items.iter().filter_map(|i| if let Item::Text { at, text, .. } = i { ["FRONT", "TOP", "RIGHT", "ISOMETRIC"].contains(&text.as_str()).then_some(*at) } else { None }).collect();
+                    assert_eq!(names.len(), views.len());
+                    for at in names {
+                        assert!(at.y > title.1.y + 1.0, "{sheet:?} {projection:?} {at}");
+                    }
+                    for (i, a) in boxes.iter().enumerate() {
+                        assert!(a.0.min_element() > MARGIN && (page.size - a.1).min_element() > MARGIN, "{sheet:?} {projection:?} {:?}", page.views[i]);
+                        assert!(!overlap(a, &title), "{sheet:?} {projection:?} {:?}", page.views[i]);
+                        for (j, b) in boxes.iter().enumerate().skip(i + 1) {
+                            assert!(!overlap(a, b), "{sheet:?} {projection:?} {:?} {:?}", page.views[i], page.views[j]);
+                        }
+                    }
+                }
+            }
+        }
+        // an upright sheet is worth turning for a tall part
+        let tall = |portrait| {
+            let views = vec![ViewData { kind: ViewKind::Front, curves: rect(40.0, 150.0), cut: vec![] }];
+            compose(&views, &Spec { sheet: SheetSize::A4, portrait, ..Default::default() }).unwrap().0.scale
+        };
+        assert!(tall(true) > tall(false), "{} {}", tall(true), tall(false));
     }
 
     #[test]

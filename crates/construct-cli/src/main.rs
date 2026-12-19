@@ -22,7 +22,7 @@ USAGE:
   construct run <file.construct> <script.json> [-o OUT] [--input NAME=VALUE]...   apply a JSON command list or add-in
   construct import <file.construct> <part.step|iges|stl|obj|3mf>
   construct export <file.construct> <out.stl|obj|3mf|step|iges> [--ascii] [--chord MM]
-  construct drawing <file.construct> <out.svg|dxf|pdf> [--sheet A4|A3|A2|A1|letter|tabloid]
+  construct drawing <file.construct> <out.svg|dxf|pdf> [--sheet A4|A3|A2|A1|letter|tabloid] [--portrait]
                     [--scale 1:2] [--first-angle] [--no-hidden] [--no-centres] [--no-dims] [--parts] [--explode F] [--annotations FILE.json] [--force]
   construct drawing <file.construct> <out.svg|dxf|pdf> --saved [NAME] [--force]   a drawing saved in the design (the first, or by name)
   construct slice <file.construct> <out.gcode> [--layer MM] [--width MM] [--perimeters N] [--infill PCT]
@@ -240,6 +240,7 @@ fn main() -> ExitCode {
             if let Some(sh) = opt(&args, "--sheet") {
                 spec.sheet = construct_drawing::SheetSize::parse(&sh).ok_or(format!("unknown sheet {sh}"))?;
             }
+            spec.portrait = args.iter().any(|a| a == "--portrait");
             if let Some(sc) = opt(&args, "--scale") {
                 let (a, b) = sc.split_once(':').ok_or("scale is like 1:2 or 2:1")?;
                 let (a, b): (f64, f64) = (a.trim().parse().map_err(|_| "bad scale")?, b.trim().parse().map_err(|_| "bad scale")?);

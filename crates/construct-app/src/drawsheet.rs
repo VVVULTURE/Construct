@@ -117,7 +117,7 @@ pub(crate) struct SheetUi {
     /// Sheet point at the middle of the canvas, and points per sheet mm.
     centre: DVec2,
     zoom: f64,
-    fitted: Option<SheetSize>,
+    fitted: Option<DVec2>,
     tool: Option<SheetTool>,
     view: Option<ViewKind>,
     picks: Vec<Pick>,
@@ -523,9 +523,9 @@ impl App {
         painter.rect_filled(rect, 0.0, Color32::from_rgb(58, 62, 70));
         let mut d = self.current_drawing();
         self.sheet_pump(&ui.ctx().clone(), &d);
-        let size = d.spec.sheet.mm();
-        if self.sheet.fitted != Some(d.spec.sheet) {
-            self.sheet.fitted = Some(d.spec.sheet);
+        let size = d.spec.size();
+        if self.sheet.fitted != Some(size) {
+            self.sheet.fitted = Some(size);
             self.sheet.centre = size / 2.0;
             self.sheet.zoom = ((rect.width() as f64 - 40.0) / size.x).min((rect.height() as f64 - 40.0) / size.y).max(0.1);
         }
@@ -1129,6 +1129,14 @@ impl App {
             egui::ComboBox::from_id_salt("sheet-size").selected_text(format!("{:?}", s.sheet)).show_ui(ui, |ui| {
                 for z in [SheetSize::A4, SheetSize::A3, SheetSize::A2, SheetSize::A1, SheetSize::Letter, SheetSize::Tabloid] {
                     ui.selectable_value(&mut s.sheet, z, format!("{z:?}"));
+                }
+            });
+            ui.end_row();
+            ui.label("Stands");
+            ui.horizontal(|ui| {
+                for (up, t) in [(false, "Landscape"), (true, "Portrait")] {
+                    let r = ui.selectable_value(&mut s.portrait, up, t);
+                    marks.push((format!("sheet-{t}"), r.rect));
                 }
             });
             ui.end_row();

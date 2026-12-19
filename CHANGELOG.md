@@ -16,6 +16,7 @@ Every push to `main` publishes a GitHub Release, versioned `<crate version>.<bui
 * Sheet metal rules: Sheet Metal → Rule sets the thickness, bend radius and K-factor for the design. Fields left blank in Flange, Edge Flange, Bend and Unfold follow it; save your own rules for other designs.
 * Replace Face (Design, MODIFY): put a flat face on another surface or on the level of another face; the sides follow.
 * Split Body cuts with more than planes: pick a surface, another solid, or a face of another body (round faces go on past their ends).
+* Drawings can be portrait, also with `construct drawing --portrait`. The names of views no longer run into the title block.
 * Surface primitives (Surface workspace): box, cylinder, sphere, cone and torus as surfaces.
 * Boundary Patch closes round openings of a single edge, and flat openings get an exactly flat patch.
 * Align works with edges, corners, circles and round faces too, and can slide a body without turning it.
