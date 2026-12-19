@@ -13,6 +13,7 @@ Every push to `main` publishes a GitHub Release, versioned `<crate version>.<bui
 * Loft (ruled or smooth), Sweep along a chain of sketch lines and arcs, Coil, and modelled metric Thread.
 * Each of these has a toolbar button and an edit dialog, and tests that check exact volumes.
 
+* Patterns repeat whole components too: each copy is a component with its own parts, follows every change to the original, and comes or goes with the count. Also in the browser's menu on a component.
 * Pattern on Path starts anywhere on the path, runs either way or to both sides, and takes the distance as an extent or as the spacing between copies.
 * Split Face also cuts with a plane, one face (a flat one can go on past its edges) or another body, and carries sketch curves square to the sketch, along an axis or edge, or to the closest point.
 * Split Body and Draft take an origin plane clicked in the browser; before, the click did nothing.

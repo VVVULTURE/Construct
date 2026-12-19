@@ -5260,3 +5260,68 @@ fn path_pattern_starts_flips_and_spaces() {
         assert!(e.contains(says), "{says}: {e}");
     }
 }
+
+/// A component repeated in a pattern: its copies are components, follow the original, come
+/// and go with the count, and take its material.
+#[test]
+fn component_pattern_follows_its_count() {
+    let (mut doc, mut h) = (Document::new("rack"), History::new());
+    let arm = BodyId(add(&mut doc, &mut h, bx("10", "10", "10", ["0", "0", "0"])), 0);
+    let pin = BodyId(add(&mut doc, &mut h, bx("4", "4", "20", ["3", "3", "10"])), 0);
+    let base = BodyId(add(&mut doc, &mut h, bx("5", "5", "5", ["-50", "0", "0"])), 0);
+    let comp = |n: &str, b, p: &str| construct_model::component::Component { name: n.into(), bodies: vec![b], part_number: format!("P-{n}"), parent: p.into() };
+    h.apply(&mut doc, &Command::SetComponents { components: vec![comp("Arm", arm, ""), comp("Pin", pin, "Arm"), comp("Base", base, "")] }).unwrap();
+    let count = |expr: &str| Command::SetParam { name: "count".into(), expr: expr.into(), comment: String::new() };
+    h.apply(&mut doc, &count("3")).unwrap();
+    let kind = |skip| FeatureKind::OccurrencePattern {
+        bodies: vec![arm, pin],
+        kind: PatternKind::Linear { axis: AxisRef::Origin(OriginAxis::X), count: "count".into(), spacing: "30".into(), second: None, spread: Default::default() },
+        skip,
+    };
+    let names = |d: &Document| -> Vec<String> { d.components.iter().map(|c| format!("{}<{}", c.name, c.parent)).collect() };
+    let id = add(&mut doc, &mut h, kind(vec![]));
+    assert_eq!(names(&doc), ["Arm<", "Pin<Arm", "Base<", "Arm:2<", "Pin:2<Arm:2", "Arm:3<", "Pin:3<Arm:3"]);
+    assert_eq!(doc.components[4].part_number, "P-Pin");
+    let b = |i: u32| BodyId(id, i);
+    let mut eng = engine();
+    let near = |s: &engine::Scene, b, x: f64, z: f64| assert!(solid(s, b).centroid.distance(glam::DVec3::new(x, 5.0, z)) < 1e-6, "{b:?} {}", solid(s, b).centroid);
+    let s = eng.recompute(&doc);
+    assert_eq!((s.errors(), s.bodies.len()), (0, 7), "{:?}", s.status);
+    near(&s, b(0), 35.0, 5.0);
+    near(&s, b(1), 35.0, 20.0);
+    near(&s, b(2), 65.0, 5.0);
+    near(&s, b(3), 65.0, 20.0);
+    assert_eq!((doc.original(b(3)), doc.alike(pin)), (pin, vec![pin, b(1), b(3)]));
+    // what is done to the original later is done to every copy
+    let m = |d: &mut Document, h: &mut History| add(d, h, FeatureKind::Primitive { kind: PrimitiveKind::Box { x: "2".into(), y: "2".into(), z: "30".into() }, plane: PlaneRef::Origin(OriginPlane::XY), origin: ["4", "4", "0"].map(String::from), op: BodyOp::Cut, targets: vec![pin] });
+    m(&mut doc, &mut h);
+    let s = eng.recompute(&doc);
+    for p in [pin, b(1), b(3)] {
+        assert!((solid(&s, p).volume - 240.0).abs() < 1e-6, "{p:?} {}", solid(&s, p).volume);
+    }
+    // looks and what else is told about the original go along, also to copies to come
+    h.apply(&mut doc, &Command::SetBodyColour { body: pin, rgb: [0.9, 0.1, 0.1] }).unwrap();
+    assert!(doc.body_appearance.contains_key(&b(3)));
+    h.apply(&mut doc, &count("5")).unwrap();
+    assert_eq!(names(&doc)[7..], ["Arm:4<", "Pin:4<Arm:4", "Arm:5<", "Pin:5<Arm:5"]);
+    assert!(doc.body_appearance.contains_key(&b(7)));
+    let s = eng.recompute(&doc);
+    assert_eq!((s.errors(), s.bodies.len()), (0, 11));
+    near(&s, b(6), 125.0, 5.0);
+    // a copy's component taken apart by hand stays so when others come and go
+    let mut cs = doc.components.clone();
+    construct_model::component::dissolve(&mut cs, "Pin:2").unwrap();
+    h.apply(&mut doc, &Command::SetComponents { components: cs }).unwrap();
+    h.apply(&mut doc, &count("2")).unwrap();
+    assert_eq!(names(&doc), ["Arm<", "Pin<Arm", "Base<", "Arm:2<"]);
+    assert_eq!(eng.recompute(&doc).bodies.len(), 5);
+    h.undo(&mut doc);
+    assert_eq!(doc.components.len(), 10, "one step back brings them back");
+    // leaving out the second copy, then the pattern deleted
+    h.apply(&mut doc, &Command::EditFeature { id, kind: kind(vec![3]) }).unwrap();
+    assert!(!names(&doc).iter().any(|n| n.contains(":3")) && names(&doc).iter().any(|n| n == "Pin:4<Arm:4"), "{:?}", names(&doc));
+    let s = eng.recompute(&doc);
+    assert!(s.errors() == 0 && s.body(b(2)).is_none() && s.body(b(4)).is_some());
+    h.apply(&mut doc, &Command::DeleteFeatures { ids: vec![id], cascade: true }).unwrap();
+    assert_eq!(names(&doc), ["Arm<", "Pin<Arm", "Base<"]);
+}

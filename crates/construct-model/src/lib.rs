@@ -753,6 +753,17 @@ pub enum PatternKind {
     },
 }
 
+impl PatternKind {
+    /// How many there are with the original; none where a count is no whole number.
+    pub fn total(&self, ev: &construct_params::Evaluated) -> Option<usize> {
+        let n = |t: &str| ev.eval_field(t, construct_params::Dim::NONE).ok().filter(|v| *v >= 0.5 && (v - v.round()).abs() < 1e-9).map(|v| v.round() as usize);
+        match self {
+            PatternKind::Linear { count, second, .. } => Some(n(count)? * second.as_ref().map_or(Some(1), |r| n(&r.count))?),
+            PatternKind::Circular { count, .. } | PatternKind::Path { count, .. } => n(count),
+        }
+    }
+}
+
 /// Where along an edge Align takes hold of it.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum EdgeSpot {
@@ -966,6 +977,15 @@ pub enum FeatureKind {
         translate: [String; 3],
         axis: OriginAxis,
         angle: String,
+    },
+    /// The same bodies placed in a pattern, every copy following the originals as an
+    /// Occurrence does. Where they are whole components, each copy is a component of its own.
+    OccurrencePattern {
+        bodies: Vec<BodyId>,
+        kind: PatternKind,
+        /// Copies left out, the original being 1.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        skip: Vec<u32>,
     },
     Mirror {
         bodies: Vec<BodyId>,
@@ -1564,6 +1584,7 @@ impl FeatureKind {
             FeatureKind::Occurrence { .. } => "Copy",
             FeatureKind::Mirror { .. } => "Mirror",
             FeatureKind::Pattern { .. } => "Pattern",
+            FeatureKind::OccurrencePattern { .. } => "Component Pattern",
             FeatureKind::FeaturePattern { faces: Some(_), .. } => "Face Pattern",
             FeatureKind::FeaturePattern { .. } => "Feature Pattern",
             FeatureKind::FeatureMirror { faces: Some(_), .. } => "Face Mirror",
@@ -1782,7 +1803,7 @@ impl FeatureKind {
             FeatureKind::MeshEdit { op: MeshOp::Reduce { cell }, .. } => v.push(cell),
             FeatureKind::MeshEdit { op: MeshOp::FaceGroups { angle }, .. } => v.push(angle),
             FeatureKind::MeshEdit { op: MeshOp::PlaneCut { offset, .. }, .. } => v.push(offset),
-            FeatureKind::Pattern { kind, .. } | FeatureKind::FeaturePattern { kind, .. } => match kind {
+            FeatureKind::Pattern { kind, .. } | FeatureKind::OccurrencePattern { kind, .. } | FeatureKind::FeaturePattern { kind, .. } => match kind {
                 PatternKind::Linear { count, spacing, second, .. } => {
                     v.extend([count.as_str(), spacing]);
                     v.extend(second.iter().flat_map(|s| [s.count.as_str(), &s.spacing]));
@@ -1955,7 +1976,7 @@ impl FeatureKind {
                 d.extend(bodies.iter().map(|b| b.0));
                 plane(p, &mut d);
             }
-            FeatureKind::Pattern { bodies, kind, .. } => {
+            FeatureKind::Pattern { bodies, kind, .. } | FeatureKind::OccurrencePattern { bodies, kind, .. } => {
                 d.extend(bodies.iter().map(|b| b.0));
                 if let PatternKind::Linear { second: Some(s), .. } = kind {
                     axis(&s.axis, &mut d);

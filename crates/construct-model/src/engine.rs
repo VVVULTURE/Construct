@@ -3025,6 +3025,27 @@ impl Engine {
                 let (before, after) = self.repeated(doc, fid, feature, body, faces.as_deref(), st, status)?;
                 self.repeat_change(fid, body, before, after, &[refl], &[], st, status)?;
             }
+            FeatureKind::OccurrencePattern { bodies, kind, skip } => {
+                if bodies.is_empty() {
+                    return Err("click the component or bodies to repeat".into());
+                }
+                let mats = self.pattern_mats(kind, ev, st, status)?;
+                let mut from = Vec::new();
+                for b in bodies {
+                    if st.meshes.contains_key(b) {
+                        return Err("a mesh cannot be placed again this way: turn it into a solid first (Mesh to Solid)".into());
+                    }
+                    // a copy of a copy is one of the original, so all follow the same body
+                    from.push(st.copies.get(b).copied().unwrap_or_else(|| (*b, st.stands.get(b).copied().unwrap_or(DMat4::IDENTITY))));
+                }
+                let middle = bodies.iter().filter_map(|b| self.kernel.bounds(st.bodies.get(b)?.h).ok()).reduce(|a, b| (a.0.min(b.0), a.1.max(b.1))).map(|(lo, hi)| (lo + hi) / 2.0);
+                status.copies = middle.map_or(vec![], |c| mats.iter().map(|m| m.transform_point3(c)).collect());
+                for (k, m) in mats.iter().enumerate().filter(|(k, _)| !skip.contains(&(*k as u32 + 2))) {
+                    for (i, (of, at)) in from.iter().enumerate() {
+                        self.place(st, crate::component::nth(fid, bodies.len(), k as u32, i), *of, *m * *at)?;
+                    }
+                }
+            }
             FeatureKind::Pattern { bodies, kind, join, skip } => {
                 let mats = self.pattern_mats(kind, ev, st, status)?;
                 let middle = bodies.iter().filter_map(|b| self.kernel.bounds(st.bodies.get(b)?.h).ok()).reduce(|a, b| (a.0.min(b.0), a.1.max(b.1))).map(|(lo, hi)| (lo + hi) / 2.0);

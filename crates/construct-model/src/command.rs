@@ -181,6 +181,13 @@ pub struct Applied {
 
 impl Command {
     pub fn apply(&self, doc: &mut Document) -> Result<Applied, CommandError> {
+        let was = doc.laid_out();
+        let out = self.carry_out(doc)?;
+        doc.follow_patterns(&was);
+        Ok(out)
+    }
+
+    fn carry_out(&self, doc: &mut Document) -> Result<Applied, CommandError> {
         let inv = |s: String| CommandError::Invalid(s);
         let mut out = Applied::default();
         match self {
@@ -323,7 +330,7 @@ impl Command {
                     all.extend(deps);
                 }
                 let placed: BTreeSet<FeatureId> = doc.features.iter().filter(|f| all.contains(&f.id) && matches!(f.kind, crate::FeatureKind::Occurrence { .. })).map(|f| f.id).collect();
-                crate::component::unplace(&mut doc.components, &placed);
+                crate::component::unplace(&mut doc.components, |b| placed.contains(&b.0));
                 let before = doc.features.len();
                 let active = doc.active().iter().filter(|f| all.contains(&f.id)).count();
                 doc.features.retain(|f| !all.contains(&f.id));
@@ -996,7 +1003,7 @@ fn for_each_expr_mut(kind: &mut FeatureKind, f: &mut dyn FnMut(&mut String)) {
         FeatureKind::MeshEdit { op: MeshOp::Reduce { cell }, .. } => f(cell),
         FeatureKind::MeshEdit { op: MeshOp::FaceGroups { angle }, .. } => f(angle),
         FeatureKind::MeshEdit { op: MeshOp::PlaneCut { offset, .. }, .. } => f(offset),
-        FeatureKind::Pattern { kind, .. } | FeatureKind::FeaturePattern { kind, .. } => match kind {
+        FeatureKind::Pattern { kind, .. } | FeatureKind::OccurrencePattern { kind, .. } | FeatureKind::FeaturePattern { kind, .. } => match kind {
             PatternKind::Linear { count, spacing, second, .. } => {
                 f(count);
                 f(spacing);

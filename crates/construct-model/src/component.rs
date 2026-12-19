@@ -129,12 +129,21 @@ pub fn again(all: &mut Vec<Component>, name: &str, body: impl Fn(BodyId) -> Opti
     }
 }
 
-/// Takes out the bodies these features placed, and the components that held nothing else.
-pub fn unplace(all: &mut Vec<Component>, features: &BTreeSet<crate::FeatureId>) {
+/// The outermost components that have nothing in them but these bodies.
+fn wholly(all: &[Component], bodies: &[BodyId]) -> Vec<String> {
+    let whole = |name: &str| {
+        let mut in_it = with_parts(all, name).into_iter().flat_map(|c| &c.bodies).peekable();
+        in_it.peek().is_some() && in_it.all(|b| bodies.contains(b))
+    };
+    all.iter().filter(|c| whole(&c.name) && (c.parent.is_empty() || !whole(&c.parent))).map(|c| c.name.clone()).collect()
+}
+
+/// Takes out the bodies that are gone, and the components that held nothing else.
+pub fn unplace(all: &mut Vec<Component>, lost: impl Fn(BodyId) -> bool) {
     let mut gone = BTreeSet::new();
     for c in all.iter_mut() {
         let had = c.bodies.len();
-        c.bodies.retain(|b| !features.contains(&b.0));
+        c.bodies.retain(|b| !lost(*b));
         if c.bodies.is_empty() && had > 0 {
             gone.insert(c.name.clone());
         }
@@ -146,7 +155,77 @@ pub fn unplace(all: &mut Vec<Component>, features: &BTreeSet<crate::FeatureId>) 
     }
 }
 
+/// The bodies a component pattern repeats, and which copies it lays, counted from 0.
+type Laid = std::collections::BTreeMap<crate::FeatureId, (Vec<BodyId>, BTreeSet<u32>)>;
+
+/// The `i`th body of copy `k` of a pattern of `n` bodies. A longer pattern keeps the bodies
+/// of a shorter one.
+pub(crate) fn nth(pattern: crate::FeatureId, n: usize, k: u32, i: usize) -> BodyId {
+    BodyId(pattern, k * n as u32 + i as u32)
+}
+
 impl Document {
+    /// What every component pattern lays at present; nothing for one whose count is no number.
+    pub(crate) fn laid_out(&self) -> Laid {
+        let mut all = Laid::new();
+        if !self.features.iter().any(|f| matches!(f.kind, FeatureKind::OccurrencePattern { .. })) {
+            return all;
+        }
+        let ev = self.params.evaluate(self.units);
+        for f in &self.features {
+            if let FeatureKind::OccurrencePattern { bodies, kind, skip } = &f.kind {
+                let n = kind.total(&ev).filter(|n| *n <= 10000).unwrap_or(1) as u32;
+                all.insert(f.id, (bodies.clone(), (0..n.saturating_sub(1)).filter(|k| !skip.contains(&(k + 2))).collect()));
+            }
+        }
+        all
+    }
+
+    /// Gives copies that came since `was` components like their originals', with all that is
+    /// told about those, and takes away the components of copies that went.
+    pub(crate) fn follow_patterns(&mut self, was: &Laid) {
+        let now = self.laid_out();
+        if now == *was {
+            return;
+        }
+        let none = BTreeSet::new();
+        let same = |id: &crate::FeatureId| was.get(id).zip(now.get(id)).is_some_and(|(x, y)| x.0 == y.0);
+        let lost: BTreeSet<BodyId> = was
+            .iter()
+            .flat_map(|(id, (bodies, ks))| {
+                let kept = if same(id) { &now[id].1 } else { &none };
+                ks.difference(kept).flat_map(|k| (0..bodies.len()).map(|i| nth(*id, bodies.len(), *k, i))).collect::<Vec<_>>()
+            })
+            .collect();
+        unplace(&mut self.components, |b| lost.contains(&b));
+        for id in self.features.iter().map(|f| f.id).filter(|id| now.contains_key(id)).collect::<Vec<_>>() {
+            let (bodies, ks) = &now[&id];
+            let had = if same(&id) { &was[&id].1 } else { &none };
+            let fresh: Vec<u32> = ks.difference(had).copied().collect();
+            if fresh.is_empty() {
+                continue;
+            }
+            self.inherit(id);
+            let whole = wholly(&self.components, bodies);
+            for k in fresh {
+                for c in &whole {
+                    again(&mut self.components, c, |b| bodies.iter().position(|x| *x == b).map(|i| nth(id, bodies.len(), k, i)));
+                }
+            }
+        }
+    }
+
+    /// The copies a feature places, each with what it is a copy of.
+    fn placed_by(&self, f: &crate::Feature, laid: &Laid) -> Vec<(BodyId, BodyId)> {
+        match &f.kind {
+            FeatureKind::Occurrence { bodies, .. } => bodies.iter().enumerate().map(|(i, b)| (BodyId(f.id, i as u32), *b)).collect(),
+            FeatureKind::OccurrencePattern { .. } => laid.get(&f.id).map_or(vec![], |(bodies, ks)| {
+                ks.iter().flat_map(|k| bodies.iter().enumerate().map(|(i, b)| (nth(f.id, bodies.len(), *k, i), *b))).collect()
+            }),
+            _ => vec![],
+        }
+    }
+
     /// The body this one is a placed copy of, or itself.
     pub fn original(&self, body: BodyId) -> BodyId {
         let mut at = body;
@@ -157,6 +236,7 @@ impl Document {
                     Some(b) => at = *b,
                     None => break,
                 },
+                Some(FeatureKind::OccurrencePattern { bodies, .. }) if !bodies.is_empty() => at = bodies[at.1 as usize % bodies.len()],
                 _ => break,
             }
         }
@@ -167,10 +247,8 @@ impl Document {
     /// of, how they look and what is told about them.
     pub fn alike(&self, body: BodyId) -> Vec<BodyId> {
         let of = self.original(body);
-        let copies = self.features.iter().flat_map(|f| match &f.kind {
-            FeatureKind::Occurrence { bodies, .. } => (0..bodies.len()).map(|i| BodyId(f.id, i as u32)).collect(),
-            _ => vec![],
-        });
+        let laid = self.laid_out();
+        let copies = self.features.iter().flat_map(|f| self.placed_by(f, &laid)).map(|c| c.0);
         std::iter::once(of).chain(copies.filter(|b| self.original(*b) == of)).collect()
     }
 
@@ -186,9 +264,8 @@ impl Document {
 
     /// Gives the copies a feature places the material, looks and properties of their originals.
     pub(crate) fn inherit(&mut self, id: crate::FeatureId) {
-        let Some(FeatureKind::Occurrence { bodies, .. }) = self.feature(id).map(|f| &f.kind) else { return };
-        for i in 0..bodies.len() as u32 {
-            let to = BodyId(id, i);
+        let Some(made) = self.feature(id).map(|f| self.placed_by(f, &self.laid_out())) else { return };
+        for (to, _) in made {
             let of = self.original(to);
             fn same<T: Clone>(m: &mut std::collections::BTreeMap<BodyId, T>, of: BodyId, to: BodyId) {
                 match m.get(&of).cloned() {

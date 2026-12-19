@@ -1805,6 +1805,7 @@ impl App {
                     FeatureKind::Move { .. }
                     | FeatureKind::Mirror { .. }
                     | FeatureKind::Pattern { .. }
+                    | FeatureKind::OccurrencePattern { .. }
                     | FeatureKind::Scale { .. }
                     | FeatureKind::Stitch { .. } => Field::Bodies,
                     FeatureKind::Patch { .. } => Field::Profiles,
@@ -2276,6 +2277,18 @@ impl App {
                     toggle(tools, b);
                 }
             }
+            // a component comes and goes whole
+            (FeatureKind::OccurrencePattern { bodies, .. }, Field::Bodies) => {
+                if let Some(b) = body_of(&sel) {
+                    let group = self.doc.rigid_group(b);
+                    if bodies.contains(&b) {
+                        bodies.retain(|x| !group.contains(x));
+                    } else {
+                        bodies.retain(|x| !group.contains(x));
+                        bodies.extend(group);
+                    }
+                }
+            }
             (
                 FeatureKind::Move { bodies, .. }
                 | FeatureKind::Occurrence { bodies, .. }
@@ -2324,6 +2337,7 @@ impl App {
             }
             (
                 FeatureKind::Pattern { kind: PatternKind::Linear { second: Some(PatternRows { axis, .. }), .. }, .. }
+                | FeatureKind::OccurrencePattern { kind: PatternKind::Linear { second: Some(PatternRows { axis, .. }), .. }, .. }
                 | FeatureKind::FeaturePattern { kind: PatternKind::Linear { second: Some(PatternRows { axis, .. }), .. }, .. },
                 Field::AxisEdge2,
             ) => {
@@ -2334,6 +2348,10 @@ impl App {
             (FeatureKind::Revolve { axis, .. }, Field::AxisEdge)
             | (
                 FeatureKind::Pattern {
+                    kind: PatternKind::Linear { axis, .. } | PatternKind::Circular { axis, .. },
+                    ..
+                }
+                | FeatureKind::OccurrencePattern {
                     kind: PatternKind::Linear { axis, .. } | PatternKind::Circular { axis, .. },
                     ..
                 }
@@ -3305,7 +3323,7 @@ impl App {
     /// Patterns: a numbered badge on each copy; click one to leave it out or put it back.
     fn copy_badges(&mut self, ui: &mut egui::Ui, painter: &egui::Painter, rect: egui::Rect, size: DVec2) {
         let Some(d) = &self.dialog else { return };
-        let (FeatureKind::Pattern { skip, .. } | FeatureKind::FeaturePattern { skip, .. }) = &d.kind else { return };
+        let (FeatureKind::Pattern { skip, .. } | FeatureKind::OccurrencePattern { skip, .. } | FeatureKind::FeaturePattern { skip, .. }) = &d.kind else { return };
         let id = d.edit.unwrap_or(FeatureId(self.doc.next_feature));
         let Some(at) = self.scene.as_ref().and_then(|s| s.status.get(&id)).map(|s| s.copies.clone()) else { return };
         if at.len() > MAX_BADGES {
@@ -3342,7 +3360,7 @@ impl App {
         }
         if let Some(n) = clicked
             && let Some(dl) = &mut self.dialog
-            && let FeatureKind::Pattern { skip, .. } | FeatureKind::FeaturePattern { skip, .. } = &mut dl.kind
+            && let FeatureKind::Pattern { skip, .. } | FeatureKind::OccurrencePattern { skip, .. } | FeatureKind::FeaturePattern { skip, .. } = &mut dl.kind
         {
             match skip.iter().position(|k| *k == n) {
                 Some(i) => {
@@ -3879,6 +3897,7 @@ impl App {
             FeatureKind::Move { bodies, .. }
             | FeatureKind::Occurrence { bodies, .. }
             | FeatureKind::Mirror { bodies, .. }
+            | FeatureKind::OccurrencePattern { bodies, .. }
             | FeatureKind::Pattern { bodies, .. } => bodies.contains(&body),
             FeatureKind::FeaturePattern { faces: Some(faces), .. } | FeatureKind::FeatureMirror { faces: Some(faces), .. } => faces.iter().any(|f| f.body == body && f.name == name),
             FeatureKind::FeaturePattern { body: b, .. } | FeatureKind::FeatureMirror { body: b, .. } => *b == body,
@@ -4399,6 +4418,34 @@ impl App {
                 use construct_params::Dim;
                 let mut kind = d.kind.clone();
                 let placed = matches!(kind, FeatureKind::Occurrence { .. });
+                // what a new pattern repeats
+                if d.edit.is_none() && matches!(kind, FeatureKind::Pattern { .. } | FeatureKind::OccurrencePattern { .. }) {
+                    ui.horizontal(|ui| {
+                        ui.label("Repeat");
+                        let was = matches!(kind, FeatureKind::OccurrencePattern { .. });
+                        for (comps, l, tip) in [(false, "Bodies", "copies of their own; they can be joined to the original"), (true, "Components", "whole components, each copy following every change to the original")] {
+                            let r = ui.selectable_label(was == comps, l).on_hover_text(tip);
+                            split_marks.push((format!("repeat-{}", l.to_lowercase()), r.rect));
+                            if r.clicked() && was != comps {
+                                changed = true;
+                                d.field = Field::Bodies;
+                                kind = match kind.clone() {
+                                    FeatureKind::Pattern { bodies, kind, skip, .. } => {
+                                        let mut whole: Vec<BodyId> = Vec::new();
+                                        for b in bodies.into_iter().flat_map(|b| self.doc.rigid_group(b)) {
+                                            if !whole.contains(&b) {
+                                                whole.push(b);
+                                            }
+                                        }
+                                        FeatureKind::OccurrencePattern { bodies: whole, kind, skip }
+                                    }
+                                    FeatureKind::OccurrencePattern { bodies, kind, skip } => FeatureKind::Pattern { bodies, kind, skip, join: false },
+                                    k => k,
+                                };
+                            }
+                        }
+                    });
+                }
                 match &mut kind {
                     FeatureKind::Extrude {
                         sketch,
@@ -4767,6 +4814,21 @@ impl App {
                         let made = sc.and_then(|s| s.status.get(&d.edit.unwrap_or(FeatureId(self.doc.next_feature)))).map_or(0, |s| s.copies.len());
                         changed |= left_out_ui(ui, skip, made);
                         changed |= ui.checkbox(join, "Join to original").changed();
+                    }
+                    FeatureKind::OccurrencePattern { bodies, kind: pk, skip } => {
+                        let mut names: Vec<String> = Vec::new();
+                        for b in bodies.iter() {
+                            let n = self.doc.component_of(*b).map_or_else(|| body_label(b), |c| c.name.clone());
+                            if !names.contains(&n) {
+                                names.push(n);
+                            }
+                        }
+                        let l = if names.is_empty() { "Click the components to repeat".into() } else { format!("Components: {}", names.join(", ")) };
+                        field_btn(ui, Field::Bodies, l, &mut d);
+                        changed |= pattern_kind_ui(ui, pk, &mut d.field, sc, &sketches, &mut split_marks);
+                        let made = sc.and_then(|s| s.status.get(&d.edit.unwrap_or(FeatureId(self.doc.next_feature)))).map_or(0, |s| s.copies.len());
+                        changed |= left_out_ui(ui, skip, made);
+                        ui.label(RichText::new("Every copy follows what is done to the original.").weak().small());
                     }
                     FeatureKind::FeaturePattern { feature, body, faces, .. } | FeatureKind::FeatureMirror { feature, body, faces, .. } => {
                         // earlier features of the timeline, by name
@@ -10257,7 +10319,7 @@ fn feature_icon(k: &FeatureKind) -> &'static str {
         FeatureKind::Move { .. } => "move",
         FeatureKind::Occurrence { .. } => "occurrence",
         FeatureKind::Mirror { .. } => "mirror",
-        FeatureKind::Pattern { .. } => "pattern",
+        FeatureKind::Pattern { .. } | FeatureKind::OccurrencePattern { .. } => "pattern",
         FeatureKind::FeaturePattern { faces: Some(_), .. } => "facepattern",
         FeatureKind::FeatureMirror { faces: Some(_), .. } => "facemirror",
         FeatureKind::FeaturePattern { .. } => "featpattern",

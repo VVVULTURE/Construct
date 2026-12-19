@@ -18,6 +18,7 @@ enum Act {
     Name(String),
     Dissolve(String),
     Again(String),
+    Pattern(String),
     Show(Vec<BodyId>, bool),
     Select(Vec<BodyId>, bool),
 }
@@ -113,6 +114,7 @@ impl App {
                     }
                     if !bodies.is_empty() {
                         t.item(ui, "again", "Place Again", Act::Again(c.name.clone()));
+                        t.item(ui, "pattern", "Pattern…", Act::Pattern(c.name.clone()));
                     }
                     t.item(ui, "name", "Name and Part Number…", Act::Name(c.name.clone()));
                     t.item(ui, "dissolve", "Dissolve (keeps what is in it)", Act::Dissolve(c.name.clone()));
@@ -243,6 +245,12 @@ impl App {
                     }
                     self.info(format!("{component} once more: say where, or leave it here and join it."));
                 }
+            }
+            Act::Pattern(component) => {
+                let bodies: Vec<BodyId> = component::with_parts(&all, &component).into_iter().flat_map(|c| c.bodies.iter().copied()).collect();
+                let [spacing, ..] = self.beside(&bodies);
+                let kind = PatternKind::Linear { axis: AxisRef::Origin(OriginAxis::X), count: "3".into(), spacing, second: None, spread: Default::default() };
+                self.open_dialog(FeatureKind::OccurrencePattern { bodies, kind, skip: vec![] }, Field::Bodies);
             }
             Act::Show(bodies, visible) => {
                 let cmds: Vec<Command> = bodies.into_iter().map(|body| Command::SetBodyVisible { body, visible }).collect();
