@@ -548,6 +548,39 @@ pub struct PatternRows {
     pub axis: AxisRef,
     pub count: String,
     pub spacing: String,
+    #[serde(default, skip_serializing_if = "Spread::is_plain")]
+    pub spread: Spread,
+}
+
+/// How a run of copies lies along its direction.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Spread {
+    /// Copies go to both sides of the original in turn: one step ahead, one back, two ahead...
+    #[serde(default)]
+    pub both: bool,
+    /// The spacing is the length of the whole run, from its first copy to its last.
+    #[serde(default)]
+    pub whole: bool,
+}
+
+impl Spread {
+    fn is_plain(&self) -> bool {
+        *self == Self::default()
+    }
+
+    /// Steps from the original to copy `i`, the original being 0.
+    pub fn steps(&self, i: usize) -> f64 {
+        match i % 2 {
+            _ if !self.both => i as f64,
+            1 => i.div_ceil(2) as f64,
+            _ => -((i / 2) as f64),
+        }
+    }
+
+    /// The length of a step in a run of `n`.
+    pub fn step(&self, spacing: f64, n: usize) -> f64 {
+        if self.whole { spacing / (n.max(2) - 1) as f64 } else { spacing }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -558,11 +591,16 @@ pub enum PatternKind {
         spacing: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         second: Option<PatternRows>,
+        #[serde(default, skip_serializing_if = "Spread::is_plain")]
+        spread: Spread,
     },
     Circular {
         axis: AxisRef,
         count: String,
         angle: String,
+        /// As `Spread::both`, about the axis.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        both: bool,
     },
     /// Copies spaced evenly along a sketch path by arc length, `distance` from the path's
     /// start to the last copy (empty: the whole path). With `orient`, each copy turns with

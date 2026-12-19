@@ -448,6 +448,7 @@ fn sketch_on_face_revolve_pattern_mirror() {
                         count: "3".into(),
                         spacing: "40".into(),
                         second: None,
+                        spread: Default::default(),
                     },
                     join: false,
                     skip: vec![],
@@ -720,6 +721,7 @@ fn chamfer_combine_move_circular_pattern_extents_and_planes() {
                 axis: AxisRef::Origin(OriginAxis::Z),
                 count: "6".into(),
                 angle: "360 deg".into(),
+                both: false,
             },
             join: false,
             skip: vec![],
@@ -1823,7 +1825,7 @@ fn patterns_run_two_ways() {
     let rows = |axis, skip: &[u32]| FeatureKind::FeaturePattern {
         feature: cut,
         body: plate,
-        kind: PatternKind::Linear { axis: AxisRef::Origin(OriginAxis::X), count: "4".into(), spacing: "20".into(), second: Some(PatternRows { axis: AxisRef::Origin(axis), count: "rows".into(), spacing: "30".into() }) },
+        kind: PatternKind::Linear { axis: AxisRef::Origin(OriginAxis::X), count: "4".into(), spacing: "20".into(), second: Some(PatternRows { axis: AxisRef::Origin(axis), count: "rows".into(), spacing: "30".into(), spread: Default::default() }), spread: Default::default() },
         skip: skip.to_vec(),
         faces: None,
     };
@@ -1846,6 +1848,37 @@ fn patterns_run_two_ways() {
     assert!(e.recompute(&doc).status[&p].errors[0].contains("same line"));
 }
 
+/// Runs can go to both sides of the original, and be given by their whole length.
+#[test]
+fn patterns_run_to_both_sides_and_over_a_length() {
+    let (mut doc, mut h) = (Document::new("spread"), History::new());
+    let cube = add(&mut doc, &mut h, bx("2", "2", "2", ["9", "-1", "0"]));
+    let mut e = engine();
+    let mut at = |kind: PatternKind| -> Vec<[f64; 3]> {
+        let (mut d, mut h) = (doc.clone(), History::new());
+        let p = add(&mut d, &mut h, FeatureKind::Pattern { bodies: vec![BodyId(cube, 0)], kind, join: false, skip: vec![] });
+        let back: Document = serde_json::from_str(&serde_json::to_string(&d).unwrap()).unwrap();
+        assert_eq!(back, d);
+        let s = e.recompute(&d);
+        assert_eq!(s.errors(), 0, "{:?}", s.status);
+        let mut v: Vec<[f64; 3]> = s.bodies.iter().filter(|b| b.id.0 == p).map(|b| { let m = solid(&s, b.id); ((m.bbox_min + m.bbox_max) / 2.0).to_array() }).collect();
+        v.iter_mut().flatten().for_each(|x| *x = (*x * 1e6).round() / 1e6 + 0.0);
+        v
+    };
+    let line = |count: &str, spacing: &str, both, whole, second| PatternKind::Linear { axis: AxisRef::Origin(OriginAxis::X), count: count.into(), spacing: spacing.into(), second, spread: Spread { both, whole } };
+    let xs = |v: Vec<[f64; 3]>| v.iter().map(|c| c[0]).collect::<Vec<_>>();
+    assert_eq!(xs(at(line("5", "10", true, false, None))), [20.0, 0.0, 30.0, -10.0]);
+    // an even count has its odd one ahead
+    assert_eq!(xs(at(line("4", "10", true, false, None))), [20.0, 0.0, 30.0]);
+    assert_eq!(xs(at(line("5", "40", false, true, None))), [20.0, 30.0, 40.0, 50.0]);
+    assert_eq!(xs(at(line("3", "40", true, true, None))), [30.0, -10.0]);
+    assert!(at(line("1", "40", true, true, None)).is_empty());
+    let rows = PatternRows { axis: AxisRef::Origin(OriginAxis::Y), count: "3".into(), spacing: "12".into(), spread: Spread { both: true, whole: true } };
+    assert_eq!(at(line("2", "10", false, false, Some(rows))), [[20.0, 0.0, 1.0], [10.0, 6.0, 1.0], [20.0, 6.0, 1.0], [10.0, -6.0, 1.0], [20.0, -6.0, 1.0]]);
+    let turn = PatternKind::Circular { axis: AxisRef::Origin(OriginAxis::Z), count: "3".into(), angle: "180 deg".into(), both: true };
+    assert_eq!(at(turn), [[0.0, 10.0, 1.0], [0.0, -10.0, 1.0]]);
+}
+
 /// Faces can be repeated without the feature that made them: a hole, a pocket and a boss.
 #[test]
 fn faces_are_patterned_and_mirrored() {
@@ -1863,7 +1896,7 @@ fn faces_are_patterned_and_mirrored() {
     let of = |f: FeatureId| -> Vec<FaceRef> { s.body(plate).unwrap().face_names.iter().filter(|n| n.starts_with(&format!("{f}:"))).map(|n| FaceRef { body: plate, name: n.clone(), hint: None }).collect() };
     let (hf, pf, bf) = (of(hole), of(pocket), of(boss));
     assert_eq!((hf.len(), pf.len(), bf.len()), (1, 5, 5));
-    let lin = PatternKind::Linear { axis: AxisRef::Origin(OriginAxis::X), count: "4".into(), spacing: "12".into(), second: None };
+    let lin = PatternKind::Linear { axis: AxisRef::Origin(OriginAxis::X), count: "4".into(), spacing: "12".into(), second: None, spread: Default::default() };
     let p = add(&mut doc, &mut h, FeatureKind::FeaturePattern { feature: FeatureId(0), body: plate, kind: lin, skip: vec![3], faces: Some(hf.clone()) });
     let s = e.recompute(&doc);
     assert_eq!(s.errors(), 0, "{:?}", s.status);
@@ -1899,7 +1932,7 @@ fn pattern_copies_can_be_left_out() {
     let plate = BodyId(add(&mut doc, &mut h, bx("100", "40", "10", ["0", "0", "0"])), 0);
     let peg = BodyId(add(&mut doc, &mut h, bx("4", "4", "4", ["0", "60", "0"])), 0);
     let cut = add(&mut doc, &mut h, FeatureKind::Primitive { kind: PrimitiveKind::Box { x: "10".into(), y: "10".into(), z: "4".into() }, plane: PlaneRef::Origin(OriginPlane::XY), origin: ["5".into(), "5".into(), "6".into()], op: BodyOp::Cut, targets: vec![plate] });
-    let lin = || PatternKind::Linear { axis: AxisRef::Origin(OriginAxis::X), count: "4".into(), spacing: "20".into(), second: None };
+    let lin = || PatternKind::Linear { axis: AxisRef::Origin(OriginAxis::X), count: "4".into(), spacing: "20".into(), second: None, spread: Default::default() };
     let bodies = |skip: &[u32], join| FeatureKind::Pattern { bodies: vec![peg, plate], kind: lin(), join, skip: skip.to_vec() };
     let cuts = |skip: &[u32]| FeatureKind::FeaturePattern { feature: cut, body: plate, kind: lin(), skip: skip.to_vec(), faces: None };
     let c = add(&mut doc, &mut h, cuts(&[3]));
@@ -1951,7 +1984,7 @@ fn feature_pattern_repeats_a_cut_and_a_boss() {
     // a 10 × 10 × 4 pocket at x 5..15, then a 6 × 6 × 5 boss at x 5..11 on the far side
     let pocket = add(&mut doc, &mut h, with(bx("10", "10", "4", ["5", "5", "6"]), BodyOp::Cut));
     let boss = add(&mut doc, &mut h, with(bx("6", "6", "5", ["5", "28", "10"]), BodyOp::Join));
-    let lin = |count: &str, spacing: &str| PatternKind::Linear { axis: AxisRef::Origin(OriginAxis::X), count: count.into(), spacing: spacing.into(), second: None };
+    let lin = |count: &str, spacing: &str| PatternKind::Linear { axis: AxisRef::Origin(OriginAxis::X), count: count.into(), spacing: spacing.into(), second: None, spread: Default::default() };
     let pp = add(&mut doc, &mut h, FeatureKind::FeaturePattern { feature: pocket, body, kind: lin("4", "20 mm"), skip: vec![], faces: None });
     let bp = add(&mut doc, &mut h, FeatureKind::FeaturePattern { feature: boss, body, kind: lin("3", "30"), skip: vec![], faces: None });
     let mut e = engine();

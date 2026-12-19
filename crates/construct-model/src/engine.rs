@@ -3068,26 +3068,29 @@ impl Engine {
                 count,
                 spacing,
                 second,
+                spread,
             } => {
                 let (_, d) = self.axis(axis, st, status)?;
                 let n = Self::count(ev, count)?;
-                let s = Self::len(ev, spacing)?;
-                let (mut rows, mut across) = (1, DVec3::ZERO);
+                let s = spread.step(Self::len(ev, spacing)?, n);
+                let (mut rows, mut across, mut lay) = (1, DVec3::ZERO, Spread::default());
                 if let Some(r) = second {
                     let (_, e) = self.axis(&r.axis, st, status)?;
                     if e.cross(d).length() < 1e-9 {
                         return Err("both directions of the pattern run along the same line".into());
                     }
                     rows = Self::count(ev, &r.count)?;
-                    across = e * Self::len(ev, &r.spacing)?;
+                    across = e * r.spread.step(Self::len(ev, &r.spacing)?, rows);
+                    lay = r.spread;
                 }
                 if n * rows > 10000 {
                     return Err(format!("{} copies; a pattern makes 10000 at most", n * rows));
                 }
                 // row by row, the original first
-                (1..n * rows).map(|k| DMat4::from_translation(d * s * (k % n) as f64 + across * (k / n) as f64)).collect()
+                (1..n * rows).map(|k| DMat4::from_translation(d * s * spread.steps(k % n) + across * lay.steps(k / n))).collect()
             }
-            PatternKind::Circular { axis, count, angle } => {
+            PatternKind::Circular { axis, count, angle, both } => {
+                let lay = Spread { both: *both, whole: false };
                 let (o, d) = self.axis(axis, st, status)?;
                 let n = Self::count(ev, count)?;
                 let total = Self::ang(ev, angle)?;
@@ -3102,7 +3105,7 @@ impl Engine {
                 (1..n)
                     .map(|i| {
                         DMat4::from_translation(o)
-                            * DMat4::from_axis_angle(d, step * i as f64)
+                            * DMat4::from_axis_angle(d, step * lay.steps(i))
                             * DMat4::from_translation(-o)
                     })
                     .collect()

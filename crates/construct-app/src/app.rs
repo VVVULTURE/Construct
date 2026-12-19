@@ -1249,6 +1249,7 @@ impl App {
                         count: "3".into(),
                         spacing: "30 mm".into(),
                         second: None,
+                        spread: Default::default(),
                     },
                     join: false,
                     skip: vec![],
@@ -1258,7 +1259,7 @@ impl App {
             "circpattern" => self.open_dialog(
                 FeatureKind::Pattern {
                     bodies: self.sel_bodies(),
-                    kind: PatternKind::Circular { axis: AxisRef::Origin(OriginAxis::Z), count: "6".into(), angle: "360 deg".into() },
+                    kind: PatternKind::Circular { axis: AxisRef::Origin(OriginAxis::Z), count: "6".into(), angle: "360 deg".into(), both: false },
                     join: false,
                     skip: vec![],
                 },
@@ -1496,7 +1497,7 @@ impl App {
                     if key == "facemirror" {
                         FeatureKind::FeatureMirror { feature, body, plane: PlaneRef::Origin(OriginPlane::YZ), faces }
                     } else {
-                        FeatureKind::FeaturePattern { feature, body, kind: PatternKind::Linear { axis: AxisRef::Origin(OriginAxis::X), count: "3".into(), spacing: "20 mm".into(), second: None }, skip: vec![], faces }
+                        FeatureKind::FeaturePattern { feature, body, kind: PatternKind::Linear { axis: AxisRef::Origin(OriginAxis::X), count: "3".into(), spacing: "20 mm".into(), second: None, spread: Default::default() }, skip: vec![], faces }
                     },
                     Field::Faces,
                 )
@@ -1516,7 +1517,7 @@ impl App {
                         if key == "featmirror" {
                             FeatureKind::FeatureMirror { feature, body, plane: PlaneRef::Origin(OriginPlane::YZ), faces: None }
                         } else {
-                            FeatureKind::FeaturePattern { feature, body, kind: PatternKind::Linear { axis: AxisRef::Origin(OriginAxis::X), count: "3".into(), spacing: "20 mm".into(), second: None }, skip: vec![], faces: None }
+                            FeatureKind::FeaturePattern { feature, body, kind: PatternKind::Linear { axis: AxisRef::Origin(OriginAxis::X), count: "3".into(), spacing: "20 mm".into(), second: None, spread: Default::default() }, skip: vec![], faces: None }
                         },
                         Field::Body,
                     ),
@@ -4525,7 +4526,7 @@ impl App {
                             ),
                             &mut d,
                         );
-                        changed |= pattern_kind_ui(ui, pk, &mut d.field, sc, &sketches);
+                        changed |= pattern_kind_ui(ui, pk, &mut d.field, sc, &sketches, &mut split_marks);
                         let made = sc.and_then(|s| s.status.get(&d.edit.unwrap_or(FeatureId(self.doc.next_feature)))).map_or(0, |s| s.copies.len());
                         changed |= left_out_ui(ui, skip, made);
                         changed |= ui.checkbox(join, "Join to original").changed();
@@ -4558,7 +4559,7 @@ impl App {
                         }
                         match &mut kind {
                             FeatureKind::FeaturePattern { kind: pk, skip, .. } => {
-                                changed |= pattern_kind_ui(ui, pk, &mut d.field, sc, &sketches);
+                                changed |= pattern_kind_ui(ui, pk, &mut d.field, sc, &sketches, &mut split_marks);
                                 let made = sc.and_then(|s| s.status.get(&d.edit.unwrap_or(FeatureId(self.doc.next_feature)))).map_or(0, |s| s.copies.len());
                                 changed |= left_out_ui(ui, skip, made);
                                 ui.label(RichText::new(if picked { "Repeats the hole, pocket or boss the faces form." } else { "Repeats the material the feature added and removed." }).weak().small());
@@ -8337,7 +8338,23 @@ fn left_out_ui(ui: &mut egui::Ui, skip: &mut Vec<u32>, count: usize) -> bool {
     changed
 }
 
-fn pattern_kind_ui(ui: &mut egui::Ui, pk: &mut PatternKind, field: &mut Field, sc: Option<&Scene>, sketches: &[(FeatureId, String)]) -> bool {
+/// Both sides or one, and whether the length is a step or the whole run.
+fn spread_ui(ui: &mut egui::Ui, s: &mut construct_model::Spread, tag: &str, marks: &mut Vec<(String, egui::Rect)>) -> bool {
+    let mut changed = false;
+    ui.horizontal(|ui| {
+        for (v, t, k, tip) in [
+            (&mut s.both, "Both sides", "both", "copies go to each side of the original in turn"),
+            (&mut s.whole, "Over the whole length", "whole", "the spacing is the distance from the first copy to the last"),
+        ] {
+            let r = ui.checkbox(v, t).on_hover_text(tip);
+            changed |= r.changed();
+            marks.push((format!("{tag}-{k}"), r.rect));
+        }
+    });
+    changed
+}
+
+fn pattern_kind_ui(ui: &mut egui::Ui, pk: &mut PatternKind, field: &mut Field, sc: Option<&Scene>, sketches: &[(FeatureId, String)], marks: &mut Vec<(String, egui::Rect)>) -> bool {
     use construct_params::Dim;
     let mut changed = false;
     let cur = match pk {
@@ -8357,26 +8374,29 @@ fn pattern_kind_ui(ui: &mut egui::Ui, pk: &mut PatternKind, field: &mut Field, s
     if want != cur {
         changed = true;
         *pk = match want {
-            1 => PatternKind::Circular { axis: AxisRef::Origin(OriginAxis::Z), count: "6".into(), angle: "360 deg".into() },
+            1 => PatternKind::Circular { axis: AxisRef::Origin(OriginAxis::Z), count: "6".into(), angle: "360 deg".into(), both: false },
             2 => PatternKind::Path {
                 path: PathRef { sketch: sketches.last().map(|s| s.0).unwrap_or(FeatureId(0)), curves: vec![] },
                 count: "5".into(),
                 distance: String::new(),
                 orient: true,
             },
-            _ => PatternKind::Linear { axis: AxisRef::Origin(OriginAxis::X), count: "3".into(), spacing: "30 mm".into(), second: None },
+            _ => PatternKind::Linear { axis: AxisRef::Origin(OriginAxis::X), count: "3".into(), spacing: "30 mm".into(), second: None, spread: Default::default() },
         };
     }
     match pk {
-        PatternKind::Linear { axis, count, spacing, second } => {
+        PatternKind::Linear { axis, count, spacing, second, spread } => {
             changed |= axis_ui(ui, axis, field, Field::AxisEdge);
             changed |= expr_field(ui, "Count", count, sc, Dim::NONE);
-            changed |= expr_field(ui, "Spacing", spacing, sc, Dim::LENGTH);
+            changed |= expr_field(ui, if spread.whole { "Length" } else { "Spacing" }, spacing, sc, Dim::LENGTH);
+            changed |= spread_ui(ui, spread, "pattern", marks);
             let mut two = second.is_some();
-            if ui.checkbox(&mut two, "Second direction").changed() {
+            let r = ui.checkbox(&mut two, "Second direction");
+            marks.push(("pattern-rows".into(), r.rect));
+            if r.changed() {
                 // the first that is not the way the copies already run
                 let a = if *axis == AxisRef::Origin(OriginAxis::Y) { OriginAxis::X } else { OriginAxis::Y };
-                *second = two.then(|| PatternRows { axis: AxisRef::Origin(a), count: "2".into(), spacing: spacing.clone() });
+                *second = two.then(|| PatternRows { axis: AxisRef::Origin(a), count: "2".into(), spacing: spacing.clone(), spread: Default::default() });
                 if !two && *field == Field::AxisEdge2 {
                     *field = Field::AxisEdge;
                 }
@@ -8386,14 +8406,18 @@ fn pattern_kind_ui(ui: &mut egui::Ui, pk: &mut PatternKind, field: &mut Field, s
                 ui.push_id("second", |ui| {
                     changed |= axis_ui(ui, &mut s.axis, field, Field::AxisEdge2);
                     changed |= expr_field(ui, "Rows", &mut s.count, sc, Dim::NONE);
-                    changed |= expr_field(ui, "Row spacing", &mut s.spacing, sc, Dim::LENGTH);
+                    changed |= expr_field(ui, if s.spread.whole { "Length across" } else { "Row spacing" }, &mut s.spacing, sc, Dim::LENGTH);
+                    changed |= spread_ui(ui, &mut s.spread, "rows", marks);
                 });
             }
         }
-        PatternKind::Circular { axis, count, angle } => {
+        PatternKind::Circular { axis, count, angle, both } => {
             changed |= axis_ui(ui, axis, field, Field::AxisEdge);
             changed |= expr_field(ui, "Count", count, sc, Dim::NONE);
             changed |= expr_field(ui, "Total angle", angle, sc, Dim::ANGLE);
+            let r = ui.checkbox(both, "Both sides").on_hover_text("copies go to each side of the original in turn");
+            changed |= r.changed();
+            marks.push(("pattern-both".into(), r.rect));
         }
         PatternKind::Path { path, count, distance, orient } => {
             ui.label("Path sketch (all its curves, as one chain):");
