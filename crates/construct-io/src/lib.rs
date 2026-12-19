@@ -625,7 +625,7 @@ fn drawing_at(engine: &mut Engine, scene: &Scene, spec: &construct_drawing::Spec
     views.extend(spec.details.iter().map(|d| construct_drawing::ViewData { kind: construct_drawing::ViewKind::Detail(d.name), curves: vec![], cut: vec![] }));
     let mut spec = spec.clone();
     if spec.centres {
-        spec.rounds = drawing::rounds(&drawing::edges(engine, scene)?);
+        spec.rounds = drawing::rounds(&drawing::edges(engine, scene, None)?);
     }
     Ok(construct_drawing::sheet::compose(&views, &spec)?.0)
 }

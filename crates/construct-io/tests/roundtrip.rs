@@ -391,6 +391,67 @@ fn d_hole(d: &construct_model::drawing::Drawing) -> construct_model::drawing::Po
     b.clone()
 }
 
+/// The thread of a hole is written where its diameter would be, also on a copy of it.
+#[test]
+fn drawings_name_the_thread_of_a_hole() {
+    use construct_drawing::{Item, Tolerance, ViewKind};
+    use construct_model::drawing::{DimKind, Drawing, DrawingDim};
+    let (mut doc, mut h) = (Document::new("threads"), History::new());
+    let mut add = |doc: &mut Document, kind| h.apply(doc, &Command::AddFeature { name: None, kind, index: None }).unwrap().feature.unwrap();
+    let o = || ["0".to_string(), "0".to_string(), "0".to_string()];
+    let plate = add(&mut doc, FeatureKind::Primitive { kind: PrimitiveKind::Box { x: "60".into(), y: "30".into(), z: "10".into() }, plane: PlaneRef::Origin(OriginPlane::XY), origin: o(), op: BodyOp::NewBody, targets: vec![] });
+    let body = BodyId(plate, 0);
+    let mut s = construct_model::sketch::Sketch2d::default();
+    s.add_point(15.0, 15.0);
+    let sk = add(&mut doc, FeatureKind::Sketch { plane: PlaneRef::Face(FaceRef { body, name: format!("{plate}:+z"), hint: None }), sketch: s, projected: vec![] });
+    let hole = |d: &str, thread: &str| FeatureKind::Hole {
+        sketch: sk,
+        points: vec![],
+        kind: HoleKind::Counterbore { diameter: "12".into(), depth: "3".into() },
+        diameter: d.into(),
+        depth: HoleDepth::ThroughAll,
+        tip_angle: String::new(),
+        targets: vec![],
+        thread: thread.into(),
+    };
+    let id = add(&mut doc, hole("7 mm", "M8x1"));
+    add(&mut doc, FeatureKind::Pattern { bodies: vec![body], kind: PatternKind::Linear { axis: AxisRef::Origin(OriginAxis::Y), spacing: "40".into(), count: "2".into(), second: None, spread: Default::default() }, join: false, skip: vec![] });
+    let mut e = engine();
+    let scene = e.recompute(&doc);
+    assert_eq!(scene.errors(), 0, "{:?}", scene.status);
+    let mut d = Drawing::new("Sheet 1", "threads");
+    d.spec.dimensions = false;
+    let drawn = construct_io::drawing::draw(&mut e, &scene, &doc, &d, &mut Default::default()).unwrap();
+    let rims = |r: f64| drawn.edges.iter().filter(move |x| x.info.circle.is_some_and(|c| (c.2 - r).abs() < 1e-9 && c.0.z.abs() < 10.5)).collect::<Vec<_>>();
+    assert!(rims(3.5).iter().all(|x| x.thread.as_deref() == Some("M8x1")) && rims(6.0).iter().all(|x| x.thread.is_none()));
+    let bodies: std::collections::BTreeSet<BodyId> = rims(3.5).iter().map(|x| x.body).collect();
+    assert_eq!(bodies.len(), 2);
+    let dim = |r: f64, tolerance| DrawingDim { view: ViewKind::Top, kind: DimKind::Round { edge: rims(r)[0].to_ref(), diameter: true }, offset: [20.0, 20.0], prefix: "2x ".into(), suffix: " THRU".into(), tolerance };
+    let mut said = |x: DrawingDim| {
+        d.dims = vec![x];
+        let (page, faults) = drawn.page(&d).unwrap();
+        assert!(faults.is_empty(), "{faults:?}");
+        page.items.iter().filter_map(|i| if let Item::Text { text, .. } = i { Some(text.clone()) } else { None }).find(|t| t.starts_with("2x")).unwrap()
+    };
+    assert_eq!(said(dim(3.5, None)), "2x M8x1 THRU");
+    assert_eq!(said(dim(6.0, None)), "2x Ø12 THRU");
+    assert_eq!(said(dim(3.5, Some(Tolerance::Equal(0.1)))), "2x Ø7 ±0.1 THRU");
+    // a hole the thread does not fit, or a thread there is not, is said so
+    for (w, t, why) in [("8", "M8", "needs a hole"), ("6", "M8", "needs a hole"), ("5", "M7.3", "no M7.3"), ("5", "6 mm", "not a metric thread"), ("5", "M6x", "not a metric thread")] {
+        let mut bad = doc.clone();
+        History::new().apply(&mut bad, &Command::EditFeature { id, kind: hole(w, t) }).unwrap();
+        let s = e.recompute(&bad);
+        assert!(s.status[&id].errors.iter().any(|m| m.contains(why)), "{w} {t}: {:?}", s.status[&id]);
+    }
+    // every size fits the hole it asks for and reads back from its own name
+    for &(d, p) in construct_model::thread::SIZES {
+        let t = construct_model::thread::Thread { diameter: d, pitch: p };
+        assert_eq!(construct_model::thread::Thread::parse(&t.label()), Ok(t));
+        t.check(t.drill()).unwrap();
+    }
+    assert_eq!(construct_model::thread::Thread::parse(" m10 × 1.5 ").unwrap().label(), "M10");
+}
+
 #[test]
 fn a_saved_drawing_cuts_enlarges_and_follows_the_model() {
     // asking for the folder again empties it, and tests run side by side: one call, its own name

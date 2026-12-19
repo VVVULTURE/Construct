@@ -13,6 +13,7 @@ Every push to `main` publishes a GitHub Release, versioned `<crate version>.<bui
 * Loft (ruled or smooth), Sweep along a chain of sketch lines and arcs, Coil, and modelled metric Thread.
 * Each of these has a toolbar button and an edit dialog, and tests that check exact volumes.
 
+* Holes can carry a metric thread: pick M6 and the hole gets its tapping diameter, and drawings say M6 in place of the diameter.
 * Extrude can make a thin wall along a profile instead of filling it, and along open lines.
 * Fixed: a tapered extrude whose sides met below the end gave a broken solid; it now says so.
 * Configurations also keep the materials and appearances of bodies.

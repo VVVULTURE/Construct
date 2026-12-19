@@ -1026,7 +1026,7 @@ impl App {
         let made = self.apply(Command::AddFeature { name: None, kind: FeatureKind::Sketch { plane: PlaneRef::Face(f), sketch, projected: vec![] }, index: None }).and_then(|a| a.feature);
         if let Some(sk) = made {
             self.open_dialog(
-                FeatureKind::Hole { sketch: sk, points: vec![], kind: HoleKind::Simple, diameter: "5 mm".into(), depth: HoleDepth::ThroughAll, tip_angle: "118 deg".into(), targets: vec![body] },
+                FeatureKind::Hole { sketch: sk, points: vec![], kind: HoleKind::Simple, diameter: "5 mm".into(), depth: HoleDepth::ThroughAll, tip_angle: "118 deg".into(), targets: vec![body], thread: String::new() },
                 Field::Targets,
             );
             if let Some(d) = &mut self.dialog {
@@ -1300,6 +1300,7 @@ impl App {
                         depth: HoleDepth::ThroughAll,
                         tip_angle: "118 deg".into(),
                         targets: vec![],
+                        thread: String::new(),
                     },
                     Field::Targets,
                 ),
@@ -4636,8 +4637,23 @@ impl App {
                         }
                         ui.label("Run `construct derive <file> --update` to refresh the copy from its source.");
                     }
-                    FeatureKind::Hole { sketch, diameter, depth, tip_angle, .. } => {
+                    FeatureKind::Hole { sketch, diameter, depth, tip_angle, thread, .. } => {
                         changed |= sketch_combo(ui, sketch, &sketches);
+                        let r = egui::ComboBox::from_label("Thread").height(420.0).selected_text(if thread.is_empty() { "(none)" } else { thread.as_str() }).show_ui(ui, |ui| {
+                            changed |= ui.selectable_value(thread, String::new(), "(none)").changed();
+                            for &(d, pitch) in construct_model::thread::SIZES {
+                                let t = construct_model::thread::Thread { diameter: d, pitch };
+                                let r = ui.selectable_label(*thread == t.label(), t.label());
+                                split_marks.push((format!("thread-{}", t.label()), r.rect));
+                                if r.clicked() {
+                                    *thread = t.label();
+                                    *diameter = format!("{} mm", t.drill());
+                                    changed = true;
+                                }
+                            }
+                        });
+                        r.response.clone().on_hover_text("sets the diameter to the hole for tapping it; drawings name the thread");
+                        split_marks.push(("thread".into(), r.response.rect));
                         changed |= expr_field(ui, "Diameter", diameter, sc, Dim::LENGTH);
                         let mut thru = matches!(depth, HoleDepth::ThroughAll);
                         if ui.checkbox(&mut thru, "Through all").changed() {

@@ -843,7 +843,7 @@ fn holes_simple_counterbore_countersink_and_tip() {
     let p2 = s.add_point(30.0, 10.0);
     let p3 = s.add_point(50.0, 10.0);
     let sk = sketch_on(&mut doc, &mut h, PlaneRef::Face(FaceRef { body, name: format!("{b}:+z"), hint: None }), s);
-    let hole = |pts: Vec<u32>, kind: HoleKind, depth: HoleDepth, tip: &str| FeatureKind::Hole { sketch: sk, points: pts, kind, diameter: "4".into(), depth, tip_angle: tip.into(), targets: vec![] };
+    let hole = |pts: Vec<u32>, kind: HoleKind, depth: HoleDepth, tip: &str| FeatureKind::Hole { sketch: sk, points: pts, kind, diameter: "4".into(), depth, tip_angle: tip.into(), targets: vec![], thread: String::new() };
     add(&mut doc, &mut h, hole(vec![p1], HoleKind::Simple, HoleDepth::ThroughAll, ""));
     add(&mut doc, &mut h, hole(vec![p2], HoleKind::Counterbore { diameter: "8".into(), depth: "3".into() }, HoleDepth::Distance("6".into()), ""));
     add(&mut doc, &mut h, hole(vec![p3], HoleKind::Countersink { diameter: "8".into(), angle: "90 deg".into() }, HoleDepth::Distance("6".into()), "118 deg"));
@@ -909,7 +909,7 @@ fn taper_draft_presspull_deleteface_split_scale() {
     s.add_point(5.0, 105.0);
     let top = add(&mut doc, &mut h, FeatureKind::ConstructionPlane { base: PlaneRef::Origin(OriginPlane::XY), offset: "10".into() });
     let hsk = sketch_on(&mut doc, &mut h, PlaneRef::Construction(top), s);
-    let ho = add(&mut doc, &mut h, FeatureKind::Hole { sketch: hsk, points: vec![], kind: HoleKind::Simple, diameter: "4".into(), depth: HoleDepth::Distance("5".into()), tip_angle: String::new(), targets: vec![cb] });
+    let ho = add(&mut doc, &mut h, FeatureKind::Hole { sketch: hsk, points: vec![], kind: HoleKind::Simple, diameter: "4".into(), depth: HoleDepth::Distance("5".into()), tip_angle: String::new(), targets: vec![cb], thread: String::new() });
     let sc = eng.recompute(&doc);
     assert_eq!(sc.errors(), 0, "{:?}", sc.status);
     assert!((solid(&sc, cb).volume - (1000.0 - PI * 4.0 * 5.0)).abs() < 1e-6);

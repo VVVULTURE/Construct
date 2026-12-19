@@ -17,6 +17,7 @@ pub mod material;
 pub mod measure;
 pub mod sheetmetal;
 pub mod naming;
+pub mod thread;
 mod wall;
 
 use construct_geom::BoolOp;
@@ -966,6 +967,10 @@ pub enum FeatureKind {
         tip_angle: String,
         #[serde(default)]
         targets: Vec<BodyId>,
+        /// The thread to tap in it, such as "M6" or "M8x1"; empty: none. It is written on
+        /// drawings, not modelled (the Thread feature does that).
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        thread: String,
     },
     /// Tilts faces about a neutral plane so they open along its normal (or against it).
     Draft {

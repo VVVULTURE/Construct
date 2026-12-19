@@ -98,6 +98,9 @@ pub struct Dim {
     pub prefix: String,
     pub suffix: String,
     pub tolerance: Option<Tolerance>,
+    /// Written in place of the size, such as the thread in a hole; a tolerance is about the
+    /// size, so with one the size is written after all.
+    pub label: Option<String>,
 }
 
 /// How far a size may be off. Amounts are in mm, or degrees on an angle.
@@ -145,7 +148,10 @@ impl Words {
             (u, l)
         };
         let order = |upper: f64, lower: f64| if upper >= lower && upper.is_finite() && lower.is_finite() { Ok(()) } else { Err("its upper tolerance is below the lower one".to_string()) };
-        let number = format!("{}{sym}{}{deg}", d.prefix, trim_to(value / per, spec.decimals));
+        let number = match &d.label {
+            Some(l) if d.tolerance.is_none() => format!("{}{l}", d.prefix),
+            _ => format!("{}{sym}{}{deg}", d.prefix, trim_to(value / per, spec.decimals)),
+        };
         let mut w = Words { before: number, stack: None, after: d.suffix.clone() };
         match &d.tolerance {
             None => {}
@@ -1274,7 +1280,7 @@ mod tests {
     #[test]
     fn dimensions_say_what_they_measure() {
         let views = block();
-        let dim = |id, view, shape| Dim { id, view, shape, offset: DVec2::new(0.0, 12.0), prefix: String::new(), suffix: String::new(), tolerance: None };
+        let dim = |id, view, shape| Dim { id, view, shape, offset: DVec2::new(0.0, 12.0), prefix: String::new(), suffix: String::new(), tolerance: None, label: None };
         let (o, far) = (DVec3::ZERO, DVec3::new(30.0, 5.0, 40.0));
         let mut spec = Spec { dimensions: false, ..Default::default() };
         let linear = |dir| DimShape::Linear { a: o, b: far, dir };
@@ -1310,7 +1316,7 @@ mod tests {
     #[test]
     fn tolerances_are_written_after_the_size() {
         let dim = |tolerance| Dim {
-            id: 0, view: ViewKind::Front, offset: DVec2::new(0.0, 12.0), prefix: "2x ".into(), suffix: " THRU".into(), tolerance: Some(tolerance),
+            id: 0, view: ViewKind::Front, offset: DVec2::new(0.0, 12.0), prefix: "2x ".into(), suffix: " THRU".into(), tolerance: Some(tolerance), label: None,
             shape: DimShape::Round { centre: DVec3::ZERO, axis: DVec3::Y, radius: 5.0, diameter: true },
         };
         let say = |t: Tolerance, unit: &str| {
@@ -1360,7 +1366,7 @@ mod tests {
         let views = block();
         let mut spec = Spec { dimensions: false, ..Default::default() };
         let ord = |id, x: f64, z: f64, dir, offset: (f64, f64)| Dim {
-            id, view: ViewKind::Front, offset: offset.into(), prefix: String::new(), suffix: String::new(), tolerance: None,
+            id, view: ViewKind::Front, offset: offset.into(), prefix: String::new(), suffix: String::new(), tolerance: None, label: None,
             shape: DimShape::Ordinate { origin: DVec3::ZERO, at: DVec3::new(x, 5.0, z), dir },
         };
         let (across, up) = (DimDir::Horizontal, DimDir::Vertical);
@@ -1386,7 +1392,7 @@ mod tests {
     fn a_dimensions_text_goes_where_it_is_put() {
         let views = block();
         let mut spec = Spec { dimensions: false, ..Default::default() };
-        spec.dims = vec![Dim { id: 9, view: ViewKind::Front, shape: DimShape::Linear { a: DVec3::ZERO, b: DVec3::new(60.0, 0.0, 0.0), dir: DimDir::Horizontal }, offset: DVec2::new(7.0, -11.0), prefix: String::new(), suffix: String::new(), tolerance: None }];
+        spec.dims = vec![Dim { id: 9, view: ViewKind::Front, shape: DimShape::Linear { a: DVec3::ZERO, b: DVec3::new(60.0, 0.0, 0.0), dir: DimDir::Horizontal }, offset: DVec2::new(7.0, -11.0), prefix: String::new(), suffix: String::new(), tolerance: None, label: None }];
         let (page, _) = compose(&views, &spec).unwrap();
         let b = &page.dims[0];
         assert!(b.id == 9 && (b.centre - b.anchor - DVec2::new(7.0, -11.0)).length() < 1e-9);

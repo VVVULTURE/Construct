@@ -2042,7 +2042,7 @@ impl Engine {
                 status.copies = middle.map_or(vec![], |c| mats.iter().map(|m| m.transform_point3(c)).collect());
                 self.copies(st, fid, bodies, &mats, skip, *join, status)?;
             }
-            FeatureKind::Hole { sketch, points, kind, diameter, depth, tip_angle, targets } => {
+            FeatureKind::Hole { sketch, points, kind, diameter, depth, tip_angle, targets, thread } => {
                 let sk = st.sketches.get(sketch).ok_or_else(|| format!("sketch {sketch} is not available"))?.clone();
                 let used: BTreeSet<u32> = sk.sketch.curves.iter().flat_map(|c| construct_sketch::curve_points(&c.geom)).collect();
                 let ids: Vec<u32> = if points.is_empty() {
@@ -2056,6 +2056,9 @@ impl Engine {
                 let r = Self::len(ev, diameter)? / 2.0;
                 if r <= 0.0 {
                     return Err("the hole diameter must be positive".into());
+                }
+                if !thread.trim().is_empty() {
+                    crate::thread::Thread::parse(thread)?.check(r * 2.0)?;
                 }
                 let tip = if tip_angle.trim().is_empty() { 0.0 } else { Self::ang(ev, tip_angle)? };
                 // the deepest a through-all hole needs to go: across every body's box

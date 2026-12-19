@@ -6,7 +6,7 @@ use construct_geom::{CurveKind, EdgeInfo, Frame3, Quality};
 use construct_model::drawing::{DimKind, Drawing, DrawingDim, PointRef, NoteAt};
 use construct_drawing::sheet::Part;
 use construct_model::engine::{Engine, Scene, SceneBodyKind};
-use construct_model::{BodyId, Document, EdgeRef, Hint};
+use construct_model::{BodyId, Document, EdgeRef, FeatureKind, Hint};
 use glam::{DVec2, DVec3};
 use std::collections::BTreeMap;
 
@@ -20,6 +20,8 @@ pub struct DrawEdge {
     pub name: String,
     pub info: EdgeInfo,
     pub line: Vec<DVec3>,
+    /// The thread of the hole whose rim it is.
+    pub thread: Option<String>,
 }
 
 impl DrawEdge {
@@ -120,13 +122,24 @@ pub(crate) fn parts(scene: &Scene, doc: &Document, offsets: &BTreeMap<BodyId, DV
 pub fn draw(engine: &mut Engine, scene: &Scene, doc: &Document, d: &Drawing, cache: &mut Cache) -> Result<Drawn, String> {
     let offsets = if d.spec.explode != 0.0 { explode_offsets(scene, Some(doc), d.spec.explode) } else { BTreeMap::new() };
     let views = views(engine, scene, &d.spec, &offsets, cache)?;
-    let edges = edges(engine, scene)?;
+    let edges = edges(engine, scene, Some(doc))?;
     let (parts, balloons) = if d.parts_list { parts(scene, doc, &offsets) } else { Default::default() };
     Ok(Drawn { views, edges, parts, balloons })
 }
 
-/// The named edges of the visible solids.
-pub(crate) fn edges(engine: &mut Engine, scene: &Scene) -> Result<Vec<DrawEdge>, String> {
+/// The named edges of the visible solids, with their threads when the design is given.
+pub(crate) fn edges(engine: &mut Engine, scene: &Scene, doc: Option<&Document>) -> Result<Vec<DrawEdge>, String> {
+    // what the faces of each threaded hole are called, its radius and its thread
+    let holes: Vec<(String, f64, String)> = doc
+        .map_or(&[][..], |d| d.active())
+        .iter()
+        .filter_map(|f| {
+            let FeatureKind::Hole { diameter, thread, .. } = &f.kind else { return None };
+            let t = construct_model::thread::Thread::parse(thread).ok()?;
+            let d = scene.params.eval_field(diameter, construct_params::Dim::LENGTH).ok()?;
+            Some((format!("{}:s", f.id), d / 2.0, t.label()))
+        })
+        .collect();
     let mut edges = Vec::new();
     for b in scene.bodies.iter().filter(|b| b.visible) {
         let SceneBodyKind::Solid { h, .. } = b.kind else { continue };
@@ -135,7 +148,11 @@ pub(crate) fn edges(engine: &mut Engine, scene: &Scene) -> Result<Vec<DrawEdge>,
         for (e, line) in mesh.edges {
             let Some(name) = names.get(&e) else { continue };
             let info = engine.kernel().edge_info(e).map_err(|e| e.to_string())?;
-            edges.push(DrawEdge { body: b.id, name: name.clone(), info, line: line.iter().map(|p| DVec3::from(p.map(|v| v as f64))).collect() });
+            let thread = info.circle.and_then(|(_, _, r)| {
+                let of = |own: &str| name.match_indices(own).any(|(i, _)| !name[..i].ends_with(|c: char| c.is_alphanumeric()));
+                holes.iter().find(|(own, hole, _)| (hole - r).abs() < 1e-6 && of(own)).map(|h| h.2.clone())
+            });
+            edges.push(DrawEdge { body: b.id, name: name.clone(), info, thread, line: line.iter().map(|p| DVec3::from(p.map(|v| v as f64))).collect() });
         }
     }
     Ok(edges)
@@ -233,6 +250,7 @@ impl Drawn {
             let e = self.find(e).ok_or("the edge it was on is gone")?;
             if e.straight() { Ok(e.ends()) } else { Err("its edge is no longer straight".to_string()) }
         };
+        let mut label = None;
         let shape = match &d.kind {
             DimKind::Linear { a, b, dir } => DimShape::Linear { a: self.point(a)?, b: self.point(b)?, dir: *dir },
             DimKind::Ordinate { origin, at, dir } => DimShape::Ordinate { origin: self.point(origin)?, at: self.point(at)?, dir: *dir },
@@ -251,11 +269,12 @@ impl Drawn {
             DimKind::Round { edge, diameter } => {
                 let e = self.find(edge).ok_or("the edge it was on is gone")?;
                 let (centre, axis, radius) = e.info.circle.ok_or("its edge is no longer round")?;
+                label = e.thread.clone().filter(|_| *diameter);
                 DimShape::Round { centre, axis, radius, diameter: *diameter }
             }
             DimKind::Angle { a, b } => DimShape::Angle { a: line(a)?, b: line(b)? },
         };
-        Ok(Dim { id, view: d.view, shape, offset: DVec2::from(d.offset), prefix: d.prefix.clone(), suffix: d.suffix.clone(), tolerance: d.tolerance.clone() })
+        Ok(Dim { id, view: d.view, shape, offset: DVec2::from(d.offset), prefix: d.prefix.clone(), suffix: d.suffix.clone(), tolerance: d.tolerance.clone(), label })
     }
 
     /// The finished sheet, and the dimensions that could not be drawn with why.
