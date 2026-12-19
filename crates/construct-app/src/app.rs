@@ -1307,7 +1307,28 @@ impl App {
                 },
                 Field::PlaneFace,
             ),
+            "lip" => match flat {
+                Some(face) => {
+                    let mate = self.sel_bodies().into_iter().find(|b| *b != face.body);
+                    self.open_dialog(FeatureKind::Lip { face, outside: false, groove: false, width: "1 mm".into(), height: "2 mm".into(), gap: "0.1 mm".into(), mate }, Field::Face)
+                }
+                None => self.wait_for(t, "the flat rim that gets the lip"),
+            },
             "boss" if flat.is_some() => self.boss_on_face(flat.unwrap()),
+            "snap" if flat.is_some() => {
+                let f = flat.unwrap();
+                let body = f.body;
+                if let Some(sk) = self.point_on_face(f) {
+                    self.open_dialog(FeatureKind::Snap { sketch: sk, points: vec![], body, shape: first_snap(), flip: false, mate: None }, Field::Tools);
+                    if let Some(d) = &mut self.dialog {
+                        d.made_sketch = true;
+                    }
+                }
+            }
+            "snap" => match (self.hole_sketch(), self.sel_bodies().first().copied()) {
+                (Some(sk), Some(body)) => self.open_dialog(FeatureKind::Snap { sketch: sk, points: vec![], body, shape: first_snap(), flip: false, mate: None }, Field::Tools),
+                _ => self.wait_for(t, "a flat face where the hook stands (or select a body after sketching points on it)"),
+            },
             "boss" => match (self.hole_sketch(), self.sel_bodies().first().copied().or_else(|| self.scene.as_ref().and_then(|s| s.bodies.first().map(|b| b.id)))) {
                 (Some(sk), Some(body)) => self.open_dialog(FeatureKind::Boss { sketch: sk, points: vec![], body, shape: first_boss(), flip: false }, Field::Body),
                 (_, None) => self.error("Boss needs a body to stand on."),
@@ -1742,8 +1763,8 @@ impl App {
                     FeatureKind::FeaturePattern { faces: Some(_), .. } | FeatureKind::FeatureMirror { faces: Some(_), .. } => Field::Faces,
                     FeatureKind::Boss { .. } | FeatureKind::ReverseNormal { .. } | FeatureKind::FeaturePattern { .. } | FeatureKind::FeatureMirror { .. } => Field::Body,
                     FeatureKind::Draft { .. } | FeatureKind::PressPull { .. } | FeatureKind::DeleteFace { .. } | FeatureKind::SplitFace { .. } => Field::Faces,
-                    FeatureKind::Thread { .. } => Field::Face,
-                    FeatureKind::ReplaceFace { .. } => Field::Tools,
+                    FeatureKind::Thread { .. } | FeatureKind::Lip { .. } => Field::Face,
+                    FeatureKind::ReplaceFace { .. } | FeatureKind::Snap { .. } => Field::Tools,
                     FeatureKind::Split { .. } => Field::PlaneFace,
                     FeatureKind::Sweep { .. } | FeatureKind::Coil { .. } => Field::Profiles,
                     FeatureKind::Hole { .. } => Field::Targets,
@@ -1959,7 +1980,27 @@ impl App {
             return;
         }
         let sel = hit.as_ref().and_then(|h| self.hit_to_sel(h));
-        let surface = if let Some(Sel::Face { body, name, hint }) = &sel { Some(self.surface_of(FaceRef { body: *body, name: name.clone(), hint: Some(hint.clone()) })) } else { None };
+        self.dialog_take(sel, px);
+    }
+
+    /// A body clicked in the browser while a dialog is open: it goes to the dialog, as one
+    /// clicked in the view does. Whether the dialog was asking for something.
+    fn dialog_body(&mut self, b: BodyId) -> bool {
+        let asking = self.dialog.as_ref().is_some_and(|d| !matches!(d.field, Field::None | Field::Profiles));
+        if asking {
+            self.dialog_take(Some(Sel::Body(b)), DVec2::ZERO);
+        }
+        asking
+    }
+
+    /// Gives what was picked to the dialog's active field.
+    fn dialog_take(&mut self, sel: Option<Sel>, px: DVec2) {
+        let Some(field) = self.dialog.as_ref().map(|d| d.field) else { return };
+        let surface = match &sel {
+            Some(Sel::Face { body, name, hint }) => Some(self.surface_of(FaceRef { body: *body, name: name.clone(), hint: Some(hint.clone()) })),
+            Some(Sel::Body(b)) => Some(SplitTool::Body(*b)),
+            _ => None,
+        };
         let scene = self.scene.as_deref();
         let d = self.dialog.as_mut().unwrap();
         let toggle = |v: &mut Vec<BodyId>, b: BodyId| {
@@ -1970,7 +2011,7 @@ impl App {
             }
         };
         let body_of = |s: &Option<Sel>| match s {
-            Some(Sel::Face { body, .. }) | Some(Sel::Edge { body, .. }) => Some(*body),
+            Some(Sel::Face { body, .. } | Sel::Edge { body, .. } | Sel::Body(body)) => Some(*body),
             _ => None,
         };
         // a new shape or text put on a flat face: built where it was clicked, joined to that body
@@ -2302,7 +2343,13 @@ impl App {
                     *with = t;
                 }
             }
-            (FeatureKind::Thread { face, .. } | FeatureKind::Unfold { face, .. } | FeatureKind::Bend { face, .. } | FeatureKind::ReplaceFace { face, .. }, Field::Face) => {
+            (FeatureKind::Lip { face: FaceRef { body, .. }, mate, .. }, Field::Body) | (FeatureKind::Snap { body, mate, .. }, Field::Tools) => {
+                // clicking it again takes it out
+                if let Some(b) = body_of(&sel).filter(|b| b != body) {
+                    *mate = Some(b).filter(|b| *mate != Some(*b));
+                }
+            }
+            (FeatureKind::Lip { face, .. } | FeatureKind::Thread { face, .. } | FeatureKind::Unfold { face, .. } | FeatureKind::Bend { face, .. } | FeatureKind::ReplaceFace { face, .. }, Field::Face) => {
                 if let Some(Sel::Face { body, name, hint }) = sel {
                     *face = FaceRef { body, name, hint: Some(hint) };
                 }
@@ -2387,6 +2434,7 @@ impl App {
             (
                 FeatureKind::Split { body, .. }
                 | FeatureKind::Boss { body, .. }
+                | FeatureKind::Snap { body, .. }
                 | FeatureKind::Rib { body, .. }
                 | FeatureKind::OffsetBody { body, .. }
                 | FeatureKind::ReverseNormal { body }
@@ -3748,7 +3796,8 @@ impl App {
             FeatureKind::Draft { faces, .. } | FeatureKind::PressPull { faces, .. } | FeatureKind::DeleteFace { faces } | FeatureKind::SplitFace { faces, .. } => {
                 faces.iter().any(|f| f.body == body && f.name == name)
             }
-            FeatureKind::Thread { face, .. } | FeatureKind::Unfold { face, .. } | FeatureKind::Bend { face, .. } | FeatureKind::ReplaceFace { face, .. } => face.body == body && face.name == name,
+            FeatureKind::Lip { mate: Some(m), .. } | FeatureKind::Snap { mate: Some(m), .. } if *m == body => true,
+            FeatureKind::Lip { face, .. } | FeatureKind::Thread { face, .. } | FeatureKind::Unfold { face, .. } | FeatureKind::Bend { face, .. } | FeatureKind::ReplaceFace { face, .. } => face.body == body && face.name == name,
             FeatureKind::Align { from, to, .. } => [from, to].into_iter().any(|o| matches!(o, AlignOn::Face(f) if f.body == body && f.name == name)),
             FeatureKind::Split { body: b, .. } => *b == body,
             FeatureKind::Scale { bodies, .. } | FeatureKind::Stitch { bodies, .. } => bodies.contains(&body),
@@ -4109,6 +4158,11 @@ fn blank_field(ui: &mut egui::Ui, label: &str, text: &mut String, scene: Option<
 /// The boss a new one starts as.
 fn first_boss() -> Boss {
     Boss { diameter: "6 mm".into(), height: "10 mm".into(), draft: String::new(), hole: Some(BossHole { diameter: "3 mm".into(), depth: String::new() }), ribs: None }
+}
+
+/// The snap hook a new one starts as.
+fn first_snap() -> Snap {
+    Snap { width: "5 mm".into(), thickness: "1.5 mm".into(), length: "12 mm".into(), hook: "1 mm".into(), tip: "3 mm".into(), catch: String::new(), turn: String::new(), gap: "0.2 mm".into() }
 }
 
 /// A field that may be left empty; `none` says what that means.
@@ -5223,6 +5277,73 @@ impl App {
                             TrimTool::Body(b) => field_btn(ui, Field::Tools, format!("Cutting surface or body: {}", body_label(b)), &mut d),
                         }
                         changed |= ui.checkbox(flip, "Keep the other side").changed();
+                    }
+                    FeatureKind::Lip { face, outside, groove, width, height, gap, mate } => {
+                        field_btn(ui, Field::Face, format!("Rim: {} of {}", face.name, body_label(&face.body)), &mut d);
+                        ui.horizontal(|ui| {
+                            for (v, t, key) in [(false, "Lip", "lip-raise"), (true, "Groove in this rim", "lip-groove")] {
+                                let r = ui.selectable_value(groove, v, t);
+                                split_marks.push((key.into(), r.rect));
+                                if r.changed() {
+                                    changed = true;
+                                    *mate = None;
+                                }
+                            }
+                        });
+                        ui.horizontal(|ui| {
+                            ui.label("Along");
+                            for (v, t, key) in [(false, "the inside edge", "lip-inside"), (true, "the outside edge", "lip-outside")] {
+                                let r = ui.selectable_value(outside, v, t);
+                                split_marks.push((key.into(), r.rect));
+                                changed |= r.changed();
+                            }
+                        });
+                        changed |= expr_field(ui, "Lip width", width, sc, Dim::LENGTH);
+                        changed |= expr_field(ui, "Lip height", height, sc, Dim::LENGTH);
+                        if !*groove {
+                            let r = ui.selectable_label(d.field == Field::Body, format!("Groove in: {}", mate.as_ref().map_or("(click the other half)".into(), &body_label))).on_hover_text("the body that sits on this rim; click it again to leave it out");
+                            split_marks.push(("lip-mate".into(), r.rect));
+                            if r.clicked() {
+                                d.field = Field::Body;
+                            }
+                        }
+                        if *groove || mate.is_some() {
+                            changed |= expr_field(ui, "Gap", gap, sc, Dim::LENGTH);
+                            ui.label(RichText::new("The groove is this much wider and deeper than the lip.").small().weak());
+                        }
+                    }
+                    FeatureKind::Snap { sketch, body, shape, flip, mate, .. } => {
+                        field_btn(ui, Field::Body, format!("Body: {}", body_label(body)), &mut d);
+                        changed |= sketch_combo(ui, sketch, &sketches);
+                        for (label, text) in [("Arm length", &mut shape.length), ("Arm thickness", &mut shape.thickness), ("Width", &mut shape.width), ("Hook depth", &mut shape.hook), ("Tip height", &mut shape.tip)] {
+                            changed |= expr_field(ui, label, text, sc, Dim::LENGTH);
+                        }
+                        changed |= optional_field(ui, "Catch angle", &mut shape.catch, "90 deg", sc, Dim::ANGLE);
+                        ui.horizontal(|ui| {
+                            changed |= optional_field(ui, "Turn", &mut shape.turn, "0 deg", sc, Dim::ANGLE);
+                            let r = ui.button("+90°").on_hover_text("turn the hook a quarter round");
+                            split_marks.push(("snap-turn".into(), r.rect));
+                            if r.clicked() {
+                                let now = if shape.turn.trim().is_empty() { Some(0.0) } else { sc.and_then(|s| s.params.eval_field(&shape.turn, Dim::ANGLE).ok()) };
+                                if let Some(a) = now {
+                                    shape.turn = format!("{} deg", ((a.to_degrees() + 90.0) * 1e6).round().rem_euclid(360e6) / 1e6);
+                                    changed = true;
+                                }
+                            }
+                        });
+                        let r = ui.checkbox(flip, "Other side of the sketch");
+                        changed |= r.changed();
+                        let r = ui.selectable_label(d.field == Field::Tools, format!("Catches in: {}", mate.as_ref().map_or("(click the other half)".into(), &body_label))).on_hover_text("the body to cut room for the hook from; click it again to leave it out");
+                        split_marks.push(("snap-mate".into(), r.rect));
+                        if r.clicked() {
+                            d.field = Field::Tools;
+                        }
+                        if mate.is_some() {
+                            changed |= expr_field(ui, "Gap", &mut shape.gap, sc, Dim::LENGTH);
+                        }
+                        if let Some(n) = sc.and_then(|s| shape.sizes(|t, a| s.params.eval_field(t, if a { Dim::ANGLE } else { Dim::LENGTH }).map_err(|e| e.to_string())).ok()).filter(|n| n.check().is_ok()) {
+                            ui.label(format!("Strain as it snaps in: {:.1} %", n.strain() * 100.0)).on_hover_text("at the foot of the arm, bent by the depth of the hook: 1.5 × thickness × hook / length². Compare it with what your plastic allows; a longer or thinner arm strains less.");
+                        }
                     }
                     FeatureKind::Boss { sketch, body, shape, flip, .. } => {
                         field_btn(ui, Field::Body, format!("Body: {}", body_label(body)), &mut d);
@@ -9781,6 +9902,8 @@ fn feature_icon(k: &FeatureKind) -> &'static str {
         FeatureKind::MeshEdit { .. } => "meshedit",
         FeatureKind::SurfaceSweep { .. } => "surf_sweep",
         FeatureKind::Boss { .. } => "boss",
+        FeatureKind::Snap { .. } => "snap",
+        FeatureKind::Lip { .. } => "lip",
         FeatureKind::Hole { .. } => "hole",
         FeatureKind::Draft { .. } => "draft",
         FeatureKind::Loft { .. } => "loft",

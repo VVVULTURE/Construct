@@ -1093,6 +1093,61 @@ impl Engine {
     }
 
     #[allow(clippy::too_many_arguments)]
+    fn lip(&mut self, st: &mut State, fid: FeatureId, face: &FaceRef, outside: bool, groove: bool, [width, height, gap]: [f64; 3], mate: Option<BodyId>, status: &mut FeatureStatus) -> FResult<()> {
+        if !(width > 0.0 && height > 0.0 && gap >= 0.0) {
+            return Err("the lip needs a width and a height above zero, and a gap of zero or more".into());
+        }
+        if groove && mate.is_some() {
+            return Err("pick the rim that carries the lip to make both halves at once".into());
+        }
+        if mate == Some(face.body) {
+            return Err("the groove goes in another body than the lip".into());
+        }
+        let sets = self.profile_sets(st, FeatureId(0), &[], std::slice::from_ref(face), status)?;
+        let (frame, regions) = &sets[0];
+        let mut work = Vec::new();
+        if !groove {
+            work.push((face.body, width, (0.0, height), BoolOp::Union));
+        }
+        let (w, d) = (width + gap, height + gap);
+        if groove {
+            work.push((face.body, w, (-d, 0.0), BoolOp::Subtract));
+        } else if let Some(m) = mate {
+            work.push((m, w, (0.0, d), BoolOp::Subtract));
+        }
+        let mut made = Vec::new();
+        for (id, w, (from, to), op) in work {
+            let mut b = st.bodies.get(&id).ok_or_else(|| format!("body {id} is not available"))?.clone();
+            let volume = |k: &dyn KernelSession, h: BodyH| k.mass(h).map(|m| m.volume).map_err(ke);
+            let before = volume(self.kernel.as_ref(), b.h)?;
+            let mut asked = 0.0;
+            for r in crate::wall::rim(&regions[0], outside, w)? {
+                let tool = self.kernel.extrude(frame, &[r], from, to).map_err(ke)?;
+                asked += volume(self.kernel.as_ref(), tool.body)?;
+                let names = self.name(fid, &tool, vec![])?;
+                let out = self.kernel.boolean(b.h, tool.body, op).map_err(ke)?;
+                let names = self.name(fid, &out, vec![&b.names, &names])?;
+                b = BodyState { h: out.body, names };
+            }
+            if op == BoolOp::Subtract {
+                let cut = before - volume(self.kernel.as_ref(), b.h)?;
+                if cut < asked * 1e-6 {
+                    return Err("the body for the groove does not sit on this rim".into());
+                }
+                if cut < asked * (1.0 - 1e-6) {
+                    status.warnings.push("the groove is not all in material: the wall there is thinner than the groove, or not on the rim".into());
+                }
+            }
+            if self.kernel.check(b.h).is_ok_and(|p| !p.is_empty()) {
+                return Err("the lip or groove does not join the body cleanly: change its size".into());
+            }
+            made.push((id, b));
+        }
+        st.bodies.extend(made);
+        Ok(())
+    }
+
+    #[allow(clippy::too_many_arguments)]
     fn bosses(&mut self, st: &mut State, fid: FeatureId, ev: &Evaluated, sketch: FeatureId, points: &[u32], body: BodyId, shape: &Boss, flip: bool) -> FResult<()> {
         let sk = st.sketches.get(&sketch).ok_or_else(|| format!("sketch {sketch} is not available"))?.clone();
         let ids = centres(&sk.sketch, points);
@@ -1141,11 +1196,69 @@ impl Engine {
                 b = BodyState { h: out.body, names };
             }
         }
-        if self.kernel.solids(b.h).map_err(ke)?.len() > pieces {
-            return Err("a boss does not stand on the body: the sketch must lie on it, with its points over material".into());
+        self.stands(b.h, pieces, "boss")?;
+        st.bodies.insert(body, b);
+        Ok(())
+    }
+
+    /// A body with a prism put on it or cut from it: `region` on `plane`, `half` to either side.
+    fn prism(&mut self, fid: FeatureId, on: &BodyState, plane: &Frame3, region: &PRegion, half: f64, op: BoolOp) -> FResult<BodyState> {
+        let tool = self.kernel.extrude(plane, std::slice::from_ref(region), -half, half).map_err(ke)?;
+        let names = self.name(fid, &tool, vec![])?;
+        let out = self.kernel.boolean(on.h, tool.body, op).map_err(ke)?;
+        let names = self.name(fid, &out, vec![&on.names, &names])?;
+        Ok(BodyState { h: out.body, names })
+    }
+
+    /// That what was put on a body of so many pieces stands on it and left it sound.
+    fn stands(&mut self, h: BodyH, pieces: usize, what: &str) -> FResult<()> {
+        if self.kernel.solids(h).map_err(ke)?.len() > pieces {
+            return Err(format!("a {what} does not stand on the body: the sketch must lie on it, with its points over material"));
         }
-        if self.kernel.check(b.h).is_ok_and(|p| !p.is_empty()) {
-            return Err("the boss does not join the body cleanly: move it or change its size".into());
+        if self.kernel.check(h).is_ok_and(|p| !p.is_empty()) {
+            return Err(format!("the {what} does not join the body cleanly: move it or change its size"));
+        }
+        Ok(())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn snaps(&mut self, st: &mut State, fid: FeatureId, ev: &Evaluated, sketch: FeatureId, points: &[u32], body: BodyId, shape: &Snap, flip: bool, mate: Option<BodyId>) -> FResult<()> {
+        let sk = st.sketches.get(&sketch).ok_or_else(|| format!("sketch {sketch} is not available"))?.clone();
+        let ids = centres(&sk.sketch, points);
+        if ids.is_empty() {
+            return Err("nowhere to put a snap hook: add sketch points (not line ends) or pick some".into());
+        }
+        if mate == Some(body) {
+            return Err("the hook catches in another body than the one it stands on".into());
+        }
+        let sizes = shape.sizes(|t, angle| if angle { Self::ang(ev, t) } else { Self::len(ev, t) })?;
+        sizes.check()?;
+        let turn = if shape.turn.trim().is_empty() { 0.0 } else { Self::ang(ev, &shape.turn)? };
+        let (arm, room) = (polygon_region(&sizes.profile()), polygon_region(&sizes.room()));
+        let up = if flip { -sk.frame.z() } else { sk.frame.z() };
+        let x = glam::DQuat::from_axis_angle(up, turn) * sk.frame.x;
+        let get = |id: BodyId| st.bodies.get(&id).cloned().ok_or_else(|| format!("body {id} is not available"));
+        let mut b = get(body)?;
+        let mut other = mate.map(get).transpose()?;
+        let pieces = self.kernel.solids(b.h).map_err(ke)?.len();
+        for id in ids {
+            let p = sk.sketch.pos(id).ok_or_else(|| format!("sketch point {id} does not exist"))?;
+            let side = Frame3 { origin: sk.frame.to_world(DVec2::new(p[0], p[1])), x, y: up };
+            b = self.prism(fid, &b, &side, &arm, sizes.width / 2.0, BoolOp::Union)?;
+            if let Some(o) = &mut other {
+                let was = self.kernel.mass(o.h).map_err(ke)?.volume;
+                *o = self.prism(fid, o, &side, &room, sizes.width / 2.0 + sizes.gap, BoolOp::Subtract)?;
+                if was - self.kernel.mass(o.h).map_err(ke)?.volume < 1e-9 {
+                    return Err("a hook does not reach the body it should catch in: move or turn it, or leave that body out".into());
+                }
+            }
+        }
+        self.stands(b.h, pieces, "snap hook")?;
+        if let (Some(m), Some(o)) = (mate, other) {
+            if self.kernel.check(o.h).is_ok_and(|p| !p.is_empty()) {
+                return Err("the room for the hook leaves a broken solid: change its size or gap".into());
+            }
+            st.bodies.insert(m, o);
         }
         st.bodies.insert(body, b);
         Ok(())
@@ -1494,14 +1607,11 @@ impl Engine {
             let mut s = construct_sketch::Sketch2d::default();
             construct_sketch::import::add_projected(&mut s, &proj);
             let (regions, _) = s.regions();
-            // the outline's region that is the face itself, not one of its holes
-            let (p, _) = self.kernel.face_sample(h).map_err(ke)?;
-            let q = frame.to_local(p);
-            let inside = |l: &construct_sketch::profile::Loop| construct_sketch::profile::point_in_polygon([q.x, q.y], &l.polygon());
+            // every edge is the face's own, so it is the region with the widest outline. (Not the
+            // one round `face_sample`, which can lie in an opening of the face.)
             let r = regions
                 .iter()
-                .filter(|r| inside(&r.outer) && !r.holes.iter().any(inside))
-                .min_by(|a, b| a.area.total_cmp(&b.area))
+                .max_by(|a, b| a.outer.signed_area().abs().total_cmp(&b.outer.signed_area().abs()))
                 .ok_or_else(|| format!("the outline of face {} does not close", f.name))?;
             v.push((frame, vec![to_pregion(r)]));
         }
@@ -2317,6 +2427,11 @@ impl Engine {
                 let id = Self::new_body_id(st, fid);
                 st.bodies.insert(id, below);
             }
+            FeatureKind::Lip { face, outside, groove, width, height, gap, mate } => {
+                let size = [Self::len(ev, width)?, Self::len(ev, height)?, Self::len(ev, gap)?];
+                self.lip(st, fid, face, *outside, *groove, size, *mate, status)?;
+            }
+            FeatureKind::Snap { sketch, points, body, shape, flip, mate } => self.snaps(st, fid, ev, *sketch, points, *body, shape, *flip, *mate)?,
             FeatureKind::Boss { sketch, points, body, shape, flip } => self.bosses(st, fid, ev, *sketch, points, *body, shape, *flip)?,
             FeatureKind::Rib { body, sketch, curves, thickness, flip, web } => {
                 let t = Self::len(ev, thickness)?;

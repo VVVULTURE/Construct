@@ -164,31 +164,91 @@ fn reach(t: f64, side: WallSide) -> (f64, f64) {
     }
 }
 
-/// Whether the outline of a wall runs through itself.
-fn tangled(r: &PRegion) -> bool {
+/// Short straight pieces along lines, arcs and circles; splines are left out.
+fn pieces<'a>(segs: impl Iterator<Item = &'a PSeg>) -> Vec<(DVec2, DVec2)> {
     let mut pieces: Vec<(DVec2, DVec2)> = Vec::new();
-    for s in r.outer.iter().chain(r.holes.iter().flatten()) {
-        match s {
-            PSeg::Line { a, b, .. } => pieces.push((*a, *b)),
-            PSeg::Arc { c, r, a0, a1, .. } => {
-                let n = ((a1 - a0).abs() / (PI / 48.0)).ceil().max(2.0) as usize;
-                let p = |i: usize| at(*c, *r, a0 + (a1 - a0) * i as f64 / n as f64);
-                pieces.extend((0..n).map(|i| (p(i), p(i + 1))));
+    for s in segs {
+        let (c, r, a0, a1) = match s {
+            PSeg::Line { a, b, .. } => {
+                pieces.push((*a, *b));
+                continue;
             }
-            _ => {}
-        }
+            PSeg::Arc { c, r, a0, a1, .. } => (*c, *r, *a0, *a1),
+            PSeg::Circle { c, r, .. } => (*c, *r, 0.0, TAU),
+            PSeg::Spline { .. } => continue,
+        };
+        let n = ((a1 - a0).abs() / (PI / 48.0)).ceil().max(2.0) as usize;
+        let p = |i: usize| at(c, r, a0 + (a1 - a0) * i as f64 / n as f64);
+        pieces.extend((0..n).map(|i| (p(i), p(i + 1))));
     }
-    // on both sides of a line by more than rounding
+    pieces
+}
+
+/// Whether two pieces pass through each other, by more than rounding.
+fn cross((a, b): (DVec2, DVec2), (c, d): (DVec2, DVec2)) -> bool {
     let astride = |a: DVec2, b: DVec2, c: DVec2, d: DVec2| {
         let off = |p: DVec2| (b - a).perp_dot(p - a) / (b - a).length();
         let (x, y) = (off(c), off(d));
         x.min(y) < -1e-9 && x.max(y) > 1e-9
     };
-    pieces.iter().enumerate().any(|(i, (a, b))| {
-        pieces[i + 1..].iter().any(|(c, d)| {
-            a.min(*b).cmple(c.max(*d)).all() && c.min(*d).cmple(a.max(*b)).all() && astride(*a, *b, *c, *d) && astride(*c, *d, *a, *b)
-        })
-    })
+    a.min(b).cmple(c.max(d)).all() && c.min(d).cmple(a.max(b)).all() && astride(a, b, c, d) && astride(c, d, a, b)
+}
+
+/// Whether the outline of a wall runs through itself.
+fn tangled(r: &PRegion) -> bool {
+    let p = pieces(r.outer.iter().chain(r.holes.iter().flatten()));
+    p.iter().enumerate().any(|(i, a)| p[i + 1..].iter().any(|b| cross(*a, *b)))
+}
+
+/// Whether a closed outline goes round a point.
+fn goes_round(lp: &[PSeg], q: DVec2) -> bool {
+    // from start to start, so that no gap of rounding is left where curves join
+    let p: Vec<DVec2> = pieces(lp.iter()).iter().map(|p| p.0).collect();
+    let crossed = |i: &usize| {
+        let (a, b) = (p[*i], p[(i + 1) % p.len()]);
+        (a.y > q.y) != (b.y > q.y) && q.x < a.x + (b.x - a.x) * (q.y - a.y) / (b.y - a.y)
+    };
+    (0..p.len()).filter(crossed).count() % 2 == 1
+}
+
+/// The strips of a flat face `t` wide along its outside edge, or along the edges of the
+/// openings in it. They must leave some of the face beside them.
+pub fn rim(face: &PRegion, outside: bool, t: f64) -> Result<Vec<PRegion>, String> {
+    let loops: Vec<&Vec<PSeg>> = std::iter::once(&face.outer).chain(&face.holes).collect();
+    if loops.iter().any(|l| l.iter().any(|s| matches!(s, PSeg::Spline { .. }))) {
+        return Err("this works on rims made of lines, arcs and circles; this one has another curve".into());
+    }
+    let on: Vec<usize> = if outside { vec![0] } else { (1..loops.len()).collect() };
+    if on.is_empty() {
+        return Err("the face has no opening, so no inside edge: pick the rim of a hollow part, or follow the outside edge".into());
+    }
+    let strips = |t: f64| on.iter().map(|&i| along_loop(loops[i], i > 0, t, WallSide::Inside)).collect::<Result<Vec<_>, _>>();
+    // the edge of a strip that is not the edge it follows
+    let wider = strips(t + 1e-6)?;
+    let far: Vec<(usize, &Vec<PSeg>)> = on.iter().copied().zip(wider.iter().map(|w| if outside { &w.holes[0] } else { &w.outer })).collect();
+    let clear = |a: &[PSeg], b: &[PSeg]| {
+        let b = pieces(b.iter());
+        !pieces(a.iter()).iter().any(|p| b.iter().any(|q| cross(*p, *q)))
+    };
+    // by the middle of every piece: outlines that lie along each other share corners
+    let within = |a: &[PSeg], b: &[PSeg], all: bool| {
+        let mut mids = pieces(a.iter()).into_iter().map(|(p, q)| goes_round(b, (p + q) / 2.0));
+        if all { mids.all(|m| m) } else { mids.any(|m| m) }
+    };
+    let apart = |a: &[PSeg], b: &[PSeg]| !within(a, b, false) && !within(b, a, false) && clear(a, b);
+    let fits = far.iter().enumerate().all(|(k, (i, f))| {
+        let beside = |(j, l): (usize, &&Vec<PSeg>)| match (*i, j) {
+            (i, j) if i == j => true,
+            (0, _) => within(l, f, true) && clear(l, f),
+            (_, 0) => within(f, l, true) && clear(f, l),
+            _ => apart(f, l),
+        };
+        loops.iter().enumerate().all(beside) && far[k + 1..].iter().all(|(_, g)| apart(f, g))
+    });
+    if !fits {
+        return Err("it is as wide as the rim, or wider: make it narrower".into());
+    }
+    strips(t)
 }
 
 /// `make` at the thickness asked for, unless it would run into itself there or touch itself.

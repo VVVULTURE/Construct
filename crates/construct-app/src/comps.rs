@@ -217,7 +217,9 @@ impl App {
             }
             Act::Select(bodies, add) => {
                 if let [b] = bodies[..] {
-                    self.toggle_sel(Sel::Body(b), add);
+                    if !self.dialog_body(b) {
+                        self.toggle_sel(Sel::Body(b), add);
+                    }
                 } else {
                     if !add {
                         self.sel.clear();

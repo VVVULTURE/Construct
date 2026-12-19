@@ -13,6 +13,10 @@ Every push to `main` publishes a GitHub Release, versioned `<crate version>.<bui
 * Loft (ruled or smooth), Sweep along a chain of sketch lines and arcs, Coil, and modelled metric Thread.
 * Each of these has a toolbar button and an edit dialog, and tests that check exact volumes.
 
+* Bodies can be picked in the browser while a tool asks for one, so a hidden body can be chosen too.
+* Snap Fit: springy hooks that hold two halves together, the room they catch in, and how much the plastic strains as they go in.
+* Lip and Groove: a lip round the rim of one half of a case, and the groove it goes into in the other half, with a gap between them.
+* Fixed: Extrude and Revolve refused flat faces with an opening in the middle, such as the rim of a hollow box.
 * Boss: posts for screws or pins, with draft, a hole and ribs. Click a flat face, or use sketch points for several at once.
 * Components in the app: a tree in the browser and New Component under ASSEMBLE. Group bodies, put components inside components, name and number them, hide or select them whole. Until now only scripts and the command line could make them.
 * The parts list shows part numbers, and no longer counts parts with different numbers together.

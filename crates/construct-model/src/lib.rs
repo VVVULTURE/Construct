@@ -19,11 +19,13 @@ pub mod material;
 pub mod measure;
 pub mod sheetmetal;
 pub mod naming;
+pub mod snap;
 pub mod thread;
 mod wall;
 
 pub use boss::{Boss, BossHole, BossRibs};
 pub use component::Component;
+pub use snap::Snap;
 use construct_geom::BoolOp;
 use construct_params::{LengthUnit, ParamTable};
 use construct_sketch::Sketch2d;
@@ -946,6 +948,40 @@ pub enum FeatureKind {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         faces: Option<Vec<FaceRef>>,
     },
+    /// Snap hooks on `body`, standing on the sketch plane at sketch points.
+    Snap {
+        sketch: FeatureId,
+        /// Sketch point ids; empty means every point not used by a curve.
+        #[serde(default)]
+        points: Vec<u32>,
+        body: BodyId,
+        shape: Snap,
+        /// Against the sketch plane's normal.
+        #[serde(default)]
+        flip: bool,
+        /// The body to cut the room for the hooks from.
+        #[serde(default)]
+        mate: Option<BodyId>,
+    },
+    /// A lip raised along the edge of a flat rim, with the groove it goes into cut in the body
+    /// that sits on the rim; or just such a groove, cut into the rim itself.
+    Lip {
+        face: FaceRef,
+        /// Along the rim's outside edge instead of the edge of its opening.
+        #[serde(default)]
+        outside: bool,
+        /// Cut the groove for a lip of this size into the rim, instead of raising one.
+        #[serde(default)]
+        groove: bool,
+        /// Of the lip.
+        width: String,
+        height: String,
+        /// How much wider and deeper than the lip the groove is.
+        gap: String,
+        /// The body that takes the groove for this lip.
+        #[serde(default)]
+        mate: Option<BodyId>,
+    },
     /// Posts for screws or pins on `body`, standing on the sketch plane at sketch points.
     Boss {
         sketch: FeatureId,
@@ -1345,6 +1381,8 @@ impl FeatureKind {
             FeatureKind::MeshEdit { .. } => "Mesh Edit",
             FeatureKind::SurfaceSweep { .. } => "Surface Sweep",
             FeatureKind::Boss { .. } => "Boss",
+            FeatureKind::Snap { .. } => "Snap Fit",
+            FeatureKind::Lip { .. } => "Lip",
             FeatureKind::Hole { .. } => "Hole",
             FeatureKind::Draft { .. } => "Draft",
             FeatureKind::Loft { .. } => "Loft",
@@ -1456,6 +1494,8 @@ impl FeatureKind {
             }
             FeatureKind::Draft { angle, .. } => v.push(angle),
             FeatureKind::Boss { shape, .. } => v.extend(shape.texts()),
+            FeatureKind::Snap { shape, .. } => v.extend(shape.texts()),
+            FeatureKind::Lip { width, height, gap, .. } => v.extend([width.as_str(), height, gap]),
             FeatureKind::Rib { thickness, .. } => v.push(thickness),
             FeatureKind::SurfaceExtrude { distance, .. } => v.push(distance),
             FeatureKind::SurfaceRevolve { angle, .. } => v.push(angle),
@@ -1790,6 +1830,14 @@ impl FeatureKind {
                 }
             }
             FeatureKind::Scale { bodies, .. } => d.extend(bodies.iter().map(|b| b.0)),
+            FeatureKind::Snap { sketch, body, mate, .. } => {
+                d.extend([*sketch, body.0]);
+                d.extend(mate.iter().map(|b| b.0));
+            }
+            FeatureKind::Lip { face, mate, .. } => {
+                d.insert(face.body.0);
+                d.extend(mate.iter().map(|b| b.0));
+            }
             FeatureKind::Boss { body, sketch, .. } | FeatureKind::Rib { body, sketch, .. } => {
                 d.insert(body.0);
                 d.insert(*sketch);

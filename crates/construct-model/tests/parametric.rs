@@ -3814,3 +3814,161 @@ fn bosses_with_draft_ribs_and_holes() {
     let text = serde_json::to_string(kind).unwrap();
     assert_eq!(&serde_json::from_str::<FeatureKind>(&text).unwrap(), kind);
 }
+
+#[test]
+fn lips_and_the_grooves_they_go_into() {
+    let mut doc = Document::new("lip");
+    let mut h = History::new();
+    let prim = |kind: PrimitiveKind, at: [&str; 3], cut: Option<BodyId>| FeatureKind::Primitive {
+        kind,
+        plane: PlaneRef::Origin(OriginPlane::XY),
+        origin: at.map(String::from),
+        op: if cut.is_some() { BodyOp::Cut } else { BodyOp::NewBody },
+        targets: cut.into_iter().collect(),
+    };
+    let cuboid = |x: &str, y: &str, z: &str| PrimitiveKind::Box { x: x.into(), y: y.into(), z: z.into() };
+    // two halves of a case with walls 4 thick, one on the other at z = 20
+    let mut half = |doc: &mut Document, z: &str, room: &str| {
+        let b = BodyId(add(doc, &mut h, prim(cuboid("60", "40", "20"), ["0", "0", z], None)), 0);
+        add(doc, &mut h, prim(cuboid("52", "32", "16"), ["4", "4", room], Some(b)));
+        b
+    };
+    let (low, high) = (half(&mut doc, "0", "4"), half(&mut doc, "20", "20"));
+    // a round cup standing apart
+    let round = |r: &str, h: &str| PrimitiveKind::Cylinder { radius: r.into(), height: h.into() };
+    let cup = BodyId(add(&mut doc, &mut h, prim(round("20", "10"), ["200", "0", "0"], None)), 0);
+    add(&mut doc, &mut h, prim(round("16", "8"), ["200", "0", "2"], Some(cup)));
+    // a block with two openings 3 apart
+    let twin = BodyId(add(&mut doc, &mut h, prim(cuboid("43", "30", "10"), ["300", "0", "0"], None)), 0);
+    for x in ["310", "323"] {
+        add(&mut doc, &mut h, prim(cuboid("10", "10", "10"), [x, "10", "0"], Some(twin)));
+    }
+    let face = |b: BodyId, n: &str| FaceRef { body: b, name: format!("{}:{n}", b.0), hint: None };
+    let lip = |f: FaceRef, outside: bool, groove: bool, w: &str, mate: Option<BodyId>| FeatureKind::Lip { face: f, outside, groove, width: w.into(), height: "2".into(), gap: "0.1".into(), mate };
+    let mut eng = engine();
+    let was = eng.recompute(&doc);
+    assert_eq!(was.errors(), 0, "{:?}", was.status);
+    let mut run = |kind: FeatureKind| {
+        let mut d = doc.clone();
+        let f = add(&mut d, &mut History::new(), kind);
+        let s = eng.recompute(&d);
+        let more = |b: BodyId| solid(&s, b).volume - solid(&was, b).volume;
+        (s.status[&f].errors.join("; "), s.status[&f].warnings.join("; "), [low, high, cup, twin].map(more))
+    };
+    let mut good = |kind: FeatureKind, exact: [f64; 4]| {
+        let what = format!("{kind:?}");
+        let (e, w, v) = run(kind);
+        assert!(e.is_empty() && w.is_empty(), "{e} {w} {what}");
+        assert!(v.iter().zip(exact).all(|(a, b)| (a - b).abs() < 1e-5), "{v:?} vs {exact:?}");
+    };
+    // the rim itself can be extruded, though the middle of it lies in the opening
+    let wall = |f: FaceRef| FeatureKind::Extrude { sketch: FeatureId(0), profiles: vec![], extent: Extent::Distance("5".into()), op: BodyOp::Join, targets: vec![], taper: String::new(), faces: vec![f], wall: None };
+    good(wall(face(cup, "top")), [0.0, 0.0, PI * 144.0 * 5.0, 0.0]);
+    good(wall(face(twin, "+z")), [0.0, 0.0, 0.0, (43.0 * 30.0 - 200.0) * 5.0]);
+    // along the 52 x 32 opening: a lip 1.5 wide and 2 high, a groove 0.1 more each way
+    let (raised, cut) = ((55.0 * 35.0 - 52.0 * 32.0) * 2.0, (55.2 * 35.2 - 52.0 * 32.0) * 2.1);
+    good(lip(face(low, "+z"), false, false, "1.5", None), [raised, 0.0, 0.0, 0.0]);
+    good(lip(face(low, "+z"), false, false, "1.5", Some(high)), [raised, -cut, 0.0, 0.0]);
+    // the groove cut into a rim by itself, also one that faces down
+    good(lip(face(low, "+z"), false, true, "1.5", None), [-cut, 0.0, 0.0, 0.0]);
+    good(lip(face(high, "-z"), false, true, "1.5", None), [0.0, -cut, 0.0, 0.0]);
+    // along the outside edge
+    let (raised, cut) = ((2400.0 - 57.0 * 37.0) * 2.0, (2400.0 - 56.8 * 36.8) * 2.1);
+    good(lip(face(low, "+z"), true, false, "1.5", Some(high)), [raised, -cut, 0.0, 0.0]);
+    good(lip(face(cup, "top"), false, false, "1", None), [0.0, 0.0, PI * (17.0 * 17.0 - 256.0) * 2.0, 0.0]);
+    good(lip(face(cup, "top"), true, false, "1", None), [0.0, 0.0, PI * (400.0 - 361.0) * 2.0, 0.0]);
+    // round both openings
+    good(lip(face(twin, "+z"), false, false, "1", None), [0.0, 0.0, 0.0, 2.0 * 44.0 * 2.0]);
+
+    for (kind, why) in [
+        (lip(face(low, "+z"), false, false, "4", None), "as wide as the rim"),
+        (lip(face(low, "+z"), true, false, "4", None), "as wide as the rim"),
+        (lip(face(low, "+z"), false, false, "3.95", Some(high)), "as wide as the rim"),
+        (lip(face(cup, "top"), false, false, "5", None), "as wide as the rim"),
+        (lip(face(twin, "+z"), false, false, "1.5", None), "as wide as the rim"),
+        (lip(face(twin, "+z"), true, false, "11", None), "as wide as the rim"),
+        (lip(face(low, "-z"), false, false, "1", None), "no opening"),
+        (lip(face(low, "+z"), false, false, "0", None), "above zero"),
+        (lip(face(low, "+z"), false, false, "1", Some(cup)), "does not sit on this rim"),
+        (lip(face(low, "+z"), false, false, "1", Some(low)), "another body"),
+        (lip(face(low, "+z"), false, true, "1", Some(high)), "both halves at once"),
+        (lip(face(cup, "side"), false, false, "1", None), "curved"),
+    ] {
+        let (e, _, v) = run(kind);
+        assert!(e.contains(why) && v.iter().all(|v| v.abs() < 1e-9), "{e} / {why} {v:?}");
+    }
+    // a groove with too little wall above it is made, with a warning
+    let mut thin = doc.clone();
+    add(&mut thin, &mut History::new(), prim(cuboid("54.5", "34.5", "20"), ["2.75", "2.75", "20"], Some(high)));
+    let f = add(&mut thin, &mut History::new(), lip(face(low, "+z"), false, false, "1.5", Some(high)));
+    let s = eng.recompute(&thin);
+    assert!(s.status[&f].errors.is_empty() && s.status[&f].warnings.iter().any(|w| w.contains("not all in material")), "{:?}", s.status[&f]);
+}
+
+#[test]
+fn snap_hooks_and_the_room_they_catch_in() {
+    let mut doc = Document::new("snap");
+    let mut h = History::new();
+    let base = BodyId(add(&mut doc, &mut h, bx("60", "40", "5", ["0", "0", "0"])), 0);
+    // two blocks beside a hook at (30, 20): one the way x points, one the way y points
+    let by_x = BodyId(add(&mut doc, &mut h, bx("10", "40", "20", ["31.3", "0", "10"])), 0);
+    let by_y = BodyId(add(&mut doc, &mut h, bx("60", "10", "20", ["0", "21.3", "40"])), 0);
+    let mut s = Sketch2d::default();
+    let here = s.add_point(30.0, 20.0);
+    s.add_point(10.0, 20.0);
+    let sk = sketch_on(&mut doc, &mut h, PlaneRef::Face(FaceRef { body: base, name: format!("{}:+z", base.0), hint: None }), s);
+    let plain = Snap { width: "6".into(), thickness: "2".into(), length: "12".into(), hook: "1".into(), tip: "3".into(), catch: String::new(), turn: String::new(), gap: "0.2".into() };
+    let snap = |points: Vec<u32>, shape: Snap, mate: Option<BodyId>| FeatureKind::Snap { sketch: sk, points, body: base, shape, flip: false, mate };
+    let mut eng = engine();
+    let was = eng.recompute(&doc);
+    assert_eq!(was.errors(), 0, "{:?}", was.status);
+    let mut run = |kind: FeatureKind| {
+        let mut d = doc.clone();
+        let f = add(&mut d, &mut History::new(), kind);
+        let s = eng.recompute(&d);
+        (s.status[&f].errors.join("; "), [base, by_x, by_y].map(|b| solid(&s, b).volume - solid(&was, b).volume))
+    };
+    let mut good = |kind: FeatureKind, exact: [f64; 3]| {
+        let what = format!("{kind:?}");
+        let (e, v) = run(kind);
+        assert!(e.is_empty() && v.iter().zip(exact).all(|(a, b)| (a - b).abs() < 1e-6), "{e} {v:?} vs {exact:?} {what}");
+    };
+    // an arm 2 x 15 with a hook of 1 x 3 / 2, 6 wide
+    let one = (30.0 + 1.5) * 6.0;
+    good(snap(vec![here], plain.clone(), None), [one, 0.0, 0.0]);
+    good(snap(vec![], plain.clone(), None), [2.0 * one, 0.0, 0.0]);
+    // a side that catches at 45 degrees moves the point of the hook up by 1: the same volume
+    good(snap(vec![here], Snap { catch: "45 deg".into(), ..plain.clone() }, None), [one, 0.0, 0.0]);
+    // room in the block from its side at 31.3 to 0.2 past the hook at 32, 0.2 more on every side
+    let room = 0.9 * 3.4 * 6.4;
+    good(snap(vec![here], plain.clone(), Some(by_x)), [one, -room, 0.0]);
+    // turned to y, on an arm long enough for the block that is higher up
+    let long = Snap { length: "45".into(), turn: "90 deg".into(), ..plain.clone() };
+    good(snap(vec![here], long, Some(by_y)), [(2.0 * 48.0 + 1.5) * 6.0, 0.0, -room]);
+
+    for (kind, why) in [
+        (snap(vec![here], Snap { hook: "0".into(), ..plain.clone() }, None), "above zero"),
+        (snap(vec![here], Snap { catch: "100 deg".into(), ..plain.clone() }, None), "at most 90"),
+        (snap(vec![here], Snap { catch: "18 deg".into(), ..plain.clone() }, None), "slopes past the tip"),
+        (snap(vec![here], Snap { gap: "-1".into(), ..plain.clone() }, None), "zero or more"),
+        (snap(vec![here], plain.clone(), Some(by_y)), "does not reach"),
+        // the second hook is nowhere near the block
+        (snap(vec![], plain.clone(), Some(by_x)), "does not reach"),
+        (snap(vec![here], plain.clone(), Some(base)), "another body"),
+    ] {
+        let (e, v) = run(kind);
+        assert!(e.contains(why) && v.iter().all(|v| v.abs() < 1e-9), "{e} / {why} {v:?}");
+    }
+    // but with its middle, a third of the way up the hook's corners, higher
+    for (catch, point) in [("", 0.0), ("45 deg", 1.0)] {
+        let mut d = doc.clone();
+        add(&mut d, &mut History::new(), snap(vec![here], Snap { catch: catch.into(), ..plain.clone() }, None));
+        let (now, before) = (solid(&eng.recompute(&d), base), solid(&was, base));
+        let moment = now.centroid * now.volume - before.centroid * before.volume;
+        let exact = 180.0 * glam::DVec3::new(30.0, 20.0, 12.5) + 9.0 * glam::DVec3::new(31.0 + 1.0 / 3.0, 20.0, 17.0 + (point + 3.0) / 3.0);
+        assert!((moment - exact).length() < 1e-5, "{moment} vs {exact}");
+    }
+    // bent by 1 at 12 from its foot, an arm 2 thick strains by 3 x 2 x 1 / (2 x 144)
+    let n = plain.sizes(|t, _| t.parse().map_err(|_| t.to_string())).unwrap();
+    assert!((n.strain() - 6.0 / 288.0).abs() < 1e-12);
+}
