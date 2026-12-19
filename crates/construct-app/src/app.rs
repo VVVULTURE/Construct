@@ -5534,8 +5534,10 @@ impl App {
                                 split_marks.push((key.into(), r.rect));
                                 if r.changed() {
                                     edges.clear();
-                                    d.field = if w == UntrimLoops::Picked { Field::Edges } else { Field::Faces };
                                     changed = true;
+                                }
+                                if r.clicked() {
+                                    d.field = if w == UntrimLoops::Picked { Field::Edges } else { Field::Faces };
                                 }
                             }
                         });
@@ -9843,6 +9845,9 @@ impl App {
                     for b in self.scene.iter().flat_map(|s| &s.bodies) {
                         if let SceneBodyKind::Solid { mass: Some(m), .. } = &b.kind {
                             println!("body {}: volume {:.3}", b.id, m.volume);
+                        }
+                        if let SceneBodyKind::Sheet { area, .. } = &b.kind {
+                            println!("body {}: area {area:.3}", b.id);
                         }
                     }
                     println!("workspace: {}", self.ui_cfg.space.label());
