@@ -2364,6 +2364,18 @@ impl Engine {
             FeatureKind::Trim { body, tool, flip } => {
                 let b = st.bodies.get(body).ok_or_else(|| format!("body {body} is not available"))?.clone();
                 let out = match tool {
+                    TrimTool::Body(t) if t == body => return Err("pick another body to trim with".into()),
+                    TrimTool::Body(t) if st.bodies.get(t).is_some_and(|t| self.kernel.is_sheet(t.h)) => {
+                        if !self.kernel.is_sheet(b.h) {
+                            return Err(format!("body {body} is a solid; Split Body cuts solids"));
+                        }
+                        let tb = st.bodies[t].clone();
+                        let faces = self.kernel.faces(tb.h).map_err(ke)?;
+                        let [ahead, behind] = self.kernel.split_by_faces(b.h, &faces).map_err(ke)?;
+                        let out = if *flip { ahead } else { behind };
+                        let names = self.name(fid, &out, vec![&b.names, &tb.names])?;
+                        (out, names)
+                    }
                     TrimTool::Body(t) => {
                         let tb = st.bodies.get(t).ok_or_else(|| format!("body {t} is not available"))?.clone();
                         let op = if *flip { BoolOp::Intersect } else { BoolOp::Subtract };

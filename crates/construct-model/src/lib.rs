@@ -191,7 +191,7 @@ pub enum SplitTool {
 pub enum TrimTool {
     /// Removes the part on the plane's normal side.
     Plane(PlaneRef),
-    /// Removes the part inside a solid body.
+    /// Removes the part inside a solid body, or on the side a surface's normals point to.
     Body(BodyId),
 }
 

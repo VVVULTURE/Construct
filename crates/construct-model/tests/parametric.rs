@@ -1530,6 +1530,85 @@ fn surfaces_extrude_revolve_patch_stitch_reverse() {
     assert!((solid(&s, BodyId(walls, 0)).volume - (800.0 - 32.0)).abs() < 1e-6);
 }
 
+/// Surfaces trimmed by surfaces, against areas worked out by hand.
+#[test]
+fn surfaces_are_trimmed_by_surfaces() {
+    let mut doc = Document::new("trims");
+    let mut h = History::new();
+    let plane = |p| PlaneRef::Origin(p);
+    let mut wall = |doc: &mut Document, p: OriginPlane, s: Sketch2d| {
+        let sk = sketch_on(doc, &mut h, plane(p), s);
+        BodyId(add(doc, &mut h, FeatureKind::SurfaceExtrude { sketch: sk, curves: vec![], distance: "40".into(), symmetric: true }), 0)
+    };
+    let lines = |pts: &[[f64; 2]]| {
+        let mut s = Sketch2d::default();
+        let ids: Vec<_> = pts.iter().map(|p| s.add_point(p[0], p[1])).collect();
+        ids.windows(2).for_each(|w| { s.add_line(w[0], w[1]); });
+        s
+    };
+    let arc = |a: f64, b: f64| {
+        let mut s = Sketch2d::default();
+        s.add_arc([0.0, 0.0], 10.0, a.to_radians(), b.to_radians());
+        s
+    };
+    // what cuts: upright through x 10, the same but too short, a round one of radius 10 past the
+    // corner and one that stops short of the sides, one that folds, and a slope over a pin
+    let upright = wall(&mut doc, OriginPlane::XY, lines(&[[10.0, -30.0], [10.0, 30.0]]));
+    let short = wall(&mut doc, OriginPlane::XY, lines(&[[10.0, -30.0], [10.0, 8.0]]));
+    let round = wall(&mut doc, OriginPlane::XY, arc(-20.0, 110.0));
+    let inside = wall(&mut doc, OriginPlane::XY, arc(10.0, 80.0));
+    let corner = wall(&mut doc, OriginPlane::XY, lines(&[[5.0, -30.0], [5.0, 12.0], [30.0, 12.0]]));
+    let slope = wall(&mut doc, OriginPlane::XZ, lines(&[[-10.0, 2.0], [10.0, 10.0]]));
+    // what is cut: a flat 20 square, an L of two walls, and the round side of a pin
+    let mut sq = Sketch2d::default();
+    sq.add_rectangle([0.0, 0.0], [20.0, 20.0]);
+    let sq = sketch_on(&mut doc, &mut h, plane(OriginPlane::XY), sq);
+    let flat = BodyId(add(&mut doc, &mut h, FeatureKind::Patch { sketch: sq, profiles: vec![] }), 0);
+    let l = sketch_on(&mut doc, &mut h, plane(OriginPlane::XY), lines(&[[0.0, 0.0], [30.0, 0.0], [30.0, 20.0]]));
+    let l = BodyId(add(&mut doc, &mut h, FeatureKind::SurfaceExtrude { sketch: l, curves: vec![], distance: "10".into(), symmetric: false }), 0);
+    let pin = sketch_on(&mut doc, &mut h, plane(OriginPlane::XZ), lines(&[[5.0, 0.0], [5.0, 12.0]]));
+    let pin = BodyId(add(&mut doc, &mut h, FeatureKind::SurfaceRevolve { sketch: pin, curves: vec![], axis: AxisRef::Origin(OriginAxis::Z), angle: "360 deg".into() }), 0);
+    let solid_one = BodyId(add(&mut doc, &mut h, bx("5", "5", "5", ["200", "0", "0"])), 0);
+    let trim = |body, by, flip| FeatureKind::Trim { body, tool: TrimTool::Body(by), flip };
+    let t = add(&mut doc, &mut h, trim(flat, upright, false));
+    let mut eng = engine();
+    let quarter = PI * 25.0;
+    for (body, by, want) in [
+        (flat, upright, [200.0, 200.0]),
+        (l, upright, [100.0, 400.0]),
+        (flat, round, [quarter, 400.0 - quarter]),
+        (flat, corner, [15.0 * 12.0, 400.0 - 15.0 * 12.0]),
+        (pin, slope, [2.0 * PI * 5.0 * 6.0, 2.0 * PI * 5.0 * 6.0]),
+    ] {
+        let mut got: Vec<f64> = [false, true]
+            .map(|flip| {
+                h.apply(&mut doc, &Command::EditFeature { id: t, kind: trim(body, by, flip) }).unwrap();
+                let s = eng.recompute(&doc);
+                assert_eq!(s.errors(), 0, "{body} {by} {:?}", s.status[&t]);
+                assert!(s.body(body).unwrap().problems.is_empty());
+                sheet_area(&s, body)
+            })
+            .to_vec();
+        got.sort_by(f64::total_cmp);
+        assert!(got.iter().zip(want).all(|(a, b)| (a - b).abs() < 1e-4), "{body} by {by}: {got:?} {want:?}");
+    }
+    // the pin keeps what is under the slope on one side: the side its normal points from
+    for flip in [false, true] {
+        h.apply(&mut doc, &Command::EditFeature { id: t, kind: trim(pin, slope, flip) }).unwrap();
+        let s = eng.recompute(&doc);
+        let n = s.body(slope).unwrap().mesh.normals[0];
+        let top = s.body(pin).unwrap().mesh.positions.iter().fold(0.0f32, |m, p| m.max(p[2]));
+        assert_eq!(top > 11.9, (n[2] > 0.0) == flip, "{n:?} {top}");
+    }
+    // cutters that stop inside, or do not meet it, itself, and a solid to be cut are refused
+    for (body, by, why) in [(flat, short, "extend it"), (flat, inside, "extend it"), (pin, upright, "does not cross"), (flat, flat, "another body"), (solid_one, upright, "Split Body")] {
+        h.apply(&mut doc, &Command::EditFeature { id: t, kind: trim(body, by, false) }).unwrap();
+        let s = eng.recompute(&doc);
+        let e = &s.status[&t].errors;
+        assert!(e.len() == 1 && e[0].contains(why), "{body} by {by}: {e:?}");
+    }
+}
+
 #[test]
 fn boundary_patch_trim_and_unstitch() {
     let mut doc = Document::new("surfaces2");
@@ -1953,6 +2032,21 @@ fn split_body_by_surfaces_solids_and_faces() {
     let r2 = 1125.0f64;
     let under = 2.0 * 0.5 * (10.0 * (r2 - 100.0).sqrt() + r2 * (10.0 / r2.sqrt()).asin()) - 30.0 * 20.0;
     assert!((v[0] - 20.0 * under).abs() < 1e-6 && (v[0] + v[1] - 8000.0).abs() < 1e-6, "{v:?} {}", 20.0 * under);
+    // arcs across the corner, through every quarter turn of their circle: 10 from it, 20 deep
+    for (n, (cx, cy)) in [(0.0, 0.0), (20.0, 0.0), (20.0, 20.0), (0.0, 20.0)].into_iter().enumerate() {
+        for lean in [0.0, 12.0] {
+            let (mut doc, mut h, body) = cube();
+            let mut s = Sketch2d::default();
+            let mid = 45.0 + 90.0 * n as f64 + lean;
+            s.add_arc([cx, cy], 10.0, (mid - 65.0f64).to_radians(), (mid + 65.0f64).to_radians());
+            let sk = sketch_on(&mut doc, &mut h, PlaneRef::Origin(OriginPlane::XY), s);
+            let w = add(&mut doc, &mut h, FeatureKind::SurfaceExtrude { sketch: sk, curves: vec![], distance: "60".into(), symmetric: true });
+            let off = split(&mut doc, &mut h, body, SplitTool::Body(BodyId(w, 0)));
+            let sc = engine().recompute(&doc);
+            let v = both(&sc, body, off);
+            assert!((v[0] - 500.0 * PI).abs() < 1e-6 && (v[0] + v[1] - 8000.0).abs() < 1e-6, "{n} {lean}: {v:?}");
+        }
+    }
 
     let (mut doc, mut h, body) = cube();
     let other = add(&mut doc, &mut h, bx("5", "5", "5", ["50", "50", "0"]));

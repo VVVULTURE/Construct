@@ -171,6 +171,27 @@ impl OgeomSession {
         Ok(lin)
     }
 
+    /// Do the edges a cut made in a sheet, those not on one of its own, all lie on `faces`?
+    fn cut_lies_on(&mut self, pieces: &[OpOut; 2], own: &[(Shape, u32)], faces: &[FaceH]) -> KResult<bool> {
+        let own: Vec<Shape> = own.iter().map(|e| e.0.clone()).collect();
+        let own = ogeom::algo::make_compound(&mut self.model, &own).map_err(err)?.shape;
+        let by: Vec<Shape> = faces.iter().map(|f| self.shape(*f).cloned()).collect::<KResult<_>>()?;
+        let by = ogeom::algo::make_compound(&mut self.model, &by).map_err(err)?.shape;
+        for piece in pieces {
+            let s = self.shape(piece.body)?.clone();
+            for e in self.edges_of(&s)? {
+                let h = self.intern(&e);
+                let mid = p(self.edge_info(h)?.mid);
+                let at = ogeom::algo::make_vertex(&mut self.model, mid).shape;
+                let far = |o: &Shape| ogeom::algo::distance_between_shapes(&self.model, &at, o, ogeom::intersect::ExtremaOptions::default(), T).map(|d| d.distance > 1e-3).map_err(err);
+                if far(&own)? && far(&by)? {
+                    return Ok(false);
+                }
+            }
+        }
+        Ok(true)
+    }
+
     /// Faces that touch, as one sheet.
     fn one_sheet(&mut self, faces: &[FaceH], what: &str) -> KResult<(Vec<Shape>, Shape, Option<History>)> {
         let fs: Vec<Shape> = faces.iter().map(|f| self.shape(*f).cloned()).collect::<KResult<_>>()?;
@@ -318,18 +339,21 @@ impl OgeomSession {
                     .shape
                 }
                 PSeg::Arc { c, r, a0, a1, .. } => {
+                    let (lo, hi) = if a1 > a0 { (*a0, *a1) } else { (*a1, *a0) };
+                    // its circle starts where the arc does: on one that crosses the circle's
+                    // start, the kernel misreads which way the face swept from it looks
+                    let (sin, cos) = lo.sin_cos();
                     let cf = Frame3 {
                         origin: fr.to_world(*c),
-                        x: fr.x,
-                        y: fr.y,
+                        x: fr.x * cos + fr.y * sin,
+                        y: fr.y * cos - fr.x * sin,
                     };
                     let circle = ogeom::math::Circle::new(frame(&cf)?, *r, T)
                         .map_err(|e| KernelError::Invalid(e.to_string()))?;
-                    let (lo, hi) = if a1 > a0 { (*a0, *a1) } else { (*a1, *a0) };
                     ogeom::algo::make_edge(
                         &mut self.model,
                         Curve::Circle(ogeom::geom::CircleCurve::new(circle)),
-                        (lo, hi),
+                        (0.0, hi - lo),
                         T,
                     )
                     .map_err(err)?
@@ -1734,6 +1758,7 @@ impl KernelSession for OgeomSession {
             };
             return Ok([outside, within]);
         }
+        let open = self.is_sheet(body);
         let mut failed = None;
         for (way, sign) in ways.iter().flat_map(|w| [(*w, -1.0), (*w, 1.0)]) {
             let mut walls = Vec::new();
@@ -1775,6 +1800,8 @@ impl KernelSession for OgeomSession {
             let (tool, mut tags) = tool.expect("there are faces");
             tags.extend(fs.iter().cloned());
             match self.halves(&s, &tool, &tags, &es, &walls) {
+                // a sheet cut by the side of the sweep has no face to show for it
+                Ok(Some(two)) if open && !self.cut_lies_on(&two, &es, faces)? => {}
                 Ok(Some([swept, other])) => return Ok(if sign > 0.0 { [swept, other] } else { [other, swept] }),
                 Ok(None) => {}
                 Err(e) => failed = Some(e),

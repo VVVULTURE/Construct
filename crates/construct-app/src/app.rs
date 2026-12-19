@@ -2268,6 +2268,14 @@ impl App {
                     *body = b;
                 }
             }
+            // a click on another surface trims by it, on a flat face of a solid by its plane
+            (FeatureKind::Trim { body, tool, .. }, Field::PlaneFace) if matches!(&surface, Some(SplitTool::Body(b)) if b != body) => {
+                if let Some(SplitTool::Body(b)) = surface {
+                    *tool = TrimTool::Body(b);
+                    d.field = Field::Tools;
+                }
+            }
+            (FeatureKind::Trim { body, .. }, Field::PlaneFace | Field::Tools) if body_of(&sel) == Some(*body) => {}
             (FeatureKind::Trim { tool: TrimTool::Plane(plane), .. }, Field::PlaneFace) => {
                 if let Some(Sel::Face { body, name, hint }) = sel {
                     *plane = PlaneRef::Face(FaceRef { body, name, hint: Some(hint) });
@@ -4932,7 +4940,7 @@ impl App {
                         let mut by_plane = matches!(tool, TrimTool::Plane(_));
                         ui.horizontal(|ui| {
                             changed |= ui.radio_value(&mut by_plane, true, "Plane").changed();
-                            changed |= ui.radio_value(&mut by_plane, false, "Body").changed();
+                            changed |= ui.radio_value(&mut by_plane, false, "Surface or body").changed();
                         });
                         match (by_plane, &*tool) {
                             (true, TrimTool::Body(_)) => *tool = TrimTool::Plane(PlaneRef::Origin(OriginPlane::XY)),
@@ -4941,7 +4949,7 @@ impl App {
                         }
                         match tool {
                             TrimTool::Plane(plane) => changed |= plane_ui(ui, plane, &mut d.field),
-                            TrimTool::Body(b) => field_btn(ui, Field::Tools, format!("Cutting body: {}", body_label(b)), &mut d),
+                            TrimTool::Body(b) => field_btn(ui, Field::Tools, format!("Cutting surface or body: {}", body_label(b)), &mut d),
                         }
                         changed |= ui.checkbox(flip, "Keep the other side").changed();
                     }
