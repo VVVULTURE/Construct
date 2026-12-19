@@ -813,6 +813,37 @@ fn bill_of_materials_groups_identical_parts_and_fills_the_drawing() {
     let csv = construct_io::bom_csv(&rows);
     assert_eq!(csv.lines().count(), 4);
     assert!(csv.lines().nth(2).unwrap().starts_with("2,"));
+    // two of the same shape from different vendors are two lines, with a column for what is told
+    let prop = |n: &str, v: &str, listed| Property { name: n.into(), value: v.into(), listed };
+    let mut told = doc.clone();
+    let mut hp = History::new();
+    let mut set = |d: &mut Document, b: FeatureId, p: Vec<Property>| hp.apply(d, &Command::SetBodyProperties { body: BodyId(b, 0), properties: p });
+    set(&mut told, p1, vec![prop("Vendor", "Acme, Inc", true), prop("Note", "keep", false)]).unwrap();
+    assert_eq!(construct_io::bom(&scene, &told).len(), 4);
+    set(&mut told, p2, vec![prop("vendor", "Acme, Inc", true)]).unwrap();
+    let r = construct_io::bom(&scene, &told);
+    assert_eq!((r.len(), r[1].qty), (3, 2));
+    set(&mut told, p2, vec![prop("Vendor", "Other", true), prop("Cost", "2", true)]).unwrap();
+    let csv = construct_io::bom_csv(&construct_io::bom(&scene, &told));
+    let l: Vec<&str> = csv.lines().collect();
+    assert_eq!(l.len(), 5);
+    assert_eq!(l[0], "item,name,material,qty,volume_mm3,mass_g,bodies,Vendor,Cost");
+    assert!(l[1].ends_with(&format!("{},,", BodyId(plate, 0))), "{}", l[1]);
+    assert!(l[2].ends_with(",\"Acme, Inc\",") && l[3].ends_with(",Other,2"), "{csv}");
+    // in one component they are told together
+    set(&mut told, p1, vec![prop("Vendor", "Acme", true)]).unwrap();
+    told.components = vec![Component { name: "pair".into(), bodies: vec![BodyId(p1, 0), BodyId(p2, 0)], part_number: String::new() }];
+    let r = construct_io::bom(&scene, &told);
+    assert_eq!(r[0].properties, [("Vendor".to_string(), "Acme + Other".to_string()), ("Cost".to_string(), "2".to_string())]);
+    for bad in [vec![prop(" ", "x", true)], vec![prop("A", "", true), prop("a ", "", true)], vec![prop("A", "two\nlines", true)]] {
+        assert!(set(&mut told, p1, bad).is_err());
+    }
+    let back: Document = serde_json::from_str(&serde_json::to_string(&told).unwrap()).unwrap();
+    assert_eq!(back, told);
+    set(&mut told, p1, vec![]).unwrap();
+    assert!(!told.body_properties.contains_key(&BodyId(p1, 0)));
+    hp.undo(&mut told);
+    assert_eq!(told.body_properties[&BodyId(p1, 0)], [prop("Vendor", "Acme", true)]);
     // the drawing carries the table and one balloon per row
     let spec = construct_drawing::Spec { scale: Some(1.0), ..Default::default() };
     let page = construct_io::drawing_with_bom(&mut e, &scene, &doc, &spec).unwrap();

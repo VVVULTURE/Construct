@@ -207,6 +207,78 @@ pub struct Configuration {
     /// Feature → suppressed.
     #[serde(default)]
     pub suppressed: Vec<(FeatureId, bool)>,
+    /// Materials and appearances of the bodies that had any; `None` in configurations from
+    /// before they were kept, which leave them alone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub styles: Option<Vec<BodyStyle>>,
+}
+
+/// What a configuration keeps of a body besides its shape; a blank is "none of its own".
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct BodyStyle {
+    pub body: BodyId,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub material: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rgb: Option<[f32; 3]>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub finish: Option<look::Surface>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub texture: Option<String>,
+}
+
+impl BodyStyle {
+    pub fn check(&self) -> Result<(), String> {
+        if let Some(m) = &self.material
+            && material::by_name(m).is_none()
+        {
+            return Err(format!("unknown material '{m}'"));
+        }
+        // the same limits as a whole appearance
+        look::Look {
+            rgb: self.rgb.unwrap_or_default(),
+            surface: self.finish.unwrap_or(look::Surface { metal: 0.0, roughness: 0.0, clear: 0.0 }),
+            texture: self.texture.clone().unwrap_or_else(|| "None".into()),
+        }
+        .check()
+    }
+}
+
+/// Something the user wants known about a body: a vendor, a finish, a part number.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Property {
+    pub name: String,
+    #[serde(default)]
+    pub value: String,
+    /// Shown in the bill of materials.
+    #[serde(default = "yes")]
+    pub listed: bool,
+}
+
+impl Default for Property {
+    fn default() -> Self {
+        Property { name: String::new(), value: String::new(), listed: true }
+    }
+}
+
+fn yes() -> bool {
+    true
+}
+
+/// Every property has a name of its own, and both texts are one line.
+pub fn check_properties(p: &[Property]) -> Result<(), String> {
+    for (i, a) in p.iter().enumerate() {
+        if a.name.trim().is_empty() {
+            return Err("a property needs a name".into());
+        }
+        if a.name.chars().chain(a.value.chars()).any(char::is_control) {
+            return Err(format!("property '{}' must be one line of text", a.name.trim()));
+        }
+        if p[..i].iter().any(|b| b.name.trim().to_lowercase() == a.name.trim().to_lowercase()) {
+            return Err(format!("there are two properties called '{}'", a.name.trim()));
+        }
+    }
+    Ok(())
 }
 
 /// A derived document as embedded: the document and its own embedded files.
@@ -1827,6 +1899,8 @@ pub struct Document {
     /// How bodies given an appearance of their own take light; absent: as their material.
     #[serde(default, with = "body_map", skip_serializing_if = "BTreeMap::is_empty")]
     pub body_finishes: BTreeMap<BodyId, look::Surface>,
+    #[serde(default, with = "body_map", skip_serializing_if = "BTreeMap::is_empty")]
+    pub body_properties: BTreeMap<BodyId, Vec<Property>>,
     /// Stress studies (run on demand; not part of the timeline).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub studies: Vec<StressStudy>,
@@ -1871,6 +1945,7 @@ impl Default for Document {
             body_materials: BTreeMap::new(),
             body_textures: BTreeMap::new(),
             body_finishes: BTreeMap::new(),
+            body_properties: BTreeMap::new(),
             studies: Vec::new(),
             thermal_studies: Vec::new(),
             drawings: Vec::new(),

@@ -24,6 +24,8 @@ mod sim;
 mod sheetrule;
 #[path = "measure.rs"]
 mod measure;
+#[path = "props.rs"]
+mod props;
 #[path = "looks.rs"]
 mod looks;
 #[path = "drawsheet.rs"]
@@ -140,6 +142,7 @@ pub struct App {
     raytrace: RayTrace,
     sheet: drawsheet::SheetUi,
     looks: looks::LooksUi,
+    props: props::PropsUi,
     /// The visible model's size (bounding box diagonal), for texture scale.
     model_extent: f32,
     /// The window's GPU (shared by the in-canvas renderer).
@@ -355,6 +358,7 @@ impl App {
             raytrace: RayTrace::default(),
             sheet: Default::default(),
             looks: Default::default(),
+            props: Default::default(),
             wgpu: cc.wgpu_render_state.clone(),
             model_extent: 100.0,
             camlib: CamLib::load(),
@@ -5798,6 +5802,7 @@ impl App {
                                 self.apply_drag(ui, Command::SetBodyColour { body: *b, rgb: col });
                             }
                         });
+                        self.props_ui(ui, *b);
                     }
                 }
                 Sel::Face { body, name, hint } => {
@@ -6362,7 +6367,7 @@ impl App {
                 let id = egui::Id::unique("construct-config-name");
                 let mut name = ui.data_mut(|d| d.get_temp::<String>(id)).unwrap_or_default();
                 ui.add(egui::TextEdit::singleline(&mut name).hint_text("name").desired_width(110.0));
-                if ui.add_enabled(!name.trim().is_empty(), egui::Button::new("Capture")).on_hover_text("save the current parameters and suppressed features under this name").clicked() {
+                if ui.add_enabled(!name.trim().is_empty(), egui::Button::new("Capture")).on_hover_text("save the current parameters, suppressed features, materials and appearances under this name").clicked() {
                     cmds.push(Command::CaptureConfiguration { name: name.trim().to_string() });
                     name.clear();
                 }
@@ -9090,6 +9095,7 @@ impl App {
                     // what the scripted input did to the design, for the test to check
                     let names: Vec<String> = self.doc.features.iter().map(|f| if f.suppressed { format!("~{}", f.name) } else { f.name.clone() }).collect();
                     let looks = |id: &BodyId| (self.doc.body_appearance.get(id).map(|c| c.map(|v| (v * 255.0).round() as u8)), self.doc.body_finishes.get(id), self.doc.body_textures.get(id));
+                    println!("props: {:?}", self.doc.body_properties.iter().map(|(b, p)| (b.to_string(), p)).collect::<Vec<_>>());
                     println!("looks: {:?}", self.doc.body_appearance.keys().map(|k| (k.to_string(), looks(k))).collect::<Vec<_>>());
                     println!("timeline: {names:?} marker {:?} undo steps {}", self.doc.rollback, self.hist.undo_len());
                     println!("play: {:?}", self.play.as_ref().map(|p| (p.joint, p.from, p.to, p.round)));

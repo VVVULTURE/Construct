@@ -236,6 +236,9 @@ pub fn changes(from: &Document, to: &Document) -> Vec<String> {
     if from.body_appearance != to.body_appearance || from.body_textures != to.body_textures || from.body_finishes != to.body_finishes {
         out.push("Changed appearances".into());
     }
+    if from.body_properties != to.body_properties {
+        out.push("Changed body properties".into());
+    }
     if out.is_empty() && from != to {
         out.push("Changed settings outside the timeline".into());
     }

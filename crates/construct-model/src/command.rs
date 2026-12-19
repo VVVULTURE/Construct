@@ -121,6 +121,11 @@ pub enum Command {
         body: BodyId,
         look: Option<crate::look::Look>,
     },
+    /// Replaces a body's properties.
+    SetBodyProperties {
+        body: BodyId,
+        properties: Vec<Property>,
+    },
     SetUnits {
         units: LengthUnit,
     },
@@ -376,6 +381,15 @@ impl Command {
                     doc.body_textures.remove(body);
                 }
             },
+            Command::SetBodyProperties { body, properties } => {
+                crate::check_properties(properties).map_err(CommandError::Invalid)?;
+                let tidy: Vec<Property> = properties.iter().map(|p| Property { name: p.name.trim().into(), value: p.value.trim().into(), listed: p.listed }).collect();
+                if tidy.is_empty() {
+                    doc.body_properties.remove(body);
+                } else {
+                    doc.body_properties.insert(*body, tidy);
+                }
+            }
             Command::SetBodyMaterial { body, material } => {
                 if material.is_empty() {
                     doc.body_materials.remove(body);
@@ -431,6 +445,9 @@ impl Command {
                         }
                     }
                 }
+                for s in configurations.iter().flat_map(|c| c.styles.iter().flatten()) {
+                    s.check().map_err(inv)?;
+                }
                 doc.configurations = configurations.clone();
                 if doc.active_configuration.as_ref().is_some_and(|a| !names.contains(a)) {
                     doc.active_configuration = None;
@@ -444,6 +461,18 @@ impl Command {
                     name: name.clone(),
                     params: doc.params.params.iter().map(|p| (p.name.clone(), p.expr.clone())).collect(),
                     suppressed: doc.features.iter().map(|f| (f.id, f.suppressed)).collect(),
+                    styles: Some({
+                        let ids: std::collections::BTreeSet<BodyId> = doc.body_materials.keys().chain(doc.body_appearance.keys()).chain(doc.body_finishes.keys()).chain(doc.body_textures.keys()).copied().collect();
+                        ids.into_iter()
+                            .map(|b| crate::BodyStyle {
+                                body: b,
+                                material: doc.body_materials.get(&b).cloned(),
+                                rgb: doc.body_appearance.get(&b).copied(),
+                                finish: doc.body_finishes.get(&b).copied(),
+                                texture: doc.body_textures.get(&b).cloned(),
+                            })
+                            .collect()
+                    }),
                 };
                 match doc.configurations.iter_mut().find(|x| x.name == *name) {
                     Some(x) => *x = c,
@@ -467,6 +496,28 @@ impl Command {
                     // features deleted since the configuration was captured are skipped
                     if let Some(f) = doc.features.iter_mut().find(|f| f.id == *fid) {
                         f.suppressed = *sup;
+                    }
+                }
+                if let Some(styles) = &c.styles {
+                    // bodies of features made since keep what they have
+                    let later = |b: &BodyId| !c.suppressed.iter().any(|(f, _)| *f == b.0);
+                    doc.body_materials.retain(|b, _| later(b));
+                    doc.body_appearance.retain(|b, _| later(b));
+                    doc.body_finishes.retain(|b, _| later(b));
+                    doc.body_textures.retain(|b, _| later(b));
+                    for s in styles {
+                        if let Some(m) = &s.material {
+                            doc.body_materials.insert(s.body, m.clone());
+                        }
+                        if let Some(c) = s.rgb {
+                            doc.body_appearance.insert(s.body, c);
+                        }
+                        if let Some(f) = s.finish {
+                            doc.body_finishes.insert(s.body, f);
+                        }
+                        if let Some(t) = &s.texture {
+                            doc.body_textures.insert(s.body, t.clone());
+                        }
                     }
                 }
                 doc.active_configuration = Some(name.clone());
@@ -536,6 +587,7 @@ impl Command {
             Command::SetBodyTexture { .. } => "Body texture".into(),
             Command::SetBodyMaterial { .. } => "Body material".into(),
             Command::SetBodyLook { .. } => "Appearance".into(),
+            Command::SetBodyProperties { .. } => "Properties".into(),
             Command::SetStudies { .. } => "Stress study".into(),
             Command::SetThermalStudies { .. } => "Thermal study".into(),
             Command::SetDrawings { .. } => "Drawing".into(),

@@ -449,6 +449,8 @@ pub struct BomRow {
     pub bodies: Vec<BodyId>,
     /// Centroid of the first body.
     pub centroid: glam::DVec3,
+    /// The properties meant for the list; those of a component's bodies together.
+    pub properties: Vec<(String, String)>,
 }
 
 pub fn bom(scene: &Scene, doc: &Document) -> Vec<BomRow> {
@@ -462,13 +464,14 @@ pub fn bom(scene: &Scene, doc: &Document) -> Vec<BomRow> {
         mass: Option<f64>,
         centroid: glam::DVec3,
         sig: Vec<(String, i64, i64)>,
+        props: Vec<(String, Vec<String>)>,
     }
     let solid = |id: BodyId| {
         scene.body(id).filter(|b| b.visible).and_then(|b| if let SceneBodyKind::Solid { mass: Some(m), .. } = &b.kind { Some(m.clone()) } else { None })
     };
     let mut units: Vec<Unit> = Vec::new();
     let mut push = |name: String, ids: Vec<BodyId>| {
-        let mut u = Unit { name, bodies: vec![], material: String::new(), volume: 0.0, area: 0.0, mass: Some(0.0), centroid: glam::DVec3::ZERO, sig: vec![] };
+        let mut u = Unit { name, bodies: vec![], material: String::new(), volume: 0.0, area: 0.0, mass: Some(0.0), centroid: glam::DVec3::ZERO, sig: vec![], props: vec![] };
         let mut mats: Vec<String> = Vec::new();
         for id in ids {
             let Some(m) = solid(id) else { continue };
@@ -488,6 +491,13 @@ pub fn bom(scene: &Scene, doc: &Document) -> Vec<BomRow> {
             if !mats.contains(&mat) {
                 mats.push(mat);
             }
+            for p in doc.body_properties.get(&id).into_iter().flatten().filter(|p| p.listed) {
+                match u.props.iter_mut().find(|(n, _)| n.to_lowercase() == p.name.to_lowercase()) {
+                    Some((_, v)) if v.contains(&p.value) => {}
+                    Some((_, v)) => v.push(p.value.clone()),
+                    None => u.props.push((p.name.clone(), vec![p.value.clone()])),
+                }
+            }
         }
         if u.bodies.is_empty() {
             return;
@@ -505,10 +515,14 @@ pub fn bom(scene: &Scene, doc: &Document) -> Vec<BomRow> {
         }
     }
     let mut rows: Vec<BomRow> = Vec::new();
-    let mut sigs: Vec<Vec<(String, i64, i64)>> = Vec::new();
+    let mut sigs: Vec<(Vec<(String, i64, i64)>, Vec<(String, String)>)> = Vec::new();
     for u in units {
-        let close = |s: &Vec<(String, i64, i64)>| {
-            s.len() == u.sig.len()
+        let properties: Vec<(String, String)> = u.props.into_iter().map(|(n, v)| (n, v.join(" + "))).collect();
+        // parts bought or finished differently are listed apart, though they look the same
+        let mut told: Vec<(String, String)> = properties.iter().map(|(n, v)| (n.to_lowercase(), v.clone())).collect();
+        told.sort();
+        let close = |(s, p): &(Vec<(String, i64, i64)>, Vec<(String, String)>)| {
+            *p == told && s.len() == u.sig.len()
                 && s.iter().zip(&u.sig).all(|(a, b)| a.0 == b.0 && (a.1 - b.1).abs() <= (a.1.abs() / 1_000_000).max(1) && (a.2 - b.2).abs() <= (a.2.abs() / 1_000_000).max(1))
         };
         if let Some(i) = sigs.iter().position(close) {
@@ -526,8 +540,9 @@ pub fn bom(scene: &Scene, doc: &Document) -> Vec<BomRow> {
             mass_g: u.mass,
             bodies: u.bodies,
             centroid: u.centroid,
+            properties,
         });
-        sigs.push(u.sig);
+        sigs.push((u.sig, told));
     }
     rows
 }
@@ -535,10 +550,19 @@ pub fn bom(scene: &Scene, doc: &Document) -> Vec<BomRow> {
 /// The BOM as CSV (RFC 4180 quoting).
 pub fn bom_csv(rows: &[BomRow]) -> String {
     let q = |s: &str| if s.contains([',', '"', '\n']) { format!("\"{}\"", s.replace('"', "\"\"")) } else { s.to_string() };
-    let mut o = String::from("item,name,material,qty,volume_mm3,mass_g,bodies\n");
+    // a column for each property there is
+    let mut names: Vec<&str> = Vec::new();
+    for (n, _) in rows.iter().flat_map(|r| &r.properties) {
+        if !names.iter().any(|x| x.to_lowercase() == n.to_lowercase()) {
+            names.push(n);
+        }
+    }
+    let mut o = String::from("item,name,material,qty,volume_mm3,mass_g,bodies");
+    names.iter().for_each(|n| o += &format!(",{}", q(n)));
+    o.push('\n');
     for r in rows {
         o += &format!(
-            "{},{},{},{},{:.4},{},{}\n",
+            "{},{},{},{},{:.4},{},{}",
             r.item,
             q(&r.name),
             q(&r.material),
@@ -547,6 +571,11 @@ pub fn bom_csv(rows: &[BomRow]) -> String {
             r.mass_g.map(|m| format!("{m:.4}")).unwrap_or_default(),
             q(&r.bodies.iter().map(|b| b.to_string()).collect::<Vec<_>>().join(" "))
         );
+        for n in &names {
+            let v = r.properties.iter().find(|(x, _)| x.to_lowercase() == n.to_lowercase()).map_or("", |p| &p.1);
+            o += &format!(",{}", q(v));
+        }
+        o.push('\n');
     }
     o
 }
@@ -1146,6 +1175,9 @@ pub fn bake_commands(engine: &mut Engine, scene: &Scene, doc: &Document) -> Resu
             cmds.push(Command::SetBodyLook { body: new, look: Some(construct_model::look::Look { rgb: *rgb, surface: *surface, texture }) });
         } else if let Some(rgb) = doc.body_appearance.get(old) {
             cmds.push(Command::SetBodyColour { body: new, rgb: *rgb });
+        }
+        if let Some(p) = doc.body_properties.get(old) {
+            cmds.push(Command::SetBodyProperties { body: new, properties: p.clone() });
         }
         if let Some(m) = doc.body_materials.get(old) {
             cmds.push(Command::SetBodyMaterial { body: new, material: m.clone() });

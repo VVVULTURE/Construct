@@ -64,7 +64,8 @@ USAGE:
   construct bom <file.construct> [--csv out.csv [--force]]   (identical bodies counted together)
   construct derive <host.construct> <source.construct> [--bodies NAME,NAME]   (embed another design's bodies)
   construct derive <host.construct> --update   (refresh embedded copies from their source files)
-  construct config <file.construct> [--capture NAME] [--apply NAME] [--remove NAME]   (named parameter/suppression sets)
+  construct config <file.construct> [--capture NAME] [--apply NAME] [--remove NAME]   (named sets of parameters, suppression, materials and appearances)
+  construct property <file.construct> BODY [NAME=VALUE...] [--remove NAME] [--unlisted]   (told in the parts list unless --unlisted)
   construct component <file.construct> [NAME BODY... [--part-number PN] | --remove NAME | --list]   (bodies that move together and count as one part)
   construct bench [N]                                  timed recompute benchmarks
   construct mcp                                        Model Context Protocol server on stdio (for AI agents)
@@ -503,6 +504,9 @@ fn main() -> ExitCode {
                         r.volume,
                         r.mass_g.map(|m| format!("{m:.2}")).unwrap_or_else(|| "-".into())
                     );
+                    for (n, v) in &r.properties {
+                        println!("      {n}: {v}");
+                    }
                 }
             }
             Ok(ExitCode::SUCCESS)
@@ -586,6 +590,46 @@ fn main() -> ExitCode {
             }
             if doc.configurations.is_empty() {
                 println!("no configurations (capture one with --capture NAME)");
+            }
+            Ok(ExitCode::SUCCESS)
+        }
+        "property" => {
+            // construct property FILE BODY [NAME=VALUE...] [--remove NAME] [--unlisted]
+            let p = args.get(1).ok_or("missing file")?;
+            let mut doc = load(p)?;
+            let body: construct_model::BodyId = args.get(2).ok_or("missing body (as listed by 'construct info')")?.parse()?;
+            let scene = engine().recompute(&doc);
+            if scene.body(body).is_none() {
+                return Err(format!("there is no body {body}"));
+            }
+            let before = doc.body_properties.get(&body).cloned().unwrap_or_default();
+            let mut list = before.clone();
+            let listed = !args.iter().any(|a| a == "--unlisted");
+            let same = |a: &str, b: &str| a.to_lowercase() == b.trim().to_lowercase();
+            let mut rest = args[3..].iter();
+            while let Some(a) = rest.next() {
+                if a == "--unlisted" {
+                } else if a == "--remove" {
+                    let n = rest.next().ok_or("--remove needs a name")?;
+                    if !list.iter().any(|x| same(&x.name, n)) {
+                        return Err(format!("body {body} has no property called {n}"));
+                    }
+                    list.retain(|x| !same(&x.name, n));
+                } else {
+                    let (n, v) = a.split_once('=').ok_or_else(|| format!("expected NAME=VALUE, not '{a}'"))?;
+                    let new = construct_model::Property { name: n.trim().into(), value: v.trim().into(), listed };
+                    match list.iter_mut().find(|x| same(&x.name, n)) {
+                        Some(x) => *x = new,
+                        None => list.push(new),
+                    }
+                }
+            }
+            if list != before {
+                History::new().apply(&mut doc, &Command::SetBodyProperties { body, properties: list.clone() }).map_err(|e| e.to_string())?;
+                save(&doc, p)?;
+            }
+            for x in &list {
+                println!("{}={}{}", x.name, x.value, if x.listed { "" } else { "   (not in the parts list)" });
             }
             Ok(ExitCode::SUCCESS)
         }

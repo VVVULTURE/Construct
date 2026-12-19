@@ -2135,7 +2135,7 @@ fn configurations_switch_parameters_and_suppression() {
     assert!(!doc.feature(hole).unwrap().suppressed);
     // unknown names and parameters are refused
     assert!(h.apply(&mut doc, &Command::ApplyConfiguration { name: "nope".into() }).is_err());
-    let bad = Configuration { name: "x".into(), params: vec![("nope".into(), "1".into())], suppressed: vec![] };
+    let bad = Configuration { name: "x".into(), params: vec![("nope".into(), "1".into())], suppressed: vec![], styles: None };
     assert!(h.apply(&mut doc, &Command::SetConfigurations { configurations: vec![bad] }).is_err());
     let dup = doc.configurations[0].clone();
     assert!(h.apply(&mut doc, &Command::SetConfigurations { configurations: vec![dup.clone(), dup] }).is_err());
@@ -2143,6 +2143,47 @@ fn configurations_switch_parameters_and_suppression() {
     let j = serde_json::to_string(&doc).unwrap();
     let back: Document = serde_json::from_str(&j).unwrap();
     assert_eq!(back.configurations, doc.configurations);
+}
+
+/// A configuration brings back materials and appearances, and that there were none.
+#[test]
+fn configurations_keep_materials_and_appearances() {
+    let (mut doc, mut h) = (Document::new("styles"), History::new());
+    let a = BodyId(add(&mut doc, &mut h, bx("10", "10", "10", ["0", "0", "0"])), 0);
+    let mut go = |d: &mut Document, c: Command| h.apply(d, &c).map(|_| ());
+    let cap = |n: &str| Command::CaptureConfiguration { name: n.into() };
+    let to = |n: &str| Command::ApplyConfiguration { name: n.into() };
+    let mat = |b, m: &str| Command::SetBodyMaterial { body: b, material: m.into() };
+    go(&mut doc, cap("plain")).unwrap();
+    let plain = doc.clone();
+    let gold = look::by_name("Gold").unwrap();
+    go(&mut doc, mat(a, "Steel")).unwrap();
+    go(&mut doc, Command::SetBodyLook { body: a, look: Some(gold.clone()) }).unwrap();
+    go(&mut doc, cap("gold")).unwrap();
+    go(&mut doc, Command::SetBodyTexture { body: a, texture: "Wood".into() }).unwrap();
+    go(&mut doc, mat(a, "Brass")).unwrap();
+    go(&mut doc, to("gold")).unwrap();
+    assert_eq!((doc.body_materials[&a].as_str(), doc.body_appearance[&a], doc.body_finishes[&a], doc.body_textures[&a].as_str()), ("Steel", gold.rgb, gold.surface, "None"));
+    // a body made since keeps its own when the first goes back to nothing
+    let FeatureKind::Primitive { .. } = doc.features[0].kind else { panic!() };
+    let late = doc.features[0].kind.clone();
+    go(&mut doc, Command::AddFeature { name: None, kind: late, index: None }).unwrap();
+    let b = BodyId(doc.features[1].id, 0);
+    go(&mut doc, mat(b, "Brass")).unwrap();
+    go(&mut doc, to("plain")).unwrap();
+    assert!(doc.body_appearance.is_empty() && doc.body_finishes.is_empty() && doc.body_textures.is_empty());
+    assert_eq!(doc.body_materials, std::collections::BTreeMap::from([(b, "Brass".to_string())]));
+    // those saved before this leave everything alone
+    let mut j = serde_json::to_value(&plain).unwrap();
+    j["configurations"][0].as_object_mut().unwrap().remove("styles").unwrap();
+    let mut old: Document = serde_json::from_value(j).unwrap();
+    go(&mut old, mat(a, "Steel")).unwrap();
+    go(&mut old, to("plain")).unwrap();
+    assert_eq!(old.body_materials[&a], "Steel");
+    // and one written by hand is checked
+    let mut c = doc.configurations.clone();
+    c[1].styles.as_mut().unwrap()[0].material = Some("Cheese".into());
+    assert!(go(&mut doc, Command::SetConfigurations { configurations: c }).unwrap_err().to_string().contains("Cheese"));
 }
 
 #[test]
