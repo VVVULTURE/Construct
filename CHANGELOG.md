@@ -16,6 +16,7 @@ Every push to `main` publishes a GitHub Release, versioned `<crate version>.<bui
 * Sheet metal rules: Sheet Metal → Rule sets the thickness, bend radius and K-factor for the design. Fields left blank in Flange, Edge Flange, Bend and Unfold follow it; save your own rules for other designs.
 * Replace Face (Design, MODIFY): put a flat face on another surface or on the level of another face; the sides follow.
 * Split Body cuts with more than planes: pick a surface, another solid, or a face of another body (round faces go on past their ends).
+* The Drawing panel lists sections and details right under the buttons that add them, instead of at the bottom.
 * Auxiliary views on drawings: click the two ends of a slanted edge to see that side at its true size.
 * Half sections on drawings: draw a section line from one side to the middle of the part and press Half.
 * Joints can drive one another, like gears or a rack (Joint dialog, 'Driven by'), and right-clicking a joint on the timeline plays its motion.

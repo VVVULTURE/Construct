@@ -1069,6 +1069,58 @@ impl App {
             }
         });
         ui.label(RichText::new("Drag a view, dimension or symbol to move it.").small().weak());
+
+        if !(d.spec.sections.is_empty() && d.spec.details.is_empty()) {
+            ui.separator();
+            let s = &mut d.spec;
+            ui.label(RichText::new("SECTIONS AND DETAILS").small().weak());
+            let mut drop = None;
+            for x in &mut s.sections {
+                ui.horizontal(|ui| {
+                    let of = x.of.label().to_lowercase();
+                    ui.label(if x.uncut { format!("View {} of {of}", x.name) } else { format!("{0}-{0}, across {of}", x.name) });
+                    let r = ui.button("Flip").on_hover_text("look from the other side");
+                    marks.push((format!("sheet-flip{}", x.name), r.rect));
+                    if r.clicked() {
+                        x.flip = !x.flip;
+                    }
+                    if !x.uncut {
+                        let r = ui.selectable_label(x.half, "Half").on_hover_text("Cut away only the side where the line starts, as far as its end, and show the rest from outside. Draw the line from that side to the middle of the part.");
+                        marks.push((format!("sheet-half{}", x.name), r.rect));
+                        if r.clicked() {
+                            x.half = !x.half;
+                        }
+                    }
+                    let r = ui.button("×").on_hover_text("delete");
+                    marks.push((format!("sheet-drop{}", x.name), r.rect));
+                    if r.clicked() {
+                        drop = Some(x.name);
+                    }
+                });
+            }
+            for x in &mut s.details {
+                ui.horizontal(|ui| {
+                    ui.label(format!("Detail {} of {}", x.name, x.of.label().to_lowercase()));
+                    ui.add(egui::DragValue::new(&mut x.factor).range(1.0..=20.0).speed(0.05).suffix("×"));
+                    let r = ui.button("×").on_hover_text("delete");
+                    marks.push((format!("sheet-drop{}", x.name), r.rect));
+                    if r.clicked() {
+                        drop = Some(x.name);
+                    }
+                });
+            }
+            if let Some(n) = drop {
+                // with everything drawn on it
+                let mut dead = vec![ViewKind::Section(n), ViewKind::Detail(n)];
+                dead.extend(s.details.iter().filter(|x| x.of == ViewKind::Section(n)).map(|x| ViewKind::Detail(x.name)));
+                s.sections.retain(|x| x.name != n);
+                s.details.retain(|x| !dead.contains(&ViewKind::Detail(x.name)));
+                s.placed.retain(|p| !dead.contains(&p.0));
+                d.dims.retain(|x| !dead.contains(&x.view));
+                d.notes.retain(|x| x.at.view().is_none_or(|v| !dead.contains(&v)));
+                self.sheet.sel = None;
+            }
+        }
         ui.separator();
 
         let s = &mut d.spec;
@@ -1139,57 +1191,6 @@ impl App {
         }
         if apart {
             ui.add(egui::Slider::new(&mut s.explode, 0.1..=4.0).text("apart"));
-        }
-
-        if !(s.sections.is_empty() && s.details.is_empty()) {
-            ui.separator();
-            ui.label(RichText::new("SECTIONS AND DETAILS").small().weak());
-            let mut drop = None;
-            for x in &mut s.sections {
-                ui.horizontal(|ui| {
-                    let of = x.of.label().to_lowercase();
-                    ui.label(if x.uncut { format!("View {} of {of}", x.name) } else { format!("{0}-{0}, across {of}", x.name) });
-                    let r = ui.button("Flip").on_hover_text("look from the other side");
-                    marks.push((format!("sheet-flip{}", x.name), r.rect));
-                    if r.clicked() {
-                        x.flip = !x.flip;
-                    }
-                    if !x.uncut {
-                        let r = ui.selectable_label(x.half, "Half").on_hover_text("Cut away only the side where the line starts, as far as its end, and show the rest from outside. Draw the line from that side to the middle of the part.");
-                        marks.push((format!("sheet-half{}", x.name), r.rect));
-                        if r.clicked() {
-                            x.half = !x.half;
-                        }
-                    }
-                    let r = ui.button("×").on_hover_text("delete");
-                    marks.push((format!("sheet-drop{}", x.name), r.rect));
-                    if r.clicked() {
-                        drop = Some(x.name);
-                    }
-                });
-            }
-            for x in &mut s.details {
-                ui.horizontal(|ui| {
-                    ui.label(format!("Detail {} of {}", x.name, x.of.label().to_lowercase()));
-                    ui.add(egui::DragValue::new(&mut x.factor).range(1.0..=20.0).speed(0.05).suffix("×"));
-                    let r = ui.button("×").on_hover_text("delete");
-                    marks.push((format!("sheet-drop{}", x.name), r.rect));
-                    if r.clicked() {
-                        drop = Some(x.name);
-                    }
-                });
-            }
-            if let Some(n) = drop {
-                // with everything drawn on it
-                let mut dead = vec![ViewKind::Section(n), ViewKind::Detail(n)];
-                dead.extend(s.details.iter().filter(|x| x.of == ViewKind::Section(n)).map(|x| ViewKind::Detail(x.name)));
-                s.sections.retain(|x| x.name != n);
-                s.details.retain(|x| !dead.contains(&ViewKind::Detail(x.name)));
-                s.placed.retain(|p| !dead.contains(&p.0));
-                d.dims.retain(|x| !dead.contains(&x.view));
-                d.notes.retain(|x| x.at.view().is_none_or(|v| !dead.contains(&v)));
-                self.sheet.sel = None;
-            }
         }
 
         let head = egui::CollapsingHeader::new(format!("Revisions ({})", d.spec.revisions.len())).id_salt("sheet-revisions").show(ui, |ui| {
