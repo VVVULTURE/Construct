@@ -17,6 +17,8 @@ Every push to `main` publishes a GitHub Release, versioned `<crate version>.<bui
 * Replace Face (Design, MODIFY): put a flat face on another surface or on the level of another face; the sides follow.
 * Split Body cuts with more than planes: pick a surface, another solid, or a face of another body (round faces go on past their ends).
 * Drawings: Chain, Baseline and Ordinate dimensions. Place the first, then click point after point.
+* Milling: a setup sheet to take to the machine (stock, zero, cutter, steps with times, a plan of the paths), from the Milling panel or `construct mill --sheet`.
+* Fixed: the Milling button on the toolbar now opens the milling page instead of the 3D printing one.
 * 3D printing: arrange the bodies, and copies of them, on the bed before slicing, with a plan of the bed.
 * 3D printing: save print settings as named profiles, and pick a filament (PLA, PETG, ABS, ASA, TPU) for starting temperatures and speed.
 

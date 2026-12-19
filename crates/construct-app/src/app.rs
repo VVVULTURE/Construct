@@ -153,6 +153,8 @@ pub struct App {
     mill_settings: construct_slice::cam::MillSettings,
     cam_preview: Option<construct_slice::cam::Toolpath>,
     sim_rx: Option<std::sync::mpsc::Receiver<Result<construct_slice::cam::Simulation, String>>>,
+    /// The last stock simulation, with the settings and the model (`scene_rev`) it was run for.
+    simulated: Option<(construct_slice::cam::MillSettings, u64, Option<construct_slice::cam::Simulation>)>,
     cut_kerf: f64,
     /// While sketching: clicks project body faces and edges into the sketch.
     project_mode: bool,
@@ -361,6 +363,7 @@ impl App {
             mill_settings: construct_slice::cam::MillSettings::default(),
             cam_preview: None,
             sim_rx: None,
+            simulated: None,
             cut_kerf: 0.2,
             project_mode: false,
             sim: Default::default(),
@@ -5832,6 +5835,31 @@ impl App {
         }
     }
 
+    fn save_setup_sheet(&mut self, s: &Scene) {
+        let tp = match construct_slice::cam::plan(&construct_io::print_mesh(s), &self.mill_settings) {
+            Ok(tp) => tp,
+            Err(e) => return self.error(e),
+        };
+        let (_, st) = construct_slice::cam::mill_gcode(&tp);
+        // only what still holds: the cutter as the library has it, the simulation of this very job
+        let cutter = self.camlib.selected.and_then(|i| self.camlib.tools.get(i)).filter(|t| t.cam_tool() == self.mill_settings.tool);
+        let simulation = self.simulated.as_ref().filter(|(m, rev, _)| *m == self.mill_settings && *rev == self.scene_rev).and_then(|x| x.2.as_ref());
+        let job = construct_slice::sheet::Job { design: &self.doc.meta.name, cutter: cutter.map(|t| (t.number, t.name.as_str())), post: self.camlib.post.label(), simulation };
+        let page = construct_slice::sheet::setup_sheet(&tp, &st, &job);
+        // a scripted run saves beside its picture instead of opening a window
+        let path = match &self.shot {
+            Some(p) => Some(p.path.with_extension("html")),
+            None => rfd::FileDialog::new().add_filter("Web page", &["html"]).set_file_name(format!("{} - setup sheet.html", self.doc.meta.name)).save_file(),
+        };
+        if let Some(p) = path {
+            match std::fs::write(&p, page) {
+                Ok(()) => self.info(format!("Saved {}", p.display())),
+                Err(e) => self.error(format!("{}: {e}", p.display())),
+            }
+        }
+        self.cam_preview = Some(tp);
+    }
+
     fn mill_ui(&mut self, ui: &mut egui::Ui, s: &Scene) {
         ui.strong("Tool, material and post");
         self.cam_library_ui(ui);
@@ -5862,7 +5890,9 @@ impl App {
                     Err(e) => self.error(e),
                 }
             }
-            if self.sim_rx.is_none() && ui.button("Simulate stock").on_hover_text("cut the stock along the toolpath and look for gouges and material left").clicked() {
+            let b = ui.add_enabled(self.sim_rx.is_none(), egui::Button::new("Simulate stock")).on_hover_text("cut the stock along the toolpath and look for gouges and material left");
+            sim::mark(ui, "cam-sim", &b);
+            if b.clicked() {
                 let mesh = construct_io::print_mesh(s);
                 let ms = self.mill_settings.clone();
                 let (tx, rx) = std::sync::mpsc::channel();
@@ -5871,6 +5901,7 @@ impl App {
                     let _ = tx.send(r);
                 });
                 self.sim_rx = Some(rx);
+                self.simulated = Some((self.mill_settings.clone(), self.scene_rev, None));
             }
             if self.cam_preview.is_some() && ui.button("Hide").clicked() {
                 self.cam_preview = None;
@@ -5893,6 +5924,12 @@ impl App {
                 }
             }
         });
+        let b = ui.button("Setup sheet…").on_hover_text("a page for the machine: the stock, where zero is, the cutter, and each step with its time");
+        sim::mark(ui, "cam-sheet", &b);
+        self.take_marks(ui);
+        if b.clicked() {
+            self.save_setup_sheet(s);
+        }
         if let Some(rx) = &self.sim_rx {
             ui.horizontal(|ui| {
                 ui.spinner();
@@ -5914,6 +5951,9 @@ impl App {
                             self.info(msg);
                         } else {
                             self.error(msg);
+                        }
+                        if let Some(x) = &mut self.simulated {
+                            x.2 = Some(sim);
                         }
                     }
                     Err(e) => self.error(e),
@@ -6774,7 +6814,10 @@ impl App {
                 self.sim.pick = None;
                 self.sim.tab = ["stress", "thermal", "interference"].iter().position(|x| *x == k).unwrap_or(0) as u8;
             }
-            "print" | "mill" => self.set_space(Space::Manufacture),
+            "print" | "mill" => {
+                self.set_space(Space::Manufacture);
+                self.camlib.tab = (k == "mill") as u8;
+            }
             "appearance" | "scene" => self.set_space(Space::Render),
             "capture" => {
                 if let Some(p) = rfd::FileDialog::new().add_filter("PNG image", &["png"]).set_file_name("render.png").save_file() {
@@ -8697,7 +8740,7 @@ impl App {
             shot.input_ready = true;
         }
         // scripted input: one step a frame, each once the model has caught up
-        if self.script_solving && !self.solving() {
+        if self.script_solving && !self.solving() && self.sim_rx.is_none() {
             (self.script_solving, self.script_resume) = (false, None);
         }
         let shot = self.shot.as_mut().unwrap();

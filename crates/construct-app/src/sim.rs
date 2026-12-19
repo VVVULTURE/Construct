@@ -2,7 +2,7 @@
 //! say what is required, what is optional and what is still missing. Faces can be picked before
 //! or after the step that uses them.
 use super::*;
-use crate::report;
+use construct_slice::report;
 use construct_fea::Field;
 use construct_params::Dim;
 
@@ -297,7 +297,7 @@ fn step(ui: &mut egui::Ui, n: u8, title: &str, state: Step, body: impl FnOnce(&m
 }
 
 /// Names a panel button for scripted input (`handle:KEY`).
-fn mark(ui: &egui::Ui, key: &str, r: &egui::Response) {
+pub(super) fn mark(ui: &egui::Ui, key: &str, r: &egui::Response) {
     ui.data_mut(|d| d.get_temp_mut_or_default::<std::collections::BTreeMap<String, egui::Rect>>(egui::Id::unique("sim-marks")).insert(key.into(), r.rect));
 }
 
@@ -477,7 +477,11 @@ impl App {
             1 => self.thermal_panel(ui),
             _ => self.interference_panel(ui),
         }
-        // where its buttons are, for scripted input
+        self.take_marks(ui);
+    }
+
+    /// Hands the marked buttons to scripted input.
+    pub(super) fn take_marks(&mut self, ui: &egui::Ui) {
         if self.shot.is_some()
             && let Some(m) = ui.data(|d| d.get_temp::<std::collections::BTreeMap<String, egui::Rect>>(egui::Id::unique("sim-marks")))
         {
@@ -1012,7 +1016,7 @@ impl App {
             notes.push("It assumes small bending and a material that springs back.");
         }
         let design = &self.doc.meta.name;
-        Some((format!("{design} - {name}"), report::html(&format!("{design}: {name}"), &verdict, &tables, &notes)))
+        Some((format!("{design} - {name}"), report::html(&format!("{design}: {name}"), &verdict, "", &tables, &notes)))
     }
 
     fn thermal_panel(&mut self, ui: &mut egui::Ui) {

@@ -95,6 +95,23 @@ pub struct MillStats {
     pub rapid_length: f64,
     /// minutes at the programmed feeds (no acceleration)
     pub time_min: f64,
+    /// The cutting by `MoveKind`, in its order.
+    pub ops: [OpStats; 3],
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct OpStats {
+    pub length: f64,
+    pub time_min: f64,
+}
+
+impl MillStats {
+    fn cut(&mut self, kind: MoveKind, length: f64, time: f64) {
+        self.cutting_length += length;
+        self.time_min += time;
+        self.ops[kind as usize].length += length;
+        self.ops[kind as usize].time_min += time;
+    }
 }
 
 /// Vertical round holes: inner loops of a section that are circles, whose centre and size are
@@ -261,8 +278,7 @@ pub fn mill_gcode(tp: &Toolpath) -> (String, MillStats) {
             let _ = writeln!(o, "G0 Z{safe:.3}\nG0 X{:.3} Y{:.3}", first.x, first.y);
             let _ = writeln!(o, "G83 X{:.3} Y{:.3} Z{:.3} R{:.3} Q{:.3} F{:.0}\nG80", first.x, first.y, p.z, tp.stock_max.z + 1.0, s.stepdown, s.plunge_feed);
             st.rapid_length += (first - at.truncate()).length();
-            st.cutting_length += tp.stock_max.z - p.z;
-            st.time_min += (tp.stock_max.z - p.z) * 2.0 / s.plunge_feed;
+            st.cut(p.kind, tp.stock_max.z - p.z, (tp.stock_max.z - p.z) * 2.0 / s.plunge_feed);
             at = DVec3::new(first.x, first.y, safe);
             continue;
         }
@@ -272,15 +288,13 @@ pub fn mill_gcode(tp: &Toolpath) -> (String, MillStats) {
         let hop = (start - at).truncate().length();
         if (at.z - p.z).abs() < 1e-9 && hop <= s.stepover * s.tool.diameter * 1.5 {
             let _ = writeln!(o, "G1 X{:.3} Y{:.3} F{:.0}", start.x, start.y, s.feed);
-            st.cutting_length += hop;
-            st.time_min += hop / s.feed;
+            st.cut(p.kind, hop, hop / s.feed);
         } else {
             let up = safe - at.z;
             let _ = writeln!(o, "G0 Z{safe:.3}\nG0 X{:.3} Y{:.3}\nG0 Z{:.3}", start.x, start.y, (p.z + 1.0).min(safe));
             let _ = writeln!(o, "G1 Z{:.3} F{:.0}", p.z, s.plunge_feed);
             st.rapid_length += up.max(0.0) + hop + (safe - p.z - 1.0).max(0.0);
-            st.cutting_length += 1.0;
-            st.time_min += 1.0 / s.plunge_feed;
+            st.cut(p.kind, 1.0, 1.0 / s.plunge_feed);
         }
         at = start;
         let mut pts: Vec<DVec2> = p.pts[1..].to_vec();
@@ -299,8 +313,7 @@ pub fn mill_gcode(tp: &Toolpath) -> (String, MillStats) {
                 let _ = writeln!(o, "G1 X{:.3} Y{:.3} F{:.0}", q.x, q.y, s.feed);
                 f_set = true;
             }
-            st.cutting_length += len;
-            st.time_min += len / s.feed;
+            st.cut(p.kind, len, len / s.feed);
             at = DVec3::new(q.x, q.y, p.z);
         }
     }
@@ -658,6 +671,46 @@ mod tests {
         bad.passes[k].z = 4.0;
         let sim = simulate(&m, &bad, 0.1, 0.1).unwrap();
         assert!(sim.gouged_cells > 0 && (sim.max_gouge - 1.0).abs() < 1e-9, "{} {}", sim.gouged_cells, sim.max_gouge);
+    }
+
+    #[test]
+    fn the_setup_sheet_says_what_the_job_does() {
+        use crate::sheet::{Job, setup_sheet};
+        let mesh = pocket_block();
+        let mut tp = plan(&mesh, &MillSettings { stock_top: 1.0, ..MillSettings::default() }).unwrap();
+        let (_, st) = mill_gcode(&tp);
+        // the steps add up to the whole, which is all roughing and finishing here
+        let (l, t) = st.ops.iter().fold((0.0, 0.0), |(l, t), o| (l + o.length, t + o.time_min));
+        assert!((l - st.cutting_length).abs() < 1e-6 && (t - st.time_min).abs() < 1e-9);
+        assert!(st.ops[0].length > 0.0 && st.ops[1].length > 0.0 && st.ops[2] == OpStats::default());
+        let sim = simulate(&mesh, &tp, 0.25, 0.2).unwrap();
+        let job = |s| Job { design: "Pocket <1>", cutter: Some((4, "6 mm \"long\"")), post: "GRBL", simulation: s };
+        let h = setup_sheet(&tp, &st, &job(Some(&sim)));
+        // a 40 mm block about zero, 5 mm of stock on each side and 1 on top
+        for want in [
+            "<td>50.00 × 50.00 × 11.00 mm</td>",
+            "<td>25.00 mm in from the left side of the stock</td>",
+            "<td>25.00 mm in from the front of the stock</td>",
+            "<td>11.00 mm below the top of the stock</td>",
+            "<td>Z 16.00</td>",
+            "<td>11.00 mm or more, the depth of the job</td>",
+            "T4, 6 mm &quot;long&quot;",
+            "Pocket &lt;1&gt;",
+            "no gouges",
+            "(GRBL G-code)",
+        ] {
+            assert!(h.contains(want), "{want} not in {h}");
+        }
+        assert!(h.contains(&format!("<td>Finishing walls</td><td>{}</td><td>0.00</td><td>12000</td><td>800</td><td>{:.0}</td>", tp.passes.iter().filter(|p| p.kind == MoveKind::Finish).count(), st.ops[1].length)));
+        assert!(!h.contains("Drilling") && !h.contains("CHECK") && h.matches("<svg").count() == 1);
+        // a hole the cutter does not fit, zero off the stock, and no simulation
+        tp.holes.push((DVec2::new(1.0, 2.0), 5.0, 0.0));
+        tp.passes.push(Pass { kind: MoveKind::Drill, z: 0.0, pts: vec![DVec2::new(1.0, 2.0)], closed: false });
+        (tp.stock_min.x, tp.stock_max.z) = (3.0, -2.0);
+        let h = setup_sheet(&tp, &mill_gcode(&tp).1, &job(None));
+        for want in ["<td>3.00 mm outside the left side of the stock</td>", "<td>2.00 mm above the top of the stock</td>", "which drills them all: 1.", "<td>1.00, 2.00</td><td>5.00</td><td>0.00</td>", "Not simulated"] {
+            assert!(h.contains(want), "{want} not in {h}");
+        }
     }
 
     #[test]

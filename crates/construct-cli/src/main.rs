@@ -31,6 +31,7 @@ USAGE:
   construct mill <file.construct> <out.nc> [--tool MM] [--flute MM] [--stepover PCT] [--stepdown MM]
                   [--allowance MM] [--no-finish] [--drill MAX_DIA] [--rpm N] [--feed MM_MIN] [--force]
                   [--tool-name NAME [--material MAT --max-rpm N]] [--post generic|grbl|linuxcnc|fanuc]
+                  [--sheet OUT.html]   a setup sheet: stock, zero, cutter, steps and times, with a plan
   construct cut <file.construct> <out.nc> [--kerf MM] [--feed MM_MIN] [--power S] [--z MM] [--force]
   construct interference <file.construct> [--clearance MM]
   construct import-sketch <in.construct> <drawing.dxf|svg> <out.construct> [--force]
@@ -1101,6 +1102,15 @@ fn main() -> ExitCode {
             if Path::new(out).exists() && !args.iter().any(|a| a == "--force") {
                 return Err(format!("{out} exists; pass --force to replace it"));
             }
+            let sheet = opt(&args, "--sheet");
+            if let Some(h) = &sheet {
+                if h == out {
+                    return Err("--sheet: give the setup sheet another name than the G-code".into());
+                }
+                if Path::new(h).exists() && !args.iter().any(|a| a == "--force") {
+                    return Err(format!("{h} exists; pass --force to replace it"));
+                }
+            }
             let mut m = construct_slice::cam::MillSettings::default();
             let num = |name: &str| -> Result<Option<f64>, String> {
                 opt(&args, name).map(|v| v.parse::<f64>().map_err(|_| format!("{name}: not a number: {v}"))).transpose()
@@ -1108,6 +1118,7 @@ fn main() -> ExitCode {
             // a library cutter, and speeds and feeds for a workpiece material, first; explicit
             // numbers after override them
             let mut tool_number = 1;
+            let mut cutter = None;
             if let Some(name) = opt(&args, "--tool-name") {
                 let lib = construct_slice::tools::load_library(&tool_library_path())?;
                 let t = lib.iter().find(|t| t.name.eq_ignore_ascii_case(&name)).ok_or_else(|| {
@@ -1115,6 +1126,7 @@ fn main() -> ExitCode {
                 })?;
                 m.tool = t.cam_tool();
                 tool_number = t.number;
+                cutter = Some((t.number, t.name.clone()));
                 if let Some(mat) = opt(&args, "--material") {
                     let max = num("--max-rpm")?.unwrap_or(24000.0);
                     let sf = construct_slice::tools::speeds_feeds(t, &mat, max).ok_or_else(|| {
@@ -1154,6 +1166,7 @@ fn main() -> ExitCode {
             let mesh = construct_io::print_mesh(&scene);
             let tp = construct_slice::cam::plan(&mesh, &m)?;
             let (g, st) = construct_slice::cam::mill_gcode(&tp);
+            let mut simulation = None;
             if !args.iter().any(|a| a == "--no-sim") {
                 let sim = construct_slice::cam::simulate(&mesh, &tp, (m.tool.diameter / 30.0).max(0.05), 2.0 * m.cell)?;
                 println!(
@@ -1163,6 +1176,7 @@ fn main() -> ExitCode {
                     sim.max_rest,
                     sim.mean_rest
                 );
+                simulation = Some(sim);
             }
             let g = construct_slice::tools::post_process(&g, post, tool_number);
             std::fs::write(out, g).map_err(|e| format!("{out}: {e}"))?;
@@ -1174,6 +1188,13 @@ fn main() -> ExitCode {
                 st.cutting_length,
                 st.time_min
             );
+            if let Some(h) = sheet {
+                // a cutter changed by hand is no longer the library's
+                let own = ["--tool", "--flute"].iter().any(|f| opt(&args, f).is_some());
+                let job = construct_slice::sheet::Job { design: &doc.meta.name, cutter: cutter.as_ref().filter(|_| !own).map(|c| (c.0, c.1.as_str())), post: post.label(), simulation: simulation.as_ref() };
+                std::fs::write(&h, construct_slice::sheet::setup_sheet(&tp, &st, &job)).map_err(|e| format!("{h}: {e}"))?;
+                println!("wrote {h} (setup sheet)");
+            }
             Ok(ExitCode::SUCCESS)
         }
         "slice" => {

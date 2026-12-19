@@ -12,8 +12,8 @@ Last updated 2026-12-18, Construct 0.1.0.
 
 ## Summary
 
-* Tested: 63
-* Partially supported: 57
+* Tested: 64
+* Partially supported: 56
 * Not started: 42
 * Implemented: 5
 * Unsupported: 2
@@ -204,7 +204,7 @@ Last updated 2026-12-18, Construct 0.1.0.
 | CM-08 | Cutting (waterjet, laser, plasma) | 5 | Optional | **Tested** | Profile cutting at half-kerf offset, holes before outlines, M3/M5 per contour with pierce dwell (tested: path radius, size and length). |
 | CM-09 | Toolpath simulation and collision checking | 5 | Advanced | **Partially supported** | Stock simulation on a top-down height grid: flat end mill and drills follow the toolpath; reports removed volume, gouges into the part (with a side tolerance for the planner's own accuracy) and material left. Tested: a pocket plan cuts nothing below the part even with no tolerance, and a pass dropped 1 mm is caught exactly. 'construct mill' prints it; app 'Simulate stock'. No holder/machine collision checking or animated playback. |
 | CM-10 | Post-processing and NC programs | 5 | Advanced | **Partially supported** | One generic metric post (G21/G90, M3/M5, G83, M30), GRBL/Fanuc style. No machine-specific post library. |
-| CM-11 | Setup sheets and machining time | 5 | Optional | **Partially supported** | Cutting length and time estimate at programmed feeds. No setup sheet document. |
+| CM-11 | Setup sheets and machining time | 5 | Optional | **Tested** | Setup sheet for a milling job as a web page: a plan of the stock and the paths, stock size, where X0 Y0 Z0 is on the stock, the cutter and how far it must stick out, each step with passes, depth, speed, feed, length and minutes, the drilled holes, and what the stock simulation found (tested: values for a pocketed block worked out by hand, steps add up to the whole, names escaped). It warns when a hole is not the size of the cutter that drills it. Milling panel 'Setup sheet' and 'construct mill --sheet OUT.html' (both run). Times are cutting at the programmed feeds, without rapids or acceleration. No Excel sheet, and none for turning or 3D finishing. |
 | CM-12 | Probing, inspection, part alignment | 7 | Optional | **Not started** |  |
 | CM-13 | Nesting and fabrication | 7 | Optional | **Partially supported** | Nesting on one sheet: each part laid flat, silhouette rasterised per rotation and grown by half the gap, bottom-left fill largest first; cut G-code (kerf-offset outlines, holes first) and SVG preview. Tested: 9 rectangles packed with no overlap and the full gap, sizes that do not fit reported, a part that only fits turned is turned. CLI 'construct nest'. No true-shape interlocking beyond the raster, multiple sheets, or common-line cutting. |
 | CM-14 | Machine Connect | 7 | Optional | **Not started** |  |
