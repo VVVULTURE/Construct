@@ -345,6 +345,28 @@ fn drawing_of_a_holed_box_has_true_size_views_and_hidden_hole() {
     // the through hole shows as hidden lines in the front and right views
     let hidden = page.items.iter().filter(|i| matches!(i, Item::Line { pen: Pen::Hidden, .. })).count();
     assert!(hidden >= 4, "hidden lines: {hidden}");
+    // its centre is marked from above, 3 mm past the rim, and its axis drawn from the sides
+    let centres = |page: &construct_drawing::Page, kind: construct_drawing::ViewKind| {
+        let v = *page.views.iter().find(|v| v.kind == kind).unwrap();
+        let on = |p: &&glam::DVec2| p.cmpgt(v.at - 4.0).all() && p.cmplt(v.at + v.size + 4.0).all();
+        let pts: Vec<_> = page.items.iter().filter_map(|i| if let Item::Line { pts, pen: Pen::Centre } = i { Some(pts) } else { None }).flatten().filter(on).map(|p| v.to_view(*p)).collect();
+        pts.iter().fold(None, |m: Option<(glam::DVec2, glam::DVec2)>, p| Some(m.map_or((*p, *p), |(a, b)| (a.min(*p), b.max(*p)))))
+    };
+    use construct_drawing::ViewKind;
+    let near = |got: Option<(glam::DVec2, glam::DVec2)>, lo: [f64; 2], hi: [f64; 2]| {
+        let (a, b) = got.expect("centre lines");
+        assert!(a.distance(lo.into()) < 1e-6 && b.distance(hi.into()) < 1e-6, "{a} {b}");
+    };
+    near(centres(&page, ViewKind::Top), [7.0, 7.0], [23.0, 23.0]);
+    near(centres(&page, ViewKind::Front), [15.0, -3.0], [15.0, 13.0]);
+    near(centres(&page, ViewKind::Right), [15.0, -3.0], [15.0, 13.0]);
+    assert_eq!(centres(&page, ViewKind::Iso), None);
+    // with hidden lines off the hole is only there from above; and they can be left off
+    let bare = construct_io::drawing(&mut e, &scene, &construct_drawing::Spec { show_hidden: false, ..spec.clone() }).unwrap();
+    near(centres(&bare, ViewKind::Top), [7.0, 7.0], [23.0, 23.0]);
+    assert_eq!(centres(&bare, ViewKind::Front), None);
+    let none = construct_io::drawing(&mut e, &scene, &construct_drawing::Spec { centres: false, ..spec.clone() }).unwrap();
+    assert!(!none.items.iter().any(|i| matches!(i, Item::Line { pen: Pen::Centre, .. })));
     let d = tmpdir("drawing");
     for ext in ["svg", "dxf", "pdf"] {
         let p = d.join(format!("box.{ext}"));
@@ -442,6 +464,15 @@ fn a_saved_drawing_cuts_enlarges_and_follows_the_model() {
         assert_eq!(t.iter().filter(|x| *x == want).count(), 1, "{want}: {t:?}");
     }
     std::fs::write(dir.join("section.svg"), construct_drawing::to_svg(&page)).unwrap();
+    // the section through the hole shows its axis, and the detail of it the part in its circle
+    for (kind, want) in [(ViewKind::Section('A'), (-3.0, 23.0)), (ViewKind::Detail('B'), (1.0, 19.0))] {
+        let v = *page.views.iter().find(|v| v.kind == kind).unwrap();
+        let on = |p: &&glam::DVec2| p.cmpgt(v.at - 4.0).all() && p.cmplt(v.at + v.size + 4.0).all();
+        let pts: Vec<_> = page.items.iter().filter_map(|i| if let Item::Line { pts, pen: construct_drawing::Pen::Centre } = i { Some(pts) } else { None }).flatten().filter(on).map(|p| v.to_view(*p)).collect();
+        let (lo, hi) = pts.iter().fold((f64::MAX, f64::MIN), |(a, b), p| (a.min(p.y), b.max(p.y)));
+        let past = if kind == ViewKind::Section('A') { 3.0 / v.scale - 3.0 } else { 0.0 };
+        assert!(pts.iter().all(|p| (p.x - 30.0).abs() < 1e-6) && (lo - want.0 + past).abs() < 1e-6 && (hi - want.1 - past).abs() < 1e-6, "{kind:?} {lo} {hi} {pts:?}");
+    }
     // saved and opened again, and wider: the dimensions read the new model
     h.apply(&mut doc, &Command::SetDrawings { drawings: vec![d.clone()] }).unwrap();
     let path = dir.join("drawn.construct");

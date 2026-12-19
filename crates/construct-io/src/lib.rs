@@ -594,7 +594,11 @@ pub fn explode_offsets(scene: &Scene, doc: Option<&Document>, factor: f64) -> BT
 fn drawing_at(engine: &mut Engine, scene: &Scene, spec: &construct_drawing::Spec, offsets: &BTreeMap<BodyId, glam::DVec3>) -> Result<construct_drawing::Page, String> {
     let mut views = drawing::views(engine, scene, spec, offsets, &mut drawing::Cache::new())?;
     views.extend(spec.details.iter().map(|d| construct_drawing::ViewData { kind: construct_drawing::ViewKind::Detail(d.name), curves: vec![], cut: vec![] }));
-    Ok(construct_drawing::sheet::compose(&views, spec)?.0)
+    let mut spec = spec.clone();
+    if spec.centres {
+        spec.rounds = drawing::rounds(&drawing::edges(engine, scene)?);
+    }
+    Ok(construct_drawing::sheet::compose(&views, &spec)?.0)
 }
 
 /// A drawing with a parts list and item balloons from the document's bill of materials.

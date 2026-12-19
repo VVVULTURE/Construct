@@ -118,6 +118,7 @@ fn settings(to: &mut Spec, from: &Spec) {
     to.projection = from.projection;
     to.scale = from.scale;
     to.show_hidden = from.show_hidden;
+    to.centres = from.centres;
     to.dimensions = from.dimensions;
     to.drawn_by = from.drawn_by.clone();
     to.company = from.company.clone();

@@ -1114,6 +1114,8 @@ impl App {
             }
         });
         ui.checkbox(&mut s.show_hidden, "Hidden lines");
+        let r = ui.checkbox(&mut s.centres, "Centre lines").on_hover_text("along the axes of holes and round parts, with a cross where they are seen end on");
+        marks.push(("sheet-centres".into(), r.rect));
         ui.checkbox(&mut s.dimensions, "Overall sizes on each view");
         ui.checkbox(&mut d.parts_list, "Parts list and balloons");
         let mut apart = s.explode != 0.0;

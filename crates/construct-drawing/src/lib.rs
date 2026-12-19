@@ -153,6 +153,12 @@ pub struct Spec {
     /// Most decimal places in a dimension.
     #[serde(default = "three")]
     pub decimals: u8,
+    /// Centre lines through round features, and marks at the centres of those seen end on.
+    #[serde(default)]
+    pub centres: bool,
+    /// The round features, worked out from the model each time.
+    #[serde(skip)]
+    pub rounds: Vec<sheet::Round>,
 }
 
 fn mm() -> String {
@@ -310,6 +316,8 @@ impl Default for Spec {
             omit: Vec::new(),
             unit: mm(),
             decimals: 3,
+            centres: true,
+            rounds: Vec::new(),
         }
     }
 }
@@ -322,6 +330,8 @@ pub enum Pen {
     Hidden,
     /// Dimensions, leaders, hatching, 0.25 mm.
     Thin,
+    /// Centre lines, 0.25 mm; their dashes are drawn one by one.
+    Centre,
     /// Sheet border and title block, 0.7 mm.
     Frame,
 }
@@ -330,7 +340,7 @@ impl Pen {
     pub fn width(self) -> f64 {
         match self {
             Pen::Visible => 0.5,
-            Pen::Hidden | Pen::Thin => 0.25,
+            Pen::Hidden | Pen::Thin | Pen::Centre => 0.25,
             Pen::Frame => 0.7,
         }
     }
@@ -339,6 +349,7 @@ impl Pen {
             Pen::Visible => "VISIBLE",
             Pen::Hidden => "HIDDEN",
             Pen::Thin => "DIMENSION",
+            Pen::Centre => "CENTER",
             Pen::Frame => "FRAME",
         }
     }
@@ -779,7 +790,7 @@ pub fn to_svg(page: &Page) -> String {
     o
 }
 
-/// AutoCAD R12 ASCII DXF, mm, layers VISIBLE / HIDDEN (dashed) / DIMENSION / FRAME.
+/// AutoCAD R12 ASCII DXF, mm, layers VISIBLE / HIDDEN (dashed) / CENTER / DIMENSION / FRAME.
 pub fn to_dxf(page: &Page) -> String {
     let mut o = String::new();
     let mut g = |code: i32, v: &str| {
@@ -820,8 +831,8 @@ pub fn to_dxf(page: &Page) -> String {
     g(0, "ENDTAB");
     g(0, "TABLE");
     g(2, "LAYER");
-    g(70, "4");
-    for (name, lt, col) in [("VISIBLE", "CONTINUOUS", "7"), ("HIDDEN", "DASHED", "8"), ("DIMENSION", "CONTINUOUS", "3"), ("FRAME", "CONTINUOUS", "7")] {
+    g(70, "5");
+    for (name, lt, col) in [("CENTER", "CONTINUOUS", "1"), ("VISIBLE", "CONTINUOUS", "7"), ("HIDDEN", "DASHED", "8"), ("DIMENSION", "CONTINUOUS", "3"), ("FRAME", "CONTINUOUS", "7")] {
         g(0, "LAYER");
         g(2, name);
         g(70, "0");

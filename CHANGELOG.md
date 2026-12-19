@@ -16,6 +16,7 @@ Every push to `main` publishes a GitHub Release, versioned `<crate version>.<bui
 * Sheet metal rules: Sheet Metal → Rule sets the thickness, bend radius and K-factor for the design. Fields left blank in Flange, Edge Flange, Bend and Unfold follow it; save your own rules for other designs.
 * Replace Face (Design, MODIFY): put a flat face on another surface or on the level of another face; the sides follow.
 * Split Body cuts with more than planes: pick a surface, another solid, or a face of another body (round faces go on past their ends).
+* Drawings: centre lines through holes and round parts, with a cross where they are seen end on. New sheets have them; switch them on for older ones.
 * Drawings: Chain, Baseline and Ordinate dimensions. Place the first, then click point after point.
 * Milling: a setup sheet to take to the machine (stock, zero, cutter, steps with times, a plan of the paths), from the Milling panel or `construct mill --sheet`.
 * Fixed: the Milling button on the toolbar now opens the milling page instead of the 3D printing one.

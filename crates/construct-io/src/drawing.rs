@@ -116,6 +116,13 @@ pub(crate) fn parts(scene: &Scene, doc: &Document, offsets: &BTreeMap<BodyId, DV
 pub fn draw(engine: &mut Engine, scene: &Scene, doc: &Document, d: &Drawing, cache: &mut Cache) -> Result<Drawn, String> {
     let offsets = if d.spec.explode != 0.0 { explode_offsets(scene, Some(doc), d.spec.explode) } else { BTreeMap::new() };
     let views = views(engine, scene, &d.spec, &offsets, cache)?;
+    let edges = edges(engine, scene)?;
+    let (parts, balloons) = if d.parts_list { parts(scene, doc, &offsets) } else { Default::default() };
+    Ok(Drawn { views, edges, parts, balloons })
+}
+
+/// The named edges of the visible solids.
+pub(crate) fn edges(engine: &mut Engine, scene: &Scene) -> Result<Vec<DrawEdge>, String> {
     let mut edges = Vec::new();
     for b in scene.bodies.iter().filter(|b| b.visible) {
         let SceneBodyKind::Solid { h, .. } = b.kind else { continue };
@@ -127,8 +134,33 @@ pub fn draw(engine: &mut Engine, scene: &Scene, doc: &Document, d: &Drawing, cac
             edges.push(DrawEdge { body: b.id, name: name.clone(), info, line: line.iter().map(|p| DVec3::from(p.map(|v| v as f64))).collect() });
         }
     }
-    let (parts, balloons) = if d.parts_list { parts(scene, doc, &offsets) } else { Default::default() };
-    Ok(Drawn { views, edges, parts, balloons })
+    Ok(edges)
+}
+
+/// The round features: whole circles, gathered by the axis they share. Arcs, such as rounded
+/// corners, are left out.
+pub(crate) fn rounds(edges: &[DrawEdge]) -> Vec<sheet::Round> {
+    // each circle once, with how much of it there is
+    let mut rims: Vec<(BodyId, DVec3, DVec3, f64, f64)> = Vec::new();
+    for e in edges {
+        let Some((c, n, r)) = e.info.circle else { continue };
+        match rims.iter_mut().find(|x| x.0 == e.body && x.1.distance(c) < 1e-6 && (x.3 - r).abs() < 1e-6 && x.2.cross(n).length() < 1e-6) {
+            Some(x) => x.4 += e.info.length,
+            None => rims.push((e.body, c, n.normalize(), r, e.info.length)),
+        }
+    }
+    let mut out: Vec<sheet::Round> = Vec::new();
+    for (_, c, n, r, l) in rims {
+        if l < std::f64::consts::TAU * r * (1.0 - 1e-6) {
+            continue;
+        }
+        let on = c - n * c.dot(n);
+        match out.iter_mut().find(|x| x.dir.cross(n).length() < 1e-6 && x.on.distance(on) < 1e-6) {
+            Some(x) => x.rims.push((c.dot(x.dir), r)),
+            None => out.push(sheet::Round { on, dir: n, rims: vec![(c.dot(n), r)] }),
+        }
+    }
+    out
 }
 
 impl Drawn {
@@ -227,6 +259,9 @@ impl Drawn {
         let mut spec = d.spec.clone();
         spec.parts = self.parts.clone();
         spec.balloons = self.balloons.clone();
+        if spec.centres {
+            spec.rounds = rounds(&self.edges);
+        }
         let mut faults = Vec::new();
         for (i, x) in d.dims.iter().enumerate() {
             match self.resolve(&spec, i, x) {

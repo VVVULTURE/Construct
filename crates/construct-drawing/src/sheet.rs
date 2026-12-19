@@ -108,6 +108,89 @@ pub enum Part {
     Mark(usize),
 }
 
+/// Round features about one axis, such as a hole with its countersink, or a stepped shaft.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Round {
+    /// The point of the axis nearest the origin, and its direction.
+    pub on: DVec3,
+    pub dir: DVec3,
+    /// Each whole circle about it: how far along, and its radius.
+    pub rims: Vec<(f64, f64)>,
+}
+
+/// How far centre lines run past what they belong to, in sheet mm.
+const PAST: f64 = 3.0;
+
+/// The centre lines of a view, in its own coordinates: a cross where a round feature is seen
+/// end on, a line along its axis where it is seen from the side. Only for those that a line
+/// on show belongs to, so nothing is marked that the view hides or cuts away.
+fn centre_lines(rounds: &[Round], ax: &Axes, shown: &[&ViewCurve], scale: f64) -> Vec<[DVec2; 2]> {
+    let past = PAST / scale;
+    let is = |d: f64, r: f64| (d - r).abs() < 1e-4 * r.max(1.0);
+    let mut out: Vec<[DVec2; 2]> = Vec::new();
+    let mut add = |mut a: DVec2, mut b: DVec2| {
+        // lines that lie on one another become one
+        let d = (b - a).normalize();
+        while let Some(i) = out.iter().position(|[p, q]| {
+            let (p, q) = (*p - a, *q - a);
+            let on = p.perp_dot(d).abs() < 1e-6 && q.perp_dot(d).abs() < 1e-6;
+            on && p.dot(d).min(q.dot(d)) <= (b - a).length() && p.dot(d).max(q.dot(d)) >= 0.0
+        }) {
+            let [p, q] = out.swap_remove(i);
+            let ts = [0.0, (b - a).length(), (p - a).dot(d), (q - a).dot(d)];
+            (a, b) = (a + d * ts.iter().copied().fold(f64::MAX, f64::min), a + d * ts.iter().copied().fold(f64::MIN, f64::max));
+        }
+        out.push([a, b]);
+    };
+    for r in rounds {
+        let at = ax.project(r.on);
+        let along = ax.eye.dot(r.dir).abs();
+        if along > 1.0 - 1e-9 {
+            let seen = |rad: f64| shown.iter().any(|c| c.points.iter().filter(|p| is(p.distance(at), rad)).count() > 2);
+            let big = r.rims.iter().map(|x| x.1).filter(|rad| seen(*rad)).fold(0.0, f64::max);
+            if big > 0.0 {
+                for d in [DVec2::X, DVec2::Y] {
+                    add(at - d * (big + past), at + d * (big + past));
+                }
+            }
+        } else if along < 1e-9 {
+            let d = ax.project(r.dir);
+            let (lo, hi) = r.rims.iter().fold((f64::MAX, f64::MIN), |(a, b), x| (a.min(x.0), b.max(x.0)));
+            // a wall that runs along it: a rim seen edge on lies in the outline of what it is in,
+            // and is no sign that the rest shows
+            let t = |p: &DVec2| (*p - at).dot(d);
+            let on = |p: &DVec2| t(p) > lo - 1e-6 && t(p) < hi + 1e-6 && r.rims.iter().any(|x| is((*p - at).perp_dot(d).abs(), x.1));
+            let wall = |w: &[DVec2]| (t(&w[0]) - t(&w[1])).abs() > 1e-6 && (on(&w[0]) || on(&w[1]));
+            if hi - lo > 1e-6 && shown.iter().any(|c| c.points.windows(2).any(wall)) {
+                add(at + d * (lo - past), at + d * (hi + past));
+            }
+        }
+    }
+    out
+}
+
+/// A line of long and short dashes, the same from its middle both ways, with a dash at each end.
+fn chain(a: DVec2, b: DVec2) -> Vec<[DVec2; 2]> {
+    let half = a.distance(b) / 2.0;
+    if half < 4.0 {
+        return vec![[a, b]];
+    }
+    let (m, d) = ((a + b) / 2.0, (b - a).normalize());
+    let mut out = vec![[m - d, m + d]];
+    let (mut t, mut long) = (1.0, true);
+    while t < half {
+        let s = t + 1.0;
+        t = s + if long { 8.0 } else { 2.0 };
+        // no gap or crumb at the very end
+        if half - t < 2.0 {
+            t = half;
+        }
+        out.extend([[m + d * s, m + d * t], [m - d * s, m - d * t]]);
+        long = !long;
+    }
+    out
+}
+
 /// A symbol or note, with what it points at.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Mark {
@@ -644,6 +727,18 @@ pub fn compose(views: &[ViewData], spec: &Spec) -> Result<(Page, Vec<(Part, Stri
                 draw(&h, Pen::Thin);
             }
         }
+        if spec.centres && base != ViewKind::Iso {
+            let shown: Vec<&ViewCurve> = data.curves.iter().filter(|c| !c.hidden || (spec.show_hidden && !matches!(base, ViewKind::Section(_)))).collect();
+            for [a, b] in centre_lines(&spec.rounds, &axes(spec, base)?, &shown, v.scale) {
+                let runs = match round {
+                    Some(d) => clip(&[a, b], DVec2::from(d.at), d.radius),
+                    None => vec![vec![a, b]],
+                };
+                for r in runs.iter().filter(|r| r.len() > 1) {
+                    items.extend(chain(v.to_sheet(r[0]), v.to_sheet(r[r.len() - 1])).into_iter().map(|w| line(w.to_vec(), Pen::Centre)));
+                }
+            }
+        }
         if round.is_some() {
             items.push(line(circle(v.centre(), v.size.x / 2.0, 0.0, std::f64::consts::TAU, 72), Pen::Thin));
         }
@@ -744,6 +839,48 @@ mod tests {
     }
     fn texts(p: &Page) -> Vec<&str> {
         p.items.iter().filter_map(|i| if let Item::Text { text, .. } = i { Some(text.as_str()) } else { None }).collect()
+    }
+
+    #[test]
+    fn centre_lines_mark_what_is_on_show() {
+        // a Ø10 hole down through (30, 20) with a Ø16 counterbore from z 15 to 20
+        let hole = Round { on: DVec3::new(30.0, 20.0, 0.0), dir: DVec3::Z, rims: vec![(0.0, 5.0), (15.0, 5.0), (15.0, 8.0), (20.0, 8.0)] };
+        let rim = |r: f64| ViewCurve { points: circle(DVec2::new(30.0, 20.0), r, 0.0, std::f64::consts::TAU, 24), hidden: false };
+        let (bore, sink) = (rim(5.0), rim(8.0));
+        let sorted = |mut v: Vec<[DVec2; 2]>| {
+            v.iter_mut().for_each(|w| w.sort_by(|a, b| (a.x, a.y).partial_cmp(&(b.x, b.y)).unwrap()));
+            v.sort_by(|a, b| (a[0].x, a[0].y).partial_cmp(&(b[0].x, b[0].y)).unwrap());
+            v
+        };
+        let same = |v: Vec<[DVec2; 2]>, w: &[[f64; 4]]| {
+            let v = sorted(v);
+            assert!(v.len() == w.len() && v.iter().zip(w).all(|(a, b)| a[0].distance(DVec2::new(b[0], b[1])) < 1e-9 && a[1].distance(DVec2::new(b[2], b[3])) < 1e-9), "{v:?} {w:?}");
+        };
+        let top = base_axes(ViewKind::Top);
+        let one = std::slice::from_ref(&hole);
+        // at half size 3 mm on the sheet is 6 in the view; the largest circle on show counts
+        same(centre_lines(one, &top, &[&bore, &sink], 0.5), &[[16.0, 20.0, 44.0, 20.0], [30.0, 6.0, 30.0, 34.0]]);
+        same(centre_lines(one, &top, &[&bore], 1.0), &[[22.0, 20.0, 38.0, 20.0], [30.0, 12.0, 30.0, 28.0]]);
+        same(centre_lines(one, &top, &[&curve(&[(0.0, 0.0), (60.0, 0.0)])], 1.0), &[]);
+        // from the front: the length of the axis when either wall is on show
+        let front = base_axes(ViewKind::Front);
+        let wall = curve(&[(25.0, 0.0), (25.0, 15.0)]);
+        same(centre_lines(one, &front, &[&wall], 1.0), &[[30.0, -3.0, 30.0, 23.0]]);
+        same(centre_lines(one, &front, &[&curve(&[(0.0, 0.0), (0.0, 20.0)])], 1.0), &[]);
+        // its rim seen edge on is not enough
+        same(centre_lines(one, &front, &[&curve(&[(22.0, 20.0), (30.0, 20.0), (38.0, 20.0)])], 1.0), &[]);
+        // another hole right behind it adds no second line, and askew there is none
+        let behind = Round { on: DVec3::new(30.0, 35.0, 0.0), rims: vec![(0.0, 5.0), (20.0, 5.0)], ..hole.clone() };
+        same(centre_lines(&[hole.clone(), behind], &front, &[&wall], 1.0), &[[30.0, -3.0, 30.0, 23.0]]);
+        same(centre_lines(one, &base_axes(ViewKind::Iso), &[&bore, &wall], 1.0), &[]);
+        // dashes cover the line from end to end, with gaps of 1 and nothing left over
+        for l in [3.0, 8.0, 11.0, 19.9, 20.0, 47.3, 300.0] {
+            let mut c = chain(DVec2::ZERO, DVec2::new(l, 0.0));
+            c.iter_mut().for_each(|w| w.sort_by(|a, b| a.x.total_cmp(&b.x)));
+            c.sort_by(|a, b| a[0].x.total_cmp(&b[0].x));
+            assert!(c[0][0].x.abs() < 1e-9 && (c[c.len() - 1][1].x - l).abs() < 1e-9, "{l} {c:?}");
+            assert!(c.iter().all(|w| w[1].x - w[0].x > 0.99) && c.windows(2).all(|w| (w[1][0].x - w[0][1].x - 1.0).abs() < 1e-9), "{l} {c:?}");
+        }
     }
 
     #[test]
