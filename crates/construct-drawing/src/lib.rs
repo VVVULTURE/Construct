@@ -938,7 +938,7 @@ pub fn to_dxf(page: &Page) -> String {
                 g(30, "0.0");
                 g(40, &format!("{height}"));
                 // R12 writes these three as codes
-                g(1, &text.replace(['\n', '\r'], " ").replace('Ø', "%%c").replace('°', "%%d").replace('±', "%%p"));
+                g(1, &text.replace(['\n', '\r'], " ").replace('Ø', "%%c").replace('°', "%%d").replace('±', "%%p").replace('×', "x"));
                 let h = match anchor {
                     Anchor::Start => 0,
                     Anchor::Middle => 1,

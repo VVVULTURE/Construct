@@ -20,6 +20,11 @@ enum SheetTool {
     Section,
     /// A view square to a line, usually a slanted edge.
     Auxiliary,
+    /// The length along an arc.
+    Arc,
+    Chamfer,
+    /// A radius whose centre is far off.
+    Jogged,
     Detail,
     Note,
     Frame,
@@ -36,6 +41,9 @@ impl SheetTool {
             "draw_ordinate" => SheetTool::Ordinate,
             "draw_section" => SheetTool::Section,
             "draw_aux" => SheetTool::Auxiliary,
+            "draw_arc" => SheetTool::Arc,
+            "draw_chamfer" => SheetTool::Chamfer,
+            "draw_jog" => SheetTool::Jogged,
             "draw_detail" => SheetTool::Detail,
             "draw_note" => SheetTool::Note,
             "draw_frame" => SheetTool::Frame,
@@ -54,7 +62,7 @@ impl SheetTool {
             SheetTool::Datum => AnnotationKind::Datum { letter: next_datum(d).to_string() },
             SheetTool::Texture => AnnotationKind::SurfaceTexture { roughness: "Ra 3.2".into(), removal: Removal::Required },
             SheetTool::Weld => AnnotationKind::Weld { kind: WeldKind::Fillet, size: "3".into(), arrow_side: true, other_side: false, all_around: false },
-            SheetTool::Dim | SheetTool::Chain | SheetTool::Baseline | SheetTool::Ordinate | SheetTool::Section | SheetTool::Auxiliary | SheetTool::Detail => return None,
+            SheetTool::Dim | SheetTool::Arc | SheetTool::Chamfer | SheetTool::Jogged | SheetTool::Chain | SheetTool::Baseline | SheetTool::Ordinate | SheetTool::Section | SheetTool::Auxiliary | SheetTool::Detail => return None,
         })
     }
 }
@@ -195,8 +203,12 @@ fn needs(d: &Drawing) -> Drawing {
 
 /// The dimension two or fewer picks make with the pointer at `cursor` (sheet mm), its offset
 /// not yet set.
-fn measure(drawn: &Drawn, d: &Drawing, v: &Placed, picks: &[Pick], cursor: DVec2) -> Option<DrawingDim> {
+fn measure(drawn: &Drawn, d: &Drawing, v: &Placed, tool: SheetTool, picks: &[Pick], cursor: DVec2) -> Option<DrawingDim> {
     let kind = match picks {
+        [Pick::Edge(_, e)] if tool == SheetTool::Arc => DimKind::Arc { edge: e.clone() },
+        [Pick::Edge(_, e)] if tool == SheetTool::Jogged => DimKind::Round { edge: e.clone(), diameter: false, jog: true },
+        [Pick::Edge(_, e), Pick::Edge(_, base)] if tool == SheetTool::Chamfer => DimKind::Chamfer { edge: e.clone(), base: base.clone() },
+        _ if matches!(tool, SheetTool::Arc | SheetTool::Jogged | SheetTool::Chamfer) => return None,
         [Pick::Point(a, pa), Pick::Point(b, pb)] => {
             let (low, high) = (pa.min(*pb), pa.max(*pb));
             let out = (low - cursor).max(cursor - high);
@@ -215,7 +227,7 @@ fn measure(drawn: &Drawn, d: &Drawing, v: &Placed, picks: &[Pick], cursor: DVec2
             let e = &drawn.edges[*i];
             match e.info.circle {
                 // a whole circle or more than half of one by its diameter, an arc by its radius
-                Some((_, _, r)) => DimKind::Round { edge: e.to_ref(), diameter: drawn.round_length(e) > std::f64::consts::PI * r * 1.001 },
+                Some((_, _, r)) => DimKind::Round { edge: e.to_ref(), diameter: drawn.round_length(e) > std::f64::consts::PI * r * 1.001, jog: false },
                 None => DimKind::Linear { a: drawn.end_ref(*i, false), b: drawn.end_ref(*i, true), dir: DimDir::Aligned },
             }
         }
@@ -304,7 +316,7 @@ fn placed_at(drawn: &Drawn, d: &Drawing, v: &Placed, mut x: DrawingDim, cursor: 
 /// level with the pointer.
 fn run_start(drawn: &Drawn, d: &Drawing, v: &Placed, tool: SheetTool, picks: &[Pick], cursor: DVec2) -> Option<Vec<DrawingDim>> {
     let [Pick::Point(_, pa), Pick::Point(_, pb)] = picks else { return None };
-    let mut x = measure(drawn, d, v, picks, cursor)?;
+    let mut x = measure(drawn, d, v, SheetTool::Dim, picks, cursor)?;
     let DimKind::Linear { a, b, dir } = &mut x.kind else { return None };
     if *dir == DimDir::Aligned {
         let w = (*pb - *pa).abs();
@@ -646,7 +658,7 @@ impl App {
             let view = self.sheet.view.and_then(|k| page.views.iter().find(|v| v.kind == k).copied());
             let click = resp.clicked_by(egui::PointerButton::Primary);
             match self.sheet.tool {
-                Some(SheetTool::Dim) => {
+                Some(tool @ (SheetTool::Dim | SheetTool::Arc | SheetTool::Chamfer | SheetTool::Jogged)) => {
                     let v = view.or(over(c));
                     let iso = |k: ViewKind| k == ViewKind::Iso || matches!(k, ViewKind::Detail(n) if d.spec.details.iter().any(|x| x.name == n && x.of == ViewKind::Iso));
                     let second = matches!(&self.sheet.picks[..], [Pick::Point(..)]);
@@ -658,6 +670,13 @@ impl App {
                         (Pick::Edge(i, _), Some(Pick::Edge(j, _))) => i != j && drawn.edges[*i].straight(),
                         _ => false,
                     });
+                    // the special kinds take one sort of edge each
+                    let found = found.filter(|p| match (tool, p) {
+                        (SheetTool::Dim, _) => true,
+                        (SheetTool::Chamfer, Pick::Edge(i, _)) => drawn.edges[*i].straight(),
+                        (_, Pick::Edge(i, _)) => drawn.edges[*i].info.circle.is_some() && (tool == SheetTool::Jogged || drawn.arc_ends(&drawn.edges[*i]).is_some()),
+                        _ => false,
+                    });
                     if let (Some(p), Some(v)) = (&found, v) {
                         self.sheet_pick(&painter, drawn, &d, &v, p, orange);
                     }
@@ -666,7 +685,7 @@ impl App {
                             self.sheet_pick(&painter, drawn, &d, &v, p, blue);
                         }
                     }
-                    let ready = v.filter(|_| found.is_none()).and_then(|v| Some((v, measure(drawn, &d, &v, &self.sheet.picks, c)?)));
+                    let ready = v.filter(|_| found.is_none()).and_then(|v| Some((v, measure(drawn, &d, &v, tool, &self.sheet.picks, c)?)));
                     let shown = ready.map(|(v, x)| placed_at(drawn, &d, &v, x, c));
                     match &shown {
                         Some(Ok((_, items))) => self.sheet_items(&painter, items, blue),
@@ -692,6 +711,12 @@ impl App {
                     }
                     status = status.or(Some(
                         match self.sheet.picks.len() {
+                            0 if tool == SheetTool::Arc => "Arc length: click an arc",
+                            0 if tool == SheetTool::Chamfer => "Chamfer: click the slanted edge",
+                            1 if tool == SheetTool::Chamfer => "Click the straight edge beside it, which the size and angle are measured from",
+                            0 if tool == SheetTool::Jogged => "Jogged radius: click an arc or circle",
+                            1 if tool == SheetTool::Jogged => "Click where the text goes, inside the arc",
+                            1 if tool == SheetTool::Arc => "Click where the dimension goes",
                             0 => "Dimension: click an edge, a corner or the centre of a circle",
                             1 if second => "Click the second point",
                             1 => "Click where the dimension goes, or a second edge for a distance or angle",
@@ -1133,6 +1158,180 @@ impl App {
             }
             None => {}
         }
+        // what is selected first, where it is seen without scrolling
+        if let Some(Part::Mark(i)) = self.sheet.sel.filter(|p| matches!(p, Part::Mark(i) if *i < d.notes.len())) {
+            ui.separator();
+            ui.label(RichText::new("SELECTED SYMBOL").small().weak());
+            let focus = std::mem::take(&mut self.sheet.focus);
+            let first = |marks: &mut Vec<(String, egui::Rect)>, r: egui::Response| {
+                marks.push(("sheet-symbol".into(), r.rect));
+                if focus {
+                    r.request_focus();
+                }
+            };
+            let row = |ui: &mut egui::Ui, l: &str, add: &mut dyn FnMut(&mut egui::Ui)| {
+                // wrapped: a row wider than the panel would widen it and shift the sheet
+                ui.horizontal_wrapped(|ui| {
+                    ui.add_sized([70.0, 18.0], egui::Label::new(l));
+                    add(ui);
+                });
+            };
+            match &mut d.notes[i].kind {
+                AnnotationKind::Note { text } => {
+                    let r = ui.add(egui::TextEdit::multiline(text).desired_rows(3).desired_width(200.0));
+                    first(&mut marks, r);
+                }
+                AnnotationKind::FeatureControl { characteristic, tolerance, diameter, condition, datums } => {
+                    row(ui, "Controls", &mut |ui| {
+                        let name = SHAPES.iter().find(|x| x.0 == *characteristic).map_or("", |x| x.1);
+                        egui::ComboBox::from_id_salt("frame-kind").selected_text(name).show_ui(ui, |ui| {
+                            for (k, l) in SHAPES {
+                                ui.selectable_value(characteristic, k, l);
+                            }
+                        });
+                    });
+                    row(ui, "Tolerance", &mut |ui| {
+                        ui.checkbox(diameter, "Ø").on_hover_text("a round zone");
+                        let r = ui.add(egui::TextEdit::singleline(tolerance).desired_width(60.0));
+                        first(&mut marks, r);
+                    });
+                    row(ui, "Condition", &mut |ui| {
+                        ui.selectable_value(condition, None, "None");
+                        ui.selectable_value(condition, Some(MaterialCondition::Mmc), "MMC").on_hover_text("at maximum material");
+                        ui.selectable_value(condition, Some(MaterialCondition::Lmc), "LMC").on_hover_text("at least material");
+                    });
+                    row(ui, "Datums", &mut |ui| {
+                        let mut three: [String; 3] = std::array::from_fn(|k| datums.get(k).cloned().unwrap_or_default());
+                        let mut changed = false;
+                        for (k, t) in three.iter_mut().enumerate() {
+                            let r = ui.add(egui::TextEdit::singleline(t).desired_width(24.0));
+                            marks.push((format!("sheet-datum{k}"), r.rect));
+                            changed |= r.changed();
+                        }
+                        if changed {
+                            *datums = three.into_iter().map(|t| t.trim().to_string()).filter(|t| !t.is_empty()).collect();
+                        }
+                    });
+                }
+                AnnotationKind::Datum { letter } => row(ui, "Letter", &mut |ui| {
+                    let r = ui.add(egui::TextEdit::singleline(letter).desired_width(30.0));
+                    first(&mut marks, r);
+                }),
+                AnnotationKind::SurfaceTexture { roughness, removal } => {
+                    row(ui, "Roughness", &mut |ui| {
+                        let r = ui.add(egui::TextEdit::singleline(roughness).desired_width(80.0));
+                        first(&mut marks, r);
+                    });
+                    row(ui, "Machining", &mut |ui| {
+                        for (k, l) in [(Removal::Any, "Any"), (Removal::Required, "Required"), (Removal::Prohibited, "Not allowed")] {
+                            ui.selectable_value(removal, k, l);
+                        }
+                    });
+                }
+                AnnotationKind::Weld { kind, size, arrow_side, other_side, all_around } => {
+                    row(ui, "Weld", &mut |ui| {
+                        let names = [(WeldKind::Fillet, "Fillet"), (WeldKind::SquareGroove, "Square groove"), (WeldKind::VGroove, "V groove"), (WeldKind::BevelGroove, "Bevel groove")];
+                        egui::ComboBox::from_id_salt("weld-kind").selected_text(names.iter().find(|n| n.0 == *kind).map_or("", |n| n.1)).show_ui(ui, |ui| {
+                            for (k, l) in names {
+                                ui.selectable_value(kind, k, l);
+                            }
+                        });
+                    });
+                    row(ui, "Size", &mut |ui| {
+                        let r = ui.add(egui::TextEdit::singleline(size).desired_width(60.0));
+                        first(&mut marks, r);
+                    });
+                    ui.horizontal_wrapped(|ui| {
+                        ui.checkbox(arrow_side, "Arrow side");
+                        ui.checkbox(other_side, "Other side");
+                        ui.checkbox(all_around, "All round");
+                    });
+                }
+            }
+            if ui.button("Delete symbol").clicked() {
+                d.notes.remove(i);
+                self.sheet.sel = None;
+            }
+        }
+
+        if let Some(Part::Dim(i)) = self.sheet.sel.filter(|p| matches!(p, Part::Dim(i) if *i < d.dims.len())) {
+            ui.separator();
+            ui.label(RichText::new("SELECTED DIMENSION").small().weak());
+            let x = &mut d.dims[i];
+            match &mut x.kind {
+                DimKind::Linear { dir, .. } => {
+                    ui.horizontal(|ui| {
+                        for (k, l) in [(DimDir::Horizontal, "Across"), (DimDir::Vertical, "Up"), (DimDir::Aligned, "Straight")] {
+                            ui.selectable_value(dir, k, l);
+                        }
+                    });
+                }
+                DimKind::Round { edge, .. } | DimKind::Arc { edge } => {
+                    let round = |diameter, jog| DimKind::Round { edge: edge.clone(), diameter, jog };
+                    let arc = self.sheet.drawn.as_ref().is_some_and(|w| w.find(edge).is_some_and(|e| w.arc_ends(e).is_some()));
+                    let mut kinds = vec![("Diameter", round(true, false)), ("Radius", round(false, false)), ("Jogged", round(false, true))];
+                    if arc {
+                        kinds.push(("Arc length", DimKind::Arc { edge: edge.clone() }));
+                    }
+                    let fit = matches!(x.tolerance, Some(construct_drawing::Tolerance::Fit { .. }));
+                    ui.horizontal_wrapped(|ui| {
+                        for (l, k) in kinds {
+                            let r = ui.selectable_label(x.kind == k, l);
+                            marks.push((format!("dim-{}", l.to_lowercase().replace(' ', "-")), r.rect));
+                            if r.clicked() && x.kind != k {
+                                // a fit is for diameters only
+                                if fit && l != "Diameter" {
+                                    x.tolerance = None;
+                                }
+                                x.kind = k;
+                            }
+                        }
+                    });
+                }
+                _ => {}
+            }
+            ui.horizontal(|ui| {
+                ui.label("Before");
+                marks.push(("sheet-before".into(), ui.add(egui::TextEdit::singleline(&mut x.prefix).desired_width(60.0).hint_text("2x ")).rect));
+                ui.label("After");
+                marks.push(("sheet-after".into(), ui.add(egui::TextEdit::singleline(&mut x.suffix).desired_width(70.0).hint_text(" THRU")).rect));
+            });
+            tolerance_ui(ui, x, &d.spec.unit, &mut marks);
+            if ui.button("Delete dimension").clicked() {
+                d.dims.remove(i);
+                self.sheet.sel = None;
+            }
+        }
+        let faults = match &self.sheet.page {
+            Some((p, _, Ok((_, f)))) if *p == before => f.clone(),
+            _ => vec![],
+        };
+        if !faults.is_empty() {
+            ui.separator();
+            ui.colored_label(Color32::from_rgb(240, 200, 90), "Left off the sheet:");
+            for (what, why) in &faults {
+                let (n, i) = match what {
+                    Part::Dim(i) => ("Dimension", i),
+                    Part::Mark(i) => ("Symbol", i),
+                };
+                ui.label(format!("• {n} {}: {why}", i + 1));
+            }
+            let r = ui.button("Delete these");
+            marks.push(("sheet-faults".into(), r.rect));
+            if r.clicked() {
+                let mut i = 0;
+                d.dims.retain(|_| {
+                    i += 1;
+                    !faults.iter().any(|f| f.0 == Part::Dim(i - 1))
+                });
+                let mut i = 0;
+                d.notes.retain(|_| {
+                    i += 1;
+                    !faults.iter().any(|f| f.0 == Part::Mark(i - 1))
+                });
+                self.sheet.sel = None;
+            }
+        }
         ui.separator();
         let mut tool = None;
         ui.label(RichText::new("ADD TO THE SHEET").small().weak());
@@ -1147,6 +1346,9 @@ impl App {
                 ("draw_chain", SheetTool::Chain, "Chain", "dimensions end to end in one line"),
                 ("draw_baseline", SheetTool::Baseline, "Baseline", "dimensions stacked up, all from the same point"),
                 ("draw_ordinate", SheetTool::Ordinate, "Ordinate", "distances from one point, written at each point without arrows"),
+                ("draw_arc", SheetTool::Arc, "Arc length", "the length along an arc"),
+                ("draw_chamfer", SheetTool::Chamfer, "Chamfer", "click the slanted edge, then the straight edge beside it: 2 × 45°"),
+                ("draw_jog", SheetTool::Jogged, "Jogged", "a radius with a broken line, for a centre far off"),
                 ("draw_section", SheetTool::Section, "Section", "draw a line across the front, top or right view to see the inside"),
                 ("draw_aux", SheetTool::Auxiliary, "Auxiliary", "click the two ends of a slanted edge to see that side square on, at its true size"),
                 ("draw_detail", SheetTool::Detail, "Detail", "circle a small part to draw it larger"),
@@ -1279,13 +1481,16 @@ impl App {
             }
         });
         let mut logo_error = None;
+        let scripted = self.shot.is_some();
         let head = egui::CollapsingHeader::new("Logo and more rows").id_salt("sheet-rows").show(ui, |ui| {
             ui.horizontal(|ui| {
                 let r = ui.button(if s.logo.is_some() { "Change logo…" } else { "Logo…" }).on_hover_text("a PNG picture at the top of the title block; a DXF is written without it");
                 marks.push(("sheet-logo".into(), r.rect));
                 if r.clicked() {
                     // CONSTRUCT_LOGO stands in for the file window in scripted runs
-                    let file = std::env::var_os("CONSTRUCT_LOGO").map(std::path::PathBuf::from).or_else(|| rfd::FileDialog::new().set_title("Logo").add_filter("PNG picture", &["png"]).pick_file());
+                    let file = std::env::var_os("CONSTRUCT_LOGO").map(std::path::PathBuf::from);
+                    // which never open one, as nobody is there to close it
+                    let file = file.or_else(|| if scripted { None } else { rfd::FileDialog::new().set_title("Logo").add_filter("PNG picture", &["png"]).pick_file() });
                     if let Some(p) = file {
                         match std::fs::read(&p).map_err(|e| e.to_string()).and_then(|b| construct_drawing::Logo::from_png(&b)) {
                             Ok(l) => s.logo = Some(l),
@@ -1371,163 +1576,6 @@ impl App {
         });
         marks.push(("sheet-revisions".into(), head.header_response.rect));
 
-        if let Some(Part::Mark(i)) = self.sheet.sel.filter(|p| matches!(p, Part::Mark(i) if *i < d.notes.len())) {
-            ui.separator();
-            ui.label(RichText::new("SELECTED SYMBOL").small().weak());
-            let focus = std::mem::take(&mut self.sheet.focus);
-            let first = |marks: &mut Vec<(String, egui::Rect)>, r: egui::Response| {
-                marks.push(("sheet-symbol".into(), r.rect));
-                if focus {
-                    r.request_focus();
-                }
-            };
-            let row = |ui: &mut egui::Ui, l: &str, add: &mut dyn FnMut(&mut egui::Ui)| {
-                // wrapped: a row wider than the panel would widen it and shift the sheet
-                ui.horizontal_wrapped(|ui| {
-                    ui.add_sized([70.0, 18.0], egui::Label::new(l));
-                    add(ui);
-                });
-            };
-            match &mut d.notes[i].kind {
-                AnnotationKind::Note { text } => {
-                    let r = ui.add(egui::TextEdit::multiline(text).desired_rows(3).desired_width(200.0));
-                    first(&mut marks, r);
-                }
-                AnnotationKind::FeatureControl { characteristic, tolerance, diameter, condition, datums } => {
-                    row(ui, "Controls", &mut |ui| {
-                        let name = SHAPES.iter().find(|x| x.0 == *characteristic).map_or("", |x| x.1);
-                        egui::ComboBox::from_id_salt("frame-kind").selected_text(name).show_ui(ui, |ui| {
-                            for (k, l) in SHAPES {
-                                ui.selectable_value(characteristic, k, l);
-                            }
-                        });
-                    });
-                    row(ui, "Tolerance", &mut |ui| {
-                        ui.checkbox(diameter, "Ø").on_hover_text("a round zone");
-                        let r = ui.add(egui::TextEdit::singleline(tolerance).desired_width(60.0));
-                        first(&mut marks, r);
-                    });
-                    row(ui, "Condition", &mut |ui| {
-                        ui.selectable_value(condition, None, "None");
-                        ui.selectable_value(condition, Some(MaterialCondition::Mmc), "MMC").on_hover_text("at maximum material");
-                        ui.selectable_value(condition, Some(MaterialCondition::Lmc), "LMC").on_hover_text("at least material");
-                    });
-                    row(ui, "Datums", &mut |ui| {
-                        let mut three: [String; 3] = std::array::from_fn(|k| datums.get(k).cloned().unwrap_or_default());
-                        let mut changed = false;
-                        for (k, t) in three.iter_mut().enumerate() {
-                            let r = ui.add(egui::TextEdit::singleline(t).desired_width(24.0));
-                            marks.push((format!("sheet-datum{k}"), r.rect));
-                            changed |= r.changed();
-                        }
-                        if changed {
-                            *datums = three.into_iter().map(|t| t.trim().to_string()).filter(|t| !t.is_empty()).collect();
-                        }
-                    });
-                }
-                AnnotationKind::Datum { letter } => row(ui, "Letter", &mut |ui| {
-                    let r = ui.add(egui::TextEdit::singleline(letter).desired_width(30.0));
-                    first(&mut marks, r);
-                }),
-                AnnotationKind::SurfaceTexture { roughness, removal } => {
-                    row(ui, "Roughness", &mut |ui| {
-                        let r = ui.add(egui::TextEdit::singleline(roughness).desired_width(80.0));
-                        first(&mut marks, r);
-                    });
-                    row(ui, "Machining", &mut |ui| {
-                        for (k, l) in [(Removal::Any, "Any"), (Removal::Required, "Required"), (Removal::Prohibited, "Not allowed")] {
-                            ui.selectable_value(removal, k, l);
-                        }
-                    });
-                }
-                AnnotationKind::Weld { kind, size, arrow_side, other_side, all_around } => {
-                    row(ui, "Weld", &mut |ui| {
-                        let names = [(WeldKind::Fillet, "Fillet"), (WeldKind::SquareGroove, "Square groove"), (WeldKind::VGroove, "V groove"), (WeldKind::BevelGroove, "Bevel groove")];
-                        egui::ComboBox::from_id_salt("weld-kind").selected_text(names.iter().find(|n| n.0 == *kind).map_or("", |n| n.1)).show_ui(ui, |ui| {
-                            for (k, l) in names {
-                                ui.selectable_value(kind, k, l);
-                            }
-                        });
-                    });
-                    row(ui, "Size", &mut |ui| {
-                        let r = ui.add(egui::TextEdit::singleline(size).desired_width(60.0));
-                        first(&mut marks, r);
-                    });
-                    ui.horizontal_wrapped(|ui| {
-                        ui.checkbox(arrow_side, "Arrow side");
-                        ui.checkbox(other_side, "Other side");
-                        ui.checkbox(all_around, "All round");
-                    });
-                }
-            }
-            if ui.button("Delete symbol").clicked() {
-                d.notes.remove(i);
-                self.sheet.sel = None;
-            }
-        }
-
-        if let Some(Part::Dim(i)) = self.sheet.sel.filter(|p| matches!(p, Part::Dim(i) if *i < d.dims.len())) {
-            ui.separator();
-            ui.label(RichText::new("SELECTED DIMENSION").small().weak());
-            let x = &mut d.dims[i];
-            match &mut x.kind {
-                DimKind::Linear { dir, .. } => {
-                    ui.horizontal(|ui| {
-                        for (k, l) in [(DimDir::Horizontal, "Across"), (DimDir::Vertical, "Up"), (DimDir::Aligned, "Straight")] {
-                            ui.selectable_value(dir, k, l);
-                        }
-                    });
-                }
-                DimKind::Round { diameter, .. } => {
-                    ui.horizontal(|ui| {
-                        ui.selectable_value(diameter, true, "Diameter");
-                        ui.selectable_value(diameter, false, "Radius");
-                    });
-                }
-                _ => {}
-            }
-            ui.horizontal(|ui| {
-                ui.label("Before");
-                marks.push(("sheet-before".into(), ui.add(egui::TextEdit::singleline(&mut x.prefix).desired_width(60.0).hint_text("2x ")).rect));
-                ui.label("After");
-                marks.push(("sheet-after".into(), ui.add(egui::TextEdit::singleline(&mut x.suffix).desired_width(70.0).hint_text(" THRU")).rect));
-            });
-            tolerance_ui(ui, x, &d.spec.unit, &mut marks);
-            if ui.button("Delete dimension").clicked() {
-                d.dims.remove(i);
-                self.sheet.sel = None;
-            }
-        }
-        let faults = match &self.sheet.page {
-            Some((p, _, Ok((_, f)))) if *p == before => f.clone(),
-            _ => vec![],
-        };
-        if !faults.is_empty() {
-            ui.separator();
-            ui.colored_label(Color32::from_rgb(240, 200, 90), "Left off the sheet:");
-            for (what, why) in &faults {
-                let (n, i) = match what {
-                    Part::Dim(i) => ("Dimension", i),
-                    Part::Mark(i) => ("Symbol", i),
-                };
-                ui.label(format!("• {n} {}: {why}", i + 1));
-            }
-            let r = ui.button("Delete these");
-            marks.push(("sheet-faults".into(), r.rect));
-            if r.clicked() {
-                let mut i = 0;
-                d.dims.retain(|_| {
-                    i += 1;
-                    !faults.iter().any(|f| f.0 == Part::Dim(i - 1))
-                });
-                let mut i = 0;
-                d.notes.retain(|_| {
-                    i += 1;
-                    !faults.iter().any(|f| f.0 == Part::Mark(i - 1))
-                });
-                self.sheet.sel = None;
-            }
-        }
         if let Some(e) = logo_error {
             self.error(e);
         }

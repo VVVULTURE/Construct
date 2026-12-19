@@ -426,7 +426,7 @@ fn drawings_name_the_thread_of_a_hole() {
     assert!(rims(3.5).iter().all(|x| x.thread.as_deref() == Some("M8x1")) && rims(6.0).iter().all(|x| x.thread.is_none()));
     let bodies: std::collections::BTreeSet<BodyId> = rims(3.5).iter().map(|x| x.body).collect();
     assert_eq!(bodies.len(), 2);
-    let dim = |r: f64, tolerance| DrawingDim { view: ViewKind::Top, kind: DimKind::Round { edge: rims(r)[0].to_ref(), diameter: true }, offset: [20.0, 20.0], prefix: "2x ".into(), suffix: " THRU".into(), tolerance };
+    let dim = |r: f64, tolerance| DrawingDim { view: ViewKind::Top, kind: DimKind::Round { edge: rims(r)[0].to_ref(), diameter: true, jog: false }, offset: [20.0, 20.0], prefix: "2x ".into(), suffix: " THRU".into(), tolerance };
     let mut said = |x: DrawingDim| {
         d.dims = vec![x];
         let (page, faults) = drawn.page(&d).unwrap();
@@ -503,7 +503,7 @@ fn a_saved_drawing_cuts_enlarges_and_follows_the_model() {
     let dim = |view, kind| DrawingDim { view, kind, offset: [0.0, -15.0], prefix: String::new(), suffix: String::new(), tolerance: None };
     d.dims = vec![
         dim(ViewKind::Front, DimKind::Linear { a: left.clone(), b: right, dir: DimDir::Horizontal }),
-        dim(ViewKind::Top, DimKind::Round { edge: hole.clone(), diameter: true }),
+        dim(ViewKind::Top, DimKind::Round { edge: hole.clone(), diameter: true, jog: false }),
         dim(ViewKind::Top, DimKind::Linear { a: left, b: PointRef::Centre(hole), dir: DimDir::Horizontal }),
         dim(ViewKind::Top, DimKind::Between { a: front, b: back }),
         dim(ViewKind::Front, DimKind::Ordinate { origin: ord.1, at: ord.0, dir: DimDir::Horizontal }),
@@ -1504,4 +1504,70 @@ fn single_faces_have_appearances_of_their_own() {
     h.apply(&mut doc, &on(&format!("{}:+x", b.0), Some(&red))).unwrap();
     h.undo(&mut doc);
     assert_eq!(doc, before);
+}
+
+/// Arc length, chamfer and jogged radius dimensions read the model, and follow it.
+#[test]
+fn arc_and_chamfer_dimensions_follow_the_model() {
+    use construct_drawing::{Item, ViewKind, sheet::Part};
+    use construct_model::drawing::{DimKind, Drawing, DrawingDim};
+    let mut doc = Document::new("arcs");
+    let mut h = History::new();
+    h.apply(&mut doc, &Command::SetParam { name: "r".into(), expr: "8 mm".into(), comment: String::new() }).unwrap();
+    // a 60 × 40 plate whose corner at the far end is cut off 3 along and 5 up, with a quarter
+    // circle taken out of its first corner, half of one out of its long side, and a hole
+    let mut s = construct_model::sketch::Sketch2d::default();
+    let p = [[0.0, 0.0], [60.0, 0.0], [60.0, 35.0], [57.0, 40.0], [0.0, 40.0]].map(|[x, y]| s.add_point(x, y));
+    for i in 0..5 {
+        s.add_line(p[i], p[(i + 1) % 5]);
+    }
+    let mut add = |doc: &mut Document, kind| h.apply(doc, &Command::AddFeature { name: None, kind, index: None }).unwrap().feature.unwrap();
+    let sk = add(&mut doc, FeatureKind::Sketch { plane: PlaneRef::Origin(OriginPlane::XY), sketch: s, projected: vec![] });
+    let plate = add(&mut doc, FeatureKind::Extrude { sketch: sk, profiles: vec![], extent: Extent::Distance("10".into()), op: BodyOp::NewBody, targets: vec![], taper: String::new(), faces: vec![], wall: None });
+    for (x, y, r) in [("0", "0", "r"), ("30", "0", "5"), ("30", "25", "4")] {
+        add(&mut doc, FeatureKind::Primitive { kind: PrimitiveKind::Cylinder { radius: r.into(), height: "10".into() }, plane: PlaneRef::Origin(OriginPlane::XY), origin: [x, y, "0"].map(String::from), op: BodyOp::Cut, targets: vec![BodyId(plate, 0)] });
+    }
+    let mut e = engine();
+    let scene = e.recompute(&doc);
+    assert_eq!(scene.errors(), 0, "{:?}", scene.status);
+    let mut d = Drawing::new("Sheet 1", "arcs");
+    d.spec.dimensions = false;
+    d.spec.decimals = 3;
+    let drawn = construct_io::drawing::draw(&mut e, &scene, &doc, &d, &mut Default::default()).unwrap();
+    let round = |r: f64| drawn.edges.iter().find(|x| x.info.circle.is_some_and(|c| (c.2 - r).abs() < 1e-9 && c.0.z > 9.0)).unwrap().to_ref();
+    let between = |a: [f64; 2], b: [f64; 2]| {
+        let at = |x: &construct_io::drawing::DrawEdge, p: [f64; 2]| x.ends().iter().any(|q| q.distance(glam::DVec3::new(p[0], p[1], 10.0)) < 1e-6);
+        drawn.edges.iter().find(|x| at(x, a) && at(x, b)).unwrap().to_ref()
+    };
+    let (slant, top, side) = (between([60.0, 35.0], [57.0, 40.0]), between([57.0, 40.0], [0.0, 40.0]), between([60.0, 0.0], [60.0, 35.0]));
+    let dim = |kind| DrawingDim { view: ViewKind::Top, kind, offset: [18.0, 22.0], prefix: String::new(), suffix: String::new(), tolerance: None };
+    d.dims = vec![
+        dim(DimKind::Arc { edge: round(8.0) }),
+        dim(DimKind::Arc { edge: round(5.0) }),
+        dim(DimKind::Chamfer { edge: slant.clone(), base: top.clone() }),
+        dim(DimKind::Chamfer { edge: slant, base: side }),
+        dim(DimKind::Round { edge: round(8.0), diameter: false, jog: true }),
+        dim(DimKind::Arc { edge: round(4.0) }),
+        DrawingDim { view: ViewKind::Front, ..dim(DimKind::Arc { edge: round(8.0) }) },
+    ];
+    let texts = |p: &construct_drawing::Page| p.items.iter().filter_map(|i| if let Item::Text { text, .. } = i { Some(text.clone()) } else { None }).collect::<Vec<_>>();
+    let (page, faults) = drawn.page(&d).unwrap();
+    let t = texts(&page);
+    // a quarter of 2π·8, half of 2π·5, and atan(5/3) = 59.036°
+    for want in ["12.566", "15.708", "3 × 59.036°", "5 × 30.964°", "R8"] {
+        assert_eq!(t.iter().filter(|x| *x == want).count(), 1, "{want}: {t:?}");
+    }
+    // a whole circle has no ends, and from the front the arc is a line
+    assert_eq!(faults.iter().map(|f| f.0).collect::<Vec<_>>(), [Part::Dim(5), Part::Dim(6)], "{faults:?}");
+    assert!(faults[0].1.contains("whole circle"));
+    d.dims.truncate(5);
+    h.apply(&mut doc, &Command::SetDrawings { drawings: vec![d.clone()] }).unwrap();
+    let path = tmpdir("arcdims").join("a.construct");
+    save(&doc, &path).unwrap();
+    assert_eq!(load(&path).unwrap().drawings, vec![d.clone()]);
+    h.apply(&mut doc, &Command::SetParam { name: "r".into(), expr: "12 mm".into(), comment: String::new() }).unwrap();
+    let scene = e.recompute(&doc);
+    let (page, faults) = construct_io::drawing::draw(&mut e, &scene, &doc, &d, &mut Default::default()).unwrap().page(&d).unwrap();
+    let t = texts(&page);
+    assert!(faults.is_empty() && t.contains(&"18.85".to_string()) && t.contains(&"R12".to_string()), "{faults:?} {t:?}");
 }

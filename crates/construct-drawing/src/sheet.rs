@@ -82,7 +82,12 @@ pub enum DimShape {
     Linear { a: DVec3, b: DVec3, dir: DimDir },
     /// How far `at` is from `origin`, across or up, written at the end of a line from `at`.
     Ordinate { origin: DVec3, at: DVec3, dir: DimDir },
-    Round { centre: DVec3, axis: DVec3, radius: f64, diameter: bool },
+    /// `jog` breaks the line of a radius sideways, for one whose centre is far off.
+    Round { centre: DVec3, axis: DVec3, radius: f64, diameter: bool, jog: bool },
+    /// The length along an arc between its ends, on the side that has `on`.
+    Arc { centre: DVec3, axis: DVec3, radius: f64, ends: [DVec3; 2], on: DVec3 },
+    /// A chamfer by how far it goes along `base` and its angle to it.
+    Chamfer { edge: [DVec3; 2], base: [DVec3; 2] },
     Angle { a: [DVec3; 2], b: [DVec3; 2] },
 }
 
@@ -639,6 +644,42 @@ fn flat(a: &Axes, d: DVec3) -> bool {
     d.normalize_or_zero().dot(a.eye).abs() < 1e-6
 }
 
+/// From the middle of a box to its side, along the unit vector `d`.
+fn box_edge(half: DVec2, d: DVec2) -> f64 {
+    (half.x / d.x.abs().max(1e-9)).min(half.y / d.y.abs().max(1e-9))
+}
+
+/// A dimension line round `c` from the angle `start` on by `turn`, broken for the text at `t`
+/// and carried on to it where it stands past an end.
+fn sweep(items: &mut Vec<Item>, c: DVec2, start: f64, turn: f64, radius: f64, t: DVec2, half: DVec2) {
+    let whole = std::f64::consts::TAU / turn.abs();
+    let rel = (((t - c).to_angle() - start) * turn.signum()).rem_euclid(std::f64::consts::TAU) / turn.abs();
+    let ts = if rel - 1.0 <= whole - rel { rel } else { rel - whole };
+    let len = radius * turn.abs();
+    // arrows go outside when they do not fit between
+    let inside = len > 7.0;
+    let (s0, s1) = if inside { (0.0, 1.0) } else { (-6.0 / len, 1.0 + 6.0 / len) };
+    let (s0, s1) = (ts.min(s0), ts.max(s1));
+    let on = |s: f64| c + DVec2::from_angle(start + turn * s) * radius;
+    const N: usize = 128;
+    let mut run: Vec<DVec2> = Vec::new();
+    for i in 0..=N {
+        let p = on(s0 + (s1 - s0) * i as f64 / N as f64);
+        let hidden = (p - t).abs().cmplt(half).all();
+        if !hidden {
+            run.push(p);
+        }
+        if (hidden || i == N) && run.len() > 1 {
+            items.push(line(std::mem::take(&mut run), Pen::Thin));
+        } else if hidden {
+            run.clear();
+        }
+    }
+    let step = if inside { (3.0 / len).min(0.4) } else { -3.0 / len };
+    arrowhead(items, on(0.0), on(step));
+    arrowhead(items, on(1.0), on(1.0 - step));
+}
+
 /// One dimension, drawn on a placed view.
 pub fn dimension(spec: &Spec, v: &Placed, d: &Dim) -> Result<(Vec<Item>, DimBox), String> {
     let ax = axes(spec, v.kind)?;
@@ -727,7 +768,7 @@ pub fn dimension(spec: &Spec, v: &Placed, d: &Dim) -> Result<(Vec<Item>, DimBox)
             text.write(&mut items, t);
             DimBox { id: d.id, anchor: p, centre: t, half }
         }
-        DimShape::Round { centre, axis, radius, diameter } => {
+        DimShape::Round { centre, axis, radius, diameter, jog } => {
             let axis = axis.normalize_or_zero();
             let c = at(*centre);
             let r = radius * v.scale;
@@ -737,13 +778,40 @@ pub fn dimension(spec: &Spec, v: &Placed, d: &Dim) -> Result<(Vec<Item>, DimBox)
                 let t = c + if d.offset == DVec2::ZERO { dir * (r + 12.0) } else { d.offset };
                 let half = text.half();
                 let rim = c + dir * r;
-                // from the edge of the text to the circle
-                let edge = t - dir * (half.x / dir.x.abs().max(1e-9)).min(half.y / dir.y.abs().max(1e-9));
-                let outside = t.distance(c) > r;
-                let from = if outside { edge } else { c };
-                if outside && edge.distance(c) > r || !outside {
-                    items.push(line(vec![from, rim], Pen::Thin));
-                    arrowhead(&mut items, rim, from);
+                let gap = box_edge(half, dir);
+                let far = t.distance(c);
+                // the line the arrow is on, `SIDE` to one side of the text
+                const SIDE: f64 = 4.0;
+                let side = t - dir.perp() * SIDE - c;
+                let aim = side.normalize_or(dir);
+                // where the two lines change over: half way between the text and the circle
+                let near = (t - c).dot(aim) + box_edge(half, aim);
+                if *jog && !diameter && far < r && side.dot(aim) > 0.0 && r - near > 8.0 {
+                    let m = (near + r) / 2.0;
+                    let (one, two) = (c, t - aim * (t - c).dot(aim));
+                    let rim = one + aim * r;
+                    items.push(line(vec![rim, one + aim * (m - 1.0), two + aim * (m + 1.0), two + aim * near], Pen::Thin));
+                    arrowhead(&mut items, rim, one);
+                } else if far > r {
+                    // from the edge of the text to the circle
+                    let from = t - dir * gap;
+                    if from.distance(c) > r {
+                        items.push(line(vec![from, rim], Pen::Thin));
+                        arrowhead(&mut items, rim, from);
+                    }
+                } else {
+                    // from the centre out, broken where the text stands on it
+                    if far > gap {
+                        items.push(line(vec![c, t - dir * gap], Pen::Thin));
+                    }
+                    if r - far - gap > 3.0 {
+                        items.push(line(vec![t + dir * gap, rim], Pen::Thin));
+                        arrowhead(&mut items, rim, c);
+                    } else {
+                        // no room for the arrow inside
+                        items.push(line(vec![rim, rim + dir * 6.0], Pen::Thin));
+                        arrowhead(&mut items, rim, rim + dir);
+                    }
                 }
                 text.write(&mut items, t);
                 DimBox { id: d.id, anchor: c, centre: t, half }
@@ -753,6 +821,81 @@ pub fn dimension(spec: &Spec, v: &Placed, d: &Dim) -> Result<(Vec<Item>, DimBox)
                 let w = if w.x < -1e-9 || (w.x.abs() <= 1e-9 && w.y < 0.0) { -w } else { w };
                 straight(if *diameter { c - w * r } else { c }, c + w * r, w, text)
             }
+        }
+        DimShape::Arc { centre, axis, radius, ends, on } => {
+            if axis.normalize_or_zero().dot(ax.eye).abs() < 1.0 - 1e-9 {
+                return Err("the arc is not seen true in this view".into());
+            }
+            const TURN: f64 = std::f64::consts::TAU;
+            let c = at(*centre);
+            let angle = |p: &DVec3| (at(*p) - c).to_angle();
+            let mut start = angle(&ends[0]);
+            let mut turn = (angle(&ends[1]) - start).rem_euclid(TURN);
+            if (angle(on) - start).rem_euclid(TURN) > turn {
+                start = angle(&ends[1]);
+                turn = TURN - turn;
+            }
+            let length = radius * turn;
+            if length < 1e-9 {
+                return Err("the arc has no length".into());
+            }
+            let text = full("", length, false)?;
+            let mut half = text.half();
+            let r = radius * v.scale;
+            let off = if d.offset == DVec2::ZERO { DVec2::from_angle(start + turn / 2.0) * (r + 10.0) } else { d.offset };
+            let level = off.length().max(4.0);
+            let t = c + off.normalize() * level;
+            // an arc over the number, which says the length is along the curve
+            let (a, b, all) = text.widths();
+            let before = width(&d.prefix);
+            let (x0, x1) = if text.stack.is_some() && matches!(d.tolerance, Some(Tolerance::Limits { .. })) { (a, a + b) } else { (before, before + width(&trim_to(length / unit_mm(&spec.unit).unwrap_or(1.0), spec.decimals))) };
+            let m = t + DVec2::new((x0 + x1 - a - b - all) / 2.0, half.y - 0.4);
+            let w = ((x1 - x0) / 2.0).min(3.5);
+            items.push(line((0..=12).map(|i| f64::from(i) / 6.0 - 1.0).map(|s| m + DVec2::new(s * w, (1.0 - s * s) * 1.1)).collect(), Pen::Thin));
+            half.y += 1.2;
+            for s in [start, start + turn] {
+                let ray = DVec2::from_angle(s);
+                let way = (level - r).signum();
+                if (level - r).abs() > 1.5 {
+                    items.push(line(vec![c + ray * (r + way * 1.5), c + ray * (level + way * 2.0)], Pen::Thin));
+                }
+            }
+            sweep(&mut items, c, start, turn, level, t, half);
+            text.write(&mut items, t);
+            DimBox { id: d.id, anchor: c, centre: t, half }
+        }
+        DimShape::Chamfer { edge, base } => {
+            if !(flat(&ax, edge[1] - edge[0]) && flat(&ax, base[1] - base[0])) {
+                return Err("the chamfer is not seen true in this view".into());
+            }
+            let e = edge[1] - edge[0];
+            let way = (base[1] - base[0]).normalize_or_zero();
+            let (along, up) = (e.dot(way).abs(), e.cross(way).length());
+            if up < 1e-9 || along < 1e-9 {
+                return Err("a chamfer is measured from an edge it slants away from".into());
+            }
+            // the angle comes after the size and its tolerance
+            let angle = trim_to(up.atan2(along).to_degrees(), spec.decimals);
+            let d = Dim { suffix: format!(" × {angle}°{}", d.suffix), ..d.clone() };
+            let text = Words::of(spec, &d, "", along, false, false)?;
+            let half = text.half();
+            let tip = (at(edge[0]) + at(edge[1])) / 2.0;
+            let t = tip + d.offset;
+            // level from the side of the text, then down to the chamfer
+            let side = if d.offset.x < 0.0 { 1.0 } else { -1.0 };
+            let mut leader = vec![tip];
+            if d.offset.x.abs() > half.x + 4.0 {
+                let out = t + DVec2::new(side * half.x, 0.0);
+                leader = vec![out, out + DVec2::new(side * 3.0, 0.0), tip];
+            } else if let Some(way) = d.offset.try_normalize().filter(|w| d.offset.length() > box_edge(half, *w) + 3.0) {
+                leader = vec![t - way * box_edge(half, way), tip];
+            }
+            if let [.., from, _] = leader[..] {
+                items.push(line(leader, Pen::Thin));
+                arrowhead(&mut items, tip, from);
+            }
+            text.write(&mut items, t);
+            DimBox { id: d.id, anchor: tip, centre: t, half }
         }
         DimShape::Angle { a, b } => {
             if !(flat(&ax, a[1] - a[0]) && flat(&ax, b[1] - b[0])) {
@@ -780,24 +923,7 @@ pub fn dimension(spec: &Spec, v: &Placed, d: &Dim) -> Result<(Vec<Item>, DimBox)
                     items.push(line(vec![corner + ray * (reach + if reach > 0.0 { 1.5 } else { 0.0 }), corner + ray * (radius + 2.0)], Pen::Thin));
                 }
             }
-            let start = ra.to_angle();
-            let on = |s: f64| corner + DVec2::from_angle(start + turn * s) * radius;
-            let mut run: Vec<DVec2> = Vec::new();
-            for i in 0..=64 {
-                let p = on(i as f64 / 64.0);
-                let hidden = (p - t).abs().cmplt(half).all();
-                if !hidden {
-                    run.push(p);
-                }
-                if (hidden || i == 64) && run.len() > 1 {
-                    items.push(line(std::mem::take(&mut run), Pen::Thin));
-                } else if hidden {
-                    run.clear();
-                }
-            }
-            let step = (3.0 / (radius * turn.abs())).min(0.4);
-            arrowhead(&mut items, on(0.0), on(step));
-            arrowhead(&mut items, on(1.0), on(1.0 - step));
+            sweep(&mut items, corner, ra.to_angle(), turn, radius, t, half);
             text.write(&mut items, t);
             DimBox { id: d.id, anchor: corner, centre: t, half }
         }
@@ -1284,7 +1410,7 @@ mod tests {
         let (o, far) = (DVec3::ZERO, DVec3::new(30.0, 5.0, 40.0));
         let mut spec = Spec { dimensions: false, ..Default::default() };
         let linear = |dir| DimShape::Linear { a: o, b: far, dir };
-        let round = |axis, diameter| DimShape::Round { centre: o, axis, radius: 6.25, diameter };
+        let round = |axis, diameter| DimShape::Round { centre: o, axis, radius: 6.25, diameter, jog: false };
         spec.dims = vec![
             dim(0, ViewKind::Front, linear(DimDir::Horizontal)),
             dim(1, ViewKind::Front, linear(DimDir::Vertical)),
@@ -1313,11 +1439,78 @@ mod tests {
         assert!(texts(&page).contains(&"1.97") && texts(&page).iter().any(|t| t.contains("UNITS in")));
     }
 
+    /// Arc lengths, chamfers and jogged radii say the right size, point at what they measure,
+    /// and no line runs through their text.
+    #[test]
+    fn arcs_chamfers_and_jogged_radii() {
+        use std::f64::consts::FRAC_1_SQRT_2 as H;
+        let p = |x: f64, z: f64| DVec3::new(x, 0.0, z);
+        let spec = Spec { dimensions: false, ..Default::default() };
+        let v = Placed { scale: 1.0, ..*compose(&block(), &spec).unwrap().0.views.iter().find(|v| v.kind == ViewKind::Front).unwrap() };
+        let c = v.to_sheet(DVec2::ZERO);
+        let dim = |shape, offset| Dim { id: 0, view: ViewKind::Front, shape, offset, prefix: String::new(), suffix: String::new(), tolerance: None, label: None };
+        let say = |d: &Dim| {
+            let (items, b) = dimension(&spec, &v, d)?;
+            for l in items.iter().filter_map(|i| if let Item::Line { pts, .. } = i { Some(pts) } else { None }) {
+                for w in l.windows(2) {
+                    for i in 0..=200 {
+                        let q = (w[0].lerp(w[1], f64::from(i) / 200.0) - b.centre).abs();
+                        // the arc over an arc length's number is part of the text
+                        assert!(!q.cmplt(b.half - DVec2::new(0.05, 2.0)).all(), "{d:?}: {l:?} crosses {b:?}");
+                    }
+                }
+            }
+            let tips: Vec<DVec2> = items.iter().filter_map(|i| if let Item::Fill { pts } = i { Some(pts[0] - c) } else { None }).collect();
+            let text = items.iter().filter_map(|i| if let Item::Text { text, .. } = i { Some(text.clone()) } else { None }).collect::<Vec<_>>().join("|");
+            Ok::<_, String>((text, tips))
+        };
+        // a quarter of a circle of 10 and the other three quarters, at a level of 20
+        let arc = |on| DimShape::Arc { centre: DVec3::ZERO, axis: DVec3::Y, radius: 10.0, ends: [p(10.0, 0.0), p(0.0, 10.0)], on };
+        for (on, off, want) in [(p(10.0 * H, 10.0 * H), DVec2::splat(20.0 * H), "15.708"), (p(-10.0, 0.0), DVec2::new(-20.0, 0.0), "47.124"), (p(10.0 * H, 10.0 * H), DVec2::new(20.0, -5.0), "15.708")] {
+            let (t, tips) = say(&dim(arc(on), off)).unwrap();
+            assert_eq!(t, want);
+            for e in [DVec2::X, DVec2::Y] {
+                assert!(tips.iter().any(|q| q.distance(e * off.length()) < 1e-9), "{tips:?}");
+            }
+            assert_eq!(tips.len(), 2);
+        }
+        let side = DimShape::Arc { centre: DVec3::ZERO, axis: DVec3::X, radius: 10.0, ends: [p(0.0, 10.0), p(0.0, -10.0)], on: DVec3::new(0.0, 10.0, 0.0) };
+        assert!(say(&dim(side, DVec2::ONE * 15.0)).unwrap_err().contains("not seen true"));
+        // 3 along and 3 up; 2 along and 5 up, from either edge; with a tolerance on the size
+        let cut = |e: DVec3, base: DVec3| DimShape::Chamfer { edge: [p(10.0, 0.0), p(10.0, 0.0) + e], base: [DVec3::ZERO, base] };
+        for (shape, want) in [(cut(p(3.0, 3.0), DVec3::X), "3 × 45°"), (cut(p(2.0, 5.0), DVec3::X), "2 × 68.199°"), (cut(p(-2.0, 5.0), DVec3::Z), "5 × 21.801°")] {
+            for off in [DVec2::new(25.0, 15.0), DVec2::new(-25.0, 15.0), DVec2::new(1.0, 20.0)] {
+                let (t, tips) = say(&dim(shape.clone(), off)).unwrap();
+                assert_eq!(t, want);
+                let DimShape::Chamfer { edge, .. } = &shape else { panic!() };
+                let mid = (edge[0] + edge[1]) / 2.0;
+                assert!(tips.len() == 1 && tips[0].distance(DVec2::new(mid.x, mid.z)) < 1e-9, "{tips:?}");
+            }
+        }
+        let typ = Dim { prefix: "4x ".into(), suffix: " TYP".into(), tolerance: Some(Tolerance::Equal(0.1)), ..dim(cut(p(3.0, 3.0), DVec3::X), DVec2::new(25.0, 15.0)) };
+        assert_eq!(say(&typ).unwrap().0, "4x 3 ±0.1 × 45° TYP");
+        for (e, base) in [(DVec3::X, DVec3::X), (DVec3::Z, DVec3::X)] {
+            assert!(say(&dim(cut(e, base), DVec2::splat(20.0))).unwrap_err().contains("slants"));
+        }
+        assert!(say(&dim(cut(p(3.0, 3.0), DVec3::Y), DVec2::splat(20.0))).unwrap_err().contains("not seen true"));
+        // a radius of 200 with and without the jog, and the text near the circle or outside it
+        for jog in [true, false] {
+            for level in [60.0, 150.0, 195.0, 230.0] {
+                let round = DimShape::Round { centre: DVec3::ZERO, axis: DVec3::Y, radius: 200.0, diameter: false, jog };
+                let (t, tips) = say(&dim(round, DVec2::splat(H) * level)).unwrap();
+                assert!(t == "R200" && tips.len() == 1 && (tips[0].length() - 200.0).abs() < 1e-9, "{jog} {level} {tips:?}");
+                // the jogged line meets the circle a little to one side, the plain one straight on
+                let off = tips[0].perp_dot(DVec2::splat(H)).abs();
+                assert_eq!(off > 1.0, jog && level < 190.0, "{level} {off}");
+            }
+        }
+    }
+
     #[test]
     fn tolerances_are_written_after_the_size() {
         let dim = |tolerance| Dim {
             id: 0, view: ViewKind::Front, offset: DVec2::new(0.0, 12.0), prefix: "2x ".into(), suffix: " THRU".into(), tolerance: Some(tolerance), label: None,
-            shape: DimShape::Round { centre: DVec3::ZERO, axis: DVec3::Y, radius: 5.0, diameter: true },
+            shape: DimShape::Round { centre: DVec3::ZERO, axis: DVec3::Y, radius: 5.0, diameter: true, jog: false },
         };
         let say = |t: Tolerance, unit: &str| {
             let spec = Spec { dimensions: false, unit: unit.into(), dims: vec![dim(t)], ..Default::default() };

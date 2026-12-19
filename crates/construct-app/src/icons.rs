@@ -659,6 +659,33 @@ pub fn paint(p: &Painter, r: Rect, key: &str) {
             s.arrow((0.50, 0.78), (0.18, 0.78), BLUE);
             s.arrow((0.50, 0.78), (0.82, 0.78), BLUE);
         }
+        "draw_arc" => {
+            let on = |r: f32, i: i32| {
+                let a = std::f32::consts::PI * (0.25 + 0.5 * i as f32 / 10.0);
+                (0.50 + r * a.cos(), 1.02 - r * a.sin())
+            };
+            s.line(&(0..=10).map(|i| on(0.48, i)).collect::<Vec<_>>(), INK);
+            s.line(&(0..=10).map(|i| on(0.78, i)).collect::<Vec<_>>(), BLUE);
+            for i in [0, 10] {
+                s.line(&[on(0.54, i), on(0.88, i)], BLUE);
+            }
+        }
+        "draw_chamfer" => {
+            s.line(&[(0.06, 0.92), (0.06, 0.44), (0.34, 0.44)], INK);
+            s.line(&[(0.34, 0.44), (0.60, 0.70)], ORANGE);
+            s.line(&[(0.60, 0.70), (0.60, 0.92)], INK);
+            s.line(&[(0.94, 0.16), (0.76, 0.16)], BLUE);
+            s.arrow((0.76, 0.16), (0.50, 0.54), BLUE);
+        }
+        "draw_jog" => {
+            let on = |i: i32| {
+                let a = std::f32::consts::FRAC_PI_2 * i as f32 / 10.0;
+                (0.08 + 0.80 * a.cos(), 0.92 - 0.80 * a.sin())
+            };
+            s.line(&(0..=10).map(on).collect::<Vec<_>>(), INK);
+            s.line(&[(0.14, 0.78), (0.36, 0.56), (0.32, 0.72), (0.44, 0.60)], BLUE);
+            s.arrow((0.44, 0.60), (0.63, 0.37), BLUE);
+        }
         "draw_chain" => {
             for x in [0.10, 0.40, 0.90] {
                 s.line(&[(x, 0.24), (x, 0.80)], INK);

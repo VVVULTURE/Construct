@@ -207,6 +207,24 @@ impl Drawn {
         self.edges.iter().filter(same)
     }
 
+    /// The two ends of the arc an edge is part of, however many pieces it is in; none when it
+    /// goes all the way round.
+    pub fn arc_ends(&self, e: &DrawEdge) -> Option<[DVec3; 2]> {
+        let mut rest: Vec<&DrawEdge> = self.rim(e).filter(|o| !std::ptr::eq(*o, e)).collect();
+        let mut ends = e.ends();
+        while ends[0].distance(ends[1]) > 1e-6 {
+            // the next piece on from either end
+            let next = rest.iter().enumerate().find_map(|(i, o)| {
+                let [a, b] = o.ends();
+                (0..2).find_map(|k| if a.distance(ends[k]) < 1e-6 { Some((i, k, b)) } else if b.distance(ends[k]) < 1e-6 { Some((i, k, a)) } else { None })
+            });
+            let Some((i, k, to)) = next else { return Some(ends) };
+            rest.swap_remove(i);
+            ends[k] = to;
+        }
+        None
+    }
+
     /// A lasting way to say "this end of this edge".
     pub fn end_ref(&self, i: usize, end: bool) -> PointRef {
         let e = &self.edges[i];
@@ -266,12 +284,19 @@ impl Drawn {
                 let t = ax.project(m - b[0]).dot(db) / db.length_squared();
                 DimShape::Linear { a: m, b: b[0] + (b[1] - b[0]) * t, dir: DimDir::Aligned }
             }
-            DimKind::Round { edge, diameter } => {
+            DimKind::Round { edge, diameter, jog } => {
                 let e = self.find(edge).ok_or("the edge it was on is gone")?;
                 let (centre, axis, radius) = e.info.circle.ok_or("its edge is no longer round")?;
                 label = e.thread.clone().filter(|_| *diameter);
-                DimShape::Round { centre, axis, radius, diameter: *diameter }
+                DimShape::Round { centre, axis, radius, diameter: *diameter, jog: *jog }
             }
+            DimKind::Arc { edge } => {
+                let e = self.find(edge).ok_or("the edge it was on is gone")?;
+                let (centre, axis, radius) = e.info.circle.ok_or("its edge is no longer round")?;
+                let ends = self.arc_ends(e).ok_or("it is a whole circle now: give its diameter instead")?;
+                DimShape::Arc { centre, axis, radius, ends, on: e.along(0.5) }
+            }
+            DimKind::Chamfer { edge, base } => DimShape::Chamfer { edge: line(edge)?, base: line(base)? },
             DimKind::Angle { a, b } => DimShape::Angle { a: line(a)?, b: line(b)? },
         };
         Ok(Dim { id, view: d.view, shape, offset: DVec2::from(d.offset), prefix: d.prefix.clone(), suffix: d.suffix.clone(), tolerance: d.tolerance.clone(), label })

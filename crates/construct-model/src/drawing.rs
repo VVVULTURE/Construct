@@ -78,7 +78,17 @@ pub enum DimKind {
     Ordinate { origin: PointRef, at: PointRef, dir: DimDir },
     /// The distance between two edges that are parallel in the view.
     Between { a: EdgeRef, b: EdgeRef },
-    Round { edge: EdgeRef, diameter: bool },
+    Round {
+        edge: EdgeRef,
+        diameter: bool,
+        /// A radius whose line is broken sideways, as its centre is far off.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        jog: bool,
+    },
+    /// The length along an arc.
+    Arc { edge: EdgeRef },
+    /// A chamfer's edge by how far it goes along `base` and its angle to it.
+    Chamfer { edge: EdgeRef, base: EdgeRef },
     Angle { a: EdgeRef, b: EdgeRef },
 }
 
