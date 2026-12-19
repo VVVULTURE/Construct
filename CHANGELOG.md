@@ -16,6 +16,7 @@ Every push to `main` publishes a GitHub Release, versioned `<crate version>.<bui
 * Sheet metal rules: Sheet Metal → Rule sets the thickness, bend radius and K-factor for the design. Fields left blank in Flange, Edge Flange, Bend and Unfold follow it; save your own rules for other designs.
 * Replace Face (Design, MODIFY): put a flat face on another surface or on the level of another face; the sides follow.
 * Split Body cuts with more than planes: pick a surface, another solid, or a face of another body (round faces go on past their ends).
+* Joints can drive one another, like gears or a rack (Joint dialog, 'Driven by'), and right-clicking a joint on the timeline plays its motion.
 * Joints have a rest position: leave the angle or offset blank and the joint sits there. 'Back to rest' and 'Rest here' are in the Joint dialog.
 * Fixed: round faces no longer show a line down one side, in the 3D view and on drawings. It was where the face closes on itself, not an edge.
 * Drawings: centre lines through holes and round parts, with a cross where they are seen end on. New sheets have them; switch them on for older ones.

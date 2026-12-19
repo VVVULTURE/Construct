@@ -186,6 +186,7 @@ pub struct App {
     new_param: (String, String),
     renaming: Option<(FeatureId, String)>,
     /// The timeline's drag and playback state.
+    play: Option<JointPlay>,
     tl: TimelineUi,
     /// The command search box (S), when open: the query and the highlighted result.
     cmd_search: Option<(String, usize)>,
@@ -394,6 +395,7 @@ impl App {
             show_params: false,
             new_param: (String::new(), String::new()),
             renaming: None,
+            play: None,
             tl: TimelineUi::default(),
             home: false,
             home_ui: HomeUi::new(),
@@ -464,6 +466,7 @@ impl App {
     }
 
     fn apply(&mut self, cmd: Command) -> Option<construct_model::command::Applied> {
+        self.stop_joint();
         match self.hist.apply(&mut self.doc, &cmd) {
             Ok(a) => {
                 self.want += 1;
@@ -477,6 +480,60 @@ impl App {
     }
 
     /// The document as it should be shown: with the open dialog's draft applied.
+    /// Moves a joint back and forth on screen; the design stays as it is. A linked joint moves
+    /// with the one that drives it, so that one is played.
+    fn play_joint(&mut self, id: FeatureId) {
+        let mut id = id;
+        while let Some(FeatureKind::Joint { link: Some(l), .. }) = self.doc.feature(id).map(|f| &f.kind) {
+            id = l.joint;
+        }
+        let (Some(s), Some(FeatureKind::Joint { moving, kind, limits, .. })) = (&self.scene, self.doc.feature(id).map(|f| &f.kind)) else { return };
+        let turns = match kind {
+            JointKind::Rigid => return self.info("A rigid joint does not move."),
+            JointKind::Slider => false,
+            _ => true,
+        };
+        let dim = if turns { construct_params::Dim::ANGLE } else { construct_params::Dim::LENGTH };
+        let at = |t: &str| if t.trim().is_empty() { None } else { s.params.eval_field(t, dim).ok() };
+        let pair = if turns { &limits.angle } else { &limits.offset };
+        // a slide with no end goes as far as the part is long
+        let size = s.body(*moving).and_then(|b| if let SceneBodyKind::Solid { mass: Some(m), .. } = &b.kind { Some((m.bbox_max - m.bbox_min).max_element()) } else { None }).unwrap_or(50.0);
+        let (from, to, round) = play_range([at(&pair[0]), at(&pair[1])], at(&limits.rest[if turns { 0 } else { 1 }]), if turns { std::f64::consts::TAU } else { size }, turns);
+        self.play = Some(JointPlay { joint: id, turns, from, to, round, since: Instant::now(), at: from });
+        self.want += 1;
+    }
+
+    fn stop_joint(&mut self) {
+        if self.play.take().is_some() {
+            self.want += 1;
+        }
+    }
+
+    /// What is playing, over the bottom of the view, with a button to stop it.
+    fn play_bar(&mut self, ctx: &egui::Context) {
+        let Some(p) = &self.play else { return };
+        let Some(name) = self.doc.feature(p.joint).map(|f| f.name.clone()) else { return self.stop_joint() };
+        let at = if p.turns { format!("{:.1}°", p.at.to_degrees()) } else { sketcher::fmt_len(p.at) };
+        let mut stop = self.dialog.is_some() || self.sketch.is_some();
+        let pos = self.viewport_rect.center_bottom() - egui::vec2(0.0, 62.0);
+        let mut rect = egui::Rect::NOTHING;
+        egui::Area::new(egui::Id::unique("joint-play")).pivot(egui::Align2::CENTER_BOTTOM).fixed_pos(pos).show(ctx, |ui| {
+            egui::Frame::popup(ui.style()).show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(format!("{name} at {at}"));
+                    let r = ui.button("Stop");
+                    rect = r.rect;
+                    stop |= r.clicked();
+                });
+            });
+        });
+        self.mark_handles(vec![("joint-stop".into(), rect)]);
+        if stop || ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+            self.stop_joint();
+        }
+        ctx.request_repaint();
+    }
+
     fn shown_doc(&self) -> Document {
         let mut d = self.doc.clone();
         // a huge mesh converts when OK is pressed, not as a preview the moment the dialog opens
@@ -494,6 +551,15 @@ impl App {
                 },
             };
             let _ = cmd.apply(&mut d);
+        }
+        if let Some(p) = &self.play
+            && let Some(FeatureKind::Joint { angle, offset, .. }) = d.feature_mut(p.joint).map(|f| &mut f.kind)
+        {
+            if p.turns {
+                *angle = format!("{:.9} deg", p.at.to_degrees());
+            } else {
+                *offset = format!("{:.9} mm", p.at);
+            }
         }
         // the history marker while it is dragged or played
         if let Some(at) = self.tl.preview {
@@ -531,6 +597,13 @@ impl App {
                 Done::Message(Ok(m)) => self.info(m),
                 Done::Message(Err(m)) => self.error(m),
             }
+        }
+        // the next place of a playing joint, once the last one is on screen
+        if self.sent == self.want && self.scene_rev == self.want
+            && let Some(p) = &mut self.play
+        {
+            p.at = play_at(p.from, p.to, p.round, p.since.elapsed().as_secs_f64());
+            self.want += 1;
         }
         if self.sent != self.want {
             self.sent = self.want;
@@ -1235,6 +1308,7 @@ impl App {
                             tilt: String::new(),
                             flip: false,
                             limits: Default::default(),
+                            link: None,
                         },
                         Field::JointA,
                     ),
@@ -4487,7 +4561,7 @@ impl App {
                             d.field = Field::ConA((constraints.len() - 1) as u8);
                         }
                     }
-                    FeatureKind::Joint { moving, on_moving, target, kind, angle, offset, slide, tilt, flip, limits } => {
+                    FeatureKind::Joint { moving, on_moving, target, kind, angle, offset, slide, tilt, flip, limits, link } => {
                         let lab = |o: &JointOrigin| match o {
                             JointOrigin::Face(f) => format!("face {}", f.name),
                             JointOrigin::Circle(e) => format!("circle {}", e.name),
@@ -4550,6 +4624,46 @@ impl App {
                             }
                         });
                         split_marks.push(("joint-limits".into(), r.header_response.rect));
+                        // only joints before this one can drive it
+                        let before = d.edit.and_then(|id| self.doc.index_of(id)).unwrap_or(self.doc.features.len());
+                        let others: Vec<(FeatureId, &str, bool)> = self.doc.features[..before].iter().filter_map(|f| if let FeatureKind::Joint { kind, .. } = &f.kind { Some((f.id, f.name.as_str(), *kind == JointKind::Slider)) } else { None }).collect();
+                        if !others.is_empty() || link.is_some() {
+                            use construct_model::{JointLink, JointMotion};
+                            let amount = |m: JointMotion| if m == JointMotion::Angle { "360 deg" } else { "10 mm" }.to_string();
+                            let name = |id: FeatureId| others.iter().find(|o| o.0 == id).map_or("a joint that is gone", |o| o.1);
+                            let r = egui::ComboBox::from_label("Driven by").selected_text(link.as_ref().map_or("nothing", |l| name(l.joint))).show_ui(ui, |ui| {
+                                if ui.selectable_label(link.is_none(), "nothing").clicked() {
+                                    (*link, changed) = (None, true);
+                                }
+                                for (id, n, slides) in &others {
+                                    let r = ui.selectable_label(link.as_ref().is_some_and(|l| l.joint == *id), *n);
+                                    split_marks.push((format!("joint-link-{n}"), r.rect));
+                                    if r.clicked() {
+                                        let m = |s: bool| if s { JointMotion::Offset } else { JointMotion::Angle };
+                                        let (of, motion) = (m(*slides), m(*kind == JointKind::Slider));
+                                        (*link, changed) = (Some(JointLink { joint: *id, of, moves: amount(of), motion, by: amount(motion) }), true);
+                                    }
+                                }
+                            });
+                            split_marks.push(("joint-link".into(), r.response.rect));
+                        }
+                        if let Some(l) = link {
+                            use construct_model::JointMotion;
+                            for (what, m, text) in [("When it", &mut l.of, &mut l.moves), ("this one", &mut l.motion, &mut l.by)] {
+                                ui.horizontal(|ui| {
+                                    ui.label(what);
+                                    for (k, t) in [(JointMotion::Angle, "turns"), (JointMotion::Offset, "slides")] {
+                                        if ui.selectable_label(*m == k, t).clicked() && *m != k {
+                                            *m = k;
+                                            *text = if k == JointMotion::Angle { "360 deg" } else { "10 mm" }.into();
+                                            changed = true;
+                                        }
+                                    }
+                                });
+                                changed |= expr_field(ui, "    by", text, sc, if *m == JointMotion::Angle { Dim::ANGLE } else { Dim::LENGTH });
+                            }
+                            ui.label(RichText::new("Measured from where each one rests. A minus sign goes the other way.").small().weak());
+                        }
                     }
                     FeatureKind::Thicken { faces, thickness, symmetric, op, .. } => {
                         field_btn(ui, Field::Faces, format!("Faces: {}", faces.len()), &mut d);
@@ -6416,6 +6530,7 @@ impl App {
         }
         let shown = self.tl.preview.unwrap_or(active).min(n);
         let mut action: Option<(FeatureId, &'static str)> = None;
+        let mut tl_items: Vec<(String, egui::Rect)> = Vec::new();
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 2.0;
             let playing = self.tl.playing.is_some();
@@ -6529,8 +6644,11 @@ impl App {
                             ("delete", "Delete"),
                             ("delete_all", "Delete With Dependents"),
                         ];
-                        for (k, l) in items {
-                            if ui.button(l).clicked() {
+                        let play = matches!(f.kind, FeatureKind::Joint { .. }).then_some(("play", "Play Motion"));
+                        for (k, l) in play.into_iter().chain(items) {
+                            let r = ui.button(l);
+                            tl_items.push((format!("tl-{k}"), r.rect));
+                            if r.clicked() {
                                 action = Some((f.id, k));
                                 ui.close();
                             }
@@ -6562,9 +6680,11 @@ impl App {
                 }
             });
         });
+        self.mark_handles(tl_items);
         if let Some((id, a)) = action {
             match a {
                 "edit" => self.edit_feature(id),
+                "play" => self.play_joint(id),
                 "rename" => self.renaming = self.doc.feature(id).map(|f| (id, f.name.clone())),
                 "suppress" => {
                     self.apply(Command::SuppressFeature { id, suppressed: true });
@@ -7940,7 +8060,7 @@ impl App {
                     );
                 }
             }
-            if self.want != self.scene_rev {
+            if self.want != self.scene_rev && self.play.is_none() {
                 ui.spinner();
             }
             ui.separator();
@@ -8342,6 +8462,7 @@ impl eframe::App for App {
         let ctx = ui.ctx().clone();
         self.pump();
         self.measure_pump();
+        self.play_bar(&ctx);
         self.drive_render(&ctx);
         self.drive_shot(&ctx);
         self.autosave();
@@ -8669,6 +8790,7 @@ impl App {
                     // what the scripted input did to the design, for the test to check
                     let names: Vec<String> = self.doc.features.iter().map(|f| if f.suppressed { format!("~{}", f.name) } else { f.name.clone() }).collect();
                     println!("timeline: {names:?} marker {:?} undo steps {}", self.doc.rollback, self.hist.undo_len());
+                    println!("play: {:?}", self.play.as_ref().map(|p| (p.joint, p.from, p.to, p.round)));
                     println!("plate: {:?}", self.plate.as_ref().map(|p| p.parts.iter().map(|x| &x.0).collect::<Vec<_>>()));
                     println!("rule: {:?} mine {:?}", self.doc.sheet_rule, self.ui_cfg.sheet_rules);
                     println!("print: {:?} nozzle {} profiles {:?}", self.ui_cfg.print_profile, self.print_settings.nozzle_temp, self.ui_cfg.print_profiles.iter().map(|p| (&p.name, p.settings.nozzle_temp)).collect::<Vec<_>>());
@@ -8697,7 +8819,8 @@ impl App {
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             return;
         }
-        if self.scene.is_none() || self.want != self.scene_rev {
+        // a playing joint is never done; what is on screen will do
+        if self.scene.is_none() || (self.want != self.scene_rev && self.play.is_none()) {
             return;
         }
         if shot.frames == 30 {
@@ -9519,6 +9642,38 @@ enum CellState {
     Error,
 }
 
+/// A joint being moved back and forth on screen.
+struct JointPlay {
+    joint: FeatureId,
+    turns: bool,
+    from: f64,
+    to: f64,
+    /// Round and round instead of back and forth.
+    round: bool,
+    since: Instant,
+    at: f64,
+}
+
+/// From where to where a joint plays, and whether round and round: between its limits; from
+/// the one it has, or from rest, as far as `far`.
+fn play_range(limits: [Option<f64>; 2], rest: Option<f64>, far: f64, turns: bool) -> (f64, f64, bool) {
+    match limits {
+        [Some(a), Some(b)] => (a, b, false),
+        [Some(a), None] => (a, a + far, false),
+        [None, Some(b)] => (b - far, b, false),
+        [None, None] => {
+            let r = rest.unwrap_or(0.0);
+            (r, r + far, turns)
+        }
+    }
+}
+
+/// Where a playing joint is after `t` seconds: there and back, or once round, in 4.
+fn play_at(from: f64, to: f64, round: bool, t: f64) -> f64 {
+    let t = t / 4.0;
+    from + (to - from) * if round { t.fract() } else { (1.0 - (t * std::f64::consts::TAU).cos()) / 2.0 }
+}
+
 /// Timeline state that is not part of the document.
 #[derive(Default)]
 struct TimelineUi {
@@ -10031,6 +10186,20 @@ mod timeline_tests {
 #[cfg(test)]
 mod handle_tests {
     use super::*;
+
+    #[test]
+    fn a_joint_plays_between_its_limits() {
+        let tau = std::f64::consts::TAU;
+        assert_eq!(play_range([Some(1.0), Some(2.0)], Some(1.5), tau, true), (1.0, 2.0, false));
+        assert_eq!(play_range([Some(1.0), None], None, 30.0, false), (1.0, 31.0, false));
+        assert_eq!(play_range([None, Some(5.0)], None, 30.0, false), (-25.0, 5.0, false));
+        assert_eq!(play_range([None, None], Some(0.5), tau, true), (0.5, 0.5 + tau, true));
+        assert_eq!(play_range([None, None], None, 30.0, false), (0.0, 30.0, false));
+        for (t, want) in [(0.0, 1.0), (1.0, 1.5), (2.0, 2.0), (4.0, 1.0), (6.0, 2.0)] {
+            assert!((play_at(1.0, 2.0, false, t) - want).abs() < 1e-12);
+        }
+        assert!((play_at(0.0, tau, true, 5.0) - tau / 4.0).abs() < 1e-12);
+    }
 
     /// The rotation maths: the angle under the pointer follows the right hand about the axis,
     /// from either side of the ring; edge on there is none; and it goes on past half a turn.

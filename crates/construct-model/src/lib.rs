@@ -352,6 +352,27 @@ pub struct JointLimits {
     pub contact: bool,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum JointMotion {
+    /// The turn about the joint's axis.
+    Angle,
+    /// The slide along it.
+    Offset,
+}
+
+/// Couples a joint to an earlier one, as gears, a belt or a rack do: each time that joint has
+/// moved `moves` from its rest, this one has moved `by` from its own place.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct JointLink {
+    pub joint: FeatureId,
+    pub of: JointMotion,
+    pub moves: String,
+    /// Which motion of this joint follows.
+    pub motion: JointMotion,
+    /// Negative to go the other way.
+    pub by: String,
+}
+
 impl JointLimits {
     pub fn is_empty(&self) -> bool {
         !self.contact && self.angle.iter().chain(&self.offset).chain(&self.rest).all(|s| s.trim().is_empty())
@@ -913,6 +934,8 @@ pub enum FeatureKind {
         /// Motion limits; a motion beyond one is held at it.
         #[serde(default, skip_serializing_if = "JointLimits::is_empty")]
         limits: JointLimits,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        link: Option<JointLink>,
     },
     /// A solid from faces thickened along their normals.
     Thicken {
@@ -1199,7 +1222,8 @@ impl FeatureKind {
             FeatureKind::Bend { angle, bend_radius, k_factor, .. } => v.extend(said([angle, bend_radius, k_factor])),
             FeatureKind::EdgeFlange { length, angle, bend_radius, k_factor, .. } => v.extend(said([length, angle, bend_radius, k_factor])),
             FeatureKind::Thicken { thickness, .. } => v.push(thickness),
-            FeatureKind::Joint { on_moving, target, angle, offset, slide, tilt, limits, .. } => {
+            FeatureKind::Joint { on_moving, target, angle, offset, slide, tilt, limits, link, .. } => {
+                v.extend(link.iter().flat_map(|l| [l.moves.as_str(), l.by.as_str()]));
                 v.extend(limits.angle.iter().chain(&limits.offset).chain(&limits.rest).map(|s| s.as_str()).filter(|s| !s.trim().is_empty()));
                 for o in [on_moving, target] {
                     if let JointOrigin::Point(p) = o {
@@ -1553,8 +1577,9 @@ impl FeatureKind {
             FeatureKind::EdgeFlange { edge, .. } => {
                 d.insert(edge.body.0);
             }
-            FeatureKind::Joint { moving, on_moving, target, .. } => {
+            FeatureKind::Joint { moving, on_moving, target, link, .. } => {
                 d.insert(moving.0);
+                d.extend(link.iter().map(|l| l.joint));
                 for o in [on_moving, target] {
                     match o {
                         JointOrigin::Face(f) => {

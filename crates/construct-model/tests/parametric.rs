@@ -1289,6 +1289,7 @@ fn joints_place_and_move_bodies() {
             tilt: String::new(),
             flip: false,
             limits: Default::default(),
+            link: None,
         },
     );
     let mut eng = engine();
@@ -1364,6 +1365,7 @@ fn joints_place_and_move_bodies() {
             tilt: String::new(),
             flip: false,
             limits: Default::default(),
+            link: None,
         },
     );
     let sc = eng.recompute(&doc);
@@ -2698,6 +2700,7 @@ fn joints_stop_where_bodies_touch() {
         tilt: String::new(),
         flip: true,
         limits: JointLimits { contact, ..Default::default() },
+        link: None,
     };
     let mut eng = engine();
     let mut doc = Document::new("slide");
@@ -2765,6 +2768,7 @@ fn joints_rest_where_they_are_told_to() {
         tilt: String::new(),
         flip: true,
         limits: JointLimits { contact, offset: [min.into(), String::new()], rest: ["90 deg".into(), rest.into()], ..Default::default() },
+        link: None,
     };
     let j = add(&mut doc, &mut h, joint("", "", "home", false));
     let mut eng = engine();
@@ -2799,6 +2803,61 @@ fn joints_rest_where_they_are_told_to() {
     set(&mut doc, joint("", "5", "2", false));
     assert!(at(&doc).1.errors.iter().any(|e| e.contains("rest offset is outside")));
     let _ = shelf;
+}
+
+/// Joints that drive others: a gear pair, a rack, and a driver stopped short by its limit.
+#[test]
+fn linked_joints_move_together() {
+    use construct_model::{JointLink, JointMotion::{self, Angle, Offset}};
+    let point = || JointOrigin::Point(["0".into(), "0".into(), "0".into()]);
+    let joint = |moving: BodyId, angle: &str, limits: JointLimits, link: Option<JointLink>| FeatureKind::Joint {
+        moving,
+        on_moving: point(),
+        target: point(),
+        kind: JointKind::Cylindrical,
+        angle: angle.into(),
+        offset: String::new(),
+        slide: Default::default(),
+        tilt: String::new(),
+        flip: true,
+        limits,
+        link,
+    };
+    let link = |joint: FeatureId, of: JointMotion, moves: &str, motion: JointMotion, by: &str| Some(JointLink { joint, of, moves: moves.into(), motion, by: by.into() });
+    let (mut doc, mut h) = (Document::new("links"), History::new());
+    h.apply(&mut doc, &Command::SetParam { name: "ratio".into(), expr: "-180 deg".into(), comment: String::new() }).unwrap();
+    // three arms along x, one above another
+    let arms: Vec<BodyId> = ["0", "10", "20"].iter().map(|z| BodyId(add(&mut doc, &mut h, bx("40", "4", "5", ["0", "-2", z])), 0)).collect();
+    let rest = |r: &str| JointLimits { rest: [r.into(), String::new()], ..Default::default() };
+    let drive = add(&mut doc, &mut h, joint(arms[0], "90 deg", rest("30 deg"), None));
+    let gear = add(&mut doc, &mut h, joint(arms[1], "10 deg", Default::default(), link(drive, Angle, "360 deg", Angle, "ratio")));
+    let rack = add(&mut doc, &mut h, joint(arms[2], "", Default::default(), link(gear, Angle, "360 deg", Offset, "36 mm")));
+    let mut eng = engine();
+    let mut pose = |doc: &Document| {
+        let sc = eng.recompute(doc);
+        assert_eq!(sc.errors(), 0, "{:?}", sc.status);
+        arms.iter().map(|b| { let c = solid(&sc, *b).centroid; [c.y.atan2(c.x).to_degrees(), c.z] }).collect::<Vec<_>>()
+    };
+    let near = |got: Vec<[f64; 2]>, want: [[f64; 2]; 3]| assert!(got.iter().zip(&want).all(|(a, b)| (a[0] - b[0]).abs() < 1e-9 && (a[1] - b[1]).abs() < 1e-9), "{got:?} {want:?}");
+    // the driver is 60 from its rest: the gear turns 30 back from its 10, and its -20 in all
+    // moves the rack 2 down
+    near(pose(&doc), [[90.0, 2.5], [-20.0, 12.5], [0.0, 20.5]]);
+    // at rest nothing is pushed but by the gear's own 10
+    h.apply(&mut doc, &Command::EditFeature { id: drive, kind: joint(arms[0], "", rest("30 deg"), None) }).unwrap();
+    near(pose(&doc), [[30.0, 2.5], [10.0, 12.5], [0.0, 23.5]]);
+    // held at 50 by a limit, the others follow where it is, not what was asked; names follow too
+    h.apply(&mut doc, &Command::EditFeature { id: drive, kind: joint(arms[0], "90 deg", JointLimits { angle: [String::new(), "50 deg".into()], ..rest("30 deg") }, None) }).unwrap();
+    h.apply(&mut doc, &Command::RenameParam { from: "ratio".into(), to: "back".into() }).unwrap();
+    let doc: Document = serde_json::from_str(&serde_json::to_string(&doc).unwrap()).unwrap();
+    near(pose(&doc), [[50.0, 2.5], [0.0, 12.5], [0.0, 22.5]]);
+    // not to itself or a later joint, not while it is missing, and not by nothing
+    let mut d = doc.clone();
+    for to in [gear, rack] {
+        assert!(h.apply(&mut d, &Command::EditFeature { id: gear, kind: joint(arms[1], "", Default::default(), link(to, Angle, "1 deg", Angle, "1 deg")) }).is_err());
+    }
+    assert!(h.apply(&mut d, &Command::DeleteFeatures { ids: vec![drive], cascade: false }).is_err());
+    h.apply(&mut d, &Command::EditFeature { id: gear, kind: joint(arms[1], "", Default::default(), link(drive, Angle, "0 deg", Angle, "1 deg")) }).unwrap();
+    assert!(eng.recompute(&d).status[&gear].errors[0].contains("needs an amount"));
 }
 
 #[test]

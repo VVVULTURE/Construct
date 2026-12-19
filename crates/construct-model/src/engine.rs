@@ -66,6 +66,8 @@ struct State {
     planes: BTreeMap<FeatureId, Frame3>,
     axes: BTreeMap<FeatureId, (DVec3, DVec3)>,
     joints: BTreeMap<FeatureId, (DVec3, DVec3)>,
+    /// How far each joint has turned and slid from its rest.
+    moved: BTreeMap<FeatureId, [f64; 2]>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -2607,7 +2609,7 @@ impl Engine {
                 let names = self.name(fid, &out, vec![])?;
                 self.apply_op(st, fid, *op, out, names, targets, status)?;
             }
-            FeatureKind::Joint { moving, on_moving, target, kind, angle, offset, slide, tilt, flip, limits } => {
+            FeatureKind::Joint { moving, on_moving, target, kind, angle, offset, slide, tilt, flip, limits, link } => {
                 let opt = |t: &str, ang: bool| -> FResult<f64> {
                     if t.trim().is_empty() {
                         Ok(0.0)
@@ -2642,6 +2644,16 @@ impl Engine {
                 let rest = (at_rest(&limits.rest[0], true, (alo, ahi), "angle")?, at_rest(&limits.rest[1], false, (dlo, dhi), "offset")?);
                 let mut a = if angle.trim().is_empty() { rest.0 } else { opt(angle, true)? };
                 let mut d = if offset.trim().is_empty() { rest.1 } else { opt(offset, false)? };
+                if let Some(l) = link {
+                    let of = *st.moved.get(&l.joint).ok_or("the joint it is linked to is not available")?;
+                    let read = |t: &str, m: JointMotion| if m == JointMotion::Angle { Self::ang(ev, t) } else { Self::len(ev, t) };
+                    let (moves, by) = (read(&l.moves, l.of)?, read(&l.by, l.motion)?);
+                    if moves.abs() < 1e-12 {
+                        return Err("a link needs an amount the other joint moves".into());
+                    }
+                    let push = of[l.of as usize] * by / moves;
+                    *if l.motion == JointMotion::Angle { &mut a } else { &mut d } += push;
+                }
                 // a motion past a limit is held there
                 if a < alo || a > ahi {
                     status.warnings.push(format!("the angle is held at its limit ({:.2}°)", a.clamp(alo, ahi).to_degrees()));
@@ -2693,6 +2705,7 @@ impl Engine {
                 let m = pose(t);
                 self.move_group(st, fid, doc, *moving, &m)?;
                 st.joints.insert(fid, (ft.origin, ft.z().normalize()));
+                st.moved.insert(fid, [(a - rest.0) * t, (d - rest.1) * t]);
             }
             FeatureKind::Thicken { faces, thickness, symmetric, op, targets } => {
                 if faces.is_empty() {
