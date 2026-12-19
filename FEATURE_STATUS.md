@@ -12,8 +12,8 @@ Last updated 2026-12-18, Construct 0.1.0.
 
 ## Summary
 
-* Tested: 61
-* Partially supported: 59
+* Tested: 62
+* Partially supported: 58
 * Not started: 42
 * Implemented: 5
 * Unsupported: 2
@@ -131,7 +131,7 @@ Last updated 2026-12-18, Construct 0.1.0.
 
 | ID | Feature | Research stage | Priority | Status | Notes |
 |---|---|---|---|---|---|
-| SM-01 | Sheet metal rules | 3 | Important | **Partially supported** | Thickness, inner bend radius and K-factor are set per feature. No shared sheet metal rule library. |
+| SM-01 | Sheet metal rules | 3 | Important | **Tested** | A design has one rule (thickness, inner bend radius, K-factor, each an expression); a sheet metal field left blank takes it and follows it when it changes, a filled one keeps its own. Seven starting rules, your own saved between designs, set from the Rule tool, the CLI and MCP (set_sheet_rule). Tested: a ruled flange matches one given the same numbers, only ruled features recompute, parameters in a rule are renamed with it and cannot be deleted from under it; window and dialog checked in the app. One rule per design, no bend tables. |
 | SM-02 | Flanges | 3 | Important | **Partially supported** | Contour flange from an open chain of lines with bends at corners (exact volume test). Edge flange on a straight edge of a flat sheet: length past the bend, angle either way, inner radius, K-factor (tested: exact volume and flange position; unfolds to 60 + BA + L). No partial-width flanges, miter/relief options or flanges on bent sheets' curved edges. |
 | SM-03 | Bend, corner, rip, convert, join by bend | 3 | Important | **Partially supported** | Bend: a flat sheet bent up or down along a sketch line (inner radius, K-factor, either side), the bend allowance (r + k t) * angle taken from the flat length, faces re-unified so the result unfolds (tested: 90 deg bend keeps the volume at k = 0.5, exact flange position; Unfold returns the original 40x60x2 plate; downward bend at k = 0.3; too-short sheets refused). No corner relief, rip, convert-to-sheet-metal or join by bend. |
 | SM-04 | Unfold, refold and flat pattern | 3 | Important | **Tested** | Unfold to a flat pattern about a planar face, bends at neutral radius r + k·t (exact flat volume and length tested). No refold command (suppress the Unfold feature instead). |
@@ -181,7 +181,7 @@ Last updated 2026-12-18, Construct 0.1.0.
 |---|---|---|---|---|---|
 | AM-01 | Mesh export for printing | 2 | Essential | **Tested** | STL/3MF/OBJ export at a chosen chord; exports re-import watertight within 0.5 % volume. |
 | AM-02 | Send to external slicer | 2 | Essential | **Tested** | Export 3MF/STL for any slicer, and Send to slicer: the visible bodies go as 3MF to a new file in the temporary folder and open in OrcaSlicer, Bambu Studio, PrusaSlicer, SuperSlicer, Cura or Creality Print (found by install folder, newest version first), or any program chosen once. Tested with a stand-in program that records its argument, also through the app (the file it received re-imports as the part); OrcaSlicer found on a real install but not started by the tests. Other slicers' folders not checked on real installs. |
-| AM-03 | Additive setup, machine and print settings | 5 | Advanced | **Partially supported** | Print settings: layer height, line width, perimeters, top/bottom layers, infill, temperatures, speeds, retraction, bed size and height. No saved printer/material profiles. |
+| AM-03 | Additive setup, machine and print settings | 5 | Advanced | **Partially supported** | Print settings: layer height, line width, perimeters, top/bottom layers, infill, temperatures, speeds, retraction, bed size and height. Profiles saved by name, the last one used comes back at start (round trip tested, saving checked in the app); starting temperatures and speed for PLA, PETG, ABS, ASA, TPU. No library of printer models. |
 | AM-04 | Orientation and arrangement | 5 | Advanced | **Partially supported** | Automatic print orientation: 26 axis/diagonal directions plus the normals of the largest flat areas, ranked by area needing support, then footprint, then height (tested: a mushroom is stood on its cap with zero overhang). Slicer 'construct slice --orient auto' and an app Make-panel option. No multi-part plate arrangement yet. |
 | AM-05 | Support structures | 5 | Advanced | **Partially supported** | Grid supports under overhangs steeper than an angle, with an xy gap (tested). No tree supports, interface layers or blockers. |
 | AM-06 | Slicing and FFF toolpaths with G-code | 5 | Advanced | **Tested** | construct-slice: layers, perimeters (distance-field iso-lines), top/bottom skins, sparse infill, Marlin G-code with retraction, filament and time estimate; tested on a cube (extruded volume within 4 %), a tube (perimeter radii to 0.06 mm) and a T (supports). In the Make workspace and as 'construct slice'. Not validated on a real printer. |

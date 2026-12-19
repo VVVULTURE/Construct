@@ -78,6 +78,10 @@ pub enum Command {
     SetDrawings {
         drawings: Vec<crate::drawing::Drawing>,
     },
+    /// Sets the rule sheet metal features use where a field is blank (none: the usual one).
+    SetSheetRule {
+        rule: Option<crate::sheetmetal::SheetRule>,
+    },
     /// Replaces the document's configurations.
     SetConfigurations {
         configurations: Vec<Configuration>,
@@ -185,6 +189,11 @@ impl Command {
                 for f in doc.features.iter_mut() {
                     for_each_expr_mut(&mut f.kind, &mut |e| *e = rename_ident(e, from, to));
                 }
+                if let Some(r) = &mut doc.sheet_rule {
+                    for e in [&mut r.thickness, &mut r.bend_radius, &mut r.k_factor] {
+                        *e = rename_ident(e, from, to);
+                    }
+                }
             }
             Command::RemoveParam { name } => {
                 let users = doc.params.dependents(name);
@@ -197,6 +206,9 @@ impl Command {
                     }) {
                         feat_users.push(f.name.clone());
                     }
+                }
+                if doc.sheet_rule.iter().flat_map(|r| r.expressions()).any(|e| construct_params::Expr::parse(e).is_ok_and(|x| x.references().contains(name))) {
+                    feat_users.push("the sheet metal rule".into());
                 }
                 if !users.is_empty() || !feat_users.is_empty() {
                     let mut all = users;
@@ -373,6 +385,17 @@ impl Command {
                 }
                 doc.drawings = drawings.clone();
             }
+            Command::SetSheetRule { rule } => {
+                if let Some(r) = rule {
+                    if r.name.trim().is_empty() {
+                        return Err(inv("the sheet metal rule needs a name".into()));
+                    }
+                    for e in r.expressions() {
+                        construct_params::Expr::parse(e).map_err(|err| inv(format!("sheet metal rule: '{e}': {err}")))?;
+                    }
+                }
+                doc.sheet_rule = rule.clone();
+            }
             Command::SetConfigurations { configurations } => {
                 let mut names = std::collections::BTreeSet::new();
                 for c in configurations {
@@ -497,6 +520,7 @@ impl Command {
             Command::SetStudies { .. } => "Stress study".into(),
             Command::SetThermalStudies { .. } => "Thermal study".into(),
             Command::SetDrawings { .. } => "Drawing".into(),
+            Command::SetSheetRule { .. } => "Sheet metal rule".into(),
             Command::SetComponents { .. } => "Components".into(),
             Command::SetConfigurations { .. } => "Configurations".into(),
             Command::CaptureConfiguration { name } => format!("Capture configuration {name}"),

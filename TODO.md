@@ -35,10 +35,9 @@ FEATURE_STATUS honest; work at low priority (the user may be gaming).
 - [x] DW-01/DW-02 sheet on screen: section and detail views, dimensions the user places
 - [x] DW-03 notes, datums and symbols placed on the sheet in the app; DW-05 revision table
 - [x] DW-04 drawing templates and standards
-- [ ] SM-01 sheet metal rules (designed, not started): `Document.sheet_rule` (name, thickness, bend radius, K-factor as
-      expressions) set by a command; a blank field in Contour Flange, Edge Flange, Bend or Unfold takes the rule's value;
-      add the rule to `feature_hash`, RenameParam and RemoveParam; built-in rules plus the user's own in UiSettings
-- [ ] AM-03 saved printer and material profiles (`construct_slice::Settings` in UiSettings)
+- [x] SM-01 sheet metal rules
+- [x] AM-03 saved print profiles and filaments
+- [ ] SO-17 split a body by a surface or a curved face
 - [x] Inspector and Measure: exact sizes from the kernel, distance and angle between two picks
 - [x] A full round rim is two halves in the kernel: highlight and pick it as one
 - [x] SI-13 result points, comparing runs, reports (left: animation, a picture in the report)

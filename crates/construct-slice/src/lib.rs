@@ -55,6 +55,24 @@ pub struct Settings {
     pub cell: f64,
 }
 
+/// Filaments with usual starting temperatures (nozzle, bed) and speeds (mm/s).
+pub const FILAMENTS: [(&str, f64, f64, f64); 5] = [
+    ("PLA", 210.0, 60.0, 50.0),
+    ("PETG", 240.0, 80.0, 40.0),
+    ("ABS", 245.0, 100.0, 45.0),
+    ("ASA", 250.0, 100.0, 45.0),
+    ("TPU", 225.0, 45.0, 25.0),
+];
+
+impl Settings {
+    /// Sets the temperatures and speed for a filament of `FILAMENTS`; false if there is none.
+    pub fn set_filament(&mut self, name: &str) -> bool {
+        let Some(f) = FILAMENTS.iter().find(|f| f.0.eq_ignore_ascii_case(name)) else { return false };
+        (self.nozzle_temp, self.bed_temp, self.print_speed) = (f.1, f.2, f.3);
+        true
+    }
+}
+
 impl Default for Settings {
     fn default() -> Self {
         Settings {

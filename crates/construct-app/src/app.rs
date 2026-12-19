@@ -20,6 +20,8 @@ use std::time::Instant;
 
 #[path = "sim.rs"]
 mod sim;
+#[path = "sheetrule.rs"]
+mod sheetrule;
 #[path = "measure.rs"]
 mod measure;
 #[path = "drawsheet.rs"]
@@ -146,6 +148,8 @@ pub struct App {
     overhang_view: bool,
     overhang_deg: f32,
     print_settings: construct_slice::Settings,
+    profile_name: String,
+    rule_ui: sheetrule::RuleUi,
     mill_settings: construct_slice::cam::MillSettings,
     cam_preview: Option<construct_slice::cam::Toolpath>,
     sim_rx: Option<std::sync::mpsc::Receiver<Result<construct_slice::cam::Simulation, String>>>,
@@ -345,7 +349,9 @@ impl App {
             profile_tris: Default::default(),
             overhang_view: false,
             overhang_deg: 45.0,
-            print_settings: construct_slice::Settings::default(),
+            print_settings: crate::workspace::UiSettings::load().print_settings(),
+            profile_name: String::new(),
+            rule_ui: Default::default(),
             mill_settings: construct_slice::cam::MillSettings::default(),
             cam_preview: None,
             sim_rx: None,
@@ -1412,11 +1418,11 @@ impl App {
                 self.open_dialog(FeatureKind::ConstructionPlaneBy { def: PlaneDef::Midplane(a, b) }, Field::PlaneFace);
             }
             "flange" => match self.last_sketch() {
-                Some(sk) => self.open_dialog(FeatureKind::ContourFlange { sketch: sk, curves: vec![], thickness: "1.5 mm".into(), bend_radius: "1.5 mm".into(), width: "20 mm".into(), flip: false, op: BodyOp::NewBody, targets: vec![] }, Field::None),
+                Some(sk) => self.open_dialog(FeatureKind::ContourFlange { sketch: sk, curves: vec![], thickness: String::new(), bend_radius: String::new(), width: "20 mm".into(), flip: false, op: BodyOp::NewBody, targets: vec![] }, Field::None),
                 None => self.error("Contour Flange needs a sketch with an open chain of lines."),
             },
             "edge_flange" => match self.sel_edges().into_iter().next() {
-                Some(e) => self.open_dialog(FeatureKind::EdgeFlange { edge: e, length: "10 mm".into(), angle: "90 deg".into(), bend_radius: "1.5 mm".into(), k_factor: "0.44".into() }, Field::AxisEdge),
+                Some(e) => self.open_dialog(FeatureKind::EdgeFlange { edge: e, length: "10 mm".into(), angle: "90 deg".into(), bend_radius: String::new(), k_factor: String::new() }, Field::AxisEdge),
                 None => self.wait_for(t, "a straight edge of a flat sheet"),
             },
             "bend" => match (self.sel_faces().into_iter().next(), self.last_sketch()) {
@@ -1426,7 +1432,7 @@ impl App {
                         _ => None,
                     });
                     match line {
-                        Some(line) => self.open_dialog(FeatureKind::Bend { face: f, sketch: sk, line, angle: "90 deg".into(), bend_radius: "1.5 mm".into(), k_factor: "0.44".into(), flip: false }, Field::Face),
+                        Some(line) => self.open_dialog(FeatureKind::Bend { face: f, sketch: sk, line, angle: "90 deg".into(), bend_radius: String::new(), k_factor: String::new(), flip: false }, Field::Face),
                         None => self.error("Bend needs a sketch with a straight line on the sheet's face."),
                     }
                 }
@@ -1434,7 +1440,7 @@ impl App {
                 _ => self.error("Bend needs a sketch with the bend line on the sheet's face."),
             },
             "unfold" => match self.sel_faces().into_iter().next() {
-                Some(f) => self.open_dialog(FeatureKind::Unfold { face: f, k_factor: "0.44".into() }, Field::Face),
+                Some(f) => self.open_dialog(FeatureKind::Unfold { face: f, k_factor: String::new() }, Field::Face),
                 None => self.wait_for(t, "the flat face of the sheet that stays put"),
             },
             "pipe" => match self.last_sketch() {
@@ -3771,6 +3777,20 @@ impl App {
 
 // ---- panels ----------------------------------------------------------------------------------
 
+/// A sheet metal field: blank takes the design's rule, and shows what that is.
+fn rule_field(ui: &mut egui::Ui, label: &str, text: &mut String, rule: &str, scene: Option<&Scene>, dim: construct_params::Dim) -> bool {
+    if !text.trim().is_empty() {
+        return expr_field(ui, label, text, scene, dim);
+    }
+    ui.horizontal(|ui| {
+        ui.label(label);
+        let r = ui.add(egui::TextEdit::singleline(text).desired_width(120.0).hint_text(rule));
+        ui.label(RichText::new("from the rule").weak()).on_hover_text("left blank, it follows the design's sheet metal rule (Rule on the toolbar)");
+        r.changed()
+    })
+    .inner
+}
+
 fn expr_field(
     ui: &mut egui::Ui,
     label: &str,
@@ -3856,6 +3876,7 @@ impl App {
             .map(|f| (f.id, f.name.clone()))
             .collect();
         // each sketch's straight lines (for picking a bend line)
+        let rule = self.doc.sheet_rule.clone().unwrap_or_default();
         let sketch_lines: Vec<(FeatureId, Vec<u32>)> = self
             .doc
             .features
@@ -4788,22 +4809,22 @@ impl App {
                     FeatureKind::ContourFlange { sketch, thickness, bend_radius, width, flip, op, .. } => {
                         changed |= sketch_combo(ui, sketch, &sketches);
                         ui.label("An open chain of lines; bends are added at its corners.");
-                        changed |= expr_field(ui, "Thickness", thickness, sc, Dim::LENGTH);
-                        changed |= expr_field(ui, "Bend radius (inner)", bend_radius, sc, Dim::LENGTH);
+                        changed |= rule_field(ui, "Thickness", thickness, &rule.thickness, sc, Dim::LENGTH);
+                        changed |= rule_field(ui, "Bend radius (inner)", bend_radius, &rule.bend_radius, sc, Dim::LENGTH);
                         changed |= expr_field(ui, "Width", width, sc, Dim::LENGTH);
                         changed |= ui.checkbox(flip, "Thickness on the other side").changed();
                         changed |= op_combo(ui, op);
                     }
                     FeatureKind::Unfold { face, k_factor } => {
                         field_btn(ui, Field::Face, format!("Fixed face: {}", face.name), &mut d);
-                        changed |= expr_field(ui, "K-factor", k_factor, sc, Dim::NONE);
+                        changed |= rule_field(ui, "K-factor", k_factor, &rule.k_factor, sc, Dim::NONE);
                     }
                     FeatureKind::EdgeFlange { edge, length, angle, bend_radius, k_factor } => {
                         field_btn(ui, Field::AxisEdge, format!("Edge: {}", edge.name), &mut d);
                         changed |= expr_field(ui, "Length (past the bend)", length, sc, Dim::LENGTH);
                         changed |= expr_field(ui, "Angle (+ out of the sheet's face)", angle, sc, Dim::ANGLE);
-                        changed |= expr_field(ui, "Bend radius (inner)", bend_radius, sc, Dim::LENGTH);
-                        changed |= expr_field(ui, "K-factor", k_factor, sc, Dim::NONE);
+                        changed |= rule_field(ui, "Bend radius (inner)", bend_radius, &rule.bend_radius, sc, Dim::LENGTH);
+                        changed |= rule_field(ui, "K-factor", k_factor, &rule.k_factor, sc, Dim::NONE);
                     }
                     FeatureKind::Bend { face, sketch, line, angle, bend_radius, k_factor, flip } => {
                         field_btn(ui, Field::Face, format!("Sheet face: {}", face.name), &mut d);
@@ -4816,8 +4837,8 @@ impl App {
                             }
                         });
                         changed |= expr_field(ui, "Angle (+ up, - down)", angle, sc, Dim::ANGLE);
-                        changed |= expr_field(ui, "Bend radius (inner)", bend_radius, sc, Dim::LENGTH);
-                        changed |= expr_field(ui, "K-factor", k_factor, sc, Dim::NONE);
+                        changed |= rule_field(ui, "Bend radius (inner)", bend_radius, &rule.bend_radius, sc, Dim::LENGTH);
+                        changed |= rule_field(ui, "K-factor", k_factor, &rule.k_factor, sc, Dim::NONE);
                         changed |= ui.checkbox(flip, "Bend the other side").changed();
                     }
                     FeatureKind::Pipe { path, diameter, wall, op, .. } => {
@@ -5370,6 +5391,60 @@ impl App {
         }
     }
 
+    /// Saved print settings, and filaments that set temperatures and speed.
+    fn profiles_ui(&mut self, ui: &mut egui::Ui) {
+        let mut marks = Vec::new();
+        let names: Vec<String> = self.ui_cfg.print_profiles.iter().map(|p| p.name.clone()).collect();
+        let changed = self.ui_cfg.print_settings() != self.print_settings;
+        let mut pick = None;
+        ui.horizontal(|ui| {
+            ui.label("Profile");
+            let now = self.ui_cfg.print_profile.clone();
+            let shown = now.clone().unwrap_or_else(|| "Standard".into()) + if changed { " (changed)" } else { "" };
+            let r = egui::ComboBox::from_id_salt("print-profile").selected_text(shown).show_ui(ui, |ui| {
+                for n in std::iter::once(None).chain(names.iter().cloned().map(Some)) {
+                    if ui.selectable_label(n == now, n.as_deref().unwrap_or("Standard")).clicked() {
+                        pick = Some(n);
+                    }
+                }
+            });
+            marks.push(("print-profile".into(), r.response.rect));
+            if now.is_some() && ui.button("×").on_hover_text("delete this profile").clicked() {
+                self.ui_cfg.print_profiles.retain(|p| Some(&p.name) != now.as_ref());
+                pick = Some(None);
+            }
+        });
+        if let Some(n) = pick {
+            self.ui_cfg.print_profile = n;
+            self.print_settings = self.ui_cfg.print_settings();
+            self.save_ui();
+        }
+        ui.horizontal(|ui| {
+            let r = ui.add(egui::TextEdit::singleline(&mut self.profile_name).desired_width(130.0).hint_text("printer, material…"));
+            marks.push(("print-name".into(), r.rect));
+            let name = self.profile_name.trim().to_string();
+            let r = ui.add_enabled(!name.is_empty() && name != "Standard", egui::Button::new("Save profile"));
+            marks.push(("print-save".into(), r.rect));
+            if r.clicked() {
+                self.ui_cfg.keep_profile(&name, self.print_settings.clone());
+                self.profile_name.clear();
+                self.save_ui();
+            }
+        });
+        ui.horizontal_wrapped(|ui| {
+            ui.label("Filament");
+            for f in construct_slice::FILAMENTS {
+                let ps = &mut self.print_settings;
+                let r = ui.selectable_label((ps.nozzle_temp, ps.bed_temp, ps.print_speed) == (f.1, f.2, f.3), f.0).on_hover_text(format!("nozzle {} °C, bed {} °C, {} mm/s: usual starting values", f.1, f.2, f.3));
+                marks.push((format!("print-{}", f.0), r.rect));
+                if r.clicked() {
+                    ps.set_filament(f.0);
+                }
+            }
+        });
+        self.mark_handles(marks);
+    }
+
     fn make_panel(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
             for (i, (icon, l)) in [("print", "Additive"), ("mill", "Subtractive")].iter().enumerate() {
@@ -5461,6 +5536,7 @@ impl App {
         self.slicer_ui(ui);
         ui.separator();
         ui.strong("Slice (FFF, Marlin G-code)");
+        self.profiles_ui(ui);
         let ps = &mut self.print_settings;
         ui.add(egui::Slider::new(&mut ps.layer_height, 0.05..=0.4).text("layer height mm"));
         ui.add(egui::Slider::new(&mut ps.line_width, 0.2..=1.0).text("line width mm"));
@@ -6451,6 +6527,7 @@ impl App {
         match k {
             "measure" => self.measuring.on,
             "params" => self.show_params,
+            "sheet_rule" => self.rule_ui.open,
             "zebra" => self.ui_cfg.zebra,
             "draftana" => self.ui_cfg.analysis == 1,
             "curvana" => self.ui_cfg.analysis == 2,
@@ -6527,6 +6604,7 @@ impl App {
                 self.measuring.picks.clear();
             }
             "params" => self.show_params = !self.show_params,
+            "sheet_rule" => self.rule_ui.open = !self.rule_ui.open,
             "versions" => self.open_versions(),
             "prefs" => self.prefs = true,
             "zebra" | "draftana" | "curvana" => self.toggle_analysis(k),
@@ -8118,6 +8196,7 @@ impl eframe::App for App {
             self.versions_window(&ctx);
         }
         self.prefs_window(&ctx);
+        self.rule_window(&ctx);
         if self.customize {
             self.customize_window(&ctx);
         }
@@ -8359,6 +8438,8 @@ impl App {
                     // what the scripted input did to the design, for the test to check
                     let names: Vec<String> = self.doc.features.iter().map(|f| if f.suppressed { format!("~{}", f.name) } else { f.name.clone() }).collect();
                     println!("timeline: {names:?} marker {:?} undo steps {}", self.doc.rollback, self.hist.undo_len());
+                    println!("rule: {:?} mine {:?}", self.doc.sheet_rule, self.ui_cfg.sheet_rules);
+                    println!("print: {:?} nozzle {} profiles {:?}", self.ui_cfg.print_profile, self.print_settings.nozzle_temp, self.ui_cfg.print_profiles.iter().map(|p| (&p.name, p.settings.nozzle_temp)).collect::<Vec<_>>());
                     println!("dialog: {}", self.dialog.as_ref().map(|d| serde_json::to_string(&d.kind).unwrap_or_default()).unwrap_or_else(|| "none".into()));
                     if self.ui_cfg.space == Space::Simulation {
                         self.sim_report();

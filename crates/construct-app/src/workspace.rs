@@ -147,6 +147,7 @@ pub const TOOLS: &[ToolDef] = &[
     ToolDef { key: "flange", label: "Flange", tip: "Sheet metal contour flange" },
     ToolDef { key: "edge_flange", label: "Edge Flange", tip: "A bent flange along a straight edge" },
     ToolDef { key: "bend", label: "Bend", tip: "Bend a flat sheet along a sketch line" },
+    ToolDef { key: "sheet_rule", label: "Rule", tip: "Thickness, bend radius and K-factor for the sheet metal of this design" },
     ToolDef { key: "unfold", label: "Unfold", tip: "Flat pattern" },
     ToolDef { key: "meshedit", label: "Mesh Edit", tip: "Repair, fill holes, smooth or reduce a mesh" },
     ToolDef { key: "facegroups", label: "Face Groups", tip: "Split a mesh into areas at its sharp edges" },
@@ -257,7 +258,7 @@ pub fn groups(space: Space) -> Groups {
         ],
         Space::SheetMetal => &[
             ("CREATE", &["sketch", "flange", "edge_flange", "bend", "extrude", "hole"]),
-            ("MODIFY", &["unfold", "fillet", "chamfer", "combine", "move", "params"]),
+            ("MODIFY", &["sheet_rule", "unfold", "fillet", "chamfer", "combine", "move", "params"]),
             ("CONSTRUCT", &["plane", "midplane", "plane_angle", "plane_tangent", "plane_path", "axis", "axis_cyl", "axis_normal"]),
             ("INSPECT", &["measure"]),
         ],
@@ -279,7 +280,7 @@ pub fn default_bar(space: Space) -> &'static [&'static str] {
     match space {
         Space::Design => &["sketch", "extrude", "revolve", "hole", "box", "presspull", "fillet", "chamfer", "shell", "combine", "move", "joint", "plane", "measure", "import"],
         Space::Surface => &["sketch", "surf_extrude", "surf_revolve", "surf_loft", "patch", "trim", "stitch", "plane", "measure"],
-        Space::SheetMetal => &["sketch", "flange", "edge_flange", "bend", "unfold", "plane", "measure"],
+        Space::SheetMetal => &["sketch", "flange", "edge_flange", "bend", "sheet_rule", "unfold", "plane", "measure"],
         Space::Mesh => &["import", "meshedit", "facegroups", "meshcut", "meshsection", "mesh2brep", "measure"],
         Space::Simulation => &["stress", "thermal", "interference", "measure"],
         Space::Manufacture => &["print", "mill", "measure"],
@@ -345,6 +346,18 @@ pub struct UiSettings {
     pub templates: Vec<construct_model::drawing::Template>,
     /// The name of the one new sheets start from; none: the usual sheet.
     pub new_sheets: Option<String>,
+    /// Sheet metal rules the user saved.
+    pub sheet_rules: Vec<construct_model::sheetmetal::SheetRule>,
+    /// Print settings the user saved, by name.
+    pub print_profiles: Vec<PrintProfile>,
+    /// The profile printing starts with.
+    pub print_profile: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PrintProfile {
+    pub name: String,
+    pub settings: construct_slice::Settings,
 }
 
 impl Default for UiSettings {
@@ -382,6 +395,9 @@ impl Default for UiSettings {
             recovery_minutes: 2,
             templates: vec![],
             new_sheets: None,
+            sheet_rules: vec![],
+            print_profiles: vec![],
+            print_profile: None,
         }
     }
 }
@@ -431,6 +447,20 @@ impl UiSettings {
             slicer: d.slicer,
             ..std::mem::take(self)
         };
+    }
+
+    /// The print settings to start with: the chosen profile's.
+    pub fn print_settings(&self) -> construct_slice::Settings {
+        self.print_profile.as_ref().and_then(|n| self.print_profiles.iter().find(|p| p.name == *n)).map(|p| p.settings.clone()).unwrap_or_default()
+    }
+
+    /// Saves print settings under a name and starts with them from now on.
+    pub fn keep_profile(&mut self, name: &str, settings: construct_slice::Settings) {
+        match self.print_profiles.iter_mut().find(|p| p.name == name) {
+            Some(p) => p.settings = settings,
+            None => self.print_profiles.push(PrintProfile { name: name.into(), settings }),
+        }
+        self.print_profile = Some(name.into());
     }
 
     /// The sheet setups there are: the standards, then the user's own.
@@ -533,6 +563,25 @@ mod tests {
         // an older file without these settings
         let old: UiSettings = serde_json::from_str("{\"background\":1}").unwrap();
         assert_eq!((old.background, old.recovery_minutes, old.scale), (1, 2, 1.0));
+    }
+
+    #[test]
+    fn print_profiles_are_kept_with_the_settings() {
+        let mut s = UiSettings::default();
+        assert_eq!(s.print_settings(), construct_slice::Settings::default());
+        let mut p = construct_slice::Settings { bed: [256.0, 256.0], ..Default::default() };
+        assert!(p.set_filament("petg") && !p.set_filament("cheese"));
+        s.keep_profile("Big printer", p.clone());
+        p.perimeters = 4;
+        s.keep_profile("Big printer", p.clone());
+        s.keep_profile("Other", Default::default());
+        s.print_profile = Some("Big printer".into());
+        let mut s: UiSettings = serde_json::from_str(&serde_json::to_string(&s).unwrap()).unwrap();
+        assert_eq!((s.print_profiles.len(), s.print_settings()), (2, p));
+        assert_eq!((s.print_settings().nozzle_temp, s.print_settings().bed[0]), (240.0, 256.0));
+        // a profile that is gone falls back to the usual settings
+        s.print_profiles.clear();
+        assert_eq!(s.print_settings(), construct_slice::Settings::default());
     }
 
     #[test]

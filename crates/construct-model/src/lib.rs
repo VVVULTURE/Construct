@@ -14,6 +14,7 @@ pub mod drawing;
 pub mod engine;
 pub mod material;
 pub mod measure;
+pub mod sheetmetal;
 pub mod naming;
 
 use construct_geom::BoolOp;
@@ -1087,6 +1088,10 @@ impl FeatureKind {
     /// Every expression the feature evaluates (including sketch dimensions).
     pub fn expressions(&self) -> Vec<&str> {
         let mut v: Vec<&str> = Vec::new();
+        // a blank sheet metal field takes the design's rule
+        fn said<const N: usize>(t: [&String; N]) -> impl Iterator<Item = &str> {
+            t.into_iter().map(String::as_str).filter(|s| !s.trim().is_empty())
+        }
         match self {
             FeatureKind::Sketch { sketch, projected, .. } => {
                 for p in projected {
@@ -1160,10 +1165,10 @@ impl FeatureKind {
             | FeatureKind::BoundaryPatch { .. }
             | FeatureKind::Trim { .. }
             | FeatureKind::Unstitch { .. } => {}
-            FeatureKind::ContourFlange { thickness, bend_radius, width, .. } => v.extend([thickness.as_str(), bend_radius, width]),
-            FeatureKind::Unfold { k_factor, .. } => v.push(k_factor),
-            FeatureKind::Bend { angle, bend_radius, k_factor, .. } => v.extend([angle.as_str(), bend_radius, k_factor]),
-            FeatureKind::EdgeFlange { length, angle, bend_radius, k_factor, .. } => v.extend([length.as_str(), angle, bend_radius, k_factor]),
+            FeatureKind::ContourFlange { thickness, bend_radius, width, .. } => v.extend(said([thickness, bend_radius, width])),
+            FeatureKind::Unfold { k_factor, .. } => v.extend(said([k_factor])),
+            FeatureKind::Bend { angle, bend_radius, k_factor, .. } => v.extend(said([angle, bend_radius, k_factor])),
+            FeatureKind::EdgeFlange { length, angle, bend_radius, k_factor, .. } => v.extend(said([length, angle, bend_radius, k_factor])),
             FeatureKind::Thicken { thickness, .. } => v.push(thickness),
             FeatureKind::Joint { on_moving, target, angle, offset, slide, tilt, limits, .. } => {
                 v.extend(limits.angle.iter().chain(&limits.offset).map(|s| s.as_str()).filter(|s| !s.trim().is_empty()));
@@ -1599,6 +1604,9 @@ pub struct Document {
     /// Drawings of the design (not part of the timeline).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub drawings: Vec<drawing::Drawing>,
+    /// What sheet metal features use where a field is blank; none: the first rule of the library.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sheet_rule: Option<sheetmetal::SheetRule>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub components: Vec<Component>,
     /// Named variants of the design: parameter values and feature suppression.
@@ -1634,6 +1642,7 @@ impl Default for Document {
             studies: Vec::new(),
             thermal_studies: Vec::new(),
             drawings: Vec::new(),
+            sheet_rule: None,
             components: Vec::new(),
             configurations: Vec::new(),
             active_configuration: None,

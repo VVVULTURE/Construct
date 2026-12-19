@@ -305,7 +305,16 @@ impl Engine {
     pub fn recompute(&mut self, doc: &Document) -> Scene {
         let t0 = Instant::now();
         let ev = doc.params.evaluate(doc.units);
-        let active = doc.active();
+        // blank sheet metal fields filled in first, so a change of rule recomputes what uses it
+        let rule = doc.sheet_rule.clone().unwrap_or_default();
+        let active: Vec<std::borrow::Cow<Feature>> = doc
+            .active()
+            .iter()
+            .map(|f| match rule.fill(&f.kind) {
+                Some(kind) => std::borrow::Cow::Owned(Feature { kind, ..f.clone() }),
+                None => std::borrow::Cow::Borrowed(f),
+            })
+            .collect();
         let mut seed = std::collections::hash_map::DefaultHasher::new();
         format!("{:?}", doc.units).hash(&mut seed);
         // components decide what joints and constraints move

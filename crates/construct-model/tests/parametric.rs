@@ -1800,6 +1800,48 @@ fn bend_a_flat_sheet_and_unfold_it_back() {
 }
 
 #[test]
+fn blank_sheet_metal_fields_follow_the_rule() {
+    use construct_model::sheetmetal::SheetRule;
+    let mut doc = Document::new("rule");
+    let mut h = History::new();
+    h.apply(&mut doc, &Command::SetParam { name: "gauge".into(), expr: "2 mm".into(), comment: String::new() }).unwrap();
+    let mut s = Sketch2d::default();
+    let (a, b, c) = (s.add_point(0.0, 0.0), s.add_point(50.0, 0.0), s.add_point(50.0, 30.0));
+    s.add_line(a, b);
+    s.add_line(b, c);
+    let sk = sketch_on(&mut doc, &mut h, PlaneRef::Origin(OriginPlane::XY), s);
+    let flange = |t: &str, r: &str| FeatureKind::ContourFlange { sketch: sk, curves: vec![], thickness: t.into(), bend_radius: r.into(), width: "20".into(), flip: false, op: BodyOp::NewBody, targets: vec![] };
+    let own = BodyId(add(&mut doc, &mut h, flange("2", "3")), 0);
+    let ruled = BodyId(add(&mut doc, &mut h, flange("", " ")), 0);
+    let mut e = engine();
+    let sc = e.recompute(&doc);
+    assert_eq!(sc.errors(), 0, "{:?}", sc.status);
+    // both legs, and a quarter ring for the bend: the usual rule is 1.5 thick, 1.5 inside
+    let fixed = volume(&sc, own);
+    let usual = volume(&sc, ruled);
+    let mut rule = |doc: &mut Document, t: &str, r: &str, k: &str| h.apply(doc, &Command::SetSheetRule { rule: Some(SheetRule { name: "Shop".into(), thickness: t.into(), bend_radius: r.into(), k_factor: k.into() }) });
+    rule(&mut doc, "gauge", "3 mm", "0.5").unwrap();
+    let sc = e.recompute(&doc);
+    assert!((volume(&sc, ruled) - fixed).abs() < 1e-6 && (usual - fixed).abs() > 1.0 && volume(&sc, own) == fixed, "{} {fixed} {usual}", volume(&sc, ruled));
+    // only what follows the rule is worked out again
+    assert_eq!(sc.stats.computed, 1);
+    assert!(rule(&mut doc, "2 +", "3", "0.5").is_err() && rule(&mut doc, "", "3", "0.5").is_err());
+    // the rule's parameter: it drives the part, is renamed with it and cannot be taken away
+    h.apply(&mut doc, &Command::RenameParam { from: "gauge".into(), to: "sheet".into() }).unwrap();
+    assert_eq!(doc.sheet_rule.as_ref().unwrap().thickness, "sheet");
+    assert!(h.apply(&mut doc, &Command::RemoveParam { name: "sheet".into() }).unwrap_err().to_string().contains("sheet metal rule"));
+    h.apply(&mut doc, &Command::SetParam { name: "sheet".into(), expr: "1 mm".into(), comment: String::new() }).unwrap();
+    let thin = volume(&e.recompute(&doc), ruled);
+    assert!(thin < fixed * 0.55, "{thin} {fixed}");
+    let back: Document = serde_json::from_str(&serde_json::to_string(&doc).unwrap()).unwrap();
+    assert_eq!(back.sheet_rule, doc.sheet_rule);
+    h.undo(&mut doc);
+    h.undo(&mut doc);
+    h.undo(&mut doc);
+    assert!(doc.sheet_rule.is_none());
+}
+
+#[test]
 fn edge_flange_on_a_plate_unfolds_to_the_full_length() {
     let (t, r, l) = (2.0, 2.0, 15.0);
     let mut doc = Document::new("edge flange");
