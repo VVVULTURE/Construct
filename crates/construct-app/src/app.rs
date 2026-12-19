@@ -98,7 +98,8 @@ struct Dialog {
     name: String,
     kind: FeatureKind,
     field: Field,
-    /// Opening the dialog also added the sketch before it; cancelling undoes that.
+    /// Opening the dialog also made something (a sketch before it, or the copy it places);
+    /// cancelling undoes that.
     made_sketch: bool,
 }
 
@@ -1371,6 +1372,7 @@ impl App {
                 None => self.wait_for(t, "the body to move"),
             },
             "component" => self.new_component(),
+            "occurrence" => self.place_again(),
             "joint" | "asbuilt" => {
                 let as_built = t == "asbuilt";
                 let moving = self.sel_bodies().first().copied().or_else(|| self.sel_faces().first().map(|f| f.body));
@@ -1832,13 +1834,8 @@ impl App {
                 if let Some(f) = self.doc.feature(id)
                     && f.name != d.name
                 {
-                    let _ = self.hist.apply(
-                        &mut self.doc,
-                        &Command::RenameFeature {
-                            id,
-                            name: d.name.clone(),
-                        },
-                    );
+                    let cmd = Command::RenameFeature { id, name: d.name.clone() };
+                    let _ = if d.made_sketch { self.hist.amend(&mut self.doc, &cmd) } else { self.hist.apply(&mut self.doc, &cmd) };
                 }
                 Command::EditFeature { id, kind: d.kind }
             }
@@ -1848,7 +1845,14 @@ impl App {
                 index: None,
             },
         };
-        if self.apply(cmd).is_some() {
+        // saying where something just placed goes is part of placing it
+        let done = if d.made_sketch && d.edit.is_some() {
+            self.stop_joint();
+            self.hist.amend(&mut self.doc, &cmd).map_err(|e| self.error(format!("{}: {e}", cmd.label()))).is_ok()
+        } else {
+            self.apply(cmd).is_some()
+        };
+        if done {
             self.sel.clear();
         }
         self.want += 1;
@@ -2215,6 +2219,7 @@ impl App {
             }
             (
                 FeatureKind::Move { bodies, .. }
+                | FeatureKind::Occurrence { bodies, .. }
                 | FeatureKind::Mirror { bodies, .. }
                 | FeatureKind::Pattern { bodies, .. },
                 Field::Bodies,
@@ -3328,7 +3333,7 @@ impl App {
     /// Move: red, green and blue arrows along X, Y and Z from the bodies' centre.
     fn move_handles(&mut self, ui: &mut egui::Ui, painter: &egui::Painter, rect: egui::Rect, size: DVec2) {
         let Some(d) = &self.dialog else { return };
-        let FeatureKind::Move { bodies, translate, .. } = &d.kind else { return };
+        let (FeatureKind::Move { bodies, translate, axis: about, angle } | FeatureKind::Occurrence { bodies, translate, axis: about, angle }) = &d.kind else { return };
         let Some(sc) = &self.scene else { return };
         let (mut mn, mut mx) = (DVec3::splat(f64::INFINITY), DVec3::splat(f64::NEG_INFINITY));
         for b in sc.bodies.iter().filter(|b| bodies.contains(&b.id)) {
@@ -3341,12 +3346,15 @@ impl App {
         if !mn.is_finite() {
             return;
         }
-        let centre = (mn + mx) * 0.5;
-        let (about, turn) = match &d.kind {
-            FeatureKind::Move { axis, angle, .. } => (*axis, sc.params.eval_field(angle, construct_params::Dim::ANGLE).ok()),
-            _ => return,
-        };
+        let turn = sc.params.eval_field(angle, construct_params::Dim::ANGLE).ok();
+        let about = *about;
         let vals: Vec<f64> = translate.iter().map(|e| sc.params.eval_field(e, construct_params::Dim::LENGTH).unwrap_or(0.0)).collect();
+        let mut centre = (mn + mx) * 0.5;
+        if matches!(d.kind, FeatureKind::Occurrence { .. }) {
+            // the bodies stay: the arrows are for the copies
+            let along = match about { OriginAxis::X => DVec3::X, OriginAxis::Y => DVec3::Y, OriginAxis::Z => DVec3::Z };
+            centre = glam::DQuat::from_axis_angle(along, turn.unwrap_or(0.0)) * centre + DVec3::new(vals[0], vals[1], vals[2]);
+        }
         let axes = [
             ("move-x", DVec3::X, Color32::from_rgb(235, 80, 70)),
             ("move-y", DVec3::Y, Color32::from_rgb(90, 200, 90)),
@@ -3356,7 +3364,7 @@ impl App {
             if let Some(nv) = self.linear_handle(ui, painter, rect, size, key, centre, dir, vals[i], col, false) {
                 let text = format!("{} mm", fmt_step(nv));
                 if let Some(dl) = &mut self.dialog
-                    && let FeatureKind::Move { translate, .. } = &mut dl.kind
+                    && let FeatureKind::Move { translate, .. } | FeatureKind::Occurrence { translate, .. } = &mut dl.kind
                     && translate[i] != text
                 {
                     translate[i] = text;
@@ -3382,7 +3390,7 @@ impl App {
         if let Some(nv) = self.angle_handle(ui, painter, rect, size, "move-turn", hub, axis, side.normalize() * radius, turn.to_degrees()) {
             let text = format!("{} deg", fmt_step(nv));
             if let Some(dl) = &mut self.dialog
-                && let FeatureKind::Move { angle, .. } = &mut dl.kind
+                && let FeatureKind::Move { angle, .. } | FeatureKind::Occurrence { angle, .. } = &mut dl.kind
                 && *angle != text
             {
                 *angle = text;
@@ -3797,6 +3805,7 @@ impl App {
                 open_faces.iter().any(|f| f.body == body && f.name == name)
             }
             FeatureKind::Move { bodies, .. }
+            | FeatureKind::Occurrence { bodies, .. }
             | FeatureKind::Mirror { bodies, .. }
             | FeatureKind::Pattern { bodies, .. } => bodies.contains(&body),
             FeatureKind::FeaturePattern { faces: Some(faces), .. } | FeatureKind::FeatureMirror { faces: Some(faces), .. } => faces.iter().any(|f| f.body == body && f.name == name),
@@ -4314,6 +4323,7 @@ impl App {
                 ui.separator();
                 use construct_params::Dim;
                 let mut kind = d.kind.clone();
+                let placed = matches!(kind, FeatureKind::Occurrence { .. });
                 match &mut kind {
                     FeatureKind::Extrude {
                         sketch,
@@ -4623,16 +4633,18 @@ impl App {
                         translate,
                         axis,
                         angle,
-                    } => {
-                        field_btn(
-                            ui,
-                            Field::Bodies,
-                            format!(
-                                "Bodies: {}",
-                                bodies.iter().map(body_label).collect::<Vec<_>>().join(", ")
-                            ),
-                            &mut d,
-                        );
+                    }
+                    | FeatureKind::Occurrence { bodies, translate, axis, angle } => {
+                        let text = format!("Bodies: {}", bodies.iter().map(body_label).collect::<Vec<_>>().join(", "));
+                        if placed && d.edit.is_some() {
+                            // the components made for the copies go by their order
+                            ui.label(text);
+                        } else {
+                            field_btn(ui, Field::Bodies, text, &mut d);
+                        }
+                        if placed {
+                            ui.label(RichText::new("Follows its original: change that, and this changes.").small().weak());
+                        }
                         for (l, t) in ["ΔX", "ΔY", "ΔZ"].iter().zip(translate.iter_mut()) {
                             changed |= expr_field(ui, l, t, sc, Dim::LENGTH);
                         }
@@ -9937,6 +9949,7 @@ fn feature_icon(k: &FeatureKind) -> &'static str {
         FeatureKind::Combine { .. } => "combine",
         FeatureKind::BoundaryFill { .. } => "bfill",
         FeatureKind::Move { .. } => "move",
+        FeatureKind::Occurrence { .. } => "occurrence",
         FeatureKind::Mirror { .. } => "mirror",
         FeatureKind::Pattern { .. } => "pattern",
         FeatureKind::FeaturePattern { faces: Some(_), .. } => "facepattern",

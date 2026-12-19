@@ -68,6 +68,24 @@ struct State {
     joints: BTreeMap<FeatureId, (DVec3, DVec3)>,
     /// How far each joint has turned and slid from its rest.
     moved: BTreeMap<FeatureId, [f64; 2]>,
+    /// Placed copies: the body each is of, and where it stands.
+    copies: BTreeMap<BodyId, (BodyId, DMat4)>,
+    /// Where bodies that were moved stand, from where they were made.
+    stands: BTreeMap<BodyId, DMat4>,
+    /// The bodies the feature at hand only moved.
+    shifted: std::collections::BTreeSet<BodyId>,
+}
+
+impl State {
+    /// Notes that a body was moved as it is.
+    fn shift(&mut self, body: BodyId, m: &DMat4) {
+        let at = match self.copies.get_mut(&body) {
+            Some(c) => &mut c.1,
+            None => self.stands.entry(body).or_insert(DMat4::IDENTITY),
+        };
+        *at = *m * *at;
+        self.shifted.insert(body);
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -356,7 +374,8 @@ impl Engine {
             let mut status = FeatureStatus::default();
             if !f.suppressed {
                 let mut next = state.clone();
-                match self.run(doc, &ev, f, &mut next, &mut status) {
+                next.shifted.clear();
+                match self.run(doc, &ev, f, &mut next, &mut status).and_then(|()| self.follow(doc, &state, &mut next, &mut status)) {
                     Ok(()) => state = next,
                     Err(e) => status.errors.push(e),
                 }
@@ -535,6 +554,42 @@ impl Engine {
         }
     }
 
+    /// Makes the copy `to` of a body as that body is now.
+    fn place(&mut self, st: &mut State, to: BodyId, of: BodyId, at: DMat4) -> FResult<()> {
+        let b = st.bodies.get(&of).ok_or_else(|| format!("body {of} is not available"))?.clone();
+        let made = st.stands.get(&of).copied().unwrap_or(DMat4::IDENTITY);
+        let out = self.kernel.transform(b.h, &(at * made.inverse())).map_err(ke)?;
+        let mut pre = Names::default();
+        for (h, n) in &b.names.faces {
+            pre.faces.insert(*h, crate::component::copied(to) + n);
+        }
+        let names = self.name(to.0, &out, vec![&pre])?;
+        st.bodies.insert(to, BodyState { h: out.body, names });
+        st.copies.insert(to, (of, at));
+        Ok(())
+    }
+
+    /// After a feature: copies of a body it changed are made again, and a copy it changed
+    /// itself is a body of its own from here on.
+    fn follow(&mut self, doc: &Document, was: &State, st: &mut State, status: &mut FeatureStatus) -> FResult<()> {
+        if st.copies.is_empty() {
+            return Ok(());
+        }
+        let changed = |st: &State, b: &BodyId| st.bodies.get(b).map(|b| b.h) != was.bodies.get(b).map(|b| b.h) && !st.shifted.contains(b);
+        for (id, (of, at)) in st.copies.clone() {
+            if !st.bodies.contains_key(&id) || !st.bodies.contains_key(&of) {
+                st.copies.remove(&id);
+            } else if was.copies.contains_key(&id) && changed(st, &id) {
+                st.copies.remove(&id);
+                let name = |b: &BodyId| doc.body_names.get(b).cloned().unwrap_or_else(|| format!("body {b}"));
+                status.warnings.push(format!("{} (copy {id}) is changed by itself here, so it no longer follows {}; change the original to change every copy", name(&id), name(&of)));
+            } else if changed(st, &of) {
+                self.place(st, id, of, at)?;
+            }
+        }
+        Ok(())
+    }
+
     /// Moves `body` and the rest of its component rigidly by `m`.
     fn move_group(&mut self, st: &mut State, fid: FeatureId, doc: &Document, body: BodyId, m: &DMat4) -> FResult<()> {
         if !st.bodies.contains_key(&body) {
@@ -546,6 +601,7 @@ impl Engine {
             let out = self.kernel.transform(b.h, m).map_err(ke)?;
             let names = self.name(fid, &out, vec![&b.names])?;
             st.bodies.insert(id, BodyState { h: out.body, names });
+            st.shift(id, m);
         }
         Ok(())
     }
@@ -2146,6 +2202,7 @@ impl Engine {
                 let out = self.kernel.transform(b.h, &m).map_err(ke)?;
                 let names = self.name(fid, &out, vec![&b.names])?;
                 st.bodies.insert(*body, BodyState { h: out.body, names });
+                st.shift(*body, &m);
             }
             FeatureKind::SplitFace { faces, sketch, curves } => {
                 if faces.is_empty() {
@@ -2257,7 +2314,8 @@ impl Engine {
                 translate,
                 axis,
                 angle,
-            } => {
+            }
+            | FeatureKind::Occurrence { bodies, translate, axis, angle } => {
                 let d = DVec3::new(
                     Self::len(ev, &translate[0])?,
                     Self::len(ev, &translate[1])?,
@@ -2270,6 +2328,20 @@ impl Engine {
                     OriginAxis::Z => DVec3::Z,
                 };
                 let m = DMat4::from_translation(d) * DMat4::from_axis_angle(ax, a);
+                if matches!(f.kind, FeatureKind::Occurrence { .. }) {
+                    if bodies.is_empty() {
+                        return Err("no bodies selected".into());
+                    }
+                    for (i, b) in bodies.iter().enumerate() {
+                        if st.meshes.contains_key(b) {
+                            return Err("a mesh cannot be placed again this way: turn it into a solid first (Mesh to Solid)".into());
+                        }
+                        // a copy of a copy is one of the original, so all follow the same body
+                        let (of, at) = st.copies.get(b).copied().unwrap_or_else(|| (*b, st.stands.get(b).copied().unwrap_or(DMat4::IDENTITY)));
+                        self.place(st, BodyId(fid, i as u32), of, m * at)?;
+                    }
+                    return Ok(());
+                }
                 for id in bodies {
                     if let Some(mesh) = st.meshes.get_mut(id) {
                         *mesh = Arc::new(mesh.transformed(&m));
@@ -2283,6 +2355,7 @@ impl Engine {
                     let out = self.kernel.transform(b.h, &m).map_err(ke)?;
                     let names = self.name(fid, &out, vec![&b.names])?;
                     st.bodies.insert(*id, BodyState { h: out.body, names });
+                    st.shift(*id, &m);
                 }
             }
             FeatureKind::Mirror {

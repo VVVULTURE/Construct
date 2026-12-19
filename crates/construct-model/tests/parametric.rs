@@ -4126,3 +4126,139 @@ fn rests_on_a_tube() {
         assert!((solid(&s, body).volume - before - got + PI * 2.25 * 2.0).abs() < 1e-5);
     }
 }
+
+/// Placed copies follow their original through what comes before and after them, keep their own
+/// place, and share what the original is made of.
+#[test]
+fn occurrences_follow_their_original() {
+    let mut doc = Document::new("occurrences");
+    let mut h = History::new();
+    h.apply(&mut doc, &Command::SetParam { name: "w".into(), expr: "10 mm".into(), comment: String::new() }).unwrap();
+    let b = add(&mut doc, &mut h, bx("w", "20", "30", ["0", "0", "0"]));
+    let body = BodyId(b, 0);
+    let steel = |b, m: &str| Command::SetBodyMaterial { body: b, material: m.into() };
+    let copy = |bodies: Vec<BodyId>, x: &str, angle: &str| FeatureKind::Occurrence { bodies, translate: [x.into(), "0".into(), "0".into()], axis: OriginAxis::Z, angle: angle.into() };
+    h.apply(&mut doc, &steel(body, "Steel")).unwrap();
+    let a = BodyId(add(&mut doc, &mut h, copy(vec![body], "100", "0 deg")), 0);
+    // a copy of the copy, turned a quarter: x, y go to -y, x and then 200 along
+    let c = BodyId(add(&mut doc, &mut h, copy(vec![a], "200", "90 deg")), 0);
+    let mut eng = engine();
+    let mut look = |doc: &Document, want: &[(BodyId, f64, [f64; 3])]| {
+        let s = eng.recompute(doc);
+        assert_eq!(s.errors(), 0, "{:?}", s.status);
+        assert_eq!(s.bodies.len(), want.len());
+        for (id, v, c) in want {
+            let m = solid(&s, *id);
+            assert!((m.volume - v).abs() < 1e-6 && m.centroid.distance(glam::DVec3::from(*c)) < 1e-6, "{id}: {} {} for {v} {c:?}", m.volume, m.centroid);
+        }
+        s
+    };
+    look(&doc, &[(body, 6000.0, [5.0, 10.0, 15.0]), (a, 6000.0, [105.0, 10.0, 15.0]), (c, 6000.0, [190.0, 105.0, 15.0])]);
+    // the original is changed before them
+    h.apply(&mut doc, &Command::SetParam { name: "w".into(), expr: "12 mm".into(), comment: String::new() }).unwrap();
+    look(&doc, &[(body, 7200.0, [6.0, 10.0, 15.0]), (a, 7200.0, [106.0, 10.0, 15.0]), (c, 7200.0, [190.0, 106.0, 15.0])]);
+    // moving the original or a copy moves nothing else
+    let mv = |b, y: &str, angle: &str| FeatureKind::Move { bodies: vec![b], translate: ["0".into(), y.into(), "0".into()], axis: OriginAxis::Z, angle: angle.into() };
+    add(&mut doc, &mut h, mv(body, "-50", "180 deg"));
+    add(&mut doc, &mut h, mv(a, "7", "0 deg"));
+    look(&doc, &[(body, 7200.0, [-6.0, -60.0, 15.0]), (a, 7200.0, [106.0, 17.0, 15.0]), (c, 7200.0, [190.0, 106.0, 15.0])]);
+    // a block on top of the original after all that, at one end of where it now stands: on the
+    // body as it was made it is x 0 to 12, y 0 to 5, z 30 to 34, so 240 more
+    let on = FeatureKind::Primitive {
+        kind: PrimitiveKind::Box { x: "12".into(), y: "5".into(), z: "4".into() },
+        plane: PlaneRef::Origin(OriginPlane::XY),
+        origin: ["-12".into(), "-55".into(), "30".into()],
+        op: BodyOp::Join,
+        targets: vec![body],
+    };
+    add(&mut doc, &mut h, on);
+    let v = 7440.0;
+    let (y, z) = ((7200.0 * 10.0 + 240.0 * 2.5) / v, (7200.0 * 15.0 + 240.0 * 32.0) / v);
+    let all = [(body, v, [-6.0, -50.0 - y, z]), (a, v, [106.0, 7.0 + y, z]), (c, v, [200.0 - y, 106.0, z])];
+    let s = look(&doc, &all);
+    assert!(s.status.values().all(|s| s.warnings.is_empty()));
+    // and the faces keep their names: the same in each, after what names the copy
+    let names = |id: BodyId| s.body(id).unwrap().face_names.iter().cloned().collect::<std::collections::BTreeSet<_>>();
+    for b in [a, c] {
+        assert_eq!(names(body).iter().map(|n| format!("{}.{}/{n}", b.0, b.1)).collect::<std::collections::BTreeSet<_>>(), names(b));
+    }
+
+    // what it is made of and how it looks is the same thing for all, set on whichever
+    assert_eq!(doc.body_materials.get(&c).map(String::as_str), Some("Steel"));
+    h.apply(&mut doc, &steel(a, "Brass")).unwrap();
+    assert!([body, a, c].iter().all(|b| doc.body_materials[b] == "Brass"));
+    let red = construct_model::look::library()[0].1[0].look.clone();
+    let top = names(c).into_iter().find(|n| n.ends_with("+z")).unwrap();
+    h.apply(&mut doc, &Command::SetFaceLook { body: c, face: top, look: Some(red.clone()) }).unwrap();
+    for b in [body, a, c] {
+        let f: Vec<&String> = doc.face_looks[&b].keys().collect();
+        assert!(f.len() == 1 && names(b).contains(f[0]), "{f:?}");
+    }
+
+    // a hole in one copy alone: that one is told to go its own way, the others are as before
+    let alone = FeatureKind::Primitive {
+        kind: PrimitiveKind::Box { x: "2".into(), y: "2".into(), z: "100".into() },
+        plane: PlaneRef::Origin(OriginPlane::XY),
+        origin: ["105".into(), "16".into(), "-10".into()],
+        op: BodyOp::Cut,
+        targets: vec![a],
+    };
+    let cut = add(&mut doc, &mut h, alone);
+    let s = eng.recompute(&doc);
+    assert!(s.errors() == 0 && s.status[&cut].warnings.len() == 1 && s.status[&cut].warnings[0].contains("no longer follows"), "{:?}", s.status[&cut]);
+    let one = solid(&s, a).volume;
+    assert!((one - (v - 120.0)).abs() < 1e-6, "{one}");
+    add(&mut doc, &mut h, FeatureKind::Primitive {
+        kind: PrimitiveKind::Box { x: "2".into(), y: "2".into(), z: "100".into() },
+        plane: PlaneRef::Origin(OriginPlane::XY),
+        origin: ["-7".into(), "-65".into(), "-10".into()],
+        op: BodyOp::Cut,
+        targets: vec![body],
+    });
+    let s = eng.recompute(&doc);
+    assert_eq!(s.errors(), 0, "{:?}", s.status);
+    for (b, want) in [(body, v - 120.0), (c, v - 120.0), (a, one)] {
+        assert!((solid(&s, b).volume - want).abs() < 1e-6, "{b}: {}", solid(&s, b).volume);
+    }
+}
+
+/// A component placed again brings the components inside it, and a joint moves only the one it
+/// is on; taking the copy back takes its components too.
+#[test]
+fn components_placed_again() {
+    let mut doc = Document::new("again");
+    let mut h = History::new();
+    let ids: Vec<BodyId> = ["0", "20", "40"].iter().map(|x| BodyId(add(&mut doc, &mut h, bx("10", "10", "10", [x, "0", "0"])), 0)).collect();
+    let comp = |name: &str, bodies: Vec<BodyId>, parent: &str| Component { name: name.into(), bodies, part_number: if name == "Pin" { "P-1".into() } else { String::new() }, parent: parent.into() };
+    let components = vec![comp("Arm", vec![ids[0]], ""), comp("Pin", vec![ids[1]], "Arm"), comp("Base", vec![ids[2]], "")];
+    h.apply(&mut doc, &Command::SetComponents { components: components.clone() }).unwrap();
+    let place = |c: &str, y: &str| Command::PlaceComponent { component: c.into(), translate: ["0".into(), y.into(), "0".into()], axis: OriginAxis::Z, angle: "0 deg".into() };
+    assert!(h.apply(&mut doc, &place("Leg", "50")).is_err());
+    let f = h.apply(&mut doc, &place("Arm", "50")).unwrap().feature.unwrap();
+    let second = h.apply(&mut doc, &place("Arm:2", "50")).unwrap().feature.unwrap();
+    let tree: Vec<(String, Vec<BodyId>, String, String)> = doc.components[3..].iter().map(|c| (c.name.clone(), c.bodies.clone(), c.part_number.clone(), c.parent.clone())).collect();
+    let row = |n: &str, b, pn: &str, p: &str| (n.to_string(), vec![b], pn.to_string(), p.to_string());
+    assert_eq!(tree, [
+        row("Arm:2", BodyId(f, 0), "", ""), row("Pin:2", BodyId(f, 1), "P-1", "Arm:2"),
+        row("Arm:3", BodyId(second, 0), "", ""), row("Pin:3", BodyId(second, 1), "P-1", "Arm:3"),
+    ]);
+    // the first face of the copied pin onto the top of the base: its arm goes along, 10 up
+    let face = |b: BodyId, n: String| FaceRef { body: b, name: n, hint: None };
+    let pin = BodyId(f, 1);
+    let kind = FeatureKind::Align {
+        body: pin,
+        from: AlignOn::Face(face(pin, format!("{f}.1/{}:-z", ids[1].0))),
+        to: AlignOn::Face(face(ids[2], format!("{}:+z", ids[2].0))),
+        flush: false, slide: false, offset: String::new(), angle: String::new(),
+    };
+    add(&mut doc, &mut h, kind);
+    let s = engine().recompute(&doc);
+    assert_eq!(s.errors(), 0, "{:?}", s.status);
+    let at = |b| solid(&s, b).centroid;
+    assert!(at(pin).distance(glam::DVec3::new(45.0, 5.0, 15.0)) < 1e-6, "{}", at(pin));
+    assert!(at(ids[1]).distance(glam::DVec3::new(25.0, 5.0, 5.0)) < 1e-6 && at(BodyId(second, 1)).distance(glam::DVec3::new(25.0, 105.0, 5.0)) < 1e-6);
+    // a copy others are made of is not deleted under them; with them, all they brought goes
+    assert!(h.apply(&mut doc, &Command::DeleteFeatures { ids: vec![f], cascade: false }).is_err());
+    h.apply(&mut doc, &Command::DeleteFeatures { ids: vec![f], cascade: true }).unwrap();
+    assert_eq!(doc.components, components);
+}

@@ -860,6 +860,15 @@ pub enum FeatureKind {
         axis: OriginAxis,
         angle: String,
     },
+    /// The same bodies once more, turned about an axis through the origin and then moved.
+    /// The copies follow whatever is done to the originals, before this or after it, and are
+    /// moved on their own.
+    Occurrence {
+        bodies: Vec<BodyId>,
+        translate: [String; 3],
+        axis: OriginAxis,
+        angle: String,
+    },
     Mirror {
         bodies: Vec<BodyId>,
         plane: PlaneRef,
@@ -1390,6 +1399,7 @@ impl FeatureKind {
             FeatureKind::Shell { .. } => "Shell",
             FeatureKind::Combine { .. } => "Combine",
             FeatureKind::Move { .. } => "Move",
+            FeatureKind::Occurrence { .. } => "Copy",
             FeatureKind::Mirror { .. } => "Mirror",
             FeatureKind::Pattern { .. } => "Pattern",
             FeatureKind::FeaturePattern { faces: Some(_), .. } => "Face Pattern",
@@ -1591,9 +1601,7 @@ impl FeatureKind {
                 }
             }
             FeatureKind::Shell { thickness, .. } => v.push(thickness),
-            FeatureKind::Move {
-                translate, angle, ..
-            } => {
+            FeatureKind::Move { translate, angle, .. } | FeatureKind::Occurrence { translate, angle, .. } => {
                 v.extend(translate.iter().map(|s| s.as_str()));
                 v.push(angle);
             }
@@ -1748,7 +1756,7 @@ impl FeatureKind {
                 d.insert(target.0);
                 d.extend(tools.iter().map(|b| b.0));
             }
-            FeatureKind::Move { bodies, .. } => d.extend(bodies.iter().map(|b| b.0)),
+            FeatureKind::Move { bodies, .. } | FeatureKind::Occurrence { bodies, .. } => d.extend(bodies.iter().map(|b| b.0)),
             FeatureKind::Mirror {
                 bodies, plane: p, ..
             } => {

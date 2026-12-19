@@ -1680,3 +1680,31 @@ fn moved_balloons_stay_with_their_part() {
     assert_eq!(bodies, [vec![ids[1], ids[2]]]);
     assert!(off[0].distance(moved) < 1e-9 && !texts.contains(&"VENDOR".to_string()), "{off:?}");
 }
+
+/// A component placed again is one more of the same part, also after the original is changed;
+/// one changed by itself is another part.
+#[test]
+fn placed_copies_count_as_the_same_part() {
+    let mut doc = Document::new("count");
+    let mut h = History::new();
+    let bx = |x: &str, size: &str, op, targets| FeatureKind::Primitive { kind: PrimitiveKind::Box { x: size.into(), y: size.into(), z: "10".into() }, plane: PlaneRef::Origin(OriginPlane::XY), origin: [x, "0", "0"].map(String::from), op, targets };
+    let mut add = |doc: &mut Document, kind| h.apply(doc, &Command::AddFeature { name: None, kind, index: None }).unwrap().feature.unwrap();
+    let b = BodyId(add(&mut doc, bx("0", "10", BodyOp::NewBody, vec![])), 0);
+    let mut h = History::new();
+    h.apply(&mut doc, &Command::SetComponents { components: vec![construct_model::Component { name: "Foot".into(), bodies: vec![b], part_number: "F-1".into(), ..Default::default() }] }).unwrap();
+    h.apply(&mut doc, &Command::SetBodyMaterial { body: b, material: "Steel".into() }).unwrap();
+    for x in ["100", "200"] {
+        h.apply(&mut doc, &Command::PlaceComponent { component: "Foot".into(), translate: [x, "0", "0"].map(String::from), axis: OriginAxis::Z, angle: "30 deg".into() }).unwrap();
+    }
+    let mut cut = |doc: &mut Document, x: &str, of: BodyId| h.apply(doc, &Command::AddFeature { name: None, kind: bx(x, "5", BodyOp::Cut, vec![of]), index: None }).unwrap().feature.unwrap();
+    cut(&mut doc, "0", b);
+    let p = tmpdir("placed").join("p.construct");
+    save(&doc, &p).unwrap();
+    let mut doc = load(&p).unwrap();
+    let rows = |doc: &Document| -> Vec<(String, u32, i64)> { construct_io::bom(&engine().recompute(doc), doc).iter().map(|r| (r.name.clone(), r.qty, (r.volume * 1e3).round() as i64)).collect() };
+    assert_eq!(rows(&doc), [("Foot".to_string(), 3, 750_000)]);
+    let copy = doc.components[1].bodies[0];
+    cut(&mut doc, "100", copy);
+    let r = rows(&doc);
+    assert!(r.len() == 2 && r[0].1 == 2 && r[0].2 == 750_000 && r[1].1 == 1 && r[1].2 < 750_000, "{r:?}");
+}

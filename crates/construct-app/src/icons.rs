@@ -353,6 +353,11 @@ pub fn paint(p: &Painter, r: Rect, key: &str) {
             s.cube(0.02, 0.48, 0.36, 0.28);
             s.cube(0.50, 0.48, 0.36, 0.28);
         }
+        "occurrence" => {
+            s.cube(0.02, 0.44, 0.40, 0.32);
+            s.cube(0.52, 0.10, 0.40, 0.32);
+            s.arrow((0.40, 0.84), (0.80, 0.60), ORANGE);
+        }
         "asbuilt" => {
             s.cube(0.06, 0.40, 0.70, 0.30);
             s.circle(0.30, 0.56, 0.12, Some(BLUE), EDGE);

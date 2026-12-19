@@ -17,6 +17,7 @@ enum Act {
     Into { name: String, parent: String },
     Name(String),
     Dissolve(String),
+    Again(String),
     Show(Vec<BodyId>, bool),
     Select(Vec<BodyId>, bool),
 }
@@ -110,6 +111,9 @@ impl App {
                         });
                         t.marks.push(("comp-into".into(), r.response.rect));
                     }
+                    if !bodies.is_empty() {
+                        t.item(ui, "again", "Place Again", Act::Again(c.name.clone()));
+                    }
                     t.item(ui, "name", "Name and Part Number…", Act::Name(c.name.clone()));
                     t.item(ui, "dissolve", "Dissolve (keeps what is in it)", Act::Dissolve(c.name.clone()));
                 });
@@ -175,6 +179,27 @@ impl App {
         self.component_act(Act::New { parent, bodies });
     }
 
+    /// How far along x a copy of these bodies goes to stand clear of them.
+    fn beside(&self, bodies: &[BodyId]) -> [String; 3] {
+        let xs = self.scene.iter().flat_map(|s| &s.bodies).filter(|b| bodies.contains(&b.id)).flat_map(|b| b.mesh.positions.iter().map(|p| f64::from(p[0])));
+        let (lo, hi) = xs.fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), x| (a.min(x), b.max(x)));
+        let by = if hi >= lo { (hi - lo).ceil() + 10.0 } else { 10.0 };
+        [format!("{by} mm"), "0 mm".into(), "0 mm".into()]
+    }
+
+    /// The Place Again tool: the component of the first selected body, or the selected bodies
+    /// where they are in none.
+    pub(super) fn place_again(&mut self) {
+        let bodies = self.sel_bodies();
+        match bodies.first().and_then(|b| self.doc.component_of(*b)).map(|c| c.name.clone()) {
+            Some(c) => self.component_act(Act::Again(c)),
+            None => {
+                let translate = self.beside(&bodies);
+                self.open_dialog(FeatureKind::Occurrence { bodies, translate, axis: OriginAxis::Z, angle: "0 deg".into() }, Field::Bodies);
+            }
+        }
+    }
+
     fn set_components(&mut self, components: Vec<Component>) {
         if components != self.doc.components {
             self.apply(Command::SetComponents { components });
@@ -208,6 +233,17 @@ impl App {
                 Ok(()) => self.set_components(all),
                 Err(e) => self.error(e),
             },
+            Act::Again(component) => {
+                let bodies: Vec<BodyId> = component::with_parts(&all, &component).into_iter().flat_map(|c| c.bodies.iter().copied()).collect();
+                let cmd = Command::PlaceComponent { component: component.clone(), translate: self.beside(&bodies), axis: OriginAxis::Z, angle: "0 deg".into() };
+                if let Some(id) = self.apply(cmd).and_then(|a| a.feature) {
+                    self.edit_feature(id);
+                    if let Some(d) = &mut self.dialog {
+                        d.made_sketch = true;
+                    }
+                    self.info(format!("{component} once more: say where, or leave it here and join it."));
+                }
+            }
             Act::Show(bodies, visible) => {
                 let cmds: Vec<Command> = bodies.into_iter().map(|body| Command::SetBodyVisible { body, visible }).collect();
                 match self.hist.apply_all(&mut self.doc, "Show/hide", &cmds) {

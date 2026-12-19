@@ -1,6 +1,6 @@
 //! Components: bodies that belong together, and components inside components.
 
-use crate::{BodyId, Document};
+use crate::{BodyId, Document, FeatureKind};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 
@@ -99,7 +99,119 @@ pub fn put(all: &mut [Component], bodies: &[BodyId], name: &str) {
     }
 }
 
+/// What the names of a placed copy's faces begin with; the rest is the original's name.
+pub(crate) fn copied(body: BodyId) -> String {
+    format!("{}.{}/", body.0, body.1)
+}
+
+/// Adds a second set of a component and those inside it, with the bodies `body` gives for
+/// theirs. "Pin" is followed by "Pin:2", "Pin:3" and so on.
+pub fn again(all: &mut Vec<Component>, name: &str, body: impl Fn(BodyId) -> Option<BodyId>) {
+    let parts: Vec<Component> = with_parts(all, name).into_iter().cloned().collect();
+    let mut called: Vec<(String, String)> = Vec::new();
+    for c in &parts {
+        let root = match c.name.rsplit_once(':') {
+            Some((r, n)) if !r.is_empty() && !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()) => r,
+            _ => c.name.as_str(),
+        };
+        let taken = |n: &String| all.iter().any(|o| o.name == *n) || called.iter().any(|o| o.1 == *n);
+        let new = (2u32..).map(|i| format!("{root}:{i}")).find(|n| !taken(n)).unwrap_or_default();
+        called.push((c.name.clone(), new));
+    }
+    let new = |n: &str| called.iter().find(|c| c.0 == n).map(|c| c.1.clone());
+    for c in &parts {
+        all.push(Component {
+            name: new(&c.name).unwrap_or_default(),
+            bodies: c.bodies.iter().filter_map(|b| body(*b)).collect(),
+            part_number: c.part_number.clone(),
+            parent: new(&c.parent).filter(|_| c.name != name).unwrap_or_else(|| c.parent.clone()),
+        });
+    }
+}
+
+/// Takes out the bodies these features placed, and the components that held nothing else.
+pub fn unplace(all: &mut Vec<Component>, features: &BTreeSet<crate::FeatureId>) {
+    let mut gone = BTreeSet::new();
+    for c in all.iter_mut() {
+        let had = c.bodies.len();
+        c.bodies.retain(|b| !features.contains(&b.0));
+        if c.bodies.is_empty() && had > 0 {
+            gone.insert(c.name.clone());
+        }
+    }
+    // one is gone once nothing is in it any more; then what held it may be empty too
+    while let Some(i) = all.iter().position(|c| gone.contains(&c.name) && c.bodies.is_empty() && !all.iter().any(|o| o.parent == c.name)) {
+        let c = all.remove(i);
+        gone.insert(c.parent);
+    }
+}
+
 impl Document {
+    /// The body this one is a placed copy of, or itself.
+    pub fn original(&self, body: BodyId) -> BodyId {
+        let mut at = body;
+        // each copy is of something earlier, so this ends; a damaged file may not
+        for _ in 0..self.features.len() {
+            match self.feature(at.0).map(|f| &f.kind) {
+                Some(FeatureKind::Occurrence { bodies, .. }) => match bodies.get(at.1 as usize) {
+                    Some(b) => at = *b,
+                    None => break,
+                },
+                _ => break,
+            }
+        }
+        at
+    }
+
+    /// A body with its original and every placed copy of that: they share what they are made
+    /// of, how they look and what is told about them.
+    pub fn alike(&self, body: BodyId) -> Vec<BodyId> {
+        let of = self.original(body);
+        let copies = self.features.iter().flat_map(|f| match &f.kind {
+            FeatureKind::Occurrence { bodies, .. } => (0..bodies.len()).map(|i| BodyId(f.id, i as u32)).collect(),
+            _ => vec![],
+        });
+        std::iter::once(of).chain(copies.filter(|b| self.original(*b) == of)).collect()
+    }
+
+    /// A face of a body and the same face of every body [`Document::alike`].
+    pub fn alike_faces(&self, body: BodyId, face: &str) -> Vec<(BodyId, String)> {
+        let of = self.original(body);
+        let name = if of == body { Some(face) } else { face.strip_prefix(&copied(body)) };
+        match name {
+            Some(n) => self.alike(body).into_iter().map(|b| (b, if b == of { n.to_string() } else { copied(b) + n })).collect(),
+            None => vec![(body, face.to_string())],
+        }
+    }
+
+    /// Gives the copies a feature places the material, looks and properties of their originals.
+    pub(crate) fn inherit(&mut self, id: crate::FeatureId) {
+        let Some(FeatureKind::Occurrence { bodies, .. }) = self.feature(id).map(|f| &f.kind) else { return };
+        for i in 0..bodies.len() as u32 {
+            let to = BodyId(id, i);
+            let of = self.original(to);
+            fn same<T: Clone>(m: &mut std::collections::BTreeMap<BodyId, T>, of: BodyId, to: BodyId) {
+                match m.get(&of).cloned() {
+                    Some(v) => drop(m.insert(to, v)),
+                    None => drop(m.remove(&to)),
+                }
+            }
+            same(&mut self.body_materials, of, to);
+            same(&mut self.body_appearance, of, to);
+            same(&mut self.body_finishes, of, to);
+            same(&mut self.body_textures, of, to);
+            same(&mut self.body_properties, of, to);
+            self.face_looks.remove(&to);
+            if let Some(f) = self.face_looks.get(&of) {
+                let f = f.iter().map(|(n, l)| (copied(to) + n, l.clone())).collect();
+                self.face_looks.insert(to, f);
+            }
+            if let Some(n) = self.body_names.get(&of).cloned() {
+                self.body_names.entry(to).or_insert(n);
+            }
+        }
+    }
+
     /// The component holding `body`, if any.
     pub fn component_of(&self, body: BodyId) -> Option<&Component> {
         self.components.iter().find(|c| c.bodies.contains(&body))

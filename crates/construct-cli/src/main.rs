@@ -634,13 +634,24 @@ fn main() -> ExitCode {
             Ok(ExitCode::SUCCESS)
         }
         "component" => {
-            // construct component FILE NAME BODY... [--part-number PN] [--in COMPONENT] | --remove NAME | --list
+            // construct component FILE NAME BODY... [--part-number PN] [--in COMPONENT] | --remove NAME | --place NAME [X Y Z] | --list
             let p = args.get(1).ok_or("missing file")?;
             let mut doc = load(p)?;
             if args.iter().any(|a| a == "--list") || args.len() == 2 {
                 for c in &doc.components {
                     let ids: Vec<String> = c.bodies.iter().map(|b| b.to_string()).collect();
                     println!("{}{}{}: {}", c.name, if c.part_number.is_empty() { String::new() } else { format!(" ({})", c.part_number) }, if c.parent.is_empty() { String::new() } else { format!(" in {}", c.parent) }, ids.join(" "));
+                }
+                return Ok(ExitCode::SUCCESS);
+            }
+            if let Some(component) = opt(&args, "--place") {
+                let at = args.iter().position(|a| a == "--place").unwrap_or(0) + 2;
+                let translate = std::array::from_fn(|i| args.get(at + i).cloned().unwrap_or_else(|| "0".into()));
+                let cmd = Command::PlaceComponent { component, translate, axis: construct_model::OriginAxis::Z, angle: "0 deg".into() };
+                let made = History::new().apply(&mut doc, &cmd).map_err(|e| e.to_string())?.feature;
+                save(&doc, p)?;
+                for c in doc.components.iter().filter(|c| c.bodies.iter().any(|b| Some(b.0) == made)) {
+                    println!("placed {}: {}", c.name, c.bodies.iter().map(|b| b.to_string()).collect::<Vec<_>>().join(" "));
                 }
                 return Ok(ExitCode::SUCCESS);
             }

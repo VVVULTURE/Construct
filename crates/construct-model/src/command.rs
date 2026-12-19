@@ -99,6 +99,14 @@ pub enum Command {
     SetComponents {
         components: Vec<Component>,
     },
+    /// Places a component once more, with what is in it: an Occurrence of its bodies, in
+    /// components of their own.
+    PlaceComponent {
+        component: String,
+        translate: [String; 3],
+        axis: crate::OriginAxis,
+        angle: String,
+    },
     /// Replaces the document's thermal studies.
     SetThermalStudies {
         studies: Vec<ThermalStudyDef>,
@@ -266,6 +274,7 @@ impl Command {
                 {
                     *r += 1;
                 }
+                doc.inherit(id);
                 out.feature = Some(id);
             }
             Command::EditFeature { id, kind } => {
@@ -275,6 +284,7 @@ impl Command {
                 }
                 check_refs(doc, kind, i)?;
                 doc.features[i].kind = kind.clone();
+                doc.inherit(*id);
                 out.feature = Some(*id);
             }
             Command::RenameFeature { id, name } => {
@@ -312,6 +322,8 @@ impl Command {
                     }
                     all.extend(deps);
                 }
+                let placed: BTreeSet<FeatureId> = doc.features.iter().filter(|f| all.contains(&f.id) && matches!(f.kind, crate::FeatureKind::Occurrence { .. })).map(|f| f.id).collect();
+                crate::component::unplace(&mut doc.components, &placed);
                 let before = doc.features.len();
                 let active = doc.active().iter().filter(|f| all.contains(&f.id)).count();
                 doc.features.retain(|f| !all.contains(&f.id));
@@ -371,13 +383,19 @@ impl Command {
                 doc.body_names.insert(*body, name.clone());
             }
             Command::SetBodyColour { body, rgb } => {
-                doc.body_appearance.insert(*body, *rgb);
+                for b in doc.alike(*body) {
+                    doc.body_appearance.insert(b, *rgb);
+                }
             }
             Command::SetBodyTexture { body, texture } => {
                 if texture.is_empty() {
-                    doc.body_textures.remove(body);
+                    for b in doc.alike(*body) {
+                        doc.body_textures.remove(&b);
+                    }
                 } else if crate::TEXTURES.contains(&texture.as_str()) {
-                    doc.body_textures.insert(*body, texture.clone());
+                    for b in doc.alike(*body) {
+                        doc.body_textures.insert(b, texture.clone());
+                    }
                 } else {
                     return Err(CommandError::Invalid(format!("unknown texture '{texture}' ({})", crate::TEXTURES.join(", "))));
                 }
@@ -385,14 +403,18 @@ impl Command {
             Command::SetBodyLook { body, look } => match look {
                 Some(l) => {
                     l.check().map_err(CommandError::Invalid)?;
-                    doc.body_appearance.insert(*body, l.rgb);
-                    doc.body_finishes.insert(*body, l.surface);
-                    doc.body_textures.insert(*body, l.texture.clone());
+                    for b in doc.alike(*body) {
+                        doc.body_appearance.insert(b, l.rgb);
+                        doc.body_finishes.insert(b, l.surface);
+                        doc.body_textures.insert(b, l.texture.clone());
+                    }
                 }
                 None => {
-                    doc.body_appearance.remove(body);
-                    doc.body_finishes.remove(body);
-                    doc.body_textures.remove(body);
+                    for b in doc.alike(*body) {
+                        doc.body_appearance.remove(&b);
+                        doc.body_finishes.remove(&b);
+                        doc.body_textures.remove(&b);
+                    }
                 }
             },
             Command::SetFaceLook { body, face, look } => match look {
@@ -401,11 +423,15 @@ impl Command {
                     if face.is_empty() {
                         return Err(CommandError::Invalid("which face is the appearance for?".into()));
                     }
-                    doc.face_looks.entry(*body).or_default().insert(face.clone(), l.clone());
+                    for (b, face) in doc.alike_faces(*body, face) {
+                        doc.face_looks.entry(b).or_default().insert(face, l.clone());
+                    }
                 }
                 None => {
-                    if let Some(f) = doc.face_looks.get_mut(body) {
-                        f.remove(face);
+                    for (b, face) in doc.alike_faces(*body, face) {
+                        if let Some(f) = doc.face_looks.get_mut(&b) {
+                            f.remove(&face);
+                        }
                     }
                     doc.face_looks.retain(|_, f| !f.is_empty());
                 }
@@ -413,17 +439,23 @@ impl Command {
             Command::SetBodyProperties { body, properties } => {
                 crate::check_properties(properties).map_err(CommandError::Invalid)?;
                 let tidy: Vec<Property> = properties.iter().map(|p| Property { name: p.name.trim().into(), value: p.value.trim().into(), listed: p.listed }).collect();
-                if tidy.is_empty() {
-                    doc.body_properties.remove(body);
-                } else {
-                    doc.body_properties.insert(*body, tidy);
+                for b in doc.alike(*body) {
+                    if tidy.is_empty() {
+                        doc.body_properties.remove(&b);
+                    } else {
+                        doc.body_properties.insert(b, tidy.clone());
+                    }
                 }
             }
             Command::SetBodyMaterial { body, material } => {
                 if material.is_empty() {
-                    doc.body_materials.remove(body);
+                    for b in doc.alike(*body) {
+                        doc.body_materials.remove(&b);
+                    }
                 } else if doc.material(material).is_some() {
-                    doc.body_materials.insert(*body, material.clone());
+                    for b in doc.alike(*body) {
+                        doc.body_materials.insert(b, material.clone());
+                    }
                 } else {
                     return Err(CommandError::Invalid(format!("unknown material '{material}'")));
                 }
@@ -564,6 +596,22 @@ impl Command {
                 crate::component::check(components).map_err(CommandError::Invalid)?;
                 doc.components = components.clone();
             }
+            Command::PlaceComponent { component, translate, axis, angle } => {
+                let parts: Vec<Component> = crate::component::with_parts(&doc.components, component).into_iter().cloned().collect();
+                let bodies: Vec<BodyId> = parts.iter().flat_map(|c| c.bodies.iter().copied()).collect();
+                if parts.is_empty() {
+                    return Err(inv(format!("no component named {component}")));
+                }
+                if bodies.is_empty() {
+                    return Err(inv(format!("{component} has no bodies in it to place again")));
+                }
+                let kind = crate::FeatureKind::Occurrence { bodies: bodies.clone(), translate: translate.clone(), axis: *axis, angle: angle.clone() };
+                let id = FeatureId(doc.next_feature);
+                Command::AddFeature { name: None, kind, index: None }.apply(doc)?;
+                crate::component::again(&mut doc.components, component, |b| bodies.iter().position(|x| *x == b).map(|i| BodyId(id, i as u32)));
+                crate::component::check(&doc.components).map_err(CommandError::Invalid)?;
+                out.feature = Some(id);
+            }
             Command::SetThermalStudies { studies } => {
                 for st in studies {
                     if !st.material.is_empty() && doc.material(&st.material).is_none() {
@@ -623,6 +671,7 @@ impl Command {
             Command::SetDrawings { .. } => "Drawing".into(),
             Command::SetSheetRule { .. } => "Sheet metal rule".into(),
             Command::SetComponents { .. } => "Components".into(),
+            Command::PlaceComponent { component, .. } => format!("Place {component} again"),
             Command::SetConfigurations { .. } => "Configurations".into(),
             Command::CaptureConfiguration { name } => format!("Capture configuration {name}"),
             Command::ApplyConfiguration { name } => format!("Configuration {name}"),
@@ -922,9 +971,7 @@ fn for_each_expr_mut(kind: &mut FeatureKind, f: &mut dyn FnMut(&mut String)) {
             }
         }
         FeatureKind::Shell { thickness, .. } => f(thickness),
-        FeatureKind::Move {
-            translate, angle, ..
-        } => {
+        FeatureKind::Move { translate, angle, .. } | FeatureKind::Occurrence { translate, angle, .. } => {
             translate.iter_mut().for_each(&mut *f);
             f(angle);
         }
