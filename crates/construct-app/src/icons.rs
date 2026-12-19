@@ -481,6 +481,14 @@ pub fn paint(p: &Painter, r: Rect, key: &str) {
             s.dashed((0.52, 0.80), (0.82, 0.80), ORANGE);
             s.line(&[(0.92, 0.30), (0.82, 0.80)], ORANGE);
         }
+        "untrim" => {
+            // a sheet with its hole dashed in again
+            s.fill(&[(0.08, 0.82), (0.72, 0.82), (0.92, 0.22), (0.28, 0.22)], BLUE);
+            let hole = [(0.40, 0.64), (0.58, 0.64), (0.64, 0.40), (0.46, 0.40)];
+            for i in 0..4 {
+                s.dashed(hole[i], hole[(i + 1) % 4], ORANGE);
+            }
+        }
         "patch" | "boundary_patch" => {
             let v = [(0.14, 0.60), (0.40, 0.16), (0.86, 0.30), (0.80, 0.80), (0.30, 0.88)];
             s.fill_plain(&v, Color32::from_rgba_unmultiplied(70, 165, 255, 80));

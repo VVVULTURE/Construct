@@ -577,6 +577,111 @@ impl OgeomSession {
         Ok(Some(OpOut { body, lineage: Lineage { faces: vec![(h, vec![Parent::Role("fill".into())])], ..Default::default() }, warnings: vec![] }))
     }
 
+    /// The face on the same surface as `f` that reaches as far as its outer edge does, and
+    /// `grow` further, every way: a rectangle on a plane, a full band or a window of one on a
+    /// cylinder or cone, and the whole patch of a free-form surface.
+    fn whole_face(&mut self, f: &Shape, on: ogeom::topo::SurfaceId, holes: &[Shape], grow: f64) -> KResult<Shape> {
+        let bad = |t: &str| KernelError::Invalid(t.into());
+        let surface = self.model.geometry().surface(on).cloned().ok_or_else(|| bad("the face has no surface"))?;
+        let (fr, radius, lean) = match &surface {
+            SurfaceGeometry::Plane(s) => (s.plane().frame(), 0.0, 0.0),
+            SurfaceGeometry::Cylinder(s) => (s.cylinder().frame(), s.cylinder().radius(), 0.0),
+            SurfaceGeometry::Cone(s) => (s.cone().frame(), s.cone().reference_radius(), s.cone().half_angle()),
+            SurfaceGeometry::BSpline(s) => {
+                if grow > 0.0 {
+                    return Err(KernelError::Unsupported("growing a free-form face while untrimming it; untrim it, then Extend its edges".into()));
+                }
+                use ogeom::geom::Surface as _;
+                let ((u0, u1), (v0, v1)) = s.domain();
+                let at = |u: f64, v: f64| s.point_at(u, v, T).map_err(err);
+                let corners = [at(u0, v0)?, at(u1, v0)?, at(u1, v1)?, at(u0, v1)?];
+                if (0..4).any(|i| corners[i].distance(corners[(i + 1) % 4]) < 1e-6) {
+                    return Err(KernelError::Unsupported("untrimming the outside of a free-form surface that closes on itself or runs to a point".into()));
+                }
+                let vs = corners.map(|q| ogeom::algo::make_vertex(&mut self.model, q).shape);
+                let mut edges = Vec::new();
+                // each side with its straight line in the surface's own parameters
+                for (along_u, fixed, (a, b), from, to, turned) in [(true, v0, (u0, u1), 0, 1, false), (false, u1, (v0, v1), 1, 2, false), (true, v1, (u0, u1), 3, 2, true), (false, u0, (v0, v1), 0, 3, true)] {
+                    let c = if along_u { s.iso_v_curve(fixed, T) } else { s.iso_u_curve(fixed, T) }.map_err(err)?;
+                    let e = ogeom::algo::make_edge_between(&mut self.model, Curve::BSpline(c), (a, b), &vs[from], &vs[to], T).map_err(err)?.shape;
+                    let q = |t: f64| if along_u { ogeom::math::Point2::new(t, fixed) } else { ogeom::math::Point2::new(fixed, t) };
+                    let line = ogeom::geom::Line2d::segment(q(0.0), q(1.0), T).map_err(err)?;
+                    ogeom::algo::attach_pcurve(&mut self.model, &e, ogeom::geom::PlanarCurve::Line(line), on, ogeom::topo::Location::identity(), (a, b)).map_err(err)?;
+                    edges.push(if turned { e.reversed() } else { e });
+                }
+                let mut ws = vec![ogeom::algo::make_wire(&mut self.model, &edges, T).map_err(err)?.shape];
+                ws.extend(holes.iter().cloned());
+                return Ok(ogeom::algo::make_face_on(&mut self.model, on, &ws, T).map_err(err)?.shape);
+            }
+            _ => return Err(KernelError::Unsupported("untrimming the outside of a ball, a ring or such a surface (its holes can be filled)".into())),
+        };
+        let at = Frame3 { origin: g(fr.origin()), x: gv(fr.x().vector()), y: gv(fr.y().vector()) };
+        // where it reaches, read square to the surface's own axes
+        let back = DMat4::from_cols(at.x.extend(0.0), at.y.extend(0.0), at.z().extend(0.0), at.origin.extend(1.0)).inverse();
+        let c = |i: usize| Vector::new(back.col(i).x, back.col(i).y, back.col(i).z);
+        let tr = ogeom::math::Transform::from_parts(ogeom::math::Matrix3::from_columns(c(0), c(1), c(2)), 1.0, c(3), 1e-9).map_err(err)?;
+        let moved = ogeom::algo::transformed(&mut self.model, f, tr).map_err(err)?.shape;
+        let moved = ogeom::algo::baked_where_placed(&mut self.model, &moved, T).map_err(err)?.shape;
+        let (lo, hi) = {
+            let bb = ogeom::algo::tight_bounds(&self.model, &moved, T).map_err(err)?;
+            bb.corners().iter().fold((DVec3::INFINITY, DVec3::NEG_INFINITY), |(a, b), q| (a.min(g(*q)), b.max(g(*q))))
+        };
+        if let SurfaceGeometry::Plane(s) = &surface {
+            let (a, b) = (DVec2::new(lo.x - grow, lo.y - grow), DVec2::new(hi.x + grow, hi.y + grow));
+            let corners = [a, DVec2::new(b.x, a.y), b, DVec2::new(a.x, b.y)];
+            let segs: Vec<PSeg> = (0..4).map(|i| PSeg::Line { a: corners[i], b: corners[(i + 1) % 4], tag: i as u32 }).collect();
+            let (edges, _) = self.loop_edges(&at, &segs)?;
+            let mut ws = vec![ogeom::algo::make_wire_welded(&mut self.model, &edges, 1e-6, T).map_err(err)?.shape];
+            ws.extend(holes.iter().cloned());
+            let made = ogeom::algo::faces_from_planar_wires(&mut self.model, s.plane(), &ws, T).map_err(err)?;
+            return match &made.faces[..] {
+                [face] => Ok(face.clone()),
+                _ => Err(bad("the rectangle round the face meets its holes")),
+            };
+        }
+        if !holes.is_empty() {
+            return Err(KernelError::Unsupported("untrimming only the outside of a round face with holes in it; fill its holes as well".into()));
+        }
+        // the part of the turn it takes up: all but the widest gap between its points
+        let mesh = ogeom::mesh::triangulate_with_faces(&self.model, &moved, Deflection { chord: 1e-3 * radius.max(1e-3), angular: 0.05, ..Deflection::default() }, None, T).map_err(err)?;
+        let mut turns: Vec<f64> = mesh.mesh.positions.iter().map(|q| q.y.atan2(q.x)).collect();
+        turns.sort_by(f64::total_cmp);
+        let full = std::f64::consts::TAU;
+        let (gap, from) = (0..turns.len())
+            .map(|i| if i + 1 < turns.len() { (turns[i + 1] - turns[i], turns[i + 1]) } else { (turns[0] + full - turns[i], turns[0]) })
+            .max_by(|a, b| a.0.total_cmp(&b.0))
+            .ok_or_else(|| bad("the face is empty"))?;
+        let whole = gap < 0.2;
+        if !whole && lean != 0.0 && grow > 0.0 {
+            return Err(KernelError::Unsupported("growing part of a cone while untrimming it; untrim it, then Extend its edges".into()));
+        }
+        let (mut from, mut turn) = if whole { (0.0, full) } else { (from, full - gap) };
+        if !whole && grow > 0.0 {
+            from -= grow / radius;
+            turn = (turn + 2.0 * grow / radius).min(full);
+        }
+        let (z0, z1) = (lo.z - grow * lean.cos(), hi.z + grow * lean.cos());
+        let r = |z: f64| radius + z * lean.tan();
+        if r(z0).min(r(z1)) < 1e-9 {
+            return Err(bad("the cone ends before that: it cannot grow past its tip"));
+        }
+        let along = at.x * from.cos() + at.y * from.sin();
+        let side = Frame3 { origin: at.origin, x: along, y: at.z() };
+        let (edges, _) = self.loop_edges(&side, &[PSeg::Line { a: DVec2::new(r(z0), z0), b: DVec2::new(r(z1), z1), tag: 0 }])?;
+        let axis = Axis::new(p(at.origin), dir(at.z())?);
+        let made = ogeom::algo::make_revolution(&mut self.model, &edges[0], axis, turn, T).map_err(err)?.shape;
+        let new = self.faces_of(&made)?.into_iter().next().ok_or_else(|| bad("the face could not be made whole"))?;
+        // out or in, as the old one faces
+        let out = |me: &Self, q: &Shape| -> KResult<bool> {
+            let i = face_info_of(&me.model, q)?;
+            let d = i.point - at.origin;
+            Ok(i.normal.dot(d - at.z() * d.dot(at.z())) > 0.0)
+        };
+        let forward = f.oriented(ogeom::topo::Orientation::Forward);
+        let new = new.oriented(ogeom::topo::Orientation::Forward);
+        Ok(if out(self, &new)? == out(self, &forward)? { new } else { new.reversed() })
+    }
+
     /// True when the shape holds a solid anywhere inside (a compound of solids).
     fn has_solid(&self, s: &Shape) -> bool {
         explore_unique(&self.model, s, ShapeType::Solid).map(|v| !v.is_empty()).unwrap_or(false)
@@ -1854,35 +1959,66 @@ impl KernelSession for OgeomSession {
         Ok((OpOut { body, lineage, warnings }, closed))
     }
 
-    fn fill(&mut self, body_edges: &[(BodyH, EdgeH)], tangent: bool) -> KResult<OpOut> {
+    fn fill(&mut self, sides: &[FillSide], curves: &[(Frame3, Vec<PSeg>)], points: &[DVec3]) -> KResult<OpOut> {
         use ogeom::algo::FillBoundary;
         use ogeom::geom::Continuity;
-        if body_edges.is_empty() {
+        if sides.is_empty() {
             return Err(KernelError::Invalid("pick the edges around the opening".into()));
         }
-        if !tangent && let Some(out) = self.flat_cap(body_edges)? {
+        let mut inside = Vec::new();
+        for (fr, chain) in curves {
+            inside.extend(self.loop_edges(&fr.normalized(), chain)?.0);
+        }
+        for at in points {
+            inside.push(ogeom::algo::make_vertex(&mut self.model, p(*at)).shape);
+        }
+        let touching = sides.iter().all(|s| s.how == Meeting::Touch);
+        if touching && inside.is_empty() && let Some(out) = self.flat_cap(&sides.iter().map(|s| (s.body, s.edge)).collect::<Vec<_>>())? {
             return Ok(out);
         }
-        if body_edges.len() < 2 {
-            return Err(KernelError::Invalid(if tangent { "a patch tangent to its faces needs two edges or more" } else { "pick the rest of the edges around the opening" }.into()));
+        let mut given = Vec::new();
+        for s in sides {
+            let edge = self.shape(s.edge)?.clone();
+            let faces = self.edge_faces(s.body, s.edge)?;
+            let support = faces.get(usize::from(s.other && faces.len() > 1)).map(|f| self.shape(*f).cloned()).transpose()?;
+            let continuity = match s.how {
+                _ if support.is_none() => Continuity::C0,
+                Meeting::Touch => Continuity::C0,
+                Meeting::Tangent => Continuity::G1,
+                Meeting::Curvature => Continuity::G2,
+            };
+            given.push(FillBoundary { edge, continuity, support });
         }
-        let mut sides = Vec::new();
-        let mut in_edges = Vec::new();
-        for (b, e) in body_edges {
-            let es = self.shape(*e)?.clone();
-            let support = self.edge_faces(*b, *e)?.first().map(|f| self.shape(*f).cloned()).transpose()?;
-            sides.push(FillBoundary {
-                edge: es.clone(),
-                continuity: if tangent && support.is_some() { Continuity::G1 } else { Continuity::C0 },
-                support,
-            });
-            in_edges.push((es, *e));
-        }
-        let filled = ogeom::algo::make_filling_n(&mut self.model, &sides, &[], 1e-3, T).map_err(err)?;
+        let filled = ogeom::algo::make_filling_n(&mut self.model, &given, &inside, 1e-3, T).map_err(|e| {
+            let m = e.to_string();
+            let say = if m.contains("lies outside the hole") {
+                "a point or curve to pass through lies outside the opening"
+            } else if m.contains("places no interior constraints") {
+                "this opening cannot be patched smoothly and through points or curves as well; let the patch only touch its edges, or leave out what it passes through"
+            } else if m.contains("chain into one") || m.contains("does not close") {
+                "the edges do not close an opening: pick the rest of the edges around it"
+            } else if m.contains("misses its tolerance") && sides.iter().any(|s| s.how == Meeting::Curvature) {
+                "no patch was found that bends with its faces here; let it be tangent to them instead"
+            } else {
+                return err(e);
+            };
+            KernelError::Invalid(say.into())
+        })?;
         let mut warnings = Vec::new();
         let gap = filled.sides.iter().map(|s| s.gap).fold(0.0, f64::max);
         if gap > 1e-4 {
             warnings.push(format!("the patch stands up to {gap:.4} mm off its edges"));
+        }
+        if filled.constraint_gap > 1e-3 {
+            warnings.push(format!("the patch passes {:.4} mm beside what it should go through", filled.constraint_gap));
+        }
+        let angle = filled.sides.iter().zip(&given).filter(|(_, g)| g.continuity != Continuity::C0).filter_map(|(s, _)| s.angle).fold(0.0, f64::max);
+        if angle > 2e-3 {
+            warnings.push(format!("the patch leaves its faces at up to {:.2} degrees", angle.to_degrees()));
+        }
+        let bend = filled.sides.iter().zip(&given).filter(|(_, g)| g.continuity == Continuity::G2).filter_map(|(s, _)| s.curvature).fold(0.0, f64::max);
+        if bend > 5e-3 {
+            warnings.push(format!("the patch bends otherwise than its faces at its edges, by up to {bend:.4} per mm"));
         }
         let shape = filled.built.shape.clone();
         let mut lineage = Lineage::default();
@@ -1891,8 +2027,61 @@ impl KernelSession for OgeomSession {
             lineage.faces.push((h, vec![Parent::Role("fill".into())]));
         }
         let body = self.intern_body(&shape)?;
-        let _ = in_edges;
         Ok(OpOut { body, lineage, warnings })
+    }
+
+    fn untrim(&mut self, body: BodyH, faces: &[FaceH], only: &[EdgeH], holes: bool, outside: bool, grow: f64) -> KResult<OpOut> {
+        let bad = |t: &str| KernelError::Invalid(t.into());
+        let (s0, fs, _) = self.body_faces_edges(body)?;
+        let baked = ogeom::algo::baked_where_placed(&mut self.model, &s0, T).map_err(err)?;
+        let now = |s: &Shape| baked.history.modified(s).first().cloned().unwrap_or_else(|| s.clone());
+        let only: Vec<SameKey> = only.iter().map(|e| Ok(SameKey(now(self.shape(*e)?)))).collect::<KResult<_>>()?;
+        let mut rs = ogeom::algo::Reshape::new();
+        let mut opened = 0;
+        for h in faces {
+            let f = now(self.shape(*h)?);
+            let wires = self.model.children_of(&f.oriented(ogeom::topo::Orientation::Forward)).map_err(err)?;
+            let Some((outer, inner)) = wires.split_first() else { continue };
+            let takes = |me: &Self, w: &Shape, kind: bool| -> KResult<bool> {
+                let es = me.edges_of(w)?;
+                if !(if only.is_empty() { kind } else { es.iter().any(|e| only.contains(&SameKey(e.clone()))) }) {
+                    return Ok(false);
+                }
+                for e in &es {
+                    if ogeom::topo::ancestors_of(&me.model, &baked.shape, e, ShapeType::Face).map_err(err)?.len() != 1 {
+                        return Err(bad("another face is joined on there: only free edges can be untrimmed (Unstitch the body first)"));
+                    }
+                }
+                Ok(true)
+            };
+            let mut kept = Vec::new();
+            for w in inner {
+                if takes(self, w, holes)? {
+                    opened += 1;
+                } else {
+                    kept.push(w.clone());
+                }
+            }
+            let data = self.model.node(&f).and_then(|n| n.data().as_face().cloned()).ok_or_else(|| bad("not a face"))?;
+            let new = if takes(self, outer, outside)? {
+                opened += 1;
+                self.whole_face(&f, data.surface, &kept, grow)?
+            } else if kept.len() < inner.len() {
+                let mut ws = vec![outer.clone()];
+                ws.extend(kept);
+                ogeom::algo::make_face_on(&mut self.model, data.surface, &ws, T).map_err(err)?.shape
+            } else {
+                continue;
+            };
+            // it faces as it did
+            rs.replace(&f, new.oriented(f.orientation()));
+        }
+        if opened == 0 {
+            return Err(bad(if only.is_empty() { "there is nothing to fill: these faces have no such opening" } else { "these edges go round no opening of the faces" }));
+        }
+        let applied = rs.apply(&mut self.model, &baked.shape).map_err(err)?;
+        let history = baked.history.then(&applied.history);
+        self.finish(Built { shape: applied.shape, history }, &fs, &[])
     }
 
     fn solids(&mut self, body: BodyH) -> KResult<Vec<OpOut>> {
@@ -2888,6 +3077,31 @@ mod tests {
         assert_eq!(hole_faces.len(), 2);
         let healed = k.remove_faces(holed.body, &hole_faces).unwrap();
         assert!((vol(&k, healed.body) - 8000.0).abs() < 1e-6, "delete {}", vol(&k, healed.body));
+    }
+
+    /// A cap on a cone of slope 8/5: tangent to it, it is a paraboloid of a known bend; bent
+    /// with it, it leaves the rim as straight as the cone's own rulings.
+    #[test]
+    fn patches_bend_with_their_faces() {
+        let mut k = OgeomSession::new();
+        let side = Frame3 { origin: DVec3::ZERO, x: DVec3::X, y: DVec3::Z };
+        let cone = k.sheet_revolve(&side, &[PSeg::Line { a: DVec2::new(10.0, 0.0), b: DVec2::new(5.0, 8.0), tag: 1 }], DVec3::ZERO, DVec3::Z, std::f64::consts::TAU).unwrap().body;
+        let rim: Vec<u32> = k.edges(cone).unwrap().into_iter().filter(|e| {
+            let m = k.edge_info(*e).unwrap();
+            (m.mid.z - 8.0).abs() < 1e-6
+        }).collect();
+        assert_eq!(rim.len(), 1);
+        let mut bends = vec![];
+        for how in [Meeting::Tangent, Meeting::Curvature] {
+            let cap = k.fill(&[FillSide { body: cone, edge: rim[0], how, other: false }], &[], &[]).unwrap();
+            assert!(k.check(cap.body).unwrap().is_empty());
+            let face = k.faces(cap.body).unwrap()[0];
+            let at_rim: Vec<f64> = k.face_curvature(face, 240).unwrap().into_iter().filter(|(q, ..)| { let r = q.truncate().length(); r > 4.98 && r < 5.0 }).map(|(_, a, b)| a.abs().min(b.abs())).collect();
+            assert!(at_rim.len() > 8, "{}", at_rim.len());
+            bends.push(at_rim.iter().fold(0.0, |m: f64, b| m.max(*b)));
+        }
+        assert!((bends[0] - 0.32 / (1.0f64 + 2.56).powf(1.5)).abs() < 1e-3, "{bends:?}");
+        assert!(bends[1] < 0.01, "{bends:?}");
     }
 
     #[test]

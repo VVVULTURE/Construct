@@ -559,8 +559,9 @@ impl App {
         let mut d = self.doc.clone();
         // a huge mesh converts when OK is pressed, not as a preview the moment the dialog opens
         let held = |dl: &Dialog| dl.edit.is_none() && self.scene.as_ref().is_some_and(|s| many_triangles(s, &dl.kind).is_some());
-        if let Some(dl) = self.dialog.as_ref().filter(|dl| !held(dl)) {
+        if let Some(dl) = self.dialog.as_ref().filter(|dl| !held(dl) && !(dl.edit.is_none() && picks_openings(dl))) {
             let cmd = match dl.edit {
+                Some(id) if picks_openings(dl) => Command::SuppressFeature { id, suppressed: true },
                 Some(id) => Command::EditFeature {
                     id,
                     kind: dl.kind.clone(),
@@ -1546,8 +1547,9 @@ impl App {
                 None => self.error("Patch needs a sketch with a closed profile."),
             },
             "stitch" => self.open_dialog(FeatureKind::Stitch { bodies: self.sel_bodies(), tolerance: "0.01 mm".into() }, Field::Bodies),
-            "boundary_patch" => self.open_dialog(FeatureKind::BoundaryPatch { edges: self.sel_edges(), tangent: false }, Field::Edges),
+            "boundary_patch" => self.open_dialog(FeatureKind::BoundaryPatch { edges: self.sel_edges(), meet: Meeting::Touch, flip: false, own: vec![], through: vec![] }, Field::Edges),
             "extend" => self.open_dialog(FeatureKind::Extend { edges: self.sel_edges(), distance: "10 mm".into(), natural: true }, Field::Edges),
+            "untrim" => self.open_dialog(FeatureKind::Untrim { faces: self.sel_faces(), what: UntrimLoops::All, edges: vec![], distance: "0 mm".into() }, Field::Faces),
             "trim" => match self.sel_bodies().first().copied() {
                 Some(b) => self.open_dialog(FeatureKind::Trim { body: b, tool: TrimTool::Plane(PlaneRef::Origin(OriginPlane::XY)), flip: false }, Field::PlaneFace),
                 None => self.wait_for(t, "the surface to trim"),
@@ -1811,7 +1813,7 @@ impl App {
                     FeatureKind::Patch { .. } => Field::Profiles,
                     FeatureKind::FeaturePattern { faces: Some(_), .. } | FeatureKind::FeatureMirror { faces: Some(_), .. } => Field::Faces,
                     FeatureKind::Boss { .. } | FeatureKind::Rest { .. } | FeatureKind::ReverseNormal { .. } | FeatureKind::FeaturePattern { .. } | FeatureKind::FeatureMirror { .. } => Field::Body,
-                    FeatureKind::Draft { .. } | FeatureKind::PressPull { .. } | FeatureKind::DeleteFace { .. } | FeatureKind::SplitFace { .. } => Field::Faces,
+                    FeatureKind::Draft { .. } | FeatureKind::PressPull { .. } | FeatureKind::DeleteFace { .. } | FeatureKind::SplitFace { .. } | FeatureKind::Untrim { .. } => Field::Faces,
                     FeatureKind::Thread { .. } | FeatureKind::Lip { .. } | FeatureKind::Rip { along: RipAlong::Face(_), .. } => Field::Face,
                     FeatureKind::Rip { .. } | FeatureKind::JoinByBend { .. } | FeatureKind::CornerClosure { .. } => Field::AxisEdge,
                     FeatureKind::ReplaceFace { .. } | FeatureKind::Snap { .. } => Field::Tools,
@@ -2185,7 +2187,8 @@ impl App {
                 FeatureKind::Fillet { edges, .. }
                 | FeatureKind::Chamfer { edges, .. }
                 | FeatureKind::BoundaryPatch { edges, .. }
-                | FeatureKind::Extend { edges, .. },
+                | FeatureKind::Extend { edges, .. }
+                | FeatureKind::Untrim { edges, .. },
                 Field::Edges,
             ) => {
                 // a face stands for the edges round it, as when it is selected beforehand
@@ -2390,7 +2393,8 @@ impl App {
                 | FeatureKind::DeleteFace { faces }
                 | FeatureKind::Thicken { faces, .. }
                 | FeatureKind::OffsetSurface { faces, .. }
-                | FeatureKind::SplitFace { faces, .. },
+                | FeatureKind::SplitFace { faces, .. }
+                | FeatureKind::Untrim { faces, .. },
                 Field::Faces,
             ) => {
                 if let Some(Sel::Face { body, name, hint }) = sel {
@@ -3910,7 +3914,7 @@ impl App {
             | FeatureKind::Loft { targets, .. }
             | FeatureKind::Sweep { targets, .. }
             | FeatureKind::Coil { targets, .. } => targets.contains(&body),
-            FeatureKind::Draft { faces, .. } | FeatureKind::PressPull { faces, .. } | FeatureKind::DeleteFace { faces } | FeatureKind::SplitFace { faces, .. } => {
+            FeatureKind::Draft { faces, .. } | FeatureKind::PressPull { faces, .. } | FeatureKind::DeleteFace { faces } | FeatureKind::SplitFace { faces, .. } | FeatureKind::Untrim { faces, .. } => {
                 faces.iter().any(|f| f.body == body && f.name == name)
             }
             FeatureKind::Lip { mate: Some(m), .. } | FeatureKind::Snap { mate: Some(m), .. } if *m == body => true,
@@ -3930,7 +3934,7 @@ impl App {
             .iter()
             .any(|s| matches!(s, Sel::Edge { body: b, name: n, .. } if *b == body && n == name))
             || self.dialog.as_ref().is_some_and(|d| match &d.kind {
-                FeatureKind::Fillet { edges, .. } | FeatureKind::Chamfer { edges, .. } | FeatureKind::BoundaryPatch { edges, .. } => {
+                FeatureKind::Fillet { edges, .. } | FeatureKind::Chamfer { edges, .. } | FeatureKind::BoundaryPatch { edges, .. } | FeatureKind::Extend { edges, .. } | FeatureKind::Untrim { edges, .. } => {
                     edges.iter().any(|e| e.body == body && e.name == name)
                 }
                 FeatureKind::EdgeFlange { edge, .. } | FeatureKind::Rip { along: RipAlong::Edge(edge), .. } => edge.body == body && edge.name == name,
@@ -5520,9 +5524,81 @@ impl App {
                     FeatureKind::ReverseNormal { body } | FeatureKind::Unstitch { body } => {
                         field_btn(ui, Field::Body, format!("Body: {}", body_label(body)), &mut d);
                     }
-                    FeatureKind::BoundaryPatch { edges, tangent } => {
+                    FeatureKind::Untrim { faces, what, edges, distance } => {
+                        let was = d.field;
+                        field_btn(ui, Field::Faces, if faces.is_empty() { "Click the faces to make whole".into() } else { format!("Faces: {}", faces.len()) }, &mut d);
+                        ui.horizontal(|ui| {
+                            ui.label("Fill");
+                            for (w, t, key, tip) in [(UntrimLoops::All, "All", "untrim-all", "Holes and the outside"), (UntrimLoops::Inside, "Holes", "untrim-holes", "The holes only"), (UntrimLoops::Outside, "Outside", "untrim-outside", "Take the outside back to the rectangle round it"), (UntrimLoops::Picked, "Picked", "untrim-picked", "Only the openings whose edges you click")] {
+                                let r = ui.selectable_value(what, w, t).on_hover_text(tip);
+                                split_marks.push((key.into(), r.rect));
+                                if r.changed() {
+                                    edges.clear();
+                                    d.field = if w == UntrimLoops::Picked { Field::Edges } else { Field::Faces };
+                                    changed = true;
+                                }
+                            }
+                        });
+                        if *what == UntrimLoops::Picked {
+                            field_btn(ui, Field::Edges, if edges.is_empty() { "Click an edge of each opening".into() } else { format!("Openings: {}", edges.len()) }, &mut d);
+                            if d.field == Field::Edges {
+                                ui.label(RichText::new("Press OK, or Faces above, to see them filled.").weak().small());
+                            }
+                        }
+                        changed |= d.field != was;
+                        if *what != UntrimLoops::Inside {
+                            changed |= expr_field(ui, "Grow outside by", distance, sc, Dim::LENGTH);
+                        }
+                    }
+                    FeatureKind::BoundaryPatch { edges, meet, flip, own, through } => {
                         field_btn(ui, Field::Edges, format!("Edges: {}", edges.len()), &mut d);
-                        changed |= ui.checkbox(tangent, "Tangent to the edges' faces (G1)").changed();
+                        const WAYS: [(Meeting, &str, &str); 3] = [(Meeting::Touch, "Touch", "Only meets the edges (G0)"), (Meeting::Tangent, "Tangent", "Runs on from the edges' faces without a crease (G1)"), (Meeting::Curvature, "Curvature", "Runs on from the edges' faces, bent there as they are (G2)")];
+                        // a way of its own for an edge that is no longer picked goes with it
+                        own.retain(|o| edges.iter().any(|e| e.body == o.edge.body && e.name == o.edge.name));
+                        let mut each = !own.is_empty();
+                        let r = ui.checkbox(&mut each, "Each edge its own way");
+                        split_marks.push(("patch-each".into(), r.rect));
+                        if r.changed() {
+                            changed = true;
+                            *own = if each { edges.iter().map(|e| EdgeMeeting { edge: e.clone(), how: *meet, flip: *flip }).collect() } else { vec![] };
+                        }
+                        let mut row = |ui: &mut egui::Ui, label: String, how: &mut Meeting, other: &mut bool, key: &str| {
+                            ui.horizontal(|ui| {
+                                ui.label(label);
+                                for (w, t, tip) in WAYS {
+                                    let r = ui.selectable_value(how, w, t).on_hover_text(tip);
+                                    split_marks.push((format!("{key}-{}", t.to_lowercase()), r.rect));
+                                    changed |= r.changed();
+                                }
+                                if *how != Meeting::Touch {
+                                    let r = ui.checkbox(other, "Other face").on_hover_text("Where the edge has two faces, run on from the other one");
+                                    split_marks.push((format!("{key}-flip"), r.rect));
+                                    changed |= r.changed();
+                                }
+                            });
+                        };
+                        if each {
+                            for e in edges.iter().filter(|e| !own.iter().any(|o| o.edge.body == e.body && o.edge.name == e.name)).cloned().collect::<Vec<_>>() {
+                                own.push(EdgeMeeting { edge: e, how: *meet, flip: *flip });
+                            }
+                            for (i, o) in own.iter_mut().enumerate() {
+                                row(ui, format!("Edge {}", i + 1), &mut o.how, &mut o.flip, &format!("patch-{}", i + 1));
+                            }
+                        } else {
+                            row(ui, "Edges".into(), meet, flip, "patch");
+                        }
+                        if !sketches.is_empty() {
+                            ui.label("Passes through the curves and loose points of:");
+                            for (id, name) in &sketches {
+                                let mut on = through.contains(id);
+                                let r = ui.checkbox(&mut on, name);
+                                split_marks.push((format!("patch-through-{}", id.0), r.rect));
+                                if r.changed() {
+                                    changed = true;
+                                    if on { through.push(*id) } else { through.retain(|t| t != id) }
+                                }
+                            }
+                        }
                     }
                     FeatureKind::Trim { body, tool, flip } => {
                         field_btn(ui, Field::Body, format!("Surface: {}", body_label(body)), &mut d);
@@ -8927,6 +9003,12 @@ fn primitive_ui(ui: &mut egui::Ui, pk: &mut PrimitiveKind, sc: Option<&Scene>) -
     changed
 }
 
+/// While the openings of a surface are picked it is shown with all of them open: filling one
+/// would take its edges away, and the edges left would go by other names.
+fn picks_openings(d: &Dialog) -> bool {
+    d.field == Field::Edges && matches!(d.kind, FeatureKind::Untrim { what: UntrimLoops::Picked, .. })
+}
+
 /// What Align takes from a click.
 fn align_pick(sel: Option<Sel>) -> Option<AlignOn> {
     match sel {
@@ -10298,6 +10380,7 @@ fn feature_icon(k: &FeatureKind) -> &'static str {
         FeatureKind::Sketch { projected, .. } if projected.iter().any(|p| matches!(p, construct_model::ProjectRef::MeshSection { .. })) => "meshsection",
         FeatureKind::Sketch { .. } => "sketch",
         FeatureKind::Extend { .. } => "extend",
+        FeatureKind::Untrim { .. } => "untrim",
         FeatureKind::SplitFace { .. } => "splitface",
         FeatureKind::Align { .. } => "align",
         FeatureKind::ConstructionPlane { .. } | FeatureKind::ConstructionPlaneBy { .. } => "plane",

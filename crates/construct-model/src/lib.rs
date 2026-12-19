@@ -27,6 +27,7 @@ pub use boss::{Boss, BossHole, BossRibs};
 pub use component::Component;
 pub use snap::Snap;
 use construct_geom::BoolOp;
+pub use construct_geom::Meeting;
 use construct_params::{LengthUnit, ParamTable};
 use construct_sketch::Sketch2d;
 use glam::DVec3;
@@ -216,6 +217,43 @@ pub enum SplitTool {
     Body(BodyId),
     /// One face of another body. Flat and closed round faces go on past their edges.
     Face(FaceRef),
+}
+
+/// How a patch meets one edge in a way of its own.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct EdgeMeeting {
+    pub edge: EdgeRef,
+    pub how: Meeting,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub flip: bool,
+}
+
+/// A patch's meeting, also as the yes or no of older designs.
+fn meeting<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Meeting, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Either {
+        Tangent(bool),
+        How(Meeting),
+    }
+    Ok(match Either::deserialize(d)? {
+        Either::Tangent(false) => Meeting::Touch,
+        Either::Tangent(true) => Meeting::Tangent,
+        Either::How(m) => m,
+    })
+}
+
+/// Which openings Untrim fills.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum UntrimLoops {
+    #[default]
+    All,
+    /// Only the holes.
+    Inside,
+    /// Only the outer edge.
+    Outside,
+    /// Only the openings the picked edges go round, whichever kind they are.
+    Picked,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -1303,9 +1341,30 @@ pub enum FeatureKind {
     /// A surface filling a closed loop of model edges (Patch over a boundary).
     BoundaryPatch {
         edges: Vec<EdgeRef>,
-        /// Meet the edges' faces smoothly (G1) rather than only touching them (C0).
+        /// How it meets the edges' faces; older designs say only whether it is tangent.
+        #[serde(default, alias = "tangent", deserialize_with = "meeting")]
+        meet: Meeting,
+        /// At an edge of two faces, meet the other one.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        flip: bool,
+        /// Edges that are met in a way of their own.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        own: Vec<EdgeMeeting>,
+        /// Sketches whose curves and loose points the patch passes through.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        through: Vec<FeatureId>,
+    },
+    /// Faces of a surface made whole again: openings in them filled.
+    Untrim {
+        faces: Vec<FaceRef>,
         #[serde(default)]
-        tangent: bool,
+        what: UntrimLoops,
+        /// An edge of each opening to fill, where they are picked.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        edges: Vec<EdgeRef>,
+        /// How far past the rectangle round its old outside a face goes; empty for none.
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        distance: String,
     },
     /// Cuts a surface back with a plane or another body.
     Trim {
@@ -1616,6 +1675,7 @@ impl FeatureKind {
             FeatureKind::ReverseNormal { .. } => "Reverse Normal",
             FeatureKind::BoundaryPatch { .. } => "Boundary Patch",
             FeatureKind::Trim { .. } => "Trim",
+            FeatureKind::Untrim { .. } => "Untrim",
             FeatureKind::Unstitch { .. } => "Unstitch",
             FeatureKind::Constrain { .. } => "Constrain",
             FeatureKind::ContourFlange { .. } => "Contour Flange",
@@ -1780,6 +1840,7 @@ impl FeatureKind {
                 }
             }
             FeatureKind::Extend { distance, .. } => v.push(distance),
+            FeatureKind::Untrim { distance, .. } => v.extend(said([distance])),
             FeatureKind::SplitFace { .. } => {}
             FeatureKind::Align { offset, angle, .. } => {
                 for t in [offset, angle] {
@@ -2104,7 +2165,11 @@ impl FeatureKind {
             FeatureKind::ReverseNormal { body } | FeatureKind::Unstitch { body } => {
                 d.insert(body.0);
             }
-            FeatureKind::BoundaryPatch { edges, .. } => d.extend(edges.iter().map(|e| e.body.0)),
+            FeatureKind::BoundaryPatch { edges, through, .. } => {
+                d.extend(edges.iter().map(|e| e.body.0));
+                d.extend(through);
+            }
+            FeatureKind::Untrim { faces, .. } => d.extend(faces.iter().map(|f| f.body.0)),
             FeatureKind::Constrain { moving, constraints } => {
                 d.insert(moving.0);
                 for c in constraints {

@@ -977,6 +977,11 @@ fn for_each_expr_mut(kind: &mut FeatureKind, f: &mut dyn FnMut(&mut String)) {
             }
         }
         FeatureKind::Extend { distance, .. } => f(distance),
+        FeatureKind::Untrim { distance, .. } => {
+            if !distance.trim().is_empty() {
+                f(distance);
+            }
+        }
         FeatureKind::SplitFace { .. } => {}
         FeatureKind::Align { offset, angle, .. } => {
             for t in [offset, angle] {

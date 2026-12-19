@@ -123,6 +123,28 @@ impl PSeg {
     }
 }
 
+/// How a patch meets the face an edge of its opening belongs to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum Meeting {
+    /// Only touching it (G0).
+    #[default]
+    Touch,
+    /// Running on from it without a crease (G1).
+    Tangent,
+    /// Running on from it, bent there as it is (G2).
+    Curvature,
+}
+
+/// One edge of the opening a patch fills.
+#[derive(Debug, Clone, Copy)]
+pub struct FillSide {
+    pub body: BodyH,
+    pub edge: EdgeH,
+    pub how: Meeting,
+    /// Meet the other of the edge's two faces.
+    pub other: bool,
+}
+
 /// The second size of an unequal chamfer.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum ChamferSecond {
@@ -534,10 +556,16 @@ pub trait KernelSession: Send {
     fn stitch(&mut self, _bodies: &[BodyH], _gap: f64) -> KResult<(OpOut, bool)> {
         Err(KernelError::Unsupported("stitch".into()))
     }
-    /// A surface filling a closed loop of edges; with `tangent`, it meets each edge's own face
-    /// smoothly (G1) instead of only touching it.
-    fn fill(&mut self, _body_edges: &[(BodyH, EdgeH)], _tangent: bool) -> KResult<OpOut> {
+    /// A surface filling a closed loop of edges, meeting each as asked and passing through
+    /// the curves and points given.
+    fn fill(&mut self, _sides: &[FillSide], _curves: &[(Frame3, Vec<PSeg>)], _points: &[DVec3]) -> KResult<OpOut> {
         Err(KernelError::Unsupported("boundary patch".into()))
+    }
+    /// Faces of a surface body made whole again: their holes filled, their outer edge taken
+    /// back to the rectangle round it and `grow` past that, or both. With `only`, just the
+    /// openings those edges go round.
+    fn untrim(&mut self, _body: BodyH, _faces: &[FaceH], _only: &[EdgeH], _holes: bool, _outside: bool, _grow: f64) -> KResult<OpOut> {
+        Err(KernelError::Unsupported("untrim".into()))
     }
     /// The faces cut along sketch curves carried onto them along a direction, or each point to
     /// the nearest on the face when there is none

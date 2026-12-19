@@ -1444,13 +1444,13 @@ fn boundary_patches_cap_round_and_bent_openings() {
     };
     let rim = |z: f32| edges(tube, &|p| (p[2] - z).abs() < 1e-4);
     assert_eq!((rim(0.0).len(), rim(8.0).len()), (1, 1));
-    let caps: Vec<BodyId> = [0.0, 8.0].map(|z| BodyId(add(&mut doc, &mut h, FeatureKind::BoundaryPatch { edges: rim(z), tangent: false }), 0)).to_vec();
+    let caps: Vec<BodyId> = [0.0, 8.0].map(|z| BodyId(add(&mut doc, &mut h, patch(rim(z), Meeting::Touch, vec![])), 0)).to_vec();
     // the six edges of the cube that touch neither of two opposite corners
     let off = |c: [f32; 3]| move |p: [f32; 3]| (0..3).any(|i| (p[i] - c[i]).abs() > 1e-4);
     let (a, b) = (off([50.0, 0.0, 0.0]), off([60.0, 10.0, 10.0]));
     let bent = edges(cube, &|p| a(p) && b(p));
     assert_eq!(bent.len(), 6);
-    let bent = add(&mut doc, &mut h, FeatureKind::BoundaryPatch { edges: bent, tangent: false });
+    let bent = add(&mut doc, &mut h, patch(bent, Meeting::Touch, vec![]));
     let s = e.recompute(&doc);
     assert_eq!(s.errors(), 0, "{:?}", s.status);
     for c in &caps {
@@ -1471,7 +1471,7 @@ fn boundary_patches_cap_round_and_bent_openings() {
     // one straight edge closes nothing
     let one = edges(cube, &|p| p[1].abs() < 1e-4 && p[2].abs() < 1e-4);
     assert_eq!(one.len(), 1);
-    let bad = add(&mut doc, &mut h, FeatureKind::BoundaryPatch { edges: one, tangent: false });
+    let bad = add(&mut doc, &mut h, patch(one, Meeting::Touch, vec![]));
     assert!(e.recompute(&doc).status[&bad].errors[0].contains("rest of the edges"));
 }
 
@@ -1723,7 +1723,7 @@ fn boundary_patch_trim_and_unstitch() {
         .map(|(_, n)| EdgeRef { body: BodyId(walls, 0), name: n.clone(), hint: None })
         .collect();
     assert_eq!(top.len(), 4, "{:?}", wb.edge_names);
-    let lid = add(&mut doc, &mut h, FeatureKind::BoundaryPatch { edges: top, tangent: false });
+    let lid = add(&mut doc, &mut h, patch(top, Meeting::Touch, vec![]));
     add(&mut doc, &mut h, FeatureKind::Stitch { bodies: vec![BodyId(walls, 0), BodyId(floor, 0), BodyId(lid, 0)], tolerance: "0.001".into() });
     let s = eng.recompute(&doc);
     assert_eq!(s.errors(), 0, "{:?}", s.status);
@@ -5324,4 +5324,234 @@ fn component_pattern_follows_its_count() {
     assert!(s.errors() == 0 && s.body(b(2)).is_none() && s.body(b(4)).is_some());
     h.apply(&mut doc, &Command::DeleteFeatures { ids: vec![id], cascade: true }).unwrap();
     assert_eq!(names(&doc), ["Arm<", "Pin<Arm", "Base<"]);
+}
+
+fn patch(edges: Vec<EdgeRef>, meet: Meeting, through: Vec<FeatureId>) -> FeatureKind {
+    FeatureKind::BoundaryPatch { edges, meet, flip: false, own: vec![], through }
+}
+
+/// The edges of a body whose every point passes a test.
+fn edges_on(s: &engine::Scene, body: BodyId, on: impl Fn([f32; 3]) -> bool) -> Vec<EdgeRef> {
+    let b = s.body(body).unwrap();
+    b.mesh.edges.iter().zip(&b.edge_names).filter(|((_, p), _)| p.iter().all(|p| on(*p))).map(|(_, n)| EdgeRef { body, name: n.clone(), hint: None }).collect()
+}
+
+/// A patch over the hole in a ball cut off flat: it lies flat, runs on from the ball, or bends
+/// with it, and then it is the ball again; and it goes through points and curves given.
+#[test]
+fn patches_run_on_from_their_faces_and_pass_through_points() {
+    let (mut doc, mut h) = (Document::new("dome"), History::new());
+    // a ball of 10 as a surface, what stands above z 8 cut away: a rim of radius 6
+    let ball = BodyId(add(&mut doc, &mut h, FeatureKind::SurfacePrimitive { kind: PrimitiveKind::Sphere { radius: "10".into() }, plane: PlaneRef::Origin(OriginPlane::XY), origin: ["0", "0", "0"].map(String::from) }), 0);
+    let at8 = add(&mut doc, &mut h, FeatureKind::ConstructionPlane { base: PlaneRef::Origin(OriginPlane::XY), offset: "8".into() });
+    add(&mut doc, &mut h, FeatureKind::Trim { body: ball, tool: TrimTool::Plane(PlaneRef::Construction(at8)), flip: false });
+    let mut e = engine();
+    let s = e.recompute(&doc);
+    assert_eq!(s.errors(), 0, "{:?}", s.status);
+    let rim = edges_on(&s, ball, |p| (p[2] - 8.0).abs() < 1e-4);
+    assert!(!rim.is_empty());
+    // the highest point, and the steepest lean of the patch's rim off the ball's own
+    let shape = |s: &engine::Scene, b: BodyId| {
+        let m = &s.body(b).unwrap().mesh;
+        let (mut top, mut off) = (f64::MIN, 0.0f64);
+        for (p, n) in m.positions.iter().zip(&m.normals) {
+            let (p, n) = (glam::Vec3::from(*p).as_dvec3(), glam::Vec3::from(*n).as_dvec3());
+            top = top.max(p.z);
+            if (p.z - 8.0).abs() < 1e-3 && (p.truncate().length() - 6.0).abs() < 2e-3 {
+                off = off.max((n.normalize().dot(p.normalize()).abs().min(1.0)).acos());
+            }
+        }
+        (top, off)
+    };
+    let id = add(&mut doc, &mut h, patch(rim.clone(), Meeting::Touch, vec![]));
+    let b = BodyId(id, 0);
+    let s = e.recompute(&doc);
+    assert_eq!(s.errors(), 0, "{:?}", s.status);
+    assert!((sheet_area(&s, b) - 36.0 * PI).abs() < 1e-6);
+    // no patch bends with the ball all the way round here, and it says so
+    h.apply(&mut doc, &Command::EditFeature { id, kind: patch(rim.clone(), Meeting::Curvature, vec![]) }).unwrap();
+    let s = e.recompute(&doc);
+    assert!(s.status[&id].errors[0].contains("let it be tangent"), "{:?}", s.status[&id]);
+    {
+        let meet = Meeting::Tangent;
+        h.apply(&mut doc, &Command::EditFeature { id, kind: patch(rim.clone(), meet, vec![]) }).unwrap();
+        let s = e.recompute(&doc);
+        assert_eq!(s.errors(), 0, "{meet:?} {:?}", s.status[&id]);
+        assert!(s.status[&id].warnings.is_empty(), "{meet:?} {:?}", s.status[&id]);
+        let (top, off) = shape(&s, b);
+        assert!(off < 5e-3, "{meet:?} leaves the ball at {off}");
+        // the least bent surface leaving the rim at the ball's slope, 6/8, is the paraboloid
+        // 2.25 high
+        assert!((top - 10.25).abs() < 0.01, "{top}");
+        let want = 2.0 * PI * 64.0 / 3.0 * (1.5625f64.powf(1.5) - 1.0);
+        assert!((sheet_area(&s, b) - want).abs() < 0.02, "{} for {want}", sheet_area(&s, b));
+    }
+    // closed up, the two hold the ball less its cap, and half of 36 pi times 2.25
+    let sewn = add(&mut doc, &mut h, FeatureKind::Stitch { bodies: vec![ball, b], tolerance: "0.01".into() });
+    let s = e.recompute(&doc);
+    assert_eq!(s.errors(), 0, "{:?}", s.status);
+    let want = 4000.0 * PI / 3.0 - PI * 4.0 * (30.0 - 2.0) / 3.0 + 18.0 * PI * 2.25;
+    assert!((solid(&s, ball).volume - want).abs() < 0.05, "{} for {want}", solid(&s, ball).volume);
+    h.apply(&mut doc, &Command::DeleteFeatures { ids: vec![sewn], cascade: true }).unwrap();
+    // an older design's yes or no still opens
+    let old: FeatureKind = serde_json::from_value(serde_json::json!({"BoundaryPatch": {"edges": [], "tangent": true}})).unwrap();
+    assert_eq!(old, patch(vec![], Meeting::Tangent, vec![]));
+
+    // an open box 20 square: its lid goes through a point 5 up over its middle
+    let cube = BodyId(add(&mut doc, &mut h, bx("20", "20", "10", ["50", "0", "0"])), 0);
+    let s = e.recompute(&doc);
+    let top = edges_on(&s, cube, |p| (p[2] - 10.0).abs() < 1e-4);
+    assert_eq!(top.len(), 4);
+    let at15 = add(&mut doc, &mut h, FeatureKind::ConstructionPlane { base: PlaneRef::Origin(OriginPlane::XY), offset: "15".into() });
+    let mut sk = Sketch2d::default();
+    sk.add_point(60.0, 10.0);
+    let dot = sketch_on(&mut doc, &mut h, PlaneRef::Construction(at15), sk);
+    let lid = add(&mut doc, &mut h, patch(top.clone(), Meeting::Touch, vec![dot]));
+    let s = e.recompute(&doc);
+    assert_eq!(s.errors(), 0, "{:?}", s.status);
+    let peak = |s: &engine::Scene| s.body(BodyId(lid, 0)).unwrap().mesh.positions.iter().map(|p| p[2]).fold(f32::MIN, f32::max) as f64;
+    assert!((peak(&s) - 15.0).abs() < 0.02, "{}", peak(&s));
+    // a line 3 up across it lies in it
+    let at13 = add(&mut doc, &mut h, FeatureKind::ConstructionPlane { base: PlaneRef::Origin(OriginPlane::XY), offset: "13".into() });
+    let mut sk = Sketch2d::default();
+    sk.add_line_xy([57.0, 10.0], [63.0, 10.0]);
+    let rail = sketch_on(&mut doc, &mut h, PlaneRef::Construction(at13), sk);
+    let index = doc.features.iter().position(|f| f.id == lid).unwrap();
+    for (i, id) in [at13, rail].into_iter().enumerate() {
+        h.apply(&mut doc, &Command::MoveFeature { id, to: index + i }).unwrap();
+    }
+    h.apply(&mut doc, &Command::EditFeature { id: lid, kind: patch(top.clone(), Meeting::Touch, vec![rail]) }).unwrap();
+    let s = e.recompute(&doc);
+    assert_eq!(s.errors(), 0, "{:?}", s.status);
+    for x in [57.5, 60.0, 62.5] {
+        let m = &s.body(BodyId(lid, 0)).unwrap().mesh;
+        let near = m.indices.chunks(3).filter_map(|t| {
+            let [a, b, c] = [0, 1, 2].map(|i| glam::Vec3::from(m.positions[t[i] as usize]).as_dvec3());
+            let at = glam::DVec2::new(x, 10.0);
+            let w = |p: glam::DVec3, q: glam::DVec3| (q.truncate() - p.truncate()).perp_dot(at - p.truncate());
+            let (u, v, k) = (w(b, c), w(c, a), w(a, b));
+            let all = u + v + k;
+            (all.abs() > 1e-12 && [u, v, k].iter().all(|q| q / all > -1e-9)).then(|| (a.z * u + b.z * v + c.z * k) / all)
+        });
+        let z = near.fold(f64::MIN, f64::max);
+        assert!((z - 13.0).abs() < 0.03, "{x}: {z}");
+    }
+    // what lies outside the opening is refused by name
+    let mut sk = Sketch2d::default();
+    sk.add_point(90.0, 10.0);
+    let far = sketch_on(&mut doc, &mut h, PlaneRef::Construction(at15), sk);
+    let bad = add(&mut doc, &mut h, patch(top, Meeting::Touch, vec![far]));
+    assert!(e.recompute(&doc).status[&bad].errors[0].contains("outside the opening"), "{:?}", e.recompute(&doc).status[&bad]);
+}
+
+/// Untrim against areas worked out by hand: holes, the outside, both, one hole of two, and round
+/// faces.
+#[test]
+fn untrim_makes_faces_whole() {
+    let (mut doc, mut h) = (Document::new("whole"), History::new());
+    // an L, 30 by 20 with a 10 by 10 corner out, and two round holes of radius 2
+    let mut sk = Sketch2d::default();
+    let c = [[0.0, 0.0], [30.0, 0.0], [30.0, 10.0], [20.0, 10.0], [20.0, 20.0], [0.0, 20.0]];
+    let ids: Vec<u32> = c.iter().map(|q| sk.add_point(q[0], q[1])).collect();
+    for i in 0..6 {
+        sk.add_line(ids[i], ids[(i + 1) % 6]);
+    }
+    for x in [5.0, 12.0] {
+        sk.add_circle([x, 5.0], 2.0);
+    }
+    let sk = sketch_on(&mut doc, &mut h, PlaneRef::Origin(OriginPlane::XY), sk);
+    let outer = doc.features.len();
+    let sheet = BodyId(add(&mut doc, &mut h, FeatureKind::Patch { sketch: sk, profiles: vec![] }), 0);
+    let mut e = engine();
+    let s = e.recompute(&doc);
+    assert_eq!(s.errors(), 0, "{outer} {:?}", s.status);
+    // the sketch's two discs are patched as well: take the face with the holes in it
+    let b = s.body(sheet).unwrap();
+    let l = face_at(&s, sheet, [1.0, 1.0, 0.0]);
+    let others: Vec<FaceRef> = b.face_names.iter().filter(|n| **n != l.name).map(|n| FaceRef { body: sheet, name: n.clone(), hint: None }).collect();
+    if !others.is_empty() {
+        add(&mut doc, &mut h, FeatureKind::DeleteFace { faces: others });
+    }
+    let s = e.recompute(&doc);
+    assert_eq!(s.errors(), 0, "{:?}", s.status);
+    let hole = 4.0 * PI;
+    assert!((sheet_area(&s, sheet) - (500.0 - 2.0 * hole)).abs() < 1e-6, "{}", sheet_area(&s, sheet));
+    let near = |x: f32| move |p: [f32; 3]| ((p[0] - x).hypot(p[1] - 5.0) - 2.0).abs() < 1e-3;
+    let one = edges_on(&s, sheet, near(5.0));
+    assert!(!one.is_empty());
+    let kind = |what, edges: &[EdgeRef], distance: &str| FeatureKind::Untrim { faces: vec![l.clone()], what, edges: edges.to_vec(), distance: distance.into() };
+    let id = add(&mut doc, &mut h, kind(UntrimLoops::All, &[], ""));
+    for (what, edges, distance, want) in [
+        (UntrimLoops::All, &[][..], "", 600.0),
+        (UntrimLoops::Inside, &[], "", 500.0),
+        (UntrimLoops::Outside, &[], "", 600.0 - 2.0 * hole),
+        (UntrimLoops::All, &[], "5", 40.0 * 30.0),
+        (UntrimLoops::Picked, &one[..], "", 500.0 - hole),
+    ] {
+        h.apply(&mut doc, &Command::EditFeature { id, kind: kind(what, edges, distance) }).unwrap();
+        let s = e.recompute(&doc);
+        assert_eq!(s.errors(), 0, "{what:?} {distance}: {:?}", s.status[&id]);
+        assert!((sheet_area(&s, sheet) - want).abs() < 1e-6, "{what:?} {distance}: {} for {want}", sheet_area(&s, sheet));
+        let b = s.body(sheet).unwrap();
+        assert!(b.problems.is_empty() && b.face_names == [l.name.clone()], "{:?} {:?}", b.problems, b.face_names);
+        assert!(b.mesh.normals.iter().all(|n| n[2] > 0.99), "{what:?} faces as it did");
+    }
+    // picked, and nothing picked yet: the face stays as it was, its openings there to click
+    h.apply(&mut doc, &Command::EditFeature { id, kind: kind(UntrimLoops::Picked, &[], "") }).unwrap();
+    let s = e.recompute(&doc);
+    assert!(s.status[&id].errors[0].contains("click an edge") && (sheet_area(&s, sheet) - (500.0 - 2.0 * hole)).abs() < 1e-6);
+    h.apply(&mut doc, &Command::EditFeature { id, kind: kind(UntrimLoops::All, &[], "") }).unwrap();
+    // a tube of radius 5, 20 high, cut off aslant: whole again it is the tube up to its highest point
+    let tube = BodyId(add(&mut doc, &mut h, FeatureKind::SurfacePrimitive { kind: PrimitiveKind::Cylinder { radius: "5".into(), height: "20".into() }, plane: PlaneRef::Origin(OriginPlane::XY), origin: ["100", "0", "0"].map(String::from) }), 0);
+    let slant = add(&mut doc, &mut h, FeatureKind::ConstructionPlaneBy { def: PlaneDef::ThreePoints(["95", "0", "8"].map(String::from), ["105", "0", "16"].map(String::from), ["95", "10", "8"].map(String::from)) });
+    add(&mut doc, &mut h, FeatureKind::Trim { body: tube, tool: TrimTool::Plane(PlaneRef::Construction(slant)), flip: false });
+    let s = e.recompute(&doc);
+    assert_eq!(s.errors(), 0, "{:?}", s.status);
+    let cut = sheet_area(&s, tube);
+    assert!((cut - 10.0 * PI * 12.0).abs() < 1e-3 || (cut - 10.0 * PI * 8.0).abs() < 1e-3, "{cut}");
+    let wall = FaceRef { body: tube, name: s.body(tube).unwrap().face_names[0].clone(), hint: None };
+    let up = s.body(tube).unwrap().mesh.positions.iter().map(|p| p[2]).fold(f32::MIN, f32::max) as f64;
+    let low = s.body(tube).unwrap().mesh.positions.iter().map(|p| p[2]).fold(f32::MAX, f32::min) as f64;
+    let id = add(&mut doc, &mut h, FeatureKind::Untrim { faces: vec![wall.clone()], what: UntrimLoops::All, edges: vec![], distance: String::new() });
+    for (d, more) in [("", 0.0), ("2", 4.0)] {
+        h.apply(&mut doc, &Command::EditFeature { id, kind: FeatureKind::Untrim { faces: vec![wall.clone()], what: UntrimLoops::All, edges: vec![], distance: d.into() } }).unwrap();
+        let s = e.recompute(&doc);
+        assert_eq!(s.errors(), 0, "{:?}", s.status[&id]);
+        let want = 10.0 * PI * (up - low + more);
+        assert!((sheet_area(&s, tube) - want).abs() < 1e-3, "{d}: {} for {want}", sheet_area(&s, tube));
+        let m = &s.body(tube).unwrap().mesh;
+        assert!(m.positions.iter().zip(&m.normals).all(|(p, n)| (p[0] - 100.0) * n[0] + p[1] * n[1] > 4.9), "it faces out, as before");
+    }
+    // a free-form sheet with a corner cut off is the whole sheet again, seen from the same side
+    let ids: Vec<FeatureId> = [(0.0, 0.0, 3.0), (10.0, 4.0, 1.0), (20.0, 0.0, 2.0)].into_iter().map(|(y, z0, z1)| {
+        let pl = add(&mut doc, &mut h, FeatureKind::ConstructionPlane { base: PlaneRef::Origin(OriginPlane::XZ), offset: format!("{y}") });
+        let mut sk = Sketch2d::default();
+        sk.add_line_xy([300.0, z0], [320.0, z1]);
+        sketch_on(&mut doc, &mut h, PlaneRef::Construction(pl), sk)
+    }).collect();
+    let free = BodyId(add(&mut doc, &mut h, FeatureKind::SurfaceLoft { sections: ids.iter().map(|i| (*i, vec![])).collect(), ruled: false }), 0);
+    let s = e.recompute(&doc);
+    assert_eq!(s.errors(), 0, "{:?}", s.status);
+    let full = sheet_area(&s, free);
+    let up = |s: &engine::Scene| s.body(free).unwrap().mesh.normals.iter().all(|n| n[2] > 0.0);
+    let (was_up, y) = (up(&s), s.body(free).unwrap().mesh.positions.iter().map(|p| p[1]).fold(f32::MIN, f32::max));
+    let corner = BodyId(add(&mut doc, &mut h, bx("10", "14", "20", ["295", &format!("{}", y - 7.0), "-5"])), 0);
+    add(&mut doc, &mut h, FeatureKind::Trim { body: free, tool: TrimTool::Body(corner), flip: false });
+    let s = e.recompute(&doc);
+    assert_eq!(s.errors(), 0, "{:?}", s.status);
+    assert!(sheet_area(&s, free) < full - 30.0, "{} of {full}", sheet_area(&s, free));
+    let f = FaceRef { body: free, name: s.body(free).unwrap().face_names[0].clone(), hint: None };
+    let id = add(&mut doc, &mut h, FeatureKind::Untrim { faces: vec![f], what: UntrimLoops::All, edges: vec![], distance: String::new() });
+    let s = e.recompute(&doc);
+    assert_eq!(s.errors(), 0, "{:?}", s.status[&id]);
+    assert!((sheet_area(&s, free) - full).abs() < 1e-4 && up(&s) == was_up, "{} for {full}", sheet_area(&s, free));
+    assert!(s.body(free).unwrap().problems.is_empty());
+    // a solid, and a face with nothing to fill, say so
+    let cube = BodyId(add(&mut doc, &mut h, bx("5", "5", "5", ["200", "0", "0"])), 0);
+    let s = e.recompute(&doc);
+    let f = FaceRef { body: cube, name: s.body(cube).unwrap().face_names[0].clone(), hint: None };
+    let bad = add(&mut doc, &mut h, FeatureKind::Untrim { faces: vec![f], what: UntrimLoops::All, edges: vec![], distance: String::new() });
+    let none = add(&mut doc, &mut h, FeatureKind::Untrim { faces: vec![wall], what: UntrimLoops::Inside, edges: vec![], distance: String::new() });
+    let s = e.recompute(&doc);
+    assert!(s.status[&bad].errors[0].contains("solid") && s.status[&none].errors[0].contains("nothing to fill"), "{:?} {:?}", s.status[&bad], s.status[&none]);
 }

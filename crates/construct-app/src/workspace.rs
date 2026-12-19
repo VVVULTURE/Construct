@@ -157,6 +157,7 @@ pub const TOOLS: &[ToolDef] = &[
     ToolDef { key: "patch", label: "Patch", tip: "Flat surface filling a profile" },
     ToolDef { key: "boundary_patch", label: "Boundary Fill", tip: "Surface filling a loop of edges" },
     ToolDef { key: "trim", label: "Trim", tip: "Cut a surface back with a plane or body" },
+    ToolDef { key: "untrim", label: "Untrim", tip: "Make a surface's faces whole again: fill their holes, or take the outside back to a rectangle" },
     ToolDef { key: "extend", label: "Extend", tip: "Grow a surface past its free edges, naturally or along its tangent" },
     ToolDef { key: "stitch", label: "Stitch", tip: "Sew surfaces; closed ones become solids" },
     ToolDef { key: "unstitch", label: "Unstitch", tip: "Break a body into its faces" },
@@ -282,7 +283,7 @@ pub fn groups(space: Space) -> Groups {
         ],
         Space::Surface => &[
             ("CREATE", &["sketch", "surf_extrude", "surf_revolve", "surf_loft", "surf_sweep", "surf_box", "surf_cylinder", "surf_sphere", "surf_cone", "surf_torus", "patch", "boundary_patch", "surf_offset", "thicken", "bfill"]),
-            ("MODIFY", &["trim", "extend", "stitch", "unstitch", "reverse", "split", "move", "scale"]),
+            ("MODIFY", &["trim", "untrim", "extend", "stitch", "unstitch", "reverse", "split", "move", "scale"]),
             ("CONSTRUCT", &["plane", "midplane", "plane_angle", "plane_tangent", "plane_3pt", "plane_path", "axis", "axis_cyl", "axis_normal"]),
             ("INSPECT", &["measure"]),
             ("INSERT", &["import", "import_sketch"]),

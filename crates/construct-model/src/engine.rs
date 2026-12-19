@@ -3530,14 +3530,63 @@ impl Engine {
                 }
                 st.bodies.insert(bodies[0], BodyState { h: out.body, names });
             }
-            FeatureKind::BoundaryPatch { edges, tangent } => {
-                let mut be = Vec::new();
+            FeatureKind::Untrim { faces, what, edges, distance } => {
+                let grow = if distance.trim().is_empty() { 0.0 } else { Self::len(ev, distance)? };
+                if !(grow >= 0.0) {
+                    return Err("the distance cannot be less than nothing".into());
+                }
+                if faces.is_empty() {
+                    return Err("click the faces to make whole".into());
+                }
+                let mut by_body: BTreeMap<BodyId, (Vec<FaceH>, Vec<EdgeH>)> = BTreeMap::new();
+                for r in faces {
+                    let h = self.face(st, r, status)?;
+                    by_body.entry(r.body).or_default().0.push(h);
+                }
+                let picked = *what == UntrimLoops::Picked;
+                if picked && edges.is_empty() {
+                    return Err("click an edge of each opening to fill".into());
+                }
+                for e in edges.iter().filter(|_| picked) {
+                    let h = self.edge(st, e, status)?;
+                    by_body.get_mut(&e.body).ok_or("click edges of the faces to make whole")?.1.push(h);
+                }
+                for (bid, (fs, es)) in by_body {
+                    if es.is_empty() && picked {
+                        return Err("click an edge of an opening on each body".into());
+                    }
+                    let b = st.bodies[&bid].clone();
+                    if !self.kernel.is_sheet(b.h) {
+                        return Err(format!("body {bid} is a solid: Untrim is for surfaces (Delete Face closes a hole in a solid)"));
+                    }
+                    let (holes, outside) = (*what != UntrimLoops::Outside, *what != UntrimLoops::Inside);
+                    let out = self.kernel.untrim(b.h, &fs, &es, holes, outside, grow).map_err(ke)?;
+                    let names = self.name(fid, &out, vec![&b.names])?;
+                    st.bodies.insert(bid, BodyState { h: out.body, names });
+                }
+            }
+            FeatureKind::BoundaryPatch { edges, meet, flip, own, through } => {
+                let mut sides = Vec::new();
                 for e in edges {
                     let h = self.edge(st, e, status)?;
                     let b = st.bodies.get(&e.body).ok_or_else(|| format!("body {} is not available", e.body))?;
-                    be.push((b.h, h));
+                    let (how, other) = own.iter().find(|o| o.edge.body == e.body && o.edge.name == e.name).map_or((*meet, *flip), |o| (o.how, o.flip));
+                    sides.push(construct_geom::FillSide { body: b.h, edge: h, how, other });
                 }
-                let out = self.kernel.fill(&be, *tangent).map_err(ke)?;
+                let (mut curves, mut points) = (Vec::new(), Vec::new());
+                for id in through {
+                    let sk = st.sketches.get(id).ok_or_else(|| format!("sketch {id} is not available"))?;
+                    let all = all_if_empty(&sk.sketch, &[]);
+                    let loose = centres(&sk.sketch, &[]);
+                    if all.is_empty() && loose.is_empty() {
+                        return Err("the sketch to pass through has no curves or points in it".into());
+                    }
+                    for group in connected_curves(&sk.sketch, &all) {
+                        curves.push((sk.frame, sk.sketch.chain(&group)?.iter().map(to_pseg).collect::<Vec<PSeg>>()));
+                    }
+                    points.extend(loose.iter().filter_map(|q| sk.sketch.pos(*q)).map(|q| sk.frame.to_world(DVec2::new(q[0], q[1]))));
+                }
+                let out = self.kernel.fill(&sides, &curves, &points).map_err(ke)?;
                 status.warnings.extend(out.warnings.iter().cloned());
                 let names = self.name(fid, &out, vec![])?;
                 let id = Self::new_body_id(st, fid);
