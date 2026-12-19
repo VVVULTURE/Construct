@@ -10,6 +10,7 @@
 
 pub mod asm;
 pub mod command;
+pub mod drawing;
 pub mod engine;
 pub mod material;
 pub mod naming;
@@ -1594,6 +1595,9 @@ pub struct Document {
     pub studies: Vec<StressStudy>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub thermal_studies: Vec<ThermalStudyDef>,
+    /// Drawings of the design (not part of the timeline).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub drawings: Vec<drawing::Drawing>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub components: Vec<Component>,
     /// Named variants of the design: parameter values and feature suppression.
@@ -1628,6 +1632,7 @@ impl Default for Document {
             body_textures: BTreeMap::new(),
             studies: Vec::new(),
             thermal_studies: Vec::new(),
+            drawings: Vec::new(),
             components: Vec::new(),
             configurations: Vec::new(),
             active_configuration: None,

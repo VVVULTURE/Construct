@@ -32,7 +32,9 @@ FEATURE_STATUS honest; work at low priority (the user may be gaming).
 - [x] DM-02 version history and milestones
 - [x] UI-05 preferences (left: SpaceMouse)
 - [x] MS-03 mesh plane cut
-- [ ] DW-01/DW-02 section views, detail views, dimensions the user places
+- [x] DW-01/DW-02 sheet on screen: section and detail views, dimensions the user places
+- [ ] DW-03 notes, datums and symbols placed on the sheet in the app; DW-04 templates; DW-05 revision table
+- [ ] Inspector and Measure: exact edge length, radius and area from the kernel (the length shown now is of the display polyline)
 - [x] SI-13 result points, comparing runs, reports (left: animation, a picture in the report)
 - [ ] **Every remaining feature in FEATURE_STATUS.md** implemented and verified, one at a time
       (Not started first, then Partially supported gaps).

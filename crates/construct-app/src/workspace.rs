@@ -163,7 +163,10 @@ pub const TOOLS: &[ToolDef] = &[
     ToolDef { key: "appearance", label: "Appearance", tip: "Body colours" },
     ToolDef { key: "scene", label: "Scene", tip: "Background, edges and lighting look" },
     ToolDef { key: "capture", label: "Capture Image", tip: "Save the viewport as a PNG image" },
-    ToolDef { key: "export_drawing", label: "Drawing", tip: "Export a drawing (SVG / DXF / PDF)" },
+    ToolDef { key: "draw_section", label: "Section", tip: "Draw a line across a view to see the part cut there" },
+    ToolDef { key: "draw_detail", label: "Detail", tip: "Circle a small part of a view to draw it larger" },
+    ToolDef { key: "draw_dim", label: "Dimension", tip: "Dimension an edge, two points or two edges on the sheet" },
+    ToolDef { key: "export_drawing", label: "Export", tip: "Save the drawing as PDF, SVG or DXF" },
     ToolDef { key: "export_exploded", label: "Exploded", tip: "Export an exploded isometric drawing" },
     ToolDef { key: "fit", label: "Fit", tip: "Fit the model in the view (F)" },
 ];
@@ -262,7 +265,7 @@ pub fn groups(space: Space) -> Groups {
         Space::Simulation => &[("STUDIES", &["stress", "thermal", "interference"]), ("INSPECT", &["measure"])],
         Space::Manufacture => &[("ADDITIVE", &["print"]), ("MILLING", &["mill"]), ("INSPECT", &["measure"])],
         Space::Render => &[("SETUP", &["appearance", "scene"]), ("RENDER", &["capture"])],
-        Space::Drawing => &[("EXPORT", &["export_drawing", "export_exploded"])],
+        Space::Drawing => &[("DRAWING VIEWS", &["draw_section", "draw_detail"]), ("DIMENSIONS", &["draw_dim"]), ("EXPORT", &["export_drawing", "export_exploded"])],
     }
 }
 
@@ -276,7 +279,7 @@ pub fn default_bar(space: Space) -> &'static [&'static str] {
         Space::Simulation => &["stress", "thermal", "interference", "measure"],
         Space::Manufacture => &["print", "mill", "measure"],
         Space::Render => &["appearance", "scene", "capture"],
-        Space::Drawing => &["export_drawing", "export_exploded"],
+        Space::Drawing => &["draw_section", "draw_detail", "draw_dim", "export_drawing", "export_exploded"],
     }
 }
 

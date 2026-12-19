@@ -881,6 +881,19 @@ impl KernelSession for OgeomSession {
         } else {
             None
         };
+        // the length of the curve itself: chords cut every corner
+        let length = match (&circle, data.as_ref().and_then(|d| d.curve3d())) {
+            (Some((_, _, r)), _) => pts.windows(2).map(|w| 2.0 * r * ((w[1] - w[0]).length() / (2.0 * r)).min(1.0).asin()).sum(),
+            (None, Some(ogeom::topo::EdgeRepr::Curve3d { curve, range, .. })) if kind == CurveKind::Other => self
+                .model
+                .geometry()
+                .curve(*curve)
+                .and_then(|c| ogeom::algo::curve_length(c, *range, T).ok())
+                // chords are never longer, and only a little shorter
+                .filter(|l| *l >= length * (1.0 - 1e-9) && *l <= length * 1.02)
+                .unwrap_or(length),
+            _ => length,
+        };
         Ok(EdgeInfo {
             kind,
             start: pts[0],
@@ -1629,12 +1642,38 @@ impl KernelSession for OgeomSession {
         Ok(view_curves(&d))
     }
 
-    fn section_view(&mut self, body: BodyH, plane: &Frame3) -> KResult<(Vec<Vec<DVec2>>, Vec<ViewCurve>)> {
-        let s = self.shape(body)?.clone();
-        let pl = ogeom::math::Plane::new(frame(&plane.normalized())?);
-        let sv = ogeom::hlr::section(&mut self.model, &s, &pl, Deflection { chord: 0.02, angular: 0.1, ..Deflection::default() }, T).map_err(err)?;
-        let outline = sv.outline.iter().map(|l| l.iter().map(|p| DVec2::new(p.x, p.y)).collect()).collect();
-        Ok((outline, view_curves(&sv.drawing)))
+    fn section_bodies(&mut self, bodies: &[BodyH], plane: &Frame3) -> KResult<(Vec<Vec<Vec<DVec2>>>, Vec<ViewCurve>)> {
+        let fr = plane.normalized();
+        let n = fr.z();
+        let pl = ogeom::math::Plane::new(frame(&fr)?);
+        let fine = Deflection { chord: 0.02, angular: 0.1, ..Deflection::default() };
+        let (mut cuts, mut left) = (Vec::new(), Vec::new());
+        for b in bodies {
+            let s = self.shape(*b)?.clone();
+            // how far it reaches either side of the plane
+            let m = self.tessellate(*b, Quality::default())?;
+            let reach = m.positions.iter().map(|p| (DVec3::from(p.map(|v| v as f64)) - fr.origin).dot(n));
+            let (low, high) = reach.fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), d| (a.min(d), b.max(d)));
+            if high <= 1e-4 {
+                // wholly behind the plane: seen, not cut
+                cuts.push(vec![]);
+                left.push(s);
+            } else if low >= -1e-4 {
+                cuts.push(vec![]);
+            } else {
+                let v = ogeom::hlr::section(&mut self.model, &s, &pl, fine, T).map_err(err)?;
+                cuts.push(v.outline.iter().map(|l| l.iter().map(|p| DVec2::new(p.x, p.y)).collect()).collect());
+                left.push(v.remainder);
+            }
+        }
+        if left.is_empty() {
+            return Ok((cuts, vec![]));
+        }
+        // what remains is drawn together, so one part can hide another
+        let shape = if left.len() == 1 { left.remove(0) } else { ogeom::algo::make_compound(&mut self.model, &left).map_err(err)?.shape };
+        let view = ogeom::hlr::View::looking(v3(-n), v3(fr.y), T).map_err(err)?;
+        let d = ogeom::hlr::project(&self.model, &shape, &view, fine, T).map_err(err)?;
+        Ok((cuts, view_curves(&d)))
     }
 
     fn mesh_to_brep(&mut self, positions: &[DVec3], triangles: &[[usize; 3]], merge: bool) -> KResult<OpOut> {
@@ -1897,6 +1936,21 @@ mod tests {
         let cyl = k.primitive(&Primitive::Cylinder { r: 3.0, h: 5.0 }, &Frame3::WORLD).unwrap().body;
         let s = k.shape(cyl).unwrap().clone();
         assert!(k.flat_mass(&s).unwrap().is_none());
+    }
+
+    #[test]
+    fn edges_are_as_long_as_their_curves() {
+        let mut k = OgeomSession::new();
+        // a rod scaled to an ellipse keeps its ends' true lengths: round first, then 2 to 1
+        let rod = k.extrude(&Frame3::WORLD, &[PRegion { outer: vec![PSeg::Circle { c: DVec2::ZERO, r: 5.0, tag: 1 }], holes: vec![] }], 0.0, 10.0).unwrap();
+        let ends = |k: &OgeomSession, b: BodyH| -> f64 { k.edges(b).unwrap().iter().map(|e| k.edge_info(*e).unwrap()).filter(|i| i.kind != CurveKind::Line && i.mid.z > 9.0).map(|i| i.length).sum() };
+        let l = ends(&k, rod.body);
+        assert!((l - 10.0 * PI).abs() < 1e-9, "{l}");
+        let oval = k.transform(rod.body, &DMat4::from_scale(DVec3::new(2.0, 1.0, 1.0))).unwrap();
+        // the perimeter of a 10 by 5 ellipse
+        let want: f64 = (0..4000).map(|i| (i as f64 + 0.5) / 4000.0 * 2.0 * PI).map(|t| (100.0 * t.sin().powi(2) + 25.0 * t.cos().powi(2)).sqrt()).sum::<f64>() * 2.0 * PI / 4000.0;
+        let l = ends(&k, oval.body);
+        assert!((l - want).abs() < 1e-4, "{l} {want}");
     }
 
     #[test]

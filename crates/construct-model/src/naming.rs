@@ -238,6 +238,11 @@ pub fn resolve_face(k: &dyn KernelSession, names: &Names, r: &FaceRef) -> Resolu
     Resolution::Lost
 }
 
+/// Whether two edge names mean the same edge or pieces of it.
+pub fn same_edge(a: &str, b: &str) -> bool {
+    strip_piece(a).split('&').map(strip_piece).eq(strip_piece(b).split('&').map(strip_piece))
+}
+
 pub fn resolve_edge(k: &dyn KernelSession, names: &Names, r: &EdgeRef) -> Resolution<EdgeH> {
     if let Some((h, _)) = names.edges.iter().find(|(_, n)| **n == r.name) {
         return Resolution::Exact(*h);

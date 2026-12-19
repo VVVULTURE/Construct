@@ -756,6 +756,7 @@ dependencies = [
 name = "construct-model"
 version = "0.1.0"
 dependencies = [
+ "construct-drawing",
  "construct-geom",
  "construct-kernel-ogeom",
  "construct-mesh",

@@ -16,6 +16,7 @@
 //! Imported files are data: nothing in them is ever executed.
 
 pub mod addin;
+pub mod drawing;
 pub mod threemf;
 pub mod versions;
 
@@ -591,54 +592,16 @@ pub fn explode_offsets(scene: &Scene, doc: Option<&Document>, factor: f64) -> BT
 }
 
 fn drawing_at(engine: &mut Engine, scene: &Scene, spec: &construct_drawing::Spec, offsets: &BTreeMap<BodyId, glam::DVec3>) -> Result<construct_drawing::Page, String> {
-    use construct_drawing::ViewKind;
-    let bodies: Vec<(BodyId, construct_geom::BodyH)> = scene
-        .bodies
-        .iter()
-        .filter(|b| b.visible)
-        .filter_map(|b| if let SceneBodyKind::Solid { h, .. } = b.kind { Some((b.id, h)) } else { None })
-        .collect();
-    if bodies.is_empty() {
-        return Err("no visible solid bodies to draw".into());
-    }
-    let hs: Vec<_> = bodies.iter().map(|b| b.1).collect();
-    // the isometric view of an exploded drawing uses moved copies
-    let mut iso = hs.clone();
-    if !offsets.is_empty() {
-        iso.clear();
-        for (id, h) in &bodies {
-            let d = offsets.get(id).copied().unwrap_or_default();
-            if d.length() < 1e-12 {
-                iso.push(*h);
-            } else {
-                iso.push(engine.kernel().transform(*h, &glam::DMat4::from_translation(d)).map_err(|e| format!("exploded view: {e}"))?.body);
-            }
-        }
-    }
-    let mut views = Vec::new();
-    for kind in [ViewKind::Front, ViewKind::Top, ViewKind::Right, ViewKind::Iso] {
-        let (eye, up) = kind.camera();
-        let set = if kind == ViewKind::Iso { &iso } else { &hs };
-        let curves = engine.kernel().project_view(set, eye, up).map_err(|e| format!("{} view: {e}", kind.label()))?;
-        views.push((kind, curves));
-    }
-    construct_drawing::layout(&views, spec)
+    let mut views = drawing::views(engine, scene, spec, offsets, &mut drawing::Cache::new())?;
+    views.extend(spec.details.iter().map(|d| construct_drawing::ViewData { kind: construct_drawing::ViewKind::Detail(d.name), curves: vec![], cut: vec![] }));
+    Ok(construct_drawing::sheet::compose(&views, spec)?.0)
 }
 
 /// A drawing with a parts list and item balloons from the document's bill of materials.
 pub fn drawing_with_bom(engine: &mut Engine, scene: &Scene, doc: &Document, spec: &construct_drawing::Spec) -> Result<construct_drawing::Page, String> {
-    let rows = bom(scene, doc);
     let mut spec = spec.clone();
-    spec.parts = rows
-        .iter()
-        .map(|r| construct_drawing::PartRow { item: r.item, name: r.name.clone(), material: r.material.clone(), qty: r.qty, mass_g: r.mass_g })
-        .collect();
     let offsets = if spec.explode != 0.0 { explode_offsets(scene, Some(doc), spec.explode) } else { BTreeMap::new() };
-    // balloons point at the part where the (possibly exploded) view shows it
-    spec.balloons = rows
-        .iter()
-        .map(|r| construct_drawing::Balloon { item: r.item, at: r.centroid + r.bodies.first().and_then(|b| offsets.get(b)).copied().unwrap_or_default() })
-        .collect();
+    (spec.parts, spec.balloons) = drawing::parts(scene, doc, &offsets);
     drawing_at(engine, scene, &spec, &offsets)
 }
 

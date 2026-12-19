@@ -11,6 +11,9 @@ use serde::{Deserialize, Serialize};
 use std::fmt::Write;
 
 pub mod pdf;
+pub mod sheet;
+
+pub use sheet::{DetailDef, Dim, DimDir, DimShape, Placed, SectionDef, ViewData};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum SheetSize {
@@ -62,25 +65,32 @@ pub enum ViewKind {
     Top,
     Right,
     Iso,
+    /// The section of this name.
+    Section(char),
+    /// The detail of this name.
+    Detail(char),
 }
 
 impl ViewKind {
-    pub fn label(self) -> &'static str {
+    pub fn label(self) -> String {
         match self {
-            ViewKind::Front => "FRONT",
-            ViewKind::Top => "TOP",
-            ViewKind::Right => "RIGHT",
-            ViewKind::Iso => "ISOMETRIC",
+            ViewKind::Front => "FRONT".into(),
+            ViewKind::Top => "TOP".into(),
+            ViewKind::Right => "RIGHT".into(),
+            ViewKind::Iso => "ISOMETRIC".into(),
+            ViewKind::Section(n) => format!("SECTION {n}-{n}"),
+            ViewKind::Detail(n) => format!("DETAIL {n}"),
         }
     }
-    /// (toward the eye, up) in model space, Z up.
+    /// (toward the eye, up) in model space, Z up, of a standard view; `sheet::axes` knows the
+    /// others.
     pub fn camera(self) -> (glam::DVec3, glam::DVec3) {
         use glam::DVec3;
         match self {
             ViewKind::Front => (-DVec3::Y, DVec3::Z),
             ViewKind::Top => (DVec3::Z, DVec3::Y),
             ViewKind::Right => (DVec3::X, DVec3::Z),
-            ViewKind::Iso => (DVec3::new(1.0, -1.0, 1.0).normalize(), DVec3::Z),
+            _ => (DVec3::new(1.0, -1.0, 1.0).normalize(), DVec3::Z),
         }
     }
 }
@@ -109,6 +119,45 @@ pub struct Spec {
     /// GD&T frames, datum symbols, surface texture, weld symbols and notes.
     #[serde(default)]
     pub annotations: Vec<Annotation>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sections: Vec<SectionDef>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub details: Vec<DetailDef>,
+    /// Dimensions, worked out from the model they are tied to each time.
+    #[serde(skip)]
+    pub dims: Vec<Dim>,
+    /// Views moved by hand: where their centre is on the sheet.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub placed: Vec<(ViewKind, [f64; 2])>,
+    /// Standard views left off the sheet (the front view stays).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub omit: Vec<ViewKind>,
+    /// What dimensions are written in: mm, cm, m, in or ft.
+    #[serde(default = "mm")]
+    pub unit: String,
+    /// Most decimal places in a dimension.
+    #[serde(default = "three")]
+    pub decimals: u8,
+}
+
+fn mm() -> String {
+    "mm".into()
+}
+
+fn three() -> u8 {
+    3
+}
+
+/// The millimetres in a unit a drawing can be written in.
+pub fn unit_mm(unit: &str) -> Option<f64> {
+    Some(match unit {
+        "mm" => 1.0,
+        "cm" => 10.0,
+        "m" => 1000.0,
+        "in" => 25.4,
+        "ft" => 304.8,
+        _ => return None,
+    })
 }
 
 /// A drawing annotation with a leader to a model point in one view.
@@ -223,6 +272,13 @@ impl Default for Spec {
             balloons: Vec::new(),
             annotations: Vec::new(),
             explode: 0.0,
+            sections: Vec::new(),
+            details: Vec::new(),
+            dims: Vec::new(),
+            placed: Vec::new(),
+            omit: Vec::new(),
+            unit: mm(),
+            decimals: 3,
         }
     }
 }
@@ -277,6 +333,10 @@ pub struct Page {
     pub size: DVec2,
     pub scale: f64,
     pub items: Vec<Item>,
+    /// Where each view lies.
+    pub views: Vec<Placed>,
+    /// Where the text of each placed dimension is.
+    pub dims: Vec<sheet::DimBox>,
 }
 
 fn circle(c: DVec2, r: f64, a0: f64, a1: f64, n: usize) -> Vec<DVec2> {
@@ -459,7 +519,7 @@ fn annotate(items: &mut Vec<Item>, at: DVec2, to: DVec2, kind: &AnnotationKind) 
 }
 
 /// Standard drawing scales, largest first.
-const SCALES: [f64; 17] = [10.0, 5.0, 4.0, 2.0, 1.0, 0.5, 0.4, 0.25, 0.2, 0.1, 0.05, 0.04, 0.025, 0.02, 0.01, 0.005, 0.002];
+pub const SCALES: [f64; 17] = [10.0, 5.0, 4.0, 2.0, 1.0, 0.5, 0.4, 0.25, 0.2, 0.1, 0.05, 0.04, 0.025, 0.02, 0.01, 0.005, 0.002];
 
 pub fn scale_label(k: f64) -> String {
     if k >= 1.0 {
@@ -470,8 +530,13 @@ pub fn scale_label(k: f64) -> String {
 }
 
 fn trim(v: f64) -> String {
-    let s = format!("{v:.3}");
-    s.trim_end_matches('0').trim_end_matches('.').to_string()
+    trim_to(v, 3)
+}
+
+/// A number with at most this many places, without trailing zeros.
+pub(crate) fn trim_to(v: f64, places: u8) -> String {
+    let s = format!("{v:.*}", places.min(9) as usize);
+    if s.contains('.') { s.trim_end_matches('0').trim_end_matches('.').to_string() } else { s }
 }
 
 fn bounds(curves: &[ViewCurve]) -> Option<(DVec2, DVec2)> {
@@ -484,34 +549,18 @@ const MARGIN: f64 = 10.0;
 const TITLE_H: f64 = 32.0;
 const TITLE_W: f64 = 170.0;
 const GAP: f64 = 25.0;
+/// Height of a row of the parts list.
+const ROW: f64 = 6.0;
 
 /// Lays out views (model-space curves, mm) on the sheet.
 pub fn layout(views: &[(ViewKind, Vec<ViewCurve>)], spec: &Spec) -> Result<Page, String> {
+    let views: Vec<ViewData> = views.iter().map(|(kind, curves)| ViewData { kind: *kind, curves: curves.clone(), cut: vec![] }).collect();
+    Ok(sheet::compose(&views, spec)?.0)
+}
+
+/// The sheet's border, title block and parts list.
+fn frame(spec: &Spec, k: f64) -> Vec<Item> {
     let size = spec.sheet.mm();
-    let get = |k: ViewKind| views.iter().find(|(v, _)| *v == k).and_then(|(_, c)| bounds(c).map(|b| (b, c)));
-    let front = get(ViewKind::Front).ok_or("the front view is empty: nothing to draw")?;
-    let ext = |k: ViewKind| get(k).map(|((lo, hi), _)| hi - lo).unwrap_or(DVec2::ZERO);
-    let (ef, et, er, ei) = (ext(ViewKind::Front), ext(ViewKind::Top), ext(ViewKind::Right), ext(ViewKind::Iso));
-    // the area for views: the sheet inside the border, above the title block (and the parts
-    // list over it)
-    const ROW: f64 = 6.0;
-    let table_h = if spec.parts.is_empty() { 0.0 } else { ROW * (spec.parts.len() + 1) as f64 };
-    let area_lo = DVec2::new(MARGIN + 5.0, MARGIN + TITLE_H + table_h + 5.0);
-    let area = size - DVec2::new(2.0 * MARGIN + 10.0, 2.0 * MARGIN + TITLE_H + table_h + 10.0);
-    // grid: [side or iso] columns, [top] rows. Room needed at scale k:
-    let need = |k: f64| -> DVec2 {
-        let w = (ef.x + er.x.max(0.0) + ei.x.max(0.0)) * k + GAP * 2.0 + if spec.dimensions { 30.0 } else { 0.0 };
-        let h = (ef.y + et.y).max(ei.y) * k + GAP + if spec.dimensions { 30.0 } else { 0.0 };
-        DVec2::new(w, h)
-    };
-    let k = match spec.scale {
-        Some(k) if k > 0.0 => k,
-        Some(_) => return Err("the scale must be positive".into()),
-        None => SCALES.iter().copied().find(|k| {
-            let n = need(*k);
-            n.x <= area.x && n.y <= area.y
-        }).unwrap_or(*SCALES.last().unwrap()),
-    };
     let mut items = Vec::new();
     // frame and title block
     let rect = |lo: DVec2, hi: DVec2, pen: Pen| Item::Line { pts: vec![lo, DVec2::new(hi.x, lo.y), hi, DVec2::new(lo.x, hi.y), lo], pen };
@@ -531,71 +580,10 @@ pub fn layout(views: &[(ViewKind, Vec<ViewCurve>)], spec: &Spec) -> Result<Page,
     text(&mut items, DVec2::new(tb_lo.x + 3.0, MARGIN + row + 3.5), 3.0, format!("DRAWN {}", spec.drawn_by));
     text(&mut items, DVec2::new(tb_lo.x + 3.0, MARGIN + 3.5), 3.0, format!("DATE {}", spec.date));
     text(&mut items, DVec2::new(split + 3.0, MARGIN + row + 3.5), 3.0, format!("SCALE {}", scale_label(k)));
-    text(&mut items, DVec2::new(split + 3.0, MARGIN + 3.5), 3.0, format!("UNITS mm  {}", match spec.projection {
+    text(&mut items, DVec2::new(split + 3.0, MARGIN + 3.5), 3.0, format!("UNITS {}  {}", spec.unit, match spec.projection {
         Projection::ThirdAngle => "3RD ANGLE",
         Projection::FirstAngle => "1ST ANGLE",
     }));
-
-    // place: front at lower left of the area (leaving room for dimensions)
-    let dim_room = if spec.dimensions { 15.0 } else { 0.0 };
-    let third = spec.projection == Projection::ThirdAngle;
-    let front_lo = DVec2::new(
-        area_lo.x + dim_room + if third { 0.0 } else { er.x * k + GAP },
-        area_lo.y + dim_room + if third { 0.0 } else { et.y * k + GAP },
-    );
-    let place = |kind: ViewKind, lo_sheet: DVec2, items: &mut Vec<Item>| {
-        let Some(((lo, hi), curves)) = get(kind) else { return };
-        let map = |p: DVec2| lo_sheet + (p - lo) * k;
-        for c in curves.iter() {
-            if c.hidden && (!spec.show_hidden || kind == ViewKind::Iso) {
-                continue;
-            }
-            items.push(Item::Line { pts: c.points.iter().map(|p| map(*p)).collect(), pen: if c.hidden { Pen::Hidden } else { Pen::Visible } });
-        }
-        let e = (hi - lo) * k;
-        items.push(Item::Text { at: lo_sheet + DVec2::new(e.x / 2.0, -dim_room - 7.0), height: 3.5, text: if kind == ViewKind::Iso && spec.explode != 0.0 { "EXPLODED ISOMETRIC".into() } else { kind.label().into() }, anchor: Anchor::Middle });
-        if spec.dimensions && kind != ViewKind::Iso {
-            dimension(items, lo_sheet, lo_sheet + DVec2::new(e.x, 0.0), -8.0, hi.x - lo.x, true);
-            dimension(items, lo_sheet, lo_sheet + DVec2::new(0.0, e.y), -8.0, hi.y - lo.y, false);
-        }
-    };
-    place(ViewKind::Front, front_lo, &mut items);
-    let top_y = if third { front_lo.y + ef.y * k + GAP } else { front_lo.y - GAP - et.y * k };
-    place(ViewKind::Top, DVec2::new(front_lo.x, top_y), &mut items);
-    let right_x = if third { front_lo.x + ef.x * k + GAP } else { front_lo.x - GAP - er.x * k };
-    place(ViewKind::Right, DVec2::new(right_x, front_lo.y), &mut items);
-    // isometric in the upper right of the area
-    // (leaving room around it for balloons)
-    let room = if spec.balloons.is_empty() { 0.0 } else { 20.0 };
-    let iso_lo = DVec2::new(area_lo.x + area.x - ei.x * k - room, area_lo.y + area.y - ei.y * k - room);
-    place(ViewKind::Iso, iso_lo, &mut items);
-    // balloons on the isometric view: a leader from the point out to a numbered circle
-    if let Some(((lo, hi), _)) = get(ViewKind::Iso) {
-        let map = |p: DVec2| iso_lo + (p - lo) * k;
-        let centre = map((lo + hi) / 2.0);
-        for b in &spec.balloons {
-            let a = map(ViewKind::Iso.project(b.at));
-            let out = (a - centre).normalize_or(DVec2::new(1.0, 1.0).normalize());
-            let c = a + out * 14.0;
-            let rad = 4.0;
-            items.push(Item::Line { pts: vec![a, c - out * rad], pen: Pen::Thin });
-            items.push(Item::Fill { pts: vec![a + DVec2::new(0.7, 0.0), a + DVec2::new(-0.35, 0.6), a + DVec2::new(-0.35, -0.6)] });
-            let circle: Vec<DVec2> = (0..=24).map(|i| c + DVec2::from_angle(i as f64 / 24.0 * std::f64::consts::TAU) * rad).collect();
-            items.push(Item::Line { pts: circle, pen: Pen::Thin });
-            items.push(Item::Text { at: c - DVec2::new(0.0, 1.2), height: 3.5, text: b.item.to_string(), anchor: Anchor::Middle });
-        }
-    }
-    // annotations, in the view they belong to
-    let placed = [(ViewKind::Front, front_lo), (ViewKind::Top, DVec2::new(front_lo.x, top_y)), (ViewKind::Right, DVec2::new(right_x, front_lo.y)), (ViewKind::Iso, iso_lo)];
-    for a in &spec.annotations {
-        let Some(&(_, lo_sheet)) = placed.iter().find(|(v, _)| *v == a.view) else { continue };
-        let Some(((lo, _), _)) = get(a.view) else {
-            return Err(format!("the {} view is empty: nothing to annotate", a.view.label()));
-        };
-        let at = lo_sheet + (a.view.project(a.at) - lo) * k;
-        let off = if a.offset == [0.0, 0.0] { DVec2::new(12.0, 12.0) } else { DVec2::from(a.offset) };
-        annotate(&mut items, at, at + off, &a.kind);
-    }
     // the parts list: a table above the title block, header at the bottom, items reading up
     if !spec.parts.is_empty() {
         let widths = [14.0, 62.0, 50.0, 14.0, 30.0];
@@ -632,13 +620,12 @@ pub fn layout(views: &[(ViewKind, Vec<ViewCurve>)], spec: &Spec) -> Result<Page,
             );
         }
     }
-    let _ = front;
-    Ok(Page { size, scale: k, items })
+    items
 }
 
 /// A linear dimension between two sheet points along x (`horizontal`) or y, offset by `off`
-/// (negative: below / left), labelled with the model value.
-fn dimension(items: &mut Vec<Item>, a: DVec2, b: DVec2, off: f64, value: f64, horizontal: bool) {
+/// (negative: below / left).
+fn dimension(items: &mut Vec<Item>, a: DVec2, b: DVec2, off: f64, label: String, horizontal: bool) {
     let n = if horizontal { DVec2::new(0.0, off) } else { DVec2::new(off, 0.0) };
     let (da, db) = (a + n, b + n);
     let gap = n.normalize_or_zero() * 1.5;
@@ -652,7 +639,6 @@ fn dimension(items: &mut Vec<Item>, a: DVec2, b: DVec2, off: f64, value: f64, ho
         items.push(Item::Fill { pts: vec![tip, tip + dirn * 3.0 + w * 0.8, tip + dirn * 3.0 - w * 0.8] });
     }
     let mid = (da + db) / 2.0;
-    let label = trim(value);
     let at = if horizontal { mid + DVec2::new(0.0, 1.0) } else { mid + DVec2::new(-1.0, 0.0) };
     items.push(Item::Text { at, height: 3.5, text: label, anchor: if horizontal { Anchor::Middle } else { Anchor::End } });
 }
@@ -783,7 +769,8 @@ pub fn to_dxf(page: &Page) -> String {
                 g(20, &format!("{:.4}", at.y));
                 g(30, "0.0");
                 g(40, &format!("{height}"));
-                g(1, &text.replace(['\n', '\r'], " "));
+                // R12 writes these three as codes
+                g(1, &text.replace(['\n', '\r'], " ").replace('Ø', "%%c").replace('°', "%%d").replace('±', "%%p"));
                 let h = match anchor {
                     Anchor::Start => 0,
                     Anchor::Middle => 1,

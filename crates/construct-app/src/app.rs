@@ -20,6 +20,8 @@ use std::time::Instant;
 
 #[path = "sim.rs"]
 mod sim;
+#[path = "drawsheet.rs"]
+mod drawsheet;
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Sel {
@@ -118,6 +120,7 @@ pub struct App {
     radial: Option<egui::Pos2>,
     last_tool: Option<&'static str>,
     raytrace: RayTrace,
+    sheet: drawsheet::SheetUi,
     /// The visible model's size (bounding box diagonal), for texture scale.
     model_extent: f32,
     /// The window's GPU (shared by the in-canvas renderer).
@@ -319,6 +322,7 @@ impl App {
             radial: None,
             last_tool: None,
             raytrace: RayTrace::default(),
+            sheet: Default::default(),
             wgpu: cc.wgpu_render_state.clone(),
             model_extent: 100.0,
             camlib: CamLib::load(),
@@ -670,39 +674,6 @@ impl App {
                 Err(e) => self.error(e.to_string()),
             },
             Err(e) => self.error(e),
-        }
-    }
-
-    fn export_drawing(&mut self, explode: f64) {
-        let Some(p) = rfd::FileDialog::new()
-            .add_filter("PDF", &["pdf"])
-            .add_filter("SVG", &["svg"])
-            .add_filter("DXF", &["dxf"])
-            .set_file_name(format!("{}.pdf", self.doc.meta.name))
-            .save_file()
-        else {
-            return;
-        };
-        let Some(scene) = self.scene.clone() else {
-            self.error("Nothing to draw yet.");
-            return;
-        };
-        let spec = construct_drawing::Spec { title: self.doc.meta.name.clone(), explode, ..Default::default() };
-        let mut engine = construct_model::engine::Engine::new(Box::new(|| Box::new(construct_kernel_ogeom::OgeomSession::new())));
-        construct_io::wire_engine(&mut engine);
-        engine.tessellate = false;
-        // a private engine: the drawing needs kernel handles, so recompute the document in it
-        let own = engine.recompute(&self.doc);
-        let _ = scene;
-        // a parts list with balloons once there is more than one part
-        let parts = own.bodies.iter().filter(|b| b.visible && matches!(b.kind, SceneBodyKind::Solid { .. })).count() > 1;
-        let page = if parts { construct_io::drawing_with_bom(&mut engine, &own, &self.doc, &spec) } else { construct_io::drawing(&mut engine, &own, &spec) };
-        match page.and_then(|page| construct_io::drawing_bytes(&page, &p)) {
-            Ok(bytes) => match std::fs::write(&p, bytes) {
-                Ok(()) => self.info(&format!("Drawing written to {}", p.display())),
-                Err(e) => self.error(&format!("{}: {e}", p.display())),
-            },
-            Err(e) => self.error(&e),
         }
     }
 
@@ -4398,7 +4369,7 @@ impl App {
                                         changed |= ui.selectable_value(&mut c.kind, k, format!("{k:?}")).changed();
                                     }
                                 });
-                                if ui.small_button("✕").clicked() {
+                                if ui.small_button("×").clicked() {
                                     remove = Some(i);
                                 }
                             });
@@ -4635,7 +4606,7 @@ impl App {
                             ui.push_id(("surf-loft-sec", i), |ui| {
                                 ui.horizontal(|ui| {
                                     changed |= sketch_combo(ui, &mut sec.0, &sketches);
-                                    if ui.small_button("✕").on_hover_text("remove this section").clicked() {
+                                    if ui.small_button("×").on_hover_text("remove this section").clicked() {
                                         drop = Some(i);
                                     }
                                 });
@@ -6599,6 +6570,7 @@ impl App {
             "import_sketch" => self.import_sketch(),
             "export_drawing" => self.export_drawing(0.0),
             "export_exploded" => self.export_drawing(1.0),
+            "draw_dim" | "draw_section" | "draw_detail" => self.sheet_tool(k),
             "fit" => self.fit(),
             "stress" | "thermal" | "interference" => {
                 self.set_space(Space::Simulation);
@@ -7319,20 +7291,6 @@ impl App {
         }
     }
 
-    fn drawing_panel(&mut self, ui: &mut egui::Ui) {
-        ui.heading("Drawing");
-        ui.label("A sheet with front, top, right and isometric views, hidden lines dashed, dimensions and a title block, from the visible bodies.");
-        ui.add_space(6.0);
-        if ui.button("Export drawing (SVG / DXF / PDF)…").clicked() {
-            self.export_drawing(0.0);
-        }
-        if ui.button("Export exploded drawing…").clicked() {
-            self.export_drawing(1.0);
-        }
-        ui.add_space(6.0);
-        ui.label(RichText::new("GD&T, datums, surface and weld symbols: `construct drawing --annotations FILE.json` (CLI).").small().weak());
-    }
-
     /// Saves a pending viewport capture once the screenshot arrives.
     fn drive_capture(&mut self, ctx: &egui::Context) {
         let img = self.capture_slot.lock().ok().and_then(|mut g| g.take());
@@ -7648,7 +7606,11 @@ impl App {
             }
             return;
         }
+        let on_sheet = self.sheet_shown();
         for k in keys {
+            if on_sheet && self.sheet_key(k) {
+                continue;
+            }
             match k {
                 Key::Escape => {
                     self.pick_sketch_plane = false;
@@ -8174,7 +8136,7 @@ impl eframe::App for App {
                     }
                 });
             });
-        egui::CentralPanel::no_frame().show(ui, |ui| self.viewport(ui));
+        egui::CentralPanel::no_frame().show(ui, |ui| if self.sheet_shown() { self.sheet_view(ui) } else { self.viewport(ui) });
         }
         self.dialog_ui(&ctx);
         self.command_search(&ctx);
@@ -8273,6 +8235,9 @@ impl App {
                 }
                 if let Some(i) = n.strip_prefix("row:").and_then(|i| i.parse::<usize>().ok()) {
                     return self.search_rows.get(i).map(|r| r.center());
+                }
+                if n.starts_with("sheet:") || n.starts_with("view:") {
+                    return self.sheet_target(n);
                 }
                 // a point of the design, where it is drawn on screen
                 if let Some(w) = n.strip_prefix("world:") {
@@ -8429,6 +8394,9 @@ impl App {
                     println!("dialog: {}", self.dialog.as_ref().map(|d| serde_json::to_string(&d.kind).unwrap_or_default()).unwrap_or_else(|| "none".into()));
                     if self.ui_cfg.space == Space::Simulation {
                         self.sim_report();
+                    }
+                    if self.ui_cfg.space == Space::Drawing {
+                        self.sheet_report();
                     }
                     println!("view: from {:.3} units {} scale {}", self.cam.eye_dir(), self.doc.units.symbol(), ctx.zoom_factor());
                     println!("waiting: {:?}", self.waiting.as_ref().map(|w| &w.1));

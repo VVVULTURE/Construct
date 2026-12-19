@@ -448,10 +448,11 @@ pub trait KernelSession: Send {
     fn project_view(&mut self, _bodies: &[BodyH], _toward_eye: DVec3, _up: DVec3) -> KResult<Vec<ViewCurve>> {
         Err(KernelError::Unsupported("drawing projection".into()))
     }
-    /// Section view: cut at `plane` (material on its +z side removed), returning the cut
-    /// outline loops in the plane's (x, y) and the projected remainder seen along -z.
-    fn section_view(&mut self, _body: BodyH, _plane: &Frame3) -> KResult<(Vec<Vec<DVec2>>, Vec<ViewCurve>)> {
-        Err(KernelError::Unsupported("section view".into()))
+    /// What is left of the bodies on the far side of the plane (its z points to the eye), seen
+    /// square on, in the plane's x/y as if its origin were the model's: the closed loops where
+    /// each body is cut (none for a body the plane misses), and the drawing.
+    fn section_bodies(&mut self, _bodies: &[BodyH], _plane: &Frame3) -> KResult<(Vec<Vec<Vec<DVec2>>>, Vec<ViewCurve>)> {
+        Err(KernelError::Unsupported("section views".into()))
     }
     /// Extrude along the sketch normal (or against it, `reverse`) until each profile line meets
     /// one of the limit faces.

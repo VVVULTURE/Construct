@@ -74,6 +74,10 @@ pub enum Command {
     SetStudies {
         studies: Vec<StressStudy>,
     },
+    /// Replaces the document's drawings.
+    SetDrawings {
+        drawings: Vec<crate::drawing::Drawing>,
+    },
     /// Replaces the document's configurations.
     SetConfigurations {
         configurations: Vec<Configuration>,
@@ -359,6 +363,16 @@ impl Command {
                 }
                 doc.studies = studies.clone();
             }
+            Command::SetDrawings { drawings } => {
+                let mut names = std::collections::BTreeSet::new();
+                for d in drawings {
+                    if d.name.trim().is_empty() || !names.insert(&d.name) {
+                        return Err(inv(format!("drawing names must be unique and not empty ('{}')", d.name)));
+                    }
+                    d.check()?;
+                }
+                doc.drawings = drawings.clone();
+            }
             Command::SetConfigurations { configurations } => {
                 let mut names = std::collections::BTreeSet::new();
                 for c in configurations {
@@ -482,6 +496,7 @@ impl Command {
             Command::SetBodyMaterial { .. } => "Body material".into(),
             Command::SetStudies { .. } => "Stress study".into(),
             Command::SetThermalStudies { .. } => "Thermal study".into(),
+            Command::SetDrawings { .. } => "Drawing".into(),
             Command::SetComponents { .. } => "Components".into(),
             Command::SetConfigurations { .. } => "Configurations".into(),
             Command::CaptureConfiguration { name } => format!("Capture configuration {name}"),

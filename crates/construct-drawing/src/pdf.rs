@@ -53,7 +53,7 @@ pub fn to_pdf(page: &Page) -> Vec<u8> {
                 c += " h f\n";
             }
             Item::Text { at, height, text, anchor } => {
-                let size = height * PT * 1.4; // cap height ≈ 0.7 em
+                let size = height * PT; // as the layout reckons widths, and as the SVG has it
                 let dx = match anchor {
                     Anchor::Start => 0.0,
                     Anchor::Middle => -approx_width(text, size) / 2.0,

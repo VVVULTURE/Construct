@@ -225,6 +225,11 @@ impl Engine {
         self.problems_cache.clear();
     }
 
+    /// The names of a body's edges in the last recompute.
+    pub fn edge_names(&self, body: BodyId) -> HashMap<EdgeH, String> {
+        self.last.bodies.get(&body).map(|b| b.names.edges.iter().map(|(h, n)| (*h, n.clone())).collect()).unwrap_or_default()
+    }
+
     pub fn kernel(&mut self) -> &mut dyn KernelSession {
         self.kernel.as_mut()
     }

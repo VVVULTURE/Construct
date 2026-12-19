@@ -24,6 +24,7 @@ USAGE:
   construct export <file.construct> <out.stl|obj|3mf|step|iges> [--ascii] [--chord MM]
   construct drawing <file.construct> <out.svg|dxf|pdf> [--sheet A4|A3|A2|A1|letter|tabloid]
                     [--scale 1:2] [--first-angle] [--no-hidden] [--no-dims] [--parts] [--explode F] [--annotations FILE.json] [--force]
+  construct drawing <file.construct> <out.svg|dxf|pdf> --saved [NAME] [--force]   a drawing saved in the design (the first, or by name)
   construct slice <file.construct> <out.gcode> [--layer MM] [--width MM] [--perimeters N] [--infill PCT]
                   [--supports] [--nozzle C] [--bed-temp C] [--bed WxH] [--orient auto] [--force]
   construct mill <file.construct> <out.nc> [--tool MM] [--flute MM] [--stepover PCT] [--stepdown MM]
@@ -216,6 +217,22 @@ fn main() -> ExitCode {
             let doc = load(p)?;
             let mut e = engine();
             let scene = e.recompute(&doc);
+            if args.iter().any(|a| a == "--saved") {
+                // a drawing made in the app or by set_drawings, by name or the first
+                let name = opt(&args, "--saved").filter(|n| !n.starts_with("--"));
+                let d = match &name {
+                    Some(n) => doc.drawings.iter().find(|d| d.name == *n).ok_or(format!("no drawing named {n}"))?,
+                    None => doc.drawings.first().ok_or("the design has no saved drawings")?,
+                };
+                let (page, faults) = construct_io::drawing::draw(&mut e, &scene, &doc, d, &mut Default::default())?.page(d)?;
+                for (i, why) in &faults {
+                    eprintln!("dimension {} left out: {why}", i + 1);
+                }
+                let bytes = construct_io::drawing_bytes(&page, Path::new(out))?;
+                std::fs::write(out, &bytes).map_err(|e| format!("{out}: {e}"))?;
+                println!("wrote {out}: {}, scale {}, {} views, {} dimensions", d.name, construct_drawing::scale_label(page.scale), page.views.len(), page.dims.len());
+                return Ok(ExitCode::SUCCESS);
+            }
             let mut spec = construct_drawing::Spec { title: doc.meta.name.clone(), ..Default::default() };
             if let Some(sh) = opt(&args, "--sheet") {
                 spec.sheet = construct_drawing::SheetSize::parse(&sh).ok_or(format!("unknown sheet {sh}"))?;

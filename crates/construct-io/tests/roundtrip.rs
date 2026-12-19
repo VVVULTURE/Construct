@@ -357,6 +357,94 @@ fn drawing_of_a_holed_box_has_true_size_views_and_hidden_hole() {
     }
 }
 
+/// A 60 × 40 × 20 block with a Ø10 hole down its middle and a separate plate behind it:
+/// sections, a detail, and dimensions that follow the model.
+#[test]
+fn a_saved_drawing_cuts_enlarges_and_follows_the_model() {
+    use construct_drawing::{DetailDef, DimDir, Item, SectionDef, ViewKind};
+    use construct_model::drawing::{DimKind, Drawing, DrawingDim, PointRef};
+    let mut doc = Document::new("drawn");
+    let mut h = History::new();
+    h.apply(&mut doc, &Command::SetParam { name: "w".into(), expr: "60 mm".into(), comment: String::new() }).unwrap();
+    let mut add = |kind, at: [&str; 3], op, targets| h.apply(&mut doc, &Command::AddFeature { name: None, kind: FeatureKind::Primitive { kind, plane: PlaneRef::Origin(OriginPlane::XY), origin: at.map(String::from), op, targets }, index: None }).unwrap().feature.unwrap();
+    let f = add(PrimitiveKind::Box { x: "w".into(), y: "40".into(), z: "20".into() }, ["0", "0", "0"], BodyOp::NewBody, vec![]);
+    let body = BodyId(f, 0);
+    add(PrimitiveKind::Cylinder { radius: "5".into(), height: "20".into() }, ["30", "20", "0"], BodyOp::Cut, vec![body]);
+    add(PrimitiveKind::Box { x: "20".into(), y: "5".into(), z: "20".into() }, ["0", "50", "0"], BodyOp::NewBody, vec![]);
+    let mut e = engine();
+    let scene = e.recompute(&doc);
+    let mut d = Drawing::new("Sheet 1", "drawn");
+    d.spec.dimensions = false;
+    // through the hole, seen from the front: a line across the top view, looked at from below it
+    d.spec.sections = vec![SectionDef { name: 'A', of: ViewKind::Top, line: [[0.0, 20.0], [60.0, 20.0]], flip: true }];
+    d.spec.details = vec![DetailDef { name: 'B', of: ViewKind::Section('A'), at: [30.0, 10.0], radius: 9.0, factor: 2.0 }];
+    let mut cache = Default::default();
+    let drawn = construct_io::drawing::draw(&mut e, &scene, &doc, &d, &mut cache).unwrap();
+    let cut = &drawn.views.iter().find(|v| v.kind == ViewKind::Section('A')).unwrap();
+    // the block is cut in two 25 × 20 areas either side of the hole; the plate is not cut
+    let area = |l: &Vec<glam::DVec2>| (0..l.len()).map(|i| l[i].perp_dot(l[(i + 1) % l.len()])).sum::<f64>().abs() / 2.0;
+    let areas: Vec<Vec<f64>> = cut.cut.iter().map(|b| b.iter().map(area).collect()).collect();
+    assert_eq!(areas.iter().map(Vec::len).collect::<Vec<_>>(), vec![2, 0], "{areas:?}");
+    assert!(areas[0].iter().all(|a| (a - 500.0).abs() < 1e-6), "{areas:?}");
+    // drawn where the model is: x 0..60, z 0..20
+    let xs = cut.curves.iter().flat_map(|c| &c.points).fold((f64::MAX, f64::MIN, f64::MAX, f64::MIN), |m, p| (m.0.min(p.x), m.1.max(p.x), m.2.min(p.y), m.3.max(p.y)));
+    assert!((xs.0.abs() + (xs.1 - 60.0).abs() + xs.2.abs() + (xs.3 - 20.0).abs()) < 1e-6, "{xs:?}");
+    // dimensions: the block's width at a corner pair, the hole, its place, front to back
+    let near = |a: [f64; 3], b: [f64; 3]| {
+        let (a, b) = (glam::DVec3::from(a), glam::DVec3::from(b));
+        drawn.edges.iter().position(|x| x.ends().iter().any(|p| p.distance(a) < 1e-6) && x.ends().iter().any(|p| p.distance(b) < 1e-6) && x.straight()).unwrap()
+    };
+    let bottom = near([0.0, 0.0, 0.0], [60.0, 0.0, 0.0]);
+    let at = |x: f64| drawn.edges[bottom].ends()[1].x == x;
+    let (left, right) = (drawn.end_ref(bottom, at(0.0)), drawn.end_ref(bottom, at(60.0)));
+    assert!(matches!(left, PointRef::Corner(..)) && drawn.point(&left).unwrap().x == 0.0 && drawn.point(&right).unwrap().x == 60.0);
+    let hole = drawn.edges.iter().find(|x| x.info.circle.is_some_and(|c| c.0.z == 20.0)).unwrap().to_ref();
+    // its rim is whatever arcs the kernel makes of it, together a whole circle
+    let rim = drawn.round_length(drawn.find(&hole).unwrap());
+    assert!((rim - 10.0 * PI).abs() < 1e-6, "{rim}: {:?}", drawn.edges.iter().filter(|x| x.info.circle.is_some()).map(|x| (&x.name, &x.info)).collect::<Vec<_>>());
+    let back = drawn.edges[near([0.0, 40.0, 0.0], [60.0, 40.0, 0.0])].to_ref();
+    let front = drawn.edges[bottom].to_ref();
+    let dim = |view, kind| DrawingDim { view, kind, offset: [0.0, -15.0], prefix: String::new(), suffix: String::new() };
+    d.dims = vec![
+        dim(ViewKind::Front, DimKind::Linear { a: left.clone(), b: right, dir: DimDir::Horizontal }),
+        dim(ViewKind::Top, DimKind::Round { edge: hole.clone(), diameter: true }),
+        dim(ViewKind::Top, DimKind::Linear { a: left, b: PointRef::Centre(hole), dir: DimDir::Horizontal }),
+        dim(ViewKind::Top, DimKind::Between { a: front, b: back }),
+    ];
+    let texts = |p: &construct_drawing::Page| p.items.iter().filter_map(|i| if let Item::Text { text, .. } = i { Some(text.clone()) } else { None }).collect::<Vec<_>>();
+    let (page, faults) = drawn.page(&d).unwrap();
+    let t = texts(&page);
+    assert!(faults.is_empty(), "{faults:?}");
+    for want in ["60", "Ø10", "30", "40", "SECTION A-A"] {
+        assert_eq!(t.iter().filter(|x| *x == want).count(), 1, "{want}: {t:?}");
+    }
+    std::fs::write(tmpdir("drawing").join("section.svg"), construct_drawing::to_svg(&page)).unwrap();
+    // saved and opened again, and wider: the dimensions read the new model
+    h.apply(&mut doc, &Command::SetDrawings { drawings: vec![d.clone()] }).unwrap();
+    let path = tmpdir("drawing").join("drawn.construct");
+    save(&doc, &path).unwrap();
+    let mut doc = load(&path).unwrap();
+    assert_eq!(doc.drawings, vec![d.clone()]);
+    let mut h = History::new();
+    h.apply(&mut doc, &Command::SetParam { name: "w".into(), expr: "75 mm".into(), comment: String::new() }).unwrap();
+    let scene = e.recompute(&doc);
+    let drawn = construct_io::drawing::draw(&mut e, &scene, &doc, &d, &mut Default::default()).unwrap();
+    let (page, faults) = drawn.page(&d).unwrap();
+    assert!(faults.is_empty() && texts(&page).contains(&"75".to_string()), "{faults:?} {:?}", texts(&page));
+    // without the hole its dimensions are left out and named; the others stay
+    let cyl = doc.features[1].id;
+    h.apply(&mut doc, &Command::DeleteFeatures { ids: vec![cyl], cascade: false }).unwrap();
+    let scene = e.recompute(&doc);
+    let drawn = construct_io::drawing::draw(&mut e, &scene, &doc, &d, &mut Default::default()).unwrap();
+    let (_, faults) = drawn.page(&d).unwrap();
+    assert_eq!(faults.iter().map(|f| f.0).collect::<Vec<_>>(), vec![1, 2], "{faults:?}");
+    // a line past the part is an error, and two things with one letter are refused
+    d.spec.sections[0].line = [[0.0, 90.0], [60.0, 90.0]];
+    assert!(construct_io::drawing::draw(&mut e, &scene, &doc, &d, &mut Default::default()).unwrap_err().contains("does not cross"));
+    d.spec.details[0].name = 'A';
+    assert!(h.apply(&mut doc, &Command::SetDrawings { drawings: vec![d] }).is_err());
+}
+
 #[test]
 fn stress_study_on_a_modelled_cantilever() {
     // a 100×10×10 box in aluminium, its -x face fixed, 100 N down on its +x face
