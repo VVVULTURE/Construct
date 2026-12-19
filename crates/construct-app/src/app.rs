@@ -1311,6 +1311,7 @@ impl App {
                             limits: Default::default(),
                             link: None,
                             as_built,
+                            along: None,
                         },
                         if as_built { Field::JointB } else { Field::JointA },
                     ),
@@ -1983,6 +1984,11 @@ impl App {
             ) => {
                 if let Some(b) = body_of(&sel) {
                     toggle(targets, b);
+                }
+            }
+            (FeatureKind::Joint { along, .. }, Field::AxisEdge) => {
+                if let Some(Sel::Edge { body, name, hint }) = sel {
+                    *along = Some(EdgeRef { body, name, hint: Some(hint) });
                 }
             }
             (FeatureKind::EdgeFlange { edge, .. }, Field::AxisEdge) => {
@@ -4573,7 +4579,7 @@ impl App {
                             d.field = Field::ConA((constraints.len() - 1) as u8);
                         }
                     }
-                    FeatureKind::Joint { moving, on_moving, target, kind, angle, offset, slide, tilt, flip, limits, link, as_built } => {
+                    FeatureKind::Joint { moving, on_moving, target, kind, angle, offset, slide, tilt, flip, limits, link, as_built, along } => {
                         let lab = |o: &JointOrigin| match o {
                             JointOrigin::Face(f) => format!("face {}", f.name),
                             JointOrigin::Circle(e) => format!("circle {}", e.name),
@@ -4598,13 +4604,24 @@ impl App {
                                 changed |= expr_field(ui, l, v, sc, Dim::LENGTH);
                             }
                         }
-                        egui::ComboBox::from_label("Type").selected_text(format!("{kind:?}")).show_ui(ui, |ui| {
+                        let r = egui::ComboBox::from_label("Type").selected_text(kind.label()).show_ui(ui, |ui| {
                             for k in JointKind::ALL {
-                                changed |= ui.selectable_value(kind, k, format!("{k:?}")).changed();
+                                let r = ui.selectable_value(kind, k, k.label());
+                                split_marks.push((format!("joint-type-{k:?}"), r.rect));
+                                changed |= r.changed();
                             }
                         });
+                        split_marks.push(("joint-type".into(), r.response.rect));
+                        if *kind == JointKind::PinSlot {
+                            let t = along.as_ref().map_or("pick a straight edge".to_string(), |e| format!("edge {}", e.name));
+                            let r = ui.selectable_label(d.field == Field::AxisEdge, format!("Slot along: {t}"));
+                            split_marks.push(("joint-slot".into(), r.rect));
+                            if r.clicked() {
+                                d.field = Field::AxisEdge;
+                            }
+                        }
                         changed |= blank_field(ui, "Angle", angle, sc, Dim::ANGLE, "at rest");
-                        changed |= blank_field(ui, "Offset", offset, sc, Dim::LENGTH, "at rest");
+                        changed |= blank_field(ui, if *kind == JointKind::PinSlot { "Along the slot" } else { "Offset" }, offset, sc, Dim::LENGTH, "at rest");
                         if *kind == JointKind::Planar {
                             changed |= blank_field(ui, "Slide X", &mut slide[0], sc, Dim::LENGTH, "none");
                             changed |= blank_field(ui, "Slide Y", &mut slide[1], sc, Dim::LENGTH, "none");
@@ -4641,7 +4658,7 @@ impl App {
                                 changed |= blank_field(ui, "Angle min", &mut limits.angle[0], sc, Dim::ANGLE, "free");
                                 changed |= blank_field(ui, "Angle max", &mut limits.angle[1], sc, Dim::ANGLE, "free");
                             }
-                            if matches!(kind, JointKind::Slider | JointKind::Cylindrical) {
+                            if matches!(kind, JointKind::Slider | JointKind::Cylindrical | JointKind::PinSlot) {
                                 changed |= blank_field(ui, "Offset min", &mut limits.offset[0], sc, Dim::LENGTH, "free");
                                 changed |= blank_field(ui, "Offset max", &mut limits.offset[1], sc, Dim::LENGTH, "free");
                             }

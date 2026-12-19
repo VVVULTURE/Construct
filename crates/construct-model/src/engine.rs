@@ -2621,7 +2621,7 @@ impl Engine {
                 let names = self.name(fid, &out, vec![])?;
                 self.apply_op(st, fid, *op, out, names, targets, status)?;
             }
-            FeatureKind::Joint { moving, on_moving, target, kind, angle, offset, slide, tilt, flip, limits, link, as_built } => {
+            FeatureKind::Joint { moving, on_moving, target, kind, angle, offset, slide, tilt, flip, limits, link, as_built, along } => {
                 let opt = |t: &str, ang: bool| -> FResult<f64> {
                     if t.trim().is_empty() {
                         Ok(0.0)
@@ -2682,7 +2682,7 @@ impl Engine {
                     JointKind::Rigid => (a, d, 0.0, 0.0, 0.0),
                     JointKind::Revolute => (a, d, 0.0, 0.0, 0.0),
                     JointKind::Slider => (a, d, 0.0, 0.0, 0.0),
-                    JointKind::Cylindrical => (a, d, 0.0, 0.0, 0.0),
+                    JointKind::Cylindrical | JointKind::PinSlot => (a, d, 0.0, 0.0, 0.0),
                     JointKind::Planar => (a, d, sx, sy, 0.0),
                     JointKind::Ball => (a, d, 0.0, 0.0, tl),
                 };
@@ -2693,9 +2693,29 @@ impl Engine {
                 };
                 let mate = if *flip { DMat4::IDENTITY } else { DMat4::from_rotation_x(std::f64::consts::PI) };
                 let turned = if *flip { DMat4::from_rotation_x(std::f64::consts::PI) } else { DMat4::IDENTITY };
+                // which way the offset goes, in the frame the motion is made in
+                let mut way = DVec3::Z;
+                if *kind == JointKind::PinSlot {
+                    way = DVec3::X;
+                    if let Some(e) = along {
+                        let h = self.edge(st, e, status)?;
+                        let info = self.kernel.edge_info(h).map_err(ke)?;
+                        if info.kind != construct_geom::CurveKind::Line {
+                            return Err("a slot runs along a straight edge".into());
+                        }
+                        let v = info.end - info.start;
+                        let big = [v.x, v.y, v.z].into_iter().max_by(|a, b| (a.abs() + 1e-9 * a.signum()).total_cmp(&(b.abs() + 1e-9 * b.signum()))).unwrap_or(1.0);
+                        let v = v.normalize_or_zero() * big.signum();
+                        let z = ft.z().normalize();
+                        let v = (v - z * v.dot(z)).try_normalize().filter(|w| w.dot(v) > 1e-6).ok_or("the slot runs along the joint's axis; pick an edge across it")?;
+                        let v = if *as_built && *flip { -v } else { v };
+                        let into = if *as_built { mat(&ft) * turned } else { mat(&ft) };
+                        way = into.inverse().transform_vector3(v);
+                    }
+                }
                 let pose = |t: f64| {
                     let on = |from: f64, to: f64| from + (to - from) * t;
-                    let motion = DMat4::from_translation(DVec3::new(sx * t, sy * t, on(rest.1, d))) * DMat4::from_rotation_z(on(rest.0, a)) * DMat4::from_rotation_x(tl * t);
+                    let motion = DMat4::from_translation(DVec3::new(sx * t, sy * t, 0.0) + way * on(rest.1, d)) * DMat4::from_rotation_z(on(rest.0, a)) * DMat4::from_rotation_x(tl * t);
                     // from where it was made: there and back through the same frame
                     let there = if *as_built { mat(&ft) * turned } else { mat(&ft) };
                     let back = if *as_built { turned * mat(&ft).inverse() } else { mate * mat(&fm).inverse() };

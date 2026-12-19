@@ -333,6 +333,8 @@ pub enum JointKind {
     Planar,
     /// Turns about the joint point.
     Ball,
+    /// A pin in a slot: turns about z, and its `offset` is how far it is along the slot.
+    PinSlot,
 }
 
 /// Lowest and highest joint motion; empty strings leave that end free.
@@ -384,7 +386,19 @@ impl JointLimits {
 }
 
 impl JointKind {
-    pub const ALL: [JointKind; 6] = [JointKind::Rigid, JointKind::Revolute, JointKind::Slider, JointKind::Cylindrical, JointKind::Planar, JointKind::Ball];
+    pub const ALL: [JointKind; 7] = [JointKind::Rigid, JointKind::Revolute, JointKind::Slider, JointKind::Cylindrical, JointKind::Planar, JointKind::Ball, JointKind::PinSlot];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            JointKind::Rigid => "Rigid",
+            JointKind::Revolute => "Revolute",
+            JointKind::Slider => "Slider",
+            JointKind::Cylindrical => "Cylindrical",
+            JointKind::Planar => "Planar",
+            JointKind::Ball => "Ball",
+            JointKind::PinSlot => "Pin-slot",
+        }
+    }
 }
 
 /// Geometry projected into a sketch.
@@ -940,6 +954,10 @@ pub enum FeatureKind {
         /// slides along from there; `on_moving` is not used. `flip` turns that axis round.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         as_built: bool,
+        /// Pin-slot: a straight edge the slot runs along, the joint's own x without one. It
+        /// runs towards +x, +y or +z, whichever it is nearest.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        along: Option<EdgeRef>,
     },
     /// A solid from faces thickened along their normals.
     Thicken {
@@ -1588,8 +1606,9 @@ impl FeatureKind {
             FeatureKind::EdgeFlange { edge, .. } => {
                 d.insert(edge.body.0);
             }
-            FeatureKind::Joint { moving, on_moving, target, link, .. } => {
+            FeatureKind::Joint { moving, on_moving, target, link, along, .. } => {
                 d.insert(moving.0);
+                d.extend(along.iter().map(|e| e.body.0));
                 d.extend(link.iter().map(|l| l.joint));
                 for o in [on_moving, target] {
                     match o {
