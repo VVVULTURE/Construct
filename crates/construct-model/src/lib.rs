@@ -187,6 +187,28 @@ pub struct AsmConstraint {
     pub value: String,
 }
 
+/// How a sketch's curves are carried onto a face.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub enum CurveWay {
+    /// Square to the sketch.
+    #[default]
+    Normal,
+    /// Along an axis or edge, either way.
+    Along(AxisRef),
+    /// Each point to the nearest one on the face.
+    Closest,
+}
+
+/// What splits faces, other than sketch curves.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum FaceCutter {
+    Plane(PlaneRef),
+    /// A surface or a solid, where it crosses them.
+    Body(BodyId),
+    /// One face; with `extend` a flat one goes on past its edges.
+    Face { face: FaceRef, extend: bool },
+}
+
 /// What a Trim cuts with.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum SplitTool {
@@ -946,13 +968,20 @@ pub enum FeatureKind {
         #[serde(default)]
         angle: String,
     },
-    /// Split Face: cuts faces along a sketch's curves (all of them when `curves` is empty),
-    /// carried onto the faces along the sketch plane's normal. The body stays one body.
+    /// Split Face: cuts faces along a sketch's curves (all of them when `curves` is empty), or
+    /// where a plane, a face or a body crosses them. The body stays one body.
     SplitFace {
         faces: Vec<FaceRef>,
-        sketch: FeatureId,
+        #[serde(default)]
+        sketch: Option<FeatureId>,
         #[serde(default)]
         curves: Vec<u32>,
+        /// How the curves get onto the faces.
+        #[serde(default)]
+        way: CurveWay,
+        /// What cuts instead of the sketch.
+        #[serde(default)]
+        by: Option<FaceCutter>,
     },
     /// Silhouette Split: cuts a body where its round faces turn away from a direction, as the
     /// parting line of a mould would run.
@@ -1864,9 +1893,19 @@ impl FeatureKind {
                     }
                 }
             }
-            FeatureKind::SplitFace { faces, sketch, .. } => {
-                d.insert(*sketch);
+            FeatureKind::SplitFace { faces, sketch, way, by, .. } => {
                 d.extend(faces.iter().map(|f| f.body.0));
+                match by {
+                    Some(FaceCutter::Plane(p)) => plane(p, &mut d),
+                    Some(FaceCutter::Body(b)) => drop(d.insert(b.0)),
+                    Some(FaceCutter::Face { face, .. }) => drop(d.insert(face.body.0)),
+                    None => {
+                        d.extend(*sketch);
+                        if let CurveWay::Along(a) = way {
+                            axis(a, &mut d);
+                        }
+                    }
+                }
             }
             FeatureKind::Fillet { edges, .. } | FeatureKind::Chamfer { edges, .. } | FeatureKind::Extend { edges, .. } => {
                 d.extend(edges.iter().map(|e| e.body.0))

@@ -305,6 +305,13 @@ impl Default for Quality {
     }
 }
 
+/// What faces are cut by: a plane without end, or faces as they are.
+#[derive(Debug, Clone)]
+pub enum FaceCut {
+    Plane(Frame3),
+    Faces(Vec<FaceH>),
+}
+
 /// A geometry kernel session. Handles stay valid for the life of the session.
 pub trait KernelSession: Send {
     fn name(&self) -> &'static str;
@@ -532,10 +539,15 @@ pub trait KernelSession: Send {
     fn fill(&mut self, _body_edges: &[(BodyH, EdgeH)], _tangent: bool) -> KResult<OpOut> {
         Err(KernelError::Unsupported("boundary patch".into()))
     }
-    /// The faces cut along sketch curves carried onto them along the sketch plane's normal
+    /// The faces cut along sketch curves carried onto them along a direction, or each point to
+    /// the nearest on the face when there is none
     /// (each chain of curves meeting end to end is one cut). Returns the body with the
     /// pieces in place; a face no curve crosses is left whole.
-    fn split_faces(&mut self, _body: BodyH, _faces: &[FaceH], _plane: &Frame3, _chains: &[Vec<PSeg>]) -> KResult<OpOut> {
+    fn split_faces(&mut self, _body: BodyH, _faces: &[FaceH], _plane: &Frame3, _chains: &[Vec<PSeg>], _along: Option<DVec3>) -> KResult<OpOut> {
+        Err(KernelError::Unsupported("split face".into()))
+    }
+    /// The faces cut where a whole plane, or faces, cross them.
+    fn split_faces_by(&mut self, _body: BodyH, _faces: &[FaceH], _by: &FaceCut) -> KResult<OpOut> {
         Err(KernelError::Unsupported("split face".into()))
     }
     /// A solid or a sheet cut in two by surfaces: the part on the side their normals point to, then the

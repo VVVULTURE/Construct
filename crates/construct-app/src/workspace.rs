@@ -115,7 +115,7 @@ pub const TOOLS: &[ToolDef] = &[
     ToolDef { key: "combine", label: "Combine", tip: "Join, cut or intersect bodies" },
     ToolDef { key: "split", label: "Split Body", tip: "Split a body with a plane" },
     ToolDef { key: "silhouette", label: "Silhouette Split", tip: "Split a body where its round faces turn away from a direction, like the parting line of a mould" },
-    ToolDef { key: "splitface", label: "Split Face", tip: "Cut faces along a sketch's curves, carried onto them along the sketch's normal" },
+    ToolDef { key: "splitface", label: "Split Face", tip: "Cut faces along a sketch's curves, or where a plane, a face or another body crosses them" },
     ToolDef { key: "surf_offset", label: "Offset", tip: "A new surface standing off faces by a distance" },
     ToolDef { key: "offsetbody", label: "Offset Body", tip: "Grow or shrink a whole body" },
     ToolDef { key: "replaceface", label: "Replace Face", tip: "Put a flat face on another surface; its sides follow" },

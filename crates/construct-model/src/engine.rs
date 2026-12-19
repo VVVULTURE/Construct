@@ -2807,12 +2807,52 @@ impl Engine {
                     st.shift(*body, &m);
                 }
             }
-            FeatureKind::SplitFace { faces, sketch, curves } => {
+            FeatureKind::SplitFace { faces, by: Some(by), .. } => {
                 if faces.is_empty() {
                     return Err("no faces selected".into());
                 }
+                let cut = match by {
+                    FaceCutter::Plane(p) => FaceCut::Plane(self.plane_frame(p, st, status)?),
+                    FaceCutter::Body(b) if b.0.0 == 0 => return Err("click the surface or solid to split with".into()),
+                    FaceCutter::Face { face, .. } if face.name.is_empty() => return Err("click the face to split with".into()),
+                    FaceCutter::Body(b) if faces.iter().any(|f| f.body == *b) => return Err("pick another body to split with".into()),
+                    FaceCutter::Body(b) => {
+                        let h = st.bodies.get(b).ok_or_else(|| format!("body {b} is not available"))?.h;
+                        FaceCut::Faces(self.kernel.faces(h).map_err(ke)?)
+                    }
+                    FaceCutter::Face { face, extend: false } => FaceCut::Faces(vec![self.face(st, face, status)?]),
+                    FaceCutter::Face { face, .. } => {
+                        let h = self.face(st, face, status)?;
+                        if self.kernel.face_info(h).map_err(ke)?.kind != SurfaceKind::Plane {
+                            return Err("only a flat face can go on past its edges".into());
+                        }
+                        FaceCut::Plane(self.plane_frame(&PlaneRef::Face(face.clone()), st, status)?)
+                    }
+                };
+                let mut by_body: BTreeMap<BodyId, Vec<FaceH>> = BTreeMap::new();
+                for r in faces {
+                    let h = self.face(st, r, status)?;
+                    by_body.entry(r.body).or_default().push(h);
+                }
+                for (bid, hs) in by_body {
+                    let b = st.bodies[&bid].clone();
+                    let out = self.kernel.split_faces_by(b.h, &hs, &cut).map_err(ke)?;
+                    let names = self.name(fid, &out, vec![&b.names])?;
+                    st.bodies.insert(bid, BodyState { h: out.body, names });
+                }
+            }
+            FeatureKind::SplitFace { faces, sketch, curves, way, by: None } => {
+                if faces.is_empty() {
+                    return Err("no faces selected".into());
+                }
+                let sketch = sketch.as_ref().ok_or("choose a sketch, a plane, a face or a body to split with")?;
                 let sk = st.sketches.get(sketch).ok_or_else(|| format!("sketch {sketch} is not available"))?.clone();
                 let ids = all_if_empty(&sk.sketch, curves);
+                let along = match way {
+                    CurveWay::Normal => Some(sk.frame.z()),
+                    CurveWay::Along(a) => Some(self.axis(a, st, status)?.1),
+                    CurveWay::Closest => None,
+                };
                 let mut chains = Vec::new();
                 for group in connected_curves(&sk.sketch, &ids) {
                     let chain = sk.sketch.chain(&group)?;
@@ -2825,7 +2865,7 @@ impl Engine {
                 }
                 for (bid, hs) in by_body {
                     let b = st.bodies[&bid].clone();
-                    let out = self.kernel.split_faces(b.h, &hs, &sk.frame, &chains).map_err(ke)?;
+                    let out = self.kernel.split_faces(b.h, &hs, &sk.frame, &chains, along).map_err(ke)?;
                     status.warnings.extend(out.warnings.iter().cloned());
                     let names = self.name(fid, &out, vec![&b.names])?;
                     st.bodies.insert(bid, BodyState { h: out.body, names });

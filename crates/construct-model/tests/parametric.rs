@@ -3099,8 +3099,8 @@ fn split_face_with_sketch_curves() {
     let mut s2 = Sketch2d::default();
     s2.add_circle([60.0, 10.0], 4.0);
     let k2 = sketch_on(&mut doc, &mut h, PlaneRef::Construction(up), s2);
-    add(&mut doc, &mut h, FeatureKind::SplitFace { faces: vec![FaceRef { body: BodyId(a, 0), name: format!("{a}:+z"), hint: None }], sketch: k1, curves: vec![] });
-    add(&mut doc, &mut h, FeatureKind::SplitFace { faces: vec![FaceRef { body: BodyId(b, 0), name: format!("{b}:+z"), hint: None }], sketch: k2, curves: vec![] });
+    add(&mut doc, &mut h, FeatureKind::SplitFace { faces: vec![FaceRef { body: BodyId(a, 0), name: format!("{a}:+z"), hint: None }], sketch: Some(k1), curves: vec![], way: CurveWay::Normal, by: None });
+    add(&mut doc, &mut h, FeatureKind::SplitFace { faces: vec![FaceRef { body: BodyId(b, 0), name: format!("{b}:+z"), hint: None }], sketch: Some(k2), curves: vec![], way: CurveWay::Normal, by: None });
     let mut eng = engine();
     let s = eng.recompute(&doc);
     assert_eq!(s.errors(), 0, "{:?}", s.status);
@@ -3133,7 +3133,7 @@ fn split_face_with_sketch_curves() {
     let mut s3 = Sketch2d::default();
     s3.add_line_xy([200.0, 0.0], [210.0, 0.0]);
     let k3 = sketch_on(&mut doc, &mut h, PlaneRef::Construction(up), s3);
-    add(&mut doc, &mut h, FeatureKind::SplitFace { faces: vec![FaceRef { body: BodyId(a, 0), name: format!("{a}:-z"), hint: None }], sketch: k3, curves: vec![] });
+    add(&mut doc, &mut h, FeatureKind::SplitFace { faces: vec![FaceRef { body: BodyId(a, 0), name: format!("{a}:-z"), hint: None }], sketch: Some(k3), curves: vec![], way: CurveWay::Normal, by: None });
     assert!(eng.recompute(&doc).errors() > 0);
 }
 
@@ -5085,4 +5085,118 @@ fn silhouette_faces_stay_sound() {
             }
         }
     }
+}
+
+/// Faces split by planes, faces and bodies, and by curves carried three ways, against areas
+/// worked out by hand.
+#[test]
+fn split_face_by_planes_faces_and_bodies() {
+    let mut eng = engine();
+    let mut h = History::new();
+    let mut doc = Document::new("split face by");
+    let a = BodyId(add(&mut doc, &mut h, bx("20", "20", "10", ["-5", "-8", "0"])), 0);
+    let top = |b: BodyId| FaceRef { body: b, name: format!("{}:+z", b.0), hint: None };
+    // the areas of a body's flat pieces at a height, smallest first
+    let areas = |s: &engine::Scene, b: BodyId, z: f64| -> Vec<f64> {
+        let m = &s.body(b).unwrap().mesh;
+        let mut per = vec![0.0f64; m.faces.len()];
+        for (t, f) in m.indices.chunks(3).zip(&m.tri_face) {
+            let p = |i: usize| glam::DVec3::from_array(m.positions[t[i] as usize].map(f64::from));
+            if (0..3).all(|i| (p(i).z - z).abs() < 1e-3) {
+                per[*f as usize] += 0.5 * (p(1) - p(0)).cross(p(2) - p(0)).length();
+            }
+        }
+        let mut v: Vec<f64> = per.into_iter().filter(|x| *x > 1e-6).collect();
+        v.sort_by(f64::total_cmp);
+        v
+    };
+    let close = |v: Vec<f64>, want: &[f64], tol: f64, what: &str| assert!(v.len() == want.len() && v.iter().zip(want).all(|(a, b)| (a - b).abs() < tol), "{what}: {v:?} vs {want:?}");
+    let run = |eng: &mut Engine, doc: &Document, kind: FeatureKind| {
+        let mut d = doc.clone();
+        let id = add(&mut d, &mut History::new(), kind);
+        let s = eng.recompute(&d);
+        let e = s.status[&id].errors.join(" ");
+        (s, e)
+    };
+    let by = |faces: Vec<FaceRef>, by: FaceCutter| FeatureKind::SplitFace { faces, sketch: None, curves: vec![], way: CurveWay::Normal, by: Some(by) };
+    let mut good = |doc: &Document, kind: FeatureKind, b: BodyId, z: f64, want: &[f64], tol: f64, what: &str| {
+        let was = solid(&eng.recompute(doc), b);
+        let (s, e) = run(&mut eng, doc, kind);
+        assert!(e.is_empty(), "{what}: {e}");
+        assert!(s.body(b).unwrap().problems.is_empty(), "{what}: {:?}", s.body(b).unwrap().problems);
+        let now = solid(&s, b);
+        assert!((now.volume - was.volume).abs() < 1e-6 * was.volume && (now.area - was.area).abs() < 1e-6 * was.area, "{what}");
+        close(areas(&s, b, z), want, tol, what);
+        s.body(b).unwrap().face_names.len()
+    };
+    // the origin's YZ plane leaves 5 x 20 of the top on one side
+    let n = good(&doc, by(vec![top(a)], FaceCutter::Plane(PlaneRef::Origin(OriginPlane::YZ))), a, 10.0, &[100.0, 300.0], 1e-3, "plane");
+    assert_eq!(n, 7, "only the picked face is cut");
+    // a solid standing in the top: its round side cuts out a disc
+    let rod = BodyId(add(&mut doc, &mut h, FeatureKind::Primitive { kind: PrimitiveKind::Cylinder { radius: "4".into(), height: "20".into() }, plane: PlaneRef::Origin(OriginPlane::XY), origin: ["5", "2", "5"].map(String::from), op: BodyOp::NewBody, targets: vec![] }), 0);
+    good(&doc, by(vec![top(a)], FaceCutter::Body(rod)), a, 10.0, &[PI * 16.0, 400.0 - PI * 16.0], 1.5, "solid");
+    let side = FaceRef { body: rod, name: format!("{}:side", rod.0), hint: None };
+    good(&doc, by(vec![top(a)], FaceCutter::Face { face: side.clone(), extend: false }), a, 10.0, &[PI * 16.0, 400.0 - PI * 16.0], 1.5, "round face");
+    // a face that stops inside the top cuts only when it goes on past its edges
+    let small = BodyId(add(&mut doc, &mut h, bx("4", "4", "20", ["3", "0", "5"])), 0);
+    let wall = FaceRef { body: small, name: format!("{}:-x", small.0), hint: None };
+    let cut = |extend| by(vec![top(a)], FaceCutter::Face { face: wall.clone(), extend });
+    good(&doc, cut(true), a, 10.0, &[160.0, 240.0], 1e-3, "extended face");
+    // (the origin planes' axes: XZ is x and z, YZ is y and z)
+    let (x, y, z) = (glam::DVec3::X, glam::DVec3::Y, glam::DVec3::Z);
+    let [xz, yz] = [(x, z), (y, z)].map(|(x, y)| construct_geom::Frame3 { origin: glam::DVec3::ZERO, x, y });
+    // the curves three ways: a line at y = 0, z = 20, drawn on the XZ plane
+    let mut sk = Sketch2d::default();
+    let (o, e) = (xz.to_local(glam::DVec3::new(-10.0, 0.0, 20.0)), xz.to_local(glam::DVec3::new(20.0, 0.0, 20.0)));
+    sk.add_line_xy([o.x, o.y], [e.x, e.y]);
+    let line = sketch_on(&mut doc, &mut h, PlaneRef::Origin(OriginPlane::XZ), sk);
+    let mut sl = Sketch2d::default();
+    let f = yz;
+    let (o, e) = (f.to_local(glam::DVec3::ZERO), f.to_local(glam::DVec3::new(0.0, -1.0, 2.0)));
+    let l = sl.add_line_xy([o.x, o.y], [e.x, e.y]);
+    let slope = sketch_on(&mut doc, &mut h, PlaneRef::Origin(OriginPlane::YZ), sl);
+    let carried = |way| FeatureKind::SplitFace { faces: vec![top(a)], sketch: Some(line), curves: vec![], way, by: None };
+    good(&doc, carried(CurveWay::Closest), a, 10.0, &[160.0, 240.0], 1e-3, "closest");
+    good(&doc, carried(CurveWay::Along(AxisRef::Origin(OriginAxis::Z))), a, 10.0, &[160.0, 240.0], 1e-3, "along Z");
+    // down the slope it lands 5 further on: 13 x 20 and 7 x 20
+    good(&doc, carried(CurveWay::Along(AxisRef::SketchLine { sketch: slope, curve: l.0 })), a, 10.0, &[140.0, 260.0], 1e-3, "along a slope");
+    // round faces by planes off their middle: a ball and a ring in two, a rod's side too
+    for (kind, at, n) in [
+        (PrimitiveKind::Sphere { radius: "10".into() }, "3", 2),
+        (PrimitiveKind::Torus { major: "20".into(), minor: "5".into() }, "2", 2),
+        (PrimitiveKind::Cylinder { radius: "5".into(), height: "20".into() }, "8", 4),
+    ] {
+        let mut d = Document::new("round");
+        let b = BodyId(add(&mut d, &mut h, FeatureKind::Primitive { kind: kind.clone(), plane: PlaneRef::Origin(OriginPlane::XY), origin: ["0", "0", "0"].map(String::from), op: BodyOp::NewBody, targets: vec![] }), 0);
+        let pl = add(&mut d, &mut h, FeatureKind::ConstructionPlane { base: PlaneRef::Origin(OriginPlane::XY), offset: at.into() });
+        let name = if n == 4 { "side" } else { "surface" };
+        let face = FaceRef { body: b, name: format!("{}:{name}", b.0), hint: None };
+        let got = good(&d, by(vec![face], FaceCutter::Plane(PlaneRef::Construction(pl))), b, 999.0, &[], 1.0, "round");
+        assert_eq!(got, n, "{kind:?}");
+    }
+    // what cannot be done is said
+    let (_, e) = run(&mut eng, &doc, cut(false));
+    assert!(e.contains("all the way"), "{e}");
+    let (_, e) = run(&mut eng, &doc, by(vec![top(a)], FaceCutter::Body(a)));
+    assert!(e.contains("another body"), "{e}");
+    let (_, e) = run(&mut eng, &doc, by(vec![top(a)], FaceCutter::Face { face: side, extend: true }));
+    assert!(e.contains("flat face"), "{e}");
+    let (_, e) = run(&mut eng, &doc, carried(CurveWay::Normal));
+    assert!(!e.is_empty(), "square to the sketch the line never meets the top");
+    let (_, e) = run(&mut eng, &doc, by(vec![top(a)], FaceCutter::Face { face: top(a), extend: true }));
+    assert!(!e.is_empty(), "a face does not split itself");
+    // a body in two lumps, a ball in the middle of a ring, is divided lump by lump
+    let mut d = Document::new("lumps");
+    let round = |kind, op, targets| FeatureKind::Primitive { kind, plane: PlaneRef::Origin(OriginPlane::XY), origin: ["0", "0", "0"].map(String::from), op, targets };
+    let b = BodyId(add(&mut d, &mut h, round(PrimitiveKind::Torus { major: "20".into(), minor: "5".into() }, BodyOp::NewBody, vec![])), 0);
+    add(&mut d, &mut h, round(PrimitiveKind::Sphere { radius: "10".into() }, BodyOp::Join, vec![b]));
+    let was = solid(&eng.recompute(&d), b);
+    let (s, e) = run(&mut eng, &d, FeatureKind::SilhouetteSplit { body: b, along: AxisRef::Origin(OriginAxis::Z), faces_only: true });
+    assert!(e.is_empty(), "{e}");
+    let now = solid(&s, b);
+    assert!(s.body(b).unwrap().problems.is_empty() && s.body(b).unwrap().face_names.len() == 4, "{:?}", s.body(b).unwrap().face_names);
+    assert!((now.volume - was.volume).abs() < 1e-6 * was.volume && (now.area - was.area).abs() < 1e-6 * was.area);
+    // designs saved before there was a choice still open
+    let old: FeatureKind = serde_json::from_str(r#"{"SplitFace":{"faces":[],"sketch":7}}"#).unwrap();
+    assert_eq!(old, FeatureKind::SplitFace { faces: vec![], sketch: Some(FeatureId(7)), curves: vec![], way: CurveWay::Normal, by: None });
 }

@@ -1447,10 +1447,12 @@ impl App {
                 Some(b) => self.open_dialog(FeatureKind::SilhouetteSplit { body: *b, along: AxisRef::Origin(OriginAxis::Z), faces_only: false }, Field::Body),
                 None => self.wait_for(t, "the body to split"),
             },
-            "splitface" => match self.last_sketch() {
-                Some(sk) => self.open_dialog(FeatureKind::SplitFace { faces: self.sel_faces(), sketch: sk, curves: vec![] }, Field::Faces),
-                None => self.error("Split Face needs a sketch with the splitting curves (drawn over the faces)."),
-            },
+            "splitface" => {
+                // a sketch if there is one, else a plane
+                let sketch = self.last_sketch();
+                let by = sketch.is_none().then_some(FaceCutter::Plane(PlaneRef::Origin(OriginPlane::XY)));
+                self.open_dialog(FeatureKind::SplitFace { faces: self.sel_faces(), sketch, curves: vec![], way: CurveWay::Normal, by }, Field::Faces)
+            }
             "split" => match self.sel_bodies().first() {
                 Some(b) => {
                     // a second body picked first is what cuts
@@ -2311,6 +2313,7 @@ impl App {
             }
             (
                 FeatureKind::SilhouetteSplit { along: axis, .. }
+                | FeatureKind::SplitFace { way: CurveWay::Along(axis), .. }
                 | FeatureKind::ConstructionAxis { def: AxisDef::Along(axis) }
                 | FeatureKind::ConstructionPlaneBy { def: PlaneDef::AtAngle { axis, .. } },
                 Field::AxisEdge,
@@ -2493,12 +2496,12 @@ impl App {
                     }
                 }
             }
-            (FeatureKind::Split { tool: Some(SplitTool::Face(f)), .. }, Field::Tools) => {
+            (FeatureKind::SplitFace { by: Some(FaceCutter::Face { face: f, .. }), .. } | FeatureKind::Split { tool: Some(SplitTool::Face(f)), .. }, Field::Tools) => {
                 if let Some(Sel::Face { body, name, hint }) = sel {
                     *f = FaceRef { body, name, hint: Some(hint) };
                 }
             }
-            (FeatureKind::Split { tool: Some(SplitTool::Body(body)), .. } | FeatureKind::Trim { tool: TrimTool::Body(body), .. }, Field::Tools) => {
+            (FeatureKind::SplitFace { by: Some(FaceCutter::Body(body)), .. } | FeatureKind::Split { tool: Some(SplitTool::Body(body)), .. } | FeatureKind::Trim { tool: TrimTool::Body(body), .. }, Field::Tools) => {
                 if let Some(b) = body_of(&sel) {
                     *body = b;
                 }
@@ -2537,7 +2540,7 @@ impl App {
                     *body = b;
                 }
             }
-            (FeatureKind::Draft { plane, .. } | FeatureKind::Split { plane, .. } | FeatureKind::Text { plane, .. } | FeatureKind::MeshEdit { op: MeshOp::PlaneCut { plane, .. }, .. }, Field::PlaneFace) => {
+            (FeatureKind::SplitFace { by: Some(FaceCutter::Plane(plane)), .. } | FeatureKind::Draft { plane, .. } | FeatureKind::Split { plane, .. } | FeatureKind::Text { plane, .. } | FeatureKind::MeshEdit { op: MeshOp::PlaneCut { plane, .. }, .. }, Field::PlaneFace) => {
                 if let Some(Sel::Face { body, name, hint }) = sel {
                     *plane = PlaneRef::Face(FaceRef { body, name, hint: Some(hint) });
                 }
@@ -4931,11 +4934,69 @@ impl App {
                         }
                         ui.label(RichText::new(if *slide { "The moving body slides so the two points meet." } else { "The moving body turns so the two line up, and slides so their middles meet." }).small().weak());
                     }
-                    FeatureKind::SplitFace { faces, sketch, .. } => {
+                    FeatureKind::SplitFace { faces, sketch, way, by, .. } => {
                         field_btn(ui, Field::Faces, format!("Faces to split: {}", faces.len()), &mut d);
-                        ui.label("Splitting sketch (all its curves):");
-                        changed |= sketch_combo(ui, sketch, &sketches);
-                        ui.label(RichText::new("The curves are carried onto the faces along the sketch's normal.").small().weak());
+                        ui.horizontal(|ui| {
+                            ui.label("Split with");
+                            let was = match by { None => 0, Some(FaceCutter::Plane(_)) => 1, Some(FaceCutter::Face { .. }) => 2, Some(FaceCutter::Body(_)) => 3 };
+                            for (i, l, tip) in [
+                                (0, "Sketch", "all the curves of a sketch"),
+                                (1, "Plane", "an origin plane, a construction plane or the plane of a flat face"),
+                                (2, "Face", "one face, where it crosses them"),
+                                (3, "Body", "a surface or another solid, where it crosses them"),
+                            ] {
+                                let r = ui.selectable_label(was == i, l).on_hover_text(tip);
+                                split_marks.push((format!("splitface-{}", l.to_lowercase()), r.rect));
+                                if r.clicked() && was != i {
+                                    changed = true;
+                                    let none = BodyId(FeatureId(0), 0);
+                                    (*by, d.field) = match i {
+                                        0 => (None, Field::Faces),
+                                        1 => (Some(FaceCutter::Plane(PlaneRef::Origin(OriginPlane::XY))), Field::PlaneFace),
+                                        2 => (Some(FaceCutter::Face { face: FaceRef { body: none, name: String::new(), hint: None }, extend: false }), Field::Tools),
+                                        _ => (Some(FaceCutter::Body(none)), Field::Tools),
+                                    };
+                                }
+                            }
+                        });
+                        match by {
+                            None => {
+                                let mut id = sketch.unwrap_or(FeatureId(0));
+                                if sketch_combo(ui, &mut id, &sketches) {
+                                    *sketch = Some(id);
+                                    changed = true;
+                                }
+                                ui.label("Curves go onto the faces");
+                                ui.horizontal(|ui| {
+                                    for (l, w, tip) in [
+                                        ("Square", CurveWay::Normal, "square to the sketch"),
+                                        ("Along", CurveWay::Along(AxisRef::Origin(OriginAxis::Z)), "along an axis or an edge"),
+                                        ("Closest", CurveWay::Closest, "each point to the nearest one on the face"),
+                                    ] {
+                                        let on = std::mem::discriminant(way) == std::mem::discriminant(&w);
+                                        let r = ui.selectable_label(on, l).on_hover_text(tip);
+                                        split_marks.push((format!("way-{}", l.to_lowercase()), r.rect));
+                                        if r.clicked() && !on {
+                                            *way = w;
+                                            changed = true;
+                                        }
+                                    }
+                                });
+                                if let CurveWay::Along(a) = way {
+                                    changed |= axis_ui(ui, a, &mut d.field, Field::AxisEdge);
+                                }
+                            }
+                            Some(FaceCutter::Plane(p)) => changed |= plane_ui(ui, p, &mut d.field),
+                            Some(FaceCutter::Body(b)) if b.0.0 == 0 => field_btn(ui, Field::Tools, "Click the surface or solid to split with".into(), &mut d),
+                            Some(FaceCutter::Body(b)) => field_btn(ui, Field::Tools, format!("Splitting body: {}", body_label(b)), &mut d),
+                            Some(FaceCutter::Face { face, extend }) => {
+                                let l = if face.name.is_empty() { "Click the face to split with".into() } else { format!("Splitting face: {}", face.name) };
+                                field_btn(ui, Field::Tools, l, &mut d);
+                                let r = ui.checkbox(extend, "Extend past its edges").on_hover_text("for a flat face");
+                                split_marks.push(("splitface-extend".into(), r.rect));
+                                changed |= r.changed();
+                            }
+                        }
                     }
                     FeatureKind::Draft { faces, plane, angle, flip } => {
                         field_btn(ui, Field::Faces, format!("Faces: {}", faces.len()), &mut d);
@@ -6146,6 +6207,9 @@ impl App {
                             | FeatureKind::FeatureMirror { plane, .. }
                             | FeatureKind::ConstructionPlane { base: plane, .. }
                             | FeatureKind::SurfacePrimitive { plane, .. }
+                            | FeatureKind::Split { plane, tool: None, .. }
+                            | FeatureKind::SplitFace { by: Some(FaceCutter::Plane(plane)), .. }
+                            | FeatureKind::Draft { plane, .. }
                             | FeatureKind::Primitive { plane, .. } => {
                                 *plane = PlaneRef::Origin(p);
                                 self.want += 1;
