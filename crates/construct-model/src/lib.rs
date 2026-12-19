@@ -180,6 +180,14 @@ pub struct AsmConstraint {
 
 /// What a Trim cuts with.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum SplitTool {
+    /// A surface right across the body, or a solid.
+    Body(BodyId),
+    /// One face of another body. Flat and closed round faces go on past their edges.
+    Face(FaceRef),
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum TrimTool {
     /// Removes the part on the plane's normal side.
     Plane(PlaneRef),
@@ -785,10 +793,14 @@ pub enum FeatureKind {
         #[serde(default)]
         remove_tools: bool,
     },
-    /// Splits a body in two with a plane; the piece on the plane's normal side keeps the id.
+    /// Splits a body in two; the piece on the normal side of what cuts it keeps the id (cut by
+    /// a solid: the piece outside it).
     Split {
         body: BodyId,
         plane: PlaneRef,
+        /// Cuts with a body or a face instead of the plane.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tool: Option<SplitTool>,
     },
     /// A surface (sheet body) swept from sketch curves along the sketch normal.
     SurfaceExtrude {
@@ -1446,9 +1458,13 @@ impl FeatureKind {
                 d.insert(face.body.0);
             }
             FeatureKind::PressPull { faces, .. } | FeatureKind::DeleteFace { faces } => d.extend(faces.iter().map(|f| f.body.0)),
-            FeatureKind::Split { body, plane: p } => {
+            FeatureKind::Split { body, plane: p, tool } => {
                 d.insert(body.0);
-                plane(p, &mut d);
+                match tool {
+                    None => plane(p, &mut d),
+                    Some(SplitTool::Body(b)) => drop(d.insert(b.0)),
+                    Some(SplitTool::Face(f)) => drop(d.insert(f.body.0)),
+                }
             }
             FeatureKind::BoundaryFill { tools, planes, targets, .. } => {
                 d.extend(tools.iter().chain(targets).map(|b| b.0));

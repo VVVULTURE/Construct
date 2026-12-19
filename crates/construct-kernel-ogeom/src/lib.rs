@@ -129,6 +129,23 @@ impl OgeomSession {
         Ok(lin)
     }
 
+    /// `s` within `tool` and outside it; none when either is empty or is bounded by a face the
+    /// tool only has to close it (`walls`).
+    fn halves(&mut self, s: &Shape, tool: &Shape, faces: &[(Shape, u32)], edges: &[(Shape, u32)], walls: &[u32]) -> KResult<Option<[OpOut; 2]>> {
+        let mut got = Vec::new();
+        for common in [true, false] {
+            let op = if common { ogeom::boolean::common } else { ogeom::boolean::cut };
+            let built = op(&mut self.model, s, tool, T).map_err(err)?;
+            let out = self.finish(built, faces, edges)?;
+            let wall = |p: &Parent| matches!(p, Parent::Face(h) if walls.contains(h));
+            if out.lineage.faces.is_empty() || out.lineage.faces.iter().any(|(_, ps)| ps.iter().any(wall)) {
+                return Ok(None);
+            }
+            got.push(out);
+        }
+        Ok(<[OpOut; 2]>::try_from(got).ok())
+    }
+
     fn finish(
         &mut self,
         built: Built,
@@ -1556,6 +1573,121 @@ impl KernelSession for OgeomSession {
         }
         let built = Built { shape: cur, history: hist.unwrap_or_default() };
         self.finish(built, &fs, &es)
+    }
+
+    fn split_by_faces(&mut self, body: BodyH, faces: &[FaceH]) -> KResult<[OpOut; 2]> {
+        let (s, fs, es) = self.body_faces_edges(body)?;
+        let mut sheet = Vec::new();
+        for h in faces {
+            // placements written into the geometry: an extruded sheet's top corners are its
+            // bottom ones moved, and the sweep below would take the two for one
+            let f = self.shape(*h)?.clone();
+            sheet.push((ogeom::algo::baked_where_placed(&mut self.model, &f, T).map_err(err)?.shape, *h));
+        }
+        let (mut lo, mut hi) = self.bounds(body)?;
+        let (mut tris, mut mean, mut each) = (Vec::new(), DVec3::ZERO, Vec::new());
+        for (f, _) in &sheet {
+            let m = ogeom::mesh::triangulate(&self.model, f, Deflection::default(), T).map_err(err)?;
+            let before = mean;
+            for t in &m.triangles {
+                let [a, b, c] = t.map(|i| g(m.positions[i as usize]));
+                for p in [a, b, c] {
+                    lo = lo.min(p);
+                    hi = hi.max(p);
+                }
+                let n = (b - a).cross(c - a);
+                if n.length() > 1e-12 {
+                    mean += n;
+                    tris.push(n.normalize());
+                }
+            }
+            each.push((mean - before).normalize_or_zero());
+        }
+        // Where every line along a direction crosses the surface once, the surface swept along
+        // it bounds everything on one side. The sides of the sweep must miss the body, which
+        // one direction may manage and another not: straight back and forth, then tilted
+        // towards each face.
+        let out = mean.normalize_or_zero();
+        let mut ways = vec![out];
+        if each.len() > 1 {
+            ways.extend(each.iter().take(6).map(|n| (out + *n).normalize_or_zero()));
+        }
+        ways.retain(|w| !tris.is_empty() && tris.iter().all(|n| n.dot(*w) > 0.02));
+        if ways.is_empty() {
+            let [(f, h)] = sheet.as_slice() else {
+                return Err(KernelError::Unsupported("splitting by a surface that folds back on itself".into()));
+            };
+            let info = face_info_of(&self.model, f)?;
+            let all = ogeom::topo::explore(&self.model, f, ogeom::topo::Filter::OfType(ShapeType::Edge)).map_err(err)?.len();
+            let closed = all > explore_unique(&self.model, f, ShapeType::Edge).map_err(err)?.len();
+            let axis = match info.kind {
+                SurfaceKind::Cylinder | SurfaceKind::Sphere | SurfaceKind::Cone if closed => info.axis,
+                _ => None,
+            };
+            let Some((o, d, _)) = axis else {
+                return Err(KernelError::Unsupported("splitting by a surface that folds back on itself".into()));
+            };
+            // a point inside the round: on its axis, level with its middle
+            let d = d.normalize();
+            let at = if info.kind == SurfaceKind::Sphere { o } else { o + d * (info.centroid - o).dot(d) };
+            let tool = ogeom::algo::make_half_space(&mut self.model, f, p(at), T).map_err(err)?.shape;
+            let mut tags = fs.clone();
+            tags.push((f.clone(), *h));
+            let Some([within, outside]) = self.halves(&s, &tool, &tags, &es, &[])? else {
+                return Err(KernelError::Invalid("the surface does not cross the body".into()));
+            };
+            return Ok([outside, within]);
+        }
+        let mut failed = None;
+        for (way, sign) in ways.iter().flat_map(|w| [(*w, -1.0), (*w, 1.0)]) {
+            let mut walls = Vec::new();
+            let along = v3(way * sign * 2.0 * ((hi - lo).length() + 1.0));
+            let mut tool: Option<(Shape, Vec<(Shape, u32)>)> = None;
+            for (f, h) in &sheet {
+                let prism = ogeom::algo::make_prism(&mut self.model, f, along, T).map_err(err)?;
+                // what neither an edge nor the face itself generated is the near end
+                let mut made: Vec<SameKey> = prism.history.generated(f).iter().cloned().map(SameKey).collect();
+                for e in explore_unique(&self.model, f, ShapeType::Edge).map_err(err)? {
+                    made.extend(prism.history.generated(&e).iter().cloned().map(SameKey));
+                }
+                let mut tags = Vec::new();
+                for q in self.faces_of(&prism.shape)? {
+                    let tag = if made.contains(&SameKey(q.clone())) {
+                        let w = self.intern(&q);
+                        walls.push(w);
+                        w
+                    } else {
+                        *h
+                    };
+                    tags.push((q, tag));
+                }
+                tool = Some(match tool {
+                    None => (prism.shape, tags),
+                    Some((t, mut known)) => {
+                        let b = ogeom::boolean::fuse(&mut self.model, &t, &prism.shape, T).map_err(err)?;
+                        known.extend(tags);
+                        let lin = self.lineage(&b.shape, &b.history, &known, &[])?;
+                        let mut now = Vec::new();
+                        for (q, ps) in lin.faces {
+                            let q = self.shape(q)?.clone();
+                            now.extend(ps.iter().filter_map(|p| if let Parent::Face(h) = p { Some((q.clone(), *h)) } else { None }));
+                        }
+                        (b.shape, now)
+                    }
+                });
+            }
+            let (tool, mut tags) = tool.expect("there are faces");
+            tags.extend(fs.iter().cloned());
+            match self.halves(&s, &tool, &tags, &es, &walls) {
+                Ok(Some([swept, other])) => return Ok(if sign > 0.0 { [swept, other] } else { [other, swept] }),
+                Ok(None) => {}
+                Err(e) => failed = Some(e),
+            }
+        }
+        if let Some(e) = failed {
+            return Err(e);
+        }
+        Err(KernelError::Invalid("the surface does not cross the body, or stops inside it or too close to it: extend it past the body first".into()))
     }
 
     fn extend(&mut self, body: BodyH, edges: &[EdgeH], length: f64, natural: bool) -> KResult<OpOut> {

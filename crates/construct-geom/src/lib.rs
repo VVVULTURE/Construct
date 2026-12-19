@@ -532,6 +532,12 @@ pub trait KernelSession: Send {
     fn split_faces(&mut self, _body: BodyH, _faces: &[FaceH], _plane: &Frame3, _chains: &[Vec<PSeg>]) -> KResult<OpOut> {
         Err(KernelError::Unsupported("split face".into()))
     }
+    /// A solid cut in two by surfaces: the part on the side their normals point to, then the
+    /// rest. The surfaces (faces of one body, all of a sheet's or one face of a solid) must
+    /// cross the whole solid; a round face closed on itself goes on past its ends.
+    fn split_by_faces(&mut self, _body: BodyH, _faces: &[FaceH]) -> KResult<[OpOut; 2]> {
+        Err(KernelError::Unsupported("splitting by a surface".into()))
+    }
     /// A sheet's faces grown past the given free (boundary) edges by `length`, along the
     /// surface: `natural` continues each surface as itself (a cylinder stays a cylinder);
     /// otherwise it runs on straight along its tangent (G1 at the old edge).

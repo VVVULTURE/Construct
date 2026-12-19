@@ -1981,9 +1981,52 @@ impl Engine {
             FeatureKind::BoundaryFill { tools, planes, cells, op, targets, remove_tools } => {
                 self.boundary_fill(st, fid, tools, planes, cells, *op, targets, *remove_tools, status)?;
             }
-            FeatureKind::Split { body, plane } => {
+            FeatureKind::Split { body, plane, tool } => {
                 let b = st.bodies.get(body).ok_or_else(|| format!("body {body} is not available"))?.clone();
-                let fr = self.plane_frame(plane, st, status)?.normalized();
+                if self.kernel.is_sheet(b.h) {
+                    return Err(format!("body {body} is a surface; Trim cuts surfaces"));
+                }
+                let mut plane = plane.clone();
+                let by = match tool {
+                    None => None,
+                    Some(SplitTool::Body(t)) if t == body => return Err("pick another body to split with".into()),
+                    Some(SplitTool::Body(t)) => Some((st.bodies.get(t).ok_or_else(|| format!("body {t} is not available"))?.clone(), None)),
+                    Some(SplitTool::Face(f)) => {
+                        let h = self.face(st, f, status)?;
+                        if self.kernel.face_info(h).map_err(ke)?.kind == SurfaceKind::Plane {
+                            plane = PlaneRef::Face(f.clone());
+                            None
+                        } else {
+                            Some((st.bodies[&f.body].clone(), Some(h)))
+                        }
+                    }
+                };
+                if let Some((t, face)) = by {
+                    let outs = if face.is_none() && !self.kernel.is_sheet(t.h) {
+                        let cut = |k: &mut Self, op| match k.kernel.boolean(b.h, t.h, op) {
+                            Err(KernelError::Failed(m)) if m.contains("empty") => Err("the bodies do not cross".to_string()),
+                            r => r.map_err(ke),
+                        };
+                        let outside = cut(self, BoolOp::Subtract)?;
+                        [outside, cut(self, BoolOp::Intersect)?]
+                    } else {
+                        let faces = match face {
+                            Some(f) => vec![f],
+                            None => self.kernel.faces(t.h).map_err(ke)?,
+                        };
+                        self.kernel.split_by_faces(b.h, &faces).map_err(ke)?
+                    };
+                    let mut pieces = Vec::new();
+                    for out in outs {
+                        let names = self.name(fid, &out, vec![&b.names, &t.names])?;
+                        pieces.push(BodyState { h: out.body, names });
+                    }
+                    let id = Self::new_body_id(st, fid);
+                    st.bodies.insert(id, pieces.pop().unwrap());
+                    st.bodies.insert(*body, pieces.pop().unwrap());
+                    return Ok(());
+                }
+                let fr = self.plane_frame(&plane, st, status)?.normalized();
                 let (lo, hi) = self.kernel.bounds(b.h).map_err(ke)?;
                 let size = 4.0 * ((hi - lo).length() + (fr.origin - (lo + hi) / 2.0).length()) + 1.0;
                 let centre = fr.origin + fr.x * ((lo + hi) / 2.0 - fr.origin).dot(fr.x) + fr.y * ((lo + hi) / 2.0 - fr.origin).dot(fr.y);

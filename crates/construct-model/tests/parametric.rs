@@ -891,7 +891,7 @@ fn taper_draft_presspull_deleteface_split_scale() {
     let v2 = v1 * 25.0 / 20.0; // the drafted profile extended 5 in y
     assert!((solid(&sc, body).volume - v2).abs() < 1e-6, "{}", solid(&sc, body).volume);
     let pl = add(&mut doc, &mut h, FeatureKind::ConstructionPlane { base: PlaneRef::Origin(OriginPlane::XY), offset: "5".into() });
-    let sp = add(&mut doc, &mut h, FeatureKind::Split { body, plane: PlaneRef::Construction(pl) });
+    let sp = add(&mut doc, &mut h, FeatureKind::Split { body, plane: PlaneRef::Construction(pl), tool: None });
     let sc = eng.recompute(&doc);
     assert_eq!(sc.errors(), 0, "{:?}", sc.status);
     let (up, low) = (solid(&sc, body).volume, solid(&sc, BodyId(sp, 0)).volume);
@@ -1797,6 +1797,93 @@ fn bend_a_flat_sheet_and_unfold_it_back() {
     }
     h.apply(&mut doc, &Command::EditFeature { id: fb, kind: long }).unwrap();
     assert!(eng.recompute(&doc).errors() > 0);
+}
+
+/// A 20 mm cube at the origin cut by surfaces, a solid and faces of other bodies: each piece has
+/// the volume worked out by hand, and a surface that stops short is refused.
+#[test]
+fn split_body_by_surfaces_solids_and_faces() {
+    use construct_model::SplitTool;
+    let cube = || {
+        let (mut doc, mut h) = (Document::new("split"), History::new());
+        let b = add(&mut doc, &mut h, bx("20", "20", "20", ["0", "0", "0"]));
+        (doc, h, BodyId(b, 0))
+    };
+    let plane = PlaneRef::Origin(OriginPlane::XY);
+    let wall = |doc: &mut Document, h: &mut History, pts: &[(f64, f64)]| {
+        let mut s = Sketch2d::default();
+        let ids: Vec<u32> = pts.iter().map(|p| s.add_point(p.0, p.1)).collect();
+        for w in ids.windows(2) {
+            s.add_line(w[0], w[1]);
+        }
+        let sk = sketch_on(doc, h, PlaneRef::Origin(OriginPlane::XY), s);
+        add(doc, h, FeatureKind::SurfaceExtrude { sketch: sk, curves: vec![], distance: "60".into(), symmetric: true })
+    };
+    let split = |doc: &mut Document, h: &mut History, body, tool| BodyId(add(doc, h, FeatureKind::Split { body, plane: plane.clone(), tool: Some(tool) }), 0);
+    let both = |sc: &construct_model::engine::Scene, a, b| {
+        assert_eq!(sc.errors(), 0, "{:?}", sc.status);
+        let mut v = [volume(sc, a), volume(sc, b)];
+        v.sort_by(f64::total_cmp);
+        v
+    };
+    // a bent wall of two flat faces: an L cut takes a 8 x 5 corner, 20 deep
+    let (mut doc, mut h, body) = cube();
+    let w = wall(&mut doc, &mut h, &[(-10.0, 5.0), (8.0, 5.0), (8.0, -10.0)]);
+    let rest = split(&mut doc, &mut h, body, SplitTool::Body(BodyId(w, 0)));
+    let sc = engine().recompute(&doc);
+    let v = both(&sc, body, rest);
+    assert!((v[0] - 800.0).abs() < 1e-6 && (v[1] - 7200.0).abs() < 1e-6, "{v:?}");
+    assert!(sc.body(BodyId(w, 0)).is_some(), "the tool stays");
+
+    // a wall ending inside the cube does not divide it, one beside it does not meet it
+    for pts in [[(-10.0, 5.0), (12.0, 5.0)], [(-10.0, 25.0), (30.0, 25.0)]] {
+        let (mut doc, mut h, body) = cube();
+        let w = wall(&mut doc, &mut h, &pts);
+        split(&mut doc, &mut h, body, SplitTool::Body(BodyId(w, 0)));
+        let sc = engine().recompute(&doc);
+        assert!(sc.errors() == 1 && format!("{:?}", sc.status).contains("does not cross the body, or stops inside it"), "{:?}", sc.status);
+        assert!((volume(&sc, body) - 8000.0).abs() < 1e-9);
+    }
+
+    // a round pin: by the whole solid, and by its round face, which goes on past the pin's end
+    for (tool, want) in [(None, 250.0 * PI), (Some(":side"), 500.0 * PI)] {
+        let (mut doc, mut h, body) = cube();
+        let pin = add(&mut doc, &mut h, FeatureKind::Primitive { kind: PrimitiveKind::Cylinder { radius: "5".into(), height: "10".into() }, plane: plane.clone(), origin: ["10".into(), "10".into(), "0".into()], op: BodyOp::NewBody, targets: vec![] });
+        let sc = engine().recompute(&doc);
+        let pb = sc.body(BodyId(pin, 0)).unwrap();
+        let tool = match tool {
+            None => SplitTool::Body(BodyId(pin, 0)),
+            Some(_) => {
+                let round = (0..pb.face_names.len()).find(|&f| pb.mesh.tri_face.iter().zip(pb.mesh.indices.chunks_exact(3)).any(|(q, t)| *q as usize == f && { let z = |i: usize| pb.mesh.positions[t[i] as usize][2]; (z(0) - z(1)).abs().max((z(0) - z(2)).abs()) > 1.0 })).unwrap();
+                SplitTool::Face(FaceRef { body: BodyId(pin, 0), name: pb.face_names[round].clone(), hint: None })
+            }
+        };
+        let core = split(&mut doc, &mut h, body, tool);
+        let sc = engine().recompute(&doc);
+        let v = both(&sc, body, core);
+        assert!((v[0] - want).abs() < 1e-6 && (v[0] + v[1] - 8000.0).abs() < 1e-6, "{v:?} {want}");
+    }
+
+    // an arc wall across the cube, and a flat face of another body, which counts as its plane
+    let (mut doc, mut h, body) = cube();
+    let mut s = Sketch2d::default();
+    let a = 2.0f64.atan();
+    s.add_arc([10.0, -30.0], 1125f64.sqrt(), a, PI - a);
+    let sk = sketch_on(&mut doc, &mut h, PlaneRef::Origin(OriginPlane::XY), s);
+    let w = add(&mut doc, &mut h, FeatureKind::SurfaceExtrude { sketch: sk, curves: vec![], distance: "60".into(), symmetric: true });
+    let low = split(&mut doc, &mut h, body, SplitTool::Body(BodyId(w, 0)));
+    let sc = engine().recompute(&doc);
+    let v = both(&sc, body, low);
+    // under the circle of radius sqrt(15^2 + 30^2) about (10, -30), over y = 0, for x in 0..20
+    let r2 = 1125.0f64;
+    let under = 2.0 * 0.5 * (10.0 * (r2 - 100.0).sqrt() + r2 * (10.0 / r2.sqrt()).asin()) - 30.0 * 20.0;
+    assert!((v[0] - 20.0 * under).abs() < 1e-6 && (v[0] + v[1] - 8000.0).abs() < 1e-6, "{v:?} {}", 20.0 * under);
+
+    let (mut doc, mut h, body) = cube();
+    let other = add(&mut doc, &mut h, bx("5", "5", "5", ["50", "50", "0"]));
+    let low = split(&mut doc, &mut h, body, SplitTool::Face(FaceRef { body: BodyId(other, 0), name: format!("{other}:+z"), hint: None }));
+    let v = both(&engine().recompute(&doc), body, low);
+    assert!((v[0] - 2000.0).abs() < 1e-6 && (v[1] - 6000.0).abs() < 1e-6, "{v:?}");
 }
 
 #[test]

@@ -1255,7 +1255,12 @@ impl App {
                 None => self.error("Split Face needs a sketch with the splitting curves (drawn over the faces)."),
             },
             "split" => match self.sel_bodies().first() {
-                Some(b) => self.open_dialog(FeatureKind::Split { body: *b, plane: PlaneRef::Origin(OriginPlane::XY) }, Field::PlaneFace),
+                Some(b) => {
+                    // a second body picked first is what cuts
+                    let tool = self.sel_bodies().get(1).map(|t| SplitTool::Body(*t));
+                    let f = if tool.is_some() { Field::Tools } else { Field::PlaneFace };
+                    self.open_dialog(FeatureKind::Split { body: *b, plane: PlaneRef::Origin(OriginPlane::XY), tool }, f)
+                }
                 None => self.wait_for(t, "the body to split"),
             },
             "scale" => self.open_dialog(
@@ -2138,7 +2143,12 @@ impl App {
                     }
                 }
             }
-            (FeatureKind::Trim { tool: TrimTool::Body(body), .. }, Field::Tools) => {
+            (FeatureKind::Split { tool: Some(SplitTool::Face(f)), .. }, Field::Tools) => {
+                if let Some(Sel::Face { body, name, hint }) = sel {
+                    *f = FaceRef { body, name, hint: Some(hint) };
+                }
+            }
+            (FeatureKind::Split { tool: Some(SplitTool::Body(body)), .. } | FeatureKind::Trim { tool: TrimTool::Body(body), .. }, Field::Tools) => {
                 if let Some(b) = body_of(&sel) {
                     *body = b;
                 }
@@ -3864,6 +3874,7 @@ impl App {
         }
         CONSTRUCTION.with(|c| *c.borrow_mut() = (planes, axes));
         let mut ok = false;
+        let mut split_marks: Vec<(String, egui::Rect)> = Vec::new();
         let mut cancel = false;
         let mut changed = false;
         let scene = self.scene.clone();
@@ -4486,9 +4497,35 @@ impl App {
                             field_btn(ui, Field::Targets, "Bodies (default: automatic)".into(), &mut d);
                         }
                     }
-                    FeatureKind::Split { body, plane } => {
+                    FeatureKind::Split { body, plane, tool } => {
                         field_btn(ui, Field::Body, format!("Body: {}", body_label(body)), &mut d);
-                        changed |= plane_ui(ui, plane, &mut d.field);
+                        ui.horizontal(|ui| {
+                            ui.label("Split with");
+                            let was = match tool { None => 0, Some(SplitTool::Body(_)) => 1, Some(SplitTool::Face(_)) => 2 };
+                            for (i, l, tip) in [
+                                (0, "Plane", "an origin plane, a construction plane or a flat face"),
+                                (1, "Body", "a surface right across the body, or another solid"),
+                                (2, "Face", "one face of another body; flat and closed round faces go on past their edges"),
+                            ] {
+                                let r = ui.selectable_label(was == i, l).on_hover_text(tip);
+                                split_marks.push((format!("split-{}", l.to_lowercase()), r.rect));
+                                if r.clicked() && was != i {
+                                    changed = true;
+                                    (*tool, d.field) = match i {
+                                        0 => (None, Field::PlaneFace),
+                                        1 => (Some(SplitTool::Body(BodyId(FeatureId(0), 0))), Field::Tools),
+                                        _ => (Some(SplitTool::Face(FaceRef { body: BodyId(FeatureId(0), 0), name: String::new(), hint: None })), Field::Tools),
+                                    };
+                                }
+                            }
+                        });
+                        match tool {
+                            None => changed |= plane_ui(ui, plane, &mut d.field),
+                            Some(SplitTool::Body(b)) if b.0.0 == 0 => field_btn(ui, Field::Tools, "Click the surface or solid to split with".into(), &mut d),
+                            Some(SplitTool::Body(b)) => field_btn(ui, Field::Tools, format!("Splitting body: {}", body_label(b)), &mut d),
+                            Some(SplitTool::Face(f)) if f.name.is_empty() => field_btn(ui, Field::Tools, "Click the face to split with".into(), &mut d),
+                            Some(SplitTool::Face(f)) => field_btn(ui, Field::Tools, format!("Splitting face: {}", f.name), &mut d),
+                        }
                     }
                     FeatureKind::Scale { bodies, factor, point, xyz } => {
                         field_btn(ui, Field::Bodies, format!("Bodies: {}", bodies.len()), &mut d);
@@ -4906,6 +4943,7 @@ impl App {
             }
             return;
         }
+        self.mark_handles(split_marks);
         self.dialog = Some(d);
         if ok {
             self.commit_dialog();

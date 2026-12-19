@@ -37,7 +37,8 @@ FEATURE_STATUS honest; work at low priority (the user may be gaming).
 - [x] DW-04 drawing templates and standards
 - [x] SM-01 sheet metal rules
 - [x] AM-03 saved print profiles and filaments
-- [ ] SO-17 split a body by a surface or a curved face
+- [x] SO-17 split a body by a surface, a solid or a curved face
+- [ ] DW-02 chain, baseline and ordinate dimensions
 - [x] Inspector and Measure: exact sizes from the kernel, distance and angle between two picks
 - [x] A full round rim is two halves in the kernel: highlight and pick it as one
 - [x] SI-13 result points, comparing runs, reports (left: animation, a picture in the report)
