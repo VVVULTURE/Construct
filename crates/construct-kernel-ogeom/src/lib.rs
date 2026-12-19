@@ -93,6 +93,48 @@ impl OgeomSession {
         explore_unique(&self.model, s, ShapeType::Edge).map_err(err)
     }
 
+    /// The edges where a face closes on itself, as a cylinder's does, with that face: the
+    /// surface goes smoothly on across them, and nothing is there to see.
+    fn seams_of(&self, s: &Shape) -> KResult<HashMap<SameKey, Shape>> {
+        let mut out = HashMap::new();
+        for f in self.faces_of(s)? {
+            let mut once = std::collections::HashSet::new();
+            for e in ogeom::topo::explore(&self.model, &f, ogeom::topo::Filter::OfType(ShapeType::Edge)).map_err(err)? {
+                if !once.insert(SameKey(e.clone())) {
+                    out.insert(SameKey(e), f.clone());
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    /// The lines of a drawing without the seams, but for one that is the outline of its face
+    /// in this view: the projection draws no other line there.
+    fn view_curves(&self, s: &Shape, d: &ogeom::hlr::Drawing, toward_eye: DVec3) -> KResult<Vec<ViewCurve>> {
+        let fine = Deflection { chord: 0.02, angular: 0.1, ..Deflection::default() };
+        let eye = toward_eye.normalize();
+        let mut drop = std::collections::HashSet::new();
+        for (e, f) in self.seams_of(s)? {
+            let line = ogeom::mesh::polyline_of_edge(&self.model, &e.0, fine, T).map_err(err)?;
+            let m = ogeom::mesh::triangulate(&self.model, &f, fine, T).map_err(err)?;
+            if m.normals.len() != m.positions.len() || line.is_empty() {
+                continue;
+            }
+            // as the facets turn away in steps of up to 0.1, the outline is within half a step
+            let edge_on = line.iter().filter(|q| {
+                let near = (0..m.positions.len()).min_by(|a, b| g(m.positions[*a]).distance_squared(g(**q)).total_cmp(&g(m.positions[*b]).distance_squared(g(**q))));
+                near.is_some_and(|k| DVec3::new(m.normals[k].x, m.normals[k].y, m.normals[k].z).normalize_or_zero().dot(eye).abs() < 0.06)
+            });
+            if 2 * edge_on.count() < line.len() {
+                drop.insert(e);
+            }
+        }
+        Ok(d.curves()
+            .filter(|c| !matches!(&c.source, ogeom::hlr::Source::Edge(e) if drop.contains(&SameKey(e.clone()))))
+            .map(|c| ViewCurve { points: c.points.iter().map(|p| DVec2::new(p.x, p.y)).collect(), hidden: c.visibility == ogeom::hlr::Visibility::Hidden })
+            .collect())
+    }
+
     /// Lineage of `out` from input faces and edges through `hist`.
     fn lineage(
         &mut self,
@@ -1005,9 +1047,16 @@ impl KernelSession for OgeomSession {
         let face_handles: Vec<u32> = welded.faces.iter().map(|(f, _)| self.intern(f)).collect();
         mesh.faces = face_handles.clone();
         mesh.tri_face = welded.triangle_faces.clone();
+        let seams = self.seams_of(&s)?;
         for e in self.edges_of(&s)? {
             let eh = self.intern(&e);
-            if let Ok(pts) = ogeom::mesh::polyline_of_edge(&self.model, &e, defl, T) {
+            if seams.contains_key(&SameKey(e.clone())) {
+                continue;
+            }
+            // the pole of a ball is an edge without points
+            if let Ok(pts) = ogeom::mesh::polyline_of_edge(&self.model, &e, defl, T)
+                && !pts.is_empty()
+            {
                 mesh.edges.push((
                     eh,
                     pts.iter()
@@ -1776,7 +1825,7 @@ impl KernelSession for OgeomSession {
         };
         let view = ogeom::hlr::View::looking(v3(-toward_eye), v3(up), T).map_err(err)?;
         let d = ogeom::hlr::project(&self.model, &shape, &view, Deflection { chord: 0.02, angular: 0.1, ..Deflection::default() }, T).map_err(err)?;
-        Ok(view_curves(&d))
+        self.view_curves(&shape, &d, toward_eye)
     }
 
     fn section_bodies(&mut self, bodies: &[BodyH], plane: &Frame3) -> KResult<(Vec<Vec<Vec<DVec2>>>, Vec<ViewCurve>)> {
@@ -1810,7 +1859,7 @@ impl KernelSession for OgeomSession {
         let shape = if left.len() == 1 { left.remove(0) } else { ogeom::algo::make_compound(&mut self.model, &left).map_err(err)?.shape };
         let view = ogeom::hlr::View::looking(v3(-n), v3(fr.y), T).map_err(err)?;
         let d = ogeom::hlr::project(&self.model, &shape, &view, fine, T).map_err(err)?;
-        Ok((cuts, view_curves(&d)))
+        Ok((cuts, self.view_curves(&shape, &d, n)?))
     }
 
     fn mesh_to_brep(&mut self, positions: &[DVec3], triangles: &[[usize; 3]], merge: bool) -> KResult<OpOut> {
@@ -1919,15 +1968,6 @@ impl OgeomSession {
         }
         Ok(out)
     }
-}
-
-fn view_curves(d: &ogeom::hlr::Drawing) -> Vec<ViewCurve> {
-    d.curves()
-        .map(|c| ViewCurve {
-            points: c.points.iter().map(|p| DVec2::new(p.x, p.y)).collect(),
-            hidden: c.visibility == ogeom::hlr::Visibility::Hidden,
-        })
-        .collect()
 }
 
 /// Volume, area, centroid, box and inertia inside a closed, outward-wound triangle mesh.
@@ -2177,6 +2217,45 @@ mod tests {
             "{:?}",
             cut.lineage
         );
+    }
+
+    #[test]
+    fn the_seam_of_a_round_face_is_not_drawn() {
+        let mut k = OgeomSession::new();
+        let at = |x: f64, y: f64, z: f64| Frame3 { origin: DVec3::new(x, y, z), ..Frame3::WORLD };
+        let block = k.primitive(&Primitive::Box { dx: 60.0, dy: 40.0, dz: 20.0 }, &at(0.0, 0.0, 0.0)).unwrap();
+        let pin = k.primitive(&Primitive::Cylinder { r: 5.0, h: 20.0 }, &at(30.0, 20.0, 0.0)).unwrap();
+        let drilled = k.boolean(block.body, pin.body, BoolOp::Subtract).unwrap();
+        // the upright lines of a view: where, and whether hidden
+        let mut upright = |b: BodyH, eye: DVec3| {
+            let mut out: Vec<(i64, bool)> = Vec::new();
+            for c in k.project_view(&[b], eye, DVec3::Z).unwrap() {
+                if c.points.windows(2).all(|w| (w[0].x - w[1].x).abs() < 1e-6) && c.points[0].distance(c.points[c.points.len() - 1]) > 1.0 {
+                    out.push(((c.points[0].x * 1000.0).round() as i64, c.hidden));
+                }
+            }
+            out.sort();
+            out.dedup();
+            out
+        };
+        // each far corner lies behind a near one
+        // the seam is toward +x: in the middle seen from there, on the outline from the front
+        assert_eq!(upright(drilled.body, DVec3::X), [(0, false), (0, true), (15000, true), (25000, true), (40000, false), (40000, true)]);
+        assert_eq!(upright(drilled.body, -DVec3::Y), [(0, false), (0, true), (25000, true), (35000, true), (60000, false), (60000, true)]);
+        for eye in [DVec3::X, -DVec3::X, DVec3::Y, -DVec3::Y] {
+            let mid = if eye.x == 0.0 { -30.0 * eye.y } else { 20.0 * eye.x };
+            let want = [((mid - 5.0) * 1000.0, false), ((mid + 5.0) * 1000.0, false)].map(|x| (x.0 as i64, x.1));
+            assert_eq!(upright(pin.body, eye), want, "{eye}");
+        }
+        // a ball from above is its outline and no line from the middle
+        let ball = k.primitive(&Primitive::Sphere { r: 10.0 }, &at(0.0, 0.0, 0.0)).unwrap();
+        let c = k.project_view(&[ball.body], DVec3::Z, DVec3::Y).unwrap();
+        assert!(!c.is_empty() && c.iter().flat_map(|c| &c.points).all(|p| (p.length() - 10.0).abs() < 0.1), "{c:?}");
+        // on screen: the two rims of a pin, and nothing on a ball
+        let rims = |m: BodyMesh| m.edges.iter().filter(|e| e.1.iter().all(|p| p[2] == e.1[0][2])).count() == m.edges.len() && m.edges.len() >= 2;
+        assert!(rims(k.tessellate(pin.body, Quality::default()).unwrap()));
+        let left = k.tessellate(ball.body, Quality::default()).unwrap().edges;
+        assert!(left.is_empty(), "{left:?}");
     }
 
     #[test]
