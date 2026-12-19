@@ -8,7 +8,7 @@ Statuses are from a fixed list: Not started · Research required · Architecture
 * **Partially supported** means a useful subset works; the note says what is missing.
 * Nothing is **Validated against reference** yet: no comparison with Autodesk Fusion has been run (see MCP_CAPABILITIES.md).
 
-Last updated 2026-12-18, Construct 0.1.0.
+Last updated 2026-12-19, Construct 0.1.0.
 
 ## Summary
 
@@ -24,7 +24,7 @@ Last updated 2026-12-18, Construct 0.1.0.
 |---|---|---|---|---|---|
 | FND-01 | B-Rep topology and geometry core | 1 | Critical | **Tested** | ogeom 0.24.3 B-rep behind the `KernelSession` trait (construct-geom). Kernel tests + 12/12 bake-off cases with analytic answers. |
 | FND-02 | Boolean operations | 1 | Critical | **Tested** | Join/cut/intersect via ogeom; bake-off coplanar/tangent cases and engine tests (`cut_join_shell_and_rollback`, `chamfer_combine_…`). |
-| FND-03 | Tolerant modeling and healing | 1 | Critical | **Partially supported** | Mesh side only: weld + orientation repair in construct-mesh (tested). B-rep stitch/heal is not exposed yet. |
+| FND-03 | Tolerant modeling and healing | 1 | Critical | **Partially supported** | Mesh side only: weld + orientation repair in construct-mesh (tested). B-rep faces are sewn within a tolerance by Stitch (SF-06). No repair of damaged imported solids beyond that. |
 | FND-04 | Tessellation for display and export | 1 | Critical | **Tested** | Kernel tessellation with chord/angle tolerance; exported meshes are watertight and within 0.5 % volume (io roundtrip test). |
 | FND-05 | Units system | 1 | Critical | **Tested** | mm/cm/m/in/ft, angle and dimensional analysis in construct-params; document units; inch documents tested. |
 | FND-06 | Parameters and expressions | 1 | Critical | **Tested** | Named parameters, expressions with units and functions, cycle detection, CSV; used in every feature field. |
@@ -203,7 +203,7 @@ Last updated 2026-12-18, Construct 0.1.0.
 | CM-07 | Turning and turn-mill | 7 | Optional | **Partially supported** | Turning (2-axis lathe): turned envelope of the part about an axis, reach limited by the tool's maximum plunge angle, facing, roughing in depth-of-cut levels that leave exactly the allowance, a finishing pass along the profile, G7 diameter-mode G18 G-code (tested: stepped shaft profile/roughing/finish exact; groove reach = tan(plunge) limit; 90-degree grooving reaches the bottom). CLI 'construct turn'. No tool nose radius compensation, threading, boring/ID work, parting, or turn-mill. |
 | CM-08 | Cutting (waterjet, laser, plasma) | 5 | Optional | **Tested** | Profile cutting at half-kerf offset, holes before outlines, M3/M5 per contour with pierce dwell (tested: path radius, size and length). |
 | CM-09 | Toolpath simulation and collision checking | 5 | Advanced | **Partially supported** | Stock simulation on a top-down height grid: flat end mill and drills follow the toolpath; reports removed volume, gouges into the part (with a side tolerance for the planner's own accuracy) and material left. Tested: a pocket plan cuts nothing below the part even with no tolerance, and a pass dropped 1 mm is caught exactly. 'construct mill' prints it; app 'Simulate stock'. No holder/machine collision checking or animated playback. |
-| CM-10 | Post-processing and NC programs | 5 | Advanced | **Partially supported** | One generic metric post (G21/G90, M3/M5, G83, M30), GRBL/Fanuc style. No machine-specific post library. |
+| CM-10 | Post-processing and NC programs | 5 | Advanced | **Partially supported** | Milling G-code written as generic metric (G21/G90, M3/M5, G83, M30), GRBL 1.1 (pecks as plain moves), LinuxCNC or Fanuc-style. No posts of your own and none for particular machines. |
 | CM-11 | Setup sheets and machining time | 5 | Optional | **Tested** | Setup sheet for a milling job as a web page: a plan of the stock and the paths, stock size, where X0 Y0 Z0 is on the stock, the cutter and how far it must stick out, each step with passes, depth, speed, feed, length and minutes, the drilled holes, and what the stock simulation found (tested: values for a pocketed block worked out by hand, steps add up to the whole, names escaped). It warns when a hole is not the size of the cutter that drills it. Milling panel 'Setup sheet' and 'construct mill --sheet OUT.html' (both run). Times are cutting at the programmed feeds, without rapids or acceleration. No Excel sheet, and none for turning or 3D finishing. |
 | CM-12 | Probing, inspection, part alignment | 7 | Optional | **Not started** |  |
 | CM-13 | Nesting and fabrication | 7 | Optional | **Partially supported** | Nesting on one sheet: each part laid flat, silhouette rasterised per rotation and grown by half the gap, bottom-left fill largest first; cut G-code (kerf-offset outlines, holes first) and SVG preview. Tested: 9 rectangles packed with no overlap and the full gap, sizes that do not fit reported, a part that only fits turned is turned. CLI 'construct nest'. No true-shape interlocking beyond the raster, multiple sheets, or common-line cutting. |

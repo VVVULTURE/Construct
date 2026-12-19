@@ -63,6 +63,25 @@ FEATURE_STATUS honest; work at low priority (the user may be gaming).
   - [ ] buckling is slow (21 s for a 1,900-cell column, over a minute for a chunky 3,000-cell block): a faster solver
 - [x] **Studies hidden** outside the Simulation workspace
 
+## Requested 2026-12-19
+
+- [x] **Check every change the other AI made** ("Construct Updates", started from fbf5537), one by one.
+      21 source files, 2,190 lines once its reformatting is taken out; 272 tests passed in a copy, then
+      each change was tried on cases its tests left out.
+- [ ] **Bring in what is worth having**, each reworked and verified:
+  - [ ] configurations keep materials and appearances (its version could not take a colour off again)
+  - [ ] custom properties on bodies, as undoable commands, in the app, CLI and parts list
+        (its version merged identical parts with different properties and kept one set)
+  - [ ] thread data on holes (checked against the thread tables, in the app and on drawings)
+  - [ ] thin extrude (its version filled in holes, ignored the taper and left faces without names)
+  - Not used: nested components (crash when two name each other), face patterns (copies float off
+    curved faces), Heal (Stitch does it already), Align Edge/Point and drawing tolerances (done here, in
+    the app and tested), its status changes and reports.
+- [x] **Work package for the other AI** (folder "Other AI Work/Work Package 2026-12-19", not in git):
+      control-point splines and conics, faster buckling, gravity and sliding supports, support interfaces,
+      nesting on several sheets, gyroid lattice, user guide. Crates it has: sketch, fea, slice, mesh.
+- [ ] **Check the package's result the same way** when it comes back, then bring it in.
+
 ## Done earlier (2026-12-16/17), for reference
 
 - [x] GPU path-traced render: frame the view with the view cube, Start/Stop, Draft/Normal/Excellent/Infinite

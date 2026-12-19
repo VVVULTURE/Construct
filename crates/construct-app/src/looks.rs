@@ -300,7 +300,9 @@ mod tests {
         let mut rgb = [0.62, 0.123_456, 0.9];
         for _ in 0..3 {
             let mut out = None;
-            let _ = ctx.run_ui(egui::RawInput::default(), |ui| out = Some(colour_button(ui, &mut rgb).changed()));
+            let mut shown = ctx.run_ui(egui::RawInput::default(), |ui| out = Some(colour_button(ui, &mut rgb).changed()));
+            // nothing draws this, so its textures go nowhere
+            shown.textures_delta.clear();
             assert_eq!(out, Some(false));
         }
         assert_eq!(rgb, [0.62, 0.123_456, 0.9]);
