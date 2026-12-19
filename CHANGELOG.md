@@ -13,6 +13,7 @@ Every push to `main` publishes a GitHub Release, versioned `<crate version>.<bui
 * Loft (ruled or smooth), Sweep along a chain of sketch lines and arcs, Coil, and modelled metric Thread.
 * Each of these has a toolbar button and an edit dialog, and tests that check exact volumes.
 
+* Corner Closure, in the Sheet Metal workspace: two flanges run on until they meet at the corner, with a gap or an overlap, and a relief for the bends if wanted.
 * Convert to Sheet Metal: finds the thickness of a solid and whether it can be laid flat, and gives the design a rule for it.
 * Fixed: Unfold left out steps and other parts that are not plain sheet without saying so; it warns now.
 * Join by Bend, in the Sheet Metal workspace: two flat sheets become one, with a bend where their planes meet.

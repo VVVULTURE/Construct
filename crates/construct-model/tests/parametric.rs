@@ -4799,3 +4799,117 @@ fn a_solid_is_checked_as_a_sheet() {
     let o = r.with_thickness(Some(1.5), 1.6);
     assert_eq!((o.name.as_str(), o.thickness.as_str(), &o.bend_radius), ("Steel 1.5 mm (1.6 mm thick)", "1.6 mm", &r.bend_radius));
 }
+
+/// The corner between two flanges closed, against worked-out volumes.
+#[test]
+fn corner_closure_runs_flanges_together() {
+    use std::f64::consts::{FRAC_PI_2, FRAC_PI_4};
+    let mut eng = engine();
+    let quarter = FRAC_PI_4 * (16.0 - 4.0);
+    // a sheet with an outline, 2 thick, and whole flanges on two sides of one corner
+    let tray = |eng: &mut Engine, pts: &[[f64; 2]], angle: &str| {
+        let mut s = Sketch2d::default();
+        let ids: Vec<_> = pts.iter().map(|p| s.add_point(p[0], p[1])).collect();
+        for i in 0..ids.len() {
+            s.add_line(ids[i], ids[(i + 1) % ids.len()]);
+        }
+        let mut doc = Document::new("tray");
+        let mut h = History::new();
+        let sk = sketch_on(&mut doc, &mut h, PlaneRef::Origin(OriginPlane::XY), s);
+        let body = BodyId(add(&mut doc, &mut h, FeatureKind::Extrude { sketch: sk, profiles: vec![], extent: Extent::Distance("2".into()), op: BodyOp::NewBody, targets: vec![], taper: String::new(), faces: vec![], wall: None }), 0);
+        for (i, high) in [(0usize, "15"), (1, "12")] {
+            let (p, q) = (pts[i], pts[i + 1]);
+            let edge = edge_at(&eng.recompute(&doc), body, [(p[0] + q[0]) / 2.0, (p[1] + q[1]) / 2.0, 2.0]);
+            add(&mut doc, &mut h, FeatureKind::EdgeFlange { edge, length: high.into(), angle: angle.into(), bend_radius: "2".into(), k_factor: "0.5".into(), insets: Default::default(), relief: Default::default() });
+        }
+        assert_eq!(eng.recompute(&doc).errors(), 0);
+        (doc, body)
+    };
+    let close = |eng: &mut Engine, doc: &Document, [a, b]: [EdgeRef; 2], gap: &str, overlap: &str, flip: bool, relief: &str| -> Result<(Document, engine::Scene), String> {
+        let mut doc = doc.clone();
+        let id = add(&mut doc, &mut History::new(), FeatureKind::CornerClosure { a, b, gap: gap.into(), overlap: overlap.into(), flip, relief: relief.into() });
+        let sc = eng.recompute(&doc);
+        match sc.status[&id].errors.first() {
+            Some(e) => Err(e.clone()),
+            None => Ok((doc, sc)),
+        }
+    };
+    let r3 = 3f64.sqrt();
+    // corners of 90, 60 and 120 degrees at the middle point of each outline
+    for (pts, deg) in [
+        (vec![[0.0, 0.0], [40.0, 0.0], [40.0, 60.0], [0.0, 60.0]], 90f64),
+        (vec![[0.0, 0.0], [60.0, 0.0], [30.0, 30.0 * r3]], 60.0),
+        (vec![[0.0, 0.0], [40.0, 0.0], [60.0, 20.0 * r3], [0.0, 20.0 * r3]], 120.0),
+    ] {
+        let (doc, body) = tray(&mut eng, &pts, "90 deg");
+        let sc = eng.recompute(&doc);
+        let was = solid(&sc, body).volume;
+        let phi = deg.to_radians();
+        let way = |a: [f64; 2], b: [f64; 2]| (glam::DVec2::from(b) - glam::DVec2::from(a)).normalize();
+        let (d0, d1) = (way(pts[0], pts[1]), way(pts[1], pts[2]));
+        // the ends of the flanges: on the inner side, 2 out from the sheet, and the outer, 4 out
+        let end = |out: f64, d: glam::DVec2, z: f64| { let p = glam::DVec2::from(pts[1]) + glam::DVec2::new(d.y, -d.x) * out; [p.x, p.y, z] };
+        // how far each is from where their inner sides meet
+        let room = 2.0 / (phi / 2.0).tan();
+        let over = |f: f64| room + f * 2.0 / phi.sin();
+        let under = room - (1.0 + 2.0 * (-phi.cos()).max(0.0)) / phi.sin();
+        let alike = room - 1.0 / (2.0 * (phi / 2.0).sin());
+        for side in [2.0, 4.0] {
+            let ends = [edge_at(&sc, body, end(side, d0, 10.0)), edge_at(&sc, body, end(side, d1, 10.0))];
+            for (overlap, flip, la, lb) in [("", false, alike, alike), ("1", false, over(1.0), under), ("0.5", false, over(0.5), under), ("1", true, under, over(1.0)), ("0", false, room, under)] {
+                let (mut out, done) = close(&mut eng, &doc, ends.clone(), "1", overlap, flip, "").unwrap_or_else(|e| panic!("{deg} {side} {overlap}: {e}"));
+                let want = was + 2.0 * (15.0 * la + 12.0 * lb);
+                let m = solid(&done, body);
+                assert!((m.volume - want).abs() < 1e-6 * want, "{deg} {overlap:?} {flip}: {} vs {want}", m.volume);
+                assert!(done.body(body).unwrap().problems.is_empty());
+                let under = face_at(&done, body, [30.0, 15.0, 0.0]);
+                add(&mut out, &mut History::new(), FeatureKind::Unfold { face: under, k_factor: "0.5".into() });
+                let flat = eng.recompute(&out);
+                assert_eq!(flat.errors(), 0, "{:?}", flat.status);
+                assert!((solid(&flat, body).volume - want).abs() < 1e-6 * want);
+            }
+        }
+    }
+    // relieved: the corner of the sheet and both bends cut back by 3
+    for angle in ["90 deg", "-90 deg"] {
+        let (doc, body) = tray(&mut eng, &[[0.0, 0.0], [40.0, 0.0], [40.0, 60.0], [0.0, 60.0]], angle);
+        let sc = eng.recompute(&doc);
+        let z = if angle.starts_with('-') { -8.0 } else { 10.0 };
+        let ends = [edge_at(&sc, body, [40.0, -2.0, z]), edge_at(&sc, body, [42.0, 0.0, z])];
+        let (mut out, done) = close(&mut eng, &doc, ends.clone(), "1", "", false, "3").unwrap();
+        let ext = 2.0 - 0.5f64.sqrt();
+        let want = solid(&sc, body).volume + 2.0 * 27.0 * ext - (3.0 * 3.0 * 2.0 + 2.0 * 3.0 * quarter);
+        let m = solid(&done, body);
+        assert!((m.volume - want).abs() < 1e-6 * want, "{} vs {want}", m.volume);
+        // laid flat it is as long as before, with the corner gone
+        let base = face_at(&done, body, [20.0, 30.0, if angle.starts_with('-') { 2.0 } else { 0.0 }]);
+        add(&mut out, &mut History::new(), FeatureKind::Unfold { face: base, k_factor: "0.5".into() });
+        let flat = eng.recompute(&out);
+        assert_eq!(flat.errors(), 0, "{:?}", flat.status);
+        let m = solid(&flat, body);
+        assert!((m.volume - want).abs() < 1e-6 * want, "{} vs {want}", m.volume);
+        let d = m.bbox_max - m.bbox_min;
+        assert!((d - glam::DVec3::new(40.0 + 3.0 * FRAC_PI_2 + 12.0, 60.0 + 3.0 * FRAC_PI_2 + 15.0, 2.0)).length() < 1e-5, "{d:?}");
+        // refused, and why
+        let far = edge_at(&sc, body, [0.0, -2.0, z]);
+        let none = EdgeRef { body, name: String::new(), hint: None };
+        for (e, gap, over, cut, why) in [
+            (ends.clone(), "0", "", "", "wider than zero"),
+            (ends.clone(), "1", "1.2", "", "between 0"),
+            (ends.clone(), "1", "", "-1", "not be negative"),
+            (ends.clone(), "1", "", "100", "cuts the sheet apart"),
+            ([ends[0].clone(), far], "1", "", "", "parallel"),
+            ([ends[0].clone(), none], "1", "", "", "pick the upright edge"),
+        ] {
+            let e = close(&mut eng, &doc, e, gap, over, false, cut).err();
+            assert!(e.as_ref().is_some_and(|e| e.contains(why)), "{why}: {e:?}");
+        }
+    }
+    // flanges that lean do not end along the line where they would meet
+    let (doc, body) = tray(&mut eng, &[[0.0, 0.0], [40.0, 0.0], [40.0, 60.0], [0.0, 60.0]], "45 deg");
+    let sc = eng.recompute(&doc);
+    let lean = |k: f64| (2.0 * 0.5f64.sqrt() + k, 2.0 + 2.0 - 2.0 * 0.5f64.sqrt() + k);
+    let (o, z) = lean(3.0);
+    let e = close(&mut eng, &doc, [edge_at(&sc, body, [40.0, -o, z]), edge_at(&sc, body, [40.0 + o, 0.0, z])], "1", "", false, "").err();
+    assert!(e.as_ref().is_some_and(|e| e.contains("square to the sheet")), "{e:?}");
+}

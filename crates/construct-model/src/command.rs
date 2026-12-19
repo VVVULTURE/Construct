@@ -906,6 +906,11 @@ fn for_each_expr_mut(kind: &mut FeatureKind, f: &mut dyn FnMut(&mut String)) {
             insets.iter_mut().chain(relief).for_each(f);
         }
         FeatureKind::JoinByBend { bend_radius, .. } => f(bend_radius),
+        FeatureKind::CornerClosure { gap, overlap, relief, .. } => {
+            f(gap);
+            f(overlap);
+            f(relief);
+        }
         FeatureKind::Rip { along, gap, .. } => {
             f(gap);
             if let crate::RipAlong::Points { from, to } = along {

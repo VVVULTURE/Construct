@@ -1653,6 +1653,12 @@ impl App {
                 let b = edges.next().unwrap_or(EdgeRef { body: a.body, name: String::new(), hint: None });
                 self.open_dialog(FeatureKind::JoinByBend { a, b, bend_radius: String::new() }, Field::AxisEdge2);
             }
+            "corner" => {
+                let mut edges = self.sel_edges().into_iter();
+                let Some(a) = edges.next() else { return self.wait_for(t, "the upright edge at the end of a flange") };
+                let b = edges.next().unwrap_or(EdgeRef { body: a.body, name: String::new(), hint: None });
+                self.open_dialog(FeatureKind::CornerClosure { a, b, gap: "1 mm".into(), overlap: String::new(), flip: false, relief: String::new() }, Field::AxisEdge2);
+            }
             "rip" => {
                 let (mut edges, face) = (self.sel_edges().into_iter(), self.sel_faces().into_iter().next());
                 let (along, field) = match (edges.next(), edges.next(), face) {
@@ -1800,7 +1806,7 @@ impl App {
                     FeatureKind::Boss { .. } | FeatureKind::Rest { .. } | FeatureKind::ReverseNormal { .. } | FeatureKind::FeaturePattern { .. } | FeatureKind::FeatureMirror { .. } => Field::Body,
                     FeatureKind::Draft { .. } | FeatureKind::PressPull { .. } | FeatureKind::DeleteFace { .. } | FeatureKind::SplitFace { .. } => Field::Faces,
                     FeatureKind::Thread { .. } | FeatureKind::Lip { .. } | FeatureKind::Rip { along: RipAlong::Face(_), .. } => Field::Face,
-                    FeatureKind::Rip { .. } | FeatureKind::JoinByBend { .. } => Field::AxisEdge,
+                    FeatureKind::Rip { .. } | FeatureKind::JoinByBend { .. } | FeatureKind::CornerClosure { .. } => Field::AxisEdge,
                     FeatureKind::ReplaceFace { .. } | FeatureKind::Snap { .. } => Field::Tools,
                     FeatureKind::Split { .. } => Field::PlaneFace,
                     FeatureKind::Sweep { .. } | FeatureKind::Coil { .. } => Field::Profiles,
@@ -2140,7 +2146,7 @@ impl App {
                     *along = Some(EdgeRef { body, name, hint: Some(hint) });
                 }
             }
-            (FeatureKind::JoinByBend { a, b, .. }, f @ (Field::AxisEdge | Field::AxisEdge2)) => {
+            (FeatureKind::JoinByBend { a, b, .. } | FeatureKind::CornerClosure { a, b, .. }, f @ (Field::AxisEdge | Field::AxisEdge2)) => {
                 if let Some(Sel::Edge { body, name, hint }) = sel {
                     *if f == Field::AxisEdge { a } else { b } = EdgeRef { body, name, hint: Some(hint) };
                 }
@@ -3900,7 +3906,7 @@ impl App {
                     edges.iter().any(|e| e.body == body && e.name == name)
                 }
                 FeatureKind::EdgeFlange { edge, .. } | FeatureKind::Rip { along: RipAlong::Edge(edge), .. } => edge.body == body && edge.name == name,
-                FeatureKind::JoinByBend { a, b, .. } => [a, b].into_iter().any(|e| e.body == body && e.name == name),
+                FeatureKind::JoinByBend { a, b, .. } | FeatureKind::CornerClosure { a, b, .. } => [a, b].into_iter().any(|e| e.body == body && e.name == name),
                 FeatureKind::Rip { along: RipAlong::Points { from, to }, .. } => [from, to].into_iter().any(|p| p.edge.body == body && p.edge.name == name),
                 FeatureKind::Align { from, to, .. } => [from, to].into_iter().any(|o| matches!(o, AlignOn::Edge { edge, .. } if edge.body == body && edge.name == name)),
                 FeatureKind::Revolve {
@@ -5668,6 +5674,40 @@ impl App {
                         }
                         changed |= rule_field(ui, "Bend radius (inner)", bend_radius, &rule.bend_radius, sc, Dim::LENGTH);
                         ui.label(RichText::new("Both are extended or cut back to the bend, and become one body.").small().weak());
+                    }
+                    FeatureKind::CornerClosure { a, b, gap, overlap, flip, relief } => {
+                        for (f, what, e) in [(Field::AxisEdge, "First flange", &*a), (Field::AxisEdge2, "Second flange", &*b)] {
+                            let l = if e.name.is_empty() { "(click the edge at its end)".into() } else { e.name.clone() };
+                            field_btn(ui, f, format!("{what}: {l}"), &mut d);
+                        }
+                        let over = !overlap.trim().is_empty();
+                        ui.horizontal(|ui| {
+                            for (v, t, tip) in [(false, "Symmetric", "both flanges end alike"), (true, "Overlap", "one flange covers the end of the other")] {
+                                let r = ui.selectable_label(over == v, t).on_hover_text(tip);
+                                split_marks.push((format!("corner-{t}"), r.rect));
+                                if r.clicked() && over != v {
+                                    *overlap = if v { "1".into() } else { String::new() };
+                                    changed = true;
+                                }
+                            }
+                        });
+                        changed |= expr_field(ui, "Gap", gap, sc, Dim::LENGTH);
+                        if over {
+                            changed |= expr_field(ui, "Overlap (0 to 1)", overlap, sc, Dim::NONE);
+                            let r = ui.checkbox(flip, "The second covers the first");
+                            split_marks.push(("corner-flip".into(), r.rect));
+                            changed |= r.changed();
+                        }
+                        let mut cut = !relief.trim().is_empty();
+                        let r = ui.checkbox(&mut cut, "Relieve the corner").on_hover_text("cut back the corner of the sheet and the ends of both bends, so that they do not tear");
+                        split_marks.push(("corner-relief".into(), r.rect));
+                        if r.changed() {
+                            *relief = if cut { "2 mm".into() } else { String::new() };
+                            changed = true;
+                        }
+                        if cut {
+                            changed |= expr_field(ui, "Relief size", relief, sc, Dim::LENGTH);
+                        }
                     }
                     FeatureKind::Rip { along, gap, side } => {
                         let body = along.body();
@@ -10154,6 +10194,7 @@ fn feature_icon(k: &FeatureKind) -> &'static str {
         FeatureKind::EdgeFlange { .. } => "edge_flange",
         FeatureKind::Rip { .. } => "rip",
         FeatureKind::JoinByBend { .. } => "join_bend",
+        FeatureKind::CornerClosure { .. } => "corner",
         FeatureKind::Pipe { .. } => "pipe",
         FeatureKind::Thicken { .. } => "thicken",
         FeatureKind::Joint { .. } => "joint",

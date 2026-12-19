@@ -1479,6 +1479,129 @@ impl Engine {
         Ok(SheetEnd { body: b, t, from: i.start, to: i.end, out, n })
     }
 
+    /// A sheet made longer at one of its ends by `s`, or shorter when it is below zero. `at` is
+    /// that end, as far as it is moved, on the side of the sheet that `e.n` looks out of.
+    fn sheet_to(&mut self, fid: FeatureId, body: BodyState, e: &SheetEnd, at: [DVec3; 2], s: f64) -> FResult<BodyState> {
+        if s.abs() < 1e-9 {
+            return Ok(body);
+        }
+        let was = self.kernel.mass(body.h).map_err(ke)?.volume;
+        let wide = (at[1] - at[0]).length();
+        let u = (at[1] - at[0]) / wide;
+        // x outwards, y along the end
+        let up = e.out.cross(u).dot(e.n) > 0.0;
+        let origin = at[0] + e.out * s.min(0.0) - if up { e.n * e.t } else { DVec3::ZERO };
+        let piece = self.kernel.primitive(&Primitive::Box { dx: s.abs(), dy: wide, dz: e.t }, &Frame3 { origin, x: e.out, y: u }).map_err(ke)?;
+        let out = if s > 0.0 { self.joined(fid, body, piece, BoolOp::Union) } else { self.joined(fid, body, piece, BoolOp::Subtract).map_err(|_| "a sheet is too short: nothing would be left of it".to_string()) }?;
+        let change = self.kernel.mass(out.h).map_err(ke)?.volume - was;
+        if (change - wide * e.t * s).abs() > 1e-6 * was {
+            return Err(if s > 0.0 { "a sheet runs into something where it is made longer".into() } else { "a sheet has holes or notches, or ends, where it would be cut back".to_string() });
+        }
+        Ok(out)
+    }
+
+    /// Closes the corner between two flanges of one sheet.
+    #[allow(clippy::too_many_arguments)]
+    fn corner_closure(&mut self, st: &mut State, fid: FeatureId, a: &EdgeRef, b: &EdgeRef, gap: f64, overlap: Option<f64>, flip: bool, relief: f64, status: &mut FeatureStatus) -> FResult<()> {
+        if a.name.is_empty() || b.name.is_empty() {
+            return Err("pick the upright edge at the end of each flange".into());
+        }
+        if a.body != b.body {
+            return Err("both flanges must belong to the same body".into());
+        }
+        if !(gap > 1e-6) {
+            return Err("the gap must be wider than zero".into());
+        }
+        if overlap.is_some_and(|f| !(0.0..=1.0).contains(&f)) {
+            return Err("the overlap is between 0 (none of the other flange's thickness) and 1 (all of it)".into());
+        }
+        if relief < 0.0 {
+            return Err("the relief must not be negative".into());
+        }
+        let (ea, eb) = (self.sheet_end(st, a, status)?, self.sheet_end(st, b, status)?);
+        let t = ea.t;
+        if ea.n.cross(eb.n).length() < 1e-6 {
+            return Err("the two flanges are parallel and never meet".into());
+        }
+        let u = (ea.to - ea.from).normalize();
+        if u.cross((eb.to - eb.from).normalize()).length() > 1e-6 || eb.n.dot(u).abs() > 1e-6 {
+            return Err("both edges must run along the line where the flanges meet, as they do when both are bent square to the sheet".into());
+        }
+        // the sides that look into the corner, and where they cross
+        let inner = |e: &SheetEnd, other: &SheetEnd| if e.n.dot(other.out) < 0.0 { (e.from, e.n) } else { (e.from - e.n * t, -e.n) };
+        let ((pa, na), (pb, nb)) = (inner(&ea, &eb), inner(&eb, &ea));
+        let (sa, sb) = ((pb - pa).dot(nb) / ea.out.dot(nb), (pa - pb).dot(na) / eb.out.dot(na));
+        // the angle between the flanges, inside the corner
+        let cos = ea.out.dot(eb.out).clamp(-1.0, 1.0);
+        let (sin, half) = ((1.0 - cos * cos).sqrt(), ((1.0 - cos) / 2.0).sqrt());
+        let (la, lb) = match overlap {
+            // the inner edges come as close as the gap
+            None => (sa - gap / (2.0 * half), sb - gap / (2.0 * half)),
+            Some(f) => {
+                let (over, under) = (f * t / sin, -(gap + t * (-cos).max(0.0)) / sin);
+                if flip { (sa + under, sb + over) } else { (sa + over, sb + under) }
+            }
+        };
+        let mut body = ea.body.clone();
+        for (e, l) in [(&ea, la), (&eb, lb)] {
+            body = self.sheet_to(fid, body, e, [e.from, e.to], l)?;
+        }
+        if relief > 1e-9 {
+            if cos.abs() > 1e-9 {
+                return Err("a relief is only cut where the two flanges are square to each other".into());
+            }
+            // the bend below each flange: its radius, and the way down to it
+            let below = |s: &Self, e: &SheetEnd, p: DVec3, n: DVec3| -> FResult<(f64, DVec3, DVec3)> {
+                for f in s.kernel.faces(ea.body.h).map_err(ke)? {
+                    let fi = s.kernel.face_info(f).map_err(ke)?;
+                    let Some((o, d, r)) = fi.axis.filter(|_| fi.kind == construct_geom::SurfaceKind::Cylinder && !outward(&fi)) else { continue };
+                    // the side it starts from is the flange's inner side, along its foot
+                    let arm = (p - o) - d * (p - o).dot(d);
+                    if d.cross(e.out).length() > 1e-9 || (arm.dot(-n) - r).abs() > 1e-6 {
+                        continue;
+                    }
+                    for (foot, top) in [(e.from, e.to), (e.to, e.from)] {
+                        if (foot - o).dot(u).abs() < 1e-6 {
+                            return Ok((r, foot, (foot - top).normalize()));
+                        }
+                    }
+                }
+                Err("no bend was found at the foot of a flange to relieve".into())
+            };
+            let ((ra, fa, da), (rb, fb, db)) = (below(self, &ea, pa, na)?, below(self, &eb, pb, nb)?);
+            if (ra - rb).abs() > 1e-6 || da.dot(db) < 0.0 || (fa - fb).dot(da).abs() > 1e-6 {
+                return Err("a relief needs both flanges bent the same way with the same radius".into());
+            }
+            // from the line where its bend starts to its outer side, and down past the sheet
+            let deep = ra + t;
+            for (e, p, n, foot) in [(&ea, pa, na, fa), (&eb, pb, nb, fb)] {
+                let start = foot + n * ((p - foot).dot(n) + ra) - e.out * relief;
+                body = self.cut_box(fid, body, start, e.out, -n, da, [relief, deep, deep])?;
+            }
+            // the corner of the sheet itself, between the lines where the bends start
+            let o = fa + na * ((pa - fa).dot(na) + ra) + nb * ((pb - fa).dot(nb) + rb) + da * ra;
+            body = self.cut_box(fid, body, o, na, nb, da, [relief, relief, t])?;
+        }
+        if self.kernel.solids(body.h).map_err(ke)?.len() != self.kernel.solids(ea.body.h).map_err(ke)?.len() {
+            return Err("the relief cuts the sheet apart: make it smaller".into());
+        }
+        let out = self.kernel.unify(body.h).map_err(ke)?;
+        let names = self.name(fid, &out, vec![&body.names])?;
+        if self.kernel.check(out.body).is_ok_and(|p| !p.is_empty()) {
+            return Err("the corner does not close cleanly: change the gap or the relief".into());
+        }
+        st.bodies.insert(a.body, BodyState { h: out.body, names });
+        Ok(())
+    }
+
+    /// Takes a box off a body: from a corner, along three directions square to each other.
+    #[allow(clippy::too_many_arguments)]
+    fn cut_box(&mut self, fid: FeatureId, b: BodyState, o: DVec3, x: DVec3, y: DVec3, z: DVec3, [dx, dy, dz]: [f64; 3]) -> FResult<BodyState> {
+        let origin = if x.cross(y).dot(z) > 0.0 { o } else { o + z * dz };
+        let piece = self.kernel.primitive(&Primitive::Box { dx, dy, dz }, &Frame3 { origin, x, y }).map_err(ke)?;
+        self.joined(fid, b, piece, BoolOp::Subtract)
+    }
+
     /// Joins two flat sheets by a bend round the line where their middle planes meet.
     fn join_by_bend(&mut self, st: &mut State, fid: FeatureId, a: &EdgeRef, b: &EdgeRef, r: f64, status: &mut FeatureStatus) -> FResult<()> {
         if a.name.is_empty() || b.name.is_empty() {
@@ -1527,25 +1650,9 @@ impl Engine {
         let mut sheets = Vec::new();
         for (e, s, w) in [(ea, sa - back, wa), (eb, sb - back, wb)] {
             let was = volume(self.kernel.as_ref(), e.body.h)?;
-            // its end's corner: the low end along u, on the side across from the edge
-            let p = e.from - u * ((e.from - ma).dot(u) - w.0) - e.n * t;
-            let change = (w.1 - w.0) * t * s;
-            let mut body = e.body;
-            if s.abs() > 1e-9 {
-                // x outwards, y along u
-                let (x0, dx) = if s > 0.0 { (0.0, s) } else { (s, -s) };
-                let up = e.out.cross(u).dot(e.n) > 0.0;
-                let origin = p + e.out * x0 + if up { DVec3::ZERO } else { e.n * t };
-                let piece = self.kernel.primitive(&Primitive::Box { dx, dy: w.1 - w.0, dz: t }, &Frame3 { origin, x: e.out, y: u }).map_err(ke)?;
-                let op = if s > 0.0 { BoolOp::Union } else { BoolOp::Subtract };
-                body = self.joined(fid, body, piece, op).map_err(|m| if s < 0.0 { "a sheet is too short: the bend would take all of it".to_string() } else { m })?;
-                let now = volume(self.kernel.as_ref(), body.h)?;
-                if (now - was - change).abs() > 1e-6 * was {
-                    return Err(if s > 0.0 { "a sheet runs into something on its way to the bend".into() } else { "a sheet has holes or notches, or ends, where the bend would cut it back".to_string() });
-                }
-            }
-            want += was + change;
-            sheets.push(body);
+            let (from, to) = (e.from + u * (w.0 - (e.from - ma).dot(u)), e.from + u * (w.1 - (e.from - ma).dot(u)));
+            sheets.push(self.sheet_to(fid, e.body.clone(), &e, [from, to], s)?);
+            want += was + (w.1 - w.0) * t * s;
         }
         // the bend, from the end of the first sheet to the end of the second
         let arm = |d: DVec3| (cross - d * back - c).normalize();
@@ -3543,6 +3650,12 @@ impl Engine {
             FeatureKind::JoinByBend { a, b, bend_radius } => {
                 let r = Self::len(ev, bend_radius)?;
                 self.join_by_bend(st, fid, a, b, r, status)?;
+            }
+            FeatureKind::CornerClosure { a, b, gap, overlap, flip, relief } => {
+                let over = if overlap.trim().is_empty() { None } else { Some(Self::num(ev, overlap)?) };
+                let cut = if relief.trim().is_empty() { 0.0 } else { Self::len(ev, relief)? };
+                let gap = Self::len(ev, gap)?;
+                self.corner_closure(st, fid, a, b, gap, over, *flip, cut, status)?;
             }
             FeatureKind::Rip { along, gap, side } => self.rip(st, ev, fid, along, gap, *side, status)?,
             FeatureKind::Bend { face, sketch, line, angle, bend_radius, k_factor, flip } => {

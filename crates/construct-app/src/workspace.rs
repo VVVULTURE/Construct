@@ -165,6 +165,7 @@ pub const TOOLS: &[ToolDef] = &[
     ToolDef { key: "bend", label: "Bend", tip: "Bend a flat sheet along a sketch line" },
     ToolDef { key: "to_sheet", label: "Convert", tip: "Convert to Sheet Metal: find a solid's thickness and give the design a rule for it" },
     ToolDef { key: "join_bend", label: "Join by Bend", tip: "Join two flat sheets by a bend where their planes meet" },
+    ToolDef { key: "corner", label: "Corner", tip: "Corner Closure: run two flanges on until they meet at the corner, with a gap or an overlap" },
     ToolDef { key: "rip", label: "Rip", tip: "Open a closed sheet with a slot, or take out a wall, so it can be laid flat" },
     ToolDef { key: "sheet_rule", label: "Rule", tip: "Thickness, bend radius and K-factor for the sheet metal of this design" },
     ToolDef { key: "unfold", label: "Unfold", tip: "Flat pattern" },
@@ -287,7 +288,7 @@ pub fn groups(space: Space) -> Groups {
         ],
         Space::SheetMetal => &[
             ("CREATE", &["sketch", "flange", "edge_flange", "bend", "to_sheet", "extrude", "hole"]),
-            ("MODIFY", &["sheet_rule", "join_bend", "rip", "unfold", "fillet", "chamfer", "combine", "move", "params"]),
+            ("MODIFY", &["sheet_rule", "corner", "join_bend", "rip", "unfold", "fillet", "chamfer", "combine", "move", "params"]),
             ("CONSTRUCT", &["plane", "midplane", "plane_angle", "plane_tangent", "plane_path", "axis", "axis_cyl", "axis_normal"]),
             ("INSPECT", &["measure"]),
         ],
@@ -309,7 +310,7 @@ pub fn default_bar(space: Space) -> &'static [&'static str] {
     match space {
         Space::Design => &["sketch", "extrude", "revolve", "hole", "box", "presspull", "fillet", "chamfer", "shell", "combine", "move", "joint", "plane", "measure", "import"],
         Space::Surface => &["sketch", "surf_extrude", "surf_revolve", "surf_loft", "patch", "surf_offset", "trim", "stitch", "plane", "measure"],
-        Space::SheetMetal => &["sketch", "flange", "edge_flange", "bend", "join_bend", "sheet_rule", "rip", "unfold", "plane", "measure"],
+        Space::SheetMetal => &["sketch", "flange", "edge_flange", "bend", "corner", "join_bend", "sheet_rule", "rip", "unfold", "plane", "measure"],
         Space::Mesh => &["import", "meshedit", "facegroups", "meshcut", "meshsection", "mesh2brep", "measure"],
         Space::Simulation => &["stress", "thermal", "interference", "measure"],
         Space::Manufacture => &["print", "mill", "measure"],

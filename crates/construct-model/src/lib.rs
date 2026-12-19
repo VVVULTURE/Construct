@@ -1401,6 +1401,26 @@ pub enum FeatureKind {
         b: EdgeRef,
         bend_radius: String,
     },
+    /// Sheet metal: closes the corner between two flanges, whose flat parts run on (or are cut
+    /// back) until they meet.
+    CornerClosure {
+        /// The upright end of each flange at the corner.
+        a: EdgeRef,
+        b: EdgeRef,
+        /// Between the two flanges.
+        gap: String,
+        /// How much of the second one's thickness the first covers, 0 to 1; empty: both end
+        /// alike, the gap between their inner edges.
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        overlap: String,
+        /// The second covers the first.
+        #[serde(default)]
+        flip: bool,
+        /// How far the corner of the sheet and the ends of both bends are cut back, so they do
+        /// not tear; empty: not at all.
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        relief: String,
+    },
     /// Sheet metal: opens a closed sheet, so that it can be laid flat.
     Rip {
         along: RipAlong,
@@ -1519,6 +1539,7 @@ impl FeatureKind {
             FeatureKind::EdgeFlange { .. } => "Edge Flange",
             FeatureKind::Rip { .. } => "Rip",
             FeatureKind::JoinByBend { .. } => "Join by Bend",
+            FeatureKind::CornerClosure { .. } => "Corner Closure",
             FeatureKind::Pipe { .. } => "Pipe",
             FeatureKind::Thicken { .. } => "Thicken",
             FeatureKind::Joint { .. } => "Joint",
@@ -1628,6 +1649,7 @@ impl FeatureKind {
             FeatureKind::EdgeFlange { length, angle, bend_radius, k_factor, insets: [a, b], relief: [w, d], .. } => v.extend(said([length, angle, bend_radius, k_factor, a, b, w, d])),
             FeatureKind::Rip { along: RipAlong::Face(_), .. } => {}
             FeatureKind::JoinByBend { bend_radius, .. } => v.extend(said([bend_radius])),
+            FeatureKind::CornerClosure { gap, overlap, relief, .. } => v.extend(said([gap, overlap, relief])),
             FeatureKind::Rip { along: RipAlong::Edge(_), gap, .. } => v.push(gap),
             FeatureKind::Rip { along: RipAlong::Points { from, to }, gap, .. } => {
                 v.push(gap);
@@ -2021,7 +2043,7 @@ impl FeatureKind {
             FeatureKind::EdgeFlange { edge, .. } => {
                 d.insert(edge.body.0);
             }
-            FeatureKind::JoinByBend { a, b, .. } => {
+            FeatureKind::JoinByBend { a, b, .. } | FeatureKind::CornerClosure { a, b, .. } => {
                 d.insert(a.body.0);
                 d.insert(b.body.0);
             }
