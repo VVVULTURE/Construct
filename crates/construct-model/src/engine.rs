@@ -200,6 +200,14 @@ pub struct Engine {
 
 type FResult<T> = Result<T, String>;
 
+/// What a body is as a sheet: see `Engine::check_sheet`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SheetCheck {
+    pub thickness: f64,
+    /// The number of bends, or why it cannot be laid flat.
+    pub flat: Result<usize, String>,
+}
+
 /// The end of a flat sheet: see `Engine::sheet_end`.
 struct SheetEnd {
     body: BodyState,
@@ -1208,6 +1216,35 @@ impl Engine {
             }
         }
         if t.is_finite() { Ok(t) } else { Err("no other side was found behind this face: the body is not a sheet there".into()) }
+    }
+
+    /// How thick the body is behind one of its faces, and whether it can be laid flat from there
+    /// as a sheet of that thickness: with how many bends, or why not.
+    pub fn check_sheet(&mut self, face: &FaceRef) -> Result<SheetCheck, String> {
+        let h = self.find_face(face)?;
+        let b = self.body_handle(face.body).ok_or_else(|| format!("body {} is not available", face.body))?;
+        let fi = self.kernel.face_info(h).map_err(ke)?;
+        let thickness = self.wall(b, &fi)?;
+        let flat = if fi.kind == construct_geom::SurfaceKind::Plane {
+            // (only tried: the body stays as it is)
+            match self.not_flattened(b, h) {
+                Ok((bends, lost)) if lost.abs() < 1e-6 => Ok(bends),
+                Ok(_) => Err("it is not one sheet of even thickness: steps, countersinks and the like would be lost".into()),
+                Err(e) => Err(e),
+            }
+        } else {
+            Err("a flat face is needed to lay it flat from".into())
+        };
+        Ok(SheetCheck { thickness, flat })
+    }
+
+    /// Lays a body flat to see what becomes of it: the number of bends, and the part of its
+    /// volume the flat pattern leaves out. (Bent about the middle of its thickness a sheet keeps
+    /// its volume; the kernel follows one side and does not mind what stands on the other.)
+    fn not_flattened(&mut self, b: BodyH, face: FaceH) -> FResult<(usize, f64)> {
+        let (flat, bends) = self.kernel.unfold(b, face, 0.5).map_err(ke)?;
+        let (was, now) = (self.kernel.mass(b).map_err(ke)?.volume, self.kernel.mass(flat.body).map_err(ke)?.volume);
+        Ok((bends.len(), (was - now) / was))
     }
 
     /// The thickness of the sheet a body is made of, from its largest side.
@@ -3389,6 +3426,9 @@ impl Engine {
                 let h = self.face(st, face, status)?;
                 let b = st.bodies.get(&face.body).ok_or_else(|| format!("body {} is not available", face.body))?.clone();
                 let (out, bends) = self.kernel.unfold(b.h, h, k).map_err(ke)?;
+                if self.not_flattened(b.h, h)?.1.abs() > 1e-6 {
+                    status.warnings.push("the flat pattern is not the whole body: what is not plain sheet (steps, countersinks, a second thickness) is left out".into());
+                }
                 if bends.is_empty() {
                     status.warnings.push("no bends found: the body is already flat".into());
                 }

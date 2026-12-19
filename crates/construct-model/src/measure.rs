@@ -198,7 +198,7 @@ impl Engine {
         let names = self.names(r.body).ok_or_else(|| format!("{} has no exact geometry", r.body))?;
         naming::resolve_edge(self.kernel(), &names, r).get().ok_or_else(|| format!("edge {} is gone", r.name))
     }
-    fn find_face(&mut self, r: &FaceRef) -> Result<FaceH, String> {
+    pub(crate) fn find_face(&mut self, r: &FaceRef) -> Result<FaceH, String> {
         let names = self.names(r.body).ok_or_else(|| format!("{} has no exact geometry", r.body))?;
         naming::resolve_face(self.kernel(), &names, r).get().ok_or_else(|| format!("face {} is gone", r.name))
     }

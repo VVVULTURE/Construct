@@ -165,6 +165,7 @@ pub struct App {
     print_settings: construct_slice::Settings,
     profile_name: String,
     rule_ui: sheetrule::RuleUi,
+    convert: Option<sheetrule::ConvertUi>,
     mill_settings: construct_slice::cam::MillSettings,
     cam_preview: Option<construct_slice::cam::Toolpath>,
     sim_rx: Option<std::sync::mpsc::Receiver<Result<construct_slice::cam::Simulation, String>>>,
@@ -380,6 +381,7 @@ impl App {
             print_settings: crate::workspace::UiSettings::load().print_settings(),
             profile_name: String::new(),
             rule_ui: Default::default(),
+            convert: None,
             mill_settings: construct_slice::cam::MillSettings::default(),
             cam_preview: None,
             sim_rx: None,
@@ -612,6 +614,7 @@ impl App {
                         }
                     }
                 }
+                Done::Sheet { face, result } => self.sheet_checked(face, result),
                 Done::Measured { number, result } => self.measured(number, result),
                 Done::Message(Ok(m)) => self.info(m),
                 Done::Message(Err(m)) => self.error(m),
@@ -1639,6 +1642,10 @@ impl App {
             "edge_flange" => match self.sel_edges().into_iter().next() {
                 Some(e) => self.open_dialog(FeatureKind::EdgeFlange { edge: e, length: "10 mm".into(), angle: "90 deg".into(), bend_radius: String::new(), k_factor: String::new(), insets: Default::default(), relief: Default::default() }, Field::AxisEdge),
                 None => self.wait_for(t, "a straight edge of a sheet"),
+            },
+            "to_sheet" => match self.sel_faces().into_iter().next() {
+                Some(f) => self.convert_to_sheet(f),
+                None => self.wait_for(t, "a wide face of the solid"),
             },
             "join_bend" => {
                 let mut edges = self.sel_edges().into_iter();
@@ -9277,6 +9284,7 @@ impl eframe::App for App {
         }
         self.prefs_window(&ctx);
         self.rule_window(&ctx);
+        self.convert_window(&ctx);
         self.component_window(&ctx);
         self.materials_window(&ctx);
         if self.customize {

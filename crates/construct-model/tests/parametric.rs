@@ -4754,3 +4754,48 @@ fn join_by_bend_meets_two_sheets() {
     let want = 30.0 * (2.0 * (45.0 + 53.0) + PI / 4.0 * (49.0 - 25.0));
     assert!((solid(&done, a).volume - want).abs() < 1e-6 * want);
 }
+
+/// What Convert to Sheet Metal finds out about a solid.
+#[test]
+fn a_solid_is_checked_as_a_sheet() {
+    use construct_model::sheetmetal::SheetRule;
+    let mut doc = Document::new("sheet?");
+    let mut h = History::new();
+    let mut eng = engine();
+    let plate = BodyId(add(&mut doc, &mut h, bx("40", "60", "1.6", ["0", "0", "0"])), 0);
+    let name = eng.recompute(&doc).body(plate).unwrap().edge_names.iter().find(|n| n.contains(":+z") && n.contains(":+x")).unwrap().clone();
+    add(&mut doc, &mut h, FeatureKind::EdgeFlange { edge: EdgeRef { body: plate, name, hint: None }, length: "10".into(), angle: "90 deg".into(), bend_radius: "2".into(), k_factor: "0.5".into(), insets: Default::default(), relief: Default::default() });
+    // two thicknesses in one body, and one with no bends that is no sheet at all
+    let stepped = BodyId(add(&mut doc, &mut h, bx("40", "60", "2", ["100", "0", "0"])), 0);
+    add(&mut doc, &mut h, FeatureKind::Primitive { kind: PrimitiveKind::Box { x: "10".into(), y: "60".into(), z: "5".into() }, plane: PlaneRef::Origin(OriginPlane::XY), origin: ["100".into(), "0".into(), "0".into()], op: BodyOp::Join, targets: vec![stepped] });
+    let rod = BodyId(add(&mut doc, &mut h, FeatureKind::Primitive { kind: PrimitiveKind::Cylinder { radius: "5".into(), height: "20".into() }, plane: PlaneRef::Origin(OriginPlane::XY), origin: ["300".into(), "0".into(), "0".into()], op: BodyOp::NewBody, targets: vec![] }), 0);
+    let sc = eng.recompute(&doc);
+    assert_eq!(sc.errors(), 0, "{:?}", sc.status);
+    let was = solid(&sc, plate).volume;
+    let c = eng.check_sheet(&face_at(&sc, plate, [20.0, 30.0, 0.0])).unwrap();
+    assert!((c.thickness - 1.6).abs() < 1e-9 && c.flat == Ok(1), "{c:?}");
+    // the bend itself has the thickness too, but nothing is laid flat from it
+    let bend = sc.body(plate).unwrap().face_names.clone().into_iter().filter_map(|n| eng.check_sheet(&FaceRef { body: plate, name: n, hint: None }).ok()).filter(|c| (c.thickness - 1.6).abs() < 1e-9 && c.flat.as_ref().is_err_and(|e| e.contains("flat face"))).count();
+    assert_eq!(bend, 2);
+    let on = face_at(&sc, stepped, [130.0, 30.0, 2.0]);
+    let c = eng.check_sheet(&on).unwrap();
+    assert!((c.thickness - 2.0).abs() < 1e-9 && c.flat.as_ref().is_err_and(|e| e.contains("even thickness")), "{c:?}");
+    // Unfold says so too, and says nothing about a true sheet
+    for (face, lost) in [(on, true), (face_at(&sc, plate, [20.0, 30.0, 0.0]), false)] {
+        let mut doc = doc.clone();
+        let id = add(&mut doc, &mut History::new(), FeatureKind::Unfold { face, k_factor: "0.3".into() });
+        let sc = eng.recompute(&doc);
+        assert!(sc.status[&id].errors.is_empty(), "{:?}", sc.status[&id]);
+        assert_eq!(sc.status[&id].warnings.iter().any(|w| w.contains("not the whole body")), lost, "{:?}", sc.status[&id]);
+    }
+    eng.recompute(&doc);
+    let side = sc.body(rod).unwrap().face_names.iter().find(|n| !n.contains(":+z") && !n.contains(":-z")).unwrap().clone();
+    assert!(eng.check_sheet(&FaceRef { body: rod, name: side, hint: None }).is_err_and(|e| e.contains("not a sheet")));
+    // looking changes nothing
+    assert_eq!(solid(&eng.recompute(&doc), plate).volume, was);
+    // the rule for it: as it is when it fits, else a copy that says what it is for
+    let r = SheetRule::default();
+    assert_eq!(r.with_thickness(Some(1.5), 1.5), r);
+    let o = r.with_thickness(Some(1.5), 1.6);
+    assert_eq!((o.name.as_str(), o.thickness.as_str(), &o.bend_radius), ("Steel 1.5 mm (1.6 mm thick)", "1.6 mm", &r.bend_radius));
+}

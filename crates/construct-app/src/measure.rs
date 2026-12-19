@@ -26,7 +26,7 @@ fn axis_text(d: DVec3) -> String {
 
 impl App {
     /// A length in the design's unit.
-    fn len_text(&self, mm: f64) -> String {
+    pub(super) fn len_text(&self, mm: f64) -> String {
         let u = self.doc.units;
         format!("{} {}", plain(mm / u.factor()), u.symbol())
     }

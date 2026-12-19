@@ -12,6 +12,11 @@ pub enum Job {
         doc: Box<Document>,
         picks: Vec<construct_model::measure::Pick>,
     },
+    /// What the body of a face is as a sheet.
+    Sheet {
+        doc: Box<Document>,
+        face: construct_model::FaceRef,
+    },
     Recompute {
         rev: u64,
         doc: Box<Document>,
@@ -29,6 +34,7 @@ pub enum Job {
 pub enum Done {
     Scene { rev: u64, scene: Box<Scene> },
     Message(Result<String, String>),
+    Sheet { face: construct_model::FaceRef, result: Result<construct_model::engine::SheetCheck, String> },
     Measured { number: u64, result: Result<construct_model::measure::Measured, String> },
 }
 
@@ -85,6 +91,17 @@ fn run(engine: &mut Engine, job: Job, done: &Sender<Done>) {
                 Err("the geometry kernel failed".into())
             });
             let _ = done.send(Done::Measured { number, result });
+        }
+        Job::Sheet { doc, face } => {
+            let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                engine.recompute(&doc);
+                engine.check_sheet(&face)
+            }));
+            let result = r.unwrap_or_else(|_| {
+                engine.reset();
+                Err("the geometry kernel failed".into())
+            });
+            let _ = done.send(Done::Sheet { face, result });
         }
         Job::Recompute { rev, doc } => {
             // A panic in geometry code must not take the application (and unsaved work) down.

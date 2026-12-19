@@ -20,6 +20,16 @@ impl SheetRule {
         SheetRule { name: name.into(), thickness: thickness.into(), bend_radius: bend_radius.into(), k_factor: k_factor.into() }
     }
 
+    /// This rule for another thickness, with a name that says so; itself when it has it already.
+    pub fn with_thickness(&self, was: Option<f64>, mm: f64) -> SheetRule {
+        if was.is_some_and(|w| (w - mm).abs() < 1e-6) {
+            return self.clone();
+        }
+        let t = format!("{mm:.6}");
+        let t = t.trim_end_matches('0').trim_end_matches('.');
+        SheetRule { name: format!("{} ({t} mm thick)", self.name), thickness: format!("{t} mm"), ..self.clone() }
+    }
+
     pub fn expressions(&self) -> [&str; 3] {
         [&self.thickness, &self.bend_radius, &self.k_factor]
     }

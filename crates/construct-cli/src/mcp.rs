@@ -217,6 +217,15 @@ impl Server {
                 }
                 Ok(o)
             }
+            "check_sheet" => {
+                let face: construct_model::FaceRef = serde_json::from_value(a.get("face").cloned().unwrap_or_default()).map_err(|e| format!("face: {e}"))?;
+                self.scene();
+                let c = self.engine.check_sheet(&face)?;
+                Ok(format!("thickness {:.6} mm\n{}\n", c.thickness, match c.flat {
+                    Ok(n) => format!("can be laid flat: {n} bends"),
+                    Err(e) => format!("cannot be laid flat: {e}"),
+                }))
+            }
             "measure" => {
                 use construct_model::measure::{Pick, Size};
                 let picks: Vec<Pick> = serde_json::from_value(a.get("picks").cloned().unwrap_or_default()).map_err(|e| format!("picks: {e}"))?;
@@ -407,6 +416,7 @@ fn tools() -> Vec<Value> {
         tool("surface_analysis", "Per-face curvature (principal curvatures, tightest radius) and draft angles against a pull direction for one body.", json!({ "body": { "type": "string" }, "pull": { "type": "array", "items": { "type": "number" } } }), &["body"]),
         tool("bom", "Bill of materials as CSV: identical visible solids counted together, with material and mass.", json!({}), &[]),
         tool("list_faces", "Face names of every body, for references in commands and studies.", json!({}), &[]),
+        tool("check_sheet", "How thick a body is behind one of its faces, and whether it can be laid flat from there as sheet metal (how many bends, or why not). Set the design's rule to that thickness with set_sheet_rule.", json!({ "face": { "type": "object", "description": "{\"body\": [1,0], \"name\": \"f1:+z\"}" } }), &["face"]),
         tool("measure", "Exact sizes of one or two picks and the distance, angle and centre distance between them. A pick is {\"Face\": FaceRef}, {\"Edge\": EdgeRef}, {\"Corner\": [EdgeRef, [x, y, z] near the end meant]} or {\"Body\": [feature, n]}; a FaceRef or EdgeRef is {\"body\": [1,0], \"name\": \"f1:+z\"} (an edge is named by its two faces, f1:+x&f1:+z).", json!({ "picks": { "type": "array", "items": { "type": "object" } } }), &["picks"]),
         tool(
             "run_thermal",
@@ -530,6 +540,9 @@ mod tests {
         let r = call(&mut s, 5, "measure", json!({ "picks": [{ "Edge": edge }] }));
         assert!(text(&r).contains("length 10.000000 mm"), "{}", text(&r));
         assert_eq!(call(&mut s, 6, "measure", json!({ "picks": [] }))["result"]["isError"], true);
+        let r = call(&mut s, 7, "check_sheet", json!({ "face": face("+z") }));
+        assert!(text(&r).contains("thickness 10.000000 mm"), "{}", text(&r));
+        assert_eq!(call(&mut s, 8, "check_sheet", json!({ "face": face("nothing") }))["result"]["isError"], true);
     }
 
     #[test]
