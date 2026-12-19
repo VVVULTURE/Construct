@@ -2719,6 +2719,21 @@ impl Engine {
                 let names = self.name(fid, &out, olds.iter().map(|n| &**n).collect())?;
                 self.apply_op(st, fid, *op, out, names, targets, status)?;
             }
+            FeatureKind::OffsetSurface { faces, distance } => {
+                if faces.is_empty() {
+                    return Err("no faces selected".into());
+                }
+                let d = Self::len(ev, distance)?;
+                if d.abs() < 1e-9 {
+                    return Err("the offset distance must not be zero".into());
+                }
+                let hs: Vec<FaceH> = faces.iter().map(|r| self.face(st, r, status)).collect::<FResult<_>>()?;
+                let out = self.kernel.offset_sheet(&hs, d).map_err(ke)?;
+                let olds: Vec<_> = faces.iter().filter_map(|f| st.bodies.get(&f.body)).map(|b| b.names.clone()).collect();
+                let names = self.name(fid, &out, olds.iter().map(|n| &**n).collect())?;
+                let id = Self::new_body_id(st, fid);
+                st.bodies.insert(id, BodyState { h: out.body, names });
+            }
             FeatureKind::OffsetBody { body, distance, rounded } => {
                 let d = Self::len(ev, distance)?;
                 let b = st.bodies.get(body).ok_or_else(|| format!("body {body} is not available"))?.clone();

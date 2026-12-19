@@ -483,6 +483,11 @@ pub trait KernelSession: Send {
     fn thicken(&mut self, _faces: &[FaceH], _thickness: f64, _both_sides: bool) -> KResult<OpOut> {
         Err(KernelError::Unsupported("thicken".into()))
     }
+    /// A sheet standing off faces by `distance` along their normals; faces that meet at an edge
+    /// are run on or cut back to where their offsets meet.
+    fn offset_sheet(&mut self, _faces: &[FaceH], _distance: f64) -> KResult<OpOut> {
+        Err(KernelError::Unsupported("offset surface".into()))
+    }
     /// The body grown (positive) or shrunk (negative) by `distance` all round; `rounded` rounds
     /// the edges and corners that open up (the true parallel body), else faces run on to meet.
     fn offset_body(&mut self, _body: BodyH, _distance: f64, _rounded: bool) -> KResult<OpOut> {

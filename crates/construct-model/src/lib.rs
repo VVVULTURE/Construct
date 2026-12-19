@@ -947,6 +947,12 @@ pub enum FeatureKind {
         #[serde(default)]
         targets: Vec<BodyId>,
     },
+    /// A new surface standing off faces by a distance along their normals.
+    OffsetSurface {
+        faces: Vec<FaceRef>,
+        /// Negative goes into the body, or behind the surface.
+        distance: String,
+    },
     /// Grows or shrinks a whole body by a distance.
     OffsetBody {
         body: BodyId,
@@ -1129,6 +1135,7 @@ impl FeatureKind {
             FeatureKind::Thicken { .. } => "Thicken",
             FeatureKind::Joint { .. } => "Joint",
             FeatureKind::OffsetBody { .. } => "Offset body",
+            FeatureKind::OffsetSurface { .. } => "Offset Surface",
             FeatureKind::Text { .. } => "Text",
             FeatureKind::ImportStep { .. } => "Import STEP",
             FeatureKind::Derive { .. } => "Derive",
@@ -1233,7 +1240,7 @@ impl FeatureKind {
                 // the motion values are optional: empty means at rest
                 v.extend([angle.as_str(), offset.as_str(), slide[0].as_str(), slide[1].as_str(), tilt.as_str()].into_iter().filter(|e| !e.trim().is_empty()));
             }
-            FeatureKind::OffsetBody { distance, .. } => v.push(distance),
+            FeatureKind::OffsetBody { distance, .. } | FeatureKind::OffsetSurface { distance, .. } => v.push(distance),
             FeatureKind::Text { position, height, stroke, depth, .. } => {
                 v.extend(position.iter().map(|s| s.as_str()));
                 v.extend([height.as_str(), stroke.as_str(), depth.as_str()]);
@@ -1599,6 +1606,7 @@ impl FeatureKind {
             FeatureKind::OffsetBody { body, .. } => {
                 d.insert(body.0);
             }
+            FeatureKind::OffsetSurface { faces, .. } => d.extend(faces.iter().map(|f| f.body.0)),
             FeatureKind::Text { plane: p, targets, .. } => {
                 plane(p, &mut d);
                 d.extend(targets.iter().map(|b| b.0));

@@ -171,6 +171,21 @@ impl OgeomSession {
         Ok(lin)
     }
 
+    /// Faces that touch, as one sheet.
+    fn one_sheet(&mut self, faces: &[FaceH], what: &str) -> KResult<(Vec<Shape>, Shape, Option<History>)> {
+        let fs: Vec<Shape> = faces.iter().map(|f| self.shape(*f).cloned()).collect::<KResult<_>>()?;
+        if fs.len() == 1 {
+            let one = fs[0].clone();
+            return Ok((fs, one, None));
+        }
+        let sewn = ogeom::algo::sew(&mut self.model, &fs, T).map_err(err)?;
+        if sewn.shells.len() != 1 {
+            return Err(KernelError::Invalid(format!("the faces make {} separate pieces; {what} faces that touch", sewn.shells.len())));
+        }
+        let sheet = sewn.shells[0].clone();
+        Ok((fs, sheet, Some(sewn.history)))
+    }
+
     /// `s` without what stands in front of a plane between two x in it.
     fn cut_window(&mut self, s: &Shape, fr: &Frame3, (x0, x1): (f64, f64), far: f64) -> KResult<Shape> {
         let corner = Frame3 { origin: fr.origin + fr.x * x0 - fr.y * far, ..*fr };
@@ -1361,17 +1376,42 @@ impl KernelSession for OgeomSession {
         if faces.is_empty() {
             return Err(KernelError::Invalid("pick faces to thicken".into()));
         }
-        let fs: Vec<Shape> = faces.iter().map(|f| self.shape(*f).cloned()).collect::<KResult<_>>()?;
-        let sheet = if fs.len() == 1 {
-            fs[0].clone()
-        } else {
-            let sewn = ogeom::algo::sew(&mut self.model, &fs, T).map_err(err)?;
-            if sewn.shells.len() != 1 {
-                return Err(KernelError::Invalid(format!("the faces make {} separate pieces; thicken faces that touch", sewn.shells.len())));
-            }
-            sewn.shells[0].clone()
-        };
+        let (fs, sheet, _) = self.one_sheet(faces, "thicken")?;
         let built = ogeom::offset::make_thick_sheet(&mut self.model, &sheet, thickness, both_sides, T).map_err(err)?;
+        let inf: Vec<(Shape, u32)> = fs.into_iter().zip(faces.iter().copied()).collect();
+        self.finish(built, &inf, &[])
+    }
+
+    fn offset_sheet(&mut self, faces: &[FaceH], distance: f64) -> KResult<OpOut> {
+        if faces.is_empty() {
+            return Err(KernelError::Invalid("pick faces to offset".into()));
+        }
+        let (fs, sheet, sewn) = self.one_sheet(faces, "offset")?;
+        let mut built = match ogeom::offset::offset_sheet(&mut self.model, &sheet, distance, T) {
+            Ok(b) => b,
+            // at a sharp edge the offsets part or cross: the far side of the thickened sheet has
+            // them mitred, and is listed after or before the near one by the side it lies on
+            Err(e) if e.to_string().contains("crease") => {
+                let thick = ogeom::offset::make_thick_sheet(&mut self.model, &sheet, distance, false, T).map_err(err)?;
+                let mut far = Vec::new();
+                for f in explore_unique(&self.model, &sheet, ShapeType::Face).map_err(err)? {
+                    let both = thick.history.generated(&f);
+                    if both.len() != 2 {
+                        return Err(KernelError::Invalid("the offset of a face was not found".into()));
+                    }
+                    far.push(if distance > 0.0 { both[0].clone() } else { both[1].reversed() });
+                }
+                let shape = ogeom::algo::make_shell(&mut self.model, &far).map_err(err)?.shape;
+                Built::new(shape, thick.history)
+            }
+            Err(e) => return Err(err(e)),
+        };
+        if fs.len() == 1 {
+            built.shape = ogeom::algo::make_shell(&mut self.model, std::slice::from_ref(&built.shape)).map_err(err)?.shape;
+        }
+        if let Some(h) = sewn {
+            built = Built::new(built.shape, h.then(&built.history));
+        }
         let inf: Vec<(Shape, u32)> = fs.into_iter().zip(faces.iter().copied()).collect();
         self.finish(built, &inf, &[])
     }

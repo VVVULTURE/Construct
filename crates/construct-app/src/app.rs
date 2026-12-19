@@ -1319,6 +1319,7 @@ impl App {
                 FeatureKind::Thicken { faces: self.sel_faces(), thickness: "2 mm".into(), symmetric: false, op: BodyOp::NewBody, targets: vec![] },
                 Field::Faces,
             ),
+            "surf_offset" => self.open_dialog(FeatureKind::OffsetSurface { faces: self.sel_faces(), distance: "5 mm".into() }, Field::Faces),
             "offsetbody" => match self.sel_bodies().first() {
                 Some(b) => self.open_dialog(FeatureKind::OffsetBody { body: *b, distance: "1 mm".into(), rounded: true }, Field::Body),
                 None => self.wait_for(t, "the body to offset"),
@@ -2151,6 +2152,7 @@ impl App {
                 | FeatureKind::PressPull { faces, .. }
                 | FeatureKind::DeleteFace { faces }
                 | FeatureKind::Thicken { faces, .. }
+                | FeatureKind::OffsetSurface { faces, .. }
                 | FeatureKind::SplitFace { faces, .. },
                 Field::Faces,
             ) => {
@@ -4673,6 +4675,11 @@ impl App {
                         if *op != BodyOp::NewBody {
                             field_btn(ui, Field::Targets, "Bodies (default: automatic)".into(), &mut d);
                         }
+                    }
+                    FeatureKind::OffsetSurface { faces, distance } => {
+                        field_btn(ui, Field::Faces, format!("Faces: {}", faces.len()), &mut d);
+                        changed |= expr_field(ui, "Distance", distance, sc, Dim::LENGTH);
+                        ui.label(RichText::new("A negative distance goes the other way.").small().weak());
                     }
                     FeatureKind::OffsetBody { body, distance, rounded } => {
                         field_btn(ui, Field::Body, format!("Body: {}", body_label(body)), &mut d);
@@ -9404,6 +9411,7 @@ fn feature_icon(k: &FeatureKind) -> &'static str {
         FeatureKind::Thicken { .. } => "thicken",
         FeatureKind::Joint { .. } => "joint",
         FeatureKind::OffsetBody { .. } => "offsetbody",
+        FeatureKind::OffsetSurface { .. } => "surf_offset",
         FeatureKind::Text { .. } => "text",
         FeatureKind::ImportStep { .. } | FeatureKind::ImportMesh { .. } => "import",
         FeatureKind::Derive { .. } => "derive",

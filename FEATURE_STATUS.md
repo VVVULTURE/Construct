@@ -12,8 +12,8 @@ Last updated 2026-12-18, Construct 0.1.0.
 
 ## Summary
 
-* Tested: 65
-* Partially supported: 55
+* Tested: 66
+* Partially supported: 54
 * Not started: 42
 * Implemented: 5
 * Unsupported: 2
@@ -105,7 +105,7 @@ Last updated 2026-12-18, Construct 0.1.0.
 | SF-02 | Patch | 3 | Essential | **Partially supported** | Planar patch over closed sketch profiles, and Boundary Patch filling a loop of model edges (C0 tested: lid closes an open box into an exact 800 mm3 solid; G1 option wired, not separately verified). No interior guide points. |
 | SF-03 | Ruled and boundary surfaces | 3 | Important | **Partially supported** | Ruled surfaces between sketch curve chains (Surface Loft, ruled; tested exact: frustum side and flat strip). No boundary surface from 4 edge curves with guide rails yet. |
 | SF-04 | Trim, untrim, extend | 3 | Essential | **Partially supported** | Trim a surface with a plane (either side) or a solid body (outside or inside), areas tested exact. Extend grows a surface past free edges by a distance along the surface: Natural (the surface continues as itself) on planes, cylinders, cones, spheres, tori and B-spline patches; Tangent where the crossing direction is straight or the face is a B-spline (tested exact: strip +150 mm2, quarter cylinder round the circle and up its rulings, solids refused). Tangent across a curved analytic direction is refused with a message (not approximated). No trim by another surface or untrim. |
-| SF-05 | Offset surface | 2 | Essential | **Partially supported** | Offset body: a whole solid grown or shrunk, with sharp (extended) or rounded joins (tested: exact 1698.44 / 512 / 1728 mm3 on a cube). No offset of surface faces. |
+| SF-05 | Offset surface | 2 | Essential | **Tested** | Offset body: a whole solid grown or shrunk, with sharp (extended) or rounded joins (tested: exact 1698.44 / 512 / 1728 mm3 on a cube). Offset Surface: a new surface standing off one or more touching faces of a solid or a surface, either way (tested against areas worked out by hand: a flat face, a cylinder out and in, two sides run on or cut back to a sharp edge, across a rounded edge; face names kept as the distance changes; too far in, faces apart and zero refused; checked in the app, face first and tool first). Sharp edges that close on themselves or meet in a corner of three faces are refused. |
 | SF-06 | Stitch, unstitch, reverse normal | 3 | Essential | **Tested** | Stitch with tolerance (closed result becomes a solid that booleans accept), Unstitch into one body per face (areas checked), Reverse Normal (tessellated normals checked to flip). |
 | SF-07 | Surface analysis | 3 | Important | **Partially supported** | Curvature analysis per face from the kernel (principal curvatures on a grid, tightest radius; tested exact: cylinder -1/5 and 0, sphere -1/10 both ways, flat faces 0) and draft analysis against a pull direction from surface normals (tested: box walls 0, top/bottom +-90, cone side atan(1/2) to 0.001 deg). CLI 'construct surface', MCP surface_analysis. Zebra stripes in the viewport (Display settings or the navigation bar), checked by screenshot on an elliptic cylinder. Viewport Draft Analysis (pull +-X/Y/Z, threshold; green/yellow/red by the outward normal, checked by screenshot: cone wall green, box walls yellow, sphere underside red) and Curvature Map Analysis (colour by 1/r against a reference radius, estimated from the display mesh in the shader, so an indication only: sphere r 12 vs ref 10 green, torus tube r 4 red) in INSPECT, as in Fusion. No curvature-comb display. |
 

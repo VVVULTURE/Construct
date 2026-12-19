@@ -109,6 +109,7 @@ pub const TOOLS: &[ToolDef] = &[
     ToolDef { key: "combine", label: "Combine", tip: "Join, cut or intersect bodies" },
     ToolDef { key: "split", label: "Split Body", tip: "Split a body with a plane" },
     ToolDef { key: "splitface", label: "Split Face", tip: "Cut faces along a sketch's curves, carried onto them along the sketch's normal" },
+    ToolDef { key: "surf_offset", label: "Offset", tip: "A new surface standing off faces by a distance" },
     ToolDef { key: "offsetbody", label: "Offset Body", tip: "Grow or shrink a whole body" },
     ToolDef { key: "replaceface", label: "Replace Face", tip: "Put a flat face on another surface; its sides follow" },
     ToolDef { key: "deleteface", label: "Delete Face", tip: "Remove and heal faces" },
@@ -255,7 +256,7 @@ pub fn groups(space: Space) -> Groups {
             ("INSERT", &["import", "derive", "import_sketch"]),
         ],
         Space::Surface => &[
-            ("CREATE", &["sketch", "surf_extrude", "surf_revolve", "surf_loft", "surf_sweep", "patch", "boundary_patch", "thicken", "bfill"]),
+            ("CREATE", &["sketch", "surf_extrude", "surf_revolve", "surf_loft", "surf_sweep", "patch", "boundary_patch", "surf_offset", "thicken", "bfill"]),
             ("MODIFY", &["trim", "extend", "stitch", "unstitch", "reverse", "split", "move", "scale"]),
             ("CONSTRUCT", &["plane", "midplane", "plane_angle", "plane_tangent", "plane_3pt", "plane_path", "axis", "axis_cyl", "axis_normal"]),
             ("INSPECT", &["measure"]),
@@ -284,7 +285,7 @@ pub fn groups(space: Space) -> Groups {
 pub fn default_bar(space: Space) -> &'static [&'static str] {
     match space {
         Space::Design => &["sketch", "extrude", "revolve", "hole", "box", "presspull", "fillet", "chamfer", "shell", "combine", "move", "joint", "plane", "measure", "import"],
-        Space::Surface => &["sketch", "surf_extrude", "surf_revolve", "surf_loft", "patch", "trim", "stitch", "plane", "measure"],
+        Space::Surface => &["sketch", "surf_extrude", "surf_revolve", "surf_loft", "patch", "surf_offset", "trim", "stitch", "plane", "measure"],
         Space::SheetMetal => &["sketch", "flange", "edge_flange", "bend", "sheet_rule", "unfold", "plane", "measure"],
         Space::Mesh => &["import", "meshedit", "facegroups", "meshcut", "meshsection", "mesh2brep", "measure"],
         Space::Simulation => &["stress", "thermal", "interference", "measure"],

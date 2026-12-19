@@ -1385,6 +1385,79 @@ fn sheet_area(s: &engine::Scene, id: BodyId) -> f64 {
     }
 }
 
+/// Offset surfaces against areas worked out by hand: flat, round, across a sharp edge and
+/// along a rounded one.
+#[test]
+fn surfaces_stand_off_faces() {
+    let mut doc = Document::new("offsets");
+    let mut h = History::new();
+    h.apply(&mut doc, &Command::SetParam { name: "gap".into(), expr: "5 mm".into(), comment: String::new() }).unwrap();
+    let b = add(&mut doc, &mut h, bx("40", "30", "20", ["0", "0", "0"]));
+    let c = add(&mut doc, &mut h, FeatureKind::Primitive { kind: PrimitiveKind::Cylinder { radius: "5".into(), height: "12".into() }, plane: PlaneRef::Origin(OriginPlane::XY), origin: ["100".into(), "0".into(), "0".into()], op: BodyOp::NewBody, targets: vec![] });
+    let mut eng = engine();
+    let s = eng.recompute(&doc);
+    let names = |b| s.body(BodyId(b, 0)).unwrap().face_names.clone();
+    let round = names(c).into_iter().find(|n| !n.ends_with("top") && !n.ends_with("bottom") && !n.contains(":+") && !n.contains(":-")).unwrap_or_else(|| panic!("{:?}", names(c)));
+    let of = |b: FeatureId, n: &str| FaceRef { body: BodyId(b, 0), name: if n.starts_with(['+', '-']) { format!("{b}:{n}") } else { n.into() }, hint: None };
+    let off = |faces: Vec<FaceRef>, d: &str| FeatureKind::OffsetSurface { faces, distance: d.into() };
+    let top = |d: &str| off(vec![of(b, "+z")], d);
+    let edge = |d: &str| off(vec![of(b, "+z"), of(b, "+x")], d);
+    let f = add(&mut doc, &mut h, top("gap"));
+    let mut check = |doc: &Document, want: f64, lo: [f64; 3], hi: [f64; 3]| {
+        let s = eng.recompute(doc);
+        assert_eq!(s.errors(), 0, "{:?}", s.status);
+        let body = s.body(BodyId(f, 0)).unwrap();
+        assert!(body.problems.is_empty(), "{:?}", body.problems);
+        assert!((sheet_area(&s, BodyId(f, 0)) - want).abs() < 1e-6, "{} {want}", sheet_area(&s, BodyId(f, 0)));
+        let at = |g: fn(f64, f64) -> f64, from: f64| (0..3).map(|i| body.mesh.positions.iter().fold(from, |m, p| g(m, p[i] as f64))).collect::<Vec<_>>();
+        let (a, z) = (at(f64::min, f64::MAX), at(f64::max, f64::MIN));
+        assert!((0..3).all(|i| (a[i] - lo[i]).abs() < 1e-4 && (z[i] - hi[i]).abs() < 1e-4), "{a:?} {z:?}");
+        // what it stands off is left as it was
+        assert!((solid(&s, BodyId(b, 0)).volume - 24000.0).abs() < 1e-6);
+        body.face_names.clone()
+    };
+    let one = check(&doc, 1200.0, [0.0, 0.0, 25.0], [40.0, 30.0, 25.0]);
+    let mut set = |doc: &mut Document, k: FeatureKind| h.apply(doc, &Command::EditFeature { id: f, kind: k }).unwrap();
+    set(&mut doc, top("-3"));
+    // the same face by name, wherever it goes
+    assert_eq!(check(&doc, 1200.0, [0.0, 0.0, 17.0], [40.0, 30.0, 17.0]), one);
+    // two sides run on to meet outside the box, and are cut back inside it
+    set(&mut doc, edge("gap"));
+    let two = check(&doc, 30.0 * 45.0 + 30.0 * 25.0, [0.0, 0.0, 0.0], [45.0, 30.0, 25.0]);
+    assert!(two.len() == 2 && two[0] != two[1], "{two:?}");
+    set(&mut doc, edge("-gap"));
+    let back = check(&doc, 30.0 * 35.0 + 30.0 * 15.0, [0.0, 0.0, 0.0], [35.0, 30.0, 15.0]);
+    assert!(back.iter().all(|n| two.contains(n)), "{two:?} {back:?}");
+    // a round side, out and in
+    set(&mut doc, off(vec![of(c, &round)], "2"));
+    check(&doc, 2.0 * PI * 7.0 * 12.0, [93.0, -7.0, 0.0], [107.0, 7.0, 12.0]);
+    set(&mut doc, off(vec![of(c, &round)], "-2"));
+    check(&doc, 2.0 * PI * 3.0 * 12.0, [97.0, -3.0, 0.0], [103.0, 3.0, 12.0]);
+    // further in than its own radius, faces apart, and nowhere at all are refused
+    for (k, why) in [(off(vec![of(c, &round)], "-6"), ""), (off(vec![of(b, "+z"), of(b, "-z")], "1"), "separate pieces"), (top("0"), "must not be zero")] {
+        set(&mut doc, k);
+        let s = engine().recompute(&doc);
+        let e = &s.status[&f].errors;
+        assert!(e.len() == 1 && e[0].contains(why) && s.body(BodyId(f, 0)).is_none(), "{e:?}");
+    }
+    // over a rounded edge: the top, the round and the side
+    let mut d2 = Document::new("round");
+    let mut h2 = History::new();
+    let b = add(&mut d2, &mut h2, bx("40", "30", "20", ["0", "0", "0"]));
+    let mut eng = engine();
+    eng.recompute(&d2);
+    let e = eng.edge_names(BodyId(b, 0)).into_values().find(|n| n.contains("+x") && n.contains("+z")).unwrap();
+    let fi = add(&mut d2, &mut h2, FeatureKind::Fillet { edges: vec![EdgeRef { body: BodyId(b, 0), name: e, hint: None }], radius: "5".into(), radius_end: String::new() });
+    let s = eng.recompute(&d2);
+    let all = s.body(BodyId(b, 0)).unwrap().face_names.clone();
+    let r = all.iter().find(|n| n.starts_with(&format!("{fi}:"))).unwrap_or_else(|| panic!("{all:?}"));
+    let f = add(&mut d2, &mut h2, off(vec![FaceRef { body: BodyId(b, 0), name: format!("{b}:+z"), hint: None }, FaceRef { body: BodyId(b, 0), name: r.clone(), hint: None }, FaceRef { body: BodyId(b, 0), name: format!("{b}:+x"), hint: None }], "3"));
+    let s = eng.recompute(&d2);
+    assert_eq!(s.errors(), 0, "{:?}", s.status);
+    let want = 30.0 * (35.0 + 15.0 + PI / 2.0 * 8.0);
+    assert!((sheet_area(&s, BodyId(f, 0)) - want).abs() < 1e-6, "{} {want}", sheet_area(&s, BodyId(f, 0)));
+}
+
 #[test]
 fn surfaces_extrude_revolve_patch_stitch_reverse() {
     let mut doc = Document::new("surfaces");
