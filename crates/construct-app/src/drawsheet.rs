@@ -100,6 +100,7 @@ enum Grab {
     View(ViewKind, DVec2),
     Dim(usize, DVec2),
     Mark(usize, DVec2),
+    Balloon(usize, DVec2),
 }
 
 struct Ask {
@@ -151,6 +152,12 @@ pub(crate) struct SheetUi {
 impl SheetUi {
     pub(crate) fn busy(&self) -> bool {
         self.number != self.done
+    }
+    /// Takes back where the balloon at this place in the list was moved to.
+    fn put_back(&self, d: &mut Drawing, i: usize) {
+        if let Some(bodies) = self.drawn.as_ref().and_then(|w| w.ballooned.get(i)) {
+            d.balloons.retain(|b| !bodies.contains(&b.0));
+        }
     }
     fn drop_tool(&mut self) {
         self.tool = None;
@@ -538,6 +545,8 @@ impl App {
                 match i {
                     Part::Dim(i) if i < d.dims.len() => drop(d.dims.remove(i)),
                     Part::Mark(i) if i < d.notes.len() => drop(d.notes.remove(i)),
+                    // back where it goes by itself
+                    Part::Balloon(i) => self.sheet.put_back(&mut d, i),
                     _ => return true,
                 }
                 self.store_drawing(d);
@@ -596,8 +605,8 @@ impl App {
         self.viewport_rect.center() + egui::vec2(q.x as f32, -q.y as f32)
     }
 
-    /// Where scripted input means: "sheet:X Y" in sheet mm, or "view:NAME X Y" in a view's own
-    /// coordinates.
+    /// Where scripted input means: "sheet:X Y" in sheet mm, "view:NAME X Y" in a view's own
+    /// coordinates, or "balloon:N", counted from 0.
     pub(super) fn sheet_target(&self, n: &str) -> Option<Pos2> {
         let nums = |s: &str| {
             let mut it = s.split(' ').map(|v| v.parse::<f64>());
@@ -605,6 +614,10 @@ impl App {
         };
         if let Some(s) = n.strip_prefix("sheet:") {
             return Some(self.sheet_point(nums(s)?));
+        }
+        if let Some(i) = n.strip_prefix("balloon:") {
+            let (_, _, Ok((page, _))) = self.sheet.page.as_ref()? else { return None };
+            return Some(self.sheet_point(page.balloons.get(i.parse::<usize>().ok()?)?.centre));
         }
         let (name, at) = n.strip_prefix("view:")?.split_once(' ')?;
         let (_, _, Ok((page, _))) = self.sheet.page.as_ref()? else { return None };
@@ -969,7 +982,7 @@ impl App {
                 None => {
                     // dimensions and views are dragged where they should go
                     let inside = |b: &&sheet::DimBox, p: DVec2| (p - b.centre).abs().cmple(b.half + 1.0).all();
-                    let on_text = |p: DVec2| page.marks.iter().find(|b| inside(b, p)).map(|b| (Part::Mark(b.id), b)).or_else(|| page.dims.iter().find(|b| inside(b, p)).map(|b| (Part::Dim(b.id), b)));
+                    let on_text = |p: DVec2| page.marks.iter().find(|b| inside(b, p)).map(|b| (Part::Mark(b.id), b)).or_else(|| page.dims.iter().find(|b| inside(b, p)).map(|b| (Part::Dim(b.id), b))).or_else(|| page.balloons.iter().find(|b| inside(b, p)).map(|b| (Part::Balloon(b.id), b)));
                     if resp.drag_started_by(egui::PointerButton::Primary) {
                         // where the button went down, not where the pointer was once it counted as a drag
                         let start = ui.input(|i| i.pointer.press_origin()).map(|p| to_sheet(&self.sheet, p)).unwrap_or(c);
@@ -979,6 +992,7 @@ impl App {
                                 match part {
                                     Part::Dim(i) => Some(Grab::Dim(i, b.centre - start - b.anchor)),
                                     Part::Mark(i) => d.notes.get(i).map(|n| Grab::Mark(i, DVec2::from(n.offset) - start)),
+                                    Part::Balloon(i) => Some(Grab::Balloon(i, b.centre - start - b.anchor)),
                                 }
                             }
                             (None, Some(v)) => Some(Grab::View(v.kind, v.centre() - start)),
@@ -999,6 +1013,13 @@ impl App {
                         Some(Grab::Mark(i, off)) if resp.dragged() => {
                             if let Some(x) = d.notes.get_mut(i) {
                                 x.offset = (c + off).to_array();
+                                self.sheet.draft = Some(d.clone());
+                            }
+                        }
+                        Some(Grab::Balloon(i, off)) if resp.dragged() => {
+                            if let Some(b) = drawn.ballooned.get(i).and_then(|b| b.first()) {
+                                self.sheet.put_back(&mut d, i);
+                                d.balloons.push((*b, (c + off).to_array()));
                                 self.sheet.draft = Some(d.clone());
                             }
                         }
@@ -1024,6 +1045,7 @@ impl App {
             let chosen = match self.sheet.sel {
                 Some(Part::Dim(i)) => page.dims.iter().find(|b| b.id == i),
                 Some(Part::Mark(i)) => page.marks.iter().find(|b| b.id == i),
+                Some(Part::Balloon(i)) => page.balloons.iter().find(|b| b.id == i),
                 None => None,
             };
             if let Some(b) = chosen {
@@ -1358,6 +1380,20 @@ impl App {
                 self.sheet.sel = None;
             }
         }
+        if let Some(Part::Balloon(i)) = self.sheet.sel
+            && let Some((b, bodies)) = self.sheet.drawn.as_ref().and_then(|w| Some((w.balloons.get(i)?.item, w.ballooned.get(i)?.clone())))
+        {
+            ui.separator();
+            ui.label(RichText::new("SELECTED BALLOON").small().weak());
+            ui.horizontal(|ui| {
+                ui.label(format!("Item {b}"));
+                let r = ui.add_enabled(d.balloons.iter().any(|m| bodies.contains(&m.0)), egui::Button::new("Put back")).on_hover_text("where it goes by itself, outward from the view");
+                marks.push(("balloon-back".into(), r.rect));
+                if r.clicked() {
+                    self.sheet.put_back(&mut d, i);
+                }
+            });
+        }
         let faults = match &self.sheet.page {
             Some((p, _, Ok((_, f)))) if *p == before => f.clone(),
             _ => vec![],
@@ -1369,6 +1405,7 @@ impl App {
                 let (n, i) = match what {
                     Part::Dim(i) => ("Dimension", i),
                     Part::Mark(i) => ("Symbol", i),
+                    Part::Balloon(i) => ("Balloon", i),
                 };
                 ui.label(format!("• {n} {}: {why}", i + 1));
             }
@@ -1604,7 +1641,16 @@ impl App {
         let r = ui.checkbox(&mut s.centres, "Centre lines").on_hover_text("along the axes of holes and round parts, with a cross where they are seen end on");
         marks.push(("sheet-centres".into(), r.rect));
         ui.checkbox(&mut s.dimensions, "Overall sizes on each view");
-        ui.checkbox(&mut d.parts_list, "Parts list and balloons");
+        let r = ui.checkbox(&mut d.parts_list, "Parts list and balloons").on_hover_text("drag a balloon to move it; listed properties of the bodies are columns");
+        marks.push(("sheet-parts".into(), r.rect));
+        if d.parts_list
+            && let Some(w) = &self.sheet.drawn
+        {
+            let n = construct_drawing::property_names(w.parts.iter().map(|p| &p.properties[..])).len();
+            if n > construct_drawing::PROPERTY_COLUMNS {
+                ui.label(RichText::new(format!("Only the first {} of {n} properties fit in the list.", construct_drawing::PROPERTY_COLUMNS)).small().weak());
+            }
+        }
         let mut apart = s.explode != 0.0;
         if ui.checkbox(&mut apart, "Pull the parts apart in the isometric view").changed() {
             s.explode = if apart { 1.0 } else { 0.0 };

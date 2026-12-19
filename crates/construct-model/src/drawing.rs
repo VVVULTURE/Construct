@@ -17,6 +17,9 @@ pub struct Drawing {
     pub dims: Vec<DrawingDim>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub notes: Vec<DrawingNote>,
+    /// Balloons moved by hand: a body of the part, and from it to the balloon in sheet mm.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub balloons: Vec<(crate::BodyId, [f64; 2])>,
 }
 
 /// A note, tolerance frame, datum, surface texture or weld symbol.
@@ -151,7 +154,7 @@ fn settings(to: &mut Spec, from: &Spec) {
 impl Drawing {
     /// A sheet of the design with nothing added yet.
     pub fn new(name: impl Into<String>, title: impl Into<String>) -> Drawing {
-        Drawing { name: name.into(), spec: Spec { title: title.into(), ..Default::default() }, parts_list: false, dims: vec![], notes: vec![] }
+        Drawing { name: name.into(), spec: Spec { title: title.into(), ..Default::default() }, parts_list: false, dims: vec![], notes: vec![], balloons: vec![] }
     }
 
     pub(crate) fn check(&self) -> Result<(), CommandError> {
@@ -194,6 +197,9 @@ impl Drawing {
             if n.offset.iter().any(|v| !v.is_finite()) || matches!(n.at, NoteAt::Edge(_, _, t) if !(0.0..=1.0).contains(&t)) {
                 return bad("a symbol is nowhere on the sheet".into());
             }
+        }
+        if self.balloons.iter().any(|b| b.1.iter().any(|v| !v.is_finite())) {
+            return bad("a balloon is nowhere on the sheet".into());
         }
         if s.scale.is_some_and(|k| !(k > 0.0 && k.is_finite())) {
             return bad("the scale must be positive".into());

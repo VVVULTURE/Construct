@@ -229,7 +229,7 @@ fn main() -> ExitCode {
                 };
                 let (page, faults) = construct_io::drawing::draw(&mut e, &scene, &doc, d, &mut Default::default())?.page(d)?;
                 for (what, why) in &faults {
-                    let (n, i) = match what { construct_drawing::sheet::Part::Dim(i) => ("dimension", i), construct_drawing::sheet::Part::Mark(i) => ("symbol", i) };
+                    let (n, i) = match what { construct_drawing::sheet::Part::Dim(i) => ("dimension", i), construct_drawing::sheet::Part::Mark(i) => ("symbol", i), construct_drawing::sheet::Part::Balloon(i) => ("balloon", i) };
                     eprintln!("{n} {} left out: {why}", i + 1);
                 }
                 let bytes = construct_io::drawing_bytes(&page, Path::new(out))?;

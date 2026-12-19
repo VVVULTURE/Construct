@@ -555,12 +555,7 @@ pub fn bom(scene: &Scene, doc: &Document) -> Vec<BomRow> {
 pub fn bom_csv(rows: &[BomRow]) -> String {
     let q = |s: &str| if s.contains([',', '"', '\n']) { format!("\"{}\"", s.replace('"', "\"\"")) } else { s.to_string() };
     // a column for each property there is
-    let mut names: Vec<&str> = Vec::new();
-    for (n, _) in rows.iter().flat_map(|r| &r.properties) {
-        if !names.iter().any(|x| x.to_lowercase() == n.to_lowercase()) {
-            names.push(n);
-        }
-    }
+    let names = construct_drawing::property_names(rows.iter().map(|r| &r.properties[..]));
     let mut o = String::from("item,name,material,qty,volume_mm3,mass_g,bodies");
     names.iter().for_each(|n| o += &format!(",{}", q(n)));
     o.push('\n');
@@ -576,8 +571,7 @@ pub fn bom_csv(rows: &[BomRow]) -> String {
             q(&r.bodies.iter().map(|b| b.to_string()).collect::<Vec<_>>().join(" "))
         );
         for n in &names {
-            let v = r.properties.iter().find(|(x, _)| x.to_lowercase() == n.to_lowercase()).map_or("", |p| &p.1);
-            o += &format!(",{}", q(v));
+            o += &format!(",{}", q(construct_drawing::property(&r.properties, n)));
         }
         o.push('\n');
     }
@@ -639,7 +633,7 @@ fn drawing_at(engine: &mut Engine, scene: &Scene, spec: &construct_drawing::Spec
 pub fn drawing_with_bom(engine: &mut Engine, scene: &Scene, doc: &Document, spec: &construct_drawing::Spec) -> Result<construct_drawing::Page, String> {
     let mut spec = spec.clone();
     let offsets = if spec.explode != 0.0 { explode_offsets(scene, Some(doc), spec.explode) } else { BTreeMap::new() };
-    (spec.parts, spec.balloons) = drawing::parts(scene, doc, &offsets);
+    (spec.parts, spec.balloons, _) = drawing::parts(scene, doc, &offsets);
     drawing_at(engine, scene, &spec, &offsets)
 }
 

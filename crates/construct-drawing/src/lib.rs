@@ -292,6 +292,28 @@ pub struct PartRow {
     pub qty: u32,
     /// Mass of one, in grams.
     pub mass_g: Option<f64>,
+    /// More about it, each a column of the list.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub properties: Vec<(String, String)>,
+}
+
+/// The most columns of properties there is room for in a parts list.
+pub const PROPERTY_COLUMNS: usize = 4;
+
+/// The names of the properties parts have, each once, in the order they come.
+pub fn property_names<'a>(rows: impl Iterator<Item = &'a [(String, String)]>) -> Vec<&'a str> {
+    let mut names: Vec<&str> = Vec::new();
+    for (n, _) in rows.flatten() {
+        if !names.iter().any(|x| x.to_lowercase() == n.to_lowercase()) {
+            names.push(n);
+        }
+    }
+    names
+}
+
+/// What a part has under a property's name, whatever the case it was typed in.
+pub fn property<'a>(of: &'a [(String, String)], name: &str) -> &'a str {
+    of.iter().find(|(x, _)| x.to_lowercase() == name.to_lowercase()).map_or("", |p| &p.1)
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -299,6 +321,9 @@ pub struct Balloon {
     pub item: u32,
     /// The model point the leader points at.
     pub at: glam::DVec3,
+    /// From there to its middle, in sheet mm; outward from the view when not given.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub offset: Option<[f64; 2]>,
 }
 
 impl ViewKind {
@@ -410,6 +435,8 @@ pub struct Page {
     pub dims: Vec<sheet::DimBox>,
     /// Where each placed symbol or note is.
     pub marks: Vec<sheet::DimBox>,
+    /// Where the balloons are, by their place in the list of them.
+    pub balloons: Vec<sheet::DimBox>,
 }
 
 fn circle(c: DVec2, r: f64, a0: f64, a1: f64, n: usize) -> Vec<DVec2> {
@@ -755,7 +782,15 @@ fn frame(spec: &Spec, k: f64) -> Vec<Item> {
     }
     // the parts list: a table above the title block, header at the bottom, items reading up
     if !spec.parts.is_empty() {
-        let widths = [14.0, 62.0, 50.0, 14.0, 30.0];
+        let mut more = property_names(spec.parts.iter().map(|p| &p.properties[..]));
+        more.truncate(PROPERTY_COLUMNS);
+        // with more columns the name and material share what the figures leave
+        let widths: Vec<f64> = if more.is_empty() {
+            vec![14.0, 62.0, 50.0, 14.0, 30.0]
+        } else {
+            let one = (TITLE_W - 44.0) / (more.len() as f64 + 2.5);
+            [11.0, one * 1.5, one].into_iter().chain(more.iter().map(|_| one)).chain([11.0, 22.0]).collect()
+        };
         let x0 = tb_lo.x;
         let y0 = MARGIN + title_h(spec);
         let rows = spec.parts.len() + 1;
@@ -770,9 +805,9 @@ fn frame(spec: &Spec, k: f64) -> Vec<Item> {
             x += w;
             items.push(Item::Line { pts: vec![DVec2::new(x, y0), DVec2::new(x, top)], pen: Pen::Thin });
         }
-        let row_text = |items: &mut Vec<Item>, r: usize, cells: [String; 5]| {
+        let row_text = |items: &mut Vec<Item>, r: usize, cells: Vec<String>| {
             let mut x = x0;
-            for (c, w) in cells.into_iter().zip(widths) {
+            for (c, w) in cells.into_iter().zip(&widths) {
                 // keep text inside its cell: about 0.6 × height per character
                 let max = ((w - 3.0) / (3.0 * 0.6)) as usize;
                 let c = if c.chars().count() > max { c.chars().take(max.saturating_sub(1)).collect::<String>() + "…" } else { c };
@@ -780,12 +815,17 @@ fn frame(spec: &Spec, k: f64) -> Vec<Item> {
                 x += w;
             }
         };
-        row_text(&mut items, 0, ["ITEM".into(), "NAME".into(), "MATERIAL".into(), "QTY".into(), "MASS g".into()]);
+        let with = |start: [String; 3], own: Vec<String>, end: [String; 2]| start.into_iter().chain(own).chain(end).collect::<Vec<_>>();
+        row_text(&mut items, 0, with(["ITEM", "NAME", "MATERIAL"].map(String::from), more.iter().map(|n| n.to_uppercase()).collect(), ["QTY", "MASS g"].map(String::from)));
         for (i, p) in spec.parts.iter().enumerate() {
             row_text(
                 &mut items,
                 i + 1,
-                [p.item.to_string(), p.name.clone(), p.material.clone(), p.qty.to_string(), p.mass_g.map(|m| format!("{m:.1}")).unwrap_or_default()],
+                with(
+                    [p.item.to_string(), p.name.clone(), p.material.clone()],
+                    more.iter().map(|n| property(&p.properties, n).to_string()).collect(),
+                    [p.qty.to_string(), p.mass_g.map(|m| format!("{m:.1}")).unwrap_or_default()],
+                ),
             );
         }
     }
@@ -1085,8 +1125,8 @@ mod tests {
         // a parts list and a balloon: the table sits on the title block, the balloon's leader
         // starts at the projected point
         let spec = Spec {
-            parts: vec![PartRow { item: 1, name: "Bracket".into(), material: "Steel".into(), qty: 2, mass_g: Some(12.5) }],
-            balloons: vec![Balloon { item: 1, at: glam::DVec3::ZERO }],
+            parts: vec![PartRow { item: 1, name: "Bracket".into(), material: "Steel".into(), qty: 2, mass_g: Some(12.5), properties: vec![] }],
+            balloons: vec![Balloon { item: 1, at: glam::DVec3::ZERO, offset: None }],
             ..Spec::default()
         };
         let pl = layout(&views(), &spec).unwrap();

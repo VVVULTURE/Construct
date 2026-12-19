@@ -1636,3 +1636,47 @@ fn a_long_part_is_drawn_broken() {
     let many = |n: i32| (0..n).map(|i| (60.0 + 50.0 * f64::from(i), 90.0 + 50.0 * f64::from(i))).collect::<Vec<_>>();
     assert!(refuse(many(5)) && !refuse(many(4)));
 }
+
+/// A balloon that was moved stays with its part, also when the part gets another item number.
+#[test]
+fn moved_balloons_stay_with_their_part() {
+    use construct_drawing::{Item, ViewKind};
+    use construct_model::drawing::Drawing;
+    let mut doc = Document::new("set");
+    let mut h = History::new();
+    let mut ids = vec![];
+    for (x, size) in [("0", "10"), ("30", "12"), ("60", "12")] {
+        let kind = FeatureKind::Primitive { kind: PrimitiveKind::Box { x: size.into(), y: "10".into(), z: "10".into() }, plane: PlaneRef::Origin(OriginPlane::XY), origin: [x, "0", "0"].map(String::from), op: BodyOp::NewBody, targets: vec![] };
+        ids.push(BodyId(h.apply(&mut doc, &Command::AddFeature { name: None, kind, index: None }).unwrap().feature.unwrap(), 0));
+    }
+    let vendor = |b: BodyId, v: &str| Command::SetBodyProperties { body: b, properties: vec![construct_model::Property { name: "Vendor".into(), value: v.into(), listed: true }] };
+    h.apply(&mut doc, &vendor(ids[0], "ACME")).unwrap();
+    let mut d = Drawing::new("Sheet 1", "set");
+    d.parts_list = true;
+    // by its second body, as if the two had been found alike later
+    d.balloons = vec![(ids[2], [40.0, -25.0])];
+    h.apply(&mut doc, &Command::SetDrawings { drawings: vec![d.clone()] }).unwrap();
+    let p = tmpdir("balloons").join("b.construct");
+    save(&doc, &p).unwrap();
+    assert_eq!(load(&p).unwrap(), doc);
+    let mut e = engine();
+    let mut look = |doc: &Document| {
+        let scene = e.recompute(doc);
+        let w = construct_io::drawing::draw(&mut e, &scene, doc, &d, &mut Default::default()).unwrap();
+        let page = w.page(&d).unwrap().0;
+        assert!(page.views.iter().any(|v| v.kind == ViewKind::Iso));
+        let texts: Vec<String> = page.items.iter().filter_map(|i| if let Item::Text { text, .. } = i { Some(text.clone()) } else { None }).collect();
+        let off: Vec<_> = page.balloons.iter().map(|b| b.centre - b.anchor).collect();
+        (w.ballooned, off, texts)
+    };
+    let moved = glam::DVec2::new(40.0, -25.0);
+    let (bodies, off, texts) = look(&doc);
+    assert_eq!(bodies, [vec![ids[0]], vec![ids[1], ids[2]]]);
+    assert!((off[0].length() - 14.0).abs() < 1e-9 && off[1].distance(moved) < 1e-9, "{off:?}");
+    assert!(["VENDOR", "ACME"].iter().all(|t| texts.iter().filter(|x| x == t).count() == 1), "{texts:?}");
+    // without the first part it is item 1
+    h.apply(&mut doc, &Command::DeleteFeatures { ids: vec![ids[0].0], cascade: false }).unwrap();
+    let (bodies, off, texts) = look(&doc);
+    assert_eq!(bodies, [vec![ids[1], ids[2]]]);
+    assert!(off[0].distance(moved) < 1e-9 && !texts.contains(&"VENDOR".to_string()), "{off:?}");
+}

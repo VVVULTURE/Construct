@@ -9170,7 +9170,7 @@ impl App {
                 if let Some(i) = n.strip_prefix("row:").and_then(|i| i.parse::<usize>().ok()) {
                     return self.search_rows.get(i).map(|r| r.center());
                 }
-                if n.starts_with("sheet:") || n.starts_with("view:") {
+                if n.starts_with("sheet:") || n.starts_with("balloon:") || n.starts_with("view:") {
                     return self.sheet_target(n);
                 }
                 // a point of the design, where it is drawn on screen

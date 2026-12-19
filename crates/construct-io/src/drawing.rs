@@ -56,6 +56,8 @@ pub struct Drawn {
     pub edges: Vec<DrawEdge>,
     pub parts: Vec<PartRow>,
     pub balloons: Vec<Balloon>,
+    /// The bodies each balloon is for.
+    pub ballooned: Vec<Vec<BodyId>>,
 }
 
 /// The views a sheet shows, from the visible solids.
@@ -110,11 +112,12 @@ pub(crate) fn views(engine: &mut Engine, scene: &Scene, spec: &Spec, offsets: &B
 }
 
 /// The parts list and balloons; a balloon points at the part where the view shows it.
-pub(crate) fn parts(scene: &Scene, doc: &Document, offsets: &BTreeMap<BodyId, DVec3>) -> (Vec<PartRow>, Vec<Balloon>) {
+pub(crate) fn parts(scene: &Scene, doc: &Document, offsets: &BTreeMap<BodyId, DVec3>) -> (Vec<PartRow>, Vec<Balloon>, Vec<Vec<BodyId>>) {
     let rows = bom(scene, doc);
     (
-        rows.iter().map(|r| PartRow { item: r.item, name: r.name.clone(), material: r.material.clone(), qty: r.qty, mass_g: r.mass_g }).collect(),
-        rows.iter().map(|r| Balloon { item: r.item, at: r.centroid + r.bodies.first().and_then(|b| offsets.get(b)).copied().unwrap_or_default() }).collect(),
+        rows.iter().map(|r| PartRow { item: r.item, name: r.name.clone(), material: r.material.clone(), qty: r.qty, mass_g: r.mass_g, properties: r.properties.clone() }).collect(),
+        rows.iter().map(|r| Balloon { item: r.item, at: r.centroid + r.bodies.first().and_then(|b| offsets.get(b)).copied().unwrap_or_default(), offset: None }).collect(),
+        rows.into_iter().map(|r| r.bodies).collect(),
     )
 }
 
@@ -123,8 +126,8 @@ pub fn draw(engine: &mut Engine, scene: &Scene, doc: &Document, d: &Drawing, cac
     let offsets = if d.spec.explode != 0.0 { explode_offsets(scene, Some(doc), d.spec.explode) } else { BTreeMap::new() };
     let views = views(engine, scene, &d.spec, &offsets, cache)?;
     let edges = edges(engine, scene, Some(doc))?;
-    let (parts, balloons) = if d.parts_list { parts(scene, doc, &offsets) } else { Default::default() };
-    Ok(Drawn { views, edges, parts, balloons })
+    let (parts, balloons, ballooned) = if d.parts_list { parts(scene, doc, &offsets) } else { Default::default() };
+    Ok(Drawn { views, edges, parts, balloons, ballooned })
 }
 
 /// The named edges of the visible solids, with their threads when the design is given.
@@ -307,6 +310,9 @@ impl Drawn {
         let mut spec = d.spec.clone();
         spec.parts = self.parts.clone();
         spec.balloons = self.balloons.clone();
+        for (b, bodies) in spec.balloons.iter_mut().zip(&self.ballooned) {
+            b.offset = d.balloons.iter().find(|m| bodies.contains(&m.0)).map(|m| m.1);
+        }
         if spec.centres {
             spec.rounds = rounds(&self.edges);
         }

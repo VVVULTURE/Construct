@@ -384,6 +384,7 @@ pub struct DimBox {
 pub enum Part {
     Dim(usize),
     Mark(usize),
+    Balloon(usize),
 }
 
 /// Round features about one axis, such as a hole with its countersink, or a stepped shaft.
@@ -1274,13 +1275,18 @@ pub fn compose(views: &[ViewData], spec: &Spec) -> Result<(Page, Vec<(Part, Stri
         }
     }
     // balloons on the isometric view: a leader from the point out to a numbered circle
+    let mut balloons = Vec::new();
     if let Some(v) = placed.iter().find(|v| v.kind == ViewKind::Iso) {
-        for b in &spec.balloons {
+        for (i, b) in spec.balloons.iter().enumerate() {
             let a = v.to_sheet(ViewKind::Iso.project(b.at));
             let out = (a - v.centre()).normalize_or(DVec2::new(1.0, 1.0).normalize());
-            let c = a + out * 14.0;
+            let off = b.offset.map_or(out * 14.0, DVec2::from);
+            let (c, out) = (a + off, off.normalize_or(out));
             let rad = 4.0;
-            items.push(line(vec![a, c - out * rad], Pen::Thin));
+            balloons.push(DimBox { id: i, anchor: a, centre: c, half: DVec2::splat(rad) });
+            if off.length() > rad {
+                items.push(line(vec![a, c - out * rad], Pen::Thin));
+            }
             items.push(Item::Fill { pts: vec![a + DVec2::new(0.7, 0.0), a + DVec2::new(-0.35, 0.6), a + DVec2::new(-0.35, -0.6)] });
             items.push(line(circle(c, rad, 0.0, std::f64::consts::TAU, 24), Pen::Thin));
             items.push(label_at(c - DVec2::new(0.0, 1.2), b.item.to_string()));
@@ -1331,7 +1337,7 @@ pub fn compose(views: &[ViewData], spec: &Spec) -> Result<(Page, Vec<(Part, Stri
             Err(e) => faults.push((Part::Mark(m.id), e)),
         }
     }
-    Ok((Page { size, scale: k, items, views: placed, dims, marks }, faults))
+    Ok((Page { size, scale: k, items, views: placed, dims, marks, balloons }, faults))
 }
 
 #[cfg(test)]
@@ -1617,6 +1623,43 @@ mod tests {
         spec.decimals = 2;
         let (page, _) = compose(&views, &spec).unwrap();
         assert!(texts(&page).contains(&"1.97") && texts(&page).iter().any(|t| t.contains("UNITS in")));
+    }
+
+    /// A balloon stands where it was put, its leader on the part; properties are columns.
+    #[test]
+    fn balloons_move_and_parts_have_columns() {
+        let iso = ViewData { kind: ViewKind::Iso, curves: rect(70.0, 60.0), cut: vec![] };
+        let views: Vec<_> = block().into_iter().chain([iso]).collect();
+        let at = DVec3::new(10.0, 0.0, 5.0);
+        let own = |p: &[(&str, &str)]| p.iter().map(|(a, b)| (a.to_string(), b.to_string())).collect::<Vec<_>>();
+        let part = |item, properties| PartRow { item, name: format!("PART {item}"), material: "Steel".into(), qty: 1, mass_g: None, properties };
+        let mut spec = Spec {
+            parts: vec![part(1, own(&[("Vendor", "ACME")])), part(2, own(&[("vendor", "BOLTCO"), ("Finish", "Black")]))],
+            balloons: vec![Balloon { item: 1, at, offset: None }, Balloon { item: 2, at, offset: Some([-30.0, 12.0]) }],
+            ..Default::default()
+        };
+        let page = compose(&views, &spec).unwrap().0;
+        let v = page.views.iter().find(|v| v.kind == ViewKind::Iso).unwrap();
+        let tip = v.to_sheet(ViewKind::Iso.project(at));
+        assert_eq!(page.balloons.iter().map(|b| b.id).collect::<Vec<_>>(), [0, 1]);
+        assert!((page.balloons[0].centre.distance(tip) - 14.0).abs() < 1e-9);
+        let c = tip + DVec2::new(-30.0, 12.0);
+        assert!(page.balloons[1].centre.distance(c) < 1e-9);
+        let leader = |i: &&Item| matches!(i, Item::Line { pts, .. } if pts.len() == 2 && pts[0].distance(tip) < 1e-9 && (pts[1].distance(c) - 4.0).abs() < 1e-9);
+        assert_eq!(page.items.iter().filter(leader).count(), 1);
+        // one column for a property however it was typed, each word in its column
+        let x = |p: &Page, t: &str| p.items.iter().filter_map(|i| if let Item::Text { at, text, .. } = i { (text == t).then_some(at.x) } else { None }).collect::<Vec<_>>();
+        let (v, f) = (x(&page, "VENDOR"), x(&page, "FINISH"));
+        assert_eq!((v.len(), f.len()), (1, 1), "{:?}", texts(&page));
+        assert_eq!((x(&page, "ACME"), x(&page, "BOLTCO"), x(&page, "Black")), (v.clone(), v, f));
+        // no more columns than fit, none narrower than its cell, all inside the table
+        let many: Vec<(String, String)> = (0..7).map(|i| (format!("P{i}"), "a very long entry".into())).collect();
+        spec.parts = vec![part(1, many)];
+        let page = compose(&views, &spec).unwrap().0;
+        assert_eq!((0..7).map(|i| x(&page, &format!("P{i}")).len()).collect::<Vec<_>>(), [1, 1, 1, 1, 0, 0, 0]);
+        let mut cells: Vec<(f64, f64)> = page.items.iter().filter_map(|i| if let Item::Text { at, text, height, .. } = i { (at.y > MARGIN + title_h(&spec) + ROW && at.y < MARGIN + title_h(&spec) + 2.0 * ROW && at.x > page.size.x - MARGIN - TITLE_W).then(|| (at.x, at.x + text.chars().count() as f64 * height * 0.6)) } else { None }).collect();
+        cells.sort_by(|a, b| a.0.total_cmp(&b.0));
+        assert!(cells.len() >= 8 && cells.windows(2).all(|w| w[0].1 <= w[1].0 + 1e-9) && cells.last().unwrap().1 <= page.size.x - MARGIN, "{cells:?}");
     }
 
     /// A long part broken in the middle: drawn larger, in line, nothing in the gaps, and every
