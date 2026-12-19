@@ -371,6 +371,8 @@ fn d_hole(d: &construct_model::drawing::Drawing) -> construct_model::drawing::Po
 
 #[test]
 fn a_saved_drawing_cuts_enlarges_and_follows_the_model() {
+    // asking for the folder again empties it, and tests run side by side: one call, its own name
+    let dir = tmpdir("saved-drawing");
     use construct_drawing::{AnnotationKind, DetailDef, DimDir, Item, SectionDef, ViewKind};
     use construct_model::drawing::{DimKind, Drawing, DrawingDim, DrawingNote, NoteAt, PointRef};
     let mut doc = Document::new("drawn");
@@ -439,10 +441,10 @@ fn a_saved_drawing_cuts_enlarges_and_follows_the_model() {
     for want in ["60", "Ø10", "30", "40", "ORD 60", "SECTION A-A"] {
         assert_eq!(t.iter().filter(|x| *x == want).count(), 1, "{want}: {t:?}");
     }
-    std::fs::write(tmpdir("drawing").join("section.svg"), construct_drawing::to_svg(&page)).unwrap();
+    std::fs::write(dir.join("section.svg"), construct_drawing::to_svg(&page)).unwrap();
     // saved and opened again, and wider: the dimensions read the new model
     h.apply(&mut doc, &Command::SetDrawings { drawings: vec![d.clone()] }).unwrap();
-    let path = tmpdir("drawing").join("drawn.construct");
+    let path = dir.join("drawn.construct");
     save(&doc, &path).unwrap();
     let mut doc = load(&path).unwrap();
     assert_eq!(doc.drawings, vec![d.clone()]);

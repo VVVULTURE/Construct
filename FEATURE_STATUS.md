@@ -12,8 +12,8 @@ Last updated 2026-12-18, Construct 0.1.0.
 
 ## Summary
 
-* Tested: 62
-* Partially supported: 58
+* Tested: 63
+* Partially supported: 57
 * Not started: 42
 * Implemented: 5
 * Unsupported: 2
@@ -182,7 +182,7 @@ Last updated 2026-12-18, Construct 0.1.0.
 | AM-01 | Mesh export for printing | 2 | Essential | **Tested** | STL/3MF/OBJ export at a chosen chord; exports re-import watertight within 0.5 % volume. |
 | AM-02 | Send to external slicer | 2 | Essential | **Tested** | Export 3MF/STL for any slicer, and Send to slicer: the visible bodies go as 3MF to a new file in the temporary folder and open in OrcaSlicer, Bambu Studio, PrusaSlicer, SuperSlicer, Cura or Creality Print (found by install folder, newest version first), or any program chosen once. Tested with a stand-in program that records its argument, also through the app (the file it received re-imports as the part); OrcaSlicer found on a real install but not started by the tests. Other slicers' folders not checked on real installs. |
 | AM-03 | Additive setup, machine and print settings | 5 | Advanced | **Partially supported** | Print settings: layer height, line width, perimeters, top/bottom layers, infill, temperatures, speeds, retraction, bed size and height. Profiles saved by name, the last one used comes back at start (round trip tested, saving checked in the app); starting temperatures and speed for PLA, PETG, ABS, ASA, TPU. No library of printer models. |
-| AM-04 | Orientation and arrangement | 5 | Advanced | **Partially supported** | Automatic print orientation: 26 axis/diagonal directions plus the normals of the largest flat areas, ranked by area needing support, then footprint, then height (tested: a mushroom is stood on its cap with zero overhang). Slicer 'construct slice --orient auto' and an app Make-panel option. No multi-part plate arrangement yet. |
+| AM-04 | Orientation and arrangement | 5 | Advanced | **Tested** | Automatic print orientation: 26 axis/diagonal directions plus the normals of the largest flat areas, ranked by area needing support, then footprint, then height (tested: a mushroom is stood on its cap with zero overhang). Plate arrangement: every visible body, with copies, stood on the bed, turned in quarter turns and kept a chosen gap apart, centred, then sliced together; what does not fit is named (tested: gaps measured between every pair, all within the bed, sliced plastic matches the bodies' volume, a tall post laid down). In the Manufacture panel with a plan of the bed, and 'construct slice --arrange --copies N --gap MM' (both run). One plate at a time; 3MF and STL exports keep the design's positions. |
 | AM-05 | Support structures | 5 | Advanced | **Partially supported** | Grid supports under overhangs steeper than an angle, with an xy gap (tested). No tree supports, interface layers or blockers. |
 | AM-06 | Slicing and FFF toolpaths with G-code | 5 | Advanced | **Tested** | construct-slice: layers, perimeters (distance-field iso-lines), top/bottom skins, sparse infill, Marlin G-code with retraction, filament and time estimate; tested on a cube (extruded volume within 4 %), a tube (perimeter radii to 0.06 mm) and a T (supports). In the Make workspace and as 'construct slice'. Not validated on a real printer. |
 | AM-07 | SLA/SLS/MJF/binder jet build files | 7 | Optional | **Partially supported** | Masked-SLA/DLP resin: per-layer greyscale images anti-aliased (exact x coverage, supersampled y), part centred and quarter-turned to fit, SL1-style zip with config.ini and numbered PNGs, resin volume and print-time estimate (tested: block and cylinder section areas within the sampling bound; PNGs decode back to the same pixels; config keys). CLI 'construct resin'. Not tried on a physical printer; no supports, hollowing or ChituBox/CTB formats; SLS/MJF/binder jet not done. |

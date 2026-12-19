@@ -26,7 +26,8 @@ USAGE:
                     [--scale 1:2] [--first-angle] [--no-hidden] [--no-dims] [--parts] [--explode F] [--annotations FILE.json] [--force]
   construct drawing <file.construct> <out.svg|dxf|pdf> --saved [NAME] [--force]   a drawing saved in the design (the first, or by name)
   construct slice <file.construct> <out.gcode> [--layer MM] [--width MM] [--perimeters N] [--infill PCT]
-                  [--supports] [--nozzle C] [--bed-temp C] [--bed WxH] [--orient auto] [--force]
+                  [--supports] [--nozzle C] [--bed-temp C] [--bed WxH] [--orient auto]
+                  [--arrange [--copies N] [--gap MM]] [--force]   --arrange lays the bodies out on the bed
   construct mill <file.construct> <out.nc> [--tool MM] [--flute MM] [--stepover PCT] [--stepdown MM]
                   [--allowance MM] [--no-finish] [--drill MAX_DIA] [--rpm N] [--feed MM_MIN] [--force]
                   [--tool-name NAME [--material MAT --max-rpm N]] [--post generic|grbl|linuxcnc|fanuc]
@@ -1203,7 +1204,15 @@ fn main() -> ExitCode {
                 return Err("the document has feature errors; fix them before slicing".into());
             }
             let mut mesh = construct_io::print_mesh(&scene);
-            if opt(&args, "--orient").as_deref() == Some("auto") {
+            let orient = opt(&args, "--orient").as_deref() == Some("auto");
+            if args.iter().any(|a| a == "--arrange") {
+                let mut ps = construct_slice::plate::PlateSettings { orient, ..Default::default() };
+                if let Some(v) = opt(&args, "--copies") { ps.copies = v.parse().map_err(|_| format!("--copies: not a whole number: {v}"))?; }
+                if let Some(v) = num("--gap")? { ps.gap = v; }
+                let plate = construct_slice::plate::arrange(&construct_io::scene_meshes(&scene, None, true), &s, &ps)?;
+                println!("{} parts on the {} x {} mm bed", plate.parts.len(), s.bed[0], s.bed[1]);
+                mesh = plate.mesh;
+            } else if orient {
                 let o = construct_mesh::best_orientation(&mesh, 45.0).ok_or("nothing to orient")?;
                 println!(
                     "orientation: model direction ({:.3}, {:.3}, {:.3}) down; {:.1} mm2 needs support, {:.1} mm2 on the bed, {:.2} mm tall",

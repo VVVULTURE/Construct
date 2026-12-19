@@ -164,6 +164,12 @@ pub struct App {
     stress_result: Option<std::sync::Arc<construct_fea::Results>>,
     stress_view: bool,
     auto_orient: bool,
+    /// Lay the bodies out on the bed instead of printing them where they stand.
+    arrange: bool,
+    plate_settings: construct_slice::plate::PlateSettings,
+    /// The layout being worked out, and the one last shown.
+    plating: Option<std::sync::mpsc::Receiver<Result<construct_slice::plate::Plate, String>>>,
+    plate: Option<construct_slice::plate::Plate>,
     thermal_draft: Option<ThermalStudyDef>,
     thermal_rx: Option<std::sync::mpsc::Receiver<Result<construct_fea::ThermalResults, String>>>,
     thermal_result: Option<std::sync::Arc<construct_fea::ThermalResults>>,
@@ -365,6 +371,10 @@ impl App {
             stress_result: None,
             stress_view: true,
             auto_orient: false,
+            arrange: false,
+            plate_settings: Default::default(),
+            plating: None,
+            plate: None,
             thermal_draft: None,
             thermal_rx: None,
             thermal_result: None,
@@ -5596,6 +5606,7 @@ impl App {
             ui.label("×");
             ui.add(egui::DragValue::new(&mut ps.bed[1]).suffix(" mm"));
         });
+        self.plate_ui(ui, &s);
         if let Some(rx) = &self.slicing {
             ui.horizontal(|ui| {
                 ui.spinner();
@@ -5614,18 +5625,86 @@ impl App {
         }
     }
 
+    /// Laying the bodies out on the bed, with a plan of it.
+    fn plate_ui(&mut self, ui: &mut egui::Ui, s: &Scene) {
+        let mut marks = Vec::new();
+        let r = ui.checkbox(&mut self.arrange, "arrange the bodies on the bed").on_hover_text("Lays each visible body flat on the bed, apart from the others, instead of printing them where they stand in the design");
+        marks.push(("plate-arrange".into(), r.rect));
+        if !self.arrange {
+            self.mark_handles(marks);
+            return;
+        }
+        let before = (self.plate_settings.clone(), r.changed());
+        ui.horizontal(|ui| {
+            ui.label("copies");
+            let r = ui.add(egui::DragValue::new(&mut self.plate_settings.copies).range(1..=100));
+            marks.push(("plate-copies".into(), r.rect));
+            ui.label("gap");
+            ui.add(egui::DragValue::new(&mut self.plate_settings.gap).range(0.0..=50.0).speed(0.1).suffix(" mm"));
+            let r = ui.add_enabled(self.plating.is_none(), egui::Button::new("Show"));
+            marks.push(("plate-show".into(), r.rect));
+            if r.clicked() {
+                let (bodies, set, mut ps) = (construct_io::scene_meshes(s, None, true), self.print_settings.clone(), self.plate_settings.clone());
+                ps.orient = self.auto_orient;
+                let (tx, rx) = std::sync::mpsc::channel();
+                std::thread::spawn(move || drop(tx.send(construct_slice::plate::arrange(&bodies, &set, &ps))));
+                self.plating = Some(rx);
+            }
+        });
+        if before != (self.plate_settings.clone(), false) {
+            self.plate = None;
+        }
+        self.mark_handles(marks);
+        if let Some(rx) = &self.plating {
+            ui.ctx().request_repaint_after(std::time::Duration::from_millis(100));
+            if let Ok(r) = rx.try_recv() {
+                self.plating = None;
+                match r {
+                    Ok(p) => self.plate = Some(p),
+                    Err(e) => self.error(e),
+                }
+            }
+        }
+        let Some(p) = &self.plate else { return };
+        let w = ui.available_width().min(260.0);
+        let k = w / p.bed[0] as f32;
+        let (rect, _) = ui.allocate_exact_size(egui::vec2(w, p.bed[1] as f32 * k), egui::Sense::hover());
+        let painter = ui.painter_at(rect);
+        painter.rect_filled(rect, 2.0, Color32::from_rgb(46, 49, 56));
+        let at = |i: u32| {
+            let q = p.mesh.positions[i as usize];
+            egui::pos2(rect.left() + q[0] * k, rect.bottom() - q[1] * k)
+        };
+        for (n, (_, tris)) in p.parts.iter().enumerate() {
+            let ink = [Color32::from_rgb(96, 160, 224), Color32::from_rgb(120, 190, 130), Color32::from_rgb(224, 160, 90), Color32::from_rgb(180, 140, 215)][n % 4];
+            let mut m = egui::Mesh::default();
+            for t in p.mesh.indices[tris.start * 3..tris.end * 3].chunks_exact(3) {
+                for i in t {
+                    m.indices.push(m.vertices.len() as u32);
+                    m.colored_vertex(at(*i), ink);
+                }
+            }
+            painter.add(m);
+        }
+        ui.label(RichText::new(format!("{} on the bed, seen from above", if p.parts.len() == 1 { "1 part".into() } else { format!("{} parts", p.parts.len()) })).weak().small());
+    }
+
     fn slice_start(&mut self, s: &Scene) {
         {
             let mesh = construct_io::print_mesh(&s);
             let settings = self.print_settings.clone();
             let orient = self.auto_orient;
+            let lay = self.arrange.then(|| (construct_io::scene_meshes(s, None, true), construct_slice::plate::PlateSettings { orient, ..self.plate_settings.clone() }));
             let (tx, rx) = std::sync::mpsc::channel();
             std::thread::spawn(move || {
-                let mesh = match orient.then(|| construct_mesh::best_orientation(&mesh, 45.0)).flatten() {
-                    Some(o) => construct_mesh::rotated(&mesh, &o),
-                    None => mesh,
+                let mesh = match lay {
+                    Some((bodies, ps)) => construct_slice::plate::arrange(&bodies, &settings, &ps).map(|p| p.mesh),
+                    None => Ok(match orient.then(|| construct_mesh::best_orientation(&mesh, 45.0)).flatten() {
+                        Some(o) => construct_mesh::rotated(&mesh, &o),
+                        None => mesh,
+                    }),
                 };
-                let r = construct_slice::slice(&mesh, &settings).map(|sl| construct_slice::gcode(&sl));
+                let r = mesh.and_then(|m| construct_slice::slice(&m, &settings)).map(|sl| construct_slice::gcode(&sl));
                 let _ = tx.send(r);
             });
             self.slicing = Some(rx);
@@ -8476,6 +8555,7 @@ impl App {
                     // what the scripted input did to the design, for the test to check
                     let names: Vec<String> = self.doc.features.iter().map(|f| if f.suppressed { format!("~{}", f.name) } else { f.name.clone() }).collect();
                     println!("timeline: {names:?} marker {:?} undo steps {}", self.doc.rollback, self.hist.undo_len());
+                    println!("plate: {:?}", self.plate.as_ref().map(|p| p.parts.iter().map(|x| &x.0).collect::<Vec<_>>()));
                     println!("rule: {:?} mine {:?}", self.doc.sheet_rule, self.ui_cfg.sheet_rules);
                     println!("print: {:?} nozzle {} profiles {:?}", self.ui_cfg.print_profile, self.print_settings.nozzle_temp, self.ui_cfg.print_profiles.iter().map(|p| (&p.name, p.settings.nozzle_temp)).collect::<Vec<_>>());
                     println!("dialog: {}", self.dialog.as_ref().map(|d| serde_json::to_string(&d.kind).unwrap_or_default()).unwrap_or_else(|| "none".into()));

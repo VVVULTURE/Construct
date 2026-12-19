@@ -11,6 +11,7 @@
 
 pub mod cam;
 pub mod nest;
+pub mod plate;
 pub mod cam3d;
 pub mod turn;
 pub mod resin;
