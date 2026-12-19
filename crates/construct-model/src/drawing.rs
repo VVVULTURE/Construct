@@ -125,6 +125,11 @@ fn settings(to: &mut Spec, from: &Spec) {
     to.dimensions = from.dimensions;
     to.drawn_by = from.drawn_by.clone();
     to.company = from.company.clone();
+    to.logo = from.logo.clone();
+    // the rows come over by name; what is written in them is this sheet's
+    let had = std::mem::take(&mut to.fields);
+    to.fields = from.fields.iter().map(|(n, _)| (n.clone(), had.iter().find(|f| f.0 == *n).map(|f| f.1.clone()).unwrap_or_default())).collect();
+    to.fields.extend(had.into_iter().filter(|f| !f.1.is_empty() && !from.fields.iter().any(|x| x.0 == f.0)));
     to.general = from.general.clone();
     to.unit = from.unit.clone();
     to.decimals = from.decimals;
@@ -202,6 +207,8 @@ mod tests {
         from.spec.portrait = true;
         from.spec.company = "ACME".into();
         from.spec.number = "P-1".into();
+        let row = |a: &str, b: &str| (a.to_string(), b.to_string());
+        from.spec.fields = vec![row("MATERIAL", "STEEL"), row("FINISH", "PAINT")];
         from.spec.general = "±0.2".into();
         from.spec.omit = vec![ViewKind::Iso, ViewKind::Right];
         from.notes = vec![DrawingNote { at: NoteAt::Sheet, offset: [50.0, 50.0], kind: AnnotationKind::Note { text: "ONLY HERE".into() } }];
@@ -210,9 +217,12 @@ mod tests {
         let t: Template = serde_json::from_str(&serde_json::to_string(&t).unwrap()).unwrap();
         let mut to = Drawing::new("Two", "Lid");
         to.spec.number = "P-2".into();
+        to.spec.fields = vec![row("SHIFT", ""), row("CHECKED", "KL"), row("FINISH", "RAW")];
         to.spec.details = vec![DetailDef { name: 'A', of: ViewKind::Right, at: [0.0; 2], radius: 5.0, factor: 2.0 }];
         t.apply(&mut to);
         assert!(to.spec.portrait);
+        assert_eq!(t.spec.fields, vec![row("MATERIAL", ""), row("FINISH", "")]);
+        assert_eq!(to.spec.fields, vec![row("MATERIAL", ""), row("FINISH", "RAW"), row("CHECKED", "KL")]);
         assert_eq!((to.spec.sheet, to.spec.company.as_str(), to.spec.general.as_str()), (SheetSize::A2, "ACME", "±0.2"));
         assert_eq!((to.name.as_str(), to.spec.title.as_str(), to.spec.number.as_str(), to.notes.len(), to.spec.details.len()), ("Two", "Lid", "P-2", 0, 1));
         // the right view carries the detail, so it stays

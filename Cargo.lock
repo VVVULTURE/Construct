@@ -707,7 +707,9 @@ version = "0.1.0"
 dependencies = [
  "construct-geom",
  "glam 0.34.3",
+ "png",
  "serde",
+ "serde_json",
 ]
 
 [[package]]

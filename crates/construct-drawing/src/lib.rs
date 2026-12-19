@@ -12,8 +12,10 @@ use std::fmt::Write;
 
 pub mod pdf;
 pub mod fits;
+mod logo;
 pub mod sheet;
 
+pub use logo::Logo;
 pub use sheet::{DetailDef, Dim, DimDir, DimShape, Placed, SectionDef, Tolerance, ViewData};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -113,6 +115,12 @@ pub struct Spec {
     /// Extra rows of the title block, drawn when filled in.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub company: String,
+    /// A picture at the top left of the title block.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub logo: Option<Logo>,
+    /// Rows of the title block the user named, two side by side: what it is, and what it says.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub fields: Vec<(String, String)>,
     /// The drawing or part number.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub number: String,
@@ -316,6 +324,8 @@ impl Default for Spec {
             parts: Vec::new(),
             balloons: Vec::new(),
             company: String::new(),
+            logo: None,
+            fields: vec![],
             number: String::new(),
             general: String::new(),
             annotations: Vec::new(),
@@ -380,6 +390,8 @@ pub enum Item {
     Line { pts: Vec<DVec2>, pen: Pen },
     /// A filled triangle (arrowheads).
     Fill { pts: Vec<DVec2> },
+    /// A picture between two corners. A DXF cannot hold one.
+    Image { lo: DVec2, hi: DVec2, logo: Logo },
     Text { at: DVec2, height: f64, text: String, anchor: Anchor },
 }
 
@@ -614,10 +626,21 @@ fn bounds(curves: &[ViewCurve]) -> Option<(DVec2, DVec2)> {
 const MARGIN: f64 = 10.0;
 const TITLE_ROW: f64 = 32.0 / 3.0;
 
-/// The title block's height: three rows, and one each for the owner and the general tolerance.
+/// Where the title block's rows start, from its foot up, and its top: three rows, then the
+/// general tolerance, the user's own and the owner where filled in. A logo takes two.
+fn title_rows(spec: &Spec) -> Vec<f64> {
+    let logo = spec.logo.as_ref().is_some_and(|l| !l.is_empty());
+    let owner = logo || !(spec.company.is_empty() && spec.number.is_empty());
+    let rows = 3 + usize::from(!spec.general.is_empty()) + spec.fields.len().div_ceil(2) + usize::from(owner);
+    let mut at: Vec<f64> = (0..=rows).map(|i| TITLE_ROW * i as f64).collect();
+    if logo {
+        at[rows] += TITLE_ROW;
+    }
+    at
+}
+
 fn title_h(spec: &Spec) -> f64 {
-    let owner = !(spec.company.is_empty() && spec.number.is_empty());
-    TITLE_ROW * (3.0 + f64::from(u8::from(owner)) + f64::from(u8::from(!spec.general.is_empty())))
+    title_rows(spec).last().copied().unwrap_or(0.0)
 }
 
 /// Text cut to a width with an ellipsis, at about 0.6 of its height a character.
@@ -626,6 +649,8 @@ fn fitted(t: &str, width: f64, height: f64) -> String {
     if t.chars().count() > max { t.chars().take(max.saturating_sub(1)).collect::<String>() + "…" } else { t.to_string() }
 }
 const TITLE_W: f64 = 170.0;
+/// The width of the logo's cell.
+const LOGO_W: f64 = 46.0;
 const GAP: f64 = 25.0;
 /// Height of a row of the parts list.
 const ROW: f64 = 6.0;
@@ -648,8 +673,9 @@ fn frame(spec: &Spec, k: f64) -> Vec<Item> {
     let tb_hi = DVec2::new(size.x - MARGIN, MARGIN + title_h(spec));
     items.push(rect(tb_lo, tb_hi, Pen::Frame));
     let row = TITLE_ROW;
-    for i in 1..(title_h(spec) / row).round() as usize {
-        let y = MARGIN + row * i as f64;
+    let rows = title_rows(spec);
+    for y in &rows[1..rows.len() - 1] {
+        let y = MARGIN + y;
         items.push(Item::Line { pts: vec![DVec2::new(tb_lo.x, y), DVec2::new(tb_hi.x, y)], pen: Pen::Thin });
     }
     let split = tb_lo.x + TITLE_W * 0.6;
@@ -668,9 +694,31 @@ fn frame(spec: &Spec, k: f64) -> Vec<Item> {
         text(&mut items, DVec2::new(tb_lo.x + 3.0, y + 3.5), 3.0, format!("TOLERANCES {}", fitted(&spec.general, TITLE_W - 26.0, 3.0)));
         y += row;
     }
-    if !(spec.company.is_empty() && spec.number.is_empty()) {
+    // the first on top
+    for pair in spec.fields.chunks(2).rev() {
         items.push(Item::Line { pts: vec![DVec2::new(split, y), DVec2::new(split, y + row)], pen: Pen::Thin });
-        text(&mut items, DVec2::new(tb_lo.x + 3.0, y + 3.0), 5.0, fitted(&spec.company, TITLE_W * 0.6 - 6.0, 5.0));
+        for ((name, says), (x, w)) in pair.iter().zip([(tb_lo.x, TITLE_W * 0.6), (split, TITLE_W * 0.4)]) {
+            text(&mut items, DVec2::new(x + 3.0, y + 3.5), 3.0, fitted(format!("{name} {says}").trim(), w - 6.0, 3.0));
+        }
+        y += row;
+    }
+    let logo = spec.logo.as_ref().filter(|l| !l.is_empty());
+    if logo.is_some() || !(spec.company.is_empty() && spec.number.is_empty()) {
+        let top = tb_hi.y;
+        items.push(Item::Line { pts: vec![DVec2::new(split, y), DVec2::new(split, top)], pen: Pen::Thin });
+        let mut x = tb_lo.x;
+        if let Some(l) = logo {
+            let cell = DVec2::new(LOGO_W, top - y);
+            let (w, h) = l.size();
+            let size = DVec2::new(f64::from(w), f64::from(h));
+            let half = size * ((cell - 3.0) / size).min_element() / 2.0;
+            let mid = DVec2::new(x, y) + cell / 2.0;
+            items.push(Item::Image { lo: mid - half, hi: mid + half, logo: l.clone() });
+            x += LOGO_W;
+            items.push(Item::Line { pts: vec![DVec2::new(x, y), DVec2::new(x, top)], pen: Pen::Thin });
+            y += row / 2.0;
+        }
+        text(&mut items, DVec2::new(x + 3.0, y + 3.0), 5.0, fitted(&spec.company, split - x - 6.0, 5.0));
         text(&mut items, DVec2::new(split + 3.0, y + 3.5), 3.0, format!("NO. {}", fitted(&spec.number, TITLE_W * 0.4 - 14.0, 3.0)));
     }
     // revisions: a table hanging from the top right corner, newest lowest
@@ -781,6 +829,9 @@ pub fn to_svg(page: &Page) -> String {
             Item::Fill { pts } => {
                 let d: Vec<String> = pts.iter().map(|p| format!("{:.3},{:.3}", p.x, y(p.y))).collect();
                 let _ = writeln!(o, "<polygon points=\"{}\" fill=\"black\" stroke=\"none\"/>", d.join(" "));
+            }
+            Item::Image { lo, hi, logo } => {
+                let _ = writeln!(o, "<image x=\"{:.3}\" y=\"{:.3}\" width=\"{:.3}\" height=\"{:.3}\" href=\"data:image/png;base64,{}\"/>", lo.x, y(hi.y), hi.x - lo.x, hi.y - lo.y, logo.base64());
             }
             Item::Text { at, height, text, anchor } => {
                 let a = match anchor {
@@ -980,7 +1031,7 @@ mod tests {
             for i in &items {
                 let pts = match i {
                     Item::Line { pts, .. } | Item::Fill { pts } => pts,
-                    Item::Text { .. } => unreachable!(),
+                    Item::Text { .. } | Item::Image { .. } => unreachable!(),
                 };
                 assert!(pts.iter().all(|p| p.x.abs() <= 2.0 + 1e-9 && p.y.abs() <= 2.0 + 1e-9), "{ch:?} leaves its cell");
             }

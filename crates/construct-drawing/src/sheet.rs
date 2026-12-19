@@ -1186,6 +1186,25 @@ mod tests {
             let y = page.items.iter().find_map(|i| if let Item::Text { at, text, .. } = i { (text == t).then_some(at.y) } else { None }).unwrap_or_else(|| panic!("{t}"));
             assert!(y > MARGIN + 3.0 * TITLE_ROW && y < MARGIN + title_h(&own));
         }
+        // rows of the user's own, two side by side, and a logo two rows high over them
+        let png = crate::logo::tests::picture(80, 40, png::ColorType::Rgb, |x, _| vec![x as u8, 0, 99]);
+        let logo = crate::Logo::from_png(&png).unwrap();
+        let fields = [("MATERIAL", "STEEL"), ("FINISH", ""), ("CHECKED", "KL")].map(|(a, b)| (a.to_string(), b.to_string())).to_vec();
+        let full = Spec { fields, logo: Some(logo.clone()), ..own.clone() };
+        assert!((title_h(&full) - 8.0 * TITLE_ROW).abs() < 1e-9);
+        let (page, _) = compose(&block(), &full).unwrap();
+        let block_of: Rect = (DVec2::new(page.size.x - MARGIN - TITLE_W, MARGIN), DVec2::new(page.size.x - MARGIN, MARGIN + title_h(&full)));
+        let at = |t: &str| page.items.iter().find_map(|i| if let Item::Text { at, text, .. } = i { (text == t).then_some(*at) } else { None }).unwrap_or_else(|| panic!("{t}"));
+        assert!(at("MATERIAL STEEL").y == at("FINISH").y && at("CHECKED KL").y < at("FINISH").y && at("ACME").y > at("FINISH").y + TITLE_ROW);
+        let (lo, hi) = page.items.iter().find_map(|i| if let Item::Image { lo, hi, .. } = i { Some((*lo, *hi)) } else { None }).unwrap();
+        assert!(((hi.x - lo.x) / (hi.y - lo.y) - 2.0).abs() < 1e-9 && lo.x > block_of.0.x && hi.y < block_of.1.y && lo.y > at("FINISH").y && hi.x < at("ACME").x);
+        assert!(page.views.iter().all(|v| v.at.y > block_of.1.y));
+        // in a PDF as it is, in an SVG as data, left out of a DXF
+        let pdf = crate::pdf::to_pdf(&page);
+        crate::pdf::check(&pdf).unwrap();
+        let rows = logo.rows();
+        assert!(!rows.is_empty() && pdf.windows(rows.len()).any(|w| w == rows));
+        assert!(crate::to_svg(&page).contains(&format!("data:image/png;base64,{}", logo.base64())) && !crate::to_dxf(&page).contains("base64"));
         // the revision table fills the top right corner and the views keep clear of it
         let iso = ViewData { kind: ViewKind::Iso, curves: rect(70.0, 60.0), cut: vec![] };
         let views: Vec<_> = block().into_iter().chain([iso]).collect();

@@ -1017,6 +1017,18 @@ impl App {
                 Item::Fill { pts } => {
                     painter.add(egui::Shape::convex_polygon(pts.iter().map(|p| self.sheet_point(*p)).collect(), ink, egui::Stroke::NONE));
                 }
+                Item::Image { lo, hi, logo } => {
+                    let id = egui::Id::unique(("sheet-logo", logo.png()));
+                    let held = painter.ctx().data(|d| d.get_temp::<egui::TextureHandle>(id));
+                    let t = held.unwrap_or_else(|| {
+                        let (w, h) = logo.size();
+                        let t = painter.ctx().load_texture("sheet-logo", egui::ColorImage::from_rgb([w as usize, h as usize], &logo.rgb()), egui::TextureOptions::LINEAR);
+                        painter.ctx().data_mut(|d| d.insert_temp(id, t.clone()));
+                        t
+                    });
+                    let whole = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0));
+                    painter.image(t.id(), egui::Rect::from_two_pos(self.sheet_point(*lo), self.sheet_point(*hi)), whole, Color32::WHITE);
+                }
                 Item::Text { at, height, text, anchor } => {
                     let size = (height * k) as f32;
                     if size < 2.0 {
@@ -1266,6 +1278,51 @@ impl App {
                 ui.end_row();
             }
         });
+        let mut logo_error = None;
+        let head = egui::CollapsingHeader::new("Logo and more rows").id_salt("sheet-rows").show(ui, |ui| {
+            ui.horizontal(|ui| {
+                let r = ui.button(if s.logo.is_some() { "Change logo…" } else { "Logo…" }).on_hover_text("a PNG picture at the top of the title block; a DXF is written without it");
+                marks.push(("sheet-logo".into(), r.rect));
+                if r.clicked() {
+                    // CONSTRUCT_LOGO stands in for the file window in scripted runs
+                    let file = std::env::var_os("CONSTRUCT_LOGO").map(std::path::PathBuf::from).or_else(|| rfd::FileDialog::new().set_title("Logo").add_filter("PNG picture", &["png"]).pick_file());
+                    if let Some(p) = file {
+                        match std::fs::read(&p).map_err(|e| e.to_string()).and_then(|b| construct_drawing::Logo::from_png(&b)) {
+                            Ok(l) => s.logo = Some(l),
+                            Err(e) => logo_error = Some(format!("{}: {e}", p.display())),
+                        }
+                    }
+                }
+                if s.logo.is_some() {
+                    let r = ui.button("No logo");
+                    marks.push(("sheet-nologo".into(), r.rect));
+                    if r.clicked() {
+                        s.logo = None;
+                    }
+                }
+            });
+            let mut drop = None;
+            for (i, (name, says)) in s.fields.iter_mut().enumerate() {
+                ui.horizontal(|ui| {
+                    marks.push((format!("sheet-row{i}"), ui.add(egui::TextEdit::singleline(name).desired_width(80.0).hint_text("MATERIAL")).rect));
+                    marks.push((format!("sheet-says{i}"), ui.add(egui::TextEdit::singleline(says).desired_width(110.0)).rect));
+                    let r = ui.button("×").on_hover_text("delete");
+                    marks.push((format!("sheet-norow{i}"), r.rect));
+                    if r.clicked() {
+                        drop = Some(i);
+                    }
+                });
+            }
+            if let Some(i) = drop {
+                s.fields.remove(i);
+            }
+            let r = ui.button("Add row").on_hover_text("such as material, finish or checked by; templates keep the names");
+            marks.push(("sheet-addrow".into(), r.rect));
+            if r.clicked() {
+                s.fields.push(Default::default());
+            }
+        });
+        marks.push(("sheet-rows".into(), head.header_response.rect));
         ui.checkbox(&mut s.show_hidden, "Hidden lines");
         let r = ui.checkbox(&mut s.centres, "Centre lines").on_hover_text("along the axes of holes and round parts, with a cross where they are seen end on");
         marks.push(("sheet-centres".into(), r.rect));
@@ -1470,6 +1527,9 @@ impl App {
                 });
                 self.sheet.sel = None;
             }
+        }
+        if let Some(e) = logo_error {
+            self.error(e);
         }
         ui.separator();
         if ui.button("Export PDF, SVG or DXF…").clicked() {

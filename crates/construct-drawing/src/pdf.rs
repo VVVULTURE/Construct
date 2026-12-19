@@ -32,6 +32,7 @@ fn approx_width(s: &str, size: f64) -> f64 {
 
 pub fn to_pdf(page: &Page) -> Vec<u8> {
     let (w, h) = (page.size.x * PT, page.size.y * PT);
+    let mut pictures: Vec<&crate::Logo> = Vec::new();
     let mut c = String::new();
     c += "1 J 1 j 0 0 0 RG 0 0 0 rg\n";
     for it in &page.items {
@@ -52,6 +53,11 @@ pub fn to_pdf(page: &Page) -> Vec<u8> {
                 }
                 c += " h f\n";
             }
+            Item::Image { lo, hi, logo } => {
+                let s = (*hi - *lo) * PT;
+                let _ = writeln!(c, "q {:.3} 0 0 {:.3} {:.3} {:.3} cm /P{} Do Q", s.x, s.y, lo.x * PT, lo.y * PT, pictures.len());
+                pictures.push(logo);
+            }
             Item::Text { at, height, text, anchor } => {
                 let size = height * PT; // as the layout reckons widths, and as the SVG has it
                 let dx = match anchor {
@@ -64,19 +70,28 @@ pub fn to_pdf(page: &Page) -> Vec<u8> {
             _ => {}
         }
     }
+    let held = if pictures.is_empty() { String::new() } else { format!(" /XObject << {}>>", (0..pictures.len()).map(|i| format!("/P{i} {} 0 R ", i + 7)).collect::<String>()) };
     let objs = [
         "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
         "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_string(),
-        format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {w:.3} {h:.3}] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>"),
+        format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {w:.3} {h:.3}] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >>{held} >> >>"),
         format!("<< /Length {} >>\nstream\n{c}endstream", c.len()),
         "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>".to_string(),
         "<< /Producer (Construct) /Creator (Construct) >>".to_string(),
     ];
+    let mut objs: Vec<Vec<u8>> = objs.into_iter().map(String::into_bytes).collect();
+    for p in pictures {
+        let ((w, h), rows) = (p.size(), p.rows());
+        let head = format!("<< /Type /XObject /Subtype /Image /Width {w} /Height {h} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /FlateDecode /DecodeParms << /Predictor 15 /Colors 3 /BitsPerComponent 8 /Columns {w} >> /Length {} >>\nstream\n", rows.len());
+        objs.push([head.as_bytes(), &rows, b"\nendstream"].concat());
+    }
     let mut out: Vec<u8> = b"%PDF-1.4\n%\xe2\xe3\xcf\xd3\n".to_vec();
     let mut offsets = Vec::new();
     for (i, o) in objs.iter().enumerate() {
         offsets.push(out.len());
-        out.extend_from_slice(format!("{} 0 obj\n{o}\nendobj\n", i + 1).as_bytes());
+        out.extend_from_slice(format!("{} 0 obj\n", i + 1).as_bytes());
+        out.extend_from_slice(o);
+        out.extend_from_slice(b"\nendobj\n");
     }
     let xref = out.len();
     let mut x = format!("xref\n0 {}\n0000000000 65535 f \n", objs.len() + 1);

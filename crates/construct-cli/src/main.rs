@@ -23,7 +23,7 @@ USAGE:
   construct import <file.construct> <part.step|iges|stl|obj|3mf>
   construct export <file.construct> <out.stl|obj|3mf|step|iges> [--ascii] [--chord MM]
   construct drawing <file.construct> <out.svg|dxf|pdf> [--sheet A4|A3|A2|A1|letter|tabloid] [--portrait]
-                    [--scale 1:2] [--first-angle] [--no-hidden] [--no-centres] [--no-dims] [--parts] [--explode F] [--annotations FILE.json] [--force]
+                    [--scale 1:2] [--first-angle] [--no-hidden] [--no-centres] [--no-dims] [--parts] [--explode F] [--annotations FILE.json] [--logo FILE.png] [--row NAME=TEXT]... [--force]
   construct drawing <file.construct> <out.svg|dxf|pdf> --saved [NAME] [--force]   a drawing saved in the design (the first, or by name)
   construct slice <file.construct> <out.gcode> [--layer MM] [--width MM] [--perimeters N] [--infill PCT]
                   [--supports] [--nozzle C] [--bed-temp C] [--bed WxH] [--orient auto]
@@ -254,6 +254,14 @@ fn main() -> ExitCode {
             spec.centres = !args.iter().any(|a| a == "--no-centres");
             if let Some(x) = opt(&args, "--explode") {
                 spec.explode = x.parse().map_err(|_| "--explode takes a factor, e.g. 1")?;
+            }
+            if let Some(f) = opt(&args, "--logo") {
+                let png = std::fs::read(&f).map_err(|e| format!("{f}: {e}"))?;
+                spec.logo = Some(construct_drawing::Logo::from_png(&png).map_err(|e| format!("{f}: {e}"))?);
+            }
+            for w in args.windows(2).filter(|w| w[0] == "--row") {
+                let (n, t) = w[1].split_once('=').ok_or("--row is like MATERIAL=STEEL")?;
+                spec.fields.push((n.trim().into(), t.trim().into()));
             }
             if let Some(f) = opt(&args, "--annotations") {
                 // a JSON list of annotations (data only)
