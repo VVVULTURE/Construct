@@ -16,6 +16,8 @@ Every push to `main` publishes a GitHub Release, versioned `<crate version>.<bui
 * Sheet metal rules: Sheet Metal → Rule sets the thickness, bend radius and K-factor for the design. Fields left blank in Flange, Edge Flange, Bend and Unfold follow it; save your own rules for other designs.
 * Replace Face (Design, MODIFY): put a flat face on another surface or on the level of another face; the sides follow.
 * Split Body cuts with more than planes: pick a surface, another solid, or a face of another body (round faces go on past their ends).
+* Appearance library in the Render workspace: 48 looks, body first or appearance first, editable, and your own can be kept. Scripts and MCP: `set_body_look`.
+* Picking a body colour can be undone everywhere, a drag on it is one undo step, and the colour button shows the colour the body has.
 * The title block of a drawing takes a PNG logo and rows of your own, also with `construct drawing --logo` and `--row NAME=TEXT`.
 * Dimensions on drawings take tolerances: ±, upper and lower, limits, or a fit class such as H7 with its figures from ISO 286. The rim of a small hole can be clicked anywhere; its centre and the joints of its arcs used to be picked instead.
 * Drawings can be portrait, also with `construct drawing --portrait`. The names of views no longer run into the title block.

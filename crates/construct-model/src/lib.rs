@@ -12,6 +12,7 @@ pub mod asm;
 pub mod command;
 pub mod drawing;
 pub mod engine;
+pub mod look;
 pub mod material;
 pub mod measure;
 pub mod sheetmetal;
@@ -1785,6 +1786,9 @@ pub struct Document {
     /// material brings; absent: the material's.
     #[serde(default, with = "body_map", skip_serializing_if = "BTreeMap::is_empty")]
     pub body_textures: BTreeMap<BodyId, String>,
+    /// How bodies given an appearance of their own take light; absent: as their material.
+    #[serde(default, with = "body_map", skip_serializing_if = "BTreeMap::is_empty")]
+    pub body_finishes: BTreeMap<BodyId, look::Surface>,
     /// Stress studies (run on demand; not part of the timeline).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub studies: Vec<StressStudy>,
@@ -1828,6 +1832,7 @@ impl Default for Document {
             body_appearance: BTreeMap::new(),
             body_materials: BTreeMap::new(),
             body_textures: BTreeMap::new(),
+            body_finishes: BTreeMap::new(),
             studies: Vec::new(),
             thermal_studies: Vec::new(),
             drawings: Vec::new(),

@@ -908,9 +908,18 @@ pub fn material_look(name: &str) -> Option<([f32; 3], construct_render::Finish)>
     })
 }
 
-/// A body's finish: its material's, with its own texture choice (if any) laid on.
+/// The finish of an appearance.
+pub fn look_finish(l: &construct_model::look::Look) -> construct_render::Finish {
+    let pattern = construct_render::Pattern::ALL.into_iter().find(|p| p.name() == l.texture).unwrap_or_default();
+    construct_render::Finish { metal: l.surface.metal, roughness: l.surface.roughness, transmission: l.surface.clear, pattern }
+}
+
+/// A body's finish: its material's, unless it was given an appearance or a texture of its own.
 pub fn body_finish(doc: &Document, body: construct_model::BodyId) -> construct_render::Finish {
     let mut f = doc.body_materials.get(&body).and_then(|m| material_look(m)).map(|l| l.1).unwrap_or_default();
+    if let Some(s) = doc.body_finishes.get(&body) {
+        (f.metal, f.roughness, f.transmission) = (s.metal, s.roughness, s.clear);
+    }
     if let Some(t) = doc.body_textures.get(&body) {
         f.pattern = construct_render::Pattern::ALL.into_iter().find(|p| p.name() == t).unwrap_or_default();
     }
@@ -1070,6 +1079,28 @@ mod look_tests {
         Command::SetBodyTexture { body: b, texture: String::new() }.apply(&mut doc).unwrap();
         assert_eq!(super::body_finish(&doc, b).pattern, Pattern::Wood);
         assert!(Command::SetBodyTexture { body: b, texture: "Marble".into() }.apply(&mut doc).is_err());
+        // a whole appearance covers the material's, and taken off leaves it as it was
+        let oak = doc.clone();
+        let gold = construct_model::look::by_name("Gold").unwrap();
+        let mut h = construct_model::command::History::new();
+        h.apply(&mut doc, &Command::SetBodyLook { body: b, look: Some(gold.clone()) }).unwrap();
+        let f = super::body_finish(&doc, b);
+        assert_eq!((f, doc.body_appearance[&b]), (super::look_finish(&gold), gold.rgb));
+        assert!(f.metal == 1.0 && f.pattern == Pattern::None);
+        let back: Document = serde_json::from_str(&serde_json::to_string(&doc).unwrap()).unwrap();
+        assert_eq!(back, doc);
+        // a drag joins the step it began with
+        let red = construct_model::look::by_name("Gloss red").unwrap();
+        h.amend(&mut doc, &Command::SetBodyLook { body: b, look: Some(red.clone()) }).unwrap();
+        let bad = construct_model::look::Look { rgb: [2.0, 0.0, 0.0], ..red.clone() };
+        assert!(h.amend(&mut doc, &Command::SetBodyLook { body: b, look: Some(bad) }).is_err());
+        assert_eq!(doc.body_appearance[&b], red.rgb);
+        assert_eq!(h.undo_len(), 1);
+        h.undo(&mut doc);
+        assert_eq!(doc, oak);
+        h.redo(&mut doc);
+        h.apply(&mut doc, &Command::SetBodyLook { body: b, look: None }).unwrap();
+        assert_eq!(doc, oak);
     }
 }
 
@@ -1110,7 +1141,10 @@ pub fn bake_commands(engine: &mut Engine, scene: &Scene, doc: &Document) -> Resu
     ];
     for (i, old) in ids.iter().enumerate() {
         let new = construct_model::BodyId(fid, i as u32);
-        if let Some(rgb) = doc.body_appearance.get(old) {
+        if let (Some(rgb), Some(surface)) = (doc.body_appearance.get(old), doc.body_finishes.get(old)) {
+            let texture = doc.body_textures.get(old).cloned().unwrap_or_else(|| "None".into());
+            cmds.push(Command::SetBodyLook { body: new, look: Some(construct_model::look::Look { rgb: *rgb, surface: *surface, texture }) });
+        } else if let Some(rgb) = doc.body_appearance.get(old) {
             cmds.push(Command::SetBodyColour { body: new, rgb: *rgb });
         }
         if let Some(m) = doc.body_materials.get(old) {

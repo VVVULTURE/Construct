@@ -24,6 +24,8 @@ mod sim;
 mod sheetrule;
 #[path = "measure.rs"]
 mod measure;
+#[path = "looks.rs"]
+mod looks;
 #[path = "drawsheet.rs"]
 mod drawsheet;
 
@@ -137,6 +139,7 @@ pub struct App {
     last_tool: Option<&'static str>,
     raytrace: RayTrace,
     sheet: drawsheet::SheetUi,
+    looks: looks::LooksUi,
     /// The visible model's size (bounding box diagonal), for texture scale.
     model_extent: f32,
     /// The window's GPU (shared by the in-canvas renderer).
@@ -351,6 +354,7 @@ impl App {
             last_tool: None,
             raytrace: RayTrace::default(),
             sheet: Default::default(),
+            looks: Default::default(),
             wgpu: cc.wgpu_render_state.clone(),
             model_extent: 100.0,
             camlib: CamLib::load(),
@@ -2587,7 +2591,7 @@ impl App {
                     self.measure_click(&hit, local(p), size);
                 } else if self.dialog.is_some() {
                     self.dialog_pick(hit, local(p));
-                } else if self.sim_click(&hit) {
+                } else if self.sim_click(&hit) || self.look_click(&hit) {
                 } else {
                     match hit.as_ref().and_then(|h| self.hit_to_sel(h)) {
                         Some(s) => {
@@ -3780,7 +3784,7 @@ impl App {
         self.measuring.on.then(|| format!("{:?}", self.measuring.picks)).hash(&mut h);
         (self.ui_cfg.space == Space::Simulation).hash(&mut h);
         self.sim_key().hash(&mut h);
-        format!("{:?}{:?}{:?}{:?}", self.doc.body_appearance, self.doc.body_materials, self.doc.body_textures, self.doc.hidden_sketches).hash(&mut h);
+        format!("{:?}{:?}{:?}{:?}{:?}", self.doc.body_appearance, self.doc.body_materials, self.doc.body_textures, self.doc.body_finishes, self.doc.hidden_sketches).hash(&mut h);
         let key = h.finish();
         if key == self.draw_key {
             return;
@@ -5785,11 +5789,12 @@ impl App {
                                 });
                             }
                         });
+                        self.end_drag(ui);
                         let mut col = self.body_colour(*b, self.body_index(*b).unwrap_or(0));
                         ui.horizontal(|ui| {
                             ui.label("Colour");
-                            if ui.color_edit_button_rgb(&mut col).changed() {
-                                self.doc.body_appearance.insert(*b, col);
+                            if looks::colour_button(ui, &mut col).changed() {
+                                self.apply_drag(ui, Command::SetBodyColour { body: *b, rgb: col });
                             }
                         });
                     }
@@ -7120,6 +7125,7 @@ impl App {
         if self.ui_cfg.space != sp {
             self.ui_cfg.space = sp;
             self.sim.pick = None;
+            self.looks.brush = None;
             self.overhang_view = sp == Space::Manufacture && self.overhang_view;
             self.save_ui();
         }
@@ -7449,6 +7455,9 @@ impl App {
         }
         ui.separator();
         ui.strong("Appearance");
+        self.looks_ui(ui);
+        ui.separator();
+        ui.strong("Bodies");
         let bodies: Vec<(BodyId, String, [f32; 3])> = self
             .scene
             .as_ref()
@@ -7459,8 +7468,8 @@ impl App {
         }
         for (id, name, mut rgb) in bodies {
             ui.horizontal(|ui| {
-                if ui.color_edit_button_rgb(&mut rgb).changed() {
-                    self.apply(Command::SetBodyColour { body: id, rgb });
+                if looks::colour_button(ui, &mut rgb).changed() {
+                    self.apply_drag(ui, Command::SetBodyColour { body: id, rgb });
                 }
                 ui.label(name);
                 let cur = self.doc.body_materials.get(&id).cloned().unwrap_or_default();
@@ -7506,7 +7515,7 @@ impl App {
                 }
             });
         }
-        ui.label(RichText::new("The material sets the finish (metal, plastic, clear) and, until you pick a colour, the colour. It also sets mass and strength.").small().weak());
+        ui.label(RichText::new("The material also sets mass and strength. A body looks like its material until it is given an appearance.").small().weak());
         ui.separator();
         ui.strong("Image");
         ui.label(RichText::new("Saves exactly what the viewport shows, at screen resolution.").small().weak());
@@ -8202,7 +8211,7 @@ impl App {
                     self.waiting = None;
                     self.sim.pick = None;
                     self.measuring.on = false;
-                    if self.dialog.is_none() {
+                    if self.looks.brush.take().is_none() && self.dialog.is_none() {
                         self.sel.clear();
                     }
                 }
@@ -9056,6 +9065,8 @@ impl App {
                     println!("screenshot written to {}", path.display());
                     // what the scripted input did to the design, for the test to check
                     let names: Vec<String> = self.doc.features.iter().map(|f| if f.suppressed { format!("~{}", f.name) } else { f.name.clone() }).collect();
+                    let looks = |id: &BodyId| (self.doc.body_appearance.get(id).map(|c| c.map(|v| (v * 255.0).round() as u8)), self.doc.body_finishes.get(id), self.doc.body_textures.get(id));
+                    println!("looks: {:?}", self.doc.body_appearance.keys().map(|k| (k.to_string(), looks(k))).collect::<Vec<_>>());
                     println!("timeline: {names:?} marker {:?} undo steps {}", self.doc.rollback, self.hist.undo_len());
                     println!("play: {:?}", self.play.as_ref().map(|p| (p.joint, p.from, p.to, p.round)));
                     println!("plate: {:?}", self.plate.as_ref().map(|p| p.parts.iter().map(|x| &x.0).collect::<Vec<_>>()));

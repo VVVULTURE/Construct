@@ -360,6 +360,8 @@ pub struct UiSettings {
     pub templates: Vec<construct_model::drawing::Template>,
     /// The name of the one new sheets start from; none: the usual sheet.
     pub new_sheets: Option<String>,
+    /// Appearances the user saved.
+    pub looks: Vec<construct_model::look::Named>,
     /// Sheet metal rules the user saved.
     pub sheet_rules: Vec<construct_model::sheetmetal::SheetRule>,
     /// Print settings the user saved, by name.
@@ -408,6 +410,7 @@ impl Default for UiSettings {
             new_units: Default::default(),
             recovery_minutes: 2,
             templates: vec![],
+            looks: vec![],
             new_sheets: None,
             sheet_rules: vec![],
             print_profiles: vec![],
@@ -475,6 +478,21 @@ impl UiSettings {
             None => self.print_profiles.push(PrintProfile { name: name.into(), settings }),
         }
         self.print_profile = Some(name.into());
+    }
+
+    /// Saves an appearance, in place of one of the user's with the same name.
+    pub fn keep_look(&mut self, n: construct_model::look::Named) -> Result<(), String> {
+        if n.name.is_empty() {
+            return Err("Give the appearance a name.".into());
+        }
+        if construct_model::look::by_name(&n.name).is_some() {
+            return Err("That name belongs to the library.".into());
+        }
+        match self.looks.iter_mut().find(|x| x.name == n.name) {
+            Some(x) => *x = n,
+            None => self.looks.push(n),
+        }
+        Ok(())
     }
 
     /// The sheet setups there are: the standards, then the user's own.
@@ -596,6 +614,18 @@ mod tests {
         // a profile that is gone falls back to the usual settings
         s.print_profiles.clear();
         assert_eq!(s.print_settings(), construct_slice::Settings::default());
+    }
+
+    #[test]
+    fn appearances_are_kept_with_the_settings() {
+        use construct_model::look::{Named, by_name};
+        let mut s = UiSettings::default();
+        let n = |name: &str, like: &str| Named { name: name.into(), look: by_name(like).unwrap() };
+        s.keep_look(n("Shop red", "Gloss red")).unwrap();
+        s.keep_look(n("Shop red", "Matt red")).unwrap();
+        assert!(s.keep_look(n("", "Gold")).is_err() && s.keep_look(n("gold", "Copper")).is_err());
+        let s: UiSettings = serde_json::from_str(&serde_json::to_string(&s).unwrap()).unwrap();
+        assert_eq!(s.looks, vec![n("Shop red", "Matt red")]);
     }
 
     #[test]

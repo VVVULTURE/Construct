@@ -116,6 +116,11 @@ pub enum Command {
         body: BodyId,
         texture: String,
     },
+    /// A whole appearance (`look::library` has some), or none to look like its material.
+    SetBodyLook {
+        body: BodyId,
+        look: Option<crate::look::Look>,
+    },
     SetUnits {
         units: LengthUnit,
     },
@@ -358,6 +363,19 @@ impl Command {
                     return Err(CommandError::Invalid(format!("unknown texture '{texture}' ({})", crate::TEXTURES.join(", "))));
                 }
             }
+            Command::SetBodyLook { body, look } => match look {
+                Some(l) => {
+                    l.check().map_err(CommandError::Invalid)?;
+                    doc.body_appearance.insert(*body, l.rgb);
+                    doc.body_finishes.insert(*body, l.surface);
+                    doc.body_textures.insert(*body, l.texture.clone());
+                }
+                None => {
+                    doc.body_appearance.remove(body);
+                    doc.body_finishes.remove(body);
+                    doc.body_textures.remove(body);
+                }
+            },
             Command::SetBodyMaterial { body, material } => {
                 if material.is_empty() {
                     doc.body_materials.remove(body);
@@ -517,6 +535,7 @@ impl Command {
             Command::SetBodyColour { .. } => "Body colour".into(),
             Command::SetBodyTexture { .. } => "Body texture".into(),
             Command::SetBodyMaterial { .. } => "Body material".into(),
+            Command::SetBodyLook { .. } => "Appearance".into(),
             Command::SetStudies { .. } => "Stress study".into(),
             Command::SetThermalStudies { .. } => "Thermal study".into(),
             Command::SetDrawings { .. } => "Drawing".into(),
@@ -856,6 +875,16 @@ impl History {
                 Err(e)
             }
         }
+    }
+    /// Applies `cmd` as part of the last undo step, as while a slider is dragged.
+    pub fn amend(&mut self, doc: &mut Document, cmd: &Command) -> Result<Applied, CommandError> {
+        let before = doc.clone();
+        let done = cmd.apply(doc);
+        match done {
+            Ok(_) => self.revision += 1,
+            Err(_) => *doc = before,
+        }
+        done
     }
     /// Applies several commands as one undo step; all or nothing.
     pub fn apply_all(
