@@ -1290,6 +1290,7 @@ fn joints_place_and_move_bodies() {
             flip: false,
             limits: Default::default(),
             link: None,
+            as_built: false,
         },
     );
     let mut eng = engine();
@@ -1366,6 +1367,7 @@ fn joints_place_and_move_bodies() {
             flip: false,
             limits: Default::default(),
             link: None,
+            as_built: false,
         },
     );
     let sc = eng.recompute(&doc);
@@ -2868,6 +2870,7 @@ fn joints_stop_where_bodies_touch() {
         flip: true,
         limits: JointLimits { contact, ..Default::default() },
         link: None,
+        as_built: false,
     };
     let mut eng = engine();
     let mut doc = Document::new("slide");
@@ -2936,6 +2939,7 @@ fn joints_rest_where_they_are_told_to() {
         flip: true,
         limits: JointLimits { contact, offset: [min.into(), String::new()], rest: ["90 deg".into(), rest.into()], ..Default::default() },
         link: None,
+        as_built: false,
     };
     let j = add(&mut doc, &mut h, joint("", "", "home", false));
     let mut eng = engine();
@@ -2972,6 +2976,67 @@ fn joints_rest_where_they_are_told_to() {
     let _ = shelf;
 }
 
+/// A joint as built leaves the body where it was made and moves it from there.
+#[test]
+fn joints_as_built_start_where_things_are() {
+    use glam::DVec3;
+    let (mut doc, mut h) = (Document::new("hinge"), History::new());
+    // an arm with a pin hole near one end, over a plate
+    let arm = BodyId(add(&mut doc, &mut h, bx("40", "10", "4", ["10", "0", "6"])), 0);
+    add(&mut doc, &mut h, FeatureKind::Primitive { kind: PrimitiveKind::Cylinder { radius: "2".into(), height: "4".into() }, plane: PlaneRef::Origin(OriginPlane::XY), origin: ["15".into(), "5".into(), "6".into()], op: BodyOp::Cut, targets: vec![arm] });
+    let plate = BodyId(add(&mut doc, &mut h, bx("60", "60", "5", ["0", "-25", "0"])), 0);
+    let mut eng = engine();
+    let sc = eng.recompute(&doc);
+    let b = sc.body(arm).unwrap();
+    let rim = b.mesh.edges.iter().zip(&b.edge_names).find(|((_, p), _)| p.iter().all(|p| (p[2] - 10.0).abs() < 1e-4 && ((p[0] - 15.0).hypot(p[1] - 5.0) - 2.0).abs() < 1e-3)).map(|(_, n)| n.clone()).unwrap();
+    let c0 = solid(&sc, arm).centroid;
+    let joint = |target: JointOrigin, kind, angle: &str, offset: &str, flip, limits| FeatureKind::Joint {
+        moving: arm,
+        on_moving: JointOrigin::Point(["7".into(), "8".into(), "9".into()]),
+        target,
+        kind,
+        angle: angle.into(),
+        offset: offset.into(),
+        slide: Default::default(),
+        tilt: String::new(),
+        flip,
+        limits,
+        link: None,
+        as_built: true,
+    };
+    let hole = || JointOrigin::Circle(EdgeRef { body: arm, name: rim.clone(), hint: None });
+    let side = || JointOrigin::Face(FaceRef { body: plate, name: format!("{}:+x", plate.0), hint: None });
+    let j = add(&mut doc, &mut h, joint(hole(), JointKind::Revolute, "", "", false, Default::default()));
+    let mut place = |doc: &Document| {
+        let sc = eng.recompute(doc);
+        assert_eq!(sc.errors(), 0, "{:?}", sc.status);
+        let m = solid(&sc, arm);
+        assert!((m.volume - (1600.0 - PI * 16.0)).abs() < 1e-6);
+        (m.centroid, sc.joints[&j])
+    };
+    let near = |a: DVec3, b: DVec3| assert!(a.distance(b) < 1e-9, "{a} {b}");
+    let (c, (o, z)) = place(&doc);
+    near(c, c0);
+    near(o, DVec3::new(15.0, 5.0, 10.0));
+    near(z, DVec3::Z);
+    let rest = |r: &str| JointLimits { rest: [r.into(), String::new()], ..Default::default() };
+    let mut to = |doc: &mut Document, k| h.apply(doc, &Command::EditFeature { id: j, kind: k }).unwrap();
+    let long = c0.x - 15.0;
+    // a quarter turn about its own hole, the other way flipped, and the same from a rest angle
+    to(&mut doc, joint(hole(), JointKind::Revolute, "90 deg", "", false, Default::default()));
+    near(place(&doc).0, DVec3::new(15.0, 5.0 + long, c0.z));
+    to(&mut doc, joint(hole(), JointKind::Revolute, "90 deg", "", true, Default::default()));
+    let (c, (_, z)) = place(&doc);
+    near(c, DVec3::new(15.0, 5.0 - long, c0.z));
+    near(z, -DVec3::Z);
+    to(&mut doc, joint(hole(), JointKind::Revolute, "", "", false, rest("90 deg")));
+    near(place(&doc).0, DVec3::new(15.0, 5.0 + long, c0.z));
+    // sliding square to a face of the other body, 12 of the 30 asked for
+    let held = JointLimits { offset: [String::new(), "12".into()], ..Default::default() };
+    to(&mut doc, joint(side(), JointKind::Slider, "", "30", false, held));
+    near(place(&doc).0, c0 + DVec3::X * 12.0);
+}
+
 /// Joints that drive others: a gear pair, a rack, and a driver stopped short by its limit.
 #[test]
 fn linked_joints_move_together() {
@@ -2989,6 +3054,7 @@ fn linked_joints_move_together() {
         flip: true,
         limits,
         link,
+        as_built: false,
     };
     let link = |joint: FeatureId, of: JointMotion, moves: &str, motion: JointMotion, by: &str| Some(JointLink { joint, of, moves: moves.into(), motion, by: by.into() });
     let (mut doc, mut h) = (Document::new("links"), History::new());

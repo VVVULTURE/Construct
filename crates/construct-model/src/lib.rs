@@ -936,6 +936,10 @@ pub enum FeatureKind {
         limits: JointLimits,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         link: Option<JointLink>,
+        /// The body stays where it was made, and `target` only says what it turns about and
+        /// slides along from there; `on_moving` is not used. `flip` turns that axis round.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        as_built: bool,
     },
     /// A solid from faces thickened along their normals.
     Thicken {

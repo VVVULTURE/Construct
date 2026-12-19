@@ -2621,7 +2621,7 @@ impl Engine {
                 let names = self.name(fid, &out, vec![])?;
                 self.apply_op(st, fid, *op, out, names, targets, status)?;
             }
-            FeatureKind::Joint { moving, on_moving, target, kind, angle, offset, slide, tilt, flip, limits, link } => {
+            FeatureKind::Joint { moving, on_moving, target, kind, angle, offset, slide, tilt, flip, limits, link, as_built } => {
                 let opt = |t: &str, ang: bool| -> FResult<f64> {
                     if t.trim().is_empty() {
                         Ok(0.0)
@@ -2631,8 +2631,8 @@ impl Engine {
                         Self::len(ev, t)
                     }
                 };
-                let fm = self.joint_frame(on_moving, st, ev, status)?;
                 let ft = self.joint_frame(target, st, ev, status)?;
+                let fm = if *as_built { ft } else { self.joint_frame(on_moving, st, ev, status)? };
                 let bound = |pair: &[String; 2], ang: bool| -> FResult<(f64, f64)> {
                     let lo = if pair[0].trim().is_empty() { f64::NEG_INFINITY } else { opt(&pair[0], ang)? };
                     let hi = if pair[1].trim().is_empty() { f64::INFINITY } else { opt(&pair[1], ang)? };
@@ -2692,10 +2692,14 @@ impl Engine {
                     DMat4::from_cols(x.extend(0.0), z.cross(x).extend(0.0), z.extend(0.0), f.origin.extend(1.0))
                 };
                 let mate = if *flip { DMat4::IDENTITY } else { DMat4::from_rotation_x(std::f64::consts::PI) };
+                let turned = if *flip { DMat4::from_rotation_x(std::f64::consts::PI) } else { DMat4::IDENTITY };
                 let pose = |t: f64| {
                     let on = |from: f64, to: f64| from + (to - from) * t;
                     let motion = DMat4::from_translation(DVec3::new(sx * t, sy * t, on(rest.1, d))) * DMat4::from_rotation_z(on(rest.0, a)) * DMat4::from_rotation_x(tl * t);
-                    mat(&ft) * motion * mate * mat(&fm).inverse()
+                    // from where it was made: there and back through the same frame
+                    let there = if *as_built { mat(&ft) * turned } else { mat(&ft) };
+                    let back = if *as_built { turned * mat(&ft).inverse() } else { mate * mat(&fm).inverse() };
+                    there * motion * back
                 };
                 let mut t = 1.0;
                 if limits.contact {
@@ -2716,7 +2720,7 @@ impl Engine {
                 }
                 let m = pose(t);
                 self.move_group(st, fid, doc, *moving, &m)?;
-                st.joints.insert(fid, (ft.origin, ft.z().normalize()));
+                st.joints.insert(fid, (ft.origin, ft.z().normalize() * if *as_built && *flip { -1.0 } else { 1.0 }));
                 st.moved.insert(fid, [(a - rest.0) * t, (d - rest.1) * t]);
             }
             FeatureKind::Thicken { faces, thickness, symmetric, op, targets } => {

@@ -116,6 +116,7 @@ pub const TOOLS: &[ToolDef] = &[
     ToolDef { key: "move", label: "Move/Copy", tip: "Move or rotate bodies" },
     ToolDef { key: "align", label: "Align", tip: "Move a body so one of its flat faces lands on a face of another body" },
     ToolDef { key: "params", label: "Parameters", tip: "Change the named parameters and configurations" },
+    ToolDef { key: "asbuilt", label: "As-Built Joint", tip: "Let a body turn or slide from where it already is: click the body, then the hole or face it moves about" },
     ToolDef { key: "joint", label: "Joint", tip: "Join a body to another by faces or circular edges" },
     ToolDef { key: "constrain", label: "Constrain", tip: "Place a body by mate/flush/concentric/angle constraints" },
     ToolDef { key: "plane", label: "Offset Plane", tip: "Construction plane offset from a plane or face" },
@@ -250,7 +251,7 @@ pub fn groups(space: Space) -> Groups {
         Space::Design => &[
             ("CREATE", &["sketch", "extrude", "revolve", "sweep", "loft", "rib", "web", "hole", "thread", "coil", "pipe", "box", "cylinder", "sphere", "cone", "torus", "text", "pattern", "circpattern", "pathpattern", "mirror", "featpattern", "featmirror", "thicken", "bfill"]),
             ("MODIFY", &["presspull", "fillet", "chamfer", "shell", "draft", "scale", "combine", "splitface", "split", "offsetbody", "replaceface", "deleteface", "move", "align", "params", "bake"]),
-            ("ASSEMBLE", &["joint", "constrain"]),
+            ("ASSEMBLE", &["joint", "asbuilt", "constrain"]),
             ("CONSTRUCT", &["plane", "midplane", "plane_angle", "plane_tangent", "plane_3pt", "plane_path", "axis", "axis_cyl", "axis_normal"]),
             ("INSPECT", &["measure", "interference", "zebra", "draftana", "curvana"]),
             ("INSERT", &["import", "derive", "import_sketch"]),

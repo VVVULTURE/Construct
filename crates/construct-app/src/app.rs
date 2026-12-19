@@ -1293,7 +1293,8 @@ impl App {
                 ),
                 None => self.wait_for(t, "the body to move"),
             },
-            "joint" => {
+            "joint" | "asbuilt" => {
+                let as_built = t == "asbuilt";
                 let moving = self.sel_bodies().first().copied().or_else(|| self.sel_faces().first().map(|f| f.body));
                 match moving {
                     Some(b) => self.open_dialog(
@@ -1301,7 +1302,7 @@ impl App {
                             moving: b,
                             on_moving: JointOrigin::Point(z3()),
                             target: JointOrigin::Point(z3()),
-                            kind: JointKind::Rigid,
+                            kind: if as_built { JointKind::Revolute } else { JointKind::Rigid },
                             angle: String::new(),
                             offset: String::new(),
                             slide: Default::default(),
@@ -1309,8 +1310,9 @@ impl App {
                             flip: false,
                             limits: Default::default(),
                             link: None,
+                            as_built,
                         },
-                        Field::JointA,
+                        if as_built { Field::JointB } else { Field::JointA },
                     ),
                     None => self.wait_for(t, "the body to move"),
                 }
@@ -4571,15 +4573,26 @@ impl App {
                             d.field = Field::ConA((constraints.len() - 1) as u8);
                         }
                     }
-                    FeatureKind::Joint { moving, on_moving, target, kind, angle, offset, slide, tilt, flip, limits, link } => {
+                    FeatureKind::Joint { moving, on_moving, target, kind, angle, offset, slide, tilt, flip, limits, link, as_built } => {
                         let lab = |o: &JointOrigin| match o {
                             JointOrigin::Face(f) => format!("face {}", f.name),
                             JointOrigin::Circle(e) => format!("circle {}", e.name),
                             JointOrigin::Point(_) => "point (pick a face or circular edge)".to_string(),
                         };
                         field_btn(ui, Field::Body, format!("Moving body: {}", body_label(moving)), &mut d);
-                        field_btn(ui, Field::JointA, format!("On it: {}", lab(on_moving)), &mut d);
-                        field_btn(ui, Field::JointB, format!("To: {}", lab(target)), &mut d);
+                        if *as_built {
+                            field_btn(ui, Field::JointB, format!("Moves about: {}", lab(target)), &mut d);
+                        } else {
+                            field_btn(ui, Field::JointA, format!("On it: {}", lab(on_moving)), &mut d);
+                            field_btn(ui, Field::JointB, format!("To: {}", lab(target)), &mut d);
+                        }
+                        if ui.checkbox(as_built, "As built (leave the body where it is)").changed() {
+                            changed = true;
+                            if *as_built && *kind == JointKind::Rigid {
+                                *kind = JointKind::Revolute;
+                            }
+                            d.field = Field::JointB;
+                        }
                         if let JointOrigin::Point(p) = target {
                             for (l, v) in ["X", "Y", "Z"].iter().zip(p.iter_mut()) {
                                 changed |= expr_field(ui, l, v, sc, Dim::LENGTH);
@@ -4619,7 +4632,7 @@ impl App {
                                 changed = true;
                             }
                         });
-                        changed |= ui.checkbox(flip, "Flip (align instead of mate)").changed();
+                        changed |= ui.checkbox(flip, if *as_built { "Turn and slide the other way" } else { "Flip (align instead of mate)" }).changed();
                         changed |= ui.checkbox(&mut limits.contact, "Stop where it touches another body").on_hover_text("Follows the motion from rest to these values and stops at the first contact").changed();
                         let r = ui.collapsing("Rest and limits", |ui| {
                             changed |= blank_field(ui, "Rest angle", &mut limits.rest[0], sc, Dim::ANGLE, "none");
