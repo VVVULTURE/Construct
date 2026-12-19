@@ -1571,3 +1571,68 @@ fn arc_and_chamfer_dimensions_follow_the_model() {
     let t = texts(&page);
     assert!(faults.is_empty() && t.contains(&"18.85".to_string()) && t.contains(&"R12".to_string()), "{faults:?} {t:?}");
 }
+
+/// A broken shaft from the kernel: its views and section leave the same stretch out, and the
+/// sizes are the true ones.
+#[test]
+fn a_long_part_is_drawn_broken() {
+    use construct_drawing::sheet::{Along, BREAK, Break};
+    use construct_drawing::{Item, Pen, SectionDef, ViewKind};
+    use construct_model::drawing::{DimKind, Drawing, DrawingDim, PointRef};
+    let mut doc = Document::new("bar");
+    let mut h = History::new();
+    let mut add = |kind, origin: [&str; 3], op, targets| {
+        let kind = FeatureKind::Primitive { kind, plane: PlaneRef::Origin(OriginPlane::XY), origin: origin.map(String::from), op, targets };
+        h.apply(&mut doc, &Command::AddFeature { name: None, kind, index: None }).unwrap().feature.unwrap()
+    };
+    let bar = BodyId(add(PrimitiveKind::Box { x: "400".into(), y: "30".into(), z: "20".into() }, ["0", "0", "0"], BodyOp::NewBody, vec![]), 0);
+    for x in ["20", "380"] {
+        add(PrimitiveKind::Cylinder { radius: "5".into(), height: "20".into() }, [x, "15", "0"], BodyOp::Cut, vec![bar]);
+    }
+    let mut e = engine();
+    let scene = e.recompute(&doc);
+    assert_eq!(scene.errors(), 0, "{:?}", scene.status);
+    let mut d = Drawing::new("Sheet 1", "bar");
+    d.spec.centres = true;
+    d.spec.sections = vec![SectionDef { name: 'A', of: ViewKind::Top, line: [[0.0, 15.0], [400.0, 15.0]], flip: false, half: false, uncut: false }];
+    d.spec.breaks = vec![Break { along: Along::X, from: 60.0, to: 340.0 }];
+    let drawn = construct_io::drawing::draw(&mut e, &scene, &doc, &d, &mut Default::default()).unwrap();
+    let hole = |x: f64| PointRef::Centre(drawn.edges.iter().find(|o| o.info.circle.is_some_and(|c| c.0.x == x && c.0.z > 19.0)).unwrap().to_ref());
+    d.dims = vec![DrawingDim { view: ViewKind::Top, kind: DimKind::Linear { a: hole(20.0), b: hole(380.0), dir: construct_drawing::DimDir::Horizontal }, offset: [0.0, 30.0], prefix: "C ".into(), suffix: String::new(), tolerance: None }];
+    let (page, faults) = drawn.page(&d).unwrap();
+    assert!(faults.is_empty(), "{faults:?}");
+    let texts: Vec<&str> = page.items.iter().filter_map(|i| if let Item::Text { text, .. } = i { Some(text.as_str()) } else { None }).collect();
+    assert!(texts.contains(&"C 360") && texts.iter().filter(|t| **t == "400").count() == 2, "{texts:?}");
+    for kind in [ViewKind::Front, ViewKind::Top, ViewKind::Section('A')] {
+        let v = page.views.iter().find(|v| v.kind == kind).unwrap();
+        assert!((v.size.x - 120.0 * page.scale - BREAK).abs() < 1e-6, "{v:?}");
+        // outline, hatching and centre lines all stop at the break
+        let inside = |p: &glam::DVec2| p.cmpge(v.at - 2.0).all() && p.cmple(v.at + v.size + 2.0).all();
+        let mut seen = 0;
+        for i in &page.items {
+            let Item::Line { pts, pen } = i else { continue };
+            // the cutting line and the break lines go across it
+            if pts.len() == 6 || (*pen == Pen::Thin && kind != ViewKind::Section('A')) || !pts.iter().all(inside) {
+                continue;
+            }
+            for w in pts.windows(2) {
+                seen += 1;
+                assert!((1..50).all(|s| !v.hides(v.to_view(w[0].lerp(w[1], f64::from(s) / 50.0)))), "{kind:?} {pen:?} {w:?}");
+            }
+        }
+        assert!(seen > 10, "{kind:?} {seen}");
+    }
+    h.apply(&mut doc, &Command::SetDrawings { drawings: vec![d.clone()] }).unwrap();
+    let p = tmpdir("broken").join("b.construct");
+    save(&doc, &p).unwrap();
+    assert_eq!(load(&p).unwrap().drawings, vec![d.clone()]);
+    // two that overlap, one the wrong way round and a fifth are refused
+    let mut refuse = |breaks: Vec<(f64, f64)>| {
+        let mut x = d.clone();
+        x.spec.breaks = breaks.into_iter().map(|(from, to)| Break { along: Along::X, from, to }).collect();
+        h.apply(&mut doc, &Command::SetDrawings { drawings: vec![x] }).is_err()
+    };
+    assert!(refuse(vec![(60.0, 200.0), (150.0, 340.0)]) && refuse(vec![(200.0, 60.0)]));
+    let many = |n: i32| (0..n).map(|i| (60.0 + 50.0 * f64::from(i), 90.0 + 50.0 * f64::from(i))).collect::<Vec<_>>();
+    assert!(refuse(many(5)) && !refuse(many(4)));
+}

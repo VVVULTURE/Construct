@@ -144,6 +144,9 @@ pub struct Spec {
     pub sections: Vec<SectionDef>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub details: Vec<DetailDef>,
+    /// Stretches of a long part left out.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub breaks: Vec<sheet::Break>,
     /// Dimensions, worked out from the model they are tied to each time.
     #[serde(skip)]
     pub dims: Vec<Dim>,
@@ -334,6 +337,7 @@ impl Default for Spec {
             explode: 0.0,
             sections: Vec::new(),
             details: Vec::new(),
+            breaks: vec![],
             dims: Vec::new(),
             placed: Vec::new(),
             omit: Vec::new(),

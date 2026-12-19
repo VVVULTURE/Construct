@@ -659,6 +659,17 @@ pub fn paint(p: &Painter, r: Rect, key: &str) {
             s.arrow((0.50, 0.78), (0.18, 0.78), BLUE);
             s.arrow((0.50, 0.78), (0.82, 0.78), BLUE);
         }
+        "draw_break" => {
+            for (a, b) in [(0.04, 0.36), (0.64, 0.96)] {
+                s.line(&[(a, 0.30), (b, 0.30)], INK);
+                s.line(&[(a, 0.70), (b, 0.70)], INK);
+            }
+            s.line(&[(0.04, 0.30), (0.04, 0.70)], INK);
+            s.line(&[(0.96, 0.30), (0.96, 0.70)], INK);
+            for x in [0.38, 0.62] {
+                s.line(&[(x, 0.12), (x, 0.40), (x - 0.08, 0.46), (x + 0.08, 0.56), (x, 0.62), (x, 0.88)], BLUE);
+            }
+        }
         "draw_arc" => {
             let on = |r: f32, i: i32| {
                 let a = std::f32::consts::PI * (0.25 + 0.5 * i as f32 / 10.0);

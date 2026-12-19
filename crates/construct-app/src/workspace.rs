@@ -184,6 +184,7 @@ pub const TOOLS: &[ToolDef] = &[
     ToolDef { key: "draw_chain", label: "Chain", tip: "Dimensions end to end: place the first, then click the next points" },
     ToolDef { key: "draw_baseline", label: "Baseline", tip: "Dimensions from one shared point, stacked: place the first, then click the next points" },
     ToolDef { key: "draw_ordinate", label: "Ordinate", tip: "Distances from one point, written at each point without arrows" },
+    ToolDef { key: "draw_break", label: "Break", tip: "Leave out the middle of a long part: click where it stops and where it goes on" },
     ToolDef { key: "draw_arc", label: "Arc Length", tip: "The length along an arc" },
     ToolDef { key: "draw_chamfer", label: "Chamfer", tip: "Click the slanted edge, then the straight edge beside it: 2 × 45°" },
     ToolDef { key: "draw_jog", label: "Jogged Radius", tip: "A radius with a broken line, for an arc whose centre is far off" },
@@ -292,7 +293,7 @@ pub fn groups(space: Space) -> Groups {
         Space::Simulation => &[("STUDIES", &["stress", "thermal", "interference"]), ("INSPECT", &["measure"])],
         Space::Manufacture => &[("ADDITIVE", &["print"]), ("MILLING", &["mill"]), ("INSPECT", &["measure"])],
         Space::Render => &[("SETUP", &["appearance", "scene"]), ("RENDER", &["capture"])],
-        Space::Drawing => &[("DRAWING VIEWS", &["draw_section", "draw_aux", "draw_detail"]), ("DIMENSIONS", &["draw_dim", "draw_arc", "draw_chamfer", "draw_jog", "draw_chain", "draw_baseline", "draw_ordinate"]), ("SYMBOLS", &["draw_note", "draw_frame", "draw_datum", "draw_texture", "draw_weld"]), ("EXPORT", &["export_drawing", "export_exploded"])],
+        Space::Drawing => &[("DRAWING VIEWS", &["draw_section", "draw_aux", "draw_detail", "draw_break"]), ("DIMENSIONS", &["draw_dim", "draw_arc", "draw_chamfer", "draw_jog", "draw_chain", "draw_baseline", "draw_ordinate"]), ("SYMBOLS", &["draw_note", "draw_frame", "draw_datum", "draw_texture", "draw_weld"]), ("EXPORT", &["export_drawing", "export_exploded"])],
     }
 }
 

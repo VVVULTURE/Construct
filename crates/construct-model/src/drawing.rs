@@ -175,6 +175,18 @@ impl Drawing {
                 return bad(format!("detail {}: {e}", x.name));
             }
         }
+        for (i, b) in s.breaks.iter().enumerate() {
+            if !(b.from < b.to && b.from.is_finite() && b.to.is_finite()) {
+                return bad("a break goes from one place to one further on".into());
+            }
+            let same = || s.breaks.iter().filter(|o| o.along == b.along);
+            if same().count() > construct_drawing::sheet::BREAKS {
+                return bad(format!("at most {} breaks along one direction", construct_drawing::sheet::BREAKS));
+            }
+            if s.breaks[..i].iter().any(|o| o.along == b.along && o.from <= b.to && b.from <= o.to) {
+                return bad("two breaks overlap: delete one first".into());
+            }
+        }
         for n in &self.notes {
             if n.at == NoteAt::Sheet && !matches!(n.kind, AnnotationKind::Note { .. }) {
                 return bad("only a note can stand on the sheet by itself".into());

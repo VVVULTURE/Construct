@@ -3,7 +3,7 @@
 //! only what it sent back.
 
 use super::*;
-use construct_drawing::sheet::Part;
+use construct_drawing::sheet::{Along, Break, Part};
 use construct_drawing::{AnnotationKind, Anchor, Characteristic, MaterialCondition, Removal, Revision, WeldKind, DetailDef, DimDir, Item, Page, Pen, Placed, Projection, SectionDef, SheetSize, ViewKind, sheet};
 use construct_io::drawing::{Cache, Drawn};
 use construct_model::drawing::{Template, DimKind, Drawing, DrawingDim, DrawingNote, NoteAt, PointRef, next_datum, next_letter};
@@ -25,6 +25,8 @@ enum SheetTool {
     Chamfer,
     /// A radius whose centre is far off.
     Jogged,
+    /// A stretch of a long part left out.
+    Break,
     Detail,
     Note,
     Frame,
@@ -44,6 +46,7 @@ impl SheetTool {
             "draw_arc" => SheetTool::Arc,
             "draw_chamfer" => SheetTool::Chamfer,
             "draw_jog" => SheetTool::Jogged,
+            "draw_break" => SheetTool::Break,
             "draw_detail" => SheetTool::Detail,
             "draw_note" => SheetTool::Note,
             "draw_frame" => SheetTool::Frame,
@@ -62,7 +65,7 @@ impl SheetTool {
             SheetTool::Datum => AnnotationKind::Datum { letter: next_datum(d).to_string() },
             SheetTool::Texture => AnnotationKind::SurfaceTexture { roughness: "Ra 3.2".into(), removal: Removal::Required },
             SheetTool::Weld => AnnotationKind::Weld { kind: WeldKind::Fillet, size: "3".into(), arrow_side: true, other_side: false, all_around: false },
-            SheetTool::Dim | SheetTool::Arc | SheetTool::Chamfer | SheetTool::Jogged | SheetTool::Chain | SheetTool::Baseline | SheetTool::Ordinate | SheetTool::Section | SheetTool::Auxiliary | SheetTool::Detail => return None,
+            SheetTool::Dim | SheetTool::Arc | SheetTool::Chamfer | SheetTool::Jogged | SheetTool::Break | SheetTool::Chain | SheetTool::Baseline | SheetTool::Ordinate | SheetTool::Section | SheetTool::Auxiliary | SheetTool::Detail => return None,
         })
     }
 }
@@ -404,7 +407,7 @@ fn snap(drawn: &Drawn, d: &Drawing, v: &Placed, at: DVec2, reach: f64, edges: bo
         let ends = ends.into_iter().filter(|(p, _)| !joint(*p));
         for (p, end) in ends.chain(e.info.circle.map(|c| (c.0, None))) {
             let dist = on(p).distance(at);
-            if dist <= reach && shown(p) && better(&best, dist, p.dot(ax.eye)) {
+            if dist <= reach && shown(p) && !v.hides(ax.project(p)) && better(&best, dist, p.dot(ax.eye)) {
                 let r = end.map_or_else(|| PointRef::Centre(e.to_ref()), |end| drawn.end_ref(i, end));
                 best = Some((dist, p.dot(ax.eye), Pick::Point(r, on(p))));
             }
@@ -425,15 +428,17 @@ fn snap(drawn: &Drawn, d: &Drawing, v: &Placed, at: DVec2, reach: f64, edges: bo
             continue;
         }
         for w in e.line.windows(2).filter(|w| shown(w[0]) && shown(w[1])) {
-            let (p, q) = (on(w[0]), on(w[1]));
-            let t = ((at - p).dot(q - p) / (q - p).length_squared()).clamp(0.0, 1.0);
-            // an edge seen end on is a point, with nothing to measure along it
-            if !t.is_finite() || p.distance(q) < 1e-6 {
-                continue;
-            }
-            let dist = (p + (q - p) * t).distance(at);
-            if dist <= reach * 0.8 && better(&best, dist, w[0].dot(ax.eye)) {
-                best = Some((dist, w[0].dot(ax.eye), Pick::Edge(i, e.to_ref())));
+            for piece in v.pieces(&[ax.project(w[0]), ax.project(w[1])]) {
+                let (p, q) = (v.to_sheet(piece[0]), v.to_sheet(piece[piece.len() - 1]));
+                let t = ((at - p).dot(q - p) / (q - p).length_squared()).clamp(0.0, 1.0);
+                // an edge seen end on is a point, with nothing to measure along it
+                if !t.is_finite() || p.distance(q) < 1e-6 {
+                    continue;
+                }
+                let dist = (p + (q - p) * t).distance(at);
+                if dist <= reach * 0.8 && better(&best, dist, w[0].dot(ax.eye)) {
+                    best = Some((dist, w[0].dot(ax.eye), Pick::Edge(i, e.to_ref())));
+                }
             }
         }
     }
@@ -450,9 +455,11 @@ fn snap(drawn: &Drawn, d: &Drawing, v: &Placed, at: DVec2, reach: f64, edges: bo
 fn part_way(drawn: &Drawn, d: &Drawing, v: &Placed, edge: usize, at: DVec2) -> f64 {
     let Ok(ax) = sheet::axes(&d.spec, v.kind) else { return 0.5 };
     let line = &drawn.edges[edge].line;
+    // in the view's own coordinates, where a break takes nothing out
+    let at = v.to_view(at);
     let (mut best, mut gone, mut found) = (f64::MAX, 0.0, 0.0);
     for w in line.windows(2) {
-        let (p, q) = (v.to_sheet(ax.project(w[0])), v.to_sheet(ax.project(w[1])));
+        let (p, q) = (ax.project(w[0]), ax.project(w[1]));
         let t = ((at - p).dot(q - p) / (q - p).length_squared().max(1e-18)).clamp(0.0, 1.0);
         let l = w[0].distance(w[1]);
         let dist = (p + (q - p) * t).distance(at);
@@ -846,6 +853,53 @@ impl App {
                         self.store_drawing(d.clone());
                     }
                 }
+                Some(SheetTool::Break) => {
+                    let v = view.or(over(c)).filter(|v| !matches!(v.kind, ViewKind::Iso | ViewKind::Detail(_)));
+                    status = Some(match (&v, self.sheet.from) {
+                        (None, _) => "Break: click where the part is to be broken off, on the front, top or right view or a section".to_string(),
+                        (_, None) => "Break: click where the part is to be broken off".into(),
+                        _ => "Click where it goes on".into(),
+                    });
+                    if let (Some(v), Ok(ax)) = (v, v.map_or(Err(String::new()), |v| sheet::axes(&d.spec, v.kind))) {
+                        let to = v.to_view(c);
+                        let from = self.sheet.from.unwrap_or(to);
+                        // across or up, whichever it goes further
+                        let w = (v.to_sheet(to) - v.to_sheet(from)).abs();
+                        let i = if w.x >= w.y { 0 } else { 1 };
+                        let mark = |x: f64| {
+                            let p = |j: f64| if i == 0 { DVec2::new(x, j) } else { DVec2::new(j, x) };
+                            let j = 1 - i;
+                            let (a, b) = (v.at[j] - 3.0, v.at[j] + v.size[j] + 3.0);
+                            painter.line_segment([self.sheet_point(p(a)), self.sheet_point(p(b))], egui::Stroke::new(2.0, blue));
+                        };
+                        if self.sheet.from.is_some() {
+                            mark(v.to_sheet(from)[i]);
+                            mark(c[i]);
+                            let way = if i == 0 { ax.right } else { ax.up };
+                            let along = [Along::X, Along::Y, Along::Z].into_iter().find(|a| a.dir().dot(way).abs() > 1.0 - 1e-9);
+                            let (lo, hi) = (v.lo[i], v.lo[i] + v.true_size()[i]);
+                            let (p, q) = (from[i].min(to[i]), from[i].max(to[i]));
+                            let fault = match along {
+                                None => Some("This view is turned: break one that looks along X, Y or Z"),
+                                _ if p <= lo || q >= hi => Some("Keep both ends of the break on the part, so an end shows on either side"),
+                                _ if (q - p) * v.scale <= sheet::BREAK => Some("Too short a break to save room: click further along"),
+                                _ => None,
+                            };
+                            if let Some(f) = fault {
+                                status = Some(f.into());
+                            } else if let Some(along) = along.filter(|_| click) {
+                                let s = along.dir().dot(way).signum();
+                                let (p, q) = (p * s, q * s);
+                                d.spec.breaks.push(Break { along, from: p.min(q), to: p.max(q) });
+                                self.store_drawing(d.clone());
+                                self.sheet.drop_tool();
+                            }
+                        } else if click {
+                            self.sheet.view = Some(v.kind);
+                            self.sheet.from = Some(to);
+                        }
+                    }
+                }
                 Some(tool) => {
                     let fits = |k: ViewKind| match tool {
                         SheetTool::Section | SheetTool::Auxiliary => matches!(k, ViewKind::Front | ViewKind::Top | ViewKind::Right),
@@ -1017,8 +1071,10 @@ impl App {
                 let Ok(ax) = sheet::axes(&d.spec, v.kind) else { return };
                 let e = &drawn.edges[*i];
                 for o in std::iter::once(e).chain(drawn.rim(e)) {
-                    let pts = o.line.iter().map(|p| self.sheet_point(v.to_sheet(ax.project(*p)))).collect();
-                    painter.add(egui::Shape::line(pts, egui::Stroke::new(3.0, c)));
+                    for run in v.pieces(&o.line.iter().map(|p| ax.project(*p)).collect::<Vec<_>>()) {
+                        let pts = run.iter().map(|p| self.sheet_point(v.to_sheet(*p))).collect();
+                        painter.add(egui::Shape::line(pts, egui::Stroke::new(3.0, c)));
+                    }
                 }
             }
         }
@@ -1352,6 +1408,7 @@ impl App {
                 ("draw_section", SheetTool::Section, "Section", "draw a line across the front, top or right view to see the inside"),
                 ("draw_aux", SheetTool::Auxiliary, "Auxiliary", "click the two ends of a slanted edge to see that side square on, at its true size"),
                 ("draw_detail", SheetTool::Detail, "Detail", "circle a small part to draw it larger"),
+                ("draw_break", SheetTool::Break, "Break", "leave out the middle of a long part: click where it stops and where it goes on"),
             ] {
                 let r = ui.selectable_label(self.sheet.tool == Some(t), l).on_hover_text(tip);
                 marks.push((k.into(), r.rect));
@@ -1362,11 +1419,26 @@ impl App {
         });
         ui.label(RichText::new("Drag a view, dimension or symbol to move it.").small().weak());
 
-        if !(d.spec.sections.is_empty() && d.spec.details.is_empty()) {
+        if !(d.spec.sections.is_empty() && d.spec.details.is_empty() && d.spec.breaks.is_empty()) {
             ui.separator();
             let s = &mut d.spec;
-            ui.label(RichText::new("SECTIONS AND DETAILS").small().weak());
+            ui.label(RichText::new("SECTIONS, DETAILS AND BREAKS").small().weak());
             let mut drop = None;
+            let mut mend = None;
+            let per = construct_drawing::unit_mm(&s.unit).unwrap_or(1.0);
+            for (i, b) in s.breaks.iter().enumerate() {
+                ui.horizontal(|ui| {
+                    ui.label(format!("Break along {:?}, {} to {}", b.along, (b.from / per * 100.0).round() / 100.0, (b.to / per * 100.0).round() / 100.0));
+                    let r = ui.button("×").on_hover_text("delete: draw the part whole");
+                    marks.push((format!("sheet-mend{i}"), r.rect));
+                    if r.clicked() {
+                        mend = Some(i);
+                    }
+                });
+            }
+            if let Some(i) = mend {
+                s.breaks.remove(i);
+            }
             for x in &mut s.sections {
                 ui.horizontal(|ui| {
                     let of = x.of.label().to_lowercase();

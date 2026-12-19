@@ -13,6 +13,7 @@ Every push to `main` publishes a GitHub Release, versioned `<crate version>.<bui
 * Loft (ruled or smooth), Sweep along a chain of sketch lines and arcs, Coil, and modelled metric Thread.
 * Each of these has a toolbar button and an edit dialog, and tests that check exact volumes.
 
+* Drawings: broken views. Break, under Drawing Views, leaves out the middle of a long part so the rest is drawn larger, with its true sizes.
 * Drawings: arc length, chamfer (2 × 45°) and jogged radius dimensions, under Dimensions. The settings of a selected dimension or symbol now stand at the top of the panel, and the line of a radius written inside its circle no longer runs through its text.
 * Appearances on single faces: choose "single faces" at the top of the appearances in the Render workspace.
 * Materials of your own (My materials, in the panel of a selected body): their weight, strength and heat figures count in the parts list and the studies like any other, and later designs offer them too.

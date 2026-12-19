@@ -36,6 +36,42 @@ pub struct DetailDef {
     pub factor: f64,
 }
 
+/// A direction of the model.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub enum Along {
+    X,
+    Y,
+    Z,
+}
+
+impl Along {
+    pub fn dir(self) -> DVec3 {
+        match self {
+            Along::X => DVec3::X,
+            Along::Y => DVec3::Y,
+            Along::Z => DVec3::Z,
+        }
+    }
+}
+
+/// A stretch of a long part left out of the sheet, in model mm. Every view that looks across it
+/// is broken there, so views in line stay in line.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct Break {
+    pub along: Along,
+    pub from: f64,
+    pub to: f64,
+}
+
+/// The gap drawn where a view is broken, in sheet mm.
+pub const BREAK: f64 = 4.0;
+
+/// The most breaks along one direction.
+pub const BREAKS: usize = 4;
+
+/// What is left out of a view across or up it, in its own coordinates, in order.
+type Cuts = [Option<[f64; 2]>; BREAKS];
+
 /// What a view shows, before it is placed on the sheet.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ViewData {
@@ -55,14 +91,124 @@ pub struct Placed {
     /// Width and height on the sheet.
     pub size: DVec2,
     pub scale: f64,
+    /// Where it is broken, across and up.
+    cuts: [Cuts; 2],
 }
 
 impl Placed {
+    /// A view of what lies between `lo` and `hi`, with the breaks of the sheet that help there.
+    fn new(spec: &Spec, kind: ViewKind, lo: DVec2, hi: DVec2, scale: f64) -> Placed {
+        let mut cuts = [Cuts::default(); 2];
+        if !matches!(kind, ViewKind::Iso | ViewKind::Detail(_))
+            && let Ok(ax) = axes(spec, kind)
+        {
+            for (i, way) in [ax.right, ax.up].into_iter().enumerate() {
+                let mut found: Vec<[f64; 2]> = spec
+                    .breaks
+                    .iter()
+                    .filter_map(|b| {
+                        let c = b.along.dir().dot(way);
+                        let (p, q) = (b.from * c, b.to * c);
+                        (c.abs() > 1.0 - 1e-9).then_some([p.min(q), p.max(q)])
+                    })
+                    // one past the part, or no longer than its own gap, leaves nothing out
+                    .filter(|[p, q]| *p > lo[i] && *q < hi[i] && (q - p) * scale > BREAK)
+                    .collect();
+                found.sort_by(|a, b| a[0].total_cmp(&b[0]));
+                for (slot, c) in cuts[i].iter_mut().zip(found) {
+                    *slot = Some(c);
+                }
+            }
+        }
+        let mut v = Placed { kind, lo, at: DVec2::ZERO, size: DVec2::ZERO, scale, cuts };
+        v.size = v.to_sheet(hi);
+        v
+    }
+    fn cuts(&self, i: usize) -> impl Iterator<Item = [f64; 2]> + '_ {
+        self.cuts[i].iter().flatten().copied()
+    }
+    fn fold(&self, i: usize, x: f64) -> f64 {
+        let gap = BREAK / self.scale;
+        let mut gone = 0.0;
+        for [a, b] in self.cuts(i) {
+            if x <= a {
+                break;
+            }
+            if x < b {
+                return a - gone + (x - a) * gap / (b - a);
+            }
+            gone += b - a - gap;
+        }
+        x - gone
+    }
+    fn unfold(&self, i: usize, y: f64) -> f64 {
+        let gap = BREAK / self.scale;
+        let mut gone = 0.0;
+        for [a, b] in self.cuts(i) {
+            if y <= a - gone {
+                break;
+            }
+            if y < a - gone + gap {
+                return a + (y - a + gone) * (b - a) / gap;
+            }
+            gone += b - a - gap;
+        }
+        y + gone
+    }
     pub fn to_sheet(&self, p: DVec2) -> DVec2 {
-        self.at + (p - self.lo) * self.scale
+        self.at + (DVec2::new(self.fold(0, p.x), self.fold(1, p.y)) - self.lo) * self.scale
     }
     pub fn to_view(&self, s: DVec2) -> DVec2 {
-        self.lo + (s - self.at) / self.scale
+        let p = self.lo + (s - self.at) / self.scale;
+        DVec2::new(self.unfold(0, p.x), self.unfold(1, p.y))
+    }
+    /// Width and height of what it shows, with what its breaks leave out.
+    pub fn true_size(&self) -> DVec2 {
+        self.to_view(self.at + self.size) - self.lo
+    }
+    /// Whether a point lies in what a break leaves out.
+    pub fn hides(&self, p: DVec2) -> bool {
+        let e = 1e-9;
+        (0..2).any(|i| self.cuts(i).any(|[a, b]| p[i] > a + e && p[i] < b - e))
+    }
+    /// Whether a break goes through the box two points span.
+    fn broken(&self, p: DVec2, q: DVec2) -> bool {
+        let (lo, hi) = (p.min(q), p.max(q));
+        (0..2).any(|i| self.cuts(i).any(|[a, b]| a < hi[i] && b > lo[i]))
+    }
+    /// Whether a line keeps its direction on the sheet: a slanted one is put out of line by a
+    /// break it crosses.
+    fn keeps(&self, p: DVec2, q: DVec2) -> bool {
+        (self.to_sheet(q) - self.to_sheet(p)).normalize_or_zero().perp_dot((q - p).normalize_or_zero()).abs() < 1e-6
+    }
+    /// The parts of a polyline that no break leaves out, in the view's coordinates.
+    pub fn pieces(&self, pts: &[DVec2]) -> Vec<Vec<DVec2>> {
+        if self.cuts.iter().flatten().all(Option::is_none) {
+            return vec![pts.to_vec()];
+        }
+        let mut out: Vec<Vec<DVec2>> = Vec::new();
+        let mut on = false;
+        for w in pts.windows(2) {
+            let d = w[1] - w[0];
+            let mut ts = vec![0.0, 1.0];
+            for i in (0..2).filter(|i| d[*i].abs() > 1e-12) {
+                ts.extend(self.cuts(i).flatten().map(|x| (x - w[0][i]) / d[i]).filter(|t| *t > 1e-12 && *t < 1.0 - 1e-12));
+            }
+            ts.sort_by(f64::total_cmp);
+            for t in ts.windows(2) {
+                let (p, q) = (w[0] + d * t[0], w[0] + d * t[1]);
+                if self.hides((p + q) / 2.0) {
+                    on = false;
+                    continue;
+                }
+                match out.last_mut() {
+                    Some(l) if on => l.push(q),
+                    _ => out.push(vec![p, q]),
+                }
+                on = true;
+            }
+        }
+        out
     }
     pub fn centre(&self) -> DVec2 {
         self.at + self.size / 2.0
@@ -544,9 +690,10 @@ fn place(views: &[ViewData], spec: &Spec, k: f64, tight: bool) -> Result<Option<
         }
         bounds(&views.iter().find(|v| v.kind == kind)?.curves)
     };
-    let ext = |kind| edge(kind).map(|(a, b)| b - a).unwrap_or(DVec2::ZERO);
-    let front = edge(ViewKind::Front).ok_or("the front view is empty: nothing to draw")?;
-    let (ef, et, er, ei) = (front.1 - front.0, ext(ViewKind::Top), ext(ViewKind::Right), ext(ViewKind::Iso));
+    // its size at this scale, in model mm: what a break saves depends on the scale
+    let ext = |kind| edge(kind).map(|(a, b)| Placed::new(spec, kind, a, b, k).size / k).unwrap_or(DVec2::ZERO);
+    edge(ViewKind::Front).ok_or("the front view is empty: nothing to draw")?;
+    let (ef, et, er, ei) = (ext(ViewKind::Front), ext(ViewKind::Top), ext(ViewKind::Right), ext(ViewKind::Iso));
     let dims = if spec.dimensions { 30.0 } else { 0.0 };
     // room around the isometric view for balloons
     let pad = if spec.balloons.is_empty() { 0.0 } else { 20.0 };
@@ -567,7 +714,7 @@ fn place(views: &[ViewData], spec: &Spec, k: f64, tight: bool) -> Result<Option<
     let mut out: Vec<Placed> = Vec::new();
     let put = |out: &mut Vec<Placed>, kind: ViewKind, at: DVec2| {
         if let Some((lo, hi)) = edge(kind) {
-            out.push(Placed { kind, lo, at, size: (hi - lo) * k, scale: k });
+            out.push(Placed { at, ..Placed::new(spec, kind, lo, hi, k) });
         }
     };
     let f = match moved(ViewKind::Front) {
@@ -598,8 +745,8 @@ fn place(views: &[ViewData], spec: &Spec, k: f64, tight: bool) -> Result<Option<
         };
         let Some((lo, hi)) = edge(v.kind) else { continue };
         let scale = k * factor;
-        let e = (hi - lo) * scale;
-        let mut p = Placed { kind: v.kind, lo, at: DVec2::ZERO, size: e, scale };
+        let mut p = Placed::new(spec, v.kind, lo, hi, scale);
+        let e = p.size;
         if let Some(c) = moved(v.kind) {
             p.at = c - e / 2.0;
             out.push(p);
@@ -643,6 +790,8 @@ fn width(s: &str) -> f64 {
 fn flat(a: &Axes, d: DVec3) -> bool {
     d.normalize_or_zero().dot(a.eye).abs() < 1e-6
 }
+
+const BROKEN: &str = "the view is broken across it: move the break, or use a detail or another view";
 
 /// From the middle of a box to its side, along the unit vector `d`.
 fn box_edge(half: DVec2, d: DVec2) -> f64 {
@@ -772,6 +921,10 @@ pub fn dimension(spec: &Spec, v: &Placed, d: &Dim) -> Result<(Vec<Item>, DimBox)
             let axis = axis.normalize_or_zero();
             let c = at(*centre);
             let r = radius * v.scale;
+            let mid = ax.project(*centre);
+            if axis.dot(ax.eye).abs() > 1.0 - 1e-9 && v.broken(mid - *radius, mid + *radius) {
+                return Err(BROKEN.into());
+            }
             let text = if *diameter { full("Ø", radius * 2.0, true) } else { full("R", *radius, false) }?;
             if axis.dot(ax.eye).abs() > 1.0 - 1e-9 {
                 let dir = d.offset.normalize_or(DVec2::new(1.0, 1.0).normalize());
@@ -819,7 +972,8 @@ pub fn dimension(spec: &Spec, v: &Placed, d: &Dim) -> Result<(Vec<Item>, DimBox)
                 // seen at an angle or from the side, its long axis is still its true size
                 let w = ax.project(axis).normalize_or(DVec2::X).perp();
                 let w = if w.x < -1e-9 || (w.x.abs() <= 1e-9 && w.y < 0.0) { -w } else { w };
-                straight(if *diameter { c - w * r } else { c }, c + w * r, w, text)
+                let rim = |s: f64| v.to_sheet(mid + w * radius * s);
+                straight(if *diameter { rim(-1.0) } else { c }, rim(1.0), w, text)
             }
         }
         DimShape::Arc { centre, axis, radius, ends, on } => {
@@ -827,6 +981,10 @@ pub fn dimension(spec: &Spec, v: &Placed, d: &Dim) -> Result<(Vec<Item>, DimBox)
                 return Err("the arc is not seen true in this view".into());
             }
             const TURN: f64 = std::f64::consts::TAU;
+            let mid = ax.project(*centre);
+            if v.broken(mid - *radius, mid + *radius) {
+                return Err(BROKEN.into());
+            }
             let c = at(*centre);
             let angle = |p: &DVec3| (at(*p) - c).to_angle();
             let mut start = angle(&ends[0]);
@@ -868,6 +1026,9 @@ pub fn dimension(spec: &Spec, v: &Placed, d: &Dim) -> Result<(Vec<Item>, DimBox)
             if !(flat(&ax, edge[1] - edge[0]) && flat(&ax, base[1] - base[0])) {
                 return Err("the chamfer is not seen true in this view".into());
             }
+            if !v.keeps(ax.project(edge[0]), ax.project(edge[1])) {
+                return Err(BROKEN.into());
+            }
             let e = edge[1] - edge[0];
             let way = (base[1] - base[0]).normalize_or_zero();
             let (along, up) = (e.dot(way).abs(), e.cross(way).length());
@@ -901,6 +1062,9 @@ pub fn dimension(spec: &Spec, v: &Placed, d: &Dim) -> Result<(Vec<Item>, DimBox)
             if !(flat(&ax, a[1] - a[0]) && flat(&ax, b[1] - b[0])) {
                 return Err("the angle is not seen true in this view".into());
             }
+            if [a, b].iter().any(|l| !v.keeps(ax.project(l[0]), ax.project(l[1]))) {
+                return Err(BROKEN.into());
+            }
             let (pa, pb) = (a.map(at), b.map(at));
             let (da, db) = ((pa[1] - pa[0]).normalize_or_zero(), (pb[1] - pb[0]).normalize_or_zero());
             let det = da.perp_dot(db);
@@ -929,6 +1093,15 @@ pub fn dimension(spec: &Spec, v: &Placed, d: &Dim) -> Result<(Vec<Item>, DimBox)
         }
     };
     Ok((items, b))
+}
+
+/// The thin line with a zigzag where a view is broken, right across it.
+fn break_line(items: &mut Vec<Item>, v: &Placed, i: usize, at: f64) {
+    let j = 1 - i;
+    let (lo, hi) = (v.at[j] - 1.5, v.at[j] + v.size[j] + 1.5);
+    let m = (lo + hi) / 2.0;
+    let pts = [(0.0, lo), (0.0, m - 2.0), (-1.5, m - 0.8), (1.5, m + 0.8), (0.0, m + 2.0), (0.0, hi)];
+    items.push(line(pts.map(|(off, along)| if i == 0 { DVec2::new(at + off, along) } else { DVec2::new(along, at + off) }).to_vec(), Pen::Thin));
 }
 
 /// The line a section is cut along, with arrows the way it is looked at.
@@ -1022,7 +1195,7 @@ pub fn compose(views: &[ViewData], spec: &Spec) -> Result<(Page, Vec<(Part, Stri
         let mut draw = |pts: &[DVec2], pen: Pen| {
             let runs = match round {
                 Some(d) => clip(pts, DVec2::from(d.at), d.radius),
-                None => vec![pts.to_vec()],
+                None => v.pieces(pts),
             };
             items.extend(runs.into_iter().map(|r| line(r.into_iter().map(|p| v.to_sheet(p)).collect(), pen)));
         };
@@ -1059,10 +1232,17 @@ pub fn compose(views: &[ViewData], spec: &Spec) -> Result<(Page, Vec<(Part, Stri
         for [a, b] in centres {
             let runs = match round {
                 Some(d) => clip(&[a, b], DVec2::from(d.at), d.radius),
-                None => vec![vec![a, b]],
+                None => v.pieces(&[a, b]),
             };
             for r in runs.iter().filter(|r| r.len() > 1) {
                 items.extend(chain(v.to_sheet(r[0]), v.to_sheet(r[r.len() - 1])).into_iter().map(|w| line(w.to_vec(), Pen::Centre)));
+            }
+        }
+        for i in 0..2 {
+            for [a, _] in v.cuts(i) {
+                for past in [0.0, BREAK] {
+                    break_line(&mut items, v, i, v.at[i] + (v.fold(i, a) - v.lo[i]) * v.scale + past);
+                }
             }
         }
         if round.is_some() {
@@ -1079,7 +1259,7 @@ pub fn compose(views: &[ViewData], spec: &Spec) -> Result<(Page, Vec<(Part, Stri
         items.push(label_at(v.at + DVec2::new(v.size.x / 2.0, -drop - 7.0), caption(spec, v.kind, v.scale, k)));
         if overall {
             let per = unit_mm(&spec.unit).ok_or_else(|| format!("unknown unit {}", spec.unit))?;
-            let e = v.size / v.scale / per;
+            let e = v.true_size() / per;
             crate::dimension(&mut items, v.at, v.at + DVec2::new(v.size.x, 0.0), -8.0, trim_to(e.x, spec.decimals), true);
             crate::dimension(&mut items, v.at, v.at + DVec2::new(0.0, v.size.y), -8.0, trim_to(e.y, spec.decimals), false);
         }
@@ -1437,6 +1617,70 @@ mod tests {
         spec.decimals = 2;
         let (page, _) = compose(&views, &spec).unwrap();
         assert!(texts(&page).contains(&"1.97") && texts(&page).iter().any(|t| t.contains("UNITS in")));
+    }
+
+    /// A long part broken in the middle: drawn larger, in line, nothing in the gaps, and every
+    /// size the true one.
+    #[test]
+    fn a_broken_view_is_shorter_and_says_its_true_size() {
+        // 300 × 30 × 20, with a slanted line right across the break in the front view
+        let v = |kind, curves| ViewData { kind, curves, cut: vec![] };
+        let mut front = rect(300.0, 20.0);
+        front.push(curve(&[(40.0, 0.0), (260.0, 20.0)]));
+        let views = vec![v(ViewKind::Front, front), v(ViewKind::Top, rect(300.0, 30.0)), v(ViewKind::Right, rect(30.0, 20.0))];
+        let whole = Spec::default();
+        let cut = |from, to| Break { along: Along::X, from, to };
+        let mut spec = Spec { breaks: vec![cut(160.0, 250.0), cut(50.0, 150.0)], ..Default::default() };
+        let (before, page) = (compose(&views, &whole).unwrap().0, compose(&views, &spec).unwrap().0);
+        assert!(page.scale > before.scale, "{} {}", page.scale, before.scale);
+        let of = |k| *page.views.iter().find(|v| v.kind == k).unwrap();
+        let (f, t, r) = (of(ViewKind::Front), of(ViewKind::Top), of(ViewKind::Right));
+        let k = page.scale;
+        // 110 mm left of it, and two gaps
+        assert!((f.size.x - 110.0 * k - 2.0 * BREAK).abs() < 1e-9 && (f.size.y - 20.0 * k).abs() < 1e-9, "{f:?}");
+        assert_eq!((t.size.x, r.size), (f.size.x, DVec2::new(30.0, 20.0) * k));
+        assert!(f.true_size().distance(DVec2::new(300.0, 20.0)) < 1e-9);
+        for x in [0.0, 30.0, 50.0, 90.0, 150.0, 155.0, 160.0, 249.0, 250.0, 300.0] {
+            let p = DVec2::new(x, 7.0);
+            assert!(f.to_view(f.to_sheet(p)).distance(p) < 1e-9 && (f.to_sheet(p).x - t.to_sheet(p).x).abs() < 1e-9, "{x}");
+            assert_eq!(f.hides(p), x == 90.0 || x == 249.0, "{x}");
+        }
+        // what stays keeps its size, and only the break lines reach into the gaps
+        assert!((f.to_sheet(DVec2::new(160.0, 0.0)) - f.to_sheet(DVec2::new(150.0, 0.0))).distance(DVec2::X * 10.0 * k) < 1e-9);
+        for i in page.items.iter() {
+            if let Item::Line { pts, pen: Pen::Visible } = i {
+                for w in pts.windows(2).filter(|w| w.iter().all(|p| p.cmpge(f.at - 1e-9).all() && p.cmple(f.at + f.size + 1e-9).all())) {
+                    for s in 1..100 {
+                        let p = w[0].lerp(w[1], f64::from(s) / 100.0);
+                        assert!(!f.hides(f.to_view(p)), "{w:?}");
+                    }
+                }
+            }
+        }
+        let count = |p: &Page, want: &str| texts(p).iter().filter(|t| **t == want).count();
+        assert_eq!((count(&page, "300"), count(&page, "30"), count(&page, "20")), (2, 2, 2), "{:?}", texts(&page));
+        let zig = page.items.iter().filter(|i| matches!(i, Item::Line { pts, .. } if pts.len() == 6)).count();
+        assert_eq!(zig, 8);
+        // sizes across it are true; a slanted line or a circle it goes through is refused
+        let dim = |id, shape| Dim { id, view: ViewKind::Front, shape, offset: DVec2::new(0.0, 15.0), prefix: "D ".into(), suffix: String::new(), tolerance: None, label: None };
+        let p = |x: f64, z: f64| DVec3::new(x, 0.0, z);
+        let round = |x: f64, axis| DimShape::Round { centre: p(x, 10.0), axis, radius: 8.0, diameter: true, jog: false };
+        let angle = |a: [DVec3; 2]| DimShape::Angle { a, b: [p(0.0, 0.0), p(0.0, 20.0)] };
+        spec.dims = vec![
+            dim(0, DimShape::Linear { a: p(10.0, 0.0), b: p(290.0, 0.0), dir: DimDir::Horizontal }),
+            dim(1, angle([p(0.0, 0.0), p(300.0, 0.0)])),
+            dim(2, angle([p(40.0, 0.0), p(260.0, 20.0)])),
+            dim(3, round(20.0, DVec3::Y)),
+            dim(4, round(55.0, DVec3::Y)),
+            dim(5, round(55.0, DVec3::Z)),
+            dim(6, DimShape::Chamfer { edge: [p(40.0, 0.0), p(60.0, 20.0)], base: [p(0.0, 0.0), p(300.0, 0.0)] }),
+        ];
+        let (page, faults) = compose(&views, &spec).unwrap();
+        assert_eq!(faults.iter().map(|f| f.0).collect::<Vec<_>>(), [Part::Dim(2), Part::Dim(4), Part::Dim(6)], "{faults:?}");
+        assert_eq!((count(&page, "D 280"), count(&page, "D 90°"), count(&page, "D Ø16")), (1, 1, 2), "{:?}", texts(&page));
+        // one that reaches past the part, or is too short to help, changes nothing
+        spec = Spec { breaks: vec![cut(250.0, 400.0), cut(100.0, 101.0)], ..Default::default() };
+        assert_eq!(compose(&views, &spec).unwrap().0, before);
     }
 
     /// Arc lengths, chamfers and jogged radii say the right size, point at what they measure,
