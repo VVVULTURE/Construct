@@ -233,11 +233,15 @@ pub struct BodyStyle {
     pub finish: Option<look::Surface>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub texture: Option<String>,
+    /// Appearances of single faces, by name.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub faces: BTreeMap<String, look::Look>,
 }
 
 impl BodyStyle {
     /// Its appearance; whether there is such a material is for the design to say.
     pub fn check(&self) -> Result<(), String> {
+        self.faces.values().try_for_each(look::Look::check)?;
         // the same limits as a whole appearance
         look::Look {
             rgb: self.rgb.unwrap_or_default(),
@@ -1969,6 +1973,9 @@ pub struct Document {
     pub body_names: BTreeMap<BodyId, String>,
     #[serde(default, with = "body_map")]
     pub body_appearance: BTreeMap<BodyId, [f32; 3]>,
+    /// Appearances of single faces, by name, over their body's.
+    #[serde(default, with = "body_map", skip_serializing_if = "BTreeMap::is_empty")]
+    pub face_looks: BTreeMap<BodyId, BTreeMap<String, look::Look>>,
     /// The user's own materials, beside the library's.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub materials: Vec<material::Material>,
@@ -2025,6 +2032,7 @@ impl Default for Document {
             hidden_sketches: BTreeSet::new(),
             body_names: BTreeMap::new(),
             body_appearance: BTreeMap::new(),
+            face_looks: BTreeMap::new(),
             materials: Vec::new(),
             body_materials: BTreeMap::new(),
             body_textures: BTreeMap::new(),

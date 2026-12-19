@@ -1,5 +1,5 @@
 //! The appearance library in the Render workspace: pick a body and then an appearance, or an
-//! appearance and then the bodies to give it to.
+//! appearance and then the bodies to give it to. Or single faces, over their body's.
 
 use super::*;
 use construct_model::look::{Look, Named, Surface, library};
@@ -14,6 +14,8 @@ const SIDE: f32 = 36.0;
 pub struct LooksUi {
     /// The appearance clicked bodies are given.
     pub brush: Option<Named>,
+    /// Appearances go on single faces, not whole bodies.
+    single: bool,
     /// Pictures of appearances on a ball, by what they are.
     balls: HashMap<String, egui::TextureHandle>,
     asked: HashSet<String>,
@@ -25,6 +27,9 @@ pub struct LooksUi {
 }
 
 type Ball = (String, Vec<u8>);
+
+/// What an appearance goes on: a body, or one of its faces.
+type Target = (BodyId, Option<String>);
 
 fn key(l: &Look) -> String {
     format!("{l:?}")
@@ -76,8 +81,25 @@ impl App {
         }
     }
 
-    fn give_look(&mut self, bodies: &[BodyId], look: Option<&Look>) {
-        let cmds: Vec<Command> = bodies.iter().map(|b| Command::SetBodyLook { body: *b, look: look.cloned() }).collect();
+    /// What is selected, as the panel gives appearances: bodies or faces.
+    fn look_targets(&self) -> Vec<Target> {
+        if self.looks.single { self.sel_faces().into_iter().map(|f| (f.body, Some(f.name))).collect() } else { self.sel_bodies().into_iter().map(|b| (b, None)).collect() }
+    }
+
+    fn own_face_look(&self, (body, face): &Target) -> Option<&Look> {
+        self.doc.face_looks.get(body)?.get(face.as_ref()?)
+    }
+
+    fn look_command((body, face): &Target, look: Option<&Look>) -> Command {
+        let (body, look) = (*body, look.cloned());
+        match face {
+            Some(f) => Command::SetFaceLook { body, face: f.clone(), look },
+            None => Command::SetBodyLook { body, look },
+        }
+    }
+
+    fn give_look(&mut self, to: &[Target], look: Option<&Look>) {
+        let cmds: Vec<Command> = to.iter().map(|t| Self::look_command(t, look)).collect();
         match self.hist.apply_all(&mut self.doc, "Appearance", &cmds) {
             Ok(_) => self.want += 1,
             Err(e) => self.error(format!("Appearance: {e}")),
@@ -107,9 +129,12 @@ impl App {
             return false;
         }
         let Some(b) = self.looks.brush.clone() else { return false };
-        if let Some(Sel::Face { body, .. } | Sel::Edge { body, .. } | Sel::Body(body)) = hit.as_ref().and_then(|h| self.hit_to_sel(h)) {
-            self.give_look(&[body], Some(&b.look));
-        }
+        let to = match hit.as_ref().and_then(|h| self.hit_to_sel(h)) {
+            Some(Sel::Face { body, name, .. }) if self.looks.single => (body, Some(name)),
+            Some(Sel::Face { body, .. } | Sel::Edge { body, .. } | Sel::Body(body)) if !self.looks.single => (body, None),
+            _ => return true,
+        };
+        self.give_look(&[to], Some(&b.look));
         true
     }
 
@@ -155,12 +180,20 @@ impl App {
         }
         self.end_drag(ui);
         let mut marks: Vec<(String, egui::Rect)> = Vec::new();
-        let chosen = self.sel_bodies();
-        let now = chosen.first().map(|b| self.look_of(*b));
+        ui.horizontal(|ui| {
+            ui.label("On");
+            for (v, t, key) in [(false, "whole bodies", "look-bodies"), (true, "single faces", "look-faces")] {
+                marks.push((key.into(), ui.selectable_value(&mut self.looks.single, v, t).rect));
+            }
+        });
+        let what = if self.looks.single { "face" } else { "body" };
+        let many = if self.looks.single { "faces" } else { "bodies" };
+        let chosen = self.look_targets();
+        let now = chosen.first().map(|t| self.own_face_look(t).cloned().unwrap_or_else(|| self.look_of(t.0)));
         match (&self.looks.brush, chosen.len()) {
             (Some(b), _) => {
                 let name = b.name.clone();
-                ui.colored_label(Color32::from_rgb(90, 180, 255), format!("{name}: click the bodies to give it to."));
+                ui.colored_label(Color32::from_rgb(90, 180, 255), format!("{name}: click the {many} to give it to."));
                 let r = ui.button("Done (Esc)");
                 marks.push(("look-done".into(), r.rect));
                 if r.clicked() {
@@ -168,11 +201,15 @@ impl App {
                 }
             }
             (None, 0) => {
-                ui.label(RichText::new("Click a body and then an appearance, or an appearance and then bodies.").small().weak());
+                ui.label(RichText::new(format!("Click a {what} and then an appearance, or an appearance and then {many}.")).small().weak());
             }
             (None, n) => {
-                let name = self.scene.as_ref().and_then(|s| s.body(chosen[0])).map(|b| b.name.clone()).unwrap_or_default();
-                ui.label(if n == 1 { format!("For {name}") } else { format!("For {n} bodies") });
+                let name = self.scene.as_ref().and_then(|s| s.body(chosen[0].0)).map(|b| b.name.clone()).unwrap_or_default();
+                ui.label(match &chosen[0].1 {
+                    Some(f) if n == 1 => format!("For face {f} of {name}"),
+                    None if n == 1 => format!("For {name}"),
+                    _ => format!("For {n} {many}"),
+                });
             }
         }
         ui.add(egui::TextEdit::singleline(&mut self.looks.search).hint_text("Search appearances").desired_width(f32::INFINITY));
@@ -259,14 +296,18 @@ impl App {
                 ui.end_row();
             });
             if changed {
-                if let [one] = chosen[..] {
-                    self.apply_drag(ui, Command::SetBodyLook { body: one, look: Some(l.clone()) });
+                if let [one] = &chosen[..] {
+                    self.apply_drag(ui, Self::look_command(one, Some(&l)));
                 } else {
                     self.give_look(&chosen, Some(&l));
                 }
             }
-            let own = chosen.iter().any(|b| self.doc.body_finishes.contains_key(b) || self.doc.body_appearance.contains_key(b) || self.doc.body_textures.contains_key(b));
-            let r = ui.add_enabled(own, egui::Button::new("As its material")).on_hover_text("drop the appearance and look like what it is made of");
+            let own = chosen.iter().any(|t| match t {
+                (_, Some(_)) => self.own_face_look(t).is_some(),
+                (b, None) => self.doc.body_finishes.contains_key(b) || self.doc.body_appearance.contains_key(b) || self.doc.body_textures.contains_key(b),
+            });
+            let (label, tip) = if self.looks.single { ("As its body", "drop the face's appearance and look like the rest of the body") } else { ("As its material", "drop the appearance and look like what it is made of") };
+            let r = ui.add_enabled(own, egui::Button::new(label)).on_hover_text(tip);
             marks.push(("look-none".into(), r.rect));
             if r.clicked() {
                 self.give_look(&chosen, None);

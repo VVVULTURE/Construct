@@ -1457,3 +1457,51 @@ fn materials_of_ones_own() {
     }
     assert!(doc.materials.is_empty());
 }
+
+#[test]
+fn single_faces_have_appearances_of_their_own() {
+    let mut doc = Document::new("faces");
+    let mut h = History::new();
+    h.apply(&mut doc, &Command::SetParam { name: "tall".into(), expr: "30 mm".into(), comment: String::new() }).unwrap();
+    let kind = FeatureKind::Primitive { kind: PrimitiveKind::Box { x: "10".into(), y: "20".into(), z: "tall".into() }, plane: PlaneRef::Origin(OriginPlane::XY), origin: ["0", "0", "0"].map(String::from), op: BodyOp::NewBody, targets: vec![] };
+    let b = BodyId(h.apply(&mut doc, &Command::AddFeature { name: None, kind, index: None }).unwrap().feature.unwrap(), 0);
+    let (red, gold) = (construct_model::look::by_name("Gloss red").unwrap(), construct_model::look::by_name("Gold").unwrap());
+    let top = format!("{}:+z", b.0);
+    let on = |face: &str, look: Option<&construct_model::look::Look>| Command::SetFaceLook { body: b, face: face.into(), look: look.cloned() };
+    let mut e = engine();
+    let plain = construct_io::render_meshes(&e.recompute(&doc), &doc);
+    assert_eq!((plain.len(), plain[0].indices.len() / 3), (1, 12));
+    h.apply(&mut doc, &Command::SetBodyLook { body: b, look: Some(gold.clone()) }).unwrap();
+    h.apply(&mut doc, &on(&top, Some(&red))).unwrap();
+    // the top's two triangles at its height in red, the other ten in gold, also once it is taller
+    let mut shown = |doc: &Document, z: f32| {
+        let m = construct_io::render_meshes(&e.recompute(doc), doc);
+        let linear = |c: [f32; 3]| c.map(|v| v.powf(2.2));
+        assert_eq!(m.iter().map(|m| m.indices.len() / 3).collect::<Vec<_>>(), [10, 2]);
+        assert_eq!((m[0].color, m[0].finish), (linear(gold.rgb), construct_io::look_finish(&gold)));
+        assert_eq!((m[1].color, m[1].finish), (linear(red.rgb), construct_io::look_finish(&red)));
+        assert!(m[1].positions.len() == 4 && m[1].positions.iter().all(|p| (p[2] - z).abs() < 1e-5), "{:?}", m[1].positions);
+        assert!(m.iter().all(|m| m.indices.iter().all(|i| (*i as usize) < m.positions.len())));
+    };
+    shown(&doc, 30.0);
+    h.apply(&mut doc, &Command::SetParam { name: "tall".into(), expr: "45 mm".into(), comment: String::new() }).unwrap();
+    shown(&doc, 45.0);
+    let d = tmpdir("facelooks");
+    let p = d.join("f.construct");
+    construct_io::save(&doc, &p).unwrap();
+    assert_eq!(construct_io::load(&p).unwrap(), doc);
+    // a configuration brings it back
+    h.apply(&mut doc, &Command::CaptureConfiguration { name: "Red top".into() }).unwrap();
+    h.apply(&mut doc, &on(&top, None)).unwrap();
+    assert!(doc.face_looks.is_empty());
+    h.apply(&mut doc, &Command::ApplyConfiguration { name: "Red top".into() }).unwrap();
+    shown(&doc, 45.0);
+    // a colour out of range is refused, and one undo takes a look off again
+    let before = doc.clone();
+    let bad = construct_model::look::Look { rgb: [2.0, 0.0, 0.0], ..red.clone() };
+    assert!(h.apply(&mut doc, &on(&top, Some(&bad))).is_err() && h.apply(&mut doc, &on("", Some(&red))).is_err());
+    assert_eq!(doc, before);
+    h.apply(&mut doc, &on(&format!("{}:+x", b.0), Some(&red))).unwrap();
+    h.undo(&mut doc);
+    assert_eq!(doc, before);
+}

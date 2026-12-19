@@ -233,7 +233,7 @@ pub fn changes(from: &Document, to: &Document) -> Vec<String> {
     if from.body_materials != to.body_materials || from.materials != to.materials {
         out.push("Changed materials".into());
     }
-    if from.body_appearance != to.body_appearance || from.body_textures != to.body_textures || from.body_finishes != to.body_finishes {
+    if from.face_looks != to.face_looks || from.body_appearance != to.body_appearance || from.body_textures != to.body_textures || from.body_finishes != to.body_finishes {
         out.push("Changed appearances".into());
     }
     if from.components != to.components {

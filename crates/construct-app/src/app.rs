@@ -3488,7 +3488,10 @@ impl App {
     /// Surface finish of a body for the viewport: from its physical material, else glossy
     /// plastic.
     fn body_finish(&self, id: BodyId) -> [f32; 3] {
-        let f = construct_io::body_finish(&self.doc, id);
+        Self::finish_parts(construct_io::body_finish(&self.doc, id))
+    }
+
+    fn finish_parts(f: construct_render::Finish) -> [f32; 3] {
         // the texture pattern rides on the clear amount, in steps of 2 (the shader splits them)
         [f.metal, f.roughness, f.transmission.min(0.99) + 2.0 * f.pattern.id() as f32]
     }
@@ -3876,7 +3879,7 @@ impl App {
         self.measuring.on.then(|| format!("{:?}", self.measuring.picks)).hash(&mut h);
         (self.ui_cfg.space == Space::Simulation).hash(&mut h);
         self.sim_key().hash(&mut h);
-        format!("{:?}{:?}{:?}{:?}{:?}{:?}", self.doc.body_appearance, self.doc.materials, self.doc.body_materials, self.doc.body_textures, self.doc.body_finishes, self.doc.hidden_sketches).hash(&mut h);
+        format!("{:?}{:?}{:?}{:?}{:?}{:?}{:?}", self.doc.face_looks, self.doc.body_appearance, self.doc.materials, self.doc.body_materials, self.doc.body_textures, self.doc.body_finishes, self.doc.hidden_sketches).hash(&mut h);
         let key = h.finish();
         if key == self.draw_key {
             return;
@@ -3907,6 +3910,7 @@ impl App {
                     continue;
                 }
                 let base = self.body_colour(b.id, bi);
+                let looks = self.doc.face_looks.get(&b.id);
                 let face_col: Vec<[f32; 3]> = (0..b.mesh.faces.len())
                     .map(|fi| {
                         if let Some(c) = self.sim_face(b.id, &b.face_names[fi]) {
@@ -3918,13 +3922,14 @@ impl App {
                         } else if let Some(g) = group_number(&b.face_names[fi]).filter(|_| matches!(b.kind, SceneBodyKind::Mesh)) {
                             group_colour(g)
                         } else {
-                            base
+                            looks.and_then(|l| l.get(&b.face_names[fi])).map_or(base, |l| l.rgb)
                         }
                     })
                     .collect();
                 let m = &b.mesh;
                 let normals = if matches!(b.kind, SceneBodyKind::Mesh) { construct_mesh::groups::corner_normals(&m.positions, &m.indices, 30.0) } else { face_normals(m) };
                 let fin = self.body_finish(b.id);
+                let face_fin: Vec<[f32; 3]> = b.face_names.iter().map(|n| looks.and_then(|l| l.get(n)).map_or(fin, |l| Self::finish_parts(construct_io::look_finish(l)))).collect();
                 // a study's answer is painted over the whole part
                 let painted = self.sim_paint(b.id, m, &normals);
                 if let Some(v) = &painted {
@@ -3951,7 +3956,7 @@ impl App {
                             pos: m.positions[*k as usize],
                             nrm: normals[ti * 3 + j],
                             col,
-                            fin,
+                            fin: face_fin.get(fi).copied().unwrap_or(fin),
                         });
                     }
                 }
@@ -9336,6 +9341,7 @@ impl App {
                         self.sheet_report();
                     }
                     println!("view: from {:.3} units {} scale {}", self.cam.eye_dir(), self.doc.units.symbol(), ctx.zoom_factor());
+                    println!("faces: {:?}", self.doc.face_looks.iter().map(|(b, f)| (b.to_string(), f.iter().map(|(n, l)| (n, l.rgb.map(|v| (v * 255.0).round() as u8), l.surface.metal)).collect::<Vec<_>>())).collect::<Vec<_>>());
                     println!("materials: {:?} {:?} known {:?}", self.doc.materials.iter().map(|m| (&m.name, m.density, m.expansion, &m.like)).collect::<Vec<_>>(), self.doc.body_materials, self.ui_cfg.materials.iter().map(|m| &m.name).collect::<Vec<_>>());
                     println!("components: {:?}", self.doc.components.iter().map(|c| format!("{} in [{}] {:?} {}", c.name, c.parent, c.bodies.iter().map(|b| b.to_string()).collect::<Vec<_>>(), c.part_number)).collect::<Vec<_>>());
                     println!("shown: {:?} selected {}", self.scene.iter().flat_map(|s| &s.bodies).filter(|b| b.visible).map(|b| b.id.to_string()).collect::<Vec<_>>(), self.sel.len());

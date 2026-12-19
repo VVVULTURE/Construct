@@ -129,6 +129,12 @@ pub enum Command {
         body: BodyId,
         look: Option<crate::look::Look>,
     },
+    /// An appearance on one face, or none to look like the rest of its body.
+    SetFaceLook {
+        body: BodyId,
+        face: String,
+        look: Option<crate::look::Look>,
+    },
     /// Replaces a body's properties.
     SetBodyProperties {
         body: BodyId,
@@ -389,6 +395,21 @@ impl Command {
                     doc.body_textures.remove(body);
                 }
             },
+            Command::SetFaceLook { body, face, look } => match look {
+                Some(l) => {
+                    l.check().map_err(CommandError::Invalid)?;
+                    if face.is_empty() {
+                        return Err(CommandError::Invalid("which face is the appearance for?".into()));
+                    }
+                    doc.face_looks.entry(*body).or_default().insert(face.clone(), l.clone());
+                }
+                None => {
+                    if let Some(f) = doc.face_looks.get_mut(body) {
+                        f.remove(face);
+                    }
+                    doc.face_looks.retain(|_, f| !f.is_empty());
+                }
+            },
             Command::SetBodyProperties { body, properties } => {
                 crate::check_properties(properties).map_err(CommandError::Invalid)?;
                 let tidy: Vec<Property> = properties.iter().map(|p| Property { name: p.name.trim().into(), value: p.value.trim().into(), listed: p.listed }).collect();
@@ -474,7 +495,7 @@ impl Command {
                     params: doc.params.params.iter().map(|p| (p.name.clone(), p.expr.clone())).collect(),
                     suppressed: doc.features.iter().map(|f| (f.id, f.suppressed)).collect(),
                     styles: Some({
-                        let ids: std::collections::BTreeSet<BodyId> = doc.body_materials.keys().chain(doc.body_appearance.keys()).chain(doc.body_finishes.keys()).chain(doc.body_textures.keys()).copied().collect();
+                        let ids: std::collections::BTreeSet<BodyId> = doc.body_materials.keys().chain(doc.body_appearance.keys()).chain(doc.body_finishes.keys()).chain(doc.body_textures.keys()).chain(doc.face_looks.keys()).copied().collect();
                         ids.into_iter()
                             .map(|b| crate::BodyStyle {
                                 body: b,
@@ -482,6 +503,7 @@ impl Command {
                                 rgb: doc.body_appearance.get(&b).copied(),
                                 finish: doc.body_finishes.get(&b).copied(),
                                 texture: doc.body_textures.get(&b).cloned(),
+                                faces: doc.face_looks.get(&b).cloned().unwrap_or_default(),
                             })
                             .collect()
                     }),
@@ -517,6 +539,7 @@ impl Command {
                     doc.body_appearance.retain(|b, _| later(b));
                     doc.body_finishes.retain(|b, _| later(b));
                     doc.body_textures.retain(|b, _| later(b));
+                    doc.face_looks.retain(|b, _| later(b));
                     for s in styles {
                         if let Some(m) = &s.material {
                             doc.body_materials.insert(s.body, m.clone());
@@ -529,6 +552,9 @@ impl Command {
                         }
                         if let Some(t) = &s.texture {
                             doc.body_textures.insert(s.body, t.clone());
+                        }
+                        if !s.faces.is_empty() {
+                            doc.face_looks.insert(s.body, s.faces.clone());
                         }
                     }
                 }
@@ -589,6 +615,7 @@ impl Command {
             Command::SetBodyTexture { .. } => "Body texture".into(),
             Command::SetBodyMaterial { .. } => "Body material".into(),
             Command::SetMaterial { .. } => "Material".into(),
+            Command::SetFaceLook { .. } => "Appearance".into(),
             Command::SetBodyLook { .. } => "Appearance".into(),
             Command::SetBodyProperties { .. } => "Properties".into(),
             Command::SetStudies { .. } => "Stress study".into(),

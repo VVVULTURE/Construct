@@ -966,30 +966,43 @@ pub fn body_finish(doc: &Document, body: construct_model::BodyId) -> construct_r
     f
 }
 
-/// The visible bodies of a scene as render meshes, in their appearance colours.
+/// The visible bodies of a scene as render meshes, in their appearance colours; faces with an
+/// appearance of their own are meshes of their own.
 pub fn render_meshes(scene: &construct_model::engine::Scene, doc: &Document) -> Vec<construct_render::Mesh> {
-    scene
-        .bodies
-        .iter()
-        .enumerate()
-        .filter(|(_, b)| b.visible && !b.mesh.indices.is_empty())
-        .map(|(i, b)| {
-            let look = body_material_look(doc, b.id);
-            // an explicit colour wins; otherwise the material's own, otherwise the palette
-            let srgb = doc
-                .body_appearance
-                .get(&b.id)
-                .copied()
-                .or(look.map(|l| l.0))
-                .unwrap_or(BODY_PALETTE[i % BODY_PALETTE.len()]);
-            construct_render::Mesh {
-                positions: b.mesh.positions.clone(),
-                indices: b.mesh.indices.clone(),
-                color: srgb.map(|c| c.clamp(0.0, 1.0).powf(2.2)),
-                finish: body_finish(doc, b.id),
+    let linear = |srgb: [f32; 3]| srgb.map(|c| c.clamp(0.0, 1.0).powf(2.2));
+    let mut out = Vec::new();
+    for (i, b) in scene.bodies.iter().enumerate().filter(|(_, b)| b.visible && !b.mesh.indices.is_empty()) {
+        // an explicit colour wins; otherwise the material's own, otherwise the palette
+        let srgb = doc.body_appearance.get(&b.id).copied().or(body_material_look(doc, b.id).map(|l| l.0)).unwrap_or(BODY_PALETTE[i % BODY_PALETTE.len()]);
+        let (color, finish) = (linear(srgb), body_finish(doc, b.id));
+        let Some(own) = doc.face_looks.get(&b.id) else {
+            out.push(construct_render::Mesh { positions: b.mesh.positions.clone(), indices: b.mesh.indices.clone(), color, finish });
+            continue;
+        };
+        // the triangles of each appearance, the body's first
+        let mut parts: Vec<(Option<&construct_model::look::Look>, Vec<u32>)> = vec![(None, vec![])];
+        for (t, tri) in b.mesh.indices.chunks_exact(3).enumerate() {
+            let look = b.mesh.tri_face.get(t).and_then(|f| b.face_names.get(*f as usize)).and_then(|n| own.get(n));
+            match parts.iter_mut().find(|p| p.0 == look) {
+                Some(p) => p.1.extend_from_slice(tri),
+                None => parts.push((look, tri.to_vec())),
             }
-        })
-        .collect()
+        }
+        for (look, mut indices) in parts.into_iter().filter(|p| !p.1.is_empty()) {
+            // only the points it uses
+            let mut at = std::collections::HashMap::new();
+            let mut positions = Vec::new();
+            for k in &mut indices {
+                *k = *at.entry(*k).or_insert_with(|| {
+                    positions.push(b.mesh.positions[*k as usize]);
+                    positions.len() as u32 - 1
+                });
+            }
+            let (color, finish) = look.map_or((color, finish), |l| (linear(l.rgb), look_finish(l)));
+            out.push(construct_render::Mesh { positions, indices, color, finish });
+        }
+    }
+    out
 }
 
 /// Renders a document's visible bodies from a named view (iso, front, back, left, right,

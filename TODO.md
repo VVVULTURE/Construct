@@ -82,7 +82,7 @@ FEATURE_STATUS honest; work at low priority (the user may be gaming).
       nesting on several sheets, gyroid lattice, user guide. Crates it has: sketch, fea, slice, mesh.
 - [x] Components in the app, and components inside components (CP-01); repeated occurrences of one component are still to do
 - [x] Boss, snap fit, and lip and groove (PL-02); rest is still to do
-- [x] Materials of your own (CP-09); appearances on single faces are still to do
+- [x] Materials of your own, and appearances on single faces (CP-09)
 - [ ] **Check the package's result the same way** when it comes back, then bring it in.
 
 ## Done earlier (2026-12-16/17), for reference
