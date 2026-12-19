@@ -8087,7 +8087,8 @@ impl eframe::App for App {
             .default_size(300.0)
             .min_size(260.0)
             .show(ui, |ui| {
-                egui::ScrollArea::vertical().show(ui, |ui| {
+                // as wide as it was left, whatever is in it: the view beside it must not shift
+                egui::ScrollArea::vertical().auto_shrink([false, true]).show(ui, |ui| {
                     if self.sketch.is_some() {
                         self.sketch_panel(ui);
                     } else {

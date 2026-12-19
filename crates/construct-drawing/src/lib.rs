@@ -106,6 +106,15 @@ pub struct Spec {
     pub title: String,
     pub drawn_by: String,
     pub date: String,
+    /// Extra rows of the title block, drawn when filled in.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub company: String,
+    /// The drawing or part number.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub number: String,
+    /// What applies where no tolerance is given, e.g. "±0.1 UNLESS NOTED".
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub general: String,
     /// Rows of the parts list, drawn above the title block.
     #[serde(default)]
     pub parts: Vec<PartRow>,
@@ -287,6 +296,9 @@ impl Default for Spec {
             date: String::new(),
             parts: Vec::new(),
             balloons: Vec::new(),
+            company: String::new(),
+            number: String::new(),
+            general: String::new(),
             annotations: Vec::new(),
             marks: Vec::new(),
             revisions: Vec::new(),
@@ -576,7 +588,19 @@ fn bounds(curves: &[ViewCurve]) -> Option<(DVec2, DVec2)> {
 }
 
 const MARGIN: f64 = 10.0;
-const TITLE_H: f64 = 32.0;
+const TITLE_ROW: f64 = 32.0 / 3.0;
+
+/// The title block's height: three rows, and one each for the owner and the general tolerance.
+fn title_h(spec: &Spec) -> f64 {
+    let owner = !(spec.company.is_empty() && spec.number.is_empty());
+    TITLE_ROW * (3.0 + f64::from(u8::from(owner)) + f64::from(u8::from(!spec.general.is_empty())))
+}
+
+/// Text cut to a width with an ellipsis, at about 0.6 of its height a character.
+fn fitted(t: &str, width: f64, height: f64) -> String {
+    let max = (width / (height * 0.6)) as usize;
+    if t.chars().count() > max { t.chars().take(max.saturating_sub(1)).collect::<String>() + "…" } else { t.to_string() }
+}
 const TITLE_W: f64 = 170.0;
 const GAP: f64 = 25.0;
 /// Height of a row of the parts list.
@@ -597,17 +621,17 @@ fn frame(spec: &Spec, k: f64) -> Vec<Item> {
     let rect = |lo: DVec2, hi: DVec2, pen: Pen| Item::Line { pts: vec![lo, DVec2::new(hi.x, lo.y), hi, DVec2::new(lo.x, hi.y), lo], pen };
     items.push(rect(DVec2::splat(MARGIN), size - DVec2::splat(MARGIN), Pen::Frame));
     let tb_lo = DVec2::new(size.x - MARGIN - TITLE_W, MARGIN);
-    let tb_hi = DVec2::new(size.x - MARGIN, MARGIN + TITLE_H);
+    let tb_hi = DVec2::new(size.x - MARGIN, MARGIN + title_h(spec));
     items.push(rect(tb_lo, tb_hi, Pen::Frame));
-    let row = TITLE_H / 3.0;
-    for i in 1..3 {
+    let row = TITLE_ROW;
+    for i in 1..(title_h(spec) / row).round() as usize {
         let y = MARGIN + row * i as f64;
         items.push(Item::Line { pts: vec![DVec2::new(tb_lo.x, y), DVec2::new(tb_hi.x, y)], pen: Pen::Thin });
     }
     let split = tb_lo.x + TITLE_W * 0.6;
     items.push(Item::Line { pts: vec![DVec2::new(split, MARGIN), DVec2::new(split, MARGIN + 2.0 * row)], pen: Pen::Thin });
     let text = |items: &mut Vec<Item>, at: DVec2, h: f64, s: String| items.push(Item::Text { at, height: h, text: s, anchor: Anchor::Start });
-    text(&mut items, DVec2::new(tb_lo.x + 3.0, MARGIN + 2.0 * row + 3.0), 5.0, spec.title.clone());
+    text(&mut items, DVec2::new(tb_lo.x + 3.0, MARGIN + 2.0 * row + 3.0), 5.0, fitted(&spec.title, TITLE_W - 6.0, 5.0));
     text(&mut items, DVec2::new(tb_lo.x + 3.0, MARGIN + row + 3.5), 3.0, format!("DRAWN {}", spec.drawn_by));
     text(&mut items, DVec2::new(tb_lo.x + 3.0, MARGIN + 3.5), 3.0, format!("DATE {}", spec.date));
     text(&mut items, DVec2::new(split + 3.0, MARGIN + row + 3.5), 3.0, format!("SCALE {}", scale_label(k)));
@@ -615,6 +639,16 @@ fn frame(spec: &Spec, k: f64) -> Vec<Item> {
         Projection::ThirdAngle => "3RD ANGLE",
         Projection::FirstAngle => "1ST ANGLE",
     }));
+    let mut y = MARGIN + 3.0 * row;
+    if !spec.general.is_empty() {
+        text(&mut items, DVec2::new(tb_lo.x + 3.0, y + 3.5), 3.0, format!("TOLERANCES {}", fitted(&spec.general, TITLE_W - 26.0, 3.0)));
+        y += row;
+    }
+    if !(spec.company.is_empty() && spec.number.is_empty()) {
+        items.push(Item::Line { pts: vec![DVec2::new(split, y), DVec2::new(split, y + row)], pen: Pen::Thin });
+        text(&mut items, DVec2::new(tb_lo.x + 3.0, y + 3.0), 5.0, fitted(&spec.company, TITLE_W * 0.6 - 6.0, 5.0));
+        text(&mut items, DVec2::new(split + 3.0, y + 3.5), 3.0, format!("NO. {}", fitted(&spec.number, TITLE_W * 0.4 - 14.0, 3.0)));
+    }
     // revisions: a table hanging from the top right corner, newest lowest
     if !spec.revisions.is_empty() {
         let widths = [12.0, 80.0, 26.0, 22.0];
@@ -647,7 +681,7 @@ fn frame(spec: &Spec, k: f64) -> Vec<Item> {
     if !spec.parts.is_empty() {
         let widths = [14.0, 62.0, 50.0, 14.0, 30.0];
         let x0 = tb_lo.x;
-        let y0 = MARGIN + TITLE_H;
+        let y0 = MARGIN + title_h(spec);
         let rows = spec.parts.len() + 1;
         let top = y0 + ROW * rows as f64;
         items.push(rect(DVec2::new(x0, y0), DVec2::new(tb_hi.x, top), Pen::Frame));

@@ -78,6 +78,55 @@ pub enum DimKind {
     Angle { a: EdgeRef, b: EdgeRef },
 }
 
+/// How new sheets are set up: everything about a sheet but what is drawn on it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Template {
+    pub name: String,
+    pub spec: Spec,
+    #[serde(default)]
+    pub parts_list: bool,
+}
+
+/// Sheets set up as the two standards most drawings follow.
+pub fn standards() -> [Template; 2] {
+    let t = |name: &str, sheet, projection, unit: &str| Template { name: name.into(), spec: Spec { sheet, projection, unit: unit.into(), ..Default::default() }, parts_list: false };
+    [
+        t("ISO: A3, first angle, mm", construct_drawing::SheetSize::A3, construct_drawing::Projection::FirstAngle, "mm"),
+        t("ASME: Tabloid, third angle, inch", construct_drawing::SheetSize::Tabloid, construct_drawing::Projection::ThirdAngle, "in"),
+    ]
+}
+
+impl Template {
+    /// The settings of `d`, without its title, number, views, dimensions and notes.
+    pub fn of(name: impl Into<String>, d: &Drawing) -> Template {
+        let mut t = Template { name: name.into(), spec: Spec::default(), parts_list: d.parts_list };
+        settings(&mut t.spec, &d.spec);
+        t
+    }
+
+    /// Sets a drawing up this way. What is drawn on it stays.
+    pub fn apply(&self, d: &mut Drawing) {
+        settings(&mut d.spec, &self.spec);
+        d.parts_list = self.parts_list;
+    }
+}
+
+fn settings(to: &mut Spec, from: &Spec) {
+    to.sheet = from.sheet;
+    to.projection = from.projection;
+    to.scale = from.scale;
+    to.show_hidden = from.show_hidden;
+    to.dimensions = from.dimensions;
+    to.drawn_by = from.drawn_by.clone();
+    to.company = from.company.clone();
+    to.general = from.general.clone();
+    to.unit = from.unit.clone();
+    to.decimals = from.decimals;
+    // a view with something drawn on it stays
+    let used: Vec<ViewKind> = to.sections.iter().map(|s| s.of).chain(to.details.iter().map(|d| d.of)).collect();
+    to.omit = from.omit.iter().copied().filter(|k| !used.contains(k)).collect();
+}
+
 impl Drawing {
     /// A sheet of the design with nothing added yet.
     pub fn new(name: impl Into<String>, title: impl Into<String>) -> Drawing {
@@ -133,4 +182,38 @@ pub fn next_datum(d: &Drawing) -> char {
 pub fn next_letter(s: &Spec) -> Option<char> {
     // I, O and Q are left out, as on paper drawings: they read as 1 and 0
     ('A'..='Z').filter(|c| !"IOQ".contains(*c)).find(|c| !s.sections.iter().any(|x| x.name == *c) && !s.details.iter().any(|x| x.name == *c))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use construct_drawing::{DetailDef, SheetSize};
+
+    #[test]
+    fn a_template_sets_up_a_sheet_and_leaves_its_content() {
+        let mut from = Drawing::new("One", "Bracket");
+        from.spec.sheet = SheetSize::A2;
+        from.spec.company = "ACME".into();
+        from.spec.number = "P-1".into();
+        from.spec.general = "±0.2".into();
+        from.spec.omit = vec![ViewKind::Iso, ViewKind::Right];
+        from.notes = vec![DrawingNote { at: NoteAt::Sheet, offset: [50.0, 50.0], kind: AnnotationKind::Note { text: "ONLY HERE".into() } }];
+        let t = Template::of("Shop", &from);
+        assert_eq!((t.spec.number.as_str(), t.spec.title.as_str()), ("", "Untitled"));
+        let t: Template = serde_json::from_str(&serde_json::to_string(&t).unwrap()).unwrap();
+        let mut to = Drawing::new("Two", "Lid");
+        to.spec.number = "P-2".into();
+        to.spec.details = vec![DetailDef { name: 'A', of: ViewKind::Right, at: [0.0; 2], radius: 5.0, factor: 2.0 }];
+        t.apply(&mut to);
+        assert_eq!((to.spec.sheet, to.spec.company.as_str(), to.spec.general.as_str()), (SheetSize::A2, "ACME", "±0.2"));
+        assert_eq!((to.name.as_str(), to.spec.title.as_str(), to.spec.number.as_str(), to.notes.len(), to.spec.details.len()), ("Two", "Lid", "P-2", 0, 1));
+        // the right view carries the detail, so it stays
+        assert_eq!(to.spec.omit, vec![ViewKind::Iso]);
+        to.check().unwrap();
+        for s in standards() {
+            let mut d = Drawing::new("x", "y");
+            s.apply(&mut d);
+            d.check().unwrap();
+        }
+    }
 }

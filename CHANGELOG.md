@@ -39,6 +39,8 @@ Every push to `main` publishes a GitHub Release, versioned `<crate version>.<bui
 * Mesh to B-Rep has no triangle limit any more: over 200,000 triangles it says about how much memory it needs and converts when you press OK. A million triangles took 70 s and 10.7 GB on the development PC. Mass properties of solids with only flat faces are about 9 times faster.
 * View cube: each label is drawn in the plane of its wall, and the cube is a little larger.
 * Drawing workspace: the sheet is on screen and saved with the design. Drag views where you want them, draw a line for a hatched section view, circle a part for a detail view, and place dimensions on edges, points, circles and angles; dimensions follow the model, and any whose edges are gone are listed. Several sheets per design, inches or millimetres, export to PDF, SVG and DXF; `construct drawing --saved`.
+* Drawing templates: set a sheet up as ISO, ASME or one of your own, save the present setup as a template, and choose what new sheets start as. The title block has room for a company, a drawing number and a general tolerance.
+* The panel on the right keeps its width whatever is in it, so the view no longer shifts.
 * Notes, tolerance frames, datums, surface finish and weld symbols are placed on the drawing in the app: click an edge or corner, then where the symbol goes, and fill it in beside the sheet. They are saved with the design, follow the model, and can be dragged. Notes can have several lines, or stand on the sheet alone.
 * Revision table on drawings.
 * Either half of a round rim picks and lights up the whole of it, and clicking a selected edge or face anywhere takes it off the selection again.

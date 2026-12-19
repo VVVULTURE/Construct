@@ -34,7 +34,7 @@ FEATURE_STATUS honest; work at low priority (the user may be gaming).
 - [x] MS-03 mesh plane cut
 - [x] DW-01/DW-02 sheet on screen: section and detail views, dimensions the user places
 - [x] DW-03 notes, datums and symbols placed on the sheet in the app; DW-05 revision table
-- [ ] DW-04 drawing templates and standards
+- [x] DW-04 drawing templates and standards
 - [x] Inspector and Measure: exact sizes from the kernel, distance and angle between two picks
 - [x] A full round rim is two halves in the kernel: highlight and pick it as one
 - [x] SI-13 result points, comparing runs, reports (left: animation, a picture in the report)

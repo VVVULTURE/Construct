@@ -341,6 +341,10 @@ pub struct UiSettings {
     pub new_units: construct_params::LengthUnit,
     /// Minutes between recovery copies of unsaved work.
     pub recovery_minutes: u32,
+    /// Drawing sheet setups the user saved.
+    pub templates: Vec<construct_model::drawing::Template>,
+    /// The name of the one new sheets start from; none: the usual sheet.
+    pub new_sheets: Option<String>,
 }
 
 impl Default for UiSettings {
@@ -376,6 +380,8 @@ impl Default for UiSettings {
             scale: 1.0,
             new_units: Default::default(),
             recovery_minutes: 2,
+            templates: vec![],
+            new_sheets: None,
         }
     }
 }
@@ -425,6 +431,26 @@ impl UiSettings {
             slicer: d.slicer,
             ..std::mem::take(self)
         };
+    }
+
+    /// The sheet setups there are: the standards, then the user's own.
+    pub fn sheet_templates(&self) -> Vec<construct_model::drawing::Template> {
+        construct_model::drawing::standards().into_iter().chain(self.templates.iter().cloned()).collect()
+    }
+
+    /// Saves a sheet setup, in place of one of the user's with the same name.
+    pub fn keep_template(&mut self, t: construct_model::drawing::Template) -> Result<(), String> {
+        if t.name.trim().is_empty() {
+            return Err("Give the template a name.".into());
+        }
+        if construct_model::drawing::standards().iter().any(|s| s.name == t.name) {
+            return Err("That name belongs to a standard.".into());
+        }
+        match self.templates.iter_mut().find(|x| x.name == t.name) {
+            Some(x) => *x = t,
+            None => self.templates.push(t),
+        }
+        Ok(())
     }
 
     /// A new, empty design in the chosen unit.
@@ -507,6 +533,24 @@ mod tests {
         // an older file without these settings
         let old: UiSettings = serde_json::from_str("{\"background\":1}").unwrap();
         assert_eq!((old.background, old.recovery_minutes, old.scale), (1, 2, 1.0));
+    }
+
+    #[test]
+    fn sheet_templates_are_kept_with_the_settings() {
+        use construct_model::drawing::{Drawing, Template};
+        let mut s = UiSettings::default();
+        let mut d = Drawing::new("Sheet 1", "Lid");
+        d.spec.company = "ACME".into();
+        s.keep_template(Template::of("Shop", &d)).unwrap();
+        d.spec.company = "ACME 2".into();
+        s.keep_template(Template::of("Shop", &d)).unwrap();
+        let standard = construct_model::drawing::standards()[0].name.clone();
+        assert!(s.keep_template(Template::of(" ", &d)).is_err() && s.keep_template(Template::of(standard, &d)).is_err());
+        s.new_sheets = Some("Shop".into());
+        s.reset_prefs();
+        let s: UiSettings = serde_json::from_str(&serde_json::to_string(&s).unwrap()).unwrap();
+        let all = s.sheet_templates();
+        assert_eq!((all.len(), all[2].spec.company.as_str(), s.new_sheets.as_deref()), (3, "ACME 2", Some("Shop")));
     }
 
     /// Command search: Sketch first when empty (then only this workspace), prefix matches

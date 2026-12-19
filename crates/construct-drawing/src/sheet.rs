@@ -289,9 +289,9 @@ fn place(views: &[ViewData], spec: &Spec, k: f64, tight: bool) -> Result<Option<
     let size = spec.sheet.mm();
     let room = if spec.dimensions { 15.0 } else { 0.0 };
     let table = if spec.parts.is_empty() { 0.0 } else { ROW * (spec.parts.len() + 1) as f64 };
-    let area_lo = DVec2::new(MARGIN + 5.0, MARGIN + TITLE_H + table + 5.0);
+    let area_lo = DVec2::new(MARGIN + 5.0, MARGIN + title_h(spec) + table + 5.0);
     let revs = if spec.revisions.is_empty() { 0.0 } else { ROW * (spec.revisions.len() + 1) as f64 };
-    let area = size - DVec2::new(2.0 * MARGIN + 10.0, 2.0 * MARGIN + TITLE_H + table + revs + 10.0);
+    let area = size - DVec2::new(2.0 * MARGIN + 10.0, 2.0 * MARGIN + title_h(spec) + table + revs + 10.0);
     let edge = |kind: ViewKind| -> Option<(DVec2, DVec2)> {
         if let ViewKind::Detail(n) = kind {
             let d = spec.details.iter().find(|d| d.name == n)?;
@@ -333,7 +333,7 @@ fn place(views: &[ViewData], spec: &Spec, k: f64, tight: bool) -> Result<Option<
         let (l, b) = if matches!(p.kind, ViewKind::Front | ViewKind::Top | ViewKind::Right) { (room, room) } else { (0.0, 0.0) };
         (p.at - DVec2::new(l + 5.0, b + 9.0), p.at + p.size + 5.0)
     };
-    let block: Rect = (DVec2::new(size.x - MARGIN - TITLE_W, MARGIN), DVec2::new(size.x - MARGIN, MARGIN + TITLE_H + table));
+    let block: Rect = (DVec2::new(size.x - MARGIN - TITLE_W, MARGIN), DVec2::new(size.x - MARGIN, MARGIN + title_h(spec) + table));
     let corner: Option<Rect> = (revs > 0.0).then(|| (size - MARGIN - DVec2::new(REV_W, revs), size - MARGIN));
     for v in views.iter().filter(|v| matches!(v.kind, ViewKind::Section(_) | ViewKind::Detail(_))) {
         let (of, factor) = match v.kind {
@@ -766,6 +766,15 @@ mod tests {
         }
         let t = |s: &str| page.items.iter().find_map(|i| if let Item::Text { at, text, .. } = i { (text == s).then_some(*at) } else { None });
         assert!(t("TWO").unwrap().y > t("LINES").unwrap().y && t("LOOSE").unwrap() == DVec2::new(200.0, 100.0) && t("LOST").is_none());
+        // the owner, the number and the general tolerance each get a row; the block grows up
+        let own = Spec { company: "ACME".into(), number: "P-100".into(), general: "±0.1".into(), ..Default::default() };
+        let (page, _) = compose(&block(), &own).unwrap();
+        let (plain, _) = compose(&block(), &Spec::default()).unwrap();
+        assert!((page.views[0].at.y - plain.views[0].at.y - 2.0 * TITLE_ROW).abs() < 1e-9);
+        for t in ["ACME", "NO. P-100", "TOLERANCES ±0.1"] {
+            let y = page.items.iter().find_map(|i| if let Item::Text { at, text, .. } = i { (text == t).then_some(at.y) } else { None }).unwrap_or_else(|| panic!("{t}"));
+            assert!(y > MARGIN + 3.0 * TITLE_ROW && y < MARGIN + title_h(&own));
+        }
         // the revision table fills the top right corner and the views keep clear of it
         let iso = ViewData { kind: ViewKind::Iso, curves: rect(70.0, 60.0), cut: vec![] };
         let views: Vec<_> = block().into_iter().chain([iso]).collect();

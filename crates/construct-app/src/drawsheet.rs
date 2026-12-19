@@ -6,7 +6,7 @@ use super::*;
 use construct_drawing::sheet::Part;
 use construct_drawing::{AnnotationKind, Anchor, Characteristic, MaterialCondition, Removal, Revision, WeldKind, DetailDef, DimDir, Item, Page, Pen, Placed, Projection, SectionDef, SheetSize, ViewKind, sheet};
 use construct_io::drawing::{Cache, Drawn};
-use construct_model::drawing::{DimKind, Drawing, DrawingDim, DrawingNote, NoteAt, PointRef, next_datum, next_letter};
+use construct_model::drawing::{Template, DimKind, Drawing, DrawingDim, DrawingNote, NoteAt, PointRef, next_datum, next_letter};
 use std::sync::mpsc;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -118,6 +118,8 @@ pub(crate) struct SheetUi {
     sel: Option<Part>,
     /// What the symbol being placed points at.
     mark: Option<NoteAt>,
+    /// The name being typed for a new template.
+    template: String,
     /// Put the keyboard in the new symbol's first field.
     focus: bool,
 }
@@ -304,6 +306,9 @@ impl App {
         }
         // a parts list once there is more than one part
         d.parts_list = self.scene.as_ref().is_some_and(|s| s.bodies.iter().filter(|b| b.visible && matches!(b.kind, SceneBodyKind::Solid { .. })).count() > 1);
+        if let Some(t) = self.ui_cfg.new_sheets.as_ref().and_then(|n| self.ui_cfg.sheet_templates().into_iter().find(|t| t.name == *n)) {
+            t.apply(&mut d);
+        }
         d
     }
 
@@ -806,6 +811,65 @@ impl App {
                 gone = r.clicked();
             }
         });
+        let mut keep = None;
+        let head = egui::CollapsingHeader::new("Templates").id_salt("sheet-templates").show(ui, |ui| {
+            let all = self.ui_cfg.sheet_templates();
+            ui.label("Set this sheet up as");
+            for (i, t) in all.iter().enumerate() {
+                ui.horizontal(|ui| {
+                    let r = ui.button(&t.name).on_hover_text("size, scale, projection, units, views, company and tolerances; what is drawn on the sheet stays");
+                    marks.push((format!("sheet-template{i}"), r.rect));
+                    if r.clicked() {
+                        t.apply(&mut d);
+                    }
+                    if self.ui_cfg.templates.contains(t) && ui.button("×").on_hover_text("delete this template").clicked() {
+                        keep = Some((None, t.name.clone()));
+                    }
+                });
+            }
+            ui.horizontal(|ui| {
+                let r = ui.add(egui::TextEdit::singleline(&mut self.sheet.template).desired_width(130.0).hint_text("name"));
+                marks.push(("sheet-template-name".into(), r.rect));
+                let r = ui.add_enabled(!self.sheet.template.trim().is_empty(), egui::Button::new("Save this setup"));
+                marks.push(("sheet-template-save".into(), r.rect));
+                if r.clicked() {
+                    let name = self.sheet.template.trim().to_string();
+                    keep = Some((Some(Template::of(name.clone(), &d)), name));
+                }
+            });
+            ui.label("New sheets start as");
+            let mut start = self.ui_cfg.new_sheets.clone();
+            let r = egui::ComboBox::from_id_salt("sheet-start").width(200.0).selected_text(start.as_deref().unwrap_or("the usual sheet")).show_ui(ui, |ui| {
+                ui.selectable_value(&mut start, None, "the usual sheet");
+                for t in &all {
+                    ui.selectable_value(&mut start, Some(t.name.clone()), &t.name);
+                }
+            });
+            marks.push(("sheet-start".into(), r.response.rect));
+            if start != self.ui_cfg.new_sheets {
+                self.ui_cfg.new_sheets = start;
+                self.save_ui();
+            }
+        });
+        marks.push(("sheet-templates".into(), head.header_response.rect));
+        match keep {
+            Some((Some(t), name)) => match self.ui_cfg.keep_template(t) {
+                Ok(()) => {
+                    self.sheet.template.clear();
+                    self.info(format!("Template {name} saved"));
+                    self.save_ui();
+                }
+                Err(e) => self.error(e),
+            },
+            Some((None, name)) => {
+                self.ui_cfg.templates.retain(|t| t.name != name);
+                if self.ui_cfg.new_sheets.as_ref() == Some(&name) {
+                    self.ui_cfg.new_sheets = None;
+                }
+                self.save_ui();
+            }
+            None => {}
+        }
         ui.separator();
         let mut tool = None;
         ui.label(RichText::new("ADD TO THE SHEET").small().weak());
@@ -880,9 +944,10 @@ impl App {
                 ui.add(egui::DragValue::new(&mut s.decimals).range(0..=6).suffix(" places"));
             });
             ui.end_row();
-            for (l, t) in [("Title", &mut s.title), ("Drawn by", &mut s.drawn_by), ("Date", &mut s.date)] {
+            for (l, t, k) in [("Title", &mut s.title, "sheet-title"), ("Number", &mut s.number, "sheet-number"), ("Company", &mut s.company, "sheet-company"), ("Drawn by", &mut s.drawn_by, "sheet-by"), ("Date", &mut s.date, "sheet-date"), ("Tolerances", &mut s.general, "sheet-general")] {
                 ui.label(l);
-                ui.add(egui::TextEdit::singleline(t).desired_width(150.0));
+                let r = ui.add(egui::TextEdit::singleline(t).desired_width(150.0).hint_text(if k == "sheet-general" { "±0.1 UNLESS NOTED" } else { "" }));
+                marks.push((k.into(), r.rect));
                 ui.end_row();
             }
         });
