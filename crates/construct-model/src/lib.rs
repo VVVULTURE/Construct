@@ -715,6 +715,43 @@ pub enum EdgeSpot {
     End,
 }
 
+/// What a sheet is ripped along.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum RipAlong {
+    /// This wall or bend is taken out whole.
+    Face(FaceRef),
+    /// A slot beside this edge, between two walls or a wall and its bend.
+    Edge(EdgeRef),
+    /// A slot from one outer edge of a face to another.
+    Points { from: RipPoint, to: RipPoint },
+}
+
+impl RipAlong {
+    pub fn body(&self) -> BodyId {
+        match self {
+            RipAlong::Face(f) => f.body,
+            RipAlong::Edge(e) | RipAlong::Points { from: RipPoint { edge: e, .. }, .. } => e.body,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RipPoint {
+    pub edge: EdgeRef,
+    /// How far along the edge from its start; empty: its middle.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub at: String,
+}
+
+/// Where the slot of a rip lies beside its line.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum RipSide {
+    #[default]
+    Centre,
+    Side1,
+    Side2,
+}
+
 /// What Align moves, or moves onto: a flat face (its middle and normal), a round face (the
 /// middle of its axis), a straight edge (a point of it and its direction) or a circular edge
 /// (its centre and axis).
@@ -1356,6 +1393,14 @@ pub enum FeatureKind {
         #[serde(default, skip_serializing_if = "unsaid")]
         relief: [String; 2],
     },
+    /// Sheet metal: opens a closed sheet, so that it can be laid flat.
+    Rip {
+        along: RipAlong,
+        /// Width of the slot (not used for a face).
+        gap: String,
+        #[serde(default)]
+        side: RipSide,
+    },
     /// Turns a closed mesh body into a solid: a flat face per triangle, faces on one plane
     /// merged when `merge_planar` (so a mesh of a machined part gets its flat faces back).
     MeshToBrep {
@@ -1464,6 +1509,7 @@ impl FeatureKind {
             FeatureKind::Unfold { .. } => "Unfold",
             FeatureKind::Bend { .. } => "Bend",
             FeatureKind::EdgeFlange { .. } => "Edge Flange",
+            FeatureKind::Rip { .. } => "Rip",
             FeatureKind::Pipe { .. } => "Pipe",
             FeatureKind::Thicken { .. } => "Thicken",
             FeatureKind::Joint { .. } => "Joint",
@@ -1571,6 +1617,12 @@ impl FeatureKind {
             FeatureKind::Unfold { k_factor, .. } => v.extend(said([k_factor])),
             FeatureKind::Bend { angle, bend_radius, k_factor, .. } => v.extend(said([angle, bend_radius, k_factor])),
             FeatureKind::EdgeFlange { length, angle, bend_radius, k_factor, insets: [a, b], relief: [w, d], .. } => v.extend(said([length, angle, bend_radius, k_factor, a, b, w, d])),
+            FeatureKind::Rip { along: RipAlong::Face(_), .. } => {}
+            FeatureKind::Rip { along: RipAlong::Edge(_), gap, .. } => v.push(gap),
+            FeatureKind::Rip { along: RipAlong::Points { from, to }, gap, .. } => {
+                v.push(gap);
+                v.extend([from, to].into_iter().map(|p| p.at.as_str()).filter(|s| !s.trim().is_empty()));
+            }
             FeatureKind::Thicken { thickness, .. } => v.push(thickness),
             FeatureKind::Joint { on_moving, target, angle, offset, slide, tilt, limits, link, .. } => {
                 v.extend(link.iter().flat_map(|l| [l.moves.as_str(), l.by.as_str()]));
@@ -1958,6 +2010,12 @@ impl FeatureKind {
             }
             FeatureKind::EdgeFlange { edge, .. } => {
                 d.insert(edge.body.0);
+            }
+            FeatureKind::Rip { along, .. } => {
+                d.insert(along.body().0);
+                if let RipAlong::Points { to, .. } = along {
+                    d.insert(to.edge.body.0);
+                }
             }
             FeatureKind::Joint { moving, on_moving, target, link, along, .. } => {
                 d.insert(moving.0);

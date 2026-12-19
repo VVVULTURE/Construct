@@ -4407,3 +4407,237 @@ fn components_placed_again() {
     h.apply(&mut doc, &Command::DeleteFeatures { ids: vec![f], cascade: true }).unwrap();
     assert_eq!(doc.components, components);
 }
+
+/// The edge of a body that runs through a point, as its display shows it.
+fn edge_at(sc: &engine::Scene, body: BodyId, p: [f64; 3]) -> EdgeRef {
+    use glam::DVec3;
+    let (b, p) = (sc.body(body).unwrap(), DVec3::from(p));
+    let v = |q: [f32; 3]| DVec3::new(q[0] as f64, q[1] as f64, q[2] as f64);
+    let off = |pts: &[[f32; 3]]| {
+        pts.windows(2).map(|w| {
+            let (a, d) = (v(w[0]), v(w[1]) - v(w[0]));
+            (a + d * ((p - a).dot(d) / d.length_squared().max(1e-30)).clamp(0.0, 1.0) - p).length()
+        }).fold(f64::INFINITY, f64::min)
+    };
+    let hits: Vec<&String> = b.mesh.edges.iter().zip(&b.edge_names).filter(|((_, e), _)| off(e) < 1e-2).map(|(_, n)| n).collect();
+    assert_eq!(hits.len(), 1, "edges at {p:?}: {hits:?} of {:?}", b.edge_names);
+    EdgeRef { body, name: hits[0].clone(), hint: None }
+}
+
+/// The face of a body that a point lies inside.
+fn face_at(sc: &engine::Scene, body: BodyId, p: [f64; 3]) -> FaceRef {
+    use glam::DVec3;
+    let (b, p) = (sc.body(body).unwrap(), DVec3::from(p));
+    let m = &b.mesh;
+    let v = |i: u32| { let q = m.positions[i as usize]; DVec3::new(q[0] as f64, q[1] as f64, q[2] as f64) };
+    let mut hits = std::collections::BTreeSet::new();
+    for (k, t) in m.indices.chunks(3).enumerate() {
+        let [a, b2, c] = [v(t[0]), v(t[1]), v(t[2])];
+        let n = (b2 - a).cross(c - a).normalize_or_zero();
+        if (p - a).dot(n).abs() < 0.02 && [(a, b2), (b2, c), (c, a)].iter().all(|(a, b)| (*b - *a).cross(p - *a).dot(n) > -1e-6) {
+            hits.insert(m.tri_face[k] as usize);
+        }
+    }
+    assert_eq!(hits.len(), 1, "faces at {p:?}: {hits:?}");
+    FaceRef { body, name: b.face_names[*hits.first().unwrap()].clone(), hint: None }
+}
+
+/// Every way to rip a sheet, against volumes worked out by hand.
+#[test]
+fn rips_open_a_closed_sheet() {
+    use construct_model::{RipAlong, RipPoint, RipSide, Wall, WallSide};
+    let mut eng = engine();
+    let polygon = |pts: &[[f64; 2]]| {
+        let mut s = Sketch2d::default();
+        let ids: Vec<_> = pts.iter().map(|p| s.add_point(p[0], p[1])).collect();
+        for i in 0..ids.len() {
+            s.add_line(ids[i], ids[(i + 1) % ids.len()]);
+        }
+        s
+    };
+    // a tube 50 long with walls 2 thick inside an outline
+    let tube = |s: Sketch2d| {
+        let mut doc = Document::new("tube");
+        let mut h = History::new();
+        let sk = sketch_on(&mut doc, &mut h, PlaneRef::Origin(OriginPlane::XY), s);
+        let wall = Some(Wall { thickness: "2".into(), side: WallSide::Inside });
+        let ex = add(&mut doc, &mut h, FeatureKind::Extrude { sketch: sk, profiles: vec![], extent: Extent::Distance("50".into()), op: BodyOp::NewBody, targets: vec![], taper: String::new(), faces: vec![], wall });
+        (doc, h, BodyId(ex, 0))
+    };
+    // what a rip takes away: its volume and centroid, and the new state of the design
+    type Took = (f64, glam::DVec3, Document, engine::Scene, FeatureId);
+    let rip = |eng: &mut Engine, doc: &Document, body: BodyId, along: RipAlong, gap: &str, side: RipSide| -> Result<Took, String> {
+        let was = solid(&eng.recompute(doc), body);
+        let mut doc = doc.clone();
+        let id = add(&mut doc, &mut History::new(), FeatureKind::Rip { along, gap: gap.into(), side });
+        let sc = eng.recompute(&doc);
+        if let Some(e) = sc.status[&id].errors.first() {
+            return Err(e.clone());
+        }
+        let m = solid(&sc, body);
+        assert!(sc.body(body).unwrap().problems.is_empty(), "{:?}", sc.body(body).unwrap().problems);
+        let names = &sc.body(body).unwrap().face_names;
+        assert_eq!(names.iter().collect::<std::collections::BTreeSet<_>>().len(), names.len(), "{names:?}");
+        let v = was.volume - m.volume;
+        Ok((v, (was.centroid * was.volume - m.centroid * m.volume) / v, doc, sc, id))
+    };
+    let near = |a: f64, b: f64, what: &str| assert!((a - b).abs() < 1e-5, "{what}: {a} vs {b}");
+    let warned = |sc: &engine::Scene, id: FeatureId| sc.status[&id].warnings.iter().any(|w| w.contains("separate pieces"));
+    let at = |edge: EdgeRef, at: &str| RipPoint { edge, at: at.into() };
+    let quarter = std::f64::consts::FRAC_PI_4 * (16.0 - 4.0);
+
+    // a 40 x 30 tube with its corners bent: outside radius 4, inside 2
+    let (mut doc, mut h, body) = tube({
+        let mut s = Sketch2d::default();
+        let quarter = std::f64::consts::FRAC_PI_2;
+        let mut ends = vec![];
+        for (i, c) in [[36.0, 4.0], [36.0, 26.0], [4.0, 26.0], [4.0, 4.0]].into_iter().enumerate() {
+            let a0 = quarter * (i as f64 - 1.0);
+            let id = s.add_arc(c, 4.0, a0, a0 + quarter);
+            ends.push(s.curve(id).unwrap().geom.ends().unwrap());
+        }
+        for i in 0..4 {
+            s.add_line(ends[i].1, ends[(i + 1) % 4].0);
+        }
+        s
+    });
+    let sc = eng.recompute(&doc);
+    assert_eq!(sc.errors(), 0, "{:?}", sc.status);
+    near(solid(&sc, body).volume, 50.0 * (2.0 * 2.0 * (32.0 + 22.0) + 4.0 * quarter), "the tube");
+    let (top, low) = (edge_at(&sc, body, [40.0, 15.0, 50.0]), edge_at(&sc, body, [40.0, 15.0, 0.0]));
+    let across = |a: &str, b: &str| RipAlong::Points { from: at(top.clone(), a), to: at(low.clone(), b) };
+    // a straight slot down the middle of a wall, 3 wide, and to either side of its line
+    let mut ys = vec![];
+    for side in [RipSide::Centre, RipSide::Side1, RipSide::Side2] {
+        let (v, c, _, sc, id) = rip(&mut eng, &doc, body, across("", ""), "3", side).unwrap();
+        near(v, 3.0 * 2.0 * 50.0, "slot");
+        near(c.x, 39.0, "slot x");
+        near(c.z, 25.0, "slot z");
+        assert!(!warned(&sc, id));
+        ys.push(c.y);
+    }
+    near(ys[0], 15.0, "centred");
+    near((ys[1] - 15.0).abs(), 1.5, "to one side");
+    near(ys[1] + ys[2], 30.0, "to the other");
+    // ripped 5 from the end of its edges it lies flat, as long as its walls and bends together
+    let (_, _, mut open, sc, _) = rip(&mut eng, &doc, body, across("", ""), "3", RipSide::Centre).unwrap();
+    let far = face_at(&sc, body, [0.0, 15.0, 25.0]);
+    add(&mut open, &mut History::new(), FeatureKind::Unfold { face: far, k_factor: "0.5".into() });
+    let sc = eng.recompute(&open);
+    assert_eq!(sc.errors(), 0, "{:?}", sc.status);
+    let m = solid(&sc, body);
+    let long = 2.0 * (32.0 + 22.0) - 3.0 + 4.0 * std::f64::consts::FRAC_PI_2 * 3.0;
+    assert!((m.bbox_max - m.bbox_min - glam::DVec3::new(2.0, long, 50.0)).length() < 1e-5, "{:?} {long}", m.bbox_max - m.bbox_min);
+    near(m.volume, 2.0 * long * 50.0, "flat");
+    // a slanting one: as long as the line between its ends, clean through both edges
+    let (v, ..) = rip(&mut eng, &doc, body, across("3", "3"), "1", RipSide::Centre).unwrap();
+    let (u, ..) = rip(&mut eng, &doc, body, across("3", "19"), "1", RipSide::Centre).unwrap();
+    let (a, b) = (v / 2.0, u / 2.0);
+    let slant = (50f64 * 50.0 + 16.0 * 16.0).sqrt();
+    assert!([a, b].iter().any(|v| (v - 50.0).abs() < 1e-5) && [a, b].iter().any(|v| (v - slant).abs() < 1e-5), "{a} {b} {slant}");
+    // along the line where a wall becomes its bend: into the wall, into the bend, or half and half
+    let seam = edge_at(&sc_of(&mut eng, &doc), body, [40.0, 26.0, 25.0]);
+    let part = |r: f64, w: f64| (w * (r * r - w * w).sqrt() + r * r * (w / r).asin()) / 2.0;
+    let bend = |w: f64| part(4.0, w) - part(2.0, w);
+    let mut got: Vec<f64> = [RipSide::Side1, RipSide::Side2].iter().map(|s| rip(&mut eng, &doc, body, RipAlong::Edge(seam.clone()), "1", *s).unwrap().0 / 50.0).collect();
+    got.sort_by(f64::total_cmp);
+    let mut want = vec![2.0, bend(1.0)];
+    want.sort_by(f64::total_cmp);
+    near(got[0], want[0], "seam");
+    near(got[1], want[1], "seam");
+    near(rip(&mut eng, &doc, body, RipAlong::Edge(seam.clone()), "1", RipSide::Centre).unwrap().0 / 50.0, 1.0 + bend(0.5), "seam centre");
+    // the same line on the inside of the tube
+    let inner = edge_at(&sc_of(&mut eng, &doc), body, [38.0, 26.0, 25.0]);
+    for s in [RipSide::Side1, RipSide::Side2] {
+        let v = rip(&mut eng, &doc, body, RipAlong::Edge(inner.clone()), "1", s).unwrap().0 / 50.0;
+        assert!((v - 2.0).abs() < 1e-5 || (v - bend(1.0)).abs() < 1e-5, "{v}");
+    }
+    assert!(rip(&mut eng, &doc, body, RipAlong::Edge(seam.clone()), "5", RipSide::Centre).is_err_and(|e| e.contains("too wide for this bend")));
+    // a whole wall, and a whole bend from either side
+    let sc = eng.recompute(&doc);
+    for (p, area) in [([40.0, 15.0, 25.0], 44.0), ([38.0, 15.0, 25.0], 44.0)] {
+        near(rip(&mut eng, &doc, body, RipAlong::Face(face_at(&sc, body, p)), "", RipSide::Centre).unwrap().0 / 50.0, area, "wall");
+    }
+    let names = sc.body(body).unwrap().face_names.clone();
+    let mut bends = 0;
+    for n in &names {
+        if let Ok((v, ..)) = rip(&mut eng, &doc, body, RipAlong::Face(FaceRef { body, name: n.clone(), hint: None }), "", RipSide::Centre) {
+            bends += ((v / 50.0 - quarter).abs() < 1e-5) as usize;
+        }
+    }
+    assert_eq!(bends, 8, "{names:?}");
+    // what makes no sense is refused, and says why
+    let end = face_at(&sc, body, [39.0, 15.0, 50.0]);
+    let other = edge_at(&sc, body, [20.0, 30.0, 0.0]);
+    let refused: [(RipAlong, &str, &str); 8] = [
+        (RipAlong::Face(end), "", "not a side of the sheet"),
+        (RipAlong::Edge(top.clone()), "1", "not a side of the sheet"),
+        (across("", ""), "0", "wider than zero"),
+        (across("", ""), "-1", "wider than zero"),
+        (across("23", ""), "1", "past the end of the edge"),
+        (RipAlong::Points { from: at(top.clone(), "2"), to: at(top.clone(), "9") }, "1", "along the edge it starts from"),
+        (RipAlong::Points { from: at(top.clone(), ""), to: at(other, "") }, "1", "same face"),
+        (RipAlong::Edge(EdgeRef { body, name: String::new(), hint: None }), "1", "pick the edge"),
+    ];
+    for (a, g, why) in refused {
+        let e = rip(&mut eng, &doc, body, a, g, RipSide::Centre).err();
+        assert!(e.as_ref().is_some_and(|e| e.contains(why)), "{why}: {e:?}");
+    }
+    // its numbers are parameters like any other, and it goes through JSON
+    h.apply(&mut doc, &Command::SetParam { name: "slot".into(), expr: "2 mm".into(), comment: String::new() }).unwrap();
+    let (v, _, out, ..) = rip(&mut eng, &doc, body, across("slot*2", "18 mm"), "slot", RipSide::Side1).unwrap();
+    assert!(v > 199.9, "{v}");
+    let back: Document = serde_json::from_str(&serde_json::to_string(&out).unwrap()).unwrap();
+    assert_eq!(back.features, out.features);
+
+    // sharp corners of 90, 60 and 120 degrees: the wall ends the gap away from the other one, and
+    // both corners ripped leave two pieces
+    let r3 = 3f64.sqrt();
+    let tri = [[0.0, 0.0], [60.0, 0.0], [30.0, 30.0 * r3]];
+    let hex = [[30.0, 0.0], [15.0, 15.0 * r3], [-15.0, 15.0 * r3], [-30.0, 0.0], [-15.0, -15.0 * r3], [15.0, -15.0 * r3]];
+    let square = [[0.0, 0.0], [40.0, 0.0], [40.0, 30.0], [0.0, 30.0]];
+    for (outline, half) in [(&square[..], 45f64), (&tri[..], 30.0), (&hex[..], 60.0)] {
+        let (doc, _, body) = tube(polygon(outline));
+        let sc = eng.recompute(&doc);
+        let middle = outline.iter().fold([0.0, 0.0], |m, p| [m[0] + p[0] / outline.len() as f64, m[1] + p[1] / outline.len() as f64]);
+        let half = half.to_radians();
+        let corner = |i: usize, inside: bool| {
+            let (c, k) = (outline[i], if inside { 2.0 / half.sin() } else { 0.0 });
+            // towards the middle of the angle
+            let (a, b) = (outline[(i + 1) % outline.len()], outline[(i + outline.len() - 1) % outline.len()]);
+            let d = |p: [f64; 2]| glam::DVec2::new(p[0] - c[0], p[1] - c[1]).normalize();
+            let m = (d(a) + d(b)).normalize();
+            [c[0] + m.x * k, c[1] + m.y * k, 25.0]
+        };
+        for inside in [false, true] {
+            let e = edge_at(&sc, body, corner(1, inside));
+            for side in [RipSide::Side1, RipSide::Side2, RipSide::Centre] {
+                let (v, _, out, sc, id) = rip(&mut eng, &doc, body, RipAlong::Edge(e.clone()), "1", side).unwrap();
+                // square through one wall; or along the mitre, whose slot is a parallelogram in
+                // each wall, t / tan(half) longer on the outside
+                let want = if side == RipSide::Centre { 2.0 * 2.0 * 0.5 / half.sin() } else { 2.0 };
+                near(v / 50.0, want, &format!("corner {middle:?} {inside} {side:?}"));
+                assert!(!warned(&sc, id));
+                let second = edge_at(&sc, body, corner(3 % outline.len(), inside));
+                let (.., sc, id) = rip(&mut eng, &out, body, RipAlong::Edge(second), "1", side).unwrap();
+                assert!(warned(&sc, id), "{half} {inside} {side:?}: still joined");
+            }
+        }
+    }
+
+    // a round tube, straight along it
+    let mut s = Sketch2d::default();
+    s.add_circle([0.0, 0.0], 20.0);
+    let (doc, _, body) = tube(s);
+    let sc = eng.recompute(&doc);
+    let (a, b) = (edge_at(&sc, body, [0.0, 20.0, 50.0]), edge_at(&sc, body, [0.0, 20.0, 0.0]));
+    let lens = |w: f64| 2.0 * (part(20.0, w) - part(18.0, w));
+    let (v, ..) = rip(&mut eng, &doc, body, RipAlong::Points { from: at(a.clone(), ""), to: at(b.clone(), "") }, "2", RipSide::Centre).unwrap();
+    near(v / 50.0, lens(1.0), "round tube");
+    let e = rip(&mut eng, &doc, body, RipAlong::Points { from: at(a, "3"), to: at(b, "9") }, "2", RipSide::Centre).err();
+    assert!(e.is_some_and(|e| e.contains("straight along it")));
+}
+
+fn sc_of(eng: &mut Engine, doc: &Document) -> engine::Scene {
+    eng.recompute(doc)
+}

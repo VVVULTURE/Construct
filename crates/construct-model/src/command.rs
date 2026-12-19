@@ -905,6 +905,13 @@ fn for_each_expr_mut(kind: &mut FeatureKind, f: &mut dyn FnMut(&mut String)) {
             f(k_factor);
             insets.iter_mut().chain(relief).for_each(f);
         }
+        FeatureKind::Rip { along, gap, .. } => {
+            f(gap);
+            if let crate::RipAlong::Points { from, to } = along {
+                f(&mut from.at);
+                f(&mut to.at);
+            }
+        }
         FeatureKind::Bend { angle, bend_radius, k_factor, .. } => {
             f(angle);
             f(bend_radius);

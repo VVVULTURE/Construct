@@ -200,6 +200,15 @@ pub struct Engine {
 
 type FResult<T> = Result<T, String>;
 
+/// Whether a round face looks away from its axis.
+fn outward(fi: &construct_geom::FaceInfo) -> bool {
+    fi.axis.is_some_and(|(o, d, _)| {
+        let d = d.normalize();
+        let arm = fi.point - o - d * (fi.point - o).dot(d);
+        arm.dot(fi.normal) > 0.0
+    })
+}
+
 fn ke(e: KernelError) -> String {
     e.to_string()
 }
@@ -1163,6 +1172,268 @@ impl Engine {
         let out = self.kernel.boolean(b.h, piece.body, op).map_err(ke)?;
         let names = self.name(fid, &out, vec![&b.names, &names])?;
         Ok(BodyState { h: out.body, names })
+    }
+
+    /// The thickness of a flat or round wall: how far behind this side of it the other lies.
+    fn wall(&self, b: BodyH, fi: &construct_geom::FaceInfo) -> FResult<f64> {
+        use construct_geom::SurfaceKind::{Cylinder, Plane};
+        let n = fi.normal.normalize();
+        let mut t = f64::INFINITY;
+        for f in self.kernel.faces(b).map_err(ke)? {
+            let g = self.kernel.face_info(f).map_err(ke)?;
+            let d = match (fi.kind, g.kind) {
+                (Plane, Plane) if g.normal.normalize().dot(n) < -1.0 + 1e-9 => (fi.point - g.point).dot(n),
+                (Cylinder, Cylinder) => {
+                    let (Some((o, d, r)), Some((o2, d2, r2))) = (fi.axis, g.axis) else { continue };
+                    let d = d.normalize();
+                    if d.cross(d2.normalize()).length() > 1e-9 || (o2 - o).cross(d).length() > 1e-6 || outward(fi) == outward(&g) {
+                        continue;
+                    }
+                    if outward(fi) { r - r2 } else { r2 - r }
+                }
+                _ => continue,
+            };
+            if d > 1e-9 {
+                t = t.min(d);
+            }
+        }
+        if t.is_finite() { Ok(t) } else { Err("no other side was found behind this face: the body is not a sheet there".into()) }
+    }
+
+    /// The thickness of the sheet a body is made of, from its largest side.
+    fn sheet_thickness(&self, b: BodyH) -> FResult<f64> {
+        use construct_geom::SurfaceKind::{Cylinder, Plane};
+        let mut big: Option<construct_geom::FaceInfo> = None;
+        for f in self.kernel.faces(b).map_err(ke)? {
+            let fi = self.kernel.face_info(f).map_err(ke)?;
+            if matches!(fi.kind, Plane | Cylinder) && big.as_ref().is_none_or(|g| fi.area > g.area) {
+                big = Some(fi);
+            }
+        }
+        self.wall(b, &big.ok_or("the body has no flat or round wall")?)
+    }
+
+    /// The part of a wall beside a line on it: from `lo` to `hi` along `s`, through the sheet.
+    /// `p` and `n` are a point of the line and the wall's normal there, `len` its length along `u`.
+    #[allow(clippy::too_many_arguments)]
+    fn strip(&mut self, f: FaceH, fi: &construct_geom::FaceInfo, t: f64, p: DVec3, u: DVec3, n: DVec3, s: DVec3, [lo, hi]: [f64; 2], [before, len]: [f64; 2]) -> FResult<OpOut> {
+        let w = lo.abs().max(hi.abs());
+        let (top, deep) = match fi.axis {
+            Some((_, _, r)) if fi.kind == construct_geom::SurfaceKind::Cylinder => {
+                // the wall curves away from its tangent plane
+                let drop = |r: f64, at: f64| if w < at { Ok(r - (at * at - w * w).sqrt()) } else { Err(String::from("the gap is too wide for this bend")) };
+                if outward(fi) { (0.0, drop(r, r - t)?) } else { (drop(r, r)?, t) }
+            }
+            _ => (0.0, t),
+        };
+        // x along s, y along u, so z is ±n
+        let up = s.cross(u).dot(n) > 0.0;
+        let z0 = if up { -deep } else { -top };
+        let origin = p + s * lo - u * before + s.cross(u) * z0;
+        let bx = self.kernel.primitive(&Primitive::Box { dx: hi - lo, dy: before + len, dz: top + deep }, &Frame3 { origin, x: s, y: u }).map_err(ke)?;
+        // only from this wall
+        let wall = self.kernel.thicken(&[f], -t, false).map_err(ke)?;
+        Ok(self.shared(bx.body, wall.body)?.ok_or("the slot misses the sheet")?)
+    }
+
+    /// Opens a sheet along a face, an edge or between two points.
+    fn rip(&mut self, st: &mut State, ev: &Evaluated, fid: FeatureId, along: &crate::RipAlong, gap: &str, side: crate::RipSide, status: &mut FeatureStatus) -> FResult<()> {
+        use crate::{RipAlong, RipSide};
+        use construct_geom::{CurveKind, SurfaceKind};
+        let id = along.body();
+        let g = if matches!(along, RipAlong::Face(_)) { 0.0 } else { Self::len(ev, &gap.to_string())? };
+        if !matches!(along, RipAlong::Face(_)) && !(g > 1e-6) {
+            return Err("the gap must be wider than zero".into());
+        }
+        let unset = |e: &EdgeRef| e.name.is_empty();
+        match along {
+            RipAlong::Face(f) if f.name.is_empty() => return Err("pick the face to take out".into()),
+            RipAlong::Edge(e) if unset(e) => return Err("pick the edge to rip along".into()),
+            RipAlong::Points { from, to } if unset(&from.edge) || unset(&to.edge) => return Err("pick two outer edges of one face, for the ends of the rip".into()),
+            RipAlong::Points { from, to } if from.edge.body != to.edge.body => return Err("the two ends must be on the same body".into()),
+            _ => {}
+        }
+        let b = st.bodies.get(&id).ok_or_else(|| format!("body {id} is not available"))?.clone();
+        let sheet = self.sheet_thickness(b.h)?;
+        // a side of the sheet, not one of its ends
+        let side_of = |e: &Self, f: FaceH| -> FResult<construct_geom::FaceInfo> {
+            let fi = e.kernel.face_info(f).map_err(ke)?;
+            if !matches!(fi.kind, SurfaceKind::Plane | SurfaceKind::Cylinder) {
+                return Err("only flat and round walls can be ripped".into());
+            }
+            match e.wall(b.h, &fi) {
+                Ok(t) if (t - sheet).abs() < 1e-6 * sheet.max(1.0) => Ok(fi),
+                _ => Err("that is not a side of the sheet: pick a wall, or an edge between two walls".into()),
+            }
+        };
+        let normal_at = |fi: &construct_geom::FaceInfo, p: DVec3| match fi.axis {
+            Some((o, d, _)) if fi.kind == SurfaceKind::Cylinder => {
+                let d = d.normalize();
+                let r = (p - o - d * (p - o).dot(d)).normalize();
+                if outward(fi) { r } else { -r }
+            }
+            _ => fi.normal.normalize(),
+        };
+        let mut cuts: Vec<OpOut> = Vec::new();
+        match along {
+            RipAlong::Face(f) => {
+                let h = self.face(st, f, status)?;
+                side_of(self, h)?;
+                cuts.push(self.kernel.thicken(&[h], -sheet, false).map_err(ke)?);
+            }
+            RipAlong::Edge(e) => {
+                let eh = self.edge(st, e, status)?;
+                let ei = self.kernel.edge_info(eh).map_err(ke)?;
+                if ei.kind != CurveKind::Line {
+                    return Err("a rip goes along a straight edge".into());
+                }
+                // in the order of their names, so that the sides stay what they were
+                let mut fs = self.kernel.edge_faces(b.h, eh).map_err(ke)?;
+                fs.sort_by_key(|f| b.names.faces.get(f).cloned());
+                let [fa, fb] = fs[..] else { return Err("the edge must be between two walls of the sheet".into()) };
+                let (ia, ib) = (side_of(self, fa)?, side_of(self, fb)?);
+                let (p, len) = (ei.start, (ei.end - ei.start).length());
+                let u = (ei.end - ei.start) / len;
+                let (na, nb) = (normal_at(&ia, p), normal_at(&ib, p));
+                // the way into each wall from the edge
+                let mut into = |f: FaceH, n: DVec3| -> FResult<DVec3> {
+                    let s = n.cross(u);
+                    let m = (ei.start + ei.end) / 2.0;
+                    let mut far = [0.0; 2];
+                    for (d, s) in far.iter_mut().zip([s, -s]) {
+                        let v = self.kernel.point(m + s * sheet * 1e-2).map_err(ke)?;
+                        *d = self.kernel.distance(v, f).map_err(ke)?.0;
+                    }
+                    Ok(if far[0] < far[1] { s } else { -s })
+                };
+                let (sa, sb) = (into(fa, na)?, into(fb, nb)?);
+                let sides = match side {
+                    RipSide::Side1 => vec![(fa, &ia, na, sa, g)],
+                    RipSide::Side2 => vec![(fb, &ib, nb, sb, g)],
+                    RipSide::Centre => vec![(fa, &ia, na, sa, g / 2.0), (fb, &ib, nb, sb, g / 2.0)],
+                };
+                if na.dot(nb) > 1.0 - 1e-9 {
+                    for (f, fi, n, s, w) in sides {
+                        cuts.push(self.strip(f, fi, sheet, p, u, n, s, [0.0, w], [0.0, len])?);
+                    }
+                } else if ia.kind != SurfaceKind::Plane || ib.kind != SurfaceKind::Plane {
+                    return Err("a rip along a sharp corner needs two flat walls".into());
+                } else {
+                    // a sharp corner, met from outside or from inside
+                    let cos = sa.dot(sb);
+                    let sin = (1.0 - cos * cos).sqrt();
+                    let outside = sa.dot(nb) < 0.0;
+                    if side == RipSide::Centre {
+                        // along the mitre, through both walls
+                        let mid = (sa + sb).normalize();
+                        let (sh, ch) = (((1.0 - cos) / 2.0).sqrt(), ((1.0 + cos) / 2.0).sqrt());
+                        let o = if outside { p } else { p - mid * (sheet / sh) };
+                        let across = mid.cross(u);
+                        let size = Primitive::Box { dx: sheet / sh + g / 2.0 * ch / sh, dy: g, dz: len };
+                        let up = if mid.cross(across).dot(u) > 0.0 { 0.0 } else { len };
+                        let at = Frame3 { origin: o - across * (g / 2.0) + u * up, x: mid, y: across };
+                        cuts.push(self.kernel.primitive(&size, &at).map_err(ke)?);
+                    } else {
+                        // the other wall is left whole; this one ends the gap away from it
+                        let from = if outside { sheet * (1.0 + cos.max(0.0)) / sin } else { sheet * (-cos).max(0.0) / sin };
+                        for (f, fi, n, s, w) in sides {
+                            cuts.push(self.strip(f, fi, sheet, p, u, n, s, [from, from + w], [0.0, len])?);
+                        }
+                    }
+                }
+            }
+            RipAlong::Points { from, to } => {
+                let (ea, pa, da, ra) = self.rip_point(st, ev, from, status)?;
+                let (eb, pb, db, rb) = self.rip_point(st, ev, to, status)?;
+                let fb = self.kernel.edge_faces(b.h, eb).map_err(ke)?;
+                let both: Vec<FaceH> = self.kernel.edge_faces(b.h, ea).map_err(ke)?.into_iter().filter(|f| fb.contains(f)).collect();
+                let Some((f, fi)) = both.into_iter().find_map(|f| side_of(self, f).ok().map(|i| (f, i))) else {
+                    return Err("the two ends must be on outer edges of the same face of the sheet".into());
+                };
+                let len = (pb - pa).length();
+                if len < 1e-6 {
+                    return Err("the two ends are the same point".into());
+                }
+                let u = (pb - pa) / len;
+                if let Some((_, d, _)) = fi.axis.filter(|_| fi.kind == SurfaceKind::Cylinder)
+                    && u.cross(d.normalize()).length() > 1e-6
+                {
+                    return Err("on a round wall the rip must run straight along it: put the two ends opposite each other".into());
+                }
+                let n = normal_at(&fi, pa);
+                let s = n.cross(u);
+                let w = match side {
+                    RipSide::Centre => [-g / 2.0, g / 2.0],
+                    RipSide::Side1 => [0.0, g],
+                    RipSide::Side2 => [-g, 0.0],
+                };
+                // far enough past the edges that a slanting slot goes right through them
+                let past = |d: DVec3, r: f64| -> FResult<f64> {
+                    let (sin, cos) = (u.cross(d).length(), u.dot(d).abs());
+                    if sin < 1e-3 {
+                        return Err("the rip would run along the edge it starts from: pick edges across from each other".into());
+                    }
+                    let w = w[0].abs().max(w[1].abs());
+                    let round = if r.is_infinite() { 0.0 } else if w < r { r - (r * r - w * w).sqrt() } else { r };
+                    Ok(w * cos / sin + round + 1e-3)
+                };
+                let (pre, post) = (past(da, ra)?, past(db, rb)?);
+                cuts.push(self.strip(f, &fi, sheet, pa, u, n, s, w, [pre, len + post])?);
+            }
+        }
+        let (pieces, whole) = (self.kernel.solids(b.h).map_err(ke)?.len(), self.kernel.mass(b.h).map_err(ke)?.volume);
+        let mut b = b;
+        for c in cuts {
+            b = self.joined(fid, b, c, BoolOp::Subtract)?;
+        }
+        if self.kernel.mass(b.h).map_err(ke)?.volume > whole - 1e-9 {
+            return Err("the rip takes nothing away".into());
+        }
+        if self.kernel.check(b.h).is_ok_and(|p| !p.is_empty()) {
+            return Err("the rip does not cut the sheet cleanly: change its place or its gap".into());
+        }
+        if self.kernel.solids(b.h).map_err(ke)?.len() > pieces {
+            status.warnings.push("the rip cuts the sheet into separate pieces, which stay one body".into());
+        }
+        st.bodies.insert(id, b);
+        Ok(())
+    }
+
+    /// An end of a rip: its edge, the point, the edge's direction there and its radius (infinite
+    /// when straight).
+    fn rip_point(&mut self, st: &State, ev: &Evaluated, p: &crate::RipPoint, status: &mut FeatureStatus) -> FResult<(EdgeH, DVec3, DVec3, f64)> {
+        use std::f64::consts::TAU;
+        let h = self.edge(st, &p.edge, status)?;
+        let i = self.kernel.edge_info(h).map_err(ke)?;
+        let at = if p.at.trim().is_empty() { None } else { Some(Self::len(ev, &p.at)?) };
+        let on = |len: f64| -> FResult<f64> {
+            match at {
+                None => Ok(len / 2.0),
+                Some(a) if a >= 0.0 && a <= len + 1e-9 => Ok(a),
+                Some(a) => Err(format!("{a:.3} mm is past the end of the edge, which is {len:.3} mm long")),
+            }
+        };
+        if let Some((c, axis, r)) = i.circle {
+            let arm = i.start - c;
+            let turn = |p: DVec3, k: f64| {
+                let a = axis.dot(arm.cross(p - c)).atan2(arm.dot(p - c)) * k;
+                if a < 1e-9 { a + TAU } else { a }
+            };
+            // the way round that goes through its middle
+            let (mut k, mut all) = (1.0, TAU);
+            if (i.end - i.start).length() > 1e-9 {
+                k = if turn(i.mid, 1.0) < turn(i.end, 1.0) { 1.0 } else { -1.0 };
+                all = turn(i.end, k);
+            }
+            let a = on(all * r)? / r;
+            let q = c + glam::DQuat::from_axis_angle(axis, a * k) * arm;
+            return Ok((h, q, axis.cross(q - c).normalize(), r));
+        }
+        if i.kind != construct_geom::CurveKind::Line {
+            return Err("the ends of a rip go on straight or round edges".into());
+        }
+        let u = (i.end - i.start).normalize();
+        Ok((h, i.start + u * on((i.end - i.start).length())?, u, f64::INFINITY))
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -3084,6 +3355,7 @@ impl Engine {
                 }
                 st.bodies.insert(edge.body, BodyState { h: out.body, names });
             }
+            FeatureKind::Rip { along, gap, side } => self.rip(st, ev, fid, along, gap, *side, status)?,
             FeatureKind::Bend { face, sketch, line, angle, bend_radius, k_factor, flip } => {
                 let th = Self::ang(ev, angle)?;
                 let r = Self::len(ev, bend_radius)?;

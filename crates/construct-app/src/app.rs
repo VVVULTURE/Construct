@@ -1640,6 +1640,16 @@ impl App {
                 Some(e) => self.open_dialog(FeatureKind::EdgeFlange { edge: e, length: "10 mm".into(), angle: "90 deg".into(), bend_radius: String::new(), k_factor: String::new(), insets: Default::default(), relief: Default::default() }, Field::AxisEdge),
                 None => self.wait_for(t, "a straight edge of a sheet"),
             },
+            "rip" => {
+                let (mut edges, face) = (self.sel_edges().into_iter(), self.sel_faces().into_iter().next());
+                let (along, field) = match (edges.next(), edges.next(), face) {
+                    (Some(from), Some(to), _) => (RipAlong::Points { from: RipPoint { edge: from, at: String::new() }, to: RipPoint { edge: to, at: String::new() } }, Field::AxisEdge2),
+                    (Some(e), ..) => (RipAlong::Edge(e), Field::AxisEdge),
+                    (_, _, Some(f)) => (RipAlong::Face(f), Field::Face),
+                    _ => return self.wait_for(t, "a wall to take out, or an edge to rip along"),
+                };
+                self.open_dialog(FeatureKind::Rip { along, gap: "1 mm".into(), side: RipSide::Centre }, field);
+            }
             "bend" => match (self.sel_faces().into_iter().next(), self.last_sketch()) {
                 (Some(f), Some(sk)) => {
                     let line = self.doc.features.iter().find(|x| x.id == sk).and_then(|x| match &x.kind {
@@ -1776,7 +1786,8 @@ impl App {
                     FeatureKind::FeaturePattern { faces: Some(_), .. } | FeatureKind::FeatureMirror { faces: Some(_), .. } => Field::Faces,
                     FeatureKind::Boss { .. } | FeatureKind::Rest { .. } | FeatureKind::ReverseNormal { .. } | FeatureKind::FeaturePattern { .. } | FeatureKind::FeatureMirror { .. } => Field::Body,
                     FeatureKind::Draft { .. } | FeatureKind::PressPull { .. } | FeatureKind::DeleteFace { .. } | FeatureKind::SplitFace { .. } => Field::Faces,
-                    FeatureKind::Thread { .. } | FeatureKind::Lip { .. } => Field::Face,
+                    FeatureKind::Thread { .. } | FeatureKind::Lip { .. } | FeatureKind::Rip { along: RipAlong::Face(_), .. } => Field::Face,
+                    FeatureKind::Rip { .. } => Field::AxisEdge,
                     FeatureKind::ReplaceFace { .. } | FeatureKind::Snap { .. } => Field::Tools,
                     FeatureKind::Split { .. } => Field::PlaneFace,
                     FeatureKind::Sweep { .. } | FeatureKind::Coil { .. } => Field::Profiles,
@@ -2116,6 +2127,24 @@ impl App {
                     *along = Some(EdgeRef { body, name, hint: Some(hint) });
                 }
             }
+            (FeatureKind::Rip { along, .. }, f) => match (along, f, sel) {
+                (RipAlong::Face(face), Field::Face, Some(Sel::Face { body, name, hint })) => *face = FaceRef { body, name, hint: Some(hint) },
+                (RipAlong::Edge(edge), Field::AxisEdge, Some(Sel::Edge { body, name, hint })) => *edge = EdgeRef { body, name, hint: Some(hint) },
+                (RipAlong::Points { from, to }, Field::AxisEdge | Field::AxisEdge2, Some(Sel::Edge { body, name, hint })) => {
+                    let edge = EdgeRef { body, name, hint: Some(hint) };
+                    if f == Field::AxisEdge {
+                        from.edge = edge;
+                        // the other end is what comes next
+                        if to.edge.name.is_empty() {
+                            to.edge.body = body;
+                            d.field = Field::AxisEdge2;
+                        }
+                    } else {
+                        to.edge = edge;
+                    }
+                }
+                _ => {}
+            },
             (FeatureKind::EdgeFlange { edge, .. }, Field::AxisEdge) => {
                 if let Some(Sel::Edge { body, name, hint }) = sel {
                     *edge = EdgeRef { body, name, hint: Some(hint) };
@@ -3834,6 +3863,7 @@ impl App {
             }
             FeatureKind::Lip { mate: Some(m), .. } | FeatureKind::Snap { mate: Some(m), .. } if *m == body => true,
             FeatureKind::Lip { face, .. } | FeatureKind::Thread { face, .. } | FeatureKind::Unfold { face, .. } | FeatureKind::Bend { face, .. } | FeatureKind::ReplaceFace { face, .. } => face.body == body && face.name == name,
+            FeatureKind::Rip { along: RipAlong::Face(f), .. } => f.body == body && f.name == name,
             FeatureKind::Align { with, from, to, .. } => with.contains(&body) || [from, to].into_iter().any(|o| matches!(o, AlignOn::Face(f) if f.body == body && f.name == name)),
             FeatureKind::Split { body: b, .. } => *b == body,
             FeatureKind::Scale { bodies, .. } | FeatureKind::Stitch { bodies, .. } => bodies.contains(&body),
@@ -3851,7 +3881,8 @@ impl App {
                 FeatureKind::Fillet { edges, .. } | FeatureKind::Chamfer { edges, .. } | FeatureKind::BoundaryPatch { edges, .. } => {
                     edges.iter().any(|e| e.body == body && e.name == name)
                 }
-                FeatureKind::EdgeFlange { edge, .. } => edge.body == body && edge.name == name,
+                FeatureKind::EdgeFlange { edge, .. } | FeatureKind::Rip { along: RipAlong::Edge(edge), .. } => edge.body == body && edge.name == name,
+                FeatureKind::Rip { along: RipAlong::Points { from, to }, .. } => [from, to].into_iter().any(|p| p.edge.body == body && p.edge.name == name),
                 FeatureKind::Align { from, to, .. } => [from, to].into_iter().any(|o| matches!(o, AlignOn::Edge { edge, .. } if edge.body == body && edge.name == name)),
                 FeatureKind::Revolve {
                     axis: AxisRef::Edge(e),
@@ -5609,6 +5640,54 @@ impl App {
                             changed |= expr_field(ui, "From the other end", &mut insets[1], sc, Dim::LENGTH);
                             changed |= blank_field(ui, "Relief width", &mut relief[0], sc, Dim::LENGTH, "the sheet's thickness");
                             changed |= blank_field(ui, "Relief depth", &mut relief[1], sc, Dim::LENGTH, "the sheet's thickness");
+                        }
+                    }
+                    FeatureKind::Rip { along, gap, side } => {
+                        let body = along.body();
+                        let none = || EdgeRef { body, name: String::new(), hint: None };
+                        let way = match along {
+                            RipAlong::Face(_) => 0,
+                            RipAlong::Edge(_) => 1,
+                            RipAlong::Points { .. } => 2,
+                        };
+                        ui.horizontal(|ui| {
+                            for (i, t, tip) in [(0, "Face", "take out a whole wall or bend"), (1, "Edge", "a slot along an edge between two walls, or where a wall becomes a bend"), (2, "Points", "a slot from one outer edge of a wall to another")] {
+                                let r = ui.selectable_label(way == i, t).on_hover_text(tip);
+                                split_marks.push((format!("rip-{t}"), r.rect));
+                                if r.clicked() && way != i {
+                                    changed = true;
+                                    (*along, d.field) = match i {
+                                        0 => (RipAlong::Face(FaceRef { body, name: String::new(), hint: None }), Field::Face),
+                                        1 => (RipAlong::Edge(none()), Field::AxisEdge),
+                                        _ => {
+                                            let end = || RipPoint { edge: none(), at: String::new() };
+                                            (RipAlong::Points { from: end(), to: end() }, Field::AxisEdge)
+                                        }
+                                    };
+                                }
+                            }
+                        });
+                        let lab = |n: &str, what: &str| if n.is_empty() { format!("(click {what})") } else { n.to_string() };
+                        match along {
+                            RipAlong::Face(f) => field_btn(ui, Field::Face, format!("Face: {}", lab(&f.name, "the wall to take out")), &mut d),
+                            RipAlong::Edge(e) => field_btn(ui, Field::AxisEdge, format!("Edge: {}", lab(&e.name, "the edge to rip along")), &mut d),
+                            RipAlong::Points { from, to } => {
+                                for (f, what, p) in [(Field::AxisEdge, "From", from), (Field::AxisEdge2, "To", to)] {
+                                    field_btn(ui, f, format!("{what}: {}", lab(&p.edge.name, "an outer edge")), &mut d);
+                                    changed |= blank_field(ui, "   along the edge", &mut p.at, sc, Dim::LENGTH, "its middle");
+                                }
+                            }
+                        }
+                        if !matches!(along, RipAlong::Face(_)) {
+                            changed |= expr_field(ui, "Gap", gap, sc, Dim::LENGTH);
+                            ui.horizontal(|ui| {
+                                ui.label("Slot");
+                                for (v, t) in [(RipSide::Centre, "Centred"), (RipSide::Side1, "One side"), (RipSide::Side2, "Other side")] {
+                                    let r = ui.selectable_value(side, v, t);
+                                    split_marks.push((format!("rip-{v:?}"), r.rect));
+                                    changed |= r.changed();
+                                }
+                            });
                         }
                     }
                     FeatureKind::Bend { face, sketch, line, angle, bend_radius, k_factor, flip } => {
@@ -10045,6 +10124,7 @@ fn feature_icon(k: &FeatureKind) -> &'static str {
         FeatureKind::Unfold { .. } => "unfold",
         FeatureKind::Bend { .. } => "bend",
         FeatureKind::EdgeFlange { .. } => "edge_flange",
+        FeatureKind::Rip { .. } => "rip",
         FeatureKind::Pipe { .. } => "pipe",
         FeatureKind::Thicken { .. } => "thicken",
         FeatureKind::Joint { .. } => "joint",

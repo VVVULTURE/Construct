@@ -163,6 +163,7 @@ pub const TOOLS: &[ToolDef] = &[
     ToolDef { key: "flange", label: "Flange", tip: "Sheet metal contour flange" },
     ToolDef { key: "edge_flange", label: "Edge Flange", tip: "A bent flange along a straight edge" },
     ToolDef { key: "bend", label: "Bend", tip: "Bend a flat sheet along a sketch line" },
+    ToolDef { key: "rip", label: "Rip", tip: "Open a closed sheet with a slot, or take out a wall, so it can be laid flat" },
     ToolDef { key: "sheet_rule", label: "Rule", tip: "Thickness, bend radius and K-factor for the sheet metal of this design" },
     ToolDef { key: "unfold", label: "Unfold", tip: "Flat pattern" },
     ToolDef { key: "meshedit", label: "Mesh Edit", tip: "Repair, fill holes, smooth or reduce a mesh" },
@@ -284,7 +285,7 @@ pub fn groups(space: Space) -> Groups {
         ],
         Space::SheetMetal => &[
             ("CREATE", &["sketch", "flange", "edge_flange", "bend", "extrude", "hole"]),
-            ("MODIFY", &["sheet_rule", "unfold", "fillet", "chamfer", "combine", "move", "params"]),
+            ("MODIFY", &["sheet_rule", "rip", "unfold", "fillet", "chamfer", "combine", "move", "params"]),
             ("CONSTRUCT", &["plane", "midplane", "plane_angle", "plane_tangent", "plane_path", "axis", "axis_cyl", "axis_normal"]),
             ("INSPECT", &["measure"]),
         ],
@@ -306,7 +307,7 @@ pub fn default_bar(space: Space) -> &'static [&'static str] {
     match space {
         Space::Design => &["sketch", "extrude", "revolve", "hole", "box", "presspull", "fillet", "chamfer", "shell", "combine", "move", "joint", "plane", "measure", "import"],
         Space::Surface => &["sketch", "surf_extrude", "surf_revolve", "surf_loft", "patch", "surf_offset", "trim", "stitch", "plane", "measure"],
-        Space::SheetMetal => &["sketch", "flange", "edge_flange", "bend", "sheet_rule", "unfold", "plane", "measure"],
+        Space::SheetMetal => &["sketch", "flange", "edge_flange", "bend", "sheet_rule", "rip", "unfold", "plane", "measure"],
         Space::Mesh => &["import", "meshedit", "facegroups", "meshcut", "meshsection", "mesh2brep", "measure"],
         Space::Simulation => &["stress", "thermal", "interference", "measure"],
         Space::Manufacture => &["print", "mill", "measure"],
