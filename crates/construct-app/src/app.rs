@@ -1250,7 +1250,7 @@ impl App {
                 let from = picked.next().unwrap_or_else(none);
                 let to = picked.next().unwrap_or_else(none);
                 let field = if from.name().is_empty() { Field::Face } else { Field::ToFace };
-                self.open_dialog(FeatureKind::Align { body: from.body(), from, to, flush: false, slide: false, offset: "0 mm".into(), angle: "0 deg".into() }, field);
+                self.open_dialog(FeatureKind::Align { body: from.body().unwrap_or(BodyId(FeatureId(0), 0)), with: vec![], from, to, flush: false, slide: false, offset: "0 mm".into(), angle: "0 deg".into() }, field);
             }
             "move" => self.open_dialog(
                 FeatureKind::Move {
@@ -2371,9 +2371,19 @@ impl App {
                     *face = FaceRef { body, name, hint: Some(hint) };
                 }
             }
-            (FeatureKind::Align { body: moving, from, to, .. }, Field::Face) => {
-                if let Some(on) = align_pick(sel) {
-                    *moving = on.body();
+            (FeatureKind::Align { body, with, .. }, Field::Bodies) => {
+                if let Some(b) = body_of(&sel)
+                    && b != *body
+                {
+                    toggle(with, b);
+                }
+            }
+            (FeatureKind::Align { body: moving, with, from, to, .. }, Field::Face) => {
+                if let Some(on) = align_pick(sel)
+                    && let Some(b) = on.body()
+                {
+                    *moving = b;
+                    with.retain(|w| *w != b);
                     *from = on;
                     if to.name().is_empty() {
                         d.field = Field::ToFace;
@@ -3824,7 +3834,7 @@ impl App {
             }
             FeatureKind::Lip { mate: Some(m), .. } | FeatureKind::Snap { mate: Some(m), .. } if *m == body => true,
             FeatureKind::Lip { face, .. } | FeatureKind::Thread { face, .. } | FeatureKind::Unfold { face, .. } | FeatureKind::Bend { face, .. } | FeatureKind::ReplaceFace { face, .. } => face.body == body && face.name == name,
-            FeatureKind::Align { from, to, .. } => [from, to].into_iter().any(|o| matches!(o, AlignOn::Face(f) if f.body == body && f.name == name)),
+            FeatureKind::Align { with, from, to, .. } => with.contains(&body) || [from, to].into_iter().any(|o| matches!(o, AlignOn::Face(f) if f.body == body && f.name == name)),
             FeatureKind::Split { body: b, .. } => *b == body,
             FeatureKind::Scale { bodies, .. } | FeatureKind::Stitch { bodies, .. } => bodies.contains(&body),
             FeatureKind::ReverseNormal { body: b } => *b == body,
@@ -4795,11 +4805,13 @@ impl App {
                         changed |= expr_field(ui, "Tip angle", tip_angle, sc, Dim::ANGLE);
                         field_btn(ui, Field::Targets, "Bodies to cut (default: all)".into(), &mut d);
                     }
-                    FeatureKind::Align { from, to, flush, slide, offset, angle, .. } => {
+                    FeatureKind::Align { with, from, to, flush, slide, offset, angle, .. } => {
                         let lab = |o: &AlignOn| match o {
                             o if o.name().is_empty() => "(click a face or edge)".to_string(),
                             AlignOn::Face(f) => format!("face {}", f.name),
                             AlignOn::Edge { edge, .. } => format!("edge {}", edge.name),
+                            AlignOn::Plane { plane } => plane_label(plane),
+                            AlignOn::Axis { axis } => axis_label(axis),
                         };
                         for (field, what, key, on) in [(Field::Face, "Move", "align-from", from), (Field::ToFace, "Onto", "align-to", to)] {
                             field_btn(ui, field, format!("{what}: {}", lab(on)), &mut d);
@@ -4817,6 +4829,30 @@ impl App {
                                 });
                             }
                         }
+                        let mut lands: Vec<(String, AlignOn)> = [OriginPlane::XY, OriginPlane::XZ, OriginPlane::YZ].map(|p| (format!("{p:?}"), AlignOn::Plane { plane: PlaneRef::Origin(p) })).to_vec();
+                        lands.extend([OriginAxis::X, OriginAxis::Y, OriginAxis::Z].map(|a| (format!("{a:?}"), AlignOn::Axis { axis: AxisRef::Origin(a) })));
+                        CONSTRUCTION.with(|c| {
+                            let c = c.borrow();
+                            lands.extend(c.0.iter().map(|(id, n)| (n.clone(), AlignOn::Plane { plane: PlaneRef::Construction(*id) })));
+                            lands.extend(c.1.iter().map(|(id, n)| (n.clone(), AlignOn::Axis { axis: AxisRef::Construction(*id) })));
+                        });
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label("   or onto");
+                            for (name, on) in lands {
+                                let r = ui.selectable_label(*to == on, &name);
+                                split_marks.push((format!("align-{name}"), r.rect));
+                                if r.clicked() {
+                                    changed |= *to != on;
+                                    *to = on;
+                                }
+                            }
+                        });
+                        let text = if with.is_empty() { "Take along: (click bodies)".into() } else { format!("Take along: {}", with.iter().map(body_label).collect::<Vec<_>>().join(", ")) };
+                        let r = ui.selectable_label(d.field == Field::Bodies, text).on_hover_text("bodies that move with it, keeping their places to it");
+                        if r.clicked() {
+                            d.field = Field::Bodies;
+                        }
+                        split_marks.push(("align-with".into(), r.rect));
                         let r = ui.checkbox(slide, "Slide only (do not turn)");
                         split_marks.push(("align-slide".into(), r.rect));
                         changed |= r.changed();

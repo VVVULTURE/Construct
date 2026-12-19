@@ -727,19 +727,29 @@ pub enum AlignOn {
         #[serde(default)]
         at: EdgeSpot,
     },
+    /// Only to land on: the plane's origin and normal.
+    Plane { plane: PlaneRef },
+    /// Only to land on: a point of the axis and its direction.
+    Axis { axis: AxisRef },
 }
 
 impl AlignOn {
-    pub fn body(&self) -> BodyId {
+    /// The body it is on; none for a plane or axis of the design.
+    pub fn body(&self) -> Option<BodyId> {
         match self {
-            AlignOn::Face(f) => f.body,
-            AlignOn::Edge { edge, .. } => edge.body,
+            AlignOn::Face(f) => Some(f.body),
+            AlignOn::Edge { edge, .. } => Some(edge.body),
+            AlignOn::Plane { plane: PlaneRef::Face(f) } => Some(f.body),
+            AlignOn::Axis { axis: AxisRef::Edge(e) } => Some(e.body),
+            AlignOn::Plane { .. } | AlignOn::Axis { .. } => None,
         }
     }
     pub fn name(&self) -> &str {
         match self {
             AlignOn::Face(f) => &f.name,
             AlignOn::Edge { edge, .. } => &edge.name,
+            AlignOn::Plane { .. } => "plane",
+            AlignOn::Axis { .. } => "axis",
         }
     }
 }
@@ -880,9 +890,13 @@ pub enum FeatureKind {
     },
     /// Align: moves a body so its face or edge `from` lands on the face or edge `to` (of another
     /// body): their points together, directions opposed (mated) or the same way (`flush`), then
-    /// `offset` apart along the target's normal and turned `angle` about it.
+    /// `offset` apart along the target's normal and turned `angle` about it. The target may also
+    /// be a plane or axis of the design.
     Align {
         body: BodyId,
+        /// Bodies that go along with it, keeping their places to it.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        with: Vec<BodyId>,
         from: AlignOn,
         to: AlignOn,
         #[serde(default)]
@@ -1745,10 +1759,16 @@ impl FeatureKind {
                 axis(a, &mut d);
                 d.extend(targets.iter().map(|b| b.0));
             }
-            FeatureKind::Align { body, from, to, .. } => {
+            FeatureKind::Align { body, with, from, to, .. } => {
                 d.insert(body.0);
-                d.insert(from.body().0);
-                d.insert(to.body().0);
+                d.extend(with.iter().map(|b| b.0));
+                for on in [from, to] {
+                    match on {
+                        AlignOn::Plane { plane: p } => plane(p, &mut d),
+                        AlignOn::Axis { axis: a } => axis(a, &mut d),
+                        _ => d.extend(on.body().map(|b| b.0)),
+                    }
+                }
             }
             FeatureKind::SplitFace { faces, sketch, .. } => {
                 d.insert(*sketch);

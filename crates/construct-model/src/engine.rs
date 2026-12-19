@@ -758,6 +758,14 @@ impl Engine {
                 };
                 Ok((p, (i.end - i.start).normalize()))
             }
+            AlignOn::Plane { plane } => {
+                let f = self.plane_frame(plane, st, status)?;
+                Ok((f.origin, f.z().normalize()))
+            }
+            AlignOn::Axis { axis } => {
+                let (p, d) = self.axis(axis, st, status)?;
+                Ok((p, d.normalize()))
+            }
         }
     }
 
@@ -2196,22 +2204,24 @@ impl Engine {
                     st.bodies.insert(bid, BodyState { h: out.body, names });
                 }
             }
-            FeatureKind::Align { body, from, to, flush, slide, offset, angle } => {
-                if from.body() != *body {
+            FeatureKind::Align { body, with, from, to, flush, slide, offset, angle } => {
+                if !matches!(from, AlignOn::Face(_) | AlignOn::Edge { .. }) || from.body() != Some(*body) {
                     return Err("what is moved must be on the moving body".into());
                 }
-                if to.body() == *body {
-                    return Err("the target must be on another body".into());
+                if to.body().is_some_and(|b| b == *body || with.contains(&b)) {
+                    return Err("the target must be on another body than those that move".into());
                 }
                 let off = if offset.trim().is_empty() { 0.0 } else { Self::len(ev, offset)? };
                 let ang = if angle.trim().is_empty() { 0.0 } else { Self::ang(ev, angle)? };
                 let ((p, u), (q, v)) = (self.align_on(from, st, status)?, self.align_on(to, st, status)?);
                 let m = if *slide { DMat4::from_translation(q + v * off - p) } else { align_matrix(p, u, q, v, *flush, off, ang) };
-                let b = st.bodies.get(body).ok_or_else(|| format!("body {body} is not available"))?.clone();
-                let out = self.kernel.transform(b.h, &m).map_err(ke)?;
-                let names = self.name(fid, &out, vec![&b.names])?;
-                st.bodies.insert(*body, BodyState { h: out.body, names });
-                st.shift(*body, &m);
+                for body in std::iter::once(body).chain(with).collect::<BTreeSet<_>>() {
+                    let b = st.bodies.get(body).ok_or_else(|| format!("body {body} is not available"))?.clone();
+                    let out = self.kernel.transform(b.h, &m).map_err(ke)?;
+                    let names = self.name(fid, &out, vec![&b.names])?;
+                    st.bodies.insert(*body, BodyState { h: out.body, names });
+                    st.shift(*body, &m);
+                }
             }
             FeatureKind::SplitFace { faces, sketch, curves } => {
                 if faces.is_empty() {

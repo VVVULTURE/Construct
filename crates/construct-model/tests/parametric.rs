@@ -3152,7 +3152,7 @@ fn align_faces_mate_flush_offset_and_turn() {
         let mut h = History::new();
         let a = add(&mut doc, &mut h, bx("10", "10", "10", ["0", "0", "0"]));
         let b = add(&mut doc, &mut h, bx("20", "20", "5", ["50", "50", "0"]));
-        add(&mut doc, &mut h, FeatureKind::Align { body: BodyId(a, 0), from: AlignOn::Face(fr(a, from)), to: AlignOn::Face(fr(b, "+z")), slide: false, flush, offset: offset.into(), angle: angle.into() });
+        add(&mut doc, &mut h, FeatureKind::Align { body: BodyId(a, 0), with: vec![], from: AlignOn::Face(fr(a, from)), to: AlignOn::Face(fr(b, "+z")), slide: false, flush, offset: offset.into(), angle: angle.into() });
         let s = engine().recompute(&doc);
         assert_eq!(s.errors(), 0, "{:?}", s.status);
         let v = solid(&s, BodyId(a, 0)).volume;
@@ -3174,7 +3174,7 @@ fn align_faces_mate_flush_offset_and_turn() {
     let mut doc = Document::new("bad");
     let mut h = History::new();
     let a = add(&mut doc, &mut h, bx("10", "10", "10", ["0", "0", "0"]));
-    add(&mut doc, &mut h, FeatureKind::Align { body: BodyId(a, 0), from: AlignOn::Face(fr(a, "-z")), to: AlignOn::Face(fr(a, "+z")), slide: false, flush: false, offset: String::new(), angle: String::new() });
+    add(&mut doc, &mut h, FeatureKind::Align { body: BodyId(a, 0), with: vec![], from: AlignOn::Face(fr(a, "-z")), to: AlignOn::Face(fr(a, "+z")), slide: false, flush: false, offset: String::new(), angle: String::new() });
     assert!(engine().recompute(&doc).errors() > 0);
 }
 
@@ -3203,9 +3203,9 @@ fn align_by_edges_corners_and_axes() {
     let (rim, _) = edge(plate, &|p| near(p.z, 10.0) && near((p.x - 120.0).hypot(p.y - 10.0), 3.0));
     let of = |edge: &EdgeRef, at| AlignOn::Edge { edge: edge.clone(), at };
     let face = |b: BodyId, n: &str| AlignOn::Face(FaceRef { body: b, name: format!("{}:{n}", b.0), hint: None });
-    let al = add(&mut doc, &mut h, FeatureKind::Align { body: bar, from: of(&long, EdgeSpot::Middle), to: of(&side, EdgeSpot::Middle), flush: false, slide: false, offset: String::new(), angle: String::new() });
+    let al = add(&mut doc, &mut h, FeatureKind::Align { body: bar, with: vec![], from: of(&long, EdgeSpot::Middle), to: of(&side, EdgeSpot::Middle), flush: false, slide: false, offset: String::new(), angle: String::new() });
     let mut go = |body, from, to, slide, offset: &str| {
-        h.apply(&mut doc, &Command::EditFeature { id: al, kind: FeatureKind::Align { body, from, to, flush: false, slide, offset: offset.into(), angle: String::new() } }).unwrap();
+        h.apply(&mut doc, &Command::EditFeature { id: al, kind: FeatureKind::Align { body, with: vec![], from, to, flush: false, slide, offset: offset.into(), angle: String::new() } }).unwrap();
         let s = e.recompute(&doc);
         assert_eq!(s.errors(), 0, "{:?}", s.status[&al]);
         solid(&s, body)
@@ -3239,6 +3239,55 @@ fn align_by_edges_corners_and_axes() {
     // a file from before edges could be picked
     let old: FeatureKind = serde_json::from_str(r#"{"Align":{"body":[1,0],"from":{"body":[1,0],"name":"1:-z"},"to":{"body":[2,0],"name":"2:+z"}}}"#).unwrap();
     assert!(matches!(old, FeatureKind::Align { from: AlignOn::Face(f), slide: false, .. } if f.name == "1:-z"));
+}
+
+/// A body put on a plane or axis of the design takes others along, all by the same motion.
+#[test]
+fn align_lands_on_planes_and_axes_and_takes_bodies_along() {
+    use glam::DVec3;
+    let mut doc = Document::new("align");
+    let mut h = History::new();
+    let a = BodyId(add(&mut doc, &mut h, bx("10", "20", "30", ["50", "60", "70"])), 0);
+    let b = BodyId(add(&mut doc, &mut h, bx("4", "4", "4", ["60", "60", "70"])), 0);
+    let c = BodyId(add(&mut doc, &mut h, bx("2", "2", "2", ["0", "0", "0"])), 0);
+    let up = add(&mut doc, &mut h, FeatureKind::ConstructionPlane { base: PlaneRef::Origin(OriginPlane::XY), offset: "15".into() });
+    let face = |b: BodyId, n: &str| AlignOn::Face(FaceRef { body: b, name: format!("{}:{n}", b.0), hint: None });
+    let mut e = engine();
+    let first = add(&mut doc, &mut h, FeatureKind::Align { body: a, with: vec![b], from: face(a, "-z"), to: AlignOn::Plane { plane: PlaneRef::Origin(OriginPlane::XY) }, flush: false, slide: false, offset: String::new(), angle: String::new() });
+    let mut go = |from, to, with: Vec<BodyId>, flush, slide, offset: &str| {
+        h.apply(&mut doc, &Command::EditFeature { id: first, kind: FeatureKind::Align { body: a, with, from, to, flush, slide, offset: offset.into(), angle: String::new() } }).unwrap();
+        let s = e.recompute(&doc);
+        let m = |b| solid(&s, b);
+        let (ma, mb, mc) = (m(a), m(b), m(c));
+        // what does not move stays
+        assert!(mc.centroid.distance(DVec3::ONE) < 1e-9);
+        (ma, mb, s.status[&first].clone())
+    };
+    let plane = |p| AlignOn::Plane { plane: PlaneRef::Origin(p) };
+    // stood on XY about the origin: 55, 70, 70 goes to 0, so b goes from 62, 62, 72 to 7, -8, 2
+    let (ma, mb, st) = go(face(a, "-z"), plane(OriginPlane::XY), vec![b], false, false, "");
+    assert!(st.errors.is_empty(), "{st:?}");
+    assert!(ma.centroid.distance(DVec3::new(0.0, 0.0, 15.0)) < 1e-9 && mb.centroid.distance(DVec3::new(7.0, -8.0, 2.0)) < 1e-9, "{} {}", ma.centroid, mb.centroid);
+    // on a construction plane, 3 above it, alone
+    let (ma, mb, _) = go(face(a, "-z"), AlignOn::Plane { plane: PlaneRef::Construction(up) }, vec![], false, false, "3");
+    assert!(ma.centroid.distance(DVec3::new(0.0, 0.0, 33.0)) < 1e-9 && mb.centroid.distance(DVec3::new(62.0, 62.0, 72.0)) < 1e-9, "{} {}", ma.centroid, mb.centroid);
+    // turned so its top looks along +x: the two keep their distance and stay level faces
+    let was = DVec3::new(62.0, 62.0, 72.0).distance(DVec3::new(55.0, 70.0, 85.0));
+    let (ma, mb, _) = go(face(a, "+z"), AlignOn::Axis { axis: AxisRef::Origin(OriginAxis::X) }, vec![b, b, a], true, false, "");
+    assert!(ma.centroid.distance(DVec3::new(-15.0, 0.0, 0.0)) < 1e-9 && (mb.centroid.distance(ma.centroid) - was).abs() < 1e-9, "{} {}", ma.centroid, mb.centroid);
+    assert!((mb.volume - 64.0).abs() < 1e-6 && (mb.bbox_max - mb.bbox_min - DVec3::splat(4.0)).length() < 1e-3);
+    // slid only: the middle of its top to the origin
+    let (ma, mb, _) = go(face(a, "+z"), plane(OriginPlane::YZ), vec![b], false, true, "");
+    assert!(ma.centroid.distance(DVec3::new(0.0, 0.0, -15.0)) < 1e-9 && mb.centroid.distance(DVec3::new(7.0, -8.0, -28.0)) < 1e-9, "{} {}", ma.centroid, mb.centroid);
+    // a plane does not move, and nothing lands on what goes along
+    for (from, to, why) in [(plane(OriginPlane::XY), face(c, "+z"), "on the moving body"), (face(a, "-z"), face(b, "+z"), "another body")] {
+        let (_, _, st) = go(from, to, vec![b], false, false, "");
+        assert!(st.errors.iter().any(|e| e.contains(why)), "{why}: {st:?}");
+    }
+    // written and read again as it is
+    for k in [plane(OriginPlane::XZ), AlignOn::Axis { axis: AxisRef::Origin(OriginAxis::Z) }, face(a, "-z")] {
+        assert_eq!(serde_json::from_str::<AlignOn>(&serde_json::to_string(&k).unwrap()).unwrap(), k);
+    }
 }
 
 /// Web: two separate lines sketched above a plate become two ribs at once, each grown down
@@ -4342,6 +4391,7 @@ fn components_placed_again() {
     let pin = BodyId(f, 1);
     let kind = FeatureKind::Align {
         body: pin,
+        with: vec![],
         from: AlignOn::Face(face(pin, format!("{f}.1/{}:-z", ids[1].0))),
         to: AlignOn::Face(face(ids[2], format!("{}:+z", ids[2].0))),
         flush: false, slide: false, offset: String::new(), angle: String::new(),
