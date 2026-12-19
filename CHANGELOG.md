@@ -13,6 +13,7 @@ Every push to `main` publishes a GitHub Release, versioned `<crate version>.<bui
 * Loft (ruled or smooth), Sweep along a chain of sketch lines and arcs, Coil, and modelled metric Thread.
 * Each of these has a toolbar button and an edit dialog, and tests that check exact volumes.
 
+* Join by Bend, in the Sheet Metal workspace: two flat sheets become one, with a bend where their planes meet.
 * Rip, in the Sheet Metal workspace: opens a closed sheet with a slot along an edge or between two points, or takes out a whole wall, so that it can be unfolded.
 * Align lands on planes and axes of the design, and can take other bodies along.
 * Sheet metal: flanges on every side of a sheet, narrower than the edge if wanted, with relief slots.

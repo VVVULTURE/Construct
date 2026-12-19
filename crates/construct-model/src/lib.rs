@@ -1393,6 +1393,14 @@ pub enum FeatureKind {
         #[serde(default, skip_serializing_if = "unsaid")]
         relief: [String; 2],
     },
+    /// Sheet metal: joins two flat sheets of one thickness by a bend where their planes meet.
+    /// Both are extended or cut back to the bend, and the second becomes part of the first.
+    JoinByBend {
+        /// The straight end of each sheet that goes to the bend.
+        a: EdgeRef,
+        b: EdgeRef,
+        bend_radius: String,
+    },
     /// Sheet metal: opens a closed sheet, so that it can be laid flat.
     Rip {
         along: RipAlong,
@@ -1510,6 +1518,7 @@ impl FeatureKind {
             FeatureKind::Bend { .. } => "Bend",
             FeatureKind::EdgeFlange { .. } => "Edge Flange",
             FeatureKind::Rip { .. } => "Rip",
+            FeatureKind::JoinByBend { .. } => "Join by Bend",
             FeatureKind::Pipe { .. } => "Pipe",
             FeatureKind::Thicken { .. } => "Thicken",
             FeatureKind::Joint { .. } => "Joint",
@@ -1618,6 +1627,7 @@ impl FeatureKind {
             FeatureKind::Bend { angle, bend_radius, k_factor, .. } => v.extend(said([angle, bend_radius, k_factor])),
             FeatureKind::EdgeFlange { length, angle, bend_radius, k_factor, insets: [a, b], relief: [w, d], .. } => v.extend(said([length, angle, bend_radius, k_factor, a, b, w, d])),
             FeatureKind::Rip { along: RipAlong::Face(_), .. } => {}
+            FeatureKind::JoinByBend { bend_radius, .. } => v.extend(said([bend_radius])),
             FeatureKind::Rip { along: RipAlong::Edge(_), gap, .. } => v.push(gap),
             FeatureKind::Rip { along: RipAlong::Points { from, to }, gap, .. } => {
                 v.push(gap);
@@ -2010,6 +2020,10 @@ impl FeatureKind {
             }
             FeatureKind::EdgeFlange { edge, .. } => {
                 d.insert(edge.body.0);
+            }
+            FeatureKind::JoinByBend { a, b, .. } => {
+                d.insert(a.body.0);
+                d.insert(b.body.0);
             }
             FeatureKind::Rip { along, .. } => {
                 d.insert(along.body().0);

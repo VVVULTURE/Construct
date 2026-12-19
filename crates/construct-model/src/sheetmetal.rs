@@ -31,6 +31,7 @@ impl SheetRule {
             FeatureKind::ContourFlange { thickness, bend_radius, .. } if blank(thickness) || blank(bend_radius) => kind.clone(),
             FeatureKind::EdgeFlange { bend_radius, k_factor, .. } | FeatureKind::Bend { bend_radius, k_factor, .. } if blank(bend_radius) || blank(k_factor) => kind.clone(),
             FeatureKind::Unfold { k_factor, .. } if blank(k_factor) => kind.clone(),
+            FeatureKind::JoinByBend { bend_radius, .. } if blank(bend_radius) => kind.clone(),
             _ => return None,
         };
         let put = |to: &mut String, from: &String| {
@@ -48,6 +49,7 @@ impl SheetRule {
                 put(k_factor, &self.k_factor);
             }
             FeatureKind::Unfold { k_factor, .. } => put(k_factor, &self.k_factor),
+            FeatureKind::JoinByBend { bend_radius, .. } => put(bend_radius, &self.bend_radius),
             _ => {}
         }
         Some(k)

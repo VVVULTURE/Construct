@@ -4641,3 +4641,116 @@ fn rips_open_a_closed_sheet() {
 fn sc_of(eng: &mut Engine, doc: &Document) -> engine::Scene {
     eng.recompute(doc)
 }
+
+/// Two sheets apart, overlapping or at an angle, joined by a bend, against worked-out sizes.
+#[test]
+fn join_by_bend_meets_two_sheets() {
+    use std::f64::consts::{FRAC_PI_2, PI};
+    let mut eng = engine();
+    let at = |x: f64, y: f64, z: f64| [x.to_string(), y.to_string(), z.to_string()];
+    let boxed = |s: [f64; 3], p: [String; 3]| FeatureKind::Primitive { kind: PrimitiveKind::Box { x: s[0].to_string(), y: s[1].to_string(), z: s[2].to_string() }, plane: PlaneRef::Origin(OriginPlane::XY), origin: p, op: BodyOp::NewBody, targets: vec![] };
+    let join = |eng: &mut Engine, doc: &Document, a: EdgeRef, b: EdgeRef, r: &str| -> Result<(Document, engine::Scene), String> {
+        let mut doc = doc.clone();
+        let id = add(&mut doc, &mut History::new(), FeatureKind::JoinByBend { a, b, bend_radius: r.into() });
+        let sc = eng.recompute(&doc);
+        match sc.status[&id].errors.first() {
+            Some(e) => Err(e.clone()),
+            None => Ok((doc, sc)),
+        }
+    };
+    // a floor 30 wide and a wall: with a gap between, overlapping, or the wall wider and set over
+    let bend = PI / 4.0 * (25.0 - 9.0);
+    for (floor, wall, wide, shared) in [
+        ((40.0, 30.0), ([50.0, 0.0, 20.0], [2.0, 30.0, 40.0]), 30.0, 30.0),
+        ((80.0, 30.0), ([50.0, 0.0, -10.0], [2.0, 30.0, 70.0]), 30.0, 30.0),
+        ((40.0, 30.0), ([50.0, 10.0, 20.0], [2.0, 45.0, 40.0]), 45.0, 20.0),
+    ] {
+        let mut doc = Document::new("corner");
+        let mut h = History::new();
+        let a = BodyId(add(&mut doc, &mut h, boxed([floor.0, floor.1, 2.0], at(0.0, 0.0, 0.0))), 0);
+        let b = BodyId(add(&mut doc, &mut h, boxed(wall.1, at(wall.0[0], wall.0[1], wall.0[2]))), 0);
+        let sc = eng.recompute(&doc);
+        let y = wall.0[1] + wall.1[1] / 2.0;
+        // whichever of the two edges of each end is picked
+        for (za, xb) in [(2.0, 50.0), (0.0, 52.0), (2.0, 52.0)] {
+            let (ea, eb) = (edge_at(&sc, a, [floor.0, 15.0, za]), edge_at(&sc, b, [xb, y, wall.0[2]]));
+            let (mut out, done) = join(&mut eng, &doc, ea, eb, "3").unwrap();
+            assert!(done.body(b).is_none(), "the second sheet is part of the first");
+            let m = solid(&done, a);
+            // the floor ends at 47, the wall starts at 5, and the bend fills the corner between
+            let want = 47.0 * 30.0 * 2.0 + 55.0 * wide * 2.0 + bend * shared;
+            assert!((m.volume - want).abs() < 1e-6 * want, "{} vs {want}", m.volume);
+            assert!((m.bbox_max - glam::DVec3::new(52.0, 30f64.max(wall.0[1] + wall.1[1]), 60.0)).length() < 1e-5 && m.bbox_min.length() < 1e-5, "{m:?}");
+            assert!(done.body(a).unwrap().problems.is_empty());
+            let names = &done.body(a).unwrap().face_names;
+            assert_eq!(names.iter().collect::<std::collections::BTreeSet<_>>().len(), names.len(), "{names:?}");
+            // and it lies flat
+            let under = face_at(&done, a, [20.0, 15.0, 0.0]);
+            add(&mut out, &mut History::new(), FeatureKind::Unfold { face: under, k_factor: "0.5".into() });
+            let flat = eng.recompute(&out);
+            assert_eq!(flat.errors(), 0, "{:?}", flat.status);
+            let m = solid(&flat, a);
+            let allow = (3.0 + 0.5 * 2.0) * FRAC_PI_2;
+            assert!((m.bbox_max.x - m.bbox_min.x - (47.0 + 55.0 + allow)).abs() < 1e-5, "{m:?}");
+        }
+    }
+    // at other angles: the second sheet's middle runs away from the point (60, 1) at `deg`
+    for deg in [30f64, 90.0, 135.0, -60.0] {
+        let mut doc = Document::new("angle");
+        let mut h = History::new();
+        let a = BodyId(add(&mut doc, &mut h, boxed([40.0, 30.0, 2.0], at(0.0, 0.0, 0.0))), 0);
+        let b = BodyId(add(&mut doc, &mut h, boxed([40.0, 30.0, 2.0], at(0.0, 0.0, -1.0))), 0);
+        let phi = deg.to_radians();
+        // turned about y from x towards z, its end 20 from where the middles meet
+        let [x, y, z] = at(60.0 + 20.0 * phi.cos(), 0.0, 1.0 + 20.0 * phi.sin());
+        add(&mut doc, &mut h, FeatureKind::Move { bodies: vec![b], translate: [x, y, z], axis: OriginAxis::Y, angle: format!("{} deg", -deg) });
+        let sc = eng.recompute(&doc);
+        assert_eq!(sc.errors(), 0, "{:?}", sc.status);
+        let up = glam::DVec3::new(-phi.sin(), 0.0, phi.cos());
+        let e = glam::DVec3::new(60.0 + 20.0 * phi.cos(), 15.0, 1.0 + 20.0 * phi.sin()) + up;
+        let (_, done) = join(&mut eng, &doc, edge_at(&sc, a, [40.0, 15.0, 2.0]), edge_at(&sc, b, e.into()), "3").unwrap_or_else(|e| panic!("{deg}: {e}"));
+        let back = 4.0 * (phi.abs() / 2.0).tan();
+        let want = 30.0 * (2.0 * (60.0 - back + 60.0 - back) + phi.abs() / 2.0 * 16.0);
+        let m = solid(&done, a);
+        assert!((m.volume - want).abs() < 1e-6 * want, "{deg}: {} vs {want}", m.volume);
+    }
+    // what cannot be joined is refused, and says why
+    let mut doc = Document::new("no");
+    let mut h = History::new();
+    let a = BodyId(add(&mut doc, &mut h, boxed([40.0, 30.0, 2.0], at(0.0, 0.0, 0.0))), 0);
+    let wall = |s: [f64; 3], p: [f64; 3]| boxed(s, at(p[0], p[1], p[2]));
+    let thick = BodyId(add(&mut doc, &mut h, wall([3.0, 30.0, 40.0], [50.0, 0.0, 20.0])), 0);
+    let level = BodyId(add(&mut doc, &mut h, wall([40.0, 30.0, 2.0], [60.0, 0.0, 0.0])), 0);
+    let aside = BodyId(add(&mut doc, &mut h, wall([2.0, 30.0, 40.0], [50.0, 40.0, 20.0])), 0);
+    let across = BodyId(add(&mut doc, &mut h, wall([30.0, 2.0, 40.0], [50.0, 0.0, 20.0])), 0);
+    let short = BodyId(add(&mut doc, &mut h, wall([2.0, 30.0, 40.0], [-9.0, 0.0, 20.0])), 0);
+    let sc = eng.recompute(&doc);
+    let ea = edge_at(&sc, a, [40.0, 15.0, 2.0]);
+    let same = edge_at(&sc, a, [0.0, 15.0, 2.0]);
+    let corner = edge_at(&sc, a, [40.0, 0.0, 1.0]);
+    for (first, b, r, why) in [
+        (&ea, edge_at(&sc, thick, [50.0, 15.0, 20.0]), "3", "differ in thickness"),
+        (&ea, edge_at(&sc, level, [60.0, 15.0, 2.0]), "3", "parallel"),
+        (&ea, edge_at(&sc, aside, [50.0, 55.0, 20.0]), "3", "opposite each other"),
+        (&ea, edge_at(&sc, across, [65.0, 0.0, 20.0]), "3", "along the line"),
+        (&ea, edge_at(&sc, short, [-9.0, 15.0, 20.0]), "3", "sheet"),
+        (&ea, same, "3", "two different bodies"),
+        (&corner, edge_at(&sc, aside, [50.0, 55.0, 20.0]), "3", "pick the edge at the end"),
+        (&ea, edge_at(&sc, aside, [50.0, 55.0, 20.0]), "-1", "must not be negative"),
+    ] {
+        let e = join(&mut eng, &doc, first.clone(), b, r).err();
+        assert!(e.as_ref().is_some_and(|e| e.contains(why)), "{why}: {e:?}");
+    }
+    // a blank radius is the sheet metal rule's
+    let mut doc = Document::new("rule");
+    let a = BodyId(add(&mut doc, &mut h, boxed([40.0, 30.0, 2.0], at(0.0, 0.0, 0.0))), 0);
+    let b = BodyId(add(&mut doc, &mut h, wall([2.0, 30.0, 40.0], [50.0, 0.0, 20.0])), 0);
+    let mut rule = construct_model::sheetmetal::SheetRule::default();
+    rule.name = "Shop".into();
+    rule.bend_radius = "5".into();
+    h.apply(&mut doc, &Command::SetSheetRule { rule: Some(rule) }).unwrap();
+    let sc = eng.recompute(&doc);
+    let (_, done) = join(&mut eng, &doc, edge_at(&sc, a, [40.0, 15.0, 2.0]), edge_at(&sc, b, [50.0, 15.0, 20.0]), "").unwrap();
+    let want = 30.0 * (2.0 * (45.0 + 53.0) + PI / 4.0 * (49.0 - 25.0));
+    assert!((solid(&done, a).volume - want).abs() < 1e-6 * want);
+}

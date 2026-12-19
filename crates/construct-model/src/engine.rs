@@ -200,6 +200,16 @@ pub struct Engine {
 
 type FResult<T> = Result<T, String>;
 
+/// The end of a flat sheet: see `Engine::sheet_end`.
+struct SheetEnd {
+    body: BodyState,
+    t: f64,
+    from: DVec3,
+    to: DVec3,
+    out: DVec3,
+    n: DVec3,
+}
+
 /// Whether a round face looks away from its axis.
 fn outward(fi: &construct_geom::FaceInfo) -> bool {
     fi.axis.is_some_and(|(o, d, _)| {
@@ -1396,6 +1406,141 @@ impl Engine {
             status.warnings.push("the rip cuts the sheet into separate pieces, which stay one body".into());
         }
         st.bodies.insert(id, b);
+        Ok(())
+    }
+
+    /// The end of a flat sheet at an edge: the sheet's body and thickness, the edge's ends, the
+    /// way the sheet points there and its normal, and the middle of its thickness.
+    fn sheet_end(&mut self, st: &State, e: &EdgeRef, status: &mut FeatureStatus) -> FResult<SheetEnd> {
+        use construct_geom::SurfaceKind::Plane;
+        let h = self.edge(st, e, status)?;
+        let b = st.bodies.get(&e.body).ok_or_else(|| format!("body {} is not available", e.body))?.clone();
+        let t = self.sheet_thickness(b.h)?;
+        let i = self.kernel.edge_info(h).map_err(ke)?;
+        if i.kind != construct_geom::CurveKind::Line {
+            return Err("sheets are joined at straight edges".into());
+        }
+        let mut side = None;
+        let mut end = None;
+        for f in self.kernel.edge_faces(b.h, h).map_err(ke)? {
+            let fi = self.kernel.face_info(f).map_err(ke)?;
+            if fi.kind != Plane {
+                continue;
+            }
+            if side.is_none() && self.wall(b.h, &fi).is_ok_and(|w| (w - t).abs() < 1e-6 * t.max(1.0)) {
+                side = Some(fi.normal.normalize());
+            } else {
+                end = Some(fi.normal.normalize());
+            }
+        }
+        let (Some(n), Some(out)) = (side, end) else {
+            return Err("pick the edge at the end of a flat sheet, between one of its sides and its end".into());
+        };
+        if n.dot(out).abs() > 1e-9 {
+            return Err("the end of the sheet must be square to its sides".into());
+        }
+        Ok(SheetEnd { body: b, t, from: i.start, to: i.end, out, n })
+    }
+
+    /// Joins two flat sheets by a bend round the line where their middle planes meet.
+    fn join_by_bend(&mut self, st: &mut State, fid: FeatureId, a: &EdgeRef, b: &EdgeRef, r: f64, status: &mut FeatureStatus) -> FResult<()> {
+        if a.name.is_empty() || b.name.is_empty() {
+            return Err("pick an end edge of each sheet".into());
+        }
+        if a.body == b.body {
+            return Err("pick the edges on two different bodies".into());
+        }
+        if r < 0.0 {
+            return Err("the bend radius must not be negative".into());
+        }
+        let (ea, eb) = (self.sheet_end(st, a, status)?, self.sheet_end(st, b, status)?);
+        let t = ea.t;
+        if (t - eb.t).abs() > 1e-6 * t.max(1.0) {
+            return Err(format!("the sheets differ in thickness: {t:.3} and {:.3} mm", eb.t));
+        }
+        if ea.n.cross(eb.n).length() < 1e-6 {
+            return Err("the sheets are parallel, so their planes never meet in a line".into());
+        }
+        let u = (ea.to - ea.from).normalize();
+        if u.cross((eb.to - eb.from).normalize()).length() > 1e-6 || eb.n.dot(u).abs() > 1e-6 {
+            return Err("both edges must run along the line where the two sheets meet".into());
+        }
+        // across u: the middle lines of the two sheets, pointing at each other
+        let (ma, mb) = (ea.from - ea.n * (t / 2.0), eb.from - eb.n * (t / 2.0));
+        let (da, db) = (ea.out, eb.out);
+        // how far each goes on until they cross (below zero: cut back)
+        let (sa, sb) = ((mb - ma).dot(eb.n) / da.dot(eb.n), (ma - mb).dot(ea.n) / db.dot(ea.n));
+        let cross = ma + da * sa;
+        let turn = (-da.dot(db)).clamp(-1.0, 1.0).acos();
+        let mid = r + t / 2.0;
+        let back = mid * (turn / 2.0).tan();
+        let c = cross - (da + db).normalize() * (mid / (turn / 2.0).cos());
+        // along u: each sheet's end, and where both are
+        let along = |e: &SheetEnd| {
+            let (p, q) = ((e.from - ea.from).dot(u), (e.to - ea.from).dot(u));
+            (p.min(q), p.max(q))
+        };
+        let (wa, wb) = (along(&ea), along(&eb));
+        let (lo, hi) = (wa.0.max(wb.0), wa.1.min(wb.1));
+        if hi - lo < 1e-6 {
+            return Err("the two ends do not lie opposite each other anywhere".into());
+        }
+        let volume = |k: &dyn KernelSession, h: BodyH| k.mass(h).map(|m| m.volume).map_err(ke);
+        let mut want = 0.0;
+        let mut sheets = Vec::new();
+        for (e, s, w) in [(ea, sa - back, wa), (eb, sb - back, wb)] {
+            let was = volume(self.kernel.as_ref(), e.body.h)?;
+            // its end's corner: the low end along u, on the side across from the edge
+            let p = e.from - u * ((e.from - ma).dot(u) - w.0) - e.n * t;
+            let change = (w.1 - w.0) * t * s;
+            let mut body = e.body;
+            if s.abs() > 1e-9 {
+                // x outwards, y along u
+                let (x0, dx) = if s > 0.0 { (0.0, s) } else { (s, -s) };
+                let up = e.out.cross(u).dot(e.n) > 0.0;
+                let origin = p + e.out * x0 + if up { DVec3::ZERO } else { e.n * t };
+                let piece = self.kernel.primitive(&Primitive::Box { dx, dy: w.1 - w.0, dz: t }, &Frame3 { origin, x: e.out, y: u }).map_err(ke)?;
+                let op = if s > 0.0 { BoolOp::Union } else { BoolOp::Subtract };
+                body = self.joined(fid, body, piece, op).map_err(|m| if s < 0.0 { "a sheet is too short: the bend would take all of it".to_string() } else { m })?;
+                let now = volume(self.kernel.as_ref(), body.h)?;
+                if (now - was - change).abs() > 1e-6 * was {
+                    return Err(if s > 0.0 { "a sheet runs into something on its way to the bend".into() } else { "a sheet has holes or notches, or ends, where the bend would cut it back".to_string() });
+                }
+            }
+            want += was + change;
+            sheets.push(body);
+        }
+        // the bend, from the end of the first sheet to the end of the second
+        let arm = |d: DVec3| (cross - d * back - c).normalize();
+        let (xa, xb) = (arm(da), arm(db));
+        let axis = xa.cross(xb).normalize();
+        let wide = hi - lo;
+        let end = PRegion {
+            outer: vec![
+                PSeg::Line { a: DVec2::new(0.0, r), b: DVec2::new(wide, r), tag: 1 },
+                PSeg::Line { a: DVec2::new(wide, r), b: DVec2::new(wide, r + t), tag: 2 },
+                PSeg::Line { a: DVec2::new(wide, r + t), b: DVec2::new(0.0, r + t), tag: 3 },
+                PSeg::Line { a: DVec2::new(0.0, r + t), b: DVec2::new(0.0, r), tag: 4 },
+            ],
+            holes: vec![],
+        };
+        let at = c + u * lo;
+        let bend = self.kernel.revolve(&Frame3 { origin: at, x: u, y: xa }, &[end], at, axis, turn).map_err(ke)?;
+        want += volume(self.kernel.as_ref(), bend.body)?;
+        let [first, second]: [BodyState; 2] = sheets.try_into().map_err(|_| "two sheets are needed")?;
+        let out = self.joined(fid, first, bend, BoolOp::Union)?;
+        let both = self.kernel.boolean(out.h, second.h, BoolOp::Union).map_err(ke)?;
+        let names = self.name(fid, &both, vec![&out.names, &second.names])?;
+        let done = self.kernel.unify(both.body).map_err(ke)?;
+        let names = self.name(fid, &done, vec![&names])?;
+        if (volume(self.kernel.as_ref(), done.body)? - want).abs() > 1e-6 * want || self.kernel.solids(done.body).map_err(ke)?.len() != 1 {
+            return Err("the sheets run into each other, or do not meet, at this bend: change the radius or move one".into());
+        }
+        if self.kernel.check(done.body).is_ok_and(|p| !p.is_empty()) {
+            return Err("the bend does not join the sheets cleanly: change its radius".into());
+        }
+        st.bodies.remove(&b.body);
+        st.bodies.insert(a.body, BodyState { h: done.body, names });
         Ok(())
     }
 
@@ -3354,6 +3499,10 @@ impl Engine {
                     return Err("the flange does not join the sheet cleanly: change its size or set it in from the ends".into());
                 }
                 st.bodies.insert(edge.body, BodyState { h: out.body, names });
+            }
+            FeatureKind::JoinByBend { a, b, bend_radius } => {
+                let r = Self::len(ev, bend_radius)?;
+                self.join_by_bend(st, fid, a, b, r, status)?;
             }
             FeatureKind::Rip { along, gap, side } => self.rip(st, ev, fid, along, gap, *side, status)?,
             FeatureKind::Bend { face, sketch, line, angle, bend_radius, k_factor, flip } => {
