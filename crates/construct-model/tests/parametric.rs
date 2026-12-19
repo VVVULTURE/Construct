@@ -87,8 +87,7 @@ fn plate(doc: &mut Document, h: &mut History) -> (FeatureId, FeatureId) {
                     profiles: vec![],
                     extent: Extent::Distance("t".into()),
                     op: BodyOp::NewBody,
-                    targets: vec![], taper: String::new(), faces: vec![],
-                },
+                    targets: vec![], taper: String::new(), faces: vec![], wall: None },
                 index: None,
             },
         )
@@ -383,8 +382,7 @@ fn sketch_on_face_revolve_pattern_mirror() {
                     profiles: vec![],
                     extent: Extent::Distance("4".into()),
                     op: BodyOp::Join,
-                    targets: vec![body], taper: String::new(), faces: vec![],
-                },
+                    targets: vec![body], taper: String::new(), faces: vec![], wall: None },
                 index: None,
             },
         )
@@ -574,8 +572,7 @@ fn errors_are_reported_not_fatal() {
                 profiles: vec![],
                 extent: Extent::Distance("1".into()),
                 op: BodyOp::NewBody,
-                targets: vec![], taper: String::new(), faces: vec![],
-            },
+                targets: vec![], taper: String::new(), faces: vec![], wall: None },
             index: None,
         },
     );
@@ -772,8 +769,7 @@ fn chamfer_combine_move_circular_pattern_extents_and_planes() {
             profiles: vec![],
             extent: Extent::Symmetric("6".into()),
             op: BodyOp::NewBody,
-            targets: vec![], taper: String::new(), faces: vec![],
-        },
+            targets: vec![], taper: String::new(), faces: vec![], wall: None },
     );
     let two = add(
         &mut doc,
@@ -783,8 +779,7 @@ fn chamfer_combine_move_circular_pattern_extents_and_planes() {
             profiles: vec![],
             extent: Extent::TwoSides("3".into(), "1".into()),
             op: BodyOp::NewBody,
-            targets: vec![], taper: String::new(), faces: vec![],
-        },
+            targets: vec![], taper: String::new(), faces: vec![], wall: None },
     );
     let s = eng.recompute(&doc);
     assert_eq!(s.errors(), 0, "{:?}", s.status);
@@ -873,7 +868,7 @@ fn taper_draft_presspull_deleteface_split_scale() {
     let mut s = Sketch2d::default();
     s.add_rectangle([-10.0, -10.0], [10.0, 10.0]);
     let sk = sketch_on(&mut doc, &mut h, PlaneRef::Origin(OriginPlane::XY), s);
-    let ex = add(&mut doc, &mut h, FeatureKind::Extrude { sketch: sk, profiles: vec![], extent: Extent::Distance("10".into()), op: BodyOp::NewBody, targets: vec![], taper: "5 deg".into(), faces: vec![] });
+    let ex = add(&mut doc, &mut h, FeatureKind::Extrude { sketch: sk, profiles: vec![], extent: Extent::Distance("10".into()), op: BodyOp::NewBody, targets: vec![], taper: "5 deg".into(), faces: vec![], wall: None });
     let mut eng = engine();
     let sc = eng.recompute(&doc);
     assert_eq!(sc.errors(), 0, "{:?}", sc.status);
@@ -1077,8 +1072,7 @@ fn extrude_up_to_a_face() {
         extent: Extent::ToFace { face: FaceRef { body: BodyId(slab, 0), name: format!("{slab}:-z"), hint: None }, reverse: false },
         op: BodyOp::NewBody,
         targets: vec![],
-        taper: String::new(), faces: vec![],
-    });
+        taper: String::new(), faces: vec![], wall: None });
     let mut eng = engine();
     let sc = eng.recompute(&doc);
     assert_eq!(sc.errors(), 0, "{:?}", sc.status);
@@ -1231,7 +1225,7 @@ fn projected_face_outline_is_associative() {
         &mut h,
         FeatureKind::Sketch { plane: PlaneRef::Construction(up), sketch: Sketch2d::default(), projected: vec![ProjectRef::Face(FaceRef { body, name: format!("{b}:+z"), hint: None })] },
     );
-    let e = add(&mut doc, &mut h, FeatureKind::Extrude { sketch: sk, profiles: vec![], extent: Extent::Distance("5".into()), op: BodyOp::NewBody, targets: vec![], taper: String::new(), faces: vec![] });
+    let e = add(&mut doc, &mut h, FeatureKind::Extrude { sketch: sk, profiles: vec![], extent: Extent::Distance("5".into()), op: BodyOp::NewBody, targets: vec![], taper: String::new(), faces: vec![], wall: None });
     let mut eng = engine();
     let sc = eng.recompute(&doc);
     assert_eq!(sc.errors(), 0, "{:?}", sc.status);
@@ -2145,6 +2139,163 @@ fn configurations_switch_parameters_and_suppression() {
     assert_eq!(back.configurations, doc.configurations);
 }
 
+/// Thin walls along outlines, round holes, along arcs and along open lines.
+#[test]
+fn thin_extrude_makes_walls_of_the_right_size() {
+    let build = |s: Sketch2d| {
+        let (mut doc, mut h) = (Document::new("walls"), History::new());
+        h.apply(&mut doc, &Command::SetParam { name: "t".into(), expr: "2 mm".into(), comment: String::new() }).unwrap();
+        let sk = sketch_on(&mut doc, &mut h, PlaneRef::Origin(OriginPlane::XY), s);
+        let ex = FeatureKind::Extrude {
+            sketch: sk,
+            profiles: vec![],
+            extent: Extent::Distance("10".into()),
+            op: BodyOp::NewBody,
+            targets: vec![],
+            taper: String::new(),
+            faces: vec![],
+            wall: Some(Wall { thickness: "t".into(), side: WallSide::Inside }),
+        };
+        let ex = add(&mut doc, &mut h, ex);
+        (doc, h, ex)
+    };
+    let mut e = engine();
+    let mut run = |doc: &Document, ex: FeatureId| -> Result<f64, String> {
+        let s = e.recompute(doc);
+        if s.errors() > 0 {
+            return Err(format!("{:?}", s.status));
+        }
+        let b = s.body(BodyId(ex, 0)).unwrap();
+        assert!(b.problems.is_empty(), "{:?}", b.problems);
+        Ok(solid(&s, b.id).volume)
+    };
+    let with = |doc: &Document, ex: FeatureId, t: &str, at: WallSide, lean: &str| {
+        let mut d = doc.clone();
+        let f = d.features.iter_mut().find(|f| f.id == ex).unwrap();
+        let FeatureKind::Extrude { wall, taper, .. } = &mut f.kind else { panic!() };
+        *wall = Some(Wall { thickness: t.into(), side: at });
+        *taper = lean.into();
+        d
+    };
+    use WallSide::{Centre, Inside, Outside};
+    let near = |v: Result<f64, String>, want: f64| {
+        let v = v.unwrap();
+        assert!((v - want).abs() < 1e-6, "{v} is not {want}");
+    };
+    let chain = |pts: &[[f64; 2]]| {
+        let mut s = Sketch2d::default();
+        let ids: Vec<u32> = pts.iter().map(|p| s.add_point(p[0], p[1])).collect();
+        ids.windows(2).for_each(|w| {
+            s.add_line(w[0], w[1]);
+        });
+        s
+    };
+
+    // a 40 square with a 10 hole: one wall along the outline and one round the hole
+    let mut s = Sketch2d::default();
+    s.add_rectangle([0.0, 0.0], [40.0, 40.0]);
+    s.add_circle([20.0, 20.0], 5.0);
+    let (doc, mut h, ex) = build(s);
+    near(run(&doc, ex), 10.0 * (1600.0 - 36.0 * 36.0 + PI * (49.0 - 25.0)));
+    near(run(&with(&doc, ex, "t", Outside, ""), ex), 10.0 * (44.0 * 44.0 - 1600.0 + PI * (25.0 - 9.0)));
+    near(run(&with(&doc, ex, "t", Centre, ""), ex), 10.0 * (42.0 * 42.0 - 38.0 * 38.0 + PI * (36.0 - 16.0)));
+    for (t, at, why) in [("20", Inside, "vanish"), ("5", Outside, "vanish"), ("0", Inside, "positive"), ("-1", Inside, "positive")] {
+        let r = run(&with(&doc, ex, t, at, ""), ex);
+        assert!(r.as_ref().is_err_and(|m| m.contains(why)), "{t} {at:?}: {r:?}");
+    }
+    // a fillet on an outer corner stays on it when the wall changes side and thickness
+    let edge = {
+        let s = engine().recompute(&doc);
+        let b = s.body(BodyId(ex, 0)).unwrap();
+        let i = b.mesh.edges.iter().position(|(_, p)| p.iter().all(|q| q[0].abs() < 1e-6 && q[1].abs() < 1e-6)).unwrap();
+        EdgeRef { body: b.id, name: b.edge_names[i].clone(), hint: None }
+    };
+    let mut round = doc.clone();
+    add(&mut round, &mut h, FeatureKind::Fillet { edges: vec![edge], radius: "1".into(), radius_end: String::new() });
+    let off = (1.0 - PI / 4.0) * 10.0;
+    near(run(&round, ex), 10.0 * (1600.0 - 36.0 * 36.0 + PI * 24.0) - off);
+    near(run(&with(&round, ex, "3", Centre, ""), ex), 10.0 * (43.0 * 43.0 - 37.0 * 37.0 + PI * (6.5 * 6.5 - 3.5 * 3.5)) - off);
+    // the thickness follows its parameter through a rename
+    let mut named = doc.clone();
+    h.apply(&mut named, &Command::RenameParam { from: "t".into(), to: "skin".into() }).unwrap();
+    h.apply(&mut named, &Command::SetParam { name: "skin".into(), expr: "1 mm".into(), comment: String::new() }).unwrap();
+    near(run(&named, ex), 10.0 * (1600.0 - 38.0 * 38.0 + PI * (36.0 - 25.0)));
+    let back: Document = serde_json::from_str(&serde_json::to_string(&named).unwrap()).unwrap();
+    assert_eq!(back, named);
+
+    // leaning sides: both faces of the wall lean into it
+    let mut s = Sketch2d::default();
+    s.add_rectangle([0.0, 0.0], [40.0, 40.0]);
+    let (doc, _, ex) = build(s);
+    let k = 20.0 * 5f64.to_radians().tan();
+    let cone = |a: f64, b: f64| 10.0 / 3.0 * (a * a + b * b + a * b);
+    near(run(&with(&doc, ex, "4", Inside, "5 deg"), ex), cone(40.0, 40.0 - k) - cone(32.0, 32.0 + k));
+    let r = run(&with(&doc, ex, "4", Inside, "30 deg"), ex);
+    assert!(r.as_ref().is_err_and(|m| m.contains("run into each other")), "the sides meet below the top: {r:?}");
+    // as they do in a plain profile with a hole
+    let mut ring = Sketch2d::default();
+    ring.add_rectangle([0.0, 0.0], [40.0, 40.0]);
+    ring.add_rectangle([4.0, 4.0], [36.0, 36.0]);
+    let (mut plain, _, at) = build(ring);
+    for (lean, fits) in [("5 deg", true), ("30 deg", false)] {
+        let f = plain.features.iter_mut().find(|f| f.id == at).unwrap();
+        let FeatureKind::Extrude { wall, taper, .. } = &mut f.kind else { panic!() };
+        (*wall, *taper) = (None, lean.into());
+        assert_eq!(run(&plain, at).is_ok(), fits, "{lean}");
+    }
+
+    // arcs: a half disc, whose corners the wall meets on an arc and a line
+    let mut s = Sketch2d::default();
+    let arc = s.add_arc([0.0, 0.0], 10.0, 0.0, PI);
+    let (a, b) = s.curve(arc).unwrap().geom.ends().unwrap();
+    s.add_line(b, a);
+    let (doc, _, ex) = build(s);
+    let cut = 64.0 * 0.25f64.acos() - 2.0 * 60f64.sqrt();
+    near(run(&doc, ex), 10.0 * (50.0 * PI - cut));
+
+    // an open L: the sharp corner belongs to the outside
+    let (doc, _, ex) = build(chain(&[[0.0, 0.0], [30.0, 0.0], [30.0, 20.0]]));
+    near(run(&doc, ex), 960.0);
+    near(run(&with(&doc, ex, "t", Outside, ""), ex), 1040.0);
+    near(run(&with(&doc, ex, "t", Centre, ""), ex), 1000.0);
+    // a U 6 wide, whose legs a 6 wall would just touch
+    let (doc, _, ex) = build(chain(&[[0.0, 0.0], [0.0, 20.0], [6.0, 20.0], [6.0, 0.0]]));
+    near(run(&with(&doc, ex, "5", Centre, ""), ex), 2300.0);
+    for t in ["6", "7"] {
+        let r = run(&with(&doc, ex, t, Centre, ""), ex);
+        assert!(r.as_ref().is_err_and(|m| m.contains("too thick")), "{t}: {r:?}");
+    }
+    // legs that lie over each other with their ends and their shoulders level
+    let (doc, _, ex) = build(chain(&[[0.0, 0.0], [0.0, 20.0], [-20.0, 20.0], [-20.0, -20.0], [26.0, -20.0], [26.0, 20.0], [6.0, 20.0], [6.0, 0.0]]));
+    near(run(&with(&doc, ex, "4", Centre, ""), ex), 40.0 * (20.0 + 20.0 + 40.0 + 46.0 + 40.0 + 20.0 + 20.0));
+    let r = run(&with(&doc, ex, "8", Centre, ""), ex);
+    assert!(r.as_ref().is_err_and(|m| m.contains("too thick")), "{r:?}");
+    // two lines that cross make one body
+    let mut s = chain(&[[-10.0, 0.0], [10.0, 0.0]]);
+    let (p, q) = (s.add_point(0.0, -10.0), s.add_point(0.0, 10.0));
+    s.add_line(p, q);
+    let (doc, _, ex) = build(s);
+    near(run(&with(&doc, ex, "t", Centre, ""), ex), 760.0);
+
+    // on a face of a body, up to another face
+    let (mut doc, mut h) = (Document::new("face"), History::new());
+    let base = add(&mut doc, &mut h, bx("40", "40", "5", ["0", "0", "0"]));
+    let lid = add(&mut doc, &mut h, bx("40", "40", "5", ["0", "0", "25"]));
+    let face = |b: FeatureId, n: &str| FaceRef { body: BodyId(b, 0), name: format!("{b}:{n}"), hint: None };
+    let kind = FeatureKind::Extrude {
+        sketch: FeatureId(0),
+        profiles: vec![],
+        extent: Extent::ToFace { face: face(lid, "-z"), reverse: false },
+        op: BodyOp::Join,
+        targets: vec![BodyId(base, 0)],
+        taper: String::new(),
+        faces: vec![face(base, "+z")],
+        wall: Some(Wall { thickness: "2".into(), side: Inside }),
+    };
+    add(&mut doc, &mut h, kind);
+    near(run(&doc, base), 8000.0 + 304.0 * 20.0);
+}
+
 /// A configuration brings back materials and appearances, and that there were none.
 #[test]
 fn configurations_keep_materials_and_appearances() {
@@ -2591,8 +2742,7 @@ fn spline_and_ellipse_profiles_extrude_exactly() {
                     extent: Extent::Distance("10".into()),
                     op: BodyOp::NewBody,
                     targets: vec![],
-                    taper: String::new(), faces: vec![],
-                },
+                    taper: String::new(), faces: vec![], wall: None },
                 index: None,
             },
         )
@@ -3159,7 +3309,7 @@ fn extrude_and_revolve_faces() {
     let far = BodyId(add(&mut doc, &mut h, bx("5", "5", "5", ["100", "0", "0"])), 0);
     let top_area = 600.0 - PI * 25.0;
     let face = |n: &str| FaceRef { body: ba, name: format!("{a}:{n}"), hint: None };
-    let ex = |d: &str, op: BodyOp, faces: Vec<FaceRef>| FeatureKind::Extrude { sketch: FeatureId(0), profiles: vec![], extent: Extent::Distance(d.into()), op, targets: vec![], taper: String::new(), faces };
+    let ex = |d: &str, op: BodyOp, faces: Vec<FaceRef>| FeatureKind::Extrude { sketch: FeatureId(0), profiles: vec![], extent: Extent::Distance(d.into()), op, targets: vec![], taper: String::new(), faces, wall: None };
     let f = add(&mut doc, &mut h, ex("4", BodyOp::Join, vec![face("+z")]));
     let sc = eng.recompute(&doc);
     assert_eq!(sc.errors(), 0, "{:?}", sc.status);

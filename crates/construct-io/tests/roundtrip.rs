@@ -520,7 +520,7 @@ fn a_slanted_face_is_seen_square_on() {
         s.add_line(p[i], p[(i + 1) % 3]);
     }
     let sk = add(FeatureKind::Sketch { plane: PlaneRef::Origin(OriginPlane::XY), sketch: s, projected: vec![] });
-    add(FeatureKind::Extrude { sketch: sk, profiles: vec![], extent: Extent::Distance("10".into()), op: BodyOp::NewBody, targets: vec![], taper: String::new(), faces: vec![] });
+    add(FeatureKind::Extrude { sketch: sk, profiles: vec![], extent: Extent::Distance("10".into()), op: BodyOp::NewBody, targets: vec![], taper: String::new(), faces: vec![], wall: None });
     let mut e = engine();
     let scene = e.recompute(&doc);
     assert_eq!(scene.errors(), 0, "{:?}", scene.status);
@@ -1232,7 +1232,7 @@ fn mesh_face_groups_and_sections() {
     // the section at mid height is one circle, and extrudes to an exact cylinder
     let section = |offset: &str| FeatureKind::Sketch { plane: PlaneRef::Origin(OriginPlane::XY), sketch: Default::default(), projected: vec![ProjectRef::MeshSection { body, offset: offset.into(), tolerance: "0.01".into() }] };
     let sk = add(&mut doc, &mut h, section("5"));
-    let ex = add(&mut doc, &mut h, FeatureKind::Extrude { sketch: sk, profiles: vec![], extent: Extent::Distance("10".into()), op: BodyOp::NewBody, targets: vec![], taper: String::new(), faces: vec![] });
+    let ex = add(&mut doc, &mut h, FeatureKind::Extrude { sketch: sk, profiles: vec![], extent: Extent::Distance("10".into()), op: BodyOp::NewBody, targets: vec![], taper: String::new(), faces: vec![], wall: None });
     let s = e.recompute(&doc);
     assert_eq!(s.errors(), 0, "{:?}", s.status);
     let engine::SceneBodyKind::Solid { mass: Some(m), .. } = &s.body(BodyId(ex, 0)).unwrap().kind else { panic!() };

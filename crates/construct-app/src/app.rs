@@ -1082,7 +1082,7 @@ impl App {
                 let sketch = if faces.is_empty() { self.sel_sketch().or_else(|| self.fresh_sketch()).unwrap_or(FeatureId(0)) } else { FeatureId(0) };
                 let op = if faces.is_empty() { BodyOp::NewBody } else { BodyOp::Join };
                 let kind = if t == "extrude" {
-                    FeatureKind::Extrude { sketch, profiles: vec![], extent: Extent::Distance("10 mm".into()), op, targets: vec![], taper: String::new(), faces }
+                    FeatureKind::Extrude { sketch, profiles: vec![], extent: Extent::Distance("10 mm".into()), op, targets: vec![], taper: String::new(), faces, wall: None }
                 } else {
                     FeatureKind::Revolve { sketch, profiles: vec![], axis: AxisRef::Origin(OriginAxis::Z), angle: "360 deg".into(), op, targets: vec![], faces }
                 };
@@ -3304,7 +3304,7 @@ impl App {
     /// Fusion-style distance arrow for an Extrude dialog: drag its head to set the distance.
     fn extrude_handle(&mut self, ui: &mut egui::Ui, painter: &egui::Painter, rect: egui::Rect, size: DVec2) {
         let Some(d) = &self.dialog else { return };
-        let FeatureKind::Extrude { sketch, profiles, extent, faces, .. } = &d.kind else { return };
+        let FeatureKind::Extrude { sketch, profiles, extent, faces, wall, .. } = &d.kind else { return };
         let (expr, sym) = match extent {
             Extent::Distance(e) => (e.clone(), false),
             Extent::Symmetric(e) => (e.clone(), true),
@@ -3320,6 +3320,12 @@ impl App {
                 cx += rg.centroid[0] * rg.area;
                 cy += rg.centroid[1] * rg.area;
                 a += rg.area;
+            }
+            if a <= 0.0 && wall.is_some() {
+                // open lines: amid their ends
+                for p in ss.sketch.curves.iter().filter(|c| !c.construction).filter_map(|c| c.geom.ends()).flat_map(|(p, q)| [p, q]).filter_map(|p| ss.sketch.pos(p)) {
+                    (cx, cy, a) = (cx + p[0], cy + p[1], a + 1.0);
+                }
             }
             if a <= 0.0 {
                 return;
@@ -4196,7 +4202,7 @@ impl App {
                         profiles,
                         extent,
                         op,
-                        targets, taper, faces,
+                        targets, taper, faces, wall,
                     } => {
                         changed |= profile_ui(ui, sketch, profiles, faces, &sketches, &mut d);
                         let mut mode = match extent {
@@ -4257,6 +4263,28 @@ impl App {
                         }
                         changed |= op_combo(ui, op);
                         changed |= expr_field(ui, "Taper angle", taper, sc, Dim::ANGLE);
+                        let mut thin = wall.is_some();
+                        let r = ui.checkbox(&mut thin, "Thin wall").on_hover_text("make a wall along the profile instead of filling it; works along open lines too");
+                        split_marks.push(("wall".into(), r.rect));
+                        if r.changed() {
+                            *wall = thin.then(|| construct_model::Wall { thickness: "2 mm".into(), side: Default::default() });
+                            changed = true;
+                        }
+                        if let Some(w) = wall {
+                            use construct_model::WallSide as Side;
+                            changed |= expr_field(ui, "Wall thickness", &mut w.thickness, sc, Dim::LENGTH);
+                            ui.horizontal(|ui| {
+                                for (v, t, tip) in [
+                                    (Side::Inside, "Inside", "in the profile's material; on open lines, the left of their direction"),
+                                    (Side::Outside, "Outside", "outside the profile's material; on open lines, the right of their direction"),
+                                    (Side::Centre, "Centre", "half on either side"),
+                                ] {
+                                    let r = ui.selectable_value(&mut w.side, v, t).on_hover_text(tip);
+                                    split_marks.push((format!("wall-{v:?}"), r.rect));
+                                    changed |= r.changed();
+                                }
+                            });
+                        }
                         if *op != BodyOp::NewBody {
                             field_btn(
                                 ui,

@@ -717,7 +717,10 @@ fn for_each_expr_mut(kind: &mut FeatureKind, f: &mut dyn FnMut(&mut String)) {
             }
             origin.iter_mut().for_each(&mut *f);
         }
-        FeatureKind::Extrude { extent, taper, .. } => {
+        FeatureKind::Extrude { extent, taper, wall, .. } => {
+            if let Some(w) = wall {
+                f(&mut w.thickness);
+            }
             match extent {
                 Extent::Distance(d) | Extent::Symmetric(d) => f(d),
                 Extent::TwoSides(a, b) => {

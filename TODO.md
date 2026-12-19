@@ -73,7 +73,7 @@ FEATURE_STATUS honest; work at low priority (the user may be gaming).
   - [x] custom properties on bodies, as undoable commands, in the app, CLI and parts list
         (its version merged identical parts with different properties and kept one set)
   - [ ] thread data on holes (checked against the thread tables, in the app and on drawings)
-  - [ ] thin extrude (its version filled in holes, ignored the taper and left faces without names)
+  - [x] thin extrude (its version filled in holes, ignored the taper and left faces without names)
   - Not used: nested components (crash when two name each other), face patterns (copies float off
     curved faces), Heal (Stitch does it already), Align Edge/Point and drawing tolerances (done here, in
     the app and tested), its status changes and reports.

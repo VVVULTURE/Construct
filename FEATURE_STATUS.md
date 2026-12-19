@@ -65,7 +65,7 @@ Last updated 2026-12-19, Construct 0.1.0.
 
 | ID | Feature | Research stage | Priority | Status | Notes |
 |---|---|---|---|---|---|
-| SO-01 | Extrude | 2 | Critical | **Tested** | One side, symmetric, two sides, to a face (parametric: follows the target); new/join/cut/intersect; taper angle (tested); flat faces as profiles without a sketch (`extrude_and_revolve_faces`). No thin extrude. |
+| SO-01 | Extrude | 2 | Critical | **Tested** | One side, symmetric, two sides, to a face (parametric: follows the target); new/join/cut/intersect; taper angle (tested); flat faces as profiles without a sketch (`extrude_and_revolve_faces`). Thin walls along profiles, their holes and faces, or along open lines: inside, outside or centred, with taper and to a face (`thin_extrude_makes_walls_of_the_right_size`). Walls follow lines, arcs and circles, not splines or ellipses. |
 | SO-02 | Revolve | 2 | Critical | **Tested** | Revolve about origin axes, sketch lines or edges; ring volume matches analytic; flat faces as profiles (tested). |
 | SO-03 | Sweep | 2 | Essential | **Tested** | Profile along a chain of sketch lines/arcs (ogeom pipe shell); volume matches Pappus within 1e-4 (`loft_sweep_coil_thread_features`). No guide rails, twist or scaling. |
 | SO-04 | Loft | 3 | Essential | **Tested** | Ruled or smooth loft through 2+ single-profile sketches; ruled frustum volume exact. Outer loops only; no rails or centreline. |

@@ -13,6 +13,8 @@ Every push to `main` publishes a GitHub Release, versioned `<crate version>.<bui
 * Loft (ruled or smooth), Sweep along a chain of sketch lines and arcs, Coil, and modelled metric Thread.
 * Each of these has a toolbar button and an edit dialog, and tests that check exact volumes.
 
+* Extrude can make a thin wall along a profile instead of filling it, and along open lines.
+* Fixed: a tapered extrude whose sides met below the end gave a broken solid; it now says so.
 * Configurations also keep the materials and appearances of bodies.
 * Properties on bodies, such as a vendor or a cost: in the panel of a selected body, or with `construct property`. They become columns in the CSV parts list, and identical parts with different properties are listed apart.
 * Sheet metal rules: Sheet Metal → Rule sets the thickness, bend radius and K-factor for the design. Fields left blank in Flange, Edge Flange, Bend and Unfold follow it; save your own rules for other designs.

@@ -1405,7 +1405,7 @@ impl Engine {
             v
         };
         if chosen.is_empty() {
-            return Err("the sketch has no closed profile".into());
+            return Err("the sketch has no closed profile (Extrude can make a thin wall along open lines)".into());
         }
         Ok((s.frame, chosen.iter().map(|r| to_pregion(r)).collect()))
     }
@@ -1704,8 +1704,38 @@ impl Engine {
                 let names = self.name(fid, &out, vec![])?;
                 self.apply_op(st, fid, *op, out, names, targets, status)?;
             }
-            FeatureKind::Extrude { sketch, profiles, extent, op, targets, taper, faces } => {
-                let sets = self.profile_sets(st, *sketch, profiles, faces, status)?;
+            FeatureKind::Extrude { sketch, profiles, extent, op, targets, taper, faces, wall } => {
+                let sets = match wall {
+                    None => self.profile_sets(st, *sketch, profiles, faces, status)?,
+                    Some(w) => {
+                        let t = Self::len(ev, &w.thickness)?;
+                        if t < 1e-6 {
+                            return Err("the wall thickness must be positive".into());
+                        }
+                        let open = st.sketches.get(sketch).filter(|s| faces.is_empty() && profiles.is_empty() && s.regions.is_empty());
+                        if let Some(sk) = open {
+                            let mut walls = Vec::new();
+                            for g in connected_curves(&sk.sketch, &all_if_empty(&sk.sketch, &[])) {
+                                let chain: Vec<PSeg> = sk.sketch.chain(&g)?.iter().map(to_pseg).collect();
+                                walls.push(crate::wall::along_chain(&chain, t, w.side)?);
+                            }
+                            if walls.is_empty() {
+                                return Err("the sketch has no lines to make a wall along".into());
+                            }
+                            vec![(sk.frame, walls)]
+                        } else {
+                            let mut v = self.profile_sets(st, *sketch, profiles, faces, status)?;
+                            for (_, regions) in &mut v {
+                                let mut walls = Vec::new();
+                                for r in regions.iter() {
+                                    walls.extend(crate::wall::round_profile(r, t, w.side)?);
+                                }
+                                *regions = walls;
+                            }
+                            v
+                        }
+                    }
+                };
                 let targets = &face_targets(*op, targets, faces);
                 let taper = if taper.trim().is_empty() { 0.0 } else { Self::ang(ev, taper)? };
                 let span = match extent {
@@ -1717,17 +1747,27 @@ impl Engine {
                     }
                     Extent::TwoSides(a, b) => (-Self::len(ev, b)?, Self::len(ev, a)?),
                 };
+                const THICK: &str = "the wall is too thick for this profile: it would run into itself";
+                let no = |e| {
+                    let m = ke(e);
+                    if wall.is_some() && m.contains("crosses itself") { THICK.to_string() } else { m }
+                };
                 let mut tools = Vec::new();
                 for (frame, regions) in &sets {
                     tools.push(if let Extent::ToFace { face, reverse } = extent {
                         let h = self.face(st, face, status)?;
-                        self.kernel.extrude_to_faces(frame, regions, &[h], *reverse, taper).map_err(ke)?
+                        self.kernel.extrude_to_faces(frame, regions, &[h], *reverse, taper).map_err(no)?
                     } else {
                         if (span.1 - span.0).abs() < 1e-9 {
                             return Err("the extrude distance is zero".into());
                         }
-                        self.kernel.extrude_tapered(frame, regions, span.0, span.1, taper).map_err(ke)?
+                        self.kernel.extrude_tapered(frame, regions, span.0, span.1, taper).map_err(no)?
                     });
+                }
+                // leaning sides that meet below the end, or walls that lie over each other, give
+                // a solid that passes through itself
+                if (taper != 0.0 || wall.is_some()) && tools.iter().any(|t| self.kernel.check(t.body).is_ok_and(|p| !p.is_empty())) {
+                    return Err(if taper != 0.0 { "the leaning sides run into each other: use a smaller taper or a shorter distance" } else { THICK }.into());
                 }
                 for out in tools {
                     let names = self.name(fid, &out, vec![])?;

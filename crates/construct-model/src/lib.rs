@@ -17,6 +17,7 @@ pub mod material;
 pub mod measure;
 pub mod sheetmetal;
 pub mod naming;
+mod wall;
 
 use construct_geom::BoolOp;
 use construct_params::{LengthUnit, ParamTable};
@@ -586,6 +587,24 @@ pub enum PrimitiveKind {
     },
 }
 
+/// The wall of a thin extrude.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Wall {
+    pub thickness: String,
+    #[serde(default)]
+    pub side: WallSide,
+}
+
+/// Where a wall lies beside the curve it follows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum WallSide {
+    /// In the profile's material; the left of an open line.
+    #[default]
+    Inside,
+    Outside,
+    Centre,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum HoleKind {
     Simple,
@@ -790,6 +809,10 @@ pub enum FeatureKind {
         /// Flat faces used as the profiles instead of a sketch (which is then ignored).
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         faces: Vec<FaceRef>,
+        /// Makes a wall along the profiles instead of filling them, or along the open lines of
+        /// a sketch that has no closed profile.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        wall: Option<Wall>,
     },
     Revolve {
         sketch: FeatureId,
@@ -1395,7 +1418,8 @@ impl FeatureKind {
                 }
                 v.extend(origin.iter().map(|s| s.as_str()));
             }
-            FeatureKind::Extrude { extent, taper, .. } => {
+            FeatureKind::Extrude { extent, taper, wall, .. } => {
+                v.extend(wall.iter().map(|w| w.thickness.as_str()));
                 match extent {
                     Extent::Distance(d) | Extent::Symmetric(d) => v.push(d),
                     Extent::TwoSides(a, b) => v.extend([a.as_str(), b]),
