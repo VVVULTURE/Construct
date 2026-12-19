@@ -1201,6 +1201,110 @@ impl Engine {
         Ok(())
     }
 
+    /// What two bodies share; none when they do not overlap.
+    fn shared(&mut self, a: BodyH, b: BodyH) -> FResult<Option<OpOut>> {
+        match self.kernel.boolean(a, b, BoolOp::Intersect) {
+            Ok(o) => Ok(Some(o)),
+            Err(KernelError::Failed(m)) if m.contains("empty result") => Ok(None),
+            Err(e) => Err(ke(e)),
+        }
+    }
+
+    /// A landing `t` thick over each region, its top `at` above the plane. The first wall of the
+    /// body met from above is opened there and joined to it by walls round the region.
+    #[allow(clippy::too_many_arguments)]
+    fn rests(&mut self, st: &mut State, fid: FeatureId, body: BodyId, plane: Frame3, regions: &[PRegion], t: f64, side: crate::WallSide, at: f64, flip: bool) -> FResult<()> {
+        if !(t > 1e-6) {
+            return Err("the thickness must be above zero".into());
+        }
+        let mut b = st.bodies.get(&body).ok_or_else(|| format!("body {body} is not available"))?.clone();
+        let count = self.kernel.solids(b.h).map_err(ke)?.len();
+        // heights are above the sketch on the outside of the part
+        let up = if flip { -plane.z() } else { plane.z() };
+        for r in regions {
+            let walls = crate::wall::round_profile(r, t, side)?;
+            let whole = PRegion { outer: walls[0].outer.clone(), holes: walls[1..].iter().map(|w| w.holes[0].clone()).collect() };
+            let (lo, hi) = self.kernel.bounds(b.h).map_err(ke)?;
+            let heights = (0..8).map(|i| (DVec3::new([lo.x, hi.x][i & 1], [lo.y, hi.y][i >> 1 & 1], [lo.z, hi.z][i >> 2]) - plane.origin).dot(up));
+            let (under, over) = heights.fold((at - t, at), |(a, b), h| (a.min(h), b.max(h)));
+            let (under, over) = (under - 1.0, over + 1.0);
+            let column = |e: &mut Self, what: &[PRegion], a: f64, b: f64| {
+                let (a, b) = if flip { (-b, -a) } else { (a, b) };
+                e.kernel.extrude(&plane, what, a, b).map_err(ke)
+            };
+            let all = column(self, std::slice::from_ref(&whole), under, over)?;
+            let off = || "the profile must lie over a wall of the body all the way round, with no opening in it there".to_string();
+            let solid = self.shared(b.h, all.body)?.ok_or_else(off)?;
+            let solid = self.kernel.solids(solid.body).map_err(ke)?;
+            let air = self.kernel.boolean(all.body, b.h, BoolOp::Subtract).map_err(ke)?;
+            let air = self.kernel.solids(air.body).map_err(ke)?;
+            // the air above reaches the top of the column, and must not reach its foot
+            let reaches = |e: &Self, o: &OpOut, h: f64| -> FResult<bool> {
+                for f in e.kernel.faces(o.body).map_err(ke)? {
+                    let (p, n) = e.kernel.face_sample(f).map_err(ke)?;
+                    if ((p - plane.origin).dot(up) - h).abs() < 1e-6 && n.dot(up).abs() > 1.0 - 1e-9 {
+                        return Ok(true);
+                    }
+                }
+                Ok(false)
+            };
+            let mut above = Vec::new();
+            for (i, o) in air.iter().enumerate() {
+                if reaches(self, o, over)? {
+                    above.push(i);
+                }
+            }
+            let [above] = above[..] else { return Err(off()) };
+            if reaches(self, &air[above], under)? {
+                return Err(off());
+            }
+            let touches = |e: &Self, a: &OpOut, b: &OpOut| Ok::<_, String>(e.kernel.distance(a.body, b.body).map_err(ke)?.0 < 1e-6);
+            let mut first = Vec::new();
+            for s in &solid {
+                if touches(self, s, &air[above])? {
+                    first.push(s);
+                }
+            }
+            let [wall] = first[..] else { return Err(off()) };
+
+            let mut add = vec![column(self, std::slice::from_ref(&whole), at - t, at)?];
+            let mut below = Vec::new();
+            for (i, o) in air.iter().enumerate() {
+                if i != above && touches(self, o, wall)? {
+                    below.push(o.body);
+                }
+            }
+            if below.is_empty() {
+                return Err(off());
+            }
+            // from the wall up to the top of the landing, and down to its underside
+            let up_to = column(self, &walls, under, at)?;
+            add.extend(self.shared(up_to.body, air[above].body)?);
+            let down_to = column(self, &walls, at - t, over)?;
+            for o in below {
+                add.extend(self.shared(down_to.body, o)?);
+            }
+            let round = column(self, &walls, under, over)?;
+            let opening = self.kernel.boolean(wall.body, round.body, BoolOp::Subtract).map_err(ke)?;
+            let mut tools = vec![(opening, BoolOp::Subtract)];
+            tools.extend(add.into_iter().map(|a| (a, BoolOp::Union)));
+            for (tool, op) in tools {
+                let names = self.name(fid, &tool, vec![&b.names])?;
+                let out = self.kernel.boolean(b.h, tool.body, op).map_err(ke)?;
+                let names = self.name(fid, &out, vec![&b.names, &names])?;
+                b = BodyState { h: out.body, names };
+            }
+            if self.kernel.solids(b.h).map_err(ke)?.len() > count {
+                return Err("the landing lies beyond the next wall, or the opening cuts the body apart: move the sketch or change the offset".into());
+            }
+            if self.kernel.check(b.h).is_ok_and(|p| !p.is_empty()) {
+                return Err("the rest does not join the body cleanly: move it or change its size".into());
+            }
+        }
+        st.bodies.insert(body, b);
+        Ok(())
+    }
+
     /// A body with a prism put on it or cut from it: `region` on `plane`, `half` to either side.
     fn prism(&mut self, fid: FeatureId, on: &BodyState, plane: &Frame3, region: &PRegion, half: f64, op: BoolOp) -> FResult<BodyState> {
         let tool = self.kernel.extrude(plane, std::slice::from_ref(region), -half, half).map_err(ke)?;
@@ -2433,6 +2537,12 @@ impl Engine {
             }
             FeatureKind::Snap { sketch, points, body, shape, flip, mate } => self.snaps(st, fid, ev, *sketch, points, *body, shape, *flip, *mate)?,
             FeatureKind::Boss { sketch, points, body, shape, flip } => self.bosses(st, fid, ev, *sketch, points, *body, shape, *flip)?,
+            FeatureKind::Rest { sketch, profiles, body, thickness, side, offset, flip } => {
+                let (plane, regions) = self.regions(st, *sketch, profiles)?;
+                let t = Self::len(ev, thickness)?;
+                let at = if offset.trim().is_empty() { 0.0 } else { Self::len(ev, offset)? };
+                self.rests(st, fid, *body, plane, &regions, t, *side, at, *flip)?;
+            }
             FeatureKind::Rib { body, sketch, curves, thickness, flip, web } => {
                 let t = Self::len(ev, thickness)?;
                 if t <= 0.0 {

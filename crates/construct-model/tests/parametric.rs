@@ -3972,3 +3972,157 @@ fn snap_hooks_and_the_room_they_catch_in() {
     let n = plain.sizes(|t, _| t.parse().map_err(|_| t.to_string())).unwrap();
     assert!((n.strain() - 6.0 / 288.0).abs() < 1e-12);
 }
+
+/// A rest: inside the wall's outline the material runs from the lower of the skin and the
+/// landing to the higher of them; inside that, only the landing is left of the two.
+#[test]
+fn rests_across_flat_and_sloping_walls() {
+    use construct_model::WallSide::{self, *};
+    let line = |s: &mut Sketch2d, c: [[f64; 2]; 4]| {
+        let p = c.map(|c| s.add_point(c[0], c[1]));
+        for i in 0..4 {
+            s.add_line(p[i], p[(i + 1) % 4]);
+        }
+    };
+    let mut eng = engine();
+    // a box 60 x 40 with walls and a roof 2 thick, the roof's top at 20 + slope (x - 30); the
+    // profile 20 x 10 over its middle, `up` from z = 20
+    let mut run = |slope: f64, floor: bool, up: f64, offset: &str, thickness: &str, side: WallSide, profile: [f64; 4], flip: bool| {
+        let mut doc = Document::new("rest");
+        let mut h = History::new();
+        let roof = |x: f64| 20.0 + slope * (x - 30.0);
+        let b = add(&mut doc, &mut h, bx("60", "40", "60", ["0", "0", "0"]));
+        let body = BodyId(b, 0);
+        let cut = |doc: &mut Document, h: &mut History, c: [[f64; 2]; 4], half: &str, op: BodyOp| {
+            let mut s = Sketch2d::default();
+            line(&mut s, c);
+            let plane = add(doc, h, FeatureKind::ConstructionPlane { base: PlaneRef::Origin(OriginPlane::XZ), offset: "-20".into() });
+            let sketch = sketch_on(doc, h, PlaneRef::Construction(plane), s);
+            add(doc, h, FeatureKind::Extrude { sketch, profiles: vec![], extent: Extent::Symmetric(half.into()), op, targets: vec![body], taper: String::new(), faces: vec![], wall: None });
+        };
+        cut(&mut doc, &mut h, [[-1.0, roof(-1.0)], [61.0, roof(61.0)], [61.0, 70.0], [-1.0, 70.0]], "100", BodyOp::Cut);
+        let foot = if floor { 2.0 } else { -1.0 };
+        cut(&mut doc, &mut h, [[2.0, foot], [58.0, foot], [58.0, roof(58.0) - 2.0], [2.0, roof(2.0) - 2.0]], "36", BodyOp::Cut);
+        let s = eng.recompute(&doc);
+        assert_eq!(s.errors(), 0, "{:?}", s.status);
+        let before = solid(&s, body).volume;
+        // seen from below when flipped: x stays, y turns round
+        let mut s = Sketch2d::default();
+        let [x0, y0, x1, y1] = profile;
+        line(&mut s, [[x0, y0], [x1, y0], [x1, y1], [x0, y1]]);
+        let plane = add(&mut doc, &mut h, FeatureKind::ConstructionPlane { base: PlaneRef::Origin(OriginPlane::XY), offset: format!("{}", 20.0 + up) });
+        let sketch = sketch_on(&mut doc, &mut h, PlaneRef::Construction(plane), s);
+        let f = add(&mut doc, &mut h, FeatureKind::Rest { sketch, profiles: vec![], body, thickness: thickness.into(), side, offset: offset.into(), flip });
+        let s = eng.recompute(&doc);
+        match s.errors() {
+            0 => Ok(solid(&s, body).volume - before),
+            _ => Err(s.status[&f].errors.join("; ")),
+        }
+    };
+    let p = [20.0, 15.0, 40.0, 25.0];
+    // what it should add: strips along x, summed by the midpoint rule
+    let exact = |slope: f64, top: f64, t: f64, out: f64| {
+        let (x0, x1, w) = (20.0 - out, 40.0 + out, 10.0 + 2.0 * out);
+        let n = 400_000;
+        let dx = (x1 - x0) / n as f64;
+        (0..n).map(|i| {
+            let x = x0 + (i as f64 + 0.5) * dx;
+            let skin = slope * (x - 30.0);
+            let round = top.max(skin) - (top - t).min(skin - 2.0) - 2.0;
+            let inside = t - 2.0;
+            let end = x < x0 + t || x > x1 - t;
+            dx * if end { w * round } else { 2.0 * t * round + (w - 2.0 * t) * inside }
+        }).sum::<f64>()
+    };
+    let near = |got: Result<f64, String>, want: f64| assert!((got.clone().unwrap() - want).abs() < 1e-2, "{got:?} vs {want}");
+    for floor in [false, true] {
+        // a landing 5 above a flat roof: 24 x 14 x 2, walls 3 up from the roof, 20 x 10 x 2 opened
+        near(run(0.0, floor, 5.0, "", "2", Outside, p, false), 336.0 * 2.0 + 136.0 * 3.0 - 400.0);
+        // sunk 6 below: the walls hang from the roof
+        near(run(0.0, floor, -6.0, "", "2", Outside, p, false), 400.0 + 136.0 * 6.0 - 400.0);
+        // across a slope: partly above the skin, partly below it
+        for (side, out) in [(Inside, 0.0), (Outside, 2.0), (Centre, 1.0)] {
+            near(run(0.25, floor, 0.0, "", "2", side, p, false), exact(0.25, 0.0, 2.0, out));
+        }
+        near(run(0.25, floor, 0.0, "1.5", "3", Inside, p, false), exact(0.25, 1.5, 3.0, 0.0));
+    }
+    // seen from below, the outside is under the roof: the landing's lower face is at the sketch
+    near(run(0.0, false, -8.0, "", "2", Outside, p, true), 336.0 * 2.0 + 136.0 * 4.0 - 400.0);
+
+    // what cannot be is refused
+    for (got, why) in [
+        (run(0.0, true, 5.0, "", "0", Outside, p, false), "above zero"),
+        (run(0.0, true, 5.0, "", "6", Inside, p, false), "too thick"),
+        (run(0.0, true, 5.0, "", "2", Outside, [50.0, 15.0, 70.0, 25.0], false), "all the way round"),
+        (run(0.0, true, 5.0, "", "2", Outside, [100.0, 15.0, 120.0, 25.0], false), "all the way round"),
+        (run(0.0, true, -40.0, "", "2", Outside, p, false), "beyond the next wall"),
+    ] {
+        assert!(got.as_ref().is_err_and(|e| e.contains(why)), "{got:?} without {why:?}");
+    }
+}
+
+/// The same on a curved wall, with a straight and with a round profile, and what comes after it.
+#[test]
+fn rests_on_a_tube() {
+    let mut doc = Document::new("tube");
+    let mut h = History::new();
+    // a tube along y, 40 across and 2 thick
+    let cyl = |r: &str, long: &str, y: &str, op, targets| FeatureKind::Primitive {
+        kind: PrimitiveKind::Cylinder { radius: r.into(), height: long.into() },
+        plane: PlaneRef::Origin(OriginPlane::XZ),
+        origin: ["0".into(), "0".into(), y.into()],
+        op,
+        targets,
+    };
+    let b = add(&mut doc, &mut h, cyl("20", "60", "-30", BodyOp::NewBody, vec![]));
+    let body = BodyId(b, 0);
+    add(&mut doc, &mut h, cyl("18", "80", "-40", BodyOp::Cut, vec![body]));
+    let plane = add(&mut doc, &mut h, FeatureKind::ConstructionPlane { base: PlaneRef::Origin(OriginPlane::XY), offset: "18.5".into() });
+    let mut eng = engine();
+    let s = eng.recompute(&doc);
+    assert_eq!(s.errors(), 0, "{:?}", s.status);
+    let before = solid(&s, body).volume;
+    assert!((before - PI * 76.0 * 60.0).abs() < 1e-6);
+    let skin = |x: f64| ((400.0 - x * x).sqrt(), (324.0 - x * x).sqrt());
+    // what a place under the wall, and one within it, adds: the landing is 16.5 to 18.5
+    let round = |x: f64| { let (o, i) = skin(x); o.max(18.5) - i.min(16.5) - (o - i) };
+    let inside = |x: f64| { let (o, i) = skin(x); 2.0 - (o - i) };
+
+    let mut square = Sketch2d::default();
+    square.add_rectangle([-8.0, -5.0], [8.0, 5.0]);
+    let mut circle = Sketch2d::default();
+    circle.add_circle([1.0, 0.0], 7.0);
+    let n = 2000;
+    let straight: f64 = (0..n * 10).map(|i| {
+        let x = -8.0 + (i as f64 + 0.5) * 16.0 / (n * 10) as f64;
+        (if x.abs() > 6.0 { 10.0 * round(x) } else { 4.0 * round(x) + 6.0 * inside(x) }) * 16.0 / (n * 10) as f64
+    }).sum();
+    let ring = |r0: f64, r1: f64, f: &dyn Fn(f64) -> f64| -> f64 {
+        let (dr, da) = ((r1 - r0) / n as f64, 2.0 * PI / n as f64);
+        (0..n).flat_map(|i| (0..n).map(move |j| (i, j))).map(|(i, j)| {
+            let r = r0 + (i as f64 + 0.5) * dr;
+            f(1.0 + r * ((j as f64 + 0.5) * da).cos()) * r * dr * da
+        }).sum()
+    };
+    let bent = ring(0.0, 5.0, &inside) + ring(5.0, 7.0, &round);
+    for (s, want) in [(square, straight), (circle, bent)] {
+        let mut d = doc.clone();
+        let mut h = History::new();
+        let sketch = sketch_on(&mut d, &mut h, PlaneRef::Construction(plane), s);
+        add(&mut d, &mut h, FeatureKind::Rest { sketch, profiles: vec![], body, thickness: "2".into(), side: WallSide::Inside, offset: String::new(), flip: false });
+        let s = eng.recompute(&d);
+        assert_eq!(s.errors(), 0, "{:?}", s.status);
+        let got = solid(&s, body).volume - before;
+        assert!((got - want).abs() < 1e-2, "{got} vs {want}");
+        // the landing is a flat face that can be picked: a hole through it takes 2 mm of depth
+        let top = &s.body(body).unwrap().face_names;
+        let mut p = Sketch2d::default();
+        p.add_point(0.0, 0.0);
+        let at = sketch_on(&mut d, &mut h, PlaneRef::Construction(plane), p);
+        add(&mut d, &mut h, FeatureKind::Hole { sketch: at, points: vec![], kind: HoleKind::Simple, diameter: "3".into(), depth: HoleDepth::Distance("5".into()), tip_angle: String::new(), targets: vec![body], thread: String::new() });
+        assert!(top.iter().collect::<std::collections::BTreeSet<_>>().len() == top.len(), "{top:?}");
+        let s = eng.recompute(&d);
+        assert_eq!(s.errors(), 0, "{:?}", s.status);
+        assert!((solid(&s, body).volume - before - got + PI * 2.25 * 2.0).abs() < 1e-5);
+    }
+}

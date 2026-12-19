@@ -1584,6 +1584,13 @@ impl App {
                 Some(b) => self.open_dialog(FeatureKind::ReverseNormal { body: b }, Field::Body),
                 None => self.wait_for(t, "a surface body"),
             },
+            "rest" => match (self.sel_sketch().or_else(|| self.last_sketch()), self.sel_bodies().first().copied().or_else(|| self.scene.as_ref().and_then(|s| s.bodies.first().map(|b| b.id)))) {
+                (Some(sketch), Some(body)) => self.open_dialog(
+                    FeatureKind::Rest { sketch, profiles: vec![], body, thickness: "2 mm".into(), side: Default::default(), offset: String::new(), flip: false },
+                    Field::Body,
+                ),
+                _ => self.error("Rest needs a thin-walled body and a sketch with a closed profile over the wall."),
+            },
             "rib" => match (self.last_sketch(), self.sel_bodies().first().copied().or_else(|| self.scene.as_ref().and_then(|s| s.bodies.first().map(|b| b.id)))) {
                 (Some(sk), Some(body)) => self.open_dialog(FeatureKind::Rib { body, sketch: sk, curves: vec![], thickness: "2 mm".into(), flip: false, web: false }, Field::Body),
                 _ => self.error("Rib needs a body and a sketch with an open line or chain across it."),
@@ -1765,7 +1772,7 @@ impl App {
                     | FeatureKind::Stitch { .. } => Field::Bodies,
                     FeatureKind::Patch { .. } => Field::Profiles,
                     FeatureKind::FeaturePattern { faces: Some(_), .. } | FeatureKind::FeatureMirror { faces: Some(_), .. } => Field::Faces,
-                    FeatureKind::Boss { .. } | FeatureKind::ReverseNormal { .. } | FeatureKind::FeaturePattern { .. } | FeatureKind::FeatureMirror { .. } => Field::Body,
+                    FeatureKind::Boss { .. } | FeatureKind::Rest { .. } | FeatureKind::ReverseNormal { .. } | FeatureKind::FeaturePattern { .. } | FeatureKind::FeatureMirror { .. } => Field::Body,
                     FeatureKind::Draft { .. } | FeatureKind::PressPull { .. } | FeatureKind::DeleteFace { .. } | FeatureKind::SplitFace { .. } => Field::Faces,
                     FeatureKind::Thread { .. } | FeatureKind::Lip { .. } => Field::Face,
                     FeatureKind::ReplaceFace { .. } | FeatureKind::Snap { .. } => Field::Tools,
@@ -2046,6 +2053,7 @@ impl App {
                 | FeatureKind::Coil {
                     sketch, profiles, ..
                 }
+                | FeatureKind::Rest { sketch, profiles, .. }
                 | FeatureKind::Patch { sketch, profiles },
                 Field::Profiles,
             ) => {
@@ -2438,6 +2446,7 @@ impl App {
             (
                 FeatureKind::Split { body, .. }
                 | FeatureKind::Boss { body, .. }
+                | FeatureKind::Rest { body, .. }
                 | FeatureKind::Snap { body, .. }
                 | FeatureKind::Rib { body, .. }
                 | FeatureKind::OffsetBody { body, .. }
@@ -2827,6 +2836,7 @@ impl App {
             | FeatureKind::Coil {
                 sketch, profiles, ..
             }
+            | FeatureKind::Rest { sketch, profiles, .. }
             | FeatureKind::Patch { sketch, profiles } = &d.kind
                 && let Some(ss) = s.sketches.get(sketch)
             {
@@ -5390,6 +5400,28 @@ impl App {
                         }
                         let r = ui.checkbox(flip, "Other side of the sketch");
                         split_marks.push(("boss-flip".into(), r.rect));
+                        changed |= r.changed();
+                    }
+                    FeatureKind::Rest { sketch, profiles, body, thickness, side, offset, flip } => {
+                        use construct_model::WallSide as Side;
+                        field_btn(ui, Field::Body, format!("Body: {}", body_label(body)), &mut d);
+                        let old = *sketch;
+                        changed |= sketch_combo(ui, sketch, &sketches);
+                        if *sketch != old {
+                            profiles.clear();
+                        }
+                        field_btn(ui, Field::Profiles, if profiles.is_empty() { "Profiles: all".into() } else { format!("Profiles: {}", profiles.len()) }, &mut d);
+                        changed |= expr_field(ui, "Thickness", thickness, sc, Dim::LENGTH);
+                        ui.horizontal(|ui| {
+                            for (v, t, tip) in [(Side::Inside, "Inside", "walls within the profile"), (Side::Outside, "Outside", "walls around the profile, which is the clear opening"), (Side::Centre, "Both", "half on either side")] {
+                                let r = ui.selectable_value(side, v, t).on_hover_text(tip);
+                                split_marks.push((format!("rest-{t}"), r.rect));
+                                changed |= r.changed();
+                            }
+                        });
+                        changed |= optional_field(ui, "Offset", offset, "on the sketch", sc, Dim::LENGTH);
+                        let r = ui.checkbox(flip, "Outside is on the other side of the sketch");
+                        split_marks.push(("rest-flip".into(), r.rect));
                         changed |= r.changed();
                     }
                     FeatureKind::Rib { body, sketch, curves, thickness, flip, web } => {
@@ -9919,6 +9951,7 @@ fn feature_icon(k: &FeatureKind) -> &'static str {
         FeatureKind::MeshEdit { .. } => "meshedit",
         FeatureKind::SurfaceSweep { .. } => "surf_sweep",
         FeatureKind::Boss { .. } => "boss",
+        FeatureKind::Rest { .. } => "rest",
         FeatureKind::Snap { .. } => "snap",
         FeatureKind::Lip { .. } => "lip",
         FeatureKind::Hole { .. } => "hole",

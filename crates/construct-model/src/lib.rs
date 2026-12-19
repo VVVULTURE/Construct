@@ -994,6 +994,25 @@ pub enum FeatureKind {
         #[serde(default)]
         flip: bool,
     },
+    /// A flat landing across a thin wall of `body`, joined to it by walls round the profile.
+    Rest {
+        sketch: FeatureId,
+        /// Region keys; empty means all of them.
+        #[serde(default)]
+        profiles: Vec<String>,
+        body: BodyId,
+        /// Of the landing and of the walls.
+        thickness: String,
+        /// Which side of the profile the walls are on.
+        #[serde(default)]
+        side: WallSide,
+        /// The top of the landing above the sketch plane; empty: on it.
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        offset: String,
+        /// The outside of the part is on the other side of the sketch, against its normal.
+        #[serde(default)]
+        flip: bool,
+    },
     /// Holes at sketch points, drilled against the sketch plane's normal.
     Hole {
         sketch: FeatureId,
@@ -1381,6 +1400,7 @@ impl FeatureKind {
             FeatureKind::MeshEdit { .. } => "Mesh Edit",
             FeatureKind::SurfaceSweep { .. } => "Surface Sweep",
             FeatureKind::Boss { .. } => "Boss",
+            FeatureKind::Rest { .. } => "Rest",
             FeatureKind::Snap { .. } => "Snap Fit",
             FeatureKind::Lip { .. } => "Lip",
             FeatureKind::Hole { .. } => "Hole",
@@ -1494,6 +1514,12 @@ impl FeatureKind {
             }
             FeatureKind::Draft { angle, .. } => v.push(angle),
             FeatureKind::Boss { shape, .. } => v.extend(shape.texts()),
+            FeatureKind::Rest { thickness, offset, .. } => {
+                v.push(thickness);
+                if !offset.is_empty() {
+                    v.push(offset);
+                }
+            }
             FeatureKind::Snap { shape, .. } => v.extend(shape.texts()),
             FeatureKind::Lip { width, height, gap, .. } => v.extend([width.as_str(), height, gap]),
             FeatureKind::Rib { thickness, .. } => v.push(thickness),
@@ -1838,7 +1864,7 @@ impl FeatureKind {
                 d.insert(face.body.0);
                 d.extend(mate.iter().map(|b| b.0));
             }
-            FeatureKind::Boss { body, sketch, .. } | FeatureKind::Rib { body, sketch, .. } => {
+            FeatureKind::Boss { body, sketch, .. } | FeatureKind::Rest { body, sketch, .. } | FeatureKind::Rib { body, sketch, .. } => {
                 d.insert(body.0);
                 d.insert(*sketch);
             }

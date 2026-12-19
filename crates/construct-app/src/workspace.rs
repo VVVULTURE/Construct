@@ -83,6 +83,7 @@ pub const TOOLS: &[ToolDef] = &[
     ToolDef { key: "rib", label: "Rib", tip: "Wall from an open sketch chain" },
     ToolDef { key: "web", label: "Web", tip: "A network of ribs: each separate open line in the sketch becomes a wall" },
     ToolDef { key: "boss", label: "Boss", tip: "Posts for screws or pins, with a hole and ribs, on a face or at sketch points" },
+    ToolDef { key: "rest", label: "Rest", tip: "A flat landing across a sloping or curved thin wall, for another part to sit on" },
     ToolDef { key: "snap", label: "Snap Fit", tip: "Springy hooks that hold two halves of a case together, and the room they catch in" },
     ToolDef { key: "lip", label: "Lip and Groove", tip: "A lip round the rim of one half of a case, and the groove it goes into in the other" },
     ToolDef { key: "hole", label: "Hole", tip: "Holes at sketch points" },
@@ -264,7 +265,7 @@ pub type Groups = &'static [(&'static str, &'static [&'static str])];
 pub fn groups(space: Space) -> Groups {
     match space {
         Space::Design => &[
-            ("CREATE", &["sketch", "extrude", "revolve", "sweep", "loft", "rib", "web", "boss", "snap", "lip", "hole", "thread", "coil", "pipe", "box", "cylinder", "sphere", "cone", "torus", "text", "pattern", "circpattern", "pathpattern", "mirror", "featpattern", "featmirror", "facepattern", "facemirror", "thicken", "bfill"]),
+            ("CREATE", &["sketch", "extrude", "revolve", "sweep", "loft", "rib", "web", "boss", "snap", "lip", "rest", "hole", "thread", "coil", "pipe", "box", "cylinder", "sphere", "cone", "torus", "text", "pattern", "circpattern", "pathpattern", "mirror", "featpattern", "featmirror", "facepattern", "facemirror", "thicken", "bfill"]),
             ("MODIFY", &["presspull", "fillet", "chamfer", "shell", "draft", "scale", "combine", "splitface", "split", "offsetbody", "replaceface", "deleteface", "move", "align", "params", "bake"]),
             ("ASSEMBLE", &["component", "joint", "asbuilt", "constrain"]),
             ("CONSTRUCT", &["plane", "midplane", "plane_angle", "plane_tangent", "plane_3pt", "plane_path", "axis", "axis_cyl", "axis_normal"]),

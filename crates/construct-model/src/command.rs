@@ -821,6 +821,12 @@ fn for_each_expr_mut(kind: &mut FeatureKind, f: &mut dyn FnMut(&mut String)) {
         FeatureKind::Lip { width, height, gap, .. } => [width, height, gap].into_iter().for_each(&mut *f),
         FeatureKind::Snap { shape, .. } => shape.texts_mut().into_iter().for_each(&mut *f),
         FeatureKind::Boss { shape, .. } => shape.texts_mut().into_iter().for_each(&mut *f),
+        FeatureKind::Rest { thickness, offset, .. } => {
+            f(thickness);
+            if !offset.is_empty() {
+                f(offset);
+            }
+        }
         FeatureKind::Rib { thickness, .. } => f(thickness),
         FeatureKind::SurfaceExtrude { distance, .. } => f(distance),
         FeatureKind::SurfaceRevolve { angle, .. } => f(angle),
