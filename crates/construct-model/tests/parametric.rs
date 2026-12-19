@@ -447,6 +447,7 @@ fn sketch_on_face_revolve_pattern_mirror() {
                         axis: AxisRef::Origin(OriginAxis::X),
                         count: "3".into(),
                         spacing: "40".into(),
+                        second: None,
                     },
                     join: false,
                     skip: vec![],
@@ -1725,6 +1726,38 @@ fn assembly_constraints_seat_a_pin_in_a_hole() {
     assert!(s.status[&con].errors.iter().any(|e| e.contains("cannot all hold")), "{:?}", s.status[&con]);
 }
 
+/// A linear pattern that runs two ways makes rows of copies.
+#[test]
+fn patterns_run_two_ways() {
+    let (mut doc, mut h) = (Document::new("rows"), History::new());
+    h.apply(&mut doc, &Command::SetParam { name: "rows".into(), expr: "3".into(), comment: String::new(), }).unwrap();
+    let plate = BodyId(add(&mut doc, &mut h, bx("100", "100", "10", ["0", "0", "0"])), 0);
+    let cut = add(&mut doc, &mut h, FeatureKind::Primitive { kind: PrimitiveKind::Box { x: "5".into(), y: "5".into(), z: "4".into() }, plane: PlaneRef::Origin(OriginPlane::XY), origin: ["5".into(), "5".into(), "6".into()], op: BodyOp::Cut, targets: vec![plate] });
+    let rows = |axis, skip: &[u32]| FeatureKind::FeaturePattern {
+        feature: cut,
+        body: plate,
+        kind: PatternKind::Linear { axis: AxisRef::Origin(OriginAxis::X), count: "4".into(), spacing: "20".into(), second: Some(PatternRows { axis: AxisRef::Origin(axis), count: "rows".into(), spacing: "30".into() }) },
+        skip: skip.to_vec(),
+    };
+    let p = add(&mut doc, &mut h, rows(OriginAxis::Y, &[]));
+    let mut e = engine();
+    let s = e.recompute(&doc);
+    assert_eq!(s.errors(), 0, "{:?}", s.status);
+    assert!((volume(&s, plate) - (100000.0 - 12.0 * 100.0)).abs() < 1e-6);
+    let at = &s.status[&p].copies;
+    assert_eq!(at.len(), 11);
+    // copy 7 is the third of the second row
+    assert!(at[5].distance(glam::DVec3::new(47.5, 37.5, 8.0)) < 1e-3, "{}", at[5]);
+    // without it, worked out by hand about the plate's middle
+    h.apply(&mut doc, &Command::EditFeature { id: p, kind: rows(OriginAxis::Y, &[7]) }).unwrap();
+    let m = solid(&e.recompute(&doc), plate);
+    let (sx, sy) = (3.0 * (7.5 + 27.5 + 47.5 + 67.5) - 47.5, 4.0 * (7.5 + 37.5 + 67.5) - 37.5);
+    assert!((m.volume - 98900.0).abs() < 1e-6);
+    assert!((m.centroid.x - (5e6 - 100.0 * sx) / 98900.0).abs() < 1e-9 && (m.centroid.y - (5e6 - 100.0 * sy) / 98900.0).abs() < 1e-9, "{}", m.centroid);
+    h.apply(&mut doc, &Command::EditFeature { id: p, kind: rows(OriginAxis::X, &[]) }).unwrap();
+    assert!(e.recompute(&doc).status[&p].errors[0].contains("same line"));
+}
+
 /// Copies can be left out of a pattern; the others keep their places, ids and names.
 #[test]
 fn pattern_copies_can_be_left_out() {
@@ -1732,7 +1765,7 @@ fn pattern_copies_can_be_left_out() {
     let plate = BodyId(add(&mut doc, &mut h, bx("100", "40", "10", ["0", "0", "0"])), 0);
     let peg = BodyId(add(&mut doc, &mut h, bx("4", "4", "4", ["0", "60", "0"])), 0);
     let cut = add(&mut doc, &mut h, FeatureKind::Primitive { kind: PrimitiveKind::Box { x: "10".into(), y: "10".into(), z: "4".into() }, plane: PlaneRef::Origin(OriginPlane::XY), origin: ["5".into(), "5".into(), "6".into()], op: BodyOp::Cut, targets: vec![plate] });
-    let lin = || PatternKind::Linear { axis: AxisRef::Origin(OriginAxis::X), count: "4".into(), spacing: "20".into() };
+    let lin = || PatternKind::Linear { axis: AxisRef::Origin(OriginAxis::X), count: "4".into(), spacing: "20".into(), second: None };
     let bodies = |skip: &[u32], join| FeatureKind::Pattern { bodies: vec![peg, plate], kind: lin(), join, skip: skip.to_vec() };
     let cuts = |skip: &[u32]| FeatureKind::FeaturePattern { feature: cut, body: plate, kind: lin(), skip: skip.to_vec() };
     let c = add(&mut doc, &mut h, cuts(&[3]));
@@ -1784,7 +1817,7 @@ fn feature_pattern_repeats_a_cut_and_a_boss() {
     // a 10 × 10 × 4 pocket at x 5..15, then a 6 × 6 × 5 boss at x 5..11 on the far side
     let pocket = add(&mut doc, &mut h, with(bx("10", "10", "4", ["5", "5", "6"]), BodyOp::Cut));
     let boss = add(&mut doc, &mut h, with(bx("6", "6", "5", ["5", "28", "10"]), BodyOp::Join));
-    let lin = |count: &str, spacing: &str| PatternKind::Linear { axis: AxisRef::Origin(OriginAxis::X), count: count.into(), spacing: spacing.into() };
+    let lin = |count: &str, spacing: &str| PatternKind::Linear { axis: AxisRef::Origin(OriginAxis::X), count: count.into(), spacing: spacing.into(), second: None };
     let pp = add(&mut doc, &mut h, FeatureKind::FeaturePattern { feature: pocket, body, kind: lin("4", "20 mm"), skip: vec![] });
     let bp = add(&mut doc, &mut h, FeatureKind::FeaturePattern { feature: boss, body, kind: lin("3", "30"), skip: vec![] });
     let mut e = engine();

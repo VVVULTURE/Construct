@@ -789,9 +789,13 @@ fn for_each_expr_mut(kind: &mut FeatureKind, f: &mut dyn FnMut(&mut String)) {
         FeatureKind::MeshEdit { op: MeshOp::FaceGroups { angle }, .. } => f(angle),
         FeatureKind::MeshEdit { op: MeshOp::PlaneCut { offset, .. }, .. } => f(offset),
         FeatureKind::Pattern { kind, .. } | FeatureKind::FeaturePattern { kind, .. } => match kind {
-            PatternKind::Linear { count, spacing, .. } => {
+            PatternKind::Linear { count, spacing, second, .. } => {
                 f(count);
                 f(spacing);
+                if let Some(s) = second {
+                    f(&mut s.count);
+                    f(&mut s.spacing);
+                }
             }
             PatternKind::Circular { count, angle, .. } => {
                 f(count);

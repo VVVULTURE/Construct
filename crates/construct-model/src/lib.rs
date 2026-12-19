@@ -541,12 +541,22 @@ pub struct PathRef {
     pub curves: Vec<u32>,
 }
 
+/// The other way a linear pattern runs: whole rows are repeated along it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PatternRows {
+    pub axis: AxisRef,
+    pub count: String,
+    pub spacing: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum PatternKind {
     Linear {
         axis: AxisRef,
         count: String,
         spacing: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        second: Option<PatternRows>,
     },
     Circular {
         axis: AxisRef,
@@ -1322,7 +1332,10 @@ impl FeatureKind {
             FeatureKind::MeshEdit { op: MeshOp::FaceGroups { angle }, .. } => v.push(angle),
             FeatureKind::MeshEdit { op: MeshOp::PlaneCut { offset, .. }, .. } => v.push(offset),
             FeatureKind::Pattern { kind, .. } | FeatureKind::FeaturePattern { kind, .. } => match kind {
-                PatternKind::Linear { count, spacing, .. } => v.extend([count.as_str(), spacing]),
+                PatternKind::Linear { count, spacing, second, .. } => {
+                    v.extend([count.as_str(), spacing]);
+                    v.extend(second.iter().flat_map(|s| [s.count.as_str(), &s.spacing]));
+                }
                 PatternKind::Circular { count, angle, .. } => v.extend([count.as_str(), angle]),
                 PatternKind::Path { count, distance, .. } => {
                     v.push(count);
@@ -1473,6 +1486,9 @@ impl FeatureKind {
             }
             FeatureKind::Pattern { bodies, kind, .. } => {
                 d.extend(bodies.iter().map(|b| b.0));
+                if let PatternKind::Linear { second: Some(s), .. } = kind {
+                    axis(&s.axis, &mut d);
+                }
                 match kind {
                     PatternKind::Linear { axis: a, .. } | PatternKind::Circular { axis: a, .. } => {
                         axis(a, &mut d)
@@ -1505,6 +1521,9 @@ impl FeatureKind {
             FeatureKind::FeaturePattern { feature, body, kind, .. } => {
                 d.insert(*feature);
                 d.insert(body.0);
+                if let PatternKind::Linear { second: Some(s), .. } = kind {
+                    axis(&s.axis, &mut d);
+                }
                 match kind {
                     PatternKind::Linear { axis: a, .. } | PatternKind::Circular { axis: a, .. } => axis(a, &mut d),
                     PatternKind::Path { path, .. } => {

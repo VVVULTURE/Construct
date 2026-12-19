@@ -65,6 +65,8 @@ enum Field {
     Tools,
     PlaneFace,
     AxisEdge,
+    /// The second direction of a linear pattern.
+    AxisEdge2,
     /// Faces of any body (draft, press-pull, delete face).
     Faces,
     /// One cylindrical face (thread).
@@ -1231,6 +1233,7 @@ impl App {
                         axis: AxisRef::Origin(OriginAxis::X),
                         count: "3".into(),
                         spacing: "30 mm".into(),
+                        second: None,
                     },
                     join: false,
                     skip: vec![],
@@ -1485,7 +1488,7 @@ impl App {
                         if key == "featmirror" {
                             FeatureKind::FeatureMirror { feature, body, plane: PlaneRef::Origin(OriginPlane::YZ) }
                         } else {
-                            FeatureKind::FeaturePattern { feature, body, kind: PatternKind::Linear { axis: AxisRef::Origin(OriginAxis::X), count: "3".into(), spacing: "20 mm".into() }, skip: vec![] }
+                            FeatureKind::FeaturePattern { feature, body, kind: PatternKind::Linear { axis: AxisRef::Origin(OriginAxis::X), count: "3".into(), spacing: "20 mm".into(), second: None }, skip: vec![] }
                         },
                         Field::Body,
                     ),
@@ -2138,6 +2141,15 @@ impl App {
                     *axis = AxisRef::Edge(EdgeRef { body, name, hint: Some(hint) });
                 }
             }
+            (
+                FeatureKind::Pattern { kind: PatternKind::Linear { second: Some(PatternRows { axis, .. }), .. }, .. }
+                | FeatureKind::FeaturePattern { kind: PatternKind::Linear { second: Some(PatternRows { axis, .. }), .. }, .. },
+                Field::AxisEdge2,
+            ) => {
+                if let Some(Sel::Edge { body, name, hint }) = sel {
+                    *axis = AxisRef::Edge(EdgeRef { body, name, hint: Some(hint) });
+                }
+            }
             (FeatureKind::Revolve { axis, .. }, Field::AxisEdge)
             | (
                 FeatureKind::Pattern {
@@ -2492,7 +2504,7 @@ impl App {
                 let cfg = &self.ui_cfg;
                 let edge_first = matches!(
                     self.dialog.as_ref().map(|d| d.field),
-                    Some(Field::Edges | Field::AxisEdge | Field::JointA | Field::JointB)
+                    Some(Field::Edges | Field::AxisEdge | Field::AxisEdge2 | Field::JointA | Field::JointB)
                 ) || (free && cfg.sel_edges && cfg.sel_priority != 1);
                 let e = if edge_first {
                     pick::pick_edge(s, &self.cam, lp, size, 6.0)
@@ -4218,7 +4230,7 @@ impl App {
                         faces,
                     } => {
                         changed |= profile_ui(ui, sketch, profiles, faces, &sketches, &mut d);
-                        changed |= axis_ui(ui, axis, &mut d.field);
+                        changed |= axis_ui(ui, axis, &mut d.field, Field::AxisEdge);
                         changed |= expr_field(ui, "Angle", angle, sc, Dim::ANGLE);
                         changed |= op_combo(ui, op);
                         if *op != BodyOp::NewBody {
@@ -4497,7 +4509,7 @@ impl App {
                             });
                         });
                         field_btn(ui, Field::Body, format!("Body: {}", body_label(body)), &mut d);
-                        match &mut d.kind {
+                        match &mut kind {
                             FeatureKind::FeaturePattern { kind: pk, skip, .. } => {
                                 changed |= pattern_kind_ui(ui, pk, &mut d.field, sc, &sketches);
                                 let made = sc.and_then(|s| s.status.get(&d.edit.unwrap_or(FeatureId(self.doc.next_feature)))).map_or(0, |s| s.copies.len());
@@ -5010,7 +5022,7 @@ impl App {
                     FeatureKind::SurfaceRevolve { sketch, curves, axis, angle } => {
                         changed |= sketch_combo(ui, sketch, &sketches);
                         ui.label(format!("Curves: {}", if curves.is_empty() { "all".to_string() } else { curves.len().to_string() }));
-                        changed |= axis_ui(ui, axis, &mut d.field);
+                        changed |= axis_ui(ui, axis, &mut d.field, Field::AxisEdge);
                         changed |= expr_field(ui, "Angle", angle, sc, Dim::ANGLE);
                     }
                     FeatureKind::Patch { sketch, profiles } => {
@@ -5105,7 +5117,7 @@ impl App {
                                     }
                                 }
                             }
-                            AxisDef::Along(a) => changed |= axis_ui(ui, a, &mut d.field),
+                            AxisDef::Along(a) => changed |= axis_ui(ui, a, &mut d.field, Field::AxisEdge),
                             AxisDef::PlanesIntersect(p, q) => {
                                 changed |= plane_ui(ui, p, &mut d.field);
                                 let mut f2 = Field::None;
@@ -5124,7 +5136,7 @@ impl App {
                                 }
                             }
                             PlaneDef::AtAngle { axis, reference, angle } => {
-                                changed |= axis_ui(ui, axis, &mut d.field);
+                                changed |= axis_ui(ui, axis, &mut d.field, Field::AxisEdge);
                                 ui.label("Measured from");
                                 let mut f2 = Field::None;
                                 changed |= plane_ui(ui, reference, &mut f2);
@@ -5201,7 +5213,7 @@ impl App {
                     }
                     FeatureKind::Coil { sketch, axis, pitch, turns, left_handed, op, .. } => {
                         changed |= sketch_combo(ui, sketch, &sketches);
-                        changed |= axis_ui(ui, axis, &mut d.field);
+                        changed |= axis_ui(ui, axis, &mut d.field, Field::AxisEdge);
                         changed |= expr_field(ui, "Pitch", pitch, sc, Dim::LENGTH);
                         changed |= expr_field(ui, "Turns", turns, sc, Dim::NONE);
                         changed |= ui.checkbox(left_handed, "Left-handed").changed();
@@ -8235,17 +8247,34 @@ fn pattern_kind_ui(ui: &mut egui::Ui, pk: &mut PatternKind, field: &mut Field, s
                 distance: String::new(),
                 orient: true,
             },
-            _ => PatternKind::Linear { axis: AxisRef::Origin(OriginAxis::X), count: "3".into(), spacing: "30 mm".into() },
+            _ => PatternKind::Linear { axis: AxisRef::Origin(OriginAxis::X), count: "3".into(), spacing: "30 mm".into(), second: None },
         };
     }
     match pk {
-        PatternKind::Linear { axis, count, spacing } => {
-            changed |= axis_ui(ui, axis, field);
+        PatternKind::Linear { axis, count, spacing, second } => {
+            changed |= axis_ui(ui, axis, field, Field::AxisEdge);
             changed |= expr_field(ui, "Count", count, sc, Dim::NONE);
             changed |= expr_field(ui, "Spacing", spacing, sc, Dim::LENGTH);
+            let mut two = second.is_some();
+            if ui.checkbox(&mut two, "Second direction").changed() {
+                // the first that is not the way the copies already run
+                let a = if *axis == AxisRef::Origin(OriginAxis::Y) { OriginAxis::X } else { OriginAxis::Y };
+                *second = two.then(|| PatternRows { axis: AxisRef::Origin(a), count: "2".into(), spacing: spacing.clone() });
+                if !two && *field == Field::AxisEdge2 {
+                    *field = Field::AxisEdge;
+                }
+                changed = true;
+            }
+            if let Some(s) = second {
+                ui.push_id("second", |ui| {
+                    changed |= axis_ui(ui, &mut s.axis, field, Field::AxisEdge2);
+                    changed |= expr_field(ui, "Rows", &mut s.count, sc, Dim::NONE);
+                    changed |= expr_field(ui, "Row spacing", &mut s.spacing, sc, Dim::LENGTH);
+                });
+            }
         }
         PatternKind::Circular { axis, count, angle } => {
-            changed |= axis_ui(ui, axis, field);
+            changed |= axis_ui(ui, axis, field, Field::AxisEdge);
             changed |= expr_field(ui, "Count", count, sc, Dim::NONE);
             changed |= expr_field(ui, "Total angle", angle, sc, Dim::ANGLE);
         }
@@ -8548,7 +8577,7 @@ fn plane_ui(ui: &mut egui::Ui, plane: &mut PlaneRef, field: &mut Field) -> bool 
     before != *plane
 }
 
-fn axis_ui(ui: &mut egui::Ui, axis: &mut AxisRef, field: &mut Field) -> bool {
+fn axis_ui(ui: &mut egui::Ui, axis: &mut AxisRef, field: &mut Field, edge: Field) -> bool {
     let before = axis.clone();
     ui.horizontal(|ui| {
         ui.label("Axis");
@@ -8568,11 +8597,11 @@ fn axis_ui(ui: &mut egui::Ui, axis: &mut AxisRef, field: &mut Field) -> bool {
             }
         });
         if ui
-            .selectable_label(*field == Field::AxisEdge, "edge…")
+            .selectable_label(*field == edge, "edge…")
             .on_hover_text("then click a straight or circular edge")
             .clicked()
         {
-            *field = Field::AxisEdge;
+            *field = edge;
         }
     });
     if matches!(axis, AxisRef::Edge(_)) {

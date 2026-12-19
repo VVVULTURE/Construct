@@ -2970,13 +2970,25 @@ impl Engine {
                 axis,
                 count,
                 spacing,
+                second,
             } => {
                 let (_, d) = self.axis(axis, st, status)?;
                 let n = Self::count(ev, count)?;
                 let s = Self::len(ev, spacing)?;
-                (1..n)
-                    .map(|i| DMat4::from_translation(d * s * i as f64))
-                    .collect()
+                let (mut rows, mut across) = (1, DVec3::ZERO);
+                if let Some(r) = second {
+                    let (_, e) = self.axis(&r.axis, st, status)?;
+                    if e.cross(d).length() < 1e-9 {
+                        return Err("both directions of the pattern run along the same line".into());
+                    }
+                    rows = Self::count(ev, &r.count)?;
+                    across = e * Self::len(ev, &r.spacing)?;
+                }
+                if n * rows > 10000 {
+                    return Err(format!("{} copies; a pattern makes 10000 at most", n * rows));
+                }
+                // row by row, the original first
+                (1..n * rows).map(|k| DMat4::from_translation(d * s * (k % n) as f64 + across * (k / n) as f64)).collect()
             }
             PatternKind::Circular { axis, count, angle } => {
                 let (o, d) = self.axis(axis, st, status)?;
