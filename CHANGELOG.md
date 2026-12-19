@@ -13,6 +13,7 @@ Every push to `main` publishes a GitHub Release, versioned `<crate version>.<bui
 * Loft (ruled or smooth), Sweep along a chain of sketch lines and arcs, Coil, and modelled metric Thread.
 * Each of these has a toolbar button and an edit dialog, and tests that check exact volumes.
 
+* Boss: posts for screws or pins, with draft, a hole and ribs. Click a flat face, or use sketch points for several at once.
 * Components in the app: a tree in the browser and New Component under ASSEMBLE. Group bodies, put components inside components, name and number them, hide or select them whole. Until now only scripts and the command line could make them.
 * The parts list shows part numbers, and no longer counts parts with different numbers together.
 * Fixed: with several bodies selected, their Material lists in the panel shared one identity.

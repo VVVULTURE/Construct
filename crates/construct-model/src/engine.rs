@@ -1092,6 +1092,65 @@ impl Engine {
             .map_err(ke)
     }
 
+    #[allow(clippy::too_many_arguments)]
+    fn bosses(&mut self, st: &mut State, fid: FeatureId, ev: &Evaluated, sketch: FeatureId, points: &[u32], body: BodyId, shape: &Boss, flip: bool) -> FResult<()> {
+        let sk = st.sketches.get(&sketch).ok_or_else(|| format!("sketch {sketch} is not available"))?.clone();
+        let ids = centres(&sk.sketch, points);
+        if ids.is_empty() {
+            return Err("nowhere to put a boss: add sketch points (not line ends) or pick some".into());
+        }
+        let or = |t: &str, none: f64, f: fn(&Evaluated, &str) -> FResult<f64>| if t.trim().is_empty() { Ok(none) } else { f(ev, t) };
+        let height = Self::len(ev, &shape.height)?;
+        let sizes = crate::boss::Sizes {
+            radius: Self::len(ev, &shape.diameter)? / 2.0,
+            height,
+            draft: or(&shape.draft, 0.0, Self::ang)?,
+            hole: match &shape.hole {
+                Some(h) => Some((Self::len(ev, &h.diameter)? / 2.0, or(&h.depth, height, Self::len)?)),
+                None => None,
+            },
+            ribs: match &shape.ribs {
+                Some(r) => Some(crate::boss::Ribs { count: Self::count(ev, &r.count)?, thickness: Self::len(ev, &r.thickness)?, length: Self::len(ev, &r.length)?, height: Self::len(ev, &r.height)? }),
+                None => None,
+            },
+        };
+        sizes.check()?;
+        let (shank, hole, rib) = (polygon_region(&sizes.shank()), sizes.hole_profile().map(|p| polygon_region(&p)), sizes.rib_profile().map(|p| polygon_region(&p)));
+        let up = if flip { -sk.frame.z() } else { sk.frame.z() };
+        let mut b = st.bodies.get(&body).ok_or_else(|| format!("body {body} is not available"))?.clone();
+        let pieces = self.kernel.solids(b.h).map_err(ke)?.len();
+        for id in ids {
+            let p = sk.sketch.pos(id).ok_or_else(|| format!("sketch point {id} does not exist"))?;
+            let c = sk.frame.to_world(DVec2::new(p[0], p[1]));
+            let side = Frame3 { origin: c, x: sk.frame.x, y: up };
+            let mut tools = vec![(self.kernel.revolve(&side, std::slice::from_ref(&shank), c, up, std::f64::consts::TAU).map_err(ke)?, BoolOp::Union)];
+            if let (Some(r), Some(region)) = (sizes.ribs, &rib) {
+                for k in 0..r.count {
+                    let x = glam::DQuat::from_axis_angle(up, std::f64::consts::TAU * k as f64 / r.count as f64) * sk.frame.x;
+                    let out = self.kernel.extrude(&Frame3 { origin: c, x, y: up }, std::slice::from_ref(region), -r.thickness / 2.0, r.thickness / 2.0).map_err(ke)?;
+                    tools.push((out, BoolOp::Union));
+                }
+            }
+            if let Some(h) = &hole {
+                tools.push((self.kernel.revolve(&side, std::slice::from_ref(h), c, up, std::f64::consts::TAU).map_err(ke)?, BoolOp::Subtract));
+            }
+            for (tool, op) in tools {
+                let names = self.name(fid, &tool, vec![])?;
+                let out = self.kernel.boolean(b.h, tool.body, op).map_err(ke)?;
+                let names = self.name(fid, &out, vec![&b.names, &names])?;
+                b = BodyState { h: out.body, names };
+            }
+        }
+        if self.kernel.solids(b.h).map_err(ke)?.len() > pieces {
+            return Err("a boss does not stand on the body: the sketch must lie on it, with its points over material".into());
+        }
+        if self.kernel.check(b.h).is_ok_and(|p| !p.is_empty()) {
+            return Err("the boss does not join the body cleanly: move it or change its size".into());
+        }
+        st.bodies.insert(body, b);
+        Ok(())
+    }
+
     /// The separate solids of a kernel result, each named from `inputs`.
     fn solid_pieces(&mut self, fid: FeatureId, out: &OpOut, inputs: Vec<&Names>) -> FResult<Vec<BodyState>> {
         let names = self.name(fid, out, inputs)?;
@@ -2044,12 +2103,7 @@ impl Engine {
             }
             FeatureKind::Hole { sketch, points, kind, diameter, depth, tip_angle, targets, thread } => {
                 let sk = st.sketches.get(sketch).ok_or_else(|| format!("sketch {sketch} is not available"))?.clone();
-                let used: BTreeSet<u32> = sk.sketch.curves.iter().flat_map(|c| construct_sketch::curve_points(&c.geom)).collect();
-                let ids: Vec<u32> = if points.is_empty() {
-                    sk.sketch.points.iter().map(|p| p.id).filter(|id| !used.contains(id)).collect()
-                } else {
-                    points.clone()
-                };
+                let ids = centres(&sk.sketch, points);
                 if ids.is_empty() {
                     return Err("no hole centres: add sketch points (not line ends) or pick some".into());
                 }
@@ -2263,6 +2317,7 @@ impl Engine {
                 let id = Self::new_body_id(st, fid);
                 st.bodies.insert(id, below);
             }
+            FeatureKind::Boss { sketch, points, body, shape, flip } => self.bosses(st, fid, ev, *sketch, points, *body, shape, *flip)?,
             FeatureKind::Rib { body, sketch, curves, thickness, flip, web } => {
                 let t = Self::len(ev, thickness)?;
                 if t <= 0.0 {
@@ -3439,6 +3494,15 @@ fn all_if_empty(s: &construct_sketch::Sketch2d, curves: &[u32]) -> Vec<u32> {
 }
 
 /// A closed polygon profile (local 2D points) with tags 1..n.
+/// The sketch points picked as centres, or every one that is not part of a curve.
+fn centres(sketch: &construct_sketch::Sketch2d, picked: &[u32]) -> Vec<u32> {
+    if !picked.is_empty() {
+        return picked.to_vec();
+    }
+    let used: BTreeSet<u32> = sketch.curves.iter().flat_map(|c| construct_sketch::curve_points(&c.geom)).collect();
+    sketch.points.iter().map(|p| p.id).filter(|id| !used.contains(id)).collect()
+}
+
 fn polygon_region(pts: &[DVec2]) -> PRegion {
     let n = pts.len();
     PRegion {

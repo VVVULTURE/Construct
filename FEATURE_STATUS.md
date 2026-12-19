@@ -13,8 +13,8 @@ Last updated 2026-12-19, Construct 0.1.0.
 ## Summary
 
 * Tested: 67
-* Partially supported: 53
-* Not started: 42
+* Partially supported: 54
+* Not started: 41
 * Implemented: 5
 * Unsupported: 2
 
@@ -141,7 +141,7 @@ Last updated 2026-12-19, Construct 0.1.0.
 | ID | Feature | Research stage | Priority | Status | Notes |
 |---|---|---|---|---|---|
 | PL-01 | Plastic rules and design advice | 7 | Optional | **Not started** |  |
-| PL-02 | Boss, snap fit, lip/groove, rest | 7 | Advanced | **Not started** |  |
+| PL-02 | Boss, snap fit, lip/groove, rest | 7 | Advanced | **Partially supported** | Boss: posts at sketch points or where a face is clicked, with draft, a hole (to the boss's height, shallower, or on into the part) and evenly spread ribs; exact volumes, refusals of sizes that cannot be and of posts off the body (`bosses_with_draft_ribs_and_holes`). In the app under CREATE, MCP kind Boss. It stands on the sketch plane: it does not reach down to a curved or lower face, and has no counterbore, no fillet of its own (use Fillet) and no mating half for the other part. Lip and groove, snap fit and rest are still to do. |
 | PL-03 | Geometric pattern | 7 | Optional | **Not started** |  |
 | PL-04 | Volumetric lattice | 7 | Optional | **Not started** |  |
 

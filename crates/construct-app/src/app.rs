@@ -1022,13 +1022,8 @@ impl App {
     /// A hole where a flat face was clicked: a sketch on the face holding the centre point, then
     /// the Hole dialog (cancelling it takes the sketch away again).
     fn hole_on_face(&mut self, f: FaceRef) {
-        let Some(h) = f.hint else { return };
-        let q = construct_model::engine::face_frame(h.point, h.dir).to_local(h.point);
-        let mut sketch = Sketch2d::default();
-        sketch.add_point(snap_length(q.x), snap_length(q.y));
         let body = f.body;
-        let made = self.apply(Command::AddFeature { name: None, kind: FeatureKind::Sketch { plane: PlaneRef::Face(f), sketch, projected: vec![] }, index: None }).and_then(|a| a.feature);
-        if let Some(sk) = made {
+        if let Some(sk) = self.point_on_face(f) {
             self.open_dialog(
                 FeatureKind::Hole { sketch: sk, points: vec![], kind: HoleKind::Simple, diameter: "5 mm".into(), depth: HoleDepth::ThroughAll, tip_angle: "118 deg".into(), targets: vec![body], thread: String::new() },
                 Field::Targets,
@@ -1037,6 +1032,26 @@ impl App {
                 d.made_sketch = true;
             }
         }
+    }
+
+    /// A boss where a flat face was clicked, as with a hole.
+    fn boss_on_face(&mut self, f: FaceRef) {
+        let body = f.body;
+        if let Some(sk) = self.point_on_face(f) {
+            self.open_dialog(FeatureKind::Boss { sketch: sk, points: vec![], body, shape: first_boss(), flip: false }, Field::Body);
+            if let Some(d) = &mut self.dialog {
+                d.made_sketch = true;
+            }
+        }
+    }
+
+    /// A new sketch on a flat face with a point where it was clicked.
+    fn point_on_face(&mut self, f: FaceRef) -> Option<FeatureId> {
+        let h = f.hint?;
+        let q = construct_model::engine::face_frame(h.point, h.dir).to_local(h.point);
+        let mut sketch = Sketch2d::default();
+        sketch.add_point(snap_length(q.x), snap_length(q.y));
+        self.apply(Command::AddFeature { name: None, kind: FeatureKind::Sketch { plane: PlaneRef::Face(f), sketch, projected: vec![] }, index: None }).and_then(|a| a.feature)
     }
 
     fn open_dialog(&mut self, kind: FeatureKind, field: Field) {
@@ -1292,6 +1307,12 @@ impl App {
                 },
                 Field::PlaneFace,
             ),
+            "boss" if flat.is_some() => self.boss_on_face(flat.unwrap()),
+            "boss" => match (self.hole_sketch(), self.sel_bodies().first().copied().or_else(|| self.scene.as_ref().and_then(|s| s.bodies.first().map(|b| b.id)))) {
+                (Some(sk), Some(body)) => self.open_dialog(FeatureKind::Boss { sketch: sk, points: vec![], body, shape: first_boss(), flip: false }, Field::Body),
+                (_, None) => self.error("Boss needs a body to stand on."),
+                _ => self.wait_for(t, "a flat face where the boss goes (or first sketch points for the centres)"),
+            },
             "hole" if flat.is_some() => self.hole_on_face(flat.unwrap()),
             "hole" if self.hole_sketch().is_none() => self.wait_for(t, "a flat face where the hole goes (or first sketch points for the centres)"),
             "hole" => match self.hole_sketch() {
@@ -1719,7 +1740,7 @@ impl App {
                     | FeatureKind::Stitch { .. } => Field::Bodies,
                     FeatureKind::Patch { .. } => Field::Profiles,
                     FeatureKind::FeaturePattern { faces: Some(_), .. } | FeatureKind::FeatureMirror { faces: Some(_), .. } => Field::Faces,
-                    FeatureKind::ReverseNormal { .. } | FeatureKind::FeaturePattern { .. } | FeatureKind::FeatureMirror { .. } => Field::Body,
+                    FeatureKind::Boss { .. } | FeatureKind::ReverseNormal { .. } | FeatureKind::FeaturePattern { .. } | FeatureKind::FeatureMirror { .. } => Field::Body,
                     FeatureKind::Draft { .. } | FeatureKind::PressPull { .. } | FeatureKind::DeleteFace { .. } | FeatureKind::SplitFace { .. } => Field::Faces,
                     FeatureKind::Thread { .. } => Field::Face,
                     FeatureKind::ReplaceFace { .. } => Field::Tools,
@@ -2365,6 +2386,7 @@ impl App {
             }
             (
                 FeatureKind::Split { body, .. }
+                | FeatureKind::Boss { body, .. }
                 | FeatureKind::Rib { body, .. }
                 | FeatureKind::OffsetBody { body, .. }
                 | FeatureKind::ReverseNormal { body }
@@ -4084,6 +4106,23 @@ fn blank_field(ui: &mut egui::Ui, label: &str, text: &mut String, scene: Option<
     .inner
 }
 
+/// The boss a new one starts as.
+fn first_boss() -> Boss {
+    Boss { diameter: "6 mm".into(), height: "10 mm".into(), draft: String::new(), hole: Some(BossHole { diameter: "3 mm".into(), depth: String::new() }), ribs: None }
+}
+
+/// A field that may be left empty; `none` says what that means.
+fn optional_field(ui: &mut egui::Ui, label: &str, text: &mut String, none: &str, scene: Option<&Scene>, dim: construct_params::Dim) -> bool {
+    if !text.trim().is_empty() {
+        return expr_field(ui, label, text, scene, dim);
+    }
+    ui.horizontal(|ui| {
+        ui.label(label);
+        ui.add(egui::TextEdit::singleline(text).desired_width(120.0).hint_text(none)).changed()
+    })
+    .inner
+}
+
 fn expr_field(
     ui: &mut egui::Ui,
     label: &str,
@@ -5184,6 +5223,44 @@ impl App {
                             TrimTool::Body(b) => field_btn(ui, Field::Tools, format!("Cutting surface or body: {}", body_label(b)), &mut d),
                         }
                         changed |= ui.checkbox(flip, "Keep the other side").changed();
+                    }
+                    FeatureKind::Boss { sketch, body, shape, flip, .. } => {
+                        field_btn(ui, Field::Body, format!("Body: {}", body_label(body)), &mut d);
+                        changed |= sketch_combo(ui, sketch, &sketches);
+                        changed |= expr_field(ui, "Diameter", &mut shape.diameter, sc, Dim::LENGTH);
+                        changed |= expr_field(ui, "Height", &mut shape.height, sc, Dim::LENGTH);
+                        changed |= optional_field(ui, "Draft", &mut shape.draft, "straight", sc, Dim::ANGLE);
+                        let mut on = shape.hole.is_some();
+                        let r = ui.checkbox(&mut on, "Hole");
+                        split_marks.push(("boss-hole".into(), r.rect));
+                        if r.changed() {
+                            shape.hole = on.then(|| BossHole { diameter: "3 mm".into(), depth: String::new() });
+                            changed = true;
+                        }
+                        if let Some(h) = &mut shape.hole {
+                            ui.indent("boss-hole", |ui| {
+                                changed |= expr_field(ui, "Diameter", &mut h.diameter, sc, Dim::LENGTH);
+                                changed |= optional_field(ui, "Depth", &mut h.depth, "height of the boss", sc, Dim::LENGTH);
+                            });
+                        }
+                        let mut on = shape.ribs.is_some();
+                        let r = ui.checkbox(&mut on, "Ribs");
+                        split_marks.push(("boss-ribs".into(), r.rect));
+                        if r.changed() {
+                            shape.ribs = on.then(|| BossRibs { count: "4".into(), thickness: "1 mm".into(), length: "3 mm".into(), height: "6 mm".into() });
+                            changed = true;
+                        }
+                        if let Some(r) = &mut shape.ribs {
+                            ui.indent("boss-ribs", |ui| {
+                                changed |= expr_field(ui, "Count", &mut r.count, sc, Dim::NONE);
+                                changed |= expr_field(ui, "Thickness", &mut r.thickness, sc, Dim::LENGTH);
+                                changed |= expr_field(ui, "Reach", &mut r.length, sc, Dim::LENGTH);
+                                changed |= expr_field(ui, "Height", &mut r.height, sc, Dim::LENGTH);
+                            });
+                        }
+                        let r = ui.checkbox(flip, "Other side of the sketch");
+                        split_marks.push(("boss-flip".into(), r.rect));
+                        changed |= r.changed();
                     }
                     FeatureKind::Rib { body, sketch, curves, thickness, flip, web } => {
                         field_btn(ui, Field::Body, format!("Body: {}", body_label(body)), &mut d);
@@ -9703,6 +9780,7 @@ fn feature_icon(k: &FeatureKind) -> &'static str {
         FeatureKind::MeshEdit { op: MeshOp::PlaneCut { .. }, .. } => "meshcut",
         FeatureKind::MeshEdit { .. } => "meshedit",
         FeatureKind::SurfaceSweep { .. } => "surf_sweep",
+        FeatureKind::Boss { .. } => "boss",
         FeatureKind::Hole { .. } => "hole",
         FeatureKind::Draft { .. } => "draft",
         FeatureKind::Loft { .. } => "loft",

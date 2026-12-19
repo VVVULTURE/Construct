@@ -9,6 +9,7 @@
 //! (see [`naming`]), never kernel handles, so they survive recompute.
 
 pub mod asm;
+pub mod boss;
 pub mod command;
 pub mod component;
 pub mod drawing;
@@ -21,6 +22,7 @@ pub mod naming;
 pub mod thread;
 mod wall;
 
+pub use boss::{Boss, BossHole, BossRibs};
 pub use component::Component;
 use construct_geom::BoolOp;
 use construct_params::{LengthUnit, ParamTable};
@@ -944,6 +946,18 @@ pub enum FeatureKind {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         faces: Option<Vec<FaceRef>>,
     },
+    /// Posts for screws or pins on `body`, standing on the sketch plane at sketch points.
+    Boss {
+        sketch: FeatureId,
+        /// Sketch point ids; empty means every point not used by a curve.
+        #[serde(default)]
+        points: Vec<u32>,
+        body: BodyId,
+        shape: Boss,
+        /// Against the sketch plane's normal.
+        #[serde(default)]
+        flip: bool,
+    },
     /// Holes at sketch points, drilled against the sketch plane's normal.
     Hole {
         sketch: FeatureId,
@@ -1330,6 +1344,7 @@ impl FeatureKind {
             FeatureKind::SurfaceLoft { .. } => "Surface Loft",
             FeatureKind::MeshEdit { .. } => "Mesh Edit",
             FeatureKind::SurfaceSweep { .. } => "Surface Sweep",
+            FeatureKind::Boss { .. } => "Boss",
             FeatureKind::Hole { .. } => "Hole",
             FeatureKind::Draft { .. } => "Draft",
             FeatureKind::Loft { .. } => "Loft",
@@ -1440,6 +1455,7 @@ impl FeatureKind {
                 }
             }
             FeatureKind::Draft { angle, .. } => v.push(angle),
+            FeatureKind::Boss { shape, .. } => v.extend(shape.texts()),
             FeatureKind::Rib { thickness, .. } => v.push(thickness),
             FeatureKind::SurfaceExtrude { distance, .. } => v.push(distance),
             FeatureKind::SurfaceRevolve { angle, .. } => v.push(angle),
@@ -1774,7 +1790,7 @@ impl FeatureKind {
                 }
             }
             FeatureKind::Scale { bodies, .. } => d.extend(bodies.iter().map(|b| b.0)),
-            FeatureKind::Rib { body, sketch, .. } => {
+            FeatureKind::Boss { body, sketch, .. } | FeatureKind::Rib { body, sketch, .. } => {
                 d.insert(body.0);
                 d.insert(*sketch);
             }

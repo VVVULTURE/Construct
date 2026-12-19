@@ -744,6 +744,7 @@ fn for_each_expr_mut(kind: &mut FeatureKind, f: &mut dyn FnMut(&mut String)) {
             }
         }
         FeatureKind::Draft { angle, .. } => f(angle),
+        FeatureKind::Boss { shape, .. } => shape.texts_mut().into_iter().for_each(&mut *f),
         FeatureKind::Rib { thickness, .. } => f(thickness),
         FeatureKind::SurfaceExtrude { distance, .. } => f(distance),
         FeatureKind::SurfaceRevolve { angle, .. } => f(angle),

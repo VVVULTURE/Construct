@@ -3724,3 +3724,93 @@ fn measuring_is_exact() {
     assert!(e.measure(&[side("nowhere")]).unwrap_err().contains("gone"));
     assert!(e.measure(&[Pick::Body(BodyId(FeatureId(99), 0))]).is_err() && e.measure(&[]).is_err());
 }
+
+#[test]
+fn bosses_with_draft_ribs_and_holes() {
+    let mut doc = Document::new("boss");
+    let mut h = History::new();
+    let b = add(&mut doc, &mut h, bx("80", "40", "5", ["0", "0", "0"]));
+    let body = BodyId(b, 0);
+    let mut s = Sketch2d::default();
+    let p1 = s.add_point(20.0, 20.0);
+    s.add_point(60.0, 20.0);
+    let top = sketch_on(&mut doc, &mut h, PlaneRef::Face(FaceRef { body, name: format!("{b}:+z"), hint: None }), s);
+    h.apply(&mut doc, &Command::SetParam { name: "tall".into(), expr: "20 mm".into(), comment: String::new() }).unwrap();
+    let plain = Boss { diameter: "10".into(), height: "tall".into(), draft: String::new(), hole: None, ribs: None };
+    let hole = |d: &str, depth: &str| Some(BossHole { diameter: d.into(), depth: depth.into() });
+    let ribs = |n: &str, t: &str, l: &str, up: &str| Some(BossRibs { count: n.into(), thickness: t.into(), length: l.into(), height: up.into() });
+    let mut eng = engine();
+    let mut run = |points: Vec<u32>, shape: &Boss, sketch: FeatureId, flip: bool| {
+        let mut d = doc.clone();
+        let f = add(&mut d, &mut History::new(), FeatureKind::Boss { sketch, points, body, shape: shape.clone(), flip });
+        let s = eng.recompute(&d);
+        match s.errors() {
+            0 => Ok(solid(&s, body).volume - 16000.0),
+            _ => Err(s.status[&f].errors.join("; ")),
+        }
+    };
+    let near = |v: Result<f64, String>, exact: f64| assert!((v.clone().unwrap() - exact).abs() < 1e-5, "{v:?} vs {exact}");
+    let post = PI * 25.0 * 20.0;
+    near(run(vec![p1], &plain, top, false), post);
+    // with no points picked, one at each
+    near(run(vec![], &plain, top, false), 2.0 * post);
+    // a hole down to the part, part of the way, and on through the 5 mm plate
+    for (depth, deep) in [("", 20.0), ("12", 12.0), ("25", 25.0)] {
+        near(run(vec![p1], &Boss { hole: hole("4", depth), ..plain.clone() }, top, false), post - PI * 4.0 * deep);
+    }
+    // leaning 2 degrees: a cone frustum, 10 across at the top
+    let foot = 5.0 + 20.0 * 2f64.to_radians().tan();
+    near(run(vec![p1], &Boss { draft: "2 deg".into(), ..plain.clone() }, top, false), PI * 20.0 / 3.0 * (25.0 + 5.0 * foot + foot * foot));
+    // a rib 2 thick from 6 mm out at the foot to 15 mm up: past the post it is the slope
+    // 2.5 (11 - x) from the post's side s(y) = sqrt(25 - y^2) to 11, so 1.25 (11 - s)^2
+    // summed over y from -1 to 1
+    let across = 24f64.sqrt() + 25.0 * 0.2f64.asin();
+    let rib = 1.25 * (2.0 * 121.0 - 22.0 * across + 50.0 - 2.0 / 3.0);
+    for n in [1, 2, 3, 4] {
+        near(run(vec![p1], &Boss { ribs: ribs(&n.to_string(), "2", "6", "15"), ..plain.clone() }, top, false), post + n as f64 * rib);
+    }
+    let all = Boss { hole: hole("4", "25"), ribs: ribs("4", "2", "6", "15"), ..plain.clone() };
+    near(run(vec![], &all, top, false), 2.0 * (post + 4.0 * rib - PI * 4.0 * 25.0));
+    // with draft the ribs still leave a sound solid
+    assert!(run(vec![], &Boss { draft: "1 deg".into(), ..all.clone() }, top, false).unwrap() > 2.0 * post);
+
+    // sizes that cannot be are refused
+    for (bad, why) in [
+        (Boss { diameter: "0".into(), ..plain.clone() }, "above zero"),
+        (Boss { draft: "45 deg".into(), ..plain.clone() }, "less than 45"),
+        (Boss { draft: "-1 deg".into(), ..plain.clone() }, "less than 45"),
+        (Boss { hole: hole("10", ""), ..plain.clone() }, "as wide as the boss"),
+        (Boss { ribs: ribs("4", "2", "6", "20"), ..plain.clone() }, "below the top"),
+        (Boss { ribs: ribs("12", "3", "6", "15"), ..plain.clone() }, "too thick or too many"),
+        (Boss { ribs: ribs("0", "2", "6", "15"), ..plain.clone() }, "count must be"),
+    ] {
+        let e = run(vec![p1], &bad, top, false).unwrap_err();
+        assert!(e.contains(why), "{e} / {why}");
+    }
+    // one that would hang in the air
+    let mut s = Sketch2d::default();
+    s.add_point(20.0, 20.0);
+    s.add_point(120.0, 20.0);
+    let mut away = doc.clone();
+    let ground = sketch_on(&mut away, &mut h, PlaneRef::Origin(OriginPlane::XY), s);
+    let mut place = |points: Vec<u32>| {
+        let mut d = away.clone();
+        let f = add(&mut d, &mut History::new(), FeatureKind::Boss { sketch: ground, points, body, shape: plain.clone(), flip: true });
+        let s = eng.recompute(&d);
+        (s.status[&f].errors.join("; "), solid(&s, body).volume - 16000.0)
+    };
+    let (e, v) = place(vec![]);
+    assert!(e.contains("does not stand on the body") && v.abs() < 1e-6, "{e} {v}");
+    // under the plate, growing down
+    let only = away.features.last().map(|f| if let FeatureKind::Sketch { sketch, .. } = &f.kind { sketch.points[0].id } else { 0 }).unwrap();
+    let (e, v) = place(vec![only]);
+    assert!(e.is_empty() && (v - post).abs() < 1e-5, "{e} {v}");
+
+    // renaming a parameter reaches into it, and it survives being written down
+    let f = add(&mut doc, &mut h, FeatureKind::Boss { sketch: top, points: vec![], body, shape: all, flip: false });
+    h.apply(&mut doc, &Command::RenameParam { from: "tall".into(), to: "post_height".into() }).unwrap();
+    let kind = &doc.feature(f).unwrap().kind;
+    assert!(matches!(kind, FeatureKind::Boss { shape, .. } if shape.height == "post_height"));
+    let text = serde_json::to_string(kind).unwrap();
+    assert_eq!(&serde_json::from_str::<FeatureKind>(&text).unwrap(), kind);
+}
