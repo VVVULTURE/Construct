@@ -2985,7 +2985,7 @@ fn pattern_along_a_path() {
     let rs = sketch_on(&mut doc, &mut h, PlaneRef::Origin(OriginPlane::XY), ring);
     let p = add(&mut doc, &mut h, FeatureKind::Pattern {
         bodies: vec![BodyId(a, 0)],
-        kind: PatternKind::Path { path: PathRef { sketch: rs, curves: vec![] }, count: "4".into(), distance: String::new(), orient: true },
+        kind: PatternKind::Path { path: PathRef { sketch: rs, curves: vec![] }, count: "4".into(), distance: String::new(), orient: true, run: Default::default() },
         join: false,
         skip: vec![],
     });
@@ -2996,7 +2996,7 @@ fn pattern_along_a_path() {
     let ls = sketch_on(&mut doc, &mut h, PlaneRef::Origin(OriginPlane::XY), line);
     let q = add(&mut doc, &mut h, FeatureKind::Pattern {
         bodies: vec![BodyId(b, 0)],
-        kind: PatternKind::Path { path: PathRef { sketch: ls, curves: vec![] }, count: "4".into(), distance: "60".into(), orient: false },
+        kind: PatternKind::Path { path: PathRef { sketch: ls, curves: vec![] }, count: "4".into(), distance: "60".into(), orient: false, run: Default::default() },
         join: false,
         skip: vec![],
     });
@@ -5199,4 +5199,64 @@ fn split_face_by_planes_faces_and_bodies() {
     // designs saved before there was a choice still open
     let old: FeatureKind = serde_json::from_str(r#"{"SplitFace":{"faces":[],"sketch":7}}"#).unwrap();
     assert_eq!(old, FeatureKind::SplitFace { faces: vec![], sketch: Some(FeatureId(7)), curves: vec![], way: CurveWay::Normal, by: None });
+}
+
+/// Copies along a path from anywhere on it, either way, to both sides, and by their spacing.
+#[test]
+fn path_pattern_starts_flips_and_spaces() {
+    let mut h = History::new();
+    let mut doc = Document::new("along");
+    let mut line = Sketch2d::default();
+    line.add_line_xy([0.0, 0.0], [100.0, 0.0]);
+    let line = sketch_on(&mut doc, &mut h, PlaneRef::Origin(OriginPlane::XY), line);
+    let mut ring = Sketch2d::default();
+    ring.add_circle([0.0, 300.0], 50.0);
+    let ring = sketch_on(&mut doc, &mut h, PlaneRef::Origin(OriginPlane::XY), ring);
+    let a = BodyId(add(&mut doc, &mut h, bx("2", "2", "2", ["39", "-1", "0"])), 0);
+    let mut eng = engine();
+    let mut run = |sketch, count: &str, distance: &str, orient, run: PathRun| -> Result<Vec<glam::DVec3>, String> {
+        let mut d = doc.clone();
+        let kind = PatternKind::Path { path: PathRef { sketch, curves: vec![] }, count: count.into(), distance: distance.into(), orient, run };
+        let id = add(&mut d, &mut History::new(), FeatureKind::Pattern { bodies: vec![a], kind, join: false, skip: vec![] });
+        let s = eng.recompute(&d);
+        match s.status[&id].errors.first() {
+            Some(e) => Err(e.clone()),
+            None => Ok((0..).map_while(|k| s.body(BodyId(id, k)).map(|_| solid(&s, BodyId(id, k)).centroid)).collect()),
+        }
+    };
+    let at = |start: &str| PathRun { start: start.into(), ..Default::default() };
+    // where the copies of a cube at x = 40 stand along the line
+    for (what, count, distance, r, want) in [
+        ("from 0.4 to the end", "4", "", at("0.4"), vec![60.0, 80.0, 100.0]),
+        ("from 0.4 back to the start", "3", "", PathRun { flip: true, ..at("0.4") }, vec![20.0, 0.0]),
+        ("extent", "4", "30", at("0.4"), vec![50.0, 60.0, 70.0]),
+        ("spacing", "4", "15", PathRun { gaps: true, ..at("0.4") }, vec![55.0, 70.0, 85.0]),
+        ("spacing, flipped", "3", "15", PathRun { gaps: true, flip: true, ..at("0.4") }, vec![25.0, 10.0]),
+        ("both sides", "5", "20", PathRun { both: true, gaps: true, ..at("0.4") }, vec![60.0, 20.0, 80.0, 0.0]),
+        // five over 80: the nearer end, 40 away, sets the step
+        ("both sides, as far as it goes", "5", "", PathRun { both: true, ..at("0.4") }, vec![60.0, 20.0, 80.0, 0.0]),
+        ("both sides, flipped", "4", "60", PathRun { both: true, flip: true, ..at("0.4") }, vec![20.0, 60.0, 0.0]),
+    ] {
+        let got = run(line, count, distance, false, r).unwrap_or_else(|e| panic!("{what}: {e}"));
+        assert!(got.len() == want.len() && got.iter().zip(&want).all(|(g, w)| (*g - glam::DVec3::new(*w, 0.0, 1.0)).length() < 1e-6), "{what}: {got:?} vs {want:?}");
+    }
+    // round a ring from a quarter of the way on, past its start: the moves go from the ring's
+    // top (0, 350) to its left, bottom and right, or the other way round
+    for (flip, want) in [(false, [[-50.0, -50.0], [0.0, -100.0], [50.0, -50.0]]), (true, [[50.0, -50.0], [0.0, -100.0], [-50.0, -50.0]])] {
+        let got = run(ring, "4", "", false, PathRun { flip, ..at("0.25") }).unwrap();
+        assert!(got.len() == 3 && got.iter().zip(want).all(|(g, [x, y])| (*g - glam::DVec3::new(40.0 + x, y, 1.0)).length() < 1e-6), "{got:?}");
+    }
+    // turning with it: a half turn about the ring's middle takes (40, 0) to (-40, 600)
+    let got = run(ring, "2", "", true, at("0.25")).unwrap();
+    assert!((got[0] - glam::DVec3::new(-40.0, 600.0, 1.0)).length() < 1e-6, "{got:?}");
+    for (count, distance, r, says) in [
+        ("4", "", at("1.2"), "0 to 1"),
+        ("3", "", at("1"), "no path left"),
+        ("3", "", PathRun { both: true, ..at("") }, "no path left"),
+        ("3", "40", PathRun { gaps: true, ..at("0.4") }, "past the end"),
+        ("4", "40", PathRun { gaps: true, ..at("0.4") }, "would span 120"),
+    ] {
+        let e = run(line, count, distance, false, r).err().unwrap_or_default();
+        assert!(e.contains(says), "{says}: {e}");
+    }
 }

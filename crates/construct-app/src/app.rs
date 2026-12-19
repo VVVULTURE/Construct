@@ -1300,7 +1300,7 @@ impl App {
                 Some(sk) => self.open_dialog(
                     FeatureKind::Pattern {
                         bodies: self.sel_bodies(),
-                        kind: PatternKind::Path { path: PathRef { sketch: sk, curves: vec![] }, count: "5".into(), distance: String::new(), orient: true },
+                        kind: PatternKind::Path { path: PathRef { sketch: sk, curves: vec![] }, count: "5".into(), distance: String::new(), orient: true, run: Default::default() },
                         join: false,
                         skip: vec![],
                     },
@@ -8937,6 +8937,7 @@ fn pattern_kind_ui(ui: &mut egui::Ui, pk: &mut PatternKind, field: &mut Field, s
                 count: "5".into(),
                 distance: String::new(),
                 orient: true,
+                run: Default::default(),
             },
             _ => PatternKind::Linear { axis: AxisRef::Origin(OriginAxis::X), count: "3".into(), spacing: "30 mm".into(), second: None, spread: Default::default() },
         };
@@ -8976,18 +8977,42 @@ fn pattern_kind_ui(ui: &mut egui::Ui, pk: &mut PatternKind, field: &mut Field, s
             changed |= r.changed();
             marks.push(("pattern-both".into(), r.rect));
         }
-        PatternKind::Path { path, count, distance, orient } => {
+        PatternKind::Path { path, count, distance, orient, run } => {
             ui.label("Path sketch (all its curves, as one chain):");
             changed |= sketch_combo(ui, &mut path.sketch, sketches);
             changed |= expr_field(ui, "Count", count, sc, Dim::NONE);
             let mut whole = distance.is_empty();
-            if ui.checkbox(&mut whole, "Along the whole path").changed() {
+            let r = ui.checkbox(&mut whole, "As far as the path goes");
+            marks.push(("path-whole".into(), r.rect));
+            if r.changed() {
                 *distance = if whole { String::new() } else { "50 mm".into() };
                 changed = true;
             }
             if !whole {
-                changed |= expr_field(ui, "Distance", distance, sc, Dim::LENGTH);
+                ui.horizontal(|ui| {
+                    for (v, l, tip) in [(false, "Extent", "from the first copy to the last"), (true, "Spacing", "from each copy to the next")] {
+                        let r = ui.selectable_value(&mut run.gaps, v, l).on_hover_text(tip);
+                        marks.push((format!("path-{}", l.to_lowercase()), r.rect));
+                        changed |= r.changed();
+                    }
+                });
+                changed |= expr_field(ui, if run.gaps { "Spacing" } else { "Distance" }, distance, sc, Dim::LENGTH);
             }
+            let mut start = if run.start.is_empty() { "0".to_string() } else { run.start.clone() };
+            if expr_field(ui, "Start (0 to 1)", &mut start, sc, Dim::NONE) {
+                run.start = if start.trim() == "0" { String::new() } else { start };
+                changed = true;
+            }
+            ui.horizontal(|ui| {
+                for (v, l, k, tip) in [
+                    (&mut run.flip, "Flip", "flip", "towards the start of the path"),
+                    (&mut run.both, "Both sides", "both", "copies go to each side of the original in turn"),
+                ] {
+                    let r = ui.checkbox(v, l).on_hover_text(tip);
+                    changed |= r.changed();
+                    marks.push((format!("path-{k}"), r.rect));
+                }
+            });
             ui.horizontal(|ui| {
                 ui.label("Orientation");
                 changed |= ui.selectable_value(orient, false, "Identical").changed();

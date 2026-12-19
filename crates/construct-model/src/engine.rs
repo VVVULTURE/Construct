@@ -4245,7 +4245,7 @@ impl Engine {
                     })
                     .collect()
             }
-            PatternKind::Path { path, count, distance, orient } => {
+            PatternKind::Path { path, count, distance, orient, run } => {
                 use construct_sketch::profile::{chain_length, chain_point};
                 let ps = st.sketches.get(&path.sketch).ok_or_else(|| format!("sketch {} is not available", path.sketch))?.clone();
                 let chain = ps.sketch.chain(&all_if_empty(&ps.sketch, &path.curves))?;
@@ -4258,25 +4258,63 @@ impl Engine {
                     let (s, e) = (a.start(), b.end());
                     ((s[0] - e[0]).powi(2) + (s[1] - e[1]).powi(2)).sqrt() < 1e-9
                 });
-                let dist = if distance.trim().is_empty() { total } else { Self::len(ev, distance)? };
-                if !(dist > 0.0) || dist > total + 1e-9 {
-                    return Err(format!("the distance must be between 0 and the path's length ({total:.3})"));
+                let at = if run.start.trim().is_empty() { 0.0 } else { Self::num(ev, &run.start)? };
+                if !(0.0..=1.0).contains(&at) {
+                    return Err(format!("the start is a place on the path from 0 to 1, got {at}"));
                 }
-                // a closed path patterned all the way round spaces n copies over the loop
-                let step = if closed && (dist - total).abs() < 1e-9 {
-                    dist / n as f64
-                } else if n > 1 {
-                    dist / (n - 1) as f64
-                } else {
-                    0.0
+                let from = at * total;
+                let lay = Spread { both: run.both, whole: false };
+                // the path there is in the copies' direction, and behind
+                let (ahead, behind) = match (closed, run.flip) {
+                    (true, _) => (total, total),
+                    (_, false) => (total - from, from),
+                    (_, true) => (from, total - from),
                 };
-                let (p0, t0) = chain_point(&chain, 0.0).ok_or("the pattern path is empty")?;
+                let step = if distance.trim().is_empty() {
+                    if closed {
+                        // all the way round: n copies over the loop
+                        total / n as f64
+                    } else {
+                        let (fore, back) = if run.both { (n / 2, (n - 1) / 2) } else { (n - 1, 0) };
+                        let room = |l: f64, k: usize| if k == 0 { f64::INFINITY } else { l / k as f64 };
+                        let s = room(ahead, fore).min(room(behind, back));
+                        if s.is_finite() { s } else { 0.0 }
+                    }
+                } else {
+                    let dist = Self::len(ev, distance)?;
+                    let span = if run.gaps { dist * (n - 1) as f64 } else { dist };
+                    if !(dist > 0.0) || span > total + 1e-9 {
+                        return Err(format!("the copies would span {span:.3}; the path is {total:.3} long"));
+                    }
+                    match (run.gaps, closed && (dist - total).abs() < 1e-9) {
+                        (true, _) => dist,
+                        (_, true) => dist / n as f64,
+                        _ if n > 1 => dist / (n - 1) as f64,
+                        _ => 0.0,
+                    }
+                };
+                if n > 1 && step < 1e-9 {
+                    return Err("there is no path left on that side of the start".into());
+                }
+                let place = |i: usize| -> FResult<f64> {
+                    let s = from + step * lay.steps(i) * if run.flip { -1.0 } else { 1.0 };
+                    if closed {
+                        return Ok(s.rem_euclid(total));
+                    }
+                    if s < -1e-9 || s > total + 1e-9 {
+                        return Err(format!("copy {} would lie past the end of the path", i + 1));
+                    }
+                    Ok(s.clamp(0.0, total))
+                };
+                let (p0, t0) = chain_point(&chain, from).ok_or("the pattern path is empty")?;
                 let w0 = ps.frame.to_world(DVec2::new(p0[0], p0[1]));
                 let nz = ps.frame.z().normalize();
                 let a0 = t0[1].atan2(t0[0]);
-                (1..n)
-                    .map(|i| {
-                        let (p, t) = chain_point(&chain, step * i as f64).unwrap_or((p0, t0));
+                let places = (1..n).map(place).collect::<FResult<Vec<f64>>>()?;
+                places
+                    .into_iter()
+                    .map(|s| {
+                        let (p, t) = chain_point(&chain, s).unwrap_or((p0, t0));
                         let w = ps.frame.to_world(DVec2::new(p[0], p[1]));
                         if *orient {
                             let da = t[1].atan2(t[0]) - a0;

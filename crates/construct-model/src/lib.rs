@@ -696,6 +696,29 @@ impl Spread {
     }
 }
 
+/// Where a run of copies lies on its path.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct PathRun {
+    /// The original's place on the path, from 0 (its start, also when empty) to 1 (its end).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub start: String,
+    /// Towards the path's start.
+    #[serde(default)]
+    pub flip: bool,
+    /// Copies go to both sides of the original in turn.
+    #[serde(default)]
+    pub both: bool,
+    /// The distance is from each copy to the next, not from the first to the last.
+    #[serde(default)]
+    pub gaps: bool,
+}
+
+impl PathRun {
+    fn is_plain(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum PatternKind {
     Linear {
@@ -725,6 +748,8 @@ pub enum PatternKind {
         distance: String,
         #[serde(default)]
         orient: bool,
+        #[serde(default, skip_serializing_if = "PathRun::is_plain")]
+        run: PathRun,
     },
 }
 
@@ -1763,8 +1788,11 @@ impl FeatureKind {
                     v.extend(second.iter().flat_map(|s| [s.count.as_str(), &s.spacing]));
                 }
                 PatternKind::Circular { count, angle, .. } => v.extend([count.as_str(), angle]),
-                PatternKind::Path { count, distance, .. } => {
+                PatternKind::Path { count, distance, run, .. } => {
                     v.push(count);
+                    if !run.start.trim().is_empty() {
+                        v.push(&run.start);
+                    }
                     if !distance.trim().is_empty() {
                         v.push(distance);
                     }
