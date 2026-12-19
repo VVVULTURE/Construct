@@ -73,6 +73,8 @@ pub enum DimDir {
 #[derive(Debug, Clone, PartialEq)]
 pub enum DimShape {
     Linear { a: DVec3, b: DVec3, dir: DimDir },
+    /// How far `at` is from `origin`, across or up, written at the end of a line from `at`.
+    Ordinate { origin: DVec3, at: DVec3, dir: DimDir },
     Round { centre: DVec3, axis: DVec3, radius: f64, diameter: bool },
     Angle { a: [DVec3; 2], b: [DVec3; 2] },
 }
@@ -449,6 +451,35 @@ pub fn dimension(spec: &Spec, v: &Placed, d: &Dim) -> Result<(Vec<Item>, DimBox)
                 return Err("the two points are level in this direction".into());
             }
             straight(at(*a), at(*b), u, full("", number(value)))
+        }
+        DimShape::Ordinate { origin, at: to, dir } => {
+            if v.kind == ViewKind::Iso || matches!(v.kind, ViewKind::Detail(n) if spec.details.iter().any(|x| x.name == n && x.of == ViewKind::Iso)) {
+                return Err("lengths are not true in an isometric view".into());
+            }
+            let (u, n) = match dir {
+                DimDir::Horizontal => (DVec2::X, DVec2::Y),
+                DimDir::Vertical => (DVec2::Y, DVec2::X),
+                DimDir::Aligned => return Err("an ordinate is measured across or up".into()),
+            };
+            let text = full("", number((ax.project(*to) - ax.project(*origin)).dot(u).abs()));
+            let half = DVec2::new(width(&text) / 2.0 + 1.0, TEXT / 2.0 + 0.8);
+            let p = at(*to);
+            let t = p + d.offset;
+            let side = if d.offset.dot(n) < 0.0 { -1.0 } else { 1.0 };
+            // out from the point, across to the text where that stands to one side, and on
+            let reach = d.offset.dot(n).abs() - half.dot(n);
+            if reach > 1.5 {
+                let mut pts = vec![p + n * side * 1.5];
+                if d.offset.dot(u).abs() > 1e-6 {
+                    let slant = d.offset.dot(u).abs().min(reach * 0.4);
+                    pts.push(p + n * side * (reach - slant - 2.0).max(1.5));
+                    pts.push(p + u * d.offset.dot(u) + n * side * (reach - 2.0).max(1.5));
+                }
+                pts.push(p + u * d.offset.dot(u) + n * side * reach);
+                items.push(line(pts, Pen::Thin));
+            }
+            items.push(label_at(t - DVec2::new(0.0, TEXT * 0.36), text));
+            DimBox { id: d.id, anchor: p, centre: t, half }
         }
         DimShape::Round { centre, axis, radius, diameter } => {
             let axis = axis.normalize_or_zero();
@@ -875,6 +906,33 @@ mod tests {
         spec.decimals = 2;
         let (page, _) = compose(&views, &spec).unwrap();
         assert!(texts(&page).contains(&"1.97") && texts(&page).iter().any(|t| t.contains("UNITS in")));
+    }
+
+    #[test]
+    fn ordinates_are_written_at_the_end_of_a_line_from_the_point() {
+        let views = block();
+        let mut spec = Spec { dimensions: false, ..Default::default() };
+        let ord = |id, x: f64, z: f64, dir, offset: (f64, f64)| Dim {
+            id, view: ViewKind::Front, offset: offset.into(), prefix: String::new(), suffix: String::new(),
+            shape: DimShape::Ordinate { origin: DVec3::ZERO, at: DVec3::new(x, 5.0, z), dir },
+        };
+        let (across, up) = (DimDir::Horizontal, DimDir::Vertical);
+        spec.dims = vec![ord(0, 0.0, 0.0, across, (0.0, -14.0)), ord(1, 12.5, 7.0, across, (4.0, -20.0)), ord(2, 30.0, 40.0, up, (-15.0, 0.0)), ord(3, 1.0, 1.0, DimDir::Aligned, (0.0, 9.0))];
+        let (page, faults) = compose(&views, &spec).unwrap();
+        let t = texts(&page);
+        assert!(["0", "12.5", "40"].iter().all(|w| t.contains(w)), "{t:?}");
+        assert_eq!(faults.iter().map(|f| f.0).collect::<Vec<_>>(), vec![Part::Dim(3)]);
+        let v = page.views[0];
+        for (i, at) in [(0, (0.0, 0.0)), (1, (12.5, 7.0)), (2, (30.0, 40.0))] {
+            let b = &page.dims[i];
+            let p = v.to_sheet(at.into());
+            assert!((b.anchor - p).length() < 1e-9 && (b.centre - p - spec.dims[i].offset).length() < 1e-9);
+            // one line, from beside the point to the edge of the text
+            let l: Vec<&Vec<DVec2>> = page.items.iter().filter_map(|q| if let Item::Line { pts, pen: Pen::Thin } = q { Some(pts) } else { None }).filter(|l| (l[0] - p).length() < 1.6).collect();
+            assert!(l.len() == 1 && l[0].len() == if i == 1 { 4 } else { 2 }, "{l:?}");
+            let off = (*l[0].last().unwrap() - b.centre).abs();
+            assert!((off.y - b.half.y).abs() < 1e-9 || (off.x - b.half.x).abs() < 1e-9, "{off}");
+        }
     }
 
     #[test]

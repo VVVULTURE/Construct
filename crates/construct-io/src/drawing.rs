@@ -199,6 +199,7 @@ impl Drawn {
         };
         let shape = match &d.kind {
             DimKind::Linear { a, b, dir } => DimShape::Linear { a: self.point(a)?, b: self.point(b)?, dir: *dir },
+            DimKind::Ordinate { origin, at, dir } => DimShape::Ordinate { origin: self.point(origin)?, at: self.point(at)?, dir: *dir },
             DimKind::Between { a, b } => {
                 let ax = sheet::axes(spec, d.view)?;
                 let (a, b) = (line(a)?, line(b)?);

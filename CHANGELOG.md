@@ -15,6 +15,7 @@ Every push to `main` publishes a GitHub Release, versioned `<crate version>.<bui
 
 * Sheet metal rules: Sheet Metal → Rule sets the thickness, bend radius and K-factor for the design. Fields left blank in Flange, Edge Flange, Bend and Unfold follow it; save your own rules for other designs.
 * Split Body cuts with more than planes: pick a surface, another solid, or a face of another body (round faces go on past their ends).
+* Drawings: Chain, Baseline and Ordinate dimensions. Place the first, then click point after point.
 * 3D printing: save print settings as named profiles, and pick a filament (PLA, PETG, ABS, ASA, TPU) for starting temperatures and speed.
 
 ### Sketcher

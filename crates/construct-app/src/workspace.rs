@@ -166,6 +166,9 @@ pub const TOOLS: &[ToolDef] = &[
     ToolDef { key: "capture", label: "Capture Image", tip: "Save the viewport as a PNG image" },
     ToolDef { key: "draw_section", label: "Section", tip: "Draw a line across a view to see the part cut there" },
     ToolDef { key: "draw_detail", label: "Detail", tip: "Circle a small part of a view to draw it larger" },
+    ToolDef { key: "draw_chain", label: "Chain", tip: "Dimensions end to end: place the first, then click the next points" },
+    ToolDef { key: "draw_baseline", label: "Baseline", tip: "Dimensions from one shared point, stacked: place the first, then click the next points" },
+    ToolDef { key: "draw_ordinate", label: "Ordinate", tip: "Distances from one point, written at each point without arrows" },
     ToolDef { key: "draw_dim", label: "Dimension", tip: "Dimension an edge, two points or two edges on the sheet" },
     ToolDef { key: "draw_note", label: "Note", tip: "Words with a leader to an edge or corner, or standing on the sheet" },
     ToolDef { key: "draw_frame", label: "Tolerance", tip: "A feature control frame: flatness, position, runout and the rest" },
@@ -271,7 +274,7 @@ pub fn groups(space: Space) -> Groups {
         Space::Simulation => &[("STUDIES", &["stress", "thermal", "interference"]), ("INSPECT", &["measure"])],
         Space::Manufacture => &[("ADDITIVE", &["print"]), ("MILLING", &["mill"]), ("INSPECT", &["measure"])],
         Space::Render => &[("SETUP", &["appearance", "scene"]), ("RENDER", &["capture"])],
-        Space::Drawing => &[("DRAWING VIEWS", &["draw_section", "draw_detail"]), ("DIMENSIONS", &["draw_dim"]), ("SYMBOLS", &["draw_note", "draw_frame", "draw_datum", "draw_texture", "draw_weld"]), ("EXPORT", &["export_drawing", "export_exploded"])],
+        Space::Drawing => &[("DRAWING VIEWS", &["draw_section", "draw_detail"]), ("DIMENSIONS", &["draw_dim", "draw_chain", "draw_baseline", "draw_ordinate"]), ("SYMBOLS", &["draw_note", "draw_frame", "draw_datum", "draw_texture", "draw_weld"]), ("EXPORT", &["export_drawing", "export_exploded"])],
     }
 }
 
@@ -285,7 +288,7 @@ pub fn default_bar(space: Space) -> &'static [&'static str] {
         Space::Simulation => &["stress", "thermal", "interference", "measure"],
         Space::Manufacture => &["print", "mill", "measure"],
         Space::Render => &["appearance", "scene", "capture"],
-        Space::Drawing => &["draw_section", "draw_detail", "draw_dim", "draw_note", "draw_frame", "draw_datum", "draw_texture", "draw_weld", "export_drawing", "export_exploded"],
+        Space::Drawing => &["draw_section", "draw_detail", "draw_dim", "draw_chain", "draw_baseline", "draw_ordinate", "draw_note", "draw_frame", "draw_datum", "draw_texture", "draw_weld", "export_drawing", "export_exploded"],
     }
 }
 

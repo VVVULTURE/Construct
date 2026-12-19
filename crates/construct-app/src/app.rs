@@ -6652,7 +6652,7 @@ impl App {
             "import_sketch" => self.import_sketch(),
             "export_drawing" => self.export_drawing(0.0),
             "export_exploded" => self.export_drawing(1.0),
-            "draw_dim" | "draw_section" | "draw_detail" | "draw_note" | "draw_frame" | "draw_datum" | "draw_texture" | "draw_weld" => self.sheet_tool(k),
+            "draw_dim" | "draw_chain" | "draw_baseline" | "draw_ordinate" | "draw_section" | "draw_detail" | "draw_note" | "draw_frame" | "draw_datum" | "draw_texture" | "draw_weld" => self.sheet_tool(k),
             "fit" => self.fit(),
             "stress" | "thermal" | "interference" => {
                 self.set_space(Space::Simulation);

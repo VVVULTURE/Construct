@@ -412,6 +412,7 @@ fn a_saved_drawing_cuts_enlarges_and_follows_the_model() {
     // its rim is whatever arcs the kernel makes of it, together a whole circle
     let rim = drawn.round_length(drawn.find(&hole).unwrap());
     assert!((rim - 10.0 * PI).abs() < 1e-6, "{rim}: {:?}", drawn.edges.iter().filter(|x| x.info.circle.is_some()).map(|x| (&x.name, &x.info)).collect::<Vec<_>>());
+    let ord = (left.clone(), right.clone());
     let back = drawn.edges[near([0.0, 40.0, 0.0], [60.0, 40.0, 0.0])].to_ref();
     let front = drawn.edges[bottom].to_ref();
     let dim = |view, kind| DrawingDim { view, kind, offset: [0.0, -15.0], prefix: String::new(), suffix: String::new() };
@@ -420,7 +421,9 @@ fn a_saved_drawing_cuts_enlarges_and_follows_the_model() {
         dim(ViewKind::Top, DimKind::Round { edge: hole.clone(), diameter: true }),
         dim(ViewKind::Top, DimKind::Linear { a: left, b: PointRef::Centre(hole), dir: DimDir::Horizontal }),
         dim(ViewKind::Top, DimKind::Between { a: front, b: back }),
+        dim(ViewKind::Front, DimKind::Ordinate { origin: ord.1, at: ord.0, dir: DimDir::Horizontal }),
     ];
+    d.dims[4].prefix = "ORD ".into();
     // a note half way along the front edge, a datum on the hole, a loose note
     let note = |t: &str| AnnotationKind::Note { text: t.into() };
     d.notes = vec![
@@ -433,7 +436,7 @@ fn a_saved_drawing_cuts_enlarges_and_follows_the_model() {
     let (page, faults) = drawn.page(&d).unwrap();
     let t = texts(&page);
     assert!(faults.is_empty(), "{faults:?}");
-    for want in ["60", "Ø10", "30", "40", "SECTION A-A"] {
+    for want in ["60", "Ø10", "30", "40", "ORD 60", "SECTION A-A"] {
         assert_eq!(t.iter().filter(|x| *x == want).count(), 1, "{want}: {t:?}");
     }
     std::fs::write(tmpdir("drawing").join("section.svg"), construct_drawing::to_svg(&page)).unwrap();

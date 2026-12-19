@@ -38,7 +38,8 @@ FEATURE_STATUS honest; work at low priority (the user may be gaming).
 - [x] SM-01 sheet metal rules
 - [x] AM-03 saved print profiles and filaments
 - [x] SO-17 split a body by a surface, a solid or a curved face
-- [ ] DW-02 chain, baseline and ordinate dimensions
+- [x] DW-02 chain, baseline and ordinate dimensions
+- [ ] AM-04 arrange the bodies on the build plate
 - [x] Inspector and Measure: exact sizes from the kernel, distance and angle between two picks
 - [x] A full round rim is two halves in the kernel: highlight and pick it as one
 - [x] SI-13 result points, comparing runs, reports (left: animation, a picture in the report)

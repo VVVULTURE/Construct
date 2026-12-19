@@ -72,6 +72,8 @@ pub enum PointRef {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum DimKind {
     Linear { a: PointRef, b: PointRef, dir: DimDir },
+    /// How far `at` is from a shared `origin`, across or up.
+    Ordinate { origin: PointRef, at: PointRef, dir: DimDir },
     /// The distance between two edges that are parallel in the view.
     Between { a: EdgeRef, b: EdgeRef },
     Round { edge: EdgeRef, diameter: bool },

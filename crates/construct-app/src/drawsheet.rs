@@ -12,6 +12,11 @@ use std::sync::mpsc;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum SheetTool {
     Dim,
+    /// Dimensions end to end, all from one point, or written at the points' own lines: the
+    /// first is placed, then every point clicked adds one in line with it.
+    Chain,
+    Baseline,
+    Ordinate,
     Section,
     Detail,
     Note,
@@ -24,6 +29,9 @@ enum SheetTool {
 impl SheetTool {
     fn of(key: &str) -> SheetTool {
         match key {
+            "draw_chain" => SheetTool::Chain,
+            "draw_baseline" => SheetTool::Baseline,
+            "draw_ordinate" => SheetTool::Ordinate,
             "draw_section" => SheetTool::Section,
             "draw_detail" => SheetTool::Detail,
             "draw_note" => SheetTool::Note,
@@ -43,7 +51,7 @@ impl SheetTool {
             SheetTool::Datum => AnnotationKind::Datum { letter: next_datum(d).to_string() },
             SheetTool::Texture => AnnotationKind::SurfaceTexture { roughness: "Ra 3.2".into(), removal: Removal::Required },
             SheetTool::Weld => AnnotationKind::Weld { kind: WeldKind::Fillet, size: "3".into(), arrow_side: true, other_side: false, all_around: false },
-            SheetTool::Dim | SheetTool::Section | SheetTool::Detail => return None,
+            SheetTool::Dim | SheetTool::Chain | SheetTool::Baseline | SheetTool::Ordinate | SheetTool::Section | SheetTool::Detail => return None,
         })
     }
 }
@@ -110,6 +118,8 @@ pub(crate) struct SheetUi {
     tool: Option<SheetTool>,
     view: Option<ViewKind>,
     picks: Vec<Pick>,
+    /// The dimensions a chain, baseline or ordinate tool has placed so far, by number.
+    run: Vec<usize>,
     /// A section's or detail's first point, in its view's coordinates.
     from: Option<DVec2>,
     grab: Option<Grab>,
@@ -132,6 +142,7 @@ impl SheetUi {
         self.tool = None;
         self.view = None;
         self.picks.clear();
+        self.run.clear();
         self.from = None;
         self.mark = None;
     }
@@ -222,6 +233,76 @@ fn placed_at(drawn: &Drawn, d: &Drawing, v: &Placed, mut x: DrawingDim, cursor: 
     r.offset = cursor - b.anchor;
     x.offset = r.offset.to_array();
     Ok((x, sheet::dimension(&d.spec, v, &r)?.0))
+}
+
+/// The first dimensions of a chain, baseline or ordinate run between two points, their text
+/// level with the pointer.
+fn run_start(drawn: &Drawn, d: &Drawing, v: &Placed, tool: SheetTool, picks: &[Pick], cursor: DVec2) -> Option<Vec<DrawingDim>> {
+    let [Pick::Point(_, pa), Pick::Point(_, pb)] = picks else { return None };
+    let mut x = measure(drawn, d, v, picks, cursor)?;
+    let DimKind::Linear { a, b, dir } = &mut x.kind else { return None };
+    if *dir == DimDir::Aligned {
+        let w = (*pb - *pa).abs();
+        *dir = if w.x >= w.y { DimDir::Horizontal } else { DimDir::Vertical };
+    }
+    if tool != SheetTool::Ordinate {
+        return Some(vec![x]);
+    }
+    let (origin, at, dir) = (a.clone(), b.clone(), *dir);
+    let one = |at: PointRef, p: DVec2| {
+        let level = if dir == DimDir::Horizontal { DVec2::new(0.0, cursor.y - p.y) } else { DVec2::new(cursor.x - p.x, 0.0) };
+        DrawingDim { view: v.kind, kind: DimKind::Ordinate { origin: origin.clone(), at, dir }, offset: level.to_array(), prefix: String::new(), suffix: String::new() }
+    };
+    Some(vec![one(origin.clone(), *pa), one(at, *pb)])
+}
+
+/// The next dimension of a run, to the point `to` at `at` on the sheet, in line with the ones
+/// in `run`; with how it looks.
+fn run_next(drawn: &Drawn, d: &Drawing, v: &Placed, page: &Page, run: &[usize], tool: SheetTool, to: &PointRef, at: DVec2) -> Result<(DrawingDim, Vec<Item>), String> {
+    let gone = || "the dimension before it is gone".to_string();
+    let (first, last) = (*run.first().ok_or_else(gone)?, *run.last().ok_or_else(gone)?);
+    let boxed = |i: usize| page.dims.iter().find(|b| b.id == i).ok_or_else(gone);
+    let (lead, line) = (boxed(first)?, boxed(last)?);
+    let (from, dir) = match (&d.dims.get(if tool == SheetTool::Chain { last } else { first }).ok_or_else(gone)?.kind, tool) {
+        (DimKind::Linear { b, dir, .. }, SheetTool::Chain) => (b, *dir),
+        (DimKind::Linear { a, dir, .. }, SheetTool::Baseline) => (a, *dir),
+        (DimKind::Ordinate { origin, dir, .. }, SheetTool::Ordinate) => (origin, *dir),
+        _ => return Err(gone()),
+    };
+    let (u, n) = if dir == DimDir::Horizontal { (DVec2::X, DVec2::Y) } else { (DVec2::Y, DVec2::X) };
+    let start = v.to_sheet(sheet::axes(&d.spec, v.kind)?.project(drawn.point(from)?));
+    // the points it has are level with nothing new
+    let ax = sheet::axes(&d.spec, v.kind)?;
+    let taken = run.iter().filter_map(|i| match &d.dims.get(*i)?.kind {
+        DimKind::Linear { b, .. } => Some(b),
+        DimKind::Ordinate { at, .. } => Some(at),
+        _ => None,
+    });
+    if taken.filter_map(|r| drawn.point(r).ok()).any(|q| (v.to_sheet(ax.project(q)) - at).dot(u).abs() < 1e-6) {
+        return Err("Already measured: click the next corner or centre, Esc when done".into());
+    }
+    let new = |kind| DrawingDim { view: v.kind, kind, offset: [0.0, 0.0], prefix: String::new(), suffix: String::new() };
+    if tool != SheetTool::Ordinate {
+        let mut level = line.centre.dot(n);
+        if tool == SheetTool::Baseline {
+            // the next line out from the part, clear of the text on this one
+            let out = if (lead.centre - lead.anchor).dot(n) < 0.0 { -1.0 } else { 1.0 };
+            level += out * (2.0 * line.half.dot(n) + 2.0).max(8.0);
+        }
+        let x = new(DimKind::Linear { a: from.clone(), b: to.clone(), dir });
+        return placed_at(drawn, d, v, x, u * (start + at).dot(u) / 2.0 + n * level);
+    }
+    let x = new(DimKind::Ordinate { origin: from.clone(), at: to.clone(), dir });
+    let goal = u * at.dot(u) + n * line.centre.dot(n);
+    // beside its point where the one before it stands in the way
+    let half = {
+        let mut r = drawn.resolve(&d.spec, 0, &x)?;
+        r.offset = goal - at;
+        sheet::dimension(&d.spec, v, &r)?.1.half
+    };
+    let free = |p: DVec2| run.iter().filter_map(|i| page.dims.iter().find(|b| b.id == *i)).all(|b| (p - b.centre).abs().cmpge(b.half + half - 0.8).any());
+    let shift = (0..=40).flat_map(|i| [i as f64, -(i as f64)]).find(|s| free(goal + u * *s)).unwrap_or(0.0);
+    placed_at(drawn, d, v, x, goal + u * shift)
 }
 
 /// What is under the pointer on a view: the nearest point within `reach` sheet mm, else the
@@ -339,11 +420,12 @@ impl App {
     pub(super) fn sheet_key(&mut self, k: egui::Key) -> bool {
         match k {
             egui::Key::Escape => {
-                if self.sheet.picks.is_empty() && self.sheet.from.is_none() && self.sheet.mark.is_none() {
+                if self.sheet.picks.is_empty() && self.sheet.from.is_none() && self.sheet.mark.is_none() && self.sheet.run.is_empty() {
                     self.sheet.tool = None;
                     self.sheet.sel = None;
                 }
                 self.sheet.picks.clear();
+                self.sheet.run.clear();
                 self.sheet.from = None;
                 self.sheet.mark = None;
                 self.sheet.view = None;
@@ -531,6 +613,83 @@ impl App {
                             1 if second => "Click the second point",
                             1 => "Click where the dimension goes, or a second edge for a distance or angle",
                             _ => "Click where the dimension goes",
+                        }
+                        .into(),
+                    ));
+                }
+                Some(tool @ (SheetTool::Chain | SheetTool::Baseline | SheetTool::Ordinate)) => {
+                    // it goes on from what is left of it after an undo
+                    if self.sheet.run.iter().any(|i| *i >= d.dims.len()) {
+                        self.sheet.run.retain(|i| *i < d.dims.len());
+                        if self.sheet.run.is_empty() {
+                            self.sheet.view = None;
+                        }
+                    }
+                    let view = self.sheet.view.and_then(|k| page.views.iter().find(|v| v.kind == k).copied());
+                    let v = view.or(over(c));
+                    let iso = |k: ViewKind| k == ViewKind::Iso || matches!(k, ViewKind::Detail(n) if d.spec.details.iter().any(|x| x.name == n && x.of == ViewKind::Iso));
+                    let going = !self.sheet.run.is_empty();
+                    let found = v.filter(|v| !iso(v.kind) && (going || self.sheet.picks.len() < 2)).and_then(|v| snap(drawn, &d, &v, c, reach, false));
+                    let found = found.filter(|p| !matches!((p, self.sheet.picks.first()), (Pick::Point(_, at), Some(Pick::Point(_, from))) if at.distance(*from) < 1e-6));
+                    if let Some(v) = v {
+                        for (p, ink) in found.iter().map(|p| (p, orange)).chain(self.sheet.picks.iter().map(|p| (p, blue))) {
+                            self.sheet_pick(&painter, drawn, &d, &v, p, ink);
+                        }
+                    }
+                    if going {
+                        if let (Some(Pick::Point(to, at)), Some(v)) = (&found, v) {
+                            match run_next(drawn, &d, &v, page, &self.sheet.run, tool, to, *at) {
+                                Ok((x, items)) => {
+                                    self.sheet_items(&painter, &items, blue);
+                                    if click {
+                                        d.dims.push(x);
+                                        self.sheet.run.push(d.dims.len() - 1);
+                                        self.store_drawing(d.clone());
+                                    }
+                                }
+                                Err(e) => status = Some(e),
+                            }
+                        }
+                    } else if let (Some(p), Some(v)) = (&found, v) {
+                        if click {
+                            self.sheet.view = Some(v.kind);
+                            self.sheet.picks.push(p.clone());
+                        }
+                    } else if let Some(v) = v
+                        && let Some(xs) = run_start(drawn, &d, &v, tool, &self.sheet.picks, c)
+                    {
+                        let placed: Result<Vec<_>, String> = xs
+                            .into_iter()
+                            .map(|x| if let DimKind::Ordinate { .. } = x.kind { Ok((sheet::dimension(&d.spec, &v, &drawn.resolve(&d.spec, 0, &x)?)?.0, x)) } else { placed_at(drawn, &d, &v, x, c).map(|(x, i)| (i, x)) })
+                            .collect();
+                        match placed {
+                            Ok(xs) => {
+                                for (items, _) in &xs {
+                                    self.sheet_items(&painter, items, blue);
+                                }
+                                if click {
+                                    for (_, x) in xs {
+                                        d.dims.push(x);
+                                        self.sheet.run.push(d.dims.len() - 1);
+                                    }
+                                    self.sheet.picks.clear();
+                                    self.store_drawing(d.clone());
+                                }
+                            }
+                            Err(e) => status = Some(e),
+                        }
+                    }
+                    if v.is_some_and(|v| iso(v.kind)) {
+                        status = Some("Lengths are not true in an isometric view: use another view".into());
+                    }
+                    status = status.or(Some(
+                        match (tool, going, self.sheet.picks.len()) {
+                            (_, true, _) => "Click the next corner or centre; Esc when done",
+                            (SheetTool::Chain, _, 0) => "Chain: click the first corner or centre",
+                            (SheetTool::Baseline, _, 0) => "Baseline: click the corner or centre all are measured from",
+                            (_, _, 0) => "Ordinate: click the corner or centre that counts as 0",
+                            (_, _, 1) => "Click the next corner or centre",
+                            _ => "Click where the numbers go: above or below for across, beside for up",
                         }
                         .into(),
                     ));
@@ -881,6 +1040,9 @@ impl App {
                 ("draw_texture", SheetTool::Texture, "Finish", "a surface texture symbol"),
                 ("draw_weld", SheetTool::Weld, "Weld", "a weld symbol"),
                 ("draw_dim", SheetTool::Dim, "Dimension (D)", "click an edge, two points, or two edges, then where it goes"),
+                ("draw_chain", SheetTool::Chain, "Chain", "dimensions end to end in one line"),
+                ("draw_baseline", SheetTool::Baseline, "Baseline", "dimensions stacked up, all from the same point"),
+                ("draw_ordinate", SheetTool::Ordinate, "Ordinate", "distances from one point, written at each point without arrows"),
                 ("draw_section", SheetTool::Section, "Section view", "draw a line across the front, top or right view to see the inside"),
                 ("draw_detail", SheetTool::Detail, "Detail view", "circle a small part to draw it larger"),
             ] {
