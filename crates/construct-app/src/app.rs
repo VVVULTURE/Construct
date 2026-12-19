@@ -20,6 +20,8 @@ use std::time::Instant;
 
 #[path = "sim.rs"]
 mod sim;
+#[path = "measure.rs"]
+mod measure;
 #[path = "drawsheet.rs"]
 mod drawsheet;
 
@@ -192,8 +194,7 @@ pub struct App {
     export_chord: f64,
     allow_close: bool,
     viewport_size: DVec2,
-    measure: Vec<DVec3>,
-    measure_mode: bool,
+    measuring: measure::MeasureUi,
     /// Where a window selection drag started (screen points).
     win_start: Option<Pos2>,
     /// Automation for documentation/testing: (output path, frames to wait, actions done).
@@ -382,8 +383,7 @@ impl App {
             export_chord: 0.01,
             allow_close: false,
             viewport_size: DVec2::new(800.0, 600.0),
-            measure: vec![],
-            measure_mode: false,
+            measuring: Default::default(),
             win_start: None,
             shot: None,
         };
@@ -495,6 +495,7 @@ impl App {
                         }
                     }
                 }
+                Done::Measured { number, result } => self.measured(number, result),
                 Done::Message(Ok(m)) => self.info(m),
                 Done::Message(Err(m)) => self.error(m),
             }
@@ -2192,7 +2193,7 @@ impl App {
         let sketch_drag = self.sketch.as_ref().is_some_and(|s| s.drag.is_some());
         // a left-drag that starts on empty space draws a selection window (Fusion), unless
         // the user chose left-drag orbiting
-        let free = self.sketch.is_none() && self.dialog.is_none() && !self.pick_sketch_plane && !self.measure_mode;
+        let free = self.sketch.is_none() && self.dialog.is_none() && !self.pick_sketch_plane && !self.measuring.on;
         if resp.drag_started_by(egui::PointerButton::Primary)
             && free
             && self.ui_cfg.window_select
@@ -2357,13 +2358,8 @@ impl App {
                             fr,
                         );
                     }
-                } else if self.measure_mode {
-                    if let Some(Hit::Face { point, .. } | Hit::Edge { point, .. }) = &hit {
-                        if self.measure.len() >= 2 {
-                            self.measure.clear();
-                        }
-                        self.measure.push(*point);
-                    }
+                } else if self.measuring.on {
+                    self.measure_click(&hit, local(p), size);
                 } else if self.dialog.is_some() {
                     self.dialog_pick(hit, local(p));
                 } else if self.sim_click(&hit) {
@@ -2545,34 +2541,7 @@ impl App {
                 }
             }
         }
-        if !self.measure.is_empty() {
-            let pts: Vec<Pos2> = self
-                .measure
-                .iter()
-                .filter_map(|p| {
-                    self.cam
-                        .project(*p, size)
-                        .map(|q| rect.min + egui::vec2(q.x as f32, q.y as f32))
-                })
-                .collect();
-            for p in &pts {
-                painter.circle_filled(*p, 4.0, Color32::from_rgb(255, 220, 60));
-            }
-            if pts.len() == 2 {
-                painter.line_segment(
-                    [pts[0], pts[1]],
-                    egui::Stroke::new(1.5, Color32::from_rgb(255, 220, 60)),
-                );
-                let d = (self.measure[1] - self.measure[0]).length();
-                painter.text(
-                    pts[0] + (pts[1] - pts[0]) * 0.5 + egui::vec2(0.0, -14.0),
-                    egui::Align2::CENTER_CENTER,
-                    format!("{:.4} mm", d),
-                    egui::FontId::proportional(14.0),
-                    Color32::WHITE,
-                );
-            }
-        }
+        self.measure_marks(&painter, rect, size);
         self.extrude_handle(ui, &painter, rect, size);
         self.presspull_handle(ui, &painter, rect, size);
         self.move_handles(ui, &painter, rect, size);
@@ -3431,7 +3400,7 @@ impl App {
     }
 
     fn sel_matches_face(&self, body: BodyId, name: &str) -> bool {
-        self.sel.iter().any(|s| {
+        self.is_measured(body, name, true) || self.sel.iter().any(|s| {
             matches!(s, Sel::Face { body: b, name: n, .. } if *b == body && n == name)
                 || matches!(s, Sel::Body(b) if *b == body)
         }) || self.dialog.as_ref().is_some_and(|d| match &d.kind {
@@ -3464,7 +3433,7 @@ impl App {
     }
 
     fn sel_matches_edge(&self, body: BodyId, name: &str) -> bool {
-        self.sel
+        self.is_measured(body, name, false) || self.sel
             .iter()
             .any(|s| matches!(s, Sel::Edge { body: b, name: n, .. } if *b == body && n == name))
             || self.dialog.as_ref().is_some_and(|d| match &d.kind {
@@ -3512,6 +3481,7 @@ impl App {
             self.dialog.as_ref().map(|d| format!("{:?}", d.kind))
         )
         .hash(&mut h);
+        self.measuring.on.then(|| format!("{:?}", self.measuring.picks)).hash(&mut h);
         (self.ui_cfg.space == Space::Simulation).hash(&mut h);
         self.sim_key().hash(&mut h);
         format!("{:?}{:?}{:?}{:?}", self.doc.body_appearance, self.doc.body_materials, self.doc.body_textures, self.doc.hidden_sketches).hash(&mut h);
@@ -5259,19 +5229,9 @@ impl App {
 
     fn inspector(&mut self, ui: &mut egui::Ui) {
         let Some(s) = self.scene.clone() else { return };
-        if self.measure_mode {
-            ui.heading("Measure");
-            ui.label("Click two points on faces or edges.");
-            if self.measure.len() == 2 {
-                let d = self.measure[1] - self.measure[0];
-                ui.label(format!("Distance {:.6} mm", d.length()));
-                ui.label(format!("ΔX {:.6}  ΔY {:.6}  ΔZ {:.6}", d.x, d.y, d.z));
-            }
-            if ui.button("Done").clicked() {
-                self.measure_mode = false;
-                self.measure.clear();
-            }
-            ui.separator();
+        if self.measuring.on {
+            self.measure_panel(ui);
+            return;
         }
         if self.sel.is_empty() {
             ui.label(
@@ -5282,6 +5242,7 @@ impl App {
             );
             return;
         }
+        self.measure_table(ui);
         for sel in self.sel.clone() {
             match &sel {
                 Sel::Body(b) => {
@@ -5363,40 +5324,11 @@ impl App {
                         "normal {:.3}, {:.3}, {:.3}",
                         hint.dir.x, hint.dir.y, hint.dir.z
                     ));
-                    if let Some(b) = s.body(*body)
-                        && let Some(fi) = b.face_names.iter().position(|n| n == name)
-                    {
-                        let m = &b.mesh;
-                        let area: f64 = m
-                            .indices
-                            .chunks_exact(3)
-                            .zip(m.tri_face.iter())
-                            .filter(|(_, f)| **f as usize == fi)
-                            .map(|(t, _)| {
-                                let p =
-                                    |k: u32| glam::Vec3::from(m.positions[k as usize]).as_dvec3();
-                                (p(t[1]) - p(t[0])).cross(p(t[2]) - p(t[0])).length() * 0.5
-                            })
-                            .sum();
-                        ui.label(format!("area ≈ {area:.4} mm² (display mesh)"));
-                    }
                 }
-                Sel::Edge { name, hint, body } => {
+                Sel::Edge { name, body, .. } => {
                     ui.strong("Edge");
                     ui.label(RichText::new(name).monospace().small());
-                    if let Some(b) = s.body(*body)
-                        && let Some(ei) = b.edge_names.iter().position(|n| n == name)
-                    {
-                        let pts = &b.mesh.edges[ei].1;
-                        let len: f64 = pts
-                            .windows(2)
-                            .map(|w| {
-                                (glam::Vec3::from(w[1]) - glam::Vec3::from(w[0])).length() as f64
-                            })
-                            .sum();
-                        ui.label(format!("length ≈ {len:.4} mm (display polyline)"));
-                    }
-                    let _ = hint;
+                    ui.label(format!("on {}", s.body(*body).map(|b| b.name.as_str()).unwrap_or("?")));
                 }
                 Sel::Feature(_) => {}
             }
@@ -6483,7 +6415,7 @@ impl App {
 
     fn tool_active(&self, k: &str) -> bool {
         match k {
-            "measure" => self.measure_mode,
+            "measure" => self.measuring.on,
             "params" => self.show_params,
             "zebra" => self.ui_cfg.zebra,
             "draftana" => self.ui_cfg.analysis == 1,
@@ -6557,8 +6489,8 @@ impl App {
     fn run_tool(&mut self, k: &str) {
         match k {
             "measure" => {
-                self.measure_mode = !self.measure_mode;
-                self.measure.clear();
+                self.measuring.on = !self.measuring.on;
+                self.measuring.picks.clear();
             }
             "params" => self.show_params = !self.show_params,
             "versions" => self.open_versions(),
@@ -7616,7 +7548,7 @@ impl App {
                     self.pick_sketch_plane = false;
                     self.waiting = None;
                     self.sim.pick = None;
-                    self.measure_mode = false;
+                    self.measuring.on = false;
                     if self.dialog.is_none() {
                         self.sel.clear();
                     }
@@ -8066,6 +7998,7 @@ impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         self.pump();
+        self.measure_pump();
         self.drive_render(&ctx);
         self.drive_shot(&ctx);
         self.autosave();
@@ -8395,6 +8328,7 @@ impl App {
                     if self.ui_cfg.space == Space::Simulation {
                         self.sim_report();
                     }
+                    self.measure_report();
                     if self.ui_cfg.space == Space::Drawing {
                         self.sheet_report();
                     }

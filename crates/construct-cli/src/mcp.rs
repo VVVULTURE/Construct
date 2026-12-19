@@ -210,6 +210,30 @@ impl Server {
                 }
                 Ok(o)
             }
+            "measure" => {
+                use construct_model::measure::{Pick, Size};
+                let picks: Vec<Pick> = serde_json::from_value(a.get("picks").cloned().unwrap_or_default()).map_err(|e| format!("picks: {e}"))?;
+                self.scene();
+                let m = self.engine.measure(&picks)?;
+                let mut o = String::new();
+                for s in &m.sizes {
+                    o += &match s {
+                        Size::Corner(p) => format!("point {p}\n"),
+                        Size::Edge(e) => format!("edge {:?}: length {:.6} mm, {} to {}{}\n", e.kind, e.length, e.start, e.end, e.circle.map(|(c, n, r)| format!(", radius {r:.6}, centre {c}, axis {n}")).unwrap_or_default()),
+                        Size::Face(f) => format!("face {:?}: area {:.6} mm2, normal {}{}\n", f.kind, f.area, f.normal, f.axis.map(|(c, n, r)| format!(", radius {r:.6}, axis through {c} along {n}")).unwrap_or_default()),
+                        Size::Body(b) => b.as_ref().map(|b| format!("body: volume {:.6} mm3, area {:.6} mm2\n", b.volume, b.area)).unwrap_or_default(),
+                    };
+                }
+                if let Some((d, p, q)) = m.gap {
+                    o += &format!("distance {d:.6} mm, from {p} to {q}\n");
+                }
+                for (n, v, u) in [("angle", m.angle, "deg"), ("between centres", m.centres, "mm"), ("between axes", m.axes, "mm")] {
+                    if let Some(v) = v {
+                        o += &format!("{n} {v:.6} {u}\n");
+                    }
+                }
+                Ok(o)
+            }
             "run_thermal" => {
                 self.scene();
                 let scene = self.scene.take().unwrap();
@@ -376,6 +400,7 @@ fn tools() -> Vec<Value> {
         tool("surface_analysis", "Per-face curvature (principal curvatures, tightest radius) and draft angles against a pull direction for one body.", json!({ "body": { "type": "string" }, "pull": { "type": "array", "items": { "type": "number" } } }), &["body"]),
         tool("bom", "Bill of materials as CSV: identical visible solids counted together, with material and mass.", json!({}), &[]),
         tool("list_faces", "Face names of every body, for references in commands and studies.", json!({}), &[]),
+        tool("measure", "Exact sizes of one or two picks and the distance, angle and centre distance between them. A pick is {\"Face\": FaceRef}, {\"Edge\": EdgeRef}, {\"Corner\": [EdgeRef, [x, y, z] near the end meant]} or {\"Body\": [feature, n]}; a FaceRef or EdgeRef is {\"body\": [1,0], \"name\": \"f1:+z\"} (an edge is named by its two faces, f1:+x&f1:+z).", json!({ "picks": { "type": "array", "items": { "type": "object" } } }), &["picks"]),
         tool(
             "run_thermal",
             "Run the document's steady-state thermal studies (set_thermal_studies: [{\"name\":\"t\",\"body\":[2,0],\"cell\":\"2 mm\",\"material\":\"\",\"loads\":[{\"Temperature\":{\"faces\":[FaceRef],\"celsius\":\"100\"}},{\"HeatFlow\":{\"faces\":[...],\"watts\":\"5\"}},{\"Convection\":{\"faces\":[...],\"coefficient\":\"10\",\"ambient\":\"20\"}}]}]). A stress study's \"thermal\": [\"t\", \"20\"] adds its thermal stress; \"delta_t\" a uniform rise.",
@@ -492,6 +517,12 @@ mod tests {
         assert!((mpa - 10.0).abs() < 0.05, "{line}");
         assert!(t.contains("at 50, 5, 90: not on the part"), "{t}");
         assert_eq!(call(&mut s, 3, "run_stress", json!({ "points": "middle" }))["result"]["isError"], true);
+        let r = call(&mut s, 4, "measure", json!({ "picks": [{ "Face": face("-x") }, { "Face": face("+x") }] }));
+        assert!(text(&r).contains("distance 100.000000 mm") && text(&r).contains("area 100.000000 mm2"), "{}", text(&r));
+        let edge = json!({ "body": [1, 0], "name": "f1:+x&f1:+z" });
+        let r = call(&mut s, 5, "measure", json!({ "picks": [{ "Edge": edge }] }));
+        assert!(text(&r).contains("length 10.000000 mm"), "{}", text(&r));
+        assert_eq!(call(&mut s, 6, "measure", json!({ "picks": [] }))["result"]["isError"], true);
     }
 
     #[test]

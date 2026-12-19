@@ -39,6 +39,7 @@ Every push to `main` publishes a GitHub Release, versioned `<crate version>.<bui
 * Mesh to B-Rep has no triangle limit any more: over 200,000 triangles it says about how much memory it needs and converts when you press OK. A million triangles took 70 s and 10.7 GB on the development PC. Mass properties of solids with only flat faces are about 9 times faster.
 * View cube: each label is drawn in the plane of its wall, and the cube is a little larger.
 * Drawing workspace: the sheet is on screen and saved with the design. Drag views where you want them, draw a line for a hatched section view, circle a part for a detail view, and place dimensions on edges, points, circles and angles; dimensions follow the model, and any whose edges are gone are listed. Several sheets per design, inches or millimetres, export to PDF, SVG and DXF; `construct drawing --saved`.
+* Measure works on real geometry: click a corner, edge or face for its exact size, and a second one for the shortest distance, the angle, and the distance between centres or axes, in the design's unit. Faces and edges you select show the same exact sizes in the inspector (they were read off the display mesh). MCP tool `measure`.
 * Lengths of arcs and curves are those of the curve itself, not of short chords along it (a 10 mm hole's rim read 31.403 instead of 31.416).
 * Text in PDF drawings is the size the layout allows for, so it stays in its cells.
 * Plane Cut (Mesh workspace): cut a mesh in two, or cut one side away, with the cut closed by a flat face.

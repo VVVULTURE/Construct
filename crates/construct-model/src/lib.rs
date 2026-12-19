@@ -13,6 +13,7 @@ pub mod command;
 pub mod drawing;
 pub mod engine;
 pub mod material;
+pub mod measure;
 pub mod naming;
 
 use construct_geom::BoolOp;

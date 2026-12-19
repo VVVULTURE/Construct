@@ -7,6 +7,11 @@ use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, Sender, channel};
 
 pub enum Job {
+    Measure {
+        number: u64,
+        doc: Box<Document>,
+        picks: Vec<construct_model::measure::Pick>,
+    },
     Recompute {
         rev: u64,
         doc: Box<Document>,
@@ -24,6 +29,7 @@ pub enum Job {
 pub enum Done {
     Scene { rev: u64, scene: Box<Scene> },
     Message(Result<String, String>),
+    Measured { number: u64, result: Result<construct_model::measure::Measured, String> },
 }
 
 pub struct Worker {
@@ -68,6 +74,18 @@ impl Worker {
 
 fn run(engine: &mut Engine, job: Job, done: &Sender<Done>) {
     match job {
+        Job::Measure { number, doc, picks } => {
+            // everything is still cached unless an export came between
+            let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                engine.recompute(&doc);
+                engine.measure(&picks)
+            }));
+            let result = r.unwrap_or_else(|_| {
+                engine.reset();
+                Err("the geometry kernel failed".into())
+            });
+            let _ = done.send(Done::Measured { number, result });
+        }
         Job::Recompute { rev, doc } => {
             // A panic in geometry code must not take the application (and unsaved work) down.
             let r =

@@ -34,7 +34,8 @@ FEATURE_STATUS honest; work at low priority (the user may be gaming).
 - [x] MS-03 mesh plane cut
 - [x] DW-01/DW-02 sheet on screen: section and detail views, dimensions the user places
 - [ ] DW-03 notes, datums and symbols placed on the sheet in the app; DW-04 templates; DW-05 revision table
-- [ ] Inspector and Measure: exact edge length, radius and area from the kernel (the length shown now is of the display polyline)
+- [x] Inspector and Measure: exact sizes from the kernel, distance and angle between two picks
+- [ ] A full round rim or wall is two halves in the kernel: highlight and pick it as one
 - [x] SI-13 result points, comparing runs, reports (left: animation, a picture in the report)
 - [ ] **Every remaining feature in FEATURE_STATUS.md** implemented and verified, one at a time
       (Not started first, then Partially supported gaps).

@@ -225,6 +225,10 @@ impl Engine {
         self.problems_cache.clear();
     }
 
+    pub(crate) fn names(&self, body: BodyId) -> Option<Arc<Names>> {
+        self.last.bodies.get(&body).map(|b| b.names.clone())
+    }
+
     /// The names of a body's edges in the last recompute.
     pub fn edge_names(&self, body: BodyId) -> HashMap<EdgeH, String> {
         self.last.bodies.get(&body).map(|b| b.names.edges.iter().map(|(h, n)| (*h, n.clone())).collect()).unwrap_or_default()

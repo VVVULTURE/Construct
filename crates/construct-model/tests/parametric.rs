@@ -2554,3 +2554,71 @@ fn joints_stop_where_bodies_touch() {
     // and it survives a save
     assert_eq!(serde_json::from_str::<Document>(&serde_json::to_string(&doc).unwrap()).unwrap(), doc);
 }
+
+#[test]
+fn measuring_is_exact() {
+    use construct_model::measure::{Pick, Size};
+    let mut doc = Document::new("measure");
+    let mut h = History::new();
+    let prim = |kind, at: [&str; 3], op, targets| FeatureKind::Primitive { kind, plane: PlaneRef::Origin(OriginPlane::XY), origin: at.map(String::from), op, targets };
+    let cyl = |r: &str| PrimitiveKind::Cylinder { radius: r.into(), height: "20".into() };
+    let a = BodyId(add(&mut doc, &mut h, bx("60", "40", "20", ["0", "0", "0"])), 0);
+    let h1 = add(&mut doc, &mut h, prim(cyl("5"), ["15", "20", "0"], BodyOp::Cut, vec![a]));
+    let h2 = add(&mut doc, &mut h, prim(cyl("3"), ["45", "20", "0"], BodyOp::Cut, vec![a]));
+    let b = BodyId(add(&mut doc, &mut h, bx("10", "10", "10", ["63", "44", "20"])), 0);
+    let mut e = engine();
+    let sc = e.recompute(&doc);
+    assert_eq!(sc.errors(), 0, "{:?}", sc.status);
+    let face = |b: BodyId, n: String| Pick::Face(FaceRef { body: b, name: n, hint: None });
+    let edge = |b: BodyId, n: String| EdgeRef { body: b, name: n, hint: None };
+    // the faces' names come from the scene, so a wrong guess fails here
+    let names = &sc.body(a).unwrap().face_names;
+    let wall = |f: FeatureId| names.iter().find(|n| n.starts_with(&format!("{f}:side"))).unwrap_or_else(|| panic!("{names:?}")).clone();
+    let m = e.measure(&[face(a, wall(h1)), face(a, wall(h2))]).unwrap();
+    let Size::Face(f) = &m.sizes[0] else { panic!() };
+    assert!((f.axis.unwrap().2 - 5.0).abs() < 1e-9);
+    // hole to hole: 30 between axes, 22 between the nearest walls
+    assert!((m.axes.unwrap() - 30.0).abs() < 1e-9 && (m.gap.unwrap().0 - 22.0).abs() < 1e-6, "{m:?}");
+    // a hole is one thing, whichever half of it is picked: below h1, 12 between centres
+    let h3 = add(&mut doc, &mut h, prim(cyl("2"), ["15", "8", "0"], BodyOp::Cut, vec![a]));
+    let sc = e.recompute(&doc);
+    assert_eq!(sc.errors(), 0);
+    let body = sc.body(a).unwrap();
+    let walls = |f: FeatureId| body.face_names.iter().filter(|n| n.starts_with(&format!("{f}:side"))).cloned().collect::<Vec<_>>();
+    let rims = |f: FeatureId| body.edge_names.iter().filter(|n| n.contains(&format!("{f}:side")) && n.contains("+z")).cloned().collect::<Vec<_>>();
+    assert!(!walls(h1).is_empty() && !rims(h1).is_empty());
+    for x in walls(h1) {
+        for y in walls(h3) {
+            let m = e.measure(&[face(a, x.clone()), face(a, y)]).unwrap();
+            let Size::Face(f) = &m.sizes[0] else { panic!() };
+            assert!((m.gap.unwrap().0 - 5.0).abs() < 1e-6 && (f.area - 200.0 * PI).abs() < 1e-6, "{m:?}");
+        }
+    }
+    for x in rims(h1) {
+        for y in rims(h3) {
+            let m = e.measure(&[Pick::Edge(edge(a, x.clone())), Pick::Edge(edge(a, y))]).unwrap();
+            let Size::Edge(i) = &m.sizes[0] else { panic!() };
+            assert!((m.gap.unwrap().0 - 5.0).abs() < 1e-6 && (i.length - 10.0 * PI).abs() < 1e-9 && (m.centres.unwrap() - 12.0).abs() < 1e-9, "{m:?}");
+        }
+    }
+    // a flat face against another and against itself turned
+    let side = |n: &str| face(a, format!("{}:{n}", a.0));
+    let m = e.measure(&[side("-x"), side("+x")]).unwrap();
+    assert!((m.gap.unwrap().0 - 60.0).abs() < 1e-9 && m.angle.unwrap().abs() < 1e-9);
+    let m = e.measure(&[side("-x"), side("+z")]).unwrap();
+    assert!(m.gap.unwrap().0 < 1e-9 && (m.angle.unwrap() - 90.0).abs() < 1e-9);
+    // an edge and a face, and the corner to corner diagonal between two bodies
+    let top = edge(a, format!("{0}:+x&{0}:+z", a.0));
+    let m = e.measure(&[Pick::Edge(top.clone()), side("-z")]).unwrap();
+    let Size::Edge(i) = &m.sizes[0] else { panic!() };
+    assert!((i.length - 40.0).abs() < 1e-9 && (m.gap.unwrap().0 - 20.0).abs() < 1e-9 && m.angle.unwrap().abs() < 1e-9);
+    let low = edge(b, format!("{0}:-x&{0}:-z", b.0));
+    let m = e.measure(&[Pick::Corner(top, glam::DVec3::new(60.0, 39.0, 20.0)), Pick::Corner(low, glam::DVec3::new(63.0, 45.0, 20.0))]).unwrap();
+    assert!((m.gap.unwrap().0 - 5.0).abs() < 1e-9, "{m:?}");
+    assert!(m.centres.is_none());
+    let m = e.measure(&[Pick::Body(a), Pick::Body(b)]).unwrap();
+    assert!((m.gap.unwrap().0 - 5.0).abs() < 1e-9, "{m:?}");
+    // what is not there says so
+    assert!(e.measure(&[side("nowhere")]).unwrap_err().contains("gone"));
+    assert!(e.measure(&[Pick::Body(BodyId(FeatureId(99), 0))]).is_err() && e.measure(&[]).is_err());
+}

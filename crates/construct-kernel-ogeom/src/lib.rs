@@ -1272,6 +1272,11 @@ impl KernelSession for OgeomSession {
         Ok(out)
     }
 
+    fn point(&mut self, at: DVec3) -> KResult<u32> {
+        let v = ogeom::algo::make_vertex(&mut self.model, p(at)).shape;
+        Ok(self.intern(&v))
+    }
+
     fn distance(&self, a: BodyH, b: BodyH) -> KResult<(f64, DVec3, DVec3)> {
         let (sa, sb) = (self.shape(a)?.clone(), self.shape(b)?.clone());
         let d = ogeom::algo::distance_between_shapes(&self.model, &sa, &sb, ogeom::intersect::ExtremaOptions::default(), T).map_err(err)?;

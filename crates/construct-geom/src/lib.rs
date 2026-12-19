@@ -468,8 +468,12 @@ pub trait KernelSession: Send {
     fn project_edges(&mut self, _edges: &[EdgeH], _plane: &Frame3) -> KResult<Vec<Projected2>> {
         Err(KernelError::Unsupported("project edges".into()))
     }
-    /// The smallest distance between two bodies (0 when they touch or overlap) and a nearest
-    /// pair of points.
+    /// A handle for a point, to measure from.
+    fn point(&mut self, _p: DVec3) -> KResult<u32> {
+        Err(KernelError::Unsupported("points".into()))
+    }
+    /// The smallest distance between two bodies, faces, edges or points (0 when they touch or
+    /// overlap) and a nearest pair of points.
     fn distance(&self, _a: BodyH, _b: BodyH) -> KResult<(f64, DVec3, DVec3)> {
         Err(KernelError::Unsupported("distance".into()))
     }
