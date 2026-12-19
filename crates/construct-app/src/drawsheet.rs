@@ -18,6 +18,8 @@ enum SheetTool {
     Baseline,
     Ordinate,
     Section,
+    /// A view square to a line, usually a slanted edge.
+    Auxiliary,
     Detail,
     Note,
     Frame,
@@ -33,6 +35,7 @@ impl SheetTool {
             "draw_baseline" => SheetTool::Baseline,
             "draw_ordinate" => SheetTool::Ordinate,
             "draw_section" => SheetTool::Section,
+            "draw_aux" => SheetTool::Auxiliary,
             "draw_detail" => SheetTool::Detail,
             "draw_note" => SheetTool::Note,
             "draw_frame" => SheetTool::Frame,
@@ -51,7 +54,7 @@ impl SheetTool {
             SheetTool::Datum => AnnotationKind::Datum { letter: next_datum(d).to_string() },
             SheetTool::Texture => AnnotationKind::SurfaceTexture { roughness: "Ra 3.2".into(), removal: Removal::Required },
             SheetTool::Weld => AnnotationKind::Weld { kind: WeldKind::Fillet, size: "3".into(), arrow_side: true, other_side: false, all_around: false },
-            SheetTool::Dim | SheetTool::Chain | SheetTool::Baseline | SheetTool::Ordinate | SheetTool::Section | SheetTool::Detail => return None,
+            SheetTool::Dim | SheetTool::Chain | SheetTool::Baseline | SheetTool::Ordinate | SheetTool::Section | SheetTool::Auxiliary | SheetTool::Detail => return None,
         })
     }
 }
@@ -315,7 +318,7 @@ fn snap(drawn: &Drawn, d: &Drawing, v: &Placed, at: DVec2, reach: f64, edges: bo
     let shown = |p: DVec3| {
         // a section does not show what is cut away, nor a detail what is outside its circle
         let cut = |x: f64| half.is_none_or(|(at, right)| if right { x > at + 1e-6 } else { x < at - 1e-6 });
-        !(matches!(base, ViewKind::Section(_)) && (p - ax.on).dot(ax.eye) > 1e-6 && cut(ax.project(p).x)) && detail.is_none_or(|x| ax.project(p).distance(DVec2::from(x.at)) <= x.radius + 1e-9)
+        !(d.spec.cuts(base) && (p - ax.on).dot(ax.eye) > 1e-6 && cut(ax.project(p).x)) && detail.is_none_or(|x| ax.project(p).distance(DVec2::from(x.at)) <= x.radius + 1e-9)
     };
     let on = |p: DVec3| v.to_sheet(ax.project(p));
     let better = |best: &Option<(f64, f64, Pick)>, dist: f64, depth: f64| best.as_ref().is_none_or(|b| dist < b.0 - 1e-6 || (dist < b.0 + 1e-6 && depth > b.1 + 1e-9));
@@ -742,7 +745,7 @@ impl App {
                 }
                 Some(tool) => {
                     let fits = |k: ViewKind| match tool {
-                        SheetTool::Section => matches!(k, ViewKind::Front | ViewKind::Top | ViewKind::Right),
+                        SheetTool::Section | SheetTool::Auxiliary => matches!(k, ViewKind::Front | ViewKind::Top | ViewKind::Right),
                         _ => !matches!(k, ViewKind::Detail(_)),
                     };
                     let v = view.or(over(c)).filter(|v| fits(v.kind));
@@ -750,6 +753,9 @@ impl App {
                         (SheetTool::Section, None, _) => "Section: draw its line across the front, top or right view".into(),
                         (SheetTool::Section, _, None) => "Section: click where the cut line starts".into(),
                         (SheetTool::Section, ..) => "Click where the cut line ends".into(),
+                        (SheetTool::Auxiliary, None, _) => "Auxiliary view: click along a slanted edge on the front, top or right view".into(),
+                        (SheetTool::Auxiliary, _, None) => "Auxiliary view: click one end of the slanted edge".into(),
+                        (SheetTool::Auxiliary, ..) => "Click the other end of the edge".into(),
                         (_, None, _) => "Detail: click the middle of what to enlarge, on any view".to_string(),
                         (_, _, None) => "Detail: click the middle of what to enlarge".into(),
                         _ => "Click how far the detail reaches".into(),
@@ -765,7 +771,7 @@ impl App {
                         };
                         if let Some(from) = self.sheet.from {
                             let a = v.to_sheet(from);
-                            if tool == SheetTool::Section {
+                            if matches!(tool, SheetTool::Section | SheetTool::Auxiliary) {
                                 // nearly level or upright lines are made so
                                 let w = (at - a).abs();
                                 if w.y < w.x * 0.12 {
@@ -780,8 +786,14 @@ impl App {
                             if click && a.distance(at) > 1.0 {
                                 if let Some(name) = next_letter(&d.spec) {
                                     let to = v.to_view(at);
-                                    if tool == SheetTool::Section {
-                                        d.spec.sections.push(SectionDef { name, of: v.kind, line: [from.to_array(), to.to_array()], flip: false, half: false });
+                                    if tool != SheetTool::Detail {
+                                        let mut s = SectionDef { name, of: v.kind, line: [from.to_array(), to.to_array()], flip: false, half: false, uncut: tool == SheetTool::Auxiliary };
+                                        // a slanted side is looked at from outside the part
+                                        let of = sheet::axes(&d.spec, v.kind);
+                                        if s.uncut && let (Ok(x), Ok(of)) = (s.axes(), of) {
+                                            s.flip = of.project(x.eye).dot(v.to_view(v.centre()) - from) > 1e-6;
+                                        }
+                                        d.spec.sections.push(s);
                                     } else {
                                         d.spec.details.push(DetailDef { name, of: v.kind, at: from.to_array(), radius: from.distance(to), factor: 2.0 });
                                     }
@@ -1045,8 +1057,9 @@ impl App {
                 ("draw_chain", SheetTool::Chain, "Chain", "dimensions end to end in one line"),
                 ("draw_baseline", SheetTool::Baseline, "Baseline", "dimensions stacked up, all from the same point"),
                 ("draw_ordinate", SheetTool::Ordinate, "Ordinate", "distances from one point, written at each point without arrows"),
-                ("draw_section", SheetTool::Section, "Section view", "draw a line across the front, top or right view to see the inside"),
-                ("draw_detail", SheetTool::Detail, "Detail view", "circle a small part to draw it larger"),
+                ("draw_section", SheetTool::Section, "Section", "draw a line across the front, top or right view to see the inside"),
+                ("draw_aux", SheetTool::Auxiliary, "Auxiliary", "click the two ends of a slanted edge to see that side square on, at its true size"),
+                ("draw_detail", SheetTool::Detail, "Detail", "circle a small part to draw it larger"),
             ] {
                 let r = ui.selectable_label(self.sheet.tool == Some(t), l).on_hover_text(tip);
                 marks.push((k.into(), r.rect));
@@ -1134,16 +1147,19 @@ impl App {
             let mut drop = None;
             for x in &mut s.sections {
                 ui.horizontal(|ui| {
-                    ui.label(format!("{0}-{0}, across {1}", x.name, x.of.label().to_lowercase()));
-                    let r = ui.button("Flip").on_hover_text("look at the cut from the other side");
+                    let of = x.of.label().to_lowercase();
+                    ui.label(if x.uncut { format!("View {} of {of}", x.name) } else { format!("{0}-{0}, across {of}", x.name) });
+                    let r = ui.button("Flip").on_hover_text("look from the other side");
                     marks.push((format!("sheet-flip{}", x.name), r.rect));
                     if r.clicked() {
                         x.flip = !x.flip;
                     }
-                    let r = ui.selectable_label(x.half, "Half").on_hover_text("Cut away only the side where the line starts, as far as its end, and show the rest from outside. Draw the line from that side to the middle of the part.");
-                    marks.push((format!("sheet-half{}", x.name), r.rect));
-                    if r.clicked() {
-                        x.half = !x.half;
+                    if !x.uncut {
+                        let r = ui.selectable_label(x.half, "Half").on_hover_text("Cut away only the side where the line starts, as far as its end, and show the rest from outside. Draw the line from that side to the middle of the part.");
+                        marks.push((format!("sheet-half{}", x.name), r.rect));
+                        if r.clicked() {
+                            x.half = !x.half;
+                        }
                     }
                     let r = ui.button("×").on_hover_text("delete");
                     marks.push((format!("sheet-drop{}", x.name), r.rect));

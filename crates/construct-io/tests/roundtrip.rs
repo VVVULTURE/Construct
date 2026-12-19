@@ -410,7 +410,7 @@ fn a_saved_drawing_cuts_enlarges_and_follows_the_model() {
     let mut d = Drawing::new("Sheet 1", "drawn");
     d.spec.dimensions = false;
     // through the hole, seen from the front: a line across the top view, looked at from below it
-    d.spec.sections = vec![SectionDef { name: 'A', of: ViewKind::Top, line: [[0.0, 20.0], [60.0, 20.0]], flip: true, half: false }];
+    d.spec.sections = vec![SectionDef { name: 'A', of: ViewKind::Top, line: [[0.0, 20.0], [60.0, 20.0]], flip: true, half: false, uncut: false }];
     d.spec.details = vec![DetailDef { name: 'B', of: ViewKind::Section('A'), at: [30.0, 10.0], radius: 9.0, factor: 2.0 }];
     let mut cache = Default::default();
     let drawn = construct_io::drawing::draw(&mut e, &scene, &doc, &d, &mut cache).unwrap();
@@ -504,6 +504,66 @@ fn a_saved_drawing_cuts_enlarges_and_follows_the_model() {
     assert!(h.apply(&mut doc, &Command::SetDrawings { drawings: vec![d] }).is_err());
 }
 
+/// An auxiliary view shows a slanted face at its true size, whole, with what is behind it dashed.
+#[test]
+fn a_slanted_face_is_seen_square_on() {
+    use construct_drawing::{Item, Pen, SectionDef, ViewKind};
+    use construct_model::drawing::Drawing;
+    let mut doc = Document::new("wedge");
+    let mut h = History::new();
+    let mut add = |kind| h.apply(&mut doc, &Command::AddFeature { name: None, kind, index: None }).unwrap().feature.unwrap();
+    // a 40 × 30 right triangle, 10 thick: the slanted side is 50 long
+    let mut s = construct_model::sketch::Sketch2d::default();
+    let p = [[0.0, 0.0], [40.0, 0.0], [0.0, 30.0]].map(|[x, y]| s.add_point(x, y));
+    for i in 0..3 {
+        s.add_line(p[i], p[(i + 1) % 3]);
+    }
+    let sk = add(FeatureKind::Sketch { plane: PlaneRef::Origin(OriginPlane::XY), sketch: s, projected: vec![] });
+    add(FeatureKind::Extrude { sketch: sk, profiles: vec![], extent: Extent::Distance("10".into()), op: BodyOp::NewBody, targets: vec![], taper: String::new(), faces: vec![] });
+    let mut e = engine();
+    let scene = e.recompute(&doc);
+    assert_eq!(scene.errors(), 0, "{:?}", scene.status);
+    let mut d = Drawing::new("Sheet 1", "wedge");
+    d.spec.dimensions = false;
+    // half is of no account when nothing is cut
+    d.spec.sections = vec![SectionDef { name: 'A', of: ViewKind::Top, line: [[40.0, 0.0], [0.0, 30.0]], flip: false, half: true, uncut: true }];
+    let mut cache = Default::default();
+    let drawn = construct_io::drawing::draw(&mut e, &scene, &doc, &d, &mut cache).unwrap();
+    let v = drawn.views.iter().find(|v| v.kind == ViewKind::Section('A')).unwrap();
+    assert!(v.cut.is_empty());
+    // uprights as lengths along the slant from its (40, 0) end: the corner behind is 32 along
+    let ax = construct_drawing::sheet::axes(&d.spec, v.kind).unwrap();
+    let t0 = ax.project(glam::DVec3::new(40.0, 0.0, 0.0)).x;
+    let uprights = |hidden: bool| {
+        let mut got: Vec<f64> = v.curves.iter().filter(|c| c.hidden == hidden).filter(|c| c.points.iter().all(|p| (p.x - c.points[0].x).abs() < 1e-6)).map(|c| (c.points[0].x - t0).abs()).collect();
+        got.sort_by(f64::total_cmp);
+        got.dedup_by(|a, b| (*a - *b).abs() < 1e-6);
+        got
+    };
+    let same = |a: Vec<f64>, b: &[f64]| assert!(a.len() == b.len() && a.iter().zip(b).all(|(x, y)| (x - y).abs() < 1e-6), "{a:?} {b:?}");
+    same(uprights(false), &[0.0, 50.0]);
+    same(uprights(true), &[32.0]);
+    let (page, _) = drawn.page(&d).unwrap();
+    let p = page.views.iter().find(|v| v.kind == ViewKind::Section('A')).unwrap();
+    let mut size = (p.size / p.scale).to_array();
+    size.sort_by(f64::total_cmp);
+    same(size.to_vec(), &[10.0, 50.0]);
+    let says = |t: &str| page.items.iter().filter(|i| matches!(i, Item::Text { text, .. } if text == t)).count();
+    assert_eq!((says("VIEW A"), says("A"), says("SECTION A-A")), (1, 1, 0));
+    // hidden lines go with the others of the sheet
+    let inside = |q: &glam::DVec2| q.cmpgt(p.at - 0.1).all() && q.cmplt(p.at + p.size + 0.1).all();
+    let dashed = |page: &construct_drawing::Page| page.items.iter().filter(|i| matches!(i, Item::Line { pts, pen: Pen::Hidden } if pts.iter().all(inside))).count();
+    assert!(dashed(&page) > 0);
+    d.spec.show_hidden = false;
+    assert_eq!(dashed(&drawn.page(&d).unwrap().0), 0);
+    // cut open along the same line, from the same cache, it is a section
+    d.spec.sections[0].uncut = false;
+    d.spec.sections[0].half = false;
+    d.spec.sections[0].line = [[20.0, 0.0], [0.0, 15.0]];
+    let drawn = construct_io::drawing::draw(&mut e, &scene, &doc, &d, &mut cache).unwrap();
+    assert!(!drawn.views.iter().find(|v| v.kind == ViewKind::Section('A')).unwrap().cut[0].is_empty());
+}
+
 /// Half sections, worked out by hand: only the quarter in front, on the side the line starts, is
 /// taken away.
 #[test]
@@ -533,7 +593,7 @@ fn a_half_section_shows_both_sides() {
         (0.0, [0.0, 25.0], vec![0.0, 25.0, 60.0, 40.0, 45.0]),
         (60.0, [35.0, 60.0], vec![0.0, 35.0, 60.0, 20.0, 4.0]),
     ] {
-        d.spec.sections = vec![SectionDef { name: 'A', of: ViewKind::Top, line: [[start, 20.0], [30.0, 20.0]], flip: true, half: true }];
+        d.spec.sections = vec![SectionDef { name: 'A', of: ViewKind::Top, line: [[start, 20.0], [30.0, 20.0]], flip: true, half: true, uncut: false }];
         let drawn = construct_io::drawing::draw(&mut e, &scene, &doc, &d, &mut cache).unwrap();
         let v = drawn.views.iter().find(|v| v.kind == ViewKind::Section('A')).unwrap();
         // one of the two areas beside the hole

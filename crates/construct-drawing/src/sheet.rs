@@ -19,6 +19,9 @@ pub struct SectionDef {
     /// The rest is seen from outside.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub half: bool,
+    /// An auxiliary view: looked at square to the line like a section, but whole, nothing cut.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub uncut: bool,
 }
 
 /// A round part of another view, drawn larger.
@@ -267,7 +270,7 @@ impl SectionDef {
         let ax = self.axes()?;
         let p = base_axes(self.of);
         let x = |v: [f64; 2]| (p.right * v[0] + p.up * v[1]).dot(ax.right);
-        Ok(self.half.then(|| (x(self.line[1]), x(self.line[0]) > x(self.line[1]))))
+        Ok((self.half && !self.uncut).then(|| (x(self.line[1]), x(self.line[0]) > x(self.line[1]))))
     }
 
     /// How the section is looked at.
@@ -291,6 +294,21 @@ impl SectionDef {
             let (up, eye) = (space(d), space(-d.perp()) * side);
             Axes { right: up.cross(eye), up, eye, on }
         })
+    }
+}
+
+impl Spec {
+    /// Does a view show the inside of the part, cut open?
+    pub fn cuts(&self, kind: ViewKind) -> bool {
+        matches!(kind, ViewKind::Section(n) if self.sections.iter().any(|s| s.name == n && !s.uncut))
+    }
+
+    /// What a view is called.
+    pub fn title_of(&self, kind: ViewKind) -> String {
+        match kind {
+            ViewKind::Section(n) if !self.cuts(kind) => format!("VIEW {n}"),
+            k => k.label(),
+        }
     }
 }
 
@@ -371,8 +389,8 @@ fn label_at(at: DVec2, text: String) -> Item {
 fn caption(spec: &Spec, kind: ViewKind, scale: f64, sheet: f64) -> String {
     match kind {
         ViewKind::Iso if spec.explode != 0.0 => "EXPLODED ISOMETRIC".into(),
-        _ if scale != sheet => format!("{} ({})", kind.label(), scale_label(scale)),
-        _ => kind.label(),
+        _ if scale != sheet => format!("{} ({})", spec.title_of(kind), scale_label(scale)),
+        _ => spec.title_of(kind),
     }
 }
 
@@ -670,6 +688,14 @@ fn cut_line(items: &mut Vec<Item>, v: &Placed, s: &SectionDef) -> Result<(), Str
         let (ax, base) = (s.axes()?, base_axes(s.of));
         base.project(ax.eye)
     };
+    if s.uncut {
+        // only an arrow, the way it is looked at
+        let m = (a + b) / 2.0;
+        items.push(line(vec![m + eye * 14.0, m + eye * 3.0], Pen::Visible));
+        arrowhead_sized(items, m + eye * 3.0, m + eye * 14.0, 3.5);
+        items.push(label_at(m + eye * 17.5 - DVec2::new(0.0, TEXT * 0.36), s.name.to_string()));
+        return Ok(());
+    }
     let (p, q) = (a + d * s0, a + d * s1);
     let mut dashes = |from: DVec2, d: DVec2, mut x: f64, to: f64| {
         while x < to {
@@ -750,7 +776,7 @@ pub fn compose(views: &[ViewData], spec: &Spec) -> Result<(Page, Vec<(Part, Stri
         let there = |p: &DVec2| split.is_some_and(|x| (p.x - x).abs() < 1e-5);
         for c in data.curves.iter().filter(|c| !c.points.iter().all(there)) {
             // hidden lines only where they help
-            if c.hidden && (!spec.show_hidden || matches!(base, ViewKind::Iso | ViewKind::Section(_))) {
+            if c.hidden && (!spec.show_hidden || base == ViewKind::Iso || spec.cuts(base)) {
                 continue;
             }
             draw(&c.points, if c.hidden { Pen::Hidden } else { Pen::Visible });
@@ -764,7 +790,7 @@ pub fn compose(views: &[ViewData], spec: &Spec) -> Result<(Page, Vec<(Part, Stri
         }
         let mut centres = Vec::new();
         if spec.centres && base != ViewKind::Iso {
-            let shown: Vec<&ViewCurve> = data.curves.iter().filter(|c| !c.hidden || (spec.show_hidden && !matches!(base, ViewKind::Section(_)))).collect();
+            let shown: Vec<&ViewCurve> = data.curves.iter().filter(|c| !c.hidden || (spec.show_hidden && !spec.cuts(base))).collect();
             centres = centre_lines(&spec.rounds, &axes(spec, base)?, &shown, v.scale);
         }
         if let Some(x) = split {
@@ -927,7 +953,7 @@ mod tests {
 
     #[test]
     fn a_section_is_looked_at_square_to_its_line() {
-        let s = |of, line, flip| SectionDef { name: 'A', of, line, flip, half: false }.axes().unwrap();
+        let s = |of, line, flip| SectionDef { name: 'A', of, line, flip, half: false, uncut: false }.axes().unwrap();
         // across the front view: the same axes as the top view, from below when flipped
         let a = s(ViewKind::Front, [[0.0, 10.0], [60.0, 10.0]], false);
         assert_eq!((a.right, a.up, a.eye), (DVec3::X, DVec3::Y, DVec3::Z));
@@ -945,9 +971,9 @@ mod tests {
                 }
             }
         }
-        assert!(SectionDef { name: 'A', of: ViewKind::Iso, line: [[0.0; 2], [1.0; 2]], flip: false, half: false }.axes().is_err());
+        assert!(SectionDef { name: 'A', of: ViewKind::Iso, line: [[0.0; 2], [1.0; 2]], flip: false, half: false, uncut: false }.axes().is_err());
         // a half section is cut on the side its line starts, whichever way it is looked at
-        let h = |line, flip| SectionDef { name: 'A', of: ViewKind::Top, line, flip, half: true }.split().unwrap();
+        let h = |line, flip| SectionDef { name: 'A', of: ViewKind::Top, line, flip, half: true, uncut: false }.split().unwrap();
         for flip in [false, true] {
             assert_eq!(h([[0.0, 20.0], [30.0, 20.0]], flip), Some((30.0, false)));
             assert_eq!(h([[60.0, 20.0], [30.0, 20.0]], flip), Some((30.0, true)));
@@ -1032,7 +1058,7 @@ mod tests {
         views.push(ViewData { kind: ViewKind::Section('A'), curves: rect(40.0, 20.0), cut: vec![vec![vec![DVec2::ZERO, DVec2::new(40.0, 0.0), DVec2::new(40.0, 20.0), DVec2::new(0.0, 20.0)]]] });
         views.push(ViewData { kind: ViewKind::Detail('B'), curves: vec![], cut: vec![] });
         let mut spec = Spec {
-            sections: vec![SectionDef { name: 'A', of: ViewKind::Front, line: [[30.0, 0.0], [30.0, 20.0]], flip: false, half: false }],
+            sections: vec![SectionDef { name: 'A', of: ViewKind::Front, line: [[30.0, 0.0], [30.0, 20.0]], flip: false, half: false, uncut: false }],
             details: vec![DetailDef { name: 'B', of: ViewKind::Front, at: [60.0, 20.0], radius: 8.0, factor: 2.0 }],
             ..Default::default()
         };

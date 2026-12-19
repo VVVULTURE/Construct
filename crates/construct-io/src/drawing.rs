@@ -67,18 +67,20 @@ pub(crate) fn views(engine: &mut Engine, scene: &Scene, spec: &Spec, offsets: &B
     let half = |n: char| spec.sections.iter().find(|s| s.name == n).map_or(Ok(None), |s| s.split());
     let mut out = Vec::new();
     for kind in standard.chain(spec.sections.iter().map(|s| ViewKind::Section(s.name))) {
-        let name = kind.label();
+        let name = spec.title_of(kind);
         let ax = sheet::axes(spec, kind)?;
         let key = match kind {
             ViewKind::Iso => format!("{kind:?} {}", spec.explode),
-            ViewKind::Section(n) => format!("{kind:?} {ax:?} {:?}", half(n)?),
+            ViewKind::Section(n) => format!("{kind:?} {ax:?} {:?} {}", half(n)?, spec.cuts(kind)),
             _ => format!("{kind:?} {ax:?}"),
         };
         if let Some(v) = cache.get(&key) {
             out.push(v.clone());
             continue;
         }
-        let v = if let ViewKind::Section(n) = kind {
+        let v = if let ViewKind::Section(n) = kind
+            && spec.cuts(kind)
+        {
             let plane = Frame3 { origin: ax.eye * ax.on.dot(ax.eye), x: ax.right, y: ax.up };
             let (cut, curves) = engine.kernel().section_bodies(&hs, &plane, half(n)?).map_err(|e| format!("{name}: {e}"))?;
             if cut.iter().all(|c| c.is_empty()) {
@@ -96,7 +98,7 @@ pub(crate) fn views(engine: &mut Engine, scene: &Scene, spec: &Spec, offsets: &B
                     }
                 }
             }
-            let curves = engine.kernel().project_view(&set, ax.eye, ax.up).map_err(|e| format!("{name} view: {e}"))?;
+            let curves = engine.kernel().project_view(&set, ax.eye, ax.up).map_err(|e| format!("{name}: {e}"))?;
             ViewData { kind, curves, cut: vec![] }
         };
         cache.insert(key, v.clone());
