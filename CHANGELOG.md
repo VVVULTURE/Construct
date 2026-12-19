@@ -38,6 +38,7 @@ Every push to `main` publishes a GitHub Release, versioned `<crate version>.<bui
 * Fillet and Chamfer take a face (all the edges round it). Hole, Sketch, Text and the primitives start where a flat face was clicked.
 * Mesh to B-Rep has no triangle limit any more: over 200,000 triangles it says about how much memory it needs and converts when you press OK. A million triangles took 70 s and 10.7 GB on the development PC. Mass properties of solids with only flat faces are about 9 times faster.
 * View cube: each label is drawn in the plane of its wall, and the cube is a little larger.
+* Plane Cut (Mesh workspace): cut a mesh in two, or cut one side away, with the cut closed by a flat face.
 * Preferences (Edit menu): Fusion's mouse layout or the usual one, zoom direction and speed, size of text and buttons, background, the unit new designs start in, how often a recovery copy is made, and the slicer.
 * Toolbar groups that do not fit move to the next row whole.
 * Version history (File menu): every save keeps a version inside the design file. See what changed in each, name milestones, bring one back, or remove them before passing the file on. Also `construct versions` and `construct restore`.

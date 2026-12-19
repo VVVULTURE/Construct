@@ -834,6 +834,54 @@ fn mesh_to_brep_gives_a_solid_to_model_on() {
     assert!((m.volume - (750.0 - std::f64::consts::PI * 4.0 * 5.0)).abs() < 1e-6, "{}", m.volume);
 }
 
+/// An imported cube cut along a plane: into two bodies, or one side away, with its groups.
+#[test]
+fn a_mesh_is_cut_by_a_plane() {
+    use construct_model::{KeepSide, MeshOp};
+    let d = tmpdir("meshcut");
+    let stl = d.join("cube.stl");
+    let mut src = Document::new("cube");
+    let mut h = History::new();
+    let prim = FeatureKind::Primitive { kind: PrimitiveKind::Box { x: "10".into(), y: "10".into(), z: "10".into() }, plane: PlaneRef::Origin(OriginPlane::XY), origin: ["0", "0", "0"].map(String::from), op: BodyOp::NewBody, targets: vec![] };
+    h.apply(&mut src, &Command::AddFeature { name: None, kind: prim, index: None }).unwrap();
+    let mut e = engine();
+    let (_, m) = construct_io::scene_meshes(&e.recompute(&src), None, true).remove(0);
+    std::fs::write(&stl, construct_mesh::write_stl_binary(&m, "cube")).unwrap();
+    let mut doc = Document::new("cut");
+    let mut h = History::new();
+    for c in construct_io::import_commands(&stl).unwrap() {
+        h.apply(&mut doc, &c).unwrap();
+    }
+    let body = BodyId(doc.features.last().unwrap().id, 0);
+    let edit = |op| FeatureKind::MeshEdit { body, op };
+    h.apply(&mut doc, &Command::AddFeature { name: None, kind: edit(MeshOp::FaceGroups { angle: "25 deg".into() }), index: None }).unwrap();
+    let cut = |offset: &str, keep| edit(MeshOp::PlaneCut { plane: PlaneRef::Origin(OriginPlane::XY), offset: offset.into(), keep, cap: true });
+    let id = h.apply(&mut doc, &Command::AddFeature { name: None, kind: cut("3 mm", KeepSide::Both), index: None }).unwrap().feature.unwrap();
+    let volume = |sc: &engine::Scene, b: BodyId| construct_io::scene_meshes(sc, Some(&[b]), false).first().map(|(_, m)| {
+        assert!(construct_mesh::analyse(m, 45.0).watertight());
+        (0..m.triangle_count()).map(|i| m.tri(i)).map(|t| t[0].dot(t[1].cross(t[2])) / 6.0).sum::<f64>()
+    });
+    let near = |v: Option<f64>, want: f64| assert!(v.is_some_and(|v| (v - want).abs() < 1e-3), "{v:?} {want}");
+    let sc = e.recompute(&doc);
+    assert_eq!(sc.errors(), 0, "{:?}", sc.status);
+    near(volume(&sc, body), 700.0);
+    near(volume(&sc, BodyId(id, 0)), 300.0);
+    // the top and four sides of the cube, and the cut
+    let mut names = sc.body(body).unwrap().face_names.clone();
+    names.sort();
+    assert_eq!(names.len(), 6, "{names:?}");
+    assert!(names.contains(&"g7".to_string()), "{names:?}");
+    for (keep, v) in [(KeepSide::Above, 700.0), (KeepSide::Below, 300.0)] {
+        h.apply(&mut doc, &Command::EditFeature { id, kind: cut("3 mm", keep) }).unwrap();
+        let sc = e.recompute(&doc);
+        near(volume(&sc, body), v);
+        assert!(sc.body(BodyId(id, 0)).is_none());
+    }
+    // a plane that misses is an error, not an empty body
+    h.apply(&mut doc, &Command::EditFeature { id, kind: cut("30 mm", KeepSide::Both) }).unwrap();
+    assert!(e.recompute(&doc).status[&id].errors[0].contains("does not cut"));
+}
+
 /// A 48-sided cylinder (radius 5, height 10) as an STL: face groups, combining and deleting
 /// them, a section taken as a sketch and extruded, and moving a mesh.
 #[test]

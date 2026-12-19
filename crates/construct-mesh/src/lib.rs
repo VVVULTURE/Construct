@@ -3,6 +3,7 @@
 //! Readers treat files as untrusted data: sizes are checked against the file length before
 //! anything is allocated, counts are capped, and malformed input is an error, never a panic.
 
+pub mod cut;
 pub mod groups;
 
 use glam::DVec3;

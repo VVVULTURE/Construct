@@ -79,6 +79,8 @@ pub struct FeatureStatus {
     /// Revolve: a point of the axis, its unit direction, and the centre of what is turned
     /// (where it starts).
     pub spin: Option<(DVec3, DVec3, DVec3)>,
+    /// The plane a mesh cut works from, before its offset.
+    pub plane: Option<Frame3>,
 }
 
 /// One region a Boundary Fill found.
@@ -2070,6 +2072,33 @@ impl Engine {
                 };
                 let mut groups = vec![];
                 let out = match op {
+                    MeshOp::PlaneCut { plane, offset, keep, cap } => {
+                        let fr = self.plane_frame(plane, st, status)?;
+                        let n = fr.z().normalize();
+                        status.plane = Some(fr);
+                        let o = fr.origin + n * Self::len(ev, offset)?;
+                        let [above, below] = construct_mesh::cut::plane_cut(&tm, o, n, *cap);
+                        if above.mesh.indices.is_empty() || below.mesh.indices.is_empty() {
+                            return Err("the plane does not cut the mesh".into());
+                        }
+                        // triangles keep their group; the cut face is a new one
+                        let new = mb.groups.iter().max().map_or(0, |g| g + 1);
+                        let grouped = |s: &construct_mesh::cut::Side| if mb.groups.is_empty() { vec![] } else { s.from.iter().map(|f| f.map_or(new, |i| mb.groups[i as usize])).collect() };
+                        if [(&above, *keep != KeepSide::Below), (&below, *keep != KeepSide::Above)].iter().any(|(s, kept)| *kept && s.open) {
+                            status.warnings.push("the mesh is open or crosses itself where it is cut, so the cut is left open: repair it or fill its holes first".into());
+                        }
+                        if *keep == KeepSide::Both {
+                            let id = Self::new_body_id(st, fid);
+                            let g = grouped(&below);
+                            st.meshes.insert(id, Arc::new(MeshBody { positions: below.mesh.positions, indices: below.mesh.indices, groups: g }));
+                            groups = grouped(&above);
+                            above.mesh
+                        } else {
+                            let s = if *keep == KeepSide::Above { above } else { below };
+                            groups = grouped(&s);
+                            s.mesh
+                        }
+                    }
                     MeshOp::FaceGroups { angle } => {
                         let a = Self::ang(ev, angle)?.to_degrees();
                         if !(a > 0.0 && a < 180.0) {

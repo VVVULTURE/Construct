@@ -482,6 +482,11 @@ pub fn paint(p: &Painter, r: Rect, key: &str) {
             }
             s.fill(&[v[1], v[3], v[2]], if key == "combinegroups" { BLUE } else { ORANGE });
         }
+        "meshcut" => {
+            s.fill(&[(0.50, 0.08), (0.73, 0.42), (0.27, 0.42)], BLUE);
+            s.closed(&[(0.22, 0.62), (0.78, 0.62), (0.95, 0.90), (0.05, 0.90)], INK);
+            s.line(&[(0.02, 0.52), (0.98, 0.52)], ORANGE);
+        }
         "meshsection" => {
             let v = [(0.10, 0.85), (0.50, 0.12), (0.90, 0.85)];
             for (a, b) in [(0, 1), (1, 2), (2, 0)] {

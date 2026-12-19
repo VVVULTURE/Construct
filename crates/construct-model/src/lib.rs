@@ -223,6 +223,17 @@ pub enum MeshOp {
     CombineGroups { groups: Vec<u32> },
     /// Take these groups' triangles out of the mesh, leaving holes.
     DeleteGroups { groups: Vec<u32> },
+    /// Cut along a plane moved `offset` along its normal; `cap` closes the cut with a flat face.
+    /// Keeping both sides makes the side below a body of its own.
+    PlaneCut { plane: PlaneRef, offset: String, keep: KeepSide, cap: bool },
+}
+
+/// Which side of a cutting plane stays; above is where its normal points.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum KeepSide {
+    Above,
+    Below,
+    Both,
 }
 
 /// A component: named bodies that move together (joints and constraints move the whole
@@ -1214,6 +1225,7 @@ impl FeatureKind {
             FeatureKind::MeshEdit { op: MeshOp::Smooth { iterations, factor }, .. } => v.extend([iterations.as_str(), factor]),
             FeatureKind::MeshEdit { op: MeshOp::Reduce { cell }, .. } => v.push(cell),
             FeatureKind::MeshEdit { op: MeshOp::FaceGroups { angle }, .. } => v.push(angle),
+            FeatureKind::MeshEdit { op: MeshOp::PlaneCut { offset, .. }, .. } => v.push(offset),
             FeatureKind::Pattern { kind, .. } | FeatureKind::FeaturePattern { kind, .. } => match kind {
                 PatternKind::Linear { count, spacing, .. } => v.extend([count.as_str(), spacing]),
                 PatternKind::Circular { count, angle, .. } => v.extend([count.as_str(), angle]),
@@ -1380,8 +1392,11 @@ impl FeatureKind {
                 d.extend(targets.iter().map(|b| b.0));
             }
             FeatureKind::SurfaceLoft { sections, .. } => d.extend(sections.iter().map(|s| s.0)),
-            FeatureKind::MeshEdit { body, .. } => {
+            FeatureKind::MeshEdit { body, op } => {
                 d.insert(body.0);
+                if let MeshOp::PlaneCut { plane: p, .. } = op {
+                    plane(p, &mut d);
+                }
             }
             FeatureKind::SurfaceSweep { sketch, path_sketch, .. } => {
                 d.insert(*sketch);

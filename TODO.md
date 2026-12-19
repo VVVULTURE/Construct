@@ -31,6 +31,8 @@ FEATURE_STATUS honest; work at low priority (the user may be gaming).
 - [x] AS-05 joints that stop at contact
 - [x] DM-02 version history and milestones
 - [x] UI-05 preferences (left: SpaceMouse)
+- [x] MS-03 mesh plane cut
+- [ ] DW-01/DW-02 section views, detail views, dimensions the user places
 - [x] SI-13 result points, comparing runs, reports (left: animation, a picture in the report)
 - [ ] **Every remaining feature in FEATURE_STATUS.md** implemented and verified, one at a time
       (Not started first, then Partially supported gaps).
