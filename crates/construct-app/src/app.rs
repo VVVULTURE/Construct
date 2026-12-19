@@ -1202,12 +1202,12 @@ impl App {
                 }
             }
             "align" => {
-                let faces = self.sel_faces();
-                let none = || FaceRef { body: BodyId(FeatureId(0), 0), name: String::new(), hint: None };
-                let from = faces.first().cloned().unwrap_or_else(none);
-                let to = faces.get(1).cloned().unwrap_or_else(none);
-                let field = if from.name.is_empty() { Field::Face } else { Field::ToFace };
-                self.open_dialog(FeatureKind::Align { body: from.body, from, to, flush: false, offset: "0 mm".into(), angle: "0 deg".into() }, field);
+                let mut picked = self.sel.iter().cloned().filter_map(|s| align_pick(Some(s)));
+                let none = || AlignOn::Face(FaceRef { body: BodyId(FeatureId(0), 0), name: String::new(), hint: None });
+                let from = picked.next().unwrap_or_else(none);
+                let to = picked.next().unwrap_or_else(none);
+                let field = if from.name().is_empty() { Field::Face } else { Field::ToFace };
+                self.open_dialog(FeatureKind::Align { body: from.body(), from, to, flush: false, slide: false, offset: "0 mm".into(), angle: "0 deg".into() }, field);
             }
             "move" => self.open_dialog(
                 FeatureKind::Move {
@@ -2259,10 +2259,13 @@ impl App {
                     *face = FaceRef { body, name, hint: Some(hint) };
                 }
             }
-            (FeatureKind::Align { body: moving, from, .. }, Field::Face) => {
-                if let Some(Sel::Face { body, name, hint }) = sel {
-                    *moving = body;
-                    *from = FaceRef { body, name, hint: Some(hint) };
+            (FeatureKind::Align { body: moving, from, to, .. }, Field::Face) => {
+                if let Some(on) = align_pick(sel) {
+                    *moving = on.body();
+                    *from = on;
+                    if to.name().is_empty() {
+                        d.field = Field::ToFace;
+                    }
                 }
             }
             (
@@ -2275,8 +2278,8 @@ impl App {
                 }
             }
             (FeatureKind::Align { to, .. }, Field::ToFace) => {
-                if let Some(Sel::Face { body, name, hint }) = sel {
-                    *to = FaceRef { body, name, hint: Some(hint) };
+                if let Some(on) = align_pick(sel) {
+                    *to = on;
                 }
             }
             (FeatureKind::Scale { bodies, .. } | FeatureKind::Stitch { bodies, .. }, Field::Bodies) => {
@@ -2534,7 +2537,8 @@ impl App {
                 let edge_first = matches!(
                     self.dialog.as_ref().map(|d| d.field),
                     Some(Field::Edges | Field::AxisEdge | Field::AxisEdge2 | Field::JointA | Field::JointB)
-                ) || (free && cfg.sel_edges && cfg.sel_priority != 1);
+                ) || self.dialog.as_ref().is_some_and(|d| matches!(d.kind, FeatureKind::Align { .. }))
+                    || (free && cfg.sel_edges && cfg.sel_priority != 1);
                 let e = if edge_first {
                     pick::pick_edge(s, &self.cam, lp, size, 6.0)
                 } else {
@@ -3690,6 +3694,7 @@ impl App {
                 faces.iter().any(|f| f.body == body && f.name == name)
             }
             FeatureKind::Thread { face, .. } | FeatureKind::Unfold { face, .. } | FeatureKind::Bend { face, .. } | FeatureKind::ReplaceFace { face, .. } => face.body == body && face.name == name,
+            FeatureKind::Align { from, to, .. } => [from, to].into_iter().any(|o| matches!(o, AlignOn::Face(f) if f.body == body && f.name == name)),
             FeatureKind::Split { body: b, .. } => *b == body,
             FeatureKind::Scale { bodies, .. } | FeatureKind::Stitch { bodies, .. } => bodies.contains(&body),
             FeatureKind::ReverseNormal { body: b } => *b == body,
@@ -3707,6 +3712,7 @@ impl App {
                     edges.iter().any(|e| e.body == body && e.name == name)
                 }
                 FeatureKind::EdgeFlange { edge, .. } => edge.body == body && edge.name == name,
+                FeatureKind::Align { from, to, .. } => [from, to].into_iter().any(|o| matches!(o, AlignOn::Edge { edge, .. } if edge.body == body && edge.name == name)),
                 FeatureKind::Revolve {
                     axis: AxisRef::Edge(e),
                     ..
@@ -4606,18 +4612,43 @@ impl App {
                         changed |= expr_field(ui, "Tip angle", tip_angle, sc, Dim::ANGLE);
                         field_btn(ui, Field::Targets, "Bodies to cut (default: all)".into(), &mut d);
                     }
-                    FeatureKind::Align { from, to, flush, offset, angle, .. } => {
-                        let lab = |f: &FaceRef| if f.name.is_empty() { "(pick a flat face)".to_string() } else { f.name.clone() };
-                        field_btn(ui, Field::Face, format!("Move face: {}", lab(from)), &mut d);
-                        field_btn(ui, Field::ToFace, format!("Onto face: {}", lab(to)), &mut d);
-                        ui.horizontal(|ui| {
-                            ui.label("Direction");
-                            changed |= ui.selectable_value(flush, false, "Mate (face to face)").changed();
-                            changed |= ui.selectable_value(flush, true, "Flush (same way)").changed();
-                        });
+                    FeatureKind::Align { from, to, flush, slide, offset, angle, .. } => {
+                        let lab = |o: &AlignOn| match o {
+                            o if o.name().is_empty() => "(click a face or edge)".to_string(),
+                            AlignOn::Face(f) => format!("face {}", f.name),
+                            AlignOn::Edge { edge, .. } => format!("edge {}", edge.name),
+                        };
+                        for (field, what, key, on) in [(Field::Face, "Move", "align-from", from), (Field::ToFace, "Onto", "align-to", to)] {
+                            field_btn(ui, field, format!("{what}: {}", lab(on)), &mut d);
+                            // a closed edge has no ends
+                            if let AlignOn::Edge { edge, at } = on
+                                && sc.and_then(|s| s.body(edge.body)).is_some_and(|b| b.edge_names.iter().zip(&b.mesh.edges).any(|(n, (_, p))| *n == edge.name && p.first() != p.last()))
+                            {
+                                ui.horizontal(|ui| {
+                                    ui.label("   at");
+                                    for (v, t) in [(EdgeSpot::Middle, "Middle"), (EdgeSpot::Start, "One end"), (EdgeSpot::End, "Other end")] {
+                                        let r = ui.selectable_value(at, v, t);
+                                        split_marks.push((format!("{key}-{v:?}"), r.rect));
+                                        changed |= r.changed();
+                                    }
+                                });
+                            }
+                        }
+                        let r = ui.checkbox(slide, "Slide only (do not turn)");
+                        split_marks.push(("align-slide".into(), r.rect));
+                        changed |= r.changed();
+                        if !*slide {
+                            ui.horizontal(|ui| {
+                                ui.label("Direction");
+                                changed |= ui.selectable_value(flush, false, "Mate (face to face)").changed();
+                                changed |= ui.selectable_value(flush, true, "Flush (same way)").changed();
+                            });
+                        }
                         changed |= expr_field(ui, "Offset", offset, sc, Dim::LENGTH);
-                        changed |= expr_field(ui, "Angle", angle, sc, Dim::ANGLE);
-                        ui.label(RichText::new("The moving body turns so the faces' normals line up, and slides so their centres meet.").small().weak());
+                        if !*slide {
+                            changed |= expr_field(ui, "Angle", angle, sc, Dim::ANGLE);
+                        }
+                        ui.label(RichText::new(if *slide { "The moving body slides so the two points meet." } else { "The moving body turns so the two line up, and slides so their middles meet." }).small().weak());
                     }
                     FeatureKind::SplitFace { faces, sketch, .. } => {
                         field_btn(ui, Field::Faces, format!("Faces to split: {}", faces.len()), &mut d);
@@ -8232,6 +8263,15 @@ impl App {
                 );
             }
         });
+    }
+}
+
+/// What Align takes from a click.
+fn align_pick(sel: Option<Sel>) -> Option<AlignOn> {
+    match sel {
+        Some(Sel::Face { body, name, hint }) => Some(AlignOn::Face(FaceRef { body, name, hint: Some(hint) })),
+        Some(Sel::Edge { body, name, hint }) => Some(AlignOn::Edge { edge: EdgeRef { body, name, hint: Some(hint) }, at: EdgeSpot::Middle }),
+        _ => None,
     }
 }
 

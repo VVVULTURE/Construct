@@ -624,6 +624,41 @@ impl Engine {
         Ok(None)
     }
 
+    /// The point and unit direction Align takes from a face or edge.
+    fn align_on(&mut self, on: &AlignOn, st: &State, status: &mut FeatureStatus) -> FResult<(DVec3, DVec3)> {
+        match on {
+            AlignOn::Face(f) => {
+                let h = self.face(st, f, status)?;
+                let fi = self.kernel.face_info(h).map_err(ke)?;
+                match (fi.kind, fi.axis) {
+                    (SurfaceKind::Plane, _) => Ok((fi.centroid, fi.normal.normalize())),
+                    (SurfaceKind::Cylinder | SurfaceKind::Cone, Some((o, d, _))) => {
+                        let d = d.normalize();
+                        Ok((o + d * (fi.centroid - o).dot(d), d))
+                    }
+                    _ => Err("Align needs flat or round faces, or straight or circular edges".into()),
+                }
+            }
+            AlignOn::Edge { edge, at } => {
+                let h = self.edge(st, edge, status)?;
+                let i = self.kernel.edge_info(h).map_err(ke)?;
+                if i.circle.is_some() {
+                    let f = self.joint_frame(&JointOrigin::Circle(edge.clone()), st, &Evaluated::default(), status)?;
+                    return Ok((f.origin, f.z().normalize()));
+                }
+                if i.kind != construct_geom::CurveKind::Line {
+                    return Err("Align needs flat or round faces, or straight or circular edges".into());
+                }
+                let p = match at {
+                    EdgeSpot::Middle => (i.start + i.end) / 2.0,
+                    EdgeSpot::Start => i.start,
+                    EdgeSpot::End => i.end,
+                };
+                Ok((p, (i.end - i.start).normalize()))
+            }
+        }
+    }
+
     /// The plane or axis an assembly constraint item stands for.
     fn geo(&mut self, g: &GeoRef, st: &State, status: &mut FeatureStatus) -> FResult<crate::asm::Geo> {
         use crate::asm::Geo;
@@ -1739,21 +1774,17 @@ impl Engine {
                     st.bodies.insert(bid, BodyState { h: out.body, names });
                 }
             }
-            FeatureKind::Align { body, from, to, flush, offset, angle } => {
-                if from.body != *body {
-                    return Err("the face to move must be on the moving body".into());
+            FeatureKind::Align { body, from, to, flush, slide, offset, angle } => {
+                if from.body() != *body {
+                    return Err("what is moved must be on the moving body".into());
                 }
-                if to.body == *body {
-                    return Err("the target face must be on another body".into());
+                if to.body() == *body {
+                    return Err("the target must be on another body".into());
                 }
                 let off = if offset.trim().is_empty() { 0.0 } else { Self::len(ev, offset)? };
                 let ang = if angle.trim().is_empty() { 0.0 } else { Self::ang(ev, angle)? };
-                let (fh, th) = (self.face(st, from, status)?, self.face(st, to, status)?);
-                let (fi, ti) = (self.kernel.face_info(fh).map_err(ke)?, self.kernel.face_info(th).map_err(ke)?);
-                if fi.kind != SurfaceKind::Plane || ti.kind != SurfaceKind::Plane {
-                    return Err("Align needs two flat faces".into());
-                }
-                let m = align_matrix(fi.centroid, fi.normal, ti.centroid, ti.normal, *flush, off, ang);
+                let ((p, u), (q, v)) = (self.align_on(from, st, status)?, self.align_on(to, st, status)?);
+                let m = if *slide { DMat4::from_translation(q + v * off - p) } else { align_matrix(p, u, q, v, *flush, off, ang) };
                 let b = st.bodies.get(body).ok_or_else(|| format!("body {body} is not available"))?.clone();
                 let out = self.kernel.transform(b.h, &m).map_err(ke)?;
                 let names = self.name(fid, &out, vec![&b.names])?;

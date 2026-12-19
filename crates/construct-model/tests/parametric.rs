@@ -2746,7 +2746,7 @@ fn align_faces_mate_flush_offset_and_turn() {
         let mut h = History::new();
         let a = add(&mut doc, &mut h, bx("10", "10", "10", ["0", "0", "0"]));
         let b = add(&mut doc, &mut h, bx("20", "20", "5", ["50", "50", "0"]));
-        add(&mut doc, &mut h, FeatureKind::Align { body: BodyId(a, 0), from: fr(a, from), to: fr(b, "+z"), flush, offset: offset.into(), angle: angle.into() });
+        add(&mut doc, &mut h, FeatureKind::Align { body: BodyId(a, 0), from: AlignOn::Face(fr(a, from)), to: AlignOn::Face(fr(b, "+z")), slide: false, flush, offset: offset.into(), angle: angle.into() });
         let s = engine().recompute(&doc);
         assert_eq!(s.errors(), 0, "{:?}", s.status);
         let v = solid(&s, BodyId(a, 0)).volume;
@@ -2768,8 +2768,71 @@ fn align_faces_mate_flush_offset_and_turn() {
     let mut doc = Document::new("bad");
     let mut h = History::new();
     let a = add(&mut doc, &mut h, bx("10", "10", "10", ["0", "0", "0"]));
-    add(&mut doc, &mut h, FeatureKind::Align { body: BodyId(a, 0), from: fr(a, "-z"), to: fr(a, "+z"), flush: false, offset: String::new(), angle: String::new() });
+    add(&mut doc, &mut h, FeatureKind::Align { body: BodyId(a, 0), from: AlignOn::Face(fr(a, "-z")), to: AlignOn::Face(fr(a, "+z")), slide: false, flush: false, offset: String::new(), angle: String::new() });
     assert!(engine().recompute(&doc).errors() > 0);
+}
+
+/// Align by edges, corners, circles and axes, turning or only sliding.
+#[test]
+fn align_by_edges_corners_and_axes() {
+    use glam::DVec3;
+    let (mut doc, mut h) = (Document::new("align edges"), History::new());
+    let bar = BodyId(add(&mut doc, &mut h, bx("30", "4", "2", ["0", "0", "0"])), 0);
+    let plate = BodyId(add(&mut doc, &mut h, bx("60", "40", "10", ["100", "0", "0"])), 0);
+    add(&mut doc, &mut h, FeatureKind::Primitive { kind: PrimitiveKind::Cylinder { radius: "3".into(), height: "10".into() }, plane: PlaneRef::Origin(OriginPlane::XY), origin: ["120".into(), "10".into(), "0".into()], op: BodyOp::Cut, targets: vec![plate] });
+    let pin = BodyId(add(&mut doc, &mut h, FeatureKind::Primitive { kind: PrimitiveKind::Cylinder { radius: "3".into(), height: "16".into() }, plane: PlaneRef::Origin(OriginPlane::XZ), origin: ["0".into(), "60".into(), "0".into()], op: BodyOp::NewBody, targets: vec![] }), 0);
+    let mut e = engine();
+    let s = e.recompute(&doc);
+    assert_eq!(s.errors(), 0, "{:?}", s.status);
+    // an edge by two points on it, and which of its ends is which
+    let edge = |body: BodyId, on: &dyn Fn(DVec3) -> bool| {
+        let b = s.body(body).unwrap();
+        let (i, (_, p)) = b.mesh.edges.iter().enumerate().find(|(_, (_, p))| p.iter().all(|p| on(DVec3::new(p[0] as f64, p[1] as f64, p[2] as f64)))).unwrap();
+        let first = p[0].map(f64::from);
+        (EdgeRef { body, name: b.edge_names[i].clone(), hint: None }, DVec3::from(first))
+    };
+    let near = |a: f64, b: f64| (a - b).abs() < 1e-3;
+    let (long, long0) = edge(bar, &|p| near(p.y, 0.0) && near(p.z, 2.0));
+    let (side, side0) = edge(plate, &|p| near(p.x, 100.0) && near(p.z, 10.0));
+    let (rim, _) = edge(plate, &|p| near(p.z, 10.0) && near((p.x - 120.0).hypot(p.y - 10.0), 3.0));
+    let of = |edge: &EdgeRef, at| AlignOn::Edge { edge: edge.clone(), at };
+    let face = |b: BodyId, n: &str| AlignOn::Face(FaceRef { body: b, name: format!("{}:{n}", b.0), hint: None });
+    let al = add(&mut doc, &mut h, FeatureKind::Align { body: bar, from: of(&long, EdgeSpot::Middle), to: of(&side, EdgeSpot::Middle), flush: false, slide: false, offset: String::new(), angle: String::new() });
+    let mut go = |body, from, to, slide, offset: &str| {
+        h.apply(&mut doc, &Command::EditFeature { id: al, kind: FeatureKind::Align { body, from, to, flush: false, slide, offset: offset.into(), angle: String::new() } }).unwrap();
+        let s = e.recompute(&doc);
+        assert_eq!(s.errors(), 0, "{:?}", s.status[&al]);
+        solid(&s, body)
+    };
+    // the bar's edge lies along the plate's, middles together: its own middle is 2 across and 1
+    // off that edge, so is still sqrt(5) away, level with the edge's middle
+    let m = go(bar, of(&long, EdgeSpot::Middle), of(&side, EdgeSpot::Middle), false, "");
+    assert!((m.centroid.y - 20.0).abs() < 1e-9 && ((m.centroid.x - 100.0).hypot(m.centroid.z - 10.0) - 5f64.sqrt()).abs() < 1e-9, "{}", m.centroid);
+    assert!(near(m.bbox_min.y, 5.0) && near(m.bbox_max.y, 35.0));
+    // sliding only: corner to corner, the bar still along x
+    let c = DVec3::new(15.0, 2.0, 1.0);
+    for (from, p) in [(EdgeSpot::Start, 0), (EdgeSpot::End, 1)] {
+        for (to, q) in [(EdgeSpot::Start, 0), (EdgeSpot::End, 1)] {
+            let m = go(bar, of(&long, from), of(&side, to), true, "");
+            let fits = [0.0, 30.0].iter().any(|x| [0.0, 40.0].iter().any(|y| m.centroid.distance(c + DVec3::new(100.0 - x, *y, 8.0)) < 1e-9));
+            assert!(fits, "{p} {q}: {}", m.centroid);
+        }
+    }
+    // the drawn edge starts where the edge does
+    let m = go(bar, of(&long, EdgeSpot::Start), of(&side, EdgeSpot::Start), true, "");
+    assert!(m.centroid.distance(c + side0 - long0) < 1e-3, "{}", m.centroid);
+    // a lying pin stood in the hole by its round face: axes in line, middles together
+    let wall = s.body(plate).unwrap().face_names.iter().find(|n| n.ends_with(":side")).unwrap().clone();
+    let wall = || AlignOn::Face(FaceRef { body: plate, name: wall.clone(), hint: None });
+    let m = go(pin, face(pin, "side"), wall(), false, "");
+    assert!(m.centroid.distance(DVec3::new(120.0, 10.0, 5.0)) < 1e-9, "{}", m.centroid);
+    assert!(near(m.bbox_min.z, -3.0) && near(m.bbox_max.z, 13.0) && near(m.bbox_max.x, 123.0));
+    // its end 1 above the rim of the hole, and standing on the plate from there
+    let m = go(pin, face(pin, "bottom"), of(&rim, EdgeSpot::Middle), false, "1");
+    assert!(m.centroid.distance(DVec3::new(120.0, 10.0, 19.0)) < 1e-9, "{}", m.centroid);
+    // a file from before edges could be picked
+    let old: FeatureKind = serde_json::from_str(r#"{"Align":{"body":[1,0],"from":{"body":[1,0],"name":"1:-z"},"to":{"body":[2,0],"name":"2:+z"}}}"#).unwrap();
+    assert!(matches!(old, FeatureKind::Align { from: AlignOn::Face(f), slide: false, .. } if f.name == "1:-z"));
 }
 
 /// Web: two separate lines sketched above a plate become two ribs at once, each grown down

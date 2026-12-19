@@ -576,6 +576,44 @@ pub enum PatternKind {
     },
 }
 
+/// Where along an edge Align takes hold of it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum EdgeSpot {
+    #[default]
+    Middle,
+    Start,
+    End,
+}
+
+/// What Align moves, or moves onto: a flat face (its middle and normal), a round face (the
+/// middle of its axis), a straight edge (a point of it and its direction) or a circular edge
+/// (its centre and axis).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum AlignOn {
+    Face(FaceRef),
+    Edge {
+        edge: EdgeRef,
+        #[serde(default)]
+        at: EdgeSpot,
+    },
+}
+
+impl AlignOn {
+    pub fn body(&self) -> BodyId {
+        match self {
+            AlignOn::Face(f) => f.body,
+            AlignOn::Edge { edge, .. } => edge.body,
+        }
+    }
+    pub fn name(&self) -> &str {
+        match self {
+            AlignOn::Face(f) => &f.name,
+            AlignOn::Edge { edge, .. } => &edge.name,
+        }
+    }
+}
+
 /// How a chamfer is sized (Fusion's chamfer types).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ChamferType {
@@ -691,15 +729,18 @@ pub enum FeatureKind {
         plane: PlaneRef,
         join: bool,
     },
-    /// Align: moves a body so its planar face `from` lands on the planar face `to` (of another
-    /// body): centroids together, normals opposed (mated) or the same way (`flush`), then
+    /// Align: moves a body so its face or edge `from` lands on the face or edge `to` (of another
+    /// body): their points together, directions opposed (mated) or the same way (`flush`), then
     /// `offset` apart along the target's normal and turned `angle` about it.
     Align {
         body: BodyId,
-        from: FaceRef,
-        to: FaceRef,
+        from: AlignOn,
+        to: AlignOn,
         #[serde(default)]
         flush: bool,
+        /// Slides only: the points meet and the body is not turned.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        slide: bool,
         #[serde(default)]
         offset: String,
         #[serde(default)]
@@ -1467,8 +1508,8 @@ impl FeatureKind {
             }
             FeatureKind::Align { body, from, to, .. } => {
                 d.insert(body.0);
-                d.insert(from.body.0);
-                d.insert(to.body.0);
+                d.insert(from.body().0);
+                d.insert(to.body().0);
             }
             FeatureKind::SplitFace { faces, sketch, .. } => {
                 d.insert(*sketch);

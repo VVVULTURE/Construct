@@ -116,7 +116,7 @@ pub const TOOLS: &[ToolDef] = &[
     ToolDef { key: "replaceface", label: "Replace Face", tip: "Put a flat face on another surface; its sides follow" },
     ToolDef { key: "deleteface", label: "Delete Face", tip: "Remove and heal faces" },
     ToolDef { key: "move", label: "Move/Copy", tip: "Move or rotate bodies" },
-    ToolDef { key: "align", label: "Align", tip: "Move a body so one of its flat faces lands on a face of another body" },
+    ToolDef { key: "align", label: "Align", tip: "Move a body so one of its faces or edges lands on one of another body" },
     ToolDef { key: "params", label: "Parameters", tip: "Change the named parameters and configurations" },
     ToolDef { key: "asbuilt", label: "As-Built Joint", tip: "Let a body turn or slide from where it already is: click the body, then the hole or face it moves about" },
     ToolDef { key: "joint", label: "Joint", tip: "Join a body to another by faces or circular edges" },
