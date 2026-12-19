@@ -383,11 +383,11 @@ fn faces_button(ui: &mut egui::Ui, faces: &mut Vec<FaceRef>, me: SimPick, pick: 
     changed
 }
 
-fn material_combo(ui: &mut egui::Ui, id: &str, material: &mut String, own: &str) {
+fn material_combo(ui: &mut egui::Ui, id: &str, material: &mut String, own: &str, mine: &[construct_model::material::Material]) {
     egui::ComboBox::from_id_salt(id).width(ui.available_width() - 8.0).selected_text(if material.is_empty() { own.to_string() } else { material.clone() }).show_ui(ui, |ui| {
         ui.selectable_value(material, String::new(), own);
-        for m in construct_model::material::LIBRARY {
-            ui.selectable_value(material, m.name.to_string(), m.name);
+        for m in mine.iter().chain(construct_model::material::LIBRARY) {
+            ui.selectable_value(material, m.name.to_string(), m.name.as_ref());
         }
     });
 }
@@ -441,7 +441,7 @@ impl App {
             return h;
         }
         let mut h = std::collections::hash_map::DefaultHasher::new();
-        format!("{:?}{:?}{:?}{:?}", self.doc.active(), self.doc.params, self.doc.body_materials, self.doc.units).hash(&mut h);
+        format!("{:?}{:?}{:?}{:?}{:?}", self.doc.active(), self.doc.params, self.doc.materials, self.doc.body_materials, self.doc.units).hash(&mut h);
         let h = h.finish();
         self.sim.hash = Some((self.scene_rev, h));
         h
@@ -548,7 +548,7 @@ impl App {
             pick = None;
         }
         let own = self.own_material(st.body);
-        step(ui, 2, "Material", Step::Done, |ui| material_combo(ui, "stress-mat", &mut st.material, &own));
+        step(ui, 2, "Material", Step::Done, |ui| material_combo(ui, "stress-mat", &mut st.material, &own, &self.doc.materials));
         step(ui, 3, "Where is it held?", step_state(&missing, 3), |ui| {
             ui.label(RichText::new("Faces that cannot move: bolted, glued or clamped.").weak().small());
             used |= faces_button(ui, &mut st.fixed, SimPick::Held, &mut pick, &selected);
@@ -1046,7 +1046,7 @@ impl App {
             pick = None;
         }
         let own = self.own_material(st.body);
-        step(ui, 2, "Material", Step::Done, |ui| material_combo(ui, "thermal-mat", &mut st.material, &own));
+        step(ui, 2, "Material", Step::Done, |ui| material_combo(ui, "thermal-mat", &mut st.material, &own, &self.doc.materials));
         let mut remove = None;
         let mut add = None;
         let mut rows = |ui: &mut egui::Ui, heat: bool, loads: &mut [ThermalLoadDef], pick: &mut Option<SimPick>| {

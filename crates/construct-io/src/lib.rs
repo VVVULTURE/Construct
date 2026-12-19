@@ -476,7 +476,7 @@ pub fn bom(scene: &Scene, doc: &Document) -> Vec<BomRow> {
         for id in ids {
             let Some(m) = solid(id) else { continue };
             let mat = doc.body_materials.get(&id).cloned().unwrap_or_default();
-            u.mass = match (u.mass, construct_model::material::by_name(&mat)) {
+            u.mass = match (u.mass, doc.material(&mat)) {
                 (Some(acc), Some(mt)) => Some(acc + construct_model::material::mass_g(m.volume, mt.density)),
                 _ => None,
             };
@@ -819,7 +819,7 @@ fn face_patch(b: &construct_model::engine::SceneBody, faces: &[construct_model::
 
 fn fea_material(doc: &Document, body: BodyId, name: &str) -> Result<construct_fea::Material, String> {
     let name = if name.is_empty() { doc.body_materials.get(&body).cloned().unwrap_or_else(|| "Steel".into()) } else { name.to_string() };
-    let m = construct_model::material::by_name(&name).ok_or_else(|| format!("unknown material {name}"))?;
+    let m = doc.material(&name).ok_or_else(|| format!("unknown material {name}"))?;
     Ok(construct_fea::Material { youngs: m.youngs, poisson: m.poisson, yield_strength: m.yield_strength, density: m.density, conductivity: m.conductivity, expansion: m.expansion })
 }
 
@@ -942,6 +942,12 @@ pub fn material_look(name: &str) -> Option<([f32; 3], construct_render::Finish)>
     })
 }
 
+/// How a body looks from its material alone; one of the user's own looks as they said.
+pub fn body_material_look(doc: &Document, body: construct_model::BodyId) -> Option<([f32; 3], construct_render::Finish)> {
+    let m = doc.material(doc.body_materials.get(&body)?)?;
+    material_look(&m.name).or_else(|| material_look(&m.like))
+}
+
 /// The finish of an appearance.
 pub fn look_finish(l: &construct_model::look::Look) -> construct_render::Finish {
     let pattern = construct_render::Pattern::ALL.into_iter().find(|p| p.name() == l.texture).unwrap_or_default();
@@ -950,7 +956,7 @@ pub fn look_finish(l: &construct_model::look::Look) -> construct_render::Finish 
 
 /// A body's finish: its material's, unless it was given an appearance or a texture of its own.
 pub fn body_finish(doc: &Document, body: construct_model::BodyId) -> construct_render::Finish {
-    let mut f = doc.body_materials.get(&body).and_then(|m| material_look(m)).map(|l| l.1).unwrap_or_default();
+    let mut f = body_material_look(doc, body).map(|l| l.1).unwrap_or_default();
     if let Some(s) = doc.body_finishes.get(&body) {
         (f.metal, f.roughness, f.transmission) = (s.metal, s.roughness, s.clear);
     }
@@ -968,7 +974,7 @@ pub fn render_meshes(scene: &construct_model::engine::Scene, doc: &Document) -> 
         .enumerate()
         .filter(|(_, b)| b.visible && !b.mesh.indices.is_empty())
         .map(|(i, b)| {
-            let look = doc.body_materials.get(&b.id).and_then(|m| material_look(m));
+            let look = body_material_look(doc, b.id);
             // an explicit colour wins; otherwise the material's own, otherwise the palette
             let srgb = doc
                 .body_appearance
@@ -1086,7 +1092,7 @@ mod look_tests {
     #[test]
     fn every_library_material_has_a_look() {
         for m in construct_model::material::LIBRARY {
-            assert!(super::material_look(m.name).is_some(), "{}", m.name);
+            assert!(super::material_look(&m.name).is_some(), "{}", m.name);
         }
         // every texture name maps to a render pattern, and the names agree
         for t in construct_model::TEXTURES {

@@ -13,6 +13,7 @@ Every push to `main` publishes a GitHub Release, versioned `<crate version>.<bui
 * Loft (ruled or smooth), Sweep along a chain of sketch lines and arcs, Coil, and modelled metric Thread.
 * Each of these has a toolbar button and an edit dialog, and tests that check exact volumes.
 
+* Materials of your own (My materials, in the panel of a selected body): their weight, strength and heat figures count in the parts list and the studies like any other, and later designs offer them too.
 * Bodies can be picked in the browser while a tool asks for one, so a hidden body can be chosen too.
 * Snap Fit: springy hooks that hold two halves together, the room they catch in, and how much the plastic strains as they go in.
 * Lip and Groove: a lip round the rim of one half of a case, and the groove it goes into in the other half, with a gap between them.

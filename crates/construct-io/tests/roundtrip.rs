@@ -1393,3 +1393,67 @@ fn mesh_face_groups_and_sections() {
     assert_eq!(construct_io::load(&p).unwrap().features, doc.features);
     let _ = del;
 }
+
+#[test]
+fn materials_of_ones_own() {
+    use construct_model::material::{Material, by_name};
+    let mut doc = Document::new("materials");
+    let mut h = History::new();
+    let kind = FeatureKind::Primitive { kind: PrimitiveKind::Box { x: "10".into(), y: "20".into(), z: "30".into() }, plane: PlaneRef::Origin(OriginPlane::XY), origin: ["0", "0", "0"].map(String::from), op: BodyOp::NewBody, targets: vec![] };
+    let b = BodyId(h.apply(&mut doc, &Command::AddFeature { name: None, kind, index: None }).unwrap().feature.unwrap(), 0);
+    let set = |name: &str, material: Option<Material>| Command::SetMaterial { name: name.into(), material };
+    let alloy = Material { name: "Shop alloy".into(), density: 3.5, like: "Brass".into(), ..by_name("Steel").unwrap() };
+    let of = |m: &str| Command::SetBodyMaterial { body: b, material: m.into() };
+    // unknown until it is made, then as good as any in the library
+    assert!(h.apply(&mut doc, &of("Shop alloy")).is_err());
+    h.apply(&mut doc, &set("", Some(alloy.clone()))).unwrap();
+    h.apply(&mut doc, &of("Shop alloy")).unwrap();
+    let mut e = engine();
+    let scene = e.recompute(&doc);
+    // 6000 mm3 at 3.5 g/cm3
+    let mass = |doc: &Document| construct_io::bom(&scene, doc)[0].mass_g.unwrap();
+    assert!((mass(&doc) - 21.0).abs() < 1e-9);
+    let brass = construct_io::material_look("Brass").unwrap();
+    assert_eq!(construct_io::body_material_look(&doc, b).unwrap().0, brass.0);
+    assert_eq!(construct_io::body_finish(&doc, b), brass.1);
+    // a configuration and a study hold on to it as well
+    h.apply(&mut doc, &Command::CaptureConfiguration { name: "Light".into() }).unwrap();
+    let study = StressStudy { name: "Bend".into(), body: b, cell: "2".into(), material: "Shop alloy".into(), fixed: vec![], loads: vec![], delta_t: String::new(), thermal: None };
+    h.apply(&mut doc, &Command::SetStudies { studies: vec![study] }).unwrap();
+    let d = tmpdir("materials");
+    let p = d.join("m.construct");
+    construct_io::save(&doc, &p).unwrap();
+    assert_eq!(construct_io::load(&p).unwrap(), doc);
+    // in use, so it stays; the message says where
+    let e = h.apply(&mut doc, &set("Shop alloy", None)).unwrap_err().to_string();
+    assert!(["body f1.0", "Bend", "configuration Light"].iter().all(|u| e.contains(u)), "{e}");
+    // another name and weight reach everything made of it, and one undo takes both back
+    let before = doc.clone();
+    h.apply(&mut doc, &set("Shop alloy", Some(Material { name: "Alloy 2".into(), density: 4.0, ..alloy.clone() }))).unwrap();
+    assert_eq!((doc.body_materials[&b].as_str(), doc.studies[0].material.as_str()), ("Alloy 2", "Alloy 2"));
+    assert_eq!(doc.configurations[0].styles.as_ref().unwrap()[0].material.as_deref(), Some("Alloy 2"));
+    assert!((mass(&doc) - 24.0).abs() < 1e-9 && doc.material("Shop alloy").is_none());
+    h.undo(&mut doc);
+    assert_eq!(doc, before);
+    // what cannot be is refused
+    for (m, why) in [
+        (Material { name: "steel".into(), ..alloy.clone() }, "in the library"),
+        (Material { name: "shop ALLOY".into(), ..alloy.clone() }, "already"),
+        (Material { name: " ".into(), ..alloy.clone() }, "needs a name"),
+        (Material { name: "N".into(), density: 0.0, ..alloy.clone() }, "density"),
+        (Material { name: "N".into(), youngs: f64::NAN, ..alloy.clone() }, "stiffness"),
+        (Material { name: "N".into(), poisson: 0.5, ..alloy.clone() }, "less than 0.5"),
+        (Material { name: "N".into(), expansion: -1.0, ..alloy.clone() }, "expansion"),
+        (Material { name: "N".into(), like: "Cheese".into(), ..alloy.clone() }, "not in the library"),
+    ] {
+        let e = h.apply(&mut doc, &set("", Some(m))).unwrap_err().to_string();
+        assert!(e.contains(why), "{e} / {why}");
+    }
+    assert!(h.apply(&mut doc, &set("", None)).is_err() && h.apply(&mut doc, &set("Steel", None)).is_err());
+    assert_eq!(doc, before);
+    // nothing made of it any more: it can go
+    for c in [of(""), Command::SetStudies { studies: vec![] }, Command::SetConfigurations { configurations: vec![] }, set("Shop alloy", None)] {
+        h.apply(&mut doc, &c).unwrap();
+    }
+    assert!(doc.materials.is_empty());
+}

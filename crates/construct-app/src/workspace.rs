@@ -366,6 +366,8 @@ pub struct UiSettings {
     pub new_sheets: Option<String>,
     /// Appearances the user saved.
     pub looks: Vec<construct_model::look::Named>,
+    /// Materials the user made, in any design.
+    pub materials: Vec<construct_model::material::Material>,
     /// Sheet metal rules the user saved.
     pub sheet_rules: Vec<construct_model::sheetmetal::SheetRule>,
     /// Print settings the user saved, by name.
@@ -415,6 +417,7 @@ impl Default for UiSettings {
             recovery_minutes: 2,
             templates: vec![],
             looks: vec![],
+            materials: vec![],
             new_sheets: None,
             sheet_rules: vec![],
             print_profiles: vec![],

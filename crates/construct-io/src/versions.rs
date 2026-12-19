@@ -230,7 +230,7 @@ pub fn changes(from: &Document, to: &Document) -> Vec<String> {
     if order(from, to) != order(to, from) {
         out.push("Moved features in the timeline".into());
     }
-    if from.body_materials != to.body_materials {
+    if from.body_materials != to.body_materials || from.materials != to.materials {
         out.push("Changed materials".into());
     }
     if from.body_appearance != to.body_appearance || from.body_textures != to.body_textures || from.body_finishes != to.body_finishes {

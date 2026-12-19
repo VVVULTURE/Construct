@@ -26,6 +26,8 @@ mod sheetrule;
 mod measure;
 #[path = "comps.rs"]
 mod comps;
+#[path = "mats.rs"]
+mod mats;
 #[path = "props.rs"]
 mod props;
 #[path = "looks.rs"]
@@ -146,6 +148,7 @@ pub struct App {
     looks: looks::LooksUi,
     props: props::PropsUi,
     naming: Option<comps::Naming>,
+    mats: mats::MatsUi,
     /// The visible model's size (bounding box diagonal), for texture scale.
     model_extent: f32,
     /// The window's GPU (shared by the in-canvas renderer).
@@ -363,6 +366,7 @@ impl App {
             looks: Default::default(),
             props: Default::default(),
             naming: None,
+            mats: Default::default(),
             wgpu: cc.wgpu_render_state.clone(),
             model_extent: 100.0,
             camlib: CamLib::load(),
@@ -450,7 +454,7 @@ impl App {
             .body_appearance
             .get(&id)
             .copied()
-            .or_else(|| self.doc.body_materials.get(&id).and_then(|m| construct_io::material_look(m)).map(|l| l.0))
+            .or_else(|| construct_io::body_material_look(&self.doc, id).map(|l| l.0))
             .unwrap_or(PALETTE[index % PALETTE.len()])
     }
 
@@ -3872,7 +3876,7 @@ impl App {
         self.measuring.on.then(|| format!("{:?}", self.measuring.picks)).hash(&mut h);
         (self.ui_cfg.space == Space::Simulation).hash(&mut h);
         self.sim_key().hash(&mut h);
-        format!("{:?}{:?}{:?}{:?}{:?}", self.doc.body_appearance, self.doc.body_materials, self.doc.body_textures, self.doc.body_finishes, self.doc.hidden_sketches).hash(&mut h);
+        format!("{:?}{:?}{:?}{:?}{:?}{:?}", self.doc.body_appearance, self.doc.materials, self.doc.body_materials, self.doc.body_textures, self.doc.body_finishes, self.doc.hidden_sketches).hash(&mut h);
         let key = h.finish();
         if key == self.draw_key {
             return;
@@ -5966,18 +5970,23 @@ impl App {
                             let cur = self.doc.body_materials.get(b).cloned().unwrap_or_default();
                             let mut pick = cur.clone();
                             // one for each body when several are selected
-                            ui.push_id(b, |ui| egui::ComboBox::from_label("Material")
+                            let mut marks = Vec::new();
+                            let shown = ui.push_id(b, |ui| egui::ComboBox::from_label("Material")
                                 .selected_text(if cur.is_empty() { "(none)" } else { cur.as_str() })
                                 .show_ui(ui, |ui| {
                                     ui.selectable_value(&mut pick, String::new(), "(none)");
-                                    for mt in construct_model::material::LIBRARY {
-                                        ui.selectable_value(&mut pick, mt.name.to_string(), format!("{} ({} g/cm³)", mt.name, mt.density));
+                                    for mt in self.materials() {
+                                        let r = ui.selectable_value(&mut pick, mt.name.to_string(), format!("{} ({} g/cm³)", mt.name, mt.density));
+                                        marks.push((format!("material-{}", mt.name), r.rect));
                                     }
                                 }));
+                            marks.push(("material".into(), shown.inner.response.rect));
+                            self.mark_handles(marks);
                             if pick != cur {
-                                self.apply(Command::SetBodyMaterial { body: *b, material: pick });
+                                self.set_material(*b, &pick);
                             }
-                            if let Some(mt) = construct_model::material::by_name(&cur) {
+                            self.materials_button(ui);
+                            if let Some(mt) = self.doc.material(&cur) {
                                 ui.label(format!("Mass {:.3} g", construct_model::material::mass_g(m.volume, mt.density)));
                                 let i = construct_model::material::inertia_g_mm2(m, mt.density);
                                 ui.label(RichText::new(format!("Inertia about centroid (g·mm²)\nIxx {:.4e}  Iyy {:.4e}  Izz {:.4e}\nIxy {:.4e}  Iyz {:.4e}  Ixz {:.4e}", i[0][0], i[1][1], i[2][2], i[0][1], i[1][2], i[0][2])).small());
@@ -7701,8 +7710,8 @@ impl App {
                         if ui.selectable_label(cur.is_empty(), "Plastic (default)").clicked() {
                             pick = Some(String::new());
                         }
-                        for m in construct_model::material::LIBRARY {
-                            if ui.selectable_label(cur == m.name, m.name).clicked() {
+                        for m in self.materials() {
+                            if ui.selectable_label(cur == m.name, m.name.as_ref()).clicked() {
                                 pick = Some(m.name.to_string());
                             }
                         }
@@ -7710,7 +7719,7 @@ impl App {
                 if let Some(m) = pick
                     && m != cur
                 {
-                    self.apply(Command::SetBodyMaterial { body: id, material: m });
+                    self.set_material(id, &m);
                 }
                 // the texture: the material's own unless chosen
                 let tex = self.doc.body_textures.get(&id).cloned().unwrap_or_default();
@@ -9069,6 +9078,7 @@ impl eframe::App for App {
         self.prefs_window(&ctx);
         self.rule_window(&ctx);
         self.component_window(&ctx);
+        self.materials_window(&ctx);
         if self.customize {
             self.customize_window(&ctx);
         }
@@ -9326,6 +9336,7 @@ impl App {
                         self.sheet_report();
                     }
                     println!("view: from {:.3} units {} scale {}", self.cam.eye_dir(), self.doc.units.symbol(), ctx.zoom_factor());
+                    println!("materials: {:?} {:?} known {:?}", self.doc.materials.iter().map(|m| (&m.name, m.density, m.expansion, &m.like)).collect::<Vec<_>>(), self.doc.body_materials, self.ui_cfg.materials.iter().map(|m| &m.name).collect::<Vec<_>>());
                     println!("components: {:?}", self.doc.components.iter().map(|c| format!("{} in [{}] {:?} {}", c.name, c.parent, c.bodies.iter().map(|b| b.to_string()).collect::<Vec<_>>(), c.part_number)).collect::<Vec<_>>());
                     println!("shown: {:?} selected {}", self.scene.iter().flat_map(|s| &s.bodies).filter(|b| b.visible).map(|b| b.id.to_string()).collect::<Vec<_>>(), self.sel.len());
                     println!("waiting: {:?}", self.waiting.as_ref().map(|w| &w.1));

@@ -87,6 +87,7 @@ impl Server {
                  ReplaceFace {{face, with: {{\"Body\": BodyId}} (a surface) or {{\"Face\": FaceRef}}}} puts a flat face of a solid on another surface.\n\
                  Split {{body, plane}} cuts with a plane; add tool: {{\"Body\": BodyId}} (a surface right across it, or a solid) or {{\"Face\": FaceRef}} to cut with that instead.\n\
                  Sheet metal: {{\"cmd\": \"set_sheet_rule\", \"rule\": {{name, thickness, bend_radius, k_factor}}}} (expressions); ContourFlange, EdgeFlange, Bend and Unfold take it wherever their own thickness, bend_radius or k_factor is an empty string.\n\
+                 Materials: {{\"cmd\": \"set_body_material\", \"body\", \"material\": name}}. One of your own first: {{\"cmd\": \"set_material\", \"name\": \"\" (or the one to change), \"material\": {{name, density (g/cm3), youngs (MPa), poisson, yield_strength (MPa), conductivity (W/(m K)), expansion (1/K), like (the library material it looks like)}}}}; material null deletes it.\n\
                  Looks: {{\"cmd\": \"set_body_look\", \"body\", \"look\": {{rgb: [r, g, b], metal, roughness, clear (each 0 to 1), texture: None | Wood | Brushed | Carbon fibre | Speckle}}}}, or look null to look like the material; {{\"cmd\": \"set_body_material\", \"body\", \"material\"}} sets what it is made of.\n\
                  Thin walls: an Extrude takes \"wall\": {{\"thickness\": \"2 mm\", \"side\": \"Inside\" (default), \"Outside\" or \"Centre\"}}: a wall along its profiles, or along the open lines of a sketch without closed ones.\n\
                  Properties: {{\"cmd\": \"set_body_properties\", \"body\", \"properties\": [{{name, value, listed (in the BOM)}}]}} replaces what is told about a body; parts told differently are separate BOM rows.\n\
@@ -449,7 +450,7 @@ pub fn summary(doc: &Document, scene: &Scene) -> String {
     for b in &scene.bodies {
         match &b.kind {
             SceneBodyKind::Solid { mass: Some(m), .. } => {
-                let mat = doc.body_materials.get(&b.id).and_then(|n| construct_model::material::by_name(n));
+                let mat = doc.body_materials.get(&b.id).and_then(|n| doc.material(n));
                 o += &format!(
                     "body {} {:?}: volume {:.4} mm3, area {:.4} mm2, centroid ({:.3}, {:.3}, {:.3}), box ({:.3}, {:.3}, {:.3})-({:.3}, {:.3}, {:.3}){}\n",
                     b.id, b.name, m.volume, m.area, m.centroid.x, m.centroid.y, m.centroid.z,

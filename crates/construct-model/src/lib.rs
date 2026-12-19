@@ -236,12 +236,8 @@ pub struct BodyStyle {
 }
 
 impl BodyStyle {
+    /// Its appearance; whether there is such a material is for the design to say.
     pub fn check(&self) -> Result<(), String> {
-        if let Some(m) = &self.material
-            && material::by_name(m).is_none()
-        {
-            return Err(format!("unknown material '{m}'"));
-        }
         // the same limits as a whole appearance
         look::Look {
             rgb: self.rgb.unwrap_or_default(),
@@ -1973,7 +1969,10 @@ pub struct Document {
     pub body_names: BTreeMap<BodyId, String>,
     #[serde(default, with = "body_map")]
     pub body_appearance: BTreeMap<BodyId, [f32; 3]>,
-    /// Material names from `material::LIBRARY` (sets density for mass properties).
+    /// The user's own materials, beside the library's.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub materials: Vec<material::Material>,
+    /// Names of materials: the library's or the design's own.
     #[serde(default, with = "body_map")]
     pub body_materials: BTreeMap<BodyId, String>,
     /// Appearance textures chosen per body (a name from `TEXTURES`), overriding the one the
@@ -2026,6 +2025,7 @@ impl Default for Document {
             hidden_sketches: BTreeSet::new(),
             body_names: BTreeMap::new(),
             body_appearance: BTreeMap::new(),
+            materials: Vec::new(),
             body_materials: BTreeMap::new(),
             body_textures: BTreeMap::new(),
             body_finishes: BTreeMap::new(),
@@ -2043,6 +2043,11 @@ impl Default for Document {
 }
 
 impl Document {
+    /// A material by name, from the library or the design's own.
+    pub fn material(&self, name: &str) -> Option<material::Material> {
+        material::by_name(name).or_else(|| self.materials.iter().find(|m| m.name.eq_ignore_ascii_case(name)).cloned())
+    }
+
     pub fn new(name: &str) -> Self {
         Document {
             meta: Meta {

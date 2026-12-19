@@ -116,6 +116,14 @@ pub enum Command {
         body: BodyId,
         texture: String,
     },
+    /// Adds one of the user's own materials (empty `name`), changes the one called `name`, or
+    /// deletes it (no `material`). A new name goes to everything made of it; one in use stays.
+    SetMaterial {
+        #[serde(default)]
+        name: String,
+        #[serde(default)]
+        material: Option<crate::material::Material>,
+    },
     /// A whole appearance (`look::library` has some), or none to look like its material.
     SetBodyLook {
         body: BodyId,
@@ -393,15 +401,16 @@ impl Command {
             Command::SetBodyMaterial { body, material } => {
                 if material.is_empty() {
                     doc.body_materials.remove(body);
-                } else if crate::material::by_name(material).is_some() {
+                } else if doc.material(material).is_some() {
                     doc.body_materials.insert(*body, material.clone());
                 } else {
                     return Err(CommandError::Invalid(format!("unknown material '{material}'")));
                 }
             }
+            Command::SetMaterial { name, material } => set_material(doc, name, material.as_ref())?,
             Command::SetStudies { studies } => {
                 for st in studies {
-                    if !st.material.is_empty() && crate::material::by_name(&st.material).is_none() {
+                    if !st.material.is_empty() && doc.material(&st.material).is_none() {
                         return Err(CommandError::Invalid(format!("unknown material '{}'", st.material)));
                     }
                 }
@@ -447,6 +456,9 @@ impl Command {
                 }
                 for s in configurations.iter().flat_map(|c| c.styles.iter().flatten()) {
                     s.check().map_err(inv)?;
+                    if let Some(m) = s.material.as_ref().filter(|m| doc.material(m).is_none()) {
+                        return Err(inv(format!("unknown material '{m}'")));
+                    }
                 }
                 doc.configurations = configurations.clone();
                 if doc.active_configuration.as_ref().is_some_and(|a| !names.contains(a)) {
@@ -528,7 +540,7 @@ impl Command {
             }
             Command::SetThermalStudies { studies } => {
                 for st in studies {
-                    if !st.material.is_empty() && crate::material::by_name(&st.material).is_none() {
+                    if !st.material.is_empty() && doc.material(&st.material).is_none() {
                         return Err(CommandError::Invalid(format!("unknown material '{}'", st.material)));
                     }
                 }
@@ -576,6 +588,7 @@ impl Command {
             Command::SetBodyColour { .. } => "Body colour".into(),
             Command::SetBodyTexture { .. } => "Body texture".into(),
             Command::SetBodyMaterial { .. } => "Body material".into(),
+            Command::SetMaterial { .. } => "Material".into(),
             Command::SetBodyLook { .. } => "Appearance".into(),
             Command::SetBodyProperties { .. } => "Properties".into(),
             Command::SetStudies { .. } => "Stress study".into(),
@@ -662,6 +675,40 @@ fn rename_ident(text: &str, from: &str, to: &str) -> String {
         }
     }
     out
+}
+
+fn set_material(doc: &mut Document, name: &str, material: Option<&crate::material::Material>) -> Result<(), CommandError> {
+    let no = CommandError::Invalid;
+    let at = doc.materials.iter().position(|m| m.name == name);
+    if at.is_none() && (!name.is_empty() || material.is_none()) {
+        return Err(no(format!("the design has no material of its own called '{name}'")));
+    }
+    if let Some(m) = material {
+        m.check().map_err(no)?;
+        if doc.materials.iter().enumerate().any(|(i, o)| Some(i) != at && o.name.eq_ignore_ascii_case(&m.name)) {
+            return Err(no(format!("there is a material called {} already", m.name)));
+        }
+    }
+    let called = |n: &str| !name.is_empty() && n.eq_ignore_ascii_case(name);
+    let mut users: Vec<String> = doc.body_materials.iter().filter(|(_, m)| called(m)).map(|(b, _)| doc.body_names.get(b).cloned().unwrap_or_else(|| format!("body {b}"))).collect();
+    users.extend(doc.studies.iter().filter(|s| called(&s.material)).map(|s| s.name.clone()));
+    users.extend(doc.thermal_studies.iter().filter(|s| called(&s.material)).map(|s| s.name.clone()));
+    users.extend(doc.configurations.iter().filter(|c| c.styles.iter().flatten().any(|s| s.material.as_deref().is_some_and(called))).map(|c| format!("configuration {}", c.name)));
+    match (at, material) {
+        (Some(_), None) if !users.is_empty() => return Err(CommandError::InUse { what: name.into(), users: users.join(", ") }),
+        (Some(i), None) => drop(doc.materials.remove(i)),
+        (None, Some(m)) => doc.materials.push(m.clone()),
+        (Some(i), Some(m)) => {
+            doc.materials[i] = m.clone();
+            let studies = doc.studies.iter_mut().map(|s| &mut s.material).chain(doc.thermal_studies.iter_mut().map(|s| &mut s.material));
+            let styles = doc.configurations.iter_mut().flat_map(|c| c.styles.iter_mut().flatten()).filter_map(|s| s.material.as_mut());
+            for n in doc.body_materials.values_mut().chain(studies).chain(styles).filter(|n| called(n)) {
+                *n = m.name.to_string();
+            }
+        }
+        (None, None) => {}
+    }
+    Ok(())
 }
 
 fn for_each_expr_mut(kind: &mut FeatureKind, f: &mut dyn FnMut(&mut String)) {
