@@ -1738,6 +1738,7 @@ fn patterns_run_two_ways() {
         body: plate,
         kind: PatternKind::Linear { axis: AxisRef::Origin(OriginAxis::X), count: "4".into(), spacing: "20".into(), second: Some(PatternRows { axis: AxisRef::Origin(axis), count: "rows".into(), spacing: "30".into() }) },
         skip: skip.to_vec(),
+        faces: None,
     };
     let p = add(&mut doc, &mut h, rows(OriginAxis::Y, &[]));
     let mut e = engine();
@@ -1758,6 +1759,52 @@ fn patterns_run_two_ways() {
     assert!(e.recompute(&doc).status[&p].errors[0].contains("same line"));
 }
 
+/// Faces can be repeated without the feature that made them: a hole, a pocket and a boss.
+#[test]
+fn faces_are_patterned_and_mirrored() {
+    let (mut doc, mut h) = (Document::new("faces"), History::new());
+    let plate = BodyId(add(&mut doc, &mut h, bx("100", "40", "10", ["-50", "0", "0"])), 0);
+    let prim = |kind, at: [&str; 3], op| FeatureKind::Primitive { kind, plane: PlaneRef::Origin(OriginPlane::XY), origin: at.map(String::from), op, targets: vec![plate] };
+    let hole = add(&mut doc, &mut h, prim(PrimitiveKind::Cylinder { radius: "2".into(), height: "10".into() }, ["-40", "20", "0"], BodyOp::Cut));
+    let pocket = add(&mut doc, &mut h, prim(PrimitiveKind::Box { x: "10".into(), y: "8".into(), z: "3".into() }, ["20", "5", "7"], BodyOp::Cut));
+    let boss = add(&mut doc, &mut h, prim(PrimitiveKind::Box { x: "6".into(), y: "6".into(), z: "5".into() }, ["30", "30", "10"], BodyOp::Join));
+    let mut e = engine();
+    let s = e.recompute(&doc);
+    assert_eq!(s.errors(), 0, "{:?}", s.status);
+    let v0 = 40000.0 - 40.0 * PI - 240.0 + 180.0;
+    assert!((volume(&s, plate) - v0).abs() < 1e-6);
+    let of = |f: FeatureId| -> Vec<FaceRef> { s.body(plate).unwrap().face_names.iter().filter(|n| n.starts_with(&format!("{f}:"))).map(|n| FaceRef { body: plate, name: n.clone(), hint: None }).collect() };
+    let (hf, pf, bf) = (of(hole), of(pocket), of(boss));
+    assert_eq!((hf.len(), pf.len(), bf.len()), (1, 5, 5));
+    let lin = PatternKind::Linear { axis: AxisRef::Origin(OriginAxis::X), count: "4".into(), spacing: "12".into(), second: None };
+    let p = add(&mut doc, &mut h, FeatureKind::FeaturePattern { feature: FeatureId(0), body: plate, kind: lin, skip: vec![3], faces: Some(hf.clone()) });
+    let s = e.recompute(&doc);
+    assert_eq!(s.errors(), 0, "{:?}", s.status);
+    assert!((volume(&s, plate) - (v0 - 80.0 * PI)).abs() < 1e-6, "{}", volume(&s, plate));
+    assert_eq!(s.status[&p].copies.len(), 3);
+    // the pocket and the boss together, across the middle: x moments cancel but for the holes
+    let both: Vec<FaceRef> = pf.iter().chain(&bf).cloned().collect();
+    let m = add(&mut doc, &mut h, FeatureKind::FeatureMirror { feature: FeatureId(0), body: plate, plane: PlaneRef::Origin(OriginPlane::YZ), faces: Some(both) });
+    let s = e.recompute(&doc);
+    assert_eq!(s.errors(), 0, "{:?}", s.status);
+    let b = solid(&s, plate);
+    let v = 40000.0 - 120.0 * PI - 480.0 + 360.0;
+    assert!((b.volume - v).abs() < 1e-6, "{}", b.volume);
+    // holes at -40, -28 and -4
+    assert!((b.centroid.x - 40.0 * PI * 72.0 / v).abs() < 1e-9, "{}", b.centroid);
+    // the hole grows and its copies with it
+    h.apply(&mut doc, &Command::EditFeature { id: hole, kind: prim(PrimitiveKind::Cylinder { radius: "3".into(), height: "10".into() }, ["-40", "20", "0"], BodyOp::Cut) }).unwrap();
+    let s = e.recompute(&doc);
+    assert_eq!(s.errors(), 0, "{:?}", s.status);
+    assert!((volume(&s, plate) - (40000.0 - 270.0 * PI - 120.0)).abs() < 1e-6);
+    // none picked, only the top of the boss, or on another body
+    let top = FaceRef { body: plate, name: format!("{boss}:+z"), hint: None };
+    for (faces, want) in [(vec![], "no faces"), (vec![top], "pick every face"), (vec![FaceRef { body: BodyId(pocket, 0), ..hf[0].clone() }], "not all on one body")] {
+        h.apply(&mut doc, &Command::EditFeature { id: m, kind: FeatureKind::FeatureMirror { feature: FeatureId(0), body: plate, plane: PlaneRef::Origin(OriginPlane::YZ), faces: Some(faces) } }).unwrap();
+        assert!(e.recompute(&doc).status[&m].errors[0].contains(want), "{want}");
+    }
+}
+
 /// Copies can be left out of a pattern; the others keep their places, ids and names.
 #[test]
 fn pattern_copies_can_be_left_out() {
@@ -1767,7 +1814,7 @@ fn pattern_copies_can_be_left_out() {
     let cut = add(&mut doc, &mut h, FeatureKind::Primitive { kind: PrimitiveKind::Box { x: "10".into(), y: "10".into(), z: "4".into() }, plane: PlaneRef::Origin(OriginPlane::XY), origin: ["5".into(), "5".into(), "6".into()], op: BodyOp::Cut, targets: vec![plate] });
     let lin = || PatternKind::Linear { axis: AxisRef::Origin(OriginAxis::X), count: "4".into(), spacing: "20".into(), second: None };
     let bodies = |skip: &[u32], join| FeatureKind::Pattern { bodies: vec![peg, plate], kind: lin(), join, skip: skip.to_vec() };
-    let cuts = |skip: &[u32]| FeatureKind::FeaturePattern { feature: cut, body: plate, kind: lin(), skip: skip.to_vec() };
+    let cuts = |skip: &[u32]| FeatureKind::FeaturePattern { feature: cut, body: plate, kind: lin(), skip: skip.to_vec(), faces: None };
     let c = add(&mut doc, &mut h, cuts(&[3]));
     let mut e = engine();
     let s = e.recompute(&doc);
@@ -1818,8 +1865,8 @@ fn feature_pattern_repeats_a_cut_and_a_boss() {
     let pocket = add(&mut doc, &mut h, with(bx("10", "10", "4", ["5", "5", "6"]), BodyOp::Cut));
     let boss = add(&mut doc, &mut h, with(bx("6", "6", "5", ["5", "28", "10"]), BodyOp::Join));
     let lin = |count: &str, spacing: &str| PatternKind::Linear { axis: AxisRef::Origin(OriginAxis::X), count: count.into(), spacing: spacing.into(), second: None };
-    let pp = add(&mut doc, &mut h, FeatureKind::FeaturePattern { feature: pocket, body, kind: lin("4", "20 mm"), skip: vec![] });
-    let bp = add(&mut doc, &mut h, FeatureKind::FeaturePattern { feature: boss, body, kind: lin("3", "30"), skip: vec![] });
+    let pp = add(&mut doc, &mut h, FeatureKind::FeaturePattern { feature: pocket, body, kind: lin("4", "20 mm"), skip: vec![], faces: None });
+    let bp = add(&mut doc, &mut h, FeatureKind::FeaturePattern { feature: boss, body, kind: lin("3", "30"), skip: vec![], faces: None });
     let mut e = engine();
     let s = e.recompute(&doc);
     assert_eq!(s.errors(), 0, "{:?}", s.status);
@@ -1832,15 +1879,15 @@ fn feature_pattern_repeats_a_cut_and_a_boss() {
     let mut h2 = History::new();
     let Some(f) = doc.feature(pp).cloned() else { panic!() };
     let FeatureKind::FeaturePattern { feature, body: b, .. } = f.kind else { panic!() };
-    h2.apply(&mut doc, &Command::EditFeature { id: pp, kind: FeatureKind::FeaturePattern { feature, body: b, kind: lin("2", "20"), skip: vec![] } }).unwrap();
+    h2.apply(&mut doc, &Command::EditFeature { id: pp, kind: FeatureKind::FeaturePattern { feature, body: b, kind: lin("2", "20"), skip: vec![], faces: None } }).unwrap();
     let s = e.recompute(&doc);
     assert!((volume(&s, body) - (40000.0 - 800.0 + 540.0)).abs() < 1e-6);
     // a pattern of a later feature, or one that changed nothing, is an error
-    let bad = add(&mut doc, &mut h2, FeatureKind::FeaturePattern { feature: bp, body, kind: lin("2", "20"), skip: vec![] });
+    let bad = add(&mut doc, &mut h2, FeatureKind::FeaturePattern { feature: bp, body, kind: lin("2", "20"), skip: vec![], faces: None });
     let s = e.recompute(&doc);
     assert!(s.status[&bad].errors.is_empty(), "patterning a pattern works: {:?}", s.status[&bad]);
     let other = add(&mut doc, &mut h2, bx("5", "5", "5", ["200", "0", "0"]));
-    let none = add(&mut doc, &mut h2, FeatureKind::FeaturePattern { feature: other, body, kind: lin("2", "20"), skip: vec![] });
+    let none = add(&mut doc, &mut h2, FeatureKind::FeaturePattern { feature: other, body, kind: lin("2", "20"), skip: vec![], faces: None });
     let s = e.recompute(&doc);
     assert!(!s.status[&none].errors.is_empty());
 }
@@ -1863,7 +1910,7 @@ fn feature_mirror_copies_a_pocket_across_a_plane() {
             targets: vec![body],
         },
     );
-    add(&mut doc, &mut h, FeatureKind::FeatureMirror { feature: pocket, body, plane: PlaneRef::Origin(OriginPlane::YZ) });
+    add(&mut doc, &mut h, FeatureKind::FeatureMirror { feature: pocket, body, plane: PlaneRef::Origin(OriginPlane::YZ), faces: None });
     let mut e = engine();
     let s = e.recompute(&doc);
     assert_eq!(s.errors(), 0, "{:?}", s.status);

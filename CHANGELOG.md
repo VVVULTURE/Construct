@@ -16,6 +16,7 @@ Every push to `main` publishes a GitHub Release, versioned `<crate version>.<bui
 * Sheet metal rules: Sheet Metal → Rule sets the thickness, bend radius and K-factor for the design. Fields left blank in Flange, Edge Flange, Bend and Unfold follow it; save your own rules for other designs.
 * Replace Face (Design, MODIFY): put a flat face on another surface or on the level of another face; the sides follow.
 * Split Body cuts with more than planes: pick a surface, another solid, or a face of another body (round faces go on past their ends).
+* Face Pattern and Face Mirror (Create): repeat or mirror a hole, pocket or boss by clicking its faces, also on imported parts.
 * Linear patterns can run in a second direction, making rows of copies.
 * Fixed: in the Feature Pattern and Feature Mirror dialogs, the pattern's type, axis, count and spacing and the mirror plane could not be changed.
 * Patterns: click a copy's number on the canvas to leave it out, and again to put it back.

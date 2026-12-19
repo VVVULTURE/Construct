@@ -150,7 +150,7 @@ pub fn paint(p: &Painter, r: Rect, key: &str) {
                 s.fill(&[(x, 0.56), (x + 0.08, 0.20), (x + 0.13, 0.20), (x + 0.05, 0.56)], BLUE);
             }
         }
-        "hole" | "featpattern" => {
+        "hole" | "featpattern" | "facepattern" => {
             s.cube(0.08, 0.30, 0.66, 0.30);
             if key == "hole" {
                 s.p.add(Shape::ellipse_filled(s.pt(0.46, 0.43), egui::vec2(0.16 * r.width(), 0.07 * r.height()), EDGE));
@@ -226,7 +226,7 @@ pub fn paint(p: &Painter, r: Rect, key: &str) {
                 s.cube(x, y, 0.20, 0.14);
             }
         }
-        "mirror" | "featmirror" => {
+        "mirror" | "featmirror" | "facemirror" => {
             s.dashed((0.50, 0.04), (0.50, 0.96), BLUE);
             s.fill(&[(0.08, 0.78), (0.42, 0.78), (0.42, 0.24)], FRONT);
             s.closed(&[(0.92, 0.78), (0.58, 0.78), (0.58, 0.24)], if key == "mirror" { ORANGE } else { BLUE });

@@ -1473,6 +1473,19 @@ impl App {
                 Some(b) => self.open_dialog(FeatureKind::Unstitch { body: b }, Field::Body),
                 None => self.wait_for(t, "the body to unstitch"),
             },
+            key @ ("facepattern" | "facemirror") => {
+                let faces = self.sel_faces();
+                let (feature, body) = (FeatureId(0), faces.first().map_or(BodyId(FeatureId(0), 0), |f| f.body));
+                let faces = Some(faces);
+                self.open_dialog(
+                    if key == "facemirror" {
+                        FeatureKind::FeatureMirror { feature, body, plane: PlaneRef::Origin(OriginPlane::YZ), faces }
+                    } else {
+                        FeatureKind::FeaturePattern { feature, body, kind: PatternKind::Linear { axis: AxisRef::Origin(OriginAxis::X), count: "3".into(), spacing: "20 mm".into(), second: None }, skip: vec![], faces }
+                    },
+                    Field::Faces,
+                )
+            }
             key @ ("featpattern" | "featmirror") => {
                 // the most recent solid-changing feature, on the selected body (or the first)
                 let body = self.sel_bodies().first().copied().or_else(|| self.scene.as_ref().and_then(|s| s.bodies.first().map(|b| b.id)));
@@ -1486,9 +1499,9 @@ impl App {
                 match (src, body) {
                     (Some(feature), Some(body)) => self.open_dialog(
                         if key == "featmirror" {
-                            FeatureKind::FeatureMirror { feature, body, plane: PlaneRef::Origin(OriginPlane::YZ) }
+                            FeatureKind::FeatureMirror { feature, body, plane: PlaneRef::Origin(OriginPlane::YZ), faces: None }
                         } else {
-                            FeatureKind::FeaturePattern { feature, body, kind: PatternKind::Linear { axis: AxisRef::Origin(OriginAxis::X), count: "3".into(), spacing: "20 mm".into(), second: None }, skip: vec![] }
+                            FeatureKind::FeaturePattern { feature, body, kind: PatternKind::Linear { axis: AxisRef::Origin(OriginAxis::X), count: "3".into(), spacing: "20 mm".into(), second: None }, skip: vec![], faces: None }
                         },
                         Field::Body,
                     ),
@@ -1679,6 +1692,7 @@ impl App {
                     | FeatureKind::Scale { .. }
                     | FeatureKind::Stitch { .. } => Field::Bodies,
                     FeatureKind::Patch { .. } => Field::Profiles,
+                    FeatureKind::FeaturePattern { faces: Some(_), .. } | FeatureKind::FeatureMirror { faces: Some(_), .. } => Field::Faces,
                     FeatureKind::ReverseNormal { .. } | FeatureKind::FeaturePattern { .. } | FeatureKind::FeatureMirror { .. } => Field::Body,
                     FeatureKind::Draft { .. } | FeatureKind::PressPull { .. } | FeatureKind::DeleteFace { .. } | FeatureKind::SplitFace { .. } => Field::Faces,
                     FeatureKind::Thread { .. } => Field::Face,
@@ -2168,6 +2182,21 @@ impl App {
                         name,
                         hint: Some(hint),
                     });
+                }
+            }
+            (FeatureKind::FeaturePattern { faces: Some(faces), body: on, .. } | FeatureKind::FeatureMirror { faces: Some(faces), body: on, .. }, Field::Faces) => {
+                if let Some(Sel::Face { body, name, hint }) = sel {
+                    match faces.iter().position(|f| f.body == body && f.name == name) {
+                        Some(i) => {
+                            faces.remove(i);
+                        }
+                        None => {
+                            // faces of one body: one on another starts again there
+                            faces.retain(|f| f.body == body);
+                            *on = body;
+                            faces.push(FaceRef { body, name, hint: Some(hint) });
+                        }
+                    }
                 }
             }
             (
@@ -3646,6 +3675,7 @@ impl App {
             FeatureKind::Move { bodies, .. }
             | FeatureKind::Mirror { bodies, .. }
             | FeatureKind::Pattern { bodies, .. } => bodies.contains(&body),
+            FeatureKind::FeaturePattern { faces: Some(faces), .. } | FeatureKind::FeatureMirror { faces: Some(faces), .. } => faces.iter().any(|f| f.body == body && f.name == name),
             FeatureKind::FeaturePattern { body: b, .. } | FeatureKind::FeatureMirror { body: b, .. } => *b == body,
             FeatureKind::Combine { target, tools, .. } => *target == body || tools.contains(&body),
             FeatureKind::BoundaryFill { tools, targets, .. } => tools.contains(&body) || targets.contains(&body),
@@ -4489,7 +4519,7 @@ impl App {
                         changed |= left_out_ui(ui, skip, made);
                         changed |= ui.checkbox(join, "Join to original").changed();
                     }
-                    FeatureKind::FeaturePattern { feature, body, .. } | FeatureKind::FeatureMirror { feature, body, .. } => {
+                    FeatureKind::FeaturePattern { feature, body, faces, .. } | FeatureKind::FeatureMirror { feature, body, faces, .. } => {
                         // earlier features of the timeline, by name
                         let earlier: Vec<(FeatureId, String)> = self
                             .doc
@@ -4500,6 +4530,11 @@ impl App {
                             .map(|f| (f.id, format!("{} ({})", f.name, f.kind.type_name())))
                             .collect();
                         let cur = earlier.iter().find(|(i, _)| i == feature).map(|(_, n)| n.clone()).unwrap_or_else(|| feature.to_string());
+                        let picked = faces.is_some();
+                        if let Some(f) = faces {
+                            let n = if f.is_empty() { "click the faces of a hole, pocket or boss".to_string() } else { f.len().to_string() };
+                            field_btn(ui, Field::Faces, format!("Faces: {n}"), &mut d);
+                        } else {
                         ui.horizontal(|ui| {
                             ui.label("Feature");
                             egui::ComboBox::from_id_salt("featpattern-src").selected_text(cur).show_ui(ui, |ui| {
@@ -4509,16 +4544,17 @@ impl App {
                             });
                         });
                         field_btn(ui, Field::Body, format!("Body: {}", body_label(body)), &mut d);
+                        }
                         match &mut kind {
                             FeatureKind::FeaturePattern { kind: pk, skip, .. } => {
                                 changed |= pattern_kind_ui(ui, pk, &mut d.field, sc, &sketches);
                                 let made = sc.and_then(|s| s.status.get(&d.edit.unwrap_or(FeatureId(self.doc.next_feature)))).map_or(0, |s| s.copies.len());
                                 changed |= left_out_ui(ui, skip, made);
-                                ui.label(RichText::new("Repeats the material the feature added and removed.").weak().small());
+                                ui.label(RichText::new(if picked { "Repeats the hole, pocket or boss the faces form." } else { "Repeats the material the feature added and removed." }).weak().small());
                             }
                             FeatureKind::FeatureMirror { plane, .. } => {
                                 changed |= plane_ui(ui, plane, &mut d.field);
-                                ui.label(RichText::new("Mirrors the material the feature added and removed.").weak().small());
+                                ui.label(RichText::new(if picked { "Mirrors the hole, pocket or boss the faces form." } else { "Mirrors the material the feature added and removed." }).weak().small());
                             }
                             _ => {}
                         }
@@ -9524,6 +9560,8 @@ fn feature_icon(k: &FeatureKind) -> &'static str {
         FeatureKind::Move { .. } => "move",
         FeatureKind::Mirror { .. } => "mirror",
         FeatureKind::Pattern { .. } => "pattern",
+        FeatureKind::FeaturePattern { faces: Some(_), .. } => "facepattern",
+        FeatureKind::FeatureMirror { faces: Some(_), .. } => "facemirror",
         FeatureKind::FeaturePattern { .. } => "featpattern",
         FeatureKind::FeatureMirror { .. } => "featmirror",
         FeatureKind::SurfaceLoft { .. } => "surf_loft",

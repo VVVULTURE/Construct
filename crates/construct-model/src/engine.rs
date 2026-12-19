@@ -1909,15 +1909,17 @@ impl Engine {
                     * DMat4::from_translation(-fr.origin);
                 self.copies(st, fid, bodies, &[refl], &[], *join, status)?;
             }
-            FeatureKind::FeaturePattern { feature, body, kind, skip } => {
+            FeatureKind::FeaturePattern { feature, body, kind, skip, faces } => {
                 let mats = self.pattern_mats(kind, ev, st, status)?;
-                self.repeat_feature(doc, fid, feature, body, &mats, skip, st, status)?;
+                let (before, after) = self.repeated(doc, fid, feature, body, faces.as_deref(), st, status)?;
+                self.repeat_change(fid, body, before, after, &mats, skip, st, status)?;
             }
-            FeatureKind::FeatureMirror { feature, body, plane } => {
+            FeatureKind::FeatureMirror { feature, body, plane, faces } => {
                 let fr = self.plane_frame(plane, st, status)?;
                 let n = fr.z().normalize();
                 let refl = DMat4::from_translation(fr.origin) * reflection(n) * DMat4::from_translation(-fr.origin);
-                self.repeat_feature(doc, fid, feature, body, &[refl], &[], st, status)?;
+                let (before, after) = self.repeated(doc, fid, feature, body, faces.as_deref(), st, status)?;
+                self.repeat_change(fid, body, before, after, &[refl], &[], st, status)?;
             }
             FeatureKind::Pattern { bodies, kind, join, skip } => {
                 let mats = self.pattern_mats(kind, ev, st, status)?;
@@ -2913,8 +2915,22 @@ impl Engine {
         Ok(())
     }
 
-    /// Applies again, at each of `mats`, the material `feature` added to and removed from `body`.
-    fn repeat_feature(&mut self, doc: &Document, fid: FeatureId, feature: &FeatureId, body: &BodyId, mats: &[DMat4], skip: &[u32], st: &mut State, status: &mut FeatureStatus) -> FResult<()> {
+    /// `body` before and after the change that a feature pattern or mirror repeats: what
+    /// `feature` did, or what `faces` form (before: the body healed without them).
+    #[allow(clippy::too_many_arguments)]
+    fn repeated(&mut self, doc: &Document, fid: FeatureId, feature: &FeatureId, body: &BodyId, faces: Option<&[FaceRef]>, st: &State, status: &mut FeatureStatus) -> FResult<(Option<BodyH>, BodyH)> {
+        if let Some(faces) = faces {
+            if faces.is_empty() {
+                return Err("no faces selected".into());
+            }
+            if faces.iter().any(|f| f.body != *body) {
+                return Err("the faces are not all on one body".into());
+            }
+            let hs: Vec<FaceH> = faces.iter().map(|f| self.face(st, f, status)).collect::<FResult<_>>()?;
+            let now = st.bodies.get(body).ok_or_else(|| format!("body {body} is not available"))?.h;
+            let out = self.kernel.remove_faces(now, &hs).map_err(|e| format!("what to repeat could not be worked out; of a hole, pocket or boss, pick every face ({})", ke(e)))?;
+            return Ok((Some(out.body), now));
+        }
         let active = doc.active();
         let here = active.iter().position(|g| g.id == fid).ok_or("feature not in the timeline")?;
         let src = active.iter().position(|g| g.id == *feature).ok_or_else(|| format!("feature {feature} is not in the timeline"))?;
@@ -2925,23 +2941,29 @@ impl Engine {
             return Err(format!("feature {feature} is suppressed"));
         }
         // the body just before and just after the feature
-        let after = self.cache[src].state.bodies.get(body).cloned().ok_or_else(|| format!("body {body} does not exist after {feature}"))?;
-        let before = if src == 0 { None } else { self.cache[src - 1].state.bodies.get(body).cloned() };
+        let after = self.cache[src].state.bodies.get(body).ok_or_else(|| format!("body {body} does not exist after {feature}"))?.h;
+        let before = if src == 0 { None } else { self.cache[src - 1].state.bodies.get(body).map(|b| b.h) };
+        Ok((before, after))
+    }
+
+    /// Applies again, at each of `mats`, the material that turns `before` into `after`.
+    #[allow(clippy::too_many_arguments)]
+    fn repeat_change(&mut self, fid: FeatureId, body: &BodyId, before: Option<BodyH>, after: BodyH, mats: &[DMat4], skip: &[u32], st: &mut State, status: &mut FeatureStatus) -> FResult<()> {
         let cur = st.bodies.get(body).cloned().ok_or_else(|| format!("body {body} is not available"))?;
-        // what the feature did: material added and material removed (None when nothing)
+        // material added and material removed (None when nothing)
         let delta = |k: &mut Self, a: BodyH, b: BodyH| -> FResult<Option<BodyH>> {
             match k.kernel.boolean(a, b, BoolOp::Subtract) {
                 Ok(o) => Ok(Some(o.body)),
                 Err(e) if e.to_string().contains("empty result") => Ok(None),
-                Err(e) => Err(ke(e)),
+                Err(e) => Err(format!("what to repeat could not be worked out; of a hole, pocket or boss, pick every face ({})", ke(e))),
             }
         };
-        let (added, removed) = match &before {
-            Some(b) => (delta(self, after.h, b.h)?, delta(self, b.h, after.h)?),
-            None => (Some(after.h), None),
+        let (added, removed) = match before {
+            Some(b) => (delta(self, after, b)?, delta(self, b, after)?),
+            None => (Some(after), None),
         };
         if added.is_none() && removed.is_none() {
-            return Err(format!("feature {feature} did not change body {body}"));
+            return Err(format!("there is nothing to repeat: body {body} was not changed"));
         }
         if let Some((lo, hi)) = removed.or(added).and_then(|b| self.kernel.bounds(b).ok()) {
             status.copies = mats.iter().map(|m| m.transform_point3((lo + hi) / 2.0)).collect();

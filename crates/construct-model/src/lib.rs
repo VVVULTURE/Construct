@@ -735,6 +735,10 @@ pub enum FeatureKind {
         feature: FeatureId,
         body: BodyId,
         kind: PatternKind,
+        /// Faces of `body` to repeat in place of what `feature` did (which is then not used):
+        /// the pocket, hole or boss they form.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        faces: Option<Vec<FaceRef>>,
         /// Copies left out, numbered along the pattern with the original as 1.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         skip: Vec<u32>,
@@ -762,6 +766,10 @@ pub enum FeatureKind {
         feature: FeatureId,
         body: BodyId,
         plane: PlaneRef,
+        /// Faces of `body` to repeat in place of what `feature` did (which is then not used):
+        /// the pocket, hole or boss they form.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        faces: Option<Vec<FaceRef>>,
     },
     /// Holes at sketch points, drilled against the sketch plane's normal.
     Hole {
@@ -1138,7 +1146,9 @@ impl FeatureKind {
             FeatureKind::Move { .. } => "Move",
             FeatureKind::Mirror { .. } => "Mirror",
             FeatureKind::Pattern { .. } => "Pattern",
+            FeatureKind::FeaturePattern { faces: Some(_), .. } => "Face Pattern",
             FeatureKind::FeaturePattern { .. } => "Feature Pattern",
+            FeatureKind::FeatureMirror { faces: Some(_), .. } => "Face Mirror",
             FeatureKind::FeatureMirror { .. } => "Feature Mirror",
             FeatureKind::SurfaceLoft { .. } => "Surface Loft",
             FeatureKind::MeshEdit { .. } => "Mesh Edit",
@@ -1513,13 +1523,23 @@ impl FeatureKind {
                 d.insert(*sketch);
                 d.insert(*path_sketch);
             }
-            FeatureKind::FeatureMirror { feature, body, plane: p } => {
-                d.insert(*feature);
+            FeatureKind::FeatureMirror { feature, body, plane: p, faces } => {
+                match faces {
+                    Some(f) => d.extend(f.iter().map(|f| f.body.0)),
+                    None => {
+                        d.insert(*feature);
+                    }
+                }
                 d.insert(body.0);
                 plane(p, &mut d);
             }
-            FeatureKind::FeaturePattern { feature, body, kind, .. } => {
-                d.insert(*feature);
+            FeatureKind::FeaturePattern { feature, body, kind, faces, .. } => {
+                match faces {
+                    Some(f) => d.extend(f.iter().map(|f| f.body.0)),
+                    None => {
+                        d.insert(*feature);
+                    }
+                }
                 d.insert(body.0);
                 if let PatternKind::Linear { second: Some(s), .. } = kind {
                     axis(&s.axis, &mut d);

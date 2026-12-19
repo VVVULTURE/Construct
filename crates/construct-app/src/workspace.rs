@@ -97,6 +97,8 @@ pub const TOOLS: &[ToolDef] = &[
     ToolDef { key: "pathpattern", label: "Pattern on Path", tip: "Copies of bodies spaced along a sketch path, optionally turning with it" },
     ToolDef { key: "mirror", label: "Mirror", tip: "Mirror bodies across a plane" },
     ToolDef { key: "featpattern", label: "Feature Pattern", tip: "Repeat what a feature did (a cut, boss or hole) along a pattern" },
+    ToolDef { key: "facepattern", label: "Face Pattern", tip: "Repeat the hole, pocket or boss that picked faces form" },
+    ToolDef { key: "facemirror", label: "Face Mirror", tip: "Mirror the hole, pocket or boss that picked faces form" },
     ToolDef { key: "featmirror", label: "Feature Mirror", tip: "Mirror what a feature did across a plane" },
     ToolDef { key: "thicken", label: "Thicken", tip: "Thicken faces into a solid" },
     ToolDef { key: "bfill", label: "Boundary Fill", tip: "Turn the regions that bodies and planes enclose into solids" },
@@ -249,7 +251,7 @@ pub type Groups = &'static [(&'static str, &'static [&'static str])];
 pub fn groups(space: Space) -> Groups {
     match space {
         Space::Design => &[
-            ("CREATE", &["sketch", "extrude", "revolve", "sweep", "loft", "rib", "web", "hole", "thread", "coil", "pipe", "box", "cylinder", "sphere", "cone", "torus", "text", "pattern", "circpattern", "pathpattern", "mirror", "featpattern", "featmirror", "thicken", "bfill"]),
+            ("CREATE", &["sketch", "extrude", "revolve", "sweep", "loft", "rib", "web", "hole", "thread", "coil", "pipe", "box", "cylinder", "sphere", "cone", "torus", "text", "pattern", "circpattern", "pathpattern", "mirror", "featpattern", "featmirror", "facepattern", "facemirror", "thicken", "bfill"]),
             ("MODIFY", &["presspull", "fillet", "chamfer", "shell", "draft", "scale", "combine", "splitface", "split", "offsetbody", "replaceface", "deleteface", "move", "align", "params", "bake"]),
             ("ASSEMBLE", &["joint", "asbuilt", "constrain"]),
             ("CONSTRUCT", &["plane", "midplane", "plane_angle", "plane_tangent", "plane_3pt", "plane_path", "axis", "axis_cyl", "axis_normal"]),
