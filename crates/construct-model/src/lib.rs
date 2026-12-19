@@ -648,6 +648,12 @@ pub enum FeatureKind {
     ConstructionAxis {
         def: AxisDef,
     },
+    /// The sides of a primitive as a surface body: a box, cylinder or cone has no ends.
+    SurfacePrimitive {
+        kind: PrimitiveKind,
+        plane: PlaneRef,
+        origin: [String; 3],
+    },
     Primitive {
         kind: PrimitiveKind,
         plane: PlaneRef,
@@ -1168,7 +1174,7 @@ impl FeatureKind {
             FeatureKind::Sketch { .. } => "Sketch",
             FeatureKind::ConstructionPlane { .. } | FeatureKind::ConstructionPlaneBy { .. } => "Plane",
             FeatureKind::ConstructionAxis { .. } => "Axis",
-            FeatureKind::Primitive { kind, .. } => match kind {
+            FeatureKind::Primitive { kind, .. } | FeatureKind::SurfacePrimitive { kind, .. } => match kind {
                 PrimitiveKind::Box { .. } => "Box",
                 PrimitiveKind::Cylinder { .. } => "Cylinder",
                 PrimitiveKind::Sphere { .. } => "Sphere",
@@ -1266,7 +1272,7 @@ impl FeatureKind {
                     v.extend(a.iter().chain(b).map(|s| s.as_str()));
                 }
             }
-            FeatureKind::Primitive { kind, origin, .. } => {
+            FeatureKind::Primitive { kind, origin, .. } | FeatureKind::SurfacePrimitive { kind, origin, .. } => {
                 match kind {
                     PrimitiveKind::Box { x, y, z } => v.extend([x.as_str(), y, z]),
                     PrimitiveKind::Cylinder { radius, height } => {
@@ -1474,6 +1480,7 @@ impl FeatureKind {
                     plane(q, &mut d);
                 }
             },
+            FeatureKind::SurfacePrimitive { plane: p, .. } => plane(p, &mut d),
             FeatureKind::Primitive {
                 plane: p, targets, ..
             } => {

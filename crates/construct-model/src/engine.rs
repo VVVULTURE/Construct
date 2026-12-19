@@ -624,6 +624,52 @@ impl Engine {
         Ok(None)
     }
 
+    /// `fr` moved by `origin` along its own axes.
+    fn placed(ev: &Evaluated, fr: &Frame3, origin: &[String; 3]) -> FResult<Frame3> {
+        let o = [
+            Self::len(ev, &origin[0])?,
+            Self::len(ev, &origin[1])?,
+            Self::len(ev, &origin[2])?,
+        ];
+        Ok(Frame3 {
+            origin: fr.origin + fr.x * o[0] + fr.y * o[1] + fr.z() * o[2],
+            ..*fr
+        })
+    }
+
+    fn sized(ev: &Evaluated, kind: &PrimitiveKind) -> FResult<Primitive> {
+        let pos = |v: f64, what: &str| {
+            if v > 0.0 {
+                Ok(v)
+            } else {
+                Err(format!("{what} must be positive"))
+            }
+        };
+        Ok(match kind {
+            PrimitiveKind::Box { x, y, z } => Primitive::Box {
+                dx: pos(Self::len(ev, x)?, "length")?,
+                dy: pos(Self::len(ev, y)?, "width")?,
+                dz: pos(Self::len(ev, z)?, "height")?,
+            },
+            PrimitiveKind::Cylinder { radius, height } => Primitive::Cylinder {
+                r: pos(Self::len(ev, radius)?, "radius")?,
+                h: pos(Self::len(ev, height)?, "height")?,
+            },
+            PrimitiveKind::Sphere { radius } => Primitive::Sphere {
+                r: pos(Self::len(ev, radius)?, "radius")?,
+            },
+            PrimitiveKind::Cone { r1, r2, height } => Primitive::Cone {
+                r1: Self::len(ev, r1)?,
+                r2: Self::len(ev, r2)?,
+                h: pos(Self::len(ev, height)?, "height")?,
+            },
+            PrimitiveKind::Torus { major, minor } => Primitive::Torus {
+                major: pos(Self::len(ev, major)?, "major radius")?,
+                minor: pos(Self::len(ev, minor)?, "minor radius")?,
+            },
+        })
+    }
+
     /// The point and unit direction Align takes from a face or edge.
     fn align_on(&mut self, on: &AlignOn, st: &State, status: &mut FeatureStatus) -> FResult<(DVec3, DVec3)> {
         match on {
@@ -1609,6 +1655,41 @@ impl Engine {
                 let d = Self::len(ev, offset)?;
                 st.planes.insert(fid, fr.translated(fr.z() * d));
             }
+            FeatureKind::SurfacePrimitive { kind, plane, origin } => {
+                let fr = self.plane_frame(plane, st, status)?;
+                let at = Self::placed(ev, &fr, origin)?.normalized();
+                let z = at.z();
+                // the profile that is turned about the upright axis, out along x and up along z
+                // (about -z, so that the surface faces out)
+                let up = Frame3 { origin: at.origin, x: at.x, y: z };
+                let line = |a: DVec2, b: DVec2, tag| PSeg::Line { a, b, tag };
+                let turn = |k: &mut dyn KernelSession, s: PSeg| k.sheet_revolve(&up, &[s], at.origin, -z, std::f64::consts::TAU);
+                let out = match Self::sized(ev, kind)? {
+                    Primitive::Box { dx, dy, dz } => {
+                        let c = [DVec2::ZERO, DVec2::new(dx, 0.0), DVec2::new(dx, dy), DVec2::new(0.0, dy)];
+                        let chain: Vec<PSeg> = (0..4).map(|i| line(c[i], c[(i + 1) % 4], i as u32 + 1)).collect();
+                        self.kernel.sheet_extrude(&at, &chain, 0.0, dz)
+                    }
+                    Primitive::Cylinder { r, h } => self.kernel.sheet_extrude(&at, &[PSeg::Circle { c: DVec2::ZERO, r, tag: 1 }], 0.0, h),
+                    Primitive::Sphere { r } => turn(self.kernel.as_mut(), PSeg::Arc { c: DVec2::ZERO, r, a0: -std::f64::consts::FRAC_PI_2, a1: std::f64::consts::FRAC_PI_2, tag: 1 }),
+                    Primitive::Cone { r1, r2, h } => {
+                        if r1 < 0.0 || r2 < 0.0 || r1 + r2 <= 0.0 {
+                            return Err("a cone needs a radius at one end at least".into());
+                        }
+                        turn(self.kernel.as_mut(), line(DVec2::new(r1, 0.0), DVec2::new(r2, h), 1))
+                    }
+                    Primitive::Torus { major, minor } => {
+                        if minor >= major {
+                            return Err("the minor radius must be smaller than the major radius".into());
+                        }
+                        turn(self.kernel.as_mut(), PSeg::Circle { c: DVec2::new(major, 0.0), r: minor, tag: 1 })
+                    }
+                }
+                .map_err(ke)?;
+                let names = self.name(fid, &out, vec![])?;
+                let id = Self::new_body_id(st, fid);
+                st.bodies.insert(id, BodyState { h: out.body, names });
+            }
             FeatureKind::Primitive {
                 kind,
                 plane,
@@ -1617,45 +1698,8 @@ impl Engine {
                 targets,
             } => {
                 let fr = self.plane_frame(plane, st, status)?;
-                let o = [
-                    Self::len(ev, &origin[0])?,
-                    Self::len(ev, &origin[1])?,
-                    Self::len(ev, &origin[2])?,
-                ];
-                let at = Frame3 {
-                    origin: fr.origin + fr.x * o[0] + fr.y * o[1] + fr.z() * o[2],
-                    ..fr
-                };
-                let pos = |v: f64, what: &str| {
-                    if v > 0.0 {
-                        Ok(v)
-                    } else {
-                        Err(format!("{what} must be positive"))
-                    }
-                };
-                let prim = match kind {
-                    PrimitiveKind::Box { x, y, z } => Primitive::Box {
-                        dx: pos(Self::len(ev, x)?, "length")?,
-                        dy: pos(Self::len(ev, y)?, "width")?,
-                        dz: pos(Self::len(ev, z)?, "height")?,
-                    },
-                    PrimitiveKind::Cylinder { radius, height } => Primitive::Cylinder {
-                        r: pos(Self::len(ev, radius)?, "radius")?,
-                        h: pos(Self::len(ev, height)?, "height")?,
-                    },
-                    PrimitiveKind::Sphere { radius } => Primitive::Sphere {
-                        r: pos(Self::len(ev, radius)?, "radius")?,
-                    },
-                    PrimitiveKind::Cone { r1, r2, height } => Primitive::Cone {
-                        r1: Self::len(ev, r1)?,
-                        r2: Self::len(ev, r2)?,
-                        h: pos(Self::len(ev, height)?, "height")?,
-                    },
-                    PrimitiveKind::Torus { major, minor } => Primitive::Torus {
-                        major: pos(Self::len(ev, major)?, "major radius")?,
-                        minor: pos(Self::len(ev, minor)?, "minor radius")?,
-                    },
-                };
+                let at = Self::placed(ev, &fr, origin)?;
+                let prim = Self::sized(ev, kind)?;
                 let out = self.kernel.primitive(&prim, &at).map_err(ke)?;
                 let names = self.name(fid, &out, vec![])?;
                 self.apply_op(st, fid, *op, out, names, targets, status)?;

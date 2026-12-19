@@ -175,24 +175,24 @@ pub fn paint(p: &Painter, r: Rect, key: &str) {
                 s.arc(0.50, y + 0.085, 0.34, 0.08, 180.0, 360.0, INK);
             }
         }
-        "box" | "design" => s.cube(0.08, 0.14, 0.58, 0.52),
-        "cylinder" => {
+        "box" | "design" | "surf_box" => s.cube(0.08, 0.14, 0.58, 0.52),
+        "cylinder" | "surf_cylinder" => {
             s.fill(&[(0.18, 0.26), (0.82, 0.26), (0.82, 0.76), (0.18, 0.76)], FRONT);
             s.p.add(Shape::ellipse_filled(s.pt(0.50, 0.76), egui::vec2(0.32 * r.width(), 0.10 * r.height()), FRONT));
             s.p.add(Shape::ellipse_filled(s.pt(0.50, 0.26), egui::vec2(0.32 * r.width(), 0.10 * r.height()), TOP));
             s.ellipse(0.50, 0.26, 0.32, 0.10, EDGE);
         }
-        "sphere" => {
+        "sphere" | "surf_sphere" => {
             s.circle(0.50, 0.50, 0.38, Some(FRONT), EDGE);
             s.circle(0.40, 0.38, 0.12, Some(TOP), TOP);
             s.arc(0.50, 0.50, 0.38, 0.11, 0.0, 180.0, EDGE);
         }
-        "cone" => {
+        "cone" | "surf_cone" => {
             s.p.add(Shape::ellipse_filled(s.pt(0.50, 0.78), egui::vec2(0.34 * r.width(), 0.10 * r.height()), FRONT));
             s.fill(&[(0.50, 0.10), (0.84, 0.78), (0.16, 0.78)], FRONT);
             s.fill(&[(0.50, 0.10), (0.60, 0.78), (0.40, 0.78)], TOP);
         }
-        "torus" => {
+        "torus" | "surf_torus" => {
             s.p.add(Shape::ellipse_filled(s.pt(0.50, 0.52), egui::vec2(0.42 * r.width(), 0.26 * r.height()), FRONT));
             s.p.add(Shape::ellipse_filled(s.pt(0.50, 0.48), egui::vec2(0.16 * r.width(), 0.08 * r.height()), EDGE));
             s.arc(0.50, 0.52, 0.42, 0.26, 180.0, 360.0, TOP);

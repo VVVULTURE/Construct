@@ -12,8 +12,8 @@ Last updated 2026-12-18, Construct 0.1.0.
 
 ## Summary
 
-* Tested: 66
-* Partially supported: 54
+* Tested: 67
+* Partially supported: 53
 * Not started: 42
 * Implemented: 5
 * Unsupported: 2
@@ -101,8 +101,8 @@ Last updated 2026-12-18, Construct 0.1.0.
 
 | ID | Feature | Research stage | Priority | Status | Notes |
 |---|---|---|---|---|---|
-| SF-01 | Surface extrude, revolve, sweep, loft, primitives | 3 | Essential | **Partially supported** | Surface extrude (one side or symmetric), surface revolve, surface loft (smooth or ruled, any number of sections) and surface sweep (rotation-minimizing) from open or closed sketch chains, as sheet bodies with per-segment face names (tested: areas exact against closed forms: frustum side, flat strip, cylinder, swept arc strip). No surface primitives yet. |
-| SF-02 | Patch | 3 | Essential | **Partially supported** | Planar patch over closed sketch profiles, and Boundary Patch filling a loop of model edges (C0 tested: lid closes an open box into an exact 800 mm3 solid; G1 option wired, not separately verified). No interior guide points. |
+| SF-01 | Surface extrude, revolve, sweep, loft, primitives | 3 | Essential | **Tested** | Surface extrude (one side or symmetric), surface revolve, surface loft (smooth or ruled, any number of sections) and surface sweep (rotation-minimizing) from open or closed sketch chains, as sheet bodies with per-segment face names (tested: areas exact against closed forms: frustum side, flat strip, cylinder, swept arc strip). Surface primitives: the sides of a box, cylinder or cone, a sphere and a torus (tested: exact areas, facing out; placed in the app on a clicked face, face first and tool first). |
+| SF-02 | Patch | 3 | Essential | **Partially supported** | Planar patch over closed sketch profiles, and Boundary Patch filling a loop of model edges (C0 tested: lid closes an open box into an exact 800 mm3 solid; G1 option wired, not separately verified). No interior guide points. Openings whose edges lie in one plane get an exact flat patch, also a round one of a single edge (tested: both ends of a tube, stitched to an exact solid; a bent six-edge loop still takes the filling). |
 | SF-03 | Ruled and boundary surfaces | 3 | Important | **Partially supported** | Ruled surfaces between sketch curve chains (Surface Loft, ruled; tested exact: frustum side and flat strip). No boundary surface from 4 edge curves with guide rails yet. |
 | SF-04 | Trim, untrim, extend | 3 | Essential | **Partially supported** | Trim a surface with a plane (either side) or a solid body (outside or inside), areas tested exact. Extend grows a surface past free edges by a distance along the surface: Natural (the surface continues as itself) on planes, cylinders, cones, spheres, tori and B-spline patches; Tangent where the crossing direction is straight or the face is a B-spline (tested exact: strip +150 mm2, quarter cylinder round the circle and up its rulings, solids refused). Tangent across a curved analytic direction is refused with a message (not approximated). Trim by another surface of one or several faces, either side (tested against areas worked out by hand: flat, bent and round cutters on a flat square, an L and a pin; a cutter that stops inside, one that misses, the surface itself and a solid to be cut are refused; picked by clicking in the app, face first and tool first). No untrim. |
 | SF-05 | Offset surface | 2 | Essential | **Tested** | Offset body: a whole solid grown or shrunk, with sharp (extended) or rounded joins (tested: exact 1698.44 / 512 / 1728 mm3 on a cube). Offset Surface: a new surface standing off one or more touching faces of a solid or a surface, either way (tested against areas worked out by hand: a flat face, a cylinder out and in, two sides run on or cut back to a sharp edge, across a rounded edge; face names kept as the distance changes; too far in, faces apart and zero refused; checked in the app, face first and tool first). Sharp edges that close on themselves or meet in a corner of three faces are refused. |

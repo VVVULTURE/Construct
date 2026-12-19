@@ -1392,6 +1392,93 @@ fn sheet_area(s: &engine::Scene, id: BodyId) -> f64 {
     }
 }
 
+/// The sides of the primitives as surfaces: exact areas, facing out, in place.
+#[test]
+fn surface_primitives() {
+    use glam::DVec3;
+    let (mut doc, mut h) = (Document::new("surface primitives"), History::new());
+    let t = |s: &str| s.to_string();
+    let k = |kind| FeatureKind::SurfacePrimitive { kind, plane: PlaneRef::Origin(OriginPlane::XY), origin: ["5".into(), "6".into(), "7".into()] };
+    let f = add(&mut doc, &mut h, k(PrimitiveKind::Sphere { radius: t("3") }));
+    let mut e = engine();
+    let at = DVec3::new(5.0, 6.0, 7.0);
+    let slant = (9.0f64 + 64.0).sqrt();
+    for (kind, want, middle, faces) in [
+        (PrimitiveKind::Box { x: t("4"), y: t("6"), z: t("8") }, 160.0, DVec3::new(2.0, 3.0, 4.0), 4),
+        (PrimitiveKind::Cylinder { radius: t("3"), height: t("8") }, 48.0 * PI, DVec3::Z * 4.0, 1),
+        (PrimitiveKind::Sphere { radius: t("3") }, 36.0 * PI, DVec3::ZERO, 1),
+        (PrimitiveKind::Cone { r1: t("5"), r2: t("2"), height: t("8") }, PI * 7.0 * slant, DVec3::Z, 1),
+        (PrimitiveKind::Cone { r1: t("3"), r2: t("0"), height: t("8") }, PI * 3.0 * slant, DVec3::Z, 1),
+        (PrimitiveKind::Cone { r1: t("0"), r2: t("3"), height: t("8") }, PI * 3.0 * slant, DVec3::Z * 7.0, 1),
+        (PrimitiveKind::Torus { major: t("10"), minor: t("3") }, 120.0 * PI * PI, DVec3::ZERO, 1),
+    ] {
+        let name = format!("{kind:?}");
+        h.apply(&mut doc, &Command::EditFeature { id: f, kind: k(kind.clone()) }).unwrap();
+        let s = e.recompute(&doc);
+        assert_eq!(s.errors(), 0, "{name}: {:?}", s.status);
+        let id = BodyId(f, 0);
+        let area = sheet_area(&s, id);
+        assert!((area - want).abs() < 1e-6 * want, "{name}: {area} {want}");
+        let m = &s.body(id).unwrap().mesh;
+        assert_eq!(m.faces.len(), faces, "{name}");
+        for (p, n) in m.positions.iter().zip(&m.normals) {
+            let (p, n) = (DVec3::from(p.map(f64::from)) - at, DVec3::from(n.map(f64::from)));
+            let from = if matches!(kind, PrimitiveKind::Torus { .. }) { DVec3::new(p.x, p.y, 0.0).normalize() * 10.0 } else { middle };
+            // the points of a cone's tip have no side to face
+            assert!(n.dot(p - from) > -1e-6, "{name} faces in at {p}");
+        }
+    }
+    for bad in [PrimitiveKind::Torus { major: t("3"), minor: t("3") }, PrimitiveKind::Cone { r1: t("0"), r2: t("0"), height: t("8") }, PrimitiveKind::Sphere { radius: t("0") }] {
+        h.apply(&mut doc, &Command::EditFeature { id: f, kind: k(bad.clone()) }).unwrap();
+        assert!(!e.recompute(&doc).status[&f].ok(), "{bad:?}");
+    }
+}
+
+/// Boundary Patch closes a round opening of one edge exactly, and one that is not flat.
+#[test]
+fn boundary_patches_cap_round_and_bent_openings() {
+    let (mut doc, mut h) = (Document::new("caps"), History::new());
+    let tube = add(&mut doc, &mut h, FeatureKind::SurfacePrimitive { kind: PrimitiveKind::Cylinder { radius: "3".into(), height: "8".into() }, plane: PlaneRef::Origin(OriginPlane::XY), origin: ["0".into(), "0".into(), "0".into()] });
+    let cube = add(&mut doc, &mut h, bx("10", "10", "10", ["50", "0", "0"]));
+    let mut e = engine();
+    let s = e.recompute(&doc);
+    let edges = |f: FeatureId, on: &dyn Fn([f32; 3]) -> bool| -> Vec<EdgeRef> {
+        let b = s.body(BodyId(f, 0)).unwrap();
+        b.mesh.edges.iter().zip(&b.edge_names).filter(|((_, p), _)| p.iter().all(|p| on(*p))).map(|(_, n)| EdgeRef { body: BodyId(f, 0), name: n.clone(), hint: None }).collect()
+    };
+    let rim = |z: f32| edges(tube, &|p| (p[2] - z).abs() < 1e-4);
+    assert_eq!((rim(0.0).len(), rim(8.0).len()), (1, 1));
+    let caps: Vec<BodyId> = [0.0, 8.0].map(|z| BodyId(add(&mut doc, &mut h, FeatureKind::BoundaryPatch { edges: rim(z), tangent: false }), 0)).to_vec();
+    // the six edges of the cube that touch neither of two opposite corners
+    let off = |c: [f32; 3]| move |p: [f32; 3]| (0..3).any(|i| (p[i] - c[i]).abs() > 1e-4);
+    let (a, b) = (off([50.0, 0.0, 0.0]), off([60.0, 10.0, 10.0]));
+    let bent = edges(cube, &|p| a(p) && b(p));
+    assert_eq!(bent.len(), 6);
+    let bent = add(&mut doc, &mut h, FeatureKind::BoundaryPatch { edges: bent, tangent: false });
+    let s = e.recompute(&doc);
+    assert_eq!(s.errors(), 0, "{:?}", s.status);
+    for c in &caps {
+        assert!((sheet_area(&s, *c) - 9.0 * PI).abs() < 1e-9, "{}", sheet_area(&s, *c));
+    }
+    // each cap faces away from the tube
+    for (c, up) in caps.iter().zip([-1.0, 1.0]) {
+        assert!(s.body(*c).unwrap().mesh.normals.iter().all(|n| (n[2] - up).abs() < 1e-6));
+    }
+    // more than the loop seen along the cube's diagonal, less than the three faces it goes round
+    let area = sheet_area(&s, BodyId(bent, 0));
+    assert!(area > 100.0 * 3f64.sqrt() && area < 300.0, "{area}");
+    // all three stitched are the solid cylinder
+    add(&mut doc, &mut h, FeatureKind::Stitch { bodies: vec![BodyId(tube, 0), caps[0], caps[1]], tolerance: "0.001".into() });
+    let s = e.recompute(&doc);
+    assert_eq!(s.errors(), 0, "{:?}", s.status);
+    assert!((solid(&s, BodyId(tube, 0)).volume - 72.0 * PI).abs() < 1e-6);
+    // one straight edge closes nothing
+    let one = edges(cube, &|p| p[1].abs() < 1e-4 && p[2].abs() < 1e-4);
+    assert_eq!(one.len(), 1);
+    let bad = add(&mut doc, &mut h, FeatureKind::BoundaryPatch { edges: one, tangent: false });
+    assert!(e.recompute(&doc).status[&bad].errors[0].contains("rest of the edges"));
+}
+
 /// Offset surfaces against areas worked out by hand: flat, round, across a sharp edge and
 /// along a rounded one.
 #[test]

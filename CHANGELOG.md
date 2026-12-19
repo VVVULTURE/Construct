@@ -16,6 +16,8 @@ Every push to `main` publishes a GitHub Release, versioned `<crate version>.<bui
 * Sheet metal rules: Sheet Metal → Rule sets the thickness, bend radius and K-factor for the design. Fields left blank in Flange, Edge Flange, Bend and Unfold follow it; save your own rules for other designs.
 * Replace Face (Design, MODIFY): put a flat face on another surface or on the level of another face; the sides follow.
 * Split Body cuts with more than planes: pick a surface, another solid, or a face of another body (round faces go on past their ends).
+* Surface primitives (Surface workspace): box, cylinder, sphere, cone and torus as surfaces.
+* Boundary Patch closes round openings of a single edge, and flat openings get an exactly flat patch.
 * Align works with edges, corners, circles and round faces too, and can slide a body without turning it.
 * Face Pattern and Face Mirror (Create): repeat or mirror a hole, pocket or boss by clicking its faces, also on imported parts.
 * Linear patterns can run in a second direction, making rows of copies.

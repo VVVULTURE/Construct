@@ -1080,6 +1080,17 @@ impl App {
                 };
                 self.open_dialog(kind, Field::Profiles);
             }
+            key @ ("surf_box" | "surf_cylinder" | "surf_sphere" | "surf_cone" | "surf_torus") => {
+                let mm = |s: &str| format!("{s} mm");
+                let kind = match key {
+                    "surf_box" => PrimitiveKind::Box { x: mm("20"), y: mm("20"), z: mm("20") },
+                    "surf_cylinder" => PrimitiveKind::Cylinder { radius: mm("10"), height: mm("20") },
+                    "surf_sphere" => PrimitiveKind::Sphere { radius: mm("10") },
+                    "surf_cone" => PrimitiveKind::Cone { r1: mm("10"), r2: mm("4"), height: mm("20") },
+                    _ => PrimitiveKind::Torus { major: mm("20"), minor: mm("5") },
+                };
+                self.open_dialog(FeatureKind::SurfacePrimitive { kind, plane: on.clone(), origin: on_at.clone() }, Field::PlaneFace)
+            }
             "box" => self.open_dialog(
                 FeatureKind::Primitive {
                     kind: PrimitiveKind::Box {
@@ -1933,6 +1944,7 @@ impl App {
         {
             let at = clicked_place(&FaceRef { body: *body, name: name.clone(), hint: Some(*hint) });
             match &mut d.kind {
+                FeatureKind::SurfacePrimitive { origin, .. } => *origin = at,
                 FeatureKind::Primitive { origin, op, targets, .. } => {
                     *origin = at;
                     (*op, *targets) = (BodyOp::Join, vec![*body]);
@@ -2128,7 +2140,7 @@ impl App {
                 | FeatureKind::ConstructionPlane { base: plane, .. },
                 Field::PlaneFace,
             )
-            | (FeatureKind::Primitive { plane, .. }, Field::PlaneFace) => {
+            | (FeatureKind::Primitive { plane, .. } | FeatureKind::SurfacePrimitive { plane, .. }, Field::PlaneFace) => {
                 if let Some(Sel::Face { body, name, hint }) = sel {
                     *plane = PlaneRef::Face(FaceRef {
                         body,
@@ -4285,6 +4297,17 @@ impl App {
                             );
                         }
                     }
+                    FeatureKind::SurfacePrimitive { kind: pk, plane, origin } => {
+                        changed |= primitive_ui(ui, pk, sc);
+                        changed |= plane_ui(ui, plane, &mut d.field);
+                        ui.label("Position on the plane");
+                        for (l, t) in ["X", "Y", "Offset"].iter().zip(origin.iter_mut()) {
+                            changed |= expr_field(ui, l, t, sc, Dim::LENGTH);
+                        }
+                        if matches!(pk, PrimitiveKind::Box { .. } | PrimitiveKind::Cylinder { .. } | PrimitiveKind::Cone { .. }) {
+                            ui.label(RichText::new("The sides only, open at the ends. Boundary Patch closes them.").weak().small());
+                        }
+                    }
                     FeatureKind::Primitive {
                         kind: pk,
                         plane,
@@ -4292,29 +4315,7 @@ impl App {
                         op,
                         targets: _,
                     } => {
-                        match pk {
-                            PrimitiveKind::Box { x, y, z } => {
-                                changed |= expr_field(ui, "Length", x, sc, Dim::LENGTH);
-                                changed |= expr_field(ui, "Width", y, sc, Dim::LENGTH);
-                                changed |= expr_field(ui, "Height", z, sc, Dim::LENGTH);
-                            }
-                            PrimitiveKind::Cylinder { radius, height } => {
-                                changed |= expr_field(ui, "Radius", radius, sc, Dim::LENGTH);
-                                changed |= expr_field(ui, "Height", height, sc, Dim::LENGTH);
-                            }
-                            PrimitiveKind::Sphere { radius } => {
-                                changed |= expr_field(ui, "Radius", radius, sc, Dim::LENGTH)
-                            }
-                            PrimitiveKind::Cone { r1, r2, height } => {
-                                changed |= expr_field(ui, "Base radius", r1, sc, Dim::LENGTH);
-                                changed |= expr_field(ui, "Top radius", r2, sc, Dim::LENGTH);
-                                changed |= expr_field(ui, "Height", height, sc, Dim::LENGTH);
-                            }
-                            PrimitiveKind::Torus { major, minor } => {
-                                changed |= expr_field(ui, "Major radius", major, sc, Dim::LENGTH);
-                                changed |= expr_field(ui, "Minor radius", minor, sc, Dim::LENGTH);
-                            }
-                        }
+                        changed |= primitive_ui(ui, pk, sc);
                         changed |= plane_ui(ui, plane, &mut d.field);
                         ui.label("Position on the plane");
                         for (l, t) in ["X", "Y", "Offset"].iter().zip(origin.iter_mut()) {
@@ -5619,6 +5620,7 @@ impl App {
                             FeatureKind::Mirror { plane, .. }
                             | FeatureKind::FeatureMirror { plane, .. }
                             | FeatureKind::ConstructionPlane { base: plane, .. }
+                            | FeatureKind::SurfacePrimitive { plane, .. }
                             | FeatureKind::Primitive { plane, .. } => {
                                 *plane = PlaneRef::Origin(p);
                                 self.want += 1;
@@ -8266,6 +8268,36 @@ impl App {
     }
 }
 
+/// The sizes of a primitive.
+fn primitive_ui(ui: &mut egui::Ui, pk: &mut PrimitiveKind, sc: Option<&Scene>) -> bool {
+    use construct_params::Dim;
+    let mut changed = false;
+    match pk {
+        PrimitiveKind::Box { x, y, z } => {
+            changed |= expr_field(ui, "Length", x, sc, Dim::LENGTH);
+            changed |= expr_field(ui, "Width", y, sc, Dim::LENGTH);
+            changed |= expr_field(ui, "Height", z, sc, Dim::LENGTH);
+        }
+        PrimitiveKind::Cylinder { radius, height } => {
+            changed |= expr_field(ui, "Radius", radius, sc, Dim::LENGTH);
+            changed |= expr_field(ui, "Height", height, sc, Dim::LENGTH);
+        }
+        PrimitiveKind::Sphere { radius } => {
+            changed |= expr_field(ui, "Radius", radius, sc, Dim::LENGTH)
+        }
+        PrimitiveKind::Cone { r1, r2, height } => {
+            changed |= expr_field(ui, "Base radius", r1, sc, Dim::LENGTH);
+            changed |= expr_field(ui, "Top radius", r2, sc, Dim::LENGTH);
+            changed |= expr_field(ui, "Height", height, sc, Dim::LENGTH);
+        }
+        PrimitiveKind::Torus { major, minor } => {
+            changed |= expr_field(ui, "Major radius", major, sc, Dim::LENGTH);
+            changed |= expr_field(ui, "Minor radius", minor, sc, Dim::LENGTH);
+        }
+    }
+    changed
+}
+
 /// What Align takes from a click.
 fn align_pick(sel: Option<Sel>) -> Option<AlignOn> {
     match sel {
@@ -9583,7 +9615,7 @@ fn feature_icon(k: &FeatureKind) -> &'static str {
         FeatureKind::Align { .. } => "align",
         FeatureKind::ConstructionPlane { .. } | FeatureKind::ConstructionPlaneBy { .. } => "plane",
         FeatureKind::ConstructionAxis { .. } => "axis",
-        FeatureKind::Primitive { kind, .. } => match kind {
+        FeatureKind::Primitive { kind, .. } | FeatureKind::SurfacePrimitive { kind, .. } => match kind {
             P::Box { .. } => "box",
             P::Cylinder { .. } => "cylinder",
             P::Sphere { .. } => "sphere",

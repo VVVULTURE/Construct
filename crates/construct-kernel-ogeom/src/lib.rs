@@ -281,6 +281,45 @@ impl OgeomSession {
         Ok(OpOut { body, lineage, warnings: vec![] })
     }
 
+    /// The flat face inside a closed loop of edges that all lie in one plane, facing away from
+    /// the first edge's body; none when they do not, or do not close.
+    fn flat_cap(&mut self, body_edges: &[(BodyH, EdgeH)]) -> KResult<Option<OpOut>> {
+        let mut pts: Vec<DVec3> = Vec::new();
+        let mut edges = Vec::new();
+        let fine = Deflection { chord: 0.01, angular: 0.1, min_segments: 8, ..Deflection::default() };
+        for (_, e) in body_edges {
+            let es = self.shape(*e)?.clone();
+            pts.extend(ogeom::mesh::polyline_of_edge(&self.model, &es, fine, T).map_err(err)?.into_iter().map(g));
+            edges.push(es);
+        }
+        // the plane through three points well apart
+        let Some(&a) = pts.first() else { return Ok(None) };
+        let far = |f: &dyn Fn(DVec3) -> f64| pts.iter().copied().max_by(|p, q| f(*p).total_cmp(&f(*q))).unwrap_or(a);
+        let b = far(&|p| (p - a).length());
+        let c = far(&|p| (p - a).cross(b - a).length());
+        let size = (b - a).length();
+        let n = (b - a).cross(c - a);
+        if n.length() < 1e-9 * size * size || size < 1e-9 {
+            return Ok(None);
+        }
+        let mut n = n.normalize();
+        if pts.iter().any(|p| (*p - a).dot(n).abs() > 1e-6) {
+            return Ok(None);
+        }
+        let (lo, hi) = self.bounds(body_edges[0].0)?;
+        if n.dot(a - (lo + hi) / 2.0) < 0.0 {
+            n = -n;
+        }
+        let Ok(w) = ogeom::algo::make_wire_welded(&mut self.model, &edges, 1e-6, T) else { return Ok(None) };
+        let x = (b - a).normalize();
+        let plane = ogeom::math::Plane::new(frame(&Frame3 { origin: a, x, y: n.cross(x) })?);
+        let Ok(made) = ogeom::algo::faces_from_planar_wires(&mut self.model, plane, &[w.shape], T) else { return Ok(None) };
+        let [face] = &made.faces[..] else { return Ok(None) };
+        let h = self.intern(face);
+        let body = self.intern_body(face)?;
+        Ok(Some(OpOut { body, lineage: Lineage { faces: vec![(h, vec![Parent::Role("fill".into())])], ..Default::default() }, warnings: vec![] }))
+    }
+
     /// True when the shape holds a solid anywhere inside (a compound of solids).
     fn has_solid(&self, s: &Shape) -> bool {
         explore_unique(&self.model, s, ShapeType::Solid).map(|v| !v.is_empty()).unwrap_or(false)
@@ -1561,8 +1600,14 @@ impl KernelSession for OgeomSession {
     fn fill(&mut self, body_edges: &[(BodyH, EdgeH)], tangent: bool) -> KResult<OpOut> {
         use ogeom::algo::FillBoundary;
         use ogeom::geom::Continuity;
-        if body_edges.len() < 2 {
+        if body_edges.is_empty() {
             return Err(KernelError::Invalid("pick the edges around the opening".into()));
+        }
+        if !tangent && let Some(out) = self.flat_cap(body_edges)? {
+            return Ok(out);
+        }
+        if body_edges.len() < 2 {
+            return Err(KernelError::Invalid(if tangent { "a patch tangent to its faces needs two edges or more" } else { "pick the rest of the edges around the opening" }.into()));
         }
         let mut sides = Vec::new();
         let mut in_edges = Vec::new();

@@ -630,7 +630,7 @@ fn for_each_expr_mut(kind: &mut FeatureKind, f: &mut dyn FnMut(&mut String)) {
                 a.iter_mut().chain(b.iter_mut()).for_each(&mut *f);
             }
         }
-        FeatureKind::Primitive { kind, origin, .. } => {
+        FeatureKind::Primitive { kind, origin, .. } | FeatureKind::SurfacePrimitive { kind, origin, .. } => {
             match kind {
                 PrimitiveKind::Box { x, y, z } => [x, y, z].into_iter().for_each(&mut *f),
                 PrimitiveKind::Cylinder { radius, height } => {
