@@ -243,6 +243,18 @@ fn meeting<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Meeting, D::Error> 
     })
 }
 
+/// Which way a ruled surface leaves its edges.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub enum RuledWay {
+    /// On from the edges' faces.
+    #[default]
+    Tangent,
+    /// Square to the edges' faces.
+    Normal,
+    /// Along an axis or edge.
+    Along(AxisRef),
+}
+
 /// Which openings Untrim fills.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum UntrimLoops {
@@ -1354,6 +1366,26 @@ pub enum FeatureKind {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         through: Vec<FeatureId>,
     },
+    /// A surface of straight lines standing on edges, set against the edges' faces or one way
+    /// all along.
+    Ruled {
+        edges: Vec<EdgeRef>,
+        #[serde(default)]
+        way: RuledWay,
+        distance: String,
+        /// Leaned by this about the edges; empty for none.
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        angle: String,
+        /// At edges of two faces, measured from the other one.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        flip: bool,
+        /// Run strips on to a mitre at open corners, instead of rounding them.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        mitred: bool,
+        /// Join it to the surface it stands on.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        join: bool,
+    },
     /// Faces of a surface made whole again: openings in them filled.
     Untrim {
         faces: Vec<FaceRef>,
@@ -1676,6 +1708,7 @@ impl FeatureKind {
             FeatureKind::BoundaryPatch { .. } => "Boundary Patch",
             FeatureKind::Trim { .. } => "Trim",
             FeatureKind::Untrim { .. } => "Untrim",
+            FeatureKind::Ruled { .. } => "Ruled",
             FeatureKind::Unstitch { .. } => "Unstitch",
             FeatureKind::Constrain { .. } => "Constrain",
             FeatureKind::ContourFlange { .. } => "Contour Flange",
@@ -1841,6 +1874,10 @@ impl FeatureKind {
             }
             FeatureKind::Extend { distance, .. } => v.push(distance),
             FeatureKind::Untrim { distance, .. } => v.extend(said([distance])),
+            FeatureKind::Ruled { distance, angle, .. } => {
+                v.push(distance);
+                v.extend(said([angle]));
+            }
             FeatureKind::SplitFace { .. } => {}
             FeatureKind::Align { offset, angle, .. } => {
                 for t in [offset, angle] {
@@ -2170,6 +2207,12 @@ impl FeatureKind {
                 d.extend(through);
             }
             FeatureKind::Untrim { faces, .. } => d.extend(faces.iter().map(|f| f.body.0)),
+            FeatureKind::Ruled { edges, way, .. } => {
+                d.extend(edges.iter().map(|e| e.body.0));
+                if let RuledWay::Along(a) = way {
+                    axis(a, &mut d);
+                }
+            }
             FeatureKind::Constrain { moving, constraints } => {
                 d.insert(moving.0);
                 for c in constraints {

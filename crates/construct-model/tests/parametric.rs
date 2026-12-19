@@ -5555,3 +5555,104 @@ fn untrim_makes_faces_whole() {
     let s = e.recompute(&doc);
     assert!(s.status[&bad].errors[0].contains("solid") && s.status[&none].errors[0].contains("nothing to fill"), "{:?} {:?}", s.status[&bad], s.status[&none]);
 }
+
+/// Ruled surfaces against areas worked out by hand: round a square and an L, rounded and mitred,
+/// leaned, on round and slanted rims, along a direction, and joined on.
+#[test]
+fn ruled_surfaces_stand_on_edges() {
+    let (mut doc, mut h) = (Document::new("ruled"), History::new());
+    let cube = BodyId(add(&mut doc, &mut h, bx("10", "10", "10", ["0", "0", "0"])), 0);
+    // an L of 20 with a 10 square out of its corner, 10 high
+    let mut sk = Sketch2d::default();
+    let c = [[40.0, 0.0], [60.0, 0.0], [60.0, 10.0], [50.0, 10.0], [50.0, 20.0], [40.0, 20.0]];
+    let ids: Vec<u32> = c.iter().map(|q| sk.add_point(q[0], q[1])).collect();
+    for i in 0..6 {
+        sk.add_line(ids[i], ids[(i + 1) % 6]);
+    }
+    let sk = sketch_on(&mut doc, &mut h, PlaneRef::Origin(OriginPlane::XY), sk);
+    let sheet = BodyId(add(&mut doc, &mut h, FeatureKind::Patch { sketch: sk, profiles: vec![] }), 0);
+    let tube = |doc: &mut Document, h: &mut History, x: &str| BodyId(add(doc, h, FeatureKind::SurfacePrimitive { kind: PrimitiveKind::Cylinder { radius: "5".into(), height: "20".into() }, plane: PlaneRef::Origin(OriginPlane::XY), origin: [x, "0", "0"].map(String::from) }), 0);
+    let (round, cut) = (tube(&mut doc, &mut h, "100"), tube(&mut doc, &mut h, "130"));
+    let slant = add(&mut doc, &mut h, FeatureKind::ConstructionPlaneBy { def: PlaneDef::ThreePoints(["125", "0", "8"].map(String::from), ["135", "0", "16"].map(String::from), ["125", "10", "8"].map(String::from)) });
+    add(&mut doc, &mut h, FeatureKind::Trim { body: cut, tool: TrimTool::Plane(PlaneRef::Construction(slant)), flip: false });
+    let mut e = engine();
+    let s = e.recompute(&doc);
+    assert_eq!(s.errors(), 0, "{:?}", s.status);
+    let top = edges_on(&s, cube, |p| (p[2] - 10.0).abs() < 1e-4);
+    let front = edges_on(&s, cube, |p| (p[2] - 10.0).abs() < 1e-4 && p[1].abs() < 1e-4);
+    let ell = edges_on(&s, sheet, |_| true);
+    let rim = edges_on(&s, round, |p| (p[2] - 20.0).abs() < 1e-4);
+    let bevel = edges_on(&s, cut, |p| (p[2] - 8.0 - 0.8 * (p[0] - 125.0)).abs() < 1e-3);
+    assert_eq!((top.len(), front.len(), ell.len(), rim.len()), (4, 1, 6, 1));
+    assert!(!bevel.is_empty());
+    let kind = |edges: &[EdgeRef], way: RuledWay, d: &str, a: &str, flip, mitred| FeatureKind::Ruled { edges: edges.to_vec(), way, distance: d.into(), angle: a.into(), flip, mitred, join: false };
+    use RuledWay::{Along, Normal, Tangent};
+    let id = add(&mut doc, &mut h, kind(&top, Tangent, "5", "", false, false));
+    let b = BodyId(id, 0);
+    // square to a round wall cut aslant, at (5 cos a, 5 sin a, 4 cos a) and out from there
+    let spiral = (0..20000).map(|i| {
+        let a = (i as f64 + 0.5) / 20000.0 * 2.0 * PI;
+        let (n, f) = (200, |q: f64| ((5.0 + q).powi(2) + (4.0 * a.sin()).powi(2)).sqrt());
+        (0..n).map(|k| f((k as f64 + 0.5) / n as f64 * 3.0) * 3.0 / n as f64).sum::<f64>()
+    }).sum::<f64>() * 2.0 * PI / 20000.0;
+    let z = || Along(AxisRef::Origin(OriginAxis::Z));
+    for (what, k, want, near) in [
+        ("round the top, rounded", kind(&top, Tangent, "5", "", false, false), 200.0 + 25.0 * PI, 1e-6),
+        ("round the top, mitred", kind(&top, Tangent, "5", "", false, true), 300.0, 1e-6),
+        ("on up from the walls", kind(&top, Tangent, "5", "", true, false), 200.0, 1e-6),
+        ("square to the top", kind(&top, Normal, "5", "", false, false), 200.0, 1e-6),
+        ("leaned out, mitred", kind(&top, Normal, "5", "45 deg", false, true), 2.0 * (20.0 + 10.0 / 2f64.sqrt()) * 5.0, 1e-6),
+        ("round an L, rounded", kind(&ell, Tangent, "2", "", false, false), 160.0 - 4.0 + 5.0 * PI, 1e-6),
+        ("round an L, mitred", kind(&ell, Tangent, "2", "", false, true), 176.0, 1e-6),
+        ("on up a tube", kind(&rim, Tangent, "3", "", false, false), 30.0 * PI, 1e-4),
+        ("out from a tube", kind(&rim, Normal, "3", "", false, false), 39.0 * PI, 1e-4),
+        ("a funnel on a tube", kind(&rim, Tangent, "3", "30 deg", false, false), 34.5 * PI, 1e-4),
+        ("along an axis", kind(&front, z(), "5", "", false, false), 50.0, 1e-6),
+        ("up a slanted rim", kind(&bevel, z(), "3", "", false, false), 30.0 * PI, 1e-3),
+        ("out from a slanted rim", kind(&bevel, Normal, "3", "", false, false), spiral, 2e-3),
+    ] {
+        h.apply(&mut doc, &Command::EditFeature { id, kind: k }).unwrap();
+        let s = e.recompute(&doc);
+        assert_eq!(s.errors(), 0, "{what}: {:?}", s.status[&id]);
+        assert!((sheet_area(&s, b) - want).abs() < near, "{what}: {} for {want}", sheet_area(&s, b));
+        assert!(s.body(BodyId(id, 1)).is_none() && s.body(b).unwrap().problems.is_empty(), "{what}: {:?}", s.body(b).unwrap().problems);
+        // round the flat tops it faces up, as they do; round the walls, outwards
+        let up = s.body(b).unwrap().mesh.normals.iter().map(|n| n[2]).fold(f32::MAX, f32::min);
+        match what {
+            "round the top, rounded" | "round the top, mitred" | "round an L, rounded" | "round an L, mitred" => assert!(up > 0.99, "{what}: {up}"),
+            "on up a tube" | "a funnel on a tube" | "up a slanted rim" => {
+                let x = if what == "up a slanted rim" { 130.0 } else { 100.0 };
+                let m = &s.body(b).unwrap().mesh;
+                assert!(m.positions.iter().zip(&m.normals).all(|(p, n)| (p[0] - x) * n[0] + p[1] * n[1] > 0.0), "{what}");
+            }
+            _ => {}
+        }
+    }
+    // what cannot be made says why
+    for (k, why) in [
+        (kind(&ell, Tangent, "11", "", false, false), "too long"),
+        (kind(&front, Along(AxisRef::Origin(OriginAxis::X)), "5", "", false, false), "along an edge"),
+        (kind(&rim, Normal, "6", "180 deg", false, false), "past the middle"),
+        (kind(&rim, Tangent, "6", "-90 deg", false, false), "past the middle"),
+        (FeatureKind::Ruled { edges: front.clone(), way: Normal, distance: "5".into(), angle: String::new(), flip: false, mitred: false, join: true }, "solid"),
+    ] {
+        h.apply(&mut doc, &Command::EditFeature { id, kind: k }).unwrap();
+        let st = e.recompute(&doc).status[&id].clone();
+        assert!(st.errors.first().is_some_and(|e| e.contains(why)), "{why}: {st:?}");
+    }
+    // two edges that do not meet are two bodies
+    let ends = [edges_on(&s, cube, |p| (p[2] - 10.0).abs() < 1e-4 && p[1].abs() < 1e-4), edges_on(&s, cube, |p| (p[2] - 10.0).abs() < 1e-4 && (p[1] - 10.0).abs() < 1e-4)].concat();
+    h.apply(&mut doc, &Command::EditFeature { id, kind: kind(&ends, Normal, "5", "", false, false) }).unwrap();
+    let s = e.recompute(&doc);
+    assert!(s.errors() == 0 && (0..2).all(|i| (sheet_area(&s, BodyId(id, i)) - 50.0).abs() < 1e-6), "{:?}", s.status[&id]);
+    // joined to the sheet it stands on, the faces it had keep their names
+    let was = s.body(sheet).unwrap().face_names.clone();
+    let wall = edges_on(&s, sheet, |p| p[1].abs() < 1e-4);
+    assert_eq!(wall.len(), 1);
+    h.apply(&mut doc, &Command::EditFeature { id, kind: FeatureKind::Ruled { edges: wall, way: Normal, distance: "4".into(), angle: String::new(), flip: false, mitred: false, join: true } }).unwrap();
+    let s = e.recompute(&doc);
+    assert_eq!(s.errors(), 0, "{:?}", s.status[&id]);
+    assert!((sheet_area(&s, sheet) - 380.0).abs() < 1e-6 && s.body(b).is_none(), "{}", sheet_area(&s, sheet));
+    let names = &s.body(sheet).unwrap().face_names;
+    assert!(names.len() == 2 && names.contains(&was[0]), "{was:?} {names:?}");
+}

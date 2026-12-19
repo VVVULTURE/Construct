@@ -135,6 +135,17 @@ pub enum Meeting {
     Curvature,
 }
 
+/// Which way a ruled surface leaves the edges it stands on.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum RuledAlong {
+    /// On from the edge's face, outwards.
+    Tangent,
+    /// Square to the edge's face.
+    Normal,
+    /// One way all along.
+    Along(DVec3),
+}
+
 /// One edge of the opening a patch fills.
 #[derive(Debug, Clone, Copy)]
 pub struct FillSide {
@@ -560,6 +571,12 @@ pub trait KernelSession: Send {
     /// the curves and points given.
     fn fill(&mut self, _sides: &[FillSide], _curves: &[(Frame3, Vec<PSeg>)], _points: &[DVec3]) -> KResult<OpOut> {
         Err(KernelError::Unsupported("boundary patch".into()))
+    }
+    /// Strips `distance` wide standing on edges, leaned by `angle` about them, sewn where they
+    /// meet; gaps at open corners are filled round, or the strips run on to a mitre. One body
+    /// for each run of edges.
+    fn ruled(&mut self, _sides: &[FillSide], _way: RuledAlong, _distance: f64, _angle: f64, _mitred: bool) -> KResult<Vec<OpOut>> {
+        Err(KernelError::Unsupported("ruled surfaces".into()))
     }
     /// Faces of a surface body made whole again: their holes filled, their outer edge taken
     /// back to the rectangle round it and `grow` past that, or both. With `only`, just the

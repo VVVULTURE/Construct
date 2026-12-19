@@ -24,6 +24,33 @@ pub struct OgeomSession {
     index: HashMap<SameKey, u32>,
 }
 
+/// How many steps a ruled strip is read in along its edge.
+const STEPS: usize = 96;
+
+/// An edge a ruled strip stands on, read at even steps along it.
+struct Strip {
+    edge: Shape,
+    curve: Curve,
+    range: (f64, f64),
+    at: Vec<DVec3>,
+    /// The way off the edge, of length 1.
+    off: Vec<DVec3>,
+    /// The way the strip faces there.
+    facing: Vec<DVec3>,
+    /// The way the edge's own curve runs.
+    run: Vec<DVec3>,
+}
+
+impl Strip {
+    /// Whether it stands the same way all along.
+    fn steady(&self) -> bool {
+        self.off.iter().all(|d| (*d - self.off[0]).length() < 1e-7)
+    }
+    fn flat(&self) -> bool {
+        matches!(self.curve, Curve::Line(_)) && self.steady()
+    }
+}
+
 impl Default for OgeomSession {
     fn default() -> Self {
         Self::new()
@@ -575,6 +602,127 @@ impl OgeomSession {
         let h = self.intern(face);
         let body = self.intern_body(face)?;
         Ok(Some(OpOut { body, lineage: Lineage { faces: vec![(h, vec![Parent::Role("fill".into())])], ..Default::default() }, warnings: vec![] }))
+    }
+
+    /// The strip itself: flat on a straight edge, swept or turned where it stands the same way
+    /// all along, and otherwise ruled between the edge and a curve through its far points.
+    fn strip_face(&mut self, s: &Strip, far: [DVec3; 2], distance: f64) -> KResult<Shape> {
+        use ogeom::geom::Curve3d as _;
+        let bad = |t: &str| KernelError::Invalid(t.into());
+        let one = |me: &Self, s: &Shape| -> KResult<Shape> { me.faces_of(s)?.into_iter().next().ok_or_else(|| KernelError::Failed("a strip came out empty".into())) };
+        if s.flat() {
+            let x = s.run[0];
+            let fr = Frame3 { origin: s.at[0], x, y: (s.off[0] - x * x.dot(s.off[0])).normalize() };
+            let at = |q: DVec3| DVec2::new((q - fr.origin).dot(fr.x), (q - fr.origin).dot(fr.y));
+            let c = [s.at[0], s.at[STEPS], far[1], far[0]].map(at);
+            if c[2].x - c[3].x < 1e-6 {
+                return Err(bad("the distance is too long for an edge between two inward corners"));
+            }
+            return self.flat_face(&fr, &[0, 1, 2, 3].map(|i| PSeg::Line { a: c[i], b: c[(i + 1) % 4], tag: i as u32 }));
+        }
+        if s.steady() {
+            let made = ogeom::algo::make_prism(&mut self.model, &s.edge, v3(s.off[0] * distance), T).map_err(err)?.shape;
+            return one(self, &made);
+        }
+        if let Curve::Circle(c) = &s.curve {
+            let fr = c.circle().frame();
+            let (o, z) = (g(fr.origin()), gv(fr.z().vector()));
+            let parts = |i: usize| {
+                let out = s.at[i] - o;
+                let out = (out - z * out.dot(z)).normalize();
+                DVec3::new(s.off[i].dot(out), s.off[i].dot(z.cross(out)), s.off[i].dot(z))
+            };
+            if (1..=STEPS).all(|i| (parts(i) - parts(0)).length() < 1e-7) && parts(0).y.abs() < 1e-7 {
+                if c.circle().radius() + parts(0).x * distance < 1e-6 {
+                    return Err(bad("the distance reaches past the middle of a round edge"));
+                }
+                let side = Frame3 { origin: s.at[0], x: s.off[0], y: z.cross(s.off[0]).normalize_or(DVec3::X) };
+                let (line, _) = self.loop_edges(&side, &[PSeg::Line { a: DVec2::ZERO, b: DVec2::new(distance, 0.0), tag: 0 }])?;
+                let made = ogeom::algo::make_revolution(&mut self.model, &line[0], Axis::new(p(o), dir(z)?), s.range.1 - s.range.0, T).map_err(err)?.shape;
+                return one(self, &made);
+            }
+        }
+        // evenly spaced along the edge, so that both sides run together
+        let pts: Vec<Point> = (0..=STEPS).map(|i| p(s.at[i] + s.off[i] * distance)).collect();
+        let c = ogeom::algo::interpolate(&pts, 3, ogeom::algo::Spacing::Uniform, T).map_err(err)?;
+        let range = c.domain();
+        let edge = ogeom::algo::make_edge(&mut self.model, Curve::BSpline(c), range, T).map_err(err)?.shape;
+        let made = ogeom::offset::make_ruled(&mut self.model, &s.edge, &edge, T).map_err(err)?.shape;
+        one(self, &made)
+    }
+
+    /// The face each edge is taken with: the one all of them share, if there is one, else its
+    /// first; or the other one where asked.
+    fn beside(&self, sides: &[FillSide]) -> KResult<Vec<Option<FaceH>>> {
+        let all: Vec<Vec<FaceH>> = sides.iter().map(|s| self.edge_faces(s.body, s.edge)).collect::<KResult<_>>()?;
+        let shared = all.first().and_then(|f| f.iter().find(|h| all.iter().all(|g| g.contains(h)))).copied();
+        Ok(sides.iter().zip(&all).map(|(s, f)| {
+            let first = shared.or(f.first().copied())?;
+            if s.other { f.iter().find(|h| **h != first).copied().or(Some(first)) } else { Some(first) }
+        }).collect())
+    }
+
+    /// A flat face inside a closed run of segments in a frame.
+    fn flat_face(&mut self, fr: &Frame3, segs: &[PSeg]) -> KResult<Shape> {
+        let (edges, _) = self.loop_edges(fr, segs)?;
+        let w = ogeom::algo::make_wire_welded(&mut self.model, &edges, 1e-6, T).map_err(err)?.shape;
+        let plane = ogeom::math::Plane::new(frame(fr)?);
+        let made = ogeom::algo::faces_from_planar_wires(&mut self.model, plane, &[w], T).map_err(err)?;
+        match &made.faces[..] {
+            [f] => Ok(f.clone()),
+            _ => Err(KernelError::Failed("a strip runs through itself".into())),
+        }
+    }
+
+    /// An edge as a ruled strip reads it: the curve, and along it the way off and the way the
+    /// strip is to face.
+    fn strip(&mut self, side: &FillSide, face: Option<FaceH>, way: RuledAlong, angle: f64) -> KResult<Strip> {
+        use ogeom::geom::{Curve3d as _, Surface as _};
+        let bad = |t: &str| KernelError::Invalid(t.into());
+        let face = face.ok_or_else(|| bad("an edge on no face"))?;
+        let (e0, f0) = (self.shape(side.edge)?.clone(), self.shape(face)?.clone());
+        let baked = ogeom::algo::baked_where_placed(&mut self.model, &f0, T).map_err(err)?;
+        let now = |s: &Shape| baked.history.modified(s).first().cloned().unwrap_or_else(|| s.clone());
+        let (edge, face) = (now(&e0), if baked.history.modified(&f0).is_empty() { baked.shape.clone() } else { now(&f0) });
+        let uses: Vec<Shape> = ogeom::topo::explore(&self.model, &face, ogeom::topo::Filter::OfType(ShapeType::Edge)).map_err(err)?.into_iter().filter(|e| e.is_same(&edge)).collect();
+        let [seen] = &uses[..] else {
+            return Err(bad(if uses.is_empty() { "the edge is not on its face" } else { "that is the line where a round face closes on itself, not an edge" }));
+        };
+        use ogeom::topo::Orientation::{Forward, Reversed};
+        let ahead = if seen.orientation() == Reversed { -1.0 } else { 1.0 };
+        let side = if face.orientation() == Reversed { -1.0 } else { 1.0 };
+        let data = self.model.node(&face).and_then(|n| n.data().as_face().cloned()).ok_or_else(|| bad("not a face"))?;
+        let surface = self.model.geometry().surface(data.surface).cloned().ok_or_else(|| bad("the face has no surface"))?;
+        let (curve, range) = ogeom::algo::placed_edge_curve(&self.model, &edge.oriented(Forward), T).map_err(err)?.ok_or_else(|| bad("the edge has no curve"))?;
+        let mut s = Strip { edge: edge.oriented(Forward), curve: curve.clone(), range, at: vec![], off: vec![], facing: vec![], run: vec![] };
+        for i in 0..=STEPS {
+            let u = range.0 + (range.1 - range.0) * i as f64 / STEPS as f64;
+            let q = curve.point_at(u, T).map_err(err)?;
+            let t = gv(curve.tangent_at(u, T).map_err(err)?.vector()) * ahead;
+            let (a, b) = ogeom::algo::project_on_surface(&surface, q, 32, T).map_err(err)?.parameters;
+            let (du, dv) = surface.d1_at(a, b, T).map_err(err)?;
+            let n = gv(du).cross(gv(dv)).normalize_or_zero() * side;
+            if n == DVec3::ZERO {
+                return Err(bad("the edge runs through the tip of its face"));
+            }
+            // the face lies on the left of its edges, so out of it is to the right
+            let out = t.cross(n).normalize_or_zero();
+            let (sin, cos) = angle.sin_cos();
+            let off = match way {
+                RuledAlong::Tangent => out * cos + n * sin,
+                RuledAlong::Normal => n * cos + out * sin,
+                RuledAlong::Along(v) => glam::DQuat::from_axis_angle(t, angle) * v.normalize(),
+            };
+            let facing = off.cross(t);
+            if facing.length() < 1e-6 {
+                return Err(bad("the direction runs along an edge, so no strip can stand on it"));
+            }
+            s.at.push(g(q));
+            s.off.push(off);
+            s.facing.push(facing.normalize());
+            s.run.push(t * ahead);
+        }
+        Ok(s)
     }
 
     /// The face on the same surface as `f` that reaches as far as its outer edge does, and
@@ -1976,11 +2124,11 @@ impl KernelSession for OgeomSession {
         if touching && inside.is_empty() && let Some(out) = self.flat_cap(&sides.iter().map(|s| (s.body, s.edge)).collect::<Vec<_>>())? {
             return Ok(out);
         }
+        let beside = self.beside(sides)?;
         let mut given = Vec::new();
         for s in sides {
             let edge = self.shape(s.edge)?.clone();
-            let faces = self.edge_faces(s.body, s.edge)?;
-            let support = faces.get(usize::from(s.other && faces.len() > 1)).map(|f| self.shape(*f).cloned()).transpose()?;
+            let support = beside[given.len()].map(|f| self.shape(f).cloned()).transpose()?;
             let continuity = match s.how {
                 _ if support.is_none() => Continuity::C0,
                 Meeting::Touch => Continuity::C0,
@@ -2028,6 +2176,110 @@ impl KernelSession for OgeomSession {
         }
         let body = self.intern_body(&shape)?;
         Ok(OpOut { body, lineage, warnings })
+    }
+
+    fn ruled(&mut self, sides: &[FillSide], way: RuledAlong, distance: f64, angle: f64, mitred: bool) -> KResult<Vec<OpOut>> {
+        let bad = |t: &str| KernelError::Invalid(t.into());
+        if sides.is_empty() {
+            return Err(bad("pick the edges for the surface to stand on"));
+        }
+        if !(distance > 0.0 && distance.is_finite()) {
+            return Err(bad("the distance must be positive"));
+        }
+        let beside = self.beside(sides)?;
+        let strips: Vec<Strip> = sides.iter().zip(beside).map(|(s, f)| self.strip(s, f, way, angle)).collect::<KResult<_>>()?;
+        // where each strip's far side starts and ends, moved on or back to a mitre at corners
+        let mut far: Vec<[DVec3; 2]> = strips.iter().map(|s| [0, STEPS].map(|i| s.at[i] + s.off[i] * distance)).collect();
+        let mut wedges = Vec::new();
+        let end = |k: usize| [0, STEPS][k];
+        for i in 0..strips.len() {
+            for a in 0..2 {
+                let p0 = strips[i].at[end(a)];
+                if (strips[i].at[0] - strips[i].at[STEPS]).length() < 1e-6 {
+                    continue;
+                }
+                let mates: Vec<(usize, usize)> = (0..strips.len())
+                    .filter(|j| *j != i && (strips[*j].at[0] - strips[*j].at[STEPS]).length() > 1e-6)
+                    .flat_map(|j| [(j, 0), (j, 1)])
+                    .filter(|(j, b)| (strips[*j].at[end(*b)] - p0).length() < 1e-5)
+                    .collect();
+                let (j, b) = match mates[..] {
+                    [] => continue,
+                    [m] => m,
+                    _ => return Err(bad("more than two of the edges meet at one corner; take them in two goes")),
+                };
+                let (d1, d2) = (strips[i].off[end(a)], strips[j].off[end(b)]);
+                if j < i || (d1 - d2).length() * distance < 1e-5 {
+                    continue;
+                }
+                // away from the corner, along each strip
+                let w = |k: usize, e: usize| strips[k].run[end(e)] * if e == 0 { 1.0 } else { -1.0 };
+                let (w1, w2) = (w(i, a), w(j, b));
+                let into = d2.dot(w1) > 1e-9 || d1.dot(w2) > 1e-9;
+                if into || mitred {
+                    if !(strips[i].flat() && strips[j].flat()) {
+                        return Err(bad(if into { "strips run into each other at a corner with a curved edge; take the edges one at a time" } else { "only corners between straight edges can be mitred; let them be rounded" }));
+                    }
+                    let (q1, q2) = (p0 + d1 * distance, p0 + d2 * distance);
+                    let (c, gap) = (w1.dot(w2), q2 - q1);
+                    let den = 1.0 - c * c;
+                    if den < 1e-12 {
+                        return Err(bad("the strips at a corner never meet, so it cannot be mitred"));
+                    }
+                    let s1 = (gap.dot(w1) - c * gap.dot(w2)) / den;
+                    let s2 = (c * gap.dot(w1) - gap.dot(w2)) / den;
+                    let (m1, m2) = (q1 + w1 * s1, q2 + w2 * s2);
+                    if (m1 - m2).length() > 1e-5 {
+                        return Err(bad("the strips at a corner pass each other by, so it cannot be mitred"));
+                    }
+                    far[i][a] = m1;
+                    far[j][b] = m1;
+                } else {
+                    wedges.push((p0, d1, d2, strips[i].facing[end(a)] + strips[j].facing[end(b)]));
+                }
+            }
+        }
+        let mut faces: Vec<(Shape, String)> = Vec::new();
+        for (k, (s, f)) in strips.iter().zip(&far).enumerate() {
+            let new = self.strip_face(s, *f, distance)?;
+            // it faces as its edge's face does
+            let i = face_info_of(&self.model, &new)?;
+            let near = (0..=STEPS).min_by(|a, b| {
+                let d = |k: usize| (s.at[k] + s.off[k] * (distance / 2.0) - i.point).length();
+                d(*a).total_cmp(&d(*b))
+            }).unwrap_or(0);
+            faces.push((if i.normal.dot(s.facing[near]) < 0.0 { new.reversed() } else { new }, format!("ruled{}", k + 1)));
+        }
+        for (k, (o, d1, d2, up)) in wedges.into_iter().enumerate() {
+            let turn = d1.angle_between(d2);
+            let y = (d2 - d1 * d1.dot(d2)).normalize_or_zero();
+            if y == DVec3::ZERO {
+                return Err(bad("the strips at a corner stand back to back; mitre it or take the edges one at a time"));
+            }
+            let fr = Frame3 { origin: o, x: d1, y };
+            let (a, b) = (DVec2::new(distance, 0.0), DVec2::new(distance * turn.cos(), distance * turn.sin()));
+            let new = self.flat_face(&fr, &[
+                PSeg::Line { a: DVec2::ZERO, b: a, tag: 0 },
+                PSeg::Arc { c: DVec2::ZERO, r: distance, a0: 0.0, a1: turn, tag: 1 },
+                PSeg::Line { a: b, b: DVec2::ZERO, tag: 2 },
+            ])?;
+            let i = face_info_of(&self.model, &new)?;
+            faces.push((if i.normal.dot(up) < 0.0 { new.reversed() } else { new }, format!("corner{}", k + 1)));
+        }
+        let shapes: Vec<Shape> = faces.iter().map(|f| f.0.clone()).collect();
+        let sewn = ogeom::algo::sew_within(&mut self.model, &shapes, 1e-5, T).map_err(err)?;
+        let mut out = Vec::new();
+        for shell in &sewn.shells {
+            let mut lineage = Lineage::default();
+            for f in self.faces_of(shell)? {
+                let of = faces.iter().find(|(o, _)| o.is_same(&f) || sewn.history.modified(o).iter().any(|m| m.is_same(&f)));
+                let h = self.intern(&f);
+                lineage.faces.push((h, of.map(|(_, n)| Parent::Role(n.clone())).into_iter().collect()));
+            }
+            let body = self.intern_body(shell)?;
+            out.push(OpOut { body, lineage, warnings: vec![] });
+        }
+        Ok(out)
     }
 
     fn untrim(&mut self, body: BodyH, faces: &[FaceH], only: &[EdgeH], holes: bool, outside: bool, grow: f64) -> KResult<OpOut> {

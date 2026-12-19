@@ -13,6 +13,7 @@ Every push to `main` publishes a GitHub Release, versioned `<crate version>.<bui
 * Loft (ruled or smooth), Sweep along a chain of sketch lines and arcs, Coil, and modelled metric Thread.
 * Each of these has a toolbar button and an edit dialog, and tests that check exact volumes.
 
+* Ruled, in the Surface workspace: a strip standing on edges, on from their faces, square to them or in one direction, by a distance and an angle, with rounded or mitred corners, and joined to the surface if you like.
 * Boundary Patch runs on from its edges' faces without a crease, or bent as they are, for all edges or each its own way, and passes through the curves and points of sketches.
 * Untrim makes the faces of a surface whole again: all holes, the outside, both, or only the openings you click, and further out if you like.
 * Patterns repeat whole components too: each copy is a component with its own parts, follows every change to the original, and comes or goes with the count. Also in the browser's menu on a component.

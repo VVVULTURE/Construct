@@ -1549,6 +1549,7 @@ impl App {
             "stitch" => self.open_dialog(FeatureKind::Stitch { bodies: self.sel_bodies(), tolerance: "0.01 mm".into() }, Field::Bodies),
             "boundary_patch" => self.open_dialog(FeatureKind::BoundaryPatch { edges: self.sel_edges(), meet: Meeting::Touch, flip: false, own: vec![], through: vec![] }, Field::Edges),
             "extend" => self.open_dialog(FeatureKind::Extend { edges: self.sel_edges(), distance: "10 mm".into(), natural: true }, Field::Edges),
+            "ruled" => self.open_dialog(FeatureKind::Ruled { edges: self.sel_edges_and_outlines(), way: RuledWay::Tangent, distance: "10 mm".into(), angle: "0 deg".into(), flip: false, mitred: false, join: false }, Field::Edges),
             "untrim" => self.open_dialog(FeatureKind::Untrim { faces: self.sel_faces(), what: UntrimLoops::All, edges: vec![], distance: "0 mm".into() }, Field::Faces),
             "trim" => match self.sel_bodies().first().copied() {
                 Some(b) => self.open_dialog(FeatureKind::Trim { body: b, tool: TrimTool::Plane(PlaneRef::Origin(OriginPlane::XY)), flip: false }, Field::PlaneFace),
@@ -1800,7 +1801,7 @@ impl App {
             kind => {
                 let field = match &kind {
                     FeatureKind::Extrude { .. } | FeatureKind::Revolve { .. } => Field::Profiles,
-                    FeatureKind::Fillet { .. } | FeatureKind::Chamfer { .. } | FeatureKind::BoundaryPatch { .. } | FeatureKind::Extend { .. } => Field::Edges,
+                    FeatureKind::Fillet { .. } | FeatureKind::Chamfer { .. } | FeatureKind::BoundaryPatch { .. } | FeatureKind::Ruled { .. } | FeatureKind::Extend { .. } => Field::Edges,
                     FeatureKind::Trim { .. } | FeatureKind::Unstitch { .. } => Field::Body,
                     FeatureKind::Shell { .. } => Field::OpenFaces,
                     FeatureKind::Combine { .. } | FeatureKind::BoundaryFill { .. } => Field::Tools,
@@ -2188,6 +2189,7 @@ impl App {
                 | FeatureKind::Chamfer { edges, .. }
                 | FeatureKind::BoundaryPatch { edges, .. }
                 | FeatureKind::Extend { edges, .. }
+                | FeatureKind::Ruled { edges, .. }
                 | FeatureKind::Untrim { edges, .. },
                 Field::Edges,
             ) => {
@@ -2329,6 +2331,7 @@ impl App {
             }
             (
                 FeatureKind::SilhouetteSplit { along: axis, .. }
+                | FeatureKind::Ruled { way: RuledWay::Along(axis), .. }
                 | FeatureKind::SplitFace { way: CurveWay::Along(axis), .. }
                 | FeatureKind::ConstructionAxis { def: AxisDef::Along(axis) }
                 | FeatureKind::ConstructionPlaneBy { def: PlaneDef::AtAngle { axis, .. } },
@@ -3934,7 +3937,7 @@ impl App {
             .iter()
             .any(|s| matches!(s, Sel::Edge { body: b, name: n, .. } if *b == body && n == name))
             || self.dialog.as_ref().is_some_and(|d| match &d.kind {
-                FeatureKind::Fillet { edges, .. } | FeatureKind::Chamfer { edges, .. } | FeatureKind::BoundaryPatch { edges, .. } | FeatureKind::Extend { edges, .. } | FeatureKind::Untrim { edges, .. } => {
+                FeatureKind::Fillet { edges, .. } | FeatureKind::Chamfer { edges, .. } | FeatureKind::BoundaryPatch { edges, .. } | FeatureKind::Extend { edges, .. } | FeatureKind::Ruled { edges, .. } | FeatureKind::Untrim { edges, .. } => {
                     edges.iter().any(|e| e.body == body && e.name == name)
                 }
                 FeatureKind::EdgeFlange { edge, .. } | FeatureKind::Rip { along: RipAlong::Edge(edge), .. } => edge.body == body && edge.name == name,
@@ -5523,6 +5526,32 @@ impl App {
                     }
                     FeatureKind::ReverseNormal { body } | FeatureKind::Unstitch { body } => {
                         field_btn(ui, Field::Body, format!("Body: {}", body_label(body)), &mut d);
+                    }
+                    FeatureKind::Ruled { edges, way, distance, angle, flip, mitred, join } => {
+                        field_btn(ui, Field::Edges, if edges.is_empty() { "Click the edges to stand on".into() } else { format!("Edges: {}", edges.len()) }, &mut d);
+                        ui.horizontal(|ui| {
+                            ui.label("Leaves them");
+                            for (w, t, tip) in [(RuledWay::Tangent, "Tangent", "On from the edges' faces"), (RuledWay::Normal, "Normal", "Square to the edges' faces"), (RuledWay::Along(AxisRef::Origin(OriginAxis::Z)), "Direction", "One way all along")] {
+                                let on = std::mem::discriminant(way) == std::mem::discriminant(&w);
+                                let r = ui.selectable_label(on, t).on_hover_text(tip);
+                                split_marks.push((format!("ruled-{}", t.to_lowercase()), r.rect));
+                                if r.clicked() && !on {
+                                    *way = w;
+                                    d.field = Field::Edges;
+                                    changed = true;
+                                }
+                            }
+                        });
+                        if let RuledWay::Along(a) = way {
+                            changed |= axis_ui(ui, a, &mut d.field, Field::AxisEdge);
+                        }
+                        changed |= expr_field(ui, "Distance", distance, sc, Dim::LENGTH);
+                        changed |= expr_field(ui, "Angle", angle, sc, Dim::ANGLE);
+                        for (v, t, key, tip) in [(flip, "Other face", "ruled-flip", "At edges of two faces, measured from the other one"), (mitred, "Mitred corners", "ruled-mitred", "Run on to a sharp corner instead of rounding it"), (join, "Join to the surface", "ruled-join", "Add it to the surface whose free edges it stands on")] {
+                            let r = ui.checkbox(v, t).on_hover_text(tip);
+                            split_marks.push((key.into(), r.rect));
+                            changed |= r.changed();
+                        }
                     }
                     FeatureKind::Untrim { faces, what, edges, distance } => {
                         let was = d.field;
@@ -10386,6 +10415,7 @@ fn feature_icon(k: &FeatureKind) -> &'static str {
         FeatureKind::Sketch { .. } => "sketch",
         FeatureKind::Extend { .. } => "extend",
         FeatureKind::Untrim { .. } => "untrim",
+        FeatureKind::Ruled { .. } => "ruled",
         FeatureKind::SplitFace { .. } => "splitface",
         FeatureKind::Align { .. } => "align",
         FeatureKind::ConstructionPlane { .. } | FeatureKind::ConstructionPlaneBy { .. } => "plane",

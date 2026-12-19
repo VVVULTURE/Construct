@@ -481,6 +481,14 @@ pub fn paint(p: &Painter, r: Rect, key: &str) {
             s.dashed((0.52, 0.80), (0.82, 0.80), ORANGE);
             s.line(&[(0.92, 0.30), (0.82, 0.80)], ORANGE);
         }
+        "ruled" => {
+            // a fan of straight lines standing on a bent edge
+            s.fill(&[(0.10, 0.78), (0.46, 0.90), (0.88, 0.72), (0.94, 0.22), (0.50, 0.40), (0.06, 0.26)], BLUE);
+            s.line(&[(0.10, 0.78), (0.46, 0.90), (0.88, 0.72)], ORANGE);
+            for (a, b) in [((0.28, 0.84), (0.28, 0.33)), ((0.46, 0.90), (0.50, 0.40)), ((0.67, 0.81), (0.72, 0.31))] {
+                s.thin(&[a, b], INK);
+            }
+        }
         "untrim" => {
             // a sheet with its hole dashed in again
             s.fill(&[(0.08, 0.82), (0.72, 0.82), (0.92, 0.22), (0.28, 0.22)], BLUE);

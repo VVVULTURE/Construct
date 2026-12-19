@@ -3530,6 +3530,55 @@ impl Engine {
                 }
                 st.bodies.insert(bodies[0], BodyState { h: out.body, names });
             }
+            FeatureKind::Ruled { edges, way, distance, angle, flip, mitred, join } => {
+                let d = Self::len(ev, distance)?;
+                let a = if angle.trim().is_empty() { 0.0 } else { Self::ang(ev, angle)? };
+                if edges.is_empty() {
+                    return Err("pick the edges for the surface to stand on".into());
+                }
+                let way = match way {
+                    RuledWay::Tangent => RuledAlong::Tangent,
+                    RuledWay::Normal => RuledAlong::Normal,
+                    RuledWay::Along(x) => RuledAlong::Along(self.axis(x, st, status)?.1),
+                };
+                let mut sides = Vec::new();
+                for e in edges {
+                    let h = self.edge(st, e, status)?;
+                    let b = st.bodies.get(&e.body).ok_or_else(|| format!("body {} is not available", e.body))?;
+                    sides.push(construct_geom::FillSide { body: b.h, edge: h, how: Meeting::Touch, other: *flip });
+                }
+                let outs = self.kernel.ruled(&sides, way, d, a, *mitred).map_err(ke)?;
+                if *join {
+                    let on = edges[0].body;
+                    let b = st.bodies[&on].clone();
+                    if edges.iter().any(|e| e.body != on) {
+                        return Err("joined, it stands on the edges of one surface".into());
+                    }
+                    if !self.kernel.is_sheet(b.h) {
+                        return Err("it cannot be joined to a solid: leave Join off".into());
+                    }
+                    let mut hs = vec![b.h];
+                    let mut named = vec![b.names.clone()];
+                    for out in &outs {
+                        named.push(self.name(fid, out, vec![])?);
+                        hs.push(out.body);
+                    }
+                    for s in &sides {
+                        if self.kernel.edge_faces(b.h, s.edge).map_err(ke)?.len() != 1 {
+                            return Err("only free edges can have it joined on: this one has a face on either side".into());
+                        }
+                    }
+                    let (out, _) = self.kernel.stitch(&hs, 1e-4).map_err(ke)?;
+                    let names = self.name(fid, &out, named.iter().map(|n| &**n).collect())?;
+                    st.bodies.insert(on, BodyState { h: out.body, names });
+                } else {
+                    for out in outs {
+                        let names = self.name(fid, &out, vec![])?;
+                        let id = Self::new_body_id(st, fid);
+                        st.bodies.insert(id, BodyState { h: out.body, names });
+                    }
+                }
+            }
             FeatureKind::Untrim { faces, what, edges, distance } => {
                 let grow = if distance.trim().is_empty() { 0.0 } else { Self::len(ev, distance)? };
                 if !(grow >= 0.0) {
