@@ -899,6 +899,15 @@ impl App {
     }
 
     /// The tool was chosen before anything it can use: hold it until something is clicked.
+    /// What a click on a face means to a tool that takes a surface: the whole of a surface body,
+    /// or that face of a solid.
+    fn surface_of(&self, f: FaceRef) -> SplitTool {
+        match self.scene.as_ref().and_then(|s| s.body(f.body)) {
+            Some(b) if matches!(b.kind, SceneBodyKind::Sheet { .. }) => SplitTool::Body(f.body),
+            _ => SplitTool::Face(f),
+        }
+    }
+
     fn wait_for(&mut self, tool: &str, what: &str) {
         self.sel.clear();
         self.waiting = Some((tool.to_string(), format!("Click {what}")));
@@ -1255,6 +1264,16 @@ impl App {
                 )
             }
             "presspull" => self.open_dialog(FeatureKind::PressPull { faces: self.sel_faces(), distance: "5 mm".into() }, Field::Faces),
+            "replaceface" => {
+                let mut f = self.sel_faces().into_iter();
+                match f.next() {
+                    Some(face) => {
+                        let with = f.next().map_or(SplitTool::Body(BodyId(FeatureId(0), 0)), |t| self.surface_of(t));
+                        self.open_dialog(FeatureKind::ReplaceFace { face, with }, Field::Tools)
+                    }
+                    None => self.wait_for(t, "the flat face to replace"),
+                }
+            }
             "deleteface" => self.open_dialog(FeatureKind::DeleteFace { faces: self.sel_faces() }, Field::Faces),
             "thread" => match self.sel_faces().into_iter().next() {
                 Some(f) => self.open_dialog(FeatureKind::Thread { face: f, pitch: "1.5 mm".into(), left_handed: false }, Field::Face),
@@ -1576,6 +1595,7 @@ impl App {
                     FeatureKind::ReverseNormal { .. } | FeatureKind::FeaturePattern { .. } | FeatureKind::FeatureMirror { .. } => Field::Body,
                     FeatureKind::Draft { .. } | FeatureKind::PressPull { .. } | FeatureKind::DeleteFace { .. } | FeatureKind::SplitFace { .. } => Field::Faces,
                     FeatureKind::Thread { .. } => Field::Face,
+                    FeatureKind::ReplaceFace { .. } => Field::Tools,
                     FeatureKind::Split { .. } => Field::PlaneFace,
                     FeatureKind::Sweep { .. } | FeatureKind::Coil { .. } => Field::Profiles,
                     FeatureKind::Hole { .. } => Field::Targets,
@@ -1791,6 +1811,7 @@ impl App {
             return;
         }
         let sel = hit.as_ref().and_then(|h| self.hit_to_sel(h));
+        let surface = if let Some(Sel::Face { body, name, hint }) = &sel { Some(self.surface_of(FaceRef { body: *body, name: name.clone(), hint: Some(hint.clone()) })) } else { None };
         let scene = self.scene.as_deref();
         let d = self.dialog.as_mut().unwrap();
         let toggle = |v: &mut Vec<BodyId>, b: BodyId| {
@@ -2097,7 +2118,12 @@ impl App {
                     *face = FaceRef { body, name, hint: Some(hint) };
                 }
             }
-            (FeatureKind::Thread { face, .. } | FeatureKind::Unfold { face, .. } | FeatureKind::Bend { face, .. }, Field::Face) => {
+            (FeatureKind::ReplaceFace { with, .. }, Field::Tools) => {
+                if let Some(t) = surface {
+                    *with = t;
+                }
+            }
+            (FeatureKind::Thread { face, .. } | FeatureKind::Unfold { face, .. } | FeatureKind::Bend { face, .. } | FeatureKind::ReplaceFace { face, .. }, Field::Face) => {
                 if let Some(Sel::Face { body, name, hint }) = sel {
                     *face = FaceRef { body, name, hint: Some(hint) };
                 }
@@ -3467,7 +3493,7 @@ impl App {
             FeatureKind::Draft { faces, .. } | FeatureKind::PressPull { faces, .. } | FeatureKind::DeleteFace { faces } | FeatureKind::SplitFace { faces, .. } => {
                 faces.iter().any(|f| f.body == body && f.name == name)
             }
-            FeatureKind::Thread { face, .. } | FeatureKind::Unfold { face, .. } | FeatureKind::Bend { face, .. } => face.body == body && face.name == name,
+            FeatureKind::Thread { face, .. } | FeatureKind::Unfold { face, .. } | FeatureKind::Bend { face, .. } | FeatureKind::ReplaceFace { face, .. } => face.body == body && face.name == name,
             FeatureKind::Split { body: b, .. } => *b == body,
             FeatureKind::Scale { bodies, .. } | FeatureKind::Stitch { bodies, .. } => bodies.contains(&body),
             FeatureKind::ReverseNormal { body: b } => *b == body,
@@ -4389,6 +4415,16 @@ impl App {
                     FeatureKind::PressPull { faces, distance } => {
                         field_btn(ui, Field::Faces, format!("Faces: {}", faces.len()), &mut d);
                         changed |= expr_field(ui, "Distance", distance, sc, Dim::LENGTH);
+                    }
+                    FeatureKind::ReplaceFace { face, with } => {
+                        field_btn(ui, Field::Face, format!("Face: {}", face.name), &mut d);
+                        let l = match with {
+                            SplitTool::Body(b) if b.0.0 == 0 => "Click the surface it should lie on".into(),
+                            SplitTool::Body(b) => format!("Replace with: {}", body_label(b)),
+                            SplitTool::Face(f) => format!("Replace with: face {} of {}", f.name, body_label(&f.body)),
+                        };
+                        field_btn(ui, Field::Tools, l, &mut d);
+                        ui.label(RichText::new("The sides are extended or cut back to meet it.").small().weak());
                     }
                     FeatureKind::DeleteFace { faces } => {
                         field_btn(ui, Field::Faces, format!("Faces: {}", faces.len()), &mut d);
@@ -9145,6 +9181,7 @@ fn feature_icon(k: &FeatureKind) -> &'static str {
         FeatureKind::Thread { .. } => "thread",
         FeatureKind::PressPull { .. } => "presspull",
         FeatureKind::DeleteFace { .. } => "deleteface",
+        FeatureKind::ReplaceFace { .. } => "replaceface",
         FeatureKind::Split { .. } => "split",
         FeatureKind::Scale { .. } => "scale",
         FeatureKind::Rib { web: true, .. } => "web",

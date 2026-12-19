@@ -1886,6 +1886,67 @@ fn split_body_by_surfaces_solids_and_faces() {
     assert!((v[0] - 2000.0).abs() < 1e-6 && (v[1] - 6000.0).abs() < 1e-6, "{v:?}");
 }
 
+/// The top of a 20 mm cube put on slanted, curved and flat surfaces above and below it.
+#[test]
+fn replace_face_puts_a_face_on_another_surface() {
+    use construct_model::SplitTool;
+    let start = || {
+        let (mut doc, mut h) = (Document::new("replace"), History::new());
+        let b = add(&mut doc, &mut h, bx("20", "20", "20", ["0", "0", "0"]));
+        let top = FaceRef { body: BodyId(b, 0), name: format!("{b}:+z"), hint: None };
+        (doc, h, BodyId(b, 0), top)
+    };
+    let sheet = |doc: &mut Document, h: &mut History, s: Sketch2d| {
+        let sk = sketch_on(doc, h, PlaneRef::Origin(OriginPlane::XZ), s);
+        SplitTool::Body(BodyId(add(doc, h, FeatureKind::SurfaceExtrude { sketch: sk, curves: vec![], distance: "60".into(), symmetric: true }), 0))
+    };
+    // a slope through the cube, then one clear above it: the mean height is its height at x = 10
+    for (z0, z1, want) in [(10.0, 25.0, Some(17.5)), (30.0, 45.0, Some(37.5)), (-9.0, -5.0, None)] {
+        let (mut doc, mut h, body, top) = start();
+        let mut s = Sketch2d::default();
+        let (a, b) = (s.add_point(-5.0, z0), s.add_point(25.0, z1));
+        s.add_line(a, b);
+        let with = sheet(&mut doc, &mut h, s);
+        add(&mut doc, &mut h, FeatureKind::ReplaceFace { face: top, with });
+        let sc = engine().recompute(&doc);
+        match want {
+            Some(m) => {
+                assert_eq!(sc.errors(), 0, "{:?}", sc.status);
+                assert!((volume(&sc, body) - 400.0 * m).abs() < 1e-6, "{}", volume(&sc, body));
+                assert_eq!(sc.body(body).unwrap().face_names.len(), 6);
+            }
+            // under the whole cube there is nothing to keep
+            None => assert!(sc.errors() == 1 && (volume(&sc, body) - 8000.0).abs() < 1e-9),
+        }
+    }
+    // an arch over it: the area under a circle of radius 40 about (10, -10), times the depth
+    let (mut doc, mut h, body, top) = start();
+    let mut s = Sketch2d::default();
+    let a = (20.0f64 / 40.0).acos();
+    s.add_arc([10.0, -10.0], 40.0, a, PI - a);
+    let with = sheet(&mut doc, &mut h, s);
+    add(&mut doc, &mut h, FeatureKind::ReplaceFace { face: top, with });
+    let sc = engine().recompute(&doc);
+    assert_eq!(sc.errors(), 0, "{:?}", sc.status);
+    let under = 10.0 * (1600.0f64 - 100.0).sqrt() + 1600.0 * (10.0f64 / 40.0).asin() - 200.0;
+    assert!((volume(&sc, body) - 20.0 * under).abs() < 1e-6, "{} {}", volume(&sc, body), 20.0 * under);
+
+    // on the level of another body's top, a leaning side goes on leaning up to it
+    let (mut doc, mut h, body, top) = start();
+    add(&mut doc, &mut h, FeatureKind::Draft { faces: vec![FaceRef { body, name: format!("{}:+x", body.0), hint: None }], plane: PlaneRef::Origin(OriginPlane::XY), angle: "10 deg".into(), flip: false });
+    let other = add(&mut doc, &mut h, bx("5", "5", "30", ["50", "50", "0"]));
+    let side = |n: &str| SplitTool::Face(FaceRef { body: BodyId(other, 0), name: format!("{other}:{n}"), hint: None });
+    let r = add(&mut doc, &mut h, FeatureKind::ReplaceFace { face: top.clone(), with: side("+z") });
+    let mut e = engine();
+    let sc = e.recompute(&doc);
+    assert_eq!(sc.errors(), 0, "{:?}", sc.status);
+    let want = 20.0 * (20.0 * 30.0 - 450.0 * 10f64.to_radians().tan());
+    assert!((volume(&sc, body) - want).abs() < 1e-6, "{} {want}", volume(&sc, body));
+    // an upright face is no place for a level one
+    h.apply(&mut doc, &Command::EditFeature { id: r, kind: FeatureKind::ReplaceFace { face: top, with: side("+x") } }).unwrap();
+    assert!(format!("{:?}", e.recompute(&doc).status).contains("square to each other"));
+}
+
 #[test]
 fn blank_sheet_metal_fields_follow_the_rule() {
     use construct_model::sheetmetal::SheetRule;

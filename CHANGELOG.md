@@ -14,6 +14,7 @@ Every push to `main` publishes a GitHub Release, versioned `<crate version>.<bui
 * Each of these has a toolbar button and an edit dialog, and tests that check exact volumes.
 
 * Sheet metal rules: Sheet Metal → Rule sets the thickness, bend radius and K-factor for the design. Fields left blank in Flange, Edge Flange, Bend and Unfold follow it; save your own rules for other designs.
+* Replace Face (Design, MODIFY): put a flat face on another surface or on the level of another face; the sides follow.
 * Split Body cuts with more than planes: pick a surface, another solid, or a face of another body (round faces go on past their ends).
 * Drawings: Chain, Baseline and Ordinate dimensions. Place the first, then click point after point.
 * 3D printing: arrange the bodies, and copies of them, on the bed before slicing, with a plan of the bed.

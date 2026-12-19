@@ -793,6 +793,14 @@ pub enum FeatureKind {
         #[serde(default)]
         remove_tools: bool,
     },
+    /// Puts a flat face of a solid on another surface: its neighbours are extended or cut back
+    /// to meet it.
+    ReplaceFace {
+        face: FaceRef,
+        /// A surface body, or a face of any body. It must reach past the sides of the solid;
+        /// flat and closed round faces go on past their edges.
+        with: SplitTool,
+    },
     /// Splits a body in two; the piece on the normal side of what cuts it keeps the id (cut by
     /// a solid: the piece outside it).
     Split {
@@ -1068,6 +1076,7 @@ impl FeatureKind {
             FeatureKind::Thread { .. } => "Thread",
             FeatureKind::PressPull { .. } => "Press Pull",
             FeatureKind::DeleteFace { .. } => "Delete Face",
+            FeatureKind::ReplaceFace { .. } => "Replace Face",
             FeatureKind::Split { .. } => "Split Body",
             FeatureKind::BoundaryFill { .. } => "Boundary Fill",
             FeatureKind::Scale { .. } => "Scale",
@@ -1211,7 +1220,7 @@ impl FeatureKind {
                 v.extend(point.iter().map(|s| s.as_str()));
                 v.extend(xyz.iter().flatten().map(|s| s.as_str()));
             }
-            FeatureKind::Loft { .. } | FeatureKind::Sweep { .. } | FeatureKind::DeleteFace { .. } | FeatureKind::Split { .. } | FeatureKind::BoundaryFill { .. } => {}
+            FeatureKind::Loft { .. } | FeatureKind::Sweep { .. } | FeatureKind::DeleteFace { .. } | FeatureKind::ReplaceFace { .. } | FeatureKind::Split { .. } | FeatureKind::BoundaryFill { .. } => {}
             FeatureKind::Revolve { angle, .. } => v.push(angle),
             FeatureKind::Fillet { radius, radius_end, .. } => {
                 v.push(radius);
@@ -1456,6 +1465,13 @@ impl FeatureKind {
             }
             FeatureKind::Thread { face, .. } => {
                 d.insert(face.body.0);
+            }
+            FeatureKind::ReplaceFace { face, with } => {
+                d.insert(face.body.0);
+                d.insert(match with {
+                    SplitTool::Body(b) => b.0,
+                    SplitTool::Face(f) => f.body.0,
+                });
             }
             FeatureKind::PressPull { faces, .. } | FeatureKind::DeleteFace { faces } => d.extend(faces.iter().map(|f| f.body.0)),
             FeatureKind::Split { body, plane: p, tool } => {
