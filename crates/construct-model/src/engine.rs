@@ -2619,8 +2619,6 @@ impl Engine {
                 };
                 let fm = self.joint_frame(on_moving, st, ev, status)?;
                 let ft = self.joint_frame(target, st, ev, status)?;
-                let (mut a, mut d) = (opt(angle, true)?, opt(offset, false)?);
-                // limits: a motion past one is held there
                 let bound = |pair: &[String; 2], ang: bool| -> FResult<(f64, f64)> {
                     let lo = if pair[0].trim().is_empty() { f64::NEG_INFINITY } else { opt(&pair[0], ang)? };
                     let hi = if pair[1].trim().is_empty() { f64::INFINITY } else { opt(&pair[1], ang)? };
@@ -2631,6 +2629,20 @@ impl Engine {
                 };
                 let (alo, ahi) = bound(&limits.angle, true)?;
                 let (dlo, dhi) = bound(&limits.offset, false)?;
+                let at_rest = |t: &str, ang: bool, (lo, hi): (f64, f64), what: &str| -> FResult<f64> {
+                    if t.trim().is_empty() {
+                        return Ok(0f64.clamp(lo, hi));
+                    }
+                    let v = opt(t, ang)?;
+                    if v < lo || v > hi {
+                        return Err(format!("the rest {what} is outside the joint's limits"));
+                    }
+                    Ok(v)
+                };
+                let rest = (at_rest(&limits.rest[0], true, (alo, ahi), "angle")?, at_rest(&limits.rest[1], false, (dlo, dhi), "offset")?);
+                let mut a = if angle.trim().is_empty() { rest.0 } else { opt(angle, true)? };
+                let mut d = if offset.trim().is_empty() { rest.1 } else { opt(offset, false)? };
+                // a motion past a limit is held there
                 if a < alo || a > ahi {
                     status.warnings.push(format!("the angle is held at its limit ({:.2}°)", a.clamp(alo, ahi).to_degrees()));
                     a = a.clamp(alo, ahi);
@@ -2655,7 +2667,6 @@ impl Engine {
                     let x = f.x.normalize();
                     DMat4::from_cols(x.extend(0.0), z.cross(x).extend(0.0), z.extend(0.0), f.origin.extend(1.0))
                 };
-                let rest = (0f64.clamp(alo, ahi), 0f64.clamp(dlo, dhi));
                 let mate = if *flip { DMat4::IDENTITY } else { DMat4::from_rotation_x(std::f64::consts::PI) };
                 let pose = |t: f64| {
                     let on = |from: f64, to: f64| from + (to - from) * t;

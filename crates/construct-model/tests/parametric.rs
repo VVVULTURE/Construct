@@ -2745,6 +2745,62 @@ fn joints_stop_where_bodies_touch() {
     assert_eq!(serde_json::from_str::<Document>(&serde_json::to_string(&doc).unwrap()).unwrap(), doc);
 }
 
+/// Motion values left blank put the joint at rest, and contact is looked for from there.
+#[test]
+fn joints_rest_where_they_are_told_to() {
+    let point = || JointOrigin::Point(["0".into(), "0".into(), "0".into()]);
+    let mut doc = Document::new("rest");
+    let mut h = History::new();
+    h.apply(&mut doc, &Command::SetParam { name: "home".into(), expr: "15 mm".into(), comment: String::new() }).unwrap();
+    let cube = BodyId(add(&mut doc, &mut h, bx("10", "10", "10", ["0", "0", "0"])), 0);
+    let shelf = add(&mut doc, &mut h, bx("20", "20", "1", ["-10", "-5", "30"]));
+    let joint = |offset: &str, min: &str, rest: &str, contact: bool| FeatureKind::Joint {
+        moving: cube,
+        on_moving: point(),
+        target: point(),
+        kind: JointKind::Cylindrical,
+        angle: String::new(),
+        offset: offset.into(),
+        slide: Default::default(),
+        tilt: String::new(),
+        flip: true,
+        limits: JointLimits { contact, offset: [min.into(), String::new()], rest: ["90 deg".into(), rest.into()], ..Default::default() },
+    };
+    let j = add(&mut doc, &mut h, joint("", "", "home", false));
+    let mut eng = engine();
+    let mut at = |doc: &Document| {
+        let sc = eng.recompute(doc);
+        let b = solid(&sc, cube);
+        (b.bbox_min, sc.status[&j].clone())
+    };
+    // a quarter turn about z puts the cube on the other side of x = 0, 15 up
+    let (p, st) = at(&doc);
+    assert!(p.distance(glam::DVec3::new(-10.0, 0.0, 15.0)) < 1e-9 && st.warnings.is_empty() && st.errors.is_empty(), "{p} {st:?}");
+    // a value wins over the rest; a renamed parameter is followed; a saved file keeps it
+    let mut set = |doc: &mut Document, k| h.apply(doc, &Command::EditFeature { id: j, kind: k }).unwrap();
+    set(&mut doc, joint("3", "", "home", false));
+    assert!((at(&doc).0.z - 3.0).abs() < 1e-9);
+    set(&mut doc, joint("", "", "home", false));
+    h.apply(&mut doc, &Command::RenameParam { from: "home".into(), to: "park".into() }).unwrap();
+    h.apply(&mut doc, &Command::SetParam { name: "park".into(), expr: "12 mm".into(), comment: String::new() }).unwrap();
+    let doc2: Document = serde_json::from_str(&serde_json::to_string(&doc).unwrap()).unwrap();
+    assert_eq!(doc2, doc);
+    assert!((at(&doc2).0.z - 12.0).abs() < 1e-9);
+    // from 45, above the shelf, down to 0 it stops on top of it; without a rest it is not met
+    let mut set = |doc: &mut Document, k| h.apply(doc, &Command::EditFeature { id: j, kind: k }).unwrap();
+    set(&mut doc, joint("0", "", "45", true));
+    let (p, st) = at(&doc);
+    assert!(p.z >= 31.0 - 1e-6 && p.z < 31.0 + 2e-4 && st.warnings[0].contains("stopped by contact"), "{p} {st:?}");
+    set(&mut doc, joint("0", "", "", true));
+    assert!(at(&doc).0.z.abs() < 1e-9);
+    // blank is the nearest limit; a rest outside the limits is refused
+    set(&mut doc, joint("", "5", "", false));
+    assert!((at(&doc).0.z - 5.0).abs() < 1e-9);
+    set(&mut doc, joint("", "5", "2", false));
+    assert!(at(&doc).1.errors.iter().any(|e| e.contains("rest offset is outside")));
+    let _ = shelf;
+}
+
 #[test]
 fn measuring_is_exact() {
     use construct_model::measure::{Pick, Size};

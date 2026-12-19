@@ -3840,6 +3840,18 @@ fn rule_field(ui: &mut egui::Ui, label: &str, text: &mut String, rule: &str, sce
     .inner
 }
 
+/// A field that may be left blank, with what that means.
+fn blank_field(ui: &mut egui::Ui, label: &str, text: &mut String, scene: Option<&Scene>, dim: construct_params::Dim, blank: &str) -> bool {
+    if !text.trim().is_empty() {
+        return expr_field(ui, label, text, scene, dim);
+    }
+    ui.horizontal(|ui| {
+        ui.label(label);
+        ui.add(egui::TextEdit::singleline(text).desired_width(120.0).hint_text(blank)).changed()
+    })
+    .inner
+}
+
 fn expr_field(
     ui: &mut egui::Ui,
     label: &str,
@@ -4494,27 +4506,50 @@ impl App {
                                 changed |= ui.selectable_value(kind, k, format!("{k:?}")).changed();
                             }
                         });
-                        changed |= expr_field(ui, "Angle", angle, sc, Dim::ANGLE);
-                        changed |= expr_field(ui, "Offset", offset, sc, Dim::LENGTH);
+                        changed |= blank_field(ui, "Angle", angle, sc, Dim::ANGLE, "at rest");
+                        changed |= blank_field(ui, "Offset", offset, sc, Dim::LENGTH, "at rest");
                         if *kind == JointKind::Planar {
-                            changed |= expr_field(ui, "Slide X", &mut slide[0], sc, Dim::LENGTH);
-                            changed |= expr_field(ui, "Slide Y", &mut slide[1], sc, Dim::LENGTH);
+                            changed |= blank_field(ui, "Slide X", &mut slide[0], sc, Dim::LENGTH, "none");
+                            changed |= blank_field(ui, "Slide Y", &mut slide[1], sc, Dim::LENGTH, "none");
                         }
                         if *kind == JointKind::Ball {
-                            changed |= expr_field(ui, "Tilt", tilt, sc, Dim::ANGLE);
+                            changed |= blank_field(ui, "Tilt", tilt, sc, Dim::ANGLE, "none");
                         }
-                        changed |= ui.checkbox(flip, "Flip (align instead of mate)").changed();
-                        changed |= ui.checkbox(&mut limits.contact, "Stop where it touches another body").on_hover_text("Follows the motion from rest to these values and stops at the first contact").changed();
-                        ui.collapsing("Limits (empty = free)", |ui| {
-                            if *kind != JointKind::Slider {
-                                changed |= expr_field(ui, "Angle min", &mut limits.angle[0], sc, Dim::ANGLE);
-                                changed |= expr_field(ui, "Angle max", &mut limits.angle[1], sc, Dim::ANGLE);
+                        let moved = [&*angle, &*offset].iter().any(|t| !t.trim().is_empty());
+                        ui.horizontal(|ui| {
+                            let r = ui.add_enabled(moved, egui::Button::new("Back to rest")).on_hover_text("Clears the angle and offset, which puts the joint at its rest position");
+                            split_marks.push(("joint-rest".into(), r.rect));
+                            if r.clicked() {
+                                angle.clear();
+                                offset.clear();
+                                changed = true;
                             }
-                            if matches!(kind, JointKind::Slider | JointKind::Cylindrical) {
-                                changed |= expr_field(ui, "Offset min", &mut limits.offset[0], sc, Dim::LENGTH);
-                                changed |= expr_field(ui, "Offset max", &mut limits.offset[1], sc, Dim::LENGTH);
+                            let r = ui.add_enabled(moved, egui::Button::new("Rest here")).on_hover_text("Makes this angle and offset the rest position");
+                            split_marks.push(("joint-rest-here".into(), r.rect));
+                            if r.clicked() {
+                                for (v, rest) in [&mut *angle, &mut *offset].into_iter().zip(limits.rest.iter_mut()) {
+                                    if !v.trim().is_empty() {
+                                        *rest = std::mem::take(v);
+                                    }
+                                }
+                                changed = true;
                             }
                         });
+                        changed |= ui.checkbox(flip, "Flip (align instead of mate)").changed();
+                        changed |= ui.checkbox(&mut limits.contact, "Stop where it touches another body").on_hover_text("Follows the motion from rest to these values and stops at the first contact").changed();
+                        let r = ui.collapsing("Rest and limits", |ui| {
+                            changed |= blank_field(ui, "Rest angle", &mut limits.rest[0], sc, Dim::ANGLE, "none");
+                            changed |= blank_field(ui, "Rest offset", &mut limits.rest[1], sc, Dim::LENGTH, "none");
+                            if *kind != JointKind::Slider {
+                                changed |= blank_field(ui, "Angle min", &mut limits.angle[0], sc, Dim::ANGLE, "free");
+                                changed |= blank_field(ui, "Angle max", &mut limits.angle[1], sc, Dim::ANGLE, "free");
+                            }
+                            if matches!(kind, JointKind::Slider | JointKind::Cylindrical) {
+                                changed |= blank_field(ui, "Offset min", &mut limits.offset[0], sc, Dim::LENGTH, "free");
+                                changed |= blank_field(ui, "Offset max", &mut limits.offset[1], sc, Dim::LENGTH, "free");
+                            }
+                        });
+                        split_marks.push(("joint-limits".into(), r.header_response.rect));
                     }
                     FeatureKind::Thicken { faces, thickness, symmetric, op, .. } => {
                         field_btn(ui, Field::Faces, format!("Faces: {}", faces.len()), &mut d);

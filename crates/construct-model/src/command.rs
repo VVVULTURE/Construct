@@ -715,7 +715,7 @@ fn for_each_expr_mut(kind: &mut FeatureKind, f: &mut dyn FnMut(&mut String)) {
         }
         FeatureKind::Thicken { thickness, .. } => f(thickness),
         FeatureKind::Joint { on_moving, target, angle, offset, slide, tilt, limits, .. } => {
-            limits.angle.iter_mut().chain(limits.offset.iter_mut()).filter(|s| !s.trim().is_empty()).for_each(&mut *f);
+            limits.angle.iter_mut().chain(limits.offset.iter_mut()).chain(limits.rest.iter_mut()).filter(|s| !s.trim().is_empty()).for_each(&mut *f);
             for o in [on_moving, target] {
                 if let JointOrigin::Point(p) = o {
                     p.iter_mut().for_each(&mut *f);

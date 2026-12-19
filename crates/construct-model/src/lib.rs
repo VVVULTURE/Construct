@@ -342,15 +342,23 @@ pub struct JointLimits {
     pub angle: [String; 2],
     #[serde(default)]
     pub offset: [String; 2],
-    /// Stop where the moving bodies first touch another solid on the way from rest (no turn
-    /// and no offset, or the nearest limit) to the joint's values.
+    /// Where the joint sits when its motion values are left blank: the angle and the offset.
+    /// Blank ones are nothing, or the nearest limit.
+    #[serde(default, skip_serializing_if = "JointLimits::blank")]
+    pub rest: [String; 2],
+    /// Stop where the moving bodies first touch another solid on the way from rest to the
+    /// joint's values.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub contact: bool,
 }
 
 impl JointLimits {
     pub fn is_empty(&self) -> bool {
-        !self.contact && self.angle.iter().chain(&self.offset).all(|s| s.trim().is_empty())
+        !self.contact && self.angle.iter().chain(&self.offset).chain(&self.rest).all(|s| s.trim().is_empty())
+    }
+
+    fn blank(v: &[String; 2]) -> bool {
+        v.iter().all(|s| s.trim().is_empty())
     }
 }
 
@@ -1192,13 +1200,13 @@ impl FeatureKind {
             FeatureKind::EdgeFlange { length, angle, bend_radius, k_factor, .. } => v.extend(said([length, angle, bend_radius, k_factor])),
             FeatureKind::Thicken { thickness, .. } => v.push(thickness),
             FeatureKind::Joint { on_moving, target, angle, offset, slide, tilt, limits, .. } => {
-                v.extend(limits.angle.iter().chain(&limits.offset).map(|s| s.as_str()).filter(|s| !s.trim().is_empty()));
+                v.extend(limits.angle.iter().chain(&limits.offset).chain(&limits.rest).map(|s| s.as_str()).filter(|s| !s.trim().is_empty()));
                 for o in [on_moving, target] {
                     if let JointOrigin::Point(p) = o {
                         v.extend(p.iter().map(|s| s.as_str()));
                     }
                 }
-                // the motion values are optional: empty means zero
+                // the motion values are optional: empty means at rest
                 v.extend([angle.as_str(), offset.as_str(), slide[0].as_str(), slide[1].as_str(), tilt.as_str()].into_iter().filter(|e| !e.trim().is_empty()));
             }
             FeatureKind::OffsetBody { distance, .. } => v.push(distance),
