@@ -13,6 +13,8 @@ Every push to `main` publishes a GitHub Release, versioned `<crate version>.<bui
 * Loft (ruled or smooth), Sweep along a chain of sketch lines and arcs, Coil, and modelled metric Thread.
 * Each of these has a toolbar button and an edit dialog, and tests that check exact volumes.
 
+* Sheet metal: flanges on every side of a sheet, narrower than the edge if wanted, with relief slots.
+* Fixed: bends and flanges with a negative angle (downward) built their curve the wrong way and damaged the part, with no error.
 * Drawings: tables of your own on the sheet.
 * Drawings: hole tables, with where each hole of a view is and its size, kept up with the model.
 * Components can be placed again: the copies follow the original and are joined on their own (ASSEMBLE > Place Again).

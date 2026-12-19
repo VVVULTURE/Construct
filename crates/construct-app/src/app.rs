@@ -1637,8 +1637,8 @@ impl App {
                 None => self.error("Contour Flange needs a sketch with an open chain of lines."),
             },
             "edge_flange" => match self.sel_edges().into_iter().next() {
-                Some(e) => self.open_dialog(FeatureKind::EdgeFlange { edge: e, length: "10 mm".into(), angle: "90 deg".into(), bend_radius: String::new(), k_factor: String::new() }, Field::AxisEdge),
-                None => self.wait_for(t, "a straight edge of a flat sheet"),
+                Some(e) => self.open_dialog(FeatureKind::EdgeFlange { edge: e, length: "10 mm".into(), angle: "90 deg".into(), bend_radius: String::new(), k_factor: String::new(), insets: Default::default(), relief: Default::default() }, Field::AxisEdge),
+                None => self.wait_for(t, "a straight edge of a sheet"),
             },
             "bend" => match (self.sel_faces().into_iter().next(), self.last_sketch()) {
                 (Some(f), Some(sk)) => {
@@ -5552,12 +5552,28 @@ impl App {
                         field_btn(ui, Field::Face, format!("Fixed face: {}", face.name), &mut d);
                         changed |= rule_field(ui, "K-factor", k_factor, &rule.k_factor, sc, Dim::NONE);
                     }
-                    FeatureKind::EdgeFlange { edge, length, angle, bend_radius, k_factor } => {
+                    FeatureKind::EdgeFlange { edge, length, angle, bend_radius, k_factor, insets, relief } => {
                         field_btn(ui, Field::AxisEdge, format!("Edge: {}", edge.name), &mut d);
                         changed |= expr_field(ui, "Length (past the bend)", length, sc, Dim::LENGTH);
                         changed |= expr_field(ui, "Angle (+ out of the sheet's face)", angle, sc, Dim::ANGLE);
                         changed |= rule_field(ui, "Bend radius (inner)", bend_radius, &rule.bend_radius, sc, Dim::LENGTH);
                         changed |= rule_field(ui, "K-factor", k_factor, &rule.k_factor, sc, Dim::NONE);
+                        let mut part = insets.iter().any(|s| !s.trim().is_empty());
+                        let r = ui.checkbox(&mut part, "Set in from the ends").on_hover_text("leave room for the flanges beside it, or make it narrower than the edge");
+                        split_marks.push(("flange-part".into(), r.rect));
+                        if r.changed() {
+                            *insets = if part { ["5 mm".into(), "5 mm".into()] } else { Default::default() };
+                            if !part {
+                                *relief = Default::default();
+                            }
+                            changed = true;
+                        }
+                        if part {
+                            changed |= expr_field(ui, "From one end", &mut insets[0], sc, Dim::LENGTH);
+                            changed |= expr_field(ui, "From the other end", &mut insets[1], sc, Dim::LENGTH);
+                            changed |= blank_field(ui, "Relief width", &mut relief[0], sc, Dim::LENGTH, "the sheet's thickness");
+                            changed |= blank_field(ui, "Relief depth", &mut relief[1], sc, Dim::LENGTH, "the sheet's thickness");
+                        }
                     }
                     FeatureKind::Bend { face, sketch, line, angle, bend_radius, k_factor, flip } => {
                         field_btn(ui, Field::Face, format!("Sheet face: {}", face.name), &mut d);

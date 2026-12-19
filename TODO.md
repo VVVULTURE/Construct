@@ -82,6 +82,7 @@ FEATURE_STATUS honest; work at low priority (the user may be gaming).
       nesting on several sheets, gyroid lattice, user guide. Crates it has: sketch, fea, slice, mesh.
 - [x] Components in the app, and components inside components (CP-01); repeated occurrences of one component are still to do
 - [x] Boss, snap fit, and lip and groove (PL-02); rest is still to do
+- [x] Flanges on bent sheets, set in, with reliefs (SM-02); downward bends mended
 - [x] Tables of one's own on drawings (DW-05)
 - [x] Hole tables that follow the model (DW-05)
 - [x] Components placed again, following their original (CP-01)

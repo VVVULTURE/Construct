@@ -2388,6 +2388,9 @@ fn bend_a_flat_sheet_and_unfold_it_back() {
     let m = solid(&sc, BodyId(plate, 0));
     let ba = (r + 0.3 * t) * std::f64::consts::FRAC_PI_2;
     assert!((m.bbox_min.z - -(r + (30.0 - ba))).abs() < 1e-6 && (m.bbox_max.y - 35.0).abs() < 1e-6, "{:?}", m.bbox_min);
+    // the flat side, a quarter of a ring, and what is left past it
+    let want = 40.0 * (30.0 * t + std::f64::consts::FRAC_PI_4 * ((r + t) * (r + t) - r * r) + (30.0 - ba) * t);
+    assert!((m.volume - want).abs() < want * 1e-8, "{} vs {want}", m.volume);
     // too short past the line, and a bend line off the sheet, are refused
     let mut long = bend("179 deg", "0.5");
     if let FeatureKind::Bend { bend_radius, .. } = &mut long {
@@ -2615,7 +2618,7 @@ fn edge_flange_on_a_plate_unfolds_to_the_full_length() {
     let on = |p: &[f32; 3], y: f32, z: f32| (p[1] - y).abs() < 1e-5 && (p[2] - z).abs() < 1e-5;
     let k = b.mesh.edges.iter().position(|(_, pts)| pts.iter().all(|p| on(p, 60.0, 2.0))).unwrap();
     let edge = EdgeRef { body: BodyId(plate, 0), name: b.edge_names[k].clone(), hint: None };
-    add(&mut doc, &mut h, FeatureKind::EdgeFlange { edge, length: "15".into(), angle: "90 deg".into(), bend_radius: "2".into(), k_factor: "0.5".into() });
+    add(&mut doc, &mut h, FeatureKind::EdgeFlange { edge, length: "15".into(), angle: "90 deg".into(), bend_radius: "2".into(), k_factor: "0.5".into(), insets: Default::default(), relief: Default::default() });
     let sc = eng.recompute(&doc);
     assert_eq!(sc.errors(), 0, "{:?}", sc.status);
     let m = solid(&sc, BodyId(plate, 0));
@@ -2641,6 +2644,98 @@ fn edge_flange_on_a_plate_unfolds_to_the_full_length() {
     let m = solid(&sc, BodyId(plate, 0));
     let e = m.bbox_max - m.bbox_min;
     assert!((e.y - (60.0 + ba + l)).abs() < 1e-6 && (e.z - t).abs() < 1e-6, "{e:?}");
+}
+
+#[test]
+fn flanges_on_every_side_of_a_sheet() {
+    let (t, r, k) = (2.0, 2.0, 0.5);
+    let mut doc = Document::new("tray");
+    let mut h = History::new();
+    let plate = add(&mut doc, &mut h, bx("40", "60", "2", ["0", "0", "0"]));
+    let body = BodyId(plate, 0);
+    let mut eng = engine();
+    let two = |a: &str, b: &str| [a.to_string(), b.to_string()];
+    let flange = |side: &str, length: &str, angle: &str, insets: [String; 2], relief: [String; 2]| {
+        let edge = EdgeRef { body, name: format!("{plate}:+z&{plate}:{side}"), hint: None };
+        FeatureKind::EdgeFlange { edge, length: length.into(), angle: angle.into(), bend_radius: "2".into(), k_factor: "0.5".into(), insets, relief }
+    };
+    // the edge of either order of its two faces
+    let put = |doc: &mut Document, h: &mut History, eng: &mut Engine, side: &str, length: &str, angle: &str, i: [String; 2], w: [String; 2]| {
+        let names = eng.recompute(doc).body(body).unwrap().edge_names.clone();
+        let mut kind = flange(side, length, angle, i, w);
+        let FeatureKind::EdgeFlange { edge, .. } = &mut kind else { unreachable!() };
+        let (a, b) = (format!("{plate}:+z"), format!("{plate}:{side}"));
+        edge.name = names.iter().find(|n| **n == format!("{a}&{b}") || **n == format!("{b}&{a}")).unwrap_or_else(|| panic!("{side}: {names:?}")).clone();
+        add(doc, h, kind)
+    };
+    let quarter = std::f64::consts::FRAC_PI_4 * ((r + t) * (r + t) - r * r);
+    // all the way along one end, then both sides, held back from it, and the other end down
+    put(&mut doc, &mut h, &mut eng, "+y", "15", "90 deg", two("", ""), two("", ""));
+    let mut want = 40.0 * 60.0 * t + 40.0 * (quarter + 15.0 * t);
+    let check = |doc: &Document, eng: &mut Engine, want: f64| {
+        let sc = eng.recompute(doc);
+        assert_eq!(sc.errors(), 0, "{:?}", sc.status);
+        let m = solid(&sc, body);
+        assert!((m.volume - want).abs() < want * 1e-8, "{} vs {want}", m.volume);
+        let names = &sc.body(body).unwrap().face_names;
+        assert_eq!(names.iter().collect::<std::collections::BTreeSet<_>>().len(), names.len(), "{names:?}");
+        (m.bbox_min, m.bbox_max)
+    };
+    check(&doc, &mut eng, want);
+    // +x: 5 from one end and 10 from the other, slots 3 wide and 4 deep beside it
+    put(&mut doc, &mut h, &mut eng, "+x", "12", "90 deg", two("5", "10"), two("3", "4"));
+    want += 45.0 * (quarter + 12.0 * t) - 2.0 * 3.0 * 4.0 * t;
+    let (_, hi) = check(&doc, &mut eng, want);
+    assert!((hi.x - (40.0 + r + t)).abs() < 1e-6, "{hi:?}");
+    // -x: 1 from each end, the slot asked for is wider, so it takes the corner; as deep as the sheet is thick
+    put(&mut doc, &mut h, &mut eng, "-x", "12", "90 deg", two("1", "1"), two("", ""));
+    want += 58.0 * (quarter + 12.0 * t) - 2.0 * 1.0 * t * t;
+    check(&doc, &mut eng, want);
+    // -y: downward at 45 degrees, no slots
+    put(&mut doc, &mut h, &mut eng, "-y", "10", "-45 deg", two("5", "5"), two("0", "0"));
+    // (the corner slots of the side before took 2 off that edge)
+    want += 28.0 * (quarter / 2.0 + 10.0 * t);
+    let (lo, _) = check(&doc, &mut eng, want);
+    let drop = (r + t) * (1.0 - 0.5f64.sqrt()) + 10.0 * 0.5f64.sqrt();
+    assert!((lo.z + drop).abs() < 1e-6 + t, "{lo:?} {drop}");
+    // laid flat again it is each side longer by its bend and flange
+    let sc = eng.recompute(&doc);
+    let bottom = sc.body(body).unwrap().face_names.iter().find(|n| **n == format!("{plate}:-z")).unwrap().clone();
+    add(&mut doc, &mut h, FeatureKind::Unfold { face: FaceRef { body, name: bottom, hint: None }, k_factor: "0.5".into() });
+    let sc = eng.recompute(&doc);
+    assert_eq!(sc.errors(), 0, "{:?}", sc.status);
+    let m = solid(&sc, body);
+    let (e, ba) = (m.bbox_max - m.bbox_min, (r + k * t) * std::f64::consts::FRAC_PI_2);
+    assert!((e - glam::DVec3::new(40.0 + 2.0 * (ba + 12.0), 60.0 + ba + 15.0 + ba / 2.0 + 10.0, t)).length() < 1e-6, "{e:?}");
+    // what cannot be made is refused, and the sheet stays as it was
+    for (i, w, why) in [(two("30", "30"), two("", ""), "nothing is left"), (two("-1", ""), two("", ""), "negative")] {
+        let mut bad = Document::new("bad");
+        let mut h = History::new();
+        add(&mut bad, &mut h, bx("40", "60", "2", ["0", "0", "0"]));
+        let id = put(&mut bad, &mut h, &mut eng, "+x", "12", "90 deg", i, w);
+        let sc = eng.recompute(&bad);
+        assert!(sc.status[&id].errors.iter().any(|e| e.contains(why)), "{why}: {:?}", sc.status[&id]);
+    }
+    // two whole ones meet at the corner of the sheet, and unfold; leaning in they collide
+    for (angle, meets) in [("90 deg", true), ("135 deg", false)] {
+        let mut doc = Document::new("corner");
+        let mut h = History::new();
+        add(&mut doc, &mut h, bx("40", "60", "2", ["0", "0", "0"]));
+        put(&mut doc, &mut h, &mut eng, "+y", "15", angle, two("", ""), two("", ""));
+        let id = put(&mut doc, &mut h, &mut eng, "+x", "12", angle, two("", ""), two("", ""));
+        if !meets {
+            let sc = eng.recompute(&doc);
+            assert!(sc.status[&id].errors.iter().any(|e| e.contains("runs into")), "{:?}", sc.status[&id]);
+            continue;
+        }
+        check(&doc, &mut eng, 4800.0 + 40.0 * (quarter + 30.0) + 60.0 * (quarter + 24.0));
+        add(&mut doc, &mut h, FeatureKind::Unfold { face: FaceRef { body, name: format!("{plate}:-z"), hint: None }, k_factor: "0.5".into() });
+        let sc = eng.recompute(&doc);
+        assert_eq!(sc.errors(), 0, "{:?}", sc.status);
+        let m = solid(&sc, body);
+        let want = 4800.0 + 40.0 * t * (ba + 15.0) + 60.0 * t * (ba + 12.0);
+        assert!((m.volume - want).abs() < want * 1e-8, "{} vs {want}", m.volume);
+    }
 }
 
 #[test]

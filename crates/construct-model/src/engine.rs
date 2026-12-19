@@ -1040,7 +1040,8 @@ impl Engine {
             ],
             holes: vec![],
         };
-        let bend = self.kernel.revolve(&sec, &[region], DVec3::new(0.0, 0.0, cz), DVec3::X, th).map_err(ke)?;
+        // the kernel turns one way only: downward is about the axis the other way round
+        let bend = self.kernel.revolve(&sec, &[region], DVec3::new(0.0, 0.0, cz), DVec3::X * th.signum(), th.abs()).map_err(ke)?;
         let joined = self.kernel.boolean(near, bend.body, BoolOp::Union).map_err(ke)?;
         let joined = self.kernel.boolean(joined.body, far_moved.body, BoolOp::Union).map_err(ke)?;
         // one face per side of the sheet again (the unions leave the sides in pieces)
@@ -1146,6 +1147,14 @@ impl Engine {
         naming::name_result(self.kernel.as_ref(), out.body, &out.lineage, &ctx)
             .map(Arc::new)
             .map_err(ke)
+    }
+
+    /// A body with a new piece put on or taken off, the faces of both keeping their names.
+    fn joined(&mut self, fid: FeatureId, b: BodyState, piece: OpOut, op: BoolOp) -> FResult<BodyState> {
+        let names = self.name(fid, &piece, vec![])?;
+        let out = self.kernel.boolean(b.h, piece.body, op).map_err(ke)?;
+        let names = self.name(fid, &out, vec![&b.names, &names])?;
+        Ok(BodyState { h: out.body, names })
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -2960,7 +2969,7 @@ impl Engine {
                 let names = self.name(fid, &out, vec![])?;
                 st.bodies.insert(face.body, BodyState { h: out.body, names });
             }
-            FeatureKind::EdgeFlange { edge, length, angle, bend_radius, k_factor } => {
+            FeatureKind::EdgeFlange { edge, length, angle, bend_radius, k_factor, insets, relief } => {
                 let th = Self::ang(ev, angle)?;
                 let (l, r, k) = (Self::len(ev, length)?, Self::len(ev, bend_radius)?, Self::num(ev, k_factor)?);
                 if th == 0.0 || th.abs() >= std::f64::consts::PI {
@@ -3012,16 +3021,57 @@ impl Engine {
                 if !t.is_finite() {
                     return Err("no back face found: the body is not a flat sheet at this edge".into());
                 }
-                let ba = (r + k * t) * th.abs();
-                // extend the sheet past the edge by the bend allowance and the flange, then bend it
-                let tab = self
-                    .kernel
-                    .primitive(&Primitive::Box { dx: ei.length, dy: ba + l, dz: t }, &Frame3 { origin: pa - n * t, x: u, y: n.cross(u) })
-                    .map_err(ke)?;
-                let grown = self.kernel.boolean(b.h, tab.body, BoolOp::Union).map_err(ke)?;
-                let grown = self.kernel.unify(grown.body).map_err(ke)?;
-                let out = self.bend_sheet(grown.body, n, pa, pb, th, r, k)?;
-                let names = self.name(fid, &out, vec![])?;
+                let or = |s: &String, blank: f64| if s.trim().is_empty() { Ok(blank) } else { Self::len(ev, s) };
+                let [a0, a1] = [or(&insets[0], 0.0)?, or(&insets[1], 0.0)?];
+                let [slot, deep] = [or(&relief[0], t)?, or(&relief[1], t)?];
+                if a0 < 0.0 || a1 < 0.0 || slot < 0.0 || deep < 0.0 {
+                    return Err("the distances from the ends and the relief must not be negative".into());
+                }
+                let wide = (pb - pa).length() - a0 - a1;
+                if wide <= 1e-6 {
+                    return Err(format!("nothing is left of the flange: the edge is {:.3} mm long", (pb - pa).length()));
+                }
+                let into = -n.cross(u);
+                let low = pa - n * t;
+                let mut b = b;
+                // the slots beside it, no wider than what it is set in by
+                for (gap, at) in [(a0, (a0 - slot).max(0.0)), (a1, a0 + wide)] {
+                    let w = slot.min(gap);
+                    if w > 1e-9 && deep > 1e-9 {
+                        let cut = self.kernel.primitive(&Primitive::Box { dx: deep, dy: w, dz: t }, &Frame3 { origin: low + u * at, x: into, y: u }).map_err(ke)?;
+                        b = self.joined(fid, b, cut, BoolOp::Subtract)?;
+                    }
+                }
+                let volume = |k: &dyn KernelSession, h: BodyH| k.mass(h).map(|m| m.volume).map_err(ke);
+                let mut want = volume(self.kernel.as_ref(), b.h)?;
+                // the bend turns the sheet's end about an axis r off the side it goes to; the
+                // flat part starts where the bend ends
+                let c = pa + n * if th > 0.0 { r } else { -t - r };
+                let turn = glam::DQuat::from_axis_angle(u, th);
+                let end = PRegion {
+                    outer: vec![
+                        PSeg::Line { a: DVec2::new(0.0, -t), b: DVec2::new(wide, -t), tag: 1 },
+                        PSeg::Line { a: DVec2::new(wide, -t), b: DVec2::new(wide, 0.0), tag: 2 },
+                        PSeg::Line { a: DVec2::new(wide, 0.0), b: DVec2::new(0.0, 0.0), tag: 3 },
+                        PSeg::Line { a: DVec2::new(0.0, 0.0), b: DVec2::new(0.0, -t), tag: 4 },
+                    ],
+                    holes: vec![],
+                };
+                let bend = self.kernel.revolve(&Frame3 { origin: pa + u * a0, x: u, y: n }, &[end], c, u * th.signum(), th.abs()).map_err(ke)?;
+                let flat = self.kernel.primitive(&Primitive::Box { dx: wide, dy: l, dz: t }, &Frame3 { origin: c + turn * (low + u * a0 - c), x: u, y: turn * -into }).map_err(ke)?;
+                for part in [bend, flat] {
+                    want += volume(self.kernel.as_ref(), part.body)?;
+                    b = self.joined(fid, b, part, BoolOp::Union)?;
+                }
+                // one face per side of the sheet again
+                let out = self.kernel.unify(b.h).map_err(ke)?;
+                let names = self.name(fid, &out, vec![&b.names])?;
+                if volume(self.kernel.as_ref(), out.body)? < want * (1.0 - 1e-6) {
+                    return Err("the flange runs into the rest of the sheet: make it shorter or set it in from the end".into());
+                }
+                if self.kernel.check(out.body).is_ok_and(|p| !p.is_empty()) {
+                    return Err("the flange does not join the sheet cleanly: change its size or set it in from the ends".into());
+                }
                 st.bodies.insert(edge.body, BodyState { h: out.body, names });
             }
             FeatureKind::Bend { face, sketch, line, angle, bend_radius, k_factor, flip } => {

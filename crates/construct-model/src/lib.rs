@@ -601,6 +601,10 @@ pub enum WallSide {
     Centre,
 }
 
+fn unsaid(v: &[String; 2]) -> bool {
+    v.iter().all(|s| s.trim().is_empty())
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum HoleKind {
     Simple,
@@ -1323,13 +1327,20 @@ pub enum FeatureKind {
     },
     /// Sheet metal: a flange of `length` (flat, past the bend) along a straight edge of a flat
     /// sheet, bent by `angle` (positive: out of the larger face at the edge) with inner radius
-    /// `bend_radius`.
+    /// `bend_radius`. The sheet may have flanges already.
     EdgeFlange {
         edge: EdgeRef,
         length: String,
         angle: String,
         bend_radius: String,
         k_factor: String,
+        /// How far it is set in from the edge's two ends; empty: not at all.
+        #[serde(default, skip_serializing_if = "unsaid")]
+        insets: [String; 2],
+        /// Width and depth of the slot cut in the sheet beside an end that is set in, so the
+        /// bend does not tear it; empty: the sheet's thickness, 0: no slot.
+        #[serde(default, skip_serializing_if = "unsaid")]
+        relief: [String; 2],
     },
     /// Turns a closed mesh body into a solid: a flat face per triangle, faces on one plane
     /// merged when `merge_planar` (so a mesh of a machined part gets its flat faces back).
@@ -1545,7 +1556,7 @@ impl FeatureKind {
             FeatureKind::ContourFlange { thickness, bend_radius, width, .. } => v.extend(said([thickness, bend_radius, width])),
             FeatureKind::Unfold { k_factor, .. } => v.extend(said([k_factor])),
             FeatureKind::Bend { angle, bend_radius, k_factor, .. } => v.extend(said([angle, bend_radius, k_factor])),
-            FeatureKind::EdgeFlange { length, angle, bend_radius, k_factor, .. } => v.extend(said([length, angle, bend_radius, k_factor])),
+            FeatureKind::EdgeFlange { length, angle, bend_radius, k_factor, insets: [a, b], relief: [w, d], .. } => v.extend(said([length, angle, bend_radius, k_factor, a, b, w, d])),
             FeatureKind::Thicken { thickness, .. } => v.push(thickness),
             FeatureKind::Joint { on_moving, target, angle, offset, slide, tilt, limits, link, .. } => {
                 v.extend(link.iter().flat_map(|l| [l.moves.as_str(), l.by.as_str()]));
