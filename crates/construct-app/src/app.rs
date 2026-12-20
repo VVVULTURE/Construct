@@ -1825,8 +1825,8 @@ impl App {
                 Some(sk) => self.open_dialog(FeatureKind::ContourFlange { sketch: sk, curves: vec![], thickness: String::new(), bend_radius: String::new(), width: "20 mm".into(), flip: false, op: BodyOp::NewBody, targets: vec![] }, Field::None),
                 None => self.error("Contour Flange needs a sketch with an open chain of lines."),
             },
-            "edge_flange" => match self.sel_edges().into_iter().next() {
-                Some(e) => self.open_dialog(FeatureKind::EdgeFlange { edge: e, length: "10 mm".into(), angle: "90 deg".into(), bend_radius: String::new(), k_factor: String::new(), insets: Default::default(), relief: Default::default() }, Field::AxisEdge),
+            "edge_flange" => match self.sel_edges().split_first() {
+                Some((e, also)) => self.open_dialog(FeatureKind::EdgeFlange { edge: e.clone(), also: also.to_vec(), length: "10 mm".into(), angle: "90 deg".into(), bend_radius: String::new(), k_factor: String::new(), insets: Default::default(), relief: Default::default() }, Field::AxisEdge),
                 None => self.wait_for(t, "a straight edge of a sheet"),
             },
             "to_sheet" => match self.sel_faces().into_iter().next() {
@@ -2313,6 +2313,11 @@ impl App {
     }
 
     fn dialog_pick(&mut self, hit: Option<Hit>, px: DVec2) {
+        if let Some(s) = hit.as_ref().and_then(|h| self.hit_to_sel(h))
+            && self.flanged_again(&s)
+        {
+            return;
+        }
         let Some(d) = &self.dialog else { return };
         let field = d.field;
         if field != Field::None && hit.as_ref().and_then(|h| self.hit_to_sel(h)).is_some_and(|s| self.own_result(&s)) {
@@ -2331,8 +2336,35 @@ impl App {
 
     /// Is it part of a body the open dialog's feature itself makes (its preview)?
     fn own_result(&self, s: &Sel) -> bool {
-        let own = self.dialog.as_ref().map(|d| d.edit.unwrap_or(FeatureId(self.doc.next_feature)));
-        matches!(s, Sel::Face { body, .. } | Sel::Edge { body, .. } | Sel::Body(body) if Some(body.0) == own)
+        let Some(d) = &self.dialog else { return false };
+        let own = d.edit.unwrap_or(FeatureId(self.doc.next_feature));
+        // where a body is asked for, a new face on it still means the body
+        let whole = matches!(d.field, Field::Body | Field::Bodies | Field::Targets | Field::Tools);
+        let made = |name: &str| !whole && name.split('&').any(|n| n.starts_with(&format!("{own}:")));
+        match s {
+            Sel::Face { body, name, .. } | Sel::Edge { body, name, .. } => body.0 == own || made(name),
+            Sel::Body(body) => body.0 == own,
+            _ => false,
+        }
+    }
+
+    /// A chosen flange edge clicked again is the line where the flange now starts.
+    fn flanged_again(&mut self, s: &Sel) -> bool {
+        let Sel::Edge { body, hint, .. } = s else { return false };
+        if !self.own_result(s) {
+            return false;
+        }
+        let Some(Dialog { kind: FeatureKind::EdgeFlange { edge, also, .. }, field: Field::AxisEdge, .. }) = &mut self.dialog else { return false };
+        let on = |e: &EdgeRef| e.body == *body && e.hint.is_some_and(|h| h.dir.cross(hint.dir).length() < 1e-4 && (h.point - hint.point).cross(hint.dir).length() < 1e-3);
+        if let Some(i) = also.iter().position(on) {
+            also.remove(i);
+        } else if on(edge) && !also.is_empty() {
+            *edge = also.remove(0);
+        } else {
+            return false;
+        }
+        self.want += 1;
+        true
     }
 
     /// A body clicked in the browser while a dialog is open: it goes to the dialog, as one
@@ -2394,6 +2426,7 @@ impl App {
             }
         }
         let outlines = matches!(d.kind, FeatureKind::Fillet { .. } | FeatureKind::Chamfer { .. });
+        let own = format!("{}:", d.edit.unwrap_or(FeatureId(self.doc.next_feature)));
         match (&mut d.kind, field) {
             (
                 FeatureKind::Sweep {
@@ -2484,9 +2517,19 @@ impl App {
                 }
                 _ => {}
             },
-            (FeatureKind::EdgeFlange { edge, .. }, Field::AxisEdge) => {
+            (FeatureKind::EdgeFlange { edge, also, .. }, Field::AxisEdge) => {
                 if let Some(Sel::Edge { body, name, hint }) = sel {
-                    *edge = EdgeRef { body, name, hint: Some(hint) };
+                    let same = |e: &EdgeRef| e.body == body && e.name == name;
+                    if same(edge) {
+                        // the last one stays
+                        if !also.is_empty() {
+                            *edge = also.remove(0);
+                        }
+                    } else if let Some(i) = also.iter().position(same) {
+                        also.remove(i);
+                    } else {
+                        also.push(EdgeRef { body, name, hint: Some(hint) });
+                    }
                 }
             }
             (
@@ -2503,7 +2546,9 @@ impl App {
                     && let Some(Sel::Face { body, name, .. }) = &sel
                     && let Some(sc) = scene
                 {
-                    let all = face_outline(sc, *body, name);
+                    // not the edges its own preview made
+                    let mut all = face_outline(sc, *body, name);
+                    all.retain(|e| !e.name.split('&').any(|n| n.starts_with(&own)));
                     let has = |v: &[EdgeRef], e: &EdgeRef| v.iter().any(|x| x.body == e.body && x.name == e.name);
                     if all.iter().all(|e| has(edges, e)) {
                         edges.retain(|e| !has(&all, e));
@@ -4276,7 +4321,8 @@ impl App {
                 FeatureKind::Fillet { edges, .. } | FeatureKind::Chamfer { edges, .. } | FeatureKind::BoundaryPatch { edges, .. } | FeatureKind::Extend { edges, .. } | FeatureKind::Ruled { edges, .. } | FeatureKind::Untrim { edges, .. } => {
                     edges.iter().any(|e| e.body == body && e.name == name)
                 }
-                FeatureKind::EdgeFlange { edge, .. } | FeatureKind::Rip { along: RipAlong::Edge(edge), .. } => edge.body == body && edge.name == name,
+                FeatureKind::EdgeFlange { edge, also, .. } => also.iter().chain([edge]).any(|e| e.body == body && e.name == name),
+                FeatureKind::Rip { along: RipAlong::Edge(edge), .. } => edge.body == body && edge.name == name,
                 FeatureKind::JoinByBend { a, b, .. } | FeatureKind::CornerClosure { a, b, .. } => [a, b].into_iter().any(|e| e.body == body && e.name == name),
                 FeatureKind::Rip { along: RipAlong::Points { from, to }, .. } => [from, to].into_iter().any(|p| p.edge.body == body && p.edge.name == name),
                 FeatureKind::Align { from, to, .. } => [from, to].into_iter().any(|o| matches!(o, AlignOn::Edge { edge, .. } if edge.body == body && edge.name == name)),
@@ -6568,8 +6614,8 @@ impl App {
                         field_btn(ui, Field::Face, format!("Fixed face: {}", face.name), &mut d);
                         changed |= rule_field(ui, "K-factor", k_factor, &rule.k_factor, sc, Dim::NONE);
                     }
-                    FeatureKind::EdgeFlange { edge, length, angle, bend_radius, k_factor, insets, relief } => {
-                        field_btn(ui, Field::AxisEdge, format!("Edge: {}", edge.name), &mut d);
+                    FeatureKind::EdgeFlange { edge, also, length, angle, bend_radius, k_factor, insets, relief } => {
+                        field_btn(ui, Field::AxisEdge, if also.is_empty() { format!("Edge: {}", edge.name) } else { format!("Edges: {}", also.len() + 1) }, &mut d);
                         changed |= expr_field(ui, "Length (past the bend)", length, sc, Dim::LENGTH);
                         changed |= expr_field(ui, "Angle (+ out of the sheet's face)", angle, sc, Dim::ANGLE);
                         changed |= rule_field(ui, "Bend radius (inner)", bend_radius, &rule.bend_radius, sc, Dim::LENGTH);

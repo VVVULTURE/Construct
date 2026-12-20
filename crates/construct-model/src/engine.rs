@@ -1457,6 +1457,107 @@ impl Engine {
             .map_err(ke)
     }
 
+    /// A flange on one edge of a sheet: the angle, the length past the bend and the bend's inner
+    /// radius; how far it is set in from the ends; the slots' width and depth, if said.
+    #[allow(clippy::too_many_arguments)]
+    fn edge_flange(&mut self, st: &mut State, fid: FeatureId, edge: &EdgeRef, [th, l, r]: [f64; 3], insets: [f64; 2], relief: [Option<f64>; 2], status: &mut FeatureStatus) -> FResult<()> {
+        let eh = self.edge(st, edge, status)?;
+        let b = st.bodies.get(&edge.body).ok_or_else(|| format!("body {} is not available", edge.body))?.clone();
+        let ei = self.kernel.edge_info(eh).map_err(ke)?;
+        if ei.kind != construct_geom::CurveKind::Line {
+            return Err("an edge flange goes on a straight edge".into());
+        }
+        let faces = self.kernel.edge_faces(b.h, eh).map_err(ke)?;
+        let mut infos = Vec::new();
+        for f in &faces {
+            let fi = self.kernel.face_info(*f).map_err(ke)?;
+            if fi.kind != construct_geom::SurfaceKind::Plane {
+                return Err("the edge must be between two flat faces of a sheet".into());
+            }
+            infos.push(fi);
+        }
+        if infos.len() != 2 {
+            return Err("the edge must be between two faces".into());
+        }
+        // the sheet's face is the larger; the other is the sheet's end
+        infos.sort_by(|a, b| b.area.total_cmp(&a.area));
+        let (n, m) = (infos[0].normal.normalize(), infos[1].normal.normalize());
+        if n.dot(m).abs() > 1e-9 {
+            return Err("the edge's faces must be square to each other".into());
+        }
+        let (mut pa, mut pb) = (ei.start, ei.end);
+        if n.cross(pb - pa).dot(m) < 0.0 {
+            std::mem::swap(&mut pa, &mut pb);
+        }
+        let u = (pb - pa).normalize();
+        // the thickness: the nearest flat face behind the sheet's face
+        let mut t = f64::INFINITY;
+        for f in self.kernel.faces(b.h).map_err(ke)? {
+            let fi = self.kernel.face_info(f).map_err(ke)?;
+            if fi.kind == construct_geom::SurfaceKind::Plane && fi.normal.normalize().dot(n) < -1.0 + 1e-9 {
+                let d = -(fi.point - pa).dot(n);
+                if d > 1e-9 {
+                    t = t.min(d);
+                }
+            }
+        }
+        if !t.is_finite() {
+            return Err("no back face found: the body is not a flat sheet at this edge".into());
+        }
+        let [a0, a1] = insets;
+        let [slot, deep] = relief.map(|x| x.unwrap_or(t));
+        if a0 < 0.0 || a1 < 0.0 || slot < 0.0 || deep < 0.0 {
+            return Err("the distances from the ends and the relief must not be negative".into());
+        }
+        let wide = (pb - pa).length() - a0 - a1;
+        if wide <= 1e-6 {
+            return Err(format!("nothing is left of the flange: the edge is {:.3} mm long", (pb - pa).length()));
+        }
+        let into = -n.cross(u);
+        let low = pa - n * t;
+        let mut b = b;
+        // the slots beside it, no wider than what it is set in by
+        for (gap, at) in [(a0, (a0 - slot).max(0.0)), (a1, a0 + wide)] {
+            let w = slot.min(gap);
+            if w > 1e-9 && deep > 1e-9 {
+                let cut = self.kernel.primitive(&Primitive::Box { dx: deep, dy: w, dz: t }, &Frame3 { origin: low + u * at, x: into, y: u }).map_err(ke)?;
+                b = self.joined(fid, b, cut, BoolOp::Subtract)?;
+            }
+        }
+        let volume = |k: &dyn KernelSession, h: BodyH| k.mass(h).map(|m| m.volume).map_err(ke);
+        let mut want = volume(self.kernel.as_ref(), b.h)?;
+        // the bend turns the sheet's end about an axis r off the side it goes to; the
+        // flat part starts where the bend ends
+        let c = pa + n * if th > 0.0 { r } else { -t - r };
+        let turn = glam::DQuat::from_axis_angle(u, th);
+        let end = PRegion {
+            outer: vec![
+                PSeg::Line { a: DVec2::new(0.0, -t), b: DVec2::new(wide, -t), tag: 1 },
+                PSeg::Line { a: DVec2::new(wide, -t), b: DVec2::new(wide, 0.0), tag: 2 },
+                PSeg::Line { a: DVec2::new(wide, 0.0), b: DVec2::new(0.0, 0.0), tag: 3 },
+                PSeg::Line { a: DVec2::new(0.0, 0.0), b: DVec2::new(0.0, -t), tag: 4 },
+            ],
+            holes: vec![],
+        };
+        let bend = self.kernel.revolve(&Frame3 { origin: pa + u * a0, x: u, y: n }, &[end], c, u * th.signum(), th.abs()).map_err(ke)?;
+        let flat = self.kernel.primitive(&Primitive::Box { dx: wide, dy: l, dz: t }, &Frame3 { origin: c + turn * (low + u * a0 - c), x: u, y: turn * -into }).map_err(ke)?;
+        for part in [bend, flat] {
+            want += volume(self.kernel.as_ref(), part.body)?;
+            b = self.joined(fid, b, part, BoolOp::Union)?;
+        }
+        // one face per side of the sheet again
+        let out = self.kernel.unify(b.h).map_err(ke)?;
+        let names = self.name(fid, &out, vec![&b.names])?;
+        if volume(self.kernel.as_ref(), out.body)? < want * (1.0 - 1e-6) {
+            return Err("the flange runs into the rest of the sheet: make it shorter or set it in from the end".into());
+        }
+        if self.kernel.check(out.body).is_ok_and(|p| !p.is_empty()) {
+            return Err("the flange does not join the sheet cleanly: change its size or set it in from the ends".into());
+        }
+        st.bodies.insert(edge.body, BodyState { h: out.body, names });
+        Ok(())
+    }
+
     /// A body with a new piece put on or taken off, the faces of both keeping their names.
     fn joined(&mut self, fid: FeatureId, b: BodyState, piece: OpOut, op: BoolOp) -> FResult<BodyState> {
         let names = self.name(fid, &piece, vec![])?;
@@ -4125,7 +4226,7 @@ impl Engine {
                 let names = self.name(fid, &out, vec![])?;
                 st.bodies.insert(face.body, BodyState { h: out.body, names });
             }
-            FeatureKind::EdgeFlange { edge, length, angle, bend_radius, k_factor, insets, relief } => {
+            FeatureKind::EdgeFlange { edge, also, length, angle, bend_radius, k_factor, insets, relief } => {
                 let th = Self::ang(ev, angle)?;
                 let (l, r, k) = (Self::len(ev, length)?, Self::len(ev, bend_radius)?, Self::num(ev, k_factor)?);
                 if th == 0.0 || th.abs() >= std::f64::consts::PI {
@@ -4134,101 +4235,17 @@ impl Engine {
                 if l <= 0.0 || r < 0.0 || !(0.0..=1.0).contains(&k) {
                     return Err("the length must be positive, the bend radius not negative and the K-factor between 0 and 1".into());
                 }
-                let eh = self.edge(st, edge, status)?;
-                let b = st.bodies.get(&edge.body).ok_or_else(|| format!("body {} is not available", edge.body))?.clone();
-                let ei = self.kernel.edge_info(eh).map_err(ke)?;
-                if ei.kind != construct_geom::CurveKind::Line {
-                    return Err("an edge flange goes on a straight edge".into());
-                }
-                let faces = self.kernel.edge_faces(b.h, eh).map_err(ke)?;
-                let mut infos = Vec::new();
-                for f in &faces {
-                    let fi = self.kernel.face_info(*f).map_err(ke)?;
-                    if fi.kind != construct_geom::SurfaceKind::Plane {
-                        return Err("the edge must be between two flat faces of a sheet".into());
+                let or = |s: &String| if s.trim().is_empty() { Ok(None) } else { Self::len(ev, s).map(Some) };
+                let set_in = [or(&insets[0])?.unwrap_or(0.0), or(&insets[1])?.unwrap_or(0.0)];
+                let relief = [or(&relief[0])?, or(&relief[1])?];
+                let mut done: Vec<&EdgeRef> = Vec::new();
+                for e in std::iter::once(edge).chain(also) {
+                    if done.iter().any(|d| d.body == e.body && d.name == e.name) {
+                        continue;
                     }
-                    infos.push(fi);
+                    self.edge_flange(st, fid, e, [th, l, r], set_in, relief, status)?;
+                    done.push(e);
                 }
-                if infos.len() != 2 {
-                    return Err("the edge must be between two faces".into());
-                }
-                // the sheet's face is the larger; the other is the sheet's end
-                infos.sort_by(|a, b| b.area.total_cmp(&a.area));
-                let (n, m) = (infos[0].normal.normalize(), infos[1].normal.normalize());
-                if n.dot(m).abs() > 1e-9 {
-                    return Err("the edge's faces must be square to each other".into());
-                }
-                let (mut pa, mut pb) = (ei.start, ei.end);
-                if n.cross(pb - pa).dot(m) < 0.0 {
-                    std::mem::swap(&mut pa, &mut pb);
-                }
-                let u = (pb - pa).normalize();
-                // the thickness: the nearest flat face behind the sheet's face
-                let mut t = f64::INFINITY;
-                for f in self.kernel.faces(b.h).map_err(ke)? {
-                    let fi = self.kernel.face_info(f).map_err(ke)?;
-                    if fi.kind == construct_geom::SurfaceKind::Plane && fi.normal.normalize().dot(n) < -1.0 + 1e-9 {
-                        let d = -(fi.point - pa).dot(n);
-                        if d > 1e-9 {
-                            t = t.min(d);
-                        }
-                    }
-                }
-                if !t.is_finite() {
-                    return Err("no back face found: the body is not a flat sheet at this edge".into());
-                }
-                let or = |s: &String, blank: f64| if s.trim().is_empty() { Ok(blank) } else { Self::len(ev, s) };
-                let [a0, a1] = [or(&insets[0], 0.0)?, or(&insets[1], 0.0)?];
-                let [slot, deep] = [or(&relief[0], t)?, or(&relief[1], t)?];
-                if a0 < 0.0 || a1 < 0.0 || slot < 0.0 || deep < 0.0 {
-                    return Err("the distances from the ends and the relief must not be negative".into());
-                }
-                let wide = (pb - pa).length() - a0 - a1;
-                if wide <= 1e-6 {
-                    return Err(format!("nothing is left of the flange: the edge is {:.3} mm long", (pb - pa).length()));
-                }
-                let into = -n.cross(u);
-                let low = pa - n * t;
-                let mut b = b;
-                // the slots beside it, no wider than what it is set in by
-                for (gap, at) in [(a0, (a0 - slot).max(0.0)), (a1, a0 + wide)] {
-                    let w = slot.min(gap);
-                    if w > 1e-9 && deep > 1e-9 {
-                        let cut = self.kernel.primitive(&Primitive::Box { dx: deep, dy: w, dz: t }, &Frame3 { origin: low + u * at, x: into, y: u }).map_err(ke)?;
-                        b = self.joined(fid, b, cut, BoolOp::Subtract)?;
-                    }
-                }
-                let volume = |k: &dyn KernelSession, h: BodyH| k.mass(h).map(|m| m.volume).map_err(ke);
-                let mut want = volume(self.kernel.as_ref(), b.h)?;
-                // the bend turns the sheet's end about an axis r off the side it goes to; the
-                // flat part starts where the bend ends
-                let c = pa + n * if th > 0.0 { r } else { -t - r };
-                let turn = glam::DQuat::from_axis_angle(u, th);
-                let end = PRegion {
-                    outer: vec![
-                        PSeg::Line { a: DVec2::new(0.0, -t), b: DVec2::new(wide, -t), tag: 1 },
-                        PSeg::Line { a: DVec2::new(wide, -t), b: DVec2::new(wide, 0.0), tag: 2 },
-                        PSeg::Line { a: DVec2::new(wide, 0.0), b: DVec2::new(0.0, 0.0), tag: 3 },
-                        PSeg::Line { a: DVec2::new(0.0, 0.0), b: DVec2::new(0.0, -t), tag: 4 },
-                    ],
-                    holes: vec![],
-                };
-                let bend = self.kernel.revolve(&Frame3 { origin: pa + u * a0, x: u, y: n }, &[end], c, u * th.signum(), th.abs()).map_err(ke)?;
-                let flat = self.kernel.primitive(&Primitive::Box { dx: wide, dy: l, dz: t }, &Frame3 { origin: c + turn * (low + u * a0 - c), x: u, y: turn * -into }).map_err(ke)?;
-                for part in [bend, flat] {
-                    want += volume(self.kernel.as_ref(), part.body)?;
-                    b = self.joined(fid, b, part, BoolOp::Union)?;
-                }
-                // one face per side of the sheet again
-                let out = self.kernel.unify(b.h).map_err(ke)?;
-                let names = self.name(fid, &out, vec![&b.names])?;
-                if volume(self.kernel.as_ref(), out.body)? < want * (1.0 - 1e-6) {
-                    return Err("the flange runs into the rest of the sheet: make it shorter or set it in from the end".into());
-                }
-                if self.kernel.check(out.body).is_ok_and(|p| !p.is_empty()) {
-                    return Err("the flange does not join the sheet cleanly: change its size or set it in from the ends".into());
-                }
-                st.bodies.insert(edge.body, BodyState { h: out.body, names });
             }
             FeatureKind::JoinByBend { a, b, bend_radius } => {
                 let r = Self::len(ev, bend_radius)?;

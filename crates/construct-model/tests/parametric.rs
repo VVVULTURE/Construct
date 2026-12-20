@@ -2692,7 +2692,7 @@ fn edge_flange_on_a_plate_unfolds_to_the_full_length() {
     let on = |p: &[f32; 3], y: f32, z: f32| (p[1] - y).abs() < 1e-5 && (p[2] - z).abs() < 1e-5;
     let k = b.mesh.edges.iter().position(|(_, pts)| pts.iter().all(|p| on(p, 60.0, 2.0))).unwrap();
     let edge = EdgeRef { body: BodyId(plate, 0), name: b.edge_names[k].clone(), hint: None };
-    add(&mut doc, &mut h, FeatureKind::EdgeFlange { edge, length: "15".into(), angle: "90 deg".into(), bend_radius: "2".into(), k_factor: "0.5".into(), insets: Default::default(), relief: Default::default() });
+    add(&mut doc, &mut h, FeatureKind::EdgeFlange { edge, also: vec![], length: "15".into(), angle: "90 deg".into(), bend_radius: "2".into(), k_factor: "0.5".into(), insets: Default::default(), relief: Default::default() });
     let sc = eng.recompute(&doc);
     assert_eq!(sc.errors(), 0, "{:?}", sc.status);
     let m = solid(&sc, BodyId(plate, 0));
@@ -2731,7 +2731,7 @@ fn flanges_on_every_side_of_a_sheet() {
     let two = |a: &str, b: &str| [a.to_string(), b.to_string()];
     let flange = |side: &str, length: &str, angle: &str, insets: [String; 2], relief: [String; 2]| {
         let edge = EdgeRef { body, name: format!("{plate}:+z&{plate}:{side}"), hint: None };
-        FeatureKind::EdgeFlange { edge, length: length.into(), angle: angle.into(), bend_radius: "2".into(), k_factor: "0.5".into(), insets, relief }
+        FeatureKind::EdgeFlange { edge, also: vec![], length: length.into(), angle: angle.into(), bend_radius: "2".into(), k_factor: "0.5".into(), insets, relief }
     };
     // the edge of either order of its two faces
     let put = |doc: &mut Document, h: &mut History, eng: &mut Engine, side: &str, length: &str, angle: &str, i: [String; 2], w: [String; 2]| {
@@ -4838,7 +4838,7 @@ fn a_solid_is_checked_as_a_sheet() {
     let mut eng = engine();
     let plate = BodyId(add(&mut doc, &mut h, bx("40", "60", "1.6", ["0", "0", "0"])), 0);
     let name = eng.recompute(&doc).body(plate).unwrap().edge_names.iter().find(|n| n.contains(":+z") && n.contains(":+x")).unwrap().clone();
-    add(&mut doc, &mut h, FeatureKind::EdgeFlange { edge: EdgeRef { body: plate, name, hint: None }, length: "10".into(), angle: "90 deg".into(), bend_radius: "2".into(), k_factor: "0.5".into(), insets: Default::default(), relief: Default::default() });
+    add(&mut doc, &mut h, FeatureKind::EdgeFlange { edge: EdgeRef { body: plate, name, hint: None }, also: vec![], length: "10".into(), angle: "90 deg".into(), bend_radius: "2".into(), k_factor: "0.5".into(), insets: Default::default(), relief: Default::default() });
     // two thicknesses in one body, and one with no bends that is no sheet at all
     let stepped = BodyId(add(&mut doc, &mut h, bx("40", "60", "2", ["100", "0", "0"])), 0);
     add(&mut doc, &mut h, FeatureKind::Primitive { kind: PrimitiveKind::Box { x: "10".into(), y: "60".into(), z: "5".into() }, plane: PlaneRef::Origin(OriginPlane::XY), origin: ["100".into(), "0".into(), "0".into()], op: BodyOp::Join, targets: vec![stepped] });
@@ -4894,7 +4894,7 @@ fn corner_closure_runs_flanges_together() {
         for (i, high) in [(0usize, "15"), (1, "12")] {
             let (p, q) = (pts[i], pts[i + 1]);
             let edge = edge_at(&eng.recompute(&doc), body, [(p[0] + q[0]) / 2.0, (p[1] + q[1]) / 2.0, 2.0]);
-            add(&mut doc, &mut h, FeatureKind::EdgeFlange { edge, length: high.into(), angle: angle.into(), bend_radius: "2".into(), k_factor: "0.5".into(), insets: Default::default(), relief: Default::default() });
+            add(&mut doc, &mut h, FeatureKind::EdgeFlange { edge, also: vec![], length: high.into(), angle: angle.into(), bend_radius: "2".into(), k_factor: "0.5".into(), insets: Default::default(), relief: Default::default() });
         }
         assert_eq!(eng.recompute(&doc).errors(), 0);
         (doc, body)
@@ -6421,4 +6421,54 @@ fn joints_attach_to_points_balls_and_rings() {
         *target = on(AlignOn::Spot { spot: FeatureId(99) });
     }
     assert!(h.apply(&mut doc, &Command::AddFeature { name: None, kind: gone, index: None }).is_err());
+}
+
+/// One feature flanges several edges: the same body as one feature for each makes, every face
+/// with a name of its own, and an edge picked twice counts once.
+#[test]
+fn one_flange_feature_takes_several_edges() {
+    let quarter = std::f64::consts::FRAC_PI_4 * 12.0;
+    let mut eng = engine();
+    for (length, insets, ok) in [("15", ["", ""], true), ("15", ["6", "6"], true), ("15", ["40", "6"], false)] {
+        let (mut doc, mut h) = (Document::new("tray"), History::new());
+        let plate = add(&mut doc, &mut h, bx("40", "60", "2", ["0", "0", "0"]));
+        let body = BodyId(plate, 0);
+        let names = eng.recompute(&doc).body(body).unwrap().edge_names.clone();
+        let edge = |side: &str| {
+            let (a, b) = (format!("{plate}:+z"), format!("{plate}:{side}"));
+            EdgeRef { body, name: names.iter().find(|n| **n == format!("{a}&{b}") || **n == format!("{b}&{a}")).unwrap().clone(), hint: None }
+        };
+        let make = |edge, also| FeatureKind::EdgeFlange { edge, also, length: length.into(), angle: "90 deg".into(), bend_radius: "2".into(), k_factor: "0.5".into(), insets: insets.map(String::from), relief: Default::default() };
+        let mut one = doc.clone();
+        let f = add(&mut one, &mut h, make(edge("+x"), vec![edge("+y"), edge("-x"), edge("+x"), edge("-y")]));
+        let s = eng.recompute(&one);
+        if !ok {
+            // refused as a whole: not some of the flanges
+            assert!(s.status[&f].errors[0].contains("nothing is left"), "{:?}", s.status[&f]);
+            assert!((solid(&s, body).volume - 4800.0).abs() < 1e-9);
+            continue;
+        }
+        assert_eq!(s.errors(), 0, "{:?}", s.status);
+        let m = solid(&s, body);
+        let set = if insets[0].is_empty() { 0.0 } else { 12.0 };
+        // the slots, 2 by 2, lie clear of each other
+        let want = 4800.0 + (200.0 - 4.0 * set) * (quarter + 30.0) - if set > 0.0 { 8.0 * 8.0 } else { 0.0 };
+        assert!((m.volume - want).abs() < want * 1e-8, "{} vs {want}", m.volume);
+        let faces = &s.body(body).unwrap().face_names;
+        assert_eq!(faces.iter().collect::<std::collections::BTreeSet<_>>().len(), faces.len(), "{faces:?}");
+        for side in ["+x", "+y", "-x", "-y"] {
+            add(&mut doc, &mut h, make(edge(side), vec![]));
+        }
+        let each = eng.recompute(&doc);
+        assert_eq!(each.errors(), 0, "{:?}", each.status);
+        let n = solid(&each, body);
+        assert!((m.volume - n.volume).abs() < 1e-6 && (m.area - n.area).abs() < 1e-6 && m.bbox_min.distance(n.bbox_min) < 1e-6 && m.bbox_max.distance(n.bbox_max) < 1e-6);
+        // and it lies flat again, every side longer by its bend and flange
+        add(&mut one, &mut h, FeatureKind::Unfold { face: FaceRef { body, name: format!("{plate}:-z"), hint: None }, k_factor: "0.5".into() });
+        let s = eng.recompute(&one);
+        assert_eq!(s.errors(), 0, "{:?}", s.status);
+        let m = solid(&s, body);
+        let more = 2.0 * (3.0 * std::f64::consts::FRAC_PI_2 + 15.0);
+        assert!((m.bbox_max - m.bbox_min).distance(glam::DVec3::new(40.0 + more, 60.0 + more, 2.0)) < 1e-6, "{:?}", m.bbox_max - m.bbox_min);
+    }
 }

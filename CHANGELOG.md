@@ -26,6 +26,8 @@ Every push to `main` publishes a GitHub Release, versioned `<crate version>.<bui
 * Loft: click profiles in the view to put them in, change them or take them out.
 * Fixed: Patch, Coil, Pipe, Rib, Contour Flange and others used the newest sketch even when another was selected.
 * Fixed: the two sketch lists of Loft and Sweep could be mixed up with each other.
+* Edge Flange on several edges at once.
+* Fixed: while a feature was previewed, a click could pick edges the preview itself had made, and the feature then failed (Fillet and Chamfer by a whole face, Edge Flange and others).
 * Repair, under MODIFY: mends damaged imported bodies (faces the wrong way round, gaps, missing flat faces) and makes closed surfaces solid. It says what it mended and what is left. A file that comes in damaged says so.
 * IGES files with open surfaces can be imported.
 * Isolate, in the right-click menu of bodies and components, shows them alone for a while. `V` hides or shows what is selected.

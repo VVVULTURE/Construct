@@ -1861,6 +1861,9 @@ pub enum FeatureKind {
     /// `bend_radius`. The sheet may have flanges already.
     EdgeFlange {
         edge: EdgeRef,
+        /// More edges that get the same flange, one after the other.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        also: Vec<EdgeRef>,
         length: String,
         angle: String,
         bend_radius: String,
@@ -2620,8 +2623,8 @@ impl FeatureKind {
                 d.insert(face.body.0);
                 d.insert(*sketch);
             }
-            FeatureKind::EdgeFlange { edge, .. } => {
-                d.insert(edge.body.0);
+            FeatureKind::EdgeFlange { edge, also, .. } => {
+                d.extend(also.iter().chain([edge]).map(|e| e.body.0));
             }
             FeatureKind::JoinByBend { a, b, .. } | FeatureKind::CornerClosure { a, b, .. } => {
                 d.insert(a.body.0);
