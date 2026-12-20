@@ -62,8 +62,8 @@ USAGE:
   construct finish <file.construct> <out.nc> [--cutter ball|flat] [--tool D] [--stepover MM] [--along-y] [--margin MM]
                   (3D parallel finishing by drop-cutter)
   construct bom <file.construct> [--csv out.csv [--force]]   (identical bodies counted together)
-  construct derive <host.construct> <source.construct> [--bodies NAME,NAME]   (embed another design's bodies)
-  construct derive <host.construct> --update   (refresh embedded copies from their source files)
+  construct derive <host.construct> <source.construct> [--bodies NAME,NAME] [--params NAME,NAME|all] [--at X,Y,Z]   (embed another design's bodies and parameters)
+  construct derive <host.construct> --update   (refresh embedded copies and their parameters from their source files)
   construct config <file.construct> [--capture NAME] [--apply NAME] [--remove NAME]   (named sets of parameters, suppression, materials and appearances)
   construct property <file.construct> BODY|COMPONENT [NAME=VALUE...] [--remove NAME] [--unlisted]   (told in the parts list unless --unlisted)
   construct part <file.construct> [NAME [QTY] [PROPERTY=VALUE...] [--material M] [--mass G] | --remove NAME]   (parts that are not modelled, for the parts list)
@@ -519,34 +519,37 @@ fn main() -> ExitCode {
             let mut doc = load(p)?;
             let mut h = History::new();
             if args.iter().any(|a| a == "--update") {
-                let mut updated = 0;
-                let derives: Vec<(String, String)> = doc.features.iter().filter_map(|f| match &f.kind {
-                    construct_model::FeatureKind::Derive { attachment, source, .. } => Some((attachment.clone(), source.clone())),
-                    _ => None,
-                }).collect();
-                for (att, source) in derives {
-                    if source.is_empty() || !Path::new(&source).exists() {
-                        println!("{att}: source {source:?} not found; kept the embedded copy");
-                        continue;
-                    }
-                    let src = load(&source)?;
-                    let bytes = construct_io::derived_copy(&src)?;
-                    if doc.attachments.get(&att) != Some(&bytes) {
-                        doc.attachments.insert(att.clone(), bytes);
-                        updated += 1;
-                        println!("{att}: updated from {source}");
-                    } else {
-                        println!("{att}: up to date");
-                    }
+                let (cmds, notes) = construct_io::update_commands(&doc, Some(Path::new(p)), None)?;
+                for n in notes {
+                    println!("{n}");
                 }
-                if updated > 0 {
+                if !cmds.is_empty() {
+                    for c in &cmds {
+                        h.apply(&mut doc, c).map_err(|e| e.to_string())?;
+                    }
                     save(&doc, p)?;
                 }
                 return Ok(ExitCode::SUCCESS);
             }
             let sp = args.get(2).filter(|a| !a.starts_with("--")).ok_or("missing source file (or --update)")?;
             let bodies: Vec<String> = opt(&args, "--bodies").map(|v| v.split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect()).unwrap_or_default();
-            for c in construct_io::derive_commands(&doc, Path::new(sp), bodies)? {
+            if std::fs::canonicalize(sp).ok().is_some_and(|a| std::fs::canonicalize(p).is_ok_and(|b| a == b)) {
+                return Err("a design cannot be derived into itself".into());
+            }
+            let named = |o: &str| -> Vec<String> { opt(&args, o).map(|v| v.split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect()).unwrap_or_default() };
+            let params = if opt(&args, "--params").as_deref() == Some("all") { construct_io::parameters(&load(sp)?).into_iter().map(|p| p.0).collect() } else { named("--params") };
+            let (mut cmds, notes) = construct_io::derive_commands(&doc, Path::new(sp), bodies, &params)?;
+            for n in notes {
+                println!("{n}");
+            }
+            let at = named("--at");
+            if let Some(construct_model::command::Command::AddFeature { kind: construct_model::FeatureKind::Derive { place, .. }, .. }) = cmds.last_mut()
+                && !at.is_empty()
+            {
+                let [x, y, z] = <[String; 3]>::try_from(at).map_err(|_| "--at takes three lengths: X,Y,Z")?;
+                *place = Some(construct_model::Placed { translate: [x, y, z], ..Default::default() });
+            }
+            for c in cmds {
                 h.apply(&mut doc, &c).map_err(|e| e.to_string())?;
             }
             let mut e = engine();

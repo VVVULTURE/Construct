@@ -572,6 +572,17 @@ impl Engine {
 
     // ---- evaluation helpers ---------------------------------------------------------------
 
+    /// A turn about an axis through the origin, then a move.
+    fn placing(ev: &Evaluated, p: &Placed) -> Result<DMat4, String> {
+        let d = DVec3::new(Self::len(ev, &p.translate[0])?, Self::len(ev, &p.translate[1])?, Self::len(ev, &p.translate[2])?);
+        let ax = match p.axis {
+            OriginAxis::X => DVec3::X,
+            OriginAxis::Y => DVec3::Y,
+            OriginAxis::Z => DVec3::Z,
+        };
+        Ok(DMat4::from_translation(d) * DMat4::from_axis_angle(ax, Self::ang(ev, &p.angle)?))
+    }
+
     fn len(ev: &Evaluated, t: &str) -> FResult<f64> {
         ev.eval_field(t, Dim::LENGTH)
             .map_err(|e| format!("'{t}': {e}"))
@@ -2968,18 +2979,7 @@ impl Engine {
                 angle,
             }
             | FeatureKind::Occurrence { bodies, translate, axis, angle } => {
-                let d = DVec3::new(
-                    Self::len(ev, &translate[0])?,
-                    Self::len(ev, &translate[1])?,
-                    Self::len(ev, &translate[2])?,
-                );
-                let a = Self::ang(ev, angle)?;
-                let ax = match axis {
-                    OriginAxis::X => DVec3::X,
-                    OriginAxis::Y => DVec3::Y,
-                    OriginAxis::Z => DVec3::Z,
-                };
-                let m = DMat4::from_translation(d) * DMat4::from_axis_angle(ax, a);
+                let m = Self::placing(ev, &Placed { translate: translate.clone(), axis: *axis, angle: angle.clone() })?;
                 if matches!(f.kind, FeatureKind::Occurrence { .. }) {
                     if bodies.is_empty() {
                         return Err("no bodies selected".into());
@@ -4175,7 +4175,7 @@ impl Engine {
                     st.bodies.insert(*id, BodyState { h: out.body, names });
                 }
             }
-            FeatureKind::Derive { attachment, bodies, .. } => {
+            FeatureKind::Derive { attachment, bodies, place, .. } => {
                 if self.depth >= 8 {
                     return Err("derived documents are nested more than 8 deep".into());
                 }
@@ -4214,7 +4214,14 @@ impl Engine {
                 if got.len() != picked.len() {
                     status.warnings.push(format!("{} of {} bodies came across", got.len(), picked.len()));
                 }
-                for (_, h) in got {
+                let at = match place {
+                    Some(p) => Some(Self::placing(ev, p)?),
+                    None => None,
+                };
+                for (_, mut h) in got {
+                    if let Some(m) = &at {
+                        h = self.kernel.transform(h, m).map_err(ke)?.body;
+                    }
                     let lineage = Lineage { faces: self.kernel.faces(h).map_err(ke)?.into_iter().map(|f| (f, vec![])).collect() };
                     let out = OpOut { body: h, lineage, warnings: vec![] };
                     let names = self.name(fid, &out, vec![])?;

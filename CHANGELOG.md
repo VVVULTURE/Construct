@@ -13,6 +13,7 @@ Every push to `main` publishes a GitHub Release, versioned `<crate version>.<bui
 * Loft (ruled or smooth), Sweep along a chain of sketch lines and arcs, Coil, and modelled metric Thread.
 * Each of these has a toolbar button and an edit dialog, and tests that check exact volumes.
 
+* Derive: place and turn what is brought in, and bring parameters of the other design along. When that design's file changes, the browser says so, with a button that takes the change over, parameters too. The source is also found beside the design when both files have moved.
 * Selecting: draw a freeform loop (2) or paint over things (3) instead of a window (1). With Select Through off, windows and loops take only what can be seen. Also Select All (Ctrl+A), Invert Selection, By Name and By Size in the SELECT menu, which now stays open while in use.
 * Sketches and construction planes can be selected by clicking them in the view, with a filter for each.
 * Fixed: a crossing window missed faces it went across without a corner inside. Ctrl with a window takes away what was selected and adds the rest.

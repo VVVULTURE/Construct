@@ -2080,3 +2080,88 @@ fn reach_tells_what_is_covered() {
     assert!((t.1 / t.0 - 0.5).abs() < 0.03, "{t:?}");
     assert!(reach(&mut e, &s, DVec3::ZERO).is_err());
 }
+
+/// A design derived with its place and parameters, then brought up to date with its file.
+#[test]
+fn derived_designs_follow_their_files() {
+    use construct_io::Source;
+    use construct_model::command::{Command, History};
+    use construct_model::*;
+    let dir = std::env::temp_dir().join(format!("construct-derive-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let (gear, host_at) = (dir.join("my gear.construct"), dir.join("host.construct"));
+    let set = |d: &mut Document, n: &str, e: &str| History::new().apply(d, &Command::SetParam { name: n.into(), expr: e.into(), comment: String::new() }).map(|_| ()).unwrap();
+    let mut src = Document::new("gear");
+    for (n, e) in [("side", "2 cm"), ("half", "side / 2"), ("tilt", "30 deg"), ("teeth", "12"), ("area", "side * side")] {
+        set(&mut src, n, e);
+    }
+    let bx = FeatureKind::Primitive { kind: PrimitiveKind::Box { x: "side".into(), y: "10".into(), z: "10".into() }, plane: PlaneRef::Origin(OriginPlane::XY), origin: ["0".into(), "0".into(), "0".into()], op: BodyOp::NewBody, targets: vec![] };
+    History::new().apply(&mut src, &Command::AddFeature { name: None, kind: bx, index: None }).unwrap();
+    construct_io::save(&src, &gear).unwrap();
+
+    // the host has a `side` of its own, so the other is called something else
+    let mut host = Document::new("host");
+    set(&mut host, "side", "7");
+    let mut h = History::new();
+    assert!(construct_io::derive_commands(&host, &gear, vec![], &["area".into()]).is_err(), "no unit to write an area in");
+    let (cmds, said) = construct_io::derive_commands(&host, &gear, vec![], &["side".into(), "half".into(), "tilt".into(), "teeth".into()]).unwrap();
+    assert!(said.is_empty(), "{said:?}");
+    // an inch design is told that a bare number may mean something else there
+    let inches = Document { units: construct_params::LengthUnit::Inch, ..Document::new("inches") };
+    let (_, said) = construct_io::derive_commands(&inches, &gear, vec![], &["side".into(), "teeth".into()]).unwrap();
+    assert!(said.len() == 1 && said[0].starts_with("teeth is 12 without a unit"), "{said:?}");
+    h.apply_all(&mut host, "Derive", &cmds).unwrap();
+    let value = |d: &Document, n: &str| d.params.evaluate(d.units).get(n).unwrap_or_else(|| panic!("no {n}")).value;
+    assert_eq!((value(&host, "side"), value(&host, "my_gear_side"), value(&host, "half"), value(&host, "teeth")), (7.0, 20.0, 10.0, 12.0));
+    assert!((value(&host, "tilt") - 30f64.to_radians()).abs() < 1e-15);
+    let id = host.features[0].id;
+    let FeatureKind::Derive { attachment, bodies, source, params, .. } = host.features[0].kind.clone() else { panic!() };
+    // a quarter turn about z, then 100 along x and twice the derived side up
+    let place = Some(Placed { translate: ["100".into(), "0".into(), "2 * my_gear_side".into()], axis: OriginAxis::Z, angle: "90 deg".into() });
+    h.apply(&mut host, &Command::EditFeature { id, kind: FeatureKind::Derive { attachment, bodies, source, place, params } }).unwrap();
+    let middle = |d: &Document| {
+        let s = construct_model::engine::Engine::new(Box::new(|| Box::new(construct_kernel_ogeom::OgeomSession::new()))).recompute(d);
+        assert_eq!(s.errors(), 0, "{:?}", s.status);
+        match &s.bodies[0].kind {
+            construct_model::engine::SceneBodyKind::Solid { mass: Some(m), .. } => (m.volume, m.centroid),
+            _ => panic!("no solid"),
+        }
+    };
+    let (v, c) = middle(&host);
+    // the 20 x 10 x 10 block's middle (10, 5, 5) goes to (-5, 10, 5), then to (95, 10, 45)
+    assert!((v - 2000.0).abs() < 1e-6 && c.distance(glam::DVec3::new(95.0, 10.0, 45.0)) < 1e-9, "{v} {c}");
+    h.apply(&mut host, &Command::RenameParam { from: "half".into(), to: "mid".into() }).unwrap();
+    h.apply(&mut host, &Command::RemoveParam { name: "teeth".into() }).unwrap();
+    construct_io::save(&host, &host_at).unwrap();
+
+    let state = |d: &Document| construct_io::sources(d, Some(&host_at))[0].1.clone();
+    assert_eq!(state(&host), Source::Same);
+    // saved again as it is, it has not changed
+    construct_io::save(&src, &gear).unwrap();
+    assert_eq!(state(&host), Source::Same);
+    set(&mut src, "side", "30");
+    History::new().apply(&mut src, &Command::RemoveParam { name: "tilt".into() }).unwrap();
+    construct_io::save(&src, &gear).unwrap();
+    assert_eq!(state(&host), Source::Changed);
+    let before = host.clone();
+    let (cmds, notes) = construct_io::update_commands(&host, Some(&host_at), None).unwrap();
+    h.apply_all(&mut host, "Update", &cmds).unwrap();
+    assert_eq!(state(&host), Source::Same);
+    // the renamed one follows, the deleted one stays away, one without a source keeps its value
+    assert_eq!((value(&host, "side"), value(&host, "my_gear_side"), value(&host, "mid")), (7.0, 30.0, 15.0));
+    assert!(host.params.get("teeth").is_none() && (value(&host, "tilt") - 30f64.to_radians()).abs() < 1e-15);
+    assert!(notes.iter().any(|n| n.contains("tilt keeps its last value")), "{notes:?}");
+    let (v, c) = middle(&host);
+    assert!((v - 3000.0).abs() < 1e-6 && c.distance(glam::DVec3::new(95.0, 15.0, 65.0)) < 1e-9, "{v} {c}");
+    h.undo(&mut host);
+    assert_eq!(host, before);
+
+    // both moved to another folder: the source is found beside the host
+    let there = dir.join("moved");
+    std::fs::create_dir_all(&there).unwrap();
+    std::fs::rename(&gear, there.join("my gear.construct")).unwrap();
+    assert!(matches!(state(&host), Source::Gone(_)));
+    assert!(construct_io::update_commands(&host, Some(&host_at), None).unwrap().0.is_empty());
+    assert_eq!(construct_io::sources(&host, Some(&there.join("host.construct")))[0].1, Source::Changed);
+    std::fs::remove_dir_all(&dir).unwrap();
+}

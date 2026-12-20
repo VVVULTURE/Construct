@@ -249,6 +249,13 @@ pub struct App {
     select: select::SelectUi,
     /// The sketch or construction plane under the pointer.
     over_feature: Option<FeatureId>,
+    /// How derived designs stand to their files, when that was last looked at, and at what.
+    derived: Vec<(FeatureId, construct_io::Source)>,
+    derived_at: Option<Instant>,
+    derived_key: u64,
+    /// The parameters of the derived design whose dialog is open: its copy, the copy's size,
+    /// names and values.
+    derived_params: Option<(String, usize, Vec<(String, String)>)>,
     /// Automation for documentation/testing: (output path, frames to wait, actions done).
     pub shot: Option<Shot>,
 }
@@ -455,6 +462,10 @@ impl App {
             win_start: None,
             select: Default::default(),
             over_feature: None,
+            derived: vec![],
+            derived_at: None,
+            derived_key: 0,
+            derived_params: None,
             shot: None,
         };
         app.start_design();
@@ -2009,6 +2020,10 @@ impl App {
             },
         };
         // saying where something just placed goes is part of placing it
+        let (derived, notes) = match &cmd {
+            Command::EditFeature { kind: FeatureKind::Derive { attachment, source, params, .. }, .. } => construct_io::embedded(&self.doc, attachment).map(|s| construct_io::parameter_commands(&self.doc, &s, source, params, true)).unwrap_or_default(),
+            _ => Default::default(),
+        };
         let done = if d.made_sketch && d.edit.is_some() {
             self.stop_joint();
             self.hist.amend(&mut self.doc, &cmd).map_err(|e| self.error(format!("{}: {e}", cmd.label()))).is_ok()
@@ -2016,6 +2031,14 @@ impl App {
             self.apply(cmd).is_some()
         };
         if done {
+            for c in &derived {
+                if let Err(e) = self.hist.amend(&mut self.doc, c) {
+                    self.error(format!("{}: {e}", c.label()));
+                }
+            }
+            if !notes.is_empty() {
+                self.info(notes.join("; "));
+            }
             self.sel.clear();
         }
         self.want += 1;
@@ -5042,14 +5065,56 @@ impl App {
                     | FeatureKind::ImportMesh { .. } => {
                         ui.label("Nothing to edit here.");
                     }
-                    FeatureKind::Derive { bodies, source, .. } => {
+                    FeatureKind::Derive { bodies, source, place, params, attachment } => {
                         ui.label(format!("From: {source}"));
+                        ui.label("Bodies");
                         let mut list = bodies.join(", ");
                         if ui.add(egui::TextEdit::singleline(&mut list).hint_text("all bodies")).on_hover_text("names of the bodies to bring, separated by commas").changed() {
                             *bodies = list.split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect();
                             changed = true;
                         }
-                        ui.label("Run `construct derive <file> --update` to refresh the copy from its source.");
+                        let mut p = place.clone().unwrap_or_default();
+                        let mut moved = false;
+                        for (l, t) in ["ΔX", "ΔY", "ΔZ"].iter().zip(p.translate.iter_mut()) {
+                            moved |= expr_field(ui, l, t, sc, Dim::LENGTH);
+                        }
+                        ui.horizontal(|ui| {
+                            ui.label("Rotate about");
+                            for a in [OriginAxis::X, OriginAxis::Y, OriginAxis::Z] {
+                                moved |= ui.selectable_value(&mut p.axis, a, format!("{a:?}")).changed();
+                            }
+                        });
+                        moved |= expr_field(ui, "Angle", &mut p.angle, sc, Dim::ANGLE);
+                        if moved {
+                            *place = Some(p);
+                            changed = true;
+                        }
+                        let key = attachment.clone();
+                        let same = self.derived_params.as_ref().is_some_and(|(k, n, _)| *k == key && Some(*n) == self.doc.attachments.get(&key).map(Vec::len));
+                        if !same {
+                            let list = construct_io::embedded(&self.doc, &key).map(|s| construct_io::parameters(&s)).unwrap_or_default();
+                            self.derived_params = Some((key.clone(), self.doc.attachments.get(&key).map_or(0, Vec::len), list));
+                        }
+                        let list = self.derived_params.as_ref().map(|l| &l.2[..]).unwrap_or_default();
+                        if !list.is_empty() {
+                            ui.separator();
+                            ui.label("Parameters to bring along");
+                            egui::ScrollArea::vertical().id_salt("derived-params").max_height(160.0).show(ui, |ui| {
+                                for (name, value) in list {
+                                    let at = params.iter().position(|p| p.from == *name);
+                                    let (mut on, to) = (at.is_some(), at.map(|i| params[i].to.clone()).filter(|t| t != name));
+                                    let r = ui.checkbox(&mut on, format!("{name} = {value}{}", to.map(|t| format!("  as {t}")).unwrap_or_default()));
+                                    split_marks.push((format!("bring-{name}"), r.rect));
+                                    if r.changed() {
+                                        match at {
+                                            Some(i) => drop(params.remove(i)),
+                                            None => params.push(DerivedParam { from: name.clone(), to: construct_io::free_name(&self.doc, params, source, name) }),
+                                        }
+                                    }
+                                }
+                            });
+                            ui.label(RichText::new("One no longer ticked stays here as a parameter of its own.").weak().small());
+                        }
                     }
                     FeatureKind::Hole { sketch, diameter, depth, tip_angle, thread, .. } => {
                         changed |= sketch_combo(ui, sketch, &sketches);
@@ -6482,6 +6547,7 @@ impl App {
             }
         });
         ui.separator();
+        self.derived_ui(ui);
         egui::CollapsingHeader::new("Origin")
             .default_open(true)
             .show(ui, |ui| {
@@ -8100,17 +8166,100 @@ impl App {
 
     fn derive_from_file(&mut self) {
         if let Some(p) = rfd::FileDialog::new().add_filter("Construct", &["construct"]).pick_file() {
-            match construct_io::derive_commands(&self.doc, &p, vec![]) {
-                Ok(cmds) => match self.hist.apply_all(&mut self.doc, "Derive", &cmds) {
-                    Ok(_) => {
-                        self.want += 1;
-                        self.fitted = false;
-                        self.info(format!("Derived the bodies of {}", p.display()));
+            self.derive_from(&p);
+        }
+    }
+
+    /// Derives a design and opens the dialog on what came, to choose bodies, place and
+    /// parameters; Cancel takes all of it back.
+    fn derive_from(&mut self, p: &Path) {
+        if let (Ok(a), Some(Ok(b))) = (std::fs::canonicalize(p), self.path.as_ref().map(std::fs::canonicalize))
+            && a == b
+        {
+            return self.error("A design cannot be derived into itself.");
+        }
+        let cmds = match construct_io::derive_commands(&self.doc, p, vec![], &[]) {
+            Ok(c) => c.0,
+            Err(e) => return self.error(e),
+        };
+        match self.hist.apply_all(&mut self.doc, "Derive", &cmds) {
+            Ok(_) => {
+                self.want += 1;
+                self.fitted = false;
+                if let Some(id) = self.doc.features.iter().rev().find(|f| matches!(f.kind, FeatureKind::Derive { .. })).map(|f| f.id) {
+                    self.edit_feature(id);
+                    if let Some(d) = &mut self.dialog {
+                        d.made_sketch = true;
                     }
-                    Err(e) => self.error(e.to_string()),
-                },
-                Err(e) => self.error(e),
+                }
             }
+            Err(e) => self.error(e.to_string()),
+        }
+    }
+
+    /// Looks now and then whether the files designs were derived from have changed.
+    fn watch_sources(&mut self) {
+        if self.derived_at.is_some_and(|t| t.elapsed().as_secs_f32() < 2.0) {
+            return;
+        }
+        self.derived_at = Some(Instant::now());
+        let mut h = std::hash::DefaultHasher::new();
+        let mut any = false;
+        for f in &self.doc.features {
+            if let FeatureKind::Derive { attachment, source, .. } = &f.kind {
+                any = true;
+                let p = construct_io::find_source(self.path.as_deref(), source);
+                let time = p.as_ref().and_then(|p| std::fs::metadata(p).ok()).and_then(|m| m.modified().ok());
+                (f.id, source, p, time, self.doc.attachments.get(attachment)).hash(&mut h);
+            }
+        }
+        let key = h.finish();
+        if any && key == self.derived_key {
+            return;
+        }
+        self.derived_key = key;
+        self.derived = if any { construct_io::sources(&self.doc, self.path.as_deref()) } else { vec![] };
+    }
+
+    /// Brings derived designs up to date with their files, as one step that can be undone.
+    fn update_derived(&mut self, only: Option<FeatureId>) {
+        match construct_io::update_commands(&self.doc, self.path.as_deref(), only) {
+            Ok((cmds, notes)) => {
+                if !cmds.is_empty() {
+                    if let Err(e) = self.hist.apply_all(&mut self.doc, "Update from source", &cmds) {
+                        return self.error(e.to_string());
+                    }
+                    self.want += 1;
+                    self.derived_at = None;
+                }
+                self.info(notes.join("; "));
+            }
+            Err(e) => self.error(e),
+        }
+    }
+
+    /// Which derived designs have changed in their own files, with a button to take that over.
+    fn derived_ui(&mut self, ui: &mut egui::Ui) {
+        self.watch_sources();
+        let rows: Vec<(FeatureId, String, construct_io::Source)> = self.derived.iter().filter(|s| s.1 != construct_io::Source::Same).filter_map(|(id, s)| Some((*id, self.doc.feature(*id)?.name.clone(), s.clone()))).collect();
+        for (id, name, s) in rows {
+            ui.horizontal(|ui| {
+                small_icon(ui, "derive");
+                match s {
+                    construct_io::Source::Changed => {
+                        ui.colored_label(Color32::from_rgb(255, 200, 90), format!("{name} has changed"));
+                        let r = ui.add_enabled(self.dialog.is_none() && self.sketch.is_none(), egui::Button::new("Update")).on_hover_text("Takes over the design it was derived from as it is now; can be undone");
+                        self.handle_rects.insert(format!("update-{name}"), r.rect);
+                        if r.clicked() {
+                            self.update_derived(Some(id));
+                        }
+                    }
+                    construct_io::Source::Gone(why) => {
+                        ui.label(RichText::new(format!("{name}: source not found")).weak()).on_hover_text(format!("{why}. The copy in this design goes on working."));
+                    }
+                    construct_io::Source::Same => {}
+                }
+            });
         }
     }
 
@@ -9930,7 +10079,11 @@ impl App {
                 vec![vec![all(true)], vec![all(false)], vec![Event::Text(t)], vec![]]
             }
             InputStep::Tool(k) => {
-                self.run_tool(&k);
+                // the file window cannot be driven, so the file is named here
+                match k.strip_prefix("derive ") {
+                    Some(p) => self.derive_from(Path::new(p)),
+                    None => self.run_tool(&k),
+                }
                 vec![vec![]]
             }
             InputStep::Scroll(by) => {
@@ -9997,6 +10150,7 @@ impl App {
                     println!("faces: {:?}", self.doc.face_looks.iter().map(|(b, f)| (b.to_string(), f.iter().map(|(n, l)| (n, l.rgb.map(|v| (v * 255.0).round() as u8), l.surface.metal)).collect::<Vec<_>>())).collect::<Vec<_>>());
                     println!("parts: {:?}", self.doc.extra_parts);
                     println!("planes: {:?} sketches on {:?} drawing one {}", self.scene.iter().flat_map(|s| shown_planes(s, &self.doc)).map(|(p, f)| (plane_label(&p), f.origin.to_array())).collect::<Vec<_>>(), self.doc.features.iter().filter_map(|f| if let FeatureKind::Sketch { plane, .. } = &f.kind { Some(plane_label(plane)) } else { None }).collect::<Vec<_>>(), self.sketch.is_some());
+                    println!("derived: {:?} params {:?}", self.derived, self.doc.params.params.iter().map(|p| format!("{} = {} ({})", p.name, p.expr, p.comment)).collect::<Vec<_>>());
                     println!("materials: {:?} {:?} known {:?}", self.doc.materials.iter().map(|m| (&m.name, m.density, m.expansion, &m.like)).collect::<Vec<_>>(), self.doc.body_materials, self.ui_cfg.materials.iter().map(|m| &m.name).collect::<Vec<_>>());
                     println!("components: {:?}", self.doc.components.iter().map(|c| format!("{} in [{}] {:?} {} {:?}", c.name, c.parent, c.bodies.iter().map(|b| b.to_string()).collect::<Vec<_>>(), c.part_number, c.properties.iter().map(|p| (&p.name, &p.value, p.listed)).collect::<Vec<_>>())).collect::<Vec<_>>());
                     println!("shown: {:?} selected {}", self.scene.iter().flat_map(|s| &s.bodies).filter(|b| b.visible).map(|b| b.id.to_string()).collect::<Vec<_>>(), self.sel.len());

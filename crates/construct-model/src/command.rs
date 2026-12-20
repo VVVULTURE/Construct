@@ -231,6 +231,9 @@ impl Command {
                 }
                 for f in doc.features.iter_mut() {
                     for_each_expr_mut(&mut f.kind, &mut |e| *e = rename_ident(e, from, to));
+                    if let FeatureKind::Derive { params, .. } = &mut f.kind {
+                        params.iter_mut().filter(|p| p.to == *from).for_each(|p| p.to = to.clone());
+                    }
                 }
                 if let Some(r) = &mut doc.sheet_rule {
                     for e in [&mut r.thickness, &mut r.bend_radius, &mut r.k_factor] {
@@ -1012,7 +1015,7 @@ fn for_each_expr_mut(kind: &mut FeatureKind, f: &mut dyn FnMut(&mut String)) {
             }
         }
         FeatureKind::Shell { thickness, .. } => f(thickness),
-        FeatureKind::Move { translate, angle, .. } | FeatureKind::Occurrence { translate, angle, .. } => {
+        FeatureKind::Move { translate, angle, .. } | FeatureKind::Occurrence { translate, angle, .. } | FeatureKind::Derive { place: Some(Placed { translate, angle, .. }), .. } => {
             translate.iter_mut().for_each(&mut *f);
             f(angle);
         }

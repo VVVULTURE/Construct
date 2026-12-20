@@ -422,6 +422,28 @@ pub fn check_properties(p: &[Property]) -> Result<(), String> {
     Ok(())
 }
 
+/// Turned about an axis through the origin, then moved.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Placed {
+    pub translate: [String; 3],
+    pub axis: OriginAxis,
+    pub angle: String,
+}
+
+impl Default for Placed {
+    fn default() -> Self {
+        let no = || "0".to_string();
+        Placed { translate: [no(), no(), no()], axis: OriginAxis::Z, angle: no() }
+    }
+}
+
+/// A parameter of a derived design, and what it is called here.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DerivedParam {
+    pub from: String,
+    pub to: String,
+}
+
 /// A derived document as embedded: the document and its own embedded files.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DerivedSource {
@@ -1697,6 +1719,13 @@ pub enum FeatureKind {
         bodies: Vec<String>,
         #[serde(default)]
         source: String,
+        /// Where they are put; as in their own design without it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        place: Option<Placed>,
+        /// Parameters brought along. They are parameters of this design whose values are
+        /// written again when the copy is brought up to date.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        params: Vec<DerivedParam>,
     },
     /// A STEP file embedded in the document; bodies come in as dumb solids.
     ImportStep {
@@ -1963,7 +1992,7 @@ impl FeatureKind {
                 }
             }
             FeatureKind::Shell { thickness, .. } => v.push(thickness),
-            FeatureKind::Move { translate, angle, .. } | FeatureKind::Occurrence { translate, angle, .. } => {
+            FeatureKind::Move { translate, angle, .. } | FeatureKind::Occurrence { translate, angle, .. } | FeatureKind::Derive { place: Some(Placed { translate, angle, .. }), .. } => {
                 v.extend(translate.iter().map(|s| s.as_str()));
                 v.push(angle);
             }

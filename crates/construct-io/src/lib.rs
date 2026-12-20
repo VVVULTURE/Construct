@@ -20,6 +20,8 @@ pub mod analysis;
 pub mod drawing;
 mod holes;
 pub mod threemf;
+mod derive;
+pub use derive::*;
 pub mod versions;
 
 use std::collections::BTreeMap;
@@ -366,31 +368,6 @@ pub fn export(
 }
 
 /// The commands that import a file into a document: embed it, then add the import feature.
-/// The embedded copy of a source document for a Derive feature.
-pub fn derived_copy(src: &Document) -> Result<Vec<u8>, String> {
-    serde_json::to_vec(&construct_model::DerivedSource { document: src.clone(), attachments: src.attachments.clone() }).map_err(|e| e.to_string())
-}
-
-/// Commands that embed another Construct document in `host` and derive its bodies (all, or
-/// those named).
-pub fn derive_commands(host: &Document, path: &Path, bodies: Vec<String>) -> Result<Vec<construct_model::command::Command>, String> {
-    use construct_model::command::Command;
-    let src = load(path).map_err(|e| format!("{}: {e}", path.display()))?;
-    let stem: String = path.file_stem().and_then(|s| s.to_str()).unwrap_or("source").chars().map(|c| if c.is_ascii_alphanumeric() || c == '_' || c == '-' { c } else { '_' }).collect();
-    let mut key = format!("derive-{stem}.json");
-    let mut n = 2;
-    while host.attachments.contains_key(&key) {
-        key = format!("derive-{stem}-{n}.json");
-        n += 1;
-    }
-    let source = std::fs::canonicalize(path).map(|p| p.display().to_string()).unwrap_or_else(|_| path.display().to_string());
-    let source = source.strip_prefix(r"\\?\").map(str::to_string).unwrap_or(source);
-    Ok(vec![
-        Command::Attach { name: key.clone(), bytes: derived_copy(&src)? },
-        Command::AddFeature { name: Some(format!("Derive {stem}")), kind: construct_model::FeatureKind::Derive { attachment: key, bodies, source }, index: None },
-    ])
-}
-
 pub fn import_commands(path: &Path) -> Result<Vec<construct_model::command::Command>, String> {
     use construct_model::FeatureKind;
     use construct_model::command::Command;
