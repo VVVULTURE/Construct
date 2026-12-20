@@ -2648,6 +2648,9 @@ pub struct Document {
     pub sheet_rule: Option<sheetmetal::SheetRule>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub components: Vec<Component>,
+    /// For features that place a component again: the bodies it was given since.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub late: BTreeMap<FeatureId, Vec<component::Late>>,
     /// Named variants of the design: parameter values and feature suppression.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub configurations: Vec<Configuration>,
@@ -2689,6 +2692,7 @@ impl Default for Document {
             drawings: Vec::new(),
             sheet_rule: None,
             components: Vec::new(),
+            late: BTreeMap::new(),
             configurations: Vec::new(),
             active_configuration: None,
             attachments: BTreeMap::new(),

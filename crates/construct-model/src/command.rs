@@ -190,8 +190,12 @@ pub struct Applied {
 impl Command {
     pub fn apply(&self, doc: &mut Document) -> Result<Applied, CommandError> {
         let was = doc.laid_out();
+        let before = doc.places_again().then(|| (doc.components.clone(), doc.features.iter().map(|f| f.id).collect::<Vec<_>>()));
         let out = self.carry_out(doc)?;
         doc.follow_patterns(&was);
+        if let Some((components, order)) = before {
+            doc.follow_components(&components, &order);
+        }
         Ok(out)
     }
 

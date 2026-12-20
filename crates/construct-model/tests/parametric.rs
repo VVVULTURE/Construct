@@ -5917,3 +5917,121 @@ fn a_damaged_import_is_repaired() {
     let s = eng.recompute(&doc);
     assert!(s.status[&rep].warnings.iter().any(|w| w.contains("1 opening is left")), "{:?}", s.status[&rep]);
 }
+
+/// What a component is given after it was placed again turns up in its copies too, beside the
+/// rest of each as it is beside the rest of the original.
+#[test]
+fn copies_get_what_their_original_is_given_later() {
+    let (mut doc, mut h, mut eng) = (Document::new("late"), History::new(), engine());
+    let comp = |name: &str, bodies: Vec<BodyId>, parent: &str| Component { name: name.into(), bodies, part_number: format!("{name}-1"), properties: vec![], parent: parent.into() };
+    let at = |s: &engine::Scene, b: BodyId| { let m = solid(s, b); (m.volume, m.centroid) };
+    let near = |s: &engine::Scene, b: BodyId, v: f64, c: [f64; 3]| {
+        let (w, d) = at(s, b);
+        assert!((v - w).abs() < 1e-6 && d.distance(glam::DVec3::from(c)) < 1e-6, "{b}: {w} {d} for {v} {c:?}");
+    };
+    let cube = |x: &str| bx("10", "10", "10", [x, "0", "0"]);
+    let arm = BodyId(add(&mut doc, &mut h, cube("0")), 0);
+    h.apply(&mut doc, &Command::SetComponents { components: vec![comp("Arm", vec![arm], "")] }).unwrap();
+    // turned a quarter: x, y go to -y, x and then 100 along x
+    let place = |c: &str| Command::PlaceComponent { component: c.into(), translate: ["100".into(), "0".into(), "0".into()], axis: OriginAxis::Z, angle: "90 deg".into() };
+    let two = h.apply(&mut doc, &place("Arm")).unwrap().feature.unwrap();
+    let three = h.apply(&mut doc, &place("Arm:2")).unwrap().feature.unwrap();
+    // since then the original went 5 up and its first copy 7 along y
+    let mv = |b, t: [&str; 3]| FeatureKind::Move { bodies: vec![b], translate: t.map(String::from), axis: OriginAxis::Z, angle: "0 deg".into() };
+    add(&mut doc, &mut h, mv(arm, ["0", "0", "5"]));
+    add(&mut doc, &mut h, mv(BodyId(two, 0), ["0", "7", "0"]));
+    // a block beside the arm, put in place by a move before the arm is given it, and another
+    // in a component of its own inside the arm
+    let pad = BodyId(add(&mut doc, &mut h, bx("4", "4", "4", ["0", "0", "0"])), 0);
+    add(&mut doc, &mut h, mv(pad, ["20", "0", "5"]));
+    let cap = BodyId(add(&mut doc, &mut h, bx("2", "2", "2", ["0", "0", "15"])), 0);
+    h.apply(&mut doc, &Command::SetBodyMaterial { body: pad, material: "Brass".into() }).unwrap();
+    let before = doc.clone();
+    let mut all = doc.components.clone();
+    all[0].bodies.push(pad);
+    all.push(comp("Cap", vec![cap], "Arm"));
+    h.apply(&mut doc, &Command::SetComponents { components: all }).unwrap();
+    let find = |doc: &Document, n: &str| doc.components.iter().find(|c| c.name == n).unwrap_or_else(|| panic!("no {n}: {:?}", doc.components)).clone();
+    let (arm2, arm3, cap2, cap3) = (find(&doc, "Arm:2"), find(&doc, "Arm:3"), find(&doc, "Cap:2"), find(&doc, "Cap:3"));
+    assert_eq!((arm2.bodies.len(), arm3.bodies.len(), doc.components.len()), (2, 2, 6));
+    assert_eq!((cap2.parent.as_str(), cap3.parent.as_str(), cap2.part_number.as_str()), ("Arm:2", "Arm:3", "Cap-1"));
+    let (pad2, pad3) = (arm2.bodies[1], arm3.bodies[1]);
+    assert!([pad2, pad3].iter().all(|b| doc.original(*b) == pad && doc.body_materials[b] == "Brass"));
+    let s = eng.recompute(&doc);
+    assert!(s.errors() == 0 && s.status.values().all(|s| s.warnings.is_empty()) && s.bodies.len() == 9, "{:?}", s.status);
+    // the pad stands at 22, 2, 7 on an arm 5 up; beside the arm as it was made that is z 2
+    near(&s, pad, 64.0, [22.0, 2.0, 7.0]);
+    near(&s, pad2, 64.0, [98.0, 29.0, 2.0]);
+    near(&s, pad3, 64.0, [78.0, 98.0, 2.0]);
+    near(&s, cap2.bodies[0], 8.0, [99.0, 8.0, 11.0]);
+    near(&s, cap3.bodies[0], 8.0, [99.0, 99.0, 11.0]);
+    // a joint or move of the copy takes it along, and what is done to the pad reaches all
+    let cut = |t: BodyId, o: [&str; 3]| FeatureKind::Primitive { kind: PrimitiveKind::Box { x: "2".into(), y: "4".into(), z: "4".into() }, plane: PlaneRef::Origin(OriginPlane::XY), origin: o.map(String::from), op: BodyOp::Cut, targets: vec![t] };
+    let c = add(&mut doc, &mut h, cut(pad, ["20", "0", "5"]));
+    let s = eng.recompute(&doc);
+    near(&s, pad, 32.0, [23.0, 2.0, 7.0]);
+    near(&s, pad2, 32.0, [98.0, 30.0, 2.0]);
+    near(&s, pad3, 32.0, [77.0, 98.0, 2.0]);
+    // it is a body like any other for what comes after
+    let own = add(&mut doc, &mut h, cut(pad3, ["75", "96", "0"]));
+    let s = eng.recompute(&doc);
+    assert!(s.errors() == 0 && s.status[&own].warnings.len() == 1, "{:?}", s.status);
+    assert!(at(&s, pad3).0 < 31.0 && (at(&s, pad2).0 - 32.0).abs() < 1e-6);
+    // saved and read again it is the same design
+    let back: Document = serde_json::from_str(&serde_json::to_string(&doc).unwrap()).unwrap();
+    assert_eq!(back.late, doc.late);
+    assert!(!doc.late.is_empty());
+    h.undo(&mut doc);
+    h.undo(&mut doc);
+
+    // taken out of the arm again the copies lose it, with the cap's component still there
+    let mut all = doc.components.clone();
+    all[0].bodies.retain(|b| *b != pad);
+    h.apply(&mut doc, &Command::SetComponents { components: all }).unwrap();
+    assert!(find(&doc, "Arm:2").bodies == [arm2.bodies[0]] && find(&doc, "Arm:3").bodies == [arm3.bodies[0]] && find(&doc, "Cap:3") == cap3);
+    assert_eq!(eng.recompute(&doc).bodies.len(), 7);
+    // deleted, the cap goes from every copy
+    h.apply(&mut doc, &Command::DeleteFeatures { ids: vec![cap.0], cascade: false }).unwrap();
+    assert!(doc.late.is_empty() && !doc.components.iter().any(|c| c.name.starts_with("Cap:")), "{:?}", doc.components);
+    let s = eng.recompute(&doc);
+    assert!(s.errors() == 0 && s.bodies.len() == 4, "{:?}", s.status);
+    while doc != before {
+        assert!(h.undo(&mut doc).is_some());
+    }
+    let _ = (c, three);
+}
+
+/// The copies of a pattern too, those that come later and those that go.
+#[test]
+fn pattern_copies_get_what_their_original_is_given_later() {
+    let (mut doc, mut h, mut eng) = (Document::new("late pattern"), History::new(), engine());
+    let comp = |name: &str, bodies: Vec<BodyId>| Component { name: name.into(), bodies, ..Default::default() };
+    let b = |doc: &mut Document, h: &mut History, at: [&str; 3]| BodyId(add(doc, h, bx("10", "10", "10", at)), 0);
+    let foot = b(&mut doc, &mut h, ["0", "0", "0"]);
+    h.apply(&mut doc, &Command::SetComponents { components: vec![comp("Foot", vec![foot])] }).unwrap();
+    let row = |n: &str| FeatureKind::OccurrencePattern { bodies: vec![foot], kind: PatternKind::Linear { axis: AxisRef::Origin(OriginAxis::Y), count: n.into(), spacing: "50".into(), second: None, spread: Default::default() }, skip: vec![3] };
+    let p = add(&mut doc, &mut h, row("4"));
+    let extra = b(&mut doc, &mut h, ["0", "0", "10"]);
+    let mut all = doc.components.clone();
+    all[0].bodies.push(extra);
+    h.apply(&mut doc, &Command::SetComponents { components: all }).unwrap();
+    let mut tops = |doc: &Document| {
+        let s = eng.recompute(doc);
+        assert_eq!(s.errors(), 0, "{:?}", s.status);
+        let mut v: Vec<i64> = s.bodies.iter().map(|b| solid(&s, b.id).centroid).filter(|c| c.z > 10.0).map(|c| c.y.round() as i64).collect();
+        v.sort();
+        assert!(doc.components.iter().all(|c| c.bodies.len() == 2 && c.bodies.iter().all(|b| s.body(*b).is_some())), "{:?}", doc.components);
+        assert_eq!(doc.components.len(), v.len());
+        v
+    };
+    assert_eq!(tops(&doc), [5, 55, 155]);
+    h.apply(&mut doc, &Command::EditFeature { id: p, kind: row("6") }).unwrap();
+    assert_eq!(tops(&doc), [5, 55, 155, 205, 255]);
+    h.apply(&mut doc, &Command::EditFeature { id: p, kind: row("2") }).unwrap();
+    assert_eq!(tops(&doc), [5, 55]);
+    // a component put into its own copy's company does not go round for ever
+    let mut all = doc.components.clone();
+    all[1].parent = "Foot".into();
+    h.apply(&mut doc, &Command::SetComponents { components: all }).unwrap();
+    assert!(doc.components.len() == 2 && eng.recompute(&doc).bodies.len() == 4);
+}

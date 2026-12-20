@@ -2520,3 +2520,104 @@ fn left_and_right_round_parts() {
     assert_eq!(s.errors(), 0, "{:?}", s.status);
     assert_eq!(construct_io::bom(&s, &doc).iter().map(|r| r.qty).collect::<Vec<_>>(), [2, 2, 1, 1]);
 }
+
+/// Meshes are placed, patterned, mirrored and moved with their component like solids, and the
+/// copies follow what is done to the mesh they are of, also when it becomes a solid.
+#[test]
+fn meshes_are_placed_and_copied_like_solids() {
+    let d = tmpdir("meshcopies");
+    let mut e = engine();
+    let mut h = History::new();
+    let add = |doc: &mut Document, h: &mut History, kind: FeatureKind| h.apply(doc, &Command::AddFeature { name: None, kind, index: None }).unwrap().feature.unwrap();
+    let cube = |x: &str, at: [&str; 3]| FeatureKind::Primitive { kind: PrimitiveKind::Box { x: x.into(), y: "10".into(), z: "10".into() }, plane: PlaneRef::Origin(OriginPlane::XY), origin: at.map(String::from), op: BodyOp::NewBody, targets: vec![] };
+    let mut one = Document::new("cube");
+    add(&mut one, &mut h, cube("10", ["0", "0", "0"]));
+    let scene = e.recompute(&one);
+    let stl = d.join("cube.stl");
+    std::fs::write(&stl, export(&mut e, &scene, None, ExportFormat::StlBinary).unwrap()).unwrap();
+
+    let mut doc = Document::new("meshes");
+    let mut h = History::new();
+    for c in construct_io::import_commands(&stl).unwrap() {
+        h.apply(&mut doc, &c).unwrap();
+    }
+    let mesh = BodyId(doc.features.last().unwrap().id, 0);
+    let solid = BodyId(add(&mut doc, &mut h, cube("10", ["20", "0", "0"])), 0);
+    h.apply(&mut doc, &Command::SetComponents { components: vec![Component { name: "Mixed".into(), bodies: vec![mesh, solid], ..Default::default() }] }).unwrap();
+    // volume, and the middle of the box round it, of a body of either kind
+    let look = |s: &engine::Scene, b: BodyId| {
+        let b = s.body(b).unwrap_or_else(|| panic!("no {b}"));
+        let m = construct_mesh::TriMesh { positions: b.mesh.positions.clone(), indices: b.mesh.indices.clone() };
+        let (mut lo, mut hi) = ([f32::INFINITY; 3], [f32::NEG_INFINITY; 3]);
+        for p in &m.positions {
+            for i in 0..3 {
+                lo[i] = lo[i].min(p[i]);
+                hi[i] = hi[i].max(p[i]);
+            }
+        }
+        (matches!(b.kind, SceneBodyKind::Mesh), construct_mesh::analyse(&m, 45.0).volume.round(), [0, 1, 2].map(|i| ((lo[i] + hi[i]) * 5.0).round() / 10.0))
+    };
+    let place = Command::PlaceComponent { component: "Mixed".into(), translate: ["100".into(), "0".into(), "0".into()], axis: OriginAxis::Z, angle: "90 deg".into() };
+    let two = h.apply(&mut doc, &place).unwrap().feature.unwrap();
+    let image = add(&mut doc, &mut h, FeatureKind::OccurrencePattern { bodies: vec![mesh, solid], kind: PatternKind::Mirror { plane: PlaneRef::Origin(OriginPlane::YZ) }, skip: vec![] });
+    let row = PatternKind::Linear { axis: AxisRef::Origin(OriginAxis::Z), count: "3".into(), spacing: "30".into(), second: None, spread: Default::default() };
+    let plain = add(&mut doc, &mut h, FeatureKind::Pattern { bodies: vec![mesh], kind: row.clone(), skip: vec![], join: false });
+    let s = e.recompute(&doc);
+    assert_eq!(s.errors(), 0, "{:?}", s.status);
+    assert_eq!(look(&s, mesh), (true, 1000.0, [5.0, 5.0, 5.0]));
+    assert_eq!(look(&s, BodyId(two, 0)), (true, 1000.0, [95.0, 5.0, 5.0]));
+    assert_eq!(look(&s, BodyId(two, 1)), (false, 1000.0, [95.0, 25.0, 5.0]));
+    // a mirror image is turned the right way out: its volume is not negative
+    assert_eq!(look(&s, BodyId(image, 0)), (true, 1000.0, [-5.0, 5.0, 5.0]));
+    assert_eq!(look(&s, BodyId(plain, 1)), (true, 1000.0, [5.0, 5.0, 65.0]));
+    // a joint takes the mesh of its component along, an alignment one it is told to
+    let base = BodyId(add(&mut doc, &mut h, cube("10", ["0", "200", "0"])), 0);
+    let face = |s: &engine::Scene, b: BodyId, end: &str| FaceRef { body: b, name: s.body(b).unwrap().face_names.iter().find(|n| n.ends_with(end)).unwrap().clone(), hint: None };
+    let s = e.recompute(&doc);
+    let moving = BodyId(two, 1);
+    let joint = |flip| FeatureKind::Joint {
+        moving,
+        on_moving: JointOrigin::Face(face(&s, moving, "-z")),
+        target: JointOrigin::Face(face(&s, base, "+z")),
+        kind: JointKind::Rigid,
+        angle: String::new(),
+        offset: String::new(),
+        slide: Default::default(),
+        tilt: String::new(),
+        flip,
+        limits: Default::default(),
+        link: None,
+        as_built: false,
+        along: None,
+    };
+    let align = FeatureKind::Align { body: moving, with: vec![BodyId(two, 0)], from: AlignOn::Face(face(&s, moving, "-z")), to: AlignOn::Face(face(&s, base, "+z")), flush: false, slide: false, offset: String::new(), angle: String::new() };
+    for kind in [align, joint(false)] {
+        let mut doc = doc.clone();
+        add(&mut doc, &mut History::new(), kind);
+        let s = e.recompute(&doc);
+        assert_eq!(s.errors(), 0, "{:?}", s.status);
+        let (m, b) = (look(&s, BodyId(two, 0)), look(&s, moving));
+        assert!(m.0 && m.1 == 1000.0 && b.2 == [5.0, 205.0, 15.0] && m.2[2] == 15.0, "{m:?} {b:?}");
+        let apart = (m.2[0] - b.2[0]).hypot(m.2[1] - b.2[1]);
+        assert!((apart - 20.0).abs() < 0.11, "{apart}");
+    }
+    // cut in half, and then made solid, the copies are too; a plain pattern is as it was
+    add(&mut doc, &mut h, FeatureKind::MeshEdit { body: mesh, op: MeshOp::PlaneCut { plane: PlaneRef::Origin(OriginPlane::XY), offset: "4".into(), keep: KeepSide::Below, cap: true } });
+    let s = e.recompute(&doc);
+    assert_eq!(s.errors(), 0, "{:?}", s.status);
+    for b in [mesh, BodyId(two, 0), BodyId(image, 0)] {
+        assert_eq!((look(&s, b).0, look(&s, b).1), (true, 400.0), "{b}");
+    }
+    assert_eq!(look(&s, BodyId(plain, 0)).1, 1000.0);
+    add(&mut doc, &mut h, FeatureKind::MeshToBrep { body: mesh, merge_planar: true });
+    let s = e.recompute(&doc);
+    assert_eq!(s.errors(), 0, "{:?}", s.status);
+    for b in [mesh, BodyId(two, 0), BodyId(image, 0)] {
+        assert_eq!((look(&s, b).0, look(&s, b).1), (false, 400.0), "{b}");
+    }
+    assert_eq!(s.bodies.len(), 9);
+    // joining copies of a mesh is refused in words
+    let f = add(&mut doc, &mut h, FeatureKind::Pattern { bodies: vec![BodyId(plain, 0)], kind: row, skip: vec![], join: true });
+    let s = e.recompute(&doc);
+    assert!(s.status[&f].errors.iter().any(|e| e.contains("turn Join off")), "{:?}", s.status[&f]);
+}

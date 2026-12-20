@@ -76,9 +76,25 @@ struct State {
     stands: BTreeMap<BodyId, DMat4>,
     /// The bodies the feature at hand only moved.
     shifted: std::collections::BTreeSet<BodyId>,
+    /// Bodies that came late to copies and have been placed.
+    late: std::collections::BTreeSet<BodyId>,
 }
 
 impl State {
+    fn has(&self, b: BodyId) -> bool {
+        self.bodies.contains_key(&b) || self.meshes.contains_key(&b)
+    }
+
+    /// What a body is at this moment, to tell whether it changed.
+    fn now(&self, b: BodyId) -> (Option<BodyH>, Option<*const MeshBody>) {
+        (self.bodies.get(&b).map(|b| b.h), self.meshes.get(&b).map(Arc::as_ptr))
+    }
+
+    /// The body a placed copy is of, or the body itself, and where it stands.
+    fn root(&self, b: BodyId) -> (BodyId, DMat4) {
+        self.copies.get(&b).copied().unwrap_or_else(|| (b, self.stands.get(&b).copied().unwrap_or(DMat4::IDENTITY)))
+    }
+
     /// Notes that a body was moved as it is.
     fn shift(&mut self, body: BodyId, m: &DMat4) {
         let at = match self.copies.get_mut(&body) {
@@ -362,6 +378,7 @@ impl Engine {
         let mut h = std::collections::hash_map::DefaultHasher::new();
         prev.hash(&mut h);
         serde_json::to_string(f).unwrap_or_default().hash(&mut h);
+        format!("{:?}", doc.late.get(&f.id)).hash(&mut h);
         for text in f.kind.expressions() {
             if let Ok(e) = Expr::parse(text) {
                 for r in e.references() {
@@ -437,6 +454,9 @@ impl Engine {
                     Ok(()) => state = next,
                     Err(e) => status.errors.push(e),
                 }
+            }
+            if !doc.late.is_empty() {
+                self.place_late(doc, &active[..=i], &mut state, &mut status);
             }
             stats.computed += 1;
             self.cache.push(CacheEntry {
@@ -627,17 +647,56 @@ impl Engine {
 
     /// Makes the copy `to` of a body as that body is now.
     fn place(&mut self, st: &mut State, to: BodyId, of: BodyId, at: DMat4) -> FResult<()> {
-        let b = st.bodies.get(&of).ok_or_else(|| format!("body {of} is not available"))?.clone();
         let made = st.stands.get(&of).copied().unwrap_or(DMat4::IDENTITY);
-        let out = self.kernel.transform(b.h, &(at * made.inverse())).map_err(ke)?;
+        let m = at * made.inverse();
+        st.copies.insert(to, (of, at));
+        if let Some(mesh) = st.meshes.get(&of) {
+            let mesh = Arc::new(mesh.transformed(&m));
+            st.bodies.remove(&to);
+            st.meshes.insert(to, mesh);
+            return Ok(());
+        }
+        let b = st.bodies.get(&of).ok_or_else(|| format!("body {of} is not available"))?.clone();
+        st.meshes.remove(&to);
+        let out = self.kernel.transform(b.h, &m).map_err(ke)?;
         let mut pre = Names::default();
         for (h, n) in &b.names.faces {
             pre.faces.insert(*h, crate::component::copied(to) + n);
         }
         let names = self.name(to.0, &out, vec![&pre])?;
         st.bodies.insert(to, BodyState { h: out.body, names });
-        st.copies.insert(to, (of, at));
         Ok(())
+    }
+
+    /// Gives copies the bodies their original was given after they were placed, each beside
+    /// the rest of its copy as the new one is beside the rest of the original.
+    fn place_late(&mut self, doc: &Document, done: &[std::borrow::Cow<Feature>], st: &mut State, status: &mut FeatureStatus) {
+        let laid = doc.laid_out();
+        for f in done.iter().filter(|f| !f.suppressed) {
+            let Some((list, (bodies, ks))) = doc.late.get(&f.id).zip(Document::places(f, &laid)) else { continue };
+            for l in list.iter().filter(|l| done.iter().any(|d| d.id == l.after)) {
+                for k in &ks {
+                    let to = crate::component::late_id(f.id, l.slot, *k);
+                    if st.late.contains(&to) || !st.has(l.body) {
+                        continue;
+                    }
+                    let beside = bodies.iter().enumerate().map(|(i, b)| (crate::component::nth(f.id, bodies.len(), *k, i), *b)).filter(|(c, b)| st.has(*c) && st.has(*b));
+                    let with: Vec<_> = beside.collect();
+                    let Some((c, b)) = with.iter().find(|(c, _)| st.copies.contains_key(c)) else {
+                        if !with.is_empty() && done.last().is_some_and(|d| d.id == l.after) {
+                            status.warnings.push(format!("body {} was not added to the copy made by {}, which no longer follows its original", l.body, f.name));
+                        }
+                        continue;
+                    };
+                    let (of, at) = st.root(l.body);
+                    let at = st.root(*c).1 * st.root(*b).1.inverse() * at;
+                    match self.place(st, to, of, at) {
+                        Ok(()) => drop(st.late.insert(to)),
+                        Err(e) => status.warnings.push(format!("body {} could not be added to the copy made by {}: {e}", l.body, f.name)),
+                    }
+                }
+            }
+        }
     }
 
     /// After a feature: copies of a body it changed are made again, and a copy it changed
@@ -646,9 +705,9 @@ impl Engine {
         if st.copies.is_empty() {
             return Ok(());
         }
-        let changed = |st: &State, b: &BodyId| st.bodies.get(b).map(|b| b.h) != was.bodies.get(b).map(|b| b.h) && !st.shifted.contains(b);
+        let changed = |st: &State, b: &BodyId| st.now(*b) != was.now(*b) && !st.shifted.contains(b);
         for (id, (of, at)) in st.copies.clone() {
-            if !st.bodies.contains_key(&id) || !st.bodies.contains_key(&of) {
+            if !st.has(id) || !st.has(of) {
                 st.copies.remove(&id);
             } else if was.copies.contains_key(&id) && changed(st, &id) {
                 st.copies.remove(&id);
@@ -663,10 +722,15 @@ impl Engine {
 
     /// Moves `body` and the rest of its component rigidly by `m`.
     fn move_group(&mut self, st: &mut State, fid: FeatureId, doc: &Document, body: BodyId, m: &DMat4) -> FResult<()> {
-        if !st.bodies.contains_key(&body) {
+        if !st.has(body) {
             return Err(format!("body {body} is not available"));
         }
         for id in doc.rigid_group(body) {
+            if let Some(mesh) = st.meshes.get_mut(&id) {
+                *mesh = Arc::new(mesh.transformed(m));
+                st.shift(id, m);
+                continue;
+            }
             // a component may list bodies made later in the timeline: move those present
             let Some(b) = st.bodies.get(&id).cloned() else { continue };
             let out = self.kernel.transform(b.h, m).map_err(ke)?;
@@ -2822,6 +2886,11 @@ impl Engine {
                 let ((p, u), (q, v)) = (self.align_on(from, st, status)?, self.align_on(to, st, status)?);
                 let m = if *slide { DMat4::from_translation(q + v * off - p) } else { align_matrix(p, u, q, v, *flush, off, ang) };
                 for body in std::iter::once(body).chain(with).collect::<BTreeSet<_>>() {
+                    if let Some(mesh) = st.meshes.get_mut(body) {
+                        *mesh = Arc::new(mesh.transformed(&m));
+                        st.shift(*body, &m);
+                        continue;
+                    }
                     let b = st.bodies.get(body).ok_or_else(|| format!("body {body} is not available"))?.clone();
                     let out = self.kernel.transform(b.h, &m).map_err(ke)?;
                     let names = self.name(fid, &out, vec![&b.names])?;
@@ -2987,11 +3056,8 @@ impl Engine {
                         return Err("no bodies selected".into());
                     }
                     for (i, b) in bodies.iter().enumerate() {
-                        if st.meshes.contains_key(b) {
-                            return Err("a mesh cannot be placed again this way: turn it into a solid first (Mesh to Solid)".into());
-                        }
                         // a copy of a copy is one of the original, so all follow the same body
-                        let (of, at) = st.copies.get(b).copied().unwrap_or_else(|| (*b, st.stands.get(b).copied().unwrap_or(DMat4::IDENTITY)));
+                        let (of, at) = st.root(*b);
                         self.place(st, BodyId(fid, i as u32), of, m * at)?;
                     }
                     return Ok(());
@@ -2999,6 +3065,7 @@ impl Engine {
                 for id in bodies {
                     if let Some(mesh) = st.meshes.get_mut(id) {
                         *mesh = Arc::new(mesh.transformed(&m));
+                        st.shift(*id, &m);
                         continue;
                     }
                     let b = st
@@ -3053,15 +3120,9 @@ impl Engine {
                     return Err("click the component or bodies to repeat".into());
                 }
                 let mats = self.pattern_mats(kind, ev, st, status)?;
-                let mut from = Vec::new();
-                for b in bodies {
-                    if st.meshes.contains_key(b) {
-                        return Err("a mesh cannot be placed again this way: turn it into a solid first (Mesh to Solid)".into());
-                    }
-                    // a copy of a copy is one of the original, so all follow the same body
-                    from.push(st.copies.get(b).copied().unwrap_or_else(|| (*b, st.stands.get(b).copied().unwrap_or(DMat4::IDENTITY))));
-                }
-                let middle = bodies.iter().filter_map(|b| self.kernel.bounds(st.bodies.get(b)?.h).ok()).reduce(|a, b| (a.0.min(b.0), a.1.max(b.1))).map(|(lo, hi)| (lo + hi) / 2.0);
+                // a copy of a copy is one of the original, so all follow the same body
+                let from: Vec<_> = bodies.iter().map(|b| st.root(*b)).collect();
+                let middle = self.middle(st, bodies);
                 status.copies = middle.map_or(vec![], |c| mats.iter().map(|m| m.transform_point3(c)).collect());
                 for (k, m) in mats.iter().enumerate().filter(|(k, _)| !skip.contains(&(*k as u32 + 2))) {
                     for (i, (of, at)) in from.iter().enumerate() {
@@ -3071,7 +3132,7 @@ impl Engine {
             }
             FeatureKind::Pattern { bodies, kind, join, skip } => {
                 let mats = self.pattern_mats(kind, ev, st, status)?;
-                let middle = bodies.iter().filter_map(|b| self.kernel.bounds(st.bodies.get(b)?.h).ok()).reduce(|a, b| (a.0.min(b.0), a.1.max(b.1))).map(|(lo, hi)| (lo + hi) / 2.0);
+                let middle = self.middle(st, bodies);
                 status.copies = middle.map_or(vec![], |c| mats.iter().map(|m| m.transform_point3(c)).collect());
                 self.copies(st, fid, bodies, &mats, skip, join.then_some(SEW), status)?;
             }
@@ -4571,6 +4632,15 @@ impl Engine {
         Ok(mats)
     }
 
+    /// The middle of the box round these bodies.
+    fn middle(&self, st: &State, bodies: &[BodyId]) -> Option<DVec3> {
+        let of = |b: &BodyId| match st.meshes.get(b) {
+            Some(m) => m.positions.iter().map(|p| DVec3::from(p.map(f64::from))).map(|p| (p, p)).reduce(|a, b| (a.0.min(b.0), a.1.max(b.1))),
+            None => self.kernel.bounds(st.bodies.get(b)?.h).ok(),
+        };
+        bodies.iter().filter_map(of).reduce(|a, b| (a.0.min(b.0), a.1.max(b.1))).map(|(lo, hi)| (lo + hi) / 2.0)
+    }
+
     /// Copies of bodies at each of `mats`. With `join` they become one with the original:
     /// solids united, surfaces sewn where their edges meet within that distance.
     #[allow(clippy::too_many_arguments)]
@@ -4588,6 +4658,15 @@ impl Engine {
             return Err("no bodies selected".into());
         }
         for (s, src) in bodies.iter().enumerate() {
+            if let Some(mesh) = st.meshes.get(src).cloned() {
+                if join.is_some() {
+                    return Err("a mesh can be copied but not joined to its copies: turn Join off, or make it a solid first (Mesh to Solid)".into());
+                }
+                for (k, m) in mats.iter().enumerate().filter(|(k, _)| !skip.contains(&(*k as u32 + 2))) {
+                    st.meshes.insert(BodyId(fid, (s * mats.len() + k) as u32), Arc::new(mesh.transformed(m)));
+                }
+                continue;
+            }
             let b = st
                 .bodies
                 .get(src)
