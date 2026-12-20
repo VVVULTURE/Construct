@@ -69,7 +69,7 @@ struct Uniforms {
     eye: [f32; 4],
     light: [f32; 4],
     /// x: zebra stripes, y: material finishes, z: stripe count, w: analysis (0 none,
-    /// 1 draft, 2 curvature map)
+    /// 1 draft, 2 curvature map, 3 environment map, 4 tool radius, 5 reach)
     mode: [f32; 4],
     /// Draft: pull direction and sin(threshold angle). Curvature: w is the reference radius.
     ana: [f32; 4],
@@ -144,6 +144,26 @@ fn env(r: vec3<f32>) -> vec3<f32> {
         c = mix(c, vec3<f32>(0.20, 0.78, 0.30), pos);
         c = mix(c, vec3<f32>(0.90, 0.22, 0.20), neg);
         return vec4<f32>(c * shade, 1.0);
+    }
+    if (u.mode.w > 3.5) {
+        // tool radius and reach: the colours are worked out with the model
+        return vec4<f32>(v.c * shade, 1.0);
+    }
+    if (u.mode.w > 2.5) {
+        // environment map: a mirror in a room of even lines under a bright lamp, so that the
+        // lines show how the surface bends and break where it has a crease
+        let up = clamp(r.z, -1.0, 1.0);
+        var c = mix(vec3<f32>(0.30, 0.24, 0.18), vec3<f32>(0.50, 0.42, 0.32), smoothstep(-1.0, 0.0, up));
+        if (up > 0.0) { c = mix(vec3<f32>(0.78, 0.86, 0.95), vec3<f32>(0.16, 0.34, 0.66), smoothstep(0.0, 0.9, up)); }
+        let high = asin(up) * 9.0 / 3.14159;
+        let wide = atan2(r.y, r.x) * 6.0 / 3.14159;
+        let a = abs(fract(high - 0.5) - 0.5) / max(fwidth(high), 1e-4);
+        // (the turn jumps once round, so its width is taken from the direction itself)
+        let flat = max(length(r.xy), 1e-3);
+        let b = abs(fract(wide - 0.5) - 0.5) / max(length(fwidth(r.xy)) / flat * 6.0 / 3.14159, 1e-4);
+        c = mix(vec3<f32>(0.05, 0.06, 0.08), c, smoothstep(0.5, 1.6, min(a, b)));
+        c = mix(c, vec3<f32>(1.0, 0.98, 0.92), smoothstep(0.93, 0.95, dot(r, normalize(vec3<f32>(0.4, -0.5, 0.77)))));
+        return vec4<f32>(c, 1.0);
     }
     if (u.mode.w > 1.5) {
         // curvature map: how fast the display normal turns per unit length (1/radius),
@@ -370,7 +390,7 @@ pub struct ViewportCallback {
     pub style: Style,
     pub zebra: bool,
     pub finishes: bool,
-    /// 0 none, 1 draft analysis, 2 curvature map.
+    /// 0 none, 1 draft analysis, 2 curvature map, 3 environment map, 4 tool radius, 5 reach.
     pub analysis: u8,
     /// Draft: pull direction and sin(threshold); curvature: w = reference radius.
     pub ana: [f32; 4],

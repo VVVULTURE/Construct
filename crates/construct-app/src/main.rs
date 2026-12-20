@@ -46,7 +46,7 @@ fn main() -> eframe::Result {
         style: flag("--style").and_then(|v| v.parse().ok()),
         zebra: args.iter().any(|a| a == "--zebra"),
         menu: flag("--menu"),
-        analysis: flag("--analysis").map(|v| if v.starts_with('c') { 2 } else { 1 }),
+        analysis: flag("--analysis").map(|v| match v.as_bytes().first() { Some(b'c') => 2, Some(b'e') => 3, Some(b't') => 4, Some(b'r') => 5, _ => 1 }),
         window: flag("--window").and_then(|v| {
             let (x, y) = v.split_once(',')?;
             Some(egui::pos2(x.parse().ok()?, y.parse().ok()?))

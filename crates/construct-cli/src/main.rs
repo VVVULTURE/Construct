@@ -52,7 +52,7 @@ USAGE:
                    [--dof AMOUNT (lens radius / focus distance, e.g. 0.02)] [--gif (turntable.gif too)] [--force]
                    (path-traced on the GPU, or the CPU with --cpu or when there is no GPU; a turntable
                    writes frame_000.png .. into FOLDER)
-  construct surface <file.construct> <body> [--pull X,Y,Z] [--min-draft DEG]   (curvature and draft per face)
+  construct surface <file.construct> <body> [--pull X,Y,Z] [--min-draft DEG]   (curvature and draft per face, inside radii, reach)
   construct motion <file.construct> <param> <from> <to> [--steps N] [--unit deg|mm] [--clearance MM]
                   (drives a parameter through a range and checks for collisions at each step)
   construct resin <file.construct> <out.sl1> [--res WxH] [--pixel MM] [--layer MM] [--exposure S] [--aa N] [--orient auto]
@@ -479,6 +479,7 @@ fn main() -> ExitCode {
                 );
             }
             println!("{low} face(s) with less than {min_draft}° of draft along ({}, {}, {})", pull.x, pull.y, pull.z);
+            print!("{}", construct_io::analysis::report(&mut e, &scene, body, pull)?);
             Ok(ExitCode::SUCCESS)
         }
         "bom" => {

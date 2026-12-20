@@ -902,6 +902,43 @@ pub fn paint(p: &Painter, r: Rect, key: &str) {
             s.fill_plain(&[(0.16, 0.70), (0.84, 0.70), (0.76, 0.80), (0.24, 0.80)], Color32::from_rgb(230, 56, 51));
             s.arrow((0.50, 0.20), (0.50, 0.02), BLUE);
         }
+        "envana" => {
+            s.circle(0.50, 0.50, 0.38, Some(Color32::from_rgb(90, 140, 205)), INK);
+            s.fill_plain(&[(0.13, 0.54), (0.87, 0.54), (0.76, 0.77), (0.50, 0.87), (0.24, 0.77)], Color32::from_rgb(128, 106, 80));
+            s.thin(&[(0.50, 0.12), (0.50, 0.88)], INK);
+            s.thin(&[(0.13, 0.54), (0.87, 0.54)], INK);
+            s.circle(0.64, 0.31, 0.07, Some(Color32::WHITE), Color32::WHITE);
+        }
+        "combana" | "isoana" => {
+            let arc = |f: f32, r: f32| (0.50 - r * (f * 2.4 - 1.2).sin() * -1.0, 0.98 - r * (f * 2.4 - 1.2).cos());
+            let at = |r: f32| (0..=12).map(|i| arc(i as f32 / 12.0, r)).collect::<Vec<_>>();
+            if key == "combana" {
+                for i in 0..=8 {
+                    s.thin(&[arc(i as f32 / 8.0, 0.46), arc(i as f32 / 8.0, 0.80)], BLUE);
+                }
+                s.thin(&at(0.80), BLUE);
+                s.line(&at(0.46), ORANGE);
+            } else {
+                s.fill(&[arc(0.0, 0.40), arc(0.25, 0.40), arc(0.5, 0.40), arc(0.75, 0.40), arc(1.0, 0.40), arc(1.0, 0.86), arc(0.75, 0.86), arc(0.5, 0.86), arc(0.25, 0.86), arc(0.0, 0.86)], BLUE);
+                s.thin(&at(0.55), ORANGE);
+                s.thin(&at(0.70), ORANGE);
+                for f in [0.25, 0.5, 0.75] {
+                    s.thin(&[arc(f, 0.40), arc(f, 0.86)], ORANGE);
+                }
+            }
+        }
+        "toolana" => {
+            // a round tool that does not reach into a corner
+            s.fill(&[(0.08, 0.10), (0.28, 0.10), (0.28, 0.72), (0.92, 0.72), (0.92, 0.90), (0.08, 0.90)], BLUE);
+            s.circle(0.58, 0.42, 0.28, None, INK);
+            s.line(&[(0.28, 0.54), (0.28, 0.72), (0.46, 0.72)], Color32::from_rgb(230, 56, 51));
+        }
+        "reachana" => {
+            s.fill_plain(&[(0.08, 0.70), (0.92, 0.70), (0.92, 0.88), (0.08, 0.88)], Color32::from_rgb(51, 199, 77));
+            s.fill_plain(&[(0.50, 0.70), (0.92, 0.70), (0.92, 0.88), (0.50, 0.88)], Color32::from_rgb(230, 56, 51));
+            s.fill(&[(0.50, 0.30), (0.92, 0.30), (0.92, 0.46), (0.50, 0.46)], BLUE);
+            s.arrow((0.28, 0.08), (0.28, 0.64), BLUE);
+        }
         "curvana" => {
             // a bump coloured from flat blue to a tight red crown
             let cols = [(38, 89, 242), (38, 200, 210), (64, 217, 77), (250, 214, 46), (235, 56, 46)];

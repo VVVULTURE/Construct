@@ -27,6 +27,42 @@ pub struct OgeomSession {
 /// How many steps a ruled strip is read in along its edge.
 const STEPS: usize = 96;
 
+/// An edge on one of its faces: the face's surface, and which way round each is used.
+struct Seat {
+    edge: Shape,
+    surface: ogeom::geom::SurfaceGeometry,
+    curve: Curve,
+    range: (f64, f64),
+    /// 1, or -1 where the face walks the edge backwards.
+    ahead: f64,
+    /// 1, or -1 where the face looks against its surface's normal.
+    side: f64,
+}
+
+impl Seat {
+    /// The point a fraction along, the way the face walks the edge there (the face on its
+    /// left), and the way the face looks.
+    fn at(&self, f: f64) -> KResult<(DVec3, DVec3, DVec3)> {
+        use ogeom::geom::{Curve3d as _, Surface as _};
+        let u = self.range.0 + (self.range.1 - self.range.0) * f;
+        let q = self.curve.point_at(u, T).map_err(err)?;
+        let t = gv(self.curve.tangent_at(u, T).map_err(err)?.vector()) * self.ahead;
+        let (a, b) = ogeom::algo::project_on_surface(&self.surface, q, 32, T).map_err(err)?.parameters;
+        let (du, dv) = self.surface.d1_at(a, b, T).map_err(err)?;
+        let n = gv(du).cross(gv(dv)).normalize_or_zero() * self.side;
+        if n == DVec3::ZERO {
+            return Err(KernelError::Invalid("the edge runs through the tip of its face".into()));
+        }
+        Ok((g(q), t, n))
+    }
+}
+
+/// The way a curve bends, as long as its curvature, from its first two derivatives.
+fn bend(d1: DVec3, d2: DVec3) -> DVec3 {
+    let v = d1.length_squared();
+    if v < 1e-24 { DVec3::ZERO } else { (d2 - d1 * (d2.dot(d1) / v)) / v }
+}
+
 /// An edge a ruled strip stands on, read at even steps along it.
 struct Strip {
     edge: Shape,
@@ -674,13 +710,10 @@ impl OgeomSession {
         }
     }
 
-    /// An edge as a ruled strip reads it: the curve, and along it the way off and the way the
-    /// strip is to face.
-    fn strip(&mut self, side: &FillSide, face: Option<FaceH>, way: RuledAlong, angle: f64) -> KResult<Strip> {
-        use ogeom::geom::{Curve3d as _, Surface as _};
+    /// An edge as it lies on one of its faces.
+    fn seat(&mut self, edge: EdgeH, face: FaceH) -> KResult<Seat> {
         let bad = |t: &str| KernelError::Invalid(t.into());
-        let face = face.ok_or_else(|| bad("an edge on no face"))?;
-        let (e0, f0) = (self.shape(side.edge)?.clone(), self.shape(face)?.clone());
+        let (e0, f0) = (self.shape(edge)?.clone(), self.shape(face)?.clone());
         let baked = ogeom::algo::baked_where_placed(&mut self.model, &f0, T).map_err(err)?;
         let now = |s: &Shape| baked.history.modified(s).first().cloned().unwrap_or_else(|| s.clone());
         let (edge, face) = (now(&e0), if baked.history.modified(&f0).is_empty() { baked.shape.clone() } else { now(&f0) });
@@ -694,17 +727,18 @@ impl OgeomSession {
         let data = self.model.node(&face).and_then(|n| n.data().as_face().cloned()).ok_or_else(|| bad("not a face"))?;
         let surface = self.model.geometry().surface(data.surface).cloned().ok_or_else(|| bad("the face has no surface"))?;
         let (curve, range) = ogeom::algo::placed_edge_curve(&self.model, &edge.oriented(Forward), T).map_err(err)?.ok_or_else(|| bad("the edge has no curve"))?;
-        let mut s = Strip { edge: edge.oriented(Forward), curve: curve.clone(), range, at: vec![], off: vec![], facing: vec![], run: vec![] };
+        Ok(Seat { edge: edge.oriented(Forward), surface, curve, range, ahead, side })
+    }
+
+    /// An edge as a ruled strip reads it: the curve, and along it the way off and the way the
+    /// strip is to face.
+    fn strip(&mut self, side: &FillSide, face: Option<FaceH>, way: RuledAlong, angle: f64) -> KResult<Strip> {
+        let bad = |t: &str| KernelError::Invalid(t.into());
+        let seat = self.seat(side.edge, face.ok_or_else(|| bad("an edge on no face"))?)?;
+        let (range, ahead) = (seat.range, seat.ahead);
+        let mut s = Strip { edge: seat.edge.clone(), curve: seat.curve.clone(), range, at: vec![], off: vec![], facing: vec![], run: vec![] };
         for i in 0..=STEPS {
-            let u = range.0 + (range.1 - range.0) * i as f64 / STEPS as f64;
-            let q = curve.point_at(u, T).map_err(err)?;
-            let t = gv(curve.tangent_at(u, T).map_err(err)?.vector()) * ahead;
-            let (a, b) = ogeom::algo::project_on_surface(&surface, q, 32, T).map_err(err)?.parameters;
-            let (du, dv) = surface.d1_at(a, b, T).map_err(err)?;
-            let n = gv(du).cross(gv(dv)).normalize_or_zero() * side;
-            if n == DVec3::ZERO {
-                return Err(bad("the edge runs through the tip of its face"));
-            }
+            let (q, t, n) = seat.at(i as f64 / STEPS as f64)?;
             // the face lies on the left of its edges, so out of it is to the right
             let out = t.cross(n).normalize_or_zero();
             let (sin, cos) = angle.sin_cos();
@@ -717,7 +751,7 @@ impl OgeomSession {
             if facing.length() < 1e-6 {
                 return Err(bad("the direction runs along an edge, so no strip can stand on it"));
             }
-            s.at.push(g(q));
+            s.at.push(q);
             s.off.push(off);
             s.facing.push(facing.normalize());
             s.run.push(t * ahead);
@@ -1593,6 +1627,134 @@ impl KernelSession for OgeomSession {
         let s = self.shape(face)?;
         let v = ogeom::fillet::face_curvature_samples(&self.model, s, density.max(1), T).map_err(err)?;
         Ok(v.into_iter().map(|(p, c)| (g(p), c.min, c.max)).collect())
+    }
+
+    fn curvature_at(&self, face: FaceH, points: &[DVec3]) -> KResult<Vec<(f64, f64)>> {
+        use ogeom::geom::{Surface as _, SurfaceGeometry as Sg};
+        let f = self.shape(face)?;
+        let bad = |t: &str| KernelError::Invalid(t.into());
+        let data = self.model.node(f).and_then(|n| n.data().as_face()).ok_or_else(|| bad("not a face"))?;
+        let surface = self.model.geometry().surface(data.surface).ok_or_else(|| bad("the face has no surface"))?;
+        let placed = f.transform(self.model.datums()).map_err(err)?;
+        let back = placed.inverse().map_err(err)?;
+        let by = if f.orientation() == ogeom::topo::Orientation::Reversed { -1.0 } else { 1.0 } / placed.scale_factor();
+        // the same all over
+        let even = matches!(surface, Sg::Plane(_) | Sg::Cylinder(_) | Sg::Sphere(_));
+        let mut out: Vec<(f64, f64)> = Vec::with_capacity(points.len());
+        for q in points {
+            if even && let Some(c) = out.iter().find(|c| c.0.is_finite()).copied() {
+                out.push(c);
+                continue;
+            }
+            let (u, v) = ogeom::algo::project_on_surface(surface, back.apply(p(*q)), 16, T).map_err(err)?.parameters;
+            out.push(match surface.curvature_at(u, v, T) {
+                Ok(c) => ((c.min * by).min(c.max * by), (c.min * by).max(c.max * by)),
+                Err(_) => (f64::NAN, f64::NAN),
+            });
+        }
+        Ok(out)
+    }
+
+    fn normals_at(&self, face: FaceH, points: &[DVec3]) -> KResult<Vec<DVec3>> {
+        use ogeom::geom::Surface as _;
+        let f = self.shape(face)?;
+        let bad = |t: &str| KernelError::Invalid(t.into());
+        let data = self.model.node(f).and_then(|n| n.data().as_face()).ok_or_else(|| bad("not a face"))?;
+        let surface = self.model.geometry().surface(data.surface).ok_or_else(|| bad("the face has no surface"))?;
+        let placed = f.transform(self.model.datums()).map_err(err)?;
+        let back = placed.inverse().map_err(err)?;
+        let side = if f.orientation() == ogeom::topo::Orientation::Reversed { -1.0 } else { 1.0 };
+        points
+            .iter()
+            .map(|q| {
+                let (u, v) = ogeom::algo::project_on_surface(surface, back.apply(p(*q)), 16, T).map_err(err)?.parameters;
+                let (du, dv) = surface.d1_at(u, v, T).map_err(err)?;
+                // (turned as the normal itself is: a mirror would turn it over otherwise)
+                Ok(gv(placed.apply_vector(v3(gv(du).cross(gv(dv)).normalize_or_zero() * side))).normalize_or_zero())
+            })
+            .collect()
+    }
+
+    fn edge_comb(&self, edge: EdgeH, teeth: usize) -> KResult<Vec<(DVec3, DVec3)>> {
+        use ogeom::geom::Curve3d as _;
+        let e = self.shape(edge)?.oriented(ogeom::topo::Orientation::Forward);
+        let (curve, range) = ogeom::algo::placed_edge_curve(&self.model, &e, T).map_err(err)?.ok_or_else(|| KernelError::Invalid("the edge has no curve".into()))?;
+        let n = teeth.max(2) - 1;
+        (0..=n)
+            .map(|i| {
+                let d = curve.derivatives_at(range.0 + (range.1 - range.0) * i as f64 / n as f64, 2, T).map_err(err)?;
+                Ok((gv(d[0]), bend(gv(d[1]), gv(d[2]))))
+            })
+            .collect()
+    }
+
+    fn isolines(&self, face: FaceH, u: usize, v: usize, teeth: usize) -> KResult<Vec<Vec<(DVec3, DVec3)>>> {
+        use ogeom::geom::Surface as _;
+        let f = self.shape(face)?;
+        let bad = |t: &str| KernelError::Invalid(t.into());
+        let data = self.model.node(f).and_then(|n| n.data().as_face()).ok_or_else(|| bad("not a face"))?;
+        let surface = self.model.geometry().surface(data.surface).ok_or_else(|| bad("the face has no surface"))?;
+        let placed = f.transform(self.model.datums()).map_err(err)?;
+        let rings = ogeom::mesh::face_boundary_in_chart(&self.model, f, Deflection { chord: 1e-3, angular: 0.05, min_segments: 8, ..Deflection::default() }, T).map_err(err)?;
+        let rings: Vec<Vec<[f64; 2]>> = rings.iter().map(|r| r.iter().map(|q| [q.x, q.y]).collect()).collect();
+        let mut out = Vec::new();
+        // `on`: the parameter held still
+        for (on, count) in [(0, u), (1, v)] {
+            let span = |k: usize| rings.iter().flatten().fold((f64::INFINITY, f64::NEG_INFINITY), |a, q| (a.0.min(q[k]), a.1.max(q[k])));
+            let (lo, hi) = span(on);
+            if !(lo.is_finite() && hi.is_finite()) {
+                return Err(bad("the face has no bounds"));
+            }
+            for i in 0..count {
+                let at = lo + (hi - lo) * (i as f64 + 0.5) / count as f64;
+                // where the line goes in and out of the face
+                let mut cuts = Vec::new();
+                for ring in &rings {
+                    for (k, a) in ring.iter().enumerate() {
+                        let b = ring[(k + 1) % ring.len()];
+                        if (a[on] < at) != (b[on] < at) {
+                            cuts.push(a[1 - on] + (b[1 - on] - a[1 - on]) * (at - a[on]) / (b[on] - a[on]));
+                        }
+                    }
+                }
+                cuts.sort_by(f64::total_cmp);
+                for w in cuts.chunks_exact(2) {
+                    if w[1] - w[0] < 1e-9 * (1.0 + w[0].abs()) {
+                        continue;
+                    }
+                    let n = teeth.max(2) - 1;
+                    let line: KResult<Vec<(DVec3, DVec3)>> = (0..=n)
+                        .map(|j| {
+                            let t = w[0] + (w[1] - w[0]) * j as f64 / n as f64;
+                            let (a, b) = if on == 0 { (at, t) } else { (t, at) };
+                            let j = surface.jet_at(a, b, T).map_err(err)?;
+                            let (d1, d2) = if on == 0 { (j.dv, j.d2v) } else { (j.du, j.d2u) };
+                            Ok((g(placed.apply(j.point)), bend(gv(placed.apply_vector(d1)), gv(placed.apply_vector(d2)))))
+                        })
+                        .collect();
+                    out.push(line?);
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    fn edge_fold(&mut self, body: BodyH, edge: EdgeH) -> KResult<Option<f64>> {
+        let [a, b] = self.edge_faces(body, edge)?[..] else {
+            return Ok(None);
+        };
+        let (a, b) = (self.seat(edge, a)?, self.seat(edge, b)?);
+        let mut most = 0.0f64;
+        for f in [0.25, 0.5, 0.75] {
+            let ((_, t, n), (_, _, m)) = (a.at(f)?, b.at(f)?);
+            // the first face lies to the left of its edge: the second one leaning that way
+            // closes a corner in on it
+            let turn = n.angle_between(m) * if m.dot(n.cross(t)) > 0.0 { 1.0 } else { -1.0 };
+            if turn.abs() > most.abs() {
+                most = turn;
+            }
+        }
+        Ok(Some(most))
     }
 
     fn check(&self, body: BodyH) -> KResult<Vec<String>> {

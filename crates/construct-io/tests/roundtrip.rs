@@ -1797,3 +1797,171 @@ fn a_hole_table_finds_the_holes_of_a_view() {
     let (rows, _, _) = table(ViewKind::Top, &doc);
     assert!(rows.len() == 7 && rows[1] == "A1 | 70 | 30 | Ø6 THRU, CSK Ø12 × 90°", "{rows:?}");
 }
+
+/// Combs, isocurves, inside radii and reach against values worked out by hand.
+#[test]
+fn inspect_analyses_agree_with_hand_figures() {
+    use construct_io::analysis::{Ask, analyse};
+    use glam::DVec3;
+    let mut doc = Document::new("inspect");
+    let mut h = History::new();
+    let mut add = |doc: &mut Document, kind: FeatureKind| h.apply(doc, &Command::AddFeature { name: None, kind, index: None }).unwrap().feature.unwrap();
+    let prim = |kind, at: [&str; 3], op, targets| FeatureKind::Primitive { kind, plane: PlaneRef::Origin(OriginPlane::XY), origin: at.map(String::from), op, targets };
+    let bx = |x: &str, y: &str, z: &str| PrimitiveKind::Box { x: x.into(), y: y.into(), z: z.into() };
+    let cyl = |r: &str, z: &str| PrimitiveKind::Cylinder { radius: r.into(), height: z.into() };
+    // a 20 square plate, 2 thick, with a hole of radius 5 through its middle
+    let plate = BodyId(add(&mut doc, prim(bx("20", "20", "2"), ["0", "0", "0"], BodyOp::NewBody, vec![])), 0);
+    add(&mut doc, prim(cyl("5", "4"), ["10", "10", "-1"], BodyOp::Cut, vec![plate]));
+    // a tube of radius 5 cut aslant: its rim is an ellipse
+    let tube = BodyId(add(&mut doc, FeatureKind::SurfacePrimitive { kind: cyl("5", "20"), plane: PlaneRef::Origin(OriginPlane::XY), origin: ["100", "0", "0"].map(String::from) }), 0);
+    let slant = add(&mut doc, FeatureKind::ConstructionPlaneBy { def: PlaneDef::ThreePoints(["95", "0", "8"].map(String::from), ["105", "0", "16"].map(String::from), ["95", "10", "8"].map(String::from)) });
+    add(&mut doc, FeatureKind::Trim { body: tube, tool: TrimTool::Plane(PlaneRef::Construction(slant)), flip: false });
+    // a block 30 x 20 x 10 with a pocket 20 x 10, 6 deep, its upright corners of radius 3
+    let block = BodyId(add(&mut doc, prim(bx("30", "20", "10"), ["200", "0", "0"], BodyOp::NewBody, vec![])), 0);
+    let pocket = BodyId(add(&mut doc, prim(bx("20", "10", "8"), ["205", "5", "4"], BodyOp::NewBody, vec![])), 0);
+    let mut e = engine();
+    let s = e.recompute(&doc);
+    assert_eq!(s.errors(), 0, "{:?}", s.status);
+    let b = s.body(pocket).unwrap();
+    let upright: Vec<EdgeRef> = b.mesh.edges.iter().zip(&b.edge_names).filter(|((_, p), _)| (p[0][2] - p[p.len() - 1][2]).abs() > 1.0).map(|(_, n)| EdgeRef { body: pocket, name: n.clone(), hint: None }).collect();
+    assert_eq!(upright.len(), 4);
+    add(&mut doc, FeatureKind::Fillet { edges: upright, radius: "3".into(), radius_end: String::new() });
+    add(&mut doc, FeatureKind::Combine { target: block, tools: vec![pocket], op: BodyOp::Cut, keep_tools: false });
+    let s = e.recompute(&doc);
+    assert_eq!(s.errors(), 0, "{:?}", s.status);
+
+    // the ellipse has half axes b = 5 and a = 5 sqrt(1.64): it bends by a/b² at its ends and by
+    // b/a² on its flanks, everywhere towards its middle (100, 0, 12)
+    let t = s.body(tube).unwrap();
+    let edges: Vec<(BodyId, String)> = t.mesh.edges.iter().zip(&t.edge_names).filter(|((_, p), _)| p.iter().all(|p| (p[2] as f64 - 8.0 - 0.8 * (p[0] as f64 - 95.0)).abs() < 1e-3)).map(|(_, n)| (tube, n.clone())).collect();
+    assert!(!edges.is_empty());
+    let side = |n: &str, b: BodyId| (b, s.body(b).unwrap().face_names.iter().find(|f| f.ends_with(n)).unwrap().clone());
+    let f = analyse(&mut e, &s, &Ask { edges, edge_teeth: 97, ..Default::default() });
+    assert!(f.notes.is_empty(), "{:?}", f.notes);
+    let teeth: Vec<_> = f.edges.iter().flatten().collect();
+    let (a, b2) = (5.0 * 1.64f64.sqrt(), 5.0);
+    for (p, k) in &teeth {
+        let q = *p - DVec3::new(100.0, 0.0, 12.0);
+        // the curvature of an ellipse where its long side is at c and its short one at d
+        let (c, d) = (q.dot(DVec3::new(1.0, 0.0, 0.8).normalize()), q.y);
+        let want = 1.0 / (a * a * b2 * b2 * ((c / a / a).powi(2) + (d / b2 / b2).powi(2)).powf(1.5));
+        assert!((k.length() - want).abs() < 1e-6 && k.dot(q) < 0.0, "{p} {k} {want}");
+    }
+    let most = teeth.iter().map(|t| t.1.length()).fold(0.0, f64::max);
+    assert!((most - a / 25.0).abs() < 1e-3, "{most}");
+    // straight edges have no teeth
+    let line = s.body(plate).unwrap().edge_names.iter().zip(&s.body(plate).unwrap().mesh.edges).find(|(_, (_, p))| p.len() == 2).unwrap().0.clone();
+    let f = analyse(&mut e, &s, &Ask { edges: vec![(plate, line)], edge_teeth: 5, ..Default::default() });
+    assert!(f.edges[0].len() == 5 && f.edges[0].iter().all(|t| t.1.length() < 1e-12));
+
+    // one line each way over the plate's top runs into the hole, so each is two pieces of 5
+    let f = analyse(&mut e, &s, &Ask { faces: vec![side(":+z", plate)], lines: (1, 1), line_teeth: 2, ..Default::default() });
+    let long: Vec<f64> = f.lines.iter().map(|l| (l[1].0 - l[0].0).length()).collect();
+    assert!(long.len() == 4 && long.iter().all(|l| (l - 5.0).abs() < 1e-2), "{long:?}");
+    // clear of the hole they are whole
+    let f = analyse(&mut e, &s, &Ask { faces: vec![side(":+z", plate)], lines: (5, 0), line_teeth: 2, ..Default::default() });
+    assert_eq!(f.lines.iter().filter(|l| ((l[1].0 - l[0].0).length() - 20.0).abs() < 1e-6).count(), 2, "{:?}", f.lines);
+    // round the hole's wall, straight up one way and circles of radius 5 the other
+    let hole = { let b = s.body(plate).unwrap(); b.face_names.iter().find(|n| !n.starts_with(&format!("{}:", plate.0))).unwrap().clone() };
+    let f = analyse(&mut e, &s, &Ask { faces: vec![(plate, hole)], lines: (4, 3), line_teeth: 20, ..Default::default() });
+    let ks: Vec<f64> = f.lines.iter().map(|l| l[7].1.length()).collect();
+    assert_eq!((ks.iter().filter(|k| **k < 1e-9).count(), ks.iter().filter(|k| (**k - 0.2).abs() < 1e-9).count()), (4, 3), "{ks:?}");
+
+    // inside radii: the hole's 5 and the pocket's 3; sharp round the pocket's floor, eight edges
+    let f = analyse(&mut e, &s, &Ask { inside: true, ..Default::default() });
+    assert!(f.notes.is_empty(), "{:?}", f.notes);
+    let of = |b: BodyId| f.inside.iter().find(|i| i.body == b).unwrap();
+    assert!((of(plate).tightest.unwrap() - 5.0).abs() < 1e-6 && of(plate).sharp.is_empty(), "{:?}", of(plate).sharp);
+    assert!((of(block).tightest.unwrap() - 3.0).abs() < 1e-6 && of(block).sharp.len() == 8, "{:?}", of(block).sharp);
+    let m = &s.body(block).unwrap().mesh;
+    for i in &of(block).sharp {
+        assert!(m.edges[*i].1.iter().all(|p| (p[2] - 4.0).abs() < 1e-4));
+    }
+    let mut round = 0;
+    for (i, k) in of(block).corners.iter().enumerate() {
+        let n = s.body(block).unwrap().face_names[m.tri_face[i / 3] as usize].clone();
+        assert!(*k < 1e-6 || (*k - 1.0 / 3.0).abs() < 1e-6, "{n} {k}");
+        round += usize::from(*k > 0.1);
+    }
+    assert!(round > 0 && round < m.indices.len());
+}
+
+/// Reach past another body, under its own overhang, on walls, round a ball and on a surface.
+#[test]
+fn reach_tells_what_is_covered() {
+    use construct_io::analysis::reach;
+    use glam::DVec3;
+    let mut doc = Document::new("reach");
+    let mut h = History::new();
+    let mut add = |doc: &mut Document, kind: FeatureKind| BodyId(h.apply(doc, &Command::AddFeature { name: None, kind, index: None }).unwrap().feature.unwrap(), 0);
+    let prim = |kind, at: [&str; 3]| FeatureKind::Primitive { kind, plane: PlaneRef::Origin(OriginPlane::XY), origin: at.map(String::from), op: BodyOp::NewBody, targets: vec![] };
+    let bx = |x: &str, y: &str, z: &str| PrimitiveKind::Box { x: x.into(), y: y.into(), z: z.into() };
+    let floor = add(&mut doc, prim(bx("20", "20", "2"), ["0", "0", "0"]));
+    let over = add(&mut doc, prim(bx("10", "10", "5"), ["3", "4", "10"]));
+    let ball = add(&mut doc, prim(PrimitiveKind::Sphere { radius: "10".into() }, ["60", "10", "0"]));
+    // a plate with two open holes, and a pin standing on its own
+    let plate = add(&mut doc, prim(bx("30", "20", "12"), ["0", "100", "0"]));
+    for (r, x) in [("5", "8"), ("3.3", "22")] {
+        add(&mut doc, FeatureKind::Primitive { kind: PrimitiveKind::Cylinder { radius: r.into(), height: "14".into() }, plane: PlaneRef::Origin(OriginPlane::XY), origin: [x, "110", "-1"].map(String::from), op: BodyOp::Cut, targets: vec![plate] });
+    }
+    let flare = add(&mut doc, prim(bx("20", "20", "10"), ["0", "150", "0"]));
+    add(&mut doc, FeatureKind::Primitive { kind: PrimitiveKind::Cone { r1: "5.7".into(), r2: "5".into(), height: "14".into() }, plane: PlaneRef::Origin(OriginPlane::XY), origin: ["10", "160", "-2"].map(String::from), op: BodyOp::Cut, targets: vec![flare] });
+    let pin = add(&mut doc, prim(PrimitiveKind::Cylinder { radius: "4".into(), height: "15".into() }, ["60", "110", "0"]));
+    let sheet = add(&mut doc, FeatureKind::SurfacePrimitive { kind: PrimitiveKind::Cylinder { radius: "5".into(), height: "8".into() }, plane: PlaneRef::Origin(OriginPlane::XY), origin: ["90", "10", "0"].map(String::from) });
+    let mut e = engine();
+    let s = e.recompute(&doc);
+    assert_eq!(s.errors(), 0, "{:?}", s.status);
+    let face = |r: &[construct_io::analysis::Reach], b: BodyId, n: &str| {
+        let i = s.body(b).unwrap().face_names.iter().position(|f| f.ends_with(n)).unwrap();
+        r.iter().find(|x| x.body == b).unwrap().faces[i]
+    };
+    let near = |(whole, got): (f64, f64), w: f64, g: f64, slack: f64| assert!((whole - w).abs() < w * 1e-2 + 1e-9 && (got - g).abs() <= slack, "{whole} {got}, not {w} {g}");
+    let up = reach(&mut e, &s, DVec3::Z).unwrap();
+    // the block stands over 100 of the floor's 400
+    near(face(&up, floor, ":+z"), 400.0, 300.0, 4.0);
+    near(face(&up, floor, ":-z"), 400.0, 0.0, 0.0);
+    near(face(&up, over, ":+z"), 100.0, 100.0, 1e-6);
+    near(face(&up, over, ":-z"), 100.0, 0.0, 0.0);
+    for w in [":+x", ":-x", ":+y", ":-y"] {
+        near(face(&up, floor, w), 40.0, 40.0, 1e-6);
+        near(face(&up, over, w), 50.0, 50.0, 1e-6);
+    }
+    // round walls stand clear from either end, though their facets do not meet the rims'
+    for (b, want) in [(plate, vec![2.0 * PI * 5.0 * 12.0, 2.0 * PI * 3.3 * 12.0]), (pin, vec![2.0 * PI * 4.0 * 15.0])] {
+        for d in [DVec3::Z, -DVec3::Z] {
+            let r = reach(&mut e, &s, d).unwrap();
+            let r = r.iter().find(|x| x.body == b).unwrap();
+            let round: Vec<(f64, f64)> = r.faces.iter().zip(&s.body(b).unwrap().face_names).filter(|(_, n)| n.ends_with(":side")).map(|(f, _)| *f).collect();
+            assert_eq!(round.len(), want.len());
+            for f in round {
+                assert!(want.iter().any(|w| (f.0 - w).abs() < w * 0.01) && (f.0 - f.1).abs() < 1e-9, "{f:?} {want:?}");
+            }
+        }
+    }
+    for (d, open) in [(DVec3::Z, 0.0), (-DVec3::Z, 1.0)] {
+        let r = reach(&mut e, &s, d).unwrap();
+        let r = r.iter().find(|x| x.body == flare).unwrap();
+        let wall = r.faces.iter().zip(&s.body(flare).unwrap().face_names).find(|(_, n)| !n.starts_with(&format!("{}:", flare.0))).unwrap().0;
+        // the frustum's side: pi (r + R) times its slant height, between z 0 and 10
+        let want = PI * (5.6 + 5.1) * (100.0f64 + 0.25).sqrt();
+        assert!((wall.0 - want).abs() < want * 0.01 && (wall.1 - wall.0 * open).abs() < 1e-9, "{d} {wall:?} {want}");
+    }
+    let b = up.iter().find(|r| r.body == ball).unwrap();
+    let (whole, got) = b.faces.iter().fold((0.0, 0.0), |a, f| (a.0 + f.0, a.1 + f.1));
+    assert!((got / whole - 0.5).abs() < 0.02, "{got} of {whole}");
+    // the pieces make up the whole body again
+    let own: f64 = b.pieces.iter().map(|p| p.at).map(|t| (t[1] - t[0]).cross(t[2] - t[0]).length() / 2.0).sum();
+    assert!((own - whole).abs() < 1e-6);
+    let t = up.iter().find(|r| r.body == sheet).unwrap().faces[0];
+    near(t, 80.0 * PI, t.0, 1e-9);
+    // from below the floor hides the block's underside
+    let down = reach(&mut e, &s, -DVec3::Z).unwrap();
+    near(face(&down, over, ":-z"), 100.0, 0.0, 1e-9);
+    near(face(&down, floor, ":-z"), 400.0, 400.0, 1e-6);
+    // from the side each wall is clear, and the tube's far half is behind its near one
+    let side = reach(&mut e, &s, DVec3::X).unwrap();
+    near(face(&side, over, ":-x"), 50.0, 0.0, 0.0);
+    let t = side.iter().find(|r| r.body == sheet).unwrap().faces[0];
+    assert!((t.1 / t.0 - 0.5).abs() < 0.03, "{t:?}");
+    assert!(reach(&mut e, &s, DVec3::ZERO).is_err());
+}

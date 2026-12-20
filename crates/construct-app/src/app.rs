@@ -24,6 +24,8 @@ mod sim;
 mod sheetrule;
 #[path = "measure.rs"]
 mod measure;
+#[path = "analyse.rs"]
+mod analyse;
 #[path = "comps.rs"]
 mod comps;
 #[path = "mats.rs"]
@@ -236,6 +238,7 @@ pub struct App {
     allow_close: bool,
     viewport_size: DVec2,
     measuring: measure::MeasureUi,
+    ana: analyse::AnaUi,
     /// Where a window selection drag started (screen points).
     win_start: Option<Pos2>,
     /// Automation for documentation/testing: (output path, frames to wait, actions done).
@@ -439,6 +442,7 @@ impl App {
             allow_close: false,
             viewport_size: DVec2::new(800.0, 600.0),
             measuring: Default::default(),
+            ana: Default::default(),
             win_start: None,
             shot: None,
         };
@@ -617,6 +621,7 @@ impl App {
                 }
                 Done::Sheet { face, result } => self.sheet_checked(face, result),
                 Done::Measured { number, result } => self.measured(number, result),
+                Done::Analysed { number, result } => self.analysed(number, result),
                 Done::Message(Ok(m)) => self.info(m),
                 Done::Message(Err(m)) => self.error(m),
             }
@@ -3632,9 +3637,9 @@ impl App {
                 self.ui_cfg.analysis = 0;
             }
         }
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             ui.label("Analysis");
-            for (a, l) in [(0u8, "None"), (1, "Draft"), (2, "Curvature")] {
+            for (a, l) in [(0u8, "None"), (1, "Draft"), (2, "Curvature"), (3, "Environment"), (4, "Tool radius"), (5, "Reach")] {
                 if ui.selectable_value(&mut self.ui_cfg.analysis, a, l).changed() {
                     changed = true;
                     if a != 0 {
@@ -3668,8 +3673,9 @@ impl App {
                     self.ui_cfg.analysis = 0;
                 }
             }
-            "draftana" | "curvana" => {
-                let a = if k == "draftana" { 1 } else { 2 };
+            "combana" | "isoana" => self.toggle_lines(k == "combana"),
+            "draftana" | "curvana" | "envana" | "toolana" | "reachana" => {
+                let a = analysis_of(k);
                 self.ui_cfg.analysis = if self.ui_cfg.analysis == a { 0 } else { a };
                 if self.ui_cfg.analysis != 0 {
                     self.ui_cfg.zebra = false;
@@ -3678,71 +3684,6 @@ impl App {
             _ => {}
         }
         self.save_ui();
-    }
-
-    /// The settings and colour key of the analysis on show, at the viewport's bottom left.
-    fn analysis_panel(&mut self, ui: &mut egui::Ui, rect: egui::Rect) {
-        let a = self.ui_cfg.analysis;
-        if a == 0 {
-            return;
-        }
-        let mut close = false;
-        let mut save = false;
-        egui::Area::new(ui.scope_id().with("analysis"))
-            .fixed_pos(rect.left_bottom() + egui::vec2(12.0, -150.0))
-            .show(ui.ctx(), |ui| {
-                egui::Frame::popup(ui.style()).show(ui, |ui| {
-                    ui.set_width(250.0);
-                    ui.horizontal(|ui| {
-                        ui.label(RichText::new(if a == 1 { "Draft Analysis" } else { "Curvature Map Analysis" }).strong());
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            close |= ui.small_button("Close").clicked();
-                        });
-                    });
-                    let key = |ui: &mut egui::Ui, cols: &[(Color32, &str)]| {
-                        ui.horizontal(|ui| {
-                            for (c, l) in cols {
-                                let (r, _) = ui.allocate_exact_size(egui::vec2(12.0, 12.0), egui::Sense::hover());
-                                ui.painter().rect_filled(r, 2.0, *c);
-                                ui.label(RichText::new(*l).small());
-                            }
-                        });
-                    };
-                    if a == 1 {
-                        ui.horizontal(|ui| {
-                            ui.label("Pull");
-                            egui::ComboBox::from_id_salt("draft_dir")
-                                .selected_text(DRAFT_DIRS[self.ui_cfg.draft_dir as usize % 6])
-                                .show_ui(ui, |ui| {
-                                    for (i, l) in DRAFT_DIRS.iter().enumerate() {
-                                        save |= ui.selectable_value(&mut self.ui_cfg.draft_dir, i as u8, *l).changed();
-                                    }
-                                });
-                            ui.label("Threshold");
-                            save |= ui
-                                .add(egui::DragValue::new(&mut self.ui_cfg.draft_angle).range(0.0..=45.0).speed(0.1).suffix(" deg"))
-                                .changed();
-                        });
-                        key(ui, &[(Color32::from_rgb(51, 199, 77), "positive"), (Color32::from_rgb(250, 214, 46), "under threshold"), (Color32::from_rgb(230, 56, 51), "negative")]);
-                    } else {
-                        ui.horizontal(|ui| {
-                            ui.label("Reference radius");
-                            save |= ui
-                                .add(egui::DragValue::new(&mut self.ui_cfg.curv_radius).range(0.01..=1.0e5).speed(0.2).suffix(" mm"))
-                                .changed();
-                        });
-                        key(ui, &[(Color32::from_rgb(38, 89, 242), "flat"), (Color32::from_rgb(64, 217, 77), "r = ref"), (Color32::from_rgb(235, 56, 46), "r <= ref/2")]);
-                        ui.label(RichText::new("Read from the display mesh: an indication, not a measurement. INSPECT > surface analysis gives exact values.").small().weak());
-                    }
-                });
-            });
-        if close {
-            self.ui_cfg.analysis = 0;
-            save = true;
-        }
-        if save {
-            self.save_ui();
-        }
     }
 
     /// Fusion's navigation bar: a strip at the bottom of the viewport with view and display
@@ -4000,6 +3941,7 @@ impl App {
         (self.ui_cfg.space == Space::Simulation).hash(&mut h);
         self.sim_key().hash(&mut h);
         format!("{:?}{:?}{:?}{:?}{:?}{:?}{:?}", self.doc.face_looks, self.doc.body_appearance, self.doc.materials, self.doc.body_materials, self.doc.body_textures, self.doc.body_finishes, self.doc.hidden_sketches).hash(&mut h);
+        self.ana_key().hash(&mut h);
         let key = h.finish();
         if key == self.draw_key {
             return;
@@ -4051,7 +3993,8 @@ impl App {
                 let fin = self.body_finish(b.id);
                 let face_fin: Vec<[f32; 3]> = b.face_names.iter().map(|n| looks.and_then(|l| l.get(n)).map_or(fin, |l| Self::finish_parts(construct_io::look_finish(l)))).collect();
                 // a study's answer is painted over the whole part
-                let painted = self.sim_paint(b.id, m, &normals);
+                let painted = self.sim_paint(b.id, m, &normals).or_else(|| self.ana_paint(b.id, m, &normals));
+                let sharp = self.ana_sharp(b.id);
                 if let Some(v) = &painted {
                     dd.tris.extend_from_slice(v);
                 }
@@ -4094,6 +4037,8 @@ impl App {
                             SEL
                         } else if hovered {
                             HOVER
+                        } else if sharp.is_some_and(|s| s.contains(&ei)) {
+                            [1.0, 0.1, 0.1]
                         } else {
                             if self.ui_cfg.visual_style == crate::gpu::Style::Wireframe.index() { [0.78, 0.82, 0.88] } else { [0.08, 0.08, 0.1] }
                         };
@@ -4173,6 +4118,7 @@ impl App {
             }
             let half = if mn.is_finite() { ((mx - mn).length() as f64 * 0.5).max(1e-3) } else { 50.0 };
             self.model_extent = (half * 2.0) as f32;
+            self.ana_lines(&mut dd, half * 2.0);
             // construction axes
             for (_, (o, d)) in s.axes.iter().filter(|(id, _)| !self.doc.hidden_sketches.contains(id)) {
                 for p in [*o - *d * half * 1.5, *o + *d * half * 1.5] {
@@ -7790,7 +7736,7 @@ impl App {
 
     /// Tools that work while a sketch or dialog is open.
     fn always_enabled(&self, k: &str) -> bool {
-        matches!(k, "measure" | "params" | "fit" | "capture" | "scene" | "appearance" | "zebra" | "draftana" | "curvana")
+        matches!(k, "measure" | "params" | "fit" | "capture" | "scene" | "appearance" | "zebra" | "draftana" | "curvana" | "envana" | "combana" | "isoana" | "toolana" | "reachana")
     }
 
     fn tool_active(&self, k: &str) -> bool {
@@ -7799,8 +7745,9 @@ impl App {
             "params" => self.show_params,
             "sheet_rule" => self.rule_ui.open,
             "zebra" => self.ui_cfg.zebra,
-            "draftana" => self.ui_cfg.analysis == 1,
-            "curvana" => self.ui_cfg.analysis == 2,
+            "combana" => self.ana.comb,
+            "isoana" => self.ana.iso,
+            "draftana" | "curvana" | "envana" | "toolana" | "reachana" => self.ui_cfg.analysis == analysis_of(k),
             _ => false,
         }
     }
@@ -7878,7 +7825,7 @@ impl App {
             "sheet_rule" => self.rule_ui.open = !self.rule_ui.open,
             "versions" => self.open_versions(),
             "prefs" => self.prefs = true,
-            "zebra" | "draftana" | "curvana" => self.toggle_analysis(k),
+            "zebra" | "draftana" | "curvana" | "envana" | "combana" | "isoana" | "toolana" | "reachana" => self.toggle_analysis(k),
             "import" => self.import(),
             "derive" => self.derive_from_file(),
             "bake" => self.confirm_bake = true,
@@ -9850,6 +9797,7 @@ impl App {
                     // what the scripted input did to the design, for the test to check
                     let names: Vec<String> = self.doc.features.iter().map(|f| if f.suppressed { format!("~{}", f.name) } else { f.name.clone() }).collect();
                     let looks = |id: &BodyId| (self.doc.body_appearance.get(id).map(|c| c.map(|v| (v * 255.0).round() as u8)), self.doc.body_finishes.get(id), self.doc.body_textures.get(id));
+                    self.print_analysis();
                     println!("props: {:?}", self.doc.body_properties.iter().map(|(b, p)| (b.to_string(), p)).collect::<Vec<_>>());
                     println!("looks: {:?}", self.doc.body_appearance.keys().map(|k| (k.to_string(), looks(k))).collect::<Vec<_>>());
                     println!("timeline: {names:?} marker {:?} undo steps {}", self.doc.rollback, self.hist.undo_len());
@@ -11140,6 +11088,11 @@ mod shading_tests {
 }
 
 const DRAFT_DIRS: [&str; 6] = ["+Z", "+Y", "+X", "-Z", "-Y", "-X"];
+
+/// The shading a tool of the Inspect menu turns on.
+fn analysis_of(k: &str) -> u8 {
+    ["", "draftana", "curvana", "envana", "toolana", "reachana"].iter().position(|t| *t == k).unwrap_or(0) as u8
+}
 
 /// The draft analysis pull direction for its index in `DRAFT_DIRS`.
 fn draft_dir_vec(i: u8) -> [f32; 3] {

@@ -16,6 +16,7 @@
 //! Imported files are data: nothing in them is ever executed.
 
 pub mod addin;
+pub mod analysis;
 pub mod drawing;
 mod holes;
 pub mod threemf;

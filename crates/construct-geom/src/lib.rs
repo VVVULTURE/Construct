@@ -415,6 +415,31 @@ pub trait KernelSession: Send {
     fn face_curvature(&self, _face: FaceH, _density: usize) -> KResult<Vec<(DVec3, f64, f64)>> {
         Err(KernelError::Unsupported("curvature analysis".into()))
     }
+    /// The principal curvatures (min, max) where each point lies on a face, signed as in
+    /// [`KernelSession::face_curvature`]; not a number at the tip of a cone.
+    fn curvature_at(&self, _face: FaceH, _points: &[DVec3]) -> KResult<Vec<(f64, f64)>> {
+        Err(KernelError::Unsupported("curvature analysis".into()))
+    }
+    /// The way a face looks where each point lies on it; zero at the tip of a cone.
+    fn normals_at(&self, _face: FaceH, _points: &[DVec3]) -> KResult<Vec<DVec3>> {
+        Err(KernelError::Unsupported("normals at points".into()))
+    }
+    /// `teeth` even steps along an edge: the point, and the way the edge bends there with the
+    /// curvature (1/mm) as its length.
+    fn edge_comb(&self, _edge: EdgeH, _teeth: usize) -> KResult<Vec<(DVec3, DVec3)>> {
+        Err(KernelError::Unsupported("curvature combs".into()))
+    }
+    /// Lines of even parameter over a face, `u` one way and `v` the other, cut off where the
+    /// face ends; each read as [`KernelSession::edge_comb`] reads an edge.
+    fn isolines(&self, _face: FaceH, _u: usize, _v: usize, _teeth: usize) -> KResult<Vec<Vec<(DVec3, DVec3)>>> {
+        Err(KernelError::Unsupported("isocurves".into()))
+    }
+    /// How far the two faces at an edge turn from each other, in radians: 0 where one runs on
+    /// into the other, positive at an inside corner, negative at an outside one. None at an
+    /// edge of one face.
+    fn edge_fold(&mut self, _body: BodyH, _edge: EdgeH) -> KResult<Option<f64>> {
+        Err(KernelError::Unsupported("edge folds".into()))
+    }
     fn tessellate(&mut self, body: BodyH, q: Quality) -> KResult<BodyMesh>;
 
     /// Extrude with draft on the side walls: `taper` > 0 leans the walls inward as they move

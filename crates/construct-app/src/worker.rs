@@ -12,6 +12,11 @@ pub enum Job {
         doc: Box<Document>,
         picks: Vec<construct_model::measure::Pick>,
     },
+    Analyse {
+        number: u64,
+        doc: Box<Document>,
+        ask: construct_io::analysis::Ask,
+    },
     /// What the body of a face is as a sheet.
     Sheet {
         doc: Box<Document>,
@@ -35,6 +40,7 @@ pub enum Done {
     Scene { rev: u64, scene: Box<Scene> },
     Message(Result<String, String>),
     Sheet { face: construct_model::FaceRef, result: Result<construct_model::engine::SheetCheck, String> },
+    Analysed { number: u64, result: Result<construct_io::analysis::Found, String> },
     Measured { number: u64, result: Result<construct_model::measure::Measured, String> },
 }
 
@@ -91,6 +97,17 @@ fn run(engine: &mut Engine, job: Job, done: &Sender<Done>) {
                 Err("the geometry kernel failed".into())
             });
             let _ = done.send(Done::Measured { number, result });
+        }
+        Job::Analyse { number, doc, ask } => {
+            let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let scene = engine.recompute(&doc);
+                construct_io::analysis::analyse(engine, &scene, &ask)
+            }));
+            let result = r.map_err(|_| {
+                engine.reset();
+                "the geometry kernel failed".to_string()
+            });
+            let _ = done.send(Done::Analysed { number, result });
         }
         Job::Sheet { doc, face } => {
             let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {

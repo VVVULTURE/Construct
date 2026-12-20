@@ -203,6 +203,7 @@ impl Server {
                             dr.map(|x| format!("{:.2}", x.max)).unwrap_or_default()
                         );
                     }
+                    o += &construct_io::analysis::report(&mut self.engine, &scene, body, glam::DVec3::new(pull[0], pull[1], pull[2]))?;
                     Ok(o)
                 })();
                 self.scene = Some(scene);
@@ -420,7 +421,7 @@ fn tools() -> Vec<Value> {
         tool("get_document_json", "The whole document as JSON.", json!({}), &[]),
         tool("export", "Export visible bodies by extension: .step .iges .stl .obj .3mf.", json!({ "path": path, "overwrite": ow }), &["path"]),
         tool("motion_study", "Drive a parameter from `from` to `to` in `steps` (unit e.g. deg or mm), checking every body pair for overlap (and gaps under `clearance`) at each step. The document is not changed.", json!({ "param": { "type": "string" }, "from": { "type": "number" }, "to": { "type": "number" }, "steps": { "type": "integer" }, "unit": { "type": "string" }, "clearance": { "type": "number" } }), &["param", "from", "to"]),
-        tool("surface_analysis", "Per-face curvature (principal curvatures, tightest radius) and draft angles against a pull direction for one body.", json!({ "body": { "type": "string" }, "pull": { "type": "array", "items": { "type": "number" } } }), &["body"]),
+        tool("surface_analysis", "Per-face curvature (principal curvatures, tightest radius) and draft angles against a pull direction for one body; its tightest inside radius and sharp inside edges (for round tools); and how much of each face can be reached straight in from the side the pull points to.", json!({ "body": { "type": "string" }, "pull": { "type": "array", "items": { "type": "number" } } }), &["body"]),
         tool("bom", "Bill of materials as CSV: identical visible solids counted together, with material and mass.", json!({}), &[]),
         tool("list_faces", "Face names of every body, for references in commands and studies.", json!({}), &[]),
         tool("check_sheet", "How thick a body is behind one of its faces, and whether it can be laid flat from there as sheet metal (how many bends, or why not). Set the design's rule to that thickness with set_sheet_rule.", json!({ "face": { "type": "object", "description": "{\"body\": [1,0], \"name\": \"f1:+z\"}" } }), &["face"]),
