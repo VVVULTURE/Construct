@@ -6183,3 +6183,157 @@ fn replace_face_leaves_the_rest_of_the_body_alone() {
     let s = e.recompute(&doc);
     assert!(s.errors() == 0 && (volume(&s, b) - 100.0 * (3.0 + 9.0)).abs() < 1e-6, "{} {:?}", volume(&s, b), s.status);
 }
+
+/// Construction points of every kind where they are worked out by hand, axes and planes
+/// through them, and a body put on one.
+#[test]
+fn construction_points_and_what_goes_through_them() {
+    use glam::DVec3;
+    let (mut doc, mut h) = (Document::new("points"), History::new());
+    h.apply(&mut doc, &Command::SetParam { name: "tall".into(), expr: "12 mm".into(), comment: String::new() }).unwrap();
+    let body = BodyId(add(&mut doc, &mut h, bx("30", "20", "tall", ["0", "0", "0"])), 0);
+    let of = |r: &str| FeatureKind::Primitive { kind: PrimitiveKind::Sphere { radius: r.into() }, plane: PlaneRef::Origin(OriginPlane::XY), origin: ["60", "5", "9"].map(String::from), op: BodyOp::NewBody, targets: vec![] };
+    let ball = BodyId(add(&mut doc, &mut h, of("6")), 0);
+    let ring = BodyId(add(&mut doc, &mut h, FeatureKind::Primitive { kind: PrimitiveKind::Torus { major: "8".into(), minor: "2".into() }, plane: PlaneRef::Origin(OriginPlane::XY), origin: ["-40", "0", "3"].map(String::from), op: BodyOp::NewBody, targets: vec![] }), 0);
+    let rod = BodyId(add(&mut doc, &mut h, FeatureKind::Primitive { kind: PrimitiveKind::Cylinder { radius: "4".into(), height: "10".into() }, plane: PlaneRef::Origin(OriginPlane::XY), origin: ["0", "60", "0"].map(String::from), op: BodyOp::NewBody, targets: vec![] }), 0);
+    let mut sk = Sketch2d::default();
+    let (a, b, c) = (sk.add_point(0.0, 0.0), sk.add_point(30.0, 0.0), sk.add_point(30.0, 10.0));
+    let l1 = sk.add_line(a, b);
+    let l2 = sk.add_line(b, c);
+    let sketch = sketch_on(&mut doc, &mut h, PlaneRef::Origin(OriginPlane::XZ), sk);
+    let mut e = engine();
+    let s = e.recompute(&doc);
+    assert_eq!(s.errors(), 0, "{:?}", s.status);
+    let edge = |b: BodyId, on: &dyn Fn(DVec3) -> bool| {
+        let sb = s.body(b).unwrap();
+        let i = sb.mesh.edges.iter().position(|(_, p)| p.iter().all(|p| on(DVec3::from(p.map(f64::from))))).unwrap();
+        (EdgeRef { body: b, name: sb.edge_names[i].clone(), hint: None }, DVec3::from(sb.mesh.edges[i].1[0].map(f64::from)))
+    };
+    let near = |a: f64, b: f64| (a - b).abs() < 1e-3;
+    let face = |b: BodyId, end: &str| AlignOn::Face(FaceRef { body: b, name: s.body(b).unwrap().face_names.iter().find(|n| n.ends_with(end)).unwrap().clone(), hint: None });
+    let (long, first) = edge(body, &|p| near(p.y, 0.0) && near(p.z, 12.0));
+    let (up, _) = edge(body, &|p| near(p.x, 30.0) && near(p.y, 20.0));
+    let (rim, _) = edge(rod, &|p| near(p.z, 10.0));
+    let line = |curve| AxisRef::SketchLine { sketch, curve };
+    let org = PlaneRef::Origin;
+    let AlignOn::Face(top) = face(body, "+z") else { unreachable!() };
+    let AlignOn::Face(side) = face(body, "+x") else { unreachable!() };
+    let ends = |at| AlignOn::Edge { edge: long.clone(), at };
+    let path = |at: &str| PointDef::AlongPath { path: PathRef { sketch, curves: vec![] }, at: at.into() };
+    let typed = AlignOn::Place { place: ["tall / 2", "1", "2"].map(String::from) };
+    let cases = [
+        (PointDef::On(AlignOn::Corner { corner: long.clone(), end: false }), first),
+        (PointDef::On(ends(EdgeSpot::Middle)), DVec3::new(15.0, 0.0, 12.0)),
+        (PointDef::On(AlignOn::Edge { edge: rim, at: EdgeSpot::Middle }), DVec3::new(0.0, 60.0, 10.0)),
+        (PointDef::On(face(body, "+z")), DVec3::new(15.0, 10.0, 12.0)),
+        (PointDef::On(AlignOn::Face(FaceRef { body: ball, name: s.body(ball).unwrap().face_names[0].clone(), hint: None })), DVec3::new(60.0, 5.0, 9.0)),
+        (PointDef::On(AlignOn::Face(FaceRef { body: ring, name: s.body(ring).unwrap().face_names[0].clone(), hint: None })), DVec3::new(-40.0, 0.0, 3.0)),
+        (PointDef::On(AlignOn::Sketch { sketch, point: Some(c) }), DVec3::new(30.0, 0.0, 10.0)),
+        (PointDef::On(typed.clone()), DVec3::new(6.0, 1.0, 2.0)),
+        (PointDef::Axes(line(l1), line(l2)), DVec3::new(30.0, 0.0, 0.0)),
+        (PointDef::Planes(PlaneRef::Face(top.clone()), PlaneRef::Face(side), org(OriginPlane::XZ)), DVec3::new(30.0, 0.0, 12.0)),
+        (PointDef::Through(AxisRef::Edge(up.clone()), PlaneRef::Face(top)), DVec3::new(30.0, 20.0, 12.0)),
+        (PointDef::Through(AxisRef::Edge(up.clone()), org(OriginPlane::XY)), DVec3::new(30.0, 20.0, 0.0)),
+        // 32 of the 40 along the two lines
+        (path("0.8"), DVec3::new(30.0, 0.0, 2.0)),
+    ];
+    let made: Vec<FeatureId> = cases.iter().map(|(def, _)| add(&mut doc, &mut h, FeatureKind::ConstructionPoint { def: def.clone() })).collect();
+    let s1 = e.recompute(&doc);
+    assert_eq!(s1.errors(), 0, "{:?}", s1.status);
+    for (f, (def, at)) in made.iter().zip(&cases) {
+        assert!(s1.points[f].distance(*at) < 1e-6, "{def:?}: {} for {at}", s1.points[f]);
+        assert_eq!(serde_json::from_str::<PointDef>(&serde_json::to_string(def).unwrap()).unwrap(), *def);
+    }
+    // an axis and a plane through points of three kinds: the rod's rim centre, the ball's, a corner
+    let spot = |i: usize| AlignOn::Spot { spot: made[i] };
+    let ax = add(&mut doc, &mut h, FeatureKind::ConstructionAxis { def: AxisDef::Points(spot(2), spot(4)) });
+    let pl = add(&mut doc, &mut h, FeatureKind::ConstructionPlaneBy { def: PlaneDef::Points(spot(2), typed.clone(), AlignOn::Corner { corner: up, end: true }) });
+    let al = add(&mut doc, &mut h, FeatureKind::Align { body: rod, with: vec![], from: face(rod, "bottom"), to: spot(8), flush: false, slide: true, offset: String::new(), angle: String::new() });
+    let s2 = e.recompute(&doc);
+    assert_eq!(s2.errors(), 0, "{:?}", s2.status);
+    let (o, d) = s2.axes[&ax];
+    assert!(o.distance(cases[2].1) < 1e-9 && d.distance((cases[4].1 - cases[2].1).normalize()) < 1e-9);
+    let n = s2.planes[&pl].z();
+    for p in [cases[2].1, cases[7].1] {
+        assert!((p - s2.planes[&pl].origin).dot(n).abs() < 1e-9);
+    }
+    assert!([0.0, 12.0].iter().any(|z| (DVec3::new(30.0, 20.0, *z) - s2.planes[&pl].origin).dot(n).abs() < 1e-9));
+    assert!(solid(&s2, rod).centroid.distance(DVec3::new(30.0, 0.0, 5.0)) < 1e-6, "{}", solid(&s2, rod).centroid);
+    assert!(doc.dependents(made[8]).contains(&al) && doc.dependents(made[4]).contains(&ax) && doc.dependents(sketch).contains(&made[12]));
+    // they follow the body, and a parameter under another name
+    h.apply(&mut doc, &Command::RenameParam { from: "tall".into(), to: "high".into() }).unwrap();
+    h.apply(&mut doc, &Command::SetParam { name: "high".into(), expr: "16 mm".into(), comment: String::new() }).unwrap();
+    let s3 = e.recompute(&doc);
+    assert_eq!(s3.errors(), 0, "{:?}", s3.status);
+    assert!(s3.points[&made[1]].distance(DVec3::new(15.0, 0.0, 16.0)) < 1e-6 && s3.points[&made[7]].distance(DVec3::new(8.0, 1.0, 2.0)) < 1e-9);
+    // what has no point says why
+    for (def, why) in [
+        (PointDef::Axes(line(l1), AxisRef::Origin(OriginAxis::X)), "run the same way"),
+        (PointDef::Axes(line(l2), AxisRef::Origin(OriginAxis::Y)), "30.0000 mm apart"),
+        (PointDef::Planes(org(OriginPlane::XY), org(OriginPlane::XZ), org(OriginPlane::XY)), "do not meet in one point"),
+        (PointDef::Through(line(l1), org(OriginPlane::XY)), "along the plane"),
+        (PointDef::On(face(rod, "side")), "no one centre"),
+        (PointDef::On(AlignOn::Plane { plane: org(OriginPlane::XY) }), "not a point"),
+        (path("1.5"), "fraction"),
+    ] {
+        h.apply(&mut doc, &Command::EditFeature { id: made[0], kind: FeatureKind::ConstructionPoint { def } }).unwrap();
+        let s = e.recompute(&doc);
+        assert!(s.status[&made[0]].errors.iter().any(|e| e.contains(why)), "{why}: {:?}", s.status[&made[0]]);
+    }
+}
+
+/// The axis of cones, balls and rings as well as cylinders, where the bodies were turned and
+/// moved too, and a cube split by a ball and by a cone inside it.
+#[test]
+fn round_faces_of_every_kind_have_an_axis() {
+    use construct_model::SplitTool;
+    use glam::DVec3;
+    let round = |kind, at: [&str; 3]| FeatureKind::Primitive { kind, plane: PlaneRef::Origin(OriginPlane::XY), origin: at.map(String::from), op: BodyOp::NewBody, targets: vec![] };
+    let cone = || PrimitiveKind::Cone { r1: "6".into(), r2: "2".into(), height: "8".into() };
+    let ball = || PrimitiveKind::Sphere { radius: "5".into() };
+    for kind in [cone(), ball(), PrimitiveKind::Torus { major: "9".into(), minor: "2".into() }, PrimitiveKind::Cylinder { radius: "3".into(), height: "7".into() }] {
+        let (mut doc, mut h) = (Document::new("axes"), History::new());
+        let b = BodyId(add(&mut doc, &mut h, round(kind.clone(), ["10", "20", "30"])), 0);
+        // a quarter turn about y takes (10, 20, 30) to (30, 20, -10)
+        let turned = add(&mut doc, &mut h, FeatureKind::Move { bodies: vec![b], translate: ["1", "2", "3"].map(String::from), axis: OriginAxis::Y, angle: "90 deg".into() });
+        let mut e = engine();
+        let s = e.recompute(&doc);
+        assert_eq!(s.errors(), 0, "{:?}", s.status);
+        let name = s.body(b).unwrap().face_names.iter().find(|n| !n.ends_with("top") && !n.ends_with("bottom")).unwrap().clone();
+        let axis = FeatureKind::ConstructionAxis { def: AxisDef::ThroughFace(FaceRef { body: b, name, hint: None }) };
+        let still = h.apply(&mut doc, &Command::AddFeature { name: None, kind: axis.clone(), index: Some(1) }).unwrap().feature.unwrap();
+        let moved = add(&mut doc, &mut h, axis);
+        let s = e.recompute(&doc);
+        assert_eq!(s.errors(), 0, "{kind:?} {:?}", s.status);
+        for (f, on, way) in [(still, DVec3::new(10.0, 20.0, 30.0), DVec3::Z), (moved, DVec3::new(31.0, 22.0, -7.0), DVec3::X)] {
+            let (o, d) = s.axes[&f];
+            assert!(d.cross(way).length() < 1e-9 && (o - on).cross(way).length() < 1e-6, "{kind:?}: {o} {d}");
+        }
+        let _ = turned;
+    }
+    // a cube of 20 round the origin's corner, and a ball or cone in the middle of it or of an edge
+    let third = 1.0 / 3.0;
+    for (kind, at, inside) in [
+        (ball(), ["10", "10", "10"], Some(4.0 * third * PI * 125.0)),
+        (ball(), ["20", "10", "10"], Some(2.0 * third * PI * 125.0)),
+        (cone(), ["10", "10", "0"], None),
+    ] {
+        let (mut doc, mut h) = (Document::new("split"), History::new());
+        let cube = BodyId(add(&mut doc, &mut h, bx("20", "20", "20", ["0", "0", "0"])), 0);
+        let tool = BodyId(add(&mut doc, &mut h, round(kind.clone(), at)), 0);
+        let mut e = engine();
+        let s = e.recompute(&doc);
+        let name = s.body(tool).unwrap().face_names.iter().find(|n| !n.ends_with("top") && !n.ends_with("bottom")).unwrap().clone();
+        let f = add(&mut doc, &mut h, FeatureKind::Split { body: cube, plane: PlaneRef::Origin(OriginPlane::XY), tool: Some(SplitTool::Face(FaceRef { body: tool, name, hint: None })) });
+        let s = e.recompute(&doc);
+        match inside {
+            Some(v) => {
+                assert_eq!(s.errors(), 0, "{:?}", s.status);
+                let got = [cube, BodyId(f, 0)].map(|b| volume(&s, b));
+                assert!((got[1] - v).abs() < 1e-6 && (got[0] + got[1] - 8000.0).abs() < 1e-6, "{got:?} {v}");
+            }
+            // a cone whose tip would be inside the cube is too much for the kernel: said, not botched
+            None => assert!(!s.status[&f].ok() && (volume(&s, cube) - 8000.0).abs() < 1e-9),
+        }
+    }
+}

@@ -18,6 +18,9 @@ Every push to `main` publishes a GitHub Release, versioned `<crate version>.<bui
 * Align: to and from the corners of bodies, and onto points, lines and planes of sketches or a point given by its coordinates.
 * Replace Face takes several faces at once, and origin and construction planes as the new level.
 * Fixed: Replace Face cut off parts of the body that stood higher than the new level beside the face.
+* Construction points, under CONSTRUCT: at corners and centres, where lines and planes meet, along a path. Axes and planes can be put through points by clicking them.
+* Fixed: Axis Through Cylinder only worked on cylinders, not on cones, balls and rings, and a body could not be split by a ball.
+* Fixed: a parameter used in the typed point of an Align was not renamed with it.
 * Repair, under MODIFY: mends damaged imported bodies (faces the wrong way round, gaps, missing flat faces) and makes closed surfaces solid. It says what it mended and what is left. A file that comes in damaged says so.
 * IGES files with open surfaces can be imported.
 * Isolate, in the right-click menu of bodies and components, shows them alone for a while. `V` hides or shows what is selected.

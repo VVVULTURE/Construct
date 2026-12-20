@@ -71,6 +71,7 @@ struct State {
     sketches: BTreeMap<FeatureId, Arc<SolvedSketch>>,
     planes: BTreeMap<FeatureId, Frame3>,
     axes: BTreeMap<FeatureId, (DVec3, DVec3)>,
+    points: BTreeMap<FeatureId, DVec3>,
     plane_copies: BTreeMap<(FeatureId, u32), Frame3>,
     axis_copies: BTreeMap<(FeatureId, u32), (DVec3, DVec3)>,
     joints: BTreeMap<FeatureId, (DVec3, DVec3)>,
@@ -189,6 +190,7 @@ pub struct Scene {
     pub sketches: BTreeMap<FeatureId, Arc<SolvedSketch>>,
     pub planes: BTreeMap<FeatureId, Frame3>,
     pub axes: BTreeMap<FeatureId, (DVec3, DVec3)>,
+    pub points: BTreeMap<FeatureId, DVec3>,
     /// What patterns of construction geometry make: by the pattern and the copy's number.
     pub plane_copies: BTreeMap<(FeatureId, u32), Frame3>,
     pub axis_copies: BTreeMap<(FeatureId, u32), (DVec3, DVec3)>,
@@ -481,6 +483,7 @@ impl Engine {
         scene.sketches = state.sketches.clone();
         scene.planes = state.planes.clone();
         scene.axes = state.axes.clone();
+        scene.points = state.points.clone();
         scene.plane_copies = state.plane_copies.clone();
         scene.axis_copies = state.axis_copies.clone();
         scene.joints = state.joints.clone();
@@ -868,6 +871,41 @@ impl Engine {
     }
 
     /// The point and unit direction Align takes from a face or edge.
+    /// The one point something stands for: a corner, the middle or an end of an edge, or the
+    /// centre of a circular edge, a flat face, a ball or a ring.
+    fn spot(&mut self, on: &AlignOn, ev: &Evaluated, st: &State, status: &mut FeatureStatus) -> FResult<DVec3> {
+        if on.name().is_empty() {
+            return Err("click a corner, an edge, a face or a point of a sketch, or type a point".into());
+        }
+        match on {
+            AlignOn::Face(f) => {
+                let h = self.face(st, f, status)?;
+                let i = self.kernel.face_info(h).map_err(ke)?;
+                match (i.kind, i.axis) {
+                    (SurfaceKind::Plane, _) => Ok(i.centroid),
+                    (SurfaceKind::Sphere | SurfaceKind::Torus, Some((o, ..))) => Ok(o),
+                    _ => Err("that face has no one centre: pick a flat face, a ball or a ring".into()),
+                }
+            }
+            AlignOn::Edge { .. } => Ok(self.align_on(on, ev, st, status)?.0),
+            _ if on.is_point() => Ok(self.align_on(on, ev, st, status)?.0),
+            _ => Err("that is not a point".into()),
+        }
+    }
+
+    /// The point this far (0 to 1) along a sketch path, and the way it runs there.
+    fn on_path(ev: &Evaluated, st: &State, path: &PathRef, at: &str) -> FResult<(Frame3, DVec3, DVec3)> {
+        use construct_sketch::profile::{chain_length, chain_point};
+        let t = Self::num(ev, at)?;
+        if !(0.0..=1.0).contains(&t) {
+            return Err("the position along the path is a fraction from 0 (start) to 1 (end)".into());
+        }
+        let ps = st.sketches.get(&path.sketch).ok_or_else(|| format!("sketch {} is not available", path.sketch))?;
+        let chain = ps.sketch.chain(&all_if_empty(&ps.sketch, &path.curves))?;
+        let (p, tan) = chain_point(&chain, t * chain_length(&chain)).ok_or("the path is empty")?;
+        Ok((ps.frame, ps.frame.to_world(DVec2::new(p[0], p[1])), (ps.frame.x * tan[0] + ps.frame.y * tan[1]).normalize()))
+    }
+
     fn align_on(&mut self, on: &AlignOn, ev: &Evaluated, st: &State, status: &mut FeatureStatus) -> FResult<(DVec3, Option<DVec3>)> {
         match on {
             AlignOn::Face(f) => {
@@ -918,6 +956,7 @@ impl Engine {
                 let p = s.sketch.pos(*n).ok_or_else(|| format!("sketch point {n} no longer exists"))?;
                 Ok((s.frame.to_world(DVec2::new(p[0], p[1])), None))
             }
+            AlignOn::Spot { spot } => Ok((*st.points.get(spot).ok_or_else(|| format!("construction point {spot} is not available"))?, None)),
             AlignOn::Place { place: [x, y, z] } => Ok((DVec3::new(Self::len(ev, x)?, Self::len(ev, y)?, Self::len(ev, z)?), None)),
         }
     }
@@ -2671,8 +2710,12 @@ impl Engine {
             }
             FeatureKind::ConstructionAxis { def } => {
                 let ax = match def {
-                    AxisDef::TwoPoints(a, b) => {
-                        let (pa, pb) = (Self::point3(ev, a)?, Self::point3(ev, b)?);
+                    AxisDef::TwoPoints(..) | AxisDef::Points(..) => {
+                        let (pa, pb) = match def {
+                            AxisDef::Points(a, b) => (self.spot(a, ev, st, status)?, self.spot(b, ev, st, status)?),
+                            AxisDef::TwoPoints(a, b) => (Self::point3(ev, a)?, Self::point3(ev, b)?),
+                            _ => unreachable!(),
+                        };
                         if (pb - pa).length() < 1e-9 {
                             return Err("the two points are the same".into());
                         }
@@ -2705,10 +2748,52 @@ impl Engine {
                 };
                 st.axes.insert(fid, ax);
             }
+            FeatureKind::ConstructionPoint { def } => {
+                let p = match def {
+                    PointDef::On(on) => self.spot(on, ev, st, status)?,
+                    PointDef::Axes(a, b) => {
+                        let ((p, u), (q, v)) = (self.axis(a, st, status)?, self.axis(b, st, status)?);
+                        let (u, v) = (u.normalize(), v.normalize());
+                        let n = u.cross(v);
+                        if n.length() < 1e-9 {
+                            return Err("the two lines run the same way: they do not meet in a point".into());
+                        }
+                        let apart = (q - p).dot(n.normalize()).abs();
+                        if apart > 1e-6 {
+                            return Err(format!("the two lines pass each other {apart:.4} mm apart"));
+                        }
+                        p + u * (q - p).cross(v).dot(n) / n.length_squared()
+                    }
+                    PointDef::Planes(a, b, c) => {
+                        let f = [self.plane_frame(a, st, status)?, self.plane_frame(b, st, status)?, self.plane_frame(c, st, status)?];
+                        let n = f.map(|f| f.z().normalize());
+                        let det = n[0].dot(n[1].cross(n[2]));
+                        if det.abs() < 1e-9 {
+                            return Err("the three planes do not meet in one point".into());
+                        }
+                        let h = [0, 1, 2].map(|i| n[i].dot(f[i].origin));
+                        (n[1].cross(n[2]) * h[0] + n[2].cross(n[0]) * h[1] + n[0].cross(n[1]) * h[2]) / det
+                    }
+                    PointDef::Through(a, p) => {
+                        let ((o, d), f) = (self.axis(a, st, status)?, self.plane_frame(p, st, status)?);
+                        let (d, n) = (d.normalize(), f.z().normalize());
+                        if d.dot(n).abs() < 1e-9 {
+                            return Err("the line runs along the plane".into());
+                        }
+                        o + d * (f.origin - o).dot(n) / d.dot(n)
+                    }
+                    PointDef::AlongPath { path, at } => Self::on_path(ev, st, path, at)?.1,
+                };
+                st.points.insert(fid, p);
+            }
             FeatureKind::ConstructionPlaneBy { def } => {
                 let fr = match def {
-                    PlaneDef::ThreePoints(a, b, c) => {
-                        let (pa, pb, pc) = (Self::point3(ev, a)?, Self::point3(ev, b)?, Self::point3(ev, c)?);
+                    PlaneDef::ThreePoints(..) | PlaneDef::Points(..) => {
+                        let (pa, pb, pc) = match def {
+                            PlaneDef::Points(a, b, c) => (self.spot(a, ev, st, status)?, self.spot(b, ev, st, status)?, self.spot(c, ev, st, status)?),
+                            PlaneDef::ThreePoints(a, b, c) => (Self::point3(ev, a)?, Self::point3(ev, b)?, Self::point3(ev, c)?),
+                            _ => unreachable!(),
+                        };
                         let n = (pb - pa).cross(pc - pa);
                         if n.length() < 1e-9 {
                             return Err("the three points are in a line".into());
@@ -2767,17 +2852,8 @@ impl Engine {
                         Frame3 { origin: o + d * along + radial * r, x: d, y: radial.cross(d) }
                     }
                     PlaneDef::AlongPath { path, at } => {
-                        use construct_sketch::profile::{chain_length, chain_point};
-                        let t = Self::num(ev, at)?;
-                        if !(0.0..=1.0).contains(&t) {
-                            return Err("the position along the path is a fraction from 0 (start) to 1 (end)".into());
-                        }
-                        let ps = st.sketches.get(&path.sketch).ok_or_else(|| format!("sketch {} is not available", path.sketch))?.clone();
-                        let chain = ps.sketch.chain(&all_if_empty(&ps.sketch, &path.curves))?;
-                        let (p, tan) = chain_point(&chain, t * chain_length(&chain)).ok_or("the path is empty")?;
-                        let o = ps.frame.to_world(DVec2::new(p[0], p[1]));
-                        let tw = (ps.frame.x * tan[0] + ps.frame.y * tan[1]).normalize();
-                        let nz = ps.frame.z().normalize();
+                        let (frame, o, tw) = Self::on_path(ev, st, path, at)?;
+                        let nz = frame.z().normalize();
                         Frame3 { origin: o, x: nz, y: tw.cross(nz) }
                     }
                 };

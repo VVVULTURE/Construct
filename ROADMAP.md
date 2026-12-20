@@ -20,8 +20,7 @@ Done:
 
 Open:
 
-* selection filters and window selection (FND-11)
-* construction axes and points (CP-04)
+* selection filters for sketch curves, points, profiles and joints (FND-11)
 
 ## Phase 2 — Core CAD  🟡 in progress
 

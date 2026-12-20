@@ -764,12 +764,32 @@ pub enum AxisDef {
     ThroughFace(FaceRef),
     /// Square to a flat face, through its centre.
     NormalToFace(FaceRef),
+    /// Through two points, picked or typed.
+    Points(AlignOn, AlignOn),
+}
+
+/// Where a construction point is.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum PointDef {
+    /// A corner, a point of a sketch or one of given coordinates; the middle or an end of a
+    /// straight edge; the centre of a circular edge, of a flat face, or of a ball or ring.
+    On(AlignOn),
+    /// Where two lines meet.
+    Axes(AxisRef, AxisRef),
+    /// Where three planes meet.
+    Planes(PlaneRef, PlaneRef, PlaneRef),
+    /// Where a line goes through a plane.
+    Through(AxisRef, PlaneRef),
+    /// This far along a sketch path (0 = its start, 1 = its end).
+    AlongPath { path: PathRef, at: String },
 }
 
 /// More ways to place a construction plane.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum PlaneDef {
     ThreePoints([String; 3], [String; 3], [String; 3]),
+    /// Through three points, picked or typed.
+    Points(AlignOn, AlignOn, AlignOn),
     /// A plane through `axis`, turned `angle` from `reference` (which must contain the axis
     /// direction... or be any plane: the angle is measured from its projection).
     AtAngle { axis: AxisRef, reference: PlaneRef, angle: String },
@@ -1092,6 +1112,8 @@ pub enum AlignOn {
     },
     /// Only to land on: a point given by its coordinates.
     Place { place: [String; 3] },
+    /// Only to land on: a construction point.
+    Spot { spot: FeatureId },
 }
 
 impl AlignOn {
@@ -1103,12 +1125,19 @@ impl AlignOn {
             AlignOn::Plane { plane: PlaneRef::Face(f) } => Some(f.body),
             AlignOn::Axis { axis: AxisRef::Edge(e) } => Some(e.body),
             AlignOn::Corner { corner, .. } => Some(corner.body),
-            AlignOn::Plane { .. } | AlignOn::Axis { .. } | AlignOn::Sketch { .. } | AlignOn::Place { .. } => None,
+            AlignOn::Plane { .. } | AlignOn::Axis { .. } | AlignOn::Sketch { .. } | AlignOn::Place { .. } | AlignOn::Spot { .. } => None,
         }
+    }
+    /// Its expressions.
+    pub fn texts(&self) -> &[String] {
+        if let AlignOn::Place { place } = self { place } else { &[] }
+    }
+    pub fn texts_mut(&mut self) -> &mut [String] {
+        if let AlignOn::Place { place } = self { place } else { &mut [] }
     }
     /// Is it a point, which has no direction to turn a body by?
     pub fn is_point(&self) -> bool {
-        matches!(self, AlignOn::Corner { .. } | AlignOn::Sketch { point: Some(_), .. } | AlignOn::Place { .. })
+        matches!(self, AlignOn::Corner { .. } | AlignOn::Sketch { point: Some(_), .. } | AlignOn::Place { .. } | AlignOn::Spot { .. })
     }
     pub fn name(&self) -> &str {
         match self {
@@ -1118,7 +1147,7 @@ impl AlignOn {
             AlignOn::Axis { .. } => "axis",
             AlignOn::Corner { corner, .. } => &corner.name,
             AlignOn::Sketch { .. } => "sketch",
-            AlignOn::Place { .. } => "point",
+            AlignOn::Place { .. } | AlignOn::Spot { .. } => "point",
         }
     }
 }
@@ -1156,6 +1185,9 @@ pub enum FeatureKind {
     },
     ConstructionAxis {
         def: AxisDef,
+    },
+    ConstructionPoint {
+        def: PointDef,
     },
     /// Copies of a construction plane or axis. A copy keeps its number whatever else is left
     /// out (`skip`) or added after it.
@@ -1914,6 +1946,7 @@ impl FeatureKind {
             FeatureKind::Sketch { .. } => "Sketch",
             FeatureKind::ConstructionPlane { .. } | FeatureKind::ConstructionPlaneBy { .. } => "Plane",
             FeatureKind::ConstructionAxis { .. } => "Axis",
+            FeatureKind::ConstructionPoint { .. } => "Point",
             FeatureKind::ConstructionPattern { kind: PatternKind::Mirror { .. }, .. } => "Construction Mirror",
             FeatureKind::ConstructionPattern { .. } => "Construction Pattern",
             FeatureKind::Primitive { kind, .. } | FeatureKind::SurfacePrimitive { kind, .. } => match kind {
@@ -2022,13 +2055,19 @@ impl FeatureKind {
                 PlaneDef::ThreePoints(a, b, c) => v.extend(a.iter().chain(b).chain(c).map(|s| s.as_str())),
                 PlaneDef::AtAngle { angle, .. } | PlaneDef::Tangent { angle, .. } => v.push(angle),
                 PlaneDef::AlongPath { at, .. } => v.push(at),
+                PlaneDef::Points(a, b, c) => v.extend([a, b, c].into_iter().flat_map(|o| o.texts()).map(|s| s.as_str())),
                 PlaneDef::Midplane(..) => {}
             },
-            FeatureKind::ConstructionAxis { def } => {
-                if let AxisDef::TwoPoints(a, b) = def {
-                    v.extend(a.iter().chain(b).map(|s| s.as_str()));
-                }
-            }
+            FeatureKind::ConstructionAxis { def } => match def {
+                AxisDef::TwoPoints(a, b) => v.extend(a.iter().chain(b).map(|s| s.as_str())),
+                AxisDef::Points(a, b) => v.extend([a, b].into_iter().flat_map(|o| o.texts()).map(|s| s.as_str())),
+                _ => {}
+            },
+            FeatureKind::ConstructionPoint { def } => match def {
+                PointDef::On(o) => v.extend(o.texts().iter().map(|s| s.as_str())),
+                PointDef::AlongPath { at, .. } => v.push(at),
+                _ => {}
+            },
             FeatureKind::Primitive { kind, origin, .. } | FeatureKind::SurfacePrimitive { kind, origin, .. } => {
                 match kind {
                     PrimitiveKind::Box { x, y, z } => v.extend([x.as_str(), y, z]),
@@ -2145,7 +2184,8 @@ impl FeatureKind {
                 v.extend(said([angle]));
             }
             FeatureKind::SplitFace { .. } => {}
-            FeatureKind::Align { offset, angle, .. } => {
+            FeatureKind::Align { from, to, offset, angle, .. } => {
+                v.extend([from, to].into_iter().flat_map(|o| o.texts()).map(|s| s.as_str()));
                 for t in [offset, angle] {
                     if !t.trim().is_empty() {
                         v.push(t);
@@ -2232,6 +2272,12 @@ impl FeatureKind {
                 d.insert(*id);
             }
         };
+        let on = |o: &AlignOn, d: &mut BTreeSet<FeatureId>| match o {
+            AlignOn::Plane { plane: p } => plane(p, d),
+            AlignOn::Axis { axis: a } => axis(a, d),
+            AlignOn::Sketch { sketch: f, .. } | AlignOn::Spot { spot: f } => drop(d.insert(*f)),
+            _ => d.extend(o.body().map(|b| b.0)),
+        };
         match self {
             FeatureKind::Sketch { plane: p, projected, .. } => {
                 plane(p, &mut d);
@@ -2246,6 +2292,7 @@ impl FeatureKind {
             FeatureKind::ConstructionPlane { base, .. } => plane(base, &mut d),
             FeatureKind::ConstructionPlaneBy { def } => match def {
                 PlaneDef::ThreePoints(..) => {}
+                PlaneDef::Points(a, b, c) => [a, b, c].into_iter().for_each(|o| on(o, &mut d)),
                 PlaneDef::AtAngle { axis: a, reference, .. } => {
                     axis(a, &mut d);
                     plane(reference, &mut d);
@@ -2264,6 +2311,7 @@ impl FeatureKind {
             },
             FeatureKind::ConstructionAxis { def } => match def {
                 AxisDef::TwoPoints(..) => {}
+                AxisDef::Points(a, b) => [a, b].into_iter().for_each(|o| on(o, &mut d)),
                 AxisDef::ThroughFace(f) | AxisDef::NormalToFace(f) => {
                     d.insert(f.body.0);
                 }
@@ -2272,6 +2320,16 @@ impl FeatureKind {
                     plane(p, &mut d);
                     plane(q, &mut d);
                 }
+            },
+            FeatureKind::ConstructionPoint { def } => match def {
+                PointDef::On(o) => on(o, &mut d),
+                PointDef::Axes(a, b) => [a, b].into_iter().for_each(|a| axis(a, &mut d)),
+                PointDef::Planes(a, b, c) => [a, b, c].into_iter().for_each(|p| plane(p, &mut d)),
+                PointDef::Through(a, p) => {
+                    axis(a, &mut d);
+                    plane(p, &mut d);
+                }
+                PointDef::AlongPath { path, .. } => drop(d.insert(path.sketch)),
             },
             FeatureKind::SurfacePrimitive { plane: p, .. } => plane(p, &mut d),
             FeatureKind::Primitive {
@@ -2309,14 +2367,7 @@ impl FeatureKind {
             FeatureKind::Align { body, with, from, to, .. } => {
                 d.insert(body.0);
                 d.extend(with.iter().map(|b| b.0));
-                for on in [from, to] {
-                    match on {
-                        AlignOn::Plane { plane: p } => plane(p, &mut d),
-                        AlignOn::Axis { axis: a } => axis(a, &mut d),
-                        AlignOn::Sketch { sketch, .. } => drop(d.insert(*sketch)),
-                        _ => d.extend(on.body().map(|b| b.0)),
-                    }
-                }
+                [from, to].into_iter().for_each(|o| on(o, &mut d));
             }
             FeatureKind::SplitFace { faces, sketch, way, by, .. } => {
                 d.extend(faces.iter().map(|f| f.body.0));

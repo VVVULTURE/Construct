@@ -254,6 +254,7 @@ impl App {
 
     /// Dots on the corners that are selected, or would be by a click.
     pub(super) fn draw_vertices(&self, painter: &egui::Painter, rect: egui::Rect, size: DVec2) {
+        self.draw_points(painter, rect, size);
         if let Some((_, at)) = &self.over_land {
             let on: Vec<egui::Pos2> = at.iter().filter_map(|p| self.cam.project(*p, size)).map(|q| rect.min + egui::vec2(q.x as f32, q.y as f32)).collect();
             match on[..] {
@@ -278,6 +279,11 @@ impl App {
         let t = self.ui_cfg.takes();
         if matches!(hit, Some(Hit::Edge { .. })) {
             return None;
+        }
+        if t.planes
+            && let Some(f) = self.point_at(lp, size)
+        {
+            return Some(f);
         }
         let sketch = (t.sketches && self.show_sketches).then(|| pick::pick_sketch(s, &self.cam, lp, size, 5.0, &|f| self.doc.hidden_sketches.contains(&f))).flatten();
         sketch.or_else(|| {

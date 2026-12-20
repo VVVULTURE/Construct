@@ -34,6 +34,8 @@ mod measure;
 mod analyse;
 #[path = "comps.rs"]
 mod comps;
+#[path = "points.rs"]
+mod points;
 #[path = "mats.rs"]
 mod mats;
 #[path = "props.rs"]
@@ -102,6 +104,8 @@ enum Field {
     ConA(u8),
     /// An assembly constraint's fixed item.
     ConB(u8),
+    /// A point, line or plane that construction geometry goes through, by its number.
+    Spot(u8),
 }
 
 struct Dialog {
@@ -1691,7 +1695,7 @@ impl App {
                     .active()
                     .iter()
                     .rev()
-                    .find(|f| !matches!(f.kind, FeatureKind::Sketch { .. } | FeatureKind::ConstructionPlane { .. } | FeatureKind::ConstructionPlaneBy { .. } | FeatureKind::ConstructionAxis { .. } | FeatureKind::ConstructionPattern { .. }))
+                    .find(|f| !matches!(f.kind, FeatureKind::Sketch { .. } | FeatureKind::ConstructionPlane { .. } | FeatureKind::ConstructionPlaneBy { .. } | FeatureKind::ConstructionAxis { .. } | FeatureKind::ConstructionPoint { .. } | FeatureKind::ConstructionPattern { .. }))
                     .map(|f| f.id);
                 let src = picked.first().copied().or(src);
                 let also: Vec<FeatureId> = picked.into_iter().skip(1).collect();
@@ -1726,15 +1730,28 @@ impl App {
                 (Some(sk), Some(body)) => self.open_dialog(FeatureKind::Rib { body, sketch: sk, curves: vec![], thickness: "2 mm".into(), flip: false, web: true }, Field::Body),
                 _ => self.error("Web needs a body and a sketch with open lines across it (each becomes a rib)."),
             },
+            "point" => {
+                let [on] = self.sel_spots();
+                let field = Self::next_spot(std::slice::from_ref(&on));
+                self.open_dialog(FeatureKind::ConstructionPoint { def: PointDef::On(on) }, field);
+            }
+            "axis_points" => {
+                let at: [AlignOn; 2] = self.sel_spots();
+                let field = Self::next_spot(&at);
+                let [a, b] = at;
+                self.open_dialog(FeatureKind::ConstructionAxis { def: AxisDef::Points(a, b) }, field);
+            }
             "axis" => self.open_dialog(FeatureKind::ConstructionAxis { def: AxisDef::PlanesIntersect(PlaneRef::Origin(OriginPlane::XZ), PlaneRef::Origin(OriginPlane::YZ)) }, Field::None),
             "plane_angle" => self.open_dialog(
                 FeatureKind::ConstructionPlaneBy { def: PlaneDef::AtAngle { axis: AxisRef::Origin(OriginAxis::Z), reference: PlaneRef::Origin(OriginPlane::XZ), angle: "45 deg".into() } },
                 Field::AxisEdge,
             ),
-            "plane_3pt" => self.open_dialog(
-                FeatureKind::ConstructionPlaneBy { def: PlaneDef::ThreePoints(z3(), ["10".into(), "0".into(), "0".into()], ["0".into(), "10".into(), "0".into()]) },
-                Field::None,
-            ),
+            "plane_3pt" => {
+                let at: [AlignOn; 3] = self.sel_spots();
+                let field = Self::next_spot(&at);
+                let [a, b, c] = at;
+                self.open_dialog(FeatureKind::ConstructionPlaneBy { def: PlaneDef::Points(a, b, c) }, field);
+            }
             "plane_tangent" => {
                 let face = self.sel_faces().first().cloned().unwrap_or(FaceRef { body: BodyId(FeatureId(0), 0), name: String::new(), hint: None });
                 self.open_dialog(FeatureKind::ConstructionPlaneBy { def: PlaneDef::Tangent { face, reference: PlaneRef::Origin(OriginPlane::XZ), angle: "0 deg".into() } }, Field::Face);
@@ -1846,7 +1863,7 @@ impl App {
 
     /// Is a plane being asked for: for a new sketch, or by the open dialog?
     fn wants_plane(&self) -> bool {
-        self.pick_sketch_plane || self.dialog.as_ref().is_some_and(|d| d.field == Field::PlaneFace || d.field == Field::Tools && matches!(d.kind, FeatureKind::ReplaceFace { .. }))
+        self.pick_sketch_plane || self.dialog.as_ref().is_some_and(|d| d.field == Field::PlaneFace || d.field == Field::Tools && matches!(d.kind, FeatureKind::ReplaceFace { .. }) || matches!(d.field, Field::Spot(i) if matches!(points::slot(&mut d.kind.clone(), i), Some(points::Slot::Plane(_)))))
     }
 
     /// A plane was clicked in the browser or on the canvas: what asks for one takes it.
@@ -1864,6 +1881,12 @@ impl App {
         let Some(d) = &mut self.dialog else { return false };
         if !before {
             self.error("That plane comes after this feature in the timeline.");
+            return true;
+        }
+        if let Field::Spot(i) = d.field
+            && matches!(points::slot(&mut d.kind, i), Some(points::Slot::Plane(_)))
+        {
+            self.land(AlignOn::Plane { plane: p });
             return true;
         }
         match &mut d.kind {
@@ -2283,6 +2306,12 @@ impl App {
             _ => None,
         };
         let scene = self.scene.as_deref();
+        if matches!(field, Field::Spot(_)) {
+            if let Some(on) = align_pick(sel, scene) {
+                self.land(on);
+            }
+            return;
+        }
         let d = self.dialog.as_mut().unwrap();
         let toggle = |v: &mut Vec<BodyId>, b: BodyId| {
             if let Some(i) = v.iter().position(|x| *x == b) {
@@ -2990,7 +3019,7 @@ impl App {
                 }
                 let edge_first = matches!(
                     self.dialog.as_ref().map(|d| d.field),
-                    Some(Field::Edges | Field::AxisEdge | Field::AxisEdge2 | Field::JointA | Field::JointB)
+                    Some(Field::Edges | Field::AxisEdge | Field::AxisEdge2 | Field::JointA | Field::JointB | Field::Spot(_))
                 ) || self.dialog.as_ref().is_some_and(|d| matches!(d.kind, FeatureKind::Align { .. }));
                 let e = if edge_first {
                     pick::pick_edge(s, &self.cam, lp, size, 6.0)
@@ -3007,29 +3036,10 @@ impl App {
             if self.over_vertex.is_some() {
                 self.hover = None;
             }
-            let aligning = self.dialog.as_ref().and_then(|d| match &d.kind {
-                FeatureKind::Align { body, .. } if matches!(d.field, Field::Face | Field::ToFace) => Some((d.field == Field::ToFace).then_some(*body)),
-                _ => None,
-            });
             self.over_land = None;
-            if let (Some(onto), Some(p), Some(s)) = (aligning, pointer.filter(|p| rect.contains(*p)).map(local), &self.scene) {
-                // what moves is nothing to land on
-                let corner = pick::pick_vertex(s, &self.cam, p, size, 6.0, &|i| self.rims_of(s.bodies[i].id, &s.bodies[i].mesh)).filter(|c| onto != Some(s.bodies[c.0].id));
-                self.over_vertex = corner.and_then(|(b, e, at)| self.vertex(s, b, e, at));
-                if onto.is_some() && self.over_vertex.is_none() && self.show_sketches {
-                    let part = pick::pick_sketch_part(s, &self.cam, p, size, 6.0, &|f| self.doc.hidden_sketches.contains(&f));
-                    // a point of a sketch goes before an edge of a body, a line of one after it
-                    self.over_land = part.filter(|p| p.1.is_ok() || !matches!(self.hover, Some(Hit::Edge { .. }))).map(|(f, what, at)| {
-                        let on = match what {
-                            Ok(point) => AlignOn::Sketch { sketch: f, point: Some(point) },
-                            Err(curve) => AlignOn::Axis { axis: AxisRef::SketchLine { sketch: f, curve } },
-                        };
-                        (on, at)
-                    });
-                }
-                if self.over_vertex.is_some() || self.over_land.is_some() {
-                    self.hover = None;
-                }
+            let wanted = self.wanted();
+            if let (Some(w), Some(p)) = (&wanted, pointer.filter(|p| rect.contains(*p))) {
+                self.seek(w, local(p), size);
             }
             self.over_feature = pointer.filter(|p| idle && self.over_vertex.is_none() && rect.contains(*p)).and_then(|p| self.free_feature(local(p), size, &self.hover));
             if resp.clicked()
@@ -3039,11 +3049,8 @@ impl App {
                 let plane = if self.wants_plane() { self.seen_plane(local(p), size) } else { None };
                 if plane.is_some_and(|x| self.take_plane(x.0)) {
                 } else if let Some((on, _)) = self.over_land.take() {
-                    if let Some(Dialog { kind: FeatureKind::Align { to, .. }, .. }) = &mut self.dialog {
-                        *to = on;
-                    }
-                    self.want += 1;
-                } else if aligning.is_some() && self.over_vertex.is_some() {
+                    self.land(on);
+                } else if wanted.is_some() && self.over_vertex.is_some() {
                     let corner = self.over_vertex.take();
                     self.dialog_take(corner, local(p));
                 } else if self.pick_sketch_plane {
@@ -4689,6 +4696,20 @@ impl App {
                 .map(|x| x.name.clone())
                 .unwrap_or_else(|| b.to_string())
         };
+        let spot_label = |o: &AlignOn| match o {
+            o if o.name().is_empty() => "(click a face, edge or corner)".to_string(),
+            AlignOn::Face(f) => format!("face {}", f.name),
+            AlignOn::Edge { edge, .. } => format!("edge {}", edge.name),
+            AlignOn::Plane { plane } => plane_label(plane),
+            AlignOn::Axis { axis } => axis_label(axis),
+            AlignOn::Corner { corner, .. } => format!("a corner of {}", body_label(&corner.body)),
+            AlignOn::Sketch { sketch, point } => {
+                let name = self.doc.feature(*sketch).map_or_else(|| sketch.to_string(), |f| f.name.clone());
+                if point.is_some() { format!("a point of {name}") } else { format!("the plane of {name}") }
+            }
+            AlignOn::Place { .. } => "a point".into(),
+            AlignOn::Spot { spot } => self.doc.feature(*spot).map_or_else(|| spot.to_string(), |f| f.name.clone()),
+        };
         let title = format!(
             "{} {}",
             if d.edit.is_some() { "Edit" } else { "New" },
@@ -5368,34 +5389,9 @@ impl App {
                         field_btn(ui, Field::Targets, "Bodies to cut (default: all)".into(), &mut d);
                     }
                     FeatureKind::Align { with, from, to, flush, slide, offset, angle, .. } => {
-                        let lab = |o: &AlignOn| match o {
-                            o if o.name().is_empty() => "(click a face, edge or corner)".to_string(),
-                            AlignOn::Face(f) => format!("face {}", f.name),
-                            AlignOn::Edge { edge, .. } => format!("edge {}", edge.name),
-                            AlignOn::Plane { plane } => plane_label(plane),
-                            AlignOn::Axis { axis } => axis_label(axis),
-                            AlignOn::Corner { corner, .. } => format!("a corner of {}", body_label(&corner.body)),
-                            AlignOn::Sketch { sketch, point } => {
-                                let name = self.doc.feature(*sketch).map_or_else(|| sketch.to_string(), |f| f.name.clone());
-                                if point.is_some() { format!("a point of {name}") } else { format!("the plane of {name}") }
-                            }
-                            AlignOn::Place { .. } => "a point".into(),
-                        };
                         for (field, what, key, on) in [(Field::Face, "Move", "align-from", &mut *from), (Field::ToFace, "Onto", "align-to", &mut *to)] {
-                            field_btn(ui, field, format!("{what}: {}", lab(on)), &mut d);
-                            // a closed edge has no ends
-                            if let AlignOn::Edge { edge, at } = on
-                                && sc.and_then(|s| s.body(edge.body)).is_some_and(|b| b.edge_names.iter().zip(&b.mesh.edges).any(|(n, (_, p))| *n == edge.name && p.first() != p.last()))
-                            {
-                                ui.horizontal(|ui| {
-                                    ui.label("   at");
-                                    for (v, t) in [(EdgeSpot::Middle, "Middle"), (EdgeSpot::Start, "One end"), (EdgeSpot::End, "Other end")] {
-                                        let r = ui.selectable_value(at, v, t);
-                                        split_marks.push((format!("{key}-{v:?}"), r.rect));
-                                        changed |= r.changed();
-                                    }
-                                });
-                            }
+                            field_btn(ui, field, format!("{what}: {}", spot_label(on)), &mut d);
+                            changed |= points::ends_ui(ui, key, on, sc, &mut split_marks);
                         }
                         let mut lands: Vec<(String, AlignOn)> = [OriginPlane::XY, OriginPlane::XZ, OriginPlane::YZ].map(|p| (format!("{p:?}"), AlignOn::Plane { plane: PlaneRef::Origin(p) })).to_vec();
                         lands.extend([OriginAxis::X, OriginAxis::Y, OriginAxis::Z].map(|a| (format!("{a:?}"), AlignOn::Axis { axis: AxisRef::Origin(a) })));
@@ -5406,6 +5402,9 @@ impl App {
                         });
                         if let Some(s) = sc {
                             lands.extend(s.sketches.keys().filter(|f| self.doc.index_of(**f).is_some_and(|i| i < upto)).filter_map(|f| Some((self.doc.feature(*f)?.name.clone(), AlignOn::Sketch { sketch: *f, point: None }))));
+                        }
+                        if let Some(s) = sc {
+                            lands.extend(s.points.keys().filter(|f| self.doc.index_of(**f).is_some_and(|i| i < upto)).filter_map(|f| Some((self.doc.feature(*f)?.name.clone(), AlignOn::Spot { spot: *f }))));
                         }
                         let typed = if let AlignOn::Place { .. } = to { to.clone() } else { AlignOn::Place { place: ["0 mm"; 3].map(String::from) } };
                         lands.push(("Point".into(), typed));
@@ -6298,19 +6297,24 @@ impl App {
                             AxisDef::PlanesIntersect(..) => 2,
                             AxisDef::ThroughFace(_) => 3,
                             AxisDef::NormalToFace(_) => 4,
+                            AxisDef::Points(..) => 5,
                         };
+                        // points typed before they could be picked go on as they are
+                        let names = ["Two typed points", "Along edge/axis", "Two planes", "Through cylinder/cone", "Normal to face", "Two points"];
                         egui::ComboBox::from_label("Type")
-                            .selected_text(["Two points", "Along edge/axis", "Two planes", "Through cylinder/cone", "Normal to face"][mode])
+                            .selected_text(names[mode])
                             .show_ui(ui, |ui| {
-                                for (i, l) in ["Two points", "Along edge/axis", "Two planes", "Through cylinder/cone", "Normal to face"].iter().enumerate() {
+                                for (i, l) in names.iter().enumerate().skip(1) {
                                     changed |= ui.selectable_value(&mut mode, i, *l).changed();
                                 }
                             });
-                        let z = || ["0".to_string(), "0".to_string(), "0".to_string()];
                         let none = || FaceRef { body: BodyId(FeatureId(0), 0), name: String::new(), hint: None };
                         match (mode, &*def) {
-                            (0, AxisDef::TwoPoints(..)) | (1, AxisDef::Along(_)) | (2, AxisDef::PlanesIntersect(..)) | (3, AxisDef::ThroughFace(_)) | (4, AxisDef::NormalToFace(_)) => {}
-                            (0, _) => *def = AxisDef::TwoPoints(z(), ["0".into(), "0".into(), "10".into()]),
+                            (0, AxisDef::TwoPoints(..)) | (1, AxisDef::Along(_)) | (2, AxisDef::PlanesIntersect(..)) | (3, AxisDef::ThroughFace(_)) | (4, AxisDef::NormalToFace(_)) | (5, AxisDef::Points(..)) => {}
+                            (5, _) => {
+                                *def = AxisDef::Points(points::no_spot(), points::no_spot());
+                                d.field = Field::Spot(0);
+                            }
                             (1, _) => *def = AxisDef::Along(AxisRef::Origin(OriginAxis::Z)),
                             (3, _) => {
                                 *def = AxisDef::ThroughFace(none());
@@ -6337,16 +6341,81 @@ impl App {
                                     }
                                 }
                             }
+                            AxisDef::Points(a, b) => {
+                                for (i, (l, on)) in [("From", a), ("To", b)].into_iter().enumerate() {
+                                    let what = spot_label(on);
+                                    changed |= points::spot_ui(ui, l, i as u8, on, what, &mut d.field, sc, &mut split_marks);
+                                }
+                            }
                             AxisDef::Along(a) => changed |= axis_ui(ui, a, &mut d.field, Field::AxisEdge),
                             AxisDef::PlanesIntersect(p, q) => {
                                 changed |= plane_ui(ui, p, &mut d.field);
-                                let mut f2 = Field::None;
-                                changed |= plane_ui(ui, q, &mut f2);
+                                changed |= points::plane_slot_ui(ui, 1, q, &mut d.field);
+                            }
+                        }
+                    }
+                    FeatureKind::ConstructionPoint { def } => {
+                        let names = ["Corner, edge or centre", "Two lines", "Three planes", "Line and plane", "Along a path"];
+                        let mode = match def {
+                            PointDef::On(_) => 0,
+                            PointDef::Axes(..) => 1,
+                            PointDef::Planes(..) => 2,
+                            PointDef::Through(..) => 3,
+                            PointDef::AlongPath { .. } => 4,
+                        };
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label("Point at");
+                            for (i, l) in names.into_iter().enumerate() {
+                                let r = ui.selectable_label(mode == i, l);
+                                split_marks.push((format!("point-{i}"), r.rect));
+                                if !r.clicked() || mode == i {
+                                    continue;
+                                }
+                                let (x, z) = (AxisRef::Origin(OriginAxis::X), AxisRef::Origin(OriginAxis::Z));
+                                let o = PlaneRef::Origin;
+                                (*def, d.field) = match i {
+                                    0 => (PointDef::On(points::no_spot()), Field::Spot(0)),
+                                    1 => (PointDef::Axes(x, z), Field::Spot(0)),
+                                    2 => (PointDef::Planes(o(OriginPlane::XY), o(OriginPlane::XZ), o(OriginPlane::YZ)), Field::Spot(0)),
+                                    3 => (PointDef::Through(z, o(OriginPlane::XY)), Field::Spot(0)),
+                                    _ => (PointDef::AlongPath { path: PathRef { sketch: sketches.last().map_or(FeatureId(0), |s| s.0), curves: vec![] }, at: "0.5".into() }, Field::None),
+                                };
+                                changed = true;
+                            }
+                        });
+                        match def {
+                            PointDef::On(on) => {
+                                let what = spot_label(on);
+                                changed |= points::spot_ui(ui, "On", 0, on, what, &mut d.field, sc, &mut split_marks);
+                            }
+                            PointDef::Axes(a, b) => {
+                                changed |= axis_ui(ui, a, &mut d.field, Field::Spot(0));
+                                changed |= axis_ui(ui, b, &mut d.field, Field::Spot(1));
+                                ui.label(RichText::new("The two lines have to meet.").small().weak());
+                            }
+                            PointDef::Planes(a, b, c) => {
+                                for (i, p) in [a, b, c].into_iter().enumerate() {
+                                    changed |= points::plane_slot_ui(ui, i as u8, p, &mut d.field);
+                                }
+                            }
+                            PointDef::Through(a, p) => {
+                                changed |= axis_ui(ui, a, &mut d.field, Field::Spot(0));
+                                changed |= points::plane_slot_ui(ui, 1, p, &mut d.field);
+                            }
+                            PointDef::AlongPath { path, at } => {
+                                changed |= sketch_combo(ui, &mut path.sketch, &sketches);
+                                changed |= expr_field(ui, "Position (0 start .. 1 end)", at, sc, Dim::NONE);
                             }
                         }
                     }
                     FeatureKind::ConstructionPlaneBy { def } => {
                         match def {
+                            PlaneDef::Points(a, b, c) => {
+                                for (i, (l, on)) in [("Point 1", a), ("Point 2", b), ("Point 3", c)].into_iter().enumerate() {
+                                    let what = spot_label(on);
+                                    changed |= points::spot_ui(ui, l, i as u8, on, what, &mut d.field, sc, &mut split_marks);
+                                }
+                            }
                             PlaneDef::ThreePoints(a, b, c) => {
                                 for (l, p) in [("Point 1", a), ("Point 2", b), ("Point 3", c)] {
                                     ui.label(l);
@@ -6364,8 +6433,7 @@ impl App {
                             }
                             PlaneDef::Midplane(p, q) => {
                                 changed |= plane_ui(ui, p, &mut d.field);
-                                let mut f2 = Field::None;
-                                changed |= plane_ui(ui, q, &mut f2);
+                                changed |= points::plane_slot_ui(ui, 1, q, &mut d.field);
                                 ui.label(RichText::new("Parallel planes: halfway between. Planes that meet: the bisector through their line.").small().weak());
                             }
                             PlaneDef::Tangent { face, reference, angle } => {
@@ -6917,6 +6985,7 @@ impl App {
             let con = folder(|k| match k {
                 FeatureKind::ConstructionPlane { .. } | FeatureKind::ConstructionPlaneBy { .. } => Some("plane"),
                 FeatureKind::ConstructionAxis { .. } => Some("axis"),
+                FeatureKind::ConstructionPoint { .. } => Some("point"),
                 FeatureKind::ConstructionPattern { kind: PatternKind::Mirror { .. }, .. } => Some("mirror"),
                 FeatureKind::ConstructionPattern { .. } => Some("planepattern"),
                 _ => None,
@@ -6939,7 +7008,9 @@ impl App {
                             let on = self.sel.contains(&Sel::Feature(id));
                             let r = ui.selectable_label(on, &name).on_hover_text("click to highlight · double-click to edit");
                             self.handle_rects.insert(format!("browser-{name}"), r.rect);
-                            if r.clicked() && s.planes.contains_key(&id) && (self.pick_sketch_plane || self.dialog.is_some()) {
+                            if r.clicked() && s.points.contains_key(&id) && self.wanted().is_some() {
+                                self.land(AlignOn::Spot { spot: id });
+                            } else if r.clicked() && s.planes.contains_key(&id) && (self.pick_sketch_plane || self.dialog.is_some()) {
                                 self.take_plane(PlaneRef::Construction(id));
                             } else if r.double_clicked() {
                                 self.edit_feature(id);
@@ -10577,7 +10648,7 @@ impl App {
                     if let Some(se) = &self.sketch {
                         println!("sketch: {} points, {:?} said {:?}", se.sketch.points.len(), se.sketch.curves.iter().map(|c| &c.geom).collect::<Vec<_>>(), se.message);
                     }
-                    println!("planes: {:?} sketches on {:?} drawing one {}", self.scene.iter().flat_map(|s| shown_planes(s, &self.doc)).map(|(p, f)| (plane_label(&p), f.origin.to_array())).collect::<Vec<_>>(), self.doc.features.iter().filter_map(|f| if let FeatureKind::Sketch { plane, .. } = &f.kind { Some(plane_label(plane)) } else { None }).collect::<Vec<_>>(), self.sketch.is_some());
+                    println!("planes: points {:?} {:?} sketches on {:?} drawing one {}", self.scene.iter().flat_map(|s| s.points.iter()).map(|(f, p)| (f.0, [p.x, p.y, p.z].map(|v| (v * 1e4).round() / 1e4))).collect::<Vec<_>>(), self.scene.iter().flat_map(|s| shown_planes(s, &self.doc)).map(|(p, f)| (plane_label(&p), f.origin.to_array())).collect::<Vec<_>>(), self.doc.features.iter().filter_map(|f| if let FeatureKind::Sketch { plane, .. } = &f.kind { Some(plane_label(plane)) } else { None }).collect::<Vec<_>>(), self.sketch.is_some());
                     println!("derived: {:?} params {:?}", self.derived, self.doc.params.params.iter().map(|p| format!("{} = {} ({})", p.name, p.expr, p.comment)).collect::<Vec<_>>());
                     println!("materials: {:?} {:?} known {:?}", self.doc.materials.iter().map(|m| (&m.name, m.density, m.expansion, &m.like)).collect::<Vec<_>>(), self.doc.body_materials, self.ui_cfg.materials.iter().map(|m| &m.name).collect::<Vec<_>>());
                     println!("components: {:?}", self.doc.components.iter().map(|c| format!("{} in [{}] {:?} {} {:?}", c.name, c.parent, c.bodies.iter().map(|b| b.to_string()).collect::<Vec<_>>(), c.part_number, c.properties.iter().map(|p| (&p.name, &p.value, p.listed)).collect::<Vec<_>>())).collect::<Vec<_>>());
@@ -11142,6 +11213,7 @@ fn feature_icon(k: &FeatureKind) -> &'static str {
         FeatureKind::Align { .. } => "align",
         FeatureKind::ConstructionPlane { .. } | FeatureKind::ConstructionPlaneBy { .. } => "plane",
         FeatureKind::ConstructionAxis { .. } => "axis",
+        FeatureKind::ConstructionPoint { .. } => "point",
         FeatureKind::ConstructionPattern { kind: PatternKind::Mirror { .. }, .. } | FeatureKind::OccurrencePattern { kind: PatternKind::Mirror { .. }, .. } => "mirror",
         FeatureKind::ConstructionPattern { .. } => "planepattern",
         FeatureKind::Primitive { kind, .. } | FeatureKind::SurfacePrimitive { kind, .. } => match kind {

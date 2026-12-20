@@ -3359,6 +3359,7 @@ fn face_info_of(model: &Model, f: &Shape) -> KResult<FaceInfo> {
         .and_then(|n| n.data().as_face().cloned())
         .ok_or_else(|| KernelError::Failed("not a face".into()))?;
     let surf = model.geometry().surface(data.surface);
+    let round = |fr: ogeom::math::Frame, r: f64| (g(fr.origin()), gv(fr.z().vector()), r);
     let (kind, axis) = match surf {
         Some(SurfaceGeometry::Plane(_)) => (SurfaceKind::Plane, None),
         Some(SurfaceGeometry::Cylinder(c)) => {
@@ -3369,9 +3370,10 @@ fn face_info_of(model: &Model, f: &Shape) -> KResult<FaceInfo> {
                 Some((g(fr.origin()), gv(fr.z().vector()), cyl.radius())),
             )
         }
-        Some(SurfaceGeometry::Cone(_)) => (SurfaceKind::Cone, None),
-        Some(SurfaceGeometry::Sphere(_)) => (SurfaceKind::Sphere, None),
-        Some(SurfaceGeometry::Torus(_)) => (SurfaceKind::Torus, None),
+        // a cone's radius is the one at the point given on its axis
+        Some(SurfaceGeometry::Cone(c)) => (SurfaceKind::Cone, Some(round(c.cone().frame(), c.cone().reference_radius()))),
+        Some(SurfaceGeometry::Sphere(b)) => (SurfaceKind::Sphere, Some(round(b.sphere().frame(), b.sphere().radius()))),
+        Some(SurfaceGeometry::Torus(t)) => (SurfaceKind::Torus, Some(round(t.torus().frame(), t.torus().major_radius()))),
         _ => (SurfaceKind::Freeform, None),
     };
     let nn = gv(n);

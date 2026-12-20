@@ -839,13 +839,19 @@ fn for_each_expr_mut(kind: &mut FeatureKind, f: &mut dyn FnMut(&mut String)) {
             PlaneDef::ThreePoints(a, b, c) => a.iter_mut().chain(b.iter_mut()).chain(c.iter_mut()).for_each(&mut *f),
             PlaneDef::AtAngle { angle, .. } | PlaneDef::Tangent { angle, .. } => f(angle),
             PlaneDef::AlongPath { at, .. } => f(at),
+            PlaneDef::Points(a, b, c) => [a, b, c].into_iter().flat_map(|o| o.texts_mut()).for_each(&mut *f),
             PlaneDef::Midplane(..) => {}
         },
-        FeatureKind::ConstructionAxis { def } => {
-            if let AxisDef::TwoPoints(a, b) = def {
-                a.iter_mut().chain(b.iter_mut()).for_each(&mut *f);
-            }
-        }
+        FeatureKind::ConstructionAxis { def } => match def {
+            AxisDef::TwoPoints(a, b) => a.iter_mut().chain(b.iter_mut()).for_each(&mut *f),
+            AxisDef::Points(a, b) => [a, b].into_iter().flat_map(|o| o.texts_mut()).for_each(&mut *f),
+            _ => {}
+        },
+        FeatureKind::ConstructionPoint { def } => match def {
+            PointDef::On(o) => o.texts_mut().iter_mut().for_each(&mut *f),
+            PointDef::AlongPath { at, .. } => f(at),
+            _ => {}
+        },
         FeatureKind::Primitive { kind, origin, .. } | FeatureKind::SurfacePrimitive { kind, origin, .. } => {
             match kind {
                 PrimitiveKind::Box { x, y, z } => [x, y, z].into_iter().for_each(&mut *f),
@@ -1015,7 +1021,8 @@ fn for_each_expr_mut(kind: &mut FeatureKind, f: &mut dyn FnMut(&mut String)) {
             }
         }
         FeatureKind::SplitFace { .. } => {}
-        FeatureKind::Align { offset, angle, .. } => {
+        FeatureKind::Align { from, to, offset, angle, .. } => {
+            [from, to].into_iter().flat_map(|o| o.texts_mut()).for_each(&mut *f);
             for t in [offset, angle] {
                 if !t.trim().is_empty() {
                     f(t);

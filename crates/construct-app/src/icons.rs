@@ -438,6 +438,17 @@ pub fn paint(p: &Painter, r: Rect, key: &str) {
             }
             s.line(&[(0.50, 0.04), (0.50, 0.96)], ORANGE);
         }
+        "point" => {
+            s.dashed((0.50, 0.08), (0.50, 0.92), INK);
+            s.dashed((0.08, 0.50), (0.92, 0.50), INK);
+            s.circle(0.50, 0.50, 0.12, Some(ORANGE), ORANGE);
+        }
+        "axis_points" => {
+            s.line(&[(0.12, 0.88), (0.88, 0.12)], ORANGE);
+            for (x, y) in [(0.28, 0.72), (0.72, 0.28)] {
+                s.circle(x, y, 0.07, Some(BLUE), BLUE);
+            }
+        }
         "axis" => {
             s.line(&[(0.12, 0.88), (0.88, 0.12)], ORANGE);
             s.circle(0.12, 0.88, 0.05, Some(ORANGE), ORANGE);
