@@ -18,6 +18,8 @@ enum SheetTool {
     Baseline,
     Ordinate,
     Section,
+    /// A section whose line steps aside, to go through things that are not in line.
+    Offset,
     /// A view square to a line, usually a slanted edge.
     Auxiliary,
     /// The length along an arc.
@@ -44,6 +46,7 @@ impl SheetTool {
             "draw_baseline" => SheetTool::Baseline,
             "draw_ordinate" => SheetTool::Ordinate,
             "draw_section" => SheetTool::Section,
+            "draw_offset" => SheetTool::Offset,
             "draw_aux" => SheetTool::Auxiliary,
             "draw_arc" => SheetTool::Arc,
             "draw_chamfer" => SheetTool::Chamfer,
@@ -71,7 +74,7 @@ impl SheetTool {
             SheetTool::Datum => AnnotationKind::Datum { letter: next_datum(d).to_string() },
             SheetTool::Texture => AnnotationKind::SurfaceTexture { roughness: "Ra 3.2".into(), removal: Removal::Required },
             SheetTool::Weld => AnnotationKind::Weld { kind: WeldKind::Fillet, size: "3".into(), arrow_side: true, other_side: false, all_around: false },
-            SheetTool::Dim | SheetTool::Arc | SheetTool::Chamfer | SheetTool::Jogged | SheetTool::Break | SheetTool::Chain | SheetTool::Baseline | SheetTool::Ordinate | SheetTool::Section | SheetTool::Auxiliary | SheetTool::Detail => return None,
+            SheetTool::Dim | SheetTool::Arc | SheetTool::Chamfer | SheetTool::Jogged | SheetTool::Break | SheetTool::Chain | SheetTool::Baseline | SheetTool::Ordinate | SheetTool::Section | SheetTool::Offset | SheetTool::Auxiliary | SheetTool::Detail => return None,
         })
     }
 }
@@ -143,6 +146,8 @@ pub(crate) struct SheetUi {
     run: Vec<usize>,
     /// A section's or detail's first point, in its view's coordinates.
     from: Option<DVec2>,
+    /// The corners of an offset section's line so far, after its first point.
+    corners: Vec<DVec2>,
     grab: Option<Grab>,
     /// Changes not yet in the document (a drag or a text field still being used).
     draft: Option<Drawing>,
@@ -170,6 +175,7 @@ impl SheetUi {
         self.view = None;
         self.picks.clear();
         self.run.clear();
+        self.corners.clear();
         self.from = None;
         self.mark = None;
     }
@@ -408,11 +414,10 @@ fn snap(drawn: &Drawn, d: &Drawing, v: &Placed, at: DVec2, reach: f64, edges: bo
     let ax = sheet::axes(&d.spec, v.kind).ok()?;
     let detail = if let ViewKind::Detail(n) = v.kind { d.spec.details.iter().find(|x| x.name == n) } else { None };
     let base = detail.map_or(v.kind, |x| x.of);
-    let half = if let ViewKind::Section(n) = base { d.spec.sections.iter().find(|s| s.name == n)?.split().ok()? } else { None };
+    let section = if let ViewKind::Section(n) = base { d.spec.sections.iter().find(|s| s.name == n) } else { None };
     let shown = |p: DVec3| {
         // a section does not show what is cut away, nor a detail what is outside its circle
-        let cut = |x: f64| half.is_none_or(|(at, right)| if right { x > at + 1e-6 } else { x < at - 1e-6 });
-        !(d.spec.cuts(base) && (p - ax.on).dot(ax.eye) > 1e-6 && cut(ax.project(p).x)) && detail.is_none_or(|x| ax.project(p).distance(DVec2::from(x.at)) <= x.radius + 1e-9)
+        !section.is_some_and(|s| s.takes(p)) && detail.is_none_or(|x| ax.project(p).distance(DVec2::from(x.at)) <= x.radius + 1e-9)
     };
     let on = |p: DVec3| v.to_sheet(ax.project(p));
     let better = |best: &Option<(f64, f64, Pick)>, dist: f64, depth: f64| best.as_ref().is_none_or(|b| dist < b.0 - 1e-6 || (dist < b.0 + 1e-6 && depth > b.1 + 1e-9));
@@ -535,6 +540,21 @@ impl App {
         self.sheet.tool = Some(SheetTool::of(k));
     }
 
+    /// Makes the offset section whose line has been clicked.
+    fn finish_offset(&mut self) {
+        let (Some(of), Some(from), [first, rest @ ..]) = (self.sheet.view, self.sheet.from, &self.sheet.corners[..]) else { return };
+        // every other corner starts a stretch further on
+        let steps: Vec<[f64; 2]> = rest.iter().step_by(2).map(|p| p.to_array()).collect();
+        if steps.is_empty() {
+            return self.info("Click how far it steps aside first, or use Section for a straight line.");
+        }
+        let mut d = self.current_drawing();
+        let Some(name) = next_letter(&d.spec) else { return self.error("Every letter is used: delete a section or detail first.") };
+        d.spec.sections.push(SectionDef { name, of, line: [from.to_array(), first.to_array()], flip: false, half: false, uncut: false, steps });
+        self.store_drawing(d);
+        self.sheet.drop_tool();
+    }
+
     /// Keys on the sheet; true when it was one of its own.
     pub(super) fn sheet_key(&mut self, k: egui::Key) -> bool {
         match k {
@@ -545,10 +565,12 @@ impl App {
                 }
                 self.sheet.picks.clear();
                 self.sheet.run.clear();
+                self.sheet.corners.clear();
                 self.sheet.from = None;
                 self.sheet.mark = None;
                 self.sheet.view = None;
             }
+            egui::Key::Enter if self.sheet.tool == Some(SheetTool::Offset) => self.finish_offset(),
             egui::Key::Delete => {
                 let Some(i) = self.sheet.sel.take() else { return false };
                 let mut d = self.current_drawing();
@@ -938,7 +960,7 @@ impl App {
                 }
                 Some(tool) => {
                     let fits = |k: ViewKind| match tool {
-                        SheetTool::Section | SheetTool::Auxiliary => matches!(k, ViewKind::Front | ViewKind::Top | ViewKind::Right),
+                        SheetTool::Section | SheetTool::Offset | SheetTool::Auxiliary => matches!(k, ViewKind::Front | ViewKind::Top | ViewKind::Right),
                         _ => !matches!(k, ViewKind::Detail(_)),
                     };
                     let v = view.or(over(c)).filter(|v| fits(v.kind));
@@ -946,6 +968,14 @@ impl App {
                         (SheetTool::Section, None, _) => "Section: draw its line across the front, top or right view".into(),
                         (SheetTool::Section, _, None) => "Section: click where the cut line starts".into(),
                         (SheetTool::Section, ..) => "Click where the cut line ends".into(),
+                        (SheetTool::Offset, None, _) => "Offset section: start its line on the front, top or right view".into(),
+                        (SheetTool::Offset, _, None) => "Offset section: click where the cut line starts".into(),
+                        (SheetTool::Offset, ..) => match self.sheet.corners.len() {
+                            0 => "Click where the line steps aside",
+                            1 => "Click what it should go through next, or how far it steps",
+                            n if n % 2 == 0 => "Press Enter to finish, or click where it steps aside again",
+                            _ => "Click how far it steps, or press Enter to finish",
+                        }.into(),
                         (SheetTool::Auxiliary, None, _) => "Auxiliary view: click along a slanted edge on the front, top or right view".into(),
                         (SheetTool::Auxiliary, _, None) => "Auxiliary view: click one end of the slanted edge".into(),
                         (SheetTool::Auxiliary, ..) => "Click the other end of the edge".into(),
@@ -962,7 +992,39 @@ impl App {
                             }
                             _ => c,
                         };
-                        if let Some(from) = self.sheet.from {
+                        if let (SheetTool::Offset, Some(from)) = (tool, self.sheet.from) {
+                            let path: Vec<DVec2> = std::iter::once(from).chain(self.sheet.corners.iter().copied()).map(|p| v.to_sheet(p)).collect();
+                            let stroke = egui::Stroke::new(2.0, blue);
+                            for w in path.windows(2) {
+                                painter.line_segment([self.sheet_point(w[0]), self.sheet_point(w[1])], stroke);
+                            }
+                            let last = path[path.len() - 1];
+                            // the first stretch gives the way; then across and along in turn
+                            let fine = match path.get(1) {
+                                None => {
+                                    let w = (at - last).abs();
+                                    if w.y < w.x * 0.12 {
+                                        at.y = last.y;
+                                    } else if w.x < w.y * 0.12 {
+                                        at.x = last.x;
+                                    }
+                                    true
+                                }
+                                Some(second) => {
+                                    let along = (*second - path[0]).normalize_or_zero();
+                                    let on = path.len() % 2 == 1;
+                                    let u = if on { along } else { along.perp() };
+                                    at = last + u * (at - last).dot(u);
+                                    !on || (at - last).dot(along) > 0.0
+                                }
+                            };
+                            if fine {
+                                painter.line_segment([self.sheet_point(last), self.sheet_point(at)], stroke);
+                            }
+                            if click && fine && last.distance(at) > 1.0 {
+                                self.sheet.corners.push(v.to_view(at));
+                            }
+                        } else if let Some(from) = self.sheet.from {
                             let a = v.to_sheet(from);
                             if matches!(tool, SheetTool::Section | SheetTool::Auxiliary) {
                                 // nearly level or upright lines are made so
@@ -980,7 +1042,7 @@ impl App {
                                 if let Some(name) = next_letter(&d.spec) {
                                     let to = v.to_view(at);
                                     if tool != SheetTool::Detail {
-                                        let mut s = SectionDef { name, of: v.kind, line: [from.to_array(), to.to_array()], flip: false, half: false, uncut: tool == SheetTool::Auxiliary };
+                                        let mut s = SectionDef { name, of: v.kind, line: [from.to_array(), to.to_array()], flip: false, half: false, uncut: tool == SheetTool::Auxiliary, steps: vec![] };
                                         // a slanted side is looked at from outside the part
                                         let of = sheet::axes(&d.spec, v.kind);
                                         if s.uncut && let (Ok(x), Ok(of)) = (s.axes(), of) {
@@ -1506,6 +1568,7 @@ impl App {
                 ("draw_chamfer", SheetTool::Chamfer, "Chamfer", "click the slanted edge, then the straight edge beside it: 2 × 45°"),
                 ("draw_jog", SheetTool::Jogged, "Jogged", "a radius with a broken line, for a centre far off"),
                 ("draw_section", SheetTool::Section, "Section", "draw a line across the front, top or right view to see the inside"),
+                ("draw_offset", SheetTool::Offset, "Offset section", "a section whose line steps aside, to go through holes that are not in line; Enter finishes it"),
                 ("draw_aux", SheetTool::Auxiliary, "Auxiliary", "click the two ends of a slanted edge to see that side square on, at its true size"),
                 ("draw_detail", SheetTool::Detail, "Detail", "circle a small part to draw it larger"),
                 ("draw_break", SheetTool::Break, "Break", "leave out the middle of a long part: click where it stops and where it goes on"),
@@ -1542,13 +1605,13 @@ impl App {
             for x in &mut s.sections {
                 ui.horizontal(|ui| {
                     let of = x.of.label().to_lowercase();
-                    ui.label(if x.uncut { format!("View {} of {of}", x.name) } else { format!("{0}-{0}, across {of}", x.name) });
+                    ui.label(if x.uncut { format!("View {} of {of}", x.name) } else { format!("{0}-{0}, across {of}{1}", x.name, if x.steps.is_empty() { "" } else { ", stepped" }) });
                     let r = ui.button("Flip").on_hover_text("look from the other side");
                     marks.push((format!("sheet-flip{}", x.name), r.rect));
                     if r.clicked() {
                         x.flip = !x.flip;
                     }
-                    if !x.uncut {
+                    if !x.uncut && x.steps.is_empty() {
                         let r = ui.selectable_label(x.half, "Half").on_hover_text("Cut away only the side where the line starts, as far as its end, and show the rest from outside. Draw the line from that side to the middle of the part.");
                         marks.push((format!("sheet-half{}", x.name), r.rect));
                         if r.clicked() {

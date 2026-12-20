@@ -471,7 +471,7 @@ fn a_saved_drawing_cuts_enlarges_and_follows_the_model() {
     let mut d = Drawing::new("Sheet 1", "drawn");
     d.spec.dimensions = false;
     // through the hole, seen from the front: a line across the top view, looked at from below it
-    d.spec.sections = vec![SectionDef { name: 'A', of: ViewKind::Top, line: [[0.0, 20.0], [60.0, 20.0]], flip: true, half: false, uncut: false }];
+    d.spec.sections = vec![SectionDef { name: 'A', of: ViewKind::Top, line: [[0.0, 20.0], [60.0, 20.0]], flip: true, half: false, uncut: false, steps: vec![] }];
     d.spec.details = vec![DetailDef { name: 'B', of: ViewKind::Section('A'), at: [30.0, 10.0], radius: 9.0, factor: 2.0 }];
     let mut cache = Default::default();
     let drawn = construct_io::drawing::draw(&mut e, &scene, &doc, &d, &mut cache).unwrap();
@@ -588,7 +588,7 @@ fn a_slanted_face_is_seen_square_on() {
     let mut d = Drawing::new("Sheet 1", "wedge");
     d.spec.dimensions = false;
     // half is of no account when nothing is cut
-    d.spec.sections = vec![SectionDef { name: 'A', of: ViewKind::Top, line: [[40.0, 0.0], [0.0, 30.0]], flip: false, half: true, uncut: true }];
+    d.spec.sections = vec![SectionDef { name: 'A', of: ViewKind::Top, line: [[40.0, 0.0], [0.0, 30.0]], flip: false, half: true, uncut: true, steps: vec![] }];
     let mut cache = Default::default();
     let drawn = construct_io::drawing::draw(&mut e, &scene, &doc, &d, &mut cache).unwrap();
     let v = drawn.views.iter().find(|v| v.kind == ViewKind::Section('A')).unwrap();
@@ -655,7 +655,7 @@ fn a_half_section_shows_both_sides() {
         (0.0, [0.0, 25.0], vec![0.0, 25.0, 60.0, 40.0, 45.0]),
         (60.0, [35.0, 60.0], vec![0.0, 35.0, 60.0, 20.0, 4.0]),
     ] {
-        d.spec.sections = vec![SectionDef { name: 'A', of: ViewKind::Top, line: [[start, 20.0], [30.0, 20.0]], flip: true, half: true, uncut: false }];
+        d.spec.sections = vec![SectionDef { name: 'A', of: ViewKind::Top, line: [[start, 20.0], [30.0, 20.0]], flip: true, half: true, uncut: false, steps: vec![] }];
         let drawn = construct_io::drawing::draw(&mut e, &scene, &doc, &d, &mut cache).unwrap();
         let v = drawn.views.iter().find(|v| v.kind == ViewKind::Section('A')).unwrap();
         // one of the two areas beside the hole
@@ -699,6 +699,84 @@ fn a_half_section_shows_both_sides() {
     d.spec.sections[0].half = false;
     let drawn = construct_io::drawing::draw(&mut e, &scene, &doc, &d, &mut cache).unwrap();
     assert_eq!(drawn.views.iter().find(|v| v.kind == ViewKind::Section('A')).unwrap().cut[0].len(), 2);
+}
+
+/// A section through three holes that are not in line: each stretch is cut where the line runs
+/// there, with no edge where it steps.
+#[test]
+fn an_offset_section_steps_across() {
+    use construct_drawing::{Item, Pen, SectionDef, ViewKind};
+    use construct_model::drawing::Drawing;
+    let mut doc = Document::new("steps");
+    let mut h = History::new();
+    let mut add = |kind, at: [&str; 3], op, targets| h.apply(&mut doc, &Command::AddFeature { name: None, kind: FeatureKind::Primitive { kind, plane: PlaneRef::Origin(OriginPlane::XY), origin: at.map(String::from), op, targets }, index: None }).unwrap().feature.unwrap();
+    let bx = |x: &str, y: &str, z: &str| PrimitiveKind::Box { x: x.into(), y: y.into(), z: z.into() };
+    let pin = |r: &str, h: &str| PrimitiveKind::Cylinder { radius: r.into(), height: h.into() };
+    let block = BodyId(add(bx("100", "60", "20"), ["0", "0", "0"], BodyOp::NewBody, vec![]), 0);
+    add(pin("5", "20"), ["20", "15", "0"], BodyOp::Cut, vec![block]);
+    add(pin("5", "20"), ["50", "45", "0"], BodyOp::Cut, vec![block]);
+    add(pin("4", "12"), ["80", "20", "8"], BodyOp::Cut, vec![block]);
+    // behind the line at either end, in front of it in the middle
+    add(bx("80", "5", "10"), ["10", "25", "30"], BodyOp::NewBody, vec![]);
+    // its front lies just where the middle is cut, but beside it
+    add(bx("30", "5", "10"), ["0", "45", "50"], BodyOp::NewBody, vec![]);
+    let mut e = engine();
+    let scene = e.recompute(&doc);
+    assert_eq!(scene.errors(), 0, "{:?}", scene.status);
+    let mut d = Drawing::new("Sheet 1", "steps");
+    d.spec.dimensions = false;
+    let area = |l: &Vec<glam::DVec2>| (0..l.len()).map(|i| l[i].perp_dot(l[(i + 1) % l.len()])).sum::<f64>().abs() / 2.0;
+    let mut cache = Default::default();
+    // drawn from the left and from the right: the same section
+    for (line, steps) in [([[0.0, 15.0], [30.0, 15.0]], vec![[35.0, 45.0], [65.0, 20.0]]), ([[100.0, 20.0], [70.0, 20.0]], vec![[65.0, 45.0], [35.0, 15.0]])] {
+        d.spec.sections = vec![SectionDef { name: 'A', of: ViewKind::Top, line, flip: true, half: false, uncut: false, steps }];
+        let drawn = construct_io::drawing::draw(&mut e, &scene, &doc, &d, &mut cache).unwrap();
+        let v = drawn.views.iter().find(|v| v.kind == ViewKind::Section('A')).unwrap();
+        // 35 x 20 less the hole of 10, 30 x 20 less 10, and 35 x 20 less 8 x 12
+        let within = |a: f64, b: f64| v.cut[0].iter().filter(|l| l.iter().all(|p| p.x > a - 1e-6 && p.x < b + 1e-6)).map(area).sum::<f64>();
+        for (a, b, want) in [(0.0, 35.0, 500.0), (35.0, 65.0, 400.0), (65.0, 100.0, 604.0), (0.0, 100.0, 1504.0)] {
+            assert!((within(a, b) - want).abs() < 1e-6, "{a} to {b}: {} for {want}", within(a, b));
+        }
+        assert_eq!(v.cut[0].len(), 5);
+        assert!(v.cut[1].is_empty() && v.cut[2].is_empty());
+        // the bar behind is seen on either side of the middle, not across it
+        let bar = |x: f64| v.curves.iter().filter(|c| !c.hidden).any(|c| c.points.windows(2).any(|w| w.iter().all(|p| (p.y - 40.0).abs() < 1e-6) && w[0].x.min(w[1].x) < x && w[0].x.max(w[1].x) > x));
+        assert!(bar(20.0) && bar(80.0) && !bar(50.0));
+        let (page, faults) = drawn.page(&d).unwrap();
+        assert!(faults.is_empty());
+        let p = page.views.iter().find(|v| v.kind == ViewKind::Section('A')).unwrap();
+        // the sides of the holes are drawn, the steps are not
+        let upright = |x: f64| {
+            let x = p.to_sheet(glam::DVec2::new(x, 0.0)).x;
+            page.items.iter().any(|i| matches!(i, Item::Line { pts, pen: Pen::Visible, .. } if pts.iter().all(|q| (q.x - x).abs() < 1e-4 && q.y > p.at.y - 1.0 && q.y < p.at.y + p.size.y + 1.0)))
+        };
+        for x in [0.0, 15.0, 25.0, 45.0, 55.0, 76.0, 84.0, 100.0] {
+            assert!(upright(x), "nothing at {x}");
+        }
+        assert!(!upright(35.0) && !upright(65.0));
+        // its line on the top view goes across at both steps
+        let top = page.views.iter().find(|v| v.kind == ViewKind::Top).unwrap();
+        for (x, low) in [(35.0, 15.0), (65.0, 20.0)] {
+            let (a, b) = (top.to_sheet(glam::DVec2::new(x, low)), top.to_sheet(glam::DVec2::new(x, 45.0)));
+            let drawn: f64 = page.items.iter().filter_map(|i| if let Item::Line { pts, .. } = i { Some(pts) } else { None }).filter(|l| l.len() == 2 && l.iter().all(|q| (q.x - a.x).abs() < 1e-6 && q.y > a.y - 1e-6 && q.y < b.y + 1e-6)).map(|l| l[0].distance(l[1])).sum();
+            assert!(drawn > (b.y - a.y) * 0.6, "{drawn} of {}", b.y - a.y);
+        }
+        // a dimension can go on what is left, not on what is cut away
+        let s = &d.spec.sections[0];
+        assert!(s.takes(glam::DVec3::new(50.0, 25.0, 35.0)) && !s.takes(glam::DVec3::new(20.0, 25.0, 35.0)) && s.takes(glam::DVec3::new(20.0, 5.0, 0.0)));
+    }
+    let good = d.spec.sections[0].clone();
+    let mut refuse = |s: SectionDef, why: &str| {
+        let mut bad = d.clone();
+        bad.spec.sections = vec![s];
+        let e = History::new().apply(&mut doc, &Command::SetDrawings { drawings: vec![bad] }).unwrap_err().to_string();
+        assert!(e.contains(why), "{e}");
+    };
+    refuse(SectionDef { steps: vec![[35.0, 15.0], [65.0, 45.0]], ..good.clone() }, "further along");
+    refuse(SectionDef { steps: vec![[110.0, 15.0]], ..good.clone() }, "further along");
+    refuse(SectionDef { steps: vec![[f64::NAN, 15.0]], ..good.clone() }, "further along");
+    refuse(SectionDef { half: true, ..good.clone() }, "whole section");
+    refuse(SectionDef { uncut: true, ..good }, "whole section");
 }
 
 #[test]
@@ -1631,7 +1709,7 @@ fn a_long_part_is_drawn_broken() {
     assert_eq!(scene.errors(), 0, "{:?}", scene.status);
     let mut d = Drawing::new("Sheet 1", "bar");
     d.spec.centres = true;
-    d.spec.sections = vec![SectionDef { name: 'A', of: ViewKind::Top, line: [[0.0, 15.0], [400.0, 15.0]], flip: false, half: false, uncut: false }];
+    d.spec.sections = vec![SectionDef { name: 'A', of: ViewKind::Top, line: [[0.0, 15.0], [400.0, 15.0]], flip: false, half: false, uncut: false, steps: vec![] }];
     d.spec.breaks = vec![Break { along: Along::X, from: 60.0, to: 340.0 }];
     let drawn = construct_io::drawing::draw(&mut e, &scene, &doc, &d, &mut Default::default()).unwrap();
     let hole = |x: f64| PointRef::Centre(drawn.edges.iter().find(|o| o.info.circle.is_some_and(|c| c.0.x == x && c.0.z > 19.0)).unwrap().to_ref());

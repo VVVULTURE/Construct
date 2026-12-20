@@ -166,7 +166,7 @@ impl Drawing {
             return bad("sections and details need different letters".into());
         }
         for x in &s.sections {
-            if let Err(e) = x.axes() {
+            if let Err(e) = x.bands() {
                 return bad(format!("section {}: {e}", x.name));
             }
         }

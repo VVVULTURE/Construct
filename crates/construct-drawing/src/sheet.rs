@@ -22,6 +22,10 @@ pub struct SectionDef {
     /// An auxiliary view: looked at square to the line like a section, but whole, nothing cut.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub uncut: bool,
+    /// An offset section: places further and further along the line where it steps across to
+    /// the point given, and runs on from there.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub steps: Vec<[f64; 2]>,
 }
 
 /// A round part of another view, drawn larger.
@@ -629,6 +633,44 @@ impl SectionDef {
         Ok((self.half && !self.uncut).then(|| (x(self.line[1]), x(self.line[0]) > x(self.line[1]))))
     }
 
+    /// The stretches across its own view, from left to right, and how far in front of the line's
+    /// first point each is cut; not cut at all past the end of a half section.
+    pub fn bands(&self) -> Result<Vec<(f64, f64, Option<f64>)>, String> {
+        let (ax, p) = (self.axes()?, base_axes(self.of));
+        let end = f64::INFINITY;
+        if !self.steps.is_empty() && (self.half || self.uncut) {
+            return Err("only a whole section can have steps".into());
+        }
+        if let Some((x, right)) = self.split()? {
+            return Ok(if right { vec![(-end, x, None), (x, end, Some(0.0))] } else { vec![(-end, x, Some(0.0)), (x, end, None)] });
+        }
+        let space = |v: [f64; 2]| p.right * v[0] + p.up * v[1];
+        let x = |v| space(v).dot(ax.right);
+        let way = (x(self.line[1]) - x(self.line[0])).signum();
+        // going along the line, then turned round if that is from right to left
+        let (mut at, mut depth, mut out) = (-end, 0.0, Vec::new());
+        for s in &self.steps {
+            let to = x(*s) * way;
+            if !s.iter().all(|v| v.is_finite()) || to <= at.max(x(self.line[0]) * way) + 1e-6 {
+                return Err("each step must be further along the line than the one before".into());
+            }
+            out.push((at, to, Some(depth)));
+            (at, depth) = (to, (space(*s) - ax.on).dot(ax.eye));
+        }
+        out.push((at, end, Some(depth)));
+        if way < 0.0 {
+            out = out.into_iter().rev().map(|(a, b, z)| (-b, -a, z)).collect();
+        }
+        Ok(out)
+    }
+
+    /// Is this point of the model cut away?
+    pub fn takes(&self, p: DVec3) -> bool {
+        let (Ok(ax), Ok(bands)) = (self.axes(), self.bands()) else { return false };
+        let (x, z) = (p.dot(ax.right), (p - ax.on).dot(ax.eye));
+        !self.uncut && bands.iter().any(|b| x > b.0 + 1e-6 && x < b.1 - 1e-6 && b.2.is_some_and(|d| z > d + 1e-6))
+    }
+
     /// How the section is looked at.
     pub fn axes(&self) -> Result<Axes, String> {
         if !matches!(self.of, ViewKind::Front | ViewKind::Top | ViewKind::Right) {
@@ -1212,7 +1254,8 @@ fn cut_line(items: &mut Vec<Item>, v: &Placed, s: &SectionDef) -> Result<(), Str
         items.push(label_at(m + eye * 17.5 - DVec2::new(0.0, TEXT * 0.36), s.name.to_string()));
         return Ok(());
     }
-    let (p, q) = (a + d * s0, a + d * s1);
+    let (p, mut q) = (a + d * s0, a + d * s1);
+    let mut corners_of = Vec::new();
     let mut dashes = |from: DVec2, d: DVec2, mut x: f64, to: f64| {
         while x < to {
             items.push(line(vec![from + d * x, from + d * (x + 8.0).min(to)], Pen::Thin));
@@ -1232,8 +1275,31 @@ fn cut_line(items: &mut Vec<Item>, v: &Placed, s: &SectionDef) -> Result<(), Str
         // its letter beside it, clear of an overall size below
         items.push(label_at(end + d * 4.0 - DVec2::new(0.0, TEXT * 0.36), s.name.to_string()));
     } else {
-        dashes(a, d, s0 + 6.0, s1 - 6.0);
+        // along, and across at each step, with its corners marked
+        let mut path = vec![p];
+        let mut from = a;
+        for s in &s.steps {
+            let to = v.to_sheet(DVec2::from(*s));
+            path.extend([from + d * (to - from).dot(d), to]);
+            from = to;
+        }
+        q = from + d * (s1 - (from - a).dot(d));
+        path.push(q);
+        let last = path.len() - 2;
+        for (i, w) in path.windows(2).enumerate() {
+            let (long, u) = (w[0].distance(w[1]), (w[1] - w[0]).normalize_or_zero());
+            let tick = |end: bool| if end { 6.0 } else { (long / 3.0).min(3.0) };
+            let (t0, t1) = (tick(i == 0), tick(i == last));
+            dashes(w[0], u, t0, long - t1);
+            if i > 0 {
+                corners_of.push(line(vec![w[0], w[0] + u * t0], Pen::Visible));
+            }
+            if i < last {
+                corners_of.push(line(vec![w[1], w[1] - u * t1], Pen::Visible));
+            }
+        }
     }
+    items.append(&mut corners_of);
     for (end, inward) in [(p, d), (q, -d)].into_iter().take(if s.half { 1 } else { 2 }) {
         items.push(line(vec![end, end + inward * 6.0], Pen::Visible));
         let tip = end - eye * 9.0;
@@ -1290,7 +1356,14 @@ pub fn compose(views: &[ViewData], spec: &Spec) -> Result<(Page, Vec<(Part, Stri
             _ => None,
         };
         let there = |p: &DVec2| split.is_some_and(|x| (p.x - x).abs() < 1e-5);
-        for c in data.curves.iter().filter(|c| !c.points.iter().all(there)) {
+        // nor where an offset section steps: there is not even a line
+        let mut steps = match base {
+            ViewKind::Section(n) => spec.sections.iter().find(|s| s.name == n && !s.steps.is_empty()).map(|s| s.bands()).transpose()?.unwrap_or_default(),
+            _ => vec![],
+        };
+        steps.pop();
+        let stepped = |c: &ViewCurve| steps.iter().any(|b| c.points.iter().all(|p| (p.x - b.1).abs() < 1e-5));
+        for c in data.curves.iter().filter(|c| !c.points.iter().all(there) && !stepped(c)) {
             // hidden lines only where they help
             if c.hidden && (!spec.show_hidden || base == ViewKind::Iso || spec.cuts(base)) {
                 continue;
@@ -1542,7 +1615,7 @@ mod tests {
 
     #[test]
     fn a_section_is_looked_at_square_to_its_line() {
-        let s = |of, line, flip| SectionDef { name: 'A', of, line, flip, half: false, uncut: false }.axes().unwrap();
+        let s = |of, line, flip| SectionDef { name: 'A', of, line, flip, half: false, uncut: false, steps: vec![] }.axes().unwrap();
         // across the front view: the same axes as the top view, from below when flipped
         let a = s(ViewKind::Front, [[0.0, 10.0], [60.0, 10.0]], false);
         assert_eq!((a.right, a.up, a.eye), (DVec3::X, DVec3::Y, DVec3::Z));
@@ -1560,9 +1633,9 @@ mod tests {
                 }
             }
         }
-        assert!(SectionDef { name: 'A', of: ViewKind::Iso, line: [[0.0; 2], [1.0; 2]], flip: false, half: false, uncut: false }.axes().is_err());
+        assert!(SectionDef { name: 'A', of: ViewKind::Iso, line: [[0.0; 2], [1.0; 2]], flip: false, half: false, uncut: false, steps: vec![] }.axes().is_err());
         // a half section is cut on the side its line starts, whichever way it is looked at
-        let h = |line, flip| SectionDef { name: 'A', of: ViewKind::Top, line, flip, half: true, uncut: false }.split().unwrap();
+        let h = |line, flip| SectionDef { name: 'A', of: ViewKind::Top, line, flip, half: true, uncut: false, steps: vec![] }.split().unwrap();
         for flip in [false, true] {
             assert_eq!(h([[0.0, 20.0], [30.0, 20.0]], flip), Some((30.0, false)));
             assert_eq!(h([[60.0, 20.0], [30.0, 20.0]], flip), Some((30.0, true)));
@@ -1666,7 +1739,7 @@ mod tests {
         views.push(ViewData { kind: ViewKind::Section('A'), curves: rect(40.0, 20.0), cut: vec![vec![vec![DVec2::ZERO, DVec2::new(40.0, 0.0), DVec2::new(40.0, 20.0), DVec2::new(0.0, 20.0)]]] });
         views.push(ViewData { kind: ViewKind::Detail('B'), curves: vec![], cut: vec![] });
         let mut spec = Spec {
-            sections: vec![SectionDef { name: 'A', of: ViewKind::Front, line: [[30.0, 0.0], [30.0, 20.0]], flip: false, half: false, uncut: false }],
+            sections: vec![SectionDef { name: 'A', of: ViewKind::Front, line: [[30.0, 0.0], [30.0, 20.0]], flip: false, half: false, uncut: false, steps: vec![] }],
             details: vec![DetailDef { name: 'B', of: ViewKind::Front, at: [60.0, 20.0], radius: 8.0, factor: 2.0 }],
             ..Default::default()
         };

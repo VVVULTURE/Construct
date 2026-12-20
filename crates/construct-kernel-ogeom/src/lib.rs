@@ -527,11 +527,59 @@ impl OgeomSession {
         Ok((fs, sheet, Some(sewn.history)))
     }
 
-    /// `s` without what stands in front of a plane between two x in it.
-    fn cut_window(&mut self, s: &Shape, fr: &Frame3, (x0, x1): (f64, f64), far: f64) -> KResult<Shape> {
-        let corner = Frame3 { origin: fr.origin + fr.x * x0 - fr.y * far, ..*fr };
-        let tool = ogeom::algo::make_box(&mut self.model, frame(&corner)?, (x1 - x0, 2.0 * far, far), T).map_err(err)?;
+    /// `s` without what stands in front of a plane at these bands, each next to the last and
+    /// cut at its own depth.
+    fn cut_steps(&mut self, s: &Shape, fr: &Frame3, bands: &[(f64, f64, f64)], far: f64) -> KResult<Shape> {
+        let n = fr.z();
+        let mut pts: Vec<DVec2> = Vec::new();
+        for &(a, b, z) in bands {
+            // two bands as deep as each other are one
+            if pts.last().is_some_and(|q| (q.y - z).abs() < 1e-9) {
+                pts.pop();
+            } else {
+                pts.push(DVec2::new(a, z));
+            }
+            pts.push(DVec2::new(b, z));
+        }
+        pts.extend([DVec2::new(bands[bands.len() - 1].1, far), DVec2::new(bands[0].0, far)]);
+        let segs: Vec<PSeg> = (0..pts.len()).map(|i| PSeg::Line { a: pts[i], b: pts[(i + 1) % pts.len()], tag: 0 }).collect();
+        let side = self.flat_face(&Frame3 { origin: fr.origin + fr.y * far, x: fr.x, y: n }, &segs)?;
+        let tool = ogeom::algo::make_prism(&mut self.model, &side, v3(fr.y * (-2.0 * far)), T).map_err(err)?;
         Ok(ogeom::boolean::cut(&mut self.model, s, &tool.shape, T).map_err(err)?.shape)
+    }
+
+    /// The outlines of a shape's flat faces that lie in front of a plane by each band's depth,
+    /// in the plane's x and y, as far as the band goes.
+    fn faces_at(&self, s: &Shape, fr: &Frame3, bands: &[(f64, f64, f64)], fine: Deflection) -> KResult<Vec<Vec<DVec2>>> {
+        use ogeom::geom::Surface as _;
+        let n = fr.z();
+        let mut out = Vec::new();
+        for f in self.faces_of(s)? {
+            let data = self.model.node(&f).and_then(|n| n.data().as_face().cloned());
+            let Some(surface) = data.and_then(|d| self.model.geometry().surface(d.surface).cloned()) else { continue };
+            let SurfaceGeometry::Plane(flat) = &surface else { continue };
+            let place = f.transform(self.model.datums()).map_err(err)?;
+            let own = flat.plane().frame();
+            if gv(place.apply_vector(own.z().vector())).cross(n).length() > 1e-9 {
+                continue;
+            }
+            let z = (g(place.apply(own.origin())) - fr.origin).dot(n);
+            for &(a, b, _) in bands.iter().filter(|x| (x.2 - z).abs() < 1e-4) {
+                for ring in ogeom::mesh::face_boundary(&self.model, &f, fine, T).map_err(err)? {
+                    let mut pts = Vec::with_capacity(ring.len());
+                    for uv in ring {
+                        let d = g(place.apply(surface.point_at(uv.x, uv.y, T).map_err(err)?)) - fr.origin;
+                        pts.push(DVec2::new(d.dot(fr.x), d.dot(fr.y)));
+                    }
+                    let pts = beyond(&beyond(&pts, a, 1.0), b, -1.0);
+                    let area: f64 = (0..pts.len()).map(|i| pts[i].perp_dot(pts[(i + 1) % pts.len()])).sum();
+                    if area.abs() > 1e-6 {
+                        out.push(pts);
+                    }
+                }
+            }
+        }
+        Ok(out)
     }
 
     /// `s` within `tool` and outside it; none when either is empty or is bounded by a face the
@@ -2840,15 +2888,14 @@ impl KernelSession for OgeomSession {
         self.view_curves(&shape, &d, toward_eye)
     }
 
-    fn section_bodies(&mut self, bodies: &[BodyH], plane: &Frame3, half: Option<(f64, bool)>) -> KResult<(Vec<Vec<Vec<DVec2>>>, Vec<ViewCurve>)> {
+    fn section_bodies(&mut self, bodies: &[BodyH], plane: &Frame3, bands: &[CutBand]) -> KResult<(Vec<Vec<Vec<DVec2>>>, Vec<ViewCurve>)> {
         let fr = plane.normalized();
         let n = fr.z();
-        let pl = ogeom::math::Plane::new(frame(&fr)?);
         let fine = Deflection { chord: 0.02, angular: 0.1, ..Deflection::default() };
         let (mut cuts, mut left) = (Vec::new(), Vec::new());
         for b in bodies {
             let s = self.shape(*b)?.clone();
-            // how far it reaches either side of the plane, and of where a half section stops
+            // how far it reaches either side of the plane, and along it
             let m = self.tessellate(*b, Quality::default())?;
             let (mut low, mut high, mut far) = (DVec3::INFINITY, DVec3::NEG_INFINITY, 1.0f64);
             for p in &m.positions {
@@ -2856,50 +2903,29 @@ impl KernelSession for OgeomSession {
                 let d = DVec3::new(d.dot(fr.x), d.dot(fr.y), d.dot(n));
                 (low, high, far) = (low.min(d), high.max(d), far.max(d.abs().max_element()));
             }
-            // is all of it, or none of it, on the side that is cut away
-            let (all, none) = match half {
-                None => (true, false),
-                Some((x, true)) => (low.x >= x - 1e-4, high.x <= x + 1e-4),
-                Some((x, false)) => (high.x <= x + 1e-4, low.x >= x - 1e-4),
-            };
-            if high.z <= 1e-4 || none {
-                // wholly behind the plane or beside the cut: seen, not cut
-                cuts.push(vec![]);
-                left.push(s);
-                continue;
-            }
-            if low.z >= -1e-4 && all {
+            far = bands.iter().filter_map(|b| b.2).fold(far, |f, z| f.max(z.abs())) * 2.0 + 10.0;
+            let here: Vec<CutBand> = bands.iter().filter(|b| b.1 > low.x + 1e-4 && b.0 < high.x - 1e-4).map(|b| (b.0.max(-far), b.1.min(far), b.2)).collect();
+            if here.iter().all(|b| b.2.is_some_and(|z| low.z >= z - 1e-4)) {
+                // all of it stands in front
                 cuts.push(vec![]);
                 continue;
             }
-            let far = far * 2.0 + 10.0;
-            let (x0, x1) = match half {
-                None => (-far, far),
-                Some((x, true)) => (x, far),
-                Some((x, false)) => (-far, x),
-            };
-            let v = if low.z >= -1e-4 {
-                None
-            } else if half.is_none() {
-                Some(ogeom::hlr::section(&mut self.model, &s, &pl, fine, T))
-            } else {
-                Some(ogeom::hlr::broken_section(&mut self.model, &s, &pl, (x0, -far), (x1, far), fine, T))
-            };
-            match v {
-                Some(Ok(v)) => {
-                    cuts.push(v.outline.iter().map(|l| l.iter().map(|p| DVec2::new(p.x, p.y)).collect()).collect());
-                    left.push(v.remainder);
+            // runs of bands next to each other that take something away
+            let mut runs: Vec<Vec<(f64, f64, f64)>> = Vec::new();
+            for &(a, b, z) in &here {
+                let Some(z) = z.filter(|z| high.z > z + 1e-4) else { continue };
+                match runs.last_mut().filter(|r| r.last().is_some_and(|l| l.1 == a)) {
+                    Some(r) => r.push((a, b, z)),
+                    None => runs.push(vec![(a, b, z)]),
                 }
-                // the plane only meets it on the side that stays: what stands in front still goes
-                None => {
-                    cuts.push(vec![]);
-                    left.push(self.cut_window(&s, &fr, (x0, x1), far)?);
-                }
-                Some(Err(e)) if half.is_some() && e.to_string().contains("misses the solid") => {
-                    cuts.push(vec![]);
-                    left.push(self.cut_window(&s, &fr, (x0, x1), far)?);
-                }
-                Some(Err(e)) => return Err(err(e)),
+            }
+            let mut rest = s;
+            for r in &runs {
+                rest = self.cut_steps(&rest, &fr, r, far)?;
+            }
+            cuts.push(if runs.is_empty() { vec![] } else { self.faces_at(&rest, &fr, &runs.concat(), fine)? });
+            if !self.faces_of(&rest)?.is_empty() {
+                left.push(rest);
             }
         }
         if left.is_empty() {
@@ -2972,6 +2998,23 @@ impl KernelSession for OgeomSession {
         }
         self.absorb(imp.document.model(), named)
     }
+}
+
+/// What a closed line keeps beyond an x, on the side `way` points to.
+fn beyond(pts: &[DVec2], x: f64, way: f64) -> Vec<DVec2> {
+    let off = |p: DVec2| (p.x - x) * way;
+    let mut out = Vec::with_capacity(pts.len() + 2);
+    for (i, &p) in pts.iter().enumerate() {
+        let q = pts[(i + 1) % pts.len()];
+        let (a, b) = (off(p), off(q));
+        if a >= -1e-9 {
+            out.push(p);
+        }
+        if (a > 1e-9 && b < -1e-9) || (a < -1e-9 && b > 1e-9) {
+            out.push(p + (q - p) * (a / (a - b)));
+        }
+    }
+    out
 }
 
 impl OgeomSession {

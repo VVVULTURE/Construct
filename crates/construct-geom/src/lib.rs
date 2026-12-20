@@ -172,6 +172,10 @@ pub struct PRegion {
     pub holes: Vec<Vec<PSeg>>,
 }
 
+/// Part of a section, from one x of its plane to another (or endless): how far in front of the
+/// plane it is cut, or not cut there at all.
+pub type CutBand = (f64, f64, Option<f64>);
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum BoolOp {
     Union,
@@ -515,9 +519,9 @@ pub trait KernelSession: Send {
     }
     /// What is left of the bodies on the far side of the plane (its z points to the eye), seen
     /// square on, in the plane's x/y as if its origin were the model's: the closed loops where
-    /// each body is cut (none for a body the plane misses), and the drawing. With `half`, an x
-    /// in the plane and whether the side beyond it is the one cut away: the rest stays whole.
-    fn section_bodies(&mut self, _bodies: &[BodyH], _plane: &Frame3, _half: Option<(f64, bool)>) -> KResult<(Vec<Vec<Vec<DVec2>>>, Vec<ViewCurve>)> {
+    /// each body is cut (none for a body the plane misses), and the drawing. The bands lie side
+    /// by side from the left to the right of the plane, each cut at its own depth.
+    fn section_bodies(&mut self, _bodies: &[BodyH], _plane: &Frame3, _bands: &[CutBand]) -> KResult<(Vec<Vec<Vec<DVec2>>>, Vec<ViewCurve>)> {
         Err(KernelError::Unsupported("section views".into()))
     }
     /// Extrude along the sketch normal (or against it, `reverse`) until each profile line meets

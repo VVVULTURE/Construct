@@ -13,6 +13,7 @@ Every push to `main` publishes a GitHub Release, versioned `<crate version>.<bui
 * Loft (ruled or smooth), Sweep along a chain of sketch lines and arcs, Coil, and modelled metric Thread.
 * Each of these has a toolbar button and an edit dialog, and tests that check exact volumes.
 
+* Offset sections in drawings: DRAWING VIEWS > Offset Section, a cutting line that steps aside to go through holes that are not in line.
 * ASSEMBLE > Parts List: every part with its quantity and mass, and rows of your own for what is not modelled, such as screws and glue. They are in the CSV and on drawings too.
 * Components have properties of their own (vendor, finish, anything) for the parts list, beside the part number.
 * Five more analyses in INSPECT: curvature combs on edges, isocurves on faces, an environment map, minimum radius (where a round tool is too big, and sharp inside edges) and accessibility (what can be reached from one side).
