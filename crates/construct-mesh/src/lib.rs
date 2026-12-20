@@ -5,6 +5,7 @@
 
 pub mod cut;
 pub mod groups;
+pub mod lattice;
 
 use glam::DVec3;
 use std::collections::HashMap;
