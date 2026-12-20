@@ -160,6 +160,8 @@ pub struct App {
     looks: looks::LooksUi,
     props: props::PropsUi,
     naming: Option<comps::Naming>,
+    /// The only bodies on show for now; the design keeps its own shown and hidden.
+    isolated: Option<comps::Isolated>,
     mats: mats::MatsUi,
     /// The visible model's size (bounding box diagonal), for texture scale.
     model_extent: f32,
@@ -396,6 +398,7 @@ impl App {
             looks: Default::default(),
             props: Default::default(),
             naming: None,
+            isolated: None,
             mats: Default::default(),
             wgpu: cc.wgpu_render_state.clone(),
             model_extent: 100.0,
@@ -595,6 +598,9 @@ impl App {
 
     fn shown_doc(&self) -> Document {
         let mut d = self.doc.clone();
+        if let Some(i) = &self.isolated {
+            i.over(&mut d.hidden_bodies);
+        }
         // a huge mesh converts when OK is pressed, not as a preview the moment the dialog opens
         let held = |dl: &Dialog| dl.edit.is_none() && self.scene.as_ref().is_some_and(|s| many_triangles(s, &dl.kind).is_some());
         if let Some(dl) = self.dialog.as_ref().filter(|dl| !held(dl) && !(dl.edit.is_none() && picks_openings(dl))) {
@@ -715,6 +721,7 @@ impl App {
         self.reset_sim();
         self.versions = None;
         self.waiting = None;
+        self.isolated = None;
         self.fitted = false;
         self.want += 1;
     }
@@ -1631,6 +1638,14 @@ impl App {
                 None => self.error("Patch needs a sketch with a closed profile."),
             },
             "stitch" => self.open_dialog(FeatureKind::Stitch { bodies: self.sel_bodies(), tolerance: "0.01 mm".into() }, Field::Bodies),
+            "repair" => {
+                // a damaged body is the likely one where nothing is picked
+                let mut bodies = self.sel_bodies();
+                if bodies.is_empty() {
+                    bodies.extend(self.scene.iter().flat_map(|s| &s.bodies).find(|b| !b.problems.is_empty()).map(|b| b.id));
+                }
+                self.open_dialog(FeatureKind::Repair { bodies, gap: "0.01 mm".into(), close: true }, Field::Bodies)
+            }
             "boundary_patch" => self.open_dialog(FeatureKind::BoundaryPatch { edges: self.sel_edges(), meet: Meeting::Touch, flip: false, own: vec![], through: vec![] }, Field::Edges),
             "extend" => self.open_dialog(FeatureKind::Extend { edges: self.sel_edges(), distance: "10 mm".into(), natural: true }, Field::Edges),
             "ruled" => self.open_dialog(FeatureKind::Ruled { edges: self.sel_edges_and_outlines(), way: RuledWay::Tangent, distance: "10 mm".into(), angle: "0 deg".into(), flip: false, mitred: false, join: false }, Field::Edges),
@@ -1983,7 +1998,8 @@ impl App {
                     | FeatureKind::Pattern { .. }
                     | FeatureKind::OccurrencePattern { .. }
                     | FeatureKind::Scale { .. }
-                    | FeatureKind::Stitch { .. } => Field::Bodies,
+                    | FeatureKind::Stitch { .. }
+                    | FeatureKind::Repair { .. } => Field::Bodies,
                     FeatureKind::Patch { .. } => Field::Profiles,
                     FeatureKind::FeaturePattern { faces: Some(_), .. } | FeatureKind::FeatureMirror { faces: Some(_), .. } => Field::Faces,
                     FeatureKind::Boss { .. } | FeatureKind::Rest { .. } | FeatureKind::ReverseNormal { .. } | FeatureKind::FeaturePattern { .. } | FeatureKind::FeatureMirror { .. } => Field::Body,
@@ -2693,7 +2709,7 @@ impl App {
                     *to = on;
                 }
             }
-            (FeatureKind::Scale { bodies, .. } | FeatureKind::Stitch { bodies, .. }, Field::Bodies) => {
+            (FeatureKind::Scale { bodies, .. } | FeatureKind::Stitch { bodies, .. } | FeatureKind::Repair { bodies, .. }, Field::Bodies) => {
                 if let Some(b) = body_of(&sel) {
                     toggle(bodies, b);
                 }
@@ -4104,7 +4120,7 @@ impl App {
             FeatureKind::Rip { along: RipAlong::Face(f), .. } => f.body == body && f.name == name,
             FeatureKind::Align { with, from, to, .. } => with.contains(&body) || [from, to].into_iter().any(|o| matches!(o, AlignOn::Face(f) if f.body == body && f.name == name)),
             FeatureKind::Split { body: b, .. } | FeatureKind::SilhouetteSplit { body: b, .. } => *b == body,
-            FeatureKind::Scale { bodies, .. } | FeatureKind::Stitch { bodies, .. } => bodies.contains(&body),
+            FeatureKind::Scale { bodies, .. } | FeatureKind::Stitch { bodies, .. } | FeatureKind::Repair { bodies, .. } => bodies.contains(&body),
             FeatureKind::ReverseNormal { body: b } => *b == body,
             FeatureKind::MeshEdit { body: b, op: MeshOp::CombineGroups { groups } | MeshOp::DeleteGroups { groups } } => *b == body && group_number(name).is_some_and(|g| groups.contains(&g)),
             _ => false,
@@ -5899,6 +5915,14 @@ impl App {
                         changed |= expr_field(ui, "Tolerance", tolerance, sc, Dim::LENGTH);
                         ui.label(RichText::new("A closed result becomes a solid.").weak().small());
                     }
+                    FeatureKind::Repair { bodies, gap, close } => {
+                        field_btn(ui, Field::Bodies, if bodies.is_empty() { "Click the body to repair".into() } else { format!("Bodies: {}", bodies.len()) }, &mut d);
+                        changed |= expr_field(ui, "Sew gaps up to", gap, sc, Dim::LENGTH);
+                        let r = ui.checkbox(close, "Close flat openings").on_hover_text("Puts a flat face over every opening whose edges lie in one plane");
+                        split_marks.push(("repair-close".into(), r.rect));
+                        changed |= r.changed();
+                        ui.label(RichText::new("Several surfaces are taken as the skin of one part.").weak().small());
+                    }
                     FeatureKind::ReverseNormal { body } | FeatureKind::Unstitch { body } => {
                         field_btn(ui, Field::Body, format!("Body: {}", body_label(body)), &mut d);
                     }
@@ -6432,6 +6456,9 @@ impl App {
                         for w in &st.warnings {
                             ui.colored_label(Color32::from_rgb(240, 200, 90), format!("• {w}"));
                         }
+                        for n in &st.notes {
+                            ui.label(format!("• {n}"));
+                        }
                     }
                 }
                 ui.separator();
@@ -6907,7 +6934,7 @@ impl App {
                                 Color32::from_rgb(255, 110, 90),
                                 format!("{} validity problem(s)", body.problems.len()),
                             )
-                            .on_hover_text(body.problems.join("\n"));
+                            .on_hover_text(format!("{}\n\nRepair, under MODIFY, can mend much of this.", body.problems.join("\n")));
                         }
                         let mut name = body.name.clone();
                         ui.horizontal(|ui| {
@@ -7952,6 +7979,9 @@ impl App {
                         }
                         for w in &s.warnings {
                             tip.push_str(&format!("\nwarning: {w}"));
+                        }
+                        for n in &s.notes {
+                            tip.push_str(&format!("\n{n}"));
                         }
                     }
                     tip.push_str("\ndouble-click to edit · drag to reorder · right-click for more");
@@ -9367,6 +9397,7 @@ impl App {
                 Key::P,
                 Key::D,
                 Key::X,
+                Key::V,
                 Key::Enter,
                 Key::Num1,
                 Key::Num2,
@@ -9471,6 +9502,7 @@ impl App {
                     }
                 }
                 Key::F => self.fit(),
+                Key::V if !self.home && !on_sheet => self.toggle_shown(),
                 Key::Num1 | Key::Num2 | Key::Num3 if self.dialog.is_none() && !self.home && !on_sheet => {
                     let (mode, what) = match k {
                         Key::Num1 => (select::WINDOW, "draws a window"),
@@ -11054,6 +11086,7 @@ fn feature_icon(k: &FeatureKind) -> &'static str {
         FeatureKind::SurfaceRevolve { .. } => "surf_revolve",
         FeatureKind::Patch { .. } => "patch",
         FeatureKind::Stitch { .. } => "stitch",
+        FeatureKind::Repair { .. } => "repair",
         FeatureKind::ReverseNormal { .. } => "reverse",
         FeatureKind::BoundaryPatch { .. } => "boundary_patch",
         FeatureKind::Trim { .. } => "trim",

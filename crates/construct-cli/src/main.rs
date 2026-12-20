@@ -150,6 +150,9 @@ fn report(doc: &Document, scene: &Scene) {
             for w in &s.warnings {
                 println!("        warning: {w}");
             }
+            for n in &s.notes {
+                println!("        {n}");
+            }
         }
     }
     println!("bodies:");

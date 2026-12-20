@@ -13,6 +13,9 @@ Every push to `main` publishes a GitHub Release, versioned `<crate version>.<bui
 * Loft (ruled or smooth), Sweep along a chain of sketch lines and arcs, Coil, and modelled metric Thread.
 * Each of these has a toolbar button and an edit dialog, and tests that check exact volumes.
 
+* Repair, under MODIFY: mends damaged imported bodies (faces the wrong way round, gaps, missing flat faces) and makes closed surfaces solid. It says what it mended and what is left. A file that comes in damaged says so.
+* IGES files with open surfaces can be imported.
+* Isolate, in the right-click menu of bodies and components, shows them alone for a while. `V` hides or shows what is selected.
 * Selecting: vertices can be picked, and two of them show their distance. Selection priority is now Body, Face, Edge or Component. Select by Boundary takes the bodies inside, across or outside a box, cylinder or sphere round a body.
 * Sketch: Extend lengthens a line or arc to the next curve. Trim and Break cut splines, ellipses and conics too, and what is left stays the exact curve. Trim and Extend show beforehand what a click will do. Points snap to these curves and stay on them, and a curve joined to the end of a spline or conic can be made tangent to it.
 * Fixed: a spline, ellipse or conic anywhere in a sketch made Trim and Break fail on every curve.

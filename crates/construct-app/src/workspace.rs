@@ -167,6 +167,7 @@ pub const TOOLS: &[ToolDef] = &[
     ToolDef { key: "untrim", label: "Untrim", tip: "Make a surface's faces whole again: fill their holes, or take the outside back to a rectangle" },
     ToolDef { key: "extend", label: "Extend", tip: "Grow a surface past its free edges, naturally or along its tangent" },
     ToolDef { key: "stitch", label: "Stitch", tip: "Sew surfaces; closed ones become solids" },
+    ToolDef { key: "repair", label: "Repair", tip: "Mend a damaged body: turn faces, close gaps and openings, make a closed skin a solid" },
     ToolDef { key: "unstitch", label: "Unstitch", tip: "Break a body into its faces" },
     ToolDef { key: "reverse", label: "Reverse Normal", tip: "Flip a surface's normals" },
     ToolDef { key: "flange", label: "Flange", tip: "Sheet metal contour flange" },
@@ -285,7 +286,7 @@ pub fn groups(space: Space) -> Groups {
     match space {
         Space::Design => &[
             ("CREATE", &["sketch", "extrude", "revolve", "sweep", "loft", "rib", "web", "boss", "snap", "lip", "rest", "hole", "thread", "coil", "pipe", "box", "cylinder", "sphere", "cone", "torus", "text", "pattern", "circpattern", "pathpattern", "mirror", "featpattern", "featmirror", "facepattern", "facemirror", "thicken", "bfill"]),
-            ("MODIFY", &["presspull", "fillet", "chamfer", "shell", "draft", "scale", "combine", "splitface", "split", "silhouette", "offsetbody", "replaceface", "deleteface", "move", "align", "params", "bake", "lattice"]),
+            ("MODIFY", &["presspull", "fillet", "chamfer", "shell", "draft", "scale", "combine", "splitface", "split", "silhouette", "offsetbody", "replaceface", "deleteface", "move", "align", "repair", "params", "bake", "lattice"]),
             ("ASSEMBLE", &["component", "occurrence", "joint", "asbuilt", "constrain", "parts"]),
             ("CONSTRUCT", &["plane", "midplane", "plane_angle", "plane_tangent", "plane_3pt", "plane_path", "axis", "axis_cyl", "axis_normal", "planepattern"]),
             ("INSPECT", &["measure", "interference", "zebra", "envana", "draftana", "curvana", "combana", "isoana", "reachana", "toolana"]),
@@ -293,7 +294,7 @@ pub fn groups(space: Space) -> Groups {
         ],
         Space::Surface => &[
             ("CREATE", &["sketch", "surf_extrude", "surf_revolve", "surf_loft", "surf_sweep", "surf_box", "surf_cylinder", "surf_sphere", "surf_cone", "surf_torus", "patch", "boundary_patch", "ruled", "surf_offset", "thicken", "bfill"]),
-            ("MODIFY", &["trim", "untrim", "extend", "stitch", "unstitch", "reverse", "split", "move", "scale"]),
+            ("MODIFY", &["trim", "untrim", "extend", "stitch", "unstitch", "repair", "reverse", "split", "move", "scale"]),
             ("CONSTRUCT", &["plane", "midplane", "plane_angle", "plane_tangent", "plane_3pt", "plane_path", "axis", "axis_cyl", "axis_normal", "planepattern"]),
             ("INSPECT", &["measure"]),
             ("INSERT", &["import", "import_sketch"]),

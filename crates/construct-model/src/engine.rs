@@ -94,6 +94,8 @@ impl State {
 pub struct FeatureStatus {
     pub errors: Vec<String>,
     pub warnings: Vec<String>,
+    /// What was done, where nothing is wrong with it: what a Repair mended.
+    pub notes: Vec<String>,
     /// Boundary Fill: every cell found, in number order (cell 1 first).
     pub cells: Vec<CellInfo>,
     /// Patterns: the middle of every copy, left out or not, from copy 2 on.
@@ -3582,6 +3584,35 @@ impl Engine {
                 }
                 st.bodies.insert(bodies[0], BodyState { h: out.body, names });
             }
+            FeatureKind::Repair { bodies, gap, close } => {
+                let gap = Self::len(ev, gap)?;
+                if gap < 0.0 {
+                    return Err("the gap to sew across cannot be negative".into());
+                }
+                let Some(first) = bodies.first() else { return Err("pick the body to repair".into()) };
+                let mut hs = Vec::new();
+                let mut inputs = Vec::new();
+                for b in bodies {
+                    let s = st.bodies.get(b).ok_or_else(|| format!("body {b} is not available"))?;
+                    if !hs.contains(&s.h) {
+                        hs.push(s.h);
+                        inputs.push(s.names.clone());
+                    }
+                }
+                let (out, did) = self.kernel.repair(&hs, gap, *close).map_err(ke)?;
+                status.notes = did.did;
+                if did.openings > 0 {
+                    status.warnings.push(format!("{} left, so this is a surface and not a solid", if did.openings == 1 { "1 opening is".to_string() } else { format!("{} openings are", did.openings) }));
+                } else if status.notes.is_empty() && did.left.is_empty() {
+                    status.notes.push("nothing needed mending".into());
+                }
+                status.warnings.extend(did.left.iter().map(|p| format!("still wrong: {p}")));
+                let names = self.name(fid, &out, inputs.iter().map(|n| &**n).collect())?;
+                for b in &bodies[1..] {
+                    st.bodies.remove(b);
+                }
+                st.bodies.insert(*first, BodyState { h: out.body, names });
+            }
             FeatureKind::Ruled { edges, way, distance, angle, flip, mitred, join } => {
                 let d = Self::len(ev, distance)?;
                 let a = if angle.trim().is_empty() { 0.0 } else { Self::ang(ev, angle)? };
@@ -4267,7 +4298,16 @@ impl Engine {
                     self.kernel.import_step(&text)
                 }
                 .map_err(ke)?;
-                for (_, h) in bodies {
+                for (n, h) in bodies {
+                    let wrong = match self.problems_cache.get(&h) {
+                        Some(p) => p.clone(),
+                        None => self.kernel.check(h).unwrap_or_else(|e| vec![e.to_string()]),
+                    };
+                    self.problems_cache.insert(h, wrong.clone());
+                    if let Some(p) = wrong.first() {
+                        let more = if wrong.len() > 1 { format!(" and {} more", wrong.len() - 1) } else { String::new() };
+                        status.warnings.push(format!("{n} came in damaged; Repair can mend much of this. {p}{more}"));
+                    }
                     let lineage = Lineage {
                         faces: self
                             .kernel

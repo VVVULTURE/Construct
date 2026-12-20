@@ -1567,6 +1567,14 @@ pub enum FeatureKind {
         bodies: Vec<BodyId>,
         tolerance: String,
     },
+    /// Mends damaged bodies (Repair): faces put right, sewn where their edges meet within
+    /// `gap`, and with `close` flat openings covered. Surfaces taken together become one body,
+    /// a solid where the skin closes. The first body keeps the result.
+    Repair {
+        bodies: Vec<BodyId>,
+        gap: String,
+        close: bool,
+    },
     /// A surface filling a closed loop of model edges (Patch over a boundary).
     BoundaryPatch {
         edges: Vec<EdgeRef>,
@@ -1932,6 +1940,7 @@ impl FeatureKind {
             FeatureKind::SurfaceRevolve { .. } => "Surface Revolve",
             FeatureKind::Patch { .. } => "Patch",
             FeatureKind::Stitch { .. } => "Stitch",
+            FeatureKind::Repair { .. } => "Repair",
             FeatureKind::ReverseNormal { .. } => "Reverse Normal",
             FeatureKind::BoundaryPatch { .. } => "Boundary Patch",
             FeatureKind::Trim { .. } => "Trim",
@@ -2043,6 +2052,7 @@ impl FeatureKind {
             FeatureKind::SurfaceExtrude { distance, .. } => v.push(distance),
             FeatureKind::SurfaceRevolve { angle, .. } => v.push(angle),
             FeatureKind::Stitch { tolerance, .. } => v.push(tolerance),
+            FeatureKind::Repair { gap, .. } => v.push(gap),
             FeatureKind::Constrain { constraints, .. } => v.extend(constraints.iter().map(|c| c.value.as_str()).filter(|t| !t.trim().is_empty())),
             FeatureKind::Patch { .. }
             | FeatureKind::ReverseNormal { .. }
@@ -2457,7 +2467,7 @@ impl FeatureKind {
                 d.insert(*sketch);
                 axis(a, &mut d);
             }
-            FeatureKind::Stitch { bodies, .. } => d.extend(bodies.iter().map(|b| b.0)),
+            FeatureKind::Stitch { bodies, .. } | FeatureKind::Repair { bodies, .. } => d.extend(bodies.iter().map(|b| b.0)),
             FeatureKind::ReverseNormal { body } | FeatureKind::Unstitch { body } => {
                 d.insert(body.0);
             }

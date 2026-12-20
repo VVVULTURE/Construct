@@ -11,6 +11,36 @@ pub struct Naming {
     properties: Vec<construct_model::Property>,
 }
 
+/// Some bodies shown alone for a while, without a change to the design.
+#[derive(Default)]
+pub struct Isolated {
+    only: std::collections::BTreeSet<BodyId>,
+    /// Everything else there was then. Bodies made since stay in sight.
+    others: std::collections::BTreeSet<BodyId>,
+}
+
+impl Isolated {
+    pub(super) fn new(only: &[BodyId], all: impl Iterator<Item = BodyId>) -> Isolated {
+        let only: std::collections::BTreeSet<BodyId> = only.iter().copied().collect();
+        Isolated { others: all.filter(|b| !only.contains(b)).collect(), only }
+    }
+
+    /// The hidden bodies as they are for now.
+    pub(super) fn over(&self, hidden: &mut std::collections::BTreeSet<BodyId>) {
+        hidden.retain(|b| !self.only.contains(b));
+        hidden.extend(&self.others);
+    }
+
+    /// Shows or hides a body for as long as this lasts; false for one it doesn't know.
+    fn show(&mut self, b: BodyId, visible: bool) -> bool {
+        let known = self.only.remove(&b) | self.others.remove(&b);
+        if known {
+            if visible { self.only.insert(b) } else { self.others.insert(b) };
+        }
+        known
+    }
+}
+
 /// What was chosen in the tree, done once it is drawn.
 enum Act {
     New { parent: String, bodies: Vec<BodyId> },
@@ -22,6 +52,8 @@ enum Act {
     Pattern(String),
     Mirror(String),
     Show(Vec<BodyId>, bool),
+    Isolate(Vec<BodyId>),
+    ShowAll,
     Select(Vec<BodyId>, bool),
 }
 
@@ -40,6 +72,13 @@ impl Tree {
             ui.close();
         }
     }
+
+    fn isolate(&mut self, ui: &mut egui::Ui, on: bool, these: &[BodyId]) {
+        self.item(ui, "isolate", "Isolate", Act::Isolate(these.to_vec()));
+        if on {
+            self.item(ui, "show-all", "Unisolate", Act::ShowAll);
+        }
+    }
 }
 
 impl App {
@@ -47,6 +86,12 @@ impl App {
     pub(super) fn components_ui(&mut self, ui: &mut egui::Ui, s: &Scene) {
         let mut t = Tree::default();
         let all = self.doc.components.clone();
+        if self.isolated.is_some() {
+            ui.horizontal(|ui| {
+                ui.colored_label(Color32::from_rgb(240, 200, 90), "Isolated");
+                t.item(ui, "unisolate", "Unisolate", Act::ShowAll);
+            });
+        }
         if !all.is_empty() {
             egui::CollapsingHeader::new(format!("Components ({})", all.len())).id_salt("components").default_open(true).show(ui, |ui| {
                 for c in all.iter().filter(|c| c.parent.is_empty()) {
@@ -115,6 +160,7 @@ impl App {
                         t.marks.push(("comp-into".into(), r.response.rect));
                     }
                     if !bodies.is_empty() {
+                        t.isolate(ui, self.isolated.is_some(), &bodies);
                         t.item(ui, "again", "Place Again", Act::Again(c.name.clone()));
                         t.item(ui, "pattern", "Pattern…", Act::Pattern(c.name.clone()));
                         t.item(ui, "mirror", "Mirror…", Act::Mirror(c.name.clone()));
@@ -159,6 +205,7 @@ impl App {
                 let sel = self.sel_bodies();
                 let these = if sel.contains(&b.id) { sel } else { vec![b.id] };
                 let home = self.doc.component_of(b.id).map(|c| c.name.clone()).unwrap_or_default();
+                t.isolate(ui, self.isolated.is_some(), &these);
                 t.item(ui, "new", "New Component From This", Act::New { parent: home.clone(), bodies: these.clone() });
                 let places: Vec<&Component> = all.iter().filter(|c| c.name != home).collect();
                 if !places.is_empty() {
@@ -174,6 +221,16 @@ impl App {
                 }
             });
         });
+    }
+
+    /// Hides the selected bodies, or shows them where none of them is in sight.
+    pub(super) fn toggle_shown(&mut self) {
+        let bodies = self.sel_bodies();
+        if bodies.is_empty() {
+            return;
+        }
+        let any = self.scene.iter().flat_map(|s| &s.bodies).any(|b| b.visible && bodies.contains(&b.id));
+        self.component_act(Act::Show(bodies, !any));
     }
 
     /// The New Component tool: from the selected bodies, inside the component they share.
@@ -260,7 +317,25 @@ impl App {
                 let kind = PatternKind::Linear { axis: AxisRef::Origin(OriginAxis::X), count: "3".into(), spacing, second: None, spread: Default::default() };
                 self.open_dialog(FeatureKind::OccurrencePattern { bodies, kind, skip: vec![] }, Field::Bodies);
             }
-            Act::Show(bodies, visible) => {
+            Act::Isolate(bodies) => {
+                self.isolated = Some(Isolated::new(&bodies, self.scene.iter().flat_map(|s| &s.bodies).map(|b| b.id)));
+                self.want += 1;
+            }
+            Act::ShowAll => {
+                self.isolated = None;
+                self.want += 1;
+            }
+            Act::Show(mut bodies, visible) => {
+                if let Some(i) = &mut self.isolated {
+                    let before = bodies.len();
+                    bodies.retain(|b| !i.show(*b, visible));
+                    if bodies.len() < before {
+                        self.want += 1;
+                    }
+                    if bodies.is_empty() {
+                        return;
+                    }
+                }
                 let cmds: Vec<Command> = bodies.into_iter().map(|body| Command::SetBodyVisible { body, visible }).collect();
                 match self.hist.apply_all(&mut self.doc, "Show/hide", &cmds) {
                     Ok(_) => self.want += 1,
@@ -327,5 +402,30 @@ impl App {
         } else if open && !ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
             self.naming = Some(n);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn isolating_hides_the_rest_and_leaves_the_design_alone() {
+        let b = |n| BodyId(FeatureId(n), 0);
+        // 2 was hidden and is isolated, 3 was hidden and is not
+        let design = std::collections::BTreeSet::from([b(2), b(3)]);
+        let mut i = Isolated::new(&[b(2)], [b(1), b(2), b(3)].into_iter());
+        let now = |i: &Isolated| {
+            let mut h = design.clone();
+            i.over(&mut h);
+            h.into_iter().map(|b| b.0.0).collect::<Vec<_>>()
+        };
+        assert_eq!(now(&i), [1, 3]);
+        // an eye clicked meanwhile counts only for as long as this lasts
+        assert!(i.show(b(1), true) && i.show(b(2), false));
+        assert_eq!(now(&i), [2, 3]);
+        // a body made since is not its business
+        assert!(!i.show(b(9), false));
+        assert_eq!(now(&i), [2, 3]);
     }
 }

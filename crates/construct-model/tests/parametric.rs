@@ -5868,3 +5868,52 @@ fn a_mirrored_half_shell_becomes_a_solid() {
     let m = solid(&s, shell);
     assert!((m.volume - 3200.0).abs() < 1e-6 && m.centroid.x.abs() < 1e-9, "{m:?}");
 }
+
+/// A damaged file says so when it comes in, Repair mends it, and what is built on the mended
+/// part goes on from there. Sound imports say nothing.
+#[test]
+fn a_damaged_import_is_repaired() {
+    use construct_geom::KernelSession as _;
+    use construct_kernel_ogeom::OgeomSession;
+    let mut k = OgeomSession::new();
+    let b = k.primitive(&construct_geom::Primitive::Box { dx: 20.0, dy: 20.0, dz: 20.0 }, &construct_geom::Frame3::WORLD).unwrap().body;
+    let text = k.export_step(&[("cube".into(), b)]).unwrap();
+    let faces: Vec<&str> = text.lines().filter(|l| l.contains("ADVANCED_FACE")).collect();
+    let number = faces[0].split('=').next().unwrap();
+    let missing = text.replace(&format!("CLOSED_SHELL('',({number},"), "CLOSED_SHELL('',(");
+    let flipped = text.replace(faces[1], &faces[1].replace(".T.)", ".F.)"));
+    assert!(missing != text && flipped != text);
+    for (file, says) in [(&text, "nothing needed mending"), (&missing, "a flat opening closed"), (&flipped, "a face turned the right way out")] {
+        let (mut doc, mut h) = (Document::new("t"), History::default());
+        let mut eng = engine();
+        doc.attachments.insert("part.step".into(), file.clone().into_bytes());
+        let imp = add(&mut doc, &mut h, FeatureKind::ImportStep { attachment: "part.step".into() });
+        let s = eng.recompute(&doc);
+        let hurt = file != &text;
+        assert_eq!(s.status[&imp].warnings.iter().any(|w| w.contains("came in damaged")), hurt, "{:?}", s.status[&imp]);
+        assert_eq!(s.body(BodyId(imp, 0)).unwrap().problems.is_empty(), !hurt);
+        let rep = add(&mut doc, &mut h, FeatureKind::Repair { bodies: vec![BodyId(imp, 0)], gap: "0.01 mm".into(), close: true });
+        let cut = add(&mut doc, &mut h, FeatureKind::Primitive {
+            kind: PrimitiveKind::Box { x: "10".into(), y: "10".into(), z: "30".into() },
+            plane: PlaneRef::Origin(OriginPlane::XY),
+            origin: ["5", "5", "-5"].map(String::from),
+            op: BodyOp::Cut,
+            targets: vec![BodyId(imp, 0)],
+        });
+        let s = eng.recompute(&doc);
+        assert!(s.errors() == 0 && s.status[&rep].notes == [says] && s.status[&rep].warnings.is_empty(), "{:?}", s.status);
+        let body = s.body(BodyId(imp, 0)).unwrap();
+        assert!(body.problems.is_empty() && (solid(&s, BodyId(imp, 0)).volume - 6000.0).abs() < 1e-6, "{:?}", body.problems);
+        assert!(s.status[&cut].ok());
+        // the file kept with the design is what came in
+        assert_eq!(doc.attachments["part.step"], file.as_bytes());
+    }
+    // left open on request, it says what is left
+    let (mut doc, mut h) = (Document::new("t"), History::default());
+    let mut eng = engine();
+    doc.attachments.insert("part.step".into(), missing.into_bytes());
+    let imp = add(&mut doc, &mut h, FeatureKind::ImportStep { attachment: "part.step".into() });
+    let rep = add(&mut doc, &mut h, FeatureKind::Repair { bodies: vec![BodyId(imp, 0)], gap: "0".into(), close: false });
+    let s = eng.recompute(&doc);
+    assert!(s.status[&rep].warnings.iter().any(|w| w.contains("1 opening is left")), "{:?}", s.status[&rep]);
+}

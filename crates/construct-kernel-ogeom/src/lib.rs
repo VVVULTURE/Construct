@@ -652,13 +652,22 @@ impl OgeomSession {
     /// The flat face inside a closed loop of edges that all lie in one plane, facing away from
     /// the first edge's body; none when they do not, or do not close.
     fn flat_cap(&mut self, body_edges: &[(BodyH, EdgeH)]) -> KResult<Option<OpOut>> {
+        let edges = body_edges.iter().map(|(_, e)| self.shape(*e).cloned()).collect::<KResult<Vec<_>>>()?;
+        let (lo, hi) = self.bounds(body_edges[0].0)?;
+        let Some(plane) = self.ring_plane(&edges, (lo + hi) / 2.0)? else { return Ok(None) };
+        let made = self.lids(plane, &[edges])?;
+        let [face] = &made[..] else { return Ok(None) };
+        let h = self.intern(face);
+        let body = self.intern_body(face)?;
+        Ok(Some(OpOut { body, lineage: Lineage { faces: vec![(h, vec![Parent::Role("fill".into())])], ..Default::default() }, warnings: vec![] }))
+    }
+
+    /// The plane a ring of edges lies in, facing away from `from`.
+    fn ring_plane(&self, edges: &[Shape], from: DVec3) -> KResult<Option<Frame3>> {
         let mut pts: Vec<DVec3> = Vec::new();
-        let mut edges = Vec::new();
         let fine = Deflection { chord: 0.01, angular: 0.1, min_segments: 8, ..Deflection::default() };
-        for (_, e) in body_edges {
-            let es = self.shape(*e)?.clone();
-            pts.extend(ogeom::mesh::polyline_of_edge(&self.model, &es, fine, T).map_err(err)?.into_iter().map(g));
-            edges.push(es);
+        for e in edges {
+            pts.extend(ogeom::mesh::polyline_of_edge(&self.model, e, fine, T).map_err(err)?.into_iter().map(g));
         }
         // the plane through three points well apart
         let Some(&a) = pts.first() else { return Ok(None) };
@@ -674,18 +683,117 @@ impl OgeomSession {
         if pts.iter().any(|p| (*p - a).dot(n).abs() > 1e-6) {
             return Ok(None);
         }
-        let (lo, hi) = self.bounds(body_edges[0].0)?;
-        if n.dot(a - (lo + hi) / 2.0) < 0.0 {
+        if n.dot(a - from) < 0.0 {
             n = -n;
         }
-        let Ok(w) = ogeom::algo::make_wire_welded(&mut self.model, &edges, 1e-6, T) else { return Ok(None) };
         let x = (b - a).normalize();
-        let plane = ogeom::math::Plane::new(frame(&Frame3 { origin: a, x, y: n.cross(x) })?);
-        let Ok(made) = ogeom::algo::faces_from_planar_wires(&mut self.model, plane, &[w.shape], T) else { return Ok(None) };
-        let [face] = &made.faces[..] else { return Ok(None) };
-        let h = self.intern(face);
-        let body = self.intern_body(face)?;
-        Ok(Some(OpOut { body, lineage: Lineage { faces: vec![(h, vec![Parent::Role("fill".into())])], ..Default::default() }, warnings: vec![] }))
+        Ok(Some(Frame3 { origin: a, x, y: n.cross(x) }))
+    }
+
+    /// The flat faces inside rings of edges in one plane, a ring within another being its
+    /// hole; none where the rings cross or touch.
+    fn lids(&mut self, plane: Frame3, rings: &[Vec<Shape>]) -> KResult<Vec<Shape>> {
+        let mut wires = Vec::new();
+        for r in rings {
+            let Ok(w) = ogeom::algo::make_wire_welded(&mut self.model, r, 1e-6, T) else { return Ok(vec![]) };
+            wires.push(w.shape);
+        }
+        let plane = ogeom::math::Plane::new(frame(&plane)?);
+        Ok(ogeom::algo::faces_from_planar_wires(&mut self.model, plane, &wires, T).map(|m| m.faces).unwrap_or_default())
+    }
+
+    /// Turns the faces of a solid that are said to face its material while their edges run
+    /// the right way round; only where fewer things are wrong with it afterwards.
+    fn turn_faces(&mut self, shape: &Shape) -> KResult<Option<(Shape, History, usize)>> {
+        let d = ogeom::algo::check(&self.model, shape, T).map_err(err)?;
+        let inward = |p: &&ogeom::algo::Problem| p.what.contains("points into the material");
+        let faces: Vec<_> = d.problems.iter().filter(|p| p.kind == ShapeType::Face).collect();
+        if !faces.iter().any(inward) {
+            return Ok(None);
+        }
+        // a face whose seam reads wrong as well is the likelier culprit: it misleads the
+        // reading of its neighbours
+        let wrong: Vec<Shape> = faces.iter().filter(|p| !inward(p)).chain(faces.iter().filter(|p| inward(p))).map(|p| p.at.clone()).collect();
+        let mut seen: Vec<SameKey> = Vec::new();
+        let (mut now, mut hist, mut count, mut turned) = (shape.clone(), History::new(), d.problems.len(), 0);
+        for f in wrong {
+            if seen.contains(&SameKey(f.clone())) {
+                continue;
+            }
+            seen.push(SameKey(f.clone()));
+            // the face may have been rebuilt around a neighbour turned before it
+            let at = match hist.modified(&f) {
+                [m] => m.clone(),
+                _ => f.clone(),
+            };
+            let Some((mut next, mut step)) = self.turn_face(&now, &at)? else { continue };
+            let mut left = ogeom::algo::check(&self.model, &next, T).map_err(err)?.problems.len();
+            // one wrong face can have had the whole skin read inside out when it was made
+            if left >= count && matches!(self.model.kind_of(&next), Ok(ShapeType::Solid)) {
+                let shells = explore_unique(&self.model, &next, ShapeType::Shell).map_err(err)?;
+                if let Ok(made) = ogeom::algo::make_solid(&mut self.model, &shells) {
+                    left = ogeom::algo::check(&self.model, &made.shape, T).map_err(err)?.problems.len();
+                    step = step.then(&made.history);
+                    next = made.shape;
+                }
+            }
+            if left < count {
+                (now, count, turned) = (next, left, turned + 1);
+                hist = hist.then(&step);
+                if left == 0 {
+                    break;
+                }
+            }
+        }
+        Ok((turned > 0).then_some((now, hist, turned)))
+    }
+
+    /// The shape with one face on the other side of its surface, its edges walked as before.
+    fn turn_face(&mut self, shape: &Shape, f: &Shape) -> KResult<Option<(Shape, History)>> {
+        use ogeom::topo::{Location, Orientation};
+        let Some(mut data) = self.model.node(f).and_then(|n| n.data().as_face().cloned()) else { return Ok(None) };
+        let Some(surface) = self.model.geometry().surface(data.surface).cloned() else { return Ok(None) };
+        // where the edges run on the surface is worked out afresh, as a seam is read from
+        // the side the face lies on
+        data.surface = self.model.geometry_mut().add_surface(surface);
+        data.triangulation = None;
+        let raw = f.located(Location::identity()).oriented(Orientation::Forward);
+        let rings: Vec<Shape> = self.model.children_of(&raw).map_err(err)?.iter().map(Shape::reversed).collect();
+        let face = self.model.add_face(data, &rings).map_err(err)?;
+        if ogeom::heal::fix_face_pcurves(&mut self.model, &face, 1e-3, T).is_err() {
+            return Ok(None);
+        }
+        let mut reshape = ogeom::heal::Reshape::new();
+        reshape.replace(f, face.located(f.location().clone()).oriented(Orientation::Reversed));
+        let Ok(built) = reshape.apply(&mut self.model, shape) else { return Ok(None) };
+        if ogeom::algo::join_seam_columns(&mut self.model, &built.shape, T).is_err() {
+            return Ok(None);
+        }
+        Ok(Some((built.shape, built.history)))
+    }
+
+    /// Whether a flat lid over an opening would lie back on a face beside it: the opening is
+    /// then that face's own outline, not a hole in a skin.
+    fn lid_folds(&self, faces: &[Shape], ring: &[Shape]) -> KResult<bool> {
+        let fine = Deflection { chord: 0.01, angular: 0.1, min_segments: 8, ..Deflection::default() };
+        let mut pts: Vec<DVec3> = Vec::new();
+        for e in ring {
+            let line = ogeom::mesh::polyline_of_edge(&self.model, e, fine, T).map_err(err)?;
+            pts.extend(line.into_iter().map(g));
+        }
+        let Some(&o) = pts.first() else { return Ok(true) };
+        // twice the ring's area, to the left of the way its faces walk it
+        let area: DVec3 = pts.iter().zip(pts.iter().cycle().skip(1)).map(|(a, b)| (*a - o).cross(*b - o)).sum();
+        for f in faces {
+            if !self.edges_of(f)?.iter().any(|e| ring.iter().any(|r| r.is_partner(e))) {
+                continue;
+            }
+            let i = face_info_of(&self.model, f)?;
+            if i.kind == SurfaceKind::Plane && i.normal.dot(area.normalize_or_zero()) > 1.0 - 1e-6 {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     /// The strip itself: flat on a straight edge, swept or turned where it stands the same way
@@ -1812,9 +1920,9 @@ impl KernelSession for OgeomSession {
         Ok(d
             .problems
             .iter()
-            .map(|p| format!("{p:?}"))
             // a surface is open by design
-            .filter(|t| !(sheet && t.contains("kind: Shell") && t.contains("shell is open")))
+            .filter(|p| !(sheet && p.kind == ShapeType::Shell && p.what.contains("shell is open")))
+            .map(|p| format!("{:?}: {}", p.kind, p.what))
             .collect())
     }
 
@@ -2315,6 +2423,129 @@ impl KernelSession for OgeomSession {
             warnings.push(format!("{} open edges remain: the result is a surface, not a solid", sewn.free_edges.len()));
         }
         Ok((OpOut { body, lineage, warnings }, closed))
+    }
+
+    fn repair(&mut self, bodies: &[BodyH], gap: f64, close: bool) -> KResult<(OpOut, Mended)> {
+        if bodies.is_empty() {
+            return Err(KernelError::Invalid("pick the body to repair".into()));
+        }
+        if bodies.len() > 1 && bodies.iter().any(|b| !self.is_sheet(*b)) {
+            return Err(KernelError::Invalid("repair solids one at a time; only surfaces are taken together".into()));
+        }
+        // mending widens tolerances where it finds the faces, so it works on a copy
+        let (mut was, mut copies, mut hist) = (Vec::new(), Vec::new(), History::new());
+        let mut spread = (DVec3::INFINITY, DVec3::NEG_INFINITY);
+        for b in bodies {
+            let (s, fs, _) = self.body_faces_edges(*b)?;
+            was.extend(fs);
+            let (lo, hi) = self.bounds(*b)?;
+            spread = (spread.0.min(lo), spread.1.max(hi));
+            let c = ogeom::algo::copied(&mut self.model, &s).map_err(err)?;
+            hist = if copies.is_empty() { c.history } else { hist.joined(c.history) };
+            copies.push(c.shape);
+        }
+        let start = if copies.len() == 1 { copies.remove(0) } else { ogeom::algo::make_compound(&mut self.model, &copies).map_err(err)?.shape };
+        let mut did = Vec::new();
+        let mut first = start.clone();
+        let mut turned = 0;
+        if let Some((s, h, n)) = self.turn_faces(&start)? {
+            hist = hist.then(&h);
+            first = s;
+            turned += n;
+        }
+        let fixed = ogeom::heal::fix_shape(&mut self.model, &first, T).map_err(err)?;
+        hist = hist.then(&fixed.history);
+        let mut shape = fixed.shape;
+        let r = &fixed.report;
+        let mut say = |n: usize, one: &str, many: &str| {
+            if n > 0 {
+                did.push(if n == 1 { one.to_string() } else { format!("{n} {many}") });
+            }
+        };
+        say(r.wires_reordered, "the edges round a face put in order", "faces had their edges put in order");
+        say(r.edges_collapsed + r.gap_vertices_merged, "a gap or speck between two edges closed", "gaps or specks between edges closed");
+        say(r.lacking_edges_made + r.pole_edges_made, "a missing edge made", "missing edges made");
+        say(r.edges_trimmed, "an edge fitted to its face", "edges fitted to their faces");
+        say(r.tails_stripped + r.notches_cut, "a stray tail cut off", "stray tails cut off");
+        say(r.small_wires_removed, "a hole of no size removed", "holes of no size removed");
+        say(r.crossings_trimmed + r.faces_split_at_crossings, "an outline that crossed itself put right", "outlines that crossed themselves put right");
+        say(r.natural_bounds_made + r.natural_bounds_marked, "a face with no outline given one", "faces with no outline given one");
+        say(r.pcurve_gaps_stated + r.curve_ends_stated + r.free_gaps_stated, "a small misfit allowed for", "small misfits allowed for");
+
+        let open = |k: &Self, s: &Shape| ogeom::heal::free_bounds(&k.model, s).map_err(err);
+        let loose = |b: &ogeom::heal::FreeBounds| b.closed.iter().chain(&b.open).map(Vec::len).sum::<usize>();
+        let before = open(self, &start)?;
+        let mut rims = open(self, &shape)?;
+        let mut faces = self.faces_of(&shape)?;
+        let was_solid = self.has_solid(&start) || matches!(self.model.kind_of(&start), Ok(ShapeType::Solid));
+        let mut shells = Vec::new();
+        if !(rims.is_empty() && was_solid) {
+            // sewn within the gap asked for, then again with the openings covered
+            for round in 0..2 {
+                if round == 1 {
+                    let mut covers = Vec::new();
+                    let mut flat: Vec<(Frame3, Vec<Vec<Shape>>)> = Vec::new();
+                    for ring in rims.closed.iter().filter(|_| close) {
+                        if self.lid_folds(&faces, ring)? {
+                            continue;
+                        }
+                        let Some(p) = self.ring_plane(ring, (spread.0 + spread.1) / 2.0)? else { continue };
+                        let n = p.x.cross(p.y);
+                        match flat.iter_mut().find(|(q, _)| q.x.cross(q.y).cross(n).length() < 1e-6 && (q.origin - p.origin).dot(n).abs() < 1e-5) {
+                            Some((_, with)) => with.push(ring.clone()),
+                            None => flat.push((p, vec![ring.clone()])),
+                        }
+                    }
+                    for (p, rings) in flat {
+                        covers.extend(self.lids(p, &rings)?);
+                    }
+                    if covers.is_empty() {
+                        break;
+                    }
+                    say_more(&mut did, covers.len(), "a flat opening closed", "flat openings closed");
+                    faces.extend(covers);
+                }
+                let sewn = ogeom::algo::sew_within(&mut self.model, &faces, gap.max(0.0), T).map_err(err)?;
+                hist = hist.then(&sewn.history);
+                shells = sewn.shells.clone();
+                shape = if let [one] = &shells[..] { one.clone() } else { ogeom::algo::make_compound(&mut self.model, &shells).map_err(err)?.shape };
+                rims = open(self, &shape)?;
+                faces = self.faces_of(&shape)?;
+                if round == 0 {
+                    let gone = loose(&before).saturating_sub(loose(&rims));
+                    say_more(&mut did, gone / 2, "a pair of edges sewn together", "pairs of edges sewn together");
+                }
+            }
+            let (mut shut, mut rest) = (Vec::new(), Vec::new());
+            for s in &shells {
+                if ogeom::algo::is_shell_closed(&self.model, s).map_err(err)? { shut.push(s.clone()) } else { rest.push(s.clone()) }
+            }
+            if !shut.is_empty() {
+                let made = ogeom::heal::solids_from_shells(&mut self.model, &shut, T).map_err(err)?;
+                hist = hist.then(&made.history);
+                if rest.is_empty() {
+                    shape = made.shape;
+                } else {
+                    rest.insert(0, made.shape);
+                    shape = ogeom::algo::make_compound(&mut self.model, &rest).map_err(err)?.shape;
+                }
+                if !was_solid {
+                    did.push("a closed skin made into a solid".into());
+                }
+            }
+        }
+        // which way a face looks can't be told before the skin is shut
+        if let Some((s, h, n)) = self.turn_faces(&shape)? {
+            hist = hist.then(&h);
+            shape = s;
+            turned += n;
+        }
+        say_more(&mut did, turned + fixed.report.faces_turned, "a face turned the right way out", "faces turned the right way out");
+        let lineage = self.lineage(&shape, &hist, &was, &[])?;
+        let body = self.intern_body(&shape)?;
+        let solid = !self.is_sheet(body) && rims.is_empty();
+        let left = self.check(body)?;
+        Ok((OpOut { body, lineage, warnings: vec![] }, Mended { did, left, openings: rims.closed.len() + rims.open.len(), solid }))
     }
 
     fn fill(&mut self, sides: &[FillSide], curves: &[(Frame3, Vec<PSeg>)], points: &[DVec3]) -> KResult<OpOut> {
@@ -2988,15 +3219,23 @@ impl KernelSession for OgeomSession {
 
     fn import_iges(&mut self, text: &str) -> KResult<Vec<(String, BodyH)>> {
         let imp = ogeom::io::read_iges(text, T).map_err(err)?;
-        let named: Vec<(String, Shape)> = imp.solids.iter().enumerate().map(|(i, s)| (format!("Solid {}", i + 1), s.clone())).collect();
+        let named: Vec<(String, Shape)> = imp
+            .solids
+            .iter()
+            .enumerate()
+            .map(|(i, s)| (format!("Solid {}", i + 1), s.clone()))
+            .chain(imp.sheets.iter().enumerate().map(|(i, s)| (format!("Surface {}", i + 1), s.clone())))
+            .collect();
         if named.is_empty() {
-            return Err(KernelError::Failed(format!(
-                "the IGES file contains no closed solids ({} open surface groups, {} wires)",
-                imp.sheets.len(),
-                imp.wires.len()
-            )));
+            return Err(KernelError::Failed(format!("the IGES file contains no solids or surfaces ({} wires)", imp.wires.len())));
         }
         self.absorb(imp.document.model(), named)
+    }
+}
+
+fn say_more(did: &mut Vec<String>, n: usize, one: &str, many: &str) {
+    if n > 0 {
+        did.push(if n == 1 { one.to_string() } else { format!("{n} {many}") });
     }
 }
 
@@ -3619,5 +3858,165 @@ mod tests {
         let v = vol(&k, th.body);
         assert!(v < v0 && v > 0.8 * v0, "{v} vs {v0}");
         assert!(k.check(th.body).unwrap().is_empty());
+    }
+}
+
+#[cfg(test)]
+mod repair_tests {
+    use super::*;
+
+    fn cube(k: &mut OgeomSession) -> String {
+        let b = boxed(k);
+        k.export_step(&[("cube".into(), b)]).unwrap()
+    }
+
+    fn boxed(k: &mut OgeomSession) -> BodyH {
+        k.primitive(&Primitive::Box { dx: 20.0, dy: 20.0, dz: 20.0 }, &Frame3::WORLD).unwrap().body
+    }
+
+    /// Reads a STEP text and mends everything in it.
+    fn mended(text: &str, close: bool) -> (OgeomSession, usize, OpOut, Mended) {
+        let mut k = OgeomSession::new();
+        let got: Vec<u32> = k.import_step(text).unwrap().iter().map(|g| g.1).collect();
+        let was = got.iter().map(|b| k.check(*b).unwrap().len()).sum();
+        let (o, m) = k.repair(&got, 0.01, close).unwrap();
+        (k, was, o, m)
+    }
+
+    #[test]
+    fn a_sound_body_is_left_as_it_is() {
+        let mut k = OgeomSession::new();
+        let text = cube(&mut k);
+        let (k, was, o, m) = mended(&text, true);
+        assert_eq!((was, &m), (0, &Mended { solid: true, ..Default::default() }));
+        assert!((k.mass(o.body).unwrap().volume - 8000.0).abs() < 1e-6);
+        // and every face still goes back to the one it was
+        assert!(o.lineage.faces.iter().all(|(_, p)| matches!(p[..], [Parent::Face(_)])), "{:?}", o.lineage);
+    }
+
+    #[test]
+    fn a_missing_face_is_made_only_when_asked() {
+        let mut k = OgeomSession::new();
+        let text = cube(&mut k).replace("(#48,#77,", "(#77,");
+        let (k, was, o, m) = mended(&text, false);
+        assert!(was > 0 && !m.solid && m.openings == 1 && k.is_sheet(o.body), "{m:?}");
+        let (k, _, o, m) = mended(&text, true);
+        assert!(m.solid && m.left.is_empty() && m.openings == 0, "{m:?}");
+        assert_eq!(m.did, ["a flat opening closed"]);
+        assert!((k.mass(o.body).unwrap().volume - 8000.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn faces_stated_the_wrong_way_round_are_turned() {
+        // each face of a box, then of a cylinder with its seam
+        for text in [cube(&mut OgeomSession::new()), {
+            let mut k = OgeomSession::new();
+            let b = k.primitive(&Primitive::Cylinder { r: 5.0, h: 10.0 }, &Frame3::WORLD).unwrap().body;
+            k.export_step(&[("cylinder".into(), b)]).unwrap()
+        }] {
+            let exact = if text.contains("CYLINDRICAL") { 250.0 * std::f64::consts::PI } else { 8000.0 };
+            for l in text.lines().filter(|l| l.contains("ADVANCED_FACE")) {
+                let other = if l.contains(".T.)") { l.replace(".T.)", ".F.)") } else { l.replace(".F.)", ".T.)") };
+                let (k, was, o, m) = mended(&text.replace(l, &other), true);
+                assert!(was > 0, "{l}");
+                assert_eq!(m, Mended { did: vec!["a face turned the right way out".into()], solid: true, ..Default::default() }, "{l}");
+                assert!((k.mass(o.body).unwrap().volume - exact).abs() < 1e-6, "{l}");
+            }
+        }
+    }
+
+    /// A face that looks the wrong way can't be told while the skin is open beside it.
+    #[test]
+    fn a_missing_face_and_a_turned_one_are_mended_together() {
+        let text = cube(&mut OgeomSession::new()).replace("(#48,#77,", "(#77,");
+        for n in ["#77", "#92", "#108", "#117", "#126"] {
+            let l = text.lines().find(|l| l.starts_with(&format!("{n}=ADVANCED_FACE"))).unwrap();
+            let (k, _, o, m) = mended(&text.replace(l, &l.replace(".T.)", ".F.)")), true);
+            assert!(m.solid && m.left.is_empty() && m.openings == 0, "{n} {m:?}");
+            assert_eq!(m.did, ["a flat opening closed", "a face turned the right way out"], "{n}");
+            assert!((k.mass(o.body).unwrap().volume - 8000.0).abs() < 1e-6, "{n}");
+        }
+    }
+
+    #[test]
+    fn surfaces_that_close_become_a_solid() {
+        let mut k = OgeomSession::new();
+        let text = cube(&mut k)
+            .replace("MANIFOLD_SOLID_BREP('',#127)", "SHELL_BASED_SURFACE_MODEL('',(#127))")
+            .replace("CLOSED_SHELL", "OPEN_SHELL")
+            .replace("ADVANCED_BREP_SHAPE_REPRESENTATION", "MANIFOLD_SURFACE_SHAPE_REPRESENTATION");
+        let (k, _, o, m) = mended(&text, false);
+        assert!(m.solid && m.left.is_empty() && !k.is_sheet(o.body), "{m:?}");
+        assert!((k.mass(o.body).unwrap().volume - 8000.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn loose_faces_are_sewn_within_the_gap_and_not_beyond() {
+        for (off, gap, solid) in [(0.005, 0.01, true), (0.05, 0.01, false), (0.05, 0.1, true)] {
+            let mut k = OgeomSession::new();
+            let b = boxed(&mut k);
+            let mut loose: Vec<u32> = k.unstitch(b).unwrap().iter().map(|o| o.body).collect();
+            loose[0] = k.transform(loose[0], &DMat4::from_translation(DVec3::new(off, 0.0, off))).unwrap().body;
+            let (o, m) = k.repair(&loose, gap, false).unwrap();
+            assert_eq!((m.solid, m.openings > 0, m.left.is_empty()), (solid, !solid, true), "{off} {gap} {m:?}");
+            if solid {
+                assert!((k.mass(o.body).unwrap().volume - (8000.0 - 400.0 * off)).abs() < 1e-6);
+            }
+            // what was given is as it was
+            assert!(loose.iter().all(|f| k.check(*f).unwrap().is_empty() && k.edges(*f).unwrap().len() == 4));
+        }
+    }
+
+    #[test]
+    fn openings_are_closed_by_the_face_that_was_there() {
+        let mut k = OgeomSession::new();
+        let b = boxed(&mut k);
+        let c = k.primitive(&Primitive::Cylinder { r: 5.0, h: 20.0 }, &Frame3::WORLD.translated(DVec3::new(10.0, 10.0, 0.0))).unwrap().body;
+        let bored = k.boolean(b, c, BoolOp::Subtract).unwrap().body;
+        let full = 8000.0 - 500.0 * std::f64::consts::PI;
+        for i in 0..7 {
+            let mut f: Vec<u32> = k.unstitch(bored).unwrap().iter().map(|o| o.body).collect();
+            let wall = k.face_info(f[i]).map(|x| x.kind == SurfaceKind::Cylinder).unwrap_or(false);
+            f.remove(i);
+            let (o, m) = k.repair(&f, 0.01, true).unwrap();
+            assert!(m.solid && m.left.is_empty(), "{i} {m:?}");
+            // the face with the hole comes back with its hole; without the bore's wall the
+            // two rims are closed and the bore is gone
+            let (v, n) = (k.mass(o.body).unwrap().volume, k.faces(o.body).unwrap().len());
+            if wall {
+                assert!((v - 8000.0).abs() < 1e-6, "{i} {v}");
+            } else {
+                assert!((v - full).abs() < 1e-6 && n == 7, "{i} {v} {n}");
+            }
+        }
+        // two loose discs are no openings: a lid would lie on the disc itself
+        let cyl = k.primitive(&Primitive::Cylinder { r: 5.0, h: 10.0 }, &Frame3::WORLD).unwrap().body;
+        let discs: Vec<u32> = k.unstitch(cyl).unwrap().iter().map(|o| o.body).filter(|b| k.edges(*b).unwrap().len() == 1).collect();
+        assert_eq!(discs.len(), 2);
+        let (_, m) = k.repair(&discs, 0.01, true).unwrap();
+        assert!(!m.solid && m.openings == 2 && m.left.is_empty() && m.did.is_empty(), "{m:?}");
+    }
+
+    #[test]
+    fn iges_surfaces_come_in_and_can_be_made_whole() {
+        let mut k = OgeomSession::new();
+        let b = boxed(&mut k);
+        // one side left out, so that the rest can't be taken for a solid
+        let sides: Vec<(String, u32)> = k.unstitch(b).unwrap().iter().skip(1).enumerate().map(|(i, o)| (format!("side {i}"), o.body)).collect();
+        let text = k.export_iges(&sides).unwrap();
+        let mut k = OgeomSession::new();
+        let got: Vec<u32> = k.import_iges(&text).unwrap().iter().map(|g| g.1).collect();
+        assert!(!got.is_empty() && got.iter().all(|b| k.is_sheet(*b)));
+        let (o, m) = k.repair(&got, 0.01, true).unwrap();
+        assert!(m.solid && m.left.is_empty(), "{m:?}");
+        assert!((k.mass(o.body).unwrap().volume - 8000.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn only_surfaces_are_taken_together() {
+        let mut k = OgeomSession::new();
+        let (a, b) = (boxed(&mut k), boxed(&mut k));
+        assert!(k.repair(&[a, b], 0.01, true).is_err());
+        assert!(k.repair(&[], 0.01, true).is_err());
     }
 }

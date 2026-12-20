@@ -21,7 +21,6 @@ Done:
 Open:
 
 * selection filters and window selection (FND-11)
-* B-rep healing exposed as a command (FND-03)
 * construction axes and points (CP-04)
 
 ## Phase 2 — Core CAD  🟡 in progress

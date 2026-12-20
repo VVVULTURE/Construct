@@ -222,6 +222,16 @@ pub struct OpOut {
     pub warnings: Vec<String>,
 }
 
+/// What mending a body did, and what is still wrong with it.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Mended {
+    pub did: Vec<String>,
+    pub left: Vec<String>,
+    /// Openings still in its skin, and whether it is a solid now.
+    pub openings: usize,
+    pub solid: bool,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum SurfaceKind {
     Plane,
@@ -595,6 +605,12 @@ pub trait KernelSession: Send {
     /// becomes a solid (the flag says which).
     fn stitch(&mut self, _bodies: &[BodyH], _gap: f64) -> KResult<(OpOut, bool)> {
         Err(KernelError::Unsupported("stitch".into()))
+    }
+    /// Mends what is wrong with a body, or with several surfaces taken as the skin of one:
+    /// faces are put right, sewn where their edges meet within `gap`, and with `close` flat
+    /// openings get a face. A closed skin becomes a solid. The bodies given are not changed.
+    fn repair(&mut self, _bodies: &[BodyH], _gap: f64, _close: bool) -> KResult<(OpOut, Mended)> {
+        Err(KernelError::Unsupported("repair".into()))
     }
     /// A surface filling a closed loop of edges, meeting each as asked and passing through
     /// the curves and points given.

@@ -52,6 +52,7 @@ Outside a sketch:
 | `E` | Extrude |
 | `F` | Fit the view |
 | `Delete` | Delete the features selected in the timeline |
+| `V` | Hide or show the selected bodies |
 | `1`, `2`, `3` | Select with a window, a freeform loop or a brush |
 | `Ctrl+A` | Select everything |
 | `Ctrl+Z`, `Ctrl+Y`, `Ctrl+S` | Undo, redo, save |
@@ -119,6 +120,9 @@ Face Pattern, Feature Mirror, Face Mirror.
 Scale, Combine (join, cut or intersect), Split Body, Split Face, Thicken, Press Pull, Offset, Offset Body, Replace
 Face, Delete Face, Move/Copy, Align, Lattice (fill a part with a light pattern under a solid skin; it
 becomes a mesh).
+
+**Mending a damaged import:** Repair turns faces that look the wrong way, sews gaps, covers missing flat
+faces and makes a closed skin a solid. It lists what it mended and what is left.
 
 **Reference geometry:** Offset Plane, Plane at Angle, Plane 3 Points, Midplane, Tangent Plane, Plane
 Along Path, Axis, Axis Through Cylinder, Axis Normal to Face.
