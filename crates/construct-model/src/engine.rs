@@ -65,6 +65,8 @@ struct State {
     sketches: BTreeMap<FeatureId, Arc<SolvedSketch>>,
     planes: BTreeMap<FeatureId, Frame3>,
     axes: BTreeMap<FeatureId, (DVec3, DVec3)>,
+    plane_copies: BTreeMap<(FeatureId, u32), Frame3>,
+    axis_copies: BTreeMap<(FeatureId, u32), (DVec3, DVec3)>,
     joints: BTreeMap<FeatureId, (DVec3, DVec3)>,
     /// How far each joint has turned and slid from its rest.
     moved: BTreeMap<FeatureId, [f64; 2]>,
@@ -163,6 +165,9 @@ pub struct Scene {
     pub sketches: BTreeMap<FeatureId, Arc<SolvedSketch>>,
     pub planes: BTreeMap<FeatureId, Frame3>,
     pub axes: BTreeMap<FeatureId, (DVec3, DVec3)>,
+    /// What patterns of construction geometry make: by the pattern and the copy's number.
+    pub plane_copies: BTreeMap<(FeatureId, u32), Frame3>,
+    pub axis_copies: BTreeMap<(FeatureId, u32), (DVec3, DVec3)>,
     /// Joint origins and axes, for display.
     pub joints: BTreeMap<FeatureId, (DVec3, DVec3)>,
     pub status: BTreeMap<FeatureId, FeatureStatus>,
@@ -448,6 +453,8 @@ impl Engine {
         scene.sketches = state.sketches.clone();
         scene.planes = state.planes.clone();
         scene.axes = state.axes.clone();
+        scene.plane_copies = state.plane_copies.clone();
+        scene.axis_copies = state.axis_copies.clone();
         scene.joints = state.joints.clone();
         self.build_bodies(doc, &state, &mut scene);
         self.last = state;
@@ -1012,6 +1019,7 @@ impl Engine {
                 .planes
                 .get(id)
                 .ok_or_else(|| format!("construction plane {id} is not available"))?,
+            PlaneRef::Copy(id, n) => *st.plane_copies.get(&(*id, *n)).ok_or_else(|| format!("the pattern {id} makes no plane number {n}"))?,
             PlaneRef::Face(fr) => {
                 let h = self.face(st, fr, status)?;
                 let info = self.kernel.face_info(h).map_err(ke)?;
@@ -1144,6 +1152,7 @@ impl Engine {
             AxisRef::Origin(OriginAxis::Y) => (DVec3::ZERO, DVec3::Y),
             AxisRef::Origin(OriginAxis::Z) => (DVec3::ZERO, DVec3::Z),
             AxisRef::Construction(id) => *st.axes.get(id).ok_or_else(|| format!("construction axis {id} is not available"))?,
+            AxisRef::Copy(id, n) => *st.axis_copies.get(&(*id, *n)).ok_or_else(|| format!("the pattern {id} makes no axis number {n}"))?,
             AxisRef::SketchLine { sketch, curve } => {
                 let s = st
                     .sketches
@@ -3024,6 +3033,24 @@ impl Engine {
                 let refl = DMat4::from_translation(fr.origin) * reflection(n) * DMat4::from_translation(-fr.origin);
                 let (before, after) = self.repeated(doc, fid, feature, body, faces.as_deref(), st, status)?;
                 self.repeat_change(fid, body, before, after, &[refl], &[], st, status)?;
+            }
+            FeatureKind::ConstructionPattern { of, kind, skip } => {
+                let mats = self.pattern_mats(kind, ev, st, status)?;
+                let (plane, axis) = (st.planes.get(of).copied(), st.axes.get(of).copied());
+                let middle = plane.map(|p| p.origin).or(axis.map(|a| a.0)).ok_or("choose a construction plane or axis to repeat")?;
+                status.copies = mats.iter().map(|m| m.transform_point3(middle)).collect();
+                for (k, m) in mats.iter().enumerate() {
+                    let n = k as u32 + 2;
+                    if skip.contains(&n) {
+                        continue;
+                    }
+                    if let Some(p) = plane {
+                        st.plane_copies.insert((fid, n), Frame3 { origin: m.transform_point3(p.origin), x: m.transform_vector3(p.x), y: m.transform_vector3(p.y) });
+                    }
+                    if let Some((o, d)) = axis {
+                        st.axis_copies.insert((fid, n), (m.transform_point3(o), m.transform_vector3(d).normalize()));
+                    }
+                }
             }
             FeatureKind::OccurrencePattern { bodies, kind, skip } => {
                 if bodies.is_empty() {

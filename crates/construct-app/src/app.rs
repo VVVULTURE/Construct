@@ -1093,7 +1093,8 @@ impl App {
         self.waiting = None;
         // a selected flat face: shapes are built on it, where it was clicked
         let flat = self.sel_faces().into_iter().find(|f| self.face_is_flat(f));
-        let on = flat.clone().map(PlaneRef::Face).unwrap_or(PlaneRef::Origin(OriginPlane::XY));
+        // or a selected construction plane
+        let on = flat.clone().map(PlaneRef::Face).or_else(|| self.sel_plane()).unwrap_or(PlaneRef::Origin(OriginPlane::XY));
         let on_op = if flat.is_some() { BodyOp::Join } else { BodyOp::NewBody };
         let on_at = flat.as_ref().map(clicked_place).unwrap_or_else(z3);
         let on_bodies: Vec<BodyId> = flat.iter().map(|f| f.body).collect();
@@ -1110,8 +1111,15 @@ impl App {
                     self.begin_sketch(PlaneRef::Face(f), fr);
                     return;
                 }
+                if let Some(p) = self.sel_plane()
+                    && let Some(fr) = self.frame_of(&p)
+                {
+                    self.sel.clear();
+                    self.begin_sketch(p, fr);
+                    return;
+                }
                 self.pick_sketch_plane = true;
-                self.info("Pick a plane: click a planar face, or choose an origin plane in the browser (left).");
+                self.info("Pick a plane: click a planar face or a construction plane, or choose one in the browser (left).");
             }
             "extrude" | "revolve" => {
                 // the selected faces or sketch; else a sketch nothing uses yet; else ask
@@ -1280,7 +1288,7 @@ impl App {
                     plane: PlaneRef::Origin(OriginPlane::YZ),
                     join: false,
                 },
-                Field::Bodies,
+                if self.sel_bodies().is_empty() { Field::Bodies } else { Field::PlaneFace },
             ),
             "pattern" => self.open_dialog(
                 FeatureKind::Pattern {
@@ -1318,6 +1326,23 @@ impl App {
                 ),
                 None => self.error("Pattern on Path needs a sketch with the path (lines, arcs or a spline)."),
             },
+            "planepattern" => {
+                // the selected one, else the last made
+                let sel = self.sel.iter().find_map(|s| if let Sel::Feature(f) = s { self.doc.feature(*f) } else { None }).filter(|f| is_construction(f));
+                match sel.or_else(|| self.doc.active().iter().rev().find(|f| is_construction(f))).map(|f| f.id) {
+                    Some(of) => {
+                        // planes one above the other, axes side by side
+                        let s = self.scene.as_ref();
+                        let n = s.and_then(|s| s.planes.get(&of).map(|f| f.z().abs()).or_else(|| s.axes.get(&of).map(|a| DVec3::ONE - a.1.abs()))).unwrap_or(DVec3::X);
+                        let way = if n.x >= n.y.max(n.z) - 1e-9 { OriginAxis::X } else if n.y >= n.z { OriginAxis::Y } else { OriginAxis::Z };
+                        self.open_dialog(
+                        FeatureKind::ConstructionPattern { of, kind: PatternKind::Linear { axis: AxisRef::Origin(way), count: "3".into(), spacing: "20 mm".into(), second: None, spread: Default::default() }, skip: vec![] },
+                        Field::None,
+                        )
+                    }
+                    None => self.error("Make a construction plane or axis first, to repeat it."),
+                }
+            }
             "plane" => self.open_dialog(
                 FeatureKind::ConstructionPlane {
                     base: on,
@@ -1589,7 +1614,7 @@ impl App {
                     .active()
                     .iter()
                     .rev()
-                    .find(|f| !matches!(f.kind, FeatureKind::Sketch { .. } | FeatureKind::ConstructionPlane { .. } | FeatureKind::ConstructionPlaneBy { .. } | FeatureKind::ConstructionAxis { .. }))
+                    .find(|f| !matches!(f.kind, FeatureKind::Sketch { .. } | FeatureKind::ConstructionPlane { .. } | FeatureKind::ConstructionPlaneBy { .. } | FeatureKind::ConstructionAxis { .. } | FeatureKind::ConstructionPattern { .. }))
                     .map(|f| f.id);
                 match (src, body) {
                     (Some(feature), Some(body)) => self.open_dialog(
@@ -1718,6 +1743,88 @@ impl App {
             },
             _ => {}
         }
+    }
+
+    /// The construction plane selected in the browser or the timeline.
+    fn sel_plane(&self) -> Option<PlaneRef> {
+        let s = self.scene.as_ref()?;
+        self.sel.iter().find_map(|x| if let Sel::Feature(f) = x { s.planes.contains_key(f).then_some(PlaneRef::Construction(*f)) } else { None })
+    }
+
+    /// Where a plane that is not a face lies.
+    fn frame_of(&self, p: &PlaneRef) -> Option<construct_geom::Frame3> {
+        let s = self.scene.as_ref()?;
+        let through = |x, y| construct_geom::Frame3 { origin: DVec3::ZERO, x, y };
+        match p {
+            PlaneRef::Origin(OriginPlane::XY) => Some(construct_geom::Frame3::WORLD),
+            PlaneRef::Origin(OriginPlane::XZ) => Some(through(DVec3::X, DVec3::Z)),
+            PlaneRef::Origin(OriginPlane::YZ) => Some(through(DVec3::Y, DVec3::Z)),
+            PlaneRef::Construction(id) => s.planes.get(id).copied(),
+            PlaneRef::Copy(id, n) => s.plane_copies.get(&(*id, *n)).copied(),
+            PlaneRef::Face(_) => None,
+        }
+    }
+
+    /// Is a plane being asked for: for a new sketch, or by the open dialog?
+    fn wants_plane(&self) -> bool {
+        self.pick_sketch_plane || self.dialog.as_ref().is_some_and(|d| d.field == Field::PlaneFace)
+    }
+
+    /// A plane was clicked in the browser or on the canvas: what asks for one takes it.
+    fn take_plane(&mut self, p: PlaneRef) -> bool {
+        if self.pick_sketch_plane {
+            let Some(fr) = self.frame_of(&p) else { return false };
+            self.begin_sketch(p, fr);
+            return true;
+        }
+        // a feature can only stand on what comes before it
+        let before = match &p {
+            PlaneRef::Construction(_) | PlaneRef::Copy(..) => CONSTRUCTION.with(|c| c.borrow().0.iter().any(|x| x.0 == p)),
+            _ => true,
+        };
+        let Some(d) = &mut self.dialog else { return false };
+        if !before {
+            self.error("That plane comes after this feature in the timeline.");
+            return true;
+        }
+        match &mut d.kind {
+            FeatureKind::Mirror { plane, .. }
+            | FeatureKind::FeatureMirror { plane, .. }
+            | FeatureKind::ConstructionPlane { base: plane, .. }
+            | FeatureKind::SurfacePrimitive { plane, .. }
+            | FeatureKind::Split { plane, tool: None, .. }
+            | FeatureKind::SplitFace { by: Some(FaceCutter::Plane(plane)), .. }
+            | FeatureKind::Trim { tool: TrimTool::Plane(plane), .. }
+            | FeatureKind::Text { plane, .. }
+            | FeatureKind::MeshEdit { op: MeshOp::PlaneCut { plane, .. }, .. }
+            | FeatureKind::Sketch { plane, .. }
+            | FeatureKind::Draft { plane, .. }
+            | FeatureKind::Primitive { plane, .. } => {
+                *plane = p;
+                self.want += 1;
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// The construction plane at a place on the canvas, unless something stands before it.
+    fn seen_plane(&self, px: DVec2, size: DVec2) -> Option<(PlaneRef, construct_geom::Frame3)> {
+        let s = self.scene.as_ref()?;
+        let (o, v) = self.cam.ray(px, size);
+        let e = f64::from(self.model_extent) / 2.0 * PLANE_SIZE;
+        let (p, fr, t) = shown_planes(s, &self.doc)
+            .filter_map(|(p, fr)| {
+                let t = (fr.origin - o).dot(fr.z()) / v.dot(fr.z());
+                let d = o + v * t - fr.origin;
+                (t.is_finite() && t > 0.0 && d.dot(fr.x).abs() <= e && d.dot(fr.y).abs() <= e).then_some((p, fr, t))
+            })
+            .min_by(|a, b| a.2.total_cmp(&b.2))?;
+        let first = match pick::pick_face(s, o, v) {
+            Some(Hit::Face { point, .. }) => (point - o).dot(v) / v.length_squared(),
+            _ => f64::INFINITY,
+        };
+        (t <= first).then_some((p, fr))
     }
 
     fn begin_sketch(&mut self, plane: PlaneRef, frame_guess: construct_geom::Frame3) {
@@ -2039,6 +2146,9 @@ impl App {
     fn dialog_pick(&mut self, hit: Option<Hit>, px: DVec2) {
         let Some(d) = &self.dialog else { return };
         let field = d.field;
+        if field != Field::None && hit.as_ref().and_then(|h| self.hit_to_sel(h)).is_some_and(|s| self.own_result(&s)) {
+            return self.info("That is what this feature makes: it cannot also be made from it.");
+        }
         if field == Field::Profiles && matches!(d.kind, FeatureKind::Extrude { .. } | FeatureKind::Revolve { .. }) {
             self.pick_profile(hit, px);
             return;
@@ -2047,11 +2157,19 @@ impl App {
         self.dialog_take(sel, px);
     }
 
+    /// Is it part of a body the open dialog's feature itself makes (its preview)?
+    fn own_result(&self, s: &Sel) -> bool {
+        let own = self.dialog.as_ref().map(|d| d.edit.unwrap_or(FeatureId(self.doc.next_feature)));
+        matches!(s, Sel::Face { body, .. } | Sel::Edge { body, .. } | Sel::Body(body) if Some(body.0) == own)
+    }
+
     /// A body clicked in the browser while a dialog is open: it goes to the dialog, as one
     /// clicked in the view does. Whether the dialog was asking for something.
     fn dialog_body(&mut self, b: BodyId) -> bool {
         let asking = self.dialog.as_ref().is_some_and(|d| !matches!(d.field, Field::None | Field::Profiles));
-        if asking {
+        if asking && self.own_result(&Sel::Body(b)) {
+            self.info("That is what this feature makes: it cannot also be made from it.");
+        } else if asking {
             self.dialog_take(Some(Sel::Body(b)), DVec2::ZERO);
         }
         asking
@@ -2353,6 +2471,7 @@ impl App {
             (
                 FeatureKind::Pattern { kind: PatternKind::Linear { second: Some(PatternRows { axis, .. }), .. }, .. }
                 | FeatureKind::OccurrencePattern { kind: PatternKind::Linear { second: Some(PatternRows { axis, .. }), .. }, .. }
+                | FeatureKind::ConstructionPattern { kind: PatternKind::Linear { second: Some(PatternRows { axis, .. }), .. }, .. }
                 | FeatureKind::FeaturePattern { kind: PatternKind::Linear { second: Some(PatternRows { axis, .. }), .. }, .. },
                 Field::AxisEdge2,
             ) => {
@@ -2367,6 +2486,10 @@ impl App {
                     ..
                 }
                 | FeatureKind::OccurrencePattern {
+                    kind: PatternKind::Linear { axis, .. } | PatternKind::Circular { axis, .. },
+                    ..
+                }
+                | FeatureKind::ConstructionPattern {
                     kind: PatternKind::Linear { axis, .. } | PatternKind::Circular { axis, .. },
                     ..
                 }
@@ -2777,7 +2900,9 @@ impl App {
                 && let Some(p) = resp.interact_pointer_pos()
             {
                 let hit = self.hover.clone();
-                if self.pick_sketch_plane {
+                let plane = if self.wants_plane() { self.seen_plane(local(p), size) } else { None };
+                if plane.is_some_and(|x| self.take_plane(x.0)) {
+                } else if self.pick_sketch_plane {
                     if let Some(Hit::Face { point, normal, .. }) = &hit
                         && let Some(Sel::Face { body, name, hint }) =
                             hit.as_ref().and_then(|h| self.hit_to_sel(h))
@@ -3022,11 +3147,22 @@ impl App {
                 Color32::from_rgb(255, 220, 120),
             );
         }
+        // the construction plane a click would take
+        if self.wants_plane()
+            && let Some(q) = ui.ctx().pointer_hover_pos().filter(|q| rect.contains(*q))
+            && let Some((_, fr)) = self.seen_plane(DVec2::new(f64::from(q.x - rect.min.x), f64::from(q.y - rect.min.y)), size)
+        {
+            let c = plane_corners(&fr, f64::from(self.model_extent) / 2.0);
+            let at: Vec<egui::Pos2> = c.iter().filter_map(|p| self.cam.project(*p, size)).map(|q| rect.min + egui::vec2(q.x as f32, q.y as f32)).collect();
+            if at.len() == 4 {
+                painter.add(egui::Shape::closed_line(at, egui::Stroke::new(2.5, Color32::from_rgb(255, 170, 60))));
+            }
+        }
         if self.pick_sketch_plane {
             painter.text(
                 rect.center_top() + egui::vec2(0.0, 18.0),
                 egui::Align2::CENTER_CENTER,
-                "Select a planar face, or an origin plane in the browser  (Esc cancels)",
+                "Select a planar face or a construction plane, or one in the browser  (Esc cancels)",
                 egui::FontId::proportional(15.0),
                 Color32::from_rgb(255, 220, 120),
             );
@@ -3339,7 +3475,7 @@ impl App {
     /// Patterns: a numbered badge on each copy; click one to leave it out or put it back.
     fn copy_badges(&mut self, ui: &mut egui::Ui, painter: &egui::Painter, rect: egui::Rect, size: DVec2) {
         let Some(d) = &self.dialog else { return };
-        let (FeatureKind::Pattern { skip, .. } | FeatureKind::OccurrencePattern { skip, .. } | FeatureKind::FeaturePattern { skip, .. }) = &d.kind else { return };
+        let (FeatureKind::Pattern { skip, .. } | FeatureKind::OccurrencePattern { skip, .. } | FeatureKind::ConstructionPattern { skip, .. } | FeatureKind::FeaturePattern { skip, .. }) = &d.kind else { return };
         let id = d.edit.unwrap_or(FeatureId(self.doc.next_feature));
         let Some(at) = self.scene.as_ref().and_then(|s| s.status.get(&id)).map(|s| s.copies.clone()) else { return };
         if at.len() > MAX_BADGES {
@@ -3376,7 +3512,7 @@ impl App {
         }
         if let Some(n) = clicked
             && let Some(dl) = &mut self.dialog
-            && let FeatureKind::Pattern { skip, .. } | FeatureKind::OccurrencePattern { skip, .. } | FeatureKind::FeaturePattern { skip, .. } = &mut dl.kind
+            && let FeatureKind::Pattern { skip, .. } | FeatureKind::OccurrencePattern { skip, .. } | FeatureKind::ConstructionPattern { skip, .. } | FeatureKind::FeaturePattern { skip, .. } = &mut dl.kind
         {
             match skip.iter().position(|k| *k == n) {
                 Some(i) => {
@@ -4124,20 +4260,14 @@ impl App {
             self.model_extent = (half * 2.0) as f32;
             self.ana_lines(&mut dd, half * 2.0);
             // construction axes
-            for (_, (o, d)) in s.axes.iter().filter(|(id, _)| !self.doc.hidden_sketches.contains(id)) {
+            for (_, (o, d)) in s.axes.iter().chain(s.axis_copies.iter().map(|(k, a)| (&k.0, a))).filter(|(id, _)| !self.doc.hidden_sketches.contains(id)) {
                 for p in [*o - *d * half * 1.5, *o + *d * half * 1.5] {
                     dd.lines.push(Vtx { pos: p.as_vec3().to_array(), nrm: [0.0; 3], fin: crate::gpu::NO_FINISH, col: [0.3, 0.8, 0.9] });
                 }
             }
             // construction planes
-            for (_, fr) in s.planes.iter().filter(|(id, _)| !self.doc.hidden_sketches.contains(id)) {
-                let e = half * 0.6;
-                let c = [
-                    fr.origin + (fr.x + fr.y) * e,
-                    fr.origin + (fr.x - fr.y) * e,
-                    fr.origin - (fr.x + fr.y) * e,
-                    fr.origin - (fr.x - fr.y) * e,
-                ];
+            for (_, fr) in shown_planes(s, &self.doc) {
+                let c = plane_corners(&fr, half);
                 for i in [0, 1, 2, 0, 2, 3] {
                     dd.glass.push(Vtx { pos: c[i].as_vec3().to_array(), nrm: [0.0; 3], fin: crate::gpu::NO_FINISH, col: [0.95, 0.65, 0.2] });
                 }
@@ -4291,22 +4421,44 @@ fn expr_field(
     .inner
 }
 
+/// How large a construction plane is drawn, of half the model's extent.
+const PLANE_SIZE: f64 = 0.6;
+
+/// The construction planes on show, with those patterns make.
+fn shown_planes<'a>(s: &'a Scene, doc: &'a Document) -> impl Iterator<Item = (PlaneRef, construct_geom::Frame3)> + use<'a> {
+    let own = s.planes.iter().map(|(id, f)| (*id, PlaneRef::Construction(*id), *f));
+    let copies = s.plane_copies.iter().map(|(k, f)| (k.0, PlaneRef::Copy(k.0, k.1), *f));
+    own.chain(copies).filter(|x| !doc.hidden_sketches.contains(&x.0)).map(|x| (x.1, x.2))
+}
+
+fn plane_corners(fr: &construct_geom::Frame3, half: f64) -> [DVec3; 4] {
+    let (x, y) = (fr.x * half * PLANE_SIZE, fr.y * half * PLANE_SIZE);
+    [fr.origin + x + y, fr.origin + x - y, fr.origin - x - y, fr.origin - x + y]
+}
+
+/// A construction plane or axis, which a pattern can repeat.
+fn is_construction(f: &construct_model::Feature) -> bool {
+    matches!(f.kind, FeatureKind::ConstructionPlane { .. } | FeatureKind::ConstructionPlaneBy { .. } | FeatureKind::ConstructionAxis { .. })
+}
+
 fn plane_label(p: &PlaneRef) -> String {
     match p {
         PlaneRef::Origin(o) => format!("{o:?} plane"),
         PlaneRef::Face(f) => format!("face {}", f.name),
         PlaneRef::Construction(id) => format!("plane {id}"),
+        PlaneRef::Copy(id, n) => format!("plane {n} of {id}"),
     }
 }
 
 thread_local! {
     /// The document's construction planes and axes, for the pickers (set each frame).
-    static CONSTRUCTION: std::cell::RefCell<(Vec<(FeatureId, String)>, Vec<(FeatureId, String)>)> = Default::default();
+    static CONSTRUCTION: std::cell::RefCell<(Vec<(PlaneRef, String)>, Vec<(AxisRef, String)>)> = Default::default();
 }
 
 fn axis_label(a: &AxisRef) -> String {
     match a {
         AxisRef::Construction(id) => format!("axis {id}"),
+        AxisRef::Copy(id, n) => format!("axis {n} of {id}"),
         AxisRef::Origin(o) => format!("{o:?} axis"),
         AxisRef::SketchLine { curve, .. } => format!("sketch line {curve}"),
         AxisRef::Edge(e) => format!("edge {}", e.name),
@@ -4322,8 +4474,14 @@ impl App {
         let (mut planes, mut axes) = (Vec::new(), Vec::new());
         for f in &self.doc.features[..upto] {
             match f.kind {
-                FeatureKind::ConstructionPlane { .. } | FeatureKind::ConstructionPlaneBy { .. } => planes.push((f.id, f.name.clone())),
-                FeatureKind::ConstructionAxis { .. } => axes.push((f.id, f.name.clone())),
+                FeatureKind::ConstructionPlane { .. } | FeatureKind::ConstructionPlaneBy { .. } => planes.push((PlaneRef::Construction(f.id), f.name.clone())),
+                FeatureKind::ConstructionAxis { .. } => axes.push((AxisRef::Construction(f.id), f.name.clone())),
+                FeatureKind::ConstructionPattern { .. } => {
+                    if let Some(s) = &self.scene {
+                        planes.extend(s.plane_copies.keys().filter(|k| k.0 == f.id).map(|k| (PlaneRef::Copy(k.0, k.1), format!("{} {}", f.name, k.1))));
+                        axes.extend(s.axis_copies.keys().filter(|k| k.0 == f.id).map(|k| (AxisRef::Copy(k.0, k.1), format!("{} {}", f.name, k.1))));
+                    }
+                }
                 _ => {}
             }
         }
@@ -4772,6 +4930,22 @@ impl App {
                         changed |= left_out_ui(ui, skip, made);
                         changed |= ui.checkbox(join, "Join to original").changed();
                     }
+                    FeatureKind::ConstructionPattern { of, kind: pk, skip } => {
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label("Repeat");
+                            for f in self.doc.features[..upto].iter().filter(|f| is_construction(f)) {
+                                let r = ui.selectable_label(*of == f.id, &f.name);
+                                split_marks.push((format!("repeat-{}", f.name), r.rect));
+                                if r.clicked() && *of != f.id {
+                                    *of = f.id;
+                                    changed = true;
+                                }
+                            }
+                        });
+                        changed |= pattern_kind_ui(ui, pk, &mut d.field, sc, &sketches, &mut split_marks);
+                        let made = sc.and_then(|s| s.status.get(&d.edit.unwrap_or(FeatureId(self.doc.next_feature)))).map_or(0, |s| s.copies.len());
+                        changed |= left_out_ui(ui, skip, made);
+                    }
                     FeatureKind::OccurrencePattern { bodies, kind: pk, skip } => {
                         let mut names: Vec<String> = Vec::new();
                         for b in bodies.iter() {
@@ -4917,8 +5091,8 @@ impl App {
                         lands.extend([OriginAxis::X, OriginAxis::Y, OriginAxis::Z].map(|a| (format!("{a:?}"), AlignOn::Axis { axis: AxisRef::Origin(a) })));
                         CONSTRUCTION.with(|c| {
                             let c = c.borrow();
-                            lands.extend(c.0.iter().map(|(id, n)| (n.clone(), AlignOn::Plane { plane: PlaneRef::Construction(*id) })));
-                            lands.extend(c.1.iter().map(|(id, n)| (n.clone(), AlignOn::Axis { axis: AxisRef::Construction(*id) })));
+                            lands.extend(c.0.iter().map(|(p, n)| (n.clone(), AlignOn::Plane { plane: p.clone() })));
+                            lands.extend(c.1.iter().map(|(a, n)| (n.clone(), AlignOn::Axis { axis: a.clone() })));
                         });
                         ui.horizontal_wrapped(|ui| {
                             ui.label("   or onto");
@@ -6303,38 +6477,8 @@ impl App {
                         small_icon(ui, "plane");
                         ui.selectable_label(false, l)
                     }).inner;
-                    if r.clicked() && self.pick_sketch_plane {
-                        let fr = match p {
-                            OriginPlane::XY => construct_geom::Frame3::WORLD,
-                            OriginPlane::XZ => construct_geom::Frame3 {
-                                origin: DVec3::ZERO,
-                                x: DVec3::X,
-                                y: DVec3::Z,
-                            },
-                            OriginPlane::YZ => construct_geom::Frame3 {
-                                origin: DVec3::ZERO,
-                                x: DVec3::Y,
-                                y: DVec3::Z,
-                            },
-                        };
-                        self.begin_sketch(PlaneRef::Origin(p), fr);
-                    } else if r.clicked()
-                        && let Some(d) = &mut self.dialog
-                    {
-                        match &mut d.kind {
-                            FeatureKind::Mirror { plane, .. }
-                            | FeatureKind::FeatureMirror { plane, .. }
-                            | FeatureKind::ConstructionPlane { base: plane, .. }
-                            | FeatureKind::SurfacePrimitive { plane, .. }
-                            | FeatureKind::Split { plane, tool: None, .. }
-                            | FeatureKind::SplitFace { by: Some(FaceCutter::Plane(plane)), .. }
-                            | FeatureKind::Draft { plane, .. }
-                            | FeatureKind::Primitive { plane, .. } => {
-                                *plane = PlaneRef::Origin(p);
-                                self.want += 1;
-                            }
-                            _ => {}
-                        }
+                    if r.clicked() {
+                        self.take_plane(PlaneRef::Origin(p));
                     }
                 }
             });
@@ -6347,6 +6491,7 @@ impl App {
             let con = folder(|k| match k {
                 FeatureKind::ConstructionPlane { .. } | FeatureKind::ConstructionPlaneBy { .. } => Some("plane"),
                 FeatureKind::ConstructionAxis { .. } => Some("axis"),
+                FeatureKind::ConstructionPattern { .. } => Some("planepattern"),
                 _ => None,
             });
             for (title, items) in [("Sketches", sk), ("Construction", con)] {
@@ -6366,12 +6511,25 @@ impl App {
                             }
                             let on = self.sel.contains(&Sel::Feature(id));
                             let r = ui.selectable_label(on, &name).on_hover_text("click to highlight · double-click to edit");
-                            if r.double_clicked() {
+                            self.handle_rects.insert(format!("browser-{name}"), r.rect);
+                            if r.clicked() && s.planes.contains_key(&id) && (self.pick_sketch_plane || self.dialog.is_some()) {
+                                self.take_plane(PlaneRef::Construction(id));
+                            } else if r.double_clicked() {
                                 self.edit_feature(id);
                             } else if r.clicked() {
                                 self.sel = vec![Sel::Feature(id)];
                             }
                         });
+                        // the planes a pattern makes, while one is asked for
+                        if self.wants_plane() {
+                            for n in s.plane_copies.keys().filter(|k| k.0 == id).map(|k| k.1) {
+                                let r = ui.indent(("copy", id, n), |ui| ui.selectable_label(false, format!("{name} {n}"))).inner;
+                                self.handle_rects.insert(format!("browser-{name} {n}"), r.rect);
+                                if r.clicked() {
+                                    self.take_plane(PlaneRef::Copy(id, n));
+                                }
+                            }
+                        }
                     }
                 });
             }
@@ -9376,11 +9534,10 @@ fn planes_ui(ui: &mut egui::Ui, planes: &mut Vec<PlaneRef>, field: &mut Field) -
             }
         }
         CONSTRUCTION.with(|c| {
-            for (id, name) in &c.borrow().0 {
-                let pr = PlaneRef::Construction(*id);
-                let on = have.contains(&pr);
+            for (pr, name) in &c.borrow().0 {
+                let on = have.contains(pr);
                 if ui.selectable_label(on, name).clicked() {
-                    flip(pr, on);
+                    flip(pr.clone(), on);
                 }
             }
         });
@@ -9408,9 +9565,9 @@ fn plane_ui(ui: &mut egui::Ui, plane: &mut PlaneRef, field: &mut Field) -> bool 
             }
         }
         CONSTRUCTION.with(|c| {
-            for (id, name) in &c.borrow().0 {
-                if ui.selectable_label(*plane == PlaneRef::Construction(*id), name).clicked() {
-                    *plane = PlaneRef::Construction(*id);
+            for (pr, name) in &c.borrow().0 {
+                if ui.selectable_label(plane == pr, name).clicked() {
+                    *plane = pr.clone();
                 }
             }
         });
@@ -9441,9 +9598,9 @@ fn axis_ui(ui: &mut egui::Ui, axis: &mut AxisRef, field: &mut Field, edge: Field
             }
         }
         CONSTRUCTION.with(|c| {
-            for (id, name) in &c.borrow().1 {
-                if ui.selectable_label(*axis == AxisRef::Construction(*id), name).clicked() {
-                    *axis = AxisRef::Construction(*id);
+            for (ar, name) in &c.borrow().1 {
+                if ui.selectable_label(axis == ar, name).clicked() {
+                    *axis = ar.clone();
                 }
             }
         });
@@ -9823,6 +9980,7 @@ impl App {
                     println!("view: from {:.3} units {} scale {}", self.cam.eye_dir(), self.doc.units.symbol(), ctx.zoom_factor());
                     println!("faces: {:?}", self.doc.face_looks.iter().map(|(b, f)| (b.to_string(), f.iter().map(|(n, l)| (n, l.rgb.map(|v| (v * 255.0).round() as u8), l.surface.metal)).collect::<Vec<_>>())).collect::<Vec<_>>());
                     println!("parts: {:?}", self.doc.extra_parts);
+                    println!("planes: {:?} sketches on {:?} drawing one {}", self.scene.iter().flat_map(|s| shown_planes(s, &self.doc)).map(|(p, f)| (plane_label(&p), f.origin.to_array())).collect::<Vec<_>>(), self.doc.features.iter().filter_map(|f| if let FeatureKind::Sketch { plane, .. } = &f.kind { Some(plane_label(plane)) } else { None }).collect::<Vec<_>>(), self.sketch.is_some());
                     println!("materials: {:?} {:?} known {:?}", self.doc.materials.iter().map(|m| (&m.name, m.density, m.expansion, &m.like)).collect::<Vec<_>>(), self.doc.body_materials, self.ui_cfg.materials.iter().map(|m| &m.name).collect::<Vec<_>>());
                     println!("components: {:?}", self.doc.components.iter().map(|c| format!("{} in [{}] {:?} {} {:?}", c.name, c.parent, c.bodies.iter().map(|b| b.to_string()).collect::<Vec<_>>(), c.part_number, c.properties.iter().map(|p| (&p.name, &p.value, p.listed)).collect::<Vec<_>>())).collect::<Vec<_>>());
                     println!("shown: {:?} selected {}", self.scene.iter().flat_map(|s| &s.bodies).filter(|b| b.visible).map(|b| b.id.to_string()).collect::<Vec<_>>(), self.sel.len());
@@ -10376,6 +10534,7 @@ fn feature_icon(k: &FeatureKind) -> &'static str {
         FeatureKind::Align { .. } => "align",
         FeatureKind::ConstructionPlane { .. } | FeatureKind::ConstructionPlaneBy { .. } => "plane",
         FeatureKind::ConstructionAxis { .. } => "axis",
+        FeatureKind::ConstructionPattern { .. } => "planepattern",
         FeatureKind::Primitive { kind, .. } | FeatureKind::SurfacePrimitive { kind, .. } => match kind {
             P::Box { .. } => "box",
             P::Cylinder { .. } => "cylinder",

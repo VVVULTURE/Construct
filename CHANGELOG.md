@@ -13,6 +13,9 @@ Every push to `main` publishes a GitHub Release, versioned `<crate version>.<bui
 * Loft (ruled or smooth), Sweep along a chain of sketch lines and arcs, Coil, and modelled metric Thread.
 * Each of these has a toolbar button and an edit dialog, and tests that check exact volumes.
 
+* CONSTRUCT > Pattern Plane or Axis: a construction plane or axis repeated in rows, round an axis or along a path. Sketches, splits, mirrors and everything else that takes a plane or axis can use any of the copies.
+* Construction planes can be clicked on the canvas and in the browser when a sketch or a dialog asks for a plane, and a plane selected first is used by the next tool.
+* Fixed: clicking a feature's own preview put it among what the feature is made from, and the feature could then not be made.
 * Offset sections in drawings: DRAWING VIEWS > Offset Section, a cutting line that steps aside to go through holes that are not in line.
 * ASSEMBLE > Parts List: every part with its quantity and mass, and rows of your own for what is not modelled, such as screws and glue. They are in the CSV and on drawings too.
 * Components have properties of their own (vendor, finish, anything) for the parts list, beside the part number.

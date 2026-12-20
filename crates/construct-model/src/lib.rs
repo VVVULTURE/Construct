@@ -125,6 +125,8 @@ pub enum PlaneRef {
     Face(FaceRef),
     /// A construction plane feature.
     Construction(FeatureId),
+    /// A copy a pattern of a construction plane makes, by its number (the original is 1).
+    Copy(FeatureId, u32),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -146,6 +148,8 @@ pub enum AxisRef {
     Edge(EdgeRef),
     /// A construction axis feature.
     Construction(FeatureId),
+    /// A copy a pattern of a construction axis makes, by its number (the original is 1).
+    Copy(FeatureId, u32),
 }
 
 /// Geometry an assembly constraint refers to.
@@ -990,6 +994,14 @@ pub enum FeatureKind {
     ConstructionAxis {
         def: AxisDef,
     },
+    /// Copies of a construction plane or axis. A copy keeps its number whatever else is left
+    /// out (`skip`) or added after it.
+    ConstructionPattern {
+        of: FeatureId,
+        kind: PatternKind,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        skip: Vec<u32>,
+    },
     /// The sides of a primitive as a surface body: a box, cylinder or cone has no ends.
     SurfacePrimitive {
         kind: PrimitiveKind,
@@ -1711,6 +1723,7 @@ impl FeatureKind {
             FeatureKind::Sketch { .. } => "Sketch",
             FeatureKind::ConstructionPlane { .. } | FeatureKind::ConstructionPlaneBy { .. } => "Plane",
             FeatureKind::ConstructionAxis { .. } => "Axis",
+            FeatureKind::ConstructionPattern { .. } => "Construction Pattern",
             FeatureKind::Primitive { kind, .. } | FeatureKind::SurfacePrimitive { kind, .. } => match kind {
                 PrimitiveKind::Box { .. } => "Box",
                 PrimitiveKind::Cylinder { .. } => "Cylinder",
@@ -1958,7 +1971,7 @@ impl FeatureKind {
             FeatureKind::MeshEdit { op: MeshOp::Reduce { cell }, .. } => v.push(cell),
             FeatureKind::MeshEdit { op: MeshOp::FaceGroups { angle }, .. } => v.push(angle),
             FeatureKind::MeshEdit { op: MeshOp::PlaneCut { offset, .. }, .. } => v.push(offset),
-            FeatureKind::Pattern { kind, .. } | FeatureKind::OccurrencePattern { kind, .. } | FeatureKind::FeaturePattern { kind, .. } => match kind {
+            FeatureKind::Pattern { kind, .. } | FeatureKind::OccurrencePattern { kind, .. } | FeatureKind::ConstructionPattern { kind, .. } | FeatureKind::FeaturePattern { kind, .. } => match kind {
                 PatternKind::Linear { count, spacing, second, .. } => {
                     v.extend([count.as_str(), spacing]);
                     v.extend(second.iter().flat_map(|s| [s.count.as_str(), &s.spacing]));
@@ -1996,7 +2009,7 @@ impl FeatureKind {
             PlaneRef::Face(f) => {
                 d.insert(f.body.0);
             }
-            PlaneRef::Construction(id) => {
+            PlaneRef::Construction(id) | PlaneRef::Copy(id, _) => {
                 d.insert(*id);
             }
         };
@@ -2008,7 +2021,7 @@ impl FeatureKind {
             AxisRef::Edge(e) => {
                 d.insert(e.body.0);
             }
-            AxisRef::Construction(id) => {
+            AxisRef::Construction(id) | AxisRef::Copy(id, _) => {
                 d.insert(*id);
             }
         };
@@ -2140,6 +2153,21 @@ impl FeatureKind {
                     PatternKind::Linear { axis: a, .. } | PatternKind::Circular { axis: a, .. } => {
                         axis(a, &mut d)
                     }
+                    PatternKind::Path { path, .. } => {
+                        d.insert(path.sketch);
+                    }
+                }
+            }
+            FeatureKind::ConstructionPattern { of, kind, .. } => {
+                d.insert(*of);
+                match kind {
+                    PatternKind::Linear { axis: a, second, .. } => {
+                        axis(a, &mut d);
+                        if let Some(s) = second {
+                            axis(&s.axis, &mut d);
+                        }
+                    }
+                    PatternKind::Circular { axis: a, .. } => axis(a, &mut d),
                     PatternKind::Path { path, .. } => {
                         d.insert(path.sketch);
                     }

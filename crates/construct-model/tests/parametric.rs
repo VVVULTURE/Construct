@@ -1119,6 +1119,79 @@ fn construction_axes_and_planes() {
     assert!((fr.origin.y - 30.0).abs() < 1e-12 && fr.z().normalize().y.abs() > 1.0 - 1e-9, "{fr:?}");
 }
 
+/// Copies of a construction plane or axis: where they are, what stands on them, and that a copy
+/// keeps its number.
+#[test]
+fn construction_planes_and_axes_repeat() {
+    let mut doc = Document::new("planes");
+    let mut h = History::new();
+    let p = add(&mut doc, &mut h, FeatureKind::ConstructionPlane { base: PlaneRef::Origin(OriginPlane::XY), offset: "5".into() });
+    let line = |count: &str, spacing: &str| PatternKind::Linear { axis: AxisRef::Origin(OriginAxis::Z), count: count.into(), spacing: spacing.into(), second: None, spread: Default::default() };
+    let rows = add(&mut doc, &mut h, FeatureKind::ConstructionPattern { of: p, kind: line("4", "20"), skip: vec![3] });
+    // an upright axis at x = 30, four round the origin
+    let z = |x: &str, z: &str| [x.to_string(), "0".to_string(), z.to_string()];
+    let a = add(&mut doc, &mut h, FeatureKind::ConstructionAxis { def: AxisDef::TwoPoints(z("30", "0"), z("30", "1")) });
+    let ring = add(&mut doc, &mut h, FeatureKind::ConstructionPattern { of: a, kind: PatternKind::Circular { axis: AxisRef::Origin(OriginAxis::Z), count: "4".into(), angle: "360 deg".into(), both: false }, skip: vec![] });
+    // a rod on the fourth plane, at 65, and its copy about the second axis, at (0, 30)
+    let mut s = Sketch2d::default();
+    s.add_rectangle([2.0, 29.0], [5.0, 31.0]);
+    let sk = sketch_on(&mut doc, &mut h, PlaneRef::Copy(rows, 4), s);
+    let rod = add(&mut doc, &mut h, FeatureKind::Extrude { sketch: sk, profiles: vec![], extent: Extent::Distance("10".into()), op: BodyOp::NewBody, targets: vec![], taper: String::new(), faces: vec![], wall: None });
+    let set = add(&mut doc, &mut h, FeatureKind::Pattern { bodies: vec![BodyId(rod, 0)], kind: PatternKind::Circular { axis: AxisRef::Copy(ring, 2), count: "2".into(), angle: "180 deg".into(), both: false }, join: false, skip: vec![] });
+    let mut e = engine();
+    let sc = e.recompute(&doc);
+    assert_eq!(sc.errors(), 0, "{:?}", sc.status);
+    let levels: Vec<(u32, f64)> = sc.plane_copies.iter().filter(|(k, _)| k.0 == rows).map(|(k, f)| (k.1, f.origin.z)).collect();
+    assert_eq!(levels, [(2, 25.0), (4, 65.0)]);
+    let at: Vec<glam::DVec3> = (2..5).map(|n| sc.axis_copies[&(ring, n)].0).collect();
+    for (got, want) in at.iter().zip([glam::DVec3::new(0.0, 30.0, 0.0), glam::DVec3::new(-30.0, 0.0, 0.0), glam::DVec3::new(0.0, -30.0, 0.0)]) {
+        assert!(got.distance(want) < 1e-9, "{at:?}");
+    }
+    // 3 x 2 x 10 from z 65, and its copy on the other side of the axis
+    let m = solid(&sc, BodyId(rod, 0));
+    assert!((m.volume - 60.0).abs() < 1e-9 && m.centroid.distance(glam::DVec3::new(3.5, 30.0, 70.0)) < 1e-9, "{m:?}");
+    let other = sc.bodies.iter().find(|b| b.id.0 == set).expect("no copy").id;
+    let turned = solid(&sc, other);
+    assert!(turned.centroid.distance(glam::DVec3::new(-3.5, 30.0, 70.0)) < 1e-6, "{turned:?}");
+    // closer together: what stands on the fourth goes along; fewer of them: it says what is gone
+    let mut again = |kind, skip| {
+        h.apply(&mut doc, &Command::EditFeature { id: rows, kind: FeatureKind::ConstructionPattern { of: p, kind, skip } }).unwrap();
+        e.recompute(&doc)
+    };
+    let sc = again(line("5", "10"), vec![]);
+    assert_eq!(sc.errors(), 0, "{:?}", sc.status);
+    assert!((solid(&sc, BodyId(rod, 0)).centroid.z - 40.0).abs() < 1e-9);
+    for sc in [again(line("3", "10"), vec![]), again(line("5", "10"), vec![4])] {
+        assert!(format!("{:?}", sc.status[&sk]).contains("makes no plane number 4"), "{:?}", sc.status[&sk]);
+    }
+    // only planes and axes; and the plane stays while the pattern needs it
+    let wrong = add(&mut doc, &mut h, FeatureKind::ConstructionPattern { of: sk, kind: line("3", "10"), skip: vec![] });
+    assert!(format!("{:?}", e.recompute(&doc).status[&wrong]).contains("choose a construction plane"));
+    assert!(h.apply(&mut doc, &Command::DeleteFeatures { ids: vec![p], cascade: false }).is_err());
+    let back: Document = serde_json::from_str(&serde_json::to_string(&doc).unwrap()).unwrap();
+    assert_eq!(back, doc);
+}
+
+/// A plane square to a ring at its start, carried round the ring, turning with it.
+#[test]
+fn construction_planes_along_a_path() {
+    let mut doc = Document::new("planes round a ring");
+    let mut h = History::new();
+    let s3 = |a: f64, b: f64, c: f64| [a.to_string(), b.to_string(), c.to_string()];
+    let p = add(&mut doc, &mut h, FeatureKind::ConstructionPlaneBy { def: PlaneDef::ThreePoints(s3(50.0, 0.0, 0.0), s3(51.0, 0.0, 0.0), s3(50.0, 0.0, 1.0)) });
+    let mut ring = Sketch2d::default();
+    ring.add_circle([0.0, 0.0], 50.0);
+    let ring = sketch_on(&mut doc, &mut h, PlaneRef::Origin(OriginPlane::XY), ring);
+    let kind = PatternKind::Path { path: PathRef { sketch: ring, curves: vec![] }, count: "4".into(), distance: String::new(), orient: true, run: Default::default() };
+    let set = add(&mut doc, &mut h, FeatureKind::ConstructionPattern { of: p, kind, skip: vec![] });
+    let sc = engine().recompute(&doc);
+    assert_eq!(sc.errors(), 0, "{:?}", sc.status);
+    for (n, at, across) in [(2, glam::DVec3::Y, glam::DVec3::X), (3, -glam::DVec3::X, glam::DVec3::Y), (4, -glam::DVec3::Y, glam::DVec3::X)] {
+        let f = sc.plane_copies[&(set, n)];
+        assert!(f.origin.distance(at * 50.0) < 1e-6 && f.z().normalize().dot(across).abs() > 1.0 - 1e-9, "{n}: {f:?}");
+    }
+}
+
 #[test]
 fn thicken_offset_body_and_text() {
     let mut doc = Document::new("thicken");

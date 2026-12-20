@@ -389,6 +389,11 @@ pub fn paint(p: &Painter, r: Rect, key: &str) {
                 s.circle(0.62, 0.34, 0.05, Some(ORANGE), ORANGE);
             }
         }
+        "planepattern" => {
+            for (i, x) in [0.02f32, 0.30, 0.58].into_iter().enumerate() {
+                s.closed(&[(x, 0.34), (x + 0.36, 0.12), (x + 0.36, 0.66), (x, 0.88)], if i == 0 { ORANGE } else { BLUE });
+            }
+        }
         "plane" | "plane_angle" | "plane_3pt" | "midplane" | "plane_tangent" | "plane_path" => {
             let fill = Color32::from_rgba_unmultiplied(230, 170, 60, 70);
             match key {
