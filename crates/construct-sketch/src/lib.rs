@@ -341,7 +341,7 @@ impl Sketch2d {
         (id, ids)
     }
 
-    /// Adds a control-point spline through new points. Returns the curve id and the point ids.
+    /// Adds a control-point spline of new points. Returns the curve id and the point ids.
     pub fn add_cp_spline(&mut self, pts: &[[f64; 2]], closed: bool, degree: usize) -> (Id, Vec<Id>) {
         let ids: Vec<Id> = pts.iter().map(|p| self.add_point(p[0], p[1])).collect();
         let id = self.alloc();
@@ -535,6 +535,14 @@ impl Sketch2d {
                         "conic {} has rho {rho}, which is not between 0 and 1",
                         c.id
                     )));
+                }
+                Geom::Conic { a, b, apex, .. } => {
+                    if let (Some(p), Some(q), Some(r)) = (self.pos(*a), self.pos(*b), self.pos(*apex))
+                        && ((q[0] - p[0]) * (r[1] - p[1]) - (q[1] - p[1]) * (r[0] - p[0])).abs() < 1e-12
+                    {
+                        return Err(SketchError::Invalid(format!("conic {} has its three points in a line", c.id)));
+                    }
+                    curve_points(&c.geom)
                 }
                 g => curve_points(g),
             };

@@ -322,11 +322,10 @@ fn fit_closed(q: &[[f64; 2]]) -> Result<Nurbs2, String> {
     Ok(out)
 }
 
-/// The largest degree a control-point spline of this many points can have and still be
-/// worth drawing: `ctrl.len() - 1`, capped at 5.
+/// The largest degree of a control-point spline.
 pub const CP_MAX_DEGREE: usize = 5;
 
-/// A control-point (B-spline) curve through `ctrl`, pulled towards but not through its
+/// A control-point (B-spline) curve of `ctrl`, pulled towards but not through its
 /// control points, except at the ends of an open curve and at the seam of a closed one.
 ///
 /// An open curve is clamped: it starts at `ctrl[0]` and ends at the last point, with the end
@@ -449,9 +448,8 @@ fn cp_closed(ctrl: &[[f64; 2]], degree: usize) -> Result<Nurbs2, String> {
 /// A conic arc from `a` to `b` whose end tangents meet at `apex`, with shape factor `rho`.
 ///
 /// This is exactly one rational quadratic B-spline with control points `a, apex, b` and middle
-/// weight `rho / (1 - rho)`. `rho` decides the kind: below 1/√2 an ellipse arc, at 1/√2 a
-/// parabola, above it (and below 1) a hyperbola arc. `rho = 1/2` is the parabola case that CAD
-/// programs usually mean by "a conic with rho 0.5".
+/// weight `rho / (1 - rho)`. `rho` decides the kind: below 1/2 part of an ellipse, at 1/2 of a
+/// parabola, above it of a hyperbola.
 pub fn conic(a: [f64; 2], apex: [f64; 2], b: [f64; 2], rho: f64) -> Result<Nurbs2, String> {
     if !rho.is_finite() || !(rho > 0.0 && rho < 1.0) {
         return Err(format!("a conic's rho must be between 0 and 1, it is {rho}"));
@@ -668,6 +666,39 @@ mod tests {
         assert!((area - 610.0 / 9.0).abs() < 1e-6, "{area} vs {}", 610.0 / 9.0);
     }
 
+    /// Where a closed curve starts does not matter: the same area whichever point comes first,
+    /// for every degree; degree 1 is the polygon itself.
+    #[test]
+    fn a_closed_cp_spline_is_the_same_from_any_point() {
+        let pts = [[0.0, 0.0], [12.0, -3.0], [20.0, 6.0], [11.0, 15.0], [4.0, 9.0], [-5.0, 8.0], [-7.0, 2.0]];
+        let polygon = (0..7).map(|i| pts[i][0] * pts[(i + 1) % 7][1] - pts[(i + 1) % 7][0] * pts[i][1]).sum::<f64>() / 2.0;
+        let mut last = f64::INFINITY;
+        for degree in 1..=5 {
+            let areas: Vec<f64> = (0..7)
+                .map(|k| {
+                    let turned: Vec<[f64; 2]> = (0..7).map(|i| pts[(i + k) % 7]).collect();
+                    let c = cp_spline(&turned, true, degree).unwrap();
+                    assert_eq!(c.knots.len(), c.ctrl.len() + degree + 1);
+                    let (a, b) = c.domain();
+                    assert!(d2(c.eval(a), c.eval(b)) < 1e-12);
+                    let (e, f) = (c.eval(a + 1e-6), c.eval(b - 1e-6));
+                    let way = |p: [f64; 2], q: [f64; 2]| [(q[0] - p[0]) / 1e-6, (q[1] - p[1]) / 1e-6];
+                    if degree > 1 {
+                        assert!(d2(way(c.eval(a), e), way(f, c.eval(b))) < 1e-3, "degree {degree} from {k}");
+                    }
+                    sampled_area(&c, 4000)
+                })
+                .collect();
+            assert!(areas.iter().all(|a| (a - areas[0]).abs() < 1e-5), "{areas:?}");
+            if degree == 1 {
+                assert!((areas[0] - polygon).abs() < 1e-9);
+            }
+            // the higher the degree the further it draws in
+            assert!(areas[0] < last, "{degree}: {} {last}", areas[0]);
+            last = areas[0];
+        }
+    }
+
     #[test]
     fn cp_spline_refuses_bad_degrees_and_points() {
         let pts = [[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0]];
@@ -751,7 +782,3 @@ mod tests {
         assert!(conic([0.0, 0.0], [f64::NAN, 0.0], [1.0, 0.0], 0.5).is_err());
     }
 }
-
-
-
-

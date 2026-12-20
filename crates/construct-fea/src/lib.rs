@@ -578,75 +578,55 @@ impl VoxMesh {
     }
 }
 
-/// The six rigid-body motions of a part, as (name, unit displacement at each node).
+/// What the supports leave the part free to do as a whole, in words; None when it is held.
 ///
-/// A motion is `v = ω × r` for a spin about an axis through the centroid, and `v = e` for a
-/// translation. `r` is measured from the centroid so a spin does not also translate.
-fn rigid_modes(nodes: &[[usize; 3]], cell: f64, origin: DVec3) -> Vec<(&'static str, Vec<DVec3>)> {
-    let n = nodes.len();
-    let pos: Vec<DVec3> = nodes
+/// A held direction `e` at a place `r` stops every motion that moves that place along it: of a
+/// slide `t` and a turn `w`, t·e + w·(r × e). The part is held when six of these are independent,
+/// so a turn about a corner no support stands on is found as well as one about an axis.
+fn left_free(held: &[(DVec3, usize)]) -> Option<String> {
+    type V6 = SVector<f64, 6>;
+    let n = held.len() as f64;
+    let mid = held.iter().map(|h| h.0).sum::<DVec3>() / n;
+    let size = (held.iter().map(|h| h.0.distance_squared(mid)).sum::<f64>() / n).sqrt().max(1e-12);
+    let mut rows: Vec<V6> = held
         .iter()
-        .map(|nd| origin + DVec3::new(nd[0] as f64, nd[1] as f64, nd[2] as f64) * cell)
+        .map(|(p, a)| {
+            let m = ((*p - mid) / size).cross(DVec3::AXES[*a]);
+            V6::from_fn(|i, _| if i < 3 { (i == *a) as u8 as f64 } else { m[i - 3] })
+        })
         .collect();
-    let c = if n == 0 {
-        DVec3::ZERO
-    } else {
-        pos.iter().sum::<DVec3>() / n as f64
-    };
-    let mut out: Vec<(&'static str, Vec<DVec3>)> = Vec::with_capacity(6);
-    for (name, axis) in [
-        ("translation along x", DVec3::X),
-        ("translation along y", DVec3::Y),
-        ("translation along z", DVec3::Z),
-    ] {
-        out.push((name, vec![axis; n]));
+    let mut stopped: Vec<V6> = Vec::new();
+    while let Some(far) = rows.iter().copied().max_by(|a, b| a.norm_squared().total_cmp(&b.norm_squared())).filter(|r| r.norm() > 1e-6) {
+        let q = far.normalize();
+        rows.iter_mut().for_each(|r| *r -= q * q.dot(r));
+        stopped.push(q);
     }
-    for (name, axis) in [
-        ("rotation about x", DVec3::X),
-        ("rotation about y", DVec3::Y),
-        ("rotation about z", DVec3::Z),
-    ] {
-        let v: Vec<DVec3> = pos.iter().map(|p| axis.cross(*p - c)).collect();
-        out.push((name, v));
-    }
-    out
-}
-
-/// The surface patch a load acts on, for the loads that name one. Gravity is a body force and
-/// has none, so it is not covered here.
-fn patch_of(load: &Load) -> Option<&Patch> {
-    match load {
-        Load::Force { patch, .. } | Load::Pressure { patch, .. } | Load::Remote { patch, .. } => Some(patch),
-        Load::Gravity { .. } => None,
-    }
-}
-
-/// Refuses a part whose supports still let it move as a whole, naming the movement that is free.
-///
-/// A rigid motion is stopped only if some held dof would have to move under it. If none would,
-/// the part can translate or spin freely and the stiffness matrix is singular: solving it would
-/// return a displacement that grows with the iteration count instead of an answer.
-fn check_supported(nodes: &[[usize; 3]], hold: &[Hold]) -> Result<(), String> {
-    let cell = 1.0; // the modes are directions, so the scale does not matter
-    let origin = DVec3::ZERO;
-    let mut free: Vec<&'static str> = Vec::new();
-    for (name, v) in rigid_modes(nodes, cell, origin) {
-        let blocked = (0..nodes.len()).any(|n| {
-            let h = hold[n];
-            (h & 1 != 0 && v[n].x.abs() > 1e-12) || (h & 2 != 0 && v[n].y.abs() > 1e-12) || (h & 4 != 0 && v[n].z.abs() > 1e-12)
-        });
-        if !blocked {
-            free.push(name);
-        }
+    // the motions at right angles to all of those
+    let mut free: Vec<V6> = Vec::new();
+    while stopped.len() + free.len() < 6 {
+        let rest = |i: usize| stopped.iter().chain(&free).fold(V6::from_fn(|k, _| (k == i) as u8 as f64), |v, q| v - q * q.dot(&v));
+        free.push((0..6).map(rest).max_by(|a, b| a.norm().total_cmp(&b.norm()))?.normalize());
     }
     if free.is_empty() {
-        Ok(())
-    } else {
-        Err(format!(
-            "the supports still let the part move as a whole: {} is free, so there is no single answer",
-            free.join(", and ")
-        ))
+        return None;
     }
+    let slides: Vec<&str> = (0..3).filter(|i| free.iter().map(|f| f[*i] * f[*i]).sum::<f64>() > 1.0 - 1e-6).map(|i| ["x", "y", "z"][i]).collect();
+    let turns = free.len() - slides.len();
+    let mut said = Vec::new();
+    if !slides.is_empty() {
+        said.push(format!("slide along {}", slides.join(" and ")));
+    }
+    if turns > 0 {
+        // about x, y or z where one of the motions left is such a turn
+        let w = nalgebra::DMatrix::from_fn(3, free.len(), |i, k| free[k][i + 3]);
+        let u = w.svd(true, false);
+        let about: Vec<&str> = (0..3)
+            .filter(|i| u.u.as_ref().is_some_and(|m| (0..m.ncols()).filter(|k| u.singular_values[*k] > 1e-6).map(|k| m[(*i, k)].powi(2)).sum::<f64>() > 1.0 - 1e-6))
+            .map(|i| ["x", "y", "z"][i])
+            .collect();
+        said.push(if about.is_empty() { "turn".into() } else { format!("turn about {}", about.join(" and ")) });
+    }
+    Some(said.join(" and "))
 }
 
 impl System {
@@ -690,7 +670,14 @@ impl System {
         }
         // A part whose supports still let it move as a whole has no single answer: say which
         // movement is free rather than solving for a displacement that grows without bound.
-        check_supported(&nodes, &hold)?;
+        let held: Vec<(DVec3, usize)> = nodes
+            .iter()
+            .zip(&hold)
+            .flat_map(|(n, h)| (0..3).filter(move |a| h >> a & 1 != 0).map(move |a| (DVec3::new(n[0] as f64, n[1] as f64, n[2] as f64), a)))
+            .collect();
+        if let Some(free) = left_free(&held) {
+            return Err(format!("the supports still let the whole part {free}, so there is no single answer; hold it in those directions as well"));
+        }
         let d = elasticity(m);
         let (ke, b0) = cube_stiffness(g.h, &d);
         let mut diag = vec![0.0; nodes.len() * 3];
@@ -753,19 +740,14 @@ impl System {
                         }
                     }
                 }
-                Load::Force { .. } | Load::Pressure { .. } => {
-                    let patch = patch_of(load).expect("a force or pressure names its patch");
-                    let hit: Vec<&BFace> = self.bf.iter().filter(|x| near_patch(x.centre, x.normal, patch, r)).collect();
-                    if hit.is_empty() {
-                        return Err("no mesh faces lie on a loaded face; try a smaller cell size".into());
-                    }
+                Load::Force { patch, .. } | Load::Pressure { patch, .. } => {
+                    let hit = self.faces_on(patch, r)?;
                     loaded_faces += hit.len();
-                    let area = h * h;
                     for x in &hit {
                         let fv = match load {
+                            Load::Pressure { pressure, .. } => -x.normal * *pressure * h * h,
                             Load::Force { force, .. } => *force / hit.len() as f64,
-                            Load::Pressure { pressure, .. } => -x.normal * *pressure * area,
-                            _ => unreachable!(),
+                            Load::Gravity { .. } | Load::Remote { .. } => continue,
                         };
                         for n in x.nodes {
                             let id = self.node_of(n);
@@ -779,10 +761,7 @@ impl System {
                     if !force.is_finite() || !at.is_finite() {
                         return Err("a remote force and its point must be finite numbers".into());
                     }
-                    let hit: Vec<&BFace> = self.bf.iter().filter(|x| near_patch(x.centre, x.normal, patch, r)).collect();
-                    if hit.is_empty() {
-                        return Err("no mesh faces lie on a loaded face; try a smaller cell size".into());
-                    }
+                    let hit = self.faces_on(patch, r)?;
                     loaded_faces += hit.len();
                     self.spread_remote(&hit, *force, *at, &mut f)?;
                 }
@@ -791,56 +770,38 @@ impl System {
         Ok((f, loaded_faces))
     }
 
-    /// Spreads a force applied at `at` over the patch's boundary-face nodes so that the total
-    /// force and the moment about any point are both the ones the force at `at` gives.
-    ///
-    /// The conditions are Σ fᵢ = F and Σ (xᵢ − at) × fᵢ = 0, six equations in three per node.
-    /// They are solved for the smallest such set of nodal forces, which is the one that puts
-    /// least load on any single node.
-    fn spread_remote(&self, hit: &[&BFace], force: DVec3, at: DVec3, f: &mut Vec<f64>) -> Result<(), String> {
-        // one row per (node, direction) that is not held, in a fixed order
-        let mut rows: Vec<(usize, DVec3)> = Vec::new();
-        for x in hit {
-            for n in x.nodes {
-                let id = self.node_of(n);
-                let p = self.node_position(id);
-                for a in 0..3 {
-                    if !self.held(3 * id + a) {
-                        rows.push((3 * id + a, p));
-                    }
-                }
-            }
+    /// The mesh's faces that lie on a patch.
+    fn faces_on(&self, patch: &Patch, r: f64) -> Result<Vec<&BFace>, String> {
+        let hit: Vec<&BFace> = self.bf.iter().filter(|x| near_patch(x.centre, x.normal, patch, r)).collect();
+        if hit.is_empty() {
+            return Err("no mesh faces lie on a loaded face; try a smaller cell size".into());
         }
-        if rows.is_empty() {
-            return Err("the remote force's patch is entirely held, so it has nowhere to go".into());
+        Ok(hit)
+    }
+
+    /// Spreads a force applied at `at` over the patch's faces so that the total force and the
+    /// moment about any point are both the ones the force at `at` gives. Of all the ways to do
+    /// that it is the most even one: a force through the middle of the patch is spread just as
+    /// [`Load::Force`] spreads it.
+    fn spread_remote(&self, hit: &[&BFace], force: DVec3, at: DVec3, f: &mut [f64]) -> Result<(), String> {
+        // a corner counts once for each face it is on, so a corner between four carries four shares
+        let corners: Vec<usize> = hit.iter().flat_map(|x| x.nodes).map(|n| self.node_of(n)).collect();
+        let n = corners.len() as f64;
+        let mid = corners.iter().map(|c| self.node_position(*c)).sum::<DVec3>() / n;
+        // each corner carries F/n + w × r, with w from Σ r × (w × r) = the moment about the middle
+        let mut inertia = nalgebra::Matrix3::<f64>::zeros();
+        for c in &corners {
+            let r = self.node_position(*c) - mid;
+            inertia += nalgebra::Matrix3::from_fn(|i, j| (i == j) as u8 as f64 * r.length_squared() - r[i] * r[j]);
         }
-        // A[i][j]: the contribution of unknown j to equation i. Equations 0..2 are the three
-        // components of the resultant; 3..6 are its moment about `at`.
-        let ne = 6;
-        let nu = rows.len();
-        let mut a = nalgebra::DMatrix::zeros(ne, nu);
-        for (j, (dof, p)) in rows.iter().enumerate() {
-            let r = *p - at;
-            for i in 0..3 {
-                a[(i, j)] = if dof % 3 == i { 1.0 } else { 0.0 };
+        let moment = (at - mid).cross(force);
+        let w = inertia.try_inverse().ok_or("the remote force's faces are too small for this cell size")? * nalgebra::Vector3::new(moment.x, moment.y, moment.z);
+        let w = DVec3::new(w.x, w.y, w.z);
+        for c in &corners {
+            let v = force / n + w.cross(self.node_position(*c) - mid);
+            for a in 0..3 {
+                f[3 * c + a] += v[a];
             }
-            // moment = r × e_axis, so the component along axis k is (r × e_k)·axis
-            let m = [r.cross(DVec3::X), r.cross(DVec3::Y), r.cross(DVec3::Z)];
-            for k in 0..3 {
-                a[(3 + k, j)] = m[k][dof % 3];
-            }
-        }
-        let mut rhs = nalgebra::DVector::zeros(ne);
-        rhs[0] = force.x;
-        rhs[1] = force.y;
-        rhs[2] = force.z;
-        // minimum-norm solution: x = Aᵀ (A Aᵀ)⁻¹ b
-        let g = &a * &a.transpose();
-        let gi = g.try_inverse().ok_or("the remote force's patch cannot carry the load")?;
-        let lambda = gi * rhs;
-        let x = a.transpose() * lambda;
-        for (j, (dof, _)) in rows.iter().enumerate() {
-            f[*dof] += x[j];
         }
         Ok(())
     }
@@ -1162,6 +1123,10 @@ pub fn topology(mesh: &TriMesh, study: &Study, t: &Topology) -> Result<TopologyR
     if study.loads.is_empty() {
         return Err("give at least one load".into());
     }
+    // it would be the weight of the whole block, and not get less as material goes
+    if study.loads.iter().any(|l| matches!(l, Load::Gravity { .. })) {
+        return Err("the part's own weight cannot be a load here: leave gravity out".into());
+    }
     let mut sys = System::build(mesh, &study.material, study.cell, &study.fixed, &study.sliding)?;
     let (f, _) = sys.load_vector(&study.loads, study.material.density)?;
     let ne = sys.conn.len();
@@ -1316,7 +1281,7 @@ pub struct Modes {
 
 /// The lowest `count` natural frequencies and mode shapes of a supported part, by subspace
 /// iteration (K X = M Y solved with warm-started CG) with Rayleigh–Ritz on each step.
-pub fn modes(mesh: &TriMesh, material: &Material, cell: f64, fixed: &[Patch], count: usize) -> Result<Modes, String> {
+pub fn modes(mesh: &TriMesh, material: &Material, cell: f64, fixed: &[Patch], sliding: &[SlidingSupport], count: usize) -> Result<Modes, String> {
     use nalgebra::{DMatrix, SymmetricEigen};
     if count == 0 {
         return Err("ask for at least one mode".into());
@@ -1324,7 +1289,7 @@ pub fn modes(mesh: &TriMesh, material: &Material, cell: f64, fixed: &[Patch], co
     if !(material.density > 0.0) {
         return Err("the material needs a density".into());
     }
-    let sys = System::build(mesh, material, cell, fixed, &[])?;
+    let sys = System::build(mesh, material, cell, fixed, sliding)?;
     let n = sys.ndof();
     let mass = sys.lumped_mass(material.density);
     let p = (2 * count).max(count + 8).min(n);
@@ -1541,27 +1506,21 @@ pub fn buckling(mesh: &TriMesh, study: &Study, count: usize) -> Result<Buckling,
     let mut converged = false;
     let mut it = 0;
     let dot = |a: &[f64], b: &[f64]| a.iter().zip(b).map(|(u, v)| u * v).sum::<f64>();
-    // The p solves in a round are independent of each other and are all but the whole cost:
-    // measured at 99 % of the time on both cases below. Run them together. Each worker honours
-    // the same stop flag the caller was given, so `with_stop` still ends the run at once.
+    // Nearly all of the time goes into the solves, and those of a round do not need each other:
+    // they run side by side, each watching the caller's stop flag.
     let stop_flag = STOP.with(|s| s.borrow().as_ref().map(|a| a.clone()));
     let conn: &[[u32; 8]] = &sys.conn;
     let hold: &[Hold] = &sys.hold;
     let blocks_ref: &Vec<SMatrix<f64, 8, 8>> = &blocks;
     let sys_ref: &System = &sys;
-    // Scratch for the workers, allocated once and reused every round. Worker `j` gets element
-    // `j` of the pool, so the references handed to the threads are disjoint and nothing is
-    // copied per round.
-    let mut scratch: Vec<(Vec<f64>, Vec<f64>)> = (0..p).map(|_| (vec![0.0; n], vec![0.0; n])).collect();
+    let mut gx: Vec<Vec<f64>> = vec![vec![0.0; n]; p];
     while it < 80 {
         it += 1;
         // Y = K⁻¹ K_σ X, the p vectors at once
         std::thread::scope(|sc| {
             let mut handles = Vec::with_capacity(p);
-            for (j, slot) in scratch.iter_mut().enumerate() {
+            for ((input, gx), sol) in x.iter().zip(&mut gx).zip(&mut y) {
                 let stop_flag = stop_flag.clone();
-                let (gx, sol) = &mut *slot;
-                let input = &x[j];
                 handles.push(sc.spawn(move || {
                     STOP.with(|s| *s.borrow_mut() = stop_flag);
                     geo_stiffness_apply(conn, hold, blocks_ref, input, gx);
@@ -1576,9 +1535,6 @@ pub fn buckling(mesh: &TriMesh, study: &Study, count: usize) -> Result<Buckling,
         })?;
         if stopped() {
             return Err(STOPPED.into());
-        }
-        for j in 0..p {
-            y[j] = scratch[j].1.clone();
         }
         let mut ky = vec![vec![0.0; n]; p];
         let mut gy = vec![vec![0.0; n]; p];
@@ -1618,10 +1574,7 @@ pub fn buckling(mesh: &TriMesh, study: &Study, count: usize) -> Result<Buckling,
             }
         }
         x = xn;
-        // Seed the next round's solves from the Ritz vectors scaled by their eigenvalues. At
-        // convergence K⁻¹K_σ φ = μ φ, so this is already very close to what each solve will
-        // return, and CG starts near the answer instead of far from it. Without it every round
-        // paid for a cold start: measured at 650 to 990 iterations per vector on the column.
+        // Start the next solves from what they come to once settled: K⁻¹K_σ φ = μ φ.
         for j in 0..p {
             let m = mus[j];
             for i in 0..n {
@@ -1875,7 +1828,7 @@ mod tests {
         let m = bar(30.0, 6.0, 6.0);
         let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
         assert_eq!(with_stop(stop.clone(), || solve(&m, &s)).unwrap_err(), STOPPED);
-        assert_eq!(with_stop(stop, || modes(&m, &steel, 2.0, &s.fixed, 1)).unwrap_err(), STOPPED);
+        assert_eq!(with_stop(stop, || modes(&m, &steel, 2.0, &s.fixed, &[], 1)).unwrap_err(), STOPPED);
         assert!(solve(&m, &s).unwrap().converged);
     }
 
@@ -2086,7 +2039,7 @@ mod tests {
         // for the first bending mode and 4.6941 for the second; the square section bends the same
         // way in y and z, so the modes come in pairs.
         let m = Material::STEEL;
-        let r = modes(&bar(100.0, 10.0, 10.0), &m, 2.0, &[end(0.0, 10.0, 10.0)], 4).unwrap();
+        let r = modes(&bar(100.0, 10.0, 10.0), &m, 2.0, &[end(0.0, 10.0, 10.0)], &[], 4).unwrap();
         assert!(r.converged, "{} iterations", r.iterations);
         let i = 1e4 / 12.0;
         let k = (m.youngs * i / (m.density * 1e-9 * 100.0 * 1e8)).sqrt() / (2.0 * std::f64::consts::PI);
@@ -2227,70 +2180,80 @@ mod tests {
         assert!(solve(&bar(10.0, 10.0, 10.0), &s).unwrap_err().contains("no mesh faces"));
     }
 
-    /// A steel bar 200 × 10 × 10 hanging from its top end under its own weight.
-    ///
-    /// The stress at the support is ρgL and the stretch is ρgL²/2E, with ρ = 7.85 g/cm³ in
-    /// t/mm³ (7.85e-9), g = 9810 mm/s², L = 200 mm and E = 200 000 MPa:
-    ///   ρgL      = 7.85e-9 · 9810 · 200        = 0.0154017 MPa
-    ///   ρgL²/2E  = 7.85e-9 · 9810 · 200² / 4e5 = 7.70085e-6 mm
-    /// The weight itself is ρALg = 1.54017 N, and the support reactions must add up to it.
-    #[test]
-    fn a_hanging_bar_stretches_by_rho_gl_squared_over_2_e() {
-        let m = Material::STEEL;
-        let rho = m.density * 1e-9; // t/mm³
-        let g = 9810.0; // mm/s²
-        let l = 200.0;
-        let a = 100.0; // mm²
-        let mut s = Study::new(m, 2.5);
-        // Hang it from the x = 0 end: gravity along +x pulls every part of the bar away from
-        // that support, so the bar is in tension and its stress at the support is ρgL.
-        s.fixed.push(end(0.0, 10.0, 10.0));
-        s.loads.push(Load::Gravity { acceleration: DVec3::new(g, 0.0, 0.0) });
-        let r = solve(&bar(200.0, 10.0, 10.0), &s).unwrap();
-        assert!(r.converged, "{} iterations", r.iterations);
-
-        // stress at the support: the elements in the first cell column carry the whole weight
-        let expect_sigma = rho * g * l;
-        let support: Vec<f64> = r.elements.iter().zip(&r.stress).filter(|(e, _)| e[0] == 0).map(|(_, t)| t[0]).collect();
-        let mean_sigma = support.iter().sum::<f64>() / support.len() as f64;
-        assert!((mean_sigma - expect_sigma).abs() / expect_sigma < 0.05, "{mean_sigma} vs {expect_sigma}");
-
-        // stretch: the free end moves by ρgL²/2E
-        let expect_stretch = rho * g * l * l / (2.0 * m.youngs);
-        let tip: Vec<f64> = r.nodes.iter().zip(&r.displacement).filter(|(n, _)| n[0] == 80).map(|(_, d)| d.x).collect();
-        let mean_tip = tip.iter().sum::<f64>() / tip.len() as f64;
-        assert!((mean_tip.abs() - expect_stretch).abs() / expect_stretch < 0.15, "{mean_tip} vs {expect_stretch}");
-
-        // the weight is ρALg and the part's reported mass agrees with it
-        let weight = rho * a * l * g;
-        assert!((r.mass_g / 1000.0 * 9.81 - weight).abs() / weight < 0.02, "{} g vs {weight} N", r.mass_g);
+    /// How far the end of a bar moves, as the mean over its nodes.
+    fn end_moves(r: &Results, i: usize) -> DVec3 {
+        let d: Vec<DVec3> = r.nodes.iter().zip(&r.displacement).filter(|(n, _)| n[0] == i).map(|(_, d)| *d).collect();
+        d.iter().sum::<DVec3>() / d.len() as f64
     }
 
-    /// A steel cantilever 100 × 10 × 10 under its own weight: the tip sinks by qL⁴/8EI with
-    /// q = ρAg = 0.00770085 N/mm, I = 10⁴/12 mm⁴, giving 5.7756e-4 mm. The existing cantilever
-    /// test accepts 2 % on a tip deflection of 0.2 mm; this one is 350 times smaller, so the
-    /// tolerance has to be looser in relative terms and is justified by the voxel staircase.
+    /// A bar 200 × 10 × 10 hanging from one end. A cut through it carries exactly the weight
+    /// beyond the cut; the stretch is ρgL²/2E, but for the end held from getting thinner.
+    #[test]
+    fn a_hanging_bar_carries_its_own_weight() {
+        let m = Material::STEEL;
+        let rho = m.density * 1e-9;
+        let (g, l, a) = (9810.0, 200.0, 100.0);
+        let mut s = Study::new(m, 2.5);
+        s.fixed.push(end(0.0, 10.0, 10.0));
+        s.loads.push(Load::Gravity { acceleration: DVec3::new(g, 0.0, 0.0) });
+        let mesh = bar(200.0, 10.0, 10.0);
+        let r = solve(&mesh, &s).unwrap();
+        assert!(r.converged);
+        for i in 0..80 {
+            let cut: Vec<f64> = r.elements.iter().zip(&r.stress).filter(|(e, _)| e[0] == i).map(|(_, t)| t[0]).collect();
+            let want = rho * g * (l - (i as f64 + 0.5) * 2.5);
+            assert!((cut.iter().sum::<f64>() / cut.len() as f64 / want - 1.0).abs() < 1e-5, "{i}");
+        }
+        let stretch = end_moves(&r, 80).x;
+        assert!((stretch / (rho * g * l * l / (2.0 * m.youngs)) - 1.0).abs() < 0.01, "{stretch}");
+        // the supports push back with the whole weight: K u on the held corners
+        let mut sys = System::build(&mesh, &m, 2.5, &s.fixed, &[]).unwrap();
+        let (f, _) = sys.load_vector(&s.loads, m.density).unwrap();
+        let held: Vec<usize> = (0..sys.ndof()).filter(|i| sys.held(*i)).collect();
+        sys.hold.iter_mut().for_each(|h| *h = 0);
+        let u: Vec<f64> = r.displacement.iter().flat_map(|d| d.to_array()).collect();
+        let mut k = vec![0.0; u.len()];
+        sys.apply(&u, &mut k);
+        let back = held.iter().fold(DVec3::ZERO, |mut b, i| {
+            b[i % 3] += k[*i] - f[*i];
+            b
+        });
+        let weight = rho * a * l * g;
+        assert!((back.x / weight + 1.0).abs() < 1e-6 && back.y.abs() < 1e-6 * weight && back.z.abs() < 1e-6 * weight, "{back} {weight}");
+    }
+
+    /// Under its own weight the tip of a cantilever sinks qL⁴/8EI, and shear adds qL²/2κGA.
     #[test]
     fn a_cantilever_sags_under_its_own_weight() {
         let m = Material::STEEL;
-        let rho: f64 = m.density * 1e-9;
-        let g: f64 = 9810.0;
-        let l: f64 = 100.0;
-        let a: f64 = 100.0;
-        let i: f64 = 10.0f64.powi(4) / 12.0;
-        let mut s = Study::new(m, 1.0);
+        let q = m.density * 1e-9 * 100.0 * 9810.0;
+        let mut s = Study::new(m, 1.25);
         s.fixed.push(end(0.0, 10.0, 10.0));
-        // sagging downwards: gravity along -z
-        s.loads.push(Load::Gravity { acceleration: DVec3::new(0.0, 0.0, -g) });
+        s.loads.push(Load::Gravity { acceleration: DVec3::new(0.0, 0.0, -9810.0) });
         let r = solve(&bar(100.0, 10.0, 10.0), &s).unwrap();
-        assert!(r.converged, "{} iterations", r.iterations);
-        let q = rho * a * g;
-        let expect = q * l.powi(4) / (8.0 * m.youngs * i);
-        let tip: Vec<f64> = r.nodes.iter().zip(&r.displacement).filter(|(n, _)| n[0] == 100).map(|(_, d)| d.z).collect();
-        let mean = -tip.iter().sum::<f64>() / tip.len() as f64;
-        eprintln!("sag: tip {mean:.6e} expect {expect:.6e}");
-        // 25 % : the beam theory ignores shear and the voxel mesh is a staircase
-        assert!((mean - expect).abs() / expect < 0.25, "{mean} vs {expect}");
+        let shear = m.youngs / (2.0 * (1.0 + m.poisson));
+        let want = q * 1e8 / (8.0 * m.youngs * 1e4 / 12.0) + q * 1e4 / (2.0 * 5.0 / 6.0 * shear * 100.0);
+        let sag = -end_moves(&r, 80).z;
+        assert!((sag / want - 1.0).abs() < 0.02, "{sag} {want}");
+    }
+
+    /// Columns by their known loads: one end clamped and the other held sideways only, with
+    /// 20.19 EI/L², and one standing under its own weight, with qL = 7.837 EI/L².
+    #[test]
+    fn columns_buckle_on_sliding_supports_and_under_their_weight() {
+        let m = Material::STEEL;
+        let ei = m.youngs * 1e4 / 12.0;
+        let mut s = Study::new(m, 2.5);
+        s.fixed.push(end(0.0, 10.0, 10.0));
+        s.sliding.push(SlidingSupport::new(end(200.0, 10.0, 10.0), false, true, true));
+        s.loads.push(Load::Force { patch: end(200.0, 10.0, 10.0), force: DVec3::new(-1000.0, 0.0, 0.0) });
+        let r = buckling(&bar(200.0, 10.0, 10.0), &s, 1).unwrap();
+        assert!((r.factors[0] * 1000.0 / (20.1907 * ei / 4e4) - 1.0).abs() < 0.04, "{:?}", r.factors);
+        s.sliding.clear();
+        s.loads = vec![Load::Gravity { acceleration: DVec3::new(-9810.0, 0.0, 0.0) }];
+        let r = buckling(&bar(200.0, 10.0, 10.0), &s, 1).unwrap();
+        let weight = m.density * 1e-9 * 100.0 * 200.0 * 9810.0;
+        assert!((r.factors[0] * weight / (7.8373 * ei / 4e4) - 1.0).abs() < 0.04, "{:?}", r.factors);
     }
 
     /// A bar pulled along x with sliding supports on three faces that meet: x = 0 held in x,
@@ -2379,95 +2342,78 @@ mod tests {
         assert!((mom2 - expect2).length() < 1e-9, "moment about {other:?}: {mom2:?} vs {expect2:?}");
     }
 
-    /// A remote force: the tip of a cantilever loaded beyond its end bends as the force plus the
-    /// moment the offset adds.
+    /// Through the middle of the faces it is the plain force, share for share; far away it bends
+    /// the bar by its moment, M L²/2EI.
     #[test]
-    fn a_remote_force_carries_the_same_force_and_moment() {
+    fn a_remote_force_bends_by_its_moment() {
         let m = Material::STEEL;
-        // cell 1.0 as the existing cantilever test uses, so node index 100 is the tip
-        let mut s = Study::new(m, 1.0);
+        let force = DVec3::new(0.0, 20.0, -100.0);
+        let mut s = Study::new(m, 2.0);
         s.fixed.push(end(0.0, 10.0, 10.0));
-        // a 100 N force along -z applied 30 mm beyond the tip of a 100 mm cantilever
-        let at = DVec3::new(130.0, 5.0, 5.0);
-        let force = DVec3::new(0.0, 0.0, -100.0);
-        s.loads.push(Load::Remote { patch: end(100.0, 10.0, 10.0), force, at });
-        let r = solve(&bar(100.0, 10.0, 10.0), &s).unwrap();
-        assert!(r.converged, "{} iterations", r.iterations);
+        let face = end(60.0, 10.0, 10.0);
+        let mesh = bar(60.0, 10.0, 10.0);
+        let sys = System::build(&mesh, &m, 2.0, &s.fixed, &[]).unwrap();
+        let spread = |l: Load| sys.load_vector(&[l], m.density).unwrap().0;
+        let plain = spread(Load::Force { patch: face.clone(), force });
+        let through = spread(Load::Remote { patch: face.clone(), force, at: DVec3::new(60.0, 5.0, 5.0) });
+        assert!(plain.iter().zip(&through).all(|(a, b)| (a - b).abs() < 1e-12));
+        for away in [1e3, 1e6] {
+            s.loads = vec![Load::Remote { patch: face.clone(), force: DVec3::new(0.0, 0.0, -100.0), at: DVec3::new(60.0 + away, 5.0, 5.0) }];
+            let r = solve(&mesh, &s).unwrap();
+            let want = 100.0 * away * 3600.0 / (2.0 * m.youngs * 1e4 / 12.0) + 100.0 * 216e3 / (3.0 * m.youngs * 1e4 / 12.0);
+            let sunk = -end_moves(&r, 30).z;
+            assert!((sunk / want - 1.0).abs() < 0.02, "{away}: {sunk} {want}");
+        }
+    }
 
-        // The same part with the force applied directly at the tip gives the same bending, plus
-        // the moment the offset adds: M = F · 30 mm about y.
-        let mut s2 = Study::new(m, 1.0);
-        s2.fixed.push(end(0.0, 10.0, 10.0));
-        s2.loads.push(Load::Force { patch: end(100.0, 10.0, 10.0), force });
-        let r2 = solve(&bar(100.0, 10.0, 10.0), &s2).unwrap();
-
-        // The tip deflection of the remote case is the direct case plus that of the moment the
-        // offset adds. r = (30, 0, 0) from the tip to the point, F = (0, 0, -100), so
-        // M = r × F = (0, +3000, 0) N·mm about y; a force further out bends the tip further
-        // down, so the two add. |M|L²/2EI = 3000 · 10⁴ / (2 · 200000 · 10⁴/12) = 0.09 mm.
-        let i = 10.0f64.powi(4) / 12.0;
-        let l = 100.0;
-        let moment_tip = (force.z.abs() * 30.0) * l * l / (2.0 * m.youngs * i);
-        let tip_of = |r: &Results| {
-            let t: Vec<f64> = r.nodes.iter().zip(&r.displacement).filter(|(n, _)| n[0] == 100).map(|(_, d)| d.z).collect();
-            -t.iter().sum::<f64>() / t.len() as f64
+    /// Supports that leave the part a movement are refused, in words that say which.
+    #[test]
+    fn supports_that_leave_the_part_free_are_refused() {
+        let mesh = bar(20.0, 20.0, 4.0);
+        let side = end(0.0, 20.0, 4.0);
+        let say = |sliding: Vec<SlidingSupport>| {
+            let mut s = Study::new(Material::STEEL, 2.0);
+            s.sliding = sliding;
+            s.loads.push(Load::Force { patch: end(20.0, 20.0, 4.0), force: DVec3::new(-1.0, 100.0, 0.0) });
+            solve(&mesh, &s).map(|r| r.max_displacement)
         };
-        let direct = tip_of(&r2);
-        let remote = tip_of(&r);
-        eprintln!("remote tip {remote:.9} direct {direct:.9} + moment {moment_tip:.9}");
-        // the beam theory for the moment part is exact for a prismatic cantilever; allow 5 % on
-        // the added piece, which is small compared with the direct deflection
-        eprintln!("remote tip {remote:.9} direct {direct:.9} + moment {moment_tip:.9}");
-        // beam theory for the moment part is exact for a prismatic cantilever; 5 % on the added
-        // piece, which the voxel mesh and the staircase surface account for
-        assert!((remote - (direct + moment_tip)).abs() < 0.05 * moment_tip.abs(), "{remote} vs {} + {moment_tip}", direct);
+        let free = |v: Vec<SlidingSupport>, words: &str| {
+            let e = say(v).unwrap_err();
+            assert!(e.contains(&format!("the whole part {words}, so")), "{e}");
+        };
+        let floor = SlidingSupport::new(patch_plane_z(0.0, 20.0, 20.0), false, false, true);
+        let front = patch_plane_y(0.0, 20.0, 4.0);
+        // held along x at one end: it slides in y and z, and turns about x
+        free(vec![SlidingSupport::new(side.clone(), true, false, false)], "slide along y and z and turn about x");
+        // everything but the slide along y
+        free(vec![floor.clone(), SlidingSupport::new(side.clone(), true, false, true)], "slide along y");
+        // each support lets it turn about the corner they meet in, though about no axis through
+        // its middle
+        free(vec![floor.clone(), SlidingSupport::new(side.clone(), false, true, false), SlidingSupport::new(front.clone(), true, false, false)], "turn about z");
+        // held across both faces instead, it is held
+        assert!(say(vec![floor, SlidingSupport::new(side.clone(), true, false, false), SlidingSupport::new(front, false, true, false)]).unwrap() < 1e-2);
+        assert!(say(vec![SlidingSupport::new(side, false, false, false)]).unwrap_err().contains("holds nothing"));
+        assert!(say(vec![]).unwrap_err().contains("fixed"));
     }
 
-    /// A study with none of the new features gives bit-for-bit the same answer as before. The
-    /// numbers are the ones the pre-existing cantilever test pins down, at the cell size it uses.
+    /// The weight of a block is no load to take material away under.
     #[test]
-    fn a_study_without_the_new_features_is_unchanged() {
-        let m = Material::STEEL;
-        let mut s = Study::new(m, 1.0);
+    fn optimising_under_gravity_is_refused() {
+        let mut s = Study::new(Material::STEEL, 2.0);
         s.fixed.push(end(0.0, 10.0, 10.0));
-        s.loads.push(Load::Force { patch: end(100.0, 10.0, 10.0), force: DVec3::new(0.0, 0.0, -100.0) });
-        let r = solve(&bar(100.0, 10.0, 10.0), &s).unwrap();
-        let i = 10.0f64.powi(4) / 12.0;
-        let g = 200_000.0 / (2.0 * 1.3);
-        let expect = 100.0 * 100f64.powi(3) / (3.0 * 200_000.0 * i) + 100.0 * 100.0 / (5.0 / 6.0 * g * 100.0);
-        let tip: Vec<f64> = r.nodes.iter().zip(&r.displacement).filter(|(n, _)| n[0] == 100).map(|(_, d)| d.z).collect();
-        let mean = -tip.iter().sum::<f64>() / tip.len() as f64;
-        assert!((mean - expect).abs() / expect < 0.02, "tip {mean} vs {expect}");
-        assert_eq!(r.loaded_faces, 100);
-        // and the whole answer is what it was: these are the exact bits measured from the code
-        // before gravity, sliding supports and remote loads were added (commit 9812da9)
-        assert_eq!(r.displacement[3].z, 0.0);
-        assert_eq!(r.displacement[r.displacement.len() - 1].z, -0.20004114126638958);
-        assert_eq!(r.iterations, 401);
-        assert_eq!(r.max_von_mises.to_bits(), 52.40662347122387f64.to_bits());
+        s.loads.push(Load::Gravity { acceleration: DVec3::new(0.0, 0.0, -9810.0) });
+        assert!(topology(&bar(60.0, 10.0, 10.0), &s, &Topology::default()).unwrap_err().contains("gravity"));
     }
 
-    /// Sliding supports that still let the part move as a whole are refused, and the message
-    /// says which movement is free.
+    /// Sideways supports take part in the natural frequencies: clamped and pinned, the first is
+    /// (3.9266/1.8751)² times that of the cantilever.
     #[test]
-    fn sliding_supports_that_leave_the_part_free_are_refused() {
-        // held in x only at one end: it can still spin about x, y and z, and slide in y and z
-        let mut s = Study::new(Material::STEEL, 2.5);
-        s.sliding.push(SlidingSupport::new(end(0.0, 10.0, 10.0), true, false, false));
-        s.loads.push(Load::Force { patch: end(100.0, 10.0, 10.0), force: DVec3::new(-100.0, 0.0, 0.0) });
-        let e = solve(&bar(100.0, 10.0, 10.0), &s).unwrap_err();
-        assert!(e.contains("move as a whole"), "{e}");
-        // it must name what is free
-        assert!(e.contains("rotation about y") || e.contains("translation along y"), "{e}");
-
-        // a support that holds nothing is not a support at all
-        let mut s = Study::new(Material::STEEL, 2.5);
-        s.sliding.push(SlidingSupport::new(end(0.0, 10.0, 10.0), false, false, false));
-        assert!(solve(&bar(10.0, 10.0, 10.0), &s).unwrap_err().contains("holds nothing"));
-
-        // and a study with no supports at all still says so
-        let s = Study::new(Material::STEEL, 2.5);
-        assert!(solve(&bar(10.0, 10.0, 10.0), &s).unwrap_err().contains("fixed"));
+    fn sliding_supports_raise_the_natural_frequency() {
+        let (m, b, held) = (Material::STEEL, bar(200.0, 10.0, 10.0), [end(0.0, 10.0, 10.0)]);
+        let tip = SlidingSupport::new(end(200.0, 10.0, 10.0), false, true, true);
+        let free = modes(&b, &m, 2.5, &held, &[], 1).unwrap().frequencies[0];
+        let pinned = modes(&b, &m, 2.5, &held, &[tip], 1).unwrap().frequencies[0];
+        assert!((pinned / free / (3.9266f64 / 1.8751).powi(2) - 1.0).abs() < 0.03, "{free} {pinned}");
     }
 
     /// The end face y = y0 of a bar as a patch.

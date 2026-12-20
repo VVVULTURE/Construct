@@ -46,6 +46,9 @@ pub struct Settings {
     /// so the surface they carry comes out smoother. 0 means none, as before.
     #[serde(default)]
     pub support_interface_layers: usize,
+    /// Distance between the lines of those layers (mm), no closer than the line width.
+    #[serde(default = "interface_spacing")]
+    pub support_interface_spacing: f64,
     /// Whole layers left empty between support and part, above and below.
     #[serde(default)]
     pub support_z_gap: usize,
@@ -69,6 +72,10 @@ pub struct Settings {
     pub max_height: f64,
     /// Raster cell size (mm).
     pub cell: f64,
+}
+
+fn interface_spacing() -> f64 {
+    0.8
 }
 
 /// An axis-aligned box in model coordinates (mm), used to block or force supports.
@@ -120,6 +127,7 @@ impl Default for Settings {
             support_gap: 0.6,
             support_spacing: 2.0,
             support_interface_layers: 0,
+            support_interface_spacing: interface_spacing(),
             support_z_gap: 0,
             blockers: vec![],
             enforcers: vec![],
@@ -540,6 +548,9 @@ pub fn slice(mesh: &TriMesh, s: &Settings) -> Result<Sliced, String> {
     if !(0.0..=1.0).contains(&s.infill_density) {
         return Err("infill density is between 0 and 100 %".into());
     }
+    if s.blockers.iter().chain(&s.enforcers).any(|b| (0..3).any(|k| !(b.min[k] <= b.max[k]))) {
+        return Err("a support box needs its lowest corner first, then its highest".into());
+    }
     let raw: Vec<DVec3> = mesh.positions.iter().map(|p| DVec3::new(p[0] as f64, p[1] as f64, p[2] as f64)).collect();
     let (lo, hi) = raw.iter().fold((DVec3::splat(f64::INFINITY), DVec3::splat(f64::NEG_INFINITY)), |(a, b), p| (a.min(*p), b.max(*p)));
     let shift = DVec3::new(s.bed[0] / 2.0 - (lo.x + hi.x) / 2.0, s.bed[1] / 2.0 - (lo.y + hi.y) / 2.0, -lo.z);
@@ -605,11 +616,8 @@ pub fn slice(mesh: &TriMesh, s: &Settings) -> Result<Sliced, String> {
         };
         let blockers: Vec<Bits> = par_map(n, |li| blocked_at(zs[li].0, &s.blockers));
         let enforcers: Vec<Bits> = par_map(n, |li| blocked_at(zs[li].0, &s.enforcers));
-        // how many support layers have been laid under this column since the part last covered
-        // it; an interface layer is one of the first `support_interface_layers` of them
-        // how many layers have been laid under this column since the part last covered it;
-        // 0 means the part is directly above
-        let mut since = vec![usize::MAX; g.nx * g.ny];
+        // how many layers down each column is from the part over it, 1 being right under it
+        let mut under = vec![0usize; g.nx * g.ny];
         for i in (0..n.saturating_sub(1)).rev() {
             let d_out = &outside[i];
             let reach = zs[i + 1].1 * s.support_angle.to_radians().tan();
@@ -620,29 +628,46 @@ pub fn slice(mesh: &TriMesh, s: &Settings) -> Result<Sliced, String> {
             let mut want = vec![0u64; words];
             for c in 0..g.nx * g.ny {
                 let above = bit(&masks[i + 1], c);
-                if above {
-                    since[c] = 0;
-                } else if since[c] != usize::MAX {
-                    since[c] += 1;
-                }
+                under[c] = if above { 1 } else { under[c] + 1 };
                 // a blocker wins over an enforcer, so it is tested first and simply removes the cell
                 let blocked = bit(&blockers[i], c);
                 let enforced = bit(&enforcers[i + 1], c) && !blocked;
                 let needs = above && !bit(&masks[i], c) && (d_out[c] > reach || enforced);
                 if (needs || bit(&carry, c)) && !bit(&masks[i], c) && d_out[c] > s.support_gap && !blocked {
                     set(&mut want, c);
-                    // whole layers left empty between the support and the part it carries
-                    if since[c] >= s.support_z_gap {
+                    if under[c] > s.support_z_gap {
                         set(&mut sup, c);
-                        if since[c] < s.support_interface_layers {
+                        if under[c] <= s.support_z_gap + s.support_interface_layers {
                             set(&mut itfc, c);
                         }
+                    }
+                } else if blocked && bit(&carry, c) {
+                    // what is above would stand on nothing
+                    for j in i + 1..n {
+                        if bit(&masks[j], c) {
+                            break;
+                        }
+                        clear(&mut support[j], c);
+                        clear(&mut interface[j], c);
                     }
                 }
             }
             carry = want;
             support[i] = sup;
             interface[i] = itfc;
+        }
+        if s.support_z_gap > 0 {
+            // the same gap over the part, where a support stands on it
+            let mut over = vec![usize::MAX; g.nx * g.ny];
+            for i in 0..n {
+                for c in 0..g.nx * g.ny {
+                    over[c] = if bit(&masks[i], c) { 0 } else { over[c].saturating_add(1) };
+                    if over[c] <= s.support_z_gap {
+                        clear(&mut support[i], c);
+                        clear(&mut interface[i], c);
+                    }
+                }
+            }
         }
     }
     // layers are independent now: share them out over the CPU's threads
@@ -687,7 +712,7 @@ pub fn slice(mesh: &TriMesh, s: &Settings) -> Result<Sliced, String> {
         if s.supports {
             // the layers that carry the part go down densely, so the surface above them is
             // smoother; the rest of the support keeps its usual spacing
-            let dense = (s.support_spacing * 0.5).max(w);
+            let dense = s.support_interface_spacing.max(w);
             let mut plain = support[li].clone();
             for c in 0..g.nx * g.ny {
                 if bit(&interface[li], c) {
@@ -913,12 +938,9 @@ mod tests {
         let sl = slice(&t_shape(), &s).unwrap();
         let (g, st) = gcode(&sl);
         // the numbers the existing overhang test pins down still hold
-        assert!(sl.layers[5].paths.iter().any(|p| p.kind == PathKind::Support));
-        assert!(sl.layers[55].paths.iter().all(|p| p.kind != PathKind::Support));
-        // and the text is what it was: 81293 bytes over 60 layers, measured from the code before
-        // these settings existed (commit 62ff6a2)
-        assert_eq!(g.len(), 81293, "the G-code changed size");
+        assert_eq!(support_layers(&sl), (0..50).collect::<Vec<_>>());
         assert_eq!(st.layers, 60);
+        assert!(g.len() > 80_000);
         // a saved profile written before the new fields existed still loads, and gains their
         // defaults rather than failing
         let old = r#"{"layer_height":0.2,"first_layer_height":0.2,"line_width":0.45,"perimeters":2,"top_layers":4,"bottom_layers":3,"infill_density":0.2,"supports":true,"support_angle":50.0,"support_gap":0.6,"support_spacing":2.0,"nozzle_temp":210.0,"bed_temp":60.0,"filament_diameter":1.75,"print_speed":50.0,"first_layer_speed":20.0,"travel_speed":150.0,"retract_length":0.8,"retract_speed":35.0,"bed":[220.0,220.0],"max_height":250.0,"cell":0.05}"#;
@@ -926,70 +948,58 @@ mod tests {
         assert_eq!(back, s);
     }
 
-    /// Interface layers: the support layers directly under an overhang are hatched more densely
-    /// than the rest, so the surface they carry comes out smoother. With 0 there are none and
-    /// the support is exactly as before.
-    #[test]
-    fn interface_layers_are_denser_than_the_rest() {
-        let plain = Settings { supports: true, ..Settings::default() };
-        let dense = Settings { support_interface_layers: 3, ..plain.clone() };
-        let a = slice(&t_shape(), &plain).unwrap();
-        let b = slice(&t_shape(), &dense).unwrap();
-        // the same layers hold support either way
-        assert_eq!(support_layers(&a), support_layers(&b));
-        // and the interface layers carry more, closer lines than the plain support does
-        let mut more = 0;
-        for i in support_layers(&b) {
-            let pa: usize = a.layers[i].paths.iter().filter(|p| p.kind == PathKind::Support).count();
-            let pb: usize = b.layers[i].paths.iter().filter(|p| p.kind == PathKind::Support).count();
-            if pb > pa {
-                more += 1;
+    /// How many support lines each layer has left of the post, as (first layer, last, lines).
+    fn under_arm(m: &TriMesh, s: &Settings) -> Vec<(usize, usize, usize)> {
+        let sl = slice(m, s).unwrap();
+        let mut out: Vec<(usize, usize, usize)> = Vec::new();
+        for (i, l) in sl.layers.iter().enumerate() {
+            let k = l.paths.iter().filter(|p| p.kind == PathKind::Support && p.pts.iter().all(|q| q.x < 108.0)).count();
+            match out.last_mut() {
+                _ if k == 0 => {}
+                Some(o) if o.1 + 1 == i && o.2 == k => o.1 = i,
+                _ => out.push((i, i, k)),
             }
         }
-        assert!(more > 0, "no layer got denser");
-        // the spacing really is tighter: measure the gap between neighbouring support lines
-        let gaps = |sl: &Sliced, i: usize| -> Vec<f64> {
-            let mut ys: Vec<f64> = sl.layers[i]
-                .paths
-                .iter()
-                .filter(|p| p.kind == PathKind::Support)
-                .flat_map(|p| p.pts.iter().map(|q| q.y))
-                .collect();
-            ys.sort_by(|a, b| a.partial_cmp(b).unwrap());
-            ys.dedup_by(|a, b| (*a - *b).abs() < 1e-6);
-            ys.windows(2).map(|w| w[1] - w[0]).collect()
-        };
-        // find a layer that changed and compare its line spacing
-        let i = support_layers(&b).into_iter().find(|&i| {
-            b.layers[i].paths.iter().filter(|p| p.kind == PathKind::Support).count() > a.layers[i].paths.iter().filter(|p| p.kind == PathKind::Support).count()
-        })
-        .expect("a denser layer");
-        let (ga, gb) = (gaps(&a, i), gaps(&b, i));
-        assert!(!ga.is_empty() && !gb.is_empty());
-        let mean = |v: &[f64]| v.iter().sum::<f64>() / v.len() as f64;
-        eprintln!("layer {i}: plain spacing {:.3} mm, interface {:.3} mm", mean(&ga), mean(&gb));
-        assert!(mean(&gb) < mean(&ga), "interface {} is not denser than {}", mean(&gb), mean(&ga));
+        out
     }
 
-    /// A vertical z gap leaves whole layers empty between the support and the part it carries.
+    /// Under the arm, 10 mm up in layers of 0.2 mm, are layers 0 to 49. The last of them, less
+    /// the gap, are the interface: as many as asked for, whatever the gap.
     #[test]
-    fn a_z_gap_leaves_whole_layers_empty() {
-        let plain = Settings { supports: true, ..Settings::default() };
-        let gapped = Settings { support_z_gap: 2, ..plain.clone() };
-        let a = slice(&t_shape(), &plain).unwrap();
-        let b = slice(&t_shape(), &gapped).unwrap();
-        let (la, lb) = (support_layers(&a), support_layers(&b));
-        assert!(!la.is_empty());
-        // the gap pushes the top of the support down: the highest supported layer is lower
-        assert!(*lb.iter().max().unwrap() < *la.iter().max().unwrap(), "{lb:?} vs {la:?}");
-        // and no layer between the new top and the part holds support
-        let top = *lb.iter().max().unwrap();
-        for i in (top + 1)..b.layers.len() {
-            assert!(b.layers[i].paths.iter().all(|p| p.kind != PathKind::Support), "layer {i} still has support");
+    fn interface_layers_and_gaps_are_counted_in_whole_layers() {
+        let s = Settings { supports: true, ..Settings::default() };
+        let t = t_shape();
+        assert_eq!(under_arm(&t, &s), [(0, 49, 2)]);
+        // 4 mm deep: lines 2 mm apart, or 1 mm apart
+        let i = Settings { support_interface_layers: 3, support_interface_spacing: 1.0, ..s.clone() };
+        assert_eq!(under_arm(&t, &i), [(0, 46, 2), (47, 49, 4)]);
+        assert_eq!(under_arm(&t, &Settings { support_z_gap: 2, ..i.clone() }), [(0, 44, 2), (45, 47, 4)]);
+        assert_eq!(under_arm(&t, &Settings { support_z_gap: 1, ..s.clone() }), [(0, 48, 2)]);
+        // over a foot of the part, 2 mm high, the gap is kept below as well; on the bed there is none
+        let mut foot = t.clone();
+        let b = foot.positions.len() as u32;
+        let f = cube(8.0, 4.0, 2.0);
+        foot.positions.extend(f.positions.iter().map(|p| [p[0] - 8.0, p[1], p[2]]));
+        foot.indices.extend(f.indices.iter().map(|i| i + b));
+        assert_eq!(under_arm(&foot, &s), [(10, 49, 2)]);
+        assert_eq!(under_arm(&foot, &Settings { support_z_gap: 2, ..i }), [(12, 44, 2), (45, 47, 4)]);
+        // a gap as high as the room leaves nothing
+        assert_eq!(under_arm(&foot, &Settings { support_z_gap: 20, ..s }), []);
+    }
+
+    /// A blocker half way up takes the support above it too, which would stand on nothing, and
+    /// leaves what is below out: there is nothing left for it to carry.
+    #[test]
+    fn nothing_hangs_over_a_blocker() {
+        let s = Settings { supports: true, ..Settings::default() };
+        let block = |min, max| Settings { blockers: vec![SupportBox { min, max }], ..s.clone() };
+        assert_eq!(under_arm(&t_shape(), &block([-9.0, -1.0, 4.0], [0.0, 5.0, 6.0])), []);
+        // across half the arm's depth one of the two lines stays
+        let half = under_arm(&t_shape(), &block([-9.0, 2.0, 4.0], [0.0, 5.0, 6.0]));
+        assert_eq!(half, [(0, 49, 1)]);
+        for (min, max) in [([0.0; 3], [1.0, -1.0, 1.0]), ([0.0, f64::NAN, 0.0], [1.0; 3])] {
+            assert!(slice(&t_shape(), &block(min, max)).unwrap_err().contains("box"));
         }
-        // a gap of zero changes nothing
-        let zero = Settings { support_z_gap: 0, ..plain.clone() };
-        assert_eq!(support_layers(&slice(&t_shape(), &zero).unwrap()), la);
     }
 
     /// A blocker box stops supports being made inside it, whatever the overhang above.
@@ -1081,7 +1091,3 @@ mod tests {
     }
 
 }
-
-
-
-

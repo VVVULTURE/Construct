@@ -231,98 +231,36 @@ pub fn nest(parts: &[NestPart], s: &NestSettings) -> Result<Nest, String> {
     Ok(Nest { placements, unplaced, utilisation: used / (sw * sh), cell })
 }
 
-/// Nest over as many sheets as it takes: `max_sheets` at most, stopping early once everything is
-/// placed. Each sheet is filled by [`nest`] on its own, so the first sheet is exactly what a single
-/// call gives; copy numbers run on across the sheets and are unique over all of them.
-///
-/// A part that fits on no sheet is reported once, on the sheet where it was first found missing,
-/// and does not start an empty sheet: if a sheet places nothing at all, every later sheet would
-/// place nothing either, so the run stops there.
-///
-/// What is left over when `max_sheets` runs out is exact: it is the last sheet's `unplaced`, and
-/// the copies placed across all sheets plus that remainder add up to the quantities asked for.
+/// Nests over as many sheets as it takes, `max_sheets` at most, each filled by [`nest`] with what
+/// the ones before left over. Copy numbers run on from sheet to sheet. What fits on none of them,
+/// or is left when the sheets run out, is in the last one's `unplaced`; where nothing fits at
+/// all that is an empty first sheet.
 pub fn nest_sheets(parts: &[NestPart], s: &NestSettings, max_sheets: usize) -> Result<Vec<Nest>, String> {
     if max_sheets == 0 {
         return Err("at least one sheet is needed".into());
     }
-    // let `nest` do its own checking of the sheet and the spacing on the first pass
-    let probe = nest(parts, s)?;
-    let _ = probe;
-
-    let mut left: Vec<usize> = parts.iter().map(|p| p.qty).collect();
-    // copies of each part already placed on earlier sheets, so copy numbers stay unique
-    let mut done = vec![0usize; parts.len()];
+    let mut left = parts.to_vec();
     let mut sheets: Vec<Nest> = Vec::new();
-    // the first sheet, kept in case nothing could be placed at all and the remainder still has to
-    // be reported once rather than vanishing
-    let mut fallback: Option<Nest> = None;
-
-    for _ in 0..max_sheets {
-        if left.iter().all(|q| *q == 0) {
+    while sheets.len() < max_sheets && (sheets.is_empty() || left.iter().any(|p| p.qty > 0)) {
+        let mut n = nest(&left, s)?;
+        if n.placements.is_empty() && !sheets.is_empty() {
+            // nor would anything fit on another
             break;
         }
-        // a sheet holding only the copies still to place, in the same order as `parts`, so the
-        // part indices in `unplaced` line up with ours
-        let sub: Vec<NestPart> = parts
-            .iter()
-            .zip(&left)
-            .map(|(p, q)| NestPart { name: p.name.clone(), mesh: p.mesh.clone(), qty: *q })
-            .collect();
-        let mut n = nest(&sub, s)?;
-        if fallback.is_none() {
-            fallback = Some(n.clone());
-        }
-
-        // `nest` numbers each part's copies from zero, so shift them by what earlier sheets took.
-        // Counting first and then shifting keeps the numbers contiguous; adding as we go would
-        // interleave with the copies already numbered on this sheet.
-        let mut taken = vec![0usize; parts.len()];
-        for pl in &n.placements {
-            taken[pl.part] += 1;
-        }
-        for pi in 0..parts.len() {
-            for pl in n.placements.iter_mut().filter(|pl| pl.part == pi) {
-                pl.copy += done[pi];
-            }
-            done[pi] += taken[pi];
-        }
-
-        // a sheet that placed nothing is dropped rather than pushed: a part too big for this sheet
-        // is too big for every one, so starting another would only add empty sheets
         let empty = n.placements.is_empty();
-        for (pi, q) in left.iter_mut().enumerate() {
-            *q = q.saturating_sub(taken[pi]);
+        let before: Vec<usize> = parts.iter().zip(&left).map(|(p, l)| p.qty - l.qty).collect();
+        for p in &mut n.placements {
+            p.copy += before[p.part];
+            left[p.part].qty -= 1;
         }
-        if !empty {
-            sheets.push(n);
+        if let Some(l) = sheets.last_mut() {
+            l.unplaced.clear();
         }
-        // and nothing a later sheet could place, so the run ends here
+        sheets.push(n);
         if empty {
             break;
         }
     }
-
-    // what is left over is exact: computed from the quantities still to place, not read back off a
-    // sheet's own report, which would repeat every earlier sheet's misses. Only the last sheet
-    // carries it, so `sheets.last().unplaced` is the remainder and nothing else.
-    let remaining: Vec<(usize, usize)> = left.iter().enumerate().filter(|(_, q)| **q > 0).map(|(i, q)| (i, *q)).collect();
-    let keep = sheets.len().saturating_sub(1);
-    for n in &mut sheets[..keep] {
-        n.unplaced = vec![];
-    }
-    match sheets.last_mut() {
-        Some(last) => last.unplaced = remaining.clone(),
-        // nothing at all could be placed: report once on a sheet of its own rather than lose it
-        None if !remaining.is_empty() => {
-            if let Some(mut n) = fallback {
-                n.placements.clear();
-                n.unplaced = remaining;
-                sheets.push(n);
-            }
-        }
-        None => {}
-    }
-
     Ok(sheets)
 }
 

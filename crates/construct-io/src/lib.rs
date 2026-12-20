@@ -839,7 +839,7 @@ pub fn thermal(scene: &Scene, doc: &Document, study: &construct_model::ThermalSt
 /// are ignored).
 pub fn modes(scene: &Scene, doc: &Document, study: &construct_model::StressStudy, count: usize) -> Result<construct_fea::Modes, String> {
     let (s, tm) = fea_setup(scene, doc, study)?;
-    construct_fea::modes(&tm, &s.material, s.cell, &s.fixed, count)
+    construct_fea::modes(&tm, &s.material, s.cell, &s.fixed, &s.sliding, count)
 }
 
 /// Linear buckling of a stress study: load factors on its loads, lowest first.
