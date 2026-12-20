@@ -152,6 +152,10 @@ pub enum Command {
     SetExtraParts {
         parts: Vec<crate::ExtraPart>,
     },
+    /// Replaces the analyses kept with the design.
+    SetAnalyses {
+        analyses: Vec<crate::SavedAnalysis>,
+    },
     SetUnits {
         units: LengthUnit,
     },
@@ -465,6 +469,10 @@ impl Command {
                 crate::check_extra_parts(parts).map_err(CommandError::Invalid)?;
                 doc.extra_parts = parts.iter().cloned().map(crate::ExtraPart::tidy).collect();
             }
+            Command::SetAnalyses { analyses } => {
+                crate::check_analyses(analyses).map_err(CommandError::Invalid)?;
+                doc.analyses = analyses.iter().map(|a| crate::SavedAnalysis { name: a.name.trim().into(), kind: a.kind.clone() }).collect();
+            }
             Command::SetBodyMaterial { body, material } => {
                 if material.is_empty() {
                     for b in doc.alike(*body) {
@@ -685,6 +693,7 @@ impl Command {
             Command::SetBodyLook { .. } => "Appearance".into(),
             Command::SetBodyProperties { .. } => "Properties".into(),
             Command::SetExtraParts { .. } => "Parts list".into(),
+            Command::SetAnalyses { .. } => "Analyses".into(),
             Command::SetStudies { .. } => "Stress study".into(),
             Command::SetThermalStudies { .. } => "Thermal study".into(),
             Command::SetDrawings { .. } => "Drawing".into(),

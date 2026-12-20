@@ -245,6 +245,9 @@ pub fn changes(from: &Document, to: &Document) -> Vec<String> {
     if from.extra_parts != to.extra_parts {
         out.push("Changed the parts added to the parts list".into());
     }
+    if from.analyses != to.analyses {
+        out.push("Changed the analyses".into());
+    }
     if out.is_empty() && from != to {
         out.push("Changed settings outside the timeline".into());
     }

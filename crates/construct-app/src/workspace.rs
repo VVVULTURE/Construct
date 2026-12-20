@@ -365,6 +365,9 @@ pub struct UiSettings {
     /// Curvature combs: teeth per line, and the tallest tooth in percent of the model's size.
     pub comb_teeth: u32,
     pub comb_size: f32,
+    /// The same for the combs on isocurves.
+    pub iso_teeth: u32,
+    pub iso_size: f32,
     /// Isocurves: lines each way, which ways (0 both, 1 and 2 one), and combs on them.
     pub iso_lines: u32,
     pub iso_way: u8,
@@ -448,6 +451,8 @@ impl Default for UiSettings {
             curv_radius: 10.0,
             comb_teeth: 50,
             comb_size: 10.0,
+            iso_teeth: 50,
+            iso_size: 10.0,
             iso_lines: 5,
             iso_way: 0,
             iso_combs: false,

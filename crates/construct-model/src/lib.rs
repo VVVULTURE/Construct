@@ -406,6 +406,75 @@ pub fn check_extra_parts(all: &[ExtraPart]) -> Result<(), String> {
     Ok(())
 }
 
+/// An analysis kept with the design, to be shown again.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SavedAnalysis {
+    pub name: String,
+    pub kind: AnalysisKind,
+}
+
+/// Lengths in mm, angles in degrees.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum AnalysisKind {
+    Zebra,
+    /// Along one of the axes, either way.
+    Draft { pull: glam::DVec3, threshold: f64 },
+    CurvatureMap { radius: f64 },
+    EnvironmentMap,
+    MinimumRadius { largest: f64, smallest: f64, sharp: bool },
+    Accessibility { from: glam::DVec3 },
+    /// The tallest tooth in percent of the model's size.
+    CurvatureComb { edges: Vec<(BodyId, String)>, teeth: u32, tallest: f64 },
+    Isocurves { faces: Vec<(BodyId, String)>, lines: u32, u: bool, v: bool, combs: bool, teeth: u32, tallest: f64 },
+}
+
+impl AnalysisKind {
+    pub fn title(&self) -> &'static str {
+        match self {
+            AnalysisKind::Zebra => "Zebra",
+            AnalysisKind::Draft { .. } => "Draft",
+            AnalysisKind::CurvatureMap { .. } => "Curvature Map",
+            AnalysisKind::EnvironmentMap => "Environment Map",
+            AnalysisKind::MinimumRadius { .. } => "Minimum Radius",
+            AnalysisKind::Accessibility { .. } => "Accessibility",
+            AnalysisKind::CurvatureComb { .. } => "Curvature Comb",
+            AnalysisKind::Isocurves { .. } => "Isocurves",
+        }
+    }
+
+    fn check(&self) -> Result<(), &'static str> {
+        let combs = |teeth: u32, tallest: f64| if (2..=100).contains(&teeth) && (0.1..=100.0).contains(&tallest) { Ok(()) } else { Err("a comb has 2 to 100 teeth, the tallest 0.1 to 100 percent of the model's size") };
+        let size = |r: f64| (0.001..=1e5).contains(&r);
+        match self {
+            AnalysisKind::Zebra | AnalysisKind::EnvironmentMap => Ok(()),
+            AnalysisKind::Draft { pull, .. } if !glam::DVec3::AXES.iter().any(|a| *pull == *a || *pull == -*a) => Err("the pull direction must be along an axis"),
+            AnalysisKind::Draft { threshold, .. } if !(0.0..=45.0).contains(threshold) => Err("the threshold must be from 0 to 45 degrees"),
+            AnalysisKind::Draft { .. } => Ok(()),
+            AnalysisKind::CurvatureMap { radius } => if (0.01..=1e5).contains(radius) { Ok(()) } else { Err("the reference radius must be from 0.01 to 100000 mm") },
+            AnalysisKind::MinimumRadius { largest, smallest, .. } => if size(*largest) && size(*smallest) && smallest <= largest { Ok(()) } else { Err("tool radii must be from 0.001 to 100000 mm, the smallest not over the largest") },
+            AnalysisKind::Accessibility { from } => if (from.length() - 1.0).abs() < 1e-6 { Ok(()) } else { Err("the direction must have a length of 1") },
+            AnalysisKind::CurvatureComb { edges, teeth, tallest } => if edges.is_empty() { Err("there are no edges") } else { combs(*teeth, *tallest) },
+            AnalysisKind::Isocurves { faces, .. } if faces.is_empty() => Err("there are no faces"),
+            AnalysisKind::Isocurves { lines, u, v, .. } if !(1..=20).contains(lines) || !(*u || *v) => Err("there must be 1 to 20 lines, along u, v or both"),
+            AnalysisKind::Isocurves { teeth, tallest, .. } => combs(*teeth, *tallest),
+        }
+    }
+}
+
+/// Every kept analysis has a name of its own and settings that can be shown.
+pub fn check_analyses(all: &[SavedAnalysis]) -> Result<(), String> {
+    for (i, a) in all.iter().enumerate() {
+        if a.name.trim().is_empty() || a.name.chars().any(char::is_control) {
+            return Err("an analysis needs a name of one line".into());
+        }
+        if all[..i].iter().any(|b| b.name.trim().to_lowercase() == a.name.trim().to_lowercase()) {
+            return Err(format!("there are two analyses called '{}'", a.name.trim()));
+        }
+        a.kind.check().map_err(|e| format!("{}: {e}", a.name.trim()))?;
+    }
+    Ok(())
+}
+
 /// Every property has a name of its own, and both texts are one line.
 pub fn check_properties(p: &[Property]) -> Result<(), String> {
     for (i, a) in p.iter().enumerate() {
@@ -2477,6 +2546,9 @@ pub struct Document {
     /// Parts that are not modelled, at the end of the parts list.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub extra_parts: Vec<ExtraPart>,
+    /// Analyses kept to be shown again (not part of the timeline).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub analyses: Vec<SavedAnalysis>,
     /// Stress studies (run on demand; not part of the timeline).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub studies: Vec<StressStudy>,
@@ -2525,6 +2597,7 @@ impl Default for Document {
             body_finishes: BTreeMap::new(),
             body_properties: BTreeMap::new(),
             extra_parts: Vec::new(),
+            analyses: Vec::new(),
             studies: Vec::new(),
             thermal_studies: Vec::new(),
             drawings: Vec::new(),

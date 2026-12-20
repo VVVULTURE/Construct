@@ -6617,6 +6617,7 @@ impl App {
                 });
             }
         }
+        self.analysis_folder(ui);
         ui.separator();
         if ui.button("Parameters…").clicked() {
             self.show_params = !self.show_params;

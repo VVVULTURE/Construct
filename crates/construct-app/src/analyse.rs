@@ -4,6 +4,7 @@
 
 use super::*;
 use construct_io::analysis::{Ask, Comb, Found};
+use construct_model::{AnalysisKind, SavedAnalysis};
 
 #[derive(Default)]
 pub(crate) struct AnaUi {
@@ -14,6 +15,10 @@ pub(crate) struct AnaUi {
     faces: Vec<(BodyId, String)>,
     /// A side taken from a face, instead of an axis.
     from: Option<DVec3>,
+    /// The analyses of the design that are on show, as shading, combs and isocurves.
+    kept: [Option<String>; 3],
+    /// One being renamed, and its new name.
+    naming: Option<(String, String)>,
     asked: Option<(Ask, u64)>,
     number: u64,
     /// The answer and the state of the design it is for.
@@ -27,6 +32,33 @@ const BAD: [f32; 3] = [0.90, 0.24, 0.21];
 const TOOTH: [f32; 3] = [0.95, 0.35, 0.85];
 const ISO: [f32; 3] = [0.10, 0.85, 0.95];
 
+/// A number as it is written, so that 0.1 does not turn into 0.10000000149.
+fn plain(v: f32) -> f64 {
+    v.to_string().parse().unwrap_or(v as f64)
+}
+
+/// Which of the three things shown at once an analysis is: shading, combs or isocurves.
+fn slot(k: &AnalysisKind) -> usize {
+    match k {
+        AnalysisKind::CurvatureComb { .. } => 1,
+        AnalysisKind::Isocurves { .. } => 2,
+        _ => 0,
+    }
+}
+
+fn icon(k: &AnalysisKind) -> &'static str {
+    match k {
+        AnalysisKind::Zebra => "zebra",
+        AnalysisKind::Draft { .. } => "draftana",
+        AnalysisKind::CurvatureMap { .. } => "curvana",
+        AnalysisKind::EnvironmentMap => "envana",
+        AnalysisKind::MinimumRadius { .. } => "toolana",
+        AnalysisKind::Accessibility { .. } => "reachana",
+        AnalysisKind::CurvatureComb { .. } => "combana",
+        AnalysisKind::Isocurves { .. } => "isoana",
+    }
+}
+
 fn vtx(pos: DVec3, nrm: DVec3, col: [f32; 3]) -> Vtx {
     Vtx { pos: pos.as_vec3().to_array(), nrm: nrm.as_vec3().to_array(), fin: crate::gpu::NO_FINISH, col }
 }
@@ -37,6 +69,171 @@ fn sharpest<'a>(c: impl Iterator<Item = &'a Comb>) -> f64 {
 }
 
 impl App {
+    /// What is on show in a slot, as it would be kept with the design.
+    fn ana_now(&self, slot: usize) -> Option<AnalysisKind> {
+        let u = &self.ui_cfg;
+        Some(match slot {
+            0 if u.zebra => AnalysisKind::Zebra,
+            0 => match u.analysis {
+                1 => AnalysisKind::Draft { pull: glam::Vec3::from(draft_dir_vec(u.draft_dir)).as_dvec3(), threshold: plain(u.draft_angle) },
+                2 => AnalysisKind::CurvatureMap { radius: plain(u.curv_radius) },
+                3 => AnalysisKind::EnvironmentMap,
+                4 => AnalysisKind::MinimumRadius { largest: plain(u.tool_max), smallest: plain(u.tool_min), sharp: u.tool_sharp },
+                5 => AnalysisKind::Accessibility { from: self.reach_from() },
+                _ => return None,
+            },
+            1 if self.ana.comb && !self.ana.edges.is_empty() => AnalysisKind::CurvatureComb { edges: self.ana.edges.clone(), teeth: u.comb_teeth, tallest: plain(u.comb_size) },
+            2 if self.ana.iso && !self.ana.faces.is_empty() => AnalysisKind::Isocurves { faces: self.ana.faces.clone(), lines: u.iso_lines, u: u.iso_way != 2, v: u.iso_way != 1, combs: u.iso_combs, teeth: u.iso_teeth, tallest: plain(u.iso_size) },
+            _ => return None,
+        })
+    }
+
+    /// Puts an analysis on show.
+    fn ana_show(&mut self, k: &AnalysisKind) {
+        let u = &mut self.ui_cfg;
+        let side = |d: DVec3| (0..6u8).find(|i| glam::Vec3::from(draft_dir_vec(*i)).as_dvec3() == d);
+        if slot(k) == 0 {
+            u.zebra = *k == AnalysisKind::Zebra;
+            u.analysis = analysis_of(icon(k));
+        }
+        match k {
+            AnalysisKind::Zebra | AnalysisKind::EnvironmentMap => {}
+            AnalysisKind::Draft { pull, threshold } => (u.draft_dir, u.draft_angle) = (side(*pull).unwrap_or(0), *threshold as f32),
+            AnalysisKind::CurvatureMap { radius } => u.curv_radius = *radius as f32,
+            AnalysisKind::MinimumRadius { largest, smallest, sharp } => (u.tool_max, u.tool_min, u.tool_sharp) = (*largest as f32, *smallest as f32, *sharp),
+            AnalysisKind::Accessibility { from } => {
+                self.ana.from = side(*from).is_none().then_some(*from);
+                u.reach_dir = side(*from).unwrap_or(u.reach_dir);
+            }
+            AnalysisKind::CurvatureComb { edges, teeth, tallest } => {
+                (self.ana.comb, self.ana.edges) = (true, edges.clone());
+                (u.comb_teeth, u.comb_size) = (*teeth, *tallest as f32);
+            }
+            AnalysisKind::Isocurves { faces, lines, u: along, v, combs, teeth, tallest } => {
+                (self.ana.iso, self.ana.faces) = (true, faces.clone());
+                (u.iso_lines, u.iso_combs) = (*lines, *combs);
+                u.iso_way = if *along && *v { 0 } else if *along { 1 } else { 2 };
+                (u.iso_teeth, u.iso_size) = (*teeth, *tallest as f32);
+            }
+        }
+        if slot(k) > 0 {
+            // what is selected would take the place of what was kept
+            self.sel.clear();
+        }
+        self.save_ui();
+    }
+
+    fn ana_hide(&mut self, slot: usize) {
+        match slot {
+            0 => (self.ui_cfg.zebra, self.ui_cfg.analysis) = (false, 0),
+            1 => self.ana.comb = false,
+            _ => self.ana.iso = false,
+        }
+        self.ana.kept[slot] = None;
+        self.save_ui();
+    }
+
+    /// Keeps what is on show with the design: under a new name, or in place of the one it
+    /// was opened from.
+    fn ana_keep(&mut self, at: usize) {
+        let Some(kind) = self.ana_now(at) else { return };
+        let mut all = self.doc.analyses.clone();
+        if let Some(a) = all.iter_mut().find(|a| Some(&a.name) == self.ana.kept[at].as_ref()) {
+            a.kind = kind;
+        } else {
+            let name = (1..).map(|n| format!("{} {n}", kind.title())).find(|n| !all.iter().any(|a| a.name.eq_ignore_ascii_case(n))).expect("some number is free");
+            self.ana.kept[at] = Some(name.clone());
+            all.push(SavedAnalysis { name, kind });
+        }
+        self.apply(Command::SetAnalyses { analyses: all });
+    }
+
+    /// Forgets which kept analysis is on show once another kind is, or it is gone.
+    fn ana_tidy(&mut self) {
+        for at in 0..3 {
+            let Some(n) = &self.ana.kept[at] else { continue };
+            let title = self.doc.analyses.iter().find(|a| a.name == *n).map(|a| a.kind.title());
+            if title.is_none() || title != self.ana_now(at).map(|k| k.title()) {
+                self.ana.kept[at] = None;
+            }
+        }
+    }
+
+    /// The browser's folder of kept analyses.
+    pub(super) fn analysis_folder(&mut self, ui: &mut egui::Ui) {
+        self.ana_tidy();
+        if self.doc.analyses.is_empty() {
+            return;
+        }
+        let all = self.doc.analyses.clone();
+        let (mut marks, mut change) = (Vec::new(), None);
+        egui::CollapsingHeader::new(format!("Analysis ({})", all.len())).id_salt("Analysis").default_open(true).show(ui, |ui| {
+            for (i, a) in all.iter().enumerate() {
+                let at = slot(&a.kind);
+                ui.horizontal(|ui| {
+                    let was = self.ana.kept[at].as_ref() == Some(&a.name);
+                    let mut on = was;
+                    let eye = eye_toggle(ui, &mut on);
+                    marks.push((format!("eye-{}", a.name), eye.rect));
+                    small_icon(ui, icon(&a.kind));
+                    if let Some((of, text)) = &mut self.ana.naming
+                        && *of == a.name
+                    {
+                        let r = ui.add(egui::TextEdit::singleline(text).desired_width(120.0));
+                        marks.push(("name-analysis".into(), r.rect));
+                        if r.lost_focus() {
+                            let new = text.trim().to_string();
+                            if !ui.input(|i| i.key_pressed(egui::Key::Escape)) && !new.is_empty() && new != a.name {
+                                let mut all = all.clone();
+                                all[i].name = new.clone();
+                                change = Some((all, was.then_some((at, new))));
+                            }
+                            self.ana.naming = None;
+                        } else {
+                            r.request_focus();
+                        }
+                    } else {
+                        let r = ui.selectable_label(was, &a.name).on_hover_text("double-click to show it with its settings · right-click for more");
+                        marks.push((format!("analysis-{}", a.name), r.rect));
+                        on |= r.double_clicked();
+                        r.context_menu(|ui| {
+                            for (k, l) in [("edit", "Edit"), ("rename", "Rename"), ("delete", "Delete")] {
+                                let r = ui.button(l);
+                                marks.push((format!("{k}-analysis"), r.rect));
+                                if r.clicked() {
+                                    match k {
+                                        "edit" => on = true,
+                                        "rename" => self.ana.naming = Some((a.name.clone(), a.name.clone())),
+                                        _ => {
+                                            let mut all = all.clone();
+                                            all.remove(i);
+                                            on = false;
+                                            change = Some((all, None));
+                                        }
+                                    }
+                                    ui.close();
+                                }
+                            }
+                        });
+                    }
+                    if on && !was {
+                        self.ana_show(&a.kind);
+                        self.ana.kept[at] = Some(a.name.clone());
+                    } else if was && !on {
+                        self.ana_hide(at);
+                    }
+                });
+            }
+        });
+        self.mark_handles(marks);
+        if let Some((all, shown)) = change
+            && self.apply(Command::SetAnalyses { analyses: all }).is_some()
+            && let Some((at, name)) = shown
+        {
+            self.ana.kept[at] = Some(name);
+        }
+    }
+
     /// Turns curvature combs or isocurves on and off.
     pub(super) fn toggle_lines(&mut self, comb: bool) {
         let on = if comb { &mut self.ana.comb } else { &mut self.ana.iso };
@@ -51,7 +248,7 @@ impl App {
     /// Each comb drawn with the steps between two teeth, so that a line with few teeth is
     /// still round.
     fn iso_steps(&self) -> usize {
-        48usize.div_ceil(self.ui_cfg.comb_teeth.clamp(2, 100) as usize - 1)
+        48usize.div_ceil(self.ui_cfg.iso_teeth.clamp(2, 100) as usize - 1)
     }
 
     /// Asks the kernel's thread for what the analyses on show need.
@@ -79,7 +276,7 @@ impl App {
             edge_teeth: teeth,
             faces: if self.ana.iso { self.ana.faces.clone() } else { vec![] },
             lines: (if u.iso_way == 2 { 0 } else { n }, if u.iso_way == 1 { 0 } else { n }),
-            line_teeth: (teeth - 1) * self.iso_steps() + 1,
+            line_teeth: (u.iso_teeth.clamp(2, 100) as usize - 1) * self.iso_steps() + 1,
             inside: u.analysis == 4,
             reach: (u.analysis == 5).then(|| self.reach_from()),
         };
@@ -116,7 +313,7 @@ impl App {
     pub(super) fn ana_key(&self) -> String {
         let u = &self.ui_cfg;
         let f = self.found().map(|f| Arc::as_ptr(f) as usize);
-        format!("{f:?} {} {} {} {} {} {} {} {} {}", u.analysis, u.tool_max, u.tool_min, u.tool_sharp, u.comb_size, u.iso_combs, u.comb_teeth, self.ana.comb, self.ana.iso)
+        format!("{f:?} {} {} {} {} {} {} {} {} {} {} {}", u.iso_size, u.iso_teeth, u.analysis, u.tool_max, u.tool_min, u.tool_sharp, u.comb_size, u.iso_combs, u.comb_teeth, self.ana.comb, self.ana.iso)
     }
 
     /// The sharp inside edges of a body, where they are to be shown.
@@ -165,12 +362,12 @@ impl App {
     pub(super) fn ana_lines(&self, dd: &mut DrawData, size: f64) {
         let Some(f) = self.found() else { return };
         let u = &self.ui_cfg;
-        let mut teeth = |combs: &[Comb], every: usize| {
+        let mut teeth = |combs: &[Comb], every: usize, tall: f32| {
             let most = sharpest(combs.iter());
             if most < 1e-9 {
                 return;
             }
-            let long = size * u.comb_size as f64 / 100.0 / most;
+            let long = size * tall as f64 / 100.0 / most;
             for c in combs {
                 // the teeth stand on the outside of the bend, a line along their tips
                 let tips: Vec<(DVec3, DVec3)> = c.iter().map(|(p, k)| (*p, *p - *k * long)).collect();
@@ -185,11 +382,11 @@ impl App {
             }
         };
         if self.ana.comb {
-            teeth(&f.edges, 1);
+            teeth(&f.edges, 1, u.comb_size);
         }
         if self.ana.iso {
             if u.iso_combs {
-                teeth(&f.lines, self.iso_steps());
+                teeth(&f.lines, self.iso_steps(), u.iso_size);
             }
             for l in &f.lines {
                 dd.edges.extend(l.windows(2).flat_map(|w| [w[0].0, w[1].0]).map(|q| vtx(q, DVec3::ZERO, ISO)));
@@ -202,7 +399,17 @@ impl App {
     pub(super) fn analysis_panel(&mut self, ui: &mut egui::Ui, rect: egui::Rect) {
         self.feed_analysis();
         let a = self.ui_cfg.analysis;
-        if a == 0 && !self.ana.comb && !self.ana.iso {
+        self.ana_tidy();
+        // whether what is on show can be kept, and under which name it is kept already
+        let keep: [Option<(&str, String)>; 3] = std::array::from_fn(|i| {
+            let now = self.ana_now(i)?;
+            match self.ana.kept[i].as_ref().and_then(|n| self.doc.analyses.iter().find(|a| a.name == *n)) {
+                None => Some(("Keep", "Keeps this analysis with the design, in the browser's Analysis folder".into())),
+                Some(a) => (a.kind != now).then(|| ("Update", format!("Keeps these settings as {}", a.name))),
+            }
+        });
+        let keeping = std::cell::Cell::new(None);
+        if a == 0 && !self.ui_cfg.zebra && !self.ana.comb && !self.ana.iso {
             return;
         }
         let mut save = false;
@@ -224,8 +431,8 @@ impl App {
         let (edges, faces) = (self.ana.edges.len(), self.ana.faces.len());
         egui::Area::new(ui.scope_id().with("analysis")).pivot(egui::Align2::LEFT_BOTTOM).fixed_pos(rect.left_bottom() + egui::vec2(12.0, -12.0)).show(ui.ctx(), |ui| {
             egui::Frame::popup(ui.style()).show(ui, |ui| {
-                ui.set_width(250.0);
-                let head = |ui: &mut egui::Ui, title: &str, marks: &mut Vec<(String, egui::Rect)>| {
+                ui.set_width(280.0);
+                let head = |ui: &mut egui::Ui, title: &str, at: usize, marks: &mut Vec<(String, egui::Rect)>| {
                     let mut off = false;
                     ui.horizontal(|ui| {
                         ui.label(RichText::new(title).strong());
@@ -233,6 +440,13 @@ impl App {
                             let r = ui.small_button("Close");
                             marks.push((format!("close-{title}"), r.rect));
                             off = r.clicked();
+                            if let Some((label, tip)) = &keep[at] {
+                                let r = ui.add(egui::Button::new(*label).small()).on_hover_text(tip);
+                                marks.push((format!("keep-{title}"), r.rect));
+                                if r.clicked() {
+                                    keeping.set(Some(at));
+                                }
+                            }
                         });
                     });
                     off
@@ -257,9 +471,16 @@ impl App {
                     });
                     c
                 };
+                if cfg.zebra {
+                    if head(ui, "Zebra Analysis", 0, &mut marks) {
+                        cfg.zebra = false;
+                        save = true;
+                    }
+                    small(ui, "Stripes kink where faces meet at an angle and jump where they bend differently.");
+                }
                 match a {
                     1 => {
-                        if head(ui, "Draft Analysis", &mut marks) {
+                        if head(ui, "Draft Analysis", 0, &mut marks) {
                             cfg.analysis = 0;
                             save = true;
                         }
@@ -272,7 +493,7 @@ impl App {
                         key(ui, &[([0.20, 0.78, 0.30], "positive"), ([0.98, 0.84, 0.18], "under threshold"), ([0.90, 0.22, 0.20], "negative")]);
                     }
                     2 => {
-                        if head(ui, "Curvature Map Analysis", &mut marks) {
+                        if head(ui, "Curvature Map Analysis", 0, &mut marks) {
                             cfg.analysis = 0;
                             save = true;
                         }
@@ -284,14 +505,14 @@ impl App {
                         small(ui, "Read from the display mesh: an indication, not a measurement. Curvature combs and isocurves give exact values.");
                     }
                     3 => {
-                        if head(ui, "Environment Map Analysis", &mut marks) {
+                        if head(ui, "Environment Map Analysis", 0, &mut marks) {
                             cfg.analysis = 0;
                             save = true;
                         }
                         small(ui, "Bodies are mirrors in a lined room. Lines that run on without a kink across an edge show a smooth join.");
                     }
                     4 => {
-                        if head(ui, "Minimum Radius Analysis", &mut marks) {
+                        if head(ui, "Minimum Radius Analysis", 0, &mut marks) {
                             cfg.analysis = 0;
                             save = true;
                         }
@@ -315,7 +536,7 @@ impl App {
                         small(ui, "How tightly faces curve inwards; narrow slots and depth are not looked at. Meshes are left out.");
                     }
                     5 => {
-                        if head(ui, "Accessibility Analysis", &mut marks) {
+                        if head(ui, "Accessibility Analysis", 0, &mut marks) {
                             cfg.analysis = 0;
                             save = true;
                         }
@@ -343,42 +564,44 @@ impl App {
                     }
                     _ => {}
                 }
-                let teeth = |ui: &mut egui::Ui, cfg: &mut crate::workspace::UiSettings, id: &str, marks: &mut Vec<(String, egui::Rect)>| {
+                let teeth = |ui: &mut egui::Ui, n: &mut u32, tall: &mut f32, id: &str, marks: &mut Vec<(String, egui::Rect)>| {
                     let mut c = false;
                     ui.horizontal(|ui| {
                         ui.label("Teeth");
-                        let r = ui.add(egui::DragValue::new(&mut cfg.comb_teeth).range(2..=100).speed(0.3));
+                        let r = ui.add(egui::DragValue::new(n).range(2..=100).speed(0.3));
                         marks.push((format!("{id}-teeth"), r.rect));
                         ui.label("Tallest").on_hover_text("The tallest tooth, as a part of the model's size");
-                        let t = ui.add(egui::DragValue::new(&mut cfg.comb_size).range(0.1..=100.0).speed(0.2).suffix(" %"));
+                        let t = ui.add(egui::DragValue::new(tall).range(0.1..=100.0).speed(0.2).suffix(" %"));
                         marks.push((format!("{id}-size"), t.rect));
                         c = r.changed() || t.changed();
                     });
                     c
                 };
                 if ana.0 {
-                    if head(ui, "Curvature Comb Analysis", &mut marks) {
+                    if head(ui, "Curvature Comb Analysis", 1, &mut marks) {
                         ana.0 = false;
                     }
                     if edges == 0 {
                         ui.label("Click edges on the model");
                     } else {
                         ui.label(match &bends {
+                            _ if found.as_ref().is_some_and(|f| f.edges.is_empty()) => "None of its edges was found".into(),
                             Some((r, true, ..)) => format!("Edges: {edges}, tightest radius {r}"),
                             Some(_) => format!("Edges: {edges}, straight"),
                             None => wait.clone(),
                         });
                     }
-                    save |= teeth(ui, &mut cfg, "comb", &mut marks);
+                    save |= teeth(ui, &mut cfg.comb_teeth, &mut cfg.comb_size, "comb", &mut marks);
                 }
                 if ana.1 {
-                    if head(ui, "Isocurve Analysis", &mut marks) {
+                    if head(ui, "Isocurve Analysis", 2, &mut marks) {
                         ana.1 = false;
                     }
                     if faces == 0 {
                         ui.label("Click faces or bodies on the model");
                     } else {
                         ui.label(match &bends {
+                            _ if found.as_ref().is_some_and(|f| f.lines.is_empty()) => "None of its faces was found".into(),
                             Some((.., r, true)) => format!("Faces: {faces}, tightest radius {r}"),
                             Some(_) => format!("Faces: {faces}, straight lines"),
                             None => wait.clone(),
@@ -399,7 +622,7 @@ impl App {
                     marks.push(("iso-combs".into(), r.rect));
                     save |= r.changed();
                     if cfg.iso_combs {
-                        save |= teeth(ui, &mut cfg, "iso", &mut marks);
+                        save |= teeth(ui, &mut cfg.iso_teeth, &mut cfg.iso_size, "iso", &mut marks);
                     }
                 }
                 for n in found.iter().flat_map(|f| &f.notes).take(3) {
@@ -413,10 +636,14 @@ impl App {
         if save {
             self.save_ui();
         }
+        if let Some(at) = keeping.get() {
+            self.ana_keep(at);
+        }
     }
 
     /// What the analyses show, for scripted runs.
     pub(super) fn print_analysis(&self) {
+        println!("kept: {:?} on show {:?} {:?}", self.doc.analyses, self.ana.kept, [0, 1, 2].map(|i| self.ana_now(i)));
         let Some(f) = self.found() else { return };
         let long = |c: &[Comb]| c.iter().map(|c| c.windows(2).map(|w| (w[1].0 - w[0].0).length()).sum::<f64>()).sum::<f64>();
         println!("analysis: {} edges {} teeth {} bend {:.6} lines {} long {:.3} bend {:.6} tight {:?} sharp {:?} reach {:?} notes {:?}", self.ui_cfg.analysis, f.edges.len(), f.edges.iter().map(Vec::len).sum::<usize>(), sharpest(f.edges.iter()), f.lines.len(), long(&f.lines), sharpest(f.lines.iter()), f.inside.iter().map(|i| i.tightest.map(|t| (t * 1e4).round() / 1e4)).collect::<Vec<_>>(), f.inside.iter().map(|i| i.sharp.len()).collect::<Vec<_>>(), f.reach.iter().map(|r| r.faces.iter().fold((0.0, 0.0), |s, f| (s.0 + f.0, s.1 + f.1))).map(|(a, b)| format!("{b:.1}/{a:.1}")).collect::<Vec<_>>(), f.notes);

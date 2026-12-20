@@ -80,7 +80,11 @@ pub fn analyse(engine: &mut Engine, scene: &Scene, ask: &Ask) -> Found {
             });
             match at {
                 Some(h) => hs.push(h),
-                None => out.notes.push(format!("{name} has no exact geometry to read")),
+                None => out.notes.push(match scene.body(*id) {
+                    None => format!("{name}: its body is not in the design any more"),
+                    Some(b) if matches!(b.kind, SceneBodyKind::Mesh) => format!("{name} has no exact geometry to read"),
+                    Some(b) => format!("{name} is not on {} any more", b.name),
+                }),
             }
         }
         hs

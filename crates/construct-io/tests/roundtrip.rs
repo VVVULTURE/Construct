@@ -2165,3 +2165,57 @@ fn derived_designs_follow_their_files() {
     assert_eq!(construct_io::sources(&host, Some(&there.join("host.construct")))[0].1, Source::Changed);
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+/// Analyses stay with the design, and only such as can be shown.
+#[test]
+fn analyses_are_kept_with_the_design() {
+    use construct_model::command::{Command, History};
+    use construct_model::{AnalysisKind as K, BodyId, Document, FeatureId, SavedAnalysis};
+    use glam::DVec3;
+    let mut d = Document::new("a");
+    assert!(!d.to_json().contains("analyses"), "nothing is written for designs without any");
+    let (mut h, b) = (History::new(), BodyId(FeatureId(1), 0));
+    let put = |v: &[(&str, K)]| Command::SetAnalyses { analyses: v.iter().map(|(n, k)| SavedAnalysis { name: n.to_string(), kind: k.clone() }).collect() };
+    let comb = |teeth, tallest| K::CurvatureComb { edges: vec![(b, "f1:+x&f1:+z".into())], teeth, tallest };
+    let iso = |lines, u, v| K::Isocurves { faces: vec![(b, "f1:+z".into())], lines, u, v, combs: true, teeth: 9, tallest: 0.1 };
+    let good = [
+        (" Stripes ", K::Zebra),
+        ("Room", K::EnvironmentMap),
+        ("Mould", K::Draft { pull: -DVec3::Z, threshold: 1.5 }),
+        ("Map", K::CurvatureMap { radius: 12.0 }),
+        ("Tools", K::MinimumRadius { largest: 5.0, smallest: 5.0, sharp: false }),
+        ("Reach", K::Accessibility { from: DVec3::new(0.6, 0.0, 0.8) }),
+        ("Comb", comb(2, 100.0)),
+        ("Lines", iso(20, false, true)),
+    ];
+    h.apply(&mut d, &put(&good)).unwrap();
+    assert_eq!((d.analyses.len(), d.analyses[0].name.as_str()), (8, "Stripes"));
+    let p = std::env::temp_dir().join(format!("construct-analyses-{}.construct", std::process::id()));
+    construct_io::save(&d, &p).unwrap();
+    assert_eq!(construct_io::load(&p).unwrap(), d);
+    std::fs::remove_file(&p).unwrap();
+
+    let before = d.clone();
+    for bad in [
+        ("", K::Zebra),
+        ("two\nlines", K::Zebra),
+        ("d", K::Draft { pull: DVec3::new(0.6, 0.0, 0.8), threshold: 1.0 }),
+        ("d", K::Draft { pull: DVec3::Z, threshold: 46.0 }),
+        ("d", K::Draft { pull: DVec3::Z, threshold: f64::NAN }),
+        ("m", K::CurvatureMap { radius: 0.0 }),
+        ("t", K::MinimumRadius { largest: 1.0, smallest: 2.0, sharp: true }),
+        ("r", K::Accessibility { from: DVec3::ZERO }),
+        ("c", comb(1, 5.0)),
+        ("c", comb(101, 5.0)),
+        ("c", comb(5, 0.0)),
+        ("c", K::CurvatureComb { edges: vec![], teeth: 5, tallest: 5.0 }),
+        ("i", iso(0, true, true)),
+        ("i", iso(5, false, false)),
+    ] {
+        assert!(h.apply(&mut d, &put(std::slice::from_ref(&bad))).is_err(), "{bad:?}");
+        assert_eq!(d, before);
+    }
+    assert!(h.apply(&mut d, &put(&[("Same", K::Zebra), ("same ", K::EnvironmentMap)])).is_err());
+    h.undo(&mut d);
+    assert!(d.analyses.is_empty());
+}
