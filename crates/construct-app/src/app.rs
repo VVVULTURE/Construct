@@ -24,6 +24,8 @@ mod sim;
 mod partslist;
 #[path = "select.rs"]
 mod select;
+#[path = "boundary.rs"]
+mod boundary;
 #[path = "sheetrule.rs"]
 mod sheetrule;
 #[path = "measure.rs"]
@@ -55,6 +57,8 @@ pub enum Sel {
     },
     Body(BodyId),
     Feature(FeatureId),
+    /// A corner, with an edge that ends there.
+    Vertex { edge: EdgeRef, at: DVec3 },
 }
 
 impl Sel {
@@ -62,6 +66,7 @@ impl Sel {
     fn same(&self, o: &Sel) -> bool {
         match (self, o) {
             (Sel::Face { body: a, name: n, .. }, Sel::Face { body: b, name: m, .. }) | (Sel::Edge { body: a, name: n, .. }, Sel::Edge { body: b, name: m, .. }) => a == b && n == m,
+            (Sel::Vertex { edge: a, at: p }, Sel::Vertex { edge: b, at: q }) => a.body == b.body && p.distance(*q) < 1e-6,
             _ => self == o,
         }
     }
@@ -251,6 +256,7 @@ pub struct App {
     select: select::SelectUi,
     /// The sketch or construction plane under the pointer.
     over_feature: Option<FeatureId>,
+    over_vertex: Option<Sel>,
     /// How derived designs stand to their files, when that was last looked at, and at what.
     derived: Vec<(FeatureId, construct_io::Source)>,
     derived_at: Option<Instant>,
@@ -467,6 +473,7 @@ impl App {
             win_start: None,
             select: Default::default(),
             over_feature: None,
+            over_vertex: None,
             derived: vec![],
             derived_at: None,
             derived_key: 0,
@@ -973,6 +980,7 @@ impl App {
             let b = match s {
                 Sel::Body(b) => *b,
                 Sel::Face { body, .. } | Sel::Edge { body, .. } => *body,
+                Sel::Vertex { edge, .. } => edge.body,
                 _ => continue,
             };
             if !v.contains(&b) {
@@ -2809,7 +2817,7 @@ impl App {
         let sketch_drag = self.sketch.as_ref().is_some_and(|s| s.drag.is_some());
         // a left-drag that starts on empty space draws a selection window (Fusion), unless
         // the user chose left-drag orbiting
-        let free = self.sketch.is_none() && self.dialog.is_none() && !self.pick_sketch_plane && !self.measuring.on;
+        let free = self.sketch.is_none() && self.dialog.is_none() && !self.pick_sketch_plane && !self.measuring.on && self.select.boundary.is_none();
         if resp.drag_started_by(egui::PointerButton::Primary)
             && free
             && self.ui_cfg.window_select
@@ -2865,6 +2873,7 @@ impl App {
             }
         }
         self.over_feature = None;
+        self.over_vertex = None;
         // sketch interaction
         if self.sketch.is_some() && self.project_mode {
             self.hover = pointer.filter(|p| rect.contains(*p)).and_then(|p| {
@@ -2951,7 +2960,11 @@ impl App {
                 })
             });
             let idle = free && !drawing && self.sim.pick.is_none() && self.looks.brush.is_none();
-            self.over_feature = pointer.filter(|p| idle && rect.contains(*p)).and_then(|p| self.free_feature(local(p), size, &self.hover));
+            self.over_vertex = pointer.filter(|p| idle && rect.contains(*p)).and_then(|p| self.free_vertex(local(p), size));
+            if self.over_vertex.is_some() {
+                self.hover = None;
+            }
+            self.over_feature = pointer.filter(|p| idle && self.over_vertex.is_none() && rect.contains(*p)).and_then(|p| self.free_feature(local(p), size, &self.hover));
             if resp.clicked()
                 && let Some(p) = resp.interact_pointer_pos()
             {
@@ -2977,16 +2990,15 @@ impl App {
                     self.measure_click(&hit, local(p), size);
                 } else if self.dialog.is_some() {
                     self.dialog_pick(hit, local(p));
+                } else if self.select.boundary.is_some() {
+                    self.bound_click(&hit);
                 } else if self.sim_click(&hit) || self.look_click(&hit) {
                 } else if let Some(f) = self.over_feature {
                     self.toggle_sel(Sel::Feature(f), modifiers.shift || modifiers.ctrl);
                 } else {
-                    match hit.as_ref().and_then(|h| self.hit_to_sel(h)) {
-                        Some(s) => {
-                            // a double-click selects the whole body
-                            let s = self.as_wanted(s, resp.double_clicked());
-                            self.toggle_sel(s, modifiers.shift || modifiers.ctrl);
-                        }
+                    match self.over_vertex.clone().or_else(|| hit.as_ref().and_then(|h| self.hit_to_sel(h))) {
+                        // a double-click selects the whole body
+                        Some(s) => self.click_select(s, resp.double_clicked(), modifiers.shift || modifiers.ctrl),
                         None => {
                             if !modifiers.shift {
                                 self.sel.clear();
@@ -3192,6 +3204,8 @@ impl App {
                 painter.extend(egui::Shape::dashed_line(&back, egui::Stroke::new(0.8, line.color), 6.0, 4.0));
             }
         }
+        self.draw_vertices(&painter, rect, size);
+        self.boundary_canvas(ui, &painter, rect, size);
         self.radial_menu(ui);
         self.feed_waiting();
         self.sim_arrows(&painter);
@@ -3257,6 +3271,13 @@ impl App {
     /// while the preview recomputes). Returns the new value while dragging.
     #[allow(clippy::too_many_arguments)]
     fn linear_handle(&mut self, ui: &mut egui::Ui, painter: &egui::Painter, rect: egui::Rect, size: DVec2, key: &str, base: DVec3, dir: DVec3, value: f64, col: Color32, label: bool) -> Option<f64> {
+        self.scaled_handle(ui, painter, rect, size, key, base, dir, value, col, label, 1.0)
+    }
+
+    /// `linear_handle` whose label says the value `times` over: the whole width for an arrow
+    /// that moves half of it.
+    #[allow(clippy::too_many_arguments)]
+    fn scaled_handle(&mut self, ui: &mut egui::Ui, painter: &egui::Painter, rect: egui::Rect, size: DVec2, key: &str, base: DVec3, dir: DVec3, value: f64, col: Color32, label: bool, times: f64) -> Option<f64> {
         let dir = dir.normalize_or_zero();
         if dir == DVec3::ZERO {
             return None;
@@ -3287,7 +3308,7 @@ impl App {
         let n = egui::vec2(-u.y, u.x);
         painter.add(egui::Shape::convex_polygon(vec![t + u * 9.0, t - u * 3.0 + n * 6.0, t - u * 3.0 - n * 6.0], c, egui::Stroke::new(1.0, Color32::from_rgb(20, 22, 28))));
         if label || hot {
-            let text = format!("{} mm", fmt_step((value * 100.0).round() / 100.0));
+            let text = format!("{} mm", fmt_step((value * times * 100.0).round() / 100.0));
             let galley = painter.layout_no_wrap(text, egui::FontId::proportional(12.5), Color32::from_rgb(235, 238, 244));
             let at = t + n * 16.0 + egui::vec2(6.0, -8.0);
             let bg = egui::Rect::from_min_size(at, galley.size()).expand2(egui::vec2(6.0, 3.0));
@@ -6825,7 +6846,7 @@ impl App {
         if self.sel.is_empty() {
             ui.label(
                 RichText::new(
-                    "Select a face, edge or body to inspect it. Double-click selects a whole body.",
+                    "Select a face, edge, vertex or body to inspect it. Double-click selects a whole body.",
                 )
                 .weak(),
             );
@@ -6926,6 +6947,14 @@ impl App {
                     ui.strong("Edge");
                     ui.label(RichText::new(name).monospace().small());
                     ui.label(format!("on {}", s.body(*body).map(|b| b.name.as_str()).unwrap_or("?")));
+                }
+                Sel::Vertex { edge, at } => {
+                    ui.strong("Vertex");
+                    // one or two are measured above
+                    if self.sel.len() > 2 {
+                        ui.label(self.point_text(*at));
+                    }
+                    ui.label(format!("on {}", s.body(edge.body).map(|b| b.name.as_str()).unwrap_or("?")));
                 }
                 Sel::Feature(_) => {}
             }
@@ -8145,7 +8174,11 @@ impl App {
             if resp.hovered() {
                 ui.painter().rect_filled(r, 5.0, Color32::from_rgb(56, 61, 72));
             }
-            let icon = if self.ui_cfg.sel_priority == 1 { "box" } else { "sk_select" };
+            let icon = match self.ui_cfg.sel_priority {
+                select::BODY => "box",
+                select::COMPONENT => "component",
+                _ => "sk_select",
+            };
             crate::icons::paint(ui.painter(), egui::Rect::from_center_size(r.center() - egui::vec2(0.0, 6.0), egui::vec2(26.0, 26.0)), icon);
             if self.ui_cfg.icon_labels {
                 ui.painter().text(r.center_bottom() - egui::vec2(0.0, 6.0), egui::Align2::CENTER_CENTER, "Select", egui::FontId::proportional(10.5), Color32::from_rgb(200, 206, 216));
@@ -9403,6 +9436,10 @@ impl App {
             if on_sheet && self.sheet_key(k) {
                 continue;
             }
+            if self.select.boundary.is_some() && matches!(k, Key::Escape | Key::Enter) {
+                self.close_boundary(k == Key::Enter);
+                continue;
+            }
             match k {
                 Key::Escape => {
                     self.pick_sketch_plane = false;
@@ -10111,6 +10148,7 @@ impl eframe::App for App {
         self.rule_window(&ctx);
         self.convert_window(&ctx);
         self.component_window(&ctx);
+        self.boundary_window(&ctx);
         self.parts_window(&ctx);
         self.materials_window(&ctx);
         if self.customize {
@@ -10407,6 +10445,7 @@ impl App {
                         Sel::Edge { body, name, .. } => format!("edge {body} {name}"),
                         Sel::Body(b) => format!("body {b}"),
                         Sel::Feature(f) => format!("feature {f}"),
+                        Sel::Vertex { edge, at } => format!("vertex {} {at}", edge.body),
                     }).collect::<Vec<_>>());
                     println!("waiting: {:?}", self.waiting.as_ref().map(|w| &w.1));
                     for b in self.scene.iter().flat_map(|s| &s.bodies) {

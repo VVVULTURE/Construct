@@ -379,8 +379,8 @@ pub struct UiSettings {
     pub tool_sharp: bool,
     /// The side things are reached from, counted as `draft_dir`.
     pub reach_dir: u8,
-    /// Selection filters (what a click or window may select) and priority: 0 faces and
-    /// edges, 1 whole bodies.
+    /// Selection filters (what a click or window may select) and the one kind that is taken
+    /// instead of them: 0 none, 1 bodies, 2 faces, 3 edges, 4 components.
     pub sel_bodies: bool,
     pub sel_faces: bool,
     pub sel_edges: bool,
@@ -393,6 +393,7 @@ pub struct UiSettings {
     pub sel_through: bool,
     pub sel_sketches: bool,
     pub sel_planes: bool,
+    pub sel_vertices: bool,
     /// The slicer prints are sent to; none: the first one found.
     pub slicer: Option<std::path::PathBuf>,
     /// Middle-drag pans and Shift+middle orbits, as in Fusion (else the other way round).
@@ -470,6 +471,7 @@ impl Default for UiSettings {
             sel_through: true,
             sel_sketches: true,
             sel_planes: true,
+            sel_vertices: true,
             slicer: None,
             middle_pans: false,
             zoom_reversed: false,

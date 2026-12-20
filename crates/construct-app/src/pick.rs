@@ -158,16 +158,59 @@ pub fn pick_edge(scene: &Scene, cam: &Camera, px: DVec2, size: DVec2, tol_px: f6
     best.map(|(_, h)| h)
 }
 
+/// Where the open edges of a body end, each place once, with an edge that ends there. The two
+/// halves of a round rim meet at places that are no corners of the part.
+pub fn corners(m: &construct_geom::BodyMesh, rims: &[Option<usize>]) -> Vec<(usize, DVec3)> {
+    let mut seen = std::collections::HashSet::new();
+    let mut out = Vec::new();
+    for (i, (_, line)) in m.edges.iter().enumerate().filter(|(i, _)| rims.get(*i).copied().flatten().is_none()) {
+        let [a, .., z] = line.as_slice() else { continue };
+        // one that closes on itself has no ends
+        if v(*a).distance(v(*z)) < 1e-4 {
+            continue;
+        }
+        out.extend([*a, *z].into_iter().filter(|p| seen.insert(p.map(|x| (x + 0.0).to_bits()))).map(|p| (i, v(p))));
+    }
+    out
+}
+
+/// Whether nothing stands before a point.
+fn in_sight(scene: &Scene, cam: &Camera, size: DVec2, p: DVec3) -> bool {
+    let Some(q) = cam.project(p, size) else { return false };
+    let (o, d) = cam.ray(DVec2::new(q.x, q.y), size);
+    let along = (p - o).dot(d);
+    !matches!(pick_face(scene, o, d), Some(Hit::Face { t, .. }) if along > t + 1e-3 * t.max(1.0) + 1e-3)
+}
+
+/// The nearest corner of a body in sight within `tol_px` of a place on the screen: the body,
+/// an edge that ends there, and where it is.
+pub fn pick_vertex(scene: &Scene, cam: &Camera, px: DVec2, size: DVec2, tol_px: f64, rims: &dyn Fn(usize) -> std::sync::Arc<Vec<Option<usize>>>) -> Option<(usize, usize, DVec3)> {
+    let mut near: Vec<(f64, (usize, usize, DVec3))> = Vec::new();
+    for (bi, b) in scene.bodies.iter().enumerate().filter(|(_, b)| b.visible) {
+        for (ei, p) in corners(&b.mesh, &rims(bi)) {
+            if let Some(q) = cam.project(p, size) {
+                let d = DVec2::new(q.x, q.y).distance(px);
+                if d <= tol_px {
+                    near.push((d, (bi, ei, p)));
+                }
+            }
+        }
+    }
+    near.sort_by(|a, b| a.0.total_cmp(&b.0));
+    near.into_iter().map(|n| n.1).find(|n| in_sight(scene, cam, size, n.2))
+}
+
 /// What a window selection collects.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WinWhat {
     Bodies,
     Faces,
     Edges,
+    Vertices,
 }
 
 /// One item caught by a window selection: body index, face or edge index (None for a
-/// body), and a hint point and direction on it.
+/// body; for a corner an edge that ends there), and a hint point and direction on it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct WinItem {
     pub body: usize,
@@ -454,6 +497,15 @@ pub fn region_pick(scene: &Scene, cam: &Camera, size: DVec2, region: Option<&Reg
                     out.push(WinItem { body: bi, index: Some(fi), point: c, dir: n });
                 }
             }
+            WinWhat::Vertices => {
+                let rims = rims(&m.edges.iter().map(|e| e.1.as_slice()).collect::<Vec<_>>());
+                for (ei, p) in corners(m, &rims) {
+                    let caught = region.is_none_or(|r| on.px(p).is_some_and(|q| r.holds(q)));
+                    if caught && (through || region.is_none() || in_sight(scene, cam, size, p)) {
+                        out.push(WinItem { body: bi, index: Some(ei), point: p, dir: DVec3::Z });
+                    }
+                }
+            }
             WinWhat::Edges => {
                 for (ei, (_, pts)) in m.edges.iter().enumerate() {
                     if pts.len() < 2 || !region.is_none_or(|r| r.catches(pts.windows(2).map(|w| [on.px(v(w[0])), on.px(v(w[1]))]))) {
@@ -588,6 +640,41 @@ mod scene_tests {
     }
 
     #[test]
+    fn corners_are_picked_and_round_rims_have_none() {
+        let mut doc = Document::new("corners");
+        let add = |doc: &mut Document, kind, x: &str| {
+            let kind = FeatureKind::Primitive { kind, plane: PlaneRef::Origin(OriginPlane::XY), origin: [x.into(), "0".into(), "0".into()], op: BodyOp::NewBody, targets: vec![] };
+            Command::AddFeature { name: None, kind, index: None }.apply(doc).unwrap();
+        };
+        add(&mut doc, PrimitiveKind::Box { x: "20".into(), y: "20".into(), z: "10".into() }, "0");
+        add(&mut doc, PrimitiveKind::Cylinder { radius: "5".into(), height: "10".into() }, "60");
+        let scene = Engine::new(Box::new(|| Box::new(construct_kernel_ogeom::OgeomSession::new()))).recompute(&doc);
+        assert_eq!(scene.errors(), 0);
+        let rims_of = |b: usize| std::sync::Arc::new(rims(&scene.bodies[b].mesh.edges.iter().map(|e| e.1.as_slice()).collect::<Vec<_>>()));
+        assert_eq!(corners(&scene.bodies[0].mesh, &rims_of(0)).len(), 8);
+        assert_eq!(corners(&scene.bodies[1].mesh, &rims_of(1)).len(), 0);
+        for ortho in [false, true] {
+            let mut cam = Camera { ortho, ..Default::default() };
+            cam.fit(DVec3::ZERO, DVec3::new(20.0, 20.0, 10.0));
+            let size = DVec2::new(800.0, 600.0);
+            let at = |p: DVec3| cam.project(p, size).map(|q| DVec2::new(q.x, q.y)).unwrap();
+            let pick = |p: DVec2| pick_vertex(&scene, &cam, p, size, 7.0, &rims_of);
+            let eye = cam.eye_dir();
+            let far = corners(&scene.bodies[0].mesh, &rims_of(0)).into_iter().map(|c| c.1).min_by(|a, b| a.dot(eye).total_cmp(&b.dot(eye))).unwrap();
+            for (_, c) in corners(&scene.bodies[0].mesh, &rims_of(0)) {
+                let got = pick(at(c) + DVec2::new(3.0, -2.0));
+                // the one farthest off is behind the box
+                assert_eq!(got.map(|g| g.2), (c != far).then_some(c), "{c}");
+            }
+            assert_eq!(pick(at(DVec3::new(10.0, 10.0, 10.0))), None);
+            let all = Region::window(DVec2::ZERO, size);
+            for (through, n) in [(true, 8), (false, 7)] {
+                assert_eq!(region_pick(&scene, &cam, size, Some(&all), through, WinWhat::Vertices).len(), n);
+            }
+        }
+    }
+
+    #[test]
     fn window_and_crossing_selection() {
         let mut doc = Document::new("win");
         for (x, name) in [(0.0, "a"), (40.0, "b")] {
@@ -665,6 +752,7 @@ mod scene_tests {
                 .map(|i| {
                     let b = &scene.bodies[i.body];
                     match what {
+                        WinWhat::Vertices => unreachable!(),
                         WinWhat::Bodies => b.id.to_string(),
                         WinWhat::Faces => b.face_names[i.index.unwrap()].clone(),
                         WinWhat::Edges => b.edge_names[i.index.unwrap()].clone(),

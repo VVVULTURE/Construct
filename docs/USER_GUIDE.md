@@ -63,6 +63,10 @@ Outside a sketch:
   Edit → Preferences can make the middle button pan instead; the Help menu says which is set.
 - **Left-drag on empty space** selects: drag towards the right for a window selection (only what is
   fully inside), towards the left for a crossing selection (anything touched).
+- The **SELECT** menu says what a click or a drag takes: one kind only (Body, Face, Edge or
+  Component), or whatever its filters allow, corners among them. Two selected corners show the
+  distance between them. **By Boundary** takes the bodies inside or outside a box, cylinder or sphere
+  that you put round a body and size with arrows or numbers.
 - **Right-click the model** opens a menu that begins with your last command.
 - Holding **Alt** while sketching places points freely rather than snapping.
 

@@ -9,8 +9,50 @@ pub const WINDOW: u8 = 0;
 pub const FREEFORM: u8 = 1;
 pub const PAINT: u8 = 2;
 
+/// The priorities: only this one kind is taken.
+pub const BODY: u8 = 1;
+pub const FACE: u8 = 2;
+pub const EDGE: u8 = 3;
+pub const COMPONENT: u8 = 4;
+
+/// What a click, a window or a brush may take.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Takes {
+    pub bodies: bool,
+    pub faces: bool,
+    pub edges: bool,
+    pub vertices: bool,
+    pub sketches: bool,
+    pub planes: bool,
+    pub components: bool,
+}
+
+impl crate::workspace::UiSettings {
+    pub fn takes(&self) -> Takes {
+        let p = self.sel_priority;
+        if (BODY..=COMPONENT).contains(&p) {
+            return Takes { bodies: p == BODY, faces: p == FACE, edges: p == EDGE, vertices: false, sketches: false, planes: false, components: p == COMPONENT };
+        }
+        Takes { bodies: self.sel_bodies, faces: self.sel_faces, edges: self.sel_edges, vertices: self.sel_vertices, sketches: self.sel_sketches, planes: self.sel_planes, components: false }
+    }
+}
+
+/// The bodies of the components these belong to, with what is inside those: of each that has
+/// any of them, or only of those that are shown nowhere else.
+pub fn by_component(all: &[construct_model::component::Component], shown: &dyn Fn(BodyId) -> bool, caught: &[BodyId], any: bool) -> Vec<BodyId> {
+    let mut out: Vec<BodyId> = Vec::new();
+    for c in all.iter().filter(|c| c.bodies.iter().any(|b| caught.contains(b))) {
+        let within = || component::with_parts(all, &c.name).into_iter().flat_map(|c| c.bodies.iter().copied()).filter(|b| shown(*b));
+        if any || within().all(|b| caught.contains(&b)) {
+            out.extend(within().filter(|b| !out.contains(b)).collect::<Vec<_>>());
+        }
+    }
+    out
+}
+
 #[derive(Default)]
 pub struct SelectUi {
+    pub boundary: Option<boundary::Boundary>,
     /// The loop being drawn, in the panel's points.
     pub path: Vec<DVec2>,
     /// Where painting has got to.
@@ -41,15 +83,20 @@ pub fn merge(sel: &mut Vec<Sel>, new: Vec<Sel>, shift: bool, ctrl: bool) {
 
 impl App {
     /// What a drag collects, by the priority and the filters.
-    fn collects(&self) -> WinWhat {
-        let c = &self.ui_cfg;
-        if c.sel_priority == 1 || !(c.sel_faces || c.sel_edges) {
-            WinWhat::Bodies
-        } else if c.sel_faces {
-            WinWhat::Faces
-        } else {
-            WinWhat::Edges
+    fn collects(&self) -> Option<WinWhat> {
+        let t = self.ui_cfg.takes();
+        [(t.faces, WinWhat::Faces), (t.edges, WinWhat::Edges), (t.bodies || t.components, WinWhat::Bodies), (t.vertices, WinWhat::Vertices)].into_iter().find(|x| x.0).map(|x| x.1)
+    }
+
+    /// With the component priority, the components of these bodies (`any`: also those only
+    /// partly among them); else the same again.
+    fn whole_components(&self, sel: Vec<Sel>, any: bool) -> Vec<Sel> {
+        if self.ui_cfg.sel_priority != COMPONENT {
+            return sel;
         }
+        let caught: Vec<BodyId> = sel.iter().filter_map(|s| if let Sel::Body(b) = s { Some(*b) } else { None }).collect();
+        let shown = |b: BodyId| self.scene.as_ref().and_then(|s| s.body(b)).is_some_and(|b| b.visible);
+        by_component(&self.doc.components, &shown, &caught, any).into_iter().map(Sel::Body).collect()
     }
 
     fn picked_items(&self, s: &Scene, items: &[WinItem], what: WinWhat) -> Vec<Sel> {
@@ -62,6 +109,7 @@ impl App {
                     let i = self.rims_of(bd.id, &bd.mesh).get(i).copied().flatten().map_or(i, |o| o.min(i));
                     Sel::Edge { body: bd.id, name: bd.edge_names.get(i)?.clone(), hint }
                 }
+                (WinWhat::Vertices, Some(i)) => self.vertex(s, it.body, i, it.point)?,
                 _ => Sel::Body(bd.id),
             })
         };
@@ -70,19 +118,19 @@ impl App {
 
     pub(super) fn select_region(&mut self, region: &Region, size: DVec2, m: egui::Modifiers) {
         let Some(s) = self.scene.clone() else { return };
-        let what = self.collects();
+        let Some(what) = self.collects() else { return };
         let items = pick::region_pick(&s, &self.cam, size, Some(region), self.ui_cfg.sel_through, what);
-        let new = self.picked_items(&s, &items, what);
+        let new = self.whole_components(self.picked_items(&s, &items, what), region.crossing);
         merge(&mut self.sel, new, m.shift, m.ctrl);
     }
 
     /// Everything the priority and filters allow.
     fn everything(&self) -> Vec<Sel> {
         let Some(s) = &self.scene else { return vec![] };
-        let what = self.collects();
+        let Some(what) = self.collects() else { return vec![] };
         let mut all = Vec::new();
         merge(&mut all, self.picked_items(s, &pick::region_pick(s, &self.cam, DVec2::ONE, None, true, what), what), false, false);
-        all
+        self.whole_components(all, true)
     }
 
     pub(super) fn select_all(&mut self) {
@@ -96,7 +144,7 @@ impl App {
         self.say_selected();
     }
 
-    fn say_selected(&mut self) {
+    pub(super) fn say_selected(&mut self) {
         let n = self.sel.len();
         self.info(format!("{n} selected"));
     }
@@ -138,10 +186,10 @@ impl App {
     /// filters have it.
     pub(super) fn free_hit(&self, lp: DVec2, size: DVec2) -> Option<Hit> {
         let s = self.scene.as_ref()?;
-        let c = &self.ui_cfg;
-        let edge = if c.sel_edges && c.sel_priority != 1 { pick::pick_edge(s, &self.cam, lp, size, 6.0) } else { None };
+        let t = self.ui_cfg.takes();
+        let edge = if t.edges { pick::pick_edge(s, &self.cam, lp, size, 6.0) } else { None };
         edge.or_else(|| {
-            if !(c.sel_faces || c.sel_bodies) {
+            if !(t.faces || t.bodies || t.components) {
                 return None;
             }
             let (o, d) = self.cam.ray(lp, size);
@@ -149,12 +197,69 @@ impl App {
         })
     }
 
-    /// Body priority, or faces filtered out, takes whole bodies.
-    pub(super) fn as_wanted(&self, s: Sel, whole: bool) -> Sel {
-        match &s {
-            Sel::Face { body, .. } if whole || self.ui_cfg.sel_priority == 1 || !self.ui_cfg.sel_faces => Sel::Body(*body),
-            Sel::Edge { body, .. } if whole || self.ui_cfg.sel_priority == 1 => Sel::Body(*body),
-            _ => s,
+    /// What a click there takes: the thing itself, its body (a double-click, or where faces
+    /// are not taken), or every body of its component.
+    pub(super) fn as_wanted(&self, s: Sel, double: bool) -> Vec<Sel> {
+        let t = self.ui_cfg.takes();
+        let body = match &s {
+            Sel::Face { body, .. } if t.components || (t.bodies && (double || !t.faces)) => *body,
+            Sel::Edge { body, .. } if t.components || (t.bodies && double) => *body,
+            _ => return vec![s],
+        };
+        self.whole_components(vec![Sel::Body(body)], true)
+    }
+
+    /// A click in the view with no dialog open.
+    pub(super) fn click_select(&mut self, s: Sel, double: bool, additive: bool) {
+        let mut all = self.as_wanted(s, double);
+        match all.len() {
+            0 => {
+                if !additive {
+                    self.sel.clear();
+                }
+                self.info("That body is in no component.");
+            }
+            1 => self.toggle_sel(all.remove(0), additive),
+            // all of a component, or none of it
+            _ => {
+                let had = all.iter().all(|x| self.sel.iter().any(|y| y.same(x)));
+                if had {
+                    self.sel.retain(|y| !all.iter().any(|x| x.same(y)));
+                } else {
+                    merge(&mut self.sel, all, additive, false);
+                }
+            }
+        }
+    }
+
+    /// The corner of a body where an edge ends.
+    fn vertex(&self, s: &Scene, body: usize, edge: usize, at: DVec3) -> Option<Sel> {
+        let b = &s.bodies[body];
+        let line = &b.mesh.edges.get(edge)?.1;
+        let p = |q: &[f32; 3]| DVec3::from(q.map(f64::from));
+        let (first, last) = (p(line.first()?), p(line.last()?));
+        let dir = if first.distance(at) < last.distance(at) { p(&line[1]) - first } else { last - p(&line[line.len() - 2]) };
+        Some(Sel::Vertex { edge: EdgeRef { body: b.id, name: b.edge_names.get(edge)?.clone(), hint: Some(Hint { point: at, dir: dir.normalize_or_zero() }) }, at })
+    }
+
+    /// The corner under a place in the view, where the filters allow it.
+    pub(super) fn free_vertex(&self, lp: DVec2, size: DVec2) -> Option<Sel> {
+        let s = self.scene.as_ref()?;
+        if !self.ui_cfg.takes().vertices {
+            return None;
+        }
+        let (b, e, at) = pick::pick_vertex(s, &self.cam, lp, size, 6.0, &|i| self.rims_of(s.bodies[i].id, &s.bodies[i].mesh))?;
+        self.vertex(s, b, e, at)
+    }
+
+    /// Dots on the corners that are selected, or would be by a click.
+    pub(super) fn draw_vertices(&self, painter: &egui::Painter, rect: egui::Rect, size: DVec2) {
+        for s in self.sel.iter().chain(&self.over_vertex) {
+            if let Sel::Vertex { at, .. } = s
+                && let Some(q) = self.cam.project(*at, size)
+            {
+                painter.circle(rect.min + egui::vec2(q.x as f32, q.y as f32), 5.0, Color32::from_rgb(255, 170, 60), egui::Stroke::new(1.5, Color32::from_rgb(40, 30, 20)));
+            }
         }
     }
 
@@ -162,12 +267,13 @@ impl App {
     /// it. An edge there goes before both, and a face before a plane behind it.
     pub(super) fn free_feature(&self, lp: DVec2, size: DVec2, hit: &Option<Hit>) -> Option<FeatureId> {
         let s = self.scene.as_ref()?;
-        if matches!(hit, Some(Hit::Edge { .. })) || self.ui_cfg.sel_priority == 1 {
+        let t = self.ui_cfg.takes();
+        if matches!(hit, Some(Hit::Edge { .. })) {
             return None;
         }
-        let sketch = (self.ui_cfg.sel_sketches && self.show_sketches).then(|| pick::pick_sketch(s, &self.cam, lp, size, 5.0, &|f| self.doc.hidden_sketches.contains(&f))).flatten();
+        let sketch = (t.sketches && self.show_sketches).then(|| pick::pick_sketch(s, &self.cam, lp, size, 5.0, &|f| self.doc.hidden_sketches.contains(&f))).flatten();
         sketch.or_else(|| {
-            let plane = self.ui_cfg.sel_planes.then(|| self.seen_plane(lp, size)).flatten()?;
+            let plane = t.planes.then(|| self.seen_plane(lp, size)).flatten()?;
             match plane.0 {
                 PlaneRef::Construction(f) | PlaneRef::Copy(f, _) => Some(f),
                 _ => None,
@@ -181,9 +287,9 @@ impl App {
         let from = std::mem::replace(at, to);
         let steps = ((to - from).length() / 4.0).ceil().max(1.0) as usize;
         for k in 0..=steps {
-            let hit = self.free_hit(from.lerp(to, k as f64 / steps as f64), size);
-            if let Some(s) = hit.and_then(|h| self.hit_to_sel(&h)) {
-                let s = self.as_wanted(s, false);
+            let p = from.lerp(to, k as f64 / steps as f64);
+            let found = self.free_vertex(p, size).or_else(|| self.free_hit(p, size).and_then(|h| self.hit_to_sel(&h)));
+            for s in found.map(|s| self.as_wanted(s, false)).into_iter().flatten() {
                 if !self.sel.iter().any(|x| x.same(&s)) {
                     self.sel.push(s);
                 }
@@ -218,22 +324,34 @@ impl App {
         ch |= row(ui.checkbox(&mut c.sel_through, "Select Through").on_hover_text("Windows and loops also take what is hidden behind other things"), "through").changed();
         ui.separator();
         ui.label(RichText::new("Selection priority").strong());
-        ch |= row(ui.radio_value(&mut c.sel_priority, 0, "Faces and edges"), "parts").changed();
-        ch |= row(ui.radio_value(&mut c.sel_priority, 1, "Bodies").on_hover_text("A click or window picks whole bodies"), "whole").changed();
+        ui.horizontal_wrapped(|ui| {
+            for (p, key, label, tip) in [
+                (0, "parts", "None", "Whatever the filters below allow"),
+                (BODY, "whole", "Body", "Only whole bodies"),
+                (FACE, "face-only", "Face", "Only faces"),
+                (EDGE, "edge-only", "Edge", "Only edges"),
+                (COMPONENT, "component", "Component", "Only whole components, with those inside them"),
+            ] {
+                ch |= row(ui.radio_value(&mut c.sel_priority, p, label).on_hover_text(tip), key).changed();
+            }
+        });
         ui.separator();
         ui.label(RichText::new("Selection filters").strong());
+        let free = c.sel_priority == 0;
         for (on, key, label, tip) in [
             (&mut c.sel_bodies, "bodies", "Bodies", "A double-click takes a whole body"),
             (&mut c.sel_faces, "faces", "Faces", "Off: a click on a face takes its body"),
             (&mut c.sel_edges, "edges", "Edges", "Edges near the pointer"),
+            (&mut c.sel_vertices, "vertices", "Vertices", "Corners near the pointer. A window takes them when nothing above is ticked."),
             (&mut c.sel_sketches, "sketches", "Sketches", "A click on a sketch's line takes the sketch"),
             (&mut c.sel_planes, "planes", "Construction planes", "A click on a plane takes it"),
         ] {
-            ch |= row(ui.checkbox(on, label).on_hover_text(tip), key).changed();
+            ch |= row(ui.add_enabled(free, egui::Checkbox::new(on, label)).on_hover_text(tip).on_disabled_hover_text("The priority above decides"), key).changed();
         }
         ui.separator();
         let all = row(ui.button("Select All (Ctrl+A)"), "all").clicked();
         let others = row(ui.button("Invert Selection"), "invert").clicked();
+        let boundary = row(ui.button("By Boundary…").on_hover_text("Bodies inside, across or outside a box, cylinder or sphere round a body"), "by-boundary").clicked();
         let u = &mut self.select;
         let (mut named, mut sized) = (false, false);
         ui.horizontal(|ui| {
@@ -254,6 +372,10 @@ impl App {
         if others {
             self.select_others();
         }
+        if boundary {
+            ui.close();
+            self.open_boundary();
+        }
         if named {
             self.select_named();
         }
@@ -267,6 +389,36 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_priority_stands_for_all_the_filters() {
+        let mut c = crate::workspace::UiSettings { sel_faces: false, ..Default::default() };
+        let t = c.takes();
+        assert!(t.bodies && !t.faces && t.edges && t.vertices && t.sketches && t.planes && !t.components);
+        for p in [BODY, FACE, EDGE, COMPONENT] {
+            c.sel_priority = p;
+            let t = c.takes();
+            assert_eq!([t.bodies, t.faces, t.edges, t.components].map(u8::from), [BODY, FACE, EDGE, COMPONENT].map(|q| u8::from(p == q)));
+            assert!(!(t.vertices || t.sketches || t.planes));
+        }
+    }
+
+    #[test]
+    fn components_are_taken_whole() {
+        let b = |n| BodyId(FeatureId(n), 0);
+        let c = |name: &str, parent: &str, bodies: Vec<BodyId>| component::Component { name: name.into(), parent: parent.into(), bodies, ..Default::default() };
+        // a pump of two bodies with a shaft inside it, and a body in none
+        let all = [c("Pump", "", vec![b(1), b(2)]), c("Shaft", "Pump", vec![b(3)])];
+        let pick = |caught: &[BodyId], any| by_component(&all, &|_| true, caught, any);
+        assert_eq!(pick(&[b(2)], true), [b(1), b(2), b(3)]);
+        assert_eq!(pick(&[b(3)], true), [b(3)]);
+        assert_eq!(pick(&[b(9)], true), []);
+        // a window that holds only some of it takes the part it holds whole
+        assert_eq!(pick(&[b(1), b(3)], false), [b(3)]);
+        assert_eq!(pick(&[b(1), b(2), b(3), b(9)], false), [b(1), b(2), b(3)]);
+        // what is hidden does not count
+        assert_eq!(by_component(&all, &|x| x != b(3), &[b(1), b(2)], false), [b(1), b(2)]);
+    }
 
     #[test]
     fn shift_adds_and_ctrl_turns_round() {

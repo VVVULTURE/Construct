@@ -13,6 +13,7 @@ Every push to `main` publishes a GitHub Release, versioned `<crate version>.<bui
 * Loft (ruled or smooth), Sweep along a chain of sketch lines and arcs, Coil, and modelled metric Thread.
 * Each of these has a toolbar button and an edit dialog, and tests that check exact volumes.
 
+* Selecting: vertices can be picked, and two of them show their distance. Selection priority is now Body, Face, Edge or Component. Select by Boundary takes the bodies inside, across or outside a box, cylinder or sphere round a body.
 * Sketch: Extend lengthens a line or arc to the next curve. Trim and Break cut splines, ellipses and conics too, and what is left stays the exact curve. Trim and Extend show beforehand what a click will do. Points snap to these curves and stay on them, and a curve joined to the end of a spline or conic can be made tangent to it.
 * Fixed: a spline, ellipse or conic anywhere in a sketch made Trim and Break fail on every curve.
 * Mirror takes whole components (the image follows the original and is a part of its own), and construction planes and axes. Joined surfaces are sewn to their mirror image.

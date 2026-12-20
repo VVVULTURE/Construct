@@ -30,7 +30,7 @@ impl App {
         let u = self.doc.units;
         format!("{} {}", plain(mm / u.factor()), u.symbol())
     }
-    fn point_text(&self, p: DVec3) -> String {
+    pub(super) fn point_text(&self, p: DVec3) -> String {
         let u = self.doc.units;
         let p = p / u.factor();
         format!("{}, {}, {} {}", plain(p.x), plain(p.y), plain(p.z), u.symbol())
@@ -92,6 +92,7 @@ impl App {
                 .filter_map(|s| match s {
                     Sel::Face { body, name, hint } => Some(Pick::Face(FaceRef { body: *body, name: name.clone(), hint: Some(hint.clone()) })),
                     Sel::Edge { body, name, hint } => Some(Pick::Edge(EdgeRef { body: *body, name: name.clone(), hint: Some(hint.clone()) })),
+                    Sel::Vertex { edge, at } => Some(Pick::Corner(edge.clone(), *at)),
                     _ => None,
                 })
                 .collect()
@@ -183,7 +184,7 @@ impl App {
         }
         for (i, s) in m.sizes.iter().enumerate() {
             let what = match s {
-                Size::Corner(_) => "Corner".to_string(),
+                Size::Corner(_) => "Vertex".to_string(),
                 Size::Edge(e) => match e.kind {
                     CurveKind::Line => "Straight edge".into(),
                     CurveKind::Circle => "Round edge".into(),
