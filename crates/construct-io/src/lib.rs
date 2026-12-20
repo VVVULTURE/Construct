@@ -15,6 +15,7 @@
 //!
 //! Imported files are data: nothing in them is ever executed.
 
+mod hand;
 pub mod addin;
 pub mod analysis;
 pub mod drawing;
@@ -415,7 +416,7 @@ pub fn import_commands(path: &Path) -> Result<Vec<construct_model::command::Comm
 }
 
 /// One line of a bill of materials: identical visible solids (same material, volume and
-/// area) counted together.
+/// area, and not each other's mirror image) counted together.
 #[derive(Debug, Clone, PartialEq)]
 pub struct BomRow {
     pub item: u32,
@@ -446,13 +447,14 @@ pub fn bom(scene: &Scene, doc: &Document) -> Vec<BomRow> {
         centroid: glam::DVec3,
         sig: Vec<(String, i64, i64)>,
         props: Vec<(String, Vec<String>)>,
+        meshes: Vec<std::sync::Arc<construct_geom::BodyMesh>>,
     }
     let solid = |id: BodyId| {
         scene.body(id).filter(|b| b.visible).and_then(|b| if let SceneBodyKind::Solid { mass: Some(m), .. } = &b.kind { Some(m.clone()) } else { None })
     };
     let mut units: Vec<Unit> = Vec::new();
     let mut push = |name: String, number: &str, own: &[construct_model::Property], ids: Vec<BodyId>| {
-        let mut u = Unit { name, bodies: vec![], material: String::new(), volume: 0.0, area: 0.0, mass: Some(0.0), centroid: glam::DVec3::ZERO, sig: vec![], props: vec![] };
+        let mut u = Unit { name, bodies: vec![], material: String::new(), volume: 0.0, area: 0.0, mass: Some(0.0), centroid: glam::DVec3::ZERO, sig: vec![], props: vec![], meshes: vec![] };
         let mut mats: Vec<String> = Vec::new();
         for id in ids {
             let Some(m) = solid(id) else { continue };
@@ -467,6 +469,7 @@ pub fn bom(scene: &Scene, doc: &Document) -> Vec<BomRow> {
             u.volume += m.volume;
             u.area += m.area;
             u.bodies.push(id);
+            u.meshes.extend(scene.body(id).map(|b| b.mesh.clone()));
             // identical parts: same materials, volumes and areas (to a part in a million)
             u.sig.push((mat.clone(), (m.volume * 1e3).round() as i64, (m.area * 1e3).round() as i64));
             if !mats.contains(&mat) {
@@ -505,15 +508,23 @@ pub fn bom(scene: &Scene, doc: &Document) -> Vec<BomRow> {
         }
     }
     let mut rows: Vec<BomRow> = Vec::new();
-    let mut sigs: Vec<(Vec<(String, i64, i64)>, Vec<(String, String)>)> = Vec::new();
+    type Told = (Vec<(String, i64, i64)>, Vec<(String, String)>, Vec<std::sync::Arc<construct_geom::BodyMesh>>);
+    let mut sigs: Vec<Told> = Vec::new();
+    let moments = |m: &[std::sync::Arc<construct_geom::BodyMesh>]| {
+        let mut all = hand::Moments::default();
+        m.iter().for_each(|m| all.add(&hand::Moments::kept(m)));
+        all
+    };
     for u in units {
         let properties: Vec<(String, String)> = u.props.into_iter().map(|(n, v)| (n, v.join(" + "))).collect();
         // parts bought or finished differently are listed apart, though they look the same
         let mut told: Vec<(String, String)> = properties.iter().map(|(n, v)| (n.to_lowercase(), v.clone())).collect();
         told.sort();
-        let close = |(s, p): &(Vec<(String, i64, i64)>, Vec<(String, String)>)| {
+        let close = |(s, p, m): &Told| {
             *p == told && s.len() == u.sig.len()
                 && s.iter().zip(&u.sig).all(|(a, b)| a.0 == b.0 && (a.1 - b.1).abs() <= (a.1.abs() / 1_000_000).max(1) && (a.2 - b.2).abs() <= (a.2.abs() / 1_000_000).max(1))
+                // a left one is not a right one
+                && !moments(&u.meshes).is_mirror_of(&moments(m), u.volume)
         };
         if let Some(i) = sigs.iter().position(close) {
             rows[i].qty += 1;
@@ -532,7 +543,7 @@ pub fn bom(scene: &Scene, doc: &Document) -> Vec<BomRow> {
             centroid: u.centroid,
             properties,
         });
-        sigs.push((u.sig, told));
+        sigs.push((u.sig, told, u.meshes));
     }
     for p in &doc.extra_parts {
         rows.push(BomRow {

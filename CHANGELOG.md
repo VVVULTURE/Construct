@@ -13,6 +13,9 @@ Every push to `main` publishes a GitHub Release, versioned `<crate version>.<bui
 * Loft (ruled or smooth), Sweep along a chain of sketch lines and arcs, Coil, and modelled metric Thread.
 * Each of these has a toolbar button and an edit dialog, and tests that check exact volumes.
 
+* Mirror takes whole components (the image follows the original and is a part of its own), and construction planes and axes. Joined surfaces are sewn to their mirror image.
+* Feature Mirror and Feature Pattern repeat several features in one step.
+* Fixed: parts lists counted left-hand and right-hand parts as the same part.
 * Lattice, under MODIFY: fills a part with the walls of a repeating pattern (gyroid, Schwarz P or diamond) under a solid skin, for light prints.
 * Simulation: the part's own weight, forces at a distance, and sliding supports that hold a face only along some directions. A part that can still move is refused, with the ways it can move. Buckling is several times faster on computers with many cores.
 * Sketch: control-point splines and conics.

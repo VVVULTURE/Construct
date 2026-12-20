@@ -20,6 +20,7 @@ enum Act {
     Dissolve(String),
     Again(String),
     Pattern(String),
+    Mirror(String),
     Show(Vec<BodyId>, bool),
     Select(Vec<BodyId>, bool),
 }
@@ -116,6 +117,7 @@ impl App {
                     if !bodies.is_empty() {
                         t.item(ui, "again", "Place Again", Act::Again(c.name.clone()));
                         t.item(ui, "pattern", "Pattern…", Act::Pattern(c.name.clone()));
+                        t.item(ui, "mirror", "Mirror…", Act::Mirror(c.name.clone()));
                     }
                     t.item(ui, "name", "Name and Properties…", Act::Name(c.name.clone()));
                     t.item(ui, "dissolve", "Dissolve (keeps what is in it)", Act::Dissolve(c.name.clone()));
@@ -246,6 +248,11 @@ impl App {
                     }
                     self.info(format!("{component} once more: say where, or leave it here and join it."));
                 }
+            }
+            Act::Mirror(component) => {
+                let bodies: Vec<BodyId> = component::with_parts(&all, &component).into_iter().flat_map(|c| c.bodies.iter().copied()).collect();
+                let kind = PatternKind::Mirror { plane: PlaneRef::Origin(OriginPlane::YZ) };
+                self.open_dialog(FeatureKind::OccurrencePattern { bodies, kind, skip: vec![] }, Field::PlaneFace);
             }
             Act::Pattern(component) => {
                 let bodies: Vec<BodyId> = component::with_parts(&all, &component).into_iter().flat_map(|c| c.bodies.iter().copied()).collect();

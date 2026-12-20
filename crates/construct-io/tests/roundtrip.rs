@@ -2441,3 +2441,82 @@ fn a_part_becomes_a_lattice() {
     assert!(s.status[&f].errors[0].contains("over 4 mm"), "{:?}", s.status[&f].errors);
     assert!(matches!(s.body(body).unwrap().kind, SceneBodyKind::Solid { .. }));
 }
+
+/// The mirror image of a component is a component that follows it, and another part unless it
+/// can be turned to lie on the original.
+#[test]
+fn mirrored_components_are_parts_of_their_own() {
+    let (mut doc, mut h) = (Document::new("hands"), History::new());
+    fn add(doc: &mut Document, h: &mut History, at: [&str; 3], size: [&str; 3], op: BodyOp, targets: Vec<BodyId>) -> FeatureId {
+        let [x, y, z] = size.map(String::from);
+        let kind = FeatureKind::Primitive { kind: PrimitiveKind::Box { x, y, z }, plane: PlaneRef::Origin(OriginPlane::XY), origin: at.map(String::from), op, targets };
+        h.apply(doc, &Command::AddFeature { name: None, kind, index: None }).unwrap().feature.unwrap()
+    }
+    // an angle bracket with a notch near one end: a left one; and a plain block
+    let l = BodyId(add(&mut doc, &mut h, ["20", "0", "0"], ["40", "30", "5"], BodyOp::NewBody, vec![]), 0);
+    add(&mut doc, &mut h, ["20", "0", "5"], ["5", "30", "25"], BodyOp::Join, vec![l]);
+    add(&mut doc, &mut h, ["50", "0", "0"], ["10", "6", "5"], BodyOp::Cut, vec![l]);
+    let block = BodyId(add(&mut doc, &mut h, ["100", "0", "0"], ["10", "8", "6"], BodyOp::NewBody, vec![]), 0);
+    let part = |n: &str, no: &str, b| construct_model::Component { name: n.into(), part_number: no.into(), bodies: vec![b], ..Default::default() };
+    h.apply(&mut doc, &Command::SetComponents { components: vec![part("Bracket", "B-1", l), part("Block", "", block)] }).unwrap();
+    h.apply(&mut doc, &Command::SetBodyMaterial { body: l, material: "Steel".into() }).unwrap();
+    let image = |p| FeatureKind::OccurrencePattern { bodies: vec![l, block], kind: PatternKind::Mirror { plane: PlaneRef::Origin(p) }, skip: vec![] };
+    let m = h.apply(&mut doc, &Command::AddFeature { name: None, kind: image(OriginPlane::YZ), index: None }).unwrap().feature.unwrap();
+    assert_eq!(doc.feature(m).unwrap().kind.type_name(), "Component Mirror");
+    let told = |doc: &Document| doc.components.iter().map(|c| (c.name.clone(), c.part_number.clone())).collect::<Vec<_>>();
+    let names = [("Bracket", "B-1"), ("Block", ""), ("Bracket (mirrored)", ""), ("Block (mirrored)", "")].map(|(a, b)| (a.to_string(), b.to_string()));
+    assert_eq!(told(&doc), names);
+    // without the number telling them apart: the brackets by their hands, the blocks together
+    let rows = |doc: &Document| {
+        let mut doc = doc.clone();
+        doc.components[0].part_number.clear();
+        let s = engine().recompute(&doc);
+        assert_eq!(s.errors(), 0, "{:?}", s.status);
+        construct_io::bom(&s, &doc).iter().map(|r| (r.name.clone(), r.qty, r.volume.round())).collect::<Vec<_>>()
+    };
+    let want = |v: f64| vec![("Bracket".to_string(), 1, v), ("Block".to_string(), 2, 480.0), ("Bracket (mirrored)".to_string(), 1, v)];
+    assert_eq!(rows(&doc), want(9450.0));
+    // it follows a change to the original, also after saving
+    add(&mut doc, &mut h, ["20", "0", "25"], ["5", "3", "5"], BodyOp::Cut, vec![l]);
+    let p = tmpdir("hands").join("h.construct");
+    save(&doc, &p).unwrap();
+    assert_eq!(load(&p).unwrap(), doc);
+    assert_eq!(rows(&doc), want(9375.0));
+    assert_eq!(doc.body_materials[&BodyId(m, 0)], "Steel");
+    // the image of the image is a Bracket again, whatever way it lies, and counts as one
+    let kind = FeatureKind::OccurrencePattern { bodies: vec![BodyId(m, 0)], kind: PatternKind::Mirror { plane: PlaneRef::Origin(OriginPlane::XZ) }, skip: vec![] };
+    let mut two = doc.clone();
+    h.apply(&mut two, &Command::AddFeature { name: None, kind, index: None }).unwrap();
+    assert_eq!(told(&two).last().unwrap().0, "Bracket:2");
+    assert_eq!(rows(&two)[0], ("Bracket".to_string(), 2, 9375.0));
+    // and one placed again and turned is still the same part as what it is a copy of
+    h.apply(&mut two, &Command::PlaceComponent { component: "Bracket (mirrored)".into(), translate: ["0", "90", "10"].map(String::from), axis: OriginAxis::X, angle: "37 deg".into() }).unwrap();
+    assert_eq!(told(&two).last().unwrap().0, "Bracket (mirrored):2");
+    assert_eq!(rows(&two)[2], ("Bracket (mirrored)".to_string(), 2, 9375.0));
+    // a mirror turned into a row and back renames what it lays
+    let line = PatternKind::Linear { axis: AxisRef::Origin(OriginAxis::X), count: "2".into(), spacing: "-200".into(), second: None, spread: Default::default() };
+    h.apply(&mut doc, &Command::EditFeature { id: m, kind: FeatureKind::OccurrencePattern { bodies: vec![l, block], kind: line, skip: vec![] } }).unwrap();
+    assert_eq!(told(&doc)[2..], [("Bracket:2".to_string(), "B-1".to_string()), ("Block:2".to_string(), String::new())]);
+    h.apply(&mut doc, &Command::EditFeature { id: m, kind: image(OriginPlane::YZ) }).unwrap();
+    assert_eq!(told(&doc), names);
+}
+
+/// Round parts too are told apart by their hands only where they have one.
+#[test]
+fn left_and_right_round_parts() {
+    let (mut doc, mut h) = (Document::new("round"), History::new());
+    let mut add = |doc: &mut Document, kind| h.apply(doc, &Command::AddFeature { name: None, kind, index: None }).unwrap().feature.unwrap();
+    let cyl = |r: &str, hh: &str, at: [&str; 3], op, targets| FeatureKind::Primitive { kind: PrimitiveKind::Cylinder { radius: r.into(), height: hh.into() }, plane: PlaneRef::Origin(OriginPlane::XY), origin: at.map(String::from), op, targets };
+    let plain = BodyId(add(&mut doc, cyl("10", "6", ["40", "0", "0"], BodyOp::NewBody, vec![])), 0);
+    // the same with a hole off centre: it has a plane of symmetry
+    let one = BodyId(add(&mut doc, cyl("11", "6", ["40", "40", "0"], BodyOp::NewBody, vec![])), 0);
+    add(&mut doc, cyl("2", "6", ["46", "43", "0"], BodyOp::Cut, vec![one]));
+    // and one with holes of two sizes and depths, round the middle: it has none
+    let hand = BodyId(add(&mut doc, cyl("12", "6", ["40", "80", "0"], BodyOp::NewBody, vec![])), 0);
+    add(&mut doc, cyl("2", "6", ["46", "80", "0"], BodyOp::Cut, vec![hand]));
+    add(&mut doc, cyl("3", "3", ["40", "87", "3"], BodyOp::Cut, vec![hand]));
+    add(&mut doc, FeatureKind::Mirror { bodies: vec![plain, one, hand], plane: PlaneRef::Origin(OriginPlane::YZ), join: false, gap: String::new() });
+    let s = engine().recompute(&doc);
+    assert_eq!(s.errors(), 0, "{:?}", s.status);
+    assert_eq!(construct_io::bom(&s, &doc).iter().map(|r| r.qty).collect::<Vec<_>>(), [2, 2, 1, 1]);
+}

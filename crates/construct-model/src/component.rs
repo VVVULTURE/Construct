@@ -109,8 +109,10 @@ pub(crate) fn copied(body: BodyId) -> String {
 }
 
 /// Adds a second set of a component and those inside it, with the bodies `body` gives for
-/// theirs. "Pin" is followed by "Pin:2", "Pin:3" and so on.
-pub fn again(all: &mut Vec<Component>, name: &str, body: impl Fn(BodyId) -> Option<BodyId>) {
+/// theirs. "Pin" is followed by "Pin:2", "Pin:3" and so on. A mirror image is another part:
+/// it is called "Pin (mirrored)" and gets no part number, for it cannot have the same one.
+pub fn again(all: &mut Vec<Component>, name: &str, mirrored: bool, body: impl Fn(BodyId) -> Option<BodyId>) {
+    const IMAGE: &str = " (mirrored)";
     let parts: Vec<Component> = with_parts(all, name).into_iter().cloned().collect();
     let mut called: Vec<(String, String)> = Vec::new();
     for c in &parts {
@@ -119,7 +121,13 @@ pub fn again(all: &mut Vec<Component>, name: &str, body: impl Fn(BodyId) -> Opti
             _ => c.name.as_str(),
         };
         let taken = |n: &String| all.iter().any(|o| o.name == *n) || called.iter().any(|o| o.1 == *n);
-        let new = (2u32..).map(|i| format!("{root}:{i}")).find(|n| !taken(n)).unwrap_or_default();
+        // the image of an image has the original's shape again
+        let (root, first) = match (mirrored, root.strip_suffix(IMAGE)) {
+            (false, _) => (root.to_string(), 2),
+            (true, Some(r)) => (r.to_string(), 2),
+            (true, None) => (format!("{root}{IMAGE}"), 1),
+        };
+        let new = (first..).map(|i: u32| if i == 1 { root.clone() } else { format!("{root}:{i}") }).find(|n| !taken(n)).unwrap_or_default();
         called.push((c.name.clone(), new));
     }
     let new = |n: &str| called.iter().find(|c| c.0 == n).map(|c| c.1.clone());
@@ -127,7 +135,7 @@ pub fn again(all: &mut Vec<Component>, name: &str, body: impl Fn(BodyId) -> Opti
         all.push(Component {
             name: new(&c.name).unwrap_or_default(),
             bodies: c.bodies.iter().filter_map(|b| body(*b)).collect(),
-            part_number: c.part_number.clone(),
+            part_number: if mirrored { String::new() } else { c.part_number.clone() },
             properties: c.properties.clone(),
             parent: new(&c.parent).filter(|_| c.name != name).unwrap_or_else(|| c.parent.clone()),
         });
@@ -160,8 +168,9 @@ pub fn unplace(all: &mut Vec<Component>, lost: impl Fn(BodyId) -> bool) {
     }
 }
 
-/// The bodies a component pattern repeats, and which copies it lays, counted from 0.
-type Laid = std::collections::BTreeMap<crate::FeatureId, (Vec<BodyId>, BTreeSet<u32>)>;
+/// The bodies a component pattern repeats, which copies it lays, counted from 0, and whether
+/// they are mirror images.
+type Laid = std::collections::BTreeMap<crate::FeatureId, (Vec<BodyId>, BTreeSet<u32>, bool)>;
 
 /// The `i`th body of copy `k` of a pattern of `n` bodies. A longer pattern keeps the bodies
 /// of a shorter one.
@@ -180,7 +189,7 @@ impl Document {
         for f in &self.features {
             if let FeatureKind::OccurrencePattern { bodies, kind, skip } = &f.kind {
                 let n = kind.total(&ev).filter(|n| *n <= 10000).unwrap_or(1) as u32;
-                all.insert(f.id, (bodies.clone(), (0..n.saturating_sub(1)).filter(|k| !skip.contains(&(k + 2))).collect()));
+                all.insert(f.id, (bodies.clone(), (0..n.saturating_sub(1)).filter(|k| !skip.contains(&(k + 2))).collect(), matches!(kind, crate::PatternKind::Mirror { .. })));
             }
         }
         all
@@ -194,17 +203,17 @@ impl Document {
             return;
         }
         let none = BTreeSet::new();
-        let same = |id: &crate::FeatureId| was.get(id).zip(now.get(id)).is_some_and(|(x, y)| x.0 == y.0);
+        let same = |id: &crate::FeatureId| was.get(id).zip(now.get(id)).is_some_and(|(x, y)| x.0 == y.0 && x.2 == y.2);
         let lost: BTreeSet<BodyId> = was
             .iter()
-            .flat_map(|(id, (bodies, ks))| {
+            .flat_map(|(id, (bodies, ks, _))| {
                 let kept = if same(id) { &now[id].1 } else { &none };
                 ks.difference(kept).flat_map(|k| (0..bodies.len()).map(|i| nth(*id, bodies.len(), *k, i))).collect::<Vec<_>>()
             })
             .collect();
         unplace(&mut self.components, |b| lost.contains(&b));
         for id in self.features.iter().map(|f| f.id).filter(|id| now.contains_key(id)).collect::<Vec<_>>() {
-            let (bodies, ks) = &now[&id];
+            let (bodies, ks, mirrored) = &now[&id];
             let had = if same(&id) { &was[&id].1 } else { &none };
             let fresh: Vec<u32> = ks.difference(had).copied().collect();
             if fresh.is_empty() {
@@ -214,7 +223,7 @@ impl Document {
             let whole = wholly(&self.components, bodies);
             for k in fresh {
                 for c in &whole {
-                    again(&mut self.components, c, |b| bodies.iter().position(|x| *x == b).map(|i| nth(id, bodies.len(), k, i)));
+                    again(&mut self.components, c, *mirrored, |b| bodies.iter().position(|x| *x == b).map(|i| nth(id, bodies.len(), k, i)));
                 }
             }
         }
@@ -224,7 +233,7 @@ impl Document {
     fn placed_by(&self, f: &crate::Feature, laid: &Laid) -> Vec<(BodyId, BodyId)> {
         match &f.kind {
             FeatureKind::Occurrence { bodies, .. } => bodies.iter().enumerate().map(|(i, b)| (BodyId(f.id, i as u32), *b)).collect(),
-            FeatureKind::OccurrencePattern { .. } => laid.get(&f.id).map_or(vec![], |(bodies, ks)| {
+            FeatureKind::OccurrencePattern { .. } => laid.get(&f.id).map_or(vec![], |(bodies, ks, _)| {
                 ks.iter().flat_map(|k| bodies.iter().enumerate().map(|(i, b)| (nth(f.id, bodies.len(), *k, i), *b))).collect()
             }),
             _ => vec![],

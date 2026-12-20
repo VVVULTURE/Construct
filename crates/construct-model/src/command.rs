@@ -634,7 +634,7 @@ impl Command {
                 let kind = crate::FeatureKind::Occurrence { bodies: bodies.clone(), translate: translate.clone(), axis: *axis, angle: angle.clone() };
                 let id = FeatureId(doc.next_feature);
                 Command::AddFeature { name: None, kind, index: None }.apply(doc)?;
-                crate::component::again(&mut doc.components, component, |b| bodies.iter().position(|x| *x == b).map(|i| BodyId(id, i as u32)));
+                crate::component::again(&mut doc.components, component, false, |b| bodies.iter().position(|x| *x == b).map(|i| BodyId(id, i as u32)));
                 crate::component::check(&doc.components).map_err(CommandError::Invalid)?;
                 out.feature = Some(id);
             }
@@ -1065,9 +1065,14 @@ fn for_each_expr_mut(kind: &mut FeatureKind, f: &mut dyn FnMut(&mut String)) {
                     f(distance);
                 }
             }
+            PatternKind::Mirror { .. } => {}
         },
+        FeatureKind::Mirror { gap, .. } => {
+            if !gap.trim().is_empty() {
+                f(gap);
+            }
+        }
         FeatureKind::Combine { .. }
-        | FeatureKind::Mirror { .. }
         | FeatureKind::FeatureMirror { .. }
         | FeatureKind::SurfaceLoft { .. }
         | FeatureKind::SurfaceSweep { .. }

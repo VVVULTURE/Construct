@@ -1305,6 +1305,7 @@ impl App {
                     bodies: self.sel_bodies(),
                     plane: PlaneRef::Origin(OriginPlane::YZ),
                     join: false,
+                    gap: String::new(),
                 },
                 if self.sel_bodies().is_empty() { Field::Bodies } else { Field::PlaneFace },
             ),
@@ -1635,9 +1636,9 @@ impl App {
                 let faces = Some(faces);
                 self.open_dialog(
                     if key == "facemirror" {
-                        FeatureKind::FeatureMirror { feature, body, plane: PlaneRef::Origin(OriginPlane::YZ), faces }
+                        FeatureKind::FeatureMirror { feature, body, plane: PlaneRef::Origin(OriginPlane::YZ), faces, also: vec![] }
                     } else {
-                        FeatureKind::FeaturePattern { feature, body, kind: PatternKind::Linear { axis: AxisRef::Origin(OriginAxis::X), count: "3".into(), spacing: "20 mm".into(), second: None, spread: Default::default() }, skip: vec![], faces }
+                        FeatureKind::FeaturePattern { feature, body, kind: PatternKind::Linear { axis: AxisRef::Origin(OriginAxis::X), count: "3".into(), spacing: "20 mm".into(), second: None, spread: Default::default() }, skip: vec![], faces, also: vec![] }
                     },
                     Field::Faces,
                 )
@@ -1645,6 +1646,9 @@ impl App {
             key @ ("featpattern" | "featmirror") => {
                 // the most recent solid-changing feature, on the selected body (or the first)
                 let body = self.sel_bodies().first().copied().or_else(|| self.scene.as_ref().and_then(|s| s.bodies.first().map(|b| b.id)));
+                // features picked first are all repeated
+                let mut picked: Vec<FeatureId> = self.sel.iter().filter_map(|s| if let Sel::Feature(f) = s { Some(*f) } else { None }).filter(|f| self.doc.feature(*f).is_some_and(|f| !matches!(f.kind, FeatureKind::Sketch { .. }) && !is_construction(f))).collect();
+                picked.sort_by_key(|f| self.doc.index_of(*f));
                 let src = self
                     .doc
                     .active()
@@ -1652,12 +1656,14 @@ impl App {
                     .rev()
                     .find(|f| !matches!(f.kind, FeatureKind::Sketch { .. } | FeatureKind::ConstructionPlane { .. } | FeatureKind::ConstructionPlaneBy { .. } | FeatureKind::ConstructionAxis { .. } | FeatureKind::ConstructionPattern { .. }))
                     .map(|f| f.id);
+                let src = picked.first().copied().or(src);
+                let also: Vec<FeatureId> = picked.into_iter().skip(1).collect();
                 match (src, body) {
                     (Some(feature), Some(body)) => self.open_dialog(
                         if key == "featmirror" {
-                            FeatureKind::FeatureMirror { feature, body, plane: PlaneRef::Origin(OriginPlane::YZ), faces: None }
+                            FeatureKind::FeatureMirror { feature, body, plane: PlaneRef::Origin(OriginPlane::YZ), faces: None, also }
                         } else {
-                            FeatureKind::FeaturePattern { feature, body, kind: PatternKind::Linear { axis: AxisRef::Origin(OriginAxis::X), count: "3".into(), spacing: "20 mm".into(), second: None, spread: Default::default() }, skip: vec![], faces: None }
+                            FeatureKind::FeaturePattern { feature, body, kind: PatternKind::Linear { axis: AxisRef::Origin(OriginAxis::X), count: "3".into(), spacing: "20 mm".into(), second: None, spread: Default::default() }, skip: vec![], faces: None, also }
                         },
                         Field::Body,
                     ),
@@ -1826,6 +1832,8 @@ impl App {
         match &mut d.kind {
             FeatureKind::Mirror { plane, .. }
             | FeatureKind::FeatureMirror { plane, .. }
+            | FeatureKind::OccurrencePattern { kind: PatternKind::Mirror { plane }, .. }
+            | FeatureKind::ConstructionPattern { kind: PatternKind::Mirror { plane }, .. }
             | FeatureKind::ConstructionPlane { base: plane, .. }
             | FeatureKind::SurfacePrimitive { plane, .. }
             | FeatureKind::Split { plane, tool: None, .. }
@@ -2483,6 +2491,8 @@ impl App {
             (
                 FeatureKind::Mirror { plane, .. }
                 | FeatureKind::FeatureMirror { plane, .. }
+                | FeatureKind::OccurrencePattern { kind: PatternKind::Mirror { plane }, .. }
+                | FeatureKind::ConstructionPattern { kind: PatternKind::Mirror { plane }, .. }
                 | FeatureKind::ConstructionPlane { base: plane, .. },
                 Field::PlaneFace,
             )
@@ -3533,6 +3543,10 @@ impl App {
     /// Patterns: a numbered badge on each copy; click one to leave it out or put it back.
     fn copy_badges(&mut self, ui: &mut egui::Ui, painter: &egui::Painter, rect: egui::Rect, size: DVec2) {
         let Some(d) = &self.dialog else { return };
+        // a mirror has only its one copy
+        if matches!(d.kind, FeatureKind::OccurrencePattern { kind: PatternKind::Mirror { .. }, .. } | FeatureKind::ConstructionPattern { kind: PatternKind::Mirror { .. }, .. }) {
+            return;
+        }
         let (FeatureKind::Pattern { skip, .. } | FeatureKind::OccurrencePattern { skip, .. } | FeatureKind::ConstructionPattern { skip, .. } | FeatureKind::FeaturePattern { skip, .. }) = &d.kind else { return };
         let id = d.edit.unwrap_or(FeatureId(self.doc.next_feature));
         let Some(at) = self.scene.as_ref().and_then(|s| s.status.get(&id)).map(|s| s.copies.clone()) else { return };
@@ -4591,8 +4605,48 @@ impl App {
                 use construct_params::Dim;
                 let mut kind = d.kind.clone();
                 let placed = matches!(kind, FeatureKind::Occurrence { .. });
+                // what a new mirror takes
+                let mirrors = match &kind {
+                    FeatureKind::Mirror { plane, .. } => Some((0, plane.clone())),
+                    FeatureKind::OccurrencePattern { kind: PatternKind::Mirror { plane }, .. } => Some((1, plane.clone())),
+                    FeatureKind::ConstructionPattern { kind: PatternKind::Mirror { plane }, .. } => Some((2, plane.clone())),
+                    _ => None,
+                };
+                if d.edit.is_none() && let Some((was, plane)) = &mirrors {
+                    let last = self.doc.active().iter().rev().find(|f| is_construction(f)).map(|f| f.id);
+                    ui.horizontal(|ui| {
+                        ui.label("Mirror");
+                        for (n, l, tip) in [(0, "Bodies", "copies of their own; they can be joined to the original"), (1, "Components", "whole components; the image follows every change to the original"), (2, "Planes, axes", "a construction plane or axis")] {
+                            let r = ui.add_enabled(n != 2 || last.is_some(), egui::Button::selectable(*was == n, l)).on_hover_text(tip).on_disabled_hover_text("make a construction plane or axis first");
+                            split_marks.push((format!("mirror-{n}"), r.rect));
+                            if !r.clicked() || *was == n {
+                                continue;
+                            }
+                            changed = true;
+                            let bodies = match &kind {
+                                FeatureKind::Mirror { bodies, .. } | FeatureKind::OccurrencePattern { bodies, .. } => bodies.clone(),
+                                _ => vec![],
+                            };
+                            d.field = if n == 2 || !bodies.is_empty() { Field::PlaneFace } else { Field::Bodies };
+                            let image = PatternKind::Mirror { plane: plane.clone() };
+                            kind = match n {
+                                0 => FeatureKind::Mirror { bodies, plane: plane.clone(), join: false, gap: String::new() },
+                                1 => {
+                                    let mut whole: Vec<BodyId> = Vec::new();
+                                    for b in bodies.into_iter().flat_map(|b| self.doc.rigid_group(b)) {
+                                        if !whole.contains(&b) {
+                                            whole.push(b);
+                                        }
+                                    }
+                                    FeatureKind::OccurrencePattern { bodies: whole, kind: image, skip: vec![] }
+                                }
+                                _ => FeatureKind::ConstructionPattern { of: last.unwrap_or(FeatureId(0)), kind: image, skip: vec![] },
+                            };
+                        }
+                    });
+                }
                 // what a new pattern repeats
-                if d.edit.is_none() && matches!(kind, FeatureKind::Pattern { .. } | FeatureKind::OccurrencePattern { .. }) {
+                if d.edit.is_none() && mirrors.is_none() && matches!(kind, FeatureKind::Pattern { .. } | FeatureKind::OccurrencePattern { .. }) {
                     ui.horizontal(|ui| {
                         ui.label("Repeat");
                         let was = matches!(kind, FeatureKind::OccurrencePattern { .. });
@@ -4955,6 +5009,7 @@ impl App {
                         bodies,
                         plane,
                         join,
+                        gap,
                     } => {
                         field_btn(
                             ui,
@@ -4966,7 +5021,18 @@ impl App {
                             &mut d,
                         );
                         changed |= plane_ui(ui, plane, &mut d.field);
-                        changed |= ui.checkbox(join, "Join to original").changed();
+                        let r = ui.checkbox(join, "Join to original");
+                        split_marks.push(("mirror-join".into(), r.rect));
+                        changed |= r.changed();
+                        let sheets = sc.is_some_and(|s| s.bodies.iter().any(|b| bodies.contains(&b.id) && matches!(b.kind, SceneBodyKind::Sheet { .. })));
+                        if *join && sheets {
+                            let mut g = if gap.is_empty() { "0.01 mm".to_string() } else { gap.clone() };
+                            if expr_field(ui, "Sew within", &mut g, sc, Dim::LENGTH) {
+                                *gap = g;
+                                changed = true;
+                            }
+                            ui.label(RichText::new("Surfaces are sewn where their edges meet, and become a solid if that closes them.").weak().small());
+                        }
                     }
                     FeatureKind::Pattern {
                         bodies,
@@ -5002,7 +5068,9 @@ impl App {
                         });
                         changed |= pattern_kind_ui(ui, pk, &mut d.field, sc, &sketches, &mut split_marks);
                         let made = sc.and_then(|s| s.status.get(&d.edit.unwrap_or(FeatureId(self.doc.next_feature)))).map_or(0, |s| s.copies.len());
-                        changed |= left_out_ui(ui, skip, made);
+                        if mirrors.is_none() {
+                            changed |= left_out_ui(ui, skip, made);
+                        }
                     }
                     FeatureKind::OccurrencePattern { bodies, kind: pk, skip } => {
                         let mut names: Vec<String> = Vec::new();
@@ -5012,14 +5080,16 @@ impl App {
                                 names.push(n);
                             }
                         }
-                        let l = if names.is_empty() { "Click the components to repeat".into() } else { format!("Components: {}", names.join(", ")) };
+                        let l = if names.is_empty() { format!("Click the components to {}", if mirrors.is_some() { "mirror" } else { "repeat" }) } else { format!("Components: {}", names.join(", ")) };
                         field_btn(ui, Field::Bodies, l, &mut d);
                         changed |= pattern_kind_ui(ui, pk, &mut d.field, sc, &sketches, &mut split_marks);
                         let made = sc.and_then(|s| s.status.get(&d.edit.unwrap_or(FeatureId(self.doc.next_feature)))).map_or(0, |s| s.copies.len());
-                        changed |= left_out_ui(ui, skip, made);
-                        ui.label(RichText::new("Every copy follows what is done to the original.").weak().small());
+                        if mirrors.is_none() {
+                            changed |= left_out_ui(ui, skip, made);
+                        }
+                        ui.label(RichText::new(if mirrors.is_some() { "The image follows what is done to the original. It is another part: give it a part number of its own." } else { "Every copy follows what is done to the original." }).weak().small());
                     }
-                    FeatureKind::FeaturePattern { feature, body, faces, .. } | FeatureKind::FeatureMirror { feature, body, faces, .. } => {
+                    FeatureKind::FeaturePattern { feature, body, faces, also, .. } | FeatureKind::FeatureMirror { feature, body, faces, also, .. } => {
                         // earlier features of the timeline, by name
                         let earlier: Vec<(FeatureId, String)> = self
                             .doc
@@ -5043,6 +5113,38 @@ impl App {
                                 }
                             });
                         });
+                        also.retain(|f| f != feature);
+                        let mut gone = None;
+                        for (i, f) in also.iter().enumerate() {
+                            ui.horizontal(|ui| {
+                                ui.label("and").on_hover_text("repeated in the order of the timeline");
+                                ui.label(earlier.iter().find(|(id, _)| id == f).map_or_else(|| f.to_string(), |(_, n)| n.clone()));
+                                let r = ui.small_button("×").on_hover_text("leave it out");
+                                split_marks.push((format!("also-out{i}"), r.rect));
+                                if r.clicked() {
+                                    gone = Some(i);
+                                }
+                            });
+                        }
+                        if let Some(i) = gone {
+                            also.remove(i);
+                            changed = true;
+                        }
+                        let more: Vec<&(FeatureId, String)> = earlier.iter().filter(|(id, _)| id != feature && !also.contains(id)).collect();
+                        if !more.is_empty() {
+                            let r = ui.menu_button("Add a feature…", |ui| {
+                                for (id, n) in more {
+                                    let r = ui.button(n);
+                                    split_marks.push((format!("also-{id}"), r.rect));
+                                    if r.clicked() {
+                                        also.push(*id);
+                                        changed = true;
+                                        ui.close();
+                                    }
+                                }
+                            });
+                            split_marks.push(("also-add".into(), r.response.rect));
+                        }
                         field_btn(ui, Field::Body, format!("Body: {}", body_label(body)), &mut d);
                         }
                         match &mut kind {
@@ -5050,11 +5152,11 @@ impl App {
                                 changed |= pattern_kind_ui(ui, pk, &mut d.field, sc, &sketches, &mut split_marks);
                                 let made = sc.and_then(|s| s.status.get(&d.edit.unwrap_or(FeatureId(self.doc.next_feature)))).map_or(0, |s| s.copies.len());
                                 changed |= left_out_ui(ui, skip, made);
-                                ui.label(RichText::new(if picked { "Repeats the hole, pocket or boss the faces form." } else { "Repeats the material the feature added and removed." }).weak().small());
+                                ui.label(RichText::new(if picked { "Repeats the hole, pocket or boss the faces form." } else { "Repeats the material the features added and removed." }).weak().small());
                             }
                             FeatureKind::FeatureMirror { plane, .. } => {
                                 changed |= plane_ui(ui, plane, &mut d.field);
-                                ui.label(RichText::new(if picked { "Mirrors the hole, pocket or boss the faces form." } else { "Mirrors the material the feature added and removed." }).weak().small());
+                                ui.label(RichText::new(if picked { "Mirrors the hole, pocket or boss the faces form." } else { "Mirrors the material the features added and removed." }).weak().small());
                             }
                             _ => {}
                         }
@@ -6658,6 +6760,7 @@ impl App {
             let con = folder(|k| match k {
                 FeatureKind::ConstructionPlane { .. } | FeatureKind::ConstructionPlaneBy { .. } => Some("plane"),
                 FeatureKind::ConstructionAxis { .. } => Some("axis"),
+                FeatureKind::ConstructionPattern { kind: PatternKind::Mirror { .. }, .. } => Some("mirror"),
                 FeatureKind::ConstructionPattern { .. } => Some("planepattern"),
                 _ => None,
             });
@@ -9462,7 +9565,11 @@ fn spread_ui(ui: &mut egui::Ui, s: &mut construct_model::Spread, tag: &str, mark
 fn pattern_kind_ui(ui: &mut egui::Ui, pk: &mut PatternKind, field: &mut Field, sc: Option<&Scene>, sketches: &[(FeatureId, String)], marks: &mut Vec<(String, egui::Rect)>) -> bool {
     use construct_params::Dim;
     let mut changed = false;
+    if let PatternKind::Mirror { plane } = pk {
+        return plane_ui(ui, plane, field);
+    }
     let cur = match pk {
+        PatternKind::Mirror { .. } => 3,
         PatternKind::Linear { .. } => 0,
         PatternKind::Circular { .. } => 1,
         PatternKind::Path { .. } => 2,
@@ -9567,6 +9674,7 @@ fn pattern_kind_ui(ui: &mut egui::Ui, pk: &mut PatternKind, field: &mut Field, s
                 changed |= ui.selectable_value(orient, true, "Path direction").changed();
             });
         }
+        PatternKind::Mirror { .. } => {}
     }
     changed
 }
@@ -10830,6 +10938,7 @@ fn feature_icon(k: &FeatureKind) -> &'static str {
         FeatureKind::Align { .. } => "align",
         FeatureKind::ConstructionPlane { .. } | FeatureKind::ConstructionPlaneBy { .. } => "plane",
         FeatureKind::ConstructionAxis { .. } => "axis",
+        FeatureKind::ConstructionPattern { kind: PatternKind::Mirror { .. }, .. } | FeatureKind::OccurrencePattern { kind: PatternKind::Mirror { .. }, .. } => "mirror",
         FeatureKind::ConstructionPattern { .. } => "planepattern",
         FeatureKind::Primitive { kind, .. } | FeatureKind::SurfacePrimitive { kind, .. } => match kind {
             P::Box { .. } => "box",

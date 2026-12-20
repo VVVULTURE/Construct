@@ -997,6 +997,8 @@ pub enum PatternKind {
         #[serde(default, skip_serializing_if = "PathRun::is_plain")]
         run: PathRun,
     },
+    /// One copy, the original's mirror image in a plane.
+    Mirror { plane: PlaneRef },
 }
 
 impl PatternKind {
@@ -1006,6 +1008,7 @@ impl PatternKind {
         match self {
             PatternKind::Linear { count, second, .. } => Some(n(count)? * second.as_ref().map_or(Some(1), |r| n(&r.count))?),
             PatternKind::Circular { count, .. } | PatternKind::Path { count, .. } => n(count),
+            PatternKind::Mirror { .. } => Some(2),
         }
     }
 }
@@ -1245,6 +1248,10 @@ pub enum FeatureKind {
         bodies: Vec<BodyId>,
         plane: PlaneRef,
         join: bool,
+        /// How far apart the edges of joined surfaces may be to be sewn together; empty:
+        /// 0.01 mm. Solids are joined whatever this says.
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        gap: String,
     },
     /// Align: moves a body so its face or edge `from` lands on the face or edge `to` (of another
     /// body): their points together, directions opposed (mated) or the same way (`flush`), then
@@ -1317,6 +1324,9 @@ pub enum FeatureKind {
         /// the pocket, hole or boss they form.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         faces: Option<Vec<FaceRef>>,
+        /// More features to repeat along with `feature`, in the order of the timeline.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        also: Vec<FeatureId>,
         /// Copies left out, numbered along the pattern with the original as 1.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         skip: Vec<u32>,
@@ -1348,6 +1358,9 @@ pub enum FeatureKind {
         /// the pocket, hole or boss they form.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         faces: Option<Vec<FaceRef>>,
+        /// More features to mirror along with `feature`, in the order of the timeline.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        also: Vec<FeatureId>,
     },
     /// Snap hooks on `body`, standing on the sketch plane at sketch points.
     Snap {
@@ -1865,6 +1878,7 @@ impl FeatureKind {
             FeatureKind::Sketch { .. } => "Sketch",
             FeatureKind::ConstructionPlane { .. } | FeatureKind::ConstructionPlaneBy { .. } => "Plane",
             FeatureKind::ConstructionAxis { .. } => "Axis",
+            FeatureKind::ConstructionPattern { kind: PatternKind::Mirror { .. }, .. } => "Construction Mirror",
             FeatureKind::ConstructionPattern { .. } => "Construction Pattern",
             FeatureKind::Primitive { kind, .. } | FeatureKind::SurfacePrimitive { kind, .. } => match kind {
                 PrimitiveKind::Box { .. } => "Box",
@@ -1887,6 +1901,7 @@ impl FeatureKind {
             FeatureKind::Occurrence { .. } => "Copy",
             FeatureKind::Mirror { .. } => "Mirror",
             FeatureKind::Pattern { .. } => "Pattern",
+            FeatureKind::OccurrencePattern { kind: PatternKind::Mirror { .. }, .. } => "Component Mirror",
             FeatureKind::OccurrencePattern { .. } => "Component Pattern",
             FeatureKind::FeaturePattern { faces: Some(_), .. } => "Face Pattern",
             FeatureKind::FeaturePattern { .. } => "Feature Pattern",
@@ -2135,9 +2150,14 @@ impl FeatureKind {
                         v.push(distance);
                     }
                 }
+                PatternKind::Mirror { .. } => {}
             },
+            FeatureKind::Mirror { gap, .. } => {
+                if !gap.trim().is_empty() {
+                    v.push(gap);
+                }
+            }
             FeatureKind::Combine { .. }
-            | FeatureKind::Mirror { .. }
             | FeatureKind::FeatureMirror { .. }
             | FeatureKind::SurfaceLoft { .. }
             | FeatureKind::SurfaceSweep { .. }
@@ -2305,6 +2325,7 @@ impl FeatureKind {
                     PatternKind::Path { path, .. } => {
                         d.insert(path.sketch);
                     }
+                    PatternKind::Mirror { plane: p } => plane(p, &mut d),
                 }
             }
             FeatureKind::ConstructionPattern { of, kind, .. } => {
@@ -2320,6 +2341,7 @@ impl FeatureKind {
                     PatternKind::Path { path, .. } => {
                         d.insert(path.sketch);
                     }
+                    PatternKind::Mirror { plane: p } => plane(p, &mut d),
                 }
             }
             FeatureKind::Hole { sketch, targets, .. } => {
@@ -2337,21 +2359,23 @@ impl FeatureKind {
                 d.insert(*sketch);
                 d.insert(*path_sketch);
             }
-            FeatureKind::FeatureMirror { feature, body, plane: p, faces } => {
+            FeatureKind::FeatureMirror { feature, body, plane: p, faces, also } => {
                 match faces {
                     Some(f) => d.extend(f.iter().map(|f| f.body.0)),
                     None => {
                         d.insert(*feature);
+                        d.extend(also);
                     }
                 }
                 d.insert(body.0);
                 plane(p, &mut d);
             }
-            FeatureKind::FeaturePattern { feature, body, kind, faces, .. } => {
+            FeatureKind::FeaturePattern { feature, body, kind, faces, also, .. } => {
                 match faces {
                     Some(f) => d.extend(f.iter().map(|f| f.body.0)),
                     None => {
                         d.insert(*feature);
+                        d.extend(also);
                     }
                 }
                 d.insert(body.0);
@@ -2363,6 +2387,7 @@ impl FeatureKind {
                     PatternKind::Path { path, .. } => {
                         d.insert(path.sketch);
                     }
+                    PatternKind::Mirror { plane: p } => plane(p, &mut d),
                 }
             }
             FeatureKind::Draft { faces, plane: p, .. } => {

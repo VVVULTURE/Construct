@@ -466,6 +466,7 @@ fn sketch_on_face_revolve_pattern_mirror() {
                     bodies: vec![BodyId(rev, 0)],
                     plane: PlaneRef::Origin(OriginPlane::YZ),
                     join: false,
+                    gap: String::new(),
                 },
                 index: None,
             },
@@ -1889,7 +1890,7 @@ fn patterns_run_two_ways() {
     h.apply(&mut doc, &Command::SetParam { name: "rows".into(), expr: "3".into(), comment: String::new(), }).unwrap();
     let plate = BodyId(add(&mut doc, &mut h, bx("100", "100", "10", ["0", "0", "0"])), 0);
     let cut = add(&mut doc, &mut h, FeatureKind::Primitive { kind: PrimitiveKind::Box { x: "5".into(), y: "5".into(), z: "4".into() }, plane: PlaneRef::Origin(OriginPlane::XY), origin: ["5".into(), "5".into(), "6".into()], op: BodyOp::Cut, targets: vec![plate] });
-    let rows = |axis, skip: &[u32]| FeatureKind::FeaturePattern {
+    let rows = |axis, skip: &[u32]| FeatureKind::FeaturePattern { also: vec![],
         feature: cut,
         body: plate,
         kind: PatternKind::Linear { axis: AxisRef::Origin(OriginAxis::X), count: "4".into(), spacing: "20".into(), second: Some(PatternRows { axis: AxisRef::Origin(axis), count: "rows".into(), spacing: "30".into(), spread: Default::default() }), spread: Default::default() },
@@ -1964,14 +1965,14 @@ fn faces_are_patterned_and_mirrored() {
     let (hf, pf, bf) = (of(hole), of(pocket), of(boss));
     assert_eq!((hf.len(), pf.len(), bf.len()), (1, 5, 5));
     let lin = PatternKind::Linear { axis: AxisRef::Origin(OriginAxis::X), count: "4".into(), spacing: "12".into(), second: None, spread: Default::default() };
-    let p = add(&mut doc, &mut h, FeatureKind::FeaturePattern { feature: FeatureId(0), body: plate, kind: lin, skip: vec![3], faces: Some(hf.clone()) });
+    let p = add(&mut doc, &mut h, FeatureKind::FeaturePattern { also: vec![], feature: FeatureId(0), body: plate, kind: lin, skip: vec![3], faces: Some(hf.clone()) });
     let s = e.recompute(&doc);
     assert_eq!(s.errors(), 0, "{:?}", s.status);
     assert!((volume(&s, plate) - (v0 - 80.0 * PI)).abs() < 1e-6, "{}", volume(&s, plate));
     assert_eq!(s.status[&p].copies.len(), 3);
     // the pocket and the boss together, across the middle: x moments cancel but for the holes
     let both: Vec<FaceRef> = pf.iter().chain(&bf).cloned().collect();
-    let m = add(&mut doc, &mut h, FeatureKind::FeatureMirror { feature: FeatureId(0), body: plate, plane: PlaneRef::Origin(OriginPlane::YZ), faces: Some(both) });
+    let m = add(&mut doc, &mut h, FeatureKind::FeatureMirror { also: vec![], feature: FeatureId(0), body: plate, plane: PlaneRef::Origin(OriginPlane::YZ), faces: Some(both) });
     let s = e.recompute(&doc);
     assert_eq!(s.errors(), 0, "{:?}", s.status);
     let b = solid(&s, plate);
@@ -1987,7 +1988,7 @@ fn faces_are_patterned_and_mirrored() {
     // none picked, only the top of the boss, or on another body
     let top = FaceRef { body: plate, name: format!("{boss}:+z"), hint: None };
     for (faces, want) in [(vec![], "no faces"), (vec![top], "pick every face"), (vec![FaceRef { body: BodyId(pocket, 0), ..hf[0].clone() }], "not all on one body")] {
-        h.apply(&mut doc, &Command::EditFeature { id: m, kind: FeatureKind::FeatureMirror { feature: FeatureId(0), body: plate, plane: PlaneRef::Origin(OriginPlane::YZ), faces: Some(faces) } }).unwrap();
+        h.apply(&mut doc, &Command::EditFeature { id: m, kind: FeatureKind::FeatureMirror { also: vec![], feature: FeatureId(0), body: plate, plane: PlaneRef::Origin(OriginPlane::YZ), faces: Some(faces) } }).unwrap();
         assert!(e.recompute(&doc).status[&m].errors[0].contains(want), "{want}");
     }
 }
@@ -2001,7 +2002,7 @@ fn pattern_copies_can_be_left_out() {
     let cut = add(&mut doc, &mut h, FeatureKind::Primitive { kind: PrimitiveKind::Box { x: "10".into(), y: "10".into(), z: "4".into() }, plane: PlaneRef::Origin(OriginPlane::XY), origin: ["5".into(), "5".into(), "6".into()], op: BodyOp::Cut, targets: vec![plate] });
     let lin = || PatternKind::Linear { axis: AxisRef::Origin(OriginAxis::X), count: "4".into(), spacing: "20".into(), second: None, spread: Default::default() };
     let bodies = |skip: &[u32], join| FeatureKind::Pattern { bodies: vec![peg, plate], kind: lin(), join, skip: skip.to_vec() };
-    let cuts = |skip: &[u32]| FeatureKind::FeaturePattern { feature: cut, body: plate, kind: lin(), skip: skip.to_vec(), faces: None };
+    let cuts = |skip: &[u32]| FeatureKind::FeaturePattern { also: vec![], feature: cut, body: plate, kind: lin(), skip: skip.to_vec(), faces: None };
     let c = add(&mut doc, &mut h, cuts(&[3]));
     let mut e = engine();
     let s = e.recompute(&doc);
@@ -2052,8 +2053,8 @@ fn feature_pattern_repeats_a_cut_and_a_boss() {
     let pocket = add(&mut doc, &mut h, with(bx("10", "10", "4", ["5", "5", "6"]), BodyOp::Cut));
     let boss = add(&mut doc, &mut h, with(bx("6", "6", "5", ["5", "28", "10"]), BodyOp::Join));
     let lin = |count: &str, spacing: &str| PatternKind::Linear { axis: AxisRef::Origin(OriginAxis::X), count: count.into(), spacing: spacing.into(), second: None, spread: Default::default() };
-    let pp = add(&mut doc, &mut h, FeatureKind::FeaturePattern { feature: pocket, body, kind: lin("4", "20 mm"), skip: vec![], faces: None });
-    let bp = add(&mut doc, &mut h, FeatureKind::FeaturePattern { feature: boss, body, kind: lin("3", "30"), skip: vec![], faces: None });
+    let pp = add(&mut doc, &mut h, FeatureKind::FeaturePattern { also: vec![], feature: pocket, body, kind: lin("4", "20 mm"), skip: vec![], faces: None });
+    let bp = add(&mut doc, &mut h, FeatureKind::FeaturePattern { also: vec![], feature: boss, body, kind: lin("3", "30"), skip: vec![], faces: None });
     let mut e = engine();
     let s = e.recompute(&doc);
     assert_eq!(s.errors(), 0, "{:?}", s.status);
@@ -2066,15 +2067,15 @@ fn feature_pattern_repeats_a_cut_and_a_boss() {
     let mut h2 = History::new();
     let Some(f) = doc.feature(pp).cloned() else { panic!() };
     let FeatureKind::FeaturePattern { feature, body: b, .. } = f.kind else { panic!() };
-    h2.apply(&mut doc, &Command::EditFeature { id: pp, kind: FeatureKind::FeaturePattern { feature, body: b, kind: lin("2", "20"), skip: vec![], faces: None } }).unwrap();
+    h2.apply(&mut doc, &Command::EditFeature { id: pp, kind: FeatureKind::FeaturePattern { also: vec![], feature, body: b, kind: lin("2", "20"), skip: vec![], faces: None } }).unwrap();
     let s = e.recompute(&doc);
     assert!((volume(&s, body) - (40000.0 - 800.0 + 540.0)).abs() < 1e-6);
     // a pattern of a later feature, or one that changed nothing, is an error
-    let bad = add(&mut doc, &mut h2, FeatureKind::FeaturePattern { feature: bp, body, kind: lin("2", "20"), skip: vec![], faces: None });
+    let bad = add(&mut doc, &mut h2, FeatureKind::FeaturePattern { also: vec![], feature: bp, body, kind: lin("2", "20"), skip: vec![], faces: None });
     let s = e.recompute(&doc);
     assert!(s.status[&bad].errors.is_empty(), "patterning a pattern works: {:?}", s.status[&bad]);
     let other = add(&mut doc, &mut h2, bx("5", "5", "5", ["200", "0", "0"]));
-    let none = add(&mut doc, &mut h2, FeatureKind::FeaturePattern { feature: other, body, kind: lin("2", "20"), skip: vec![], faces: None });
+    let none = add(&mut doc, &mut h2, FeatureKind::FeaturePattern { also: vec![], feature: other, body, kind: lin("2", "20"), skip: vec![], faces: None });
     let s = e.recompute(&doc);
     assert!(!s.status[&none].errors.is_empty());
 }
@@ -2097,7 +2098,7 @@ fn feature_mirror_copies_a_pocket_across_a_plane() {
             targets: vec![body],
         },
     );
-    add(&mut doc, &mut h, FeatureKind::FeatureMirror { feature: pocket, body, plane: PlaneRef::Origin(OriginPlane::YZ), faces: None });
+    add(&mut doc, &mut h, FeatureKind::FeatureMirror { also: vec![], feature: pocket, body, plane: PlaneRef::Origin(OriginPlane::YZ), faces: None });
     let mut e = engine();
     let s = e.recompute(&doc);
     assert_eq!(s.errors(), 0, "{:?}", s.status);
@@ -5729,4 +5730,141 @@ fn ruled_surfaces_stand_on_edges() {
     assert!((sheet_area(&s, sheet) - 380.0).abs() < 1e-6 && s.body(b).is_none(), "{}", sheet_area(&s, sheet));
     let names = &s.body(sheet).unwrap().face_names;
     assert!(names.len() == 2 && names.contains(&was[0]), "{was:?} {names:?}");
+}
+
+/// Several features mirrored and patterned in one step, in the order they were made in.
+#[test]
+fn several_features_repeat_together() {
+    let (mut doc, mut h) = (Document::new("several"), History::new());
+    let plate = add(&mut doc, &mut h, bx("100", "40", "10", ["-50", "0", "0"]));
+    let body = BodyId(plate, 0);
+    let on = |k: FeatureKind, op: BodyOp| match k {
+        FeatureKind::Primitive { kind, plane, origin, .. } => FeatureKind::Primitive { kind, plane, origin, op, targets: vec![body] },
+        _ => unreachable!(),
+    };
+    // a post of 10 x 10 x 5 on the plate, then a 4 x 4 hole down through it, 9 deep
+    let post = add(&mut doc, &mut h, on(bx("10", "10", "5", ["20", "10", "10"]), BodyOp::Join));
+    let hole = add(&mut doc, &mut h, on(bx("4", "4", "9", ["23", "13", "6"]), BodyOp::Cut));
+    let m = add(&mut doc, &mut h, FeatureKind::FeatureMirror { feature: hole, also: vec![post, hole], body, plane: PlaneRef::Origin(OriginPlane::YZ), faces: None });
+    let mut e = engine();
+    let s = e.recompute(&doc);
+    assert_eq!(s.errors(), 0, "{:?}", s.status);
+    let one = 500.0 - 144.0;
+    let got = solid(&s, body);
+    // picked the other way round: the hole still goes through the post it was made in
+    assert!((got.volume - (40000.0 + 2.0 * one)).abs() < 1e-6, "{}", got.volume);
+    assert!(got.centroid.x.abs() < 1e-9);
+    assert!(doc.feature(m).unwrap().kind.depends_on().is_superset(&[plate, post, hole].into()));
+    // rows of both, following the hole's depth
+    let kind = PatternKind::Linear { axis: AxisRef::Origin(OriginAxis::X), count: "3".into(), spacing: "-20".into(), second: None, spread: Default::default() };
+    h.apply(&mut doc, &Command::DeleteFeatures { ids: vec![m], cascade: false }).unwrap();
+    let m = add(&mut doc, &mut h, FeatureKind::FeaturePattern { feature: post, also: vec![hole], body, kind, faces: None, skip: vec![2] });
+    h.apply(&mut doc, &Command::EditFeature { id: hole, kind: on(bx("4", "4", "7", ["23", "13", "8"]), BodyOp::Cut) }).unwrap();
+    let s = e.recompute(&doc);
+    assert_eq!(s.errors(), 0, "{:?}", s.status);
+    assert_eq!(s.status[&m].copies.len(), 2);
+    assert!((volume(&s, body) - (40000.0 + 2.0 * (500.0 - 112.0))).abs() < 1e-6);
+    let json = serde_json::to_string(&doc).unwrap();
+    assert_eq!(serde_json::from_str::<Document>(&json).unwrap(), doc);
+    // one that did nothing to the body is named
+    let far = add(&mut doc, &mut h, bx("5", "5", "5", ["200", "0", "0"]));
+    let bad = add(&mut doc, &mut h, FeatureKind::FeatureMirror { feature: post, also: vec![far], body, plane: PlaneRef::Origin(OriginPlane::YZ), faces: None });
+    let s = e.recompute(&doc);
+    assert!(s.status[&bad].errors[0].contains(&doc.feature(far).unwrap().name), "{:?}", s.status[&bad]);
+}
+
+/// Construction planes and axes have mirror images that other features can use.
+#[test]
+fn construction_planes_and_axes_are_mirrored() {
+    let (mut doc, mut h) = (Document::new("planes"), History::new());
+    let p = add(&mut doc, &mut h, FeatureKind::ConstructionPlane { base: PlaneRef::Origin(OriginPlane::XY), offset: "12".into() });
+    let m = add(&mut doc, &mut h, FeatureKind::ConstructionPattern { of: p, kind: PatternKind::Mirror { plane: PlaneRef::Origin(OriginPlane::XY) }, skip: vec![] });
+    let mut sk = Sketch2d::default();
+    sk.add_rectangle([1.0, 2.0], [4.0, 8.0]);
+    let image = sketch_on(&mut doc, &mut h, PlaneRef::Copy(m, 2), sk.clone());
+    let there = sketch_on(&mut doc, &mut h, PlaneRef::Construction(p), sk);
+    let out = |doc: &mut Document, h: &mut History, sketch| {
+        BodyId(add(doc, h, FeatureKind::Extrude { sketch, profiles: vec![], extent: Extent::Distance("5".into()), op: BodyOp::NewBody, targets: vec![], taper: String::new(), faces: vec![], wall: None }), 0)
+    };
+    let (image, there) = (out(&mut doc, &mut h, image), out(&mut doc, &mut h, there));
+    let mut e = engine();
+    let s = e.recompute(&doc);
+    assert_eq!(s.errors(), 0, "{:?}", s.status);
+    let (a, b) = (solid(&s, image), solid(&s, there));
+    // the same sketch on it lies opposite the first one, 12 below the mirror
+    let seen = |m: &construct_geom::MassProps| [m.centroid.x, m.centroid.y].map(|v| (v * 1e9).round());
+    assert_eq!(seen(&a), seen(&b));
+    assert!((s.plane_copies[&(m, 2)].origin.z + 12.0).abs() < 1e-12);
+    assert!((a.bbox_min.z + 12.0).abs() < 1e-6 || (a.bbox_max.z + 12.0).abs() < 1e-6, "{a:?}");
+    // an axis, in a plane that moves
+    let x = add(&mut doc, &mut h, FeatureKind::ConstructionAxis { def: AxisDef::PlanesIntersect(PlaneRef::Construction(p), PlaneRef::Origin(OriginPlane::XZ)) });
+    let base = add(&mut doc, &mut h, FeatureKind::ConstructionPlane { base: PlaneRef::Origin(OriginPlane::XY), offset: "20".into() });
+    let mx = add(&mut doc, &mut h, FeatureKind::ConstructionPattern { of: x, kind: PatternKind::Mirror { plane: PlaneRef::Construction(base) }, skip: vec![] });
+    assert!(doc.feature(mx).unwrap().kind.depends_on().is_superset(&[x, base].into()));
+    assert!((e.recompute(&doc).axis_copies[&(mx, 2)].0.z - 28.0).abs() < 1e-12);
+    h.apply(&mut doc, &Command::EditFeature { id: base, kind: FeatureKind::ConstructionPlane { base: PlaneRef::Origin(OriginPlane::XY), offset: "30".into() } }).unwrap();
+    assert!((e.recompute(&doc).axis_copies[&(mx, 2)].0.z - 48.0).abs() < 1e-12);
+}
+
+/// A surface and its mirror image become one where they meet, a solid if that closes it, and
+/// stay two where they do not meet.
+#[test]
+fn mirrored_surfaces_are_sewn() {
+    let (mut doc, mut h) = (Document::new("sewn"), History::new());
+    // a tube wall open at both ends and at x = 0: three sides of a rectangle, 8 high
+    let mut sk = Sketch2d::default();
+    let p = [[0.0, 0.0], [10.0, 0.0], [10.0, 20.0], [0.0, 20.0]].map(|[x, y]| sk.add_point(x, y));
+    for w in p.windows(2) {
+        sk.add_line(w[0], w[1]);
+    }
+    let sk = sketch_on(&mut doc, &mut h, PlaneRef::Origin(OriginPlane::XY), sk);
+    let body = BodyId(add(&mut doc, &mut h, FeatureKind::SurfaceExtrude { sketch: sk, curves: vec![], distance: "8".into(), symmetric: false }), 0);
+    let mirror = |bodies: &[BodyId], plane: PlaneRef, gap: &str| FeatureKind::Mirror { bodies: bodies.to_vec(), plane, join: true, gap: gap.into() };
+    let yz = PlaneRef::Origin(OriginPlane::YZ);
+    let m = add(&mut doc, &mut h, mirror(&[body], yz.clone(), ""));
+    let mut e = engine();
+    let s = e.recompute(&doc);
+    assert_eq!(s.errors(), 0, "{:?}", s.status);
+    assert_eq!((s.bodies.len(), s.status[&m].warnings.len()), (1, 0), "{:?}", s.status[&m]);
+    assert!((sheet_area(&s, body) - 640.0).abs() < 1e-9, "{}", sheet_area(&s, body));
+    // 0.1 apart: too far to sew as it is, near enough if told so
+    let off = add(&mut doc, &mut h, FeatureKind::ConstructionPlane { base: yz, offset: "-0.05".into() });
+    h.apply(&mut doc, &Command::DeleteFeatures { ids: vec![m], cascade: false }).unwrap();
+    let far = PlaneRef::Construction(off);
+    let m = add(&mut doc, &mut h, mirror(&[body], far.clone(), ""));
+    let s = e.recompute(&doc);
+    assert_eq!(s.errors(), 0, "{:?}", s.status);
+    assert!(s.status[&m].warnings[0].contains("surface of its own"), "{:?}", s.status[&m]);
+    assert_eq!(s.bodies.len(), 2);
+    assert!((sheet_area(&s, body) - 320.0).abs() < 1e-9 && (sheet_area(&s, BodyId(m, 0)) - 320.0).abs() < 1e-9);
+    h.apply(&mut doc, &Command::EditFeature { id: m, kind: mirror(&[body], far.clone(), "0.2") }).unwrap();
+    let s = e.recompute(&doc);
+    assert_eq!((s.errors(), s.bodies.len()), (0, 1), "{:?}", s.status);
+    // and a gap that is no length is refused
+    h.apply(&mut doc, &Command::EditFeature { id: m, kind: mirror(&[body], far, "3 deg") }).unwrap();
+    assert!(!e.recompute(&doc).status[&m].errors.is_empty());
+}
+
+/// Half of a box's outside and its image close into a solid.
+#[test]
+fn a_mirrored_half_shell_becomes_a_solid() {
+    let (mut doc, mut h) = (Document::new("half"), History::new());
+    let half = add(&mut doc, &mut h, bx("10", "20", "8", ["0", "0", "0"]));
+    let un = add(&mut doc, &mut h, FeatureKind::Unstitch { body: BodyId(half, 0) });
+    let mut e = engine();
+    let s = e.recompute(&doc);
+    assert_eq!(s.errors(), 0, "{:?}", s.status);
+    // every side but the one at x = 0
+    let sides: Vec<BodyId> = s.bodies.iter().filter(|b| b.mesh.positions.iter().any(|p| p[0].abs() > 1e-6)).map(|b| b.id).collect();
+    assert_eq!(sides.len(), 5, "{un}");
+    let st = add(&mut doc, &mut h, FeatureKind::Stitch { bodies: sides.clone(), tolerance: "0.01".into() });
+    let s = e.recompute(&doc);
+    assert_eq!(s.errors(), 0, "{st}: {:?}", s.status);
+    let shell = sides[0];
+    assert!((sheet_area(&s, shell) - 720.0).abs() < 1e-9);
+    add(&mut doc, &mut h, FeatureKind::Mirror { bodies: vec![shell], plane: PlaneRef::Origin(OriginPlane::YZ), join: true, gap: String::new() });
+    let s = e.recompute(&doc);
+    assert_eq!(s.errors(), 0, "{:?}", s.status);
+    let m = solid(&s, shell);
+    assert!((m.volume - 3200.0).abs() < 1e-6 && m.centroid.x.abs() < 1e-9, "{m:?}");
 }

@@ -3014,25 +3014,19 @@ impl Engine {
                 bodies,
                 plane,
                 join,
+                gap,
             } => {
-                let fr = self.plane_frame(plane, st, status)?;
-                let n = fr.z().normalize();
-                let refl = DMat4::from_translation(fr.origin)
-                    * reflection(n)
-                    * DMat4::from_translation(-fr.origin);
-                self.copies(st, fid, bodies, &[refl], &[], *join, status)?;
+                let image = mirror_in(&self.plane_frame(plane, st, status)?);
+                let gap = if gap.trim().is_empty() { SEW } else { Self::len(ev, gap)? };
+                self.copies(st, fid, bodies, &[image], &[], join.then_some(gap), status)?;
             }
-            FeatureKind::FeaturePattern { feature, body, kind, skip, faces } => {
+            FeatureKind::FeaturePattern { feature, body, kind, skip, faces, also } => {
                 let mats = self.pattern_mats(kind, ev, st, status)?;
-                let (before, after) = self.repeated(doc, fid, feature, body, faces.as_deref(), st, status)?;
-                self.repeat_change(fid, body, before, after, &mats, skip, st, status)?;
+                self.repeat_all(doc, fid, feature, also, body, faces.as_deref(), &mats, skip, st, status)?;
             }
-            FeatureKind::FeatureMirror { feature, body, plane, faces } => {
-                let fr = self.plane_frame(plane, st, status)?;
-                let n = fr.z().normalize();
-                let refl = DMat4::from_translation(fr.origin) * reflection(n) * DMat4::from_translation(-fr.origin);
-                let (before, after) = self.repeated(doc, fid, feature, body, faces.as_deref(), st, status)?;
-                self.repeat_change(fid, body, before, after, &[refl], &[], st, status)?;
+            FeatureKind::FeatureMirror { feature, body, plane, faces, also } => {
+                let image = mirror_in(&self.plane_frame(plane, st, status)?);
+                self.repeat_all(doc, fid, feature, also, body, faces.as_deref(), &[image], &[], st, status)?;
             }
             FeatureKind::ConstructionPattern { of, kind, skip } => {
                 let mats = self.pattern_mats(kind, ev, st, status)?;
@@ -3077,7 +3071,7 @@ impl Engine {
                 let mats = self.pattern_mats(kind, ev, st, status)?;
                 let middle = bodies.iter().filter_map(|b| self.kernel.bounds(st.bodies.get(b)?.h).ok()).reduce(|a, b| (a.0.min(b.0), a.1.max(b.1))).map(|(lo, hi)| (lo + hi) / 2.0);
                 status.copies = middle.map_or(vec![], |c| mats.iter().map(|m| m.transform_point3(c)).collect());
-                self.copies(st, fid, bodies, &mats, skip, *join, status)?;
+                self.copies(st, fid, bodies, &mats, skip, join.then_some(SEW), status)?;
             }
             FeatureKind::Hole { sketch, points, kind, diameter, depth, tip_angle, targets, thread } => {
                 let sk = st.sketches.get(sketch).ok_or_else(|| format!("sketch {sketch} is not available"))?.clone();
@@ -4309,6 +4303,29 @@ impl Engine {
         Ok(())
     }
 
+    /// Repeats at each of `mats` what the features did to `body`, one after the other as they
+    /// stand in the timeline, or what `faces` form.
+    #[allow(clippy::too_many_arguments)]
+    fn repeat_all(&mut self, doc: &Document, fid: FeatureId, feature: &FeatureId, also: &[FeatureId], body: &BodyId, faces: Option<&[FaceRef]>, mats: &[DMat4], skip: &[u32], st: &mut State, status: &mut FeatureStatus) -> FResult<()> {
+        let mut all = vec![*feature];
+        if faces.is_none() {
+            all.extend(also);
+            all.sort_by_key(|f| doc.index_of(*f));
+            all.dedup();
+        }
+        let mut copies = None;
+        for f in &all {
+            let (before, after) = self.repeated(doc, fid, f, body, faces, st, status)?;
+            self.repeat_change(fid, body, before, after, mats, skip, st, status).map_err(|e| match doc.feature(*f) {
+                Some(f) if all.len() > 1 => format!("{}: {e}", f.name),
+                _ => e,
+            })?;
+            copies.get_or_insert_with(|| status.copies.clone());
+        }
+        status.copies = copies.unwrap_or_default();
+        Ok(())
+    }
+
     /// `body` before and after the change that a feature pattern or mirror repeats: what
     /// `feature` did, or what `faces` form (before: the body healed without them).
     #[allow(clippy::too_many_arguments)]
@@ -4382,6 +4399,7 @@ impl Engine {
 
     fn pattern_mats(&mut self, kind: &PatternKind, ev: &Evaluated, st: &mut State, status: &mut FeatureStatus) -> FResult<Vec<DMat4>> {
         let mats: Vec<DMat4> = match kind {
+            PatternKind::Mirror { plane } => vec![mirror_in(&self.plane_frame(plane, st, status)?)],
             PatternKind::Linear {
                 axis,
                 count,
@@ -4513,6 +4531,9 @@ impl Engine {
         Ok(mats)
     }
 
+    /// Copies of bodies at each of `mats`. With `join` they become one with the original:
+    /// solids united, surfaces sewn where their edges meet within that distance.
+    #[allow(clippy::too_many_arguments)]
     fn copies(
         &mut self,
         st: &mut State,
@@ -4520,7 +4541,7 @@ impl Engine {
         bodies: &[BodyId],
         mats: &[DMat4],
         skip: &[u32],
-        join: bool,
+        join: Option<f64>,
         status: &mut FeatureStatus,
     ) -> FResult<()> {
         if bodies.is_empty() {
@@ -4533,6 +4554,7 @@ impl Engine {
                 .ok_or_else(|| format!("body {src} is not available"))?
                 .clone();
             let mut acc = b.clone();
+            let sheet = self.kernel.is_sheet(b.h);
             for (k, m) in mats.iter().enumerate().filter(|(k, _)| !skip.contains(&(*k as u32 + 2))) {
                 let out = self.kernel.transform(b.h, m).map_err(ke)?;
                 // Copies get names prefixed by their instance so they never collide.
@@ -4542,7 +4564,20 @@ impl Engine {
                         .insert(*h, format!("{fid}.{}.{}/{n}", src.1, k + 1));
                 }
                 let names = self.name(fid, &out, vec![&pre])?;
-                if join {
+                // a copy keeps its number whichever others are left out
+                let id = BodyId(fid, (s * mats.len() + k) as u32);
+                if let (true, Some(gap)) = (sheet, join) {
+                    match self.kernel.stitch(&[acc.h, out.body], gap) {
+                        Ok((u, _)) => {
+                            let un = self.name(fid, &u, vec![&acc.names, &names])?;
+                            acc = BodyState { h: u.body, names: un };
+                        }
+                        Err(e) => {
+                            status.warnings.push(format!("a copy of {src} stays a surface of its own: {}", ke(e)));
+                            st.bodies.insert(id, BodyState { h: out.body, names });
+                        }
+                    }
+                } else if join.is_some() {
                     let u = self
                         .kernel
                         .boolean(acc.h, out.body, BoolOp::Union)
@@ -4554,12 +4589,10 @@ impl Engine {
                         names: un,
                     };
                 } else {
-                    // a copy keeps its number whichever others are left out
-                    let id = BodyId(fid, (s * mats.len() + k) as u32);
                     st.bodies.insert(id, BodyState { h: out.body, names });
                 }
             }
-            if join {
+            if join.is_some() {
                 st.bodies.insert(*src, acc);
             }
         }
@@ -4575,6 +4608,14 @@ fn boxes_overlap(a: &(DVec3, DVec3), b: &(DVec3, DVec3)) -> bool {
         && b.0.y <= a.1.y + e
         && a.0.z <= b.1.z + e
         && b.0.z <= a.1.z + e
+}
+
+/// How far apart the edges of surfaces may be to be sewn together, where nothing else is asked.
+const SEW: f64 = 0.01;
+
+/// What takes everything to its mirror image in the plane of `fr`.
+fn mirror_in(fr: &Frame3) -> DMat4 {
+    DMat4::from_translation(fr.origin) * reflection(fr.z().normalize()) * DMat4::from_translation(-fr.origin)
 }
 
 fn reflection(n: DVec3) -> DMat4 {
