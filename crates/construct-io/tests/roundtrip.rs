@@ -1769,7 +1769,7 @@ fn moved_balloons_stay_with_their_part() {
     let mut d = Drawing::new("Sheet 1", "set");
     d.parts_list = true;
     // by its second body, as if the two had been found alike later
-    d.balloons = vec![(ids[2], [40.0, -25.0])];
+    d.balloons = vec![construct_model::drawing::BalloonPlace { view: ViewKind::Iso, body: ids[2], offset: Some([40.0, -25.0]) }];
     h.apply(&mut doc, &Command::SetDrawings { drawings: vec![d.clone()] }).unwrap();
     let p = tmpdir("balloons").join("b.construct");
     save(&doc, &p).unwrap();
@@ -1787,7 +1787,8 @@ fn moved_balloons_stay_with_their_part() {
     let moved = glam::DVec2::new(40.0, -25.0);
     let (bodies, off, texts) = look(&doc);
     assert_eq!(bodies, [vec![ids[0]], vec![ids[1], ids[2]]]);
-    assert!((off[0].length() - 14.0).abs() < 1e-9 && off[1].distance(moved) < 1e-9, "{off:?}");
+    // the other goes aside or further out by itself, to stay off the lines of the view
+    assert!([14.0, 20.0, 28.0, 38.0, 50.0].iter().any(|l| (off[0].length() - l).abs() < 1e-9) && off[1].distance(moved) < 1e-9, "{off:?}");
     assert!(["VENDOR", "ACME"].iter().all(|t| texts.iter().filter(|x| x == t).count() == 1), "{texts:?}");
     // without the first part it is item 1
     h.apply(&mut doc, &Command::DeleteFeatures { ids: vec![ids[0].0], cascade: false }).unwrap();
@@ -2218,4 +2219,107 @@ fn analyses_are_kept_with_the_design() {
     assert!(h.apply(&mut d, &put(&[("Same", K::Zebra), ("same ", K::EnvironmentMap)])).is_err());
     h.undo(&mut d);
     assert!(d.analyses.is_empty());
+}
+
+/// Balloons on every kind of view point at places of their part that the view shows.
+#[test]
+fn balloons_point_at_what_a_view_shows() {
+    use construct_drawing::sheet::{Along, Break, DetailDef, SectionDef};
+    use construct_drawing::ViewKind as V;
+    use construct_model::drawing::{BalloonPlace, Drawing};
+    use glam::{DVec2, DVec3};
+    let mut doc = Document::new("set");
+    let mut h = History::new();
+    let mut add = |kind: PrimitiveKind, at: [&str; 3], op, targets| BodyId(h.apply(&mut doc, &Command::AddFeature { name: None, kind: FeatureKind::Primitive { kind, plane: PlaneRef::Origin(OriginPlane::XY), origin: at.map(String::from), op, targets }, index: None }).unwrap().feature.unwrap(), 0);
+    let bx = |x: &str, y: &str, z: &str| PrimitiveKind::Box { x: x.into(), y: y.into(), z: z.into() };
+    let cy = |r: &str, h: &str| PrimitiveKind::Cylinder { radius: r.into(), height: h.into() };
+    // a ring, whose middle is in its hole; a block in front of a taller one; a small block
+    // shut up in a box with walls 4 thick
+    let ring = add(cy("20", "5"), ["0", "0", "0"], BodyOp::NewBody, vec![]);
+    add(cy("15", "9"), ["0", "0", "-2"], BodyOp::Cut, vec![ring]);
+    let low = add(bx("20", "10", "10"), ["40", "-30", "0"], BodyOp::NewBody, vec![]);
+    let tall = add(bx("20", "10", "30"), ["40", "0", "0"], BodyOp::NewBody, vec![]);
+    let case = add(bx("24", "24", "24"), ["80", "0", "0"], BodyOp::NewBody, vec![]);
+    add(bx("16", "16", "16"), ["84", "4", "4"], BodyOp::Cut, vec![case]);
+    let core = add(bx("8", "8", "8"), ["88", "8", "8"], BodyOp::NewBody, vec![]);
+    let mut e = engine();
+    let scene = e.recompute(&doc);
+    assert_eq!(scene.errors(), 0);
+    let mut d = Drawing::new("Sheet 1", "set");
+    assert!(!serde_json::to_string(&d).unwrap().contains("balloon_views"), "nothing is written for the usual view");
+    d.parts_list = true;
+    let line = |y: f64| SectionDef { name: 'A', of: V::Top, line: [[-30.0, y], [120.0, y]], flip: true, half: false, uncut: false, steps: vec![] };
+    d.spec.sections = vec![line(12.0)];
+    d.spec.details = vec![DetailDef { name: 'B', of: V::Front, at: [50.0, 5.0], radius: 4.0, factor: 2.0 }];
+    d.balloon_views = vec![V::Front, V::Top, V::Iso, V::Section('A'), V::Detail('B'), V::Section('Q'), V::Front];
+    let mut cache = Default::default();
+    let w = construct_io::drawing::draw(&mut e, &scene, &doc, &d, &mut cache).unwrap();
+    let at = |w: &construct_io::drawing::Drawn, v: V, b: BodyId| {
+        let all: Vec<DVec3> = w.balloons.iter().zip(&w.ballooned).filter(|x| x.0.view == v && x.1.contains(&b)).map(|x| x.0.at).collect();
+        assert!(all.len() < 2, "two balloons for one part in {v:?}");
+        all.first().copied()
+    };
+    // on the ring's top face, between its two rims, in the top view; its middle is empty
+    let p = at(&w, V::Top, ring).unwrap();
+    assert!((p.z - 5.0).abs() < 1e-3 && (15.0..20.0).contains(&p.truncate().length()), "{p}");
+    // in front the low block hides the lower third of the tall one, and is itself pointed at
+    let p = at(&w, V::Front, tall).unwrap();
+    assert!((p.y - 0.0).abs() < 1e-3 && p.z > 10.0 && p.z < 30.0 && p.x > 40.0 && p.x < 60.0, "{p}");
+    let p = at(&w, V::Front, low).unwrap();
+    assert!((p.y + 30.0).abs() < 1e-3 && p.distance(DVec3::new(50.0, -30.0, 5.0)) < 1.0, "{p}");
+    // the core shows only where the section opens the case
+    for v in [V::Front, V::Top, V::Iso, V::Detail('B')] {
+        assert!(at(&w, v, core).is_none(), "{v:?}");
+    }
+    let p = at(&w, V::Section('A'), core).unwrap();
+    assert!((88.0..96.0).contains(&p.x) && (8.0..16.0).contains(&p.z), "{p}");
+    assert!(w.unseen.is_empty());
+    // the section looks along +y from y = 12: the low block and most of the ring are gone
+    let ax = construct_drawing::sheet::axes(&d.spec, V::Section('A')).unwrap();
+    assert!(ax.eye.distance(-DVec3::Y) < 1e-12, "{}", ax.eye);
+    assert!(at(&w, V::Section('A'), low).is_none());
+    assert!(at(&w, V::Section('A'), ring).is_some_and(|p| p.y > 12.0 - 1e-3));
+    // the detail shows the low block alone, inside its circle
+    let p = at(&w, V::Detail('B'), low).unwrap();
+    assert!(DVec2::new(p.x, p.z).distance(DVec2::new(50.0, 5.0)) < 4.0);
+    assert_eq!(w.balloons.iter().filter(|b| b.view == V::Detail('B')).count(), 1);
+    assert_eq!(w.balloons.iter().map(|b| b.id).collect::<Vec<_>>(), (0..w.balloons.len()).collect::<Vec<_>>());
+
+    // without the section the core has no balloon and that is told
+    let mut plain = d.clone();
+    plain.balloon_views = vec![V::Front];
+    let p = construct_io::drawing::draw(&mut e, &scene, &doc, &plain, &mut cache).unwrap();
+    let item = construct_io::bom(&scene, &doc).iter().find(|r| r.bodies == [core]).unwrap().item;
+    assert_eq!(p.unseen, [item]);
+    // a break that leaves the middle of the tall block out is not pointed into
+    plain.spec.breaks = vec![Break { along: Along::Z, from: 12.0, to: 28.0 }];
+    let p = construct_io::drawing::draw(&mut e, &scene, &doc, &plain, &mut cache).unwrap();
+    let z = at(&p, V::Front, tall).unwrap().z;
+    assert!((10.0..=12.0).contains(&z) || z >= 28.0, "{z}");
+    // pulled apart, the isometric view points at where the parts went
+    let mut apart = d.clone();
+    apart.spec.explode = 1.0;
+    let x = construct_io::drawing::draw(&mut e, &scene, &doc, &apart, &mut cache).unwrap();
+    let off = construct_io::explode_offsets(&scene, Some(&doc), 1.0)[&low];
+    let (p, q) = (at(&x, V::Iso, low).unwrap(), DVec3::new(50.0, -25.0, 5.0) + off);
+    assert!((p - q).abs().cmple(DVec3::new(10.0, 5.0, 5.0) + 1e-3).all() && at(&x, V::Front, low) == at(&w, V::Front, low), "{p} {q}");
+
+    // moved in one view and left out of another, by itself in the rest
+    d.balloons = vec![BalloonPlace { view: V::Front, body: low, offset: Some([-25.0, 30.0]) }, BalloonPlace { view: V::Top, body: low, offset: None }];
+    let page = w.page(&d).unwrap().0;
+    let of = |v: V| {
+        let i = w.balloons.iter().zip(&w.ballooned).position(|x| x.0.view == v && x.1.contains(&low)).unwrap();
+        page.balloons.iter().find(|b| b.id == i).map(|b| b.centre - b.anchor)
+    };
+    assert!(of(V::Front).unwrap().distance(DVec2::new(-25.0, 30.0)) < 1e-9 && of(V::Top).is_none() && of(V::Iso).is_some());
+    h.apply(&mut doc, &Command::SetDrawings { drawings: vec![d.clone()] }).unwrap();
+    let p = tmpdir("balloon-views").join("b.construct");
+    save(&doc, &p).unwrap();
+    assert_eq!(load(&p).unwrap(), doc);
+    // as written before other views had balloons
+    let mut old = serde_json::to_value(Drawing::new("S", "T")).unwrap();
+    old["balloons"] = serde_json::json!([[[3, 0], [40.0, -25.0]]]);
+    let old: Drawing = serde_json::from_value(old).unwrap();
+    assert_eq!(old.balloons, [BalloonPlace { view: V::Iso, body: BodyId(FeatureId(3), 0), offset: Some([40.0, -25.0]) }]);
+    assert_eq!(old.balloon_views, [V::Iso]);
 }

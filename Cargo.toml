@@ -1,7 +1,7 @@
 [workspace]
 resolver = "3"
 members = ["crates/construct-params", "crates/construct-sketch", "crates/construct-geom", "crates/construct-kernel-ogeom", "crates/construct-model", "crates/construct-mesh", "crates/construct-render", "crates/construct-io", "crates/construct-drawing", "crates/construct-slice", "crates/construct-fea", "crates/construct-cli", "crates/construct-app"]
-exclude = ["tools/kernel-bakeoff"]
+exclude = ["tools/kernel-bakeoff", "vendor"]
 
 [workspace.package]
 version = "0.1.0"
@@ -30,6 +30,10 @@ serde_json = "1"
 thiserror = "2"
 zip = { version = "9", default-features = false, features = ["deflate"] }
 tracing = "0.1"
+
+# see vendor/ogeom-hlr/CHANGED.md
+[patch.crates-io]
+ogeom-hlr = { path = "vendor/ogeom-hlr" }
 
 [profile.dev.package."*"]
 opt-level = 2

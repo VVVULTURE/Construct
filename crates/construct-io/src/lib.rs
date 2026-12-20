@@ -18,6 +18,7 @@
 pub mod addin;
 pub mod analysis;
 pub mod drawing;
+mod balloons;
 mod holes;
 pub mod threemf;
 mod derive;
@@ -618,7 +619,7 @@ pub fn explode_offsets(scene: &Scene, doc: Option<&Document>, factor: f64) -> BT
 }
 
 fn drawing_at(engine: &mut Engine, scene: &Scene, spec: &construct_drawing::Spec, offsets: &BTreeMap<BodyId, glam::DVec3>) -> Result<construct_drawing::Page, String> {
-    let mut views = drawing::views(engine, scene, spec, offsets, &mut drawing::Cache::new())?;
+    let mut views = drawing::views(engine, scene, spec, offsets, &mut BTreeMap::new())?;
     views.extend(spec.details.iter().map(|d| construct_drawing::ViewData { kind: construct_drawing::ViewKind::Detail(d.name), curves: vec![], cut: vec![] }));
     let mut spec = spec.clone();
     if spec.centres {
@@ -631,7 +632,8 @@ fn drawing_at(engine: &mut Engine, scene: &Scene, spec: &construct_drawing::Spec
 pub fn drawing_with_bom(engine: &mut Engine, scene: &Scene, doc: &Document, spec: &construct_drawing::Spec) -> Result<construct_drawing::Page, String> {
     let mut spec = spec.clone();
     let offsets = if spec.explode != 0.0 { explode_offsets(scene, Some(doc), spec.explode) } else { BTreeMap::new() };
-    (spec.parts, spec.balloons, _) = drawing::parts(scene, doc, &offsets);
+    let c = drawing::parts(engine, scene, doc, &spec, &[construct_drawing::ViewKind::Iso], &offsets, &mut drawing::Cache::new())?;
+    (spec.parts, spec.balloons) = (c.parts, c.balloons);
     drawing_at(engine, scene, &spec, &offsets)
 }
 

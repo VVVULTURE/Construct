@@ -1,6 +1,6 @@
 //! Drawings of a design: what the kernel projects, and dimensions tied to the model's edges.
 
-use crate::{bom, explode_offsets};
+use crate::{balloons, bom, explode_offsets};
 use construct_drawing::{Balloon, Dim, DimDir, DimShape, Page, PartRow, Spec, ViewData, ViewKind, sheet};
 use construct_geom::{CurveKind, EdgeInfo, Frame3, Quality};
 use construct_model::drawing::{DimKind, Drawing, DrawingDim, PointRef, NoteAt};
@@ -11,7 +11,21 @@ use glam::{DVec2, DVec3};
 use std::collections::BTreeMap;
 
 /// Views worked out earlier from the same model; empty it when the model changes.
-pub type Cache = BTreeMap<String, ViewData>;
+#[derive(Default)]
+pub struct Cache {
+    views: BTreeMap<String, ViewData>,
+    meshes: Option<balloons::Meshes>,
+    places: balloons::Places,
+}
+
+impl Cache {
+    pub fn new() -> Self {
+        Self::default()
+    }
+    pub fn clear(&mut self) {
+        *self = Self::default();
+    }
+}
 
 /// An edge a dimension can hold on to.
 #[derive(Debug, Clone)]
@@ -60,10 +74,12 @@ pub struct Drawn {
     pub balloons: Vec<Balloon>,
     /// The bodies each balloon is for.
     pub ballooned: Vec<Vec<BodyId>>,
+    /// Items that none of the views with balloons shows.
+    pub unseen: Vec<u32>,
 }
 
 /// The views a sheet shows, from the visible solids.
-pub(crate) fn views(engine: &mut Engine, scene: &Scene, spec: &Spec, offsets: &BTreeMap<BodyId, DVec3>, cache: &mut Cache) -> Result<Vec<ViewData>, String> {
+pub(crate) fn views(engine: &mut Engine, scene: &Scene, spec: &Spec, offsets: &BTreeMap<BodyId, DVec3>, cache: &mut BTreeMap<String, ViewData>) -> Result<Vec<ViewData>, String> {
     let bodies: Vec<_> = scene.bodies.iter().filter(|b| b.visible).filter_map(|b| if let SceneBodyKind::Solid { h, .. } = b.kind { Some((b.id, h)) } else { None }).collect();
     if bodies.is_empty() {
         return Err("no visible solid bodies to draw".into());
@@ -113,26 +129,71 @@ pub(crate) fn views(engine: &mut Engine, scene: &Scene, spec: &Spec, offsets: &B
     Ok(out)
 }
 
-/// The parts list and balloons; a balloon points at the part where the view shows it.
-pub(crate) fn parts(scene: &Scene, doc: &Document, offsets: &BTreeMap<BodyId, DVec3>) -> (Vec<PartRow>, Vec<Balloon>, Vec<Vec<BodyId>>) {
+/// The rows of the parts list and their balloons.
+#[derive(Default)]
+pub(crate) struct Parts {
+    pub parts: Vec<PartRow>,
+    pub balloons: Vec<Balloon>,
+    pub ballooned: Vec<Vec<BodyId>>,
+    pub unseen: Vec<u32>,
+}
+
+/// The parts list, and balloons on the views asked for; one points at the part where its view
+/// shows it, and there is none where it does not.
+pub(crate) fn parts(engine: &mut Engine, scene: &Scene, doc: &Document, spec: &Spec, on: &[ViewKind], offsets: &BTreeMap<BodyId, DVec3>, cache: &mut Cache) -> Result<Parts, String> {
     let rows = bom(scene, doc);
-    (
-        rows.iter().map(|r| PartRow { item: r.item, name: r.name.clone(), material: r.material.clone(), qty: r.qty, mass_g: r.mass_g, properties: r.properties.clone() }).collect(),
-        // a part that is not modelled has nothing to point at
-        rows.iter().filter(|r| !r.bodies.is_empty()).map(|r| Balloon { item: r.item, at: r.centroid + r.bodies.first().and_then(|b| offsets.get(b)).copied().unwrap_or_default(), offset: None }).collect(),
-        rows.into_iter().map(|r| r.bodies).filter(|b| !b.is_empty()).collect(),
-    )
+    let mut out = Parts {
+        parts: rows.iter().map(|r| PartRow { item: r.item, name: r.name.clone(), material: r.material.clone(), qty: r.qty, mass_g: r.mass_g, properties: r.properties.clone() }).collect(),
+        ..Default::default()
+    };
+    // a part that is not modelled has nothing to point at
+    let rows: Vec<_> = rows.iter().filter(|r| !r.bodies.is_empty()).collect();
+    // views that are on the sheet, each once
+    let there = |v: &ViewKind| match v {
+        ViewKind::Section(n) => spec.sections.iter().any(|s| s.name == *n),
+        ViewKind::Detail(n) => spec.details.iter().any(|d| d.name == *n),
+        v => *v == ViewKind::Front || !spec.omit.contains(v),
+    };
+    let mut views: Vec<ViewKind> = Vec::new();
+    for v in on {
+        if there(v) && !views.contains(v) {
+            views.push(*v);
+        }
+    }
+    if views.is_empty() || rows.is_empty() {
+        return Ok(out);
+    }
+    if cache.meshes.is_none() {
+        cache.meshes = Some(balloons::meshes(engine, scene)?);
+    }
+    let meshes = cache.meshes.as_ref().expect("filled above");
+    let mut seen = vec![false; rows.len()];
+    for view in views {
+        let places = match cache.places.entry(balloons::key(spec, view)) {
+            std::collections::btree_map::Entry::Occupied(e) => e.into_mut(),
+            std::collections::btree_map::Entry::Vacant(e) => e.insert(balloons::places(meshes, spec, view, offsets, &rows)?),
+        };
+        for (i, (r, at)) in rows.iter().zip(places).enumerate() {
+            if let Some(at) = at {
+                seen[i] = true;
+                out.balloons.push(Balloon { id: out.balloons.len(), item: r.item, view, at: *at, offset: None });
+                out.ballooned.push(r.bodies.clone());
+            }
+        }
+    }
+    out.unseen = rows.iter().zip(seen).filter(|x| !x.1).map(|x| x.0.item).collect();
+    Ok(out)
 }
 
 /// Works out what a saved drawing shows. `scene` must come from this engine.
 pub fn draw(engine: &mut Engine, scene: &Scene, doc: &Document, d: &Drawing, cache: &mut Cache) -> Result<Drawn, String> {
     let offsets = if d.spec.explode != 0.0 { explode_offsets(scene, Some(doc), d.spec.explode) } else { BTreeMap::new() };
-    let views = views(engine, scene, &d.spec, &offsets, cache)?;
+    let views = views(engine, scene, &d.spec, &offsets, &mut cache.views)?;
     let edges = edges(engine, scene, Some(doc))?;
     let listed = d.notes.iter().any(|n| n.kind == construct_drawing::AnnotationKind::Holes);
     let holes = if listed { crate::holes::find(engine, scene, &edges)? } else { Vec::new() };
-    let (parts, balloons, ballooned) = if d.parts_list { parts(scene, doc, &offsets) } else { Default::default() };
-    Ok(Drawn { views, edges, holes, parts, balloons, ballooned })
+    let Parts { parts, balloons, ballooned, unseen } = if d.parts_list { parts(engine, scene, doc, &d.spec, &d.balloon_views, &offsets, cache)? } else { Parts::default() };
+    Ok(Drawn { views, edges, holes, parts, balloons, ballooned, unseen })
 }
 
 /// The named edges of the visible solids, with their threads when the design is given.
@@ -314,10 +375,14 @@ impl Drawn {
     pub fn page(&self, d: &Drawing) -> Result<(Page, Vec<(Part, String)>), String> {
         let mut spec = d.spec.clone();
         spec.parts = self.parts.clone();
-        spec.balloons = self.balloons.clone();
+        spec.balloons.clear();
         spec.holes = self.holes.clone();
-        for (b, bodies) in spec.balloons.iter_mut().zip(&self.ballooned) {
-            b.offset = d.balloons.iter().find(|m| bodies.contains(&m.0)).map(|m| m.1);
+        for (b, bodies) in self.balloons.iter().zip(&self.ballooned) {
+            match d.balloons.iter().find(|m| m.view == b.view && bodies.contains(&m.body)) {
+                None => spec.balloons.push(b.clone()),
+                Some(m) if m.offset.is_some() => spec.balloons.push(Balloon { offset: m.offset, ..b.clone() }),
+                Some(_) => {}
+            }
         }
         if spec.centres {
             spec.rounds = rounds(&self.edges);

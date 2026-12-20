@@ -228,7 +228,11 @@ fn main() -> ExitCode {
                     Some(n) => doc.drawings.iter().find(|d| d.name == *n).ok_or(format!("no drawing named {n}"))?,
                     None => doc.drawings.first().ok_or("the design has no saved drawings")?,
                 };
-                let (page, faults) = construct_io::drawing::draw(&mut e, &scene, &doc, d, &mut Default::default())?.page(d)?;
+                let drawn = construct_io::drawing::draw(&mut e, &scene, &doc, d, &mut Default::default())?;
+                if !drawn.unseen.is_empty() && !d.balloon_views.is_empty() {
+                    eprintln!("without a balloon, as the views with balloons do not show them: items {}", drawn.unseen.iter().map(u32::to_string).collect::<Vec<_>>().join(", "));
+                }
+                let (page, faults) = drawn.page(d)?;
                 for (what, why) in &faults {
                     let (n, i) = match what { construct_drawing::sheet::Part::Dim(i) => ("dimension", i), construct_drawing::sheet::Part::Mark(i) => ("symbol", i), construct_drawing::sheet::Part::Balloon(i) => ("balloon", i) };
                     eprintln!("{n} {} left out: {why}", i + 1);

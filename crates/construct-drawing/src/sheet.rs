@@ -823,7 +823,7 @@ fn place(views: &[ViewData], spec: &Spec, k: f64, tight: bool) -> Result<Option<
     let (ef, et, er, ei) = (ext(ViewKind::Front), ext(ViewKind::Top), ext(ViewKind::Right), ext(ViewKind::Iso));
     let dims = if spec.dimensions { 30.0 } else { 0.0 };
     // room around the isometric view for balloons
-    let pad = if spec.balloons.is_empty() { 0.0 } else { 20.0 };
+    let pad = if spec.balloons.iter().any(|b| b.view == ViewKind::Iso) { 20.0 } else { 0.0 };
     let third = spec.projection == Projection::ThirdAngle;
     // across an upright sheet there is no room for three views: the isometric view goes in the
     // corner that the top and right views leave free
@@ -911,6 +911,68 @@ fn place(views: &[ViewData], spec: &Spec, k: f64, tight: bool) -> Result<Option<
 /// The length of a string of drawing text, near enough for leaving room around it.
 fn width(s: &str) -> f64 {
     s.chars().count() as f64 * TEXT * 0.6
+}
+
+/// Balloons: a leader from the part out to a numbered circle. One that was not put anywhere
+/// goes outward from its view, turned aside or further out where something is drawn already.
+fn draw_balloons(items: &mut Vec<Item>, spec: &Spec, placed: &[Placed]) -> Result<Vec<DimBox>, String> {
+    let rad = 4.0;
+    let size = spec.size();
+    let mut words: Vec<Rect> = items
+        .iter()
+        .filter_map(|i| if let Item::Text { at, height, text, anchor } = i { Some((at, height, text, anchor)) } else { None })
+        .map(|(at, height, text, anchor)| {
+            let w = text.chars().count() as f64 * height * 0.6;
+            let x = at.x - match anchor { Anchor::Start => 0.0, Anchor::Middle => w / 2.0, Anchor::End => w };
+            (DVec2::new(x, at.y), DVec2::new(x + w, at.y + height))
+        })
+        .collect();
+    let table = if spec.parts.is_empty() { 0.0 } else { ROW * (spec.parts.len() + 1) as f64 };
+    words.push((DVec2::new(size.x - MARGIN - TITLE_W, MARGIN), DVec2::new(size.x - MARGIN, MARGIN + title_h(spec) + table)));
+    let drawn: Vec<[DVec2; 2]> = items.iter().filter_map(|i| if let Item::Line { pts, .. } = i { Some(pts) } else { None }).flat_map(|p| p.windows(2).map(|w| [w[0], w[1]])).collect();
+    // clear of the lines of the views too, where there is room for that
+    let clear = |c: DVec2| {
+        drawn.iter().all(|[p, q]| {
+            let d = *q - *p;
+            let t = ((c - *p).dot(d) / d.length_squared().max(1e-12)).clamp(0.0, 1.0);
+            (*p + d * t).distance_squared(c) > (rad + 0.8) * (rad + 0.8)
+        })
+    };
+    let mut tips = Vec::new();
+    for b in &spec.balloons {
+        if let Some(v) = placed.iter().find(|v| v.kind == b.view) {
+            tips.push((b, v, v.to_sheet(axes(spec, b.view)?.project(b.at))));
+        }
+    }
+    let mut taken: Vec<DVec2> = tips.iter().filter_map(|(b, _, a)| b.offset.map(|o| *a + DVec2::from(o))).collect();
+    let mut out = Vec::new();
+    for (b, v, a) in tips {
+        let way = (a - v.centre()).normalize_or(DVec2::new(1.0, 1.0).normalize());
+        let free = |c: DVec2| {
+            let r = rad + 1.0;
+            taken.iter().all(|t| t.distance(c) > 2.0 * rad + 1.0)
+                && words.iter().all(|(l, h)| c.clamp(*l, *h).distance(c) > r)
+                && c.cmpgt(DVec2::splat(MARGIN + r)).all()
+                && c.cmplt(size - MARGIN - r).all()
+        };
+        let off = b.offset.map(DVec2::from).unwrap_or_else(|| {
+            let turns = (0..24).map(|i: i32| f64::from((i + 1) / 2 * if i % 2 == 0 { -1 } else { 1 }) * 15f64.to_radians());
+            let all = || [14.0, 20.0, 28.0, 38.0, 50.0].into_iter().flat_map(|l| turns.clone().map(move |t| DVec2::from_angle(t).rotate(way) * l)).filter(|o| free(a + *o));
+            all().find(|o| clear(a + *o)).or_else(|| all().next()).unwrap_or(way * 14.0)
+        });
+        let c = a + off;
+        if b.offset.is_none() {
+            taken.push(c);
+        }
+        out.push(DimBox { id: b.id, anchor: a, centre: c, half: DVec2::splat(rad) });
+        if off.length() > rad {
+            items.push(line(vec![a, c - off.normalize() * rad], Pen::Thin));
+        }
+        items.push(Item::Fill { pts: vec![a + DVec2::new(0.7, 0.0), a + DVec2::new(-0.35, 0.6), a + DVec2::new(-0.35, -0.6)] });
+        items.push(line(circle(c, rad, 0.0, std::f64::consts::TAU, 24), Pen::Thin));
+        items.push(label_at(c - DVec2::new(0.0, 1.2), b.item.to_string()));
+    }
+    Ok(out)
 }
 
 /// Whether the direction lies in the plane of the view, so lengths and angles along it are true.
@@ -1410,7 +1472,7 @@ pub fn compose(views: &[ViewData], spec: &Spec) -> Result<(Page, Vec<(Part, Stri
         // under the overall sizes, or the balloons, where there are any
         let bare = match v.kind {
             ViewKind::Section(_) | ViewKind::Detail(_) => true,
-            ViewKind::Iso => spec.balloons.is_empty(),
+            ViewKind::Iso => !spec.balloons.iter().any(|b| b.view == ViewKind::Iso),
             _ => false,
         };
         let drop = if bare { 0.0 } else { room };
@@ -1431,24 +1493,7 @@ pub fn compose(views: &[ViewData], spec: &Spec) -> Result<(Page, Vec<(Part, Stri
             items.push(label_at(c + out * (r + 3.5) - DVec2::new(0.0, TEXT * 0.36), d.name.to_string()));
         }
     }
-    // balloons on the isometric view: a leader from the point out to a numbered circle
-    let mut balloons = Vec::new();
-    if let Some(v) = placed.iter().find(|v| v.kind == ViewKind::Iso) {
-        for (i, b) in spec.balloons.iter().enumerate() {
-            let a = v.to_sheet(ViewKind::Iso.project(b.at));
-            let out = (a - v.centre()).normalize_or(DVec2::new(1.0, 1.0).normalize());
-            let off = b.offset.map_or(out * 14.0, DVec2::from);
-            let (c, out) = (a + off, off.normalize_or(out));
-            let rad = 4.0;
-            balloons.push(DimBox { id: i, anchor: a, centre: c, half: DVec2::splat(rad) });
-            if off.length() > rad {
-                items.push(line(vec![a, c - out * rad], Pen::Thin));
-            }
-            items.push(Item::Fill { pts: vec![a + DVec2::new(0.7, 0.0), a + DVec2::new(-0.35, 0.6), a + DVec2::new(-0.35, -0.6)] });
-            items.push(line(circle(c, rad, 0.0, std::f64::consts::TAU, 24), Pen::Thin));
-            items.push(label_at(c - DVec2::new(0.0, 1.2), b.item.to_string()));
-        }
-    }
+    let balloons = draw_balloons(&mut items, spec, &placed)?;
     for a in &spec.annotations {
         let Some(v) = placed.iter().find(|v| v.kind == a.view) else {
             if matches!(a.view, ViewKind::Section(_) | ViewKind::Detail(_)) || spec.omit.contains(&a.view) {
@@ -1817,6 +1862,32 @@ mod tests {
         }
     }
 
+    /// Balloons go on the view they are for, and keep clear of each other and of words.
+    #[test]
+    fn balloons_stand_apart_on_their_views() {
+        let views = block();
+        let at = DVec3::new(10.0, 0.0, 5.0);
+        let b = |id, view| Balloon { id, item: id as u32 + 1, view, at, offset: None };
+        let balloons: Vec<_> = (0..9).map(|i| b(i, ViewKind::Front)).chain([b(9, ViewKind::Top), b(10, ViewKind::Iso), b(11, ViewKind::Section('Z'))]).collect();
+        let page = compose(&views, &Spec { balloons, ..Default::default() }).unwrap().0;
+        let ids: Vec<_> = page.balloons.iter().map(|b| b.id).collect();
+        assert_eq!(ids, (0..10).collect::<Vec<_>>(), "none for views that are not on the sheet");
+        for b in &page.balloons {
+            let kind = if b.id == 9 { ViewKind::Top } else { ViewKind::Front };
+            let v = page.views.iter().find(|v| v.kind == kind).unwrap();
+            assert!(b.anchor.distance(v.to_sheet(kind.project(at))) < 1e-9);
+            assert!(page.balloons.iter().all(|o| o.id == b.id || o.centre.distance(b.centre) > 9.0 - 1e-9));
+            for i in &page.items {
+                if let Item::Text { at, height, text, .. } = i
+                    && at.distance(b.centre - DVec2::new(0.0, 1.2)) > 1e-9
+                    && at.distance(b.centre) < 4.0 + height / 2.0
+                {
+                    panic!("{text} under balloon {}", b.id);
+                }
+            }
+        }
+    }
+
     /// A balloon stands where it was put, its leader on the part; properties are columns.
     #[test]
     fn balloons_move_and_parts_have_columns() {
@@ -1827,7 +1898,7 @@ mod tests {
         let part = |item, properties| PartRow { item, name: format!("PART {item}"), material: "Steel".into(), qty: 1, mass_g: None, properties };
         let mut spec = Spec {
             parts: vec![part(1, own(&[("Vendor", "ACME")])), part(2, own(&[("vendor", "BOLTCO"), ("Finish", "Black")]))],
-            balloons: vec![Balloon { item: 1, at, offset: None }, Balloon { item: 2, at, offset: Some([-30.0, 12.0]) }],
+            balloons: vec![Balloon { id: 0, item: 1, view: ViewKind::Iso, at, offset: None }, Balloon { id: 1, item: 2, view: ViewKind::Iso, at, offset: Some([-30.0, 12.0]) }],
             ..Default::default()
         };
         let page = compose(&views, &spec).unwrap().0;

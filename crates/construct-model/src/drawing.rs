@@ -17,9 +17,47 @@ pub struct Drawing {
     pub dims: Vec<DrawingDim>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub notes: Vec<DrawingNote>,
-    /// Balloons moved by hand: a body of the part, and from it to the balloon in sheet mm.
+    /// Balloons moved or left out by hand.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub balloons: Vec<(crate::BodyId, [f64; 2])>,
+    pub balloons: Vec<BalloonPlace>,
+    /// The views that have balloons, when there is a parts list.
+    #[serde(default = "iso_only", skip_serializing_if = "is_iso_only")]
+    pub balloon_views: Vec<ViewKind>,
+}
+
+fn iso_only() -> Vec<ViewKind> {
+    vec![ViewKind::Iso]
+}
+fn is_iso_only(v: &[ViewKind]) -> bool {
+    v == [ViewKind::Iso]
+}
+
+/// Where the balloon of a part goes in one view.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(from = "BalloonIn")]
+pub struct BalloonPlace {
+    pub view: ViewKind,
+    /// A body of the part, so that it stays with it when the item numbers change.
+    pub body: crate::BodyId,
+    /// From the part to the balloon in sheet mm; none: no balloon here.
+    pub offset: Option<[f64; 2]>,
+}
+
+/// As written now, or as before other views than the isometric one had balloons.
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum BalloonIn {
+    Now { view: ViewKind, body: crate::BodyId, offset: Option<[f64; 2]> },
+    Before(crate::BodyId, [f64; 2]),
+}
+
+impl From<BalloonIn> for BalloonPlace {
+    fn from(b: BalloonIn) -> Self {
+        match b {
+            BalloonIn::Now { view, body, offset } => BalloonPlace { view, body, offset },
+            BalloonIn::Before(body, at) => BalloonPlace { view: ViewKind::Iso, body, offset: Some(at) },
+        }
+    }
 }
 
 /// A note, tolerance frame, datum, surface texture or weld symbol.
@@ -154,7 +192,7 @@ fn settings(to: &mut Spec, from: &Spec) {
 impl Drawing {
     /// A sheet of the design with nothing added yet.
     pub fn new(name: impl Into<String>, title: impl Into<String>) -> Drawing {
-        Drawing { name: name.into(), spec: Spec { title: title.into(), ..Default::default() }, parts_list: false, dims: vec![], notes: vec![], balloons: vec![] }
+        Drawing { name: name.into(), spec: Spec { title: title.into(), ..Default::default() }, parts_list: false, dims: vec![], notes: vec![], balloons: vec![], balloon_views: iso_only() }
     }
 
     pub(crate) fn check(&self) -> Result<(), CommandError> {
@@ -215,7 +253,7 @@ impl Drawing {
                 return bad("a symbol is nowhere on the sheet".into());
             }
         }
-        if self.balloons.iter().any(|b| b.1.iter().any(|v| !v.is_finite())) {
+        if self.balloons.iter().any(|b| b.offset.iter().flatten().any(|v| !v.is_finite())) {
             return bad("a balloon is nowhere on the sheet".into());
         }
         if s.scale.is_some_and(|k| !(k > 0.0 && k.is_finite())) {

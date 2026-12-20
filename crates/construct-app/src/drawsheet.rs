@@ -6,7 +6,7 @@ use super::*;
 use construct_drawing::sheet::{Along, Break, Part};
 use construct_drawing::{AnnotationKind, Anchor, Characteristic, MaterialCondition, Removal, Revision, WeldKind, DetailDef, DimDir, Item, Page, Pen, Placed, Projection, SectionDef, SheetSize, ViewKind, sheet};
 use construct_io::drawing::{Cache, Drawn};
-use construct_model::drawing::{Template, DimKind, Drawing, DrawingDim, DrawingNote, NoteAt, PointRef, next_datum, next_letter};
+use construct_model::drawing::{BalloonPlace, Template, DimKind, Drawing, DrawingDim, DrawingNote, NoteAt, PointRef, next_datum, next_letter};
 use std::sync::mpsc;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -167,7 +167,17 @@ impl SheetUi {
     /// Takes back where the balloon at this place in the list was moved to.
     fn put_back(&self, d: &mut Drawing, i: usize) {
         if let Some(bodies) = self.drawn.as_ref().and_then(|w| w.ballooned.get(i)) {
-            d.balloons.retain(|b| !bodies.contains(&b.0));
+            let view = self.drawn.as_ref().and_then(|w| w.balloons.get(i)).map(|b| b.view);
+            d.balloons.retain(|b| Some(b.view) != view || !bodies.contains(&b.body));
+        }
+    }
+    /// Puts the balloon at this place in the list somewhere else, or nowhere.
+    fn put(&self, d: &mut Drawing, i: usize, offset: Option<[f64; 2]>) {
+        self.put_back(d, i);
+        if let Some(w) = &self.drawn
+            && let (Some(b), Some(body)) = (w.balloons.get(i), w.ballooned.get(i).and_then(|b| b.first()))
+        {
+            d.balloons.push(BalloonPlace { view: b.view, body: *body, offset });
         }
     }
     fn drop_tool(&mut self) {
@@ -217,6 +227,11 @@ fn worker(ctx: egui::Context) -> (mpsc::Sender<Ask>, mpsc::Receiver<Answer>) {
 fn needs(d: &Drawing) -> Drawing {
     let mut n = Drawing::new("", "");
     n.parts_list = d.parts_list;
+    if d.parts_list {
+        n.balloon_views = d.balloon_views.clone();
+        n.spec.breaks = d.spec.breaks.clone();
+        n.spec.details = d.spec.details.iter().filter(|x| d.balloon_views.contains(&ViewKind::Detail(x.name))).cloned().collect();
+    }
     n.spec.sections = d.spec.sections.clone();
     n.spec.omit = d.spec.omit.clone();
     n.spec.explode = d.spec.explode;
@@ -577,8 +592,7 @@ impl App {
                 match i {
                     Part::Dim(i) if i < d.dims.len() => drop(d.dims.remove(i)),
                     Part::Mark(i) if i < d.notes.len() => drop(d.notes.remove(i)),
-                    // back where it goes by itself
-                    Part::Balloon(i) => self.sheet.put_back(&mut d, i),
+                    Part::Balloon(i) => self.sheet.put(&mut d, i, None),
                     _ => return true,
                 }
                 self.store_drawing(d);
@@ -649,7 +663,7 @@ impl App {
         }
         if let Some(i) = n.strip_prefix("balloon:") {
             let (_, _, Ok((page, _))) = self.sheet.page.as_ref()? else { return None };
-            return Some(self.sheet_point(page.balloons.get(i.parse::<usize>().ok()?)?.centre));
+            return Some(self.sheet_point(page.balloons.iter().find(|b| i.parse() == Ok(b.id))?.centre));
         }
         let (name, at) = n.strip_prefix("view:")?.split_once(' ')?;
         let (_, _, Ok((page, _))) = self.sheet.page.as_ref()? else { return None };
@@ -1102,11 +1116,8 @@ impl App {
                             }
                         }
                         Some(Grab::Balloon(i, off)) if resp.dragged() => {
-                            if let Some(b) = drawn.ballooned.get(i).and_then(|b| b.first()) {
-                                self.sheet.put_back(&mut d, i);
-                                d.balloons.push((*b, (c + off).to_array()));
-                                self.sheet.draft = Some(d.clone());
-                            }
+                            self.sheet.put(&mut d, i, Some((c + off).to_array()));
+                            self.sheet.draft = Some(d.clone());
                         }
                         Some(Grab::View(k, off)) if resp.dragged() => {
                             let at = (c + off).clamp(DVec2::ZERO, size).to_array();
@@ -1504,16 +1515,22 @@ impl App {
             }
         }
         if let Some(Part::Balloon(i)) = self.sheet.sel
-            && let Some((b, bodies)) = self.sheet.drawn.as_ref().and_then(|w| Some((w.balloons.get(i)?.item, w.ballooned.get(i)?.clone())))
+            && let Some((b, bodies)) = self.sheet.drawn.as_ref().and_then(|w| Some(((w.balloons.get(i)?.item, w.balloons[i].view), w.ballooned.get(i)?.clone())))
         {
             ui.separator();
             ui.label(RichText::new("SELECTED BALLOON").small().weak());
             ui.horizontal(|ui| {
-                ui.label(format!("Item {b}"));
-                let r = ui.add_enabled(d.balloons.iter().any(|m| bodies.contains(&m.0)), egui::Button::new("Put back")).on_hover_text("where it goes by itself, outward from the view");
+                ui.label(format!("Item {}", b.0)).on_hover_text(d.spec.title_of(b.1).to_lowercase());
+                let r = ui.add_enabled(d.balloons.iter().any(|m| m.view == b.1 && bodies.contains(&m.body)), egui::Button::new("Put back")).on_hover_text("where it goes by itself, outward from the view");
                 marks.push(("balloon-back".into(), r.rect));
                 if r.clicked() {
                     self.sheet.put_back(&mut d, i);
+                }
+                let r = ui.button("Leave out").on_hover_text("no balloon for this item in this view; its row stays in the parts list");
+                marks.push(("balloon-out".into(), r.rect));
+                if r.clicked() {
+                    self.sheet.put(&mut d, i, None);
+                    self.sheet.sel = None;
                 }
             });
         }
@@ -1643,6 +1660,8 @@ impl App {
                 s.sections.retain(|x| x.name != n);
                 s.details.retain(|x| !dead.contains(&ViewKind::Detail(x.name)));
                 s.placed.retain(|p| !dead.contains(&p.0));
+                d.balloons.retain(|b| !dead.contains(&b.view));
+                d.balloon_views.retain(|v| !dead.contains(v));
                 d.dims.retain(|x| !dead.contains(&x.view));
                 d.notes.retain(|x| x.at.view().is_none_or(|v| !dead.contains(&v)));
                 self.sheet.sel = None;
@@ -1776,6 +1795,34 @@ impl App {
             if n > construct_drawing::PROPERTY_COLUMNS {
                 ui.label(RichText::new(format!("Only the first {} of {n} properties fit in the list.", construct_drawing::PROPERTY_COLUMNS)).small().weak());
             }
+            let mut on = d.balloon_views.clone();
+            ui.horizontal_wrapped(|ui| {
+                ui.label("Balloons on");
+                let standard = [ViewKind::Front, ViewKind::Top, ViewKind::Right, ViewKind::Iso].into_iter().filter(|k| *k == ViewKind::Front || !s.omit.contains(k));
+                for k in standard.chain(s.sections.iter().map(|x| ViewKind::Section(x.name))).chain(s.details.iter().map(|x| ViewKind::Detail(x.name))) {
+                    let mut has = on.contains(&k);
+                    let r = ui.checkbox(&mut has, s.title_of(k).to_lowercase());
+                    marks.push((format!("balloons-{k:?}"), r.rect));
+                    if r.changed() {
+                        on.retain(|v| *v != k);
+                        on.extend(has.then_some(k));
+                        self.sheet.sel = None;
+                    }
+                }
+            });
+            let out = d.balloons.iter().filter(|b| b.offset.is_none() && on.contains(&b.view)).count();
+            if out > 0 {
+                let r = ui.button(format!("Show the {out} left out again"));
+                marks.push(("balloons-all".into(), r.rect));
+                if r.clicked() {
+                    d.balloons.retain(|b| b.offset.is_some());
+                }
+            }
+            if !w.unseen.is_empty() && !on.is_empty() {
+                let list: Vec<String> = w.unseen.iter().map(u32::to_string).collect();
+                ui.label(RichText::new(format!("Hidden in these views, so without a balloon: item {}", list.join(", "))).small().weak());
+            }
+            d.balloon_views = on;
         }
         let mut apart = s.explode != 0.0;
         if ui.checkbox(&mut apart, "Pull the parts apart in the isometric view").changed() {

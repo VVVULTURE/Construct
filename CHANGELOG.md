@@ -13,6 +13,8 @@ Every push to `main` publishes a GitHub Release, versioned `<crate version>.<bui
 * Loft (ruled or smooth), Sweep along a chain of sketch lines and arcs, Coil, and modelled metric Thread.
 * Each of these has a toolbar button and an edit dialog, and tests that check exact volumes.
 
+* Drawings: balloons on any view, also sections and details. They point at a place of the part that can be seen there, stand clear of lines and words, and can be left out one by one (Delete now leaves a balloon out; Put back returns a moved one).
+* Fixed: in isometric and other slanted views some hidden edges of plain boxes were drawn as visible ones.
 * Analyses can be kept with the design: Keep in an analysis's panel puts it into the browser's new Analysis folder, where it is shown, hidden, edited, renamed and deleted.
 * Derive: place and turn what is brought in, and bring parameters of the other design along. When that design's file changes, the browser says so, with a button that takes the change over, parameters too. The source is also found beside the design when both files have moved.
 * Selecting: draw a freeform loop (2) or paint over things (3) instead of a window (1). With Select Through off, windows and loops take only what can be seen. Also Select All (Ctrl+A), Invert Selection, By Name and By Size in the SELECT menu, which now stays open while in use.

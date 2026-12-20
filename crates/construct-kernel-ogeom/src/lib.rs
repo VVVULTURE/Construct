@@ -3317,6 +3317,31 @@ mod tests {
         );
     }
 
+    /// A box from any corner shows nine edges and hides three, whatever its proportions: a ray
+    /// from the middle of a hidden edge may pass exactly between two of its faces.
+    #[test]
+    fn hidden_edges_stay_hidden_for_every_proportion() {
+        let mut wrong = Vec::new();
+        for (x, y, z) in (0..6).flat_map(|x| (0..6).flat_map(move |y| (0..6).map(move |z| (x, y, z)))) {
+            let s = [x, y, z].map(|i| [5.0, 10.0, 12.0, 20.0, 30.0, 40.0][i]);
+            let mut k = OgeomSession::new();
+            let b = k.extrude(&Frame3 { origin: DVec3::new(40.0, 0.0, 0.0), x: DVec3::X, y: DVec3::Y }, &[rect(s[0], s[1])], 0.0, s[2]).unwrap().body;
+            for (eye, up, want) in [(DVec3::new(1.0, -1.0, 1.0), DVec3::Z, s[0] + s[1] + s[2]), (DVec3::new(2.0, -1.0, 1.0), DVec3::Z, 0.0)] {
+                let eye = eye.normalize();
+                let right = up.cross(eye).normalize();
+                let up = eye.cross(right);
+                // each way is drawn at its own length, and one of the four edges that way is hidden
+                let want = if want > 0.0 { want * (2.0f64 / 3.0).sqrt() } else { (0..3).map(|i| DVec3::AXES[i]).zip(s).map(|(a, l)| DVec2::new(a.dot(right), a.dot(up)).length() * l).sum() };
+                let curves = k.project_view(&[b], eye, up).unwrap();
+                let long = |h: bool| curves.iter().filter(|c| c.hidden == h).flat_map(|c| c.points.windows(2)).map(|w| w[0].distance(w[1])).sum::<f64>();
+                if (long(true) - want).abs() > 1e-6 || (long(false) - 3.0 * want).abs() > 1e-6 {
+                    wrong.push((s, eye));
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "{} wrong: {:?}", wrong.len(), &wrong[..wrong.len().min(5)]);
+    }
+
     #[test]
     fn the_seam_of_a_round_face_is_not_drawn() {
         let mut k = OgeomSession::new();

@@ -130,7 +130,7 @@ pub struct Spec {
     /// Rows of the parts list, drawn above the title block.
     #[serde(default)]
     pub parts: Vec<PartRow>,
-    /// Item balloons on the isometric view, at model points.
+    /// Item balloons, at model points.
     #[serde(default)]
     pub balloons: Vec<Balloon>,
     /// Exploded isometric view: each part moved away from the assembly's centre by this
@@ -327,9 +327,18 @@ pub fn property<'a>(of: &'a [(String, String)], name: &str) -> &'a str {
     of.iter().find(|(x, _)| x.to_lowercase() == name.to_lowercase()).map_or("", |p| &p.1)
 }
 
+fn iso() -> ViewKind {
+    ViewKind::Iso
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Balloon {
+    /// Its place in the list it is from.
+    #[serde(default)]
+    pub id: usize,
     pub item: u32,
+    #[serde(default = "iso")]
+    pub view: ViewKind,
     /// The model point the leader points at.
     pub at: glam::DVec3,
     /// From there to its middle, in sheet mm; outward from the view when not given.
@@ -447,7 +456,7 @@ pub struct Page {
     pub dims: Vec<sheet::DimBox>,
     /// Where each placed symbol or note is.
     pub marks: Vec<sheet::DimBox>,
-    /// Where the balloons are, by their place in the list of them.
+    /// Where the balloons are, by the place each has in its list.
     pub balloons: Vec<sheet::DimBox>,
 }
 
@@ -1165,7 +1174,7 @@ mod tests {
         // starts at the projected point
         let spec = Spec {
             parts: vec![PartRow { item: 1, name: "Bracket".into(), material: "Steel".into(), qty: 2, mass_g: Some(12.5), properties: vec![] }],
-            balloons: vec![Balloon { item: 1, at: glam::DVec3::ZERO, offset: None }],
+            balloons: vec![Balloon { id: 0, item: 1, view: ViewKind::Iso, at: glam::DVec3::ZERO, offset: None }],
             ..Spec::default()
         };
         let pl = layout(&views(), &spec).unwrap();

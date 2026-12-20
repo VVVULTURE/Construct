@@ -2590,8 +2590,6 @@ dependencies = [
 [[package]]
 name = "ogeom-hlr"
 version = "0.24.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4d817c34a9a3b073a379d2a88c6f318a183a788d00342305c4d6c057c7535123"
 dependencies = [
  "ogeom-algo",
  "ogeom-bool",
