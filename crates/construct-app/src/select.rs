@@ -24,6 +24,9 @@ pub struct Takes {
     pub vertices: bool,
     pub sketches: bool,
     pub planes: bool,
+    pub profiles: bool,
+    pub points: bool,
+    pub curves: bool,
     pub components: bool,
 }
 
@@ -31,9 +34,9 @@ impl crate::workspace::UiSettings {
     pub fn takes(&self) -> Takes {
         let p = self.sel_priority;
         if (BODY..=COMPONENT).contains(&p) {
-            return Takes { bodies: p == BODY, faces: p == FACE, edges: p == EDGE, vertices: false, sketches: false, planes: false, components: p == COMPONENT };
+            return Takes { bodies: p == BODY, faces: p == FACE, edges: p == EDGE, vertices: false, sketches: false, planes: false, profiles: false, points: false, curves: false, components: p == COMPONENT };
         }
-        Takes { bodies: self.sel_bodies, faces: self.sel_faces, edges: self.sel_edges, vertices: self.sel_vertices, sketches: self.sel_sketches, planes: self.sel_planes, components: false }
+        Takes { bodies: self.sel_bodies, faces: self.sel_faces, edges: self.sel_edges, vertices: self.sel_vertices, sketches: self.sel_sketches, planes: self.sel_planes, profiles: self.sel_profiles, points: self.sel_points, curves: self.sel_curves, components: false }
     }
 }
 
@@ -254,6 +257,7 @@ impl App {
 
     /// Dots on the corners that are selected, or would be by a click.
     pub(super) fn draw_vertices(&self, painter: &egui::Painter, rect: egui::Rect, size: DVec2) {
+        self.draw_parts(painter, rect, size);
         self.draw_points(painter, rect, size);
         if let Some((_, at)) = &self.over_land {
             let on: Vec<egui::Pos2> = at.iter().filter_map(|p| self.cam.project(*p, size)).map(|q| rect.min + egui::vec2(q.x as f32, q.y as f32)).collect();
@@ -358,6 +362,9 @@ impl App {
             (&mut c.sel_edges, "edges", "Edges", "Edges near the pointer"),
             (&mut c.sel_vertices, "vertices", "Vertices", "Corners near the pointer. A window takes them when nothing above is ticked."),
             (&mut c.sel_sketches, "sketches", "Sketches", "A click on a sketch's line takes the sketch"),
+            (&mut c.sel_profiles, "profiles", "Sketch profiles", "A click inside a closed shape of a sketch takes it"),
+            (&mut c.sel_points, "points", "Sketch points", "Points and ends of lines near the pointer"),
+            (&mut c.sel_curves, "curves", "Sketch curves", "A click on a sketch's line takes only that line, not the whole sketch"),
             (&mut c.sel_planes, "planes", "Construction planes", "A click on a plane takes it"),
         ] {
             ch |= row(ui.add_enabled(free, egui::Checkbox::new(on, label)).on_hover_text(tip).on_disabled_hover_text("The priority above decides"), key).changed();
@@ -408,12 +415,12 @@ mod tests {
     fn a_priority_stands_for_all_the_filters() {
         let mut c = crate::workspace::UiSettings { sel_faces: false, ..Default::default() };
         let t = c.takes();
-        assert!(t.bodies && !t.faces && t.edges && t.vertices && t.sketches && t.planes && !t.components);
+        assert!(t.bodies && !t.faces && t.edges && t.vertices && t.sketches && t.planes && t.profiles && t.points && !t.curves && !t.components);
         for p in [BODY, FACE, EDGE, COMPONENT] {
             c.sel_priority = p;
             let t = c.takes();
             assert_eq!([t.bodies, t.faces, t.edges, t.components].map(u8::from), [BODY, FACE, EDGE, COMPONENT].map(|q| u8::from(p == q)));
-            assert!(!(t.vertices || t.sketches || t.planes));
+            assert!(!(t.vertices || t.sketches || t.planes || t.profiles || t.points || t.curves));
         }
     }
 

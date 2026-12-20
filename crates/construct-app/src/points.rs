@@ -49,7 +49,7 @@ impl App {
     pub(super) fn sel_spots<const N: usize>(&self) -> [AlignOn; N] {
         let mut at = self.sel.iter().cloned().filter_map(|s| match s {
             Sel::Feature(f) => self.scene.as_ref()?.points.contains_key(&f).then_some(AlignOn::Spot { spot: f }),
-            s => align_pick(Some(s), self.scene.as_deref()),
+            s => align_pick(Some(s), self.scene.as_deref()).filter(|a| !matches!(a, AlignOn::Axis { .. })),
         });
         [(); N].map(|()| at.next().unwrap_or_else(no_spot))
     }
@@ -91,7 +91,7 @@ impl App {
         {
             self.over_vertex = self.vertex(&s, b, e, at);
         } else if (w.points || w.lines) && self.show_sketches {
-            let part = pick::pick_sketch_part(&s, &self.cam, p, size, 6.0, &|f| self.doc.hidden_sketches.contains(&f) || !before(f));
+            let part = pick::pick_sketch_part(&s, &self.cam, p, size, 6.0, &|f| self.doc.hidden_sketches.contains(&f) || !before(f), pick::SketchWant { points: w.points, lines: w.lines, all_curves: false });
             // a point of a sketch goes before an edge of a body, a line of one after it
             self.over_land = part.filter(|p| if p.1.is_ok() { w.points } else { w.lines && !matches!(self.hover, Some(Hit::Edge { .. })) }).map(|(f, what, at)| {
                 let on = match what {

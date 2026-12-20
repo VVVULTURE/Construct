@@ -22,6 +22,10 @@ Every push to `main` publishes a GitHub Release, versioned `<crate version>.<bui
 * Fixed: Axis Through Cylinder only worked on cylinders, not on cones, balls and rings, and a body could not be split by a ball.
 * Fixed: a parameter used in the typed point of an Align was not renamed with it.
 * Joints attach to corners, edges, round faces, the centres of balls and rings, construction points and points of sketches; what is selected before the tool is used.
+* Click a profile or a point of a sketch, then a tool: the tool starts with it. Single curves too, with "Sketch curves" ticked under SELECT.
+* Loft: click profiles in the view to put them in, change them or take them out.
+* Fixed: Patch, Coil, Pipe, Rib, Contour Flange and others used the newest sketch even when another was selected.
+* Fixed: the two sketch lists of Loft and Sweep could be mixed up with each other.
 * Repair, under MODIFY: mends damaged imported bodies (faces the wrong way round, gaps, missing flat faces) and makes closed surfaces solid. It says what it mended and what is left. A file that comes in damaged says so.
 * IGES files with open surfaces can be imported.
 * Isolate, in the right-click menu of bodies and components, shows them alone for a while. `V` hides or shows what is selected.

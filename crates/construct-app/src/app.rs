@@ -36,6 +36,9 @@ mod analyse;
 mod comps;
 #[path = "points.rs"]
 mod points;
+#[path = "parts.rs"]
+mod parts;
+pub use parts::Part;
 #[path = "mats.rs"]
 mod mats;
 #[path = "props.rs"]
@@ -61,6 +64,8 @@ pub enum Sel {
     Feature(FeatureId),
     /// A corner, with an edge that ends there.
     Vertex { edge: EdgeRef, at: DVec3 },
+    /// A profile, point or curve of a sketch.
+    Sketched { sketch: FeatureId, part: Part },
 }
 
 impl Sel {
@@ -262,6 +267,8 @@ pub struct App {
     select: select::SelectUi,
     /// The sketch or construction plane under the pointer.
     over_feature: Option<FeatureId>,
+    /// The part of a sketch under the pointer.
+    over_part: Option<Sel>,
     over_vertex: Option<Sel>,
     /// Part of a sketch the open Align dialog would land on by a click, and where it is.
     over_land: Option<(AlignOn, Vec<DVec3>)>,
@@ -482,6 +489,7 @@ impl App {
             win_start: None,
             select: Default::default(),
             over_feature: None,
+            over_part: None,
             over_vertex: None,
             over_land: None,
             derived: vec![],
@@ -947,7 +955,12 @@ impl App {
 
     // ---- tools ------------------------------------------------------------------------------
 
+    /// The selected sketch, or that of a selected part; else the newest.
     fn last_sketch(&self) -> Option<FeatureId> {
+        self.sel_sketch().or_else(|| self.newest_sketch())
+    }
+
+    fn newest_sketch(&self) -> Option<FeatureId> {
         self.doc
             .active()
             .iter()
@@ -1004,10 +1017,10 @@ impl App {
         v
     }
 
-    /// A sketch selected in the browser or timeline.
+    /// A selected sketch, or that of a selected part.
     fn sel_sketch(&self) -> Option<FeatureId> {
         self.sel.iter().find_map(|s| match s {
-            Sel::Feature(f) if matches!(self.doc.feature(*f).map(|x| &x.kind), Some(FeatureKind::Sketch { .. })) => Some(*f),
+            Sel::Feature(f) | Sel::Sketched { sketch: f, .. } if matches!(self.doc.feature(*f).map(|x| &x.kind), Some(FeatureKind::Sketch { .. })) => Some(*f),
             _ => None,
         })
     }
@@ -1024,7 +1037,7 @@ impl App {
         self.sel_sketch().or_else(|| self.fresh_sketch()).filter(|id| match self.doc.feature(*id).map(|f| &f.kind) {
             Some(FeatureKind::Sketch { sketch, .. }) => {
                 let used: std::collections::BTreeSet<u32> = sketch.curves.iter().flat_map(|c| construct_sketch::curve_points(&c.geom)).collect();
-                sketch.points.iter().any(|p| !used.contains(&p.id))
+                !self.sel_points(*id).is_empty() || sketch.points.iter().any(|p| !used.contains(&p.id))
             }
             _ => false,
         })
@@ -1117,11 +1130,12 @@ impl App {
         self.apply(Command::AddFeature { name: None, kind: FeatureKind::Sketch { plane: PlaneRef::Face(f), sketch, projected: vec![] }, index: None }).and_then(|a| a.feature)
     }
 
-    fn open_dialog(&mut self, kind: FeatureKind, field: Field) {
+    fn open_dialog(&mut self, mut kind: FeatureKind, field: Field) {
         if self.sketch.is_some() {
             self.error("Finish the sketch first.");
             return;
         }
+        self.use_parts(&mut kind);
         let name = self.doc.next_name(kind.type_name());
         self.dialog = Some(Dialog {
             edit: None,
@@ -1168,8 +1182,9 @@ impl App {
             }
             "extrude" | "revolve" => {
                 // the selected faces or sketch; else a sketch nothing uses yet; else ask
-                let faces = self.sel_faces();
-                let sketch = if faces.is_empty() { self.sel_sketch().or_else(|| self.fresh_sketch()).unwrap_or(FeatureId(0)) } else { FeatureId(0) };
+                let drawn = self.sketches_with(|p| matches!(p, Part::Profile(_)));
+                let faces = if drawn.is_empty() { self.sel_faces() } else { vec![] };
+                let sketch = if let Some(s) = drawn.first() { *s } else if faces.is_empty() { self.sel_sketch().or_else(|| self.fresh_sketch()).unwrap_or(FeatureId(0)) } else { FeatureId(0) };
                 let op = if faces.is_empty() { BodyOp::NewBody } else { BodyOp::Join };
                 let kind = if t == "extrude" {
                     FeatureKind::Extrude { sketch, profiles: vec![], extent: Extent::Distance("10 mm".into()), op, targets: vec![], taper: String::new(), faces, wall: None }
@@ -1570,8 +1585,16 @@ impl App {
                 if sk.len() < 2 {
                     self.error("Loft needs two or more sketches, each with one closed profile.");
                 } else {
-                    let sections = sk[sk.len() - 2..].iter().map(|s| LoftSection { sketch: *s, profile: None }).collect();
-                    self.open_dialog(FeatureKind::Loft { sections, ruled: false, op: BodyOp::NewBody, targets: vec![] }, Field::None);
+                    // the profiles or sketches selected, in that order; else the two newest
+                    let mut sections: Vec<LoftSection> = self.sel.iter().filter_map(|s| match s {
+                        Sel::Sketched { sketch, part: Part::Profile(k) } => Some(LoftSection { sketch: *sketch, profile: Some(k.clone()) }),
+                        Sel::Feature(f) if sk.contains(f) => Some(LoftSection { sketch: *f, profile: None }),
+                        _ => None,
+                    }).collect();
+                    if sections.len() < 2 {
+                        sections = sk[sk.len() - 2..].iter().map(|s| LoftSection { sketch: *s, profile: None }).collect();
+                    }
+                    self.open_dialog(FeatureKind::Loft { sections, ruled: false, op: BodyOp::NewBody, targets: vec![] }, Field::Profiles);
                 }
             }
             "sweep" => {
@@ -1579,7 +1602,19 @@ impl App {
                 if sk.len() < 2 {
                     self.error("Sweep needs a profile sketch and a path sketch.");
                 } else {
-                    let (prof, path) = (sk[sk.len() - 2], sk[sk.len() - 1]);
+                    let (mut prof, mut path) = (sk[sk.len() - 2], sk[sk.len() - 1]);
+                    // what is selected: a profile, and then a path or a whole sketch for it
+                    if let Some(p) = self.sketches_with(|p| matches!(p, Part::Profile(_))).first() {
+                        prof = *p;
+                        path = sk.iter().rev().copied().find(|s| s != p).unwrap_or(path);
+                    }
+                    let whole = self.sel.iter().filter_map(|s| if let Sel::Feature(f) = s { sk.contains(f).then_some(*f) } else { None }).find(|f| *f != prof);
+                    if let Some(p) = self.sketches_with(|p| matches!(p, Part::Curve(_))).first().copied().or(whole) {
+                        path = p;
+                        if prof == path {
+                            prof = sk.iter().rev().copied().find(|s| *s != path).unwrap_or(prof);
+                        }
+                    }
                     self.open_dialog(FeatureKind::Sweep { sketch: prof, profiles: vec![], path: PathRef { sketch: path, curves: vec![] }, op: BodyOp::NewBody, targets: vec![] }, Field::Profiles);
                 }
             }
@@ -2037,7 +2072,7 @@ impl App {
             }
             kind => {
                 let field = match &kind {
-                    FeatureKind::Extrude { .. } | FeatureKind::Revolve { .. } => Field::Profiles,
+                    FeatureKind::Extrude { .. } | FeatureKind::Revolve { .. } | FeatureKind::Loft { .. } => Field::Profiles,
                     FeatureKind::Fillet { .. } | FeatureKind::Chamfer { .. } | FeatureKind::BoundaryPatch { .. } | FeatureKind::Ruled { .. } | FeatureKind::Extend { .. } => Field::Edges,
                     FeatureKind::Trim { .. } | FeatureKind::Unstitch { .. } => Field::Body,
                     FeatureKind::Shell { .. } => Field::OpenFaces,
@@ -2286,6 +2321,9 @@ impl App {
         if field == Field::Profiles && matches!(d.kind, FeatureKind::Extrude { .. } | FeatureKind::Revolve { .. }) {
             self.pick_profile(hit, px);
             return;
+        }
+        if field == Field::Profiles && matches!(d.kind, FeatureKind::Loft { .. }) {
+            return self.pick_section(px);
         }
         let sel = hit.as_ref().and_then(|h| self.hit_to_sel(h));
         self.dialog_take(sel, px);
@@ -2962,6 +3000,7 @@ impl App {
             }
         }
         self.over_feature = None;
+        self.over_part = None;
         self.over_vertex = None;
         self.over_land = None;
         // sketch interaction
@@ -3059,7 +3098,21 @@ impl App {
             if let (Some(w), Some(p)) = (&wanted, pointer.filter(|p| rect.contains(*p))) {
                 self.seek(w, local(p), size);
             }
-            self.over_feature = pointer.filter(|p| idle && self.over_vertex.is_none() && rect.contains(*p)).and_then(|p| self.free_feature(local(p), size, &self.hover));
+            if let Some(p) = pointer.filter(|p| idle && self.over_vertex.is_none() && rect.contains(*p)).map(local) {
+                // a point or line of a sketch, a whole sketch, a profile, then a plane
+                self.over_part = self.free_part(p, size, &self.hover);
+                if self.over_part.is_none() {
+                    self.over_feature = self.free_feature(p, size, &self.hover);
+                    let plane = |f: &FeatureId| self.scene.as_ref().is_some_and(|s| !s.points.contains_key(f) && !s.sketches.contains_key(f));
+                    if self.over_feature.as_ref().is_none_or(plane) {
+                        self.over_part = self.free_profile(p, size, &self.hover);
+                    }
+                }
+                if self.over_part.is_some() {
+                    self.over_feature = None;
+                    self.hover = None;
+                }
+            }
             if resp.clicked()
                 && let Some(p) = resp.interact_pointer_pos()
             {
@@ -3093,6 +3146,8 @@ impl App {
                 } else if self.select.boundary.is_some() {
                     self.bound_click(&hit);
                 } else if self.sim_click(&hit) || self.look_click(&hit) {
+                } else if let Some(x) = self.over_part.take() {
+                    self.toggle_sel(x, modifiers.shift || modifiers.ctrl);
                 } else if let Some(f) = self.over_feature {
                     self.toggle_sel(Sel::Feature(f), modifiers.shift || modifiers.ctrl);
                 } else {
@@ -5861,8 +5916,31 @@ impl App {
                         }
                     }
                     FeatureKind::Loft { sections, ruled, op, .. } => {
-                        for sec in sections.iter_mut() {
-                            changed |= sketch_combo(ui, &mut sec.sketch, &sketches);
+                        let (count, mut gone) = (sections.len(), None);
+                        for (i, sec) in sections.iter_mut().enumerate() {
+                            ui.horizontal(|ui| {
+                                if sketch_combo(ui, &mut sec.sketch, &sketches) {
+                                    sec.profile = None;
+                                    changed = true;
+                                }
+                                if sec.profile.is_some() {
+                                    ui.label("one profile").on_hover_text("only the profile that was clicked");
+                                }
+                                let r = ui.add_enabled(count > 2, egui::Button::new("×").small()).on_hover_text("leave it out");
+                                split_marks.push((format!("loft-out-{i}"), r.rect));
+                                if r.clicked() {
+                                    gone = Some(i);
+                                }
+                            });
+                        }
+                        if let Some(i) = gone {
+                            sections.remove(i);
+                            changed = true;
+                        }
+                        let r = ui.selectable_label(d.field == Field::Profiles, "Click profiles in the view").on_hover_text("each click puts the profile's sketch in the loft, changes which of its profiles is used, or takes it out again");
+                        split_marks.push(("loft-pick".into(), r.rect));
+                        if r.clicked() {
+                            d.field = Field::Profiles;
                         }
                         if ui.button("Add section").clicked()
                             && let Some((id, _)) = sketches.last()
@@ -7186,6 +7264,7 @@ impl App {
                     ui.label(format!("on {}", s.body(edge.body).map(|b| b.name.as_str()).unwrap_or("?")));
                 }
                 Sel::Feature(_) => {}
+                Sel::Sketched { sketch, part } => self.part_info(ui, *sketch, part),
             }
             ui.separator();
         }
@@ -9801,6 +9880,11 @@ fn align_pick(sel: Option<Sel>, scene: Option<&Scene>) -> Option<AlignOn> {
             let far = |p: Option<&[f32; 3]>| p.map(|p| DVec3::from(p.map(f64::from)).distance(at));
             Some(AlignOn::Corner { end: far(line.last())? < far(line.first())?, corner: edge })
         }
+        Some(Sel::Sketched { sketch, part: Part::Point(p) }) => Some(AlignOn::Sketch { sketch, point: Some(p) }),
+        Some(Sel::Sketched { sketch, part: Part::Curve(c) }) => {
+            let line = scene?.sketches.get(&sketch)?.sketch.curves.iter().any(|x| x.id == c && matches!(x.geom, construct_sketch::Geom::Line { .. }));
+            line.then_some(AlignOn::Axis { axis: AxisRef::SketchLine { sketch, curve: c } })
+        }
         Some(Sel::Face { body, name, hint }) => Some(AlignOn::Face(FaceRef { body, name, hint: Some(hint) })),
         Some(Sel::Edge { body, name, hint }) => Some(AlignOn::Edge { edge: EdgeRef { body, name, hint: Some(hint) }, at: EdgeSpot::Middle }),
         _ => None,
@@ -10136,6 +10220,8 @@ fn mesh_face_is_flat(m: &construct_geom::BodyMesh, fi: u32) -> bool {
 
 fn sketch_combo(ui: &mut egui::Ui, sketch: &mut FeatureId, list: &[(FeatureId, String)]) -> bool {
     let before = *sketch;
+    // a dialog may have several of these
+    let id = ui.next_auto_id();
     let cur = list
         .iter()
         .find(|(i, _)| i == sketch)
@@ -10143,7 +10229,7 @@ fn sketch_combo(ui: &mut egui::Ui, sketch: &mut FeatureId, list: &[(FeatureId, S
         .unwrap_or_else(|| if sketch.0 == 0 { "none".into() } else { sketch.to_string() });
     ui.horizontal(|ui| {
         ui.label("Sketch");
-        egui::ComboBox::from_id_salt("sketch-pick")
+        egui::ComboBox::from_id_salt(("sketch-pick", id))
             .selected_text(cur)
             .show_ui(ui, |ui| {
                 for (id, n) in list {
@@ -10685,6 +10771,7 @@ impl App {
                         Sel::Edge { body, name, .. } => format!("edge {body} {name}"),
                         Sel::Body(b) => format!("body {b}"),
                         Sel::Feature(f) => format!("feature {f}"),
+                        Sel::Sketched { sketch, part } => format!("{part:?} of {sketch}"),
                         Sel::Vertex { edge, at } => format!("vertex {} {at}", edge.body),
                     }).collect::<Vec<_>>());
                     println!("waiting: {:?}", self.waiting.as_ref().map(|w| &w.1));

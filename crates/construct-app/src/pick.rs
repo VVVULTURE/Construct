@@ -552,30 +552,42 @@ pub fn pick_sketch(scene: &Scene, cam: &Camera, px: DVec2, size: DVec2, tol_px: 
     best.map(|b| b.1)
 }
 
+/// What of sketches to look for.
+#[derive(Debug, Clone, Copy)]
+pub struct SketchWant {
+    pub points: bool,
+    pub lines: bool,
+    /// Not only straight lines.
+    pub all_curves: bool,
+}
+
 /// A point or line of a shown sketch within `tol_px` of a place on the screen, unless a face
 /// stands before it: the sketch, the point or else the curve, and where it is.
 #[allow(clippy::type_complexity)]
-pub fn pick_sketch_part(scene: &Scene, cam: &Camera, px: DVec2, size: DVec2, tol_px: f64, hidden: &dyn Fn(construct_model::FeatureId) -> bool) -> Option<(construct_model::FeatureId, Result<u32, u32>, Vec<DVec3>)> {
+pub fn pick_sketch_part(scene: &Scene, cam: &Camera, px: DVec2, size: DVec2, tol_px: f64, hidden: &dyn Fn(construct_model::FeatureId) -> bool, want: SketchWant) -> Option<(construct_model::FeatureId, Result<u32, u32>, Vec<DVec3>)> {
     let on = Screen::new(cam, size);
     let (mut point, mut line) = (None, None);
     for (id, s) in scene.sketches.iter().filter(|(id, _)| !hidden(**id)) {
         let world = |n: u32| s.sketch.pos(n).map(|p| s.frame.to_world(DVec2::new(p[0], p[1])));
-        for p in &s.sketch.points {
+        for p in s.sketch.points.iter().filter(|_| want.points) {
             let Some(w) = world(p.id) else { continue };
             let Some(d) = on.px(w).map(|q| q.distance(px)).filter(|d| *d <= tol_px) else { continue };
             if point.as_ref().is_none_or(|(b, _)| d < *b) && in_sight(scene, cam, size, w) {
                 point = Some((d, (*id, Ok(p.id), vec![w])));
             }
         }
-        for c in &s.sketch.curves {
-            let construct_sketch::Geom::Line { a, b } = c.geom else { continue };
-            let (Some(a), Some(b)) = (world(a), world(b)) else { continue };
-            let (Some(p), Some(q)) = (on.px(a), on.px(b)) else { continue };
-            let (d, _) = seg_dist_px(px, p, q);
-            let (o, dir) = cam.ray(px, size);
-            let w = closest_on_segment_to_ray(a, b, o, dir);
-            if d <= tol_px && line.as_ref().is_none_or(|(b, _)| d < *b) && in_sight(scene, cam, size, w) {
-                line = Some((d, (*id, Err(c.id), vec![a, b])));
+        let (o, dir) = cam.ray(px, size);
+        for c in s.sketch.curves.iter().filter(|_| want.lines) {
+            if !want.all_curves && !matches!(c.geom, construct_sketch::Geom::Line { .. }) {
+                continue;
+            }
+            let pts: Vec<DVec3> = crate::sketcher::curve_poly(&s.sketch, c).iter().map(|p| s.frame.to_world(DVec2::new(p[0], p[1]))).collect();
+            for l in pts.windows(2) {
+                let (Some(p), Some(q)) = (on.px(l[0]), on.px(l[1])) else { continue };
+                let (d, _) = seg_dist_px(px, p, q);
+                if d <= tol_px && line.as_ref().is_none_or(|(b, _)| d < *b) && in_sight(scene, cam, size, closest_on_segment_to_ray(l[0], l[1], o, dir)) {
+                    line = Some((d, (*id, Err(c.id), pts.clone())));
+                }
             }
         }
     }

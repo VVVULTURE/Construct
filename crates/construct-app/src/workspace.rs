@@ -396,6 +396,10 @@ pub struct UiSettings {
     pub sel_through: bool,
     pub sel_sketches: bool,
     pub sel_planes: bool,
+    /// Closed profiles, points and single curves of sketches.
+    pub sel_profiles: bool,
+    pub sel_points: bool,
+    pub sel_curves: bool,
     pub sel_vertices: bool,
     /// The slicer prints are sent to; none: the first one found.
     pub slicer: Option<std::path::PathBuf>,
@@ -474,6 +478,9 @@ impl Default for UiSettings {
             sel_through: true,
             sel_sketches: true,
             sel_planes: true,
+            sel_profiles: true,
+            sel_points: true,
+            sel_curves: false,
             sel_vertices: true,
             slicer: None,
             middle_pans: false,
