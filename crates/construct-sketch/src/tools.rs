@@ -169,8 +169,11 @@ impl Sketch2d {
                 }
                 Prim::Arc(cc, len(sub(pa, cc)), s, sw)
             }
-            Geom::Spline { .. } | Geom::Ellipse { .. } => {
-                return Err("this tool works on lines, arcs and circles, not splines or ellipses".into())
+            Geom::Spline { .. } | Geom::Ellipse { .. } | Geom::CpSpline { .. } | Geom::Conic { .. } => {
+                return Err(
+                    "this tool works on lines, arcs and circles, not splines, ellipses, control-point splines or conics"
+                        .into(),
+                )
             }
         })
     }
@@ -490,7 +493,11 @@ impl Sketch2d {
                     out.push(self.push_curve(Geom::Arc { c, a: pts[i], b: pts[(i + 1) % pts.len()] }, constr));
                 }
             }
-            Geom::Spline { .. } | Geom::Ellipse { .. } => unreachable!("prim() refuses these"),
+            // prim() above refuses splines, ellipses, control-point splines and conics, so a
+            // curve that reaches here is one of the three kinds it handles.
+            Geom::Spline { .. } | Geom::Ellipse { .. } | Geom::CpSpline { .. } | Geom::Conic { .. } => {
+                return Err("this curve cannot be broken at crossings".into())
+            }
         }
         Ok(out)
     }
@@ -627,6 +634,22 @@ impl Sketch2d {
                     closed,
                 },
                 Geom::Ellipse { c: cc, a, rb } => Geom::Ellipse { c: img(self, cc)?, a: img(self, a)?, rb },
+                // reflection reverses orientation, so an open control-point spline runs back
+                Geom::CpSpline { ctrl, closed, degree } => Geom::CpSpline {
+                    ctrl: if closed {
+                        ctrl.iter().map(|p| img(self, *p)).collect::<Result<_, _>>()?
+                    } else {
+                        ctrl.iter().rev().map(|p| img(self, *p)).collect::<Result<_, _>>()?
+                    },
+                    closed,
+                    degree,
+                },
+                Geom::Conic { a, b, apex, rho } => Geom::Conic {
+                    a: img(self, a)?,
+                    b: img(self, b)?,
+                    apex: img(self, apex)?,
+                    rho,
+                },
             };
             out.push(self.push_curve(g, c.construction));
         }
@@ -657,6 +680,17 @@ impl Sketch2d {
                     closed,
                 },
                 Geom::Ellipse { c: cc, a, rb } => Geom::Ellipse { c: img(self, cc)?, a: img(self, a)?, rb },
+                Geom::CpSpline { ctrl, closed, degree } => Geom::CpSpline {
+                    ctrl: ctrl.iter().map(|p| img(self, *p)).collect::<Result<_, _>>()?,
+                    closed,
+                    degree,
+                },
+                Geom::Conic { a, b, apex, rho } => Geom::Conic {
+                    a: img(self, a)?,
+                    b: img(self, b)?,
+                    apex: img(self, apex)?,
+                    rho,
+                },
             };
             out.push(self.push_curve(g, c.construction));
         }

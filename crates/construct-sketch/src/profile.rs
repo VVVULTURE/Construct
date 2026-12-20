@@ -409,9 +409,17 @@ impl Sketch2d {
                     })
                 }
             }
-            Geom::Spline { ref pts, closed: false } => {
+            Geom::Spline { ref pts, closed: false } | Geom::CpSpline { ctrl: ref pts, closed: false, .. } => {
                 let n = self.nurbs(cid)?;
                 if dsu.find(pts[0]) == from {
+                    Some(Seg::Spline { n, curve: cid })
+                } else {
+                    Some(Seg::Spline { n: n.reversed(), curve: cid })
+                }
+            }
+            Geom::Conic { a, .. } => {
+                let n = self.nurbs(cid)?;
+                if dsu.find(a) == from {
                     Some(Seg::Spline { n, curve: cid })
                 } else {
                     Some(Seg::Spline { n: n.reversed(), curve: cid })
@@ -618,12 +626,14 @@ impl Sketch2d {
         for id in curves {
             let c = self.curve(*id).ok_or_else(|| format!("curve {id} does not exist"))?;
             let item = match c.geom {
-                Geom::Spline { closed: false, .. } => {
-                    let n = self.nurbs(c.id).ok_or("the spline cannot be fitted")?;
+                Geom::Spline { closed: false, .. }
+                | Geom::CpSpline { closed: false, .. }
+                | Geom::Conic { .. } => {
+                    let n = self.nurbs(c.id).ok_or("the curve cannot be built")?;
                     let (a, b) = (n.eval(n.domain().0), n.eval(n.domain().1));
                     (Seg::Spline { n, curve: c.id }, a, b)
                 }
-                Geom::Spline { .. } | Geom::Ellipse { .. } => {
+                Geom::Spline { .. } | Geom::Ellipse { .. } | Geom::CpSpline { .. } => {
                     if curves.len() > 1 {
                         return Err("a closed curve can only be a path on its own".into());
                     }

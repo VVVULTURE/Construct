@@ -59,18 +59,42 @@ pub enum Geom {
         a: Id,
         rb: f64,
     },
+    /// Control-point spline (B-spline): pulled towards `ctrl` but not through it, except at
+    /// the ends of an open curve and at the seam of a closed one. `degree` is 1 to 5; a closed
+    /// curve needs at least three points and none of them repeated.
+    CpSpline {
+        ctrl: Vec<Id>,
+        closed: bool,
+        degree: usize,
+    },
+    /// Conic arc from `a` to `b` whose end tangents meet at `apex`, with shape factor `rho`
+    /// strictly between 0 and 1. Exactly one rational quadratic; see [`spline::conic`].
+    Conic {
+        a: Id,
+        b: Id,
+        apex: Id,
+        rho: f64,
+    },
 }
 
 impl Geom {
     /// Whether the curve is a closed loop on its own (circle, ellipse, closed spline).
     pub fn is_closed(&self) -> bool {
-        matches!(self, Geom::Circle { .. } | Geom::Ellipse { .. } | Geom::Spline { closed: true, .. })
+        matches!(
+            self,
+            Geom::Circle { .. }
+                | Geom::Ellipse { .. }
+                | Geom::Spline { closed: true, .. }
+                | Geom::CpSpline { closed: true, .. }
+        )
     }
-    /// End points of an open curve (lines, arcs, open splines).
+    /// End points of an open curve (lines, arcs, open splines, conics).
     pub fn ends(&self) -> Option<(Id, Id)> {
         match self {
             Geom::Line { a, b } | Geom::Arc { a, b, .. } => Some((*a, *b)),
             Geom::Spline { pts, closed: false } if pts.len() >= 2 => Some((pts[0], pts[pts.len() - 1])),
+            Geom::CpSpline { ctrl, closed: false, .. } if ctrl.len() >= 2 => Some((ctrl[0], ctrl[ctrl.len() - 1])),
+            Geom::Conic { a, b, .. } => Some((*a, *b)),
             _ => None,
         }
     }
@@ -317,6 +341,33 @@ impl Sketch2d {
         (id, ids)
     }
 
+    /// Adds a control-point spline through new points. Returns the curve id and the point ids.
+    pub fn add_cp_spline(&mut self, pts: &[[f64; 2]], closed: bool, degree: usize) -> (Id, Vec<Id>) {
+        let ids: Vec<Id> = pts.iter().map(|p| self.add_point(p[0], p[1])).collect();
+        let id = self.alloc();
+        self.curves.push(SCurve {
+            id,
+            geom: Geom::CpSpline { ctrl: ids.clone(), closed, degree },
+            construction: false,
+        });
+        (id, ids)
+    }
+
+    /// Adds a conic arc from `a` through the apex to `b` with shape factor `rho`.
+    /// Returns the curve id and the three point ids.
+    pub fn add_conic(&mut self, a: [f64; 2], apex: [f64; 2], b: [f64; 2], rho: f64) -> (Id, Id, Id, Id) {
+        let pa = self.add_point(a[0], a[1]);
+        let pv = self.add_point(apex[0], apex[1]);
+        let pb = self.add_point(b[0], b[1]);
+        let id = self.alloc();
+        self.curves.push(SCurve {
+            id,
+            geom: Geom::Conic { a: pa, b: pb, apex: pv, rho },
+            construction: false,
+        });
+        (id, pa, pv, pb)
+    }
+
     /// Adds an ellipse from its centre, the end of its major radius and its minor radius.
     pub fn add_ellipse(&mut self, c: [f64; 2], major_end: [f64; 2], rb: f64) -> (Id, Id, Id) {
         let pc = self.add_point(c[0], c[1]);
@@ -330,7 +381,8 @@ impl Sketch2d {
         (id, pc, pa)
     }
 
-    /// The exact NURBS of a spline or ellipse curve at the current point positions.
+    /// The exact NURBS of a spline, ellipse, control-point spline or conic curve at the
+    /// current point positions.
     pub fn nurbs(&self, id: Id) -> Option<spline::Nurbs2> {
         match &self.curve(id)?.geom {
             Geom::Spline { pts, closed } => {
@@ -344,6 +396,14 @@ impl Sketch2d {
                     return None;
                 }
                 Some(spline::ellipse(pc, major, *rb))
+            }
+            Geom::CpSpline { ctrl, closed, degree } => {
+                let p: Option<Vec<[f64; 2]>> = ctrl.iter().map(|i| self.pos(*i)).collect();
+                spline::cp_spline(&p?, *closed, *degree).ok()
+            }
+            Geom::Conic { a, b, apex, rho } => {
+                let (pa, pb, pv) = (self.pos(*a)?, self.pos(*b)?, self.pos(*apex)?);
+                spline::conic(pa, pv, pb, *rho).ok()
             }
             _ => None,
         }
@@ -438,6 +498,43 @@ impl Sketch2d {
                 }
                 Geom::Spline { pts, closed } if pts.len() < if *closed { 3 } else { 2 } => {
                     return Err(SketchError::Invalid(format!("spline {} has too few points", c.id)));
+                }
+                Geom::CpSpline { ctrl, closed, degree } => {
+                    if !matches!(degree, 1..=spline::CP_MAX_DEGREE) {
+                        return Err(SketchError::Invalid(format!(
+                            "control-point spline {} has degree {degree}, which is not 1 to {}",
+                            c.id,
+                            spline::CP_MAX_DEGREE
+                        )));
+                    }
+                    let need = if *closed { 3.max(*degree + 1) } else { *degree + 1 };
+                    if ctrl.len() < need {
+                        return Err(SketchError::Invalid(format!(
+                            "control-point spline {} has too few points: it needs at least {need}",
+                            c.id
+                        )));
+                    }
+                    if *closed {
+                        for i in 0..ctrl.len() {
+                            for j in i + 1..ctrl.len() {
+                                if let (Some(a), Some(b)) = (self.pos(ctrl[i]), self.pos(ctrl[j]))
+                                    && dist(a, b) < 1e-9
+                                {
+                                    return Err(SketchError::Invalid(format!(
+                                        "control-point spline {} repeats a point",
+                                        c.id
+                                    )));
+                                }
+                            }
+                        }
+                    }
+                    ctrl.clone()
+                }
+                Geom::Conic { rho, .. } if !(rho.is_finite() && *rho > 0.0 && *rho < 1.0) => {
+                    return Err(SketchError::Invalid(format!(
+                        "conic {} has rho {rho}, which is not between 0 and 1",
+                        c.id
+                    )));
                 }
                 g => curve_points(g),
             };
@@ -546,6 +643,8 @@ pub fn curve_points(g: &Geom) -> Vec<Id> {
         Geom::Arc { c, a, b } => vec![*c, *a, *b],
         Geom::Spline { pts, .. } => pts.clone(),
         Geom::Ellipse { c, a, .. } => vec![*c, *a],
+        Geom::CpSpline { ctrl, .. } => ctrl.clone(),
+        Geom::Conic { a, b, apex, .. } => vec![*a, *b, *apex],
     }
 }
 

@@ -322,6 +322,160 @@ fn fit_closed(q: &[[f64; 2]]) -> Result<Nurbs2, String> {
     Ok(out)
 }
 
+/// The largest degree a control-point spline of this many points can have and still be
+/// worth drawing: `ctrl.len() - 1`, capped at 5.
+pub const CP_MAX_DEGREE: usize = 5;
+
+/// A control-point (B-spline) curve through `ctrl`, pulled towards but not through its
+/// control points, except at the ends of an open curve and at the seam of a closed one.
+///
+/// An open curve is clamped: it starts at `ctrl[0]` and ends at the last point, with the end
+/// knots repeated `degree + 1` times, so it satisfies [`Nurbs2`]'s invariant.
+///
+/// A closed curve is the periodic uniform B-spline over one period, converted to clamped form
+/// by knot insertion at the seam, so its start, end and tangent all match there. It needs at
+/// least `degree + 1` control points and no two of them may coincide.
+pub fn cp_spline(ctrl: &[[f64; 2]], closed: bool, degree: usize) -> Result<Nurbs2, String> {
+    if !(1..=CP_MAX_DEGREE).contains(&degree) {
+        return Err(format!(
+            "a control-point spline has degree 1 to {CP_MAX_DEGREE}, not {degree}"
+        ));
+    }
+    let need = if closed { 3.max(degree + 1) } else { degree + 1 };
+    if ctrl.len() < need {
+        return Err(format!(
+            "a {} control-point spline of degree {degree} needs at least {need} points, it has {}",
+            if closed { "closed" } else { "open" },
+            ctrl.len()
+        ));
+    }
+    for p in ctrl {
+        if !p[0].is_finite() || !p[1].is_finite() {
+            return Err("a control-point spline point is not a finite number".into());
+        }
+    }
+    if closed {
+        // two equal points would make the periodic curve kink or stop
+        for i in 0..ctrl.len() {
+            for j in i + 1..ctrl.len() {
+                if d2(ctrl[i], ctrl[j]) < 1e-9 {
+                    return Err(format!(
+                        "a closed control-point spline cannot repeat a point ({} and {} are the same)",
+                        i, j
+                    ));
+                }
+            }
+        }
+        return cp_closed(ctrl, degree);
+    }
+    cp_open(ctrl, degree)
+}
+
+/// An open clamped control-point spline: uniform knots on [0, 1], end knots repeated
+/// `degree + 1` times. Degree is capped at the number of points minus one.
+fn cp_open(ctrl: &[[f64; 2]], degree: usize) -> Result<Nurbs2, String> {
+    let n = ctrl.len();
+    let p = degree.min(n - 1);
+    // clamped uniform: p + 1 zeros, interior knots spread over the rest, p + 1 ones
+    let inner = n - p - 1;
+    let mut knots = vec![0.0; p + 1];
+    for j in 1..=inner {
+        knots.push(j as f64 / (inner + 1) as f64);
+    }
+    knots.extend(std::iter::repeat_n(1.0, p + 1));
+    debug_assert_eq!(knots.len(), n + p + 1);
+    Ok(Nurbs2 {
+        degree: p,
+        knots,
+        ctrl: ctrl.to_vec(),
+        weights: vec![1.0; n],
+    })
+}
+
+/// A closed control-point spline: the periodic uniform B-spline over one period, made clamped
+/// by inserting the seam knot until it has multiplicity `degree + 1` at both ends of the
+/// period. The result starts and ends at the same point with the same tangent.
+fn cp_closed(ctrl: &[[f64; 2]], degree: usize) -> Result<Nurbs2, String> {
+    let n = ctrl.len();
+    let p = degree;
+    // Periodic uniform B-spline: knots t_j = j for j = 0..n + 2p, and the unrolled control
+    // points Q_i = P_{i mod n} for i = 0..n + p - 1. One period is [t_p, t_{n+p}] = [p, n+p].
+    let knots: Vec<f64> = (0..(n + 2 * p + 1) as isize).map(|j| j as f64).collect();
+    let unrolled: Vec<[f64; 2]> = (0..(n + p)).map(|i| ctrl[i % n]).collect();
+    let mut c = Nurbs2 {
+        degree: p,
+        knots,
+        ctrl: unrolled,
+        weights: vec![1.0; n + p],
+    };
+    // The seam is at u = p, where the curve is C(p) = (P_0 + 4 P_1 + P_2) / 6 for a cubic.
+    // Insert it `degree - 1` times so it reaches multiplicity `degree`, then the rebuild below
+    // adds one more at each end to reach the clamped multiplicity `degree + 1`.
+    let seam = p as f64;
+    let far = (n + p) as f64;
+    for _ in 0..p.saturating_sub(1) {
+        c.insert(seam);
+        c.insert(far);
+    }
+    // Keep only one period, clamped at both ends: drop the knots outside [seam, far].
+    let first = c.knots.iter().position(|k| (*k - seam).abs() < 1e-9).ok_or("the seam knot is missing")?;
+    let last = c
+        .knots
+        .iter()
+        .rposition(|k| (*k - far).abs() < 1e-9)
+        .ok_or("the far knot is missing")?;
+    let knots: Vec<f64> = std::iter::once(seam)
+        .chain(c.knots[first..=last].iter().copied())
+        .chain(std::iter::once(far))
+        .collect();
+    // With the seam of multiplicity p + 1 starting at index `first`, the clamped curve's first
+    // control point is the one just before it.
+    let start = first - 1;
+    let n_ctrl = knots.len() - p - 1;
+    if start + n_ctrl > c.ctrl.len() {
+        return Err("the closed spline could not be clamped".into());
+    }
+    let mut out = Nurbs2 {
+        degree: p,
+        knots,
+        weights: vec![1.0; n_ctrl],
+        ctrl: c.ctrl[start..start + n_ctrl].to_vec(),
+    };
+    // A clamped curve ends on its last control point; for a closed one that must be the first.
+    out.ctrl[n_ctrl - 1] = out.ctrl[0];
+    Ok(out)
+}
+
+/// A conic arc from `a` to `b` whose end tangents meet at `apex`, with shape factor `rho`.
+///
+/// This is exactly one rational quadratic B-spline with control points `a, apex, b` and middle
+/// weight `rho / (1 - rho)`. `rho` decides the kind: below 1/√2 an ellipse arc, at 1/√2 a
+/// parabola, above it (and below 1) a hyperbola arc. `rho = 1/2` is the parabola case that CAD
+/// programs usually mean by "a conic with rho 0.5".
+pub fn conic(a: [f64; 2], apex: [f64; 2], b: [f64; 2], rho: f64) -> Result<Nurbs2, String> {
+    if !rho.is_finite() || !(rho > 0.0 && rho < 1.0) {
+        return Err(format!("a conic's rho must be between 0 and 1, it is {rho}"));
+    }
+    for p in [a, apex, b] {
+        if !p[0].is_finite() || !p[1].is_finite() {
+            return Err("a conic point is not a finite number".into());
+        }
+    }
+    // The three points must not be in a line: then there is no apex and no arc.
+    let u = [apex[0] - a[0], apex[1] - a[1]];
+    let v = [b[0] - a[0], b[1] - a[1]];
+    if (u[0] * v[1] - u[1] * v[0]).abs() < 1e-12 {
+        return Err("a conic's three points are in a line".into());
+    }
+    let w = rho / (1.0 - rho);
+    Ok(Nurbs2 {
+        degree: 2,
+        knots: vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0],
+        weights: vec![1.0, w, 1.0],
+        ctrl: vec![a, apex, b],
+    })
+}
+
 /// An exact full ellipse: centre `c`, semi-axis vector `major` (the direction and length of
 /// the major radius), minor radius `rb`. Starts at `c + major`, counter-clockwise.
 pub fn ellipse(c: [f64; 2], major: [f64; 2], rb: f64) -> Nurbs2 {
@@ -436,4 +590,168 @@ mod tests {
             assert!(d2(s.eval(u), t.eval(u)) < 1e-9);
         }
     }
+
+    /// Signed area enclosed by a closed curve, from its sampled points (shoelace).
+    fn sampled_area(c: &Nurbs2, per_span: usize) -> f64 {
+        let pts = c.sample(per_span);
+        let n = pts.len();
+        (0..n)
+            .map(|i| {
+                let (a, b) = (pts[i], pts[(i + 1) % n]);
+                a[0] * b[1] - b[0] * a[1]
+            })
+            .sum::<f64>()
+            * 0.5
+    }
+
+    #[test]
+    fn open_cp_spline_is_clamped_and_starts_on_its_first_point() {
+        let pts = [[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0]];
+        let s = cp_spline(&pts, false, 3).unwrap();
+        assert_eq!(s.degree, 3);
+        // the invariant Nurbs2 documents
+        assert_eq!(s.knots.len(), s.ctrl.len() + s.degree + 1);
+        assert_eq!(s.knots.first(), Some(&0.0));
+        assert_eq!(s.knots.last(), Some(&1.0));
+        // clamped: it starts at the first and ends at the last control point
+        assert!(d2(s.eval(s.domain().0), pts[0]) < 1e-12);
+        assert!(d2(s.eval(s.domain().1), pts[3]) < 1e-12);
+        // four points and degree three leave no interior knot: it is the cubic Bezier
+        assert_eq!(s.knots, vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0]);
+        // and the Bezier's midpoint is (7.5, 5)
+        assert!(d2(s.eval(0.5), [7.5, 5.0]) < 1e-12);
+    }
+
+    #[test]
+    fn open_cp_spline_area_with_its_chord_is_sixty() {
+        // The task's case: (0,0) (10,0) (10,10) (0,10), closed by the line back to the start.
+        // x(t) = 30t(1-t), y(t) = 10t^2(3-2t), so the area between curve and chord is
+        // int x dy = int 1800 t^2 (1-t)^2 dt = 1800/30 = 60.
+        let pts = [[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0]];
+        let s = cp_spline(&pts, false, 3).unwrap();
+        // Close the loop by walking the chord back from (0,10) to (0,0); it lies on x = 0 and
+        // contributes nothing, so the shoelace over curve + chord is the area.
+        let mut poly = s.sample(20000);
+        poly.push([0.0, 10.0]);
+        poly.push([0.0, 0.0]);
+        let n = poly.len();
+        let area: f64 = (0..n)
+            .map(|i| {
+                let (a, b) = (poly[i], poly[(i + 1) % n]);
+                a[0] * b[1] - b[0] * a[1]
+            })
+            .sum::<f64>()
+            * 0.5;
+        assert!((area.abs() - 60.0).abs() < 1e-6, "{area}");
+    }
+
+    #[test]
+    fn closed_cp_spline_is_closed_smooth_and_encloses_610_over_9() {
+        let pts = [[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0]];
+        let s = cp_spline(&pts, true, 3).unwrap();
+        assert_eq!(s.degree, 3);
+        assert_eq!(s.knots.len(), s.ctrl.len() + s.degree + 1);
+        // start equals end
+        let (a, b) = s.domain();
+        assert!(d2(s.eval(a), s.eval(b)) < 1e-9, "{:?} vs {:?}", s.eval(a), s.eval(b));
+        // the seam is at (50/6, 10/6): C(p) = (P_0 + 4 P_1 + P_2)/6 for a cubic
+        assert!(d2(s.eval(a), [50.0 / 6.0, 10.0 / 6.0]) < 1e-9, "{:?}", s.eval(a));
+        // tangent continuous at the seam
+        let e = 1e-7;
+        let t0 = [s.eval(a + e)[0] - s.eval(a)[0], s.eval(a + e)[1] - s.eval(a)[1]];
+        let t1 = [s.eval(b)[0] - s.eval(b - e)[0], s.eval(b)[1] - s.eval(b - e)[1]];
+        let cos = (t0[0] * t1[0] + t0[1] * t1[1]) / (d2(t0, [0.0, 0.0]) * d2(t1, [0.0, 0.0]));
+        assert!(cos > 0.999999, "seam cos {cos}");
+        // enclosed area, exactly 610/9. The inscribed polygon underestimates by O(h^2); at
+        // 20 000 points per span that is 7e-8, far below the tolerance claimed here.
+        let area = sampled_area(&s, 20000).abs();
+        assert!((area - 610.0 / 9.0).abs() < 1e-6, "{area} vs {}", 610.0 / 9.0);
+    }
+
+    #[test]
+    fn cp_spline_refuses_bad_degrees_and_points() {
+        let pts = [[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0]];
+        // degree outside 1..=5
+        assert!(cp_spline(&pts, false, 0).is_err());
+        assert!(cp_spline(&pts, false, 6).is_err());
+        // too few points for the degree: closed needs max(3, degree + 1)
+        let e = cp_spline(&pts[..2], false, 3).unwrap_err();
+        assert!(e.contains("at least 4"), "{e}");
+        let e = cp_spline(&pts[..3], true, 3).unwrap_err();
+        assert!(e.contains("at least 4"), "{e}");
+        // a closed curve may not repeat a point: three points, two of them the same
+        let e = cp_spline(&[[0.0, 0.0], [10.0, 0.0], [0.0, 0.0]], true, 1).unwrap_err();
+        assert!(e.contains("repeat"), "{e}");
+        // and a closed curve needs at least three points whatever the degree
+        let e = cp_spline(&[[0.0, 0.0], [10.0, 0.0]], true, 1).unwrap_err();
+        assert!(e.contains("at least 3"), "{e}");
+        // non-finite points
+        assert!(cp_spline(&[[0.0, 0.0], [f64::NAN, 0.0]], false, 1).is_err());
+    }
+
+    #[test]
+    fn conic_with_rho_half_is_a_parabola_and_covers_two_thirds() {
+        // a = (0,0), b = (1,0), apex = (0.5, 1); rho = 0.5 gives middle weight 1, so the curve
+        // is the quadratic Bezier x = t, y = 2t(1-t). The area between it and the chord ab is
+        // int_0^1 (2x - 2x^2) dx = 1/3, and the triangle a-b-apex has area 1/2, so 2/3 of it.
+        let c = conic([0.0, 0.0], [0.5, 1.0], [1.0, 0.0], 0.5).unwrap();
+        assert_eq!(c.degree, 2);
+        // rho = 0.5 gives middle weight 1, so the curve is an ordinary quadratic Bezier and is
+        // not rational; that is what makes it exactly a parabola.
+        assert!(!c.is_rational());
+        // it is the parabola y = 2x - 2x^2
+        for i in 0..=100 {
+            let t = i as f64 / 100.0;
+            let p = c.eval(t);
+            assert!((p[0] - t).abs() < 1e-12, "{p:?}");
+            assert!((p[1] - (2.0 * t - 2.0 * t * t)).abs() < 1e-12, "{p:?}");
+        }
+        // area between curve and chord = 2/3 of the triangle. The loop a -> ... -> b -> a runs
+        // clockwise here, so the signed area is negative; its magnitude is what matters.
+        let mut poly: Vec<[f64; 2]> = (0..=20000).map(|i| c.eval(i as f64 / 20000.0)).collect();
+        poly.push([0.0, 0.0]); // chord back to a
+        let n = poly.len();
+        let area: f64 = (0..n)
+            .map(|i| {
+                let (a, b) = (poly[i], poly[(i + 1) % n]);
+                a[0] * b[1] - b[0] * a[1]
+            })
+            .sum::<f64>()
+            * 0.5;
+        // triangle a-b-apex: base 1 along x, apex 1 above it, so area 1/2
+        let triangle = 0.5;
+        assert!((area.abs() - 2.0 / 3.0 * triangle).abs() < 1e-9, "{area}");
+    }
+
+    #[test]
+    fn conic_with_rho_sqrt2_minus_1_is_a_quarter_circle() {
+        // a = (10,0), b = (0,10), apex = (10,10), rho = sqrt(2) - 1: middle weight
+        // rho/(1-rho) = 1/sqrt(2), which is exactly the quarter circle of radius 10.
+        let rho = std::f64::consts::SQRT_2 - 1.0;
+        let c = conic([10.0, 0.0], [10.0, 10.0], [0.0, 10.0], rho).unwrap();
+        assert!(d2(c.eval(0.0), [10.0, 0.0]) < 1e-12);
+        assert!(d2(c.eval(1.0), [0.0, 10.0]) < 1e-12);
+        for i in 0..=1000 {
+            let p = c.eval(i as f64 / 1000.0);
+            let r = (p[0] * p[0] + p[1] * p[1]).sqrt();
+            assert!((r - 10.0).abs() < 1e-12, "radius {r} at t = {}", i as f64 / 1000.0);
+        }
+    }
+
+    #[test]
+    fn conic_refuses_bad_rho_and_collinear_points() {
+        for rho in [0.0, 1.0, -0.5, 2.0, f64::NAN, f64::INFINITY] {
+            let e = conic([10.0, 0.0], [10.0, 10.0], [0.0, 10.0], rho).unwrap_err();
+            assert!(e.contains("rho"), "{rho}: {e}");
+        }
+        // the three points in a line: no apex, no arc
+        let e = conic([0.0, 0.0], [5.0, 0.0], [10.0, 0.0], 0.5).unwrap_err();
+        assert!(e.contains("line"), "{e}");
+        // non-finite points
+        assert!(conic([0.0, 0.0], [f64::NAN, 0.0], [1.0, 0.0], 0.5).is_err());
+    }
 }
+
+
+
+

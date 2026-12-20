@@ -315,47 +315,53 @@ impl SketchEdit {
 
 /// A curve as a polyline in sketch coordinates.
 pub fn curve_poly(s: &Sketch2d, c: &SCurve) -> Vec<[f64; 2]> {
-    if matches!(c.geom, Geom::Spline { .. } | Geom::Ellipse { .. }) {
+    // Every curve that is not made of lines and arcs goes through its NURBS form. If the NURBS
+    // cannot be built (a damaged file with a missing or stacked point) the control points are
+    // drawn instead, so nothing here can fail on bad data.
+    if !matches!(c.geom, Geom::Line { .. } | Geom::Circle { .. } | Geom::Arc { .. }) {
         return match s.nurbs(c.id) {
             Some(n) => n.sample(16),
-            // not fittable (e.g. points stacked): show the control polyline
             None => construct_sketch::curve_points(&c.geom).iter().filter_map(|p| s.pos(*p)).collect(),
         };
     }
-    {
-        match c.geom {
-            Geom::Line { a, b } => vec![s.pos(a).unwrap_or_default(), s.pos(b).unwrap_or_default()],
-            Geom::Circle { c: cc, r } => {
-                let p = s.pos(cc).unwrap_or_default();
-                (0..=72)
-                    .map(|i| {
-                        let t = i as f64 / 72.0 * std::f64::consts::TAU;
-                        [p[0] + r * t.cos(), p[1] + r * t.sin()]
-                    })
-                    .collect()
-            }
-            Geom::Arc { c: cc, a, b } => {
-                let (pc, pa, pb) = (
-                    s.pos(cc).unwrap_or_default(),
-                    s.pos(a).unwrap_or_default(),
-                    s.pos(b).unwrap_or_default(),
-                );
-                let r = ((pa[0] - pc[0]).powi(2) + (pa[1] - pc[1]).powi(2)).sqrt();
-                let t0 = (pa[1] - pc[1]).atan2(pa[0] - pc[0]);
-                let mut t1 = (pb[1] - pc[1]).atan2(pb[0] - pc[0]);
-                while t1 <= t0 {
-                    t1 += std::f64::consts::TAU;
-                }
-                let n = (((t1 - t0) / std::f64::consts::TAU) * 72.0).ceil().max(4.0) as usize;
-                (0..=n)
-                    .map(|i| {
-                        let t = t0 + (t1 - t0) * i as f64 / n as f64;
-                        [pc[0] + r * t.cos(), pc[1] + r * t.sin()]
-                    })
-                    .collect()
-            }
-            Geom::Spline { .. } | Geom::Ellipse { .. } => unreachable!(),
+    match c.geom {
+        Geom::Line { a, b } => vec![s.pos(a).unwrap_or_default(), s.pos(b).unwrap_or_default()],
+        Geom::Circle { c: cc, r } => {
+            let p = s.pos(cc).unwrap_or_default();
+            (0..=72)
+                .map(|i| {
+                    let t = i as f64 / 72.0 * std::f64::consts::TAU;
+                    [p[0] + r * t.cos(), p[1] + r * t.sin()]
+                })
+                .collect()
         }
+        Geom::Arc { c: cc, a, b } => {
+            let (pc, pa, pb) = (
+                s.pos(cc).unwrap_or_default(),
+                s.pos(a).unwrap_or_default(),
+                s.pos(b).unwrap_or_default(),
+            );
+            let r = ((pa[0] - pc[0]).powi(2) + (pa[1] - pc[1]).powi(2)).sqrt();
+            let t0 = (pa[1] - pc[1]).atan2(pa[0] - pc[0]);
+            let mut t1 = (pb[1] - pc[1]).atan2(pb[0] - pc[0]);
+            while t1 <= t0 {
+                t1 += std::f64::consts::TAU;
+            }
+            let n = (((t1 - t0) / std::f64::consts::TAU) * 72.0).ceil().max(4.0) as usize;
+            (0..=n)
+                .map(|i| {
+                    let t = t0 + (t1 - t0) * i as f64 / n as f64;
+                    [pc[0] + r * t.cos(), pc[1] + r * t.sin()]
+                })
+                .collect()
+        }
+        // The guard above sends every other curve through its NURBS, so this arm cannot be
+        // reached. It stays an error rather than a panic: a new curve kind added later must be
+        // handled here, not crash a file open.
+        Geom::Spline { .. }
+        | Geom::Ellipse { .. }
+        | Geom::CpSpline { .. }
+        | Geom::Conic { .. } => Vec::new(),
     }
 }
 
@@ -845,7 +851,10 @@ impl SketchEdit {
                         value: len(&k),
                     }
                 }
-                Geom::Spline { .. } | Geom::Ellipse { .. } => return None,
+                // No single dimension describes a spline, ellipse, control-point spline or conic.
+                Geom::Spline { .. } | Geom::Ellipse { .. } | Geom::CpSpline { .. } | Geom::Conic { .. } => {
+                    return None
+                }
             },
             (2, 0) => {
                 let k = Kind::Distance {

@@ -364,7 +364,9 @@ fn on_curve(s: &Sketch2d, rows: &mut Vec<(Id, Row)>, cid: Id, p: Id, c: Id) -> O
                 ((lx / ra).powi(2) + (ly / b).powi(2)).sqrt() * ra.min(b) - ra.min(b)
             })
         }
-        Geom::Spline { .. } => return None,
+        // A spline, control-point spline or conic has no simple implicit equation here: the
+        // curve follows its points, so there is nothing to constrain the point against.
+        Geom::Spline { .. } | Geom::CpSpline { .. } | Geom::Conic { .. } => return None,
     }
     Some(())
 }

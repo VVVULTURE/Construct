@@ -123,7 +123,9 @@ fn prim(s: &Sketch2d, g: &Geom) -> Option<Prim> {
             }
             Prim::Circ(pc, r, Some((t0, t1)))
         }
-        Geom::Spline { .. } | Geom::Ellipse { .. } => return None,
+        // Splines, ellipses, control-point splines and conics have no analytic snap primitive;
+        // their end points are still offered as ordinary point snaps.
+        Geom::Spline { .. } | Geom::Ellipse { .. } | Geom::CpSpline { .. } | Geom::Conic { .. } => return None,
     })
 }
 
