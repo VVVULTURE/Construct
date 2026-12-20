@@ -994,6 +994,26 @@ pub fn paint(p: &Painter, r: Rect, key: &str) {
                 s.circle(x, y, 0.055, Some(INK), INK);
             }
         }
+        "sk_cpspline" => {
+            let c = [(0.10, 0.82), (0.26, 0.14), (0.72, 0.14), (0.90, 0.82)];
+            s.thin(&c, INK);
+            let v: Vec<(f32, f32)> = (0..=20)
+                .map(|i| {
+                    let t = i as f32 / 20.0;
+                    let w = [(1.0 - t).powi(3), 3.0 * t * (1.0 - t).powi(2), 3.0 * t * t * (1.0 - t), t.powi(3)];
+                    c.iter().zip(w).fold((0.0, 0.0), |a, (p, w)| (a.0 + p.0 * w, a.1 + p.1 * w))
+                })
+                .collect();
+            s.line(&v, BLUE);
+            for (x, y) in c {
+                s.circle(x, y, 0.055, Some(INK), INK);
+            }
+        }
+        "sk_conic" => {
+            s.thin(&[(0.10, 0.85), (0.50, 0.08), (0.90, 0.85)], INK);
+            let v: Vec<(f32, f32)> = (0..=20).map(|i| i as f32 / 20.0).map(|t| (0.10 + 0.80 * t, 0.85 - 1.54 * t * (1.0 - t))).collect();
+            s.line(&v, BLUE);
+        }
         "sk_ellipse" => {
             s.arc(0.50, 0.50, 0.40, 0.24, 0.0, 360.0, BLUE);
             s.circle(0.50, 0.50, 0.05, Some(INK), INK);

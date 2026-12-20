@@ -28,11 +28,13 @@ pub enum Tool {
     Trim,
     Break,
     Spline,
+    ControlSpline,
+    Conic,
     Ellipse,
 }
 
 impl Tool {
-    pub const ALL: [(Tool, &'static str, &'static str); 17] = [
+    pub const ALL: [(Tool, &'static str, &'static str); 19] = [
         (Tool::Select, "Select", "S"),
         (Tool::Line, "Line", "L"),
         (Tool::Rectangle, "Rectangle", "R"),
@@ -44,6 +46,8 @@ impl Tool {
         (Tool::Polygon, "Polygon", "-"),
         (Tool::Slot, "Slot", "-"),
         (Tool::Spline, "Spline", "-"),
+        (Tool::ControlSpline, "Ctrl spline", "-"),
+        (Tool::Conic, "Conic", "-"),
         (Tool::Ellipse, "Ellipse", "-"),
         (Tool::Point, "Point", "P"),
         (Tool::Fillet, "Fillet", "-"),
@@ -81,6 +85,9 @@ pub struct SketchEdit {
     /// Value for fillet radius, chamfer distance, offset distance (an expression).
     pub tool_value: String,
     pub polygon_sides: usize,
+    /// Degree of the control-point splines drawn, and the shape factor of the conics.
+    pub cp_degree: usize,
+    pub conic_rho: f64,
     pub polygon_inscribed: bool,
     /// Snapping switches (set from the app's saved settings).
     pub opts: SnapOpts,
@@ -127,6 +134,8 @@ impl SketchEdit {
             is_new,
             tool_value: "2 mm".into(),
             polygon_sides: 6,
+            cp_degree: 3,
+            conic_rho: 0.5,
             polygon_inscribed: true,
             opts: SnapOpts::default(),
             show_grid: true,
@@ -250,7 +259,7 @@ impl SketchEdit {
     fn reference(&self) -> Option<[f64; 2]> {
         match self.tool {
             Tool::Line => self.chain.and_then(|c| self.sketch.pos(c)),
-            Tool::Arc | Tool::Slot | Tool::Polygon | Tool::Arc3 | Tool::Circle3 | Tool::Spline | Tool::Ellipse => {
+            Tool::Arc | Tool::Slot | Tool::Polygon | Tool::Arc3 | Tool::Circle3 | Tool::Spline | Tool::ControlSpline | Tool::Conic | Tool::Ellipse => {
                 self.clicks.last().copied()
             }
             _ => None,
@@ -626,7 +635,7 @@ impl SketchEdit {
                     _ => Ok(()),
                 })
             }
-            Tool::Spline => {
+            Tool::Spline | Tool::ControlSpline => {
                 // clicking the first point closes the spline; clicking the last one again ends it
                 if self.clicks.len() >= 3
                     && (snap.is_some() && snap == self.snap_ids[0] || dist2(sp, self.clicks[0]) < 1e-9)
@@ -641,6 +650,25 @@ impl SketchEdit {
                 self.clicks.push(sp);
                 self.snap_ids.push(snap);
                 false
+            }
+            Tool::Conic => {
+                // the two ends, then the corner their tangents meet in
+                self.clicks.push(sp);
+                self.snap_ids.push(snap);
+                if self.clicks.len() < 3 {
+                    return false;
+                }
+                let c = std::mem::take(&mut self.clicks);
+                let snaps = std::mem::take(&mut self.snap_ids);
+                if let Err(e) = construct_sketch::spline::conic(c[0], c[2], c[1], self.conic_rho) {
+                    self.message = Some(e);
+                    return false;
+                }
+                let ids = self.points_for(&c, &snaps);
+                let id = self.sketch.alloc();
+                self.sketch.curves.push(SCurve { id, geom: Geom::Conic { a: ids[0], b: ids[1], apex: ids[2], rho: self.conic_rho }, construction: false });
+                self.solve(ev);
+                true
             }
             Tool::Arc => {
                 self.clicks.push(sp);
@@ -677,10 +705,32 @@ impl SketchEdit {
         }
     }
 
+    /// The degree a control-point spline of `n` points gets: what was asked, as far as they allow.
+    fn degree_for(&self, n: usize) -> usize {
+        self.cp_degree.min(n.saturating_sub(1)).max(1)
+    }
+
+    /// The points of a curve being drawn; snapped clicks reuse the points that are there, so the
+    /// curve stays attached to them.
+    fn points_for(&mut self, clicks: &[[f64; 2]], snaps: &[Option<Id>]) -> Vec<Id> {
+        clicks.iter().zip(snaps).map(|(p, sn)| sn.unwrap_or_else(|| self.sketch.add_point(p[0], p[1]))).collect()
+    }
+
+    /// Gives a conic another shape factor or a control-point spline another degree.
+    pub fn reshape(&mut self, id: Id, new_rho: Option<f64>, new_degree: Option<usize>, ev: &Evaluated) {
+        let Some(c) = self.sketch.curves.iter_mut().find(|c| c.id == id) else { return };
+        match &mut c.geom {
+            Geom::Conic { rho, .. } => *rho = new_rho.unwrap_or(*rho),
+            Geom::CpSpline { degree, .. } => *degree = new_degree.unwrap_or(*degree),
+            _ => return,
+        }
+        self.solve(ev);
+    }
+
     /// Ends a spline being drawn (Enter, or clicking its last point again). Returns true
     /// when a spline was added.
     pub fn finish_spline(&mut self, ev: &Evaluated, closed: bool) -> bool {
-        if self.tool != Tool::Spline {
+        if !matches!(self.tool, Tool::Spline | Tool::ControlSpline) {
             return false;
         }
         let clicks = std::mem::take(&mut self.clicks);
@@ -688,18 +738,15 @@ impl SketchEdit {
         if clicks.len() < 2 {
             return false;
         }
-        if construct_sketch::spline::fit_spline(&clicks, closed).is_err() {
+        let degree = self.degree_for(clicks.len());
+        let control = self.tool == Tool::ControlSpline;
+        if (if control { construct_sketch::spline::cp_spline(&clicks, closed, degree) } else { construct_sketch::spline::fit_spline(&clicks, closed) }).is_err() {
             self.message = Some("a spline needs distinct points (three for a closed one)".into());
             return false;
         }
-        // snapped clicks reuse the existing points, so the spline stays attached to them
-        let ids: Vec<Id> = clicks
-            .iter()
-            .zip(&snaps)
-            .map(|(p, sn)| sn.unwrap_or_else(|| self.sketch.add_point(p[0], p[1])))
-            .collect();
+        let ids = self.points_for(&clicks, &snaps);
         let id = self.sketch.alloc();
-        self.sketch.curves.push(SCurve { id, geom: Geom::Spline { pts: ids, closed }, construction: false });
+        self.sketch.curves.push(SCurve { id, geom: if control { Geom::CpSpline { ctrl: ids, closed, degree } } else { Geom::Spline { pts: ids, closed } }, construction: false });
         self.solve(ev);
         true
     }
@@ -1407,12 +1454,18 @@ impl SketchEdit {
                         );
                     }
                 }
-                Tool::Spline if !self.clicks.is_empty() => {
+                t @ (Tool::Spline | Tool::ControlSpline) if !self.clicks.is_empty() => {
                     let mut q = self.clicks.clone();
                     if dist2(*q.last().unwrap(), p) > 1e-9 {
                         q.push(p);
                     }
-                    let line: Vec<[f64; 2]> = match construct_sketch::spline::fit_spline(&q, false) {
+                    let made = if t == Tool::ControlSpline {
+                        painter.line(q.iter().filter_map(|x| scr(*x)).collect(), Stroke::new(1.0, Color32::from_gray(120)));
+                        construct_sketch::spline::cp_spline(&q, false, self.degree_for(q.len()))
+                    } else {
+                        construct_sketch::spline::fit_spline(&q, false)
+                    };
+                    let line: Vec<[f64; 2]> = match made {
                         Ok(n) => n.sample(16),
                         Err(_) => q.clone(),
                     };
@@ -1430,6 +1483,22 @@ impl SketchEdit {
                             egui::FontId::proportional(11.0),
                             Color32::LIGHT_GRAY,
                         );
+                    }
+                }
+                Tool::Conic if !self.clicks.is_empty() => {
+                    let mut q = self.clicks.clone();
+                    q.push(p);
+                    if let [a, b, apex] = q[..] {
+                        painter.line([a, apex, b].iter().filter_map(|x| scr(*x)).collect(), Stroke::new(1.0, Color32::from_gray(120)));
+                        if let Ok(c) = construct_sketch::spline::conic(a, apex, b, self.conic_rho) {
+                            painter.line(c.sample(24).iter().filter_map(|x| scr(*x)).collect(), pv);
+                        }
+                    } else {
+                        painter.line(q.iter().filter_map(|x| scr(*x)).collect(), pv);
+                    }
+                    if let Some(b) = scr(p) {
+                        let what = if q.len() == 2 { "the other end" } else { "the corner its ends point to" };
+                        painter.text(b + egui::vec2(12.0, 12.0), egui::Align2::LEFT_TOP, what, egui::FontId::proportional(11.0), Color32::LIGHT_GRAY);
                     }
                 }
                 Tool::Ellipse if !self.clicks.is_empty() => {

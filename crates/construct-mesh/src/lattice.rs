@@ -137,7 +137,8 @@ pub fn fill(mesh: &TriMesh, s: &Settings) -> Result<Filled, String> {
         let solid = if s.skin > 0.0 { walls.min(d - s.skin) } else { walls };
         solid.max(-d).clamp(-far, far) as f32
     });
-    let (mesh, crumbs, hollows) = tidy(thin_out(surface(&field, o, step, n), step));
+    let whole = surface(&field, o, step, n);
+    let (mesh, crumbs, hollows) = tidy(thin_out(whole, step));
     if mesh.indices.is_empty() {
         return Err("nothing is left of the part: take smaller cells or a skin".into());
     }
@@ -329,28 +330,98 @@ fn surface(field: &[f32], o: DVec3, step: f64, n: [usize; 3]) -> TriMesh {
 }
 
 /// Merges corners where the surface hardly changes by it: no place moves more than a twentieth of
-/// the step, and what was closed stays closed. Every corner is merged along its shortest edges.
-fn thin_out(mut m: TriMesh, step: f64) -> TriMesh {
-    let most = step * 0.05;
-    let n = m.positions.len();
+/// the step, and what was closed stays closed. The mesh is shared out in slabs, one a thread;
+/// corners between slabs wait for the second turn, when the slabs lie elsewhere.
+fn thin_out(m: TriMesh, step: f64) -> TriMesh {
     let mut at: Vec<DVec3> = m.positions.iter().map(|p| DVec3::new(p[0] as f64, p[1] as f64, p[2] as f64)).collect();
     let mut tris: Vec<[u32; 3]> = m.indices.chunks_exact(3).map(|t| [t[0], t[1], t[2]]).collect();
+    // how far the surface by each corner has moved so far, at the most
+    let mut moved = vec![0.0f64; at.len()];
+    let (lo, hi) = at.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), p| (a.min(p.z), b.max(p.z)));
+    let threads = std::thread::available_parallelism().map_or(4, |t| t.get());
+    let thick = ((hi - lo) / threads as f64).max(8.0 * step);
+    for turn in 0..2 {
+        let mut slabs: Vec<Vec<[u32; 3]>> = vec![];
+        // the slab each corner is in; MAX - 1 for one that is in several
+        let mut slab_of = vec![u32::MAX; at.len()];
+        for t in &tris {
+            let z = t.iter().map(|c| at[*c as usize].z).sum::<f64>() / 3.0;
+            let s = ((z - lo) / thick + turn as f64 / 2.0).max(0.0) as usize;
+            if slabs.len() <= s {
+                slabs.resize(s + 1, vec![]);
+            }
+            slabs[s].push(*t);
+            for c in t {
+                let o = &mut slab_of[*c as usize];
+                *o = if *o == u32::MAX || *o == s as u32 { s as u32 } else { u32::MAX - 1 };
+            }
+        }
+        let (at_now, moved_now, slab_of) = (&at, &moved, &slab_of);
+        let done: Vec<(Vec<u32>, Piece)> = std::thread::scope(|sc| {
+            let work: Vec<_> = slabs
+                .into_iter()
+                .map(|mut tris| {
+                    sc.spawn(move || {
+                        let mut corners: Vec<u32> = tris.iter().flatten().copied().collect();
+                        corners.sort_unstable();
+                        corners.dedup();
+                        for c in tris.iter_mut().flatten() {
+                            *c = corners.binary_search(c).expect("listed above") as u32;
+                        }
+                        let fixed: Vec<bool> = corners.iter().map(|c| slab_of[*c as usize] == u32::MAX - 1).collect();
+                        let piece = merge_corners(corners.iter().map(|c| at_now[*c as usize]).collect(), corners.iter().map(|c| moved_now[*c as usize]).collect(), tris, &fixed, step);
+                        (corners, piece)
+                    })
+                })
+                .collect();
+            work.into_iter().map(|w| w.join().unwrap_or_else(|e| std::panic::resume_unwind(e))).collect()
+        });
+        tris.clear();
+        for (corners, p) in done {
+            for (i, c) in corners.iter().enumerate() {
+                (at[*c as usize], moved[*c as usize]) = (p.at[i], p.moved[i]);
+            }
+            tris.extend(p.tris.iter().map(|t| t.map(|c| corners[c as usize])));
+        }
+    }
+    let mut new = vec![u32::MAX; at.len()];
+    let mut out = TriMesh::default();
+    for c in tris.into_iter().flatten() {
+        let i = &mut new[c as usize];
+        if *i == u32::MAX {
+            *i = out.positions.len() as u32;
+            out.positions.push(at[c as usize].as_vec3().to_array());
+        }
+        out.indices.push(*i);
+    }
+    out
+}
+
+/// A part of a mesh whose corners are being merged.
+struct Piece {
+    at: Vec<DVec3>,
+    moved: Vec<f64>,
+    tris: Vec<[u32; 3]>,
+}
+
+/// Merges every corner that is not `fixed` along its shortest edges.
+fn merge_corners(mut at: Vec<DVec3>, mut moved: Vec<f64>, mut tris: Vec<[u32; 3]>, fixed: &[bool], step: f64) -> Piece {
+    let most = step * 0.05;
+    let n = at.len();
     let mut round: Vec<Vec<u32>> = vec![Vec::new(); n];
     for (i, t) in tris.iter().enumerate() {
         t.iter().for_each(|c| round[*c as usize].push(i as u32));
     }
-    // how far the surface by each corner has moved so far, at the most
-    let mut moved = vec![0.0f64; n];
     let others = |tris: &[[u32; 3]], round: &[u32], c: u32| {
         let mut v: Vec<u32> = round.iter().flat_map(|t| tris[*t as usize]).filter(|x| *x != c).collect();
         v.sort_unstable();
         v.dedup();
         v
     };
-    for _ in 0..3 {
+    for _ in 0..2 {
         let mut merged = 0;
         for a in 0..n as u32 {
-            if round[a as usize].is_empty() {
+            if fixed[a as usize] || round[a as usize].is_empty() {
                 continue;
             }
             let near = others(&tris, &round[a as usize], a);
@@ -359,6 +430,9 @@ fn thin_out(mut m: TriMesh, step: f64) -> TriMesh {
             for (d, b) in by {
                 if d > (3.0 * step).powi(2) {
                     break;
+                }
+                if fixed[b as usize] {
+                    continue;
                 }
                 // the two sides of the edge, and no other corner in common: else it would pinch
                 let theirs = others(&tris, &round[b as usize], b);
@@ -416,17 +490,8 @@ fn thin_out(mut m: TriMesh, step: f64) -> TriMesh {
             break;
         }
     }
-    let mut new = vec![u32::MAX; n];
-    (m.positions, m.indices) = (vec![], vec![]);
-    for c in tris.into_iter().filter(|t| t[0] != u32::MAX).flatten() {
-        let i = &mut new[c as usize];
-        if *i == u32::MAX {
-            *i = m.positions.len() as u32;
-            m.positions.push(at[c as usize].as_vec3().to_array());
-        }
-        m.indices.push(*i);
-    }
-    m
+    tris.retain(|t| t[0] != u32::MAX);
+    Piece { at, moved, tris }
 }
 
 /// Leaves out loose crumbs and counts the closed hollows.

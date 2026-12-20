@@ -6,7 +6,8 @@ patterns and mirrors, all driven by named parameters and a feature timeline. Par
 STL, OBJ and 3MF, with checks for 3D printing.
 
 It is **not** a replacement for Autodesk Fusion or any commercial CAD system. FEATURE_STATUS.md
-lists, honestly, which of the 169 researched capabilities exist: most do not yet.
+lists, honestly, which of the 169 researched capabilities exist: most do not yet. The
+[user guide](docs/USER_GUIDE.md) covers the everyday things.
 
 ![Design workspace](docs/screenshots/design.png)
 
@@ -19,7 +20,7 @@ lists, honestly, which of the 169 researched capabilities exist: most do not yet
 * **Parameters and units**: named parameters with expressions (`len / 4 + 2 mm`, `sqrt(a^2+b^2)`)
   and dimension checking. Any dimension or feature field takes an expression.
 * **Sketcher**: lines, rectangles (corner and centre), circles (centre and 3-point), arcs
-  (centre and 3-point), polygons, slots and points, with 12 geometric constraints and driving
+  (centre and 3-point), polygons, slots, points, splines, conics and ellipses, with 12 geometric constraints and driving
   dimensions. Fillet, chamfer, trim, break, offset, mirror and rectangular/circular pattern tools.
   A Levenberg–Marquardt solver reports degrees of freedom and names conflicting constraints.
 * **Solid features**: extrude (one side, symmetric, two sides or up to a face, with taper),

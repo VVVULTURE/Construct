@@ -60,7 +60,7 @@ FEATURE_STATUS honest; work at low priority (the user may be gaming).
       Mass was the slowest part and is now about 9 times faster.
   - [ ] the kernel's check is now about half the time (8.6 s for 297k triangles): look for a quicker one
 - [x] **Simulation made easy**: minimum required inputs clearly stated and easy to see
-  - [ ] buckling is slow (21 s for a 1,900-cell column, over a minute for a chunky 3,000-cell block): a faster solver
+  - [x] buckling was slow (21 s for a 1,900-cell column, over a minute for a chunky 3,000-cell block): solved in parallel now
 - [x] **Studies hidden** outside the Simulation workspace
 
 ## Requested 2026-12-19
@@ -92,7 +92,9 @@ FEATURE_STATUS honest; work at low priority (the user may be gaming).
 - [x] Broken views (DW-01)
 - [x] Arc length, chamfer and jogged radius dimensions (DW-02)
 - [x] Materials of your own, and appearances on single faces (CP-09)
-- [ ] **Check the package's result the same way** when it comes back, then bring it in.
+- [x] **Check the package's result the same way** when it comes back, then bring it in. Its gravity broke shape
+      optimisation, free parts got absurd answers, support gaps ate the dense layers, and its lattice did not
+      close: all mended or rewritten, and joined to the app.
 
 ## Done earlier (2026-12-16/17), for reference
 

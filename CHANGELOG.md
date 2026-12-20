@@ -13,6 +13,12 @@ Every push to `main` publishes a GitHub Release, versioned `<crate version>.<bui
 * Loft (ruled or smooth), Sweep along a chain of sketch lines and arcs, Coil, and modelled metric Thread.
 * Each of these has a toolbar button and an edit dialog, and tests that check exact volumes.
 
+* Lattice, under MODIFY: fills a part with the walls of a repeating pattern (gyroid, Schwarz P or diamond) under a solid skin, for light prints.
+* Simulation: the part's own weight, forces at a distance, and sliding supports that hold a face only along some directions. A part that can still move is refused, with the ways it can move. Buckling is several times faster on computers with many cores.
+* Sketch: control-point splines and conics.
+* Printing: empty layers between supports and part, denser layers right under it, and from the command line boxes with or without supports. `construct nest --sheets N` goes on over several sheets.
+* A user guide: docs/USER_GUIDE.md.
+* Fixed: the program stopped when a mesh was too large for one graphics buffer (a few million triangles).
 * Drawings: balloons on any view, also sections and details. They point at a place of the part that can be seen there, stand clear of lines and words, and can be left out one by one (Delete now leaves a balloon out; Put back returns a moved one).
 * Fixed: in isometric and other slanted views some hidden edges of plain boxes were drawn as visible ones.
 * Analyses can be kept with the design: Keep in an analysis's panel puts it into the browser's new Analysis folder, where it is shown, hidden, edited, renamed and deleted.

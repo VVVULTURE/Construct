@@ -323,7 +323,7 @@ pub fn default_bar(space: Space) -> &'static [&'static str] {
         Space::Design => &["sketch", "extrude", "revolve", "hole", "box", "presspull", "fillet", "chamfer", "shell", "combine", "move", "joint", "plane", "measure", "import"],
         Space::Surface => &["sketch", "surf_extrude", "surf_revolve", "surf_loft", "patch", "surf_offset", "trim", "stitch", "plane", "measure"],
         Space::SheetMetal => &["sketch", "flange", "edge_flange", "bend", "corner", "join_bend", "sheet_rule", "rip", "unfold", "plane", "measure"],
-        Space::Mesh => &["import", "meshedit", "facegroups", "meshcut", "meshsection", "mesh2brep", "measure"],
+        Space::Mesh => &["import", "meshedit", "facegroups", "meshcut", "lattice", "meshsection", "mesh2brep", "measure"],
         Space::Simulation => &["stress", "thermal", "interference", "measure"],
         Space::Manufacture => &["print", "mill", "measure"],
         Space::Render => &["appearance", "scene", "capture"],

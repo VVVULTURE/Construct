@@ -6471,6 +6471,48 @@ impl App {
             }
         });
 
+        // the shape of the conic or control-point spline picked, or of the next one drawn
+        use construct_sketch::Geom;
+        let picked = se.sketch.curves.iter().find(|c| se.sel.contains(&c.id) && matches!(c.geom, Geom::Conic { .. } | Geom::CpSpline { .. })).map(|c| (c.id, c.geom.clone()));
+        let (mut rho, mut degree) = match (&picked, se.tool) {
+            (Some((_, Geom::Conic { rho, .. })), _) => (Some(*rho), None),
+            (Some((_, Geom::CpSpline { degree, .. })), _) => (None, Some(*degree)),
+            (_, sketcher::Tool::Conic) => (Some(se.conic_rho), None),
+            (_, sketcher::Tool::ControlSpline) => (None, Some(se.cp_degree)),
+            _ => (None, None),
+        };
+        let mut reshaped = false;
+        let mut mark = None;
+        if let Some(r) = &mut rho {
+            ui.horizontal(|ui| {
+                ui.label("Rho");
+                let d = ui.add(egui::DragValue::new(r).range(0.05..=0.95).speed(0.005).max_decimals(3)).on_hover_text("how far the curve reaches to the corner: under 0.5 part of an ellipse, 0.5 a parabola, over it a hyperbola");
+                mark = Some(("sketch-rho".to_string(), d.rect));
+                reshaped = d.changed();
+            });
+        }
+        if let Some(n) = &mut degree {
+            let most = match &picked {
+                Some((_, Geom::CpSpline { ctrl, .. })) => (ctrl.len() - 1).min(construct_sketch::spline::CP_MAX_DEGREE),
+                _ => construct_sketch::spline::CP_MAX_DEGREE,
+            };
+            ui.horizontal(|ui| {
+                ui.label("Degree");
+                let d = ui.add(egui::DragValue::new(n).range(1..=most)).on_hover_text("1 follows the points straight; a higher degree is smoother and keeps further away from them");
+                mark = Some(("sketch-degree".to_string(), d.rect));
+                reshaped = d.changed();
+            });
+        }
+        if reshaped {
+            match &picked {
+                Some((id, _)) => {
+                    let id = *id;
+                    se.reshape(id, rho, degree, &ev);
+                }
+                None => (se.conic_rho, se.cp_degree) = (rho.unwrap_or(se.conic_rho), degree.unwrap_or(se.cp_degree)),
+            }
+        }
+
         if let Some((cid, text)) = &mut se.dim_edit {
             let cid = *cid;
             ui.separator();
@@ -6567,6 +6609,7 @@ impl App {
         if let Some(k) = finish {
             self.finish_sketch(k);
         }
+        self.mark_handles(mark.into_iter().collect());
     }
 
     fn browser(&mut self, ui: &mut egui::Ui) {
@@ -10221,6 +10264,9 @@ impl App {
                     println!("view: from {:.3} units {} scale {}", self.cam.eye_dir(), self.doc.units.symbol(), ctx.zoom_factor());
                     println!("faces: {:?}", self.doc.face_looks.iter().map(|(b, f)| (b.to_string(), f.iter().map(|(n, l)| (n, l.rgb.map(|v| (v * 255.0).round() as u8), l.surface.metal)).collect::<Vec<_>>())).collect::<Vec<_>>());
                     println!("parts: {:?}", self.doc.extra_parts);
+                    if let Some(se) = &self.sketch {
+                        println!("sketch: {} points, {:?} said {:?}", se.sketch.points.len(), se.sketch.curves.iter().map(|c| &c.geom).collect::<Vec<_>>(), se.message);
+                    }
                     println!("planes: {:?} sketches on {:?} drawing one {}", self.scene.iter().flat_map(|s| shown_planes(s, &self.doc)).map(|(p, f)| (plane_label(&p), f.origin.to_array())).collect::<Vec<_>>(), self.doc.features.iter().filter_map(|f| if let FeatureKind::Sketch { plane, .. } = &f.kind { Some(plane_label(plane)) } else { None }).collect::<Vec<_>>(), self.sketch.is_some());
                     println!("derived: {:?} params {:?}", self.derived, self.doc.params.params.iter().map(|p| format!("{} = {} ({})", p.name, p.expr, p.comment)).collect::<Vec<_>>());
                     println!("materials: {:?} {:?} known {:?}", self.doc.materials.iter().map(|m| (&m.name, m.density, m.expansion, &m.like)).collect::<Vec<_>>(), self.doc.body_materials, self.ui_cfg.materials.iter().map(|m| &m.name).collect::<Vec<_>>());
@@ -10750,6 +10796,8 @@ fn sketch_icon(t: Tool) -> &'static str {
         Tool::Polygon => "sk_polygon",
         Tool::Slot => "sk_slot",
         Tool::Spline => "sk_spline",
+        Tool::ControlSpline => "sk_cpspline",
+        Tool::Conic => "sk_conic",
         Tool::Ellipse => "sk_ellipse",
         Tool::Point => "sk_point",
         Tool::Fillet => "sk_fillet",
