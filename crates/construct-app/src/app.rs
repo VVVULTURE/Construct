@@ -1466,12 +1466,24 @@ impl App {
             "joint" | "asbuilt" => {
                 let as_built = t == "asbuilt";
                 let moving = self.sel_bodies().first().copied().or_else(|| self.sel_faces().first().map(|f| f.body));
+                // what was picked first is what moves, the second where it goes
+                let [a, to] = self.sel_spots::<2>();
+                let on = |o: AlignOn| if o.name().is_empty() { JointOrigin::Point(z3()) } else { JointOrigin::On(o) };
+                let a = if moving.is_some() && a.body() == moving { a } else { points::no_spot() };
+                let to = if a.name().is_empty() || to.body() == moving { points::no_spot() } else { to };
+                let field = match (a.name().is_empty(), to.name().is_empty()) {
+                    (true, _) if !as_built => Field::JointA,
+                    (false, false) => Field::None,
+                    (false, true) if as_built => Field::None,
+                    _ => Field::JointB,
+                };
+                let (on_moving, target) = if as_built { (JointOrigin::Point(z3()), on(a)) } else { (on(a), on(to)) };
                 match moving {
                     Some(b) => self.open_dialog(
                         FeatureKind::Joint {
                             moving: b,
-                            on_moving: JointOrigin::Point(z3()),
-                            target: JointOrigin::Point(z3()),
+                            on_moving,
+                            target,
                             kind: if as_built { JointKind::Revolute } else { JointKind::Rigid },
                             angle: String::new(),
                             offset: String::new(),
@@ -1483,7 +1495,7 @@ impl App {
                             as_built,
                             along: None,
                         },
-                        if as_built { Field::JointB } else { Field::JointA },
+                        field,
                     ),
                     None => self.wait_for(t, "the body to move"),
                 }
@@ -2769,11 +2781,17 @@ impl App {
                     toggle(bodies, b);
                 }
             }
-            (FeatureKind::Joint { on_moving: o, .. }, Field::JointA) | (FeatureKind::Joint { target: o, .. }, Field::JointB) => {
-                match sel {
-                    Some(Sel::Face { body, name, hint }) => *o = JointOrigin::Face(FaceRef { body, name, hint: Some(hint) }),
-                    Some(Sel::Edge { body, name, hint }) => *o = JointOrigin::Circle(EdgeRef { body, name, hint: Some(hint) }),
-                    _ => {}
+            (FeatureKind::Joint { on_moving: o, target, .. }, Field::JointA) => {
+                if let Some(on) = align_pick(sel, scene) {
+                    *o = JointOrigin::On(on);
+                    if matches!(target, JointOrigin::Point(_)) {
+                        d.field = Field::JointB;
+                    }
+                }
+            }
+            (FeatureKind::Joint { target: o, .. }, Field::JointB) => {
+                if let Some(on) = align_pick(sel, scene) {
+                    *o = JointOrigin::On(on);
                 }
             }
             (FeatureKind::Joint { moving: body, .. } | FeatureKind::Constrain { moving: body, .. }, Field::Body) => {
@@ -4186,6 +4204,7 @@ impl App {
             FeatureKind::ReplaceFace { face, also, .. } => also.iter().chain([face]).any(|f| f.body == body && f.name == name),
             FeatureKind::Rip { along: RipAlong::Face(f), .. } => f.body == body && f.name == name,
             FeatureKind::Align { with, from, to, .. } => with.contains(&body) || [from, to].into_iter().any(|o| matches!(o, AlignOn::Face(f) if f.body == body && f.name == name)),
+            FeatureKind::Joint { on_moving, target, .. } => [on_moving, target].into_iter().any(|o| matches!(o, JointOrigin::On(AlignOn::Face(f)) | JointOrigin::Face(f) if f.body == body && f.name == name)),
             FeatureKind::Split { body: b, .. } | FeatureKind::SilhouetteSplit { body: b, .. } => *b == body,
             FeatureKind::Scale { bodies, .. } | FeatureKind::Stitch { bodies, .. } | FeatureKind::Repair { bodies, .. } => bodies.contains(&body),
             FeatureKind::ReverseNormal { body: b } => *b == body,
@@ -4206,6 +4225,7 @@ impl App {
                 FeatureKind::JoinByBend { a, b, .. } | FeatureKind::CornerClosure { a, b, .. } => [a, b].into_iter().any(|e| e.body == body && e.name == name),
                 FeatureKind::Rip { along: RipAlong::Points { from, to }, .. } => [from, to].into_iter().any(|p| p.edge.body == body && p.edge.name == name),
                 FeatureKind::Align { from, to, .. } => [from, to].into_iter().any(|o| matches!(o, AlignOn::Edge { edge, .. } if edge.body == body && edge.name == name)),
+                FeatureKind::Joint { on_moving, target, .. } => [on_moving, target].into_iter().any(|o| matches!(o, JointOrigin::On(AlignOn::Edge { edge, .. }) | JointOrigin::Circle(edge) if edge.body == body && edge.name == name)),
                 FeatureKind::Revolve {
                     axis: AxisRef::Edge(e),
                     ..
@@ -5607,14 +5627,21 @@ impl App {
                         let lab = |o: &JointOrigin| match o {
                             JointOrigin::Face(f) => format!("face {}", f.name),
                             JointOrigin::Circle(e) => format!("circle {}", e.name),
-                            JointOrigin::Point(_) => "point (pick a face or circular edge)".to_string(),
+                            JointOrigin::On(o) => spot_label(o),
+                            JointOrigin::Point(_) => "point (click a face, edge or corner)".to_string(),
                         };
                         field_btn(ui, Field::Body, format!("Moving body: {}", body_label(moving)), &mut d);
                         if *as_built {
                             field_btn(ui, Field::JointB, format!("Moves about: {}", lab(target)), &mut d);
                         } else {
                             field_btn(ui, Field::JointA, format!("On it: {}", lab(on_moving)), &mut d);
+                            if let JointOrigin::On(on) = on_moving {
+                                changed |= points::ends_ui(ui, "joint-on", on, sc, &mut split_marks);
+                            }
                             field_btn(ui, Field::JointB, format!("To: {}", lab(target)), &mut d);
+                        }
+                        if let JointOrigin::On(on) = target {
+                            changed |= points::ends_ui(ui, "joint-to", on, sc, &mut split_marks);
                         }
                         if ui.checkbox(as_built, "As built (leave the body where it is)").changed() {
                             changed = true;

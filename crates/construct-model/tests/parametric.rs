@@ -6337,3 +6337,88 @@ fn round_faces_of_every_kind_have_an_axis() {
         }
     }
 }
+
+/// Joints attached to a corner, an edge's middle, typed and construction points, a ball and a
+/// ring; a body put on a point stays upright, and a turn goes about the point.
+#[test]
+fn joints_attach_to_points_balls_and_rings() {
+    use glam::DVec3;
+    let origin = |a: [&str; 3]| a.map(String::from);
+    let round = |kind, at| FeatureKind::Primitive { kind, plane: PlaneRef::Origin(OriginPlane::XY), origin: origin(at), op: BodyOp::NewBody, targets: vec![] };
+    let (mut doc, mut h) = (Document::new("points"), History::new());
+    let plate = add(&mut doc, &mut h, bx("20", "20", "5", ["50", "0", "0"]));
+    let cube = add(&mut doc, &mut h, bx("10", "10", "10", ["0", "0", "20"]));
+    let ball = add(&mut doc, &mut h, round(PrimitiveKind::Sphere { radius: "4".into() }, ["0", "70", "9"]));
+    let ring = add(&mut doc, &mut h, round(PrimitiveKind::Torus { major: "9".into(), minor: "2".into() }, ["30", "70", "2"]));
+    let dot = add(&mut doc, &mut h, FeatureKind::ConstructionPoint { def: PointDef::On(AlignOn::Place { place: origin(["5", "6", "40"]) }) });
+    let edge = |b: FeatureId, n: &str| EdgeRef { body: BodyId(b, 0), name: n.split('&').map(|n| format!("{b}:{n}")).collect::<Vec<_>>().join("&"), hint: None };
+    let on = |o: AlignOn| JointOrigin::On(o);
+    let side = |s: &construct_model::engine::Scene, b: FeatureId| {
+        let n = &s.body(BodyId(b, 0)).unwrap().face_names[0];
+        JointOrigin::On(AlignOn::Face(FaceRef { body: BodyId(b, 0), name: n.clone(), hint: None }))
+    };
+    let mut e = engine();
+    let before = e.recompute(&doc);
+    assert_eq!(before.errors(), 0, "{:?}", before.status);
+    // where the cube's lower front edge starts
+    let low = edge(cube, "-y&-z");
+    let b = before.body(BodyId(cube, 0)).unwrap();
+    let low = EdgeRef { name: b.edge_names.iter().find(|n| **n == low.name || n.split('&').rev().collect::<Vec<_>>().join("&") == low.name).unwrap().clone(), ..low };
+    let start = b.mesh.edges[b.edge_names.iter().position(|n| *n == low.name).unwrap()].1[0].map(f64::from);
+    let up = edge(plate, "+x&+z");
+    let p = before.body(BodyId(plate, 0)).unwrap();
+    let up = EdgeRef { name: p.edge_names.iter().find(|n| **n == up.name || n.split('&').rev().collect::<Vec<_>>().join("&") == up.name).unwrap().clone(), ..up };
+    let corner = || on(AlignOn::Corner { corner: low.clone(), end: false });
+    let moved = |doc: &Document, h: &mut History, e: &mut Engine, moving: FeatureId, on_moving: JointOrigin, target: JointOrigin, kind, angle: &str| {
+        let mut doc = doc.clone();
+        let k = FeatureKind::Joint {
+            moving: BodyId(moving, 0), on_moving, target, kind, angle: angle.into(), offset: String::new(), slide: Default::default(), tilt: String::new(),
+            flip: false, limits: Default::default(), link: None, as_built: false, along: None,
+        };
+        let j = add(&mut doc, h, k);
+        let s = e.recompute(&doc);
+        assert_eq!(s.errors(), 0, "{:?}", s.status[&j]);
+        s
+    };
+    let boxed = |s: &construct_model::engine::Scene, b: FeatureId| { let m = solid(s, BodyId(b, 0)); (m.bbox_min, m.bbox_max) };
+    let near = |got: (DVec3, DVec3), lo: DVec3, hi: DVec3| assert!(got.0.distance(lo) < 1e-5 && got.1.distance(hi) < 1e-5, "{got:?} is not {lo} {hi}");
+    let (start, lo) = (DVec3::from(start), DVec3::new(0.0, 0.0, 20.0));
+    // the corner goes to each kind of point and the cube stays as it stands
+    let to = |p: DVec3| (lo + p - start, lo + p - start + DVec3::splat(10.0));
+    for (target, p) in [
+        (on(AlignOn::Spot { spot: dot }), DVec3::new(5.0, 6.0, 40.0)),
+        (on(AlignOn::Place { place: origin(["1", "2", "3"]) }), DVec3::new(1.0, 2.0, 3.0)),
+        (side(&before, ball), DVec3::new(0.0, 70.0, 9.0)),
+        (side(&before, ring), DVec3::new(30.0, 70.0, 2.0)),
+    ] {
+        let s = moved(&doc, &mut h, &mut e, cube, corner(), target, JointKind::Rigid, "");
+        let (a, b) = to(p);
+        near(boxed(&s, cube), a, b);
+    }
+    // on a face it stands on that corner, on the middle of the plate
+    let top = JointOrigin::Face(FaceRef { body: BodyId(plate, 0), name: format!("{plate}:+z"), hint: None });
+    let s = moved(&doc, &mut h, &mut e, cube, corner(), top.clone(), JointKind::Rigid, "");
+    let (a, b) = to(DVec3::new(60.0, 10.0, 5.0));
+    let (lo2, hi2) = boxed(&s, cube);
+    assert!((lo2.z - 5.0).abs() < 1e-6 && (hi2.z - 15.0).abs() < 1e-6 && (hi2 - lo2).distance(b - a) < 1e-6, "{lo2} {hi2}");
+    // a half turn about the point takes the cube to the other side of it
+    let s = moved(&doc, &mut h, &mut e, cube, corner(), on(AlignOn::Spot { spot: dot }), JointKind::Revolute, "180 deg");
+    let (at, (a, b)) = (DVec3::new(5.0, 6.0, 40.0), to(DVec3::new(5.0, 6.0, 40.0)));
+    let turn = |p: DVec3| DVec3::new(2.0 * at.x - p.x, 2.0 * at.y - p.y, p.z);
+    near(boxed(&s, cube), turn(a).min(turn(b)), turn(a).max(turn(b)));
+    // a ball's centre sits on the middle of the plate's edge, and follows the plate
+    let s = moved(&doc, &mut h, &mut e, ball, side(&before, ball), on(AlignOn::Edge { edge: up.clone(), at: EdgeSpot::Middle }), JointKind::Ball, "30 deg");
+    near(boxed(&s, ball), DVec3::new(66.0, 6.0, 1.0), DVec3::new(74.0, 14.0, 9.0));
+    // the ring lies flat on the plate, its centre on the middle
+    let s = moved(&doc, &mut h, &mut e, ring, side(&before, ring), top, JointKind::Revolute, "45 deg");
+    near(boxed(&s, ring), DVec3::new(49.0, -1.0, 3.0), DVec3::new(71.0, 21.0, 7.0));
+    // typed coordinates follow a parameter that is renamed
+    let joint = FeatureKind::Joint { moving: BodyId(cube, 0), on_moving: corner(), target: on(AlignOn::Place { place: origin(["reach", "0", "0"]) }), kind: JointKind::Rigid, angle: String::new(), offset: String::new(), slide: Default::default(), tilt: String::new(), flip: false, limits: Default::default(), link: None, as_built: false, along: None };
+    assert!(joint.expressions().contains(&"reach"));
+    // a joint depends on its point, so one that is not there is refused
+    let mut gone = joint;
+    if let FeatureKind::Joint { target, .. } = &mut gone {
+        *target = on(AlignOn::Spot { spot: FeatureId(99) });
+    }
+    assert!(h.apply(&mut doc, &Command::AddFeature { name: None, kind: gone, index: None }).is_err());
+}

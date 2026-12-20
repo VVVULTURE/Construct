@@ -21,6 +21,7 @@ Every push to `main` publishes a GitHub Release, versioned `<crate version>.<bui
 * Construction points, under CONSTRUCT: at corners and centres, where lines and planes meet, along a path. Axes and planes can be put through points by clicking them.
 * Fixed: Axis Through Cylinder only worked on cylinders, not on cones, balls and rings, and a body could not be split by a ball.
 * Fixed: a parameter used in the typed point of an Align was not renamed with it.
+* Joints attach to corners, edges, round faces, the centres of balls and rings, construction points and points of sketches; what is selected before the tool is used.
 * Repair, under MODIFY: mends damaged imported bodies (faces the wrong way round, gaps, missing flat faces) and makes closed surfaces solid. It says what it mended and what is left. A file that comes in damaged says so.
 * IGES files with open surfaces can be imported.
 * Isolate, in the right-click menu of bodies and components, shows them alone for a while. `V` hides or shows what is selected.

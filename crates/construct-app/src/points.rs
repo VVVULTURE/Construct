@@ -65,6 +65,8 @@ impl App {
         Some(match (&d.kind, d.field) {
             (FeatureKind::Align { .. }, Field::Face) => Wanted { corners: true, ..Default::default() },
             (FeatureKind::Align { body, .. }, Field::ToFace) => Wanted { corners: true, points: true, lines: true, not: Some(*body) },
+            (FeatureKind::Joint { .. }, Field::JointA) => Wanted { corners: true, points: true, ..Default::default() },
+            (FeatureKind::Joint { moving, as_built, .. }, Field::JointB) => Wanted { corners: true, points: true, lines: true, not: (!as_built).then_some(*moving) },
             (k, Field::Spot(i)) => match slot(&mut k.clone(), i)? {
                 Slot::Spot(_) => Wanted { corners: true, points: true, ..Default::default() },
                 Slot::Axis(_) => Wanted { lines: true, ..Default::default() },
@@ -116,6 +118,13 @@ impl App {
         let Some(d) = &mut self.dialog else { return };
         match (&mut d.kind, d.field) {
             (FeatureKind::Align { to, .. }, _) => *to = on,
+            (FeatureKind::Joint { on_moving, target, .. }, Field::JointA) => {
+                *on_moving = JointOrigin::On(on);
+                if matches!(target, JointOrigin::Point(_)) {
+                    d.field = Field::JointB;
+                }
+            }
+            (FeatureKind::Joint { target, .. }, Field::JointB) => *target = JointOrigin::On(on),
             (k, Field::Spot(i)) => {
                 match (slot(k, i), on) {
                     (Some(Slot::Spot(a)), on) => *a = on,

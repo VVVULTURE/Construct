@@ -657,6 +657,27 @@ pub enum JointOrigin {
     Circle(EdgeRef),
     /// A point in space, z up.
     Point([String; 3]),
+    /// Anything else Align can land on: a corner, the middle of an edge, a round face, the centre
+    /// of a ball, a construction point, a point of a sketch. Where that has no direction of its
+    /// own, z is up, and down on the moving body, so that a body put on a point stays upright.
+    On(AlignOn),
+}
+
+impl JointOrigin {
+    pub fn texts(&self) -> &[String] {
+        match self {
+            JointOrigin::Point(p) => p,
+            JointOrigin::On(on) => on.texts(),
+            _ => &[],
+        }
+    }
+    pub fn texts_mut(&mut self) -> &mut [String] {
+        match self {
+            JointOrigin::Point(p) => p,
+            JointOrigin::On(on) => on.texts_mut(),
+            _ => &mut [],
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -2143,9 +2164,7 @@ impl FeatureKind {
                 v.extend(link.iter().flat_map(|l| [l.moves.as_str(), l.by.as_str()]));
                 v.extend(limits.angle.iter().chain(&limits.offset).chain(&limits.rest).map(|s| s.as_str()).filter(|s| !s.trim().is_empty()));
                 for o in [on_moving, target] {
-                    if let JointOrigin::Point(p) = o {
-                        v.extend(p.iter().map(|s| s.as_str()));
-                    }
+                    v.extend(o.texts().iter().map(|s| s.as_str()));
                 }
                 // the motion values are optional: empty means at rest
                 v.extend([angle.as_str(), offset.as_str(), slide[0].as_str(), slide[1].as_str(), tilt.as_str()].into_iter().filter(|e| !e.trim().is_empty()));
@@ -2626,6 +2645,7 @@ impl FeatureKind {
                         JointOrigin::Circle(e) => {
                             d.insert(e.body.0);
                         }
+                        JointOrigin::On(o) => on(o, &mut d),
                         JointOrigin::Point(_) => {}
                     }
                 }

@@ -623,9 +623,14 @@ impl Engine {
             .map_err(|e| format!("'{t}': {e}"))
     }
     /// A joint origin as a frame: origin, x, and z = x × y along the attachment's normal.
-    fn joint_frame(&mut self, o: &JointOrigin, st: &State, ev: &Evaluated, status: &mut FeatureStatus) -> FResult<Frame3> {
+    fn joint_frame(&mut self, o: &JointOrigin, moving: bool, st: &State, ev: &Evaluated, status: &mut FeatureStatus) -> FResult<Frame3> {
         match o {
             JointOrigin::Point(p) => Ok(Frame3 { origin: Self::point3(ev, p)?, x: DVec3::X, y: DVec3::Y }),
+            JointOrigin::On(on) => {
+                let (p, d) = self.align_on(on, ev, st, status)?;
+                let up = Frame3 { origin: p, x: DVec3::X, y: if moving { -DVec3::Y } else { DVec3::Y } };
+                Ok(d.map_or(up, |d| Frame3 { origin: p, ..face_frame(p, d) }))
+            }
             JointOrigin::Face(f) => {
                 let h = self.face(st, f, status)?;
                 let fi = self.kernel.face_info(h).map_err(ke)?;
@@ -917,18 +922,20 @@ impl Engine {
                         let d = d.normalize();
                         Ok((o + d * (fi.centroid - o).dot(d), Some(d)))
                     }
-                    _ => Err("Align needs flat or round faces, or straight or circular edges".into()),
+                    (SurfaceKind::Sphere, Some((o, ..))) => Ok((o, None)),
+                    (SurfaceKind::Torus, Some((o, d, _))) => Ok((o, Some(d.normalize()))),
+                    _ => Err("a free-form face has no centre or axis: pick a flat or round face, or a straight or circular edge".into()),
                 }
             }
             AlignOn::Edge { edge, at } => {
                 let h = self.edge(st, edge, status)?;
                 let i = self.kernel.edge_info(h).map_err(ke)?;
                 if i.circle.is_some() {
-                    let f = self.joint_frame(&JointOrigin::Circle(edge.clone()), st, &Evaluated::default(), status)?;
+                    let f = self.joint_frame(&JointOrigin::Circle(edge.clone()), false, st, &Evaluated::default(), status)?;
                     return Ok((f.origin, Some(f.z().normalize())));
                 }
                 if i.kind != construct_geom::CurveKind::Line {
-                    return Err("Align needs flat or round faces, or straight or circular edges".into());
+                    return Err("a free-form edge has no centre or direction: pick a flat or round face, or a straight or circular edge".into());
                 }
                 let p = match at {
                     EdgeSpot::Middle => (i.start + i.end) / 2.0,
@@ -4318,8 +4325,8 @@ impl Engine {
                         Self::len(ev, t)
                     }
                 };
-                let ft = self.joint_frame(target, st, ev, status)?;
-                let fm = if *as_built { ft } else { self.joint_frame(on_moving, st, ev, status)? };
+                let ft = self.joint_frame(target, false, st, ev, status)?;
+                let fm = if *as_built { ft } else { self.joint_frame(on_moving, true, st, ev, status)? };
                 let bound = |pair: &[String; 2], ang: bool| -> FResult<(f64, f64)> {
                     let lo = if pair[0].trim().is_empty() { f64::NEG_INFINITY } else { opt(&pair[0], ang)? };
                     let hi = if pair[1].trim().is_empty() { f64::INFINITY } else { opt(&pair[1], ang)? };
