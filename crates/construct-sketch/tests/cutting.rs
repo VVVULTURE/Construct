@@ -309,3 +309,125 @@ fn damaged_curves_are_refused() {
         assert!(!with(Geom::Nurbs { ctrl: ctrl.clone(), weights: w, knots: k, degree: d }));
     }
 }
+
+/// How far a place is from a line through points.
+fn off(p: P, line: &[P]) -> f64 {
+    line.windows(2)
+        .map(|w| {
+            let (d, e) = ([w[1][0] - w[0][0], w[1][1] - w[0][1]], [p[0] - w[0][0], p[1] - w[0][1]]);
+            let t = ((d[0] * e[0] + d[1] * e[1]) / (d[0] * d[0] + d[1] * d[1]).max(1e-300)).clamp(0.0, 1.0);
+            far(p, [w[0][0] + d[0] * t, w[0][1] + d[1] * t])
+        })
+        .fold(f64::INFINITY, f64::min)
+}
+
+/// The upper half of an ellipse 16 by 6 with its flat side below it.
+fn dome() -> (Sketch2d, Vec<Id>) {
+    let mut s = Sketch2d::default();
+    let (e, ..) = s.add_ellipse([0.0, 0.0], [8.0, 0.0], 3.0);
+    let (l, ..) = s.add_line_xy([-20.0, 0.0], [20.0, 0.0]);
+    s.trim(e, [0.1, -2.9]).unwrap();
+    s.trim(l, [-15.0, 0.0]).unwrap();
+    s.trim(l, [15.0, 0.0]).unwrap();
+    (s, vec![e, l])
+}
+
+#[test]
+fn offsets_of_splines_turn_corners() {
+    let (s, ids) = dome();
+    let was: Vec<P> = { let c = s.chain(&ids).unwrap(); c.iter().flat_map(|x| x.sample(2000)).chain([c[1].end()]).collect() };
+    let inside = construct_sketch::profile::point_in_polygon;
+    for d in [0.8, -0.8, 1.05, -2.0] {
+        let mut t = s.clone();
+        let new = t.offset_curves(&ids, d).unwrap_or_else(|e| panic!("{d}: {e}"));
+        t.validate().unwrap();
+        let chain = t.chain(&new).unwrap();
+        let line: Vec<P> = chain.iter().flat_map(|x| x.sample(2000)).chain([chain[chain.len() - 1].end()]).collect();
+        assert!(far(line[0], line[line.len() - 1]) < 1e-9, "closed again");
+        // one side of the outline, nowhere nearer to it than asked, mostly just that far
+        let at: Vec<f64> = line.iter().map(|p| off(*p, &was)).collect();
+        assert!(at.iter().all(|x| *x > d.abs() - 1e-4), "{d}: {:?}", at.iter().copied().fold(f64::INFINITY, f64::min));
+        let just = at.iter().filter(|x| **x < d.abs() + 1e-4).count();
+        assert!(just * 10 > at.len() * 8, "{just} of {}", at.len());
+        let inward = inside(line[3], &was);
+        assert!(line.iter().all(|p| inside(*p, &was) == inward));
+        // inwards it is all that lies that far inside, counted on a grid
+        if inward {
+            let step = 0.04;
+            let grid = (0..400).flat_map(|i| (0..80).map(move |j| [-8.0 + step * (i as f64 + 0.5), step * (j as f64 + 0.5)]));
+            let want = grid.filter(|p| inside(*p, &was) && off(*p, &was[..]) > d.abs()).count() as f64 * step * step;
+            let got = line.windows(2).map(|w| w[0][0] * w[1][1] - w[0][1] * w[1][0]).sum::<f64>().abs() / 2.0;
+            assert!((got - want).abs() < 0.02 * want, "{d}: {got} {want}");
+        }
+        // the two outlines bound the wall between them
+        let (r, issues) = t.regions();
+        assert!(issues.is_empty() && r.len() == 1 && r[0].holes.len() == 1, "{d} {issues:?}");
+    }
+    // a thin shape has no room for a larger one: 1.6 from both the flat side and the top
+    for d in [1.6, -1.6] {
+        let mut t = s.clone();
+        let r = t.offset_curves(&ids, d);
+        let line: Vec<P> = r.iter().flatten().filter_map(|c| t.chain(&[*c]).ok()).flat_map(|c| c[0].sample(50)).collect();
+        assert!(r.is_err() || line.iter().all(|p| !inside(*p, &was)), "{d}");
+    }
+}
+
+#[test]
+fn offsets_of_open_chains_with_splines() {
+    // a line, a spline that bends away from it at a corner, and an arc it runs into
+    let mut s = Sketch2d::default();
+    let (w, pts) = s.add_spline(&WAVE, false);
+    let start = pts[0];
+    let a = s.add_point(-10.0, -10.0);
+    let l = s.add_line(a, start);
+    for d in [0.7, -0.7] {
+        let mut t = s.clone();
+        let was: Vec<P> = t.chain(&[l, w]).unwrap().iter().flat_map(|x| x.sample(4000)).chain([WAVE[4]]).collect();
+        let new = t.offset_curves(&[l, w], d).unwrap();
+        // one way the corner is cut, the other way both run on to it
+        assert!(new.len() == 2 || new.len() == 3, "{new:?}");
+        let c = t.chain(&new).unwrap();
+        for p in c.iter().flat_map(|x| x.sample(300)) {
+            assert!(off(p, &was) > 0.7 - 1e-4, "{d} {p:?}");
+        }
+        assert!((far(c[0].start(), [-10.0, -10.0]) - 0.7).abs() < 1e-9 && (far(c[c.len() - 1].end(), WAVE[4]) - 0.7).abs() < 1e-9);
+    }
+    // a closed spline alone grows by a positive distance whichever way it was drawn
+    for turn in [false, true] {
+        let mut p = vec![[0.0, 0.0], [20.0, -4.0], [32.0, 10.0], [14.0, 22.0], [-5.0, 12.0]];
+        if turn {
+            p.reverse();
+        }
+        for d in [2.0, -2.0] {
+            let mut s = Sketch2d::default();
+            let (c, _) = s.add_spline(&p, true);
+            let old = s.regions().0[0].area;
+            let free = solve(&mut s, &lengths).dof;
+            let new = s.offset_curves(&[c], d).unwrap();
+            assert_eq!(new.len(), 2);
+            // it stays where it is put and leaves the sketch as free as it was; only the two
+            // places where its halves meet are for drawing on to
+            let points = s.points.len();
+            assert_eq!(solve(&mut s, &lengths).dof, free);
+            assert_eq!(points - s.inner_points().len(), p.len() + 2);
+            s.curves.retain(|x| x.id != c);
+            let now = s.regions().0;
+            assert!(now.len() == 1 && (now[0].area > old) == (d > 0.0), "{now:?}");
+        }
+    }
+    // a shape drawn either way round knows which way its offset goes
+    for way in [[0, 1, 2, 3], [3, 2, 1, 0]] {
+        let mut s = Sketch2d::default();
+        let at = [[0.0, 0.0], [10.0, 0.0], [10.0, 6.0], [0.0, 6.0]];
+        let p = way.map(|i| s.add_point(at[i][0], at[i][1]));
+        let q: Vec<Id> = (0..4).map(|i| s.add_line(p[i], p[(i + 1) % 4])).collect();
+        let d = if s.offset_goes_inward(&q) { 1.0 } else { -1.0 };
+        s.offset_curves(&q, d).unwrap();
+        s.curves.retain(|c| !q.contains(&c.id));
+        assert!((s.regions().0[0].area - 32.0).abs() < 1e-9);
+    }
+    // a square inside out is refused
+    let mut s = Sketch2d::default();
+    let q = s.add_rectangle([0.0, 0.0], [10.0, 6.0]);
+    assert!(s.clone().offset_curves(&q, 2.9).is_ok() && s.offset_curves(&q, 3.1).is_err());
+}

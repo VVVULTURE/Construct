@@ -271,6 +271,7 @@ pub fn snap(s: &Sketch2d, cursor: [f64; 2], px_per_mm: f64, reference: Option<[f
 
 /// [`snap`], also snapping to model corners and edges lying in the sketch plane.
 pub fn snap_with(s: &Sketch2d, model: &ModelSnaps, cursor: [f64; 2], px_per_mm: f64, reference: Option<[f64; 2]>, o: &SnapOpts) -> Snap {
+    let inner = s.inner_points();
     let tol = o.tol_px / px_per_mm.max(1e-12);
     let free = Snap { p: cursor, kind: SnapKind::Free, guides: vec![] };
     if o.objects {
@@ -289,7 +290,7 @@ pub fn snap_with(s: &Sketch2d, model: &ModelSnaps, cursor: [f64; 2], px_per_mm: 
                 _ => None,
             })
             .collect();
-        for p in &s.points {
+        for p in s.points.iter().filter(|p| !inner.contains(&p.id)) {
             let kind = if centres.contains(&p.id) { SnapKind::Center(p.id) } else { SnapKind::Point(p.id) };
             offer(dist([p.x, p.y], cursor), [p.x, p.y], kind, &mut best);
         }
@@ -403,7 +404,7 @@ pub fn snap_with(s: &Sketch2d, model: &ModelSnaps, cursor: [f64; 2], px_per_mm: 
         let mut bx: Option<(f64, [f64; 2])> = None;
         let mut by: Option<(f64, [f64; 2])> = None;
         let corners = model.edges.iter().flat_map(|e| [e.first().copied(), e.last().copied()]).flatten();
-        let anchors = s.points.iter().map(|p| [p.x, p.y]).chain(std::iter::once([0.0, 0.0])).chain(corners);
+        let anchors = s.points.iter().filter(|p| !inner.contains(&p.id)).map(|p| [p.x, p.y]).chain(std::iter::once([0.0, 0.0])).chain(corners);
         for q in anchors {
             let dx = (q[0] - cursor[0]).abs();
             let dy = (q[1] - cursor[1]).abs();

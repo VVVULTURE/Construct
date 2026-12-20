@@ -6472,3 +6472,26 @@ fn one_flange_feature_takes_several_edges() {
         assert!((m.bbox_max - m.bbox_min).distance(glam::DVec3::new(40.0 + more, 60.0 + more, 2.0)) < 1e-6, "{:?}", m.bbox_max - m.bbox_min);
     }
 }
+
+/// A wall of even thickness round an ellipse, made by offsetting it in the sketch.
+#[test]
+fn an_offset_ellipse_makes_a_solid() {
+    let mut sk = Sketch2d::default();
+    let (e, ..) = sk.add_ellipse([0.0, 0.0], [8.0, 0.0], 3.0);
+    let ring = sk.offset_curves(&[e], 1.5).unwrap();
+    assert_eq!(ring.len(), 2);
+    let want = sk.regions().0.iter().map(|r| r.area).fold(f64::INFINITY, f64::min);
+    let (mut doc, mut h) = (Document::new("wall"), History::new());
+    let s = sketch_on(&mut doc, &mut h, PlaneRef::Origin(OriginPlane::XY), sk.clone());
+    let wall = sk.regions().0.iter().find(|r| !r.holes.is_empty()).unwrap().key.clone();
+    let x = add(&mut doc, &mut h, FeatureKind::Extrude { sketch: s, profiles: vec![wall], extent: Extent::Distance("10".into()), op: BodyOp::NewBody, targets: vec![], taper: String::new(), faces: vec![], wall: None });
+    let sc = engine().recompute(&doc);
+    assert_eq!(sc.errors(), 0, "{:?}", sc.status);
+    let m = solid(&sc, BodyId(x, 0));
+    // the outline of the ellipse, and Steiner's rule for what lies within 1.5 outside it
+    let n = construct_sketch::spline::ellipse([0.0, 0.0], [8.0, 0.0], 3.0).sample(2000);
+    let round: f64 = n.windows(2).map(|w| (w[0][0] - w[1][0]).hypot(w[0][1] - w[1][1])).sum();
+    let wall = round * 1.5 + PI * 2.25;
+    assert!((m.volume - 10.0 * wall).abs() < 0.02, "{} {} {want}", m.volume, 10.0 * wall);
+    assert!((m.bbox_max.x - 9.5).abs() < 1e-5 && (m.bbox_max.y - 4.5).abs() < 1e-5, "{:?}", m.bbox_max);
+}

@@ -2042,6 +2042,7 @@ impl App {
             se.solve(&s.params);
             se.model = model_snaps(s, &frame);
         }
+        se.take_as_settled();
         self.cam.look_along(frame.z());
         self.cam.ortho = true;
         self.sketch = Some(se);
@@ -6932,11 +6933,13 @@ impl App {
             ui.label("Value");
             ui.add(egui::TextEdit::singleline(&mut se.tool_value).desired_width(70.0))
                 .on_hover_text("fillet radius, chamfer and offset distance (an expression)");
-            if ui.button("Offset").on_hover_text("offset the selected chain inward/left").clicked() {
-                se.offset_selection(&ev, false);
-            }
-            if ui.button("Offset (other side)").clicked() {
-                se.offset_selection(&ev, true);
+            let way = "by the value, for curves that join end to end. Closed shapes go outward with Offset and inward with Offset (other side)";
+            let o = ui.button("Offset").on_hover_text(way);
+            let other = ui.button("Offset (other side)").on_hover_text(way);
+            self.handle_rects.insert("sketch-offset".into(), o.rect);
+            self.handle_rects.insert("sketch-offset-other".into(), other.rect);
+            if o.clicked() || other.clicked() {
+                se.offset_selection(&ev, other.clicked());
             }
             if ui.button("Mirror").on_hover_text("select curves, then the mirror line last").clicked() {
                 se.mirror_selection(&ev);
@@ -9611,7 +9614,11 @@ impl App {
                     self.prefs = true;
                 }
                 ui.separator();
-                let u = self.hist.can_undo().map(|s| s.to_string());
+                let edit = |can: bool| can.then(|| "sketch edit".to_string());
+                let u = match &self.sketch {
+                    Some(se) => edit(se.can_undo()),
+                    None => self.hist.can_undo().map(|s| s.to_string()),
+                };
                 if ui
                     .add_enabled(
                         u.is_some(),
@@ -9622,7 +9629,10 @@ impl App {
                     self.undo();
                     ui.close();
                 }
-                let r = self.hist.can_redo().map(|s| s.to_string());
+                let r = match &self.sketch {
+                    Some(se) => edit(se.can_redo()),
+                    None => self.hist.can_redo().map(|s| s.to_string()),
+                };
                 if ui
                     .add_enabled(
                         r.is_some(),
@@ -9676,8 +9686,22 @@ impl App {
         });
     }
 
+    /// Undoes or redoes an edit inside the open sketch.
+    fn sketch_step(&mut self, forward: bool) {
+        let ev = self.scene.as_ref().map(|s| s.params.clone()).unwrap_or_default();
+        let Some(se) = &mut self.sketch else { return };
+        let done = se.step(forward, &ev);
+        self.info(match (done, forward) {
+            (true, false) => "Undid the last sketch edit",
+            (true, true) => "Redid the sketch edit",
+            (false, false) => "Nothing to undo in this sketch; finish or cancel it to undo features",
+            (false, true) => "Nothing to redo in this sketch",
+        });
+    }
+
     fn undo(&mut self) {
         if self.sketch.is_some() {
+            self.sketch_step(false);
             return;
         }
         self.dialog = None;
@@ -9688,6 +9712,7 @@ impl App {
     }
     fn redo(&mut self) {
         if self.sketch.is_some() {
+            self.sketch_step(true);
             return;
         }
         self.dialog = None;
@@ -10448,6 +10473,7 @@ impl eframe::App for App {
         }
         self.shortcuts(&ctx);
         if let Some(se) = &mut self.sketch {
+            se.settle();
             let gs = se.opts.grid_step;
             se.opts = snap_opts(&self.ui_cfg);
             se.opts.grid_step = gs;

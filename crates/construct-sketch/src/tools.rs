@@ -61,6 +61,18 @@ enum Prim {
     Arc(P, f64, f64, f64),
 }
 
+/// Whether a line or arc, offset to run between these two places, would run backwards.
+fn turned_back(s: &Seg, from: P, to: P) -> bool {
+    match s {
+        Seg::Line { a, b, .. } => dot(sub(to, from), sub(*b, *a)) <= 0.0,
+        Seg::Arc { c, a0, a1, .. } => {
+            let now = if a1 > a0 { ccw_from(ang(*c, from), ang(*c, to)) } else { ccw_from(ang(*c, to), ang(*c, from)) };
+            now > (a1 - a0).abs() + PI
+        }
+        _ => false,
+    }
+}
+
 impl Prim {
     /// Parameter of a point on (or near) the curve: 0..1 along a line, CCW angle from the
     /// start for arcs and circles (from +x for circles).
@@ -692,10 +704,12 @@ impl Sketch2d {
         Ok(out)
     }
 
-    /// Offsets a chain of connected lines and arcs (or one circle) by `d`; positive is to the
+    /// Offsets a chain of connected curves, or one closed curve, by `d`; positive is to the
     /// left of the chain's direction as `Sketch2d::chain` orders it, so for a counter-clockwise
-    /// closed loop positive offsets go inward. Corners are joined by extending or trimming the
-    /// offset curves to meet. Returns the new curve ids in chain order.
+    /// closed loop positive offsets go inward. A circle, an ellipse or a closed spline alone
+    /// grows by a positive one. Corners are joined by extending or trimming the offset curves
+    /// to meet; splines go on straight from their ends. Splines, ellipses and conics are
+    /// followed to within [`offset::TOL`] and stay where they are put. Returns the new curve ids in chain order.
     pub fn offset_curves(&mut self, curves: &[Id], d: f64) -> Result<Vec<Id>, String> {
         if d == 0.0 {
             return Err("the offset distance is zero".into());
@@ -707,6 +721,9 @@ impl Sketch2d {
                 return Err("the offset collapses the circle".into());
             }
             return Ok(vec![self.add_circle(*c, nr).0]);
+        }
+        if chain.iter().any(|s| matches!(s, Seg::Spline { .. })) {
+            return self.offset_mixed(&chain, d);
         }
         let closed = len(sub(chain[0].start(), chain[chain.len() - 1].end())) < 1e-7;
         // offset supports
@@ -727,7 +744,7 @@ impl Sketch2d {
                     (Prim::Circle(c, nr), a1 > a0, nr)
                 }
                 Seg::Circle { .. } => return Err("a circle can only be offset on its own".into()),
-                Seg::Spline { .. } => return Err("offsetting splines and ellipses is not supported yet".into()),
+                Seg::Spline { .. } => unreachable!("offset_mixed takes these"),
             });
         }
         let n = chain.len();
@@ -767,6 +784,11 @@ impl Sketch2d {
         if closed {
             joints[n] = joints[0];
         }
+        for (k, s) in chain.iter().enumerate() {
+            if turned_back(s, joints[k], joints[k + 1]) {
+                return Err("the offset is larger than one of the sides can take; take a smaller distance".into());
+            }
+        }
         let mut pids: Vec<Id> = joints[..n].iter().map(|q| self.add_point(q[0], q[1])).collect();
         pids.push(if closed { pids[0] } else { let q = joints[n]; self.add_point(q[0], q[1]) });
         let mut out = Vec::new();
@@ -780,6 +802,175 @@ impl Sketch2d {
                 }
                 _ => unreachable!(),
             });
+        }
+        Ok(out)
+    }
+
+    /// Adds an offset spline. Its points only mean anything together, so they are held.
+    fn put_followed(&mut self, n: &Nurbs2, a: Id, b: Id) -> Id {
+        let g = self.as_geom(n, a, b, false);
+        for p in curve_points(&g) {
+            if let Some(p) = self.point_mut(p) {
+                p.fixed = true;
+            }
+        }
+        self.push_curve(g, false)
+    }
+
+    /// Whether these curves close into one shape whose positive offset goes inward: several run
+    /// counter-clockwise, where one closed curve alone grows by a positive offset.
+    pub fn offset_goes_inward(&self, curves: &[Id]) -> bool {
+        let Ok(chain) = self.chain(curves) else { return false };
+        if chain.len() < 2 || len(sub(chain[0].start(), chain[chain.len() - 1].end())) > 1e-6 {
+            return false;
+        }
+        let p: Vec<P> = chain.iter().flat_map(|s| s.sample(48)).collect();
+        (0..p.len()).map(|i| cross(p[i], p[(i + 1) % p.len()])).sum::<f64>() > 0.0
+    }
+
+    /// The offset of a chain with splines, ellipses or conics in it.
+    fn offset_mixed(&mut self, chain: &[Seg], d: f64) -> Result<Vec<Id>, String> {
+        let n = chain.len();
+        if let [Seg::Spline { n: one, .. }] = chain
+            && one.is_closed()
+        {
+            let o = offset::offset(one, if offset::turns_left(one) { -d } else { d })?;
+            if offset::crosses_itself(&o.sample(16)) {
+                return Err("the offset runs into itself; take a smaller distance".into());
+            }
+            // two halves, as no single free curve closes on itself
+            let mid = o.knots.iter().copied().min_by(|a, b| (a - 0.5).abs().total_cmp(&(b - 0.5).abs())).filter(|k| *k > 0.1 && *k < 0.9).unwrap_or(0.5);
+            let (a, b) = (self.point_on(&o, 0.0), self.point_on(&o, mid));
+            let halves = [(o.piece(0.0, mid), a, b), (o.piece(mid, 1.0), b, a)];
+            return Ok(halves.map(|(h, x, y)| self.put_followed(&h, x, y)).to_vec());
+        }
+        let closed = len(sub(chain[0].start(), chain[n - 1].end())) < 1e-6;
+        // each on its own: the offset, and for lines and arcs what it lies on
+        struct Part {
+            at: Nurbs2,
+            on: Option<Prim>,
+            from: f64,
+            to: f64,
+            start: P,
+            end: P,
+        }
+        let mut parts = Vec::new();
+        for s in chain {
+            let (at, on) = match s {
+                Seg::Line { a, b, .. } => {
+                    let u = unit(sub(*b, *a));
+                    let (a, b) = (add(*a, mul([-u[1], u[0]], d)), add(*b, mul([-u[1], u[0]], d)));
+                    (meet::straight(a, b), Some(Prim::Line(a, b)))
+                }
+                Seg::Arc { c, r, a0, a1, .. } => {
+                    let nr = if a1 > a0 { r - d } else { r + d };
+                    if nr <= 1e-9 {
+                        return Err("the offset collapses an arc".into());
+                    }
+                    let way = |a: f64| [c[0] + nr * a.cos(), c[1] + nr * a.sin()];
+                    // from its start all the way round, then cut at its end
+                    let from = way(*a0);
+                    let whole = spline::ellipse(*c, sub(from, *c), nr);
+                    let whole = if a1 > a0 { whole } else { whole.mapped(|p| { let (u, v) = (unit(sub(from, *c)), sub(p, *c)); let along = dot(u, v); add(*c, sub(mul(u, 2.0 * along), v)) }) };
+                    let to = meet::nearest(&whole, way(*a1)).0;
+                    (whole.piece(whole.domain().0, to), Some(Prim::Circle(*c, nr)))
+                }
+                Seg::Spline { n, .. } => (offset::offset(n, d)?, None),
+                Seg::Circle { .. } => return Err("a circle can only be offset on its own".into()),
+            };
+            let (from, to) = at.domain();
+            let (start, end) = (at.eval(from), at.eval(to));
+            parts.push(Part { at, on, from, to, start, end });
+        }
+        // what a part goes on along past its end or before its start
+        let further = |p: &Part, end: bool| match p.on {
+            Some(x) => x,
+            None => {
+                let (q, t) = p.at.eval_d(if end { p.at.domain().1 } else { p.at.domain().0 });
+                Prim::Line(q, add(q, unit(t)))
+            }
+        };
+        let small = || String::from("the offset curves do not meet at a corner; take a smaller distance");
+        for k in if closed { 0 } else { 1 }..n {
+            let (i, j) = ((k + n - 1) % n, k);
+            let (e, s) = (parts[i].at.eval(parts[i].at.domain().1), parts[j].at.eval(parts[j].at.domain().0));
+            let was = chain[j].start();
+            let near = |p: &P, q: &P| len(sub(*p, was)).total_cmp(&len(sub(*q, was)));
+            let p = if len(sub(e, s)) < 1e-7 {
+                e
+            } else if let Some((u, v, p)) = meet::crossings(&parts[i].at, &parts[j].at).into_iter().map(|(u, v)| (u, v, parts[i].at.eval(u))).min_by(|a, b| near(&a.2, &b.2)) {
+                (parts[i].to, parts[j].from) = (u, v);
+                p
+            } else {
+                // outside a corner: both go on until they meet
+                let ways = (parts[i].at.eval_d(parts[i].at.domain().1).1, parts[j].at.eval_d(parts[j].at.domain().0).1);
+                let ahead = |p: &P| {
+                    let free = |x: &Part, way: P, from: P, sign: f64| matches!(x.on, Some(Prim::Circle(..))) || dot(sub(*p, from), way) * sign > -1e-7;
+                    free(&parts[i], ways.0, e, 1.0) && free(&parts[j], ways.1, s, -1.0)
+                };
+                support_hits(&further(&parts[i], true), &further(&parts[j], false)).into_iter().filter(ahead).min_by(near).ok_or_else(small)?
+            };
+            parts[i].end = p;
+            parts[j].start = p;
+        }
+        // the run of points it goes through, to see that it does not cross itself
+        let mut trail: Vec<P> = vec![parts[0].start];
+        for (x, s) in parts.iter().zip(chain) {
+            if x.on.is_some() {
+                if turned_back(s, x.start, x.end) {
+                    return Err("the offset is larger than one of the sides can take; take a smaller distance".into());
+                }
+                if let (Some(Prim::Circle(c, r)), Seg::Arc { a0, a1, .. }) = (x.on, s) {
+                    let (a, b) = (ang(c, x.start), ang(c, x.end));
+                    let turn = if a1 > a0 { ccw_from(a, b) } else { -ccw_from(b, a) };
+                    trail.extend((1..32).map(|i| { let a = a + turn * i as f64 / 32.0; [c[0] + r * a.cos(), c[1] + r * a.sin()] }));
+                }
+            } else {
+                if x.to <= x.from {
+                    return Err("the offset is larger than one of the curves can take; take a smaller distance".into());
+                }
+                trail.extend(x.at.piece(x.from, x.to).sample(16));
+            }
+            trail.push(x.end);
+        }
+        trail.dedup_by(|a, b| len(sub(*a, *b)) < 1e-7);
+        if closed && trail.len() > 2 {
+            let first = trail[0];
+            *trail.last_mut().unwrap() = first;
+        }
+        let before: Vec<P> = chain.iter().flat_map(|s| s.sample(64)).chain([chain[n - 1].end()]).collect();
+        if offset::crosses_itself(&trail) && !offset::crosses_itself(&before) {
+            return Err("the offset runs into itself; take a smaller distance".into());
+        }
+        let mut ids: Vec<Id> = parts.iter().map(|x| self.add_point(x.start[0], x.start[1])).collect();
+        ids.push(if closed { ids[0] } else { self.add_point(parts[n - 1].end[0], parts[n - 1].end[1]) });
+        let mut out = Vec::new();
+        for (k, (x, s)) in parts.iter().zip(chain).enumerate() {
+            let (pa, pb) = (ids[k], ids[k + 1]);
+            match (x.on, s) {
+                (Some(Prim::Line(..)), _) => out.push(self.add_line(pa, pb)),
+                (Some(Prim::Circle(c, _)), Seg::Arc { a0, a1, .. }) => {
+                    let pc = self.add_point(c[0], c[1]);
+                    out.push(if a1 > a0 { self.arc_by_points(pc, pa, pb) } else { self.arc_by_points(pc, pb, pa) });
+                }
+                _ => {
+                    let (mut a, mut b) = (pa, pb);
+                    let (p, q) = (x.at.eval(x.from), x.at.eval(x.to));
+                    // straight on to a corner outside it
+                    if len(sub(p, x.start)) > 1e-7 {
+                        a = self.add_point(p[0], p[1]);
+                        out.push(self.add_line(pa, a));
+                    }
+                    let on = len(sub(q, x.end)) > 1e-7;
+                    if on {
+                        b = self.add_point(q[0], q[1]);
+                    }
+                    out.push(self.put_followed(&x.at.piece(x.from, x.to), a, b));
+                    if on {
+                        out.push(self.add_line(b, pb));
+                    }
+                }
+            }
         }
         Ok(out)
     }
@@ -1096,8 +1287,9 @@ impl Sketch2d {
         let mut cands: Vec<Kind> = Vec::new();
         // coincident: curve end/centre points close together
         let mut owned: Vec<(Id, Id)> = Vec::new(); // (point, curve)
+        let inner = self.inner_points();
         for c in &self.curves {
-            for p in curve_points(&c.geom) {
+            for p in curve_points(&c.geom).into_iter().filter(|p| !inner.contains(p)) {
                 owned.push((p, c.id));
             }
         }

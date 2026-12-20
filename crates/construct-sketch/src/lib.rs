@@ -11,6 +11,7 @@ pub mod tools;
 pub mod import;
 pub mod snap;
 pub mod meet;
+pub mod offset;
 pub mod spline;
 
 use serde::{Deserialize, Serialize};
@@ -416,6 +417,31 @@ impl Sketch2d {
     /// current point positions.
     pub fn nurbs(&self, id: Id) -> Option<spline::Nurbs2> {
         self.curve(id)?.geom.nurbs_with(&|i| self.pos(i), None)
+    }
+
+    /// The points between the ends of cut and offset splines that nothing else holds on to:
+    /// they shape the curve from beside it and say nothing to somebody drawing.
+    pub fn inner_points(&self) -> std::collections::BTreeSet<Id> {
+        let mut inner = std::collections::BTreeSet::new();
+        for c in &self.curves {
+            if let Geom::Nurbs { ctrl, .. } = &c.geom {
+                inner.extend(&ctrl[1..ctrl.len() - 1]);
+            }
+        }
+        if inner.is_empty() {
+            return inner;
+        }
+        for c in &self.curves {
+            match &c.geom {
+                Geom::Nurbs { ctrl, .. } => {
+                    inner.remove(&ctrl[0]);
+                    inner.remove(&ctrl[ctrl.len() - 1]);
+                }
+                g => curve_points(g).iter().for_each(|p| { inner.remove(p); }),
+            }
+        }
+        self.constraints.iter().flat_map(|c| c.kind.refs()).for_each(|p| { inner.remove(&p); });
+        inner
     }
 
     /// Adds a counter-clockwise arc from angle `a0` to `a1` (radians).

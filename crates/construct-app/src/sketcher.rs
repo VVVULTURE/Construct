@@ -99,7 +99,17 @@ pub struct SketchEdit {
     /// Snaps of the clicks of the shape being drawn, and the points before it began.
     pending: Vec<Snap>,
     op_before: Option<BTreeSet<Id>>,
+    /// The sketch after the last finished edit with the line chain then going on, and those
+    /// before and after it.
+    settled: Step,
+    back: Vec<Step>,
+    ahead: Vec<Step>,
 }
+
+type Step = (Sketch2d, Option<Id>);
+
+/// How many edits can be undone.
+const STEPS: usize = 200;
 
 pub const SNAP_PX: f64 = 9.0;
 
@@ -121,6 +131,9 @@ impl SketchEdit {
         SketchEdit {
             fid,
             original: sketch.clone(),
+            settled: (sketch.clone(), None),
+            back: vec![],
+            ahead: vec![],
             sketch,
             frame,
             frame_exact: exact,
@@ -145,6 +158,66 @@ impl SketchEdit {
             pending: vec![],
             op_before: None,
         }
+    }
+
+    /// Notes a finished edit, so that it can be undone. Called every frame: a shape half drawn
+    /// and a point being dragged are not finished.
+    pub fn settle(&mut self) {
+        if self.drag.is_some() || !self.clicks.is_empty() {
+            return;
+        }
+        if self.sketch == self.settled.0 {
+            self.settled.1 = self.chain;
+            return;
+        }
+        let was = std::mem::replace(&mut self.settled, (self.sketch.clone(), self.chain));
+        self.back.push(was);
+        if self.back.len() > STEPS {
+            self.back.remove(0);
+        }
+        self.ahead.clear();
+    }
+
+    /// Takes the sketch as it is for the last finished edit: after opening it or after a
+    /// parameter changed it, which are not edits.
+    pub fn take_as_settled(&mut self) {
+        self.settled = (self.sketch.clone(), self.chain);
+    }
+
+    pub fn can_undo(&self) -> bool {
+        !self.back.is_empty() || !self.clicks.is_empty()
+    }
+
+    pub fn can_redo(&self) -> bool {
+        !self.ahead.is_empty()
+    }
+
+    /// Takes back the last edit, or the shape half drawn; `forward` takes the edit up again.
+    pub fn step(&mut self, forward: bool, ev: &Evaluated) -> bool {
+        if self.drag.is_some() {
+            return false;
+        }
+        if !forward && !self.clicks.is_empty() {
+            self.clicks.clear();
+            self.snap_ids.clear();
+            self.pending.clear();
+            self.op_before = None;
+            // a point made for it, such as the origin
+            self.sketch = self.settled.0.clone();
+            return true;
+        }
+        self.settle();
+        let Some(to) = (if forward { self.ahead.pop() } else { self.back.pop() }) else { return false };
+        (self.sketch, self.chain) = to.clone();
+        let was = std::mem::replace(&mut self.settled, to);
+        if forward { self.back.push(was) } else { self.ahead.push(was) }
+        self.sel.clear();
+        self.dim_edit = None;
+        self.message = None;
+        // for the degrees of freedom; nothing moves unless a parameter has changed since
+        self.solve(ev);
+        self.take_as_settled();
+        true
     }
 
     fn tool_len(&self, ev: &Evaluated) -> Result<f64, String> {
@@ -177,7 +250,8 @@ impl SketchEdit {
         n
     }
 
-    /// Offsets the selected curves (a connected chain, or one circle).
+    /// Offsets the selected curves, a connected chain or one closed curve: closed shapes
+    /// outward, or inward with `flip`; open chains to one side or the other.
     pub fn offset_selection(&mut self, ev: &Evaluated, flip: bool) -> bool {
         let curves: Vec<Id> = self.sel.iter().copied().filter(|i| self.sketch.curve(*i).is_some()).collect();
         if curves.is_empty() {
@@ -185,7 +259,7 @@ impl SketchEdit {
             return false;
         }
         let d = match self.tool_len(ev) {
-            Ok(d) => if flip { -d } else { d },
+            Ok(d) => if flip != self.sketch.offset_goes_inward(&curves) { -d } else { d },
             Err(e) => {
                 self.message = Some(e);
                 return false;
@@ -284,9 +358,22 @@ impl SketchEdit {
         Some(construct_sketch::snap::snap_with(&self.sketch, &self.model, p, self.px_per_mm(cam, size, p), self.reference(), &o))
     }
 
+    /// Points inside cut and offset splines, unless the curve or the point is selected.
+    fn hidden_points(&self) -> BTreeSet<Id> {
+        let mut h = self.sketch.inner_points();
+        if !h.is_empty() {
+            for c in self.sketch.curves.iter().filter(|c| self.sel.contains(&c.id)) {
+                curve_points(&c.geom).iter().for_each(|p| { h.remove(p); });
+            }
+            self.sel.iter().for_each(|p| { h.remove(p); });
+        }
+        h
+    }
+
     fn nearest_point(&self, cam: &Camera, size: DVec2, px: DVec2) -> Option<Id> {
         let mut best: Option<(f64, Id)> = None;
-        for p in &self.sketch.points {
+        let hidden = self.hidden_points();
+        for p in self.sketch.points.iter().filter(|p| !hidden.contains(&p.id)) {
             let w = self.frame.to_world(DVec2::new(p.x, p.y));
             if let Some(s) = cam.project(w, size) {
                 let d = (s - px).length();
@@ -1396,7 +1483,8 @@ impl SketchEdit {
                 painter.line(pts, Stroke::new(2.0, col));
             }
         }
-        for p in &s.points {
+        let hidden = self.hidden_points();
+        for p in s.points.iter().filter(|p| !hidden.contains(&p.id)) {
             if let Some(q) = self.to_screen(cam, size, origin, [p.x, p.y]) {
                 let col = if self.sel.contains(&p.id) {
                     Color32::from_rgb(255, 170, 40)
@@ -1688,6 +1776,64 @@ mod tests {
 
     fn px(c: &Camera, size: DVec2, x: f64, y: f64) -> DVec2 {
         c.project(DVec3::new(x, y, 0.0), size).unwrap()
+    }
+
+    #[test]
+    fn edits_undo_one_at_a_time_and_redo() {
+        let (cam, size) = top_cam();
+        let ev = Evaluated::default();
+        let mut se = SketchEdit::new(FeatureId(1), Sketch2d::default(), Frame3::WORLD, true, true);
+        se.opts = SnapOpts { grid: false, align: false, ..Default::default() };
+        se.tool = Tool::Line;
+        assert!(!se.can_undo() && !se.step(false, &ev));
+        let mut seen = vec![se.sketch.clone()];
+        for (x, y) in [(5.0, 5.0), (20.0, 9.0), (10.0, 15.0)] {
+            se.click(&cam, size, px(&cam, size, x, y), false, &ev);
+            // every frame, changed or not
+            se.settle();
+            se.settle();
+            seen.push(se.sketch.clone());
+        }
+        // back to nothing and forward again, the same places each time
+        for n in (0..3).rev() {
+            assert!(se.step(false, &ev));
+            se.settle();
+            assert_eq!(se.sketch, seen[n]);
+        }
+        assert!(!se.can_undo() && !se.changed());
+        for s in &seen[1..] {
+            assert!(se.step(true, &ev));
+            assert_eq!(&se.sketch, s);
+        }
+        assert!(!se.can_redo());
+        // the chain goes on from where it was: a further click draws one more line
+        assert!(se.step(false, &ev));
+        se.click(&cam, size, px(&cam, size, 30.0, 20.0), false, &ev);
+        se.settle();
+        assert_eq!(se.sketch.curves.len(), 2);
+        assert!(!se.can_redo(), "a new edit leaves nothing to redo");
+        // a half-drawn circle goes first, then the edit before it
+        let drawn = se.sketch.clone();
+        se.escape();
+        se.tool = Tool::Circle3;
+        se.click(&cam, size, px(&cam, size, 0.0, 0.0), false, &ev);
+        se.settle();
+        assert!(se.step(false, &ev) && se.clicks.is_empty());
+        assert_eq!(se.sketch, drawn);
+        assert!(se.step(false, &ev));
+        assert_eq!(se.sketch.curves.len(), 1);
+        // a drag is one step however many places it goes through
+        se.tool = Tool::Select;
+        let held = se.sketch.clone();
+        se.begin_drag(&cam, size, px(&cam, size, 5.0, 5.0));
+        for x in 1..6 {
+            se.drag_to(&cam, size, px(&cam, size, 5.0 - x as f64, 5.0), &ev);
+            se.settle();
+        }
+        se.drag = None;
+        se.settle();
+        assert!(se.sketch != held && se.step(false, &ev));
+        assert_eq!(se.sketch, held);
     }
 
     #[test]

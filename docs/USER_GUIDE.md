@@ -65,8 +65,9 @@ Outside a sketch:
 - **Left-drag on empty space** selects: drag towards the right for a window selection (only what is
   fully inside), towards the left for a crossing selection (anything touched).
 - The **SELECT** menu says what a click or a drag takes: one kind only (Body, Face, Edge or
-  Component), or whatever its filters allow, corners among them. Two selected corners show the
-  distance between them. **By Boundary** takes the bodies inside or outside a box, cylinder or sphere
+  Component), or whatever its filters allow, corners and the closed profiles and points of sketches
+  among them (sketch curves can be switched on there). What is selected first is what the next tool
+  works on. Two selected corners show the distance between them. **By Boundary** takes the bodies inside or outside a box, cylinder or sphere
   that you put round a body and size with arrows or numbers.
 - **Right-click the model** opens a menu that begins with your last command.
 - Holding **Alt** while sketching places points freely rather than snapping.
@@ -105,7 +106,7 @@ Each workspace has a toolbar, with the rest of its commands in the drop-downs un
 them:
 
 **From a sketch:** Extrude, Revolve (about an axis), Sweep (along a path), Loft (through several
-profiles), Rib (a wall from an open chain of lines), Web (each separate open line becomes a wall).
+profiles; click them one after another), Rib (a wall from an open chain of lines), Web (each separate open line becomes a wall).
 
 **Added to a body:** Boss (posts with holes and ribs), Hole, Thread (modelled metric thread), Coil
 (helical sweep), Pipe (tube along a path), Text (emboss or engrave), Snap Fit and Lip and Groove for
@@ -125,7 +126,8 @@ becomes a mesh).
 faces and makes a closed skin a solid. It lists what it mended and what is left.
 
 **Reference geometry:** Offset Plane, Plane at Angle, Plane 3 Points, Midplane, Tangent Plane, Plane
-Along Path, Axis, Axis Through Cylinder, Axis Normal to Face.
+Along Path, Axis, Axis Through Cylinder, Axis Normal to Face, and points: on a corner, at the middle of
+an edge or ball, or where lines and planes meet. Joints and Align take all of these.
 
 **Assembly and measurement:** New Component, Place Again, Joint, As-Built Joint, Constrain, Measure,
 Zebra Analysis (reflection stripes that kink where faces are not tangent).
@@ -173,4 +175,5 @@ The line at the bottom says how long the last update took and, in red, how many 
 the red items in the timeline to read why. A feature that fails leaves the model as it was before it, and
 the ones after it go on if they can.
 
-While you are in a sketch, `Ctrl+Z` does nothing: finish it with `Esc` first, then undo.
+While you are in a sketch, `Ctrl+Z` and `Ctrl+Y` go through the edits made in that sketch since you
+opened it. Once it is finished, the whole visit is one step.
