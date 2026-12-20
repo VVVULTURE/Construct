@@ -148,6 +148,10 @@ pub enum Command {
         body: BodyId,
         properties: Vec<Property>,
     },
+    /// Replaces the parts of the parts list that are not modelled.
+    SetExtraParts {
+        parts: Vec<crate::ExtraPart>,
+    },
     SetUnits {
         units: LengthUnit,
     },
@@ -454,6 +458,10 @@ impl Command {
                     }
                 }
             }
+            Command::SetExtraParts { parts } => {
+                crate::check_extra_parts(parts).map_err(CommandError::Invalid)?;
+                doc.extra_parts = parts.iter().cloned().map(crate::ExtraPart::tidy).collect();
+            }
             Command::SetBodyMaterial { body, material } => {
                 if material.is_empty() {
                     for b in doc.alike(*body) {
@@ -673,6 +681,7 @@ impl Command {
             Command::SetFaceLook { .. } => "Appearance".into(),
             Command::SetBodyLook { .. } => "Appearance".into(),
             Command::SetBodyProperties { .. } => "Properties".into(),
+            Command::SetExtraParts { .. } => "Parts list".into(),
             Command::SetStudies { .. } => "Stress study".into(),
             Command::SetThermalStudies { .. } => "Thermal study".into(),
             Command::SetDrawings { .. } => "Drawing".into(),

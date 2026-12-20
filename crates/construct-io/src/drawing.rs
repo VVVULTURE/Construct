@@ -118,8 +118,9 @@ pub(crate) fn parts(scene: &Scene, doc: &Document, offsets: &BTreeMap<BodyId, DV
     let rows = bom(scene, doc);
     (
         rows.iter().map(|r| PartRow { item: r.item, name: r.name.clone(), material: r.material.clone(), qty: r.qty, mass_g: r.mass_g, properties: r.properties.clone() }).collect(),
-        rows.iter().map(|r| Balloon { item: r.item, at: r.centroid + r.bodies.first().and_then(|b| offsets.get(b)).copied().unwrap_or_default(), offset: None }).collect(),
-        rows.into_iter().map(|r| r.bodies).collect(),
+        // a part that is not modelled has nothing to point at
+        rows.iter().filter(|r| !r.bodies.is_empty()).map(|r| Balloon { item: r.item, at: r.centroid + r.bodies.first().and_then(|b| offsets.get(b)).copied().unwrap_or_default(), offset: None }).collect(),
+        rows.into_iter().map(|r| r.bodies).filter(|b| !b.is_empty()).collect(),
     )
 }
 

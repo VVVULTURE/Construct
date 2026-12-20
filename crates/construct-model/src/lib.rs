@@ -345,6 +345,63 @@ fn yes() -> bool {
     true
 }
 
+/// A row of the parts list for something that is not modelled: a screw, glue, packaging.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ExtraPart {
+    pub name: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub material: String,
+    #[serde(default = "one")]
+    pub qty: u32,
+    /// Of one, grams; none: not known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mass_g: Option<f64>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub properties: Vec<Property>,
+}
+
+fn one() -> u32 {
+    1
+}
+
+impl Default for ExtraPart {
+    fn default() -> Self {
+        ExtraPart { name: String::new(), material: String::new(), qty: 1, mass_g: None, properties: vec![] }
+    }
+}
+
+impl ExtraPart {
+    pub const MOST: u32 = 1_000_000;
+
+    /// Without the spaces around its texts.
+    pub fn tidy(mut self) -> Self {
+        for t in [&mut self.name, &mut self.material].into_iter().chain(self.properties.iter_mut().flat_map(|p| [&mut p.name, &mut p.value])) {
+            *t = t.trim().into();
+        }
+        self
+    }
+}
+
+pub fn check_extra_parts(all: &[ExtraPart]) -> Result<(), String> {
+    for p in all {
+        let name = p.name.trim();
+        if name.is_empty() {
+            return Err("a part needs a name".into());
+        }
+        if p.name.chars().chain(p.material.chars()).any(char::is_control) {
+            return Err(format!("part '{}' must be one line of text", name.replace(char::is_control, " ")));
+        }
+        if !(1..=ExtraPart::MOST).contains(&p.qty) {
+            return Err(format!("{name}: the quantity must be from 1 to {}", ExtraPart::MOST));
+        }
+        if p.mass_g.is_some_and(|m| !m.is_finite() || m < 0.0) {
+            return Err(format!("{name}: the mass cannot be less than nothing"));
+        }
+        check_properties(&p.properties).map_err(|e| format!("{name}: {e}"))?;
+    }
+    Ok(())
+}
+
 /// Every property has a name of its own, and both texts are one line.
 pub fn check_properties(p: &[Property]) -> Result<(), String> {
     for (i, a) in p.iter().enumerate() {
@@ -2360,6 +2417,9 @@ pub struct Document {
     pub body_finishes: BTreeMap<BodyId, look::Surface>,
     #[serde(default, with = "body_map", skip_serializing_if = "BTreeMap::is_empty")]
     pub body_properties: BTreeMap<BodyId, Vec<Property>>,
+    /// Parts that are not modelled, at the end of the parts list.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub extra_parts: Vec<ExtraPart>,
     /// Stress studies (run on demand; not part of the timeline).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub studies: Vec<StressStudy>,
@@ -2407,6 +2467,7 @@ impl Default for Document {
             body_textures: BTreeMap::new(),
             body_finishes: BTreeMap::new(),
             body_properties: BTreeMap::new(),
+            extra_parts: Vec::new(),
             studies: Vec::new(),
             thermal_studies: Vec::new(),
             drawings: Vec::new(),

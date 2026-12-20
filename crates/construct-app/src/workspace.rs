@@ -175,6 +175,7 @@ pub const TOOLS: &[ToolDef] = &[
     ToolDef { key: "join_bend", label: "Join by Bend", tip: "Join two flat sheets by a bend where their planes meet" },
     ToolDef { key: "corner", label: "Corner", tip: "Corner Closure: run two flanges on until they meet at the corner, with a gap or an overlap" },
     ToolDef { key: "rip", label: "Rip", tip: "Open a closed sheet with a slot, or take out a wall, so it can be laid flat" },
+    ToolDef { key: "parts", label: "Parts List", tip: "Every part with its quantity and mass, and rows for what is not modelled, such as screws" },
     ToolDef { key: "sheet_rule", label: "Rule", tip: "Thickness, bend radius and K-factor for the sheet metal of this design" },
     ToolDef { key: "unfold", label: "Unfold", tip: "Flat pattern" },
     ToolDef { key: "meshedit", label: "Mesh Edit", tip: "Repair, fill holes, smooth or reduce a mesh" },
@@ -282,7 +283,7 @@ pub fn groups(space: Space) -> Groups {
         Space::Design => &[
             ("CREATE", &["sketch", "extrude", "revolve", "sweep", "loft", "rib", "web", "boss", "snap", "lip", "rest", "hole", "thread", "coil", "pipe", "box", "cylinder", "sphere", "cone", "torus", "text", "pattern", "circpattern", "pathpattern", "mirror", "featpattern", "featmirror", "facepattern", "facemirror", "thicken", "bfill"]),
             ("MODIFY", &["presspull", "fillet", "chamfer", "shell", "draft", "scale", "combine", "splitface", "split", "silhouette", "offsetbody", "replaceface", "deleteface", "move", "align", "params", "bake"]),
-            ("ASSEMBLE", &["component", "occurrence", "joint", "asbuilt", "constrain"]),
+            ("ASSEMBLE", &["component", "occurrence", "joint", "asbuilt", "constrain", "parts"]),
             ("CONSTRUCT", &["plane", "midplane", "plane_angle", "plane_tangent", "plane_3pt", "plane_path", "axis", "axis_cyl", "axis_normal"]),
             ("INSPECT", &["measure", "interference", "zebra", "envana", "draftana", "curvana", "combana", "isoana", "reachana", "toolana"]),
             ("INSERT", &["import", "derive", "import_sketch"]),

@@ -242,6 +242,9 @@ pub fn changes(from: &Document, to: &Document) -> Vec<String> {
     if from.body_properties != to.body_properties {
         out.push("Changed body properties".into());
     }
+    if from.extra_parts != to.extra_parts {
+        out.push("Changed the parts added to the parts list".into());
+    }
     if out.is_empty() && from != to {
         out.push("Changed settings outside the timeline".into());
     }

@@ -66,6 +66,7 @@ USAGE:
   construct derive <host.construct> --update   (refresh embedded copies from their source files)
   construct config <file.construct> [--capture NAME] [--apply NAME] [--remove NAME]   (named sets of parameters, suppression, materials and appearances)
   construct property <file.construct> BODY|COMPONENT [NAME=VALUE...] [--remove NAME] [--unlisted]   (told in the parts list unless --unlisted)
+  construct part <file.construct> [NAME [QTY] [PROPERTY=VALUE...] [--material M] [--mass G] | --remove NAME]   (parts that are not modelled, for the parts list)
   construct component <file.construct> [NAME BODY... [--part-number PN] [--in COMPONENT] | --remove NAME | --list]   (bodies that move together and count as one part)
   construct bench [N]                                  timed recompute benchmarks
   construct mcp                                        Model Context Protocol server on stdio (for AI agents)
@@ -497,12 +498,12 @@ fn main() -> ExitCode {
                 println!("{:<5} {:<20} {:<22} {:>4} {:>14} {:>10}", "item", "name", "material", "qty", "volume mm3", "mass g");
                 for r in &rows {
                     println!(
-                        "{:<5} {:<20} {:<22} {:>4} {:>14.3} {:>10}",
+                        "{:<5} {:<20} {:<22} {:>4} {:>14} {:>10}",
                         r.item,
                         r.name,
                         if r.material.is_empty() { "-" } else { &r.material },
                         r.qty,
-                        r.volume,
+                        if r.bodies.is_empty() { "-".into() } else { format!("{:.3}", r.volume) },
                         r.mass_g.map(|m| format!("{m:.2}")).unwrap_or_else(|| "-".into())
                     );
                     for (n, v) in &r.properties {
@@ -591,6 +592,53 @@ fn main() -> ExitCode {
             }
             if doc.configurations.is_empty() {
                 println!("no configurations (capture one with --capture NAME)");
+            }
+            Ok(ExitCode::SUCCESS)
+        }
+        "part" => {
+            // construct part FILE [NAME [QTY] [PROPERTY=VALUE...] [--material M] [--mass G] | --remove NAME]
+            let p = args.get(1).ok_or("missing file")?;
+            let mut doc = load(p)?;
+            let mut parts = doc.extra_parts.clone();
+            let find = |parts: &[construct_model::ExtraPart], n: &str| match parts.iter().filter(|x| x.name == n).count() {
+                0 => Ok(None),
+                1 => Ok(parts.iter().position(|x| x.name == n)),
+                k => Err(format!("{k} of the parts are called {n}")),
+            };
+            match args.get(2).map(String::as_str) {
+                None => {}
+                Some("--remove") => {
+                    let n = args.get(3).ok_or("--remove needs a name")?;
+                    parts.remove(find(&parts, n)?.ok_or_else(|| format!("no part called {n} was added"))?);
+                }
+                Some(n) => {
+                    let i = find(&parts, n)?.unwrap_or_else(|| {
+                        parts.push(construct_model::ExtraPart { name: n.into(), ..Default::default() });
+                        parts.len() - 1
+                    });
+                    let mut rest = args[3..].iter();
+                    while let Some(a) = rest.next() {
+                        let mut next = || rest.next().ok_or(format!("{a} needs a value"));
+                        if a == "--material" {
+                            parts[i].material = next()?.clone();
+                        } else if a == "--mass" {
+                            let m = next()?;
+                            parts[i].mass_g = Some(m.parse().map_err(|_| format!("'{m}' is not a mass in grams"))?);
+                        } else if let Some((k, v)) = a.split_once('=') {
+                            parts[i].properties.retain(|x| x.name.to_lowercase() != k.trim().to_lowercase());
+                            parts[i].properties.push(construct_model::Property { name: k.trim().into(), value: v.trim().into(), listed: true });
+                        } else {
+                            parts[i].qty = a.parse().map_err(|_| format!("'{a}' is not a quantity"))?;
+                        }
+                    }
+                }
+            }
+            if parts != doc.extra_parts {
+                History::new().apply(&mut doc, &Command::SetExtraParts { parts }).map_err(|e| e.to_string())?;
+                save(&doc, p)?;
+            }
+            for x in &doc.extra_parts {
+                println!("{} x {}", x.qty, x.name);
             }
             Ok(ExitCode::SUCCESS)
         }
@@ -1022,7 +1070,7 @@ fn main() -> ExitCode {
             }
             // one part per BOM row (identical bodies are copies), each laid flat on its widest side
             let mut parts = Vec::new();
-            for row in construct_io::bom(&scene, &doc) {
+            for row in construct_io::bom(&scene, &doc).into_iter().filter(|r| !r.bodies.is_empty()) {
                 let meshes = construct_io::scene_meshes(&scene, Some(&row.bodies[..1]), true);
                 let mut m = construct_mesh::TriMesh::default();
                 for (_, x) in &meshes {

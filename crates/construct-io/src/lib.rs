@@ -448,6 +448,7 @@ pub struct BomRow {
     pub volume: f64,
     /// Of one, grams (when the material is set).
     pub mass_g: Option<f64>,
+    /// None for a part that is not modelled.
     pub bodies: Vec<BodyId>,
     /// Centroid of the first body.
     pub centroid: glam::DVec3,
@@ -555,6 +556,19 @@ pub fn bom(scene: &Scene, doc: &Document) -> Vec<BomRow> {
         });
         sigs.push((u.sig, told));
     }
+    for p in &doc.extra_parts {
+        rows.push(BomRow {
+            item: rows.len() as u32 + 1,
+            name: p.name.clone(),
+            material: p.material.clone(),
+            qty: p.qty,
+            volume: 0.0,
+            mass_g: p.mass_g,
+            bodies: vec![],
+            centroid: glam::DVec3::ZERO,
+            properties: p.properties.iter().filter(|p| p.listed).map(|p| (p.name.clone(), p.value.clone())).collect(),
+        });
+    }
     rows
 }
 
@@ -568,12 +582,12 @@ pub fn bom_csv(rows: &[BomRow]) -> String {
     o.push('\n');
     for r in rows {
         o += &format!(
-            "{},{},{},{},{:.4},{},{}",
+            "{},{},{},{},{},{},{}",
             r.item,
             q(&r.name),
             q(&r.material),
             r.qty,
-            r.volume,
+            if r.bodies.is_empty() { String::new() } else { format!("{:.4}", r.volume) },
             r.mass_g.map(|m| format!("{m:.4}")).unwrap_or_default(),
             q(&r.bodies.iter().map(|b| b.to_string()).collect::<Vec<_>>().join(" "))
         );

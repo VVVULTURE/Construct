@@ -914,6 +914,34 @@ fn bill_of_materials_groups_identical_parts_and_fills_the_drawing() {
     assert!(!told.body_properties.contains_key(&BodyId(p1, 0)));
     hp.undo(&mut told);
     assert_eq!(told.body_properties[&BodyId(p1, 0)], [prop("Vendor", "Acme", true)]);
+    // parts that are not modelled end the list, with nothing to point at
+    let screw = construct_model::ExtraPart { name: " M3 screw ".into(), material: "Steel".into(), qty: 8, mass_g: Some(0.75), properties: vec![prop("Vendor", "Acme", true), prop("Note", "quiet", false)] };
+    let mut extra = doc.clone();
+    let mut hx = History::new();
+    let put = |p: Vec<construct_model::ExtraPart>| Command::SetExtraParts { parts: p };
+    hx.apply(&mut extra, &put(vec![screw.clone(), construct_model::ExtraPart { name: "Glue".into(), ..Default::default() }])).unwrap();
+    let r = construct_io::bom(&scene, &extra);
+    assert_eq!((r.len(), r[3].item, r[3].qty, r[3].name.as_str(), r[3].bodies.len()), (5, 4, 8, "M3 screw", 0));
+    assert_eq!(r[3].properties, [("Vendor".to_string(), "Acme".to_string())]);
+    let csv = construct_io::bom_csv(&r);
+    assert!(csv.contains("\n4,M3 screw,Steel,8,,0.7500,,Acme\n5,Glue,,1,,,,\n"), "{csv}");
+    let sheet = construct_model::drawing::Drawing { parts_list: true, ..construct_model::drawing::Drawing::new("S", "T") };
+    let drawn = construct_io::drawing::draw(&mut e, &scene, &extra, &sheet, &mut Default::default()).unwrap();
+    assert_eq!((drawn.parts.len(), drawn.balloons.len(), drawn.ballooned.len()), (5, 3, 3));
+    let back: Document = serde_json::from_str(&serde_json::to_string(&extra).unwrap()).unwrap();
+    assert_eq!(back, extra);
+    assert!(construct_io::versions::changes(&doc, &extra).iter().any(|c| c.contains("parts list")));
+    type Spoil = fn(&mut construct_model::ExtraPart);
+    let bad: [(Spoil, &str); 5] = [(|p| p.name = " ".into(), "name"), (|p| p.qty = 0, "quantity"), (|p| p.mass_g = Some(-1.0), "mass"), (|p| p.material = "a\nb".into(), "one line"), (|p| p.properties.push(construct_model::Property { name: "vendor".into(), ..Default::default() }), "two properties")];
+    for (f, why) in bad {
+        let mut p = screw.clone();
+        f(&mut p);
+        let e = hx.apply(&mut extra, &put(vec![p])).unwrap_err().to_string();
+        assert!(e.contains(why), "{e}");
+    }
+    assert_eq!(extra.extra_parts.len(), 2);
+    hx.undo(&mut extra);
+    assert_eq!(extra, doc);
     // the drawing carries the table and one balloon per row
     let spec = construct_drawing::Spec { scale: Some(1.0), ..Default::default() };
     let page = construct_io::drawing_with_bom(&mut e, &scene, &doc, &spec).unwrap();

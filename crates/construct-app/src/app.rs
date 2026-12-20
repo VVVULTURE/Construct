@@ -20,6 +20,8 @@ use std::time::Instant;
 
 #[path = "sim.rs"]
 mod sim;
+#[path = "partslist.rs"]
+mod partslist;
 #[path = "sheetrule.rs"]
 mod sheetrule;
 #[path = "measure.rs"]
@@ -167,6 +169,7 @@ pub struct App {
     print_settings: construct_slice::Settings,
     profile_name: String,
     rule_ui: sheetrule::RuleUi,
+    parts: partslist::PartsUi,
     convert: Option<sheetrule::ConvertUi>,
     mill_settings: construct_slice::cam::MillSettings,
     cam_preview: Option<construct_slice::cam::Toolpath>,
@@ -384,6 +387,7 @@ impl App {
             print_settings: crate::workspace::UiSettings::load().print_settings(),
             profile_name: String::new(),
             rule_ui: Default::default(),
+            parts: Default::default(),
             convert: None,
             mill_settings: construct_slice::cam::MillSettings::default(),
             cam_preview: None,
@@ -7744,6 +7748,7 @@ impl App {
             "measure" => self.measuring.on,
             "params" => self.show_params,
             "sheet_rule" => self.rule_ui.open,
+            "parts" => self.parts.open,
             "zebra" => self.ui_cfg.zebra,
             "combana" => self.ana.comb,
             "isoana" => self.ana.iso,
@@ -7823,6 +7828,7 @@ impl App {
             }
             "params" => self.show_params = !self.show_params,
             "sheet_rule" => self.rule_ui.open = !self.rule_ui.open,
+            "parts" => self.parts.open = !self.parts.open,
             "versions" => self.open_versions(),
             "prefs" => self.prefs = true,
             "zebra" | "draftana" | "curvana" | "envana" | "combana" | "isoana" | "toolana" | "reachana" => self.toggle_analysis(k),
@@ -9555,6 +9561,7 @@ impl eframe::App for App {
         self.rule_window(&ctx);
         self.convert_window(&ctx);
         self.component_window(&ctx);
+        self.parts_window(&ctx);
         self.materials_window(&ctx);
         if self.customize {
             self.customize_window(&ctx);
@@ -9815,6 +9822,7 @@ impl App {
                     }
                     println!("view: from {:.3} units {} scale {}", self.cam.eye_dir(), self.doc.units.symbol(), ctx.zoom_factor());
                     println!("faces: {:?}", self.doc.face_looks.iter().map(|(b, f)| (b.to_string(), f.iter().map(|(n, l)| (n, l.rgb.map(|v| (v * 255.0).round() as u8), l.surface.metal)).collect::<Vec<_>>())).collect::<Vec<_>>());
+                    println!("parts: {:?}", self.doc.extra_parts);
                     println!("materials: {:?} {:?} known {:?}", self.doc.materials.iter().map(|m| (&m.name, m.density, m.expansion, &m.like)).collect::<Vec<_>>(), self.doc.body_materials, self.ui_cfg.materials.iter().map(|m| &m.name).collect::<Vec<_>>());
                     println!("components: {:?}", self.doc.components.iter().map(|c| format!("{} in [{}] {:?} {} {:?}", c.name, c.parent, c.bodies.iter().map(|b| b.to_string()).collect::<Vec<_>>(), c.part_number, c.properties.iter().map(|p| (&p.name, &p.value, p.listed)).collect::<Vec<_>>())).collect::<Vec<_>>());
                     println!("shown: {:?} selected {}", self.scene.iter().flat_map(|s| &s.bodies).filter(|b| b.visible).map(|b| b.id.to_string()).collect::<Vec<_>>(), self.sel.len());
