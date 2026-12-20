@@ -176,43 +176,262 @@ pub struct WinItem {
     pub dir: DVec3,
 }
 
-/// Window selection between screen corners `a` and `b`. A window (`crossing` false) takes
-/// items lying wholly inside; a crossing selection takes items with any part inside. Items
-/// are judged by their display-mesh vertices (edges by their polyline points), so a long
-/// triangle crossing the box with no vertex inside is not caught by a crossing selection.
-pub fn window_pick(scene: &Scene, cam: &Camera, size: DVec2, a: DVec2, b: DVec2, crossing: bool, what: WinWhat) -> Vec<WinItem> {
-    let (lo, hi) = (a.min(b), a.max(b));
-    let inside = |p: DVec3| cam.project(p, size).is_some_and(|q| q.x >= lo.x && q.x <= hi.x && q.y >= lo.y && q.y <= hi.y);
-    let caught = |pts: &mut dyn Iterator<Item = DVec3>| -> bool {
+/// A part of the screen drawn round what is to be selected.
+#[derive(Debug, Clone)]
+pub struct Region {
+    pts: Vec<DVec2>,
+    /// Takes what it touches, not only what lies wholly inside.
+    pub crossing: bool,
+}
+
+fn cross(a: DVec2, b: DVec2) -> f64 {
+    a.x * b.y - a.y * b.x
+}
+
+fn segments_cross(a: DVec2, b: DVec2, c: DVec2, d: DVec2) -> bool {
+    if a.x.max(b.x) < c.x.min(d.x) || c.x.max(d.x) < a.x.min(b.x) || a.y.max(b.y) < c.y.min(d.y) || c.y.max(d.y) < a.y.min(b.y) {
+        return false;
+    }
+    let (s1, s2) = (cross(b - a, c - a), cross(b - a, d - a));
+    let (s3, s4) = (cross(d - c, a - c), cross(d - c, b - c));
+    s1 * s2 < 0.0 && s3 * s4 < 0.0
+}
+
+impl Region {
+    /// A box dragged from `a` to `b`: rightwards a window, leftwards a crossing selection.
+    pub fn window(a: DVec2, b: DVec2) -> Region {
+        Region { pts: vec![a, DVec2::new(b.x, a.y), b, DVec2::new(a.x, b.y)], crossing: b.x < a.x }
+    }
+
+    /// A loop drawn freely: clockwise a window, the other way round a crossing selection.
+    pub fn freeform(pts: Vec<DVec2>) -> Region {
+        let crossing = turn(&pts) < 0.0;
+        Region { pts, crossing }
+    }
+
+    fn sides(&self) -> impl Iterator<Item = (DVec2, DVec2)> + '_ {
+        (0..self.pts.len()).map(|i| (self.pts[i], self.pts[(i + 1) % self.pts.len()]))
+    }
+
+    fn holds(&self, p: DVec2) -> bool {
+        self.sides().filter(|(a, b)| (a.y > p.y) != (b.y > p.y) && p.x < a.x + (p.y - a.y) / (b.y - a.y) * (b.x - a.x)).count() % 2 == 1
+    }
+
+    fn cut_by(&self, a: DVec2, b: DVec2) -> bool {
+        self.sides().any(|(c, d)| segments_cross(a, b, c, d))
+    }
+
+    /// Does it catch something made of these pieces: triangles, or the steps of a line? A
+    /// piece is `None` when part of it is behind the camera.
+    fn catches<const N: usize>(&self, pieces: impl Iterator<Item = [Option<DVec2>; N]>) -> bool {
         let mut any = false;
-        let mut all = true;
-        let mut n = 0;
-        for p in pts {
-            n += 1;
-            if inside(p) {
-                any = true;
-            } else {
-                all = false;
-            }
-            if crossing && any {
-                return true;
-            }
-            if !crossing && !all {
+        for piece in pieces {
+            let Some(p) = all(piece) else {
+                if self.crossing {
+                    continue;
+                }
+                return false;
+            };
+            any = true;
+            let cut = || (0..if N == 3 { 3 } else { 1 }).any(|i| self.cut_by(p[i], p[(i + 1) % N]));
+            if self.crossing {
+                // a corner inside, a side across the line, or the whole loop inside the piece
+                let round = || N == 3 && {
+                    let q = self.pts[0];
+                    let s = [0, 1, 2].map(|i| cross(p[(i + 1) % N] - p[i], q - p[i]));
+                    s.iter().all(|v| *v > 0.0) || s.iter().all(|v| *v < 0.0)
+                };
+                if p.iter().any(|q| self.holds(*q)) || cut() || round() {
+                    return true;
+                }
+            } else if !p.iter().all(|q| self.holds(*q)) || cut() {
                 return false;
             }
         }
-        n > 0 && if crossing { any } else { all }
-    };
-    let mut out = Vec::new();
-    for (bi, body) in scene.bodies.iter().enumerate() {
-        if !body.visible {
-            continue;
+        any && !self.crossing
+    }
+}
+
+/// Twice the area a closed line on the screen goes round, more than zero when clockwise.
+pub fn turn(pts: &[DVec2]) -> f64 {
+    (0..pts.len()).map(|i| cross(pts[i], pts[(i + 1) % pts.len()])).sum()
+}
+
+fn all<const N: usize>(p: [Option<DVec2>; N]) -> Option<[DVec2; N]> {
+    p.iter().all(Option::is_some).then(|| p.map(Option::unwrap_or_default))
+}
+
+/// How the display meshes lie on the screen.
+struct Screen {
+    vp: glam::DMat4,
+    size: DVec2,
+    eye: DVec3,
+    dir: DVec3,
+    /// How far to come forward before something counts as hiding a line, of the distance.
+    ortho: Option<f64>,
+}
+
+impl Screen {
+    fn new(cam: &Camera, size: DVec2) -> Screen {
+        Screen { vp: cam.view_proj(size.x / size.y), size, eye: cam.eye(), dir: cam.eye_dir(), ortho: cam.ortho.then_some(cam.distance) }
+    }
+
+    /// Where a point is, with its depth (less is nearer, and even across a flat face).
+    fn at(&self, p: DVec3) -> Option<DVec3> {
+        let c = self.vp * p.extend(1.0);
+        (c.w > 1e-9).then(|| DVec3::new((c.x / c.w + 1.0) * 0.5 * self.size.x, (1.0 - c.y / c.w) * 0.5 * self.size.y, c.z / c.w))
+    }
+
+    fn px(&self, p: DVec3) -> Option<DVec2> {
+        self.at(p).map(|q| q.truncate())
+    }
+
+    fn forward(&self, p: DVec3) -> DVec3 {
+        match self.ortho {
+            Some(d) => p + self.dir * d * 0.002,
+            None => p + (self.eye - p) * 0.002,
         }
+    }
+}
+
+/// What can be seen in a part of the screen: the nearest face at each pixel.
+struct Seen {
+    lo: DVec2,
+    w: usize,
+    h: usize,
+    /// The nearest triangle's plane, by pixel.
+    px: Vec<u32>,
+    /// Each triangle's depth over the screen (`z = x * px + y * py + z0`), body, face.
+    planes: Vec<(DVec3, u32, u32, bool)>,
+}
+
+impl Seen {
+    fn new(scene: &Scene, on: &Screen, region: &Region) -> Seen {
+        let lo = region.pts.iter().fold(DVec2::INFINITY, |a, b| a.min(*b)).max(DVec2::ZERO).floor();
+        let hi = region.pts.iter().fold(DVec2::NEG_INFINITY, |a, b| a.max(*b)).min(on.size).ceil();
+        let (w, h) = ((hi.x - lo.x).max(0.0) as usize + 1, (hi.y - lo.y).max(0.0) as usize + 1);
+        let mut s = Seen { lo, w, h, px: vec![u32::MAX; w * h], planes: vec![] };
+        for (bi, b) in scene.bodies.iter().enumerate().filter(|(_, b)| b.visible) {
+            let m = &b.mesh;
+            let at: Vec<Option<DVec3>> = m.positions.iter().map(|p| on.at(v(*p))).collect();
+            for (ti, t) in m.indices.chunks_exact(3).enumerate() {
+                let t = [t[0], t[1], t[2]].map(|k| k as usize);
+                let (Some(a), Some(b), Some(c)) = (at[t[0]], at[t[1]], at[t[2]]) else { continue };
+                let n = (b - a).cross(c - a);
+                if n.z.abs() < 1e-12 {
+                    continue;
+                }
+                let plane = DVec3::new(-n.x / n.z, -n.y / n.z, a.z + (n.x * a.x + n.y * a.y) / n.z);
+                let p0 = v(m.positions[t[0]]);
+                let to_eye = if on.ortho.is_some() { on.dir } else { on.eye - p0 };
+                let front = v(m.normals[t[0]]).dot(to_eye) > 0.0;
+                s.put([a, b, c].map(|q| q.truncate() - lo), (plane, bi as u32, m.tri_face.get(ti).copied().unwrap_or(0), front));
+            }
+        }
+        s
+    }
+
+    fn depth(&self, i: u32, p: DVec2) -> f64 {
+        let k = self.planes[i as usize].0;
+        k.x * p.x + k.y * p.y + k.z
+    }
+
+    fn put(&mut self, t: [DVec2; 3], tri: (DVec3, u32, u32, bool)) {
+        let lo = t[0].min(t[1]).min(t[2]).max(DVec2::ZERO);
+        let hi = t[0].max(t[1]).max(t[2]).min(DVec2::new(self.w as f64, self.h as f64));
+        let id = self.planes.len() as u32;
+        self.planes.push(tri);
+        let area = cross(t[1] - t[0], t[2] - t[0]);
+        let (mut x0, mut y0) = ((lo.x - 0.5).ceil(), (lo.y - 0.5).ceil());
+        (x0, y0) = (x0.max(0.0), y0.max(0.0));
+        let mut y = y0;
+        while y + 0.5 <= hi.y {
+            let mut x = x0;
+            while x + 0.5 <= hi.x {
+                let p = DVec2::new(x + 0.5, y + 0.5);
+                if (0..3).all(|i| cross(t[(i + 1) % 3] - t[i], p - t[i]) / area >= 0.0) {
+                    let k = y as usize * self.w + x as usize;
+                    let old = self.px[k];
+                    let d = if old == u32::MAX { f64::NEG_INFINITY } else { self.depth(id, p + self.lo) - self.depth(old, p + self.lo) };
+                    // where two faces meet, the one turned this way
+                    if d < -1e-12 || (d <= 1e-12 && tri.3 && !self.planes[old as usize].3) {
+                        self.px[k] = id;
+                    }
+                }
+                x += 1.0;
+            }
+            y += 1.0;
+        }
+    }
+
+    /// The faces seen inside the region, by body and face.
+    fn faces(&self, region: &Region) -> std::collections::HashSet<(u32, u32)> {
+        let mut out = std::collections::HashSet::new();
+        for (k, i) in self.px.iter().enumerate().filter(|(_, i)| **i != u32::MAX) {
+            let (_, b, f, _) = self.planes[*i as usize];
+            if !out.contains(&(b, f)) && region.holds(self.lo + DVec2::new((k % self.w) as f64 + 0.5, (k / self.w) as f64 + 0.5)) {
+                out.insert((b, f));
+            }
+        }
+        out
+    }
+
+    /// Is any of a line inside the region in sight? It is tried at places along it.
+    fn line(&self, pts: &[[f32; 3]], on: &Screen, region: &Region) -> bool {
+        let long: f64 = pts.windows(2).map(|w| v(w[0]).distance(v(w[1]))).sum();
+        (1..24).any(|k| {
+            let mut left = long * k as f64 / 24.0;
+            let Some(w) = pts.windows(2).find(|w| {
+                let d = v(w[0]).distance(v(w[1]));
+                let here = left <= d;
+                if !here {
+                    left -= d;
+                }
+                here
+            }) else {
+                return false;
+            };
+            let (a, b) = (v(w[0]), v(w[1]));
+            let p = a + (b - a).normalize_or_zero() * left;
+            let (Some(q), Some(near)) = (on.px(p), on.at(on.forward(p))) else { return false };
+            if !region.holds(q) {
+                return false;
+            }
+            let c = (q - self.lo).floor();
+            // something clearly nearer, here or right beside it, hides it
+            (-1..=1).all(|dy| {
+                (-1..=1).all(|dx| {
+                    let (x, y) = (c.x as i64 + dx, c.y as i64 + dy);
+                    if x < 0 || y < 0 || x >= self.w as i64 || y >= self.h as i64 {
+                        return true;
+                    }
+                    let i = self.px[y as usize * self.w + x as usize];
+                    i == u32::MAX || self.depth(i, q) >= near.z
+                })
+            })
+        })
+    }
+}
+
+/// What lies in a region of the screen (everything that is shown, without one). Unless
+/// `through`, only what can be seen there.
+pub fn region_pick(scene: &Scene, cam: &Camera, size: DVec2, region: Option<&Region>, through: bool, what: WinWhat) -> Vec<WinItem> {
+    let on = Screen::new(cam, size);
+    let seen = region.filter(|_| !through).map(|r| {
+        let s = Seen::new(scene, &on, r);
+        let f = s.faces(r);
+        (s, f)
+    });
+    let mut out = Vec::new();
+    for (bi, body) in scene.bodies.iter().enumerate().filter(|(_, b)| b.visible) {
         let m = &body.mesh;
         let pos = |k: u32| v(m.positions[k as usize]);
+        let at: Vec<Option<DVec2>> = if region.is_some() { m.positions.iter().map(|p| on.px(v(*p))).collect() } else { vec![] };
+        let tri = |t: &[u32]| [at[t[0] as usize], at[t[1] as usize], at[t[2] as usize]];
         match what {
             WinWhat::Bodies => {
-                if caught(&mut m.positions.iter().map(|p| v(*p))) {
+                let hidden = seen.as_ref().is_some_and(|(_, f)| !f.iter().any(|x| x.0 == bi as u32));
+                if !hidden && !m.indices.is_empty() && region.is_none_or(|r| r.catches(m.indices.chunks_exact(3).map(tri))) {
                     let c = m.positions.iter().map(|p| v(*p)).sum::<DVec3>() / m.positions.len().max(1) as f64;
                     out.push(WinItem { body: bi, index: None, point: c, dir: DVec3::Z });
                 }
@@ -225,7 +444,8 @@ pub fn window_pick(scene: &Scene, cam: &Camera, size: DVec2, a: DVec2, b: DVec2,
                     }
                 }
                 for (fi, ks) in per_face.iter().enumerate() {
-                    if ks.is_empty() || !caught(&mut ks.iter().map(|k| pos(*k))) {
+                    let hidden = seen.as_ref().is_some_and(|(_, f)| !f.contains(&(bi as u32, fi as u32)));
+                    if hidden || ks.is_empty() || !region.is_none_or(|r| r.catches(ks.chunks_exact(3).map(tri))) {
                         continue;
                     }
                     let c = ks.iter().map(|k| pos(*k)).sum::<DVec3>() / ks.len() as f64;
@@ -236,7 +456,12 @@ pub fn window_pick(scene: &Scene, cam: &Camera, size: DVec2, a: DVec2, b: DVec2,
             }
             WinWhat::Edges => {
                 for (ei, (_, pts)) in m.edges.iter().enumerate() {
-                    if pts.len() < 2 || !caught(&mut pts.iter().map(|p| v(*p))) {
+                    if pts.len() < 2 || !region.is_none_or(|r| r.catches(pts.windows(2).map(|w| [on.px(v(w[0])), on.px(v(w[1]))]))) {
+                        continue;
+                    }
+                    if let (Some((s, _)), Some(r)) = (&seen, region)
+                        && !s.line(pts, &on, r)
+                    {
                         continue;
                     }
                     let mid = pts.len() / 2;
@@ -247,6 +472,32 @@ pub fn window_pick(scene: &Scene, cam: &Camera, size: DVec2, a: DVec2, b: DVec2,
         }
     }
     out
+}
+
+/// The shown sketch curve within `tol_px` of a place on the screen, unless a face stands
+/// before it.
+pub fn pick_sketch(scene: &Scene, cam: &Camera, px: DVec2, size: DVec2, tol_px: f64, hidden: &dyn Fn(construct_model::FeatureId) -> bool) -> Option<construct_model::FeatureId> {
+    let (o, d) = cam.ray(px, size);
+    let on = Screen::new(cam, size);
+    let face_t = match pick_face(scene, o, d) {
+        Some(Hit::Face { t, .. }) => t,
+        _ => f64::INFINITY,
+    };
+    let mut best = None;
+    for (id, s) in scene.sketches.iter().filter(|(id, _)| !hidden(**id)) {
+        for c in &s.sketch.curves {
+            let pts: Vec<DVec3> = crate::sketcher::curve_poly(&s.sketch, c).iter().map(|p| s.frame.to_world(DVec2::new(p[0], p[1]))).collect();
+            for w in pts.windows(2) {
+                let (Some(a), Some(b)) = (on.px(w[0]), on.px(w[1])) else { continue };
+                let (dist, _) = seg_dist_px(px, a, b);
+                let along = (closest_on_segment_to_ray(w[0], w[1], o, d) - o).dot(d);
+                if dist <= tol_px && best.is_none_or(|(b, _)| dist < b) && along <= face_t + 1e-3 * face_t.max(1.0) + 1e-3 {
+                    best = Some((dist, *id));
+                }
+            }
+        }
+    }
+    best.map(|b| b.1)
 }
 
 #[cfg(test)]
@@ -359,6 +610,7 @@ mod scene_tests {
         let mut cam = Camera::default();
         cam.fit(DVec3::ZERO, DVec3::new(50.0, 10.0, 10.0));
         let size = DVec2::new(800.0, 600.0);
+        let pick = |s: &Scene, c: &Camera, a: DVec2, b: DVec2, crossing: bool, what: WinWhat| region_pick(s, c, size, Some(&Region { crossing, ..Region::window(a, b) }), true, what);
         // a box around the first cube's corners on screen
         let corners: Vec<DVec2> = (0..8)
             .map(|i| DVec3::new((i & 1) as f64 * 10.0, ((i >> 1) & 1) as f64 * 10.0, ((i >> 2) & 1) as f64 * 10.0))
@@ -366,21 +618,106 @@ mod scene_tests {
             .collect();
         let lo = corners.iter().fold(DVec2::splat(f64::INFINITY), |a, b| a.min(*b)) - DVec2::splat(2.0);
         let hi = corners.iter().fold(DVec2::splat(f64::NEG_INFINITY), |a, b| a.max(*b)) + DVec2::splat(2.0);
-        let w = window_pick(&scene, &cam, size, lo, hi, false, WinWhat::Bodies);
+        let w = pick(&scene, &cam, lo, hi, false, WinWhat::Bodies);
         assert_eq!(w.len(), 1, "{w:?}");
         assert_eq!(scene.bodies[w[0].body].id, scene.bodies[0].id);
         assert!(scene.bodies[0].mesh.positions.iter().all(|p| p[0] <= 10.0 + 1e-4));
-        assert_eq!(window_pick(&scene, &cam, size, lo, hi, false, WinWhat::Faces).len(), 6);
-        assert_eq!(window_pick(&scene, &cam, size, lo, hi, false, WinWhat::Edges).len(), 12);
+        assert_eq!(pick(&scene, &cam, lo, hi, false, WinWhat::Faces).len(), 6);
+        assert_eq!(pick(&scene, &cam, lo, hi, false, WinWhat::Edges).len(), 12);
         // half the cube: a window catches less, a crossing still catches the body
         let mid = DVec2::new((lo.x + hi.x) / 2.0, hi.y);
-        assert!(window_pick(&scene, &cam, size, lo, mid, false, WinWhat::Bodies).is_empty());
-        let c = window_pick(&scene, &cam, size, lo, mid, true, WinWhat::Bodies);
+        assert!(pick(&scene, &cam, lo, mid, false, WinWhat::Bodies).is_empty());
+        let c = pick(&scene, &cam, lo, mid, true, WinWhat::Bodies);
         assert_eq!(c.len(), 1);
-        let f_half = window_pick(&scene, &cam, size, lo, mid, false, WinWhat::Faces).len();
+        let f_half = pick(&scene, &cam, lo, mid, false, WinWhat::Faces).len();
         assert!(f_half < 6);
         // an empty patch of screen far from both
-        assert!(window_pick(&scene, &cam, size, DVec2::new(1.0, 1.0), DVec2::new(5.0, 5.0), true, WinWhat::Bodies).is_empty());
+        assert!(pick(&scene, &cam, DVec2::new(1.0, 1.0), DVec2::new(5.0, 5.0), true, WinWhat::Bodies).is_empty());
+    }
+
+    /// Two 10 mm cubes, the second 20 mm behind the first, seen square from the front.
+    fn two_in_line() -> (std::sync::Arc<Scene>, Camera, DVec2) {
+        let mut doc = Document::new("seen");
+        for y in ["0", "30"] {
+            let kind = FeatureKind::Primitive {
+                kind: PrimitiveKind::Box { x: "10".into(), y: "10".into(), z: "10".into() },
+                plane: PlaneRef::Origin(OriginPlane::XY),
+                origin: ["0".into(), y.into(), "0".into()],
+                op: BodyOp::NewBody,
+                targets: vec![],
+            };
+            Command::AddFeature { name: None, kind, index: None }.apply(&mut doc).unwrap();
+        }
+        let scene = Engine::new(Box::new(|| Box::new(construct_kernel_ogeom::OgeomSession::new()))).recompute(&doc);
+        let mut cam = Camera { ortho: true, ..Default::default() };
+        cam.set_view(crate::camera::View::Front);
+        cam.fit(DVec3::ZERO, DVec3::new(10.0, 40.0, 10.0));
+        (std::sync::Arc::new(scene), cam, DVec2::new(800.0, 600.0))
+    }
+
+    #[test]
+    fn only_what_is_seen_is_selected() {
+        let (scene, mut cam, size) = two_in_line();
+        let names = |cam: &Camera, through, what| -> Vec<String> {
+            let r = Region { crossing: false, ..Region::window(DVec2::splat(1.0), size - 1.0) };
+            let mut n: Vec<String> = region_pick(&scene, cam, size, Some(&r), through, what)
+                .iter()
+                .map(|i| {
+                    let b = &scene.bodies[i.body];
+                    match what {
+                        WinWhat::Bodies => b.id.to_string(),
+                        WinWhat::Faces => b.face_names[i.index.unwrap()].clone(),
+                        WinWhat::Edges => b.edge_names[i.index.unwrap()].clone(),
+                    }
+                })
+                .collect();
+            n.sort();
+            n
+        };
+        // from the front the first hides the second, and all of itself but one face
+        assert_eq!(names(&cam, true, WinWhat::Bodies), ["f1.0", "f2.0"]);
+        assert_eq!(names(&cam, false, WinWhat::Bodies), ["f1.0"]);
+        assert_eq!(names(&cam, true, WinWhat::Faces).len(), 12);
+        assert_eq!(names(&cam, false, WinWhat::Faces), ["f1:-y"]);
+        assert_eq!(names(&cam, false, WinWhat::Edges).len(), 4, "{:?}", names(&cam, false, WinWhat::Edges));
+        // from a corner each shows three faces and nine edges; the second is partly hidden
+        for ortho in [true, false] {
+            cam.ortho = ortho;
+            cam.set_view(crate::camera::View::Iso);
+            let f = names(&cam, false, WinWhat::Faces);
+            assert_eq!(f, ["f1:+x", "f1:+z", "f1:-y", "f2:+x", "f2:+z", "f2:-y"], "{ortho}");
+            let e = names(&cam, false, WinWhat::Edges);
+            assert_eq!(e.len(), 18, "{ortho} {e:?}");
+            assert!(!e.iter().any(|n| ["+y&", "-x&"].iter().any(|a| ["+y", "-x", "-z"].iter().any(|b| n.contains(a) && n.ends_with(b)))), "{e:?}");
+        }
+        // nothing to look through without a region: everything shown
+        assert_eq!(region_pick(&scene, &cam, size, None, false, WinWhat::Edges).len(), 24);
+    }
+
+    #[test]
+    fn loops_and_crossings() {
+        let (scene, cam, size) = two_in_line();
+        let at = |x: f64, z: f64| cam.project(DVec3::new(x, 0.0, z), size).unwrap();
+        let faces = |r: &Region| region_pick(&scene, &cam, size, Some(r), false, WinWhat::Faces).len();
+        // a small loop in the middle of the front face touches it with no corner inside
+        let mut l = vec![at(4.0, 4.0), at(4.0, 6.0), at(6.0, 6.0), at(6.0, 4.0)];
+        assert!(turn(&l) > 0.0, "up, right and down is clockwise");
+        assert_eq!(faces(&Region::freeform(l.clone())), 0);
+        l.reverse();
+        assert_eq!(faces(&Region::freeform(l)), 1);
+        // a thin box across it, with corners on neither side inside
+        assert_eq!(faces(&Region::window(at(12.0, 5.2), at(-2.0, 4.8))), 1);
+        assert_eq!(faces(&Region::window(at(-2.0, 4.8), at(12.0, 5.2))), 0);
+        // a loop round it, and one with a bite out of it that all four corners miss
+        let round = [(-1.0, -1.0), (-1.0, 11.0), (11.0, 11.0), (11.0, -1.0)];
+        assert_eq!(faces(&Region::freeform(round.iter().map(|p| at(p.0, p.1)).collect())), 1);
+        let mut bitten: Vec<DVec2> = round.iter().map(|p| at(p.0, p.1)).collect();
+        bitten.insert(3, at(5.0, 5.0));
+        bitten.insert(3, at(11.0, 6.0));
+        bitten.insert(5, at(11.0, 4.0));
+        assert_eq!(faces(&Region::freeform(bitten)), 0);
+        // beside everything
+        assert_eq!(faces(&Region::window(at(16.0, 8.0), at(14.0, 2.0))), 0);
     }
 }
 

@@ -13,6 +13,9 @@ Every push to `main` publishes a GitHub Release, versioned `<crate version>.<bui
 * Loft (ruled or smooth), Sweep along a chain of sketch lines and arcs, Coil, and modelled metric Thread.
 * Each of these has a toolbar button and an edit dialog, and tests that check exact volumes.
 
+* Selecting: draw a freeform loop (2) or paint over things (3) instead of a window (1). With Select Through off, windows and loops take only what can be seen. Also Select All (Ctrl+A), Invert Selection, By Name and By Size in the SELECT menu, which now stays open while in use.
+* Sketches and construction planes can be selected by clicking them in the view, with a filter for each.
+* Fixed: a crossing window missed faces it went across without a corner inside. Ctrl with a window takes away what was selected and adds the rest.
 * CONSTRUCT > Pattern Plane or Axis: a construction plane or axis repeated in rows, round an axis or along a path. Sketches, splits, mirrors and everything else that takes a plane or axis can use any of the copies.
 * Construction planes can be clicked on the canvas and in the browser when a sketch or a dialog asks for a plane, and a plane selected first is used by the next tool.
 * Fixed: clicking a feature's own preview put it among what the feature is made from, and the feature could then not be made.

@@ -383,6 +383,12 @@ pub struct UiSettings {
     pub sel_priority: u8,
     /// Left-drag on empty space draws a selection window (else it orbits).
     pub window_select: bool,
+    /// What a left-drag draws: 0 a window, 1 a freeform loop, 2 it paints.
+    pub sel_mode: u8,
+    /// Windows and loops also take what is hidden.
+    pub sel_through: bool,
+    pub sel_sketches: bool,
+    pub sel_planes: bool,
     /// The slicer prints are sent to; none: the first one found.
     pub slicer: Option<std::path::PathBuf>,
     /// Middle-drag pans and Shift+middle orbits, as in Fusion (else the other way round).
@@ -454,6 +460,10 @@ impl Default for UiSettings {
             sel_edges: true,
             sel_priority: 0,
             window_select: true,
+            sel_mode: 0,
+            sel_through: true,
+            sel_sketches: true,
+            sel_planes: true,
             slicer: None,
             middle_pans: false,
             zoom_reversed: false,

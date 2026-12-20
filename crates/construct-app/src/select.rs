@@ -1,0 +1,282 @@
+//! Choosing things: by a box, a loop or by painting over them, and from the SELECT menu by
+//! name, by size, all at once or the other way round.
+
+use super::*;
+use pick::{Region, WinItem, WinWhat};
+
+/// How a left-drag selects.
+pub const WINDOW: u8 = 0;
+pub const FREEFORM: u8 = 1;
+pub const PAINT: u8 = 2;
+
+#[derive(Default)]
+pub struct SelectUi {
+    /// The loop being drawn, in the panel's points.
+    pub path: Vec<DVec2>,
+    /// Where painting has got to.
+    pub paint: Option<DVec2>,
+    name: String,
+    size: [String; 2],
+}
+
+/// Puts what was caught into the selection: instead of it, added to it (Shift), or each
+/// one the other way round (Ctrl).
+pub fn merge(sel: &mut Vec<Sel>, new: Vec<Sel>, shift: bool, ctrl: bool) {
+    if !(shift || ctrl) {
+        sel.clear();
+    }
+    let before = sel.len();
+    for x in new {
+        match sel.iter().position(|y| y.same(&x)) {
+            // only what was selected before: the halves of a rim come as the same edge twice
+            Some(i) if ctrl && i < before => {
+                sel[i] = Sel::Feature(FeatureId(0));
+            }
+            Some(_) => {}
+            None => sel.push(x),
+        }
+    }
+    sel.retain(|s| *s != Sel::Feature(FeatureId(0)));
+}
+
+impl App {
+    /// What a drag collects, by the priority and the filters.
+    fn collects(&self) -> WinWhat {
+        let c = &self.ui_cfg;
+        if c.sel_priority == 1 || !(c.sel_faces || c.sel_edges) {
+            WinWhat::Bodies
+        } else if c.sel_faces {
+            WinWhat::Faces
+        } else {
+            WinWhat::Edges
+        }
+    }
+
+    fn picked_items(&self, s: &Scene, items: &[WinItem], what: WinWhat) -> Vec<Sel> {
+        let one = |it: &WinItem| {
+            let bd = &s.bodies[it.body];
+            let hint = Hint { point: it.point, dir: it.dir };
+            Some(match (what, it.index) {
+                (WinWhat::Faces, Some(i)) => Sel::Face { body: bd.id, name: bd.face_names.get(i)?.clone(), hint },
+                (WinWhat::Edges, Some(i)) => {
+                    let i = self.rims_of(bd.id, &bd.mesh).get(i).copied().flatten().map_or(i, |o| o.min(i));
+                    Sel::Edge { body: bd.id, name: bd.edge_names.get(i)?.clone(), hint }
+                }
+                _ => Sel::Body(bd.id),
+            })
+        };
+        items.iter().filter_map(one).collect()
+    }
+
+    pub(super) fn select_region(&mut self, region: &Region, size: DVec2, m: egui::Modifiers) {
+        let Some(s) = self.scene.clone() else { return };
+        let what = self.collects();
+        let items = pick::region_pick(&s, &self.cam, size, Some(region), self.ui_cfg.sel_through, what);
+        let new = self.picked_items(&s, &items, what);
+        merge(&mut self.sel, new, m.shift, m.ctrl);
+    }
+
+    /// Everything the priority and filters allow.
+    fn everything(&self) -> Vec<Sel> {
+        let Some(s) = &self.scene else { return vec![] };
+        let what = self.collects();
+        let mut all = Vec::new();
+        merge(&mut all, self.picked_items(s, &pick::region_pick(s, &self.cam, DVec2::ONE, None, true, what), what), false, false);
+        all
+    }
+
+    pub(super) fn select_all(&mut self) {
+        self.sel = self.everything();
+        self.say_selected();
+    }
+
+    fn select_others(&mut self) {
+        let was = std::mem::take(&mut self.sel);
+        self.sel = self.everything().into_iter().filter(|x| !was.iter().any(|y| y.same(x))).collect();
+        self.say_selected();
+    }
+
+    fn say_selected(&mut self) {
+        let n = self.sel.len();
+        self.info(format!("{n} selected"));
+    }
+
+    /// The bodies whose name has this in it, whatever the case.
+    fn select_named(&mut self) {
+        let t = self.select.name.trim().to_lowercase();
+        if t.is_empty() {
+            return self.error("Type a name, or a part of one.");
+        }
+        let s = self.scene.clone();
+        self.sel = s.iter().flat_map(|s| &s.bodies).filter(|b| b.visible && b.name.to_lowercase().contains(&t)).map(|b| Sel::Body(b.id)).collect();
+        self.say_selected();
+    }
+
+    /// The bodies whose longest side, along X, Y or Z, is between two lengths.
+    fn select_sized(&mut self) {
+        let Some(s) = self.scene.clone() else { return };
+        let mut at = [0.0, f64::INFINITY];
+        for (v, t) in at.iter_mut().zip(&self.select.size) {
+            if !t.trim().is_empty() {
+                match s.params.eval_field(t, construct_params::Dim::LENGTH) {
+                    Ok(x) => *v = x,
+                    Err(e) => return self.error(format!("{t}: {e}")),
+                }
+            }
+        }
+        let side = |b: &SceneBody| {
+            let (lo, hi) = b.mesh.positions.iter().fold((glam::Vec3::INFINITY, glam::Vec3::NEG_INFINITY), |(l, h), p| (l.min((*p).into()), h.max((*p).into())));
+            f64::from((hi - lo).max_element())
+        };
+        // the display mesh holds single-precision numbers
+        let fits = |d: f64| d >= at[0] - 1e-4 && d <= at[1] + 1e-4;
+        self.sel = s.bodies.iter().filter(|b| b.visible && fits(side(b))).map(|b| Sel::Body(b.id)).collect();
+        self.say_selected();
+    }
+
+    /// What lies under a place in the view when no dialog is open: a face or an edge, as the
+    /// filters have it.
+    pub(super) fn free_hit(&self, lp: DVec2, size: DVec2) -> Option<Hit> {
+        let s = self.scene.as_ref()?;
+        let c = &self.ui_cfg;
+        let edge = if c.sel_edges && c.sel_priority != 1 { pick::pick_edge(s, &self.cam, lp, size, 6.0) } else { None };
+        edge.or_else(|| {
+            if !(c.sel_faces || c.sel_bodies) {
+                return None;
+            }
+            let (o, d) = self.cam.ray(lp, size);
+            pick::pick_face(s, o, d)
+        })
+    }
+
+    /// Body priority, or faces filtered out, takes whole bodies.
+    pub(super) fn as_wanted(&self, s: Sel, whole: bool) -> Sel {
+        match &s {
+            Sel::Face { body, .. } if whole || self.ui_cfg.sel_priority == 1 || !self.ui_cfg.sel_faces => Sel::Body(*body),
+            Sel::Edge { body, .. } if whole || self.ui_cfg.sel_priority == 1 => Sel::Body(*body),
+            _ => s,
+        }
+    }
+
+    /// The sketch or construction plane under a place in the view, where the filters allow
+    /// it. An edge there goes before both, and a face before a plane behind it.
+    pub(super) fn free_feature(&self, lp: DVec2, size: DVec2, hit: &Option<Hit>) -> Option<FeatureId> {
+        let s = self.scene.as_ref()?;
+        if matches!(hit, Some(Hit::Edge { .. })) || self.ui_cfg.sel_priority == 1 {
+            return None;
+        }
+        let sketch = (self.ui_cfg.sel_sketches && self.show_sketches).then(|| pick::pick_sketch(s, &self.cam, lp, size, 5.0, &|f| self.doc.hidden_sketches.contains(&f))).flatten();
+        sketch.or_else(|| {
+            let plane = self.ui_cfg.sel_planes.then(|| self.seen_plane(lp, size)).flatten()?;
+            match plane.0 {
+                PlaneRef::Construction(f) | PlaneRef::Copy(f, _) => Some(f),
+                _ => None,
+            }
+        })
+    }
+
+    /// Takes everything between where painting was and the pointer.
+    pub(super) fn paint_to(&mut self, to: DVec2, size: DVec2) {
+        let Some(at) = &mut self.select.paint else { return };
+        let from = std::mem::replace(at, to);
+        let steps = ((to - from).length() / 4.0).ceil().max(1.0) as usize;
+        for k in 0..=steps {
+            let hit = self.free_hit(from.lerp(to, k as f64 / steps as f64), size);
+            if let Some(s) = hit.and_then(|h| self.hit_to_sel(&h)) {
+                let s = self.as_wanted(s, false);
+                if !self.sel.iter().any(|x| x.same(&s)) {
+                    self.sel.push(s);
+                }
+            }
+        }
+    }
+
+    /// The SELECT dropdown. Returns true when a setting changed.
+    pub(super) fn select_menu(&mut self, ui: &mut egui::Ui) -> bool {
+        let mut marks: Vec<(String, egui::Rect)> = vec![];
+        let c = &mut self.ui_cfg;
+        let mut ch = false;
+        let mut row = |r: egui::Response, key: &str| {
+            marks.push((format!("select-{key}"), r.rect));
+            r
+        };
+        ui.label(RichText::new("A left-drag selects").strong());
+        for (mode, key, label, tip) in [
+            (WINDOW, "window", "In a window (1)", "Drag right for what lies wholly inside, left for anything touched. Starts on empty space."),
+            (FREEFORM, "freeform", "In a freeform loop (2)", "Draw round things: clockwise for what lies wholly inside, the other way for anything touched."),
+            (PAINT, "paint", "By painting (3)", "Everything the pointer passes over."),
+        ] {
+            if row(ui.radio(c.window_select && c.sel_mode == mode, label).on_hover_text(tip), key).clicked() {
+                (c.window_select, c.sel_mode) = (true, mode);
+                ch = true;
+            }
+        }
+        if row(ui.radio(!c.window_select, "Nothing: it orbits"), "orbit").clicked() {
+            c.window_select = false;
+            ch = true;
+        }
+        ch |= row(ui.checkbox(&mut c.sel_through, "Select Through").on_hover_text("Windows and loops also take what is hidden behind other things"), "through").changed();
+        ui.separator();
+        ui.label(RichText::new("Selection priority").strong());
+        ch |= row(ui.radio_value(&mut c.sel_priority, 0, "Faces and edges"), "parts").changed();
+        ch |= row(ui.radio_value(&mut c.sel_priority, 1, "Bodies").on_hover_text("A click or window picks whole bodies"), "whole").changed();
+        ui.separator();
+        ui.label(RichText::new("Selection filters").strong());
+        for (on, key, label, tip) in [
+            (&mut c.sel_bodies, "bodies", "Bodies", "A double-click takes a whole body"),
+            (&mut c.sel_faces, "faces", "Faces", "Off: a click on a face takes its body"),
+            (&mut c.sel_edges, "edges", "Edges", "Edges near the pointer"),
+            (&mut c.sel_sketches, "sketches", "Sketches", "A click on a sketch's line takes the sketch"),
+            (&mut c.sel_planes, "planes", "Construction planes", "A click on a plane takes it"),
+        ] {
+            ch |= row(ui.checkbox(on, label).on_hover_text(tip), key).changed();
+        }
+        ui.separator();
+        let all = row(ui.button("Select All (Ctrl+A)"), "all").clicked();
+        let others = row(ui.button("Invert Selection"), "invert").clicked();
+        let u = &mut self.select;
+        let (mut named, mut sized) = (false, false);
+        ui.horizontal(|ui| {
+            let r = row(ui.add(egui::TextEdit::singleline(&mut u.name).hint_text("part of a name").desired_width(130.0)), "name");
+            named = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+            named |= row(ui.button("By Name").on_hover_text("Shown bodies with this in their name"), "by-name").clicked();
+        });
+        ui.horizontal(|ui| {
+            for (t, hint, key) in u.size.iter_mut().zip(["from", "to"]).map(|(t, h)| (t, h, h)) {
+                row(ui.add(egui::TextEdit::singleline(t).hint_text(hint).desired_width(60.0)), key);
+            }
+            sized = row(ui.button("By Size").on_hover_text("Shown bodies whose longest side along X, Y or Z is between these lengths; an empty one does not count"), "by-size").clicked();
+        });
+        self.mark_handles(marks);
+        if all {
+            self.select_all();
+        }
+        if others {
+            self.select_others();
+        }
+        if named {
+            self.select_named();
+        }
+        if sized {
+            self.select_sized();
+        }
+        ch
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn shift_adds_and_ctrl_turns_round() {
+        let b = |n| Sel::Body(BodyId(FeatureId(n), 0));
+        let mut s = vec![b(1), b(2)];
+        merge(&mut s, vec![b(2), b(3), b(3)], true, false);
+        assert_eq!(s, [b(1), b(2), b(3)]);
+        merge(&mut s, vec![b(2), b(4), b(4)], false, true);
+        assert_eq!(s, [b(1), b(3), b(4)]);
+        merge(&mut s, vec![b(5)], false, false);
+        assert_eq!(s, [b(5)]);
+    }
+}

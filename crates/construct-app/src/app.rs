@@ -22,6 +22,8 @@ use std::time::Instant;
 mod sim;
 #[path = "partslist.rs"]
 mod partslist;
+#[path = "select.rs"]
+mod select;
 #[path = "sheetrule.rs"]
 mod sheetrule;
 #[path = "measure.rs"]
@@ -244,6 +246,9 @@ pub struct App {
     ana: analyse::AnaUi,
     /// Where a window selection drag started (screen points).
     win_start: Option<Pos2>,
+    select: select::SelectUi,
+    /// The sketch or construction plane under the pointer.
+    over_feature: Option<FeatureId>,
     /// Automation for documentation/testing: (output path, frames to wait, actions done).
     pub shot: Option<Shot>,
 }
@@ -448,6 +453,8 @@ impl App {
             measuring: Default::default(),
             ana: Default::default(),
             win_start: None,
+            select: Default::default(),
+            over_feature: None,
             shot: None,
         };
         app.start_design();
@@ -2750,14 +2757,32 @@ impl App {
         if resp.drag_started_by(egui::PointerButton::Primary)
             && free
             && self.ui_cfg.window_select
-            && self.hover.is_none()
+            && let Some(from) = ui.input(|i| i.pointer.press_origin())
         {
-            self.win_start = ui.input(|i| i.pointer.press_origin());
+            match self.ui_cfg.sel_mode {
+                // loops and painting start anywhere, boxes on empty space
+                select::FREEFORM => self.select.path = vec![local(from)],
+                select::PAINT => {
+                    if !(modifiers.shift || modifiers.ctrl) {
+                        self.sel.clear();
+                    }
+                    self.select.paint = Some(local(from));
+                }
+                _ if self.hover.is_none() => self.win_start = Some(from),
+                _ => {}
+            }
+        }
+        let drawing = self.win_start.is_some() || self.select.paint.is_some() || !self.select.path.is_empty();
+        if let Some(p) = pointer.filter(|_| primary_down) {
+            if self.select.path.last().is_some_and(|l| l.distance(local(p)) >= 3.0) {
+                self.select.path.push(local(p));
+            }
+            self.paint_to(local(p), size);
         }
         if resp.dragged() {
             let (dx, dy) = (delta.x as f64, delta.y as f64);
             if middle_down && modifiers.shift == self.ui_cfg.middle_pans
-                || (primary_down && self.sketch.is_none() && !sketch_drag && self.win_start.is_none())
+                || (primary_down && self.sketch.is_none() && !sketch_drag && !drawing)
             {
                 self.cam.orbit(dx, dy);
             } else if middle_down || secondary_down {
@@ -2772,42 +2797,18 @@ impl App {
             && (resp.drag_stopped() || !primary_down)
         {
             self.win_start = None;
-            if let (Some(b), Some(s)) = (pointer, self.scene.as_ref()) {
-                let what = if self.ui_cfg.sel_priority == 1 || !(self.ui_cfg.sel_faces || self.ui_cfg.sel_edges) {
-                    pick::WinWhat::Bodies
-                } else if self.ui_cfg.sel_faces {
-                    pick::WinWhat::Faces
-                } else {
-                    pick::WinWhat::Edges
-                };
-                // dragged rightwards: a window (wholly inside); leftwards: crossing (any part)
-                let crossing = b.x < a.x;
-                let items = pick::window_pick(s, &self.cam, size, local(a), local(b), crossing, what);
-                let sels: Vec<Sel> = items
-                    .iter()
-                    .filter_map(|it| {
-                        let bd = &s.bodies[it.body];
-                        let hint = Hint { point: it.point, dir: it.dir };
-                        Some(match (what, it.index) {
-                            (pick::WinWhat::Faces, Some(i)) => Sel::Face { body: bd.id, name: bd.face_names.get(i)?.clone(), hint },
-                            (pick::WinWhat::Edges, Some(i)) => {
-                                let i = self.rims_of(bd.id, &bd.mesh).get(i).copied().flatten().map_or(i, |o| o.min(i));
-                                Sel::Edge { body: bd.id, name: bd.edge_names.get(i)?.clone(), hint }
-                            }
-                            _ => Sel::Body(bd.id),
-                        })
-                    })
-                    .collect();
-                if !(modifiers.shift || modifiers.ctrl) {
-                    self.sel.clear();
-                }
-                for x in sels {
-                    if !self.sel.iter().any(|y| y.same(&x)) {
-                        self.sel.push(x);
-                    }
-                }
+            if let Some(b) = pointer {
+                self.select_region(&pick::Region::window(local(a), local(b)), size, modifiers);
             }
         }
+        if resp.drag_stopped() || !primary_down {
+            self.select.paint = None;
+            let path = std::mem::take(&mut self.select.path);
+            if path.len() > 2 {
+                self.select_region(&pick::Region::freeform(path), size, modifiers);
+            }
+        }
+        self.over_feature = None;
         // sketch interaction
         if self.sketch.is_some() && self.project_mode {
             self.hover = pointer.filter(|p| rect.contains(*p)).and_then(|p| {
@@ -2876,26 +2877,25 @@ impl App {
             self.hover = pointer.filter(|p| rect.contains(*p)).and_then(|p| {
                 let lp = local(p);
                 let s = self.scene.as_ref()?;
-                let free = self.dialog.is_none();
-                let cfg = &self.ui_cfg;
+                if self.dialog.is_none() {
+                    return self.free_hit(lp, size);
+                }
                 let edge_first = matches!(
                     self.dialog.as_ref().map(|d| d.field),
                     Some(Field::Edges | Field::AxisEdge | Field::AxisEdge2 | Field::JointA | Field::JointB)
-                ) || self.dialog.as_ref().is_some_and(|d| matches!(d.kind, FeatureKind::Align { .. }))
-                    || (free && cfg.sel_edges && cfg.sel_priority != 1);
+                ) || self.dialog.as_ref().is_some_and(|d| matches!(d.kind, FeatureKind::Align { .. }));
                 let e = if edge_first {
                     pick::pick_edge(s, &self.cam, lp, size, 6.0)
                 } else {
                     None
                 };
                 e.or_else(|| {
-                    if free && !(cfg.sel_faces || cfg.sel_bodies) {
-                        return None;
-                    }
                     let (o, d) = self.cam.ray(lp, size);
                     pick::pick_face(s, o, d)
                 })
             });
+            let idle = free && !drawing && self.sim.pick.is_none() && self.looks.brush.is_none();
+            self.over_feature = pointer.filter(|p| idle && rect.contains(*p)).and_then(|p| self.free_feature(local(p), size, &self.hover));
             if resp.clicked()
                 && let Some(p) = resp.interact_pointer_pos()
             {
@@ -2922,22 +2922,13 @@ impl App {
                 } else if self.dialog.is_some() {
                     self.dialog_pick(hit, local(p));
                 } else if self.sim_click(&hit) || self.look_click(&hit) {
+                } else if let Some(f) = self.over_feature {
+                    self.toggle_sel(Sel::Feature(f), modifiers.shift || modifiers.ctrl);
                 } else {
                     match hit.as_ref().and_then(|h| self.hit_to_sel(h)) {
                         Some(s) => {
-                            // body priority (or faces filtered out) picks whole bodies; a
-                            // double-click selects the whole body too
-                            let whole = self.ui_cfg.sel_priority == 1
-                                || (matches!(s, Sel::Face { .. }) && !self.ui_cfg.sel_faces);
-                            let s = if resp.double_clicked() || whole {
-                                if let Sel::Face { body, .. } | Sel::Edge { body, .. } = &s {
-                                    Sel::Body(*body)
-                                } else {
-                                    s
-                                }
-                            } else {
-                                s
-                            };
+                            // a double-click selects the whole body
+                            let s = self.as_wanted(s, resp.double_clicked());
                             self.toggle_sel(s, modifiers.shift || modifiers.ctrl);
                         }
                         None => {
@@ -3019,7 +3010,7 @@ impl App {
                 if Some(*fid) == editing || self.doc.hidden_sketches.contains(fid) {
                     continue;
                 }
-                let selected = self.sel.iter().any(|x| matches!(x, Sel::Feature(f) if f == fid));
+                let selected = self.over_feature == Some(*fid) || self.sel.iter().any(|x| matches!(x, Sel::Feature(f) if f == fid));
                 for c in &ss.sketch.curves {
                     let pts: Vec<Pos2> = sketcher::curve_poly(&ss.sketch, c)
                         .iter()
@@ -3132,6 +3123,19 @@ impl App {
                 }
             }
         }
+        if self.select.path.len() > 1 {
+            let at: Vec<Pos2> = self.select.path.iter().map(|q| rect.min + egui::vec2(q.x as f32, q.y as f32)).collect();
+            let back = [at[at.len() - 1], at[0]];
+            if pick::turn(&self.select.path) >= 0.0 {
+                let line = egui::Stroke::new(1.5, Color32::from_rgb(80, 160, 255));
+                painter.add(egui::Shape::line(at, line));
+                painter.line_segment(back, egui::Stroke::new(0.8, line.color));
+            } else {
+                let line = egui::Stroke::new(1.5, Color32::from_rgb(90, 220, 140));
+                painter.extend(egui::Shape::dashed_line(&at, line, 6.0, 4.0));
+                painter.extend(egui::Shape::dashed_line(&back, egui::Stroke::new(0.8, line.color), 6.0, 4.0));
+            }
+        }
         self.radial_menu(ui);
         self.feed_waiting();
         self.sim_arrows(&painter);
@@ -3146,6 +3150,19 @@ impl App {
                 egui::FontId::proportional(15.0),
                 Color32::from_rgb(255, 220, 120),
             );
+        }
+        // construction planes that are selected, or would be by a click
+        if let Some(s) = &self.scene {
+            for (p, fr) in shown_planes(s, &self.doc) {
+                let (PlaneRef::Construction(f) | PlaneRef::Copy(f, _)) = p else { continue };
+                if self.over_feature == Some(f) || self.sel.contains(&Sel::Feature(f)) {
+                    let c = plane_corners(&fr, f64::from(self.model_extent) / 2.0);
+                    let at: Vec<Pos2> = c.iter().filter_map(|p| self.cam.project(*p, size)).map(|q| rect.min + egui::vec2(q.x as f32, q.y as f32)).collect();
+                    if at.len() == 4 {
+                        painter.add(egui::Shape::closed_line(at, egui::Stroke::new(2.0, Color32::from_rgb(255, 170, 60))));
+                    }
+                }
+            }
         }
         // the construction plane a click would take
         if self.wants_plane()
@@ -7864,36 +7881,19 @@ impl App {
             }
             let resp = resp.on_hover_text("Selection priority and filters");
             let title = RichText::new("SELECT     ").size(11.0).strong().color(Color32::from_rgb(170, 178, 192));
-            let mr = ui.menu_button(title, |ui| {
+            // it stays open while things are ticked and typed in it
+            let stay = egui::PopupCloseBehavior::CloseOnClickOutside;
+            let (mr, _) = egui::containers::menu::MenuButton::new(title).config(egui::containers::menu::MenuConfig::new().close_behavior(stay)).ui(ui, |ui| {
                 ui.set_min_width(260.0);
                 save |= self.select_menu(ui);
             });
-            caret(ui.painter(), mr.response.rect);
-            egui::Popup::menu(&resp).show(|ui| {
+            caret(ui.painter(), mr.rect);
+            egui::Popup::menu(&resp).close_behavior(stay).show(|ui| {
                 ui.set_min_width(260.0);
                 save |= self.select_menu(ui);
             });
         });
         save
-    }
-
-    fn select_menu(&mut self, ui: &mut egui::Ui) -> bool {
-        let c = &mut self.ui_cfg;
-        let mut ch = false;
-        ui.label(RichText::new("Selection priority").strong());
-        ch |= ui.radio_value(&mut c.sel_priority, 0, "Faces and edges").changed();
-        ch |= ui.radio_value(&mut c.sel_priority, 1, "Bodies").on_hover_text("A click or window picks whole bodies").changed();
-        ui.separator();
-        ui.label(RichText::new("Selection filters").strong());
-        ch |= ui.checkbox(&mut c.sel_bodies, "Bodies").changed();
-        ch |= ui.checkbox(&mut c.sel_faces, "Faces").changed();
-        ch |= ui.checkbox(&mut c.sel_edges, "Edges").changed();
-        ui.separator();
-        ch |= ui
-            .checkbox(&mut c.window_select, "Left-drag draws a selection window")
-            .on_hover_text("Drag right for a window (items wholly inside), left for a crossing selection (anything touched). Off: left-drag orbits.")
-            .changed();
-        ch
     }
 
     /// Tools that work while a sketch or dialog is open.
@@ -8981,6 +8981,9 @@ impl App {
                 Key::D,
                 Key::X,
                 Key::Enter,
+                Key::Num1,
+                Key::Num2,
+                Key::Num3,
             ]
             .into_iter()
             .filter(|k| i.key_pressed(*k) && i.modifiers.is_none())
@@ -9039,6 +9042,9 @@ impl App {
             return;
         }
         let on_sheet = self.sheet_shown();
+        if !on_sheet && !self.home && self.dialog.is_none() && ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, Key::A)) {
+            self.select_all();
+        }
         for k in keys {
             if on_sheet && self.sheet_key(k) {
                 continue;
@@ -9074,6 +9080,16 @@ impl App {
                     }
                 }
                 Key::F => self.fit(),
+                Key::Num1 | Key::Num2 | Key::Num3 if self.dialog.is_none() && !self.home && !on_sheet => {
+                    let (mode, what) = match k {
+                        Key::Num1 => (select::WINDOW, "draws a window"),
+                        Key::Num2 => (select::FREEFORM, "draws a freeform loop"),
+                        _ => (select::PAINT, "paints over things"),
+                    };
+                    (self.ui_cfg.window_select, self.ui_cfg.sel_mode) = (true, mode);
+                    self.save_ui();
+                    self.info(format!("To select, a left-drag {what}."));
+                }
                 // Fusion's S: the command search, with Sketch on top (S, Enter starts a sketch)
                 Key::S if self.dialog.is_none() && !self.home => self.cmd_search = Some((String::new(), 0)),
                 Key::E if self.dialog.is_none() => self.start_tool("extrude"),
@@ -9984,6 +10000,12 @@ impl App {
                     println!("materials: {:?} {:?} known {:?}", self.doc.materials.iter().map(|m| (&m.name, m.density, m.expansion, &m.like)).collect::<Vec<_>>(), self.doc.body_materials, self.ui_cfg.materials.iter().map(|m| &m.name).collect::<Vec<_>>());
                     println!("components: {:?}", self.doc.components.iter().map(|c| format!("{} in [{}] {:?} {} {:?}", c.name, c.parent, c.bodies.iter().map(|b| b.to_string()).collect::<Vec<_>>(), c.part_number, c.properties.iter().map(|p| (&p.name, &p.value, p.listed)).collect::<Vec<_>>())).collect::<Vec<_>>());
                     println!("shown: {:?} selected {}", self.scene.iter().flat_map(|s| &s.bodies).filter(|b| b.visible).map(|b| b.id.to_string()).collect::<Vec<_>>(), self.sel.len());
+                    println!("picked: {:?}", self.sel.iter().map(|s| match s {
+                        Sel::Face { body, name, .. } => format!("face {body} {name}"),
+                        Sel::Edge { body, name, .. } => format!("edge {body} {name}"),
+                        Sel::Body(b) => format!("body {b}"),
+                        Sel::Feature(f) => format!("feature {f}"),
+                    }).collect::<Vec<_>>());
                     println!("waiting: {:?}", self.waiting.as_ref().map(|w| &w.1));
                     for b in self.scene.iter().flat_map(|s| &s.bodies) {
                         if let SceneBodyKind::Solid { mass: Some(m), .. } = &b.kind {
