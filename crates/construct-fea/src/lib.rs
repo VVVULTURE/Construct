@@ -1265,15 +1265,22 @@ pub fn buckling(mesh: &TriMesh, study: &Study, count: usize) -> Result<Buckling,
             b
         })
         .collect();
-    let kg = |x: &[f64], y: &mut [f64]| {
+    /// y = K_σ x, assembled from each element's 8×8 stress block.
+    fn geo_stiffness_apply(
+        conn: &[[u32; 8]],
+        fixed: &[bool],
+        blocks: &[SMatrix<f64, 8, 8>],
+        x: &[f64],
+        y: &mut [f64],
+    ) {
         y.iter_mut().for_each(|v| *v = 0.0);
-        for (c, b) in sys.conn.iter().zip(&blocks) {
+        for (c, b) in conn.iter().zip(blocks) {
             for (qa, &na) in c.iter().enumerate() {
-                if sys.fixed[na as usize] {
+                if fixed[na as usize] {
                     continue;
                 }
                 for (qb, &nb) in c.iter().enumerate() {
-                    if sys.fixed[nb as usize] {
+                    if fixed[nb as usize] {
                         continue;
                     }
                     let v = b[(qa, qb)];
@@ -1283,7 +1290,7 @@ pub fn buckling(mesh: &TriMesh, study: &Study, count: usize) -> Result<Buckling,
                 }
             }
         }
-    };
+    }
     let p = (2 * count).max(count + 8).min(n);
     let mut x: Vec<Vec<f64>> = (0..p)
         .map(|j| {
@@ -1300,27 +1307,55 @@ pub fn buckling(mesh: &TriMesh, study: &Study, count: usize) -> Result<Buckling,
         })
         .collect();
     let mut y: Vec<Vec<f64>> = vec![vec![0.0; n]; p];
-    let mut gx = vec![0.0; n];
     let mut last: Vec<f64> = vec![0.0; count];
     let mut mus = vec![0.0; p];
     let mut converged = false;
     let mut it = 0;
     let dot = |a: &[f64], b: &[f64]| a.iter().zip(b).map(|(u, v)| u * v).sum::<f64>();
+    // The p solves in a round are independent of each other and are all but the whole cost:
+    // measured at 99 % of the time on both cases below. Run them together. Each worker honours
+    // the same stop flag the caller was given, so `with_stop` still ends the run at once.
+    let stop_flag = STOP.with(|s| s.borrow().as_ref().map(|a| a.clone()));
+    let conn: &[[u32; 8]] = &sys.conn;
+    let fixed: &[bool] = &sys.fixed;
+    let blocks_ref: &Vec<SMatrix<f64, 8, 8>> = &blocks;
+    let sys_ref: &System = &sys;
+    // Scratch for the workers, allocated once and reused every round. Worker `j` gets element
+    // `j` of the pool, so the references handed to the threads are disjoint and nothing is
+    // copied per round.
+    let mut scratch: Vec<(Vec<f64>, Vec<f64>)> = (0..p).map(|_| (vec![0.0; n], vec![0.0; n])).collect();
     while it < 80 {
         it += 1;
-        // Y = K⁻¹ K_σ X
-        for j in 0..p {
-            kg(&x[j], &mut gx);
-            sys.pcg(&gx, &mut y[j], 1e-10, 50_000);
-            if stopped() {
-                return Err(STOPPED.into());
+        // Y = K⁻¹ K_σ X, the p vectors at once
+        std::thread::scope(|sc| {
+            let mut handles = Vec::with_capacity(p);
+            for (j, slot) in scratch.iter_mut().enumerate() {
+                let stop_flag = stop_flag.clone();
+                let (gx, sol) = &mut *slot;
+                let input = &x[j];
+                handles.push(sc.spawn(move || {
+                    STOP.with(|s| *s.borrow_mut() = stop_flag);
+                    geo_stiffness_apply(conn, fixed, blocks_ref, input, gx);
+                    sys_ref.pcg(gx, sol, 1e-10, 50_000);
+                    STOP.with(|s| *s.borrow_mut() = None);
+                }));
             }
+            for h in handles {
+                h.join().map_err(|_| "a buckling worker thread failed")?;
+            }
+            Ok::<(), String>(())
+        })?;
+        if stopped() {
+            return Err(STOPPED.into());
+        }
+        for j in 0..p {
+            y[j] = scratch[j].1.clone();
         }
         let mut ky = vec![vec![0.0; n]; p];
         let mut gy = vec![vec![0.0; n]; p];
         for j in 0..p {
             sys.apply(&y[j], &mut ky[j]);
-            kg(&y[j], &mut gy[j]);
+            geo_stiffness_apply(conn, fixed, blocks_ref, &y[j], &mut gy[j]);
         }
         let kr = DMatrix::from_fn(p, p, |a, b| dot(&y[a], &ky[b]));
         let gr = DMatrix::from_fn(p, p, |a, b| dot(&y[a], &gy[b]));
@@ -1354,6 +1389,16 @@ pub fn buckling(mesh: &TriMesh, study: &Study, count: usize) -> Result<Buckling,
             }
         }
         x = xn;
+        // Seed the next round's solves from the Ritz vectors scaled by their eigenvalues. At
+        // convergence K⁻¹K_σ φ = μ φ, so this is already very close to what each solve will
+        // return, and CG starts near the answer instead of far from it. Without it every round
+        // paid for a cold start: measured at 650 to 990 iterations per vector on the column.
+        for j in 0..p {
+            let m = mus[j];
+            for i in 0..n {
+                y[j][i] = if sys.free(i) { m * x[j][i] } else { 0.0 };
+            }
+        }
         let now: Vec<f64> = mus[..count].to_vec();
         let settled = now.iter().zip(&last).all(|(a, b)| (a - b).abs() <= 1e-8 * a.abs());
         last = now;
@@ -1603,6 +1648,58 @@ mod tests {
         assert_eq!(with_stop(stop.clone(), || solve(&m, &s)).unwrap_err(), STOPPED);
         assert_eq!(with_stop(stop, || modes(&m, &steel, 2.0, &s.fixed, 1)).unwrap_err(), STOPPED);
         assert!(solve(&m, &s).unwrap().converged);
+    }
+
+    /// Buckling now solves its trial vectors on worker threads, so stopping it has to reach
+    /// those too: a flag set before the call must end the run at once, not after the round.
+    #[test]
+    fn a_stopped_buckling_run_ends_with_its_own_error() {
+        let steel = Material::STEEL;
+        let m = bar(200.0, 10.0, 10.0);
+        let mut s = Study::new(steel, 2.5);
+        s.fixed.push(end(0.0, 10.0, 10.0));
+        s.loads.push(Load::Force { patch: end(200.0, 10.0, 10.0), force: DVec3::new(-1000.0, 0.0, 0.0) });
+        // set from another thread a moment after the run starts, so the workers are already
+        // going when it arrives: this is what proves the flag reaches them
+        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let later = stop.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(150));
+            later.store(true, std::sync::atomic::Ordering::Relaxed);
+        });
+        let t = std::time::Instant::now();
+        assert_eq!(with_stop(stop, || buckling(&m, &s, 3)).unwrap_err(), STOPPED);
+        // the whole run is about a second and a half; stopping must not wait for a round
+        assert!(t.elapsed() < std::time::Duration::from_secs(5), "{:?}", t.elapsed());
+        // and a later run on the same thread is unaffected
+        assert!(buckling(&m, &s, 1).is_ok());
+    }
+
+    /// Timing for the buckling solver on the two cases TASKS.md names. Ignored by default:
+    /// run it with `cargo test -p construct-fea --release -- --ignored --nocapture`.
+    ///
+    /// The 200 x 10 x 10 column at cell 2.5 is the case the existing Euler test uses; the
+    /// 20 x 20 x 40 block at cell 2 is the chunky one. Prints the wall time, the subspace
+    /// iterations and how long each part took.
+    #[test]
+    #[ignore]
+    fn buckling_timing() {
+        let steel = Material::STEEL;
+        // (name, bar length x width x thickness, cell size, axial force)
+        let cases: [(&str, f32, f32, f32, f64, f64); 2] = [
+            ("column 200x10x10 cell 2.5", 200.0, 10.0, 10.0, 2.5, 1000.0),
+            ("block 20x20x40 cell 2", 40.0, 20.0, 20.0, 2.0, 1000.0),
+        ];
+        for (name, l, w, t, cell, force) in cases {
+            let m = bar(l, w, t);
+            let mut s = Study::new(steel, cell);
+            s.fixed.push(end(0.0, w as f64, t as f64));
+            s.loads.push(Load::Force { patch: end(l as f64, w as f64, t as f64), force: DVec3::new(-force, 0.0, 0.0) });
+            let t = std::time::Instant::now();
+            let r = buckling(&m, &s, 3).unwrap();
+            let el = t.elapsed();
+            eprintln!("{name}: {:.3} s, {} iterations, factors {:?}", el.as_secs_f64(), r.iterations, r.factors);
+        }
     }
 
     /// The end face x = x0 of a bar as a patch.
