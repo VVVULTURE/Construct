@@ -1075,6 +1075,21 @@ pub enum AlignOn {
     Plane { plane: PlaneRef },
     /// Only to land on: a point of the axis and its direction.
     Axis { axis: AxisRef },
+    /// The corner where an edge starts or ends. Points have no direction, so a body is only
+    /// slid from or to one, never turned.
+    Corner {
+        corner: EdgeRef,
+        #[serde(default)]
+        end: bool,
+    },
+    /// Only to land on: a point of a sketch, or with none its plane.
+    Sketch {
+        sketch: FeatureId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        point: Option<u32>,
+    },
+    /// Only to land on: a point given by its coordinates.
+    Place { place: [String; 3] },
 }
 
 impl AlignOn {
@@ -1085,8 +1100,13 @@ impl AlignOn {
             AlignOn::Edge { edge, .. } => Some(edge.body),
             AlignOn::Plane { plane: PlaneRef::Face(f) } => Some(f.body),
             AlignOn::Axis { axis: AxisRef::Edge(e) } => Some(e.body),
-            AlignOn::Plane { .. } | AlignOn::Axis { .. } => None,
+            AlignOn::Corner { corner, .. } => Some(corner.body),
+            AlignOn::Plane { .. } | AlignOn::Axis { .. } | AlignOn::Sketch { .. } | AlignOn::Place { .. } => None,
         }
+    }
+    /// Is it a point, which has no direction to turn a body by?
+    pub fn is_point(&self) -> bool {
+        matches!(self, AlignOn::Corner { .. } | AlignOn::Sketch { point: Some(_), .. } | AlignOn::Place { .. })
     }
     pub fn name(&self) -> &str {
         match self {
@@ -1094,6 +1114,9 @@ impl AlignOn {
             AlignOn::Edge { edge, .. } => &edge.name,
             AlignOn::Plane { .. } => "plane",
             AlignOn::Axis { .. } => "axis",
+            AlignOn::Corner { corner, .. } => &corner.name,
+            AlignOn::Sketch { .. } => "sketch",
+            AlignOn::Place { .. } => "point",
         }
     }
 }
@@ -2285,6 +2308,7 @@ impl FeatureKind {
                     match on {
                         AlignOn::Plane { plane: p } => plane(p, &mut d),
                         AlignOn::Axis { axis: a } => axis(a, &mut d),
+                        AlignOn::Sketch { sketch, .. } => drop(d.insert(*sketch)),
                         _ => d.extend(on.body().map(|b| b.0)),
                     }
                 }

@@ -233,7 +233,7 @@ impl App {
     }
 
     /// The corner of a body where an edge ends.
-    fn vertex(&self, s: &Scene, body: usize, edge: usize, at: DVec3) -> Option<Sel> {
+    pub(super) fn vertex(&self, s: &Scene, body: usize, edge: usize, at: DVec3) -> Option<Sel> {
         let b = &s.bodies[body];
         let line = &b.mesh.edges.get(edge)?.1;
         let p = |q: &[f32; 3]| DVec3::from(q.map(f64::from));
@@ -254,6 +254,14 @@ impl App {
 
     /// Dots on the corners that are selected, or would be by a click.
     pub(super) fn draw_vertices(&self, painter: &egui::Painter, rect: egui::Rect, size: DVec2) {
+        if let Some((_, at)) = &self.over_land {
+            let on: Vec<egui::Pos2> = at.iter().filter_map(|p| self.cam.project(*p, size)).map(|q| rect.min + egui::vec2(q.x as f32, q.y as f32)).collect();
+            match on[..] {
+                [q] => drop(painter.circle(q, 5.0, Color32::from_rgb(255, 170, 60), egui::Stroke::new(1.5, Color32::from_rgb(40, 30, 20)))),
+                [a, b] => drop(painter.line_segment([a, b], egui::Stroke::new(3.0, Color32::from_rgb(255, 170, 60)))),
+                _ => {}
+            }
+        }
         for s in self.sel.iter().chain(&self.over_vertex) {
             if let Sel::Vertex { at, .. } = s
                 && let Some(q) = self.cam.project(*at, size)

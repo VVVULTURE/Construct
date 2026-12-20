@@ -862,16 +862,16 @@ impl Engine {
     }
 
     /// The point and unit direction Align takes from a face or edge.
-    fn align_on(&mut self, on: &AlignOn, st: &State, status: &mut FeatureStatus) -> FResult<(DVec3, DVec3)> {
+    fn align_on(&mut self, on: &AlignOn, ev: &Evaluated, st: &State, status: &mut FeatureStatus) -> FResult<(DVec3, Option<DVec3>)> {
         match on {
             AlignOn::Face(f) => {
                 let h = self.face(st, f, status)?;
                 let fi = self.kernel.face_info(h).map_err(ke)?;
                 match (fi.kind, fi.axis) {
-                    (SurfaceKind::Plane, _) => Ok((fi.centroid, fi.normal.normalize())),
+                    (SurfaceKind::Plane, _) => Ok((fi.centroid, Some(fi.normal.normalize()))),
                     (SurfaceKind::Cylinder | SurfaceKind::Cone, Some((o, d, _))) => {
                         let d = d.normalize();
-                        Ok((o + d * (fi.centroid - o).dot(d), d))
+                        Ok((o + d * (fi.centroid - o).dot(d), Some(d)))
                     }
                     _ => Err("Align needs flat or round faces, or straight or circular edges".into()),
                 }
@@ -881,7 +881,7 @@ impl Engine {
                 let i = self.kernel.edge_info(h).map_err(ke)?;
                 if i.circle.is_some() {
                     let f = self.joint_frame(&JointOrigin::Circle(edge.clone()), st, &Evaluated::default(), status)?;
-                    return Ok((f.origin, f.z().normalize()));
+                    return Ok((f.origin, Some(f.z().normalize())));
                 }
                 if i.kind != construct_geom::CurveKind::Line {
                     return Err("Align needs flat or round faces, or straight or circular edges".into());
@@ -891,16 +891,28 @@ impl Engine {
                     EdgeSpot::Start => i.start,
                     EdgeSpot::End => i.end,
                 };
-                Ok((p, (i.end - i.start).normalize()))
+                Ok((p, Some((i.end - i.start).normalize())))
             }
             AlignOn::Plane { plane } => {
                 let f = self.plane_frame(plane, st, status)?;
-                Ok((f.origin, f.z().normalize()))
+                Ok((f.origin, Some(f.z().normalize())))
             }
             AlignOn::Axis { axis } => {
                 let (p, d) = self.axis(axis, st, status)?;
-                Ok((p, d.normalize()))
+                Ok((p, Some(d.normalize())))
             }
+            AlignOn::Corner { corner, end } => {
+                let h = self.edge(st, corner, status)?;
+                let i = self.kernel.edge_info(h).map_err(ke)?;
+                Ok((if *end { i.end } else { i.start }, None))
+            }
+            AlignOn::Sketch { sketch, point } => {
+                let s = st.sketches.get(sketch).ok_or_else(|| format!("sketch {sketch} is not available"))?;
+                let Some(n) = point else { return Ok((s.frame.origin, Some(s.frame.z().normalize()))) };
+                let p = s.sketch.pos(*n).ok_or_else(|| format!("sketch point {n} no longer exists"))?;
+                Ok((s.frame.to_world(DVec2::new(p[0], p[1])), None))
+            }
+            AlignOn::Place { place: [x, y, z] } => Ok((DVec3::new(Self::len(ev, x)?, Self::len(ev, y)?, Self::len(ev, z)?), None)),
         }
     }
 
@@ -2875,7 +2887,7 @@ impl Engine {
                 }
             }
             FeatureKind::Align { body, with, from, to, flush, slide, offset, angle } => {
-                if !matches!(from, AlignOn::Face(_) | AlignOn::Edge { .. }) || from.body() != Some(*body) {
+                if !matches!(from, AlignOn::Face(_) | AlignOn::Edge { .. } | AlignOn::Corner { .. }) || from.body() != Some(*body) {
                     return Err("what is moved must be on the moving body".into());
                 }
                 if to.body().is_some_and(|b| b == *body || with.contains(&b)) {
@@ -2883,8 +2895,15 @@ impl Engine {
                 }
                 let off = if offset.trim().is_empty() { 0.0 } else { Self::len(ev, offset)? };
                 let ang = if angle.trim().is_empty() { 0.0 } else { Self::ang(ev, angle)? };
-                let ((p, u), (q, v)) = (self.align_on(from, st, status)?, self.align_on(to, st, status)?);
-                let m = if *slide { DMat4::from_translation(q + v * off - p) } else { align_matrix(p, u, q, v, *flush, off, ang) };
+                let ((p, u), (q, v)) = (self.align_on(from, ev, st, status)?, self.align_on(to, ev, st, status)?);
+                let m = match (u, v) {
+                    (Some(u), Some(v)) if !*slide => align_matrix(p, u, q, v, *flush, off, ang),
+                    _ => match v.or(u) {
+                        Some(d) => DMat4::from_translation(q + d * off - p),
+                        None if off != 0.0 => return Err("two points have no direction to keep an offset along: set it to 0".into()),
+                        None => DMat4::from_translation(q - p),
+                    },
+                };
                 for body in std::iter::once(body).chain(with).collect::<BTreeSet<_>>() {
                     if let Some(mesh) = st.meshes.get_mut(body) {
                         *mesh = Arc::new(mesh.transformed(&m));

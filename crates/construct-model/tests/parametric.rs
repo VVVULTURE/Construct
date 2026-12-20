@@ -6035,3 +6035,82 @@ fn pattern_copies_get_what_their_original_is_given_later() {
     h.apply(&mut doc, &Command::SetComponents { components: all }).unwrap();
     assert!(doc.components.len() == 2 && eng.recompute(&doc).bodies.len() == 4);
 }
+
+/// A body is slid, unturned, from a corner or face onto a corner, a point of a sketch or one
+/// given by its coordinates, and turned onto a sketch's plane or one of its lines.
+#[test]
+fn align_lands_on_points_and_sketches() {
+    use glam::DVec3;
+    let (mut doc, mut h) = (Document::new("align points"), History::new());
+    h.apply(&mut doc, &Command::SetParam { name: "far".into(), expr: "70 mm".into(), comment: String::new() }).unwrap();
+    let bar = BodyId(add(&mut doc, &mut h, bx("30", "4", "2", ["0", "0", "0"])), 0);
+    let post = BodyId(add(&mut doc, &mut h, bx("10", "10", "20", ["100", "50", "0"])), 0);
+    // a line from (3, 4) to (3, 14) of a plane 25 up
+    let mut sk = construct_sketch::Sketch2d::default();
+    let (a, b) = (sk.add_point(3.0, 4.0), sk.add_point(3.0, 14.0));
+    let line = sk.add_line(a, b);
+    let up = add(&mut doc, &mut h, FeatureKind::ConstructionPlane { base: PlaneRef::Origin(OriginPlane::XY), offset: "25".into() });
+    let sketch = add(&mut doc, &mut h, FeatureKind::Sketch { plane: PlaneRef::Construction(up), sketch: sk, projected: vec![] });
+    let mut e = engine();
+    let s = e.recompute(&doc);
+    assert_eq!(s.errors(), 0, "{:?}", s.status);
+    // the corner of a body at a place
+    let corner = |body: BodyId, at: [f64; 3]| {
+        let b = s.body(body).unwrap();
+        let is = |p: &[f32; 3]| DVec3::from(p.map(f64::from)).distance(DVec3::from(at)) < 1e-4;
+        let (i, end) = b.mesh.edges.iter().enumerate().find_map(|(i, (_, p))| if is(&p[0]) { Some((i, false)) } else { is(p.last().unwrap()).then_some((i, true)) }).unwrap();
+        AlignOn::Corner { corner: EdgeRef { body, name: b.edge_names[i].clone(), hint: None }, end }
+    };
+    let face = |n: &str| AlignOn::Face(FaceRef { body: bar, name: format!("{}:{n}", bar.0), hint: None });
+    let kind = |from: &AlignOn, to: AlignOn, offset: &str| FeatureKind::Align { body: bar, with: vec![], from: from.clone(), to, flush: false, slide: false, offset: offset.into(), angle: String::new() };
+    let tip = corner(bar, [30.0, 4.0, 2.0]);
+    let al = add(&mut doc, &mut h, kind(&tip, corner(post, [100.0, 50.0, 20.0]), ""));
+    let place = |p: [&str; 3]| AlignOn::Place { place: p.map(String::from) };
+    let point = |n| AlignOn::Sketch { sketch, point: Some(n) };
+    let middle = |m: &construct_geom::MassProps| ((m.bbox_min + m.bbox_max) / 2.0, m.bbox_max - m.bbox_min);
+    // the far top corner of the bar lies 15, 2, 1 from its middle
+    let long = DVec3::new(30.0, 4.0, 2.0);
+    for (from, to, offset, at) in [
+        (tip.clone(), corner(post, [100.0, 50.0, 20.0]), "", [85.0, 48.0, 19.0]),
+        (tip.clone(), point(b), "", [-12.0, 12.0, 24.0]),
+        (tip.clone(), place(["far", "1", "-5"]), "", [55.0, -1.0, -6.0]),
+        // the middle of the bottom on a point, 3 along the way the bottom looks
+        (face("-z"), point(a), "3", [3.0, 4.0, 23.0]),
+        // the corner on a plane's origin, and 2 above it
+        (tip.clone(), AlignOn::Sketch { sketch, point: None }, "2", [-15.0, -2.0, 26.0]),
+    ] {
+        h.apply(&mut doc, &Command::EditFeature { id: al, kind: kind(&from, to.clone(), offset) }).unwrap();
+        let s = e.recompute(&doc);
+        assert_eq!(s.errors(), 0, "{:?}", s.status[&al]);
+        let (c, size) = middle(&solid(&s, bar));
+        assert!(c.distance(DVec3::from(at)) < 1e-9 && size.distance(long) < 1e-9, "{to:?}: {c} {size}");
+    }
+    // faces do turn: the bar's end on the sketch's plane stands it up from there; along its
+    // line the bar lies along y, the middles of the edge and the line's start together
+    let mut turned = |from, to| {
+        h.apply(&mut doc, &Command::EditFeature { id: al, kind: kind(&from, to, "") }).unwrap();
+        let s = e.recompute(&doc);
+        assert_eq!(s.errors(), 0, "{:?}", s.status[&al]);
+        middle(&solid(&s, bar))
+    };
+    let (c, size) = turned(face("-x"), AlignOn::Sketch { sketch, point: None });
+    assert!(c.distance(DVec3::new(0.0, 0.0, 40.0)) < 1e-9 && (size.z - 30.0).abs() < 1e-9, "{c} {size}");
+    let b = s.body(bar).unwrap();
+    let i = b.mesh.edges.iter().position(|(_, p)| p.iter().all(|p| p[1].abs() < 1e-4 && p[2].abs() < 1e-4)).unwrap();
+    let edge = AlignOn::Edge { edge: EdgeRef { body: bar, name: b.edge_names[i].clone(), hint: None }, at: EdgeSpot::Middle };
+    let (c, size) = turned(edge, AlignOn::Axis { axis: AxisRef::SketchLine { sketch, curve: line } });
+    assert!((c.y - 4.0).abs() < 1e-9 && (size.y - 30.0).abs() < 1e-9, "{c} {size}");
+    // saved, read and dependent on what it stands on
+    for to in [point(a), AlignOn::Sketch { sketch, point: None }, place(["far", "1", "2"]), tip.clone()] {
+        let k = kind(&tip, to, "1");
+        assert_eq!(serde_json::from_str::<FeatureKind>(&serde_json::to_string(&k).unwrap()).unwrap(), k);
+    }
+    let mut refused = |to, offset: &str, why: &str| {
+        h.apply(&mut doc, &Command::EditFeature { id: al, kind: kind(&tip, to, offset) }).unwrap();
+        let s = e.recompute(&doc);
+        assert!(s.status[&al].errors.iter().any(|e| e.contains(why)), "{:?}", s.status[&al]);
+    };
+    refused(point(a), "3", "no direction");
+    refused(point(99), "", "no longer exists");
+    assert!(doc.dependents(sketch).contains(&al));
+}

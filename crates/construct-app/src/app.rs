@@ -259,6 +259,8 @@ pub struct App {
     /// The sketch or construction plane under the pointer.
     over_feature: Option<FeatureId>,
     over_vertex: Option<Sel>,
+    /// Part of a sketch the open Align dialog would land on by a click, and where it is.
+    over_land: Option<(AlignOn, Vec<DVec3>)>,
     /// How derived designs stand to their files, when that was last looked at, and at what.
     derived: Vec<(FeatureId, construct_io::Source)>,
     derived_at: Option<Instant>,
@@ -477,6 +479,7 @@ impl App {
             select: Default::default(),
             over_feature: None,
             over_vertex: None,
+            over_land: None,
             derived: vec![],
             derived_at: None,
             derived_key: 0,
@@ -1304,10 +1307,16 @@ impl App {
                 }
             }
             "align" => {
-                let mut picked = self.sel.iter().cloned().filter_map(|s| align_pick(Some(s)));
+                let mut picked: Vec<AlignOn> = self.sel.iter().cloned().filter_map(|s| align_pick(Some(s), self.scene.as_deref())).collect();
+                // a sketch among them is only something to land on
+                let sketch = |f: &FeatureId| matches!(self.doc.feature(*f).map(|f| &f.kind), Some(FeatureKind::Sketch { .. }));
+                picked.extend(self.sel.iter().filter_map(|s| match s {
+                    Sel::Feature(f) if sketch(f) => Some(AlignOn::Sketch { sketch: *f, point: None }),
+                    _ => None,
+                }));
                 let none = || AlignOn::Face(FaceRef { body: BodyId(FeatureId(0), 0), name: String::new(), hint: None });
-                let from = picked.next().unwrap_or_else(none);
-                let to = picked.next().unwrap_or_else(none);
+                let from = if picked.first().is_some_and(|p| p.body().is_some()) { picked.remove(0) } else { none() };
+                let to = picked.into_iter().next().unwrap_or_else(none);
                 let field = if from.name().is_empty() { Field::Face } else { Field::ToFace };
                 self.open_dialog(FeatureKind::Align { body: from.body().unwrap_or(BodyId(FeatureId(0), 0)), with: vec![], from, to, flush: false, slide: false, offset: "0 mm".into(), angle: "0 deg".into() }, field);
             }
@@ -2684,7 +2693,7 @@ impl App {
                 }
             }
             (FeatureKind::Align { body: moving, with, from, to, .. }, Field::Face) => {
-                if let Some(on) = align_pick(sel)
+                if let Some(on) = align_pick(sel, scene)
                     && let Some(b) = on.body()
                 {
                     *moving = b;
@@ -2705,7 +2714,7 @@ impl App {
                 }
             }
             (FeatureKind::Align { to, .. }, Field::ToFace) => {
-                if let Some(on) = align_pick(sel) {
+                if let Some(on) = align_pick(sel, scene) {
                     *to = on;
                 }
             }
@@ -2890,6 +2899,7 @@ impl App {
         }
         self.over_feature = None;
         self.over_vertex = None;
+        self.over_land = None;
         // sketch interaction
         if self.sketch.is_some() && self.project_mode {
             self.hover = pointer.filter(|p| rect.contains(*p)).and_then(|p| {
@@ -2980,6 +2990,30 @@ impl App {
             if self.over_vertex.is_some() {
                 self.hover = None;
             }
+            let aligning = self.dialog.as_ref().and_then(|d| match &d.kind {
+                FeatureKind::Align { body, .. } if matches!(d.field, Field::Face | Field::ToFace) => Some((d.field == Field::ToFace).then_some(*body)),
+                _ => None,
+            });
+            self.over_land = None;
+            if let (Some(onto), Some(p), Some(s)) = (aligning, pointer.filter(|p| rect.contains(*p)).map(local), &self.scene) {
+                // what moves is nothing to land on
+                let corner = pick::pick_vertex(s, &self.cam, p, size, 6.0, &|i| self.rims_of(s.bodies[i].id, &s.bodies[i].mesh)).filter(|c| onto != Some(s.bodies[c.0].id));
+                self.over_vertex = corner.and_then(|(b, e, at)| self.vertex(s, b, e, at));
+                if onto.is_some() && self.over_vertex.is_none() && self.show_sketches {
+                    let part = pick::pick_sketch_part(s, &self.cam, p, size, 6.0, &|f| self.doc.hidden_sketches.contains(&f));
+                    // a point of a sketch goes before an edge of a body, a line of one after it
+                    self.over_land = part.filter(|p| p.1.is_ok() || !matches!(self.hover, Some(Hit::Edge { .. }))).map(|(f, what, at)| {
+                        let on = match what {
+                            Ok(point) => AlignOn::Sketch { sketch: f, point: Some(point) },
+                            Err(curve) => AlignOn::Axis { axis: AxisRef::SketchLine { sketch: f, curve } },
+                        };
+                        (on, at)
+                    });
+                }
+                if self.over_vertex.is_some() || self.over_land.is_some() {
+                    self.hover = None;
+                }
+            }
             self.over_feature = pointer.filter(|p| idle && self.over_vertex.is_none() && rect.contains(*p)).and_then(|p| self.free_feature(local(p), size, &self.hover));
             if resp.clicked()
                 && let Some(p) = resp.interact_pointer_pos()
@@ -2987,6 +3021,14 @@ impl App {
                 let hit = self.hover.clone();
                 let plane = if self.wants_plane() { self.seen_plane(local(p), size) } else { None };
                 if plane.is_some_and(|x| self.take_plane(x.0)) {
+                } else if let Some((on, _)) = self.over_land.take() {
+                    if let Some(Dialog { kind: FeatureKind::Align { to, .. }, .. }) = &mut self.dialog {
+                        *to = on;
+                    }
+                    self.want += 1;
+                } else if aligning.is_some() && self.over_vertex.is_some() {
+                    let corner = self.over_vertex.take();
+                    self.dialog_take(corner, local(p));
                 } else if self.pick_sketch_plane {
                     if let Some(Hit::Face { point, normal, .. }) = &hit
                         && let Some(Sel::Face { body, name, hint }) =
@@ -5309,13 +5351,19 @@ impl App {
                     }
                     FeatureKind::Align { with, from, to, flush, slide, offset, angle, .. } => {
                         let lab = |o: &AlignOn| match o {
-                            o if o.name().is_empty() => "(click a face or edge)".to_string(),
+                            o if o.name().is_empty() => "(click a face, edge or corner)".to_string(),
                             AlignOn::Face(f) => format!("face {}", f.name),
                             AlignOn::Edge { edge, .. } => format!("edge {}", edge.name),
                             AlignOn::Plane { plane } => plane_label(plane),
                             AlignOn::Axis { axis } => axis_label(axis),
+                            AlignOn::Corner { corner, .. } => format!("a corner of {}", body_label(&corner.body)),
+                            AlignOn::Sketch { sketch, point } => {
+                                let name = self.doc.feature(*sketch).map_or_else(|| sketch.to_string(), |f| f.name.clone());
+                                if point.is_some() { format!("a point of {name}") } else { format!("the plane of {name}") }
+                            }
+                            AlignOn::Place { .. } => "a point".into(),
                         };
-                        for (field, what, key, on) in [(Field::Face, "Move", "align-from", from), (Field::ToFace, "Onto", "align-to", to)] {
+                        for (field, what, key, on) in [(Field::Face, "Move", "align-from", &mut *from), (Field::ToFace, "Onto", "align-to", &mut *to)] {
                             field_btn(ui, field, format!("{what}: {}", lab(on)), &mut d);
                             // a closed edge has no ends
                             if let AlignOn::Edge { edge, at } = on
@@ -5338,6 +5386,11 @@ impl App {
                             lands.extend(c.0.iter().map(|(p, n)| (n.clone(), AlignOn::Plane { plane: p.clone() })));
                             lands.extend(c.1.iter().map(|(a, n)| (n.clone(), AlignOn::Axis { axis: a.clone() })));
                         });
+                        if let Some(s) = sc {
+                            lands.extend(s.sketches.keys().filter(|f| self.doc.index_of(**f).is_some_and(|i| i < upto)).filter_map(|f| Some((self.doc.feature(*f)?.name.clone(), AlignOn::Sketch { sketch: *f, point: None }))));
+                        }
+                        let typed = if let AlignOn::Place { .. } = to { to.clone() } else { AlignOn::Place { place: ["0 mm"; 3].map(String::from) } };
+                        lands.push(("Point".into(), typed));
                         ui.horizontal_wrapped(|ui| {
                             ui.label("   or onto");
                             for (name, on) in lands {
@@ -5349,27 +5402,39 @@ impl App {
                                 }
                             }
                         });
+                        if let AlignOn::Place { place } = to {
+                            for (axis, v) in ["X", "Y", "Z"].into_iter().zip(place) {
+                                changed |= expr_field(ui, axis, v, sc, Dim::LENGTH);
+                            }
+                        }
                         let text = if with.is_empty() { "Take along: (click bodies)".into() } else { format!("Take along: {}", with.iter().map(body_label).collect::<Vec<_>>().join(", ")) };
                         let r = ui.selectable_label(d.field == Field::Bodies, text).on_hover_text("bodies that move with it, keeping their places to it");
                         if r.clicked() {
                             d.field = Field::Bodies;
                         }
                         split_marks.push(("align-with".into(), r.rect));
-                        let r = ui.checkbox(slide, "Slide only (do not turn)");
-                        split_marks.push(("align-slide".into(), r.rect));
-                        changed |= r.changed();
-                        if !*slide {
+                        // a point has no direction to turn by
+                        let points = from.is_point() || to.is_point();
+                        if !points {
+                            let r = ui.checkbox(slide, "Slide only (do not turn)");
+                            split_marks.push(("align-slide".into(), r.rect));
+                            changed |= r.changed();
+                        }
+                        let slides = *slide || points;
+                        if !slides {
                             ui.horizontal(|ui| {
                                 ui.label("Direction");
                                 changed |= ui.selectable_value(flush, false, "Mate (face to face)").changed();
                                 changed |= ui.selectable_value(flush, true, "Flush (same way)").changed();
                             });
                         }
-                        changed |= expr_field(ui, "Offset", offset, sc, Dim::LENGTH);
-                        if !*slide {
+                        if !(from.is_point() && to.is_point()) {
+                            changed |= expr_field(ui, "Offset", offset, sc, Dim::LENGTH);
+                        }
+                        if !slides {
                             changed |= expr_field(ui, "Angle", angle, sc, Dim::ANGLE);
                         }
-                        ui.label(RichText::new(if *slide { "The moving body slides so the two points meet." } else { "The moving body turns so the two line up, and slides so their middles meet." }).small().weak());
+                        ui.label(RichText::new(if slides { "The moving body slides so the two points meet." } else { "The moving body turns so the two line up, and slides so their middles meet." }).small().weak());
                     }
                     FeatureKind::SplitFace { faces, sketch, way, by, .. } => {
                         field_btn(ui, Field::Faces, format!("Faces to split: {}", faces.len()), &mut d);
@@ -9591,8 +9656,14 @@ fn picks_openings(d: &Dialog) -> bool {
 }
 
 /// What Align takes from a click.
-fn align_pick(sel: Option<Sel>) -> Option<AlignOn> {
+fn align_pick(sel: Option<Sel>, scene: Option<&Scene>) -> Option<AlignOn> {
     match sel {
+        Some(Sel::Vertex { edge, at }) => {
+            let b = scene?.body(edge.body)?;
+            let line = &b.mesh.edges.get(b.edge_names.iter().position(|n| *n == edge.name)?)?.1;
+            let far = |p: Option<&[f32; 3]>| p.map(|p| DVec3::from(p.map(f64::from)).distance(at));
+            Some(AlignOn::Corner { end: far(line.last())? < far(line.first())?, corner: edge })
+        }
         Some(Sel::Face { body, name, hint }) => Some(AlignOn::Face(FaceRef { body, name, hint: Some(hint) })),
         Some(Sel::Edge { body, name, hint }) => Some(AlignOn::Edge { edge: EdgeRef { body, name, hint: Some(hint) }, at: EdgeSpot::Middle }),
         _ => None,

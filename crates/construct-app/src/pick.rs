@@ -552,6 +552,36 @@ pub fn pick_sketch(scene: &Scene, cam: &Camera, px: DVec2, size: DVec2, tol_px: 
     best.map(|b| b.1)
 }
 
+/// A point or line of a shown sketch within `tol_px` of a place on the screen, unless a face
+/// stands before it: the sketch, the point or else the curve, and where it is.
+#[allow(clippy::type_complexity)]
+pub fn pick_sketch_part(scene: &Scene, cam: &Camera, px: DVec2, size: DVec2, tol_px: f64, hidden: &dyn Fn(construct_model::FeatureId) -> bool) -> Option<(construct_model::FeatureId, Result<u32, u32>, Vec<DVec3>)> {
+    let on = Screen::new(cam, size);
+    let (mut point, mut line) = (None, None);
+    for (id, s) in scene.sketches.iter().filter(|(id, _)| !hidden(**id)) {
+        let world = |n: u32| s.sketch.pos(n).map(|p| s.frame.to_world(DVec2::new(p[0], p[1])));
+        for p in &s.sketch.points {
+            let Some(w) = world(p.id) else { continue };
+            let Some(d) = on.px(w).map(|q| q.distance(px)).filter(|d| *d <= tol_px) else { continue };
+            if point.as_ref().is_none_or(|(b, _)| d < *b) && in_sight(scene, cam, size, w) {
+                point = Some((d, (*id, Ok(p.id), vec![w])));
+            }
+        }
+        for c in &s.sketch.curves {
+            let construct_sketch::Geom::Line { a, b } = c.geom else { continue };
+            let (Some(a), Some(b)) = (world(a), world(b)) else { continue };
+            let (Some(p), Some(q)) = (on.px(a), on.px(b)) else { continue };
+            let (d, _) = seg_dist_px(px, p, q);
+            let (o, dir) = cam.ray(px, size);
+            let w = closest_on_segment_to_ray(a, b, o, dir);
+            if d <= tol_px && line.as_ref().is_none_or(|(b, _)| d < *b) && in_sight(scene, cam, size, w) {
+                line = Some((d, (*id, Err(c.id), vec![a, b])));
+            }
+        }
+    }
+    point.or(line).map(|f| f.1)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
