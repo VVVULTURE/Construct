@@ -221,6 +221,8 @@ pub enum SplitTool {
     Body(BodyId),
     /// One face of another body. Flat and closed round faces go on past their edges.
     Face(FaceRef),
+    /// An origin or construction plane, without end.
+    Plane(PlaneRef),
 }
 
 /// How a patch meets one edge in a way of its own.
@@ -1550,6 +1552,9 @@ pub enum FeatureKind {
         /// A surface body, or a face of any body. It must reach past the sides of the solid;
         /// flat and closed round faces go on past their edges.
         with: SplitTool,
+        /// More faces that go onto it too, one after the other.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        also: Vec<FaceRef>,
     },
     /// Splits a body in two; the piece on the normal side of what cuts it keeps the id (cut by
     /// a solid: the piece outside it).
@@ -2445,12 +2450,13 @@ impl FeatureKind {
             FeatureKind::Thread { face, .. } => {
                 d.insert(face.body.0);
             }
-            FeatureKind::ReplaceFace { face, with } => {
-                d.insert(face.body.0);
-                d.insert(match with {
-                    SplitTool::Body(b) => b.0,
-                    SplitTool::Face(f) => f.body.0,
-                });
+            FeatureKind::ReplaceFace { face, with, also } => {
+                d.extend(also.iter().chain([face]).map(|f| f.body.0));
+                match with {
+                    SplitTool::Body(b) => drop(d.insert(b.0)),
+                    SplitTool::Face(f) => drop(d.insert(f.body.0)),
+                    SplitTool::Plane(p) => plane(p, &mut d),
+                }
             }
             FeatureKind::PressPull { faces, .. } | FeatureKind::DeleteFace { faces } => d.extend(faces.iter().map(|f| f.body.0)),
             FeatureKind::SilhouetteSplit { body, along, .. } => {
@@ -2463,6 +2469,7 @@ impl FeatureKind {
                     None => plane(p, &mut d),
                     Some(SplitTool::Body(b)) => drop(d.insert(b.0)),
                     Some(SplitTool::Face(f)) => drop(d.insert(f.body.0)),
+                    Some(SplitTool::Plane(p)) => plane(p, &mut d),
                 }
             }
             FeatureKind::BoundaryFill { tools, planes, targets, .. } => {

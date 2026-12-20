@@ -58,6 +58,12 @@ pub struct BodyState {
     pub names: Arc<Names>,
 }
 
+/// What Replace Face puts a face on: a plane without end, or faces of a body.
+enum Onto {
+    Plane(Frame3),
+    Faces(BodyState, Vec<FaceH>),
+}
+
 #[derive(Debug, Clone, Default)]
 struct State {
     bodies: BTreeMap<BodyId, BodyState>,
@@ -981,12 +987,12 @@ impl Engine {
         }
     }
 
-    /// The face pulled out past the surface, its neighbours with it, and cut off there: what is
-    /// kept is the piece that no longer has the face.
+    /// Puts a flat face of a solid on a surface: the column between the two is added, or taken
+    /// away, and the faces round it go on as they are.
     fn replace_face(&mut self, st: &mut State, fid: FeatureId, face: &FaceRef, with: &SplitTool, status: &mut FeatureStatus) -> FResult<()> {
-        let mut h = self.face(st, face, status)?;
-        let mut b = st.bodies[&face.body].clone();
-        if self.kernel.is_sheet(b.h) {
+        let h = self.face(st, face, status)?;
+        let was = st.bodies[&face.body].clone();
+        if self.kernel.is_sheet(was.h) {
             return Err("Replace Face works on solids".into());
         }
         let info = self.kernel.face_info(h).map_err(ke)?;
@@ -994,65 +1000,164 @@ impl Engine {
             return Err("Replace Face takes a flat face".into());
         }
         let n = info.normal.normalize();
-        let corners = |k: &Self, h: BodyH| -> FResult<Vec<DVec3>> {
-            let (lo, hi) = k.kernel.bounds(h).map_err(ke)?;
-            Ok((0..8).map(|i| DVec3::new(if i & 1 == 0 { lo.x } else { hi.x }, if i & 2 == 0 { lo.y } else { hi.y }, if i & 4 == 0 { lo.z } else { hi.z })).collect())
-        };
-        // the surface, and how far past the face it may be
-        let (tool, faces, flat) = match with {
+        let onto = match with {
             SplitTool::Body(t) => {
                 let t = st.bodies.get(t).ok_or_else(|| format!("body {t} is not available"))?.clone();
                 if !self.kernel.is_sheet(t.h) {
                     return Err("pick a surface, or one face of the solid".into());
                 }
                 let f = self.kernel.faces(t.h).map_err(ke)?;
-                (t, f, None)
+                Onto::Faces(t, f)
             }
             SplitTool::Face(f) => {
                 let g = self.face(st, f, status)?;
                 let i = self.kernel.face_info(g).map_err(ke)?;
-                (st.bodies[&f.body].clone(), vec![g], (i.kind == SurfaceKind::Plane).then(|| face_frame(i.point, i.normal)))
-            }
-        };
-        let reach = match &flat {
-            Some(fr) => {
-                let slope = fr.z().dot(n);
-                if slope.abs() < 1e-6 {
-                    return Err("the two faces are square to each other".into());
+                match i.kind {
+                    SurfaceKind::Plane => Onto::Plane(face_frame(i.point, i.normal)),
+                    _ => Onto::Faces(st.bodies[&f.body].clone(), vec![g]),
                 }
-                corners(self, b.h)?.iter().map(|p| { let p = *p - n * (*p - info.point).dot(n); (fr.origin - p).dot(fr.z()) / slope }).fold(f64::MIN, f64::max)
             }
-            None => corners(self, tool.h)?.iter().map(|p| (*p - info.point).dot(n)).fold(f64::MIN, f64::max),
+            SplitTool::Plane(p) => Onto::Plane(self.plane_frame(p, st, status)?.normalized()),
         };
-        if reach > -1e-6 {
-            let out = self.kernel.offset_faces(b.h, &[h], reach + 1.0).map_err(ke)?;
-            let names = self.name(fid, &out, vec![&b.names])?;
-            h = out.lineage.faces.iter().find(|(_, ps)| ps.contains(&Parent::Face(h))).ok_or("the face was lost while it was being moved")?.0;
-            b = BodyState { h: out.body, names };
+        if let Onto::Plane(fr) = &onto
+            && fr.z().dot(n).abs() < 1e-6
+        {
+            return Err("the two faces are square to each other".into());
         }
-        let mut pieces = Vec::new();
-        match flat {
-            Some(fr) => {
-                for side in [-1.0, 1.0] {
-                    pieces.extend(self.without_side(fid, &b, &fr, side)?);
+        let done = match self.replace_whole(fid, &was, h, n, &onto)? {
+            Some(b) => b,
+            None => self.replace_column(fid, &was, h, n, &onto)?,
+        };
+        st.bodies.insert(face.body, done);
+        Ok(())
+    }
+
+    /// The least and most a surface stands above (along `n`) the corners and edge middles of a
+    /// flat face; for one of limited extent, above the level of the face.
+    fn gap(&mut self, face: FaceH, n: DVec3, onto: &Onto) -> FResult<(f64, f64)> {
+        let mut at = Vec::new();
+        match onto {
+            Onto::Plane(fr) => {
+                for e in self.kernel.face_edges(face).map_err(ke)? {
+                    let i = self.kernel.edge_info(e).map_err(ke)?;
+                    at.extend([i.start, i.end, i.mid].map(|p| (fr.origin - p).dot(fr.z()) / fr.z().dot(n)));
                 }
             }
-            None => {
-                for out in self.kernel.split_by_faces(b.h, &faces).map_err(ke)? {
+            Onto::Faces(t, _) => {
+                let level = self.kernel.face_info(face).map_err(ke)?.point;
+                at.extend(self.box_corners(t.h)?.map(|p| (p - level).dot(n)));
+            }
+        }
+        Ok((at.iter().copied().fold(f64::MAX, f64::min), at.iter().copied().fold(f64::MIN, f64::max)))
+    }
+
+    fn box_corners(&self, h: BodyH) -> FResult<[DVec3; 8]> {
+        let (lo, hi) = self.kernel.bounds(h).map_err(ke)?;
+        Ok([0, 1, 2, 3, 4, 5, 6, 7].map(|i| DVec3::new(if i & 1 == 0 { lo.x } else { hi.x }, if i & 2 == 0 { lo.y } else { hi.y }, if i & 4 == 0 { lo.z } else { hi.z })))
+    }
+
+    /// A face moved along its normal, its neighbours with it, and what it is then.
+    fn moved_face(&mut self, fid: FeatureId, b: &BodyState, h: FaceH, by: f64) -> FResult<(OpOut, BodyState, FaceH)> {
+        let out = self.kernel.offset_faces(b.h, &[h], by).map_err(ke)?;
+        let names = self.name(fid, &out, vec![&b.names])?;
+        let h = out.lineage.faces.iter().find(|(_, ps)| ps.contains(&Parent::Face(h))).ok_or("the face was lost while it was being moved")?.0;
+        let b = BodyState { h: out.body, names };
+        Ok((out, b, h))
+    }
+
+    /// A body cut by the surface: its pieces.
+    fn cut_onto(&mut self, fid: FeatureId, b: &BodyState, onto: &Onto) -> FResult<Vec<(OpOut, BodyState)>> {
+        let mut pieces = Vec::new();
+        match onto {
+            Onto::Plane(fr) => {
+                for side in [-1.0, 1.0] {
+                    pieces.extend(self.without_side(fid, b, fr, side)?);
+                }
+            }
+            Onto::Faces(tool, faces) => {
+                for out in self.kernel.split_by_faces(b.h, faces).map_err(ke)? {
                     let names = self.name(fid, &out, vec![&b.names, &tool.names])?;
                     let h = out.body;
                     pieces.push((out, BodyState { h, names }));
                 }
             }
         }
-        let mut kept = pieces.into_iter().filter(|(o, _)| !o.lineage.faces.iter().any(|(_, ps)| ps.contains(&Parent::Face(h))));
-        match (kept.next(), kept.next()) {
-            (Some((_, b)), None) => {
-                st.bodies.insert(face.body, b);
-                Ok(())
-            }
-            _ => Err("the surface does not cut the face off whole: it must lie right across the solid".into()),
+        Ok(pieces)
+    }
+
+    /// The face pulled out past the surface, its neighbours with it, and cut off there with all
+    /// that is beyond: what is kept is the piece that no longer has the face. None where that
+    /// would take away more than what stands on the face.
+    fn replace_whole(&mut self, fid: FeatureId, was: &BodyState, face: FaceH, n: DVec3, onto: &Onto) -> FResult<Option<BodyState>> {
+        let level = self.kernel.face_info(face).map_err(ke)?.point;
+        if !matches!(self.without_side(fid, was, &face_frame(level, n), -1.0), Ok(None)) {
+            return Ok(None);
         }
+        let reach = match onto {
+            Onto::Plane(fr) => self.box_corners(was.h)?.iter().map(|p| { let p = *p - n * (*p - level).dot(n); (fr.origin - p).dot(fr.z()) / fr.z().dot(n) }).fold(f64::MIN, f64::max),
+            Onto::Faces(..) => self.gap(face, n, onto)?.1,
+        };
+        let mut near = BTreeSet::from([face]);
+        for (_, fs) in self.kernel.edge_face_map(was.h).map_err(ke)?.into_iter().filter(|(_, fs)| fs.contains(&face)) {
+            near.extend(fs);
+        }
+        let (mut b, mut h) = (was.clone(), face);
+        let mut from: BTreeMap<FaceH, Vec<FaceH>> = self.kernel.faces(was.h).map_err(ke)?.into_iter().map(|f| (f, vec![f])).collect();
+        if reach > -1e-6 {
+            let Ok((out, grown, now)) = self.moved_face(fid, was, face, reach + 1.0) else { return Ok(None) };
+            from = out.lineage.faces.iter().map(|(f, ps)| (*f, ps.iter().filter_map(|p| if let Parent::Face(p) = p { Some(*p) } else { None }).collect())).collect();
+            (b, h) = (grown, now);
+        }
+        let (mut kept, mut off) = (Vec::new(), Vec::new());
+        for (o, b) in self.cut_onto(fid, &b, onto)? {
+            let gone = o.lineage.faces.iter().any(|(_, ps)| ps.contains(&Parent::Face(h)));
+            if gone { off.push(o) } else { kept.push(b) }
+        }
+        let others = off.iter().flat_map(|o| &o.lineage.faces).flat_map(|(_, ps)| ps).any(|p| matches!(p, Parent::Face(f) if from.get(f).into_iter().flatten().any(|f| !near.contains(f))));
+        Ok(if kept.len() == 1 && !others { kept.pop() } else { None })
+    }
+
+    /// The face put down below the surface, and the column from there up to it added.
+    fn replace_column(&mut self, fid: FeatureId, was: &BodyState, face: FaceH, n: DVec3, onto: &Onto) -> FResult<BodyState> {
+        let aside = || "the surface does not cut the face off whole: it must lie right across the face, and the sides must reach it".to_string();
+        // moved until it is clear of the surface, which takes another go where the sides lean
+        let clear = |k: &mut Self, up: bool| -> FResult<(BodyState, FaceH)> {
+            let (mut b, mut h) = (was.clone(), face);
+            for _ in 0..6 {
+                let (lo, hi) = k.gap(h, n, onto)?;
+                let by = if up { hi } else { lo };
+                if if up { by < -1e-6 } else { by > -1e-9 } {
+                    return Ok((b, h));
+                }
+                let more = if up { 1.0 } else { -1.0 };
+                let (_, c, g) = match k.moved_face(fid, &b, h, by + more) {
+                    Ok(m) => m,
+                    // where there is little room
+                    Err(_) => k.moved_face(fid, &b, h, by + more * 0.01).map_err(|_| aside())?,
+                };
+                (b, h) = (c, g);
+            }
+            Err(aside())
+        };
+        let (base, _) = clear(self, false)?;
+        let (top, top_face) = clear(self, true)?;
+        let column = self.kernel.boolean(top.h, base.h, BoolOp::Subtract).map_err(|_| aside())?;
+        let names = self.name(fid, &column, vec![&top.names, &base.names])?;
+        let lid: Vec<FaceH> = column.lineage.faces.iter().filter(|(_, ps)| ps.contains(&Parent::Face(top_face))).map(|f| f.0).collect();
+        let column = BodyState { h: column.body, names };
+        let pieces = self.cut_onto(fid, &column, onto)?;
+        let mut under = pieces.into_iter().filter(|(o, _)| !o.lineage.faces.iter().any(|(_, ps)| lid.iter().any(|l| ps.contains(&Parent::Face(*l))))).map(|p| p.1);
+        let (Some(add), None) = (under.next(), under.next()) else { return Err(aside()) };
+        let both = self.kernel.boolean(base.h, add.h, BoolOp::Union).map_err(ke)?;
+        let names = self.name(fid, &both, vec![&base.names, &add.names])?;
+        let done = self.kernel.unify(both.body).map_err(ke)?;
+        let names = self.name(fid, &done, vec![&names])?;
+        let volume = |k: &Self, b| k.kernel.mass(b).map(|m| m.volume).map_err(ke);
+        let want = volume(self, base.h)? + volume(self, add.h)?;
+        if (volume(self, done.body)? - want).abs() > 1e-6 * want || self.kernel.solids(done.body).map_err(ke)?.len() != self.kernel.solids(was.h).map_err(ke)?.len() || self.kernel.check(done.body).is_ok_and(|p| !p.is_empty()) {
+            return Err(aside());
+        }
+        Ok(BodyState { h: done.body, names })
     }
 
     /// Press-pull (`Some(distance)`) or delete faces (`None`), body by body.
@@ -3254,7 +3359,11 @@ impl Engine {
                 self.face_op(st, fid, faces, Some(d), status)?;
             }
             FeatureKind::DeleteFace { faces } => self.face_op(st, fid, faces, None, status)?,
-            FeatureKind::ReplaceFace { face, with } => self.replace_face(st, fid, face, with, status)?,
+            FeatureKind::ReplaceFace { face, with, also } => {
+                for face in std::iter::once(face).chain(also) {
+                    self.replace_face(st, fid, face, with, status)?;
+                }
+            }
             FeatureKind::Loft { sections, ruled, op, targets } => {
                 let mut secs = Vec::new();
                 for s in sections {
@@ -3370,6 +3479,10 @@ impl Engine {
                         } else {
                             Some((st.bodies[&f.body].clone(), Some(h)))
                         }
+                    }
+                    Some(SplitTool::Plane(p)) => {
+                        plane = p.clone();
+                        None
                     }
                 };
                 if let Some((t, face)) = by {

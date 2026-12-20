@@ -2597,7 +2597,7 @@ fn replace_face_puts_a_face_on_another_surface() {
         let (a, b) = (s.add_point(-5.0, z0), s.add_point(25.0, z1));
         s.add_line(a, b);
         let with = sheet(&mut doc, &mut h, s);
-        add(&mut doc, &mut h, FeatureKind::ReplaceFace { face: top, with });
+        add(&mut doc, &mut h, FeatureKind::ReplaceFace { face: top, with, also: vec![] });
         let sc = engine().recompute(&doc);
         match want {
             Some(m) => {
@@ -2615,7 +2615,7 @@ fn replace_face_puts_a_face_on_another_surface() {
     let a = (20.0f64 / 40.0).acos();
     s.add_arc([10.0, -10.0], 40.0, a, PI - a);
     let with = sheet(&mut doc, &mut h, s);
-    add(&mut doc, &mut h, FeatureKind::ReplaceFace { face: top, with });
+    add(&mut doc, &mut h, FeatureKind::ReplaceFace { face: top, with, also: vec![] });
     let sc = engine().recompute(&doc);
     assert_eq!(sc.errors(), 0, "{:?}", sc.status);
     let under = 10.0 * (1600.0f64 - 100.0).sqrt() + 1600.0 * (10.0f64 / 40.0).asin() - 200.0;
@@ -2626,14 +2626,14 @@ fn replace_face_puts_a_face_on_another_surface() {
     add(&mut doc, &mut h, FeatureKind::Draft { faces: vec![FaceRef { body, name: format!("{}:+x", body.0), hint: None }], plane: PlaneRef::Origin(OriginPlane::XY), angle: "10 deg".into(), flip: false });
     let other = add(&mut doc, &mut h, bx("5", "5", "30", ["50", "50", "0"]));
     let side = |n: &str| SplitTool::Face(FaceRef { body: BodyId(other, 0), name: format!("{other}:{n}"), hint: None });
-    let r = add(&mut doc, &mut h, FeatureKind::ReplaceFace { face: top.clone(), with: side("+z") });
+    let r = add(&mut doc, &mut h, FeatureKind::ReplaceFace { face: top.clone(), with: side("+z"), also: vec![] });
     let mut e = engine();
     let sc = e.recompute(&doc);
     assert_eq!(sc.errors(), 0, "{:?}", sc.status);
     let want = 20.0 * (20.0 * 30.0 - 450.0 * 10f64.to_radians().tan());
     assert!((volume(&sc, body) - want).abs() < 1e-6, "{} {want}", volume(&sc, body));
     // an upright face is no place for a level one
-    h.apply(&mut doc, &Command::EditFeature { id: r, kind: FeatureKind::ReplaceFace { face: top, with: side("+x") } }).unwrap();
+    h.apply(&mut doc, &Command::EditFeature { id: r, kind: FeatureKind::ReplaceFace { face: top, with: side("+x"), also: vec![] } }).unwrap();
     assert!(format!("{:?}", e.recompute(&doc).status).contains("square to each other"));
 }
 
@@ -6113,4 +6113,73 @@ fn align_lands_on_points_and_sketches() {
     refused(point(a), "3", "no direction");
     refused(point(99), "", "no longer exists");
     assert!(doc.dependents(sketch).contains(&al));
+}
+
+/// Only what stands on the face that is replaced changes: a taller part beside it stays.
+#[test]
+fn replace_face_leaves_the_rest_of_the_body_alone() {
+    use construct_model::SplitTool;
+    // a block 40 long and 10 high, with a tower to 30 on its far half
+    let start = || {
+        let (mut doc, mut h) = (Document::new("step"), History::new());
+        let b = BodyId(add(&mut doc, &mut h, bx("40", "20", "10", ["0", "0", "0"])), 0);
+        let mut t = bx("20", "20", "20", ["20", "0", "10"]);
+        if let FeatureKind::Primitive { op, targets, .. } = &mut t {
+            (*op, *targets) = (BodyOp::Join, vec![b]);
+        }
+        add(&mut doc, &mut h, t);
+        (doc, h, b)
+    };
+    let on = |b: BodyId, n: &str| FaceRef { body: b, name: format!("{}:{n}", b.0), hint: None };
+    for (to, want) in [("15", Some(400.0 * 15.0)), ("6", Some(400.0 * 6.0)), ("45", None)] {
+        let (mut doc, mut h, b) = start();
+        let mark = BodyId(add(&mut doc, &mut h, bx("5", "5", to, ["100", "0", "0"])), 0);
+        let r = add(&mut doc, &mut h, FeatureKind::ReplaceFace { face: on(b, "+z"), with: SplitTool::Face(on(mark, "+z")), also: vec![] });
+        let s = engine().recompute(&doc);
+        match want {
+            Some(low) => {
+                assert_eq!(s.errors(), 0, "{:?}", s.status);
+                assert!((volume(&s, b) - low - 400.0 * 30.0).abs() < 1e-6, "{to}: {}", volume(&s, b));
+                assert_eq!(s.body(b).unwrap().face_names.len(), 8, "{:?}", s.body(b).unwrap().face_names);
+            }
+            // past the tower's own top there is no wall to go up along
+            None => assert!(s.status[&r].errors[0].contains("the sides must reach it") && (volume(&s, b) - 16000.0).abs() < 1e-6, "{:?}", s.status[&r]),
+        }
+    }
+    // a slope from 5 to 15 over the step alone, as a surface: the mean height stays 10
+    let (mut doc, mut h, b) = start();
+    let mut s = Sketch2d::default();
+    let (p, q) = (s.add_point(-5.0, 2.5), s.add_point(25.0, 17.5));
+    s.add_line(p, q);
+    let sk = sketch_on(&mut doc, &mut h, PlaneRef::Origin(OriginPlane::XZ), s);
+    let w = BodyId(add(&mut doc, &mut h, FeatureKind::SurfaceExtrude { sketch: sk, curves: vec![], distance: "60".into(), symmetric: true }), 0);
+    let r = add(&mut doc, &mut h, FeatureKind::ReplaceFace { face: on(b, "+z"), with: SplitTool::Body(w), also: vec![] });
+    let mut e = engine();
+    let s = e.recompute(&doc);
+    assert!(s.errors() == 0 && (volume(&s, b) - 16000.0).abs() < 1e-6, "{} {:?}", volume(&s, b), s.status[&r]);
+    assert!((solid(&s, b).centroid.z - (4000.0 * (100.0 + 100.0 / 12.0) / 20.0 + 12000.0 * 15.0) / 16000.0).abs() < 1e-6, "{}", solid(&s, b).centroid);
+
+    // three posts of a plate, 20, 26 and 32 high, two of them put on a construction plane at 23
+    let (mut doc, mut h) = (Document::new("posts"), History::new());
+    let b = BodyId(add(&mut doc, &mut h, bx("60", "10", "5", ["0", "0", "0"])), 0);
+    let posts: Vec<BodyId> = [("0", "15"), ("25", "21"), ("50", "27")].iter().map(|(x, z)| {
+        let FeatureKind::Primitive { kind, plane, origin, .. } = bx("10", "10", z, [x, "0", "5"]) else { unreachable!() };
+        BodyId(add(&mut doc, &mut h, FeatureKind::Primitive { kind, plane, origin, op: BodyOp::Join, targets: vec![b] }), 0)
+    }).collect();
+    let top = |i: usize| FaceRef { body: b, name: format!("{}:+z", posts[i].0), hint: None };
+    let plane = add(&mut doc, &mut h, FeatureKind::ConstructionPlane { base: PlaneRef::Origin(OriginPlane::XY), offset: "23".into() });
+    let with = || SplitTool::Plane(PlaneRef::Construction(plane));
+    let r = add(&mut doc, &mut h, FeatureKind::ReplaceFace { face: top(0), with: with(), also: vec![top(1)] });
+    let mut e = engine();
+    let s = e.recompute(&doc);
+    assert!(s.errors() == 0 && (volume(&s, b) - 3000.0 - 100.0 * (18.0 + 18.0 + 27.0)).abs() < 1e-6, "{} {:?}", volume(&s, b), s.status[&r]);
+    h.apply(&mut doc, &Command::EditFeature { id: r, kind: FeatureKind::ReplaceFace { face: top(2), with: with(), also: vec![top(0), top(1)] } }).unwrap();
+    let s = e.recompute(&doc);
+    assert!(s.errors() == 0 && (volume(&s, b) - 3000.0 - 5400.0).abs() < 1e-6, "{} {:?}", volume(&s, b), s.status[&r]);
+    assert!(doc.dependents(plane).contains(&r));
+    // a body can be split by a plane given this way too
+    add(&mut doc, &mut h, FeatureKind::Split { body: b, plane: PlaneRef::Origin(OriginPlane::YZ), tool: Some(with()) });
+    h.apply(&mut doc, &Command::DeleteFeatures { ids: vec![r], cascade: false }).unwrap();
+    let s = e.recompute(&doc);
+    assert!(s.errors() == 0 && (volume(&s, b) - 100.0 * (3.0 + 9.0)).abs() < 1e-6, "{} {:?}", volume(&s, b), s.status);
 }

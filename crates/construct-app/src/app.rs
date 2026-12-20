@@ -1516,7 +1516,7 @@ impl App {
                 match f.next() {
                     Some(face) => {
                         let with = f.next().map_or(SplitTool::Body(BodyId(FeatureId(0), 0)), |t| self.surface_of(t));
-                        self.open_dialog(FeatureKind::ReplaceFace { face, with }, Field::Tools)
+                        self.open_dialog(FeatureKind::ReplaceFace { face, with, also: vec![] }, Field::Tools)
                     }
                     None => self.wait_for(t, "the flat face to replace"),
                 }
@@ -1846,7 +1846,7 @@ impl App {
 
     /// Is a plane being asked for: for a new sketch, or by the open dialog?
     fn wants_plane(&self) -> bool {
-        self.pick_sketch_plane || self.dialog.as_ref().is_some_and(|d| d.field == Field::PlaneFace)
+        self.pick_sketch_plane || self.dialog.as_ref().is_some_and(|d| d.field == Field::PlaneFace || d.field == Field::Tools && matches!(d.kind, FeatureKind::ReplaceFace { .. }))
     }
 
     /// A plane was clicked in the browser or on the canvas: what asks for one takes it.
@@ -1882,6 +1882,11 @@ impl App {
             | FeatureKind::Draft { plane, .. }
             | FeatureKind::Primitive { plane, .. } => {
                 *plane = p;
+                self.want += 1;
+                true
+            }
+            FeatureKind::ReplaceFace { with, .. } => {
+                *with = SplitTool::Plane(p);
                 self.want += 1;
                 true
             }
@@ -2680,9 +2685,21 @@ impl App {
                     *mate = Some(b).filter(|b| *mate != Some(*b));
                 }
             }
-            (FeatureKind::Lip { face, .. } | FeatureKind::Thread { face, .. } | FeatureKind::Unfold { face, .. } | FeatureKind::Bend { face, .. } | FeatureKind::ReplaceFace { face, .. }, Field::Face) => {
+            (FeatureKind::Lip { face, .. } | FeatureKind::Thread { face, .. } | FeatureKind::Unfold { face, .. } | FeatureKind::Bend { face, .. }, Field::Face) => {
                 if let Some(Sel::Face { body, name, hint }) = sel {
                     *face = FaceRef { body, name, hint: Some(hint) };
+                }
+            }
+            (FeatureKind::ReplaceFace { face, also, .. }, Field::Face) => {
+                if let Some(Sel::Face { body, name, hint }) = sel {
+                    let is = |f: &FaceRef| f.body == body && f.name == name;
+                    if let Some(i) = also.iter().position(is) {
+                        also.remove(i);
+                    } else if !is(face) {
+                        also.push(FaceRef { body, name, hint: Some(hint) });
+                    } else if !also.is_empty() {
+                        *face = also.remove(0);
+                    }
                 }
             }
             (FeatureKind::Align { body, with, .. }, Field::Bodies) => {
@@ -4158,7 +4175,8 @@ impl App {
                 faces.iter().any(|f| f.body == body && f.name == name)
             }
             FeatureKind::Lip { mate: Some(m), .. } | FeatureKind::Snap { mate: Some(m), .. } if *m == body => true,
-            FeatureKind::Lip { face, .. } | FeatureKind::Thread { face, .. } | FeatureKind::Unfold { face, .. } | FeatureKind::Bend { face, .. } | FeatureKind::ReplaceFace { face, .. } => face.body == body && face.name == name,
+            FeatureKind::Lip { face, .. } | FeatureKind::Thread { face, .. } | FeatureKind::Unfold { face, .. } | FeatureKind::Bend { face, .. } => face.body == body && face.name == name,
+            FeatureKind::ReplaceFace { face, also, .. } => also.iter().chain([face]).any(|f| f.body == body && f.name == name),
             FeatureKind::Rip { along: RipAlong::Face(f), .. } => f.body == body && f.name == name,
             FeatureKind::Align { with, from, to, .. } => with.contains(&body) || [from, to].into_iter().any(|o| matches!(o, AlignOn::Face(f) if f.body == body && f.name == name)),
             FeatureKind::Split { body: b, .. } | FeatureKind::SilhouetteSplit { body: b, .. } => *b == body,
@@ -5510,14 +5528,34 @@ impl App {
                         field_btn(ui, Field::Faces, format!("Faces: {}", faces.len()), &mut d);
                         changed |= expr_field(ui, "Distance", distance, sc, Dim::LENGTH);
                     }
-                    FeatureKind::ReplaceFace { face, with } => {
-                        field_btn(ui, Field::Face, format!("Face: {}", face.name), &mut d);
+                    FeatureKind::ReplaceFace { face, with, also } => {
+                        let l = if also.is_empty() { format!("Face: {}", face.name) } else { format!("Faces: {}", also.len() + 1) };
+                        let r = ui.selectable_label(d.field == Field::Face, l).on_hover_text("click more flat faces to put them on it too, or one again to take it out");
+                        split_marks.push(("replace-faces".into(), r.rect));
+                        if r.clicked() {
+                            d.field = Field::Face;
+                        }
                         let l = match with {
-                            SplitTool::Body(b) if b.0.0 == 0 => "Click the surface it should lie on".into(),
+                            SplitTool::Body(b) if b.0.0 == 0 => "Click the surface, face or plane it should lie on".into(),
                             SplitTool::Body(b) => format!("Replace with: {}", body_label(b)),
                             SplitTool::Face(f) => format!("Replace with: face {} of {}", f.name, body_label(&f.body)),
+                            SplitTool::Plane(p) => format!("Replace with: {}", plane_label(p)),
                         };
                         field_btn(ui, Field::Tools, l, &mut d);
+                        let mut lands: Vec<(String, PlaneRef)> = [OriginPlane::XY, OriginPlane::XZ, OriginPlane::YZ].map(|p| (format!("{p:?}"), PlaneRef::Origin(p))).to_vec();
+                        CONSTRUCTION.with(|c| lands.extend(c.borrow().0.iter().map(|(p, n)| (n.clone(), p.clone()))));
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label("   or");
+                            for (name, p) in lands {
+                                let on = SplitTool::Plane(p);
+                                let r = ui.selectable_label(*with == on, &name);
+                                split_marks.push((format!("replace-{name}"), r.rect));
+                                if r.clicked() {
+                                    changed |= *with != on;
+                                    *with = on;
+                                }
+                            }
+                        });
                         ui.label(RichText::new("The sides are extended or cut back to meet it.").small().weak());
                     }
                     FeatureKind::DeleteFace { faces } => {
@@ -5743,7 +5781,7 @@ impl App {
                         field_btn(ui, Field::Body, format!("Body: {}", body_label(body)), &mut d);
                         ui.horizontal(|ui| {
                             ui.label("Split with");
-                            let was = match tool { None => 0, Some(SplitTool::Body(_)) => 1, Some(SplitTool::Face(_)) => 2 };
+                            let was = match tool { None | Some(SplitTool::Plane(_)) => 0, Some(SplitTool::Body(_)) => 1, Some(SplitTool::Face(_)) => 2 };
                             for (i, l, tip) in [
                                 (0, "Plane", "an origin plane, a construction plane or a flat face"),
                                 (1, "Body", "a surface right across the body, or another solid"),
@@ -5763,6 +5801,7 @@ impl App {
                         });
                         match tool {
                             None => changed |= plane_ui(ui, plane, &mut d.field),
+                            Some(SplitTool::Plane(p)) => changed |= plane_ui(ui, p, &mut d.field),
                             Some(SplitTool::Body(b)) if b.0.0 == 0 => field_btn(ui, Field::Tools, "Click the surface or solid to split with".into(), &mut d),
                             Some(SplitTool::Body(b)) => field_btn(ui, Field::Tools, format!("Splitting body: {}", body_label(b)), &mut d),
                             Some(SplitTool::Face(f)) if f.name.is_empty() => field_btn(ui, Field::Tools, "Click the face to split with".into(), &mut d),
