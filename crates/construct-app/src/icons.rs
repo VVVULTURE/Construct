@@ -601,6 +601,13 @@ pub fn paint(p: &Painter, r: Rect, key: &str) {
             }
             s.fill(&[v[1], v[3], v[2]], if key == "combinegroups" { BLUE } else { ORANGE });
         }
+        "lattice" => {
+            s.closed(&[(0.10, 0.10), (0.90, 0.10), (0.90, 0.90), (0.10, 0.90)], INK);
+            for y in [0.30, 0.50, 0.70] {
+                let wave: Vec<(f32, f32)> = (0..=12).map(|i| (0.10 + 0.8 * i as f32 / 12.0, y + 0.07 * (i as f32 * std::f32::consts::PI / 3.0).sin())).collect();
+                s.line(&wave, if y == 0.50 { ORANGE } else { BLUE });
+            }
+        }
         "meshcut" => {
             s.fill(&[(0.50, 0.08), (0.73, 0.42), (0.27, 0.42)], BLUE);
             s.closed(&[(0.22, 0.62), (0.78, 0.62), (0.95, 0.90), (0.05, 0.90)], INK);

@@ -866,14 +866,26 @@ fn fea_setup(scene: &Scene, doc: &Document, study: &construct_model::StressStudy
     let len = |t: &str| scene.params.eval_field(t, construct_params::Dim::LENGTH).map_err(|e| e.to_string());
     let num = |t: &str| scene.params.eval_field(t, construct_params::Dim::NONE).map_err(|e| e.to_string());
     let mut s = construct_fea::Study::new(fea_material(doc, study.body, &study.material)?, len(&study.cell)?);
-    if study.fixed.is_empty() {
+    let vec3 = |v: &[String; 3]| Ok::<_, String>(glam::DVec3::new(num(&v[0])?, num(&v[1])?, num(&v[2])?));
+    if study.fixed.is_empty() && study.sliding.is_empty() {
         return Err("pick the faces held fixed".into());
     }
-    s.fixed.push(face_patch(b, &study.fixed)?);
+    if !study.fixed.is_empty() {
+        s.fixed.push(face_patch(b, &study.fixed)?);
+    }
+    for h in &study.sliding {
+        s.sliding.push(construct_fea::SlidingSupport::new(face_patch(b, &h.faces)?, h.hold[0], h.hold[1], h.hold[2]));
+    }
     for l in &study.loads {
         s.loads.push(match l {
-            StudyLoad::Force { faces, force } => construct_fea::Load::Force { patch: face_patch(b, faces)?, force: glam::DVec3::new(num(&force[0])?, num(&force[1])?, num(&force[2])?) },
+            StudyLoad::Force { faces, force } => construct_fea::Load::Force { patch: face_patch(b, faces)?, force: vec3(force)? },
             StudyLoad::Pressure { faces, pressure } => construct_fea::Load::Pressure { patch: face_patch(b, faces)?, pressure: num(pressure)? },
+            // the solver's acceleration is in mm/s²
+            StudyLoad::Gravity { acceleration } => construct_fea::Load::Gravity { acceleration: vec3(acceleration)? * 1000.0 },
+            StudyLoad::Remote { faces, force, at } => {
+                let at = glam::DVec3::new(len(&at[0])?, len(&at[1])?, len(&at[2])?);
+                construct_fea::Load::Remote { patch: face_patch(b, faces)?, force: vec3(force)?, at }
+            }
         });
     }
     if let Some((name, reference)) = &study.thermal {

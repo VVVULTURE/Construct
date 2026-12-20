@@ -3,7 +3,8 @@
 Construct is a parametric solid modeller. You draw a shape, give it thickness, and then change your
 mind later: every step stays on a list, and editing an earlier step updates everything after it.
 
-This guide describes what the program does as it is built. Nothing here is aspirational.
+This guide covers the everyday things. [FEATURE_STATUS.md](../FEATURE_STATUS.md) says of every feature
+what works, how far it was tested and what is missing.
 
 ## Starting out
 
@@ -15,13 +16,14 @@ workspaces are listed further down.
 
 ## The three things you do most
 
-1. **Sketch.** Press `S`, then `Enter`. That opens the command search with Sketch already typed; press
-   `Enter` again and it starts a sketch. You then pick a plane or a flat face to draw on.
+1. **Sketch.** Press `S`, then `Enter`. `S` opens the command search, where Sketch stands first, and
+   `Enter` starts it. Then click a plane or a flat face to draw on. (Or click the face first, then
+   Sketch.)
 2. **Extrude.** Press `E`. This gives thickness to a closed profile in a sketch.
 3. **Fit.** Press `F` at any time to fit the model to the window.
 
-`S` is the command search, not the Sketch tool. Typing into it filters commands; `Enter` runs the one
-highlighted.
+Type into the command search to find any other command; the arrow keys choose and `Enter` runs it.
+You can always click a face, edge or body first and the tool after, or the other way round.
 
 ## Keys
 
@@ -36,7 +38,7 @@ These work while you are drawing in a sketch:
 | `P` | Point |
 | `S` | Select |
 | `X` | Toggle construction geometry (lines that guide but do not become edges) |
-| `D` | Add a dimension to what you selected |
+| `D` | Dimension what you selected |
 | `F` | Fit the view |
 | `Enter` | Finish a spline |
 | `Delete` | Delete the selection |
@@ -49,36 +51,37 @@ Outside a sketch:
 | `S` | Command search |
 | `E` | Extrude |
 | `F` | Fit the view |
-| `Delete` | Delete selected features |
+| `Delete` | Delete the features selected in the timeline |
+| `1`, `2`, `3` | Select with a window, a freeform loop or a brush |
+| `Ctrl+A` | Select everything |
+| `Ctrl+Z`, `Ctrl+Y`, `Ctrl+S` | Undo, redo, save |
 | `Esc` | Cancel whatever is in progress, then clear the selection |
 
 ## The mouse
 
 - **Middle-drag** orbits. **Shift + middle-drag**, or **right-drag**, pans. The wheel zooms.
-  There is a preference that swaps these two behaviours; the Help menu always tells you which is
-  currently set.
+  Edit → Preferences can make the middle button pan instead; the Help menu says which is set.
 - **Left-drag on empty space** selects: drag towards the right for a window selection (only what is
   fully inside), towards the left for a crossing selection (anything touched).
-- **Right-click the model** opens a marking menu that repeats your last command.
+- **Right-click the model** opens a menu that begins with your last command.
 - Holding **Alt** while sketching places points freely rather than snapping.
 
 ## Menus
 
-**File** — Home, New, Open, Save (`Ctrl+S`), Save as, Version history, then import and export:
-STEP, IGES, STL (binary or ASCII), OBJ and 3MF; DXF and SVG brought in as a sketch; STEP, IGES, STL,
-OBJ and 3MF brought in as geometry. Drawings export as SVG, DXF or PDF, including an exploded view.
+**File** — Home, New, Open, Save (`Ctrl+S`), Save as, Version history; import (STEP, IGES, STL, OBJ and
+3MF), Derive from another Construct design, DXF or SVG as a sketch; drawings as SVG, DXF or PDF, one
+exploded too; and export to STEP, IGES, 3MF, STL (binary or ASCII) and OBJ.
 
 **Edit** — Preferences, Undo (`Ctrl+Z`), Redo (`Ctrl+Y`), Parameters.
 
 **View** — the seven standard views (Front, Back, Left, Right, Top, Bottom and Home isometric), Fit all
-(`F`), an orthographic toggle, visual style, and checkboxes for the grid and for showing sketches.
+(`F`), an orthographic toggle, visual style, and switches for the grid and for sketches.
 
-**Add-ins** and **Help**. Help also states the current mouse behaviour, the key list above, and the
-version of the geometry kernel.
+**Add-ins** runs small scripts that build things. **Help** shows the version, the mouse and the keys.
 
 ## Workspaces
 
-The workspace switcher along the side changes which tools are shown:
+The workspace switcher at the top left changes which tools are shown:
 
 | Workspace | For |
 |---|---|
@@ -87,34 +90,36 @@ The workspace switcher along the side changes which tools are shown:
 | SHEET METAL | Sheet metal parts |
 | MESH | Mesh work |
 | SIMULATION | Analysis |
-| MANUFACTURE | Preparing to print or machine |
+| MANUFACTURE | Printing and milling |
 | RENDER | Images |
 | DRAWING | Drawings |
 
 ## Tools
 
-The toolbar holds every command. The main ones:
+Each workspace has a toolbar, with the rest of its commands in the drop-downs under the icons. Some of
+them:
 
 **From a sketch:** Extrude, Revolve (about an axis), Sweep (along a path), Loft (through several
 profiles), Rib (a wall from an open chain of lines), Web (each separate open line becomes a wall).
 
 **Added to a body:** Boss (posts with holes and ribs), Hole, Thread (modelled metric thread), Coil
 (helical sweep), Pipe (tube along a path), Text (emboss or engrave), Snap Fit and Lip and Groove for
-closing a case.
+closing a case, Rest.
 
 **Primitives:** Box, Cylinder, Sphere, Cone, Torus.
 
 **Copying things:** Rectangular Pattern, Circular Pattern, Pattern on Path, Mirror, Feature Pattern,
 Face Pattern, Feature Mirror, Face Mirror.
 
-**Changing a body:** Fillet (`F` rounds edges), Chamfer, Shell (hollow it out), Draft (tilt faces),
-Scale, Combine (join, cut or intersect), Split Body, Thicken, Press Pull, Offset, Offset Body, Replace
-Face, Delete Face, Move/Copy, Align.
+**Changing a body:** Fillet, Chamfer, Shell (hollow it out), Draft (tilt faces),
+Scale, Combine (join, cut or intersect), Split Body, Split Face, Thicken, Press Pull, Offset, Offset Body, Replace
+Face, Delete Face, Move/Copy, Align, Lattice (fill a part with a light pattern under a solid skin; it
+becomes a mesh).
 
 **Reference geometry:** Offset Plane, Plane at Angle, Plane 3 Points, Midplane, Tangent Plane, Plane
 Along Path, Axis, Axis Through Cylinder, Axis Normal to Face.
 
-**Assembly and measurement:** Component, Place Again, Joint, As-Built Joint, Constrain, Measure,
+**Assembly and measurement:** New Component, Place Again, Joint, As-Built Joint, Constrain, Measure,
 Zebra Analysis (reflection stripes that kink where faces are not tangent).
 
 ## Files
@@ -125,27 +130,39 @@ the model from the list of steps rather than from a finished shape.
 Every save keeps a version. **File → Version history** lets you look at them, name them, and bring one
 back.
 
-Geometry can be brought in as STEP, IGES, STL, OBJ or 3MF, and DXF or SVG can be imported as a sketch.
-A design from another Construct file can be derived from, so changes to the original carry through.
+Bodies derived from another Construct design are kept in this one. When that design changes, the feature
+says so and you choose when to take the new version.
 
 ## Simulation
 
-The SIMULATION workspace runs analysis on a solid. Gravity, sliding supports and loads applied at a
-distance are all available, and results include displacement and stress. A part that is not held
-against moving is refused rather than solved, with a message saying which motion was free.
+The SIMULATION workspace answers three questions: will it hold, how hot does it get, and do parts
+collide. Each is a short list of numbered steps that say what is required and what is still missing.
 
-## Making something printable
+For strength, choose the part and its material, the faces that are held, and what pushes on it:
 
-The MANUFACTURE workspace prepares a model for printing or cutting. It nests flat parts onto sheets,
-checking that they do not overlap and keeping a gap between them and from the sheet edge; anything
-that does not fit is listed rather than silently dropped. Slicing produces G-code, and supports are
-generated under overhangs with an interface layer where the part meets them.
+- **Held**: faces that cannot move at all, or a *sliding support*, held along some of X, Y and Z and free
+  along the others.
+- **Force**, **Pressure**, the part's **own weight**, or a **force at a distance**, such as a weight on an
+  arm bolted to the part.
+
+The result is the stress and the movement, painted on the part, with the safety factor. A part that can
+still move is refused, with the ways it can move. Run it again with a finer detail before you trust the
+numbers; FEATURE_STATUS.md says how they were checked. *Check buckling* is for long, thin parts.
+
+## Printing and cutting
+
+In MANUFACTURE, **3D Print** checks that a part is closed, can turn it to need least support and lay several on
+the bed, and either exports it for your slicer or slices it to G-code itself. Supports can leave empty
+layers towards the part, so that they break off, and end in some denser layers for a smoother side.
+**Milling** makes 2.5D toolpaths.
+
+The command line program `construct` can do more: `construct nest` lays flat parts out on sheets for a
+laser or router and lists what does not fit, and `construct help` shows the rest.
 
 ## When something goes wrong
 
-The status bar at the bottom reports how long the last recompute took and whether any feature failed.
-A red count means one or more features errored — hover the red items on the timeline to see which and
-why. The model keeps its earlier good shape rather than disappearing.
+The line at the bottom says how long the last update took and, in red, how many features failed. Point at
+the red items in the timeline to read why. A feature that fails leaves the model as it was before it, and
+the ones after it go on if they can.
 
-Undo (`Ctrl+Z`) steps back through your history. Note that undo is disabled while you are inside a
-sketch; press `Esc` first.
+While you are in a sketch, `Ctrl+Z` does nothing: finish it with `Esc` first, then undo.

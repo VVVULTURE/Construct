@@ -137,7 +137,7 @@ pub fn fill(mesh: &TriMesh, s: &Settings) -> Result<Filled, String> {
         let solid = if s.skin > 0.0 { walls.min(d - s.skin) } else { walls };
         solid.max(-d).clamp(-far, far) as f32
     });
-    let (mesh, crumbs, hollows) = tidy(surface(&field, o, step, n));
+    let (mesh, crumbs, hollows) = tidy(thin_out(surface(&field, o, step, n), step));
     if mesh.indices.is_empty() {
         return Err("nothing is left of the part: take smaller cells or a skin".into());
     }
@@ -328,6 +328,107 @@ fn surface(field: &[f32], o: DVec3, step: f64, n: [usize; 3]) -> TriMesh {
     out
 }
 
+/// Merges corners where the surface hardly changes by it: no place moves more than a twentieth of
+/// the step, and what was closed stays closed. Every corner is merged along its shortest edges.
+fn thin_out(mut m: TriMesh, step: f64) -> TriMesh {
+    let most = step * 0.05;
+    let n = m.positions.len();
+    let mut at: Vec<DVec3> = m.positions.iter().map(|p| DVec3::new(p[0] as f64, p[1] as f64, p[2] as f64)).collect();
+    let mut tris: Vec<[u32; 3]> = m.indices.chunks_exact(3).map(|t| [t[0], t[1], t[2]]).collect();
+    let mut round: Vec<Vec<u32>> = vec![Vec::new(); n];
+    for (i, t) in tris.iter().enumerate() {
+        t.iter().for_each(|c| round[*c as usize].push(i as u32));
+    }
+    // how far the surface by each corner has moved so far, at the most
+    let mut moved = vec![0.0f64; n];
+    let others = |tris: &[[u32; 3]], round: &[u32], c: u32| {
+        let mut v: Vec<u32> = round.iter().flat_map(|t| tris[*t as usize]).filter(|x| *x != c).collect();
+        v.sort_unstable();
+        v.dedup();
+        v
+    };
+    for _ in 0..3 {
+        let mut merged = 0;
+        for a in 0..n as u32 {
+            if round[a as usize].is_empty() {
+                continue;
+            }
+            let near = others(&tris, &round[a as usize], a);
+            let mut by: Vec<(f64, u32)> = near.iter().map(|b| (at[a as usize].distance_squared(at[*b as usize]), *b)).collect();
+            by.sort_by(|x, y| x.0.total_cmp(&y.0));
+            for (d, b) in by {
+                if d > (3.0 * step).powi(2) {
+                    break;
+                }
+                // the two sides of the edge, and no other corner in common: else it would pinch
+                let theirs = others(&tris, &round[b as usize], b);
+                if near.iter().filter(|x| theirs.binary_search(x).is_ok()).count() != 2 || near.len() + theirs.len() > 18 {
+                    continue;
+                }
+                let (p, q) = (at[a as usize], at[b as usize]);
+                let so_far = moved[a as usize].max(moved[b as usize]);
+                // the triangles that stay, and how each of the places suits them
+                let cost = |to: DVec3| {
+                    let mut far = 0.0f64;
+                    for t in round[a as usize].iter().chain(&round[b as usize]).map(|t| tris[*t as usize]) {
+                        let old = t.map(|c| at[c as usize]);
+                        let w = (old[1] - old[0]).cross(old[2] - old[0]).normalize_or_zero();
+                        far = far.max((to - old[0]).dot(w).abs());
+                        if far + so_far > most {
+                            return f64::INFINITY;
+                        }
+                        if t.contains(&a) && t.contains(&b) {
+                            continue;
+                        }
+                        let new = t.map(|c| if c == a || c == b { to } else { at[c as usize] });
+                        let u = (new[1] - new[0]).cross(new[2] - new[0]);
+                        // turned over, or drawn out to a splinter
+                        let long = (0..3).map(|i| new[i].distance_squared(new[(i + 1) % 3])).fold(0.0, f64::max);
+                        if u.dot(w) < 0.9 * u.length() || u.length() < 0.1 * long {
+                            return f64::INFINITY;
+                        }
+                    }
+                    far
+                };
+                let Some((c, to)) = [p, q, (p + q) / 2.0].map(|to| (cost(to), to)).into_iter().min_by(|x, y| x.0.total_cmp(&y.0)).filter(|c| c.0.is_finite()) else { continue };
+                at[a as usize] = to;
+                moved[a as usize] = so_far + c;
+                for t in std::mem::take(&mut round[b as usize]) {
+                    let tri = &mut tris[t as usize];
+                    if tri.contains(&a) {
+                        for c in *tri {
+                            if c != b {
+                                round[c as usize].retain(|x| *x != t);
+                            }
+                        }
+                        *tri = [u32::MAX; 3];
+                    } else {
+                        tri.iter_mut().filter(|c| **c == b).for_each(|c| *c = a);
+                        round[a as usize].push(t);
+                    }
+                }
+                merged += 1;
+                // its neighbours are others now: the next round goes on
+                break;
+            }
+        }
+        if merged * 50 < n {
+            break;
+        }
+    }
+    let mut new = vec![u32::MAX; n];
+    (m.positions, m.indices) = (vec![], vec![]);
+    for c in tris.into_iter().filter(|t| t[0] != u32::MAX).flatten() {
+        let i = &mut new[c as usize];
+        if *i == u32::MAX {
+            *i = m.positions.len() as u32;
+            m.positions.push(at[c as usize].as_vec3().to_array());
+        }
+        m.indices.push(*i);
+    }
+    m
+}
+
 /// Leaves out loose crumbs and counts the closed hollows.
 fn tidy(m: TriMesh) -> (TriMesh, usize, usize) {
     let mut up: Vec<u32> = (0..m.positions.len() as u32).collect();
@@ -438,6 +539,25 @@ mod tests {
         assert!(off[0] > 0.0 && off[0] < 0.02 && (3.0..5.0).contains(&(off[0] / off[1])) && (3.0..5.0).contains(&(off[1] / off[2])), "{off:?}");
     }
 
+    /// Merging leaves a good deal fewer triangles, all of them within a twentieth of the step of
+    /// the ball they stand for, and the flat sides and corners of a cube where they were.
+    #[test]
+    fn merging_corners_keeps_the_shape() {
+        let (mid, step) = (DVec3::new(12.1, 11.8, 12.3), 24.0 / 60.0);
+        let whole = taken(24.0, 60, |p| p.distance(mid) - 9.0);
+        let off = |m: &TriMesh| (0..m.triangle_count()).flat_map(|i| m.tri(i)).map(|p| (p.distance(mid) - 9.0).abs()).fold(0.0, f64::max);
+        let m = thin_out(whole.clone(), step);
+        let (a, b) = (sound(&whole), sound(&m));
+        println!("ball {} {} off {} {}", a.triangles, b.triangles, off(&whole), off(&m));
+        assert!(b.triangles * 5 < a.triangles * 2 && off(&m) < off(&whole) + 0.05 * step && (b.volume / a.volume - 1.0).abs() < 2e-3);
+        let whole = taken(24.0, 60, |_| -1.0);
+        let m = thin_out(whole.clone(), step);
+        let (a, b) = (sound(&whole), sound(&m));
+        println!("cube {} {}", a.triangles, b.triangles);
+        assert!(b.triangles * 4 < a.triangles && (b.volume / a.volume - 1.0).abs() < 1e-4);
+        assert!((a.bbox_min - b.bbox_min).length() < 1e-3 && (a.bbox_max - b.bbox_max).length() < 1e-3);
+    }
+
     /// Each surface divides whole cells into equal halves: the space on its two sides is the
     /// same shape.
     #[test]
@@ -490,6 +610,7 @@ mod tests {
         let cube = boxed([0.0; 3], [40.0; 3]);
         for kind in Kind::ALL {
             let f = fill(&cube, &Settings { kind, cell: 10.0, wall: 1.5, skin: 1.5, step: 0.0 }).unwrap();
+            println!("{kind:?}: {} triangles", f.mesh.triangle_count());
             let a = sound(&f.mesh);
             assert!((a.bbox_min - DVec3::ZERO).length() < 1e-3 && (a.bbox_max - DVec3::splat(40.0)).length() < 1e-3, "{a:?}");
             // the skin alone holds 40³ - 37³; the walls fill a part of the rest

@@ -11,12 +11,15 @@ const NEED: Color32 = Color32::from_rgb(255, 190, 80);
 const BAD: Color32 = Color32::from_rgb(255, 110, 90);
 const HELD: [f32; 3] = [0.25, 0.78, 0.45];
 const LOADED: [f32; 3] = [0.93, 0.33, 0.27];
+const SLIDES: [f32; 3] = [0.25, 0.72, 0.78];
 
 /// What the clicks on the model's faces go to.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(super) enum SimPick {
     /// Stress: the faces held still.
     Held,
+    /// Stress: the faces of one sliding support.
+    Slide(usize),
     /// Stress: the faces of one load.
     Load(usize),
     /// Thermal: the faces of one condition.
@@ -198,8 +201,16 @@ fn stress_missing(st: &StressStudy, part: bool, num: &dyn Fn(&str, Dim) -> Optio
     if !part {
         v.push((1, "choose the part"));
     }
-    if st.fixed.is_empty() {
+    if st.fixed.is_empty() && st.sliding.is_empty() {
         v.push((3, "pick the faces held still"));
+    }
+    for s in &st.sliding {
+        if s.faces.is_empty() {
+            v.push((3, "pick the faces of the sliding support"));
+        }
+        if s.hold == [false; 3] {
+            v.push((3, "choose the directions the sliding support holds"));
+        }
     }
     let temperature = st.thermal.is_some() || num(&st.delta_t, Dim::NONE).is_some_and(|t| t != 0.0);
     if st.loads.is_empty() && !temperature {
@@ -209,8 +220,15 @@ fn stress_missing(st: &StressStudy, part: bool, num: &dyn Fn(&str, Dim) -> Optio
         let (faces, amounts) = match l {
             StudyLoad::Force { faces, force } => (faces, &force[..]),
             StudyLoad::Pressure { faces, pressure } => (faces, std::slice::from_ref(pressure)),
+            StudyLoad::Gravity { acceleration } => (&vec![], &acceleration[..]),
+            StudyLoad::Remote { faces, force, at } => {
+                if at.iter().any(|a| num(a, Dim::LENGTH).is_none()) {
+                    v.push((4, "enter the place the force acts at"));
+                }
+                (faces, &force[..])
+            }
         };
-        if faces.is_empty() {
+        if faces.is_empty() && !matches!(l, StudyLoad::Gravity { .. }) {
             v.push((4, "pick the faces the load acts on"));
         }
         let values: Vec<Option<f64>> = amounts.iter().map(|a| num(a, Dim::NONE)).collect();
@@ -347,6 +365,7 @@ fn faces_button(ui: &mut egui::Ui, faces: &mut Vec<FaceRef>, me: SimPick, pick: 
             ui,
             &match me {
                 SimPick::Held => "sim-held".to_string(),
+                SimPick::Slide(i) => format!("sim-slide{i}"),
                 SimPick::Load(i) => format!("sim-load{i}"),
                 SimPick::Heat(i) => format!("sim-heat{i}"),
                 SimPick::Read => "sim-read".to_string(),
@@ -526,7 +545,7 @@ impl App {
             self.study_draft = self.doc.studies.first().cloned().or_else(|| {
                 let body = self.part_to_study()?;
                 let (v, s) = self.part_size(body)?;
-                Some(StressStudy { name: "Study 1".into(), body, cell: cell_for(v, s, DETAIL[1].1), material: String::new(), fixed: vec![], loads: vec![], delta_t: String::new(), thermal: None })
+                Some(StressStudy { name: "Study 1".into(), body, cell: cell_for(v, s, DETAIL[1].1), material: String::new(), fixed: vec![], sliding: vec![], loads: vec![], delta_t: String::new(), thermal: None })
             });
         }
         let Some(mut st) = self.study_draft.clone() else {
@@ -544,7 +563,7 @@ impl App {
         if let Some(b) = self.part_step(ui, part.map(|_| st.body), &missing)
             && let Some((v, s)) = self.part_size(b)
         {
-            st = StressStudy { name: st.name.clone(), body: b, cell: cell_for(v, s, DETAIL[1].1), material: String::new(), fixed: vec![], loads: vec![], delta_t: String::new(), thermal: None };
+            st = StressStudy { name: st.name.clone(), body: b, cell: cell_for(v, s, DETAIL[1].1), material: String::new(), fixed: vec![], sliding: vec![], loads: vec![], delta_t: String::new(), thermal: None };
             pick = None;
         }
         let own = self.own_material(st.body);
@@ -552,26 +571,78 @@ impl App {
         step(ui, 3, "Where is it held?", step_state(&missing, 3), |ui| {
             ui.label(RichText::new("Faces that cannot move: bolted, glued or clamped.").weak().small());
             used |= faces_button(ui, &mut st.fixed, SimPick::Held, &mut pick, &selected);
+            let mut remove = None;
+            for (i, h) in st.sliding.iter_mut().enumerate() {
+                ui.push_id(("slide", i), |ui| {
+                    ui.separator();
+                    ui.horizontal(|ui| {
+                        ui.strong("Sliding support");
+                        if ui.small_button("Remove").clicked() {
+                            remove = Some(i);
+                        }
+                    });
+                    ui.horizontal(|ui| {
+                        ui.label("cannot move along");
+                        for (k, l) in ["X", "Y", "Z"].iter().enumerate() {
+                            let r = ui.checkbox(&mut h.hold[k], *l);
+                            mark(ui, &format!("sim-slide{i}-{}", l.to_lowercase()), &r);
+                        }
+                    });
+                    used |= faces_button(ui, &mut h.faces, SimPick::Slide(i), &mut pick, &selected);
+                });
+            }
+            if let Some(i) = remove {
+                st.sliding.remove(i);
+                pick = None;
+            }
+            let r = ui.button("+ Sliding support").on_hover_text("faces that rest on something or run in a guide: held one way, free to slide the other ways. Good for the cut side of half a part, too");
+            mark(ui, "sim-slide", &r);
+            if r.clicked() {
+                st.sliding.push(construct_model::SlidingFaces { faces: selected.clone(), hold: [false, false, true] });
+                used |= !selected.is_empty();
+                pick = selected.is_empty().then(|| SimPick::Slide(st.sliding.len() - 1));
+            }
         });
         step(ui, 4, "What pushes on it?", step_state(&missing, 4), |ui| {
             let mut remove = None;
             for (i, l) in st.loads.iter_mut().enumerate() {
                 ui.push_id(("load", i), |ui| {
                     ui.horizontal(|ui| {
-                        ui.strong(if matches!(l, StudyLoad::Force { .. }) { "Force" } else { "Pressure" });
+                        ui.strong(match l {
+                            StudyLoad::Force { .. } => "Force",
+                            StudyLoad::Pressure { .. } => "Pressure",
+                            StudyLoad::Gravity { .. } => "Own weight",
+                            StudyLoad::Remote { .. } => "Force at a distance",
+                        });
                         if ui.small_button("Remove").clicked() {
                             remove = Some(i);
                         }
                     });
                     match l {
                         StudyLoad::Force { faces, force } => {
-                            force_ui(ui, force, &num);
+                            force_ui(ui, force, "N", &num);
                             used |= faces_button(ui, faces, SimPick::Load(i), &mut pick, &selected);
                         }
                         StudyLoad::Pressure { faces, pressure } => {
                             ui.horizontal(|ui| {
                                 ui.add(egui::TextEdit::singleline(pressure).desired_width(60.0));
                                 ui.label("MPa, pushing into the face");
+                            });
+                            used |= faces_button(ui, faces, SimPick::Load(i), &mut pick, &selected);
+                        }
+                        StudyLoad::Gravity { acceleration } => {
+                            force_ui(ui, acceleration, "m/s²", &num);
+                            ui.label(RichText::new("on the whole part, by its material's density").weak().small());
+                        }
+                        StudyLoad::Remote { faces, force, at } => {
+                            force_ui(ui, force, "N", &num);
+                            ui.horizontal(|ui| {
+                                ui.label("acts at");
+                                for (k, (c, l)) in at.iter_mut().zip(["X", "Y", "Z"]).enumerate() {
+                                    ui.label(l);
+                                    let r = ui.add(egui::TextEdit::singleline(c).desired_width(44.0));
+                                    mark(ui, &format!("sim-at{i}-{k}"), &r);
+                                }
                             });
                             used |= faces_button(ui, faces, SimPick::Load(i), &mut pick, &selected);
                         }
@@ -583,7 +654,7 @@ impl App {
                 st.loads.remove(i);
                 pick = None;
             }
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 let mut add = None;
                 let r = ui.button("+ Force").on_hover_text("a push or pull in newtons, shared by the faces");
                 mark(ui, "sim-force", &r);
@@ -595,10 +666,21 @@ impl App {
                 if r.clicked() {
                     add = Some(StudyLoad::Pressure { faces: selected.clone(), pressure: "0.1".into() });
                 }
+                let r = ui.button("+ Own weight").on_hover_text("gravity on the whole part");
+                mark(ui, "sim-gravity", &r);
+                if r.clicked() {
+                    add = Some(StudyLoad::Gravity { acceleration: ["0".into(), "0".into(), "-9.80665".into()] });
+                }
+                let r = ui.button("+ Force at a distance").on_hover_text("a force on something fastened to these faces, such as a weight on an arm: they carry its turning as well");
+                mark(ui, "sim-remote", &r);
+                if r.clicked() {
+                    add = Some(StudyLoad::Remote { faces: selected.clone(), force: ["0".into(), "0".into(), "-100".into()], at: ["0 mm".into(), "0 mm".into(), "0 mm".into()] });
+                }
                 if let Some(l) = add {
+                    let whole = matches!(l, StudyLoad::Gravity { .. });
                     st.loads.push(l);
-                    used |= !selected.is_empty();
-                    pick = selected.is_empty().then(|| SimPick::Load(st.loads.len() - 1));
+                    used |= !whole && !selected.is_empty();
+                    pick = (!whole && selected.is_empty()).then(|| SimPick::Load(st.loads.len() - 1));
                 }
             });
         });
@@ -968,7 +1050,18 @@ impl App {
         let (name, verdict, mut tables): (String, String, Vec<report::Table>) = if self.sim.tab == 0 {
             let (st, r) = (self.study_draft.as_ref()?, self.stress_result.as_ref()?);
             let mut setup = vec![row("Part", part(st.body)), row("Material", material(&st.material, st.body)), row("Held still", many(&st.fixed))];
+            if st.fixed.is_empty() {
+                setup.pop();
+            }
+            setup.extend(st.sliding.iter().map(|h| {
+                let along: Vec<&str> = ["X", "Y", "Z"].into_iter().zip(h.hold).filter(|a| a.1).map(|a| a.0).collect();
+                row("Sliding support", format!("{}, held along {}", many(&h.faces), along.join(" and ")))
+            }));
             setup.extend(st.loads.iter().map(|l| match l {
+                StudyLoad::Gravity { acceleration: a } => row("Own weight", format!("X {}, Y {}, Z {} m/s²", a[0], a[1], a[2])),
+                StudyLoad::Remote { faces, force, at } => {
+                    row("Force at a distance", format!("X {}, Y {}, Z {} N at ({}, {}, {}) on {}", force[0], force[1], force[2], at[0], at[1], at[2], many(faces)))
+                }
                 StudyLoad::Force { faces, force } => row("Force", format!("X {}, Y {}, Z {} N on {}", force[0], force[1], force[2], many(faces))),
                 StudyLoad::Pressure { faces, pressure } => row("Pressure", format!("{pressure} MPa on {}", many(faces))),
             }));
@@ -1273,9 +1366,8 @@ impl App {
         }
         let faces = match pick {
             SimPick::Held => self.study_draft.as_mut().map(|s| &mut s.fixed),
-            SimPick::Load(i) => self.study_draft.as_mut().and_then(|s| s.loads.get_mut(i)).map(|l| match l {
-                StudyLoad::Force { faces, .. } | StudyLoad::Pressure { faces, .. } => faces,
-            }),
+            SimPick::Load(i) => self.study_draft.as_mut().and_then(|s| s.loads.get_mut(i)).and_then(|l| l.faces_mut()),
+            SimPick::Slide(i) => self.study_draft.as_mut().and_then(|s| s.sliding.get_mut(i)).map(|s| &mut s.faces),
             SimPick::Heat(i) => self.thermal_draft.as_mut().and_then(|s| s.loads.get_mut(i)).map(heat_faces_mut),
             SimPick::Read => None,
         };
@@ -1294,13 +1386,14 @@ impl App {
     pub(super) fn sim_prompt(&self) -> Option<&'static str> {
         Some(match self.sim.pick? {
             SimPick::Held => "Click the faces that are held still; click one again to take it out  (Esc when done)",
+            SimPick::Slide(_) => "Click the faces that rest or slide there; click one again to take it out  (Esc when done)",
             SimPick::Load(_) => "Click the faces the load acts on; click one again to take it out  (Esc when done)",
             SimPick::Heat(_) => "Click the faces it acts on; click one again to take it out  (Esc when done)",
             SimPick::Read => "Click the part to read the result there; click a point again to remove it  (Esc when done)",
         })
     }
 
-    /// The colour of a face the open study uses: green held, red loaded.
+    /// The colour of a face the open study uses: green held, teal sliding, red loaded.
     pub(super) fn sim_face(&self, body: BodyId, name: &str) -> Option<[f32; 3]> {
         if self.ui_cfg.space != Space::Simulation {
             return None;
@@ -1309,10 +1402,13 @@ impl App {
         match self.sim.tab {
             0 => {
                 let s = self.study_draft.as_ref()?;
-                let loaded = s.loads.iter().any(|l| match l {
-                    StudyLoad::Force { faces, .. } | StudyLoad::Pressure { faces, .. } => has(faces),
-                });
-                if has(&s.fixed) { Some(HELD) } else { loaded.then_some(LOADED) }
+                if has(&s.fixed) {
+                    Some(HELD)
+                } else if s.loads.iter().any(|l| has(l.faces())) {
+                    Some(LOADED)
+                } else {
+                    s.sliding.iter().any(|h| has(&h.faces)).then_some(SLIDES)
+                }
             }
             1 => self.thermal_draft.as_ref()?.loads.iter().find(|l| has(heat_faces(l))).map(|l| match l {
                 ThermalLoadDef::Convection { .. } => [0.35, 0.65, 0.95],
@@ -1469,13 +1565,51 @@ impl App {
         let num = |t: &str| sc.params.eval_field(t, Dim::NONE).ok();
         let screen = |p: DVec3| self.cam.project(p, self.viewport_size).map(|q| self.viewport_rect.min + egui::vec2(q.x as f32, q.y as f32));
         let col = Color32::from_rgb(255, 92, 74);
+        let arrow = |tail: egui::Pos2, tip: egui::Pos2| {
+            let d = tip - tail;
+            if d.length() > 4.0 {
+                let (u, s) = (d.normalized(), egui::vec2(-d.y, d.x).normalized());
+                painter.line_segment([tail, tip - u * 8.0], egui::Stroke::new(3.0, col));
+                painter.add(egui::Shape::convex_polygon(vec![tip, tip - u * 12.0 + s * 6.0, tip - u * 12.0 - s * 6.0], col, egui::Stroke::NONE));
+            }
+        };
+        let label = |at: egui::Pos2, t: String| {
+            painter.text(at + egui::vec2(8.0, -8.0), egui::Align2::LEFT_BOTTOM, t, egui::FontId::proportional(13.0), Color32::WHITE);
+        };
+        let all = |v: &[String; 3], d: Dim| {
+            let n = [0, 1, 2].map(|i| sc.params.eval_field(&v[i], d).ok());
+            Some(DVec3::new(n[0]?, n[1]?, n[2]?))
+        };
         for l in &st.loads {
+            // loads that stand at a place of their own: the middle of the part, or where they act
+            if let StudyLoad::Gravity { acceleration: f } | StudyLoad::Remote { force: f, .. } = l {
+                let place = match l {
+                    StudyLoad::Remote { at, .. } => all(at, Dim::LENGTH),
+                    _ => match &b.kind {
+                        SceneBodyKind::Solid { mass: Some(m), .. } => Some((m.bbox_min + m.bbox_max) / 2.0),
+                        _ => None,
+                    },
+                };
+                let (Some(at), Some(f)) = (place, all(f, Dim::NONE)) else { continue };
+                let (Some(tail), Some(tip)) = (screen(at), screen(at + f.normalize_or_zero() * (self.cam.eye() - at).length() * 0.12)) else { continue };
+                // the arm that carries a force off the part
+                for face in l.faces() {
+                    let Some(fi) = b.face_names.iter().position(|n| *n == face.name) else { continue };
+                    if let Some(end) = face_area_centre_normal(&b.mesh, fi as u32).and_then(|c| screen(c.1)) {
+                        painter.add(egui::Shape::dashed_line(&[tail, end], egui::Stroke::new(1.5, col), 6.0, 4.0));
+                    }
+                }
+                arrow(tail, tip);
+                label(tail, format!("{} {}", trim(f.length()), if matches!(l, StudyLoad::Gravity { .. }) { "m/s²" } else { "N" }));
+                continue;
+            }
             let (faces, text) = match l {
                 StudyLoad::Force { faces, force } => {
                     let v: Vec<f64> = force.iter().filter_map(|t| num(t)).collect();
                     (faces, (v.len() == 3).then(|| format!("{} N", trim(DVec3::new(v[0], v[1], v[2]).length()))))
                 }
                 StudyLoad::Pressure { faces, pressure } => (faces, num(pressure).map(|p| format!("{} MPa", trim(p)))),
+                _ => continue,
             };
             for (k, f) in faces.iter().enumerate() {
                 let Some(fi) = b.face_names.iter().position(|n| *n == f.name) else { continue };
@@ -1483,6 +1617,7 @@ impl App {
                 let dir = match l {
                     StudyLoad::Force { force, .. } => DVec3::from_array([0, 1, 2].map(|i| num(&force[i]).unwrap_or(0.0))).normalize_or_zero(),
                     StudyLoad::Pressure { pressure, .. } => -n * num(pressure).unwrap_or(1.0).signum(),
+                    _ => continue,
                 };
                 let Some(a) = screen(at) else { continue };
                 // a fixed length on screen, along the direction as seen
@@ -1490,16 +1625,11 @@ impl App {
                 let Some(far) = screen(at + dir * span) else { continue };
                 // pushing: the tip touches the face; pulling: the tail does
                 let (tail, tip) = if dir.dot(n) < 0.0 { (a - (far - a), a) } else { (a, far) };
-                let d = tip - tail;
-                if d.length() > 4.0 {
-                    let (u, s) = (d.normalized(), egui::vec2(-d.y, d.x).normalized());
-                    painter.line_segment([tail, tip - u * 8.0], egui::Stroke::new(3.0, col));
-                    painter.add(egui::Shape::convex_polygon(vec![tip, tip - u * 12.0 + s * 6.0, tip - u * 12.0 - s * 6.0], col, egui::Stroke::NONE));
-                }
+                arrow(tail, tip);
                 if k == 0
                     && let Some(t) = &text
                 {
-                    painter.text(tail + egui::vec2(8.0, -8.0), egui::Align2::LEFT_BOTTOM, t, egui::FontId::proportional(13.0), Color32::WHITE);
+                    label(tail, t.clone());
                 }
             }
         }
@@ -1554,7 +1684,7 @@ fn heat_faces_mut(l: &mut ThermalLoadDef) -> &mut Vec<FaceRef> {
 }
 
 /// How strong a force is and which way it points: along an axis, or its three components.
-fn force_ui(ui: &mut egui::Ui, force: &mut [String; 3], num: &dyn Fn(&str, Dim) -> Option<f64>) {
+fn force_ui(ui: &mut egui::Ui, force: &mut [String; 3], unit: &str, num: &dyn Fn(&str, Dim) -> Option<f64>) {
     const WAYS: [(&str, usize, bool); 6] = [("Down (−Z)", 2, true), ("Up (+Z)", 2, false), ("Right (+X)", 0, false), ("Left (−X)", 0, true), ("Back (+Y)", 1, false), ("Front (−Y)", 1, true)];
     let id = ui.scope_id().with("components");
     let mut custom = ui.data(|d| d.get_temp::<bool>(id)).unwrap_or(false);
@@ -1568,7 +1698,7 @@ fn force_ui(ui: &mut egui::Ui, force: &mut [String; 3], num: &dyn Fn(&str, Dim) 
             if ui.add(egui::TextEdit::singleline(t).desired_width(60.0)).changed() {
                 set_axis_force(force, *axis, *neg, t);
             }
-            ui.label("N");
+            ui.label(unit);
         }
         egui::ComboBox::from_id_salt("way").selected_text(shown).show_ui(ui, |ui| {
             for (l, axis, neg) in WAYS {
@@ -1588,12 +1718,12 @@ fn force_ui(ui: &mut egui::Ui, force: &mut [String; 3], num: &dyn Fn(&str, Dim) 
                 ui.label(l);
                 ui.add(egui::TextEdit::singleline(c).desired_width(44.0));
             }
-            ui.label("N");
+            ui.label(unit);
         });
     }
     ui.data_mut(|d| d.insert_temp(id, custom));
     let v: Vec<f64> = force.iter().filter_map(|t| num(t, Dim::NONE)).collect();
-    if v.len() == 3 {
+    if unit == "N" && v.len() == 3 {
         ui.label(RichText::new(format!("about the weight of {:.1} kg", DVec3::new(v[0], v[1], v[2]).length() / 9.80665)).weak().small());
     }
 }
@@ -1609,7 +1739,7 @@ mod tests {
         FaceRef { body: BodyId(FeatureId(1), 0), name: n.into(), hint: None }
     }
     fn study() -> StressStudy {
-        StressStudy { name: "s".into(), body: BodyId(FeatureId(1), 0), cell: "2 mm".into(), material: String::new(), fixed: vec![], loads: vec![], delta_t: String::new(), thermal: None }
+        StressStudy { name: "s".into(), body: BodyId(FeatureId(1), 0), cell: "2 mm".into(), material: String::new(), fixed: vec![], sliding: vec![], loads: vec![], delta_t: String::new(), thermal: None }
     }
 
     #[test]
@@ -1652,6 +1782,23 @@ mod tests {
         s.loads[0] = StudyLoad::Pressure { faces: vec![face("b")], pressure: "0.2".into() };
         s.cell = "0 mm".into();
         assert_eq!(steps(&s), [5]);
+        s.cell = "2 mm".into();
+        // a sliding support will do instead of a fixed face, once it has faces and a direction
+        s.fixed.clear();
+        s.sliding.push(construct_model::SlidingFaces { faces: vec![], hold: [false; 3] });
+        assert_eq!(steps(&s), [3, 3]);
+        s.sliding[0] = construct_model::SlidingFaces { faces: vec![face("a")], hold: [false, true, false] };
+        assert!(steps(&s).is_empty());
+        // weight needs no faces; a force at a distance needs faces and a place
+        s.loads[0] = StudyLoad::Gravity { acceleration: ["0".into(), "0".into(), "-9.81".into()] };
+        assert!(steps(&s).is_empty());
+        let remote = |faces, x: &str| StudyLoad::Remote { faces, force: ["0".into(), "5".into(), "0".into()], at: [x.into(), "0 mm".into(), "0 mm".into()] };
+        s.loads[0] = remote(vec![], "9 mm");
+        assert_eq!(steps(&s), [4]);
+        s.loads[0] = remote(vec![face("b")], "far");
+        assert_eq!(steps(&s), [4]);
+        s.loads[0] = remote(vec![face("b")], "9 mm");
+        assert!(steps(&s).is_empty());
     }
 
     #[test]

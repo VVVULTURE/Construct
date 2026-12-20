@@ -107,7 +107,7 @@ pub const TOOLS: &[ToolDef] = &[
     ToolDef { key: "thicken", label: "Thicken", tip: "Thicken faces into a solid" },
     ToolDef { key: "bfill", label: "Boundary Fill", tip: "Turn the regions that bodies and planes enclose into solids" },
     ToolDef { key: "presspull", label: "Press Pull", tip: "Offset faces" },
-    ToolDef { key: "fillet", label: "Fillet", tip: "Round edges (F)" },
+    ToolDef { key: "fillet", label: "Fillet", tip: "Round edges" },
     ToolDef { key: "chamfer", label: "Chamfer", tip: "Bevel edges" },
     ToolDef { key: "shell", label: "Shell", tip: "Hollow a body" },
     ToolDef { key: "draft", label: "Draft", tip: "Tilt faces" },
@@ -185,6 +185,7 @@ pub const TOOLS: &[ToolDef] = &[
     ToolDef { key: "deletegroups", label: "Delete Groups", tip: "Take face groups out of a mesh" },
     ToolDef { key: "meshcut", label: "Plane Cut", tip: "Cut a mesh in two, or cut one side away, along a plane" },
     ToolDef { key: "meshsection", label: "Mesh Section", tip: "A sketch of lines, arcs and circles where a plane cuts a mesh" },
+    ToolDef { key: "lattice", label: "Lattice", tip: "Make a part light: fill it with the walls of a repeating pattern under a solid skin. It becomes a mesh, for printing" },
     ToolDef { key: "mesh2brep", label: "Mesh to B-Rep", tip: "Turn a closed mesh into a solid" },
     ToolDef { key: "stress", label: "Static Stress", tip: "Linear static stress study" },
     ToolDef { key: "thermal", label: "Thermal", tip: "Steady thermal study" },
@@ -284,7 +285,7 @@ pub fn groups(space: Space) -> Groups {
     match space {
         Space::Design => &[
             ("CREATE", &["sketch", "extrude", "revolve", "sweep", "loft", "rib", "web", "boss", "snap", "lip", "rest", "hole", "thread", "coil", "pipe", "box", "cylinder", "sphere", "cone", "torus", "text", "pattern", "circpattern", "pathpattern", "mirror", "featpattern", "featmirror", "facepattern", "facemirror", "thicken", "bfill"]),
-            ("MODIFY", &["presspull", "fillet", "chamfer", "shell", "draft", "scale", "combine", "splitface", "split", "silhouette", "offsetbody", "replaceface", "deleteface", "move", "align", "params", "bake"]),
+            ("MODIFY", &["presspull", "fillet", "chamfer", "shell", "draft", "scale", "combine", "splitface", "split", "silhouette", "offsetbody", "replaceface", "deleteface", "move", "align", "params", "bake", "lattice"]),
             ("ASSEMBLE", &["component", "occurrence", "joint", "asbuilt", "constrain", "parts"]),
             ("CONSTRUCT", &["plane", "midplane", "plane_angle", "plane_tangent", "plane_3pt", "plane_path", "axis", "axis_cyl", "axis_normal", "planepattern"]),
             ("INSPECT", &["measure", "interference", "zebra", "envana", "draftana", "curvana", "combana", "isoana", "reachana", "toolana"]),
@@ -306,7 +307,7 @@ pub fn groups(space: Space) -> Groups {
         Space::Mesh => &[
             ("PREPARE", &["import", "meshedit", "facegroups", "combinegroups", "deletegroups"]),
             ("CREATE", &["meshsection", "sketch", "extrude", "plane"]),
-            ("MODIFY", &["meshcut", "mesh2brep", "move", "scale", "combine"]),
+            ("MODIFY", &["meshcut", "lattice", "mesh2brep", "move", "scale", "combine"]),
             ("INSPECT", &["measure"]),
         ],
         Space::Simulation => &[("STUDIES", &["stress", "thermal", "interference"]), ("INSPECT", &["measure"])],

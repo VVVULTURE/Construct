@@ -26,7 +26,9 @@ USAGE:
                     [--scale 1:2] [--first-angle] [--no-hidden] [--no-centres] [--no-dims] [--parts] [--explode F] [--annotations FILE.json] [--logo FILE.png] [--row NAME=TEXT]... [--force]
   construct drawing <file.construct> <out.svg|dxf|pdf> --saved [NAME] [--force]   a drawing saved in the design (the first, or by name)
   construct slice <file.construct> <out.gcode> [--layer MM] [--width MM] [--perimeters N] [--infill PCT]
-                  [--supports] [--nozzle C] [--bed-temp C] [--bed WxH] [--orient auto]
+                  [--supports [--support-spacing MM] [--support-interface LAYERS] [--support-interface-spacing MM]
+                  [--support-gap LAYERS]] [--no-support-in X,Y,Z,X,Y,Z]... [--support-in X,Y,Z,X,Y,Z]...
+                  [--nozzle C] [--bed-temp C] [--bed WxH] [--orient auto]
                   [--arrange [--copies N] [--gap MM]] [--force]   --arrange lays the bodies out on the bed
   construct mill <file.construct> <out.nc> [--tool MM] [--flute MM] [--stepover PCT] [--stepdown MM]
                   [--allowance MM] [--no-finish] [--drill MAX_DIA] [--rpm N] [--feed MM_MIN] [--force]
@@ -36,14 +38,17 @@ USAGE:
   construct interference <file.construct> [--clearance MM]
   construct import-sketch <in.construct> <drawing.dxf|svg> <out.construct> [--force]
   construct stress <file.construct> [--body f2.0 --fixed FACE[,FACE] --force FACE[,FACE]=FX,FY,FZ
-                  --pressure FACE[,FACE]=MPA --cell MM --material NAME] [--modes N] [--buckling N]   (no flags: runs the saved studies;
+                  --pressure FACE[,FACE]=MPA --cell MM --material NAME
+                  --slide FACE[,FACE]=xy (held along x and y, free along z) --gravity 0,0,-9.81 (m/s2)
+                  --remote FACE[,FACE]=FX,FY,FZ@X,Y,Z (a force at a point off the part)] [--modes N] [--buckling N]   (no flags: runs the saved studies;
                   --modes lists the N lowest natural frequencies with the study's supports instead;
                   --buckling lists the N lowest buckling load factors for the study's loads;
                   --optimize VF [--iterations N] [--shape out.stl --overwrite] keeps VF of the volume where it stiffens the part most)
   construct thermal <file.construct> [--body f2.0 --temp FACE[,FACE]=C --flow FACE[,FACE]=W
                   --convect FACE[,FACE]=H,AMBIENT --cell MM --material NAME]   (no flags: saved thermal studies)
-  construct nest <file.construct> <out.nc> [--sheet WxH --spacing MM --kerf MM --qty N --svg out.svg --no-rotate --force]
-                  (lays each part flat and nests the copies on one sheet for laser/router cutting)
+  construct nest <file.construct> <out.nc> [--sheet WxH --spacing MM --kerf MM --qty N --svg out.svg --no-rotate --sheets N --force]
+                  (lays each part flat and nests the copies on a sheet for laser/router cutting; --sheets N
+                  goes on over up to N sheets, writing out.nc, out-2.nc, ...)
   construct bake <file.construct> (-o OUT | --in-place) [--force]   (replace the timeline with the current solids, for direct editing)
   construct render <file.construct> <out.png | --turntable N FOLDER> [--view iso|front|top|...] [--size WxH]
                    [--quality draft|normal|excellent | --samples N] [--cpu]
@@ -858,20 +863,38 @@ fn main() -> ExitCode {
                 return Err("the document has feature errors; fix them first".into());
             }
             let mut studies = doc.studies.clone();
-            if let Some(fixed) = opt(&args, "--fixed") {
-                let body: construct_model::BodyId = opt(&args, "--body").ok_or("--body is needed with --fixed")?.parse()?;
+            if opt(&args, "--fixed").is_some() || opt(&args, "--slide").is_some() {
+                let body: construct_model::BodyId = opt(&args, "--body").ok_or("--body is needed with --fixed and --slide")?.parse()?;
                 let faces = |list: &str| list.split(',').map(|n| construct_model::FaceRef { body, name: n.trim().to_string(), hint: None }).collect::<Vec<_>>();
-                let mut loads = Vec::new();
+                let three = |flag: &str, v: &str| -> Result<[String; 3], String> {
+                    let c: Vec<String> = v.split(',').map(|x| x.trim().to_string()).collect();
+                    c.try_into().map_err(|_| format!("{flag} needs three numbers X,Y,Z, not {v}"))
+                };
+                let (mut loads, mut sliding) = (Vec::new(), Vec::new());
                 for (i, a) in args.iter().enumerate() {
+                    let value = || args.get(i + 1).ok_or(format!("{a} needs a value"));
+                    match a.as_str() {
+                        "--gravity" => loads.push(construct_model::StudyLoad::Gravity { acceleration: three(a, value()?)? }),
+                        "--remote" => {
+                            let (fs, rest) = value()?.split_once('=').ok_or("--remote is like FACE=FX,FY,FZ@X,Y,Z")?;
+                            let (force, at) = rest.split_once('@').ok_or("--remote needs the place the force acts at: FACE=FX,FY,FZ@X,Y,Z")?;
+                            loads.push(construct_model::StudyLoad::Remote { faces: faces(fs), force: three(a, force)?, at: three(a, at)? });
+                        }
+                        "--slide" => {
+                            let (fs, axes) = value()?.split_once('=').ok_or("--slide is like FACE=xy, naming the directions held")?;
+                            let axes = axes.to_lowercase();
+                            if axes.is_empty() || axes.chars().any(|c| !"xyz".contains(c)) {
+                                return Err(format!("--slide names the directions held with x, y and z, not {axes}"));
+                            }
+                            sliding.push(construct_model::SlidingFaces { faces: faces(fs), hold: ['x', 'y', 'z'].map(|c| axes.contains(c)) });
+                        }
+                        _ => {}
+                    }
                     if a == "--force" || a == "--pressure" {
                         let v = args.get(i + 1).ok_or(format!("{a} needs FACES=VALUE"))?;
                         let (fs, val) = v.split_once('=').ok_or(format!("{a} is like FACE=1,2,3"))?;
                         loads.push(if a == "--force" {
-                            let c: Vec<String> = val.split(',').map(|x| x.trim().to_string()).collect();
-                            if c.len() != 3 {
-                                return Err("--force needs three components FX,FY,FZ (N)".into());
-                            }
-                            construct_model::StudyLoad::Force { faces: faces(fs), force: [c[0].clone(), c[1].clone(), c[2].clone()] }
+                            construct_model::StudyLoad::Force { faces: faces(fs), force: three(a, val)? }
                         } else {
                             construct_model::StudyLoad::Pressure { faces: faces(fs), pressure: val.to_string() }
                         });
@@ -882,7 +905,8 @@ fn main() -> ExitCode {
                     body,
                     cell: opt(&args, "--cell").unwrap_or_else(|| "2 mm".to_string()),
                     material: opt(&args, "--material").unwrap_or_default(),
-                    fixed: faces(&fixed),
+                    fixed: opt(&args, "--fixed").map(|f| faces(&f)).unwrap_or_default(),
+                    sliding,
                     loads,
                     delta_t: opt(&args, "--delta-t").unwrap_or_default(),
                     thermal: None,
@@ -1090,22 +1114,42 @@ fn main() -> ExitCode {
                 }
                 parts.push(construct_slice::nest::NestPart { name: row.name.clone(), mesh: m, qty: row.qty as usize * mult });
             }
-            let n = construct_slice::nest::nest(&parts, &ns)?;
-            let (g, len) = construct_slice::nest::nest_gcode(&parts, &n, &c)?;
-            std::fs::write(out, g).map_err(|e| format!("{out}: {e}"))?;
-            if let Some(f) = &svg {
-                std::fs::write(f, construct_slice::nest::nest_svg(&parts, &n, &ns)?).map_err(|e| format!("{f}: {e}"))?;
+            let most = match opt(&args, "--sheets") {
+                Some(v) => v.parse::<usize>().map_err(|_| format!("--sheets: not a whole number: {v}"))?,
+                None => 1,
+            };
+            let sheets = construct_slice::nest::nest_sheets(&parts, &ns, most)?;
+            // the first sheet's files are named as asked, the next ones NAME-2, NAME-3, ...
+            let files = |f: &str| -> Vec<std::path::PathBuf> {
+                let p = Path::new(f);
+                let part = |s: Option<&std::ffi::OsStr>| s.map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
+                (1..=sheets.len()).map(|i| if i == 1 { p.to_path_buf() } else { p.with_file_name(format!("{}-{i}.{}", part(p.file_stem()), part(p.extension()))) }).collect()
+            };
+            let (gs, svgs) = (files(out), svg.as_deref().map(files));
+            for f in gs.iter().chain(svgs.iter().flatten()) {
+                if f.exists() && !force {
+                    return Err(format!("{} exists; pass --force to replace it", f.display()));
+                }
             }
-            println!(
-                "wrote {out}: {} parts on a {}x{} mm sheet ({:.1}% used), cut length {len:.0} mm, about {:.1} min",
-                n.placements.len(),
-                ns.sheet[0],
-                ns.sheet[1],
-                n.utilisation * 100.0,
-                len / c.feed
-            );
-            for (pi, k) in &n.unplaced {
-                println!("  did not fit: {} x {}", k, parts[*pi].name);
+            for (i, n) in sheets.iter().enumerate() {
+                let (g, len) = construct_slice::nest::nest_gcode(&parts, n, &c)?;
+                let write = |f: &Path, t: String| std::fs::write(f, t).map_err(|e| format!("{}: {e}", f.display()));
+                write(&gs[i], g)?;
+                if let Some(s) = &svgs {
+                    write(&s[i], construct_slice::nest::nest_svg(&parts, n, &ns)?)?;
+                }
+                println!(
+                    "wrote {}: {} parts on a {}x{} mm sheet ({:.1}% used), cut length {len:.0} mm, about {:.1} min",
+                    gs[i].display(),
+                    n.placements.len(),
+                    ns.sheet[0],
+                    ns.sheet[1],
+                    n.utilisation * 100.0,
+                    len / c.feed
+                );
+                for (pi, k) in &n.unplaced {
+                    println!("  did not fit: {} x {}", k, parts[*pi].name);
+                }
             }
             Ok(ExitCode::SUCCESS)
         }
@@ -1355,6 +1399,25 @@ fn main() -> ExitCode {
                 s.bed = [w.parse().map_err(|_| "bad --bed")?, h.parse().map_err(|_| "bad --bed")?];
             }
             s.supports = args.iter().any(|a| a == "--supports");
+            let boxes = |flag: &str| -> Result<Vec<construct_slice::SupportBox>, String> {
+                let mut out = Vec::new();
+                for (i, _) in args.iter().enumerate().filter(|(_, a)| *a == flag) {
+                    let v = args.get(i + 1).ok_or(format!("{flag} needs X,Y,Z,X,Y,Z"))?;
+                    let n: Result<Vec<f64>, _> = v.split(',').map(|x| x.trim().parse::<f64>()).collect();
+                    match n.as_deref() {
+                        Ok(&[a, b, c, d, e, f]) => out.push(construct_slice::SupportBox { min: [a, b, c], max: [d, e, f] }),
+                        _ => return Err(format!("{flag} takes two corners, the lowest first: X,Y,Z,X,Y,Z, not {v}")),
+                    }
+                }
+                Ok(out)
+            };
+            s.blockers = boxes("--no-support-in")?;
+            s.enforcers = boxes("--support-in")?;
+            let count = |flag: &str| opt(&args, flag).map(|v| v.parse::<usize>().map_err(|_| format!("{flag}: not a whole number: {v}"))).transpose();
+            if let Some(v) = num("--support-spacing")? { s.support_spacing = v; }
+            if let Some(v) = count("--support-interface")? { s.support_interface_layers = v; }
+            if let Some(v) = num("--support-interface-spacing")? { s.support_interface_spacing = v; }
+            if let Some(v) = count("--support-gap")? { s.support_z_gap = v; }
             let doc = load(p)?;
             let mut e = engine();
             let scene = e.recompute(&doc);

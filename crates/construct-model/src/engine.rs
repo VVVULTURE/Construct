@@ -3411,6 +3411,36 @@ impl Engine {
                 st.meshes.remove(body);
                 st.bodies.insert(*body, BodyState { h: out.body, names });
             }
+            FeatureKind::MeshEdit { body, op: MeshOp::Lattice { surface, cell, wall, skin, detail } } => {
+                use construct_mesh::lattice::{Kind, Settings, fill};
+                let s = Settings {
+                    kind: match surface {
+                        crate::LatticeSurface::Gyroid => Kind::Gyroid,
+                        crate::LatticeSurface::SchwarzP => Kind::SchwarzP,
+                        crate::LatticeSurface::Diamond => Kind::Diamond,
+                    },
+                    cell: Self::len(ev, cell)?,
+                    wall: Self::len(ev, wall)?,
+                    skin: Self::len(ev, skin)?,
+                    step: if detail.trim().is_empty() { 0.0 } else { Self::len(ev, detail)? },
+                };
+                let (positions, indices) = if let Some(mb) = st.meshes.get(body) {
+                    (mb.positions.clone(), mb.indices.clone())
+                } else {
+                    let b = st.bodies.get(body).ok_or_else(|| format!("body {body} is not available"))?;
+                    if self.kernel.is_sheet(b.h) {
+                        return Err("a surface has no inside to fill: thicken it, or close it first".into());
+                    }
+                    let m = self.kernel.tessellate(b.h, Default::default()).map_err(ke)?;
+                    (m.positions, m.indices)
+                };
+                let f = fill(&construct_mesh::TriMesh { positions, indices }, &s)?;
+                if f.hollows > 0 {
+                    status.warnings.push(format!("{} closed hollow{} inside: powder or resin cannot get out unless you make a hole, or leave the skin out", f.hollows, if f.hollows == 1 { "" } else { "s" }));
+                }
+                st.bodies.remove(body);
+                st.meshes.insert(*body, Arc::new(MeshBody { positions: f.mesh.positions, indices: f.mesh.indices, groups: vec![] }));
+            }
             FeatureKind::MeshEdit { body, op } => {
                 let mb = st.meshes.get(body).ok_or_else(|| format!("{body} is not a mesh body"))?.clone();
                 let tm = construct_mesh::TriMesh { positions: mb.positions.clone(), indices: mb.indices.clone() };
@@ -3496,6 +3526,7 @@ impl Engine {
                         construct_mesh::smooth(&tm, n, f)
                     }
                     MeshOp::Reduce { cell } => construct_mesh::reduce(&tm, Self::len(ev, cell)?),
+                    MeshOp::Lattice { .. } => unreachable!("filled above"),
                 };
                 if out.indices.is_empty() {
                     return Err("the edit left no triangles".into());

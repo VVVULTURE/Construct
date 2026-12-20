@@ -1035,6 +1035,14 @@ fn for_each_expr_mut(kind: &mut FeatureKind, f: &mut dyn FnMut(&mut String)) {
         FeatureKind::MeshEdit { op: MeshOp::Reduce { cell }, .. } => f(cell),
         FeatureKind::MeshEdit { op: MeshOp::FaceGroups { angle }, .. } => f(angle),
         FeatureKind::MeshEdit { op: MeshOp::PlaneCut { offset, .. }, .. } => f(offset),
+        FeatureKind::MeshEdit { op: MeshOp::Lattice { cell, wall, skin, detail, .. }, .. } => {
+            f(cell);
+            f(wall);
+            f(skin);
+            if !detail.trim().is_empty() {
+                f(detail);
+            }
+        }
         FeatureKind::Pattern { kind, .. } | FeatureKind::OccurrencePattern { kind, .. } | FeatureKind::ConstructionPattern { kind, .. } | FeatureKind::FeaturePattern { kind, .. } => match kind {
             PatternKind::Linear { count, spacing, second, .. } => {
                 f(count);

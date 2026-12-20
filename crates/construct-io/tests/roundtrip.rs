@@ -811,6 +811,7 @@ fn stress_study_on_a_modelled_cantilever() {
         cell: "1 mm".into(),
         material: String::new(),
         fixed: vec![face("-x")],
+        sliding: vec![],
         loads: vec![StudyLoad::Force { faces: vec![face("+x")], force: ["0".into(), "0".into(), "-100".into()] }],
         delta_t: String::new(),
         thermal: None,
@@ -895,6 +896,7 @@ fn thermal_study_and_thermal_stress_on_a_modelled_bar() {
         cell: "2 mm".into(),
         material: String::new(),
         fixed: vec![face("-x")],
+        sliding: vec![],
         loads: vec![],
         delta_t: String::new(),
         thermal: Some(("heat".into(), "100".into())),
@@ -1533,7 +1535,7 @@ fn materials_of_ones_own() {
     assert_eq!(construct_io::body_finish(&doc, b), brass.1);
     // a configuration and a study hold on to it as well
     h.apply(&mut doc, &Command::CaptureConfiguration { name: "Light".into() }).unwrap();
-    let study = StressStudy { name: "Bend".into(), body: b, cell: "2".into(), material: "Shop alloy".into(), fixed: vec![], loads: vec![], delta_t: String::new(), thermal: None };
+    let study = StressStudy { name: "Bend".into(), body: b, cell: "2".into(), material: "Shop alloy".into(), fixed: vec![], sliding: vec![], loads: vec![], delta_t: String::new(), thermal: None };
     h.apply(&mut doc, &Command::SetStudies { studies: vec![study] }).unwrap();
     let d = tmpdir("materials");
     let p = d.join("m.construct");
@@ -2322,4 +2324,120 @@ fn balloons_point_at_what_a_view_shows() {
     let old: Drawing = serde_json::from_value(old).unwrap();
     assert_eq!(old.balloons, [BalloonPlace { view: V::Iso, body: BodyId(FeatureId(3), 0), offset: Some([40.0, -25.0]) }]);
     assert_eq!(old.balloon_views, [V::Iso]);
+}
+
+/// Own weight, sliding supports and forces at a distance, from the document to the answer.
+#[test]
+fn studies_take_weight_sliding_supports_and_far_forces() {
+    let mut doc = Document::new("bar");
+    let mut h = History::new();
+    let kind = FeatureKind::Primitive {
+        kind: PrimitiveKind::Box { x: "100".into(), y: "10".into(), z: "10".into() },
+        plane: PlaneRef::Origin(OriginPlane::XY),
+        origin: ["0".into(), "0".into(), "0".into()],
+        op: BodyOp::NewBody,
+        targets: vec![],
+    };
+    let f = h.apply(&mut doc, &Command::AddFeature { name: None, kind, index: None }).unwrap().feature.unwrap();
+    let body = BodyId(f, 0);
+    let face = |n: &str| vec![FaceRef { body, name: format!("{f}:{n}"), hint: None }];
+    let slide = |n: &str, hold| construct_model::SlidingFaces { faces: face(n), hold };
+    let three = |x: &str, y: &str, z: &str| [x.to_string(), y.to_string(), z.to_string()];
+    // hung by its left end, which may grow thinner: gravity along x, held at two sides
+    let hang = StressStudy {
+        name: "hang".into(),
+        body,
+        cell: "2.5 mm".into(),
+        material: "Steel".into(),
+        fixed: vec![],
+        sliding: vec![slide("-x", [true, false, false]), slide("-y", [false, true, false]), slide("-z", [false, false, true])],
+        loads: vec![StudyLoad::Gravity { acceleration: three("9.80665", "0", "0") }],
+        delta_t: String::new(),
+        thermal: None,
+    };
+    let mut off = hang.clone();
+    off.name = "arm".into();
+    (off.fixed, off.sliding) = (face("-x"), vec![]);
+    off.loads = vec![StudyLoad::Remote { faces: face("+x"), force: three("0", "0", "-50"), at: three("160 mm", "5 mm", "5 mm") }];
+    h.apply(&mut doc, &Command::SetStudies { studies: vec![hang.clone(), off.clone()] }).unwrap();
+    let d = tmpdir("loads");
+    let p = d.join("s.construct");
+    construct_io::save(&doc, &p).unwrap();
+    assert_eq!(construct_io::load(&p).unwrap(), doc);
+    let scene = engine().recompute(&doc);
+    // ρ g L² / 2E, the stress falling from ρ g L to nothing
+    let r = construct_io::stress(&scene, &doc, &hang).unwrap();
+    let w = 7.85e-6 * 9.80665 * 100.0;
+    let want = w * 100.0 / (2.0 * 200_000.0);
+    assert!((r.max_displacement / want - 1.0).abs() < 0.01, "{} {want}", r.max_displacement);
+    assert!((r.max_von_mises / w - 1.0).abs() < 0.03, "{} {w}", r.max_von_mises);
+    // the far force bends the bar as itself and 60 mm of turning at its end
+    let r = construct_io::stress(&scene, &doc, &off).unwrap();
+    let ei = 200_000.0 * 1e4 / 12.0;
+    let want = 50.0 * 1e6 / (3.0 * ei) + 50.0 * 60.0 * 1e4 / (2.0 * ei);
+    assert!((r.max_displacement / want - 1.0).abs() < 0.03, "{} {want}", r.max_displacement);
+    // held only along x the rest is free, and it says so
+    let mut loose = hang.clone();
+    loose.sliding.truncate(1);
+    let e = construct_io::stress(&scene, &doc, &loose).unwrap_err();
+    assert!(e.contains("slide along") && e.contains("turn about"), "{e}");
+    loose.sliding.clear();
+    assert!(construct_io::stress(&scene, &doc, &loose).is_err());
+    // a study from before there were sliding supports
+    let mut old = serde_json::to_value(&off).unwrap();
+    assert!(old.as_object_mut().unwrap().get("sliding").is_none());
+    assert_eq!(serde_json::from_value::<StressStudy>(old).unwrap(), off);
+}
+
+/// A lattice of a solid and of a mesh: a closed, lighter mesh in the body's place, which follows
+/// its parameters, prints, and can be taken back.
+#[test]
+fn a_part_becomes_a_lattice() {
+    use construct_model::{LatticeSurface, MeshOp};
+    let mut doc = Document::new("lattice");
+    let mut h = History::new();
+    let mut e = engine();
+    let add = |doc: &mut Document, h: &mut History, kind| h.apply(doc, &Command::AddFeature { name: None, kind, index: None }).unwrap().feature.unwrap();
+    h.apply(&mut doc, &Command::SetParam { name: "wall".into(), expr: "1.5 mm".into(), comment: String::new() }).unwrap();
+    let cyl = FeatureKind::Primitive {
+        kind: PrimitiveKind::Cylinder { radius: "15".into(), height: "30".into() },
+        plane: PlaneRef::Origin(OriginPlane::XY),
+        origin: ["0".into(), "0".into(), "0".into()],
+        op: BodyOp::NewBody,
+        targets: vec![],
+    };
+    let body = BodyId(add(&mut doc, &mut h, cyl), 0);
+    let op = |skin: &str, cell: &str| MeshOp::Lattice { surface: LatticeSurface::Gyroid, cell: cell.into(), wall: "wall".into(), skin: skin.into(), detail: String::new() };
+    let f = add(&mut doc, &mut h, FeatureKind::MeshEdit { body, op: op("wall", "10 mm") });
+    let look = |e: &mut Engine, doc: &Document| {
+        let s = e.recompute(doc);
+        assert_eq!(s.errors(), 0, "{:?}", s.status);
+        let b = s.body(body).unwrap();
+        assert!(matches!(b.kind, SceneBodyKind::Mesh));
+        assert_eq!(s.bodies.len(), 1);
+        let a = construct_mesh::analyse(&construct_io::print_mesh(&s), 45.0);
+        assert!(a.watertight() && a.inconsistent_edges == 0, "{a:?}");
+        (a, s.status[&f].warnings.len())
+    };
+    let whole = std::f64::consts::PI * 225.0 * 30.0;
+    let (a, warned) = look(&mut e, &doc);
+    assert!(a.volume > 0.45 * whole && a.volume < 0.75 * whole, "{} of {whole}", a.volume);
+    assert!((a.bbox_max - glam::DVec3::new(15.0, 15.0, 30.0)).abs().max_element() < 0.06);
+    assert_eq!(warned, 1);
+    // thinner walls by the parameter; no skin, so nothing closed in
+    h.apply(&mut doc, &Command::SetParam { name: "wall".into(), expr: "1 mm".into(), comment: String::new() }).unwrap();
+    let thin = look(&mut e, &doc).0.volume;
+    assert!(thin < a.volume * 0.8, "{thin} {}", a.volume);
+    h.apply(&mut doc, &Command::EditFeature { id: f, kind: FeatureKind::MeshEdit { body, op: op("0 mm", "10 mm") } }).unwrap();
+    let (open, warned) = look(&mut e, &doc);
+    assert!(open.volume < thin * 0.8 && warned == 0, "{} {thin}", open.volume);
+    let d = tmpdir("lattice");
+    let p = d.join("l.construct");
+    construct_io::save(&doc, &p).unwrap();
+    assert_eq!(construct_io::load(&p).unwrap(), doc);
+    // walls too thick for the cells are refused with what would do
+    h.apply(&mut doc, &Command::EditFeature { id: f, kind: FeatureKind::MeshEdit { body, op: op("0 mm", "3 mm") } }).unwrap();
+    let s = e.recompute(&doc);
+    assert!(s.status[&f].errors[0].contains("over 4 mm"), "{:?}", s.status[&f].errors);
+    assert!(matches!(s.body(body).unwrap().kind, SceneBodyKind::Solid { .. }));
 }

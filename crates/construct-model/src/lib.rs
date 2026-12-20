@@ -542,6 +542,19 @@ pub enum MeshOp {
     /// Cut along a plane moved `offset` along its normal; `cap` closes the cut with a flat face.
     /// Keeping both sides makes the side below a body of its own.
     PlaneCut { plane: PlaneRef, offset: String, keep: KeepSide, cap: bool },
+    /// Fill the part with the walls of a repeating surface, under a solid skin. Takes a solid as
+    /// well, which becomes a mesh. `detail` is the finest size made; empty takes half of the
+    /// thinnest wall.
+    Lattice { surface: LatticeSurface, cell: String, wall: String, skin: String, detail: String },
+}
+
+/// The repeating surface whose walls a lattice is made of.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum LatticeSurface {
+    #[default]
+    Gyroid,
+    SchwarzP,
+    Diamond,
 }
 
 /// Which side of a cutting plane stays; above is where its normal points.
@@ -563,6 +576,9 @@ pub struct StressStudy {
     #[serde(default)]
     pub material: String,
     pub fixed: Vec<FaceRef>,
+    /// Faces held in some directions only.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sliding: Vec<SlidingFaces>,
     pub loads: Vec<StudyLoad>,
     /// A uniform temperature rise (K) over the stress-free state; empty for none.
     #[serde(default, skip_serializing_if = "String::is_empty")]
@@ -571,6 +587,14 @@ pub struct StressStudy {
     /// temperature (°C).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub thermal: Option<(String, String)>,
+}
+
+/// Faces that cannot move along some of X, Y and Z, and slide freely along the others.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SlidingFaces {
+    pub faces: Vec<FaceRef>,
+    /// Held along X, Y, Z.
+    pub hold: [bool; 3],
 }
 
 /// A steady-state thermal study of one body.
@@ -600,6 +624,26 @@ pub enum StudyLoad {
     Force { faces: Vec<FaceRef>, force: [String; 3] },
     /// A pressure (MPa) pushing into the faces.
     Pressure { faces: Vec<FaceRef>, pressure: String },
+    /// The part's own weight: gravity or another steady acceleration (m/s²).
+    Gravity { acceleration: [String; 3] },
+    /// A force (N) acting at a point off the part, carried by the faces as if by a stiff arm.
+    Remote { faces: Vec<FaceRef>, force: [String; 3], at: [String; 3] },
+}
+
+impl StudyLoad {
+    /// The faces it acts on; none for a load on the whole part.
+    pub fn faces(&self) -> &[FaceRef] {
+        match self {
+            StudyLoad::Force { faces, .. } | StudyLoad::Pressure { faces, .. } | StudyLoad::Remote { faces, .. } => faces,
+            StudyLoad::Gravity { .. } => &[],
+        }
+    }
+    pub fn faces_mut(&mut self) -> Option<&mut Vec<FaceRef>> {
+        match self {
+            StudyLoad::Force { faces, .. } | StudyLoad::Pressure { faces, .. } | StudyLoad::Remote { faces, .. } => Some(faces),
+            StudyLoad::Gravity { .. } => None,
+        }
+    }
 }
 
 /// Where a joint attaches: a frame on a body (or in space).
@@ -1849,6 +1893,7 @@ impl FeatureKind {
             FeatureKind::FeatureMirror { faces: Some(_), .. } => "Face Mirror",
             FeatureKind::FeatureMirror { .. } => "Feature Mirror",
             FeatureKind::SurfaceLoft { .. } => "Surface Loft",
+            FeatureKind::MeshEdit { op: MeshOp::Lattice { .. }, .. } => "Lattice",
             FeatureKind::MeshEdit { .. } => "Mesh Edit",
             FeatureKind::SurfaceSweep { .. } => "Surface Sweep",
             FeatureKind::Boss { .. } => "Boss",
@@ -2069,6 +2114,12 @@ impl FeatureKind {
             FeatureKind::MeshEdit { op: MeshOp::Reduce { cell }, .. } => v.push(cell),
             FeatureKind::MeshEdit { op: MeshOp::FaceGroups { angle }, .. } => v.push(angle),
             FeatureKind::MeshEdit { op: MeshOp::PlaneCut { offset, .. }, .. } => v.push(offset),
+            FeatureKind::MeshEdit { op: MeshOp::Lattice { cell, wall, skin, detail, .. }, .. } => {
+                v.extend([cell.as_str(), wall, skin]);
+                if !detail.trim().is_empty() {
+                    v.push(detail);
+                }
+            }
             FeatureKind::Pattern { kind, .. } | FeatureKind::OccurrencePattern { kind, .. } | FeatureKind::ConstructionPattern { kind, .. } | FeatureKind::FeaturePattern { kind, .. } => match kind {
                 PatternKind::Linear { count, spacing, second, .. } => {
                     v.extend([count.as_str(), spacing]);

@@ -1568,6 +1568,24 @@ impl App {
                     _ => self.open_dialog(FeatureKind::MeshEdit { body, op: MeshOp::DeleteGroups { groups } }, Field::Faces),
                 }
             }
+            "lattice" => {
+                let fits = |b: &&construct_model::engine::SceneBody| b.visible && matches!(b.kind, SceneBodyKind::Solid { .. } | SceneBodyKind::Mesh);
+                let picked = self.sel_bodies();
+                let found = self.scene.as_ref().and_then(|s| {
+                    let mut all = s.bodies.iter().filter(fits);
+                    match (s.bodies.iter().filter(fits).find(|b| picked.contains(&b.id)), all.next(), all.next()) {
+                        (Some(b), ..) | (None, Some(b), None) => Some((b.id, lattice_sizes(&b.mesh.positions))),
+                        _ => None,
+                    }
+                });
+                match found {
+                    Some((body, (cell, wall))) => {
+                        let op = MeshOp::Lattice { surface: Default::default(), cell, wall: wall.clone(), skin: wall, detail: String::new() };
+                        self.open_dialog(FeatureKind::MeshEdit { body, op }, Field::Body)
+                    }
+                    None => self.wait_for(t, "the part to fill"),
+                }
+            }
             "meshedit" => {
                 let mesh = self.sel_bodies().into_iter().find(|b| self.scene.as_ref().and_then(|s| s.body(*b)).is_some_and(|x| matches!(x.kind, SceneBodyKind::Mesh)));
                 match mesh {
@@ -5598,6 +5616,28 @@ impl App {
                             );
                         }
                     }
+                    FeatureKind::MeshEdit { body, op: MeshOp::Lattice { surface, cell, wall, skin, detail } } => {
+                        use construct_model::LatticeSurface as L;
+                        field_btn(ui, Field::Body, format!("Part: {}", body_label(body)), &mut d);
+                        ui.horizontal(|ui| {
+                            ui.label("Pattern");
+                            for (k, l) in [(L::Gyroid, "Gyroid"), (L::SchwarzP, "Schwarz P"), (L::Diamond, "Diamond")] {
+                                changed |= ui.selectable_value(surface, k, l).changed();
+                            }
+                        });
+                        changed |= expr_field(ui, "Repeats every", cell, sc, Dim::LENGTH);
+                        changed |= expr_field(ui, "Wall thickness", wall, sc, Dim::LENGTH);
+                        changed |= expr_field(ui, "Solid skin (0: open)", skin, sc, Dim::LENGTH);
+                        let mut own = !detail.trim().is_empty();
+                        if ui.checkbox(&mut own, "Choose the detail").on_hover_text("the finest size made; half of the thinnest wall when left out").changed() {
+                            *detail = if own { format!("{wall} / 2") } else { String::new() };
+                            changed = true;
+                        }
+                        if own {
+                            changed |= expr_field(ui, "Detail", detail, sc, Dim::LENGTH);
+                        }
+                        ui.label(RichText::new("The part becomes a mesh, ready to print. Sharp edges come out blunted by less than half the detail.").weak().small());
+                    }
                     FeatureKind::MeshEdit { body, op } => {
                         field_btn(ui, Field::Body, format!("Mesh: {}", body_label(body)), &mut d);
                         let cur = match op {
@@ -5609,6 +5649,7 @@ impl App {
                             MeshOp::CombineGroups { .. } => 5,
                             MeshOp::DeleteGroups { .. } => 6,
                             MeshOp::PlaneCut { .. } => 7,
+                            MeshOp::Lattice { .. } => unreachable!("has a dialog of its own"),
                         };
                         let mut pick = cur;
                         ui.horizontal_wrapped(|ui| {
@@ -6897,7 +6938,19 @@ impl App {
         }
         ui.add(egui::Slider::new(&mut ps.top_layers, 0..=10).text("top layers"));
         ui.add(egui::Slider::new(&mut ps.bottom_layers, 0..=10).text("bottom layers"));
-        ui.checkbox(&mut ps.supports, "supports");
+        let r = ui.checkbox(&mut ps.supports, "supports");
+        let mark = vec![("print-supports".to_string(), r.rect)];
+        if ps.supports {
+            ui.indent("supports", |ui| {
+                ui.add(egui::Slider::new(&mut ps.support_spacing, 0.5..=6.0).text("line spacing mm"));
+                ui.add(egui::Slider::new(&mut ps.support_z_gap, 0..=3).text("empty layers to the part")).on_hover_text("a gap makes the support easier to break off, and the side over it rougher");
+                ui.add(egui::Slider::new(&mut ps.support_interface_layers, 0..=6).text("dense layers on top")).on_hover_text("closer lines right under the part, for a smoother side");
+                if ps.support_interface_layers > 0 {
+                    ui.add(egui::Slider::new(&mut ps.support_interface_spacing, 0.4..=3.0).text("their spacing mm"));
+                }
+            });
+        }
+        self.mark_handles(mark);
         ui.checkbox(&mut self.auto_orient, "auto-orient (least support, then widest base)");
         let ps = &mut self.print_settings;
         ui.add(egui::Slider::new(&mut ps.nozzle_temp, 150.0..=300.0).text("nozzle °C"));
@@ -9505,6 +9558,24 @@ fn middle_offset(s: &Scene, body: BodyId, plane: &PlaneRef) -> Option<String> {
 }
 
 /// The triangles a Mesh to B-Rep would convert, when there are enough to warn about.
+/// A lattice that suits a part: how often it repeats and how thick its walls are, some cells
+/// across the part's thinnest way and no finer than is made quickly.
+fn lattice_sizes(positions: &[[f32; 3]]) -> (String, String) {
+    let (lo, hi) = positions.iter().fold((glam::Vec3::INFINITY, glam::Vec3::NEG_INFINITY), |(a, b), p| (a.min((*p).into()), b.max((*p).into())));
+    let e = (hi - lo).as_dvec3();
+    if !(e.min_element() > 0.0 && e.is_finite()) {
+        return ("10 mm".into(), "1.2 mm".into());
+    }
+    let cell = (e.min_element() / 3.0).min(e.max_element() / 6.0);
+    let wall = (cell * 0.12).max(2.0 * (e.x * e.y * e.z / 2.0e6).cbrt());
+    let neat = |v: f64| {
+        let step = 10f64.powf(v.log10().floor() - 1.0);
+        let digits = (-step.log10().round()).max(0.0) as usize;
+        format!("{:.*} mm", digits, (v / step).ceil() * step)
+    };
+    (neat(cell.max(wall * 6.0)), neat(wall))
+}
+
 fn many_triangles(s: &Scene, kind: &FeatureKind) -> Option<usize> {
     let FeatureKind::MeshToBrep { body, .. } = kind else { return None };
     let b = s.body(*body).filter(|b| matches!(b.kind, SceneBodyKind::Mesh))?;
@@ -10739,6 +10810,7 @@ fn feature_icon(k: &FeatureKind) -> &'static str {
         FeatureKind::MeshEdit { op: MeshOp::CombineGroups { .. }, .. } => "combinegroups",
         FeatureKind::MeshEdit { op: MeshOp::DeleteGroups { .. }, .. } => "deletegroups",
         FeatureKind::MeshEdit { op: MeshOp::PlaneCut { .. }, .. } => "meshcut",
+        FeatureKind::MeshEdit { op: MeshOp::Lattice { .. }, .. } => "lattice",
         FeatureKind::MeshEdit { .. } => "meshedit",
         FeatureKind::SurfaceSweep { .. } => "surf_sweep",
         FeatureKind::Boss { .. } => "boss",

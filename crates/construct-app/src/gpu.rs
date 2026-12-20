@@ -78,8 +78,18 @@ struct Uniforms {
 }
 
 struct Buf {
-    buf: wgpu::Buffer,
-    n: u32,
+    /// Vertices and how many: more than one where they do not fit the largest buffer the
+    /// graphics card takes.
+    parts: Vec<(wgpu::Buffer, u32)>,
+}
+
+impl Buf {
+    fn draw(&self, pass: &mut wgpu::RenderPass<'static>) {
+        for (b, n) in &self.parts {
+            pass.set_vertex_buffer(0, b.slice(..));
+            pass.draw(0..*n, 0..1);
+        }
+    }
 }
 
 pub struct Resources {
@@ -402,14 +412,10 @@ fn upload(device: &wgpu::Device, v: &[Vtx]) -> Option<Buf> {
     if v.is_empty() {
         return None;
     }
-    Some(Buf {
-        buf: device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: None,
-            contents: bytemuck::cast_slice(v),
-            usage: wgpu::BufferUsages::VERTEX,
-        }),
-        n: v.len() as u32,
-    })
+    // whole triangles and lines in each
+    let most = (device.limits().max_buffer_size as usize / size_of::<Vtx>()).min(u32::MAX as usize) / 6 * 6;
+    let part = |v: &[Vtx]| (device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: None, contents: bytemuck::cast_slice(v), usage: wgpu::BufferUsages::VERTEX }), v.len() as u32);
+    Some(Buf { parts: v.chunks(most).map(part).collect() })
 }
 
 impl egui_wgpu::CallbackTrait for ViewportCallback {
@@ -463,32 +469,27 @@ impl egui_wgpu::CallbackTrait for ViewportCallback {
             && self.style != Style::Wireframe
         {
             pass.set_pipeline(&r.tri);
-            pass.set_vertex_buffer(0, b.buf.slice(..));
-            pass.draw(0..b.n, 0..1);
+            b.draw(pass);
         }
         if let Some(b) = &r.lines {
             pass.set_pipeline(&r.line);
-            pass.set_vertex_buffer(0, b.buf.slice(..));
-            pass.draw(0..b.n, 0..1);
+            b.draw(pass);
         }
         if let Some(b) = &r.edges {
             pass.set_pipeline(&r.line);
-            pass.set_vertex_buffer(0, b.buf.slice(..));
-            pass.draw(0..b.n, 0..1);
+            b.draw(pass);
             if self.style == Style::ShadedHidden {
                 pass.set_pipeline(&r.hidden);
-                pass.draw(0..b.n, 0..1);
+                b.draw(pass);
             }
         }
         if let Some(b) = &r.glass {
             pass.set_pipeline(&r.glass_pipe);
-            pass.set_vertex_buffer(0, b.buf.slice(..));
-            pass.draw(0..b.n, 0..1);
+            b.draw(pass);
         }
         if let Some(b) = &r.xlines {
             pass.set_pipeline(&r.xray);
-            pass.set_vertex_buffer(0, b.buf.slice(..));
-            pass.draw(0..b.n, 0..1);
+            b.draw(pass);
         }
     }
 }
