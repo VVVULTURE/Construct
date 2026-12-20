@@ -9816,7 +9816,7 @@ impl App {
                     println!("view: from {:.3} units {} scale {}", self.cam.eye_dir(), self.doc.units.symbol(), ctx.zoom_factor());
                     println!("faces: {:?}", self.doc.face_looks.iter().map(|(b, f)| (b.to_string(), f.iter().map(|(n, l)| (n, l.rgb.map(|v| (v * 255.0).round() as u8), l.surface.metal)).collect::<Vec<_>>())).collect::<Vec<_>>());
                     println!("materials: {:?} {:?} known {:?}", self.doc.materials.iter().map(|m| (&m.name, m.density, m.expansion, &m.like)).collect::<Vec<_>>(), self.doc.body_materials, self.ui_cfg.materials.iter().map(|m| &m.name).collect::<Vec<_>>());
-                    println!("components: {:?}", self.doc.components.iter().map(|c| format!("{} in [{}] {:?} {}", c.name, c.parent, c.bodies.iter().map(|b| b.to_string()).collect::<Vec<_>>(), c.part_number)).collect::<Vec<_>>());
+                    println!("components: {:?}", self.doc.components.iter().map(|c| format!("{} in [{}] {:?} {} {:?}", c.name, c.parent, c.bodies.iter().map(|b| b.to_string()).collect::<Vec<_>>(), c.part_number, c.properties.iter().map(|p| (&p.name, &p.value, p.listed)).collect::<Vec<_>>())).collect::<Vec<_>>());
                     println!("shown: {:?} selected {}", self.scene.iter().flat_map(|s| &s.bodies).filter(|b| b.visible).map(|b| b.id.to_string()).collect::<Vec<_>>(), self.sel.len());
                     println!("waiting: {:?}", self.waiting.as_ref().map(|w| &w.1));
                     for b in self.scene.iter().flat_map(|s| &s.bodies) {

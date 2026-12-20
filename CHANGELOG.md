@@ -13,6 +13,7 @@ Every push to `main` publishes a GitHub Release, versioned `<crate version>.<bui
 * Loft (ruled or smooth), Sweep along a chain of sketch lines and arcs, Coil, and modelled metric Thread.
 * Each of these has a toolbar button and an edit dialog, and tests that check exact volumes.
 
+* Components have properties of their own (vendor, finish, anything) for the parts list, beside the part number.
 * Five more analyses in INSPECT: curvature combs on edges, isocurves on faces, an environment map, minimum radius (where a round tool is too big, and sharp inside edges) and accessibility (what can be reached from one side).
 * Ruled, in the Surface workspace: a strip standing on edges, on from their faces, square to them or in one direction, by a distance and an angle, with rounded or mitred corners, and joined to the surface if you like.
 * Boundary Patch runs on from its edges' faces without a crease, or bent as they are, for all edges or each its own way, and passes through the curves and points of sketches.

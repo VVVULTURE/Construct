@@ -896,6 +896,15 @@ fn bill_of_materials_groups_identical_parts_and_fills_the_drawing() {
     told.components = vec![Component { name: "pair".into(), bodies: vec![BodyId(p1, 0), BodyId(p2, 0)], ..Default::default() }];
     let r = construct_io::bom(&scene, &told);
     assert_eq!(r[0].properties, [("Vendor".to_string(), "Acme + Other".to_string()), ("Cost".to_string(), "2".to_string())]);
+    // the component's own word goes first; what it keeps to itself hides nothing
+    told.components[0].properties = vec![prop("Finish", "Black", true), prop("vendor", "Us", true), prop("Cost", "secret", false)];
+    let r = construct_io::bom(&scene, &told);
+    assert_eq!(r[0].properties, [("Finish", "Black"), ("vendor", "Us"), ("Cost", "2")].map(|(a, b)| (a.to_string(), b.to_string())));
+    let csv = construct_io::bom_csv(&r);
+    assert!(csv.lines().next().unwrap().ends_with("bodies,Finish,vendor,Cost") && csv.lines().nth(1).unwrap().ends_with(",Black,Us,2"), "{csv}");
+    let mut wrong = told.components.clone();
+    wrong[0].properties.push(prop("finish", "Red", true));
+    assert!(History::new().apply(&mut told.clone(), &Command::SetComponents { components: wrong }).is_err());
     for bad in [vec![prop(" ", "x", true)], vec![prop("A", "", true), prop("a ", "", true)], vec![prop("A", "two\nlines", true)]] {
         assert!(set(&mut told, p1, bad).is_err());
     }

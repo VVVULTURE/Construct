@@ -65,7 +65,7 @@ USAGE:
   construct derive <host.construct> <source.construct> [--bodies NAME,NAME]   (embed another design's bodies)
   construct derive <host.construct> --update   (refresh embedded copies from their source files)
   construct config <file.construct> [--capture NAME] [--apply NAME] [--remove NAME]   (named sets of parameters, suppression, materials and appearances)
-  construct property <file.construct> BODY [NAME=VALUE...] [--remove NAME] [--unlisted]   (told in the parts list unless --unlisted)
+  construct property <file.construct> BODY|COMPONENT [NAME=VALUE...] [--remove NAME] [--unlisted]   (told in the parts list unless --unlisted)
   construct component <file.construct> [NAME BODY... [--part-number PN] [--in COMPONENT] | --remove NAME | --list]   (bodies that move together and count as one part)
   construct bench [N]                                  timed recompute benchmarks
   construct mcp                                        Model Context Protocol server on stdio (for AI agents)
@@ -595,15 +595,25 @@ fn main() -> ExitCode {
             Ok(ExitCode::SUCCESS)
         }
         "property" => {
-            // construct property FILE BODY [NAME=VALUE...] [--remove NAME] [--unlisted]
+            // construct property FILE BODY|COMPONENT [NAME=VALUE...] [--remove NAME] [--unlisted]
             let p = args.get(1).ok_or("missing file")?;
             let mut doc = load(p)?;
-            let body: construct_model::BodyId = args.get(2).ok_or("missing body (as listed by 'construct info')")?.parse()?;
-            let scene = engine().recompute(&doc);
-            if scene.body(body).is_none() {
-                return Err(format!("there is no body {body}"));
-            }
-            let before = doc.body_properties.get(&body).cloned().unwrap_or_default();
+            let of = args.get(2).ok_or("missing body (as listed by 'construct info') or component")?;
+            // a component's name, else a body
+            let comp = doc.components.iter().position(|c| c.name == *of);
+            let body = if comp.is_none() {
+                let body: construct_model::BodyId = of.parse().map_err(|_| format!("there is no component or body {of}"))?;
+                if engine().recompute(&doc).body(body).is_none() {
+                    return Err(format!("there is no body {body}"));
+                }
+                Some(body)
+            } else {
+                None
+            };
+            let before = match (comp, body) {
+                (Some(i), _) => doc.components[i].properties.clone(),
+                (_, b) => b.and_then(|b| doc.body_properties.get(&b)).cloned().unwrap_or_default(),
+            };
             let mut list = before.clone();
             let listed = !args.iter().any(|a| a == "--unlisted");
             let same = |a: &str, b: &str| a.to_lowercase() == b.trim().to_lowercase();
@@ -613,7 +623,7 @@ fn main() -> ExitCode {
                 } else if a == "--remove" {
                     let n = rest.next().ok_or("--remove needs a name")?;
                     if !list.iter().any(|x| same(&x.name, n)) {
-                        return Err(format!("body {body} has no property called {n}"));
+                        return Err(format!("{of} has no property called {n}"));
                     }
                     list.retain(|x| !same(&x.name, n));
                 } else {
@@ -626,7 +636,17 @@ fn main() -> ExitCode {
                 }
             }
             if list != before {
-                History::new().apply(&mut doc, &Command::SetBodyProperties { body, properties: list.clone() }).map_err(|e| e.to_string())?;
+                let cmd = match (comp, body) {
+                    (_, Some(body)) => Command::SetBodyProperties { body, properties: list.clone() },
+                    (i, _) => {
+                        let mut components = doc.components.clone();
+                        if let Some(i) = i {
+                            components[i].properties = list.clone();
+                        }
+                        Command::SetComponents { components }
+                    }
+                };
+                History::new().apply(&mut doc, &cmd).map_err(|e| e.to_string())?;
                 save(&doc, p)?;
             }
             for x in &list {
@@ -677,8 +697,9 @@ fn main() -> ExitCode {
                     bodies.push(a.parse::<construct_model::BodyId>().map_err(|e| format!("{a}: {e}"))?);
                 }
                 // one without bodies is an assembly to put others in
+                let properties = comps.iter().find(|c| c.name == name).map(|c| c.properties.clone()).unwrap_or_default();
                 comps.retain(|c| c.name != name);
-                comps.push(construct_model::Component { name, bodies, part_number: pn, parent });
+                comps.push(construct_model::Component { name, bodies, part_number: pn, properties, parent });
             }
             History::new().apply(&mut doc, &Command::SetComponents { components: comps }).map_err(|e| e.to_string())?;
             save(&doc, p)?;

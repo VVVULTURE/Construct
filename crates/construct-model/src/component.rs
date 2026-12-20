@@ -15,6 +15,9 @@ pub struct Component {
     /// Part number for the bill of materials.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub part_number: String,
+    /// What else is told about it, as about a body; its word goes before its bodies'.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub properties: Vec<crate::Property>,
     /// The component it is in; empty: the design itself.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub parent: String,
@@ -31,6 +34,7 @@ pub fn check(all: &[Component]) -> Result<(), String> {
         if all[..i].iter().any(|o| o.name == c.name) {
             return Err(format!("there are two components called {}", c.name));
         }
+        crate::check_properties(&c.properties).map_err(|e| format!("{}: {e}", c.name))?;
         if !c.parent.is_empty() && !all.iter().any(|o| o.name == c.parent) {
             return Err(format!("{} is in a component called {}, which there is not", c.name, c.parent));
         }
@@ -124,6 +128,7 @@ pub fn again(all: &mut Vec<Component>, name: &str, body: impl Fn(BodyId) -> Opti
             name: new(&c.name).unwrap_or_default(),
             bodies: c.bodies.iter().filter_map(|b| body(*b)).collect(),
             part_number: c.part_number.clone(),
+            properties: c.properties.clone(),
             parent: new(&c.parent).filter(|_| c.name != name).unwrap_or_else(|| c.parent.clone()),
         });
     }

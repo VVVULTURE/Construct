@@ -8,6 +8,7 @@ pub struct Naming {
     of: String,
     name: String,
     part_number: String,
+    properties: Vec<construct_model::Property>,
 }
 
 /// What was chosen in the tree, done once it is drawn.
@@ -116,7 +117,7 @@ impl App {
                         t.item(ui, "again", "Place Again", Act::Again(c.name.clone()));
                         t.item(ui, "pattern", "Pattern…", Act::Pattern(c.name.clone()));
                     }
-                    t.item(ui, "name", "Name and Part Number…", Act::Name(c.name.clone()));
+                    t.item(ui, "name", "Name and Properties…", Act::Name(c.name.clone()));
                     t.item(ui, "dissolve", "Dissolve (keeps what is in it)", Act::Dissolve(c.name.clone()));
                 });
             })
@@ -229,7 +230,7 @@ impl App {
                 self.set_components(all);
             }
             Act::Name(of) => {
-                self.naming = all.iter().find(|c| c.name == of).map(|c| Naming { name: c.name.clone(), part_number: c.part_number.clone(), of });
+                self.naming = all.iter().find(|c| c.name == of).map(|c| Naming { name: c.name.clone(), part_number: c.part_number.clone(), properties: c.properties.clone(), of });
             }
             Act::Dissolve(name) => match component::dissolve(&mut all, &name) {
                 Ok(()) => self.set_components(all),
@@ -295,7 +296,15 @@ impl App {
             if taken {
                 ui.colored_label(Color32::from_rgb(255, 110, 90), format!("There is a component called {name} already."));
             }
-            let ok = ui.add_enabled(!name.is_empty() && !taken, egui::Button::new("OK"));
+            ui.separator();
+            ui.label(RichText::new("Properties").strong()).on_hover_text("In the parts list these go before what its bodies say");
+            props::property_rows(ui, &mut n.properties, &mut marks);
+            let wrong = construct_model::check_properties(&props::named(&n.properties)).err();
+            if let Some(e) = &wrong {
+                ui.colored_label(Color32::from_rgb(255, 110, 90), e);
+            }
+            ui.separator();
+            let ok = ui.add_enabled(!name.is_empty() && !taken && wrong.is_none(), egui::Button::new("OK"));
             marks.push(("component-ok".into(), ok.rect));
             done = ok.clicked() || (ok.enabled() && ui.input(|i| i.key_pressed(egui::Key::Enter)));
         });
@@ -305,6 +314,7 @@ impl App {
             component::rename(&mut all, &n.of, n.name.trim());
             if let Some(c) = all.iter_mut().find(|c| c.name == n.name.trim()) {
                 c.part_number = n.part_number.trim().into();
+                c.properties = props::named(&n.properties).iter().map(|p| construct_model::Property { name: p.name.trim().into(), value: p.value.trim().into(), listed: p.listed }).collect();
             }
             self.set_components(all);
         } else if open && !ctx.input(|i| i.key_pressed(egui::Key::Escape)) {

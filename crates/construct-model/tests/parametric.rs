@@ -4373,7 +4373,7 @@ fn components_placed_again() {
     let mut doc = Document::new("again");
     let mut h = History::new();
     let ids: Vec<BodyId> = ["0", "20", "40"].iter().map(|x| BodyId(add(&mut doc, &mut h, bx("10", "10", "10", [x, "0", "0"])), 0)).collect();
-    let comp = |name: &str, bodies: Vec<BodyId>, parent: &str| Component { name: name.into(), bodies, part_number: if name == "Pin" { "P-1".into() } else { String::new() }, parent: parent.into() };
+    let comp = |name: &str, bodies: Vec<BodyId>, parent: &str| Component { name: name.into(), bodies, part_number: if name == "Pin" { "P-1".into() } else { String::new() }, properties: if name == "Pin" { vec![Property { name: "Vendor".into(), value: "Acme".into(), listed: true }] } else { vec![] }, parent: parent.into() };
     let components = vec![comp("Arm", vec![ids[0]], ""), comp("Pin", vec![ids[1]], "Arm"), comp("Base", vec![ids[2]], "")];
     h.apply(&mut doc, &Command::SetComponents { components: components.clone() }).unwrap();
     let place = |c: &str, y: &str| Command::PlaceComponent { component: c.into(), translate: ["0".into(), y.into(), "0".into()], axis: OriginAxis::Z, angle: "0 deg".into() };
@@ -5269,7 +5269,7 @@ fn component_pattern_follows_its_count() {
     let arm = BodyId(add(&mut doc, &mut h, bx("10", "10", "10", ["0", "0", "0"])), 0);
     let pin = BodyId(add(&mut doc, &mut h, bx("4", "4", "20", ["3", "3", "10"])), 0);
     let base = BodyId(add(&mut doc, &mut h, bx("5", "5", "5", ["-50", "0", "0"])), 0);
-    let comp = |n: &str, b, p: &str| construct_model::component::Component { name: n.into(), bodies: vec![b], part_number: format!("P-{n}"), parent: p.into() };
+    let comp = |n: &str, b, p: &str| construct_model::component::Component { name: n.into(), bodies: vec![b], part_number: format!("P-{n}"), properties: vec![Property { name: "Vendor".into(), value: n.into(), listed: true }], parent: p.into() };
     h.apply(&mut doc, &Command::SetComponents { components: vec![comp("Arm", arm, ""), comp("Pin", pin, "Arm"), comp("Base", base, "")] }).unwrap();
     let count = |expr: &str| Command::SetParam { name: "count".into(), expr: expr.into(), comment: String::new() };
     h.apply(&mut doc, &count("3")).unwrap();
@@ -5282,6 +5282,7 @@ fn component_pattern_follows_its_count() {
     let id = add(&mut doc, &mut h, kind(vec![]));
     assert_eq!(names(&doc), ["Arm<", "Pin<Arm", "Base<", "Arm:2<", "Pin:2<Arm:2", "Arm:3<", "Pin:3<Arm:3"]);
     assert_eq!(doc.components[4].part_number, "P-Pin");
+    assert_eq!(doc.components[4].properties[0].value, "Pin");
     let b = |i: u32| BodyId(id, i);
     let mut eng = engine();
     let near = |s: &engine::Scene, b, x: f64, z: f64| assert!(solid(s, b).centroid.distance(glam::DVec3::new(x, 5.0, z)) < 1e-6, "{b:?} {}", solid(s, b).centroid);
