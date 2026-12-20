@@ -3,6 +3,7 @@
 //! (tangent fillets, equal polygon sides); the solver then keeps those relations when the
 //! sketch is edited.
 
+use crate::spline::Nurbs2;
 use crate::*;
 use std::f64::consts::{PI, TAU};
 
@@ -169,12 +170,7 @@ impl Sketch2d {
                 }
                 Prim::Arc(cc, len(sub(pa, cc)), s, sw)
             }
-            Geom::Spline { .. } | Geom::Ellipse { .. } | Geom::CpSpline { .. } | Geom::Conic { .. } => {
-                return Err(
-                    "this tool works on lines, arcs and circles, not splines, ellipses, control-point splines or conics"
-                        .into(),
-                )
-            }
+            _ => return Err("this tool works on lines, arcs and circles, not on splines, ellipses or conics".into()),
         })
     }
 
@@ -367,35 +363,162 @@ impl Sketch2d {
         }
     }
 
+    /// The curve a spline, ellipse or conic is, or that of a line, circle or arc (an arc as
+    /// its whole circle).
+    fn whole(&self, curve: Id) -> Option<Nurbs2> {
+        match self.prim(curve) {
+            Ok(Prim::Line(a, b)) => Some(meet::straight(a, b)),
+            Ok(Prim::Circle(c, r) | Prim::Arc(c, r, ..)) => Some(meet::circle(c, r)),
+            Err(_) => self.nurbs(curve),
+        }
+    }
+
+    /// Where `me`, not necessarily a curve of the sketch, meets the curve `other`.
+    fn meets(&self, me: &Prim, other: Id) -> Vec<P> {
+        let hits = match self.prim(other) {
+            Ok(o) => support_hits(me, &o).into_iter().filter(|h| o.on(*h, 1e-7)).collect(),
+            Err(_) => {
+                let Some(o) = self.nurbs(other) else { return vec![] };
+                let a = match *me {
+                    Prim::Line(a, b) => meet::straight(a, b),
+                    Prim::Circle(c, r) | Prim::Arc(c, r, ..) => meet::circle(c, r),
+                };
+                meet::crossings(&a, &o).into_iter().map(|(u, _)| a.eval(u)).collect::<Vec<P>>()
+            }
+        };
+        hits.into_iter().filter(|h| me.on(*h, 1e-7)).collect()
+    }
+
     /// Where other curves cross `curve`, as sorted parameters strictly inside it.
     fn cuts_on(&self, curve: Id) -> Result<Vec<f64>, String> {
-        let me = self.prim(curve)?;
-        let mut ts = Vec::new();
-        for o in &self.curves {
-            if o.id == curve {
-                continue;
+        let others = self.curves.iter().map(|o| o.id).filter(|o| *o != curve);
+        let mut ts: Vec<f64> = match self.prim(curve) {
+            Ok(me) => {
+                let span = me.span();
+                let inside = |t: &f64| matches!(me, Prim::Circle(..)) || (*t > 1e-9 && *t < span - 1e-9);
+                others.flat_map(|o| self.meets(&me, o)).map(|h| me.param(h)).filter(inside).collect()
             }
-            let other = self.prim(o.id)?;
-            for h in support_hits(&me, &other) {
-                if me.on(h, 1e-7) && other.on(h, 1e-7) {
-                    let t = me.param(h);
-                    let span = me.span();
-                    let eps = if let Prim::Line(..) = me { 1e-9 } else { 1e-9 };
-                    if matches!(me, Prim::Circle(..)) || (t > eps && t < span - eps) {
-                        ts.push(t);
-                    }
+            Err(_) => {
+                let me = self.nurbs(curve).ok_or_else(|| format!("curve {curve} cannot be made"))?;
+                let (lo, hi) = me.domain();
+                let hair = 1e-9 * (hi - lo);
+                let mut ts = Vec::new();
+                for o in others {
+                    let Some(n) = self.whole(o) else { continue };
+                    let arc = self.prim(o).ok();
+                    ts.extend(meet::crossings(&me, &n).into_iter().map(|c| c.0).filter(|u| arc.is_none_or(|a| a.on(me.eval(*u), 1e-7))));
                 }
+                if me.is_closed() {
+                    // its two ends are one place
+                    ts.iter_mut().filter(|u| **u > hi - hair).for_each(|u| *u = lo);
+                } else {
+                    ts.retain(|u| *u > lo + hair && *u < hi - hair);
+                }
+                ts
             }
-        }
-        ts.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        };
+        ts.sort_by(f64::total_cmp);
         ts.dedup_by(|a, b| (*a - *b).abs() < 1e-9);
         Ok(ts)
+    }
+
+    /// What was said about how long a curve is no longer holds once it is cut or made longer.
+    fn forget_length(&mut self, curve: Id) {
+        self.constraints.retain(|c| match &c.kind {
+            Kind::Length { l, .. } => *l != curve,
+            Kind::Midpoint(_, l) => *l != curve,
+            Kind::Equal(a, b) if *a == curve || *b == curve => !matches!(self.curves.iter().find(|c| c.id == curve).map(|c| &c.geom), Some(Geom::Line { .. })),
+            _ => true,
+        });
+    }
+
+    /// `n` as a curve of the sketch from point `first` to point `last`: a conic where it comes
+    /// from one.
+    fn as_geom(&mut self, n: &Nurbs2, first: Id, last: Id, conic: bool) -> Geom {
+        let mut ctrl = vec![first];
+        for q in &n.ctrl[1..n.ctrl.len() - 1] {
+            ctrl.push(self.add_point(q[0], q[1]));
+        }
+        ctrl.push(last);
+        if conic && n.degree == 2 && ctrl.len() == 3 {
+            let w = n.weights[1] / (n.weights[0] * n.weights[2]).sqrt();
+            return Geom::Conic { a: first, b: last, apex: ctrl[1], rho: w / (1.0 + w) };
+        }
+        Geom::Nurbs { ctrl, weights: n.weights.clone(), knots: n.knots.clone(), degree: n.degree }
+    }
+
+    /// Puts pieces in the place of a spline, ellipse or conic. Each has the points it starts
+    /// and ends at; the first keeps the curve's id.
+    fn put_pieces(&mut self, curve: Id, pieces: Vec<(Nurbs2, Id, Id)>) -> Vec<Id> {
+        let Some(old) = self.curve(curve).cloned() else { return vec![] };
+        let conic = matches!(old.geom, Geom::Conic { .. });
+        let mut out = Vec::new();
+        for (n, first, last) in pieces {
+            let g = self.as_geom(&n, first, last, conic);
+            if out.is_empty() {
+                if let Some(c) = self.curves.iter_mut().find(|c| c.id == curve) {
+                    c.geom = g;
+                }
+                out.push(curve);
+            } else {
+                out.push(self.push_curve(g, old.construction));
+            }
+        }
+        for p in curve_points(&old.geom) {
+            self.drop_if_unused(p);
+        }
+        out
+    }
+
+    /// A point of the sketch at parameter `u` of a curve.
+    fn point_on(&mut self, n: &Nurbs2, u: f64) -> Id {
+        let q = n.eval(u);
+        self.add_point(q[0], q[1])
+    }
+
+    fn trim_spline(&mut self, curve: Id, pick: P) -> Result<(), String> {
+        let me = self.nurbs(curve).ok_or_else(|| format!("curve {curve} cannot be made"))?;
+        let cuts = self.cuts_on(curve)?;
+        let t = meet::nearest(&me, pick).0;
+        let (lo, hi) = me.domain();
+        let Some((a, b)) = self.curve(curve).and_then(|c| c.geom.ends()) else {
+            // closed: what is left runs on from the far end of the gap to its near end
+            if cuts.len() < 2 {
+                self.delete(&[curve]);
+                return Ok(());
+            }
+            let i = cuts.iter().position(|&x| x > t).unwrap_or(0);
+            let (from, to) = (cuts[i], cuts[(i + cuts.len() - 1) % cuts.len()]);
+            let n = if from < to {
+                me.piece(from, to)
+            } else if to > lo {
+                me.piece(from, hi).then(&me.piece(lo, to))
+            } else {
+                me.piece(from, hi)
+            };
+            let (p, q) = (self.point_on(&me, from), self.point_on(&me, to));
+            self.put_pieces(curve, vec![(n, p, q)]);
+            return Ok(());
+        };
+        let mut left = Vec::new();
+        if let Some(&u) = cuts.iter().rev().find(|&&x| x < t) {
+            left.push((me.piece(lo, u), a, self.point_on(&me, u)));
+        }
+        if let Some(&u) = cuts.iter().find(|&&x| x > t) {
+            left.push((me.piece(u, hi), self.point_on(&me, u), b));
+        }
+        if left.is_empty() {
+            self.delete(&[curve]);
+        } else {
+            self.put_pieces(curve, left);
+        }
+        Ok(())
     }
 
     /// Removes the piece of `curve` around `pick` between its nearest crossings with other
     /// curves (or its ends). A curve that nothing crosses is deleted whole.
     pub fn trim(&mut self, curve: Id, pick: P) -> Result<(), String> {
-        let me = self.prim(curve)?;
+        let Ok(me) = self.prim(curve) else { return self.trim_spline(curve, pick) };
         let cuts = self.cuts_on(curve)?;
         let t = me.param(pick).clamp(0.0, me.span());
         let geom = self.curve(curve).unwrap().geom.clone();
@@ -403,6 +526,7 @@ impl Sketch2d {
             self.delete(&[curve]);
             return Ok(());
         }
+        self.forget_length(curve);
         let new_pt = |s: &mut Sketch2d, t: f64| {
             let q = me.at(t);
             s.add_point(q[0], q[1])
@@ -420,27 +544,20 @@ impl Sketch2d {
             (_, Geom::Line { a, b }) | (_, Geom::Arc { a, b, .. }) => {
                 let lo = cuts.iter().rev().find(|&&x| x < t).copied();
                 let hi = cuts.iter().find(|&&x| x > t).copied();
-                let set = |s: &mut Sketch2d, which_a: bool, p: Id| {
-                    let cur = s.curves.iter_mut().find(|x| x.id == curve).unwrap();
-                    match &mut cur.geom {
-                        Geom::Line { a, b } | Geom::Arc { a, b, .. } => *(if which_a { a } else { b }) = p,
-                        _ => {}
-                    }
-                };
                 match (lo, hi) {
                     (None, Some(h)) => {
                         let p = new_pt(self, h);
-                        set(self, true, p);
+                        self.set_end(curve, false, p);
                         self.drop_if_unused(a);
                     }
                     (Some(l), None) => {
                         let p = new_pt(self, l);
-                        set(self, false, p);
+                        self.set_end(curve, true, p);
                         self.drop_if_unused(b);
                     }
                     (Some(l), Some(h)) => {
                         let (pl, ph) = (new_pt(self, l), new_pt(self, h));
-                        set(self, false, pl);
+                        self.set_end(curve, true, pl);
                         let g = match self.curve(curve).unwrap().geom {
                             Geom::Arc { c, .. } => Geom::Arc { c, a: ph, b },
                             _ => Geom::Line { a: ph, b },
@@ -456,10 +573,89 @@ impl Sketch2d {
         Ok(())
     }
 
+    /// Gives a line or arc another first or last point.
+    fn set_end(&mut self, curve: Id, last: bool, p: Id) {
+        if let Some(Geom::Line { a, b } | Geom::Arc { a, b, .. }) = self.curves.iter_mut().find(|x| x.id == curve).map(|c| &mut c.geom) {
+            *(if last { b } else { a }) = p;
+        }
+    }
+
+    /// Lengthens a line or arc at the end nearer to `pick` as far as the next curve in its way,
+    /// and keeps that end on it.
+    pub fn extend(&mut self, curve: Id, pick: P) -> Result<(), String> {
+        let me = self.prim(curve).map_err(|_| "only lines and arcs can be extended")?;
+        let Some((a, b)) = self.curve(curve).and_then(|c| c.geom.ends()) else {
+            return Err("a circle has no end to extend".into());
+        };
+        let last = len(sub(me.at(me.span()), pick)) < len(sub(me.at(0.0), pick));
+        let end = me.at(if last { me.span() } else { 0.0 });
+        // as far as anything there is to reach
+        let reach = self.points.iter().map(|p| len(sub([p.x, p.y], end))).fold(0.0, f64::max)
+            + self.curves.iter().map(|c| if let Geom::Circle { r, .. } | Geom::Ellipse { rb: r, .. } = c.geom { r } else { 0.0 }).fold(0.0, f64::max);
+        // a spline may swing out past its points
+        let reach = 4.0 * reach + 1.0;
+        let way = match me {
+            Prim::Line(p, q) => {
+                let d = unit(if last { sub(q, p) } else { sub(p, q) });
+                Prim::Line(end, add(end, mul(d, reach)))
+            }
+            // what is missing of the circle, from this end on
+            Prim::Arc(c, r, s, sw) => Prim::Arc(c, r, s + sw, TAU - sw),
+            Prim::Circle(..) => return Err("a circle has no end to extend".into()),
+        };
+        // how far along a place is, from this end
+        let far = |h: P| match way {
+            Prim::Arc(_, _, _, sw) if !last => sw - way.param(h),
+            _ => way.param(h),
+        };
+        let (near, span) = (if let Prim::Line(..) = way { 1e-7 / reach } else { 1e-9 }, way.span());
+        let next = self
+            .curves
+            .iter()
+            .filter(|o| o.id != curve)
+            .flat_map(|o| self.meets(&way, o.id).into_iter().map(|h| (far(h), h, o.id)))
+            .filter(|(t, ..)| *t > near && *t < span - near)
+            .min_by(|x, y| x.0.total_cmp(&y.0));
+        let (_, at, other) = next.ok_or("there is no curve in its way to extend to")?;
+        self.forget_length(curve);
+        // the other curve's own end where that is the place, else a point kept on it
+        let shared = self.curve(other).and_then(|o| o.geom.ends()).and_then(|(p, q)| [p, q].into_iter().find(|e| self.pos(*e).is_some_and(|e| len(sub(e, at)) < 1e-7)));
+        let p = match shared {
+            Some(p) => p,
+            None => {
+                let p = self.add_point(at[0], at[1]);
+                self.constrain(Kind::PointOnCurve(p, other));
+                p
+            }
+        };
+        self.set_end(curve, last, p);
+        self.drop_if_unused(if last { b } else { a });
+        Ok(())
+    }
+
     /// Splits `curve` at every crossing with other curves. Returns the pieces' ids.
     pub fn break_at_crossings(&mut self, curve: Id) -> Result<Vec<Id>, String> {
-        let me = self.prim(curve)?;
         let cuts = self.cuts_on(curve)?;
+        let Ok(me) = self.prim(curve) else {
+            let me = self.nurbs(curve).ok_or_else(|| format!("curve {curve} cannot be made"))?;
+            let (lo, hi) = me.domain();
+            let ends = self.curve(curve).and_then(|c| c.geom.ends());
+            if cuts.len() < if ends.is_some() { 1 } else { 2 } {
+                return Ok(vec![curve]);
+            }
+            let pts: Vec<(f64, Id)> = cuts.iter().map(|&u| (u, self.point_on(&me, u))).collect();
+            let mut pieces: Vec<(Nurbs2, Id, Id)> = pts.windows(2).map(|w| (me.piece(w[0].0, w[1].0), w[0].1, w[1].1)).collect();
+            let (first, last) = (pts[0], pts[pts.len() - 1]);
+            match ends {
+                Some((a, b)) => {
+                    pieces.insert(0, (me.piece(lo, first.0), a, first.1));
+                    pieces.push((me.piece(last.0, hi), last.1, b));
+                }
+                None if first.0 > lo => pieces.push((me.piece(last.0, hi).then(&me.piece(lo, first.0)), last.1, first.1)),
+                None => pieces.push((me.piece(last.0, hi), last.1, first.1)),
+            }
+            return Ok(self.put_pieces(curve, pieces));
+        };
         let geom = self.curve(curve).unwrap().geom.clone();
         let constr = self.curve(curve).unwrap().construction;
         let mut out = vec![curve];
@@ -469,12 +665,9 @@ impl Sketch2d {
                 if pts.is_empty() {
                     return Ok(out);
                 }
+                self.forget_length(curve);
                 let c = if let Geom::Arc { c, .. } = geom { Some(c) } else { None };
-                let cur = self.curves.iter_mut().find(|x| x.id == curve).unwrap();
-                match &mut cur.geom {
-                    Geom::Line { b: bb, .. } | Geom::Arc { b: bb, .. } => *bb = pts[0],
-                    _ => {}
-                }
+                self.set_end(curve, true, pts[0]);
                 let mut ends = pts.clone();
                 ends.push(b);
                 for w in ends.windows(2) {
@@ -493,11 +686,8 @@ impl Sketch2d {
                     out.push(self.push_curve(Geom::Arc { c, a: pts[i], b: pts[(i + 1) % pts.len()] }, constr));
                 }
             }
-            // prim() above refuses splines, ellipses, control-point splines and conics, so a
-            // curve that reaches here is one of the three kinds it handles.
-            Geom::Spline { .. } | Geom::Ellipse { .. } | Geom::CpSpline { .. } | Geom::Conic { .. } => {
-                return Err("this curve cannot be broken at crossings".into())
-            }
+            // prim() has only these three
+            _ => return Err("this curve cannot be broken at crossings".into()),
         }
         Ok(out)
     }
@@ -644,6 +834,12 @@ impl Sketch2d {
                     closed,
                     degree,
                 },
+                Geom::Nurbs { ctrl, weights, knots, degree } => Geom::Nurbs {
+                    ctrl: ctrl.iter().map(|p| img(self, *p)).collect::<Result<_, _>>()?,
+                    weights,
+                    knots,
+                    degree,
+                },
                 Geom::Conic { a, b, apex, rho } => Geom::Conic {
                     a: img(self, a)?,
                     b: img(self, b)?,
@@ -683,6 +879,12 @@ impl Sketch2d {
                 Geom::CpSpline { ctrl, closed, degree } => Geom::CpSpline {
                     ctrl: ctrl.iter().map(|p| img(self, *p)).collect::<Result<_, _>>()?,
                     closed,
+                    degree,
+                },
+                Geom::Nurbs { ctrl, weights, knots, degree } => Geom::Nurbs {
+                    ctrl: ctrl.iter().map(|p| img(self, *p)).collect::<Result<_, _>>()?,
+                    weights,
+                    knots,
                     degree,
                 },
                 Geom::Conic { a, b, apex, rho } => Geom::Conic {

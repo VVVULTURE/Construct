@@ -78,6 +78,72 @@ impl Nurbs2 {
         [d[p][0] / d[p][2], d[p][1] / d[p][2]]
     }
 
+    /// The point at parameter `u` and how it moves there as `u` grows.
+    pub fn eval_d(&self, u: f64) -> ([f64; 2], [f64; 2]) {
+        let p = self.degree;
+        let k = self.span(u);
+        let mut d: Vec<[f64; 3]> = (0..=p)
+            .map(|j| {
+                let (c, w) = (self.ctrl[j + k - p], self.weights[j + k - p]);
+                [c[0] * w, c[1] * w, w]
+            })
+            .collect();
+        let mut slope = [0.0; 3];
+        for r in 1..=p {
+            if r == p {
+                let den = self.knots[k + 1] - self.knots[k];
+                for t in 0..3 {
+                    slope[t] = p as f64 * (d[p][t] - d[p - 1][t]) / den;
+                }
+            }
+            for j in (r..=p).rev() {
+                let i = j + k - p;
+                let den = self.knots[i + p + 1 - r] - self.knots[i];
+                let a = if den.abs() < 1e-300 { 0.0 } else { (u - self.knots[i]) / den };
+                for t in 0..3 {
+                    d[j][t] = (1.0 - a) * d[j - 1][t] + a * d[j][t];
+                }
+            }
+        }
+        let w = d[p][2];
+        let q = [d[p][0] / w, d[p][1] / w];
+        (q, [(slope[0] - slope[2] * q[0]) / w, (slope[1] - slope[2] * q[1]) / w])
+    }
+
+    /// The part between two parameters, exactly, with the same parameters.
+    pub fn piece(&self, from: f64, to: f64) -> Nurbs2 {
+        let p = self.degree;
+        let near = 1e-12 * (self.domain().1 - self.domain().0);
+        // a cut a hair beside a knot is meant to be at it
+        let at = |u: f64| self.knots.iter().copied().find(|k| (k - u).abs() <= near).unwrap_or(u);
+        let (a, b) = (at(from), at(to));
+        let mut c = self.clone();
+        for u in [a, b] {
+            for _ in c.knots.iter().filter(|k| **k == u).count()..p {
+                c.insert(u);
+            }
+        }
+        // the curve passes through a control point at each cut
+        let first = c.knots.iter().rposition(|k| *k <= a).unwrap_or(p);
+        let last = c.knots.iter().position(|k| *k >= b).unwrap_or(c.ctrl.len());
+        let mut knots = vec![a; p + 1];
+        knots.extend(&c.knots[first + 1..last]);
+        knots.extend(std::iter::repeat_n(b, p + 1));
+        Nurbs2 { degree: p, knots, ctrl: c.ctrl[first - p..last].to_vec(), weights: c.weights[first - p..last].to_vec() }
+    }
+
+    /// This curve and then `o`, which is of the same degree and starts where this one ends.
+    pub fn then(&self, o: &Nurbs2) -> Nurbs2 {
+        let p = self.degree;
+        let (shift, scale) = (self.domain().1 - o.domain().0, self.weights[self.weights.len() - 1] / o.weights[0]);
+        let mut out = self.clone();
+        out.knots.pop();
+        out.knots.extend(o.knots[p + 1..].iter().map(|k| k + shift));
+        out.ctrl.extend(&o.ctrl[1..]);
+        out.weights.extend(o.weights[1..].iter().map(|w| w * scale));
+        out
+    }
+
     /// Points along the curve, `per_span` per non-empty knot span, ends included.
     pub fn sample(&self, per_span: usize) -> Vec<[f64; 2]> {
         let mut out = Vec::new();

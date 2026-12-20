@@ -226,3 +226,45 @@ fn cp_spline_degree_is_checked_when_the_sketch_is_validated() {
         assert!(msg.contains("degree"), "{degree}: {msg}");
     }
 }
+
+/// What is left of an ellipse cut by a line through its middle, with that line, extrudes to
+/// exactly half the cylinder; a wave broken in two and closed keeps the volume it had whole.
+#[test]
+fn cut_curves_extrude_exactly() {
+    let made = |s: Sketch2d| {
+        let mut doc = Document::new("cut");
+        let mut h = History::default();
+        let sk = add_sketch(&mut doc, &mut h, s);
+        let e = extrude(&mut doc, &mut h, sk, "10");
+        // through a file, as a saved design goes
+        let doc: Document = serde_json::from_str(&serde_json::to_string(&doc).unwrap()).unwrap();
+        let mut eng = engine();
+        let scene = eng.recompute(&doc);
+        assert_eq!(scene.errors(), 0, "{:?}", scene.status);
+        volume(&scene, BodyId(e, 0))
+    };
+    let mut s = Sketch2d::default();
+    let (e, ..) = s.add_ellipse([0.0, 0.0], [8.0, 0.0], 3.0);
+    let (l, ..) = s.add_line_xy([0.0, -9.0], [0.0, 9.0]);
+    s.trim(e, [-8.0, 0.0]).unwrap();
+    s.trim(l, [0.0, 8.0]).unwrap();
+    s.trim(l, [0.0, -8.0]).unwrap();
+    let (v, want) = (made(s), std::f64::consts::PI * 8.0 * 3.0 / 2.0 * 10.0);
+    assert!((v - want).abs() < 1e-4 * want, "{v} vs {want}");
+    let wave = |cut: bool| {
+        let mut s = Sketch2d::default();
+        let (w, p) = s.add_spline(&[[0.0, 5.0], [10.0, 13.0], [20.0, 2.0], [30.0, 10.0]], false);
+        let (a, b) = (s.add_point(0.0, 0.0), s.add_point(30.0, 0.0));
+        s.add_line(p[0], a);
+        s.add_line(a, b);
+        s.add_line(b, p[3]);
+        if cut {
+            let (l, ..) = s.add_line_xy([14.0, 1.0], [14.0, 30.0]);
+            assert_eq!(s.break_at_crossings(w).unwrap().len(), 2);
+            s.delete(&[l]);
+        }
+        made(s)
+    };
+    let (whole, cut) = (wave(false), wave(true));
+    assert!((whole - cut).abs() < 1e-4 * whole, "{whole} vs {cut}");
+}

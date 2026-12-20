@@ -3,6 +3,8 @@
 //! angle increments and a grid. Pure geometry in sketch coordinates, so it can be tested
 //! without a viewport; the caller passes the local screen scale (pixels per millimetre).
 
+use crate::meet;
+use crate::spline::Nurbs2;
 use crate::{Geom, Id, Kind, Sketch2d};
 use std::f64::consts::TAU;
 
@@ -107,6 +109,18 @@ enum Prim {
     Seg([f64; 2], [f64; 2]),
     /// centre, radius, optional counter-clockwise angle range (start, end > start)
     Circ([f64; 2], f64, Option<(f64, f64)>),
+    Curve(Box<Nurbs2>),
+}
+
+impl Prim {
+    /// As a curve; a part of a circle as the whole of it.
+    fn curve(&self) -> Nurbs2 {
+        match self {
+            Prim::Seg(a, b) => meet::straight(*a, *b),
+            Prim::Circ(c, r, _) => meet::circle(*c, *r),
+            Prim::Curve(n) => (**n).clone(),
+        }
+    }
 }
 
 fn prim(s: &Sketch2d, g: &Geom) -> Option<Prim> {
@@ -123,9 +137,7 @@ fn prim(s: &Sketch2d, g: &Geom) -> Option<Prim> {
             }
             Prim::Circ(pc, r, Some((t0, t1)))
         }
-        // Splines, ellipses, control-point splines and conics have no analytic snap primitive;
-        // their end points are still offered as ordinary point snaps.
-        Geom::Spline { .. } | Geom::Ellipse { .. } | Geom::CpSpline { .. } | Geom::Conic { .. } => return None,
+        ref g => Prim::Curve(Box::new(g.nurbs_with(&|i| s.pos(i), None)?)),
     })
 }
 
@@ -172,11 +184,17 @@ fn nearest_on(p: &Prim, q: [f64; 2]) -> Option<[f64; 2]> {
             }
             Some([c[0] + v[0] / l * r, c[1] + v[1] / l * r])
         }
+        Prim::Curve(ref n) => Some(meet::nearest(n, q).1),
     }
 }
 
 fn intersections(p: &Prim, q: &Prim) -> Vec<[f64; 2]> {
     match (p, q) {
+        (Prim::Curve(_), _) | (_, Prim::Curve(_)) => {
+            let there = |h: &[f64; 2], p: &Prim| if let Prim::Circ(c, _, range) = p { in_range((h[1] - c[1]).atan2(h[0] - c[0]), *range) } else { true };
+            let a = p.curve();
+            meet::crossings(&a, &q.curve()).into_iter().map(|(u, _)| a.eval(u)).filter(|h| there(h, p) && there(h, q)).collect()
+        }
         (Prim::Seg(a, b), Prim::Seg(c, d)) => {
             let r = [b[0] - a[0], b[1] - a[1]];
             let s = [d[0] - c[0], d[1] - c[1]];
@@ -267,7 +285,7 @@ pub fn snap_with(s: &Sketch2d, model: &ModelSnaps, cursor: [f64; 2], px_per_mm: 
             .curves
             .iter()
             .filter_map(|c| match c.geom {
-                Geom::Circle { c, .. } | Geom::Arc { c, .. } => Some(c),
+                Geom::Circle { c, .. } | Geom::Arc { c, .. } | Geom::Ellipse { c, .. } => Some(c),
                 _ => None,
             })
             .collect();
@@ -307,6 +325,7 @@ pub fn snap_with(s: &Sketch2d, model: &ModelSnaps, cursor: [f64; 2], px_per_mm: 
                         }
                     }
                 }
+                Prim::Curve(_) => {}
             }
         }
         for i in 0..near.len() {

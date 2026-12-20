@@ -1,0 +1,236 @@
+//! Where curves meet: the nearest place on a NURBS curve, and the crossings of two.
+
+use crate::dist;
+use crate::spline::{Nurbs2, ellipse};
+
+type P = [f64; 2];
+
+/// A straight piece as a curve.
+pub fn straight(a: P, b: P) -> Nurbs2 {
+    Nurbs2 { degree: 1, knots: vec![0.0, 0.0, 1.0, 1.0], ctrl: vec![a, b], weights: vec![1.0; 2] }
+}
+
+/// A whole circle as a curve.
+pub fn circle(c: P, r: f64) -> Nurbs2 {
+    ellipse(c, [r, 0.0], r)
+}
+
+/// Places along the curve close enough together for what lies between two to be nearly
+/// straight, each with its parameter.
+fn places(n: &Nurbs2) -> Vec<(f64, P)> {
+    let per = if n.degree == 1 { 1 } else { 24 };
+    let (p, m) = (n.degree, n.knots.len());
+    let mut out = Vec::new();
+    for w in n.knots[p..m - p].windows(2).filter(|w| w[1] > w[0]) {
+        out.extend((0..per).map(|i| w[0] + (w[1] - w[0]) * i as f64 / per as f64));
+    }
+    out.push(n.domain().1);
+    out.into_iter().map(|u| (u, n.eval(u))).collect()
+}
+
+/// The parameter and place on the curve nearest to `p`.
+pub fn nearest(n: &Nurbs2, p: P) -> (f64, P) {
+    let at = places(n);
+    let d: Vec<f64> = at.iter().map(|a| dist(a.1, p)).collect();
+    let last = at.len() - 1;
+    let mut best = (0..=last).min_by(|a, b| d[*a].total_cmp(&d[*b])).map(|i| at[i]).unwrap_or(at[0]);
+    // the line from p to the curve is square to the curve there
+    let lean = |u: f64| {
+        let (q, d) = n.eval_d(u);
+        (q[0] - p[0]) * d[0] + (q[1] - p[1]) * d[1]
+    };
+    // round every place nearer than those beside it: the nearest of all may lie between two
+    // that are not themselves the nearest, and on both sides of where a closed curve starts
+    for i in (0..=last).filter(|&i| (i == 0 || d[i] <= d[i - 1]) && (i == last || d[i] <= d[i + 1])) {
+        let (lo, hi) = (at[i.saturating_sub(1)].0, at[(i + 1).min(last)].0);
+        let (mut a, mut b) = (lo, hi);
+        if !(lean(a) < 0.0 && lean(b) > 0.0) {
+            continue;
+        }
+        let mut u = at[i].0.clamp(a, b);
+        for _ in 0..60 {
+            let g = lean(u);
+            if g == 0.0 {
+                break;
+            }
+            if g < 0.0 { a = u } else { b = u }
+            let h = (b - a).min((hi - lo) * 1e-4).max(1e-12);
+            let slope = (lean(u + h) - lean(u - h)) / (2.0 * h);
+            let next = u - g / slope;
+            // Newton's step where it stays between the two, else halfway
+            let next = if slope > 0.0 && next > a && next < b { next } else { (a + b) / 2.0 };
+            if (next - u).abs() < 1e-15 * (1.0 + u.abs()) {
+                u = next;
+                break;
+            }
+            u = next;
+        }
+        let q = n.eval(u);
+        if dist(q, p) < dist(best.1, p) {
+            best = (u, q);
+        }
+    }
+    best
+}
+
+/// Where two curves cross or an end of one lies on the other, as the parameters on both. Two
+/// that only touch between their ends, without crossing, may be missed.
+pub fn crossings(a: &Nurbs2, b: &Nurbs2) -> Vec<(f64, f64)> {
+    const ON: f64 = 1e-7;
+    let (pa, pb) = (places(a), places(b));
+    let mut out: Vec<(f64, f64)> = Vec::new();
+    let add = |out: &mut Vec<(f64, f64)>, ua: f64, ub: f64| {
+        let q = a.eval(ua);
+        if dist(q, b.eval(ub)) < ON && out.iter().all(|(v, _)| dist(a.eval(*v), q) > ON) {
+            out.push((ua, ub));
+        }
+    };
+    for u in [a.domain().0, a.domain().1] {
+        add(&mut out, u, nearest(b, a.eval(u)).0);
+    }
+    for u in [b.domain().0, b.domain().1] {
+        add(&mut out, nearest(a, b.eval(u)).0, u);
+    }
+    let within = |u: f64, n: &Nurbs2| u.clamp(n.domain().0, n.domain().1);
+    for v in pa.windows(2) {
+        let ((u0, p), (u1, q)) = (v[0], v[1]);
+        for w in pb.windows(2) {
+            let ((t0, r), (t1, s)) = (w[0], w[1]);
+            // what lies between may bulge past the straight line
+            let slack = 0.1 * (dist(p, q) + dist(r, s));
+            let apart = |i: usize| p[i].min(q[i]) > r[i].max(s[i]) + slack || r[i].min(s[i]) > p[i].max(q[i]) + slack;
+            if apart(0) || apart(1) {
+                continue;
+            }
+            let (d, e) = ([q[0] - p[0], q[1] - p[1]], [s[0] - r[0], s[1] - r[1]]);
+            let den = d[0] * e[1] - d[1] * e[0];
+            if den.abs() < 1e-14 {
+                continue;
+            }
+            let g = [r[0] - p[0], r[1] - p[1]];
+            let (x, y) = ((g[0] * e[1] - g[1] * e[0]) / den, (g[0] * d[1] - g[1] * d[0]) / den);
+            if !(-0.5..=1.5).contains(&x) || !(-0.5..=1.5).contains(&y) {
+                continue;
+            }
+            let (mut ua, mut ub) = (within(u0 + (u1 - u0) * x, a), within(t0 + (t1 - t0) * y, b));
+            for _ in 0..30 {
+                let ((qa, da), (qb, db)) = (a.eval_d(ua), b.eval_d(ub));
+                let f = [qa[0] - qb[0], qa[1] - qb[1]];
+                let den = da[1] * db[0] - da[0] * db[1];
+                if den == 0.0 {
+                    break;
+                }
+                let (sa, sb) = ((f[0] * db[1] - f[1] * db[0]) / den, (f[0] * da[1] - f[1] * da[0]) / den);
+                (ua, ub) = (within(ua + sa, a), within(ub + sb, b));
+                if sa.abs() < 1e-15 && sb.abs() < 1e-15 {
+                    break;
+                }
+            }
+            add(&mut out, ua, ub);
+        }
+    }
+    out.sort_by(|x, y| x.0.total_cmp(&y.0));
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::spline::{conic, cp_spline, fit_spline};
+
+    fn wave() -> Nurbs2 {
+        fit_spline(&[[0.0, 0.0], [10.0, 8.0], [20.0, -6.0], [30.0, 5.0], [42.0, 0.0]], false).unwrap()
+    }
+
+    #[test]
+    fn slopes_pieces_and_joins_are_exact() {
+        let curves = [wave(), ellipse([3.0, -2.0], [9.0, 4.0], 5.0), conic([0.0, 0.0], [6.0, 9.0], [14.0, 1.0], 0.7).unwrap(), cp_spline(&[[0.0, 0.0], [5.0, 9.0], [12.0, 2.0], [9.0, -7.0], [1.0, -5.0]], true, 4).unwrap()];
+        for n in &curves {
+            let (lo, hi) = n.domain();
+            let at = |f: f64| lo + (hi - lo) * f;
+            for i in 1..40 {
+                let u = at(i as f64 / 40.0 + 0.003);
+                if u > hi - 1e-4 {
+                    continue;
+                }
+                let h = (hi - lo) * 1e-6;
+                let (p, d) = n.eval_d(u);
+                assert_eq!(p, n.eval(u));
+                let (a, b) = (n.eval(u + h), n.eval(u - h));
+                let num = [(a[0] - b[0]) / (2.0 * h), (a[1] - b[1]) / (2.0 * h)];
+                assert!(dist(num, d) < 1e-4 * (1.0 + dist(d, [0.0; 2])), "{num:?} {d:?}");
+            }
+            // two pieces, the second cut at one of the curve's own knots where it has any
+            let knot = n.knots.iter().copied().find(|k| *k > at(0.4) && *k < at(0.95)).unwrap_or(at(0.6));
+            let (x, y) = (n.piece(at(0.13), knot), n.piece(knot, hi));
+            for (c, a, b) in [(&x, at(0.13), knot), (&y, knot, hi)] {
+                assert_eq!(c.knots.len(), c.ctrl.len() + c.degree + 1);
+                assert_eq!(c.domain(), (a, b));
+                for i in 0..=30 {
+                    let u = a + (b - a) * i as f64 / 30.0;
+                    assert!(dist(c.eval(u), n.eval(u)) < 1e-11, "{u}");
+                }
+            }
+            // and together again
+            let z = x.then(&y);
+            assert_eq!(z.knots.len(), z.ctrl.len() + z.degree + 1);
+            for i in 0..=60 {
+                let u = at(0.13) + (hi - at(0.13)) * i as f64 / 60.0;
+                assert!(dist(z.eval(u), n.eval(u)) < 1e-11, "{u}");
+            }
+        }
+    }
+
+    #[test]
+    fn nearest_places() {
+        let c = circle([2.0, 3.0], 5.0);
+        for k in 0..50 {
+            let t = k as f64 * 0.37;
+            for r in [0.5, 4.9, 5.0, 12.0] {
+                let q = nearest(&c, [2.0 + r * t.cos(), 3.0 + r * t.sin()]).1;
+                assert!(dist(q, [2.0 + 5.0 * t.cos(), 3.0 + 5.0 * t.sin()]) < 1e-9, "{k} {r} {q:?}");
+            }
+        }
+        // on both sides of where a closed curve starts
+        for e in [1e-3, 1e-2, -1e-3, -1e-2] {
+            let p = [2.0 + 5.0 * f64::cos(e), 3.0 + 5.0 * f64::sin(e)];
+            assert!(dist(nearest(&c, p).1, p) < 1e-9, "{e}");
+        }
+        // never farther than any of many places looked at, and square to the curve inside it
+        let w = wave();
+        for p in [[5.0, 12.0], [21.0, 0.0], [-9.0, 3.0], [60.0, 1.0], [10.0, 8.0]] {
+            let (u, q) = nearest(&w, p);
+            for i in 0..=5000 {
+                assert!(dist(w.eval(i as f64 / 5000.0), p) > dist(q, p) - 1e-9);
+            }
+            let d = w.eval_d(u).1;
+            assert!(u == 0.0 || u == 1.0 || ((q[0] - p[0]) * d[0] + (q[1] - p[1]) * d[1]).abs() < 1e-6, "{p:?} {u}");
+        }
+        assert_eq!(nearest(&w, [-9.0, 3.0]).0, 0.0);
+    }
+
+    #[test]
+    fn crossings_are_found_once_each() {
+        // four of a circle and an ellipse, where theory puts them
+        let (c, e) = (circle([0.0, 0.0], 5.0), ellipse([0.0, 0.0], [8.0, 0.0], 3.0));
+        let hits = crossings(&c, &e);
+        assert_eq!(hits.len(), 4, "{hits:?}");
+        let x2 = (1.0 - 25.0 / 9.0) / (1.0 / 64.0 - 1.0 / 9.0);
+        for (u, v) in &hits {
+            let (p, q) = (c.eval(*u), e.eval(*v));
+            assert!(dist(p, q) < 1e-9 && (p[0] * p[0] - x2).abs() < 1e-8, "{p:?}");
+        }
+        // a wave and a line through it: at its ends too
+        let w = wave();
+        assert_eq!(crossings(&w, &straight([-5.0, 0.0], [50.0, 0.0])).len(), 4);
+        // a line that stops on the curve, and one that stops short
+        let on = w.eval(0.3);
+        assert_eq!(crossings(&w, &straight([on[0], 30.0], on)).len(), 1);
+        assert_eq!(crossings(&w, &straight([on[0], 30.0], [on[0], on[1] + 0.01])).len(), 0);
+        // itself moved up: checked against a fine walk along both
+        let up = w.mapped(|p| [p[0] + 3.0, p[1] + 1.0]);
+        for (a, b) in crossings(&w, &up) {
+            assert!(dist(w.eval(a), up.eval(b)) < 1e-9);
+        }
+    }
+}

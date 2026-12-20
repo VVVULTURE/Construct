@@ -21,7 +21,7 @@ lists, honestly, which of the 169 researched capabilities exist: most do not yet
   and dimension checking. Any dimension or feature field takes an expression.
 * **Sketcher**: lines, rectangles (corner and centre), circles (centre and 3-point), arcs
   (centre and 3-point), polygons, slots, points, splines, conics and ellipses, with 12 geometric constraints and driving
-  dimensions. Fillet, chamfer, trim, break, offset, mirror and rectangular/circular pattern tools.
+  dimensions. Fillet, chamfer, trim, extend, break, offset, mirror and rectangular/circular pattern tools.
   A Levenberg–Marquardt solver reports degrees of freedom and names conflicting constraints.
 * **Solid features**: extrude (one side, symmetric, two sides or up to a face, with taper),
   revolve, loft, sweep, coil, thread, hole (simple, counterbore, countersink), rib, pipe, box,

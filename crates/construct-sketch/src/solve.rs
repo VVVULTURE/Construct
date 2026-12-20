@@ -240,7 +240,7 @@ fn build<'s>(s: &'s Sketch2d, dims: &BTreeMap<Id, f64>) -> Result<System<'s>, St
                 });
             }
             Kind::Tangent(c1, c2) => tangent(s, &mut rows, cid, c1, c2)
-                .ok_or_else(|| bad("tangent needs a line and a circle/arc, or two circles/arcs"))?,
+                .ok_or_else(|| bad("tangent needs a line and a circle/arc, two circles/arcs, or a spline or conic joined to the other curve at an end"))?,
             Kind::Equal(c1, c2) => {
                 if let (Some((a1, b1)), Some((a2, b2))) = (line_pts(s, c1), line_pts(s, c2)) {
                     row!(rows, cid, |l, x| dist(l.p(x, a1), l.p(x, b1))
@@ -364,14 +364,68 @@ fn on_curve(s: &Sketch2d, rows: &mut Vec<(Id, Row)>, cid: Id, p: Id, c: Id) -> O
                 ((lx / ra).powi(2) + (ly / b).powi(2)).sqrt() * ra.min(b) - ra.min(b)
             })
         }
-        // A spline, control-point spline or conic has no simple implicit equation here: the
-        // curve follows its points, so there is nothing to constrain the point against.
-        Geom::Spline { .. } | Geom::CpSpline { .. } | Geom::Conic { .. } => return None,
+        // how far the point is to the side of the curve at the nearest place on it; past an
+        // open end, how far from that end
+        ref g => {
+            let g = g.clone();
+            row!(rows, cid, |l, x| {
+                let Some(n) = g.nurbs_with(&|i| Some(l.p(x, i)), None) else { return 0.0 };
+                let q = l.p(x, p);
+                let (u, at) = crate::meet::nearest(&n, q);
+                let (v, d) = (sub(q, at), n.eval_d(u).1);
+                let past = !n.is_closed() && ((u == n.domain().0 && dot(v, d) < 0.0) || (u == n.domain().1 && dot(v, d) > 0.0));
+                if past { norm(v) } else { cross(d, v) / norm(d).max(1e-12) }
+            })
+        }
     }
     Some(())
 }
 
+/// Whether two points are one, or held together.
+fn joined(s: &Sketch2d, p: Id, q: Id) -> bool {
+    p == q || s.constraints.iter().any(|k| matches!(k.kind, Kind::Coincident(u, v) if (u == p && v == q) || (u == q && v == p)))
+}
+
+/// The ends at which two open curves are joined: of each, whether it is its last point.
+pub fn joint(s: &Sketch2d, c1: Id, c2: Id) -> Option<(bool, bool)> {
+    let ((a, b), (c, d)) = (s.curve(c1)?.geom.ends()?, s.curve(c2)?.geom.ends()?);
+    [(a, c, false, false), (a, d, false, true), (b, c, true, false), (b, d, true, true)].into_iter().find(|j| joined(s, j.0, j.1)).map(|j| (j.2, j.3))
+}
+
+/// Which way a curve runs at its first or last point.
+fn heading(g: &Geom, last: bool) -> Box<dyn Fn(&Layout, &[f64]) -> [f64; 2]> {
+    match g.clone() {
+        Geom::Line { a, b } => Box::new(move |l, x| sub(l.p(x, b), l.p(x, a))),
+        Geom::Arc { c, a, b } => Box::new(move |l, x| {
+            let r = sub(l.p(x, if last { b } else { a }), l.p(x, c));
+            [-r[1], r[0]]
+        }),
+        g => Box::new(move |l, x| {
+            let Some(n) = g.nurbs_with(&|i| Some(l.p(x, i)), None) else { return [0.0; 2] };
+            let end = if last { n.ctrl[n.ctrl.len() - 1] } else { n.ctrl[0] };
+            let beside = |c: &&[f64; 2]| dist(**c, end) > 1e-9;
+            match if last { n.ctrl.iter().rev().find(beside) } else { n.ctrl.iter().find(beside) } {
+                Some(q) => if last { sub(end, *q) } else { sub(*q, end) },
+                None => [0.0; 2],
+            }
+        }),
+    }
+}
+
 fn tangent(s: &Sketch2d, rows: &mut Vec<(Id, Row)>, cid: Id, c1: Id, c2: Id) -> Option<()> {
+    let (g1, g2) = (&s.curve(c1)?.geom, &s.curve(c2)?.geom);
+    if ![g1, g2].iter().all(|g| matches!(g, Geom::Line { .. } | Geom::Circle { .. } | Geom::Arc { .. })) {
+        let (last1, last2) = joint(s, c1, c2)?;
+        let (h1, h2) = (heading(g1, last1), heading(g2, last2));
+        row!(rows, cid, |l, x| {
+            // the turn from coming in along one to going out along the other: nought only
+            // where the second carries on from the first, not where it doubles back
+            let (u, v) = (h1(l, x), h2(l, x));
+            let way = if last1 == last2 { -1.0 } else { 1.0 };
+            (way * cross(u, v)).atan2(way * dot(u, v))
+        });
+        return Some(());
+    }
     let lay0 = Layout::new(s);
     let x0 = lay0.1;
     let lay0 = lay0.0;
@@ -385,14 +439,10 @@ fn tangent(s: &Sketch2d, rows: &mut Vec<(Id, Row)>, cid: Id, c1: Id, c2: Id) -> 
             // where the line ends on the arc's end, tangency is "square to the radius there":
             // the distance form has zero slope at that touch point and would look redundant
             let arc = if line_pts(s, c1).is_some() { c2 } else { c1 };
-            let joined = |p: Id, q: Id| {
-                p == q
-                    || s.constraints.iter().any(|k| matches!(k.kind, Kind::Coincident(u, v) if (u == p && v == q) || (u == q && v == p)))
-            };
             let end = match s.curve(arc).map(|c| &c.geom) {
                 Some(Geom::Arc { a: ea, b: eb, .. }) => [(a, b, *ea), (a, b, *eb), (b, a, *ea), (b, a, *eb)]
                     .into_iter()
-                    .find(|(p, _, e)| joined(*p, *e))
+                    .find(|(p, _, e)| joined(s, *p, *e))
                     .map(|(p, q, _)| (p, q)),
                 _ => None,
             };

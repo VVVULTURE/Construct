@@ -10,6 +10,7 @@ pub mod solve;
 pub mod tools;
 pub mod import;
 pub mod snap;
+pub mod meet;
 pub mod spline;
 
 use serde::{Deserialize, Serialize};
@@ -75,9 +76,38 @@ pub enum Geom {
         apex: Id,
         rho: f64,
     },
+    /// An open NURBS curve given whole: what is left of a spline or ellipse that was cut. Its
+    /// ends are the first and last of `ctrl`.
+    Nurbs {
+        ctrl: Vec<Id>,
+        weights: Vec<f64>,
+        /// All of them: `ctrl.len() + degree + 1`, those at the ends repeated `degree + 1` times.
+        knots: Vec<f64>,
+        degree: usize,
+    },
 }
 
 impl Geom {
+    /// The exact curve of every kind but lines, circles and arcs, with its points where `pos`
+    /// says they are and, for an ellipse, `rb` as its minor radius.
+    pub(crate) fn nurbs_with(&self, pos: &dyn Fn(Id) -> Option<[f64; 2]>, minor: Option<f64>) -> Option<spline::Nurbs2> {
+        let all = |ids: &[Id]| ids.iter().map(|i| pos(*i)).collect::<Option<Vec<[f64; 2]>>>();
+        match self {
+            Geom::Spline { pts, closed } => spline::fit_spline(&all(pts)?, *closed).ok(),
+            Geom::Ellipse { c, a, rb } => {
+                let (pc, pa) = (pos(*c)?, pos(*a)?);
+                let rb = minor.unwrap_or(*rb);
+                if dist(pc, pa) < 1e-9 || rb <= 0.0 {
+                    return None;
+                }
+                Some(spline::ellipse(pc, [pa[0] - pc[0], pa[1] - pc[1]], rb))
+            }
+            Geom::CpSpline { ctrl, closed, degree } => spline::cp_spline(&all(ctrl)?, *closed, *degree).ok(),
+            Geom::Conic { a, b, apex, rho } => spline::conic(pos(*a)?, pos(*apex)?, pos(*b)?, *rho).ok(),
+            Geom::Nurbs { ctrl, weights, knots, degree } => Some(spline::Nurbs2 { degree: *degree, knots: knots.clone(), ctrl: all(ctrl)?, weights: weights.clone() }),
+            Geom::Line { .. } | Geom::Circle { .. } | Geom::Arc { .. } => None,
+        }
+    }
     /// Whether the curve is a closed loop on its own (circle, ellipse, closed spline).
     pub fn is_closed(&self) -> bool {
         matches!(
@@ -95,6 +125,7 @@ impl Geom {
             Geom::Spline { pts, closed: false } if pts.len() >= 2 => Some((pts[0], pts[pts.len() - 1])),
             Geom::CpSpline { ctrl, closed: false, .. } if ctrl.len() >= 2 => Some((ctrl[0], ctrl[ctrl.len() - 1])),
             Geom::Conic { a, b, .. } => Some((*a, *b)),
+            Geom::Nurbs { ctrl, .. } if ctrl.len() >= 2 => Some((ctrl[0], ctrl[ctrl.len() - 1])),
             _ => None,
         }
     }
@@ -384,29 +415,7 @@ impl Sketch2d {
     /// The exact NURBS of a spline, ellipse, control-point spline or conic curve at the
     /// current point positions.
     pub fn nurbs(&self, id: Id) -> Option<spline::Nurbs2> {
-        match &self.curve(id)?.geom {
-            Geom::Spline { pts, closed } => {
-                let p: Option<Vec<[f64; 2]>> = pts.iter().map(|i| self.pos(*i)).collect();
-                spline::fit_spline(&p?, *closed).ok()
-            }
-            Geom::Ellipse { c, a, rb } => {
-                let (pc, pa) = (self.pos(*c)?, self.pos(*a)?);
-                let major = [pa[0] - pc[0], pa[1] - pc[1]];
-                if dist(pc, pa) < 1e-9 || *rb <= 0.0 {
-                    return None;
-                }
-                Some(spline::ellipse(pc, major, *rb))
-            }
-            Geom::CpSpline { ctrl, closed, degree } => {
-                let p: Option<Vec<[f64; 2]>> = ctrl.iter().map(|i| self.pos(*i)).collect();
-                spline::cp_spline(&p?, *closed, *degree).ok()
-            }
-            Geom::Conic { a, b, apex, rho } => {
-                let (pa, pb, pv) = (self.pos(*a)?, self.pos(*b)?, self.pos(*apex)?);
-                spline::conic(pa, pv, pb, *rho).ok()
-            }
-            _ => None,
-        }
+        self.curve(id)?.geom.nurbs_with(&|i| self.pos(i), None)
     }
 
     /// Adds a counter-clockwise arc from angle `a0` to `a1` (radians).
@@ -544,6 +553,25 @@ impl Sketch2d {
                     }
                     curve_points(&c.geom)
                 }
+                Geom::Nurbs { ctrl, weights, knots, degree } => {
+                    let (p, n) = (*degree, ctrl.len());
+                    let sound = (1..=9).contains(&p)
+                        && n > p
+                        && weights.len() == n
+                        && knots.len() == n + p + 1
+                        && weights.iter().all(|w| w.is_finite() && *w > 0.0)
+                        && knots.iter().all(|k| k.is_finite())
+                        && knots.windows(2).all(|w| w[0] <= w[1])
+                        && knots[0] == knots[p]
+                        && knots[n] == knots[n + p]
+                        && knots[p] < knots[n]
+                        // none so often that the curve comes apart
+                        && knots[p + 1..n].chunk_by(|a, b| a == b).all(|c| c.len() <= p && c[0] > knots[p] && c[0] < knots[n]);
+                    if !sound {
+                        return Err(SketchError::Invalid(format!("curve {} is not a sound NURBS curve", c.id)));
+                    }
+                    ctrl.clone()
+                }
                 g => curve_points(g),
             };
             for p in pts {
@@ -651,7 +679,7 @@ pub fn curve_points(g: &Geom) -> Vec<Id> {
         Geom::Arc { c, a, b } => vec![*c, *a, *b],
         Geom::Spline { pts, .. } => pts.clone(),
         Geom::Ellipse { c, a, .. } => vec![*c, *a],
-        Geom::CpSpline { ctrl, .. } => ctrl.clone(),
+        Geom::CpSpline { ctrl, .. } | Geom::Nurbs { ctrl, .. } => ctrl.clone(),
         Geom::Conic { a, b, apex, .. } => vec![*a, *b, *apex],
     }
 }

@@ -26,6 +26,7 @@ pub enum Tool {
     Fillet,
     Chamfer,
     Trim,
+    Extend,
     Break,
     Spline,
     ControlSpline,
@@ -34,7 +35,7 @@ pub enum Tool {
 }
 
 impl Tool {
-    pub const ALL: [(Tool, &'static str, &'static str); 19] = [
+    pub const ALL: [(Tool, &'static str, &'static str); 20] = [
         (Tool::Select, "Select", "S"),
         (Tool::Line, "Line", "L"),
         (Tool::Rectangle, "Rectangle", "R"),
@@ -53,6 +54,7 @@ impl Tool {
         (Tool::Fillet, "Fillet", "-"),
         (Tool::Chamfer, "Chamfer", "-"),
         (Tool::Trim, "Trim", "T"),
+        (Tool::Extend, "Extend", "-"),
         (Tool::Break, "Break", "-"),
     ];
 
@@ -271,7 +273,7 @@ impl SketchEdit {
         let p = self.to_plane(cam, size, px)?;
         let mut o = self.opts;
         o.grid_step = self.grid_step(cam, size);
-        if matches!(self.tool, Tool::Select | Tool::Trim | Tool::Break) {
+        if matches!(self.tool, Tool::Select | Tool::Trim | Tool::Extend | Tool::Break) {
             return Some(Snap { p, kind: SnapKind::Free, guides: vec![] });
         }
         if matches!(self.tool, Tool::Fillet | Tool::Chamfer) {
@@ -322,6 +324,13 @@ impl SketchEdit {
     }
 }
 
+fn seg_dist(p: [f64; 2], a: [f64; 2], b: [f64; 2]) -> f64 {
+    let d = [b[0] - a[0], b[1] - a[1]];
+    let l = d[0] * d[0] + d[1] * d[1];
+    let t = if l > 0.0 { (((p[0] - a[0]) * d[0] + (p[1] - a[1]) * d[1]) / l).clamp(0.0, 1.0) } else { 0.0 };
+    (a[0] + d[0] * t - p[0]).hypot(a[1] + d[1] * t - p[1])
+}
+
 /// A curve as a polyline in sketch coordinates.
 pub fn curve_poly(s: &Sketch2d, c: &SCurve) -> Vec<[f64; 2]> {
     // Every curve that is not made of lines and arcs goes through its NURBS form. If the NURBS
@@ -370,11 +379,54 @@ pub fn curve_poly(s: &Sketch2d, c: &SCurve) -> Vec<[f64; 2]> {
         Geom::Spline { .. }
         | Geom::Ellipse { .. }
         | Geom::CpSpline { .. }
+        | Geom::Nurbs { .. }
         | Geom::Conic { .. } => Vec::new(),
     }
 }
 
 impl SketchEdit {
+    /// The curve under the cursor, for the tools that cut and lengthen.
+    fn curve_under(&self, cam: &Camera, size: DVec2, px: DVec2) -> Option<Id> {
+        let near = self.sketch.curves.iter().map(|c| (self.curve_px_dist(cam, size, px, c), c.id)).filter(|c| c.0 < SNAP_PX);
+        near.min_by(|a, b| a.0.total_cmp(&b.0)).map(|c| c.1)
+    }
+
+    /// What a click with Trim takes away, or what one with Extend adds, as lines to draw.
+    fn cut_preview(&self, cam: &Camera, size: DVec2, px: DVec2) -> Option<(Vec<[f64; 2]>, Color32)> {
+        let id = self.curve_under(cam, size, px)?;
+        let at = self.to_plane(cam, size, px)?;
+        let mut after = self.sketch.clone();
+        let here = self.curve_poly(self.sketch.curve(id)?);
+        let off = |p: [f64; 2], line: &[[f64; 2]]| line.windows(2).map(|w| seg_dist(p, w[0], w[1])).fold(f64::INFINITY, f64::min);
+        let size_of = here.iter().map(|p| (p[0] - here[0][0]).hypot(p[1] - here[0][1])).fold(0.0, f64::max);
+        if self.tool == Tool::Trim {
+            after.trim(id, at).ok()?;
+            let kept: Vec<Vec<[f64; 2]>> = after.curves.iter().filter(|c| c.id == id || self.sketch.curve(c.id).is_none()).map(|c| curve_poly(&after, c)).collect();
+            // the stretch round the cursor that is on none of the pieces left
+            let fine: Vec<[f64; 2]> = here.windows(2).flat_map(|w| (0..40).map(|i| i as f64 / 40.0).map(|t| [w[0][0] + (w[1][0] - w[0][0]) * t, w[0][1] + (w[1][1] - w[0][1]) * t])).chain(here.last().copied()).collect();
+            let gone = |p: &[f64; 2]| kept.iter().all(|k| off(*p, k) > 2e-3 * size_of);
+            let n = fine.len();
+            let i = (0..n).min_by(|a, b| (fine[*a][0] - at[0]).hypot(fine[*a][1] - at[1]).total_cmp(&(fine[*b][0] - at[0]).hypot(fine[*b][1] - at[1])))?;
+            let round = self.sketch.curve(id)?.geom.is_closed();
+            let mut line = vec![fine[i]];
+            for k in 1..n {
+                let j = i + k;
+                let Some(p) = fine.get(if round { j % n } else { j }).filter(|p| gone(p)) else { break };
+                line.push(*p);
+            }
+            for k in 1..n {
+                let j = if round { Some((i + n - k) % n) } else { i.checked_sub(k) };
+                let Some(p) = j.map(|j| fine[j]).filter(|p| gone(p)) else { break };
+                line.insert(0, p);
+            }
+            return Some((line, Color32::from_rgb(255, 90, 80)));
+        }
+        after.extend(id, at).ok()?;
+        let long = curve_poly(&after, after.curve(id)?);
+        let fine: Vec<[f64; 2]> = long.windows(2).flat_map(|w| (0..40).map(|i| i as f64 / 40.0).map(|t| [w[0][0] + (w[1][0] - w[0][0]) * t, w[0][1] + (w[1][1] - w[0][1]) * t])).chain(long.last().copied()).collect();
+        Some((fine.into_iter().filter(|p| off(*p, &here) > 2e-3 * size_of).collect(), Color32::from_rgb(110, 220, 130)))
+    }
+
     fn pick(&self, cam: &Camera, size: DVec2, px: DVec2) -> Option<Id> {
         if let Some(p) = self.nearest_point(cam, size, px) {
             return Some(p);
@@ -405,7 +457,7 @@ impl SketchEdit {
         let Some(sn) = self.snap_at(cam, size, px) else {
             return false;
         };
-        let drawing = !matches!(self.tool, Tool::Select | Tool::Trim | Tool::Break | Tool::Fillet | Tool::Chamfer);
+        let drawing = !matches!(self.tool, Tool::Select | Tool::Trim | Tool::Extend | Tool::Break | Tool::Fillet | Tool::Chamfer);
         if self.clicks.is_empty() {
             self.pending.clear();
             self.op_before = None;
@@ -571,17 +623,14 @@ impl SketchEdit {
                 let fillet = self.tool == Tool::Fillet;
                 self.try_edit(ev, |s| if fillet { s.fillet_corner(corner, d, &text).map(|_| ()) } else { s.chamfer_corner(corner, d).map(|_| ()) })
             }
-            Tool::Trim | Tool::Break => {
-                let mut best: Option<(f64, Id)> = None;
-                for c in &self.sketch.curves {
-                    let d = self.curve_px_dist(cam, size, px, c);
-                    if d < SNAP_PX && best.is_none_or(|(bd, _)| d < bd) {
-                        best = Some((d, c.id));
-                    }
-                }
-                let Some((_, cid)) = best else { return false };
-                let trim = self.tool == Tool::Trim;
-                self.try_edit(ev, |s| if trim { s.trim(cid, p) } else { s.break_at_crossings(cid).map(|_| ()) })
+            Tool::Trim | Tool::Extend | Tool::Break => {
+                let Some(cid) = self.curve_under(cam, size, px) else { return false };
+                let tool = self.tool;
+                self.try_edit(ev, |s| match tool {
+                    Tool::Trim => s.trim(cid, p),
+                    Tool::Extend => s.extend(cid, p),
+                    _ => s.break_at_crossings(cid).map(|_| ()),
+                })
             }
             t if t.clicks() > 0 => {
                 self.clicks.push(sp);
@@ -852,7 +901,9 @@ impl SketchEdit {
                     v.push(("Concentric", Kind::Concentric(a, b)));
                     v.push(("Equal", Kind::Equal(a, b)));
                 }
-                if self.is_round(a) || self.is_round(b) {
+                // a spline or conic only where an end of it is joined to the other
+                let plain = |c: Id| self.is_line(c) || self.is_round(c);
+                if if plain(a) && plain(b) { self.is_round(a) || self.is_round(b) } else { construct_sketch::solve::joint(&self.sketch, a, b).is_some() } {
                     v.push(("Tangent", Kind::Tangent(a, b)));
                 }
             }
@@ -899,7 +950,7 @@ impl SketchEdit {
                     }
                 }
                 // No single dimension describes a spline, ellipse, control-point spline or conic.
-                Geom::Spline { .. } | Geom::Ellipse { .. } | Geom::CpSpline { .. } | Geom::Conic { .. } => {
+                Geom::Spline { .. } | Geom::Ellipse { .. } | Geom::CpSpline { .. } | Geom::Nurbs { .. } | Geom::Conic { .. } => {
                     return None
                 }
             },
@@ -1397,6 +1448,12 @@ impl SketchEdit {
                 painter.rect_stroke(r, 3.0, Stroke::new(1.0, col), egui::StrokeKind::Inside);
             }
             painter.galley(r.min + egui::vec2(if dim { 5.0 } else { 3.0 }, if dim { 2.0 } else { 1.0 }), galley, Color32::BLACK);
+        }
+        if let Some(h) = hover
+            && matches!(self.tool, Tool::Trim | Tool::Extend)
+            && let Some((line, col)) = self.cut_preview(cam, size, h)
+        {
+            painter.line(line.iter().filter_map(|p| self.to_screen(cam, size, origin, *p)).collect(), Stroke::new(4.0, col));
         }
         // tool preview
         if let Some(h) = hover

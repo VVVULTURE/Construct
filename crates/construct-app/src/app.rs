@@ -219,6 +219,8 @@ pub struct App {
     /// Events queued by scripted input for the coming frames.
     script_events: std::collections::VecDeque<Vec<egui::Event>>,
     script_last: egui::Pos2,
+    /// Modifier keys a script holds down.
+    script_held: egui::Modifiers,
     script_resume: Option<Instant>,
     script_solving: bool,
     /// Edges to draw of bodies with very many, by body, with the mesh they are for.
@@ -278,6 +280,8 @@ pub enum InputStep {
     Middle(Target, Target),
     /// A key by egui name, e.g. "Delete".
     Key(String),
+    /// Hold modifier keys from here on: "Shift", "Ctrl", "Ctrl+Shift", or "" to let go.
+    Hold(String),
     /// Typed text (into whatever has keyboard focus).
     Text(String),
     /// Ctrl+A (select all), then the text.
@@ -442,6 +446,7 @@ impl App {
             cmd_search: None,
             script_events: Default::default(),
             script_last: egui::Pos2::ZERO,
+            script_held: egui::Modifiers::NONE,
             script_resume: None,
             script_solving: false,
             folds: Default::default(),
@@ -10237,7 +10242,8 @@ impl App {
     /// The frames of events one scripted step makes (a drag moves in several frames).
     fn script_step(&mut self, step: InputStep) -> Vec<Vec<egui::Event>> {
         use egui::{Event, Key, Modifiers, PointerButton};
-        let btn = |pos, button, pressed| Event::PointerButton { pos, button, pressed, modifiers: Modifiers::NONE };
+        let held = self.script_held;
+        let btn = |pos, button, pressed| Event::PointerButton { pos, button, pressed, modifiers: held };
         let pt = |t: &Target| {
             let p = self.script_point(t);
             if p.is_none() {
@@ -10295,6 +10301,22 @@ impl App {
                 };
                 let ev = |pressed| Event::Key { key, physical_key: None, pressed, repeat: false, modifiers: mods };
                 vec![vec![ev(true)], vec![ev(false)], vec![]]
+            }
+            InputStep::Hold(k) => {
+                let mut m = Modifiers::NONE;
+                for part in k.split('+').filter(|p| !p.is_empty()) {
+                    m = m | match part {
+                        "Shift" => Modifiers::SHIFT,
+                        "Ctrl" => Modifiers::CTRL | Modifiers::COMMAND,
+                        "Alt" => Modifiers::ALT,
+                        _ => {
+                            eprintln!("scripted input: unknown modifier {part}");
+                            return vec![];
+                        }
+                    };
+                }
+                self.script_held = m;
+                vec![vec![Event::ModifiersChanged(m)], vec![]]
             }
             InputStep::Text(t) => vec![vec![Event::Text(t)], vec![]],
             InputStep::Replace(t) => {
@@ -10912,6 +10934,7 @@ fn sketch_icon(t: Tool) -> &'static str {
         Tool::Chamfer => "sk_chamfer",
         Tool::Trim => "sk_trim",
         Tool::Break => "sk_break",
+        Tool::Extend => "sk_extend",
     }
 }
 
