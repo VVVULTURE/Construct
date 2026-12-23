@@ -37,6 +37,12 @@ Every push to `main` publishes a GitHub Release, versioned `<crate version>.<bui
 * A constraint that cannot hold is refused and the drawing stays as it was. Before, it was added and the drawing was left bent out of shape.
 * Splines with few points are drawn smoothly in sketches.
 * DXF and SVG import keeps splines, ellipses, arcs and Bezier curves exact. Before, they became chains of short lines. Rounded SVG rectangles keep their corners.
+* Dragging the view cube holds the mouse: it is hidden, never runs into the edge of the screen and touches nothing else, and is back where it was when you let go.
+* On computers set to a light theme, half of the window was white and the menus could not be read. The window is dark everywhere now.
+* Sketch: Ellipse arc tool, and Tangent between two splines, ellipses or conics.
+* Windows, loops, painting and Select All also take profiles, points and lines of sketches and construction planes, where they catch no body.
+* Construct no longer redraws its window all the time while nothing happens.
+* Motion Study, under ASSEMBLE: move several joints, each on its own timing, play it and find where parts collide.
 * Repair, under MODIFY: mends damaged imported bodies (faces the wrong way round, gaps, missing flat faces) and makes closed surfaces solid. It says what it mended and what is left. A file that comes in damaged says so.
 * IGES files with open surfaces can be imported.
 * Isolate, in the right-click menu of bodies and components, shows them alone for a while. `V` hides or shows what is selected.

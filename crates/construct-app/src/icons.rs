@@ -371,6 +371,12 @@ pub fn paint(p: &Painter, r: Rect, key: &str) {
             s.cube(0.52, 0.10, 0.40, 0.32);
             s.arrow((0.40, 0.84), (0.80, 0.60), ORANGE);
         }
+        "motion" => {
+            s.line(&[(0.08, 0.10), (0.08, 0.90), (0.94, 0.90)], INK);
+            s.line(&[(0.08, 0.72), (0.36, 0.72), (0.62, 0.26), (0.92, 0.26)], BLUE);
+            s.circle(0.36, 0.72, 0.07, Some(ORANGE), ORANGE);
+            s.circle(0.62, 0.26, 0.07, Some(ORANGE), ORANGE);
+        }
         "asbuilt" => {
             s.cube(0.06, 0.40, 0.70, 0.30);
             s.circle(0.30, 0.56, 0.12, Some(BLUE), EDGE);
@@ -1033,6 +1039,11 @@ pub fn paint(p: &Painter, r: Rect, key: &str) {
         }
         "sk_ellipse" => {
             s.arc(0.50, 0.50, 0.40, 0.24, 0.0, 360.0, BLUE);
+            s.circle(0.50, 0.50, 0.05, Some(INK), INK);
+            s.thin(&[(0.50, 0.50), (0.90, 0.50)], INK);
+        }
+        "sk_ellipse_arc" => {
+            s.arc(0.50, 0.50, 0.40, 0.24, 0.0, 200.0, BLUE);
             s.circle(0.50, 0.50, 0.05, Some(INK), INK);
             s.thin(&[(0.50, 0.50), (0.90, 0.50)], INK);
         }

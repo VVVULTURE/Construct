@@ -2621,3 +2621,74 @@ fn meshes_are_placed_and_copied_like_solids() {
     let s = e.recompute(&doc);
     assert!(s.status[&f].errors.iter().any(|e| e.contains("turn Join off")), "{:?}", s.status[&f]);
 }
+
+/// Two joints on a timing of their own: one part turns out of the way while another slides
+/// through where it stood.
+#[test]
+fn motion_studies_move_several_joints() {
+    use construct_model::motion::{Key, MotionStudy, Track};
+    use construct_model::{JointKind, JointLimits, JointMotion, JointOrigin};
+    let (mut doc, mut h) = (Document::new("study"), History::new());
+    let add = |doc: &mut Document, h: &mut History, kind| h.apply(doc, &Command::AddFeature { name: None, kind, index: None }).unwrap().feature.unwrap();
+    let bar = |x: &str, y: &str, at: [&str; 3]| FeatureKind::Primitive { kind: PrimitiveKind::Box { x: x.into(), y: y.into(), z: "10".into() }, plane: PlaneRef::Origin(OriginPlane::XY), origin: at.map(String::from), op: BodyOp::NewBody, targets: vec![] };
+    // a gate along x from the origin, and a cube across its middle that comes down through where it was
+    let gate = BodyId(add(&mut doc, &mut h, bar("40", "4", ["0", "0", "0"])), 0);
+    let cube = BodyId(add(&mut doc, &mut h, bar("10", "10", ["20", "0", "0"])), 0);
+    let point = |x: &str| JointOrigin::Point([x.into(), "0".into(), "0".into()]);
+    let joint = |moving, kind, target| FeatureKind::Joint { moving, on_moving: point("0"), target, kind, angle: String::new(), offset: String::new(), slide: Default::default(), tilt: String::new(), flip: true, limits: JointLimits::default(), link: None, as_built: false, along: None };
+    let turn = add(&mut doc, &mut h, joint(gate, JointKind::Revolute, point("0")));
+    let rise = add(&mut doc, &mut h, joint(cube, JointKind::Slider, point("0")));
+    h.apply(&mut doc, &Command::SetParam { name: "open".into(), expr: "90 deg".into(), comment: String::new() }).unwrap();
+    let key = |step, value: &str| Key { step, value: value.into() };
+    let turns = |keys| Track { joint: turn, motion: JointMotion::Angle, keys };
+    let rises = |keys| Track { joint: rise, motion: JointMotion::Offset, keys };
+    // the gate opens from step 10 to 30; the cube comes down from 20 between 20 and 60
+    let study = MotionStudy { name: " Gate ".into(), steps: 60, seconds: 3.0, tracks: vec![turns(vec![key(10, "0 deg"), key(30, "open")]), rises(vec![key(20, "20 mm"), key(60, "0 mm")])] };
+    h.apply(&mut doc, &Command::SetMotions { motions: vec![study.clone()] }).unwrap();
+    h.apply(&mut doc, &Command::RenameParam { from: "open".into(), to: "wide".into() }).unwrap();
+    assert!(h.apply(&mut doc, &Command::RemoveParam { name: "wide".into() }).is_err());
+    let saved = construct_io::from_bytes(&construct_io::to_bytes(&doc).unwrap()).unwrap();
+    let m = saved.motions[0].clone();
+    assert!(m.name == "Gate" && m.tracks[0].keys[1].value == "wide");
+    // where they are, worked out by hand: held before the first point and after the last
+    let ev = saved.params.evaluate(saved.units);
+    for (step, a, d) in [(0.0, 0.0, 20.0), (10.0, 0.0, 20.0), (15.0, 22.5, 20.0), (20.0, 45.0, 20.0), (30.0, 90.0, 15.0), (45.5, 90.0, 7.25), (60.0, 90.0, 0.0)] {
+        let (x, y) = (m.tracks[0].at(step, &ev).unwrap().to_degrees(), m.tracks[1].at(step, &ev).unwrap());
+        assert!((x - a).abs() < 1e-9 && (y - d).abs() < 1e-9, "{step}: {x} {y}");
+    }
+    let mut e = engine();
+    let mut posed = saved.clone();
+    m.pose(&mut posed, 45.5).unwrap();
+    let sc = e.recompute(&posed);
+    let mid = |b| { let construct_model::engine::SceneBodyKind::Solid { mass: Some(m), .. } = &sc.body(b).unwrap().kind else { panic!() }; m.centroid };
+    // the gate's middle (20, 2) turned a quarter, the cube's 7.25 up
+    assert!(mid(gate).distance(glam::DVec3::new(-2.0, 20.0, 5.0)) < 1e-9 && mid(cube).distance(glam::DVec3::new(25.0, 5.0, 12.25)) < 1e-9, "{} {}", mid(gate), mid(cube));
+    // every 15th step and the last; told to stop, it does
+    let run = |e: &mut construct_model::engine::Engine, m: &MotionStudy, every| construct_io::play_study(e, &saved, m, every, 0.0, &mut |_| true).unwrap();
+    let st = run(&mut e, &m, 25);
+    assert_eq!(st.iter().map(|s| s.value.as_str()).collect::<Vec<_>>(), ["step 0", "step 25", "step 50", "step 60"]);
+    // the cube is above 10 until step 40; open, the gate shares x -4..0 with nothing of it
+    assert!(st.iter().all(|s| s.clashes.iter().all(|c| c.volume < 1e-6)), "{st:?}");
+    assert_eq!(construct_io::play_study(&mut e, &saved, &m, 1, 0.0, &mut |n| n < 3).unwrap().len(), 3);
+    // with the gate left shut they run into each other: 10 x 4 x how far the cube is in
+    let shut = MotionStudy { tracks: vec![m.tracks[1].clone()], ..m.clone() };
+    let st = run(&mut e, &shut, 10);
+    let v: Vec<f64> = st.iter().map(|s| s.clashes.iter().map(|c| c.volume).sum()).collect();
+    for (got, want) in v.iter().zip([0.0, 0.0, 0.0, 0.0, 0.0, 200.0, 400.0]) {
+        assert!((got - want).abs() < 1e-6, "{v:?}");
+    }
+    // refused, with a reason
+    let bad = |t: Vec<Track>, of: &str| {
+        let err = MotionStudy { tracks: t, ..m.clone() }.check(&saved).unwrap_err();
+        assert!(err.contains(of), "{err}");
+    };
+    bad(vec![rises(vec![key(5, "1 mm"), key(5, "2 mm")])], "one after another");
+    bad(vec![rises(vec![key(61, "1 mm")])], "up to step 60");
+    bad(vec![rises(vec![])], "needs a point");
+    bad(vec![rises(vec![key(0, "1 +")])], "step 0");
+    bad(vec![Track { motion: JointMotion::Angle, ..rises(vec![key(0, "1")]) }], "does not turn");
+    bad(vec![rises(vec![key(0, "1")]), rises(vec![key(0, "2")])], "twice");
+    // a joint deleted takes its part along
+    h.apply(&mut doc, &Command::DeleteFeatures { ids: vec![turn], cascade: false }).unwrap();
+    assert_eq!(doc.motions[0].tracks.len(), 1);
+}

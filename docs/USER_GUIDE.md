@@ -64,6 +64,10 @@ Outside a sketch:
   Edit → Preferences can make the middle button pan instead; the Help menu says which is set.
 - **Left-drag on empty space** selects: drag towards the right for a window selection (only what is
   fully inside), towards the left for a crossing selection (anything touched).
+  Where nothing of a body is caught, it takes what is drawn there: profiles, points or lines of
+  sketches, or construction planes.
+- **Drag the view cube** to orbit too. The mouse is held while you do, so it never reaches the edge of
+  the screen, and is back where it was when you let go.
 - The **SELECT** menu says what a click or a drag takes: one kind only (Body, Face, Edge or
   Component), or whatever its filters allow, corners and the closed profiles and points of sketches
   among them (sketch curves can be switched on there). What is selected first is what the next tool
@@ -128,6 +132,12 @@ faces and makes a closed skin a solid. It lists what it mended and what is left.
 **Reference geometry:** Offset Plane, Plane at Angle, Plane 3 Points, Midplane, Tangent Plane, Plane
 Along Path, Axis, Axis Through Cylinder, Axis Normal to Face, and points: on a corner, at the middle of
 an edge or ball, or where lines and planes meet. Joints and Align take all of these.
+
+**Motion Study** (under ASSEMBLE) moves several joints, each on its own timing. New starts one, Add joint
+puts a joint in it. Click a joint's strip to add a point, drag a point along to change when it happens, and
+type its angle or offset under Points. Play shows it in the view; the design itself does not move. Check for
+collisions looks at every few steps and lists where parts overlap or come closer than the smallest gap:
+click a line to see it.
 
 **Assembly and measurement:** New Component, Place Again, Joint, As-Built Joint, Constrain, Measure,
 Zebra Analysis (reflection stripes that kink where faces are not tangent).

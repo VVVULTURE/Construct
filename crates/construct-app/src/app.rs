@@ -20,10 +20,14 @@ use std::time::Instant;
 
 #[path = "sim.rs"]
 mod sim;
+#[path = "motion.rs"]
+mod motion;
 #[path = "partslist.rs"]
 mod partslist;
 #[path = "select.rs"]
 mod select;
+#[path = "hold.rs"]
+mod hold;
 #[path = "boundary.rs"]
 mod boundary;
 #[path = "sheetrule.rs"]
@@ -188,6 +192,7 @@ pub struct App {
     profile_name: String,
     rule_ui: sheetrule::RuleUi,
     parts: partslist::PartsUi,
+    motion: motion::MotionUi,
     convert: Option<sheetrule::ConvertUi>,
     mill_settings: construct_slice::cam::MillSettings,
     cam_preview: Option<construct_slice::cam::Toolpath>,
@@ -198,6 +203,8 @@ pub struct App {
     /// While sketching: clicks project body faces and edges into the sketch.
     project_mode: bool,
     sim: sim::SimUi,
+    /// The mouse, while it is held by the view cube.
+    cube_hold: Option<hold::Hold>,
     study_draft: Option<StressStudy>,
     stress_rx: Option<std::sync::mpsc::Receiver<Result<construct_fea::Results, String>>>,
     buckle_rx: Option<std::sync::mpsc::Receiver<Result<Vec<f64>, String>>>,
@@ -257,6 +264,10 @@ pub struct App {
     /// The version history window, when open.
     pub(crate) versions: Option<crate::versions::Versions>,
     last_autosave: Instant,
+    /// The title the window was given.
+    titled: String,
+    /// When something was last done.
+    busy_at: Instant,
     export_chord: f64,
     allow_close: bool,
     viewport_size: DVec2,
@@ -426,6 +437,7 @@ impl App {
             profile_name: String::new(),
             rule_ui: Default::default(),
             parts: Default::default(),
+            motion: Default::default(),
             convert: None,
             mill_settings: construct_slice::cam::MillSettings::default(),
             cam_preview: None,
@@ -434,6 +446,7 @@ impl App {
             cut_kerf: 0.2,
             project_mode: false,
             sim: Default::default(),
+            cube_hold: None,
             study_draft: None,
             stress_rx: None,
             buckle_rx: None,
@@ -481,6 +494,8 @@ impl App {
             confirm: None,
             versions: None,
             last_autosave: Instant::now(),
+            titled: String::new(),
+            busy_at: Instant::now(),
             export_chord: 0.01,
             allow_close: false,
             viewport_size: DVec2::new(800.0, 600.0),
@@ -564,20 +579,31 @@ impl App {
         while let Some(FeatureKind::Joint { link: Some(l), .. }) = self.doc.feature(id).map(|f| &f.kind) {
             id = l.joint;
         }
-        let (Some(s), Some(FeatureKind::Joint { moving, kind, limits, .. })) = (&self.scene, self.doc.feature(id).map(|f| &f.kind)) else { return };
+        let Some(FeatureKind::Joint { kind, .. }) = self.doc.feature(id).map(|f| &f.kind) else { return };
         let turns = match kind {
             JointKind::Rigid => return self.info("A rigid joint does not move."),
             JointKind::Slider => false,
             _ => true,
         };
+        let Some((from, to, round)) = self.joint_range(id, turns) else { return };
+        self.play = Some(JointPlay { joint: id, turns, from, to, round, since: Instant::now(), at: from });
+        self.want += 1;
+    }
+
+    /// From where to where a joint can turn or slide, and whether round and round.
+    fn joint_range(&self, id: FeatureId, turns: bool) -> Option<(f64, f64, bool)> {
+        let (Some(s), Some(FeatureKind::Joint { moving, limits, .. })) = (&self.scene, self.doc.feature(id).map(|f| &f.kind)) else { return None };
         let dim = if turns { construct_params::Dim::ANGLE } else { construct_params::Dim::LENGTH };
         let at = |t: &str| if t.trim().is_empty() { None } else { s.params.eval_field(t, dim).ok() };
         let pair = if turns { &limits.angle } else { &limits.offset };
         // a slide with no end goes as far as the part is long
         let size = s.body(*moving).and_then(|b| if let SceneBodyKind::Solid { mass: Some(m), .. } = &b.kind { Some((m.bbox_max - m.bbox_min).max_element()) } else { None }).unwrap_or(50.0);
-        let (from, to, round) = play_range([at(&pair[0]), at(&pair[1])], at(&limits.rest[if turns { 0 } else { 1 }]), if turns { std::f64::consts::TAU } else { size }, turns);
-        self.play = Some(JointPlay { joint: id, turns, from, to, round, since: Instant::now(), at: from });
-        self.want += 1;
+        Some(play_range([at(&pair[0]), at(&pair[1])], at(&limits.rest[if turns { 0 } else { 1 }]), if turns { std::f64::consts::TAU } else { size }, turns))
+    }
+
+    /// Whether a joint or a motion study is moving on screen.
+    fn playing(&self) -> bool {
+        self.play.is_some() || self.motion.runs()
     }
 
     fn stop_joint(&mut self) {
@@ -642,6 +668,7 @@ impl App {
                 *offset = format!("{:.9} mm", p.at);
             }
         }
+        self.pose_motion(&mut d);
         // the history marker while it is dragged or played
         if let Some(at) = self.tl.preview {
             d.rollback = (at < d.features.len()).then_some(at);
@@ -680,6 +707,9 @@ impl App {
                 Done::Message(Ok(m)) => self.info(m),
                 Done::Message(Err(m)) => self.error(m),
             }
+        }
+        if self.sent == self.want && self.scene_rev == self.want {
+            self.motion_on();
         }
         // the next place of a playing joint, once the last one is on screen
         if self.sent == self.want && self.scene_rev == self.want
@@ -4261,16 +4291,53 @@ impl App {
             self.cam.set_view(View::Iso);
             self.fit();
         }
+        // replayed input and fingers have no pointer to hold
+        let holds = self.shot.is_none() && !ui.input(|i| i.any_touches());
+        if holds && self.cube_hold.is_none() && resp.is_pointer_button_down_on() && let Some(p) = ui.input(|i| i.pointer.press_origin().filter(|_| i.pointer.primary_pressed())) {
+            let (h, tell) = hold::Hold::take(p);
+            self.cube_hold = Some(h);
+            tell.into_iter().for_each(|t| ui.ctx().send_viewport_cmd(t));
+        }
+        let mut by = resp.drag_delta();
+        if let Some(h) = &mut self.cube_hold {
+            let ppp = ui.ctx().pixels_per_point();
+            let (at, raw, room, now) = ui.input(|i| (i.pointer.latest_pos(), i.pointer.motion().unwrap_or_default() / ppp, i.viewport_rect(), i.time));
+            let m = h.step(at, raw, room, now);
+            by = m.by;
+            m.tell.into_iter().for_each(|t| ui.ctx().send_viewport_cmd(t));
+        }
         if resp.dragged() {
-            let d = resp.drag_delta();
-            self.cam.orbit(d.x as f64, d.y as f64);
+            self.cam.orbit(by.x as f64, by.y as f64);
         } else if resp.clicked()
             && let Some(v) = hovered_face
         {
             self.cam.set_view(v);
         }
-        if resp.hovered() {
+        if resp.dragged() && self.cube_hold.is_some() {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::None);
+        } else if resp.hovered() {
             ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+        }
+    }
+
+    /// Frames follow each other while something is done and for a moment after; then two a second
+    /// do, for recovery copies, files changed by others and results still being worked out.
+    fn stay_awake(&mut self, ctx: &egui::Context) {
+        if ctx.input(|i| !i.events.is_empty() || i.pointer.any_down()) || self.want != self.scene_rev {
+            self.busy_at = Instant::now();
+        }
+        if self.busy_at.elapsed().as_secs_f32() < 1.0 {
+            ctx.request_repaint();
+        } else {
+            ctx.request_repaint_after(std::time::Duration::from_millis(500));
+        }
+    }
+
+    /// Gives the mouse back once the button is up, or the user has gone to another window.
+    fn free_the_mouse(&mut self, ctx: &egui::Context) {
+        let (down, here) = ctx.input(|i| (i.pointer.any_down(), i.focused));
+        if (!down || !here) && let Some(h) = self.cube_hold.take() {
+            h.release(here).into_iter().for_each(|t| ctx.send_viewport_cmd(t));
         }
     }
 
@@ -8572,6 +8639,7 @@ impl App {
             "params" => self.show_params,
             "sheet_rule" => self.rule_ui.open,
             "parts" => self.parts.open,
+            "motion" => self.motion.open,
             "zebra" => self.ui_cfg.zebra,
             "combana" => self.ana.comb,
             "isoana" => self.ana.iso,
@@ -8652,6 +8720,7 @@ impl App {
             "params" => self.show_params = !self.show_params,
             "sheet_rule" => self.rule_ui.open = !self.rule_ui.open,
             "parts" => self.parts.open = !self.parts.open,
+            "motion" => self.motion.open = !self.motion.open,
             "versions" => self.open_versions(),
             "prefs" => self.prefs = true,
             "zebra" | "draftana" | "curvana" | "envana" | "combana" | "isoana" | "toolana" | "reachana" => self.toggle_analysis(k),
@@ -9889,7 +9958,7 @@ impl App {
                     );
                 }
             }
-            if self.want != self.scene_rev && self.play.is_none() {
+            if self.want != self.scene_rev && !self.playing() {
                 ui.spinner();
             }
             ui.separator();
@@ -10461,7 +10530,13 @@ impl eframe::App for App {
         self.drive_render(&ctx);
         self.drive_shot(&ctx);
         self.autosave();
-        ctx.send_viewport_cmd(egui::ViewportCommand::Title(self.title()));
+        self.stay_awake(&ctx);
+        // every command to the window asks for another frame, so only when it changes
+        let title = self.title();
+        if self.titled != title {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Title(title.clone()));
+            self.titled = title;
+        }
         if ctx.input(|i| i.viewport().close_requested()) && self.dirty() && !self.allow_close {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             self.confirm = Some(Confirm::Discard(Box::new(|a: &mut App| {
@@ -10497,6 +10572,7 @@ impl eframe::App for App {
                 ui.add_space(2.0);
             });
         egui::Panel::bottom("status").show(ui, |ui| self.status_bar(ui));
+        self.free_the_mouse(&ctx);
         self.home_ui.pump(&ctx);
         if self.home {
             egui::CentralPanel::default().frame(egui::Frame::new().fill(Color32::from_rgb(28, 30, 35)).inner_margin(egui::Margin::same(18))).show(ui, |ui| self.home_page(ui));
@@ -10549,6 +10625,7 @@ impl eframe::App for App {
         self.component_window(&ctx);
         self.boundary_window(&ctx);
         self.parts_window(&ctx);
+        self.motion_window(&ctx);
         self.materials_window(&ctx);
         if self.customize {
             self.customize_window(&ctx);
@@ -10817,6 +10894,7 @@ impl App {
                     println!("looks: {:?}", self.doc.body_appearance.keys().map(|k| (k.to_string(), looks(k))).collect::<Vec<_>>());
                     println!("timeline: {names:?} marker {:?} undo steps {}", self.doc.rollback, self.hist.undo_len());
                     println!("play: {:?}", self.play.as_ref().map(|p| (p.joint, p.from, p.to, p.round)));
+                    self.motion_report();
                     println!("plate: {:?}", self.plate.as_ref().map(|p| p.parts.iter().map(|x| &x.0).collect::<Vec<_>>()));
                     println!("rule: {:?} mine {:?}", self.doc.sheet_rule, self.ui_cfg.sheet_rules);
                     println!("print: {:?} nozzle {} profiles {:?}", self.ui_cfg.print_profile, self.print_settings.nozzle_temp, self.ui_cfg.print_profiles.iter().map(|p| (&p.name, p.settings.nozzle_temp)).collect::<Vec<_>>());
@@ -10867,7 +10945,7 @@ impl App {
             return;
         }
         // a playing joint is never done; what is on screen will do
-        if self.scene.is_none() || (self.want != self.scene_rev && self.play.is_none()) {
+        if self.scene.is_none() || (self.want != self.scene_rev && self.play.is_none() && !self.motion.runs()) {
             return;
         }
         if shot.frames == 30 {
@@ -10988,6 +11066,8 @@ impl App {
 
 /// The app's look: a calm dark theme with a blue accent, rounded controls and soft shadows.
 fn apply_style(ctx: &egui::Context) {
+    // drawn for a dark window; following a light system theme leaves half of it white
+    ctx.set_theme(egui::Theme::Dark);
     let mut style = (*ctx.global_style()).clone();
     let mut v = egui::Visuals::dark();
     let rgb = Color32::from_rgb;
@@ -11368,6 +11448,7 @@ fn sketch_icon(t: Tool) -> &'static str {
         Tool::ControlSpline => "sk_cpspline",
         Tool::Conic => "sk_conic",
         Tool::Ellipse => "sk_ellipse",
+        Tool::EllipseArc => "sk_ellipse_arc",
         Tool::Point => "sk_point",
         Tool::Fillet => "sk_fillet",
         Tool::Chamfer => "sk_chamfer",
@@ -11869,6 +11950,24 @@ fn model_snaps(s: &Scene, frame: &construct_geom::Frame3) -> construct_sketch::s
         }
     }
     construct_sketch::snap::ModelSnaps { edges }
+}
+
+#[cfg(test)]
+mod theme_tests {
+    use super::*;
+
+    #[test]
+    fn a_light_system_theme_changes_nothing() {
+        let ctx = egui::Context::default();
+        apply_style(&ctx);
+        for system in [egui::Theme::Light, egui::Theme::Dark] {
+            let raw = egui::RawInput { system_theme: Some(system), ..Default::default() };
+            let mut seen = None;
+            let mut out = ctx.run_ui(raw, |ui| seen = Some((ui.visuals().dark_mode, ui.visuals().panel_fill, ui.ctx().global_style().visuals.dark_mode)));
+            out.textures_delta.clear();
+            assert_eq!(seen, Some((true, ctx.global_style().visuals.panel_fill, true)), "{system:?}");
+        }
+    }
 }
 
 #[cfg(test)]

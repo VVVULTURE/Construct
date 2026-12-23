@@ -12,6 +12,97 @@ pub enum Part {
     Curve(u32),
 }
 
+/// What of sketches and which construction planes lie in a region of the screen (all that are
+/// shown, without one): of the kinds taken, the first that has anything there, profiles before
+/// points, curves, whole sketches and planes. Unless `through`, only what can be seen.
+#[allow(clippy::too_many_arguments)]
+pub fn region_parts(sc: &Scene, cam: &Camera, size: DVec2, region: Option<&pick::Region>, through: bool, t: &select::Takes, hidden: &dyn Fn(FeatureId) -> bool, planes: &[(FeatureId, [DVec3; 4])]) -> Vec<Sel> {
+    let px = |p: DVec3| cam.project(p, size);
+    // some of it both inside and in sight
+    let seen = |at: &[DVec3]| {
+        let Some(r) = region.filter(|_| !through) else { return true };
+        at.iter().any(|p| px(*p).is_some_and(|q| r.holds(q)) && pick::in_sight(sc, cam, size, *p))
+    };
+    // places along a line, close enough together to find what of it is inside and seen
+    let along = |pts: &[DVec3]| -> Vec<DVec3> {
+        let long: f64 = pts.windows(2).map(|w| w[0].distance(w[1])).sum();
+        let one = |w: &[DVec3]| {
+            let n = (64.0 * w[0].distance(w[1]) / long.max(1e-300)).ceil().max(1.0) as usize;
+            let (a, b) = (w[0], w[1]);
+            (0..n).map(move |k| a.lerp(b, (k as f64 + 0.5) / n as f64)).collect::<Vec<_>>()
+        };
+        pts.windows(2).flat_map(one).collect()
+    };
+    let lined = |pts: &[DVec3]| region.is_none_or(|r| r.catches(pts.windows(2).map(|w| [px(w[0]), px(w[1])])));
+    let filled = |tri: &[[DVec3; 3]]| region.is_none_or(|r| r.catches(tri.iter().map(|t| t.map(px))));
+    // places across triangles
+    let across = |tri: &[[DVec3; 3]]| -> Vec<DVec3> {
+        let n = 12;
+        let one = |t: &[DVec3; 3]| {
+            let t = *t;
+            (0..n).flat_map(move |i| (0..n - i).map(move |k| {
+                let (u, v) = ((i as f64 + 0.33) / n as f64, (k as f64 + 0.33) / n as f64);
+                t[0] + (t[1] - t[0]) * u + (t[2] - t[0]) * v
+            })).collect::<Vec<_>>()
+        };
+        tri.iter().flat_map(one).collect()
+    };
+    let shown = || sc.sketches.iter().filter(|(f, _)| !hidden(**f));
+    let mut out = Vec::new();
+    if t.profiles {
+        for (f, s) in shown() {
+            for r in &s.regions {
+                let tri: Vec<[DVec3; 3]> = sketcher::region_triangles(std::slice::from_ref(r)).into_iter().map(|t| t.map(|p| s.frame.to_world(DVec2::new(p[0], p[1])))).collect();
+                if filled(&tri) && seen(&across(&tri)) {
+                    out.push(Sel::Sketched { sketch: *f, part: Part::Profile(r.key.clone()) });
+                }
+            }
+        }
+    }
+    if out.is_empty() && t.points {
+        for (f, s) in shown() {
+            for p in &s.sketch.points {
+                let w = s.frame.to_world(DVec2::new(p.x, p.y));
+                if region.is_none_or(|r| px(w).is_some_and(|q| r.holds(q))) && seen(&[w]) {
+                    out.push(Sel::Sketched { sketch: *f, part: Part::Point(p.id) });
+                }
+            }
+        }
+    }
+    let line = |s: &construct_model::engine::SolvedSketch, c: &construct_sketch::SCurve| -> Vec<DVec3> { sketcher::curve_poly(&s.sketch, c).iter().map(|p| s.frame.to_world(DVec2::new(p[0], p[1]))).collect() };
+    if out.is_empty() && t.curves {
+        for (f, s) in shown() {
+            for c in &s.sketch.curves {
+                let l = line(s, c);
+                if lined(&l) && seen(&along(&l)) {
+                    out.push(Sel::Sketched { sketch: *f, part: Part::Curve(c.id) });
+                }
+            }
+        }
+    }
+    if out.is_empty() && t.sketches {
+        for (f, s) in shown() {
+            let lines: Vec<Vec<DVec3>> = s.sketch.curves.iter().map(|c| line(s, c)).collect();
+            let caught = match region {
+                Some(r) if r.crossing => lines.iter().any(|l| lined(l)),
+                _ => lines.iter().all(|l| lined(l)),
+            };
+            if caught && !lines.is_empty() && lines.iter().any(|l| seen(&along(l))) {
+                out.push(Sel::Feature(*f));
+            }
+        }
+    }
+    if out.is_empty() && t.planes {
+        for (f, [a, b, c, d]) in planes {
+            let tri = [[*a, *b, *c], [*a, *c, *d]];
+            if filled(&tri) && seen(&across(&tri)) && !out.contains(&Sel::Feature(*f)) {
+                out.push(Sel::Feature(*f));
+            }
+        }
+    }
+    out
+}
+
 impl App {
     /// The point or curve of a shown sketch under a place in the view, where the filters allow it.
     pub(super) fn free_part(&self, lp: DVec2, size: DVec2, hit: &Option<Hit>) -> Option<Sel> {
@@ -211,5 +302,62 @@ impl App {
             Part::Curve(_) => drop(ui.strong("Sketch curve")),
         }
         ui.label(format!("of {}", self.doc.feature(sketch).map_or("?", |f| f.name.as_str())));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use construct_model::command::Command;
+
+    #[test]
+    fn windows_take_parts_of_sketches() {
+        // two squares of 10 with 10 between them, and a line further right, seen from above
+        let mut sk = construct_sketch::Sketch2d::default();
+        sk.add_rectangle([0.0, 0.0], [10.0, 10.0]);
+        sk.add_rectangle([20.0, 0.0], [30.0, 10.0]);
+        let (line, a, b) = sk.add_line_xy([40.0, 0.0], [50.0, 10.0]);
+        let mut d = Document::new("parts");
+        let add = |d: &mut Document, kind| {
+            Command::AddFeature { name: None, index: None, kind }.apply(d).unwrap();
+            d.features.last().unwrap().id
+        };
+        let id = add(&mut d, FeatureKind::Sketch { plane: PlaneRef::Origin(OriginPlane::XY), sketch: sk, projected: vec![] });
+        // a lid over the first square
+        let kind = PrimitiveKind::Box { x: "20".into(), y: "20".into(), z: "2".into() };
+        add(&mut d, FeatureKind::Primitive { kind, plane: PlaneRef::Origin(OriginPlane::XY), origin: ["-5", "-5", "20"].map(String::from), op: BodyOp::NewBody, targets: vec![] });
+        let sc = construct_model::engine::Engine::new(Box::new(|| Box::new(construct_kernel_ogeom::OgeomSession::new()))).recompute(&d);
+        assert_eq!(sc.bodies.len(), 1);
+        let size = DVec2::new(800.0, 800.0);
+        let mut cam = Camera { target: DVec3::new(25.0, 5.0, 0.0), distance: 200.0, ortho: true, ..Default::default() };
+        cam.set_view(crate::camera::View::Top);
+        let px = |x: f64, y: f64| cam.project(DVec3::new(x, y, 0.0), size).unwrap();
+        let all = select::Takes { bodies: false, faces: false, edges: false, vertices: false, sketches: true, planes: true, profiles: true, points: true, curves: true, components: false };
+        let get = |a: [f64; 2], b: [f64; 2], through, t: &select::Takes| region_parts(&sc, &cam, size, Some(&pick::Region::window(px(a[0], a[1]), px(b[0], b[1]))), through, t, &|_| false, &[]);
+        let profiles = |v: &[Sel]| v.iter().filter(|s| matches!(s, Sel::Sketched { part: Part::Profile(_), .. })).count();
+        // dragged right round both, then with the hidden one left out
+        assert_eq!(profiles(&get([-1.0, 11.0], [31.0, -1.0], true, &all)), 2);
+        assert_eq!(profiles(&get([-1.0, 11.0], [31.0, -1.0], false, &all)), 1);
+        // half of one: not in a window, whose points are taken then; dragged left it is
+        let half = get([18.0, 11.0], [25.0, -1.0], true, &all);
+        assert!(half.len() == 2 && half.iter().all(|s| matches!(s, Sel::Sketched { part: Part::Point(_), .. })), "{half:?}");
+        assert_eq!(profiles(&get([25.0, 11.0], [18.0, -1.0], true, &all)), 1);
+        // a small one wholly inside a square, dragged left
+        assert_eq!(profiles(&get([26.0, 6.0], [24.0, 4.0], true, &all)), 1);
+        // the line and its ends
+        let only = |points, curves| select::Takes { profiles: false, points, curves, ..all };
+        assert_eq!(get([38.0, 11.0], [51.0, -1.0], true, &only(true, true)), [a, b].map(|p| Sel::Sketched { sketch: id, part: Part::Point(p) }));
+        assert_eq!(get([38.0, 11.0], [51.0, -1.0], true, &only(false, true)), [Sel::Sketched { sketch: id, part: Part::Curve(line) }]);
+        assert_eq!(get([46.0, 6.0], [44.0, 4.0], false, &only(true, true)), [Sel::Sketched { sketch: id, part: Part::Curve(line) }]);
+        // the whole sketch only when all of it is inside, or any of it dragged left
+        assert_eq!(get([-1.0, 11.0], [51.0, -1.0], true, &only(false, false)), [Sel::Feature(id)]);
+        assert!(get([-1.0, 11.0], [31.0, -1.0], true, &only(false, false)).is_empty());
+        assert_eq!(get([31.0, 11.0], [29.0, -1.0], true, &only(false, false)), [Sel::Feature(id)]);
+        // a plane standing for itself, and everything without a region
+        let plane = [(FeatureId(77), [[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0]].map(|p| DVec3::new(p[0], p[1], 0.0)))];
+        let none = select::Takes { sketches: false, ..only(false, false) };
+        assert_eq!(region_parts(&sc, &cam, size, Some(&pick::Region::window(px(-1.0, 11.0), px(11.0, -1.0))), true, &none, &|_| false, &plane), [Sel::Feature(FeatureId(77))]);
+        assert_eq!(profiles(&region_parts(&sc, &cam, size, None, false, &all, &|_| false, &plane)), 2);
+        assert!(region_parts(&sc, &cam, size, None, false, &all, &|_| true, &[]).is_empty());
     }
 }

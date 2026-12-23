@@ -472,7 +472,19 @@ fn tangent(s: &Sketch2d, rows: &mut Vec<(Id, Row)>, cid: Id, c1: Id, c2: Id) -> 
         let (bent, other) = match (plain(g1), plain(g2)) {
             (false, true) => (c1, c2),
             (true, false) => (c2, c1),
-            _ => return None,
+            _ => {
+                let (g1, g2) = (g1.clone(), g2.clone());
+                let minor = |g: &Geom, c: Id| matches!(g, Geom::Ellipse { .. }).then_some(Radius::Var(c));
+                let (m1, m2) = (minor(&g1, c1), minor(&g2, c2));
+                row!(rows, cid, |l, x| {
+                    let of = |g: &Geom, m: &Option<Radius>| g.nurbs_with(&|i| Some(l.p(x, i)), m.as_ref().map(|m| m.get(l, x)));
+                    match (of(&g1, &m1), of(&g2, &m2)) {
+                        (Some(a), Some(b)) => crate::meet::alongside(&a, &b).0,
+                        _ => 0.0,
+                    }
+                });
+                return Some(());
+            }
         };
         let (g, minor) = (s.curve(bent)?.geom.clone(), Radius::Var(bent));
         let (line, round) = (line_pts(s, other), round_of(s, other));

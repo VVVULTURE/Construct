@@ -244,12 +244,14 @@ fn tangent_to_a_spline_and_a_conic() {
         assert!(turn(&s, u, v) < 1e-8 && u[0] * v[0] + u[1] * v[1] > 0.0, "{u:?} {v:?}");
         assert!(far(p, [40.0, 0.0]) < 25.0, "{p:?}");
     }
-    // two splines that are not joined: refused with the reason
+    // two splines that are not joined are brought together
     let mut s = Sketch2d::default();
     let (w, _) = s.add_spline(&WAVE, false);
     let (l, _) = s.add_spline(&WAVE.map(|p| [p[0], p[1] + 30.0]), false);
     s.constrain(Kind::Tangent(w, l));
-    assert!(format!("{:?}", solve(&mut s, &lengths).dimension_errors).contains("joined"));
+    assert!(solve(&mut s, &lengths).ok());
+    let gap = construct_sketch::meet::alongside(&s.nurbs(w).unwrap(), &s.nurbs(l).unwrap());
+    assert!(gap.1 && gap.0.abs() < 1e-9, "{gap:?}");
 }
 
 #[test]
@@ -626,4 +628,51 @@ fn splines_ellipses_and_conics_are_extended() {
         let (e, ..) = s.add_ellipse([200.0, 0.0], [208.0, 0.0], 3.0);
         assert!(s.extend(e, [208.0, 0.0]).unwrap_err().contains("closed"));
     }
+}
+
+/// Two free curves touch between their ends: an ellipse held still and a spline or an ellipse
+/// brought to it.
+#[test]
+fn free_curves_touch_each_other() {
+    use construct_sketch::meet::alongside;
+    for spline in [true, false] {
+        let mut s = Sketch2d::default();
+        let (e, c, a) = s.add_ellipse([0.0, 0.0], [30.0, 0.0], 12.0);
+        for p in [c, a] {
+            s.points.iter_mut().find(|q| q.id == p).unwrap().fixed = true;
+        }
+        let other = if spline { s.add_spline(&[[-30.0, 30.0], [-10.0, 18.0], [12.0, 19.0], [30.0, 32.0]], false).0 } else { s.add_ellipse([10.0, 40.0], [30.0, 45.0], 9.0).0 };
+        let before = alongside(&s.nurbs(other).unwrap(), &s.nurbs(e).unwrap()).0;
+        assert!(before.abs() > 1.0, "{before}");
+        s.constrain(Kind::Tangent(e, other));
+        let r = solve(&mut s, &|_, _| Err("no dimensions".into()));
+        assert!(r.ok(), "{r:?}");
+        let (n, m) = (s.nurbs(e).unwrap(), s.nurbs(other).unwrap());
+        // no place of it inside the ellipse, and one on it
+        let Some(construct_sketch::Geom::Ellipse { rb, .. }) = s.curve(e).map(|c| c.geom.clone()) else { panic!() };
+        let level = |p: [f64; 2]| (p[0] / 30.0).powi(2) + (p[1] / rb).powi(2) - 1.0;
+        let least = (0..=20000).map(|i| { let (a, b) = m.domain(); level(m.eval(a + (b - a) * i as f64 / 20000.0)) }).fold(f64::MAX, f64::min);
+        assert!(least.abs() < 1e-6, "{least}");
+        assert!(alongside(&m, &n).0.abs() < 1e-9);
+    }
+}
+
+#[test]
+fn part_of_an_ellipse() {
+    let mut s = Sketch2d::default();
+    // the upper right quarter, turned by a right angle: axes 20 along Y and 8 along X
+    let id = s.add_ellipse_arc([5.0, 5.0], [5.0, 25.0], 8.0, [40.0, 5.0], [5.0, 90.0]).unwrap();
+    let n = s.nurbs(id).unwrap();
+    let (a, b) = s.curve(id).unwrap().geom.ends().unwrap();
+    assert!(far(s.pos(a).unwrap(), [13.0, 5.0]) < 1e-12 && far(s.pos(b).unwrap(), [5.0, 25.0]) < 1e-12);
+    for p in n.sample(50) {
+        assert!((((p[0] - 5.0) / 8.0).powi(2) + ((p[1] - 5.0) / 20.0).powi(2) - 1.0).abs() < 1e-12 && p[0] > 5.0 - 1e-9 && p[1] > 5.0 - 1e-9);
+    }
+    // the other way round it is the other three quarters
+    let id = s.add_ellipse_arc([5.0, 5.0], [5.0, 25.0], 8.0, [5.0, 90.0], [40.0, 5.0]).unwrap();
+    assert!(s.nurbs(id).unwrap().sample(50).iter().any(|p| p[0] < -2.9));
+    for bad in [([5.0, 5.0], [9.0, 9.0]), ([9.0, 9.0], [13.0, 13.0])] {
+        assert!(s.add_ellipse_arc([5.0, 5.0], [5.0, 25.0], 8.0, bad.0, bad.1).is_err());
+    }
+    assert!(s.add_ellipse_arc([5.0, 5.0], [5.0, 5.0], 8.0, [9.0, 9.0], [0.0, 0.0]).is_err());
 }

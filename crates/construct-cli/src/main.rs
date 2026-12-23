@@ -60,6 +60,8 @@ USAGE:
   construct surface <file.construct> <body> [--pull X,Y,Z] [--min-draft DEG]   (curvature and draft per face, inside radii, reach)
   construct motion <file.construct> <param> <from> <to> [--steps N] [--unit deg|mm] [--clearance MM]
                   (drives a parameter through a range and checks for collisions at each step)
+  construct motion <file.construct> --study NAME [--every N] [--clearance MM]
+                  (the same along a motion study of the design, at every N-th step; 5 without --every)
   construct resin <file.construct> <out.sl1> [--res WxH] [--pixel MM] [--layer MM] [--exposure S] [--aa N] [--orient auto]
                   (resin printer layer images, SL1-style zip)
   construct turn <file.construct> <out.nc> [--axis x|y|z] [--stock D] [--doc MM] [--allowance MM] [--plunge DEG]
@@ -1011,20 +1013,28 @@ fn main() -> ExitCode {
         "motion" => {
             // construct motion FILE PARAM FROM TO [--steps N] [--unit deg|mm] [--clearance MM]
             let p = args.get(1).ok_or("missing file")?;
+            let named = opt(&args, "--study");
             let param = args.get(2).ok_or("missing parameter name")?;
             let num = |i: usize, what: &str| -> Result<f64, String> { args.get(i).ok_or(format!("missing {what}"))?.parse::<f64>().map_err(|_| format!("{what}: not a number")) };
-            let (from, to) = (num(3, "FROM")?, num(4, "TO")?);
+            let (from, to) = if named.is_some() { (0.0, 0.0) } else { (num(3, "FROM")?, num(4, "TO")?) };
             let steps: usize = opt(&args, "--steps").map(|v| v.parse().map_err(|_| "--steps: a count")).transpose()?.unwrap_or(10);
             let unit = opt(&args, "--unit").unwrap_or_default();
             let clr = opt(&args, "--clearance").map(|v| v.parse::<f64>().map_err(|_| "--clearance: mm")).transpose()?.unwrap_or(0.0);
             let doc = load(p)?;
             let mut e = engine();
-            let study = construct_io::motion_study(&mut e, &doc, param, from, to, &unit, steps, clr)?;
+            let study = match &named {
+                Some(n) => {
+                    let every: u32 = opt(&args, "--every").map(|v| v.parse().map_err(|_| "--every: a count")).transpose()?.unwrap_or(5);
+                    let m = doc.motions.iter().find(|m| m.name.eq_ignore_ascii_case(n)).ok_or_else(|| format!("no motion study named {n}"))?;
+                    construct_io::play_study(&mut e, &doc, m, every, clr, &mut |_| true)?
+                }
+                None => construct_io::motion_study(&mut e, &doc, param, from, to, &unit, steps, clr)?,
+            };
             let scene = e.recompute(&doc);
             let name = |id: construct_model::BodyId| scene.bodies.iter().find(|b| b.id == id).map(|b| b.name.clone()).unwrap_or_else(|| id.to_string());
             let mut hits = 0;
             for st in &study {
-                let mut line = format!("{param} = {:<12}", st.value);
+                let mut line = if named.is_some() { format!("{:<12}", st.value) } else { format!("{param} = {:<12}", st.value) };
                 if !st.errors.is_empty() {
                     line += &format!(" ERROR {}", st.errors.join("; "));
                 } else if st.clashes.is_empty() {

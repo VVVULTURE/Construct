@@ -156,6 +156,10 @@ pub enum Command {
     SetAnalyses {
         analyses: Vec<crate::SavedAnalysis>,
     },
+    /// Replaces the design's motion studies.
+    SetMotions {
+        motions: Vec<crate::MotionStudy>,
+    },
     SetUnits {
         units: LengthUnit,
     },
@@ -243,6 +247,9 @@ impl Command {
                         params.iter_mut().filter(|p| p.to == *from).for_each(|p| p.to = to.clone());
                     }
                 }
+                for k in doc.motions.iter_mut().flat_map(|m| &mut m.tracks).flat_map(|t| &mut t.keys) {
+                    k.value = rename_ident(&k.value, from, to);
+                }
                 if let Some(r) = &mut doc.sheet_rule {
                     for e in [&mut r.thickness, &mut r.bend_radius, &mut r.k_factor] {
                         *e = rename_ident(e, from, to);
@@ -259,6 +266,11 @@ impl Command {
                             .unwrap_or(false)
                     }) {
                         feat_users.push(f.name.clone());
+                    }
+                }
+                for m in &doc.motions {
+                    if m.tracks.iter().flat_map(|t| &t.keys).any(|k| construct_params::Expr::parse(&k.value).is_ok_and(|x| x.references().contains(name))) {
+                        feat_users.push(m.name.clone());
                     }
                 }
                 if doc.sheet_rule.iter().flat_map(|r| r.expressions()).any(|e| construct_params::Expr::parse(e).is_ok_and(|x| x.references().contains(name))) {
@@ -349,6 +361,7 @@ impl Command {
                 let before = doc.features.len();
                 let active = doc.active().iter().filter(|f| all.contains(&f.id)).count();
                 doc.features.retain(|f| !all.contains(&f.id));
+                doc.motions.iter_mut().for_each(|m| m.tracks.retain(|t| !all.contains(&t.joint)));
                 if let Some(r) = doc.rollback.as_mut() {
                     *r = r.saturating_sub(active).min(doc.features.len());
                 }
@@ -476,6 +489,10 @@ impl Command {
             Command::SetAnalyses { analyses } => {
                 crate::check_analyses(analyses).map_err(CommandError::Invalid)?;
                 doc.analyses = analyses.iter().map(|a| crate::SavedAnalysis { name: a.name.trim().into(), kind: a.kind.clone() }).collect();
+            }
+            Command::SetMotions { motions } => {
+                crate::motion::check_motions(motions, doc).map_err(CommandError::Invalid)?;
+                doc.motions = motions.iter().map(|m| crate::MotionStudy { name: m.name.trim().into(), ..m.clone() }).collect();
             }
             Command::SetBodyMaterial { body, material } => {
                 if material.is_empty() {
@@ -698,6 +715,7 @@ impl Command {
             Command::SetBodyProperties { .. } => "Properties".into(),
             Command::SetExtraParts { .. } => "Parts list".into(),
             Command::SetAnalyses { .. } => "Analyses".into(),
+            Command::SetMotions { .. } => "Motion study".into(),
             Command::SetStudies { .. } => "Stress study".into(),
             Command::SetThermalStudies { .. } => "Thermal study".into(),
             Command::SetDrawings { .. } => "Drawing".into(),

@@ -287,7 +287,7 @@ impl App {
         }
         // the scene on screen must be the one asked about; a playing joint moves on at once
         let state = self.scene_rev;
-        if self.want != state || self.play.is_some() || self.ana.asked.as_ref().is_some_and(|a| a.0 == ask && a.1 == state) {
+        if self.want != state || self.playing() || self.ana.asked.as_ref().is_some_and(|a| a.0 == ask && a.1 == state) {
             return;
         }
         self.ana.asked = Some((ask.clone(), state));

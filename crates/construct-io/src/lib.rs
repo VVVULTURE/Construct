@@ -690,17 +690,44 @@ pub fn motion_study(engine: &mut Engine, doc: &Document, param: &str, from: f64,
         construct_model::command::Command::SetParam { name: param.into(), expr: value.clone(), comment }
             .apply(&mut d)
             .map_err(|e| format!("{param} = {value}: {e}"))?;
-        let scene = engine.recompute(&d);
-        let mut errors = Vec::new();
-        let mut warnings = Vec::new();
-        for f in d.active() {
-            if let Some(st) = scene.status.get(&f.id) {
-                errors.extend(st.errors.iter().map(|e| format!("{}: {e}", f.name)));
-                warnings.extend(st.warnings.iter().map(|e| format!("{}: {e}", f.name)));
-            }
+        out.push(motion_step(engine, &d, value, clearance)?);
+    }
+    Ok(out)
+}
+
+fn motion_step(engine: &mut Engine, d: &Document, value: String, clearance: f64) -> Result<MotionStep, String> {
+    let scene = engine.recompute(d);
+    let mut errors = Vec::new();
+    let mut warnings = Vec::new();
+    for f in d.active() {
+        if let Some(st) = scene.status.get(&f.id) {
+            errors.extend(st.errors.iter().map(|e| format!("{}: {e}", f.name)));
+            warnings.extend(st.warnings.iter().map(|e| format!("{}: {e}", f.name)));
         }
-        let clashes = if errors.is_empty() { engine.interference(&[], clearance)? } else { Vec::new() };
-        out.push(MotionStep { value, clashes, errors, warnings });
+    }
+    let clashes = if errors.is_empty() { engine.interference(&[], clearance)? } else { Vec::new() };
+    Ok(MotionStep { value, clashes, errors, warnings })
+}
+
+/// The steps at which a motion study is checked: every so many, and its last.
+pub fn study_steps(study: &construct_model::MotionStudy, every: u32) -> Vec<u32> {
+    let mut v: Vec<u32> = (0..study.steps).step_by(every.max(1) as usize).collect();
+    v.push(study.steps);
+    v
+}
+
+/// Goes through a motion study as [`motion_study`] does through a parameter's range, at every
+/// `every`-th step and the last. `go` is told how many are done and says whether to go on.
+pub fn play_study(engine: &mut Engine, doc: &Document, study: &construct_model::MotionStudy, every: u32, clearance: f64, go: &mut dyn FnMut(usize) -> bool) -> Result<Vec<MotionStep>, String> {
+    study.check(doc)?;
+    let mut out = Vec::new();
+    for k in study_steps(study, every) {
+        let mut d = doc.clone();
+        study.pose(&mut d, f64::from(k))?;
+        out.push(motion_step(engine, &d, format!("step {k}"), clearance)?);
+        if !go(out.len()) {
+            break;
+        }
     }
     Ok(out)
 }

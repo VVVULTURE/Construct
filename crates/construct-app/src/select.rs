@@ -121,19 +121,40 @@ impl App {
 
     pub(super) fn select_region(&mut self, region: &Region, size: DVec2, m: egui::Modifiers) {
         let Some(s) = self.scene.clone() else { return };
-        let Some(what) = self.collects() else { return };
-        let items = pick::region_pick(&s, &self.cam, size, Some(region), self.ui_cfg.sel_through, what);
-        let new = self.whole_components(self.picked_items(&s, &items, what), region.crossing);
+        let mut new = vec![];
+        if let Some(what) = self.collects() {
+            let items = pick::region_pick(&s, &self.cam, size, Some(region), self.ui_cfg.sel_through, what);
+            new = self.whole_components(self.picked_items(&s, &items, what), region.crossing);
+        }
+        // nothing of bodies there: what is drawn
+        if new.is_empty() {
+            new = self.drawn(&s, size, Some(region));
+        }
         merge(&mut self.sel, new, m.shift, m.ctrl);
     }
 
     /// Everything the priority and filters allow.
     fn everything(&self) -> Vec<Sel> {
         let Some(s) = &self.scene else { return vec![] };
-        let Some(what) = self.collects() else { return vec![] };
+        let Some(what) = self.collects() else { return self.drawn(s, DVec2::ONE, None) };
         let mut all = Vec::new();
         merge(&mut all, self.picked_items(s, &pick::region_pick(s, &self.cam, DVec2::ONE, None, true, what), what), false, false);
+        if all.is_empty() {
+            return self.drawn(s, DVec2::ONE, None);
+        }
         self.whole_components(all, true)
+    }
+
+    fn drawn(&self, s: &Scene, size: DVec2, region: Option<&Region>) -> Vec<Sel> {
+        let half = f64::from(self.model_extent) / 2.0;
+        let planes: Vec<(FeatureId, [DVec3; 4])> = shown_planes(s, &self.doc)
+            .filter_map(|(p, fr)| match p {
+                PlaneRef::Construction(f) | PlaneRef::Copy(f, _) => Some((f, plane_corners(&fr, half))),
+                _ => None,
+            })
+            .collect();
+        let hidden = |f: FeatureId| !self.show_sketches || self.doc.hidden_sketches.contains(&f);
+        parts::region_parts(s, &self.cam, size, region, self.ui_cfg.sel_through, &self.ui_cfg.takes(), &hidden, &planes)
     }
 
     pub(super) fn select_all(&mut self) {
@@ -306,7 +327,7 @@ impl App {
         let steps = ((to - from).length() / 4.0).ceil().max(1.0) as usize;
         for k in 0..=steps {
             let p = from.lerp(to, k as f64 / steps as f64);
-            let found = self.free_vertex(p, size).or_else(|| self.free_hit(p, size).and_then(|h| self.hit_to_sel(&h)));
+            let found = self.free_vertex(p, size).or_else(|| self.free_hit(p, size).and_then(|h| self.hit_to_sel(&h))).or_else(|| self.free_part(p, size, &None)).or_else(|| self.free_profile(p, size, &None));
             for s in found.map(|s| self.as_wanted(s, false)).into_iter().flatten() {
                 if !self.sel.iter().any(|x| x.same(&s)) {
                     self.sel.push(s);
@@ -360,7 +381,7 @@ impl App {
             (&mut c.sel_bodies, "bodies", "Bodies", "A double-click takes a whole body"),
             (&mut c.sel_faces, "faces", "Faces", "Off: a click on a face takes its body"),
             (&mut c.sel_edges, "edges", "Edges", "Edges near the pointer"),
-            (&mut c.sel_vertices, "vertices", "Vertices", "Corners near the pointer. A window takes them when nothing above is ticked."),
+            (&mut c.sel_vertices, "vertices", "Vertices", "Corners near the pointer. A window takes them when nothing above is ticked, and parts of sketches and planes where it catches nothing of bodies."),
             (&mut c.sel_sketches, "sketches", "Sketches", "A click on a sketch's line takes the sketch"),
             (&mut c.sel_profiles, "profiles", "Sketch profiles", "A click inside a closed shape of a sketch takes it"),
             (&mut c.sel_points, "points", "Sketch points", "Points and ends of lines near the pointer"),

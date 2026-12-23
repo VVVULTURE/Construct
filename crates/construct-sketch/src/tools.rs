@@ -854,6 +854,30 @@ impl Sketch2d {
         self.push_curve(g, false)
     }
 
+    /// Part of an ellipse, counter-clockwise from the angle of one place to that of another as
+    /// seen from its centre. Its points are held, as they only mean an ellipse together.
+    pub fn add_ellipse_arc(&mut self, c: P, major_end: P, rb: f64, from: P, to: P) -> Result<Id, String> {
+        let u = sub(major_end, c);
+        let ra = len(u);
+        if !(ra > 1e-9 && rb > 1e-9) {
+            return Err("an ellipse needs two radii".into());
+        }
+        let v = [-u[1] / ra * rb, u[0] / ra * rb];
+        let place = |p: P| {
+            let d = sub(p, c);
+            (len(d) > 1e-9).then(|| (cross(u, d) / (ra * rb)).atan2((d[0] * u[0] + d[1] * u[1]) / (ra * ra)))
+        };
+        let (Some(a), Some(b)) = (place(from), place(to)) else { return Err("the start and the end cannot be the centre".into()) };
+        let turn = (b - a).rem_euclid(std::f64::consts::TAU);
+        if !(1e-6..std::f64::consts::TAU - 1e-6).contains(&turn) {
+            return Err("the start and the end are in the same direction".into());
+        }
+        let n = crate::spline::ellipse_arc(c, u, v, a, turn);
+        let (p, q) = (n.ctrl[0], n.ctrl[n.ctrl.len() - 1]);
+        let (p, q) = (self.add_point(p[0], p[1]), self.add_point(q[0], q[1]));
+        Ok(self.put_followed(&n, p, q))
+    }
+
     /// Whether these curves close into one shape whose positive offset goes inward: several run
     /// counter-clockwise, where one closed curve alone grows by a positive offset.
     pub fn offset_goes_inward(&self, curves: &[Id]) -> bool {

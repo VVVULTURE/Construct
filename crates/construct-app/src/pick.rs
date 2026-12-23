@@ -175,7 +175,7 @@ pub fn corners(m: &construct_geom::BodyMesh, rims: &[Option<usize>]) -> Vec<(usi
 }
 
 /// Whether nothing stands before a point.
-fn in_sight(scene: &Scene, cam: &Camera, size: DVec2, p: DVec3) -> bool {
+pub fn in_sight(scene: &Scene, cam: &Camera, size: DVec2, p: DVec3) -> bool {
     let Some(q) = cam.project(p, size) else { return false };
     let (o, d) = cam.ray(DVec2::new(q.x, q.y), size);
     let along = (p - o).dot(d);
@@ -256,7 +256,7 @@ impl Region {
         (0..self.pts.len()).map(|i| (self.pts[i], self.pts[(i + 1) % self.pts.len()]))
     }
 
-    fn holds(&self, p: DVec2) -> bool {
+    pub fn holds(&self, p: DVec2) -> bool {
         self.sides().filter(|(a, b)| (a.y > p.y) != (b.y > p.y) && p.x < a.x + (p.y - a.y) / (b.y - a.y) * (b.x - a.x)).count() % 2 == 1
     }
 
@@ -266,7 +266,7 @@ impl Region {
 
     /// Does it catch something made of these pieces: triangles, or the steps of a line? A
     /// piece is `None` when part of it is behind the camera.
-    fn catches<const N: usize>(&self, pieces: impl Iterator<Item = [Option<DVec2>; N]>) -> bool {
+    pub fn catches<const N: usize>(&self, pieces: impl Iterator<Item = [Option<DVec2>; N]>) -> bool {
         let mut any = false;
         for piece in pieces {
             let Some(p) = all(piece) else {

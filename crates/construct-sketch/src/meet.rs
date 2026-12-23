@@ -107,6 +107,77 @@ pub fn touching(n: &Nurbs2, off: impl Fn(P) -> (f64, P)) -> Option<f64> {
     best
 }
 
+/// Where two curves run the same way side by side, between their ends: how far they are apart
+/// there, to one side of `b`, where that is least. Without such a place, how much the best one
+/// lacks, as a length, and `false`.
+pub fn alongside(a: &Nurbs2, b: &Nurbs2) -> (f64, bool) {
+    let unit = |d: P| {
+        let k = d[0].hypot(d[1]).max(1e-300);
+        [d[0] / k, d[1] / k]
+    };
+    // a closed curve goes on where it starts
+    let round = |v: f64, n: &Nurbs2| {
+        let (lo, hi) = n.domain();
+        if n.is_closed() { lo + (v - lo).rem_euclid(hi - lo) } else { v }
+    };
+    // how much they turn away from each other, and how far the two places are from being
+    // straight across from each other
+    let miss = |u: f64, t: f64| {
+        let ((p, d), (q, e)) = (a.eval_d(round(u, a)), b.eval_d(round(t, b)));
+        let (d, e) = (unit(d), unit(e));
+        ([d[0] * e[1] - d[1] * e[0], (p[0] - q[0]) * e[0] + (p[1] - q[1]) * e[1]], (q[0] - p[0]) * e[1] - (q[1] - p[1]) * e[0])
+    };
+    let (pa, pb) = (places(a), places(b));
+    let size = dist(pa[0].1, pa[pa.len() - 1].1).max(dist(pb[0].1, pb[pb.len() - 1].1)).max(1e-9);
+    let (da, db) = (a.domain(), b.domain());
+    let inside = |v: f64, d: (f64, f64), n: &Nurbs2| n.is_closed() || (v > d.0 && v < d.1);
+    // the place of b across from each of a
+    let across: Vec<(f64, f64, [f64; 2])> = pa
+        .iter()
+        .map(|(u, p)| {
+            let t = pb.iter().min_by(|x, y| dist(x.1, *p).total_cmp(&dist(y.1, *p))).map_or(db.0, |x| x.0);
+            (*u, t, miss(*u, t).0)
+        })
+        .collect();
+    let mut best: Option<f64> = None;
+    for w in across.windows(2).filter(|w| w[0].2[0] * w[1].2[0] <= 0.0) {
+        let (mut u, mut t) = ((w[0].0 + w[1].0) / 2.0, (w[0].1 + w[1].1) / 2.0);
+        let mut settled = false;
+        for _ in 0..40 {
+            let (f, _) = miss(u, t);
+            let (hu, ht) = ((da.1 - da.0) * 1e-6, (db.1 - db.0) * 1e-6);
+            let (x0, x1, y0, y1) = (miss(u - hu, t).0, miss(u + hu, t).0, miss(u, t - ht).0, miss(u, t + ht).0);
+            let j = [[(x1[0] - x0[0]) / (2.0 * hu), (y1[0] - y0[0]) / (2.0 * ht)], [(x1[1] - x0[1]) / (2.0 * hu), (y1[1] - y0[1]) / (2.0 * ht)]];
+            let den = j[0][0] * j[1][1] - j[0][1] * j[1][0];
+            if den.abs() < 1e-14 {
+                break;
+            }
+            let (su, st) = ((f[0] * j[1][1] - f[1] * j[0][1]) / den, (f[1] * j[0][0] - f[0] * j[1][0]) / den);
+            // not farther than a tenth of the curve at once
+            let k = (0.1 / ((su / (da.1 - da.0)).abs()).max((st / (db.1 - db.0)).abs()).max(0.1)).min(1.0);
+            (u, t) = (u - su * k, t - st * k);
+            if !inside(u, da, a) || !inside(t, db, b) {
+                break;
+            }
+            if su.abs() < 1e-10 * (da.1 - da.0) && st.abs() < 1e-10 * (db.1 - db.0) {
+                settled = true;
+                break;
+            }
+        }
+        if settled {
+            let far = miss(u, t).1;
+            if best.is_none_or(|x| far.abs() < x.abs()) {
+                best = Some(far);
+            }
+        }
+    }
+    if let Some(far) = best {
+        return (far, true);
+    }
+    let lack = across.iter().map(|x| x.2[0]).min_by(|x, y| x.abs().total_cmp(&y.abs())).unwrap_or(1.0);
+    (lack * size, false)
+}
+
 /// Where two curves cross or an end of one lies on the other, as the parameters on both. Two
 /// that only touch between their ends, without crossing, may be missed.
 pub fn crossings(a: &Nurbs2, b: &Nurbs2) -> Vec<(f64, f64)> {
@@ -241,6 +312,31 @@ mod tests {
             assert!(u == 0.0 || u == 1.0 || ((q[0] - p[0]) * d[0] + (q[1] - p[1]) * d[1]).abs() < 1e-6, "{p:?} {u}");
         }
         assert_eq!(nearest(&w, [-9.0, 3.0]).0, 0.0);
+    }
+
+    #[test]
+    fn curves_side_by_side() {
+        // an ellipse and a circle beside it: 20 - 9 - 5 apart, along the line of their middles
+        let (e, c) = (ellipse([0.0, 0.0], [9.0, 0.0], 4.0), circle([20.0, 0.0], 5.0));
+        let (d, there) = alongside(&e, &c);
+        assert!(there && (d.abs() - 6.0).abs() < 1e-9, "{d}");
+        // and as far apart seen from the other
+        assert!((alongside(&c, &e).0.abs() - 6.0).abs() < 1e-9);
+        // two waves, one lifted: they cross no less than they touch when it is not lifted
+        let w = wave();
+        let up = w.mapped(|p| [p[0], p[1] + 30.0]);
+        let (d, there) = alongside(&up, &w);
+        // the low of the upper over the high of the lower is not where they are nearest; checked
+        // against a walk along both
+        let mut near = f64::MAX;
+        for i in 1..1500 {
+            let p = up.eval(i as f64 / 1500.0);
+            near = near.min((1..1500).step_by(5).map(|k| dist(p, w.eval(k as f64 / 1500.0))).fold(f64::MAX, f64::min));
+        }
+        assert!(there && (d.abs() - near).abs() < 1e-2, "{d} {near}");
+        // two that cross are not touching where they cross
+        let (d, there) = alongside(&w, &straight([-5.0, 1.0], [50.0, 1.0]));
+        assert!(there && d.abs() > 0.5, "{d}");
     }
 
     #[test]

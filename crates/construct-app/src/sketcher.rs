@@ -32,10 +32,11 @@ pub enum Tool {
     ControlSpline,
     Conic,
     Ellipse,
+    EllipseArc,
 }
 
 impl Tool {
-    pub const ALL: [(Tool, &'static str, &'static str); 20] = [
+    pub const ALL: [(Tool, &'static str, &'static str); 21] = [
         (Tool::Select, "Select", "S"),
         (Tool::Line, "Line", "L"),
         (Tool::Rectangle, "Rectangle", "R"),
@@ -50,6 +51,7 @@ impl Tool {
         (Tool::ControlSpline, "Ctrl spline", "-"),
         (Tool::Conic, "Conic", "-"),
         (Tool::Ellipse, "Ellipse", "-"),
+        (Tool::EllipseArc, "Ellipse arc", "-"),
         (Tool::Point, "Point", "P"),
         (Tool::Fillet, "Fillet", "-"),
         (Tool::Chamfer, "Chamfer", "-"),
@@ -63,9 +65,16 @@ impl Tool {
         match self {
             Tool::CenterRect | Tool::Polygon => 2,
             Tool::Circle3 | Tool::Arc3 | Tool::Slot | Tool::Ellipse => 3,
+            Tool::EllipseArc => 5,
             _ => 0,
         }
     }
+}
+
+/// The other radius of an ellipse about `c` with one end at `a`, set by any place `w`.
+fn minor_of(c: [f64; 2], a: [f64; 2], w: [f64; 2]) -> f64 {
+    let (ux, uy) = (a[0] - c[0], a[1] - c[1]);
+    ((w[0] - c[0]) * -uy + (w[1] - c[1]) * ux).abs() / ux.hypot(uy).max(1e-9)
 }
 
 pub struct SketchEdit {
@@ -335,7 +344,7 @@ impl SketchEdit {
     fn reference(&self) -> Option<[f64; 2]> {
         match self.tool {
             Tool::Line => self.chain.and_then(|c| self.sketch.pos(c)),
-            Tool::Arc | Tool::Slot | Tool::Polygon | Tool::Arc3 | Tool::Circle3 | Tool::Spline | Tool::ControlSpline | Tool::Conic | Tool::Ellipse => {
+            Tool::Arc | Tool::Slot | Tool::Polygon | Tool::Arc3 | Tool::Circle3 | Tool::Spline | Tool::ControlSpline | Tool::Conic | Tool::Ellipse | Tool::EllipseArc => {
                 self.clicks.last().copied()
             }
             _ => None,
@@ -753,6 +762,10 @@ impl SketchEdit {
                         let r = ((w[0] - a[0]) * -uy + (w[1] - a[1]) * ux).abs() / l;
                         s.add_slot(a, b, r).map(|_| ())
                     }
+                    Tool::EllipseArc => {
+                        let rb = minor_of(c[0], c[1], c[2]);
+                        s.add_ellipse_arc(c[0], c[1], rb, c[3], c[4]).map(|_| ())
+                    }
                     Tool::Ellipse => {
                         // centre, end of the major radius, then any point setting the minor radius
                         let (cc, a, w) = (c[0], c[1], c[2]);
@@ -988,10 +1001,9 @@ impl SketchEdit {
                     v.push(("Concentric", Kind::Concentric(a, b)));
                     v.push(("Equal", Kind::Equal(a, b)));
                 }
-                // two splines, conics or ellipses only where an end of one is joined to the other
                 let plain = |c: Id| self.is_line(c) || self.is_round(c);
                 let joined = construct_sketch::solve::joint(&self.sketch, a, b).is_some();
-                if if plain(a) || plain(b) { !(self.is_line(a) && self.is_line(b)) } else { joined } {
+                if !(self.is_line(a) && self.is_line(b)) {
                     v.push(("Tangent", Kind::Tangent(a, b)));
                 }
                 if joined && !(plain(a) && plain(b)) {
@@ -1666,7 +1678,24 @@ impl SketchEdit {
                         painter.text(b + egui::vec2(12.0, 12.0), egui::Align2::LEFT_TOP, what, egui::FontId::proportional(11.0), Color32::LIGHT_GRAY);
                     }
                 }
-                Tool::Ellipse if !self.clicks.is_empty() => {
+                Tool::EllipseArc if self.clicks.len() >= 3 => {
+                    let k = &self.clicks;
+                    let rb = minor_of(k[0], k[1], k[2]);
+                    let e = construct_sketch::spline::ellipse(k[0], [k[1][0] - k[0][0], k[1][1] - k[0][1]], rb.max(1e-9));
+                    painter.line(e.smooth().iter().filter_map(|x| scr(*x)).collect(), Stroke::new(1.0, Color32::from_gray(120)));
+                    if let Some(start) = k.get(3) {
+                        let mut s = Sketch2d::default();
+                        if let Some(n) = s.add_ellipse_arc(k[0], k[1], rb, *start, p).ok().and_then(|id| s.nurbs(id)) {
+                            painter.line(n.smooth().iter().filter_map(|x| scr(*x)).collect(), pv);
+                        }
+                    }
+                    if let (Some(a), Some(b)) = (scr(k[0]), scr(p)) {
+                        painter.line_segment([a, b], Stroke::new(1.0, Color32::from_rgb(120, 190, 255)));
+                        let what = if k.len() == 3 { "where it starts" } else { "where it ends, counter-clockwise" };
+                        painter.text(b + egui::vec2(12.0, 12.0), egui::Align2::LEFT_TOP, what, egui::FontId::proportional(11.0), Color32::LIGHT_GRAY);
+                    }
+                }
+                Tool::Ellipse | Tool::EllipseArc if !self.clicks.is_empty() => {
                     let c = self.clicks[0];
                     let (a, rb) = if self.clicks.len() == 1 {
                         let l = dist2(c, p).sqrt();

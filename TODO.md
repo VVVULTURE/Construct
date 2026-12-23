@@ -65,9 +65,9 @@ FEATURE_STATUS honest; work at low priority (the user may be gaming).
 
 ## Requested 2026-12-23
 
-- [ ] **View cube holds the mouse while it is dragged**: the pointer cannot reach the edge of the screen
+- [x] **View cube holds the mouse while it is dragged**: the pointer cannot reach the edge of the screen
       or touch anything else until the button is let go, and comes back where it was
-- [ ] **Work package for another Claude on another computer** (folder "Other AI Work/Work Package 2026-12-23",
+- [x] **Work package for another Claude on another computer** (folder "Other AI Work/Work Package 2026-12-23",
       not in git), then a notification. It has: topology optimisation (SI-10), generative design (GD-01 to
       GD-03), organic mesh to solid (MS-06), Form modelling (FM-01, FM-02), body-fitted meshes (SI-01),
       nonlinear stress (SI-08), event simulation (SI-09), 3+2 milling (CM-05)

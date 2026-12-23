@@ -17,6 +17,7 @@ pub mod engine;
 pub mod look;
 pub mod material;
 pub mod measure;
+pub mod motion;
 pub mod sheetmetal;
 pub mod naming;
 pub mod snap;
@@ -25,6 +26,7 @@ mod wall;
 
 pub use boss::{Boss, BossHole, BossRibs};
 pub use component::Component;
+pub use motion::MotionStudy;
 pub use snap::Snap;
 use construct_geom::BoolOp;
 pub use construct_geom::Meeting;
@@ -2740,6 +2742,9 @@ pub struct Document {
     /// Analyses kept to be shown again (not part of the timeline).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub analyses: Vec<SavedAnalysis>,
+    /// Joints moving on their own timing (not part of the timeline).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub motions: Vec<MotionStudy>,
     /// Stress studies (run on demand; not part of the timeline).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub studies: Vec<StressStudy>,
@@ -2791,6 +2796,7 @@ impl Default for Document {
             body_finishes: BTreeMap::new(),
             body_properties: BTreeMap::new(),
             extra_parts: Vec::new(),
+            motions: Vec::new(),
             analyses: Vec::new(),
             studies: Vec::new(),
             thermal_studies: Vec::new(),
