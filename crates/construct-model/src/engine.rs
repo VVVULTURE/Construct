@@ -968,6 +968,53 @@ impl Engine {
         }
     }
 
+    /// The frame of the face holes are drilled into, and where on it they go.
+    fn hole_places(&mut self, st: &State, ev: &Evaluated, p: &crate::HolePlace, status: &mut FeatureStatus) -> FResult<(Frame3, Vec<DVec3>)> {
+        use crate::HoleAt;
+        let frame = self.plane_frame(&PlaneRef::Face(p.face.clone()), st, status)?;
+        let n = frame.z().normalize();
+        let on = |q: DVec3| q - n * (q - frame.origin).dot(n);
+        let at = match &p.at {
+            HoleAt::Over(v) => {
+                if v.is_empty() {
+                    return Err("pick the points the holes go over".into());
+                }
+                let mut at: Vec<DVec3> = Vec::new();
+                for o in v {
+                    let q = on(self.spot(o, ev, st, status)?);
+                    // two points over the same place are one hole
+                    if at.iter().all(|a| a.distance(q) > 1e-6) {
+                        at.push(q);
+                    }
+                }
+                at
+            }
+            HoleAt::FromEdges(v) => {
+                let [a, b] = v.as_slice() else { return Err("pick two straight edges to measure from".into()) };
+                let middle = self.kernel.face_info(self.face(st, &p.face, status)?).map_err(ke)?.centroid;
+                // what is so far from an edge: all q with q.w = c
+                let mut line = |e: &crate::FromEdge| -> FResult<(DVec3, f64)> {
+                    let i = self.kernel.edge_info(self.edge(st, &e.edge, status)?).map_err(ke)?;
+                    let u = (i.end - i.start).normalize_or_zero();
+                    if i.kind != construct_geom::CurveKind::Line || u == DVec3::ZERO || u.dot(n).abs() > 1e-6 {
+                        return Err(format!("edge {} is not a straight edge along the face", e.edge.name));
+                    }
+                    let w = n.cross(u);
+                    let w = if (middle - i.start).dot(w) < 0.0 { -w } else { w };
+                    Ok((w, i.start.dot(w) + Self::len(ev, &e.distance)?))
+                };
+                let ((wa, ca), (wb, cb)) = (line(a)?, line(b)?);
+                let turn = wa.cross(wb).dot(n);
+                if turn.abs() < 1e-6 {
+                    return Err("the two edges run the same way: pick two that would meet".into());
+                }
+                // both within the face's plane
+                vec![(wb.cross(n) * ca + n.cross(wa) * cb) / turn + n * frame.origin.dot(n)]
+            }
+        };
+        Ok((frame, at))
+    }
+
     /// The plane or axis an assembly constraint item stands for.
     fn geo(&mut self, g: &GeoRef, st: &State, status: &mut FeatureStatus) -> FResult<crate::asm::Geo> {
         use crate::asm::Geo;
@@ -3444,12 +3491,18 @@ impl Engine {
                 status.copies = middle.map_or(vec![], |c| mats.iter().map(|m| m.transform_point3(c)).collect());
                 self.copies(st, fid, bodies, &mats, skip, join.then_some(SEW), status)?;
             }
-            FeatureKind::Hole { sketch, points, kind, diameter, depth, tip_angle, targets, thread } => {
-                let sk = st.sketches.get(sketch).ok_or_else(|| format!("sketch {sketch} is not available"))?.clone();
-                let ids = centres(&sk.sketch, points);
-                if ids.is_empty() {
-                    return Err("no hole centres: add sketch points (not line ends) or pick some".into());
-                }
+            FeatureKind::Hole { sketch, place, points, kind, diameter, depth, tip_angle, targets, thread } => {
+                let (frame, at) = if let Some(p) = place {
+                    self.hole_places(st, ev, p, status)?
+                } else {
+                    let sk = st.sketches.get(sketch).ok_or_else(|| format!("sketch {sketch} is not available"))?;
+                    let ids = centres(&sk.sketch, points);
+                    if ids.is_empty() {
+                        return Err("no hole centres: add sketch points (not line ends) or pick some".into());
+                    }
+                    let spot = |id: u32| sk.sketch.pos(id).map(|p| sk.frame.to_world(DVec2::new(p[0], p[1]))).ok_or_else(|| format!("sketch point {id} does not exist"));
+                    (sk.frame, ids.into_iter().map(spot).collect::<FResult<Vec<_>>>()?)
+                };
                 let r = Self::len(ev, diameter)? / 2.0;
                 if r <= 0.0 {
                     return Err("the hole diameter must be positive".into());
@@ -3509,11 +3562,9 @@ impl Engine {
                     prof.push(DVec2::new(0.0, d));
                 }
                 let region = polygon_region(&prof);
-                let n = sk.frame.z();
-                for id in ids {
-                    let p2 = sk.sketch.pos(id).ok_or_else(|| format!("sketch point {id} does not exist"))?;
-                    let c = sk.frame.to_world(DVec2::new(p2[0], p2[1]));
-                    let pf = Frame3 { origin: c, x: sk.frame.x, y: -n };
+                let n = frame.z();
+                for c in at {
+                    let pf = Frame3 { origin: c, x: frame.x, y: -n };
                     let out = self.kernel.revolve(&pf, std::slice::from_ref(&region), c, -n, std::f64::consts::TAU).map_err(ke)?;
                     let names = self.name(fid, &out, vec![])?;
                     self.apply_op(st, fid, BodyOp::Cut, out, names, targets, status)?;

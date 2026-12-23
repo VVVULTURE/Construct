@@ -902,7 +902,8 @@ fn for_each_expr_mut(kind: &mut FeatureKind, f: &mut dyn FnMut(&mut String)) {
                 f(taper);
             }
         }
-        FeatureKind::Hole { kind, diameter, depth, tip_angle, .. } => {
+        FeatureKind::Hole { place, kind, diameter, depth, tip_angle, .. } => {
+            place.iter_mut().flat_map(|p| p.texts_mut()).for_each(&mut *f);
             f(diameter);
             match kind {
                 HoleKind::Simple => {}

@@ -406,6 +406,7 @@ fn drawings_name_the_thread_of_a_hole() {
     let sk = add(&mut doc, FeatureKind::Sketch { plane: PlaneRef::Face(FaceRef { body, name: format!("{plate}:+z"), hint: None }), sketch: s, projected: vec![] });
     let hole = |d: &str, thread: &str| FeatureKind::Hole {
         sketch: sk,
+        place: None,
         points: vec![],
         kind: HoleKind::Counterbore { diameter: "12".into(), depth: "3".into() },
         diameter: d.into(),

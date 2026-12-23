@@ -1139,6 +1139,47 @@ pub enum AlignOn {
     Spot { spot: FeatureId },
 }
 
+/// Holes into a flat face, square to it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct HolePlace {
+    pub face: FaceRef,
+    pub at: HoleAt,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum HoleAt {
+    /// One hole, so far along the face from two straight edges. Measured towards the middle of
+    /// the face; negative is the other side.
+    FromEdges(Vec<FromEdge>),
+    /// A hole over each of these points, wherever above or below the face they are.
+    Over(Vec<AlignOn>),
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FromEdge {
+    pub edge: EdgeRef,
+    pub distance: String,
+}
+
+impl HolePlace {
+    pub fn texts(&self) -> Vec<&String> {
+        match &self.at {
+            HoleAt::FromEdges(v) => v.iter().map(|e| &e.distance).collect(),
+            HoleAt::Over(v) => v.iter().flat_map(|o| o.texts()).collect(),
+        }
+    }
+    pub fn texts_mut(&mut self) -> Vec<&mut String> {
+        match &mut self.at {
+            HoleAt::FromEdges(v) => v.iter_mut().map(|e| &mut e.distance).collect(),
+            HoleAt::Over(v) => v.iter_mut().flat_map(|o| o.texts_mut()).collect(),
+        }
+    }
+}
+
+fn no_feature() -> FeatureId {
+    FeatureId(0)
+}
+
 impl AlignOn {
     /// The body it is on; none for a plane or axis of the design.
     pub fn body(&self) -> Option<BodyId> {
@@ -1509,7 +1550,12 @@ pub enum FeatureKind {
     },
     /// Holes at sketch points, drilled against the sketch plane's normal.
     Hole {
+        /// Not looked at when `place` says where the holes go.
+        #[serde(default = "no_feature")]
         sketch: FeatureId,
+        /// Where they go without a sketch.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        place: Option<HolePlace>,
         /// Sketch point ids; empty means every point not used by a curve.
         #[serde(default)]
         points: Vec<u32>,
@@ -2117,7 +2163,8 @@ impl FeatureKind {
                     v.push(taper);
                 }
             }
-            FeatureKind::Hole { kind, diameter, depth, tip_angle, .. } => {
+            FeatureKind::Hole { place, kind, diameter, depth, tip_angle, .. } => {
+                v.extend(place.iter().flat_map(|p| p.texts()).map(String::as_str));
                 v.push(diameter);
                 match kind {
                     HoleKind::Simple => {}
@@ -2458,8 +2505,17 @@ impl FeatureKind {
                     PatternKind::Mirror { plane: p } => plane(p, &mut d),
                 }
             }
-            FeatureKind::Hole { sketch, targets, .. } => {
-                d.insert(*sketch);
+            FeatureKind::Hole { sketch, place, targets, .. } => {
+                match place {
+                    None => drop(d.insert(*sketch)),
+                    Some(p) => {
+                        d.insert(p.face.body.0);
+                        match &p.at {
+                            HoleAt::FromEdges(v) => d.extend(v.iter().map(|e| e.edge.body.0)),
+                            HoleAt::Over(v) => v.iter().for_each(|o| on(o, &mut d)),
+                        }
+                    }
+                }
                 d.extend(targets.iter().map(|b| b.0));
             }
             FeatureKind::SurfaceLoft { sections, .. } => d.extend(sections.iter().map(|s| s.0)),

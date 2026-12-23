@@ -63,6 +63,7 @@ impl App {
     pub(super) fn wanted(&self) -> Option<Wanted> {
         let d = self.dialog.as_ref()?;
         Some(match (&d.kind, d.field) {
+            (FeatureKind::Hole { place: Some(_), .. }, Field::Tools) => Wanted { corners: true, points: true, ..Default::default() },
             (FeatureKind::Align { .. }, Field::Face) => Wanted { corners: true, ..Default::default() },
             (FeatureKind::Align { body, .. }, Field::ToFace) => Wanted { corners: true, points: true, lines: true, not: Some(*body) },
             (FeatureKind::Joint { .. }, Field::JointA) => Wanted { corners: true, points: true, ..Default::default() },
@@ -118,6 +119,13 @@ impl App {
         let Some(d) = &mut self.dialog else { return };
         match (&mut d.kind, d.field) {
             (FeatureKind::Align { to, .. }, _) => *to = on,
+            (FeatureKind::Hole { place: Some(HolePlace { at: HoleAt::Over(v), .. }), .. }, Field::Tools) => {
+                let place = |o: &AlignOn| if let AlignOn::Edge { edge, .. } = o { (edge.body, edge.name.clone()) } else { (BodyId(FeatureId(0), 0), format!("{o:?}")) };
+                match v.iter().position(|o| place(o) == place(&on)) {
+                    Some(i) => drop(v.remove(i)),
+                    None => v.push(on),
+                }
+            }
             (FeatureKind::Joint { on_moving, target, .. }, Field::JointA) => {
                 *on_moving = JointOrigin::On(on);
                 if matches!(target, JointOrigin::Point(_)) {

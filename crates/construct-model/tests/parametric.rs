@@ -844,7 +844,7 @@ fn holes_simple_counterbore_countersink_and_tip() {
     let p2 = s.add_point(30.0, 10.0);
     let p3 = s.add_point(50.0, 10.0);
     let sk = sketch_on(&mut doc, &mut h, PlaneRef::Face(FaceRef { body, name: format!("{b}:+z"), hint: None }), s);
-    let hole = |pts: Vec<u32>, kind: HoleKind, depth: HoleDepth, tip: &str| FeatureKind::Hole { sketch: sk, points: pts, kind, diameter: "4".into(), depth, tip_angle: tip.into(), targets: vec![], thread: String::new() };
+    let hole = |pts: Vec<u32>, kind: HoleKind, depth: HoleDepth, tip: &str| FeatureKind::Hole { sketch: sk, place: None, points: pts, kind, diameter: "4".into(), depth, tip_angle: tip.into(), targets: vec![], thread: String::new() };
     add(&mut doc, &mut h, hole(vec![p1], HoleKind::Simple, HoleDepth::ThroughAll, ""));
     add(&mut doc, &mut h, hole(vec![p2], HoleKind::Counterbore { diameter: "8".into(), depth: "3".into() }, HoleDepth::Distance("6".into()), ""));
     add(&mut doc, &mut h, hole(vec![p3], HoleKind::Countersink { diameter: "8".into(), angle: "90 deg".into() }, HoleDepth::Distance("6".into()), "118 deg"));
@@ -859,6 +859,73 @@ fn holes_simple_counterbore_countersink_and_tip() {
     let v = solid(&s, body).volume;
     let exact = 12000.0 - through - cbore - cs;
     assert!((v - exact).abs() < 1e-6, "{v} vs {exact}");
+}
+
+#[test]
+fn holes_on_a_face_without_a_sketch() {
+    let mut doc = Document::new("holes");
+    let mut h = History::new();
+    let b = add(&mut doc, &mut h, bx("60", "20", "10", ["5", "7", "0"]));
+    let body = BodyId(b, 0);
+    let top = || FaceRef { body, name: format!("{b}:+z"), hint: None };
+    let edge = |side: &str| {
+        let mut n = [format!("{b}:{side}"), format!("{b}:+z")];
+        n.sort();
+        EdgeRef { body, name: n.join("&"), hint: None }
+    };
+    let hole = |at: HoleAt, d: &str| FeatureKind::Hole { sketch: FeatureId(0), place: Some(HolePlace { face: top(), at }), points: vec![], kind: HoleKind::Simple, diameter: d.into(), depth: HoleDepth::ThroughAll, tip_angle: String::new(), targets: vec![body], thread: String::new() };
+    let from = |v: &[(&str, &str)]| HoleAt::FromEdges(v.iter().map(|(e, d)| FromEdge { edge: edge(e), distance: d.to_string() }).collect());
+    h.apply(&mut doc, &Command::SetParam { name: "in_x".into(), expr: "8 mm".into(), comment: String::new() }).unwrap();
+    let one = add(&mut doc, &mut h, hole(from(&[("-x", "in_x"), ("+y", "6")]), "4"));
+    let mut eng = engine();
+    let s = eng.recompute(&doc);
+    assert_eq!(s.errors(), 0, "{:?}", s.status);
+    let area = |s: &engine::Scene| solid(s, body);
+    let c = |s: &engine::Scene| (area(s).volume, area(s).centroid);
+    // a hole takes its own mass from the middle of the box: that says where it is
+    let place = |s: &engine::Scene, r: f64| {
+        let (v, m) = c(s);
+        let hole = PI * r * r * 10.0;
+        assert!((v - (12000.0 - hole)).abs() < 1e-6, "{v}");
+        (glam::DVec3::new(35.0, 17.0, 5.0) * 12000.0 - m * v) / hole
+    };
+    let at = |s: &engine::Scene, x: f64, y: f64| {
+        let p = place(s, 2.0);
+        assert!(p.distance(glam::DVec3::new(x, y, 5.0)) < 1e-6, "{p} not {x} {y}");
+    };
+    at(&s, 13.0, 21.0);
+    // it follows the parameter, also a renamed one, and the box as that grows
+    h.apply(&mut doc, &Command::RenameParam { from: "in_x".into(), to: "side".into() }).unwrap();
+    h.apply(&mut doc, &Command::SetParam { name: "side".into(), expr: "50 mm".into(), comment: String::new() }).unwrap();
+    at(&eng.recompute(&doc), 55.0, 21.0);
+    // the other way round, from other edges; negative is outside, where nothing is cut
+    let set = |doc: &mut Document, h: &mut History, k: FeatureKind| drop(h.apply(doc, &Command::EditFeature { id: one, kind: k }).unwrap());
+    set(&mut doc, &mut h, hole(from(&[("-y", "3"), ("+x", "4")]), "4"));
+    at(&eng.recompute(&doc), 61.0, 10.0);
+    for (wrong, why) in [(from(&[("-x", "3"), ("+x", "4")]), "same way"), (from(&[("-x", "3")]), "two straight edges"), (HoleAt::Over(vec![]), "points")] {
+        set(&mut doc, &mut h, hole(wrong, "4"));
+        let s = eng.recompute(&doc);
+        assert!(format!("{:?}", s.status[&one]).contains(why), "{why}: {:?}", s.status[&one]);
+    }
+    // over a construction point far above the face, which has to come before the hole
+    let mut doc = Document::new("points");
+    let mut h = History::new();
+    assert_eq!(add(&mut doc, &mut h, bx("60", "20", "10", ["5", "7", "0"])), b);
+    let spot = add(&mut doc, &mut h, FeatureKind::ConstructionPoint { def: PointDef::On(AlignOn::Place { place: ["25".into(), "12".into(), "40".into()] }) });
+    let ho = add(&mut doc, &mut h, hole(HoleAt::Over(vec![AlignOn::Spot { spot }, AlignOn::Place { place: ["25".into(), "12".into(), "-3".into()] }]), "4"));
+    let s = eng.recompute(&doc);
+    assert_eq!(s.errors(), 0, "{:?}", s.status);
+    at(&s, 25.0, 12.0);
+    assert!(doc.feature(ho).unwrap().kind.depends_on().contains(&spot));
+    // concentric: a wider one half way down over the rim of the first
+    let sb = s.body(body).unwrap();
+    let rim = sb.edge_names.iter().find(|n| n.contains("+z") && n.contains(&format!("{ho}:"))).unwrap().clone();
+    let FeatureKind::Hole { mut place, .. } = hole(HoleAt::Over(vec![AlignOn::Edge { edge: EdgeRef { body, name: rim, hint: None }, at: EdgeSpot::Middle }]), "8") else { unreachable!() };
+    add(&mut doc, &mut h, FeatureKind::Hole { sketch: FeatureId(0), place: place.take(), points: vec![], kind: HoleKind::Simple, diameter: "8".into(), depth: HoleDepth::Distance("5".into()), tip_angle: String::new(), targets: vec![], thread: String::new() });
+    let s = eng.recompute(&doc);
+    assert_eq!(s.errors(), 0, "{:?}", s.status);
+    let v = area(&s).volume;
+    assert!((v - (12000.0 - PI * 4.0 * 5.0 - PI * 16.0 * 5.0)).abs() < 1e-6, "{v}");
 }
 
 #[test]
@@ -910,7 +977,7 @@ fn taper_draft_presspull_deleteface_split_scale() {
     s.add_point(5.0, 105.0);
     let top = add(&mut doc, &mut h, FeatureKind::ConstructionPlane { base: PlaneRef::Origin(OriginPlane::XY), offset: "10".into() });
     let hsk = sketch_on(&mut doc, &mut h, PlaneRef::Construction(top), s);
-    let ho = add(&mut doc, &mut h, FeatureKind::Hole { sketch: hsk, points: vec![], kind: HoleKind::Simple, diameter: "4".into(), depth: HoleDepth::Distance("5".into()), tip_angle: String::new(), targets: vec![cb], thread: String::new() });
+    let ho = add(&mut doc, &mut h, FeatureKind::Hole { sketch: hsk, place: None, points: vec![], kind: HoleKind::Simple, diameter: "4".into(), depth: HoleDepth::Distance("5".into()), tip_angle: String::new(), targets: vec![cb], thread: String::new() });
     let sc = eng.recompute(&doc);
     assert_eq!(sc.errors(), 0, "{:?}", sc.status);
     assert!((solid(&sc, cb).volume - (1000.0 - PI * 4.0 * 5.0)).abs() < 1e-6);
@@ -4337,7 +4404,7 @@ fn rests_on_a_tube() {
         let mut p = Sketch2d::default();
         p.add_point(0.0, 0.0);
         let at = sketch_on(&mut d, &mut h, PlaneRef::Construction(plane), p);
-        add(&mut d, &mut h, FeatureKind::Hole { sketch: at, points: vec![], kind: HoleKind::Simple, diameter: "3".into(), depth: HoleDepth::Distance("5".into()), tip_angle: String::new(), targets: vec![body], thread: String::new() });
+        add(&mut d, &mut h, FeatureKind::Hole { sketch: at, place: None, points: vec![], kind: HoleKind::Simple, diameter: "3".into(), depth: HoleDepth::Distance("5".into()), tip_angle: String::new(), targets: vec![body], thread: String::new() });
         assert!(top.iter().collect::<std::collections::BTreeSet<_>>().len() == top.len(), "{top:?}");
         let s = eng.recompute(&d);
         assert_eq!(s.errors(), 0, "{:?}", s.status);

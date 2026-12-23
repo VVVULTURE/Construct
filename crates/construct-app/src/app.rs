@@ -42,6 +42,8 @@ mod comps;
 mod points;
 #[path = "parts.rs"]
 mod parts;
+#[path = "holeui.rs"]
+mod holeui;
 pub use parts::Part;
 #[path = "mats.rs"]
 mod mats;
@@ -1129,11 +1131,12 @@ impl App {
     /// the Hole dialog (cancelling it takes the sketch away again).
     fn hole_on_face(&mut self, f: FaceRef) {
         let body = f.body;
+        if let Some(place) = self.hole_beside(&f) {
+            let field = if matches!(place.at, HoleAt::Over(_)) { Field::Tools } else { Field::Edges };
+            return self.open_dialog(Self::first_hole(FeatureId(0), Some(place), vec![body]), field);
+        }
         if let Some(sk) = self.point_on_face(f) {
-            self.open_dialog(
-                FeatureKind::Hole { sketch: sk, points: vec![], kind: HoleKind::Simple, diameter: "5 mm".into(), depth: HoleDepth::ThroughAll, tip_angle: "118 deg".into(), targets: vec![body], thread: String::new() },
-                Field::Targets,
-            );
+            self.open_dialog(Self::first_hole(sk, None, vec![body]), Field::Targets);
             if let Some(d) = &mut self.dialog {
                 d.made_sketch = true;
             }
@@ -1477,19 +1480,7 @@ impl App {
             "hole" if flat.is_some() => self.hole_on_face(flat.unwrap()),
             "hole" if self.hole_sketch().is_none() => self.wait_for(t, "a flat face where the hole goes (or first sketch points for the centres)"),
             "hole" => match self.hole_sketch() {
-                Some(sk) => self.open_dialog(
-                    FeatureKind::Hole {
-                        sketch: sk,
-                        points: vec![],
-                        kind: HoleKind::Simple,
-                        diameter: "5 mm".into(),
-                        depth: HoleDepth::ThroughAll,
-                        tip_angle: "118 deg".into(),
-                        targets: vec![],
-                        thread: String::new(),
-                    },
-                    Field::Targets,
-                ),
+                Some(sk) => self.open_dialog(Self::first_hole(sk, None, vec![]), Field::Targets),
                 None => self.error("Hole needs a sketch with points for the hole centres: sketch on the face and place points (P)."),
             },
             "draft" => self.open_dialog(
@@ -2125,6 +2116,8 @@ impl App {
                     FeatureKind::ReplaceFace { .. } | FeatureKind::Snap { .. } => Field::Tools,
                     FeatureKind::Split { .. } => Field::PlaneFace,
                     FeatureKind::Sweep { .. } | FeatureKind::Coil { .. } => Field::Profiles,
+                    FeatureKind::Hole { place: Some(HolePlace { at: HoleAt::FromEdges(_), .. }), .. } => Field::Edges,
+                    FeatureKind::Hole { place: Some(_), .. } => Field::Tools,
                     FeatureKind::Hole { .. } => Field::Targets,
                     _ => Field::None,
                 };
@@ -2172,6 +2165,17 @@ impl App {
         {
             self.error("Click a flat face or a sketch profile first.");
             return;
+        }
+        if let Some(Dialog { kind: FeatureKind::Hole { place: Some(p), .. }, .. }) = &self.dialog {
+            let missing = match &p.at {
+                _ if p.face.name.is_empty() => "Click the flat face the hole goes into first.",
+                HoleAt::FromEdges(v) if v.len() < 2 => "Click two straight edges to measure from first.",
+                HoleAt::Over(v) if v.is_empty() => "Click the points the holes go over first.",
+                _ => "",
+            };
+            if !missing.is_empty() {
+                return self.error(missing);
+            }
         }
         let Some(d) = self.dialog.take() else { return };
         let cmd = match d.edit {
@@ -2371,7 +2375,7 @@ impl App {
         let Some(d) = &self.dialog else { return false };
         let own = d.edit.unwrap_or(FeatureId(self.doc.next_feature));
         // where a body is asked for, a new face on it still means the body
-        let whole = matches!(d.field, Field::Body | Field::Bodies | Field::Targets | Field::Tools);
+        let whole = matches!(d.field, Field::Body | Field::Bodies | Field::Targets | Field::Tools) && !(d.field == Field::Tools && matches!(d.kind, FeatureKind::Hole { .. }));
         let made = |name: &str| !whole && name.split('&').any(|n| n.starts_with(&format!("{own}:")));
         match s {
             Sel::Face { body, name, .. } | Sel::Edge { body, name, .. } => body.0 == own || made(name),
@@ -2426,6 +2430,10 @@ impl App {
             }
             return;
         }
+        if self.hole_take(&sel) {
+            return;
+        }
+        let scene = self.scene.as_deref();
         let d = self.dialog.as_mut().unwrap();
         let toggle = |v: &mut Vec<BodyId>, b: BodyId| {
             if let Some(i) = v.iter().position(|x| *x == b) {
@@ -3154,7 +3162,7 @@ impl App {
                 let edge_first = matches!(
                     self.dialog.as_ref().map(|d| d.field),
                     Some(Field::Edges | Field::AxisEdge | Field::AxisEdge2 | Field::JointA | Field::JointB | Field::Spot(_))
-                ) || self.dialog.as_ref().is_some_and(|d| matches!(d.kind, FeatureKind::Align { .. }));
+                ) || self.dialog.as_ref().is_some_and(|d| d.field == Field::Tools && matches!(d.kind, FeatureKind::Hole { .. })) || self.dialog.as_ref().is_some_and(|d| matches!(d.kind, FeatureKind::Align { .. }));
                 let e = if edge_first {
                     pick::pick_edge(s, &self.cam, lp, size, 6.0)
                 } else {
@@ -4361,13 +4369,14 @@ impl App {
             FeatureKind::Extrude { targets, faces, .. } | FeatureKind::Revolve { targets, faces, .. } => {
                 targets.contains(&body) || faces.iter().any(|f| f.body == body && f.name == name)
             }
-            FeatureKind::Hole { targets, .. }
+            FeatureKind::Hole { targets, place: None, .. }
             | FeatureKind::Loft { targets, .. }
             | FeatureKind::Sweep { targets, .. }
             | FeatureKind::Coil { targets, .. } => targets.contains(&body),
             FeatureKind::Draft { faces, .. } | FeatureKind::PressPull { faces, .. } | FeatureKind::DeleteFace { faces } | FeatureKind::SplitFace { faces, .. } | FeatureKind::Untrim { faces, .. } => {
                 faces.iter().any(|f| f.body == body && f.name == name)
             }
+            FeatureKind::Hole { place: Some(p), .. } => p.face.body == body && p.face.name == name,
             FeatureKind::Lip { mate: Some(m), .. } | FeatureKind::Snap { mate: Some(m), .. } if *m == body => true,
             FeatureKind::Lip { face, .. } | FeatureKind::Thread { face, .. } | FeatureKind::Unfold { face, .. } | FeatureKind::Bend { face, .. } => face.body == body && face.name == name,
             FeatureKind::ReplaceFace { face, also, .. } => also.iter().chain([face]).any(|f| f.body == body && f.name == name),
@@ -4391,6 +4400,10 @@ impl App {
                     edges.iter().any(|e| e.body == body && e.name == name)
                 }
                 FeatureKind::EdgeFlange { edge, also, .. } => also.iter().chain([edge]).any(|e| e.body == body && e.name == name),
+                FeatureKind::Hole { place: Some(p), .. } => match &p.at {
+                    HoleAt::FromEdges(v) => v.iter().any(|e| e.edge.body == body && e.edge.name == name),
+                    HoleAt::Over(v) => v.iter().any(|o| matches!(o, AlignOn::Edge { edge, .. } if edge.body == body && edge.name == name)),
+                },
                 FeatureKind::Rip { along: RipAlong::Edge(edge), .. } => edge.body == body && edge.name == name,
                 FeatureKind::JoinByBend { a, b, .. } | FeatureKind::CornerClosure { a, b, .. } => [a, b].into_iter().any(|e| e.body == body && e.name == name),
                 FeatureKind::Rip { along: RipAlong::Points { from, to }, .. } => [from, to].into_iter().any(|p| p.edge.body == body && p.edge.name == name),
@@ -4881,6 +4894,7 @@ impl App {
                 _ => None,
             })
             .collect();
+        let mut hole_to = None;
         let body_label = |b: &BodyId| {
             sc.and_then(|s| s.body(*b))
                 .map(|x| x.name.clone())
@@ -5549,8 +5563,14 @@ impl App {
                             ui.label(RichText::new("One no longer ticked stays here as a parameter of its own.").weak().small());
                         }
                     }
-                    FeatureKind::Hole { sketch, diameter, depth, tip_angle, thread, .. } => {
-                        changed |= sketch_combo(ui, sketch, &sketches);
+                    FeatureKind::Hole { sketch, place, kind, diameter, depth, tip_angle, thread, .. } => {
+                        let (c, to) = holeui::place_ui(ui, place, &mut d.field, sc, &spot_label, &mut split_marks);
+                        changed |= c;
+                        hole_to = to;
+                        if place.is_none() {
+                            changed |= sketch_combo(ui, sketch, &sketches);
+                        }
+                        changed |= holeui::shape_ui(ui, kind, diameter, sc, self.doc.units, &mut split_marks);
                         let r = egui::ComboBox::from_label("Thread").height(420.0).selected_text(if thread.is_empty() { "(none)" } else { thread.as_str() }).show_ui(ui, |ui| {
                             changed |= ui.selectable_value(thread, String::new(), "(none)").changed();
                             for &(d, pitch) in construct_model::thread::SIZES {
@@ -6881,6 +6901,9 @@ impl App {
         }
         self.mark_handles(split_marks);
         self.dialog = Some(d);
+        if let Some(to) = hole_to {
+            return self.switch_hole(to);
+        }
         if ok {
             self.commit_dialog();
         }

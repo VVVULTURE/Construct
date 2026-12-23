@@ -112,6 +112,11 @@ them:
 **From a sketch:** Extrude, Revolve (about an axis), Sweep (along a path), Loft (through several
 profiles; click them one after another), Rib (a wall from an open chain of lines), Web (each separate open line becomes a wall).
 
+**Holes:** pick a flat face and Hole, in either order. Centres says where they go: at the points of a
+sketch, so far from two straight edges (click them, then type the distances), or over points: construction
+points, corners, points of sketches, and round edges for a hole in the same middle. With the edges or
+points selected along with the face, Hole takes them at once. Type makes a counterbore or countersink.
+
 **Added to a body:** Boss (posts with holes and ribs), Hole, Thread (modelled metric thread), Coil
 (helical sweep), Pipe (tube along a path), Text (emboss or engrave), Snap Fit and Lip and Groove for
 closing a case, Rest.
