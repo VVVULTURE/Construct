@@ -22,10 +22,12 @@ Thanks for your interest. Construct is young, so small, well-tested changes are 
 ## Workflow
 
 ```sh
-cargo fmt --all
 cargo clippy --workspace --all-targets
 cargo test --workspace
 ```
+
+Do not run `cargo fmt`: this code is not formatted with rustfmt, and running it buries the change
+in tens of thousands of lines. Match the code around yours.
 
 The workspace builds without warnings; keep it that way.
 

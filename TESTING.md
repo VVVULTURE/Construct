@@ -11,7 +11,7 @@ Most geometry tests compare against an **analytic answer**: a volume or length c
 from the dimensions, with tolerance 1e-6 mm³, or 1e-9 relative for STEP round trips. Reference
 volumes never come from another CAD program. The exact values make regressions obvious.
 
-## What is covered (54 tests, all passing on 2026-12-12)
+## What was covered first (54 tests on 2026-12-12; there are 426 on 2026-12-20)
 
 | Crate | Tests | What they check |
 |---|---|---|
