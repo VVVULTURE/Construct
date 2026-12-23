@@ -63,6 +63,18 @@ FEATURE_STATUS honest; work at low priority (the user may be gaming).
   - [x] buckling was slow (21 s for a 1,900-cell column, over a minute for a chunky 3,000-cell block): solved in parallel now
 - [x] **Studies hidden** outside the Simulation workspace
 
+## Requested 2026-12-23
+
+- [ ] **View cube holds the mouse while it is dragged**: the pointer cannot reach the edge of the screen
+      or touch anything else until the button is let go, and comes back where it was
+- [ ] **Work package for another Claude on another computer** (folder "Other AI Work/Work Package 2026-12-23",
+      not in git), then a notification. It has: topology optimisation (SI-10), generative design (GD-01 to
+      GD-03), organic mesh to solid (MS-06), Form modelling (FM-01, FM-02), body-fitted meshes (SI-01),
+      nonlinear stress (SI-08), event simulation (SI-09), 3+2 milling (CM-05)
+- [ ] **Generative design**: pick several places on a model, give loads, forces and limits, and get the
+      lightest shape that joins them (in the package)
+- [ ] Check the package's result the same way as the earlier ones when it comes back, then bring it in
+
 ## Requested 2026-12-19
 
 - [x] **Check every change the other AI made** ("Construct Updates", started from fbf5537), one by one.

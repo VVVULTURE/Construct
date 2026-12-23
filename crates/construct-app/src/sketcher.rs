@@ -425,7 +425,7 @@ pub fn curve_poly(s: &Sketch2d, c: &SCurve) -> Vec<[f64; 2]> {
     // drawn instead, so nothing here can fail on bad data.
     if !matches!(c.geom, Geom::Line { .. } | Geom::Circle { .. } | Geom::Arc { .. }) {
         return match s.nurbs(c.id) {
-            Some(n) => n.sample(16),
+            Some(n) => n.smooth(),
             None => construct_sketch::curve_points(&c.geom).iter().filter_map(|p| s.pos(*p)).collect(),
         };
     }
@@ -988,10 +988,14 @@ impl SketchEdit {
                     v.push(("Concentric", Kind::Concentric(a, b)));
                     v.push(("Equal", Kind::Equal(a, b)));
                 }
-                // a spline or conic only where an end of it is joined to the other
+                // two splines, conics or ellipses only where an end of one is joined to the other
                 let plain = |c: Id| self.is_line(c) || self.is_round(c);
-                if if plain(a) && plain(b) { self.is_round(a) || self.is_round(b) } else { construct_sketch::solve::joint(&self.sketch, a, b).is_some() } {
+                let joined = construct_sketch::solve::joint(&self.sketch, a, b).is_some();
+                if if plain(a) || plain(b) { !(self.is_line(a) && self.is_line(b)) } else { joined } {
                     v.push(("Tangent", Kind::Tangent(a, b)));
+                }
+                if joined && !(plain(a) && plain(b)) {
+                    v.push(("Curvature", Kind::Curvature(a, b)));
                 }
             }
             _ => {}
@@ -1085,9 +1089,25 @@ impl SketchEdit {
         })
     }
 
+    /// Adds a constraint and solves. One without a value that cannot hold is not added, and the
+    /// drawing stays as it was.
     pub fn add_constraint(&mut self, k: Kind, ev: &Evaluated) -> Id {
+        let was = self.sketch.clone();
+        let sound = solve::solve(&mut was.clone(), &eval_fn(ev)).ok();
+        let (valued, name) = (k.is_dimension(), k.label());
+        let smooth = matches!(k, Kind::Curvature(..));
         let id = self.sketch.constrain(k);
         self.solve(ev);
+        if !valued && sound && self.report.as_ref().is_some_and(|r| !r.ok()) {
+            self.sketch = was;
+            self.solve(ev);
+            self.message = Some(if smooth {
+                "Curvature cannot be had here: a spline needs enough points between its ends to bend with, four where both ends are to have it, and they must not be held".into()
+            } else {
+                format!("{name} cannot hold together with the other constraints, so it was not added")
+            });
+            return id;
+        }
         if let Some(r) = &self.report
             && r.status == SolveStatus::Conflicting
         {
@@ -1611,7 +1631,7 @@ impl SketchEdit {
                         construct_sketch::spline::fit_spline(&q, false)
                     };
                     let line: Vec<[f64; 2]> = match made {
-                        Ok(n) => n.sample(16),
+                        Ok(n) => n.smooth(),
                         Err(_) => q.clone(),
                     };
                     painter.line(line.iter().filter_map(|x| scr(*x)).collect(), pv);
@@ -1636,7 +1656,7 @@ impl SketchEdit {
                     if let [a, b, apex] = q[..] {
                         painter.line([a, apex, b].iter().filter_map(|x| scr(*x)).collect(), Stroke::new(1.0, Color32::from_gray(120)));
                         if let Ok(c) = construct_sketch::spline::conic(a, apex, b, self.conic_rho) {
-                            painter.line(c.sample(24).iter().filter_map(|x| scr(*x)).collect(), pv);
+                            painter.line(c.smooth().iter().filter_map(|x| scr(*x)).collect(), pv);
                         }
                     } else {
                         painter.line(q.iter().filter_map(|x| scr(*x)).collect(), pv);
@@ -1659,7 +1679,7 @@ impl SketchEdit {
                     };
                     if dist2(a, c) > 1e-12 && rb > 1e-9 {
                         let e = construct_sketch::spline::ellipse(c, [a[0] - c[0], a[1] - c[1]], rb);
-                        painter.line(e.sample(16).iter().filter_map(|x| scr(*x)).collect(), pv);
+                        painter.line(e.smooth().iter().filter_map(|x| scr(*x)).collect(), pv);
                     }
                     if let (Some(s0), Some(s1)) = (scr(c), scr(a)) {
                         painter.line_segment([s0, s1], Stroke::new(1.0, Color32::from_rgb(120, 190, 255)));
@@ -1708,6 +1728,7 @@ pub fn glyph(k: &Kind) -> &'static str {
         Kind::Parallel(..) => "//",
         Kind::Perpendicular(..) => "Perp",
         Kind::Tangent(..) => "T",
+        Kind::Curvature(..) => "G2",
         Kind::Equal(..) => "=",
         Kind::Concentric(..) => "Conc",
         Kind::Midpoint(..) => "M",
@@ -1776,6 +1797,28 @@ mod tests {
 
     fn px(c: &Camera, size: DVec2, x: f64, y: f64) -> DVec2 {
         c.project(DVec3::new(x, y, 0.0), size).unwrap()
+    }
+
+    #[test]
+    fn a_constraint_that_cannot_hold_is_not_added() {
+        let ev = Evaluated::default();
+        let mut se = SketchEdit::new(FeatureId(1), Sketch2d::default(), Frame3::WORLD, true, true);
+        let (l, a, b) = se.sketch.add_line_xy([0.0, 0.0], [10.0, 4.0]);
+        for p in [a, b] {
+            se.sketch.point_mut(p).unwrap().fixed = true;
+        }
+        let was = se.sketch.clone();
+        se.add_constraint(Kind::Horizontal(l), &ev);
+        assert!(se.sketch == was && se.message.as_ref().unwrap().contains("was not added"));
+        // a spline joined to a line can have its tangent and its curvature
+        let (w, p) = se.sketch.add_spline(&[[10.0, 4.0], [20.0, 12.0], [30.0, 4.0], [40.0, 9.0]], false);
+        se.sketch.constrain(Kind::Coincident(p[0], b));
+        se.sel = [l, w].into_iter().collect();
+        let names: Vec<&str> = se.constraint_options().iter().map(|(n, _)| *n).collect();
+        assert_eq!(names, ["Tangent", "Curvature"]);
+        se.add_constraint(Kind::Curvature(l, w), &ev);
+        assert!(se.sketch.constraints.iter().any(|c| matches!(c.kind, Kind::Curvature(..))), "{:?}", se.message);
+        assert!(se.sketch.nurbs(w).unwrap().end_curvature(false).abs() < 1e-8);
     }
 
     #[test]

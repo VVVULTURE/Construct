@@ -797,8 +797,8 @@ fn main() -> ExitCode {
             .map_err(|e| e.to_string())?;
             construct_io::save(&doc, Path::new(out)).map_err(|e| e.to_string())?;
             println!(
-                "wrote {out}: {} lines, {} arcs, {} circles, {} curves as line chains; skipped {:?}",
-                rep.lines, rep.arcs, rep.circles, rep.flattened, rep.skipped
+                "wrote {out}: {} lines, {} arcs, {} circles, {} splines and ellipses, {} damaged splines as line chains; skipped {:?}",
+                rep.lines, rep.arcs, rep.circles, rep.curves, rep.flattened, rep.skipped
             );
             Ok(ExitCode::SUCCESS)
         }

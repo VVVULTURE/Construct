@@ -144,6 +144,61 @@ impl Nurbs2 {
         out
     }
 
+    /// How sharply the curve turns at its start or end, to the left positive, running the way
+    /// it does.
+    pub fn end_curvature(&self, last: bool) -> f64 {
+        if last {
+            return -self.reversed().end_curvature(false);
+        }
+        let p = self.degree;
+        if p < 2 || self.ctrl.len() < 3 {
+            return 0.0;
+        }
+        let h = |i: usize| { let (c, w) = (self.ctrl[i], self.weights[i]); [c[0] * w, c[1] * w, w] };
+        let (a, b, c) = (h(0), h(1), h(2));
+        let (t1, t2) = (self.knots[p + 1] - self.knots[0], self.knots[p + 2] - self.knots[0]);
+        let first: [f64; 3] = std::array::from_fn(|i| p as f64 * (b[i] - a[i]) / t1);
+        let then: [f64; 3] = std::array::from_fn(|i| p as f64 * (c[i] - b[i]) / t2);
+        let second: [f64; 3] = std::array::from_fn(|i| (p - 1) as f64 * (then[i] - first[i]) / t1);
+        let at = self.ctrl[0];
+        let v: [f64; 2] = std::array::from_fn(|i| (first[i] - first[2] * at[i]) / a[2]);
+        let w: [f64; 2] = std::array::from_fn(|i| (second[i] - 2.0 * first[2] * v[i] - second[2] * at[i]) / a[2]);
+        let speed = v[0].hypot(v[1]);
+        if speed < 1e-12 { 0.0 } else { (v[0] * w[1] - v[1] * w[0]) / speed.powi(3) }
+    }
+
+    /// The curve with its last stretch going on as it runs, `by` times that stretch's own
+    /// parameter length further. None where it would run off to infinity on the way.
+    pub fn continued(&self, by: f64) -> Option<Nurbs2> {
+        let p = self.degree;
+        let (lo, hi) = self.domain();
+        let from = self.knots.iter().rev().copied().find(|k| *k < hi)?;
+        let end = self.piece(from, hi);
+        let h: Vec<[f64; 3]> = end.ctrl.iter().zip(&end.weights).map(|(c, w)| [c[0] * w, c[1] * w, *w]).collect();
+        let to = 1.0 + by;
+        // control point i is the polar form at `to` i times and 0 the other times
+        let long: Vec<[f64; 3]> = (0..=p)
+            .map(|i| {
+                let mut d = h.clone();
+                for r in 0..p {
+                    let t = if r < i { to } else { 0.0 };
+                    for j in 0..p - r {
+                        d[j] = std::array::from_fn(|k| (1.0 - t) * d[j][k] + t * d[j + 1][k]);
+                    }
+                }
+                d[0]
+            })
+            .collect();
+        if long.iter().any(|q| q[2] < 1e-6 * h[p][2]) {
+            return None;
+        }
+        let end = hi + by * (hi - from);
+        let mut knots = vec![from; p + 1];
+        knots.extend(std::iter::repeat_n(end, p + 1));
+        let last = Nurbs2 { degree: p, knots, ctrl: long.iter().map(|q| [q[0] / q[2], q[1] / q[2]]).collect(), weights: long.iter().map(|q| q[2]).collect() };
+        Some(if from > lo { self.piece(lo, from).then(&last) } else { last })
+    }
+
     /// Points along the curve, `per_span` per non-empty knot span, ends included.
     pub fn sample(&self, per_span: usize) -> Vec<[f64; 2]> {
         let mut out = Vec::new();
@@ -160,6 +215,17 @@ impl Nurbs2 {
         }
         out.push(self.eval(self.domain().1));
         out
+    }
+
+    /// Points along the curve close enough together to draw it without corners, however few
+    /// stretches it has.
+    pub fn smooth(&self) -> Vec<[f64; 2]> {
+        let p = self.degree;
+        if p < 2 {
+            return self.sample(1);
+        }
+        let spans = self.knots[p..self.knots.len() - p].windows(2).filter(|w| w[1] > w[0]).count();
+        self.sample((96 / spans.max(1)).max(16))
     }
 
     /// The same curve traversed the other way.
@@ -538,6 +604,24 @@ pub fn conic(a: [f64; 2], apex: [f64; 2], b: [f64; 2], rho: f64) -> Result<Nurbs
         weights: vec![1.0, w, 1.0],
         ctrl: vec![a, apex, b],
     })
+}
+
+/// Part of an ellipse, exactly: the places `c + u cos a + v sin a` for `a` from `from` on, as
+/// far as `turn` goes, which is backwards where that is negative.
+pub fn ellipse_arc(c: [f64; 2], u: [f64; 2], v: [f64; 2], from: f64, turn: f64) -> Nurbs2 {
+    let n = (turn.abs() / std::f64::consts::FRAC_PI_2 - 1e-9).ceil().max(1.0) as usize;
+    let step = turn / n as f64;
+    let mid = (step / 2.0).cos();
+    let at = |a: f64, far: f64| [0, 1].map(|i| c[i] + (u[i] * a.cos() + v[i] * a.sin()) * far);
+    let (mut ctrl, mut weights, mut knots) = (vec![at(from, 1.0)], vec![1.0], vec![0.0; 3]);
+    for k in 0..n {
+        let a = from + step * k as f64;
+        ctrl.extend([at(a + step / 2.0, 1.0 / mid), at(a + step, 1.0)]);
+        weights.extend([mid, 1.0]);
+        let t = (k + 1) as f64 / n as f64;
+        knots.extend(std::iter::repeat_n(t, if k + 1 == n { 3 } else { 2 }));
+    }
+    Nurbs2 { degree: 2, knots, ctrl, weights }
 }
 
 /// An exact full ellipse: centre `c`, semi-axis vector `major` (the direction and length of

@@ -488,6 +488,52 @@ impl Sketch2d {
         self.add_point(q[0], q[1])
     }
 
+    /// The other curve's own end where that is the place, else a new point kept on it.
+    fn point_kept_on(&mut self, other: Id, at: P) -> Id {
+        let shared = self.curve(other).and_then(|o| o.geom.ends()).and_then(|(p, q)| [p, q].into_iter().find(|e| self.pos(*e).is_some_and(|e| len(sub(e, at)) < 1e-7)));
+        shared.unwrap_or_else(|| {
+            let p = self.add_point(at[0], at[1]);
+            self.constrain(Kind::PointOnCurve(p, other));
+            p
+        })
+    }
+
+    /// Extend for splines, pieces of ellipses and conics: on as the last stretch runs.
+    fn extend_spline(&mut self, curve: Id, pick: P, (a, b): (Id, Id)) -> Result<(), String> {
+        let me = self.nurbs(curve).ok_or_else(|| format!("curve {curve} cannot be made"))?;
+        let (first, end) = (me.ctrl[0], me.ctrl[me.ctrl.len() - 1]);
+        let last = len(sub(end, pick)) < len(sub(first, pick));
+        let me = if last { me } else { me.reversed() };
+        let (lo, hi) = me.domain();
+        let here = me.eval(hi);
+        let reach = 4.0 * self.points.iter().map(|p| len(sub([p.x, p.y], here))).fold(1.0, f64::max);
+        let others: Vec<(Id, Nurbs2, Option<Prim>)> = self.curves.iter().filter(|o| o.id != curve).filter_map(|o| Some((o.id, self.whole(o.id)?, self.prim(o.id).ok()))).collect();
+        // further and further, so that the first curve in the way is met first
+        let mut by = 0.25;
+        while let Some(long) = me.continued(by).filter(|_| by < 5000.0) {
+            let top = long.domain().1;
+            let more = long.piece(hi, top);
+            let hair = 1e-9 * (hi - lo);
+            let next = others
+                .iter()
+                .flat_map(|(id, n, arc)| meet::crossings(&more, n).into_iter().map(move |c| (c.0, *id, arc)))
+                .filter(|(u, _, arc)| *u > hi + hair && len(sub(more.eval(*u), here)) > 1e-7 && arc.as_ref().is_none_or(|x| x.on(more.eval(*u), 1e-7)))
+                .min_by(|x, y| x.0.total_cmp(&y.0));
+            if let Some((u, other, _)) = next {
+                let p = self.point_kept_on(other, more.eval(u));
+                let from = me.knots.iter().rev().copied().find(|k| *k < hi).unwrap_or(lo);
+                let new = me.continued((u - hi) / (hi - from)).ok_or("the curve cannot be extended that far")?;
+                self.put_pieces(curve, vec![if last { (new, a, p) } else { (new.reversed(), p, b) }]);
+                return Ok(());
+            }
+            if more.sample(8).iter().any(|p| len(sub(*p, here)) > reach) {
+                break;
+            }
+            by *= 1.5;
+        }
+        Err("there is no curve in its way to extend to".into())
+    }
+
     fn trim_spline(&mut self, curve: Id, pick: P) -> Result<(), String> {
         let me = self.nurbs(curve).ok_or_else(|| format!("curve {curve} cannot be made"))?;
         let cuts = self.cuts_on(curve)?;
@@ -595,10 +641,10 @@ impl Sketch2d {
     /// Lengthens a line or arc at the end nearer to `pick` as far as the next curve in its way,
     /// and keeps that end on it.
     pub fn extend(&mut self, curve: Id, pick: P) -> Result<(), String> {
-        let me = self.prim(curve).map_err(|_| "only lines and arcs can be extended")?;
         let Some((a, b)) = self.curve(curve).and_then(|c| c.geom.ends()) else {
-            return Err("a circle has no end to extend".into());
+            return Err("a closed curve has no end to extend".into());
         };
+        let Ok(me) = self.prim(curve) else { return self.extend_spline(curve, pick, (a, b)) };
         let last = len(sub(me.at(me.span()), pick)) < len(sub(me.at(0.0), pick));
         let end = me.at(if last { me.span() } else { 0.0 });
         // as far as anything there is to reach
@@ -630,16 +676,7 @@ impl Sketch2d {
             .min_by(|x, y| x.0.total_cmp(&y.0));
         let (_, at, other) = next.ok_or("there is no curve in its way to extend to")?;
         self.forget_length(curve);
-        // the other curve's own end where that is the place, else a point kept on it
-        let shared = self.curve(other).and_then(|o| o.geom.ends()).and_then(|(p, q)| [p, q].into_iter().find(|e| self.pos(*e).is_some_and(|e| len(sub(e, at)) < 1e-7)));
-        let p = match shared {
-            Some(p) => p,
-            None => {
-                let p = self.add_point(at[0], at[1]);
-                self.constrain(Kind::PointOnCurve(p, other));
-                p
-            }
-        };
+        let p = self.point_kept_on(other, at);
         self.set_end(curve, last, p);
         self.drop_if_unused(if last { b } else { a });
         Ok(())

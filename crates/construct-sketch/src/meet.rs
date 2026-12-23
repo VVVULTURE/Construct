@@ -73,6 +73,40 @@ pub fn nearest(n: &Nurbs2, p: P) -> (f64, P) {
     best
 }
 
+/// Where the curve comes nearest to a line or circle or is farthest to one side of it: how far
+/// it is from it there, where that is least. `off` tells how far a place is to the side, and
+/// which way that grows. `None` where the curve only runs past, never alongside.
+pub fn touching(n: &Nurbs2, off: impl Fn(P) -> (f64, P)) -> Option<f64> {
+    let slope = |u: f64| {
+        let (q, d) = n.eval_d(u);
+        let (_, w) = off(q);
+        w[0] * d[0] + w[1] * d[1]
+    };
+    let at: Vec<(f64, f64)> = places(n).into_iter().map(|(u, _)| (u, slope(u))).collect();
+    let mut best: Option<f64> = None;
+    for w in at.windows(2) {
+        let ((mut a, mut fa), (mut b, mut fb)) = (w[0], w[1]);
+        if fa * fb > 0.0 {
+            continue;
+        }
+        for i in 0..80 {
+            if fa == 0.0 || fb == 0.0 || b - a < 1e-15 * (1.0 + a.abs()) {
+                break;
+            }
+            // the secant, and every third time the middle
+            let m = if i % 3 == 2 { (a + b) / 2.0 } else { (a * fb - b * fa) / (fb - fa) };
+            let m = if m > a && m < b { m } else { (a + b) / 2.0 };
+            let fm = slope(m);
+            if fm * fa > 0.0 { (a, fa) = (m, fm) } else { (b, fb) = (m, fm) }
+        }
+        let d = off(n.eval(if fa.abs() < fb.abs() { a } else { b })).0;
+        if best.is_none_or(|x| d.abs() < x.abs()) {
+            best = Some(d);
+        }
+    }
+    best
+}
+
 /// Where two curves cross or an end of one lies on the other, as the parameters on both. Two
 /// that only touch between their ends, without crossing, may be missed.
 pub fn crossings(a: &Nurbs2, b: &Nurbs2) -> Vec<(f64, f64)> {

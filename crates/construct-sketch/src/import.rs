@@ -1,11 +1,12 @@
 //! 2D drawing import: DXF (ASCII) and SVG into a sketch.
 //!
 //! Lines, circles and arcs come in as sketch lines, circles and arcs. Polyline bulges become
-//! arcs. Splines, ellipses and Bézier curves have no sketch equivalent yet, so they come in as
-//! chains of short lines within 0.01 mm of the curve. Endpoints within 1e-6 mm are welded into one
+//! arcs. Splines, ellipses and Bézier curves come in exactly, as ellipses and NURBS curves; only
+//! a damaged spline that cannot be held as one becomes a chain of short lines. Endpoints within 1e-6 mm are welded into one
 //! sketch point so that closed outlines form profiles. Units are converted to millimetres.
 //! The files are parsed as data only: nothing in them is executed or fetched.
 
+use crate::spline::{Nurbs2, ellipse_arc};
 use crate::{Geom, Id, SCurve, Sketch2d};
 use glam::{DAffine2, DVec2};
 use std::collections::HashMap;
@@ -18,7 +19,9 @@ pub struct ImportReport {
     pub lines: usize,
     pub arcs: usize,
     pub circles: usize,
-    /// Curves brought in as line chains (splines, ellipses, Béziers).
+    /// Splines, ellipses and Béziers.
+    pub curves: usize,
+    /// Damaged splines brought in as line chains.
     pub flattened: usize,
     /// Entity or element kinds that were skipped, with counts.
     pub skipped: Vec<(String, usize)>,
@@ -37,8 +40,13 @@ impl Builder {
     }
     fn pt(&mut self, p: DVec2) -> Id {
         let key = ((p.x * 1e6).round() as i64, (p.y * 1e6).round() as i64);
-        if let Some(id) = self.weld.get(&key) {
-            return *id;
+        // in this cell or one beside it
+        for (dx, dy) in [(0, 0), (1, 0), (-1, 0), (0, 1), (0, -1), (1, 1), (1, -1), (-1, 1), (-1, -1)] {
+            if let Some(id) = self.weld.get(&(key.0 + dx, key.1 + dy))
+                && self.s.pos(*id).is_some_and(|q| (DVec2::from(q) - p).length() < 1e-6)
+            {
+                return *id;
+            }
         }
         let id = self.s.add_point(p.x, p.y);
         self.weld.insert(key, id);
@@ -49,8 +57,10 @@ impl Builder {
             return;
         }
         let (pa, pb) = (self.pt(a), self.pt(b));
-        self.s.add_line(pa, pb);
-        self.rep.lines += 1;
+        if pa != pb {
+            self.s.add_line(pa, pb);
+            self.rep.lines += 1;
+        }
     }
     fn circle(&mut self, c: DVec2, r: f64) {
         if r > 1e-9 {
@@ -76,6 +86,78 @@ impl Builder {
         let id = self.s.alloc();
         self.s.curves.push(SCurve { id, geom: Geom::Arc { c: pc, a: pa, b: pb }, construction: false });
         self.rep.arcs += 1;
+    }
+    fn ellipse(&mut self, c: DVec2, major: DVec2, minor: f64) {
+        self.s.add_ellipse(c.into(), (c + major).into(), minor);
+        self.rep.curves += 1;
+    }
+    /// A free curve, in two halves if it ends where it starts. False if it cannot be held.
+    fn curve(&mut self, n: &Nurbs2) -> bool {
+        let p = n.degree;
+        let m = n.ctrl.len();
+        let inner = |k: &&[f64]| k[0] > n.knots[p] && k[0] < n.knots[m];
+        let sound = (1..=9).contains(&p)
+            && m > p
+            && n.knots.len() == m + p + 1
+            && n.weights.len() == m
+            && n.ctrl.iter().flatten().chain(&n.knots).all(|v| v.is_finite())
+            && n.weights.iter().all(|w| w.is_finite() && *w > 0.0)
+            && n.knots.windows(2).all(|w| w[0] <= w[1])
+            && n.knots[p] < n.knots[m]
+            && n.knots.chunk_by(|a, b| a == b).filter(inner).all(|k| k.len() <= p);
+        if !sound {
+            return false;
+        }
+        // whatever the knots are like at the ends, the curve is to start and end at a point
+        let (lo, hi) = n.domain();
+        let n = n.piece(lo, hi);
+        let first = n.ctrl[0];
+        let at_start = |q: &[f64; 2]| (q[0] - first[0]).hypot(q[1] - first[1]) < 1e-6;
+        if n.ctrl.iter().all(at_start) {
+            return true;
+        }
+        if p == 1 {
+            let pts: Vec<DVec2> = n.ctrl.iter().map(|q| DVec2::from(*q)).collect();
+            self.chain(&pts, false);
+            return true;
+        }
+        let halves = if at_start(&n.ctrl[n.ctrl.len() - 1]) {
+            let mid = n.knots.iter().copied().filter(|k| *k > lo && *k < hi).min_by(|a, b| (a - (lo + hi) / 2.0).abs().total_cmp(&(b - (lo + hi) / 2.0).abs())).unwrap_or((lo + hi) / 2.0);
+            vec![n.piece(lo, mid), n.piece(mid, hi)]
+        } else {
+            vec![n]
+        };
+        for h in halves {
+            let last = h.ctrl.len() - 1;
+            let ctrl: Vec<Id> = h.ctrl.iter().enumerate().map(|(i, q)| if i == 0 || i == last { self.pt(DVec2::from(*q)) } else { self.s.add_point(q[0], q[1]) }).collect();
+            let id = self.s.alloc();
+            self.s.curves.push(SCurve { id, geom: Geom::Nurbs { ctrl, weights: h.weights, knots: h.knots, degree: h.degree }, construction: false });
+        }
+        self.rep.curves += 1;
+        true
+    }
+    /// A spline through points.
+    fn through(&mut self, pts: &[DVec2], closed: bool) -> bool {
+        let mut ids: Vec<Id> = pts.iter().map(|p| self.pt(*p)).collect();
+        ids.dedup();
+        let round = ids.len() > 1 && ids[0] == ids[ids.len() - 1];
+        if round {
+            ids.pop();
+        }
+        let closed = closed || round;
+        match ids.len() {
+            0 | 1 => return false,
+            2 => {
+                self.s.add_line(ids[0], ids[1]);
+                self.rep.lines += 1;
+            }
+            _ => {
+                let id = self.s.alloc();
+                self.s.curves.push(SCurve { id, geom: Geom::Spline { pts: ids, closed }, construction: false });
+                self.rep.curves += 1;
+            }
+        }
+        true
     }
     fn chain(&mut self, pts: &[DVec2], closed: bool) {
         for w in pts.windows(2) {
@@ -161,16 +243,6 @@ fn bspline_points(degree: usize, knots: &[f64], ctrl: &[DVec2], weights: &[f64])
     Some(pts.into_iter().map(|(_, p)| p).collect())
 }
 
-fn ellipse_points(c: DVec2, major: DVec2, ratio: f64, t0: f64, t1: f64) -> Vec<DVec2> {
-    let minor = major.perp() * ratio;
-    let mut sweep = t1 - t0;
-    if sweep <= 0.0 {
-        sweep += TAU;
-    }
-    let n = ((major.length() / FLAT_TOL).sqrt() * sweep / 2.0).ceil().clamp(8.0, 2000.0) as usize;
-    (0..=n).map(|i| t0 + sweep * i as f64 / n as f64).map(|t| c + major * t.cos() + minor * t.sin()).collect()
-}
-
 /// Reads an ASCII DXF's ENTITIES section into a sketch (mm, xy plane).
 pub fn from_dxf(text: &str) -> Result<(Sketch2d, ImportReport), String> {
     let lines: Vec<&str> = text.lines().map(|l| l.trim()).collect();
@@ -221,10 +293,17 @@ pub fn from_dxf(text: &str) -> Result<(Sketch2d, ImportReport), String> {
         let get = |c: i32| g.iter().find(|(k, _)| *k == c).map(|(_, v)| *v);
         let f = |c: i32| -> Result<f64, String> { get(c).map(num).unwrap_or(Ok(0.0)).map(|x| x) };
         let p = |cx: i32, cy: i32| -> Result<DVec2, String> { Ok(DVec2::new(f(cx)?, f(cy)?) * scale) };
+        // drawn looking at it from below: what is given in the plane of the drawing is mirrored
+        let under = f(230)? < 0.0;
+        let face = |q: DVec2| if under { DVec2::new(-q.x, q.y) } else { q };
         match kind {
             "LINE" => b.line(p(10, 20)?, p(11, 21)?),
-            "CIRCLE" => b.circle(p(10, 20)?, f(40)? * scale),
-            "ARC" => b.arc(p(10, 20)?, f(40)? * scale, f(50)?.to_radians(), f(51)?.to_radians()),
+            "CIRCLE" => b.circle(face(p(10, 20)?), f(40)? * scale),
+            "ARC" => {
+                let (a0, a1) = (f(50)?.to_radians(), f(51)?.to_radians());
+                let (a0, a1) = if under { (PI - a1, PI - a0) } else { (a0, a1) };
+                b.arc(face(p(10, 20)?), f(40)? * scale, a0, a1);
+            }
             "POINT" => {
                 let q = p(10, 20)?;
                 b.s.add_point(q.x, q.y);
@@ -249,6 +328,9 @@ pub fn from_dxf(text: &str) -> Result<(Sketch2d, ImportReport), String> {
                         _ => {}
                     }
                 }
+                for v in &mut verts {
+                    *v = (face(v.0), if under { -v.1 } else { v.1 });
+                }
                 emit_poly(&mut b, &verts, closed);
             }
             "POLYLINE" => {
@@ -257,7 +339,7 @@ pub fn from_dxf(text: &str) -> Result<(Sketch2d, ImportReport), String> {
             }
             "VERTEX" => {
                 if let Some((v, _)) = &mut poly {
-                    v.push((p(10, 20)?, f(42)?));
+                    v.push((face(p(10, 20)?), if under { -f(42)? } else { f(42)? }));
                 }
             }
             "SEQEND" => {
@@ -272,7 +354,11 @@ pub fn from_dxf(text: &str) -> Result<(Sketch2d, ImportReport), String> {
                 let xs: Vec<f64> = g.iter().filter(|(c, _)| *c == 10).map(|(_, v)| num(v)).collect::<Result<_, _>>()?;
                 let ys: Vec<f64> = g.iter().filter(|(c, _)| *c == 20).map(|(_, v)| num(v)).collect::<Result<_, _>>()?;
                 let ctrl: Vec<DVec2> = xs.iter().zip(&ys).map(|(x, y)| DVec2::new(*x, *y) * scale).collect();
-                if let Some(pts) = bspline_points(degree, &knots, &ctrl, &weights) {
+                let flags = get(70).and_then(|v| v.parse::<i32>().ok()).unwrap_or(0);
+                let w = if weights.len() == ctrl.len() { weights.clone() } else { vec![1.0; ctrl.len()] };
+                let whole = Nurbs2 { degree, knots: knots.clone(), ctrl: ctrl.iter().map(|q| (*q).into()).collect(), weights: w };
+                if b.curve(&whole) {
+                } else if let Some(pts) = bspline_points(degree, &knots, &ctrl, &weights).filter(|p| p.iter().all(|q| q.is_finite())) {
                     b.chain(&pts, false);
                     b.rep.flattened += 1;
                 } else {
@@ -280,10 +366,7 @@ pub fn from_dxf(text: &str) -> Result<(Sketch2d, ImportReport), String> {
                     let fx: Vec<f64> = g.iter().filter(|(c, _)| *c == 11).map(|(_, v)| num(v)).collect::<Result<_, _>>()?;
                     let fy: Vec<f64> = g.iter().filter(|(c, _)| *c == 21).map(|(_, v)| num(v)).collect::<Result<_, _>>()?;
                     let pts: Vec<DVec2> = fx.iter().zip(&fy).map(|(x, y)| DVec2::new(*x, *y) * scale).collect();
-                    if pts.len() >= 2 {
-                        b.chain(&pts, false);
-                        b.rep.flattened += 1;
-                    } else {
+                    if !b.through(&pts, flags & 1 == 1) {
                         b.skip("SPLINE (unreadable)");
                     }
                 }
@@ -293,10 +376,15 @@ pub fn from_dxf(text: &str) -> Result<(Sketch2d, ImportReport), String> {
                 let major = p(11, 21)?;
                 let ratio = f(40)?;
                 let (t0, t1) = (get(41).map(num).transpose()?.unwrap_or(0.0), get(42).map(num).transpose()?.unwrap_or(TAU));
-                let pts = ellipse_points(c, major, ratio, t0, t1);
-                let closed = (t1 - t0 - TAU).abs() < 1e-9;
-                b.chain(if closed { &pts[..pts.len() - 1] } else { &pts }, closed);
-                b.rep.flattened += 1;
+                let turn = if t1 > t0 { t1 - t0 } else { t1 - t0 + TAU };
+                if !(major.length() > 1e-9 && ratio > 1e-9 && turn.is_finite()) {
+                    b.skip("ELLIPSE (without a size)");
+                } else if turn > TAU - 1e-9 {
+                    b.ellipse(c, major, major.length() * ratio);
+                } else {
+                    let minor = major.perp() * if under { -ratio } else { ratio };
+                    b.curve(&ellipse_arc(c.into(), major.into(), minor.into(), t0, turn));
+                }
             }
             other => b.skip(other),
         }
@@ -433,11 +521,22 @@ fn tags(text: &str) -> Vec<Tag<'_>> {
 }
 
 fn numbers(s: &str) -> Vec<f64> {
+    numbers_of(s, false)
+}
+
+/// The numbers in a text. With `arcs` they are the sevens of a path's `A`, the fourth and fifth
+/// of which are single digits that need nothing between them and the next number.
+fn numbers_of(s: &str, arcs: bool) -> Vec<f64> {
     let mut out = Vec::new();
     let b = s.as_bytes();
     let mut i = 0;
     while i < b.len() {
         let c = b[i];
+        if arcs && matches!(out.len() % 7, 3 | 4) && matches!(c, b'0' | b'1') {
+            out.push((c - b'0') as f64);
+            i += 1;
+            continue;
+        }
         if c == b'-' || c == b'+' || c == b'.' || c.is_ascii_digit() {
             let start = i;
             i += 1;
@@ -520,35 +619,45 @@ fn path_cmds(d: &str) -> Vec<(char, Vec<f64>)> {
     for (i, ch) in d.char_indices() {
         if ch.is_ascii_alphabetic() && ch != 'e' && ch != 'E' {
             if let Some((c, s)) = cur {
-                out.push((c, numbers(&d[s..i])));
+                out.push((c, numbers_of(&d[s..i], matches!(c, 'a' | 'A'))));
             }
             cur = Some((ch, i + 1));
         }
     }
     if let Some((c, s)) = cur {
-        out.push((c, numbers(&d[s..])));
+        out.push((c, numbers_of(&d[s..], matches!(c, 'a' | 'A'))));
     }
     out
 }
 
-fn flatten_cubic(p0: DVec2, p1: DVec2, p2: DVec2, p3: DVec2, out: &mut Vec<DVec2>) {
-    let est = (p1 - p0).length() + (p2 - p1).length() + (p3 - p2).length();
-    let flatness = ((p1 - (p0 * 2.0 + p3) / 3.0).length()).max((p2 - (p0 + p3 * 2.0) / 3.0).length());
-    let n = ((flatness / FLAT_TOL).sqrt() * 2.0).ceil().clamp(1.0, 4000.0).max((est / 50.0).ceil()) as usize;
-    for i in 1..=n {
-        let t = i as f64 / n as f64;
-        let u = 1.0 - t;
-        out.push(p0 * u * u * u + p1 * 3.0 * u * u * t + p2 * 3.0 * u * t * t + p3 * t * t * t);
-    }
+/// A stretch of a path, from where the one before it ended, in the path's own units.
+#[derive(Debug, Clone)]
+enum Step {
+    Line(DVec2),
+    Curve(Nurbs2),
+    /// Part of an ellipse: centre, half axes as vectors, where it starts and how far it turns.
+    Arc { c: DVec2, u: DVec2, v: DVec2, from: f64, turn: f64, to: DVec2 },
 }
 
-/// SVG arc to points (endpoint parameterisation, SVG spec F.6).
-#[allow(clippy::too_many_arguments)]
-fn flatten_arc(p0: DVec2, rx: f64, ry: f64, phi_deg: f64, large: bool, sweep: bool, p1: DVec2, out: &mut Vec<DVec2>) {
+fn bezier(p: &[DVec2]) -> Step {
+    let (a, b) = (p[0], p[p.len() - 1]);
+    let way = b - a;
+    // one with its handles in order along the straight line between its ends is that line
+    let l = way.length();
+    let along: Vec<f64> = p.iter().map(|q| (*q - a).dot(way) / (l * l)).collect();
+    if l > 0.0 && p.iter().all(|q| (*q - a).perp_dot(way).abs() < 1e-9 * l * l) && along.windows(2).all(|w| w[1] >= w[0] - 1e-9) {
+        return Step::Line(b);
+    }
+    let n = p.len();
+    let knots = [vec![0.0; n], vec![1.0; n]].concat();
+    Step::Curve(Nurbs2 { degree: n - 1, knots, ctrl: p.iter().map(|q| (*q).into()).collect(), weights: vec![1.0; n] })
+}
+
+/// An SVG arc by its ends (SVG spec F.6).
+fn svg_arc(p0: DVec2, rx: f64, ry: f64, phi_deg: f64, large: bool, sweep: bool, p1: DVec2) -> Step {
     let (mut rx, mut ry) = (rx.abs(), ry.abs());
     if rx < 1e-12 || ry < 1e-12 || (p0 - p1).length() < 1e-12 {
-        out.push(p1);
-        return;
+        return Step::Line(p1);
     }
     let phi = phi_deg.to_radians();
     let (c, s) = (phi.cos(), phi.sin());
@@ -568,133 +677,126 @@ fn flatten_arc(p0: DVec2, rx: f64, ry: f64, phi_deg: f64, large: bool, sweep: bo
     let cp = DVec2::new(k * rx * x1.y / ry, -k * ry * x1.x / rx);
     let mid = (p0 + p1) / 2.0;
     let centre = DVec2::new(c * cp.x - s * cp.y, s * cp.x + c * cp.y) + mid;
-    let ang = |u: DVec2, v: DVec2| u.angle_to(v);
     let u = DVec2::new((x1.x - cp.x) / rx, (x1.y - cp.y) / ry);
     let v = DVec2::new((-x1.x - cp.x) / rx, (-x1.y - cp.y) / ry);
-    let t0 = ang(DVec2::X, u);
-    let mut dt = ang(u, v);
-    if !sweep && dt > 0.0 {
-        dt -= TAU;
-    } else if sweep && dt < 0.0 {
-        dt += TAU;
+    let from = DVec2::X.angle_to(u);
+    let mut turn = u.angle_to(v);
+    if !sweep && turn > 0.0 {
+        turn -= TAU;
+    } else if sweep && turn < 0.0 {
+        turn += TAU;
     }
-    let r = rx.max(ry);
-    let n = ((r / FLAT_TOL).sqrt() * dt.abs() / 2.0).ceil().clamp(2.0, 4000.0) as usize;
-    for i in 1..=n {
-        let t = t0 + dt * i as f64 / n as f64;
-        let q = DVec2::new(rx * t.cos(), ry * t.sin());
-        out.push(DVec2::new(c * q.x - s * q.y, s * q.x + c * q.y) + centre);
-    }
+    Step::Arc { c: centre, u: DVec2::new(c, s) * rx, v: DVec2::new(-s, c) * ry, from, turn, to: p1 }
 }
 
-/// Subpaths of a path: point lists and whether each is closed (in the path's own units).
-fn path_subpaths(d: &str) -> Vec<(Vec<DVec2>, bool)> {
-    let mut subs = Vec::new();
-    let mut pts: Vec<DVec2> = Vec::new();
+/// The stretches of a path, each with where it starts, in the path's own units.
+fn path_steps(d: &str) -> Vec<(DVec2, Step)> {
+    let mut out: Vec<(DVec2, Step)> = Vec::new();
     let mut cur = DVec2::ZERO;
     let mut start = DVec2::ZERO;
+    // the handle that a smooth curve after a cubic or a quadratic one reflects
     let mut last_ctrl: Option<DVec2> = None;
     let mut last_q: Option<DVec2> = None;
-    let flush = |pts: &mut Vec<DVec2>, subs: &mut Vec<(Vec<DVec2>, bool)>, closed: bool| {
-        if pts.len() >= 2 {
-            subs.push((std::mem::take(pts), closed));
-        } else {
-            pts.clear();
-        }
-    };
     for (cmd, v) in path_cmds(d) {
         let rel = cmd.is_ascii_lowercase();
         let at = |cur: DVec2, x: f64, y: f64| if rel { cur + DVec2::new(x, y) } else { DVec2::new(x, y) };
-        match cmd.to_ascii_uppercase() {
+        let upper = cmd.to_ascii_uppercase();
+        let (mut cubic, mut quadratic) = (None, None);
+        match upper {
             'M' => {
-                flush(&mut pts, &mut subs, false);
-                for (k, c) in v.chunks_exact(2).enumerate() {
-                    cur = at(cur, c[0], c[1]);
-                    if k == 0 {
-                        start = cur;
-                    }
-                    pts.push(cur);
+                let mut c = v.chunks_exact(2);
+                let Some(p) = c.next() else { continue };
+                cur = at(cur, p[0], p[1]);
+                start = cur;
+                for c in c {
+                    let to = at(cur, c[0], c[1]);
+                    out.push((cur, Step::Line(to)));
+                    cur = to;
                 }
-                last_ctrl = None;
-                last_q = None;
             }
             'L' => {
                 for c in v.chunks_exact(2) {
-                    cur = at(cur, c[0], c[1]);
-                    pts.push(cur);
+                    let to = at(cur, c[0], c[1]);
+                    out.push((cur, Step::Line(to)));
+                    cur = to;
                 }
-                last_ctrl = None;
-                last_q = None;
             }
-            'H' => {
+            'H' | 'V' => {
                 for x in &v {
-                    cur = DVec2::new(if rel { cur.x + x } else { *x }, cur.y);
-                    pts.push(cur);
+                    let to = match (upper, rel) {
+                        ('H', true) => DVec2::new(cur.x + x, cur.y),
+                        ('H', false) => DVec2::new(*x, cur.y),
+                        (_, true) => DVec2::new(cur.x, cur.y + x),
+                        (_, false) => DVec2::new(cur.x, *x),
+                    };
+                    out.push((cur, Step::Line(to)));
+                    cur = to;
                 }
-                last_ctrl = None;
-                last_q = None;
             }
-            'V' => {
-                for y in &v {
-                    cur = DVec2::new(cur.x, if rel { cur.y + y } else { *y });
-                    pts.push(cur);
-                }
-                last_ctrl = None;
-                last_q = None;
-            }
-            'C' => {
-                for c in v.chunks_exact(6) {
-                    let (p1, p2, p3) = (at(cur, c[0], c[1]), at(cur, c[2], c[3]), at(cur, c[4], c[5]));
-                    flatten_cubic(cur, p1, p2, p3, &mut pts);
-                    last_ctrl = Some(p2);
+            'C' | 'S' => {
+                cubic = last_ctrl;
+                for c in v.chunks_exact(if upper == 'C' { 6 } else { 4 }) {
+                    let n = c.len();
+                    let p1 = if upper == 'C' { at(cur, c[0], c[1]) } else { cubic.map_or(cur, |q| cur * 2.0 - q) };
+                    let (p2, p3) = (at(cur, c[n - 4], c[n - 3]), at(cur, c[n - 2], c[n - 1]));
+                    out.push((cur, bezier(&[cur, p1, p2, p3])));
+                    cubic = Some(p2);
                     cur = p3;
                 }
-                last_q = None;
-            }
-            'S' => {
-                for c in v.chunks_exact(4) {
-                    let p1 = last_ctrl.map(|q| cur * 2.0 - q).unwrap_or(cur);
-                    let (p2, p3) = (at(cur, c[0], c[1]), at(cur, c[2], c[3]));
-                    flatten_cubic(cur, p1, p2, p3, &mut pts);
-                    last_ctrl = Some(p2);
-                    cur = p3;
-                }
-                last_q = None;
             }
             'Q' | 'T' => {
-                let step = if cmd.eq_ignore_ascii_case(&'Q') { 4 } else { 2 };
-                for c in v.chunks_exact(step) {
-                    let (q, p2) = if step == 4 { (at(cur, c[0], c[1]), at(cur, c[2], c[3])) } else { (last_q.map(|q| cur * 2.0 - q).unwrap_or(cur), at(cur, c[0], c[1])) };
-                    flatten_cubic(cur, cur + (q - cur) * 2.0 / 3.0, p2 + (q - p2) * 2.0 / 3.0, p2, &mut pts);
-                    last_q = Some(q);
+                quadratic = last_q;
+                for c in v.chunks_exact(if upper == 'Q' { 4 } else { 2 }) {
+                    let n = c.len();
+                    let q = if upper == 'Q' { at(cur, c[0], c[1]) } else { quadratic.map_or(cur, |q| cur * 2.0 - q) };
+                    let p2 = at(cur, c[n - 2], c[n - 1]);
+                    out.push((cur, bezier(&[cur, q, p2])));
+                    quadratic = Some(q);
                     cur = p2;
                 }
-                last_ctrl = None;
             }
             'A' => {
                 for c in v.chunks_exact(7) {
                     let p1 = at(cur, c[5], c[6]);
-                    flatten_arc(cur, c[0], c[1], c[2], c[3] != 0.0, c[4] != 0.0, p1, &mut pts);
+                    out.push((cur, svg_arc(cur, c[0], c[1], c[2], c[3] != 0.0, c[4] != 0.0, p1)));
                     cur = p1;
                 }
-                last_ctrl = None;
-                last_q = None;
             }
             'Z' => {
-                if pts.last().is_some_and(|p| (*p - start).length() < 1e-9) {
-                    pts.pop();
-                }
-                flush(&mut pts, &mut subs, true);
+                out.push((cur, Step::Line(start)));
                 cur = start;
-                pts.push(cur);
-                last_ctrl = None;
-                last_q = None;
             }
-            _ => {}
+            _ => continue,
+        }
+        (last_ctrl, last_q) = (cubic, quadratic);
+    }
+    out
+}
+
+/// Puts a path into the sketch through the transform `m`.
+fn put_path(b: &mut Builder, d: &str, m: &DAffine2, similar: bool) {
+    let tp = |p: DVec2| m.transform_point2(p);
+    for (start, s) in path_steps(d) {
+        match s {
+            Step::Line(p) => b.line(tp(start), tp(p)),
+            Step::Curve(n) => {
+                b.curve(&n.mapped(|q| tp(DVec2::from(q)).into()));
+            }
+            Step::Arc { c, u, v, from, turn, to } => {
+                let (r, mid) = (u.length(), tp(c));
+                if similar && (r - v.length()).abs() < 1e-9 * r {
+                    let (p, q) = (tp(start) - mid, tp(to) - mid);
+                    // counter-clockwise in the sketch, whichever way it was drawn
+                    let left = (turn > 0.0) == (m.matrix2.determinant() > 0.0);
+                    let (p, q) = if left { (p, q) } else { (q, p) };
+                    b.arc(mid, p.length(), p.to_angle(), q.to_angle());
+                } else {
+                    let (u, v) = (m.transform_vector2(u), m.transform_vector2(v));
+                    b.curve(&ellipse_arc(mid.into(), u.into(), v.into(), from, turn));
+                }
+            }
         }
     }
-    flush(&mut pts, &mut subs, false);
-    subs
 }
 
 /// Reads the shapes of an SVG into a sketch (mm). SVG's y runs down the page; the sketch's runs
@@ -767,7 +869,16 @@ pub fn from_svg(text: &str) -> Result<(Sketch2d, ImportReport), String> {
             "line" => b.line(tp(DVec2::new(f("x1"), f("y1"))), tp(DVec2::new(f("x2"), f("y2")))),
             "rect" => {
                 let (x, y, w, h) = (f("x"), f("y"), f("width"), f("height"));
-                if w > 0.0 && h > 0.0 {
+                // one corner radius stands for both
+                let (rx, ry) = (attr(t, "rx").filter(|v| v != "auto"), attr(t, "ry").filter(|v| v != "auto"));
+                let first = |v: &Option<String>| v.as_ref().and_then(|v| numbers(v).first().copied());
+                let (rx, ry) = (first(&rx).or(first(&ry)).unwrap_or(0.0).min(w / 2.0), first(&ry).or(first(&rx)).unwrap_or(0.0).min(h / 2.0));
+                if w > 0.0 && h > 0.0 && rx > 0.0 && ry > 0.0 {
+                    let (p, q) = (w - 2.0 * rx, h - 2.0 * ry);
+                    let a = |x: f64, y: f64| format!("a{rx} {ry} 0 0 1 {} {}", x * rx, y * ry);
+                    let d = format!("M{} {y}h{p}{}v{q}{}h{}{}v{}{}z", x + rx, a(1.0, 1.0), a(-1.0, 1.0), -p, a(-1.0, -1.0), -q, a(1.0, -1.0));
+                    put_path(&mut b, &d, &m, similar);
+                } else if w > 0.0 && h > 0.0 {
                     let pts = [DVec2::new(x, y), DVec2::new(x + w, y), DVec2::new(x + w, y + h), DVec2::new(x, y + h)].map(tp);
                     b.chain(&pts, true);
                 }
@@ -778,9 +889,14 @@ pub fn from_svg(text: &str) -> Result<(Sketch2d, ImportReport), String> {
                 if (rx - ry).abs() < 1e-12 && similar {
                     b.circle(tp(c), rx * sx);
                 } else if rx > 0.0 && ry > 0.0 {
-                    let pts: Vec<DVec2> = ellipse_points(c, DVec2::new(rx, 0.0), ry / rx, 0.0, TAU).into_iter().map(tp).collect();
-                    b.chain(&pts[..pts.len() - 1], true);
-                    b.rep.flattened += 1;
+                    // a skewed ellipse is an ellipse still, about other axes
+                    let (u, v) = (m.transform_vector2(DVec2::new(rx, 0.0)), m.transform_vector2(DVec2::new(0.0, ry)));
+                    let a = 0.5 * (2.0 * u.dot(v)).atan2(u.dot(u) - v.dot(v));
+                    let (p, q) = (u * a.cos() + v * a.sin(), v * a.cos() - u * a.sin());
+                    let (p, q) = if p.length() >= q.length() { (p, q) } else { (q, p) };
+                    if q.length() > 1e-9 {
+                        b.ellipse(tp(c), p, q.length());
+                    }
                 }
             }
             "polyline" | "polygon" => {
@@ -790,16 +906,12 @@ pub fn from_svg(text: &str) -> Result<(Sketch2d, ImportReport), String> {
             }
             "path" => {
                 let d = attr(t, "d").unwrap_or_default();
-                for (pts, closed) in path_subpaths(&d) {
-                    let pts: Vec<DVec2> = pts.into_iter().map(tp).collect();
-                    b.chain(&pts, closed);
-                }
+                put_path(&mut b, &d, &m, similar);
             }
             "text" | "tspan" | "image" | "use" => b.skip(t.name),
             _ => {}
         }
     }
-    let _ = PI;
     Ok(b.finish())
 }
 
@@ -843,17 +955,129 @@ mod tests {
     }
 
     #[test]
-    fn dxf_spline_is_flattened_within_tolerance() {
+    fn dxf_splines_come_in_exactly() {
         // a clamped quadratic B-spline equal to the parabola from (0,0) via control (5,10) to (10,0)
         let dxf = "0\nSECTION\n2\nENTITIES\n0\nSPLINE\n71\n2\n72\n6\n73\n3\n\
 40\n0\n40\n0\n40\n0\n40\n1\n40\n1\n40\n1\n10\n0\n20\n0\n10\n5\n20\n10\n10\n10\n20\n0\n0\nENDSEC\n0\nEOF\n";
+        // y = 4x(1 - x/10), through those control points
+        let on = |s: &Sketch2d| {
+            let n = s.nurbs(s.curves[0].id).unwrap();
+            assert!(n.sample(50).iter().all(|p| (p[1] - 2.0 * p[0] * (1.0 - p[0] / 10.0)).abs() < 1e-12));
+        };
         let (s, rep) = from_dxf(dxf).unwrap();
-        assert_eq!(rep.flattened, 1);
-        // every point lies on y = 2x - x²/5 (the parabola through those control points)
-        for p in &s.points {
-            assert!((p.y - (2.0 * p.x - p.x * p.x / 5.0)).abs() < 1e-9, "{} {}", p.x, p.y);
+        assert_eq!((rep.curves, rep.flattened, s.curves.len(), s.points.len()), (1, 0, 1, 3));
+        s.validate().unwrap();
+        on(&s);
+        // knots that run on past the ends, as some programs write them: the same parabola over
+        // [0, 1] with the polar form at (-1, 0), (0, 1), (1, 2) for its points
+        let f = |a: f64, b: f64| [5.0 * (a + b), 10.0 * (a + b) - 20.0 * a * b];
+        let pts = [f(-1.0, 0.0), f(0.0, 1.0), f(1.0, 2.0)];
+        let knots: String = [-2.0, -1.0, 0.0, 1.0, 2.0, 3.0].iter().map(|k| format!("40\n{k}\n")).collect();
+        let ctrl: String = pts.iter().map(|p| format!("10\n{}\n20\n{}\n", p[0], p[1])).collect();
+        let (s, rep) = from_dxf(&format!("0\nSECTION\n2\nENTITIES\n0\nSPLINE\n71\n2\n{knots}{ctrl}0\nENDSEC\n0\nEOF\n")).unwrap();
+        assert_eq!((rep.curves, rep.flattened), (1, 0));
+        s.validate().unwrap();
+        on(&s);
+        let (a, b) = s.curves[0].geom.ends().unwrap();
+        assert!(s.pos(a).unwrap()[0].abs() < 1e-12 && (s.pos(b).unwrap()[0] - 10.0).abs() < 1e-12);
+        // through points only, closed
+        let fit: String = [[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0]].iter().map(|p| format!("11\n{}\n21\n{}\n", p[0], p[1])).collect();
+        let (mut s, rep) = from_dxf(&format!("0\nSECTION\n2\nENTITIES\n0\nSPLINE\n70\n1\n71\n3\n{fit}0\nENDSEC\n0\nEOF\n")).unwrap();
+        assert!(rep.curves == 1 && matches!(s.curves[0].geom, Geom::Spline { closed: true, .. }));
+        assert!(area(&mut s) > 100.0);
+        // damaged ones do not stop the rest
+        for bad in ["71\n2\n40\n0\n10\n5\n20\n5\n", "71\n3\n", "71\n2\n40\n0\n40\n0\n40\n0\n40\n0\n40\n0\n40\n0\n10\n0\n20\n0\n10\n1\n20\n1\n10\n2\n20\n0\n"] {
+            let (s, rep) = from_dxf(&format!("0\nSECTION\n2\nENTITIES\n0\nSPLINE\n{bad}0\nLINE\n10\n0\n20\n0\n11\n9\n21\n0\n0\nENDSEC\n0\nEOF\n")).unwrap();
+            assert!(rep.lines >= 1 && rep.curves == 0, "{rep:?}");
+            s.validate().unwrap();
         }
-        assert!(s.points.len() > 8);
+    }
+
+    #[test]
+    fn dxf_ellipses_and_what_is_drawn_from_below() {
+        let dxf = |e: &str| format!("0\nSECTION\n2\nENTITIES\n{e}0\nENDSEC\n0\nEOF\n");
+        // a whole one; and the quarter from its major to its minor end with two lines to the centre
+        let whole = "0\nELLIPSE\n10\n5\n20\n5\n11\n0\n21\n8\n40\n0.375\n41\n0\n42\n6.283185307179586\n";
+        let (mut s, rep) = from_dxf(&dxf(whole)).unwrap();
+        assert!(rep.curves == 1 && matches!(s.curves[0].geom, Geom::Ellipse { .. }));
+        assert!((area(&mut s) - PI * 24.0).abs() < 1e-2);
+        for (below, x) in [(false, 2.0), (true, 8.0)] {
+            // major axis up, so the minor one is to the left, or to the right seen from below
+            let quarter = format!("0\nELLIPSE\n10\n5\n20\n5\n11\n0\n21\n8\n40\n0.375\n41\n0\n42\n1.5707963267948966\n230\n{}\n0\nLINE\n10\n5\n20\n13\n11\n5\n21\n5\n0\nLINE\n10\n5\n20\n5\n11\n{x}\n21\n5\n", if below { -1 } else { 1 });
+            let (mut s, rep) = from_dxf(&dxf(&quarter)).unwrap();
+            assert_eq!((rep.curves, rep.lines), (1, 2));
+            assert!((area(&mut s) - PI * 6.0).abs() < 1e-2, "{below}");
+        }
+        // an arc from 0 to 90 degrees seen from below runs from 90 to 180, about the other side
+        let (s, _) = from_dxf(&dxf("0\nARC\n10\n10\n20\n0\n40\n5\n50\n0\n51\n90\n230\n-1\n")).unwrap();
+        let Geom::Arc { c, a, b } = s.curves[0].geom else { panic!() };
+        let at = |i| DVec2::from(s.pos(i).unwrap());
+        assert!((at(c) - DVec2::new(-10.0, 0.0)).length() < 1e-9 && (at(a) - DVec2::new(-10.0, 5.0)).length() < 1e-9 && (at(b) - DVec2::new(-15.0, 0.0)).length() < 1e-9);
+        // and a polyline bulging outwards still does
+        let (mut s, _) = from_dxf(&dxf("0\nLWPOLYLINE\n90\n4\n70\n1\n210\n0\n220\n0\n230\n-1\n10\n0\n20\n0\n10\n40\n20\n0\n42\n1\n10\n40\n20\n20\n10\n0\n20\n20\n")).unwrap();
+        assert!((area(&mut s) - 800.0 - PI * 50.0).abs() < 1e-6);
+        assert!(s.points.iter().all(|p| p.x < 1e-9));
+    }
+
+    #[test]
+    fn svg_curves_come_in_exactly() {
+        let page = |d: &str| format!(r#"<svg width="100mm" height="100mm" viewBox="0 0 100 100">{d}</svg>"#);
+        let read = |d: &str| {
+            let (s, rep) = from_svg(&page(d)).unwrap();
+            s.validate().unwrap();
+            assert_eq!(rep.flattened, 0);
+            (s, rep)
+        };
+        // a cubic and a quadratic on a base line each: 7200 times the integral of t2(1-t)2, and 2/3 of
+        // the triangle
+        let (mut s, rep) = read(r#"<path d="M10 50C10 30 30 30 30 50z M40 50q10 -20 20 0z"/>"#);
+        assert_eq!((rep.curves, rep.lines), (2, 2));
+        assert!((area(&mut s) - (240.0 + 400.0 / 3.0)).abs() < 0.2, "{}", area(&mut s));
+        // smooth ones reflect the handle before them, and only one of their own kind
+        let (s, _) = read(r#"<path d="M0 50c0 -10 10 -10 10 0s10 10 10 0"/>"#);
+        let ends: Vec<_> = s.curves.iter().map(|c| s.nurbs(c.id).unwrap()).collect();
+        let (u, v) = (ends[0].eval_d(1.0).1, ends[1].eval_d(0.0).1);
+        assert!((u[0] - v[0]).abs() < 1e-9 && (u[1] - v[1]).abs() < 1e-9);
+        // circular arcs are arcs, turned, mirrored and grown too; flags may run together
+        for t in ["", r#"transform="rotate(30 50 50)""#, r#"transform="matrix(-1 0 0 1 100 0)""#] {
+            for d in ["M30 50a10 10 0 0 1 20 0z", "M30 50a10 10 0 0120 0z", "M30 50a10 10 0 1120 0z", "M30 50A10 10 0 0 0 50 50z"] {
+                let (mut s, rep) = read(&format!(r#"<path d="{d}" {t}/>"#));
+                assert_eq!((rep.arcs, rep.lines, rep.curves), (1, 1, 0), "{d} {t}");
+                assert!((area(&mut s) - PI * 50.0).abs() < 1e-6, "{d} {t}");
+            }
+        }
+        // which side: sweep 1 goes over the top of the page
+        let (s, _) = read(r#"<path d="M30 50a10 10 0 0120 0"/>"#);
+        let Geom::Arc { c, a, b } = s.curves[0].geom else { panic!() };
+        let (p, q) = (DVec2::from(s.pos(a).unwrap()) - DVec2::from(s.pos(c).unwrap()), DVec2::from(s.pos(b).unwrap()) - DVec2::from(s.pos(c).unwrap()));
+        assert!(p.x > 9.9 && q.x < -9.9, "{p} {q}");
+        // elliptical ones, also squeezed out of circles, hold their ellipse
+        let (mut s, rep) = read(r#"<path d="M30 50a20 10 0 0 1 40 0z"/>"#);
+        assert_eq!((rep.curves, rep.arcs), (1, 0));
+        assert!((area(&mut s) - PI * 100.0).abs() < 1e-1);
+        let (s, _) = read(r#"<path d="M0 0a10 10 0 0 1 20 0" transform="translate(30 50) scale(1 .5)"/>"#);
+        for p in s.nurbs(s.curves[0].id).unwrap().sample(40) {
+            assert!((((p[0] - 40.0) / 10.0).powi(2) + ((p[1] - 50.0) / 5.0).powi(2) - 1.0).abs() < 1e-12);
+        }
+        // a skewed circle is an ellipse of the same area
+        let (s, _) = read(r#"<circle cx="20" cy="20" r="10" transform="skewX(30)"/>"#);
+        let Geom::Ellipse { c, a, rb } = s.curves[0].geom else { panic!() };
+        let ra = DVec2::from(s.pos(c).unwrap()).distance(DVec2::from(s.pos(a).unwrap()));
+        assert!((ra * rb - 100.0).abs() < 1e-9 && ra > 12.0);
+        let t = 30f64.to_radians().tan();
+        for p in s.nurbs(s.curves[0].id).unwrap().sample(40) {
+            let (x, y) = (p[0] - t * (100.0 - p[1]), 100.0 - p[1]);
+            assert!(((x - 20.0).hypot(y - 20.0) - 10.0).abs() < 1e-9);
+        }
+        // rounded corners
+        let (mut s, rep) = read(r#"<rect x="10" y="10" width="40" height="20" rx="5"/><rect x="60" y="60" width="10" height="10" rx="50"/>"#);
+        assert_eq!((rep.lines, rep.arcs), (4, 8));
+        assert!((area(&mut s) - (800.0 - (4.0 - PI) * 25.0 + PI * 25.0)).abs() < 1e-6);
+        // a curve that is straight is a line, and one that comes back to its start is closed
+        let (_, rep) = read(r#"<path d="M0 0C10 10 20 20 30 30"/>"#);
+        assert_eq!((rep.lines, rep.curves), (1, 0));
+        let (mut s, _) = read(r#"<path d="M50 50C10 10 90 10 50 50"/>"#);
+        assert!(s.regions().0.len() == 1 && area(&mut s) > 100.0);
     }
 
     #[test]

@@ -240,7 +240,9 @@ fn build<'s>(s: &'s Sketch2d, dims: &BTreeMap<Id, f64>) -> Result<System<'s>, St
                 });
             }
             Kind::Tangent(c1, c2) => tangent(s, &mut rows, cid, c1, c2)
-                .ok_or_else(|| bad("tangent needs a line and a circle/arc, two circles/arcs, or a spline or conic joined to the other curve at an end"))?,
+                .ok_or_else(|| bad("tangent needs a line and a circle/arc, two circles/arcs, a spline, conic or ellipse and one of those, or any two curves joined at an end"))?,
+            Kind::Curvature(c1, c2) => curvature(s, &mut rows, cid, c1, c2)
+                .ok_or_else(|| bad("curvature needs two curves joined at an end, at least one of them a spline or conic"))?,
             Kind::Equal(c1, c2) => {
                 if let (Some((a1, b1)), Some((a2, b2))) = (line_pts(s, c1), line_pts(s, c2)) {
                     row!(rows, cid, |l, x| dist(l.p(x, a1), l.p(x, b1))
@@ -412,17 +414,98 @@ fn heading(g: &Geom, last: bool) -> Box<dyn Fn(&Layout, &[f64]) -> [f64; 2]> {
     }
 }
 
+/// The second curve carries on from the first where they are joined, without a turn.
+fn no_turn(rows: &mut Vec<(Id, Row)>, cid: Id, (g1, last1): (&Geom, bool), (g2, last2): (&Geom, bool)) {
+    let (h1, h2) = (heading(g1, last1), heading(g2, last2));
+    row!(rows, cid, |l, x| {
+        // the turn from coming in along one to going out along the other: nought only
+        // where the second carries on from the first, not where it doubles back
+        let (u, v) = (h1(l, x), h2(l, x));
+        let way = if last1 == last2 { -1.0 } else { 1.0 };
+        (way * cross(u, v)).atan2(way * dot(u, v))
+    });
+}
+
+/// Tangent at the joined end and as sharply curved there on both sides.
+fn curvature(s: &Sketch2d, rows: &mut Vec<(Id, Row)>, cid: Id, c1: Id, c2: Id) -> Option<()> {
+    let (g1, g2) = (&s.curve(c1)?.geom, &s.curve(c2)?.geom);
+    let stiff = |g: &Geom| matches!(g, Geom::Line { .. } | Geom::Arc { .. });
+    let (last1, last2) = joint(s, c1, c2)?;
+    if stiff(g1) && stiff(g2) {
+        return None;
+    }
+    no_turn(rows, cid, (g1, last1), (g2, last2));
+    // how sharply it bends, running through the joint from the first curve to the second
+    let bend = |g: &Geom, last: bool, on: bool| -> Box<dyn Fn(&Layout, &[f64]) -> f64> {
+        let way = if on { 1.0 } else { -1.0 };
+        match g.clone() {
+            Geom::Line { .. } => Box::new(|_, _| 0.0),
+            Geom::Arc { c, a, .. } => Box::new(move |l, x| way / dist(l.p(x, c), l.p(x, a)).max(1e-9)),
+            g => Box::new(move |l, x| g.nurbs_with(&|i| Some(l.p(x, i)), None).map_or(0.0, |n| way * n.end_curvature(last))),
+        }
+    };
+    let (b1, b2) = (bend(g1, last1, last1), bend(g2, last2, !last2));
+    // as a length: how far to the side of the tangent that puts the next control point
+    let (lay, x0) = Layout::new(s);
+    let handle = |g: &Geom, last: bool| {
+        let n = if stiff(g) { None } else { g.nurbs_with(&|i| Some(lay.p(&x0, i)), None) }?;
+        let m = n.ctrl.len();
+        Some(if last { dist(n.ctrl[m - 1], n.ctrl[m - 2]) } else { dist(n.ctrl[0], n.ctrl[1]) }.max(1e-3))
+    };
+    let size = match (handle(g1, last1), handle(g2, last2)) {
+        (Some(a), Some(b)) => a * b,
+        (Some(a), None) | (None, Some(a)) => a * a,
+        _ => return None,
+    };
+    row!(rows, cid, |l, x| (b1(l, x) - b2(l, x)) * size);
+    Some(())
+}
+
 fn tangent(s: &Sketch2d, rows: &mut Vec<(Id, Row)>, cid: Id, c1: Id, c2: Id) -> Option<()> {
     let (g1, g2) = (&s.curve(c1)?.geom, &s.curve(c2)?.geom);
-    if ![g1, g2].iter().all(|g| matches!(g, Geom::Line { .. } | Geom::Circle { .. } | Geom::Arc { .. })) {
-        let (last1, last2) = joint(s, c1, c2)?;
-        let (h1, h2) = (heading(g1, last1), heading(g2, last2));
+    let plain = |g: &Geom| matches!(g, Geom::Line { .. } | Geom::Circle { .. } | Geom::Arc { .. });
+    if !(plain(g1) && plain(g2)) {
+        if let Some((last1, last2)) = joint(s, c1, c2) {
+            no_turn(rows, cid, (g1, last1), (g2, last2));
+            return Some(());
+        }
+        let (bent, other) = match (plain(g1), plain(g2)) {
+            (false, true) => (c1, c2),
+            (true, false) => (c2, c1),
+            _ => return None,
+        };
+        let (g, minor) = (s.curve(bent)?.geom.clone(), Radius::Var(bent));
+        let (line, round) = (line_pts(s, other), round_of(s, other));
         row!(rows, cid, |l, x| {
-            // the turn from coming in along one to going out along the other: nought only
-            // where the second carries on from the first, not where it doubles back
-            let (u, v) = (h1(l, x), h2(l, x));
-            let way = if last1 == last2 { -1.0 } else { 1.0 };
-            (way * cross(u, v)).atan2(way * dot(u, v))
+            let minor = matches!(g, Geom::Ellipse { .. }).then(|| minor.get(l, x));
+            let Some(n) = g.nurbs_with(&|i| Some(l.p(x, i)), minor) else { return 0.0 };
+            // how far a place is to one side of the line, or outside the circle
+            let off = |q: [f64; 2]| match (line, round) {
+                (Some((a, b)), _) => {
+                    let (a, b) = (l.p(x, a), l.p(x, b));
+                    let d = sub(b, a);
+                    let k = norm(d).max(1e-12);
+                    (cross(d, sub(q, a)) / k, [-d[1] / k, d[0] / k])
+                }
+                (_, Some((c, r))) => {
+                    let d = sub(q, l.p(x, c));
+                    let k = norm(d).max(1e-12);
+                    (k - r.get(l, x), [d[0] / k, d[1] / k])
+                }
+                _ => (0.0, [0.0; 2]),
+            };
+            crate::meet::touching(&n, off).unwrap_or_else(|| {
+                // nowhere alongside yet: turn the end that is nearest to it towards it
+                let (lo, hi) = n.domain();
+                let end = |u: f64| {
+                    let (q, d) = n.eval_d(u);
+                    let (far, w) = off(q);
+                    let lean = dot(w, d) / norm(d).max(1e-12);
+                    (lean.abs(), lean * dist(n.eval(lo), n.eval(hi)) + lean.signum() * far.abs())
+                };
+                let (a, b) = (end(lo), end(hi));
+                if a.0 < b.0 { a.1 } else { b.1 }
+            })
         });
         return Some(());
     }
@@ -635,6 +718,19 @@ fn solve_inner(s: &mut Sketch2d, eval: DimEval, drag: Option<(Id, [f64; 2])>) ->
             jj
         };
         iterations += lm(&fd, &jd, &mut x, 1e-12);
+    }
+    // Curvature joins get their directions right first: both at once can throw a gentle curve
+    // into a hairpin, for the curvature means little before the direction is there.
+    if drag.is_none() {
+        let mut bends: Vec<usize> = vec![];
+        for c in s.constraints.iter().filter(|c| matches!(c.kind, Kind::Curvature(..))) {
+            bends.extend(sys.rows.iter().rposition(|(id, _)| *id == c.id));
+        }
+        if !bends.is_empty() {
+            let fd = |x: &[f64]| { let mut r = f(x); bends.iter().for_each(|i| r[*i] = 0.0); r };
+            let jd = |x: &[f64], r: &DVector<f64>| { let mut j = jac(x, r); bends.iter().for_each(|i| j.row_mut(*i).fill(0.0)); j };
+            iterations += lm(&fd, &jd, &mut x, 1e-9);
+        }
     }
     iterations += lm(&f, &jac, &mut x, 1e-11);
     let r = f(&x);

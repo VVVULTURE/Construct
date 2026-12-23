@@ -2017,11 +2017,12 @@ impl App {
                 if self.apply(Command::AddFeature { name, kind: FeatureKind::Sketch { plane, sketch, projected: vec![] }, index: None }).is_some() {
                     let skipped: Vec<String> = rep.skipped.iter().map(|(k, n)| format!("{n} {k}")).collect();
                     self.info(format!(
-                        "imported {} lines, {} arcs, {} circles, {} curves as line chains{}",
+                        "imported {} lines, {} arcs, {} circles, {} splines and ellipses{}{}",
                         rep.lines,
                         rep.arcs,
                         rep.circles,
-                        rep.flattened,
+                        rep.curves,
+                        if rep.flattened == 0 { String::new() } else { format!(", {} damaged splines as line chains", rep.flattened) },
                         if skipped.is_empty() { String::new() } else { format!("; skipped {}", skipped.join(", ")) }
                     ));
                 }

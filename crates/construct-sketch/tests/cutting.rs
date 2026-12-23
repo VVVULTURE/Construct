@@ -244,10 +244,10 @@ fn tangent_to_a_spline_and_a_conic() {
         assert!(turn(&s, u, v) < 1e-8 && u[0] * v[0] + u[1] * v[1] > 0.0, "{u:?} {v:?}");
         assert!(far(p, [40.0, 0.0]) < 25.0, "{p:?}");
     }
-    // not joined: refused with the reason
+    // two splines that are not joined: refused with the reason
     let mut s = Sketch2d::default();
     let (w, _) = s.add_spline(&WAVE, false);
-    let (l, ..) = s.add_line_xy([0.0, 20.0], [40.0, 20.0]);
+    let (l, _) = s.add_spline(&WAVE.map(|p| [p[0], p[1] + 30.0]), false);
     s.constrain(Kind::Tangent(w, l));
     assert!(format!("{:?}", solve(&mut s, &lengths).dimension_errors).contains("joined"));
 }
@@ -430,4 +430,200 @@ fn offsets_of_open_chains_with_splines() {
     let mut s = Sketch2d::default();
     let q = s.add_rectangle([0.0, 0.0], [10.0, 6.0]);
     assert!(s.clone().offset_curves(&q, 2.9).is_ok() && s.offset_curves(&q, 3.1).is_err());
+}
+
+/// How far the curve reaches to each side of the line through two places, least and most.
+fn sides(n: &construct_sketch::spline::Nurbs2, a: P, b: P) -> (f64, f64) {
+    let (d, l) = ([b[0] - a[0], b[1] - a[1]], far(a, b));
+    let at = n.sample(20000).into_iter().map(|p| (d[0] * (p[1] - a[1]) - d[1] * (p[0] - a[0])) / l);
+    at.fold((f64::INFINITY, f64::NEG_INFINITY), |m, x| (m.0.min(x), m.1.max(x)))
+}
+
+#[test]
+fn tangent_in_the_middle() {
+    // an ellipse of a fixed size and turn rolls on to a slanted line, whichever side it is on
+    for (cy, upper) in [(9.0, true), (-6.0, false)] {
+        for swap in [false, true] {
+            let mut s = Sketch2d::default();
+            let (e, c, a) = s.add_ellipse([0.0, cy], [8.0, cy], 3.0);
+            let (l, p, q) = s.add_line_xy([-20.0, -5.0], [20.0, 7.0]);
+            for i in [p, q] {
+                s.point_mut(i).unwrap().fixed = true;
+            }
+            s.constrain(Kind::HorizontalPoints(c, a));
+            s.constrain(Kind::HorizontalDistance { a: c, b: a, value: "8".into() });
+            let before = solve(&mut s, &lengths).dof;
+            s.constrain(if swap { Kind::Tangent(l, e) } else { Kind::Tangent(e, l) });
+            let r = solve(&mut s, &lengths);
+            assert!(r.ok() && r.dof == before - 1, "{r:?}");
+            let (lo, hi) = sides(&s.nurbs(e).unwrap(), [-20.0, -5.0], [20.0, 7.0]);
+            assert!(if upper { lo.abs() < 1e-6 && hi > 1.0 } else { hi.abs() < 1e-6 && lo < -1.0 }, "{lo} {hi}");
+            // the book: from the middle to a tangent it is sqrt(a2 nx2 + b2 ny2)
+            let b = if let Geom::Ellipse { rb, .. } = s.curve(e).unwrap().geom { rb } else { panic!() };
+            let (n, m) = ([-12.0 / 1744f64.sqrt(), 40.0 / 1744f64.sqrt()], s.pos(c).unwrap());
+            let gap = ((m[0] + 20.0) * n[0] + (m[1] + 5.0) * n[1]).abs();
+            assert!((gap - (64.0 * n[0] * n[0] + b * b * n[1] * n[1]).sqrt()).abs() < 1e-7);
+        }
+    }
+    // a circle grows until it touches a spline that stays where it is
+    let mut s = Sketch2d::default();
+    let (w, pts) = s.add_spline(&WAVE, false);
+    let (k, c) = s.add_circle([22.0, 12.0], 3.0);
+    for i in pts.into_iter().chain([c]) {
+        s.point_mut(i).unwrap().fixed = true;
+    }
+    s.constrain(Kind::Tangent(w, k));
+    let r = solve(&mut s, &lengths);
+    assert!(r.ok() && r.dof == 0, "{r:?}");
+    let Geom::Circle { r, .. } = s.curve(k).unwrap().geom else { panic!() };
+    let near = meet::nearest(&s.nurbs(w).unwrap(), [22.0, 12.0]).1;
+    assert!((far(near, [22.0, 12.0]) - r).abs() < 1e-8, "{r} {near:?}");
+    // the free middle point of a spline moves until the spline grazes a line
+    let mut s = Sketch2d::default();
+    let (w, pts) = s.add_spline(&[[0.0, 0.0], [15.0, 6.0], [30.0, 0.0]], false);
+    let (l, p, q) = s.add_line_xy([-5.0, 10.0], [40.0, 10.0]);
+    for i in [pts[0], pts[2], p, q] {
+        s.point_mut(i).unwrap().fixed = true;
+    }
+    s.constrain(Kind::Tangent(l, w));
+    assert!(solve(&mut s, &lengths).ok());
+    let (_, hi) = sides(&s.nurbs(w).unwrap(), [-5.0, 10.0], [40.0, 10.0]);
+    assert!(hi.abs() < 1e-6, "{hi}");
+}
+
+/// Centre and radius of the circle a curve follows near one of its ends, from three places.
+fn bend(n: &construct_sketch::spline::Nurbs2, last: bool) -> f64 {
+    let (lo, hi) = n.domain();
+    let h = 1e-4 * (hi - lo);
+    let p = [0.0, 1.0, 2.0].map(|i| n.eval(if last { hi - i * h } else { lo + i * h }));
+    let (a, b, c) = (far(p[0], p[1]), far(p[1], p[2]), far(p[0], p[2]));
+    let x = (p[1][0] - p[0][0]) * (p[2][1] - p[0][1]) - (p[1][1] - p[0][1]) * (p[2][0] - p[0][0]);
+    2.0 * x / (a * b * c) * if last { -1.0 } else { 1.0 }
+}
+
+#[test]
+fn curvature_at_ends_and_smooth_joins() {
+    // against three places close together, which is right to a part in a thousand or so
+    let ellipse = construct_sketch::spline::ellipse([0.0, 0.0], [8.0, 0.0], 3.0);
+    assert!((ellipse.end_curvature(false) - 8.0 / 9.0).abs() < 1e-12 && (ellipse.end_curvature(true) - 8.0 / 9.0).abs() < 1e-12);
+    let mut s = Sketch2d::default();
+    let w = s.add_spline(&WAVE, false).0;
+    let k = s.add_conic([0.0, 0.0], [6.0, 9.0], [14.0, 1.0], 0.7).0;
+    let z = s.add_cp_spline(&[[0.0, 0.0], [5.0, 9.0], [12.0, 2.0], [9.0, -7.0], [1.0, -5.0]], false, 4).0;
+    for c in [w, k, z] {
+        let n = s.nurbs(c).unwrap();
+        for last in [false, true] {
+            let (x, y) = (n.end_curvature(last), bend(&n, last));
+            assert!((x - y).abs() < 2e-2 * x.abs().max(0.01), "{c} {last}: {x} {y}");
+        }
+    }
+    // a spline on from an arc, and one on from a line, whichever way round they were drawn
+    for flip in [false, true] {
+        let mut s = Sketch2d::default();
+        let arc = s.add_arc([0.0, 0.0], 10.0, 0.0, 1.5);
+        let Geom::Arc { c, a, b } = s.curve(arc).unwrap().geom else { panic!() };
+        let mut way = [[10.0 * 1.5f64.cos(), 10.0 * 1.5f64.sin()], [-10.0, 14.0], [-20.0, 4.0], [-30.0, 12.0], [-40.0, 4.5], [-50.0, 6.0]];
+        if flip {
+            way.reverse();
+        }
+        let (w, pts) = s.add_spline(&way, false);
+        let (near, end) = if flip { (pts[5], pts[0]) } else { (pts[0], pts[5]) };
+        let (l, p, q) = s.add_line_xy([-50.0, 6.0], [-70.0, 9.0]);
+        for i in [c, a, b, p, q] {
+            s.point_mut(i).unwrap().fixed = true;
+        }
+        s.constrain(Kind::Coincident(near, b));
+        s.constrain(Kind::Coincident(end, p));
+        s.constrain(Kind::Curvature(arc, w));
+        s.constrain(Kind::Curvature(w, l));
+        let r = solve(&mut s, &lengths);
+        let n = s.nurbs(w).unwrap();
+        assert!(r.ok(), "{flip} {r:?} {:?} {} {}", pts.iter().map(|p| s.pos(*p).unwrap()).collect::<Vec<_>>(), n.end_curvature(false), n.end_curvature(true));
+        let sign = if flip { -1.0 } else { 1.0 };
+        assert!((n.end_curvature(flip) - sign * 0.1).abs() < 1e-8, "{}", n.end_curvature(flip));
+        assert!(n.end_curvature(!flip).abs() < 1e-8);
+        // and the direction: on from the arc, not back along it
+        let (lo, hi) = n.domain();
+        let d = n.eval_d(if flip { hi } else { lo }).1;
+        let d = [d[0] * sign, d[1] * sign];
+        let t = [-1.5f64.sin(), 1.5f64.cos()];
+        assert!((d[0] * t[0] + d[1] * t[1]) / far(d, [0.0; 2]) > 1.0 - 1e-12);
+    }
+    // a gentle curve stays one: it is turned and bent, not thrown about
+    for (way, most) in [([[-20.0, 0.0], [0.0, 5.0], [20.0, 2.0], [50.0, 15.0]], 5.0), ([[-20.0, 0.0], [0.0, 15.0], [20.0, 14.0], [40.0, 0.0]], 10.0)] {
+        let mut s = Sketch2d::default();
+        let (w, pts) = s.add_spline(&way, false);
+        let p = s.add_point(-60.0, 0.0);
+        let l = s.add_line(p, pts[0]);
+        s.constrain(Kind::Curvature(l, w));
+        assert!(solve(&mut s, &lengths).ok());
+        assert!(s.nurbs(w).unwrap().end_curvature(false).abs() < 1e-8);
+        let moved = pts.iter().zip(&way).map(|(i, q)| far(s.pos(*i).unwrap(), *q)).fold(0.0, f64::max);
+        assert!(moved < most, "{moved}");
+    }
+    // nothing that can bend, and nothing joined
+    let mut s = Sketch2d::default();
+    let (l, _, q) = s.add_line_xy([0.0, 0.0], [5.0, 0.0]);
+    let (_, p) = (0, s.add_point(9.0, 4.0));
+    let m = s.add_line(q, p);
+    s.constrain(Kind::Curvature(l, m));
+    assert!(format!("{:?}", solve(&mut s, &lengths).dimension_errors).contains("joined at an end"));
+}
+
+#[test]
+fn splines_ellipses_and_conics_are_extended() {
+    // a quarter of an ellipse, on along the same ellipse to a line, either end
+    for (pick, want) in [([7.9, 0.5], -1.0), ([0.2, 3.0], 1.0)] {
+        let mut s = Sketch2d::default();
+        let (e, ..) = s.add_ellipse([0.0, 0.0], [8.0, 0.0], 3.0);
+        let (x, ..) = s.add_line_xy([0.0, 0.0], [20.0, 0.0]);
+        let (y, ..) = s.add_line_xy([0.0, 0.0], [0.0, 20.0]);
+        s.trim(e, [-7.0, -1.4]).unwrap();
+        s.delete(&[x, y]);
+        let (l, ..) = s.add_line_xy([-20.0, want], [20.0, want]);
+        let (m, ..) = s.add_line_xy([-6.0, -20.0], [-6.0, 20.0]);
+        s.extend(e, pick).unwrap();
+        s.validate().unwrap();
+        let n = s.nurbs(e).unwrap();
+        assert!(n.sample(60).iter().all(|p| (p[0] * p[0] / 64.0 + p[1] * p[1] / 9.0 - 1.0).abs() < 1e-9));
+        let ends = [n.eval(n.domain().0), n.eval(n.domain().1)];
+        if want < 0.0 {
+            assert!(ends.iter().any(|p| (p[1] + 1.0).abs() < 1e-9 && p[0] > 0.0), "{ends:?}");
+        } else {
+            assert!(ends.iter().any(|p| (p[0] + 6.0).abs() < 1e-9 && p[1] > 0.0), "{ends:?}");
+        }
+        assert!(s.constraints.iter().any(|c| matches!(c.kind, Kind::PointOnCurve(_, o) if o == l || o == m)));
+    }
+    // a conic stays a conic
+    let mut s = Sketch2d::default();
+    let (k, ..) = s.add_conic([0.0, 0.0], [6.0, 9.0], [14.0, 1.0], 0.4);
+    let was = s.nurbs(k).unwrap();
+    s.add_line_xy([-20.0, -4.0], [40.0, -4.0]);
+    s.extend(k, [13.9, 1.1]).unwrap();
+    assert!(matches!(s.curve(k).unwrap().geom, Geom::Conic { .. }));
+    let now = s.nurbs(k).unwrap();
+    assert!(far(now.eval(0.0), [0.0, 0.0]) < 1e-12 && (now.eval(1.0)[1] + 4.0).abs() < 1e-9);
+    assert!(was.sample(50).iter().all(|p| far(meet::nearest(&now, *p).1, *p) < 1e-9));
+    // a spline goes on without a kink and what there was of it stays
+    for first in [false, true] {
+        let mut s = Sketch2d::default();
+        let (w, _) = s.add_spline(&WAVE, false);
+        let was = s.nurbs(w).unwrap();
+        let x = if first { -3.0 } else { 45.0 };
+        s.add_line_xy([x, -100.0], [x, 100.0]);
+        s.extend(w, if first { [0.1, 0.0] } else { [41.9, 0.0] }).unwrap();
+        s.validate().unwrap();
+        let now = s.nurbs(w).unwrap();
+        assert!(was.sample(30).iter().all(|p| far(meet::nearest(&now, *p).1, *p) < 1e-9));
+        let (lo, hi) = now.domain();
+        assert!((now.eval(if first { lo } else { hi })[0] - x).abs() < 1e-9 && far(now.eval(if first { hi } else { lo }), if first { WAVE[4] } else { WAVE[0] }) < 1e-9);
+        for k in now.knots.iter().filter(|k| **k > lo && **k < hi) {
+            let (a, b) = (now.eval_d(k - 1e-9 * (hi - lo)).1, now.eval_d(*k).1);
+            assert!((a[0] * b[1] - a[1] * b[0]).abs() / (far(a, [0.0; 2]) * far(b, [0.0; 2])) < 1e-6);
+        }
+        // nothing beyond the line, and a closed curve has no end
+        assert!(s.extend(w, if first { [42.0, 0.0] } else { [0.0, 0.0] }).unwrap_err().contains("no curve in its way"));
+        let (e, ..) = s.add_ellipse([200.0, 0.0], [208.0, 0.0], 3.0);
+        assert!(s.extend(e, [208.0, 0.0]).unwrap_err().contains("closed"));
+    }
 }

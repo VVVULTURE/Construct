@@ -154,6 +154,9 @@ pub enum Kind {
     Parallel(Id, Id),
     Perpendicular(Id, Id),
     Tangent(Id, Id),
+    /// Two curves joined at an end go on from one another with the same direction and the same
+    /// curvature (G2).
+    Curvature(Id, Id),
     Equal(Id, Id),
     Concentric(Id, Id),
     Midpoint(Id, Id),
@@ -243,6 +246,7 @@ impl Kind {
             | Parallel(a, b)
             | Perpendicular(a, b)
             | Tangent(a, b)
+            | Curvature(a, b)
             | Equal(a, b)
             | Concentric(a, b)
             | Midpoint(a, b) => vec![*a, *b],
@@ -267,6 +271,7 @@ impl Kind {
             Parallel(..) => "Parallel",
             Perpendicular(..) => "Perpendicular",
             Tangent(..) => "Tangent",
+            Curvature(..) => "Curvature",
             Equal(..) => "Equal",
             Concentric(..) => "Concentric",
             Midpoint(..) => "Midpoint",

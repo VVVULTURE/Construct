@@ -32,6 +32,11 @@ Every push to `main` publishes a GitHub Release, versioned `<crate version>.<bui
 * Ctrl+Z and Ctrl+Y inside a sketch, one edit at a time. Before, they did nothing there.
 * The inner points of cut and offset splines show only while the curve is selected.
 * Changed: on a closed shape Offset always goes outward and Offset (other side) inward; which way it went used to depend on how the shape was drawn. An offset too large for a side is refused instead of turning inside out.
+* Sketch constraints: Tangent between a spline, conic or ellipse and a line, arc or circle anywhere along it, and Curvature (G2) where a spline or conic joins another curve.
+* Extend works on splines, pieces of ellipses and conics.
+* A constraint that cannot hold is refused and the drawing stays as it was. Before, it was added and the drawing was left bent out of shape.
+* Splines with few points are drawn smoothly in sketches.
+* DXF and SVG import keeps splines, ellipses, arcs and Bezier curves exact. Before, they became chains of short lines. Rounded SVG rectangles keep their corners.
 * Repair, under MODIFY: mends damaged imported bodies (faces the wrong way round, gaps, missing flat faces) and makes closed surfaces solid. It says what it mended and what is left. A file that comes in damaged says so.
 * IGES files with open surfaces can be imported.
 * Isolate, in the right-click menu of bodies and components, shows them alone for a while. `V` hides or shows what is selected.
