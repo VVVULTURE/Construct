@@ -487,12 +487,92 @@ fn hole_rows(spec: &Spec, v: &Placed, curves: &[ViewCurve], origin: DVec3) -> Re
 /// How far centre lines run past what they belong to, in sheet mm.
 const PAST: f64 = 3.0;
 
+fn near_radius(d: f64, r: f64) -> bool {
+    (d - r).abs() < 1e-4 * r.max(1.0)
+}
+
+/// The largest circle on show of a round feature seen end on at `at`; 0 for none.
+fn largest_seen(r: &Round, at: DVec2, shown: &[&ViewCurve]) -> f64 {
+    let seen = |rad: f64| shown.iter().any(|c| c.points.iter().filter(|p| near_radius(p.distance(at), rad)).count() > 2);
+    r.rims.iter().map(|x| x.1).filter(|rad| seen(*rad)).fold(0.0, f64::max)
+}
+
+/// Equal round features that stand evenly round one centre.
+#[derive(Debug, Clone, PartialEq)]
+struct Ring {
+    centre: DVec2,
+    radius: f64,
+    holes: Vec<DVec2>,
+}
+
+/// The rings of holes in a view. Squares and hexagons turn up in every grid of holes too: a
+/// ring is all there is of its size, or stands round something else that is round.
+fn rings(rounds: &[Round], ax: &Axes, shown: &[&ViewCurve]) -> Vec<Ring> {
+    let mut all: Vec<(DVec2, f64)> = Vec::new();
+    for r in rounds.iter().filter(|r| ax.eye.dot(r.dir).abs() > 1.0 - 1e-9) {
+        let at = ax.project(r.on);
+        let big = largest_seen(r, at, shown);
+        match all.iter_mut().find(|a| a.0.distance(at) < 1e-6) {
+            Some(a) => a.1 = a.1.max(big),
+            None if big > 0.0 => all.push((at, big)),
+            None => {}
+        }
+    }
+    let mut out: Vec<Ring> = Vec::new();
+    let mut sizes: Vec<f64> = Vec::new();
+    for (_, r) in &all {
+        if !sizes.iter().any(|s| near_radius(*s, *r)) {
+            sizes.push(*r);
+        }
+    }
+    for size in sizes {
+        let same: Vec<DVec2> = all.iter().filter(|a| near_radius(size, a.1)).map(|a| a.0).collect();
+        let others: Vec<DVec2> = all.iter().filter(|a| !near_radius(size, a.1)).map(|a| a.0).collect();
+        if same.len() < 3 {
+            continue;
+        }
+        let middle = same.iter().sum::<DVec2>() / same.len() as f64;
+        for centre in std::iter::once(middle).chain(others.iter().copied()) {
+            let mut radii: Vec<f64> = same.iter().map(|p| p.distance(centre)).collect();
+            radii.sort_by(f64::total_cmp);
+            radii.dedup_by(|a, b| near_radius(*a, *b));
+            for radius in radii.into_iter().filter(|r| *r > 1e-6) {
+                let mut holes: Vec<DVec2> = same.iter().copied().filter(|p| near_radius(p.distance(centre), radius)).collect();
+                let round = others.iter().any(|o| o.distance(centre) < 1e-6);
+                if holes.len() < 3 || (holes.len() < same.len() && !round) || out.iter().any(|g| g.holes.iter().any(|h| holes.contains(h))) {
+                    continue;
+                }
+                holes.sort_by(|a, b| (*a - centre).to_angle().total_cmp(&(*b - centre).to_angle()));
+                let step = std::f64::consts::TAU / holes.len() as f64;
+                let turn = |i: usize| (holes[(i + 1) % holes.len()] - centre).to_angle() - (holes[i] - centre).to_angle();
+                if (0..holes.len()).all(|i| (turn(i).rem_euclid(std::f64::consts::TAU) - step).abs() < 1e-4) {
+                    out.push(Ring { centre, radius, holes });
+                }
+            }
+        }
+    }
+    out
+}
+
+/// A circle of long and short dashes with gaps of about 1 mm on the sheet, in view coordinates.
+fn chain_circle(c: DVec2, r: f64, scale: f64) -> Vec<Vec<DVec2>> {
+    let n = (std::f64::consts::TAU * r * scale / 12.0).round().max(3.0);
+    let period = std::f64::consts::TAU / n;
+    let arc = |a: f64, b: f64| -> Vec<DVec2> { (0..=8).map(|i| c + DVec2::from_angle(a + (b - a) * f64::from(i) / 8.0) * r).collect() };
+    (0..n as usize)
+        .flat_map(|k| {
+            let at = |x: f64| (k as f64 + x / 12.0) * period;
+            [arc(at(-4.0), at(4.0)), arc(at(5.0), at(7.0))]
+        })
+        .collect()
+}
+
 /// The centre lines of a view, in its own coordinates: a cross where a round feature is seen
 /// end on, a line along its axis where it is seen from the side. Only for those that a line
 /// on show belongs to, so nothing is marked that the view hides or cuts away.
-fn centre_lines(rounds: &[Round], ax: &Axes, shown: &[&ViewCurve], scale: f64) -> Vec<[DVec2; 2]> {
+fn centre_lines(rounds: &[Round], ax: &Axes, shown: &[&ViewCurve], scale: f64, rings: &[Ring]) -> Vec<[DVec2; 2]> {
     let past = PAST / scale;
-    let is = |d: f64, r: f64| (d - r).abs() < 1e-4 * r.max(1.0);
+    let is = near_radius;
     let mut out: Vec<[DVec2; 2]> = Vec::new();
     let mut add = |mut a: DVec2, mut b: DVec2| {
         // lines that lie on one another become one
@@ -512,9 +592,12 @@ fn centre_lines(rounds: &[Round], ax: &Axes, shown: &[&ViewCurve], scale: f64) -
         let at = ax.project(r.on);
         let along = ax.eye.dot(r.dir).abs();
         if along > 1.0 - 1e-9 {
-            let seen = |rad: f64| shown.iter().any(|c| c.points.iter().filter(|p| is(p.distance(at), rad)).count() > 2);
-            let big = r.rims.iter().map(|x| x.1).filter(|rad| seen(*rad)).fold(0.0, f64::max);
-            if big > 0.0 {
+            let big = largest_seen(r, at, shown);
+            if let Some(ring) = rings.iter().find(|g| g.holes.iter().any(|h| h.distance(at) < 1e-6)) {
+                // the circle is one of its lines, the other points at the middle of the ring
+                let d = (at - ring.centre).normalize();
+                add(at - d * (big + past), at + d * (big + past));
+            } else if big > 0.0 {
                 for d in [DVec2::X, DVec2::Y] {
                     add(at - d * (big + past), at + d * (big + past));
                 }
@@ -1442,7 +1525,20 @@ pub fn compose(views: &[ViewData], spec: &Spec) -> Result<(Page, Vec<(Part, Stri
         let mut centres = Vec::new();
         if spec.centres && base != ViewKind::Iso {
             let shown: Vec<&ViewCurve> = data.curves.iter().filter(|c| !c.hidden || (spec.show_hidden && !spec.cuts(base))).collect();
-            centres = centre_lines(&spec.rounds, &axes(spec, base)?, &shown, v.scale);
+            let ax = axes(spec, base)?;
+            let around = if spec.bolt_circles { rings(&spec.rounds, &ax, &shown) } else { vec![] };
+            centres = centre_lines(&spec.rounds, &ax, &shown, v.scale, &around);
+            for g in &around {
+                for dash in chain_circle(g.centre, g.radius, v.scale) {
+                    draw(&dash, Pen::Centre);
+                }
+                // its middle, where nothing else marks it
+                let marked = |[a, b]: &[DVec2; 2]| (*b - *a).normalize().perp_dot(g.centre - *a).abs() < 1e-6 && (g.centre - *a).dot(*b - *a) > 0.0 && (g.centre - *b).dot(*a - *b) > 0.0;
+                if !centres.iter().any(marked) {
+                    let l = PAST / v.scale;
+                    centres.extend([DVec2::X, DVec2::Y].map(|d| [g.centre - d * l, g.centre + d * l]));
+                }
+            }
         }
         if let Some(x) = split {
             centres.retain(|l| !l.iter().all(there));
@@ -1617,6 +1713,47 @@ mod tests {
     }
 
     #[test]
+    fn rings_of_holes_are_found_and_grids_are_not() {
+        let top = base_axes(ViewKind::Top);
+        let hole = |x: f64, y: f64, r: f64| (Round { on: DVec3::new(x, y, 0.0), dir: DVec3::Z, rims: vec![(0.0, r), (10.0, r)] }, ViewCurve { points: circle(DVec2::new(x, y), r, 0.0, std::f64::consts::TAU, 24), hidden: false });
+        let find = |v: &[(Round, ViewCurve)]| {
+            let rounds: Vec<Round> = v.iter().map(|h| h.0.clone()).collect();
+            rings(&rounds, &top, &v.iter().map(|h| &h.1).collect::<Vec<_>>())
+        };
+        let round = |n: usize, r: f64, size: f64| -> Vec<(Round, ViewCurve)> { (0..n).map(|i| 0.3 + i as f64 * std::f64::consts::TAU / n as f64).map(|a| hole(50.0 + r * a.cos(), 40.0 + r * a.sin(), size)).collect() };
+        for n in [3, 4, 5, 6, 12] {
+            let g = find(&round(n, 20.0, 3.0));
+            assert!(g.len() == 1 && g[0].holes.len() == n && (g[0].radius - 20.0).abs() < 1e-9 && g[0].centre.distance(DVec2::new(50.0, 40.0)) < 1e-9, "{n}: {g:?}");
+        }
+        // two rings of one size round a bore, and one of another
+        let mut two = round(6, 20.0, 3.0);
+        assert!(find(&[two.clone(), round(6, 30.0, 3.0)].concat()).is_empty(), "nothing says these are rings");
+        two.extend(round(4, 30.0, 3.0));
+        two.extend(round(5, 38.0, 2.0));
+        two.push(hole(50.0, 40.0, 9.0));
+        let mut r: Vec<(usize, f64)> = find(&two).iter().map(|g| (g.holes.len(), g.radius.round())).collect();
+        r.sort_by(|a, b| a.1.total_cmp(&b.1));
+        assert_eq!(r, [(6, 20.0), (4, 30.0), (5, 38.0)]);
+        // one gone, one of another size, a grid, a row, a rectangle
+        assert!(find(&round(6, 20.0, 3.0)[1..]).is_empty());
+        let mut odd = round(6, 20.0, 3.0);
+        odd[2] = hole(50.0 + 20.0 * (0.3 + 2.0 * std::f64::consts::TAU / 6.0f64).cos(), 40.0 + 20.0 * (0.3 + 2.0 * std::f64::consts::TAU / 6.0f64).sin(), 4.0);
+        assert!(find(&odd).is_empty());
+        let grid = |nx: i32, ny: i32, dx: f64| -> Vec<(Round, ViewCurve)> { (0..nx).flat_map(|i| (0..ny).map(move |j| (i, j))).map(|(i, j)| hole(f64::from(i) * dx, f64::from(j) * 20.0, 3.0)).collect() };
+        assert!(find(&grid(3, 3, 20.0)).is_empty() && find(&grid(4, 1, 20.0)).is_empty() && find(&grid(2, 2, 30.0)).is_empty());
+        // each hole of a ring has one line, to the middle, in place of a cross
+        let six = round(6, 20.0, 3.0);
+        let (rounds, shown): (Vec<Round>, Vec<&ViewCurve>) = (six.iter().map(|h| h.0.clone()).collect(), six.iter().map(|h| &h.1).collect());
+        let l = centre_lines(&rounds, &top, &shown, 1.0, &find(&six));
+        let c = DVec2::new(50.0, 40.0);
+        assert!(l.len() == 6 && l.iter().all(|[a, b]| (a.distance(c) - 14.0).abs().min((a.distance(c) - 26.0).abs()) < 1e-9 && (*b - *a).perp_dot(c - *a).abs() < 1e-9), "{l:?}");
+        // the dashes lie on the circle, and there is a gap between each and the next
+        let d = chain_circle(c, 20.0, 1.0);
+        assert!(d.iter().flatten().all(|p| (p.distance(c) - 20.0).abs() < 1e-9));
+        assert!((0..d.len()).all(|i| (d[i].last().unwrap().distance(d[(i + 1) % d.len()][0]) - 1.0).abs() < 0.1));
+    }
+
+    #[test]
     fn centre_lines_mark_what_is_on_show() {
         // a Ø10 hole down through (30, 20) with a Ø16 counterbore from z 15 to 20
         let hole = Round { on: DVec3::new(30.0, 20.0, 0.0), dir: DVec3::Z, rims: vec![(0.0, 5.0), (15.0, 5.0), (15.0, 8.0), (20.0, 8.0)] };
@@ -1634,20 +1771,20 @@ mod tests {
         let top = base_axes(ViewKind::Top);
         let one = std::slice::from_ref(&hole);
         // at half size 3 mm on the sheet is 6 in the view; the largest circle on show counts
-        same(centre_lines(one, &top, &[&bore, &sink], 0.5), &[[16.0, 20.0, 44.0, 20.0], [30.0, 6.0, 30.0, 34.0]]);
-        same(centre_lines(one, &top, &[&bore], 1.0), &[[22.0, 20.0, 38.0, 20.0], [30.0, 12.0, 30.0, 28.0]]);
-        same(centre_lines(one, &top, &[&curve(&[(0.0, 0.0), (60.0, 0.0)])], 1.0), &[]);
+        same(centre_lines(one, &top, &[&bore, &sink], 0.5, &[]), &[[16.0, 20.0, 44.0, 20.0], [30.0, 6.0, 30.0, 34.0]]);
+        same(centre_lines(one, &top, &[&bore], 1.0, &[]), &[[22.0, 20.0, 38.0, 20.0], [30.0, 12.0, 30.0, 28.0]]);
+        same(centre_lines(one, &top, &[&curve(&[(0.0, 0.0), (60.0, 0.0)])], 1.0, &[]), &[]);
         // from the front: the length of the axis when either wall is on show
         let front = base_axes(ViewKind::Front);
         let wall = curve(&[(25.0, 0.0), (25.0, 15.0)]);
-        same(centre_lines(one, &front, &[&wall], 1.0), &[[30.0, -3.0, 30.0, 23.0]]);
-        same(centre_lines(one, &front, &[&curve(&[(0.0, 0.0), (0.0, 20.0)])], 1.0), &[]);
+        same(centre_lines(one, &front, &[&wall], 1.0, &[]), &[[30.0, -3.0, 30.0, 23.0]]);
+        same(centre_lines(one, &front, &[&curve(&[(0.0, 0.0), (0.0, 20.0)])], 1.0, &[]), &[]);
         // its rim seen edge on is not enough
-        same(centre_lines(one, &front, &[&curve(&[(22.0, 20.0), (30.0, 20.0), (38.0, 20.0)])], 1.0), &[]);
+        same(centre_lines(one, &front, &[&curve(&[(22.0, 20.0), (30.0, 20.0), (38.0, 20.0)])], 1.0, &[]), &[]);
         // another hole right behind it adds no second line, and askew there is none
         let behind = Round { on: DVec3::new(30.0, 35.0, 0.0), rims: vec![(0.0, 5.0), (20.0, 5.0)], ..hole.clone() };
-        same(centre_lines(&[hole.clone(), behind], &front, &[&wall], 1.0), &[[30.0, -3.0, 30.0, 23.0]]);
-        same(centre_lines(one, &base_axes(ViewKind::Iso), &[&bore, &wall], 1.0), &[]);
+        same(centre_lines(&[hole.clone(), behind], &front, &[&wall], 1.0, &[]), &[[30.0, -3.0, 30.0, 23.0]]);
+        same(centre_lines(one, &base_axes(ViewKind::Iso), &[&bore, &wall], 1.0, &[]), &[]);
         // dashes cover the line from end to end, with gaps of 1 and nothing left over
         for l in [3.0, 8.0, 11.0, 19.9, 20.0, 47.3, 300.0] {
             let mut c = chain(DVec2::ZERO, DVec2::new(l, 0.0));

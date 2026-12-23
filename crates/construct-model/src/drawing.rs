@@ -173,6 +173,7 @@ fn settings(to: &mut Spec, from: &Spec) {
     to.scale = from.scale;
     to.show_hidden = from.show_hidden;
     to.centres = from.centres;
+    to.bolt_circles = from.bolt_circles;
     to.dimensions = from.dimensions;
     to.drawn_by = from.drawn_by.clone();
     to.company = from.company.clone();

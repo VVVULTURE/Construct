@@ -23,7 +23,7 @@ USAGE:
   construct import <file.construct> <part.step|iges|stl|obj|3mf>
   construct export <file.construct> <out.stl|obj|3mf|step|iges> [--ascii] [--chord MM]
   construct drawing <file.construct> <out.svg|dxf|pdf> [--sheet A4|A3|A2|A1|letter|tabloid] [--portrait]
-                    [--scale 1:2] [--first-angle] [--no-hidden] [--no-centres] [--no-dims] [--parts] [--explode F] [--annotations FILE.json] [--logo FILE.png] [--row NAME=TEXT]... [--force]
+                    [--scale 1:2] [--first-angle] [--no-hidden] [--no-centres] [--bolt-circles] [--no-dims] [--parts] [--explode F] [--annotations FILE.json] [--logo FILE.png] [--row NAME=TEXT]... [--force]
   construct drawing <file.construct> <out.svg|dxf|pdf> --saved [NAME] [--force]   a drawing saved in the design (the first, or by name)
   construct slice <file.construct> <out.gcode> [--layer MM] [--width MM] [--perimeters N] [--infill PCT]
                   [--supports [--support-spacing MM] [--support-interface LAYERS] [--support-interface-spacing MM]
@@ -268,6 +268,7 @@ fn main() -> ExitCode {
             spec.show_hidden = !args.iter().any(|a| a == "--no-hidden");
             spec.dimensions = !args.iter().any(|a| a == "--no-dims");
             spec.centres = !args.iter().any(|a| a == "--no-centres");
+            spec.bolt_circles = args.iter().any(|a| a == "--bolt-circles");
             if let Some(x) = opt(&args, "--explode") {
                 spec.explode = x.parse().map_err(|_| "--explode takes a factor, e.g. 1")?;
             }

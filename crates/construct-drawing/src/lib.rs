@@ -171,6 +171,9 @@ pub struct Spec {
     /// Centre lines through round features, and marks at the centres of those seen end on.
     #[serde(default)]
     pub centres: bool,
+    /// With them, a circle through equal holes that stand evenly round one centre.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub bolt_circles: bool,
     /// The round features, worked out from the model each time.
     #[serde(skip)]
     pub rounds: Vec<sheet::Round>,
@@ -389,6 +392,7 @@ impl Default for Spec {
             unit: mm(),
             decimals: 3,
             centres: true,
+            bolt_circles: false,
             rounds: Vec::new(),
             holes: Vec::new(),
         }

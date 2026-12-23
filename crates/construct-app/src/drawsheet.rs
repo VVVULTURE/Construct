@@ -1785,6 +1785,8 @@ impl App {
         ui.checkbox(&mut s.show_hidden, "Hidden lines");
         let r = ui.checkbox(&mut s.centres, "Centre lines").on_hover_text("along the axes of holes and round parts, with a cross where they are seen end on");
         marks.push(("sheet-centres".into(), r.rect));
+        let r = ui.add_enabled(s.centres, egui::Checkbox::new(&mut s.bolt_circles, "Bolt circles")).on_hover_text("a circle through three or more equal holes that stand evenly round one centre");
+        marks.push(("sheet-boltcircles".into(), r.rect));
         ui.checkbox(&mut s.dimensions, "Overall sizes on each view");
         let r = ui.checkbox(&mut d.parts_list, "Parts list and balloons").on_hover_text("drag a balloon to move it; listed properties of the bodies are columns");
         marks.push(("sheet-parts".into(), r.rect));
