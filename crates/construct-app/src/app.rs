@@ -22,6 +22,8 @@ use std::time::Instant;
 mod sim;
 #[path = "light.rs"]
 mod light;
+#[path = "joinui.rs"]
+mod joinui;
 #[path = "motion.rs"]
 mod motion;
 #[path = "partslist.rs"]
@@ -9445,10 +9447,10 @@ impl App {
             "export_exploded" => self.export_drawing(1.0),
             "draw_dim" | "draw_arc" | "draw_chamfer" | "draw_jog" | "draw_break" | "draw_chain" | "draw_baseline" | "draw_ordinate" | "draw_section" | "draw_offset" | "draw_aligned" | "draw_aux" | "draw_detail" | "draw_note" | "draw_table" | "draw_holes" | "draw_frame" | "draw_datum" | "draw_texture" | "draw_weld" | "draw_revision" => self.sheet_tool(k),
             "fit" => self.fit(),
-            "stress" | "thermal" | "interference" | "lightest" => {
+            "stress" | "thermal" | "interference" | "lightest" | "joinplaces" => {
                 self.set_space(Space::Simulation);
                 self.sim.pick = None;
-                self.sim.tab = ["stress", "thermal", "interference", "lightest"].iter().position(|x| *x == k).unwrap_or(0) as u8;
+                self.sim.tab = ["stress", "thermal", "interference", "lightest", "joinplaces"].iter().position(|x| *x == k).unwrap_or(0) as u8;
             }
             "print" | "mill" => {
                 self.set_space(Space::Manufacture);
@@ -10787,6 +10789,7 @@ impl App {
                     self.pick_sketch_plane = false;
                     self.waiting = None;
                     self.sim.pick = None;
+                    self.sim.join.stop_picking();
                     self.measuring.on = false;
                     if self.looks.brush.take().is_none() && self.dialog.is_none() {
                         self.sel.clear();

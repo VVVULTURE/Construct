@@ -9,8 +9,8 @@ use construct_params::Dim;
 pub(super) const DONE: Color32 = Color32::from_rgb(120, 220, 120);
 pub(super) const NEED: Color32 = Color32::from_rgb(255, 190, 80);
 pub(super) const BAD: Color32 = Color32::from_rgb(255, 110, 90);
-const HELD: [f32; 3] = [0.25, 0.78, 0.45];
-const LOADED: [f32; 3] = [0.93, 0.33, 0.27];
+pub(super) const HELD: [f32; 3] = [0.25, 0.78, 0.45];
+pub(super) const LOADED: [f32; 3] = [0.93, 0.33, 0.27];
 const SLIDES: [f32; 3] = [0.25, 0.72, 0.78];
 
 /// What the clicks on the model's faces go to.
@@ -61,10 +61,11 @@ fn settled(stress: (f64, f64), moved: (f64, f64)) -> (bool, String) {
 
 #[derive(Default)]
 pub(super) struct SimUi {
-    /// 0 stress, 1 thermal, 2 interference, 3 the lightest shape.
+    /// 0 stress, 1 thermal, 2 interference, 3 the lightest shape, 4 a part between places.
     pub tab: u8,
     pub pick: Option<SimPick>,
     pub light: super::light::LightUi,
+    pub join: super::joinui::JoinUi,
     /// Why the last run failed.
     error: Option<String>,
     /// What the shown results were solved for.
@@ -364,7 +365,7 @@ fn amount_width(text: f32, least: f32) -> f32 {
 }
 
 /// A field for an amount. It grows with what is typed, and what still does not fit is in its tip.
-fn amount_field(ui: &mut egui::Ui, text: &mut String, least: f32) -> egui::Response {
+pub(super) fn amount_field(ui: &mut egui::Ui, text: &mut String, least: f32) -> egui::Response {
     amount_field_as(ui, None, text, least)
 }
 
@@ -383,7 +384,7 @@ fn amount_field_as(ui: &mut egui::Ui, id: Option<egui::Id>, text: &mut String, l
 
 /// X, Y and Z of something: side by side, or below each other as soon as one is long. Marks the
 /// fields for scripted input by `key` and their number.
-fn three_fields(ui: &mut egui::Ui, before: &str, three: &mut [String; 3], after: &str, key: Option<&str>) {
+pub(super) fn three_fields(ui: &mut egui::Ui, before: &str, three: &mut [String; 3], after: &str, key: Option<&str>) {
     let font = egui::TextStyle::Body.resolve(ui.style());
     let long = three.iter().any(|t| ui.painter().layout_no_wrap(t.clone(), font.clone(), Color32::WHITE).size().x + AROUND > 60.0);
     let id = ui.scope_id().with(("three", before));
@@ -413,6 +414,14 @@ fn three_fields(ui: &mut egui::Ui, before: &str, three: &mut [String; 3], after:
             ui.label(after);
         });
     }
+}
+
+/// A label moved up until it is clear of those already there.
+fn clear_of(placed: &[egui::Rect], mut r: egui::Rect) -> egui::Rect {
+    while let Some(q) = placed.iter().find(|q| q.shrink(0.5).intersects(r)) {
+        r = r.translate(egui::vec2(0.0, q.min.y - r.max.y));
+    }
+    r
 }
 
 /// The button that starts or ends picking faces for a step, with how many it has.
@@ -464,7 +473,7 @@ fn faces_button(ui: &mut egui::Ui, faces: &mut Vec<FaceRef>, me: SimPick, pick: 
     changed
 }
 
-fn material_combo(ui: &mut egui::Ui, id: &str, material: &mut String, own: &str, mine: &[construct_model::material::Material]) {
+pub(super) fn material_combo(ui: &mut egui::Ui, id: &str, material: &mut String, own: &str, mine: &[construct_model::material::Material]) {
     egui::ComboBox::from_id_salt(id).width(ui.available_width() - 8.0).selected_text(if material.is_empty() { own.to_string() } else { material.clone() }).show_ui(ui, |ui| {
         ui.selectable_value(material, String::new(), own);
         for m in mine.iter().chain(construct_model::material::LIBRARY) {
@@ -531,7 +540,7 @@ impl App {
     pub(super) fn simulation_panel(&mut self, ui: &mut egui::Ui) {
         ui.heading("Simulation");
         ui.horizontal_wrapped(|ui| {
-            for (i, (l, tip)) in [("Strength", "Will it hold? Stress: forces on a part, how much it bends and how close it is to breaking"), ("Heat", "How hot does it get? Thermal: the steady temperatures in a part"), ("Collisions", "Do parts collide? Interference: overlaps and gaps between bodies"), ("Lightest", "What is the least material that still holds? Takes away what a part does not need")].iter().enumerate() {
+            for (i, (l, tip)) in [("Strength", "Will it hold? Stress: forces on a part, how much it bends and how close it is to breaking"), ("Heat", "How hot does it get? Thermal: the steady temperatures in a part"), ("Collisions", "Do parts collide? Interference: overlaps and gaps between bodies"), ("Lightest", "What is the least material that still holds? Takes away what a part does not need"), ("Join", "Which places should hang together? Makes a part between them, from nothing")].iter().enumerate() {
                 if {
                     let r = ui.add(egui::Button::selectable(self.sim.tab == i as u8, *l).min_size(egui::vec2(0.0, 28.0))).on_hover_text(*tip);
                     mark(ui, &format!("sim-tab-{i}"), &r);
@@ -547,6 +556,7 @@ impl App {
             0 => self.stress_panel(ui),
             1 => self.thermal_panel(ui),
             3 => self.light_panel(ui),
+            4 => self.join_panel(ui),
             _ => self.interference_panel(ui),
         }
         self.take_marks(ui);
@@ -585,7 +595,7 @@ impl App {
     }
 
     /// "Use the part's material", naming it.
-    fn own_material(&self, body: BodyId) -> String {
+    pub(super) fn own_material(&self, body: BodyId) -> String {
         match self.doc.body_materials.get(&body) {
             Some(m) => format!("{m} (the part's own)"),
             None => "Steel (none set on the part)".into(),
@@ -896,6 +906,7 @@ impl App {
             println!("sim settled: {t:?}");
         }
         self.light_report();
+        self.join_report();
         println!("sim buckling: {:?} collisions: {:?}", self.buckle_factors, self.interference);
     }
 
@@ -1406,7 +1417,7 @@ impl App {
 
     /// True while a study is being solved.
     pub(super) fn solving(&self) -> bool {
-        self.stress_rx.is_some() || self.thermal_rx.is_some() || self.buckle_rx.is_some() || self.interference_rx.is_some() || self.sim.light.running()
+        self.stress_rx.is_some() || self.thermal_rx.is_some() || self.buckle_rx.is_some() || self.interference_rx.is_some() || self.sim.light.running() || self.sim.join.running()
     }
 
     /// A click on the model while a step is picking its faces. False when none is.
@@ -1473,6 +1484,7 @@ impl App {
                 ThermalLoadDef::Temperature { .. } => [0.95, 0.72, 0.25],
                 ThermalLoadDef::HeatFlow { .. } => LOADED,
             }),
+            4 => self.join_face(body, name),
             _ => None,
         }
     }
@@ -1482,7 +1494,8 @@ impl App {
         if self.ui_cfg.space != Space::Simulation {
             return String::new();
         }
-        format!("{}{:?}{:?}{}{}{:?}{:?}", self.sim.tab, self.study_draft, self.thermal_draft, self.stress_view, self.thermal_view, self.sim.hash, (self.sim_result().map(|r| r.0), self.sim.movement))
+        let join = if self.sim.tab == 4 { self.join_key() } else { String::new() };
+        format!("{join}{}{:?}{:?}{}{}{:?}{:?}", self.sim.tab, self.study_draft, self.thermal_draft, self.stress_view, self.thermal_view, self.sim.hash, (self.sim_result().map(|r| r.0), self.sim.movement))
     }
 
     /// Adds a point to read at, or takes away the one clicked.
@@ -1631,8 +1644,13 @@ impl App {
                 painter.add(egui::Shape::convex_polygon(vec![tip, tip - u * 12.0 + s * 6.0, tip - u * 12.0 - s * 6.0], col, egui::Stroke::NONE));
             }
         };
+        // labels already there, which the next ones go over
+        let placed = std::cell::RefCell::new(Vec::<egui::Rect>::new());
         let label = |at: egui::Pos2, t: String| {
-            painter.text(at + egui::vec2(8.0, -8.0), egui::Align2::LEFT_BOTTOM, t, egui::FontId::proportional(13.0), Color32::WHITE);
+            let words = painter.layout_no_wrap(t, egui::FontId::proportional(13.0), Color32::WHITE);
+            let r = clear_of(&placed.borrow(), egui::Rect::from_min_size(at + egui::vec2(8.0, -8.0 - words.size().y), words.size()));
+            placed.borrow_mut().push(r);
+            painter.galley(r.min, words, Color32::WHITE);
         };
         let all = |v: &[String; 3], d: Dim| {
             let n = [0, 1, 2].map(|i| sc.params.eval_field(&v[i], d).ok());
@@ -1718,7 +1736,7 @@ fn stress_verdict(r: &construct_fea::Results) -> (Color32, &'static str) {
     }
 }
 
-fn trim(v: f64) -> f64 {
+pub(super) fn trim(v: f64) -> f64 {
     (v * 1e4).round() / 1e4
 }
 
@@ -1911,6 +1929,19 @@ mod tests {
         assert_eq!(axis_force(&["1".into(), "0".into(), "-3".into()]), None);
         // "-a + b" is not "-(a + b)"
         assert_eq!(axis_force(&["0".into(), "0".into(), "-a + b".into()]), None);
+    }
+
+    #[test]
+    fn labels_go_over_each_other_and_not_on() {
+        let at = |x: f32, y: f32| egui::Rect::from_min_size(egui::pos2(x, y), egui::vec2(60.0, 16.0));
+        let mut placed = vec![];
+        for r in [at(100.0, 100.0), at(110.0, 100.0), at(100.0, 92.0), at(300.0, 100.0)] {
+            let r = clear_of(&placed, r);
+            placed.push(r);
+        }
+        assert!((0..4).all(|i| (0..i).all(|k| !placed[k].shrink(0.6).intersects(placed[i]))), "{placed:?}");
+        // where nothing is, it stays; the others go no further than needed
+        assert_eq!([0, 1, 2, 3].map(|i| placed[i].min.y), [100.0, 84.0, 68.0, 100.0]);
     }
 
     #[test]

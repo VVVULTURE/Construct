@@ -1,0 +1,628 @@
+//! Simulation, Join: a part between chosen places, from nothing. Places are picked in the view before
+//! or after the button that adds them.
+use super::light::{Effort, Num, Work, thickness_for, wishes_missing, wishes_ui};
+use super::sim::{NEED, Step, amount_field, mark, material_combo, step, three_fields};
+use super::*;
+use construct_generative::Lightest;
+use construct_model::generative::{JoinAct, JoinClear, JoinLoads, JoinPlace, JoinPoint, JoinRoom, JoinSpot, JoinStudy, Pad};
+use construct_params::Dim;
+
+const EFFORT: Effort = [("Quick", 80), ("Normal", 250), ("Long (lighter, mostly)", 500)];
+
+/// What the next picks in the view are for.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Adding {
+    Bodies,
+    Faces,
+    Clear,
+}
+
+#[derive(Default)]
+pub(super) struct JoinUi {
+    /// The study being edited, and which of the design's it is; one past them for a new one.
+    draft: Option<JoinStudy>,
+    which: usize,
+    /// The load case on show.
+    case: usize,
+    adding: Option<Adding>,
+    /// The smallest thickness was typed and no longer follows the places' size.
+    by_hand: bool,
+    work: Work<JoinStudy>,
+}
+
+impl JoinUi {
+    pub fn running(&self) -> bool {
+        self.work.running()
+    }
+    pub fn stop_picking(&mut self) {
+        self.adding = None;
+    }
+}
+
+fn fresh(names: &[String]) -> JoinStudy {
+    let name = (1..).map(|n| format!("Join {n}")).find(|n| !names.contains(n)).expect("some number is free");
+    let mut s = JoinStudy { name, cases: vec![JoinLoads { name: "Load case 1".into(), ..Default::default() }], ..Default::default() };
+    s.wishes.steps = EFFORT[1].1;
+    s
+}
+
+/// What a study still needs, by step.
+fn missing(s: &JoinStudy, there: &dyn Fn(BodyId) -> bool, cell: Option<f64>, num: Num) -> Vec<(u8, &'static str)> {
+    let mut out = Vec::new();
+    let len = |t: &str| num(t, Dim::LENGTH);
+    let none = |t: &str| t.trim().is_empty();
+    if s.places.len() < 2 {
+        out.push((1, "choose at least two places to join"));
+    }
+    for p in &s.places {
+        match &p.spot {
+            JoinSpot::Body(b) if !there(*b) => out.push((1, "a place's body is not in the design any more: remove the place")),
+            JoinSpot::Faces(f) if f.iter().any(|f| !there(f.body)) => out.push((1, "a place's body is not in the design any more: remove the place")),
+            JoinSpot::Point { at, pad } => {
+                if matches!(at, JoinPoint::At(t) if t.iter().any(|t| len(t).is_none())) {
+                    out.push((1, "enter where the point is"));
+                }
+                let ok = |t: &str| len(t).is_some_and(|v| v > 0.0);
+                let fine = match pad {
+                    Pad::Ball { radius } => ok(radius),
+                    Pad::Disc { radius, thickness, hole, .. } => ok(radius) && ok(thickness) && (none(hole) || len(hole).zip(len(radius)).is_some_and(|(h, r)| h >= 0.0 && h < r)),
+                };
+                if !fine {
+                    out.push((1, "enter the size of the point's pad"));
+                }
+            }
+            _ => {}
+        }
+    }
+    if s.cases.is_empty() {
+        out.push((2, "add a load case"));
+    }
+    for c in &s.cases {
+        if c.acts.iter().all(|a| a.hold == [false; 3]) {
+            out.push((2, "choose a place that is held"));
+        }
+        let pushes = |a: &JoinAct| a.force.is_some() || a.moment.is_some() || !none(&a.pressure);
+        if !c.acts.iter().any(pushes) && c.gravity.is_none() {
+            out.push((2, "add a force, a moment or the weight"));
+        }
+        let amounts = c.acts.iter().flat_map(|a| a.force.iter().chain(&a.moment).flatten()).chain(c.gravity.iter().flatten());
+        if amounts.chain(c.acts.iter().map(|a| &a.pressure)).any(|t| !none(t) && num(t, Dim::NONE).is_none()) || c.acts.iter().flat_map(|a| a.at.iter().flatten()).any(|t| !none(t) && len(t).is_none()) {
+            out.push((2, "enter the amounts of the loads"));
+        }
+    }
+    if s.clear.iter().any(|c| !there(c.body)) {
+        out.push((3, "a body to stay clear of is not in the design any more: remove it"));
+    }
+    if s.clear.iter().any(|c| !none(&c.distance) && !len(&c.distance).is_some_and(|d| d >= 0.0)) {
+        out.push((3, "enter the distance to stay clear"));
+    }
+    if matches!(&s.room, JoinRoom::Round(m) if !none(m) && !len(m).is_some_and(|m| m >= 0.0)) || matches!(&s.room, JoinRoom::Body(b) if !there(*b)) {
+        out.push((4, "enter the margin of the room, or choose another body"));
+    }
+    out.extend(wishes_missing(&s.wishes, 5, cell, num));
+    out.dedup();
+    out
+}
+
+/// Takes a place out of a study, with all that is said of it.
+fn remove_place(s: &mut JoinStudy, i: usize) {
+    s.places.remove(i);
+    for c in &mut s.cases {
+        c.acts.retain(|a| a.place != i);
+        c.acts.iter_mut().filter(|a| a.place > i).for_each(|a| a.place -= 1);
+    }
+}
+
+/// What is said of a place in a load case; made when there is nothing yet.
+fn act(c: &mut JoinLoads, place: usize) -> &mut JoinAct {
+    let i = c.acts.iter().position(|a| a.place == place).unwrap_or_else(|| {
+        c.acts.push(JoinAct { place, ..Default::default() });
+        c.acts.len() - 1
+    });
+    &mut c.acts[i]
+}
+
+/// Adds bodies as places, each once.
+fn add_bodies(s: &mut JoinStudy, bodies: &[(BodyId, String)]) {
+    for (b, name) in bodies {
+        if !s.places.iter().any(|p| p.spot == JoinSpot::Body(*b)) {
+            s.clear.retain(|c| c.body != *b);
+            s.places.push(JoinPlace { name: name.clone(), spot: JoinSpot::Body(*b) });
+        }
+    }
+}
+
+fn add_clear(s: &mut JoinStudy, bodies: &[(BodyId, String)]) {
+    for (b, _) in bodies {
+        let place = s.places.iter().any(|p| p.spot == JoinSpot::Body(*b));
+        if !place && !s.clear.iter().any(|c| c.body == *b) {
+            s.clear.push(JoinClear { body: *b, distance: "2 mm".into() });
+        }
+    }
+}
+
+/// X, Y and Z that are there when a box is ticked.
+fn three_maybe(ui: &mut egui::Ui, key: &str, label: &str, unit: &str, v: &mut Option<[String; 3]>, first: [&str; 3]) {
+    let mut on = v.is_some();
+    let r = ui.checkbox(&mut on, label);
+    mark(ui, key, &r);
+    if r.changed() {
+        *v = on.then(|| first.map(String::from));
+    }
+    if let Some(v) = v {
+        ui.indent(ui.scope_id().with(key), |ui| three_fields(ui, "", v, unit, Some(key)));
+    }
+}
+
+impl App {
+    pub(super) fn join_panel(&mut self, ui: &mut egui::Ui) {
+        ui.label(RichText::new("Which places should hang together? Makes the lightest part between them, from nothing.").weak());
+        let mut l = std::mem::take(&mut self.sim.join);
+        let names: Vec<String> = self.doc.joins.iter().map(|j| j.name.clone()).collect();
+        let mut s = l.draft.take().unwrap_or_else(|| {
+            l.which = l.which.min(names.len());
+            l.by_hand = l.which < names.len();
+            self.doc.joins.get(l.which).cloned().unwrap_or_else(|| fresh(&names))
+        });
+        let mut other = None;
+        ui.horizontal(|ui| {
+            ui.label("Study");
+            ui.add(egui::TextEdit::singleline(&mut s.name).desired_width(120.0));
+            if !names.is_empty() {
+                egui::ComboBox::from_id_salt("join-which").selected_text("…").width(30.0).show_ui(ui, |ui| {
+                    for (i, n) in names.iter().enumerate() {
+                        if ui.selectable_label(i == l.which, n).clicked() {
+                            other = Some(i);
+                        }
+                    }
+                    if ui.selectable_label(l.which == names.len(), "New study").clicked() {
+                        other = Some(names.len());
+                    }
+                });
+            }
+        });
+
+        let sc = self.scene.clone();
+        let num = |t: &str, d: Dim| sc.as_ref().and_then(|s| s.params.eval_field(t, d).ok()).filter(|v| v.is_finite());
+        let body = |b: BodyId| sc.as_ref().and_then(|s| s.body(b)).map(|b| b.name.clone());
+        let there = |b: BodyId| body(b).is_some();
+        // a body nobody named is better known by the feature that made it
+        let called = |b: BodyId, n: String| if self.doc.body_names.contains_key(&b) { n } else { self.doc.feature(b.0).map_or(n, |f| f.name.clone()) };
+        let named = |v: Vec<BodyId>| -> Vec<(BodyId, String)> { v.into_iter().filter_map(|b| body(b).map(|n| (b, called(b, n)))).collect() };
+        // picked while a button waits for it, or before the button is pressed
+        let (bodies, faces) = (named(self.sel_bodies()), self.sel_faces());
+        let corner = self.sel.iter().find_map(|s| if let Sel::Vertex { at, .. } = s { Some(*at) } else { None });
+        let used = std::cell::Cell::new(false);
+        let take = |what: Adding, s: &mut JoinStudy| match what {
+            Adding::Bodies if !bodies.is_empty() => { add_bodies(s, &bodies); true }
+            Adding::Clear if !bodies.is_empty() => { add_clear(s, &bodies); true }
+            Adding::Faces if !faces.is_empty() => {
+                let n = s.places.iter().filter(|p| matches!(p.spot, JoinSpot::Faces(_))).count() + 1;
+                s.places.push(JoinPlace { name: format!("Faces {n}"), spot: JoinSpot::Faces(faces.clone()) });
+                true
+            }
+            _ => false,
+        };
+        // bodies go on being added while their button is down, faces are one place at a time
+        if let Some(a) = l.adding
+            && take(a, &mut s)
+        {
+            used.set(true);
+            if a == Adding::Faces {
+                l.adding = None;
+            }
+        }
+        // as it is worked out: of the first place that is a body, else steel
+        let own = s.places.iter().find_map(|p| if let JoinSpot::Body(b) = &p.spot { Some(self.own_material(*b)) } else { None }).unwrap_or_else(|| "Steel".into());
+        let long = self.join_size(&s);
+        if !l.by_hand && let Some(long) = long {
+            // a twentieth of the places' extent
+            s.wishes.member = thickness_for((long / 40.0).max(1e-3));
+        }
+        let cell = num(&s.cell, Dim::LENGTH).filter(|c| *c > 0.0);
+        let need = missing(&s, &there, cell, &num);
+        let state = |n: u8| need.iter().find(|m| m.0 == n).map_or(Step::Done, |m| Step::Need(m.1));
+        let button = |ui: &mut egui::Ui, key: &str, label: &str, what: Adding, tip: &str, adding: &mut Option<Adding>, s: &mut JoinStudy| {
+            let on = *adding == Some(what);
+            let r = ui.add(egui::Button::selectable(on, if on { "Done picking" } else { label })).on_hover_text(tip);
+            mark(ui, key, &r);
+            if r.clicked() {
+                if on {
+                    *adding = None;
+                } else if take(what, s) {
+                    used.set(true);
+                } else {
+                    *adding = Some(what);
+                }
+            }
+        };
+
+        step(ui, 1, "Places to join", state(1), |ui| {
+            let mut gone = None;
+            for (i, p) in s.places.iter_mut().enumerate() {
+                ui.horizontal(|ui| {
+                    ui.add(egui::TextEdit::singleline(&mut p.name).desired_width(90.0));
+                    ui.label(RichText::new(match &p.spot {
+                        JoinSpot::Body(b) => body(*b).unwrap_or("body is gone".into()),
+                        JoinSpot::Faces(f) => format!("{} face{}", f.len(), if f.len() == 1 { "" } else { "s" }),
+                        JoinSpot::Point { .. } => "point".into(),
+                    }).weak());
+                    if ui.small_button("Remove").clicked() {
+                        gone = Some(i);
+                    }
+                });
+                if let JoinSpot::Point { at, pad } = &mut p.spot {
+                    ui.push_id(("join-point", i), |ui| point_ui(ui, at, pad, corner, faces.first(), &used));
+                }
+            }
+            if let Some(i) = gone {
+                remove_place(&mut s, i);
+            }
+            ui.horizontal_wrapped(|ui| {
+                button(ui, "join-bodies", "+ Bodies", Adding::Bodies, "bodies that become the ends of the new part and stay as they are, such as bolt pads", &mut l.adding, &mut s);
+                button(ui, "join-faces", "+ Faces", Adding::Faces, "faces of something else that the new part lies against", &mut l.adding, &mut s);
+                let r = ui.button("+ Point").on_hover_text("a point with a pad round it");
+                mark(ui, "join-point", &r);
+                if r.clicked() {
+                    let n = s.places.iter().filter(|p| matches!(p.spot, JoinSpot::Point { .. })).count() + 1;
+                    let at = corner.map_or(["0 mm".to_string(), "0 mm".into(), "0 mm".into()], |c| c.to_array().map(|v| format!("{} mm", super::sim::trim(v))));
+                    used.set(used.get() || corner.is_some());
+                    s.places.push(JoinPlace { name: format!("Point {n}"), spot: JoinSpot::Point { at: JoinPoint::At(at), pad: Pad::Ball { radius: "5 mm".into() } } });
+                }
+            });
+            picking(ui, l.adding == Some(Adding::Bodies), "Click bodies in the view");
+            picking(ui, l.adding == Some(Adding::Faces), "Click a face in the view; for several, select them first");
+        });
+
+        l.case = l.case.min(s.cases.len().saturating_sub(1));
+        step(ui, 2, "What holds and pushes them?", state(2), |ui| {
+            ui.horizontal_wrapped(|ui| {
+                for i in 0..s.cases.len() {
+                    ui.selectable_value(&mut l.case, i, &s.cases[i].name);
+                }
+                if ui.small_button("+ Load case").on_hover_text("another set of supports and loads; the part has to hold in each by itself").clicked() {
+                    // what is held stays held as a rule
+                    let mut c = s.cases.get(l.case).cloned().unwrap_or_default();
+                    c.name = format!("Load case {}", s.cases.len() + 1);
+                    c.gravity = None;
+                    c.acts.iter_mut().for_each(|a| *a = JoinAct { place: a.place, hold: a.hold, ..Default::default() });
+                    s.cases.push(c);
+                    l.case = s.cases.len() - 1;
+                }
+                if s.cases.len() > 1 && ui.small_button("Remove").clicked() {
+                    s.cases.remove(l.case);
+                    l.case = l.case.saturating_sub(1);
+                }
+            });
+            let Some(c) = s.cases.get_mut(l.case) else { return };
+            for (i, p) in s.places.iter().enumerate() {
+                ui.push_id(("join-act", l.case, i), |ui| {
+                    let a = act(c, i);
+                    ui.separator();
+                    ui.horizontal(|ui| {
+                        ui.strong(&p.name);
+                        let mut held = a.hold != [false; 3];
+                        let r = ui.checkbox(&mut held, "held");
+                        mark(ui, &format!("join-held-{i}"), &r);
+                        if r.changed() {
+                            a.hold = [held; 3];
+                        }
+                        if held {
+                            for (h, t) in a.hold.iter_mut().zip(["x", "y", "z"]) {
+                                ui.checkbox(h, t);
+                            }
+                        }
+                    });
+                    three_maybe(ui, &format!("join-force-{i}"), "force", "N", &mut a.force, ["0", "0", "-100"]);
+                    if a.force.is_some() {
+                        three_maybe(ui, &format!("join-at-{i}"), "acting at another point", "", &mut a.at, ["0 mm", "0 mm", "0 mm"]);
+                    } else {
+                        a.at = None;
+                    }
+                    three_maybe(ui, &format!("join-moment-{i}"), "moment", "N·mm", &mut a.moment, ["0", "0", "1000"]);
+                    if matches!(p.spot, JoinSpot::Faces(_)) {
+                        ui.horizontal(|ui| {
+                            ui.label("pressure");
+                            amount_field(ui, &mut a.pressure, 50.0);
+                            ui.label("MPa");
+                        });
+                    }
+                });
+            }
+            ui.separator();
+            three_maybe(ui, "join-weight", "own weight", "m/s²", &mut c.gravity, ["0", "0", "-9.81"]);
+        });
+        // nothing is said of a place that is neither held nor pushed
+        s.cases.iter_mut().for_each(|c| c.acts.retain(|a| *a != JoinAct { place: a.place, ..Default::default() }));
+
+        step(ui, 3, "Stay clear of", if need.iter().any(|m| m.0 == 3) { state(3) } else { Step::Optional }, |ui| {
+            let mut gone = None;
+            for (i, c) in s.clear.iter_mut().enumerate() {
+                ui.horizontal(|ui| {
+                    ui.label(body(c.body).map_or("a body that is gone".into(), |n| called(c.body, n)));
+                    ui.label("by");
+                    amount_field(ui, &mut c.distance, 50.0);
+                    if ui.small_button("Remove").clicked() {
+                        gone = Some(i);
+                    }
+                });
+            }
+            if let Some(i) = gone {
+                s.clear.remove(i);
+            }
+            button(ui, "join-clear", "+ Bodies", Adding::Clear, "bodies nothing of the new part may touch: a motor, or the way in for a screwdriver", &mut l.adding, &mut s);
+            picking(ui, l.adding == Some(Adding::Clear), "Click bodies in the view");
+        });
+        step(ui, 4, "Room, material and detail", if need.iter().any(|m| m.0 == 4) { state(4) } else { Step::Optional }, |ui| {
+            ui.horizontal(|ui| {
+                ui.label("Room");
+                let now = matches!(s.room, JoinRoom::Body(_));
+                let mut to = now;
+                ui.selectable_value(&mut to, false, "round the places");
+                ui.selectable_value(&mut to, true, "a body").on_hover_text("select a body first");
+                if to != now {
+                    s.room = match (to, bodies.first()) {
+                        (true, Some(b)) => JoinRoom::Body(b.0),
+                        (true, None) => JoinRoom::Round(String::new()),
+                        (false, _) => JoinRoom::default(),
+                    };
+                }
+            });
+            match &mut s.room {
+                JoinRoom::Round(m) => {
+                    ui.horizontal(|ui| {
+                        ui.label("larger than them by");
+                        amount_field(ui, m, 50.0);
+                        if m.trim().is_empty() {
+                            ui.label(RichText::new("empty: what fits their size").weak().small());
+                        }
+                    });
+                }
+                JoinRoom::Body(b) => drop(ui.label(body(*b).unwrap_or("a body that is gone".into()))),
+            }
+            material_combo(ui, "join-mat", &mut s.material, &own, &self.doc.materials);
+            ui.horizontal(|ui| {
+                ui.label("Cell size");
+                amount_field(ui, &mut s.cell, 50.0);
+                if s.cell.trim().is_empty() {
+                    ui.label(RichText::new("empty: what fits the room").weak().small());
+                }
+            });
+        });
+        l.by_hand |= wishes_ui(ui, &mut s.wishes, 5, &need, "loaded places", &EFFORT, |_| {});
+
+        let need = missing(&s, &there, num(&s.cell, Dim::LENGTH).filter(|c| *c > 0.0), &num);
+        let h = self.design_hash();
+        let hit = l.work.button(ui, &need, "Make the part between them");
+        let saved = self.doc.joins.get(l.which) == Some(&s);
+        let mut save = false;
+        ui.horizontal(|ui| {
+            let r = ui.add_enabled(!saved, egui::Button::new(if saved { "Saved in the design" } else { "Save in the design" }));
+            mark(ui, "join-save", &r);
+            save = r.clicked();
+            if l.which < names.len() && ui.button("Delete study").clicked() {
+                let mut joins = self.doc.joins.clone();
+                joins.remove(l.which);
+                self.apply(Command::SetJoins { joins });
+                other = Some(0);
+            }
+        });
+        if (save || hit) && !saved {
+            let mut joins = self.doc.joins.clone();
+            match joins.get_mut(l.which) {
+                Some(j) => *j = s.clone(),
+                None => joins.push(s.clone()),
+            }
+            l.which = l.which.min(joins.len() - 1);
+            // refused, say for a name that is taken: then it is not run either
+            if self.apply(Command::SetJoins { joins }).is_none() {
+                save = true;
+            }
+        }
+        if hit && self.doc.joins.get(l.which) == Some(&s) {
+            l.adding = None;
+            let j = s.clone();
+            l.work.begin(s.clone(), h, &self.doc, ui.ctx(), move |sc, doc| {
+                let (_, q, light) = construct_io::generative::join_study(sc, doc, &j)?;
+                let p = q.problem.clone();
+                Ok((p, light, Box::new(move |r: &Lightest| q.new_part(&r.outcome))))
+            });
+        }
+        let _ = save;
+        if l.work.take() {
+            self.info("Stopped.");
+        }
+        if let Some(f) = l.work.answer(ui, Some(&s), h, None, "the new part between the places, as a mesh body; places that are bodies stay as they are") {
+            let done = self.add_shape(&f.shape, "Joining part", vec![], "The new part is in the design as a mesh body. The places it joins stay bodies of their own.");
+            l.work.was_added(done);
+        }
+        if used.get() {
+            self.sel.clear();
+        }
+        l.draft = Some(s);
+        if let Some(i) = other {
+            (l.which, l.draft, l.case) = (i, None, 0);
+        }
+        self.sim.join = l;
+    }
+
+    /// The longest side of the box round the places (mm), of what can be told quickly.
+    fn join_size(&self, s: &JoinStudy) -> Option<f64> {
+        let sc = self.scene.as_ref()?;
+        let mut ends: Option<(DVec3, DVec3)> = None;
+        let mut take = |p: DVec3| ends = Some(ends.map_or((p, p), |(a, b)| (a.min(p), b.max(p))));
+        for p in &s.places {
+            match &p.spot {
+                JoinSpot::Body(b) => sc.body(*b)?.mesh.positions.iter().for_each(|p| take(DVec3::from(p.map(f64::from)))),
+                JoinSpot::Faces(f) => construct_io::faces_of(sc, f.first()?.body, f).ok()?.iter().flatten().for_each(|p| take(*p)),
+                JoinSpot::Point { at: JoinPoint::At(t), .. } => {
+                    let v: Vec<f64> = t.iter().filter_map(|t| sc.params.eval_field(t, Dim::LENGTH).ok()).collect();
+                    if let [x, y, z] = v[..] {
+                        take(DVec3::new(x, y, z));
+                    }
+                }
+                JoinSpot::Point { .. } => {}
+            }
+        }
+        ends.map(|(a, b)| (b - a).max_element()).filter(|l| *l > 0.0)
+    }
+
+    /// Changes with the colours of [`App::join_face`].
+    pub(super) fn join_key(&self) -> String {
+        let l = &self.sim.join;
+        l.draft.as_ref().map_or(String::new(), |s| format!("{:?}{:?}{:?}", s.places.iter().map(|p| &p.spot).collect::<Vec<_>>(), s.clear, s.cases.get(l.case)))
+    }
+
+    pub(super) fn join_report(&self) {
+        println!("sim join: {}", serde_json::to_string(&self.sim.join.draft).unwrap_or_default());
+        println!("sim join adding {:?} saved {}", self.sim.join.adding, self.doc.joins.len());
+        self.sim.join.work.report();
+    }
+
+    /// The colour of a body or face the study on show uses: places green when held in the case on
+    /// show, red when pushed, else orange; what to stay clear of grey.
+    pub(super) fn join_face(&self, body: BodyId, name: &str) -> Option<[f32; 3]> {
+        let l = &self.sim.join;
+        let s = l.draft.as_ref()?;
+        if s.clear.iter().any(|c| c.body == body) {
+            return Some([0.45, 0.47, 0.52]);
+        }
+        let i = s.places.iter().position(|p| match &p.spot {
+            JoinSpot::Body(b) => *b == body,
+            JoinSpot::Faces(f) => f.iter().any(|f| f.body == body && f.name == name),
+            JoinSpot::Point { .. } => false,
+        })?;
+        let a = s.cases.get(l.case).and_then(|c| c.acts.iter().find(|a| a.place == i));
+        Some(match a {
+            Some(a) if a.hold != [false; 3] => super::sim::HELD,
+            Some(_) => super::sim::LOADED,
+            None => [0.95, 0.72, 0.25],
+        })
+    }
+}
+
+fn picking(ui: &mut egui::Ui, on: bool, text: &str) {
+    if on {
+        ui.colored_label(NEED, text);
+    }
+}
+
+/// Where a point is and the pad round it.
+fn point_ui(ui: &mut egui::Ui, at: &mut JoinPoint, pad: &mut Pad, corner: Option<DVec3>, face: Option<&FaceRef>, used: &std::cell::Cell<bool>) {
+    match at {
+        JoinPoint::At(t) => three_fields(ui, "at", t, "", Some("join-point-at")),
+        JoinPoint::Point(f) => drop(ui.label(format!("at the construction point {f}"))),
+        JoinPoint::Face(_) => drop(ui.label("in the middle of a face; it follows the design")),
+    }
+    ui.horizontal_wrapped(|ui| {
+        if let Some(c) = corner
+            && ui.small_button("Put it at the selected corner").clicked()
+        {
+            *at = JoinPoint::At(c.to_array().map(|v| format!("{} mm", super::sim::trim(v))));
+            used.set(true);
+        }
+        if let Some(f) = face
+            && ui.small_button("Put it in the middle of the selected face").clicked()
+        {
+            *at = JoinPoint::Face(f.clone());
+            used.set(true);
+        }
+        if matches!(at, JoinPoint::Face(_) | JoinPoint::Point(_)) && ui.small_button("Type its place").clicked() {
+            *at = JoinPoint::At(["0 mm", "0 mm", "0 mm"].map(String::from));
+        }
+    });
+    ui.horizontal(|ui| {
+        ui.label("Pad");
+        let ball = matches!(pad, Pad::Ball { .. });
+        if ui.selectable_label(ball, "ball").clicked() && !ball {
+            *pad = Pad::Ball { radius: "5 mm".into() };
+        }
+        if ui.selectable_label(!ball, "disc").on_hover_text("with a hole for a bolt, if wanted").clicked() && ball {
+            *pad = Pad::Disc { axis: 2, radius: "8 mm".into(), thickness: "6 mm".into(), hole: "3.3 mm".into() };
+        }
+    });
+    match pad {
+        Pad::Ball { radius } => {
+            ui.horizontal(|ui| {
+                ui.label("radius");
+                amount_field(ui, radius, 50.0);
+            });
+        }
+        Pad::Disc { axis, radius, thickness, hole } => {
+            ui.horizontal(|ui| {
+                ui.label("about");
+                for (i, a) in ["x", "y", "z"].iter().enumerate() {
+                    ui.selectable_value(axis, i as u8, *a);
+                }
+            });
+            for (l, t) in [("radius", radius), ("thickness", thickness), ("hole's radius", hole)] {
+                ui.horizontal(|ui| {
+                    ui.label(l);
+                    amount_field(ui, t, 50.0);
+                });
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use construct_model::generative::Wishes;
+
+    fn num(t: &str, _: Dim) -> Option<f64> {
+        t.split_whitespace().next()?.parse().ok()
+    }
+
+    fn b(n: u32) -> BodyId {
+        BodyId(FeatureId(n), 0)
+    }
+
+    /// Two bodies, the first held, the second pushed.
+    fn study() -> JoinStudy {
+        let mut s = fresh(&["Join 1".into()]);
+        s.wishes = Wishes { member: "4".into(), ..s.wishes };
+        add_bodies(&mut s, &[(b(1), "A".into()), (b(2), "B".into())]);
+        act(&mut s.cases[0], 0).hold = [true; 3];
+        act(&mut s.cases[0], 1).force = Some(["0", "0", "-5"].map(String::from));
+        s
+    }
+
+    #[test]
+    fn a_study_says_what_it_still_needs() {
+        let steps = |s: &JoinStudy| missing(s, &|q| q.0.0 < 9, None, &num).iter().map(|m| m.0).collect::<Vec<_>>();
+        let none: Vec<u8> = vec![];
+        let s = study();
+        assert_eq!((s.name.as_str(), steps(&s)), ("Join 2", none));
+        assert_eq!(steps(&fresh(&[])), [1, 2, 2, 6]);
+        let with = |f: &dyn Fn(&mut JoinStudy)| { let mut s = s.clone(); f(&mut s); steps(&s) };
+        assert_eq!(with(&|s| s.places[1].spot = JoinSpot::Body(b(9))), [1]);
+        let point = |at: &str, r: &str| JoinSpot::Point { at: JoinPoint::At([at, "0", "0"].map(String::from)), pad: Pad::Ball { radius: r.into() } };
+        assert_eq!((with(&|s| s.places[1].spot = point("", "5")), with(&|s| s.places[1].spot = point("1", "0"))), (vec![1], vec![1]));
+        let disc = |hole: &str| JoinSpot::Point { at: JoinPoint::At(["0", "0", "0"].map(String::from)), pad: Pad::Disc { axis: 0, radius: "5".into(), thickness: "2".into(), hole: hole.into() } };
+        assert_eq!((with(&|s| s.places[1].spot = disc("5")), with(&|s| s.places[1].spot = disc(""))), (vec![1], vec![]));
+        assert_eq!(with(&|s| s.cases[0].acts[0].hold = [false; 3]), [2]);
+        assert_eq!(with(&|s| s.cases[0].acts[1].force = None), [2]);
+        assert_eq!(with(&|s| s.cases[0].acts[1].force = Some(["0", "0", "x"].map(String::from))), [2]);
+        assert_eq!(with(&|s| s.clear = vec![JoinClear { body: b(3), distance: "-1".into() }]), [3]);
+        assert_eq!(with(&|s| s.room = JoinRoom::Body(b(9))), [4]);
+        assert_eq!(with(&|s| s.wishes.safety.clear()), [5]);
+    }
+
+    /// The loads stay with their places when one before them goes.
+    #[test]
+    fn removing_a_place_leaves_the_others_what_is_theirs() {
+        let mut s = study();
+        add_bodies(&mut s, &[(b(3), "C".into()), (b(1), "again".into())]);
+        act(&mut s.cases[0], 2).pressure = "7".into();
+        assert_eq!(s.places.len(), 3);
+        remove_place(&mut s, 1);
+        assert_eq!(s.places.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(), ["A", "C"]);
+        assert_eq!(s.cases[0].acts.iter().map(|a| (a.place, a.hold[0], a.pressure.as_str())).collect::<Vec<_>>(), [(0, true, ""), (1, false, "7")]);
+        // what is a place is not in the way, and the other way round
+        add_clear(&mut s, &[(b(1), "A".into()), (b(4), "D".into())]);
+        assert_eq!(s.clear.iter().map(|c| c.body).collect::<Vec<_>>(), [b(4)]);
+        add_bodies(&mut s, &[(b(4), "D".into())]);
+        assert!(s.clear.is_empty());
+    }
+}
