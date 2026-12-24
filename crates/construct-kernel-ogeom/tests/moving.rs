@@ -1,0 +1,158 @@
+//! Faces moved where rounds lie beside them, against volumes worked out by hand.
+
+use construct_geom::*;
+use construct_kernel_ogeom::OgeomSession;
+use glam::DVec3;
+use std::f64::consts::PI;
+
+fn at(x: f64, y: f64, z: f64) -> Frame3 {
+    Frame3 { origin: DVec3::new(x, y, z), x: DVec3::X, y: DVec3::Y }
+}
+
+/// A plate of 40 by 30 by 10.
+fn plate(k: &mut OgeomSession) -> BodyH {
+    k.primitive(&Primitive::Box { dx: 40.0, dy: 30.0, dz: 10.0 }, &at(0.0, 0.0, 0.0)).unwrap().body
+}
+
+fn rod(k: &mut OgeomSession, r: f64, h: f64, on: Frame3) -> BodyH {
+    k.primitive(&Primitive::Cylinder { r, h }, &on).unwrap().body
+}
+
+fn round(k: &mut OgeomSession, b: BodyH, r: f64, is: impl Fn(&EdgeInfo) -> bool) -> BodyH {
+    let e: Vec<EdgeH> = k.edges(b).unwrap().into_iter().filter(|e| is(&k.edge_info(*e).unwrap())).collect();
+    k.fillet(b, &e, r).unwrap().body
+}
+
+fn upright(e: &EdgeInfo) -> bool {
+    (e.start.z - e.end.z).abs() > 5.0
+}
+
+/// Moves the faces that `is` takes and looks the result over: its volume, that of its mesh, how
+/// many faces it has, that nothing is wrong with it and that each face says what it was.
+fn moved(k: &mut OgeomSession, b: BodyH, by: f64, volume: f64, faces: usize, is: impl Fn(&FaceInfo) -> bool) -> OpOut {
+    let own = k.faces(b).unwrap();
+    let pick: Vec<FaceH> = own.iter().copied().filter(|f| is(&k.face_info(*f).unwrap())).collect();
+    assert!(!pick.is_empty());
+    let o = k.offset_faces(b, &pick, by).unwrap();
+    let is = k.mass(o.body).unwrap().volume;
+    assert!((is - volume).abs() < 1e-6 * volume, "{is} for {volume}");
+    let m = k.tessellate(o.body, Quality { chord: 0.005, angle: 0.03 }).unwrap();
+    let v = |i: u32| DVec3::from(m.positions[i as usize].map(f64::from));
+    let meshed = m.indices.chunks(3).map(|t| v(t[0]).dot(v(t[1]).cross(v(t[2])))).sum::<f64>() / 6.0;
+    assert!((meshed / volume - 1.0).abs() < 1e-3, "{meshed} for {volume}");
+    assert_eq!(k.check(o.body).unwrap(), Vec::<String>::new());
+    assert_eq!(k.faces(o.body).unwrap().len(), faces, "{:?}", o.lineage);
+    for (f, p) in &o.lineage.faces {
+        assert!(p.iter().any(|p| matches!(p, Parent::Face(x) if own.contains(x))), "{f}: {p:?} {:?}", k.face_info(*f));
+    }
+    o
+}
+
+fn flat(i: &FaceInfo, way: DVec3) -> bool {
+    i.kind == SurfaceKind::Plane && i.normal.dot(way) > 0.99
+}
+
+/// A box with all edges and corners rounded.
+fn soft(x: f64, y: f64, z: f64, r: f64) -> f64 {
+    let (x, y, z) = (x - 2.0 * r, y - 2.0 * r, z - 2.0 * r);
+    x * y * z + 2.0 * r * (x * y + y * z + z * x) + PI * r * r * (x + y + z) + 4.0 / 3.0 * PI * r.powi(3)
+}
+
+/// What a round of radius `r` at the foot (or the rim) of a rod of radius `at` adds (or takes):
+/// the corner's square less a quarter circle, by the way its middle goes round.
+fn ring(at: f64, r: f64, foot: bool) -> f64 {
+    let a = r * r * (1.0 - PI / 4.0);
+    let c = (r.powi(3) / 2.0 - PI / 4.0 * r * r * (r - 4.0 * r / (3.0 * PI))) / a;
+    2.0 * PI * if foot { at + c } else { at - c } * a
+}
+
+#[test]
+fn rounds_go_with_the_faces_beside_them() {
+    let mut k = OgeomSession::new();
+    let b = plate(&mut k);
+    let cut = |r: f64, l: f64| (1.0 - PI / 4.0) * r * r * l;
+    let one = round(&mut k, b, 2.0, |e| e.mid.z > 9.0 && e.mid.y < 1.0);
+    moved(&mut k, one, 3.0, 15600.0 - cut(2.0, 40.0), 7, |i| flat(i, DVec3::Z));
+    moved(&mut k, one, -3.0, 8400.0 - cut(2.0, 40.0), 7, |i| flat(i, DVec3::Z));
+    // the round itself, both ways, and no further than there is of it
+    moved(&mut k, one, -1.0, 12000.0 - cut(3.0, 40.0), 7, |i| i.kind == SurfaceKind::Cylinder);
+    moved(&mut k, one, 1.0, 12000.0 - cut(1.0, 40.0), 7, |i| i.kind == SurfaceKind::Cylinder);
+    let f = k.faces(one).unwrap().into_iter().find(|f| k.face_info(*f).unwrap().kind == SurfaceKind::Cylinder).unwrap();
+    assert!(k.offset_faces(one, &[f], 2.0).unwrap_err().to_string().contains("nothing would be left"));
+    let four = round(&mut k, b, 3.0, upright);
+    moved(&mut k, four, 2.0, 12600.0 - 4.0 * cut(3.0, 10.0), 10, |i| flat(i, DVec3::X));
+    // every edge and corner
+    let all = round(&mut k, b, 2.0, |_| true);
+    moved(&mut k, all, 3.0, soft(43.0, 30.0, 10.0, 2.0), 26, |i| flat(i, DVec3::X));
+    moved(&mut k, all, 3.0, soft(43.0, 30.0, 13.0, 2.0), 26, |i| flat(i, DVec3::X) || flat(i, DVec3::Z));
+    // one round picked, and all that go on from it change with it
+    let f = k.faces(all).unwrap().into_iter().find(|f| k.face_info(*f).unwrap().kind == SurfaceKind::Cylinder).unwrap();
+    let o = k.offset_faces(all, &[f], -1.0).unwrap();
+    assert!((k.mass(o.body).unwrap().volume - soft(40.0, 30.0, 10.0, 3.0)).abs() < 1e-3);
+}
+
+/// Upright edges rounded first, the rim over them after.
+#[test]
+fn rounds_that_lie_on_rounds_stay_in_their_order() {
+    let mut k = OgeomSession::new();
+    let b = plate(&mut k);
+    let b = round(&mut k, b, 4.0, upright);
+    let b = round(&mut k, b, 2.0, |e| e.mid.z > 9.99);
+    // slices of the rounded outline, drawn in as the rim's round does
+    let tray = |x: f64, y: f64, z: f64, big: f64, r: f64| {
+        let a = |q: f64| (x - 2.0 * q) * (y - 2.0 * q) - (4.0 - PI) * (big - q).powi(2);
+        let n = 20000;
+        let rim: f64 = (0..n).map(|i| { let u = (f64::from(i) + 0.5) / f64::from(n) * r; a(r - (r * r - (r - u).powi(2)).sqrt()) }).sum::<f64>() * r / f64::from(n);
+        a(0.0) * (z - r) + rim
+    };
+    moved(&mut k, b, 3.0, tray(43.0, 30.0, 10.0, 4.0, 2.0), 18, |i| flat(i, DVec3::X));
+    moved(&mut k, b, 3.0, tray(40.0, 30.0, 13.0, 4.0, 2.0), 18, |i| flat(i, DVec3::Z));
+    moved(&mut k, b, 1.0, tray(40.0, 30.0, 10.0, 4.0, 1.0), 18, |i| i.kind == SurfaceKind::Cylinder && i.point.z > 8.1);
+    moved(&mut k, b, -2.0, tray(40.0, 30.0, 10.0, 6.0, 2.0), 18, |i| i.kind == SurfaceKind::Cylinder && i.point.z < 7.9);
+}
+
+/// A boss with a round at its foot or its rim. The first of these came out with the ring-shaped
+/// face the long way round the tube, and 1,323 mm³ too small.
+#[test]
+fn ring_shaped_rounds_stay_the_ring_they_are() {
+    let mut k = OgeomSession::new();
+    let a = plate(&mut k);
+    let c = rod(&mut k, 5.0, 8.0, at(20.0, 15.0, 10.0));
+    let b = k.boolean(a, c, BoolOp::Union).unwrap().body;
+    let on = |z: f64| move |e: &EdgeInfo| e.circle.is_some_and(|c| (c.0.z - z).abs() < 1e-6);
+    let boss = |r: f64, h: f64| 12000.0 + PI * r * r * h;
+    let foot = round(&mut k, b, 2.0, on(10.0));
+    let wall = |i: &FaceInfo| i.kind == SurfaceKind::Cylinder;
+    moved(&mut k, foot, 2.0, boss(5.0, 10.0) + ring(5.0, 2.0, true), 9, |i| flat(i, DVec3::Z) && i.point.z > 17.0);
+    moved(&mut k, foot, 2.0, 12600.0 + PI * 200.0 + ring(5.0, 2.0, true), 9, |i| flat(i, DVec3::X));
+    moved(&mut k, foot, 1.0, boss(6.0, 8.0) + ring(6.0, 2.0, true), 9, wall);
+    moved(&mut k, foot, 1.0, boss(5.0, 8.0) + ring(5.0, 3.0, true), 9, |i| i.kind == SurfaceKind::Torus);
+    let rim = round(&mut k, b, 2.0, on(18.0));
+    moved(&mut k, rim, 2.0, boss(7.0, 8.0) - ring(7.0, 2.0, false), 9, wall);
+    moved(&mut k, rim, 2.0, boss(5.0, 10.0) - ring(5.0, 2.0, false), 9, |i| flat(i, DVec3::Z) && i.point.z > 17.0);
+    moved(&mut k, rim, 1.0, boss(5.0, 8.0) - ring(5.0, 1.0, false), 9, |i| i.kind == SurfaceKind::Torus);
+    // the round taken off, the wall moves and the top stays one face
+    let t = k.faces(rim).unwrap().into_iter().find(|f| k.face_info(*f).unwrap().kind == SurfaceKind::Torus).unwrap();
+    let bare = k.remove_faces(rim, &[t]).unwrap().body;
+    moved(&mut k, bare, 2.0, boss(7.0, 8.0), 8, wall);
+}
+
+#[test]
+fn a_face_goes_on_through_what_is_in_its_way() {
+    let mut k = OgeomSession::new();
+    let b = plate(&mut k);
+    let t = rod(&mut k, 4.0, 6.0, at(20.0, 15.0, 4.0));
+    let blind = k.boolean(b, t, BoolOp::Subtract).unwrap().body;
+    moved(&mut k, blind, -4.0, 12000.0 - PI * 160.0, 7, |i| flat(i, DVec3::Z) && i.point.z < 5.0);
+    moved(&mut k, blind, -9.0, 12000.0 - PI * 160.0, 7, |i| flat(i, DVec3::Z) && i.point.z < 5.0);
+    // wider than the way to the side: what is over the edge of a circle of 6 at 5 from it is no loss
+    let t = rod(&mut k, 4.0, 10.0, at(5.0, 15.0, 0.0));
+    let near = k.boolean(b, t, BoolOp::Subtract).unwrap().body;
+    let over = 36.0 * (5.0f64 / 6.0).acos() - 5.0 * 11f64.sqrt();
+    moved(&mut k, near, -2.0, 12000.0 - 10.0 * (PI * 36.0 - over), 8, |i| i.kind == SurfaceKind::Cylinder);
+    // a lean face beside it goes on another way than the push: refused as before
+    let c = k.primitive(&Primitive::Cone { r1: 4.0, r2: 2.0, h: 6.0 }, &at(20.0, 15.0, 4.0)).unwrap().body;
+    let lean = k.boolean(b, c, BoolOp::Subtract).unwrap().body;
+    let f = k.faces(lean).unwrap().into_iter().find(|f| { let i = k.face_info(*f).unwrap(); flat(&i, DVec3::Z) && i.point.z < 5.0 }).unwrap();
+    assert!(k.offset_faces(lean, &[f], -5.0).is_err());
+}

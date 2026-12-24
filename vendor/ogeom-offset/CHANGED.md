@@ -3,7 +3,7 @@
 From https://crates.io/crates/ogeom-offset, LGPL-2.1-only (COPYING.LESSER). Construct uses this copy
 through `[patch.crates-io]` in its workspace's Cargo.toml. Its tests are left out.
 
-Three changes, on 2026-12-24. The first two are in `src/sheet/guided.rs`.
+Five changes, on 2026-12-24. The first two are in `src/sheet/guided.rs`.
 
 A loft through closed profiles that follows
 guides spreads each guide's pull round the profile by functions that go on smoothly across the
@@ -19,3 +19,11 @@ Added in `src/sheet/ends.rs` and `src/loft.rs`: `make_loft_surface_with_slopes` 
 `make_loft_solid_with_slopes`, a loft with a direction of its own at every point of its first and last
 section, so that it can run on from the faces beside them. What was there gives what it gave.
 Construct's tests are in `construct-model/tests/lofts.rs`.
+
+Moving faces of a solid (`src/shape.rs`): a face of a torus between two circles was rebuilt from the
+circles alone, which bound two bands of it, and often came out as the other one: 440 mm² for 113, the
+solid 1,323 mm³ too small, with nothing said, whenever any flat face of a part with a ring-shaped round
+was moved. It is now rebuilt over its old place in the chart (`in_old_turn`). And a moved circle that is
+closed keeps the vertex a seam ends on; it had one of its own, so that a cylinder with one rim in two
+arcs and one closed was refused. Construct's tests of both are in
+`construct-kernel-ogeom/tests/moving.rs`.

@@ -7,6 +7,7 @@
 
 mod blend;
 mod facets;
+mod rounds;
 
 mod weigh;
 
@@ -2353,10 +2354,10 @@ impl KernelSession for OgeomSession {
         if faces.is_empty() {
             return Err(KernelError::Invalid("no faces selected".into()));
         }
-        let (s, fs, es) = self.body_faces_edges(body)?;
-        let picked: Vec<Shape> = faces.iter().map(|h| self.shape(*h).cloned()).collect::<KResult<_>>()?;
-        let built = ogeom::offset::offset_faces(&mut self.model, &s, &picked, distance, T).map_err(err)?;
-        self.finish(built, &fs, &es)
+        match self.move_plainly(body, faces, distance) {
+            Ok(out) => Ok(out),
+            Err(e) => self.move_with_rounds(body, faces, distance)?.ok_or(e),
+        }
     }
 
     fn remove_faces(&mut self, body: BodyH, faces: &[FaceH]) -> KResult<OpOut> {

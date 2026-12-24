@@ -290,6 +290,8 @@ Every push to `main` publishes a GitHub Release, versioned `<crate version>.<bui
 * A strength study says when a small hole is missing in its elements, and when its highest stress is in a sharp inner corner.
 * Milling: the last operation of a Fanuc-style program was written without its last checks; now it has them like the others.
 * Motion Study: joints can start and stop smoothly.
+* Press Pull works beside rounded edges: they go along with the face and keep their radius. Pushing a round itself changes its radius, and a face goes on through what is in its way, so a blind hole can become a through hole.
+* Fixed: Press Pull on a part that had a ring-shaped round anywhere (such as at the foot of a boss) could give a damaged body with a wrong volume, without saying so.
 * Tangent chain: a click on an edge for Fillet, Chamfer, Blend, Patch, Extend or Ruled takes the edges that run on from it as well. A tick box in the dialog switches it off.
 * Mesh Edit > Reduce takes out triangles where they are not needed: say how far off the mesh may be, or how many triangles are to be left. Face groups stay. The way on a grid is still there.
 * `construct stress --calculix` writes a strength study as an input file for CalculiX.

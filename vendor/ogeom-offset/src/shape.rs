@@ -1469,6 +1469,7 @@ fn rebuilt_in(
         // drafted wall on a fitted support is a band the wire path
         // assembles, seam and all.
         let fitted_support = matches!(moved, SurfaceGeometry::BSpline(_));
+        let is_torus = matches!(moved, SurfaceGeometry::Torus(_));
         prepared.push(Prepared {
             shape: face.clone(),
             surface: moved,
@@ -1479,7 +1480,14 @@ fn rebuilt_in(
             // A band needs a ring with an angle to anchor its chart; a whole
             // sphere, bounded by its two poles alone, is assembled wire by
             // wire like any other seamed face.
-            rings: if has_seam && closed_rings.len() == 2 && !fitted_support && !both_poles {
+            // (Construct: two circles bound two bands of a torus, and only the
+            // old face's own chart says which one this is.)
+            rings: if has_seam
+                && closed_rings.len() == 2
+                && !fitted_support
+                && !both_poles
+                && !is_torus
+            {
                 Some([closed_rings[0].clone(), closed_rings[1].clone()])
             } else {
                 None
@@ -1905,7 +1913,18 @@ fn rebuilt_in(
                     sv.node() == ev.node()
                 };
                 if closed {
-                    make_edge(model, moved, range, tol)?.shape
+                    // Construct: on the vertex the rest of the rebuild uses,
+                    // where that is where the circle starts. A seam ends on
+                    // it, and the wire of a face with a seam is chained by
+                    // vertices.
+                    let start = moved.point_at(range.0, tol)?;
+                    let own = edge_vertices(model, &forward)?
+                        .and_then(|(v, _)| new_vertices.get(&v.node()).cloned())
+                        .filter(|(_, p)| p.distance(start) <= tol.confusion());
+                    match own {
+                        Some((v, _)) => make_edge_between(model, moved, range, &v, &v, tol)?.shape,
+                        None => make_edge(model, moved, range, tol)?.shape,
+                    }
                 } else {
                     let Some((sv, ev)) = edge_vertices(model, &forward)? else {
                         ogeom_bail!(Construction, "an arc has no vertices");
@@ -2890,6 +2909,14 @@ fn assembled_with_seam(
                     fitted
                 }
             };
+            let pcurve = in_old_turn(
+                model,
+                prep,
+                (&used, old_surface),
+                pcurve,
+                fresh_range,
+                tol,
+            )?;
             ogeom_algo::attach_pcurve(
                 model,
                 &fresh,
@@ -2919,6 +2946,46 @@ fn assembled_with_seam(
         }
     }
     Ok(face)
+}
+
+/// Construct: an edge's image on a moved torus, in the turn of the tube its
+/// old one stood in. A closed form knows the angle round the tube only up to
+/// whole turns, and rims a turn apart from their seam would bound the rest of
+/// the tube instead.
+fn in_old_turn(
+    model: &Model,
+    prep: &Prepared,
+    (used, old_surface): (&Shape, ogeom_topo::SurfaceId),
+    pcurve: ogeom_geom::PlanarCurve,
+    range: (f64, f64),
+    tol: Tolerances,
+) -> OgeomResult<ogeom_geom::PlanarCurve> {
+    use ogeom_geom::Curve2d as _;
+    if !matches!(prep.surface, SurfaceGeometry::Torus(_)) {
+        return Ok(pcurve);
+    }
+    let Some(EdgeRepr::PCurve {
+        curve, range: old, ..
+    }) = model
+        .node(used)
+        .and_then(|n| n.data().as_edge())
+        .and_then(|d| d.pcurve_for(old_surface, used.location()))
+    else {
+        return Ok(pcurve);
+    };
+    let Some(was) = model.geometry().pcurve(*curve) else {
+        ogeom_bail!(Dangling, "a pcurve is not in this model");
+    };
+    let row = |c: &ogeom_geom::PlanarCurve, r: (f64, f64)| -> OgeomResult<f64> {
+        Ok(c.point_at(f64::midpoint(r.0, r.1), tol)?.y)
+    };
+    let tau = core::f64::consts::TAU;
+    let turns = ((row(was, *old)? - row(&pcurve, range)?) / tau).round();
+    if turns == 0.0 {
+        return Ok(pcurve);
+    }
+    let shift = ogeom_math::Transform2::translation(ogeom_math::Vector2::new(0.0, turns * tau));
+    pcurve.transformed(&shift, tol)
 }
 
 /// Where a seam ending at `vertex` meets the other seat, on the moved
