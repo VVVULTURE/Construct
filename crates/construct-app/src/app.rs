@@ -28,6 +28,8 @@ mod millui;
 mod direct;
 #[path = "finder.rs"]
 mod finder;
+#[path = "inplace.rs"]
+mod inplace;
 #[path = "joinui.rs"]
 mod joinui;
 #[path = "tries.rs"]
@@ -292,6 +294,8 @@ pub struct App {
     rule_ui: sheetrule::RuleUi,
     parts: partslist::PartsUi,
     finder: finder::Finder,
+    /// The designs put aside while a part of the last of them is worked on.
+    outer: Vec<inplace::Outer>,
     motion: motion::MotionUi,
     stage: animate::Stage,
     convert: Option<sheetrule::ConvertUi>,
@@ -618,6 +622,7 @@ impl App {
             rule_ui: Default::default(),
             parts: Default::default(),
             finder: Default::default(),
+            outer: vec![],
             motion: Default::default(),
             stage: Default::default(),
             convert: None,
@@ -4926,7 +4931,7 @@ impl App {
         format!("{:?}{:?}{:?}{:?}{:?}{:?}{:?}", self.doc.face_looks, self.doc.body_appearance, self.doc.materials, self.doc.body_materials, self.doc.body_textures, self.doc.body_finishes, self.doc.hidden_sketches).hash(&mut h);
         format!("{:?}{:?}", self.doc.decals, self.doc.body_pictures).hash(&mut h);
         self.ana_key().hash(&mut h);
-        (self.active, self.home_planes()).hash(&mut h);
+        (self.active, self.home_planes(), self.outer.len()).hash(&mut h);
         let key = h.finish();
         if key == self.draw_key {
             return self.rebuild_top();
@@ -5074,6 +5079,7 @@ impl App {
                 let to = [tris.len(), with_pictures.len(), dd.edges.len()];
                 dd.parts.last_mut().expect("just put there").iter_mut().zip(to).for_each(|(r, n)| r.end = n as u32);
             }
+            self.draw_around(&mut tris, &mut dd);
             // section curves (Make workspace)
             if let Some(z) = self.section {
                 for b in s.bodies.iter().filter(|b| b.visible) {
@@ -11668,6 +11674,7 @@ impl eframe::App for App {
         self.boundary_window(&ctx);
         self.parts_window(&ctx);
         self.finder_window(&ctx);
+        self.place_bar(&ctx);
         self.motion_window(&ctx);
         self.materials_window(&ctx);
         if self.customize {

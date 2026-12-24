@@ -85,6 +85,8 @@ enum Act {
     GiveOrigin(String),
     /// Its own design, in a window of its own.
     Open(std::path::PathBuf),
+    /// Its own design here, with the rest round it.
+    InPlace(String, std::path::PathBuf),
     EditOrigin(FeatureId),
     /// A plane of a component's origin, by its number.
     Plane(FeatureId, u32),
@@ -222,7 +224,10 @@ impl App {
                     }
                     if let Some(source) = self.doc.features.iter().filter(|f| c.origin.is_some() && f.home == c.origin).find_map(|f| if let FeatureKind::Insert { source, .. } = &f.kind { Some(source) } else { None }) {
                         match construct_io::may_look(self.path.as_deref(), source).then(|| construct_io::find_source(self.path.as_deref(), source)).flatten() {
-                            Some(p) => t.item(ui, "open", "Open Its Design", Act::Open(p)),
+                            Some(p) => {
+                                t.item(ui, "in-place", "Edit In Place", Act::InPlace(c.name.clone(), p.clone()));
+                                t.item(ui, "open", "Open Its Design", Act::Open(p));
+                            }
                             None => drop(ui.add_enabled(false, egui::Button::new("Open Its Design")).on_disabled_hover_text(format!("{source} was not found, or is on another computer"))),
                         }
                     }
@@ -485,6 +490,7 @@ impl App {
                     }
                 }
             }
+            Act::InPlace(name, p) => self.edit_in_place(&name, &p),
             Act::Open(p) => match beside(&p) {
                 Ok(()) => self.info(format!("Opening {}. Saved there, its changes are offered here.", p.display())),
                 Err(e) => self.error(format!("{}: {e}", p.display())),
