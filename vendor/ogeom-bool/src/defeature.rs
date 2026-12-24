@@ -339,6 +339,28 @@ fn placed_surface(model: &Model, face: &Shape, tol: Tolerances) -> OgeomResult<S
     surface.clone().transformed(&placement, tol)
 }
 
+/// Construct: a cylinder or a cone with its window made to hold these heights, a
+/// cone's not past its apex; other surfaces as they are.
+fn taller(surface: &SurfaceGeometry, (from, to): (f64, f64)) -> OgeomResult<SurfaceGeometry> {
+    let (lo, hi) = surface.domain().1;
+    let (mut from, mut to) = (from.min(lo), to.max(hi));
+    Ok(match surface {
+        SurfaceGeometry::Cylinder(c) => {
+            SurfaceGeometry::Cylinder(ogeom_geom::CylinderSurface::new(c.cylinder(), (from, to))?)
+        }
+        SurfaceGeometry::Cone(c) => {
+            let apex = c.apex_height();
+            if lo >= apex {
+                from = from.max(apex);
+            } else if hi <= apex {
+                to = to.min(apex);
+            }
+            SurfaceGeometry::Cone(ogeom_geom::ConeSurface::new(c.cone(), (from, to))?)
+        }
+        other => other.clone(),
+    })
+}
+
 /// Whether the wound's neighbours meet each other where it sat.
 ///
 /// A whole ring taken out of a neighbour is two different wounds, and only
@@ -523,7 +545,18 @@ fn close_wound(
     is_ring: &dyn Fn(&Shape) -> bool,
     tol: Tolerances,
 ) -> OgeomResult<Vec<(Shape, Shape)>> {
-    let surface_of = |model: &Model, face: &Shape| placed_surface(model, face, tol);
+    // Construct: a round's cylinder ends where the round does, and has to go on
+    // as far as the wound does.
+    let mut room = ogeom_math::Aabb::default();
+    for face in removed_faces {
+        room = room.union(&ogeom_algo::shape_bounds(model, face, tol)?);
+    }
+    let far = room.diagonal();
+    let surface_of = |model: &Model, face: &Shape| -> OgeomResult<SurfaceGeometry> {
+        let surface = placed_surface(model, face, tol)?;
+        let (lo, hi) = surface.domain().1;
+        taller(&surface, (lo - far, hi + far))
+    };
     let vertices_of = |model: &Model, face: &Shape| -> OgeomResult<Vec<Point>> {
         let mut out = Vec::new();
         for vertex in explore(model, face, Filter::OfType(ShapeType::Vertex))? {
@@ -547,7 +580,7 @@ fn close_wound(
     // (Construct: a place half way along each band of a crease.)
     let mut halfway: Vec<Vec<Point>> = Vec::new();
     let mut crease_of: FastMap<TShapeId, usize> = FastMap::default();
-    let mut leftovers: Vec<Shape> = Vec::new();
+    let mut leftovers: Vec<(Shape, Option<TShapeId>)> = Vec::new();
     for face in removed_faces {
         let mut shared: FastMap<TShapeId, f64> = FastMap::default();
         let mut longest: Option<(f64, Shape)> = None;
@@ -569,7 +602,7 @@ fn close_wound(
         let mut ranked: Vec<(TShapeId, f64)> = shared.into_iter().collect();
         ranked.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0.index().cmp(&b.0.index())));
         let [(a, _), (b, _), ..] = ranked.as_slice() else {
-            leftovers.push(face.clone());
+            leftovers.push((face.clone(), ranked.first().map(|r| r.0)));
             continue;
         };
         let (lo, hi) = if a.index() <= b.index() {
@@ -603,13 +636,57 @@ fn close_wound(
         }
         crease_of.insert(face.node(), index);
     }
-    for face in leftovers {
+    for (face, beside) in leftovers {
         let mut joined = None;
+        let mut around: Vec<usize> = Vec::new();
         for edge in explore(model, &face, Filter::OfType(ShapeType::Edge))? {
             for user in users.get(&edge.node()).into_iter().flatten() {
                 if let Some(&index) = crease_of.get(&user.node()) {
                     joined = Some(index);
+                    if !around.contains(&index) {
+                        around.push(index);
+                    }
                 }
+            }
+        }
+        // Construct: the ball at a corner, between two bands along one face and
+        // a round that stays, touches that face in a point only. The round and
+        // the face meet along a crease of their own all the same.
+        if let (Some(own), [first, rest @ ..]) = (beside, around.as_slice())
+            && !rest.is_empty()
+        {
+            let has = |i: usize, n: TShapeId| creases[i].0 == n || creases[i].1 == n;
+            let common: Vec<TShapeId> = [creases[*first].0, creases[*first].1]
+                .into_iter()
+                .filter(|n| *n != own && rest.iter().all(|i| has(*i, *n)))
+                .collect();
+            if let [with] = common.as_slice()
+                && !around.iter().any(|i| has(*i, own))
+            {
+                let (lo, hi) = if own.index() <= with.index() {
+                    (own, *with)
+                } else {
+                    (*with, own)
+                };
+                let sides = [
+                    interrupted_by_node[&lo].clone(),
+                    interrupted_by_node[&hi].clone(),
+                ];
+                // (not the point where it touches: that is the middle of the circle
+                // they meet along)
+                let mut points = Vec::new();
+                let mut half = None;
+                for edge in explore(model, &face, Filter::OfType(ShapeType::Edge))? {
+                    if is_ring(&edge) {
+                        let along = sample_edge(model, &edge, tol)?;
+                        half = along.get(along.len() / 2).copied();
+                        points.extend(along.first().into_iter().chain(along.last()));
+                    }
+                }
+                creases.push((lo, hi, sides, points));
+                halfway.push(half.into_iter().collect());
+                crease_of.insert(face.node(), creases.len() - 1);
+                continue;
             }
         }
         let Some(index) = joined else {
@@ -1560,6 +1637,24 @@ fn rebuild_interrupted(
         }
         wires.push(chained);
     }
+    // Construct: where it goes on, its surface has to as well.
+    let axis = match &surface {
+        SurfaceGeometry::Cylinder(c) => Some(c.cylinder().frame()),
+        SurfaceGeometry::Cone(c) => Some(c.cone().frame()),
+        _ => None,
+    };
+    let surface = if let Some(axis) = axis {
+        let mut heights = (f64::INFINITY, f64::NEG_INFINITY);
+        for edge in wires.iter().flatten() {
+            for p in sample_edge(model, edge, tol)? {
+                let h = (p.to_vector() - axis.origin().to_vector()).dot(axis.z().vector());
+                heights = (heights.0.min(h), heights.1.max(h));
+            }
+        }
+        if heights.0 <= heights.1 { taller(&surface, heights)? } else { surface }
+    } else {
+        surface
+    };
     let built = ogeom_algo::make_face_with_pcurves(model, surface, &wires, tol)?.shape;
     // The face's own side of its surface, carried over. A rebuilt face is
     // born forward, and a bore's wall is not: the mesher reads the wires'
@@ -1590,7 +1685,37 @@ fn survivor(
                 .any(|v| rim_vertices.contains(&v.node()));
             match (dangles, corner_on_edge(model, edge, corners, tol)?) {
                 (true, Some(corner)) => {
-                    Some(extend_to_corner(model, edge, &corner, extended, tol)?)
+                    let first = extend_to_corner(model, edge, &corner, extended, tol)?;
+                    // Construct: an edge between two rounds lost its corner at
+                    // both of its ends.
+                    let both = {
+                        let ends = model.children_of(edge)?;
+                        matches!((ends.first(), ends.last()), (Some(a), Some(b))
+                            if a.node() != b.node()
+                                && rim_vertices.contains(&a.node())
+                                && rim_vertices.contains(&b.node()))
+                    };
+                    let mut whole = first.clone();
+                    if both {
+                        let left: Vec<Shape> = corners
+                            .iter()
+                            .filter(|c| c.node() != corner.node())
+                            .cloned()
+                            .collect();
+                        if let Some(other) = corner_on_edge(model, edge, &left, tol)?
+                            && opposite_ends(model, edge, &corner, &other)?
+                        {
+                            whole = extend_to_corner(
+                                model,
+                                &first,
+                                &other,
+                                &mut FastMap::default(),
+                                tol,
+                            )?;
+                            extended.insert(edge.node(), whole.clone());
+                        }
+                    }
+                    Some(whole)
                 }
                 _ => None,
             }
@@ -1603,6 +1728,29 @@ fn survivor(
         Some(fresh) => fresh,
         None => edge.clone(),
     })
+}
+
+/// Construct: whether two corners are nearer to different ends of an edge.
+fn opposite_ends(model: &Model, edge: &Shape, one: &Shape, other: &Shape) -> OgeomResult<bool> {
+    let placement = edge.transform(model.datums())?;
+    let at = |v: &Shape| {
+        model
+            .node(v)
+            .and_then(|n| n.data().as_vertex())
+            .map(|d| d.point)
+    };
+    let ends = model.children_of(edge)?;
+    let (Some(a), Some(b), Some(one), Some(other)) = (
+        ends.first().and_then(at),
+        ends.last().and_then(at),
+        at(one),
+        at(other),
+    ) else {
+        return Ok(false);
+    };
+    let (a, b) = (placement.apply(a), placement.apply(b));
+    let first = |p: Point| a.distance(p) <= b.distance(p);
+    Ok(first(one) != first(other))
 }
 
 /// A rebuilt face put back on the side of its surface the old one was on.

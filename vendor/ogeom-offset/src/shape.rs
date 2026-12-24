@@ -180,8 +180,10 @@ pub fn offset_shape(
             // Moved inward past a convex round's radius, the round has no
             // place in the offset: the offset is the solid's without it,
             // which runs this whole chain again on the sharp solid.
-            if offset < 0.0 {
-                let rounds = consumed_rounds(model, solid, &[], -offset, tol)?;
+            // Construct: moved outward past a round in an inner corner, or a
+            // hole's radius, just the same.
+            {
+                let rounds = consumed_rounds(model, solid, &[], offset.abs(), offset > 0.0, tol)?;
                 if !rounds.is_empty()
                     && let Ok(sharp) = ogeom_bool::remove_faces(model, solid, &rounds, tol)
                     && let Ok(mut out) = offset_shape(model, &sharp.shape, offset, tol)
@@ -206,12 +208,14 @@ pub fn offset_shape(
 /// no more than `reach` that bulge out of the material, but the faces of
 /// `skip`. The parallel body of a convex round moved in past its radius
 /// is the parallel body of the sharp edge it rounds: the round has no
-/// place in it.
+/// place in it. Construct: with `hollow` those the material bulges into, for a
+/// move of `reach` out of it.
 fn consumed_rounds(
     model: &Model,
     solid: &Shape,
     skip: &[TShapeId],
     reach: f64,
+    hollow: bool,
     tol: Tolerances,
 ) -> OgeomResult<Vec<Shape>> {
     let mut out = Vec::new();
@@ -257,7 +261,7 @@ fn consumed_rounds(
             }
             _ => continue,
         };
-        if radius <= reach + tol.confusion() && normal.dot(at - centre) > 0.0 {
+        if radius <= reach + tol.confusion() && (normal.dot(at - centre) < 0.0) == hollow {
             out.push(face);
         }
     }
@@ -278,7 +282,7 @@ fn shell_past_rounds(
     tol: Tolerances,
 ) -> OgeomResult<Option<Built>> {
     let skip: Vec<TShapeId> = removed.iter().map(Shape::node).collect();
-    let rounds = consumed_rounds(model, solid, &skip, thickness, tol)?;
+    let rounds = consumed_rounds(model, solid, &skip, thickness.abs(), thickness < 0.0, tol)?;
     if rounds.is_empty() {
         return Ok(None);
     }
@@ -293,7 +297,13 @@ fn shell_past_rounds(
         }
     }
     let shell = make_thick_solid_with(model, &sharp.shape, &openings, thickness, join, tol)?;
-    let mut result = ogeom_bool::common(model, solid, &shell.shape, tol)?;
+    // Construct: walls outward (a negative thickness) go round the outside of
+    // the rounds in inner corners, which fill a part of the sharp solid's.
+    let mut result = if thickness < 0.0 {
+        ogeom_bool::cut(model, &shell.shape, solid, tol)?
+    } else {
+        ogeom_bool::common(model, solid, &shell.shape, tol)?
+    };
     for face in removed {
         result.history.delete(face);
     }
@@ -732,9 +742,8 @@ pub fn make_thick_solid_with(
             Err(refused @ ogeom_core::OgeomError::Construction(_)) => {
                 // A wall at least as thick as a convex round: the cavity of
                 // the solid without it, the walls in common with the solid.
-                if !outward_walls
-                    && let Ok(Some(built)) =
-                        shell_past_rounds(model, solid, removed, reach, join, tol)
+                if let Ok(Some(built)) =
+                        shell_past_rounds(model, solid, removed, thickness, join, tol)
                 {
                     return Ok(built);
                 }

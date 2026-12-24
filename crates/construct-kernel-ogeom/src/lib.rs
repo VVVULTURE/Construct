@@ -1095,6 +1095,28 @@ impl OgeomSession {
         }
     }
 
+    /// Rounds or bevels on both rims of a wall that just meet leave a ring of no width between
+    /// them, which is taken out.
+    fn without_rings(&mut self, body: BodyH, edges: &[EdgeH], out: OpOut) -> KResult<OpOut> {
+        let mut beside: HashMap<FaceH, usize> = HashMap::new();
+        for e in edges {
+            for f in self.edge_faces(body, *e)? {
+                *beside.entry(f).or_default() += 1;
+            }
+        }
+        let mut gone = vec![];
+        for (f, from) in &out.lineage.faces {
+            if !from.iter().any(|p| matches!(p, Parent::Face(f) if beside.get(f).is_some_and(|n| *n > 1))) {
+                continue;
+            }
+            let round = self.face_edges(*f)?.iter().map(|e| self.edge_info(*e).map(|i| i.length)).sum::<KResult<f64>>()?;
+            if self.face_info(*f)?.area < 1e-6 * round {
+                gone.push(*f);
+            }
+        }
+        if gone.is_empty() { Ok(out) } else { self.closed_over(&out, &gone) }
+    }
+
     /// A solid without some faces of no width, sewn together where they were.
     fn closed_over(&mut self, out: &OpOut, gone: &[FaceH]) -> KResult<OpOut> {
         let kept: Vec<(Shape, u32)> = out.lineage.faces.iter().filter(|(f, _)| !gone.contains(f)).map(|(f, _)| Ok((self.shape(*f)?.clone(), *f))).collect::<KResult<_>>()?;
@@ -1132,7 +1154,7 @@ impl OgeomSession {
     fn same_side(&self, body: BodyH, edges: &[EdgeH], flip: bool) -> KResult<Vec<(EdgeH, FaceH)>> {
         let mut all: Vec<(EdgeH, [FaceH; 2])> = Vec::new();
         for e in edges {
-            let [a, b] = self.edge_faces(body, *e)?[..] else { return Err(KernelError::Invalid("a round of two distances needs an edge between two faces".into())) };
+            let [a, b] = self.edge_faces(body, *e)?[..] else { return Err(KernelError::Invalid("two distances need an edge between two faces".into())) };
             all.push((*e, [a, b]));
         }
         let mut side: HashMap<FaceH, bool> = HashMap::new();
@@ -1943,7 +1965,8 @@ impl KernelSession for OgeomSession {
             .round(picked, radius)
             .build(&mut self.model, &s, T)
             .map_err(err)?;
-        self.finish(built, &fs, &es)
+        let out = self.finish(built, &fs, &es)?;
+        self.without_rings(body, edges, out)
     }
 
     fn chamfer(&mut self, body: BodyH, edges: &[EdgeH], distance: f64) -> KResult<OpOut> {
@@ -1961,7 +1984,8 @@ impl KernelSession for OgeomSession {
             .chamfer(picked, distance)
             .build(&mut self.model, &s, T)
             .map_err(err)?;
-        self.finish(built, &fs, &es)
+        let out = self.finish(built, &fs, &es)?;
+        self.without_rings(body, edges, out)
     }
 
     fn chamfer_asym(&mut self, body: BodyH, edges: &[EdgeH], d1: f64, second: ChamferSecond, flip: bool) -> KResult<OpOut> {
@@ -1979,13 +2003,8 @@ impl KernelSession for OgeomSession {
         }
         let (s, fs, es) = self.body_faces_edges(body)?;
         let mut req = ogeom::fillet::BlendRequest::new();
-        for h in edges {
-            let e = self.shape(*h)?.clone();
-            let faces = ogeom::topo::ancestors_of(&self.model, &s, &e, ShapeType::Face).map_err(err)?;
-            if faces.len() != 2 {
-                return Err(KernelError::Invalid("an unequal chamfer needs an edge between two faces".into()));
-            }
-            let face = faces[if flip { 1 } else { 0 }].clone();
+        for (h, face) in self.same_side(body, edges, flip)? {
+            let (e, face) = (self.shape(h)?.clone(), self.shape(face)?.clone());
             let spec = match second {
                 ChamferSecond::Distance(d) => ogeom::fillet::Chamfer::Distances { face, on_face: d1, on_other: d },
                 ChamferSecond::Angle(a) => ogeom::fillet::Chamfer::Angle { face, distance: d1, angle: a },
@@ -1993,7 +2012,8 @@ impl KernelSession for OgeomSession {
             req = req.edge(e, spec);
         }
         let built = req.build(&mut self.model, &s, T).map_err(err)?;
-        self.finish(built, &fs, &es)
+        let out = self.finish(built, &fs, &es)?;
+        self.without_rings(body, edges, out)
     }
 
     fn round_edges(&mut self, body: BodyH, sets: &[RoundSet], rolling: bool) -> KResult<OpOut> {
@@ -2049,7 +2069,9 @@ impl KernelSession for OgeomSession {
             }
             (Err(e), _) => return Err(err(e)),
         };
-        self.finish(built, &fs, &es)
+        let out = self.finish(built, &fs, &es)?;
+        let edges: Vec<EdgeH> = sets.iter().flat_map(|s| s.edges.iter().copied()).collect();
+        self.without_rings(body, &edges, out)
     }
 
     fn full_rounds(&mut self, body: BodyH, faces: &[FaceH], other: bool) -> KResult<OpOut> {
@@ -2066,21 +2088,8 @@ impl KernelSession for OgeomSession {
                 None => sets.push(RoundSet { edges, how: EdgeRound::Ball(r), flip: false }),
             }
         }
-        let mut out = self.round_edges(body, &sets, false)?;
-        let middle = |o: &OpOut| -> Vec<FaceH> { o.lineage.faces.iter().filter(|(_, from)| from.iter().any(|p| matches!(p, Parent::Face(f) if faces.contains(f)))).map(|(f, _)| *f).collect() };
-        // between two round rims a ring of no width can be left of it
-        let left = middle(&out);
-        if !left.is_empty() {
-            let mut thin = true;
-            for f in &left {
-                let round = self.face_edges(*f)?.iter().map(|e| self.edge_info(*e).map(|i| i.length)).sum::<KResult<f64>>()?;
-                thin &= self.face_info(*f)?.area < 1e-6 * round;
-            }
-            if thin {
-                out = self.closed_over(&out, &left)?;
-            }
-        }
-        if !middle(&out).is_empty() {
+        let out = self.round_edges(body, &sets, false)?;
+        if out.lineage.faces.iter().any(|(_, from)| from.iter().any(|p| matches!(p, Parent::Face(f) if faces.contains(f)))) {
             return Err(KernelError::Failed("no ball touches the face and both sides of it all along: they must keep the same distance and angle".into()));
         }
         Ok(out)
@@ -2097,7 +2106,8 @@ impl KernelSession for OgeomSession {
             req = req.edge(e, ogeom::fillet::BlendSection::RoundLaw(ogeom::fillet::RadiusLaw::Linear { start, end }));
         }
         let built = req.build(&mut self.model, &s, T).map_err(err)?;
-        self.finish(built, &fs, &es)
+        let out = self.finish(built, &fs, &es)?;
+        self.without_rings(body, edges, out)
     }
 
     fn shell(&mut self, body: BodyH, open: &[FaceH], thickness: f64) -> KResult<OpOut> {
@@ -2107,12 +2117,8 @@ impl KernelSession for OgeomSession {
             ));
         }
         let (s, fs, es) = self.body_faces_edges(body)?;
-        let removed: Vec<Shape> = open
-            .iter()
-            .map(|h| self.shape(*h).cloned())
-            .collect::<KResult<_>>()?;
-        let built = ogeom::offset::make_thick_solid(&mut self.model, &s, &removed, thickness, T)
-            .map_err(err)?;
+        let removed: Vec<Shape> = open.iter().map(|h| self.shape(*h).cloned()).collect::<KResult<_>>()?;
+        let built = ogeom::offset::make_thick_solid(&mut self.model, &s, &removed, thickness, T).map_err(err)?;
         self.finish(built, &fs, &es)
     }
 

@@ -34,3 +34,8 @@ slides along the straight edge of two resting faces (`slid_corner`), and is othe
 it was carried to; carried surfaces are run on past their edges as resting ones are (`run_on`). Before,
 it was solved from its old place, and a pocket turned a right angle, a boss moved with the round at its
 foot or a top leaning over rounded corners was refused. Offsets and drafts give what they gave.
+
+A solid grown by at least the radius of a round in an inner corner, or of a hole (`offset_shape`), and
+walls put round the outside of it (`make_thick_solid_with`), now go through the solid without that round,
+as shrinking past the rounds on outer edges already did (`consumed_rounds` has a side). Construct's test is
+`walls_can_be_thicker_than_the_rounds` in `construct-kernel-ogeom/tests/rounding.rs`.

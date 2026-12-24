@@ -100,6 +100,46 @@ fn two_distances_make_an_ellipse_or_a_conic() {
     }
 }
 
+/// Both rims of a wall rounded or bevelled by half its width: nothing is left between.
+#[test]
+fn what_just_meets_leaves_no_ring() {
+    let mut k = OgeomSession::new();
+    let mut rod = |r: f64| k.primitive(&Primitive::Cylinder { r, h: 20.0 }, &Frame3::WORLD).unwrap().body;
+    let (o, i) = (rod(10.0), rod(6.0));
+    let t = k.boolean(o, i, BoolOp::Subtract).unwrap().body;
+    let rims = edges(&k, t, |e| e.start.z > 19.9 && e.end.z > 19.9);
+    let tube = 1280.0 * PI;
+    let round = k.fillet(t, &rims, 2.0).unwrap();
+    let bevel = k.chamfer(t, &rims, 2.0).unwrap();
+    let steep = k.chamfer_asym(t, &rims, 2.0, ChamferSecond::Angle(FRAC_PI_2 / 2.0), false).unwrap();
+    // (the middle of what is off is on both sides equally far from the middle of the wall)
+    for (o, off) in [(round, 8.0 - 2.0 * PI), (bevel, 4.0), (steep, 4.0)] {
+        near(k.mass(o.body).unwrap().volume, tube - 16.0 * PI * off);
+        assert_eq!(k.faces(o.body).unwrap().len(), 5);
+        assert!(k.check(o.body).unwrap().is_empty());
+        assert!(o.lineage.faces.iter().all(|(_, p)| !p.is_empty()));
+    }
+}
+
+/// The distances of an unequal chamfer keep to their sides all along.
+#[test]
+fn an_unequal_chamfer_does_not_change_sides() {
+    let mut k = OgeomSession::new();
+    let b = plate(&mut k);
+    let e = edges(&k, b, |e| e.mid.z > 9.9);
+    let mut got = vec![];
+    for flip in [false, true] {
+        let o = k.chamfer_asym(b, &e, 1.0, ChamferSecond::Distance(3.0), flip).unwrap().body;
+        assert!(k.check(o).unwrap().is_empty());
+        got.push(k.mass(o).unwrap().volume);
+    }
+    // the top `a` smaller all round, which goes down by `d`
+    let want = |a: f64, d: f64| 12000.0 - d * 1200.0 + d / 6.0 * (1200.0 + 4.0 * (40.0 - a) * (30.0 - a) + (40.0 - 2.0 * a) * (30.0 - 2.0 * a));
+    let (x, y) = (want(1.0, 3.0), want(3.0, 1.0));
+    let is = |v: f64, w: f64| (v - w).abs() < 1e-6 * w;
+    assert!(is(got[0], x) && is(got[1], y) || is(got[0], y) && is(got[1], x), "{got:?} for {x} and {y}");
+}
+
 /// Where rounds meet at a step's inside corner the ball can roll through: another shape, whole too.
 #[test]
 fn a_ball_rolls_through_a_corner() {
@@ -116,4 +156,74 @@ fn a_ball_rolls_through_a_corner() {
     let e = edges(&k, b, |_| true);
     let (set, roll) = (made(&mut k, b, &[(e.clone(), EdgeRound::Ball(2.0))], false), made(&mut k, b, &[(e, EdgeRound::Ball(2.0))], true));
     near(set, roll);
+}
+
+/// A box with all of its edges rounded, or only the upright ones and those below.
+fn soft(x: f64, y: f64, z: f64, r: f64) -> f64 {
+    let [x, y, z] = [x, y, z].map(|v| v - 2.0 * r);
+    x * y * z + 2.0 * r * (x * y + y * z + x * z) + PI * r * r * (x + y + z) + 4.0 / 3.0 * PI * r * r * r
+}
+
+/// Walls as thick as the rounds or thicker have a sharp corner inside of them.
+#[test]
+fn walls_can_be_thicker_than_the_rounds() {
+    let mut k = OgeomSession::new();
+    let b = plate(&mut k);
+    let low = edges(&k, b, |e| e.mid.z < 9.9);
+    let tray = k.fillet(b, &low, 2.0).unwrap().body;
+    let all = edges(&k, b, |_| true);
+    let round = k.fillet(b, &all, 2.0).unwrap().body;
+    let half = soft(40.0, 30.0, 20.0, 2.0) / 2.0;
+    let lid: Vec<FaceH> = k.faces(tray).unwrap().into_iter().filter(|f| k.face_info(*f).unwrap().centroid.z > 9.9).collect();
+    let sound = |k: &mut OgeomSession, o: OpOut, v: f64, n: usize| {
+        near(k.mass(o.body).unwrap().volume, v);
+        assert!(k.check(o.body).unwrap().is_empty());
+        assert_eq!(k.faces(o.body).unwrap().len(), n);
+    };
+    // inside there are the floor and four walls more, and a rim in place of the lid
+    let n = k.faces(tray).unwrap().len();
+    for t in [2.0, 2.5, 3.0] {
+        let o = k.shell(tray, &lid, t).unwrap();
+        sound(&mut k, o, half - (40.0 - 2.0 * t) * (30.0 - 2.0 * t) * (10.0 - t), n + 5);
+    }
+    let n = k.faces(round).unwrap().len();
+    let o = k.shell(round, &[], 3.0).unwrap();
+    sound(&mut k, o, soft(40.0, 30.0, 10.0, 2.0) - 34.0 * 24.0 * 4.0, n + 6);
+    for d in [2.0, 3.0] {
+        let o = k.offset_body(round, -d, false).unwrap();
+        sound(&mut k, o, (40.0 - 2.0 * d) * (30.0 - 2.0 * d) * (10.0 - 2.0 * d), 6);
+    }
+    // the other way: rounds in inner corners, and walls round the outside
+    let t = k.primitive(&Primitive::Box { dx: 20.0, dy: 30.0, dz: 5.0 }, &Frame3 { origin: DVec3::new(0.0, 0.0, 10.0), x: DVec3::X, y: DVec3::Y }).unwrap().body;
+    let step = k.boolean(b, t, BoolOp::Union).unwrap().body;
+    let e = edges(&k, step, |e| (e.mid.x - 20.0).abs() < 1e-6 && (e.mid.z - 10.0).abs() < 1e-6 && (e.start.y - e.end.y).abs() > 20.0);
+    assert_eq!(e.len(), 1);
+    let step = k.fillet(step, &e, 2.0).unwrap().body;
+    let own = 15000.0 + 30.0 * corner(2.0, FRAC_PI_2);
+    near(k.mass(step).unwrap().volume, own);
+    let outside = 46.0 * 36.0 * 16.0 + 26.0 * 36.0 * 5.0;
+    let o = k.offset_body(step, 3.0, false).unwrap();
+    near(k.mass(o.body).unwrap().volume, outside);
+    let o = k.shell(step, &[], -3.0).unwrap();
+    near(k.mass(o.body).unwrap().volume, outside - own);
+}
+
+/// Rounds of one radius meet in a ball, which touches the face below in a point only: the ring of
+/// them round that face comes off all the same, and so do all of them at once.
+#[test]
+fn rounds_that_meet_in_a_ball_come_off() {
+    let mut k = OgeomSession::new();
+    let b = plate(&mut k);
+    let upright = 12000.0 - 10.0 * 4.0 * (4.0 - PI);
+    let half = soft(40.0, 30.0, 20.0, 2.0) / 2.0;
+    for (whole, ring) in [(false, upright), (true, half)] {
+        let e = edges(&k, b, |e| whole || e.mid.z < 9.9);
+        let r = k.fillet(b, &e, 2.0).unwrap().body;
+        let round = |k: &OgeomSession, below: bool| -> Vec<FaceH> { k.faces(r).unwrap().into_iter().filter(|f| { let i = k.face_info(*f).unwrap(); i.kind != SurfaceKind::Plane && (!below || i.centroid.z < 2.0) }).collect() };
+        for (gone, v) in [(round(&k, true), ring), (round(&k, false), 12000.0)] {
+            let o = k.remove_faces(r, &gone).unwrap().body;
+            near(k.mass(o).unwrap().volume, v);
+            assert!(k.check(o).unwrap().is_empty());
+        }
+    }
 }
