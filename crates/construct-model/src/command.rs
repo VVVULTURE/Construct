@@ -676,6 +676,9 @@ impl Command {
                 if name.contains('/')
                     || name.contains('\\')
                     || name.starts_with('.')
+                    // what is refused on opening must not be saved
+                    || name.contains("..")
+                    || name.contains(':')
                     || name.is_empty()
                 {
                     return Err(inv("attachment names must be plain file names".into()));

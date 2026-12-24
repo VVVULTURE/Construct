@@ -53,6 +53,11 @@ Every push to `main` publishes a GitHub Release, versioned `<crate version>.<bui
 * Fixed: many designs with a freely placed sketch point could not be saved ("does not read back identically"). Numbers now come back from a file to the last bit.
 * Fixed: saving while a sketch was open left out what was drawn in it, the copy for recovery did too, and closing the window then did not always ask.
 * Tangent handles on the points of a spline: select a point, Add tangent handle, and drag its square end. The handle goes along with its point and can be constrained like any other.
+* Sketches, fixed: rounding or chamfering a corner made a part with lengths on its sides grow; trimming a joint away could stop the whole sketch from solving; a dimension on points in line or in one place was called a conflict; centre rectangles could not be rounded at two of their corners; an arc was sometimes not cut at its start; trimming near the start of an arc took the wrong end.
+* Profiles, fixed: a hole close to a round wall is a hole; curves that only pass close by are no longer said to cross; a circle drawn twice counts once; an outline that crosses itself is told, and an offset that would is refused.
+* Import, fixed: a second file of the same name no longer replaces the first; names with ".." and numbers that are none no longer make a design impossible to save; SVG pages keep their shape and hidden layers stay out; more DXF units; mirrored 3MF parts are no longer inside out; damaged files are refused where they crashed or ran without end. The paper space of a DXF comes in only when its model space is empty.
+* Saving over a damaged design keeps the damaged file, and the versions in it, beside it.
+* A design that names a source on another computer no longer makes this one look there by itself; Update still does.
 * Repair, under MODIFY: mends damaged imported bodies (faces the wrong way round, gaps, missing flat faces) and makes closed surfaces solid. It says what it mended and what is left. A file that comes in damaged says so.
 * IGES files with open surfaces can be imported.
 * Isolate, in the right-click menu of bodies and components, shows them alone for a while. `V` hides or shows what is selected.

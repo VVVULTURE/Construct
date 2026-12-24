@@ -86,16 +86,39 @@ fn attr<'a>(tag: &'a str, name: &str) -> Option<&'a str> {
     }
 }
 
-fn parse_transform(t: &str) -> Option<[f64; 12]> {
-    let v: Vec<f64> = t
-        .split_whitespace()
-        .filter_map(|s| s.parse().ok())
-        .collect();
-    if v.len() == 12 {
-        Some(v.try_into().unwrap())
-    } else {
-        None
+/// Most triangles, and most corners, that the copies on a plate may come to together: a few bytes
+/// ask for one more copy.
+const MAX_BUILT: usize = 100_000_000;
+
+/// Where the tag that starts at `s` ends: at the first `>` outside quotes.
+fn tag_end(text: &str, s: usize) -> Option<usize> {
+    let mut quote = None;
+    for (i, c) in text.as_bytes()[s..].iter().enumerate() {
+        match (quote, c) {
+            (Some(q), c) if q == c => quote = None,
+            (None, b'"' | b'\'') => quote = Some(c),
+            (None, b'>') => return Some(s + i),
+            _ => {}
+        }
     }
+    None
+}
+
+/// What stands in a comment is not there.
+fn without_comments(text: &str) -> Result<String, String> {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(i) = rest.find("<!--") {
+        out += &rest[..i];
+        rest = &rest[i + 4..];
+        rest = &rest[rest.find("-->").ok_or("unterminated comment in 3MF")? + 3..];
+    }
+    Ok(out + rest)
+}
+
+fn parse_transform(t: &str) -> Result<[f64; 12], String> {
+    let v: Option<Vec<f64>> = t.split_whitespace().map(|s| s.parse().ok().filter(|v: &f64| v.is_finite())).collect();
+    v.and_then(|v| v.try_into().ok()).ok_or_else(|| format!("bad 3MF transform: {t}"))
 }
 
 pub fn read(bytes: &[u8]) -> Result<TriMesh, String> {
@@ -137,10 +160,11 @@ pub fn read(bytes: &[u8]) -> Result<TriMesh, String> {
     let mut objects: std::collections::HashMap<String, TriMesh> = std::collections::HashMap::new();
     let mut cur_id: Option<String> = None;
     let mut cur = TriMesh::default();
+    let text = without_comments(&text)?;
     let mut pos = 0;
     while let Some(i) = text[pos..].find('<') {
         let s = pos + i;
-        let e = s + text[s..].find('>').ok_or("unterminated tag in 3MF")?;
+        let e = tag_end(&text, s).ok_or("unterminated tag in 3MF")?;
         let tag = &text[s + 1..e];
         pos = e + 1;
         let tname = tag
@@ -165,6 +189,7 @@ pub fn read(bytes: &[u8]) -> Result<TriMesh, String> {
                 let g = |n: &str| {
                     attr(tag, n)
                         .and_then(|v| v.parse::<f32>().ok())
+                        .filter(|v| v.is_finite())
                         .ok_or_else(|| format!("bad 3MF vertex: <{tag}>"))
                 };
                 cur.positions.push([
@@ -193,22 +218,28 @@ pub fn read(bytes: &[u8]) -> Result<TriMesh, String> {
     let mut p = 0;
     while let Some(i) = text[p..].find("<item") {
         let s = p + i;
-        let e = s + text[s..].find('>').ok_or("unterminated item")?;
+        let e = tag_end(&text, s).ok_or("unterminated item")?;
         let tag = &text[s..e];
         if let Some(id) = attr(tag, "objectid") {
             items.push((
                 id.to_string(),
-                attr(tag, "transform").and_then(parse_transform),
+                attr(tag, "transform").map(parse_transform).transpose()?,
             ));
         }
         p = e;
     }
     if items.is_empty() {
         items = objects.keys().map(|k| (k.clone(), None)).collect();
+        // the same order every time
+        items.sort_by(|a, b| (a.0.len(), &a.0).cmp(&(b.0.len(), &b.0)));
     }
     for (id, tf) in items {
         let Some(m) = objects.get(&id) else { continue };
+        if out.positions.len() + m.positions.len() > MAX_BUILT || (out.indices.len() + m.indices.len()) / 3 > MAX_BUILT {
+            return Err("the copies in the 3MF file come to too many triangles".into());
+        }
         let base = out.positions.len() as u32;
+        let from = out.indices.len();
         for v in &m.positions {
             let v = match tf {
                 Some(t) => {
@@ -229,9 +260,17 @@ pub fn read(bytes: &[u8]) -> Result<TriMesh, String> {
             }
             out.indices.push(i + base);
         }
+        // mirrored, the outside would face in
+        let turned = tf.is_some_and(|t| t[0] * (t[4] * t[8] - t[5] * t[7]) - t[1] * (t[3] * t[8] - t[5] * t[6]) + t[2] * (t[3] * t[7] - t[4] * t[6]) < 0.0);
+        if turned {
+            out.indices[from..].chunks_exact_mut(3).for_each(|t| t.swap(1, 2));
+        }
     }
     if out.indices.is_empty() {
         return Err("the 3MF file has no mesh".into());
+    }
+    if out.positions.iter().flatten().any(|v| !v.is_finite()) {
+        return Err("the mesh has non-finite coordinates".into());
     }
     Ok(out)
 }

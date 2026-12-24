@@ -104,9 +104,18 @@ impl Prim {
                 (-1e-9..=1.0 + 1e-9).contains(&t) && len(sub(self.at(t), p)) < eps
             }
             Prim::Circle(c, r) => (len(sub(p, c)) - r).abs() < eps,
-            Prim::Arc(c, r, _, sw) => (len(sub(p, c)) - r).abs() < eps && self.param(p) <= sw + 1e-9,
+            Prim::Arc(c, r, _, sw) => {
+                // a hair before the start is nearly a whole turn after it
+                let (t, hair) = (self.param(p), (eps / r).max(1e-9));
+                (len(sub(p, c)) - r).abs() < eps && (t <= sw + hair || t >= TAU - hair)
+            }
         }
     }
+}
+
+/// How near to touching counts as touching, for rounds of this size.
+fn touch(r: f64) -> f64 {
+    1e-9_f64.max(r * 1e-12)
 }
 
 /// Intersections of the full (unbounded) supports: infinite lines and whole circles.
@@ -132,6 +141,10 @@ fn support_hits(p: &Prim, q: &Prim) -> Vec<P> {
             let d = unit(sub(*b, *a));
             let f = sub(*a, c);
             let bb = dot(f, d);
+            // one that touches has one place, not two a hair apart or none, as rounding has it
+            if (cross(d, f).abs() - r).abs() < touch(r) {
+                return vec![add(*a, mul(d, -bb))];
+            }
             let disc = bb * bb - (dot(f, f) - r * r);
             if disc < -1e-12 {
                 return vec![];
@@ -147,6 +160,9 @@ fn support_hits(p: &Prim, q: &Prim) -> Vec<P> {
             let ((c0, r0), (c1, r1)) = (circle(p).unwrap(), circle(q).unwrap());
             let dv = sub(c1, c0);
             let d = len(dv);
+            if d > 1e-9 && ((d - r0 - r1).abs() < touch(r0 + r1) || (d - (r0 - r1).abs()).abs() < touch(r0 + r1)) {
+                return vec![add(c0, mul(dv, if d < r0.max(r1) && r0 < r1 { -r0 / d } else { r0 / d }))];
+            }
             if d < 1e-12 || d > r0 + r1 + 1e-12 || d < (r0 - r1).abs() - 1e-12 {
                 return vec![];
             }
@@ -286,7 +302,10 @@ impl Sketch2d {
     fn corner_lines(&self, corner: Id) -> Result<[(Id, P); 2], String> {
         let p = self.xy(corner)?;
         let mut v = Vec::new();
-        for c in &self.curves {
+        // construction lines that end there too, such as a diagonal, are no part of the corner
+        // where two others make it
+        let real = self.curves.iter().filter(|c| !c.construction && matches!(c.geom, Geom::Line { a, b } if a == corner || b == corner)).count() == 2;
+        for c in self.curves.iter().filter(|c| !(real && c.construction)) {
             if let Geom::Line { a, b } = c.geom {
                 if a == corner {
                     v.push((c.id, unit(sub(self.xy(b)?, p))));
@@ -328,6 +347,9 @@ impl Sketch2d {
     /// `value` becomes its Radius dimension). Returns the arc id.
     pub fn fillet_corner(&mut self, corner: Id, r: f64, value: &str) -> Result<Id, String> {
         let p = self.xy(corner)?;
+        if !(r.is_finite() && r > 1e-9) {
+            return Err("a fillet needs a radius greater than zero".into());
+        }
         let [(l1, u1), (l2, u2)] = self.corner_lines(corner)?;
         let half = dot(u1, u2).clamp(-1.0, 1.0).acos() / 2.0;
         if half < 1e-6 || (PI / 2.0 - half) < 1e-6 {
@@ -348,7 +370,7 @@ impl Sketch2d {
         self.constrain(Kind::Tangent(l1, arc));
         self.constrain(Kind::Tangent(l2, arc));
         self.constrain(Kind::Radius { c: arc, value: value.to_string() });
-        self.drop_if_unused(corner);
+        self.leave_corner(corner, [(l1, pt1), (l2, pt2)]);
         Ok(arc)
     }
 
@@ -364,8 +386,34 @@ impl Sketch2d {
         self.retarget(l1, corner, pt1);
         self.retarget(l2, corner, pt2);
         let l = self.add_line(pt1, pt2);
-        self.drop_if_unused(corner);
+        self.leave_corner(corner, [(l1, pt1), (l2, pt2)]);
         Ok(l)
+    }
+
+    /// After a corner was cut off two lines, which now end at the points given: their lengths go
+    /// on being measured to the corner, as they were, so that the shape keeps its size. The
+    /// corner stays, where the lines would meet, if anything refers to it.
+    fn leave_corner(&mut self, corner: Id, lines: [(Id, Id); 2]) {
+        for (l, near) in lines {
+            let Some(Geom::Line { a, b }) = self.curve(l).map(|c| c.geom.clone()) else { continue };
+            let far = if a == near { b } else { a };
+            for c in &mut self.constraints {
+                if let Kind::Length { l: x, value } = &c.kind
+                    && *x == l
+                {
+                    c.kind = Kind::Distance { a: far, b: corner, value: value.clone() };
+                }
+            }
+            self.forget_length(l);
+        }
+        let held = self.point(corner).is_some_and(|p| p.fixed) || self.constraints.iter().any(|c| c.kind.refs().contains(&corner)) || self.curves.iter().any(|c| curve_points(&c.geom).contains(&corner));
+        if held {
+            for (l, _) in lines {
+                self.constrain(Kind::PointOnCurve(corner, l));
+            }
+        } else {
+            self.drop_if_unused(corner);
+        }
     }
 
     fn line_len(&self, l: Id) -> Result<f64, String> {
@@ -408,7 +456,9 @@ impl Sketch2d {
             Ok(me) => {
                 let span = me.span();
                 let inside = |t: &f64| matches!(me, Prim::Circle(..)) || (*t > 1e-9 && *t < span - 1e-9);
-                others.flat_map(|o| self.meets(&me, o)).map(|h| me.param(h)).filter(inside).collect()
+                // all the way round a circle is where it starts
+                let from_start = |t: f64| if matches!(me, Prim::Circle(..)) && t > TAU - 1e-9 { 0.0 } else { t };
+                others.flat_map(|o| self.meets(&me, o)).map(|h| from_start(me.param(h))).filter(inside).collect()
             }
             Err(_) => {
                 let me = self.nurbs(curve).ok_or_else(|| format!("curve {curve} cannot be made"))?;
@@ -576,9 +626,62 @@ impl Sketch2d {
     /// Removes the piece of `curve` around `pick` between its nearest crossings with other
     /// curves (or its ends). A curve that nothing crosses is deleted whole.
     pub fn trim(&mut self, curve: Id, pick: P) -> Result<(), String> {
+        let before = self.clone();
+        self.trim_only(curve, pick)?;
+        self.mend(&before, curve);
+        Ok(())
+    }
+
+    /// After `curve` was cut or lengthened: what held for it and no longer does (its joint or a
+    /// point on it went with another piece) goes over to the piece it holds for, or is dropped.
+    /// Left alone, it would pull what is left out of shape or stop the whole sketch from solving.
+    fn mend(&mut self, before: &Sketch2d, curve: Id) {
+        if self.curve(curve).is_none() {
+            return;
+        }
+        let pieces: Vec<Id> = self.curves.iter().map(|c| c.id).filter(|c| before.curve(*c).is_none()).collect();
+        let mut kept = Vec::new();
+        for c in std::mem::take(&mut self.constraints) {
+            let was = before.constraint(c.id).is_some() && c.kind.refs().contains(&curve) && crate::solve::holds(before, &c.kind);
+            if !was || crate::solve::holds(self, &c.kind) {
+                kept.push(c);
+                continue;
+            }
+            let on = |piece: Id| {
+                let to = |x: Id| if x == curve { piece } else { x };
+                Some(match c.kind {
+                    Kind::Tangent(a, b) => Kind::Tangent(to(a), to(b)),
+                    Kind::Curvature(a, b) => Kind::Curvature(to(a), to(b)),
+                    Kind::PointOnCurve(p, x) => Kind::PointOnCurve(p, to(x)),
+                    Kind::Coincident(a, b) => Kind::Coincident(to(a), to(b)),
+                    _ => return None,
+                })
+            };
+            if let Some(kind) = pieces.iter().filter_map(|p| on(*p)).find(|k| crate::solve::holds(self, k)) {
+                kept.push(Constraint { kind, ..c });
+            }
+        }
+        self.constraints = kept;
+    }
+
+    /// Keeps another piece of the same line or circle on it: `ends` are its points that are not
+    /// held there by the first piece.
+    fn keep_in_line(&mut self, first: Id, piece: Id, ends: &[Id]) {
+        match self.curve(first).map(|c| &c.geom) {
+            Some(Geom::Line { .. }) => ends.iter().for_each(|p| { self.constrain(Kind::PointOnCurve(*p, first)); }),
+            Some(Geom::Arc { .. }) => { self.constrain(Kind::Equal(first, piece)); }
+            _ => {}
+        }
+    }
+
+    fn trim_only(&mut self, curve: Id, pick: P) -> Result<(), String> {
         let Ok(me) = self.prim(curve) else { return self.trim_spline(curve, pick) };
         let cuts = self.cuts_on(curve)?;
-        let t = me.param(pick).clamp(0.0, me.span());
+        let t = match me.param(pick) {
+            // beside the gap of an arc: at the end that is nearer
+            t if matches!(me, Prim::Arc(..)) && t > me.span() => if TAU - t < t - me.span() { 0.0 } else { me.span() },
+            t => t.clamp(0.0, me.span()),
+        };
         let geom = self.curve(curve).unwrap().geom.clone();
         if cuts.is_empty() || (matches!(me, Prim::Circle(..)) && cuts.len() < 2) {
             self.delete(&[curve]);
@@ -621,7 +724,8 @@ impl Sketch2d {
                             _ => Geom::Line { a: ph, b },
                         };
                         let constr = self.curve(curve).unwrap().construction;
-                        self.push_curve(g, constr);
+                        let other = self.push_curve(g, constr);
+                        self.keep_in_line(curve, other, &[ph, b]);
                     }
                     (None, None) => self.delete(&[curve]),
                 }
@@ -641,6 +745,13 @@ impl Sketch2d {
     /// Lengthens a line or arc at the end nearer to `pick` as far as the next curve in its way,
     /// and keeps that end on it.
     pub fn extend(&mut self, curve: Id, pick: P) -> Result<(), String> {
+        let before = self.clone();
+        self.extend_only(curve, pick)?;
+        self.mend(&before, curve);
+        Ok(())
+    }
+
+    fn extend_only(&mut self, curve: Id, pick: P) -> Result<(), String> {
         let Some((a, b)) = self.curve(curve).and_then(|c| c.geom.ends()) else {
             return Err("a closed curve has no end to extend".into());
         };
@@ -684,6 +795,13 @@ impl Sketch2d {
 
     /// Splits `curve` at every crossing with other curves. Returns the pieces' ids.
     pub fn break_at_crossings(&mut self, curve: Id) -> Result<Vec<Id>, String> {
+        let before = self.clone();
+        let out = self.break_only(curve)?;
+        self.mend(&before, curve);
+        Ok(out)
+    }
+
+    fn break_only(&mut self, curve: Id) -> Result<Vec<Id>, String> {
         let cuts = self.cuts_on(curve)?;
         let Ok(me) = self.prim(curve) else {
             let me = self.nurbs(curve).ok_or_else(|| format!("curve {curve} cannot be made"))?;
@@ -721,7 +839,12 @@ impl Sketch2d {
                 ends.push(b);
                 for w in ends.windows(2) {
                     let g = match c { Some(c) => Geom::Arc { c, a: w[0], b: w[1] }, None => Geom::Line { a: w[0], b: w[1] } };
-                    out.push(self.push_curve(g, constr));
+                    let piece = self.push_curve(g, constr);
+                    // arcs that share their ends share their radius already
+                    if c.is_none() {
+                        self.keep_in_line(curve, piece, &w[1..]);
+                    }
+                    out.push(piece);
                 }
             }
             Geom::Circle { c, .. } => {
@@ -824,6 +947,24 @@ impl Sketch2d {
         for (k, s) in chain.iter().enumerate() {
             if turned_back(s, joints[k], joints[k + 1]) {
                 return Err("the offset is larger than one of the sides can take; take a smaller distance".into());
+            }
+        }
+        // a narrow place between two wide ones closes without any side turning back
+        if closed {
+            let near = |p: P| chain.iter().any(|s| s.distance(p) < d.abs() - 1e-6);
+            let into = (0..n).any(|k| {
+                let (a, b) = (joints[k], joints[k + 1]);
+                (0..=32).map(|i| i as f64 / 32.0).any(|t| near(match (prims[k].0, prims[k].1) {
+                    (Prim::Circle(c, r), left) => {
+                        let (from, to) = (ang(c, a), ang(c, b));
+                        let x = from + t * if left { ccw_from(from, to) } else { -ccw_from(to, from) };
+                        [c[0] + r * x.cos(), c[1] + r * x.sin()]
+                    }
+                    _ => add(a, mul(sub(b, a), t)),
+                }))
+            });
+            if into {
+                return Err("the offset runs into itself; take a smaller distance".into());
             }
         }
         let mut pids: Vec<Id> = joints[..n].iter().map(|q| self.add_point(q[0], q[1])).collect();
@@ -1100,7 +1241,13 @@ impl Sketch2d {
                     rho,
                 },
             };
-            out.push(self.push_curve(g, c.construction));
+            let round = matches!(g, Geom::Circle { .. });
+            let image = self.push_curve(g, c.construction);
+            // the points of the others say how large they are
+            if round {
+                self.constrain(Kind::Equal(id, image));
+            }
+            out.push(image);
         }
         Ok(out)
     }

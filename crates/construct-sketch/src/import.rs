@@ -13,6 +13,20 @@ use std::collections::HashMap;
 use std::f64::consts::{PI, TAU};
 
 const FLAT_TOL: f64 = 0.01;
+/// Farthest a drawing may reach, in millimetres: past it places a micrometre apart are one.
+const REACH: f64 = 1e12;
+/// Most points a spline is put through exactly; the room it takes grows with their square.
+const MAX_FIT: usize = 2000;
+/// About as many points as a damaged spline is followed by.
+const MAX_FLAT: usize = 200_000;
+
+/// Refuses a drawing with places that are no numbers or out of all reach: a design holding one
+/// could not be saved.
+fn usable(s: &Sketch2d) -> Result<(), String> {
+    let ok = |v: f64| v.abs() <= REACH;
+    let sizes = s.curves.iter().all(|c| if let Geom::Circle { r, .. } | Geom::Ellipse { rb: r, .. } = c.geom { ok(r) } else { true });
+    if sizes && s.points.iter().all(|p| ok(p.x) && ok(p.y)) { Ok(()) } else { Err("the drawing has places that are not numbers or are too far away".into()) }
+}
 
 #[derive(Debug, Default, Clone, PartialEq)]
 pub struct ImportReport {
@@ -23,6 +37,8 @@ pub struct ImportReport {
     pub curves: usize,
     /// Damaged splines brought in as line chains.
     pub flattened: usize,
+    /// The model space of a DXF held nothing to bring in, so this is its paper space.
+    pub paper_space: bool,
     /// Entity or element kinds that were skipped, with counts.
     pub skipped: Vec<(String, usize)>,
 }
@@ -42,7 +58,7 @@ impl Builder {
         let key = ((p.x * 1e6).round() as i64, (p.y * 1e6).round() as i64);
         // in this cell or one beside it
         for (dx, dy) in [(0, 0), (1, 0), (-1, 0), (0, 1), (0, -1), (1, 1), (1, -1), (-1, 1), (-1, -1)] {
-            if let Some(id) = self.weld.get(&(key.0 + dx, key.1 + dy))
+            if let Some(id) = self.weld.get(&(key.0.saturating_add(dx), key.1.saturating_add(dy)))
                 && self.s.pos(*id).is_some_and(|q| (DVec2::from(q) - p).length() < 1e-6)
             {
                 return *id;
@@ -151,6 +167,10 @@ impl Builder {
                 self.s.add_line(ids[0], ids[1]);
                 self.rep.lines += 1;
             }
+            n if n > MAX_FIT => {
+                self.chain(pts, closed);
+                self.rep.flattened += 1;
+            }
             _ => {
                 let id = self.s.alloc();
                 self.s.curves.push(SCurve { id, geom: Geom::Spline { pts: ids, closed, handles: vec![] }, construction: false });
@@ -200,15 +220,12 @@ impl Builder {
 /// B-spline (optionally rational) evaluated by de Boor's algorithm into points.
 fn bspline_points(degree: usize, knots: &[f64], ctrl: &[DVec2], weights: &[f64]) -> Option<Vec<DVec2>> {
     let n = ctrl.len();
-    if n < 2 || knots.len() != n + degree + 1 {
+    if !(1..=25).contains(&degree) || n <= degree || knots.len() != n + degree + 1 || !knots.windows(2).all(|w| w[0] <= w[1]) {
         return None;
     }
     let w = |i: usize| weights.get(i).copied().unwrap_or(1.0);
     let eval = |t: f64| -> DVec2 {
-        let mut k = degree;
-        while k + 1 < n && knots[k + 1] <= t {
-            k += 1;
-        }
+        let k = degree + knots[degree + 1..n].partition_point(|k| *k <= t);
         let mut d: Vec<(DVec2, f64)> = (0..=degree).map(|j| (ctrl[j + k - degree] * w(j + k - degree), w(j + k - degree))).collect();
         for r in 1..=degree {
             for j in (r..=degree).rev() {
@@ -236,7 +253,7 @@ fn bspline_points(degree: usize, knots: &[f64], ctrl: &[DVec2], weights: &[f64])
             out.push(w2[1]);
         }
         pts = out;
-        if !changed {
+        if !changed || pts.len() > MAX_FLAT {
             break;
         }
     }
@@ -245,7 +262,8 @@ fn bspline_points(degree: usize, knots: &[f64], ctrl: &[DVec2], weights: &[f64])
 
 /// Reads an ASCII DXF's ENTITIES section into a sketch (mm, xy plane).
 pub fn from_dxf(text: &str) -> Result<(Sketch2d, ImportReport), String> {
-    let lines: Vec<&str> = text.lines().map(|l| l.trim()).collect();
+    // some programs put a mark of its encoding first
+    let lines: Vec<&str> = text.trim_start_matches('\u{feff}').lines().map(|l| l.trim()).collect();
     if lines.len() < 2 {
         return Err("not a DXF file".into());
     }
@@ -262,18 +280,43 @@ pub fn from_dxf(text: &str) -> Result<(Sketch2d, ImportReport), String> {
         scale = match u.parse::<i32>().unwrap_or(4) {
             1 => 25.4,
             2 => 304.8,
+            3 => 1_609_344.0,
             5 => 10.0,
             6 => 1000.0,
+            7 => 1e6,
             8 => 25.4e-6,
             9 => 25.4e-3,
             10 => 914.4,
+            11 => 1e-7,
+            12 => 1e-6,
+            13 => 1e-3,
+            14 => 100.0,
+            15 => 1e4,
+            16 => 1e5,
+            21 => 1_200_000.0 / 3937.0,
             _ => 1.0,
         };
     }
     let start = pairs.windows(2).position(|w| w[0] == (0, "SECTION") && w[1] == (2, "ENTITIES")).ok_or("the DXF has no ENTITIES section")?;
+    let entities = &pairs[start + 2..];
+    let mut b = read_entities(entities, scale, false)?;
+    // a drawing made on the sheet alone
+    if b.s.curves.is_empty() && b.s.points.is_empty() {
+        let sheet = read_entities(entities, scale, true)?;
+        if !(sheet.s.curves.is_empty() && sheet.s.points.is_empty()) {
+            b = sheet;
+            b.rep.paper_space = true;
+        }
+    }
+    usable(&b.s)?;
+    Ok(b.finish())
+}
+
+/// The entities up to the end of their section; those in paper space only where `paper` says so.
+fn read_entities(pairs: &[(i32, &str)], scale: f64, paper: bool) -> Result<Builder, String> {
     let mut b = Builder::new();
-    let num = |v: &str| v.parse::<f64>().map_err(|_| format!("bad number {v:?}"));
-    let mut i = start + 2;
+    let num = |v: &str| v.parse::<f64>().ok().filter(|x| x.is_finite()).ok_or_else(|| format!("bad number {v:?}"));
+    let mut i = 0;
     // entities: from each (0, KIND) to the next code 0
     let mut poly: Option<(Vec<(DVec2, f64)>, bool)> = None;
     while i < pairs.len() {
@@ -296,6 +339,14 @@ pub fn from_dxf(text: &str) -> Result<(Sketch2d, ImportReport), String> {
         // drawn looking at it from below: what is given in the plane of the drawing is mirrored
         let under = f(230)? < 0.0;
         let face = |q: DVec2| if under { DVec2::new(-q.x, q.y) } else { q };
+        // the frame and title of a sheet to print, not part of what is drawn
+        if !paper && get(67) == Some("1") {
+            if !matches!(kind, "VERTEX" | "SEQEND") {
+                b.skip(&format!("{kind} (paper space)"));
+            }
+            i = j;
+            continue;
+        }
         match kind {
             "LINE" => b.line(p(10, 20)?, p(11, 21)?),
             "CIRCLE" => b.circle(face(p(10, 20)?), f(40)? * scale),
@@ -338,7 +389,11 @@ pub fn from_dxf(text: &str) -> Result<(Sketch2d, ImportReport), String> {
                 poly = Some((Vec::new(), closed));
             }
             "VERTEX" => {
-                if let Some((v, _)) = &mut poly {
+                // the points that only pull on a smoothed polyline are not on it
+                let frame = get(70).and_then(|v| v.parse::<i32>().ok()).unwrap_or(0) & 16 != 0;
+                if let Some((v, _)) = &mut poly
+                    && !frame
+                {
                     v.push((face(p(10, 20)?), if under { -f(42)? } else { f(42)? }));
                 }
             }
@@ -390,7 +445,7 @@ pub fn from_dxf(text: &str) -> Result<(Sketch2d, ImportReport), String> {
         }
         i = j;
     }
-    Ok(b.finish())
+    Ok(b)
 }
 
 fn emit_poly(b: &mut Builder, verts: &[(DVec2, f64)], closed: bool) {
@@ -813,20 +868,32 @@ pub fn from_svg(text: &str) -> Result<(Sketch2d, ImportReport), String> {
         && vb[2] > 0.0
         && vb[3] > 0.0
     {
-        let w = attr(root, "width").and_then(|w| length_mm(&w)).unwrap_or(vb[2] * 25.4 / 96.0);
-        let h = attr(root, "height").and_then(|h| length_mm(&h)).unwrap_or(vb[3] * 25.4 / 96.0);
-        base = DAffine2::from_translation(DVec2::new(0.0, h)) * DAffine2::from_scale(DVec2::new(w / vb[2], -h / vb[3])) * DAffine2::from_translation(DVec2::new(-vb[0], -vb[1]));
+        let given = |k: &str| attr(root, k).and_then(|w| length_mm(&w)).filter(|v| *v > 0.0);
+        // one size given alone says the other by the shape of the view box
+        let (w, h) = match (given("width"), given("height")) {
+            (Some(w), Some(h)) => (w, h),
+            (Some(w), None) => (w, w / vb[2] * vb[3]),
+            (None, Some(h)) => (h / vb[3] * vb[2], h),
+            (None, None) => (vb[2] * 25.4 / 96.0, vb[3] * 25.4 / 96.0),
+        };
+        // a page of another shape shows it whole and unstretched, in the middle unless told where
+        let fit = attr(root, "preserveAspectRatio").unwrap_or_default();
+        let (mut sx, mut sy) = (w / vb[2], h / vb[3]);
+        if !fit.contains("none") {
+            let k = if fit.contains("slice") { sx.max(sy) } else { sx.min(sy) };
+            (sx, sy) = (k, k);
+        }
+        let part = |min: &str, max: &str| if fit.contains(min) { 0.0 } else if fit.contains(max) { 1.0 } else { 0.5 };
+        let at = DVec2::new((w - vb[2] * sx) * part("xMin", "xMax"), h - (h - vb[3] * sy) * part("YMin", "YMax"));
+        base = DAffine2::from_translation(at) * DAffine2::from_scale(DVec2::new(sx, -sy)) * DAffine2::from_translation(DVec2::new(-vb[0], -vb[1]));
     }
     let mut b = Builder::new();
-    let mut stack: Vec<DAffine2> = vec![base];
-    let mut skip_depth = 0usize;
+    // the transform, and whether what is inside is not drawn
+    let mut stack: Vec<(DAffine2, bool)> = vec![(base, false)];
     for t in &all {
-        let top = *stack.last().unwrap();
+        let (top, inside_hidden) = *stack.last().unwrap();
         if t.closing {
             if matches!(t.name, "g" | "svg" | "a" | "symbol" | "defs" | "clipPath" | "mask" | "pattern" | "marker") {
-                if matches!(t.name, "defs" | "clipPath" | "mask" | "pattern" | "marker" | "symbol") {
-                    skip_depth = skip_depth.saturating_sub(1);
-                }
                 if stack.len() > 1 {
                     stack.pop();
                 }
@@ -834,35 +901,40 @@ pub fn from_svg(text: &str) -> Result<(Sketch2d, ImportReport), String> {
             continue;
         }
         let m = top * attr(t, "transform").map(|s| transform(&s)).unwrap_or(DAffine2::IDENTITY);
+        // a layer switched off, for one
+        let off = attr(t, "display").is_some_and(|d| d.trim() == "none") || attr(t, "style").is_some_and(|s| s.split(';').filter_map(|p| p.split_once(':')).any(|(k, v)| k.trim() == "display" && v.trim().starts_with("none")));
+        let hidden = inside_hidden || off;
         match t.name {
             "svg" if !std::ptr::eq(t, root) => {
                 if !t.self_closing {
-                    stack.push(m);
+                    stack.push((m, hidden));
                 }
                 continue;
             }
             "g" | "a" => {
                 if !t.self_closing {
-                    stack.push(m);
+                    stack.push((m, hidden));
                 }
                 continue;
             }
             "defs" | "clipPath" | "mask" | "pattern" | "marker" | "symbol" => {
                 if !t.self_closing {
-                    skip_depth += 1;
-                    stack.push(m);
+                    stack.push((m, true));
                 }
                 continue;
             }
             _ => {}
         }
-        if skip_depth > 0 || std::ptr::eq(t, root) {
+        if hidden || std::ptr::eq(t, root) {
             continue;
         }
         let f = |k: &str| attr(t, k).and_then(|v| numbers(&v).first().copied()).unwrap_or(0.0);
         // a similarity transform keeps circles circular
         let lin = m.matrix2;
         let sx = lin.x_axis.length();
+        if !(sx <= REACH && lin.y_axis.length() <= REACH) {
+            return Err("the drawing is scaled out of all reach".into());
+        }
         let similar = (lin.x_axis.dot(lin.y_axis)).abs() < 1e-9 * sx * sx && (lin.y_axis.length() - sx).abs() < 1e-9 * sx;
         let tp = |p: DVec2| m.transform_point2(p);
         match t.name {
@@ -912,6 +984,7 @@ pub fn from_svg(text: &str) -> Result<(Sketch2d, ImportReport), String> {
             _ => {}
         }
     }
+    usable(&b.s)?;
     Ok(b.finish())
 }
 
@@ -1108,5 +1181,94 @@ mod tests {
         assert!((p.x - 60.0).abs() < 1e-9 && (p.y - 25.0).abs() < 1e-9 && (c.1 - 8.0).abs() < 1e-9);
         // the rectangle's top-left (10,10) in SVG is at y = 40 in the sketch
         assert!(s.points.iter().any(|p| (p.x - 10.0).abs() < 1e-9 && (p.y - 40.0).abs() < 1e-9));
+    }
+
+    fn dxf(e: &str) -> String {
+        format!("0\nSECTION\n2\nENTITIES\n{e}0\nENDSEC\n0\nEOF\n")
+    }
+
+    #[test]
+    fn hostile_drawings_are_refused_not_followed() {
+        // a degree the points are too few for, or that no number of points is enough for
+        for (degree, knots) in [(5, 8), (usize::MAX, 2)] {
+            let k: String = (0..knots).map(|k| format!("40\n{}\n", if k < knots / 2 { 0 } else { 1 })).collect();
+            let (s, rep) = from_dxf(&dxf(&format!("0\nSPLINE\n71\n{degree}\n{k}10\n0\n20\n0\n10\n5\n20\n5\n"))).unwrap();
+            assert!(s.curves.is_empty() && rep.skipped.len() == 1, "{degree}");
+        }
+        for v in ["nan", "inf", "1e999", "1e300", "-1e13"] {
+            assert!(from_dxf(&dxf(&format!("0\nLINE\n10\n0\n20\n0\n11\n{v}\n21\n5\n"))).is_err(), "{v}");
+            assert!(from_dxf(&dxf(&format!("0\nCIRCLE\n10\n{v}\n20\n0\n40\n5\n"))).is_err(), "{v}");
+        }
+        assert!(from_svg(r#"<svg><path d="M0 0L1e999 5"/></svg>"#).is_err());
+        assert!(from_svg(r#"<svg><circle r="5" transform="scale(1e200)"/></svg>"#).is_err());
+        // far away, but a place on earth in millimetres
+        assert!(from_dxf(&dxf("0\nLINE\n10\n5e9\n20\n0\n11\n5.1e9\n21\n5\n")).is_ok());
+        // more points to go through than can be solved for at once
+        let fit: String = (0..5000).map(|i| format!("11\n{i}\n21\n{}\n", (i as f64).sin())).collect();
+        let (s, rep) = from_dxf(&dxf(&format!("0\nSPLINE\n71\n3\n{fit}"))).unwrap();
+        assert_eq!((rep.flattened, s.curves.len()), (1, 4999));
+    }
+
+    #[test]
+    fn a_damaged_spline_is_followed_where_it_runs() {
+        // a knot too many inside: the ends and the middle against the plain formula
+        let knots = [0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 2.0, 2.0, 2.0];
+        let k: String = knots.iter().map(|k| format!("40\n{k}\n")).collect();
+        let p: String = [[0.0, 0.0], [5.0, 10.0], [10.0, 0.0], [10.0, 0.0], [15.0, -10.0], [20.0, 0.0]].iter().map(|p| format!("10\n{}\n20\n{}\n", p[0], p[1])).collect();
+        let (s, rep) = from_dxf(&dxf(&format!("0\nSPLINE\n71\n2\n{k}{p}"))).unwrap();
+        assert_eq!(rep.flattened, 1);
+        for p in &s.points {
+            let want = if p.x <= 10.0 { 2.0 * p.x * (1.0 - p.x / 10.0) } else { -2.0 * (p.x - 10.0) * (2.0 - p.x / 10.0) };
+            assert!((p.y - want).abs() < 1e-9, "{p:?}");
+        }
+        assert!(s.points.iter().any(|p| p.x == 20.0));
+    }
+
+    #[test]
+    fn dxf_units_marks_and_what_is_not_drawn() {
+        let line = dxf("0\nLINE\n10\n0\n20\n0\n11\n1\n21\n0\n");
+        for (unit, mm) in [(0, 1.0), (1, 25.4), (3, 1_609_344.0), (4, 1.0), (7, 1e6), (13, 1e-3), (14, 100.0), (15, 1e4), (16, 1e5)] {
+            let (s, _) = from_dxf(&format!("0\nSECTION\n2\nHEADER\n9\n$INSUNITS\n70\n{unit}\n0\nENDSEC\n{line}")).unwrap();
+            assert!((s.points[1].x / mm - 1.0).abs() < 1e-12, "{unit}");
+        }
+        assert_eq!(from_dxf(&format!("\u{feff}{line}")).unwrap().1.lines, 1);
+        // the frame of a sheet to print
+        let (s, rep) = from_dxf(&dxf("0\nLINE\n67\n1\n10\n0\n20\n0\n11\n1\n21\n0\n0\nCIRCLE\n10\n0\n20\n0\n40\n5\n")).unwrap();
+        assert_eq!((s.curves.len(), rep.skipped), (1, vec![("LINE (paper space)".to_string(), 1)]));
+        // with nothing else there, the sheet itself
+        let e = "0\nLINE\n67\n1\n10\n0\n20\n0\n11\n1\n21\n0\n";
+        let (s, rep) = from_dxf(&dxf(&format!("{e}0\nTEXT\n1\nhello\n"))).unwrap();
+        assert_eq!((s.curves.len(), rep.lines, rep.paper_space, rep.skipped), (1, 1, true, vec![("TEXT".to_string(), 1)]));
+        let (_, rep) = from_dxf(&dxf(&format!("{e}0\nPOINT\n10\n5\n20\n5\n"))).unwrap();
+        assert!(!rep.paper_space && rep.lines == 0);
+        assert!(!from_dxf(&dxf("")).unwrap().1.paper_space);
+        // a smoothed polyline: its frame (16) is not on it, its curve (8) is
+        let v = |x: f64, y: f64, f: i32| format!("0\nVERTEX\n10\n{x}\n20\n{y}\n70\n{f}\n");
+        let e = format!("0\nPOLYLINE\n66\n1\n70\n4\n{}{}{}{}{}{}0\nSEQEND\n", v(0.0, 0.0, 16), v(5.0, 50.0, 16), v(10.0, 0.0, 16), v(0.0, 0.0, 8), v(5.0, 25.0, 8), v(10.0, 0.0, 8));
+        let (s, rep) = from_dxf(&dxf(&e)).unwrap();
+        assert_eq!(rep.lines, 2);
+        assert!(s.points.iter().all(|p| p.y <= 25.0));
+    }
+
+    #[test]
+    fn svg_pages_keep_the_shape_of_what_is_on_them() {
+        let size = |a: &str| {
+            let (s, _) = from_svg(&format!(r#"<svg {a}><rect width="100" height="50"/></svg>"#)).unwrap();
+            let range = |v: Vec<f64>| (v.iter().copied().fold(f64::MAX, f64::min), v.iter().copied().fold(f64::MIN, f64::max));
+            (range(s.points.iter().map(|p| p.x).collect()), range(s.points.iter().map(|p| p.y).collect()))
+        };
+        let close = |a: ((f64, f64), (f64, f64)), b: ((f64, f64), (f64, f64))| [a.0.0 - b.0.0, a.0.1 - b.0.1, a.1.0 - b.1.0, a.1.1 - b.1.1].iter().all(|d| d.abs() < 1e-9);
+        let vb = r#"viewBox="0 0 100 50""#;
+        // one size given
+        assert!(close(size(&format!(r#"width="200mm" {vb}"#)), ((0.0, 200.0), (0.0, 100.0))));
+        assert!(close(size(&format!(r#"height="50mm" {vb}"#)), ((0.0, 100.0), (0.0, 50.0))));
+        // a square page: in the middle, at the top, or stretched where that is asked for
+        let sq = format!(r#"width="100mm" height="100mm" {vb}"#);
+        assert!(close(size(&sq), ((0.0, 100.0), (25.0, 75.0))));
+        assert!(close(size(&format!(r#"{sq} preserveAspectRatio="xMidYMin meet""#)), ((0.0, 100.0), (50.0, 100.0))));
+        assert!(close(size(&format!(r#"{sq} preserveAspectRatio="none""#)), ((0.0, 100.0), (0.0, 100.0))));
+        // layers and shapes switched off
+        let (s, rep) = from_svg(r#"<svg><g style="fill:red; display : none"><g><rect width="5" height="5"/></g></g><rect display="none" width="5" height="5"/><circle r="4" style="display:inline"/></svg>"#).unwrap();
+        assert_eq!((s.curves.len(), rep.lines, rep.circles), (1, 0, 1));
     }
 }

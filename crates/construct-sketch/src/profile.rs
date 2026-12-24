@@ -139,6 +139,8 @@ pub enum SketchIssue {
     OpenChain { curves: Vec<Id> },
     Branching { point: Id },
     Crossing { a: Id, b: Id },
+    /// A circle drawn twice in one place; the second is left out.
+    Double { a: Id, b: Id },
 }
 
 impl std::fmt::Display for SketchIssue {
@@ -153,6 +155,7 @@ impl std::fmt::Display for SketchIssue {
                 f,
                 "three or more curves meet at point {point}; branches do not form profiles"
             ),
+            SketchIssue::Double { a, b } => write!(f, "curve {b} lies on curve {a}, so it is left out"),
             SketchIssue::Crossing { a, b } => write!(
                 f,
                 "curves {a} and {b} cross without a shared point; regions are not split at crossings"
@@ -263,6 +266,11 @@ impl Sketch2d {
             match &c.geom {
                 Geom::Circle { c: cc, r } => {
                     if let Some(p) = self.pos(*cc) {
+                        let same = |l: &&Loop| matches!(l.segs[0], Seg::Circle { c: o, r: q, .. } if dist(o, p) < 1e-6 && (q - r).abs() < 1e-6);
+                        if let Some(l) = loops.iter().find(same) {
+                            issues.push(SketchIssue::Double { a: l.segs[0].curve(), b: c.id });
+                            continue;
+                        }
                         loops.push(Loop {
                             segs: vec![Seg::Circle {
                                 c: p,
@@ -352,7 +360,8 @@ impl Sketch2d {
                 l.reverse();
             }
         }
-        // crossing detection between loops (sampled polylines)
+        issues.extend(loops.iter().filter_map(crosses_itself).map(|(a, b)| SketchIssue::Crossing { a, b }));
+        // crossing detection between loops
         for i in 0..loops.len() {
             for j in i + 1..loops.len() {
                 if let Some((a, b)) = loops_cross(&loops[i], &loops[j]) {
@@ -436,13 +445,7 @@ impl Sketch2d {
         let areas: Vec<f64> = polys.iter().map(|p| polygon_area(p).abs()).collect();
         // containment depth: how many loops contain loop i (tested by a point of loop i)
         let contains = |outer: usize, inner: usize| -> bool {
-            outer != inner
-                && areas[outer] > areas[inner]
-                && point_in_polygon(polys[inner][0], &polys[outer])
-                && polys[inner]
-                    .iter()
-                    .take(8)
-                    .all(|p| point_in_polygon(*p, &polys[outer]))
+            outer != inner && areas[outer] > areas[inner] && lies_inside(&loops[outer], &polys[outer], &polys[inner])
         };
         let depth: Vec<usize> = (0..loops.len())
             .map(|i| (0..loops.len()).filter(|&o| contains(o, i)).count())
@@ -485,7 +488,8 @@ impl Sketch2d {
                 outer: loops[i].clone(),
                 holes: hole_loops,
                 area,
-                centroid: [cx / area, cy / area],
+                // one that crosses itself may have none
+                centroid: if area.abs() > 1e-300 { [cx / area, cy / area] } else { c0 },
             });
         }
         regions.sort_by(|a, b| a.key.cmp(&b.key));
@@ -493,25 +497,111 @@ impl Sketch2d {
     }
 }
 
+/// The box round some points: least x and y, greatest x and y.
+fn bounds(p: &[[f64; 2]]) -> [f64; 4] {
+    p.iter().fold([f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY], |m, q| [m[0].min(q[0]), m[1].min(q[1]), m[2].max(q[0]), m[3].max(q[1])])
+}
+
+/// The box a segment surely lies in.
+fn seg_box(s: &Seg) -> [f64; 4] {
+    match s {
+        Seg::Line { a, b, .. } => bounds(&[*a, *b]),
+        Seg::Circle { c, r, .. } => [c[0] - r, c[1] - r, c[0] + r, c[1] + r],
+        // what lies between the samples bulges no farther than this
+        Seg::Arc { r, .. } => {
+            let b = bounds(&s.sample(48));
+            [b[0] - r * 0.003, b[1] - r * 0.003, b[2] + r * 0.003, b[3] + r * 0.003]
+        }
+        // within its control points
+        Seg::Spline { n, .. } => bounds(&n.ctrl),
+    }
+}
+
+fn apart(a: &[f64; 4], b: &[f64; 4]) -> bool {
+    a[0] > b[2] || b[0] > a[2] || a[1] > b[3] || b[1] > a[3]
+}
+
+/// Whether two segments cross between their ends. Curves are taken as they are: chords in their
+/// place cross where the curves pass close by each other.
+fn segs_cross(a: &Seg, b: &Seg) -> bool {
+    if let (Seg::Line { a: p, b: q, .. }, Seg::Line { a: r, b: s, .. }) = (a, b) {
+        return seg_intersect(*p, *q, *r, *s);
+    }
+    let round = |s: &Seg| match s {
+        Seg::Circle { c, r, .. } | Seg::Arc { c, r, .. } => Some((*c, *r)),
+        _ => None,
+    };
+    if let (Some((c, r)), Some((o, q))) = (round(a), round(b)) {
+        let d = dist(c, o);
+        if d >= r + q || d <= (r - q).abs() {
+            return false;
+        }
+    }
+    let whole = |s: &Seg| match s {
+        Seg::Line { a, b, .. } => crate::meet::straight(*a, *b),
+        Seg::Circle { c, r, .. } | Seg::Arc { c, r, .. } => crate::meet::circle(*c, *r),
+        Seg::Spline { n, .. } => n.clone(),
+    };
+    let (na, nb) = (whole(a), whole(b));
+    let within = |s: &Seg, p: [f64; 2]| s.is_closed() || (s.distance(p) < 1e-6 && dist(p, s.start()) > 1e-6 && dist(p, s.end()) > 1e-6);
+    crate::meet::crossings(&na, &nb).into_iter().any(|(u, v)| {
+        let ((p, d), (_, e)) = (na.eval_d(u), nb.eval_d(v));
+        // only touching is not crossing
+        let sine = (d[0] * e[1] - d[1] * e[0]) / (d[0].hypot(d[1]) * e[0].hypot(e[1])).max(1e-300);
+        sine.abs() > 1e-6 && within(a, p) && within(b, p)
+    })
+}
+
 fn loops_cross(a: &Loop, b: &Loop) -> Option<(Id, Id)> {
-    for sa in &a.segs {
-        let pa = sa.sample(48);
-        for sb in &b.segs {
-            let pb = sb.sample(48);
-            let close_a = matches!(sa, Seg::Circle { .. });
-            let close_b = matches!(sb, Seg::Circle { .. });
-            let na = if close_a { pa.len() } else { pa.len() - 1 };
-            let nb = if close_b { pb.len() } else { pb.len() - 1 };
-            for i in 0..na {
-                for j in 0..nb {
-                    if seg_intersect(pa[i], pa[(i + 1) % pa.len()], pb[j], pb[(j + 1) % pb.len()]) {
-                        return Some((sa.curve(), sb.curve()));
-                    }
-                }
+    let (ba, bb): (Vec<_>, Vec<_>) = (a.segs.iter().map(seg_box).collect(), b.segs.iter().map(seg_box).collect());
+    for (sa, x) in a.segs.iter().zip(&ba) {
+        for (sb, y) in b.segs.iter().zip(&bb) {
+            if !apart(x, y) && segs_cross(sa, sb) {
+                return Some((sa.curve(), sb.curve()));
             }
         }
     }
     None
+}
+
+/// Two segments of one loop that cross, as in a bow tie: it goes round no one area.
+fn crosses_itself(l: &Loop) -> Option<(Id, Id)> {
+    let mut by_x: Vec<([f64; 4], &Seg)> = l.segs.iter().map(|s| (seg_box(s), s)).collect();
+    by_x.sort_by(|a, b| a.0[0].total_cmp(&b.0[0]));
+    for (i, (x, a)) in by_x.iter().enumerate() {
+        for (y, b) in by_x[i + 1..].iter().take_while(|(y, _)| y[0] <= x[2]) {
+            if !apart(x, y) && segs_cross(a, b) {
+                return Some((a.curve().min(b.curve()), a.curve().max(b.curve())));
+            }
+        }
+    }
+    None
+}
+
+/// Whether a loop lies within another that it does not cross. The outer one is taken as a
+/// polygon, so only places farther from it than its chords are from its arcs can tell.
+fn lies_inside(outer: &Loop, poly: &[[f64; 2]], inner: &[[f64; 2]]) -> bool {
+    let (o, i) = (outer.segs.iter().map(seg_box).fold([f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY], |m, b| [m[0].min(b[0]), m[1].min(b[1]), m[2].max(b[2]), m[3].max(b[3])]), bounds(inner));
+    if apart(&o, &i) {
+        return false;
+    }
+    let n = inner.len();
+    let step = n.div_ceil(16);
+    let at: Vec<[f64; 2]> = (0..n).step_by(step).flat_map(|k| { let (p, q) = (inner[k], inner[(k + 1) % n]); [p, [(p[0] + q[0]) / 2.0, (p[1] + q[1]) / 2.0]] }).collect();
+    let curved = outer.segs.iter().any(|s| !matches!(s, Seg::Line { .. }));
+    let size = (o[2] - o[0]).max(o[3] - o[1]);
+    let far = |p: [f64; 2], poly: &[[f64; 2]]| {
+        (0..poly.len()).map(|k| Seg::Line { a: poly[k], b: poly[(k + 1) % poly.len()], curve: 0 }.distance(p)).fold(f64::INFINITY, f64::min)
+    };
+    let says = |poly: &[[f64; 2]], slack: f64| {
+        let clear: Vec<_> = at.iter().filter(|p| far(**p, poly) > slack).collect();
+        (!clear.is_empty()).then(|| clear.iter().all(|p| point_in_polygon(**p, poly)))
+    };
+    // 96 chords to the turn are within a two-thousandth of the radius
+    says(poly, if curved { size * 1e-3 } else { size * 1e-12 }).unwrap_or_else(|| {
+        let fine: Vec<[f64; 2]> = outer.segs.iter().flat_map(|s| { let mut p = s.sample(9600); if !matches!(s, Seg::Circle { .. }) { p.pop(); } p }).collect();
+        says(&fine, if curved { size * 1e-7 } else { 0.0 }).unwrap_or(false)
+    })
 }
 
 fn seg_intersect(p1: [f64; 2], p2: [f64; 2], q1: [f64; 2], q2: [f64; 2]) -> bool {
@@ -787,6 +877,23 @@ pub fn reverse_chain(c: Vec<Seg>) -> Vec<Seg> {
 }
 
 impl Seg {
+    /// How far a place is from the segment.
+    pub fn distance(&self, p: [f64; 2]) -> f64 {
+        match self {
+            Seg::Line { a, b, .. } => {
+                let d = [b[0] - a[0], b[1] - a[1]];
+                let l2 = d[0] * d[0] + d[1] * d[1];
+                let t = if l2 > 0.0 { (((p[0] - a[0]) * d[0] + (p[1] - a[1]) * d[1]) / l2).clamp(0.0, 1.0) } else { 0.0 };
+                dist(p, [a[0] + d[0] * t, a[1] + d[1] * t])
+            }
+            Seg::Circle { c, r, .. } => (dist(p, *c) - r).abs(),
+            Seg::Arc { c, r, a0, a1, .. } => {
+                let along = ((p[1] - c[1]).atan2(p[0] - c[0]) - a0.min(*a1)).rem_euclid(TAU);
+                if along <= (a1 - a0).abs() { (dist(p, *c) - r).abs() } else { dist(p, self.start()).min(dist(p, self.end())) }
+            }
+            Seg::Spline { n, .. } => dist(p, crate::meet::nearest(n, p).1),
+        }
+    }
     pub fn start(&self) -> [f64; 2] {
         if let Seg::Spline { n, .. } = self {
             return n.eval(n.domain().0);

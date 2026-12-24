@@ -897,7 +897,7 @@ impl App {
         else {
             return;
         };
-        match construct_io::import_commands(&p) {
+        match construct_io::import_commands_into(&self.doc, &p) {
             Ok(cmds) => match self.hist.apply_all(&mut self.doc, "Import", &cmds) {
                 Ok(_) => {
                     self.want += 1;
@@ -2070,7 +2070,8 @@ impl App {
                 if self.apply(Command::AddFeature { name, kind: FeatureKind::Sketch { plane, sketch, projected: vec![] }, index: None }).is_some() {
                     let skipped: Vec<String> = rep.skipped.iter().map(|(k, n)| format!("{n} {k}")).collect();
                     self.info(format!(
-                        "imported {} lines, {} arcs, {} circles, {} splines and ellipses{}{}",
+                        "imported {}{} lines, {} arcs, {} circles, {} splines and ellipses{}{}",
+                        if rep.paper_space { "from the paper space, as the model space is empty: " } else { "" },
                         rep.lines,
                         rep.arcs,
                         rep.circles,
@@ -8939,7 +8940,8 @@ impl App {
         for f in &self.doc.features {
             if let FeatureKind::Derive { attachment, source, .. } = &f.kind {
                 any = true;
-                let p = construct_io::find_source(self.path.as_deref(), source);
+                let host = self.path.as_deref();
+                let p = construct_io::may_look(host, source).then(|| construct_io::find_source(host, source)).flatten();
                 let time = p.as_ref().and_then(|p| std::fs::metadata(p).ok()).and_then(|m| m.modified().ok());
                 (f.id, source, p, time, self.doc.attachments.get(attachment)).hash(&mut h);
             }
@@ -8980,6 +8982,14 @@ impl App {
                     construct_io::Source::Changed => {
                         ui.colored_label(Color32::from_rgb(255, 200, 90), format!("{name} has changed"));
                         let r = ui.add_enabled(self.dialog.is_none() && self.sketch.is_none(), egui::Button::new("Update")).on_hover_text("Takes over the design it was derived from as it is now; can be undone");
+                        self.handle_rects.insert(format!("update-{name}"), r.rect);
+                        if r.clicked() {
+                            self.update_derived(Some(id));
+                        }
+                    }
+                    construct_io::Source::Unseen => {
+                        ui.label(RichText::new(format!("{name}: source not looked at")).weak()).on_hover_text("Its source is on another computer. Construct does not go there by itself; Update does.");
+                        let r = ui.add_enabled(self.dialog.is_none() && self.sketch.is_none(), egui::Button::new("Update")).on_hover_text("Looks at the source on the other computer and takes it over if it has changed; can be undone");
                         self.handle_rects.insert(format!("update-{name}"), r.rect);
                         if r.clicked() {
                             self.update_derived(Some(id));

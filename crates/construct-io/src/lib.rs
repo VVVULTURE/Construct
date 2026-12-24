@@ -37,6 +37,8 @@ use std::path::{Path, PathBuf};
 pub const FORMAT_NAME: &str = "construct";
 /// Largest single entry read from an archive (zip-bomb guard).
 pub const MAX_ENTRY_BYTES: u64 = 512 * 1024 * 1024;
+/// Most that all embedded files of an archive may come to together.
+const MAX_FILES_BYTES: usize = 4 * 1024 * 1024 * 1024;
 /// Most entries read from an archive.
 pub const MAX_ENTRIES: usize = 10_000;
 
@@ -141,6 +143,10 @@ fn safe_attachment_name(n: &str) -> bool {
 
 /// Parses archive bytes into a document.
 pub fn from_bytes(bytes: &[u8]) -> Result<Document, IoError> {
+    from_bytes_within(bytes, MAX_FILES_BYTES)
+}
+
+fn from_bytes_within(bytes: &[u8], most: usize) -> Result<Document, IoError> {
     let mut z = zip::ZipArchive::new(std::io::Cursor::new(bytes))
         .map_err(|e| fmt_err(format!("not a Construct file: {e}")))?;
     if z.len() > MAX_ENTRIES {
@@ -157,13 +163,22 @@ pub fn from_bytes(bytes: &[u8]) -> Result<Document, IoError> {
     let text = String::from_utf8(read_entry(&mut z, "document.json")?)
         .map_err(|_| fmt_err("document.json is not UTF-8"))?;
     let mut doc = Document::from_json(&text).map_err(fmt_err)?;
+    let mut total = 0;
     for name in &manifest.attachments {
+        // named again and again, it would be unpacked as often
+        if doc.attachments.contains_key(name) {
+            continue;
+        }
         if !safe_attachment_name(name) {
             return Err(fmt_err(format!(
                 "refusing attachment with unsafe name {name:?}"
             )));
         }
         let bytes = read_entry(&mut z, &format!("attachments/{name}"))?;
+        total += bytes.len();
+        if total > most {
+            return Err(fmt_err("the embedded files expand past the size limit"));
+        }
         doc.attachments.insert(name.clone(), bytes);
     }
     Ok(doc)
@@ -388,7 +403,11 @@ pub fn import_commands(path: &Path) -> Result<Vec<construct_model::command::Comm
             }
         })
         .collect();
-    let name = name.trim_start_matches('.').to_string();
+    let mut name = name.trim_start_matches('.').to_string();
+    // a file holding such a name is refused when it is opened
+    while name.contains("..") {
+        name = name.replace("..", ".");
+    }
     let lower = name.to_ascii_lowercase();
     let kind = if lower.ends_with(".step") || lower.ends_with(".stp") || lower.ends_with(".iges") || lower.ends_with(".igs") {
         FeatureKind::ImportStep {
@@ -413,6 +432,28 @@ pub fn import_commands(path: &Path) -> Result<Vec<construct_model::command::Comm
             index: None,
         },
     ])
+}
+
+/// [`import_commands`] for a document that may hold another file of that name already, which
+/// stays as it is.
+pub fn import_commands_into(host: &Document, path: &Path) -> Result<Vec<construct_model::command::Command>, String> {
+    use construct_model::FeatureKind;
+    use construct_model::command::Command;
+    let mut cmds = import_commands(path)?;
+    let Some(Command::Attach { name, bytes }) = cmds.first() else { return Ok(cmds) };
+    if host.attachments.get(name).is_none_or(|b| b == bytes) {
+        return Ok(cmds);
+    }
+    let (stem, ext) = name.rsplit_once('.').unwrap_or((name, ""));
+    let free = (2..).map(|n| format!("{stem}-{n}.{ext}")).find(|n| !host.attachments.contains_key(n)).expect("some number is free");
+    for c in &mut cmds {
+        match c {
+            Command::Attach { name, .. } => *name = free.clone(),
+            Command::AddFeature { kind: FeatureKind::ImportStep { attachment } | FeatureKind::ImportMesh { attachment }, .. } => *attachment = free.clone(),
+            _ => {}
+        }
+    }
+    Ok(cmds)
 }
 
 /// One line of a bill of materials: identical visible solids (same material, volume and
@@ -1255,6 +1296,22 @@ pub fn bake_commands(engine: &mut Engine, scene: &Scene, doc: &Document) -> Resu
         }
     }
     Ok(cmds)
+}
+
+#[cfg(test)]
+mod size_tests {
+    use super::*;
+
+    #[test]
+    fn embedded_files_have_a_limit_together() {
+        let mut doc = Document::new("t");
+        for n in ["a.stl", "b.stl"] {
+            doc.attachments.insert(n.into(), vec![7; 1000]);
+        }
+        let bytes = to_bytes(&doc).unwrap();
+        assert_eq!(from_bytes_within(&bytes, 2000).unwrap(), doc);
+        assert!(from_bytes_within(&bytes, 1999).is_err());
+    }
 }
 
 #[cfg(test)]

@@ -800,8 +800,8 @@ fn main() -> ExitCode {
             .map_err(|e| e.to_string())?;
             construct_io::save(&doc, Path::new(out)).map_err(|e| e.to_string())?;
             println!(
-                "wrote {out}: {} lines, {} arcs, {} circles, {} splines and ellipses, {} damaged splines as line chains; skipped {:?}",
-                rep.lines, rep.arcs, rep.circles, rep.curves, rep.flattened, rep.skipped
+                "wrote {out}: {} lines, {} arcs, {} circles, {} splines and ellipses, {} damaged splines as line chains{}; skipped {:?}",
+                rep.lines, rep.arcs, rep.circles, rep.curves, rep.flattened, if rep.paper_space { ", from the paper space, as the model space is empty" } else { "" }, rep.skipped
             );
             Ok(ExitCode::SUCCESS)
         }
@@ -1669,7 +1669,7 @@ fn main() -> ExitCode {
             let p = args.get(1).ok_or("missing file")?;
             let input = args.get(2).ok_or("missing input")?;
             let mut doc = load(p)?;
-            let cmds = construct_io::import_commands(&PathBuf::from(input))?;
+            let cmds = construct_io::import_commands_into(&doc, &PathBuf::from(input))?;
             History::new()
                 .apply_all(&mut doc, "import", &cmds)
                 .map_err(|e| e.to_string())?;

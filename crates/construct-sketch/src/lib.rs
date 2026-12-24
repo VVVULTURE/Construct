@@ -124,7 +124,8 @@ impl Geom {
             }
             Geom::CpSpline { ctrl, closed, degree } => spline::cp_spline(&all(ctrl)?, *closed, *degree).ok(),
             Geom::Conic { a, b, apex, rho } => spline::conic(pos(*a)?, pos(*apex)?, pos(*b)?, *rho).ok(),
-            Geom::Nurbs { ctrl, weights, knots, degree } => Some(spline::Nurbs2 { degree: *degree, knots: knots.clone(), ctrl: all(ctrl)?, weights: weights.clone() }),
+            // one from a damaged file is no curve
+            Geom::Nurbs { ctrl, weights, knots, degree } => sound(ctrl.len(), weights, knots, *degree).then_some(spline::Nurbs2 { degree: *degree, knots: knots.clone(), ctrl: all(ctrl)?, weights: weights.clone() }),
             Geom::Line { .. } | Geom::Circle { .. } | Geom::Arc { .. } => None,
         }
     }
@@ -488,7 +489,9 @@ impl Sketch2d {
     pub fn inner_points(&self) -> std::collections::BTreeSet<Id> {
         let mut inner = std::collections::BTreeSet::new();
         for c in &self.curves {
-            if let Geom::Nurbs { ctrl, .. } = &c.geom {
+            if let Geom::Nurbs { ctrl, .. } = &c.geom
+                && ctrl.len() > 2
+            {
                 inner.extend(&ctrl[1..ctrl.len() - 1]);
             }
         }
@@ -497,10 +500,7 @@ impl Sketch2d {
         }
         for c in &self.curves {
             match &c.geom {
-                Geom::Nurbs { ctrl, .. } => {
-                    inner.remove(&ctrl[0]);
-                    inner.remove(&ctrl[ctrl.len() - 1]);
-                }
+                Geom::Nurbs { ctrl, .. } => ctrl.first().into_iter().chain(ctrl.last()).for_each(|p| { inner.remove(p); }),
                 g => curve_points(g).iter().for_each(|p| { inner.remove(p); }),
             }
         }
@@ -647,20 +647,7 @@ impl Sketch2d {
                     curve_points(&c.geom)
                 }
                 Geom::Nurbs { ctrl, weights, knots, degree } => {
-                    let (p, n) = (*degree, ctrl.len());
-                    let sound = (1..=9).contains(&p)
-                        && n > p
-                        && weights.len() == n
-                        && knots.len() == n + p + 1
-                        && weights.iter().all(|w| w.is_finite() && *w > 0.0)
-                        && knots.iter().all(|k| k.is_finite())
-                        && knots.windows(2).all(|w| w[0] <= w[1])
-                        && knots[0] == knots[p]
-                        && knots[n] == knots[n + p]
-                        && knots[p] < knots[n]
-                        // none so often that the curve comes apart
-                        && knots[p + 1..n].chunk_by(|a, b| a == b).all(|c| c.len() <= p && c[0] > knots[p] && c[0] < knots[n]);
-                    if !sound {
+                    if !sound(ctrl.len(), weights, knots, *degree) {
                         return Err(SketchError::Invalid(format!("curve {} is not a sound NURBS curve", c.id)));
                     }
                     ctrl.clone()
@@ -769,6 +756,22 @@ impl Sketch2d {
             _ => None,
         }
     }
+}
+
+/// Whether these make a clamped NURBS curve of `n` control points that holds together.
+fn sound(n: usize, weights: &[f64], knots: &[f64], p: usize) -> bool {
+    (1..=9).contains(&p)
+        && n > p
+        && weights.len() == n
+        && knots.len() == n + p + 1
+        && weights.iter().all(|w| w.is_finite() && *w > 0.0)
+        && knots.iter().all(|k| k.is_finite())
+        && knots.windows(2).all(|w| w[0] <= w[1])
+        && knots[0] == knots[p]
+        && knots[n] == knots[n + p]
+        && knots[p] < knots[n]
+        // none so often that the curve comes apart
+        && knots[p + 1..n].chunk_by(|a, b| a == b).all(|c| c.len() <= p && c[0] > knots[p] && c[0] < knots[n])
 }
 
 pub fn curve_points(g: &Geom) -> Vec<Id> {

@@ -108,7 +108,40 @@ pub fn derive_commands(host: &Document, path: &Path, bodies: Vec<String>, params
     Ok((cmds, notes))
 }
 
-/// The source file: where it was, or beside the host when both have moved together.
+/// Where on a network a path leads: the server and the share. `Some(None)` where it is some
+/// other place that is no drive of this computer, `None` for a path on this computer.
+fn network(path: &str) -> Option<Option<(String, String)>> {
+    // Windows takes either slash for the other
+    let p = path.replace('/', "\\").to_lowercase();
+    // \\?\, \\.\ and \??\ go before a drive, a share or a device
+    let rest = match [r"\\?\", r"\\.\", r"\??\"].iter().find_map(|d| p.strip_prefix(d)) {
+        Some(r) => match r.strip_prefix(r"unc\") {
+            Some(r) => r,
+            None => {
+                let b = r.as_bytes();
+                let drive = b.len() >= 2 && b[0].is_ascii_alphabetic() && b[1] == b':' && b.get(2).is_none_or(|c| *c == b'\\');
+                return if drive { None } else { Some(None) };
+            }
+        },
+        None => p.strip_prefix(r"\\")?,
+    };
+    let mut parts = rest.split('\\').filter(|s| !s.is_empty());
+    Some(parts.next().zip(parts.next()).map(|(a, b)| (a.to_string(), b.to_string())))
+}
+
+/// Whether to look at a source without being asked to. A design says itself where its sources
+/// are, and looking at a place on a network makes this computer sign in to the server named
+/// there; so only where the design was opened from the same share.
+pub fn may_look(host: Option<&Path>, source: &str) -> bool {
+    match network(source) {
+        None => true,
+        Some(None) => false,
+        Some(at) => host.and_then(|h| network(&h.to_string_lossy())) == Some(at),
+    }
+}
+
+/// The source file: where it was, or beside the host when both have moved together. It looks
+/// at whatever place the design names: ask [`may_look`] first unless the user asked for it.
 pub fn find_source(host: Option<&Path>, source: &str) -> Option<PathBuf> {
     if source.is_empty() {
         return None;
@@ -127,6 +160,8 @@ pub fn find_source(host: Option<&Path>, source: &str) -> Option<PathBuf> {
 pub enum Source {
     Same,
     Changed,
+    /// On another computer, where nobody looks unless the user asks for it.
+    Unseen,
     /// Not found, or not to be read: the copy goes on as it is.
     Gone(String),
 }
@@ -137,12 +172,12 @@ fn compare(host: &Document, at: Option<&Path>, attachment: &str, source: &str) -
     Ok((embedded(host, attachment).ok().as_ref() != Some(&src)).then_some(src))
 }
 
-/// Each Derive feature with the state of its source.
+/// Each Derive feature with the state of its source, as far as [`may_look`] allows.
 pub fn sources(host: &Document, at: Option<&Path>) -> Vec<(FeatureId, Source)> {
     let one = |f: &construct_model::Feature| match &f.kind {
         FeatureKind::Derive { attachment, source, .. } => Some((
             f.id,
-            match compare(host, at, attachment, source) {
+            match if may_look(at, source) { compare(host, at, attachment, source) } else { return Some((f.id, Source::Unseen)) } {
                 Ok(None) => Source::Same,
                 Ok(Some(_)) => Source::Changed,
                 Err(e) => Source::Gone(e),
@@ -174,4 +209,54 @@ pub fn update_commands(host: &Document, at: Option<&Path>, only: Option<FeatureI
         }
     }
     Ok((cmds, notes))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // only names are looked at here: nothing asks any server
+    #[test]
+    fn a_design_cannot_send_this_computer_to_another() {
+        let look = |host: &str, source: &str| may_look((!host.is_empty()).then(|| Path::new(host)), source);
+        let away = [
+            r"\\server\share\a.construct",
+            "//server/share/a.construct",
+            r"/\server\share\a.construct",
+            r"\/server/share/a.construct",
+            r"\\?\UNC\server\share\a.construct",
+            r"//?/unc/server/share/a.construct",
+            r"\\.\UNC\server\share\a.construct",
+            r"\??\UNC\server\share\a.construct",
+            r"\\server@SSL\DavWWWRoot\a.construct",
+        ];
+        for s in away {
+            for host in ["", r"C:\parts\host.construct", r"\\?\C:\parts\host.construct", r"\\other\share\host.construct", r"\\server.evil\share\host.construct"] {
+                assert!(!look(host, s), "{host} {s}");
+            }
+        }
+        // from the same share, however it is written, but not from another one of that server
+        for s in &away[..8] {
+            assert!(look(r"\\SERVER\Share\sub\host.construct", s) && look(r"\\?\UNC\server\share\host.construct", s), "{s}");
+            assert!(!look(r"\\server\share2\host.construct", s), "{s}");
+        }
+        // no share at all, or a device
+        for s in [r"\\server", r"\\", r"\\?\GLOBALROOT\Device\Mup\server\share\a", r"\\.\pipe\a", r"\\?\C", r"\\?\C:evil"] {
+            assert!(!look(r"\\server\share\host.construct", s) && !look("", s), "{s}");
+        }
+        // this computer and mapped drives
+        for s in [r"C:\parts\a.construct", "Z:/a.construct", r"\\?\C:\parts\a.construct", "/home/me/a.construct", r"\parts\a.construct", "a.construct", ""] {
+            assert!(look("", s), "{s}");
+        }
+    }
+
+    #[test]
+    fn a_source_elsewhere_is_told_without_looking() {
+        let mut host = Document::new("t");
+        let kind = FeatureKind::Derive { attachment: "d.json".into(), bodies: vec![], source: r"\\server\share\a.construct".into(), place: None, params: vec![] };
+        host.attachments.insert("d.json".into(), derived_copy(&Document::new("a")).unwrap());
+        construct_model::command::History::new().apply(&mut host, &Command::AddFeature { name: None, kind, index: None }).unwrap();
+        // had it looked, this would be `Gone`
+        assert_eq!(sources(&host, Some(Path::new(r"C:\host.construct")))[0].1, Source::Unseen);
+    }
 }

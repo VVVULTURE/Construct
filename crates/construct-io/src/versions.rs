@@ -116,6 +116,10 @@ pub fn from_archive(bytes: &[u8]) -> Result<Vec<Version>, IoError> {
         if out.last().is_some_and(|l| l.id >= e.id) {
             return Err(fmt_err("history.json has its versions out of order"));
         }
+        // there must be a number left for the next one
+        if e.id == u32::MAX {
+            return Err(fmt_err("history.json has a version numbered too high"));
+        }
         if let Some(n) = e.files.keys().find(|n| !safe_attachment_name(n)) {
             return Err(fmt_err(format!("refusing attachment with unsafe name {n:?}")));
         }
@@ -133,9 +137,9 @@ pub fn list(path: &Path) -> Result<Vec<Version>, IoError> {
 /// The history a file gets when `doc` is saved over it.
 pub(crate) fn after_save(old: Option<&[u8]>, old_time: u64, doc: &Document, json: &str, now: u64) -> Result<Vec<Version>, IoError> {
     let mut v = vec![];
-    if let Some(bytes) = old
-        && let Ok(d) = from_bytes(bytes)
-    {
+    // one that cannot be read may still hold every version: refused here, it is kept whole
+    if let Some(bytes) = old.filter(|b| !b.is_empty()) {
+        let d = from_bytes(bytes)?;
         v = from_archive(bytes)?;
         // a file from before versions, or saved without them: what it holds is one too
         let mut z = zip::ZipArchive::new(std::io::Cursor::new(bytes))?;

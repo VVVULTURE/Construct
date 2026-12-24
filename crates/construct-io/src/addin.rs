@@ -90,28 +90,41 @@ impl AddIn {
 
     /// The commands with `values` (one per input, in order) substituted.
     pub fn commands(&self, values: &[String]) -> Result<Vec<Command>, String> {
-        fn subst(v: &mut Value, pairs: &[(String, &str)]) {
+        // each place once: what an input says is its text, not places for others to be put in,
+        // which could grow without end
+        fn fill(s: &str, pairs: &[(&str, &str)], left: &mut usize) -> Result<String, String> {
+            let mut out = String::new();
+            let mut rest = s;
+            while let Some(i) = rest.find("{{") {
+                let known = pairs.iter().find(|(k, _)| rest[i + 2..].strip_prefix(*k).is_some_and(|r| r.starts_with("}}")));
+                let (upto, val, skip) = match known {
+                    Some((k, v)) => (i, *v, i + k.len() + 4),
+                    None => (i + 1, "", i + 1),
+                };
+                out += &rest[..upto];
+                *left = left.checked_sub(val.len()).ok_or("the inputs make the commands too long")?;
+                out += val;
+                rest = &rest[skip..];
+            }
+            Ok(out + rest)
+        }
+        fn subst(v: &mut Value, pairs: &[(&str, &str)], left: &mut usize) -> Result<(), String> {
             match v {
-                Value::String(s) => {
-                    for (k, val) in pairs {
-                        if s.contains(k.as_str()) {
-                            *s = s.replace(k.as_str(), val);
-                        }
-                    }
-                }
-                Value::Array(a) => a.iter_mut().for_each(|x| subst(x, pairs)),
-                Value::Object(o) => o.values_mut().for_each(|x| subst(x, pairs)),
+                Value::String(s) if s.contains("{{") => *s = fill(s, pairs, left)?,
+                Value::Array(a) => a.iter_mut().try_for_each(|x| subst(x, pairs, left))?,
+                Value::Object(o) => o.values_mut().try_for_each(|x| subst(x, pairs, left))?,
                 _ => {}
             }
+            Ok(())
         }
-        let pairs: Vec<(String, &str)> = self
+        let pairs: Vec<(&str, &str)> = self
             .inputs
             .iter()
             .zip(values.iter().map(String::as_str).chain(std::iter::repeat("")))
-            .map(|(i, v)| (format!("{{{{{}}}}}", i.name), v))
+            .map(|(i, v)| (i.name.as_str(), v))
             .collect();
         let mut v = self.commands.clone();
-        subst(&mut v, &pairs);
+        subst(&mut v, &pairs, &mut (MAX_BYTES as usize * 4))?;
         serde_json::from_value(v).map_err(|e| e.to_string())
     }
 }

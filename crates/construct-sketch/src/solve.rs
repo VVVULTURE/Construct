@@ -135,6 +135,25 @@ fn line_pts(s: &Sketch2d, id: Id) -> Option<(Id, Id)> {
     }
 }
 
+macro_rules! row {
+    ($rows:expr, $cid:expr, |$lay:ident, $x:ident| $body:expr) => {
+        $rows.push((
+            $cid,
+            Row::Eq(Box::new(move |$lay: &Layout, $x: &[f64]| $body)),
+        ))
+    };
+}
+
+/// Two points this far apart; none at all is being in one place.
+fn span(rows: &mut Vec<(Id, Row)>, cid: Id, a: Id, b: Id, v: f64) {
+    if v == 0.0 {
+        row!(rows, cid, |l, x| l.p(x, a)[0] - l.p(x, b)[0]);
+        row!(rows, cid, |l, x| l.p(x, a)[1] - l.p(x, b)[1]);
+    } else {
+        row!(rows, cid, |l, x| dist(l.p(x, a), l.p(x, b)) - v);
+    }
+}
+
 /// Centre point id and a closure giving the radius for circles and arcs.
 fn round_of(s: &Sketch2d, id: Id) -> Option<(Id, Radius)> {
     match s.curve(id)?.geom {
@@ -170,15 +189,6 @@ fn dot(a: [f64; 2], b: [f64; 2]) -> f64 {
 }
 fn norm(a: [f64; 2]) -> f64 {
     dot(a, a).sqrt()
-}
-
-macro_rules! row {
-    ($rows:expr, $cid:expr, |$lay:ident, $x:ident| $body:expr) => {
-        $rows.push((
-            $cid,
-            Row::Eq(Box::new(move |$lay: &Layout, $x: &[f64]| $body)),
-        ))
-    };
 }
 
 fn build<'s>(s: &'s Sketch2d, dims: &BTreeMap<Id, f64>) -> Result<System<'s>, String> {
@@ -284,32 +294,27 @@ fn build<'s>(s: &'s Sketch2d, dims: &BTreeMap<Id, f64>) -> Result<System<'s>, St
                 });
             }
             Kind::Distance { a, b, .. } => {
-                let v = dims[&cid];
-                row!(rows, cid, |l, x| dist(l.p(x, a), l.p(x, b)) - v);
+                span(&mut rows, cid, a, b, dims[&cid]);
             }
             Kind::HorizontalDistance { a, b, .. } => {
                 let v = dims[&cid];
-                row!(rows, cid, |l, x| (l.p(x, b)[0] - l.p(x, a)[0]).abs() - v);
+                let now = s.pos(a).zip(s.pos(b)).map(|(a, b)| b[0] - a[0]);
+                rows.push((cid, Row::Eq(to_side(now, v, move |l, x| l.p(x, b)[0] - l.p(x, a)[0]))));
             }
             Kind::VerticalDistance { a, b, .. } => {
                 let v = dims[&cid];
-                row!(rows, cid, |l, x| (l.p(x, b)[1] - l.p(x, a)[1]).abs() - v);
+                let now = s.pos(a).zip(s.pos(b)).map(|(a, b)| b[1] - a[1]);
+                rows.push((cid, Row::Eq(to_side(now, v, move |l, x| l.p(x, b)[1] - l.p(x, a)[1]))));
             }
             Kind::PointLineDistance { p, l: ln, .. } => {
                 let (a, b) = line_pts(s, ln).ok_or_else(|| bad("distance to line needs a line"))?;
                 let v = dims[&cid];
-                row!(rows, cid, |l, x| point_line_signed(
-                    l.p(x, p),
-                    l.p(x, a),
-                    l.p(x, b)
-                )
-                .abs()
-                    - v);
+                let now = s.pos(p).zip(s.pos(a)).zip(s.pos(b)).map(|((p, a), b)| point_line_signed(p, a, b));
+                rows.push((cid, Row::Eq(to_side(now, v, move |l, x| point_line_signed(l.p(x, p), l.p(x, a), l.p(x, b))))));
             }
             Kind::Length { l: ln, .. } => {
                 let (a, b) = line_pts(s, ln).ok_or_else(|| bad("length needs a line"))?;
-                let v = dims[&cid];
-                row!(rows, cid, |l, x| dist(l.p(x, a), l.p(x, b)) - v);
+                span(&mut rows, cid, a, b, dims[&cid]);
             }
             Kind::Radius { c, .. } | Kind::Diameter { c, .. } => {
                 let k = if matches!(con.kind, Kind::Diameter { .. }) {
@@ -325,18 +330,55 @@ fn build<'s>(s: &'s Sketch2d, dims: &BTreeMap<Id, f64>) -> Result<System<'s>, St
                 let (a1, b1) = line_pts(s, l1).ok_or_else(|| bad("angle needs lines"))?;
                 let (a2, b2) = line_pts(s, l2).ok_or_else(|| bad("angle needs lines"))?;
                 let v = dims[&cid];
+                // measured to the side the second line is on now, so that nothing breaks off
+                // where the lines are parallel
+                let whole = (0.0..=std::f64::consts::PI + 1e-12).contains(&v);
+                let turn = |a1: Option<[f64; 2]>, b1: Option<[f64; 2]>, a2: Option<[f64; 2]>, b2: Option<[f64; 2]>| Some(cross(sub(b1?, a1?), sub(b2?, a2?)));
+                let side = if turn(s.pos(a1), s.pos(b1), s.pos(a2), s.pos(b2)).is_some_and(|t| t < 0.0) { -1.0 } else { 1.0 };
                 row!(rows, cid, |l, x| {
                     let d1 = sub(l.p(x, b1), l.p(x, a1));
                     let d2 = sub(l.p(x, b2), l.p(x, a2));
                     let len = norm(d2);
                     // unsigned angle between the lines' directions, as a length at l2's scale
-                    let ang = cross(d1, d2).atan2(dot(d1, d2)).abs();
-                    (ang - v) * len.max(1.0)
+                    let ang = cross(d1, d2).atan2(dot(d1, d2));
+                    let off = if whole {
+                        let off = side * ang - v;
+                        off - std::f64::consts::TAU * (off / std::f64::consts::TAU).round()
+                    } else {
+                        ang.abs() - v
+                    };
+                    off * len.max(1.0)
                 });
             }
         }
     }
     Ok(System { s, lay, rows })
+}
+
+/// Whether a relation (not a dimension) holds as the sketch is now. One that cannot even be
+/// asked, such as curvature between curves that are not joined, does not.
+pub(crate) fn holds(s: &Sketch2d, kind: &Kind) -> bool {
+    if kind.is_dimension() {
+        return true;
+    }
+    let id = Id::MAX;
+    let mut one = s.clone();
+    // joints may be coincidences
+    one.constraints.retain(|c| matches!(c.kind, Kind::Coincident(..)));
+    one.constraints.push(crate::Constraint { id, kind: kind.clone(), driving: true });
+    let (_, x) = Layout::new(&one);
+    build(&one, &BTreeMap::new()).is_ok_and(|sys| sys.rows.iter().filter(|r| r.0 == id).all(|(_, Row::Eq(f))| f(&sys.lay, &x).abs() < 1e-6))
+}
+
+/// How far a distance to one side is from the value wanted, to whichever side it is now. At
+/// nought, and for a value of nought, that has a corner in it, where no step looks better than
+/// another and the freedom left is counted wrong; there one side is taken.
+fn to_side(now: Option<f64>, value: f64, d: impl Fn(&Layout, &[f64]) -> f64 + 'static) -> Box<dyn Fn(&Layout, &[f64]) -> f64> {
+    if value == 0.0 || now.is_some_and(|n| n.abs() < 1e-9) {
+        Box::new(move |l, x| d(l, x) - value)
+    } else {
+        Box::new(move |l, x| d(l, x).abs() - value)
+    }
 }
 
 fn on_curve(s: &Sketch2d, rows: &mut Vec<(Id, Row)>, cid: Id, p: Id, c: Id) -> Option<()> {
@@ -738,6 +780,24 @@ fn solve_inner(s: &mut Sketch2d, eval: DimEval, drag: Option<(Id, [f64; 2])>) ->
         }
     };
     let (_, mut x) = Layout::new(&work);
+    // two points in one place have no direction to part in: give them one
+    for c in work.constraints.iter().filter(|c| c.driving && dims.get(&c.id).is_some_and(|v| *v > 0.0)) {
+        let ends = match c.kind {
+            Kind::Distance { a, b, .. } => Some((a, b)),
+            Kind::Length { l, .. } => line_pts(&work, l),
+            _ => None,
+        };
+        if let Some((a, b)) = ends
+            && dist(sys.lay.p(&x, a), sys.lay.p(&x, b)) < 1e-9
+        {
+            for (p, by) in [(b, 1e-3), (a, -1e-3)] {
+                if let Some(Some((i, _))) = sys.lay.pt.get(&p) {
+                    x[*i] += by;
+                    break;
+                }
+            }
+        }
+    }
     let f = |x: &[f64]| sys.eval(x);
     let jac = |x: &[f64], r: &DVector<f64>| jacobian(&sys, x, r);
     let mut iterations = 0;
