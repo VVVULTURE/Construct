@@ -783,6 +783,7 @@ name = "construct-generative"
 version = "0.1.0"
 dependencies = [
  "construct-fea",
+ "construct-form",
  "construct-mesh",
  "glam 0.34.3",
  "nalgebra",
@@ -804,6 +805,7 @@ version = "0.1.0"
 dependencies = [
  "construct-drawing",
  "construct-fea",
+ "construct-form",
  "construct-generative",
  "construct-geom",
  "construct-kernel-ogeom",

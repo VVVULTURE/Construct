@@ -306,3 +306,149 @@ fn a_step_is_timed() {
     let t = construct_io::generative::time_a_step(&scene(&doc), &doc, &doc.joins[0], 0, &Default::default()).unwrap();
     assert!(t > 0.0 && t < 60.0, "{t}");
 }
+
+/// Works a study out as a form, adds its steps to the design and gives what comes of it.
+fn made_solid(doc: &mut Document, h: &mut History) -> (construct_io::generative::SolidPart, Scene) {
+    let study = doc.joins[0].clone();
+    let sc = scene(doc);
+    let (j, q, l) = construct_io::generative::join_study(&sc, doc, &study).unwrap();
+    let r = construct_generative::lightest(&q.problem, &l, &Default::default(), &mut |_| true).unwrap();
+    let t = std::time::Instant::now();
+    let looks = std::cell::Cell::new(0);
+    let p = construct_io::generative::into_solid(&sc, doc, (&study, &j, &q, &l), &r.outcome, &Default::default(), &|d| { looks.set(looks.get() + 1); scene(d) }).unwrap();
+    let f = &p.form;
+    println!("cells {:.2} g, form {:.2} g, {} faces, off {:.2}, {:.1?} with {} tries, apart {:?}", r.mass, f.mass, f.cage.faces.len(), f.off, t.elapsed(), looks.get(), p.apart);
+    h.apply_all(doc, "solid", &p.steps).unwrap();
+    let sc = scene(doc);
+    for (f, s) in &sc.status {
+        assert!(s.errors.is_empty(), "{f}: {:?}", s.errors);
+    }
+    (p, sc)
+}
+
+fn volume(b: &construct_model::engine::SceneBody) -> f64 {
+    assert!(b.problems.is_empty(), "{:?}", b.problems);
+    let construct_model::engine::SceneBodyKind::Solid { mass: Some(m), .. } = &b.kind else { panic!("no solid") };
+    m.volume
+}
+
+/// The new part as a form of the design, joined with the bodies it lies between: one solid.
+#[test]
+fn a_joining_part_becomes_one_solid_with_its_places() {
+    let (mut doc, mut h, a, _) = tie();
+    let (f, sc) = made_solid(&mut doc, &mut h);
+    assert!(f.form.holds && f.apart.is_none());
+    let f = f.form;
+    assert_eq!(sc.bodies.iter().map(|b| b.id).collect::<Vec<_>>(), [a]);
+    let v = volume(&sc.bodies[0]);
+    println!("{v} {}", f.volume);
+    assert!((v / f.volume - 1.0).abs() < 0.02, "{v} {}", f.volume);
+}
+
+/// Pads of points come out with their exact sides and holes, whichever way they look.
+fn pads_are_exact(axis: u8, steps: u32) {
+    let (mut doc, mut h) = (Document::new("pads"), History::new());
+    let disc = |name: &str, at: [&str; 3]| JoinPlace { name: name.into(), spot: JoinSpot::Point { at: JoinPoint::At(at.map(String::from)), pad: Pad::Disc { axis, radius: "8".into(), thickness: "6".into(), hole: "3.3".into() } } };
+    let study = JoinStudy {
+        name: "Pads".into(),
+        places: vec![disc("one", ["1", "2", "3"]), disc("two", ["41", "7", "5"])],
+        cases: vec![JoinLoads { name: "a".into(), acts: vec![JoinAct { place: 0, hold: [true; 3], ..Default::default() }, JoinAct { place: 1, force: Some(three("300", "0", "-300")), ..Default::default() }], gravity: None }],
+        room: JoinRoom::Round("5".into()),
+        cell: "3".into(),
+        wishes: Wishes { member: "6 mm".into(), steps, ..Default::default() },
+        ..Default::default()
+    };
+    h.apply(&mut doc, &Command::SetJoins { joins: vec![study] }).unwrap();
+    let (p, sc) = made_solid(&mut doc, &mut h);
+    let f = p.form;
+    assert_eq!((sc.bodies.len(), p.apart), (1, None));
+    let v = volume(&sc.bodies[0]);
+    println!("{axis}: {v} {}", f.volume);
+    assert!((v / f.volume - 1.0).abs() < 0.05, "{v} {}", f.volume);
+    // within its pad every corner of the mesh is outside the hole, and some lie on their walls
+    let up = [glam::DVec3::X, glam::DVec3::Y, glam::DVec3::Z][axis as usize];
+    for at in [glam::DVec3::new(1.0, 2.0, 3.0), glam::DVec3::new(41.0, 7.0, 5.0)] {
+        let r: Vec<f64> = sc.bodies[0].mesh.positions.iter().map(|p| glam::DVec3::from(p.map(f64::from)) - at).filter(|d| d.dot(up).abs() < 3.01).map(|d| (d - up * d.dot(up)).length()).collect();
+        println!("   nearest {:.4}, on the wall {}", r.iter().copied().fold(99.0, f64::min), r.iter().filter(|r| (**r - 3.3).abs() < 1e-3).count());
+        assert!(r.iter().all(|r| *r > 3.299) && r.iter().filter(|r| (**r - 3.3).abs() < 1e-3).count() > 8);
+    }
+}
+
+#[test]
+fn pads_of_a_solid_along_x() {
+    pads_are_exact(0, 24);
+}
+
+#[test]
+fn pads_of_a_solid_along_y() {
+    pads_are_exact(1, 20);
+}
+
+#[test]
+fn pads_of_a_solid_along_z() {
+    pads_are_exact(2, 30);
+}
+
+/// Where the kernel cannot join them the parts stay bodies of their own, and it is said why; a form it
+/// finds a fault with is not used.
+#[test]
+fn a_solid_is_tried_before_it_is_used() {
+    let (doc, _, _, _) = tie();
+    let (study, sc) = (doc.joins[0].clone(), scene(&doc));
+    let (j, q, l) = construct_io::generative::join_study(&sc, &doc, &study).unwrap();
+    let r = construct_generative::lightest(&q.problem, &l, &Default::default(), &mut |_| true).unwrap();
+    let make = |look: &dyn Fn(&Document) -> Scene| construct_io::generative::into_solid(&sc, &doc, (&study, &j, &q, &l), &r.outcome, &Default::default(), look);
+    let fault = |sc: &mut Scene, f: FeatureId| sc.status.entry(f).or_default().errors.push("cannot be done".into());
+    // the third new body is the one the others are joined to
+    let joined = |d: &Document| d.features.iter().find(|f| matches!(f.kind, FeatureKind::Combine { .. })).map(|f| f.id);
+    let form = |d: &Document| d.features.iter().find(|f| matches!(f.kind, FeatureKind::Form { .. })).map(|f| f.id).unwrap();
+    let p = make(&|d| { let mut s = Scene::default(); if let Some(f) = joined(d) { fault(&mut s, f) }; s }).unwrap();
+    assert_eq!(p.apart.as_deref(), Some("cannot be done"));
+    assert_eq!(p.steps.len(), 1);
+    // the first form is no good, the next is
+    let looks = std::cell::Cell::new(0);
+    let p = make(&|d| { looks.set(looks.get() + 1); let mut s = Scene::default(); if looks.get() < 3 { fault(&mut s, form(d)) }; s }).unwrap();
+    assert_eq!((p.apart, p.steps.len(), looks.get()), (None, 2, 3));
+    assert_eq!(make(&|d| { let mut s = Scene::default(); fault(&mut s, form(d)); s }).unwrap_err(), "cannot be done");
+}
+
+/// How many of different parts the kernel can make one solid of.
+#[test]
+#[ignore = "24 joins with the kernel, ten minutes optimised"]
+fn many_parts_become_solids() {
+    let (mut one, mut apart, mut none) = (0, vec![], vec![]);
+    for n in 0..24 {
+        let (mut doc, mut h) = (Document::new("many"), History::new());
+        let t = |v: f64| format!("{v:.2}");
+        let at = |i: usize| { let a = i as f64 * 2.1 + n as f64 * 0.37; [t(26.0 * a.cos()), t(26.0 * a.sin()), t((n * 7 + i * 5) as f64 % 17.0)] };
+        let places: Vec<JoinPlace> = (0..2 + n % 3)
+            .map(|i| {
+                let p = at(i);
+                let spot = match (n + i) % 3 {
+                    0 => JoinSpot::Point { at: JoinPoint::At(p), pad: Pad::Ball { radius: "5".into() } },
+                    1 => JoinSpot::Point { at: JoinPoint::At(p), pad: Pad::Disc { axis: (n % 3) as u8, radius: "8".into(), thickness: "6".into(), hole: "3.3".into() } },
+                    _ => JoinSpot::Body(add(&mut doc, &mut h, ["10", "9", "8"], [&p[0], &p[1], &p[2]])),
+                };
+                JoinPlace { name: format!("p{i}"), spot }
+            })
+            .collect();
+        let last = places.len() - 1;
+        let mut acts: Vec<JoinAct> = (0..last).map(|place| JoinAct { place, hold: [true; 3], ..Default::default() }).collect();
+        acts.push(JoinAct { place: last, force: Some(three("150", "0", "-300")), ..Default::default() });
+        let study = JoinStudy { name: "Many".into(), places, cases: vec![JoinLoads { name: "a".into(), acts, gravity: None }], room: JoinRoom::Round("4".into()), cell: "2.5".into(), wishes: Wishes { member: "5 mm".into(), steps: 40, ..Default::default() }, ..Default::default() };
+        h.apply(&mut doc, &Command::SetJoins { joins: vec![study.clone()] }).unwrap();
+        let sc = scene(&doc);
+        let (j, q, l) = construct_io::generative::join_study(&sc, &doc, &study).unwrap();
+        let Ok(r) = construct_generative::lightest(&q.problem, &l, &Default::default(), &mut |_| true).inspect_err(|e| println!("{n}: {e}")) else { continue };
+        let from = std::time::Instant::now();
+        match construct_io::generative::into_solid(&sc, &doc, (&study, &j, &q, &l), &r.outcome, &Default::default(), &scene) {
+            Ok(p) => {
+                println!("{n}: {:.1} g, {} faces, off {:.2}, holds {} {}, {:.0?}: {}", p.form.mass, p.form.cage.faces.len(), p.form.off, r.holds, p.form.holds, from.elapsed(), p.apart.as_deref().unwrap_or("one solid"));
+                match p.apart { None => one += 1, Some(w) => apart.push(format!("{n}: {w}")) }
+            }
+            Err(e) => none.push(format!("{n}: {e}")),
+        }
+    }
+    println!("{one} one solid, {} apart, none {none:?}", apart.len());
+    assert!(one >= 16, "{apart:?} {none:?}");
+}

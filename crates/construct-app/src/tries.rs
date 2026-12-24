@@ -4,7 +4,7 @@ use super::light::{Num, wishes_missing};
 use super::sim::{BAD, DONE, NEED, Step, amount_field, mark, step};
 use super::*;
 use construct_generative::Progress;
-use construct_io::generative::{made_words, outcome_mesh, outcomes_csv, stamp_now, time_a_step, work_out};
+use construct_io::generative::{made_words, SolidPart, outcome_mesh, outcome_solid, outcomes_csv, stamp_now, time_a_step, work_out};
 use construct_model::generative::{JoinOutcome, JoinStudy, Made, Verdict, Way};
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::mpsc::{Receiver, channel};
@@ -29,14 +29,31 @@ pub(super) struct TriesUi {
     /// Seconds a step took, timed for a study, or why that could not be.
     timed: Option<(JoinStudy, Result<f64, String>)>,
     timing: Option<(JoinStudy, Receiver<Result<f64, String>>, Arc<AtomicBool>)>,
-    /// The outcome whose shape is being made to be added.
-    adding: Option<(usize, Receiver<Result<construct_mesh::TriMesh, String>>)>,
+    adding: Option<Adding>,
     /// Which kept outcomes are up to date, at a state of the design.
     fresh: Option<((u64, String), Vec<bool>)>,
 }
 
+/// The outcome whose shape is being made to be added.
+struct Adding {
+    outcome: usize,
+    solid: bool,
+    /// The design it is made for: the numbers of its steps count on that one.
+    design: u64,
+    stop: Arc<AtomicBool>,
+    rx: Receiver<Result<Part, String>>,
+}
+
+enum Part {
+    Mesh(construct_mesh::TriMesh),
+    Solid(Box<SolidPart>),
+}
+
 impl Drop for TriesUi {
     fn drop(&mut self) {
+        if let Some(a) = &self.adding {
+            a.stop.store(true, Relaxed);
+        }
         self.queue.iter().for_each(|i| i.stop.store(true, Relaxed));
         if let Some(t) = &self.timing {
             t.2.store(true, Relaxed);
@@ -140,14 +157,22 @@ impl App {
             t.timed = Some((of.clone(), r));
             t.timing = None;
         }
-        let made = t.adding.as_ref().and_then(|a| match a.1.try_recv() {
+        let made = t.adding.as_ref().and_then(|a| match a.rx.try_recv() {
             Err(std::sync::mpsc::TryRecvError::Empty) => None,
             r => Some(r.unwrap_or_else(|_| Err("making it failed".into()))),
         });
         if let Some(r) = made {
-            t.adding = None;
+            let design = t.adding.take().map(|a| a.design);
             match r {
-                Ok(m) => drop(self.add_shape(&m, "Joining part", vec![], "The new part is in the design as a mesh body. The places it joins stay bodies of their own.")),
+                Ok(Part::Solid(..)) if design != Some(self.design_hash()) => self.error("The design changed while the solid was made: add it again."),
+                Ok(Part::Solid(f)) => match self.hist.apply_all(&mut self.doc, "Joining part as a solid", &f.steps) {
+                    Ok(_) => {
+                        self.want += 1;
+                        self.info(solid_words(&f));
+                    }
+                    Err(e) => self.error(e.to_string()),
+                },
+                Ok(Part::Mesh(m)) => drop(self.add_shape(&m, "Joining part", vec![], "The new part is in the design as a mesh body. The places it joins stay bodies of their own.")),
                 Err(e) => self.error(format!("This shape cannot be added: {e}.")),
             }
         }
@@ -336,12 +361,21 @@ impl App {
                 } else {
                     ui.label(RichText::new("with the steps of its cells").weak().small());
                 }
-                let making = t.adding.as_ref().map(|a| a.0);
-                let r = ui.add_enabled(making.is_none(), egui::Button::new(if making == Some(i) { "Making the shape…" } else { "Add the shape to the design" }).small());
-                mark(ui, &format!("try-add-{i}"), &r);
-                if r.clicked() {
-                    add = Some(i);
-                }
+                let making = t.adding.as_ref().map(|a| (a.outcome, a.solid));
+                ui.horizontal_wrapped(|ui| {
+                    let r = ui.add_enabled(making.is_none(), egui::Button::new(if making == Some((i, false)) { "Making the shape…" } else { "Add the shape to the design" }).small());
+                    mark(ui, &format!("try-add-{i}"), &r);
+                    if r.clicked() {
+                        add = Some((i, false));
+                    }
+                    if o.smooth.is_some() && !matches!(o.wishes.made, Made::Plate { .. }) {
+                        let r = ui.add_enabled(making.is_none(), egui::Button::new(if making == Some((i, true)) { "Making the solid…" } else { "Add as a solid" }).small()).on_hover_text("as a form whose cage can be worked on, joined with the places it lies between into one solid; takes some seconds");
+                        mark(ui, &format!("try-solid-{i}"), &r);
+                        if r.clicked() {
+                            add = Some((i, true));
+                        }
+                    }
+                });
             });
         }
         let r = ui.button("Save the figures as CSV…");
@@ -361,16 +395,21 @@ impl App {
             let mut all = all.clone();
             all.remove(i);
             self.apply(Command::SetOutcomes { outcomes: all });
-        } else if let Some(i) = add {
+        } else if let Some((i, solid)) = add {
             // a quarter of a second for a bracket of 40,000 cells, seconds for a large part
             let (tx, rx) = channel();
             let (doc, o, ctx) = (self.doc.clone(), all[i].clone(), ui.ctx().clone());
+            let stop = Arc::new(AtomicBool::new(false));
+            let halt = stop.clone();
             std::thread::spawn(move || {
-                let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| outcome_mesh(&super::sim::fresh_scene(&doc), &doc, &o)));
+                let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    let sc = super::sim::fresh_scene(&doc);
+                    if solid { outcome_solid(&sc, &doc, &o, &halt, &super::sim::fresh_scene).map(|f| Part::Solid(Box::new(f))) } else { outcome_mesh(&sc, &doc, &o).map(Part::Mesh) }
+                }));
                 let _ = tx.send(r.unwrap_or_else(|_| Err("making it failed".into())));
                 ctx.request_repaint();
             });
-            t.adding = Some((i, rx));
+            t.adding = Some(Adding { outcome: i, solid, design: self.design_hash(), stop, rx });
         }
     }
 
@@ -381,6 +420,16 @@ impl App {
             println!("sim outcome: {} {} {:.2} g holds {} {:?} failed {:?} fresh {:?}", o.study, short(&o.material, &o.wishes.made, &o.wishes.member), o.mass, o.verdict().words(), o.worst(), o.failed, t.fresh.as_ref().and_then(|f| f.1.get(i)));
         }
     }
+}
+
+/// What is to be said of a part that was added as a solid: its figures are its own.
+fn solid_words(p: &SolidPart) -> String {
+    let f = &p.form;
+    let safety = |c: &[construct_generative::Checked]| c.iter().map(|c| c.safety).fold(f64::INFINITY, f64::min);
+    let finer = f.finer.as_ref().map_or(String::new(), |c| format!(", {:.2} with cells half as large", safety(c)));
+    let sure = Verdict::new(f.holds, f.finer_holds).words();
+    let how = if let Some(why) = &p.apart { format!("Added as a form beside its places, not joined ({why})") } else { "Added as a form joined with its places".into() };
+    format!("{how}: {:.2} g, safety {:.2}{finer}: {sure}. Up to {:.2} mm from the smooth part. Edit the step \"Joining part\" to work on it.", f.mass, safety(&f.checked), f.off)
 }
 
 fn short(material: &str, made: &Made, member: &str) -> String {

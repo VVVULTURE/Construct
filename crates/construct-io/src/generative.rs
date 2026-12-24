@@ -1,11 +1,12 @@
 //! From the studies in a design that make a shape to what construct-generative works out.
 
 use construct_fea::Patch;
-use construct_generative::{Progress, Why, Build, Clear, Join, JoinCase, Joined, Light, Lightest, Smooth, Making, Milling, Place, Push, Room, Spot};
+use construct_generative::{Progress, Why, Build, Clear, Join, JoinCase, Joined, Light, Lightest, Smooth, Solid, Making, Milling, Place, Push, Room, Spot};
 use construct_mesh::TriMesh;
-use construct_model::engine::{Scene, SceneBody};
+use construct_model::command::Command;
+use construct_model::engine::{Scene, SceneBody, SceneBodyKind};
 use construct_model::generative::{CaseFigures, CellShape, JoinOutcome, JoinPoint, JoinRoom, JoinSpot, JoinStudy, Made, Pad, Smoothed, Way, Wishes};
-use construct_model::{BodyId, Document, FaceRef};
+use construct_model::{BodyId, BodyOp, Document, FaceRef, FeatureId, FeatureKind, OriginPlane, PlaneRef, PrimitiveKind};
 use construct_params::Dim;
 use glam::DVec3;
 use std::sync::atomic::AtomicBool;
@@ -288,18 +289,162 @@ pub fn time_a_step(scene: &Scene, doc: &Document, s: &JoinStudy, threads: usize,
 /// it was made for as it was then.
 pub fn outcome_mesh(scene: &Scene, doc: &Document, o: &JoinOutcome) -> Result<TriMesh, String> {
     let Some(how) = &o.smooth else { return outcome_cells(o).ok_or_else(|| "its shape cannot be read".into()) };
+    let (_, j, q, light, found) = again(scene, doc, o)?;
+    construct_generative::smooth_mesh(&j, &q, &light, &found, how.fuller)
+}
+
+/// The new part of an outcome as a solid, see [`into_solid`]. Takes seconds.
+pub fn outcome_solid(scene: &Scene, doc: &Document, o: &JoinOutcome, stop: &AtomicBool, look: &dyn Fn(&Document) -> Scene) -> Result<SolidPart, String> {
+    let (s, j, q, light, found) = again(scene, doc, o)?;
+    into_solid(scene, doc, (&s, &j, &q, &light), &found, stop, look)
+}
+
+/// A new part as steps of a design, which were tried on it.
+#[derive(Debug, Clone)]
+pub struct SolidPart {
+    pub steps: Vec<Command>,
+    pub form: Solid,
+    /// Why it is not joined with its places: the new part, the pads and the places are bodies of their own then.
+    pub apart: Option<String>,
+}
+
+/// Makes a form of what was found, tries its steps on the design, and takes another form if the kernel
+/// cannot make one sound solid of it and its places. `look` works a design out.
+pub fn into_solid(scene: &Scene, doc: &Document, (s, j, q, l): (&JoinStudy, &Join, &Joined, &Light), found: &construct_generative::Outcome, stop: &AtomicBool, look: &dyn Fn(&Document) -> Scene) -> Result<SolidPart, String> {
+    let faults = |steps: &[Command]| -> Result<(), String> {
+        let mut d = doc.clone();
+        construct_model::command::History::new().apply_all(&mut d, "solid", steps).map_err(|e| e.to_string())?;
+        let sc = look(&d);
+        let new = |f: &FeatureId| f.0 >= doc.next_feature;
+        if let Some(e) = sc.status.iter().filter(|(f, _)| new(f)).find_map(|(_, s)| s.errors.first()) {
+            return Err(e.clone());
+        }
+        // the place that keeps its number holds the result
+        let old = |b: &SceneBody| scene.body(b.id).is_some_and(|a| !a.problems.is_empty());
+        sc.bodies.iter().filter(|b| !old(b)).find_map(|b| b.problems.first()).map_or(Ok(()), |p| Err(p.clone()))
+    };
+    let (mut why, mut apart) = (String::new(), None);
+    for not in 0..=construct_generative::OTHERS {
+        if stop.load(std::sync::atomic::Ordering::Relaxed) {
+            return Err(construct_fea::STOPPED.into());
+        }
+        let form = match construct_generative::solid(j, q, l, found, not, stop) {
+            Ok(f) => f,
+            Err(e) if e == construct_fea::STOPPED => return Err(e),
+            Err(e) => {
+                why = e;
+                continue;
+            }
+        };
+        let steps = solid_steps(scene, doc, s, j, form.cage.clone(), true);
+        match faults(&steps) {
+            Ok(()) => return Ok(SolidPart { steps, form, apart: None }),
+            Err(e) => why = e,
+        }
+        if apart.is_none() {
+            let steps = solid_steps(scene, doc, s, j, form.cage.clone(), false);
+            if faults(&steps).is_ok() {
+                apart = Some((steps, form));
+            }
+        }
+    }
+    match apart {
+        Some((steps, form)) => Ok(SolidPart { steps, form, apart: Some(why) }),
+        None => Err(why),
+    }
+}
+
+type Again = (JoinStudy, Join, Joined, Light, construct_generative::Outcome);
+
+/// What an outcome was made from, and it as it was found.
+fn again(scene: &Scene, doc: &Document, o: &JoinOutcome) -> Result<Again, String> {
     if stamp_now(scene, doc, o).as_ref() != Some(&o.stamp) {
         return Err("the study or the design changed since, and the smooth shape is made from both: undo that, or work it out again".into());
     }
     let s = doc.joins.iter().find(|j| j.name == o.study).ok_or("its study is gone")?;
-    let (j, q, light) = join_study(scene, doc, &JoinStudy { material: o.material.clone(), wishes: o.wishes.clone(), tries: Default::default(), ..s.clone() })?;
+    let s = JoinStudy { material: o.material.clone(), wishes: o.wishes.clone(), tries: Default::default(), ..s.clone() };
+    let (j, q, light) = join_study(scene, doc, &s)?;
     let shape = o.shape.as_ref().ok_or("it has no shape")?;
     let (Some(new), Some(field)) = (shape.cells(), shape.field()) else { return Err("its shape cannot be read".into()) };
     if new.len() != q.clear.len() || shape.dims != q.dims {
         return Err("its shape does not fit the study".into());
     }
     let solid = (0..new.len()).map(|e| new[e] || q.places.iter().zip(&q.bodies).any(|(p, b)| *b && p[e])).collect();
-    construct_generative::smooth_mesh(&j, &q, &light, &construct_generative::Outcome::of_cells(q.origin, j.cell, q.dims, solid, field), how.fuller)
+    let found = construct_generative::Outcome::of_cells(q.origin, j.cell, q.dims, solid, field);
+    Ok((s, j, q, light, found))
+}
+
+/// The steps of a design that make a form found for a study into a solid: the form, the pads of points
+/// with their exact sides and holes, and, if `together`, all of it joined with the places that are solids
+/// into one body.
+fn solid_steps(scene: &Scene, doc: &Document, s: &JoinStudy, j: &Join, cage: construct_form::Cage, together: bool) -> Vec<Command> {
+    let mm = |v: f64| format!("{v} mm");
+    let world = PlaneRef::Origin(OriginPlane::XY);
+    let mut next = doc.next_feature;
+    let mut out = Vec::new();
+    let mut add = |name: &str, kind: FeatureKind| {
+        out.push(Command::AddFeature { name: Some(name.into()), kind, index: None });
+        next += 1;
+        FeatureId(next - 1)
+    };
+    // each part of a form that hangs together is a body
+    let parts = cage.pieces().len() as u32;
+    let form = add("Joining part", FeatureKind::Form { cage, plane: world.clone(), op: BodyOp::NewBody, targets: vec![] });
+    let mut bodies: Vec<BodyId> = (0..parts).map(|i| BodyId(form, i)).collect();
+    // by place, the body its hole goes through
+    let mut pads = std::collections::BTreeMap::new();
+    for (n, p) in j.places.iter().enumerate() {
+        match &p.spot {
+            Spot::Ball { at, radius } => {
+                let f = add(&format!("Pad: {}", p.name), FeatureKind::Primitive { kind: PrimitiveKind::Sphere { radius: mm(*radius) }, plane: world.clone(), origin: at.to_array().map(mm), op: BodyOp::NewBody, targets: vec![] });
+                bodies.push(BodyId(f, 0));
+            }
+            Spot::Disc { at, axis, radius, thick, .. } => {
+                let (plane, frame) = upright(*axis);
+                let foot = *at - frame[2] * (thick / 2.0);
+                let kind = PrimitiveKind::Cylinder { radius: mm(*radius), height: mm(*thick) };
+                let f = add(&format!("Pad: {}", p.name), FeatureKind::Primitive { kind, plane: PlaneRef::Origin(plane), origin: frame.map(|a| mm(foot.dot(a))), op: BodyOp::NewBody, targets: vec![] });
+                bodies.push(BodyId(f, 0));
+                pads.insert(n, BodyId(f, 0));
+            }
+            Spot::Body(_) | Spot::Faces(_) => {}
+        }
+    }
+    let solids = s.places.iter().filter_map(|p| if let JoinSpot::Body(id) = &p.spot { Some(*id) } else { None }).filter(|id| scene.body(*id).is_some_and(|b| matches!(b.kind, SceneBodyKind::Solid { .. })));
+    let mut all: Vec<BodyId> = Vec::new();
+    // a place keeps its number
+    for b in solids.chain(bodies) {
+        if !all.contains(&b) {
+            all.push(b);
+        }
+    }
+    let one = all.remove(0);
+    if together && !all.is_empty() {
+        add("Joined", FeatureKind::Combine { target: one, tools: all, op: BodyOp::Join, keep_tools: false });
+    }
+    // last, through what reached into the pads as well
+    for (n, p) in j.places.iter().enumerate() {
+        if let Spot::Disc { at, axis, hole, thick, .. } = &p.spot
+            && *hole > 0.0
+            && let Some(pad) = pads.get(&n)
+        {
+            let (plane, frame) = upright(*axis);
+            let high = thick + 2.0;
+            let foot = *at - frame[2] * (high / 2.0);
+            let kind = PrimitiveKind::Cylinder { radius: mm(*hole), height: mm(high) };
+            add(&format!("Hole: {}", p.name), FeatureKind::Primitive { kind, plane: PlaneRef::Origin(plane), origin: frame.map(|a| mm(foot.dot(a))), op: BodyOp::Cut, targets: vec![if together { one } else { *pad }] });
+        }
+    }
+    out
+}
+
+/// The plane an axis stands on, with that plane's x, y and upright.
+fn upright(axis: DVec3) -> (OriginPlane, [DVec3; 3]) {
+    match axis.abs().to_array() {
+        [x, y, z] if x > y && x > z => (OriginPlane::YZ, [DVec3::Y, DVec3::Z, DVec3::X]),
+        [_, y, z] if y > z => (OriginPlane::XZ, [DVec3::X, DVec3::Z, DVec3::NEG_Y]),
+        _ => (OriginPlane::XY, [DVec3::X, DVec3::Y, DVec3::Z]),
+    }
 }
 
 /// The same with the steps of its cells.

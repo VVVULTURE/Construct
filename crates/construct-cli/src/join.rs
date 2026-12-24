@@ -20,12 +20,11 @@ pub fn run(args: &[String], scene: &Scene, doc: &Document) -> Result<(), String>
     if studies.is_empty() {
         return Err(format!("there is no study called {}; the design has {}", one.unwrap_or_default(), doc.joins.iter().map(|j| j.name.as_str()).collect::<Vec<_>>().join(", ")));
     }
-    let out = opt(args, "--shape");
-    if out.is_some() && studies.len() > 1 {
-        return Err("the design has several studies: name the one for --shape with --study".into());
+    let (out, solid) = (opt(args, "--shape"), opt(args, "--solid"));
+    if (out.is_some() || solid.is_some()) && studies.len() > 1 {
+        return Err("the design has several studies: name the one for --shape or --solid with --study".into());
     }
-    if let Some(o) = &out
-        && std::path::Path::new(o).exists()
+    if let Some(o) = [&out, &solid].into_iter().flatten().find(|o| std::path::Path::new(o).exists())
         && !args.iter().any(|a| a == "--overwrite")
     {
         return Err(format!("{o} exists; pass --overwrite to replace it"));
@@ -78,6 +77,20 @@ pub fn run(args: &[String], scene: &Scene, doc: &Document) -> Result<(), String>
             }
             if s.mesh.triangle_count() > 500_000 {
                 println!("  note: {} triangles; a coarser detail gives fewer", s.mesh.triangle_count());
+            }
+        }
+        if let Some(o) = &solid {
+            let p = construct_io::generative::into_solid(scene, doc, (s, &j, &q, &l), &r.outcome, &Default::default(), &|d| crate::engine().recompute(d))?;
+            let f = &p.form;
+            let mut doc = doc.clone();
+            construct_model::command::History::new().apply_all(&mut doc, "solid", &p.steps).map_err(|e| e.to_string())?;
+            construct_io::save(&doc, std::path::Path::new(o)).map_err(|e| format!("{o}: {e}"))?;
+            let safety = |c: &[construct_generative::Checked]| c.iter().map(|c| c.safety).fold(f64::INFINITY, f64::min);
+            println!("as a form of {} faces: {:.2} g, safety {:.2}{}, {}", f.cage.faces.len(), f.mass, safety(&f.checked), f.finer.as_ref().map_or(String::new(), |c| format!(", {:.2} with cells half as large", safety(c))), Verdict::new(f.holds, f.finer_holds).words());
+            println!("  up to {:.2} mm from the smooth part", f.off);
+            match &p.apart {
+                None => println!("the design with the part and its places as one solid -> {o}"),
+                Some(why) => println!("the design with the part as a solid beside its places -> {o}; they could not be joined: {why}"),
             }
         }
         if let Some(o) = &out {
