@@ -668,11 +668,11 @@ mod tests {
     #[test]
     fn it_goes_round_what_is_in_the_way_and_keeps_its_distance() {
         let mut j = tie(2.5);
-        j.room = Room::Round(15.0);
+        j.room = Room::Round(12.0);
         let wall = block(v(20.0, -20.0, -20.0), v(30.0, 40.0, 20.0));
         j.clear = vec![Clear { name: "wall".into(), body: wall.clone(), distance: 3.0 }];
         j.cases[0].pushes = vec![(1, force(1000.0, 0.0, 0.0))];
-        let (q, r) = run(&j, 60);
+        let (q, r) = run(&j, 35);
         // by the corners of every cell, against the box itself
         let o = &r.outcome;
         for e in (0..o.solid.len()).filter(|e| o.solid[*e]) {
@@ -689,10 +689,10 @@ mod tests {
     fn points_are_joined_with_and_without_a_load() {
         let ball = |name: &str, at: DVec3| Place { name: name.into(), spot: Spot::Ball { at, radius: 5.0 } };
         let j = Join { places: vec![ball("a", DVec3::ZERO), ball("b", v(30.0, 0.0, 0.0)), ball("c", v(15.0, 0.0, 25.0))], cases: vec![pull(&[0], vec![(1, force(0.0, 0.0, -200.0))])], room: Room::Round(2.0), ..tie(2.0) };
-        let (_, r) = run(&j, 60);
+        let (_, r) = run(&j, 35);
         assert!(r.holds, "{:?}", r.checked);
         let two = Join { places: j.places[..2].to_vec(), ..j };
-        assert!(run(&two, 40).1.holds);
+        assert!(run(&two, 25).1.holds);
     }
 
     /// Places that touch are one already: nothing has to be added for the way between them.

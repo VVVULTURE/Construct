@@ -73,6 +73,8 @@ const CRAMPED: f64 = 4.0;
 const TOGETHER: f64 = 1000.0;
 /// The same for a printed design as it comes out.
 const PRINTED: f64 = 30.0;
+/// Where the step of a design is put that is made thicker, lower and lower in the filtered field.
+const THICKER: [f64; 7] = [0.46, 0.42, 0.38, 0.34, 0.3, 0.25, 0.2];
 /// How exactly the loads and the pulls of the limits are solved on the way. The finished shape's
 /// study is as exact as any.
 const CARRY: f64 = 1e-4;
@@ -364,7 +366,7 @@ fn run(p: &Problem, l: &Light, stop: &AtomicBool, on: &mut (dyn FnMut(&Progress)
             }
         } else if steady || since >= wait || steps == l.steps {
             // the finished shape as it is now, in an ordinary study
-            let found = check(p, l, &m, &x, sharp, 0.5, origin, &whole, &still, steps)?;
+            let found = check(p, l, &m, &x, sharp, (EVEN, 0.5), origin, &whole, &still, steps)?;
             // in the order of `fresh`: the stresses, each case's movements, the frequencies, the thickness
             let mut stress = vec![0.0; count];
             for (n, c) in found.checked.iter().enumerate() {
@@ -406,14 +408,16 @@ fn run(p: &Problem, l: &Light, stop: &AtomicBool, on: &mut (dyn FnMut(&Progress)
     let mut out = match best {
         Some(b) => b,
         None if why == Why::Stopped => return Err(construct_fea::STOPPED.into()),
-        None => check(p, l, &m, &x, sharp, 0.5, origin, &whole, &still, steps)?,
+        None => check(p, l, &m, &x, sharp, (EVEN, 0.5), origin, &whole, &still, steps)?,
     };
     if !out.holds && why == Why::StepLimit {
-        // out of steps with cells still half full: counting more of them as full may do
-        for full in [0.4, 0.3, 0.2, 0.1] {
-            let fuller = check(p, l, &m, &x, sharp, full, origin, &whole, &still, steps)?;
-            if fuller.holds {
-                out = fuller;
+        // out of steps with cells still half full: counting more of them as full may do, and if
+        // not, all of it a little thicker
+        let fuller = [0.4, 0.3, 0.2, 0.1].map(|full| (EVEN, full)).into_iter().chain(THICKER.map(|at| (at, 0.5)));
+        for (at, full) in fuller {
+            let more = check(p, l, &m, &x, sharp, (at, full), origin, &whole, &still, steps)?;
+            if more.holds {
+                out = more;
                 break;
             }
         }
@@ -450,9 +454,9 @@ fn fill_edges(solid: &mut [bool], m: &Model) {
     }
 }
 
-fn check(p: &Problem, l: &Light, m: &Model, x: &[f64], sharp: f64, full: f64, origin: DVec3, whole: &[f64], still: &[Still], steps: usize) -> Result<Lightest, String> {
+fn check(p: &Problem, l: &Light, m: &Model, x: &[f64], sharp: f64, (at, full): (f64, f64), origin: DVec3, whole: &[f64], still: &[Still], steps: usize) -> Result<Lightest, String> {
     let soft = m.soft(x);
-    let density = m.shaped(&soft, sharp, false).density;
+    let density = m.shaped_at(&soft, sharp, at, false).density;
     let mut solid: Vec<bool> = density.iter().map(|d| *d >= full).collect();
     fill_edges(&mut solid, m);
     if let Some(making::Maker::Mill(mill)) = &m.maker {
