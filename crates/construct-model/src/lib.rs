@@ -745,6 +745,15 @@ pub enum JointOrigin {
 }
 
 impl JointOrigin {
+    /// The body it is on, if it is on one.
+    pub fn body(&self) -> Option<BodyId> {
+        match self {
+            JointOrigin::Face(f) => Some(f.body),
+            JointOrigin::Circle(e) => Some(e.body),
+            JointOrigin::On(on) => on.body(),
+            JointOrigin::Point(_) | JointOrigin::Origin(_) => None,
+        }
+    }
     pub fn texts(&self) -> &[String] {
         match self {
             JointOrigin::Point(p) => p,

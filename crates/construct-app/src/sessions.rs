@@ -1023,6 +1023,19 @@ impl Run {
     }
 
     /// Leaves whatever is open, as a person who wants out.
+    /// Waits until all is worked out. Without history the last step then goes into the base feature,
+    /// and that is worked out again.
+    fn put_away(&mut self) {
+        for _ in 0..3 {
+            self.shown();
+            let since = Instant::now();
+            while self.a.settling == Some(self.a.want) && construct_io::settles(&self.a.doc) && since.elapsed().as_secs() < 20 {
+                std::thread::sleep(std::time::Duration::from_millis(2));
+                self.a.pump();
+            }
+        }
+    }
+
     fn leave(&mut self) -> Result<(), String> {
         // what is hidden only in the view is shown again
         if self.a.isolated.take().is_some() {
@@ -1236,7 +1249,7 @@ fn session(seed: u64, steps: &[Step], seen: &mut Seen) -> Result<(), String> {
                 return Ok(());
             }
         }
-        r.shown();
+        r.put_away();
         seen.time[2] += kernel.elapsed().as_secs_f64();
         let took = began.elapsed().as_millis();
         if took > 1500 {
@@ -1282,15 +1295,7 @@ fn session(seed: u64, steps: &[Step], seen: &mut Seen) -> Result<(), String> {
     }
     let clock = Instant::now();
     r.leave()?;
-    // without history the last step goes into the base feature once it is worked out
-    for _ in 0..3 {
-        r.shown();
-        let since = Instant::now();
-        while r.a.settling == Some(r.a.want) && construct_io::settles(&r.a.doc) && since.elapsed().as_secs() < 20 {
-            std::thread::sleep(std::time::Duration::from_millis(5));
-            r.frame(vec![]);
-        }
-    }
+    r.put_away();
     let last = r.a.doc.clone();
     let file = folder("session").join("a.construct");
     construct_io::save_fresh(&last, &file).map_err(|e| format!("cannot be saved: {e}"))?;

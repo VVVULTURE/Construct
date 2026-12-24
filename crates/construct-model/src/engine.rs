@@ -5343,6 +5343,10 @@ impl Engine {
                 if !*as_built && own(target) == Some(true) {
                     return Err("a component cannot be joined to its own origin".into());
                 }
+                // it would go on from wherever it stands, each time it is worked out
+                if !*as_built && target.body() == Some(*moving) {
+                    return Err("a body cannot be joined to itself: pick a place on another body, or a point".into());
+                }
                 let ft = self.joint_frame(target, false, st, ev, status)?;
                 let fm = if *as_built { ft } else { self.joint_frame(on_moving, true, st, ev, status)? };
                 let bound = |pair: &[String; 2], ang: bool| -> FResult<(f64, f64)> {

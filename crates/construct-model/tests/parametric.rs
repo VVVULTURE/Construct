@@ -1505,6 +1505,16 @@ fn joints_place_and_move_bodies() {
         },
     );
     let mut eng = engine();
+    // to a face, an edge or a corner of its own it is refused, and only that step fails
+    let mut own = doc.clone();
+    let edge = construct_model::EdgeRef { body: BodyId(cube, 0), name: format!("{cube}:+x&{cube}:+z"), hint: None };
+    for on in [face(cube, "+z"), JointOrigin::On(AlignOn::Edge { edge: edge.clone(), at: Default::default() }), JointOrigin::On(AlignOn::Corner { corner: edge.clone(), end: false })] {
+        let FeatureKind::Joint { target, .. } = &mut own.features.iter_mut().find(|f| f.id == j).unwrap().kind else { panic!() };
+        *target = on;
+        let sc = eng.recompute(&own);
+        assert!(sc.errors() == 1 && sc.status[&j].errors[0].contains("joined to itself"), "{:?}", sc.status);
+        assert!((solid(&sc, BodyId(cube, 0)).bbox_max - glam::DVec3::splat(10.0)).length() < 1e-9);
+    }
     let sc = eng.recompute(&doc);
     assert_eq!(sc.errors(), 0, "{:?}", sc.status);
     let close = |a: glam::DVec3, b: glam::DVec3| (a - b).length() < 1e-6;
