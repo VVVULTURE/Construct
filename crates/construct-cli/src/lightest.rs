@@ -1,12 +1,12 @@
 //! `construct stress … --lightest S`: the least material that keeps a safety factor.
 
 use crate::opt;
-use construct_generative::{Build, Light, Making, Problem, Why, lightest};
+use construct_generative::{Build, Light, Milling, Making, Problem, Why, lightest};
 use construct_model::engine::Scene;
 use construct_model::{BodyId, Document, FaceRef, StressStudy};
 
 /// The options with a value that only `--lightest` and `--optimize … --member` know.
-const VALUED: [&str; 10] = ["--above", "--print", "--lightest", "--member", "--still", "--mirror", "--plate", "--solid", "--empty", "--threads"];
+const VALUED: [&str; 12] = ["--thickest", "--mill", "--above", "--print", "--lightest", "--member", "--still", "--mirror", "--plate", "--solid", "--empty", "--threads"];
 
 pub fn run(args: &[String], scene: &Scene, doc: &Document, studies: &[StressStudy]) -> Result<(), String> {
     let (p, l) = read(args, scene, doc, studies)?;
@@ -40,6 +40,12 @@ pub fn run(args: &[String], scene: &Scene, doc: &Document, studies: &[StressStud
         }
     }
     println!("  thinnest member, measured to about a cell: {} mm of the {} asked for", (o.thinnest(l.member) * 100.0).round() / 100.0, l.member);
+    if r.too_thick > 0 {
+        println!("  {} cells are in places thicker than the {} mm asked for", r.too_thick, l.thickest.unwrap_or_default());
+    }
+    if r.unreached > 0 {
+        println!("  {} cells of the regions that stay empty are out of the tool's reach from these sides", r.unreached);
+    }
     if r.cramped {
         println!("  the room is hardly thicker than a member in places, which makes it heavier: allow thinner members, or use --plate if it is cut from one");
     }
@@ -78,6 +84,15 @@ fn read(args: &[String], scene: &Scene, doc: &Document, studies: &[StressStudy])
         let up = c.next().filter(|_| c.next().is_none()).and_then(axis).ok_or("--print names the way up in the printer: +z, -x and so on, and =55 for overhangs up to 55 degrees")?;
         making.print = Some(Build { axis: up, down: way.starts_with('-'), overhang: angle.parse().map_err(|_| format!("--print needs an angle in degrees after =, not {angle}"))? });
     }
+    if let Some(v) = opt(args, "--mill") {
+        let (ways, radius) = v.split_once('=').unwrap_or((&v, "0"));
+        let sides = ways.split(',').map(|w| {
+            let mut c = w.trim().trim_start_matches(['+', '-']).chars();
+            c.next().filter(|_| c.next().is_none()).and_then(axis).map(|a| (a, !w.trim().starts_with('-')))
+        });
+        let sides = sides.collect::<Option<Vec<_>>>().ok_or("--mill names the sides the tool comes from: +z or +z,-z and so on, and =3 for a tool radius of 3 mm")?;
+        making.mill = Some(Milling { sides, radius: radius.parse().map_err(|_| format!("--mill needs a radius in mm after =, not {radius}"))? });
+    }
     let mut still = Vec::new();
     for (i, _) in args.iter().enumerate().filter(|(_, a)| *a == "--still") {
         let (faces, most) = args.get(i + 1).and_then(|v| v.split_once('=')).ok_or("--still is like FACE=0.1, the most it may move in mm")?;
@@ -91,6 +106,7 @@ fn read(args: &[String], scene: &Scene, doc: &Document, studies: &[StressStudy])
         above: number("--above")?,
         making,
         member: number("--member")?.ok_or("--lightest needs --member, the smallest member size in mm")?,
+        thickest: number("--thickest")?,
         steps: count("--iterations", 150)?,
         threads: count("--threads", 0)?,
     };
@@ -116,11 +132,13 @@ mod tests {
         let (p, l) = get(&format!("--lightest 2 --member 5 --mirror yZ --plate x --still {f}:+x=0.1 --still {f}:+y,{f}:-y=0.2 --iterations 70 --above 250")).unwrap();
         assert_eq!(l.above, Some(250.0));
         assert_eq!((l.safety, l.member, l.steps), (2.0, 5.0, 70));
-        assert_eq!(l.making, Making { mirror: [false, true, true], plate: Some(0), print: None });
+        assert_eq!(l.making, Making { mirror: [false, true, true], plate: Some(0), print: None, mill: None });
         assert_eq!(l.still.iter().map(|(p, m)| (p.len(), *m)).collect::<Vec<_>>(), [(2, 0.1), (4, 0.2)]);
         assert_eq!(p.cases.len(), 1);
         assert_eq!(get("--lightest 2 --member 4 --print -y=60").unwrap().1.making.print, Some(Build { axis: 1, down: true, overhang: 60.0 }));
         assert_eq!(get("--lightest 2 --member 4 --print z").unwrap().1.making.print, Some(Build { axis: 2, down: false, overhang: 45.0 }));
+        let l = get("--lightest 2 --member 4 --mill +z,-x=1.5 --thickest 12").unwrap().1;
+        assert_eq!((l.making.mill, l.thickest), (Some(Milling { sides: vec![(2, true), (0, false)], radius: 1.5 }), Some(12.0)));
         for (line, said) in [
             ("--lightest 2", "--member"),
             ("--lightest --member 4", "--lightest needs a value"),
@@ -129,6 +147,8 @@ mod tests {
             ("--lightest 2 --member 4 --plate xy", "--plate names"),
             ("--lightest 2 --member 4 --print up", "--print names"),
             ("--lightest 2 --member 4 --print z=steep", "needs an angle"),
+            ("--lightest 2 --member 4 --mill top", "--mill names"),
+            ("--lightest 2 --member 4 --mill +z=thin", "needs a radius"),
             ("--lightest 2 --member 4 --still top", "--still is like"),
             ("--lightest 2 --member 4 --still nowhere=1", "not on the body"),
             ("--lightest 2 --member 4 --iterations -3", "needs a count"),

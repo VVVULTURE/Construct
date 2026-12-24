@@ -28,6 +28,15 @@ impl Filter {
     /// `around` says what each place outside the box or not to be designed counts as; it is
     /// asked for (i, j, k) from `-reach`.
     pub fn new(dims: [usize; 3], radius: f64, around: impl Fn([i64; 3]) -> f64 + Sync) -> Filter {
+        Filter::weighted(dims, radius, |far| (radius - far).max(0.0), around)
+    }
+
+    /// All cells within a ball counting the same, with nothing round the box.
+    pub fn ball(dims: [usize; 3], radius: f64) -> Filter {
+        Filter::weighted(dims, radius, |far| (far < radius) as u8 as f64, |_| 0.0)
+    }
+
+    fn weighted(dims: [usize; 3], radius: f64, weight: impl Fn(f64) -> f64, around: impl Fn([i64; 3]) -> f64 + Sync) -> Filter {
         let reach = (radius.ceil() as usize).max(1) - 1;
         let wide = dims.map(|n| n + 2 * reach);
         let span = 2 * reach + 1;
@@ -35,7 +44,7 @@ impl Filter {
         let mut rows: Vec<([usize; 2], Vec<f64>)> = Vec::new();
         for k in 0..span {
             for j in 0..span {
-                let w: Vec<f64> = (0..span).map(|i| (radius - (off(i) + off(j) + off(k)).sqrt()).max(0.0)).collect();
+                let w: Vec<f64> = (0..span).map(|i| weight((off(i) + off(j) + off(k)).sqrt())).collect();
                 if w.iter().any(|w| *w > 0.0) {
                     rows.push(([k, j], w));
                 }

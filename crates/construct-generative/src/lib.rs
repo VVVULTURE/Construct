@@ -14,12 +14,14 @@ mod filter;
 mod making;
 mod lightest;
 mod limits;
+mod milling;
 mod mma;
 mod printing;
 mod solver;
 mod swing;
 
-pub use making::{Build, Making};
+pub use making::{Build, Making, Milling};
+pub use milling::unreached;
 pub use printing::unheld;
 pub use lightest::{Checked, Light, Lightest, lightest};
 
@@ -166,6 +168,14 @@ impl Outcome {
         (0..(size / quarter) as usize).map(|n| size - n as f64 * quarter).find(|s| self.thinner_than(*s).is_empty()).unwrap_or(0.0)
     }
 
+    /// Cells in the middle of a ball of diameter `size` (mm) that is all solid, without what had to
+    /// stay: places that are thicker.
+    pub fn thicker_than(&self, size: f64) -> Vec<usize> {
+        let own: Vec<bool> = self.solid.iter().zip(&self.kept_cells).map(|(s, k)| *s && !k).collect();
+        let empty = near(&own, self.dims, size / 2.0 / self.cell, false);
+        (0..own.len()).filter(|e| own[*e] && !empty[*e]).collect()
+    }
+
     /// Finished cells that lie in something thinner than `size` (mm): those more than a cell's
     /// diagonal from every ball of that diameter that fits in the solid. What a support or a load
     /// is on counts as going on outside the part.
@@ -269,7 +279,7 @@ struct Model {
     stress: Box<[[f64; 24]; 6]>,
     /// The group of each cell that has to be like others, if any do.
     groups: Option<Vec<u32>>,
-    printer: Option<printing::Printer>,
+    maker: Option<making::Maker>,
 }
 
 /// What a design is worth, and how each `x` changes that.
@@ -413,7 +423,7 @@ impl Model {
             }
             cases.push(Loaded { weight: c.weight, solver, force, own: g.gravity * own, moved: vec![0.0; shape.len()] });
         }
-        Ok((Model { dims, part: g.solid.clone(), shape, cells, design, room, filter, solvers, cases, aim: s.aim, keep: s.keep, stress: g.stress.clone(), groups: None, printer: None }, origin))
+        Ok((Model { dims, part: g.solid.clone(), shape, cells, design, room, filter, solvers, cases, aim: s.aim, keep: s.keep, stress: g.stress.clone(), groups: None, maker: None }, origin))
     }
 
     fn corner_rows(&self, e: usize) -> [[usize; 3]; 8] {

@@ -15,6 +15,10 @@ fn counts(v: f64) -> (f64, f64) {
     (v / d, EARLY / (d * d))
 }
 
+/// How full a ball of the largest thickness may be: with a twentieth empty a plate is four fifths of
+/// it thick, and nothing reaches all of it.
+const FULL: f64 = 0.95;
+
 pub struct Limit {
     /// The gathered figure; never less than `most`.
     pub value: f64,
@@ -82,6 +86,20 @@ impl Model {
         }
         let slope = self.answer(n, &pull, density, scale_slope, tolerance, stop)?;
         Ok(Limit { value, most, slope })
+    }
+
+    /// How full the fullest ball of `room` is, as a part of what it may be. What has to stay counts
+    /// as empty: a member may be thicker by the skin it stands on.
+    pub fn thickness(&self, room: &Filter, density: &[f64]) -> Limit {
+        let own: Vec<f64> = density.iter().zip(&self.design).map(|(v, d)| if *d { *v } else { 0.0 }).collect();
+        let full: Vec<f64> = room.apply(&own, &self.design).iter().map(|v| v / FULL).collect();
+        let most = full.iter().copied().fold(0.0, f64::max);
+        if most <= 0.0 {
+            return Limit { value: 0.0, most: 0.0, slope: vec![0.0; density.len()] };
+        }
+        let value = most * full.iter().map(|v| (v / most).max(0.0).powi(POWER)).sum::<f64>().powf(1.0 / f64::from(POWER));
+        let by: Vec<f64> = full.iter().map(|v| (v / value).max(0.0).powi(POWER - 1) / FULL).collect();
+        Limit { value, most, slope: room.back(&by, &self.design) }
     }
 
     /// How `pull · u` of case `n` changes with each cell's density, through the stiffness and the
@@ -165,5 +183,21 @@ mod tests {
             }
             }
         }
+    }
+
+    #[test]
+    fn slopes_of_the_thickness_agree_with_differences() {
+        let (m, _) = Model::new(&arm(v(12.0, 8.0, 8.0), 1.0, &[v(0.0, 0.0, -60.0)]), &Settings { member: 1.5, keep: 0.6, ..Default::default() }).unwrap();
+        let room = Filter::ball(m.dims, 2.0);
+        let x: Vec<f64> = (0..m.cells.len()).map(|e| 0.3 + 0.6 * ((e * 37 % 101) as f64 / 101.0)).collect();
+        let l = m.thickness(&room, &x);
+        for e in (0..x.len()).filter(|e| m.design[*e]).step_by(61) {
+            let at = |by: f64| { let mut x = x.clone(); x[e] += by; m.thickness(&room, &x).value };
+            let by = (at(1e-5) - at(-1e-5)) / 2e-5;
+            assert!((by - l.slope[e]).abs() < 1e-7, "{e}: {by} {}", l.slope[e]);
+        }
+        // a full part is over it by what it may not be filled
+        let full = m.thickness(&room, &vec![1.0; x.len()]);
+        assert!((full.most - 1.0 / FULL).abs() < 1e-12, "{}", full.most);
     }
 }

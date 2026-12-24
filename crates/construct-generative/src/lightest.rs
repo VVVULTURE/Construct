@@ -20,6 +20,8 @@ pub struct Light {
     pub making: Making,
     /// See [`Settings::member`].
     pub member: f64,
+    /// The largest thickness (mm), beside what has to stay: no ball of this diameter is all solid.
+    pub thickest: Option<f64>,
     pub steps: usize,
     pub threads: usize,
 }
@@ -48,6 +50,10 @@ pub struct Lightest {
     /// The room is hardly thicker than a member in places it needs, so members there come out much
     /// heavier than the limits ask: smaller members help, or [`Making::plate`] if it is one.
     pub cramped: bool,
+    /// Cells in places thicker than [`Light::thickest`]; 0 where nothing was asked.
+    pub too_thick: usize,
+    /// Empty cells no tool gets to: in regions that have to be empty.
+    pub unreached: usize,
     /// Whether every case keeps the safety asked for and no place moves too far.
     pub holds: bool,
 }
@@ -80,6 +86,11 @@ pub fn lightest(p: &Problem, l: &Light, stop: &AtomicBool, on: &mut (dyn FnMut(&
     }
     if l.still.iter().any(|(p, most)| p.is_empty() || !(most.is_finite() && *most > 0.0)) {
         return Err("a limit on movement needs a place and a distance above 0".into());
+    }
+    if let Some(t) = l.thickest
+        && !(t.is_finite() && t >= 1.5 * l.member)
+    {
+        return Err(format!("the largest thickness has to be at least one and a half times the smallest member: {} mm", 1.5 * l.member));
     }
     if let Some(f) = l.above {
         if !(f.is_finite() && f > 0.0) {
@@ -116,7 +127,7 @@ struct Round {
 }
 
 /// `aim` is what the gathered stress of each case is multiplied with.
-fn look(m: &mut Model, x: &[f64], sharp: f64, allowed: f64, aim: &mut [f64], fresh: &[f64], still: &[Still], above: &mut Option<Above>, whole: &[f64], stop: &AtomicBool) -> Result<Round, String> {
+fn look(m: &mut Model, x: &[f64], sharp: f64, allowed: f64, aim: &mut [f64], fresh: &[f64], still: &[Still], above: &mut Option<Above>, within: Option<&Filter>, whole: &[f64], stop: &AtomicBool) -> Result<Round, String> {
     let soft = m.soft(x);
     let room = m.room as f64;
     let stiff = |m: &Model, d: &[f64]| -> (Vec<f64>, Vec<f64>) { d.iter().zip(&m.cells).map(|(v, c)| if *c == Cell::Off { (0.0, 0.0) } else { stiffness(*v) }).unzip() };
@@ -156,6 +167,15 @@ fn look(m: &mut Model, x: &[f64], sharp: f64, allowed: f64, aim: &mut [f64], fre
             let by = aim[i] * fresh[i];
             limits.push((by * s.value - 1.0, m.unshaped(&made, &s.slope.iter().map(|v| v * by).collect::<Vec<_>>())));
         }
+    }
+    if let Some(room) = within {
+        let s = m.thickness(room, even);
+        let i = aim.len() - 1;
+        if s.value > 0.0 {
+            aim[i] = 0.5 * aim[i] + 0.5 * s.most / s.value;
+        }
+        let by = aim[i] * fresh[i];
+        limits.push((by * s.value - 1.0, m.unshaped(&made, &s.slope.iter().map(|v| v * by).collect::<Vec<_>>())));
     }
     let thin = m.shaped(&soft, sharp, true);
     let (scale, scale_slope) = stiff(m, &thin.density);
@@ -198,7 +218,7 @@ impl Model {
 fn run(p: &Problem, l: &Light, stop: &AtomicBool, on: &mut (dyn FnMut(&Progress) -> bool + Send)) -> Result<Lightest, String> {
     let s = Settings { keep: 1.0, member: l.member, steps: l.steps, threads: l.threads, aim: Aim::Sum };
     let (mut m, origin) = Model::new(p, &s)?;
-    m.make(&l.making)?;
+    m.make(&l.making, p.cell)?;
     let allowed = p.material.yield_strength / l.safety;
     let free: Vec<usize> = (0..m.design.len()).filter(|e| m.design[*e]).collect();
     let whole = {
@@ -228,7 +248,8 @@ fn run(p: &Problem, l: &Light, stop: &AtomicBool, on: &mut (dyn FnMut(&Progress)
         let on = (0..m.cases.len()).filter(|n| (0..*n).all(|q| m.cases[q].solver != m.cases[*n].solver)).map(|n| (n, swing::Swing::default())).collect();
         Above { asked, cell_mass: p.material.density * 1e-9 * p.cell.powi(3), on }
     });
-    let count = m.cases.len() * (1 + still.len()) + above.as_ref().map_or(0, |a| a.on.len());
+    let room = l.thickest.map(|t| Filter::ball(m.dims, t / 2.0 / p.cell));
+    let count = m.cases.len() * (1 + still.len()) + above.as_ref().map_or(0, |a| a.on.len()) + room.is_some() as usize;
     let (mut aim, mut fresh) = (vec![1.0; count], vec![1.0; count]);
     let (mut sharp, mut steps, mut since) = (1.0f64, 0, 0);
     let mut had: Vec<f64> = vec![];
@@ -242,7 +263,7 @@ fn run(p: &Problem, l: &Light, stop: &AtomicBool, on: &mut (dyn FnMut(&Progress)
     let mut pause = stage;
     let wait = (l.steps / 10).clamp(6, 40);
     while steps < l.steps {
-        let w = match look(&mut m, &x, sharp, allowed, &mut aim, &fresh, &still, &mut above, &whole, stop) {
+        let w = match look(&mut m, &x, sharp, allowed, &mut aim, &fresh, &still, &mut above, room.as_ref(), &whole, stop) {
             Ok(w) => Some(w),
             // a design in pieces can be more than the solver takes
             Err(_) if before.is_some() => None,
@@ -300,8 +321,8 @@ fn run(p: &Problem, l: &Light, stop: &AtomicBool, on: &mut (dyn FnMut(&Progress)
         } else if steady || since >= wait || steps == l.steps {
             // the finished shape as it is now, in an ordinary study
             let found = check(p, l, &m, &x, sharp, 0.5, origin, &whole, &still, steps)?;
-            // in the order of `fresh`: the stresses, each case's movements, the frequencies
-            let stress: Vec<f64> = found.checked.iter().map(|c| c.stress / allowed).chain(found.checked.iter().flat_map(|c| c.still.iter().zip(&still).map(|(a, s)| a / s.most))).chain(above.iter().flat_map(|a| a.on.iter().map(|(n, _)| (a.asked / found.checked[*n].frequency.unwrap_or(0.0).max(0.1 * a.asked)).powi(2)))).collect();
+            // in the order of `fresh`: the stresses, each case's movements, the frequencies, the thickness
+            let stress: Vec<f64> = found.checked.iter().map(|c| c.stress / allowed).chain(found.checked.iter().flat_map(|c| c.still.iter().zip(&still).map(|(a, s)| a / s.most))).chain(above.iter().flat_map(|a| a.on.iter().map(|(n, _)| (a.asked / found.checked[*n].frequency.unwrap_or(0.0).max(0.1 * a.asked)).powi(2)))).chain(room.iter().map(|_| if found.too_thick > 0 { 1.03 } else { 0.985 })).collect();
             let holds = found.holds;
             let lighter = best.as_ref().is_none_or(|b| (holds, -found.mass) > (b.holds, -b.mass));
             if lighter {
@@ -377,12 +398,26 @@ fn check(p: &Problem, l: &Light, m: &Model, x: &[f64], sharp: f64, full: f64, or
     let density = m.shaped(&soft, sharp, false).density;
     let mut solid: Vec<bool> = density.iter().map(|d| *d >= full).collect();
     fill_edges(&mut solid, m);
+    if let Some(making::Maker::Mill(mill)) = &m.maker {
+        // what no tool reaches stays; that can make new edges, and filling those new pockets
+        loop {
+            let left: Vec<bool> = mill.leave(&solid).iter().zip(&m.cells).map(|(s, c)| *s && *c != Cell::Off).collect();
+            let done = left == solid;
+            solid = left;
+            fill_edges(&mut solid, m);
+            if done {
+                break;
+            }
+        }
+    }
     loop {
         // crumbs that hang on nothing that has to stay carry nothing
         let (piece, count) = pieces(&solid, m.dims);
         let mut stays = vec![false; count];
         (0..solid.len()).filter(|e| solid[*e] && m.cells[*e] == Cell::Kept).for_each(|e| stays[piece[e] as usize] = true);
-        let mut falls: Vec<usize> = (0..solid.len()).filter(|e| solid[*e] && !stays[piece[*e] as usize]).collect();
+        // a crumb no tool reaches cannot be taken away either
+        let milled = l.making.mill.is_some();
+        let mut falls: Vec<usize> = (0..solid.len()).filter(|e| solid[*e] && !stays[piece[*e] as usize] && !milled).collect();
         if let Some(b) = l.making.print {
             // nor is there what a printer could not hold; without it more can have nothing beneath
             falls.extend(unheld(&solid, m.dims, b.axis, if b.down { -1 } else { 1 }, b.overhang));
@@ -430,8 +465,10 @@ fn check(p: &Problem, l: &Light, m: &Model, x: &[f64], sharp: f64, full: f64, or
         checked.push(Checked { name: c.name.clone(), stress: r.max_von_mises, movement: r.max_displacement, safety: p.material.yield_strength / r.max_von_mises, still: still.iter().map(far).collect(), frequency });
     }
     o.compliance = vec![];
-    let holds = checked.iter().all(|c| c.safety >= l.safety && c.still.iter().zip(still).all(|(a, s)| *a <= s.most) && l.above.is_none_or(|f| c.frequency.is_some_and(|c| c >= f)));
-    Ok(Lightest { outcome: o, mass, checked, cramped: false, holds })
+    let too_thick = l.thickest.map_or(0, |t| o.thicker_than(t).len());
+    let unreached = l.making.mill.as_ref().map_or(0, |t| unreached(&o.solid, &o.part, o.dims, &t.sides, t.radius / p.cell).len());
+    let holds = too_thick == 0 && unreached == 0 && checked.iter().all(|c| c.safety >= l.safety && c.still.iter().zip(still).all(|(a, s)| *a <= s.most) && l.above.is_none_or(|f| c.frequency.is_some_and(|c| c >= f)));
+    Ok(Lightest { outcome: o, mass, checked, cramped: false, too_thick, unreached, holds })
 }
 
 #[cfg(test)]
@@ -451,7 +488,7 @@ mod tests {
     /// its check would be wrong. How far above that the middle may be is `most`.
     fn tie_holds(cell: f64, steps: usize, most: f64) {
         let p = tie(cell);
-        let l = Light { safety: 2.0, still: vec![], above: None, making: Making::default(), member: 4.0, steps, threads: 8 };
+        let l = Light { safety: 2.0, still: vec![], above: None, making: Making::default(), member: 4.0, thickest: None, steps, threads: 8 };
         let r = lightest(&p, &l, &AtomicBool::new(false), &mut |_| true).unwrap();
         let o = &r.outcome;
         let nx = o.dims[0];
@@ -481,11 +518,11 @@ mod tests {
     #[test]
     fn a_shape_that_cannot_hold_is_not_said_to() {
         // the plates themselves see 25 MPa: at safety 12 nothing in this room is strong enough
-        let r = lightest(&tie(2.5), &Light { safety: 12.0, still: vec![], above: None, making: Making::default(), member: 5.0, steps: 30, threads: 0 }, &AtomicBool::new(false), &mut |_| true).unwrap();
+        let r = lightest(&tie(2.5), &Light { safety: 12.0, still: vec![], above: None, making: Making::default(), member: 5.0, thickest: None, steps: 30, threads: 0 }, &AtomicBool::new(false), &mut |_| true).unwrap();
         assert!(!r.holds && r.checked[0].safety < 12.0, "{:?}", r.checked);
         let no = |l: Light| lightest(&tie(2.5), &l, &AtomicBool::new(false), &mut |_| true).unwrap_err();
-        assert!(no(Light { safety: 0.0, still: vec![], above: None, making: Making::default(), member: 5.0, steps: 5, threads: 0 }).contains("safety factor"));
-        assert!(no(Light { safety: f64::NAN, still: vec![], above: None, making: Making::default(), member: 5.0, steps: 5, threads: 0 }).contains("safety factor"));
+        assert!(no(Light { safety: 0.0, still: vec![], above: None, making: Making::default(), member: 5.0, thickest: None, steps: 5, threads: 0 }).contains("safety factor"));
+        assert!(no(Light { safety: f64::NAN, still: vec![], above: None, making: Making::default(), member: 5.0, thickest: None, steps: 5, threads: 0 }).contains("safety factor"));
     }
 
     /// Between the plates 40 mm of tie stretch by F·40/(E·A): for 0.0125 mm A is 160 mm², twice
@@ -495,7 +532,7 @@ mod tests {
         let mut p = tie(2.5);
         p.cases[0].loads = vec![Load::Force { patch: flat(v(50.0, 0.0, 0.0), v(50.0, 20.0, 20.0)), force: v(10_000.0, 0.0, 0.0) }];
         let end = flat(v(50.0, 0.0, 0.0), v(50.0, 20.0, 20.0));
-        let l = Light { safety: 2.0, still: vec![(end.clone(), 0.0125)], above: None, making: Making::default(), member: 5.0, steps: 120, threads: 0 };
+        let l = Light { safety: 2.0, still: vec![(end.clone(), 0.0125)], above: None, making: Making::default(), member: 5.0, thickest: None, steps: 120, threads: 0 };
         let r = lightest(&p, &l, &AtomicBool::new(false), &mut |_| true).unwrap();
         let o = &r.outcome;
         let middle = (0..o.solid.len()).filter(|e| e % 20 == 10 && o.solid[*e]).count() as f64 * 6.25;
@@ -523,7 +560,7 @@ mod tests {
     fn a_bracket_is_two_bars() {
         for (cell, member) in [(2.0, 4.0), (1.0, 4.0), (1.0, 3.0)] {
             let making = Making { plate: Some(1), ..Making::default() };
-            let l = Light { safety: 2.0, still: vec![], above: None, making, member, steps: 200, threads: 8 };
+            let l = Light { safety: 2.0, still: vec![], above: None, making, member, thickest: None, steps: 200, threads: 8 };
             let r = lightest(&bracket(cell), &l, &AtomicBool::new(false), &mut |_| true).unwrap();
             let o = &r.outcome;
             let [nx, _, nz] = o.dims;
@@ -556,7 +593,7 @@ mod tests {
     #[test]
     fn a_shape_that_misses_is_corrected() {
         let p = arm(v(32.0, 10.0, 20.0), 2.0, &[v(0.0, 500.0, -1500.0)]);
-        let l = Light { safety: 2.0, still: vec![], above: None, making: Making::default(), member: 4.0, steps: 100, threads: 0 };
+        let l = Light { safety: 2.0, still: vec![], above: None, making: Making::default(), member: 4.0, thickest: None, steps: 100, threads: 0 };
         let r = lightest(&p, &l, &AtomicBool::new(false), &mut |_| true).unwrap();
         assert!(r.holds && r.checked[0].stress <= 125.0, "{:?}", r.checked);
     }
@@ -565,7 +602,7 @@ mod tests {
     fn a_room_as_thin_as_its_members_is_called_cramped() {
         for (thick, cramped) in [(4.0, true), (12.0, false)] {
             let p = arm(v(30.0, thick, 24.0), 2.0, &[v(0.0, 0.0, -300.0)]);
-            let l = Light { safety: 2.0, still: vec![], above: None, making: Making::default(), member: 4.0, steps: 12, threads: 0 };
+            let l = Light { safety: 2.0, still: vec![], above: None, making: Making::default(), member: 4.0, thickest: None, steps: 12, threads: 0 };
             assert_eq!(lightest(&p, &l, &AtomicBool::new(false), &mut |_| true).unwrap().cramped, cramped, "{thick}");
         }
     }
@@ -574,7 +611,7 @@ mod tests {
     #[test]
     fn a_small_load_still_gets_whole_members() {
         for (size, force) in [(v(24.0, 10.0, 16.0), 50.0)] {
-            let l = Light { safety: 2.0, still: vec![], above: None, making: Making::default(), member: 3.0, steps: 40, threads: 0 };
+            let l = Light { safety: 2.0, still: vec![], above: None, making: Making::default(), member: 3.0, thickest: None, steps: 40, threads: 0 };
             let r = lightest(&arm(size, 1.0, &[v(0.0, 0.0, -force)]), &l, &AtomicBool::new(false), &mut |_| true).unwrap();
             let o = &r.outcome;
             println!("{size} {force} N: thinnest {}, {:.2} g {:.0} MPa pieces {} {:?} {}", o.thinnest(3.0), r.mass, r.checked[0].stress, o.pieces, o.why, o.steps);
@@ -582,19 +619,31 @@ mod tests {
         }
     }
 
+    /// A heavy pull makes one thick bar; where nothing may be thicker than 8 mm it takes several.
+    #[test]
+    fn nothing_is_thicker_than_asked() {
+        let p = arm(v(32.0, 16.0, 24.0), 2.0, &[v(16_000.0, 0.0, 0.0)]);
+        let l = Light { safety: 2.0, still: vec![], above: None, making: Making::default(), member: 4.0, thickest: Some(8.0), steps: 80, threads: 0 };
+        let free = lightest(&p, &Light { thickest: None, ..l.clone() }, &AtomicBool::new(false), &mut |_| true).unwrap();
+        let r = lightest(&p, &l, &AtomicBool::new(false), &mut |_| true).unwrap();
+        println!("free: {} cells too thick, {:.2} g; asked: {} too thick, {:?} {:.2} g", free.outcome.thicker_than(8.0).len(), free.mass, r.too_thick, r.checked, r.mass);
+        assert!(!free.outcome.thicker_than(8.0).is_empty());
+        assert!(r.holds && r.outcome.thicker_than(8.0).is_empty(), "{:?} {}", r.checked, r.too_thick);
+        assert!(lightest(&p, &Light { thickest: Some(5.0), ..l }, &AtomicBool::new(false), &mut |_| true).unwrap_err().contains("one and a half"));
+    }
+
     /// A full bar 40 long and 8 thick swings at 0.5596 · √(E/ρ · t²/12)/L² = 4,078 Hz by beam
     /// theory, whatever its width. More takes less at its end, so 4,600 Hz are only there for a
     /// design that thins out towards it.
     #[test]
     fn a_frequency_above_the_full_parts_is_reached() {
-        let p = arm(v(40.0, 8.0, 24.0), 2.0, &[v(0.0, 0.0, -50.0)]);
+        let p = arm(v(40.0, 8.0, 12.0), 2.0, &[v(0.0, 0.0, -50.0)]);
         let full = construct_fea::modes(&p.part, &STEEL, 2.0, &p.cases[0].fixed, &[], 1).unwrap().frequencies[0];
         assert!((full / 4078.0 - 1.0).abs() < 0.05, "{full}");
-        let l = Light { safety: 2.0, still: vec![], above: Some(4600.0), making: Making::default(), member: 4.0, steps: 60, threads: 0 };
+        let l = Light { safety: 2.0, still: vec![], above: Some(4600.0), making: Making::default(), member: 4.0, thickest: None, steps: 45, threads: 0 };
         let r = lightest(&p, &l, &AtomicBool::new(false), &mut |_| true).unwrap();
-        let without = lightest(&p, &Light { above: None, ..l.clone() }, &AtomicBool::new(false), &mut |_| true).unwrap();
         let on = |x: std::ops::Range<usize>| r.outcome.solid.iter().enumerate().filter(|(e, s)| **s && x.contains(&(e % 20))).count();
-        println!("full {full:.0}; {:?} {:.2} g {:?} {}, without {:.2} g; half by the wall {} end {}", r.checked, r.mass, r.outcome.why, r.outcome.steps, without.mass, on(0..10), on(10..20));
+        println!("full {full:.0}; {:?} {:.2} g {:?} {}; half by the wall {} end {}", r.checked, r.mass, r.outcome.why, r.outcome.steps, on(0..10), on(10..20));
         assert!(r.holds && r.checked[0].frequency.unwrap() >= 4600.0, "{:?}", r.checked);
         assert!(on(0..10) > on(10..20));
         assert!(lightest(&p, &Light { above: Some(f64::NAN), ..l }, &AtomicBool::new(false), &mut |_| true).unwrap_err().contains("frequency"));

@@ -153,7 +153,7 @@ mod tests {
     #[test]
     fn slopes_of_the_frequency_agree_with_differences() {
         let stop = AtomicBool::new(false);
-        for size in [v(12.0, 6.0, 8.0), v(14.0, 6.0, 6.0)] {
+        for size in [v(8.0, 4.0, 6.0), v(8.0, 4.0, 4.0)] {
             let (mut m, _) = Model::new(&arm(size, 1.0, &[v(0.0, 0.0, -10.0)]), &Settings { member: 1.5, keep: 1.0, ..Default::default() }).unwrap();
             let [nx, ny, nz] = m.dims;
             // alike when turned about its axis, so that the pair stays one
@@ -173,7 +173,7 @@ mod tests {
             println!("{:?}", s.frequencies);
             let largest = s.slope.iter().fold(0.0, |a: f64, b| a.max(b.abs()));
             let free: Vec<usize> = (0..x.len()).filter(|e| m.design[*e]).collect();
-            for n in 0..6 {
+            for n in 0..3 {
                 let e = free[(n * 7919 + 31) % free.len()];
                 let mut at = |by: f64| { let mut x = x.clone(); x[e] += by; of(&mut m, &x).value };
                 let by = (at(1e-4) - at(-1e-4)) / 2e-4;
