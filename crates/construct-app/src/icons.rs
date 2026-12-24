@@ -1248,6 +1248,13 @@ pub fn paint(p: &Painter, r: Rect, key: &str) {
             s.circle(0.58, 0.42, 0.28, None, INK);
             s.line(&[(0.28, 0.54), (0.28, 0.72), (0.46, 0.72)], Color32::from_rgb(230, 56, 51));
         }
+        "adviceana" => {
+            // a part between the two halves of a mould, a thick place marked
+            s.fill(&[(0.08, 0.62), (0.92, 0.62), (0.92, 0.88), (0.08, 0.88)], EDGE);
+            s.fill(&[(0.20, 0.30), (0.32, 0.30), (0.32, 0.52), (0.80, 0.52), (0.80, 0.62), (0.20, 0.62)], BLUE);
+            s.fill_plain(&[(0.60, 0.38), (0.80, 0.38), (0.80, 0.62), (0.60, 0.62)], Color32::from_rgb(230, 56, 51));
+            s.arrow((0.50, 0.30), (0.50, 0.06), INK);
+        }
         "reachana" => {
             s.fill_plain(&[(0.08, 0.70), (0.92, 0.70), (0.92, 0.88), (0.08, 0.88)], Color32::from_rgb(51, 199, 77));
             s.fill_plain(&[(0.50, 0.70), (0.92, 0.70), (0.92, 0.88), (0.50, 0.88)], Color32::from_rgb(230, 56, 51));

@@ -4625,7 +4625,7 @@ impl App {
                 }
             }
             "combana" | "isoana" => self.toggle_lines(k == "combana"),
-            "draftana" | "curvana" | "envana" | "toolana" | "reachana" => {
+            "draftana" | "curvana" | "envana" | "toolana" | "reachana" | "adviceana" => {
                 let a = analysis_of(k);
                 self.ui_cfg.analysis = if self.ui_cfg.analysis == a { 0 } else { a };
                 if self.ui_cfg.analysis != 0 {
@@ -9475,7 +9475,7 @@ impl App {
 
     /// Tools that work while a sketch or dialog is open.
     fn always_enabled(&self, k: &str) -> bool {
-        matches!(k, "measure" | "params" | "configs" | "fit" | "capture" | "scene" | "appearance" | "zebra" | "draftana" | "curvana" | "envana" | "combana" | "isoana" | "toolana" | "reachana")
+        matches!(k, "measure" | "params" | "configs" | "fit" | "capture" | "scene" | "appearance" | "zebra" | "draftana" | "curvana" | "envana" | "combana" | "isoana" | "toolana" | "reachana" | "adviceana")
     }
 
     fn tool_active(&self, k: &str) -> bool {
@@ -9489,7 +9489,7 @@ impl App {
             "zebra" => self.ui_cfg.zebra,
             "combana" => self.ana.comb,
             "isoana" => self.ana.iso,
-            "draftana" | "curvana" | "envana" | "toolana" | "reachana" => self.ui_cfg.analysis == analysis_of(k),
+            "draftana" | "curvana" | "envana" | "toolana" | "reachana" | "adviceana" => self.ui_cfg.analysis == analysis_of(k),
             _ => false,
         }
     }
@@ -9576,7 +9576,7 @@ impl App {
             "motion" => self.motion.open = !self.motion.open,
             "versions" => self.open_versions(),
             "prefs" => self.prefs = true,
-            "zebra" | "draftana" | "curvana" | "envana" | "combana" | "isoana" | "toolana" | "reachana" => self.toggle_analysis(k),
+            "zebra" | "draftana" | "curvana" | "envana" | "combana" | "isoana" | "toolana" | "reachana" | "adviceana" => self.toggle_analysis(k),
             "import" => self.import(),
             "derive" => self.derive_from_file(),
             "insert_design" => {
@@ -13541,7 +13541,7 @@ const DRAFT_DIRS: [&str; 6] = ["+Z", "+Y", "+X", "-Z", "-Y", "-X"];
 
 /// The shading a tool of the Inspect menu turns on.
 fn analysis_of(k: &str) -> u8 {
-    ["", "draftana", "curvana", "envana", "toolana", "reachana"].iter().position(|t| *t == k).unwrap_or(0) as u8
+    ["", "draftana", "curvana", "envana", "toolana", "reachana", "adviceana"].iter().position(|t| *t == k).unwrap_or(0) as u8
 }
 
 /// The draft analysis pull direction for its index in `DRAFT_DIRS`.

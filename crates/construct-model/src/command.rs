@@ -94,6 +94,10 @@ pub enum Command {
     SetSheetRule {
         rule: Option<crate::sheetmetal::SheetRule>,
     },
+    /// Sets what Design Advice asks of moulded parts (none: the usual rule).
+    SetPlasticRule {
+        rule: Option<crate::plastic::PlasticRule>,
+    },
     /// Replaces the document's configurations.
     SetConfigurations {
         configurations: Vec<Configuration>,
@@ -334,6 +338,9 @@ impl Command {
                 for k in doc.motions.iter_mut().flat_map(|m| &mut m.tracks).flat_map(|t| &mut t.keys) {
                     k.value = construct_params::rename(&k.value, from, to);
                 }
+                for e in doc.plastic_rule.iter_mut().flat_map(|r| r.expressions_mut()) {
+                    *e = construct_params::rename(e, from, to);
+                }
                 if let Some(r) = &mut doc.sheet_rule {
                     for e in [&mut r.thickness, &mut r.bend_radius, &mut r.k_factor] {
                         *e = construct_params::rename(e, from, to);
@@ -362,6 +369,9 @@ impl Command {
                 }
                 if doc.sheet_rule.iter().flat_map(|r| r.expressions()).any(|e| construct_params::Expr::parse(e).is_ok_and(|x| x.references().contains(name))) {
                     feat_users.push("the sheet metal rule".into());
+                }
+                if doc.plastic_rule.iter().flat_map(|r| r.expressions()).any(|e| uses(e, name)) {
+                    feat_users.push("the plastic rule".into());
                 }
                 let mut studies: Vec<String> = study_exprs(doc).into_iter().filter(|(_, e)| uses(e, name)).map(|s| s.0).collect();
                 studies.dedup();
@@ -787,6 +797,15 @@ impl Command {
                 }
                 doc.sheet_rule = rule.clone();
             }
+            Command::SetPlasticRule { rule } => {
+                if let Some(r) = rule {
+                    if r.name.trim().is_empty() {
+                        return Err(inv("the plastic rule needs a name".into()));
+                    }
+                    r.values(&doc.params.evaluate(doc.units)).map_err(|e| inv(format!("plastic rule {e}")))?;
+                }
+                doc.plastic_rule = rule.clone();
+            }
             Command::SetConfigurations { configurations } => {
                 let mut names = std::collections::BTreeSet::new();
                 for c in configurations {
@@ -1016,6 +1035,7 @@ impl Command {
             Command::SetThermalStudies { .. } => "Thermal study".into(),
             Command::SetDrawings { .. } => "Drawing".into(),
             Command::SetSheetRule { .. } => "Sheet metal rule".into(),
+            Command::SetPlasticRule { .. } => "Plastic rule".into(),
             Command::SetComponents { .. } => "Components".into(),
             Command::GiveOrigin { component, .. } => format!("Origin of {component}"),
             Command::SetHome { .. } => "Component of features".into(),

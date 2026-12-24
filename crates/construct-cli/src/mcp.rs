@@ -108,7 +108,7 @@ impl Server {
                  Looks: {{\"cmd\": \"set_body_look\", \"body\", \"look\": {{rgb: [r, g, b], metal, roughness, clear (each 0 to 1), texture: None | Wood | Brushed | Carbon fibre | Speckle}}}}, or look null to look like the material; {{\"cmd\": \"set_face_look\", \"body\", \"face\": name, \"look\"}} the same for one face; {{\"cmd\": \"set_body_material\", \"body\", \"material\"}} sets what it is made of.\n\
                  Thin walls: an Extrude takes \"wall\": {{\"thickness\": \"2 mm\", \"side\": \"Inside\" (default), \"Outside\" or \"Centre\"}}: a wall along its profiles, or along the open lines of a sketch without closed ones.\n\
                  Properties: {{\"cmd\": \"set_body_properties\", \"body\", \"properties\": [{{name, value, listed (in the BOM)}}]}} replaces what is told about a body; parts told differently are separate BOM rows. {{\"cmd\": \"set_extra_parts\", \"parts\": [{{name, material, qty, mass_g (of one, or null), properties}}]}} replaces the rows for what is not modelled, such as screws.\n\
-                 Analyses shown in the app's browser: {{\"cmd\": \"set_analyses\", \"analyses\": [{{name, kind}}]}} replaces them all; kind is \"Zebra\", \"EnvironmentMap\", {{Draft: {{pull: [0,0,1], threshold (degrees)}}}}, {{CurvatureMap: {{radius}}}}, {{MinimumRadius: {{largest, smallest, sharp}}}}, {{Accessibility: {{from: [0,0,1]}}}}, {{CurvatureComb: {{edges: [[BodyId, name]], teeth, tallest (percent of the model's size)}}}} or {{Isocurves: {{faces: [[BodyId, name]], lines, u, v, combs, teeth, tallest}}}}.\n\
+                 Analyses shown in the app's browser: {{\"cmd\": \"set_analyses\", \"analyses\": [{{name, kind}}]}} replaces them all; kind is \"Zebra\", \"EnvironmentMap\", {{Draft: {{pull: [0,0,1], threshold (degrees)}}}}, {{CurvatureMap: {{radius}}}}, {{MinimumRadius: {{largest, smallest, sharp}}}}, {{Accessibility: {{from: [0,0,1]}}}}, {{DesignAdvice: {{pull: [0,0,1]}}}}, {{CurvatureComb: {{edges: [[BodyId, name]], teeth, tallest (percent of the model's size)}}}} or {{Isocurves: {{faces: [[BodyId, name]], lines, u, v, combs, teeth, tallest}}}}.\n\
                  Configurations: {{\"cmd\": \"capture_configuration\", \"name\"}} records the current parameters, suppression, materials and appearances; {{\"cmd\": \"apply_configuration\", \"name\"}} switches to one.\n\
                  Body ids are [feature id, index]; faces are referred to by stable names (e.g. \"f3:+z\") listed by get_summary.\n\
                  A full working example (an angle bracket):\n{EXAMPLE}"
@@ -257,6 +257,15 @@ impl Server {
                     }
                 }
                 Ok(o)
+            }
+            "design_advice" => {
+                let body: construct_model::BodyId = s("body").ok_or("give body, e.g. \"f2.0\"")?.parse().map_err(|e| format!("body: {e}"))?;
+                let pull: glam::DVec3 = a.get("pull").map(|p| serde_json::from_value(p.clone())).transpose().map_err(|e| format!("pull is [x, y, z]: {e}"))?.unwrap_or(glam::DVec3::Z);
+                self.scene();
+                let scene = self.scene.take().unwrap();
+                let r = construct_io::advice::report(&mut self.engine, &scene, &self.doc, body, pull);
+                self.scene = Some(scene);
+                r
             }
             "check_sheet" => {
                 let face: construct_model::FaceRef = serde_json::from_value(a.get("face").cloned().unwrap_or_default()).map_err(|e| format!("face: {e}"))?;
@@ -506,6 +515,7 @@ fn tools() -> Vec<Value> {
         tool("surface_analysis", "Per-face curvature (principal curvatures, tightest radius) and draft angles against a pull direction for one body; its tightest inside radius and sharp inside edges (for round tools); and how much of each face can be reached straight in from the side the pull points to.", json!({ "body": { "type": "string" }, "pull": { "type": "array", "items": { "type": "number" } } }), &["body"]),
         tool("bom", "Bill of materials as CSV: identical visible solids counted together, with material and mass.", json!({}), &[]),
         tool("list_faces", "Face names of every body, for references in commands and studies.", json!({}), &[]),
+        tool("design_advice", "What of one body will be hard to mould in plastic, face by face, for a mould opening along pull (default +Z) both ways: walls thinner or thicker than the design's plastic rule allows, large changes of thickness, undercuts, too little draft, narrow gaps. Set the rule with {\"cmd\": \"set_plastic_rule\", \"rule\": {name, thinnest, thickest, variation (0.6: 60 percent off the usual), draft, gap}} (expressions).", json!({ "body": { "type": "string" }, "pull": { "type": "array", "items": { "type": "number" } } }), &["body"]),
         tool("check_sheet", "How thick a body is behind one of its faces, and whether it can be laid flat from there as sheet metal (how many bends, or why not). Set the design's rule to that thickness with set_sheet_rule.", json!({ "face": { "type": "object", "description": "{\"body\": [1,0], \"name\": \"f1:+z\"}" } }), &["face"]),
         tool("measure", "Exact sizes of one or two picks and the distance, angle and centre distance between them. A pick is {\"Face\": FaceRef}, {\"Edge\": EdgeRef}, {\"Corner\": [EdgeRef, [x, y, z] near the end meant]} or {\"Body\": [feature, n]}; a FaceRef or EdgeRef is {\"body\": [1,0], \"name\": \"f1:+z\"} (an edge is named by its two faces, f1:+x&f1:+z).", json!({ "picks": { "type": "array", "items": { "type": "object" } } }), &["picks"]),
         tool(
@@ -706,6 +716,9 @@ mod tests {
         let r = call(&mut s, 7, "check_sheet", json!({ "face": face("+z") }));
         assert!(text(&r).contains("thickness 10.000000 mm"), "{}", text(&r));
         assert_eq!(call(&mut s, 8, "check_sheet", json!({ "face": face("nothing") }))["result"]["isError"], true);
+        // 10 thick is too thick for ABS, and its sides have no draft
+        let r = call(&mut s, 9, "design_advice", json!({ "body": "f1.0" }));
+        assert!(text(&r).contains("usual thickness 10.000 mm") && text(&r).contains("Too thick: f1:+z, 10.000 mm") && text(&r).contains("Too little draft: f1:+x, 0.000 deg"), "{}", text(&r));
     }
 
     #[test]

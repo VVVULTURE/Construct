@@ -24,6 +24,8 @@ pub struct Ask {
     pub inside: bool,
     /// What the visible bodies show to this side.
     pub reach: Option<DVec3>,
+    /// How the visible solids would be to mould, the mould opening along this.
+    pub advice: Option<DVec3>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -32,6 +34,7 @@ pub struct Found {
     pub lines: Vec<Comb>,
     pub inside: Vec<Inside>,
     pub reach: Vec<Reach>,
+    pub advice: Vec<crate::advice::Advice>,
     /// What could not be worked out.
     pub notes: Vec<String>,
 }
@@ -116,6 +119,14 @@ pub fn analyse(engine: &mut Engine, scene: &Scene, ask: &Ask) -> Found {
             Err(e) => out.notes.push(e),
         }
     }
+    if let Some(d) = ask.advice {
+        for b in scene.bodies.iter().filter(|b| b.visible && !matches!(b.kind, SceneBodyKind::Sheet { .. })) {
+            match crate::advice::advise(engine, scene, b.id, d) {
+                Ok(a) => out.advice.push(a),
+                Err(e) => out.notes.push(e),
+            }
+        }
+    }
     out
 }
 
@@ -183,7 +194,7 @@ pub fn report(engine: &mut Engine, scene: &Scene, body: BodyId, from: DVec3) -> 
 }
 
 /// The triangles of all bodies seen along one direction, sorted into squares.
-struct Shade {
+pub(crate) struct Shade {
     x: DVec3,
     y: DVec3,
     d: DVec3,
@@ -195,7 +206,7 @@ struct Shade {
 }
 
 impl Shade {
-    fn new(d: DVec3, tris: impl Iterator<Item = [DVec3; 3]>) -> Self {
+    pub(crate) fn new(d: DVec3, tris: impl Iterator<Item = [DVec3; 3]>) -> Self {
         let (x, y) = d.any_orthonormal_pair();
         let tris: Vec<[(DVec2, f64); 3]> = tris.map(|t| t.map(|p| (DVec2::new(p.dot(x), p.dot(y)), p.dot(d)))).collect();
         let (mut lo, mut hi) = (DVec2::INFINITY, DVec2::NEG_INFINITY);
@@ -224,7 +235,7 @@ impl Shade {
     }
 
     /// Whether anything stands further along than a point.
-    fn covered(&self, q: DVec3, slack: f64) -> bool {
+    pub(crate) fn covered(&self, q: DVec3, slack: f64) -> bool {
         let (p, h) = (DVec2::new(q.dot(self.x), q.dot(self.y)), q.dot(self.d));
         let c = self.square(p);
         self.cells[c[1] * self.n[0] + c[0]].iter().any(|i| {
@@ -239,6 +250,42 @@ impl Shade {
             u >= 0.0 && v >= 0.0 && w >= 0.0 && a.1 * u + b.1 * v + c.1 * w > h + slack
         })
     }
+}
+
+/// The way each face looks at the corners of its triangles, by corner and face, not always of
+/// length 1.
+pub(crate) fn corner_normals(engine: &mut Engine, b: &SceneBody) -> Result<HashMap<(u32, u32), DVec3>, String> {
+    let corners = |b: &SceneBody, t: usize| -> [DVec3; 3] { std::array::from_fn(|j| glam::Vec3::from(b.mesh.positions[b.mesh.indices[t * 3 + j] as usize]).as_dvec3()) };
+    // the way each face looks at the corners it shares with others, whose normals in the
+    // mesh may be the other face's: from the surface itself, or from the triangles of a mesh
+    let mut turned: HashMap<(u32, u32), DVec3> = HashMap::new();
+    for t in 0..b.mesh.indices.len() / 3 {
+        let tri = corners(b, t);
+        for j in 0..3 {
+            *turned.entry((b.mesh.indices[t * 3 + j], b.mesh.tri_face[t])).or_insert(DVec3::ZERO) += (tri[1] - tri[0]).cross(tri[2] - tri[0]);
+        }
+    }
+    if !matches!(b.kind, SceneBodyKind::Mesh) {
+        let mut on = vec![0u32; b.mesh.positions.len()];
+        for (i, _) in turned.keys() {
+            on[*i as usize] += 1;
+        }
+        let mut shared: Vec<Vec<u32>> = vec![Vec::new(); b.mesh.faces.len()];
+        for (i, f) in turned.keys().filter(|k| on[k.0 as usize] > 1) {
+            shared[*f as usize].push(*i);
+        }
+        for ((i, _), n) in turned.iter_mut().filter(|(k, _)| on[k.0 as usize] == 1) {
+            if let Some(v) = b.mesh.normals.get(*i as usize) {
+                *n = glam::Vec3::from(*v).as_dvec3();
+            }
+        }
+        for (f, ids) in shared.iter().enumerate() {
+            let at: Vec<DVec3> = ids.iter().map(|i| glam::Vec3::from(b.mesh.positions[*i as usize]).as_dvec3()).collect();
+            let n = engine.kernel().normals_at(b.mesh.faces[f], &at).map_err(|e| format!("{}: {e}", b.face_names[f]))?;
+            turned.extend(ids.iter().zip(n).filter(|(_, n)| *n != DVec3::ZERO).map(|(i, n)| ((*i, f as u32), n)));
+        }
+    }
+    Ok(turned)
 }
 
 /// What of every visible body can be reached coming straight in from the side `from` points
@@ -259,35 +306,7 @@ pub fn reach(engine: &mut Engine, scene: &Scene, from: DVec3) -> Result<Vec<Reac
     let mut out = Vec::new();
     for b in &seen {
         let sheet = matches!(b.kind, SceneBodyKind::Sheet { .. });
-        // the way each face looks at the corners it shares with others, whose normals in the
-        // mesh may be the other face's: from the surface itself, or from the triangles of a mesh
-        let mut turned: HashMap<(u32, u32), DVec3> = HashMap::new();
-        for t in 0..b.mesh.indices.len() / 3 {
-            let tri = corners(b, t);
-            for j in 0..3 {
-                *turned.entry((b.mesh.indices[t * 3 + j], b.mesh.tri_face[t])).or_insert(DVec3::ZERO) += (tri[1] - tri[0]).cross(tri[2] - tri[0]);
-            }
-        }
-        if !matches!(b.kind, SceneBodyKind::Mesh) {
-            let mut on = vec![0u32; b.mesh.positions.len()];
-            for (i, _) in turned.keys() {
-                on[*i as usize] += 1;
-            }
-            let mut shared: Vec<Vec<u32>> = vec![Vec::new(); b.mesh.faces.len()];
-            for (i, f) in turned.keys().filter(|k| on[k.0 as usize] > 1) {
-                shared[*f as usize].push(*i);
-            }
-            for ((i, _), n) in turned.iter_mut().filter(|(k, _)| on[k.0 as usize] == 1) {
-                if let Some(v) = b.mesh.normals.get(*i as usize) {
-                    *n = glam::Vec3::from(*v).as_dvec3();
-                }
-            }
-            for (f, ids) in shared.iter().enumerate() {
-                let at: Vec<DVec3> = ids.iter().map(|i| glam::Vec3::from(b.mesh.positions[*i as usize]).as_dvec3()).collect();
-                let n = engine.kernel().normals_at(b.mesh.faces[f], &at).map_err(|e| format!("{}: {e}", b.face_names[f]))?;
-                turned.extend(ids.iter().zip(n).filter(|(_, n)| *n != DVec3::ZERO).map(|(i, n)| ((*i, f as u32), n)));
-            }
-        }
+        let turned = corner_normals(engine, b)?;
         let mut r = Reach { body: b.id, faces: vec![(0.0, 0.0); b.mesh.faces.len()], pieces: Vec::new() };
         for t in 0..b.mesh.indices.len() / 3 {
             let tri = corners(b, t);

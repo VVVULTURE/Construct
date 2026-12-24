@@ -3,7 +3,9 @@
 //! model on screen, nothing of them is shown.
 
 use super::*;
+use construct_io::advice::{Fault, Limits};
 use construct_io::analysis::{Ask, Comb, Found};
+use construct_model::plastic::{self, PlasticRule};
 use construct_model::{AnalysisKind, SavedAnalysis};
 
 #[derive(Default)]
@@ -19,6 +21,12 @@ pub(crate) struct AnaUi {
     kept: [Option<String>; 3],
     /// One being renamed, and its new name.
     naming: Option<(String, String)>,
+    /// Which fault of Design Advice is painted; none: all of them.
+    fault: Option<Fault>,
+    /// The walls coloured by their thickness instead.
+    range: bool,
+    /// The plastic rule being changed, not yet used.
+    rule: Option<PlasticRule>,
     asked: Option<(Ask, u64)>,
     pub number: u64,
     /// The answer and the state of the design it is for.
@@ -29,12 +37,20 @@ pub(crate) struct AnaUi {
 const GOOD: [f32; 3] = [0.24, 0.72, 0.34];
 const SMALLER: [f32; 3] = [0.98, 0.80, 0.20];
 const BAD: [f32; 3] = [0.90, 0.24, 0.21];
+/// Where there is nothing wrong.
+const PLAIN: [f32; 3] = [0.62, 0.66, 0.70];
 const TOOTH: [f32; 3] = [0.95, 0.35, 0.85];
 const ISO: [f32; 3] = [0.10, 0.85, 0.95];
 
 /// A number as it is written, so that 0.1 does not turn into 0.10000000149.
 fn plain(v: f32) -> f64 {
     v.to_string().parse().unwrap_or(v as f64)
+}
+
+/// From blue at 0 over green to red at 1.
+fn spread(t: f32) -> [f32; 3] {
+    let t = t.clamp(0.0, 1.0) * 4.0;
+    [(t - 2.0).clamp(0.0, 1.0), if t < 2.0 { t.min(1.0) } else { (4.0 - t).min(1.0) }, (2.0 - t).clamp(0.0, 1.0)].map(|v| 0.12 + 0.8 * v)
 }
 
 /// Which of the three things shown at once an analysis is: shading, combs or isocurves.
@@ -54,6 +70,7 @@ fn icon(k: &AnalysisKind) -> &'static str {
         AnalysisKind::EnvironmentMap => "envana",
         AnalysisKind::MinimumRadius { .. } => "toolana",
         AnalysisKind::Accessibility { .. } => "reachana",
+        AnalysisKind::DesignAdvice { .. } => "adviceana",
         AnalysisKind::CurvatureComb { .. } => "combana",
         AnalysisKind::Isocurves { .. } => "isoana",
     }
@@ -80,6 +97,7 @@ impl App {
                 3 => AnalysisKind::EnvironmentMap,
                 4 => AnalysisKind::MinimumRadius { largest: plain(u.tool_max), smallest: plain(u.tool_min), sharp: u.tool_sharp },
                 5 => AnalysisKind::Accessibility { from: self.reach_from() },
+                6 => AnalysisKind::DesignAdvice { pull: glam::Vec3::from(draft_dir_vec(u.draft_dir)).as_dvec3() },
                 _ => return None,
             },
             1 if self.ana.comb && !self.ana.edges.is_empty() => AnalysisKind::CurvatureComb { edges: self.ana.edges.clone(), teeth: u.comb_teeth, tallest: plain(u.comb_size) },
@@ -99,6 +117,7 @@ impl App {
         match k {
             AnalysisKind::Zebra | AnalysisKind::EnvironmentMap => {}
             AnalysisKind::Draft { pull, threshold } => (u.draft_dir, u.draft_angle) = (side(*pull).unwrap_or(0), *threshold as f32),
+            AnalysisKind::DesignAdvice { pull } => u.draft_dir = side(*pull).unwrap_or(0),
             AnalysisKind::CurvatureMap { radius } => u.curv_radius = *radius as f32,
             AnalysisKind::MinimumRadius { largest, smallest, sharp } => (u.tool_max, u.tool_min, u.tool_sharp) = (*largest as f32, *smallest as f32, *sharp),
             AnalysisKind::Accessibility { from } => {
@@ -251,6 +270,19 @@ impl App {
         48usize.div_ceil(self.ui_cfg.iso_teeth.clamp(2, 100) as usize - 1)
     }
 
+    /// What the design's plastic rule comes to.
+    fn limits(&self) -> Result<Limits, String> {
+        construct_io::advice::limits(&self.doc).map(|l| l.1)
+    }
+
+    /// Selects a face told of in an alert.
+    fn point_at_face(&mut self, body: BodyId, face: usize, at: DVec3, out: DVec3) {
+        let Some(names) = self.scene.as_ref().and_then(|s| s.body(body)).map(|b| &b.face_names) else { return };
+        let Some(name) = names.get(face).cloned() else { return };
+        let of = construct_model::naming::pieces(names, &name);
+        self.sel = vec![Sel::Face { body, name, hint: Hint { of, point: at, dir: out } }];
+    }
+
     /// Asks the kernel's thread for what the analyses on show need.
     fn feed_analysis(&mut self) {
         let u = &self.ui_cfg;
@@ -279,8 +311,9 @@ impl App {
             line_teeth: (u.iso_teeth.clamp(2, 100) as usize - 1) * self.iso_steps() + 1,
             inside: u.analysis == 4,
             reach: (u.analysis == 5).then(|| self.reach_from()),
+            advice: (u.analysis == 6).then(|| glam::Vec3::from(draft_dir_vec(u.draft_dir)).as_dvec3()),
         };
-        if ask.edges.is_empty() && ask.faces.is_empty() && !ask.inside && ask.reach.is_none() {
+        if ask.edges.is_empty() && ask.faces.is_empty() && !ask.inside && ask.reach.is_none() && ask.advice.is_none() {
             (self.ana.asked, self.ana.answer) = (None, None);
             self.ana.number += 1;
             return;
@@ -313,7 +346,7 @@ impl App {
     pub(super) fn ana_key(&self) -> String {
         let u = &self.ui_cfg;
         let f = self.found().map(|f| Arc::as_ptr(f) as usize);
-        format!("{f:?} {} {} {} {} {} {} {} {} {} {} {}", u.iso_size, u.iso_teeth, u.analysis, u.tool_max, u.tool_min, u.tool_sharp, u.comb_size, u.iso_combs, u.comb_teeth, self.ana.comb, self.ana.iso)
+        format!("{f:?} {:?} {} {} {} {} {} {} {} {} {} {} {} {}", (u.analysis == 6).then(|| self.limits()), self.ana.fault.map_or(9, |f| f as u8 as u32) + 100 * self.ana.range as u32, u.iso_size, u.iso_teeth, u.analysis, u.tool_max, u.tool_min, u.tool_sharp, u.comb_size, u.iso_combs, u.comb_teeth, self.ana.comb, self.ana.iso)
     }
 
     /// The sharp inside edges of a body, where they are to be shown.
@@ -327,7 +360,7 @@ impl App {
     /// A body's triangles in the colours of the tool radius or reach analysis.
     pub(super) fn ana_paint(&self, id: BodyId, m: &construct_geom::BodyMesh, normals: &[[f32; 3]]) -> Option<Arc<Vec<Vtx>>> {
         let u = &self.ui_cfg;
-        let found = self.found().filter(|_| matches!(u.analysis, 4 | 5))?;
+        let found = self.found().filter(|_| matches!(u.analysis, 4..=6))?;
         let mut h = std::collections::hash_map::DefaultHasher::new();
         self.ana_key().hash(&mut h);
         let key = h.finish();
@@ -348,6 +381,23 @@ impl App {
                     (0..3).map(move |j| (t * 3 + j, col))
                 })
                 .map(|(j, col)| Vtx { pos: m.positions[m.indices[j] as usize], nrm: normals[j], col, fin: crate::gpu::NO_FINISH })
+                .collect()
+        } else if u.analysis == 6 {
+            let a = found.advice.iter().find(|a| a.body == id)?;
+            let l = self.limits().ok()?;
+            let top = l.thickest * 1.25;
+            a.patches
+                .iter()
+                .flat_map(|p| {
+                    let bad = Fault::ALL.into_iter().filter(|f| self.ana.fault.is_none_or(|g| g == *f)).any(|f| a.wrong(p, f, &l).is_some());
+                    let col = match p.thick {
+                        Some(t) if self.ana.range => spread((t / top) as f32),
+                        _ if self.ana.range => PLAIN,
+                        _ if bad => BAD,
+                        _ => PLAIN,
+                    };
+                    (0..3).map(move |j| vtx(p.at[j], p.normals[j], col))
+                })
                 .collect()
         } else {
             let r = found.reach.iter().find(|r| r.body == id)?;
@@ -429,6 +479,9 @@ impl App {
         let bends = found.as_ref().map(|f| (size(1.0 / sharpest(f.edges.iter()).max(1e-12)), sharpest(f.edges.iter()) > 1e-9, size(1.0 / sharpest(f.lines.iter()).max(1e-12)), sharpest(f.lines.iter()) > 1e-9));
         let (mut cfg, mut ana) = (self.ui_cfg.clone(), (self.ana.comb, self.ana.iso, self.ana.from));
         let (edges, faces) = (self.ana.edges.len(), self.ana.faces.len());
+        let scene = self.scene.as_deref();
+        let advice = if a == 6 { self.advice_told() } else { Told::default() };
+        let mut picked = Did { fault: self.ana.fault, range: self.ana.range, rule: self.ana.rule.clone(), ..Did::default() };
         egui::Area::new(ui.scope_id().with("analysis")).pivot(egui::Align2::LEFT_BOTTOM).fixed_pos(rect.left_bottom() + egui::vec2(12.0, -12.0)).show(ui.ctx(), |ui| {
             egui::Frame::popup(ui.style()).show(ui, |ui| {
                 ui.set_width(280.0);
@@ -564,6 +617,21 @@ impl App {
                     }
                     _ => {}
                 }
+                if a == 6 {
+                    if head(ui, "Design Advice", 0, &mut marks) {
+                        cfg.analysis = 0;
+                        save = true;
+                    }
+                    ui.horizontal(|ui| {
+                        ui.label("The mould opens along");
+                        save |= dirs(ui, "advice_dir", &mut cfg.draft_dir, None);
+                    });
+                    advice_ui(ui, scene, &advice, &mut picked, &mut marks);
+                    if found.is_none() {
+                        ui.label(&wait);
+                    }
+                    small(ui, "Read from the display mesh, each body by itself. Thicknesses are those Protolabs publishes; the gap is a starting value.");
+                }
                 let teeth = |ui: &mut egui::Ui, n: &mut u32, tall: &mut f32, id: &str, marks: &mut Vec<(String, egui::Rect)>| {
                     let mut c = false;
                     ui.horizontal(|ui| {
@@ -632,6 +700,14 @@ impl App {
         });
         self.mark_handles(marks);
         self.ui_cfg = cfg;
+        (self.ana.fault, self.ana.range, self.ana.rule) = (picked.fault, picked.range, picked.rule);
+        if let Some(r) = picked.used {
+            self.ana.rule = None;
+            self.apply(Command::SetPlasticRule { rule: Some(r) });
+        }
+        if let Some((b, f, at, out)) = picked.face {
+            self.point_at_face(b, f, at, out);
+        }
         (self.ana.comb, self.ana.iso, self.ana.from) = ana;
         if save {
             self.save_ui();
@@ -641,11 +717,207 @@ impl App {
         }
     }
 
+    /// The alerts in words, and the rule they are by.
+    fn advice_told(&self) -> Told {
+        let rule = self.doc.plastic_rule.clone().unwrap_or_default();
+        let mut t = Told { limits: self.limits(), rule, ..Told::default() };
+        let (Some(f), Ok(l)) = (self.found(), &t.limits) else { return t };
+        for a in &f.advice {
+            let Some(b) = self.scene.as_ref().and_then(|s| s.body(a.body)) else { continue };
+            if let Some(u) = a.usual {
+                t.usual.push(format!("{}: walls are mostly {} thick", b.name, self.len_text((u * 1e3).round() / 1e3)));
+            }
+            for w in a.alerts(l) {
+                let size = || self.len_text((w.worst * 1e3).round() / 1e3);
+                let (what, long) = match w.fault {
+                    Fault::Undercut => (String::new(), "cannot leave the mould either way: turn the part, open the shape to one side, or plan a slide"),
+                    Fault::LittleDraft => (format!(", {:.2}\u{b0}", w.worst.max(0.0)), "give it a slope with Modify > Draft"),
+                    Fault::TooThin => (format!(", {}", size()), "may not fill, or break: make it thicker"),
+                    Fault::TooThick => (format!(", {}", size()), "cools slowly and sinks in: hollow it out, or use ribs"),
+                    Fault::Uneven => (format!(", {}", size()), "cools unevenly and warps: go from one thickness to the other slowly"),
+                    Fault::NarrowGap => (format!(", {}", size()), "leaves thin steel in the mould: move the walls apart"),
+                };
+                let face = b.face_names.get(w.face).map(|n| labels::face(n)).unwrap_or_default();
+                t.alerts.push((w.fault, format!("{face} on {}{what}", b.name), long, (a.body, w.face, w.at, w.out)));
+            }
+        }
+        t
+    }
+
     /// What the analyses show, for scripted runs.
     pub(super) fn print_analysis(&self) {
         println!("kept: {:?} on show {:?} {:?}", self.doc.analyses, self.ana.kept, [0, 1, 2].map(|i| self.ana_now(i)));
         let Some(f) = self.found() else { return };
         let long = |c: &[Comb]| c.iter().map(|c| c.windows(2).map(|w| (w[1].0 - w[0].0).length()).sum::<f64>()).sum::<f64>();
         println!("analysis: {} edges {} teeth {} bend {:.6} lines {} long {:.3} bend {:.6} tight {:?} sharp {:?} reach {:?} notes {:?}", self.ui_cfg.analysis, f.edges.len(), f.edges.iter().map(Vec::len).sum::<usize>(), sharpest(f.edges.iter()), f.lines.len(), long(&f.lines), sharpest(f.lines.iter()), f.inside.iter().map(|i| i.tightest.map(|t| (t * 1e4).round() / 1e4)).collect::<Vec<_>>(), f.inside.iter().map(|i| i.sharp.len()).collect::<Vec<_>>(), f.reach.iter().map(|r| r.faces.iter().fold((0.0, 0.0), |s, f| (s.0 + f.0, s.1 + f.1))).map(|(a, b)| format!("{b:.1}/{a:.1}")).collect::<Vec<_>>(), f.notes);
+    }
+}
+
+/// What Design Advice has to say.
+struct Told {
+    rule: PlasticRule,
+    limits: Result<Limits, String>,
+    usual: Vec<String>,
+    /// What is wrong, where in words, what to do about it, and the place.
+    alerts: Vec<(Fault, String, &'static str, Place)>,
+}
+
+impl Default for Told {
+    fn default() -> Self {
+        Told { rule: PlasticRule::default(), limits: Err(String::new()), usual: vec![], alerts: vec![] }
+    }
+}
+
+/// A face of a body by its place in the list, a point on it and the way out there.
+type Place = (BodyId, usize, DVec3, DVec3);
+
+/// What was done in its panel.
+#[derive(Default)]
+struct Did {
+    fault: Option<Fault>,
+    range: bool,
+    rule: Option<PlasticRule>,
+    used: Option<PlasticRule>,
+    face: Option<Place>,
+}
+
+fn advice_ui(ui: &mut egui::Ui, sc: Option<&Scene>, told: &Told, did: &mut Did, marks: &mut Vec<(String, egui::Rect)>) {
+    use construct_params::Dim;
+    ui.horizontal(|ui| {
+        ui.label("Plastic");
+        let r = egui::ComboBox::from_id_salt("plastic").width(170.0).selected_text(&told.rule.name).show_ui(ui, |ui| {
+            for (i, r) in plastic::library().into_iter().enumerate() {
+                let b = ui.selectable_label(r == told.rule, &r.name);
+                marks.push((format!("plastic{i}"), b.rect));
+                if b.clicked() {
+                    did.used = Some(r);
+                }
+            }
+        });
+        marks.push(("plastic".into(), r.response.rect));
+        let r = ui.selectable_label(did.rule.is_some(), "Edit");
+        marks.push(("plastic-edit".into(), r.rect));
+        if r.clicked() {
+            did.rule = if did.rule.is_some() { None } else { Some(told.rule.clone()) };
+        }
+    });
+    if let Some(r) = &mut did.rule {
+        ui.horizontal(|ui| {
+            ui.label("Name");
+            ui.text_edit_singleline(&mut r.name);
+        });
+        expr_field(ui, "Thinnest wall", &mut r.thinnest, sc, Dim::LENGTH);
+        let b = ui.scope(|ui| expr_field(ui, "Thickest wall", &mut r.thickest, sc, Dim::LENGTH));
+        marks.push(("plastic-thickest".into(), b.response.rect));
+        expr_field(ui, "Off the usual thickness, at most", &mut r.variation, sc, Dim::NONE);
+        expr_field(ui, "Least draft", &mut r.draft, sc, Dim::ANGLE);
+        expr_field(ui, "Narrowest gap", &mut r.gap, sc, Dim::LENGTH);
+        let b = ui.add_enabled(*r != told.rule, egui::Button::new("Use these values"));
+        marks.push(("plastic-use".into(), b.rect));
+        if b.clicked() {
+            did.used = Some(r.clone());
+        }
+    }
+    match &told.limits {
+        Err(e) => {
+            ui.colored_label(Color32::from_rgb(240, 170, 80), e);
+        }
+        Ok(l) => {
+            let _ = ui.label(RichText::new(format!("Walls {:.3} to {:.3} mm, draft {:.3}\u{b0}, gaps {:.3} mm", l.thinnest, l.thickest, l.draft, l.gap)).small().weak());
+        }
+    }
+    for u in told.usual.iter().take(4) {
+        ui.label(u);
+    }
+    ui.horizontal_wrapped(|ui| {
+        let r = ui.selectable_label(did.fault.is_none() && !did.range, format!("All {}", told.alerts.len()));
+        marks.push(("advice-all".into(), r.rect));
+        if r.clicked() {
+            (did.fault, did.range) = (None, false);
+        }
+        for f in Fault::ALL {
+            let n = told.alerts.iter().filter(|a| a.0 == f).count();
+            if n == 0 && did.fault != Some(f) {
+                continue;
+            }
+            let r = ui.selectable_label(did.fault == Some(f) && !did.range, format!("{} {n}", f.title()));
+            marks.push((format!("advice-{f:?}"), r.rect));
+            if r.clicked() {
+                (did.fault, did.range) = (Some(f), false);
+            }
+        }
+        let r = ui.selectable_label(did.range, "Thickness").on_hover_text("blue is thin, red thicker than allowed");
+        marks.push(("advice-range".into(), r.rect));
+        if r.clicked() {
+            did.range = !did.range;
+        }
+    });
+    egui::ScrollArea::vertical().id_salt("advice").max_height(170.0).show(ui, |ui| {
+        for (i, (f, at, long, place)) in told.alerts.iter().filter(|a| did.fault.is_none_or(|f| f == a.0)).enumerate().take(200) {
+            let r = ui.add(egui::Button::selectable(false, format!("{}: {at}", f.title())).wrap()).on_hover_text(*long);
+            marks.push((format!("alert{i}"), r.rect));
+            if r.clicked() {
+                did.face = Some(*place);
+            }
+        }
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::logic::{Run, sized};
+    use super::*;
+
+    /// A block of 60 is too thick for ABS and its sides stand upright: told, chosen by clicks,
+    /// painted, and gone after the rule was changed; undo brings the rule back.
+    #[test]
+    fn advice_is_asked_for_read_and_followed_by_clicks() {
+        let mut r = Run::new();
+        r.a.apply(Command::AddFeature { name: None, kind: sized("60"), index: None });
+        r.shown();
+        r.a.run_tool("adviceana");
+        let until = |r: &mut Run| {
+            for _ in 0..600 {
+                r.frame(vec![]);
+                if r.a.found().is_some_and(|f| !f.advice.is_empty()) {
+                    // the panel takes its size over some frames
+                    (0..4).for_each(|_| r.frame(vec![]));
+                    return;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            panic!("no answer: {:?}", r.a.ana.answer.as_ref().map(|a| a.1.is_ok()));
+        };
+        until(&mut r);
+        let count = |r: &Run, f: Fault| r.a.advice_told().alerts.iter().filter(|a| a.0 == f).count();
+        assert_eq!((count(&r, Fault::TooThick), count(&r, Fault::LittleDraft), count(&r, Fault::TooThin)), (6, 4, 0));
+        let body = r.a.scene.as_ref().unwrap().bodies[0].id;
+        let red = |r: &Run| {
+            let s = r.a.scene.clone().unwrap();
+            let v = r.a.ana_paint(body, &s.bodies[0].mesh, &[]).unwrap();
+            v.iter().filter(|v| v.col == BAD).count() as f64 / v.len() as f64
+        };
+        assert_eq!(red(&r), 1.0);
+        r.click("advice-LittleDraft");
+        r.frame(vec![]);
+        assert!(red(&r) > 0.3 && red(&r) < 0.99, "{} {:?} {}", red(&r), r.a.ana.fault, r.a.ana_key());
+        r.click("alert0");
+        assert!(matches!(&r.a.sel[..], [Sel::Face { body: b, name, hint }] if *b == body && !name.ends_with('z') && hint.dir.z.abs() < 1e-9), "{:?}", r.a.sel);
+        // the rule: another plastic, then one of our own
+        r.click("plastic-edit");
+        r.frame(vec![]);
+        r.frame(vec![]);
+        let rule = r.a.ana.rule.as_mut().unwrap();
+        (rule.name, rule.thickest, rule.draft) = ("Ours".into(), "100 mm".into(), "0 deg".into());
+        r.frame(vec![]);
+        r.frame(vec![]);
+        r.click("plastic-use");
+        r.shown();
+        until(&mut r);
+        assert_eq!(r.a.doc.plastic_rule.as_ref().unwrap().name, "Ours");
+        assert!(r.a.advice_told().alerts.is_empty() && red(&r) == 0.0);
+        r.key(egui::Key::Z, egui::Modifiers::COMMAND);
+        r.shown();
+        assert!(r.a.doc.plastic_rule.is_none());
     }
 }

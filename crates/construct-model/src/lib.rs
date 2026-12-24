@@ -20,6 +20,7 @@ pub mod engine;
 pub mod loft;
 pub mod look;
 pub mod graded;
+pub mod plastic;
 pub mod material;
 pub mod measure;
 pub mod animation;
@@ -461,6 +462,8 @@ pub enum AnalysisKind {
     EnvironmentMap,
     MinimumRadius { largest: f64, smallest: f64, sharp: bool },
     Accessibility { from: glam::DVec3 },
+    /// By the design's plastic rule, for a mould that opens along an axis both ways.
+    DesignAdvice { pull: glam::DVec3 },
     /// The tallest tooth in percent of the model's size.
     CurvatureComb { edges: Vec<(BodyId, String)>, teeth: u32, tallest: f64 },
     Isocurves { faces: Vec<(BodyId, String)>, lines: u32, u: bool, v: bool, combs: bool, teeth: u32, tallest: f64 },
@@ -475,6 +478,7 @@ impl AnalysisKind {
             AnalysisKind::EnvironmentMap => "Environment Map",
             AnalysisKind::MinimumRadius { .. } => "Minimum Radius",
             AnalysisKind::Accessibility { .. } => "Accessibility",
+            AnalysisKind::DesignAdvice { .. } => "Design Advice",
             AnalysisKind::CurvatureComb { .. } => "Curvature Comb",
             AnalysisKind::Isocurves { .. } => "Isocurves",
         }
@@ -485,9 +489,9 @@ impl AnalysisKind {
         let size = |r: f64| (0.001..=1e5).contains(&r);
         match self {
             AnalysisKind::Zebra | AnalysisKind::EnvironmentMap => Ok(()),
-            AnalysisKind::Draft { pull, .. } if !glam::DVec3::AXES.iter().any(|a| *pull == *a || *pull == -*a) => Err("the pull direction must be along an axis"),
+            AnalysisKind::Draft { pull, .. } | AnalysisKind::DesignAdvice { pull } if !glam::DVec3::AXES.iter().any(|a| *pull == *a || *pull == -*a) => Err("the pull direction must be along an axis"),
             AnalysisKind::Draft { threshold, .. } if !(0.0..=45.0).contains(threshold) => Err("the threshold must be from 0 to 45 degrees"),
-            AnalysisKind::Draft { .. } => Ok(()),
+            AnalysisKind::Draft { .. } | AnalysisKind::DesignAdvice { .. } => Ok(()),
             AnalysisKind::CurvatureMap { radius } => if (0.01..=1e5).contains(radius) { Ok(()) } else { Err("the reference radius must be from 0.01 to 100000 mm") },
             AnalysisKind::MinimumRadius { largest, smallest, .. } => if size(*largest) && size(*smallest) && smallest <= largest { Ok(()) } else { Err("tool radii must be from 0.001 to 100000 mm, the smallest not over the largest") },
             AnalysisKind::Accessibility { from } => if (from.length() - 1.0).abs() < 1e-6 { Ok(()) } else { Err("the direction must have a length of 1") },
@@ -3156,6 +3160,9 @@ pub struct Document {
     /// What sheet metal features use where a field is blank; none: the first rule of the library.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sheet_rule: Option<sheetmetal::SheetRule>,
+    /// What Design Advice asks of a moulded part; none: the first rule of the library.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plastic_rule: Option<plastic::PlasticRule>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub components: Vec<Component>,
     /// For features that place a component again: the bodies it was given since.
@@ -3217,6 +3224,7 @@ impl Default for Document {
             direct: false,
             drawings: Vec::new(),
             sheet_rule: None,
+            plastic_rule: None,
             components: Vec::new(),
             late: BTreeMap::new(),
             configurations: Vec::new(),

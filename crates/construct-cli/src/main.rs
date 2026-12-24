@@ -85,6 +85,7 @@ USAGE:
                    [--quality draft|normal|excellent | --samples N] [--cpu]   (.mp4 and .webm are made by ffmpeg, if it is installed)
   construct animate <file.construct> --list
   construct surface <file.construct> <body> [--pull X,Y,Z] [--min-draft DEG]   (curvature and draft per face, inside radii, reach)
+  construct advice <file.construct> <body> [--pull X,Y,Z]   (hard to mould in plastic, by the design's plastic rule: walls, undercuts, draft, gaps)
   construct motion <file.construct> <param> <from> <to> [--steps N] [--unit deg|mm] [--clearance MM]
                   (drives a parameter through a range and checks for collisions at each step)
   construct motion <file.construct> --study NAME [--every N] [--clearance MM]
@@ -594,7 +595,7 @@ fn main() -> ExitCode {
             Ok(ExitCode::SUCCESS)
         }
         "animate" => animate::run(&args).map(|()| ExitCode::SUCCESS),
-        "surface" => {
+        "surface" | "advice" => {
             // construct surface FILE BODY [--pull X,Y,Z] [--min-draft DEG]
             let p = args.get(1).ok_or("missing file")?;
             let body: construct_model::BodyId = args.get(2).ok_or("missing body (e.g. f2.0)")?.parse().map_err(|e| format!("body: {e}"))?;
@@ -608,6 +609,13 @@ fn main() -> ExitCode {
                 }
                 None => glam::DVec3::Z,
             };
+            if args[0] == "advice" {
+                let doc = load(p)?;
+                let mut e = engine();
+                let scene = e.recompute(&doc);
+                print!("{}", construct_io::advice::report(&mut e, &scene, &doc, body, pull)?);
+                return Ok(ExitCode::SUCCESS);
+            }
             let min_draft: f64 = opt(&args, "--min-draft").map(|v| v.parse().map_err(|_| "--min-draft: degrees")).transpose()?.unwrap_or(1.0);
             let doc = load(p)?;
             let mut e = engine();

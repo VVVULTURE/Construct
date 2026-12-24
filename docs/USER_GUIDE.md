@@ -157,6 +157,17 @@ click a line to see it.
 **Assembly and measurement:** New Component, Place Again, Joint, As-Built Joint, Constrain, Measure,
 Zebra Analysis (reflection stripes that kink where faces are not tangent).
 
+## Parts moulded in plastic
+
+DESIGN > INSPECT > **Design Advice** looks at every visible solid as a part to be moulded. Choose the
+plastic and the way the mould opens. It lists walls that are too thin or too thick, places where the
+thickness changes a lot, what would be caught in the mould (*undercut*), walls with too little draft, and
+gaps so narrow that the steel between them would be thin. Click one to select its face; rest on it to
+read what helps. *Thickness* colours every wall instead, from blue (thin) to red (too thick).
+
+*Edit* changes the values for this design. The wall thicknesses are those Protolabs publishes for each
+plastic; the other values are starting points, and the maker of the mould has the last word.
+
 ## Patterns over a face
 
 DESIGN > CREATE > **Geometric Pattern**, then a flat face, covers it with circles, squares, hexagons or

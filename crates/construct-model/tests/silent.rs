@@ -346,6 +346,7 @@ fn every_command_is_undone_exactly_and_leaves_no_trace_when_refused() {
         Command::SetMotions { motions: vec![] },
         Command::SetDrawings { drawings: vec![] },
         Command::SetSheetRule { rule: Some(rule) },
+        Command::SetPlasticRule { rule: Some(plastic::PlasticRule::default()) },
         Command::SetAnalyses { analyses: vec![SavedAnalysis { name: s("Stripes"), kind: AnalysisKind::Zebra }] },
         Command::SetNamedViews { views: vec![views::NamedView { name: s("Near"), target: DVec3::ZERO, azimuth: 0.0, elevation: 0.0, distance: 10.0, orthographic: false, focal: 38.0, shows: None }] },
         Command::SetCallouts { callouts: vec![callout::Callout { id: 0, on: vec![callout::Spot { on: callout::On::Face(FaceRef { body, name: s("f2:+z"), hint: None }), at: DVec3::splat(0.5) }], says: callout::Says::Symbol(construct_drawing::AnnotationKind::Note { text: s("KEEP DRY") }), offset: DVec3::new(0.0, 0.0, 5.0) }] },
