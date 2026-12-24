@@ -48,6 +48,88 @@ fn a_hollow_stays_hollow() {
     near(volume(&repair(&m)), 1000.0);
 }
 
+/// A hollow part all of whose faces look the wrong way is that part, not a full one.
+#[test]
+fn a_hollow_part_inside_out_stays_hollow() {
+    let mut m = TriMesh::default();
+    cube(&mut m, [0.0; 3], 10.0, true);
+    cube(&mut m, [2.0; 3], 6.0, false);
+    near(volume(&repair(&m)), 784.0);
+    // with a solid in the hollow, facing the wrong way too
+    cube(&mut m, [4.0; 3], 2.0, true);
+    near(volume(&repair(&m)), 792.0);
+    near(volume(&facing(&m)), 792.0);
+}
+
+/// A second body that reaches into the hollow of a first does not fill what is left of it.
+#[test]
+fn a_hollow_that_another_body_reaches_into_stays() {
+    let mut m = one();
+    cube(&mut m, [2.0; 3], 6.0, true);
+    cube(&mut m, [-5.0, -5.0, -5.0], 9.0, false);
+    assert_eq!(facing(&m), m);
+    near(volume(&repair(&m)), volume(&m));
+}
+
+/// Correct solids of any shape, with hollows and with edges four faces meet in, stay as they are,
+/// and come back when they are turned inside out.
+#[test]
+fn a_correct_solid_is_left_alone() {
+    let v = |m: &TriMesh| (0..m.triangle_count()).map(|t| m.tri(t)).map(|[a, b, c]| a.dot(b.cross(c)) / 6.0).sum::<f64>();
+    let mut r = 88172645463325252u64;
+    for n in 0..3000 {
+        let cells: Vec<bool> = (0..64).map(|_| { r ^= r << 13; r ^= r >> 7; r ^= r << 17; r % 100 < 55 }).collect();
+        let full = |c: [i32; 3]| c.iter().all(|v| (0..4).contains(v)) && cells[(c[0] + 4 * c[1] + 16 * c[2]) as usize];
+        let mut m = TriMesh::default();
+        for i in (0..64i32).filter(|i| cells[*i as usize]) {
+            let c = [i % 4, i / 4 % 4, i / 16];
+            for (axis, side) in (0..6).map(|k| (k / 2, k as i32 % 2)) {
+                let mut to = c;
+                to[axis] += 2 * side - 1;
+                if full(to) {
+                    continue;
+                }
+                let at = |a: i32, b: i32| {
+                    let mut p = c;
+                    p[axis] += side;
+                    p[(axis + 1) % 3] += a;
+                    p[(axis + 2) % 3] += b;
+                    p.map(|v| v as f32)
+                };
+                let first = m.positions.len() as u32;
+                m.positions.extend([at(0, 0), at(1, 0), at(1, 1), at(0, 1)]);
+                m.indices.extend(if side == 1 { [0, 1, 2, 0, 2, 3] } else { [0, 2, 1, 0, 3, 2] }.map(|q| first + q));
+            }
+        }
+        assert!(facing(&m) == m, "{n}");
+        assert!((v(&repair(&m)) - v(&m)).abs() < 1e-3, "{n}");
+        let mut out = m.clone();
+        out.indices.chunks_exact_mut(3).for_each(|t| t.swap(1, 2));
+        assert!((v(&facing(&out)) - v(&m)).abs() < 1e-3, "{n}: {} for {}", v(&facing(&out)), v(&m));
+    }
+}
+
+/// Only triangles that face the wrong way are turned; everything else is left as it is.
+#[test]
+fn facing_turns_triangles_and_nothing_else() {
+    let mut m = one();
+    cube(&mut m, [2.0; 3], 6.0, true);
+    cube(&mut m, [10.0, 0.0, 0.0], 10.0, false);
+    cube(&mut m, [26.0, 0.0, 0.0], 10.0, false);
+    assert_eq!(facing(&m), m);
+    // without welding: every triangle with corners of its own, two of them on one place
+    let mut loose = TriMesh::default();
+    for i in &m.indices {
+        loose.positions.push(m.positions[*i as usize]);
+        loose.indices.push(loose.indices.len() as u32);
+    }
+    loose.indices.extend([0, 0, 1]);
+    assert_eq!(facing(&loose), loose);
+    let mut bad = loose.clone();
+    [3, 4, 20, 40].iter().for_each(|t| bad.indices.swap(3 * t + 1, 3 * t + 2));
+    assert_eq!(facing(&bad), loose);
+}
+
 #[test]
 fn an_open_box_is_not_turned_inside_out_by_where_it_stands() {
     for at in [100.0, 0.0, -100.0] {

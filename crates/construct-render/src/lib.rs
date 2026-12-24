@@ -1585,7 +1585,7 @@ mod tests {
         let cam = Camera::fit(&meshes, -60.0, 30.0);
         let s = Settings { width: 96, height: 64, samples: 200, ..Default::default() };
         let (tx, rx) = std::sync::mpsc::channel();
-        let r = cpu::CpuRender::start(Scene::new(&meshes), cam, s, Some(200), move || drop(tx.send(()))).unwrap();
+        let r = cpu::CpuRender::start(Scene::new(&meshes), cam, s, Some(200), move || { let _ = tx.send(()); }).unwrap();
         // the channel closes when it is done
         let rounds = rx.iter().count();
         assert!(rounds > 1 && r.samples() == 200, "{rounds} rounds, {} samples", r.samples());
@@ -1597,7 +1597,7 @@ mod tests {
         assert!(apart(&a, &b) < 0.4 * apart(&few, &b), "{} and {}", apart(&a, &b), apart(&few, &b));
         // on and on, until it is stopped
         let (tx, rx) = std::sync::mpsc::channel();
-        let r = cpu::CpuRender::start(Scene::new(&meshes), cam, s, None, move || drop(tx.send(()))).unwrap();
+        let r = cpu::CpuRender::start(Scene::new(&meshes), cam, s, None, move || { let _ = tx.send(()); }).unwrap();
         (rx.recv().unwrap(), rx.recv().unwrap());
         r.stop();
         while rx.recv_timeout(std::time::Duration::from_secs(20)).is_ok() {}

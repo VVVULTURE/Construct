@@ -1,5 +1,7 @@
 //! The preferences window. Every change is applied and saved at once.
 use crate::app::App;
+#[cfg(test)]
+use crate::app::rfd;
 use construct_params::LengthUnit;
 use eframe::egui::{self, RichText};
 

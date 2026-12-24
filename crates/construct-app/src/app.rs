@@ -76,7 +76,7 @@ mod logic;
 mod sessions;
 /// In a test no window of the system opens: every file dialog is cancelled at once.
 #[cfg(test)]
-use sessions::rfd;
+pub(crate) use sessions::rfd;
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Sel {
@@ -265,7 +265,7 @@ pub struct App {
     clearance: f64,
     interference: Option<Vec<String>>,
     interference_rx: Option<std::sync::mpsc::Receiver<Result<Vec<String>, String>>>,
-    slicing: Option<std::sync::mpsc::Receiver<Result<(String, construct_slice::Stats), String>>>,
+    slicing: Option<std::sync::mpsc::Receiver<Result<(String, construct_slice::Stats, Option<String>), String>>>,
     section: Option<f32>,
     log: Vec<(String, bool)>,
     show_params: bool,
@@ -7965,7 +7965,12 @@ impl App {
                 self.slicing = None;
                 match r {
                     Err(e) => self.error(e),
-                    Ok((g, st)) => self.save_gcode(g, st),
+                    Ok((g, st, left)) => {
+                        self.save_gcode(g, st);
+                        if let Some(t) = left {
+                            self.error(t);
+                        }
+                    }
                 }
             }
         } else if ui.button("Slice to G-code…").clicked() {
@@ -8052,7 +8057,10 @@ impl App {
                         None => mesh,
                     }),
                 };
-                let r = mesh.and_then(|m| construct_slice::slice(&m, &settings)).map(|sl| construct_slice::gcode(&sl));
+                let r = mesh.and_then(|m| construct_slice::slice(&m, &settings)).map(|sl| {
+                    let (g, st) = construct_slice::gcode(&sl);
+                    (g, st, sl.left_out_text())
+                });
                 let _ = tx.send(r);
             });
             self.slicing = Some(rx);
@@ -8280,8 +8288,14 @@ impl App {
             ui.add(egui::DragValue::new(&mut self.cut_kerf).range(0.0..=5.0).speed(0.01).prefix("kerf ").suffix(" mm"));
             if ui.button("Profile cut G-code (laser/waterjet)…").clicked() {
                 let c = construct_slice::cam::CutSettings { kerf: self.cut_kerf, ..Default::default() };
-                match construct_slice::cam::profile_cut(&construct_io::print_mesh(s), &c) {
+                let mesh = construct_io::print_mesh(s);
+                let job = construct_slice::cam::profile_cut(&mesh, &c).and_then(|j| construct_slice::check::cut(&mesh, &c, &j.1).map(|_| j).map_err(|e| format!("not written: {e}")));
+                match job {
                     Ok((loops, g, len)) => {
+                        let small = construct_slice::cam::cut_left_out(&mesh, &c, &loops);
+                        if let Some((at, size)) = small.first() {
+                            self.error(format!("not cut: {} too small for this cut; the first is {size:.2} mm large at x {:.2}, y {:.2}", if small.len() == 1 { "1 place".into() } else { format!("{} places", small.len()) }, at.x, at.y));
+                        }
                         if let Some(p) = rfd::FileDialog::new().add_filter("G-code", &["nc", "gcode"]).set_file_name(format!("{}-cut.nc", self.doc.meta.name)).save_file() {
                             match std::fs::write(&p, g) {
                                 Ok(()) => self.info(format!("{} contours, {len:.0} mm of cut: {}", loops.len(), p.display())),
@@ -10442,7 +10456,9 @@ impl App {
             self.select_all();
         }
         for k in keys {
-            if on_sheet && self.sheet_key(k) {
+            // a tool that waits for a pick is left first, whatever the sheet does with the key
+            let asked = k == Key::Escape && (self.waiting.is_some() || self.pick_sketch_plane || self.measuring.on);
+            if on_sheet && !asked && self.sheet_key(k) {
                 continue;
             }
             if self.select.boundary.is_some() && matches!(k, Key::Escape | Key::Enter) {

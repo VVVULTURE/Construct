@@ -208,7 +208,128 @@ fn blank_field(ui: &mut egui::Ui, label: &str, tip: &str, text: &mut String, sc:
 
 #[cfg(test)]
 mod tests {
+    use super::logic::Run;
     use super::*;
+
+    fn sketch(r: &mut Run, plane: PlaneRef, draw: &dyn Fn(&mut Sketch2d)) -> FeatureId {
+        let mut sketch = Sketch2d::default();
+        draw(&mut sketch);
+        r.a.apply(Command::AddFeature { name: None, kind: FeatureKind::Sketch { plane, sketch, projected: vec![] }, index: None }).unwrap().feature.unwrap()
+    }
+
+    fn up(r: &mut Run, z: &str, draw: &dyn Fn(&mut Sketch2d)) -> FeatureId {
+        let p = r.a.apply(Command::AddFeature { name: None, kind: FeatureKind::ConstructionPlane { base: PlaneRef::Origin(OriginPlane::XY), offset: z.into() }, index: None }).unwrap().feature.unwrap();
+        sketch(r, PlaneRef::Construction(p), draw)
+    }
+
+    /// The volume of the one body there is, once it is worked out.
+    fn volume(r: &mut Run) -> f64 {
+        let n = r.shown();
+        let s = r.a.scene.as_ref().unwrap();
+        assert!(n == 1 && s.errors() == 0, "{n} bodies, {:?}", s.status);
+        let SceneBodyKind::Solid { mass: Some(m), .. } = &s.bodies[0].kind else { panic!("no solid") };
+        m.volume
+    }
+
+    fn write(r: &mut Run, field: &str, text: &str) {
+        r.click(field);
+        r.frame(vec![egui::Event::Text(text.into())]);
+        r.frame(vec![]);
+    }
+
+    fn open(r: &mut Run, tool: &str) {
+        r.shown();
+        (r.frame(vec![]), r.frame(vec![]));
+        r.a.start_tool(tool);
+        r.shown();
+        // the dialog finds its size
+        for _ in 0..4 {
+            r.frame(vec![]);
+        }
+    }
+
+    /// Rails and a centreline are clicked in the view, and clicked again are out.
+    #[test]
+    fn a_loft_takes_its_rails_from_clicks() {
+        use std::f64::consts::PI;
+        let mut r = Run::new();
+        let rad = 34.0 / 6.0;
+        let half = f64::asin(5.0 / rad);
+        let xz = PlaneRef::Origin(OriginPlane::XZ);
+        let right = sketch(&mut r, xz.clone(), &|s| { s.add_arc([8.0 - rad, 5.0], rad, -half, half); });
+        sketch(&mut r, xz, &|s| { s.add_arc([rad - 8.0, 5.0], rad, PI - half, PI + half); });
+        for z in ["0", "10"] {
+            up(&mut r, z, &|s| { s.add_circle([0.0, 0.0], 5.0); });
+        }
+        open(&mut r, "loft");
+        let straight = PI * 250.0;
+        assert!((volume(&mut r) / straight - 1.0).abs() < 1e-6);
+        r.click("loft-rails");
+        assert!(r.a.dialog.as_ref().unwrap().field == Field::Curves(RAILS));
+        let way = |r: &Run| if let FeatureKind::Loft { way, .. } = &r.a.dialog.as_ref().unwrap().kind { way.clone() } else { panic!() };
+        r.click_on(DVec3::new(8.0, 0.0, 5.0));
+        assert_eq!(way(&r).rails, vec![PathRef { sketch: right, curves: vec![] }]);
+        r.click_on(DVec3::new(-8.0, 0.0, 5.0));
+        assert_eq!(way(&r).rails.len(), 2);
+        let wide = volume(&mut r);
+        assert!(wide > 1.2 * straight && wide < PI * 640.0, "{wide}");
+        r.frame(vec![]);
+        // once more: out again
+        r.click_on(DVec3::new(8.0, 0.0, 5.0));
+        assert_eq!(way(&r).rails.len(), 1);
+        // the other one is behind the body, until the view is turned
+        r.click_on(DVec3::new(-8.0, 0.0, 5.0));
+        assert_eq!(way(&r).rails.len(), 1);
+        r.a.cam.yaw += PI;
+        r.frame(vec![]);
+        r.click_on(DVec3::new(-8.0, 0.0, 5.0));
+        assert!(way(&r).rails.is_empty());
+        assert!((volume(&mut r) / straight - 1.0).abs() < 1e-6);
+        // square at an end, then all the way round, which cannot be both
+        (r.frame(vec![]), r.frame(vec![]));
+        r.click("loft-start-square");
+        assert_eq!(way(&r).ends, [Some("1".into()), None]);
+        r.frame(vec![]);
+        r.click("loft-closed");
+        r.frame(vec![]);
+        assert!(way(&r).closed && way(&r).ends == [None, None]);
+        r.click("loft-closed");
+        r.a.commit_dialog();
+        assert!(r.a.dialog.is_none() && (volume(&mut r) / straight - 1.0).abs() < 1e-6);
+    }
+
+    /// Twist, size and distance typed, and a guide clicked.
+    #[test]
+    fn a_sweep_turns_grows_and_stops_as_typed() {
+        let mut r = Run::new();
+        let xz = PlaneRef::Origin(OriginPlane::XZ);
+        let guide = sketch(&mut r, xz.clone(), &|s| { s.add_line_xy([6.0, 0.0], [6.0, 10.0]); });
+        sketch(&mut r, PlaneRef::Origin(OriginPlane::XY), &|s| drop(s.add_polygon(&[[-1.0, -1.0], [1.0, -1.0], [1.0, 1.0], [-1.0, 1.0]])));
+        sketch(&mut r, xz, &|s| { s.add_line_xy([0.0, 0.0], [0.0, 10.0]); });
+        open(&mut r, "sweep");
+        assert!((volume(&mut r) - 40.0).abs() < 1e-6);
+        write(&mut r, "sweep-twist", "90 deg");
+        let v = volume(&mut r);
+        assert!((v - 40.0).abs() < 0.4, "{v}");
+        write(&mut r, "sweep-size", "0.5");
+        let v = volume(&mut r);
+        assert!((v - 40.0 * 1.75 / 3.0).abs() < 0.3, "{v}");
+        r.click("path-guide");
+        r.click_on(DVec3::new(6.0, 0.0, 5.0));
+        let FeatureKind::Sweep { way, .. } = &r.a.dialog.as_ref().unwrap().kind else { panic!() };
+        assert_eq!(way.guide, Some(PathRef { sketch: guide, curves: vec![] }));
+        r.shown();
+        (r.frame(vec![]), r.frame(vec![]));
+        write(&mut r, "sweep-distance", "5");
+        r.a.commit_dialog();
+        assert!(r.a.dialog.is_none());
+        let way = r.a.doc.features.iter().find_map(|f| if let FeatureKind::Sweep { way, .. } = &f.kind { Some(way.clone()) } else { None }).unwrap();
+        assert_eq!((way.twist.as_str(), way.scale.as_str(), way.distance.as_str()), ("90 deg", "0.5", "5"));
+        r.shown();
+        let s = r.a.scene.as_ref().unwrap();
+        let SceneBodyKind::Solid { mass: Some(m), .. } = &s.bodies[0].kind else { panic!("{:?}", s.status) };
+        assert!(s.errors() == 0 && (m.bbox_max.z - 5.0).abs() < 1e-6, "{:?}", m.bbox_max);
+    }
 
     #[test]
     fn a_click_takes_what_is_joined() {

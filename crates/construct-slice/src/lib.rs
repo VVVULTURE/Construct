@@ -10,11 +10,14 @@
 //! are accurate to about half a cell.
 
 pub mod cam;
+pub mod check;
 pub mod nest;
 pub mod plate;
 pub mod report;
 pub mod sheet;
 pub mod cam3d;
+mod thin;
+pub use thin::LeftOut;
 pub mod turn;
 pub mod resin;
 pub mod tools;
@@ -160,6 +163,8 @@ pub struct Path {
     pub kind: PathKind,
     pub pts: Vec<DVec2>,
     pub closed: bool,
+    /// Where it is not the line width of the settings (mm).
+    pub width: Option<f64>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -177,6 +182,29 @@ pub struct Sliced {
     /// Where the part sits on the bed after placement.
     pub min: DVec3,
     pub max: DVec3,
+    /// What is too thin to print, 2 line widths long or more.
+    pub left_out: Vec<LeftOut>,
+}
+
+impl Sliced {
+    /// What is left out, in words, if anything is.
+    pub fn left_out_text(&self) -> Option<String> {
+        let first = self.left_out.first()?;
+        let mut layers: Vec<usize> = self.left_out.iter().map(|l| l.layer).collect();
+        layers.dedup();
+        let l = self.left_out.iter().filter(|l| l.layer == first.layer).max_by(|a, b| a.length.total_cmp(&b.length))?;
+        Some(format!(
+            "not printed: walls thinner than {:.2} mm, on {} of {} layers; the first on layer {} (z {:.2} mm), {:.1} mm long, on the bed at x {:.1}, y {:.1}",
+            thin::NONE * self.settings.line_width,
+            layers.len(),
+            self.layers.len(),
+            l.layer + 1,
+            l.z,
+            l.length,
+            l.at.x,
+            l.at.y
+        ))
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
@@ -219,59 +247,88 @@ fn clear(b: &mut Bits, i: usize) {
     b[i >> 6] &= !(1 << (i & 63));
 }
 
-/// The section of the mesh at height z, as segments.
+/// The section of the mesh at height z, as segments that all go the same way round the material.
 pub(crate) fn section(pos: &[DVec3], idx: &[u32], z: f64) -> Vec<(DVec2, DVec2)> {
     let mut out = Vec::new();
     for t in idx.chunks_exact(3) {
         let p = [pos[t[0] as usize], pos[t[1] as usize], pos[t[2] as usize]];
         let mut pts = Vec::with_capacity(2);
+        let mut down_first = false;
         for k in 0..3 {
             let (a, b) = (p[k], p[(k + 1) % 3]);
             if (a.z < z) != (b.z < z) {
-                let s = (z - a.z) / (b.z - a.z);
-                pts.push((a + (b - a) * s).truncate());
+                // from the lower end, whichever way round this triangle has the edge: its neighbour
+                // must get the very same place, to the last digit
+                let (lo, hi) = if a.z < z { (a, b) } else { (b, a) };
+                pts.push((lo + (hi - lo) * ((z - lo.z) / (hi.z - lo.z))).truncate());
+                if pts.len() == 1 && a.z >= z {
+                    down_first = true;
+                }
             }
         }
         if pts.len() == 2 {
-            out.push((pts[0], pts[1]));
+            out.push(if down_first { (pts[1], pts[0]) } else { (pts[0], pts[1]) });
         }
     }
     out
 }
 
-/// Even-odd fill of a set of segments, sampled at cell centres.
-fn rasterise(g: &Grid, segs: &[(DVec2, DVec2)]) -> Bits {
-    let mut m = vec![0u64; (g.nx * g.ny).div_ceil(64)];
-    let mut rows: Vec<Vec<f64>> = vec![Vec::new(); g.ny];
+/// The stretches a line is in the material, from where it crosses the outline and which way
+/// round the outline goes there. Counting the turns keeps bodies that overlap solid and hollows
+/// hollow. A mesh whose turns do not add up is filled between every other crossing.
+fn material(xs: &mut [(f64, i32)], mut each: impl FnMut(f64, f64)) {
+    xs.sort_by(|a, b| a.0.total_cmp(&b.0));
+    if xs.iter().map(|x| x.1).sum::<i32>() != 0 {
+        xs.chunks_exact(2).for_each(|p| each(p[0].0, p[1].0));
+        return;
+    }
+    let (mut turns, mut from) = (0, 0.0);
+    for (x, t) in xs.iter() {
+        if turns == 0 {
+            from = *x;
+        }
+        turns += t;
+        if turns == 0 {
+            each(from, *x);
+        }
+    }
+}
+
+/// The stretches of material along the middle of each row of cells: row, from, to.
+fn runs(g: &Grid, segs: &[(DVec2, DVec2)], mut each: impl FnMut(usize, f64, f64)) {
+    let mut rows: Vec<Vec<(f64, i32)>> = vec![Vec::new(); g.ny];
     for (a, b) in segs {
-        let (lo, hi) = if a.y < b.y { (a, b) } else { (b, a) };
-        let j0 = (((lo.y - g.o.y) / g.cell) - 0.5).ceil().max(0.0) as usize;
-        let j1 = (((hi.y - g.o.y) / g.cell) - 0.5).floor().min(g.ny as f64 - 1.0);
+        let (lo, hi, turn) = if a.y < b.y { (a, b, 1) } else { (b, a, -1) };
+        // a row to spare at both ends: whether a row is in is decided below, where a piece that
+        // starts exactly on it counts and the one that ends there does not
+        let j0 = (((lo.y - g.o.y) / g.cell) - 0.5).floor().max(0.0) as usize;
+        let j1 = (((hi.y - g.o.y) / g.cell) - 0.5).ceil().min(g.ny as f64 - 1.0);
         if j1 < 0.0 {
             continue;
         }
-        for j in j0..=j1 as usize {
+        for (j, row) in rows.iter_mut().enumerate().take(j1 as usize + 1).skip(j0) {
             let y = g.o.y + (j as f64 + 0.5) * g.cell;
             if y < lo.y || y >= hi.y {
                 continue;
             }
-            let x = lo.x + (hi.x - lo.x) * (y - lo.y) / (hi.y - lo.y);
-            rows[j].push(x);
+            row.push((lo.x + (hi.x - lo.x) * (y - lo.y) / (hi.y - lo.y), turn));
         }
     }
     for (j, xs) in rows.iter_mut().enumerate() {
-        xs.sort_by(|a, b| a.partial_cmp(b).unwrap());
-        for pair in xs.chunks_exact(2) {
-            let i0 = (((pair[0] - g.o.x) / g.cell) - 0.5).ceil().max(0.0) as usize;
-            let i1 = (((pair[1] - g.o.x) / g.cell) - 0.5).floor();
-            if i1 < 0.0 {
-                continue;
-            }
-            for i in i0..=(i1 as usize).min(g.nx - 1) {
-                set(&mut m, g.idx(i, j));
-            }
-        }
+        material(xs, |a, b| each(j, a, b));
     }
+}
+
+/// The cells whose centres are in the material inside a set of segments.
+fn rasterise(g: &Grid, segs: &[(DVec2, DVec2)]) -> Bits {
+    let mut m = vec![0u64; (g.nx * g.ny).div_ceil(64)];
+    runs(g, segs, |j, a, b| {
+        let i0 = (((a - g.o.x) / g.cell) - 0.5).ceil().max(0.0) as usize;
+        let i1 = (((b - g.o.x) / g.cell) - 0.5).floor();
+        if i1 >= 0.0 {
+            (i0..=(i1 as usize).min(g.nx - 1)).for_each(|i| set(&mut m, g.idx(i, j)));
+        }
+    });
     m
 }
 
@@ -398,6 +455,110 @@ fn simplify_closed(pts: &[DVec2], tol: f64) -> Vec<DVec2> {
     a.pop();
     a.extend(&b[..b.len() - 1]);
     a
+}
+
+/// The part's outline at one height, to measure from.
+pub(crate) struct Outline<'a> {
+    segs: &'a [(DVec2, DVec2)],
+    near: HashMap<(i64, i64), Vec<u32>>,
+    /// The pieces that pass each millimetre or so of y.
+    rows: HashMap<i64, Vec<u32>>,
+    cell: f64,
+}
+
+impl Outline<'_> {
+    /// For places up to `reach` from the outline.
+    pub(crate) fn new(segs: &[(DVec2, DVec2)], reach: f64) -> Outline<'_> {
+        let cell = reach.max(1.0);
+        let mut near: HashMap<(i64, i64), Vec<u32>> = HashMap::new();
+        let mut rows: HashMap<i64, Vec<u32>> = HashMap::new();
+        let at = |v: f64| (v / cell).floor() as i64;
+        for (k, (a, b)) in segs.iter().enumerate() {
+            let (lo, hi) = (a.min(*b) - DVec2::splat(reach), a.max(*b) + DVec2::splat(reach));
+            (at(a.y.min(b.y))..=at(a.y.max(b.y))).for_each(|j| rows.entry(j).or_default().push(k as u32));
+            for j in at(lo.y)..=at(hi.y) {
+                for i in at(lo.x)..=at(hi.x) {
+                    // a long slanted line passes most of its box by
+                    let mid = DVec2::new((i as f64 + 0.5) * cell, (j as f64 + 0.5) * cell);
+                    if (Self::on(a, b, mid) - mid).length() <= reach + cell * 0.75 {
+                        near.entry((i, j)).or_default().push(k as u32);
+                    }
+                }
+            }
+        }
+        Outline { segs, near, rows, cell }
+    }
+    /// Whether a place is in the material, by the rule `rasterise` goes by.
+    pub(crate) fn holds(&self, p: DVec2) -> bool {
+        let row = self.rows.get(&((p.y / self.cell).floor() as i64));
+        let mut turns = 0;
+        for k in row.into_iter().flatten() {
+            let (a, b) = self.segs[*k as usize];
+            if (a.y <= p.y) != (b.y <= p.y) && a.x + (b.x - a.x) * (p.y - a.y) / (b.y - a.y) < p.x {
+                turns += if a.y <= p.y { 1 } else { -1 };
+            }
+        }
+        turns != 0
+    }
+    fn on(a: &DVec2, b: &DVec2, p: DVec2) -> DVec2 {
+        let d = *b - *a;
+        *a + d * ((p - *a).dot(d) / d.length_squared().max(1e-24)).clamp(0.0, 1.0)
+    }
+    /// The place `level` off the outline on its free side, straight across from `p`. A place taken
+    /// from a coarse grid may itself lie a little inside.
+    fn beside(&self, p: DVec2, level: f64) -> Option<DVec2> {
+        let mut at = self.across(p, level)?;
+        // in a corner, right for one side may be too near the other
+        for _ in 0..20 {
+            let next = self.across(at, level)?;
+            let moved = (next - at).length();
+            at = next;
+            if moved < 1e-4 {
+                break;
+            }
+        }
+        // among overlapping bodies a line inside the material may be the nearest
+        (!self.holds(at)).then_some(at)
+    }
+    /// The nearest place on the outline, if it is within reach.
+    pub(crate) fn nearest(&self, p: DVec2) -> Option<DVec2> {
+        let list = self.near.get(&((p.x / self.cell).floor() as i64, (p.y / self.cell).floor() as i64))?;
+        list.iter().map(|k| Self::on(&self.segs[*k as usize].0, &self.segs[*k as usize].1, p)).min_by(|a, b| (*a - p).length_squared().total_cmp(&(*b - p).length_squared()))
+    }
+    /// The middle between the walls on both sides of a place, and how far apart they are.
+    pub(crate) fn between_walls(&self, p: DVec2) -> Option<(DVec2, f64)> {
+        let one = self.nearest(p)?;
+        let to = (one - p).try_normalize()?;
+        let list = self.near.get(&((p.x / self.cell).floor() as i64, (p.y / self.cell).floor() as i64))?;
+        let other = list
+            .iter()
+            .map(|k| Self::on(&self.segs[*k as usize].0, &self.segs[*k as usize].1, p))
+            .filter(|q| (*q - p).normalize_or_zero().dot(to) < -0.8)
+            .min_by(|a, b| (*a - p).length_squared().total_cmp(&(*b - p).length_squared()))?;
+        Some(((one + other) / 2.0, (one - other).length()))
+    }
+    fn across(&self, p: DVec2, level: f64) -> Option<DVec2> {
+        let q = self.nearest(p)?;
+        let away = (p - q).try_normalize()?;
+        Some(q + if self.holds(p) { -away } else { away } * level)
+    }
+    /// A loop from a grid, put at exactly `level` from the outline, to within `tol`.
+    pub(crate) fn exact(&self, rough: &[DVec2], level: f64, tol: f64) -> Vec<DVec2> {
+        let put: Vec<DVec2> = rough.iter().map(|p| self.beside(*p, level).unwrap_or(*p)).collect();
+        let mut out = Vec::with_capacity(put.len());
+        for (k, a) in put.iter().enumerate() {
+            out.push(*a);
+            self.between(*a, put[(k + 1) % put.len()], level, tol, 24, &mut out);
+        }
+        simplify_closed(&out, tol / 2.0)
+    }
+    fn between(&self, a: DVec2, b: DVec2, level: f64, tol: f64, depth: u32, out: &mut Vec<DVec2>) {
+        let m = (a + b) / 2.0;
+        let Some(q) = self.beside(m, level).filter(|q| depth > 0 && (b - a).length() > tol && (*q - m).length() > tol / 2.0) else { return };
+        self.between(a, q, level, tol, depth - 1, out);
+        out.push(q);
+        self.between(q, b, level, tol, depth - 1, out);
+    }
 }
 
 /// Runs `f` for 0..n over the CPU's threads, keeping the order.
@@ -535,7 +696,7 @@ fn hatch(g: &Grid, region: &Bits, spacing: f64, along_x: bool, phase: f64) -> Ve
             if flip {
                 std::mem::swap(&mut a, &mut b);
             }
-            out.push(Path { kind: PathKind::Infill, pts: vec![a, b], closed: false });
+            out.push(Path { kind: PathKind::Infill, pts: vec![a, b], closed: false, width: None });
         }
         flip = !flip;
     }
@@ -550,12 +711,18 @@ pub fn slice(mesh: &TriMesh, s: &Settings) -> Result<Sliced, String> {
     if !(s.layer_height > 0.0 && s.first_layer_height > 0.0 && s.line_width > 0.0) {
         return Err("layer heights and line width must be positive".into());
     }
+    let speeds = [s.filament_diameter, s.print_speed, s.first_layer_speed, s.travel_speed, if s.retract_length > 0.0 { s.retract_speed } else { 1.0 }];
+    if !speeds.iter().all(|v| *v > 0.0 && v.is_finite()) {
+        return Err("the filament diameter and all speeds must be positive".into());
+    }
     if !(0.0..=1.0).contains(&s.infill_density) {
         return Err("infill density is between 0 and 100 %".into());
     }
     if s.blockers.iter().chain(&s.enforcers).any(|b| (0..3).any(|k| !(b.min[k] <= b.max[k]))) {
         return Err("a support box needs its lowest corner first, then its highest".into());
     }
+    // what is material goes by which way the faces look, and an imported mesh may have some wrong
+    let mesh = &construct_mesh::facing(mesh);
     let raw: Vec<DVec3> = mesh.positions.iter().map(|p| DVec3::new(p[0] as f64, p[1] as f64, p[2] as f64)).collect();
     let (lo, hi) = raw.iter().fold((DVec3::splat(f64::INFINITY), DVec3::splat(f64::NEG_INFINITY)), |(a, b), p| (a.min(*p), b.max(*p)));
     let shift = DVec3::new(s.bed[0] / 2.0 - (lo.x + hi.x) / 2.0, s.bed[1] / 2.0 - (lo.y + hi.y) / 2.0, -lo.z);
@@ -581,15 +748,16 @@ pub fn slice(mesh: &TriMesh, s: &Settings) -> Result<Sliced, String> {
     let size = (max - min).truncate() + DVec2::splat(2.0 * margin);
     let cell = s.cell.max((size.x * size.y / 4.0e6).sqrt());
     let g = Grid { o: min.truncate() - DVec2::splat(margin), cell, nx: (size.x / cell).ceil() as usize + 1, ny: (size.y / cell).ceil() as usize + 1 };
-    let masks: Vec<Bits> = par_map(zs.len(), |li| {
+    let outlines: Vec<Vec<(DVec2, DVec2)>> = par_map(zs.len(), |li| {
             let (z, h) = zs[li];
             let mut zc = z - h / 2.0;
             // keep the plane off vertices
             if pos.iter().any(|p| (p.z - zc).abs() < 1e-9) {
                 zc += 1e-7;
             }
-            rasterise(&g, &section(&pos, &mesh.indices, zc))
+            section(&pos, &mesh.indices, zc)
         });
+    let masks: Vec<Bits> = par_map(zs.len(), |li| rasterise(&g, &outlines[li]));
     let n = zs.len();
     let w = s.line_width;
     let words = masks[0].len();
@@ -676,18 +844,39 @@ pub fn slice(mesh: &TriMesh, s: &Settings) -> Result<Sliced, String> {
         }
     }
     // layers are independent now: share them out over the CPU's threads
-    let one = |li: usize| -> Layer {
+    let one = |li: usize| -> (Layer, Vec<LeftOut>) {
         let (z, h) = zs[li];
         let m = &masks[li];
         let d = distance_inside(&g, m, true);
         let mut paths = Vec::new();
+        let mut none = Vec::new();
+        let mut walls = None;
         for k in 1..=s.perimeters {
             let level = (k as f64 - 0.5) * w;
-            let val: Vec<f64> = d.iter().map(|x| if *x > 0.0 { x - level } else { -level - g.cell }).collect();
+            let kind = if k == 1 { PathKind::ExternalPerimeter } else { PathKind::Perimeter };
+            let mut val: Vec<f64> = d.iter().map(|x| if *x > 0.0 { x - level } else { -level - g.cell }).collect();
+            // where only one line fits it goes down the middle, and the loop ends before it
+            let from = (k - 1) as f64 * w;
+            let thin = thin::split(&g, &d, from, w);
+            if let Some((to_core, _)) = &thin {
+                val.iter_mut().zip(to_core).for_each(|(v, c)| *v = v.min(w - c));
+            }
             for lp in contours(&g, &val) {
-                paths.push(Path { kind: if k == 1 { PathKind::ExternalPerimeter } else { PathKind::Perimeter }, pts: lp, closed: true });
+                paths.push(Path { kind, pts: lp, closed: true, width: None });
+            }
+            if let Some((_, cells)) = thin {
+                let walls = walls.get_or_insert_with(|| Outline::new(&outlines[li], (s.perimeters as f64 + 1.0) * w));
+                let (lines, left) = thin::lines(&g, &d, walls, &cells, from, w);
+                paths.extend(lines.into_iter().map(|(pts, width)| Path { kind, pts, closed: false, width: Some(width) }));
+                if k == 1 {
+                    none.extend(left);
+                }
             }
         }
+        if s.perimeters > 0 {
+            none.extend(thin::unseen(&g, &outlines[li]));
+        }
+        let left_out = thin::groups(&none, 2.0 * w, 2.0 * w).into_iter().map(|(at, length)| LeftOut { layer: li, z, at, length }).collect();
         // infill region: inside the innermost perimeter, overlapping it by a quarter width
         let inset = s.perimeters as f64 * w - 0.25 * w;
         let mut solid = vec![0u64; words];
@@ -735,10 +924,10 @@ pub fn slice(mesh: &TriMesh, s: &Settings) -> Result<Sliced, String> {
                 }
             }
         }
-        Layer { z, height: h, paths }
+        (Layer { z, height: h, paths }, left_out)
     };
-    let layers: Vec<Layer> = par_map(n, one);
-    Ok(Sliced { layers, settings: s.clone(), min, max })
+    let (layers, left_out): (Vec<Layer>, Vec<Vec<LeftOut>>) = par_map(n, one).into_iter().unzip();
+    Ok(Sliced { layers, settings: s.clone(), min, max, left_out: left_out.concat() })
 }
 
 /// Marlin G-code for a sliced part, with statistics.
@@ -799,7 +988,7 @@ pub fn gcode(sl: &Sliced) -> (String, Stats) {
                 if len < 1e-6 {
                     continue;
                 }
-                let vol = len * s.line_width * l.height;
+                let vol = len * p.width.unwrap_or(s.line_width) * l.height;
                 e += vol / fa;
                 st.volume += vol;
                 st.time += len / feed;
@@ -847,6 +1036,48 @@ mod tests {
             q(v(0, k + 1), v(0, k), v(2, k), v(2, k + 1), &mut indices); // bottom
         }
         TriMesh { positions, indices }
+    }
+
+    /// A row that runs exactly through where two pieces of the outline meet has one crossing
+    /// there, not none.
+    #[test]
+    fn no_row_of_the_grid_is_left_empty() {
+        let (mut rows, mut bad) = (0, 0);
+        for (sy, sz) in [(0.5f32, 2.0f32), (1.5, 2.0), (20.0, 10.0), (12.0, 7.0), (33.0, 21.0), (10.0, 10.0)] {
+            let m = cube(20.0, sy, sz);
+            // where slice() puts it on the bed
+            let pos: Vec<DVec3> = m.positions.iter().map(|p| DVec3::new(p[0] as f64 + 100.0, p[1] as f64 + 110.0 - sy as f64 / 2.0, p[2] as f64)).collect();
+            let g = Grid { o: DVec2::new(97.55, 110.0 - sy as f64 / 2.0 - 2.45), cell: 0.05, nx: 500, ny: (sy as f64 / 0.05) as usize + 100 };
+            for k in 0..(sz / 0.2).round() as usize {
+                let m = rasterise(&g, &section(&pos, &m.indices, k as f64 * 0.2 + 0.1));
+                for j in 0..g.ny {
+                    let y = g.centre(0, j).y;
+                    if (y - 110.0).abs() < sy as f64 / 2.0 - 0.01 {
+                        rows += 1;
+                        bad += ((0..g.nx).filter(|i| bit(&m, g.idx(*i, j))).count() != 400) as usize;
+                    }
+                }
+            }
+        }
+        assert_eq!(bad, 0, "of {rows} rows");
+    }
+
+    /// The two triangles at an edge are cut in the very same place, to the last digit, whichever
+    /// way round each has it.
+    #[test]
+    fn the_pieces_of_an_outline_meet_exactly() {
+        let (mut ends, mut apart) = (0, 0);
+        for k in 1..40 {
+            let m = cube(3.0 + k as f32 * 0.37, 2.0 + k as f32 * 0.71, 7.3);
+            let (s, c) = (k as f64 * 0.1).sin_cos();
+            let pos: Vec<DVec3> = m.positions.iter().map(|p| DVec3::new(p[0] as f64 * c - p[1] as f64 * s, p[0] as f64 * s + p[1] as f64 * c, p[2] as f64)).collect();
+            let segs = section(&pos, &m.indices, k as f64 * 0.17 + 0.03);
+            for (a, _) in &segs {
+                ends += 1;
+                apart += (segs.iter().filter(|(_, b)| b == a).count() != 1) as usize;
+            }
+        }
+        assert_eq!(apart, 0, "of {ends} ends");
     }
 
     #[test]

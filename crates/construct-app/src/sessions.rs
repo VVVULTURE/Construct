@@ -49,6 +49,22 @@ enum Aim {
     At(f32, f32),
 }
 
+/// Round the view.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Side {
+    Browser,
+    Panel,
+    Timeline,
+    Menus,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum How {
+    Once,
+    Twice,
+    Right,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 enum Step {
     Tool(&'static str),
@@ -75,6 +91,16 @@ enum Step {
     Finish(bool),
     /// A script run to its end, or stopped soon.
     Script(usize, bool),
+    /// One of the workspaces.
+    Space(usize),
+    /// A real click beside the view: where, a place in it in parts, and how.
+    Beside(Side, f32, f32, How),
+    /// Drawn from one place to another there.
+    Pull(Side, [f32; 4]),
+    /// A little down and to the right of the last click, where a menu opens.
+    Near(f32, f32),
+    /// Something the app has marked, such as a row of the browser or a cell of the timeline.
+    Mark(&'static str, u32, How),
 }
 
 const VALUES: [&str; 14] = ["5", "10 mm", "2 mm", "0.5", "-3", "0", "1e9", "width", "width / 2", "abc", "", "45 deg", "3", "7,5"];
@@ -89,6 +115,8 @@ const SCRIPTS: [&str; 5] = [
     "print(1);\nlet i = 0;\nloop { i += 1; }",
     "let a = (;",
 ];
+
+const SECOND: u64 = 1_000_000;
 
 struct Dice(u64);
 
@@ -126,13 +154,65 @@ fn tools() -> Vec<&'static str> {
     v
 }
 
-/// What session `seed` does.
+const MARKS: [&str; 10] = ["comp-", "comp-active", "eye-", "browser-", "cell", "cell", "cell", "component-", "name", ""];
+
+/// Clicks and drags round the view, in all workspaces.
+fn round_about(d: &mut Dice, v: &mut Vec<Step>) {
+    let how = |d: &mut Dice| [How::Once, How::Once, How::Once, How::Twice, How::Right][d.below(5)];
+    match d.below(6) {
+        // a component, perhaps with something put into it
+        0 => {
+            if d.below(2) == 0 {
+                v.push(Step::Click(d.aim(), false));
+            }
+            v.extend([Step::Tool("component"), Step::Mark("component-ok", 0, How::Once)]);
+        }
+        1 | 2 => {
+            v.push(Step::Space(4 + d.below(4)));
+            for _ in 0..3 + d.below(8) {
+                v.push(match d.below(8) {
+                    0 => Step::Click(d.aim(), d.below(3) == 0),
+                    1 => Step::Type(VALUES[d.below(VALUES.len())]),
+                    2 => Step::Near(d.part(), d.part()),
+                    3 => Step::Pull(Side::Panel, [d.part(), d.part(), d.part(), d.part()]),
+                    _ => Step::Beside(Side::Panel, d.part(), d.part(), how(d)),
+                });
+            }
+            if d.below(2) == 0 {
+                v.push(Step::Space(0));
+            }
+        }
+        _ => {}
+    }
+    for _ in 0..2 + d.below(6) {
+        let side = [Side::Browser, Side::Browser, Side::Timeline, Side::Timeline, Side::Menus, Side::Panel][d.below(6)];
+        v.push(match d.below(10) {
+            0..3 => Step::Beside(side, d.part(), d.part(), how(d)),
+            3..6 => Step::Mark(MARKS[d.below(MARKS.len())], d.next() as u32, how(d)),
+            6 => Step::Pull(side, [d.part(), d.part(), d.part(), d.part()]),
+            7 => Step::Type(VALUES[d.below(VALUES.len())]),
+            8 => Step::Press([Key::Enter, Key::Escape, Key::Delete][d.below(3)]),
+            _ => [Step::Undo, Step::Redo][d.below(2)].clone(),
+        });
+        // what a click has opened
+        for _ in 0..d.below(3) {
+            v.push(Step::Near(d.part(), d.part()));
+        }
+    }
+}
+
+/// What session `seed` does. From SECOND on it goes round the view as well; below that the
+/// sessions are the ones they always were.
 fn plan(seed: u64) -> Vec<Step> {
     let mut d = Dice(seed);
     let tools = tools();
     let mut v = vec![];
     let whole = 4 + d.below(5);
     for _ in 0..whole {
+        if seed >= SECOND && d.below(2) == 0 {
+            round_about(&mut d, &mut v);
+            continue;
+        }
         match d.below(21) {
             // a sketch with something drawn in it
             0..5 => {
@@ -198,6 +278,9 @@ struct Seen {
     opened: BTreeMap<String, usize>,
     made: BTreeMap<String, usize>,
     drawn: BTreeMap<String, usize>,
+    marks: BTreeMap<String, usize>,
+    /// Sessions that ended early with a new design.
+    left: usize,
     broke: BTreeMap<String, (usize, u64)>,
     slow: Vec<(u128, u64)>,
     /// Seconds for starting, for frames, for waiting on the kernel and for the checks.
@@ -267,6 +350,45 @@ impl Run {
         }
     }
 
+    /// Where that is on the window.
+    fn beside(&self, side: Side, x: f32, y: f32) -> Pos2 {
+        let (v, all) = (self.a.viewport_rect, egui::Rect::from_min_size(Pos2::ZERO, egui::vec2(1400.0, 900.0)));
+        let r = match side {
+            Side::Browser => egui::Rect::from_min_max(egui::pos2(0.0, v.min.y), egui::pos2(v.min.x - 6.0, v.max.y)),
+            Side::Panel => egui::Rect::from_min_max(egui::pos2(v.max.x + 6.0, v.min.y), egui::pos2(all.max.x, v.max.y)),
+            Side::Timeline => egui::Rect::from_min_max(egui::pos2(0.0, v.max.y), egui::pos2(all.max.x, all.max.y - 22.0)),
+            Side::Menus => egui::Rect::from_min_max(Pos2::ZERO, egui::pos2(all.max.x, v.min.y)),
+        };
+        r.min + egui::vec2(x * r.width(), y * r.height())
+    }
+
+    fn click_as(&mut self, pos: Pos2, how: How) {
+        self.last = pos;
+        match how {
+            How::Right => {
+                self.frame(vec![Event::PointerMoved(pos)]);
+                for pressed in [true, false] {
+                    self.frame(vec![Event::PointerButton { pos, button: PointerButton::Secondary, pressed, modifiers: Modifiers::NONE }]);
+                }
+            }
+            _ => self.press_at(pos, false),
+        }
+        if how == How::Twice {
+            self.button(pos, true, Modifiers::NONE);
+            self.button(pos, false, Modifiers::NONE);
+        }
+        self.frame(vec![]);
+    }
+
+    fn pull(&mut self, a: Pos2, b: Pos2) {
+        self.frame(vec![Event::PointerMoved(a)]);
+        self.button(a, true, Modifiers::NONE);
+        for k in 1..=4 {
+            self.frame(vec![Event::PointerMoved(a + (b - a) * (k as f32 / 4.0))]);
+        }
+        self.button(b, false, Modifiers::NONE);
+    }
+
     fn button(&mut self, pos: Pos2, pressed: bool, modifiers: Modifiers) {
         self.frame(vec![Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers }]);
     }
@@ -303,12 +425,7 @@ impl Run {
             }
             Step::Drag(a, b) => {
                 let (a, b) = (self.at(*a), self.at(*b));
-                self.frame(vec![Event::PointerMoved(a)]);
-                self.button(a, true, Modifiers::NONE);
-                for k in 1..=4 {
-                    self.frame(vec![Event::PointerMoved(a + (b - a) * (k as f32 / 4.0))]);
-                }
-                self.button(b, false, Modifiers::NONE);
+                self.pull(a, b);
             }
             Step::Orbit(x, y) => {
                 let (a, b) = (self.at(Aim::At(0.5, 0.5)), self.at(Aim::At(*x, *y)));
@@ -409,6 +526,57 @@ impl Run {
                     *seen.made.entry("Script".into()).or_default() += 1;
                 }
             }
+            Step::Space(n) => {
+                if self.a.sketch.is_none() && self.a.dialog.is_none() {
+                    self.a.set_space(crate::workspace::Space::ALL[*n]);
+                    *seen.opened.entry(format!("{:?}", crate::workspace::Space::ALL[*n])).or_default() += 1;
+                    self.frame(vec![]);
+                }
+            }
+            Step::Beside(side, x, y, how) => {
+                let p = self.beside(*side, *x, *y);
+                self.click_as(p, *how);
+            }
+            Step::Pull(side, [x, y, u, w]) => {
+                let (a, b) = (self.beside(*side, *x, *y), self.beside(*side, *u, *w));
+                self.pull(a, b);
+            }
+            Step::Near(x, y) => {
+                let p = self.last + egui::vec2(8.0 + x * 160.0, 6.0 + y * 220.0);
+                // not where the menu was first opened from, or the next one would wander off
+                let last = self.last;
+                self.click_as(p.min(egui::pos2(1390.0, 890.0)), How::Once);
+                self.last = last;
+            }
+            Step::Mark(what, n, how) => {
+                // only what is there now
+                self.a.handle_rects.clear();
+                self.frame(vec![]);
+                // the timeline's cells stand in a row up to the marker and on after it
+                if let (&"cell", Some(m)) = (what, self.a.tl.marker) {
+                    let k = *n as i32 % 13 - 9;
+                    let p = egui::pos2(if k < 0 { m.min.x + (k as f32 + 0.5) * TL_PITCH } else { m.max.x + (k as f32 + 0.5) * TL_PITCH }, m.center().y);
+                    if n / 13 % 4 == 0 {
+                        // one cell to another place, or the marker
+                        let from = if n / 52 % 2 == 0 { m.center() } else { p };
+                        let to = egui::pos2(m.min.x + ((n / 104 % 13) as f32 - 9.5) * TL_PITCH, p.y);
+                        self.pull(from, to);
+                        *seen.marks.entry("cell pulled".into()).or_default() += 1;
+                    } else {
+                        self.click_as(p, *how);
+                        *seen.marks.entry("cell".into()).or_default() += 1;
+                    }
+                    return;
+                }
+                let mut there: Vec<(String, egui::Rect)> = self.a.handle_rects.iter().filter(|(k, _)| k.starts_with(what)).map(|(k, r)| (k.clone(), *r)).collect();
+                there.sort_by(|a, b| a.0.cmp(&b.0));
+                if !there.is_empty() {
+                    let (name, r) = &there[*n as usize % there.len()];
+                    let sort: String = name.chars().take_while(|c| !c.is_ascii_digit()).take(24).collect();
+                    *seen.marks.entry(sort).or_default() += 1;
+                    self.click_as(r.center(), *how);
+                }
+            }
             Step::Finish(keep) => {
                 if let Some(se) = &self.a.sketch {
                     for c in &se.sketch.curves {
@@ -427,6 +595,17 @@ impl Run {
 
     /// Leaves whatever is open, as a person who wants out.
     fn leave(&mut self) -> Result<(), String> {
+        // what is hidden only in the view is shown again
+        if self.a.isolated.take().is_some() {
+            self.a.want += 1;
+        }
+        // a history that plays is seen to its end
+        let mut frames = 0;
+        while self.a.tl.playing.is_some() {
+            self.frame(vec![]);
+            frames += 1;
+            assert!(frames < 2000, "the history plays on and on");
+        }
         self.frame(vec![Event::PointerMoved(egui::pos2(700.0, 5.0))]);
         for _ in 0..8 {
             if self.a.dialog.is_none() && self.a.sketch.is_none() && !self.a.pick_sketch_plane && self.a.waiting.is_none() && !self.a.measuring.on {
@@ -435,6 +614,9 @@ impl Run {
             self.key(Key::Escape, Modifiers::NONE);
         }
         let said = self.a.log.last().map(|l| l.0.clone());
+        if let Some((tool, what)) = &self.a.waiting {
+            return Err(format!("Escape does not end the waiting for a pick: {tool}, {what}"));
+        }
         if self.a.sketch.is_some() {
             self.a.finish_sketch(false);
         }
@@ -503,10 +685,19 @@ fn session(seed: u64, steps: &[Step], seen: &mut Seen) -> Result<(), String> {
     let mut r = start(seed);
     seen.time[0] += clock.elapsed().as_secs_f64();
     let (first, first_view) = (r.a.doc.clone(), r.view());
+    let name = first.meta.name.clone();
     let mut known = (r.a.hist.revision, json(&r.a.doc));
     for (i, s) in steps.iter().enumerate() {
         let began = Instant::now();
         r.go(s, seen);
+        // the question about unsaved work is answered with Cancel, and the home page left again
+        r.a.confirm = None;
+        r.a.home = false;
+        if r.a.doc.meta.name != name {
+            // File > New: another design, with nothing of this one
+            seen.left += 1;
+            return Ok(());
+        }
         seen.time[1] += began.elapsed().as_secs_f64();
         let kernel = Instant::now();
         r.shown();
@@ -613,7 +804,7 @@ fn shorten(seed: u64, mut steps: Vec<Step>, fault: String) -> (Vec<Step>, String
 /// A few in every run of the tests.
 #[test]
 fn a_few_random_sessions() {
-    for seed in (0..14).chain([10767]) {
+    for seed in (0..14).chain(SECOND..SECOND + 14).chain([10767]) {
         if let Err(e) = tried(seed, &plan(seed), &mut Seen::default()) {
             let (steps, e) = shorten(seed, plan(seed), e);
             panic!("session {seed}: {e}\n{steps:#?}");
@@ -658,11 +849,12 @@ fn many_sessions() {
                         let r = tried(seed, &plan(seed), &mut seen);
                         let mut guard = all.lock().unwrap();
                         let a = &mut *guard;
-                        for (to, from) in [(&mut a.0.opened, seen.opened), (&mut a.0.made, seen.made), (&mut a.0.drawn, seen.drawn)] {
+                        for (to, from) in [(&mut a.0.opened, seen.opened), (&mut a.0.made, seen.made), (&mut a.0.drawn, seen.drawn), (&mut a.0.marks, seen.marks)] {
                             from.into_iter().for_each(|(k, n)| *to.entry(k).or_default() += n);
                         }
                         seen.broke.into_iter().for_each(|(k, (n, s))| a.0.broke.entry(k).or_insert((0, s)).0 += n);
                         a.0.slow.extend(seen.slow);
+                        a.0.left += seen.left;
                         a.0.time.iter_mut().zip(seen.time).for_each(|(a, b)| *a += b);
                         if let Err(e) = r {
                             a.1.entry(sort_of(&e)).or_insert((0, seed, e)).0 += 1;
@@ -677,6 +869,7 @@ fn many_sessions() {
     println!("{done} sessions in {:.0} s, {:.0} a minute", since.elapsed().as_secs_f64(), done as f64 * 60.0 / since.elapsed().as_secs_f64());
     println!("opened {:?}\nnever opened {:?}", seen.opened, tools().into_iter().filter(|t| !seen.opened.contains_key(*t)).collect::<Vec<_>>());
     println!("reached OK {:?}\ndrawn {:?}", seen.made, seen.drawn);
+    println!("marks clicked {:?}\nended early with a new design {}", seen.marks, seen.left);
     println!("seconds in all threads: start {:.0?}", seen.time);
     seen.slow.sort();
     println!("slow steps (ms, session) {} {:?}", seen.slow.len(), seen.slow.iter().rev().take(8).collect::<Vec<_>>());

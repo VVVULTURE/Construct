@@ -313,13 +313,14 @@ pub fn plan(mesh: &TriMesh, s: &MillSettings) -> Result<Toolpath, String> {
         nx: (size.x / cell).ceil() as usize + 1,
         ny: (size.y / cell).ceil() as usize + 1,
     };
+    let faced = construct_mesh::facing(mesh);
     // depth levels: equal steps no bigger than the stepdown, from just under the top to the bottom
     let n = ((top - bottom) / s.stepdown).ceil().max(1.0) as usize;
     let levels: Vec<f64> = (1..=n).map(|k| top - (top - bottom) * k as f64 / n as f64).collect();
     let section_at = |z: f64| -> Bits {
         let zc = z.clamp(lo.z + 1e-6, hi.z - 1e-6);
         let zc = if pos.iter().any(|p| (p.z - zc).abs() < 1e-9) { zc + 1e-7 } else { zc };
-        rasterise(&g, &section(&pos, &mesh.indices, zc))
+        rasterise(&g, &section(&pos, &faced.indices, zc))
     };
     // the shadow of what is between each level and the one above, just over the level: the tool may
     // rest on a floor. A section alone misses whatever lies between two levels.
@@ -534,88 +535,12 @@ impl Default for CutSettings {
     }
 }
 
-/// The part's outline at one height, to measure from.
-struct Outline<'a> {
-    segs: &'a [(DVec2, DVec2)],
-    near: HashMap<(i64, i64), Vec<u32>>,
-    /// The pieces that pass each millimetre or so of y.
-    rows: HashMap<i64, Vec<u32>>,
-    cell: f64,
-}
-
-impl Outline<'_> {
-    /// For places up to `reach` from the outline.
-    fn new(segs: &[(DVec2, DVec2)], reach: f64) -> Outline<'_> {
-        let cell = reach.max(1.0);
-        let mut near: HashMap<(i64, i64), Vec<u32>> = HashMap::new();
-        let mut rows: HashMap<i64, Vec<u32>> = HashMap::new();
-        let at = |v: f64| (v / cell).floor() as i64;
-        for (k, (a, b)) in segs.iter().enumerate() {
-            let (lo, hi) = (a.min(*b) - DVec2::splat(reach), a.max(*b) + DVec2::splat(reach));
-            (at(a.y.min(b.y))..=at(a.y.max(b.y))).for_each(|j| rows.entry(j).or_default().push(k as u32));
-            for j in at(lo.y)..=at(hi.y) {
-                for i in at(lo.x)..=at(hi.x) {
-                    // a long slanted line passes most of its box by
-                    let mid = DVec2::new((i as f64 + 0.5) * cell, (j as f64 + 0.5) * cell);
-                    if (Self::on(a, b, mid) - mid).length() <= reach + cell * 0.75 {
-                        near.entry((i, j)).or_default().push(k as u32);
-                    }
-                }
-            }
-        }
-        Outline { segs, near, rows, cell }
-    }
-    /// Whether a place is in the material, by the rule `rasterise` goes by.
-    fn holds(&self, p: DVec2) -> bool {
-        let row = self.rows.get(&((p.y / self.cell).floor() as i64));
-        let left = row.into_iter().flatten().filter(|k| {
-            let (a, b) = self.segs[**k as usize];
-            (a.y <= p.y) != (b.y <= p.y) && a.x + (b.x - a.x) * (p.y - a.y) / (b.y - a.y) < p.x
-        });
-        left.count() % 2 == 1
-    }
-    fn on(a: &DVec2, b: &DVec2, p: DVec2) -> DVec2 {
-        let d = *b - *a;
-        *a + d * ((p - *a).dot(d) / d.length_squared().max(1e-24)).clamp(0.0, 1.0)
-    }
-    /// The place `level` off the outline on its free side, straight across from `p`. A place taken
-    /// from a coarse grid may itself lie a little inside.
-    fn beside(&self, p: DVec2, level: f64) -> Option<DVec2> {
-        let mut at = self.across(p, level)?;
-        // in a corner, right for one side may be too near the other
-        for _ in 0..20 {
-            let next = self.across(at, level)?;
-            let moved = (next - at).length();
-            at = next;
-            if moved < 1e-4 {
-                break;
-            }
-        }
-        Some(at)
-    }
-    fn across(&self, p: DVec2, level: f64) -> Option<DVec2> {
-        let list = self.near.get(&((p.x / self.cell).floor() as i64, (p.y / self.cell).floor() as i64))?;
-        let q = list.iter().map(|k| Self::on(&self.segs[*k as usize].0, &self.segs[*k as usize].1, p)).min_by(|a, b| (*a - p).length_squared().total_cmp(&(*b - p).length_squared()))?;
-        let away = (p - q).try_normalize()?;
-        Some(q + if self.holds(p) { -away } else { away } * level)
-    }
-    /// A loop from a grid, put at exactly `level` from the outline, to within `tol`.
-    fn exact(&self, rough: &[DVec2], level: f64, tol: f64) -> Vec<DVec2> {
-        let put: Vec<DVec2> = rough.iter().map(|p| self.beside(*p, level).unwrap_or(*p)).collect();
-        let mut out = Vec::with_capacity(put.len());
-        for (k, a) in put.iter().enumerate() {
-            out.push(*a);
-            self.between(*a, put[(k + 1) % put.len()], level, tol, 24, &mut out);
-        }
-        simplify_closed(&out, tol / 2.0)
-    }
-    fn between(&self, a: DVec2, b: DVec2, level: f64, tol: f64, depth: u32, out: &mut Vec<DVec2>) {
-        let m = (a + b) / 2.0;
-        let Some(q) = self.beside(m, level).filter(|q| depth > 0 && (b - a).length() > tol && (*q - m).length() > tol / 2.0) else { return };
-        self.between(a, q, level, tol, depth - 1, out);
-        out.push(q);
-        self.between(q, b, level, tol, depth - 1, out);
-    }
+/// The part's outline at the height it is cut to.
+pub(crate) fn cut_section(mesh: &TriMesh, s: &CutSettings) -> Vec<(DVec2, DVec2)> {
+    let mesh = &construct_mesh::facing(mesh);
+    let pos: Vec<DVec3> = mesh.positions.iter().map(|p| DVec3::new(p[0] as f64, p[1] as f64, p[2] as f64)).collect();
+    let (lo, hi) = pos.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), p| (a.min(p.z), b.max(p.z)));
+    section(&pos, &mesh.indices, s.z.unwrap_or(lo + 1e-3).clamp(lo + 1e-6, hi - 1e-6))
 }
 
 /// 2D profile cutting (laser, waterjet, plasma): the outline of the part's section at `z`,
@@ -627,12 +552,11 @@ pub fn profile_cut(mesh: &TriMesh, s: &CutSettings) -> Result<(Vec<Vec<DVec2>>, 
     }
     let pos: Vec<DVec3> = mesh.positions.iter().map(|p| DVec3::new(p[0] as f64, p[1] as f64, p[2] as f64)).collect();
     let (lo, hi) = pos.iter().fold((DVec3::splat(f64::INFINITY), DVec3::splat(f64::NEG_INFINITY)), |(a, b), p| (a.min(*p), b.max(*p)));
-    let z = s.z.unwrap_or(lo.z + 1e-3).clamp(lo.z + 1e-6, hi.z - 1e-6);
     let pad = s.kerf + 1.0;
     let size = (hi - lo).truncate() + DVec2::splat(2.0 * pad);
     let cell = s.cell.max((size.x * size.y / 4.0e6).sqrt());
     let g = Grid { o: lo.truncate() - DVec2::splat(pad), cell, nx: (size.x / cell).ceil() as usize + 1, ny: (size.y / cell).ceil() as usize + 1 };
-    let outline = section(&pos, &mesh.indices, z);
+    let outline = cut_section(mesh, s);
     let m = rasterise(&g, &outline);
     let d = distance_inside(&g, &m, false);
     let level = s.kerf / 2.0;
@@ -664,6 +588,45 @@ pub fn profile_cut(mesh: &TriMesh, s: &CutSettings) -> Result<(Vec<Vec<DVec2>>, 
     }
     let _ = writeln!(o, "M30\n(cut length {:.0} mm, about {:.1} min)", len, len / s.feed);
     Ok((loops, o, len))
+}
+
+/// The holes and pieces of the part that `loops` from [`profile_cut`] leave out, being narrower
+/// than the cut or than the cells of a large plate: where each is, and how large.
+pub fn cut_left_out(mesh: &TriMesh, s: &CutSettings, loops: &[Vec<DVec2>]) -> Vec<(DVec2, f64)> {
+    let segs = cut_section(mesh, s);
+    let level = s.kerf / 2.0;
+    let outline = Outline::new(&segs, 0.01);
+    let paths: Vec<(DVec2, DVec2)> = loops.iter().flat_map(|l| (0..l.len()).map(|k| (l[k], l[(k + 1) % l.len()]))).collect();
+    let cut = Outline::new(&paths, level + 0.05);
+    // the outline's rings, piece by piece
+    let key = |p: DVec2| ((p.x * 1e4).round() as i64, (p.y * 1e4).round() as i64);
+    let mut at: HashMap<(i64, i64), Vec<usize>> = HashMap::new();
+    segs.iter().enumerate().for_each(|(k, (a, b))| [a, b].into_iter().for_each(|p| at.entry(key(*p)).or_default().push(k)));
+    let mut seen = vec![false; segs.len()];
+    let mut out = Vec::new();
+    for k in 0..segs.len() {
+        let mut todo = vec![k];
+        let (mut lo, mut hi, mut free, mut done) = (DVec2::splat(f64::INFINITY), DVec2::splat(f64::NEG_INFINITY), false, false);
+        while let Some(k) = todo.pop() {
+            if std::mem::replace(&mut seen[k], true) {
+                continue;
+            }
+            let (a, b) = segs[k];
+            (lo, hi) = (lo.min(a).min(b), hi.max(a).max(b));
+            todo.extend([a, b].iter().flat_map(|p| &at[&key(*p)]).filter(|n| !seen[**n]));
+            // only where it borders on the open is there something to cut
+            let side = (b - a).perp().normalize_or_zero() * 1e-3;
+            let m = (a + b) / 2.0;
+            if outline.holds(m + side) != outline.holds(m - side) {
+                free = true;
+                done |= [a, m, b].iter().any(|p| cut.nearest(*p).is_some_and(|q| (q - *p).length() < level + 0.02));
+            }
+        }
+        if free && !done {
+            out.push(((lo + hi) / 2.0, (hi - lo).max_element()));
+        }
+    }
+    out
 }
 
 /// What cutting the stock along a toolpath leaves, on a height grid seen from above.

@@ -68,6 +68,7 @@ pub fn slice(mesh: &TriMesh, s: &ResinSettings) -> Result<ResinJob, String> {
     if !(s.pixel > 0.0 && s.layer_height > 0.0 && s.resolution[0] > 0 && s.resolution[1] > 0) {
         return Err("the pixel size, layer height and resolution must be positive".into());
     }
+    let mesh = &construct_mesh::facing(mesh);
     let ss = s.supersample.clamp(1, 16) as usize;
     let mut pos: Vec<DVec3> = mesh.positions.iter().map(|p| DVec3::new(p[0] as f64, p[1] as f64, p[2] as f64)).collect();
     if pos.is_empty() {
@@ -102,34 +103,33 @@ pub fn slice(mesh: &TriMesh, s: &ResinSettings) -> Result<ResinJob, String> {
         let z = (k as f64 + 0.5) * s.layer_height;
         let segs = section(&pos, &mesh.indices, z);
         let mut acc = vec![0f32; w * h];
-        let mut xs: Vec<f64> = Vec::new();
+        let mut xs: Vec<(f64, i32)> = Vec::new();
         for row in 0..h * ss {
             // sub-row centre; image row 0 at the top
             let y = sh / 2.0 - (row as f64 + 0.5) * s.pixel / ss as f64;
             xs.clear();
             for (a, b) in &segs {
                 if (a.y <= y) != (b.y <= y) {
-                    xs.push(a.x + (b.x - a.x) * (y - a.y) / (b.y - a.y));
+                    xs.push((a.x + (b.x - a.x) * (y - a.y) / (b.y - a.y), if a.y < b.y { 1 } else { -1 }));
                 }
             }
             if xs.len() < 2 {
                 continue;
             }
-            xs.sort_by(f64::total_cmp);
             let line = &mut acc[(row / ss) * w..(row / ss + 1) * w];
-            for span in xs.chunks_exact(2) {
+            material(&mut xs, |from, to| {
                 // pixel coordinates of the span
-                let (u0, u1) = ((span[0] + sw / 2.0) / s.pixel, (span[1] + sw / 2.0) / s.pixel);
+                let (u0, u1) = ((from + sw / 2.0) / s.pixel, (to + sw / 2.0) / s.pixel);
                 let (u0, u1) = (u0.max(0.0), u1.min(w as f64));
                 if u1 <= u0 {
-                    continue;
+                    return;
                 }
                 let (i0, i1) = (u0.floor() as usize, (u1.ceil() as usize).min(w));
                 for (i, px) in line.iter_mut().enumerate().take(i1).skip(i0) {
                     let cover = (u1.min(i as f64 + 1.0) - u0.max(i as f64)).max(0.0);
                     *px += (cover / ss as f64) as f32;
                 }
-            }
+            });
         }
         let pixels: Vec<u8> = acc.iter().map(|c| (c.clamp(0.0, 1.0) * 255.0).round() as u8).collect();
         let img = LayerImage { z: (k + 1) as f64 * s.layer_height, width: w as u32, height: h as u32, pixels };

@@ -2392,8 +2392,12 @@ impl KernelSession for OgeomSession {
         if faces.is_empty() {
             return Err(KernelError::Invalid("pick faces to thicken".into()));
         }
-        let (fs, sheet, _) = self.one_sheet(faces, "thicken")?;
-        let built = ogeom::offset::make_thick_sheet(&mut self.model, &sheet, thickness, both_sides, T).map_err(err)?;
+        let (fs, sheet, sewn) = self.one_sheet(faces, "thicken")?;
+        let mut built = ogeom::offset::make_thick_sheet(&mut self.model, &sheet, thickness, both_sides, T).map_err(err)?;
+        if let Some(h) = sewn {
+            // sewing copies a face that something else holds as well, such as an earlier result
+            built = Built::new(built.shape, h.then(&built.history));
+        }
         let inf: Vec<(Shape, u32)> = fs.into_iter().zip(faces.iter().copied()).collect();
         self.finish(built, &inf, &[])
     }

@@ -164,67 +164,96 @@ fn drop_flat(p: DVec2, r: f64, t: &Tri) -> f64 {
     best
 }
 
-/// Plans parallel finishing over the part.
-pub fn finish(mesh: &TriMesh, s: &Finish3d) -> Result<Path3d, String> {
-    if !(s.diameter > 0.0 && s.stepover > 0.0 && s.step > 0.0) {
-        return Err("the tool diameter, stepover and step must be positive".into());
-    }
-    if mesh.indices.is_empty() {
-        return Err("nothing to machine".into());
-    }
-    let r = s.diameter / 2.0;
-    let tris: Vec<Tri> = mesh
-        .indices
-        .chunks_exact(3)
-        .filter_map(|t| {
-            let v = |i: u32| {
-                let p = mesh.positions[i as usize];
-                DVec3::new(p[0] as f64, p[1] as f64, p[2] as f64)
-            };
-            let (a, b, c) = (v(t[0]), v(t[1]), v(t[2]));
-            let n = (b - a).cross(c - a);
-            let n = n.try_normalize()?;
-            // only the side seen from above matters to a tool coming down
-            let n = if n.z < 0.0 { -n } else { n };
-            Some(Tri { a, b, c, n, lo: a.truncate().min(b.truncate()).min(c.truncate()), hi: a.truncate().max(b.truncate()).max(c.truncate()) })
-        })
-        .collect();
-    let (lo, hi) = tris.iter().fold((DVec3::splat(f64::INFINITY), DVec3::splat(f64::NEG_INFINITY)), |(l, h), t| (l.min(t.a).min(t.b).min(t.c), h.max(t.a).max(t.b).max(t.c)));
-    let floor = if s.floor.is_finite() { s.floor } else { lo.z };
-    // a coarse grid of triangles by xy box, for speed
-    let cell = (2.0 * r).max(1.0);
-    let gx = (((hi.x - lo.x) / cell).ceil() as usize).max(1);
-    let gy = (((hi.y - lo.y) / cell).ceil() as usize).max(1);
-    if gx * gy > 4_000_000 {
-        return Err("the part is too large for this tool; use a larger tool or split it".into());
-    }
-    let mut bins: Vec<Vec<u32>> = vec![Vec::new(); gx * gy];
-    let bin = |v: f64, o: f64, n: usize| (((v - o) / cell).floor().max(0.0) as usize).min(n - 1);
-    for (k, t) in tris.iter().enumerate() {
-        for j in bin(t.lo.y - r, lo.y, gy)..=bin(t.hi.y + r, lo.y, gy) {
-            for i in bin(t.lo.x - r, lo.x, gx)..=bin(t.hi.x + r, lo.x, gx) {
-                bins[j * gx + i].push(k as u32);
+/// How low the cutter can go anywhere over the part.
+pub(crate) struct Dropper {
+    tris: Vec<Tri>,
+    /// A coarse grid of the triangles by their xy box.
+    bins: Vec<Vec<u32>>,
+    size: (usize, usize),
+    cell: f64,
+    lo: DVec3,
+    hi: DVec3,
+    floor: f64,
+    r: f64,
+    cutter: Cutter,
+}
+
+fn bin(v: f64, o: f64, cell: f64, n: usize) -> usize {
+    (((v - o) / cell).floor().max(0.0) as usize).min(n - 1)
+}
+
+impl Dropper {
+    pub(crate) fn new(mesh: &TriMesh, s: &Finish3d, r: f64) -> Result<Dropper, String> {
+        if mesh.indices.is_empty() {
+            return Err("nothing to machine".into());
+        }
+        let tris: Vec<Tri> = mesh
+            .indices
+            .chunks_exact(3)
+            .filter_map(|t| {
+                let v = |i: u32| {
+                    let p = mesh.positions[i as usize];
+                    DVec3::new(p[0] as f64, p[1] as f64, p[2] as f64)
+                };
+                let (a, b, c) = (v(t[0]), v(t[1]), v(t[2]));
+                let n = (b - a).cross(c - a);
+                let n = n.try_normalize()?;
+                // only the side seen from above matters to a tool coming down
+                let n = if n.z < 0.0 { -n } else { n };
+                Some(Tri { a, b, c, n, lo: a.truncate().min(b.truncate()).min(c.truncate()), hi: a.truncate().max(b.truncate()).max(c.truncate()) })
+            })
+            .collect();
+        let (lo, hi) = tris.iter().fold((DVec3::splat(f64::INFINITY), DVec3::splat(f64::NEG_INFINITY)), |(l, h), t| (l.min(t.a).min(t.b).min(t.c), h.max(t.a).max(t.b).max(t.c)));
+        let floor = if s.floor.is_finite() { s.floor } else { lo.z };
+        // a coarse grid of triangles by xy box, for speed
+        let cell = (2.0 * r).max(1.0);
+        let gx = (((hi.x - lo.x) / cell).ceil() as usize).max(1);
+        let gy = (((hi.y - lo.y) / cell).ceil() as usize).max(1);
+        if gx * gy > 4_000_000 {
+            return Err("the part is too large for this tool; use a larger tool or split it".into());
+        }
+        let mut bins: Vec<Vec<u32>> = vec![Vec::new(); gx * gy];
+        for (k, t) in tris.iter().enumerate() {
+            for j in bin(t.lo.y - r, lo.y, cell, gy)..=bin(t.hi.y + r, lo.y, cell, gy) {
+                for i in bin(t.lo.x - r, lo.x, cell, gx)..=bin(t.hi.x + r, lo.x, cell, gx) {
+                    bins[j * gx + i].push(k as u32);
+                }
             }
         }
+        Ok(Dropper { tris, bins, size: (gx, gy), cell, lo, hi, floor, r, cutter: s.cutter })
     }
-    let drop = |p: DVec2| -> f64 {
-        let mut z = floor;
+
+    /// The lowest the tip can go at a place.
+    pub(crate) fn drop(&self, p: DVec2) -> f64 {
+        let Dropper { tris, bins, size: (gx, gy), cell, lo, hi, floor, r, cutter } = self;
+        let (r, cell) = (*r, *cell);
+        let mut z = *floor;
         if p.x < lo.x - r || p.x > hi.x + r || p.y < lo.y - r || p.y > hi.y + r {
             return z;
         }
-        for &k in &bins[bin(p.y, lo.y, gy) * gx + bin(p.x, lo.x, gx)] {
+        for &k in &bins[bin(p.y, lo.y, cell, *gy) * gx + bin(p.x, lo.x, cell, *gx)] {
             let t = &tris[k as usize];
             if p.x + r < t.lo.x || p.x - r > t.hi.x || p.y + r < t.lo.y || p.y - r > t.hi.y {
                 continue;
             }
-            let h = match s.cutter {
+            let h = match cutter {
                 Cutter::Ball => drop_ball(p, r, t),
                 Cutter::Flat => drop_flat(p, r, t),
             };
             z = z.max(h);
         }
         z
-    };
+    }
+}
+
+/// Plans parallel finishing over the part.
+pub fn finish(mesh: &TriMesh, s: &Finish3d) -> Result<Path3d, String> {
+    if !(s.diameter > 0.0 && s.stepover > 0.0 && s.step > 0.0) {
+        return Err("the tool diameter, stepover and step must be positive".into());
+    }
+    let part = Dropper::new(mesh, s, s.diameter / 2.0)?;
+    let (lo, hi) = (part.lo, part.hi);
+    let drop = |p: DVec2| part.drop(p);
     let m = s.margin.max(0.0);
     let (a0, a1, b0, b1) = if s.along_y { (lo.y - m, hi.y + m, lo.x - m, hi.x + m) } else { (lo.x - m, hi.x + m, lo.y - m, hi.y + m) };
     let nl = ((b1 - b0) / s.stepover).ceil() as usize + 1;

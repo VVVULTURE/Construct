@@ -6632,3 +6632,48 @@ fn an_offset_ellipse_makes_a_solid() {
     assert!((m.volume - 10.0 * wall).abs() < 0.02, "{} {} {want}", m.volume, 10.0 * wall);
     assert!((m.bbox_max.x - 9.5).abs() < 1e-5 && (m.bbox_max.y - 4.5).abs() < 1e-5, "{:?}", m.bbox_max);
 }
+
+/// What a feature calls its faces comes from the design alone: done again after an undo, whatever
+/// the kernel was asked for in between, they have the names they had.
+#[test]
+fn faces_made_from_several_are_named_the_same_again() {
+    let mut doc = Document::new("again");
+    let mut h = History::new();
+    let b = add(&mut doc, &mut h, bx("40", "30", "20", ["0", "0", "0"]));
+    let of = |n: &str| FaceRef { body: BodyId(b, 0), name: format!("{b}:{n}"), hint: None };
+    let faces = vec![of("+z"), of("+x")];
+    let kinds = [
+        FeatureKind::Thicken { faces: faces.clone(), thickness: "2".into(), symmetric: false, op: BodyOp::NewBody, targets: vec![] },
+        FeatureKind::Thicken { faces: faces.clone(), thickness: "2".into(), symmetric: true, op: BodyOp::NewBody, targets: vec![] },
+        FeatureKind::OffsetSurface { faces, distance: "2".into() },
+    ];
+    for kind in kinds {
+        let what = kind.type_name();
+        let mut eng = engine();
+        let f = add(&mut doc, &mut h, kind);
+        let mut names = |doc: &Document| {
+            let s = eng.recompute(doc);
+            assert_eq!(s.errors(), 0, "{:?}", s.status);
+            s.body(BodyId(f, 0)).map(|b| b.face_names.clone())
+        };
+        let first = names(&doc).unwrap();
+        for from in ["+z", "+x"] {
+            assert!(first.iter().any(|n| n.starts_with(&format!("{b}:{from}~{f}"))), "{what}: {first:?}");
+        }
+        for joined in [false, true, false] {
+            if joined {
+                // something joined to the box and taken back: from then on the kernel knows the
+                // box's faces as shared, and copies them before it sews
+                let ball = PrimitiveKind::Sphere { radius: "8".into() };
+                add(&mut doc, &mut h, FeatureKind::Primitive { kind: ball, plane: PlaneRef::Origin(OriginPlane::XY), origin: ["0".into(), "0".into(), "0".into()], op: BodyOp::Join, targets: vec![BodyId(b, 0)] });
+                assert_eq!(names(&doc).unwrap(), first, "{what}");
+                h.undo(&mut doc).unwrap();
+            }
+            h.undo(&mut doc).unwrap();
+            assert!(names(&doc).is_none());
+            h.redo(&mut doc).unwrap();
+            assert_eq!(names(&doc).unwrap(), first, "{what}");
+        }
+        h.undo(&mut doc).unwrap();
+    }
+}

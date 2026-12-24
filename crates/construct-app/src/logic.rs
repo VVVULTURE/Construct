@@ -5,6 +5,8 @@ pub(super) struct Run {
     pub a: App,
     ctx: egui::Context,
     time: f64,
+    /// Where the last click was.
+    pub last: egui::Pos2,
 }
 
 pub(super) fn sized(side: &str) -> FeatureKind {
@@ -59,8 +61,10 @@ impl Run {
         a.ui_cfg = Default::default();
         a.home = false;
         a.home_ui.dir = None;
+        // no test starts a program
+        a.slicers = Some(vec![]);
         a.recovery = crate::recovery::Copies::new(Some(copies()), folder("old"));
-        Run { a, ctx, time: 0.0 }
+        Run { a, ctx, time: 0.0, last: egui::Pos2::ZERO }
     }
     fn add(&mut self, side: &str) -> FeatureId {
         self.a.apply(Command::AddFeature { name: None, kind: sized(side), index: None }).unwrap().feature.unwrap()
@@ -90,6 +94,14 @@ impl Run {
     }
     pub fn click(&mut self, name: &str) {
         let pos = self.a.handle_rects[name].center();
+        self.press(pos);
+    }
+    /// A click in the view on a place of the design.
+    pub fn click_on(&mut self, p: DVec3) {
+        let q = self.a.cam.project(p, self.a.viewport_size).unwrap();
+        self.press(self.a.viewport_rect.min + egui::vec2(q.x as f32, q.y as f32));
+    }
+    fn press(&mut self, pos: egui::Pos2) {
         self.frame(vec![egui::Event::PointerMoved(pos)]);
         for pressed in [true, false] {
             self.frame(vec![egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE }]);
@@ -910,4 +922,20 @@ fn several_bodies_are_named_for_a_derived_design() {
         r.frame(vec![egui::Event::Text(c.to_string())]);
     }
     assert!(matches!(&r.a.dialog.as_ref().unwrap().kind, FeatureKind::Derive { bodies, .. } if *bodies == ["Lid", "Box"]), "{:?}", r.a.dialog.as_ref().unwrap().kind);
+}
+
+#[test]
+fn escape_ends_a_pick_with_a_drawing_sheet_shown() {
+    let mut r = Run::new();
+    r.add("10");
+    r.shown();
+    r.a.set_space(crate::workspace::Space::Drawing);
+    r.frame(vec![]);
+    for tool in ["combinegroups", "sketch", "measure"] {
+        r.a.run_tool(tool);
+        let waits = |a: &App| a.waiting.is_some() || a.pick_sketch_plane || a.measuring.on;
+        assert!(waits(&r.a), "{tool}");
+        r.key(egui::Key::Escape, egui::Modifiers::NONE);
+        assert!(!waits(&r.a), "{tool}");
+    }
 }

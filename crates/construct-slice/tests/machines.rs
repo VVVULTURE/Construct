@@ -102,7 +102,8 @@ fn turned(steps: &[(f64, f64)]) -> TriMesh {
 fn lathe(what: &str, mesh: &TriMesh, s: &TurnSettings, part: impl Fn(f64) -> f64) -> (f64, f64, f64, f64) {
     let p = turn::plan(mesh, s).unwrap();
     let code = turn::gcode(&p);
-    let (dz, z0) = (0.01, p.zs[0]);
+    construct_slice::check::turned(&p, &code).unwrap();
+    let (dz, z0, nose) = (0.01, p.zs[0], s.nose_radius);
     let n = ((p.z_end - z0) / dz) as usize;
     let mut stock = vec![p.stock_radius; n];
     let (mut crash, mut most) = (0.0f64, (0.0f64, 0.0, String::new()));
@@ -113,39 +114,53 @@ fn lathe(what: &str, mesh: &TriMesh, s: &TurnSettings, part: impl Fn(f64) -> f64
         if a[0].is_nan() || a[2].is_nan() { continue }
         let (ra, rb) = (a[0] / 2.0, b[0] / 2.0);
         // facing: the edge takes all there is ahead of it
-        if !rapid && rb == 0.0 && a[2] == b[2] {
+        if !rapid && rb <= 0.0 && a[2] == b[2] {
+            assert!(rb <= -nose + 1e-6, "{what}: a pip is left: {line}");
             faced = faced.max(top - b[2]);
             top = b[2];
             stock.iter_mut().enumerate().filter(|(k, _)| z0 + (*k as f64 + 0.5) * dz > b[2]).for_each(|(_, s)| *s = 0.0);
         }
-        if rapid && a[2] == b[2] {
-            // straight out or in: into material only if it stands on both sides of this place
-            let k = (((b[2] - z0) / dz).round() as usize).min(n - 1);
-            if b[2] < p.z_end && k > 0 { crash = crash.max(stock[k - 1].min(stock[k]) - ra.min(rb)) }
-            continue;
-        }
-        for (k, st) in stock.iter_mut().enumerate() {
-            let z = z0 + (k as f64 + 0.5) * dz;
-            if z < a[2].min(b[2]) - dz || z > a[2].max(b[2]) + dz { continue }
-            let t = if (b[2] - a[2]).abs() < 1e-9 { if ra < rb { 0.0 } else { 1.0 } } else { ((z - a[2]) / (b[2] - a[2])).clamp(0.0, 1.0) };
-            let rad = ra + (rb - ra) * t;
-            let deep = *st - rad;
-            if deep > 0.0 {
-                if rapid { crash = crash.max(deep) }
-                // facing goes across the end, on purpose
-                if !rapid && deep > most.0 && z < p.zs[p.zs.len() - 1] - 0.02 && (b[2] - a[2]).abs() > 1e-9 { most = (deep, z, line.to_string()) }
-                *st = rad;
+        // the nose along the way: its middle is a radius out and back from the corner the program
+        // goes by
+        let len = (rb - ra).hypot(b[2] - a[2]);
+        let steps = (len / dz).ceil().max(1.0) as usize;
+        let was = stock.clone();
+        for q in 0..=steps {
+            let t = q as f64 / steps as f64;
+            let (cx, cz) = (ra + (rb - ra) * t + nose, a[2] + (b[2] - a[2]) * t + nose);
+            if cx - nose > p.stock_radius || cz - nose > p.z_end { continue }
+            for k in (((cz - nose - z0) / dz).floor().max(0.0) as usize)..n {
+                let off = z0 + (k as f64 + 0.5) * dz - cz;
+                if off > nose + dz * 0.51 { break }
+                let rad = (cx - (nose * nose - off * off).max(0.0).sqrt()).max(0.0);
+                stock[k] = stock[k].min(rad);
             }
         }
+        // what counts stands in two cells side by side; one alone is a sliver of 0.01 mm
+        for k in 1..n {
+            let deep = (was[k - 1] - stock[k - 1]).min(was[k] - stock[k]);
+            let z = z0 + k as f64 * dz;
+            if rapid { crash = crash.max(deep) } else if deep > most.0 && z < p.zs[p.zs.len() - 1] - 0.02 && (b[2] - a[2]).abs() > 1e-9 { most = (deep, z, line.to_string()) }
+        }
     }
+    // the best a nose this round can do: rolled along the profile, which goes on at both ends
+    let w = (nose / dz) as isize;
+    let end = p.zs[p.zs.len() - 1];
+    let true_r: Vec<f64> = (-4 * w..((end - z0) / dz) as isize + 4 * w).map(|k| part((z0 + (k as f64 + 0.5) * dz).clamp(z0 + 1e-4, end - 1e-4))).collect();
+    let h: Vec<f64> = (-w..=w).map(|o| (nose * nose - (o as f64 * dz).powi(2)).max(0.0).sqrt()).collect();
+    let roll = |v: &[f64], up: bool| -> Vec<f64> {
+        (0..v.len()).map(|k| (-w..=w).filter_map(|o| Some((v.get(k.checked_add_signed(o)?)?, h[(o + w) as usize]))).map(|(r, h)| if up { r + h } else { h - r }).fold(f64::NEG_INFINITY, f64::max)).map(|v| if up { v } else { -v }).collect()
+    };
+    let best = roll(&roll(&true_r, true), false);
     let (mut gouge, mut rest) = (0.0f64, 0.0f64);
     for (k, st) in stock.iter().enumerate() {
         let z = z0 + (k as f64 + 0.5) * dz;
-        if z > p.zs[p.zs.len() - 1] { continue }
+        if z > end { continue }
         // within 0.03 mm, looked at closely: a step may have a sharp foot
-        let near: Vec<f64> = (-30..=30).map(|k| part(z + k as f64 * 0.001)).collect();
-        gouge = gouge.max(near.iter().copied().fold(f64::INFINITY, f64::min) - st);
-        rest = rest.max(st - near.iter().copied().fold(0.0, f64::max));
+        let near = (-30..=30).map(|k| part(z + k as f64 * 0.001)).fold(f64::INFINITY, f64::min);
+        gouge = gouge.max(near - st);
+        let at = k + 4 * w as usize;
+        rest = rest.max(st - best[at.saturating_sub(3)..(at + 4).min(best.len())].iter().copied().fold(0.0, f64::max));
     }
     println!("{what}: rapid into material {crash:.3}; gouge {gouge:.3}; left {rest:.3}; most at once {:.3} mm on the radius at z {:.2} ({}), asked for {}", most.0, most.1, most.2, s.depth_of_cut);
     (crash, gouge, rest, most.0.max(faced))
@@ -155,6 +170,7 @@ fn lathe(what: &str, mesh: &TriMesh, s: &TurnSettings, part: impl Fn(f64) -> f64
 fn over(what: &str, mesh: &TriMesh, s: &Finish3d) -> (f64, String) {
     let p = finish(mesh, s).unwrap();
     let (code, _) = finish_gcode(&p);
+    construct_slice::check::finished(mesh, &p, &code).unwrap();
     let h = height(mesh);
     let r = s.diameter / 2.0;
     let mut offs = vec![[0.0, 0.0]];
@@ -216,11 +232,12 @@ fn shafts_are_turned_a_little_at_a_time() {
         all.push(v);
     }
     for (k, steps) in all.into_iter().enumerate() {
-        for angle in [30.0, 90.0] {
-            let s = TurnSettings { max_plunge_angle: angle, depth_of_cut: [1.0, 2.5][k % 2], face_stock: [1.0, 5.0][k / 2 % 2], face: k % 5 > 0, ..Default::default() };
-            let (crash, gouge, rest, most) = lathe(&format!("shaft {k}, {angle}"), &turned(&steps), &s, along(steps.clone()));
+        for (angle, nose_radius) in [(30.0, 0.4), (90.0, 0.4), (90.0, [0.0, 0.2, 0.8, 1.2][k % 4])] {
+            let s = TurnSettings { nose_radius, max_plunge_angle: angle, depth_of_cut: [1.0, 2.5][k % 2], face_stock: [1.0, 5.0][k / 2 % 2], face: k % 5 > 0, ..Default::default() };
+            let (crash, gouge, rest, most) = lathe(&format!("shaft {k}, {angle}, nose {nose_radius}"), &turned(&steps), &s, along(steps.clone()));
             assert!(crash < 0.01 && gouge < 0.01 && most < s.depth_of_cut + 0.01, "{steps:?}");
-            assert!(angle < 90.0 || rest < 0.01, "{steps:?}");
+            // on steep places the cells of this reader are worth a little more
+            assert!(angle < 90.0 || rest < 0.03, "{rest} {steps:?}");
         }
     }
 }
@@ -264,7 +281,9 @@ fn plates_of_any_size_are_cut_to_size() {
         let (sin, cos) = 0.3f32.sin_cos();
         m.positions.iter_mut().for_each(|p| (p[0], p[1]) = (p[0] * cos - p[1] * sin, p[0] * sin + p[1] * cos));
         for kerf in [0.2, 2.0] {
-            let (loops, _, _) = profile_cut(&m, &CutSettings { kerf, ..Default::default() }).unwrap();
+            let c = CutSettings { kerf, ..Default::default() };
+            let (loops, code, _) = profile_cut(&m, &c).unwrap();
+            construct_slice::check::cut(&m, &c, &code).unwrap();
             assert_eq!(loops.len(), 2);
             let to = |p: glam::DVec2| (p.x * cos as f64 + p.y * sin as f64, p.y * cos as f64 - p.x * sin as f64);
             for (k, l) in loops.iter().enumerate() {
@@ -305,4 +324,87 @@ fn a_kerf_that_does_not_fit_the_gap_is_refused() {
             }
         }
     }
+}
+
+/// A sharp corner in the program where there is none on the tool leaves a cone too thick: by
+/// geometry, nose x (tan(a) + 1 - 1/cos(a)) off the radius for a slope of a.
+#[test]
+fn a_cone_comes_out_true_with_a_round_nose() {
+    let cone = turned(&[(0.0, 20.0), (20.0, 20.0), (40.0, 8.453), (60.0, 8.453)]);
+    for nose_radius in [0.4, 0.8] {
+        let s = TurnSettings { max_plunge_angle: 90.0, nose_radius, ..Default::default() };
+        let p = turn::plan(&cone, &s).unwrap();
+        let slope = (20.0f64 - 8.453) / 20.0;
+        let off = nose_radius * (slope + 1.0 - (1.0 + slope * slope).sqrt());
+        // the corner's way at z = 30 against the cone there
+        let at = p.finish.windows(2).find(|w| w[0].x >= 30.0 && w[1].x < 30.0).map(|w| w[0].y + (w[1].y - w[0].y) * (30.0 - w[0].x) / (w[1].x - w[0].x)).unwrap();
+        let on = 20.0 - slope * 10.0;
+        assert!((on - at - off).abs() < 0.002, "nose {nose_radius}: {at} for {on}, {off} expected between them");
+        assert!(turn::gcode(&p).contains("without G41/G42"));
+    }
+}
+
+/// Each program passes its check as it is written, and is refused by its line once spoiled.
+#[test]
+fn a_spoiled_program_is_refused_by_its_line() {
+    use construct_slice::check;
+    fn spoil(code: &str, find: impl Fn(&str) -> bool, by: impl Fn(&str) -> String) -> (String, String) {
+        let n = code.lines().position(|l| find(l)).unwrap();
+        (code.lines().enumerate().map(|(k, l)| if k == n { by(l) } else { l.to_string() }).collect::<Vec<_>>().join("\n"), format!("line {} (", n + 1))
+    }
+    let refused = |r: Result<(), String>, line: &str, why: &str| {
+        let e = r.expect_err(why);
+        assert!(e.starts_with(line) && e.contains(why), "{e} / {line} {why}");
+    };
+    // turning: too deep, a rapid through the stock, a face too far; also with a sharp point
+    for nose_radius in [0.4, 0.0] {
+    let t = turn::plan(&turned(&[(0.0, 20.0), (15.0, 20.0), (15.0, 14.0), (50.0, 14.0)]), &TurnSettings { nose_radius, ..Default::default() }).unwrap();
+    let code = turn::gcode(&t);
+    check::turned(&t, &code).unwrap();
+    let last = code.rfind("G1 X28").map(|i| code[..i].lines().count()).unwrap();
+    let deep = code.lines().enumerate().map(|(k, l)| if k == last { l.replace("X28", "X27") } else { l.into() }).collect::<Vec<_>>().join("\n");
+    refused(check::turned(&t, &deep), "line ", "into the part");
+    let (c, l) = spoil(&code, |l| l.starts_with("G1 X") && l.contains(" Z15"), |l| l.replace("G1", "G0"));
+    refused(check::turned(&t, &c), &l, "is a rapid move");
+    let (c, l) = spoil(&code, |l| l.starts_with("G0 Z50.0"), |_| "G0 Z49.5".into());
+    let next: usize = l[5..l.len() - 2].parse::<usize>().unwrap() + 1;
+    refused(check::turned(&t, &c), &format!("line {next} ("), "faces 0.500 mm into the part");
+    refused(check::turned(&t, "G0 X50 Z60\nG2 X20 Z40 R5"), "line 2 (", "is not known here");
+    }
+    // finishing: a line a tenth lower, and a hop at its height
+    let step = blocks(&[0.0, 10.0, 20.0], &[0.0, 10.0, 20.0], &[0.0, 5.0, 10.0], |i, j, k| k == 0 || (i == 1 && j == 1));
+    for cutter in [Cutter::Ball, Cutter::Flat] {
+        let p = finish(&step, &Finish3d { cutter, stepover: 2.0, ..Default::default() }).unwrap();
+        let code = finish_gcode(&p).0;
+        check::finished(&step, &p, &code).unwrap();
+        let (c, l) = spoil(&code, |l| l.contains(" Z10.0000"), |l| l.replace("Z10.0000", "Z9.8000"));
+        // the way down to it may still be clear of the part, the way on from it is not
+        let e = check::finished(&step, &p, &c).unwrap_err();
+        let next = format!("line {} (", l[5..l.len() - 2].parse::<usize>().unwrap() + 1);
+        assert!((e.starts_with(&l) || e.starts_with(&next)) && e.contains("cuts 0.") && e.contains("into the part"), "{e} / {l}");
+        let (c, l) = spoil(&code, |l| l.contains(" Z10.0000"), |_| "G0 X15 Y15 Z6".into());
+        refused(check::finished(&step, &p, &c), &l, "is a rapid move");
+    }
+    // cutting: a corner pulled in, and the beam left on between two cuts
+    let plate = blocks(&[0.0, 10.0, 20.0, 60.0], &[0.0, 10.0, 20.0, 40.0], &[0.0, 3.0], |i, j, _| i != 1 || j != 1);
+    let c = CutSettings::default();
+    let code = profile_cut(&plate, &c).unwrap().1;
+    check::cut(&plate, &c, &code).unwrap();
+    let (bad, l) = spoil(&code, |l| l.starts_with("G1 X60.1"), |l| l.replace("X60.1", "X59.1"));
+    refused(check::cut(&plate, &c, &bad), &l, "into a part");
+    let bad = code.replacen("M5", "(left on)", 1);
+    refused(check::cut(&plate, &c, &bad), "line ", "with the beam on");
+    // nested: moved over by a millimetre, into the next part or off the sheet
+    let parts = vec![NestPart { name: "p".into(), mesh: plate, qty: 4 }];
+    let ns = NestSettings { sheet: [150.0, 100.0], ..Default::default() };
+    let n = nest(&parts, &ns).unwrap();
+    assert_eq!(n.placements.len(), 4);
+    let code = nest_gcode(&parts, &n, &c).unwrap().0;
+    check::nested(&parts, &n, &ns, &c, &code).unwrap();
+    let mut moved = n.clone();
+    moved.placements[1].offset.x += 4.0;
+    let bad = nest_gcode(&parts, &moved, &c).unwrap().0;
+    refused(check::nested(&parts, &n, &ns, &c, &bad), "line ", "into a part");
+    let small = NestSettings { sheet: [100.0, 100.0], ..ns };
+    refused(check::nested(&parts, &n, &small, &c, &code), "line ", "edge of the sheet");
 }

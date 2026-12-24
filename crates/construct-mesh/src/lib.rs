@@ -518,6 +518,14 @@ pub fn repair(m: &TriMesh) -> TriMesh {
     }
     let at = |k: u32| DVec3::from(w.positions[k as usize].map(f64::from));
     without_slivers(&mut tris, m.slack() as f64, &at);
+    face_right(&mut tris, &at);
+    w.indices = tris.into_iter().flatten().collect();
+    w
+}
+
+/// Turns the triangles that face the wrong way: every shell consistent, facing out, or in where it
+/// is the wall of a hollow.
+fn face_right(tris: &mut [[u32; 3]], at: &dyn Fn(u32) -> DVec3) {
     // Orientation: flood fill across manifold edges, flipping to agree with the seed.
     let mut by_edge: HashMap<(u32, u32), Vec<usize>> = HashMap::new();
     for (i, t) in tris.iter().enumerate() {
@@ -569,23 +577,45 @@ pub fn repair(m: &TriMesh) -> TriMesh {
         }
         comps.push(comp);
     }
-    let shells: Vec<Shell> = comps.into_iter().map(|c| Shell::new(c, &tris, &at)).collect();
-    let over: Vec<usize> = (0..shells.len())
-        .filter(|&i| {
-            let s = &shells[i];
-            // facing in, it is inside out, unless it is a hollow: inside an odd number of others
-            s.volume < 0.0 && s.shut && {
-                let p = at(tris[s.tris[0]][0]);
-                let round = shells.iter().enumerate().filter(|(j, o)| *j != i && o.shut && o.volume != 0.0 && o.holds(p, &tris, &at)).count();
-                round % 2 == 0
-            }
-        })
-        .collect();
-    for i in over {
+    let shells = whole(comps.into_iter().map(|c| Shell::new(c, tris, at)).collect(), tris, at);
+    // the larger first: which way each looks is judged by what is round it, as that is by then
+    let mut order: Vec<usize> = (0..shells.len()).filter(|&i| shells[i].shut && shells[i].volume != 0.0).collect();
+    if order.iter().all(|&i| shells[i].volume > 0.0) {
+        return;
+    }
+    order.sort_by(|&a, &b| shells[b].volume.abs().total_cmp(&shells[a].volume.abs()));
+    let mut now: Vec<f64> = shells.iter().map(|s| s.volume.signum()).collect();
+    for (n, &i) in order.iter().enumerate() {
+        let round: Vec<usize> = order[..n].iter().copied().filter(|&j| shells[j].surrounds(&shells[i], tris, at)).collect();
+        let (was, is) = (round.iter().map(|&j| shells[j].volume.signum()).sum::<f64>(), round.iter().map(|&j| now[j]).sum::<f64>());
+        // facing in, it is the wall of a hollow if there is material round it, else inside out;
+        // facing out, it is such a wall if what is round it was inside out as a whole
+        if if now[i] < 0.0 { is <= 0.0 } else { was < 0.0 } {
+            now[i] = -now[i];
+        }
+    }
+    for i in order.into_iter().filter(|&i| now[i] != shells[i].volume.signum()) {
         shells[i].tris.iter().for_each(|&t| tris[t].swap(1, 2));
     }
-    w.indices = tris.into_iter().flatten().collect();
-    w
+}
+
+/// The same mesh with the triangles turned that face the wrong way, as [`repair`] turns them.
+/// Nothing else changes: no corner moves, nothing goes and nothing is added.
+pub fn facing(m: &TriMesh) -> TriMesh {
+    let w = m.welded(m.slack());
+    let mut of = Vec::new();
+    let mut tris: Vec<[u32; 3]> = Vec::new();
+    for (i, t) in w.indices.chunks_exact(3).enumerate().filter(|(_, t)| t[0] != t[1] && t[1] != t[2] && t[0] != t[2]) {
+        of.push(i);
+        tris.push([t[0], t[1], t[2]]);
+    }
+    let was = tris.clone();
+    face_right(&mut tris, &|k| DVec3::from(w.positions[k as usize].map(f64::from)));
+    let mut out = m.clone();
+    for (_, i) in of.into_iter().enumerate().filter(|(n, _)| tris[*n] != was[*n]) {
+        out.indices.swap(3 * i + 1, 3 * i + 2);
+    }
+    out
 }
 
 /// Takes out triangles whose corners lie in a line: the triangle beyond the long side is parted at
@@ -652,9 +682,47 @@ fn without_slivers(tris: &mut Vec<[u32; 3]>, slack: f64, at: &dyn Fn(u32) -> DVe
     tris.retain(|_| !gone.next().unwrap());
 }
 
+/// Puts surfaces together that meet along edges more than two triangles share, where that closes
+/// them: each by itself is only a piece, and which way it looks says nothing.
+fn whole(shells: Vec<Shell>, tris: &[[u32; 3]], at: &dyn Fn(u32) -> DVec3) -> Vec<Shell> {
+    let mut first: HashMap<(u32, u32), usize> = HashMap::new();
+    let mut of: Vec<usize> = (0..shells.len()).collect();
+    let root = |of: &[usize], mut i: usize| {
+        while of[i] != i {
+            i = of[i];
+        }
+        i
+    };
+    for (i, s) in shells.iter().enumerate() {
+        for e in &s.open {
+            let j = *first.entry(*e).or_insert(i);
+            let (a, b) = (root(&of, i), root(&of, j));
+            of[a.max(b)] = a.min(b);
+        }
+    }
+    let mut groups: std::collections::BTreeMap<usize, Vec<Shell>> = Default::default();
+    for (i, s) in shells.into_iter().enumerate() {
+        groups.entry(root(&of, i)).or_default().push(s);
+    }
+    groups
+        .into_values()
+        .flat_map(|g| {
+            if g.len() > 1 {
+                let all = Shell::new(g.iter().flat_map(|s| s.tris.iter().copied()).collect(), tris, at);
+                if all.open.is_empty() {
+                    return vec![all];
+                }
+            }
+            g
+        })
+        .collect()
+}
+
 /// Triangles of one connected surface.
 struct Shell {
     tris: Vec<usize>,
+    /// Its edges that are not gone along both ways.
+    open: Vec<(u32, u32)>,
     /// Closed, or open by no more than holes that are small beside it.
     shut: bool,
     /// Signed, with flat lids on what is open.
@@ -682,7 +750,17 @@ impl Shell {
         // measured from the middle of the rim, the lids add nothing
         let o = if open.is_empty() { (min + max) / 2.0 } else { open.iter().map(|(a, b)| at(*a) + at(*b)).sum::<DVec3>() / (2 * open.len()) as f64 };
         let volume = list.iter().map(|&i| tris[i].map(|k| at(k) - o)).map(|[a, b, c]| a.dot(b.cross(c)) / 6.0).sum();
-        Shell { shut: round * round < 5.0 * area, volume, min, max, tris: list }
+        Shell { shut: round * round < 5.0 * area, volume, min, max, tris: list, open }
+    }
+
+    /// Whether `other` is inside: most of some of its triangles are, as one may lie on this surface.
+    fn surrounds(&self, other: &Shell, tris: &[[u32; 3]], at: &dyn Fn(u32) -> DVec3) -> bool {
+        if other.max.cmplt(self.min).any() || other.min.cmpgt(self.max).any() {
+            return false;
+        }
+        let step = other.tris.len().div_ceil(9);
+        let some: Vec<DVec3> = other.tris.iter().step_by(step).map(|&t| tris[t].iter().map(|&k| at(k)).sum::<DVec3>() / 3.0).collect();
+        2 * some.iter().filter(|p| self.holds(**p, tris, at)).count() > some.len()
     }
 
     /// Whether `p` is inside: seen from there, the surface goes all the way round.

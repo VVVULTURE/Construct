@@ -78,7 +78,7 @@ USAGE:
                   (the same along a motion study of the design, at every N-th step; 5 without --every)
   construct resin <file.construct> <out.sl1> [--res WxH] [--pixel MM] [--layer MM] [--exposure S] [--aa N] [--orient auto]
                   (resin printer layer images, SL1-style zip)
-  construct turn <file.construct> <out.nc> [--axis x|y|z] [--stock D] [--doc MM] [--allowance MM] [--plunge DEG]
+  construct turn <file.construct> <out.nc> [--axis x|y|z] [--stock D] [--doc MM] [--allowance MM] [--plunge DEG] [--nose RADIUS]
                   (lathe roughing and finishing of the part's turned profile)
   construct finish <file.construct> <out.nc> [--cutter ball|flat] [--tool D] [--stepover MM] [--along-y] [--margin MM]
                   (3D parallel finishing by drop-cutter)
@@ -1205,9 +1205,14 @@ fn main() -> ExitCode {
             if scene.errors() > 0 {
                 return Err("the document has feature errors; fix them first".into());
             }
-            let (loops, g, len) = construct_slice::cam::profile_cut(&construct_io::print_mesh(&scene), &c)?;
+            let mesh = construct_io::print_mesh(&scene);
+            let (loops, g, len) = construct_slice::cam::profile_cut(&mesh, &c)?;
+            construct_slice::check::cut(&mesh, &c, &g).map_err(|e| format!("not written: {e}"))?;
             std::fs::write(out, g).map_err(|e| format!("{out}: {e}"))?;
             println!("wrote {out}: {} contours, cut length {len:.0} mm, about {:.1} min", loops.len(), len / c.feed);
+            for (at, size) in construct_slice::cam::cut_left_out(&mesh, &c, &loops) {
+                eprintln!("warning: not cut: {size:.2} mm large at x {:.2}, y {:.2}, too small for this cut", at.x, at.y);
+            }
             Ok(ExitCode::SUCCESS)
         }
         "nest" => {
@@ -1273,8 +1278,19 @@ fn main() -> ExitCode {
                     return Err(format!("{} exists; pass --force to replace it", f.display()));
                 }
             }
+            for p in &parts {
+                for (_, size) in construct_slice::cam::cut_left_out(&p.mesh, &c, &construct_slice::cam::profile_cut(&p.mesh, &c)?.0) {
+                    eprintln!("warning: not cut: a hole of {size:.2} mm in {}, too small for this cut", p.name);
+                }
+            }
+            // all of them are checked before the first is written
+            let mut programs = Vec::new();
             for (i, n) in sheets.iter().enumerate() {
-                let (g, len) = construct_slice::nest::nest_gcode(&parts, n, &c)?;
+                let p = construct_slice::nest::nest_gcode(&parts, n, &c)?;
+                construct_slice::check::nested(&parts, n, &ns, &c, &p.0).map_err(|e| format!("not written: sheet {}, {e}", i + 1))?;
+                programs.push(p);
+            }
+            for (i, (n, (g, len))) in sheets.iter().zip(programs).enumerate() {
                 let write = |f: &Path, t: String| std::fs::write(f, t).map_err(|e| format!("{}: {e}", f.display()));
                 write(&gs[i], g)?;
                 if let Some(s) = &svgs {
@@ -1333,7 +1349,7 @@ fn main() -> ExitCode {
             Ok(ExitCode::SUCCESS)
         }
         "turn" => {
-            // construct turn FILE OUT.nc [--axis x|y|z] [--stock D] [--doc MM] [--allowance MM] [--plunge DEG] [--rpm N] [--force]
+            // construct turn FILE OUT.nc [--axis x|y|z] [--stock D] [--doc MM] [--allowance MM] [--plunge DEG] [--nose MM] [--rpm N] [--force]
             let p = args.get(1).ok_or("missing file")?;
             let out = args.get(2).ok_or("missing output .nc")?;
             if Path::new(out).exists() && !args.iter().any(|a| a == "--force") {
@@ -1346,6 +1362,7 @@ fn main() -> ExitCode {
             if let Some(v) = num("--allowance")? { t.allowance = v; }
             if let Some(v) = num("--plunge")? { t.max_plunge_angle = v; }
             if let Some(v) = num("--rpm")? { t.spindle_rpm = v; }
+            if let Some(v) = num("--nose")? { t.nose_radius = v; }
             let doc = load(p)?;
             let mut e = engine();
             let scene = e.recompute(&doc);
@@ -1370,7 +1387,9 @@ fn main() -> ExitCode {
                 v[1] -= c[1];
             }
             let path = construct_slice::turn::plan(&mesh, &t)?;
-            std::fs::write(out, construct_slice::turn::gcode(&path)).map_err(|e| e.to_string())?;
+            let g = construct_slice::turn::gcode(&path);
+            construct_slice::check::turned(&path, &g).map_err(|e| format!("not written: {e}"))?;
+            std::fs::write(out, g).map_err(|e| e.to_string())?;
             let filled = path.unreached();
             println!(
                 "stock Ø{:.2}, {} roughing passes, finish {} points{} -> {out}",
@@ -1414,6 +1433,7 @@ fn main() -> ExitCode {
             let mesh = construct_io::print_mesh(&scene);
             let path = construct_slice::cam3d::finish(&mesh, &f)?;
             let (g, len) = construct_slice::cam3d::finish_gcode(&path);
+            construct_slice::check::finished(&mesh, &path, &g).map_err(|e| format!("not written: {e}"))?;
             std::fs::write(out, g).map_err(|e| e.to_string())?;
             let pts: usize = path.lines.iter().map(|l| l.len()).sum();
             println!("{} lines, {} points, {:.0} mm of cutting (about {:.1} min) -> {out}", path.lines.len(), pts, len, len / f.feed);
@@ -1599,6 +1619,9 @@ fn main() -> ExitCode {
                 st.volume / 1000.0,
                 st.time / 60.0
             );
+            if let Some(t) = sl.left_out_text() {
+                eprintln!("warning: {t}");
+            }
             Ok(ExitCode::SUCCESS)
         }
         "mcp" => {

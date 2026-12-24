@@ -24,6 +24,14 @@ pub struct TurnSettings {
     pub face: bool,
     /// How far past the part's end the stock sticks out (mm).
     pub face_stock: f64,
+    /// Radius of the tool's nose (mm); 0 = a sharp point. Inserts come with 0.2, 0.4, 0.8 and
+    /// 1.2 (02, 04, 08 and 12 at the end of their ISO name).
+    #[serde(default = "nose")]
+    pub nose_radius: f64,
+}
+
+fn nose() -> f64 {
+    0.4
 }
 
 impl TurnPath {
@@ -35,11 +43,13 @@ impl TurnPath {
 
 impl Default for TurnSettings {
     fn default() -> Self {
-        TurnSettings { stock_diameter: 0.0, depth_of_cut: 1.0, allowance: 0.2, max_plunge_angle: 30.0, step: 0.05, rough_feed: 0.25, finish_feed: 0.08, spindle_rpm: 1200.0, face: true, face_stock: 1.0 }
+        TurnSettings { stock_diameter: 0.0, depth_of_cut: 1.0, allowance: 0.2, max_plunge_angle: 30.0, step: 0.05, rough_feed: 0.25, finish_feed: 0.08, spindle_rpm: 1200.0, face: true, face_stock: 1.0, nose_radius: nose() }
     }
 }
 
-/// A turning job: (z, radius) paths, each cut toward the chuck.
+/// A turning job: (z, radius) paths, each cut toward the chuck. They are ways of the corner that
+/// the nose's lowest and foremost points make, which is where a tool is measured, so the program
+/// runs without G41/G42.
 #[derive(Debug, Clone)]
 pub struct TurnPath {
     pub zs: Vec<f64>,
@@ -48,7 +58,8 @@ pub struct TurnPath {
     /// What the tool can reach from outside (the profile, with recesses it cannot dive into
     /// left filled).
     pub reach: Vec<f64>,
-    /// From outside to the middle, two places for each cut.
+    /// From outside to the middle, and past it by the nose's radius, or a pip would stay; two
+    /// places for each cut.
     pub facing: Vec<DVec2>,
     /// Those that do not start at the free end start just off the stock, behind a shoulder.
     pub rough: Vec<Vec<DVec2>>,
@@ -86,9 +97,75 @@ fn radius_at(tris: &[[DVec3; 3]], z: f64) -> f64 {
     best
 }
 
+/// Where the corner of a tool with a round nose has to be so that the nose just touches the
+/// profile: (z, radius) points over the whole length, by z.
+fn beside_nose(zs: &[f64], reach: &[f64], nose: f64) -> Vec<DVec2> {
+    let mut line = simplify2(&zs.iter().zip(reach).map(|(z, r)| DVec2::new(*z, *r)).collect::<Vec<_>>());
+    if nose <= 0.0 {
+        return line;
+    }
+    // at both ends the part goes on as it is there
+    let (first, last) = (line[0], line[line.len() - 1]);
+    line.insert(0, DVec2::new(first.x - 3.0 * nose, first.y));
+    line.push(DVec2::new(last.x + 3.0 * nose, last.y));
+    // the nose's middle, over z: the highest that any piece within reach holds it
+    let middle = |z: f64| -> f64 {
+        let from = line.partition_point(|p| p.x < z - nose).saturating_sub(1);
+        let mut best = f64::NEG_INFINITY;
+        for w in line[from..].windows(2) {
+            let (a, b) = (w[0], w[1]);
+            if a.x > z + nose {
+                break;
+            }
+            let on = |t: f64| {
+                let off = t - z;
+                let r = if b.x - a.x > 1e-12 { a.y + (b.y - a.y) * ((t - a.x) / (b.x - a.x)) } else { a.y.max(b.y) };
+                if off.abs() <= nose { r + (nose * nose - off * off).sqrt() } else { f64::NEG_INFINITY }
+            };
+            let (lo, hi) = (a.x.max(z - nose), b.x.min(z + nose));
+            if lo > hi {
+                continue;
+            }
+            let slope = (b.y - a.y) / (b.x - a.x).max(1e-12);
+            let touch = z + nose * slope / (1.0 + slope * slope).sqrt();
+            best = best.max(on(lo)).max(on(hi)).max(on(touch.clamp(lo, hi)));
+        }
+        best
+    };
+    let mut at: Vec<f64> = line.iter().flat_map(|p| [p.x - nose, p.x, p.x + nose]).flat_map(|z| [z - 1e-4, z, z + 1e-4]).collect();
+    // where the part gets thicker from its chuck end on, the nose touches it there only from a
+    // little past the end
+    let steep = line.windows(2).filter(|w| w[0].x < first.x + nose && w[1].y > w[0].y).map(|w| (w[1].y - w[0].y) / (w[1] - w[0]).length()).fold(0.0, f64::max);
+    let (from, to) = (first.x - nose * steep, last.x + nose);
+    at.retain(|z| *z > from && *z < to);
+    at.extend([from, to]);
+    at.sort_by(f64::total_cmp);
+    at.dedup_by(|a, b| (*a - *b).abs() < 1e-6);
+    let mut out = vec![DVec2::new(from, middle(from))];
+    for z in &at[1..] {
+        // halved until a straight way between two places is true to 0.001 mm
+        let mut todo = vec![(DVec2::new(*z, middle(*z)), 0)];
+        while let Some((b, depth)) = todo.pop() {
+            let a = out[out.len() - 1];
+            let m = (a.x + b.x) / 2.0;
+            let r = middle(m);
+            let off = (r - (a.y + b.y) / 2.0).abs() / (1.0 + ((b.y - a.y) / (b.x - a.x)).powi(2)).sqrt();
+            if (off > 0.001 || (depth == 0 && b.x - a.x > nose / 2.0)) && depth < 16 {
+                todo.extend([(b, depth + 1), (DVec2::new(m, r), depth + 1)]);
+            } else {
+                out.push(b);
+            }
+        }
+    }
+    out.iter().map(|p| *p - DVec2::splat(nose)).collect()
+}
+
 pub fn plan(mesh: &TriMesh, s: &TurnSettings) -> Result<TurnPath, String> {
     if !(s.depth_of_cut > 0.0 && s.step > 0.0 && s.allowance >= 0.0) {
         return Err("the depth of cut and step must be positive and the allowance not negative".into());
+    }
+    if !(s.nose_radius >= 0.0 && s.nose_radius.is_finite()) {
+        return Err("the nose radius cannot be negative".into());
     }
     if !(s.max_plunge_angle > 0.0 && s.max_plunge_angle <= 90.0) {
         return Err("the plunge angle must be in (0, 90] degrees".into());
@@ -138,7 +215,9 @@ pub fn plan(mesh: &TriMesh, s: &TurnSettings) -> Result<TurnPath, String> {
         let dz = zs[i + 1] - zs[i];
         reach[i] = reach[i].max(reach[i + 1] - slope * dz);
     }
-    let floor: Vec<f64> = reach.iter().map(|r| r + s.allowance).collect();
+    let way = beside_nose(&zs, &reach, s.nose_radius);
+    let floor: Vec<f64> = way.iter().map(|p| p.y + s.allowance).collect();
+    let last = way.len() - 1;
     // roughing: levels from the stock down. Each pass runs from the free end toward the
     // chuck at its level, or on the floor where the floor stands above the level, wherever
     // there is material over the floor (the floor below the previous level).
@@ -154,26 +233,48 @@ pub fn plan(mesh: &TriMesh, s: &TurnSettings) -> Result<TurnPath, String> {
             }
             pass.clear();
         };
-        for i in (0..=n).rev() {
-            if floor[i] >= prev - 1e-9 {
+        for i in (0..last).rev() {
+            // from the free end toward the chuck: this piece of the floor, where it is below the
+            // level before
+            let (a, b) = (DVec2::new(way[i + 1].x, floor[i + 1]), DVec2::new(way[i].x, floor[i]));
+            let crossing = |y: f64| ((a.y < y) != (b.y < y)).then(|| (y - a.y) / (b.y - a.y));
+            let (from, to) = match (a.y < prev - 1e-9, b.y < prev - 1e-9) {
                 // a shoulder: the tool backs straight out here (the G-code retracts in X), and
                 // what is behind it is a pass of its own
+                (false, false) => {
+                    take(&mut pass);
+                    continue;
+                }
+                (true, true) => (0.0, 1.0),
+                (true, false) => (0.0, crossing(prev).unwrap_or(1.0)),
+                (false, true) => (crossing(prev).unwrap_or(0.0), 1.0),
+            };
+            let at = |t: f64| {
+                let p = a.lerp(b, t);
+                DVec2::new(p.x, p.y.max(level))
+            };
+            if pass.is_empty() {
+                if i + 1 < last || from > 0.0 {
+                    pass.push(DVec2::new(at(from).x, prev + 0.5));
+                }
+                pass.push(at(from));
+            }
+            if let Some(t) = crossing(level).filter(|t| *t > from && *t < to) {
+                pass.push(at(t));
+            }
+            pass.push(at(to));
+            if to < 1.0 {
                 take(&mut pass);
-                continue;
             }
-            if pass.is_empty() && i < n {
-                pass.push(DVec2::new(zs[i], prev + 0.5));
-            }
-            pass.push(DVec2::new(zs[i], level.max(floor[i])));
         }
         take(&mut pass);
         prev = level;
     }
-    let finish = simplify2(&(0..=n).rev().map(|i| DVec2::new(zs[i], reach[i])).collect::<Vec<_>>());
+    let finish = simplify2(&way.iter().rev().copied().collect::<Vec<_>>());
     let z_end = z1 + s.face_stock.max(0.0);
     let facing = if s.face && s.face_stock > 0.0 { {
         let cuts = (s.face_stock / s.depth_of_cut).ceil();
-        (1..=cuts as usize).flat_map(|k| { let z = z_end - s.face_stock * k as f64 / cuts; [DVec2::new(z, stock_radius + 1.0), DVec2::new(z, 0.0)] }).collect()
+        (1..=cuts as usize).flat_map(|k| { let z = z_end - s.face_stock * k as f64 / cuts; [DVec2::new(z, stock_radius + 1.0), DVec2::new(z, -s.nose_radius)] }).collect()
     } } else { vec![] };
     Ok(TurnPath { zs, profile, reach, facing, rough, finish, stock_radius, z_end, settings: s.clone() })
 }
@@ -202,6 +303,9 @@ pub fn gcode(t: &TurnPath) -> String {
     let safe_x = x(t.stock_radius + 2.0);
     let safe_z = t.z_end + 2.0;
     let _ = writeln!(o, "(generated by Construct {}: turning, stock diameter {:.3}, part along Z)", env!("CARGO_PKG_VERSION"), x(t.stock_radius));
+    if s.nose_radius > 0.0 {
+        let _ = writeln!(o, "(tool nose radius {} mm is in the path: run it without G41/G42, tool measured at its lowest and foremost points)", s.nose_radius);
+    }
     o += "G18 G21 G90 G95 G7 (XZ plane, mm, absolute, feed per rev, diameter mode)\n";
     let _ = writeln!(o, "G97 S{:.0} M3", s.spindle_rpm);
     let _ = writeln!(o, "G0 X{safe_x:.3} Z{safe_z:.3}");
@@ -278,7 +382,7 @@ mod tests {
     fn stepped_shaft_profile_roughing_and_finish() {
         // Ø20 for z 0..30, Ø12 for z 30..50
         let m = revolve(&[(0.0, 10.0), (30.0, 10.0), (30.0, 6.0), (50.0, 6.0)], 64);
-        let s = TurnSettings { stock_diameter: 25.0, step: 0.5, ..Default::default() };
+        let s = TurnSettings { stock_diameter: 25.0, step: 0.5, nose_radius: 0.0, ..Default::default() };
         let t = plan(&m, &s).unwrap();
         assert!((t.profile[at(&t, 10.0)] - 10.0).abs() < 1e-5 && (t.profile[at(&t, 40.0)] - 6.0).abs() < 1e-5);
         // a step up toward the chuck is a shoulder: the tool reaches the whole profile

@@ -106,6 +106,16 @@ Every push to `main` publishes a GitHub Release, versioned `<crate version>.<bui
 * **Fixed:** a loft came out twisted, without a word, when its profiles were drawn from different corners or the other way round. Look at lofts made with earlier versions: they are worked out anew and may change.
 * Loft: rails, a centreline, square ends with a weight, closing on itself, and profiles with holes. Sweep: twist, size at the end, a guide (growing with the distance to it if wanted), keeping its direction, and only part of the path. Paths, guides and rails are picked by clicking a curve. Coil can lean outwards.
 * Fixed: a sweep along a single arc could start from its wrong end.
+* Simulation has a tab Lightest: the least material that still carries the loads of the Strength tab, for any way of making, for printing without supports, for milling with a tool of a given radius, or cut from a plate. It can also limit how far loaded faces move, the lowest natural frequency and the largest thickness. The same on the command line: `stress --lightest` with `--print`, `--mill`, `--above` and `--thickest`.
+* Turning takes the tool's round nose into account (0.4 mm unless set with `--nose`; 0 is a sharp point), so cones and shoulders come out to size without G41/G42. **The finishing cut now goes up to two nose radii past the chuck end of the part: mind the jaws.**
+* Programs for turning, 3D finishing, profile cutting and nesting are read back line by line before they are written, as milling is, and refused with the line that would do harm.
+* Printing: walls too thin for two lines get one line down their middle (0.25 to 0.45 mm walls were left out, 0.6 mm got half as much again as needed). What is still too thin to print is said, with layer and place.
+* Fixed: bodies that overlap came out hollow where they overlap, in printing, resin, milling and profile cutting.
+* Fixed: Repair and Mesh to BRep filled the hollow of a part that is inside out as a whole. Printing, resin, milling and cutting no longer mind faces of an imported mesh that look the wrong way.
+* Fixed: single empty rows in sliced layers where an edge lay exactly on a row.
+* Holes too small for the cut are named when cutting and nesting.
+* Fixed: faces made by Thicken from several faces could change their names after an undo and redo, and what was built on them was lost.
+* Fixed: with a drawing sheet shown, Escape did not end a pick.
 * Repair, under MODIFY: mends damaged imported bodies (faces the wrong way round, gaps, missing flat faces) and makes closed surfaces solid. It says what it mended and what is left. A file that comes in damaged says so.
 * IGES files with open surfaces can be imported.
 * Isolate, in the right-click menu of bodies and components, shows them alone for a while. `V` hides or shows what is selected.
