@@ -193,17 +193,25 @@ impl Blocks {
     }
 
     pub fn times(&self, x: &[DVec3]) -> Vec<DVec3> {
-        (0..x.len())
-            .into_par_iter()
-            .map(|i| {
+        let mut to = vec![DVec3::ZERO; x.len()];
+        self.times_into(x, &mut to);
+        to
+    }
+
+    /// The same into what is there already.
+    pub fn times_into(&self, x: &[DVec3], to: &mut [DVec3]) {
+        to.par_chunks_mut(256).enumerate().for_each(|(c, to)| {
+            for (k, to) in to.iter_mut().enumerate() {
+                let i = 256 * c + k;
                 let mut s = DVec3::ZERO;
-                for q in self.from[i]..self.from[i + 1] {
-                    let (b, x) = (&self.v[q], x[self.at[q] as usize]);
+                let row = self.from[i]..self.from[i + 1];
+                for (b, at) in self.v[row.clone()].iter().zip(&self.at[row]) {
+                    let x = x[*at as usize];
                     s += DVec3::new(b[0] * x.x + b[1] * x.y + b[2] * x.z, b[3] * x.x + b[4] * x.y + b[5] * x.z, b[6] * x.x + b[7] * x.y + b[8] * x.z);
                 }
-                s
-            })
-            .collect()
+                *to = s;
+            }
+        });
     }
 }
 

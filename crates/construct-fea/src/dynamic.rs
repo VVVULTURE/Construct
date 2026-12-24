@@ -66,7 +66,7 @@ pub struct Course {
 /// The mass at each node (t). A share of the whole element's by what each of its nodes has on the matrix's diagonal
 /// (Hinton, Rock and Zienkiewicz, 1976): summing its rows instead would give the corners of these elements less than
 /// nothing.
-fn masses(m: &TetMesh, density: f64) -> Vec<f64> {
+pub(crate) fn masses(m: &TetMesh, density: f64) -> Vec<f64> {
     let mut out = vec![0.0; m.nodes.len()];
     for t in &m.tets {
         let p = m.corners(t);
@@ -152,13 +152,13 @@ pub fn solve_event(m: &TetMesh, material: &Material, held: &[(u32, usize)], forc
     held.iter().for_each(|(n, a)| fast[*n as usize][*a] = true);
     let free = |i: usize, v: DVec3| DVec3::from_array([0, 1, 2].map(|a| if fast[i][a] { 0.0 } else { v[a] }));
     let matrix: Option<Blocks> = if what.large { None } else { Some(assemble(m, stiff)?) };
-    let holds = |u: &[DVec3]| -> Result<Vec<DVec3>, String> {
+    let holds = |u: &[DVec3], to: &mut Vec<DVec3>| -> Result<(), String> {
         match &matrix {
-            Some(k) => Ok(k.times(u)),
-            None => part.forces(u).ok_or_else(|| "an element was turned inside out: the part is crushed there, which this cannot follow".into()),
+            Some(k) => k.times_into(u, to),
+            None => *to = part.forces(u).ok_or("an element was turned inside out: the part is crushed there, which this cannot follow")?,
         }
+        Ok(())
     };
-    let dot = |a: &[DVec3], b: &[DVec3]| a.par_chunks(4096).zip(b.par_chunks(4096)).map(|(a, b)| a.iter().zip(b).map(|(a, b)| a.dot(*b)).sum::<f64>()).collect::<Vec<_>>().iter().sum::<f64>();
     let moving = |v: &[DVec3]| v.par_chunks(4096).zip(mass.par_chunks(4096)).map(|(v, m)| v.iter().zip(m).map(|(v, m)| 0.5 * m * v.length_squared()).sum::<f64>()).collect::<Vec<_>>().iter().sum::<f64>();
     let up = what.floor.map(|(p, n)| (p, n.normalize_or_zero()));
     if up.is_some_and(|f| f.1 == DVec3::ZERO) {
@@ -166,7 +166,12 @@ pub fn solve_event(m: &TetMesh, material: &Material, held: &[(u32, usize)], forc
     }
     let mut u = rest.clone();
     let mut v: Vec<DVec3> = (0..n).map(|i| free(i, what.speed)).collect();
-    let mut inner = holds(&u)?;
+    let mut inner = rest.clone();
+    holds(&u, &mut inner)?;
+    // one step's work, by node: half way in speed, where it gets to, how fast it went, the forces there
+    let (mut half, mut to, mut next) = (rest.clone(), rest.clone(), rest.clone());
+    let inert = |i: usize| 0.5 * step / mass[i];
+    const SOME: usize = 512;
     let (mut given, mut lost, mut strained) = (0.0, 0.0, 0.0);
     let start = moving(&v);
     let (mut most, mut off) = (start, 0.0f64);
@@ -184,8 +189,13 @@ pub fn solve_event(m: &TetMesh, material: &Material, held: &[(u32, usize)], forc
         let t = k as f64 * step;
         // half a step of speed, a step of way, and with the forces there the other half
         let pull = share(&what.load, t);
-        let half: Vec<DVec3> = (0..n).into_par_iter().map(|i| free(i, v[i] + (force[i] * pull - inner[i] - v[i] * (what.damping * mass[i])) * (0.5 * step / mass[i]))).collect();
-        let mut to: Vec<DVec3> = u.par_iter().zip(&half).map(|(u, v)| *u + *v * step).collect();
+        half.par_chunks_mut(SOME).zip(to.par_chunks_mut(SOME)).enumerate().for_each(|(c, (half, to))| {
+            for (k, (half, to)) in half.iter_mut().zip(to).enumerate() {
+                let i = SOME * c + k;
+                *half = free(i, v[i] + (force[i] * pull - inner[i] - v[i] * (what.damping * mass[i])) * inert(i));
+                *to = u[i] + *half * step;
+            }
+        });
         let mut stops = vec![];
         if let Some((p, n)) = up {
             // what would get below the floor is stopped on it
@@ -193,34 +203,51 @@ pub fn solve_event(m: &TetMesh, material: &Material, held: &[(u32, usize)], forc
                 let below = (m.nodes[i] + to[i] - p).dot(n);
                 if below < 0.0 {
                     to[i] -= free(i, n * below);
-                    stops.push(i);
+                    stops.push((i, v[i]));
                 }
             }
         }
-        let went: Vec<DVec3> = to.par_iter().zip(&u).map(|(a, b)| (*a - *b) / step).collect();
-        let next = holds(&to)?;
+        holds(&to, &mut next)?;
         let then = share(&what.load, t + step);
-        let mut speed: Vec<DVec3> = (0..n).into_par_iter().map(|i| free(i, (went[i] + (force[i] * then - next[i]) * (0.5 * step / mass[i])) / (1.0 + 0.5 * step * what.damping))).collect();
+        // the new speed, and what the loads and the material did on the way; summed in pieces of one size
+        let did: Vec<[f64; 3]> = v
+            .par_chunks_mut(SOME)
+            .enumerate()
+            .map(|(c, v)| {
+                let mut sum = [0.0; 3];
+                for (k, v) in v.iter_mut().enumerate() {
+                    let i = SOME * c + k;
+                    let way = to[i] - u[i];
+                    sum[0] += force[i].dot(way);
+                    sum[1] += 0.5 * (inner[i] + next[i]).dot(way);
+                    sum[2] += mass[i] * v.length_squared();
+                    *v = free(i, (way / step + (force[i] * then - next[i]) * inert(i)) / (1.0 + 0.5 * step * what.damping));
+                    sum[2] += mass[i] * v.length_squared();
+                }
+                sum
+            })
+            .collect();
         let mut push = 0.0;
         if let Some((_, n)) = up {
-            for i in stops {
+            for (i, before) in stops {
+                let went = (to[i] - u[i]) / step;
                 // stopped in both halves of the step, as long as it would go on down
-                push += mass[i] * (went[i] - half[i]).dot(n) / step;
-                let down = speed[i].dot(n);
+                push += mass[i] * (went - half[i]).dot(n) / step;
+                let down = v[i].dot(n);
                 if down < 0.0 {
                     push -= mass[i] * down / step;
-                    speed[i] -= free(i, n * down);
+                    v[i] -= free(i, n * down);
                 }
                 // what the other forces did on it and is not in its speed went into the floor
                 let others = (force[i] * (pull + then) - inner[i] - next[i]) * 0.5;
-                lost += others.dot(to[i] - u[i]) - 0.5 * mass[i] * (speed[i].length_squared() - v[i].length_squared());
+                lost += others.dot(to[i] - u[i]) - 0.5 * mass[i] * (v[i].length_squared() - before.length_squared());
             }
         }
-        let way: Vec<DVec3> = to.par_iter().zip(&u).map(|(a, b)| *a - *b).collect();
-        given += 0.5 * (pull + then) * dot(force, &way);
-        strained += 0.5 * (dot(&inner, &way) + dot(&next, &way));
-        lost += what.damping * step * (moving(&v) + moving(&speed));
-        (u, v, inner) = (to, speed, next);
+        given += 0.5 * (pull + then) * did.iter().map(|d| d[0]).sum::<f64>();
+        strained += did.iter().map(|d| d[1]).sum::<f64>();
+        lost += what.damping * step * 0.5 * did.iter().map(|d| d[2]).sum::<f64>();
+        std::mem::swap(&mut u, &mut to);
+        std::mem::swap(&mut inner, &mut next);
         let kinetic = moving(&v);
         if !kinetic.is_finite() {
             return Err(format!("the movement grew without bound after {t:.3e} s"));
@@ -305,6 +332,30 @@ mod tests {
         assert!((at(mid, 20.0) / -right - 1.0).abs() < 0.05 && (at(mid, 60.0) / -right - 1.0).abs() < 0.05);
         assert!(mean(&m, &back.velocity, |_| true) > 900.0 && back.floor == 0.0 && r.energy_off < 0.02);
         assert!((mid.floor / (4.0 * right) - 1.0).abs() < 0.05 && back.energy[3] < 0.03 * r.moments[0].energy[0], "only the nodes at its end stop dead");
+    }
+
+    /// How long it takes on elements that fill a part, which are not all well formed.
+    #[test]
+    #[ignore = "a measurement"]
+    fn how_long_a_study_in_time_takes() {
+        let part = super::super::fill::tests::block(DVec3::ZERO, DVec3::new(100.0, 10.0, 10.0));
+        let end = |x: f64| -> Patch { (0..part.triangle_count()).map(|t| part.tri(t)).filter(|t| t.iter().all(|p| (p.x - x).abs() < 1e-6)).collect() };
+        for size in [5.0, 3.0, 2.0] {
+            for (name, held, what) in [
+                ("bent suddenly", true, Event { lasts: 0.0, keep: 60, ..Default::default() }),
+                ("falls", false, Event { lasts: 0.0, keep: 60, speed: DVec3::X * -2000.0, floor: Some((DVec3::ZERO, DVec3::X)), large: true, ..Default::default() }),
+            ] {
+                let mut s = Study::new(Material::STEEL, size);
+                if held {
+                    s.fixed = vec![end(0.0)];
+                    s.loads = vec![Load::Force { patch: end(100.0), force: DVec3::Z * 100.0 }];
+                }
+                let from = std::time::Instant::now();
+                let r = solve_course(&part, &s, &what).unwrap();
+                let c = &r.course;
+                println!("{size} mm {name}: {} elements, {} steps of {:.2e} s, {:.2e} s in all, took {:.1?}; at rest {:?}, moves {:.4}, highest {:.1} MPa, energy off {:.1e}", r.mesh.tets.len(), c.steps, c.step, c.step * c.steps as f64, from.elapsed(), r.rest, c.moments.iter().flat_map(|k| &k.displacement).map(|u| u.length()).fold(0.0, f64::max), c.moments.iter().flat_map(|k| &k.von_mises).copied().fold(0.0, f64::max), c.energy_off);
+            }
+        }
     }
 
     /// Nothing but its weight: v = g t and g t² / 2, and nothing strained.

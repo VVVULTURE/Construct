@@ -32,7 +32,7 @@ pub use calculix::calculix;
 pub use dynamic::{Course, Event, Moment, solve_event};
 pub use large::{Further, Stage, Way, solve_steps};
 pub use fill::tetrahedra;
-pub use surface::{Elsewhere, SurfaceResults, solve_beyond, solve_finer, solve_on_surface};
+pub use surface::{CourseResults, Elsewhere, solve_course, SurfaceResults, solve_beyond, solve_finer, solve_on_surface};
 pub use tet::{TetMesh, TetResults, push_on, solve_tets};
 pub use grid::{GridCase, cells_inside, free_motion, grid_case};
 

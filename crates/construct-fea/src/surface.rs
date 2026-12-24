@@ -60,11 +60,16 @@ pub(crate) fn ready(part: &TriMesh, study: &Study) -> Result<Ready, String> {
 }
 
 fn ready_on(part: &TriMesh, study: &Study, made: Option<Filled>) -> Result<Ready, String> {
+    ready_for(part, study, made, true)
+}
+
+/// `rests`: it has to be held so that it can lie still.
+fn ready_for(part: &TriMesh, study: &Study, made: Option<Filled>, rests: bool) -> Result<Ready, String> {
     let m = &study.material;
     if !(m.youngs > 0.0 && m.poisson > -1.0 && m.poisson < 0.5) {
         return Err("the material needs E > 0 and -1 < ν < 0.5".into());
     }
-    if study.fixed.is_empty() && study.sliding.is_empty() {
+    if rests && study.fixed.is_empty() && study.sliding.is_empty() {
         return Err("hold at least one face fixed: an unsupported part has no single answer".into());
     }
     let size = study.cell;
@@ -136,7 +141,7 @@ fn ready_on(part: &TriMesh, study: &Study, made: Option<Filled>) -> Result<Ready
         hold.iter_mut().zip(inside).filter(|h| h.1).for_each(|h| *h.0 |= s.hold);
     }
     let points: Vec<(DVec3, usize)> = mesh.nodes.iter().zip(&hold).flat_map(|(p, h)| (0..3).filter(move |a| h >> a & 1 != 0).map(move |a| (*p, a))).collect();
-    if let Some(free) = left_free(&points) {
+    if rests && let Some(free) = left_free(&points) {
         return Err(format!("the supports still let the whole part {free}, so there is no single answer; hold it in those directions as well"));
     }
     // each body of its own has to be held: together they may seem to be
@@ -152,7 +157,7 @@ fn ready_on(part: &TriMesh, study: &Study, made: Option<Filled>) -> Result<Ready
     }
     for b in 0..many {
         let own: Vec<(DVec3, usize)> = (0..mesh.nodes.len()).filter(|n| body[*n] == b).flat_map(|n| (0..3).filter(|a| hold[n] >> a & 1 != 0).map(|a| (mesh.nodes[n], a)).collect::<Vec<_>>()).collect();
-        if many > 1 && (own.is_empty() || left_free(&own).is_some()) {
+        if rests && many > 1 && (own.is_empty() || left_free(&own).is_some()) {
             return Err(format!("the part is {many} separate bodies, and one of them is not held: hold each, or join them"));
         }
     }
@@ -251,17 +256,18 @@ pub fn solve_beyond(part: &TriMesh, study: &Study, how: &Further) -> Result<(Sur
     refined(part, study, Some(how)).and_then(|(r, w)| Ok((r, w.ok_or("no steps were made")?)))
 }
 
-fn refined(part: &TriMesh, study: &Study, how: Option<&Further>) -> Result<(SurfaceResults, Option<Way>), String> {
+/// The elements for a study: as large as asked for, or smaller where walls or gaps are thinner than those.
+fn sized(study: &Study, make: impl Fn(&Study) -> Result<Ready, String>) -> Result<(Study, Ready), String> {
     let mut study = study.clone();
     let asked = study.cell;
-    let mut r = ready(part, &study);
+    let mut r = make(&study);
     let good = |r: &Result<Ready, String>| r.as_ref().is_ok_and(|r| !r.notched);
     for k in 1..=3 {
         if good(&r) || r.as_ref().is_err_and(|e| !e.ends_with(SMALLER)) {
             break;
         }
         let next = Study { cell: asked / 1.5f64.powi(k), ..study.clone() };
-        let made = ready(part, &next);
+        let made = make(&next);
         if good(&made) || made.is_ok() && r.is_err() {
             (r, study) = (made, next);
         } else if made.is_err_and(|e| !e.ends_with(SMALLER)) {
@@ -269,7 +275,12 @@ fn refined(part: &TriMesh, study: &Study, how: Option<&Further>) -> Result<(Surf
             break;
         }
     }
-    let mut r = r?;
+    Ok((study, r?))
+}
+
+fn refined(part: &TriMesh, study: &Study, how: Option<&Further>) -> Result<(SurfaceResults, Option<Way>), String> {
+    let asked = study.cell;
+    let (study, mut r) = sized(study, |s| ready(part, s))?;
     doing(|| format!("solving {} elements", r.fill.mesh.tets.len()));
     let mut at = r.solve(&study)?;
     let mut finer = false;
@@ -325,6 +336,58 @@ pub struct Elsewhere {
     pub at: DVec3,
     /// Which nodes lie away from such places.
     pub away: Vec<bool>,
+}
+
+/// What a study in time found.
+#[derive(Debug, Clone)]
+pub struct CourseResults {
+    pub mesh: TetMesh,
+    pub course: Course,
+    pub size: f64,
+    pub mass_g: f64,
+    /// How far it moves when the load rests on it, and the time of its slowest swing by that (mm, s), if it is held.
+    pub rest: Option<(f64, f64)>,
+    pub notes: Vec<String>,
+}
+
+/// Follows a part through an event, from its surface. With `lasts` of 0 it looks for two swings of a part that is held,
+/// or for as long as sound takes ten times through one that is not.
+pub fn solve_course(part: &TriMesh, study: &Study, what: &Event) -> Result<CourseResults, String> {
+    if study.temperature.is_some() {
+        return Err("a study in time does not take temperatures: leave them out".into());
+    }
+    let held = !study.fixed.is_empty() || !study.sliding.is_empty();
+    if !held && what.floor.is_none() && what.speed == DVec3::ZERO && study.loads.is_empty() {
+        return Err("nothing happens: give it a load, a speed or a fall".into());
+    }
+    let asked = study.cell;
+    let (study, r) = sized(study, |s| ready_for(part, s, None, held))?;
+    let m = &r.fill.mesh;
+    let mut what = what.clone();
+    let mut rest = None;
+    if held && r.force.iter().any(|f| *f != DVec3::ZERO) {
+        doing(|| "working out how it lies at rest".into());
+        let at = r.solve(&study)?;
+        // as if it swung in the shape it has at rest (Rayleigh)
+        let mass = super::dynamic::masses(m, study.material.density);
+        let (work, moved) = at.displacement.iter().zip(&r.force).zip(&mass).fold((0.0, 0.0), |a, ((u, f), m)| (a.0 + u.dot(*f), a.1 + m * u.length_squared()));
+        rest = Some((at.displacement.iter().map(|u| u.length()).fold(0.0, f64::max), std::f64::consts::TAU * (moved / work).sqrt()));
+    }
+    if what.lasts == 0.0 {
+        let (lo, hi) = m.nodes.iter().fold((DVec3::INFINITY, DVec3::NEG_INFINITY), |a, p| (a.0.min(*p), a.1.max(*p)));
+        let sound = (study.material.youngs / (study.material.density * 1e-9)).sqrt();
+        what.lasts = rest.map_or(10.0 * (hi - lo).length() / sound, |r| 2.0 * r.1);
+    }
+    let hold: Vec<(u32, usize)> = r.given.iter().map(|g| (g.0, g.1)).collect();
+    let course = solve_event(m, &study.material, &hold, &r.force, &what)?;
+    let mut notes = course.notes.clone();
+    if study.cell < asked {
+        notes.push(format!("elements of {:.2} mm were taken, as those of {asked:.2} mm are too large for the thinnest walls or gaps", study.cell));
+    }
+    if course.energy_off > 0.05 {
+        notes.push(format!("{:.0} % of the energy went amiss: take a shorter step or smaller elements before relying on this", 100.0 * course.energy_off));
+    }
+    Ok(CourseResults { size: study.cell, mass_g: m.volume() * study.material.density / 1000.0, rest, notes, course, mesh: r.fill.mesh })
 }
 
 impl Ready {
