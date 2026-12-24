@@ -154,6 +154,10 @@ pub enum Command {
         face: String,
         look: Option<crate::look::Look>,
     },
+    /// How the design is lit and seen in a render, or none for how it is without.
+    SetRendering {
+        rendering: Option<crate::rendering::Rendering>,
+    },
     /// A picture all over a body, or none. Its file is attached before; a `picture-` or `decal-`
     /// file that nothing uses any more is dropped.
     SetBodyPicture {
@@ -539,6 +543,12 @@ impl Command {
                     doc.face_looks.retain(|_, f| !f.is_empty());
                 }
             },
+            Command::SetRendering { rendering } => {
+                if let Some(r) = rendering {
+                    r.check().map_err(CommandError::Invalid)?;
+                }
+                doc.rendering = rendering.clone();
+            }
             Command::SetDecals { decals } => {
                 crate::decal::check(decals, doc).map_err(CommandError::Invalid)?;
                 doc.tidy_pictures(|doc| doc.decals = decals.clone());
@@ -841,6 +851,7 @@ impl Command {
             Command::SetBodyMaterial { .. } => "Body material".into(),
             Command::SetMaterial { .. } => "Material".into(),
             Command::SetFaceLook { .. } => "Appearance".into(),
+            Command::SetRendering { .. } => "Render settings".into(),
             Command::SetDecals { .. } => "Decal".into(),
             Command::SetBodyPicture { .. } => "Body picture".into(),
             Command::SetBodyLook { .. } => "Appearance".into(),

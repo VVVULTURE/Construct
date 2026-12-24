@@ -3262,6 +3262,7 @@ impl App {
             ui.allocate_exact_size(ui.available_size(), egui::Sense::click_and_drag());
         let size = DVec2::new(rect.width().max(1.0) as f64, rect.height().max(1.0) as f64);
         self.viewport_size = size;
+        self.raytrace.follow(&self.doc, &mut self.cam);
         let local = |p: Pos2| DVec2::new((p.x - rect.min.x) as f64, (p.y - rect.min.y) as f64);
         let (scroll, modifiers, pointer, primary_down, middle_down, secondary_down, delta) = ui
             .input(|i| {
@@ -9608,6 +9609,9 @@ impl App {
         ui.strong("Render");
         ui.label(RichText::new("Path traced on the graphics card. Orbit, pan and zoom (or use the view cube) to frame the shot, then press Start.").small().weak());
         let running = self.raytrace.session.as_ref().is_some_and(|s| s.running);
+        self.end_drag(ui);
+        let mut focal = self.doc.rendering.as_ref().and_then(|r| r.focal);
+        let before = self.raytrace.kept(focal);
         let rt = &mut self.raytrace;
         let cam = &mut self.cam;
         ui.add_enabled_ui(!running, |ui| {
@@ -9650,12 +9654,14 @@ impl App {
                 }
             });
             let head = egui::CollapsingHeader::new("Scene settings").default_open(false).show(ui, |ui| {
-                ui.add(egui::Slider::new(&mut rt.sun_az, -180.0..=180.0).text("Sun direction °"));
-                ui.add(egui::Slider::new(&mut rt.sun_el, 5.0..=90.0).text("Sun height °"));
-                ui.add(egui::Slider::new(&mut rt.sun_strength, 0.2..=4.0).text("Sun brightness"));
-                ui.add(egui::Slider::new(&mut rt.exposure, 0.25..=4.0).logarithmic(true).text("Exposure"));
+                // a value past the end of a slider stays as it is until it is moved: looking changes nothing
+                let edits = egui::SliderClamping::Edits;
+                ui.add(egui::Slider::new(&mut rt.sun_az, -180.0..=180.0).clamping(edits).text("Sun direction °"));
+                ui.add(egui::Slider::new(&mut rt.sun_el, 5.0..=90.0).clamping(edits).text("Sun height °"));
+                ui.add(egui::Slider::new(&mut rt.sun_strength, 0.2..=4.0).clamping(edits).text("Sun brightness"));
+                ui.add(egui::Slider::new(&mut rt.exposure, 0.25..=4.0).clamping(edits).logarithmic(true).text("Exposure"));
                 ui.checkbox(&mut rt.ground, "Ground plane and shadow");
-                ui.add_enabled(rt.ground, egui::Slider::new(&mut rt.ground_reflection, 0.0..=1.0).text("Ground reflections"));
+                ui.add_enabled(rt.ground, egui::Slider::new(&mut rt.ground_reflection, 0.0..=1.0).clamping(edits).text("Ground reflections"));
                 ui.separator();
                 lights::lights_ui(ui, &mut rt.lights, &mut self.handle_rects);
                 ui.separator();
@@ -9668,12 +9674,13 @@ impl App {
                 // focal length on a 35 mm frame (24 mm tall): the viewport follows it too
                 let mut mm = focal_length_mm(cam.fov_y);
                 ui.add_enabled_ui(!cam.ortho, |ui| {
-                    if ui.add(egui::Slider::new(&mut mm, 14.0..=300.0).logarithmic(true).suffix(" mm").text("Focal length")).changed() {
+                    if ui.add(egui::Slider::new(&mut mm, 14.0..=300.0).clamping(edits).logarithmic(true).suffix(" mm").text("Focal length")).changed() {
                         cam.fov_y = fov_for_focal_length(mm);
+                        focal = Some(mm as f32);
                     }
                     ui.horizontal(|ui| {
                         ui.checkbox(&mut rt.dof, "Depth of field").on_hover_text("Focused on the point the view orbits around: orbit or zoom to that point first");
-                        ui.add_enabled(rt.dof, egui::Slider::new(&mut rt.dof_amount, 0.002..=0.15).logarithmic(true).text("Blur"));
+                        ui.add_enabled(rt.dof, egui::Slider::new(&mut rt.dof_amount, 0.002..=0.15).clamping(edits).logarithmic(true).text("Blur"));
                     });
                 });
                 if cam.ortho {
@@ -9682,6 +9689,12 @@ impl App {
             });
             self.handle_rects.insert("render-scene".into(), head.header_response.rect);
         });
+        let now = self.raytrace.kept(focal);
+        if now != before {
+            self.apply_drag(ui, Command::SetRendering { rendering: Some(now.clone()) });
+            // if it was refused the design has another, which is then taken over again
+            self.raytrace.seen = Some(now);
+        }
         ui.add_space(4.0);
         let mut start = false;
         let mut save = false;
@@ -12543,7 +12556,7 @@ struct RayTrace {
     sun_az: f32,
     sun_el: f32,
     sun_strength: f32,
-    lights: Vec<lights::Shown>,
+    lights: Vec<construct_model::rendering::Light>,
     ground: bool,
     /// Index into construct_render::ENVIRONMENTS.
     env: usize,
@@ -12552,6 +12565,8 @@ struct RayTrace {
     /// A solid backdrop instead of the environment's sky.
     solid_bg: bool,
     bg: Color32,
+    /// What the design had when this was last taken from it.
+    seen: Option<construct_model::rendering::Rendering>,
     turntable_frames: usize,
     turntable: Option<TurnJob>,
     session: Option<RenderSession>,
@@ -12577,6 +12592,7 @@ impl Default for RayTrace {
             ground_reflection: 0.0,
             solid_bg: false,
             bg: Color32::from_rgb(236, 238, 242),
+            seen: None,
             turntable_frames: 36,
             turntable: None,
             session: None,
@@ -12614,22 +12630,54 @@ struct TurnJob {
 impl RayTrace {
     /// The renderer's settings for these choices at `w` x `h`.
     fn settings(&self, w: usize, h: usize) -> construct_render::Settings {
-        let env = construct_render::ENVIRONMENTS[self.env.min(construct_render::ENVIRONMENTS.len() - 1)];
-        let (az, el) = (self.sun_az.to_radians(), self.sun_el.to_radians());
         construct_render::Settings {
             width: w,
             height: h,
             samples: construct_render::QUALITY[self.quality].1.unwrap_or(512) as usize,
-            lights: lights::lights(&self.lights),
-            ground: self.ground,
-            ground_reflection: self.ground_reflection,
-            exposure: self.exposure,
-            depth_of_field: if self.dof { self.dof_amount } else { 0.0 },
-            background: self.solid_bg.then(|| glam::Vec3::new(self.bg.r() as f32, self.bg.g() as f32, self.bg.b() as f32) / 255.0),
-            ..Default::default()
+            ..construct_io::render_settings(&self.kept(None))
         }
-        .with_environment(&env)
-        .with_sun(glam::Vec3::new(el.cos() * az.cos(), el.cos() * az.sin(), el.sin()), self.sun_strength)
+    }
+
+    /// These choices as a design keeps them.
+    fn kept(&self, focal: Option<f32>) -> construct_model::rendering::Rendering {
+        construct_model::rendering::Rendering {
+            environment: construct_render::ENVIRONMENTS[self.env].name.into(),
+            sun: construct_model::rendering::Sun { azimuth: self.sun_az, elevation: self.sun_el, strength: self.sun_strength },
+            lights: self.lights.clone(),
+            ground: self.ground,
+            reflection: self.ground_reflection,
+            exposure: self.exposure,
+            background: self.solid_bg.then(|| [self.bg.r(), self.bg.g(), self.bg.b()]),
+            blur: if self.dof { self.dof_amount } else { 0.0 },
+            focal,
+        }
+    }
+
+    /// Takes over what the design has, once it is another than before: opened, undone, or new.
+    fn follow(&mut self, doc: &Document, cam: &mut crate::camera::Camera) {
+        if self.seen == doc.rendering {
+            return;
+        }
+        let focal = |r: &Option<construct_model::rendering::Rendering>| r.as_ref().and_then(|r| r.focal);
+        match focal(&doc.rendering) {
+            Some(mm) => cam.fov_y = fov_for_focal_length(mm.into()),
+            None if focal(&self.seen).is_some() => cam.fov_y = crate::camera::Camera::default().fov_y,
+            None => {}
+        }
+        let r = doc.rendering.clone().unwrap_or_default();
+        self.env = construct_render::ENVIRONMENTS.iter().position(|e| e.name == r.environment).unwrap_or(0);
+        (self.sun_az, self.sun_el, self.sun_strength) = (r.sun.azimuth, r.sun.elevation, r.sun.strength);
+        (self.lights, self.ground, self.ground_reflection, self.exposure) = (r.lights, r.ground, r.reflection, r.exposure);
+        // a colour and a blur that are off stay as they were, for when they are on again
+        self.solid_bg = r.background.is_some();
+        if let Some([r, g, b]) = r.background {
+            self.bg = Color32::from_rgb(r, g, b);
+        }
+        self.dof = r.blur > 0.0;
+        if self.dof {
+            self.dof_amount = r.blur;
+        }
+        self.seen = doc.rendering.clone();
     }
 }
 

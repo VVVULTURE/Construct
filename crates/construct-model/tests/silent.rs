@@ -356,6 +356,7 @@ fn every_command_is_undone_exactly_and_leaves_no_trace_when_refused() {
         Command::Attach { name: s("a.stl"), bytes: vec![4, 5] },
         Command::SetDecals { decals: vec![sticker("a.stl")] },
         Command::SetBodyPicture { body, picture: Some(tiles("a.stl", 5.0)) },
+        Command::SetRendering { rendering: Some(rendering::Rendering { exposure: 2.0, ..Default::default() }) },
         Command::Attach { name: s("b.stl"), bytes: vec![6] },
     ];
     let bad = vec![
@@ -372,6 +373,7 @@ fn every_command_is_undone_exactly_and_leaves_no_trace_when_refused() {
         Command::SetBodyTexture { body, texture: s("Marble of no kind") },
         Command::SetDecals { decals: vec![sticker("nowhere.png")] },
         Command::SetBodyPicture { body, picture: Some(tiles("nowhere.png", 5.0)) },
+        Command::SetRendering { rendering: Some(rendering::Rendering { exposure: f32::NAN, ..Default::default() }) },
         Command::SetBodyPicture { body, picture: Some(tiles("a.stl", f64::INFINITY)) },
         Command::SetDecals { decals: vec![decal::Decal { width: 0.0, ..sticker("a.stl") }] },
         Command::SetDecals { decals: vec![decal::Decal { opacity: f64::NAN, ..sticker("a.stl") }] },

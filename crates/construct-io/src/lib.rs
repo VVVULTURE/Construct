@@ -1186,6 +1186,31 @@ pub fn render_meshes(scene: &construct_model::engine::Scene, doc: &Document) -> 
     out
 }
 
+/// A render's settings as a design has them. The focal length is the camera's, not theirs.
+pub fn render_settings(r: &construct_model::rendering::Rendering) -> construct_render::Settings {
+    let rgb = |c: [u8; 3]| glam::Vec3::from(c.map(f32::from)) / 255.0;
+    let (az, el) = (r.sun.azimuth.to_radians(), r.sun.elevation.to_radians());
+    let light = |l: &construct_model::rendering::Light| construct_render::Light {
+        azimuth: l.azimuth,
+        elevation: l.elevation,
+        distance: l.distance,
+        radius: l.radius,
+        strength: l.strength,
+        color: construct_render::Light::linear(l.color),
+    };
+    construct_render::Settings {
+        lights: std::array::from_fn(|i| r.lights.get(i).map(light)),
+        ground: r.ground,
+        ground_reflection: r.reflection,
+        exposure: r.exposure,
+        depth_of_field: r.blur,
+        background: r.background.map(rgb),
+        ..Default::default()
+    }
+    .with_environment(&construct_render::Environment::named(&r.environment).unwrap_or(construct_render::ENVIRONMENTS[0]))
+    .with_sun(glam::Vec3::new(el.cos() * az.cos(), el.cos() * az.sin(), el.sin()), r.sun.strength)
+}
+
 /// Renders a document's visible bodies from a named view (iso, front, back, left, right,
 /// top, bottom).
 pub fn render_view(scene: &construct_model::engine::Scene, doc: &Document, view: &str, settings: &construct_render::Settings) -> Result<construct_render::Image, String> {
@@ -1289,6 +1314,14 @@ mod look_tests {
             assert!(super::material_look(&m.name).is_some(), "{}", m.name);
         }
         // every texture name maps to a render pattern, and the names agree
+        // the model's names for what a render knows, and its limits
+        assert_eq!(construct_model::rendering::ENVIRONMENTS, construct_render::ENVIRONMENTS.map(|e| e.name));
+        assert_eq!(construct_model::rendering::LIGHTS, construct_render::LIGHTS);
+        let (sun, first) = (construct_model::rendering::Rendering::default().sun, construct_render::ENVIRONMENTS[0]);
+        assert_eq!((sun.azimuth, sun.elevation, sun.strength), (first.sun_azimuth, first.sun_elevation, first.sun_strength));
+        let light = construct_model::rendering::Rendering { lights: vec![Default::default()], ..Default::default() };
+        let light = super::render_settings(&light).lights[0].unwrap();
+        assert!(light == construct_render::Light::default() && light.is_valid());
         for t in construct_model::TEXTURES {
             assert!(construct_render::Pattern::ALL.iter().any(|p| p.name() == t), "{t}");
         }

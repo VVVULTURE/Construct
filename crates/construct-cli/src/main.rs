@@ -380,7 +380,9 @@ fn main() -> ExitCode {
             {
                 return Err(format!("{} already exists; refusing to overwrite (use --force)", e.display()));
             }
-            let mut st = construct_render::Settings::default();
+            // as the design has it, unless said otherwise
+            let doc = load(p)?;
+            let mut st = doc.rendering.as_ref().map(construct_io::render_settings).unwrap_or_default();
             if let Some(v) = opt(&args, "--environment") {
                 let env = construct_render::Environment::named(&v).ok_or_else(|| {
                     let names: Vec<&str> = construct_render::ENVIRONMENTS.iter().map(|e| e.name).collect();
@@ -404,6 +406,9 @@ fn main() -> ExitCode {
             let given: Vec<&String> = args.iter().zip(args.iter().skip(1)).filter(|(a, _)| *a == "--light").map(|(_, v)| v).collect();
             if args.last().is_some_and(|a| a == "--light") || given.len() > construct_render::LIGHTS {
                 return Err(format!("--light needs its numbers, and {} lights are the most", construct_render::LIGHTS));
+            }
+            if !given.is_empty() {
+                st.lights = Default::default();
             }
             for (l, v) in st.lights.iter_mut().zip(given) {
                 *l = Some(construct_render::Light::parse(v).ok_or_else(|| format!("--light {v}: DIRECTION,HEIGHT,DISTANCE,SIZE,BRIGHTNESS and perhaps a colour as RRGGBB, such as 30,35,1.5,0.2,1,FFD0A0"))?);
@@ -447,7 +452,6 @@ fn main() -> ExitCode {
                 st.samples = st.samples.clamp(1, 65536);
             }
             let view = opt(&args, "--view").unwrap_or_else(|| "iso".into());
-            let doc = load(p)?;
             let mut e = engine();
             let scene = e.recompute(&doc);
             let t = std::time::Instant::now();

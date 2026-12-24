@@ -19,6 +19,7 @@ pub mod look;
 pub mod material;
 pub mod measure;
 pub mod motion;
+pub mod rendering;
 pub mod sheetmetal;
 pub mod naming;
 pub mod snap;
@@ -2871,6 +2872,9 @@ pub struct Document {
     /// Appearances of single faces, by name, over their body's.
     #[serde(default, with = "body_map", skip_serializing_if = "BTreeMap::is_empty")]
     pub face_looks: BTreeMap<BodyId, BTreeMap<String, look::Look>>,
+    /// How it is lit and seen in a render; none until it was changed.
+    #[serde(default, deserialize_with = "rendering::from_file", skip_serializing_if = "Option::is_none")]
+    pub rendering: Option<rendering::Rendering>,
     /// Pictures all over bodies.
     #[serde(default, with = "body_map", skip_serializing_if = "BTreeMap::is_empty")]
     pub body_pictures: BTreeMap<BodyId, decal::BodyPicture>,
@@ -2946,6 +2950,7 @@ impl Default for Document {
             body_names: BTreeMap::new(),
             body_appearance: BTreeMap::new(),
             face_looks: BTreeMap::new(),
+            rendering: None,
             body_pictures: BTreeMap::new(),
             decals: vec![],
             materials: Vec::new(),
