@@ -53,6 +53,11 @@ struct Past {
     /// The circles of the cones, and of the rounded edges, that widen or narrow it.
     cones: Vec<(f64, f64)>,
     rounds: Vec<(f64, f64)>,
+    /// The faces of it that belong to the hole: what widens, narrows or closes it.
+    own: BTreeSet<usize>,
+    /// The whole angle of a drill's point that closes it, in degrees; 0 for a flat, none for
+    /// anything else.
+    point: Option<f64>,
 }
 
 /// A whole cylinder of a hole: one diameter of it.
@@ -65,40 +70,105 @@ struct Step {
     past: [Past; 2],
 }
 
+/// A hole with its faces.
+pub(crate) struct Bore {
+    pub hole: Hole,
+    pub faces: Vec<FaceH>,
+    /// The flat it goes into, where that is one.
+    pub into: Option<FaceH>,
+    /// The angle of the drill's point at its end in degrees, 0 where it is flat or goes through.
+    pub tip: f64,
+}
+
+/// The holes of a body with their faces, the widened end first.
+pub(crate) fn bores(engine: &mut Engine, h: construct_geom::BodyH) -> Result<Vec<Bore>, String> {
+    let Some((faces, handles, edges)) = looked_at(engine, h)? else { return Ok(vec![]) };
+    let steps = steps(&faces, &edges);
+    let mut out = Vec::new();
+    for (i, s) in steps.iter().enumerate() {
+        for end in 0..2 {
+            if s.past[end].floor || next(&steps, i, end).is_some() {
+                continue;
+            }
+            let hole = from(&steps, i, end);
+            let mut own: BTreeSet<usize> = &s.faces | &s.past[end].own;
+            let mut tip = Some(0.0);
+            let (mut at, mut far) = (i, 1 - end);
+            let mut been = BTreeSet::new();
+            while been.insert(at) {
+                let o = &steps[at];
+                own.extend(&o.faces);
+                own.extend(&o.past[far].own);
+                match next(&steps, at, far) {
+                    Some((j, into)) => {
+                        own.extend(o.past[far].planes.intersection(&steps[j].past[into].planes));
+                        own.extend(&steps[j].past[into].own);
+                        (at, far) = (j, 1 - into);
+                    }
+                    None => {
+                        if o.past[far].floor {
+                            tip = o.past[far].point;
+                        }
+                        break;
+                    }
+                }
+            }
+            let mouth: Vec<usize> = s.past[end].planes.iter().copied().filter(|p| !own.contains(p)).collect();
+            let Some(tip) = tip else { continue };
+            out.push(Bore {
+                into: if let [one] = mouth[..] && s.past[end].rounds.is_empty() { Some(handles[one]) } else { None },
+                faces: own.iter().map(|f| handles[*f]).collect(),
+                hole,
+                tip,
+            });
+        }
+    }
+    out.sort_by_key(|b| b.hole.wider.is_empty() && b.hole.sink.is_none());
+    Ok(out)
+}
+
+type Edges = Vec<(EdgeInfo, Vec<usize>)>;
+
+/// The faces of a body, their handles and its edges; none where no face can be a hole's.
+fn looked_at(engine: &mut Engine, h: construct_geom::BodyH) -> Result<Option<(Vec<Face>, Vec<FaceH>, Edges)>, String> {
+    let k = engine.kernel();
+    let mesh = k.tessellate(h, Quality::default()).map_err(|e| e.to_string())?;
+    let mut faces = Vec::new();
+    for f in &mesh.faces {
+        let i = k.face_info(*f).map_err(|e| e.to_string())?;
+        let bore = i.axis.filter(|_| i.kind == SurfaceKind::Cylinder).and_then(|(on, dir, r)| {
+            let a = Axis { on, dir: dir.normalize() };
+            let out = i.point - on - a.dir * a.along(i.point);
+            (i.normal.dot(out) < 0.0).then_some((a, r))
+        });
+        faces.push(Face { kind: i.kind, bore, tris: Vec::new(), edges: Vec::new() });
+    }
+    if faces.iter().all(|f| f.bore.is_none()) {
+        return Ok(None);
+    }
+    for (t, f) in mesh.indices.chunks_exact(3).zip(&mesh.tri_face) {
+        faces[*f as usize].tris.push([0, 1, 2].map(|i| DVec3::from(mesh.positions[t[i] as usize].map(f64::from))));
+    }
+    let place: BTreeMap<FaceH, usize> = mesh.faces.iter().enumerate().map(|(i, f)| (*f, i)).collect();
+    let mut edges: Edges = Vec::new();
+    // the tip of a cone is an edge without a line
+    let drawn: BTreeSet<_> = mesh.edges.iter().map(|e| e.0).collect();
+    for (e, of) in k.edge_face_map(h).map_err(|e| e.to_string())?.into_iter().filter(|e| drawn.contains(&e.0)) {
+        let of: Vec<usize> = of.iter().filter_map(|f| place.get(f).copied()).collect();
+        for f in &of {
+            faces[*f].edges.push(edges.len());
+        }
+        edges.push((k.edge_info(e).map_err(|e| e.to_string())?, of));
+    }
+    Ok(Some((faces, mesh.faces.clone(), edges)))
+}
+
 /// Every round hole that opens somewhere, once for each end it opens at.
 pub(crate) fn find(engine: &mut Engine, scene: &Scene, named: &[DrawEdge]) -> Result<Vec<Hole>, String> {
     let mut out = Vec::new();
     for b in scene.bodies.iter().filter(|b| b.visible) {
         let SceneBodyKind::Solid { h, .. } = b.kind else { continue };
-        let k = engine.kernel();
-        let mesh = k.tessellate(h, Quality::default()).map_err(|e| e.to_string())?;
-        let mut faces = Vec::new();
-        for f in &mesh.faces {
-            let i = k.face_info(*f).map_err(|e| e.to_string())?;
-            let bore = i.axis.filter(|_| i.kind == SurfaceKind::Cylinder).and_then(|(on, dir, r)| {
-                let a = Axis { on, dir: dir.normalize() };
-                let out = i.point - on - a.dir * a.along(i.point);
-                (i.normal.dot(out) < 0.0).then_some((a, r))
-            });
-            faces.push(Face { kind: i.kind, bore, tris: Vec::new(), edges: Vec::new() });
-        }
-        if faces.iter().all(|f| f.bore.is_none()) {
-            continue;
-        }
-        for (t, f) in mesh.indices.chunks_exact(3).zip(&mesh.tri_face) {
-            faces[*f as usize].tris.push([0, 1, 2].map(|i| DVec3::from(mesh.positions[t[i] as usize].map(f64::from))));
-        }
-        let place: BTreeMap<FaceH, usize> = mesh.faces.iter().enumerate().map(|(i, f)| (*f, i)).collect();
-        let mut edges: Vec<(EdgeInfo, Vec<usize>)> = Vec::new();
-        // the tip of a cone is an edge without a line
-        let drawn: BTreeSet<_> = mesh.edges.iter().map(|e| e.0).collect();
-        for (e, of) in k.edge_face_map(h).map_err(|e| e.to_string())?.into_iter().filter(|e| drawn.contains(&e.0)) {
-            let of: Vec<usize> = of.iter().filter_map(|f| place.get(f).copied()).collect();
-            for f in &of {
-                faces[*f].edges.push(edges.len());
-            }
-            edges.push((k.edge_info(e).map_err(|e| e.to_string())?, of));
-        }
+        let Some((faces, _, edges)) = looked_at(engine, h)? else { continue };
         let steps = steps(&faces, &edges);
         for (i, s) in steps.iter().enumerate() {
             for end in 0..2 {
@@ -179,7 +249,11 @@ fn past(faces: &[Face], edges: &[(EdgeInfo, Vec<usize>)], own: &BTreeSet<usize>,
         match face.kind {
             SurfaceKind::Plane => {
                 out.planes.insert(f);
-                out.floor |= face.tris.iter().any(|t| crosses(axis, t).is_some_and(|t| ahead(t) > -NEAR));
+                if face.tris.iter().any(|t| crosses(axis, t).is_some_and(|t| ahead(t) > -NEAR)) {
+                    out.floor = true;
+                    out.own.insert(f);
+                    out.point = out.point.or(Some(0.0));
+                }
             }
             SurfaceKind::Cylinder => {
                 out.bores.insert(f);
@@ -189,8 +263,14 @@ fn past(faces: &[Face], edges: &[(EdgeInfo, Vec<usize>)], own: &BTreeSet<usize>,
                 let r = rims.iter().map(|r| r.1).fold(0.0, f64::max);
                 out.floor |= tip().is_some_and(|t| t < r + NEAR);
             }
-            SurfaceKind::Cone if !rims.is_empty() && tip().is_some() => out.floor = true,
+            SurfaceKind::Cone if !rims.is_empty() && tip().is_some() => {
+                out.floor = true;
+                out.own.insert(f);
+                let (t, r) = rims.iter().copied().max_by(|a, b| a.1.total_cmp(&b.1)).unwrap_or_default();
+                out.point = tip().map(|p| 2.0 * r.atan2((p - ahead(t)).abs()).to_degrees());
+            }
             SurfaceKind::Cone | SurfaceKind::Torus if rims.iter().any(|r| (r.1 - rims[0].1).abs() > NEAR) => {
+                out.own.insert(f);
                 if face.kind == SurfaceKind::Cone { &mut out.cones } else { &mut out.rounds }.extend(&rims);
                 todo.extend(face.edges.iter().flat_map(|e| &edges[*e].1));
             }

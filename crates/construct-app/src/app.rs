@@ -26,6 +26,8 @@ mod light;
 mod millui;
 #[path = "direct.rs"]
 mod direct;
+#[path = "finder.rs"]
+mod finder;
 #[path = "joinui.rs"]
 mod joinui;
 #[path = "tries.rs"]
@@ -289,6 +291,7 @@ pub struct App {
     profile_name: String,
     rule_ui: sheetrule::RuleUi,
     parts: partslist::PartsUi,
+    finder: finder::Finder,
     motion: motion::MotionUi,
     stage: animate::Stage,
     convert: Option<sheetrule::ConvertUi>,
@@ -614,6 +617,7 @@ impl App {
             profile_name: String::new(),
             rule_ui: Default::default(),
             parts: Default::default(),
+            finder: Default::default(),
             motion: Default::default(),
             stage: Default::default(),
             convert: None,
@@ -815,7 +819,7 @@ impl App {
                 Sel::Vertex { edge, .. } => edge.body.0,
                 Sel::Feature(f) | Sel::Sketched { sketch: f, .. } => *f,
             };
-            doc.feature(of).is_some()
+            doc.feature(doc.maker(of)).is_some()
         });
     }
 
@@ -9546,6 +9550,7 @@ impl App {
                 }
             }
             "bake" => self.confirm_bake = true,
+            "findfeat" => self.find_features(),
             "direct" => self.set_direct(!self.doc.direct),
             "import_sketch" => self.import_sketch(),
             "export_drawing" => self.export_drawing(0.0),
@@ -11644,6 +11649,7 @@ impl eframe::App for App {
         self.component_window(&ctx);
         self.boundary_window(&ctx);
         self.parts_window(&ctx);
+        self.finder_window(&ctx);
         self.motion_window(&ctx);
         self.materials_window(&ctx);
         if self.customize {

@@ -647,6 +647,13 @@ pub fn paint(p: &Painter, r: Rect, key: &str) {
             }
             s.line(&[(0.10, 0.74), (0.10, 0.94), (0.90, 0.94), (0.90, 0.74)], INK);
         }
+        "findfeat" => {
+            // a hole in a solid under a glass
+            s.cube(0.10, 0.22, 0.42, 0.34);
+            s.arc(0.62, 0.52, 0.22, 0.22, 0.0, 360.0, BLUE);
+            s.arc(0.62, 0.52, 0.08, 0.06, 0.0, 360.0, INK);
+            s.line(&[(0.78, 0.68), (0.94, 0.90)], BLUE);
+        }
         "direct" => {
             // a solid pulled at one face, with no timeline below
             s.cube(0.14, 0.26, 0.42, 0.30);

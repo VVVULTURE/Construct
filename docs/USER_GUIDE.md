@@ -185,6 +185,8 @@ Every step goes into the timeline and can be changed later. When that is not wan
 
 Undo works as always, and brings baked features back.
 
+**Find Features** (Design, Create) goes the other way: it finds the holes, chamfers and rounded edges of a solid without history, such as one from a STEP file. Click one in the list to see it in the model, untick what should stay as it is, and the rest become features in the timeline. Each has been taken off and made again to see that the body stays the same.
+
 ## Animation
 
 Choose ANIMATION in the workspace list. A *storyboard* is a list of things that happen by time; the

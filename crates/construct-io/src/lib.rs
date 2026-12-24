@@ -22,6 +22,7 @@ pub mod named;
 pub mod analysis;
 pub mod animation;
 pub mod drawing;
+pub mod recognise;
 pub mod taken;
 mod stepnotes;
 mod balloons;

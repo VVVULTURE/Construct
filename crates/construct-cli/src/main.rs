@@ -70,6 +70,7 @@ USAGE:
   construct nest <file.construct> <out.nc> [--sheet WxH --spacing MM --kerf MM --qty N --svg out.svg --no-rotate --sheets N --force]
                   (lays each part flat and nests the copies on a sheet for laser/router cutting; --sheets N
                   goes on over up to N sheets, writing out.nc, out-2.nc, ...)
+  construct features <file.construct> [--body N] [-o OUT] [--force]   (finds holes, chamfers and rounded edges in bodies, and makes features of them)
   construct bake <file.construct> (-o OUT | --in-place) [--force]   (replace the features before the marker with their bodies, which keep their names)
   construct render <file.construct> <out.png | --turntable N FOLDER> [--view iso|front|top|... | --named NAME] [--size WxH]
   construct render <file.construct> <folder> --all-named   a picture of every named view, as NAME.png
@@ -337,6 +338,36 @@ fn main() -> ExitCode {
             let bytes = construct_io::drawing_bytes(&page, Path::new(out))?;
             std::fs::write(out, &bytes).map_err(|e| format!("{out}: {e}"))?;
             println!("wrote {out}: scale {}, {} items", construct_drawing::scale_label(page.scale), page.items.len());
+            Ok(ExitCode::SUCCESS)
+        }
+        "features" => {
+            // construct features FILE [--body N] [-o OUT [--force]]
+            let p = args.get(1).ok_or("missing file")?;
+            let mut doc = load(p)?;
+            let mut e = engine();
+            let scene = e.recompute(&doc);
+            let solids: Vec<_> = scene.bodies.iter().filter(|b| matches!(b.kind, construct_model::engine::SceneBodyKind::Solid { .. })).collect();
+            let only = opt(&args, "--body").map(|n| n.parse::<usize>().ok().filter(|n| (1..=solids.len()).contains(n)).ok_or(format!("--body is a number from 1 to {}", solids.len()))).transpose()?;
+            let stop = std::sync::atomic::AtomicBool::new(false);
+            let mut made = 0;
+            for (i, b) in solids.iter().enumerate().filter(|b| only.is_none_or(|n| b.0 + 1 == n)) {
+                let (found, not) = construct_io::recognise::find(&mut e, &doc, b.id, &stop)?;
+                println!("{} ({}): {} found", b.name, i + 1, found.len());
+                found.iter().for_each(|f| println!("  {}", f.what));
+                not.iter().for_each(|(f, why)| println!("  not taken: {f}: {why}"));
+                if opt(&args, "-o").is_some() && !found.is_empty() {
+                    let (cmds, _) = construct_io::recognise::commands(&mut e, &doc, b.id, &found, &stop)?;
+                    History::new().apply_all(&mut doc, "Find Features", &cmds).map_err(|e| e.to_string())?;
+                    made += found.len();
+                }
+            }
+            if let Some(out) = opt(&args, "-o") {
+                if Path::new(&out).exists() && !args.iter().any(|a| a == "--force") {
+                    return Err(format!("{out} already exists; refusing to overwrite (use --force)"));
+                }
+                save(&doc, &out)?;
+                println!("{made} made features; saved {out}");
+            }
             Ok(ExitCode::SUCCESS)
         }
         "bake" => {

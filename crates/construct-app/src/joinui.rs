@@ -187,7 +187,7 @@ impl App {
         let body = |b: BodyId| sc.as_ref().and_then(|s| s.body(b)).map(|b| b.name.clone());
         let there = |b: BodyId| body(b).is_some();
         // a body nobody named is better known by the feature that made it
-        let called = |b: BodyId, n: String| if self.doc.body_names.contains_key(&b) { n } else { self.doc.feature(b.0).map_or(n, |f| f.name.clone()) };
+        let called = |b: BodyId, n: String| if self.doc.body_names.contains_key(&b) { n } else { self.doc.feature(self.doc.maker(b.0)).map_or(n, |f| f.name.clone()) };
         let named = |v: Vec<BodyId>| -> Vec<(BodyId, String)> { v.into_iter().filter_map(|b| body(b).map(|n| (b, called(b, n)))).collect() };
         // picked while a button waits for it, or before the button is pressed
         let (bodies, faces) = (named(self.sel_bodies()), self.sel_faces());

@@ -188,6 +188,7 @@ pub const TOOLS: &[ToolDef] = &[
     ToolDef { key: "insert_design", label: "Insert Design", tip: "Another Construct design as a component of this one, linked to its file" },
     ToolDef { key: "derive", label: "Derive", tip: "Bring the bodies of another Construct design" },
     ToolDef { key: "direct", label: "Work without history", tip: "Direct modelling: what is done to bodies is not kept as steps in the timeline; the same tool turns history on again" },
+    ToolDef { key: "findfeat", label: "Find Features", tip: "Find holes, chamfers and rounded edges in a solid without history, such as an imported one, and make features of them" },
     ToolDef { key: "bake", label: "Bake history", tip: "Replace the features before the timeline's marker with their bodies; what is after it goes on working (one undo step)" },
     ToolDef { key: "import_sketch", label: "DXF/SVG", tip: "Import a DXF or SVG as a sketch" },
     ToolDef { key: "surf_extrude", label: "Extrude", tip: "Surface from sketch curves" },
@@ -347,7 +348,7 @@ pub type Groups = &'static [(&'static str, &'static [&'static str])];
 pub fn groups(space: Space) -> Groups {
     match space {
         Space::Design => &[
-            ("CREATE", &["sketch", "form", "extrude", "revolve", "sweep", "loft", "rib", "web", "emboss", "boss", "snap", "lip", "rest", "hole", "thread", "coil", "pipe", "box", "cylinder", "sphere", "cone", "torus", "text", "pattern", "circpattern", "pathpattern", "mirror", "featpattern", "featmirror", "facepattern", "facemirror", "thicken", "bfill"]),
+            ("CREATE", &["sketch", "form", "extrude", "revolve", "sweep", "loft", "rib", "web", "emboss", "boss", "snap", "lip", "rest", "hole", "thread", "coil", "pipe", "box", "cylinder", "sphere", "cone", "torus", "text", "pattern", "circpattern", "pathpattern", "mirror", "featpattern", "featmirror", "facepattern", "facemirror", "thicken", "bfill", "findfeat"]),
             ("MODIFY", &["presspull", "fillet", "chamfer", "shell", "draft", "scale", "combine", "splitface", "split", "silhouette", "offsetbody", "replaceface", "deleteface", "move", "align", "repair", "params", "configs", "bake", "direct", "lattice"]),
             ("ASSEMBLE", &["component", "occurrence", "joint", "asbuilt", "constrain", "motion", "parts"]),
             ("CONSTRUCT", &["plane", "midplane", "plane_angle", "plane_tangent", "plane_3pt", "plane_path", "axis", "axis_cyl", "axis_normal", "axis_points", "point", "planepattern"]),
