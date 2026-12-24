@@ -502,11 +502,16 @@ impl App {
             JoinSpot::Point { .. } => false,
         })?;
         let a = s.cases.get(l.case).and_then(|c| c.acts.iter().find(|a| a.place == i));
-        Some(match a {
-            Some(a) if a.hold != [false; 3] => super::sim::HELD,
-            Some(_) => super::sim::LOADED,
-            None => [0.95, 0.72, 0.25],
-        })
+        Some(colour_of(a))
+    }
+}
+
+/// Green for a place that is held, red for one that is pushed, else orange.
+pub(super) fn colour_of(a: Option<&JoinAct>) -> [f32; 3] {
+    match a {
+        Some(a) if a.hold != [false; 3] => super::sim::HELD,
+        Some(_) => super::sim::LOADED,
+        None => [0.95, 0.72, 0.25],
     }
 }
 

@@ -28,6 +28,44 @@ impl App {
         self.take_marks(ui);
     }
 
+    /// Where a point of a study is, when that can be told.
+    fn study_point(&self, at: &JoinPoint) -> Option<DVec3> {
+        let sc = self.scene.as_ref()?;
+        match at {
+            JoinPoint::At(t) => {
+                let v: Vec<f64> = t.iter().filter_map(|t| sc.params.eval_field(t, Dim::LENGTH).ok()).collect();
+                let [x, y, z] = v[..] else { return None };
+                Some(DVec3::new(x, y, z))
+            }
+            JoinPoint::Point(f) => sc.points.get(f).copied(),
+            // as it is worked out: the middle of the box round the face
+            JoinPoint::Face(f) => {
+                let t = construct_io::faces_of(sc, f.body, std::slice::from_ref(f)).ok()?;
+                let (lo, hi) = t.iter().flatten().fold((DVec3::INFINITY, DVec3::NEG_INFINITY), |(a, b), p| (a.min(*p), b.max(*p)));
+                lo.is_finite().then(|| (lo + hi) / 2.0)
+            }
+        }
+    }
+
+    /// The pad round a point as triangles, when its sizes can be told.
+    fn pad_shape(&self, at: &JoinPoint, pad: &Pad) -> Option<Vec<[DVec3; 3]>> {
+        let len = |t: &str| self.scene.as_ref()?.params.eval_field(t, Dim::LENGTH).ok().filter(|v| v.is_finite());
+        let at = self.study_point(at)?;
+        // rings of a radius and a height, turned round an axis
+        let (axis, rings) = match pad {
+            Pad::Ball { radius } => {
+                let r = len(radius).filter(|r| *r > 0.0)?;
+                (2, (0..=12).map(|k| { let (s, c) = (k as f64 * 15.0).to_radians().sin_cos(); (r * s, -r * c) }).collect::<Vec<_>>())
+            }
+            Pad::Disc { axis, radius, thickness, hole } => {
+                let (r, h) = (len(radius).filter(|r| *r > 0.0)?, len(thickness).filter(|t| *t > 0.0)? / 2.0);
+                let hole = if hole.trim().is_empty() { 0.0 } else { len(hole).filter(|v| (0.0..r).contains(v))? };
+                (*axis as usize % 3, vec![(hole, -h), (r, -h), (r, h), (hole, h), (hole, -h)])
+            }
+        };
+        Some(turned(&rings).into_iter().map(|t| t.map(|p| at + match axis { 0 => DVec3::new(p.z, p.x, p.y), 1 => DVec3::new(p.y, p.z, p.x), _ => p })).collect())
+    }
+
     /// The box round some of a study's places, or all, of what can be told quickly.
     pub(super) fn places_box(&self, s: &JoinStudy, only: Option<usize>) -> Option<(DVec3, DVec3)> {
         let sc = self.scene.as_ref()?;
@@ -39,11 +77,7 @@ impl App {
                 JoinSpot::Body(b) => sc.body(*b)?.mesh.positions.iter().for_each(|p| take(DVec3::from(p.map(f64::from)))),
                 JoinSpot::Faces(f) => construct_io::faces_of(sc, f.first()?.body, f).ok()?.iter().flatten().for_each(|p| take(*p)),
                 JoinSpot::Point { at, pad } => {
-                    let at = match at {
-                        JoinPoint::At(t) => { let v: Vec<f64> = t.iter().filter_map(|t| len(t)).collect(); let [x, y, z] = v[..] else { continue }; DVec3::new(x, y, z) }
-                        JoinPoint::Point(f) => { let Some(p) = sc.points.get(f) else { continue }; *p }
-                        JoinPoint::Face(f) => { let Ok(t) = construct_io::faces_of(sc, f.body, std::slice::from_ref(f)) else { continue }; let n = (3 * t.len()).max(1) as f64; t.iter().flatten().copied().sum::<DVec3>() / n }
-                    };
+                    let Some(at) = self.study_point(at) else { continue };
                     let half = match pad {
                         Pad::Ball { radius } => DVec3::splat(len(radius).unwrap_or(0.0)),
                         Pad::Disc { axis, radius, thickness, .. } => { let mut h = DVec3::splat(len(radius).unwrap_or(0.0)); h[*axis as usize % 3] = len(thickness).unwrap_or(0.0) / 2.0; h }
@@ -104,6 +138,18 @@ impl App {
             // its floor alone: six panes over each other would hide the places
             for k in [0, 1, 3, 0, 3, 2] {
                 dd.glass.push(v(c[k], [0.35, 0.55, 0.95]));
+            }
+        }
+        // pads of points are no bodies: without this they are not seen before there is a part
+        if let Some(s) = &self.sim.join.draft {
+            let acts = s.cases.get(self.sim.join.case).map_or(&[][..], |c| &c.acts[..]);
+            for (i, p) in s.places.iter().enumerate() {
+                let JoinSpot::Point { at, pad } = &p.spot else { continue };
+                let col = super::joinui::colour_of(acts.iter().find(|a| a.place == i));
+                for t in self.pad_shape(at, pad).unwrap_or_default() {
+                    let nrm = (t[1] - t[0]).cross(t[2] - t[0]).normalize_or_zero().as_vec3().to_array();
+                    tris.extend(t.map(|p| Vtx { pos: p.as_vec3().to_array(), nrm, col, fin: [0.0, 0.6, 0.0] }));
+                }
             }
         }
         if let Some((_, m)) = self.grown() {
@@ -276,6 +322,17 @@ impl App {
     }
 }
 
+/// A line of radii and heights turned about z, looking to the right of its way.
+fn turned(rings: &[(f64, f64)]) -> Vec<[DVec3; 3]> {
+    const N: usize = 32;
+    let at = |(r, z): (f64, f64), k: usize| { let (s, c) = (k as f64 / N as f64 * std::f64::consts::TAU).sin_cos(); DVec3::new(r * c, r * s, z) };
+    rings
+        .windows(2)
+        .flat_map(|w| (0..N).flat_map(move |k| { let (a, b, c, d) = (at(w[0], k), at(w[0], k + 1), at(w[1], k + 1), at(w[1], k)); [[a, b, c], [a, c, d]] }))
+        .filter(|t| (t[1] - t[0]).cross(t[2] - t[0]).length() > 1e-12)
+        .collect()
+}
+
 /// Three quarters of a turn from `x` over `y`, in small steps.
 fn turn_of(x: DVec3, y: DVec3) -> impl Iterator<Item = DVec3> {
     (0..=27).map(move |k| { let (s, c) = (k as f64 * 10.0).to_radians().sin_cos(); x * c + y * s })
@@ -284,6 +341,18 @@ fn turn_of(x: DVec3, y: DVec3) -> impl Iterator<Item = DVec3> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A disc with a hole and a ball are closed, look out, and have their volume but for the flat sides of
+    /// 32 to a round.
+    #[test]
+    fn pads_are_drawn_as_what_they_are() {
+        let volume = |rings: &[(f64, f64)]| turned(rings).iter().map(|t| t[0].dot(t[1].cross(t[2])) / 6.0).sum::<f64>();
+        let round = 16.0 * (std::f64::consts::TAU / 32.0).sin();
+        assert!((volume(&[(3.0, -2.0), (8.0, -2.0), (8.0, 2.0), (3.0, 2.0), (3.0, -2.0)]) - round * 55.0 * 4.0).abs() < 1e-9);
+        let ball: Vec<_> = (0..=12).map(|k| { let (s, c) = (k as f64 * 15.0).to_radians().sin_cos(); (5.0 * s, -5.0 * c) }).collect();
+        let v = volume(&ball) / (500.0 / 3.0 * std::f64::consts::PI);
+        assert!((0.97..1.0).contains(&v), "{v}");
+    }
 
     /// Seen from the tip of its axis a positive moment turns counter-clockwise.
     #[test]
