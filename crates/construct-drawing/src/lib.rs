@@ -750,7 +750,8 @@ fn revision_mark(items: &mut Vec<Item>, c: DVec2, rev: &str) {
     items.push(Item::Text { at: c - DVec2::new(0.0, TH * 0.36), height: TH, text: rev.into(), anchor: Anchor::Middle, turn: 0.0 });
 }
 
-fn annotate(items: &mut Vec<Item>, standard: Standard, at: DVec2, to: DVec2, kind: &AnnotationKind) {
+/// `left`: a frame or words begin at `to` and go to the left from there, else to the right.
+fn annotate(items: &mut Vec<Item>, standard: Standard, at: DVec2, to: DVec2, left: bool, kind: &AnnotationKind) {
     const TH: f64 = 3.5; // text height
     const CW: f64 = TH * 0.6; // about a character's width
     let thin = |pts: Vec<DVec2>| Item::Line { pts, pen: Pen::Thin };
@@ -764,8 +765,7 @@ fn annotate(items: &mut Vec<Item>, standard: Standard, at: DVec2, to: DVec2, kin
             let mut widths = vec![hgt, tol_w];
             widths.extend(datums.iter().map(|d| (d.chars().count() as f64 * CW + 3.0).max(hgt)));
             let total: f64 = widths.iter().sum();
-            // on whichever side of the leader keeps it clear of the frame
-            let lo = DVec2::new(if to.x < at.x { to.x - total } else { to.x }, to.y - hgt / 2.0);
+            let lo = DVec2::new(if left { to.x - total } else { to.x }, to.y - hgt / 2.0);
             items.push(rect(lo, lo + DVec2::new(total, hgt)));
             let mut x = lo.x;
             for w in &widths[..widths.len() - 1] {
@@ -854,7 +854,7 @@ fn annotate(items: &mut Vec<Item>, standard: Standard, at: DVec2, to: DVec2, kin
             items.push(thin(vec![to, at]));
             arrowhead(items, standard, at, to);
             let w = t.lines().map(|l| l.chars().count()).max().unwrap_or(0) as f64 * CW + 2.0;
-            let x = if to.x < at.x { to.x - w } else { to.x };
+            let x = if left { to.x - w } else { to.x };
             items.push(thin(vec![DVec2::new(x, to.y), DVec2::new(x + w, to.y)]));
             note_lines(items, DVec2::new(x + 1.0, to.y + 1.0), t);
         }

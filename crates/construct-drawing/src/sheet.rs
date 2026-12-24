@@ -717,9 +717,15 @@ pub struct Mark {
 /// A mark drawn with its leader's end at `tip` on the sheet, and the box round all but the
 /// leader.
 pub fn mark(standard: Standard, tip: Option<DVec2>, id: usize, offset: DVec2, kind: &AnnotationKind) -> Result<(Vec<Item>, DimBox), String> {
+    // on whichever side of the leader keeps it clear of the frame
+    mark_beside(standard, tip, id, offset, offset.x < 0.0, kind)
+}
+
+/// As `mark`, but `left` says to which side of the leader's other end it goes on.
+pub fn mark_beside(standard: Standard, tip: Option<DVec2>, id: usize, offset: DVec2, left: bool, kind: &AnnotationKind) -> Result<(Vec<Item>, DimBox), String> {
     let mut items = Vec::new();
     match (tip, kind) {
-        (Some(tip), _) => annotate(&mut items, standard, tip, tip + offset, kind),
+        (Some(tip), _) => annotate(&mut items, standard, tip, tip + offset, left, kind),
         (None, AnnotationKind::Note { text }) => note_lines(&mut items, offset, text),
         (None, AnnotationKind::Table { rows }) => table_lines(&mut items, offset, rows),
         (None, AnnotationKind::Revision { rev }) => revision_mark(&mut items, offset, rev),
@@ -2073,7 +2079,7 @@ pub fn compose(views: &[ViewData], spec: &Spec) -> Result<(Page, Vec<(Part, Stri
         };
         let at = v.to_sheet(axes(spec, a.view)?.see(a.at));
         let off = if a.offset == [0.0, 0.0] { DVec2::new(12.0, 12.0) } else { DVec2::from(a.offset) };
-        annotate(&mut items, spec.standard, at, at + off, &a.kind);
+        annotate(&mut items, spec.standard, at, at + off, off.x < 0.0, &a.kind);
     }
     let mut dims = Vec::new();
     for d in &spec.dims {

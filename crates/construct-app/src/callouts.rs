@@ -243,7 +243,7 @@ impl App {
             .filter(|(i, (c, _))| self.callout_seen(*i, c.id))
             .filter_map(|(i, (c, p))| Some((i, c, p.as_ref().ok()?.clone(), self.callouts.moving.as_ref().filter(|m| m.0 == i).map_or(c.offset, |m| m.3))))
             .collect();
-        let laid = labels::lay(&shown, held, &spec, SCALE, &|p| px(p).map(|q| DVec2::new(f64::from(q.x), f64::from(q.y))));
+        let laid = labels::lay(&shown, held, &spec, SCALE, [rect.min, rect.max].map(|p| DVec2::new(p.x.into(), p.y.into())), false, &|p| px(p).map(|q| DVec2::new(f64::from(q.x), f64::from(q.y))));
         for ((i, c, p, offset), l) in shown.iter().zip(laid) {
             let (i, offset) = (*i, *offset);
             let from = p.span.map_or(p.tips[0], |[a, b]| (a + b) / 2.0);
@@ -252,7 +252,7 @@ impl App {
             // fainter where all it points at is behind the model
             let behind = !sel && p.tips.iter().all(|t| self.covered(&s, *t));
             let ink = if sel { Color32::from_rgb(255, 196, 90) } else if behind { labels::FAINT } else { Color32::from_rgb(214, 232, 255) };
-            let Some(Label { items, tip, centre, half, moved }) = l else { continue };
+            let Some(Label { items, tip, centre, half, moved, .. }) = l else { continue };
             let to = |q: DVec2| egui::pos2((tip.x + q.x * SCALE) as f32, (tip.y - q.y * SCALE) as f32);
             let words = egui::Rect::from_two_pos(to(centre - half), to(centre + half));
             painter.rect_filled(words, 2.0, Color32::from_rgba_unmultiplied(22, 25, 32, 170));
