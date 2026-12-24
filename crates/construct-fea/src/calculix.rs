@@ -97,6 +97,25 @@ mod tests {
         assert!(by["TEMPERATURE"].len() == r.mesh.nodes.len() && by["TEMPERATURE"].iter().all(|l| l[1] == 50.0));
     }
 
+    /// Beside a held edge, where stress has no bounds, that of the nodes further on is still right: a bar held at one
+    /// end, pushed at the other and warmed. With elements of a third the size this program and CalculiX 2.24 both
+    /// have about 79, 63 and 50 MPa at these places of its edge.
+    #[test]
+    fn a_held_edge_does_not_spoil_the_stress_beside_it() {
+        let bar = super::super::fill::tests::block(DVec3::ZERO, DVec3::new(60.0, 10.0, 10.0));
+        let end = |x: f64| -> Patch { (0..bar.triangle_count()).map(|t| bar.tri(t)).filter(|t| t.iter().all(|p| (p.x - x).abs() < 1e-6)).collect() };
+        let mut st = Study::new(Material::STEEL, 3.0);
+        st.fixed = vec![end(0.0)];
+        st.loads = vec![Load::Force { patch: end(60.0), force: DVec3::new(0.0, 0.0, -100.0) }];
+        st.temperature = Some(TemperatureField::Uniform(40.0));
+        let r = solve_on_surface(&bar, &st).unwrap();
+        for (x, right) in [(3.35, 79.0), (4.93, 63.0), (6.43, 50.0)] {
+            let n = (0..r.mesh.nodes.len()).min_by(|a, b| { let far = |n: &usize| r.mesh.nodes[*n].distance(DVec3::new(x, 0.0, 10.0)); far(a).total_cmp(&far(b)) }).unwrap();
+            println!("{}: {:.1} of {right} MPa", r.mesh.nodes[n], r.at.von_mises[n]);
+            assert!(r.mesh.nodes[n].distance(DVec3::new(x, 0.0, 10.0)) < 0.1 && (r.at.von_mises[n] / right - 1.0).abs() < 0.15);
+        }
+    }
+
     /// Puts studies out for CalculiX to work out, with this program's answers beside them. `CCX_OUT` names the folder.
     #[test]
     #[ignore = "writes files for CalculiX, which is run by hand"]

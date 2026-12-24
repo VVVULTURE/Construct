@@ -438,7 +438,7 @@ pub(crate) fn solve_by(m: &TetMesh, material: &Material, given: &[(u32, usize, f
 
 /// Stress at the nodes from what it is at the best places of the elements, as Zienkiewicz and Zhu have it (The
 /// superconvergent patch recovery, 1992): round each corner a polynomial of the second degree goes as near
-/// as it can to all of them, and tells the stress there. On the outside, where few elements meet, those round
+/// as it can to all of them, the nearest above all, and tells the stress there. On the outside, where few elements meet, those round
 /// their other corners count too. A middle takes the mean of what is told round its two ends.
 fn at_nodes(m: &TetMesh, best: &[[(DVec3, [f64; 6]); 4]]) -> Vec<[f64; 6]> {
     let n = m.nodes.len();
@@ -463,19 +463,22 @@ fn at_nodes(m: &TetMesh, best: &[[(DVec3, [f64; 6]); 4]]) -> Vec<[f64; 6]> {
             }
             let far = all.iter().flat_map(|t| best[*t as usize].iter().map(|b| b.0.distance(at))).fold(0.0, f64::max).max(1e-300);
             let (mut a, mut b) = (SMatrix::<f64, 10, 10>::zeros(), SMatrix::<f64, 10, 6>::zeros());
+            // counted alike, a steep corner at the rim of the ring would bend the polynomial far off in its middle
+            let near = round[v].iter().flat_map(|t| best[*t as usize].iter().map(|b| b.0.distance(at))).fold(far, f64::min);
             for (p, s) in all.iter().flat_map(|t| best[*t as usize]) {
+                let w = (near / p.distance(at).max(near)).powi(4);
                 let q = powers((p - at) / far);
                 for i in 0..10 {
                     for j in 0..10 {
-                        a[(i, j)] += q[i] * q[j];
+                        a[(i, j)] += w * q[i] * q[j];
                     }
                     for j in 0..6 {
-                        b[(i, j)] += q[i] * s[j];
+                        b[(i, j)] += w * q[i] * s[j];
                     }
                 }
             }
             // where the places do not tell all ten terms, those that are not told stay near nothing
-            let many = 4.0 * all.len() as f64;
+            let many = a[(0, 0)];
             (1..10).for_each(|i| a[(i, i)] += 1e-9 * many);
             let c = a.cholesky().map(|c| c.solve(&b)).filter(|c| c.iter().all(|v| v.is_finite())).unwrap_or_else(|| {
                 let mut c = SMatrix::<f64, 10, 6>::zeros();
