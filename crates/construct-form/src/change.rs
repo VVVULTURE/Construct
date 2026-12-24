@@ -94,7 +94,7 @@ impl Cage {
         }
         self.soundly(|c| {
             let l = c.links();
-            let beside = l.edges.get(&start).ok_or("pick an edge of the form")?.clone();
+            let beside = l.edges.get(&start).ok_or("pick an edge of the form")?;
             // each edge cut, by the point it is measured from
             let mut cut: BTreeMap<Edge, (u32, u32)> = BTreeMap::new();
             let mut split: BTreeSet<u32> = BTreeSet::new();
@@ -105,7 +105,7 @@ impl Cage {
             let first = point(c, start[0], start[1]);
             cut.insert(start, (start[0], first));
             for f in beside {
-                let (mut f, mut e, mut from) = (f, start, start[0]);
+                let (mut f, mut e, mut from) = (*f, start, start[0]);
                 loop {
                     let ring = c.faces[f as usize].clone();
                     if ring.len() != 4 || !split.insert(f) {

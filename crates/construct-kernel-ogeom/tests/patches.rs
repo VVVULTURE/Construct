@@ -91,3 +91,41 @@ fn an_open_form_is_a_surface() {
     let out = k.patchwork(&w).unwrap();
     assert!(k.is_sheet(out.body) && k.check(out.body).unwrap().is_empty());
 }
+
+/// What is asked of a form is quicker than of another body, and says the same: that it passes
+/// through itself. A copy is looked at in full, and so is one given inside out.
+#[test]
+fn a_form_through_itself_is_told() {
+    // a bar whose one end goes through its other
+    let mut c = Cage::block(DVec3::new(60.0, 10.0, 10.0), [6, 1, 1]);
+    let sound = work(&c).0;
+    for p in &mut c.points {
+        if p.x > 25.0 {
+            p.x -= 50.0;
+            p.y += 1.0;
+            p.z += 2.0;
+        }
+    }
+    let crossed = work(&c).0;
+    let still = glam::DMat4::from_translation(DVec3::X);
+    for (w, bad) in [(sound.clone(), false), (crossed, true)] {
+        let mut k = OgeomSession::new();
+        let one = k.patchwork(&w).unwrap().body;
+        let two = k.transform(one, &still).unwrap().body;
+        let said = [one, two].map(|b| k.check(b).unwrap());
+        assert!(said.iter().all(|s| s.iter().any(|t| t.contains("passes through") || t.contains("itself")) == bad && s.is_empty() != bad), "{said:?}");
+    }
+    let mut out = sound.clone();
+    let right = { let mut k = OgeomSession::new(); let b = k.patchwork(&sound).unwrap().body; k.mass(b).unwrap().volume };
+    for f in &mut out.faces {
+        let w = f.spans + 3;
+        f.net = (0..w * w).map(|i| f.net[(i % w) * w + i / w]).collect();
+        let s = f.sides;
+        f.sides = [s[3], s[2], s[1], s[0]].map(|(e, a)| (e, !a));
+    }
+    let mut k = OgeomSession::new();
+    let b = k.patchwork(&out).unwrap().body;
+    // the kernel turns it the right way round, and it weighs what it did
+    assert!(k.check(b).unwrap().is_empty());
+    assert!((k.mass(b).unwrap().volume - right).abs() < 1e-4 * right, "{} {right}", k.mass(b).unwrap().volume);
+}

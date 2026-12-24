@@ -3,7 +3,7 @@
 From https://crates.io/crates/ogeom-algo, LGPL-2.1-only (COPYING.LESSER). Construct uses this copy
 through `[patch.crates-io]` in its workspace's Cargo.toml. Its tests are left out.
 
-Two changes, on 2026-12-24, both in `src/convert.rs`, in how a shape that was moved is rebuilt where it
+Two changes, on 2026-12-24, in `src/convert.rs`, in how a shape that was moved is rebuilt where it
 stands (`baked_shape`, `baked_where_placed`). Version 0.27.0 still has the first fault.
 
 An edge's curve in the chart of a surface was straightened where it jumps across the chart's end in `u`
@@ -17,5 +17,8 @@ not be cut, and the volume of a stretched one came out 0.2 % too small.
 A face that is only put somewhere else, not mirrored or scaled, now keeps the curves its edges had in its
 chart, as long as each lies on its edge (`has_every_pcurve`, `pcurves_that_hold`). Before, they were
 fitted anew, a little differently each time, and some bodies that could be cut could not be once moved.
+
+And `check_crossings` is new (`src/check.rs`): the part of `check` that looks for a boundary passing
+through itself, alone.
 
 Construct's tests of both are in `construct-kernel-ogeom/tests/moved.rs`.

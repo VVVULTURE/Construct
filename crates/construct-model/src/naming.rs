@@ -132,14 +132,16 @@ pub fn name_result(
     }
     let mut groups: BTreeMap<String, Vec<(FaceH, (i64, i64, i64))>> = BTreeMap::new();
     for (f, n) in base {
-        let c = k.face_sample(f).map(|(p, _)| key(p)).unwrap_or((0, 0, 0));
-        groups.entry(n).or_default().push((f, c));
+        groups.entry(n).or_default().push((f, (0, 0, 0)));
     }
     let mut names = Names::default();
     for (n, mut fs) in groups {
         if fs.len() == 1 && !n.ends_with(":new") {
             names.faces.insert(fs[0].0, n);
         } else {
+            for (f, c) in &mut fs {
+                *c = k.face_sample(*f).map(|(p, _)| key(p)).unwrap_or((0, 0, 0));
+            }
             fs.sort_by_key(|(_, c)| *c);
             for (i, (f, _)) in fs.into_iter().enumerate() {
                 names.faces.insert(f, format!("{n}#{}", i + 1));
@@ -167,14 +169,17 @@ pub fn name_edges(
             fs.push(fs[0].clone());
         }
         let n = fs.join("&");
-        let c = k.edge_info(e).map(|i| key(i.mid)).unwrap_or((0, 0, 0));
-        groups.entry(n).or_default().push((e, c));
+        groups.entry(n).or_default().push((e, (0, 0, 0)));
     }
     names.edges.clear();
     for (n, mut es) in groups {
         if es.len() == 1 {
             names.edges.insert(es[0].0, n);
         } else {
+            // where each is, only of those that share a name
+            for (e, c) in &mut es {
+                *c = k.edge_info(*e).map(|i| key(i.mid)).unwrap_or((0, 0, 0));
+            }
             es.sort_by_key(|(_, c)| *c);
             for (i, (e, _)) in es.into_iter().enumerate() {
                 names.edges.insert(e, format!("{n}#{}", i + 1));

@@ -61,6 +61,9 @@ pub struct OgeomSession {
     left_out: Vec<String>,
     /// What bodies are known to weigh already.
     known: HashMap<u32, MassProps>,
+    /// Solids put together from patches side by side, every edge between two that run along it
+    /// opposite ways, and more than nothing inside.
+    joined: std::collections::HashSet<BodyH>,
 }
 
 /// How many steps a ruled strip is read in along its edge.
@@ -238,6 +241,7 @@ impl OgeomSession {
             index: HashMap::new(),
             left_out: Vec::new(),
             known: HashMap::new(),
+            joined: Default::default(),
         }
     }
 
@@ -1519,6 +1523,34 @@ fn unweighted(s: &PSeg) -> PSeg {
     }
 }
 
+/// Whether patches hang together in one, and every edge is run along once each way.
+fn in_one_way(of: &construct_geom::Patchwork) -> bool {
+    let mut beside = vec![[usize::MAX; 2]; of.curves.len()];
+    for (k, f) in of.faces.iter().enumerate() {
+        for (e, along) in f.sides {
+            let to = &mut beside[e][usize::from(along)];
+            if *to != usize::MAX {
+                return false;
+            }
+            *to = k;
+        }
+    }
+    let (mut seen, mut next, mut n) = (vec![false; of.faces.len()], vec![0], 0);
+    while let Some(k) = next.pop() {
+        if std::mem::replace(&mut seen[k], true) {
+            continue;
+        }
+        n += 1;
+        for (e, _) in of.faces[k].sides {
+            if beside[e].contains(&usize::MAX) {
+                return false;
+            }
+            next.extend(beside[e].iter().filter(|o| !seen[**o]));
+        }
+    }
+    n == of.faces.len()
+}
+
 impl KernelSession for OgeomSession {
     fn name(&self) -> &'static str {
         "ogeom 0.24.3"
@@ -2186,7 +2218,8 @@ impl KernelSession for OgeomSession {
 
     fn check(&self, body: BodyH) -> KResult<Vec<String>> {
         let s = self.shape(body)?;
-        let d = ogeom::algo::check(&self.model, s, T).map_err(err)?;
+        // of what closes and looks outwards by the way it was made, only this is left to ask
+        let d = if self.joined.contains(&body) { ogeom_algo::check_crossings(&self.model, s, T) } else { ogeom::algo::check(&self.model, s, T) }.map_err(err)?;
         let sheet = self.is_sheet(body);
         Ok(d
             .problems
@@ -3621,7 +3654,13 @@ impl KernelSession for OgeomSession {
         let shape = if used.iter().all(|n| *n == 2) { ogeom::algo::make_solid(&mut self.model, &[shell]).map_err(err)?.shape } else { shell };
         let body = self.intern_body(&shape)?;
         if !self.is_sheet(body) && let Some(m) = weigh::weigh(of) {
-            self.known.insert(body, m);
+            // (inside out, the kernel turns it round, and is asked for all of it)
+            if m.volume > 0.0 {
+                if in_one_way(of) {
+                    self.joined.insert(body);
+                }
+                self.known.insert(body, m);
+            }
         }
         // a shell used the other way round has its faces so too
         let faces = self.faces(body)?;

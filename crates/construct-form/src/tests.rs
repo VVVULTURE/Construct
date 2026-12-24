@@ -17,7 +17,7 @@ fn euler(c: &Cage) -> i64 {
 /// away from sharp edges.
 fn kink(p: &Patches) -> f64 {
     let mut worst = 0.0f64;
-    let mut seen: HashMap<usize, Vec<Vec<DVec3>>> = HashMap::new();
+    let mut seen: HashMap<usize, Vec<Vec<DVec3>>> = HashMap::default();
     for f in &p.faces {
         let m = f.spans as f64;
         for (s, (k, along)) in f.sides.iter().enumerate() {

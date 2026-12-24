@@ -28,7 +28,7 @@ fn what_a_large_form_costs() {
         let mapped = lap();
         let infos: usize = map.iter().map(|(e, _)| k.edge_info(*e).unwrap()).count();
         let looked = lap();
-        let m = k.tessellate(out.body, &Quality { chord: 0.05, angle: 0.3 }).unwrap();
+        let m = k.tessellate(out.body, Quality::default()).unwrap();
         let meshed = lap();
         k.mass(out.body).unwrap();
         let weighed = lap();
@@ -42,6 +42,10 @@ fn what_a_large_form_costs() {
         let mut e = Engine::new(Box::new(|| Box::new(OgeomSession::new())));
         lap();
         assert_eq!(e.recompute(&doc).errors(), 0);
-        println!("  all of it by the engine {:.0}", lap());
+        let all = lap();
+        h.apply(&mut doc, &Command::SetMeta { name: "e".into(), description: String::new() }).unwrap();
+        lap();
+        e.recompute(&doc);
+        println!("  all of it by the engine {all:.0}, once more with nothing new {:.0}", lap());
     }
 }

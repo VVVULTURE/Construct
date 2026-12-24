@@ -5,12 +5,15 @@
 
 use glam::DVec3;
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
 
+mod edges;
 mod change;
 mod make;
 mod patch;
 pub use make::Line;
+use edges::HashMap;
+pub use edges::Edges;
 pub use patch::{Patch, Patches, patches};
 
 /// An edge by its two points, the lower first.
@@ -36,7 +39,7 @@ pub struct Cage {
 /// How a cage hangs together.
 pub struct Links {
     /// Each edge with the faces beside it.
-    pub edges: BTreeMap<Edge, Vec<u32>>,
+    pub edges: Edges,
     /// The faces round each point, in order where they go round.
     pub round: Vec<Vec<u32>>,
 }
@@ -52,7 +55,7 @@ impl Cage {
         if let Some(p) = self.points.iter().position(|p| !p.is_finite() || p.abs().max_element() > 1e7) {
             return Err(format!("point {} lies nowhere", p + 1));
         }
-        let mut ways: HashMap<(u32, u32), u32> = HashMap::new();
+        let mut ways: HashMap<(u32, u32), u32> = HashMap::default();
         for (k, f) in self.faces.iter().enumerate() {
             if f.len() < 3 || f.iter().any(|p| *p >= n) {
                 return Err(format!("face {} does not go round three points or more", k + 1));
@@ -86,14 +89,15 @@ impl Cage {
     }
 
     pub fn links(&self) -> Links {
-        let mut edges: BTreeMap<Edge, Vec<u32>> = BTreeMap::new();
+        let sides: usize = self.faces.iter().map(Vec::len).sum();
+        let mut edges: Vec<(Edge, u32)> = Vec::with_capacity(sides);
         // from a point, the face that leaves it towards another
-        let mut out: HashMap<(u32, u32), u32> = HashMap::new();
+        let mut out: HashMap<(u32, u32), u32> = HashMap::with_capacity_and_hasher(sides, Default::default());
         let mut any: Vec<Vec<u32>> = vec![vec![]; self.points.len()];
         for (k, f) in self.faces.iter().enumerate() {
             for i in 0..f.len() {
                 let (a, b) = (f[i], f[(i + 1) % f.len()]);
-                edges.entry(edge(a, b)).or_default().push(k as u32);
+                edges.push((edge(a, b), k as u32));
                 out.insert((a, b), k as u32);
                 any[a as usize].push(k as u32);
             }
@@ -124,7 +128,7 @@ impl Cage {
                 all
             })
             .collect();
-        Links { edges, round }
+        Links { edges: Edges::new(self.points.len(), edges), round }
     }
 
     /// The parts that hang together, each a cage of its own with the numbers its faces have here.
@@ -181,8 +185,8 @@ impl Cage {
         let at = |p: u32| self.points[p as usize];
         let n = self.points.len();
         let middles: Vec<DVec3> = self.faces.iter().map(|f| f.iter().map(|p| at(*p)).sum::<DVec3>() / f.len() as f64).collect();
-        let index: HashMap<Edge, u32> = l.edges.keys().enumerate().map(|(i, e)| (*e, (n + self.faces.len() + i) as u32)).collect();
-        let mut points = Vec::with_capacity(n + self.faces.len() + index.len());
+        let index = |e: &Edge| (n + self.faces.len() + l.edges.place(e).expect("an edge of a face")) as u32;
+        let mut points = Vec::with_capacity(n + self.faces.len() + l.edges.len());
         for (p, faces) in l.round.iter().enumerate() {
             let here = self.points[p];
             let beside = neighbours(self, p as u32, faces);
@@ -210,7 +214,7 @@ impl Cage {
             });
         }
         points.extend(&middles);
-        for (e, faces) in &l.edges {
+        for (e, faces) in l.edges.iter() {
             let mid = (at(e[0]) + at(e[1])) / 2.0;
             let t = hard(e).min(1.0);
             points.push(if t >= 1.0 { mid } else { mid * t + (mid * 2.0 + faces.iter().map(|f| middles[*f as usize]).sum::<DVec3>()) / 4.0 * (1.0 - t) });
@@ -219,7 +223,7 @@ impl Cage {
         for (k, f) in self.faces.iter().enumerate() {
             for i in 0..f.len() {
                 let (before, here, after) = (f[(i + f.len() - 1) % f.len()], f[i], f[(i + 1) % f.len()]);
-                faces.push(vec![here, index[&edge(here, after)], (n + k) as u32, index[&edge(before, here)]]);
+                faces.push(vec![here, index(&edge(here, after)), (n + k) as u32, index(&edge(before, here))]);
             }
         }
         let creases = self
@@ -228,7 +232,7 @@ impl Cage {
             .filter(|c| c.1 > 1.0)
             .flat_map(|(e, s)| {
                 let left = if *s >= SHARP { *s } else { s - 1.0 };
-                e.map(|p| (edge(p, index[e]), left))
+                e.map(|p| (edge(p, index(e)), left))
             })
             .collect();
         Cage { points, faces, creases }

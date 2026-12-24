@@ -223,6 +223,21 @@ fn each(
     Ok(())
 }
 
+/// Whether the boundary of each solid in `shape` passes through itself, and
+/// nothing else: for one that is known to close and to face outwards.
+///
+/// # Errors
+///
+/// As [`check`].
+pub fn check_crossings(model: &Model, shape: &Shape, tol: Tolerances) -> OgeomResult<Diagnosis> {
+    let mut found = Diagnosis::default();
+    let kept = crate::ProbeCache::new();
+    for solid in explore_unique(model, shape, ShapeType::Solid)? {
+        note_crossings(crate::self_cross::crossings(model, &solid, kept.meshes(), tol)?, &mut found);
+    }
+    Ok(found)
+}
+
 /// Report every face of a solid that faces into its material, and every
 /// face that reads facing out of it at one place and into it at another.
 ///

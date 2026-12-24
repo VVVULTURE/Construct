@@ -57,7 +57,7 @@ impl Cage {
     pub fn block(size: DVec3, cuts: [u32; 3]) -> Cage {
         let n = cuts.map(|c| c.max(1));
         let mut c = Cage::default();
-        let mut index: HashMap<[u32; 3], u32> = HashMap::new();
+        let mut index: HashMap<[u32; 3], u32> = HashMap::default();
         for axis in 0..3 {
             let (u, v) = ((axis + 1) % 3, (axis + 2) % 3);
             for end in [0, n[axis]] {
@@ -133,7 +133,7 @@ impl Cage {
         }
         // places that are one, as on the axis of a turn, are one point
         let mut into = BTreeMap::new();
-        let mut seen: HashMap<[i64; 3], u32> = HashMap::new();
+        let mut seen: HashMap<[i64; 3], u32> = HashMap::default();
         for (p, k) in c.points.iter().zip(0..) {
             let first = *seen.entry(p.to_array().map(|v| (v * 1e6).round() as i64)).or_insert(k);
             if first != k {

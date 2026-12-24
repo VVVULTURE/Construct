@@ -825,6 +825,7 @@ dependencies = [
  "construct-geom",
  "glam 0.34.3",
  "ogeom",
+ "ogeom-algo",
  "ogeom-offset",
 ]
 

@@ -177,8 +177,8 @@ pub fn patches(cage: &Cage) -> Result<Patches, String> {
     // corners where it does not go on evenly: the place is known, the slopes are taken from the
     // next places along the edges, the same for both patches at an edge
     let idx = |k: usize| [(0, 0), (m, 0), (m, m), (0, m)][k];
-    let mut lines: HashMap<(u32, u32), DVec3> = HashMap::new();
-    let mut limits: HashMap<u32, (DVec3, DVec3)> = HashMap::new();
+    let mut lines: HashMap<(u32, u32), DVec3> = HashMap::default();
+    let mut limits: HashMap<u32, (DVec3, DVec3)> = HashMap::default();
     for ((g, n), o) in grids.iter().zip(&mut nodes).zip(&odd) {
         for k in (0..4).filter(|k| o[*k]) {
             let (i, j) = idx(k);
@@ -227,7 +227,7 @@ pub fn patches(cage: &Cage) -> Result<Patches, String> {
     }
 
     let mut out = Patches { points: vec![DVec3::ZERO; base.points.len()], ..Default::default() };
-    let mut found: HashMap<Edge, usize> = HashMap::new();
+    let mut found: HashMap<Edge, usize> = HashMap::default();
     for (k, (f, n)) in base.faces.iter().zip(&nodes).enumerate() {
         let net = through(n, m);
         let get = |i: usize, j: usize| net[i * w + j];

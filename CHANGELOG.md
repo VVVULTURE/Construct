@@ -115,6 +115,7 @@ Every push to `main` publishes a GitHub Release, versioned `<crate version>.<bui
 * Animation workspace: storyboards with parts that move, turn, hide and take on colours, exploded views, and a view that is led from place to place. Drag actions along the timeline; publish as MP4, WebM, GIF or pictures. `construct animate` does it from the command line.
 * Simulation has a tab Join: the lightest part between chosen places, from nothing, for several materials, ways of making and thicknesses side by side. The wishes of Lightest are saved.
 * Fixed: copies of bodies with a ring joined to them were damaged (edges off by up to 10 mm), could not be cut, and took a minute to check. Mirrored, scaled and stretched ones too.
+* Create Form: forms of many faces are made in a third of the time, and one that passes through itself says so.
 * Create Form: Enter in a number ends the typing, not the form.
 * Stop: when something takes more than a second to work out, a button in the bar at the bottom ends it and takes the design back to what it was.
 * `construct join`: a study saved in the design joins chosen places (bodies, faces, points) by the lightest part that carries the loads, clear of what is in the way. A panel for it follows.
