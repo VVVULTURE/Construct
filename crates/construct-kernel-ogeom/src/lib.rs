@@ -5,6 +5,7 @@
 //! adapter interns ogeom shapes behind integer handles and turns that history into the
 //! backend-neutral [`Lineage`] Construct's naming layer consumes.
 
+mod pool;
 mod blend;
 mod facets;
 mod rounds;
@@ -244,6 +245,7 @@ fn frame(f: &Frame3) -> KResult<Frame> {
 
 impl OgeomSession {
     pub fn new() -> Self {
+        pool::lend();
         OgeomSession {
             model: Model::new(),
             shapes: Vec::new(),

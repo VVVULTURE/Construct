@@ -833,6 +833,7 @@ dependencies = [
  "ogeom",
  "ogeom-algo",
  "ogeom-offset",
+ "rayon",
 ]
 
 [[package]]

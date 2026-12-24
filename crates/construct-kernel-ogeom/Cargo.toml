@@ -11,6 +11,7 @@ ogeom.workspace = true
 ogeom-offset.workspace = true
 ogeom-algo.workspace = true
 glam.workspace = true
+rayon = "1.12"
 
 [dev-dependencies]
 construct-form.workspace = true
