@@ -234,7 +234,7 @@ The result is the stress and the movement, painted on the part, with the safety 
 still move is refused, with the ways it can move. Run it again with a finer detail before you trust the
 numbers; FEATURE_STATUS.md says how they were checked. *Check buckling* is for long, thin parts.
 
-**Join** makes a new part between places you choose, from nothing. Click the places (bodies, faces, or a
+The **Generative** workspace makes a new part between places you choose, from nothing. Held places are green, pushed ones red; drag the knobs at a force's arrow to change it. Click the places (bodies, faces, or a
 typed point), say which are held and what pushes on the others, which bodies to stay clear of, how strong
 and how thick it must be and how it will be made. A run takes minutes. Under *Compare several* it does the
 same for other materials and thicknesses, and shows the outcomes side by side. The new part is a mesh with
