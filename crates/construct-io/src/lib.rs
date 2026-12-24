@@ -96,7 +96,7 @@ fn archive(doc: &Document, versions: &[versions::Version]) -> Result<Vec<u8>, Io
             .compression_method(zip::CompressionMethod::Deflated);
         let manifest = Manifest {
             format: FORMAT_NAME.into(),
-            format_version: construct_model::FORMAT_VERSION,
+            format_version: doc.format_needed(),
             writer: format!("Construct {}", env!("CARGO_PKG_VERSION")),
             attachments: doc.attachments.keys().cloned().collect(),
         };

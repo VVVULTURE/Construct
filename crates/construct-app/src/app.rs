@@ -512,7 +512,9 @@ impl App {
         if let Some(p) = open {
             app.open_path(p);
             if !app.left.is_empty() {
-                app.info("There is unsaved work from last time: see the Home page.");
+                // only the last thing said is on show
+                let note = app.doc.unknown_note().map_or(String::new(), |n| n + " ");
+                app.info(format!("{note}There is unsaved work from last time: see the Home page."));
             }
         } else if !app.left.is_empty() || !app.home_ui.recent.items.is_empty() {
             app.home = true;
@@ -986,7 +988,11 @@ impl App {
             Ok(d) => {
                 self.info(format!("Opened {}", p.display()));
                 self.home_ui.used(&p, &d.meta.name);
+                let note = d.unknown_note();
                 self.reset_doc(d, Some(p));
+                if let Some(n) = note {
+                    self.info(n);
+                }
                 self.home = false;
             }
             Err(e) => self.error(format!("Could not open {}: {e}", p.display())),
@@ -1103,6 +1109,7 @@ impl App {
         let l = self.left.remove(i);
         match construct_io::load(&l.at) {
             Ok(d) => {
+                let note = d.unknown_note();
                 self.reset_doc(d, None);
                 self.saved_revision = u64::MAX;
                 self.came_from = l.of.clone();
@@ -1110,6 +1117,9 @@ impl App {
                     Some(p) => format!("This is what was not saved of {}. That file is as it was: save to keep this.", p.display()),
                     None => "This is what was not saved. Save to keep it.".into(),
                 });
+                if let Some(n) = note {
+                    self.info(n);
+                }
                 self.left.extend(self.recovery.take_over(l));
                 self.home = false;
             }

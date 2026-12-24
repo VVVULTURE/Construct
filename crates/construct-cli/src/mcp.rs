@@ -128,7 +128,8 @@ impl Server {
                 self.history = History::new();
                 self.engine.reset();
                 self.changed();
-                Ok(self.summary_text())
+                let note = self.doc.unknown_note().map_or(String::new(), |n| format!("\n{n}"));
+                Ok(format!("{}{note}", self.summary_text()))
             }
             "save_document" => {
                 let p = s("path").map(PathBuf::from).or_else(|| self.path.clone()).ok_or("no path: give one")?;

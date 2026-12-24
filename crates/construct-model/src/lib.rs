@@ -45,8 +45,9 @@ pub use construct_geom as geom;
 pub use construct_params as params;
 pub use construct_sketch as sketch;
 
-/// The document format version this build writes. Readers accept this and older.
-pub const FORMAT_VERSION: u32 = 1;
+/// The newest document format this build knows. Readers accept this and older; what is written is
+/// what the design needs, see [`Document::format_needed`].
+pub const FORMAT_VERSION: u32 = 2;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub struct FeatureId(pub u32);
@@ -3077,6 +3078,9 @@ pub struct Document {
     /// Embedded files (imports). Stored beside `document.json` in the archive, not inside it.
     #[serde(skip)]
     pub attachments: BTreeMap<String, Vec<u8>>,
+    /// Fields of the file this version does not know. They are written back as they are.
+    #[serde(flatten)]
+    pub unknown: serde_json::Map<String, serde_json::Value>,
 }
 
 impl Default for Document {
@@ -3113,6 +3117,7 @@ impl Default for Document {
             thermal_studies: Vec::new(),
             lightest: None,
             joins: Vec::new(),
+            unknown: Default::default(),
             drawings: Vec::new(),
             sheet_rule: None,
             components: Vec::new(),
@@ -3195,7 +3200,10 @@ impl Document {
     }
     /// The serialisable state of the document, without attachments.
     pub fn to_json(&self) -> String {
-        serde_json::to_string_pretty(self).expect("documents always serialise")
+        let text = serde_json::to_string_pretty(self).expect("documents always serialise");
+        // the version is the first field; to change it there spares a copy of the whole design
+        let field = |v: u32| format!("\"format_version\": {v}");
+        text.replacen(&field(self.format_version), &field(self.format_needed()), 1)
     }
     pub fn from_json(text: &str) -> Result<Document, String> {
         let probe: serde_json::Value = serde_json::from_str(text)
@@ -3210,7 +3218,25 @@ impl Document {
             ));
         }
         serde_json::from_value(probe)
+            .map(|d: Document| Document { format_version: FORMAT_VERSION, ..d })
             .map_err(|e| format!("document.json does not match the format: {e}"))
+    }
+
+    /// The format the design has to be written in. Versions that only know an older one refuse to
+    /// open a newer one, so it is the newer one just where they would drop something without a word.
+    pub fn format_needed(&self) -> u32 {
+        // format 1 ends where studies that make shapes begin
+        let since_2 = !self.joins.is_empty() || self.lightest.is_some() || !self.unknown.is_empty();
+        if since_2 { 2 } else { 1 }
+    }
+
+    /// What to say about fields this version does not know, when it opens a design with some.
+    pub fn unknown_note(&self) -> Option<String> {
+        if self.unknown.is_empty() {
+            return None;
+        }
+        let names = self.unknown.keys().map(String::as_str).collect::<Vec<_>>().join(", ");
+        Some(format!("This design has something this version of Construct does not know ({names}), from a newer one perhaps. It is not shown, but it is kept and saved with the design."))
     }
 }
 

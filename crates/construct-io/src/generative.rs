@@ -135,12 +135,13 @@ pub fn join_study(scene: &Scene, doc: &Document, s: &JoinStudy) -> Result<(Join,
         let b = body(scene, c.body, "a body to stay clear of")?;
         clear.push(Clear { name: b.name.clone(), body: mesh(b), distance: n.maybe("the distance to stay clear", &c.distance, Dim::LENGTH)?.unwrap_or(0.0) });
     }
-    for f in s.places.iter().filter_map(|p| if let JoinSpot::Faces(f) = &p.spot { f.first() } else { None }) {
-        if !s.clear.iter().any(|c| c.body == f.body) {
+    // by their ids: two bodies can have one name
+    let mut known: Vec<BodyId> = s.clear.iter().map(|c| c.body).collect();
+    for f in s.places.iter().flat_map(|p| if let JoinSpot::Faces(f) = &p.spot { &f[..] } else { &[] }) {
+        if !known.contains(&f.body) {
+            known.push(f.body);
             let b = body(scene, f.body, "a place")?;
-            if !clear.iter().any(|c| c.name == b.name) {
-                clear.push(Clear { name: b.name.clone(), body: mesh(b), distance: 0.0 });
-            }
+            clear.push(Clear { name: b.name.clone(), body: mesh(b), distance: 0.0 });
         }
     }
     let member = wished.light.member;

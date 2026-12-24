@@ -226,7 +226,11 @@ fn report(doc: &Document, scene: &Scene) {
 }
 
 fn load(p: &str) -> Result<Document, String> {
-    construct_io::load(Path::new(p)).map_err(|e| format!("{p}: {e}"))
+    let doc = construct_io::load(Path::new(p)).map_err(|e| format!("{p}: {e}"))?;
+    if let Some(n) = doc.unknown_note() {
+        eprintln!("note: {n}");
+    }
+    Ok(doc)
 }
 
 fn save(doc: &Document, p: &str) -> Result<(), String> {

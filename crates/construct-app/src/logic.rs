@@ -489,6 +489,25 @@ fn work_goes_on_where_no_copy_can_be_written() {
     assert_eq!(construct_io::load(&at).unwrap().features.len(), 2);
 }
 
+/// What only a newer version knows is told of once the design is open, as the last thing said.
+#[test]
+fn opening_a_design_with_unknown_fields_says_so() {
+    let mut r = Run::new();
+    let at = std::env::temp_dir().join(format!("construct-unknown-{}.construct", std::process::id()));
+    for unknown in [true, false] {
+        let mut doc = Document::new("d");
+        if unknown {
+            doc.unknown.insert("holograms".into(), serde_json::json!([1, 2]));
+        }
+        construct_io::save_fresh(&doc, &at).unwrap();
+        r.a.open_path(at.clone());
+        let said = r.a.log.last().unwrap().0.clone();
+        assert_eq!(said.contains("holograms") && said.contains("is kept"), unknown, "{said}");
+        assert_eq!(r.a.doc.unknown.len(), unknown as usize);
+    }
+    std::fs::remove_file(&at).unwrap();
+}
+
 #[test]
 fn a_refused_finish_leaves_the_sketch_open() {
     let mut r = Run::new();

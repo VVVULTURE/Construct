@@ -145,3 +145,26 @@ fn faces_and_points_are_places_too() {
     assert!(xs.iter().all(|x| (5.0..=7.5).contains(x)) && xs.len() == 2 * 16 * 16, "{}", xs.len());
     assert!(j.clear.iter().any(|c| c.distance == 0.0));
 }
+
+/// Two walls of one name, a place against each: both are in the way.
+#[test]
+fn bodies_of_one_name_are_all_kept_clear() {
+    let (mut doc, mut h, a, b) = tie();
+    for body in [a, b] {
+        h.apply(&mut doc, &Command::RenameBody { body, name: "Wall".into() }).unwrap();
+    }
+    let face = |b: BodyId, n: &str| FaceRef { body: b, name: format!("{}:{n}", b.0), hint: None };
+    let mut joins = doc.joins.clone();
+    joins[0].places[0].spot = JoinSpot::Faces(vec![face(a, "+x")]);
+    joins[0].places[1].spot = JoinSpot::Faces(vec![face(b, "-x")]);
+    h.apply(&mut doc, &Command::SetJoins { joins }).unwrap();
+    let sc = scene(&doc);
+    let (j, q, _) = construct_io::generative::join_study(&sc, &doc, &doc.joins[0]).unwrap();
+    assert_eq!(j.clear.iter().map(|c| c.name.as_str()).collect::<Vec<_>>(), ["Wall", "Wall"]);
+    // no cell of either plate may be filled
+    for x in [2.5, 47.5] {
+        let c = ((glam::DVec3::new(x, 10.0, 10.0) - q.origin) / j.cell).floor();
+        let inside = (0..3).all(|k| c[k] >= 0.0 && (c[k] as usize) < q.dims[k]);
+        assert!(!inside || q.clear[((c.z as usize) * q.dims[1] + c.y as usize) * q.dims[0] + c.x as usize], "{x}");
+    }
+}
