@@ -56,7 +56,7 @@ USAGE:
                   --pressure FACE[,FACE]=MPA --cell MM --material NAME [--elements auto|cubes|surface]
                   --slide FACE[,FACE]=xy (held along x and y, free along z) --gravity 0,0,-9.81 (m/s2)
                   --remote FACE[,FACE]=FX,FY,FZ@X,Y,Z (a force at a point off the part)] [--modes N] [--buckling N]   (no flags: runs the saved studies;
-                  --modes lists the N lowest natural frequencies with the study's supports instead;
+                  --modes lists the N lowest natural frequencies with the study's supports instead (none: the part hangs free);
                   --buckling lists the N lowest buckling load factors for the study's loads;
                   --large counts the part's change of shape while it moves; --yields [MPA] lets the material yield, its yield stress
                   rising by MPA for a plastic strain of 1; --let-go with either takes the load off again;
@@ -1286,6 +1286,13 @@ fn main() -> ExitCode {
             if let Some(n) = opt(&args, "--modes") {
                 let n: usize = n.parse().map_err(|_| "--modes needs a count")?;
                 for st in &studies {
+                    if st.elements != construct_model::StudyElements::Cubes {
+                        println!("{}: on elements that follow the surface", st.name);
+                        for (i, f) in construct_io::swings(&scene, &doc, st, n)?.0.iter().enumerate() {
+                            println!("  mode {}: {f:.2} Hz", i + 1);
+                        }
+                        continue;
+                    }
                     let m = construct_io::modes(&scene, &doc, st, n)?;
                     println!("{}: {} subspace iterations{}", st.name, m.iterations, if m.converged { "" } else { " (NOT converged)" });
                     for (i, f) in m.frequencies.iter().enumerate() {

@@ -227,7 +227,7 @@ pub(crate) fn assemble(m: &TetMesh, element: impl Fn(usize) -> SMatrix<f64, 30, 
 }
 
 /// What an element gives to the matrix: 10×10 blocks of 3×3.
-fn stiffness(p: &[DVec3; 10], d: &M6) -> SMatrix<f64, 30, 30> {
+pub(crate) fn stiffness(p: &[DVec3; 10], d: &M6) -> SMatrix<f64, 30, 30> {
     let mut k = SMatrix::<f64, 30, 30>::zeros();
     for (l, w) in sums(p) {
         let (g, det) = real_slopes(p, l);
@@ -413,57 +413,18 @@ pub(crate) fn solve_by(m: &TetMesh, material: &Material, given: &[(u32, usize, f
 /// how many steps that took, and whether it settled.
 pub(crate) fn balance(m: &TetMesh, given: &[(u32, usize, f64)], force: &[DVec3], element: impl Fn(usize) -> SMatrix<f64, 30, 30> + Sync, tolerance: f64, most: usize, plain: bool) -> Result<(Vec<DVec3>, usize, bool), String> {
     let n = m.nodes.len();
-    let mut k = Blocks::beside(m);
     let mut held = vec![[false; 3]; n];
     let mut u = vec![DVec3::ZERO; n];
     for (node, a, v) in given {
         held[*node as usize][*a] = true;
         u[*node as usize][*a] = *v;
     }
-    // the same with the corners alone, middles moving halfway between them: the first coarse level
-    let mut coarse = Corners::new(m);
-    // some at a time, for the memory, and added up in order, so that the threads do not matter
-    for (k0, some) in m.tets.chunks(4096).enumerate() {
-        go_on()?;
-        let done: Vec<_> = (0..some.len()).into_par_iter().map(|i| element(4096 * k0 + i)).collect();
-        coarse.add(some, &done, &held);
-        k.add(some, &done)?;
-    }
-    let free = |i: usize, v: DVec3| DVec3::from_array([0, 1, 2].map(|a| if held[i][a] { 0.0 } else { v[a] }));
-    let times = |x: &[DVec3]| k.times(x);
-    // each node's own block, with what is held taken out, turned round
-    let own: Vec<Matrix3<f64>> = (0..n)
-        .into_par_iter()
-        .map(|i| {
-            let q = k.from[i] + k.at[k.from[i]..k.from[i + 1]].binary_search(&(i as u32)).unwrap_or(0);
-            let b = Matrix3::from_fn(|x, y| if held[i][x] || held[i][y] { (x == y) as u8 as f64 } else { k.v[q][3 * x + y] });
-            b.try_inverse().unwrap_or_else(Matrix3::identity)
-        })
-        .collect();
-    let flat = |v: &[DVec3]| -> Vec<f64> { v.iter().flat_map(|v| v.to_array()).collect() };
-    let nodes = |v: &[f64]| -> Vec<DVec3> { v.chunks_exact(3).map(DVec3::from_slice).collect() };
-    let over = |r: &[f64]| -> Vec<f64> {
-        r.par_chunks(3).zip(&own).enumerate().flat_map_iter(|(i, (r, b))| { let v = b * nalgebra::Vector3::new(r[0], r[1], r[2]); free(i, DVec3::new(v.x, v.y, v.z)).to_array() }).collect()
-    };
-    let through = |x: &[f64]| -> Vec<f64> { flat(&times(&nodes(x)).into_iter().enumerate().map(|(i, v)| free(i, v)).collect::<Vec<_>>()) };
-    go_on()?;
-    let grid = coarse.done(&held);
-    go_on()?;
-    let most_of = multigrid::stretch(3 * n, |x| over(&through(x)));
-    let ease = |r: &[DVec3]| -> Vec<DVec3> {
-        let b = flat(r);
-        if plain {
-            return nodes(&over(&b));
-        }
-        let mut x = multigrid::smooth(3, most_of, &b, None, through, over);
-        let left: Vec<f64> = b.iter().zip(through(&x)).map(|(b, a)| b - a).collect();
-        let more = grid.down(&left, &held);
-        x.iter_mut().zip(grid.up(&grid.levels.solve(&more), &held)).for_each(|(x, m)| *x += m);
-        nodes(&multigrid::smooth(3, most_of, &b, Some(x), through, over))
-    };
+    let ground = Ground::new(m, held, element)?;
+    let free = |i: usize, v: DVec3| ground.free(i, v);
+    let ease = |r: &[DVec3]| if plain { ground.plainly(r) } else { ground.ease(r) };
     // in pieces of one size, whatever the threads
     let dot = |a: &[DVec3], b: &[DVec3]| a.par_chunks(4096).zip(b.par_chunks(4096)).map(|(a, b)| a.iter().zip(b).map(|(a, b)| a.dot(*b)).sum::<f64>()).collect::<Vec<_>>().iter().sum::<f64>();
-    let mut r: Vec<DVec3> = times(&u).into_iter().zip(force).enumerate().map(|(i, (k, f))| free(i, *f - k)).collect();
+    let mut r: Vec<DVec3> = ground.times(&u).into_iter().zip(force).enumerate().map(|(i, (k, f))| free(i, *f - k)).collect();
     let whole = dot(&r, &r).sqrt();
     let mut z = ease(&r);
     let mut p = z.clone();
@@ -474,7 +435,7 @@ pub(crate) fn balance(m: &TetMesh, given: &[(u32, usize, f64)], force: &[DVec3],
             return Err(STOPPED.into());
         }
         iterations += 1;
-        let kp: Vec<DVec3> = times(&p).into_iter().enumerate().map(|(i, v)| free(i, v)).collect();
+        let kp: Vec<DVec3> = ground.times(&p).into_iter().enumerate().map(|(i, v)| free(i, v)).collect();
         let a = rz / dot(&p, &kp);
         if !(a.is_finite() && a > 0.0) {
             break;
@@ -489,6 +450,86 @@ pub(crate) fn balance(m: &TetMesh, given: &[(u32, usize, f64)], force: &[DVec3],
         p.par_iter_mut().zip(&z).for_each(|(p, z)| *p = *z + *p * b);
     }
     Ok((u, iterations, converged))
+}
+
+/// All elements as one matrix with some directions held, and the quick way to about what balances forces on it.
+pub(crate) struct Ground {
+    k: Blocks,
+    held: Vec<[bool; 3]>,
+    /// Each node's own block, with what is held taken out, turned round.
+    own: Vec<Matrix3<f64>>,
+    grid: Coarse,
+    stretch: f64,
+}
+
+fn flat(v: &[DVec3]) -> Vec<f64> {
+    v.iter().flat_map(|v| v.to_array()).collect()
+}
+
+fn nodes(v: &[f64]) -> Vec<DVec3> {
+    v.chunks_exact(3).map(DVec3::from_slice).collect()
+}
+
+impl Ground {
+    pub fn new(m: &TetMesh, held: Vec<[bool; 3]>, element: impl Fn(usize) -> SMatrix<f64, 30, 30> + Sync) -> Result<Ground, String> {
+        let n = m.nodes.len();
+        let mut k = Blocks::beside(m);
+        // the same with the corners alone, middles moving halfway between them: the first coarse level
+        let mut coarse = Corners::new(m);
+        // some at a time, for the memory, and added up in order, so that the threads do not matter
+        for (k0, some) in m.tets.chunks(4096).enumerate() {
+            go_on()?;
+            let done: Vec<_> = (0..some.len()).into_par_iter().map(|i| element(4096 * k0 + i)).collect();
+            coarse.add(some, &done, &held);
+            k.add(some, &done)?;
+        }
+        let own: Vec<Matrix3<f64>> = (0..n)
+            .into_par_iter()
+            .map(|i| {
+                let q = k.from[i] + k.at[k.from[i]..k.from[i + 1]].binary_search(&(i as u32)).unwrap_or(0);
+                let b = Matrix3::from_fn(|x, y| if held[i][x] || held[i][y] { (x == y) as u8 as f64 } else { k.v[q][3 * x + y] });
+                b.try_inverse().unwrap_or_else(Matrix3::identity)
+            })
+            .collect();
+        go_on()?;
+        let grid = coarse.done(&held);
+        go_on()?;
+        let mut g = Ground { k, held, own, grid, stretch: 0.0 };
+        g.stretch = multigrid::stretch(3 * n, |x| g.over(&g.through(x)));
+        Ok(g)
+    }
+
+    fn free(&self, i: usize, v: DVec3) -> DVec3 {
+        DVec3::from_array([0, 1, 2].map(|a| if self.held[i][a] { 0.0 } else { v[a] }))
+    }
+
+    pub fn times(&self, x: &[DVec3]) -> Vec<DVec3> {
+        self.k.times(x)
+    }
+
+    fn over(&self, r: &[f64]) -> Vec<f64> {
+        r.par_chunks(3).zip(&self.own).enumerate().flat_map_iter(|(i, (r, b))| { let v = b * nalgebra::Vector3::new(r[0], r[1], r[2]); self.free(i, DVec3::new(v.x, v.y, v.z)).to_array() }).collect()
+    }
+
+    fn through(&self, x: &[f64]) -> Vec<f64> {
+        flat(&self.times(&nodes(x)).into_iter().enumerate().map(|(i, v)| self.free(i, v)).collect::<Vec<_>>())
+    }
+
+    /// By each node's own block alone.
+    fn plainly(&self, r: &[DVec3]) -> Vec<DVec3> {
+        nodes(&self.over(&flat(r)))
+    }
+
+    /// About the movements that balance these forces.
+    pub fn ease(&self, r: &[DVec3]) -> Vec<DVec3> {
+        let b = flat(r);
+        let (through, over) = (|x: &[f64]| self.through(x), |r: &[f64]| self.over(r));
+        let mut x = multigrid::smooth(3, self.stretch, &b, None, through, over);
+        let left: Vec<f64> = b.iter().zip(through(&x)).map(|(b, a)| b - a).collect();
+        let more = self.grid.down(&left, &self.held);
+        x.iter_mut().zip(self.grid.up(&self.grid.levels.solve(&more), &self.held)).for_each(|(x, m)| *x += m);
+        nodes(&multigrid::smooth(3, self.stretch, &b, Some(x), through, over))
+    }
 }
 
 /// Stress at the nodes from what it is at the best places of the elements, as Zienkiewicz and Zhu have it (The

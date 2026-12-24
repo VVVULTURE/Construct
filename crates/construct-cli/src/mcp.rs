@@ -379,6 +379,9 @@ impl Server {
                 let scene = self.scene.take().unwrap();
                 let r: Result<String, String> = (|| {
                     let st = self.doc.studies.first().ok_or("no studies: the first study's body, material, cell and fixed faces are used")?;
+                    if st.elements != construct_model::StudyElements::Cubes {
+                        return Ok(construct_io::swings(&scene, &self.doc, st, count)?.0.iter().enumerate().map(|(i, f)| format!("mode {}: {f:.3} Hz\n", i + 1)).collect());
+                    }
                     let m = construct_io::modes(&scene, &self.doc, st, count)?;
                     Ok(m.frequencies.iter().enumerate().map(|(i, f)| format!("mode {}: {:.3} Hz\n", i + 1, f)).collect::<String>()
                         + if m.converged { "" } else { "(not converged)\n" })

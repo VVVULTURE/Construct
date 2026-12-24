@@ -338,6 +338,15 @@ pub struct Elsewhere {
     pub away: Vec<bool>,
 }
 
+/// The slowest shapes a part swings in by itself, from its surface, held as a study has it or free: with its elements.
+pub fn solve_swings(part: &TriMesh, study: &Study, count: usize) -> Result<(Swings, TetMesh, f64), String> {
+    let bare = Study { loads: vec![], temperature: None, ..study.clone() };
+    let (study, r) = sized(&bare, |s| ready_for(part, s, None, false))?;
+    let hold: Vec<(u32, usize)> = r.given.iter().map(|g| (g.0, g.1)).collect();
+    let s = super::vibration::swings(&r.fill.mesh, &study.material, &hold, count)?;
+    Ok((s, r.fill.mesh, study.cell))
+}
+
 /// What a study in time found.
 #[derive(Debug, Clone)]
 pub struct CourseResults {

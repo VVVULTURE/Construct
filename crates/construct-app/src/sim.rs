@@ -68,7 +68,7 @@ pub(super) struct SimUi {
     pub join: super::joinui::JoinUi,
     pub tries: super::tries::TriesUi,
     /// Why the last run failed.
-    error: Option<String>,
+    pub error: Option<String>,
     /// What the shown results were solved for.
     stress_of: Option<(StressStudy, u64)>,
     thermal_of: Option<(ThermalStudyDef, u64)>,
@@ -910,17 +910,21 @@ impl App {
         mark(ui, "stress-more", &more.header_response);
 
         let missing = stress_missing(&st, self.part_size(st.body).is_some(), &num);
-        let (mut run, mut buckle, mut over) = (false, false, false);
-        let running = self.stress_rx.is_some() || self.buckle_rx.is_some();
+        let (mut run, mut buckle, mut swings, mut over) = (false, false, false, false);
+        let running = self.stress_rx.is_some() || self.buckle_rx.is_some() || self.swing_rx.is_some();
         run |= run_button(ui, &missing, running, "Run stress study", self.sim.stop.as_ref(), self.sim.doing.as_ref());
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             let loads = !st.loads.is_empty() && missing.is_empty() && !running;
             let r = ui.add_enabled(loads, egui::Button::new("Check buckling")).on_hover_text("for long, thin parts: how many times these loads it takes before it folds sideways. Can take minutes; a coarser detail is quicker");
             mark(ui, "sim-buckle", &r);
             buckle = r.clicked();
+            let ready = !running && !missing.iter().any(|m| matches!(m.0, 1 | 2)) && num(&st.cell, Dim::LENGTH).is_some_and(|c| c > 0.0);
+            let r = ui.add_enabled(ready, egui::Button::new("How it swings")).on_hover_text("how often a second the part swings by itself, and in which shapes: near a motor's turns that is trouble. What pushes on it does not count, and it may hang free");
+            mark(ui, "sim-swings", &r);
+            swings = r.clicked();
             over = ui.button("Start over").on_hover_text("clears this study").clicked();
         });
-        if run || buckle {
+        if run || buckle || swings {
             pick = None;
             self.sim.error = None;
             // the first saved study is the one edited here; the others stay
@@ -943,12 +947,24 @@ impl App {
                     let _ = tx.send(construct_fea::with_progress(doing, || construct_fea::with_stop(stop, || construct_io::stress_answer(&sc, &doc, &study))));
                 });
                 self.stress_rx = Some(rx);
+            } else if swings {
+                self.moved.shape_of = Some((st.clone(), self.design_hash()));
+                self.moved.swings.clear();
+                (self.moved.buckled, self.moved.picked, self.moved.show_buckled) = (None, None, false);
+                self.buckle_factors.clear();
+                let (tx, rx) = std::sync::mpsc::channel();
+                std::thread::spawn(move || {
+                    let sc = fresh_scene(&doc);
+                    let _ = tx.send(construct_fea::with_progress(doing, || construct_fea::with_stop(stop, || construct_io::swings(&sc, &doc, &study, 6))));
+                });
+                self.swing_rx = Some(rx);
             } else {
                 let h = self.design_hash();
                 self.sim.buckle_of = Some((st.clone(), h));
                 self.buckle_factors.clear();
-                self.moved.buckled = None;
-                self.moved.show_buckled = false;
+                self.moved.shape_of = Some((st.clone(), h));
+                self.moved.swings.clear();
+                (self.moved.buckled, self.moved.picked, self.moved.show_buckled) = (None, None, false);
                 let (tx, rx) = std::sync::mpsc::channel();
                 std::thread::spawn(move || {
                     let sc = fresh_scene(&doc);
@@ -971,6 +987,7 @@ impl App {
             self.stress_result = None;
             self.buckle_factors.clear();
             (self.moved.buckled, self.moved.show_buckled) = (None, false);
+            self.moved.swings.clear();
             self.sim.pick = None;
             self.sim.error = None;
             self.sel.clear();
@@ -998,6 +1015,16 @@ impl App {
                 Err(e) => self.sim_failed(e),
             }
         }
+        if let Some(Ok(r)) = self.swing_rx.as_ref().map(|rx| rx.try_recv()) {
+            self.swing_rx = None;
+            match r {
+                Ok((often, shapes)) => {
+                    self.moved.swings = often.into_iter().zip(shapes.into_iter().map(Arc::new)).collect();
+                    self.pick_swing(0);
+                }
+                Err(e) => self.sim_failed(e),
+            }
+        }
         if let Some(Ok(r)) = self.buckle_rx.as_ref().map(|rx| rx.try_recv()) {
             self.buckle_rx = None;
             match r {
@@ -1012,6 +1039,7 @@ impl App {
                 Err(e) => self.sim_failed(e),
             }
         }
+        self.swings_ui(ui);
         self.stress_answer(ui);
     }
 
@@ -1055,6 +1083,7 @@ impl App {
         self.light_report();
         self.join_report();
         self.tries_report();
+        println!("sim swings: {:?}", self.moved.swings.iter().map(|s| s.0).collect::<Vec<_>>());
         println!("sim buckling: {:?} collisions: {:?}", self.buckle_factors, self.interference);
     }
 
@@ -1611,7 +1640,7 @@ impl App {
 
     /// True while a study is being solved.
     pub(super) fn solving(&self) -> bool {
-        self.stress_rx.is_some() || self.thermal_rx.is_some() || self.buckle_rx.is_some() || self.interference_rx.is_some() || self.milling() || self.sim.light.running() || self.sim.join.running() || self.sim.tries.running()
+        self.stress_rx.is_some() || self.swing_rx.is_some() || self.thermal_rx.is_some() || self.buckle_rx.is_some() || self.interference_rx.is_some() || self.milling() || self.sim.light.running() || self.sim.join.running() || self.sim.tries.running()
     }
 
     /// A click on the model while a step is picking its faces. False when none is.
@@ -1746,7 +1775,7 @@ impl App {
             return None;
         }
         match self.sim.tab {
-            0 if self.stress_view && self.moved.show_buckled => Some(((1 << 40) + self.sim.number[2] * 2, self.sim.buckle_of.as_ref()?.0.body)),
+            0 if self.stress_view && self.moved.show_buckled => Some(((1 << 40) + self.sim.number[2] * 2, self.moved.shape_of.as_ref()?.0.body)),
             0 if self.stress_view => Some((self.sim.number[0] * 2 + if self.stress_result.as_ref().is_some_and(|r| r.times.is_some()) { (self.moved.moment as u64 + 1) << 24 } else { 0 }, self.sim.stress_of.as_ref()?.0.body)),
             1 if self.thermal_view => Some((self.sim.number[1] * 2 + 1, self.sim.thermal_of.as_ref()?.0.body)),
             _ => None,
@@ -1757,7 +1786,7 @@ impl App {
     fn sim_stale(&self) -> bool {
         let Some(now) = self.sim.hash.map(|h| h.1) else { return true };
         match self.sim.tab {
-            0 if self.moved.show_buckled => self.moved.buckled.is_none() || self.sim.buckle_of.as_ref().is_none_or(|(s, d)| self.study_draft.as_ref() != Some(s) || *d != now),
+            0 if self.moved.show_buckled => self.moved.buckled.is_none() || self.moved.shape_of.as_ref().is_none_or(|(s, d)| self.study_draft.as_ref() != Some(s) || *d != now),
             0 => self.stress_result.is_none() || self.sim.stress_of.as_ref().is_none_or(|(s, d)| self.study_draft.as_ref() != Some(s) || *d != now),
             1 => self.thermal_result.is_none() || self.sim.thermal_of.as_ref().is_none_or(|(s, d)| self.thermal_draft.as_ref() != Some(s) || *d != now),
             _ => true,

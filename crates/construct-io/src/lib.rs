@@ -1046,6 +1046,20 @@ pub fn stress_answer(scene: &Scene, doc: &Document, study: &construct_model::Str
     }
 }
 
+/// How often a second a study's part swings by itself, the slowest first, and the shapes; its loads do not count, and
+/// it may hang free.
+pub fn swings(scene: &Scene, doc: &Document, study: &construct_model::StressStudy, count: usize) -> Result<(Vec<f64>, Vec<construct_fea::Moves>), String> {
+    let mut study = study.clone();
+    (study.loads, study.thermal) = (vec![], None);
+    study.delta_t.clear();
+    let (s, tm) = fea_setup_for(scene, doc, &study, false)?;
+    let (s, mesh, size) = construct_fea::solve_swings(&tm, &s, count)?;
+    if !s.converged {
+        return Err("the shapes did not settle: take another element size".into());
+    }
+    Ok((s.often, construct_fea::Moves::of_tets(mesh, size, s.shapes)))
+}
+
 /// A study in time.
 fn happens(scene: &Scene, doc: &Document, study: &construct_model::StressStudy, e: &construct_model::StudyEvent) -> Result<construct_fea::Answer, String> {
     use construct_model::Happens;

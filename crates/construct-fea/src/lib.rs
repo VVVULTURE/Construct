@@ -27,12 +27,14 @@ mod answer;
 mod calculix;
 mod large;
 mod dynamic;
+mod vibration;
 pub use answer::{Answer, Kind, Moves, Path, Times};
 pub use calculix::calculix;
+pub use vibration::Swings;
 pub use dynamic::{Course, Event, Moment, solve_event};
 pub use large::{Further, Stage, Way, solve_steps};
 pub use fill::tetrahedra;
-pub use surface::{CourseResults, Elsewhere, solve_course, SurfaceResults, solve_beyond, solve_finer, solve_on_surface};
+pub use surface::{CourseResults, Elsewhere, solve_course, solve_swings, SurfaceResults, solve_beyond, solve_finer, solve_on_surface};
 pub use tet::{TetMesh, TetResults, push_on, solve_tets};
 pub use grid::{GridCase, cells_inside, free_motion, grid_case};
 

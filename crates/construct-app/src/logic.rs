@@ -1301,6 +1301,24 @@ fn a_strength_study_says_what_it_was_made_with() {
     assert!(words.contains("hits the floor at 4.4 m/s") && falls.times.as_ref().unwrap().floor.iter().any(|f| *f > 0.0), "{words}");
     r.click("stress-event-no");
     assert!(r.a.study_draft.as_ref().unwrap().event.is_none());
+    // how it swings, hanging free: a list, each shown swinging, and what a motor does to it
+    (0..3).for_each(|_| r.frame(vec![]));
+    r.click("sim-swings");
+    assert!(r.a.swing_rx.is_some());
+    let since = Instant::now();
+    while r.a.swing_rx.is_some() || r.a.moved.swings.is_empty() {
+        r.frame(vec![]);
+        assert!(r.a.sim.error.is_none() && since.elapsed().as_secs() < 300, "{:?}", r.a.sim.error);
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    (0..3).for_each(|_| r.frame(vec![]));
+    let often: Vec<f64> = r.a.moved.swings.iter().map(|s| s.0).collect();
+    assert!(often.len() == 6 && often.windows(2).all(|w| w[0] <= w[1]) && often[0] > 1000.0, "{often:?}");
+    assert!(r.a.moved.picked == Some(0) && r.a.moved.show_buckled);
+    let shape = r.a.sim_moves(body).unwrap().0;
+    r.click("swing-2");
+    assert!(r.a.moved.picked == Some(2) && !Arc::ptr_eq(&shape, &r.a.sim_moves(body).unwrap().0));
+    assert!((r.a.handle_rects["sim-run"].width() - wide).abs() < 0.5);
     // 1000 N on 400 mm² make 2.5 MPa, a little more at the held edge
     for a in [&first, &second] {
         assert!((2.0..6.0).contains(&a.max_von_mises), "{}", a.max_von_mises);

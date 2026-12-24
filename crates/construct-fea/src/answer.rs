@@ -138,6 +138,13 @@ impl Moves {
         Moves::new(By::Cells(nodes.iter().zip(moves).map(|(n, u)| (n.map(|v| v as i64), *u)).collect(), origin), moves, cell)
     }
 
+    /// From movements at the nodes of elements: shapes a part swings in.
+    pub fn of_tets(mesh: TetMesh, size: f64, shapes: Vec<Vec<DVec3>>) -> Vec<Moves> {
+        let (mesh, by) = places(mesh, size);
+        let on = Arc::new(OnTets { mesh, by, size, values: vec![] });
+        shapes.into_iter().map(|u| { let most = u.iter().map(|u| u.length()).fold(0.0, f64::max); Moves { by: By::Tets(on.clone(), u), most, cell: size } }).collect()
+    }
+
     /// Of a place in the part or on its surface, by the element there.
     pub fn at(&self, p: DVec3) -> DVec3 {
         match &self.by {
@@ -273,39 +280,42 @@ impl Answer {
         let high: Vec<f64> = c.moments.iter().map(|k| k.von_mises.iter().copied().fold(0.0, f64::max)).collect();
         let most = c.moments.iter().map(far).fold(0.0, f64::max);
         let floor: Vec<f64> = c.moments.iter().map(|k| k.floor).collect();
+        // what comes after a falling part has left the floor is waves that meet somewhere in it: the hit counts
+        let touches = floor.iter().rposition(|f| *f > 0.0).filter(|_| falls.is_some());
+        let first = |to: usize| (0..=to).max_by(|a, b| high[*a].total_cmp(&high[*b])).unwrap_or(0);
+        let (top, later) = match touches {
+            Some(t) if r.top > t => (first(t), Some(r.top)),
+            _ => (r.top, None),
+        };
         let (mesh, by) = places(r.mesh, size);
         let elements = mesh.tets.len();
         let on = Arc::new(OnTets { mesh, by, size, values: vec![] });
         let times = Times {
             seconds: c.moments.iter().map(|k| k.time).collect(),
             floor,
-            top: r.top,
+            top,
             on,
             stress: c.moments.iter().map(|k| k.von_mises.iter().map(|v| *v as f32).collect()).collect(),
             moves: c.moments.iter().map(|k| k.displacement.iter().map(|u| u.as_vec3().to_array()).collect()).collect(),
             most,
             high,
         };
-        let (stress, movement, moves) = times.at(r.top);
-        let peak = times.high[r.top];
-        let counts = r.elsewhere.as_ref().map_or(peak, |e| e.highest);
+        let (stress, movement, moves) = times.at(top);
+        let peak = times.high[top];
+        let counts = r.elsewhere.as_ref().filter(|_| later.is_none()).map_or(peak, |e| e.highest);
         let ms = |t: f64| format!("{:.4} ms", 1e3 * t);
-        let mut rows = vec![("Looked at", format!("{} in {} steps of {:.2e} s", ms(c.step * c.steps as f64), c.steps, c.step)), ("Highest stress at", ms(times.seconds[r.top]))];
-        let mut doubt = None;
+        let mut rows = vec![("Looked at", format!("{} in {} steps of {:.2e} s", ms(c.step * c.steps as f64), c.steps, c.step)), ("Highest stress at", ms(times.seconds[top]))];
         let words = if let Some(v) = falls {
             let f = times.floor.iter().copied().fold(0.0, f64::max);
             rows.push(("Hits the floor at", format!("{:.2} m/s", v / 1e3)));
             rows.push(("The floor pushes with", format!("up to {f:.0} N, by the moments kept")));
-            // what comes after it has left the floor is waves that meet somewhere in it
-            let touches = times.floor.iter().rposition(|f| *f > 0.0).unwrap_or(0);
-            let hit = times.high[..=touches].iter().copied().fold(0.0, f64::max);
-            rows.push(("Highest while it hits", format!("{hit:.3} MPa, in the first {}", ms(times.seconds[touches]))));
-            let mut words = format!("It hits the floor at {:.1} m/s. While it hits, the stress in it goes up to {hit:.0} MPa.", v / 1e3);
-            if r.top > touches {
-                words += &format!(" Afterwards waves running about in it come to {peak:.0} MPa where they meet.");
-                doubt = Some("can be far off: it is of waves that meet after the hit, and they fade in a real part".to_string());
+            if let Some(t) = touches {
+                rows.push(("On the floor for", ms(times.seconds[t])));
             }
-            words
+            if let Some(k) = later {
+                rows.push(("Afterwards", format!("waves running about in it come to {:.0} MPa where they meet, at {}. That changes with the elements and fades in a real part, so it does not count here", times.high[k], ms(times.seconds[k]))));
+            }
+            format!("It hits the floor at {:.1} m/s. While it hits, the stress in it goes up to {counts:.0} MPa.", v / 1e3)
         } else if let Some((rest, swing)) = r.rest {
             rows.push(("At rest it would move", format!("{rest:.6} mm")));
             rows.push(("Swings once in about", ms(swing)));
@@ -319,8 +329,8 @@ impl Answer {
             elements,
             cell: size,
             finer: false,
-            doubt,
-            elsewhere: r.elsewhere,
+            doubt: None,
+            elsewhere: r.elsewhere.filter(|_| later.is_none()),
             converged: true,
             max_displacement: most,
             max_von_mises: peak,

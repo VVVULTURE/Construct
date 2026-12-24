@@ -348,6 +348,8 @@ pub struct App {
     stress_rx: Option<std::sync::mpsc::Receiver<Result<construct_fea::Answer, String>>>,
     #[allow(clippy::type_complexity)]
     buckle_rx: Option<std::sync::mpsc::Receiver<Result<(Vec<f64>, Arc<construct_fea::Moves>), String>>>,
+    #[allow(clippy::type_complexity)]
+    swing_rx: Option<std::sync::mpsc::Receiver<Result<(Vec<f64>, Vec<construct_fea::Moves>), String>>>,
     /// How the part is drawn as it moves.
     moved: moved::MovedUi,
     buckle_factors: Vec<f64>,
@@ -690,6 +692,7 @@ impl App {
             study_draft: None,
             stress_rx: None,
             buckle_rx: None,
+            swing_rx: None,
             moved: Default::default(),
             buckle_factors: Vec::new(),
             stress_result: None,

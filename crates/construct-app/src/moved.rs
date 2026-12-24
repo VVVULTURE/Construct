@@ -23,6 +23,13 @@ pub(super) struct MovedUi {
     swing: Option<std::time::Instant>,
     /// The shape the part buckles in, its largest movement being 1.
     pub buckled: Option<Arc<Moves>>,
+    /// Shapes it swings in by itself and how often a second, and which is picked.
+    pub swings: Vec<(f64, Arc<Moves>)>,
+    pub picked: Option<usize>,
+    /// Turns a second of a motor or the like, as typed.
+    motor: String,
+    /// What the shapes were worked out for.
+    pub shape_of: Option<(StressStudy, u64)>,
     /// That shape is on show in the place of the stress study's result.
     pub show_buckled: bool,
     /// The moment on show of a study in time, and since when and where from it plays.
@@ -45,6 +52,25 @@ pub(super) fn fitting(most: f64, size: f64) -> f64 {
     let ten = 10f64.powf(f.log10().floor());
     // (a hair, as 2 / 1 can come out as 1.9999)
     [5.0, 2.0, 1.0].into_iter().find(|k| k * ten <= f * 1.000_001).unwrap_or(1.0) * ten
+}
+
+/// Times a second, with as many digits as tell something.
+fn times(f: f64) -> String {
+    if f >= 1000.0 { grouped(f.round() as usize) } else if f >= 100.0 { format!("{f:.0}") } else { format!("{f:.1}") }
+}
+
+/// What something that shakes `m` times a second does to a part that swings `all` times a second by itself, and whether
+/// that is bad. Of its own swing's rate a shake is taken up fully; a fifth away from it twice to three times
+/// as far as at rest: 1 / |1 - (m / f)²|.
+fn motor(m: f64, all: &[f64]) -> (bool, String) {
+    let Some(near) = all.iter().copied().min_by(|a, b| (a / m).ln().abs().total_cmp(&(b / m).ln().abs())) else { return (false, String::new()) };
+    if (m / near - 1.0).abs() < 0.2 {
+        return (true, format!("That makes it shake: it swings by itself {} times a second. Make it stiffer, or let the other thing run at least a fifth faster or slower.", times(near)));
+    }
+    if all.last().is_some_and(|last| m > 1.2 * last) {
+        return (false, format!("None of these is near it, but there are faster swings than these {}, which are not looked at.", all.len()));
+    }
+    (false, format!("None of these is near it. The nearest is {} times a second.", times(near)))
 }
 
 fn number(f: f64) -> String {
@@ -228,10 +254,65 @@ impl App {
         }
     }
 
+    /// The shapes it swings in by itself: which there are, and what a motor would do to it.
+    pub(super) fn swings_ui(&mut self, ui: &mut egui::Ui) {
+        if self.moved.swings.is_empty() {
+            return;
+        }
+        let h = self.design_hash();
+        // what pushes on it makes no difference here
+        let bare = |s: &StressStudy| StressStudy { loads: vec![], delta_t: String::new(), thermal: None, event: None, beyond: Default::default(), ..s.clone() };
+        let stale = self.moved.shape_of.as_ref().is_none_or(|(s, d)| self.study_draft.as_ref().map(&bare) != Some(bare(s)) || *d != h);
+        ui.separator();
+        ui.strong("It swings by itself");
+        if stale {
+            ui.colored_label(super::sim::NEED, "Out of date: the part or what holds it changed. Find it again.");
+            return;
+        }
+        let first = self.moved.swings[0].0;
+        ui.add(egui::Label::new(format!("Struck once, it swings {} times a second at the slowest. Whatever shakes it as often makes it swing further and further.", times(first))).wrap());
+        let mut pick = None;
+        for (i, (often, _)) in self.moved.swings.iter().enumerate() {
+            let r = ui.selectable_label(self.moved.show_buckled && self.moved.picked == Some(i), format!("{}.  {} a second  ({} a minute)", i + 1, times(*often), grouped((often * 60.0).round() as usize))).on_hover_text("shows how it swings then");
+            mark(ui, &format!("swing-{i}"), &r);
+            if r.clicked() {
+                pick = Some(i);
+            }
+        }
+        if let Some(i) = pick {
+            self.pick_swing(i);
+        }
+        ui.horizontal_wrapped(|ui| {
+            ui.label("Does something on it turn or shake?");
+            let r = super::sim::amount_field(ui, &mut self.moved.motor, 50.0);
+            mark(ui, "swing-motor", &r);
+            ui.label("times a second");
+        });
+        if let Some(m) = self.moved.motor.trim().parse::<f64>().ok().filter(|m| *m > 0.0) {
+            let all: Vec<f64> = self.moved.swings.iter().map(|s| s.0).collect();
+            let (bad, words) = motor(m, &all);
+            ui.add(egui::Label::new(RichText::new(words).strong().color(if bad { super::sim::BAD } else { super::sim::DONE })).wrap());
+        }
+        if self.moved.show_buckled && self.moved.picked.is_some() && self.stress_result.is_none() {
+            self.moved_ui(ui);
+        }
+    }
+
+    /// Shows a shape swinging.
+    pub(super) fn pick_swing(&mut self, i: usize) {
+        let Some((_, m)) = self.moved.swings.get(i) else { return };
+        self.moved.buckled = Some(m.clone());
+        (self.moved.picked, self.moved.show_buckled) = (Some(i), true);
+        self.moved.swing = Some(std::time::Instant::now());
+        self.sim.number[2] += 1;
+        self.stress_view = true;
+    }
+
     /// Stress, movement, or the shape it buckles in.
     pub(super) fn shown_ui(&mut self, ui: &mut egui::Ui, stress: bool, buckled: bool) {
         ui.horizontal_wrapped(|ui| {
-            for (kind, words) in [(0, "Stress"), (1, "Movement"), (2, "Buckled shape")] {
+            let shape = if self.moved.picked.is_some() { "Swinging" } else { "Buckled shape" };
+            for (kind, words) in [(0, "Stress"), (1, "Movement"), (2, shape)] {
                 if if kind == 2 { !buckled } else { !stress } {
                     continue;
                 }
@@ -356,6 +437,14 @@ fn in_time(ui: &mut egui::Ui, title: &str, seconds: &[f64], all: &[(String, Vec<
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_motor_near_a_swing_is_told() {
+        let all = [48.0, 120.0, 300.0];
+        assert!(motor(50.0, &all).0 && motor(50.0, &all).1.contains("48.0 times a second") && motor(130.0, &all).0);
+        assert!(!motor(80.0, &all).0 && motor(80.0, &all).1.contains("The nearest is 120"));
+        assert!(!motor(900.0, &all).0 && motor(900.0, &all).1.contains("faster swings than these 3"));
+    }
 
     #[test]
     fn the_enlargement_is_round_and_fits() {
