@@ -156,10 +156,10 @@ pub struct Template {
 
 /// Sheets set up as the two standards most drawings follow.
 pub fn standards() -> [Template; 2] {
-    let t = |name: &str, sheet, projection, unit: &str| Template { name: name.into(), spec: Spec { sheet, projection, unit: unit.into(), ..Default::default() }, parts_list: false };
+    let t = |name: &str, sheet, projection, standard, unit: &str| Template { name: name.into(), spec: Spec { sheet, projection, standard, unit: unit.into(), ..Default::default() }, parts_list: false };
     [
-        t("ISO: A3, first angle, mm", construct_drawing::SheetSize::A3, construct_drawing::Projection::FirstAngle, "mm"),
-        t("ASME: Tabloid, third angle, inch", construct_drawing::SheetSize::Tabloid, construct_drawing::Projection::ThirdAngle, "in"),
+        t("ISO: A3, first angle, mm", construct_drawing::SheetSize::A3, construct_drawing::Projection::FirstAngle, construct_drawing::Standard::Iso, "mm"),
+        t("ASME: Tabloid, third angle, inch", construct_drawing::SheetSize::Tabloid, construct_drawing::Projection::ThirdAngle, construct_drawing::Standard::Asme, "in"),
     ]
 }
 
@@ -182,6 +182,7 @@ fn settings(to: &mut Spec, from: &Spec) {
     to.sheet = from.sheet;
     to.portrait = from.portrait;
     to.projection = from.projection;
+    to.standard = from.standard;
     to.scale = from.scale;
     to.show_hidden = from.show_hidden;
     to.centres = from.centres;

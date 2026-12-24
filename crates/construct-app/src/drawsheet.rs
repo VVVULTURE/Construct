@@ -725,7 +725,7 @@ impl App {
         let blue = Color32::from_rgb(0, 102, 204);
         let orange = Color32::from_rgb(222, 120, 10);
         if let Some(p) = &page {
-            self.sheet_items(&painter, &p.items, black);
+            self.sheet_items(&painter, p.standard, &p.items, black);
         }
 
         let mut status = None;
@@ -764,7 +764,7 @@ impl App {
                     let ready = v.filter(|_| found.is_none()).and_then(|v| Some((v, measure(drawn, &d, &v, tool, &self.sheet.picks, c)?)));
                     let shown = ready.map(|(v, x)| placed_at(drawn, &d, &v, x, c));
                     match &shown {
-                        Some(Ok((_, items))) => self.sheet_items(&painter, items, blue),
+                        Some(Ok((_, items))) => self.sheet_items(&painter, d.spec.standard, items, blue),
                         Some(Err(e)) => status = Some(e.clone()),
                         None if v.is_some_and(|v| iso(v.kind)) => status = Some("Lengths are not true in an isometric view: use another view".into()),
                         None => {}
@@ -824,7 +824,7 @@ impl App {
                         if let (Some(Pick::Point(to, at)), Some(v)) = (&found, v) {
                             match run_next(drawn, &d, &v, page, &self.sheet.run, tool, to, *at) {
                                 Ok((x, items)) => {
-                                    self.sheet_items(&painter, &items, blue);
+                                    self.sheet_items(&painter, d.spec.standard, &items, blue);
                                     if click {
                                         d.dims.push(x);
                                         self.sheet.run.push(d.dims.len() - 1);
@@ -849,7 +849,7 @@ impl App {
                         match placed {
                             Ok(xs) => {
                                 for (items, _) in &xs {
-                                    self.sheet_items(&painter, items, blue);
+                                    self.sheet_items(&painter, d.spec.standard, items, blue);
                                 }
                                 if click {
                                     for (_, x) in xs {
@@ -888,8 +888,8 @@ impl App {
                         });
                         match tip {
                             Some(tip) => {
-                                if let Ok((items, _)) = sheet::mark(Some(tip), 0, c - tip, &kind) {
-                                    self.sheet_items(&painter, &items, blue);
+                                if let Ok((items, _)) = sheet::mark(d.spec.standard, Some(tip), 0, c - tip, &kind) {
+                                    self.sheet_items(&painter, d.spec.standard, &items, blue);
                                 }
                                 if click && tip.distance(c) > 1.0 {
                                     done = Some(DrawingNote { at, offset: (c - tip).to_array(), kind });
@@ -906,8 +906,8 @@ impl App {
                             SheetTool::Holes => v.filter(|v| !matches!(v.kind, ViewKind::Iso | ViewKind::Detail(_)) && !d.spec.cuts(v.kind)).and_then(|v| snap(drawn, &d, &v, c, reach, false)),
                             _ => v.and_then(|v| snap(drawn, &d, &v, c, reach, true)),
                         };
-                        if tool == SheetTool::Table && let Ok((items, _)) = sheet::mark(None, 0, c, &kind) {
-                            self.sheet_items(&painter, &items, blue);
+                        if tool == SheetTool::Table && let Ok((items, _)) = sheet::mark(d.spec.standard, None, 0, c, &kind) {
+                            self.sheet_items(&painter, d.spec.standard, &items, blue);
                         }
                         if let (Some(p), Some(v)) = (&found, v) {
                             self.sheet_pick(&painter, drawn, &d, &v, p, orange);
@@ -1243,12 +1243,12 @@ impl App {
         }
     }
 
-    fn sheet_items(&self, painter: &egui::Painter, items: &[Item], ink: Color32) {
+    fn sheet_items(&self, painter: &egui::Painter, standard: construct_drawing::Standard, items: &[Item], ink: Color32) {
         let k = self.sheet.zoom;
         for it in items {
             match it {
                 Item::Line { pts, pen } => {
-                    let w = (pen.width() * k) as f32;
+                    let w = (pen.width(standard) * k) as f32;
                     // thin lines are drawn one pixel wide and fainter rather than vanishing
                     let s = egui::Stroke::new(w.max(1.0), if w < 1.0 { ink.gamma_multiply(w.clamp(0.45, 1.0)) } else { ink });
                     let p: Vec<Pos2> = pts.iter().map(|p| self.sheet_point(*p)).collect();
@@ -1273,7 +1273,7 @@ impl App {
                     let whole = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0));
                     painter.image(t.id(), egui::Rect::from_two_pos(self.sheet_point(*lo), self.sheet_point(*hi)), whole, Color32::WHITE);
                 }
-                Item::Text { at, height, text, anchor } => {
+                Item::Text { at, height, text, anchor, turn } => {
                     let size = (height * k) as f32;
                     if size < 2.0 {
                         continue;
@@ -1283,7 +1283,16 @@ impl App {
                         Anchor::Middle => egui::Align2::CENTER_BOTTOM,
                         Anchor::End => egui::Align2::RIGHT_BOTTOM,
                     };
-                    painter.text(self.sheet_point(*at) + egui::vec2(0.0, size * 0.24), a, text, egui::FontId::proportional(size), ink);
+                    let down = egui::vec2(0.0, size * 0.24);
+                    if *turn == 0.0 {
+                        painter.text(self.sheet_point(*at) + down, a, text, egui::FontId::proportional(size), ink);
+                    } else {
+                        let g = painter.layout_no_wrap(text.clone(), egui::FontId::proportional(size), ink);
+                        let turn = egui::emath::Rot2::from_angle(-*turn as f32);
+                        // where its top left corner comes to lie
+                        let corner = a.anchor_size(Pos2::ZERO, g.size()).min.to_vec2() + down;
+                        painter.add(egui::epaint::TextShape::new(self.sheet_point(*at) + turn * corner, g, ink).with_angle(turn.angle()));
+                    }
                 }
             }
         }
@@ -1324,7 +1333,7 @@ impl App {
             ui.label("Set this sheet up as");
             for (i, t) in all.iter().enumerate() {
                 ui.horizontal(|ui| {
-                    let r = ui.button(&t.name).on_hover_text("size, scale, projection, units, views, company and tolerances; what is drawn on the sheet stays");
+                    let r = ui.button(&t.name).on_hover_text("size, scale, projection, standard, units, views, company and tolerances; what is drawn on the sheet stays");
                     marks.push((format!("sheet-template{i}"), r.rect));
                     if r.clicked() {
                         t.apply(&mut d);
@@ -1774,6 +1783,19 @@ impl App {
                     if r.changed() {
                         if on { s.omit.retain(|x| *x != k) } else { s.omit.push(k) }
                     }
+                }
+            });
+            ui.end_row();
+            ui.label("Standard");
+            ui.horizontal(|ui| {
+                use construct_drawing::Standard;
+                for (k, l, tip) in [
+                    (Standard::Plain, "Plain", "3.5 mm text in broken dimension lines, lines of 0.25 and 0.5 mm"),
+                    (Standard::Iso, "ISO", "Text of 2.5, 3.5 and 5 mm, sizes above their line and along it, lines of 0.25 and 0.5 mm"),
+                    (Standard::Asme, "ASME", "Text of 3 mm or more, letters and names of views 6 mm, arrowheads three times as long as wide, lines of 0.3 and 0.6 mm"),
+                ] {
+                    let r = ui.selectable_value(&mut s.standard, k, l).on_hover_text(tip);
+                    marks.push((format!("sheet-standard-{}", l.to_lowercase()), r.rect));
                 }
             });
             ui.end_row();

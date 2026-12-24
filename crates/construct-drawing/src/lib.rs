@@ -105,6 +105,9 @@ pub struct Spec {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub portrait: bool,
     pub projection: Projection,
+    /// Whose text heights, arrowheads and line widths the sheet has.
+    #[serde(default, skip_serializing_if = "Standard::is_plain")]
+    pub standard: Standard,
     /// Model-to-sheet scale (sheet mm per model mm); `None` picks a standard scale that fits.
     pub scale: Option<f64>,
     pub show_hidden: bool,
@@ -366,6 +369,7 @@ impl Default for Spec {
             sheet: SheetSize::A3,
             portrait: false,
             projection: Projection::ThirdAngle,
+            standard: Standard::Plain,
             scale: None,
             show_hidden: true,
             dimensions: true,
@@ -399,11 +403,50 @@ impl Default for Spec {
     }
 }
 
+/// Whose text heights, arrowheads and line widths a sheet has, and how its sizes are written.
+///
+/// ISO: widths of ISO 128-24:2014 table 2, group 0.5; heights from the series of ISO 3098-0:1997
+/// 5.3; sizes above their line, read from the bottom or the right, ISO 129-1:2018 4.1.1 and
+/// ISO 129:1985 figure 17.
+/// ASME: Y14.2M-1992 (R1998) as told by Planchard, Drawing and Detailing with SolidWorks 2012
+/// (SDC), pages 5-20 to 5-22: lines of 0.3 and 0.6 mm, arrowheads three times as long as wide,
+/// letters of 3 mm or more and those of sections 6 mm.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum Standard {
+    /// As sheets were before there was a choice.
+    #[default]
+    Plain,
+    Iso,
+    Asme,
+}
+
+impl Standard {
+    fn is_plain(&self) -> bool {
+        *self == Standard::Plain
+    }
+    /// The height of words drawn `h` high on a plain sheet.
+    fn height(self, h: f64) -> f64 {
+        match self {
+            Standard::Plain => h,
+            Standard::Iso => [1.8, 2.5, 3.5, 5.0, 7.0].into_iter().min_by(|a, b| (a - h).abs().total_cmp(&(b - h).abs())).unwrap_or(h),
+            Standard::Asme => h.max(3.0),
+        }
+    }
+    /// The height of the letters of sections and details and of the names under views.
+    fn letters(self) -> f64 {
+        if self == Standard::Asme { 6.0 } else { 3.5 }
+    }
+    /// Half an arrowhead's width, for a length of one.
+    fn arrow(self) -> f64 {
+        if self == Standard::Asme { 1.0 / 6.0 } else { 0.24 }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Pen {
-    /// Visible outlines, 0.5 mm.
+    /// Visible outlines, 0.5 mm; 0.6 by ASME.
     Visible,
-    /// Hidden lines, 0.25 mm dashed.
+    /// Hidden lines, 0.25 mm dashed; this and the next two 0.3 by ASME.
     Hidden,
     /// Dimensions, leaders, hatching, 0.25 mm.
     Thin,
@@ -414,8 +457,10 @@ pub enum Pen {
 }
 
 impl Pen {
-    pub fn width(self) -> f64 {
+    pub fn width(self, standard: Standard) -> f64 {
         match self {
+            Pen::Visible if standard == Standard::Asme => 0.6,
+            Pen::Hidden | Pen::Thin | Pen::Centre if standard == Standard::Asme => 0.3,
             Pen::Visible => 0.5,
             Pen::Hidden | Pen::Thin | Pen::Centre => 0.25,
             Pen::Frame => 0.7,
@@ -446,13 +491,15 @@ pub enum Item {
     Fill { pts: Vec<DVec2> },
     /// A picture between two corners. A DXF cannot hold one.
     Image { lo: DVec2, hi: DVec2, logo: Logo },
-    Text { at: DVec2, height: f64, text: String, anchor: Anchor },
+    /// `turn`: how far its line is turned to the left, in radians.
+    Text { at: DVec2, height: f64, text: String, anchor: Anchor, turn: f64 },
 }
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Page {
     pub size: DVec2,
     pub scale: f64,
+    pub standard: Standard,
     pub items: Vec<Item>,
     /// Where each view lies.
     pub views: Vec<Placed>,
@@ -468,14 +515,14 @@ fn circle(c: DVec2, r: f64, a0: f64, a1: f64, n: usize) -> Vec<DVec2> {
     (0..=n).map(|i| c + DVec2::from_angle(a0 + (a1 - a0) * i as f64 / n as f64) * r).collect()
 }
 
-fn arrowhead(items: &mut Vec<Item>, tip: DVec2, from: DVec2) {
-    arrowhead_sized(items, tip, from, 2.5);
+fn arrowhead(items: &mut Vec<Item>, standard: Standard, tip: DVec2, from: DVec2) {
+    arrowhead_sized(items, tip, from, 2.5, standard.arrow());
 }
 
-fn arrowhead_sized(items: &mut Vec<Item>, tip: DVec2, from: DVec2, len: f64) {
+fn arrowhead_sized(items: &mut Vec<Item>, tip: DVec2, from: DVec2, len: f64, half: f64) {
     let d = (tip - from).normalize_or(DVec2::X);
     let n = d.perp();
-    items.push(Item::Fill { pts: vec![tip, tip - d * len + n * len * 0.24, tip - d * len - n * len * 0.24] });
+    items.push(Item::Fill { pts: vec![tip, tip - d * len + n * len * half, tip - d * len - n * len * half] });
 }
 
 /// The characteristic's symbol drawn in lines in a cell centred on `c` (half-size `h`).
@@ -524,14 +571,14 @@ pub fn characteristic_symbol(ch: Characteristic, c: DVec2, h: f64) -> Vec<Item> 
         }
         Characteristic::CircularRunout => {
             o.push(l(vec![v(-0.5, -0.8), v(0.35, 0.65)]));
-            arrowhead_sized(&mut o, v(0.5, 0.9), v(-0.5, -0.8), 0.5 * h);
+            arrowhead_sized(&mut o, v(0.5, 0.9), v(-0.5, -0.8), 0.5 * h, 0.24);
         }
         Characteristic::TotalRunout => {
             o.push(l(vec![v(-0.9, -0.8), v(0.5, -0.8)]));
             o.push(l(vec![v(-0.9, -0.8), v(-0.45, 0.55)]));
             o.push(l(vec![v(0.1, -0.8), v(0.55, 0.55)]));
-            arrowhead_sized(&mut o, v(-0.35, 0.85), v(-0.9, -0.8), 0.5 * h);
-            arrowhead_sized(&mut o, v(0.65, 0.85), v(0.1, -0.8), 0.5 * h);
+            arrowhead_sized(&mut o, v(-0.35, 0.85), v(-0.9, -0.8), 0.5 * h, 0.24);
+            arrowhead_sized(&mut o, v(0.65, 0.85), v(0.1, -0.8), 0.5 * h, 0.24);
         }
     }
     o
@@ -541,7 +588,7 @@ pub fn characteristic_symbol(ch: Characteristic, c: DVec2, h: f64) -> Vec<Item> 
 /// Lines of a note standing on `at`, the last one lowest.
 fn note_lines(items: &mut Vec<Item>, at: DVec2, text: &str) {
     for (i, l) in text.lines().rev().enumerate() {
-        items.push(Item::Text { at: at + DVec2::new(0.0, i as f64 * 5.0), height: 3.5, text: l.into(), anchor: Anchor::Start });
+        items.push(Item::Text { at: at + DVec2::new(0.0, i as f64 * 5.0), height: 3.5, text: l.into(), anchor: Anchor::Start, turn: 0.0 });
     }
 }
 
@@ -564,17 +611,17 @@ fn table_lines(items: &mut Vec<Item>, at: DVec2, rows: &[Vec<String>]) {
     items.push(Item::Line { pts: vec![at, DVec2::new(right, at.y), DVec2::new(right, low), DVec2::new(at.x, low), at], pen: Pen::Frame });
     for (r, cells) in rows.iter().enumerate() {
         for (c, t) in cells.iter().enumerate().filter(|(_, t)| !t.is_empty()) {
-            items.push(Item::Text { at: DVec2::new(x[c] + 1.5, y(r + 1) + 1.8), height: 3.0, text: t.clone(), anchor: Anchor::Start });
+            items.push(Item::Text { at: DVec2::new(x[c] + 1.5, y(r + 1) + 1.8), height: 3.0, text: t.clone(), anchor: Anchor::Start, turn: 0.0 });
         }
     }
 }
 
-fn annotate(items: &mut Vec<Item>, at: DVec2, to: DVec2, kind: &AnnotationKind) {
+fn annotate(items: &mut Vec<Item>, standard: Standard, at: DVec2, to: DVec2, kind: &AnnotationKind) {
     const TH: f64 = 3.5; // text height
     const CW: f64 = TH * 0.6; // about a character's width
     let thin = |pts: Vec<DVec2>| Item::Line { pts, pen: Pen::Thin };
     let rect = |lo: DVec2, hi: DVec2| thin(vec![lo, DVec2::new(hi.x, lo.y), hi, DVec2::new(lo.x, hi.y), lo]);
-    let text = |at: DVec2, s: String, anchor: Anchor| Item::Text { at, height: TH, text: s, anchor };
+    let text = |at: DVec2, s: String, anchor: Anchor| Item::Text { at, height: TH, text: s, anchor, turn: 0.0 };
     match kind {
         AnnotationKind::FeatureControl { characteristic, tolerance, diameter, condition, datums } => {
             let hgt = 7.0;
@@ -597,7 +644,7 @@ fn annotate(items: &mut Vec<Item>, at: DVec2, to: DVec2, kind: &AnnotationKind) 
             if let Some(m) = condition {
                 let c = DVec2::new(lo.x + hgt + tol_w - 3.5, lo.y + hgt / 2.0);
                 items.push(thin(circle(c, 2.1, 0.0, std::f64::consts::TAU, 24)));
-                items.push(Item::Text { at: c - DVec2::new(0.0, 1.0), height: 2.6, text: if *m == MaterialCondition::Mmc { "M".into() } else { "L".into() }, anchor: Anchor::Middle });
+                items.push(Item::Text { at: c - DVec2::new(0.0, 1.0), height: 2.6, text: if *m == MaterialCondition::Mmc { "M".into() } else { "L".into() }, anchor: Anchor::Middle, turn: 0.0 });
             }
             let mut x = lo.x + hgt + tol_w;
             for (d, w) in datums.iter().zip(&widths[2..]) {
@@ -606,7 +653,7 @@ fn annotate(items: &mut Vec<Item>, at: DVec2, to: DVec2, kind: &AnnotationKind) 
             }
             // leader from the frame's near end to the feature
             items.push(thin(vec![DVec2::new(to.x, to.y), at]));
-            arrowhead(items, at, to);
+            arrowhead(items, standard, at, to);
         }
         AnnotationKind::Datum { letter } => {
             let s = 7.0;
@@ -633,7 +680,7 @@ fn annotate(items: &mut Vec<Item>, at: DVec2, to: DVec2, kind: &AnnotationKind) 
             items.push(thin(vec![long, long + DVec2::new(roughness.chars().count() as f64 * CW + 2.0, 0.0)]));
             items.push(text(long + DVec2::new(1.0, 1.0), roughness.clone(), Anchor::Start));
             items.push(thin(vec![p, at]));
-            arrowhead(items, at, p);
+            arrowhead(items, standard, at, p);
         }
         AnnotationKind::Weld { kind, size, arrow_side, other_side, all_around } => {
             let len = 24.0;
@@ -642,7 +689,7 @@ fn annotate(items: &mut Vec<Item>, at: DVec2, to: DVec2, kind: &AnnotationKind) 
             items.push(thin(vec![to + DVec2::new(len, 0.0), to + DVec2::new(len + 3.0, 3.0)]));
             items.push(thin(vec![to + DVec2::new(len, 0.0), to + DVec2::new(len + 3.0, -3.0)]));
             items.push(thin(vec![to, at]));
-            arrowhead(items, at, to);
+            arrowhead(items, standard, at, to);
             if *all_around {
                 items.push(thin(circle(to, 1.6, 0.0, std::f64::consts::TAU, 20)));
             }
@@ -670,7 +717,7 @@ fn annotate(items: &mut Vec<Item>, at: DVec2, to: DVec2, kind: &AnnotationKind) 
         AnnotationKind::Holes => table_lines(items, to, &[sheet::HOLES.map(String::from).to_vec()]),
         AnnotationKind::Note { text: t } => {
             items.push(thin(vec![to, at]));
-            arrowhead(items, at, to);
+            arrowhead(items, standard, at, to);
             let w = t.lines().map(|l| l.chars().count()).max().unwrap_or(0) as f64 * CW + 2.0;
             let x = if to.x < at.x { to.x - w } else { to.x };
             items.push(thin(vec![DVec2::new(x, to.y), DVec2::new(x + w, to.y)]));
@@ -763,7 +810,7 @@ fn frame(spec: &Spec, k: f64) -> Vec<Item> {
     }
     let split = tb_lo.x + TITLE_W * 0.6;
     items.push(Item::Line { pts: vec![DVec2::new(split, MARGIN), DVec2::new(split, MARGIN + 2.0 * row)], pen: Pen::Thin });
-    let text = |items: &mut Vec<Item>, at: DVec2, h: f64, s: String| items.push(Item::Text { at, height: h, text: s, anchor: Anchor::Start });
+    let text = |items: &mut Vec<Item>, at: DVec2, h: f64, s: String| items.push(Item::Text { at, height: h, text: s, anchor: Anchor::Start, turn: 0.0 });
     text(&mut items, DVec2::new(tb_lo.x + 3.0, MARGIN + 2.0 * row + 3.0), 5.0, fitted(&spec.title, TITLE_W - 6.0, 5.0));
     text(&mut items, DVec2::new(tb_lo.x + 3.0, MARGIN + row + 3.5), 3.0, format!("DRAWN {}", spec.drawn_by));
     text(&mut items, DVec2::new(tb_lo.x + 3.0, MARGIN + 3.5), 3.0, format!("DATE {}", spec.date));
@@ -827,7 +874,7 @@ fn frame(spec: &Spec, k: f64) -> Vec<Item> {
                 };
                 let max = ((w - 3.0) / (3.0 * 0.6)) as usize;
                 let t = if t.chars().count() > max { t.chars().take(max.saturating_sub(1)).collect::<String>() + "…" } else { t.to_string() };
-                items.push(Item::Text { at: DVec2::new(x + 1.5, top - ROW * (r + 1) as f64 + 1.8), height: 3.0, text: t, anchor: Anchor::Start });
+                items.push(Item::Text { at: DVec2::new(x + 1.5, top - ROW * (r + 1) as f64 + 1.8), height: 3.0, text: t, anchor: Anchor::Start, turn: 0.0 });
             }
             x += w;
         }
@@ -863,7 +910,7 @@ fn frame(spec: &Spec, k: f64) -> Vec<Item> {
                 // keep text inside its cell: about 0.6 × height per character
                 let max = ((w - 3.0) / (3.0 * 0.6)) as usize;
                 let c = if c.chars().count() > max { c.chars().take(max.saturating_sub(1)).collect::<String>() + "…" } else { c };
-                items.push(Item::Text { at: DVec2::new(x + 1.5, y0 + ROW * r as f64 + 1.8), height: 3.0, text: c, anchor: Anchor::Start });
+                items.push(Item::Text { at: DVec2::new(x + 1.5, y0 + ROW * r as f64 + 1.8), height: 3.0, text: c, anchor: Anchor::Start, turn: 0.0 });
                 x += w;
             }
         };
@@ -886,7 +933,7 @@ fn frame(spec: &Spec, k: f64) -> Vec<Item> {
 
 /// A linear dimension between two sheet points along x (`horizontal`) or y, offset by `off`
 /// (negative: below / left).
-fn dimension(items: &mut Vec<Item>, a: DVec2, b: DVec2, off: f64, label: String, horizontal: bool) {
+fn dimension(items: &mut Vec<Item>, standard: Standard, a: DVec2, b: DVec2, off: f64, label: String, horizontal: bool) {
     let n = if horizontal { DVec2::new(0.0, off) } else { DVec2::new(off, 0.0) };
     let (da, db) = (a + n, b + n);
     let gap = n.normalize_or_zero() * 1.5;
@@ -897,11 +944,14 @@ fn dimension(items: &mut Vec<Item>, a: DVec2, b: DVec2, off: f64, label: String,
     let u = (db - da).normalize_or_zero();
     let w = DVec2::new(-u.y, u.x);
     for (tip, dirn) in [(da, u), (db, -u)] {
-        items.push(Item::Fill { pts: vec![tip, tip + dirn * 3.0 + w * 0.8, tip + dirn * 3.0 - w * 0.8] });
+        let half = if standard == Standard::Asme { 0.5 } else { 0.8 };
+        items.push(Item::Fill { pts: vec![tip, tip + dirn * 3.0 + w * half, tip + dirn * 3.0 - w * half] });
     }
     let mid = (da + db) / 2.0;
     let at = if horizontal { mid + DVec2::new(0.0, 1.0) } else { mid + DVec2::new(-1.0, 0.0) };
-    items.push(Item::Text { at, height: 3.5, text: label, anchor: if horizontal { Anchor::Middle } else { Anchor::End } });
+    // ISO: along the line, to be read from the right
+    let turn = if !horizontal && standard == Standard::Iso { std::f64::consts::FRAC_PI_2 } else { 0.0 };
+    items.push(Item::Text { at, height: 3.5, text: label, anchor: if horizontal || turn != 0.0 { Anchor::Middle } else { Anchor::End }, turn });
 }
 
 fn esc_xml(s: &str) -> String {
@@ -920,7 +970,7 @@ pub fn to_svg(page: &Page) -> String {
             Item::Line { pts, pen } if pts.len() >= 2 => {
                 let d: Vec<String> = pts.iter().map(|p| format!("{:.3},{:.3}", p.x, y(p.y))).collect();
                 let dash = if *pen == Pen::Hidden { " stroke-dasharray=\"2,1\"" } else { "" };
-                let _ = writeln!(o, "<polyline points=\"{}\" stroke-width=\"{}\"{dash}/>", d.join(" "), pen.width());
+                let _ = writeln!(o, "<polyline points=\"{}\" stroke-width=\"{}\"{dash}/>", d.join(" "), pen.width(page.standard));
             }
             Item::Fill { pts } => {
                 let d: Vec<String> = pts.iter().map(|p| format!("{:.3},{:.3}", p.x, y(p.y))).collect();
@@ -929,15 +979,16 @@ pub fn to_svg(page: &Page) -> String {
             Item::Image { lo, hi, logo } => {
                 let _ = writeln!(o, "<image x=\"{:.3}\" y=\"{:.3}\" width=\"{:.3}\" height=\"{:.3}\" href=\"data:image/png;base64,{}\"/>", lo.x, y(hi.y), hi.x - lo.x, hi.y - lo.y, logo.base64());
             }
-            Item::Text { at, height, text, anchor } => {
+            Item::Text { at, height, text, anchor, turn } => {
                 let a = match anchor {
                     Anchor::Start => "start",
                     Anchor::Middle => "middle",
                     Anchor::End => "end",
                 };
+                let turned = if *turn == 0.0 { String::new() } else { format!(" transform=\"rotate({:.3} {:.3} {:.3})\"", -turn.to_degrees(), at.x, y(at.y)) };
                 let _ = writeln!(
                     o,
-                    "<text x=\"{:.3}\" y=\"{:.3}\" font-family=\"Arial, Helvetica, sans-serif\" font-size=\"{height}\" text-anchor=\"{a}\" fill=\"black\" stroke=\"none\">{}</text>",
+                    "<text x=\"{:.3}\" y=\"{:.3}\" font-family=\"Arial, Helvetica, sans-serif\" font-size=\"{height}\" text-anchor=\"{a}\" fill=\"black\" stroke=\"none\"{turned}>{}</text>",
                     at.x,
                     y(at.y),
                     esc_xml(text)
@@ -1026,7 +1077,7 @@ pub fn to_dxf(page: &Page) -> String {
                     g(30 + i as i32, "0.0");
                 }
             }
-            Item::Text { at, height, text, anchor } => {
+            Item::Text { at, height, text, anchor, turn } => {
                 g(0, "TEXT");
                 g(8, "DIMENSION");
                 g(10, &format!("{:.4}", at.x));
@@ -1035,6 +1086,9 @@ pub fn to_dxf(page: &Page) -> String {
                 g(40, &format!("{height}"));
                 // R12 writes these three as codes
                 g(1, &text.replace(['\n', '\r'], " ").replace('Ø', "%%c").replace('°', "%%d").replace('±', "%%p").replace('×', "x"));
+                if *turn != 0.0 {
+                    g(50, &format!("{:.4}", turn.to_degrees()));
+                }
                 let h = match anchor {
                     Anchor::Start => 0,
                     Anchor::Middle => 1,

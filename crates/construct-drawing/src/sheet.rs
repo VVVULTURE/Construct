@@ -281,13 +281,12 @@ pub enum Tolerance {
 
 /// What a dimension says: words before, two figures one over the other, and words after.
 struct Words {
+    /// The height of figures written one over the other.
+    small: f64,
     before: String,
     stack: Option<(String, String)>,
     after: String,
 }
-
-/// The height of figures written one over the other.
-const SMALL: f64 = 2.5;
 
 impl Words {
     /// `value` in mm or degrees; `size` for one a fit makes sense on.
@@ -314,7 +313,7 @@ impl Words {
             Some(l) if d.tolerance.is_none() => format!("{}{l}", d.prefix),
             _ => format!("{}{sym}{}{deg}", d.prefix, trim_to(value / per, spec.decimals)),
         };
-        let mut w = Words { before: number, stack: None, after: d.suffix.clone() };
+        let mut w = Words { small: spec.standard.height(2.5), before: number, stack: None, after: d.suffix.clone() };
         match &d.tolerance {
             None => {}
             Some(Tolerance::Equal(t)) => {
@@ -351,33 +350,35 @@ impl Words {
     }
 
     fn widths(&self) -> (f64, f64, f64) {
-        let stack = self.stack.as_ref().map_or(0.0, |(a, b)| a.chars().count().max(b.chars().count()) as f64 * SMALL * 0.6 + 1.0);
+        let stack = self.stack.as_ref().map_or(0.0, |(a, b)| a.chars().count().max(b.chars().count()) as f64 * self.small * 0.6 + 1.0);
         (width(&self.before), stack, width(&self.after))
     }
 
     /// Half the room they take up, with a margin.
     fn half(&self) -> DVec2 {
         let (a, b, c) = self.widths();
-        DVec2::new((a + b + c) / 2.0 + 1.0, if self.stack.is_some() { SMALL * 1.15 } else { TEXT / 2.0 } + 0.8)
+        DVec2::new((a + b + c) / 2.0 + 1.0, if self.stack.is_some() { self.small * 1.15 } else { TEXT / 2.0 } + 0.8)
     }
 
-    fn write(self, items: &mut Vec<Item>, t: DVec2) {
-        let base = DVec2::new(0.0, TEXT * 0.36);
+    /// Written with their middle at `t`, their line along `u`.
+    fn write(self, items: &mut Vec<Item>, t: DVec2, u: DVec2) {
+        let (small, turn) = (self.small, u.to_angle());
+        let base = TEXT * 0.36;
         let (a, b, c) = self.widths();
         let Some((upper, lower)) = self.stack else {
-            items.push(label_at(t - base, self.before));
+            items.push(Item::Text { at: t - u.perp() * base, height: TEXT, text: self.before, anchor: Anchor::Middle, turn });
             return;
         };
-        let x = t.x - (a + b + c) / 2.0 + a;
-        let mut put = |at: DVec2, height: f64, text: String, anchor| {
+        let x = a - (a + b + c) / 2.0;
+        let mut put = |along: f64, up: f64, height: f64, text: String, anchor| {
             if !text.is_empty() {
-                items.push(Item::Text { at, height, text, anchor });
+                items.push(Item::Text { at: t + u * along + u.perp() * up, height, text, anchor, turn });
             }
         };
-        put(DVec2::new(x, t.y) - base, TEXT, self.before, Anchor::End);
-        put(DVec2::new(x + 0.6, t.y + SMALL * 0.2), SMALL, upper, Anchor::Start);
-        put(DVec2::new(x + 0.6, t.y - SMALL * 0.95), SMALL, lower, Anchor::Start);
-        put(DVec2::new(x + b, t.y) - base, TEXT, self.after, Anchor::Start);
+        put(x, -base, TEXT, self.before, Anchor::End);
+        put(x + 0.6, small * 0.2, small, upper, Anchor::Start);
+        put(x + 0.6, -small * 0.95, small, lower, Anchor::Start);
+        put(x + b, -base, TEXT, self.after, Anchor::Start);
     }
 }
 
@@ -700,10 +701,10 @@ pub struct Mark {
 
 /// A mark drawn with its leader's end at `tip` on the sheet, and the box round all but the
 /// leader.
-pub fn mark(tip: Option<DVec2>, id: usize, offset: DVec2, kind: &AnnotationKind) -> Result<(Vec<Item>, DimBox), String> {
+pub fn mark(standard: Standard, tip: Option<DVec2>, id: usize, offset: DVec2, kind: &AnnotationKind) -> Result<(Vec<Item>, DimBox), String> {
     let mut items = Vec::new();
     match (tip, kind) {
-        (Some(tip), _) => annotate(&mut items, tip, tip + offset, kind),
+        (Some(tip), _) => annotate(&mut items, standard, tip, tip + offset, kind),
         (None, AnnotationKind::Note { text }) => note_lines(&mut items, offset, text),
         (None, AnnotationKind::Table { rows }) => table_lines(&mut items, offset, rows),
         (None, _) => return Err("this symbol needs an edge or a point to stand on".into()),
@@ -713,7 +714,7 @@ pub fn mark(tip: Option<DVec2>, id: usize, offset: DVec2, kind: &AnnotationKind)
     for i in &items {
         match i {
             Item::Line { pts, .. } if !tip.is_some_and(|t| pts.iter().any(|p| p.distance(t) < 1e-9)) => pts.iter().for_each(|p| grow(*p)),
-            Item::Text { at, height, text, anchor } => {
+            Item::Text { at, height, text, anchor, .. } => {
                 let w = text.chars().count().max(1) as f64 * height * 0.6;
                 let x = at.x - match anchor { Anchor::Start => 0.0, Anchor::Middle => w / 2.0, Anchor::End => w };
                 grow(DVec2::new(x, at.y));
@@ -722,6 +723,7 @@ pub fn mark(tip: Option<DVec2>, id: usize, offset: DVec2, kind: &AnnotationKind)
             _ => {}
         }
     }
+    conform(&mut items, standard);
     if lo.x > hi.x {
         // an empty note is still somewhere
         (lo, hi) = (tip.unwrap_or(DVec2::ZERO) + offset, tip.unwrap_or(DVec2::ZERO) + offset + TEXT);
@@ -1092,8 +1094,18 @@ fn line(pts: Vec<DVec2>, pen: Pen) -> Item {
     Item::Line { pts, pen }
 }
 
-fn label_at(at: DVec2, text: String) -> Item {
-    Item::Text { at, height: TEXT, text, anchor: Anchor::Middle }
+/// The letter of a section or detail, or the name of a view.
+fn label_at(standard: Standard, at: DVec2, text: String) -> Item {
+    Item::Text { at, height: standard.letters(), text, anchor: Anchor::Middle, turn: 0.0 }
+}
+
+/// Words in the heights of a standard.
+fn conform(items: &mut [Item], standard: Standard) {
+    for i in items {
+        if let Item::Text { height, .. } = i {
+            *height = standard.height(*height);
+        }
+    }
 }
 
 /// The text of a view under it.
@@ -1118,11 +1130,14 @@ fn overlap(a: &Rect, b: &Rect) -> bool {
 fn place(views: &[ViewData], spec: &Spec, k: f64, tight: bool) -> Result<Option<Vec<Placed>>, String> {
     let size = spec.size();
     let room = if spec.dimensions { 15.0 } else { 0.0 };
+    // higher names need more
+    let more = spec.standard.letters() - TEXT;
+    let (gap, under) = (GAP + more, CAPTION + more);
     let table = if spec.parts.is_empty() { 0.0 } else { ROW * (spec.parts.len() + 1) as f64 };
     // the names under the lowest views stay clear of the title block
-    let area_lo = DVec2::new(MARGIN + 5.0, MARGIN + title_h(spec) + table + 5.0 + CAPTION);
+    let area_lo = DVec2::new(MARGIN + 5.0, MARGIN + title_h(spec) + table + 5.0 + under);
     let revs = if spec.revisions.is_empty() { 0.0 } else { ROW * (spec.revisions.len() + 1) as f64 };
-    let area = size - DVec2::new(2.0 * MARGIN + 10.0, 2.0 * MARGIN + title_h(spec) + table + revs + 10.0 + CAPTION);
+    let area = size - DVec2::new(2.0 * MARGIN + 10.0, 2.0 * MARGIN + title_h(spec) + table + revs + 10.0 + under);
     let edge = |kind: ViewKind| -> Option<(DVec2, DVec2)> {
         if let ViewKind::Detail(n) = kind {
             let d = spec.details.iter().find(|d| d.name == n)?;
@@ -1143,9 +1158,9 @@ fn place(views: &[ViewData], spec: &Spec, k: f64, tight: bool) -> Result<Option<
     let corner_iso = spec.portrait && ei.x > 0.0;
     let need = if corner_iso {
         let iso = ei * k + 2.0 * pad;
-        DVec2::new(ef.x * k + (er.x * k).max(iso.x) + GAP + dims, (et.y * k).max(iso.y) + ef.y * k + GAP + dims)
+        DVec2::new(ef.x * k + (er.x * k).max(iso.x) + gap + dims, (et.y * k).max(iso.y) + ef.y * k + gap + dims)
     } else {
-        DVec2::new((ef.x + er.x + ei.x) * k + GAP * 2.0 + dims, (ef.y + et.y).max(ei.y) * k + GAP + dims)
+        DVec2::new((ef.x + er.x + ei.x) * k + gap * 2.0 + dims, (ef.y + et.y).max(ei.y) * k + gap + dims)
     };
     if tight && (need.x > area.x || need.y > area.y) {
         return Ok(None);
@@ -1159,21 +1174,21 @@ fn place(views: &[ViewData], spec: &Spec, k: f64, tight: bool) -> Result<Option<
     };
     let f = match moved(ViewKind::Front) {
         Some(c) => c - ef * k / 2.0,
-        None if corner_iso && !third => area_lo + room + DVec2::new((er.x * k).max(ei.x * k + 2.0 * pad), (et.y * k).max(ei.y * k + 2.0 * pad)) + GAP,
-        None => area_lo + room + if third { DVec2::ZERO } else { DVec2::new(if er.x > 0.0 { er.x * k + GAP } else { 0.0 }, if et.y > 0.0 { et.y * k + GAP } else { 0.0 }) },
+        None if corner_iso && !third => area_lo + room + DVec2::new((er.x * k).max(ei.x * k + 2.0 * pad), (et.y * k).max(ei.y * k + 2.0 * pad)) + gap,
+        None => area_lo + room + if third { DVec2::ZERO } else { DVec2::new(if er.x > 0.0 { er.x * k + gap } else { 0.0 }, if et.y > 0.0 { et.y * k + gap } else { 0.0 }) },
     };
     put(&mut out, ViewKind::Front, f);
     // the top and right views stay in line with the front view
-    let top = moved(ViewKind::Top).map_or(if third { f.y + ef.y * k + GAP } else { f.y - GAP - et.y * k }, |c| c.y - et.y * k / 2.0);
+    let top = moved(ViewKind::Top).map_or(if third { f.y + ef.y * k + gap } else { f.y - gap - et.y * k }, |c| c.y - et.y * k / 2.0);
     put(&mut out, ViewKind::Top, DVec2::new(f.x, top));
-    let right = moved(ViewKind::Right).map_or(if third { f.x + ef.x * k + GAP } else { f.x - GAP - er.x * k }, |c| c.x - er.x * k / 2.0);
+    let right = moved(ViewKind::Right).map_or(if third { f.x + ef.x * k + gap } else { f.x - gap - er.x * k }, |c| c.x - er.x * k / 2.0);
     put(&mut out, ViewKind::Right, DVec2::new(right, f.y));
     // the isometric view goes upper right, or under the right view where that is to the left
     put(&mut out, ViewKind::Iso, moved(ViewKind::Iso).map_or(if corner_iso && !third { area_lo + pad } else { area_lo + area - ei * k - pad }, |c| c - ei * k / 2.0));
     // sections and details: where the user put them, else the nearest free place to their view
     let taken = |p: &Placed| -> Rect {
         let (l, b) = if matches!(p.kind, ViewKind::Front | ViewKind::Top | ViewKind::Right) { (room, room) } else { (0.0, 0.0) };
-        (p.at - DVec2::new(l + 5.0, b + 9.0), p.at + p.size + 5.0)
+        (p.at - DVec2::new(l + 5.0, b + 9.0 + more), p.at + p.size + 5.0)
     };
     let block: Rect = (DVec2::new(size.x - MARGIN - TITLE_W, MARGIN), DVec2::new(size.x - MARGIN, MARGIN + title_h(spec) + table));
     let corner: Option<Rect> = (revs > 0.0).then(|| (size - MARGIN - DVec2::new(REV_W, revs), size - MARGIN));
@@ -1194,7 +1209,7 @@ fn place(views: &[ViewData], spec: &Spec, k: f64, tight: bool) -> Result<Option<
         }
         let near = out.iter().find(|q| Some(q.kind) == of).map_or(size / 2.0, |q| q.centre());
         let busy: Vec<Rect> = out.iter().map(taken).chain([block]).chain(corner).collect();
-        let (low, high) = (DVec2::splat(MARGIN + 6.0) + DVec2::new(0.0, 8.0), size - MARGIN - 6.0 - e);
+        let (low, high) = (DVec2::splat(MARGIN + 6.0) + DVec2::new(0.0, 8.0 + more), size - MARGIN - 6.0 - e);
         let mut best: Option<(f64, DVec2)> = None;
         // in line with the view it belongs to, or every 4 mm
         let steps = |low: f64, high: f64, mid: f64| {
@@ -1233,11 +1248,14 @@ fn draw_balloons(items: &mut Vec<Item>, spec: &Spec, placed: &[Placed]) -> Resul
     let size = spec.size();
     let mut words: Vec<Rect> = items
         .iter()
-        .filter_map(|i| if let Item::Text { at, height, text, anchor } = i { Some((at, height, text, anchor)) } else { None })
-        .map(|(at, height, text, anchor)| {
+        .filter_map(|i| if let Item::Text { at, height, text, anchor, turn } = i { Some((at, height, text, anchor, turn)) } else { None })
+        .map(|(at, height, text, anchor, turn)| {
             let w = text.chars().count() as f64 * height * 0.6;
             let x = at.x - match anchor { Anchor::Start => 0.0, Anchor::Middle => w / 2.0, Anchor::End => w };
-            (DVec2::new(x, at.y), DVec2::new(x + w, at.y + height))
+            // round the four corners, turned about the point it stands on
+            let u = DVec2::from_angle(*turn);
+            let at = [(x, 0.0), (x + w, 0.0), (x, *height), (x + w, *height)].map(|(x, y)| *at + u * (x - at.x) + u.perp() * y);
+            at.into_iter().fold((DVec2::MAX, DVec2::MIN), |(lo, hi), p| (lo.min(p), hi.max(p)))
         })
         .collect();
     let table = if spec.parts.is_empty() { 0.0 } else { ROW * (spec.parts.len() + 1) as f64 };
@@ -1283,7 +1301,7 @@ fn draw_balloons(items: &mut Vec<Item>, spec: &Spec, placed: &[Placed]) -> Resul
         }
         items.push(Item::Fill { pts: vec![a + DVec2::new(0.7, 0.0), a + DVec2::new(-0.35, 0.6), a + DVec2::new(-0.35, -0.6)] });
         items.push(line(circle(c, rad, 0.0, std::f64::consts::TAU, 24), Pen::Thin));
-        items.push(label_at(c - DVec2::new(0.0, 1.2), b.item.to_string()));
+        items.push(Item::Text { at: c - DVec2::new(0.0, 1.2), height: TEXT, text: b.item.to_string(), anchor: Anchor::Middle, turn: 0.0 });
     }
     Ok(out)
 }
@@ -1300,6 +1318,12 @@ const BROKEN: &str = "the view is broken across it: move the break, or use a det
 const ARROW: f64 = 4.0;
 const ZIG: f64 = 6.0;
 
+/// Half the size of the box round one of half size `half` turned to lie along `u`.
+fn turned(half: DVec2, u: DVec2) -> DVec2 {
+    let u = u.abs();
+    DVec2::new(u.x * half.x + u.y * half.y, u.y * half.x + u.x * half.y)
+}
+
 /// From the middle of a box to its side, along the unit vector `d`.
 fn box_edge(half: DVec2, d: DVec2) -> f64 {
     (half.x / d.x.abs().max(1e-9)).min(half.y / d.y.abs().max(1e-9))
@@ -1307,7 +1331,8 @@ fn box_edge(half: DVec2, d: DVec2) -> f64 {
 
 /// A dimension line round `c` from the angle `start` on by `turn`, broken for the text at `t`
 /// and carried on to it where it stands past an end.
-fn sweep(items: &mut Vec<Item>, c: DVec2, start: f64, turn: f64, radius: f64, t: DVec2, half: DVec2) {
+#[allow(clippy::too_many_arguments)]
+fn sweep(items: &mut Vec<Item>, standard: Standard, c: DVec2, start: f64, turn: f64, radius: f64, t: DVec2, half: DVec2) {
     let whole = std::f64::consts::TAU / turn.abs();
     let rel = (((t - c).to_angle() - start) * turn.signum()).rem_euclid(std::f64::consts::TAU) / turn.abs();
     let ts = if rel - 1.0 <= whole - rel { rel } else { rel - whole };
@@ -1332,8 +1357,8 @@ fn sweep(items: &mut Vec<Item>, c: DVec2, start: f64, turn: f64, radius: f64, t:
         }
     }
     let step = if inside { (3.0 / len).min(0.4) } else { -3.0 / len };
-    arrowhead(items, on(0.0), on(step));
-    arrowhead(items, on(1.0), on(1.0 - step));
+    arrowhead(items, standard, on(0.0), on(step));
+    arrowhead(items, standard, on(1.0), on(1.0 - step));
 }
 
 /// One dimension, drawn on a placed view.
@@ -1343,6 +1368,7 @@ pub fn dimension(spec: &Spec, v: &Placed, d: &Dim) -> Result<(Vec<Item>, DimBox)
     let d = &Dim { shape: ax.shape(&d.shape)?, ..d.clone() };
     let at = |p: DVec3| v.to_sheet(ax.project(p));
     let mut items = Vec::new();
+    let iso = spec.standard == Standard::Iso;
     let full = |sym: &str, value: f64, size: bool| Words::of(spec, d, sym, value, false, size);
     // the straight kind: between two sheet points along `u`
     let mut straight = |a: DVec2, b: DVec2, u: DVec2, jog: bool, text: Words| {
@@ -1359,14 +1385,16 @@ pub fn dimension(spec: &Spec, v: &Placed, d: &Dim) -> Result<(Vec<Item>, DimBox)
         }
         let half = text.half();
         // the line is broken where the text stands on it
-        let gap = (half.x / u.x.abs().max(1e-9)).min(half.y / u.y.abs().max(1e-9));
+        let gap = if iso { 0.0 } else { box_edge(half, u) };
         let (s0, s1) = if da.dot(u) <= db.dot(u) { (da.dot(u), db.dot(u)) } else { (db.dot(u), da.dot(u)) };
         let ts = t.dot(u);
         let o = u.perp() * level;
         // arrows go outside when they and the text do not fit between
         let inside = s1 - s0 > 7.0;
         let (l0, l1) = if inside { (s0, s1) } else { (s0 - 6.0, s1 + 6.0) };
-        let (l0, l1) = (l0.min(ts), l1.max(ts));
+        // ISO: past an end the line goes on under the text
+        let under = if iso && !(s0..=s1).contains(&ts) { half.x } else { 0.0 };
+        let (l0, l1) = (l0.min(ts - under), l1.max(ts + under));
         let runs = [(l0, ts - gap), (ts + gap, l1)];
         // the zigzag goes in the longer stretch between the arrows, where it fits
         let open = runs.map(|(p, q)| (p.max(s0) + ARROW, q.min(s1) - ARROW));
@@ -1385,9 +1413,11 @@ pub fn dimension(spec: &Spec, v: &Placed, d: &Dim) -> Result<(Vec<Item>, DimBox)
         }
         for (tip, w) in [(s0, 1.0), (s1, -1.0)] {
             let w = if inside { w } else { -w };
-            arrowhead(&mut items, o + u * tip, o + u * (tip + w));
+            arrowhead(&mut items, spec.standard, o + u * tip, o + u * (tip + w));
         }
-        text.write(&mut items, t);
+        // ISO: along the line and above it
+        let (t, half, way) = if iso { (t + n * (half.y - 0.3), turned(half, u), u) } else { (t, half, DVec2::X) };
+        text.write(&mut items, t, way);
         DimBox { id: d.id, anchor: mid, centre: t, half }
     };
     let b = match &d.shape {
@@ -1434,7 +1464,7 @@ pub fn dimension(spec: &Spec, v: &Placed, d: &Dim) -> Result<(Vec<Item>, DimBox)
                 pts.push(p + u * d.offset.dot(u) + n * side * reach);
                 items.push(line(pts, Pen::Thin));
             }
-            text.write(&mut items, t);
+            text.write(&mut items, t, DVec2::X);
             DimBox { id: d.id, anchor: p, centre: t, half }
         }
         DimShape::Round { centre, axis, radius, diameter, jog } => {
@@ -1464,13 +1494,30 @@ pub fn dimension(spec: &Spec, v: &Placed, d: &Dim) -> Result<(Vec<Item>, DimBox)
                     let (one, two) = (c, t - aim * (t - c).dot(aim));
                     let rim = one + aim * r;
                     items.push(line(vec![rim, one + aim * (m - 1.0), two + aim * (m + 1.0), two + aim * near], Pen::Thin));
-                    arrowhead(&mut items, rim, one);
+                    arrowhead(&mut items, spec.standard, rim, one);
+                } else if iso && far > r {
+                    // from the circle to a line under the text
+                    let foot = t - DVec2::new(0.0, half.y - 0.3);
+                    let side = if t.x < c.x { -1.0 } else { 1.0 };
+                    let near = foot - DVec2::new(side * half.x, 0.0);
+                    let rim = c + (near - c).normalize_or(dir) * r;
+                    items.push(line(vec![rim, near, foot + DVec2::new(side * half.x, 0.0)], Pen::Thin));
+                    arrowhead(&mut items, spec.standard, rim, if near.distance(c) > r { near } else { c });
+                } else if iso {
+                    // from the centre out, with the text along it
+                    let u = if dir.x < -1e-9 || (dir.x.abs() <= 1e-9 && dir.y < 0.0) { -dir } else { dir };
+                    let fits = r > 4.0;
+                    items.push(line(vec![c, if fits { rim } else { rim + dir * 6.0 }], Pen::Thin));
+                    arrowhead(&mut items, spec.standard, rim, if fits { c } else { rim + dir });
+                    let t = t + u.perp() * (half.y - 0.3);
+                    text.write(&mut items, t, u);
+                    return Ok((items, DimBox { id: d.id, anchor: c, centre: t, half: turned(half, u) }));
                 } else if far > r {
                     // from the edge of the text to the circle
                     let from = t - dir * gap;
                     if from.distance(c) > r {
                         items.push(line(vec![from, rim], Pen::Thin));
-                        arrowhead(&mut items, rim, from);
+                        arrowhead(&mut items, spec.standard, rim, from);
                     }
                 } else {
                     // from the centre out, broken where the text stands on it
@@ -1479,14 +1526,14 @@ pub fn dimension(spec: &Spec, v: &Placed, d: &Dim) -> Result<(Vec<Item>, DimBox)
                     }
                     if r - far - gap > 3.0 {
                         items.push(line(vec![t + dir * gap, rim], Pen::Thin));
-                        arrowhead(&mut items, rim, c);
+                        arrowhead(&mut items, spec.standard, rim, c);
                     } else {
                         // no room for the arrow inside
                         items.push(line(vec![rim, rim + dir * 6.0], Pen::Thin));
-                        arrowhead(&mut items, rim, rim + dir);
+                        arrowhead(&mut items, spec.standard, rim, rim + dir);
                     }
                 }
-                text.write(&mut items, t);
+                text.write(&mut items, t, DVec2::X);
                 DimBox { id: d.id, anchor: c, centre: t, half }
             } else {
                 // seen at an angle or from the side, its long axis is still its true size
@@ -1538,8 +1585,8 @@ pub fn dimension(spec: &Spec, v: &Placed, d: &Dim) -> Result<(Vec<Item>, DimBox)
                     items.push(line(vec![c + ray * (r + way * 1.5), c + ray * (level + way * 2.0)], Pen::Thin));
                 }
             }
-            sweep(&mut items, c, start, turn, level, t, half);
-            text.write(&mut items, t);
+            sweep(&mut items, spec.standard, c, start, turn, level, t, half);
+            text.write(&mut items, t, DVec2::X);
             DimBox { id: d.id, anchor: c, centre: t, half }
         }
         DimShape::Chamfer { edge, base } => {
@@ -1573,9 +1620,9 @@ pub fn dimension(spec: &Spec, v: &Placed, d: &Dim) -> Result<(Vec<Item>, DimBox)
             }
             if let [.., from, _] = leader[..] {
                 items.push(line(leader, Pen::Thin));
-                arrowhead(&mut items, tip, from);
+                arrowhead(&mut items, spec.standard, tip, from);
             }
-            text.write(&mut items, t);
+            text.write(&mut items, t, DVec2::X);
             DimBox { id: d.id, anchor: tip, centre: t, half }
         }
         DimShape::Angle { a, b } => {
@@ -1607,8 +1654,8 @@ pub fn dimension(spec: &Spec, v: &Placed, d: &Dim) -> Result<(Vec<Item>, DimBox)
                     items.push(line(vec![corner + ray * (reach + if reach > 0.0 { 1.5 } else { 0.0 }), corner + ray * (radius + 2.0)], Pen::Thin));
                 }
             }
-            sweep(&mut items, corner, ra.to_angle(), turn, radius, t, half);
-            text.write(&mut items, t);
+            sweep(&mut items, spec.standard, corner, ra.to_angle(), turn, radius, t, half);
+            text.write(&mut items, t, DVec2::X);
             DimBox { id: d.id, anchor: corner, centre: t, half }
         }
     };
@@ -1640,12 +1687,15 @@ fn cut_line(items: &mut Vec<Item>, spec: &Spec, v: &Placed, s: &SectionDef) -> R
         [ax.eye, ax.fold.map_or(ax.eye, |f| f.eyes[1])].map(|e| base.project(e))
     };
     let [eye, eye2] = eye;
+    // its letter with the middle at a point
+    let high = spec.standard.letters();
+    let letter = |at: DVec2| label_at(spec.standard, at - DVec2::new(0.0, high * 0.36), s.name.to_string());
     if s.uncut {
         // only an arrow, the way it is looked at
         let m = (a + b) / 2.0;
         items.push(line(vec![m + eye * 14.0, m + eye * 3.0], Pen::Visible));
-        arrowhead_sized(items, m + eye * 3.0, m + eye * 14.0, 3.5);
-        items.push(label_at(m + eye * 17.5 - DVec2::new(0.0, TEXT * 0.36), s.name.to_string()));
+        arrowhead_sized(items, m + eye * 3.0, m + eye * 14.0, 3.5, spec.standard.arrow());
+        items.push(letter(m + eye * (15.75 + high / 2.0)));
         return Ok(());
     }
     let (p, mut q) = (a + d * s0, a + d * s1);
@@ -1668,7 +1718,7 @@ fn cut_line(items: &mut Vec<Item>, spec: &Spec, v: &Placed, s: &SectionDef) -> R
         let end = q + eye * out;
         items.push(line(vec![end, end - eye * 6.0], Pen::Visible));
         // its letter beside it, clear of an overall size below
-        items.push(label_at(end + d * 4.0 - DVec2::new(0.0, TEXT * 0.36), s.name.to_string()));
+        items.push(letter(end + d * (2.25 + high / 2.0)));
     } else {
         // along, and across at each step, with its corners marked
         let mut path = vec![p];
@@ -1707,8 +1757,8 @@ fn cut_line(items: &mut Vec<Item>, spec: &Spec, v: &Placed, s: &SectionDef) -> R
         items.push(line(vec![end, end + inward * 6.0], Pen::Visible));
         let tip = end - eye * 9.0;
         items.push(line(vec![end, tip], Pen::Thin));
-        arrowhead_sized(items, tip, end, 3.5);
-        items.push(label_at(end + eye * 4.0 - DVec2::new(0.0, TEXT * 0.36), s.name.to_string()));
+        arrowhead_sized(items, tip, end, 3.5, spec.standard.arrow());
+        items.push(letter(end + eye * (2.25 + high / 2.0)));
     }
     Ok(())
 }
@@ -1739,6 +1789,7 @@ pub fn compose(views: &[ViewData], spec: &Spec) -> Result<(Page, Vec<(Part, Stri
     };
     let placed = placed.unwrap_or_default();
     let mut items = frame(spec, k);
+    let high = spec.standard.letters();
     let room = if spec.dimensions { 15.0 } else { 0.0 };
     let mut faults = Vec::new();
     for v in &placed {
@@ -1831,12 +1882,12 @@ pub fn compose(views: &[ViewData], spec: &Spec) -> Result<(Page, Vec<(Part, Stri
             _ => false,
         };
         let drop = if bare { 0.0 } else { room };
-        items.push(label_at(v.at + DVec2::new(v.size.x / 2.0, -drop - 7.0), caption(spec, v.kind, v.scale, k)));
+        items.push(label_at(spec.standard, v.at + DVec2::new(v.size.x / 2.0, -drop - 3.5 - high), caption(spec, v.kind, v.scale, k)));
         if overall {
             let per = unit_mm(&spec.unit).ok_or_else(|| format!("unknown unit {}", spec.unit))?;
             let e = v.true_size() / per;
-            crate::dimension(&mut items, v.at, v.at + DVec2::new(v.size.x, 0.0), -8.0, trim_to(e.x, spec.decimals), true);
-            crate::dimension(&mut items, v.at, v.at + DVec2::new(0.0, v.size.y), -8.0, trim_to(e.y, spec.decimals), false);
+            crate::dimension(&mut items, spec.standard, v.at, v.at + DVec2::new(v.size.x, 0.0), -8.0, trim_to(e.x, spec.decimals), true);
+            crate::dimension(&mut items, spec.standard, v.at, v.at + DVec2::new(0.0, v.size.y), -8.0, trim_to(e.y, spec.decimals), false);
         }
         for s in spec.sections.iter().filter(|s| s.of == v.kind) {
             cut_line(&mut items, spec, v, s)?;
@@ -1845,7 +1896,7 @@ pub fn compose(views: &[ViewData], spec: &Spec) -> Result<(Page, Vec<(Part, Stri
             let (c, r) = (v.to_sheet(DVec2::from(d.at)), d.radius * v.scale);
             items.push(line(circle(c, r, 0.0, std::f64::consts::TAU, 72), Pen::Thin));
             let out = DVec2::new(1.0, 1.0).normalize();
-            items.push(label_at(c + out * (r + 3.5) - DVec2::new(0.0, TEXT * 0.36), d.name.to_string()));
+            items.push(label_at(spec.standard, c + out * (r + 1.75 + high / 2.0) - DVec2::new(0.0, high * 0.36), d.name.to_string()));
         }
     }
     let balloons = draw_balloons(&mut items, spec, &placed)?;
@@ -1858,7 +1909,7 @@ pub fn compose(views: &[ViewData], spec: &Spec) -> Result<(Page, Vec<(Part, Stri
         };
         let at = v.to_sheet(axes(spec, a.view)?.see(a.at));
         let off = if a.offset == [0.0, 0.0] { DVec2::new(12.0, 12.0) } else { DVec2::from(a.offset) };
-        annotate(&mut items, at, at + off, &a.kind);
+        annotate(&mut items, spec.standard, at, at + off, &a.kind);
     }
     let mut dims = Vec::new();
     for d in &spec.dims {
@@ -1891,20 +1942,20 @@ pub fn compose(views: &[ViewData], spec: &Spec) -> Result<(Page, Vec<(Part, Stri
         {
             let v = placed.iter().find(|v| v.kind == kind).expect("found above");
             let curves = views.iter().find(|x| x.kind == kind).map_or(&[][..], |x| &x.curves);
-            match hole_rows(spec, v, curves, p).and_then(|(rows, names)| Ok((mark(None, m.id, tip + m.offset, &AnnotationKind::Table { rows })?, names))) {
+            match hole_rows(spec, v, curves, p).and_then(|(rows, names)| Ok((mark(spec.standard, None, m.id, tip + m.offset, &AnnotationKind::Table { rows })?, names))) {
                 Ok(((i, b), names)) => {
                     items.extend(i);
                     marks.push(DimBox { anchor: tip, ..b });
-                    items.extend(names.into_iter().map(|(at, text)| Item::Text { at, height: 2.5, text, anchor: Anchor::Start }));
+                    items.extend(names.into_iter().map(|(at, text)| Item::Text { at, height: 2.5, text, anchor: Anchor::Start, turn: 0.0 }));
                     // what is measured from
                     items.push(line(circle(tip, 1.2, 0.0, std::f64::consts::TAU, 16), Pen::Thin));
-                    items.push(Item::Text { at: tip + DVec2::new(-1.6, -3.6), height: 2.5, text: "0,0".into(), anchor: Anchor::End });
+                    items.push(Item::Text { at: tip + DVec2::new(-1.6, -3.6), height: 2.5, text: "0,0".into(), anchor: Anchor::End, turn: 0.0 });
                 }
                 Err(e) => faults.push((Part::Mark(m.id), e)),
             }
             continue;
         }
-        match mark(tip, m.id, m.offset, &m.kind) {
+        match mark(spec.standard, tip, m.id, m.offset, &m.kind) {
             Ok((i, b)) => {
                 items.extend(i);
                 marks.push(b);
@@ -1912,12 +1963,144 @@ pub fn compose(views: &[ViewData], spec: &Spec) -> Result<(Page, Vec<(Part, Stri
             Err(e) => faults.push((Part::Mark(m.id), e)),
         }
     }
-    Ok((Page { size, scale: k, items, views: placed, dims, marks, balloons }, faults))
+    conform(&mut items, spec.standard);
+    Ok((Page { size, scale: k, standard: spec.standard, items, views: placed, dims, marks, balloons }, faults))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The sources are named at [`Standard`].
+    #[test]
+    fn iso_and_asme_differ_in_heights_arrows_widths_and_how_sizes_stand() {
+        use std::f64::consts::FRAC_PI_2;
+        let lin = |id, a: (f64, f64), b: (f64, f64), dir, offset, tolerance| Dim {
+            id,
+            view: ViewKind::Front,
+            shape: DimShape::Linear { a: DVec3::new(a.0, 0.0, a.1), b: DVec3::new(b.0, 0.0, b.1), dir, jog: false },
+            offset: DVec2::from(offset),
+            prefix: String::new(),
+            suffix: String::new(),
+            tolerance,
+            label: None,
+        };
+        let dims = vec![
+            lin(0, (0.0, 0.0), (60.0, 0.0), DimDir::Horizontal, (0.0, 30.0), Some(Tolerance::Deviations { upper: 0.2, lower: -0.1 })),
+            lin(1, (0.0, 0.0), (0.0, 20.0), DimDir::Vertical, (-20.0, 0.0), None),
+            // down 20 for 60 across: reads down to the right
+            lin(2, (0.0, 20.0), (60.0, 0.0), DimDir::Aligned, (0.0, 0.0), None),
+        ];
+        let sheet = |standard, dimensions| {
+            let cut = SectionDef { name: 'A', of: ViewKind::Front, line: [[30.0, 0.0], [30.0, 20.0]], flip: false, half: false, uncut: false, steps: vec![], bend: None };
+            let spec = Spec { standard, dimensions, scale: Some(1.0), dims: dims.clone(), sections: vec![cut], general: "±0.1".into(), ..Default::default() };
+            let views: Vec<_> = block().into_iter().chain([ViewData { kind: ViewKind::Section('A'), curves: rect(40.0, 20.0), cut: vec![] }]).collect();
+            let (page, faults) = compose(&views, &spec).unwrap();
+            assert!(faults.is_empty(), "{faults:?}");
+            page
+        };
+        type Words = Vec<(String, f64, DVec2, f64)>;
+        let words = |p: &Page| -> Words { p.items.iter().filter_map(|i| if let Item::Text { at, height, text, turn, .. } = i { Some((text.clone(), *height, *at, *turn)) } else { None }).collect() };
+        let one = |w: &Words, t: &str| w.iter().find(|x| x.0 == t).unwrap_or_else(|| panic!("no {t}")).clone();
+        // length over width of every arrowhead
+        let arrows = |p: &Page| -> Vec<f64> { p.items.iter().filter_map(|i| if let Item::Fill { pts } = i { Some(pts[0].distance((pts[1] + pts[2]) / 2.0) / pts[1].distance(pts[2])) } else { None }).collect() };
+        let [plain, iso, asme] = [Standard::Plain, Standard::Iso, Standard::Asme].map(|s| sheet(s, false));
+
+        for (w, h) in [(words(&iso), vec![2.5, 3.5, 5.0]), (words(&asme), vec![3.0, 3.5, 5.0, 6.0])] {
+            assert!(h.iter().all(|h| w.iter().any(|x| x.1 == *h)) && w.iter().all(|x| h.contains(&x.1)), "{w:?}");
+        }
+        assert!(["SECTION A-A", "FRONT", "A"].iter().all(|t| one(&words(&asme), t).1 == 6.0 && one(&words(&iso), t).1 == 3.5));
+        assert!(one(&words(&asme), "+0.2").1 == 3.0 && one(&words(&iso), "+0.2").1 == 2.5 && one(&words(&plain), "+0.2").1 == 2.5);
+        assert!(one(&words(&plain), "SCALE 1:1").1 == 3.0);
+
+        let (a, i) = (arrows(&asme), arrows(&iso));
+        assert!(a.len() == 8 && a.iter().all(|r| (r - 3.0).abs() < 1e-9), "{a:?}");
+        // between 15 and 90 degrees at the tip
+        assert!(i.len() == 8 && i.iter().all(|r| (15.0..=90.0).contains(&(2.0 * (0.5 / r).atan().to_degrees()))), "{i:?}");
+        for (s, thick, thin) in [(Standard::Plain, 0.5, 0.25), (Standard::Iso, 0.5, 0.25), (Standard::Asme, 0.6, 0.3)] {
+            assert_eq!([Pen::Visible, Pen::Hidden, Pen::Thin, Pen::Centre].map(|p| p.width(s)), [thick, thin, thin, thin]);
+        }
+        let svg = [&iso, &asme].map(crate::to_svg);
+        assert!(svg[0].contains("stroke-width=\"0.5\"") && svg[1].contains("stroke-width=\"0.6\"") && svg[1].contains("stroke-width=\"0.3\"") && !svg[1].contains("stroke-width=\"0.25\""));
+
+        // ISO: along the line, read from the bottom or the right, the line whole below the text
+        let w = words(&iso);
+        let slope = -(20.0f64 / 60.0).atan();
+        let long = "63.246"; // the root of 60² + 20²
+        for (t, turn) in [("60", 0.0), ("20", FRAC_PI_2), (long, slope)] {
+            assert!((one(&w, t).3 - turn).abs() < 1e-9, "{t}: {}", one(&w, t).3);
+        }
+        assert!([&plain, &asme].iter().all(|p| words(p).iter().all(|x| x.3 == 0.0)));
+        let v = iso.views.iter().find(|v| v.kind == ViewKind::Front).unwrap();
+        let lines = |p: &Page, a: DVec2, b: DVec2| p.items.iter().any(|i| matches!(i, Item::Line { pts, pen: Pen::Thin } if pts.windows(2).any(|w| (w[0].distance(a) < 1e-6 && w[1].distance(b) < 1e-6) || (w[0].distance(b) < 1e-6 && w[1].distance(a) < 1e-6))));
+        let covers = |p: &Page, a: DVec2, b: DVec2| {
+            // from end to end, however many pieces it is in
+            let u = (b - a).normalize();
+            let mut runs: Vec<(f64, f64)> = p.items.iter().filter_map(|i| if let Item::Line { pts, pen: Pen::Thin } = i { Some(pts) } else { None }).flat_map(|l| l.windows(2)).filter(|w| w.iter().all(|q| (*q - a).perp_dot(u).abs() < 1e-6)).map(|w| ((w[0] - a).dot(u), (w[1] - a).dot(u))).map(|(x, y)| (x.min(y), x.max(y))).collect();
+            runs.sort_by(|x, y| x.0.total_cmp(&y.0));
+            runs.iter().fold(0.0f64, |to, r| if r.0 <= to + 1e-6 { to.max(r.1) } else { to }) >= a.distance(b) - 1e-6
+        };
+        // 30 above the lower edge, 20 left of the left one, and from corner to corner
+        let ends = [((0.0, 30.0), (60.0, 30.0)), ((-20.0, 0.0), (-20.0, 20.0)), ((0.0, 20.0), (60.0, 0.0))].map(|(a, b)| [v.at + DVec2::from(a), v.at + DVec2::from(b)]);
+        for [a, b] in ends {
+            assert!(covers(&iso, a, b) && !covers(&plain, a, b) && !covers(&asme, a, b));
+        }
+        for (t, [a, b]) in ["60", "20", long].iter().zip(ends) {
+            let u = if *t == "20" { DVec2::Y } else { (b - a).normalize() };
+            let up = (one(&w, t).2 - a).dot(u.perp());
+            // the lowest figures are 1 mm clear of the line: the text alone, or its lower tolerance
+            let want = if *t == "60" { 2.5 * 1.15 + 0.5 - 3.5 * 0.36 } else { 3.5 / 2.0 + 0.5 - 3.5 * 0.36 };
+            assert!((up - want).abs() < 1e-9, "{t} stands {up} above its line");
+        }
+        // the box for the pointer turns with the text
+        let b = iso.dims.iter().find(|b| b.id == 1).unwrap();
+        assert!((b.half.x - (1.75 + 0.8)).abs() < 1e-9 && (b.half.y - (2.0 * 3.5 * 0.6 / 2.0 + 1.0)).abs() < 1e-9 && b.centre.x < v.at.x - 20.0, "{b:?}");
+        // the overall height as well
+        let (o, p) = (sheet(Standard::Iso, true), sheet(Standard::Asme, true));
+        // of the front view, of the right view, and the one placed on it
+        assert_eq!(words(&o).iter().filter(|x| x.0 == "20").map(|x| x.3).collect::<Vec<_>>(), [FRAC_PI_2; 3]);
+        assert!(lines(&o, o.views[0].at - DVec2::new(8.0, 0.0), o.views[0].at + DVec2::new(-8.0, 20.0)) && arrows(&p).iter().all(|r| (r - 3.0).abs() < 1e-9));
+
+        // turned text in the files: a quarter turn, about the point it stands on
+        let at = one(&w, "20").2;
+        assert!(svg[0].contains(&format!("transform=\"rotate(-90.000 {:.3} {:.3})\"", at.x, iso.size.y - at.y)));
+        assert!(crate::to_dxf(&iso).contains(" 50\n90.0000\n") && !crate::to_dxf(&plain).contains(" 50\n"));
+        let pdf = crate::pdf::to_pdf(&iso);
+        crate::pdf::check(&pdf).unwrap();
+        assert!(String::from_utf8_lossy(&pdf).contains(" 0.00000 1.00000 -1.00000 0.00000 "));
+
+        // sheets from before there was a choice open as they were, and are written the same
+        let old = serde_json::to_string(&Spec::default()).unwrap();
+        assert!(!old.contains("standard") && serde_json::from_str::<Spec>(&old).unwrap().standard == Standard::Plain);
+        let new = Spec { standard: Standard::Asme, ..Default::default() };
+        assert_eq!(serde_json::from_str::<Spec>(&serde_json::to_string(&new).unwrap()).unwrap(), new);
+    }
+
+    /// A diameter by ISO: its line points at the centre and goes on level under the text.
+    #[test]
+    fn iso_diameters_stand_on_their_line() {
+        let round = |offset| Dim { id: 0, view: ViewKind::Front, shape: DimShape::Round { centre: DVec3::new(30.0, 0.0, 10.0), axis: DVec3::Y, radius: 8.0, diameter: true, jog: false }, offset: DVec2::from(offset), prefix: String::new(), suffix: String::new(), tolerance: None, label: None };
+        for (offset, outside) in [((20.0, 15.0), true), ((-20.0, 15.0), true), ((-3.0, -4.0), false)] {
+            let spec = Spec { standard: Standard::Iso, dimensions: false, scale: Some(1.0), dims: vec![round(offset)], ..Default::default() };
+            let (page, faults) = compose(&block(), &spec).unwrap();
+            assert!(faults.is_empty());
+            let c = page.views.iter().find(|v| v.kind == ViewKind::Front).unwrap().to_sheet(DVec2::new(30.0, 10.0));
+            let (at, turn) = page.items.iter().find_map(|i| if let Item::Text { at, text, turn, .. } = i { (text == "Ø16").then_some((*at, *turn)) } else { None }).unwrap();
+            let Some(Item::Fill { pts }) = page.items.iter().find(|i| matches!(i, Item::Fill { .. })) else { panic!() };
+            let (tip, back) = (pts[0], (pts[1] + pts[2]) / 2.0);
+            // on the circle, square to it
+            assert!((tip.distance(c) - 8.0).abs() < 1e-9 && (tip - c).perp_dot(back - tip).abs() < 1e-9);
+            if outside {
+                assert_eq!(turn, 0.0);
+                // the level line lies under the whole text, about 1 mm below
+                assert!(page.items.iter().any(|i| matches!(i, Item::Line { pts, .. } if pts.len() == 3 && (pts[1].y - pts[2].y).abs() < 1e-9
+                    && (0.9..=2.0).contains(&(at.y - pts[1].y)) && pts[1].x.min(pts[2].x) < at.x - 3.0 && pts[1].x.max(pts[2].x) > at.x + 3.0)));
+            } else {
+                // 3 across for 4 up, read from the bottom
+                assert!((turn - (4.0f64 / 3.0).atan()).abs() < 1e-9, "{turn}");
+            }
+        }
+    }
 
     fn curve(p: &[(f64, f64)]) -> ViewCurve {
         ViewCurve { points: p.iter().map(|p| DVec2::new(p.0, p.1)).collect(), hidden: false }

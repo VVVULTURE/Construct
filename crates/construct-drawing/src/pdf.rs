@@ -39,7 +39,7 @@ pub fn to_pdf(page: &Page) -> Vec<u8> {
         match it {
             Item::Line { pts, pen } if pts.len() >= 2 => {
                 let dash = if *pen == Pen::Hidden { "[5.67 2.83] 0 d" } else { "[] 0 d" };
-                let _ = writeln!(c, "{:.3} w {dash}", pen.width() * PT);
+                let _ = writeln!(c, "{:.3} w {dash}", pen.width(page.standard) * PT);
                 let _ = write!(c, "{:.3} {:.3} m", pts[0].x * PT, pts[0].y * PT);
                 for p in &pts[1..] {
                     let _ = write!(c, " {:.3} {:.3} l", p.x * PT, p.y * PT);
@@ -58,14 +58,20 @@ pub fn to_pdf(page: &Page) -> Vec<u8> {
                 let _ = writeln!(c, "q {:.3} 0 0 {:.3} {:.3} {:.3} cm /P{} Do Q", s.x, s.y, lo.x * PT, lo.y * PT, pictures.len());
                 pictures.push(logo);
             }
-            Item::Text { at, height, text, anchor } => {
+            Item::Text { at, height, text, anchor, turn } => {
                 let size = height * PT; // as the layout reckons widths, and as the SVG has it
                 let dx = match anchor {
                     Anchor::Start => 0.0,
                     Anchor::Middle => -approx_width(text, size) / 2.0,
                     Anchor::End => -approx_width(text, size),
                 };
-                let _ = writeln!(c, "BT /F1 {size:.2} Tf {:.3} {:.3} Td ({}) Tj ET", at.x * PT + dx, at.y * PT, lit(text));
+                let (sin, cos) = turn.sin_cos();
+                let (x, y) = (at.x * PT + dx * cos, at.y * PT + dx * sin);
+                if *turn == 0.0 {
+                    let _ = writeln!(c, "BT /F1 {size:.2} Tf {x:.3} {y:.3} Td ({}) Tj ET", lit(text));
+                } else {
+                    let _ = writeln!(c, "BT /F1 {size:.2} Tf {cos:.5} {sin:.5} {:.5} {cos:.5} {x:.3} {y:.3} Tm ({}) Tj ET", -sin, lit(text));
+                }
             }
             _ => {}
         }
