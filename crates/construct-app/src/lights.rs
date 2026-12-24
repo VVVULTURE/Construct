@@ -150,7 +150,7 @@ impl App {
             let hot = r.hovered() || r.dragged();
             let c = if hot || self.raytrace.light == Some(i) { Color32::from_rgb(255, 196, 90) } else { Color32::from_gray(190) };
             if let Some(m) = to(centre) {
-                painter.extend(egui::Shape::dashed_line(&[p, m], egui::Stroke::new(1.0, c.gamma_multiply(0.5)), 4.0, 5.0));
+                crate::sketcher::dashes(painter, p, m, egui::Stroke::new(1.0, c.gamma_multiply(0.5)), 4.0, 5.0);
             }
             let [red, green, blue] = l.color;
             let own = Color32::from_rgb(red, green, blue);

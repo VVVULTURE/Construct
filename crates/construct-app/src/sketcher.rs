@@ -10,6 +10,41 @@ use egui::{Color32, Pos2, Stroke};
 use glam::{DVec2, DVec3};
 use std::collections::BTreeSet;
 
+/// A dashed line, of which only what is in sight is made: seen from close by an end can be any
+/// number of pixels away, and a dash for every few of them would take all the memory there is.
+pub fn dashes(painter: &egui::Painter, a: Pos2, b: Pos2, stroke: Stroke, dash: f32, gap: f32) {
+    let sight = painter.clip_rect().expand(dash + gap);
+    let (from, by) = (DVec2::new(a.x as f64, a.y as f64), DVec2::new(b.x as f64 - a.x as f64, b.y as f64 - a.y as f64));
+    let (long, period) = (by.length(), (dash + gap) as f64);
+    if !(long > 0.0 && long.is_finite() && from.is_finite() && period > 0.0) {
+        return;
+    }
+    // how far along it comes into sight and goes out again
+    let way = by / long;
+    let (mut start, mut end) = (0.0, long);
+    for (p, v, lo, hi) in [(from.x, way.x, sight.min.x, sight.max.x), (from.y, way.y, sight.min.y, sight.max.y)] {
+        let (lo, hi) = (lo as f64 - p, hi as f64 - p);
+        if v.abs() < 1e-12 {
+            if lo > 0.0 || hi < 0.0 {
+                return;
+            }
+            continue;
+        }
+        start = f64::max(start, (lo / v).min(hi / v));
+        end = f64::min(end, (lo / v).max(hi / v));
+    }
+    let on = |t: f64| Pos2::new((from.x + way.x * t) as f32, (from.y + way.y * t) as f32);
+    // counted, as adding a few pixels to a large number may change nothing
+    let first = (start / period).floor();
+    let count = ((end - start) / period).ceil().max(0.0) as usize + 1;
+    for k in 0..count {
+        let t = (first + k as f64) * period;
+        if t < end {
+            painter.line_segment([on(t.max(0.0)), on((t + dash as f64).min(long))], stroke);
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Tool {
     Select,
@@ -1260,13 +1295,7 @@ impl SketchEdit {
         let guide = Color32::from_rgba_unmultiplied(110, 200, 255, 170);
         for (a, b) in &sn.guides {
             if let (Some(a), Some(b)) = (self.to_screen(cam, size, origin, *a), self.to_screen(cam, size, origin, *b)) {
-                let d = b - a;
-                let n = (d.length() / 6.0).floor().max(1.0) as usize;
-                for k in (0..n).step_by(2) {
-                    let t0 = k as f32 / n as f32;
-                    let t1 = ((k + 1) as f32 / n as f32).min(1.0);
-                    painter.line_segment([a + d * t0, a + d * t1], Stroke::new(1.0, guide));
-                }
+                dashes(painter, a, b, Stroke::new(1.0, guide), 6.0, 6.0);
             }
         }
         let col = Color32::from_rgb(255, 196, 64);
@@ -1881,6 +1910,39 @@ pub struct DimLayout {
     pub lines: Vec<[Pos2; 2]>,
     pub arrows: Vec<(Pos2, egui::Vec2)>,
     pub arc: Vec<Pos2>,
+}
+
+#[cfg(test)]
+mod dash_tests {
+    use super::*;
+
+    /// The dashes of a line in a window of 800 by 600.
+    fn drawn(a: Pos2, b: Pos2) -> Vec<[Pos2; 2]> {
+        let ctx = egui::Context::default();
+        let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(Pos2::ZERO, egui::vec2(800.0, 600.0))), ..Default::default() };
+        let mut out = ctx.run_ui(input, |ui| dashes(&ui.ctx().layer_painter(egui::LayerId::background()), a, b, Stroke::new(1.0, Color32::WHITE), 6.0, 6.0));
+        out.textures_delta.clear();
+        std::mem::take(&mut out.shapes).into_iter().filter_map(|s| if let egui::Shape::LineSegment { points, .. } = s.shape { Some(points) } else { None }).collect()
+    }
+
+    #[test]
+    fn only_what_is_in_sight_is_drawn() {
+        // all of it in sight: six on, six off, to the end
+        let near = drawn(Pos2::new(100.0, 100.0), Pos2::new(130.0, 100.0));
+        assert_eq!(near.iter().map(|d| (d[0].x, d[1].x)).collect::<Vec<_>>(), [(100.0, 106.0), (112.0, 118.0), (124.0, 130.0)]);
+        // to places far outside, any way round, and right through
+        // (so far out that no number tells one pixel from the next, few is all that is asked for)
+        for (far, least) in [(1e5, 20), (1e9, 20), (1e30f32, 0)] {
+            for (a, b) in [((400.0, 300.0), (far, 300.0)), ((far, far), (400.0, 300.0)), ((-far, 300.0), (far, 300.0)), ((400.0, -far), (400.0, far))] {
+                let n = drawn(a.into(), b.into()).len();
+                assert!((least..200).contains(&n), "{a:?} to {b:?}: {n}");
+            }
+            assert!(drawn(Pos2::new(far, 0.0), Pos2::new(far, 600.0)).is_empty());
+        }
+        for odd in [f32::NAN, f32::INFINITY] {
+            assert!(drawn(Pos2::new(1.0, 1.0), Pos2::new(odd, 1.0)).is_empty());
+        }
+    }
 }
 
 #[cfg(test)]

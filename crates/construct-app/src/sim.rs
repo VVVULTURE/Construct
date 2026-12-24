@@ -1682,7 +1682,7 @@ impl App {
                 for face in l.faces() {
                     let Some(fi) = b.face_names.iter().position(|n| *n == face.name) else { continue };
                     if let Some(end) = face_area_centre_normal(&b.mesh, fi as u32).and_then(|c| screen(c.1)) {
-                        painter.add(egui::Shape::dashed_line(&[tail, end], egui::Stroke::new(1.5, col), 6.0, 4.0));
+                        crate::sketcher::dashes(painter, tail, end, egui::Stroke::new(1.5, col), 6.0, 4.0);
                     }
                 }
                 arrow(tail, tip);
