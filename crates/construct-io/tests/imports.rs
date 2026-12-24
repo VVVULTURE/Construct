@@ -5,6 +5,7 @@ use construct_kernel_ogeom::OgeomSession;
 use construct_model::command::Command;
 use construct_model::engine::{Engine, SceneBodyKind};
 use construct_model::*;
+use glam::DVec3;
 use std::io::Write;
 
 fn add(doc: &mut Document, kind: FeatureKind) -> FeatureId {
@@ -177,9 +178,45 @@ fn a_hollow_mesh_makes_a_hollow_solid() {
         let mut doc = Document::new("x");
         doc.attachments.insert("a.stl".into(), construct_mesh::write_stl_binary(&m, "x"));
         let id = add(&mut doc, FeatureKind::ImportMesh { attachment: "a.stl".into() });
-        add(&mut doc, FeatureKind::MeshToBrep { body: BodyId(id, 0), merge_planar, large: None });
+        add(&mut doc, FeatureKind::MeshToBrep { body: BodyId(id, 0), merge_planar, level: false, large: None });
         let (v, errors, _) = made(&doc);
         assert!(errors.is_empty(), "{errors:?}");
         is(&v, &[784.0]);
     }
+}
+
+/// An L turned every way, from a file of single precision: its slanted faces come in as triangles in
+/// planes a little apart. Levelled it is an L of eight faces again, that takes a sketch and a hole.
+#[test]
+fn a_turned_mesh_gets_its_flat_faces_back() {
+    let out = [[0.0, 0.0], [40.0, 0.0], [40.0, 16.0], [16.0, 16.0], [16.0, 40.0], [0.0, 40.0f64]];
+    let turn = glam::DQuat::from_euler(glam::EulerRot::XYZ, 0.54, 0.3, 1.2);
+    let mut m = construct_mesh::TriMesh::default();
+    for z in [0.0, 12.0] {
+        m.positions.extend(out.map(|p| (turn * DVec3::new(p[0], p[1], z) + DVec3::new(30.0, -20.0, 5.0)).as_vec3().to_array()));
+    }
+    for i in 0..6u32 {
+        let j = (i + 1) % 6;
+        m.indices.extend([i, j, j + 6, i, j + 6, i + 6]);
+    }
+    for [a, b, c] in [[0, 1, 2], [0, 2, 3], [0, 3, 4], [0, 4, 5u32]] {
+        m.indices.extend([a, c, b, a + 6, b + 6, c + 6]);
+    }
+    let mut faces = vec![];
+    for level in [false, true] {
+        let mut doc = Document::new("x");
+        doc.attachments.insert("a.stl".into(), construct_mesh::write_stl_binary(&m, "x"));
+        let body = BodyId(add(&mut doc, FeatureKind::ImportMesh { attachment: "a.stl".into() }), 0);
+        let made = add(&mut doc, FeatureKind::MeshToBrep { body, merge_planar: true, level, large: None });
+        let mut e = Engine::new(Box::new(|| Box::new(OgeomSession::new())));
+        construct_io::wire_engine(&mut e);
+        let s = e.recompute(&doc);
+        assert_eq!(s.errors(), 0, "{:?}", s.status);
+        let b = s.body(body).unwrap();
+        faces.push(b.face_names.len());
+        let SceneBodyKind::Solid { mass: Some(k), .. } = &b.kind else { panic!() };
+        assert!((k.volume - 12288.0).abs() < 0.02, "{}", k.volume);
+        assert_eq!(s.status[&made].notes.is_empty(), !level, "{:?}", s.status[&made].notes);
+    }
+    assert!(faces[0] > 15 && faces[1] == 8, "{faces:?}");
 }

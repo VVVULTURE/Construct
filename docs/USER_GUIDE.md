@@ -237,8 +237,7 @@ numbers; FEATURE_STATUS.md says how they were checked. *Check buckling* is for l
 The **Generative** workspace makes a new part between places you choose, from nothing. Held places are green, pushed ones red; drag the knobs at a force's arrow to change it. Click the places (bodies, faces, or a
 typed point), say which are held and what pushes on the others, which bodies to stay clear of, how strong
 and how thick it must be and how it will be made. A run takes minutes. Under *Compare several* it does the
-same for other materials and thicknesses, and shows the outcomes side by side. The new part is a mesh with
-steps, to be smoothed or modelled over; check the final part again by a strength study.
+same for other materials and thicknesses, and shows the outcomes side by side. Click an outcome's picture or its dot in the chart to see it in the view. *Add the shape* puts it in the design as a mesh, *Add as a solid* as a form you can edit, joined with its places; check the final part again by a strength study.
 
 ## Components
 

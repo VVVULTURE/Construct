@@ -64,7 +64,7 @@ fn a_mesh_of_very_many_triangles_becomes_a_solid_when_allowed() {
         let mut doc = Document::new("x");
         doc.attachments.insert("a.stl".into(), construct_mesh::write_stl_binary(&fine_box(n), "x"));
         let mesh = add(&mut doc, FeatureKind::ImportMesh { attachment: "a.stl".into() });
-        let id = add(&mut doc, FeatureKind::MeshToBrep { body: BodyId(mesh, 0), merge_planar: true, large });
+        let id = add(&mut doc, FeatureKind::MeshToBrep { body: BodyId(mesh, 0), merge_planar: true, level: false, large });
         (doc, id)
     };
     // 12 · 91² are 99,372, and 12 · 92² are 101,568

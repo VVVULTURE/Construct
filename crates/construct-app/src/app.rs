@@ -2014,7 +2014,7 @@ impl App {
             "mesh2brep" => {
                 let mesh = self.sel_bodies().into_iter().find(|b| self.scene.as_ref().and_then(|s| s.body(*b)).is_some_and(|x| matches!(x.kind, SceneBodyKind::Mesh)));
                 match mesh {
-                    Some(body) => self.open_dialog(FeatureKind::MeshToBrep { body, merge_planar: true, large: None }, Field::Body),
+                    Some(body) => self.open_dialog(FeatureKind::MeshToBrep { body, merge_planar: true, level: true, large: None }, Field::Body),
                     None => self.wait_for(t, "a closed mesh body"),
                 }
             }
@@ -6758,9 +6758,12 @@ impl App {
                         changed |= paths::sweep_ui(&self.doc, sc, ui, way, &mut d.field, &mut split_marks);
                         changed |= op_combo(ui, op);
                     }
-                    FeatureKind::MeshToBrep { body, merge_planar, .. } => {
+                    FeatureKind::MeshToBrep { body, merge_planar, level, .. } => {
                         field_btn(ui, Field::Body, format!("Mesh: {}", body_label(body)), &mut d);
                         changed |= ui.checkbox(merge_planar, "Merge faces on the same plane").changed();
+                        if *merge_planar {
+                            changed |= ui.checkbox(level, "Level flat faces the file has rounded").on_hover_text("Puts the corners of flat faces exactly into one plane, moving them by far less than a thousandth of a millimetre for most files. Without it slanted faces stay triangles.").changed();
+                        }
                     }
                     FeatureKind::MeshEdit { body, op: MeshOp::Lattice { surface, cell, wall, skin, detail, .. } } => {
                         use construct_model::LatticeSurface as L;

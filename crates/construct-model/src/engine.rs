@@ -4479,7 +4479,7 @@ impl Engine {
                 let id = Self::new_body_id(st, fid);
                 st.bodies.insert(id, BodyState { h: out.body, names });
             }
-            FeatureKind::MeshToBrep { body, merge_planar, large } => {
+            FeatureKind::MeshToBrep { body, merge_planar, level, large } => {
                 let mb = st.meshes.get(body).ok_or_else(|| format!("{body} is not a mesh body"))?.clone();
                 let n = mb.indices.len() / 3;
                 if n > crate::MOST_UNASKED && *large == Some(false) && !self.large {
@@ -4498,8 +4498,14 @@ impl Engine {
                 if !construct_mesh::analyse(&tm, 45.0).watertight() {
                     return Err("the mesh has holes; fill them first (Mesh Edit)".into());
                 }
-                let pos: Vec<DVec3> = tm.positions.iter().map(|p| DVec3::new(p[0] as f64, p[1] as f64, p[2] as f64)).collect();
+                let mut pos: Vec<DVec3> = tm.positions.iter().map(|p| DVec3::new(p[0] as f64, p[1] as f64, p[2] as f64)).collect();
                 let tri: Vec<[usize; 3]> = tm.indices.chunks_exact(3).map(|t| [t[0] as usize, t[1] as usize, t[2] as usize]).collect();
+                if *merge_planar && *level {
+                    let done = construct_mesh::level::straighten(&mut pos, &tri);
+                    if done.faces > 0 {
+                        status.notes.push(format!("{} flat face{} made level again, for which corners moved by up to {:.1e} mm", done.faces, if done.faces == 1 { "" } else { "s" }, done.most));
+                    }
+                }
                 let out = self.kernel.mesh_to_brep(&pos, &tri, *merge_planar).map_err(ke)?;
                 let names = self.name(fid, &out, vec![])?;
                 st.meshes.remove(body);

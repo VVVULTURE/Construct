@@ -44,7 +44,7 @@ fn stopped_at_any_moment_the_next_one_comes_out_right() {
     let doc = design();
     let t = std::time::Instant::now();
     let right = looks(&engine().recompute(&doc));
-    let whole = t.elapsed();
+    let mut whole = t.elapsed();
     let many = if std::env::var_os("CONSTRUCT_MANY").is_some() { 400 } else { 24 };
     let (mut e, mut stopped) = (engine(), 0);
     for n in 0..many {
@@ -70,6 +70,8 @@ fn stopped_at_any_moment_the_next_one_comes_out_right() {
             assert!(s.bodies.is_empty() && s.status.is_empty());
         } else {
             assert_eq!(looks(&s), right, "round {n}: it was done before it was stopped");
+            // (the first may have been slow because the computer was busy)
+            whole = whole.mul_f64(0.8);
         }
         e.stop = Default::default();
         assert_eq!(looks(&e.recompute(&doc)), right, "round {n}, stopped after {after:?} of {whole:?}: {}", s.stopped);

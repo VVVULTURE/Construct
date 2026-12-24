@@ -281,6 +281,9 @@ Every push to `main` publishes a GitHub Release, versioned `<crate version>.<bui
 
 * New interface: a workspace switcher (Design, Surface, Sheet Metal, Mesh, Simulation, Manufacture, Render, Drawing) that picks the whole toolbar; tools grouped in dropdowns (CREATE, MODIFY, ASSEMBLE, CONSTRUCT, INSPECT, INSERT…) with the common ones pinned above them; pin or unpin any tool, or take it out of its menu (Customize), saved between sessions. Hand-drawn icons, a calmer dark theme, studio gradient backgrounds. The toolbar wraps instead of running off the window.
 * CAM tool library: saved cutters, starting speeds and feeds by workpiece material and spindle limit, and posts for GRBL, LinuxCNC and Fanuc as well as generic G-code. The Manufacture panel now has Additive and Subtractive tabs.
+* Mesh to B-Rep gives slanted flat faces of STL files back as one face each: corners the file has rounded are put into their planes first. Designs made before keep what they have.
+* Rounding an edge where a ring runs through a flat side could take all of the computer's memory.
+* Outcomes of a generative study have pictures and can be sorted, compared in a chart and shown in the view; `construct generative`.
 * A Generative workspace makes new parts between places. Its forces can be dragged in the view, and the part is seen growing. A solid can leave the places as bodies of their own.
 * Mesh to B-Rep joins flat places before it builds the solid, not after: 290,000 triangles of a ball in 5.7 s instead of 9.7 s, with the same faces and edges. It and Lattice end within about a second of Stop.
 * The status bar no longer counts what an open dialog only tries out as a feature error.

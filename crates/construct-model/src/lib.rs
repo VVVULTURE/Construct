@@ -2124,6 +2124,11 @@ pub enum FeatureKind {
         body: BodyId,
         #[serde(default)]
         merge_planar: bool,
+        /// Corners that a file has rounded are first put into the planes of their faces, which
+        /// otherwise stay triangles where they are not square to an axis. Not in designs made
+        /// before it could, whose later steps are on what they have.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        level: bool,
         /// See [`FeatureKind::large_mut`].
         #[serde(default, skip_serializing_if = "Option::is_none")]
         large: Option<bool>,
