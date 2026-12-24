@@ -2368,6 +2368,20 @@ impl KernelSession for OgeomSession {
         }
     }
 
+    fn move_faces(&mut self, body: BodyH, faces: &[FaceH], m: &DMat4) -> KResult<OpOut> {
+        if faces.is_empty() {
+            return Err(KernelError::Invalid("no faces selected".into()));
+        }
+        if let Some(out) = self.with_rounds(body, faces, &rounds::Act::Carry(m))? {
+            return Ok(out);
+        }
+        let mut out = self.carry(body, faces, m)?;
+        if self.rounds_beside(body, faces)? {
+            out.warnings.push("rounded edges beside the moved faces stayed where they were".into());
+        }
+        Ok(out)
+    }
+
     fn remove_faces(&mut self, body: BodyH, faces: &[FaceH]) -> KResult<OpOut> {
         if faces.is_empty() {
             return Err(KernelError::Invalid("no faces selected".into()));

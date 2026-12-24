@@ -141,6 +141,10 @@ Face, Delete Face, Move/Copy, Align, Lattice (fill a part with a light pattern u
 becomes a mesh). A Mesh to B-Rep of more than 100,000 triangles, or a Lattice that by an estimate comes to
 more than 3,000,000, is not shown beforehand: its dialog says how many, and OK makes it.
 
+**Move/Copy** takes whole bodies, or with **Faces** chosen in its dialog the faces of a solid: click all that
+belongs together, such as the wall, the top and the hole of a boss, and pull. Rounded edges beside them
+go along, as they do with Press Pull and Draft.
+
 A click on an edge for Fillet or Chamfer takes the edges that run on from it without a
 corner as well, such as the whole rim of a slot. Clear **Tangent chain** in the dialog to pick
 them one by one.

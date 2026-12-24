@@ -545,11 +545,12 @@ pub fn move_faces(
         let local = placement.inverse()? * *transform * placement;
         moved.insert(face.node(), surface.transformed(&local, tol)?);
     }
-    let built = rebuilt(
+    let built = rebuilt_carried(
         model,
         solid,
         &|_| 0.0,
         &|face| moved.get(&face.node()).cloned(),
+        Some(transform),
         tol,
     )?;
     still_sound(model, solid, &chosen, built, tol)
@@ -1216,11 +1217,32 @@ pub(crate) fn rebuilt(
     instead_of: &dyn Fn(&Shape) -> Option<SurfaceGeometry>,
     tol: Tolerances,
 ) -> OgeomResult<Built> {
-    match rebuilt_in(model, solid, amount_of, instead_of, Pass::Exact, tol) {
+    rebuilt_carried(model, solid, amount_of, instead_of, None, tol)
+}
+
+/// Construct: [`rebuilt`] where the faces given another surface were carried
+/// there by one rigid motion.
+fn rebuilt_carried(
+    model: &mut Model,
+    solid: &Shape,
+    amount_of: &dyn Fn(&Shape) -> f64,
+    instead_of: &dyn Fn(&Shape) -> Option<SurfaceGeometry>,
+    carried: Option<&ogeom_math::Transform>,
+    tol: Tolerances,
+) -> OgeomResult<Built> {
+    match rebuilt_in(model, solid, amount_of, instead_of, carried, Pass::Exact, tol) {
         // A refusal is asked again reading nearly tangent meetings as a
         // fit leaves them; an answer the exact rebuild gives is its own.
         Err(refused @ ogeom_core::OgeomError::Construction(_)) => {
-            match rebuilt_in(model, solid, amount_of, instead_of, Pass::NearTangent, tol) {
+            match rebuilt_in(
+                model,
+                solid,
+                amount_of,
+                instead_of,
+                carried,
+                Pass::NearTangent,
+                tol,
+            ) {
                 Err(ogeom_core::OgeomError::Construction(_)) => Err(refused),
                 other => other,
             }
@@ -1240,7 +1262,7 @@ fn rebuilt_continued(
     refused: ogeom_core::OgeomError,
     tol: Tolerances,
 ) -> OgeomResult<Built> {
-    match rebuilt_in(model, solid, amount_of, &|_| None, Pass::Continued, tol)
+    match rebuilt_in(model, solid, amount_of, &|_| None, None, Pass::Continued, tol)
         .and_then(|moved| right_side_out(model, moved, tol))
     {
         Err(ogeom_core::OgeomError::Cancelled) => Err(ogeom_core::OgeomError::Cancelled),
@@ -1285,6 +1307,7 @@ fn rebuilt_in(
     solid: &Shape,
     amount_of: &dyn Fn(&Shape) -> f64,
     instead_of: &dyn Fn(&Shape) -> Option<SurfaceGeometry>,
+    carried: Option<&ogeom_math::Transform>,
     pass: Pass,
     tol: Tolerances,
 ) -> OgeomResult<Built> {
@@ -1296,6 +1319,7 @@ fn rebuilt_in(
     // Move every surface.
     let span = ogeom_algo::shape_bounds(model, solid, tol)?.diagonal();
     let mut prepared: Vec<Prepared> = Vec::with_capacity(faces.len());
+    let mut went: Vec<bool> = Vec::with_capacity(faces.len());
     for face in &faces {
         let amount = amount_of(face);
         let Some(node) = model.node(face) else {
@@ -1344,8 +1368,15 @@ fn rebuilt_in(
         let grow = amount.abs() * 4.0 + 1.0;
         let mut fit_deviation = 0.0;
         let replacement = instead_of(face);
+        went.push(replacement.is_some());
         let moved: SurfaceGeometry = if let Some(given) = replacement {
-            given
+            // Construct: a carried face is run on past its edges as those
+            // that rest are.
+            if carried.is_some() {
+                run_on(&given, span)?
+            } else {
+                given
+            }
         } else if amount == 0.0 {
             // A face a draft or a partial offset leaves alone stays on its
             // own surface, whatever family that is: moving by nothing is
@@ -1353,30 +1384,7 @@ fn rebuilt_in(
             // window opens by the solid's own size, so a neighbour moved
             // beyond the face's edge still meets it; the face's trim, not
             // the window, says what is kept.
-            match surface {
-                SurfaceGeometry::Plane(p) => {
-                    let ((u0, u1), (v0, v1)) = surface.domain();
-                    PlaneSurface::over(p.plane(), (u0 - span, u1 + span), (v0 - span, v1 + span))?
-                        .into()
-                }
-                SurfaceGeometry::Cylinder(c) => {
-                    let (_, (v0, v1)) = surface.domain();
-                    CylinderSurface::new(c.cylinder(), (v0 - span, v1 + span))?.into()
-                }
-                SurfaceGeometry::Cone(co) => {
-                    // Up to the apex and no farther: past it is the other
-                    // nappe.
-                    let (_, (v0, v1)) = surface.domain();
-                    let apex = co.apex_height();
-                    let (lo, hi) = if apex <= v0 {
-                        ((v0 - span).max(apex), v1 + span)
-                    } else {
-                        (v0 - span, (v1 + span).min(apex))
-                    };
-                    ogeom_geom::ConeSurface::new(co.cone(), (lo, hi))?.into()
-                }
-                _ => surface.clone(),
-            }
+            run_on(surface, span)?
         } else {
             match surface {
                 SurfaceGeometry::Plane(p) => {
@@ -1569,6 +1577,32 @@ fn rebuilt_in(
             continue;
         }
         let vertex_tolerance = data.tolerance.get();
+        // Construct: a corner of a carried face goes along where it still
+        // lies on every seat there, stays where it still does here, and
+        // slides on the edge of two resting faces otherwise.
+        let along = carried
+            .filter(|_| seats.iter().any(|fi| went[*fi]))
+            .map(|t| t.apply(at));
+        if let Some(there) = along {
+            let mut found = None;
+            for p in [there, at] {
+                let mut off = 0.0_f64;
+                for fi in &seats {
+                    off = off.max(support_distance(&prepared, *fi, p, tol)?);
+                }
+                if off <= tol.confusion() {
+                    found = Some(p);
+                    break;
+                }
+            }
+            if found.is_none() {
+                found = slid_corner(model, &vertex, at, &edge_faces, (&went, &seats), &prepared, tol)?;
+            }
+            if let Some(p) = found {
+                new_vertices.insert(vertex.node(), (make_vertex(model, p).shape, p));
+                continue;
+            }
+        }
         // Independent constraints only: tangent faces share their normal and
         // must agree on the displacement, or the vertex tears.
         let read_seats = |model: &Model, reach: f64| -> OgeomResult<Seats> {
@@ -1711,7 +1745,8 @@ fn rebuilt_in(
             new_vertices.insert(vertex.node(), (built, moved));
             continue;
         }
-        let mut moved = at + solve_corner(&normals, &amounts, tol)?;
+        // (Construct: from where a carried face takes it.)
+        let mut moved = along.unwrap_or(at) + solve_corner(&normals, &amounts, tol)?;
         // Newton onto the moved surfaces: residuals are the signed
         // distances, gradients the normals, and the same least-squares
         // machinery takes the step.
@@ -1809,6 +1844,27 @@ fn rebuilt_in(
                 ogeom_bail!(Dangling, "curve is not in this model");
             };
             (geometry.clone(), *range)
+        };
+        // Construct: an edge of a carried face is looked for where the face
+        // takes it, unless it still lies on both sides where it is.
+        let curve = match carried {
+            Some(t) if sides.iter().any(|fi| went[*fi]) => {
+                use ogeom_geom::Transformable as _;
+                let mut off = 0.0_f64;
+                for i in 0..9 {
+                    let at = range.0 + (range.1 - range.0) * f64::from(i) / 8.0;
+                    let p = curve.point_at(at, tol)?;
+                    for fi in &sides {
+                        off = off.max(support_distance(&prepared, *fi, p, tol)?);
+                    }
+                }
+                if off <= tol.confusion() {
+                    curve
+                } else {
+                    curve.transformed(t, tol)?
+                }
+            }
+            _ => curve,
         };
         let forward = if edge.orientation() == Orientation::Reversed {
             edge.reversed()
@@ -3445,6 +3501,105 @@ fn solved_edge(
         return Ok(None);
     }
     Ok(Some((moved, miss)))
+}
+
+/// A surface with its window opened by `span` where it has one.
+fn run_on(surface: &SurfaceGeometry, span: f64) -> OgeomResult<SurfaceGeometry> {
+    use ogeom_geom::Surface as _;
+    Ok(match surface {
+        SurfaceGeometry::Plane(p) => {
+            let ((u0, u1), (v0, v1)) = surface.domain();
+            PlaneSurface::over(p.plane(), (u0 - span, u1 + span), (v0 - span, v1 + span))?
+                .into()
+        }
+        SurfaceGeometry::Cylinder(c) => {
+            let (_, (v0, v1)) = surface.domain();
+            CylinderSurface::new(c.cylinder(), (v0 - span, v1 + span))?.into()
+        }
+        SurfaceGeometry::Cone(co) => {
+            // Up to the apex and no farther: past it is the other
+            // nappe.
+            let (_, (v0, v1)) = surface.domain();
+            let apex = co.apex_height();
+            let (lo, hi) = if apex <= v0 {
+                ((v0 - span).max(apex), v1 + span)
+            } else {
+                (v0 - span, (v1 + span).min(apex))
+            };
+            ogeom_geom::ConeSurface::new(co.cone(), (lo, hi))?.into()
+        }
+        _ => surface.clone(),
+    })
+}
+
+/// Construct: where a corner of a carried face goes that stands at the end of
+/// a straight edge between two resting ones: on along that edge to the
+/// carried surface. Two of its seats can be tangent there (a wall and the
+/// round it runs into), and then their meeting is all that says where.
+fn slid_corner(
+    model: &Model,
+    vertex: &Shape,
+    at: Point,
+    edge_faces: &FastMap<TShapeId, Vec<usize>>,
+    (went, seats): (&[bool], &[usize]),
+    prepared: &[Prepared],
+    tol: Tolerances,
+) -> OgeomResult<Option<Point>> {
+    use ogeom_geom::Surface as _;
+    for fi in seats.iter().filter(|fi| !went[**fi]) {
+        for edge in explore(model, &prepared[*fi].shape, Filter::OfType(ShapeType::Edge))? {
+            let Some((a, b)) = edge_vertices(model, &edge)? else {
+                continue;
+            };
+            let rests = edge_faces
+                .get(&edge.node())
+                .is_some_and(|f| f.len() == 2 && f.iter().all(|fi| !went[*fi]));
+            if !rests || (a.node() != vertex.node() && b.node() != vertex.node()) {
+                continue;
+            }
+            let Some(EdgeRepr::Curve3d { curve, .. }) = model
+                .node(&edge)
+                .and_then(|n| n.data().as_edge())
+                .and_then(|d| d.curve3d())
+            else {
+                continue;
+            };
+            let Some(Curve::Line(line)) = model.geometry().curve(*curve) else {
+                continue;
+            };
+            let way = line.axis().direction.vector();
+            let mut p = at;
+            for _ in 0..16 {
+                let mut step = None;
+                for fi in seats.iter().filter(|fi| went[**fi]) {
+                    let surface = &prepared[*fi].surface;
+                    let (u, v) = ogeom_algo::project_on_surface(surface, p, 32, tol)?.parameters;
+                    let (du, dv) = surface.d1_at(u, v, tol)?;
+                    let n = du.cross(dv);
+                    let steep = n.dot(way) / n.magnitude();
+                    if !steep.is_finite() || steep.abs() < 1e-3 {
+                        continue;
+                    }
+                    let off = (p - surface.point_at(u, v, tol)?).dot(n) / n.magnitude();
+                    step = Some(-off / steep);
+                    break;
+                }
+                let Some(step) = step else { break };
+                p += way * step;
+                if step.abs() <= tol.confusion() * 1e-3 {
+                    break;
+                }
+            }
+            let mut off = 0.0_f64;
+            for fi in seats {
+                off = off.max(support_distance(prepared, *fi, p, tol)?);
+            }
+            if off <= tol.confusion() {
+                return Ok(Some(p));
+            }
+        }
+    }
+    Ok(None)
 }
 
 /// Refuse a re-solved corner that does not lie on every moved support it

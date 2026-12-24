@@ -2546,7 +2546,7 @@ impl App {
                     FeatureKind::Patch { .. } => Field::Profiles,
                     FeatureKind::FeaturePattern { faces: Some(_), .. } | FeatureKind::FeatureMirror { faces: Some(_), .. } => Field::Faces,
                     FeatureKind::Boss { .. } | FeatureKind::Rest { .. } | FeatureKind::ReverseNormal { .. } | FeatureKind::FeaturePattern { .. } | FeatureKind::FeatureMirror { .. } => Field::Body,
-                    FeatureKind::Draft { .. } | FeatureKind::PressPull { .. } | FeatureKind::DeleteFace { .. } | FeatureKind::SplitFace { .. } | FeatureKind::Untrim { .. } | FeatureKind::Emboss { .. } => Field::Faces,
+                    FeatureKind::Draft { .. } | FeatureKind::PressPull { .. } | FeatureKind::MoveFaces { .. } | FeatureKind::DeleteFace { .. } | FeatureKind::SplitFace { .. } | FeatureKind::Untrim { .. } | FeatureKind::Emboss { .. } => Field::Faces,
                     FeatureKind::Thread { .. } | FeatureKind::Lip { .. } | FeatureKind::GeometricPattern { .. } | FeatureKind::Rip { along: RipAlong::Face(_), .. } => Field::Face,
                     FeatureKind::Rip { .. } | FeatureKind::JoinByBend { .. } | FeatureKind::CornerClosure { .. } => Field::AxisEdge,
                     FeatureKind::ReplaceFace { .. } | FeatureKind::Snap { .. } => Field::Tools,
@@ -3267,6 +3267,7 @@ impl App {
             (
                 FeatureKind::Draft { faces, .. }
                 | FeatureKind::PressPull { faces, .. }
+                | FeatureKind::MoveFaces { faces, .. }
                 | FeatureKind::DeleteFace { faces }
                 | FeatureKind::Thicken { faces, .. }
                 | FeatureKind::OffsetSurface { faces, .. }
@@ -4414,8 +4415,15 @@ impl App {
     /// Move: red, green and blue arrows along X, Y and Z from the bodies' centre.
     fn move_handles(&mut self, ui: &mut egui::Ui, painter: &egui::Painter, rect: egui::Rect, size: DVec2) {
         let Some(d) = &self.dialog else { return };
-        let (FeatureKind::Move { bodies, translate, axis: about, angle } | FeatureKind::Occurrence { bodies, translate, axis: about, angle }) = &d.kind else { return };
+        let none = vec![];
+        let (bodies, translate, about, angle) = match &d.kind {
+            FeatureKind::Move { bodies, translate, axis, angle } | FeatureKind::Occurrence { bodies, translate, axis, angle } => (bodies, translate, axis, angle),
+            FeatureKind::MoveFaces { translate, axis, angle, .. } => (&none, translate, axis, angle),
+            _ => return,
+        };
         let Some(sc) = &self.scene else { return };
+        // faces turn about their own middle, bodies about the origin
+        let own = matches!(d.kind, FeatureKind::MoveFaces { .. }).then(|| sc.status.get(&d.edit.unwrap_or(FeatureId(self.doc.next_feature))).and_then(|s| s.anchor)).flatten().map(|a| a.0);
         let (mut mn, mut mx) = (DVec3::splat(f64::INFINITY), DVec3::splat(f64::NEG_INFINITY));
         for b in sc.bodies.iter().filter(|b| bodies.contains(&b.id)) {
             for p in &b.mesh.positions {
@@ -4424,13 +4432,13 @@ impl App {
                 mx = mx.max(v);
             }
         }
-        if !mn.is_finite() {
+        if !mn.is_finite() && own.is_none() {
             return;
         }
         let turn = sc.params.eval_field(angle, construct_params::Dim::ANGLE).ok();
         let about = *about;
         let vals: Vec<f64> = translate.iter().map(|e| sc.params.eval_field(e, construct_params::Dim::LENGTH).unwrap_or(0.0)).collect();
-        let mut centre = (mn + mx) * 0.5;
+        let mut centre = own.map_or((mn + mx) * 0.5, |m| m + DVec3::new(vals[0], vals[1], vals[2]));
         if matches!(d.kind, FeatureKind::Occurrence { .. }) {
             // the bodies stay: the arrows are for the copies
             let along = match about { OriginAxis::X => DVec3::X, OriginAxis::Y => DVec3::Y, OriginAxis::Z => DVec3::Z };
@@ -4445,7 +4453,7 @@ impl App {
             if let Some(nv) = self.linear_handle(ui, painter, rect, size, key, centre, dir, vals[i], col, false) {
                 let text = format!("{} mm", fmt_step(nv));
                 if let Some(dl) = &mut self.dialog
-                    && let FeatureKind::Move { translate, .. } | FeatureKind::Occurrence { translate, .. } = &mut dl.kind
+                    && let FeatureKind::Move { translate, .. } | FeatureKind::Occurrence { translate, .. } | FeatureKind::MoveFaces { translate, .. } = &mut dl.kind
                     && translate[i] != text
                 {
                     translate[i] = text;
@@ -4460,7 +4468,7 @@ impl App {
             OriginAxis::Y => (DVec3::Y, DVec3::new(1.0, 0.0, 1.0)),
             OriginAxis::Z => (DVec3::Z, DVec3::new(1.0, 1.0, 0.0)),
         };
-        let pivot = DVec3::new(vals[0], vals[1], vals[2]);
+        let pivot = own.unwrap_or(DVec3::ZERO) + DVec3::new(vals[0], vals[1], vals[2]);
         let hub = pivot + axis * (centre - pivot).dot(axis);
         // as wide as the bodies are far from the axis, and at least 110 px on screen
         let Some(px) = self.cam.project(hub, size) else { return };
@@ -4471,7 +4479,7 @@ impl App {
         if let Some(nv) = self.angle_handle(ui, painter, rect, size, "move-turn", hub, axis, side.normalize() * radius, turn.to_degrees()) {
             let text = format!("{} deg", fmt_step(nv));
             if let Some(dl) = &mut self.dialog
-                && let FeatureKind::Move { angle, .. } | FeatureKind::Occurrence { angle, .. } = &mut dl.kind
+                && let FeatureKind::Move { angle, .. } | FeatureKind::Occurrence { angle, .. } | FeatureKind::MoveFaces { angle, .. } = &mut dl.kind
                 && *angle != text
             {
                 *angle = text;
@@ -4873,7 +4881,7 @@ impl App {
             | FeatureKind::Sweep { targets, .. }
             | FeatureKind::Coil { targets, .. } => targets.contains(&body),
             FeatureKind::Loft { targets, sections, .. } => targets.contains(&body) || sections.iter().filter_map(|s| s.face.as_ref()).any(|f| f.body == body && f.name == name),
-            FeatureKind::Draft { faces, .. } | FeatureKind::PressPull { faces, .. } | FeatureKind::DeleteFace { faces } | FeatureKind::SplitFace { faces, .. } | FeatureKind::Untrim { faces, .. } | FeatureKind::Emboss { faces, .. } => {
+            FeatureKind::Draft { faces, .. } | FeatureKind::PressPull { faces, .. } | FeatureKind::MoveFaces { faces, .. } | FeatureKind::DeleteFace { faces } | FeatureKind::SplitFace { faces, .. } | FeatureKind::Untrim { faces, .. } | FeatureKind::Emboss { faces, .. } => {
                 faces.iter().any(|f| f.body == body && f.name == name)
             }
             FeatureKind::Hole { place: Some(p), .. } => p.face.body == body && p.face.name == name,
@@ -5553,6 +5561,7 @@ impl App {
         let mut split_marks: Vec<(String, egui::Rect)> = Vec::new();
         let mut scripted = customui::Asked::default();
         let mut chained = self.ui_cfg.tangent_chain;
+        let (faces_picked, bodies_picked) = (self.sel_faces(), self.sel_bodies());
         let mut form = std::mem::take(&mut self.form);
         let mut cancel = false;
         let mut changed = false;
@@ -5618,6 +5627,28 @@ impl App {
                 use construct_params::Dim;
                 let mut kind = d.kind.clone();
                 let placed = matches!(kind, FeatureKind::Occurrence { .. });
+                // what a new move takes
+                if d.edit.is_none() && let FeatureKind::Move { translate, axis, angle, .. } | FeatureKind::MoveFaces { translate, axis, angle, .. } = &kind {
+                    let faces = matches!(kind, FeatureKind::MoveFaces { .. });
+                    let mut to = None;
+                    ui.horizontal(|ui| {
+                        ui.label("Move");
+                        for (n, l, tip) in [(false, "Bodies", "whole bodies, turned about an axis through the origin"), (true, "Faces", "faces of a solid, turned about their middle; what is beside them follows")] {
+                            let r = ui.selectable_label(faces == n, l).on_hover_text(tip);
+                            split_marks.push((format!("move-{}", l.to_lowercase()), r.rect));
+                            if r.clicked() && faces != n {
+                                to = Some(n);
+                            }
+                        }
+                    });
+                    if let Some(n) = to {
+                        let (translate, axis, angle) = (translate.clone(), *axis, angle.clone());
+                        d.kind = if n { FeatureKind::MoveFaces { faces: faces_picked.clone(), translate, axis, angle } } else { FeatureKind::Move { bodies: bodies_picked.clone(), translate, axis, angle } };
+                        d.field = if n { Field::Faces } else { Field::Bodies };
+                        kind = d.kind.clone();
+                        changed = true;
+                    }
+                }
                 // what a new mirror takes
                 let mirrors = match &kind {
                     FeatureKind::Mirror { plane, .. } => Some((0, plane.clone())),
@@ -6457,6 +6488,19 @@ impl App {
                         changed |= plane_ui(ui, plane, &mut d.field);
                         changed |= expr_field(ui, "Angle", angle, sc, Dim::ANGLE);
                         changed |= ui.checkbox(flip, "Flip pull direction").changed();
+                    }
+                    FeatureKind::MoveFaces { faces, translate, axis, angle } => {
+                        field_btn(ui, Field::Faces, format!("Faces: {}", faces.len()), &mut d);
+                        for (l, t) in ["ΔX", "ΔY", "ΔZ"].iter().zip(translate.iter_mut()) {
+                            changed |= expr_field(ui, l, t, sc, Dim::LENGTH);
+                        }
+                        ui.horizontal(|ui| {
+                            ui.label("Turn about");
+                            for a in [OriginAxis::X, OriginAxis::Y, OriginAxis::Z] {
+                                changed |= ui.selectable_value(axis, a, format!("{a:?}")).changed();
+                            }
+                        });
+                        changed |= expr_field(ui, "Angle", angle, sc, Dim::ANGLE);
                     }
                     FeatureKind::PressPull { faces, distance } => {
                         field_btn(ui, Field::Faces, format!("Faces: {}", faces.len()), &mut d);
@@ -12784,6 +12828,7 @@ fn feature_icon(k: &FeatureKind) -> &'static str {
         FeatureKind::Coil { .. } => "coil",
         FeatureKind::Thread { .. } => "thread",
         FeatureKind::PressPull { .. } => "presspull",
+        FeatureKind::MoveFaces { .. } => "move",
         FeatureKind::DeleteFace { .. } => "deleteface",
         FeatureKind::ReplaceFace { .. } => "replaceface",
         FeatureKind::Split { .. } => "split",

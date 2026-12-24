@@ -290,6 +290,7 @@ Every push to `main` publishes a GitHub Release, versioned `<crate version>.<bui
 * A strength study says when a small hole is missing in its elements, and when its highest stress is in a sharp inner corner.
 * Milling: the last operation of a Fanuc-style program was written without its last checks; now it has them like the others.
 * Motion Study: joints can start and stop smoothly.
+* Move works on faces too: choose Faces in its dialog and pull a hole, a boss or a pocket to another place, or turn it.
 * Press Pull works beside rounded edges: they go along with the face and keep their radius. Pushing a round itself changes its radius, and a face goes on through what is in its way, so a blind hole can become a through hole.
 * Draft takes rounded edges beside the drafted faces along. Before, a rounded rim stayed where it was and hung over the leaning sides; designs with such a draft change when they are opened.
 * Fixed: Delete Face on the round of a half circle, such as the end of a slot, gave a damaged body.

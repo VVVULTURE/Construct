@@ -409,7 +409,11 @@ fn outward(fi: &construct_geom::FaceInfo) -> bool {
 }
 
 fn ke(e: KernelError) -> String {
-    e.to_string()
+    match e {
+        // our own words for what was given
+        KernelError::Invalid(s) => s,
+        e => e.to_string(),
+    }
 }
 
 /// Two bodies that overlap (volume > 0) or sit closer than a clearance.
@@ -4335,6 +4339,41 @@ impl Engine {
             FeatureKind::PressPull { faces, distance } => {
                 let d = Self::len(ev, distance)?;
                 self.face_op(st, fid, faces, Some(d), status)?;
+            }
+            FeatureKind::MoveFaces { faces, translate, axis, angle } => {
+                let m = Self::placing(ev, &Placed { translate: translate.clone(), axis: *axis, angle: angle.clone() })?;
+                let mut by_body: BTreeMap<BodyId, Vec<FaceH>> = BTreeMap::new();
+                for r in faces {
+                    let h = self.face(st, r, status)?;
+                    by_body.entry(r.body).or_default().push(h);
+                }
+                let (mut sum, mut all) = (DVec3::ZERO, 0.0);
+                for h in by_body.values().flatten() {
+                    let i = self.kernel.face_info(*h).map_err(ke)?;
+                    sum += i.centroid * i.area;
+                    all += i.area;
+                }
+                if !(all > 0.0) {
+                    return Err("no faces selected".into());
+                }
+                let mid = sum / all;
+                status.anchor = Some((mid, DVec3::ZERO));
+                if m.abs_diff_eq(DMat4::IDENTITY, 1e-12) {
+                    return Ok(());
+                }
+                let m = m * DMat4::from_translation(-mid);
+                let m = DMat4::from_translation(mid) * m;
+                for (bid, hs) in by_body {
+                    let b = st.bodies[&bid].clone();
+                    let out = self.kernel.move_faces(b.h, &hs, &m).map_err(|e| {
+                        let e = ke(e);
+                        let more = if e.contains("run into the rest") { ". Pick what is to go along as well, such as a hole through the faces" } else { "" };
+                        format!("{e}{more}")
+                    })?;
+                    status.warnings.extend(out.warnings.iter().cloned());
+                    let names = self.name(fid, &out, vec![&b.names])?;
+                    st.bodies.insert(bid, BodyState { h: out.body, names });
+                }
             }
             FeatureKind::DeleteFace { faces } => self.face_op(st, fid, faces, None, status)?,
             FeatureKind::ReplaceFace { face, with, also } => {

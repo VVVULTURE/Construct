@@ -219,3 +219,71 @@ fn rounds_go_with_drafted_faces() {
     // the rounds drafted too: they become cones, as before
     lean(&mut k, four, &|i| i.normal.z.abs() < 0.1, 11288.290_1, 10);
 }
+
+/// Faces moved as one piece: what stands on them or round them follows, rounds as well.
+#[test]
+fn faces_move_as_one_piece() {
+    use glam::DMat4;
+    let mut k = OgeomSession::new();
+    let go = |k: &mut OgeomSession, b: BodyH, m: DMat4, volume: f64, is: &dyn Fn(&FaceInfo) -> bool| {
+        let n = k.faces(b).unwrap().len();
+        let pick: Vec<FaceH> = k.faces(b).unwrap().into_iter().filter(|f| is(&k.face_info(*f).unwrap())).collect();
+        let was: Vec<DVec3> = pick.iter().map(|f| k.face_info(*f).unwrap().centroid).collect();
+        let o = k.move_faces(b, &pick, &m).unwrap();
+        let v = k.mass(o.body).unwrap().volume;
+        assert!((v - volume).abs() < 1e-6 * volume, "{v} for {volume}");
+        assert!(o.warnings.is_empty() && k.check(o.body).unwrap().is_empty(), "{:?}", o.warnings);
+        assert_eq!(k.faces(o.body).unwrap().len(), n);
+        for (f, c) in pick.iter().zip(was) {
+            let now: Vec<FaceH> = o.lineage.faces.iter().filter(|x| x.1.contains(&Parent::Face(*f))).map(|x| x.0).collect();
+            assert_eq!(now.len(), 1);
+            let i = k.face_info(now[0]).unwrap();
+            // (a flat face keeps its middle only where its outline goes along whole)
+            if i.kind != SurfaceKind::Plane {
+                // (a wall that gets longer has its middle higher up)
+                let off = i.centroid - m.transform_point3(c);
+                let up = if m.w_axis.z > 0.0 && m.w_axis.x == 8.0 { off.truncate().length() } else { off.length() };
+                assert!(up < 1e-6, "{} {}", i.centroid, m.transform_point3(c));
+            }
+        }
+        o.body
+    };
+    let by = |x: f64, y: f64, z: f64| DMat4::from_translation(DVec3::new(x, y, z));
+    let b = plate(&mut k);
+    let round_one = |i: &FaceInfo| i.kind == SurfaceKind::Cylinder;
+    // a hole
+    let t = rod(&mut k, 4.0, 10.0, at(20.0, 15.0, 0.0));
+    let holed = k.boolean(b, t, BoolOp::Subtract).unwrap().body;
+    go(&mut k, holed, by(11.0, -6.0, 0.0), 12000.0 - 160.0 * PI, &round_one);
+    // (over the side it would be another shape)
+    let f: Vec<FaceH> = k.faces(holed).unwrap().into_iter().filter(|f| round_one(&k.face_info(*f).unwrap())).collect();
+    assert!(k.move_faces(holed, &f, &by(18.0, 0.0, 0.0)).is_err());
+    // a boss and the round at its foot, whether that is picked or not
+    let c = rod(&mut k, 5.0, 8.0, at(20.0, 15.0, 10.0));
+    let boss = k.boolean(b, c, BoolOp::Union).unwrap().body;
+    let soft_boss = round(&mut k, boss, 2.0, |e| e.circle.is_some_and(|c| (c.0.z - 10.0).abs() < 1e-6));
+    let v = 12000.0 + 200.0 * PI + ring(5.0, 2.0, true);
+    let up = |i: &FaceInfo| i.kind == SurfaceKind::Cylinder || flat(i, DVec3::Z) && i.point.z > 17.0;
+    go(&mut k, soft_boss, by(8.0, 5.0, 0.0), v, &up);
+    go(&mut k, soft_boss, by(8.0, 5.0, 0.0), v, &|i| up(i) || i.kind == SurfaceKind::Torus);
+    go(&mut k, soft_boss, by(8.0, 5.0, 2.0), v + 50.0 * PI, &up);
+    // a pocket of 20 by 10 with corners of 3 and a floor of 1, moved and turned a right angle
+    let t = k.primitive(&Primitive::Box { dx: 20.0, dy: 10.0, dz: 6.0 }, &at(10.0, 10.0, 4.0)).unwrap().body;
+    let pocket = k.boolean(b, t, BoolOp::Subtract).unwrap().body;
+    let pocket = round(&mut k, pocket, 3.0, |e| (e.start.z - e.end.z).abs() > 5.5 && (e.start.z - e.end.z).abs() < 6.5);
+    let pocket = round(&mut k, pocket, 1.0, |e| (e.start.z - 4.0).abs() < 1e-6 && (e.end.z - 4.0).abs() < 1e-6);
+    let v = k.mass(pocket).unwrap().volume;
+    let inside = |i: &FaceInfo| i.point.x > 9.9 && i.point.x < 30.1 && i.point.y > 9.9 && i.point.y < 20.1 && i.point.z > 3.9 && i.point.z < 9.99;
+    go(&mut k, pocket, by(-4.0, 6.0, 0.0), v, &inside);
+    let mid = DVec3::new(20.0, 15.0, 0.0);
+    go(&mut k, pocket, DMat4::from_translation(mid) * DMat4::from_rotation_z(PI / 2.0) * DMat4::from_translation(-mid), v, &inside);
+    // the top leaning about its middle: as much goes on one side as comes on the other
+    let mid = DVec3::new(20.0, 15.0, 10.0);
+    let tilt = DMat4::from_translation(mid) * DMat4::from_rotation_y(0.1) * DMat4::from_translation(-mid);
+    go(&mut k, b, tilt, 12000.0, &|i| flat(i, DVec3::Z));
+    let four = round(&mut k, b, 3.0, upright);
+    go(&mut k, four, tilt, 12000.0 - 90.0 * (4.0 - PI), &|i| flat(i, DVec3::Z));
+    // and with a rounded edge along the way it leans: over it the round is as long as the slope
+    let one = round(&mut k, b, 2.0, |e| e.mid.z > 9.0 && e.mid.y < 1.0);
+    go(&mut k, one, tilt, 12000.0 - 4.0 * (1.0 - PI / 4.0) * 40.0 / 0.1f64.cos(), &|i| flat(i, DVec3::Z));
+}

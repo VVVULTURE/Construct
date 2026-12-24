@@ -3,7 +3,7 @@
 From https://crates.io/crates/ogeom-offset, LGPL-2.1-only (COPYING.LESSER). Construct uses this copy
 through `[patch.crates-io]` in its workspace's Cargo.toml. Its tests are left out.
 
-Five changes, on 2026-12-24. The first two are in `src/sheet/guided.rs`.
+Six changes, on 2026-12-24. The first two are in `src/sheet/guided.rs`.
 
 A loft through closed profiles that follows
 guides spreads each guide's pull round the profile by functions that go on smoothly across the
@@ -27,3 +27,10 @@ was moved. It is now rebuilt over its old place in the chart (`in_old_turn`). An
 closed keeps the vertex a seam ends on; it had one of its own, so that a cylinder with one rim in two
 arcs and one closed was refused. Construct's tests of both are in
 `construct-kernel-ogeom/tests/moving.rs`.
+
+`move_faces` (`src/shape.rs`): the rebuild now knows the motion. A corner or an edge between a carried
+face and a resting one goes along where it still lies on both, stays where it still does where it was,
+slides along the straight edge of two resting faces (`slid_corner`), and is otherwise solved from where
+it was carried to; carried surfaces are run on past their edges as resting ones are (`run_on`). Before,
+it was solved from its old place, and a pocket turned a right angle, a boss moved with the round at its
+foot or a top leaning over rounded corners was refused. Offsets and drafts give what they gave.

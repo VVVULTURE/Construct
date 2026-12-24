@@ -621,6 +621,11 @@ pub trait KernelSession: Send {
         Err(KernelError::Unsupported("offset faces".into()))
     }
     /// Removes `faces` and heals the gap by extending the neighbours (delete face / defeature).
+    /// Moves faces of a solid as one rigid piece, the faces around them following on their own
+    /// surfaces.
+    fn move_faces(&mut self, _body: BodyH, _faces: &[FaceH], _m: &DMat4) -> KResult<OpOut> {
+        Err(KernelError::Unsupported("moving faces".into()))
+    }
     fn remove_faces(&mut self, _body: BodyH, _faces: &[FaceH]) -> KResult<OpOut> {
         Err(KernelError::Unsupported("delete face".into()))
     }

@@ -1479,7 +1479,7 @@ fn for_each_expr_mut(kind: &mut FeatureKind, f: &mut dyn FnMut(&mut String)) {
             }
         }
         FeatureKind::Shell { thickness, .. } => f(thickness),
-        FeatureKind::Move { translate, angle, .. } | FeatureKind::Occurrence { translate, angle, .. } | FeatureKind::ComponentOrigin { translate, angle, .. } | FeatureKind::Derive { place: Some(Placed { translate, angle, .. }), .. } => {
+        FeatureKind::MoveFaces { translate, angle, .. } | FeatureKind::Move { translate, angle, .. } | FeatureKind::Occurrence { translate, angle, .. } | FeatureKind::ComponentOrigin { translate, angle, .. } | FeatureKind::Derive { place: Some(Placed { translate, angle, .. }), .. } => {
             translate.iter_mut().for_each(&mut *f);
             f(angle);
         }

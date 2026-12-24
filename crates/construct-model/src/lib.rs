@@ -1871,6 +1871,14 @@ pub enum FeatureKind {
         faces: Vec<FaceRef>,
         distance: String,
     },
+    /// Moves faces of a solid as one piece: turned about an axis through their middle, then
+    /// moved. What is beside them follows.
+    MoveFaces {
+        faces: Vec<FaceRef>,
+        translate: [String; 3],
+        axis: OriginAxis,
+        angle: String,
+    },
     /// Removes faces and heals the body (delete face, defeature).
     DeleteFace {
         faces: Vec<FaceRef>,
@@ -2385,6 +2393,7 @@ impl FeatureKind {
             FeatureKind::Coil { .. } => "Coil",
             FeatureKind::Thread { .. } => "Thread",
             FeatureKind::PressPull { .. } => "Press Pull",
+            FeatureKind::MoveFaces { .. } => "Move Faces",
             FeatureKind::DeleteFace { .. } => "Delete Face",
             FeatureKind::ReplaceFace { .. } => "Replace Face",
             FeatureKind::Split { .. } => "Split Body",
@@ -2609,7 +2618,7 @@ impl FeatureKind {
                 }
             }
             FeatureKind::Shell { thickness, .. } => v.push(thickness),
-            FeatureKind::Move { translate, angle, .. } | FeatureKind::Occurrence { translate, angle, .. } | FeatureKind::ComponentOrigin { translate, angle, .. } | FeatureKind::Derive { place: Some(Placed { translate, angle, .. }), .. } => {
+            FeatureKind::MoveFaces { translate, angle, .. } | FeatureKind::Move { translate, angle, .. } | FeatureKind::Occurrence { translate, angle, .. } | FeatureKind::ComponentOrigin { translate, angle, .. } | FeatureKind::Derive { place: Some(Placed { translate, angle, .. }), .. } => {
                 v.extend(translate.iter().map(|s| s.as_str()));
                 v.push(angle);
             }
@@ -2961,7 +2970,7 @@ impl FeatureKind {
                     SplitTool::Plane(p) => plane(p, &mut d),
                 }
             }
-            FeatureKind::PressPull { faces, .. } | FeatureKind::DeleteFace { faces } => d.extend(faces.iter().map(|f| f.body.0)),
+            FeatureKind::MoveFaces { faces, .. } | FeatureKind::PressPull { faces, .. } | FeatureKind::DeleteFace { faces } => d.extend(faces.iter().map(|f| f.body.0)),
             FeatureKind::SilhouetteSplit { body, along, .. } => {
                 d.insert(body.0);
                 axis(along, &mut d);

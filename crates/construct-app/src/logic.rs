@@ -1314,3 +1314,51 @@ fn a_mesh_is_reduced_by_clicks() {
     r.a.commit_dialog();
     assert_eq!(triangles(&mut r), near);
 }
+
+/// Move on faces: chosen in its dialog, a face clicked and pulled along by its arrow; turned about
+/// its middle; bodies again.
+#[test]
+fn faces_are_moved_by_clicks() {
+    let mut r = Run::new();
+    let id = BodyId(r.add("20"), 0);
+    r.shown();
+    let volume = |r: &mut Run| {
+        r.shown();
+        (0..3).for_each(|_| r.frame(vec![]));
+        let s = r.a.scene.as_ref().unwrap();
+        assert_eq!(s.errors(), 0, "{:?}", s.status);
+        if let SceneBodyKind::Solid { mass: Some(m), .. } = &s.body(id).unwrap().kind { (m.volume, m.centroid) } else { panic!() }
+    };
+    let (was, mid) = volume(&mut r);
+    r.a.run_tool("move");
+    volume(&mut r);
+    r.click("move-faces");
+    assert!(matches!(&r.a.dialog.as_ref().unwrap().kind, FeatureKind::MoveFaces { faces, .. } if faces.is_empty()) && r.a.dialog.as_ref().unwrap().field == Field::Faces);
+    let top = r.a.scene.as_ref().unwrap().body(id).unwrap().mesh.positions.iter().map(|p| f64::from(p[2])).fold(f64::NEG_INFINITY, f64::max);
+    r.click_on(DVec3::new(mid.x + 2.0, mid.y - 2.0, top));
+    let set = |r: &mut Run, z: &str, turn: &str| {
+        let Some(FeatureKind::MoveFaces { faces, translate, axis, angle }) = r.a.dialog.as_mut().map(|d| &mut d.kind) else { panic!() };
+        assert_eq!(faces.len(), 1);
+        (translate[2], *axis, *angle) = (z.into(), OriginAxis::Y, turn.into());
+        r.a.want += 1;
+    };
+    set(&mut r, "5 mm", "0");
+    let up = volume(&mut r).0;
+    assert!((up / was - 1.25).abs() < 1e-9, "{was} {up}");
+    // the arrows are where the face is now
+    assert!(r.a.handle_rects.contains_key("move-z"), "{:?}", r.a.handle_rects.keys().collect::<Vec<_>>());
+    set(&mut r, "0 mm", "10 deg");
+    let (same, leaned) = volume(&mut r);
+    assert!((same - was).abs() < 1e-6 && (leaned.x - mid.x).abs() > 0.1);
+    r.a.commit_dialog();
+    volume(&mut r);
+    let kind = r.a.doc.features.last().unwrap().kind.clone();
+    assert_eq!(serde_json::from_str::<FeatureKind>(&serde_json::to_string(&kind).unwrap()).unwrap(), kind);
+    // and back to whole bodies
+    r.a.run_tool("move");
+    (0..3).for_each(|_| r.frame(vec![]));
+    r.click("move-faces");
+    (0..3).for_each(|_| r.frame(vec![]));
+    r.click("move-bodies");
+    assert!(matches!(&r.a.dialog.as_ref().unwrap().kind, FeatureKind::Move { .. }) && r.a.dialog.as_ref().unwrap().field == Field::Bodies);
+}

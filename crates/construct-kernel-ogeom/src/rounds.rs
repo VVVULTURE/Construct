@@ -14,6 +14,7 @@ const SMOOTH: f64 = 2e-3;
 pub(super) enum Act<'a> {
     Push(f64),
     Lean { neutral: &'a Frame3, pull: DVec3, angle: f64 },
+    Carry(&'a DMat4),
 }
 
 /// A face that rounds an edge, or a corner between such.
@@ -142,6 +143,22 @@ impl OgeomSession {
         self.finish(built, &fs, &es)
     }
 
+    /// Faces moved as they are.
+    pub(super) fn carry(&mut self, body: BodyH, faces: &[FaceH], m: &DMat4) -> KResult<OpOut> {
+        let (s, fs, es) = self.body_faces_edges(body)?;
+        let picked: Vec<Shape> = faces.iter().map(|h| self.shape(*h).cloned()).collect::<KResult<_>>()?;
+        let c = |i: usize| v3(m.col(i).truncate());
+        let t = ogeom::math::Transform::from_parts(ogeom::math::Matrix3::from_columns(c(0), c(1), c(2)), 1.0, c(3), 1e-9).map_err(err)?;
+        let built = ogeom::offset::move_faces(&mut self.model, &s, &picked, &t, T).map_err(err)?;
+        self.finish(built, &fs, &es)
+    }
+
+    /// The corners of the box round a body.
+    fn corners(&self, body: BodyH) -> KResult<[DVec3; 8]> {
+        let (lo, hi) = self.bounds(body)?;
+        Ok(std::array::from_fn(|i| DVec3::new([lo.x, hi.x][i & 1], [lo.y, hi.y][i >> 1 & 1], [lo.z, hi.z][i >> 2])))
+    }
+
     /// Whether rounded edges run along faces that are not such themselves.
     pub(super) fn rounds_beside(&self, body: BodyH, faces: &[FaceH]) -> KResult<bool> {
         Ok(self.rounds(body)?.iter().any(|(f, r)| !faces.contains(f) && r.sides.iter().any(|s| faces.contains(s))))
@@ -153,7 +170,7 @@ impl OgeomSession {
     pub(super) fn with_rounds(&mut self, body: BodyH, picked: &[FaceH], act: &Act) -> KResult<Option<OpOut>> {
         let rounds = self.rounds(body)?;
         // (a round that is drafted itself becomes a cone)
-        let (pushed, by) = match act { Act::Push(by) => (true, *by), Act::Lean { .. } => (false, 0.0) };
+        let (pushed, by) = match act { Act::Push(by) => (true, *by), _ => (false, 0.0) };
         let mut own: BTreeSet<FaceH> = picked.iter().copied().filter(|f| pushed && rounds.contains_key(f)).collect();
         // what has to go: rounds that run along a moving face or change themselves, what goes on
         // from those, and what lies on them
@@ -164,11 +181,8 @@ impl OgeomSession {
         // how far from where it was an edge may be found again
         let reach = match act {
             Act::Push(by) => by.abs(),
-            Act::Lean { neutral, pull, angle } => {
-                let (lo, hi) = self.bounds(body)?;
-                let far = (0..8).map(|i| (DVec3::new([lo.x, hi.x][i & 1], [lo.y, hi.y][i >> 1 & 1], [lo.z, hi.z][i >> 2]) - neutral.origin).dot(pull.normalize_or_zero()).abs()).fold(0.0, f64::max);
-                far * angle.tan().abs()
-            }
+            Act::Lean { neutral, pull, angle } => self.corners(body)?.into_iter().map(|p| (p - neutral.origin).dot(pull.normalize_or_zero()).abs()).fold(0.0, f64::max) * angle.tan().abs(),
+            Act::Carry(m) => self.corners(body)?.into_iter().map(|p| m.transform_point3(p).distance(p)).fold(0.0, f64::max),
         };
         loop {
             let more: Vec<FaceH> = rounds.iter().filter(|(f, r)| !off.contains(f) && (r.sides.iter().any(|s| off.contains(s)) || r.on.iter().any(|n| off.contains(n) && !rounds[n].sides.contains(f)))).map(|(f, _)| *f).collect();
@@ -216,6 +230,7 @@ impl OgeomSession {
             return Err(KernelError::Invalid(format!("that is as much as the round's radius of {:.4} mm or more: nothing would be left of it", rounds[f].radius)));
         }
         let last = order.values().copied().max().unwrap_or(0);
+        let stands = std::cell::Cell::new(false);
         let run = |this: &mut Self, act: Option<&Act>| -> KResult<Track> {
             let by = if act.is_some() { by } else { 0.0 };
             let reach = if act.is_some() { reach } else { 0.0 };
@@ -234,9 +249,11 @@ impl OgeomSession {
                 let out = match act {
                     Act::Push(by) => this.move_plainly(t.body, &now, *by)?,
                     Act::Lean { neutral, pull, angle } => this.lean(t.body, &now, neutral, *pull, *angle)?,
+                    Act::Carry(m) => this.carry(t.body, &now, m)?,
                 };
                 t.step(out, &BTreeMap::new());
             }
+            stands.set(true);
             for n in 0..=last {
                 let map = this.edge_face_map(t.body)?;
                 let mut made: BTreeMap<EdgeH, FaceH> = BTreeMap::new();
@@ -301,7 +318,8 @@ impl OgeomSession {
         if !good {
             return Ok(None);
         }
-        let mut t = run(self, Some(act)).map_err(|e| KernelError::Invalid(format!("the rounded edges beside it cannot be made again there: {}", match e { KernelError::Invalid(s) => s, e => e.to_string() })))?;
+        stands.set(false);
+        let mut t = run(self, Some(act)).map_err(|e| if !stands.get() { e } else { KernelError::Invalid(format!("the rounded edges beside it cannot be made again there: {}", match e { KernelError::Invalid(s) => s, e => e.to_string() })) })?;
         // a corner is made with its edges and says nothing of where it came from
         for f in off.iter().filter(|f| rounds[f].sides.is_empty()) {
             let mut best: Option<(f64, usize)> = None;
