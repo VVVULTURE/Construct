@@ -36,6 +36,12 @@ impl Surface {
         Surface { tris, size, by }
     }
 
+    /// Whether one of the triangles nearer than `far` looks about the way `n` does.
+    pub fn faces(&self, p: DVec3, n: DVec3, far: f64) -> bool {
+        let Some(near) = self.by.get(&(p / self.size).floor().to_array().map(|v| v as i64)) else { return false };
+        near.iter().map(|t| &self.tris[*t as usize]).any(|t| (t[1] - t[0]).cross(t[2] - t[0]).normalize_or_zero().dot(n) > 0.5 && dist_point_tri(p, t) < far)
+    }
+
     /// The nearest place, and the triangle it is on.
     pub fn nearest_of(&self, p: DVec3) -> Option<(DVec3, usize)> {
         let near = self.by.get(&(p / self.size).floor().to_array().map(|v| v as i64))?;
@@ -50,25 +56,29 @@ impl Surface {
 
 /// The sharp edges of a surface: where its faces bend by more than 30°, and the corners where such lines
 /// meet, end or turn.
-struct Sharp {
+pub(crate) struct Sharp {
     lines: Vec<[DVec3; 2]>,
+    /// Those that go inwards, where the part is round them.
+    inner: Vec<[DVec3; 2]>,
     corners: Vec<DVec3>,
 }
 
 impl Sharp {
     /// Lines that hang together count when they are longer than `least` in all: shorter ones are roughness
     /// between small triangles.
-    fn of(m: &TriMesh, least: f64) -> Sharp {
+    pub fn of(m: &TriMesh, least: f64) -> Sharp {
         let m = m.welded(m.slack());
         let at = |i: u32| DVec3::from(m.positions[i as usize].map(f64::from));
-        let mut beside: std::collections::BTreeMap<[u32; 2], Vec<DVec3>> = Default::default();
+        let mut beside: std::collections::BTreeMap<[u32; 2], Vec<(DVec3, DVec3)>> = Default::default();
         for t in m.indices.chunks_exact(3) {
             let n = (at(t[1]) - at(t[0])).cross(at(t[2]) - at(t[0])).normalize_or_zero();
             if n != DVec3::ZERO {
-                (0..3).for_each(|k| { let (a, b) = (t[k], t[(k + 1) % 3]); beside.entry([a.min(b), a.max(b)]).or_default().push(n) });
+                (0..3).for_each(|k| { let (a, b) = (t[k], t[(k + 1) % 3]); beside.entry([a.min(b), a.max(b)]).or_default().push((n, at(t[(k + 2) % 3]))) });
             }
         }
-        let sharp: Vec<[u32; 2]> = beside.into_iter().filter(|(_, n)| n.len() == 2 && n[0].dot(n[1]) < 30f64.to_radians().cos()).map(|e| e.0).collect();
+        // inwards where the one face rises over the other
+        let inwards = |e: &[u32; 2]| beside.get(e).is_some_and(|n| (n[1].1 - at(e[0])).dot(n[0].0) > 0.0);
+        let sharp: Vec<[u32; 2]> = beside.iter().filter(|(_, n)| n.len() == 2 && n[0].0.dot(n[1].0) < 30f64.to_radians().cos()).map(|e| *e.0).collect();
         let mut to: HashMap<u32, u32> = HashMap::new();
         fn root(to: &mut HashMap<u32, u32>, mut a: u32) -> u32 {
             while let Some(b) = to.get(&a).copied().filter(|b| *b != a) {
@@ -92,12 +102,21 @@ impl Sharp {
             ways.entry(*b).or_default().push(-d);
         }
         let turns = |w: &Vec<DVec3>| w.len() != 2 || w[0].dot(w[1]) > -(30f64.to_radians().cos());
-        Sharp { lines: sharp.iter().map(|[a, b]| [at(*a), at(*b)]).collect(), corners: ways.iter().filter(|w| turns(w.1)).map(|w| at(*w.0)).collect() }
+        Sharp { inner: sharp.iter().filter(|e| inwards(e)).map(|[a, b]| [at(*a), at(*b)]).collect(), lines: sharp.iter().map(|[a, b]| [at(*a), at(*b)]).collect(), corners: ways.iter().filter(|w| turns(w.1)).map(|w| at(*w.0)).collect() }
+    }
+
+    /// Whether a place is this near to a sharp edge that goes inwards.
+    pub fn within(&self, p: DVec3, far: f64) -> bool {
+        Sharp::on(&self.inner, p, far).is_some()
     }
 
     /// The place on a sharp edge nearest to `p`, up to `far` away.
     fn nearest(&self, p: DVec3, far: f64) -> Option<DVec3> {
-        self.lines
+        Sharp::on(&self.lines, p, far)
+    }
+
+    fn on(lines: &[[DVec3; 2]], p: DVec3, far: f64) -> Option<DVec3> {
+        lines
             .iter()
             .map(|[a, b]| { let d = *b - *a; *a + d * ((p - *a).dot(d) / d.length_squared().max(1e-300)).clamp(0.0, 1.0) })
             .map(|q| (q.distance(p), q))

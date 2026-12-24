@@ -1,7 +1,7 @@
 //! A static study with elements that follow the surface: the supports and loads of a [`Study`], put on
 //! the real faces of the part.
 
-use super::fill::{Surface, filled};
+use super::fill::{Sharp, Surface, filled};
 use super::tet::{pull_in, solve_warm};
 use super::*;
 
@@ -155,8 +155,15 @@ pub fn solve_on_surface(part: &TriMesh, study: &Study) -> Result<SurfaceResults,
     if let Some((least, share)) = thin {
         notes.push(format!("a wall has only {least} element{} through it, on {:.0} % of the outside: the stress there can be far off; take a smaller size", if least == 1 { "" } else { "s" }, (100.0 * share).max(1.0)));
     }
+    let top = (0..mesh.nodes.len()).max_by(|a, b| at.von_mises[*a].total_cmp(&at.von_mises[*b])).map(|n| mesh.nodes[n]);
+    if let Some(p) = top.filter(|p| Sharp::of(part, 3.0 * size).within(*p, 0.75 * size)) {
+        notes.push(format!("the highest stress is in a sharp inner corner, at ({:.1}, {:.1}, {:.1}): there it rises with every smaller size and has no true value; give the corner its real radius to judge it", p.x, p.y, p.z));
+    }
     if missed.abs() > TOLD {
         notes.push(format!("the elements have {:.1} % {} volume than the part; a smaller size follows it better", missed.abs(), if missed > 0.0 { "less" } else { "more" }));
+    }
+    if let Some((at, area)) = overlooked(part, &mesh, size) {
+        notes.push(format!("something smaller than the elements, such as a hole or a slot, is missing in them near ({:.1}, {:.1}, {:.1}), {area:.1} mm² of it: take a smaller size if it matters", at.x, at.y, at.z));
     }
     if left > 0 {
         notes.push(format!("at {left} places a sharp edge of the part is blunt in the elements; a smaller size follows it"));
@@ -171,6 +178,48 @@ pub fn solve_on_surface(part: &TriMesh, study: &Study) -> Result<SurfaceResults,
         mesh,
         at,
     })
+}
+
+/// Where most of the part's own surface has no outside of an element beside it that looks the same way, and how
+/// much (mm²): there a small hole or slot was filled in, or a thin rib left out. The volume hardly tells that.
+fn overlooked(part: &TriMesh, m: &TetMesh, size: f64) -> Option<(DVec3, f64)> {
+    use rayon::prelude::*;
+    let sides: Vec<[DVec3; 3]> = m.sides.iter().flat_map(|s| { let p = s.map(|n| m.nodes[n as usize]); [[p[0], p[3], p[5]], [p[3], p[1], p[4]], [p[5], p[4], p[2]], [p[3], p[4], p[5]]] }).collect();
+    let skin = Surface::of(sides, 0.6 * size);
+    let missed: Vec<(DVec3, f64)> = (0..part.triangle_count())
+        .into_par_iter()
+        .flat_map_iter(|t| {
+            let [a, b, c] = part.tri(t);
+            let n = (b - a).cross(c - a);
+            // places no further apart than half an element
+            let many = ((a.distance(b).max(b.distance(c)).max(c.distance(a)) / (0.5 * size)).ceil() as usize).clamp(1, 400);
+            let area = n.length() / 2.0 / (many * many) as f64;
+            let n = n.normalize_or_zero();
+            let mut out = vec![];
+            for i in 0..many {
+                for j in 0..many - i {
+                    for turned in [false, true] {
+                        if turned && i + j + 1 >= many {
+                            continue;
+                        }
+                        let k = if turned { 2.0 / 3.0 } else { 1.0 / 3.0 };
+                        let p = a + (b - a) * ((i as f64 + k) / many as f64) + (c - a) * ((j as f64 + k) / many as f64);
+                        if n != DVec3::ZERO && !skin.faces(p, n, 0.5 * size) {
+                            out.push((p, area));
+                        }
+                    }
+                }
+            }
+            out
+        })
+        .collect();
+    // what lies together counts together; single specks are the roughness of a mesh
+    let mut by: std::collections::BTreeMap<[i64; 3], (DVec3, f64)> = Default::default();
+    for (p, a) in missed {
+        let to = by.entry((p / (3.0 * size)).floor().to_array().map(|v| v as i64)).or_default();
+        *to = (to.0 + p * a, to.1 + a);
+    }
+    by.into_values().max_by(|a, b| a.1.total_cmp(&b.1)).filter(|m| m.1 > 0.25 * size * size).map(|(p, a)| (p / a, a))
 }
 
 /// Which body each node belongs to, by what hangs together through elements.
@@ -435,13 +484,34 @@ mod tests {
         }
         for i in 0..6u32 {
             let k = (i + 1) % 6;
-            m.indices.extend([i, k, k + 6, i, k + 6, i + 6]);
+            m.indices.extend([i, k + 6, k, i, i + 6, k + 6]);
         }
         for t in [[0, 1, 2], [0, 2, 3], [0, 3, 4], [0, 4, 5]] {
             m.indices.extend([t[0], t[2], t[1]].map(|v: u32| v + 6));
             m.indices.extend(t);
         }
+        assert!((construct_mesh::analyse(&m, 45.0).volume - 10_000.0).abs() < 1e-2);
         m
+    }
+
+    /// An angle pushed at the end of its leg: the highest stress is in its sharp inner corner, rises as the elements
+    /// get smaller, and that is told; half way out it is that of the beam and stays. A bar has no such corner.
+    #[test]
+    fn a_sharp_inner_corner_is_told() {
+        let part = angle();
+        let study = |size: f64| {
+            let mut s = Study::new(Material::STEEL, size);
+            s.fixed = vec![faces(&part, |p| p.z < 1e-6)];
+            s.loads = vec![Load::Force { patch: faces(&part, |p| p.z > 30.0 - 1e-6), force: DVec3::X * 1000.0 }];
+            solve_on_surface(&part, &s).unwrap()
+        };
+        let (a, b) = (study(2.5), study(1.25));
+        // 7 mm under the push, a third of the way down the leg of 20 × 10: M / W = 1000 × 7 / 333.33
+        let beam = |r: &SurfaceResults| { let v: Vec<f64> = (0..r.mesh.nodes.len()).filter(|n| { let p = r.mesh.nodes[*n]; p.x > 10.0 - 1e-6 && (p.z - 23.0).abs() < 0.7 && (p.y - 10.0).abs() < 6.0 }).map(|n| r.at.stress[n][2] / (-1000.0 * (30.0 - r.mesh.nodes[n].z) / (20.0 * 100.0 / 6.0))).collect(); v.iter().sum::<f64>() / v.len() as f64 };
+        println!("highest {:.1} and {:.1} MPa, the leg {:.3} and {:.3} of the beam", a.max_von_mises, b.max_von_mises, beam(&a), beam(&b));
+        assert!(b.max_von_mises > 1.1 * a.max_von_mises);
+        assert!([&a, &b].iter().all(|r| r.notes.iter().any(|n| n.contains("sharp inner corner, at (10.0, "))), "{:?}", b.notes);
+        assert!((beam(&b) - 1.0).abs() < 0.05 && (beam(&a) - beam(&b)).abs() < 0.05);
     }
 
     /// Two bodies, one held and both under their weight: no answer. Each held in part, so that only together
@@ -461,6 +531,50 @@ mod tests {
         assert!(solve_on_surface(&part, &s).unwrap_err().contains("2 separate bodies"));
         s.fixed = vec![faces(&part, |p| p.z < 1e-6)];
         assert!(solve_on_surface(&part, &s).unwrap().at.converged);
+    }
+
+    /// A plate with a hole of 0.8 right through: large elements close it without a word in the volume, and it is
+    /// told where; small ones have it. Nothing is said of parts that are all there, sharp corner or round.
+    #[test]
+    fn a_hole_that_is_missed_is_told() {
+        let plate = {
+            // the hole as a square of 0.8 in the middle of a plate of 40 × 20 × 5
+            let mut m = TriMesh::default();
+            let (x, y) = ([0.0f32, 19.6, 20.4, 40.0], [0.0f32, 9.6, 10.4, 20.0]);
+            for z in [0.0f32, 5.0] { for j in 0..4 { for i in 0..4 { m.positions.push([x[i], y[j], z]); } } }
+            let mut four = |a: u32, b: u32, c: u32, d: u32| m.indices.extend([a, b, c, a, c, d]);
+            for j in 0..3u32 { for i in 0..3u32 {
+                if (i, j) != (1, 1) {
+                    let a = 4 * j + i;
+                    four(a, a + 4, a + 5, a + 1);
+                    four(a + 16, a + 17, a + 21, a + 20);
+                }
+            } }
+            for k in 0..3u32 {
+                four(k, k + 1, k + 17, k + 16);
+                four(13 + k, 12 + k, 28 + k, 29 + k);
+                four(4 * k + 4, 4 * k, 4 * k + 16, 4 * k + 20);
+                four(4 * k + 3, 4 * k + 7, 4 * k + 23, 4 * k + 19);
+            }
+            four(6, 5, 21, 22);
+            four(9, 10, 26, 25);
+            four(5, 9, 25, 21);
+            four(10, 6, 22, 26);
+            m
+        };
+        let a = construct_mesh::analyse(&plate, 45.0);
+        assert!(a.watertight() && (a.volume - (4000.0 - 3.2)).abs() < 1e-2, "{a:?}");
+        let of = |size: f64| overlooked(&plate, &filled(&plate, size).unwrap().0, size);
+        let (at, area) = of(2.5).unwrap();
+        assert!(at.distance(DVec3::new(20.0, 10.0, 2.5)) < 0.5 && (area - 16.0).abs() < 4.0, "{at} {area}");
+        assert_eq!(of(0.5), None);
+        for size in [6.0, 3.0] {
+            assert_eq!(overlooked(&angle(), &filled(&angle(), size).unwrap().0, size), None);
+        }
+        let shaft = super::super::fill::tests::turned(&[(0.5, 0.0), (10.0, 0.0), (10.0, 10.0), (6.0, 10.0), (6.0, 25.0), (0.5, 25.0)], 60);
+        // (its bore of 0.5 is lost at first)
+        assert!(overlooked(&shaft, &filled(&shaft, 2.5).unwrap().0, 2.5).is_some_and(|m| m.0.x.hypot(m.0.y) < 1.0));
+        assert_eq!(overlooked(&shaft, &filled(&shaft, 0.5).unwrap().0, 0.5), None);
     }
 
     #[test]
