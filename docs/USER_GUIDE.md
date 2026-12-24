@@ -153,6 +153,7 @@ puts a joint in it. Click a joint's strip to add a point, drag a point along to 
 type its angle or offset under Points. Play shows it in the view; the design itself does not move. Check for
 collisions looks at every few steps and lists where parts overlap or come closer than the smallest gap:
 click a line to see it.
+*Smooth starts and stops* makes the joint gather speed and slow down instead of moving evenly.
 
 **Assembly and measurement:** New Component, Place Again, Joint, As-Built Joint, Constrain, Measure,
 Zebra Analysis (reflection stripes that kink where faces are not tangent).

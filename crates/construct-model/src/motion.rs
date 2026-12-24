@@ -22,6 +22,10 @@ pub struct Track {
     /// By step, each at another one. It moves evenly from one to the next, and rests before the
     /// first and after the last.
     pub keys: Vec<Key>,
+    /// It gathers speed and slows down instead, at rest at the first point, the last, and where
+    /// it turns back; it goes past no point on the way.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub smooth: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -57,17 +61,39 @@ impl Track {
     /// Where it is at a step.
     pub fn at(&self, step: f64, ev: &Evaluated) -> Result<f64, String> {
         let read = |k: &Key| ev.eval_field(&k.value, self.motion.dim()).map_err(|e| format!("step {}: {e}", k.step));
-        let after = self.keys.iter().position(|k| f64::from(k.step) >= step);
-        match after {
-            None => read(self.keys.last().ok_or("a joint in a motion study needs a point")?),
-            Some(0) => read(&self.keys[0]),
-            Some(i) => {
-                let (a, b) = (&self.keys[i - 1], &self.keys[i]);
-                let t = (step - f64::from(a.step)) / f64::from(b.step - a.step);
-                let (x, y) = (read(a)?, read(b)?);
-                Ok(x + (y - x) * t)
-            }
+        let n = self.keys.len();
+        if n == 0 {
+            return Err("a joint in a motion study needs a point".into());
         }
+        let i = match self.keys.iter().position(|k| f64::from(k.step) >= step) {
+            None => return read(&self.keys[n - 1]),
+            Some(0) => return read(&self.keys[0]),
+            Some(i) => i,
+        };
+        let long = |i: usize| f64::from(self.keys[i].step - self.keys[i - 1].step);
+        let t = (step - f64::from(self.keys[i - 1].step)) / long(i);
+        let (x, y) = (read(&self.keys[i - 1])?, read(&self.keys[i])?);
+        if !self.smooth {
+            return Ok(x + (y - x) * t);
+        }
+        // a cubic from point to point whose slopes are such that it never overshoots (Fritsch
+        // and Butland 1984, as in PCHIP)
+        let slope = |k: usize| -> Result<f64, String> {
+            if k == 0 || k + 1 == n {
+                return Ok(0.0);
+            }
+            let (a, b, c) = (read(&self.keys[k - 1])?, read(&self.keys[k])?, read(&self.keys[k + 1])?);
+            let (h, g) = (long(k), long(k + 1));
+            let (d, e) = ((b - a) / h, (c - b) / g);
+            if d * e <= 0.0 {
+                return Ok(0.0);
+            }
+            let (u, v) = (2.0 * g + h, g + 2.0 * h);
+            Ok((u + v) / (u / d + v / e))
+        };
+        let (p, q) = (slope(i - 1)? * long(i), slope(i)? * long(i));
+        let s = 1.0 - t;
+        Ok(x * s * s * (1.0 + 2.0 * t) + p * t * s * s + y * t * t * (3.0 - 2.0 * t) - q * t * t * s)
     }
 }
 
@@ -137,4 +163,36 @@ pub fn check_motions(all: &[MotionStudy], doc: &Document) -> Result<(), String> 
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn smooth_motions_start_and_stop_softly_and_overshoot_nothing() {
+        let ev = crate::Document::new("x").params.evaluate(Default::default());
+        let keys = |v: &[(u32, &str)]| v.iter().map(|(step, v)| Key { step: *step, value: (*v).into() }).collect::<Vec<_>>();
+        let mut t = Track { joint: FeatureId(1), motion: JointMotion::Offset, keys: keys(&[(10, "0"), (50, "20 mm")]), smooth: true };
+        let at = |t: &Track, s: f64| t.at(s, &ev).unwrap();
+        // the usual S from rest to rest, and still outside of it
+        for (s, want) in [(0.0, 0.0), (10.0, 0.0), (20.0, 20.0 * 0.15625), (30.0, 10.0), (50.0, 20.0), (70.0, 20.0)] {
+            assert!((at(&t, s) - want).abs() < 1e-12, "{s}: {}", at(&t, s));
+        }
+        // on, a stop, back, and quicker at last: within each stretch it stays between its ends,
+        // and nowhere does the speed jump
+        t.keys = keys(&[(0, "0"), (10, "1"), (30, "10"), (40, "10"), (60, "-5"), (65, "-20"), (100, "-21")]);
+        let v: Vec<f64> = (0..=1000).map(|i| at(&t, f64::from(i) / 10.0)).collect();
+        for w in t.keys.windows(2) {
+            let (a, b) = (w[0].step as usize * 10, w[1].step as usize * 10);
+            let (lo, hi) = (v[a].min(v[b]), v[a].max(v[b]));
+            assert!(v[a..=b].iter().all(|x| *x >= lo - 1e-9 && *x <= hi + 1e-9));
+        }
+        let speed: Vec<f64> = v.windows(2).map(|w| (w[1] - w[0]) * 10.0).collect();
+        assert!(speed.windows(2).all(|w| (w[1] - w[0]).abs() < 0.3), "{:?}", speed.windows(2).map(|w| (w[1] - w[0]).abs()).fold(0.0, f64::max));
+        assert!(speed[0].abs() < 0.01 && speed[999].abs() < 0.01);
+        // the even way is as before
+        t.smooth = false;
+        assert!((at(&t, 20.0) - 5.5).abs() < 1e-12);
+    }
 }

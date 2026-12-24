@@ -73,7 +73,7 @@ fn a_motion_study_plays_in_a_storyboard() {
     let face = |b: BodyId, n: &str| JointOrigin::Face(FaceRef { body: b, name: format!("{}:{n}", b.0), hint: None });
     let kind = FeatureKind::Joint { kind: JointKind::Slider, moving: b, on_moving: face(b, "-z"), target: face(a, "+z"), flip: false, angle: "0".into(), offset: "0".into(), slide: ["0", "0"].map(String::from), tilt: "0".into(), limits: Default::default(), link: None, as_built: false, along: None };
     let joint = h.apply(&mut doc, &Command::AddFeature { name: None, kind, index: None }).unwrap().feature.unwrap();
-    let study = MotionStudy { name: "Lift".into(), steps: 10, seconds: 1.0, tracks: vec![Track { joint, motion: JointMotion::Offset, keys: vec![Key { step: 0, value: "0".into() }, Key { step: 10, value: "40 mm".into() }] }] };
+    let study = MotionStudy { name: "Lift".into(), steps: 10, seconds: 1.0, tracks: vec![Track { joint, motion: JointMotion::Offset, keys: vec![Key { step: 0, value: "0".into() }, Key { step: 10, value: "40 mm".into() }], smooth: false }] };
     h.apply(&mut doc, &Command::SetMotions { motions: vec![study] }).unwrap();
     let s = Storyboard { name: "S".into(), rest: 0.0, actions: vec![act(1.0, 2.0, ActionKind::Motion { study: "Lift".into() }), act(3.0, 1.0, ActionKind::Move { bodies: vec![b], by: DVec3::X * 100.0, about: DVec3::ZERO, axis: DVec3::Z, angle: 0.0 })] };
     let mut p = Player::new(engine(), &doc, &s).unwrap();

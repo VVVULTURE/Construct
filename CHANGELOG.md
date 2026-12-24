@@ -287,6 +287,7 @@ Every push to `main` publishes a GitHub Release, versioned `<crate version>.<bui
 * Strength studies use elements that follow the surface. Studies saved before give other, better figures at curved faces and edges; choose Cubes in step 5 for the old way.
 * The render's light in the view: soft shadows on the ground under the model.
 * A sketch line to a place far outside the window no longer takes all of the memory.
+* Motion Study: joints can start and stop smoothly.
 * Blend: a smooth surface from the edges of one body to those of another, tangent to their faces or bent as they are, with a weight for each side.
 * Forms: Sweep Sketch and Loft Sketches make a form from the lines of sketches.
 * Custom features: a script as a step of the timeline that follows its values. A script that came with a design runs only once you allow it.

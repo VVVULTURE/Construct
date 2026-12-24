@@ -168,7 +168,7 @@ impl App {
         let Some(FeatureKind::Joint { angle, offset, .. }) = self.doc.feature(joint).map(|f| &f.kind) else { return None };
         let now = if turns { angle } else { offset };
         let first = if now.trim().is_empty() { self.typed(from, motion) } else { now.clone() };
-        Some(Track { joint, motion, keys: vec![Key { step: 0, value: first }, Key { step: steps, value: self.typed(to, motion) }] })
+        Some(Track { joint, motion, keys: vec![Key { step: 0, value: first }, Key { step: steps, value: self.typed(to, motion) }], smooth: false })
     }
 
     /// One joint's strip: its points over the steps. Returns whether something changed, and
@@ -187,7 +187,12 @@ impl App {
         let (lo, hi) = v.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), v| (a.min(*v), b.max(*v)));
         let y = |v: f64| if hi - lo > 1e-12 { area.bottom() - ((v - lo) / (hi - lo)) as f32 * area.height() } else { area.center().y };
         let pts: Vec<egui::Pos2> = m.tracks[i].keys.iter().zip(&v).map(|(k, v)| egui::pos2(x(f64::from(k.step)), y(*v))).collect();
-        let mut line = pts.clone();
+        let mut line = if m.tracks[i].smooth {
+            let (a, b) = (f64::from(m.tracks[i].keys[0].step), m.tracks[i].keys.last().map_or(0.0, |k| f64::from(k.step)));
+            (0..=120).map(|q| a + (b - a) * f64::from(q) / 120.0).filter_map(|s| Some(egui::pos2(x(s), y(m.tracks[i].at(s, &ev).ok()?)))).collect()
+        } else {
+            pts.clone()
+        };
         if let (Some(a), Some(b)) = (pts.first().copied(), pts.last().copied()) {
             line.insert(0, egui::pos2(area.left(), a.y));
             line.push(egui::pos2(area.right(), b.y));
@@ -385,7 +390,14 @@ impl App {
             let steps = m.steps;
             if let Some(t) = m.tracks.get_mut(self.motion.row) {
                 let mut drop = None;
-                ui.label(RichText::new("Points").strong()).on_hover_text("It moves evenly from one point to the next, and rests before the first and after the last");
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("Points").strong()).on_hover_text("It moves evenly from one point to the next, and rests before the first and after the last");
+                    let r = ui.checkbox(&mut t.smooth, "Smooth starts and stops").on_hover_text("It gathers speed and slows down, and is at rest at the first point, the last, and where it turns back");
+                    marks.push(("motion-smooth".into(), r.rect));
+                    if r.changed() {
+                        (changed, keep) = (true, true);
+                    }
+                });
                 egui::ScrollArea::vertical().id_salt("motion-points").max_height(130.0).show(ui, |ui| {
                     egui::Grid::new("motion-points").num_columns(4).show(ui, |ui| {
                         for k in 0..t.keys.len() {

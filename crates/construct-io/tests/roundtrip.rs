@@ -3451,8 +3451,8 @@ fn motion_studies_move_several_joints() {
     let rise = add(&mut doc, &mut h, joint(cube, JointKind::Slider, point("0")));
     h.apply(&mut doc, &Command::SetParam { name: "open".into(), expr: "90 deg".into(), comment: String::new() }).unwrap();
     let key = |step, value: &str| Key { step, value: value.into() };
-    let turns = |keys| Track { joint: turn, motion: JointMotion::Angle, keys };
-    let rises = |keys| Track { joint: rise, motion: JointMotion::Offset, keys };
+    let turns = |keys| Track { joint: turn, motion: JointMotion::Angle, keys, smooth: false };
+    let rises = |keys| Track { joint: rise, motion: JointMotion::Offset, keys, smooth: false };
     // the gate opens from step 10 to 30; the cube comes down from 20 between 20 and 60
     let study = MotionStudy { name: " Gate ".into(), steps: 60, seconds: 3.0, tracks: vec![turns(vec![key(10, "0 deg"), key(30, "open")]), rises(vec![key(20, "20 mm"), key(60, "0 mm")])] };
     h.apply(&mut doc, &Command::SetMotions { motions: vec![study.clone()] }).unwrap();

@@ -985,7 +985,7 @@ fn a_study_gone_wrong_leaves_the_others_alone() {
         name: name.into(),
         steps: 10,
         seconds: 2.0,
-        tracks: vec![construct_model::motion::Track { joint, motion: if turns { JointMotion::Angle } else { JointMotion::Offset }, keys: vec![construct_model::motion::Key { step: 5, value: if turns { "30 deg" } else { "3" }.into() }] }],
+        tracks: vec![construct_model::motion::Track { joint, motion: if turns { JointMotion::Angle } else { JointMotion::Offset }, keys: vec![construct_model::motion::Key { step: 5, value: if turns { "30 deg" } else { "3" }.into() }], smooth: false }],
     };
     h.apply(&mut doc, &Command::SetMotions { motions: vec![study("one", j, true)] }).unwrap();
     let mut k = doc.feature(j).unwrap().kind.clone();
