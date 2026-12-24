@@ -354,6 +354,67 @@ pub(super) fn run_button(ui: &mut egui::Ui, missing: &[Missing], running: bool, 
     hit
 }
 
+/// Beside the text of a field: its frame on both sides and the cursor.
+const AROUND: f32 = 20.0;
+
+/// How wide a field has to be for a text so wide: at least `least`, and not so much that it runs out
+/// of the panel.
+fn amount_width(text: f32, least: f32) -> f32 {
+    (text + AROUND).clamp(least, 230.0)
+}
+
+/// A field for an amount. It grows with what is typed, and what still does not fit is in its tip.
+fn amount_field(ui: &mut egui::Ui, text: &mut String, least: f32) -> egui::Response {
+    amount_field_as(ui, None, text, least)
+}
+
+/// The same under an id of its own, for a field that can move while it is typed in.
+fn amount_field_as(ui: &mut egui::Ui, id: Option<egui::Id>, text: &mut String, least: f32) -> egui::Response {
+    let font = egui::TextStyle::Body.resolve(ui.style());
+    let wide = ui.painter().layout_no_wrap(text.clone(), font, Color32::WHITE).size().x;
+    let width = amount_width(wide, least);
+    let mut edit = egui::TextEdit::singleline(text).desired_width(width);
+    if let Some(id) = id {
+        edit = edit.id(id);
+    }
+    let r = ui.add(edit);
+    if wide + AROUND > width { r.on_hover_text(text.as_str()) } else { r }
+}
+
+/// X, Y and Z of something: side by side, or below each other as soon as one is long. Marks the
+/// fields for scripted input by `key` and their number.
+fn three_fields(ui: &mut egui::Ui, before: &str, three: &mut [String; 3], after: &str, key: Option<&str>) {
+    let font = egui::TextStyle::Body.resolve(ui.style());
+    let long = three.iter().any(|t| ui.painter().layout_no_wrap(t.clone(), font.clone(), Color32::WHITE).size().x + AROUND > 60.0);
+    let id = ui.scope_id().with(("three", before));
+    let mut one = |ui: &mut egui::Ui, k: usize| {
+        ui.label(["X", "Y", "Z"][k]);
+        let r = amount_field_as(ui, Some(id.with(k)), &mut three[k], 44.0);
+        if let Some(key) = key {
+            mark(ui, &format!("{key}-{k}"), &r);
+        }
+    };
+    if long {
+        if !before.is_empty() {
+            ui.label(before);
+        }
+        for k in 0..3 {
+            ui.horizontal(|ui| {
+                one(ui, k);
+                ui.label(after);
+            });
+        }
+    } else {
+        ui.horizontal(|ui| {
+            if !before.is_empty() {
+                ui.label(before);
+            }
+            (0..3).for_each(|k| one(ui, k));
+            ui.label(after);
+        });
+    }
+}
+
 /// The button that starts or ends picking faces for a step, with how many it has.
 /// `selected`: faces already selected, taken at once. Returns true when the list changed.
 fn faces_button(ui: &mut egui::Ui, faces: &mut Vec<FaceRef>, me: SimPick, pick: &mut Option<SimPick>, selected: &[FaceRef]) -> bool {
@@ -416,7 +477,7 @@ fn material_combo(ui: &mut egui::Ui, id: &str, material: &mut String, own: &str,
 fn detail_ui(ui: &mut egui::Ui, id: &str, cell: &mut String, part: Option<(f64, DVec3)>) {
     let sizes: Vec<String> = part.map(|(v, s)| DETAIL.iter().map(|(_, n)| cell_for(v, s, *n)).collect()).unwrap_or_default();
     let now = sizes.iter().position(|s| s == cell);
-    ui.horizontal(|ui| {
+    ui.horizontal_wrapped(|ui| {
         egui::ComboBox::from_id_salt(id).selected_text(now.map_or("Custom", |i| DETAIL[i].0)).show_ui(ui, |ui| {
             for (i, s) in sizes.iter().enumerate() {
                 if ui.selectable_label(now == Some(i), format!("{}: {s} cells", DETAIL[i].0)).clicked() {
@@ -425,7 +486,7 @@ fn detail_ui(ui: &mut egui::Ui, id: &str, cell: &mut String, part: Option<(f64, 
             }
         });
         ui.label("cell size");
-        let r = ui.add(egui::TextEdit::singleline(cell).desired_width(60.0));
+        let r = amount_field(ui, cell, 60.0);
         mark(ui, "sim-cell", &r);
     });
 }
@@ -627,8 +688,8 @@ impl App {
                             used |= faces_button(ui, faces, SimPick::Load(i), &mut pick, &selected);
                         }
                         StudyLoad::Pressure { faces, pressure } => {
-                            ui.horizontal(|ui| {
-                                ui.add(egui::TextEdit::singleline(pressure).desired_width(60.0));
+                            ui.horizontal_wrapped(|ui| {
+                                amount_field(ui, pressure, 60.0);
                                 ui.label("MPa, pushing into the face");
                             });
                             used |= faces_button(ui, faces, SimPick::Load(i), &mut pick, &selected);
@@ -639,14 +700,7 @@ impl App {
                         }
                         StudyLoad::Remote { faces, force, at } => {
                             force_ui(ui, force, "N", &num);
-                            ui.horizontal(|ui| {
-                                ui.label("acts at");
-                                for (k, (c, l)) in at.iter_mut().zip(["X", "Y", "Z"]).enumerate() {
-                                    ui.label(l);
-                                    let r = ui.add(egui::TextEdit::singleline(c).desired_width(44.0));
-                                    mark(ui, &format!("sim-at{i}-{k}"), &r);
-                                }
-                            });
+                            three_fields(ui, "acts at", at, "", Some(&format!("sim-at{i}")));
                             used |= faces_button(ui, faces, SimPick::Load(i), &mut pick, &selected);
                         }
                     }
@@ -689,9 +743,9 @@ impl App {
         });
         step(ui, 5, "Detail", step_state(&missing, 5), |ui| detail_ui(ui, "stress-detail", &mut st.cell, part));
         egui::CollapsingHeader::new("More (optional): temperature").id_salt("stress-more").show(ui, |ui| {
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 ui.label("Heated evenly by");
-                ui.add(egui::TextEdit::singleline(&mut st.delta_t).desired_width(50.0));
+                amount_field(ui, &mut st.delta_t, 50.0);
                 ui.label("°C");
             });
             if let Some(ts) = self.doc.thermal_studies.first().filter(|t| t.body == st.body) {
@@ -701,9 +755,9 @@ impl App {
                     st.cell = ts.cell.clone();
                 }
                 if let Some((_, reference)) = &mut st.thermal {
-                    ui.horizontal(|ui| {
+                    ui.horizontal_wrapped(|ui| {
                         ui.label("stress-free at");
-                        ui.add(egui::TextEdit::singleline(reference).desired_width(50.0));
+                        amount_field(ui, reference, 50.0);
                         ui.label("°C");
                     });
                 }
@@ -1151,9 +1205,9 @@ impl App {
                 ui.push_id(("heat", i), |ui| {
                     let faces = match l {
                         ThermalLoadDef::Temperature { faces, celsius } => {
-                            ui.horizontal(|ui| {
+                            ui.horizontal_wrapped(|ui| {
                                 ui.strong("Kept at");
-                                ui.add(egui::TextEdit::singleline(celsius).desired_width(50.0));
+                                amount_field(ui, celsius, 50.0);
                                 ui.label("°C");
                                 if ui.small_button("Remove").clicked() {
                                     remove = Some(i);
@@ -1162,25 +1216,25 @@ impl App {
                             faces
                         }
                         ThermalLoadDef::Convection { faces, coefficient, ambient } => {
-                            ui.horizontal(|ui| {
+                            ui.horizontal_wrapped(|ui| {
                                 ui.strong("Air at");
-                                ui.add(egui::TextEdit::singleline(ambient).desired_width(40.0));
+                                amount_field(ui, ambient, 40.0);
                                 ui.label("°C");
                                 if ui.small_button("Remove").clicked() {
                                     remove = Some(i);
                                 }
                             });
-                            ui.horizontal(|ui| {
+                            ui.horizontal_wrapped(|ui| {
                                 ui.label("cooling");
-                                ui.add(egui::TextEdit::singleline(coefficient).desired_width(40.0));
+                                amount_field(ui, coefficient, 40.0);
                                 ui.label("W/m²K").on_hover_text("still air is about 5 to 10, a fan 25 to 100");
                             });
                             faces
                         }
                         ThermalLoadDef::HeatFlow { faces, watts } => {
-                            ui.horizontal(|ui| {
+                            ui.horizontal_wrapped(|ui| {
                                 ui.strong("Heat in");
-                                ui.add(egui::TextEdit::singleline(watts).desired_width(50.0));
+                                amount_field(ui, watts, 50.0);
                                 ui.label("W");
                                 if ui.small_button("Remove").clicked() {
                                     remove = Some(i);
@@ -1694,12 +1748,12 @@ fn force_ui(ui: &mut egui::Ui, force: &mut [String; 3], unit: &str, num: &dyn Fn
     let mut custom = ui.data(|d| d.get_temp::<bool>(id)).unwrap_or(false);
     let along = axis_force(force).filter(|_| !custom);
     let shown = along.as_ref().and_then(|(a, n, _)| WAYS.iter().find(|w| w.1 == *a && w.2 == *n)).map_or("Any direction", |w| w.0);
-    ui.horizontal(|ui| {
+    ui.horizontal_wrapped(|ui| {
         let mut amount = along.as_ref().map(|a| a.2.clone());
         if let Some((axis, neg, _)) = &along
             && let Some(t) = &mut amount
         {
-            if ui.add(egui::TextEdit::singleline(t).desired_width(60.0)).changed() {
+            if amount_field(ui, t, 60.0).changed() {
                 set_axis_force(force, *axis, *neg, t);
             }
             ui.label(unit);
@@ -1717,13 +1771,7 @@ fn force_ui(ui: &mut egui::Ui, force: &mut [String; 3], unit: &str, num: &dyn Fn
         });
     });
     if along.is_none() {
-        ui.horizontal(|ui| {
-            for (c, l) in force.iter_mut().zip(["X", "Y", "Z"]) {
-                ui.label(l);
-                ui.add(egui::TextEdit::singleline(c).desired_width(44.0));
-            }
-            ui.label(unit);
-        });
+        three_fields(ui, "", force, unit, None);
     }
     ui.data_mut(|d| d.insert_temp(id, custom));
     let v: Vec<f64> = force.iter().filter_map(|t| num(t, Dim::NONE)).collect();
@@ -1863,6 +1911,14 @@ mod tests {
         assert_eq!(axis_force(&["1".into(), "0".into(), "-3".into()]), None);
         // "-a + b" is not "-(a + b)"
         assert_eq!(axis_force(&["0".into(), "0".into(), "-a + b".into()]), None);
+    }
+
+    #[test]
+    fn a_field_is_as_wide_as_what_is_in_it() {
+        // a short one keeps its size, a longer one has room for all of it, the longest stays in the panel
+        assert_eq!(amount_width(20.0, 60.0), 60.0);
+        assert!([49.0, 100.0, 200.0].iter().all(|w| amount_width(*w, 60.0) > *w));
+        assert_eq!(amount_width(900.0, 60.0), 230.0);
     }
 
     #[test]
