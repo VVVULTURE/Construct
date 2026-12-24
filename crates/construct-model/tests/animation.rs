@@ -55,7 +55,7 @@ fn moves_follow_each_other() {
 
 #[test]
 fn shown_coloured_and_seen() {
-    let view = |name: &str, azimuth: f64, distance: f64| NamedView { name: name.into(), target: DVec3::ZERO, azimuth, elevation: 30.0, distance, orthographic: false, focal: 50.0 };
+    let view = |name: &str, azimuth: f64, distance: f64| NamedView { name: name.into(), target: DVec3::ZERO, azimuth, elevation: 30.0, distance, orthographic: false, focal: 50.0, shows: None };
     let mut s = Storyboard::new("S");
     s.actions = vec![
         action(1.0, 1.0, ActionKind::Show { bodies: vec![A], on: false }),

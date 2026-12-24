@@ -7,7 +7,7 @@ use construct_model::views::{NamedView, free_name};
 pub(super) fn kept(cam: &Camera, name: String) -> NamedView {
     // turning round and round counts on
     let azimuth = (cam.yaw.to_degrees() + 180.0).rem_euclid(360.0) - 180.0;
-    NamedView { name, target: cam.target, azimuth, elevation: cam.pitch.to_degrees(), distance: cam.distance, orthographic: cam.ortho, focal: focal_length_mm(cam.fov_y) }
+    NamedView { name, target: cam.target, azimuth, elevation: cam.pitch.to_degrees(), distance: cam.distance, orthographic: cam.ortho, focal: focal_length_mm(cam.fov_y), shows: None }
 }
 
 /// The camera of a view. Straight up and down it stands as near to that as the program's own.
@@ -51,7 +51,7 @@ impl App {
                         }
                         return;
                     }
-                    let r = ui.add_enabled(!running, egui::Button::selectable(is_shown(&self.cam, v), &v.name)).on_hover_text("click to go to it · right-click for more").on_disabled_hover_text("a running render holds the view: stop it first");
+                    let r = ui.add_enabled(!running, egui::Button::selectable(is_shown(&self.cam, v) && self.callouts_chosen() == v.shows.as_ref().map(|s| self.doc.callouts.iter().map(|c| c.id).filter(|id| s.contains(id)).collect()), &v.name)).on_hover_text("click to go to it · right-click for more").on_disabled_hover_text("a running render holds the view: stop it first");
                     marks.push((format!("view-{}", v.name), r.rect));
                     if r.clicked() {
                         go = Some(i);
@@ -63,7 +63,7 @@ impl App {
                             if r.clicked() {
                                 let mut all = all.clone();
                                 match k {
-                                    "update" => all[i] = kept(&self.cam, v.name.clone()),
+                                    "update" => all[i] = NamedView { shows: self.callouts_chosen(), ..kept(&self.cam, v.name.clone()) },
                                     "rename" => self.view_naming = Some((v.name.clone(), v.name.clone())),
                                     _ => drop(all.remove(i)),
                                 }
@@ -74,11 +74,11 @@ impl App {
                     });
                 });
             }
-            let r = ui.small_button("Keep this view").on_hover_text("where the model is looked at from now, how near, with this lens");
+            let r = ui.small_button("Keep this view").on_hover_text("where the model is looked at from now, how near, with this lens, and which annotations are shown");
             marks.push(("view-add".into(), r.rect));
             if r.clicked() {
                 let mut all = all.clone();
-                all.push(kept(&self.cam, free_name(&all)));
+                all.push(NamedView { shows: self.callouts_chosen(), ..kept(&self.cam, free_name(&all)) });
                 change = Some(all);
             }
         });
@@ -86,6 +86,7 @@ impl App {
         self.mark_handles(marks);
         if let Some(i) = go {
             self.cam = camera(&all[i]);
+            self.callouts.only = all[i].shows.clone();
         }
         if let Some(views) = change.filter(|c| *c != all) {
             self.apply(Command::SetNamedViews { views });
@@ -204,7 +205,7 @@ mod tests {
     fn all_views_are_rendered_into_a_folder() {
         let mut r = Run::new();
         r.a.apply(Command::AddFeature { name: None, kind: sized("10"), index: None });
-        let from = |name: &str, elevation| NamedView { name: name.into(), target: DVec3::splat(5.0), azimuth: -90.0, elevation, distance: 60.0, orthographic: false, focal: 40.0 };
+        let from = |name: &str, elevation| NamedView { name: name.into(), target: DVec3::splat(5.0), azimuth: -90.0, elevation, distance: 60.0, orthographic: false, focal: 40.0, shows: None };
         r.a.apply(Command::SetNamedViews { views: vec![from("Front", 0.0), from("High: up", 60.0)] });
         r.shown();
         r.a.viewport_rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(120.0, 90.0));

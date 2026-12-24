@@ -22,7 +22,7 @@ fn cube(doc: &mut Document, h: &mut History, at: [&str; 3]) -> BodyId {
 }
 
 fn view(azimuth: f64) -> NamedView {
-    NamedView { name: "v".into(), target: DVec3::new(20.0, 5.0, 5.0), azimuth, elevation: 25.0, distance: 160.0, orthographic: false, focal: 50.0 }
+    NamedView { name: "v".into(), target: DVec3::new(20.0, 5.0, 5.0), azimuth, elevation: 25.0, distance: 160.0, orthographic: false, focal: 50.0, shows: None }
 }
 
 fn act(at: f64, long: f64, kind: ActionKind) -> Action {

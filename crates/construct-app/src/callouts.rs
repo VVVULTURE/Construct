@@ -8,6 +8,8 @@ use construct_model::callout::{Callout, On, Placed, Says, SizeOf, Spot};
 #[derive(Default)]
 pub(super) struct CalloutUi {
     hidden: bool,
+    /// The numbers of those shown, if not all are.
+    pub only: Option<Vec<u32>>,
     /// The one selected, by its place in the design's list.
     pub sel: Option<usize>,
     /// While one is dragged: which, where the pointer took it, and its offset then and now.
@@ -101,6 +103,17 @@ impl App {
         self.callouts.draft.as_deref().unwrap_or(&self.doc.callouts)
     }
 
+    /// Whether one is to be seen: chosen, or selected.
+    fn callout_seen(&self, i: usize, id: u32) -> bool {
+        self.callouts.only.as_ref().is_none_or(|o| o.contains(&id)) || self.callouts.sel == Some(i)
+    }
+
+    /// The annotations shown, as a view keeps them.
+    pub(super) fn callouts_chosen(&self) -> Option<Vec<u32>> {
+        let all = self.doc.callouts.iter().map(|c| c.id);
+        self.callouts.only.as_ref().map(|o| all.filter(|id| o.contains(id)).collect())
+    }
+
     /// Keeps what was typed, as one step.
     fn callouts_done(&mut self) {
         if let Some(callouts) = self.callouts.draft.take().filter(|d| *d != self.doc.callouts) {
@@ -166,12 +179,15 @@ impl App {
         let up = self.cam.view_proj(1.0).inverse().transform_vector3(DVec3::Y).normalize_or(DVec3::Z);
         let far = f64::from(self.model_extent) * 0.12;
         let mut all = self.doc.callouts.clone();
-        all.push(Callout { on: on.into_iter().map(|x| x.1).collect(), says, offset: (out + up * 0.8) * far });
+        all.push(Callout { id: 0, on: on.into_iter().map(|x| x.1).collect(), says, offset: (out + up * 0.8) * far });
         self.callouts.sel = Some(all.len() - 1);
         self.callouts.focus = true;
         self.callouts.hidden = false;
         self.sel.clear();
         self.apply(Command::SetCallouts { callouts: all });
+        if let (Some(only), Some(c)) = (&mut self.callouts.only, self.doc.callouts.last()) {
+            only.push(c.id);
+        }
     }
 
     fn size_of(&self, of: SizeOf) -> Says {
@@ -208,6 +224,9 @@ impl App {
         let (mut marks, mut taken, mut done) = (vec![], false, None);
         for (i, (c, p)) in all.iter().zip(&s.callouts).enumerate() {
             let Ok(p) = p else { continue };
+            if !self.callout_seen(i, c.id) {
+                continue;
+            }
             let offset = self.callouts.moving.as_ref().filter(|m| m.0 == i).map_or(c.offset, |m| m.3);
             // a distance is written on its line, which stands off square to it
             let from = p.span.map_or(p.tips[0], |[a, b]| (a + b) / 2.0);
@@ -388,11 +407,30 @@ impl App {
             let r = ui.checkbox(&mut on, "Show in the view");
             marks.push(("callouts-shown".into(), r.rect));
             self.callouts.hidden = !on;
+            let mut only = self.callouts.only.clone();
+            if only.is_some() {
+                let r = ui.small_button("Show all");
+                marks.push(("callouts-all".into(), r.rect));
+                if r.clicked() {
+                    only = None;
+                }
+            }
             for (i, c) in all.iter().enumerate() {
                 let p = placed.get(i);
                 let bad = matches!(p, Some(Err(_)));
                 let text = RichText::new(format!("{}{}", title(c, p, self.doc.units), if bad { " (!)" } else { "" }));
-                let r = ui.selectable_label(self.callouts.sel == Some(i), if bad { text.color(Color32::from_rgb(255, 150, 100)) } else { text });
+                let r = ui.horizontal(|ui| {
+                    let mut shown = only.as_ref().is_none_or(|o| o.contains(&c.id));
+                    let r = ui.checkbox(&mut shown, "").on_hover_text("Shown in the view. A named view keeps which are.");
+                    marks.push((format!("callout-seen{i}"), r.rect));
+                    if r.changed() {
+                        let mut o = only.take().unwrap_or_else(|| all.iter().map(|c| c.id).collect());
+                        if shown { o.push(c.id) } else { o.retain(|id| *id != c.id) }
+                        // (with all of them again nothing is chosen)
+                        only = Some(o).filter(|o| !all.iter().all(|c| o.contains(&c.id)));
+                    }
+                    ui.selectable_label(self.callouts.sel == Some(i), if bad { text.color(Color32::from_rgb(255, 150, 100)) } else { text })
+                }).inner;
                 marks.push((format!("callout-row{i}"), r.rect));
                 if r.clicked() {
                     self.callouts_done();
@@ -403,6 +441,7 @@ impl App {
                     r.on_hover_text(e);
                 }
             }
+            self.callouts.only = only;
         });
         marks.push(("callouts".into(), head.header_response.rect));
         self.mark_handles(marks);
@@ -571,5 +610,66 @@ mod tests {
         assert_eq!((r.a.doc.features.len(), r.a.doc.callouts.len()), (1, 0));
         r.a.undo();
         assert!(r.a.doc.features.is_empty());
+    }
+
+    /// A named view keeps which annotations it shows, by numbers that stay when others go; one
+    /// made later is not in it, and a view from before shows them all.
+    #[test]
+    fn a_named_view_shows_the_annotations_it_was_kept_with() {
+        let mut r = Run::new();
+        r.a.apply(Command::AddFeature { name: None, kind: sized("10"), index: None });
+        frames(&mut r);
+        for at in [[5.0, 5.0, 10.0], [10.0, 5.0, 5.0], [5.0, 0.0, 5.0]] {
+            r.a.sel = vec![pick(&r, true, at)];
+            r.a.run_tool("m_note");
+            frames(&mut r);
+        }
+        r.a.callouts.sel = None;
+        let ids = |r: &Run| r.a.doc.callouts.iter().map(|c| c.id).collect::<Vec<_>>();
+        let seen = |r: &Run| r.a.doc.callouts.iter().enumerate().filter(|(i, c)| r.a.callout_seen(*i, c.id)).map(|(_, c)| c.id).collect::<Vec<_>>();
+        assert_eq!((ids(&r), seen(&r)), (vec![1, 2, 3], vec![1, 2, 3]));
+        (r.click("views"), r.click("callouts"));
+        (0..30).for_each(|_| r.frame(vec![]));
+        r.click("view-add");
+        assert_eq!((r.a.doc.named_views[0].shows.clone(), r.a.doc.format_needed()), (None, 2));
+        r.frame(vec![]);
+        r.click("callout-seen0");
+        r.frame(vec![]);
+        assert_eq!(seen(&r), [2, 3]);
+        r.click("view-add");
+        assert_eq!((r.a.doc.named_views[1].shows.clone(), r.a.doc.format_needed()), (Some(vec![2, 3]), 3));
+        r.frame(vec![]);
+        // that of before shows all, this one its own
+        r.click("view-View 1");
+        assert_eq!(seen(&r), [1, 2, 3]);
+        // the second goes, another comes: it is not the one that went
+        r.a.callouts.sel = Some(1);
+        assert!(r.a.callout_delete());
+        frames(&mut r);
+        r.a.sel = vec![pick(&r, true, [0.0, 5.0, 5.0])];
+        r.a.run_tool("m_note");
+        frames(&mut r);
+        r.a.callouts.sel = None;
+        assert_eq!(ids(&r), [1, 3, 4]);
+        r.click("view-View 2");
+        assert_eq!(seen(&r), [3]);
+        // one made while some are hidden is seen
+        r.a.sel = vec![pick(&r, true, [5.0, 10.0, 5.0])];
+        r.a.run_tool("m_note");
+        frames(&mut r);
+        r.a.callouts.sel = None;
+        assert_eq!(seen(&r), [3, 5]);
+        r.click("callouts-all");
+        r.frame(vec![]);
+        assert_eq!(seen(&r), [1, 3, 4, 5]);
+        // kept in the file; and one from before there were numbers gets them
+        let text = r.a.doc.to_json();
+        assert_eq!(Document::from_json(&text).unwrap(), r.a.doc);
+        let mut old: serde_json::Value = serde_json::from_str(&text).unwrap();
+        old["format_version"] = 2.into();
+        old["named_views"].as_array_mut().unwrap().pop();
+        old["callouts"].as_array_mut().unwrap().iter_mut().for_each(|c| drop(c.as_object_mut().unwrap().remove("id")));
+        let old = Document::from_json(&old.to_string()).unwrap();
+        assert_eq!((old.callouts.iter().map(|c| c.id).collect::<Vec<_>>(), old.format_needed()), (vec![1, 2, 3, 4], 2));
     }
 }

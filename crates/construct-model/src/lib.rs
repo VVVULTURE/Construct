@@ -50,7 +50,7 @@ pub use construct_sketch as sketch;
 
 /// The newest document format this build knows. Readers accept this and older; what is written is
 /// what the design needs, see [`Document::format_needed`].
-pub const FORMAT_VERSION: u32 = 2;
+pub const FORMAT_VERSION: u32 = 3;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub struct FeatureId(pub u32);
@@ -3278,7 +3278,10 @@ impl Document {
             ));
         }
         serde_json::from_value(probe)
-            .map(|d: Document| Document { format_version: FORMAT_VERSION, ..d })
+            .map(|mut d: Document| {
+                callout::number(&mut d.callouts, &[], &d.named_views);
+                Document { format_version: FORMAT_VERSION, ..d }
+            })
             .map_err(|e| format!("document.json does not match the format: {e}"))
     }
 
@@ -3287,7 +3290,9 @@ impl Document {
     pub fn format_needed(&self) -> u32 {
         // format 1 ends where studies that make shapes, named views, storyboards, annotations and milling setups begin
         let since_2 = !self.joins.is_empty() || !self.outcomes.is_empty() || self.lightest.is_some() || !self.storyboards.is_empty() || !self.named_views.is_empty() || !self.callouts.is_empty() || !self.mill_setups.is_empty() || !self.unknown.is_empty();
-        if since_2 { 2 } else { 1 }
+        // and format 2 where a view chooses its annotations
+        let since_3 = self.named_views.iter().any(|v| v.shows.is_some());
+        if since_3 { 3 } else if since_2 { 2 } else { 1 }
     }
 
     /// What to say about fields this version does not know, when it opens a design with some.

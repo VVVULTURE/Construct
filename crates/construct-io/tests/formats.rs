@@ -83,7 +83,8 @@ fn fields_of_a_newer_version_are_kept_and_told_of() {
 
     // nothing is said of a design with nothing unknown, and one of a newer format is refused
     assert_eq!(construct_io::from_bytes(&file(&plain, 1)).unwrap().unknown_note(), None);
-    plain["format_version"] = json!(3);
-    let e = construct_io::from_bytes(&file(&plain, 3)).unwrap_err().to_string();
-    assert!(e.contains("newer Construct (format 3; this build reads up to 2)"), "{e}");
+    let next = FORMAT_VERSION + 1;
+    plain["format_version"] = json!(next);
+    let e = construct_io::from_bytes(&file(&plain, next)).unwrap_err().to_string();
+    assert!(e.contains(&format!("newer Construct (format {next}; this build reads up to {FORMAT_VERSION})")), "{e}");
 }

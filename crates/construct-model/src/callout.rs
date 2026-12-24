@@ -12,6 +12,9 @@ use serde::{Deserialize, Serialize};
 /// One of them.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Callout {
+    /// Its number, by which named views know it; 0 where it has none yet.
+    #[serde(default)]
+    pub id: u32,
     /// What it stands on: two for a distance or an angle between them, else one.
     pub on: Vec<Spot>,
     pub says: Says,
@@ -106,6 +109,23 @@ pub struct Offered {
     pub callouts: Vec<Callout>,
     /// Those that could not be taken over, with why.
     pub left: Vec<String>,
+}
+
+/// Gives each a number of its own. One without that is where the same was before keeps that
+/// one's; the others get such as were never there, also not in a view.
+pub(crate) fn number(all: &mut [Callout], before: &[Callout], views: &[crate::views::NamedView]) {
+    let seen = views.iter().flat_map(|v| v.shows.iter().flatten().copied());
+    let mut last = all.iter().chain(before).map(|c| c.id).chain(seen).max().unwrap_or(0);
+    for i in 0..all.len() {
+        let taken = |id: u32, all: &[Callout]| id == 0 || all.iter().enumerate().any(|(k, c)| k != i && c.id == id);
+        if all[i].id == 0 || taken(all[i].id, &all[..i]) {
+            let same = before.get(i).filter(|b| Callout { id: 0, ..(*b).clone() } == Callout { id: 0, ..all[i].clone() }).map(|b| b.id);
+            all[i].id = same.filter(|id| !taken(*id, all)).unwrap_or_else(|| {
+                last = last.saturating_add(1);
+                last
+            });
+        }
+    }
 }
 
 /// What is wrong with them, if anything is.
@@ -309,7 +329,7 @@ impl Engine {
             let turn = callouts.len() as f64 * 2.4;
             let side = n.any_orthonormal_vector();
             let offset = (n + (side * turn.cos() + n.cross(side) * turn.sin()) * 0.7) * long * 0.15;
-            callouts.push(Callout { on, says, offset });
+            callouts.push(Callout { id: 0, on, says, offset });
         };
         for d in notes.datums {
             match spot(&d.on) {
@@ -370,7 +390,7 @@ impl Engine {
                 for on in all {
                     let round = |sign: &str| if s.aside { sign.to_string() } else { String::new() };
                     let says = Says::Size { of: *of, prefix: round("("), suffix: round(")"), tolerance: tolerance.clone() };
-                    match self.callout_value(&Callout { on: on.clone(), says: says.clone(), offset: DVec3::ZERO }) {
+                    match self.callout_value(&Callout { id: 0, on: on.clone(), says: says.clone(), offset: DVec3::ZERO }) {
                         Ok(v) if (v - own(s.value)).abs() < near => {
                             found = Some((on, says));
                             break 'found;

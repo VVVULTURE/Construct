@@ -2647,8 +2647,8 @@ fn annotations_on_the_model_follow_it() {
     let (left, right, top, front) = (face([0.0, 10.0, 5.0], [0.0, 5.0, 5.0]), face([40.0, 10.0, 5.0], [40.0, 15.0, 7.5]), face([20.0, 10.0, 10.0], [30.0, 10.0, 10.0]), face([20.0, 0.0, 5.0], [20.0, 0.0, 5.0]));
     let wall = b.face_names.iter().position(|n| ![&left, &right, &top, &front].iter().any(|s| matches!(&s.on, On::Face(f) if f.name == *n)) && n.contains("side")).unwrap_or_else(|| panic!("{:?}", b.face_names));
     let hole = scene.spot(body, true, wall, [10.0, 9.0, 5.0].into(), On::Face(FaceRef { body, name: b.face_names[wall].clone(), hint: None })).unwrap();
-    let size = |of, on: &[&construct_model::callout::Spot]| Callout { on: on.iter().map(|s| (*s).clone()).collect(), says: Says::Size { of, prefix: String::new(), suffix: String::new(), tolerance: None }, offset: glam::DVec3::new(0.0, 0.0, 8.0) };
-    let note = |on: &construct_model::callout::Spot| Callout { on: vec![on.clone()], says: Says::Symbol(AnnotationKind::Datum { letter: "A".into() }), offset: glam::DVec3::Z };
+    let size = |of, on: &[&construct_model::callout::Spot]| Callout { id: 0, on: on.iter().map(|s| (*s).clone()).collect(), says: Says::Size { of, prefix: String::new(), suffix: String::new(), tolerance: None }, offset: glam::DVec3::new(0.0, 0.0, 8.0) };
+    let note = |on: &construct_model::callout::Spot| Callout { id: 0, on: vec![on.clone()], says: Says::Symbol(AnnotationKind::Datum { letter: "A".into() }), offset: glam::DVec3::Z };
     let all = vec![
         size(SizeOf::Distance, &[&left, &right]),
         size(SizeOf::Distance, &[&hole, &left]),
@@ -2681,7 +2681,7 @@ fn annotations_on_the_model_follow_it() {
     near(p[7].as_ref().unwrap().tips[0], [45.0, 10.0, 10.0]);
     // in a STEP file: the sizes with what they allow, a datum and a tolerance to it, in mm; and
     // said of the others why not
-    let control = |on: &construct_model::callout::Spot, tolerance: &str, diameter, datum: &str| Callout { on: vec![on.clone()], says: Says::Symbol(AnnotationKind::FeatureControl { characteristic: construct_drawing::Characteristic::Position, tolerance: tolerance.into(), diameter, condition: None, datums: vec![datum.into()] }), offset: glam::DVec3::Z };
+    let control = |on: &construct_model::callout::Spot, tolerance: &str, diameter, datum: &str| Callout { id: 0, on: vec![on.clone()], says: Says::Symbol(AnnotationKind::FeatureControl { characteristic: construct_drawing::Characteristic::Position, tolerance: tolerance.into(), diameter, condition: None, datums: vec![datum.into()] }), offset: glam::DVec3::Z };
     let mut noted = doc.clone();
     noted.callouts = all[..8].to_vec();
     noted.callouts.extend([control(&hole, "0.01", true, "A"), control(&hole, "0.01", true, "B"), control(&hole, "wide", false, "A"), Callout { says: Says::Symbol(AnnotationKind::Note { text: "DRY".into() }), ..note(&top) }]);
@@ -2765,7 +2765,8 @@ fn annotations_on_the_model_follow_it() {
     let p = placed(&doc);
     assert!(p[3].as_ref().unwrap_err().contains("gone") && p[1].is_err() && (value(&p[0]).unwrap() - 60.0).abs() < 1e-6, "{p:?}");
     // kept with the design; one without any says nothing of them
-    assert_eq!(Document::from_json(&doc.to_json()).unwrap().callouts, all);
+    let numbered: Vec<Callout> = (1..).zip(&all).map(|(id, c)| Callout { id, ..c.clone() }).collect();
+    assert_eq!(Document::from_json(&doc.to_json()).unwrap().callouts, numbered);
     assert!(!Document::new("x").to_json().contains("callouts"));
     // an older version, which would drop them, refuses it
     assert_eq!((doc.format_needed(), Document::new("x").format_needed()), (2, 1));
@@ -2806,8 +2807,8 @@ fn annotations_of_the_model_go_on_a_sheet() {
         Spot { on: On::Edge(EdgeRef { body, name: b.edge_names[i].clone(), hint: None }), at: glam::DVec3::splat(0.5) }
     };
     let (left, right, top, back, hole) = (face([0.0, 10.0, 5.0]), face([40.0, 10.0, 5.0]), face([20.0, 10.0, 10.0]), face([20.0, 20.0, 5.0]), face([10.0, 5.0, 5.0]));
-    let size = |of, on: &[&Spot], tolerance| Callout { on: on.iter().map(|s| (*s).clone()).collect(), says: Says::Size { of, prefix: String::new(), suffix: String::new(), tolerance }, offset: glam::DVec3::Z };
-    let symbol = |on: &Spot, k| Callout { on: vec![on.clone()], says: Says::Symbol(k), offset: glam::DVec3::Z };
+    let size = |of, on: &[&Spot], tolerance| Callout { id: 0, on: on.iter().map(|s| (*s).clone()).collect(), says: Says::Size { of, prefix: String::new(), suffix: String::new(), tolerance }, offset: glam::DVec3::Z };
+    let symbol = |on: &Spot, k| Callout { id: 0, on: vec![on.clone()], says: Says::Symbol(k), offset: glam::DVec3::Z };
     let callouts = vec![
         size(SizeOf::Distance, &[&left, &right], Some(Tolerance::Equal(0.1))),
         size(SizeOf::Distance, &[&hole, &back], None),

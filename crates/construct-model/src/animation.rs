@@ -138,6 +138,7 @@ fn between(a: &NamedView, b: &NamedView, s: f64) -> NamedView {
         // the projection cannot be half of each
         orthographic: if s < 0.5 { a.orthographic } else { b.orthographic },
         focal: mix(a.focal, b.focal),
+        shows: if s < 0.5 { &a.shows } else { &b.shows }.clone(),
     }
 }
 

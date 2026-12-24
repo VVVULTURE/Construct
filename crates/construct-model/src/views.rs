@@ -19,6 +19,9 @@ pub struct NamedView {
     pub orthographic: bool,
     /// The focal length in mm on a 35 mm frame, 24 mm tall.
     pub focal: f64,
+    /// The annotations it shows, by their numbers; none: all there are.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shows: Option<Vec<u32>>,
 }
 
 impl NamedView {
@@ -84,7 +87,7 @@ mod tests {
     use crate::command::{Command, History};
 
     fn view(name: &str) -> NamedView {
-        NamedView { name: name.into(), target: DVec3::new(1.0, 2.0, 3.5), azimuth: -55.0, elevation: 30.0, distance: 123.25, orthographic: true, focal: 50.0 }
+        NamedView { name: name.into(), target: DVec3::new(1.0, 2.0, 3.5), azimuth: -55.0, elevation: 30.0, distance: 123.25, orthographic: true, focal: 50.0, shows: None }
     }
 
     #[test]

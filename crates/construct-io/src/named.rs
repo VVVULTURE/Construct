@@ -52,7 +52,7 @@ mod tests {
     use glam::{DVec3, Vec3};
 
     fn view(name: &str) -> NamedView {
-        NamedView { name: name.into(), target: DVec3::new(1.0, 2.0, 3.0), azimuth: 90.0, elevation: 30.0, distance: 100.0, orthographic: false, focal: 50.0 }
+        NamedView { name: name.into(), target: DVec3::new(1.0, 2.0, 3.0), azimuth: 90.0, elevation: 30.0, distance: 100.0, orthographic: false, focal: 50.0, shows: None }
     }
 
     #[test]

@@ -697,7 +697,9 @@ impl Command {
             }
             Command::SetCallouts { callouts } => {
                 crate::callout::check(callouts).map_err(CommandError::Invalid)?;
-                doc.callouts = callouts.clone();
+                let mut callouts = callouts.clone();
+                crate::callout::number(&mut callouts, &doc.callouts, &doc.named_views);
+                doc.callouts = callouts;
             }
             Command::SetMillSetups { setups } => {
                 crate::milling::check(setups).map_err(CommandError::Invalid)?;
