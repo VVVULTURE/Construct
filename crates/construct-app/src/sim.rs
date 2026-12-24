@@ -963,6 +963,7 @@ impl App {
         if r.converged {
             ui.colored_label(col, RichText::new(text).strong().size(15.0));
         }
+        let wide = (ui.available_width() - 170.0).max(120.0);
         egui::Grid::new("stress-numbers").num_columns(2).show(ui, |ui| {
             for (a, b) in [
                 ("Safety factor", format!("{sf:.2}  (strength ÷ highest stress)")),
@@ -971,7 +972,11 @@ impl App {
                 ("Made with", made_with(&r)),
             ] {
                 ui.label(a);
-                ui.label(b);
+                // (a grid does not wrap by itself)
+                ui.vertical(|ui| {
+                    ui.set_max_width(wide);
+                    ui.add(egui::Label::new(b).wrap());
+                });
                 ui.end_row();
             }
         });

@@ -113,6 +113,7 @@ fn walls_beside_a_hole_are_there() {
         assert!((a.max_displacement / 0.005_374 - 1.0).abs() < 0.005, "{cell}: {}", a.max_displacement);
         assert!((a.max_von_mises / 43.1 - 1.0).abs() < 0.05, "{cell}: {}", a.max_von_mises);
         assert_eq!(a.notes.iter().any(|n| n.contains("were taken, as those of")), smaller);
-        assert_eq!(a.highest().contains("can be far off"), a.notes.iter().any(|n| n.contains("through it")));
+        // settled, so no word of doubt though its wall is two elements thick
+        assert!(a.doubt.is_none() && !a.notes.iter().any(|n| n.contains("through it")), "{:?}", a.notes);
     }
 }

@@ -219,6 +219,10 @@ pub fn solve_on_surface(part: &TriMesh, study: &Study) -> Result<SurfaceResults,
 const DOUBT: f64 = 0.05;
 const ROUNDS: usize = 3;
 const LEAST: f64 = 0.2;
+/// The highest stress is settled when the last halving of elements changed it by no more than this (%).
+const SETTLED: f64 = 5.0;
+/// How the note on walls with few elements begins.
+const WALL: &str = "a wall has only";
 /// So deep in the part, by their size, a side of an element that looks another way than the surface is a notch and
 /// no roughness.
 const NOTCH: f64 = 0.05;
@@ -263,9 +267,16 @@ pub fn solve_finer(part: &TriMesh, study: &Study) -> Result<SurfaceResults, Stri
     }
     let mut r = told(&study, r, at)?;
     r.finer = finer;
-    if let [.., (a, _), (b, p)] = high[..] && finer && b > 1.1 * a {
-        r.notes.insert(0, format!("the highest stress near ({:.1}, {:.1}, {:.1}) still rose by {:.0} % when the elements there were made smaller, so it is not settled: take a smaller size", p.x, p.y, p.z, 100.0 * (b / a - 1.0)));
-        r.doubt.get_or_insert_with(|| "can be far off: it is not settled".into());
+    if let [.., (a, _), (b, p)] = high[..] && finer {
+        let change = 100.0 * (b / a - 1.0);
+        if change.abs() > SETTLED {
+            r.notes.insert(0, format!("the highest stress near ({:.1}, {:.1}, {:.1}) still {} by {:.0} % when the elements there were made smaller, so it is not settled: take a smaller size", p.x, p.y, p.z, if change > 0.0 { "rose" } else { "fell" }, change.abs()));
+            r.doubt = Some("can be far off: it is not settled".into());
+        } else if b == r.max_von_mises {
+            // smaller elements where it is the highest did not change it: that tells more than how many a wall has
+            r.doubt = None;
+            r.notes.retain(|n| !n.starts_with(WALL));
+        }
     }
     if study.cell < asked {
         r.notes.insert(0, format!("elements of {:.2} mm were taken, as those of {asked:.2} mm are too large for the thinnest walls or gaps", study.cell));
@@ -316,15 +327,19 @@ fn told(study: &Study, r: Ready, at: TetResults) -> Result<SurfaceResults, Strin
     let Filled { mesh, left, sharp, .. } = fill;
     let (m, size) = (&study.material, study.cell);
     let max_von_mises = at.von_mises.iter().copied().fold(0.0, f64::max);
-    let thin = thin(&mesh);
+    let few = thin(&mesh);
+    let thin = few.as_ref().map(|t| (t.0, t.1));
     let mut notes = vec![];
     if !at.converged {
         notes.push("the solver did not settle, so these numbers cannot be trusted".into());
     }
     if let Some((least, share)) = thin {
-        notes.push(format!("a wall has only {least} element{} through it, on {:.0} % of the outside: the stress there can be far off; take a smaller size", if least == 1 { "" } else { "s" }, (100.0 * share).max(1.0)));
+        notes.push(format!("{WALL} {least} element{} through it, on {:.0} % of the outside: the stress there can be far off; take a smaller size", if least == 1 { "" } else { "s" }, (100.0 * share).max(1.0)));
     }
-    let top = (0..mesh.nodes.len()).max_by(|a, b| at.von_mises[*a].total_cmp(&at.von_mises[*b])).map(|n| mesh.nodes[n]);
+    let top = (0..mesh.nodes.len()).max_by(|a, b| at.von_mises[*a].total_cmp(&at.von_mises[*b]));
+    // whether that is on such a wall
+    let there = top.and_then(|n| mesh.sides.iter().filter(|s| s.contains(&(n as u32))).flat_map(|s| &s[..3]).filter_map(|v| few.as_ref()?.2[*v as usize]).min());
+    let top = top.map(|n| mesh.nodes[n]);
     if let Some(p) = top.filter(|p| sharp.within(*p, 0.75 * size)) {
         notes.push(format!("the highest stress is in a sharp inner corner, at ({:.1}, {:.1}, {:.1}): there it rises with every smaller size and has no true value; give the corner its real radius to judge it", p.x, p.y, p.z));
     }
@@ -343,7 +358,7 @@ fn told(study: &Study, r: Ready, at: TetResults) -> Result<SurfaceResults, Strin
     Ok(SurfaceResults {
         size,
         finer: false,
-        doubt: thin.map(|(least, _)| format!("can be far off: a wall is only {least} element{} thick", if least == 1 { "" } else { "s" })),
+        doubt: there.map(|least| format!("can be far off: the wall there is only {least} element{} thick", if least == 1 { "" } else { "s" })),
         max_displacement: at.displacement.iter().map(|u| u.length()).fold(0.0, f64::max),
         max_von_mises,
         safety_factor: m.yield_strength / max_von_mises,
@@ -469,7 +484,7 @@ pub(crate) fn within(body: &TriMesh, places: &[DVec3]) -> Vec<bool> {
 fn within_these(tris: &[[DVec3; 3]], places: &[DVec3]) -> Vec<bool> {
     use rayon::prelude::*;
     // a slant that no edge is likely to have
-    let way = DVec3::new(0.577_21, 0.301_03, 0.759_81);
+    let way = DVec3::new(0.571_93, 0.309_17, 0.759_81);
     places
         .par_iter()
         .map(|p| {
@@ -569,8 +584,10 @@ impl Even {
     }
 }
 
-/// Where walls have fewer than three elements through them: the fewest, and the share of the outer corners.
-fn thin(m: &TetMesh) -> Option<(usize, f64)> {
+/// Where walls have fewer than three elements through them: the fewest, the share of the outer corners, and how many
+/// at each.
+#[allow(clippy::type_complexity)]
+fn thin(m: &TetMesh) -> Option<(usize, f64, Vec<Option<usize>>)> {
     let n = m.nodes.len();
     let mut out = vec![DVec3::ZERO; n];
     for s in &m.sides {
@@ -591,9 +608,10 @@ fn thin(m: &TetMesh) -> Option<(usize, f64)> {
         }
         beside[v].iter().flat_map(|w| &beside[*w as usize]).any(|w| other(*w)).then_some(2)
     };
-    let all: Vec<usize> = (0..n).filter(|v| out[*v] != DVec3::ZERO && !beside[*v].is_empty()).collect();
-    let few: Vec<usize> = all.iter().filter_map(|v| across(*v)).collect();
-    few.iter().min().map(|k| (*k, few.len() as f64 / all.len() as f64))
+    let on = |v: &usize| out[*v] != DVec3::ZERO && !beside[*v].is_empty();
+    let few: Vec<Option<usize>> = (0..n).map(|v| if on(&v) { across(v) } else { None }).collect();
+    let share = few.iter().flatten().count() as f64 / (0..n).filter(on).count() as f64;
+    few.iter().flatten().min().map(|k| (*k, share, few.clone()))
 }
 
 #[cfg(test)]
