@@ -295,6 +295,8 @@ Every push to `main` publishes a GitHub Release, versioned `<crate version>.<bui
 * Draft takes rounded edges beside the drafted faces along. Before, a rounded rim stayed where it was and hung over the leaning sides; designs with such a draft change when they are opened.
 * Fixed: Delete Face on the round of a half circle, such as the end of a slot, gave a damaged body.
 * Fixed: Press Pull on a part that had a ring-shaped round anywhere (such as at the foot of a boss) could give a damaged body with a wrong volume, without saying so.
+* Strength studies take smaller elements by themselves where walls are thin and where the stress changes fast, and say beside the highest stress when it can be far off.
+* Strength studies can count large movement and yielding, and what stays bent when the load is taken off again.
 * Scripts: `loft`, `sweep` and `pipe`.
 * Milling, Finish: what is steeper than an angle can be gone round in level rounds, close together where lines would be far apart. All 3D finishing is worked out faster.
 * Fixed: Shell and Offset Body with walls as thick as the part's rounds, or thicker, were refused; inside they now have sharp corners. Delete Face takes off rounds that meet in a ball.
