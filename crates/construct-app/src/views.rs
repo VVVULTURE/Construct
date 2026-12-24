@@ -4,14 +4,14 @@ use super::*;
 use construct_model::views::{NamedView, free_name};
 
 /// This camera as a design keeps it.
-fn kept(cam: &Camera, name: String) -> NamedView {
+pub(super) fn kept(cam: &Camera, name: String) -> NamedView {
     // turning round and round counts on
     let azimuth = (cam.yaw.to_degrees() + 180.0).rem_euclid(360.0) - 180.0;
     NamedView { name, target: cam.target, azimuth, elevation: cam.pitch.to_degrees(), distance: cam.distance, orthographic: cam.ortho, focal: focal_length_mm(cam.fov_y) }
 }
 
 /// The camera of a view. Straight up and down it stands as near to that as the program's own.
-fn camera(v: &NamedView) -> Camera {
+pub(super) fn camera(v: &NamedView) -> Camera {
     let mut c = Camera { target: v.target, distance: v.distance, yaw: v.azimuth.to_radians(), pitch: v.elevation.to_radians(), ortho: v.orthographic, fov_y: fov_for_focal_length(v.focal) };
     c.orbit(0.0, 0.0);
     c

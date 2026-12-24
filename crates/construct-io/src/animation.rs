@@ -234,13 +234,13 @@ impl Film {
     }
 }
 
-/// Draws a storyboard frame by frame into a video. `draw` makes a picture of meshes from a
+/// Draws storyboards, one after another, frame by frame into a video. `draw` makes a picture of meshes from a
 /// camera, `otherwise` is where it is seen from as long as the storyboard does not say, and
 /// `go_on` is told how many are done and says whether to. How many were made.
-pub fn film(player: &mut Player, mut to: Film, fps: f64, otherwise: construct_render::Camera, draw: &mut dyn FnMut(&[construct_render::Mesh], &construct_render::Camera) -> Result<construct_render::Image, String>, go_on: &mut dyn FnMut(usize, usize) -> bool) -> Result<usize, String> {
-    let times = player.times(fps);
-    let mut one = |to: &mut Film, t: f64| {
-        let (meshes, camera) = player.at(t)?;
+pub fn film(players: &mut [Player], mut to: Film, fps: f64, otherwise: construct_render::Camera, draw: &mut dyn FnMut(&[construct_render::Mesh], &construct_render::Camera) -> Result<construct_render::Image, String>, go_on: &mut dyn FnMut(usize, usize) -> bool) -> Result<usize, String> {
+    let times: Vec<(usize, f64)> = players.iter().enumerate().flat_map(|(i, p)| p.times(fps).into_iter().map(move |t| (i, t))).collect();
+    let mut one = |to: &mut Film, (i, t): (usize, f64)| {
+        let (meshes, camera) = players[i].at(t)?;
         to.add(&draw(&meshes, &camera.unwrap_or(otherwise))?)
     };
     for (i, t) in times.iter().enumerate() {

@@ -1,4 +1,4 @@
-//! Workspaces (Design, Surface, Sheet Metal, Mesh, Simulation, Manufacture, Render, Drawing),
+//! Workspaces (Design, Surface, Sheet Metal, Mesh, Simulation, Manufacture, Render, Animation, Drawing),
 //! the tool catalogue, each workspace's dropdown groups and default toolbar, and the user's
 //! saved toolbar/menu choices and snap settings.
 
@@ -15,11 +15,12 @@ pub enum Space {
     Simulation,
     Manufacture,
     Render,
+    Animation,
     Drawing,
 }
 
 impl Space {
-    pub const ALL: [Space; 8] = [
+    pub const ALL: [Space; 9] = [
         Space::Design,
         Space::Surface,
         Space::SheetMetal,
@@ -27,6 +28,7 @@ impl Space {
         Space::Simulation,
         Space::Manufacture,
         Space::Render,
+        Space::Animation,
         Space::Drawing,
     ];
     pub fn label(self) -> &'static str {
@@ -38,6 +40,7 @@ impl Space {
             Space::Simulation => "SIMULATION",
             Space::Manufacture => "MANUFACTURE",
             Space::Render => "RENDER",
+            Space::Animation => "ANIMATION",
             Space::Drawing => "DRAWING",
         }
     }
@@ -50,6 +53,7 @@ impl Space {
             Space::Simulation => "Stress, thermal, interference",
             Space::Manufacture => "3D printing and CNC toolpaths",
             Space::Render => "Appearance and images",
+            Space::Animation => "Exploded views and videos",
             Space::Drawing => "2D drawings from the model",
         }
     }
@@ -62,6 +66,7 @@ impl Space {
             Space::Simulation => "simulation",
             Space::Manufacture => "manufacture",
             Space::Render => "render",
+            Space::Animation => "animation",
             Space::Drawing => "drawing",
         }
     }
@@ -205,6 +210,17 @@ pub const TOOLS: &[ToolDef] = &[
     ToolDef { key: "corner", label: "Corner", tip: "Corner Closure: run two flanges on until they meet at the corner, with a gap or an overlap" },
     ToolDef { key: "rip", label: "Rip", tip: "Open a closed sheet with a slot, or take out a wall, so it can be laid flat" },
     ToolDef { key: "parts", label: "Parts List", tip: "Every part with its quantity and mass, and rows for what is not modelled, such as screws" },
+    ToolDef { key: "anim_new", label: "New Storyboard", tip: "Another storyboard, beginning with the view as it is now" },
+    ToolDef { key: "anim_move", label: "Transform", tip: "Move and turn parts, by arrows in the view or by numbers" },
+    ToolDef { key: "anim_home", label: "Restore Home", tip: "Bring parts back to where the design has them" },
+    ToolDef { key: "anim_explode", label: "Explode 1 Level", tip: "Pull the assembly apart: components at the top, and loose bodies, stay whole" },
+    ToolDef { key: "anim_explode_all", label: "Explode All", tip: "Pull the assembly apart down to the innermost components" },
+    ToolDef { key: "anim_show", label: "Show", tip: "Parts come into sight" },
+    ToolDef { key: "anim_hide", label: "Hide", tip: "Parts go out of sight" },
+    ToolDef { key: "anim_colour", label: "Colour", tip: "Parts take on another colour" },
+    ToolDef { key: "anim_view", label: "View", tip: "Lead the view to how it is now" },
+    ToolDef { key: "anim_motion", label: "Play Motion", tip: "A motion study of the design plays in the storyboard: joints move as they do" },
+    ToolDef { key: "anim_publish", label: "Publish Video", tip: "Render the storyboard as MP4, WebM, GIF or pictures" },
     ToolDef { key: "motion", label: "Motion Study", tip: "Move several joints, each on its own timing, and check for collisions on the way" },
     ToolDef { key: "sheet_rule", label: "Rule", tip: "Thickness, bend radius and K-factor for the sheet metal of this design" },
     ToolDef { key: "unfold", label: "Unfold", tip: "Flat pattern" },
@@ -352,6 +368,7 @@ pub fn groups(space: Space) -> Groups {
         ],
         Space::Simulation => &[("STUDIES", &["stress", "thermal", "interference", "lightest", "joinplaces"]), ("INSPECT", &["measure"])],
         Space::Manufacture => &[("ADDITIVE", &["print"]), ("MILLING", &["mill"]), ("INSPECT", &["measure"])],
+        Space::Animation => &[("STORYBOARD", &["anim_new"]), ("TRANSFORM", &["anim_move", "anim_home", "anim_explode", "anim_explode_all", "anim_show", "anim_hide", "anim_colour", "anim_motion"]), ("VIEW", &["anim_view"]), ("PUBLISH", &["anim_publish"])],
         Space::Render => &[("SETUP", &["appearance", "scene"]), ("RENDER", &["capture"])],
         Space::Drawing => &[("DRAWING VIEWS", &["draw_section", "draw_offset", "draw_aligned", "draw_aux", "draw_detail", "draw_break"]), ("DIMENSIONS", &["draw_dim", "draw_arc", "draw_chamfer", "draw_jog", "draw_chain", "draw_baseline", "draw_ordinate"]), ("SYMBOLS", &["draw_note", "draw_table", "draw_holes", "draw_frame", "draw_datum", "draw_texture", "draw_weld", "draw_revision"]), ("EXPORT", &["export_drawing", "export_exploded"])],
     }
@@ -367,6 +384,7 @@ pub fn default_bar(space: Space) -> &'static [&'static str] {
         Space::Simulation => &["stress", "thermal", "interference", "lightest", "joinplaces", "measure"],
         Space::Manufacture => &["print", "mill", "measure"],
         Space::Render => &["appearance", "scene", "capture"],
+        Space::Animation => &["anim_new", "anim_move", "anim_home", "anim_explode", "anim_explode_all", "anim_show", "anim_hide", "anim_colour", "anim_motion", "anim_view", "anim_publish"],
         Space::Drawing => &["draw_section", "draw_aux", "draw_detail", "draw_dim", "draw_chain", "draw_baseline", "draw_ordinate", "draw_note", "draw_frame", "draw_datum", "draw_texture", "draw_weld", "export_drawing", "export_exploded"],
     }
 }

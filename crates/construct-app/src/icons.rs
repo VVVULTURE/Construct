@@ -491,6 +491,56 @@ pub fn paint(p: &Painter, r: Rect, key: &str) {
             s.cube(0.52, 0.10, 0.40, 0.32);
             s.arrow((0.40, 0.84), (0.80, 0.60), ORANGE);
         }
+        // a strip of film, and what is on it
+        k if k.starts_with("anim") => {
+            s.fill(&[(0.04, 0.20), (0.96, 0.20), (0.96, 0.80), (0.04, 0.80)], Color32::from_rgb(58, 63, 74));
+            for x in [0.10, 0.28, 0.46, 0.64, 0.82] {
+                for y in [0.23, 0.71] {
+                    s.fill_plain(&[(x, y), (x + 0.08, y), (x + 0.08, y + 0.06), (x, y + 0.06)], INK);
+                }
+            }
+            match k {
+                "anim_new" => {
+                    s.line(&[(0.50, 0.36), (0.50, 0.64)], GREEN);
+                    s.line(&[(0.36, 0.50), (0.64, 0.50)], GREEN);
+                }
+                "anim_move" => {
+                    s.cube(0.14, 0.44, 0.22, 0.18);
+                    s.arrow((0.48, 0.52), (0.86, 0.52), ORANGE);
+                }
+                "anim_home" => {
+                    s.cube(0.14, 0.44, 0.22, 0.18);
+                    s.arrow((0.86, 0.52), (0.48, 0.52), BLUE);
+                }
+                "anim_explode" => {
+                    s.cube(0.40, 0.44, 0.18, 0.14);
+                    s.arrow((0.36, 0.52), (0.10, 0.52), ORANGE);
+                    s.arrow((0.66, 0.52), (0.92, 0.52), ORANGE);
+                }
+                "anim_explode_all" => {
+                    for x in [0.12, 0.42, 0.72] {
+                        s.cube(x, 0.44, 0.15, 0.12);
+                    }
+                }
+                "anim_show" | "anim_hide" => {
+                    s.circle(0.50, 0.50, 0.15, Some(if k == "anim_show" { BLUE } else { Color32::from_rgb(58, 63, 74) }), INK);
+                    if k == "anim_hide" {
+                        s.line(&[(0.32, 0.66), (0.68, 0.34)], RED);
+                    }
+                }
+                "anim_colour" => {
+                    for (x, c) in [(0.30, RED), (0.50, GREEN), (0.70, BLUE)] {
+                        s.circle(x, 0.50, 0.09, Some(c), EDGE);
+                    }
+                }
+                "anim_view" => {
+                    s.fill(&[(0.26, 0.38), (0.60, 0.38), (0.60, 0.64), (0.26, 0.64)], BLUE);
+                    s.fill(&[(0.62, 0.51), (0.78, 0.38), (0.78, 0.64)], BLUE);
+                }
+                "anim_motion" => s.line(&[(0.14, 0.62), (0.38, 0.62), (0.58, 0.38), (0.86, 0.38)], ORANGE),
+                _ => s.fill(&[(0.40, 0.36), (0.64, 0.50), (0.40, 0.64)], ORANGE),
+            }
+        }
         "motion" => {
             s.line(&[(0.08, 0.10), (0.08, 0.90), (0.94, 0.90)], INK);
             s.line(&[(0.08, 0.72), (0.36, 0.72), (0.62, 0.26), (0.92, 0.26)], BLUE);

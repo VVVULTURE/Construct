@@ -613,7 +613,7 @@ fn clear_materials_are_seen_through() {
             }
             r.a.doc.body_appearance.insert(ids[0], [0.6, 0.1, 0.5]);
             r.a.doc.body_appearance.insert(ids[1], [0.2, 0.5, 0.1]);
-            ids[..2].iter().for_each(|b| drop(r.a.doc.body_finishes.insert(*b, Surface { metal: 0.0, roughness: 1.0, clear: 0.0 })));
+            r.a.doc.body_finishes.extend(ids[..2].iter().map(|b| (*b, Surface { metal: 0.0, roughness: 1.0, clear: 0.0 })));
             for (id, c) in ids[2..].iter().zip(clear) {
                 match c {
                     Some((colour, clear)) => {

@@ -26,6 +26,8 @@ mod light;
 mod joinui;
 #[path = "motion.rs"]
 mod motion;
+#[path = "animate.rs"]
+mod animate;
 #[path = "partslist.rs"]
 mod partslist;
 #[path = "select.rs"]
@@ -274,6 +276,7 @@ pub struct App {
     rule_ui: sheetrule::RuleUi,
     parts: partslist::PartsUi,
     motion: motion::MotionUi,
+    stage: animate::Stage,
     convert: Option<sheetrule::ConvertUi>,
     mill_settings: construct_slice::cam::MillSettings,
     cam_preview: Option<construct_slice::cam::Toolpath>,
@@ -593,6 +596,7 @@ impl App {
             rule_ui: Default::default(),
             parts: Default::default(),
             motion: Default::default(),
+            stage: Default::default(),
             convert: None,
             mill_settings: construct_slice::cam::MillSettings::default(),
             cam_preview: None,
@@ -682,12 +686,13 @@ impl App {
 
     /// A body's colour (sRGB): the one picked for it, else its material's, else the palette's.
     fn body_colour(&self, id: BodyId, index: usize) -> [f32; 3] {
-        self.doc
+        let own = self.doc
             .body_appearance
             .get(&id)
             .copied()
             .or_else(|| construct_io::body_material_look(&self.doc, id).map(|l| l.0))
-            .unwrap_or(PALETTE[index % PALETTE.len()])
+            .unwrap_or(PALETTE[index % PALETTE.len()]);
+        self.stage.tint(id, own)
     }
 
     pub(crate) fn info(&mut self, m: impl Into<String>) {
@@ -777,7 +782,7 @@ impl App {
 
     /// Whether a joint or a motion study is moving on screen.
     fn playing(&self) -> bool {
-        self.play.is_some() || self.motion.runs()
+        self.play.is_some() || self.motion.runs() || self.stage.runs()
     }
 
     /// Lets go of what is selected of features that are no more: a new one can get the same number.
@@ -856,6 +861,7 @@ impl App {
             }
         }
         self.pose_motion(&mut d);
+        self.pose_stage(&mut d);
         // the history marker while it is dragged or played
         if let Some(at) = self.tl.preview {
             d.rollback = (at < d.features.len()).then_some(at);
@@ -3803,6 +3809,7 @@ impl App {
         self.extrude_handle(ui, &painter, rect, size);
         self.presspull_handle(ui, &painter, rect, size);
         self.move_handles(ui, &painter, rect, size);
+        self.stage_handles(ui, &painter, rect, size);
         self.revolve_handle(ui, &painter, rect, size);
         self.cell_badges(ui, &painter, rect, size);
         self.copy_badges(ui, &painter, rect, size);
@@ -4859,6 +4866,7 @@ impl App {
         self.drawn_of().hash(&mut h);
         format!("{}{}{}{:?}", self.ui_cfg.visual_style, self.overhang_view, self.overhang_deg, self.section).hash(&mut h);
         self.cam_rev.hash(&mut h);
+        self.stage.count.hash(&mut h);
         (self.ui_cfg.space == Space::Simulation).hash(&mut h);
         self.sim_key().hash(&mut h);
         format!("{:?}{:?}{:?}{:?}{:?}{:?}{:?}", self.doc.face_looks, self.doc.body_appearance, self.doc.materials, self.doc.body_materials, self.doc.body_textures, self.doc.body_finishes, self.doc.hidden_sketches).hash(&mut h);
@@ -4899,7 +4907,7 @@ impl App {
                         } else if let Some(g) = group_number(&b.face_names[fi]).filter(|_| matches!(b.kind, SceneBodyKind::Mesh)) {
                             group_colour(g)
                         } else {
-                            looks.and_then(|l| l.get(&b.face_names[fi])).map_or(base, |l| l.rgb)
+                            looks.and_then(|l| l.get(&b.face_names[fi])).map_or(base, |l| self.stage.tint(b.id, l.rgb))
                         }
                     })
                     .collect();
@@ -4950,7 +4958,7 @@ impl App {
                         }
                         spot.has[ti] = true;
                         for (j, k) in t.iter().enumerate() {
-                            let own = looks.and_then(|l| l.get(&b.face_names[fi])).map_or(base, |l| l.rgb);
+                            let own = looks.and_then(|l| l.get(&b.face_names[fi])).map_or(base, |l| self.stage.tint(b.id, l.rgb));
                             let vtx = Vtx { pos: m.positions[*k as usize], nrm: normals[ti * 3 + j], col: own, fin: face_fin.get(fi).copied().unwrap_or(fin) };
                             with_pictures.push(crate::gpu::PicVtx { vtx, on, tint });
                         }
@@ -9426,6 +9434,11 @@ impl App {
     /// Runs a toolbar/menu command.
     fn run_tool(&mut self, k: &str) {
         match k {
+            k if k.starts_with("anim_") => {
+                if let Some(t) = crate::workspace::tool(k) {
+                    self.stage_tool(t.key);
+                }
+            }
             "measure" => {
                 self.measuring.on = !self.measuring.on;
                 self.measuring.picks.clear();
@@ -10800,6 +10813,7 @@ impl App {
                     }
                 }
                 Key::Delete if self.form_open() => self.form_delete(),
+                Key::Delete if self.stage_delete() => {}
                 Key::Delete => {
                     let ids: Vec<FeatureId> = self
                         .sel
@@ -11421,6 +11435,7 @@ impl eframe::App for App {
         let ctx = ui.ctx().clone();
         self.pump();
         self.measure_pump();
+        self.stage_on(&ctx);
         self.play_bar(&ctx);
         self.drive_render(&ctx);
         self.mind_card();
@@ -11477,7 +11492,11 @@ impl eframe::App for App {
             egui::CentralPanel::default().frame(egui::Frame::new().fill(Color32::from_rgb(28, 30, 35)).inner_margin(egui::Margin::same(18))).show(ui, |ui| self.home_page(ui));
             self.home_windows(&ctx);
         } else {
-        egui::Panel::bottom("timeline").show(ui, |ui| self.timeline(ui));
+        if self.ui_cfg.space == Space::Animation && self.sketch.is_none() {
+            egui::Panel::bottom("storyboard").exact_size(178.0).show(ui, |ui| self.stage_timeline(ui));
+        } else {
+            egui::Panel::bottom("timeline").show(ui, |ui| self.timeline(ui));
+        }
         egui::Panel::left("browser")
             .default_size(220.0)
             .min_size(180.0)
@@ -11499,13 +11518,14 @@ impl eframe::App for App {
                                 self.simulation_panel(ui);
                             }
                             Space::Render => self.render_panel(ui),
+                            Space::Animation => self.stage_panel(ui),
                             Space::Drawing => self.drawing_panel(ui),
                             _ => self.inspector(ui),
                         }
                     }
                 });
             });
-        egui::CentralPanel::no_frame().show(ui, |ui| if self.sheet_shown() { self.sheet_view(ui) } else { self.viewport(ui) });
+        egui::CentralPanel::no_frame().show(ui, |ui| if self.sheet_shown() { self.sheet_view(ui) } else { self.staged(|a| a.viewport(ui)) });
         }
         self.dialog_ui(&ctx);
         self.command_search(&ctx);
@@ -11804,6 +11824,7 @@ impl App {
                     println!("timeline: {names:?} marker {:?} undo steps {}", self.doc.rollback, self.hist.undo_len());
                     println!("play: {:?}", self.play.as_ref().map(|p| (p.joint, p.from, p.to, p.round)));
                     self.motion_report();
+                    self.stage_report();
                     println!("plate: {:?}", self.plate.as_ref().map(|p| p.parts.iter().map(|x| &x.0).collect::<Vec<_>>()));
                     println!("rule: {:?} mine {:?}", self.doc.sheet_rule, self.ui_cfg.sheet_rules);
                     println!("print: {:?} nozzle {} profiles {:?}", self.ui_cfg.print_profile, self.print_settings.nozzle_temp, self.ui_cfg.print_profiles.iter().map(|p| (&p.name, p.settings.nozzle_temp)).collect::<Vec<_>>());

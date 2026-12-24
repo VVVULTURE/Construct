@@ -43,7 +43,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
     }
     let (_, fitted) = construct_io::render_setup(&scene, &doc, "iso")?;
     let to = Film::create(Path::new(out), st.width, st.height, fps)?;
-    let mut player = Player::new(e, &doc, story)?;
+    let mut players = [Player::new(e, &doc, story)?];
     let t = std::time::Instant::now();
     let mut draw = |meshes: &[construct_render::Mesh], c: &construct_render::Camera| {
         let sc = construct_render::Scene::new(meshes);
@@ -57,7 +57,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
         Ok(construct_render::render_scene(&sc, c, &st, None))
     };
     let mut said = 0;
-    let n = film(&mut player, to, fps, fitted.for_size(st.width, st.height), &mut draw, &mut |i, n| {
+    let n = film(&mut players, to, fps, fitted.for_size(st.width, st.height), &mut draw, &mut |i, n| {
         if i * 10 / n.max(1) > said {
             said = i * 10 / n;
             eprintln!("{i} of {n}");
