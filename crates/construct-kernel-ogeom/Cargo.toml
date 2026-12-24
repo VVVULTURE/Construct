@@ -10,3 +10,6 @@ construct-geom.workspace = true
 ogeom.workspace = true
 ogeom-offset.workspace = true
 glam.workspace = true
+
+[dev-dependencies]
+construct-form.workspace = true

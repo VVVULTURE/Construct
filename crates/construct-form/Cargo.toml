@@ -1,0 +1,10 @@
+[package]
+name = "construct-form"
+description = "Free-form shapes for Construct: cages, the smooth surfaces they stand for, and their patches"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+glam.workspace = true
+serde.workspace = true

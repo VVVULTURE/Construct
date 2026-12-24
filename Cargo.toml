@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/construct-params", "crates/construct-sketch", "crates/construct-geom", "crates/construct-kernel-ogeom", "crates/construct-model", "crates/construct-mesh", "crates/construct-render", "crates/construct-io", "crates/construct-drawing", "crates/construct-slice", "crates/construct-fea", "crates/construct-generative", "crates/construct-script", "crates/construct-cli", "crates/construct-app"]
+members = ["crates/construct-params", "crates/construct-sketch", "crates/construct-geom", "crates/construct-kernel-ogeom", "crates/construct-model", "crates/construct-mesh", "crates/construct-render", "crates/construct-io", "crates/construct-drawing", "crates/construct-slice", "crates/construct-fea", "crates/construct-generative", "crates/construct-form", "crates/construct-script", "crates/construct-cli", "crates/construct-app"]
 exclude = ["tools/kernel-bakeoff", "vendor"]
 
 [workspace.package]
@@ -21,6 +21,7 @@ construct-drawing = { path = "crates/construct-drawing" }
 construct-slice = { path = "crates/construct-slice" }
 construct-fea = { path = "crates/construct-fea" }
 construct-generative = { path = "crates/construct-generative" }
+construct-form = { path = "crates/construct-form" }
 construct-mesh = { path = "crates/construct-mesh" }
 construct-render = { path = "crates/construct-render" }
 construct-script = { path = "crates/construct-script" }

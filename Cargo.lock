@@ -770,6 +770,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "construct-form"
+version = "0.1.0"
+dependencies = [
+ "glam 0.34.3",
+ "serde",
+]
+
+[[package]]
 name = "construct-generative"
 version = "0.1.0"
 dependencies = [
@@ -812,6 +820,7 @@ dependencies = [
 name = "construct-kernel-ogeom"
 version = "0.1.0"
 dependencies = [
+ "construct-form",
  "construct-geom",
  "glam 0.34.3",
  "ogeom",

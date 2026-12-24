@@ -393,6 +393,25 @@ pub enum FaceCut {
 }
 
 /// A geometry kernel session. Handles stay valid for the life of the session.
+/// Bicubic spline patches that share corners and curves. Knots are one apart, fourfold at the
+/// ends, so that so many spans have three control points more.
+#[derive(Debug, Clone, Default)]
+pub struct Patchwork {
+    pub points: Vec<DVec3>,
+    /// From corner to corner, with their control points.
+    pub curves: Vec<([usize; 2], Vec<DVec3>)>,
+    pub faces: Vec<PatchFace>,
+}
+
+#[derive(Debug, Clone)]
+pub struct PatchFace {
+    pub spans: usize,
+    /// (spans + 3)² control points, v running fastest; the face looks the way u × v does.
+    pub net: Vec<DVec3>,
+    /// The curves along v = 0, u = 1, v = 1 and u = 0, going round, and whether each runs that way.
+    pub sides: [(usize, bool); 4],
+}
+
 pub trait KernelSession: Send {
     fn name(&self) -> &'static str;
 
@@ -728,6 +747,11 @@ pub trait KernelSession: Send {
     /// shared by index); with `merge`, faces on the same plane become one.
     fn mesh_to_brep(&mut self, _positions: &[DVec3], _triangles: &[[usize; 3]], _merge: bool) -> KResult<OpOut> {
         Err(KernelError::Unsupported("mesh to B-rep".into()))
+    }
+    /// The body of bicubic patches sewn along the curves they share: a solid when they close a
+    /// space, a surface otherwise. Faces in the order of the patches.
+    fn patchwork(&mut self, _of: &Patchwork) -> KResult<OpOut> {
+        Err(KernelError::Unsupported("patches".into()))
     }
     /// Merges faces that lie on the same surface (coplanar pieces left by booleans).
     fn unify(&mut self, body: BodyH) -> KResult<OpOut> {
