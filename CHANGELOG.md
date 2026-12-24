@@ -287,6 +287,8 @@ Every push to `main` publishes a GitHub Release, versioned `<crate version>.<bui
 * Strength studies use elements that follow the surface. Studies saved before give other, better figures at curved faces and edges; choose Cubes in step 5 for the old way.
 * The render's light in the view: soft shadows on the ground under the model.
 * A sketch line to a place far outside the window no longer takes all of the memory.
+* A strength study says when a small hole is missing in its elements, and when its highest stress is in a sharp inner corner.
+* On Windows without a graphics card the view no longer goes black when bodies are moved.
 * Milling: the last operation of a Fanuc-style program was written without its last checks; now it has them like the others.
 * Motion Study: joints can start and stop smoothly.
 * Blend: a smooth surface from the edges of one body to those of another, tangent to their faces or bent as they are, with a weight for each side.
