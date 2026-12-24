@@ -7,6 +7,7 @@ use construct_model::engine::{Engine, Scene, SceneBodyKind};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
+mod join;
 mod lightest;
 mod mcp;
 #[cfg(test)]
@@ -57,6 +58,8 @@ USAGE:
                   (one outline through the plate) [--print +z=45] (nothing
                   leans more than 45 degrees from the way up without something beneath) [--mill +z,-z=3] (straight tools of 3 mm
                   radius from these sides reach every pocket) [--thickest MM] [--iterations N] [--solid ..] [--empty ..] [--threads N] [--shape out.stl]
+  construct join <file.construct> [--study NAME] [--check] [--iterations N] [--threads N] [--shape out.stl --overwrite]   the lightest part
+                  between the places of the design's join studies, from nothing (--check only says whether all is there)
   construct thermal <file.construct> [--body f2.0 --temp FACE[,FACE]=C --flow FACE[,FACE]=W
                   --convect FACE[,FACE]=H,AMBIENT --cell MM --material NAME]   (no flags: saved thermal studies)
   construct nest <file.construct> <out.nc> [--sheet WxH --spacing MM --kerf MM --qty N --svg out.svg --no-rotate --sheets N --force]
@@ -982,6 +985,15 @@ fn main() -> ExitCode {
                     if r.converged { "" } else { " (NOT converged)" }
                 );
             }
+            Ok(ExitCode::SUCCESS)
+        }
+        "join" => {
+            let doc = load(args.get(1).ok_or("missing file")?)?;
+            let scene = engine().recompute(&doc);
+            if scene.errors() > 0 {
+                return Err("the document has feature errors; fix them first".into());
+            }
+            join::run(&args, &scene, &doc)?;
             Ok(ExitCode::SUCCESS)
         }
         "stress" => {

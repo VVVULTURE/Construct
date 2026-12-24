@@ -65,7 +65,10 @@ impl Model {
                 (0..3).for_each(|a| pull[row[a]] += w * (0..6).map(|r| by[r] * self.stress[r][3 * q + a]).sum::<f64>());
             }
         }
-        let mut slope = self.answer(n, &pull, density, scale_slope, tolerance, stop)?;
+        let mut from = std::mem::take(&mut self.cases[n].back);
+        let slope = self.answer(n, &pull, &mut from, density, scale_slope, tolerance, stop);
+        self.cases[n].back = from;
+        let mut slope = slope?;
         slope.iter_mut().enumerate().for_each(|(e, s)| *s += share(e) * counts(density[e]).1 * cells[e].0);
         Ok(Limit { value, most, slope })
     }
@@ -84,7 +87,7 @@ impl Model {
             let by = *u / u.length() * (u.length() / value).powi(POWER - 1) / allowed;
             (0..3).for_each(|a| pull[self.shape.at(a, *at)] = by[a]);
         }
-        let slope = self.answer(n, &pull, density, scale_slope, tolerance, stop)?;
+        let slope = self.answer(n, &pull, &mut vec![], density, scale_slope, tolerance, stop)?;
         Ok(Limit { value, most, slope })
     }
 
@@ -104,20 +107,21 @@ impl Model {
 
     /// How `pull · u` of case `n` changes with each cell's density, through the stiffness and the
     /// part's weight.
-    fn answer(&mut self, n: usize, pull: &[f64], density: &[f64], scale_slope: &[f64], tolerance: f64, stop: &AtomicBool) -> Result<Vec<f64>, String> {
+    fn answer(&mut self, n: usize, pull: &[f64], back: &mut Vec<f64>, density: &[f64], scale_slope: &[f64], tolerance: f64, stop: &AtomicBool) -> Result<Vec<f64>, String> {
         let c = &self.cases[n];
-        let mut back = vec![0.0; pull.len()];
-        let (_, there) = self.solvers[c.solver].solve(pull, &mut back, tolerance, 2000, stop);
+        // `back` is where to start from, if it is anything
+        back.resize(pull.len(), 0.0);
+        let (_, there) = self.solvers[c.solver].solve(pull, back, tolerance, 2000, stop);
         if !there && !stop.load(Relaxed) {
             return Err("the solver did not converge; try a larger cell size".into());
         }
         // back · k u of each cell, from the energies of both together; made alike in size first
         let size = |v: &[f64]| v.iter().fold(0.0, |a: f64, b| a.max(b.abs()));
-        let (a, b) = (size(&c.moved), size(&back));
+        let (a, b) = (size(&c.moved), size(back));
         if a == 0.0 || b == 0.0 {
             return Ok(vec![0.0; density.len()]);
         }
-        let mix = |sign: f64| -> Vec<f64> { c.moved.iter().zip(&back).map(|(u, v)| u / a + sign * v / b).collect() };
+        let mix = |sign: f64| -> Vec<f64> { c.moved.iter().zip(&*back).map(|(u, v)| u / a + sign * v / b).collect() };
         let (plus, minus) = (self.solvers[c.solver].energies(&mix(1.0)), self.solvers[c.solver].energies(&mix(-1.0)));
         Ok((0..density.len())
             .map(|e| {

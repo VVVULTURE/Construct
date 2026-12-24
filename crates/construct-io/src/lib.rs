@@ -22,6 +22,7 @@ pub mod analysis;
 pub mod drawing;
 mod balloons;
 mod holes;
+pub mod generative;
 pub mod threemf;
 mod derive;
 pub use derive::*;

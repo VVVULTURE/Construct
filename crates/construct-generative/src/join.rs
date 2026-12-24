@@ -82,8 +82,19 @@ pub struct Joined {
     pub places: Vec<Vec<bool>>,
     /// Cells nothing may be in.
     pub clear: Vec<bool>,
+    /// Which places are bodies of their own, that stay as they are.
+    pub bodies: Vec<bool>,
     /// Not wrong, but worth knowing before a run.
     pub notes: Vec<String>,
+}
+
+impl Joined {
+    /// What is new of a shape: all but the places that are bodies, whose exact form is better than
+    /// their cells.
+    pub fn new_part(&self, o: &Outcome) -> TriMesh {
+        let new: Vec<bool> = (0..o.solid.len()).map(|e| o.solid[e] && !self.places.iter().zip(&self.bodies).any(|(p, b)| *b && p[e])).collect();
+        shape_of(o.origin, o.cell, o.dims, &new)
+    }
 }
 
 /// More cells than this are refused: they take gigabytes and hours.
@@ -113,6 +124,11 @@ impl Cells {
 
     fn middle(&self, at: [usize; 3]) -> DVec3 {
         self.origin + (DVec3::from_array(at.map(|v| v as f64)) + 0.5) * self.cell
+    }
+
+    /// How far a cell reaches from its middle in a direction.
+    fn towards(&self, way: DVec3) -> f64 {
+        if way.length() > 0.0 { 0.5 * self.cell * (way.x.abs() + way.y.abs() + way.z.abs()) / way.length() } else { self.cell }
     }
 
     fn inside(&self, m: &TriMesh) -> Vec<bool> {
@@ -189,13 +205,12 @@ impl Cells {
         (0..self.count()).map(|e| { let c = self.at(e); count(&starts, c.map(|v| (v + 1).saturating_sub(n)), c.map(|v| v + 1)) > 0 }).collect()
     }
 
-    /// The holes of a body and the way through the room to them: cells with some of the body on
-    /// both sides along two axes, and all along the third.
-    fn holes(&self, body: &[bool]) -> Vec<bool> {
+    /// By axis: the empty cells with some of the body on both sides along the two others. Those are
+    /// in a hole along it.
+    fn between(&self, body: &[bool]) -> [Vec<bool>; 3] {
         let n = self.dims;
         let step = [1, n[0], n[0] * n[1]];
-        // between: for each axis, whether some of the body is on both sides
-        let between: Vec<Vec<bool>> = (0..3)
+        let sides: Vec<Vec<bool>> = (0..3)
             .map(|a| {
                 let mut out = vec![false; body.len()];
                 for first in (0..body.len()).filter(|e| e / step[a] % n[a] == 0) {
@@ -207,16 +222,36 @@ impl Cells {
                 out
             })
             .collect();
-        let mut out = vec![false; body.len()];
-        for e in 0..body.len() {
-            for a in 0..3 {
-                if between[(a + 1) % 3][e] && between[(a + 2) % 3][e] {
-                    let first = e - (e / step[a] % n[a]) * step[a];
-                    (0..n[a]).for_each(|i| out[first + i * step[a]] = true);
+        [0, 1, 2].map(|a| (0..body.len()).map(|e| sides[(a + 1) % 3][e] && sides[(a + 2) % 3][e]).collect())
+    }
+
+    /// Cells that some of the way through a hole of a body lies in, by looking at the body four
+    /// times as finely: whatever the cells, nothing new comes into the hole.
+    fn way_through(&self, m: &TriMesh) -> Vec<bool> {
+        const FINE: usize = 4;
+        let mut out = vec![false; self.count()];
+        let Some((lo, hi)) = extent(m.positions.iter().map(|p| DVec3::from(p.map(f64::from)))) else { return out };
+        // only round the body, in whole cells of this grid
+        let first = ((lo - self.origin) / self.cell).floor().max(DVec3::ZERO).to_array().map(|v| v as usize);
+        let last = ((hi - self.origin) / self.cell).ceil().to_array().map(|v| v.max(0.0) as usize);
+        let last = [0, 1, 2].map(|a| last[a].min(self.dims[a]).max(first[a] + 1).min(self.dims[a]));
+        let fine = Cells { origin: self.origin + DVec3::from_array(first.map(|v| v as f64)) * self.cell, cell: self.cell / FINE as f64, dims: [0, 1, 2].map(|a| (last[a] - first[a]) * FINE) };
+        if fine.count() == 0 {
+            return out;
+        }
+        let body = fine.inside(m);
+        let step = [1, self.dims[0], self.dims[0] * self.dims[1]];
+        for (a, between) in fine.between(&body).iter().enumerate() {
+            for q in (0..fine.count()).filter(|q| between[*q]) {
+                let mut at = fine.at(q).map(|v| v / FINE);
+                (0..3).for_each(|b| at[b] += first[b]);
+                at[a] = 0;
+                let line = self.id(at);
+                if !out[line] || !out[line + (self.dims[a] - 1) * step[a]] {
+                    (0..self.dims[a]).for_each(|i| out[line + i * step[a]] = true);
                 }
             }
         }
-        out.iter_mut().zip(body).for_each(|(o, b)| *o &= !b);
         out
     }
 }
@@ -278,6 +313,11 @@ impl Spot {
             _ => Ok(()),
         }
     }
+}
+
+/// The two ends of the box round a place.
+pub fn extent_of(s: &Spot) -> Vec<DVec3> {
+    extent(s.points().into_iter()).map_or(vec![], |(a, b)| vec![a, b])
 }
 
 fn names(all: &[usize], places: &[Place]) -> String {
@@ -360,7 +400,8 @@ pub fn join(j: &Join) -> Result<Joined, String> {
                         let d = g.middle(g.at(e)) - *at;
                         let up = d.dot(n);
                         let out = (d - n * up).length();
-                        up.abs() < thick / 2.0 && out < *radius && out >= *hole
+                        // its hole is not to be any smaller
+                        up.abs() < thick / 2.0 && out < *radius && (*hole <= 0.0 || out - g.towards(d - n * up) >= *hole)
                     })
                     .collect()
             }
@@ -374,11 +415,16 @@ pub fn join(j: &Join) -> Result<Joined, String> {
         }
         places.push(cells);
     }
-    for (p, cells) in j.places.iter().zip(&places) {
-        match p.spot {
-            Spot::Body(_) | Spot::Disc { .. } => clear.iter_mut().zip(g.holes(cells)).for_each(|(a, b)| *a |= b),
-            _ => {}
-        }
+    for p in &j.places {
+        let way = match &p.spot {
+            Spot::Body(m) => g.way_through(m),
+            Spot::Disc { at, axis, hole, .. } if *hole > 0.0 => {
+                let n = axis.normalize();
+                (0..g.count()).map(|e| { let d = g.middle(g.at(e)) - *at; let out = d - n * d.dot(n); out.length() - g.towards(out) < *hole }).collect()
+            }
+            _ => continue,
+        };
+        clear.iter_mut().zip(way).for_each(|(a, b)| *a |= b);
     }
     let taken: Vec<bool> = (0..g.count()).map(|e| places.iter().any(|p| p[e])).collect();
     clear.iter_mut().zip(&taken).for_each(|(c, t)| *c &= !t);
@@ -478,7 +524,7 @@ pub fn join(j: &Join) -> Result<Joined, String> {
     let last = [0, 1, 2].map(|a| (0..g.count()).filter(|e| may[*e]).map(|e| g.at(e)[a]).max().unwrap_or(0));
     let small = Cells { origin: g.origin + DVec3::from_array(first.map(|v| v as f64)) * g.cell, cell: g.cell, dims: [0, 1, 2].map(|a| last[a] - first[a] + 1) };
     let part = |cells: &[bool]| -> Vec<bool> { (0..small.count()).map(|e| { let q = small.at(e); cells[g.id([0, 1, 2].map(|a| q[a] + first[a]))] }).collect() };
-    Ok(Joined { problem, origin: small.origin, dims: small.dims, places: places.iter().map(|p| part(p)).collect(), clear: part(&clear), notes })
+    Ok(Joined { problem, origin: small.origin, dims: small.dims, places: places.iter().map(|p| part(p)).collect(), clear: part(&clear), bodies: j.places.iter().map(|p| matches!(p.spot, Spot::Body(_))).collect(), notes })
 }
 
 #[cfg(test)]
@@ -512,7 +558,7 @@ mod tests {
     }
 
     fn light(j: &Join, steps: usize) -> Light {
-        Light { safety: 2.0, still: vec![], above: None, making: Making::default(), member: j.member, thickest: None, steps, threads: 0 }
+        Light { safety: 2.0, still: vec![], still_in: vec![], above: None, making: Making::default(), member: j.member, thickest: None, steps, threads: 0 }
     }
 
     /// Runs it and looks at what has to be so in every result: one piece, all places whole,
@@ -700,5 +746,27 @@ mod tests {
         assert_eq!(pulls(&j), 0);
         j.cases[1].pushes[0].1 = force(0.0, 0.0, 0.0);
         assert_eq!(pulls(&j), 1);
+    }
+
+    /// The hole of a pad with a coarse grid that does not fit it: nothing new comes nearer to the
+    /// axis than the hole is wide, and the new part does not have the pad in it.
+    #[test]
+    fn a_bolt_still_goes_through_its_hole() {
+        // a square pad with a square hole of 6 × 6 through it, by eight blocks' outline
+        let (mut positions, mut indices) = (vec![], vec![]);
+        for (a, b) in [(v(0.0, 0.0, 0.0), v(16.0, 5.0, 8.0)), (v(0.0, 11.0, 0.0), v(16.0, 16.0, 8.0)), (v(0.0, 5.0, 0.0), v(5.0, 11.0, 8.0)), (v(11.0, 5.0, 0.0), v(16.0, 11.0, 8.0))] {
+            let m = block(a, b);
+            indices.extend(m.indices.iter().map(|i| i + positions.len() as u32));
+            positions.extend(m.positions);
+        }
+        let pad = Place { name: "pad".into(), spot: Spot::Body(TriMesh { positions, indices }) };
+        let j = Join { places: vec![pad, body("block", v(0.0, 0.0, 30.0), v(16.0, 16.0, 35.0))], cases: vec![pull(&[0], vec![(1, force(300.0, 0.0, -1000.0))])], room: Room::Round(3.3), cell: 2.3, member: 4.6, ..tie(2.5) };
+        let q = join(&j).unwrap();
+        let r = lightest(&q.problem, &light(&j, 40), &AtomicBool::new(false), &mut |_| true).unwrap();
+        let new = q.new_part(&r.outcome);
+        assert!(r.outcome.pieces == 1 && !new.indices.is_empty());
+        let off = |p: &[f32; 3]| (p[0] - 8.0).abs().max((p[1] - 8.0).abs());
+        assert!(new.positions.iter().all(|p| off(p) >= 3.0), "{:?}", new.positions.iter().map(off).fold(9.0, f32::min));
+        assert!(q.new_part(&r.outcome).indices.len() < r.outcome.shape().indices.len());
     }
 }

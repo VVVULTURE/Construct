@@ -1,0 +1,147 @@
+//! Studies that join places, saved in a design and worked out from it.
+
+use construct_model::command::{Command, History};
+use construct_model::engine::{Engine, Scene};
+use construct_model::generative::*;
+use construct_model::*;
+
+fn scene(doc: &Document) -> Scene {
+    let mut e = Engine::new(Box::new(|| Box::new(construct_kernel_ogeom::OgeomSession::new())));
+    construct_io::wire_engine(&mut e);
+    e.recompute(doc)
+}
+
+fn three(x: &str, y: &str, z: &str) -> [String; 3] {
+    [x, y, z].map(String::from)
+}
+
+fn add(doc: &mut Document, h: &mut History, size: [&str; 3], at: [&str; 3]) -> BodyId {
+    let [x, y, z] = size.map(String::from);
+    let kind = FeatureKind::Primitive { kind: PrimitiveKind::Box { x, y, z }, plane: PlaneRef::Origin(OriginPlane::XY), origin: at.map(String::from), op: BodyOp::NewBody, targets: vec![] };
+    BodyId(h.apply(doc, &Command::AddFeature { name: None, kind, index: None }).unwrap().feature.unwrap(), 0)
+}
+
+/// samples/tie: two plates 5 mm thick, `gap` apart, and a study that pulls them apart.
+fn tie() -> (Document, History, BodyId, BodyId) {
+    let (mut doc, mut h) = (Document::new("tie"), History::new());
+    h.apply(&mut doc, &Command::SetParam { name: "gap".into(), expr: "40 mm".into(), comment: String::new() }).unwrap();
+    let a = add(&mut doc, &mut h, ["5", "20", "20"], ["0", "0", "0"]);
+    let b = add(&mut doc, &mut h, ["5", "20", "20"], ["5 mm + gap", "0", "0"]);
+    let study = JoinStudy {
+        name: "Tie".into(),
+        places: vec![JoinPlace { name: "left".into(), spot: JoinSpot::Body(a) }, JoinPlace { name: "right".into(), spot: JoinSpot::Body(b) }],
+        cases: vec![JoinLoads { name: "pull".into(), acts: vec![JoinAct { place: 0, hold: [true; 3], ..Default::default() }, JoinAct { place: 1, force: Some(three("10000", "0", "0")), ..Default::default() }], gravity: None }],
+        room: JoinRoom::Round("5".into()),
+        cell: "gap / 16".into(),
+        wishes: Wishes { member: "5 mm".into(), steps: 40, ..Default::default() },
+        ..Default::default()
+    };
+    h.apply(&mut doc, &Command::SetJoins { joins: vec![study] }).unwrap();
+    (doc, h, a, b)
+}
+
+#[test]
+fn a_saved_study_joins_its_places() {
+    let (doc, _, _, _) = tie();
+    let dir = std::env::temp_dir().join(format!("construct-join-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("tie.construct");
+    construct_io::save(&doc, &file).unwrap();
+    let back = construct_io::load(&file).unwrap();
+    std::fs::remove_dir_all(&dir).unwrap();
+    assert_eq!(back.joins, doc.joins);
+    let (j, q, l) = construct_io::generative::join_study(&scene(&back), &back, &back.joins[0]).unwrap();
+    assert_eq!((j.cell, j.member, l.steps), (2.5, 5.0, 40));
+    assert_eq!(q.dims, [24, 12, 12]);
+    let r = construct_generative::lightest(&q.problem, &l, &Default::default(), &mut |_| true).unwrap();
+    assert!(r.holds && r.outcome.pieces == 1, "{:?}", r.checked);
+}
+
+/// What the places are is read when it is worked out, not when it is saved.
+#[test]
+fn a_study_follows_its_bodies_and_says_when_one_is_gone() {
+    let (mut doc, mut h, a, b) = tie();
+    let run = |doc: &Document| construct_io::generative::join_study(&scene(doc), doc, &doc.joins[0]).map(|r| r.1.dims);
+    h.apply(&mut doc, &Command::SetParam { name: "gap".into(), expr: "80 mm".into(), comment: String::new() }).unwrap();
+    // the cells follow too: 100 mm of room by 5 mm
+    let e = run(&doc).unwrap_err();
+    assert!(e.contains("too coarse"), "{e}");
+    let mut joins = doc.joins.clone();
+    joins[0].cell = "2.5".into();
+    h.apply(&mut doc, &Command::SetJoins { joins }).unwrap();
+    assert_eq!(run(&doc).unwrap(), [40, 12, 12]);
+    h.apply(&mut doc, &Command::DeleteFeatures { ids: vec![b.0], cascade: true }).unwrap();
+    let e = run(&doc).unwrap_err();
+    assert!(e.contains("right") && e.contains("not in the design any more"), "{e}");
+    let _ = a;
+}
+
+#[test]
+fn a_study_is_changed_by_commands_that_can_be_undone() {
+    let (mut doc, mut h, a, _) = tie();
+    let one = doc.joins.clone();
+    let mut two = one.clone();
+    two[0].wishes.safety = "3".into();
+    h.apply(&mut doc, &Command::SetJoins { joins: two.clone() }).unwrap();
+    h.undo(&mut doc).unwrap();
+    assert_eq!(doc.joins, one);
+    h.redo(&mut doc).unwrap();
+    assert_eq!(doc.joins, two);
+    // a parameter keeps its users when it gets another name
+    h.apply(&mut doc, &Command::RenameParam { from: "gap".into(), to: "span".into() }).unwrap();
+    assert_eq!(doc.joins[0].cell.replace(' ', ""), "span/16");
+    let mut no = |change: &dyn Fn(&mut Vec<JoinStudy>)| { let mut j = one.clone(); change(&mut j); h.apply(&mut doc, &Command::SetJoins { joins: j }).unwrap_err().to_string() };
+    for (said, e) in [
+        ("two studies", no(&|j| j.push(j[0].clone()))),
+        ("needs a name", no(&|j| j[0].name = " ".into())),
+        ("no place number 8", no(&|j| j[0].cases[0].acts[0].place = 7)),
+        ("unknown material", no(&|j| j[0].material = "Cheese".into())),
+        ("'2 +'", no(&|j| j[0].wishes.safety = "2 +".into())),
+        ("x, y or z", no(&|j| j[0].wishes.made = Made::Plate { axis: 3 })),
+    ] {
+        assert!(e.contains(said), "{said}: {e}");
+    }
+    // the wishes for the lightest shape of a part likewise
+    let study = LightestStudy { solid: vec![a], wishes: Wishes { member: "4 mm".into(), ..Default::default() }, ..Default::default() };
+    h.apply(&mut doc, &Command::SetLightest { study: Some(study.clone()) }).unwrap();
+    assert_eq!(doc.lightest, Some(study));
+    h.undo(&mut doc).unwrap();
+    assert_eq!(doc.lightest, None);
+    let bad = LightestStudy { wishes: Wishes { member: "4 mm)".into(), ..Default::default() }, ..Default::default() };
+    assert!(h.apply(&mut doc, &Command::SetLightest { study: Some(bad) }).is_err());
+}
+
+/// A design from before there were such studies, and one with a study of which only little is said.
+#[test]
+fn old_designs_and_scripts_that_say_little_are_read() {
+    let old = serde_json::to_value(Document::new("old")).unwrap();
+    assert!(old.get("joins").is_none() && old.get("lightest").is_none());
+    let doc: Document = serde_json::from_value(old).unwrap();
+    assert!(doc.joins.is_empty() && doc.lightest.is_none());
+    let c: Command = serde_json::from_str(r#"{"cmd":"set_joins","joins":[{"name":"J","places":[{"name":"p","spot":{"Point":{"at":{"At":["1","2","3"]},"pad":{"Ball":{"radius":"4"}}}}}]}]}"#).unwrap();
+    let Command::SetJoins { joins } = c else { panic!() };
+    assert_eq!((joins[0].wishes.clone(), &joins[0].room), (Wishes::default(), &JoinRoom::Round(String::new())));
+}
+
+/// A face gets a pad outside of what it belongs to, a point one round it, and a moment turns it.
+#[test]
+fn faces_and_points_are_places_too() {
+    let (mut doc, mut h, a, b) = tie();
+    let face = |b: BodyId, n: &str| FaceRef { body: b, name: format!("{}:{n}", b.0), hint: None };
+    let mut j = doc.joins[0].clone();
+    j.cell = "1.25".into();
+    j.places = vec![
+        JoinPlace { name: "wall".into(), spot: JoinSpot::Faces(vec![face(a, "+x")]) },
+        JoinPlace { name: "middle".into(), spot: JoinSpot::Point { at: JoinPoint::Face(face(b, "-x")), pad: Pad::Disc { axis: 0, radius: "6".into(), thickness: "4".into(), hole: "2".into() } } },
+    ];
+    j.cases[0].acts[1] = JoinAct { place: 1, moment: Some(three("0", "1000", "0")), ..Default::default() };
+    h.apply(&mut doc, &Command::SetJoins { joins: vec![j] }).unwrap();
+    let sc = scene(&doc);
+    let (j, q, _) = construct_io::generative::join_study(&sc, &doc, &doc.joins[0]).unwrap();
+    let construct_generative::Spot::Disc { at, .. } = j.places[1].spot else { panic!() };
+    assert!((at - glam::DVec3::new(45.0, 10.0, 10.0)).length() < 1e-6, "{at}");
+    // the plate itself is in the way, and its pad lies outside, 2.5 mm deep
+    let xs: Vec<f64> = (0..q.places[0].len()).filter(|e| q.places[0][*e]).map(|e| q.origin.x + ((e % q.dims[0]) as f64 + 0.5) * j.cell).collect();
+    assert!(xs.iter().all(|x| (5.0..=7.5).contains(x)) && xs.len() == 2 * 16 * 16, "{}", xs.len());
+    assert!(j.clear.iter().any(|c| c.distance == 0.0));
+}

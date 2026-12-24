@@ -14,6 +14,8 @@ pub struct Light {
     pub safety: f64,
     /// Places that may only move so far (mm), in any load case.
     pub still: Vec<(Patch, f64)>,
+    /// The same for all of the part in a closed mesh; they come after the others.
+    pub still_in: Vec<(TriMesh, f64)>,
     /// The lowest natural frequency (Hz) on the supports of every case is to be this or more.
     pub above: Option<f64>,
     /// How it will be made, and what has to be alike.
@@ -34,7 +36,7 @@ pub struct Checked {
     pub stress: f64,
     pub movement: f64,
     pub safety: f64,
-    /// How far each of [`Light::still`] moves (mm).
+    /// How far each of [`Light::still`], then each of [`Light::still_in`], moves (mm).
     pub still: Vec<f64>,
     /// The lowest natural frequency (Hz), where [`Light::above`] asks for one.
     pub frequency: Option<f64>,
@@ -71,6 +73,11 @@ const CRAMPED: f64 = 4.0;
 const TOGETHER: f64 = 1000.0;
 /// The same for a printed design as it comes out.
 const PRINTED: f64 = 30.0;
+/// How exactly the loads and the pulls of the limits are solved on the way. The finished shape's
+/// study is as exact as any.
+const CARRY: f64 = 1e-4;
+const ANSWER: f64 = 1e-3;
+const ROUGH: f64 = 1e-2;
 /// What missing a limit by its whole size costs, in rooms full of material.
 const PRICE: f64 = 100.0;
 /// The furthest a cell goes in one step while the design is soft, and less as it gets sharper: with
@@ -86,7 +93,7 @@ pub fn lightest(p: &Problem, l: &Light, stop: &AtomicBool, on: &mut (dyn FnMut(&
     if !(p.material.yield_strength > 0.0) {
         return Err("the material needs a yield strength".into());
     }
-    if l.still.iter().any(|(p, most)| p.is_empty() || !(most.is_finite() && *most > 0.0)) {
+    if l.still.iter().any(|(p, _)| p.is_empty()) || l.still.iter().map(|s| s.1).chain(l.still_in.iter().map(|s| s.1)).any(|most| !(most.is_finite() && most > 0.0)) {
         return Err("a limit on movement needs a place and a distance above 0".into());
     }
     if let Some(t) = l.thickest
@@ -104,6 +111,11 @@ pub fn lightest(p: &Problem, l: &Light, stop: &AtomicBool, on: &mut (dyn FnMut(&
     }
     let pool = rayon::ThreadPoolBuilder::new().num_threads(l.threads).build().map_err(|e| format!("no threads to work on: {e}"))?;
     pool.install(|| run(p, l, stop, on))
+}
+
+fn middle_of(m: &TriMesh) -> DVec3 {
+    let at = |f: fn(f64, f64) -> f64, or: f64| DVec3::from_array([0, 1, 2].map(|a| m.positions.iter().map(|p| f64::from(p[a])).fold(or, f)));
+    (at(f64::min, f64::INFINITY) + at(f64::max, f64::NEG_INFINITY)) / 2.0
 }
 
 /// A place that may only move so far.
@@ -139,11 +151,11 @@ fn look(m: &mut Model, x: &[f64], sharp: f64, allowed: f64, aim: &mut [f64], fre
     let made = m.shaped(&soft, sharp, false);
     let even = &made.density;
     let (scale, scale_slope) = stiff(m, even);
-    let (compliance, mut solves) = m.carry(&scale, even, 1e-6, stop)?;
+    let (compliance, mut solves) = m.carry(&scale, even, CARRY, stop)?;
     let worth: Vec<Vec<f64>> = if m.printed() { (0..m.cases.len()).map(|n| m.worth_of(n, &scale_slope)).collect() } else { vec![] };
     let kept: Vec<Vec<f64>> = m.cases.iter().map(|c| c.moved.clone()).collect();
     for n in 0..real {
-        let s = m.stresses(n, even, &scale_slope, allowed, 1e-5, stop)?;
+        let s = m.stresses(n, even, &scale_slope, allowed, ANSWER, stop)?;
         if s.value > 0.0 {
             // the gathered figure is somewhat above the largest stress: held to that, bit by bit
             aim[n] = 0.5 * aim[n] + 0.5 * s.most / s.value;
@@ -152,7 +164,7 @@ fn look(m: &mut Model, x: &[f64], sharp: f64, allowed: f64, aim: &mut [f64], fre
         limits.push((by * s.value - 1.0, m.unshaped(&made, &s.slope.iter().map(|v| v * by).collect::<Vec<_>>())));
         for (q, place) in still.iter().enumerate() {
             let i = m.cases.len() + n * still.len() + q;
-            let s = m.movements(n, &place.nodes, even, &scale_slope, place.most, 1e-5, stop)?;
+            let s = m.movements(n, &place.nodes, even, &scale_slope, place.most, ANSWER, stop)?;
             if s.value > 0.0 {
                 aim[i] = 0.5 * aim[i] + 0.5 * s.most / s.value;
             }
@@ -182,7 +194,8 @@ fn look(m: &mut Model, x: &[f64], sharp: f64, allowed: f64, aim: &mut [f64], fre
     }
     let thin = m.shaped(&soft, sharp, true);
     let (scale, scale_slope) = stiff(m, &thin.density);
-    let (thinned, more) = m.carry(&scale, &thin.density, 1e-6, stop)?;
+    m.cases.iter_mut().filter(|c| !c.thinned.is_empty()).for_each(|c| c.moved.clone_from(&c.thinned));
+    let (thinned, more) = m.carry(&scale, &thin.density, CARRY, stop)?;
     solves += more;
     for n in 0..m.cases.len() {
         let a = m.unshaped(&thin, &m.worth_of(n, &scale_slope).iter().map(|v| v / thinned[n]).collect::<Vec<_>>());
@@ -193,7 +206,7 @@ fn look(m: &mut Model, x: &[f64], sharp: f64, allowed: f64, aim: &mut [f64], fre
             limits.push(((compliance[n] / whole[n] / PRINTED).ln(), m.unshaped(&made, &worth[n].iter().map(|v| v / compliance[n]).collect::<Vec<_>>())));
         }
     }
-    m.cases.iter_mut().zip(kept).for_each(|(c, u)| c.moved = u);
+    m.cases.iter_mut().zip(kept).for_each(|(c, u)| c.thinned = std::mem::replace(&mut c.moved, u));
     let slope = m.unshaped(&made, &vec![1.0 / room; x.len()]);
     Ok(Round { value: even.iter().sum::<f64>() / room, slope, limits, compliance, solves })
 }
@@ -202,7 +215,13 @@ fn look(m: &mut Model, x: &[f64], sharp: f64, allowed: f64, aim: &mut [f64], fre
 fn thinned(m: &mut Model, x: &[f64], sharp: f64, stop: &AtomicBool) -> Result<Vec<f64>, String> {
     let thin = m.shaped(&m.soft(x), sharp, true).density;
     let scale: Vec<f64> = thin.iter().zip(&m.cells).map(|(v, c)| if *c == Cell::Off { 0.0 } else { stiffness(*v).0 }).collect();
-    Ok(m.carry(&scale, &thin, 1e-5, stop)?.0)
+    // from its own last movements, and roughly: it only has to tell a third more from less. What
+    // the cases have stays as it was
+    let kept: Vec<Vec<f64>> = m.cases.iter().map(|c| c.moved.clone()).collect();
+    m.cases.iter_mut().filter(|c| !c.thinned.is_empty()).for_each(|c| c.moved.clone_from(&c.thinned));
+    let out = m.carry(&scale, &thin, ROUGH, stop);
+    m.cases.iter_mut().zip(kept).for_each(|(c, u)| c.moved = u);
+    Ok(out?.0)
 }
 
 impl Model {
@@ -222,17 +241,22 @@ impl Model {
 fn run(p: &Problem, l: &Light, stop: &AtomicBool, on: &mut (dyn FnMut(&Progress) -> bool + Send)) -> Result<Lightest, String> {
     let s = Settings { keep: 1.0, member: l.member, steps: l.steps, threads: l.threads, aim: Aim::Sum };
     // the nodes a support on each place would hold; what they are on has to be there
-    let places: Vec<Vec<u8>> = l.still.iter().map(|(patch, _)| Ok(construct_fea::grid_case(&p.part, &p.material, p.cell, std::slice::from_ref(patch), &[], &[])?.hold)).collect::<Result<_, String>>()?;
+    let spots: Vec<(SlidingSupport, f64)> = l.still.iter().map(|(p, most)| (SlidingSupport::new(p.clone(), true, true, true), *most)).chain(l.still_in.iter().map(|(b, most)| (SlidingSupport::within(b.clone(), HOLD_ALL), *most))).collect();
+    let places: Vec<Vec<u8>> = spots.iter().map(|(s, _)| Ok(construct_fea::grid_case(&p.part, &p.material, p.cell, &[], std::slice::from_ref(s), &[])?.hold)).collect::<Result<_, String>>()?;
     // a place nothing pulls at would be left loose, and then its limit says nothing: it gets a
     // small pull of its own, so that something joins it to what is held
     let mut all = p.clone();
     all.cases.extend(p.together.iter().cloned());
     if !places.is_empty() {
         let grids = p.cases.iter().map(|c| construct_fea::grid_case(&p.part, &p.material, p.cell, &c.fixed, &c.sliding, &c.loads)).collect::<Result<Vec<_>, _>>()?;
-        for ((patch, _), hold) in l.still.iter().zip(&places) {
+        for ((spot, _), hold) in spots.iter().zip(&places) {
             if !grids.is_empty() && !grids.iter().any(|g| (0..hold.len()).any(|n| hold[n] != 0 && (g.hold[n] != 0 || g.force[n] != DVec3::ZERO))) {
                 let most = grids.iter().map(|g| g.force.iter().map(|f| f.length()).sum::<f64>()).fold(0.0, f64::max);
-                let loads = vec![Load::Force { patch: patch.clone(), force: DVec3::splat(if most > 0.0 { 0.01 * most } else { 1.0 }) }];
+                let force = DVec3::splat(if most > 0.0 { 0.01 * most } else { 1.0 });
+                let loads = vec![match &spot.body {
+                    Some(body) => Load::Within { body: body.clone(), force, at: middle_of(body), moment: DVec3::ZERO },
+                    None => Load::Force { patch: spot.patch.clone(), force },
+                }];
                 all.cases.push(Case { name: "to hold on to a place with a limit".into(), loads, ..p.cases[0].clone() });
             }
         }
@@ -246,7 +270,7 @@ fn run(p: &Problem, l: &Light, stop: &AtomicBool, on: &mut (dyn FnMut(&Progress)
         m.carry(&all, &all, 1e-6, stop)?.0
     };
     let mut still = Vec::new();
-    for (hold, (_, most)) in places.iter().zip(&l.still) {
+    for (hold, (_, most)) in places.iter().zip(&spots) {
         let nodes: Vec<[usize; 3]> = all_nodes(m.dims).zip(hold).filter(|(_, h)| **h != 0).map(|(n, _)| n).collect();
         // without weight more material never moves more, so the whole part says what can be had
         for (c, case) in m.cases.iter().zip(&p.cases).filter(|(c, _)| c.own == DVec3::ZERO) {
@@ -279,6 +303,7 @@ fn run(p: &Problem, l: &Light, stop: &AtomicBool, on: &mut (dyn FnMut(&Progress)
     // half of the steps at most to come to full and empty, the rest for checking and correcting
     let stage = (l.steps / (2 * SHARP.log2() as usize)).clamp(3, 25);
     let mut pause = stage;
+    let mut lately = SHARPER;
     let wait = (l.steps / 10).clamp(6, 40);
     while steps < l.steps {
         let w = match look(&mut m, &x, sharp, allowed, &mut aim, &fresh, &still, &mut above, room.as_ref(), &whole, p.cases.len(), stop) {
@@ -323,7 +348,7 @@ fn run(p: &Problem, l: &Light, stop: &AtomicBool, on: &mut (dyn FnMut(&Progress)
             if since >= pause || since >= pause.min(5) && steady {
                 // no further than the thinned design can take: a member that falls below the step
                 // all at once has no slope left to come back by
-                let mut by = SHARPER;
+                let mut by = (lately * lately).clamp(1.1, SHARPER);
                 if l.steps - steps > l.steps / 4 {
                     let now = thinned(&mut m, &x, sharp, stop)?;
                     while by > 1.05 && !stop.load(Relaxed) && thinned(&mut m, &x, sharp * by, stop).map_or(true, |t| t.iter().zip(&now).any(|(a, b)| *a > WORSE * b)) {
@@ -331,6 +356,7 @@ fn run(p: &Problem, l: &Light, stop: &AtomicBool, on: &mut (dyn FnMut(&Progress)
                     }
                 }
                 // a small step needs a short rest, so that all of them fit
+                lately = by;
                 pause = ((stage as f64 * by.log2()).round() as usize).max(2);
                 (sharp, since, before) = ((sharp * by).min(SHARP), 0, None);
                 mma.forget();
@@ -523,7 +549,7 @@ mod tests {
     /// its check would be wrong. How far above that the middle may be is `most`.
     fn tie_holds(cell: f64, steps: usize, most: f64) {
         let p = tie(cell);
-        let l = Light { safety: 2.0, still: vec![], above: None, making: Making::default(), member: 4.0, thickest: None, steps, threads: 8 };
+        let l = Light { safety: 2.0, still: vec![], still_in: vec![], above: None, making: Making::default(), member: 4.0, thickest: None, steps, threads: 8 };
         let r = lightest(&p, &l, &AtomicBool::new(false), &mut |_| true).unwrap();
         let o = &r.outcome;
         let nx = o.dims[0];
@@ -553,11 +579,11 @@ mod tests {
     #[test]
     fn a_shape_that_cannot_hold_is_not_said_to() {
         // the plates themselves see 25 MPa: at safety 12 nothing in this room is strong enough
-        let r = lightest(&tie(2.5), &Light { safety: 12.0, still: vec![], above: None, making: Making::default(), member: 5.0, thickest: None, steps: 30, threads: 0 }, &AtomicBool::new(false), &mut |_| true).unwrap();
+        let r = lightest(&tie(2.5), &Light { safety: 12.0, still: vec![], still_in: vec![], above: None, making: Making::default(), member: 5.0, thickest: None, steps: 30, threads: 0 }, &AtomicBool::new(false), &mut |_| true).unwrap();
         assert!(!r.holds && r.checked[0].safety < 12.0, "{:?}", r.checked);
         let no = |l: Light| lightest(&tie(2.5), &l, &AtomicBool::new(false), &mut |_| true).unwrap_err();
-        assert!(no(Light { safety: 0.0, still: vec![], above: None, making: Making::default(), member: 5.0, thickest: None, steps: 5, threads: 0 }).contains("safety factor"));
-        assert!(no(Light { safety: f64::NAN, still: vec![], above: None, making: Making::default(), member: 5.0, thickest: None, steps: 5, threads: 0 }).contains("safety factor"));
+        assert!(no(Light { safety: 0.0, still: vec![], still_in: vec![], above: None, making: Making::default(), member: 5.0, thickest: None, steps: 5, threads: 0 }).contains("safety factor"));
+        assert!(no(Light { safety: f64::NAN, still: vec![], still_in: vec![], above: None, making: Making::default(), member: 5.0, thickest: None, steps: 5, threads: 0 }).contains("safety factor"));
     }
 
     /// Between the plates 40 mm of tie stretch by F·40/(E·A): for 0.0125 mm A is 160 mm², twice
@@ -567,7 +593,7 @@ mod tests {
         let mut p = tie(2.5);
         p.cases[0].loads = vec![Load::Force { patch: flat(v(50.0, 0.0, 0.0), v(50.0, 20.0, 20.0)), force: v(10_000.0, 0.0, 0.0) }];
         let end = flat(v(50.0, 0.0, 0.0), v(50.0, 20.0, 20.0));
-        let l = Light { safety: 2.0, still: vec![(end.clone(), 0.0125)], above: None, making: Making::default(), member: 5.0, thickest: None, steps: 120, threads: 0 };
+        let l = Light { safety: 2.0, still: vec![(end.clone(), 0.0125)], still_in: vec![], above: None, making: Making::default(), member: 5.0, thickest: None, steps: 120, threads: 0 };
         let r = lightest(&p, &l, &AtomicBool::new(false), &mut |_| true).unwrap();
         let o = &r.outcome;
         let middle = (0..o.solid.len()).filter(|e| e % 20 == 10 && o.solid[*e]).count() as f64 * 6.25;
@@ -595,7 +621,7 @@ mod tests {
     fn a_bracket_is_two_bars() {
         for (cell, member) in [(2.0, 4.0), (1.0, 4.0), (1.0, 3.0)] {
             let making = Making { plate: Some(1), ..Making::default() };
-            let l = Light { safety: 2.0, still: vec![], above: None, making, member, thickest: None, steps: 200, threads: 8 };
+            let l = Light { safety: 2.0, still: vec![], still_in: vec![], above: None, making, member, thickest: None, steps: 200, threads: 8 };
             let r = lightest(&bracket(cell), &l, &AtomicBool::new(false), &mut |_| true).unwrap();
             let o = &r.outcome;
             let [nx, _, nz] = o.dims;
@@ -628,7 +654,7 @@ mod tests {
     #[test]
     fn a_shape_that_misses_is_corrected() {
         let p = arm(v(32.0, 10.0, 20.0), 2.0, &[v(0.0, 500.0, -1500.0)]);
-        let l = Light { safety: 2.0, still: vec![], above: None, making: Making::default(), member: 4.0, thickest: None, steps: 100, threads: 0 };
+        let l = Light { safety: 2.0, still: vec![], still_in: vec![], above: None, making: Making::default(), member: 4.0, thickest: None, steps: 100, threads: 0 };
         let r = lightest(&p, &l, &AtomicBool::new(false), &mut |_| true).unwrap();
         assert!(r.holds && r.checked[0].stress <= 125.0, "{:?}", r.checked);
     }
@@ -637,7 +663,7 @@ mod tests {
     fn a_room_as_thin_as_its_members_is_called_cramped() {
         for (thick, cramped) in [(4.0, true), (12.0, false)] {
             let p = arm(v(30.0, thick, 24.0), 2.0, &[v(0.0, 0.0, -300.0)]);
-            let l = Light { safety: 2.0, still: vec![], above: None, making: Making::default(), member: 4.0, thickest: None, steps: 12, threads: 0 };
+            let l = Light { safety: 2.0, still: vec![], still_in: vec![], above: None, making: Making::default(), member: 4.0, thickest: None, steps: 12, threads: 0 };
             assert_eq!(lightest(&p, &l, &AtomicBool::new(false), &mut |_| true).unwrap().cramped, cramped, "{thick}");
         }
     }
@@ -646,7 +672,7 @@ mod tests {
     #[test]
     fn a_small_load_still_gets_whole_members() {
         for (size, force) in [(v(24.0, 10.0, 16.0), 50.0)] {
-            let l = Light { safety: 2.0, still: vec![], above: None, making: Making::default(), member: 3.0, thickest: None, steps: 40, threads: 0 };
+            let l = Light { safety: 2.0, still: vec![], still_in: vec![], above: None, making: Making::default(), member: 3.0, thickest: None, steps: 40, threads: 0 };
             let r = lightest(&arm(size, 1.0, &[v(0.0, 0.0, -force)]), &l, &AtomicBool::new(false), &mut |_| true).unwrap();
             let o = &r.outcome;
             println!("{size} {force} N: thinnest {}, {:.2} g {:.0} MPa pieces {} {:?} {}", o.thinnest(3.0), r.mass, r.checked[0].stress, o.pieces, o.why, o.steps);
@@ -658,7 +684,7 @@ mod tests {
     #[test]
     fn nothing_is_thicker_than_asked() {
         let p = arm(v(32.0, 16.0, 24.0), 2.0, &[v(16_000.0, 0.0, 0.0)]);
-        let l = Light { safety: 2.0, still: vec![], above: None, making: Making::default(), member: 4.0, thickest: Some(8.0), steps: 80, threads: 0 };
+        let l = Light { safety: 2.0, still: vec![], still_in: vec![], above: None, making: Making::default(), member: 4.0, thickest: Some(8.0), steps: 80, threads: 0 };
         let free = lightest(&p, &Light { thickest: None, ..l.clone() }, &AtomicBool::new(false), &mut |_| true).unwrap();
         let r = lightest(&p, &l, &AtomicBool::new(false), &mut |_| true).unwrap();
         println!("free: {} cells too thick, {:.2} g; asked: {} too thick, {:?} {:.2} g", free.outcome.thicker_than(8.0).len(), free.mass, r.too_thick, r.checked, r.mass);
@@ -675,7 +701,7 @@ mod tests {
         let p = arm(v(40.0, 8.0, 12.0), 2.0, &[v(0.0, 0.0, -50.0)]);
         let full = construct_fea::modes(&p.part, &STEEL, 2.0, &p.cases[0].fixed, &[], 1).unwrap().frequencies[0];
         assert!((full / 4078.0 - 1.0).abs() < 0.05, "{full}");
-        let l = Light { safety: 2.0, still: vec![], above: Some(4600.0), making: Making::default(), member: 4.0, thickest: None, steps: 45, threads: 0 };
+        let l = Light { safety: 2.0, still: vec![], still_in: vec![], above: Some(4600.0), making: Making::default(), member: 4.0, thickest: None, steps: 45, threads: 0 };
         let r = lightest(&p, &l, &AtomicBool::new(false), &mut |_| true).unwrap();
         let on = |x: std::ops::Range<usize>| r.outcome.solid.iter().enumerate().filter(|(e, s)| **s && x.contains(&(e % 20))).count();
         println!("full {full:.0}; {:?} {:.2} g {:?} {}; half by the wall {} end {}", r.checked, r.mass, r.outcome.why, r.outcome.steps, on(0..10), on(10..20));
@@ -693,7 +719,7 @@ mod tests {
         let end = flat(v(30.0, 0.0, 12.0), v(30.0, 6.0, 16.0));
         p.cases[0].loads = vec![Load::Force { patch: end.clone(), force: v(0.0, 0.0, -300.0) }];
         p.empty = vec![block(v(-1.0, -1.0, -1.0), v(31.0, 7.0, 10.0))];
-        let l = Light { safety: 1.5, still: vec![(end, 0.5)], above: None, making: Making::default(), member: 3.0, thickest: None, steps: 30, threads: 0 };
+        let l = Light { safety: 1.5, still: vec![(end, 0.5)], still_in: vec![], above: None, making: Making::default(), member: 3.0, thickest: None, steps: 30, threads: 0 };
         let r = lightest(&p, &l, &AtomicBool::new(false), &mut |_| true).unwrap();
         let mut study = construct_fea::Study::new(p.material, 1.0);
         (study.fixed, study.loads) = (p.cases[0].fixed.clone(), p.cases[0].loads.clone());
@@ -713,7 +739,7 @@ mod tests {
         let mut p = arm(v(30.0, 6.0, 20.0), 1.0, &[v(0.0, 0.0, -300.0)]);
         p.cases[0].loads = vec![Load::Force { patch: flat(v(30.0, 0.0, 0.0), v(30.0, 6.0, 3.0)), force: v(0.0, 0.0, -300.0) }];
         let top = flat(v(24.0, 0.0, 20.0), v(30.0, 6.0, 20.0));
-        let l = Light { safety: 1.5, still: vec![(top, 0.2)], above: None, making: Making::default(), member: 3.0, thickest: None, steps: 60, threads: 0 };
+        let l = Light { safety: 1.5, still: vec![(top, 0.2)], still_in: vec![], above: None, making: Making::default(), member: 3.0, thickest: None, steps: 60, threads: 0 };
         let r = lightest(&p, &l, &AtomicBool::new(false), &mut |_| true).unwrap();
         let o = &r.outcome;
         let there = (0..o.solid.len()).filter(|e| o.solid[*e] && e / 180 == 19 && e % 30 >= 24).count();
@@ -725,7 +751,7 @@ mod tests {
     #[test]
     fn a_stopped_search_says_nothing_about_strength() {
         let p = arm(v(20.0, 6.0, 10.0), 1.0, &[v(0.0, 0.0, -100.0)]);
-        let l = Light { safety: 1.5, still: vec![], above: None, making: Making::default(), member: 2.0, thickest: None, steps: 60, threads: 0 };
+        let l = Light { safety: 1.5, still: vec![], still_in: vec![], above: None, making: Making::default(), member: 2.0, thickest: None, steps: 60, threads: 0 };
         assert_eq!(lightest(&p, &l, &AtomicBool::new(false), &mut |g| g.step < 3).unwrap_err(), construct_fea::STOPPED);
         assert_eq!(lightest(&p, &l, &AtomicBool::new(true), &mut |_| true).unwrap_err(), construct_fea::STOPPED);
     }

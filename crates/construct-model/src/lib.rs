@@ -8,6 +8,7 @@
 //! Persistent references to faces and edges are names derived from operation lineage
 //! (see [`naming`]), never kernel handles, so they survive recompute.
 
+pub mod generative;
 pub mod asm;
 pub mod boss;
 pub mod command;
@@ -3051,6 +3052,11 @@ pub struct Document {
     pub studies: Vec<StressStudy>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub thermal_studies: Vec<ThermalStudyDef>,
+    /// The wishes for the lightest shape, and places to join by a new part.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lightest: Option<generative::LightestStudy>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub joins: Vec<generative::JoinStudy>,
     /// Drawings of the design (not part of the timeline).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub drawings: Vec<drawing::Drawing>,
@@ -3105,6 +3111,8 @@ impl Default for Document {
             named_views: Vec::new(),
             studies: Vec::new(),
             thermal_studies: Vec::new(),
+            lightest: None,
+            joins: Vec::new(),
             drawings: Vec::new(),
             sheet_rule: None,
             components: Vec::new(),

@@ -378,7 +378,7 @@ impl App {
                         }
                     }
                 }
-                let l = Light { safety: ask.safety, still, above: ask.above, making: ask.making(), member: ask.member, thickest: ask.thickest, steps: EFFORT[ask.effort].1, threads: 0 };
+                let l = Light { safety: ask.safety, still, still_in: vec![], above: ask.above, making: ask.making(), member: ask.member, thickest: ask.thickest, steps: EFFORT[ask.effort].1, threads: 0 };
                 construct_generative::lightest(&p, &l, &halt, &mut |g| {
                     if let Ok(mut p) = told.lock() {
                         *p = Some(g.clone());

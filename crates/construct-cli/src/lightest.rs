@@ -22,6 +22,16 @@ pub fn run(args: &[String], scene: &Scene, doc: &Document, studies: &[StressStud
         true
     })?;
     eprintln!();
+    tell(&r, &l);
+    if let Some(o) = out {
+        std::fs::write(&o, construct_mesh::write_stl_binary(&r.outcome.shape(), "Construct lightest shape")).map_err(|e| e.to_string())?;
+        println!("shape -> {o} (import it as a mesh to model over it)");
+    }
+    Ok(())
+}
+
+/// Says what came out.
+pub fn tell(r: &construct_generative::Lightest, l: &Light) {
     let o = &r.outcome;
     let why = if o.why == Why::Settled { "settled" } else { "stopped at the limit; more --iterations may make it lighter" };
     println!("{:.2} g, {:.1}% of the room; {} cells, {} steps ({why}), {} piece{}", r.mass, o.kept * 100.0, o.density.len(), o.steps, o.pieces, if o.pieces == 1 { "" } else { "s" });
@@ -52,11 +62,6 @@ pub fn run(args: &[String], scene: &Scene, doc: &Document, studies: &[StressStud
     if !r.holds {
         println!("THE LIMITS ARE NOT MET: nothing that holds was found in this room. Give it more room, a stronger material, or milder limits");
     }
-    if let Some(o) = out {
-        std::fs::write(&o, construct_mesh::write_stl_binary(&r.outcome.shape(), "Construct lightest shape")).map_err(|e| e.to_string())?;
-        println!("shape -> {o} (import it as a mesh to model over it)");
-    }
-    Ok(())
 }
 
 fn read(args: &[String], scene: &Scene, doc: &Document, studies: &[StressStudy]) -> Result<(Problem, Light), String> {
@@ -103,6 +108,7 @@ fn read(args: &[String], scene: &Scene, doc: &Document, studies: &[StressStudy])
     let l = Light {
         safety: number("--lightest")?.ok_or("--lightest needs a safety factor, e.g. 2")?,
         still,
+        still_in: vec![],
         above: number("--above")?,
         making,
         member: number("--member")?.ok_or("--lightest needs --member, the smallest member size in mm")?,

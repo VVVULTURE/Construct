@@ -70,6 +70,14 @@ pub enum Command {
         name: String,
     },
     /// Sets a body's physical material by library name; empty clears it.
+    /// Sets the wishes for the lightest shape, or takes them away.
+    SetLightest {
+        study: Option<crate::generative::LightestStudy>,
+    },
+    /// Replaces the studies that join places by a new part.
+    SetJoins {
+        joins: Vec<crate::generative::JoinStudy>,
+    },
     /// Replaces the document's stress studies.
     SetStudies {
         studies: Vec<StressStudy>,
@@ -632,6 +640,27 @@ impl Command {
                 }
             }
             Command::SetMaterial { name, material } => set_material(doc, name, material.as_ref())?,
+            Command::SetLightest { study } => {
+                if let Some(s) = study {
+                    s.wishes.check().map_err(inv)?;
+                    parses(s.clone().wishes.expressions())?;
+                }
+                doc.lightest = study.clone();
+            }
+            Command::SetJoins { joins } => {
+                let mut names = std::collections::BTreeSet::new();
+                for j in joins {
+                    j.check().map_err(inv)?;
+                    if !names.insert(j.name.trim()) {
+                        return Err(inv(format!("there are two studies called {}", j.name)));
+                    }
+                    if !j.material.is_empty() && doc.material(&j.material).is_none() {
+                        return Err(CommandError::Invalid(format!("unknown material '{}'", j.material)));
+                    }
+                    parses(j.clone().expressions())?;
+                }
+                doc.joins = joins.clone();
+            }
             Command::SetStudies { studies } => {
                 for st in studies {
                     if !st.material.is_empty() && doc.material(&st.material).is_none() {
@@ -880,6 +909,8 @@ impl Command {
             Command::SetAnalyses { .. } => "Analyses".into(),
             Command::SetNamedViews { .. } => "Named views".into(),
             Command::SetMotions { .. } => "Motion study".into(),
+            Command::SetLightest { .. } => "Lightest shape".into(),
+            Command::SetJoins { .. } => "Join places".into(),
             Command::SetStudies { .. } => "Stress study".into(),
             Command::SetThermalStudies { .. } => "Thermal study".into(),
             Command::SetDrawings { .. } => "Drawing".into(),
@@ -950,6 +981,14 @@ fn check_refs(doc: &Document, kind: &FeatureKind, at: usize) -> Result<(), Comma
     Ok(())
 }
 
+/// Refuses text that is no expression; empty ones stand for nothing asked.
+fn parses(all: Vec<&mut String>) -> Result<(), CommandError> {
+    for e in all.into_iter().filter(|e| !e.trim().is_empty()) {
+        construct_params::Expr::parse(e).map_err(|err| CommandError::Invalid(format!("'{e}': {err}")))?;
+    }
+    Ok(())
+}
+
 /// Every expression of the design's studies, and the names of the studies they are in.
 fn study_exprs(doc: &mut Document) -> Vec<(String, &mut String)> {
     let mut v: Vec<(String, &mut String)> = Vec::new();
@@ -977,6 +1016,13 @@ fn study_exprs(doc: &mut Document) -> Vec<(String, &mut String)> {
         }
         v.extend(t.into_iter().map(|t| (s.name.clone(), t)));
     }
+    if let Some(s) = &mut doc.lightest {
+        v.extend(s.wishes.expressions().into_iter().map(|t| ("Lightest shape".to_string(), t)));
+    }
+    for s in &mut doc.joins {
+        let name = s.name.clone();
+        v.extend(s.expressions().into_iter().map(|t| (name.clone(), t)));
+    }
     v
 }
 
@@ -1000,6 +1046,7 @@ fn set_material(doc: &mut Document, name: &str, material: Option<&crate::materia
     let mut users: Vec<String> = doc.body_materials.iter().filter(|(_, m)| called(m)).map(|(b, _)| doc.body_names.get(b).cloned().unwrap_or_else(|| format!("body {b}"))).collect();
     users.extend(doc.studies.iter().filter(|s| called(&s.material)).map(|s| s.name.clone()));
     users.extend(doc.thermal_studies.iter().filter(|s| called(&s.material)).map(|s| s.name.clone()));
+    users.extend(doc.joins.iter().filter(|s| called(&s.material)).map(|s| s.name.clone()));
     users.extend(doc.configurations.iter().filter(|c| c.styles.iter().flatten().any(|s| s.material.as_deref().is_some_and(called))).map(|c| format!("configuration {}", c.name)));
     match (at, material) {
         (Some(_), None) if !users.is_empty() => return Err(CommandError::InUse { what: name.into(), users: users.join(", ") }),
@@ -1007,7 +1054,7 @@ fn set_material(doc: &mut Document, name: &str, material: Option<&crate::materia
         (None, Some(m)) => doc.materials.push(m.clone()),
         (Some(i), Some(m)) => {
             doc.materials[i] = m.clone();
-            let studies = doc.studies.iter_mut().map(|s| &mut s.material).chain(doc.thermal_studies.iter_mut().map(|s| &mut s.material));
+            let studies = doc.studies.iter_mut().map(|s| &mut s.material).chain(doc.thermal_studies.iter_mut().map(|s| &mut s.material)).chain(doc.joins.iter_mut().map(|s| &mut s.material));
             let styles = doc.configurations.iter_mut().flat_map(|c| c.styles.iter_mut().flatten()).filter_map(|s| s.material.as_mut());
             for n in doc.body_materials.values_mut().chain(studies).chain(styles).filter(|n| called(n)) {
                 *n = m.name.to_string();

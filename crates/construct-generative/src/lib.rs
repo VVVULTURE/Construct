@@ -24,7 +24,7 @@ mod swing;
 pub use making::{Build, Making, Milling};
 pub use milling::unreached;
 pub use printing::unheld;
-pub use join::{Clear, Join, JoinCase, Joined, Place, Push, Room, Spot, join};
+pub use join::{Clear, Join, JoinCase, Joined, Place, Push, Room, Spot, extent_of, join};
 pub use lightest::{Checked, Light, Lightest, lightest};
 
 use construct_fea::{GridCase, HOLD_ALL, Load, Material, Patch, SlidingSupport, TopologyResult};
@@ -268,6 +268,10 @@ struct Loaded {
     /// The weight each node of a full cell carries (N).
     own: DVec3,
     moved: Vec<f64>,
+    /// The thinned design's movements, and what last answered the pull of the stresses: the next
+    /// step's are near them.
+    thinned: Vec<f64>,
+    back: Vec<f64>,
 }
 
 struct Model {
@@ -444,7 +448,7 @@ impl Model {
             if g.gravity == DVec3::ZERO && g.hold.iter().zip(&g.force).all(|(h, f)| (0..3).all(|a| h >> a & 1 == 1 || f[a] == 0.0)) {
                 return Err(format!("load case {}: its loads act only on what is held, so nothing has to carry them", c.name));
             }
-            cases.push(Loaded { weight: c.weight, solver, force, own: g.gravity * own, moved: vec![0.0; shape.len()] });
+            cases.push(Loaded { weight: c.weight, solver, force, own: g.gravity * own, moved: vec![0.0; shape.len()], thinned: vec![], back: vec![] });
         }
         Ok((Model { dims, part: g.solid.clone(), shape, cells, design, room, filter, solvers, cases, aim: s.aim, keep: s.keep, stress: g.stress.clone(), groups: None, maker: None }, origin))
     }
