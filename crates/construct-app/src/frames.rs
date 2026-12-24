@@ -41,6 +41,8 @@ pub(super) struct Screen {
     many: wgpu::TextureView,
     depth: wgpu::TextureView,
     one: wgpu::Texture,
+    /// What is behind it all.
+    back: [u8; 3],
 }
 
 impl Screen {
@@ -60,7 +62,7 @@ impl Screen {
         let many = texture(rs.target_format, gpu::MSAA, wgpu::TextureUsages::RENDER_ATTACHMENT).create_view(&Default::default());
         let depth = texture(gpu::DEPTH, gpu::MSAA, egui_wgpu::winit::DEPTH_USAGE).create_view(&Default::default());
         let one = texture(rs.target_format, 1, wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC);
-        Screen { rs, many, depth, one }
+        Screen { rs, many, depth, one, back: [0; 3] }
     }
 
     /// Draws what the app would, and waits for it.
@@ -80,7 +82,11 @@ impl Screen {
             analysis: 0,
             ana: [0.0; 4],
             extent: a.model_extent,
+            flat: a.flat_view(),
+            live: a.live_light(),
         };
+        let [red, green, blue] = self.back.map(|c| f64::from(c) / 255.0);
+        let back = wgpu::Color { r: red, g: green, b: blue, a: 1.0 };
         let mut enc = rs.device.create_command_encoder(&Default::default());
         let screen = egui_wgpu::ScreenDescriptor { size_in_pixels: SIZE, pixels_per_point: 1.0 };
         call.prepare(&rs.device, &rs.queue, &screen, &mut enc, &mut rs.renderer.write().callback_resources);
@@ -92,7 +98,7 @@ impl Screen {
                         view: &self.many,
                         depth_slice: None,
                         resolve_target: Some(&self.one.create_view(&Default::default())),
-                        ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::BLACK), store: wgpu::StoreOp::Store },
+                        ops: wgpu::Operations { load: wgpu::LoadOp::Clear(back), store: wgpu::StoreOp::Store },
                     })],
                     depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment { view: &self.depth, depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(1.0), store: wgpu::StoreOp::Store }), stencil_ops: None }),
                     ..Default::default()
@@ -344,7 +350,7 @@ fn median(mut v: Vec<f64>) -> [f64; 3] {
 #[test]
 #[ignore = "a measurement: cargo test -p construct-app how_long -- --ignored --nocapture"]
 fn how_long_a_frame_takes() {
-    // CONSTRUCT_PICTURE: with that picture all over it
+    // CONSTRUCT_PICTURE: with that picture all over it; CONSTRUCT_LIGHT: in the light of the render
     let Some(rs) = card() else { return eprintln!("no graphics card") };
     eprintln!("{}", rs.adapter.get_info().name);
     let mut r = Run::new();
@@ -357,6 +363,7 @@ fn how_long_a_frame_takes() {
     }
     r.shown();
     r.frame(vec![]);
+    r.a.ui_cfg.live_light = std::env::var_os("CONSTRUCT_LIGHT").is_some();
     let screen = Screen::new(rs);
     r.a.cam.target = DVec3::new(50.0, 50.0, 0.0);
     r.a.cam.distance = 110.0;
@@ -694,4 +701,107 @@ fn the_axes_are_not_lost_in_the_grid() {
             assert!(red, "{target:?} {x}");
         }
     }
+}
+
+/// In the light of the render a ball looks in the view as it does in the traced picture, whatever
+/// it is made of, from in front and in parallel; a ball, as it has every slant there is and
+/// neither shades nor mirrors itself.
+#[test]
+fn the_view_can_have_the_light_of_the_render() {
+    use construct_model::look::Surface;
+    let block = 10usize;
+    let (w, h) = (SIZE[0] as usize / block, SIZE[1] as usize / block);
+    let mut all: Vec<Screen> = cards().map(Screen::new).collect();
+    if all.is_empty() {
+        return eprintln!("no graphics card: not tested");
+    }
+    // as dark as the view is on the whole
+    let back = [48; 3];
+    all.iter_mut().for_each(|s| s.back = back);
+    let mut r = Run::new();
+    r.a.show_grid = false;
+    r.a.ui_cfg.visual_style = gpu::Style::Shaded.index();
+    let kind = FeatureKind::Primitive { kind: PrimitiveKind::Sphere { radius: "10".into() }, plane: PlaneRef::Origin(OriginPlane::XY), origin: ["3", "-4", "5"].map(String::from), op: BodyOp::NewBody, targets: vec![] };
+    let id = BodyId(r.a.apply(Command::AddFeature { name: None, kind, index: None }).unwrap().feature.unwrap(), 0);
+    r.a.doc.body_appearance.insert(id, [0.8, 0.5, 0.2]);
+    let lamp = construct_model::rendering::Light { azimuth: 20.0, elevation: 10.0, distance: 1.2, radius: 0.1, strength: 1.5, color: [120, 160, 255] };
+    // metal, roughness, texture, environment, a lamp, parallel
+    for (metal, roughness, clear, texture, env, lit, ortho) in [
+        (0.0, 1.0, 0.0, "", "Studio", false, false),
+        (0.0, 0.3, 0.0, "", "Overcast", false, true),
+        (0.0, 0.05, 0.0, "", "Sharp highlights", true, false),
+        (1.0, 0.05, 0.0, "", "Studio", false, false),
+        (1.0, 0.3, 0.0, "", "Studio", true, true),
+        (1.0, 0.7, 0.0, "", "Overcast", false, false),
+        (0.0, 0.5, 0.0, "Wood", "Studio", false, false),
+        (0.0, 0.05, 0.9, "", "Studio", false, false),
+        (0.0, 0.05, 0.5, "", "Studio", false, true),
+        (0.0, 0.4, 0.7, "", "Overcast", true, false),
+    ] {
+        r.a.doc.body_finishes.insert(id, Surface { metal, roughness, clear });
+        r.a.doc.body_textures.remove(&id);
+        if !texture.is_empty() {
+            let name = construct_render::Pattern::ALL.into_iter().map(|p| p.name()).find(|n| n.eq_ignore_ascii_case(texture)).unwrap();
+            r.a.doc.body_textures.insert(id, name.into());
+        }
+        let e = construct_render::Environment::named(env).unwrap();
+        let t = &mut r.a.raytrace;
+        t.env = construct_render::ENVIRONMENTS.iter().position(|x| x.name == env).unwrap();
+        (t.sun_az, t.sun_el, t.sun_strength, t.exposure, t.ground) = (e.sun_azimuth, e.sun_elevation, e.sun_strength, 1.2, false);
+        t.lights = if lit { vec![lamp.clone()] } else { vec![] };
+        (t.solid_bg, t.bg) = (true, Color32::from_rgb(back[0], back[1], back[2]));
+        r.a.want += 1;
+        r.shown();
+        r.a.cam = Camera { target: DVec3::new(3.0, -4.0, 5.0), yaw: -1.1, pitch: 0.35, distance: 45.0, ortho, ..Default::default() };
+        r.a.draw_key = 0;
+        r.a.rebuild_draw();
+        let scene = r.a.scene.clone().unwrap();
+        let settings = construct_render::Settings { samples: 600, ..r.a.raytrace.settings(w, h) };
+        let traced = construct_render::render(&construct_io::render_meshes(&scene, &r.a.doc), &r.a.render_camera(), &settings, None);
+        for (card, screen) in all.iter().enumerate() {
+            let seen = |r: &mut Run, on: bool| {
+                r.a.ui_cfg.live_light = on;
+                // (vertices go to one card, once)
+                r.a.draw_key = 0;
+                r.a.rebuild_draw();
+                screen.see(&r.a)
+            };
+            let compare = |p: &[[u8; 3]]| {
+                let (mut n, mut sum, mut far) = (0, 0.0f32, 0);
+                for y in 0..h {
+                    for x in 0..w {
+                        // blocks wholly on the ball
+                        let own = |i: usize| p[(y * block + i / block) * SIZE[0] as usize + x * block + i % block];
+                        if (0..block * block).any(|i| own(i) == back) {
+                            continue;
+                        }
+                        for c in 0..3 {
+                            let mean = (0..block * block).map(|i| f32::from(own(i)[c])).sum::<f32>() / (block * block) as f32;
+                            let off = (mean - f32::from(traced.pixel(x, y)[c])).abs();
+                            (n, sum, far) = (n + 1, sum + off, far + usize::from(off > 12.0));
+                        }
+                    }
+                }
+                assert!(n > 3000, "{n}");
+                (sum / n as f32, far as f32 / n as f32 * 100.0)
+            };
+            let (was, now) = (compare(&seen(&mut r, false)), compare(&seen(&mut r, true)));
+            eprintln!("card {card} metal {metal} rough {roughness} clear {clear} {texture} {env} lamp {lit}: off by {:.2} of 255, {:.1} % by more than 12; in its own light {:.1}, {:.1} %", now.0, now.1, was.0, was.1);
+            // (at the rim of what is half rough the pictures cut the blur off, and here it is only thinner)
+            if clear == 0.0 { assert!(now.0 < 1.5 && now.1 < 2.5 && was.0 > 15.0); } else {
+                // (what is seen through is only made up of what is shown, not of light)
+                assert!(now.0 < 12.0 && now.0 * 2.0 < was.0);
+            }
+        }
+    }
+    // what is selected is seen to be, in this light too
+    r.a.ui_cfg.live_light = true;
+    let mut look = |sel: Vec<Sel>| {
+        r.a.sel = sel;
+        r.a.draw_key = 0;
+        r.a.rebuild_draw();
+        all[0].see(&r.a)
+    };
+    let (plain, marked) = (look(vec![]), look(vec![Sel::Body(id)]));
+    assert!(plain.iter().zip(&marked).filter(|(a, b)| (0..3).any(|c| a[c].abs_diff(b[c]) > 15)).count() > 20_000);
 }

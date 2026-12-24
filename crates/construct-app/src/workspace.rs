@@ -419,6 +419,8 @@ pub struct UiSettings {
     pub visual_style: u8,
     /// Shade bodies by their material's finish (metal, roughness, clear).
     pub finishes: bool,
+    /// Those in the light that pictures are traced in.
+    pub live_light: bool,
     pub zebra: bool,
     /// Viewport analysis shading: 0 none, 1 draft, 2 curvature map, 3 environment map,
     /// 4 tool radius, 5 reach.
@@ -516,6 +518,7 @@ impl Default for UiSettings {
             icon_labels: true,
             visual_style: 0,
             finishes: true,
+            live_light: false,
             zebra: false,
             analysis: 0,
             draft_dir: 0,

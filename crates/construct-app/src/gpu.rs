@@ -171,12 +171,13 @@ struct Uniforms {
     vp: [[f32; 4]; 4],
     eye: [f32; 4],
     light: [f32; 4],
-    /// x: zebra stripes, y: material finishes, z: stripe count, w: analysis (0 none,
+    /// x: zebra stripes, y: material finishes (2: in the light of the pictures), z: stripe count, w: analysis (0 none,
     /// 1 draft, 2 curvature map, 3 environment map, 4 tool radius, 5 reach)
     mode: [f32; 4],
     /// Draft: pull direction and sin(threshold angle). Curvature: w is the reference radius.
     ana: [f32; 4],
-    /// x: the model's size, for the scale of procedural textures.
+    /// x: the model's size, for the scale of procedural textures; then the way to the eye where
+    /// it is the same from everywhere.
     ext: [f32; 4],
     /// A colour in place of a surface's own, where w is 1.
     over: [f32; 4],
@@ -370,6 +371,9 @@ pub struct Resources {
     /// Made when bodies first stand elsewhere.
     moving: Option<Pipes>,
     ubuf: wgpu::Buffer,
+    live: wgpu::Buffer,
+    /// Whether its table is in it: only once it is wanted.
+    tabled: bool,
     bind: wgpu::BindGroup,
     /// The same with each colour of what is marked.
     marking: [(wgpu::Buffer, wgpu::BindGroup); 2],
@@ -438,6 +442,19 @@ fn env(r: vec3<f32>) -> vec3<f32> {
     // a horizon strip light, which gives curved metal its tell-tale streak
     c += vec3<f32>(0.55) * smoothstep(0.07, 0.0, abs(up - 0.12));
     return c;
+}
+// The light of the traced pictures on a surface with its texture.
+fn in_light(v: VO, n: vec3<f32>, to_eye: vec3<f32>) -> Lit {
+    let vd = select(to_eye, u.ext.yzw, any(u.ext.yzw != vec3<f32>(0.0)));
+    let pat = floor(v.f.z * 0.5 + 0.01);
+    var base = pow(max(v.c, vec3<f32>(0.0)), vec3<f32>(2.2));
+    var rough = v.f.y;
+    if (pat > 0.5) {
+        let pr = pattern_shade(u32(pat), v.own, normalize(v.face), base, rough, u.ext.x);
+        base = pr.xyz;
+        rough = pr.w;
+    }
+    return live_light(v.w, n, vd, base, v.f.x, rough);
 }
 fn shaded(v: VO) -> vec4<f32> {
     var n = normalize(v.n);
@@ -511,6 +528,10 @@ fn shaded(v: VO) -> vec4<f32> {
         let col = v.c * (0.18 + 0.12 * sky + 0.45 * head + 0.30 * key) + vec3<f32>(spec);
         return vec4<f32>(col, 1.0);
     }
+    if (u.mode.y > 1.5) {
+        let l = in_light(v, n, vd);
+        return vec4<f32>(live_shown(l.shines + l.scatters), 1.0);
+    }
     let metal = v.f.x;
     // z packs the clear amount (0..1) and the texture pattern (in steps of 2)
     let pat = floor(v.f.z * 0.5 + 0.01);
@@ -551,6 +572,12 @@ fn through(v: VO, amount: f32) -> Through {
     let lin = mix(pow(max(v.c, vec3<f32>(0.0)), vec3<f32>(2.2)), vec3<f32>(1.0), 0.5) * amount * (0.96 - 0.96 * away);
     var o: Through;
     o.dims = pow(max(lin, vec3<f32>(0.0)), vec3<f32>(1.0 / 2.2));
+    if (u.mode.y > 1.5) {
+        let lit = in_light(v, n, vd);
+        o.adds = live_adds(max(lin, vec3<f32>(0.0)), lit.shines + lit.scatters * (1.0 - amount));
+        if (back) { o.adds *= o.dims; }
+        return o;
+    }
     let l = normalize(u.light.xyz);
     let rough = clamp(v.f.y, 0.03, 1.0);
     let spec = pow(max(dot(n, normalize(l + vd)), 0.0), mix(400.0, 8.0, rough)) * (1.0 - rough) * 0.9;
@@ -643,8 +670,12 @@ fn pictured(v: PO) -> Laid {
     var fin = vec3<f32>(v.f.x, v.f.y, v.f.z - pat * 2.0);
     // the texture lies under the pictures
     if (pat > 0.5 && u.mode.y > 0.5) {
+        // (the traced pictures lay it on the light, not on the colour as shown)
+        let traced = u.mode.y > 1.5;
+        if (traced) { base = pow(max(base, vec3<f32>(0.0)), vec3<f32>(2.2)); }
         let pr = pattern_shade(u32(pat), v.own, n, base, clamp(fin.y, 0.03, 1.0), u.ext.x);
         base = pr.xyz;
+        if (traced) { base = pow(max(base, vec3<f32>(0.0)), vec3<f32>(1.0 / 2.2)); }
         fin.y = pr.w;
     }
     let l = laid(v.on, v.own, n, pow(max(base, vec3<f32>(0.0)), vec3<f32>(2.2)), foot);
@@ -677,7 +708,7 @@ fn pipes(device: &wgpu::Device, of: &Layouts, moving: bool) -> Pipes {
     let more = if pictures { [construct_render::gpu::PICTURES_WGSL, PICTURE_SHADER] } else { [""; 2] };
     let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some("construct-viewport"),
-        source: wgpu::ShaderSource::Wgsl(format!("{}\n{}\n{}\n{}", shader(SHADER, moving), construct_render::gpu::PATTERNS_WGSL, more[0], shader(more[1], moving)).into()),
+        source: wgpu::ShaderSource::Wgsl(format!("{}\n{}\n{}\n{}\n{}", construct_render::live::wgsl(0, 1), shader(SHADER, moving), construct_render::gpu::PATTERNS_WGSL, more[0], shader(more[1], moving)).into()),
     });
     let attrs = wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Float32x3, 3 => Float32x3];
     // (one place for all the vertices of a draw, so that no device needs a storage buffer for it)
@@ -808,8 +839,8 @@ pub fn init(rs: &egui_wgpu::RenderState) {
     });
     let bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
         label: None,
-        entries: &[wgpu::BindGroupLayoutEntry {
-            binding: 0,
+        entries: &[0, 1].map(|binding| wgpu::BindGroupLayoutEntry {
+            binding,
             visibility: wgpu::ShaderStages::VERTEX | wgpu::ShaderStages::FRAGMENT,
             ty: wgpu::BindingType::Buffer {
                 ty: wgpu::BufferBindingType::Uniform,
@@ -817,15 +848,16 @@ pub fn init(rs: &egui_wgpu::RenderState) {
                 min_binding_size: None,
             },
             count: None,
-        }],
+        }),
     });
+    let live = device.create_buffer(&wgpu::BufferDescriptor { label: Some("light"), size: construct_render::live::SIZE, usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
     let bound = |buf: &wgpu::Buffer| device.create_bind_group(&wgpu::BindGroupDescriptor {
         label: None,
         layout: &bgl,
         entries: &[wgpu::BindGroupEntry {
             binding: 0,
             resource: buf.as_entire_binding(),
-        }],
+        }, wgpu::BindGroupEntry { binding: 1, resource: live.as_entire_binding() }],
     });
     let bind = bound(&ubuf);
     let marking = [0, 1].map(|_| {
@@ -852,6 +884,8 @@ pub fn init(rs: &egui_wgpu::RenderState) {
         moving: None,
         layouts,
         ubuf,
+        live,
+        tabled: false,
         bind,
         marking,
         through: vec![],
@@ -897,6 +931,10 @@ pub struct ViewportCallback {
     pub ana: [f32; 4],
     /// The model's size (procedural texture scale).
     pub extent: f32,
+    /// The way to the eye in parallel projection, else nothing.
+    pub flat: glam::Vec3,
+    /// The light of the pictures, to show finishes in.
+    pub live: Option<construct_render::live::Light>,
 }
 
 fn upload<V: bytemuck::Pod>(device: &wgpu::Device, v: &[V]) -> Option<Buf> {
@@ -999,15 +1037,21 @@ impl egui_wgpu::CallbackTrait for ViewportCallback {
             light: self.light.extend(0.0).to_array(),
             mode: [
                 if self.zebra { 1.0 } else { 0.0 },
-                if self.finishes { 1.0 } else { 0.0 },
+                if !self.finishes { 0.0 } else if self.live.is_some() { 2.0 } else { 1.0 },
                 14.0,
                 self.analysis as f32,
             ],
             ana: self.ana,
-            ext: [self.extent, 0.0, 0.0, 0.0],
+            ext: [self.extent, self.flat.x, self.flat.y, self.flat.z],
             over: [0.0; 4],
         };
         queue.write_buffer(&r.ubuf, 0, bytemuck::bytes_of(&u));
+        if let Some(l) = &self.live {
+            queue.write_buffer(&r.live, 0, bytemuck::bytes_of(l));
+            if !std::mem::replace(&mut r.tabled, true) {
+                queue.write_buffer(&r.live, size_of_val(l) as u64, bytemuck::cast_slice(construct_render::live::table()));
+            }
+        }
         if !r.marks.is_empty() {
             for ((b, _), [red, green, blue]) in r.marking.iter().zip(self.top.colours) {
                 queue.write_buffer(b, 0, bytemuck::bytes_of(&Uniforms { over: [red, green, blue, 1.0], ..u }));

@@ -11,6 +11,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 pub mod cpu;
 pub mod gpu;
+pub mod live;
 pub mod picture;
 pub use picture::{Cover, Layer, Picture, Place};
 

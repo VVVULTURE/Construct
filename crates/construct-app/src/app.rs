@@ -267,6 +267,8 @@ pub struct App {
     mats: mats::MatsUi,
     /// The visible model's size (bounding box diagonal), for texture scale.
     model_extent: f32,
+    /// The corners of what is shown.
+    model_box: (glam::Vec3, glam::Vec3),
     /// The window's GPU (shared by the in-canvas renderer).
     wgpu: Option<egui_wgpu::RenderState>,
     watch: card::Watch,
@@ -597,6 +599,7 @@ impl App {
             mats: Default::default(),
             wgpu: None,
             model_extent: 100.0,
+            model_box: (glam::Vec3::splat(-30.0), glam::Vec3::splat(30.0)),
             camlib: CamLib::of(None),
             confirm_bake: false,
             settling: None,
@@ -3705,6 +3708,8 @@ impl App {
                 analysis: self.ui_cfg.analysis,
                 ana: self.analysis_uniform(),
                 extent: self.model_extent,
+                flat: self.flat_view(),
+                live: self.live_light(),
             },
         ));
 
@@ -4544,6 +4549,10 @@ impl App {
             .checkbox(&mut self.ui_cfg.finishes, "Material finishes")
             .on_hover_text("Shade metals, plastics and glass by their material, with studio reflections")
             .changed();
+        changed |= ui
+            .add_enabled(self.ui_cfg.finishes, egui::Checkbox::new(&mut self.ui_cfg.live_light, "Light of the render"))
+            .on_hover_text("Shade materials as the ray-traced picture does, in the environment, sun, lights and exposure set for it, but without its shadows and mirrored parts")
+            .changed();
         if ui
             .checkbox(&mut self.ui_cfg.zebra, "Zebra stripes")
             .on_hover_text("Reflection stripes: they kink where faces meet without tangency and jump where curvature jumps")
@@ -5123,6 +5132,9 @@ impl App {
             }
             let half = if mn.is_finite() { ((mx - mn).length() as f64 * 0.5).max(1e-3) } else { 50.0 };
             self.model_extent = (half * 2.0) as f32;
+            if mn.is_finite() {
+                self.model_box = (mn, mx);
+            }
             self.ana_lines(&mut dd, half * 2.0);
             // construction axes
             for (_, (o, d)) in s.axes.iter().chain(s.axis_copies.iter().map(|(k, a)| (&k.0, a))).filter(|(id, _)| !self.doc.hidden_sketches.contains(id)) {
@@ -12132,12 +12144,17 @@ fn apply_style(ctx: &egui::Context) {
 }
 
 /// The viewport backdrop: 0 dark studio gradient, 1 light studio gradient, 2 flat.
-fn paint_background(p: &egui::Painter, rect: egui::Rect, kind: u8) {
-    let (top, bottom) = match kind {
+/// The colours of a background, at the top and at the bottom.
+fn background(kind: u8) -> (Color32, Color32) {
+    match kind {
         1 => (Color32::from_rgb(232, 236, 242), Color32::from_rgb(178, 188, 202)),
         2 => (Color32::from_rgb(38, 40, 46), Color32::from_rgb(38, 40, 46)),
         _ => (Color32::from_rgb(62, 67, 78), Color32::from_rgb(24, 26, 31)),
-    };
+    }
+}
+
+fn paint_background(p: &egui::Painter, rect: egui::Rect, kind: u8) {
+    let (top, bottom) = background(kind);
     let mut m = egui::Mesh::default();
     m.colored_vertex(rect.left_top(), top);
     m.colored_vertex(rect.right_top(), top);
