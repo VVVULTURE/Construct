@@ -1244,8 +1244,25 @@ fn a_strength_study_says_what_it_was_made_with() {
     let third = run(&mut r);
     let p = third.path.as_ref().unwrap();
     assert!(p.reached == 1.0 && p.plastic == Some(0.0) && p.left.is_some_and(|l| l.0 < 1e-6));
+    // the longest lines of all must not push the panel wider, neither at once nor little by little
+    let wide = |r: &Run| r.a.handle_rects["sim-run"].width();
+    let before = wide(&r);
+    (0..60).for_each(|_| r.frame(vec![]));
+    assert!((wide(&r) - before).abs() < 0.5 && before < 400.0, "{before} {}", wide(&r));
     let page = r.a.report().unwrap().1;
-    assert!(page.contains("Load reached") && page.contains("none: it does not yield") && page.contains("Yielding") && page.contains("springs back all the way"));
+    assert!(page.contains("Load against movement") && page.contains("Load reached") && page.contains("none: it does not yield") && page.contains("Yielding") && page.contains("springs back all the way"));
+    // drawn as it moves, a round number of times larger, and back again
+    let body = BodyId(id, 0);
+    assert!(r.a.sim_moves(body).is_none());
+    r.click("moved-larger");
+    let (moves, times) = r.a.sim_moves(body).unwrap();
+    let drawn = times * moves.most;
+    assert!((0.7..=2.001).contains(&drawn), "a tenth of 20 mm, or the round number below: {drawn}");
+    assert!(moves.at(DVec3::new(10.0, 10.0, 20.0)).z < 0.0 && moves.at(DVec3::ZERO).length() < 1e-3 * moves.most);
+    r.click("moved-true");
+    assert_eq!(r.a.sim_moves(body).unwrap().1, 1.0);
+    r.click("moved-not");
+    assert!(r.a.sim_moves(body).is_none());
     r.click("stress-bend-usual");
     assert_eq!(r.a.study_draft.as_ref().unwrap().beyond, Default::default());
     // 1000 N on 400 mm² make 2.5 MPa, a little more at the held edge
@@ -1445,4 +1462,56 @@ fn a_version_is_released_by_clicks_and_its_revision_goes_on_the_drawing() {
     click(&mut r, "version-take-back");
     assert!(versions::list(&p).unwrap()[0].release.is_none());
     std::fs::remove_file(&p).unwrap();
+}
+
+/// A long study says what it does, and Stop ends it soon in whichever part it is.
+#[test]
+#[ignore = "about a minute: a large study stopped again and again"]
+fn a_long_study_tells_and_stops() {
+    let mut r = Run::new();
+    r.size = egui::vec2(1400.0, 2200.0);
+    let id = r.add("20");
+    r.shown();
+    let face = |n: &str| FaceRef { body: BodyId(id, 0), name: format!("{id}:{n}"), hint: None };
+    let study = StressStudy {
+        name: "Press".into(),
+        body: BodyId(id, 0),
+        cell: "0.6 mm".into(),
+        material: "Steel".into(),
+        fixed: vec![face("-z")],
+        sliding: vec![],
+        loads: vec![StudyLoad::Force { faces: vec![face("+z")], force: ["0", "0", "-90000"].map(String::from) }],
+        delta_t: String::new(),
+        thermal: None,
+        elements: Default::default(),
+        beyond: construct_model::Beyond { yields: true, ..Default::default() },
+    };
+    r.a.apply(Command::SetStudies { studies: vec![study] });
+    r.shown();
+    r.a.run_tool("stress");
+    (0..3).for_each(|_| r.frame(vec![]));
+    let mut slowest: f64 = 0.0;
+    for wait in [0.05, 0.3, 0.6, 1.0, 1.5, 2.0, 3.0, 4.5, 6.0, 8.0, 11.0, 15.0] {
+        r.click("sim-run");
+        let since = Instant::now();
+        while since.elapsed().as_secs_f64() < wait && r.a.stress_rx.is_some() {
+            r.frame(vec![]);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        let doing = r.a.sim.doing.as_ref().unwrap().0.lock().unwrap().clone();
+        assert!(r.a.handle_rects["sim-run"].width() < 400.0, "{doing} pushes the panel wider");
+        r.click("sim-stop");
+        let since = Instant::now();
+        while r.a.stress_rx.is_some() {
+            r.frame(vec![]);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        slowest = slowest.max(since.elapsed().as_secs_f64());
+        println!("after {wait} s, at \"{doing}\": stopped in {:.2} s", since.elapsed().as_secs_f64());
+        assert!(r.a.stress_result.is_none(), "nothing half done is shown");
+        (0..3).for_each(|_| r.frame(vec![]));
+    }
+    println!("slowest {slowest:.2} s");
+    // (0.8 s with 444,000 elements; more on a computer that has other work)
+    assert!(slowest < 5.0);
 }

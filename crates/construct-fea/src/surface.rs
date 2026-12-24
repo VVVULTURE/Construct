@@ -73,13 +73,21 @@ fn ready_on(part: &TriMesh, study: &Study, made: Option<Filled>) -> Result<Ready
     if size > 0.0 && 7.0 * real / size.powi(3) > 2.5e6 {
         return Err(format!("this takes about {:.0} million nodes, 2.5 are the most: take a larger size", 7e-6 * real / size.powi(3)));
     }
-    let fill = match made { Some(f) => f, None => Filled::new(part, size)? };
+    let fill = match made {
+        Some(f) => f,
+        None => {
+            doing(|| format!("dividing the part into elements of {size:.2} mm"));
+            Filled::new(part, size)?
+        }
+    };
+    go_on()?;
     let mesh = &fill.mesh;
     // what is thinner than the elements can be missed without a trace
     let missed = 100.0 * (1.0 - mesh.volume() / real);
     if missed.abs() > MISSED {
         return Err(format!("elements of {size} mm {} {:.0} % of the part's volume: take a smaller size", if missed > 0.0 { "miss" } else { "add" }, missed.abs()));
     }
+    go_on()?;
     let (hole, wall) = overlooked(part, mesh, size);
     // a small piece less makes the part a few per cent softer; more can leave nothing of the wall
     if let Some(((at, area), _)) = wall.filter(|w| w.0.1 > 0.25 * size * size) {
@@ -262,17 +270,21 @@ fn refined(part: &TriMesh, study: &Study, how: Option<&Further>) -> Result<(Surf
         }
     }
     let mut r = r?;
+    doing(|| format!("solving {} elements", r.fill.mesh.tets.len()));
     let mut at = r.solve(&study)?;
     let mut finer = false;
     let mut high = vec![];
     // (beside a notch smaller elements would find the stress of a crack)
-    for _ in 0..if r.notched { 0 } else { ROUNDS } {
+    for round in 1..=if r.notched { 0 } else { ROUNDS } {
+        go_on()?;
         let (split, top) = r.in_doubt(&at, study.cell);
         high.push(top);
         if split.is_empty() || !at.converged || r.fill.mesh.nodes.len() > 1_500_000 {
             break;
         }
+        doing(|| format!("smaller elements where the stress changes fast, round {round} of at most {ROUNDS}"));
         r = ready_on(part, &study, Some(r.fill.finer(&split)))?;
+        go_on()?;
         at = r.solve(&study)?;
         finer = true;
     }
@@ -280,6 +292,7 @@ fn refined(part: &TriMesh, study: &Study, how: Option<&Further>) -> Result<(Surf
         high.push(r.in_doubt(&at, study.cell).1);
     }
     let way = how.map(|h| solve_steps(&r.fill.mesh, &study.material, &r.given, &r.force, h)).transpose()?;
+    go_on()?;
     let mut r = told(&study, r, at)?;
     r.finer = finer;
     if let [.., (a, _), (b, p)] = high[..] && finer {

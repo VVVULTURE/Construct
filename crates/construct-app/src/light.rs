@@ -362,7 +362,7 @@ impl<Q: Clone + PartialEq> Work<Q> {
     /// The button to run it with what is still missing; while it runs, how far it is and Stop are in
     /// its place, so that they are in view. True when it is to be run.
     pub fn button(&self, ui: &mut egui::Ui, missing: &[(u8, &'static str)], label: &str) -> bool {
-        let Some(r) = &self.run else { return run_button(ui, missing, false, label, None) };
+        let Some(r) = &self.run else { return run_button(ui, missing, false, label, None, None) };
         let (part, text) = match r.progress.last() {
             _ if r.stop.load(Relaxed) => (1.0, "Stopping…".to_string()),
             Some((step, steps, _)) if step >= steps => (1.0, "Checking the finished shape…".to_string()),

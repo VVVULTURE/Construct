@@ -332,7 +332,9 @@ pub(crate) fn solve_by(m: &TetMesh, material: &Material, given: &[(u32, usize, f
             })
         })
         .collect();
+    go_on()?;
     let stress = at_nodes(m, &best);
+    go_on()?;
     let mises = |[x, y, z, a, b, c]: &[f64; 6]| (((x - y).powi(2) + (y - z).powi(2) + (z - x).powi(2)) / 2.0 + 3.0 * (a * a + b * b + c * c)).sqrt();
     let von_mises = stress.iter().map(mises).collect();
     let doubt = m.tets.par_iter().zip(&best).map(|(t, own)| places().iter().zip(own).map(|(l, (_, s))| { let w = weights(*l); mises(&std::array::from_fn(|j| (0..10).map(|n| w[n] * stress[t[n] as usize][j]).sum::<f64>() - s[j])) }).fold(0.0, f64::max)).collect();
@@ -365,6 +367,7 @@ pub(crate) fn balance(m: &TetMesh, given: &[(u32, usize, f64)], force: &[DVec3],
     let mut coarse = Corners::new(m);
     // some at a time, for the memory, and added up in order, so that the threads do not matter
     for (k0, some) in m.tets.chunks(4096).enumerate() {
+        go_on()?;
         let done: Vec<_> = (0..some.len()).into_par_iter().map(|i| element(4096 * k0 + i)).collect();
         coarse.add(some, &done, &held);
         for (t, ke) in some.iter().zip(done) {
@@ -410,7 +413,9 @@ pub(crate) fn balance(m: &TetMesh, given: &[(u32, usize, f64)], force: &[DVec3],
         r.par_chunks(3).zip(&own).enumerate().flat_map_iter(|(i, (r, b))| { let v = b * nalgebra::Vector3::new(r[0], r[1], r[2]); free(i, DVec3::new(v.x, v.y, v.z)).to_array() }).collect()
     };
     let through = |x: &[f64]| -> Vec<f64> { flat(&times(&nodes(x)).into_iter().enumerate().map(|(i, v)| free(i, v)).collect::<Vec<_>>()) };
+    go_on()?;
     let grid = coarse.done(&held);
+    go_on()?;
     let most_of = multigrid::stretch(3 * n, |x| over(&through(x)));
     let ease = |r: &[DVec3]| -> Vec<DVec3> {
         let b = flat(r);

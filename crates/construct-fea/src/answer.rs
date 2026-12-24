@@ -33,6 +33,8 @@ pub struct Answer {
     /// Von Mises stress (MPa) and movement (mm), to read anywhere on the part.
     pub stress: Field,
     pub movement: Field,
+    /// Which way it moves as well, to draw it.
+    pub moves: Arc<Moves>,
     /// How the load came on, if the study went beyond small movements of a springy material.
     pub path: Option<Path>,
 }
@@ -80,6 +82,13 @@ pub struct OnTets {
 impl OnTets {
     /// The value at a place: of the element it is in, or right beside the part of the one it is nearest to.
     pub fn at(&self, p: DVec3) -> Option<f64> {
+        // curved sides reach out of the straight ones, but not by a third of the element
+        let (t, w) = self.find(p, -0.35)?;
+        Some(self.mesh.tets[t].iter().zip(w).map(|(n, w)| self.values[*n as usize] * w).sum())
+    }
+
+    /// The element there or nearest, at most `out` of it outside, and the weights of its nodes.
+    fn find(&self, p: DVec3, out: f64) -> Option<(usize, [f64; 10])> {
         let near = self.by.get(&cell(p, self.size))?;
         // the four weights by the corners; the least of them says how far outside it is
         let best = near
@@ -92,14 +101,54 @@ impl OnTets {
                 (l.iter().copied().fold(f64::INFINITY, f64::min), *t, l)
             })
             .max_by(|a, b| a.0.total_cmp(&b.0).then(b.1.cmp(&a.1)))?;
-        // curved sides reach out of the straight ones, but not by a third of the element
-        if best.0 < -0.35 {
+        if best.0 < out {
             return None;
         }
         let l = best.2.map(|v| v.max(0.0));
         let whole: f64 = l.iter().sum();
-        let w = tet::weights(l.map(|v| v / whole));
-        Some(self.mesh.tets[best.1 as usize].iter().zip(w).map(|(n, w)| self.values[*n as usize] * w).sum())
+        Some((best.1 as usize, tet::weights(l.map(|v| v / whole))))
+    }
+}
+
+/// How far and which way each place of a part moves, to draw it so.
+pub struct Moves {
+    by: By,
+    /// The furthest any place moves.
+    pub most: f64,
+    /// About how long the elements are (mm).
+    pub cell: f64,
+}
+
+enum By {
+    Tets(Arc<OnTets>, Vec<DVec3>),
+    Cells(HashMap<[i64; 3], DVec3>, DVec3),
+}
+
+impl Moves {
+    fn new(by: By, all: &[DVec3], cell: f64) -> Moves {
+        Moves { by, most: all.iter().map(|u| u.length()).fold(0.0, f64::max), cell }
+    }
+
+    /// From movements at the corners of cells: a study on cubes, or the shape a part buckles or swings in.
+    pub fn of_cells(nodes: &[[usize; 3]], moves: &[DVec3], origin: DVec3, cell: f64) -> Moves {
+        Moves::new(By::Cells(nodes.iter().zip(moves).map(|(n, u)| (n.map(|v| v as i64), *u)).collect(), origin), moves, cell)
+    }
+
+    /// Of a place in the part or on its surface, by the element there.
+    pub fn at(&self, p: DVec3) -> DVec3 {
+        match &self.by {
+            By::Tets(on, u) => on.find(p, f64::NEG_INFINITY).map(|(t, w)| on.mesh.tets[t].iter().zip(w).map(|(n, w)| u[*n as usize] * w).sum()),
+            By::Cells(u, origin) => blend(u, *origin, self.cell, p),
+        }
+        .unwrap_or(DVec3::ZERO)
+    }
+
+    /// How far each place moves, for its colours.
+    pub fn field(&self) -> Field {
+        match &self.by {
+            By::Tets(on, u) => Field { origin: DVec3::ZERO, cell: self.cell, values: Default::default(), low: 0.0, high: self.most, on: Some(Arc::new(OnTets { mesh: on.mesh.clone(), by: on.by.clone(), size: on.size, values: u.iter().map(|u| u.length()).collect() })) },
+            By::Cells(u, origin) => Field { origin: *origin, cell: self.cell, values: u.iter().map(|(k, u)| (*k, u.length())).collect(), low: 0.0, high: self.most, on: None },
+        }
     }
 }
 
@@ -124,6 +173,7 @@ impl Answer {
             notes: vec![],
             stress: Field::stress(r),
             movement: Field::movement(r),
+            moves: Arc::new(Moves::of_cells(&r.nodes, &r.displacement, r.origin, r.cell)),
             path: None,
         }
     }
@@ -144,6 +194,9 @@ impl Answer {
         }
         let by = Arc::new(by);
         let field = |values: Vec<f64>, high: f64| Field { origin: DVec3::ZERO, cell: size, values: Default::default(), low: 0.0, high, on: Some(Arc::new(OnTets { mesh: mesh.clone(), by: by.clone(), size, values })) };
+        let movement = field(r.at.displacement.iter().map(|u| u.length()).collect(), r.max_displacement);
+        let on = movement.on.clone().expect("just made");
+        let moves = Arc::new(Moves { most: r.max_displacement, cell: size, by: By::Tets(on, r.at.displacement) });
         Answer {
             kind: Kind::Surface,
             elements: mesh.tets.len(),
@@ -158,7 +211,8 @@ impl Answer {
             mass_g: r.mass_g,
             notes: r.notes,
             stress: field(r.at.von_mises, r.max_von_mises),
-            movement: field(r.at.displacement.iter().map(|u| u.length()).collect(), r.max_displacement),
+            movement,
+            moves,
             path: None,
         }
     }

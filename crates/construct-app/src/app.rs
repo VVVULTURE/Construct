@@ -108,6 +108,8 @@ mod lights;
 mod slow;
 #[path = "script.rs"]
 mod script;
+#[path = "moved.rs"]
+mod moved;
 #[path = "looks.rs"]
 mod looks;
 #[path = "stop.rs"]
@@ -340,7 +342,10 @@ pub struct App {
     cube_hold: Option<hold::Hold>,
     study_draft: Option<StressStudy>,
     stress_rx: Option<std::sync::mpsc::Receiver<Result<construct_fea::Answer, String>>>,
-    buckle_rx: Option<std::sync::mpsc::Receiver<Result<Vec<f64>, String>>>,
+    #[allow(clippy::type_complexity)]
+    buckle_rx: Option<std::sync::mpsc::Receiver<Result<(Vec<f64>, Arc<construct_fea::Moves>), String>>>,
+    /// How the part is drawn as it moves.
+    moved: moved::MovedUi,
     buckle_factors: Vec<f64>,
     stress_result: Option<std::sync::Arc<construct_fea::Answer>>,
     stress_view: bool,
@@ -674,6 +679,7 @@ impl App {
             study_draft: None,
             stress_rx: None,
             buckle_rx: None,
+            moved: Default::default(),
             buckle_factors: Vec::new(),
             stress_result: None,
             stress_view: true,
@@ -5099,7 +5105,8 @@ impl App {
             for (bi, b) in s.bodies.iter().enumerate() {
                 let from = [tris.len(), with_pictures.len(), dd.edges.len()];
                 dd.parts.push(from.map(|n| n as u32..n as u32));
-                dd.boxes.push(b.visible.then(|| crate::gpu::box_of(&b.mesh.positions)).flatten());
+                let out = self.sim_moves(b.id).map_or(0.0, |(m, f)| (m.most * f.abs()) as f32);
+                dd.boxes.push(b.visible.then(|| crate::gpu::box_of(&b.mesh.positions)).flatten().map(|(lo, hi)| (lo - out, hi + out)));
                 if !b.visible {
                     continue;
                 }
@@ -5198,6 +5205,7 @@ impl App {
                 spots.insert(b.id, spot);
                 if crate::gpu::Style::from_u8(self.ui_cfg.visual_style).edges() {
                     let folds = self.folds_of(b.id, m);
+                    let shifted = self.sim_moves(b.id);
                     for (ei, (_, pts)) in m.edges.iter().enumerate() {
                         if folds.as_ref().is_some_and(|f| !f[ei]) {
                             continue;
@@ -5208,6 +5216,10 @@ impl App {
                             if self.ui_cfg.visual_style == crate::gpu::Style::Wireframe.index() { [0.78, 0.82, 0.88] } else { [0.08, 0.08, 0.1] }
                         };
                         for w in pts.windows(2) {
+                            if let Some(by) = &shifted {
+                                moved::edge(&mut dd.edges, [w[0], w[1]], by, col);
+                                continue;
+                            }
                             dd.edges.push(Vtx {
                                 pos: w[0],
                                 nrm: [0.0; 3], fin: crate::gpu::NO_FINISH,
@@ -11933,6 +11945,9 @@ impl App {
                 vec![vec![Event::PointerMoved(p)], vec![btn(p, PointerButton::Primary, false)], vec![]]
             }
             InputStep::Click(t) | InputStep::Context(t) | InputStep::DoubleClick(t) => {
+                if let Target::Named(n) = &t && let Some(k) = n.strip_prefix("handle:") && self.handle_rects.get(&format!("hidden:{k}")).is_some_and(|r| r.is_positive()) {
+                    eprintln!("scripted input: {k} is scrolled out of sight, so this click goes elsewhere");
+                }
                 let Some(p) = pt(&t) else { return vec![] };
                 self.script_last = p;
                 let b = if matches!(step, InputStep::Context(_)) { PointerButton::Secondary } else { PointerButton::Primary };

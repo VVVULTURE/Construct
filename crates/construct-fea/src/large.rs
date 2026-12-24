@@ -272,8 +272,11 @@ pub fn solve_steps(m: &TetMesh, material: &Material, given: &[(u32, usize, f64)]
             let left = goal - share;
             // (no crumb of a step at the end)
             let next = if left.abs() <= 1.001 * step { *goal } else { share + step * left.signum() };
+            let k = way.stages.len() + 1;
+            doing(|| if *goal >= share { format!("step {k}: {:.0} % of the load", 100.0 * next) } else { format!("step {k}: taking the load off, {:.0} % left", 100.0 * next) });
             let there = part.newton(&u, &past, given, force, next, &norm, most)?;
             let too_far = there.as_ref().is_some_and(|t| part.stretch(&t.0) > STRETCH);
+            go_on()?;
             match there.filter(|_| !too_far) {
                 Some((moved, now, reaction, tries, largest)) => {
                     (u, past, share, most) = (moved, now, next, largest);

@@ -76,16 +76,18 @@ pub(super) struct SimUi {
     hash: Option<(u64, u64)>,
     /// Set to end the solver that is running.
     stop: Option<Arc<std::sync::atomic::AtomicBool>>,
+    /// What it is doing, and since when.
+    pub doing: Option<(construct_fea::Doing, std::time::Instant)>,
     /// Scroll the panel to the answer that just arrived.
     show_answer: bool,
     /// The painted part, with the result and scene revision it was made for.
     paint: std::cell::RefCell<Option<(u64, u64, Arc<Vec<Vtx>>)>>,
     /// Counts the stress and thermal results as they arrive, to tell them apart.
-    number: [u64; 2],
+    number: [u64; 3],
     /// The fields of the result on show (stress and movement, or temperature), and its number.
     fields: std::cell::RefCell<Option<(u64, Arc<Vec<Field>>)>>,
     /// The stress study shows how far it moves instead of the stress.
-    movement: bool,
+    pub movement: bool,
     /// Points where results are read, with the surface's normal there.
     points: Vec<(BodyId, DVec3, DVec3)>,
     runs: Vec<Run>,
@@ -322,12 +324,18 @@ pub(super) fn step(ui: &mut egui::Ui, n: u8, title: &str, state: Step, body: imp
 
 /// Names a panel button for scripted input (`handle:KEY`).
 pub(super) fn mark(ui: &egui::Ui, key: &str, r: &egui::Response) {
-    ui.data_mut(|d| d.get_temp_mut_or_default::<std::collections::BTreeMap<String, egui::Rect>>(egui::Id::unique("sim-marks")).insert(key.into(), r.rect));
+    let seen = ui.clip_rect().contains(r.rect.center());
+    ui.data_mut(|d| {
+        let m = d.get_temp_mut_or_default::<std::collections::BTreeMap<String, egui::Rect>>(egui::Id::unique("sim-marks"));
+        m.insert(key.into(), r.rect);
+        // (a script that clicks there would hit something else)
+        m.insert(format!("hidden:{key}"), if seen { egui::Rect::NOTHING } else { r.rect });
+    });
 }
 
 /// The run button, and beside it what is still missing. True when pressed. While it solves, a
 /// Stop button sets `stop`.
-pub(super) fn run_button(ui: &mut egui::Ui, missing: &[Missing], running: bool, label: &str, stop: Option<&Arc<std::sync::atomic::AtomicBool>>) -> bool {
+pub(super) fn run_button(ui: &mut egui::Ui, missing: &[Missing], running: bool, label: &str, stop: Option<&Arc<std::sync::atomic::AtomicBool>>, doing: Option<&(construct_fea::Doing, std::time::Instant)>) -> bool {
     ui.add_space(6.0);
     let ready = missing.is_empty() && !running;
     let b = egui::Button::new(RichText::new(label).strong().color(Color32::WHITE)).min_size(egui::vec2(ui.available_width(), 32.0));
@@ -338,7 +346,6 @@ pub(super) fn run_button(ui: &mut egui::Ui, missing: &[Missing], running: bool, 
     if running {
         ui.horizontal(|ui| {
             ui.spinner();
-            ui.label("Solving…");
             if let Some(s) = stop {
                 let r = ui.button("Stop");
                 mark(ui, "sim-stop", &r);
@@ -347,6 +354,11 @@ pub(super) fn run_button(ui: &mut egui::Ui, missing: &[Missing], running: bool, 
                 }
             }
         });
+        // in a line of its own, where it can wrap
+        let stopping = stop.is_some_and(|s| s.load(std::sync::atomic::Ordering::Relaxed));
+        let words = doing.map(|(d, since)| { let w = d.lock().map(|w| w.clone()).unwrap_or_default(); format!("{}, {} s", if w.is_empty() { "starting" } else { &w }, since.elapsed().as_secs()) });
+        let r = ui.add(egui::Label::new(if stopping { "Stopping…".into() } else { words.unwrap_or_else(|| "Solving…".into()) }).wrap());
+        mark(ui, "sim-doing", &r);
         ui.ctx().request_repaint_after(std::time::Duration::from_millis(200));
     } else if missing.is_empty() {
         ui.colored_label(DONE, "Everything needed is set.");
@@ -826,7 +838,7 @@ impl App {
         let missing = stress_missing(&st, self.part_size(st.body).is_some(), &num);
         let (mut run, mut buckle, mut over) = (false, false, false);
         let running = self.stress_rx.is_some() || self.buckle_rx.is_some();
-        run |= run_button(ui, &missing, running, "Run stress study", self.sim.stop.as_ref());
+        run |= run_button(ui, &missing, running, "Run stress study", self.sim.stop.as_ref(), self.sim.doing.as_ref());
         ui.horizontal(|ui| {
             let loads = !st.loads.is_empty() && missing.is_empty() && !running;
             let r = ui.add_enabled(loads, egui::Button::new("Check buckling")).on_hover_text("for long, thin parts: how many times these loads it takes before it folds sideways. Can take minutes; a coarser detail is quicker");
@@ -846,23 +858,27 @@ impl App {
             let (doc, study) = (self.doc.clone(), st.clone());
             let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
             self.sim.stop = Some(stop.clone());
+            let doing = construct_fea::Doing::default();
+            self.sim.doing = Some((doing.clone(), std::time::Instant::now()));
             if run {
                 let h = self.design_hash();
                 self.sim.stress_of = Some((st.clone(), h));
                 let (tx, rx) = std::sync::mpsc::channel();
                 std::thread::spawn(move || {
                     let sc = fresh_scene(&doc);
-                    let _ = tx.send(construct_fea::with_stop(stop, || construct_io::stress_answer(&sc, &doc, &study)));
+                    let _ = tx.send(construct_fea::with_progress(doing, || construct_fea::with_stop(stop, || construct_io::stress_answer(&sc, &doc, &study))));
                 });
                 self.stress_rx = Some(rx);
             } else {
                 let h = self.design_hash();
                 self.sim.buckle_of = Some((st.clone(), h));
                 self.buckle_factors.clear();
+                self.moved.buckled = None;
+                self.moved.show_buckled = false;
                 let (tx, rx) = std::sync::mpsc::channel();
                 std::thread::spawn(move || {
                     let sc = fresh_scene(&doc);
-                    let _ = tx.send(construct_fea::with_stop(stop, || construct_io::buckling(&sc, &doc, &study, 1).map(|b| b.factors)));
+                    let _ = tx.send(construct_fea::with_stop(stop, || construct_io::buckling(&sc, &doc, &study, 1).map(|b| { let m = construct_fea::Moves::of_cells(&b.nodes, b.shapes.first().map_or(&[], |s| &s[..]), b.origin, b.cell); (b.factors, Arc::new(m)) })));
                 });
                 self.buckle_rx = Some(rx);
             }
@@ -880,6 +896,7 @@ impl App {
             self.study_draft = None;
             self.stress_result = None;
             self.buckle_factors.clear();
+            (self.moved.buckled, self.moved.show_buckled) = (None, false);
             self.sim.pick = None;
             self.sim.error = None;
             self.sel.clear();
@@ -897,6 +914,7 @@ impl App {
                         }
                     }
                     self.stress_result = Some(r);
+                    self.moved.show_buckled = false;
                     self.sim.number[0] += 1;
                     self.stress_view = true;
                     self.sim.show_answer = true;
@@ -907,8 +925,12 @@ impl App {
         if let Some(Ok(r)) = self.buckle_rx.as_ref().map(|rx| rx.try_recv()) {
             self.buckle_rx = None;
             match r {
-                Ok(f) => {
+                Ok((f, shape)) => {
                     self.buckle_factors = f;
+                    self.moved.buckled = Some(shape);
+                    self.moved.show_buckled = true;
+                    self.sim.number[2] += 1;
+                    self.stress_view = true;
                     self.sim.show_answer = true;
                 }
                 Err(e) => self.sim_failed(e),
@@ -980,6 +1002,9 @@ impl App {
                 (BAD, format!("Buckles: these loads are over the limit ({f:.2} times)"))
             };
             ui.colored_label(col, RichText::new(text).strong());
+            if self.stress_result.is_none() && !stale {
+                self.shown_ui(ui, false, true);
+            }
         }
         let Some(r) = self.stress_result.clone() else { return };
         let h = self.design_hash();
@@ -1001,7 +1026,9 @@ impl App {
         if let Some(t) = r.plain() {
             ui.label(RichText::new(t).strong());
         }
-        let wide = (ui.available_width() - 170.0).max(120.0);
+        // both columns wrap: a line longer than the panel would push it wider, and again in each frame
+        const NAMES: f32 = 135.0;
+        let wide = (ui.available_width() - NAMES - 2.0 * ui.spacing().item_spacing.x - 4.0).max(100.0);
         egui::Grid::new("stress-numbers").num_columns(2).show(ui, |ui| {
             for (a, b) in [
                 ("Safety factor", r.safety()),
@@ -1009,27 +1036,21 @@ impl App {
                 ("Moves at most", format!("{} mm", neat(r.max_displacement))),
                 ("Made with", made_with(&r)),
             ].into_iter().chain(r.path.iter().flat_map(|p| p.rows())) {
-                ui.label(a);
-                // (a grid does not wrap by itself)
-                ui.scope(|ui| {
-                    ui.set_max_width(wide);
-                    ui.add(egui::Label::new(b).wrap());
-                });
+                for (words, most) in [(a.to_string(), NAMES), (b, wide)] {
+                    ui.scope(|ui| {
+                        ui.set_max_width(most);
+                        ui.add(egui::Label::new(words).wrap());
+                    });
+                }
                 ui.end_row();
             }
         });
         ui.checkbox(&mut self.stress_view, "Show the result on the model");
-        ui.add_enabled_ui(self.stress_view, |ui| {
-            ui.horizontal(|ui| {
-                for (on, l) in [(false, "Stress"), (true, "Movement")] {
-                    let b = ui.selectable_label(self.sim.movement == on, l);
-                    mark(ui, if on { "sim-movement" } else { "sim-stress" }, &b);
-                    if b.clicked() {
-                        self.sim.movement = on;
-                    }
-                }
-            });
-        });
+        let shape = self.moved.buckled.is_some();
+        ui.add_enabled_ui(self.stress_view, |ui| self.shown_ui(ui, true, shape));
+        if let Some(p) = &r.path {
+            super::moved::chart(ui, p);
+        }
         self.points_ui(ui, stale);
         self.runs_ui(ui, &r, stale);
         ui.label(RichText::new(format!("Blue is 0, red is {}. An estimate{}; run it with a finer detail too, and trust it once the numbers stop changing.", if self.sim.movement { format!("{} mm", neat(r.max_displacement)) } else { format!("{:.3} MPa", r.max_von_mises) }, if r.path.is_none() { " for small bending" } else { "" })).weak().small());
@@ -1074,7 +1095,8 @@ impl App {
 
     /// Each point on the studied part with what the result on show says there.
     fn readings(&self) -> Vec<(DVec3, String)> {
-        if self.sim.points.is_empty() {
+        // (a buckled shape has no size to read)
+        if self.sim.points.is_empty() || self.sim.tab == 0 && self.moved.show_buckled {
             return vec![];
         }
         let (Some((_, body)), Some(f)) = (self.sim_result(), self.sim_fields()) else { return vec![] };
@@ -1217,6 +1239,9 @@ impl App {
             answer.extend(r.path.iter().flat_map(|p| p.rows()).map(|(a, b)| row(a, b)));
             answer.extend(r.notes.iter().map(|n| row("Note", n.clone())));
             let mut t = vec![("Set up".into(), vec![], setup), ("Result".into(), vec![], answer)];
+            if let Some(p) = &r.path {
+                t.push(("Load against movement".into(), words(&["Load (%)", "Moves (mm)", "Usual study (mm)"]), p.curve.iter().map(|(s, u)| vec![format!("{:.1}", 100.0 * s), neat(*u), neat(p.linear * s)]).collect()));
+            }
             if self.sim.runs.len() > 1 {
                 let rows = self.sim.runs.iter().map(|x| {
                     let mut v = self.run_row(x).to_vec();
@@ -1370,7 +1395,7 @@ impl App {
         }
         step(ui, 5, "Detail", step_state(&missing, 5), |ui| detail_ui(ui, "thermal-detail", &mut st.cell, part));
         let missing = thermal_missing(&st, self.part_size(st.body).is_some(), &num);
-        let run = run_button(ui, &missing, self.thermal_rx.is_some(), "Run thermal study", self.sim.stop.as_ref());
+        let run = run_button(ui, &missing, self.thermal_rx.is_some(), "Run thermal study", self.sim.stop.as_ref(), None);
         let over = ui.button("Start over").on_hover_text("clears this study").clicked();
         if run {
             pick = None;
@@ -1449,7 +1474,7 @@ impl App {
             ui.add(egui::DragValue::new(&mut self.clearance).range(0.0..=100.0).speed(0.1).suffix(" mm"));
             ui.label(RichText::new("0 reports only overlaps.").weak().small());
         });
-        if run_button(ui, missing, self.interference_rx.is_some(), "Check for collisions", None) {
+        if run_button(ui, missing, self.interference_rx.is_some(), "Check for collisions", None, None) {
             self.sim.error = None;
             let doc = self.doc.clone();
             let clr = self.clearance;
@@ -1576,7 +1601,7 @@ impl App {
         if self.ui_cfg.space != Space::Simulation {
             return String::new();
         }
-        format!("{}{:?}{:?}{}{}{:?}{:?}", self.sim.tab, self.study_draft, self.thermal_draft, self.stress_view, self.thermal_view, self.sim.hash, (self.sim_result().map(|r| r.0), self.sim.movement))
+        format!("{}{:?}{:?}{}{}{:?}{:?}", self.sim.tab, self.study_draft, self.thermal_draft, self.stress_view, self.thermal_view, self.sim.hash, (self.sim_result().map(|r| r.0), self.sim.movement, self.moved_key()))
     }
 
     /// Adds a point to read at, or takes away the one clicked.
@@ -1618,11 +1643,12 @@ impl App {
 
     /// The result shown on the model, if one is: a number that tells results apart, and the
     /// body. Only while it still matches the study and the design.
-    fn sim_result(&self) -> Option<(u64, BodyId)> {
+    pub(super) fn sim_result(&self) -> Option<(u64, BodyId)> {
         if self.ui_cfg.space != Space::Simulation || self.sim.pick.is_some_and(|p| p != SimPick::Read) || self.sim_stale() {
             return None;
         }
         match self.sim.tab {
+            0 if self.stress_view && self.moved.show_buckled => Some(((1 << 40) + self.sim.number[2] * 2, self.sim.buckle_of.as_ref()?.0.body)),
             0 if self.stress_view => Some((self.sim.number[0] * 2, self.sim.stress_of.as_ref()?.0.body)),
             1 if self.thermal_view => Some((self.sim.number[1] * 2 + 1, self.sim.thermal_of.as_ref()?.0.body)),
             _ => None,
@@ -1633,6 +1659,7 @@ impl App {
     fn sim_stale(&self) -> bool {
         let Some(now) = self.sim.hash.map(|h| h.1) else { return true };
         match self.sim.tab {
+            0 if self.moved.show_buckled => self.moved.buckled.is_none() || self.sim.buckle_of.as_ref().is_none_or(|(s, d)| self.study_draft.as_ref() != Some(s) || *d != now),
             0 => self.stress_result.is_none() || self.sim.stress_of.as_ref().is_none_or(|(s, d)| self.study_draft.as_ref() != Some(s) || *d != now),
             1 => self.thermal_result.is_none() || self.sim.thermal_of.as_ref().is_none_or(|(s, d)| self.thermal_draft.as_ref() != Some(s) || *d != now),
             _ => true,
@@ -1648,7 +1675,10 @@ impl App {
         {
             return Some(f.clone());
         }
-        let f = Arc::new(if self.sim.tab == 0 {
+        let f = Arc::new(if self.sim.tab == 0 && self.moved.show_buckled {
+            let f = self.moved.buckled.as_ref()?.field();
+            vec![f.clone(), f]
+        } else if self.sim.tab == 0 {
             let r = self.stress_result.as_ref()?;
             vec![r.stress.clone(), r.movement.clone()]
         } else {
@@ -1669,11 +1699,11 @@ impl App {
             && *i == id
             && *rev == self.scene_rev
         {
-            return Some(v.clone());
+            return Some(self.paint_moved(body, id, v).unwrap_or_else(|| v.clone()));
         }
         let v = Arc::new(paint(m, normals, &fields[which]));
         *kept = Some((id, self.scene_rev, v.clone()));
-        Some(v)
+        Some(self.paint_moved(body, id, &v).unwrap_or(v))
     }
 
     /// The colour scale of the result on show, on the left of the canvas.
@@ -1682,6 +1712,7 @@ impl App {
             return;
         }
         let (low, high, title) = match (self.sim.tab, &self.stress_result, &self.thermal_result) {
+            (0, _, _) if self.moved.show_buckled => (0.0, 1.0, "Shape, by its largest"),
             (0, Some(r), _) if self.sim.movement => (0.0, r.max_displacement, "Movement, mm"),
             (0, Some(r), _) => (0.0, r.max_von_mises, "Stress, MPa"),
             (1, _, Some(r)) => (r.min, r.max, "Temperature, °C"),
@@ -1800,7 +1831,7 @@ impl App {
 
 /// A number without needless digits.
 /// A value to four figures, however small.
-fn neat(v: f64) -> String {
+pub(super) fn neat(v: f64) -> String {
     if v == 0.0 || !v.is_finite() {
         return format!("{v}");
     }

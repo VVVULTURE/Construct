@@ -26,7 +26,7 @@ mod multigrid;
 mod answer;
 mod calculix;
 mod large;
-pub use answer::{Answer, Kind, Path};
+pub use answer::{Answer, Kind, Moves, Path};
 pub use calculix::calculix;
 pub use large::{Further, Stage, Way, solve_steps};
 pub use fill::tetrahedra;
@@ -227,38 +227,43 @@ impl Field {
         if let Some(t) = &self.on {
             return t.at(p);
         }
-        let q = (p - self.origin) / self.cell;
-        let b = q.floor();
-        let f = q - b;
-        let base = b.to_array().map(|x| x as i64);
-        let (mut sum, mut weight) = (0.0, 0.0);
-        for d in 0..8i64 {
-            let c = [d & 1, (d >> 1) & 1, (d >> 2) & 1];
-            if let Some(v) = self.values.get(&[base[0] + c[0], base[1] + c[1], base[2] + c[2]]) {
-                let w: f64 = (0..3).map(|i| if c[i] == 1 { f[i] } else { 1.0 - f[i] }).product();
-                sum += v * w;
-                weight += w;
-            }
+        blend(&self.values, self.origin, self.cell, p)
+    }
+}
+
+/// The value at a point between the corners of cells, see [`Field::at`].
+pub(crate) fn blend<T: Copy + Default + std::ops::Add<Output = T> + std::ops::Mul<f64, Output = T>>(values: &std::collections::HashMap<[i64; 3], T>, origin: DVec3, cell: f64, p: DVec3) -> Option<T> {
+    let q = (p - origin) / cell;
+    let b = q.floor();
+    let f = q - b;
+    let base = b.to_array().map(|x| x as i64);
+    let (mut sum, mut weight) = (T::default(), 0.0);
+    for d in 0..8i64 {
+        let c = [d & 1, (d >> 1) & 1, (d >> 2) & 1];
+        if let Some(v) = values.get(&[base[0] + c[0], base[1] + c[1], base[2] + c[2]]) {
+            let w: f64 = (0..3).map(|i| if c[i] == 1 { f[i] } else { 1.0 - f[i] }).product();
+            sum = sum + *v * w;
+            weight += w;
         }
-        if weight > 1e-6 {
-            return Some(sum / weight);
-        }
-        let mut best: Option<(f64, f64)> = None;
-        for i in -2..=3 {
-            for j in -2..=3 {
-                for k in -2..=3 {
-                    let c = [base[0] + i, base[1] + j, base[2] + k];
-                    if let Some(v) = self.values.get(&c) {
-                        let far = (DVec3::from_array(c.map(|x| x as f64)) - q).length_squared();
-                        if best.is_none_or(|x| far < x.0) {
-                            best = Some((far, *v));
-                        }
+    }
+    if weight > 1e-6 {
+        return Some(sum * (1.0 / weight));
+    }
+    let mut best: Option<(f64, T)> = None;
+    for i in -2..=3 {
+        for j in -2..=3 {
+            for k in -2..=3 {
+                let c = [base[0] + i, base[1] + j, base[2] + k];
+                if let Some(v) = values.get(&c) {
+                    let far = (DVec3::from_array(c.map(|x| x as f64)) - q).length_squared();
+                    if best.is_none_or(|x| far < x.0) {
+                        best = Some((far, *v));
                     }
                 }
             }
         }
-        best.map(|b| b.1)
     }
+    best.map(|b| b.1)
 }
 
 // --------------------------------------------------------------------- element
@@ -354,6 +359,30 @@ pub const STOPPED: &str = "stopped";
 
 thread_local! {
     static STOP: std::cell::RefCell<Option<std::sync::Arc<std::sync::atomic::AtomicBool>>> = const { std::cell::RefCell::new(None) };
+}
+
+/// What a solver is doing, in a few words, for who waits for it.
+pub type Doing = std::sync::Arc<std::sync::Mutex<String>>;
+
+thread_local! {
+    static DOING: std::cell::RefCell<Option<Doing>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Runs `f` (which calls any of the solvers here) and lets them write what they are doing into `to`.
+pub fn with_progress<T>(to: Doing, f: impl FnOnce() -> T) -> T {
+    DOING.with(|d| *d.borrow_mut() = Some(to));
+    let r = f();
+    DOING.with(|d| *d.borrow_mut() = None);
+    r
+}
+
+fn doing(what: impl FnOnce() -> String) {
+    DOING.with(|d| if let Some(d) = &*d.borrow() && let Ok(mut d) = d.lock() { *d = what() });
+}
+
+/// An error if the solver was told to stop, to be asked between its parts.
+fn go_on() -> Result<(), String> {
+    if stopped() { Err(STOPPED.into()) } else { Ok(()) }
 }
 
 /// Runs `f` (which calls any of the solvers here) so that setting `stop` from another thread
