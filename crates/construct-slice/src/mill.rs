@@ -22,6 +22,8 @@ pub struct Held {
     /// How far off the sides of the stock may be (mm): 0 for one that is given, `Left::exact`
     /// for what a setup before leaves.
     pub about: f64,
+    /// For what a setup before leaves, `Left::cleared`.
+    pub cleared: Option<f64>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -90,6 +92,8 @@ pub struct Left {
     /// The most that stands where the thinnest cutter that clears could have taken it away, on
     /// the part or beside it; none if nothing is cleared.
     pub uncut: Option<f64>,
+    /// All was cleared, and no more than this was left on walls on purpose (mm).
+    pub cleared: Option<f64>,
 }
 
 fn bounds(m: &TriMesh) -> [DVec3; 2] {
@@ -245,7 +249,8 @@ fn inner(code: &str) -> impl Iterator<Item = &str> {
 }
 
 /// Plans one operation: its lines, what they look like, and what they take.
-fn plan_one(held: &Held, o: &Operation, stock: [DVec3; 2], part: [DVec3; 2]) -> Result<(String, Done, Vec<(DVec2, f64)>), String> {
+/// With `there`, the material as it is by then, loops that would only cut air are left out.
+fn plan_one(held: &Held, o: &Operation, stock: [DVec3; 2], part: [DVec3; 2], there: Option<&Field>) -> Result<(String, Done, Vec<(DVec2, f64)>), String> {
     let c = &o.cutter;
     let needs = match &o.kind {
         Kind::Clear { .. } | Kind::Walls { .. } => c.kind == CutterKind::FlatEnd,
@@ -294,7 +299,19 @@ fn plan_one(held: &Held, o: &Operation, stock: [DVec3; 2], part: [DVec3; 2]) -> 
     let holes: Vec<(DVec2, f64)> = tp.holes.iter().filter(|h| fits(h.1)).map(|h| (h.0, h.1)).collect();
     let mut tp = tp;
     tp.passes.retain(|p| p.kind != MoveKind::Drill || holes.iter().any(|h| h.0 == p.pts[0]));
-    if tp.passes.is_empty() {
+    let mut notes = Vec::new();
+    if let Some(there) = there.filter(|_| !tp.passes.is_empty()) {
+        let (mut there, tool) = (there.clone(), Shape { r: c.diameter / 2.0, ball: false });
+        let mut by = vec![0; there.z.len()];
+        tp.passes.retain(|p| {
+            let ends = p.pts.iter().skip(1).chain(p.closed.then(|| &p.pts[0]));
+            let took = p.pts.iter().zip(ends).map(|(a, b)| there.cut(a.extend(p.z), b.extend(p.z), tool, 0, &mut by)).fold(0.0, f64::max);
+            took > 0.01
+        });
+        if tp.passes.is_empty() {
+            notes.push("has nothing to take away: the steps before have left nothing it can reach".to_string());
+        }
+    } else if tp.passes.is_empty() {
         return Err(match &o.kind {
             Kind::Drill { .. } => format!("there is no upright round hole for a drill of {} mm", c.diameter),
             _ => "there is nothing for it to do".into(),
@@ -309,9 +326,10 @@ fn plan_one(held: &Held, o: &Operation, stock: [DVec3; 2], part: [DVec3; 2]) -> 
             _ => p.pts.iter().chain(p.closed.then(|| &p.pts[0])).map(|q| q.extend(p.z)).collect(),
         })
         .collect();
-    let lowest = tp.passes.iter().map(|p| p.z).fold(f64::INFINITY, f64::min);
+    let lowest = tp.passes.iter().map(|p| p.z).fold(stock[1].z, f64::min);
+    notes.extend(too_short(o, stock[1].z - lowest));
     let sum = stats.ops.iter().fold(OpStats::default(), |a, b| OpStats { length: a.length + b.length, time_min: a.time_min + b.time_min });
-    Ok((code, Done { op: 0, lines, stats: sum, holes: holes.len(), notes: too_short(o, stock[1].z - lowest) }, holes))
+    Ok((code, Done { op: 0, lines, stats: sum, holes: holes.len(), notes }, holes))
 }
 
 /// The top of the stock and of what holds it.
@@ -357,8 +375,28 @@ pub fn work(held: &Held, ops: &[Operation], wcs: u8, post: Post, head: &[String]
     let mut done = Vec::new();
     let mut codes = Vec::new();
     let mut drilled = Vec::new();
+    // the material from step to step, for as long as a step may find some of it gone already
+    let mut there: Option<Field> = None;
+    let mut cleared = held.cleared;
     for (i, o) in ops.iter().enumerate() {
-        let (code, d, holes) = plan_one(held, o, stock, part).map_err(|e| format!("{}: {e}", o.name))?;
+        let again = |o: &Operation, c: Option<f64>| matches!(o.kind, Kind::Clear { leave, .. } if c.is_some_and(|c| leave >= c));
+        // slivers thinner than a cell go unseen: only what was meant to be left may be passed by
+        let rest = again(o, cleared);
+        if rest && there.is_none() {
+            there = Some(grid(held, ops, stock).2);
+        }
+        let (code, d, holes) = plan_one(held, o, stock, part, there.as_ref().filter(|_| rest)).map_err(|e| format!("{}: {e}", o.name))?;
+        if let Kind::Clear { leave, bottom: None, .. } = o.kind {
+            cleared = Some(cleared.map_or(leave, |c| c.min(leave)));
+        }
+        if ops[i + 1..].iter().any(|o| again(o, cleared)) {
+            let f = there.get_or_insert_with(|| grid(held, ops, stock).2);
+            let (mut by, mut m) = (vec![0; f.z.len()], Machine { at: DVec3::new(f.lo.x, f.lo.y, f64::INFINITY), rapid: true });
+            let tool = Shape { r: o.cutter.diameter / 2.0, ball: o.cutter.kind == CutterKind::BallEnd };
+            for l in inner(&code) {
+                m.line(f, 0, l, tool, &|_| None, &mut by, &mut vec![])?;
+            }
+        }
         codes.push(code);
         done.push(Done { op: i, ..d });
         drilled.push(holes);
@@ -411,14 +449,14 @@ pub fn work(held: &Held, ops: &[Operation], wcs: u8, post: Post, head: &[String]
         texts.push((if post == Post::Fanuc { o.to_ascii_uppercase() } else { o }, from));
     }
 
-    let left = follow(held, ops, &drilled, &texts, stock)?;
+    let left = Left { cleared, ..follow(held, ops, &drilled, &texts, stock)? };
     let programs = texts.into_iter().zip(runs).map(|((text, _), run)| Program { text, cutters: run.iter().map(|i| ops[*i].cutter.number).fold(vec![], |mut v, n| { if v.last() != Some(&n) { v.push(n); } v }), ops: run }).collect();
     Ok(Work { done, programs, left, stock, part })
 }
 
-/// Follows the programs through the stock, one after the other. An error says what must not
-/// happen, and where.
-fn follow(held: &Held, ops: &[Operation], drilled: &[Vec<(DVec2, f64)>], texts: &[(String, Vec<(usize, usize)>)], stock: [DVec3; 2]) -> Result<Left, String> {
+/// The stock from above, in cells fit for the cutters, with room round it where something holds
+/// it: how many cells, its height in each (`NEG_INFINITY` where there is none), and as material.
+fn grid(held: &Held, ops: &[Operation], stock: [DVec3; 2]) -> ([usize; 2], Vec<f64>, Field) {
     let finest = ops.iter().map(|o| o.cutter.diameter / 30.0).fold(f64::INFINITY, f64::min).max(0.05);
     // what stands beside the stock may be in the way as well
     let beside = if held.fixtures.is_some() { ops.iter().map(|o| o.cutter.diameter).fold(0.0, f64::max) + 2.0 * CLEAR } else { 0.0 };
@@ -426,19 +464,27 @@ fn follow(held: &Held, ops: &[Operation], drilled: &[Vec<(DVec2, f64)>], texts: 
     let size = hi - lo;
     let cell = finest.max((size.x * size.y / 6.0e6).sqrt());
     let dims = [(size.x / cell).ceil() as usize, (size.y / cell).ceil() as usize];
-    let [nx, ny] = dims;
+    let material = cam::tops(&held.stock, lo, cell, dims);
+    let z: Vec<f64> = material.iter().map(|z| z.max(stock[0].z)).collect();
+    let top = z.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+    (dims, material, Field { lo, cell, nx: dims[0], ny: dims[1], z, top })
+}
+
+/// Follows the programs through the stock, one after the other. An error says what must not
+/// happen, and where.
+fn follow(held: &Held, ops: &[Operation], drilled: &[Vec<(DVec2, f64)>], texts: &[(String, Vec<(usize, usize)>)], stock: [DVec3; 2]) -> Result<Left, String> {
+    let (dims, material, mut field) = grid(held, ops, stock);
+    let ([nx, ny], lo, cell, floor) = (dims, field.lo, field.cell, stock[0].z);
     // a hair smaller, as a wall right on the edge of a cell is a matter of the last digit
     let part = cam::tops(&held.part, lo, cell, dims);
     let holds = held.fixtures.as_ref().map(|f| cam::tops(f, lo, cell, dims));
-    let material = cam::tops(&held.stock, lo, cell, dims);
-    let floor = stock[0].z;
-    let mut z: Vec<f64> = material.iter().map(|z| z.max(floor)).collect();
     // what holds the part is in the way like material, and comes off again at the end
     if let Some(h) = &holds {
-        z.iter_mut().zip(h).for_each(|(z, h)| *z = z.max(*h));
+        field.z.iter_mut().zip(h).for_each(|(z, h)| *z = z.max(*h));
+        field.top = field.z.iter().copied().fold(f64::NEG_INFINITY, f64::max);
     }
     let side = 2.0 * MillSettings::default().cell;
-    let kept = cam::shrunk(&part, nx, ny, side / cell);
+    let mut kept = cam::shrunk(&part, nx, ny, side / cell);
     // before anything is cut
     let loose = (side.max(1.5 * held.about) / cell).max(1.0);
     let missing = |part: &[f64], stock: &[f64]| part.iter().zip(stock).filter(|(p, _)| **p > f64::NEG_INFINITY).map(|(p, m)| p - m).fold(0.0, f64::max);
@@ -451,9 +497,9 @@ fn follow(held: &Held, ops: &[Operation], drilled: &[Vec<(DVec2, f64)>], texts: 
     if short > 0.05 {
         return Err(if short.is_finite() { format!("the stock does not hold the whole part: up to {short:.2} mm are missing") } else { "the stock does not hold the whole part: some of it lies beside".into() });
     }
-    let gripped = holds.as_ref().map(|h| cam::shrunk(h, nx, ny, side / cell));
-    let top = z.iter().copied().fold(f64::NEG_INFINITY, f64::max);
-    let mut field = Field { lo, cell, nx, ny, z, top };
+    // what little was missing before the first cut is no cut's doing
+    kept.iter_mut().zip(&material).for_each(|(p, m)| *p = p.min(*m));
+    let mut gripped = holds.as_ref().map(|h| cam::shrunk(h, nx, ny, side / cell));
     let mut gouge = 0.0f64;
     for (n, (text, from)) in texts.iter().enumerate() {
         let file = if texts.len() > 1 { format!("program {}, ", n + 1) } else { String::new() };
@@ -469,13 +515,7 @@ fn follow(held: &Held, ops: &[Operation], drilled: &[Vec<(DVec2, f64)>], texts: 
             if line.starts_with('%') || line.starts_with('O') {
                 continue;
             }
-            if tool.ball {
-                // over a slope the ball touches beside its tip: in short steps
-                let mut short = |m: &mut Machine, f: &mut Field| ball_line(m, f, k as u32 + 1, line, tool, &mut by, &mut crashes);
-                short(&mut machine, &mut field)?;
-            } else {
-                machine.line(&mut field, k as u32 + 1, line, tool, &|_| None, &mut by, &mut crashes)?;
-            }
+            machine.line(&mut field, k as u32 + 1, line, tool, &|_| None, &mut by, &mut crashes)?;
             // looked at when an operation ends, so that its own exactness counts
             let ends = from.iter().any(|f| f.0 == k + 2) || k + 1 == lines.len();
             if !ends {
@@ -506,6 +546,10 @@ fn follow(held: &Held, ops: &[Operation], drilled: &[Vec<(DVec2, f64)>], texts: 
                 }
             }
             gouge = (0..nx * ny).filter(|c| kept[*c] > f64::NEG_INFINITY).map(|c| kept[c] - field.z[c]).fold(gouge, f64::max);
+            // what this operation may take is not held against the next, which may take less
+            for part in std::iter::once(&mut kept).chain(gripped.as_mut()) {
+                part.iter_mut().zip(&field.z).for_each(|(p, z)| *p = p.min(*z));
+            }
         }
     }
     let thinnest = ops.iter().filter(|o| matches!(o.kind, Kind::Clear { .. })).map(|o| o.cutter.diameter / 2.0).fold(f64::INFINITY, f64::min);
@@ -526,29 +570,7 @@ fn follow(held: &Held, ops: &[Operation], drilled: &[Vec<(DVec2, f64)>], texts: 
         field.z.iter_mut().zip(&material).for_each(|(z, m)| *z = z.min(m.max(floor)));
     }
     let rest = field.z.iter().zip(&part).filter(|(_, p)| **p > f64::NEG_INFINITY).map(|(z, p)| z - p).fold(0.0, f64::max);
-    Ok(Left { field, low: floor, gouge, rest, uncut })
-}
-
-/// A line with a ball: in steps no longer than a cell.
-fn ball_line(m: &mut Machine, f: &mut Field, n: u32, text: &str, tool: Shape, by: &mut [u32], crashes: &mut Vec<Crash>) -> Result<(), String> {
-    // where it goes, by a machine without material
-    let mut nothing = Field { lo: DVec2::ZERO, cell: 1.0, nx: 0, ny: 0, z: vec![], top: f64::NEG_INFINITY };
-    let start = m.at;
-    let mut ghost = Machine { at: start, rapid: m.rapid };
-    ghost.line(&mut nothing, n, text, tool, &|_| None, &mut [], &mut vec![])?;
-    let end = ghost.at;
-    let level = (end.z - start.z).abs() < 1e-9;
-    let steps = if level || !start.z.is_finite() || (end - start).truncate().length() < 1e-9 { 1 } else { ((end - start).truncate().length() / f.cell).ceil() as usize };
-    let quick = if ghost.rapid { Shape { r: tool.r - 0.005, ..tool } } else { tool };
-    for k in 0..steps {
-        let at = |k: usize| if k == 0 { start } else if k == steps { end } else { start.lerp(end, k as f64 / steps as f64) };
-        let deep = f.cut(at(k), at(k + 1), quick, n, by);
-        if ghost.rapid && deep > 0.003 {
-            crashes.push(Crash { line: n as usize, text: text.trim().into(), depth: deep });
-        }
-    }
-    *m = ghost;
-    Ok(())
+    Ok(Left { field, low: floor, gouge, rest, uncut, cleared: None })
 }
 
 #[cfg(test)]
@@ -593,7 +615,7 @@ mod tests {
         all(&[block(v(0.0, 0.0, 0.0), v(20.0, 30.0, 5.0)), block(v(20.0, 0.0, 0.0), v(40.0, 30.0, 12.0))])
     }
     fn held(part: TriMesh, stock: TriMesh) -> Held {
-        Held { part, stock, fixtures: None, clearance: 5.0, about: 0.0 }
+        Held { part, stock, fixtures: None, clearance: 5.0, about: 0.0, cleared: None }
     }
     fn why(r: Result<Work, String>) -> String {
         r.map(|w| w.programs[0].text.clone()).unwrap_err()
@@ -716,11 +738,59 @@ mod tests {
         // closed, and as much as is there
         assert!((volume(&left) - first.left.volume()).abs() < 0.001 * first.left.volume(), "{} {}", volume(&left), first.left.volume());
         assert!(first.left.volume() > volume(&part) + 40.0 * 14.0 * 4.0 * 0.98);
-        let second = work(&Held { about: first.left.exact(), ..held(over(&part), over(&left)) }, &ops, 54, Post::Generic, &[]).unwrap();
+        let second = work(&Held { about: first.left.exact(), cleared: first.left.cleared, ..held(over(&part), over(&left)) }, &ops, 54, Post::Generic, &[]).unwrap();
         assert!(second.left.rest < 1e-3 && second.left.gouge < 1e-3, "{} {}", second.left.rest, second.left.gouge);
         // a stock without what the part needs is found out
         let e = why(work(&held(over(&part), over(&step())), &ops, 54, Post::Generic, &[]));
         assert!(e.contains("does not hold the whole part") || e.contains("not inside the stock"), "{e}");
+    }
+
+    #[test]
+    fn a_second_clearing_takes_only_the_rest() {
+        // a pocket with a slot of 4 mm at its end
+        let part = all(&[
+            block(v(0.0, 0.0, 0.0), v(60.0, 30.0, 4.0)),
+            block(v(0.0, 0.0, 4.0), v(60.0, 5.0, 10.0)),
+            block(v(0.0, 25.0, 4.0), v(60.0, 30.0, 10.0)),
+            block(v(0.0, 5.0, 4.0), v(5.0, 25.0, 10.0)),
+            block(v(35.0, 5.0, 4.0), v(60.0, 13.0, 10.0)),
+            block(v(35.0, 17.0, 4.0), v(60.0, 25.0, 10.0)),
+            block(v(55.0, 13.0, 4.0), v(60.0, 17.0, 10.0)),
+        ]);
+        let h = held(part, block(v(-4.0, -4.0, 0.0), v(64.0, 34.0, 11.0)));
+        let thin = |leave| op("Rest", cutter(CutterKind::FlatEnd, 3.0, 2), Kind::Clear { stepover: 0.4, stepdown: 2.0, leave, bottom: None });
+        let minutes = |ops: &[Operation]| {
+            let w = work(&h, ops, 54, Post::Generic, &[]).unwrap();
+            assert!(w.left.uncut.unwrap() < 0.02 && w.left.gouge < 1e-3, "{:?}", w.left.uncut);
+            (w.done[w.done.len() - 1].stats.time_min, w.left.rest)
+        };
+        let (alone, best) = minutes(&[thin(0.3)]);
+        let (rest, same) = minutes(&[clear(8.0, 1), thin(0.3)]);
+        assert!(rest < 0.2 * alone && (same - best).abs() < 1e-6, "{rest} of {alone} min; {same} and {best} left");
+        // told to leave less than the one before, it goes everywhere: a sliver is too thin to see
+        assert!(minutes(&[clear(8.0, 1), thin(0.29)]).0 > 0.9 * alone);
+        // the same again has nothing to do, and says so
+        let w = work(&h, &[thin(0.3), thin(0.3)], 54, Post::Generic, &[]).unwrap();
+        assert!(w.done[1].lines.is_empty() && w.done[1].notes[0].contains("nothing to take away"), "{:?}", w.done[1].notes);
+    }
+
+    /// How long a large part takes: `cargo test --release -- --ignored how_long`.
+    #[test]
+    #[ignore]
+    fn how_long_a_large_part_takes() {
+        let mut parts = vec![block(v(0.0, 0.0, 0.0), v(400.0, 300.0, 10.0))];
+        for k in 0..60 {
+            let (x, y) = ((k % 10) as f64 * 40.0 + 5.0, (k / 10) as f64 * 50.0 + 5.0);
+            parts.push(block(v(x, y, 10.0), v(x + 20.0, y + 30.0, 15.0 + (k % 7) as f64 * 2.0)));
+        }
+        let h = held(all(&parts), block(v(-5.0, -5.0, 0.0), v(405.0, 305.0, 30.0)));
+        let t = std::time::Instant::now();
+        let w = work(&h, &[clear(10.0, 1), walls(6.0, 2)], 54, Post::Generic, &[]).unwrap();
+        println!("{:?}, {} lines", t.elapsed(), w.programs[0].text.lines().count());
+        let t = std::time::Instant::now();
+        let turned = Held { about: w.left.exact(), cleared: w.left.cleared, ..held(over(&h.part), over(&w.left.mesh())) };
+        work(&turned, &[clear(10.0, 1), walls(6.0, 2)], 54, Post::Generic, &[]).unwrap();
+        println!("the other side: {:?}", t.elapsed());
     }
 
     #[test]
@@ -775,7 +845,7 @@ mod tests {
             // where the clearing leaves something in a narrow place, the ball leaves ridges
             let ridge = 0.02 + 2.0 - (4.0 - stepover * stepover / 4.0).sqrt();
             assert!(w.left.uncut.unwrap() < if clamps.is_empty() { ridge } else { stepdown + 0.01 }, "setup {n}: {}\n{boxes:?} {clamps:?} {ops:?}", w.left.uncut.unwrap());
-            let second = Held { about: w.left.exact(), ..held(over(&part), over(&w.left.mesh())) };
+            let second = Held { about: w.left.exact(), cleared: w.left.cleared, ..held(over(&part), over(&w.left.mesh())) };
             let w = work(&second, &ops, 54, post, &[]).unwrap_or_else(|e| panic!("setup {n}, other side: {e}\n{boxes:?} {clamps:?} {ops:?}"));
             assert!(w.left.uncut.unwrap() < ridge, "setup {n}, other side: {}\n{boxes:?} {clamps:?} {ops:?}", w.left.uncut.unwrap());
         }
@@ -804,6 +874,52 @@ mod tests {
             let e = tried(t).unwrap_err();
             assert!(e.contains(says), "{e}, not {says}");
         }
+    }
+
+    #[test]
+    fn a_slope_is_cut_as_deep_as_the_cutter_goes() {
+        // against the cutter put down at two thousand places of the way, one after the other
+        for (ball, from, to) in [(false, v(5.0, 5.0, 8.0), v(15.0, 9.0, 2.0)), (true, v(5.0, 5.0, 8.0), v(15.0, 9.0, 2.0)), (true, v(15.0, 5.0, 1.0), v(12.0, 14.0, 9.0)), (false, v(15.0, 5.0, 1.0), v(12.0, 14.0, 9.0)), (true, v(5.0, 5.0, 3.0), v(15.0, 5.0, 3.0))] {
+            let new = || Field { lo: DVec2::ZERO, cell: 0.2, nx: 100, ny: 100, z: vec![10.0; 10000], top: 10.0 };
+            let (mut a, mut b, tool) = (new(), new(), Shape { r: 3.0, ball });
+            a.cut(from, to, tool, 1, &mut vec![0; 10000]);
+            for k in 0..=2000 {
+                let p = from.lerp(to, k as f64 / 2000.0);
+                b.cut(p, p, tool, 1, &mut vec![0; 10000]);
+            }
+            let most = a.z.iter().zip(&b.z).map(|(x, y)| y - x).fold(0.0, f64::max);
+            let least = a.z.iter().zip(&b.z).map(|(x, y)| x - y).fold(0.0, f64::max);
+            // (at the rim a place may be missed by the two thousand)
+            assert!(least < 1e-9 && most < 0.1, "{ball} {from} {to}: {least} too high, {most} too deep");
+            // it stays there: nothing is in the way of going straight up
+            assert_eq!(a.cut(to, to.with_z(20.0), Shape { r: 2.995, ball }, 2, &mut vec![0; 10000]).max(0.0), 0.0);
+        }
+    }
+
+    #[test]
+    fn what_was_missing_before_is_no_cuts_doing() {
+        // a stock that is 0.04 mm short over the step, as a finish before may leave it
+        let stock = all(&[block(v(-4.0, -4.0, 0.0), v(20.0, 34.0, 4.96)), block(v(20.0, -4.0, 0.0), v(44.0, 34.0, 13.0))]);
+        let w = work(&held(step(), stock), &[clear(6.0, 1), walls(6.0, 1)], 54, Post::Generic, &[]).unwrap();
+        assert!(w.left.gouge < 1e-3, "{}", w.left.gouge);
+        let stock = all(&[block(v(-4.0, -4.0, 0.0), v(20.0, 34.0, 4.9)), block(v(20.0, -4.0, 0.0), v(44.0, 34.0, 13.0))]);
+        assert!(why(work(&held(step(), stock), &[clear(6.0, 1)], 54, Post::Generic, &[])).contains("up to 0.10 mm are missing"));
+    }
+
+    #[test]
+    fn what_a_finish_may_take_is_not_held_against_the_next() {
+        let h = held(step(), block(v(-4.0, -4.0, 0.0), v(44.0, 34.0, 13.0)));
+        let over = op("Over", cutter(CutterKind::BallEnd, 6.0, 2), Kind::Finish { stepover: 1.0, along_y: false, tolerance: 0.01 });
+        let ops = [over, walls(6.0, 1)];
+        let first = work(&h, &ops, 54, Post::Generic, &[]).unwrap().programs[0].text.clone();
+        // as if the finish had gone 0.01 mm too deep over the step, which it may
+        let text = first.replace("Z12.0000", "Z11.9900");
+        assert_ne!(first, text);
+        let at = |what: &str| text.lines().position(|l| l.starts_with(what)).unwrap() + 1;
+        let from = vec![(at("(Over"), 0), (at("(Walls"), 1)];
+        let gouge = follow(&h, &ops, &[vec![], vec![]], &[(text.clone(), from)], bounds(&h.stock)).unwrap().gouge;
+        // (the tip of the ball passes a little beside the middle of a cell)
+        assert!((0.008..0.0101).contains(&gouge), "{gouge}");
     }
 
     #[test]

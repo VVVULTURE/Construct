@@ -255,10 +255,11 @@ impl Given {
     }
 
     /// `left` is what the setup before leaves, as the design has it.
-    fn work(&self, design: &str, left: Option<&(TriMesh, f64)>, post: Post) -> Result<Milled, String> {
+    fn work(&self, design: &str, left: Option<&(TriMesh, f64, Option<f64>)>, post: Post) -> Result<Milled, String> {
+        let left = left.filter(|_| self.stock.is_none());
         let stock = match (&self.stock, left) {
             (Some(s), _) => s.clone(),
-            (None, Some((l, _))) => moved(l, |p| self.turn * p),
+            (None, Some((l, ..))) => moved(l, |p| self.turn * p),
             (None, None) => return Err("there is no setup before it to start from".into()),
         };
         let (at, zero) = match &self.zero {
@@ -267,7 +268,7 @@ impl Given {
             ZeroAt::At(p, what) => (*p, what.to_string()),
         };
         let set = |m: &TriMesh| moved(m, |p| p - at);
-        let held = Held { part: set(&self.part), stock: set(&stock), fixtures: self.fixtures.as_ref().map(set), clearance: self.clearance, about: if self.stock.is_none() { left.map_or(0.0, |l| l.1) } else { 0.0 } };
+        let held = Held { part: set(&self.part), stock: set(&stock), fixtures: self.fixtures.as_ref().map(set), clearance: self.clearance, about: left.map_or(0.0, |l| l.1), cleared: left.and_then(|l| l.2) };
         let head = [format!("{design}: {}", self.name), format!("zero, G{}: {zero}", self.wcs), format!("up: {}", self.up)];
         let work = mill::work(&held, &self.operations, self.wcs, post, &head)?;
         let to = DMat4::from_translation(-at) * DMat4::from_mat3(self.turn);
@@ -314,7 +315,7 @@ impl Job {
         for g in &self.chain {
             let left = done.map(|d| {
                 let back = d.to.inverse();
-                (moved(&d.work.left.mesh(), |p| back.transform_point3(p)), d.work.left.exact())
+                (moved(&d.work.left.mesh(), |p| back.transform_point3(p)), d.work.left.exact(), d.work.left.cleared)
             });
             done = Some(g.work(&self.design, left.as_ref(), post).map_err(|e| format!("{}: {e}", g.name))?);
         }

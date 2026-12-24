@@ -877,6 +877,8 @@ impl Field {
         let (i0, i1) = (low(mn.x - lo.x), high(mx.x - lo.x, nx));
         let (j0, j1) = (low(mn.y - lo.y), high(mx.y - lo.y, ny));
         let l2 = d.length_squared();
+        let (level, long) = (p.z == q.z, l2.sqrt());
+        let slope = (q.z - p.z) / long;
         let mut most = 0.0f64;
         for j in j0..=j1 {
             for i in i0..=i1 {
@@ -885,9 +887,21 @@ impl Field {
                 let off = (a + d * t - c).length_squared();
                 if off <= r * r {
                     // straight down or up it is the lower end that counts
-                    let mut z = if l2 > 0.0 { p.z + (q.z - p.z) * t } else { p.z.min(q.z) };
+                    let mut z = if l2 > 0.0 && level { p.z } else { p.z.min(q.z) };
+                    let mut away = off;
+                    if l2 > 0.0 && !level && slope.is_finite() {
+                        // on a slope the lowest over this cell is not where it is nearest: the
+                        // cutter covers it from `foot - half` to `foot + half` along the way
+                        let foot = (c - a).dot(d) / long;
+                        let beside = ((c - a).length_squared() - foot * foot).max(0.0);
+                        let half = (r * r - beside).max(0.0).sqrt();
+                        let at = if tool.ball { foot - slope * half / (1.0 + slope * slope).sqrt() } else { foot - slope.signum() * half };
+                        let at = at.clamp(0.0, long);
+                        z = p.z + slope * at;
+                        away = beside + (at - foot) * (at - foot);
+                    }
                     if tool.ball {
-                        z += r - (r * r - off).sqrt();
+                        z += r - (r * r - away).max(0.0).sqrt();
                     }
                     let k = j * nx + i;
                     if z < stock[k] {
