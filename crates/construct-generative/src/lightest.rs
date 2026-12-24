@@ -499,6 +499,7 @@ fn check(p: &Problem, l: &Light, m: &Model, x: &[f64], sharp: f64, (at, full): (
         grey: density.iter().map(|d| 4.0 * d * (1.0 - d)).sum::<f64>() / m.room as f64,
         pieces: pieces(&solid, m.dims).1,
         density,
+        field: field_of(&soft, &solid, at),
         solid,
         kept_cells: m.cells.iter().map(|c| *c == Cell::Kept).collect(),
         part: m.part.clone(),

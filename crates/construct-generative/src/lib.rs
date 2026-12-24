@@ -18,12 +18,14 @@ mod limits;
 mod milling;
 mod mma;
 mod printing;
+mod smooth;
 mod solver;
 mod swing;
 
 pub use making::{Build, Making, Milling};
 pub use milling::unreached;
 pub use printing::unheld;
+pub use smooth::{Smooth, smooth, smooth_mesh};
 pub use join::{Clear, Join, JoinCase, Joined, Place, Push, Room, Spot, extent_of, join};
 pub use lightest::{Checked, Light, Lightest, lightest};
 
@@ -128,6 +130,8 @@ pub struct Outcome {
     pub density: Vec<f64>,
     /// The cells of the finished design.
     pub solid: Vec<bool>,
+    /// The smooth field they were cut from, 0 to 1: above a half in them and below it elsewhere.
+    pub field: Vec<f32>,
     /// Those that had to stay: under supports and loads, half a member deep, and in the solid
     /// regions.
     pub kept_cells: Vec<bool>,
@@ -151,6 +155,12 @@ pub struct Outcome {
 }
 
 impl Outcome {
+    /// Only the finished cells and the field they came from, to make a shape of.
+    pub fn of_cells(origin: DVec3, cell: f64, dims: [usize; 3], solid: Vec<bool>, field: Vec<f32>) -> Outcome {
+        let part = vec![true; solid.len()];
+        Outcome { origin, cell, dims, density: vec![], field, kept_cells: vec![], part, plate: None, kept: 0.0, compliance: vec![], whole: vec![], grey: 0.0, pieces: 0, steps: 0, why: Why::StepLimit, solid }
+    }
+
     /// Whether the finished design carries every case. It does not when so little is kept that
     /// members of the size asked for do not reach: what is left holds together only by cells a
     /// millionth as stiff, and gives thousands of times as much as the whole part.
@@ -210,6 +220,12 @@ impl Outcome {
 pub fn shape_of(origin: DVec3, cell: f64, dims: [usize; 3], cells: &[bool]) -> TriMesh {
     let elements: Vec<[usize; 3]> = (0..cells.len()).filter(|e| cells[*e]).map(|e| [e % dims[0], e / dims[0] % dims[1], e / dims[0] / dims[1]]).collect();
     TopologyResult { origin, cell, dims, density: vec![1.0; elements.len()], elements, compliance: vec![], solid_compliance: 0.0, solid_fraction: 1.0, iterations: 0, converged: true }.shape(0.5)
+}
+
+/// A filtered field with its step moved to a half, and brought to agree with the finished cells where
+/// those were changed after they were cut from it.
+fn field_of(soft: &[f64], solid: &[bool], at: f64) -> Vec<f32> {
+    soft.iter().zip(solid).map(|(v, s)| { let v = (v - at + 0.5) as f32; if *s { v.clamp(0.52, 1.0) } else { v.clamp(0.0, 0.48) } }).collect()
 }
 
 /// The cells with one that is `what` nearer than `r` cells; outside the box all are not.
@@ -644,7 +660,7 @@ fn run(p: &Problem, s: &Settings, stop: &AtomicBool, on: &mut (dyn FnMut(&Progre
     let grey = density.iter().map(|d| 4.0 * d * (1.0 - d)).sum::<f64>() / m.room as f64;
     let pieces = pieces(&solid, m.dims).1;
     let kept_cells = m.cells.iter().map(|c| *c == Cell::Kept).collect();
-    Ok(Outcome { origin, cell: p.cell, dims: m.dims, density, solid, kept_cells, part: m.part, plate: None, kept, compliance, whole, grey, pieces, steps, why })
+    Ok(Outcome { origin, cell: p.cell, dims: m.dims, density, field: field_of(&soft, &solid, 0.5), solid, kept_cells, part: m.part, plate: None, kept, compliance, whole, grey, pieces, steps, why })
 }
 
 #[cfg(test)]

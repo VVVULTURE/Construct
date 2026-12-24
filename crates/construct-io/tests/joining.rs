@@ -206,8 +206,13 @@ fn outcomes_are_compared_and_kept() {
         // the kept cells are the new part alone
         let s = o.shape.as_ref().unwrap();
         let new = s.cells().unwrap().iter().filter(|c| **c).count() as f64 * s.cell.powi(3);
-        assert!((new + 4000.0 - o.volume).abs() < 1e-6, "{new} {}", o.volume);
-        assert!(!construct_io::generative::outcome_mesh(o).unwrap().indices.is_empty());
+        // the figures are those of the smooth part, which is closed and has about their volume
+        println!("{new} cells, {} with the plates, {:?}", o.volume, o.smooth);
+        assert!(o.smooth.is_some() && (o.volume / (new + 4000.0) - 1.0).abs() < 0.15, "{new} {}", o.volume);
+        let m = construct_io::generative::outcome_mesh(&scene(&doc), &doc, o).unwrap();
+        let a = construct_mesh::analyse(&m, 45.0);
+        // it reaches into the plates by about a cell
+        assert!(a.watertight() && a.volume > o.volume - 4000.0 && a.volume < o.volume, "{a:?} {}", o.volume);
     }
     assert!(alu.mass < steel.mass);
     assert!(!o[1].beats(steel) && !steel.beats(&o[1]));
@@ -215,6 +220,7 @@ fn outcomes_are_compared_and_kept() {
     let before = construct_io::to_bytes(&doc).unwrap().len();
     h.apply(&mut doc, &Command::SetOutcomes { outcomes: o.clone() }).unwrap();
     let bytes = construct_io::to_bytes(&doc).unwrap();
+    println!("the file: {before} {}", bytes.len());
     assert!(bytes.len() < before + 4000, "{before} {}", bytes.len());
     let back = construct_io::from_bytes(&bytes).unwrap();
     assert_eq!(back.outcomes, o);
@@ -224,6 +230,9 @@ fn outcomes_are_compared_and_kept() {
     assert_eq!(fresh(&back), [true; 4]);
     h.apply(&mut doc, &Command::SetParam { name: "gap".into(), expr: "42 mm".into(), comment: String::new() }).unwrap();
     assert_eq!(fresh(&doc), [false; 4]);
+    // the smooth shape is made from the study: not from another one, silently
+    assert!(construct_io::generative::outcome_mesh(&scene(&doc), &doc, &o[0]).unwrap_err().contains("changed since"));
+    assert!(construct_io::generative::outcome_cells(&o[0]).is_some());
     h.undo(&mut doc).unwrap();
     assert_eq!(fresh(&doc), [true; 4]);
 
@@ -231,6 +240,26 @@ fn outcomes_are_compared_and_kept() {
     let lines: Vec<&str> = csv.split("\r\n").collect();
     assert_eq!((lines.len(), lines[5]), (6, ""));
     assert!(lines[1].starts_with("Tie,Steel,any way,5 mm,holds,") && lines[2].contains("too coarse"), "{csv}");
+}
+
+/// How full the cells were is kept near the surface to a four-thousandth, and damage to it is seen.
+#[test]
+fn the_field_near_the_surface_is_kept() {
+    let n = [20, 6, 5];
+    let field: Vec<f32> = (0..600).map(|e| 1.0 - (e % 20) as f32 / 19.0).collect();
+    let full: Vec<bool> = field.iter().map(|v| *v > 0.5).collect();
+    let s = CellShape::new([0.0; 3], 1.0, n, &full).with_field(&field);
+    for (e, (a, b)) in s.field().unwrap().iter().zip(&field).enumerate() {
+        // cells 0 to 9 are full: those within three of cells 9 and 10 are kept
+        let kept = (6..=13).contains(&(e % 20));
+        assert!(if kept { (a - b).abs() <= 0.5 / 4095.0 + 1e-6 } else { *a == full[e] as u8 as f32 }, "{e}: {a} {b}");
+    }
+    let text = serde_json::to_string(&s).unwrap();
+    assert_eq!(serde_json::from_str::<CellShape>(&text).unwrap(), s);
+    let at = text.find("\"near\":\"").unwrap() + 8;
+    for bad in [format!("{}{}", &text[..at], &text[at + 1..]), format!("{}*{}", &text[..at], &text[at + 1..]), format!("{}é{}", &text[..at], &text[at + 1..])] {
+        assert!(serde_json::from_str::<CellShape>(&bad).unwrap().field().is_none(), "{bad}");
+    }
 }
 
 #[test]
@@ -253,6 +282,7 @@ fn cells_are_written_short_and_damage_is_seen() {
     let full: Vec<bool> = (0..60).map(|e| e % 7 < 3).collect();
     for f in [full, vec![true; 60], vec![false; 60]] {
         assert_eq!(CellShape::new([0.0; 3], 1.0, [3, 4, 5], &f).cells().unwrap(), f);
+        assert!(CellShape::new([0.0; 3], 1.0, [3, 4, 5], &f).field().is_none(), "none was kept");
     }
     let shape = |runs: &str, dims: [usize; 3]| -> CellShape { serde_json::from_value(serde_json::json!({ "origin": [0, 0, 0], "cell": 1.0, "dims": dims, "runs": runs })).unwrap() };
     assert!(shape("3 5", [2, 2, 2]).cells().is_some());

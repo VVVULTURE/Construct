@@ -425,9 +425,22 @@ impl App {
             l.adding = None;
             let j = s.clone();
             l.work.begin(s.clone(), h, &self.doc, ui.ctx(), move |sc, doc| {
-                let (_, q, light) = construct_io::generative::join_study(sc, doc, &j)?;
-                let p = q.problem.clone();
-                Ok((p, light, Box::new(move |r: &Lightest| q.new_part(&r.outcome))))
+                let (j, q, light) = construct_io::generative::join_study(sc, doc, &j)?;
+                let (p, asked) = (q.problem.clone(), light.clone());
+                Ok((p, asked, Box::new(move |r: &mut Lightest, stop: &std::sync::atomic::AtomicBool| {
+                    let Some(s) = construct_io::generative::smooth_if(&j, &q, &light, r, stop)? else {
+                        return Ok((q.new_part(&r.outcome), format!("{} Made smooth it would not keep the limits here.", super::light::STEPS)));
+                    };
+                    let mut said = format!("The shape is smooth, and the figures are those of a stress study of it with the cells it was found with. Its surface is up to {:.2} mm from theirs.", s.off);
+                    if s.fuller > 0.0 {
+                        said += &format!(" It was made {:.2} mm fuller than they are, to keep the limits.", s.fuller);
+                    }
+                    if let Some(f) = construct_io::generative::least_safety(&s) {
+                        said += &format!(" With cells half as large the safety is {f:.2}: those see higher peaks in corners, and at the steps cells have on a slope. Check the final part again.");
+                    }
+                    (r.mass, r.holds, r.checked) = (s.mass, s.holds, s.checked);
+                    Ok((s.mesh, said))
+                })))
             });
         }
         let _ = save;

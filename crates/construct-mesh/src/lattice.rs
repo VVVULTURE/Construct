@@ -207,6 +207,13 @@ pub fn fill(mesh: &TriMesh, s: &Settings) -> Result<Filled, String> {
     Ok(Filled { mesh, crumbs, hollows, step })
 }
 
+/// The closed surface where a field is zero, the material being where it is below: as fine as its
+/// samples, with fewer corners where it is flat, and without loose crumbs. The outermost samples have
+/// to be outside. Beside the mesh the crumbs left out and the closed hollows.
+pub fn from_field(field: &[f32], o: DVec3, step: f64, n: [usize; 3]) -> (TriMesh, usize, usize) {
+    tidy(thin_out(surface(field, o, step, n), step))
+}
+
 /// A value for every sample, worked out on all of the computer's processors.
 fn layers(n: [usize; 3], f: impl Fn(usize, usize, usize) -> f32 + Sync) -> Vec<f32> {
     let mut out = vec![0f32; n[0] * n[1] * n[2]];
@@ -226,7 +233,7 @@ fn layers(n: [usize; 3], f: impl Fn(usize, usize, usize) -> f32 + Sync) -> Vec<f
 }
 
 /// How deep inside the part every sample is, negative outside; right up to `far` either way.
-fn depth(mesh: &TriMesh, o: DVec3, step: f64, n: [usize; 3], far: f64) -> Vec<f32> {
+pub fn depth(mesh: &TriMesh, o: DVec3, step: f64, n: [usize; 3], far: f64) -> Vec<f32> {
     let tris: Vec<[DVec3; 3]> = (0..mesh.triangle_count()).map(|t| mesh.tri(t)).collect();
     let cells = |lo: f64, hi: f64, a: usize| {
         let at = |v: f64| ((v - o[a]) / step).clamp(0.0, (n[a] - 1) as f64);

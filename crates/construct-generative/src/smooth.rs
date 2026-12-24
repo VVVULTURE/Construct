@@ -1,0 +1,1096 @@
+//! The new part between places as a smooth closed mesh.
+//!
+//! The surface is taken from the field the cells were cut from, not from the cells: that field is
+//! smooth by itself and has the surface between two cells where it belongs. What has to be exact is
+//! put in by exact distances: nothing comes into the ways through the places' holes or nearer to
+//! what has to stay clear, and pads of points have their own shape.
+
+use super::join::Cells;
+use super::*;
+use construct_mesh::cut::plane_cut;
+use construct_mesh::lattice::{depth, from_field};
+
+/// The new part, smooth.
+#[derive(Debug, Clone)]
+pub struct Smooth {
+    /// It reaches a little into places that are bodies, so that both can be made one.
+    pub mesh: TriMesh,
+    /// How much fuller than the cells it had to be made to keep the limits (mm); at 0 the new part has
+    /// the volume of its cells.
+    pub fuller: f64,
+    /// Of the new part with the places (mm³, g).
+    pub volume: f64,
+    pub mass: f64,
+    /// The furthest its surface is from that of the cells it was made from (mm), beside the places.
+    pub off: f64,
+    /// Closed hollows inside.
+    pub hollows: usize,
+    /// Places where the surface goes through itself; none, unless a crease could not be cleared up.
+    pub crossings: usize,
+    /// A study of the smooth part with the cells it was found with, by which it `holds`.
+    pub checked: Vec<Checked>,
+    /// The same with cells half as large, which see higher peaks in corners and also at the steps the
+    /// cells themselves make; none where that would be too many.
+    pub finer: Option<Vec<Checked>>,
+    pub holds: bool,
+}
+
+/// Samples for each cell, along an edge.
+const FINE: usize = 2;
+/// How much fuller it is made, one after the other, while it misses a limit (cells).
+const FULLER: [f64; 7] = [0.0, 0.05, 0.1, 0.15, 0.2, 0.3, 0.45];
+/// An edge between corners on a round surface may be this far off it (mm).
+const TRUE: f64 = 0.004;
+/// How far a corner taken from the samples may be off something exact it belongs on (steps).
+const REACH: f64 = 0.35;
+/// The most cells a finer study is made with.
+const FINER: usize = 1_500_000;
+
+/// The part of a value between samples 1 and 2 of four, smooth from one stretch to the next.
+fn between_four(v: [f32; 4], t: f32) -> f32 {
+    let [a, b, c, d] = v;
+    b + 0.5 * t * (c - a + t * (2.0 * a - 5.0 * b + 4.0 * c - d + t * (3.0 * (b - c) + d - a)))
+}
+
+/// Samples of a field given at the middles of cells, as [`Grid`] says; 0 outside.
+#[derive(Clone)]
+struct Grid {
+    o: DVec3,
+    step: f64,
+    n: [usize; 3],
+}
+
+impl Grid {
+    /// Two cells to spare all round.
+    fn round(origin: DVec3, cell: f64, dims: [usize; 3]) -> Grid {
+        let step = cell / FINE as f64;
+        Grid { o: origin - 1.75 * cell, step, n: dims.map(|d| (d + 4) * FINE) }
+    }
+
+    fn count(&self) -> usize {
+        self.n.iter().product()
+    }
+
+    fn sample(&self, field: &[f32], origin: DVec3, cell: f64, dims: [usize; 3]) -> Vec<f32> {
+        let at = |i: i64, a: usize| (i >= 0 && i < dims[a] as i64).then_some(i as usize);
+        // along each axis: the four cells round a sample and how far it is between the middle two
+        let along: Vec<Vec<([Option<usize>; 4], f32)>> = (0..3)
+            .map(|a| {
+                (0..self.n[a])
+                    .map(|i| {
+                        let v = (self.o[a] + i as f64 * self.step - origin[a]) / cell - 0.5;
+                        let b = v.floor();
+                        ([-1, 0, 1, 2].map(|d| at(b as i64 + d, a)), (v - b) as f32)
+                    })
+                    .collect()
+            })
+            .collect();
+        (0..self.count())
+            .into_par_iter()
+            .map(|e| {
+                let [i, j, k] = [e % self.n[0], e / self.n[0] % self.n[1], e / self.n[0] / self.n[1]];
+                let ((x, tx), (y, ty), (z, tz)) = (&along[0][i], &along[1][j], &along[2][k]);
+                between_four(z.map(|z| z.map_or(0.0, |z| between_four(y.map(|y| y.map_or(0.0, |y| between_four(x.map(|x| x.map_or(0.0, |x| field[(z * dims[1] + y) * dims[0] + x])), *tx))), *ty))), *tz)
+            })
+            .collect()
+    }
+
+    fn cells(&self) -> Cells {
+        Cells { origin: self.o - self.step / 2.0, cell: self.step, dims: self.n }
+    }
+
+    /// How far every sample is outside of a body, negative within; right up to `far`.
+    fn outside(&self, m: &TriMesh, far: f64) -> Vec<f32> {
+        depth(m, self.o, self.step, self.n, far).into_iter().map(|d| -d).collect()
+    }
+}
+
+/// How far a sample is outside of a pad.
+fn pad_distance(s: &Spot, p: DVec3) -> Option<f64> {
+    match s {
+        Spot::Ball { at, radius } => Some((p - *at).length() - radius),
+        Spot::Disc { at, axis, radius, thick, hole } => {
+            let n = axis.normalize();
+            let d = p - *at;
+            let (up, out) = (d.dot(n).abs() - thick / 2.0, (d - n * d.dot(n)).length());
+            let side = if *hole > 0.0 { (out - radius).max(hole - out) } else { out - radius };
+            Some(if up > 0.0 && side > 0.0 { up.hypot(side) } else { up.max(side) })
+        }
+        Spot::Body(_) | Spot::Faces(_) => None,
+    }
+}
+
+/// The smooth surface of what [`lightest`] found for a [`join`], made so many mm fuller than its cells.
+pub fn smooth_mesh(j: &Join, q: &Joined, l: &Light, o: &Outcome, fuller: f64) -> Result<TriMesh, String> {
+    Ok(shaper(j, q, l, o)?(fuller)?.0)
+}
+
+type Shaper<'a> = Box<dyn Fn(f64) -> Result<(TriMesh, usize), String> + 'a>;
+
+/// Makes the smooth surface, with the hollows in it, for any fullness in mm.
+fn shaper<'a>(j: &'a Join, q: &'a Joined, l: &'a Light, o: &'a Outcome) -> Result<Shaper<'a>, String> {
+    if o.field.len() != o.solid.len() {
+        return Err("the design was kept without what a smooth shape is made from".into());
+    }
+    let g = Grid::round(o.origin, o.cell, o.dims);
+    let mut exact = Exact::new(j, &g, o.cell);
+    // a plate runs on past its two sides and is cut off there, so that their edges are sharp
+    let mut long = None;
+    if let Some(a) = l.making.plate {
+        // flat where its cells end
+        let new = q.new_cells(o);
+        let c = Cells { origin: o.origin, cell: o.cell, dims: o.dims };
+        let along = (0..new.len()).filter(|e| new[*e]).map(|e| c.at(e)[a]);
+        if let Some((lo, hi)) = along.clone().min().zip(along.max()) {
+            (exact.box_of.0[a], exact.box_of.1[a]) = (o.origin[a] + lo as f64 * o.cell, o.origin[a] + (hi + 1) as f64 * o.cell);
+            let sides = [exact.box_of.0[a], exact.box_of.1[a]];
+            // not through a pad that is thicker
+            let within = j.places.iter().filter(|p| pad_distance(&p.spot, DVec3::ZERO).is_some()).all(|p| super::join::extent_of(&p.spot).iter().all(|e| e[a] > sides[0] - 1e-6 && e[a] < sides[1] + 1e-6));
+            if within {
+                let mut more = Exact::new(j, &g, o.cell);
+                (more.box_of.0[a], more.box_of.1[a]) = (sides[0] - 1.5 * o.cell, sides[1] + 1.5 * o.cell);
+                let hold = barriers(j, q, o, &g, &more);
+                long = Some((a, sides, more, hold));
+            }
+        }
+    }
+    let bodies = j.places.iter().fold(vec![f32::INFINITY; g.count()], |a, p| if let Spot::Body(m) = &p.spot { a.iter().zip(g.outside(m, 2.0 * o.cell)).map(|(a, b)| a.min(b)).collect() } else { a });
+    let free = surface_field(q, l, o, &g);
+    let hold = barriers(j, q, o, &g, &exact);
+    let c = g.cells();
+    // the cell each sample is in, if any
+    let cell_of = |e: usize| {
+        let at = ((c.middle(c.at(e)) - o.origin) / o.cell).floor();
+        (0..3).all(|a| at[a] >= 0.0 && at[a] < o.dims[a] as f64).then(|| ((at.z as usize) * o.dims[1] + at.y as usize) * o.dims[0] + at.x as usize)
+    };
+    // so full that, places aside, there is as much of it as of the cells
+    let placed: Vec<bool> = (0..o.solid.len()).map(|e| q.places.iter().any(|p| p[e])).collect();
+    let counts: Vec<bool> = (0..g.count()).map(|e| cell_of(e).is_none_or(|e| !placed[e])).collect();
+    let wanted = o.solid.iter().zip(&placed).filter(|(s, p)| **s && !**p).count() * FINE.pow(3);
+    // summed in blocks of a fixed size, so that threads do not matter
+    let much = |by: f32| (0..g.count()).collect::<Vec<_>>().par_chunks(4096).map(|b| b.iter().filter(|e| counts[**e]).map(|e| (0.5 - (free[*e] - by).max(hold[*e]) / g.step as f32).clamp(0.0, 1.0) as f64).sum::<f64>()).collect::<Vec<_>>().iter().sum::<f64>();
+    let (mut lo, mut hi) = (-o.cell as f32, o.cell as f32);
+    for _ in 0..16 {
+        let mid = (lo + hi) / 2.0;
+        if much(mid) < wanted as f64 { lo = mid } else { hi = mid }
+    }
+    let own = (lo + hi) / 2.0;
+    let pads: Vec<f32> = (0..g.count()).into_par_iter().map(|e| exact.pad(c.middle(c.at(e))) as f32).collect();
+    drop(counts);
+    Ok(Box::new(move |fuller| {
+        let level = own + fuller as f32;
+        let make = |exact: &Exact, hold: &[f32]| {
+            let mut field: Vec<f32> = (0..g.count()).into_par_iter().map(|e| (free[e] - level).min(pads[e]).max(hold[e])).collect();
+            made(&mut field, l, &g, &bodies, &pads, hold);
+            let (raw, _, hollows) = from_field(&field, g.o, g.step, g.n);
+            // where corners put right would fold the surface, in the crease beside a pad, they are only
+            // kept out of where nothing may be
+            let mut folds: Vec<DVec3> = vec![];
+            loop {
+                let mut mesh = raw.clone();
+                exact.correct(&mut mesh, g.step, &folds);
+                let found = crossings(&mesh, g.step);
+                if found.is_empty() || folds.len() > 1000 || found.iter().all(|p| folds.contains(p)) {
+                    return (mesh, hollows);
+                }
+                folds.extend(found);
+            }
+        };
+        if let Some((a, sides, exact, hold)) = &long {
+            let (mesh, hollows) = make(exact, hold);
+            let out = DVec3::AXES[*a];
+            let [above, _] = plane_cut(&mesh, out * sides[0], out, true);
+            let [_, cut] = plane_cut(&above.mesh, out * sides[1], out, true);
+            if !above.open && !cut.open && !cut.mesh.indices.is_empty() && construct_mesh::analyse(&cut.mesh, 45.0).watertight() {
+                return Ok((cut.mesh, hollows));
+            }
+        }
+        // the edges of a plate come out a little blunt this way
+        let (mesh, hollows) = make(&exact, &hold);
+        if mesh.indices.is_empty() {
+            return Err("nothing is left of the part".into());
+        }
+        Ok((mesh, hollows))
+    }))
+}
+
+/// Smooths what [`lightest`] found for a [`join`], and works its figures out again.
+pub fn smooth(j: &Join, q: &Joined, l: &Light, o: &Outcome, stop: &AtomicBool) -> Result<Smooth, String> {
+    let shape = shaper(j, q, l, o)?;
+    let placed: Vec<bool> = (0..o.solid.len()).map(|e| q.places.iter().any(|p| p[e])).collect();
+    let mut last = None;
+    for by in FULLER {
+        if stop.load(Relaxed) {
+            return Err(construct_fea::STOPPED.into());
+        }
+        let (mesh, hollows) = shape(by * o.cell)?;
+        let checked = study(j, q, l, o, &mesh, 1)?;
+        let holds = keeps(l, &checked);
+        last = Some((mesh, by * o.cell, hollows, checked, holds));
+        if holds {
+            break;
+        }
+    }
+    let (mesh, fuller, hollows, checked, holds) = last.ok_or("nothing is left of the part")?;
+    if stop.load(Relaxed) {
+        return Err(construct_fea::STOPPED.into());
+    }
+    let crossings = crossings(&mesh, o.cell / FINE as f64).len();
+    let finer = if o.solid.iter().filter(|s| **s).count() * 8 <= FINER { Some(study(j, q, l, o, &mesh, 2)?) } else { None };
+    // what is a body counts by its exact shape, of the new part what is beside that
+    let (_, all, bodies) = filled(j, q, o, &mesh, 2);
+    let new = all.iter().zip(&bodies).filter(|(a, b)| **a && !**b).count() as f64 * (o.cell / 2.0).powi(3);
+    let exactly: f64 = j.places.iter().map(|p| if let Spot::Body(m) = &p.spot { construct_mesh::analyse(m, 45.0).volume } else { 0.0 }).sum();
+    let volume = exactly + new;
+    Ok(Smooth { off: furthest(&mesh, o, &placed), mesh, fuller, volume, mass: volume * j.material.density / 1000.0, hollows, crossings, checked, finer, holds })
+}
+
+/// The new part's own field in mm, negative within, without pads and limits.
+fn surface_field(q: &Joined, l: &Light, o: &Outcome, g: &Grid) -> Vec<f32> {
+    let new = q.new_cells(o);
+    // the cells of a place that is a body go on with what is in front of them, two deep: as full they
+    // would leave a film on its sides, as empty the new part would shrink away from it
+    let mut known: Vec<bool> = (0..o.solid.len()).map(|e| !o.solid[e] || new[e]).collect();
+    let mut field: Vec<f32> = o.field.iter().zip(&known).map(|(v, k)| if *k { *v } else { 0.0 }).collect();
+    let c = Cells { origin: o.origin, cell: o.cell, dims: o.dims };
+    let step = [1, o.dims[0], o.dims[0] * o.dims[1]];
+    for _ in 0..2 {
+        let more: Vec<(usize, f32)> = (0..field.len())
+            .filter(|e| !known[*e])
+            .filter_map(|e| {
+                let at = c.at(e);
+                let beside = (0..3).flat_map(|a| [(at[a] > 0).then(|| e - step[a]), (at[a] + 1 < o.dims[a]).then(|| e + step[a])]).flatten();
+                beside.filter(|q| known[*q]).map(|q| field[q]).reduce(f32::max).map(|v| (e, v))
+            })
+            .collect();
+        for (e, v) in more {
+            (field[e], known[e]) = (v, true);
+        }
+    }
+    // at a flat side the filter's field falls from full to empty by one part in its radius a mm
+    let scale = (l.member / PLATE) as f32;
+    let mut out: Vec<f32> = g.sample(&field, o.origin, o.cell, o.dims).into_iter().map(|v| (0.5 - v) * scale).collect();
+    if let Some(b) = l.making.print {
+        struts(&mut out, b, o, g);
+    }
+    if let Some(a) = l.making.plate {
+        let step = [1, g.n[0], g.n[0] * g.n[1]][a];
+        let copy = out.clone();
+        // from the third cell in from each side on it is the same
+        let (lo, hi) = (4 * FINE, g.n[a] - 1 - 4 * FINE);
+        let (lo, hi) = if lo < hi { (lo, hi) } else { (g.n[a] / 2, g.n[a] / 2) };
+        out.iter_mut().enumerate().for_each(|(e, v)| {
+            let i = e / step % g.n[a];
+            *v = copy[e - i * step + i.clamp(lo, hi) * step];
+        });
+    }
+    out
+}
+
+/// Thin struts from every cell to the one in the layer beneath that holds it, at the lean the design
+/// was allowed: smoothing alone wears those places away.
+fn struts(field: &mut [f32], b: Build, o: &Outcome, g: &Grid) {
+    let c = Cells { origin: o.origin, cell: o.cell, dims: o.dims };
+    let far = b.overhang.to_radians().tan() + 1e-9;
+    let r = far as i64;
+    let mut around: Vec<[i64; 2]> = (-r..=r).flat_map(|a| (-r..=r).map(move |b| [a, b])).filter(|[a, b]| ((a * a + b * b) as f64).sqrt() <= far).collect();
+    around.sort_by_key(|[a, b]| a * a + b * b);
+    let thick = 0.5 * o.cell;
+    for e in (0..o.solid.len()).filter(|e| o.solid[*e]) {
+        let at = c.at(e).map(|v| v as i64);
+        let below = around.iter().map(|d| {
+            let mut q = at;
+            q[b.axis] -= if b.down { -1 } else { 1 };
+            q[(b.axis + 1) % 3] += d[0];
+            q[(b.axis + 2) % 3] += d[1];
+            q
+        });
+        let is = |q: &[i64; 3]| (0..3).all(|a| q[a] >= 0 && q[a] < o.dims[a] as i64) && o.solid[c.id(q.map(|v| v as usize))];
+        let place = |q: [i64; 3]| o.origin + (DVec3::from_array(q.map(|v| v as f64)) + 0.5) * o.cell;
+        let bed = at[b.axis] == if b.down { o.dims[b.axis] as i64 - 1 } else { 0 };
+        // the first is straight beneath: from the lowest layer the strut goes down to the bed
+        let Some(under) = (if bed { below.clone().next() } else { below.clone().find(is) }) else { continue };
+        let (p, q) = (place(at), place(under));
+        let lo = ((p.min(q) - thick - g.o) / g.step).ceil().max(DVec3::ZERO);
+        let hi = ((p.max(q) + thick - g.o) / g.step).floor();
+        for z in lo.z as usize..=(hi.z as usize).min(g.n[2] - 1) {
+            for y in lo.y as usize..=(hi.y as usize).min(g.n[1] - 1) {
+                for x in lo.x as usize..=(hi.x as usize).min(g.n[0] - 1) {
+                    let s = g.o + DVec3::new(x as f64, y as f64, z as f64) * g.step;
+                    let t = ((s - p).dot(q - p) / (q - p).length_squared()).clamp(0.0, 1.0);
+                    let v = &mut field[(z * g.n[1] + y) * g.n[0] + x];
+                    *v = v.min(((s - p.lerp(q, t)).length() - thick) as f32);
+                }
+            }
+        }
+    }
+}
+
+/// Smoothing rounds what a printer or a tool needs as it is. This takes away what leans out further than
+/// is printed without support, and fills what no tool gets to. `bodies` holds up and is in the way as well,
+/// and pads stay where they are, even if they begin above the bed.
+fn made(field: &mut [f32], l: &Light, g: &Grid, bodies: &[f32], pads: &[f32], hold: &[f32]) {
+    let step = [1, g.n[0], g.n[0] * g.n[1]];
+    if let Some(b) = l.making.print {
+        let (u, w) = ((b.axis + 1) % 3, (b.axis + 2) % 3);
+        let reach = b.overhang.to_radians().tan() as f32;
+        // the whole samples within reach and a ring at its end
+        let r = (reach + 1e-4) as i64;
+        let whole = (-r..=r).flat_map(|x| (-r..=r).map(move |y| (x as f32, y as f32))).filter(|(x, y)| x.hypot(*y) <= reach + 1e-4);
+        let around: Vec<(f32, f32)> = whole.chain((0..16).map(|a| { let a = a as f32 * std::f32::consts::TAU / 16.0; (reach * a.cos(), reach * a.sin()) })).collect();
+        // the first layer of the room is on the printer's bed
+        let layers: Vec<usize> = if b.down { (0..g.n[b.axis]).rev().collect() } else { (0..g.n[b.axis]).collect() };
+        let bed = layers.iter().position(|k| (0..g.n[u] * g.n[w]).any(|i| hold[k * step[b.axis] + i % g.n[u] * step[u] + i / g.n[u] * step[w]] < 0.0)).unwrap_or(0);
+        for k in layers.windows(2).skip(bed) {
+            let below = |x: f32, y: f32| {
+                let (x, y) = (x.clamp(0.0, g.n[u] as f32 - 1.001), y.clamp(0.0, g.n[w] as f32 - 1.001));
+                let (i, j, s, t) = (x as usize, y as usize, x.fract(), y.fract());
+                let at = |i: usize, j: usize| { let e = k[0] * step[b.axis] + i * step[u] + j * step[w]; field[e].min(bodies[e]) };
+                (at(i, j) * (1.0 - s) + at(i + 1, j) * s) * (1.0 - t) + (at(i, j + 1) * (1.0 - s) + at(i + 1, j + 1) * s) * t
+            };
+            let new: Vec<f32> = (0..g.n[u] * g.n[w])
+                .into_par_iter()
+                .map(|i| {
+                    let (x, y) = ((i % g.n[u]) as f32, (i / g.n[u]) as f32);
+                    around.iter().map(|(a, b)| below(x + a, y + b)).fold(f32::INFINITY, f32::min)
+                })
+                .collect();
+            for (i, held) in new.into_iter().enumerate() {
+                let e = k[1] * step[b.axis] + i % g.n[u] * step[u] + i / g.n[u] * step[w];
+                field[e] = field[e].max(held.min(pads[e]));
+            }
+        }
+    }
+    if let Some(m) = &l.making.mill {
+        let mut open = vec![f32::NEG_INFINITY; field.len()];
+        for (a, high) in &m.sides {
+            for first in (0..field.len()).filter(|e| e / step[*a] % g.n[*a] == 0) {
+                let mut so_far = f32::INFINITY;
+                for i in 0..g.n[*a] {
+                    let e = first + if *high { g.n[*a] - 1 - i } else { i } * step[*a];
+                    so_far = so_far.min(field[e]).min(bodies[e]);
+                    open[e] = open[e].max(so_far);
+                }
+            }
+        }
+        // not into the bodies themselves, nor where nothing may be
+        for (e, v) in field.iter_mut().enumerate() {
+            if bodies[e] > 0.0 {
+                *v = v.min(open[e]).max(hold[e]);
+            }
+        }
+    }
+}
+
+/// What the new part may not cross, in mm, negative where it may be.
+fn barriers(j: &Join, q: &Joined, o: &Outcome, g: &Grid, exact: &Exact) -> Vec<f32> {
+    let c = g.cells();
+    let mut out: Vec<f32> = (0..g.count()).into_par_iter().map(|e| exact.simple(c.middle(c.at(e))) as f32).collect();
+    for k in &j.clear {
+        let far = g.outside(&k.body, k.distance + 2.0 * o.cell);
+        out.iter_mut().zip(far).for_each(|(o, d)| *o = o.max(k.distance as f32 - d));
+    }
+    if let Room::Body(m) = &j.room {
+        // pads against faces may lie beside it
+        let beside: Vec<bool> = q.places.iter().fold(vec![false; o.solid.len()], |a, p| a.iter().zip(p).map(|(a, b)| *a || *b).collect());
+        let beside = g.sample(&near(&beside, o.dims, 1.8, true).iter().map(|b| *b as u8 as f32).collect::<Vec<_>>(), o.origin, o.cell, o.dims);
+        let far = g.outside(m, 2.0 * o.cell);
+        out.iter_mut().zip(far.iter().zip(&beside)).for_each(|(o, (d, b))| if *b < 0.5 { *o = o.max(*d) });
+    }
+    // where a place is a body the new part stays within it, less strictly close to where it leaves it
+    let beside = g.sample(&q.new_cells(o).iter().map(|n| *n as u8 as f32).collect::<Vec<_>>(), o.origin, o.cell, o.dims);
+    for ((p, cells), holes) in j.places.iter().zip(&q.places).zip(&exact.holes) {
+        let Spot::Body(m) = &p.spot else { continue };
+        let far = g.outside(m, 2.0 * o.cell);
+        out.par_iter_mut().enumerate().for_each(|(e, v)| {
+            let p = c.middle(c.at(e));
+            let at = ((p - o.origin) / o.cell).floor();
+            let inside = (0..3).all(|a| at[a] >= 0.0 && at[a] < o.dims[a] as f64);
+            if inside && cells[((at.z as usize) * o.dims[1] + at.y as usize) * o.dims[0] + at.x as usize] {
+                *v = v.max(far[e] - beside[e].clamp(0.0, 1.0) * o.cell as f32);
+            }
+            for h in holes {
+                if let Some(i) = h.beside(c.at(e), g) {
+                    *v = v.max(far[i]);
+                }
+            }
+        });
+    }
+    out
+}
+
+/// The way through the holes of a body along one axis: for each line of samples along it, in a hole or
+/// in its wall, between which samples the hole is. Off its ends, where its rim would be nearest.
+struct Hole {
+    axis: usize,
+    lines: Vec<Option<(usize, usize)>>,
+}
+
+impl Hole {
+    fn line(&self, at: [usize; 3], g: &Grid) -> usize {
+        at[(self.axis + 2) % 3] * g.n[(self.axis + 1) % 3] + at[(self.axis + 1) % 3]
+    }
+
+    /// The sample beside `at` within the hole's length.
+    fn beside(&self, mut at: [usize; 3], g: &Grid) -> Option<usize> {
+        let (lo, hi) = self.lines[self.line(at, g)]?;
+        at[self.axis] = at[self.axis].clamp(lo, hi);
+        Some((at[2] * g.n[1] + at[1]) * g.n[0] + at[0])
+    }
+
+    fn all(m: &TriMesh, g: &Grid) -> Vec<Hole> {
+        let c = g.cells();
+        let between = c.between(&c.inside(m));
+        (0..3)
+            .filter_map(|axis| {
+                let (b, d) = (g.n[(axis + 1) % 3], g.n[(axis + 2) % 3]);
+                let mut h = Hole { axis, lines: vec![None; b * d] };
+                for e in (0..g.count()).filter(|e| between[axis][*e]) {
+                    let at = c.at(e);
+                    let i = h.line(at, g);
+                    let l = h.lines[i].get_or_insert((at[axis], at[axis]));
+                    *l = (l.0.min(at[axis]), l.1.max(at[axis]));
+                }
+                let own = h.lines.clone();
+                own.iter().any(Option::is_some).then(|| {
+                    for i in 0..own.len() {
+                        let (x, y) = ((i % b) as i64, (i / b) as i64);
+                        // the nearest line that is in it
+                        let found = (-2i64..=2).flat_map(|p| (-2i64..=2).map(move |q| (p, q))).filter(|(p, q)| (0..b as i64).contains(&(x + p)) && (0..d as i64).contains(&(y + q))).filter_map(|(p, q)| own[((y + q) * b as i64 + x + p) as usize].map(|l| (p * p + q * q, l))).min();
+                        h.lines[i] = found.map(|(_, (lo, hi))| if hi - lo > 4 { (lo + 2, hi - 2) } else { ((lo + hi) / 2, (lo + hi) / 2) });
+                    }
+                    h
+                })
+            })
+            .collect()
+    }
+}
+
+/// The triangles near a place, to know its distance from a mesh exactly.
+struct Near {
+    tris: Vec<[DVec3; 3]>,
+    /// By cells of `g`, those that come nearer than `reach` to some of the cell.
+    by: std::collections::HashMap<[i64; 3], Vec<u32>>,
+    size: f64,
+}
+
+impl Near {
+    fn new(m: &TriMesh, g: &Grid, reach: f64) -> Near {
+        let size = g.step * 4.0;
+        let tris: Vec<[DVec3; 3]> = (0..m.triangle_count()).map(|t| m.tri(t)).collect();
+        let mut by = std::collections::HashMap::<[i64; 3], Vec<u32>>::new();
+        let end = g.o + DVec3::from_array(g.n.map(|n| n as f64)) * g.step;
+        for (i, t) in tris.iter().enumerate() {
+            let lo = ((t[0].min(t[1]).min(t[2]) - reach).max(g.o) / size).floor();
+            let hi = ((t[0].max(t[1]).max(t[2]) + reach).min(end) / size).floor();
+            for z in lo.z as i64..=hi.z as i64 {
+                for y in lo.y as i64..=hi.y as i64 {
+                    for x in lo.x as i64..=hi.x as i64 {
+                        let middle = (DVec3::new(x as f64, y as f64, z as f64) + 0.5) * size;
+                        if (middle - construct_fea::nearest_on_triangle(middle, t)).length() < reach + size * 0.87 {
+                            by.entry([x, y, z]).or_default().push(i as u32);
+                        }
+                    }
+                }
+            }
+        }
+        Near { tris, by, size }
+    }
+
+    /// How far outside of the mesh a place is, negative within; none if it is further than the reach.
+    fn outside(&self, p: DVec3) -> Option<f64> {
+        let near = self.by.get(&(p / self.size).floor().to_array().map(|v| v as i64))?;
+        let mut best = (f64::INFINITY, 0.0f64);
+        for t in near {
+            let t = &self.tris[*t as usize];
+            let d = p - construct_fea::nearest_on_triangle(p, t);
+            let (far, up) = (d.length(), d.dot((t[1] - t[0]).cross(t[2] - t[0]).normalize_or_zero()));
+            // at an edge the side is told by the triangle that faces the place the most
+            if far < best.0 - 1e-9 || (far < best.0 + 1e-9 && up.abs() > best.1.abs()) {
+                best = (far, up);
+            }
+        }
+        best.0.is_finite().then_some(if best.1 < 0.0 { -best.0 } else { best.0 })
+    }
+}
+
+/// Everything that has to be exact, to be asked at any place.
+struct Exact<'a> {
+    j: &'a Join,
+    box_of: (DVec3, DVec3),
+    clear: Vec<(Near, f64)>,
+    /// By place; empty for all but bodies with holes.
+    holes: Vec<Vec<Hole>>,
+    walls: Vec<Option<Near>>,
+    g: Grid,
+    cell: f64,
+}
+
+impl<'a> Exact<'a> {
+    fn new(j: &'a Join, g: &Grid, cell: f64) -> Exact<'a> {
+        let holes: Vec<Vec<Hole>> = j.places.iter().map(|p| if let Spot::Body(m) = &p.spot { Hole::all(m, g) } else { vec![] }).collect();
+        let walls = j.places.iter().zip(&holes).map(|(p, h)| if let (Spot::Body(m), false) = (&p.spot, h.is_empty()) { Some(Near::new(m, g, cell)) } else { None }).collect();
+        let lo = g.o + 1.75 * cell;
+        let box_of = (lo, lo + DVec3::from_array(g.n.map(|n| (n / FINE - 4) as f64)) * cell);
+        Exact { j, box_of, clear: j.clear.iter().map(|c| (Near::new(&c.body, g, c.distance + cell), c.distance)).collect(), holes, walls, g: g.clone(), cell }
+    }
+
+    /// How far outside of all pads of points a place is.
+    fn pad(&self, p: DVec3) -> f64 {
+        self.j.places.iter().filter_map(|s| pad_distance(&s.spot, p)).fold(f64::INFINITY, f64::min)
+    }
+
+    /// How far it is beyond a face it has to lie against, while it is over it; negative on the free side.
+    fn face(&self, p: DVec3) -> Option<f64> {
+        let faces = self.j.places.iter().filter_map(|s| if let Spot::Faces(f) = &s.spot { Some(f) } else { None }).flatten();
+        faces
+            .filter_map(|t| {
+                let n = (t[1] - t[0]).cross(t[2] - t[0]).normalize_or_zero();
+                let up = (p - t[0]).dot(n);
+                (up.abs() < 2.0 * self.cell && (construct_fea::nearest_on_triangle(p, t) - (p - n * up)).length() < 1e-6).then_some(-up)
+            })
+            .min_by(|a, b| a.abs().total_cmp(&b.abs()))
+    }
+
+    /// How far a place is beyond the box, in a hole of a pad or behind a face.
+    fn simple(&self, p: DVec3) -> f64 {
+        let out = (self.box_of.0 - p).max(p - self.box_of.1).max_element();
+        let holes = self.j.places.iter().filter_map(|s| match &s.spot {
+            Spot::Disc { at, axis, hole, .. } if *hole > 0.0 => {
+                let (n, d) = (axis.normalize(), p - *at);
+                Some(hole - (d - n * d.dot(n)).length())
+            }
+            _ => None,
+        });
+        holes.chain(self.face(p)).fold(out, f64::max)
+    }
+
+    /// How far a place is where nothing may be; negative, or nothing known, where it may.
+    fn beyond(&self, p: DVec3) -> f64 {
+        let mut most = self.simple(p);
+        for (n, d) in &self.clear {
+            most = most.max(n.outside(p).map_or(f64::NEG_INFINITY, |v| d - v));
+        }
+        for (holes, wall) in self.holes.iter().zip(&self.walls) {
+            let Some(wall) = wall else { continue };
+            for h in holes {
+                let at = (p - self.g.o) / self.g.step;
+                let near = [0, 1, 2].map(|a| (at[a].round().max(0.0) as usize).min(self.g.n[a] - 1));
+                if let Some((lo, hi)) = h.lines[h.line(near, &self.g)] {
+                    let mut q = p;
+                    q[h.axis] = q[h.axis].clamp(self.g.o[h.axis] + lo as f64 * self.g.step, self.g.o[h.axis] + hi as f64 * self.g.step);
+                    most = most.max(wall.outside(q).unwrap_or(f64::NEG_INFINITY));
+                }
+            }
+        }
+        most
+    }
+
+    /// Whether a place is on the surface of a pad or against a face.
+    fn on(&self, p: DVec3, by: f64) -> bool {
+        self.pad(p).abs() < by || self.face(p).is_some_and(|f| f.abs() < by)
+    }
+
+    fn slope(&self, f: &dyn Fn(DVec3) -> f64, p: DVec3) -> DVec3 {
+        let h = 1e-5 * self.cell;
+        let d = DVec3::from_array([DVec3::X, DVec3::Y, DVec3::Z].map(|a| f(p + a * h) - f(p - a * h)));
+        if d.is_finite() { d.normalize_or_zero() } else { DVec3::ZERO }
+    }
+
+    /// Which way the exact surface nearest to a place looks.
+    fn lean(&self, p: DVec3) -> DVec3 {
+        let (a, b) = (self.pad(p), self.beyond(p));
+        if a.abs() < b.abs() { self.slope(&|p| self.pad(p), p) } else { -self.slope(&|p| self.beyond(p), p) }
+    }
+
+    /// Puts a place on the pads and faces if it is nearer than `reach` to them, and out of where
+    /// nothing may be.
+    fn put(&self, mut p: DVec3, reach: f64) -> DVec3 {
+        let slope = |f: &dyn Fn(DVec3) -> f64, p: DVec3| self.slope(f, p);
+        for _ in 0..6 {
+            let from = p;
+            let d = self.pad(p);
+            if d.abs() < reach {
+                p -= slope(&|p| self.pad(p), p) * d;
+            }
+            if let Some(d) = self.face(p).filter(|d| d.abs() < reach) {
+                p -= slope(&|p| self.face(p).unwrap_or(d), p) * d;
+            }
+            let d = self.beyond(p);
+            if d > 0.0 {
+                p -= slope(&|p| self.beyond(p), p) * d;
+            }
+            if from.distance(p) < 1e-7 {
+                break;
+            }
+        }
+        p
+    }
+
+    /// Corners that lie on something exact but for the coarseness of the samples are put right on it,
+    /// and edges that cut across something round are given more corners.
+    fn correct(&self, m: &mut TriMesh, step: f64, folds: &[DVec3]) {
+        let reach = |p: DVec3| if folds.iter().any(|f| f.distance(p) < step) { 0.0 } else { REACH * step };
+        let mut at: Vec<DVec3> = m.positions.par_iter().map(|p| { let p = DVec3::from(p.map(f64::from)); self.put(p, reach(p)) }).collect();
+        for _ in 0..6 {
+            let mut edges: Vec<[u32; 2]> = m.indices.chunks_exact(3).flat_map(|t| [[t[0], t[1]], [t[1], t[2]], [t[2], t[0]]]).filter(|e| e[0] < e[1]).collect();
+            edges.sort_unstable();
+            let new: Vec<Option<DVec3>> = edges
+                .par_iter()
+                .map(|e| {
+                    let (a, b) = (at[e[0] as usize], at[e[1] as usize]);
+                    let mid = (a + b) / 2.0;
+                    // not over a rim, which stays a little blunt
+                    if a.distance(b) < 0.05 * step || self.lean(a).dot(self.lean(b)) < 0.5 {
+                        return None;
+                    }
+                    let off = self.beyond(mid) > TRUE || (self.on(a, TRUE) && self.on(b, TRUE) && !self.on(mid, TRUE) && self.on(mid, REACH * step));
+                    off.then(|| self.put(mid, reach(mid)))
+                })
+                .collect();
+            let mut split = std::collections::HashMap::<[u32; 2], u32>::new();
+            for (e, p) in edges.iter().zip(new) {
+                if let Some(p) = p {
+                    split.insert(*e, at.len() as u32);
+                    at.push(p);
+                }
+            }
+            if split.is_empty() {
+                break;
+            }
+            let mut out = Vec::with_capacity(m.indices.len() * 2);
+            for t in m.indices.chunks_exact(3) {
+                let half = |a: u32, b: u32| split.get(&[a.min(b), a.max(b)]).copied();
+                let mids = [half(t[0], t[1]), half(t[1], t[2]), half(t[2], t[0])];
+                // turned so that the edges that are cut come first
+                let r = match mids.map(|m| m.is_some()) {
+                    [_, _, _] if mids.iter().flatten().count() == 1 => mids.iter().position(Option::is_some).unwrap_or(0),
+                    [_, _, _] if mids.iter().flatten().count() == 2 => (mids.iter().position(Option::is_none).unwrap_or(0) + 1) % 3,
+                    _ => 0,
+                };
+                let [a, b, c] = [t[r], t[(r + 1) % 3], t[(r + 2) % 3]];
+                match [mids[r], mids[(r + 1) % 3], mids[(r + 2) % 3]] {
+                    [None, _, _] => out.extend([a, b, c]),
+                    [Some(x), None, _] => out.extend([a, x, c, x, b, c]),
+                    [Some(x), Some(y), None] => out.extend([a, x, c, x, y, c, x, b, y]),
+                    [Some(x), Some(y), Some(z)] => out.extend([a, x, z, x, b, y, z, y, c, x, y, z]),
+                }
+            }
+            m.indices = out;
+        }
+        m.positions = at.iter().map(|p| p.as_vec3().to_array()).collect();
+    }
+}
+
+/// How far the surface of a mesh is from that of the cells, at its corners that are not in a place.
+fn furthest(m: &TriMesh, o: &Outcome, placed: &[bool]) -> f64 {
+    let all = |at: [i64; 3]| (0..3).all(|a| at[a] >= 0 && at[a] < o.dims[a] as i64) && o.solid[((at[2] as usize) * o.dims[1] + at[1] as usize) * o.dims[0] + at[0] as usize];
+    // the sides between a full and an empty cell
+    let mut sides = std::collections::HashMap::<[i64; 3], Vec<[DVec3; 2]>>::new();
+    for e in 0..o.solid.len() {
+        let at = [(e % o.dims[0]) as i64, (e / o.dims[0] % o.dims[1]) as i64, (e / o.dims[0] / o.dims[1]) as i64];
+        if !o.solid[e] {
+            continue;
+        }
+        for a in 0..3 {
+            for s in [-1, 1] {
+                let mut q = at;
+                q[a] += s;
+                if !all(q) {
+                    let lo = DVec3::from_array(at.map(|v| v as f64));
+                    let (mut l, mut h) = (lo, lo + 1.0);
+                    if s > 0 { l[a] += 1.0 } else { h[a] -= 1.0 }
+                    sides.entry(at).or_default().push([l, h]);
+                }
+            }
+        }
+    }
+    let far = |p: DVec3| {
+        let p = (p - o.origin) / o.cell;
+        let c = p.floor().to_array().map(|v| v as i64);
+        if (0..3).all(|a| c[a] >= 0 && c[a] < o.dims[a] as i64) && placed[((c[2] as usize) * o.dims[1] + c[1] as usize) * o.dims[0] + c[0] as usize] {
+            return 0.0;
+        }
+        for r in 1i64..=4 {
+            let best = (-r..=r).flat_map(|x| (-r..=r).flat_map(move |y| (-r..=r).map(move |z| [x, y, z]))).filter_map(|d| sides.get(&[c[0] + d[0], c[1] + d[1], c[2] + d[2]])).flatten().map(|s| (p - p.clamp(s[0], s[1])).length()).fold(f64::INFINITY, f64::min);
+            if best <= r as f64 {
+                return best * o.cell;
+            }
+        }
+        4.0 * o.cell
+    };
+    m.positions.par_iter().map(|p| far(DVec3::from(p.map(f64::from)))).reduce(|| 0.0, f64::max)
+}
+
+/// Where edges of a mesh go through a triangle they have no corner in common with. `size` is about the
+/// length of its edges.
+fn crossings(m: &TriMesh, size: f64) -> Vec<DVec3> {
+    let at: Vec<DVec3> = m.positions.iter().map(|p| DVec3::from(p.map(f64::from))).collect();
+    let tris: Vec<[u32; 3]> = m.indices.chunks_exact(3).map(|t| [t[0], t[1], t[2]]).collect();
+    let cells = |ps: &[DVec3]| {
+        let (lo, hi) = ps.iter().fold((DVec3::INFINITY, DVec3::NEG_INFINITY), |(a, b), p| (a.min(*p / size), b.max(*p / size)));
+        let r = |a: f64, b: f64| a.floor() as i64..=b.floor() as i64;
+        r(lo.x, hi.x).flat_map(move |x| r(lo.y, hi.y).flat_map(move |y| r(lo.z, hi.z).map(move |z| [x, y, z])))
+    };
+    let mut by = std::collections::HashMap::<[i64; 3], Vec<u32>>::new();
+    for (i, t) in tris.iter().enumerate() {
+        cells(&t.map(|c| at[c as usize])).for_each(|c| by.entry(c).or_default().push(i as u32));
+    }
+    let side = |a: DVec3, b: DVec3, c: DVec3, d: DVec3| (b - a).cross(c - a).dot(d - a);
+    // six times the volume between them: less is a touch, by the rounding of the stored places
+    let least = 1e-6 * size.powi(3);
+    tris.par_iter()
+        .flat_map_iter(|t| [(t[0], t[1]), (t[1], t[2]), (t[2], t[0])])
+        .filter(|e| e.0 < e.1)
+        .filter_map(|(a, b)| {
+            let (p, q) = (at[a as usize], at[b as usize]);
+            cells(&[p, q]).filter_map(|c| by.get(&c)).flatten().find_map(|o| {
+                let u = tris[*o as usize];
+                if u.contains(&a) || u.contains(&b) {
+                    return None;
+                }
+                let [x, y, z] = u.map(|c| at[c as usize]);
+                let (s, r) = (side(x, y, z, p), side(x, y, z, q));
+                if s * r >= 0.0 || s.abs() < least || r.abs() < least {
+                    return None;
+                }
+                let w = [side(p, q, x, y), side(p, q, y, z), side(p, q, z, x)];
+                (w.iter().all(|v| *v > least) || w.iter().all(|v| *v < -least)).then(|| p.lerp(q, s / (s - r)))
+            })
+        })
+        .collect()
+}
+
+/// Cells `parts` times as fine as those of the design: all that are filled, and those of bodies.
+fn filled(j: &Join, q: &Joined, o: &Outcome, mesh: &TriMesh, parts: usize) -> (Cells, Vec<bool>, Vec<bool>) {
+    let c = Cells { origin: o.origin, cell: o.cell / parts as f64, dims: o.dims.map(|d| d * parts) };
+    let mut bodies = vec![false; c.count()];
+    for (p, cells) in j.places.iter().zip(&q.places) {
+        if let Spot::Body(m) = &p.spot {
+            let own = if parts == 1 { cells.clone() } else { c.inside(m) };
+            bodies.iter_mut().zip(own).for_each(|(a, b)| *a |= b);
+        }
+    }
+    let all = c.inside(mesh).iter().zip(&bodies).map(|(a, b)| *a || *b).collect();
+    (c, all, bodies)
+}
+
+/// Whether figures keep the limits.
+fn keeps(l: &Light, checked: &[Checked]) -> bool {
+    checked.iter().all(|c| c.safety >= l.safety && c.still.iter().zip(&l.still_in).all(|(a, s)| *a <= s.1) && l.above.is_none_or(|f| c.frequency.is_some_and(|c| c >= f)))
+}
+
+/// A study of the new part `mesh` with its places, in cells `parts` times as fine as the design's.
+fn study(j: &Join, q: &Joined, l: &Light, o: &Outcome, mesh: &TriMesh, parts: usize) -> Result<Vec<Checked>, String> {
+    let (cells, all, _) = filled(j, q, o, mesh, parts);
+    let shape = shape_of(cells.origin, cells.cell, cells.dims, &all);
+    let mut checked = Vec::new();
+    for c in &q.problem.cases {
+        let mut study = construct_fea::Study::new(j.material, cells.cell);
+        (study.fixed, study.sliding, study.loads) = (c.fixed.clone(), c.sliding.clone(), c.loads.clone());
+        // in pieces it cannot be studied, and does not hold
+        let Ok(r) = construct_fea::solve(&shape, &study) else {
+            checked.push(Checked { name: c.name.clone(), stress: f64::INFINITY, movement: f64::INFINITY, safety: 0.0, still: vec![f64::INFINITY; l.still_in.len()], frequency: l.above.map(|_| 0.0) });
+            continue;
+        };
+        let frequency = match l.above {
+            Some(_) => Some(construct_fea::modes(&shape, &j.material, cells.cell, &c.fixed, &c.sliding, 1)?.frequencies[0]),
+            None => None,
+        };
+        let still = l
+            .still_in
+            .iter()
+            .map(|(b, _)| {
+                let (lo, hi) = b.positions.iter().fold((DVec3::INFINITY, DVec3::NEG_INFINITY), |(a, c), p| { let p = DVec3::from(p.map(f64::from)); (a.min(p), c.max(p)) });
+                (0..r.nodes.len()).filter(|n| { let p = r.node_position(*n); p.cmpge(lo - 1e-6).all() && p.cmple(hi + 1e-6).all() }).map(|n| r.displacement[n].length()).reduce(f64::max).unwrap_or(f64::INFINITY)
+            })
+            .collect();
+        checked.push(Checked { name: c.name.clone(), stress: r.max_von_mises, movement: r.max_displacement, safety: j.material.yield_strength / r.max_von_mises, still, frequency });
+    }
+    Ok(checked)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::tests::*;
+    use construct_mesh::analyse;
+
+    fn body(name: &str, m: TriMesh) -> Place {
+        Place { name: name.into(), spot: Spot::Body(m) }
+    }
+
+    fn join_of(places: Vec<Place>, f: DVec3) -> Join {
+        let last = places.len().saturating_sub(1);
+        Join { places, cases: vec![JoinCase { name: "a".into(), held: (0..last).map(|i| (i, HOLD_ALL)).collect(), pushes: vec![(last, Push::Force { force: f, at: None, moment: DVec3::ZERO })], gravity: None }], clear: vec![], room: Room::Round(5.0), material: STEEL, cell: 2.5, member: 5.0 }
+    }
+
+    fn light(j: &Join, steps: usize) -> Light {
+        Light { safety: 2.0, still: vec![], still_in: vec![], above: None, making: Making::default(), member: j.member, thickest: None, steps, threads: 0 }
+    }
+
+    /// Joins, smooths, and looks at what has to be so of every smooth part.
+    fn run(j: &Join, steps: usize) -> (Joined, Outcome, Smooth) {
+        let q = join(j).unwrap();
+        let l = light(j, steps);
+        let r = lightest(&q.problem, &l, &AtomicBool::new(false), &mut |_| true).unwrap();
+        let s = smooth(j, &q, &l, &r.outcome, &AtomicBool::new(false)).unwrap();
+        let a = analyse(&s.mesh, 45.0);
+        println!("finer {:?}", s.finer.as_ref().map(|f| f.iter().map(|c| c.stress).collect::<Vec<_>>()));
+        println!("cells {:.2} g {:?}\nsmooth {:.2} g {:?} fuller {} off {:.2} mm of {} triangles {} closed {} volume {:.0}", r.mass, r.checked.iter().map(|c| c.stress).collect::<Vec<_>>(), s.mass, s.checked.iter().map(|c| c.stress).collect::<Vec<_>>(), s.fuller, s.off, j.cell, a.triangles, a.watertight(), a.volume);
+        assert!(a.watertight() && a.volume > 0.0, "{a:?}");
+        assert_eq!(crossings(&s.mesh, 1.5).len(), 0);
+        assert!(r.holds && s.holds, "{:?}", s.checked);
+        (q, r.outcome, s)
+    }
+
+    /// A ball in cells: its area and volume, with an error that falls as the square of the cells.
+    #[test]
+    fn a_ball_comes_out_round() {
+        let radius = 10.0;
+        let off: Vec<[f64; 2]> = [2.0, 1.0, 0.5]
+            .iter()
+            .map(|cell| {
+                let dims = [(26.0 / cell) as usize; 3];
+                let c = Cells { origin: DVec3::splat(-13.0), cell: *cell, dims };
+                // what a filter of 5 mm makes of a flat side, which this nearly is
+                let field: Vec<f32> = (0..c.count()).map(|e| (0.5 + (radius - (c.middle(c.at(e)) - DVec3::new(0.13, 0.27, -0.19)).length()) / 5.0).clamp(0.0, 1.0) as f32).collect();
+                let g = Grid::round(c.origin, *cell, dims);
+                let f: Vec<f32> = g.sample(&field, c.origin, *cell, dims).iter().map(|v| (0.5 - v) * 5.0).collect();
+                let (m, crumbs, hollows) = from_field(&f, g.o, g.step, g.n);
+                let a = analyse(&m, 45.0);
+                assert!(a.watertight() && (crumbs, hollows) == (0, 0));
+                let pi = std::f64::consts::PI;
+                [a.volume / (4.0 / 3.0 * pi * 1000.0) - 1.0, a.area / (4.0 * pi * 100.0) - 1.0]
+            })
+            .collect();
+        println!("{off:?}");
+        for k in 0..2 {
+            assert!(off[0][k].abs() < 0.02 && off[2][k].abs() < 0.002, "{off:?}");
+            // to less than a half each time the cells are halved: the corners merged where it is nearly
+            // flat may be a twentieth of a step off, and the rest falls to a quarter
+            assert!(off[1][k].abs() < off[0][k].abs() / 2.0 && off[2][k].abs() < off[1][k].abs() / 2.0, "{off:?}");
+        }
+    }
+
+    #[test]
+    fn a_tie_is_smooth_and_as_strong() {
+        let j = join_of(vec![body("left", block(DVec3::ZERO, v(5.0, 20.0, 20.0))), body("right", block(v(45.0, 0.0, 0.0), v(50.0, 20.0, 20.0)))], v(10_000.0, 0.0, 0.0));
+        let (_, o, s) = run(&j, 80);
+        let cells = o.solid.iter().filter(|s| **s).count() as f64 * 2.5f64.powi(3);
+        println!("{} {cells}", s.volume);
+        // as strong by the same study takes a little more than the cells, which stand out in steps
+        assert!((s.volume / cells - 1.0).abs() < 0.1, "{} {cells}", s.volume);
+        assert!(s.off < 2.0 * 2.5, "{}", s.off);
+        // 80 mm² all the way, by hand: in slices across, counted in squares of 0.1 mm
+        // no film on the plates: just off the left one it covers what the cells there do, or not much more
+        let c = Cells { origin: v(5.2, -10.0, -10.0), cell: 0.1, dims: [1, 400, 400] };
+        let film = c.inside(&s.mesh).iter().filter(|i| **i).count() as f64 * 0.01;
+        let there = (0..o.solid.len()).filter(|e| o.solid[*e] && e % o.dims[0] == ((6.0 - o.origin.x) / 2.5) as usize).count() as f64 * 6.25;
+        println!("on the plate {film:.1} mm², of the cells {there}");
+        assert!(film < 2.0 * there, "{film} {there}");
+        for x in [15.0, 20.0, 25.0, 30.0, 35.0] {
+            let c = Cells { origin: v(x - 0.05, -10.0, -10.0), cell: 0.1, dims: [1, 400, 400] };
+            let cells: f64 = c.inside(&s.mesh).iter().filter(|i| **i).count() as f64 * 0.01;
+            println!("{x}: {cells:.1} mm²");
+            assert!(cells >= 80.0, "{x}: {cells}");
+        }
+    }
+
+    /// Pads of points with holes, and a wall to stay clear of: the holes and flat sides are exact and the
+    /// distance is kept, at every corner and between them.
+    #[test]
+    fn holes_flats_and_distances_are_exact() {
+        let disc = |name: &str, x: f64| Place { name: name.into(), spot: Spot::Disc { at: v(x, 0.0, 0.0), axis: DVec3::Z, radius: 9.0, thick: 8.0, hole: 3.3 } };
+        let mut j = join_of(vec![disc("a", 0.0), disc("b", 50.0)], v(300.0, 0.0, -300.0));
+        let (lo, hi) = (v(20.0, -30.0, -30.0), v(30.0, 2.0, 30.0));
+        j.clear = vec![Clear { name: "wall".into(), body: block(lo, hi), distance: 2.0 }];
+        (j.cell, j.member) = (2.0, 4.0);
+        let (_, _, s) = run(&j, 15);
+        let m = &s.mesh;
+        let at: Vec<DVec3> = m.positions.iter().map(|p| DVec3::from(p.map(f64::from))).collect();
+        let near = |p: &DVec3, x: f64| ((p.x - x).hypot(p.y), p.z.abs());
+        for x in [0.0, 50.0] {
+            let wall: Vec<f64> = at.iter().map(|p| near(p, x)).filter(|(r, z)| *r < 4.0 && *z < 3.0).map(|n| n.0).collect();
+            assert!(wall.len() > 20 && wall.iter().all(|r| (r - 3.3).abs() < 0.01), "{} {:?}", wall.len(), wall.iter().copied().fold(9.0, f64::min));
+            assert!(at.iter().all(|p| near(p, x).0 > 3.29), "something in the hole");
+            // the flat sides, off the rims and where nothing joins: on the side away from the other
+            let side = if x == 0.0 { -1.0 } else { 1.0 };
+            let flat: Vec<f64> = at.iter().filter(|p| { let (r, z) = near(p, x); (4.5..7.5).contains(&r) && (p.x - x) * side > 3.0 && z > 3.0 }).map(|p| p.z.abs()).collect();
+            assert!(!flat.is_empty() && flat.iter().all(|z| (z - 4.0).abs() < 0.01), "{flat:?}");
+        }
+        let away = |p: DVec3| (p - p.clamp(lo, hi)).length();
+        let least = m.indices.chunks_exact(3).flat_map(|t| { let [a, b, c] = [0, 1, 2].map(|i| at[t[i] as usize]); [a, (a + b) / 2.0, (b + c) / 2.0, (a + b + c) / 3.0] }).map(away).fold(9.0, f64::min);
+        println!("{least} mm from the wall");
+        assert!(least > 2.0 - 0.01, "{least}");
+    }
+
+    /// A pad that is a body, with a round hole that does not fit the cells: the new part has the hole's
+    /// own shape where it comes to it, and overlaps the body it grows out of.
+    #[test]
+    fn a_bodys_hole_stays_open_and_round() {
+        let n = 64;
+        let ring = |r: f64, z: f64| (0..n).map(move |i| { let a = i as f64 / n as f64 * std::f64::consts::TAU; [(8.3 + r * a.cos()) as f32, (7.9 + r * a.sin()) as f32, z as f32] });
+        let mut m = TriMesh { positions: ring(8.0, 0.0).chain(ring(8.0, 7.0)).chain(ring(3.3, 0.0)).chain(ring(3.3, 7.0)).collect(), indices: vec![] };
+        for i in 0..n as u32 {
+            let k = (i + 1) % n as u32;
+            let [a, b, c, d] = [0, 1, 2, 3].map(|q| q * n as u32);
+            for [p, q, r, s] in [[a + i, a + k, b + k, b + i], [c + k, c + i, d + i, d + k], [b + i, b + k, d + k, d + i], [a + k, a + i, c + i, c + k]] {
+                m.indices.extend([p, q, r, p, r, s]);
+            }
+        }
+        assert!(analyse(&m, 45.0).watertight() && analyse(&m, 45.0).volume > 0.0);
+        let j = join_of(vec![body("pad", m), body("block", block(v(0.0, 0.0, 35.0), v(17.0, 17.0, 40.0)))], v(300.0, 0.0, -1000.0));
+        let (_, _, s) = run(&j, 60);
+        // through the hole a bolt of its size goes all the way: the 64 sides of it are up to 0.004 mm nearer
+        let least = s.mesh.positions.iter().filter(|p| p[2] < 34.0).map(|p| (f64::from(p[0]) - 8.3).hypot(f64::from(p[1]) - 7.9)).fold(99.0, f64::min);
+        println!("{least} mm from the axis");
+        assert!(least > 3.3 - 0.01, "{least}");
+        // it reaches into the pad, so that the two can be one
+        assert!(s.mesh.positions.iter().any(|p| (0.5..6.5).contains(&p[2]) && (4.0..7.5).contains(&(p[0] - 8.3).hypot(p[1] - 7.9))));
+    }
+
+    fn made_part(making: Making) -> (Outcome, Smooth, Cells, Vec<bool>, Vec<bool>) {
+        let j = join_of(vec![body("left", block(DVec3::ZERO, v(5.0, 20.0, 20.0))), body("right", block(v(45.0, 0.0, 0.0), v(50.0, 20.0, 20.0)))], v(1000.0, 0.0, -3000.0));
+        let q = join(&j).unwrap();
+        let l = Light { making, ..light(&j, 40) };
+        let r = lightest(&q.problem, &l, &AtomicBool::new(false), &mut |_| true).unwrap();
+        let s = smooth(&j, &q, &l, &r.outcome, &AtomicBool::new(false)).unwrap();
+        println!("cells {:.1} g, smooth {:.1} g, fuller {}, holds {}", r.mass, s.mass, s.fuller, s.holds);
+        assert!(r.holds && s.holds && analyse(&s.mesh, 45.0).watertight());
+        assert!((s.mass / r.mass - 1.0).abs() < 0.05, "{} {}", s.mass, r.mass);
+        let (c, all, bodies) = filled(&j, &q, &r.outcome, &s.mesh, 2);
+        (r.outcome, s, c, all, bodies)
+    }
+
+    /// The outline of a plate is the same all the way through, and its two sides are flat.
+    #[test]
+    fn a_plate_stays_a_plate() {
+        let (_, s, _, _, _) = made_part(Making { plate: Some(1), ..Default::default() });
+        let (lo, hi) = s.mesh.positions.iter().fold((99.0f32, -99.0f32), |(a, b), p| (a.min(p[1]), b.max(p[1])));
+        let (mut flat, mut skew) = (0.0, 0.0);
+        for t in 0..s.mesh.triangle_count() {
+            let [a, b, c] = s.mesh.tri(t);
+            // beside the places, which are not as thick
+            if [a, b, c].iter().any(|p| p.x < 6.5 || p.x > 43.5) {
+                continue;
+            }
+            let n = (b - a).cross(c - a) / 2.0;
+            let far = [a, b, c].iter().map(|p| (p.y - lo as f64).min(hi as f64 - p.y)).fold(0.0, f64::max);
+            if far > 0.01 && n.normalize_or_zero().y.abs() > 0.1 {
+
+                skew += n.length();
+            }
+            if far < 0.01 {
+                flat += n.length();
+            }
+        }
+        println!("{lo} {hi} flat {flat} skew {skew}");
+        assert!((lo + 5.0).abs() < 1e-3 && (hi - 25.0).abs() < 1e-3, "{lo} {hi}");
+        assert_eq!(crossings(&s.mesh, 1.5).len(), 0);
+        assert!(skew < 10.0 && flat > 300.0, "{skew} {flat}");
+    }
+
+    /// In layers of half a cell all of it is held by the one beneath, but for the odd cell where two
+    /// slopes meet; the places themselves begin above the bed.
+    #[test]
+    fn a_print_still_holds_itself() {
+        let (_, _, c, all, bodies) = made_part(Making { print: Some(Build { axis: 2, down: false, overhang: 45.0 }), ..Default::default() });
+        let free = unheld(&all, c.dims, 2, 1, 45.0).iter().filter(|e| !bodies[**e]).count();
+        println!("{free} of {} hang free", all.iter().filter(|a| **a).count());
+        assert!(free < 20, "{free}");
+    }
+
+    /// A ball on a thin post, milled from above: beneath the ball it is filled down to the ground, and
+    /// milled from two sides across as well it is left as it is. A hole that has to stay is not filled.
+    #[test]
+    fn what_no_tool_reaches_is_filled() {
+        let g = Grid { o: DVec3::ZERO, step: 0.5, n: [40, 40, 40] };
+        let c = g.cells();
+        let at = |e: usize| c.middle(c.at(e)) - v(10.0, 10.0, 0.0);
+        let shape: Vec<f32> = (0..g.count()).map(|e| { let p = at(e); ((p - v(0.0, 0.0, 13.0)).length() - 4.0).min(p.x.hypot(p.y) - 1.0).max(p.z - 18.0).max(2.0 - p.z) as f32 }).collect();
+        let (none, free) = (vec![f32::INFINITY; g.count()], vec![f32::NEG_INFINITY; g.count()]);
+        let mill = |sides: Vec<(usize, bool)>, hold: &[f32]| {
+            let j = join_of(vec![], DVec3::ZERO);
+            let mut f = shape.clone();
+            made(&mut f, &Light { making: Making { mill: Some(Milling { sides, radius: 0.0 }), ..Default::default() }, ..light(&j, 1) }, &g, &none, &none, hold);
+            f.iter().filter(|v| **v < 0.0).count() as f64 * 0.125
+        };
+        // half the ball over a cylinder of its size down to the lowest sample
+        let expected = std::f64::consts::PI * (2.0 / 3.0 * 64.0 + 16.0 * 13.0);
+        let filled = mill(vec![(2, true)], &free);
+        println!("{filled} {expected}");
+        assert!((filled / expected - 1.0).abs() < 0.05, "{filled} {expected}");
+        let own = shape.iter().filter(|v| **v < 0.0).count() as f64 * 0.125;
+        assert_eq!(mill(vec![(2, true), (0, true), (0, false)], &free), own);
+        let hold: Vec<f32> = (0..g.count()).map(|e| if at(e).x > 1.5 { 1.0 } else { -1.0 }).collect();
+        // a disc of 4 mm without what is beyond 1.5 mm from its middle
+        let part = 1.0 - (0.375f64.acos() - 0.375 * (1.0f64 - 0.375 * 0.375).sqrt()) / std::f64::consts::PI;
+        assert!((mill(vec![(2, true)], &hold) / filled - part).abs() < 0.05);
+    }
+
+    /// Every place outside is reached straight from one of the two sides the tool comes from.
+    #[test]
+    fn a_milled_part_has_no_undercuts() {
+        let (_, _, c, all, bodies) = made_part(Making { mill: Some(Milling { sides: vec![(1, true), (1, false)], radius: 0.0 }), ..Default::default() });
+        let mut shut = 0;
+        for first in (0..c.count()).filter(|e| c.at(*e)[1] == 0) {
+            let line: Vec<usize> = (0..c.dims[1]).map(|i| first + i * c.dims[0]).collect();
+            if line.iter().any(|e| bodies[*e]) {
+                continue;
+            }
+            let full: Vec<usize> = (0..line.len()).filter(|i| all[line[*i]]).collect();
+            if let (Some(a), Some(b)) = (full.first(), full.last()) {
+                shut += b - a + 1 - full.len();
+            }
+        }
+        assert_eq!(shut, 0);
+    }
+
+    /// Pads of every kind, in many places, under many loads and ways of making: always closed, never
+    /// through itself, never nearer to what stays clear, holes open.
+    #[test]
+    #[ignore = "48 joins, six minutes optimised"]
+    fn many_parts_are_sound() {
+        let mut seed = 7u64;
+        let mut next = move || { seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407); (seed >> 33) as f64 / (1u64 << 31) as f64 };
+        let (mut made, mut bad, mut unmet) = (0, vec![], 0);
+        for n in 0..48 {
+            let mut places = vec![];
+            for i in 0..2 + n % 3 {
+                let a = i as f64 * 2.3 + next();
+                let at = v(28.0 * a.cos(), 28.0 * a.sin(), 20.0 * next());
+                let spot = match (n + i) % 4 {
+                    0 => Spot::Ball { at, radius: 4.0 + 3.0 * next() },
+                    1 => Spot::Body(block(at - v(6.0, 5.0, 4.0), at + v(5.0, 6.0, 4.5))),
+                    _ => Spot::Disc { at, axis: if n % 5 == 0 { v(0.3, 0.5, 1.0) } else { DVec3::AXES[(n + i) % 3] }, radius: 7.0 + 2.0 * next(), thick: 5.0 + 4.0 * next(), hole: if i == 0 { 0.0 } else { 2.0 + 2.0 * next() } },
+                };
+                places.push(Place { name: format!("p{i}"), spot });
+            }
+            let mut j = join_of(places, v(400.0 * (next() - 0.5), 400.0 * (next() - 0.5), -300.0));
+            let wall = (v(-4.0, -4.0, -30.0), v(4.0, 4.0, 40.0));
+            j.clear = vec![Clear { name: "post".into(), body: block(wall.0, wall.1), distance: 1.0 + next() }];
+            (j.cell, j.member) = (2.0, 4.0);
+            let making = match n % 4 {
+                1 => Making { print: Some(Build { axis: 2, down: false, overhang: if n % 8 == 1 { 45.0 } else { 60.0 } }), ..Default::default() },
+                2 => Making { mill: Some(Milling { sides: vec![(2, true), (2, false)], radius: 0.0 }), ..Default::default() },
+                3 => Making { plate: Some(2), ..Default::default() },
+                _ => Making::default(),
+            };
+            let l = Light { making, ..light(&j, 12) };
+            let Ok(q) = join(&j) else { continue };
+            let Ok(r) = lightest(&q.problem, &l, &AtomicBool::new(false), &mut |_| true) else { continue };
+            let Ok(s) = smooth(&j, &q, &l, &r.outcome, &AtomicBool::new(false)) else { bad.push(format!("{n}: no shape")); continue };
+            made += 1;
+            unmet += (r.holds && !s.holds) as usize;
+            let a = analyse(&s.mesh, 45.0);
+            let near = s.mesh.positions.iter().map(|p| { let p = DVec3::from(p.map(f64::from)); (p - p.clamp(wall.0, wall.1)).length() }).fold(99.0, f64::min) - j.clear[0].distance;
+            let hole = j.places.iter().filter_map(|p| if let Spot::Disc { at, axis, hole, .. } = &p.spot { Some(s.mesh.positions.iter().map(|p| { let d = DVec3::from(p.map(f64::from)) - *at; let n = axis.normalize(); (d - n * d.dot(n)).length() }).fold(99.0, f64::min) - hole) } else { None }).fold(99.0, f64::min);
+            if !a.watertight() || s.crossings > 0 || near < -0.01 || hole < -0.01 {
+                bad.push(format!("{n}: closed {} ({} open, {} shared), crossings {}, distance {near:.3}, hole {hole:.3}", a.watertight(), a.boundary_edges, a.non_manifold_edges, s.crossings));
+            }
+        }
+        println!("{made} made, {unmet} no longer hold when smooth\n{}", bad.join("\n"));
+        assert!(made > 35 && bad.is_empty());
+    }
+}

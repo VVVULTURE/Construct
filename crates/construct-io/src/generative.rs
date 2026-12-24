@@ -1,10 +1,10 @@
 //! From the studies in a design that make a shape to what construct-generative works out.
 
 use construct_fea::Patch;
-use construct_generative::{Progress, Why, Build, Clear, Join, JoinCase, Joined, Light, Making, Milling, Place, Push, Room, Spot};
+use construct_generative::{Progress, Why, Build, Clear, Join, JoinCase, Joined, Light, Lightest, Smooth, Making, Milling, Place, Push, Room, Spot};
 use construct_mesh::TriMesh;
 use construct_model::engine::{Scene, SceneBody};
-use construct_model::generative::{CaseFigures, CellShape, JoinOutcome, JoinPoint, JoinRoom, JoinSpot, JoinStudy, Made, Pad, Way, Wishes};
+use construct_model::generative::{CaseFigures, CellShape, JoinOutcome, JoinPoint, JoinRoom, JoinSpot, JoinStudy, Made, Pad, Smoothed, Way, Wishes};
 use construct_model::{BodyId, Document, FaceRef};
 use construct_params::Dim;
 use glam::DVec3;
@@ -200,6 +200,29 @@ pub fn stamp_now(scene: &Scene, doc: &Document, o: &JoinOutcome) -> Option<Strin
     stamp(scene, doc, &JoinStudy { material: o.material.clone(), wishes: o.wishes.clone(), tries: Default::default(), ..s.clone() }).ok()
 }
 
+fn figures(checked: &[construct_generative::Checked]) -> Vec<CaseFigures> {
+    let there = |v: f64| v.is_finite().then_some(v);
+    checked.iter().map(|c| CaseFigures { name: c.name.clone(), stress: there(c.stress), safety: there(c.stress).and(there(c.safety)), movement: there(c.stress).and(there(c.movement)), frequency: c.frequency }).collect()
+}
+
+/// The least safety of a smooth part by the study with cells half as large.
+pub fn least_safety(s: &Smooth) -> Option<f64> {
+    s.finer.as_ref()?.iter().map(|c| c.safety).reduce(f64::min)
+}
+
+/// The smooth part, with figures of its own; none where the cells keep the limits and it would not,
+/// or where there is no part that carries. An error only when stopped.
+pub fn smooth_if(j: &Join, q: &Joined, l: &Light, r: &Lightest, stop: &AtomicBool) -> Result<Option<Smooth>, String> {
+    if r.checked.iter().any(|c| !c.stress.is_finite()) {
+        return Ok(None);
+    }
+    match construct_generative::smooth(j, q, l, &r.outcome, stop) {
+        Err(e) if e == construct_fea::STOPPED => Err(e),
+        Err(_) => Ok(None),
+        Ok(s) => Ok((s.holds || !r.holds).then_some(s)),
+    }
+}
+
 /// Works out one variant of a study, see [`JoinStudy::variants`]. What goes wrong is told in the
 /// outcome; only a stop gives none.
 pub fn work_out(scene: &Scene, doc: &Document, s: &JoinStudy, threads: usize, stop: &AtomicBool, on: &mut (dyn FnMut(&Progress) -> bool + Send)) -> Option<JoinOutcome> {
@@ -208,23 +231,37 @@ pub fn work_out(scene: &Scene, doc: &Document, s: &JoinStudy, threads: usize, st
     let r = stamp(scene, doc, s).and_then(|t| {
         o.stamp = t;
         let (j, q, light) = join_study(scene, doc, s)?;
-        let r = construct_generative::lightest(&q.problem, &Light { threads, ..light }, stop, on)?;
-        Ok((j, q, r))
+        let light = Light { threads, ..light };
+        let mut r = construct_generative::lightest(&q.problem, &light, stop, on)?;
+        // as it will be read from the file, so that the shape made from that is the one looked at here
+        let a = &r.outcome;
+        let shape = CellShape::new(a.origin.to_array(), a.cell, a.dims, &q.new_cells(a)).with_field(&a.field);
+        let smooth = match shape.field() {
+            Some(f) => {
+                r.outcome.field = f;
+                smooth_if(&j, &q, &light, &r, stop)?
+            }
+            None => None,
+        };
+        Ok((j, r, shape, smooth))
     });
     o.seconds = from.elapsed().as_secs_f64();
     match r {
         Err(e) if e == construct_fea::STOPPED => return None,
         Err(e) => o.failed = e,
-        Ok((j, q, r)) => {
+        Ok((j, r, shape, smooth)) => {
             let a = &r.outcome;
-            let there = |v: f64| v.is_finite().then_some(v);
             (o.holds, o.settled, o.steps, o.pieces) = (r.holds, a.why == Why::Settled, a.steps, a.pieces);
             o.volume = a.solid.iter().filter(|s| **s).count() as f64 * a.cell.powi(3);
             o.mass = o.volume * j.material.density / 1000.0;
             o.thinnest = a.thinnest(j.member);
             o.hanging = construct_generative::unheld(&a.solid, a.dims, 2, 1, 45.0).len();
-            o.cases = r.checked.iter().map(|c| CaseFigures { name: c.name.clone(), stress: there(c.stress), safety: there(c.stress).and(there(c.safety)), movement: there(c.stress).and(there(c.movement)), frequency: c.frequency }).collect();
-            o.shape = Some(CellShape::new(a.origin.to_array(), a.cell, a.dims, &q.new_cells(a)));
+            o.cases = figures(&r.checked);
+            o.shape = Some(shape);
+            if let Some(s) = smooth {
+                (o.mass, o.volume, o.holds, o.cases) = (s.mass, s.volume, s.holds, figures(&s.checked));
+                o.smooth = Some(Smoothed { fuller: s.fuller, off: s.off, finer: least_safety(&s) });
+            }
         }
     }
     Some(o)
@@ -247,8 +284,26 @@ pub fn time_a_step(scene: &Scene, doc: &Document, s: &JoinStudy, threads: usize,
     }
 }
 
-/// The new part of an outcome as a mesh.
-pub fn outcome_mesh(o: &JoinOutcome) -> Option<TriMesh> {
+/// The new part of an outcome as a mesh: the smooth one it has the figures of, which takes the study
+/// it was made for as it was then.
+pub fn outcome_mesh(scene: &Scene, doc: &Document, o: &JoinOutcome) -> Result<TriMesh, String> {
+    let Some(how) = &o.smooth else { return outcome_cells(o).ok_or_else(|| "its shape cannot be read".into()) };
+    if stamp_now(scene, doc, o).as_ref() != Some(&o.stamp) {
+        return Err("the study or the design changed since, and the smooth shape is made from both: undo that, or work it out again".into());
+    }
+    let s = doc.joins.iter().find(|j| j.name == o.study).ok_or("its study is gone")?;
+    let (j, q, light) = join_study(scene, doc, &JoinStudy { material: o.material.clone(), wishes: o.wishes.clone(), tries: Default::default(), ..s.clone() })?;
+    let shape = o.shape.as_ref().ok_or("it has no shape")?;
+    let (Some(new), Some(field)) = (shape.cells(), shape.field()) else { return Err("its shape cannot be read".into()) };
+    if new.len() != q.clear.len() || shape.dims != q.dims {
+        return Err("its shape does not fit the study".into());
+    }
+    let solid = (0..new.len()).map(|e| new[e] || q.places.iter().zip(&q.bodies).any(|(p, b)| *b && p[e])).collect();
+    construct_generative::smooth_mesh(&j, &q, &light, &construct_generative::Outcome::of_cells(q.origin, j.cell, q.dims, solid, field), how.fuller)
+}
+
+/// The same with the steps of its cells.
+pub fn outcome_cells(o: &JoinOutcome) -> Option<TriMesh> {
     let s = o.shape.as_ref()?;
     Some(construct_generative::shape_of(DVec3::from_array(s.origin), s.cell, s.dims, &s.cells()?))
 }
@@ -267,7 +322,7 @@ pub fn made_words(m: &Made) -> String {
 /// Outcomes as CSV (RFC 4180 quoting). `now` gives the stamp a study's variant would have now.
 pub fn outcomes_csv(all: &[JoinOutcome], now: &dyn Fn(&JoinOutcome) -> Option<String>) -> String {
     let quoted = |t: &str| if t.contains([',', '"', '\n', '\r']) { format!("\"{}\"", t.replace('"', "\"\"")) } else { t.to_string() };
-    let mut out = String::from("study,material,made,smallest thickness,result,mass g,volume mm3,highest stress MPa,safety,movement mm,thinnest mm,hanging cells,pieces,steps,settled,seconds,up to date,beaten\r\n");
+    let mut out = String::from("study,material,made,smallest thickness,result,mass g,volume mm3,highest stress MPa,safety,movement mm,thinnest mm,hanging cells,pieces,steps,settled,seconds,up to date,beaten,smooth,safety with finer cells\r\n");
     for o in all {
         let stress = o.cases.iter().map(|c| c.stress).collect::<Option<Vec<_>>>().and_then(|v| v.into_iter().reduce(f64::max));
         let some = |v: Option<f64>| v.map_or(String::new(), |v| format!("{v:.6}"));
@@ -294,6 +349,8 @@ pub fn outcomes_csv(all: &[JoinOutcome], now: &dyn Fn(&JoinOutcome) -> Option<St
             format!("{:.1}", o.seconds),
             yes(now(o).as_ref() == Some(&o.stamp)),
             yes(all.iter().any(|q| q.study == o.study && q.beats(o))),
+            yes(o.smooth.is_some()),
+            some(o.smooth.as_ref().and_then(|s| s.finer)),
         ];
         out += &row.iter().map(|t| quoted(t)).collect::<Vec<_>>().join(",");
         out += "\r\n";

@@ -335,7 +335,7 @@ fn in_little_room_members_are_less_than_a_cell_thinner() {
 fn the_thinnest_member_is_measured() {
     // a bar of 2 by 8 cells is thinner than 5, and not than 2
     let solid: Vec<bool> = (0..20 * 20 * 20).map(|e| [e / 20 % 20, e / 400]).map(|[j, k]| (9..11).contains(&j) && (6..14).contains(&k)).collect();
-    let o = Outcome { origin: DVec3::ZERO, cell: 1.0, dims: [20; 3], density: vec![], solid, kept_cells: vec![false; 8000], part: vec![true; 8000], plate: None, kept: 0.0, compliance: vec![], whole: vec![], grey: 0.0, pieces: 1, steps: 0, why: Why::Settled };
+    let o = Outcome { origin: DVec3::ZERO, cell: 1.0, dims: [20; 3], density: vec![], field: vec![], solid, kept_cells: vec![false; 8000], part: vec![true; 8000], plate: None, kept: 0.0, compliance: vec![], whole: vec![], grey: 0.0, pieces: 1, steps: 0, why: Why::Settled };
     assert!(o.thinner_than(2.0).is_empty());
     // to a cell either way, as cells are all it has to measure with
     assert!((2.0..=3.0).contains(&o.thinnest(6.0)), "{}", o.thinnest(6.0));

@@ -326,7 +326,14 @@ pub struct CellShape {
     pub cell: f64,
     pub dims: [usize; 3],
     runs: String,
+    /// How full the cells near the surface were, from 0 to 1, two characters each: what a smooth
+    /// surface is made from.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    near: String,
 }
+
+/// The digits of [`CellShape::near`].
+const DIGITS: &[u8; 64] = b"0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz-_";
 
 impl CellShape {
     pub fn new(origin: [f64; 3], cell: f64, dims: [usize; 3], full: &[bool]) -> CellShape {
@@ -340,7 +347,40 @@ impl CellShape {
             n += 1;
         }
         lengths.push(n);
-        CellShape { origin, cell, dims, runs: lengths.iter().map(|l| format!("{l:x}")).collect::<Vec<_>>().join(" ") }
+        CellShape { origin, cell, dims, runs: lengths.iter().map(|l| format!("{l:x}")).collect::<Vec<_>>().join(" "), near: String::new() }
+    }
+
+    /// Which cells are within three of one of the other kind.
+    fn by_surface(&self, cells: &[bool]) -> Vec<bool> {
+        let n = self.dims;
+        let step = [1, n[0], n[0] * n[1]];
+        let at = |e: usize, a: usize| e / step[a] % n[a];
+        let mut out: Vec<bool> = (0..cells.len()).map(|e| (0..3).any(|a| (at(e, a) > 0 && cells[e - step[a]] != cells[e]) || (at(e, a) + 1 < n[a] && cells[e + step[a]] != cells[e]))).collect();
+        for a in 0..3 {
+            let from = out.clone();
+            (0..out.len()).for_each(|e| out[e] = (at(e, a).saturating_sub(3)..(at(e, a) + 4).min(n[a])).any(|i| from[e - at(e, a) * step[a] + i * step[a]]));
+        }
+        out
+    }
+
+    /// Keeps how full each cell was as well, where that matters: near the surface.
+    pub fn with_field(mut self, field: &[f32]) -> CellShape {
+        let Some(cells) = self.cells().filter(|c| c.len() == field.len()) else { return self };
+        self.near = self.by_surface(&cells).iter().zip(field).filter(|n| *n.0).flat_map(|(_, v)| { let v = (v.clamp(0.0, 1.0) * 4095.0).round() as usize; [DIGITS[v / 64] as char, DIGITS[v % 64] as char] }).collect();
+        self
+    }
+
+    /// How full the cells were, those further from the surface quite; none when that was not kept or
+    /// is damaged.
+    pub fn field(&self) -> Option<Vec<f32>> {
+        let cells = self.cells()?;
+        let near = self.by_surface(&cells);
+        let digits = self.near.bytes().map(|b| DIGITS.iter().position(|d| *d == b)).collect::<Option<Vec<_>>>()?;
+        if digits.len() != 2 * near.iter().filter(|n| **n).count() || (digits.is_empty() && !cells.is_empty()) {
+            return None;
+        }
+        let mut kept = digits.chunks_exact(2).map(|d| (d[0] * 64 + d[1]) as f32 / 4095.0);
+        Some(near.iter().zip(&cells).map(|(n, c)| if *n { kept.next().unwrap_or(0.0) } else { *c as u8 as f32 }).collect())
     }
 
     /// The cells again; none when the text is damaged, whatever sizes it names.
@@ -352,6 +392,18 @@ impl CellShape {
         }
         Some(lengths.iter().enumerate().flat_map(|(i, l)| std::iter::repeat_n(i % 2 == 1, *l)).collect())
     }
+}
+
+/// How the smooth part of an outcome was made, and what else is known of it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Smoothed {
+    /// How much fuller than its cells (mm).
+    pub fuller: f64,
+    /// The furthest its surface is from theirs (mm).
+    pub off: f64,
+    /// The least safety by a study with cells half as large.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub finer: Option<f64>,
 }
 
 /// One answer to a study, kept with the design.
@@ -385,6 +437,10 @@ pub struct JoinOutcome {
     pub cases: Vec<CaseFigures>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub shape: Option<CellShape>,
+    /// When there is one, mass, volume, `holds` and the cases are those of the smooth part, and else
+    /// those of the cells.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub smooth: Option<Smoothed>,
 }
 
 impl JoinOutcome {

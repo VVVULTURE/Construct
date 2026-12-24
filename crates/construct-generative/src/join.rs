@@ -107,26 +107,26 @@ const MOST: usize = 3_000_000;
 const MANY: usize = 300_000;
 
 /// A grid of cells with ways to fill it.
-struct Cells {
-    origin: DVec3,
-    cell: f64,
-    dims: [usize; 3],
+pub(crate) struct Cells {
+    pub origin: DVec3,
+    pub cell: f64,
+    pub dims: [usize; 3],
 }
 
 impl Cells {
-    fn count(&self) -> usize {
+    pub fn count(&self) -> usize {
         self.dims.iter().product()
     }
 
-    fn at(&self, e: usize) -> [usize; 3] {
+    pub fn at(&self, e: usize) -> [usize; 3] {
         [e % self.dims[0], e / self.dims[0] % self.dims[1], e / self.dims[0] / self.dims[1]]
     }
 
-    fn id(&self, at: [usize; 3]) -> usize {
+    pub fn id(&self, at: [usize; 3]) -> usize {
         (at[2] * self.dims[1] + at[1]) * self.dims[0] + at[0]
     }
 
-    fn middle(&self, at: [usize; 3]) -> DVec3 {
+    pub fn middle(&self, at: [usize; 3]) -> DVec3 {
         self.origin + (DVec3::from_array(at.map(|v| v as f64)) + 0.5) * self.cell
     }
 
@@ -135,7 +135,7 @@ impl Cells {
         if way.length() > 0.0 { 0.5 * self.cell * (way.x.abs() + way.y.abs() + way.z.abs()) / way.length() } else { self.cell }
     }
 
-    fn inside(&self, m: &TriMesh) -> Vec<bool> {
+    pub fn inside(&self, m: &TriMesh) -> Vec<bool> {
         construct_fea::cells_inside(m, self.origin, self.cell, self.dims)
     }
 
@@ -211,7 +211,7 @@ impl Cells {
 
     /// By axis: the empty cells with some of the body on both sides along the two others. Those are
     /// in a hole along it.
-    fn between(&self, body: &[bool]) -> [Vec<bool>; 3] {
+    pub fn between(&self, body: &[bool]) -> [Vec<bool>; 3] {
         let n = self.dims;
         let step = [1, n[0], n[0] * n[1]];
         let sides: Vec<Vec<bool>> = (0..3)

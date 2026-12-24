@@ -45,14 +45,36 @@ pub fn run(args: &[String], scene: &Scene, doc: &Document) -> Result<(), String>
             println!("  everything needed is there");
             continue;
         }
-        let r = construct_generative::lightest(&q.problem, &l, &std::sync::atomic::AtomicBool::new(false), &mut |g| {
+        let mut r = construct_generative::lightest(&q.problem, &l, &std::sync::atomic::AtomicBool::new(false), &mut |g| {
             eprint!("\rstep {} of at most {}, {:.1}% of the room ", g.step, g.steps, g.kept * 100.0);
             true
         })?;
         eprintln!();
+        // with --cells the shape keeps the steps of its cells
+        let smooth = if args.iter().any(|a| a == "--cells") { None } else { construct_io::generative::smooth_if(&j, &q, &l, &r, &Default::default())? };
+        let cells = r.mass;
+        if let Some(s) = &smooth {
+            (r.mass, r.holds, r.checked) = (s.mass, s.holds, s.checked.clone());
+        }
         crate::lightest::tell(&r, &l);
+        if let Some(s) = &smooth {
+            let fuller = if s.fuller > 0.0 { format!("; made {:.2} mm fuller to keep the limits", s.fuller) } else { String::new() };
+            println!("  that is the smooth part, up to {:.2} mm from its cells, which weigh {cells:.2} g{fuller}", s.off);
+            if let Some(f) = construct_io::generative::least_safety(s) {
+                println!("  with cells half as large its safety is {f:.2}");
+            }
+            if s.crossings > 0 {
+                println!("  note: its surface goes through itself in {} places; repair the mesh, or take a finer detail", s.crossings);
+            }
+            if s.hollows > 0 {
+                println!("  it has {} closed hollow{} inside", s.hollows, if s.hollows == 1 { "" } else { "s" });
+            }
+            if s.mesh.triangle_count() > 500_000 {
+                println!("  note: {} triangles; a coarser detail gives fewer", s.mesh.triangle_count());
+            }
+        }
         if let Some(o) = &out {
-            std::fs::write(o, construct_mesh::write_stl_binary(&q.new_part(&r.outcome), "Construct joined places")).map_err(|e| e.to_string())?;
+            std::fs::write(o, construct_mesh::write_stl_binary(&smooth.map_or_else(|| q.new_part(&r.outcome), |s| s.mesh), "Construct joined places")).map_err(|e| e.to_string())?;
             println!("the new part between the places -> {o}; places that are bodies stay the bodies they are");
         }
     }

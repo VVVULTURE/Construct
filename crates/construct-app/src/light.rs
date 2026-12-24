@@ -214,11 +214,20 @@ pub(super) fn wishes_ui(ui: &mut egui::Ui, w: &mut Wishes, first: u8, missing: &
     typed
 }
 
+/// Makes the shape to add of what was found, and may put its own figures in the place of those of the
+/// cells. Beside it what to say about the check.
+pub(super) type Finish = Box<dyn FnOnce(&mut Lightest, &AtomicBool) -> Result<(TriMesh, String), String>>;
+
+/// What was said of a shape that has the steps of its cells.
+pub(super) const STEPS: &str = "Checked by a stress study of this shape with the same cells. It still has their steps: smooth it, model over it, and check the final part again with a finer detail.";
+
 /// What a run found: the figures, what they were asked to be, and the shape to add.
 pub(super) struct Found {
     pub light: Lightest,
     pub asked: Light,
     pub shape: TriMesh,
+    /// How the shape was checked.
+    pub said: String,
 }
 
 /// A run in the background, of a study `Q`, and its answer.
@@ -252,7 +261,7 @@ impl Drop for Running {
 }
 
 /// Works something out on a thread of its own, from a design and its model as they are now.
-fn start(doc: Document, ctx: egui::Context, work: impl FnOnce(&Scene, &Document) -> Result<(construct_generative::Problem, Light, Box<dyn FnOnce(&Lightest) -> TriMesh>), String> + Send + 'static) -> Running {
+fn start(doc: Document, ctx: egui::Context, work: impl FnOnce(&Scene, &Document) -> Result<(construct_generative::Problem, Light, Finish), String> + Send + 'static) -> Running {
     let (tx, rx) = channel();
     let stop = Arc::new(AtomicBool::new(false));
     let progress = Arc::new(Mutex::new(None));
@@ -261,15 +270,15 @@ fn start(doc: Document, ctx: egui::Context, work: impl FnOnce(&Scene, &Document)
         let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             let sc = super::sim::fresh_scene(&doc);
             let (p, asked, shape) = work(&sc, &doc)?;
-            let light = construct_generative::lightest(&p, &asked, &halt, &mut |g| {
+            let mut light = construct_generative::lightest(&p, &asked, &halt, &mut |g| {
                 if let Ok(mut p) = told.lock() {
                     *p = Some(g.clone());
                 }
                 ctx.request_repaint();
                 true
             })?;
-            let shape = shape(&light);
-            Ok(Found { light, asked, shape })
+            let (shape, said) = shape(&mut light, &halt)?;
+            Ok(Found { light, asked, shape, said })
         }));
         let _ = tx.send(r.unwrap_or_else(|_| Err("the calculation failed; try another detail or thickness".into())));
         ctx.request_repaint();
@@ -307,7 +316,7 @@ impl<Q: Clone + PartialEq> Work<Q> {
     }
 
     #[allow(clippy::type_complexity)]
-    pub fn begin(&mut self, of: Q, design: u64, doc: &Document, ctx: &egui::Context, work: impl FnOnce(&Scene, &Document) -> Result<(construct_generative::Problem, Light, Box<dyn FnOnce(&Lightest) -> TriMesh>), String> + Send + 'static) {
+    pub fn begin(&mut self, of: Q, design: u64, doc: &Document, ctx: &egui::Context, work: impl FnOnce(&Scene, &Document) -> Result<(construct_generative::Problem, Light, Finish), String> + Send + 'static) {
         self.error = None;
         self.pending = Some((of, design));
         self.run = Some(start(doc.clone(), ctx.clone(), work));
@@ -383,7 +392,7 @@ impl<Q: Clone + PartialEq> Work<Q> {
         });
         let b = ui.add_enabled(!self.added, egui::Button::new(if self.added { "Added to the design" } else { "Add the shape to the design" })).on_hover_text(tip);
         mark(ui, "light-add", &b);
-        ui.label(RichText::new("Checked by a stress study of this shape with the same cells. It still has their steps: smooth it, model over it, and check the final part again with a finer detail.").weak().small());
+        ui.label(RichText::new(&f.said).weak().small());
         b.clicked().then_some(f)
     }
 
@@ -547,7 +556,7 @@ impl App {
                         }
                     }
                 }
-                Ok((p, w.light, Box::new(|r: &Lightest| r.outcome.shape())))
+                Ok((p, w.light, Box::new(|r: &mut Lightest, _: &AtomicBool| Ok((r.outcome.shape(), STEPS.into())))))
             });
         }
         if l.work.take() {

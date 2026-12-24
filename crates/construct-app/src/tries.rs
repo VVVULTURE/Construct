@@ -316,6 +316,13 @@ impl App {
                     ui.colored_label(NEED, format!("Beaten in everything by {}", short(&b.material, &b.wishes.made, &b.wishes.member)));
                 }
                 ui.label(RichText::new(format!("{} mm³, thinnest {:.2} mm, {} steps{}, {}{}", grouped(o.volume.round() as usize), o.thinnest, o.steps, if o.settled { "" } else { " (its limit)" }, while_words(o.seconds), if o.hanging > 0 { format!(", {} cells hang free if printed upwards", o.hanging) } else { String::new() })).weak().small());
+                if let Some(s) = &o.smooth {
+                    let finer = s.finer.map_or(String::new(), |f| format!(", safety {f:.2} with cells half as large"));
+                    let fuller = if s.fuller > 0.0 { format!(", made {:.2} mm fuller to hold", s.fuller) } else { String::new() };
+                    ui.label(RichText::new(format!("smooth, up to {:.2} mm from its cells{fuller}{finer}", s.off)).weak().small());
+                } else {
+                    ui.label(RichText::new("with the steps of its cells").weak().small());
+                }
                 let r = ui.small_button("Add the shape to the design");
                 mark(ui, &format!("try-add-{i}"), &r);
                 if r.clicked() {
@@ -341,9 +348,13 @@ impl App {
             all.remove(i);
             self.apply(Command::SetOutcomes { outcomes: all });
         } else if let Some(i) = add {
-            match outcome_mesh(&all[i]) {
-                Some(m) => drop(self.add_shape(&m, "Joining part", vec![], "The new part is in the design as a mesh body. The places it joins stay bodies of their own.")),
-                None => self.error("The shape of this outcome cannot be read."),
+            let made = match self.scene.clone() {
+                Some(sc) => outcome_mesh(&sc, &self.doc, &all[i]),
+                None => Err("the design has no model yet".into()),
+            };
+            match made {
+                Ok(m) => drop(self.add_shape(&m, "Joining part", vec![], "The new part is in the design as a mesh body. The places it joins stay bodies of their own.")),
+                Err(e) => self.error(format!("This shape cannot be added: {e}.")),
             }
         }
     }
