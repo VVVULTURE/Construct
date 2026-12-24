@@ -1,6 +1,7 @@
 //! Skins out of several lines: one carried along another, or run through one after the other.
 
 use super::*;
+use crate::make::long;
 use glam::DQuat;
 
 impl Line {
@@ -17,6 +18,19 @@ impl Line {
         l
     }
 
+    /// `total` faces among pieces by their length, one each at least: the next always to where
+    /// the faces are longest.
+    fn shared(pieces: &[Vec<DVec3>], total: usize) -> Result<Vec<usize>, String> {
+        Line::counts(pieces, 1)?;
+        let mut n = vec![1usize; pieces.len()];
+        for _ in pieces.len()..total {
+            let long = |i: usize| long(&pieces[i]) / n[i] as f64;
+            let k = (0..n.len()).max_by(|a, b| long(*a).total_cmp(&long(*b)).then(b.cmp(a))).unwrap_or(0);
+            n[k] += 1;
+        }
+        Ok(n)
+    }
+
     fn middle(&self) -> DVec3 {
         self.places.iter().sum::<DVec3>() / self.places.len() as f64
     }
@@ -25,18 +39,20 @@ impl Line {
     /// to lie closest to the one before. Where all have as many pieces, those belong together
     /// too, so that corners meet corners.
     pub fn alike(all: &[Vec<Vec<DVec3>>], n: u32) -> Result<Vec<Line>, String> {
-        let first = Line::along(all.first().ok_or("no lines")?, n)?;
+        let first = all.first().ok_or("no lines")?;
+        let as_many = all.iter().all(|q| q.len() == first.len());
+        // else each has as many faces in all, shared out among its own pieces
+        let total = all.iter().map(Vec::len).max().unwrap_or(1).max(n as usize);
         let mut out: Vec<Line> = vec![];
         for p in all {
-            let as_many = p.len() == all[0].len() && all.iter().all(|q| q.len() == p.len());
-            let l = if as_many { Line::with_counts(p, &Line::counts(&all[0], n)?)? } else { Line::with_counts(&[p.concat()], &[first.places.len() - usize::from(!first.round)])? };
-            if l.round != first.round {
-                return Err("either all of the lines go round, or none".into());
-            }
+            let l = Line::with_counts(p, &if as_many { Line::counts(first, n)? } else { Line::shared(p, total)? })?;
             let Some(before) = out.last() else {
                 out.push(l);
                 continue;
             };
+            if l.round != before.round {
+                return Err("either all of the lines go round, or none".into());
+            }
             let (a, b) = (before.middle(), l.middle());
             let off = |l: &Line| before.places.iter().zip(&l.places).map(|(p, q)| ((*p - a) - (*q - b)).length_squared()).sum::<f64>();
             let ways = [l.clone(), l.reversed()];
@@ -249,11 +265,33 @@ mod tests {
         let c = Cage::lofted(&l, 3, false, true).unwrap();
         let v = sound(&c);
         assert!(v > PI * 25.0 * 20.0 && v < 2000.0, "{v}");
+        // the ends are what was given: straight sides with corners, and round
+        let m = c.mesh(4);
+        let (mut low, mut high) = (0, 0);
+        for p in &m.points {
+            let q = *p;
+            let side = q.x.abs().max(q.y.abs());
+            if q.z < 1e-6 && side > 3.0 {
+                assert!(side < 5.0 + 1e-5);
+                low += usize::from(side > 5.0 - 1e-5);
+            }
+            if q.z > 20.0 - 1e-5 && q.truncate().length() > 4.9 {
+                assert!(q.truncate().length() < 5.02);
+                high += 1;
+            }
+        }
+        assert!(low > 60 && high > 60, "{low} {high}");
+        let corner = m.points.iter().map(|p| (p[0] - 5.0).hypot(p[1] - 5.0).hypot(p[2])).fold(f64::MAX, f64::min);
+        assert!(corner < 1e-5, "{corner}");
         // the corner of the square goes to the circle at 45 degrees, not aslant
         for i in 0..16 {
             let (a, b) = (l[0].places[i].truncate().normalize(), l[1].places[i].truncate().normalize());
             assert!(a.dot(b) > 0.95, "{i} {a} {b}");
         }
+        // a triangle into a square: sides and corners of both stay
+        let l = Line::alike(&[poly(&[[-6.0, -4.0, 0.0], [6.0, -4.0, 0.0], [0.0, 7.0, 0.0]]), square(5.0, 10.0)], 12).unwrap();
+        assert_eq!(l.iter().map(|l| (l.places.len(), l.corner.iter().filter(|c| **c).count())).collect::<Vec<_>>(), [(12, 3), (12, 4)]);
+        sound(&Cage::lofted(&l, 2, false, true).unwrap());
         // open lines make an open skin, both kinds together none
         let line = |z: f64| open(&[[0.0, 0.0, z], [10.0, 0.0, z]]);
         let l = Line::alike(&[line(0.0), line(5.0), line(12.0)], 3).unwrap();

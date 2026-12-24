@@ -12,7 +12,7 @@ pub struct Line {
     pub round: bool,
 }
 
-fn long(p: &[DVec3]) -> f64 {
+pub(crate) fn long(p: &[DVec3]) -> f64 {
     p.windows(2).map(|w| w[0].distance(w[1])).sum()
 }
 
@@ -140,7 +140,9 @@ impl Cage {
         let (along, across) = (if closed { n } else { n - 1 }, if round { rows.len() } else { rows.len() - 1 });
         for k in 0..across {
             c.faces.extend((0..along).map(|i| vec![at(k, i), at(k, i + 1), at(k + 1, i + 1), at(k + 1, i)]));
-            c.creases.extend((0..n).filter(|i| corner[k][*i] && corner[(k + 1) % rows.len()][*i]).map(|i| (edge(at(k, i), at(k + 1, i)), SHARP)));
+            // (a corner that ends here goes out within one face: without that edge its own row would
+            // be rounded there)
+            c.creases.extend((0..n).filter(|i| corner[k][*i] || corner[(k + 1) % rows.len()][*i]).map(|i| (edge(at(k, i), at(k + 1, i)), SHARP)));
         }
         for k in (0..rows.len()).filter(|k| sharp[*k]) {
             c.creases.extend((0..along).map(|i| (edge(at(k, i), at(k, i + 1)), SHARP)));
