@@ -1376,3 +1376,41 @@ fn faces_are_moved_by_clicks() {
     r.click("move-bodies");
     assert!(matches!(&r.a.dialog.as_ref().unwrap().kind, FeatureKind::Move { .. }) && r.a.dialog.as_ref().unwrap().field == Field::Bodies);
 }
+
+/// A plane can be clicked in the view: by its tile on an empty canvas, and by its name where a part
+/// stands before it.
+#[test]
+fn origin_planes_are_there_to_be_clicked() {
+    for part in [false, true] {
+        for (name, plane) in [("tile-XY", OriginPlane::XY), ("tile-XZ", OriginPlane::XZ), ("tile-YZ", OriginPlane::YZ)] {
+            let mut r = Run::new();
+            if part {
+                r.add("20");
+            }
+            r.shown();
+            (0..3).for_each(|_| r.frame(vec![]));
+            assert!(!r.a.handle_rects.contains_key(name));
+            r.a.run_tool("sketch");
+            (0..2).for_each(|_| r.frame(vec![]));
+            r.click(name);
+            r.frame(vec![]);
+            assert!(r.a.sketch.is_some(), "{name}");
+            assert!(matches!(&r.a.doc.features.last().unwrap().kind, FeatureKind::Sketch { plane: PlaneRef::Origin(p), .. } if *p == plane), "{name}");
+        }
+    }
+    // beside the name: the tile, where nothing is before it, and else the part's own face
+    for part in [false, true] {
+        let mut r = Run::new();
+        if part {
+            r.add("20");
+        }
+        r.shown();
+        (0..3).for_each(|_| r.frame(vec![]));
+        r.a.run_tool("sketch");
+        (0..2).for_each(|_| r.frame(vec![]));
+        let side = f64::from(r.a.model_extent) / 2.0 * 0.6;
+        r.click_on(if part { DVec3::new(3.0, 0.0, 3.0) } else { DVec3::new(side * 0.9, side * 0.9, 0.0) });
+        r.frame(vec![]);
+        assert!(matches!(&r.a.doc.features.last().unwrap().kind, FeatureKind::Sketch { plane, .. } if matches!(plane, PlaneRef::Face(_)) == part), "{:?}", r.a.doc.features.last());
+    }
+}

@@ -1238,6 +1238,8 @@ mod tests {
         let (mut r, ..) = plate();
         r.a.mill_settings.stock_margin = 4.5;
         r.a.mill_settings.finish = false;
+        click(&mut r, "mill-without");
+        (0..10).for_each(|_| r.frame(vec![]));
         click(&mut r, "mill-keep");
         let s = setup(&r);
         assert_eq!((s.zero.clone(), s.operations.len()), (Zero::Origin, 1));

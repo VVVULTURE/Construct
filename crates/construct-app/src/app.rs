@@ -1625,7 +1625,7 @@ impl App {
                     return;
                 }
                 self.pick_sketch_plane = true;
-                self.info("Pick a plane: click a planar face or a construction plane, or choose one in the browser (left).");
+                self.info("Click a plane in the view or in the browser, or a flat face.");
             }
             "extrude" | "revolve" => {
                 // the selected faces or sketch; else a sketch nothing uses yet; else ask
@@ -2435,22 +2435,74 @@ impl App {
         }
     }
 
-    /// The construction plane at a place on the canvas, unless something stands before it.
+    /// The origin planes as tiles in the view while a plane is asked for; those of a component
+    /// have planes of their own on show.
+    fn tiles(&self) -> Vec<(OriginPlane, construct_geom::Frame3, [DVec3; 4])> {
+        if !self.wants_plane() || self.home_planes().is_some() {
+            return vec![];
+        }
+        let side = f64::from(self.model_extent) / 2.0 * PLANE_SIZE;
+        [OriginPlane::XY, OriginPlane::XZ, OriginPlane::YZ].into_iter().filter_map(|p| {
+            let fr = self.frame_of(&PlaneRef::Origin(p))?;
+            let (x, y) = (fr.x * side, fr.y * side);
+            Some((p, fr, [fr.origin, fr.origin + x, fr.origin + x + y, fr.origin + y]))
+        }).collect()
+    }
+
+    /// Where the name of a tile stands, in the view.
+    fn tile_tag(&self, c: &[DVec3; 4], size: DVec2) -> Option<DVec2> {
+        self.cam.project((c[0] + c[2]) / 2.0, size)
+    }
+
+    fn draw_tiles(&mut self, ui: &egui::Ui, painter: &egui::Painter, rect: egui::Rect, size: DVec2) {
+        let bare = self.scene.as_ref().is_none_or(|s| !s.bodies.iter().any(|b| b.visible));
+        let place = |q: DVec2| rect.min + egui::vec2(q.x as f32, q.y as f32);
+        let over = ui.ctx().pointer_hover_pos().filter(|q| rect.contains(*q)).and_then(|q| self.seen_plane(DVec2::new(f64::from(q.x - rect.min.x), f64::from(q.y - rect.min.y)), size));
+        let mut marks = vec![];
+        for (p, _, c) in self.tiles() {
+            let at: Vec<egui::Pos2> = c.iter().filter_map(|q| self.cam.project(*q, size)).map(place).collect();
+            let Some(tag) = self.tile_tag(&c, size).map(place).filter(|_| at.len() == 4) else { continue };
+            let on = over.as_ref().is_some_and(|o| o.0 == PlaneRef::Origin(p));
+            let ink = Color32::from_rgb(255, 170, 60);
+            // behind a part it would lie over what is before it
+            if bare || on {
+                painter.add(egui::Shape::convex_polygon(at.clone(), ink.gamma_multiply(if on { 0.35 } else { 0.14 }), egui::Stroke::NONE));
+            }
+            painter.add(egui::Shape::closed_line(at, egui::Stroke::new(if on { 2.5 } else { 1.0 }, ink)));
+            let chip = egui::Rect::from_center_size(tag, TILE_TAG);
+            painter.rect_filled(chip, 4.0, if on { ink } else { Color32::from_rgb(60, 50, 36) });
+            painter.text(tag, egui::Align2::CENTER_CENTER, format!("{p:?}"), egui::FontId::proportional(12.0), if on { Color32::BLACK } else { ink });
+            marks.push((format!("tile-{p:?}"), chip));
+        }
+        self.mark_handles(marks);
+    }
+
+    /// The construction or origin plane at a place on the canvas, unless something stands before
+    /// it. The name of an origin plane is before everything.
     fn seen_plane(&self, px: DVec2, size: DVec2) -> Option<(PlaneRef, construct_geom::Frame3)> {
         let s = self.scene.as_ref()?;
         let (o, v) = self.cam.ray(px, size);
+        let tiles = self.tiles();
+        let half = DVec2::new(f64::from(TILE_TAG.x), f64::from(TILE_TAG.y)) / 2.0;
+        if let Some((p, fr, _)) = tiles.iter().find(|t| self.tile_tag(&t.2, size).is_some_and(|q| (q - px).abs().cmple(half).all())) {
+            return Some((PlaneRef::Origin(*p), *fr));
+        }
+        let hit = |fr: &construct_geom::Frame3| {
+            let t = (fr.origin - o).dot(fr.z()) / v.dot(fr.z());
+            let d = o + v * t - fr.origin;
+            (t.is_finite() && t > 0.0).then(|| (d.dot(fr.x), d.dot(fr.y), t))
+        };
         let e = f64::from(self.model_extent) / 2.0 * PLANE_SIZE;
         let (p, fr, t) = shown_planes(s, &self.doc, self.home_planes())
-            .filter_map(|(p, fr)| {
-                let t = (fr.origin - o).dot(fr.z()) / v.dot(fr.z());
-                let d = o + v * t - fr.origin;
-                (t.is_finite() && t > 0.0 && d.dot(fr.x).abs() <= e && d.dot(fr.y).abs() <= e).then_some((p, fr, t))
-            })
+            .filter_map(|(p, fr)| hit(&fr).filter(|(x, y, _)| x.abs() <= e && y.abs() <= e).map(|h| (p, fr, h.2)))
+            .chain(tiles.iter().filter_map(|(p, fr, _)| hit(fr).filter(|(x, y, _)| (0.0..=e).contains(x) && (0.0..=e).contains(y)).map(|h| (PlaneRef::Origin(*p), *fr, h.2))))
             .min_by(|a, b| a.2.total_cmp(&b.2))?;
         let first = match pick::pick_face(s, o, v) {
             Some(Hit::Face { point, .. }) => (point - o).dot(v) / v.length_squared(),
             _ => f64::INFINITY,
         };
+        // (a part that stands on the origin has faces in its planes: there the face is meant)
+        let first = if matches!(p, PlaneRef::Origin(_)) { first * (1.0 - 1e-6) } else { first };
         (t <= first).then_some((p, fr))
     }
 
@@ -3997,10 +4049,11 @@ impl App {
                 }
             }
         }
+        self.draw_tiles(ui, &painter, rect, size);
         // the construction plane a click would take
         if self.wants_plane()
             && let Some(q) = ui.ctx().pointer_hover_pos().filter(|q| rect.contains(*q))
-            && let Some((_, fr)) = self.seen_plane(DVec2::new(f64::from(q.x - rect.min.x), f64::from(q.y - rect.min.y)), size)
+            && let Some((PlaneRef::Construction(_) | PlaneRef::Copy(..), fr)) = self.seen_plane(DVec2::new(f64::from(q.x - rect.min.x), f64::from(q.y - rect.min.y)), size)
         {
             let c = plane_corners(&fr, f64::from(self.model_extent) / 2.0);
             let at: Vec<egui::Pos2> = c.iter().filter_map(|p| self.cam.project(*p, size)).map(|q| rect.min + egui::vec2(q.x as f32, q.y as f32)).collect();
@@ -4012,7 +4065,7 @@ impl App {
             painter.text(
                 rect.center_top() + egui::vec2(0.0, 18.0),
                 egui::Align2::CENTER_CENTER,
-                "Select a planar face or a construction plane, or one in the browser  (Esc cancels)",
+                "Click a plane or a flat face to draw on  (Esc cancels)",
                 egui::FontId::proportional(15.0),
                 Color32::from_rgb(255, 220, 120),
             );
@@ -5512,6 +5565,8 @@ fn expr_field(
 
 /// How large a construction plane is drawn, of half the model's extent.
 const PLANE_SIZE: f64 = 0.6;
+/// How large the name of an origin plane's tile is.
+const TILE_TAG: egui::Vec2 = egui::vec2(28.0, 18.0);
 
 /// The construction planes on show, with those patterns make.
 fn shown_planes<'a>(s: &'a Scene, doc: &'a Document, also: Option<FeatureId>) -> impl Iterator<Item = (PlaneRef, construct_geom::Frame3)> + use<'a> {
@@ -8354,7 +8409,7 @@ impl App {
             let Some(s) = self.scene.clone() else { return };
             self.mills_ui(ui, &s);
             ui.separator();
-            egui::CollapsingHeader::new("Without a setup").default_open(self.doc.mill_setups.is_empty()).show(ui, |ui| {
+            let more = egui::CollapsingHeader::new("Without a setup").show(ui, |ui| {
                 ui.label(RichText::new("2.5D roughing, wall finishing and drilling with one cutter, Z up and zero at the design's origin. These settings are not kept with the design.").weak().small());
                 let r = ui.button("Keep as a setup").on_hover_text("a setup in the design with this stock, cutter and these speeds");
                 sim::mark(ui, "mill-keep", &r);
@@ -8363,6 +8418,7 @@ impl App {
                 }
                 self.mill_ui(ui, &s);
             });
+            sim::mark(ui, "mill-without", &more.header_response);
             return;
         }
         self.print_ui(ui);
