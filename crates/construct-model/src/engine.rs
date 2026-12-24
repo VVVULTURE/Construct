@@ -131,6 +131,35 @@ impl State {
         self.copies.get(&b).copied().unwrap_or_else(|| (b, self.stands.get(&b).copied().unwrap_or(DMat4::IDENTITY)))
     }
 
+    /// The origins of components that were moved whole since `was` go along.
+    fn take_origins(&mut self, doc: &Document, was: &State) {
+        if self.shifted.is_empty() {
+            return;
+        }
+        for c in &doc.components {
+            let Some(o) = c.origin.filter(|o| was.plane_copies.contains_key(&(*o, 1))) else { continue };
+            // how far each body in it went
+            let mut by: Option<DMat4> = None;
+            let whole = crate::component::with_parts(&doc.components, &c.name).into_iter().flat_map(|c| &c.bodies).filter(|b| was.has(**b) && self.has(**b)).all(|b| {
+                let ((of, from), (now, to)) = (was.root(*b), self.root(*b));
+                let m = to * from.inverse();
+                self.shifted.contains(b) && of == now && by.get_or_insert(m).abs_diff_eq(m, 1e-7)
+            });
+            let Some(m) = by.filter(|_| whole) else { continue };
+            for n in 1..=3 {
+                if let Some(p) = self.plane_copies.get_mut(&(o, n)) {
+                    *p = Frame3 { origin: m.transform_point3(p.origin), x: m.transform_vector3(p.x), y: m.transform_vector3(p.y) };
+                }
+                if let Some((p, d)) = self.axis_copies.get_mut(&(o, n)) {
+                    (*p, *d) = (m.transform_point3(*p), m.transform_vector3(*d));
+                }
+            }
+            if let Some(p) = self.points.get_mut(&o) {
+                *p = m.transform_point3(*p);
+            }
+        }
+    }
+
     /// Notes that a body was moved as it is.
     fn shift(&mut self, body: BodyId, m: &DMat4) {
         let at = match self.copies.get_mut(&body) {
@@ -558,13 +587,20 @@ impl Engine {
             .collect();
         let mut seed = std::collections::hash_map::DefaultHasher::new();
         format!("{:?}", doc.units).hash(&mut seed);
-        // components decide what joints and constraints move
-        format!("{:?}", doc.components).hash(&mut seed);
         let mut prev = seed.finish();
+        // components decide what moves, what may not and which origins go along
+        let mut together = std::collections::hash_map::DefaultHasher::new();
+        for c in &doc.components {
+            (&c.name, &c.parent, &c.bodies, c.origin, c.grounded).hash(&mut together);
+        }
+        let together = together.finish();
         let hashes: Vec<u64> = active
             .iter()
             .map(|f| {
                 prev = Self::feature_hash(prev, doc, &ev, f);
+                if matches!(f.kind, FeatureKind::Joint { .. } | FeatureKind::Constrain { .. } | FeatureKind::Move { .. } | FeatureKind::Align { .. }) {
+                    prev = prev.rotate_left(1) ^ together;
+                }
                 prev
             })
             .collect();
@@ -598,7 +634,10 @@ impl Engine {
                 let mut next = state.clone();
                 next.shifted.clear();
                 match self.run(doc, &ev, f, &mut next, &mut status).and_then(|()| self.follow(doc, &state, &mut next, &mut status)) {
-                    Ok(()) => state = next,
+                    Ok(()) => {
+                        next.take_origins(doc, &state);
+                        state = next;
+                    }
                     Err(e) => status.errors.push(e),
                 }
             }
@@ -771,6 +810,10 @@ impl Engine {
                 let up = Frame3 { origin: p, x: DVec3::X, y: if moving { -DVec3::Y } else { DVec3::Y } };
                 Ok(d.map_or(up, |d| Frame3 { origin: p, ..face_frame(p, d) }))
             }
+            JointOrigin::Origin(id) => {
+                let f = *st.plane_copies.get(&(*id, 1)).ok_or("the component's origin is not available")?;
+                Ok(Frame3 { y: if moving { -f.y } else { f.y }, ..f })
+            }
             JointOrigin::Face(f) => {
                 let h = self.face(st, f, status)?;
                 let fi = self.kernel.face_info(h).map_err(ke)?;
@@ -874,11 +917,20 @@ impl Engine {
         Ok(())
     }
 
+    /// Refuses to move what a component holds in place.
+    fn may_move(doc: &Document, bodies: &[BodyId]) -> FResult<()> {
+        match bodies.iter().find_map(|b| doc.held_by(*b)) {
+            Some(c) => Err(format!("{} is grounded, so it stays where it is; unground it, or move the other part", c.name)),
+            None => Ok(()),
+        }
+    }
+
     /// Moves `body` and the rest of its component rigidly by `m`.
     fn move_group(&mut self, st: &mut State, fid: FeatureId, doc: &Document, body: BodyId, m: &DMat4) -> FResult<()> {
         if !st.has(body) {
             return Err(format!("body {body} is not available"));
         }
+        Self::may_move(doc, &[body])?;
         for id in doc.rigid_group(body) {
             if let Some(mesh) = st.meshes.get_mut(&id) {
                 *mesh = Arc::new(mesh.transformed(m));
@@ -3509,6 +3561,7 @@ impl Engine {
                 if to.body().is_some_and(|b| b == *body || with.contains(&b)) {
                     return Err("the target must be on another body than those that move".into());
                 }
+                Self::may_move(doc, &[&[*body], with.as_slice()].concat())?;
                 let off = if offset.trim().is_empty() { 0.0 } else { Self::len(ev, offset)? };
                 let ang = if angle.trim().is_empty() { 0.0 } else { Self::ang(ev, angle)? };
                 let ((p, u), (q, v)) = (self.align_on(from, ev, st, status)?, self.align_on(to, ev, st, status)?);
@@ -3697,6 +3750,7 @@ impl Engine {
                     }
                     return Ok(());
                 }
+                Self::may_move(doc, bodies)?;
                 for id in bodies {
                     if let Some(mesh) = st.meshes.get_mut(id) {
                         *mesh = Arc::new(mesh.transformed(&m));
@@ -3731,6 +3785,20 @@ impl Engine {
             FeatureKind::FeatureMirror { feature, body, plane, faces, also } => {
                 let image = mirror_in(&self.plane_frame(plane, st, status)?);
                 self.repeat_all(doc, fid, feature, also, body, faces.as_deref(), &[image], &[], st, status)?;
+            }
+            FeatureKind::ComponentOrigin { base, translate, angle } => {
+                let b = self.plane_frame(base, st, status)?;
+                let (x, z) = (b.x.normalize(), b.z().normalize());
+                let y = z.cross(x);
+                let [tx, ty, tz] = translate.each_ref().map(|t| Self::len(ev, t));
+                let (s, c) = Self::ang(ev, angle)?.sin_cos();
+                let at = b.origin + x * tx? + y * ty? + z * tz?;
+                let (x, y) = (x * c + y * s, y * c - x * s);
+                for (n, (p, q, d)) in [(x, y, x), (x, z, y), (y, z, z)].into_iter().enumerate() {
+                    st.plane_copies.insert((fid, n as u32 + 1), Frame3 { origin: at, x: p, y: q });
+                    st.axis_copies.insert((fid, n as u32 + 1), (at, d));
+                }
+                st.points.insert(fid, at);
             }
             FeatureKind::ConstructionPattern { of, kind, skip } => {
                 let mats = self.pattern_mats(kind, ev, st, status)?;
@@ -4697,6 +4765,17 @@ impl Engine {
                         Self::len(ev, t)
                     }
                 };
+                let own = |o: &JointOrigin| match o {
+                    // of the component that moves, or of one inside it
+                    JointOrigin::Origin(id) => Some(doc.component_of(*moving).is_some_and(|c| crate::component::with_parts(&doc.components, &c.name).into_iter().any(|c| c.origin == Some(*id)))),
+                    _ => None,
+                };
+                if !*as_built && own(on_moving) == Some(false) {
+                    return Err("that origin is not of the component that moves".into());
+                }
+                if !*as_built && own(target) == Some(true) {
+                    return Err("a component cannot be joined to its own origin".into());
+                }
                 let ft = self.joint_frame(target, false, st, ev, status)?;
                 let fm = if *as_built { ft } else { self.joint_frame(on_moving, true, st, ev, status)? };
                 let bound = |pair: &[String; 2], ang: bool| -> FResult<(f64, f64)> {

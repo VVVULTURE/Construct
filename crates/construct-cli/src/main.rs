@@ -85,7 +85,7 @@ USAGE:
   construct config <file.construct> [--capture NAME] [--apply NAME] [--remove NAME]   (named sets of parameters, suppression, materials and appearances)
   construct property <file.construct> BODY|COMPONENT [NAME=VALUE...] [--remove NAME] [--unlisted]   (told in the parts list unless --unlisted)
   construct part <file.construct> [NAME [QTY] [PROPERTY=VALUE...] [--material M] [--mass G] | --remove NAME]   (parts that are not modelled, for the parts list)
-  construct component <file.construct> [NAME BODY... [--part-number PN] [--in COMPONENT] | --remove NAME | --list]   (bodies that move together and count as one part)
+  construct component <file.construct> [NAME BODY... [--part-number PN] [--in COMPONENT] | --remove NAME | --place NAME [X Y Z] | --origin NAME [X Y Z] | --ground NAME | --unground NAME | --list]   (bodies that move together and count as one part)
   construct bench [N]                                  timed recompute benchmarks
   construct mcp                                        Model Context Protocol server on stdio (for AI agents)
   construct --version
@@ -753,7 +753,7 @@ fn main() -> ExitCode {
             if args.iter().any(|a| a == "--list") || args.len() == 2 {
                 for c in &doc.components {
                     let ids: Vec<String> = c.bodies.iter().map(|b| b.to_string()).collect();
-                    println!("{}{}{}: {}", c.name, if c.part_number.is_empty() { String::new() } else { format!(" ({})", c.part_number) }, if c.parent.is_empty() { String::new() } else { format!(" in {}", c.parent) }, ids.join(" "));
+                    println!("{}{}{}{}: {}", c.name, if c.part_number.is_empty() { String::new() } else { format!(" ({})", c.part_number) }, if c.parent.is_empty() { String::new() } else { format!(" in {}", c.parent) }, if c.grounded { ", grounded" } else { "" }, ids.join(" "));
                 }
                 return Ok(ExitCode::SUCCESS);
             }
@@ -768,8 +768,19 @@ fn main() -> ExitCode {
                 }
                 return Ok(ExitCode::SUCCESS);
             }
+            if let Some(component) = opt(&args, "--origin") {
+                let at = args.iter().position(|a| a == "--origin").unwrap_or(0) + 2;
+                let translate = std::array::from_fn(|i| args.get(at + i).cloned().unwrap_or_else(|| "0".into()));
+                let kind = construct_model::FeatureKind::ComponentOrigin { base: construct_model::PlaneRef::Origin(construct_model::OriginPlane::XY), translate, angle: "0 deg".into() };
+                let made = History::new().apply(&mut doc, &Command::GiveOrigin { component: component.clone(), kind }).map_err(|e| e.to_string())?.feature;
+                save(&doc, p)?;
+                println!("{component} has its origin: feature {}", made.map(|f| f.to_string()).unwrap_or_default());
+                return Ok(ExitCode::SUCCESS);
+            }
             let mut comps = doc.components.clone();
-            if let Some(name) = opt(&args, "--remove") {
+            if let Some((name, on)) = opt(&args, "--ground").map(|n| (n, true)).or(opt(&args, "--unground").map(|n| (n, false))) {
+                comps.iter_mut().find(|c| c.name == name).ok_or_else(|| format!("no component named {name}"))?.grounded = on;
+            } else if let Some(name) = opt(&args, "--remove") {
                 construct_model::component::dissolve(&mut comps, &name)?;
             } else {
                 let name = args.get(2).ok_or("missing component name")?.clone();
@@ -789,9 +800,9 @@ fn main() -> ExitCode {
                     bodies.push(a.parse::<construct_model::BodyId>().map_err(|e| format!("{a}: {e}"))?);
                 }
                 // one without bodies is an assembly to put others in
-                let properties = comps.iter().find(|c| c.name == name).map(|c| c.properties.clone()).unwrap_or_default();
+                let was = comps.iter().find(|c| c.name == name).cloned().unwrap_or_default();
                 comps.retain(|c| c.name != name);
-                comps.push(construct_model::Component { name, bodies, part_number: pn, properties, parent });
+                comps.push(construct_model::Component { name, bodies, part_number: pn, parent, ..was });
             }
             History::new().apply(&mut doc, &Command::SetComponents { components: comps }).map_err(|e| e.to_string())?;
             save(&doc, p)?;

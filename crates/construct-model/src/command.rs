@@ -99,6 +99,17 @@ pub enum Command {
     SetComponents {
         components: Vec<Component>,
     },
+    /// Gives a component an origin of its own, in place of the one it may have.
+    GiveOrigin {
+        component: String,
+        kind: FeatureKind,
+    },
+    /// Says in which component features were made, by the feature that is its origin.
+    SetHome {
+        ids: Vec<FeatureId>,
+        #[serde(default)]
+        origin: Option<FeatureId>,
+    },
     /// Places a component once more, with what is in it: an Occurrence of its bodies, in
     /// components of their own.
     PlaceComponent {
@@ -324,6 +335,7 @@ impl Command {
                         name,
                         suppressed: false,
                         kind: kind.clone(),
+                        home: None,
                     },
                 );
                 if let Some(r) = doc.rollback.as_mut()
@@ -385,6 +397,8 @@ impl Command {
                 let active = doc.active().iter().filter(|f| all.contains(&f.id)).count();
                 doc.features.retain(|f| !all.contains(&f.id));
                 doc.motions.iter_mut().for_each(|m| m.tracks.retain(|t| !all.contains(&t.joint)));
+                doc.components.iter_mut().for_each(|c| c.origin = c.origin.filter(|o| !all.contains(o)));
+                doc.features.iter_mut().for_each(|f| f.home = f.home.filter(|o| !all.contains(o)));
                 if let Some(r) = doc.rollback.as_mut() {
                     *r = r.saturating_sub(active).min(doc.features.len());
                 }
@@ -701,7 +715,41 @@ impl Command {
             }
             Command::SetComponents { components } => {
                 crate::component::check(components).map_err(CommandError::Invalid)?;
-                doc.components = components.clone();
+                for c in components {
+                    if c.origin.is_some_and(|o| !matches!(doc.feature(o).map(|f| &f.kind), Some(FeatureKind::ComponentOrigin { .. }))) {
+                        return Err(inv(format!("the origin of {} is no such feature", c.name)));
+                    }
+                }
+                let old = std::mem::replace(&mut doc.components, components.clone());
+                // a body taken out of the component it was made in stays out
+                for b in old.iter().flat_map(|c| &c.bodies) {
+                    if doc.component_of(*b).is_none()
+                        && let Some(f) = doc.feature_mut(b.0)
+                    {
+                        f.home = None;
+                    }
+                }
+            }
+            Command::GiveOrigin { component, kind } => {
+                if !matches!(kind, FeatureKind::ComponentOrigin { .. }) {
+                    return Err(inv("that is no origin".into()));
+                }
+                let at = doc.components.iter().position(|c| c.name == *component).ok_or_else(|| inv(format!("no component named {component}")))?;
+                if doc.components[at].origin.is_some() {
+                    return Err(inv(format!("{component} has an origin; edit that one")));
+                }
+                out = Command::AddFeature { name: Some(format!("{component} origin")), kind: kind.clone(), index: None }.apply(doc)?;
+                doc.components[at].origin = out.feature;
+                // shown when a plane is asked for, as the design's own origin is
+                doc.hidden_sketches.extend(out.feature);
+            }
+            Command::SetHome { ids, origin } => {
+                if let Some(o) = origin.filter(|o| doc.origin_of(*o).is_none()) {
+                    return Err(inv(format!("{o} is not the origin of a component")));
+                }
+                for id in ids {
+                    doc.feature_mut(*id).ok_or(CommandError::NoFeature(*id))?.home = *origin;
+                }
             }
             Command::PlaceComponent { component, translate, axis, angle } => {
                 let parts: Vec<Component> = crate::component::with_parts(&doc.components, component).into_iter().cloned().collect();
@@ -785,6 +833,8 @@ impl Command {
             Command::SetDrawings { .. } => "Drawing".into(),
             Command::SetSheetRule { .. } => "Sheet metal rule".into(),
             Command::SetComponents { .. } => "Components".into(),
+            Command::GiveOrigin { component, .. } => format!("Origin of {component}"),
+            Command::SetHome { .. } => "Component of features".into(),
             Command::PlaceComponent { component, .. } => format!("Place {component} again"),
             Command::SetConfigurations { .. } => "Configurations".into(),
             Command::CaptureConfiguration { name } => format!("Capture configuration {name}"),
@@ -1136,7 +1186,7 @@ fn for_each_expr_mut(kind: &mut FeatureKind, f: &mut dyn FnMut(&mut String)) {
             }
         }
         FeatureKind::Shell { thickness, .. } => f(thickness),
-        FeatureKind::Move { translate, angle, .. } | FeatureKind::Occurrence { translate, angle, .. } | FeatureKind::Derive { place: Some(Placed { translate, angle, .. }), .. } => {
+        FeatureKind::Move { translate, angle, .. } | FeatureKind::Occurrence { translate, angle, .. } | FeatureKind::ComponentOrigin { translate, angle, .. } | FeatureKind::Derive { place: Some(Placed { translate, angle, .. }), .. } => {
             translate.iter_mut().for_each(&mut *f);
             f(angle);
         }

@@ -21,6 +21,13 @@ pub struct Component {
     /// The component it is in; empty: the design itself.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub parent: String,
+    /// The feature that is its origin: a point, planes and axes that go where it goes. What is
+    /// made while the component is active belongs to it by way of this.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin: Option<crate::FeatureId>,
+    /// Held where it is: nothing moves it, neither a joint nor Move.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub grounded: bool,
 }
 
 /// Every component has a name of its own, every body is in one at most, and none is inside
@@ -37,6 +44,9 @@ pub fn check(all: &[Component]) -> Result<(), String> {
         crate::check_properties(&c.properties).map_err(|e| format!("{}: {e}", c.name))?;
         if !c.parent.is_empty() && !all.iter().any(|o| o.name == c.parent) {
             return Err(format!("{} is in a component called {}, which there is not", c.name, c.parent));
+        }
+        if c.origin.is_some() && all[..i].iter().any(|o| o.origin == c.origin) {
+            return Err(format!("{} has the origin of another component", c.name));
         }
         if let Some(b) = c.bodies.iter().find(|b| !bodies.insert(**b)) {
             return Err(format!("body {b} is in two components"));
@@ -166,6 +176,9 @@ pub fn again(all: &mut Vec<Component>, name: &str, mirrored: bool, body: impl Fn
             part_number: if mirrored { String::new() } else { c.part_number.clone() },
             properties: c.properties.clone(),
             parent: new(&c.parent).filter(|_| c.name != name).unwrap_or_else(|| c.parent.clone()),
+            // an origin is a feature, so a copy is given one of its own when it needs it
+            origin: None,
+            grounded: false,
         });
     }
 }
@@ -191,7 +204,7 @@ fn twin(all: &mut Vec<Component>, pairs: &[(BodyId, BodyId)], of: &str, placed: 
     let c = all.iter().find(|c| c.name == of)?.clone();
     let parent = twin(all, pairs, &c.parent, placed, mirrored)?;
     let name = next_name(of, mirrored, |n| all.iter().any(|o| o.name == *n));
-    all.push(Component { name: name.clone(), bodies: vec![], part_number: if mirrored { String::new() } else { c.part_number }, properties: c.properties, parent });
+    all.push(Component { name: name.clone(), bodies: vec![], part_number: if mirrored { String::new() } else { c.part_number }, properties: c.properties, parent, origin: None, grounded: false });
     Some(name)
 }
 
@@ -456,6 +469,49 @@ impl Document {
                 self.body_names.entry(to).or_insert(n);
             }
         }
+    }
+
+    /// The component whose origin a feature is.
+    pub fn origin_of(&self, id: crate::FeatureId) -> Option<&Component> {
+        self.components.iter().find(|c| c.origin == Some(id))
+    }
+
+    /// The component a feature was made in: the one that was active then.
+    pub fn home(&self, id: crate::FeatureId) -> Option<&Component> {
+        self.feature(id).and_then(|f| f.home).and_then(|o| self.origin_of(o))
+    }
+
+    /// Whether a feature is part of a component's own timeline: its origin, what was made while
+    /// it, or one inside it, was active, and what made bodies that are in it.
+    pub fn is_part_of(&self, id: crate::FeatureId, component: &str) -> bool {
+        with_parts(&self.components, component).iter().any(|c| c.origin == Some(id) || c.bodies.iter().any(|b| b.0 == id) || c.origin.is_some() && self.feature(id).is_some_and(|f| f.home == c.origin))
+    }
+
+    /// The components with the bodies in them that their own features made and that are in none
+    /// yet; nothing where there are no such bodies.
+    pub fn take_in(&self, made: impl IntoIterator<Item = BodyId>) -> Option<Vec<Component>> {
+        let mut new: Vec<(BodyId, String)> = Vec::new();
+        for b in made {
+            if self.component_of(b).is_none()
+                && let Some(c) = self.home(b.0)
+            {
+                new.push((b, c.name.clone()));
+            }
+        }
+        if new.is_empty() {
+            return None;
+        }
+        let mut all = self.components.clone();
+        for (b, name) in new {
+            all.iter_mut().filter(|c| c.name == name).for_each(|c| c.bodies.push(b));
+        }
+        Some(all)
+    }
+
+    /// The component that holds a body where it is, if one does: its own, or one that is in.
+    pub fn held_by(&self, body: BodyId) -> Option<&Component> {
+        let own = self.component_of(body)?;
+        inside(&self.components, &own.name).into_iter().find_map(|n| self.components.iter().find(|c| c.name == n && c.grounded))
     }
 
     /// The component holding `body`, if any.

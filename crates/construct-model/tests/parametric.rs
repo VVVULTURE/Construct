@@ -4584,7 +4584,7 @@ fn components_placed_again() {
     let mut doc = Document::new("again");
     let mut h = History::new();
     let ids: Vec<BodyId> = ["0", "20", "40"].iter().map(|x| BodyId(add(&mut doc, &mut h, bx("10", "10", "10", [x, "0", "0"])), 0)).collect();
-    let comp = |name: &str, bodies: Vec<BodyId>, parent: &str| Component { name: name.into(), bodies, part_number: if name == "Pin" { "P-1".into() } else { String::new() }, properties: if name == "Pin" { vec![Property { name: "Vendor".into(), value: "Acme".into(), listed: true }] } else { vec![] }, parent: parent.into() };
+    let comp = |name: &str, bodies: Vec<BodyId>, parent: &str| Component { name: name.into(), bodies, part_number: if name == "Pin" { "P-1".into() } else { String::new() }, properties: if name == "Pin" { vec![Property { name: "Vendor".into(), value: "Acme".into(), listed: true }] } else { vec![] }, parent: parent.into(), ..Default::default() };
     let components = vec![comp("Arm", vec![ids[0]], ""), comp("Pin", vec![ids[1]], "Arm"), comp("Base", vec![ids[2]], "")];
     h.apply(&mut doc, &Command::SetComponents { components: components.clone() }).unwrap();
     let place = |c: &str, y: &str| Command::PlaceComponent { component: c.into(), translate: ["0".into(), y.into(), "0".into()], axis: OriginAxis::Z, angle: "0 deg".into() };
@@ -5480,7 +5480,7 @@ fn component_pattern_follows_its_count() {
     let arm = BodyId(add(&mut doc, &mut h, bx("10", "10", "10", ["0", "0", "0"])), 0);
     let pin = BodyId(add(&mut doc, &mut h, bx("4", "4", "20", ["3", "3", "10"])), 0);
     let base = BodyId(add(&mut doc, &mut h, bx("5", "5", "5", ["-50", "0", "0"])), 0);
-    let comp = |n: &str, b, p: &str| construct_model::component::Component { name: n.into(), bodies: vec![b], part_number: format!("P-{n}"), properties: vec![Property { name: "Vendor".into(), value: n.into(), listed: true }], parent: p.into() };
+    let comp = |n: &str, b, p: &str| construct_model::component::Component { name: n.into(), bodies: vec![b], part_number: format!("P-{n}"), properties: vec![Property { name: "Vendor".into(), value: n.into(), listed: true }], parent: p.into(), ..Default::default() };
     h.apply(&mut doc, &Command::SetComponents { components: vec![comp("Arm", arm, ""), comp("Pin", pin, "Arm"), comp("Base", base, "")] }).unwrap();
     let count = |expr: &str| Command::SetParam { name: "count".into(), expr: expr.into(), comment: String::new() };
     h.apply(&mut doc, &count("3")).unwrap();
@@ -6060,7 +6060,7 @@ fn a_damaged_import_is_repaired() {
 #[test]
 fn copies_get_what_their_original_is_given_later() {
     let (mut doc, mut h, mut eng) = (Document::new("late"), History::new(), engine());
-    let comp = |name: &str, bodies: Vec<BodyId>, parent: &str| Component { name: name.into(), bodies, part_number: format!("{name}-1"), properties: vec![], parent: parent.into() };
+    let comp = |name: &str, bodies: Vec<BodyId>, parent: &str| Component { name: name.into(), bodies, part_number: format!("{name}-1"), properties: vec![], parent: parent.into(), ..Default::default() };
     let at = |s: &engine::Scene, b: BodyId| { let m = solid(s, b); (m.volume, m.centroid) };
     let near = |s: &engine::Scene, b: BodyId, v: f64, c: [f64; 3]| {
         let (w, d) = at(s, b);

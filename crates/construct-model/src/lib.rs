@@ -672,6 +672,9 @@ pub enum JointOrigin {
     /// of a ball, a construction point, a point of a sketch. Where that has no direction of its
     /// own, z is up, and down on the moving body, so that a body put on a point stays upright.
     On(AlignOn),
+    /// The origin of a component, by its feature: z as the component has it, the other way round
+    /// on the moving one, so that the two components come to stand alike.
+    Origin(FeatureId),
 }
 
 impl JointOrigin {
@@ -1355,6 +1358,15 @@ pub enum FeatureKind {
         bodies: Vec<BodyId>,
         translate: [String; 3],
         axis: OriginAxis,
+        angle: String,
+    },
+    /// The origin of a component: where `base` has its own, moved along it (x, y, and away from
+    /// it) and turned about its normal. Its planes are the copies 1 (xy), 2 (xz) and 3 (yz) of
+    /// this feature, its axes the copies 1 to 3 (x, y, z). They go along whenever the whole
+    /// component is moved.
+    ComponentOrigin {
+        base: PlaneRef,
+        translate: [String; 3],
         angle: String,
     },
     /// The same bodies once more, turned about an axis through the origin and then moved.
@@ -2071,6 +2083,7 @@ impl FeatureKind {
             FeatureKind::Combine { .. } => "Combine",
             FeatureKind::Move { .. } => "Move",
             FeatureKind::Occurrence { .. } => "Copy",
+            FeatureKind::ComponentOrigin { .. } => "Origin",
             FeatureKind::Mirror { .. } => "Mirror",
             FeatureKind::Pattern { .. } => "Pattern",
             FeatureKind::OccurrencePattern { kind: PatternKind::Mirror { .. }, .. } => "Component Mirror",
@@ -2306,7 +2319,7 @@ impl FeatureKind {
                 }
             }
             FeatureKind::Shell { thickness, .. } => v.push(thickness),
-            FeatureKind::Move { translate, angle, .. } | FeatureKind::Occurrence { translate, angle, .. } | FeatureKind::Derive { place: Some(Placed { translate, angle, .. }), .. } => {
+            FeatureKind::Move { translate, angle, .. } | FeatureKind::Occurrence { translate, angle, .. } | FeatureKind::ComponentOrigin { translate, angle, .. } | FeatureKind::Derive { place: Some(Placed { translate, angle, .. }), .. } => {
                 v.extend(translate.iter().map(|s| s.as_str()));
                 v.push(angle);
             }
@@ -2396,7 +2409,7 @@ impl FeatureKind {
                     });
                 }
             }
-            FeatureKind::ConstructionPlane { base, .. } => plane(base, &mut d),
+            FeatureKind::ConstructionPlane { base, .. } | FeatureKind::ComponentOrigin { base, .. } => plane(base, &mut d),
             FeatureKind::ConstructionPlaneBy { def } => match def {
                 PlaneDef::ThreePoints(..) => {}
                 PlaneDef::Points(a, b, c) => [a, b, c].into_iter().for_each(|o| on(o, &mut d)),
@@ -2747,6 +2760,7 @@ impl FeatureKind {
                             d.insert(e.body.0);
                         }
                         JointOrigin::On(o) => on(o, &mut d),
+                        JointOrigin::Origin(f) => drop(d.insert(*f)),
                         JointOrigin::Point(_) => {}
                     }
                 }
@@ -2783,6 +2797,9 @@ pub struct Feature {
     #[serde(default)]
     pub suppressed: bool,
     pub kind: FeatureKind,
+    /// The origin of the component that was active when this was made.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub home: Option<FeatureId>,
 }
 
 /// Document-level metadata.

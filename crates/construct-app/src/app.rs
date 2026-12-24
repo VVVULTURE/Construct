@@ -192,6 +192,8 @@ pub struct App {
     naming: Option<comps::Naming>,
     /// The only bodies on show for now; the design keeps its own shown and hidden.
     isolated: Option<comps::Isolated>,
+    /// The origin of the component that is worked in.
+    active: Option<FeatureId>,
     mats: mats::MatsUi,
     /// The visible model's size (bounding box diagonal), for texture scale.
     model_extent: f32,
@@ -484,6 +486,7 @@ impl App {
             props: Default::default(),
             naming: None,
             isolated: None,
+            active: None,
             mats: Default::default(),
             wgpu: None,
             model_extent: 100.0,
@@ -635,6 +638,9 @@ impl App {
         }
         match self.hist.apply(&mut self.doc, &cmd) {
             Ok(a) => {
+                if let (Command::AddFeature { .. }, Some(id)) = (&cmd, a.feature) {
+                    self.made_here(id);
+                }
                 self.want += 1;
                 self.drop_lost();
                 Some(a)
@@ -798,6 +804,9 @@ impl App {
         }
         if self.sent == self.want && self.scene_rev == self.want {
             self.motion_on();
+            if self.dialog.is_none() && self.sketch.is_none() && !self.playing() {
+                self.take_in();
+            }
         }
         // the next place of a playing joint, once the last one is on screen
         if self.sent == self.want && self.scene_rev == self.want
@@ -1370,6 +1379,7 @@ impl App {
             return;
         }
         self.use_parts(&mut kind);
+        kind = self.at_home(kind);
         let name = self.doc.next_name(kind.type_name());
         self.dialog = Some(Dialog {
             edit: None,
@@ -2146,6 +2156,11 @@ impl App {
         self.pick_sketch_plane || self.dialog.as_ref().is_some_and(|d| d.field == Field::PlaneFace || d.field == Field::Tools && matches!(d.kind, FeatureKind::ReplaceFace { .. }) || matches!(d.field, Field::Spot(i) if matches!(points::slot(&mut d.kind.clone(), i), Some(points::Slot::Plane(_)))))
     }
 
+    /// The origin whose planes are on show because one is asked for, in a component.
+    fn home_planes(&self) -> Option<FeatureId> {
+        self.wants_plane().then(|| self.working_in()?.origin).flatten()
+    }
+
     /// A plane was clicked in the browser or on the canvas: what asks for one takes it.
     fn take_plane(&mut self, p: PlaneRef) -> bool {
         if self.pick_sketch_plane {
@@ -2175,6 +2190,7 @@ impl App {
             | FeatureKind::OccurrencePattern { kind: PatternKind::Mirror { plane }, .. }
             | FeatureKind::ConstructionPattern { kind: PatternKind::Mirror { plane }, .. }
             | FeatureKind::ConstructionPlane { base: plane, .. }
+            | FeatureKind::ComponentOrigin { base: plane, .. }
             | FeatureKind::SurfacePrimitive { plane, .. }
             | FeatureKind::Split { plane, tool: None, .. }
             | FeatureKind::SplitFace { by: Some(FaceCutter::Plane(plane)), .. }
@@ -2202,7 +2218,7 @@ impl App {
         let s = self.scene.as_ref()?;
         let (o, v) = self.cam.ray(px, size);
         let e = f64::from(self.model_extent) / 2.0 * PLANE_SIZE;
-        let (p, fr, t) = shown_planes(s, &self.doc)
+        let (p, fr, t) = shown_planes(s, &self.doc, self.home_planes())
             .filter_map(|(p, fr)| {
                 let t = (fr.origin - o).dot(fr.z()) / v.dot(fr.z());
                 let d = o + v * t - fr.origin;
@@ -2247,7 +2263,7 @@ impl App {
             Ok((sketch, rep)) => {
                 let plane = self.sel_faces().into_iter().next().map(PlaneRef::Face).unwrap_or(PlaneRef::Origin(OriginPlane::XY));
                 let name = path.file_stem().map(|s| s.to_string_lossy().into_owned());
-                if self.apply(Command::AddFeature { name, kind: FeatureKind::Sketch { plane, sketch, projected: vec![] }, index: None }).is_some() {
+                if self.apply(Command::AddFeature { name, kind: self.at_home(FeatureKind::Sketch { plane, sketch, projected: vec![] }), index: None }).is_some() {
                     let skipped: Vec<String> = rep.skipped.iter().map(|(k, n)| format!("{n} {k}")).collect();
                     self.info(format!(
                         "imported {}{} lines, {} arcs, {} circles, {} splines and ellipses{}{}",
@@ -3705,7 +3721,7 @@ impl App {
         self.decal_outline(&painter, rect, size);
         // construction planes that are selected, or would be by a click
         if let Some(s) = &self.scene {
-            for (p, fr) in shown_planes(s, &self.doc) {
+            for (p, fr) in shown_planes(s, &self.doc, self.home_planes()) {
                 let (PlaneRef::Construction(f) | PlaneRef::Copy(f, _)) = p else { continue };
                 if self.over_feature == Some(f) || self.sel.contains(&Sel::Feature(f)) {
                     let c = plane_corners(&fr, f64::from(self.model_extent) / 2.0);
@@ -4696,6 +4712,7 @@ impl App {
         self.sim_key().hash(&mut h);
         format!("{:?}{:?}{:?}{:?}{:?}{:?}{:?}", self.doc.face_looks, self.doc.body_appearance, self.doc.materials, self.doc.body_materials, self.doc.body_textures, self.doc.body_finishes, self.doc.hidden_sketches).hash(&mut h);
         self.ana_key().hash(&mut h);
+        (self.active, self.home_planes()).hash(&mut h);
         let key = h.finish();
         if key == self.draw_key {
             return;
@@ -4749,6 +4766,7 @@ impl App {
                 // a study's answer is painted over the whole part
                 let painted = self.sim_paint(b.id, m, &normals).or_else(|| self.ana_paint(b.id, m, &normals));
                 let sharp = self.ana_sharp(b.id);
+                let back = self.stands_back(b.id);
                 if let Some(v) = &painted {
                     dd.tris.extend_from_slice(v);
                 }
@@ -4767,6 +4785,9 @@ impl App {
                         if (n.z as f64) < -limit && !on_bed {
                             col = [0.92, 0.25, 0.22];
                         }
+                    }
+                    if back && col != SEL && col != HOVER {
+                        col = [0, 1, 2].map(|c| col[c] * 0.3 + [0.27, 0.29, 0.33][c] * 0.7);
                     }
                     for (j, k) in t.iter().enumerate() {
                         dd.tris.push(Vtx {
@@ -4880,7 +4901,7 @@ impl App {
                 }
             }
             // construction planes
-            for (_, fr) in shown_planes(s, &self.doc) {
+            for (_, fr) in shown_planes(s, &self.doc, self.home_planes()) {
                 let c = plane_corners(&fr, half);
                 for i in [0, 1, 2, 0, 2, 3] {
                     dd.glass.push(Vtx { pos: c[i].as_vec3().to_array(), nrm: [0.0; 3], fin: crate::gpu::NO_FINISH, col: [0.95, 0.65, 0.2] });
@@ -5039,10 +5060,10 @@ fn expr_field(
 const PLANE_SIZE: f64 = 0.6;
 
 /// The construction planes on show, with those patterns make.
-fn shown_planes<'a>(s: &'a Scene, doc: &'a Document) -> impl Iterator<Item = (PlaneRef, construct_geom::Frame3)> + use<'a> {
+fn shown_planes<'a>(s: &'a Scene, doc: &'a Document, also: Option<FeatureId>) -> impl Iterator<Item = (PlaneRef, construct_geom::Frame3)> + use<'a> {
     let own = s.planes.iter().map(|(id, f)| (*id, PlaneRef::Construction(*id), *f));
     let copies = s.plane_copies.iter().map(|(k, f)| (k.0, PlaneRef::Copy(k.0, k.1), *f));
-    own.chain(copies).filter(|x| !doc.hidden_sketches.contains(&x.0)).map(|x| (x.1, x.2))
+    own.chain(copies).filter(move |x| also == Some(x.0) || !doc.hidden_sketches.contains(&x.0)).map(|x| (x.1, x.2))
 }
 
 fn plane_corners(fr: &construct_geom::Frame3, half: f64) -> [DVec3; 4] {
@@ -5060,7 +5081,7 @@ fn plane_label(p: &PlaneRef) -> String {
         PlaneRef::Origin(o) => format!("{o:?} plane"),
         PlaneRef::Face(f) => format!("face {}", f.name),
         PlaneRef::Construction(id) => format!("plane {id}"),
-        PlaneRef::Copy(id, n) => format!("plane {n} of {id}"),
+        PlaneRef::Copy(id, n) => CONSTRUCTION.with(|c| c.borrow().0.iter().find(|x| x.0 == *p).map(|x| x.1.clone())).unwrap_or_else(|| format!("plane {n} of {id}")),
     }
 }
 
@@ -5072,7 +5093,7 @@ thread_local! {
 fn axis_label(a: &AxisRef) -> String {
     match a {
         AxisRef::Construction(id) => format!("axis {id}"),
-        AxisRef::Copy(id, n) => format!("axis {n} of {id}"),
+        AxisRef::Copy(id, n) => CONSTRUCTION.with(|c| c.borrow().1.iter().find(|x| x.0 == *a).map(|x| x.1.clone())).unwrap_or_else(|| format!("axis {n} of {id}")),
         AxisRef::Origin(o) => format!("{o:?} axis"),
         AxisRef::SketchLine { curve, .. } => format!("sketch line {curve}"),
         AxisRef::Edge(e) => format!("edge {}", e.name),
@@ -5095,6 +5116,11 @@ impl App {
                         planes.extend(s.plane_copies.keys().filter(|k| k.0 == f.id).map(|k| (PlaneRef::Copy(k.0, k.1), format!("{} {}", f.name, k.1))));
                         axes.extend(s.axis_copies.keys().filter(|k| k.0 == f.id).map(|k| (AxisRef::Copy(k.0, k.1), format!("{} {}", f.name, k.1))));
                     }
+                }
+                FeatureKind::ComponentOrigin { .. } => {
+                    let name = self.doc.origin_of(f.id).map_or(&f.name, |c| &c.name);
+                    planes.extend(comps::ORIGIN_PLANES.iter().zip(1..).map(|(l, n)| (PlaneRef::Copy(f.id, n), format!("{name} {l}"))));
+                    axes.extend(["X", "Y", "Z"].iter().zip(1..).map(|(l, n)| (AxisRef::Copy(f.id, n), format!("{name} {l}"))));
                 }
                 _ => {}
             }
@@ -5561,6 +5587,14 @@ impl App {
                             }
                         });
                         changed |= expr_field(ui, "Angle", angle, sc, Dim::ANGLE);
+                    }
+                    FeatureKind::ComponentOrigin { base, translate, angle } => {
+                        changed |= plane_ui(ui, base, &mut d.field);
+                        for (l, t) in ["Along X", "Along Y", "Away from it"].iter().zip(translate.iter_mut()) {
+                            changed |= expr_field(ui, l, t, sc, Dim::LENGTH);
+                        }
+                        changed |= expr_field(ui, "Turned", angle, sc, Dim::ANGLE);
+                        ui.label(RichText::new("What was made on its planes goes along.").small().weak());
                     }
                     FeatureKind::Mirror {
                         bodies,
@@ -6048,6 +6082,7 @@ impl App {
                             JointOrigin::Face(f) => format!("face {}", f.name),
                             JointOrigin::Circle(e) => format!("circle {}", e.name),
                             JointOrigin::On(o) => spot_label(o),
+                            JointOrigin::Origin(o) => format!("origin of {}", self.doc.origin_of(*o).map_or("a component", |c| &c.name)),
                             JointOrigin::Point(_) => "point (click a face, edge or corner)".to_string(),
                         };
                         field_btn(ui, Field::Body, format!("Moving body: {}", body_label(moving)), &mut d);
@@ -8589,6 +8624,12 @@ impl App {
             ui.ctx().request_repaint_after(std::time::Duration::from_millis(50));
         }
         let shown = self.tl.preview.unwrap_or(active).min(n);
+        // in a component, its own part of the history
+        let of = self.working_in().map(|c| c.name.clone());
+        let own: Vec<usize> = (0..n).filter(|i| of.as_ref().is_none_or(|c| self.doc.is_part_of(self.doc.features[*i].id, c))).collect();
+        // the gap before the `k`th of those on show, in the whole history
+        let gap = |k: usize| own.get(k).copied().unwrap_or(n);
+        let before = |i: usize| own.partition_point(|x| *x < i);
         let mut action: Option<(FeatureId, &'static str)> = None;
         let mut tl_items: Vec<(String, egui::Rect)> = Vec::new();
         ui.horizontal(|ui| {
@@ -8608,8 +8649,8 @@ impl App {
                     let cur = self.tl.preview.unwrap_or(active);
                     match k {
                         TlButton::Start => self.roll_to(0),
-                        TlButton::Back => self.roll_to(cur.saturating_sub(1)),
-                        TlButton::Forward => self.roll_to((cur + 1).min(n)),
+                        TlButton::Back => self.roll_to(gap(before(cur).saturating_sub(1)).min(cur)),
+                        TlButton::Forward => self.roll_to(if before(cur) + 1 >= own.len() { n } else { gap(before(cur) + 1) }),
                         TlButton::End => self.roll_to(n),
                         TlButton::Play => {
                             // from the end, play from the start
@@ -8632,15 +8673,17 @@ impl App {
             ui.painter().rect_filled(egui::Rect::from_center_size(sep.center(), egui::vec2(1.0, TL_CELL - 6.0)), 0.0, Color32::from_rgb(70, 74, 84));
             egui::ScrollArea::horizontal().id_salt("timeline_track").show(ui, |ui| {
                 let left = ui.cursor().min.x + 2.0;
-                let width = n as f32 * TL_PITCH + TL_MARKER + 8.0;
+                let width = own.len() as f32 * TL_PITCH + TL_MARKER + 8.0;
                 let (track, _) = ui.allocate_exact_size(egui::vec2(width, TL_CELL + 6.0), egui::Sense::hover());
                 let top = track.min.y + 3.0;
                 let pointer = ui.input(|i| i.pointer.interact_pos());
                 let feats = self.doc.features.clone();
                 self.tl.cells.clear();
                 self.tl.left = left;
-                for (i, f) in feats.iter().enumerate() {
-                    let x = tl_cell_x(left, i, shown);
+                let marker = before(shown);
+                for (k, f) in own.iter().map(|i| &feats[*i]).enumerate() {
+                    let i = own[k];
+                    let x = tl_cell_x(left, k, marker);
                     let rect = egui::Rect::from_min_size(egui::pos2(x, top), egui::vec2(TL_CELL, TL_CELL));
                     self.tl.cells.push(rect);
                     let r = ui.interact(rect, ui.scope_id().with(("tl", f.id)), egui::Sense::click_and_drag());
@@ -8689,11 +8732,11 @@ impl App {
                     if r.dragged()
                         && let Some(p) = pointer
                     {
-                        self.tl.moving = Some((f.id, tl_slot(left, p.x, n, shown)));
+                        self.tl.moving = Some((f.id, tl_slot(left, p.x, own.len(), marker)));
                     }
                     if r.drag_stopped()
                         && let Some((id, slot)) = self.tl.moving.take()
-                        && let Some(to) = tl_move_target(i, slot)
+                        && let Some(to) = tl_move_target(i, if slot == before(i) + 1 { i + 1 } else if slot == own.len() { own.last().map_or(n, |l| l + 1) } else { gap(slot) })
                     {
                         self.apply(Command::MoveFeature { id, to });
                     }
@@ -8720,11 +8763,11 @@ impl App {
                 }
                 // the insertion line while reordering
                 if let Some((_, slot)) = self.tl.moving {
-                    let x = tl_cell_x(left, slot, shown) - 1.0;
+                    let x = tl_cell_x(left, slot, marker) - 1.0;
                     ui.painter().rect_filled(egui::Rect::from_min_size(egui::pos2(x - 1.5, top - 2.0), egui::vec2(3.0, TL_CELL + 4.0)), 1.0, Color32::from_rgb(80, 170, 255));
                 }
                 // the rollback marker: drag it like a slider
-                let mx = left + shown as f32 * TL_PITCH;
+                let mx = left + marker as f32 * TL_PITCH;
                 let mrect = egui::Rect::from_min_size(egui::pos2(mx, top - 2.0), egui::vec2(TL_MARKER, TL_CELL + 4.0));
                 self.tl.marker = Some(mrect);
                 let mr = ui.interact(mrect.expand2(egui::vec2(3.0, 0.0)), ui.scope_id().with("tl_marker"), egui::Sense::drag());
@@ -8734,7 +8777,7 @@ impl App {
                     && let Some(p) = pointer
                 {
                     self.tl.playing = None;
-                    let at = tl_marker_index(left, p.x, n);
+                    let at = gap(tl_marker_index(left, p.x, own.len()));
                     self.preview_rollback(Some(at));
                 }
                 if mr.drag_stopped() {
@@ -11268,7 +11311,7 @@ impl App {
                     if let Some(se) = &self.sketch {
                         println!("sketch: {} points, {:?} said {:?}", se.sketch.points.len(), se.sketch.curves.iter().map(|c| &c.geom).collect::<Vec<_>>(), se.message);
                     }
-                    println!("planes: points {:?} {:?} sketches on {:?} drawing one {}", self.scene.iter().flat_map(|s| s.points.iter()).map(|(f, p)| (f.0, [p.x, p.y, p.z].map(|v| (v * 1e4).round() / 1e4))).collect::<Vec<_>>(), self.scene.iter().flat_map(|s| shown_planes(s, &self.doc)).map(|(p, f)| (plane_label(&p), f.origin.to_array())).collect::<Vec<_>>(), self.doc.features.iter().filter_map(|f| if let FeatureKind::Sketch { plane, .. } = &f.kind { Some(plane_label(plane)) } else { None }).collect::<Vec<_>>(), self.sketch.is_some());
+                    println!("planes: points {:?} {:?} sketches on {:?} drawing one {}", self.scene.iter().flat_map(|s| s.points.iter()).map(|(f, p)| (f.0, [p.x, p.y, p.z].map(|v| (v * 1e4).round() / 1e4))).collect::<Vec<_>>(), self.scene.iter().flat_map(|s| shown_planes(s, &self.doc, self.home_planes())).map(|(p, f)| (plane_label(&p), f.origin.to_array())).collect::<Vec<_>>(), self.doc.features.iter().filter_map(|f| if let FeatureKind::Sketch { plane, .. } = &f.kind { Some(plane_label(plane)) } else { None }).collect::<Vec<_>>(), self.sketch.is_some());
                     println!("derived: {:?} params {:?}", self.derived, self.doc.params.params.iter().map(|p| format!("{} = {} ({})", p.name, p.expr, p.comment)).collect::<Vec<_>>());
                     println!("materials: {:?} {:?} known {:?}", self.doc.materials.iter().map(|m| (&m.name, m.density, m.expansion, &m.like)).collect::<Vec<_>>(), self.doc.body_materials, self.ui_cfg.materials.iter().map(|m| &m.name).collect::<Vec<_>>());
                     println!("components: {:?}", self.doc.components.iter().map(|c| format!("{} in [{}] {:?} {} {:?}", c.name, c.parent, c.bodies.iter().map(|b| b.to_string()).collect::<Vec<_>>(), c.part_number, c.properties.iter().map(|p| (&p.name, &p.value, p.listed)).collect::<Vec<_>>())).collect::<Vec<_>>());
@@ -11838,6 +11881,7 @@ fn feature_icon(k: &FeatureKind) -> &'static str {
         FeatureKind::ConstructionPlane { .. } | FeatureKind::ConstructionPlaneBy { .. } => "plane",
         FeatureKind::ConstructionAxis { .. } => "axis",
         FeatureKind::ConstructionPoint { .. } => "point",
+        FeatureKind::ComponentOrigin { .. } => "component",
         FeatureKind::ConstructionPattern { kind: PatternKind::Mirror { .. }, .. } | FeatureKind::OccurrencePattern { kind: PatternKind::Mirror { .. }, .. } => "mirror",
         FeatureKind::ConstructionPattern { .. } => "planepattern",
         FeatureKind::Primitive { kind, .. } | FeatureKind::SurfacePrimitive { kind, .. } => match kind {

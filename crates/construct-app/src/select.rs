@@ -148,7 +148,7 @@ impl App {
 
     fn drawn(&self, s: &Scene, size: DVec2, region: Option<&Region>) -> Vec<Sel> {
         let half = f64::from(self.model_extent) / 2.0;
-        let planes: Vec<(FeatureId, [DVec3; 4])> = shown_planes(s, &self.doc)
+        let planes: Vec<(FeatureId, [DVec3; 4])> = shown_planes(s, &self.doc, self.home_planes())
             .filter_map(|(p, fr)| match p {
                 PlaneRef::Construction(f) | PlaneRef::Copy(f, _) => Some((f, plane_corners(&fr, half))),
                 _ => None,

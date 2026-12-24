@@ -174,6 +174,25 @@ The result is the stress and the movement, painted on the part, with the safety 
 still move is refused, with the ways it can move. Run it again with a finer detail before you trust the
 numbers; FEATURE_STATUS.md says how they were checked. *Check buckling* is for long, thin parts.
 
+## Components
+
+A component is a part or an assembly: bodies that belong together, move together and count as one part.
+**New Component** makes one from the selected bodies. With nothing selected it makes an empty one and
+you work in it at once.
+
+**Working in a component.** Click the ring beside its name in the browser, or right-click it and choose
+Activate. What you make next belongs to it, tools start from its own planes, the other parts stand back
+in grey, and the timeline shows its part of the history. **Back to the Design** ends that.
+
+**Its origin** is in the browser under its name: a point and three planes. It goes along when the whole
+component is moved, by Move, Align, a joint or a constraint, so a sketch made on it later is where the
+component is by then. What was drawn before that stays where it was drawn. Double-click it to say where
+it is. In a joint, click *Point* under a component's origin to join by the origin; joined that way, the
+two components stand alike.
+
+**Ground** (right-click) keeps a component where it is. A joint, Move or Align that would move it says so
+instead.
+
 ## Scripts
 
 **Add-ins > Script** opens a window to write, open and run a script: a small program, in the

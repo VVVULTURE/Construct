@@ -87,6 +87,10 @@ Every push to `main` publishes a GitHub Release, versioned `<crate version>.<bui
 * Trim keeps the new ends on the curves that cut them, so the shape stays closed when a size changes.
 * Trim, Break and Extend also see curves that only touch.
 * **Milling, important:** with step-downs over 1 mm (2 mm is the default) the G-code moved at rapid speed up to the last millimetre above a pass, which is inside the stock. Rapids now end above the stock and the tool goes down at the plunge feed. Do not run milling G-code made with earlier versions; make it again. A flange thinner than the step-down that lies between two levels is not seen yet: use a smaller step-down there.
+* Components can be worked in: click the ring beside a component's name. What you make belongs to it, tools start from its planes, the other parts stand back, and the timeline shows its own part of the history.
+* Components have an origin of their own, with planes to sketch on and a point to join by. It goes where the component goes.
+* Components can be grounded, so that nothing moves them.
+* `construct stress --lightest`: the least material that keeps a safety factor, checked in a stress study of the finished shape.
 * Repair, under MODIFY: mends damaged imported bodies (faces the wrong way round, gaps, missing flat faces) and makes closed surfaces solid. It says what it mended and what is left. A file that comes in damaged says so.
 * IGES files with open surfaces can be imported.
 * Isolate, in the right-click menu of bodies and components, shows them alone for a while. `V` hides or shows what is selected.

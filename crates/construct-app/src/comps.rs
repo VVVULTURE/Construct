@@ -41,6 +41,34 @@ impl Isolated {
     }
 }
 
+/// What a component's origin calls its planes, by their number less 1.
+pub(super) const ORIGIN_PLANES: [&str; 3] = ["XY", "XZ", "YZ"];
+/// What marks the component that is worked in.
+const HERE: Color32 = Color32::from_rgb(110, 180, 255);
+
+/// The feature with the planes and axes of a component's origin in place of the design's.
+fn from_origin(kind: FeatureKind, o: FeatureId) -> FeatureKind {
+    fn go(v: &mut serde_json::Value, o: FeatureId) {
+        use serde_json::Value;
+        if let Value::Object(m) = v
+            && m.len() == 1
+            && let Some(Value::String(which)) = m.get("Origin")
+            && let Some(n) = ORIGIN_PLANES.iter().position(|p| p == which).or_else(|| ["X", "Y", "Z"].iter().position(|a| a == which))
+        {
+            *v = serde_json::json!({ "Copy": [o, n + 1] });
+            return;
+        }
+        match v {
+            Value::Object(m) => m.values_mut().for_each(|v| go(v, o)),
+            Value::Array(a) => a.iter_mut().for_each(|v| go(v, o)),
+            _ => {}
+        }
+    }
+    let Ok(mut v) = serde_json::to_value(&kind) else { return kind };
+    go(&mut v, o);
+    serde_json::from_value(v).unwrap_or(kind)
+}
+
 /// What was chosen in the tree, done once it is drawn.
 enum Act {
     New { parent: String, bodies: Vec<BodyId> },
@@ -51,6 +79,16 @@ enum Act {
     Again(String),
     Pattern(String),
     Mirror(String),
+    /// Work in a component, or in none.
+    Activate(Option<String>),
+    Ground(String, bool),
+    GiveOrigin(String),
+    EditOrigin(FeatureId),
+    /// A plane of a component's origin, by its number.
+    Plane(FeatureId, u32),
+    /// The point of a component's origin.
+    Point(FeatureId),
+    Shown(FeatureId, bool),
     Show(Vec<BodyId>, bool),
     Isolate(Vec<BodyId>),
     ShowAll,
@@ -90,6 +128,12 @@ impl App {
             ui.horizontal(|ui| {
                 ui.colored_label(Color32::from_rgb(240, 200, 90), "Isolated");
                 t.item(ui, "unisolate", "Unisolate", Act::ShowAll);
+            });
+        }
+        if let Some(c) = self.working_in().map(|c| c.name.clone()) {
+            ui.horizontal(|ui| {
+                ui.colored_label(HERE, format!("Working in {c}"));
+                t.item(ui, "back", "Back to the Design", Act::Activate(None));
             });
         }
         if !all.is_empty() {
@@ -132,14 +176,39 @@ impl App {
                 small_icon(ui, "component");
                 let on = !bodies.is_empty() && bodies.iter().all(|b| self.sel.contains(&Sel::Body(*b)));
                 let tip = if c.part_number.is_empty() { "right-click for more".to_string() } else { format!("part number {} · right-click for more", c.part_number) };
-                let r = ui.selectable_label(on, &c.name).on_hover_text(tip);
+                let here = self.active.is_some() && self.active == c.origin;
+                let (dot, r) = ui.allocate_exact_size(egui::vec2(14.0, 14.0), egui::Sense::click());
+                let colour = if here { HERE } else if r.hovered() { Color32::LIGHT_GRAY } else { Color32::from_gray(110) };
+                ui.painter().circle_stroke(dot.center(), 5.0, egui::Stroke::new(1.2, colour));
+                if here {
+                    ui.painter().circle_filled(dot.center(), 2.8, colour);
+                }
+                t.marks.push((format!("comp-active-{}", c.name), dot));
+                if r.on_hover_text(if here { "Back to the design" } else { "Work in this component: what you make next belongs to it" }).clicked() {
+                    t.acts.push(Act::Activate((!here).then(|| c.name.clone())));
+                }
+                let name = RichText::new(&c.name);
+                let r = ui.selectable_label(on, if here { name.color(HERE) } else { name }).on_hover_text(tip);
                 t.marks.push((format!("comp-{}", c.name), r.rect));
+                if c.grounded {
+                    ui.label(RichText::new("grounded").small().weak()).on_hover_text("Nothing moves it");
+                }
                 if r.double_clicked() {
                     t.acts.push(Act::Name(c.name.clone()));
                 } else if r.clicked() {
                     t.acts.push(Act::Select(bodies.clone(), ui.input(|i| i.modifiers.shift)));
                 }
                 r.context_menu(|ui| {
+                    if here {
+                        t.item(ui, "deactivate", "Back to the Design", Act::Activate(None));
+                    } else {
+                        t.item(ui, "activate", "Activate", Act::Activate(Some(c.name.clone())));
+                    }
+                    t.item(ui, "ground", if c.grounded { "Unground" } else { "Ground" }, Act::Ground(c.name.clone(), !c.grounded));
+                    if c.origin.is_none() {
+                        t.item(ui, "origin", "Give It an Origin…", Act::GiveOrigin(c.name.clone()));
+                    }
+                    ui.separator();
                     let chosen = self.sel_bodies();
                     let others: Vec<BodyId> = chosen.into_iter().filter(|b| !c.bodies.contains(b)).collect();
                     t.item(ui, "new-in", "New Component Inside", Act::New { parent: c.name.clone(), bodies: vec![] });
@@ -170,6 +239,9 @@ impl App {
                 });
             })
             .body(|ui| {
+                if let Some(o) = c.origin.filter(|o| s.points.contains_key(o)) {
+                    self.origin_row(ui, &c.name, o, t);
+                }
                 for inner in all.iter().filter(|o| o.parent == c.name) {
                     self.component_row(ui, s, all, inner, depth + 1, t);
                 }
@@ -180,6 +252,87 @@ impl App {
                     ui.label(RichText::new("empty").small().weak());
                 }
             });
+    }
+
+    /// A component's origin: its point and planes, to pick where one is asked for.
+    fn origin_row(&self, ui: &mut egui::Ui, name: &str, o: FeatureId, t: &mut Tree) {
+        let id = ui.make_persistent_id(("component-origin", o));
+        egui::collapsing_header::CollapsingState::load_with_default_open(ui.ctx(), id, self.active == Some(o))
+            .show_header(ui, |ui| {
+                let mut vis = !self.doc.hidden_sketches.contains(&o);
+                let r = eye_toggle(ui, &mut vis);
+                t.marks.push((format!("origin-eye-{name}"), r.rect));
+                if r.changed() {
+                    t.acts.push(Act::Shown(o, vis));
+                }
+                let r = ui.selectable_label(self.sel.contains(&Sel::Feature(o)), "Origin").on_hover_text("double-click to edit where it is");
+                t.marks.push((format!("origin-{name}"), r.rect));
+                if r.double_clicked() {
+                    t.acts.push(Act::EditOrigin(o));
+                }
+            })
+            .body(|ui| {
+                let mut row = |ui: &mut egui::Ui, icon: &str, l: &str, key: String, act: Act| {
+                    ui.horizontal(|ui| {
+                        small_icon(ui, icon);
+                        let r = ui.selectable_label(false, l);
+                        t.marks.push((key, r.rect));
+                        if r.clicked() {
+                            t.acts.push(act);
+                        }
+                    });
+                };
+                row(ui, "point", "Point", format!("origin-{name}-point"), Act::Point(o));
+                for (n, l) in ORIGIN_PLANES.iter().enumerate() {
+                    row(ui, "plane", &format!("{l} plane"), format!("origin-{name}-{l}"), Act::Plane(o, n as u32 + 1));
+                }
+            });
+    }
+
+    /// The component that is worked in.
+    pub(super) fn working_in(&self) -> Option<&Component> {
+        self.active.and_then(|o| self.doc.origin_of(o))
+    }
+
+    /// What was just made belongs to the component that is worked in.
+    pub(super) fn made_here(&mut self, id: FeatureId) {
+        if let Some(o) = self.working_in().and_then(|c| c.origin)
+            && let Err(e) = self.hist.amend(&mut self.doc, &Command::SetHome { ids: vec![id], origin: Some(o) })
+        {
+            self.error(e.to_string());
+        }
+    }
+
+    /// Bodies made while a component was worked in come into it, once it is known which they are.
+    pub(super) fn take_in(&mut self) {
+        let made: Vec<BodyId> = self.scene.iter().flat_map(|s| &s.bodies).map(|b| b.id).collect();
+        if let Some(components) = self.doc.take_in(made) {
+            match self.hist.amend(&mut self.doc, &Command::SetComponents { components }) {
+                Ok(_) => self.want += 1,
+                Err(e) => self.error(e.to_string()),
+            }
+        }
+    }
+
+    /// In a component, what would start from the design's origin starts from the component's.
+    pub(super) fn at_home(&self, kind: FeatureKind) -> FeatureKind {
+        match self.working_in().and_then(|c| c.origin) {
+            Some(o) if !matches!(kind, FeatureKind::ComponentOrigin { .. }) => from_origin(kind, o),
+            _ => kind,
+        }
+    }
+
+    /// Whether a body stands back, as another component is worked in.
+    pub(super) fn stands_back(&self, body: BodyId) -> bool {
+        self.working_in().is_some_and(|c| !component::with_parts(&self.doc.components, &c.name).iter().any(|c| c.bodies.contains(&body)))
+    }
+
+    /// Gives a component an origin where the design has its own, or that of the component it is in.
+    fn give_origin(&mut self, component: &str) -> Option<FeatureId> {
+        let parent = self.doc.components.iter().find(|c| c.name == component).map(|c| c.parent.clone()).unwrap_or_default();
+        let base = self.doc.components.iter().find(|c| c.name == parent).and_then(|c| c.origin).map_or(PlaneRef::Origin(OriginPlane::XY), |o| PlaneRef::Copy(o, 1));
+        let kind = FeatureKind::ComponentOrigin { base, translate: ["0", "0", "0"].map(|v| format!("{v} mm")), angle: "0 deg".into() };
+        self.apply(Command::GiveOrigin { component: component.into(), kind }).and_then(|a| a.feature)
     }
 
     fn body_row(&mut self, ui: &mut egui::Ui, all: &[Component], b: &SceneBody, t: &mut Tree) {
@@ -276,8 +429,59 @@ impl App {
                 all.push(Component { name: name.clone(), parent, ..Default::default() });
                 component::put(&mut all, &bodies, &name);
                 self.set_components(all);
-                self.info(format!("Made {name}. Double-click it in the browser to name it."));
+                if bodies.is_empty() {
+                    // an empty one is there to be worked in
+                    self.active = self.give_origin(&name);
+                    self.info(format!("Made {name}, and what you make next belongs to it. Double-click it in the browser to name it."));
+                } else {
+                    self.info(format!("Made {name}. Double-click it in the browser to name it."));
+                }
             }
+            Act::Activate(None) => self.active = None,
+            Act::Activate(Some(name)) => {
+                let has = all.iter().find(|c| c.name == name).and_then(|c| c.origin);
+                self.active = has.or_else(|| self.give_origin(&name));
+            }
+            Act::Ground(name, on) => {
+                all.iter_mut().filter(|c| c.name == name).for_each(|c| c.grounded = on);
+                self.set_components(all);
+            }
+            Act::GiveOrigin(name) => {
+                if let Some(o) = self.give_origin(&name) {
+                    self.edit_feature(o);
+                    if let Some(d) = &mut self.dialog {
+                        d.made_sketch = Some(self.hist.revision);
+                    }
+                }
+            }
+            Act::EditOrigin(o) => self.edit_feature(o),
+            Act::Plane(o, n) => {
+                if !self.take_plane(PlaneRef::Copy(o, n)) {
+                    self.sel = vec![Sel::Feature(o)];
+                }
+            }
+            Act::Point(o) => {
+                let joint = match &mut self.dialog {
+                    Some(Dialog { kind: FeatureKind::Joint { on_moving, target, .. }, field, .. }) => match field {
+                        Field::JointA => Some((on_moving, true)),
+                        Field::JointB => Some((target, false)),
+                        _ => None,
+                    },
+                    _ => None,
+                };
+                if let Some((at, moving)) = joint {
+                    *at = JointOrigin::Origin(o);
+                    if moving && let Some(d) = &mut self.dialog {
+                        d.field = Field::JointB;
+                    }
+                    self.want += 1;
+                } else if self.wanted().is_some() {
+                    self.land(AlignOn::Spot { spot: o });
+                } else {
+                    self.sel = vec![Sel::Feature(o)];
+                }
+            }
+            Act::Shown(o, visible) => drop(self.apply(Command::SetSketchVisible { sketch: o, visible })),
             Act::Put(bodies, name) => {
                 component::put(&mut all, &bodies, &name);
                 self.set_components(all);
@@ -398,7 +602,12 @@ impl App {
                 c.part_number = n.part_number.trim().into();
                 c.properties = props::named(&n.properties).iter().map(|p| construct_model::Property { name: p.name.trim().into(), value: p.value.trim().into(), listed: p.listed }).collect();
             }
+            let origin = all.iter().find(|c| c.name == n.name.trim()).and_then(|c| c.origin);
             self.set_components(all);
+            // its origin is called after it
+            if let Some(id) = origin.filter(|o| n.of != n.name.trim() && self.doc.feature(*o).is_some_and(|f| f.name == format!("{} origin", n.of))) {
+                let _ = self.hist.amend(&mut self.doc, &Command::RenameFeature { id, name: format!("{} origin", n.name.trim()) });
+            }
         } else if open && !ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
             self.naming = Some(n);
         }

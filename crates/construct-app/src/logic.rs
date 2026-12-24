@@ -600,3 +600,117 @@ fn scripts_run_from_their_window() {
     assert!(r.a.script_text().starts_with("// input a") && r.a.script_said().1.is_none());
     assert_eq!(script::scan(&folder("scripts")), [p]);
 }
+
+#[test]
+fn work_in_a_component_belongs_to_it() {
+    let mut r = Run::new();
+    let loose = r.add("10");
+    r.shown();
+    // an empty one is worked in at once
+    r.a.new_component();
+    r.shown();
+    let o = r.a.doc.components[0].origin.unwrap();
+    assert_eq!(r.a.working_in().unwrap().name, "Component1");
+    // a dialog starts on its planes, and what it makes is in it, all of it one step
+    let steps = r.a.hist.undo_len();
+    r.a.open_dialog(sized("5"), Field::None);
+    assert!(matches!(&r.a.dialog.as_ref().unwrap().kind, FeatureKind::Primitive { plane: PlaneRef::Copy(f, 1), .. } if *f == o));
+    r.shown();
+    r.a.commit_dialog();
+    r.shown();
+    r.shown();
+    let part = r.a.doc.features.last().unwrap().id;
+    assert_eq!((r.a.doc.components[0].bodies.clone(), r.a.hist.undo_len() - steps), (vec![BodyId(part, 0)], 1));
+    assert!(r.a.stands_back(BodyId(loose, 0)) && !r.a.stands_back(BodyId(part, 0)));
+    // its timeline is its own
+    r.frame(vec![]);
+    assert_eq!(r.a.tl.cells.len(), 2);
+    r.a.undo();
+    r.shown();
+    assert!(r.a.doc.components[0].bodies.is_empty() && r.a.doc.feature(part).is_none());
+    r.a.redo();
+    r.shown();
+    r.shown();
+    assert_eq!(r.a.doc.components[0].bodies, [BodyId(part, 0)]);
+    assert!(r.a.hist.can_redo().is_none() && r.a.working_in().is_some());
+    // back to the design, through the browser
+    r.frame(vec![]);
+    r.click("comp-active-Component1");
+    r.frame(vec![]);
+    assert!(r.a.active.is_none());
+    assert_eq!(r.a.tl.cells.len(), 3);
+    let far = r.add("3");
+    r.shown();
+    r.shown();
+    assert!(r.a.doc.component_of(BodyId(far, 0)).is_none());
+    // and in again; a sketch asks for a plane and takes one of its origin's
+    r.frame(vec![]);
+    r.click("comp-active-Component1");
+    r.frame(vec![]);
+    assert_eq!(r.a.active, Some(o));
+    r.a.sel.clear();
+    r.a.start_tool("sketch");
+    r.frame(vec![]);
+    r.frame(vec![]);
+    r.click("origin-Component1-YZ");
+    let se = r.a.sketch.as_ref().unwrap().fid;
+    assert!(matches!(&r.a.doc.feature(se).unwrap().kind, FeatureKind::Sketch { plane: PlaneRef::Copy(f, 3), .. } if *f == o));
+    assert_eq!(r.a.doc.home(se).unwrap().name, "Component1");
+    // gone with its origin
+    r.a.finish_sketch(true);
+    r.a.apply(Command::DeleteFeatures { ids: vec![o], cascade: true });
+    r.shown();
+    assert!(r.a.working_in().is_none());
+    r.frame(vec![]);
+    assert_eq!(r.a.tl.cells.len(), r.a.doc.features.len());
+}
+
+#[test]
+fn features_are_moved_within_the_timeline_of_a_component() {
+    let mut r = Run::new();
+    r.a.new_component();
+    let o = r.a.active.unwrap();
+    let a = r.add("5");
+    r.a.active = None;
+    let other = r.add("6");
+    r.a.active = Some(o);
+    let b = r.add("7");
+    r.a.active = None;
+    let last = r.add("8");
+    r.a.active = Some(o);
+    r.shown();
+    r.shown();
+    r.frame(vec![]);
+    let order = |r: &Run| r.a.doc.features.iter().map(|f| f.id).collect::<Vec<_>>();
+    assert_eq!((order(&r), r.a.tl.cells.len()), (vec![o, a, other, b, last], 3));
+    let drag = |r: &mut Run, from: usize, to: egui::Pos2| {
+        let at = r.a.tl.cells[from].center();
+        r.frame(vec![egui::Event::PointerMoved(at)]);
+        r.frame(vec![egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed: true, modifiers: egui::Modifiers::NONE }]);
+        for k in 1..=4 {
+            r.frame(vec![egui::Event::PointerMoved(at + (to - at) * k as f32 / 4.0)]);
+        }
+        r.frame(vec![egui::Event::PointerButton { pos: to, button: egui::PointerButton::Primary, pressed: false, modifiers: egui::Modifiers::NONE }]);
+        r.frame(vec![]);
+    };
+    // the first block past the second, no further than the component's own last one
+    let to = r.a.tl.cells[2].right_center() + egui::vec2(1.0, 0.0);
+    drag(&mut r, 1, to);
+    assert_eq!(order(&r), [o, other, b, a, last]);
+    r.shown();
+    r.frame(vec![]);
+    let to = r.a.tl.cells[1].left_center();
+    drag(&mut r, 2, to);
+    assert_eq!(order(&r), [o, other, a, b, last]);
+    // the marker goes from one of its own to the next, and the end is that of the design
+    r.shown();
+    for (button, at) in [(1, 3), (1, 2), (1, 0), (3, 2), (3, 3), (3, 5)] {
+        r.frame(vec![]);
+        let pos = r.a.tl.buttons[button].center();
+        r.frame(vec![egui::Event::PointerMoved(pos)]);
+        for pressed in [true, false] {
+            r.frame(vec![egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE }]);
+        }
+        assert_eq!(r.a.doc.rollback.unwrap_or(5), at, "button {button}");
+    }
+}
