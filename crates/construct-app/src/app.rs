@@ -944,6 +944,8 @@ impl App {
                         if !self.fitted {
                             self.fit();
                         }
+                        // (whatever changes the dialog or the marker asks anew)
+                        self.stopping.stray = rev != self.want || self.dialog.is_some() || self.tl.preview.is_some();
                         if rev == self.want {
                             self.all_shown();
                         }
@@ -7677,7 +7679,10 @@ impl App {
                     let id = d.edit.or_else(|| Some(FeatureId(self.doc.next_feature)));
                     if let Some(st) = id.and_then(|i| s.status.get(&i)) {
                         for e in &st.errors {
-                            ui.colored_label(Color32::from_rgb(255, 110, 90), format!("! {e}"));
+                            let r = ui.colored_label(Color32::from_rgb(255, 110, 90), format!("! {e}"));
+                            if !st.details.is_empty() {
+                                r.on_hover_text(format!("In the kernel's words:\n{}", st.details.join("\n")));
+                            }
                         }
                         for w in &st.warnings {
                             ui.colored_label(Color32::from_rgb(240, 200, 90), format!("• {w}"));

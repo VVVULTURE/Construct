@@ -33,6 +33,7 @@ pub mod sheetmetal;
 pub mod naming;
 pub mod snap;
 pub mod thread;
+mod plain;
 mod wall;
 
 pub use boss::{Boss, BossHole, BossRibs};

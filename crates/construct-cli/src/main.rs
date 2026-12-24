@@ -193,6 +193,9 @@ fn report(doc: &Document, scene: &Scene) {
             for w in &s.warnings {
                 println!("        warning: {w}");
             }
+            for d in &s.details {
+                println!("        in the kernel's words: {d}");
+            }
             for n in &s.notes {
                 println!("        {n}");
             }

@@ -18,6 +18,8 @@ pub struct Stopping {
     upto: u64,
     /// What a dialog shows no preview of, as that was stopped.
     pub still: Option<FeatureKind>,
+    /// What is in view is a preview, not the design as it is.
+    pub stray: bool,
 }
 
 /// After how long the button comes: most steps are done before anyone could press it.
@@ -43,9 +45,14 @@ impl App {
         if self.want == self.scene_rev {
             return;
         }
+        let Shown { undo, revision } = self.stopping.shown;
+        // a preview that was cancelled is in view until this is done, and what is worked out is
+        // only what was there before it
+        if self.stopping.stray && self.hist.revision == revision && self.dialog.is_none() && self.sketch.is_none() {
+            return self.info("What was cancelled is still in view until the design is worked out again as it was, so that is not stopped.");
+        }
         self.worker.stop(self.sent);
         self.stopping.upto = self.sent;
-        let Shown { undo, revision } = self.stopping.shown;
         if self.hist.revision == revision {
             if let Some(d) = &self.dialog {
                 self.stopping.still = Some(d.kind.clone());
@@ -169,6 +176,30 @@ mod tests {
         r.a.want += 1;
         r.shown();
         assert_eq!(r.a.scene.as_ref().unwrap().status.len(), steps + 1);
+    }
+
+    #[test]
+    fn a_cancelled_preview_does_not_stay_in_view() {
+        let mut r = Run::new();
+        let many = holes(&mut r, 14);
+        let id = r.a.apply(Command::AddFeature { name: None, kind: many.clone(), index: None }).unwrap().feature.unwrap();
+        r.shown();
+        let faces = |r: &Run| r.a.scene.as_ref().unwrap().bodies[0].face_names.len();
+        let was = faces(&r);
+        // two holes, looked at and cancelled
+        r.a.edit_feature(id);
+        if let Some(Dialog { kind: FeatureKind::FeaturePattern { kind: PatternKind::Linear { count, second, .. }, .. }, .. }) = &mut r.a.dialog {
+            (*count, *second) = ("2".into(), None);
+        }
+        r.a.want += 1;
+        r.shown();
+        assert!(faces(&r) < was);
+        r.a.undo();
+        r.a.pump();
+        assert!(r.a.dialog.is_none() && r.a.want != r.a.scene_rev);
+        r.a.stop_work();
+        r.shown();
+        assert_eq!((faces(&r), r.a.stopping.stray), (was, false));
     }
 
     #[test]

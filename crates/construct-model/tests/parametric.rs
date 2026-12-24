@@ -1760,6 +1760,18 @@ fn surfaces_stand_off_faces() {
 }
 
 #[test]
+fn solids_that_lie_on_each_other_are_not_stitched() {
+    let (mut doc, mut h, mut eng) = (Document::new("t"), History::default(), engine());
+    let large = add(&mut doc, &mut h, bx("20", "20", "20", ["0", "0", "0"]));
+    let small = add(&mut doc, &mut h, bx("9", "9", "9", ["0", "0", "0"]));
+    let sewn = add(&mut doc, &mut h, FeatureKind::Stitch { bodies: vec![BodyId(small, 0), BodyId(large, 0)], tolerance: "0.01".into() });
+    let s = eng.recompute(&doc);
+    assert!(s.status[&sewn].errors.iter().any(|e| e.contains("lie on each other")), "{:?}", s.status[&sewn]);
+    // both are there as before
+    assert!((solid(&s, BodyId(large, 0)).volume - 8000.0).abs() < 1e-6 && (solid(&s, BodyId(small, 0)).volume - 729.0).abs() < 1e-6);
+}
+
+#[test]
 fn surfaces_extrude_revolve_patch_stitch_reverse() {
     let mut doc = Document::new("surfaces");
     let mut h = History::new();

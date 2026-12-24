@@ -212,6 +212,8 @@ pub struct FeatureStatus {
     pub warnings: Vec<String>,
     /// What was done, where nothing is wrong with it: what a Repair mended.
     pub notes: Vec<String>,
+    /// What the kernel said word for word, where the errors and warnings tell it more plainly.
+    pub details: Vec<String>,
     /// Boundary Fill: every cell found, in number order (cell 1 first).
     pub cells: Vec<CellInfo>,
     /// Patterns: the middle of every copy, left out or not, from copy 2 on.
@@ -741,6 +743,16 @@ impl Engine {
             self.at = None;
             if self.stopped() {
                 return Scene { stopped: true, ..Default::default() };
+            }
+            let cannot = match f.kind {
+                FeatureKind::Fillet { .. } => "the edges cannot be rounded like this",
+                FeatureKind::Chamfer { .. } => "the edges cannot be chamfered like this",
+                _ => "this cannot be made",
+            };
+            for e in status.errors.iter_mut().chain(&mut status.warnings) {
+                if let Some(told) = crate::plain::plain(e, cannot) {
+                    status.details.push(std::mem::replace(e, told));
+                }
             }
             stats.computed += 1;
             self.cache.push(CacheEntry {

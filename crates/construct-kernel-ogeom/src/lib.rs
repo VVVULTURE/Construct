@@ -2875,6 +2875,16 @@ impl KernelSession for OgeomSession {
         };
         let lineage = self.lineage(&shape, &hist, &inf, &[])?;
         let body = self.intern_body(&shape)?;
+        // faces that lie on each other can leave no edge free and still enclose nothing
+        if closed && !self.check(body)?.is_empty() {
+            let mut sound = true;
+            for b in bodies {
+                sound &= self.check(*b)?.is_empty();
+            }
+            if sound {
+                return Err(KernelError::Invalid("the faces do not enclose one solid: some of them lie on each other or cross. Stitch surfaces that meet at their edges; to join solids, use Combine".into()));
+            }
+        }
         let mut warnings = Vec::new();
         if !closed {
             warnings.push(format!("{} open edges remain: the result is a surface, not a solid", sewn.free_edges.len()));
