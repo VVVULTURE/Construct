@@ -120,6 +120,7 @@ Try the example: `construct new bracket.construct`, then
 | `construct-drawing` | 2D drawing sheets: layout, PDF/SVG/DXF writers |
 | `construct-slice` | FFF slicer, 2.5D CAM and cutting, G-code |
 | `construct-fea` | linear static stress analysis |
+| `construct-generative` | shape optimisation for several load cases |
 | `construct-cli` | the `construct` command-line tool |
 | `construct-app` | the desktop app (egui + wgpu) |
 

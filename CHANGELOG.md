@@ -58,6 +58,7 @@ Every push to `main` publishes a GitHub Release, versioned `<crate version>.<bui
 * Import, fixed: a second file of the same name no longer replaces the first; names with ".." and numbers that are none no longer make a design impossible to save; SVG pages keep their shape and hidden layers stay out; more DXF units; mirrored 3MF parts are no longer inside out; damaged files are refused where they crashed or ran without end. The paper space of a DXF comes in only when its model space is empty.
 * Saving over a damaged design keeps the damaged file, and the versions in it, beside it.
 * A design that names a source on another computer no longer makes this one look there by itself; Update still does.
+* `construct stress --optimize 0.3 --member 4`: a new, much faster shape optimiser with a smallest member size, several load cases at once, own weight, and bodies that stay solid or empty. Without `--member` the first one runs as before.
 * Repair, under MODIFY: mends damaged imported bodies (faces the wrong way round, gaps, missing flat faces) and makes closed surfaces solid. It says what it mended and what is left. A file that comes in damaged says so.
 * IGES files with open surfaces can be imported.
 * Isolate, in the right-click menu of bodies and components, shows them alone for a while. `V` hides or shows what is selected.
