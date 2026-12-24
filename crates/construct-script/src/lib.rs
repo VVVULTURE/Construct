@@ -15,7 +15,10 @@
 //! // input step = 12 mm : From one to the next
 //! ```
 
+mod custom;
 mod loose;
+
+pub use custom::{SCRIPTS, allow, allow_all, allowed};
 
 use construct_geom::{BodyH, CurveKind, SurfaceKind};
 use construct_model::command::{Command, History};

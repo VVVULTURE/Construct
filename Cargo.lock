@@ -814,6 +814,7 @@ dependencies = [
  "construct-model",
  "construct-params",
  "construct-render",
+ "construct-script",
  "construct-slice",
  "epaint",
  "glam 0.34.3",

@@ -178,6 +178,16 @@ long as something holds: a rib only while `length > 100 mm`. *Values never…* f
 why. A rule acts as soon as a value changes. A row of the table that breaks one is marked with a red **!** and
 cannot be used.
 
+## A script as a feature
+
+In the Script window, *Add as a feature* puts the script into the timeline. Its inputs become fields of the
+feature, which take expressions with your parameters, and what it makes is worked out anew whenever one
+changes. It can stand on a face and be joined to or cut from a body. The script starts from an empty design,
+so it does not see the bodies around it.
+
+A design from somebody else can have such scripts in it. They do **not** run until you open the feature,
+look at the script and click *Let this script run*. That holds for exactly that text, in every design.
+
 ## Surfaces within curves
 
 SURFACE > CREATE > **Loft** goes through its sections. Choose *Rails* and click curves that cross every

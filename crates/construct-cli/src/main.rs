@@ -26,6 +26,7 @@ USAGE:
   construct check <file.construct> [--overhang DEG]   exit 1 if any feature fails
   construct set <file.construct> NAME=EXPR...          set parameters, recompute, save
   construct run <file.construct> <script.json|script.rhai> [-o OUT] [--input NAME=VALUE]... [--large]   apply a JSON command list or add-in, or run a script (see docs/USER_GUIDE.md)
+  construct ... --scripts   with any command: lets the scripts of custom features in the design run (look at them first)
   construct import <file.construct> <part.step|iges|stl|obj|3mf>
   construct export <file.construct> <out.stl|obj|3mf|step|iges> [--ascii] [--chord MM]
   construct drawing <file.construct> <out.svg|dxf|pdf> [--sheet A4|A3|A2|A1|letter|tabloid] [--portrait]
@@ -255,7 +256,11 @@ fn save(doc: &Document, p: &str) -> Result<(), String> {
 }
 
 fn main() -> ExitCode {
-    let args: Vec<String> = std::env::args().skip(1).collect();
+    let mut args: Vec<String> = std::env::args().skip(1).collect();
+    if let Some(i) = args.iter().position(|a| a == "--scripts") {
+        args.remove(i);
+        construct_script::allow_all();
+    }
     let Some(cmd) = args.first().map(|s| s.as_str()) else {
         print!("{USAGE}");
         return ExitCode::from(2);

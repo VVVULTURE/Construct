@@ -70,6 +70,16 @@ impl ScriptUi {
         self.run.is_some()
     }
 
+    pub fn text(&self) -> &str {
+        &self.text
+    }
+
+    /// The script as it was read, and what is typed for its inputs.
+    pub fn as_feature(&self) -> Option<(Script, Vec<(String, String)>)> {
+        let (_, Ok(s)) = self.read.as_ref()? else { return None };
+        Some((s.clone(), s.inputs.iter().map(|i| (i.name.clone(), self.values.get(&i.name).unwrap_or(&i.default).clone())).collect()))
+    }
+
     fn unsaved(&self) -> bool {
         self.text != self.kept
     }
@@ -223,6 +233,7 @@ impl App {
         }
         let mut marks = vec![];
         let (mut go, mut open, mut file, mut settled) = (false, true, None, None);
+        let mut feature = false;
         let s = &mut self.script;
         let title = format!("{}{}", s.title(), if s.unsaved() { " *" } else { "" });
         egui::Window::new(title).id(egui::Id::unique("script-window")).default_pos([240.0, 150.0]).default_width(520.0).collapsible(false).open(&mut open).show(ctx, |ui| {
@@ -285,6 +296,9 @@ impl App {
                     let b = ui.add_enabled(matches!(read, Some(Ok(_))), egui::Button::new("Run"));
                     marks.push(("script-run".into(), b.rect));
                     go = b.clicked();
+                    let b = ui.add_enabled(matches!(read, Some(Ok(_))), egui::Button::new("Add as a feature")).on_hover_text("a step of the timeline that makes this anew whenever a value it uses changes; it starts from an empty design");
+                    marks.push(("script-feature".into(), b.rect));
+                    feature = b.clicked();
                 }
                 ui.label(RichText::new("Works on a copy; what it makes is one step to undo.").small().weak());
             });
@@ -322,6 +336,9 @@ impl App {
         self.mark_handles(marks);
         if go {
             self.start_script();
+        }
+        if feature {
+            self.script_as_feature();
         }
     }
 }

@@ -513,6 +513,8 @@ pub struct UiSettings {
     pub materials: Vec<construct_model::material::Material>,
     /// Sheet metal rules the user saved.
     pub sheet_rules: Vec<construct_model::sheetmetal::SheetRule>,
+    /// Scripts that may run as features, by their whole text.
+    pub allowed_scripts: Vec<String>,
     /// Print settings the user saved, by name.
     pub print_profiles: Vec<PrintProfile>,
     /// The profile printing starts with.
@@ -584,6 +586,7 @@ impl Default for UiSettings {
             materials: vec![],
             new_sheets: None,
             sheet_rules: vec![],
+            allowed_scripts: vec![],
             print_profiles: vec![],
             print_profile: None,
         }

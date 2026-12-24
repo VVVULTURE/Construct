@@ -72,6 +72,29 @@ pub fn into_face(mesh: &BodyMesh, face: u32, a: DVec3, b: DVec3, w: DVec3) -> bo
 /// Decodes an imported mesh attachment by file name; supplied by the I/O layer.
 pub type MeshDecoder = fn(name: &str, bytes: &[u8]) -> Result<MeshBody, String>;
 
+/// What a custom feature asks its script for.
+pub struct ScriptCall<'a> {
+    pub name: &'a str,
+    pub text: &'a str,
+    /// Its inputs by name, as the script gets them.
+    pub values: &'a [(String, String)],
+    pub units: construct_params::LengthUnit,
+    pub stop: &'a Arc<std::sync::atomic::AtomicBool>,
+}
+
+/// Runs the scripts of custom features; supplied by the layer that has the language.
+///
+/// A design may come from anybody, and with it a script: `allowed` says whether the user has let
+/// this text run. One that is not allowed is not run, and its feature says so.
+#[derive(Clone, Copy)]
+pub struct Scripts {
+    pub allowed: fn(&str) -> bool,
+    pub run: fn(&ScriptCall, Box<dyn FnOnce() -> Engine + Send>) -> Result<Document, String>,
+}
+
+/// What a custom feature says whose script may not run.
+pub const NOT_ALLOWED: &str = "a script that came with this design wants to run. Look at it and allow it in the feature's dialog";
+
 #[derive(Debug, Clone)]
 pub struct SolvedSketch {
     pub frame: Frame3,
@@ -314,6 +337,7 @@ pub struct Engine {
     /// Inserted designs worked out so far, by their file; the last few.
     inserted: Vec<(u64, Arc<Inserted>)>,
     pub mesh_decoder: Option<MeshDecoder>,
+    pub scripts: Option<Scripts>,
     last: State,
     /// Annotations that came with a file, until the design they came into stands.
     noted: Option<(FeatureId, construct_geom::StepNotes, Vec<String>)>,
@@ -455,6 +479,7 @@ impl Engine {
             broke: HashMap::new(),
             inserted: vec![],
             mesh_decoder: None,
+            scripts: None,
             last: State::default(),
             noted: None,
             tessellate: true,
@@ -661,6 +686,9 @@ impl Engine {
             .iter()
             .map(|f| {
                 prev = Self::feature_hash(prev, doc, &ev, f);
+                if matches!(&f.kind, FeatureKind::Custom { script, .. } if !self.may_run(script)) {
+                    prev = !prev;
+                }
                 if matches!(f.kind, FeatureKind::Joint { .. } | FeatureKind::Constrain { .. } | FeatureKind::Move { .. } | FeatureKind::Align { .. }) {
                     prev = prev.rotate_left(1) ^ together;
                 }
@@ -1782,7 +1810,86 @@ impl Engine {
     fn insert(&mut self, file: &str, bytes: &[u8]) -> FResult<Arc<Inserted>> {
         let mut h = std::collections::hash_map::DefaultHasher::new();
         bytes.hash(&mut h);
-        let key = h.finish();
+        self.brought(h.finish(), "the inserted design", |_| {
+            let src: DerivedSource = serde_json::from_slice(bytes).map_err(|e| format!("the inserted design {file} is unreadable: {e}"))?;
+            Ok(Document { attachments: src.attachments, ..src.document })
+        })
+    }
+
+    /// The solids and surfaces of another design, standing on a plane of this one.
+    fn bring(&mut self, fid: FeatureId, part: &Inserted, f: &Frame3, status: &mut FeatureStatus) -> FResult<Vec<(u32, OpOut, Arc<Names>)>> {
+        status.warnings.extend(part.warnings.iter().cloned());
+        let m = stands(f);
+        let mut all = vec![];
+        let got = if part.step.is_empty() { vec![] } else { self.kernel.import_step(&part.step).map_err(ke)? };
+        status.warnings.extend(self.kernel.left_out().iter().cloned());
+        let mut left: Vec<&(u32, String, Vec<(String, FaceInfo)>)> = part.bodies.iter().collect();
+        for (name, h) in got {
+            // each body has its number for a name on the way
+            let Some(i) = left.iter().position(|b| b.0.to_string() == name) else {
+                status.warnings.push(format!("a body of {} came across without its number and was left out", part.name));
+                continue;
+            };
+            let (n, _, was) = left.remove(i);
+            let mut faces = Vec::new();
+            let mut free: Vec<&(String, FaceInfo)> = was.iter().collect();
+            for h in self.kernel.faces(h).map_err(ke)? {
+                let i = self.kernel.face_info(h).map_err(ke)?;
+                let near = |o: &FaceInfo| (o.centroid - i.centroid).length();
+                let same = |o: &FaceInfo| o.kind == i.kind && near(o) < 1e-4 && (o.area - i.area).abs() <= 1e-5 * i.area.max(1.0) && o.normal.dot(i.normal) > -0.5;
+                let k = (0..free.len()).filter(|k| same(&free[*k].1)).min_by(|a, b| near(&free[*a].1).total_cmp(&near(&free[*b].1)));
+                faces.push((h, k.map(|k| Parent::Role(format!("{n}/{}", free.remove(k).0))).into_iter().collect()));
+            }
+            let there = self.name(fid, &OpOut { body: h, lineage: Lineage { faces }, warnings: vec![] }, vec![])?;
+            let out = self.kernel.transform(h, &m).map_err(ke)?;
+            let names = self.name(fid, &out, vec![&there])?;
+            all.push((*n, out, names));
+        }
+        for (_, name, _) in left {
+            status.warnings.push(format!("{name} of {} did not come across", part.name));
+        }
+        Ok(all)
+    }
+
+    fn may_run(&self, script: &str) -> bool {
+        self.scripts.is_some_and(|s| (s.allowed)(script))
+    }
+
+    /// Makes an engine for a design within this one, wherever it is wanted.
+    fn nested(&self) -> Box<dyn FnOnce() -> Engine + Send> {
+        let (make, depth, decoder, scripts, stop) = (self.make.clone(), self.depth + 1, self.mesh_decoder, self.scripts, self.stop.clone());
+        Box::new(move || {
+            let mut e = Engine::new(Box::new(move || make()));
+            (e.depth, e.tessellate, e.mesh_decoder, e.scripts, e.stop) = (depth, false, decoder, scripts, stop);
+            e
+        })
+    }
+
+    /// What a script makes of its values.
+    fn scripted(&mut self, name: &str, script: &str, values: &[(String, String)], ev: &Evaluated, units: construct_params::LengthUnit) -> FResult<Arc<Inserted>> {
+        let Some(scripts) = self.scripts.filter(|s| (s.allowed)(script)) else { return Err(NOT_ALLOWED.into()) };
+        // parameters are not known to the script: it gets what they come to
+        let values: Vec<(String, String)> = values
+            .iter()
+            .map(|(n, t)| {
+                let v = match Expr::parse(t) {
+                    Ok(e) if !e.references().is_empty() => e.eval_in(units.factor(), &|r| ev.get(r)).ok().map(plainly),
+                    _ => None,
+                };
+                (n.clone(), v.unwrap_or_else(|| t.clone()))
+            })
+            .collect();
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        ("script", name, script, &values, format!("{units:?}")).hash(&mut h);
+        self.brought(h.finish(), "what the script made:", |e| {
+            let make = e.nested();
+            let doc = (scripts.run)(&ScriptCall { name, text: script, values: &values, units, stop: &e.stop }, make)?;
+            if e.stopped() { Err("stopped".into()) } else { Ok(doc) }
+        })
+    }
+
+    /// The bodies of another design, worked out once for each `key`.
+    fn brought(&mut self, key: u64, what: &str, design: impl FnOnce(&mut Self) -> FResult<Document>) -> FResult<Arc<Inserted>> {
         if let Some(i) = self.inserted.iter().position(|p| p.0 == key) {
             let p = self.inserted.remove(i);
             self.inserted.push(p.clone());
@@ -1791,12 +1898,8 @@ impl Engine {
         if self.depth >= 8 {
             return Err("designs are inserted in each other more than 8 deep".into());
         }
-        let src: DerivedSource = serde_json::from_slice(bytes).map_err(|e| format!("the inserted design {file} is unreadable: {e}"))?;
-        let doc = Document { attachments: src.attachments, ..src.document };
-        let make = self.make.clone();
-        let mut sub = Engine::new(Box::new(move || make()));
-        (sub.depth, sub.tessellate, sub.mesh_decoder) = (self.depth + 1, false, self.mesh_decoder);
-        sub.stop = self.stop.clone();
+        let doc = design(self)?;
+        let mut sub = self.nested()();
         let scene = sub.recompute(&doc);
         if scene.stopped {
             return Err("stopped".into());
@@ -1804,7 +1907,7 @@ impl Engine {
         let name = doc.meta.name.clone();
         if scene.errors() > 0 {
             let first = scene.status.values().flat_map(|s| s.errors.iter()).next().cloned().unwrap_or_default();
-            return Err(format!("the inserted design {name} has {} error(s): {first}", scene.errors()));
+            return Err(format!("{what} {name} has {} error(s): {first}", scene.errors()));
         }
         let mut out = Inserted { name, ..Default::default() };
         let mut solid = Vec::new();
@@ -1825,7 +1928,7 @@ impl Engine {
             }
         }
         if out.bodies.is_empty() && out.meshes.is_empty() {
-            return Err(format!("the inserted design {} has no bodies to show", out.name));
+            return Err(format!("{what} {} has no bodies to show", out.name));
         }
         if !solid.is_empty() {
             out.step = sub.kernel.export_step(&solid).map_err(ke)?;
@@ -5378,12 +5481,7 @@ impl Engine {
                 let src: DerivedSource = serde_json::from_slice(bytes).map_err(|e| format!("the derived document {attachment} is unreadable: {e}"))?;
                 let mut sub_doc = src.document;
                 sub_doc.attachments = src.attachments;
-                let make = self.make.clone();
-                let mut sub = Engine::new(Box::new(move || make()));
-                sub.depth = self.depth + 1;
-                sub.tessellate = false;
-                sub.mesh_decoder = self.mesh_decoder;
-                sub.stop = self.stop.clone();
+                let mut sub = self.nested()();
                 let scene = sub.recompute(&sub_doc);
                 if scene.stopped {
                     return Err("stopped".into());
@@ -5437,39 +5535,29 @@ impl Engine {
             FeatureKind::Insert { attachment, on, .. } => {
                 let bytes = doc.attachments.get(attachment).ok_or_else(|| format!("the inserted design {attachment} is missing"))?;
                 let part = self.insert(attachment, bytes)?;
-                status.warnings.extend(part.warnings.iter().cloned());
                 let f = self.plane_frame(on, st, status)?;
-                let (x, y, z) = (f.x.normalize(), f.y.normalize(), f.z().normalize());
-                let m = DMat4::from_cols(x.extend(0.0), y.extend(0.0), z.extend(0.0), f.origin.extend(1.0));
                 for (n, mesh) in &part.meshes {
-                    st.meshes.insert(BodyId(fid, *n), Arc::new(mesh.transformed(&m)));
+                    st.meshes.insert(BodyId(fid, *n), Arc::new(mesh.transformed(&stands(&f))));
                 }
-                let got = if part.step.is_empty() { vec![] } else { self.kernel.import_step(&part.step).map_err(ke)? };
-                status.warnings.extend(self.kernel.left_out().iter().cloned());
-                let mut left: Vec<&(u32, String, Vec<(String, FaceInfo)>)> = part.bodies.iter().collect();
-                for (name, h) in got {
-                    // each body has its number for a name on the way
-                    let Some(i) = left.iter().position(|b| b.0.to_string() == name) else {
-                        status.warnings.push(format!("a body of {} came across without its number and was left out", part.name));
-                        continue;
-                    };
-                    let (n, _, was) = left.remove(i);
-                    let mut faces = Vec::new();
-                    let mut free: Vec<&(String, FaceInfo)> = was.iter().collect();
-                    for h in self.kernel.faces(h).map_err(ke)? {
-                        let i = self.kernel.face_info(h).map_err(ke)?;
-                        let near = |o: &FaceInfo| (o.centroid - i.centroid).length();
-                        let same = |o: &FaceInfo| o.kind == i.kind && near(o) < 1e-4 && (o.area - i.area).abs() <= 1e-5 * i.area.max(1.0) && o.normal.dot(i.normal) > -0.5;
-                        let k = (0..free.len()).filter(|k| same(&free[*k].1)).min_by(|a, b| near(&free[*a].1).total_cmp(&near(&free[*b].1)));
-                        faces.push((h, k.map(|k| Parent::Role(format!("{n}/{}", free.remove(k).0))).into_iter().collect()));
+                for (n, out, names) in self.bring(fid, &part, &f, status)? {
+                    st.bodies.insert(BodyId(fid, n), BodyState { h: out.body, names });
+                }
+            }
+            FeatureKind::Custom { name, script, values, on, op, targets } => {
+                let part = self.scripted(name, script, values, ev, doc.units)?;
+                let f = self.plane_frame(on, st, status)?;
+                if *op != BodyOp::NewBody && !part.meshes.is_empty() {
+                    return Err("the script made a mesh, which can only be a body of its own".into());
+                }
+                for (n, mesh) in &part.meshes {
+                    st.meshes.insert(BodyId(fid, *n), Arc::new(mesh.transformed(&stands(&f))));
+                }
+                for (n, out, names) in self.bring(fid, &part, &f, status)? {
+                    if *op == BodyOp::NewBody {
+                        st.bodies.insert(BodyId(fid, n), BodyState { h: out.body, names });
+                    } else {
+                        self.apply_op(st, fid, *op, out, names, targets, status)?;
                     }
-                    let there = self.name(fid, &OpOut { body: h, lineage: Lineage { faces }, warnings: vec![] }, vec![])?;
-                    let out = self.kernel.transform(h, &m).map_err(ke)?;
-                    let names = self.name(fid, &out, vec![&there])?;
-                    st.bodies.insert(BodyId(fid, *n), BodyState { h: out.body, names });
-                }
-                for (_, name, _) in left {
-                    status.warnings.push(format!("{name} of {} did not come across", part.name));
                 }
             }
             FeatureKind::Base { attachment, bodies } => {
@@ -6201,4 +6289,21 @@ pub fn align_matrix(cf: DVec3, nf: DVec3, ct: DVec3, nt: DVec3, flush: bool, off
         glam::DQuat::from_rotation_arc(nf, want)
     };
     DMat4::from_translation(ct + nt * offset) * DMat4::from_axis_angle(nt, angle) * DMat4::from_quat(q) * DMat4::from_translation(-cf)
+}
+
+/// From the world to a plane that something stands on.
+fn stands(f: &Frame3) -> DMat4 {
+    DMat4::from_cols(f.x.normalize().extend(0.0), f.y.normalize().extend(0.0), f.z().normalize().extend(0.0), f.origin.extend(1.0))
+}
+
+/// A value as text that reads back as the same.
+fn plainly(q: construct_params::Quantity) -> String {
+    use construct_params::Dim;
+    if q.dim == Dim::LENGTH {
+        format!("{} mm", q.value)
+    } else if q.dim == Dim::ANGLE {
+        format!("{} rad", q.value)
+    } else {
+        q.value.to_string()
+    }
 }

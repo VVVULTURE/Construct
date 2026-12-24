@@ -32,6 +32,8 @@ mod finder;
 mod inplace;
 #[path = "gradedui.rs"]
 mod gradedui;
+#[path = "customui.rs"]
+mod customui;
 #[path = "joinui.rs"]
 mod joinui;
 #[path = "generative.rs"]
@@ -541,6 +543,7 @@ impl App {
             recovery: crate::recovery::Copies::new(crate::home::data_dir().map(|d| d.join("recovery")), std::env::temp_dir().join("construct-recovery")),
             ..App::blank()
         };
+        app.ui_cfg.allowed_scripts.iter().for_each(|t| construct_script::allow(t));
         app.start_design();
         app.left = app.recovery.left();
         if let Some(p) = open {
@@ -2362,6 +2365,7 @@ impl App {
             | FeatureKind::ConstructionPlane { base: plane, .. }
             | FeatureKind::ComponentOrigin { base: plane, .. }
             | FeatureKind::Insert { on: plane, .. }
+            | FeatureKind::Custom { on: plane, .. }
             | FeatureKind::SurfacePrimitive { plane, .. }
             | FeatureKind::Split { plane, tool: None, .. }
             | FeatureKind::SplitFace { by: Some(FaceCutter::Plane(plane)), .. }
@@ -3146,7 +3150,7 @@ impl App {
                 | FeatureKind::ConstructionPlane { base: plane, .. },
                 Field::PlaneFace,
             )
-            | (FeatureKind::Form { plane, .. } | FeatureKind::Primitive { plane, .. } | FeatureKind::SurfacePrimitive { plane, .. }, Field::PlaneFace) => {
+            | (FeatureKind::Form { plane, .. } | FeatureKind::Primitive { plane, .. } | FeatureKind::Custom { on: plane, .. } | FeatureKind::SurfacePrimitive { plane, .. }, Field::PlaneFace) => {
                 if let Some(Sel::Face { body, name, hint }) = sel {
                     *plane = PlaneRef::Face(FaceRef {
                         body,
@@ -5511,6 +5515,7 @@ impl App {
         labels::set_features(&self.doc);
         let mut ok = false;
         let mut split_marks: Vec<(String, egui::Rect)> = Vec::new();
+        let mut scripted = customui::Asked::default();
         let mut form = std::mem::take(&mut self.form);
         let mut cancel = false;
         let mut changed = false;
@@ -6166,6 +6171,15 @@ impl App {
                     | FeatureKind::ImportStep { .. }
                     | FeatureKind::ImportMesh { .. } => {
                         ui.label("Nothing to edit here.");
+                    }
+                    k @ FeatureKind::Custom { .. } => {
+                        let window = self.script.open.then(|| self.script.text());
+                        changed |= customui::ui(ui, k, sc, window, &mut scripted, &mut split_marks);
+                        if let FeatureKind::Custom { on, op, .. } = k {
+                            ui.label("Stands on");
+                            changed |= plane_ui(ui, on, &mut d.field);
+                            changed |= op_combo(ui, op);
+                        }
                     }
                     FeatureKind::Insert { source, on, .. } => {
                         ui.label(format!("From: {source}"));
@@ -7636,6 +7650,17 @@ impl App {
             return;
         }
         self.mark_handles(split_marks);
+        if let FeatureKind::Custom { script, .. } = &mut d.kind {
+            if scripted.take {
+                *script = self.script.text().into();
+            }
+            if scripted.take || scripted.allow {
+                self.allow_script(script);
+            }
+            if scripted.show {
+                self.script.put(script.clone(), None);
+            }
+        }
         self.dialog = Some(d);
         if let Some(to) = hole_to {
             return self.switch_hole(to);
@@ -12692,6 +12717,7 @@ fn feature_icon(k: &FeatureKind) -> &'static str {
         FeatureKind::ImportStep { .. } | FeatureKind::ImportMesh { .. } => "import",
         FeatureKind::Derive { .. } => "derive",
         FeatureKind::Insert { .. } => "insert_design",
+        FeatureKind::Custom { .. } => "custom",
         FeatureKind::MeshToBrep { .. } => "mesh2brep",
     }
 }

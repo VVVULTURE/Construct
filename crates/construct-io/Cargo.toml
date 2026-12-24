@@ -15,6 +15,7 @@ construct-form.workspace = true
 construct-generative.workspace = true
 construct-params.workspace = true
 construct-render.workspace = true
+construct-script.workspace = true
 construct-slice.workspace = true
 glam.workspace = true
 serde.workspace = true

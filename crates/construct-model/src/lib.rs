@@ -2221,6 +2221,19 @@ pub enum FeatureKind {
         source: String,
         on: PlaneRef,
     },
+    /// What a script makes of these values, worked out anew when one changes. The script is part
+    /// of the design; it runs only where that was allowed (see [`engine::Scripts`]).
+    Custom {
+        name: String,
+        script: String,
+        /// Its inputs by name: expressions, or plain words.
+        #[serde(default)]
+        values: Vec<(String, String)>,
+        on: PlaneRef,
+        op: BodyOp,
+        #[serde(default)]
+        targets: Vec<BodyId>,
+    },
     /// Bodies as features that are no longer there have made them, exactly. They keep the
     /// numbers they had, and their faces the names.
     Base {
@@ -2357,6 +2370,7 @@ impl FeatureKind {
             FeatureKind::ImportStep { .. } => "Import STEP",
             FeatureKind::Derive { .. } => "Derive",
             FeatureKind::Insert { .. } => "Design",
+            FeatureKind::Custom { .. } => "Custom",
             FeatureKind::MeshToBrep { .. } => "Mesh to B-Rep",
             FeatureKind::ImportMesh { .. } => "Import mesh",
         }
@@ -2453,6 +2467,8 @@ impl FeatureKind {
             }
             FeatureKind::Snap { shape, .. } => v.extend(shape.texts()),
             FeatureKind::Lip { width, height, gap, .. } => v.extend([width.as_str(), height, gap]),
+            // words are inputs too
+            FeatureKind::Custom { values, .. } => v.extend(values.iter().map(|x| x.1.as_str()).filter(|t| construct_params::Expr::parse(t).is_ok())),
             FeatureKind::GeometricPattern { spacing, spokes, sizes: [a, b], spread, angle, offset: [x, y], margin, depth, .. } => v.extend(said([spacing, a, b, spokes, spread, angle, x, y, margin, depth])),
             FeatureKind::Rib { thickness, .. } => v.push(thickness),
             FeatureKind::SurfaceExtrude { distance, .. } => v.push(distance),
@@ -2706,7 +2722,7 @@ impl FeatureKind {
                 PointDef::AlongPath { path, .. } => drop(d.insert(path.sketch)),
             },
             FeatureKind::SurfacePrimitive { plane: p, .. } => plane(p, &mut d),
-            FeatureKind::Form { plane: p, targets, .. } | FeatureKind::Primitive { plane: p, targets, .. } => {
+            FeatureKind::Form { plane: p, targets, .. } | FeatureKind::Primitive { plane: p, targets, .. } | FeatureKind::Custom { on: p, targets, .. } => {
                 plane(p, &mut d);
                 d.extend(targets.iter().map(|b| b.0));
             }

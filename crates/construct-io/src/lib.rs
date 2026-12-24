@@ -294,6 +294,7 @@ pub fn decode_mesh(name: &str, bytes: &[u8]) -> Result<MeshBody, String> {
 /// An engine with the ogeom-independent pieces of I/O wired in.
 pub fn wire_engine(e: &mut Engine) {
     e.mesh_decoder = Some(decode_mesh);
+    e.scripts = Some(construct_script::SCRIPTS);
 }
 
 /// The scene's bodies as one mesh per body (visible ones only when `visible_only`).
