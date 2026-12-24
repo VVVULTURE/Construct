@@ -23,10 +23,19 @@ fn ends(s: &Scene, e: &EdgeRef) -> Option<(DVec3, DVec3)> {
     (straight && a.distance(z) > 1e-6).then_some((a, z))
 }
 
-/// How far a place is from a straight edge, as a distance to type.
-fn away(s: &Scene, e: &EdgeRef, at: DVec3, unit: construct_params::LengthUnit) -> Option<String> {
+/// How far a place on a face is from a straight edge, as a distance to type: negative on the
+/// side the engine measures as negative.
+fn away(s: &Scene, face: &FaceRef, e: &EdgeRef, at: DVec3, unit: construct_params::LengthUnit) -> Option<String> {
     let (a, z) = ends(s, e)?;
-    let far = (at - a).cross((z - a).normalize()).length();
+    let u = (z - a).normalize();
+    let far = (at - a).cross(u).length();
+    let other = || {
+        let b = s.body(face.body)?;
+        let i = b.face_names.iter().position(|n| *n == face.name)?;
+        let w = face.hint?.dir.cross(u);
+        Some(((at - a).dot(w) > 0.0) != construct_model::engine::into_face(&b.mesh, i as u32, a, z, w))
+    };
+    let far = if other().unwrap_or(false) { -far } else { far };
     Some(format!("{} {}", plain(snap_length(far / unit.factor())), unit.symbol()))
 }
 
@@ -61,7 +70,7 @@ impl App {
         let lines: Vec<EdgeRef> = on.iter().filter_map(line).collect();
         let at = if let ([a, b], 2) = (lines.as_slice(), on.len()) {
             let from = face.hint?.point;
-            HoleAt::FromEdges(vec![self.from_edge(a, from)?, self.from_edge(b, from)?])
+            HoleAt::FromEdges(vec![self.from_edge(face, a, from)?, self.from_edge(face, b, from)?])
         } else if on.is_empty() {
             return None;
         } else {
@@ -70,8 +79,8 @@ impl App {
         Some(HolePlace { face: face.clone(), at })
     }
 
-    fn from_edge(&self, e: &EdgeRef, at: DVec3) -> Option<FromEdge> {
-        Some(FromEdge { edge: e.clone(), distance: away(self.scene.as_deref()?, e, at, self.doc.units)? })
+    fn from_edge(&self, face: &FaceRef, e: &EdgeRef, at: DVec3) -> Option<FromEdge> {
+        Some(FromEdge { edge: e.clone(), distance: away(self.scene.as_deref()?, face, e, at, self.doc.units)? })
     }
 
     /// Gives what was clicked to a hole that stands on a face without a sketch. Whether it was
@@ -93,7 +102,7 @@ impl App {
                 if let Some(i) = v.iter().position(|x| same(&x.edge, &e)) {
                     v.remove(i);
                 } else {
-                    let Some(new) = self.from_edge(&e, p.face.hint.map_or(hint.point, |h| h.point)) else {
+                    let Some(new) = self.from_edge(&p.face, &e, p.face.hint.map_or(hint.point, |h| h.point)) else {
                         self.info("Distances are measured from straight edges.");
                         return true;
                     };
@@ -138,7 +147,9 @@ impl App {
             *place = None;
             if sketch.0 == 0 {
                 // as when a face is clicked with the Hole tool: a sketch with the centre on it
-                match face.and_then(|f| self.point_on_face(f)) {
+                // before a hole that is there already, or it could not refer to it
+                let index = d.edit.and_then(|id| self.doc.index_of(id));
+                match face.and_then(|f| self.point_on_face_at(f, index)) {
                     Some(sk) => (*sketch, d.made_sketch) = (sk, true),
                     None => self.info("Choose the sketch whose points are the centres."),
                 }
@@ -146,7 +157,7 @@ impl App {
             d.field = Field::Targets;
         } else {
             // the sketch a click made for this hole is not needed
-            if d.made_sketch && d.edit.is_none() {
+            if d.made_sketch {
                 let said = self.log.len();
                 self.undo();
                 self.log.truncate(said);

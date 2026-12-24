@@ -125,9 +125,13 @@ impl MotionStudy {
     }
 }
 
+/// One the design has already is let through as it is: a joint changed since must not keep the
+/// others from being edited.
 pub fn check_motions(all: &[MotionStudy], doc: &Document) -> Result<(), String> {
     for (i, m) in all.iter().enumerate() {
-        m.check(doc)?;
+        if !doc.motions.contains(m) {
+            m.check(doc)?;
+        }
         if all[..i].iter().any(|o| o.name.trim().to_lowercase() == m.name.trim().to_lowercase()) {
             return Err(format!("there are two motion studies called '{}'", m.name.trim()));
         }

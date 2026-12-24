@@ -40,6 +40,35 @@ impl MeshBody {
     }
 }
 
+/// Whether `w`, square to the straight edge from `a` to `b`, points into a flat face from there:
+/// to the side its surface lies on where the edge bounds it, which no change of size turns
+/// round. For any other edge, towards the middle of the face.
+pub fn into_face(mesh: &BodyMesh, face: u32, a: DVec3, b: DVec3, w: DVec3) -> bool {
+    let (u, len) = ((b - a).normalize_or_zero(), a.distance(b));
+    // the mesh has single precision
+    let tol = 1e-4 + 1e-6 * (a.abs().max_element() + len);
+    let on = |q: DVec3| {
+        let t = (q - a).dot(u);
+        (q - a - u * t).length() < tol && t > -tol && t < len + tol
+    };
+    let (mut sum, mut all) = (DVec3::ZERO, 0.0);
+    for (t, _) in mesh.indices.chunks_exact(3).zip(&mesh.tri_face).filter(|(_, f)| **f == face) {
+        let q = [t[0], t[1], t[2]].map(|i| DVec3::from(mesh.positions[i as usize].map(f64::from)));
+        // a triangle with one side along the edge lies where the face does
+        let mut off = q.iter().filter(|q| !on(**q));
+        if let (Some(p), None) = (off.next(), off.next()) {
+            let far = (*p - a).dot(w);
+            if far.abs() > tol {
+                return far > 0.0;
+            }
+        }
+        let area = (q[1] - q[0]).cross(q[2] - q[0]).length();
+        sum += (q[0] + q[1] + q[2]) / 3.0 * area;
+        all += area;
+    }
+    all <= 0.0 || (sum / all - a).dot(w) >= 0.0
+}
+
 /// Decodes an imported mesh attachment by file name; supplied by the I/O layer.
 pub type MeshDecoder = fn(name: &str, bytes: &[u8]) -> Result<MeshBody, String>;
 
@@ -991,7 +1020,10 @@ impl Engine {
             }
             HoleAt::FromEdges(v) => {
                 let [a, b] = v.as_slice() else { return Err("pick two straight edges to measure from".into()) };
-                let middle = self.kernel.face_info(self.face(st, &p.face, status)?).map_err(ke)?.centroid;
+                let face = self.face(st, &p.face, status)?;
+                let h = st.bodies.get(&p.face.body).ok_or_else(|| format!("body {} is not available", p.face.body))?.h;
+                let mesh = self.kernel.tessellate(h, Default::default()).map_err(ke)?;
+                let on_mesh = mesh.faces.iter().position(|x| *x == face).ok_or_else(|| format!("face {} has no surface to measure on", p.face.name))? as u32;
                 // what is so far from an edge: all q with q.w = c
                 let mut line = |e: &crate::FromEdge| -> FResult<(DVec3, f64)> {
                     let i = self.kernel.edge_info(self.edge(st, &e.edge, status)?).map_err(ke)?;
@@ -1000,7 +1032,7 @@ impl Engine {
                         return Err(format!("edge {} is not a straight edge along the face", e.edge.name));
                     }
                     let w = n.cross(u);
-                    let w = if (middle - i.start).dot(w) < 0.0 { -w } else { w };
+                    let w = if into_face(&mesh, on_mesh, i.start, i.end, w) { w } else { -w };
                     Ok((w, i.start.dot(w) + Self::len(ev, &e.distance)?))
                 };
                 let ((wa, ca), (wb, cb)) = (line(a)?, line(b)?);

@@ -1148,8 +1148,9 @@ pub struct HolePlace {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum HoleAt {
-    /// One hole, so far along the face from two straight edges. Measured towards the middle of
-    /// the face; negative is the other side.
+    /// One hole, so far along the face from two straight edges. Measured from an edge of the face
+    /// to the side the face lies on there, from any other edge towards the middle of the face;
+    /// negative is the other side.
     FromEdges(Vec<FromEdge>),
     /// A hole over each of these points, wherever above or below the face they are.
     Over(Vec<AlignOn>),

@@ -540,7 +540,7 @@ fn rings(rounds: &[Round], ax: &Axes, shown: &[&ViewCurve]) -> Vec<Ring> {
             for radius in radii.into_iter().filter(|r| *r > 1e-6) {
                 let mut holes: Vec<DVec2> = same.iter().copied().filter(|p| near_radius(p.distance(centre), radius)).collect();
                 let round = others.iter().any(|o| o.distance(centre) < 1e-6);
-                if holes.len() < 3 || (holes.len() < same.len() && !round) || out.iter().any(|g| g.holes.iter().any(|h| holes.contains(h))) {
+                if holes.len() < 3 || (holes.len() < same.len() && !round) {
                     continue;
                 }
                 holes.sort_by(|a, b| (*a - centre).to_angle().total_cmp(&(*b - centre).to_angle()));
@@ -552,7 +552,16 @@ fn rings(rounds: &[Round], ax: &Axes, shown: &[&ViewCurve]) -> Vec<Ring> {
             }
         }
     }
-    out
+    // a hole is in one ring, the smallest: flanges round a bore have holes that stand evenly
+    // round that bore too
+    out.sort_by(|a, b| a.radius.total_cmp(&b.radius));
+    let mut kept: Vec<Ring> = Vec::new();
+    for g in out {
+        if !kept.iter().any(|k| k.holes.iter().any(|h| g.holes.contains(h))) {
+            kept.push(g);
+        }
+    }
+    kept
 }
 
 /// A circle of long and short dashes with gaps of about 1 mm on the sheet, in view coordinates.
@@ -1751,6 +1760,14 @@ mod tests {
         let mut r: Vec<(usize, f64)> = find(&two).iter().map(|g| (g.holes.len(), g.radius.round())).collect();
         r.sort_by(|a, b| a.1.total_cmp(&b.1));
         assert_eq!(r, [(6, 20.0), (4, 30.0), (5, 38.0)]);
+        // four flanges round a bore: each has its own ring, and none goes from one to the next
+        let mut plate = vec![hole(0.0, 0.0, 10.0)];
+        for (x, y) in [(100.0, 0.0), (0.0, 100.0), (-100.0, 0.0), (0.0, -100.0)] {
+            plate.push(hole(x, y, 10.0));
+            plate.extend([(20.0, 0.0), (0.0, 20.0), (-20.0, 0.0), (0.0, -20.0)].map(|(i, j)| hole(x + i, y + j, 3.0)));
+        }
+        let g = find(&plate);
+        assert!(g.len() == 4 && g.iter().all(|g| g.holes.len() == 4 && (g.radius - 20.0).abs() < 1e-9), "{g:?}");
         // one gone, one of another size, a grid, a row, a rectangle
         assert!(find(&round(6, 20.0, 3.0)[1..]).is_empty());
         let mut odd = round(6, 20.0, 3.0);

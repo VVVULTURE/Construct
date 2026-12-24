@@ -23,6 +23,8 @@ struct Check {
     stop: Arc<AtomicBool>,
     steps: Vec<u32>,
     study: MotionStudy,
+    /// The design it was started on, by its history's revision.
+    rev: u64,
 }
 
 #[derive(Default)]
@@ -44,8 +46,8 @@ pub struct MotionUi {
     every: u32,
     gap: f64,
     check: Option<Check>,
-    /// What a check found, and for which study.
-    found: Option<(MotionStudy, Vec<Trouble>)>,
+    /// What a check found, for which study and which revision of the design.
+    found: Option<(MotionStudy, Vec<Trouble>, u64)>,
     error: Option<String>,
     /// Whether the last view asked for was posed.
     posed: bool,
@@ -124,7 +126,7 @@ impl App {
 
     /// Whether the view shows the study's joints rather than the design's.
     fn motion_shown(&self) -> bool {
-        self.motion.open && self.dialog.is_none() && self.sketch.is_none() && self.study().is_some_and(|m| !m.tracks.is_empty())
+        self.motion.open && self.play.is_none() && self.dialog.is_none() && self.sketch.is_none() && self.study().is_some_and(|m| !m.tracks.is_empty())
     }
 
     pub(super) fn pose_motion(&self, d: &mut Document) {
@@ -467,6 +469,8 @@ impl App {
             let b = ui.button(if on { "Stop" } else { "Play" });
             marks.push(("motion-play".into(), b.rect));
             if b.clicked() {
+                // one of the two moves the view
+                self.stop_joint();
                 self.motion.run = if on {
                     None
                 } else {
@@ -523,9 +527,9 @@ impl App {
                 }
             }
         });
-        let Some((of, found)) = self.motion.found.clone() else { return };
-        if of.tracks != m.tracks || of.steps != m.steps {
-            ui.label(RichText::new("The study changed since it was checked.").weak());
+        let Some((of, found, rev)) = self.motion.found.clone() else { return };
+        if of.tracks != m.tracks || of.steps != m.steps || rev != self.hist.revision {
+            ui.label(RichText::new("The study or the design changed since it was checked.").weak());
         }
         if found.is_empty() {
             ui.colored_label(Color32::from_rgb(120, 210, 130), "Nothing collides at the steps checked.");
@@ -548,7 +552,7 @@ impl App {
         let (done, stop) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicBool::new(false)));
         let (doc, study, every, gap) = (self.doc.clone(), m.clone(), self.motion.every, self.motion.gap);
         let steps = construct_io::study_steps(&study, every);
-        self.motion.check = Some(Check { rx, done: done.clone(), stop: stop.clone(), steps, study: study.clone() });
+        self.motion.check = Some(Check { rx, done: done.clone(), stop: stop.clone(), steps, study: study.clone(), rev: self.hist.revision });
         self.motion.found = None;
         std::thread::spawn(move || {
             let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -575,7 +579,7 @@ impl App {
                 }
                 let name = |b: BodyId| self.scene.as_ref().and_then(|s| s.body(b)).map_or_else(|| b.to_string(), |b| b.name.clone());
                 let t = troubles(&steps, &v, &name);
-                self.motion.found = Some((c.study, t));
+                self.motion.found = Some((c.study, t, c.rev));
             }
             Err(e) => self.error(e),
         }

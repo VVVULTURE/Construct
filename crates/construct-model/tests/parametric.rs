@@ -928,6 +928,76 @@ fn holes_on_a_face_without_a_sketch() {
     assert!((v - (12000.0 - PI * 4.0 * 5.0 - PI * 16.0 * 5.0)).abs() < 1e-6, "{v}");
 }
 
+/// On an L the distance from an inner edge goes into the arm beside it, however wide the arms
+/// are, and a negative one the other way.
+#[test]
+fn holes_from_the_inner_edges_of_an_l() {
+    let mut doc = Document::new("l");
+    let mut h = History::new();
+    h.apply(&mut doc, &Command::SetParam { name: "t".into(), expr: "20 mm".into(), comment: String::new() }).unwrap();
+    let b = add(&mut doc, &mut h, bx("100", "100", "10", ["0", "0", "0"]));
+    let body = BodyId(b, 0);
+    let away = PrimitiveKind::Box { x: "200".into(), y: "200".into(), z: "10".into() };
+    let c = add(&mut doc, &mut h, FeatureKind::Primitive { kind: away, plane: PlaneRef::Origin(OriginPlane::XY), origin: ["t".into(), "t".into(), "0".into()], op: BodyOp::Cut, targets: vec![body] });
+    let mut eng = engine();
+    let s = eng.recompute(&doc);
+    assert_eq!(s.errors(), 0, "{:?}", s.status);
+    let top = format!("{b}:+z");
+    let edge = |side: &str| {
+        let name = s.body(body).unwrap().edge_names.iter().find(|n| n.contains(&top) && n.contains(side)).unwrap();
+        EdgeRef { body, name: name.clone(), hint: None }
+    };
+    let (inner, outer) = (edge(&format!("{c}:-x")), edge(&format!("{b}:+y")));
+    let kind = |d: &str| FeatureKind::Hole {
+        sketch: FeatureId(0),
+        place: Some(HolePlace { face: FaceRef { body, name: top.clone(), hint: None }, at: HoleAt::FromEdges(vec![FromEdge { edge: inner.clone(), distance: d.into() }, FromEdge { edge: outer.clone(), distance: "10".into() }]) }),
+        points: vec![], kind: HoleKind::Simple, diameter: "4".into(), depth: HoleDepth::ThroughAll, tip_angle: String::new(), targets: vec![body], thread: String::new(),
+    };
+    let ho = add(&mut doc, &mut h, kind("8"));
+    for (t, d) in [(20.0, "8"), (38.19, "8"), (38.2, "8"), (90.0, "8"), (20.0, "-8")] {
+        h.apply(&mut doc, &Command::SetParam { name: "t".into(), expr: format!("{t} mm"), comment: String::new() }).unwrap();
+        h.apply(&mut doc, &Command::EditFeature { id: ho, kind: kind(d) }).unwrap();
+        let s = eng.recompute(&doc);
+        let l = (100.0 * t + (100.0 - t) * t) * 10.0;
+        let v = solid(&s, body).volume;
+        if d == "-8" {
+            assert!((v - l).abs() < 1e-6, "nothing to cut there: {v}");
+            continue;
+        }
+        assert_eq!(s.errors(), 0, "{t}: {:?}", s.status);
+        let hole = PI * 4.0 * 10.0;
+        assert!((v - (l - hole)).abs() < 1e-6, "{t}: {v} {l}");
+        // the middle of the L without the hole, along x
+        let x = (100.0 * t * t / 2.0 + (100.0 - t) * t * (t + 100.0) / 2.0) * 10.0;
+        let at = (x - solid(&s, body).centroid.x * v) / hole;
+        assert!((at - (t - 8.0)).abs() < 1e-6, "{t}: {at}");
+    }
+}
+
+/// A joint changed after a study was made does not keep other studies from being edited.
+#[test]
+fn a_study_gone_wrong_leaves_the_others_alone() {
+    let mut doc = Document::new("motion");
+    let mut h = History::new();
+    let a = add(&mut doc, &mut h, bx("10", "10", "10", ["0", "0", "0"]));
+    let j = add(&mut doc, &mut h, FeatureKind::Joint { moving: BodyId(a, 0), on_moving: JointOrigin::Point(["0", "0", "0"].map(String::from)), target: JointOrigin::Point(["0", "0", "0"].map(String::from)), kind: JointKind::Revolute, angle: String::new(), offset: String::new(), slide: Default::default(), tilt: String::new(), flip: false, limits: Default::default(), link: None, as_built: false, along: None });
+    let study = |name: &str, joint, turns: bool| MotionStudy {
+        name: name.into(),
+        steps: 10,
+        seconds: 2.0,
+        tracks: vec![construct_model::motion::Track { joint, motion: if turns { JointMotion::Angle } else { JointMotion::Offset }, keys: vec![construct_model::motion::Key { step: 5, value: if turns { "30 deg" } else { "3" }.into() }] }],
+    };
+    h.apply(&mut doc, &Command::SetMotions { motions: vec![study("one", j, true)] }).unwrap();
+    let mut k = doc.feature(j).unwrap().kind.clone();
+    let FeatureKind::Joint { kind, .. } = &mut k else { panic!() };
+    *kind = JointKind::Slider;
+    h.apply(&mut doc, &Command::EditFeature { id: j, kind: k }).unwrap();
+    h.apply(&mut doc, &Command::SetMotions { motions: vec![study("one", j, true), study("two", j, false)] }).unwrap();
+    // changed itself, it is checked again
+    assert!(h.apply(&mut doc, &Command::SetMotions { motions: vec![study("three", j, true)] }).is_err());
+    assert!(h.apply(&mut doc, &Command::SetMotions { motions: vec![study("one", j, true), study("one", j, true)] }).is_err());
+}
+
 #[test]
 fn taper_draft_presspull_deleteface_split_scale() {
     let mut doc = Document::new("modify");

@@ -80,8 +80,9 @@ fn main() -> eframe::Result {
                 .with_app_id("construct-app")
                 .with_inner_size([1400.0, 900.0])
                 .with_min_inner_size([900.0, 600.0]);
-            // a scripted screenshot renders off to the side, out of the way
-            let vb = if args.iter().any(|a| a == "--screenshot") { vb.with_position([-3000.0, 0.0]).with_taskbar(false) } else { vb };
+            // a scripted screenshot renders off to the side, out of the way, and leaves the keyboard
+            // to whatever has it
+            let vb = if args.iter().any(|a| a == "--screenshot") { vb.with_position([-3000.0, 0.0]).with_taskbar(false).with_active(false) } else { vb };
             match window_icon() {
                 Some(i) => vb.with_icon(i),
                 None => vb,

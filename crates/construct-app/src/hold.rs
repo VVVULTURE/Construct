@@ -47,6 +47,12 @@ impl Hold {
         (Hold { from: at, last: at, sent: None, gone: [0.0; 2], locked: false }, if cfg!(windows) { vec![] } else { vec![ViewportCommand::CursorGrab(CursorGrab::Confined)] })
     }
 
+    /// The pointer was here before the first step, on its way from where it was taken.
+    pub fn seen(mut self, at: Pos2) -> Hold {
+        self.last = at;
+        self
+    }
+
     /// One frame: the pointer in a window `room`, the mouse's own movement `raw`, and the time.
     pub fn step(&mut self, at: Option<Pos2>, raw: Vec2, room: Rect, now: f64) -> Moved {
         if self.locked {
@@ -98,6 +104,22 @@ impl Hold {
     }
 }
 
+/// How far `resp` was dragged in this frame, with the mouse held while it is, where it can be.
+pub(super) fn dragged(hold: &mut Option<Hold>, ui: &egui::Ui, resp: &egui::Response, can: bool) -> Vec2 {
+    // not before it is a drag: moving the pointer on the press would keep it from being a click
+    if can && hold.is_none() && resp.drag_started_by(egui::PointerButton::Primary) && let Some((p, before)) = ui.input(|i| Some((i.pointer.press_origin()?, i.pointer.latest_pos()? - i.pointer.delta()))) {
+        let (h, tell) = Hold::take(p);
+        *hold = Some(h.seen(before));
+        tell.into_iter().for_each(|t| ui.ctx().send_viewport_cmd(t));
+    }
+    let Some(h) = hold else { return resp.drag_delta() };
+    let ppp = ui.ctx().pixels_per_point();
+    let (at, raw, room, now) = ui.input(|i| (i.pointer.latest_pos(), i.pointer.motion().unwrap_or_default() / ppp, i.viewport_rect(), i.time));
+    let m = h.step(at, raw, room, now);
+    m.tell.into_iter().for_each(|t| ui.ctx().send_viewport_cmd(t));
+    m.by
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -124,6 +146,59 @@ mod tests {
                     _ => {}
                 }
             }
+        }
+    }
+
+    /// egui with a cube in the corner of a window, and the mouse moving by `path` a frame between
+    /// the button going down and up: whether it was a click, how far it turned, where the
+    /// pointer ends.
+    fn cube(path: &[Vec2]) -> (bool, Vec2, Pos2) {
+        use egui::{Event, Modifiers, PointerButton, RawInput, Sense};
+        let room = Rect::from_min_size(Pos2::ZERO, vec2(1400.0, 900.0));
+        let from = pos2(1330.0, 72.0);
+        let ctx = egui::Context::default();
+        let mut s = Screen { at: from, room, moves: true, locked: false };
+        let (mut hold, mut clicked, mut sum) = (None, false, Vec2::ZERO);
+        let press = |at, pressed| Event::PointerButton { pos: at, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+        for k in 0..path.len() + 5 {
+            let mut events = vec![];
+            if (3..path.len() + 3).contains(&k) {
+                s.push(path[k - 3]);
+                events.push(Event::MouseMoved(path[k - 3]));
+            }
+            events.push(Event::PointerMoved(s.at));
+            if k == 2 || k == path.len() + 3 {
+                events.push(press(s.at, k == 2));
+            }
+            let input = RawInput { screen_rect: Some(room), time: Some(k as f64 / 60.0), events, ..Default::default() };
+            let mut out = ctx.run_ui(input, |ui| {
+                let r = ui.interact(Rect::from_center_size(from, vec2(120.0, 120.0)), egui::Id::unique("cube"), Sense::click_and_drag());
+                let by = dragged(&mut hold, ui, &r, true);
+                if r.dragged() {
+                    sum += by;
+                }
+                clicked |= r.clicked();
+                if !ui.input(|i| i.pointer.primary_down()) && let Some(h) = hold.take() {
+                    h.release(true).into_iter().for_each(|t| ui.ctx().send_viewport_cmd(t));
+                }
+            });
+            out.textures_delta.clear();
+            out.viewport_output.values().for_each(|v| s.told(&v.commands));
+        }
+        (clicked, sum, s.at)
+    }
+
+    /// A click stays a click, also with a hand that shakes a little; a drag turns by all of its
+    /// way but the little that made it one, and leaves the pointer where it was.
+    #[test]
+    fn clicks_and_drags_on_the_cube() {
+        let from = pos2(1330.0, 72.0);
+        assert_eq!(cube(&[Vec2::ZERO; 6]), (true, Vec2::ZERO, from));
+        assert_eq!(cube(&[vec2(1.0, 0.0), vec2(0.0, 2.0), Vec2::ZERO]), (true, Vec2::ZERO, from + vec2(1.0, 2.0)));
+        for by in [vec2(3.0, 1.0), vec2(40.0, -5.0)] {
+            let (clicked, sum, at) = cube(&[by; 60]);
+            assert!(!clicked && at == from, "{by} {at:?}");
+            assert!((by * 60.0 - sum).length() < 7.0, "{by} {sum:?}");
         }
     }
 

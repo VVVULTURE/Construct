@@ -1156,11 +1156,16 @@ impl App {
 
     /// A new sketch on a flat face with a point where it was clicked.
     fn point_on_face(&mut self, f: FaceRef) -> Option<FeatureId> {
+        self.point_on_face_at(f, None)
+    }
+
+    /// The same, at a place in the timeline.
+    fn point_on_face_at(&mut self, f: FaceRef, index: Option<usize>) -> Option<FeatureId> {
         let h = f.hint?;
         let q = construct_model::engine::face_frame(h.point, h.dir).to_local(h.point);
         let mut sketch = Sketch2d::default();
         sketch.add_point(snap_length(q.x), snap_length(q.y));
-        self.apply(Command::AddFeature { name: None, kind: FeatureKind::Sketch { plane: PlaneRef::Face(f), sketch, projected: vec![] }, index: None }).and_then(|a| a.feature)
+        self.apply(Command::AddFeature { name: None, kind: FeatureKind::Sketch { plane: PlaneRef::Face(f), sketch, projected: vec![] }, index }).and_then(|a| a.feature)
     }
 
     fn open_dialog(&mut self, mut kind: FeatureKind, field: Field) {
@@ -4301,19 +4306,7 @@ impl App {
         }
         // replayed input and fingers have no pointer to hold
         let holds = self.shot.is_none() && !ui.input(|i| i.any_touches());
-        if holds && self.cube_hold.is_none() && resp.is_pointer_button_down_on() && let Some(p) = ui.input(|i| i.pointer.press_origin().filter(|_| i.pointer.primary_pressed())) {
-            let (h, tell) = hold::Hold::take(p);
-            self.cube_hold = Some(h);
-            tell.into_iter().for_each(|t| ui.ctx().send_viewport_cmd(t));
-        }
-        let mut by = resp.drag_delta();
-        if let Some(h) = &mut self.cube_hold {
-            let ppp = ui.ctx().pixels_per_point();
-            let (at, raw, room, now) = ui.input(|i| (i.pointer.latest_pos(), i.pointer.motion().unwrap_or_default() / ppp, i.viewport_rect(), i.time));
-            let m = h.step(at, raw, room, now);
-            by = m.by;
-            m.tell.into_iter().for_each(|t| ui.ctx().send_viewport_cmd(t));
-        }
+        let by = hold::dragged(&mut self.cube_hold, ui, &resp, holds);
         if resp.dragged() {
             self.cam.orbit(by.x as f64, by.y as f64);
         } else if resp.clicked()
@@ -4343,7 +4336,7 @@ impl App {
 
     /// Gives the mouse back once the button is up, or the user has gone to another window.
     fn free_the_mouse(&mut self, ctx: &egui::Context) {
-        let (down, here) = ctx.input(|i| (i.pointer.any_down(), i.focused));
+        let (down, here) = ctx.input(|i| (i.pointer.primary_down(), i.focused));
         if (!down || !here) && let Some(h) = self.cube_hold.take() {
             h.release(here).into_iter().for_each(|t| ctx.send_viewport_cmd(t));
         }
@@ -10540,6 +10533,12 @@ fn axis_ui(ui: &mut egui::Ui, axis: &mut AxisRef, field: &mut Field, edge: Field
 
 impl eframe::App for App {
     fn raw_input_hook(&mut self, _ctx: &egui::Context, raw: &mut egui::RawInput) {
+        // a replay gets its input from its script alone, never from the person at the computer
+        if self.shot.is_some() {
+            use egui::Event as E;
+            raw.focused = true;
+            raw.events.retain(|e| !matches!(e, E::Key { .. } | E::Text(_) | E::Paste(_) | E::Copy | E::Cut | E::Ime(_) | E::PointerMoved(_) | E::PointerButton { .. } | E::MouseMoved(_) | E::MouseWheel { .. } | E::PointerGone | E::Touch { .. } | E::Zoom(_) | E::WindowFocused(_)));
+        }
         if let Some(ev) = self.script_events.pop_front() {
             raw.events.extend(ev);
         }

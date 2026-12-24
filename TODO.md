@@ -104,6 +104,8 @@ FEATURE_STATUS honest; work at low priority (the user may be gaming).
 - [x] Broken views (DW-01)
 - [x] Arc length, chamfer and jogged radius dimensions (DW-02)
 - [x] Jogged lengths (DW-02)
+- [x] Review of 2026-12-23 (another Claude): eight bugs, each confirmed and fixed
+- [ ] Cancel in a dialog that made its own sketch takes back the last step, whatever that is: only if it is that sketch
 - [x] Materials of your own, and appearances on single faces (CP-09)
 - [x] **Check the package's result the same way** when it comes back, then bring it in. Its gravity broke shape
       optimisation, free parts got absurd answers, support gaps ate the dense layers, and its lattice did not
