@@ -595,7 +595,7 @@ fn words(l: &mut rhai::Engine, at: &Rc<RefCell<Work>>) {
     word!("join", |w, a: D, b: D| -> D { w.combine(&a, &b, BodyOp::Join) });
     word!("cut", |w, a: D, b: D| -> D { w.combine(&a, &b, BodyOp::Cut) });
     word!("common", |w, a: D, b: D| -> D { w.combine(&a, &b, BodyOp::Intersect) });
-    word!("fillet", |w, e: D, r: D| -> () { w.add(FeatureKind::Fillet { edges: some(&e, "an edge")?, radius: size(&r)?, radius_end: String::new() }).map(drop) });
+    word!("fillet", |w, e: D, r: D| -> () { w.add(FeatureKind::Fillet { edges: some(&e, "an edge")?, radius: size(&r)?, radius_end: String::new(), how: Default::default() }).map(drop) });
     word!("chamfer", |w, e: D, d: D| -> () { w.add(FeatureKind::Chamfer { edges: some(&e, "an edge")?, distance: size(&d)?, kind: Default::default(), second: String::new(), flip: false }).map(drop) });
     word!("shell", |w, b: D, open: D, t: D| -> () { w.add(FeatureKind::Shell { body: one(&b, "a body")?, open_faces: some(&open, "a face")?, thickness: size(&t)? }).map(drop) });
     word!("shift", |w, b: D, by: Array| -> () { w.add(FeatureKind::Move { bodies: some(&b, "a body")?, translate: sizes3(&by)?, axis: OriginAxis::Z, angle: "0".into() }).map(drop) });

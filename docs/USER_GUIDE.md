@@ -149,6 +149,11 @@ A click on an edge for Fillet or Chamfer takes the edges that run on from it wit
 corner as well, such as the whole rim of a slot. Clear **Tangent chain** in the dialog to pick
 them one by one.
 
+The size of a **Fillet** is a radius, a chord length (the same width of round whatever the angle between
+the faces), two distances (*Asymmetric*, one on each face; *Conic* makes it sharper or flatter by its rho,
+0 to 1), or a radius that changes along the edges (*Variable*). **More edges, another size** adds edges with a
+size of their own to the same step, so that the corners where they meet are made for both.
+
 **Mending a damaged import:** Repair turns faces that look the wrong way, sews gaps, covers missing flat
 faces and makes a closed skin a solid. It lists what it mended and what is left.
 

@@ -95,9 +95,14 @@ fn dragged(centre: DVec3, far: f64, now: DVec3, eye: DVec3, ray: DVec3) -> DVec3
 }
 
 impl App {
+    /// Whether there is a graphics card for it.
+    pub(super) fn may_light(&self) -> bool {
+        self.wgpu.as_ref().is_none_or(|rs| crate::gpu::has_light(&rs.adapter))
+    }
+
     /// The light of the render for the live view, if it is to have it.
     pub(super) fn live_light(&self) -> Option<construct_render::live::Light> {
-        (self.ui_cfg.live_light && self.ui_cfg.finishes).then(|| {
+        (self.ui_cfg.live_light && self.ui_cfg.finishes && self.may_light()).then(|| {
             // as bright as the background is on the whole
             let (top, bottom) = super::background(self.ui_cfg.background);
             let sum: f32 = [top, bottom].iter().flat_map(|c| [c.r(), c.g(), c.b()]).map(f32::from).sum();

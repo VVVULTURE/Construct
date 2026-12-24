@@ -109,7 +109,7 @@ fn rounded_edges_and_chamfers() {
     let mut doc = Document::new("d");
     let b = block(&mut doc, ["60", "40", "20"]);
     let upright = [("+x", "+y"), ("+x", "-y"), ("-x", "+y"), ("-x", "-y")].map(|(x, y)| edge(b, x, y)).to_vec();
-    add(&mut doc, FeatureKind::Fillet { edges: upright, radius: "5".into(), radius_end: String::new() });
+    add(&mut doc, FeatureKind::Fillet { edges: upright, radius: "5".into(), radius_end: String::new(), how: Default::default() });
     add(&mut doc, FeatureKind::Chamfer { edges: vec![edge(b, "+x", "-z"), edge(b, "-x", "-z")], distance: "2".into(), kind: ChamferType::Equal, second: String::new(), flip: false });
     let (found, not) = again(&mut doc, b);
     assert_eq!(not, []);
@@ -143,7 +143,7 @@ fn a_boss_and_a_rim() {
     };
     let (foot, top) = (at(&mut e, 10.0), at(&mut e, 25.0));
     assert!(!foot.is_empty() && !top.is_empty(), "{boss}");
-    add(&mut doc, FeatureKind::Fillet { edges: foot, radius: "3".into(), radius_end: String::new() });
+    add(&mut doc, FeatureKind::Fillet { edges: foot, radius: "3".into(), radius_end: String::new(), how: Default::default() });
     add(&mut doc, FeatureKind::Chamfer { edges: top, distance: "1.5".into(), kind: ChamferType::Equal, second: String::new(), flip: false });
     let (found, not) = again(&mut doc, b);
     let mut all = said(&found);

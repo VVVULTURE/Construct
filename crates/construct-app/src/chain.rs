@@ -188,7 +188,7 @@ mod tests {
         };
         let add = |r: &mut Run, kind| { r.a.apply(Command::AddFeature { name: None, kind, index: None }).unwrap(); r.shown(); };
         let edges = rim(&r, 6.0);
-        add(&mut r, FeatureKind::Fillet { edges, radius: "2".into(), radius_end: String::new() });
+        add(&mut r, FeatureKind::Fillet { edges, radius: "2".into(), radius_end: String::new(), how: Default::default() });
         let was = look(&r);
         let top = { let b = r.a.scene.as_ref().unwrap().body(id).unwrap(); let k = b.face_names.iter().position(|n| n.contains("end")).unwrap(); FaceRef { body: id, name: b.face_names[k].clone(), hint: None } };
         add(&mut r, FeatureKind::PressPull { faces: vec![top], distance: "3".into() });

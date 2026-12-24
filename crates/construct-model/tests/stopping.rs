@@ -31,7 +31,7 @@ fn design() -> Document {
     let plate = BodyId(add(solid(PrimitiveKind::Box { x: "60".into(), y: "40".into(), z: "10".into() }, ["0", "0", "0"], BodyOp::NewBody, vec![])), 0);
     add(solid(PrimitiveKind::Sphere { radius: "12".into() }, ["30", "20", "10"], BodyOp::Join, vec![plate]));
     let edge = |a: &str, b: &str| EdgeRef { body: plate, name: format!("{}:{a}&{}:{b}", plate.0, plate.0), hint: None };
-    add(FeatureKind::Fillet { edges: vec![edge("+x", "+y"), edge("-x", "-y")], radius: "3".into(), radius_end: String::new() });
+    add(FeatureKind::Fillet { edges: vec![edge("+x", "+y"), edge("-x", "-y")], radius: "3".into(), radius_end: String::new(), how: Default::default() });
     let hole = add(solid(PrimitiveKind::Cylinder { radius: "2".into(), height: "40".into() }, ["6", "6", "-10"], BodyOp::Cut, vec![plate]));
     let kind = PatternKind::Linear { axis: AxisRef::Origin(OriginAxis::X), count: "5".into(), spacing: "11".into(), second: None, spread: Default::default() };
     add(FeatureKind::FeaturePattern { feature: hole, body: plate, kind, skip: vec![], faces: None, also: vec![] });

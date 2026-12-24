@@ -1096,6 +1096,52 @@ pub struct SweepWay {
     pub grow: bool,
 }
 
+/// What a fillet is beyond one radius for all its edges.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct RoundHow {
+    /// What the size of the first edges means.
+    #[serde(default, skip_serializing_if = "plain")]
+    pub kind: RoundKind,
+    /// More edges, with sizes of their own.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sets: Vec<RoundSet>,
+    /// Where rounds meet, the ball rolls through the corner instead of being set back from it.
+    #[serde(default, skip_serializing_if = "plain")]
+    pub rolling: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RoundSet {
+    pub edges: Vec<EdgeRef>,
+    pub size: String,
+    #[serde(default, skip_serializing_if = "plain")]
+    pub kind: RoundKind,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub enum RoundKind {
+    /// The radius.
+    #[default]
+    Radius,
+    /// How far from each other the round leaves the two faces.
+    Chord,
+    /// So far back on one face, and by `second` on the other; `flip` swaps the two. An ellipse, or
+    /// with `rho` (0 to 1) a conic: 0.5 a parabola, nearer 1 the sharper.
+    Sides {
+        second: String,
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        rho: String,
+        #[serde(default, skip_serializing_if = "plain")]
+        flip: bool,
+    },
+}
+
+impl RoundHow {
+    pub fn kinds(&self) -> impl Iterator<Item = &RoundKind> {
+        std::iter::once(&self.kind).chain(self.sets.iter().map(|s| &s.kind))
+    }
+}
+
 fn plain<T: Default + PartialEq>(t: &T) -> bool {
     *t == T::default()
 }
@@ -1480,6 +1526,8 @@ pub enum FeatureKind {
         /// Variable radius: the radius at the end of each edge (empty: constant radius).
         #[serde(default, skip_serializing_if = "String::is_empty")]
         radius_end: String,
+        #[serde(default, skip_serializing_if = "plain")]
+        how: RoundHow,
     },
     Chamfer {
         edges: Vec<EdgeRef>,
@@ -2589,10 +2637,15 @@ impl FeatureKind {
             }
             FeatureKind::DeleteFace { .. } | FeatureKind::ReplaceFace { .. } | FeatureKind::Split { .. } | FeatureKind::SilhouetteSplit { .. } | FeatureKind::BoundaryFill { .. } => {}
             FeatureKind::Revolve { angle, .. } => v.push(angle),
-            FeatureKind::Fillet { radius, radius_end, .. } => {
+            FeatureKind::Fillet { radius, radius_end, how, .. } => {
                 v.push(radius);
-                if !radius_end.trim().is_empty() {
-                    v.push(radius_end);
+                v.extend(said([radius_end]));
+                v.extend(how.sets.iter().map(|s| s.size.as_str()));
+                for k in how.kinds() {
+                    if let RoundKind::Sides { second, rho, .. } = k {
+                        v.push(second);
+                        v.extend(said([rho]));
+                    }
                 }
             }
             FeatureKind::Extend { distance, .. } => v.push(distance),
@@ -2833,7 +2886,12 @@ impl FeatureKind {
                     }
                 }
             }
-            FeatureKind::Fillet { edges, .. } | FeatureKind::Chamfer { edges, .. } | FeatureKind::Extend { edges, .. } => {
+            FeatureKind::Fillet { edges, how, .. } => {
+                for e in edges.iter().chain(how.sets.iter().flat_map(|s| &s.edges)) {
+                    d.insert(e.body.0);
+                }
+            }
+            FeatureKind::Chamfer { edges, .. } | FeatureKind::Extend { edges, .. } => {
                 d.extend(edges.iter().map(|e| e.body.0))
             }
             FeatureKind::Shell {

@@ -92,7 +92,7 @@ mod tests {
         let mut edge = [format!("{a}:+x"), format!("{a}:+y")];
         edge.sort();
         let edges = vec![construct_model::EdgeRef { body: b, name: edge.join("&"), hint: None }];
-        let round = |radius: &str| Command::AddFeature { name: None, kind: FeatureKind::Fillet { edges: edges.clone(), radius: radius.into(), radius_end: String::new() }, index: None };
+        let round = |radius: &str| Command::AddFeature { name: None, kind: FeatureKind::Fillet { edges: edges.clone(), radius: radius.into(), radius_end: String::new(), how: Default::default() }, index: None };
         let steps = r.a.hist.undo_len();
         r.a.apply(round("2")).unwrap();
         quiet(&mut r);

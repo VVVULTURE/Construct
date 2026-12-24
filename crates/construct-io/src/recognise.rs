@@ -380,7 +380,7 @@ fn made(engine: &mut Engine, doc: &Document, id: BodyId, make: &Make) -> Result<
         }
         Make::Round { edges, radius } => {
             let edges = edges.iter().map(|b| edge_ref(engine, id, &look, b).ok_or("the edge of a rounding is not there")).collect::<Result<Vec<_>, _>>()?;
-            FeatureKind::Fillet { edges, radius: format!("{radius} mm"), radius_end: String::new() }
+            FeatureKind::Fillet { edges, radius: format!("{radius} mm"), radius_end: String::new(), how: Default::default() }
         }
     })
 }

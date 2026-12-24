@@ -223,7 +223,7 @@ mod tests {
         let mut edge = [format!("{a}:+x"), format!("{a}:+y")];
         edge.sort();
         let edges = vec![construct_model::EdgeRef { body: b, name: edge.join("&"), hint: None }];
-        r.a.apply(Command::AddFeature { name: None, kind: FeatureKind::Fillet { edges, radius: "1".into(), radius_end: String::new() }, index: None }).unwrap();
+        r.a.apply(Command::AddFeature { name: None, kind: FeatureKind::Fillet { edges, radius: "1".into(), radius_end: String::new(), how: Default::default() }, index: None }).unwrap();
         r.shown();
         r.a.confirm_bake = true;
         r.frame(vec![]);

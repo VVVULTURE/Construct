@@ -174,6 +174,26 @@ pub enum ChamferSecond {
     Angle(f64),
 }
 
+/// How an edge is rounded.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum EdgeRound {
+    /// By a ball of this radius.
+    Ball(f64),
+    /// By a ball that touches the two faces this far from each other.
+    Chord(f64),
+    /// So far back on the one face and on the other: an ellipse, or a conic whose middle stands
+    /// this share of the way from the chord to the edge.
+    Sides { near: f64, far: f64, rho: Option<f64> },
+}
+
+/// Edges rounded alike; `flip` swaps the faces of [`EdgeRound::Sides`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct RoundSet {
+    pub edges: Vec<EdgeH>,
+    pub how: EdgeRound,
+    pub flip: bool,
+}
+
 /// One face-to-be: an outer loop (counter-clockwise) and holes (clockwise).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PRegion {
@@ -521,6 +541,12 @@ pub trait KernelSession: Send {
     fn chamfer_asym(&mut self, body: BodyH, edges: &[EdgeH], d1: f64, second: ChamferSecond, flip: bool) -> KResult<OpOut> {
         let _ = (body, edges, d1, second, flip);
         Err(KernelError::Unsupported("unequal chamfers".into()))
+    }
+    /// Several sets of edges, each rounded in its own way, in one step. `rolling`: where rounds
+    /// meet, the ball rolls through the corner instead of being set back from it.
+    fn round_edges(&mut self, body: BodyH, sets: &[RoundSet], rolling: bool) -> KResult<OpOut> {
+        let _ = (body, sets, rolling);
+        Err(KernelError::Unsupported("rounds of several kinds".into()))
     }
     /// A round whose radius runs linearly from `start` to `end` along the chain of edges.
     fn fillet_variable(&mut self, body: BodyH, edges: &[EdgeH], start: f64, end: f64) -> KResult<OpOut> {

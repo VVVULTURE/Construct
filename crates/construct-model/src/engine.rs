@@ -3897,6 +3897,44 @@ impl Engine {
                     self.apply_op(st, fid, *op, out, names, targets, status)?;
                 }
             }
+            FeatureKind::Fillet { edges, radius, radius_end, how } if *how != crate::RoundHow::default() => {
+                if !radius_end.trim().is_empty() {
+                    return Err("a radius that changes along its edges is made alone: take out the other edges and kinds".into());
+                }
+                let mut by_body: BTreeMap<BodyId, Vec<construct_geom::RoundSet>> = BTreeMap::new();
+                let first = std::iter::once((edges, radius, &how.kind));
+                for (n, (edges, size, kind)) in first.chain(how.sets.iter().map(|s| (&s.edges, &s.size, &s.kind))).enumerate() {
+                    if edges.is_empty() {
+                        return Err(if n == 0 { "no edges selected".into() } else { format!("set {} has no edges yet: click some, or remove it", n + 1) });
+                    }
+                    let size = Self::len(ev, size)?;
+                    let (round, flip) = match kind {
+                        crate::RoundKind::Radius => (construct_geom::EdgeRound::Ball(size), false),
+                        crate::RoundKind::Chord => (construct_geom::EdgeRound::Chord(size), false),
+                        crate::RoundKind::Sides { second, rho, flip } => {
+                            let rho = (!rho.trim().is_empty()).then(|| ev.eval_field(rho, Dim::NONE).map_err(|e| format!("'{rho}': {e}"))).transpose()?;
+                            if rho.is_some_and(|r| !(r > 0.0 && r < 1.0)) {
+                                return Err("rho must be between 0 and 1".into());
+                            }
+                            (construct_geom::EdgeRound::Sides { near: size, far: Self::len(ev, second)?, rho }, *flip)
+                        }
+                    };
+                    let mut own: BTreeMap<BodyId, Vec<EdgeH>> = BTreeMap::new();
+                    for e in edges {
+                        own.entry(e.body).or_default().push(self.edge(st, e, status)?);
+                    }
+                    for (b, edges) in own {
+                        by_body.entry(b).or_default().push(construct_geom::RoundSet { edges, how: round, flip });
+                    }
+                }
+                for (bid, sets) in by_body {
+                    let b = st.bodies[&bid].clone();
+                    let out = self.kernel.round_edges(b.h, &sets, how.rolling).map_err(ke)?;
+                    status.warnings.extend(out.warnings.iter().cloned());
+                    let names = self.name(fid, &out, vec![&b.names])?;
+                    st.bodies.insert(bid, BodyState { h: out.body, names });
+                }
+            }
             FeatureKind::Fillet { edges, radius, .. }
             | FeatureKind::Chamfer {
                 edges,

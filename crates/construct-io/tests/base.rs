@@ -62,7 +62,7 @@ fn design() -> (Document, History, BodyId, BodyId, [FeatureId; 3]) {
     let (px, py) = (format!("{}:+x", a.0), format!("{}:+y", a.0));
     let mut both = [px, py];
     both.sort();
-    let round_off = add(&mut doc, &mut h, FeatureKind::Fillet { edges: vec![EdgeRef { body: a, name: both.join("&"), hint: None }], radius: "5".into(), radius_end: String::new() });
+    let round_off = add(&mut doc, &mut h, FeatureKind::Fillet { edges: vec![EdgeRef { body: a, name: both.join("&"), hint: None }], radius: "5".into(), radius_end: String::new(), how: Default::default() });
     let top = FaceRef { body: a, name: format!("{}:+z", a.0), hint: None };
     let sk = add(&mut doc, &mut h, FeatureKind::Sketch { plane: PlaneRef::Face(top), sketch: round([20.0, 15.0], 3.0), projected: vec![] });
     let hole = add(&mut doc, &mut h, drill(sk, a));
@@ -107,7 +107,7 @@ fn bodies_keep_their_numbers_and_names() {
     let mut edge = [px, format!("{}:-y", a.0)];
     edge.sort();
     let v0 = volumes(&s)[0].1;
-    add(&mut doc, &mut h, FeatureKind::Fillet { edges: vec![EdgeRef { body: a, name: edge.join("&"), hint: None }], radius: "5".into(), radius_end: String::new() });
+    add(&mut doc, &mut h, FeatureKind::Fillet { edges: vec![EdgeRef { body: a, name: edge.join("&"), hint: None }], radius: "5".into(), radius_end: String::new(), how: Default::default() });
     let s = e.recompute(&doc);
     let gone = (25.0 - 25.0 * std::f64::consts::PI / 4.0) * 10.0;
     assert!(s.errors() == 0 && (v0 - volumes(&s)[0].1 - gone).abs() < 1e-6, "{v0} {:?} {gone} {:?}", volumes(&s), s.status);

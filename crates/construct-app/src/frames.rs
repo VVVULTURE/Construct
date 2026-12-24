@@ -47,9 +47,9 @@ pub(super) fn cards() -> impl Iterator<Item = egui_wgpu::RenderState> {
     [card(), card_with(wgpu::Limits::downlevel_webgl2_defaults(), wgpu::Backends::GL)].into_iter().flatten()
 }
 
-/// Those of them that have shadows in the view.
-fn shadowing() -> impl Iterator<Item = egui_wgpu::RenderState> {
-    cards().filter(|rs| gpu::casts_shadows(&rs.adapter))
+/// Those of them that can have the light of the render in the view.
+fn lighting() -> impl Iterator<Item = egui_wgpu::RenderState> {
+    cards().filter(|rs| gpu::has_light(&rs.adapter))
 }
 
 pub(super) struct Screen {
@@ -99,7 +99,7 @@ impl Screen {
             ana: [0.0; 4],
             extent: a.model_extent,
             flat: a.flat_view(),
-            live: a.live_light(),
+            live: a.live_light().filter(|_| gpu::has_light(&self.rs.adapter)),
             shadows: a.shadows_now(),
             clock: a.clock.clone(),
         };
@@ -748,7 +748,7 @@ fn the_view_can_have_the_light_of_the_render() {
     use construct_model::look::Surface;
     let block = 10usize;
     let (w, h) = (SIZE[0] as usize / block, SIZE[1] as usize / block);
-    let mut all: Vec<Screen> = cards().map(Screen::new).collect();
+    let mut all: Vec<Screen> = lighting().map(Screen::new).collect();
     if all.is_empty() {
         return eprintln!("no graphics card: not tested");
     }
@@ -862,7 +862,7 @@ fn a_part_shades_itself_in_the_light_of_the_render() {
     use construct_model::look::Surface;
     let block = 4usize;
     let (w, h) = (SIZE[0] as usize / block, SIZE[1] as usize / block);
-    let mut all: Vec<Screen> = shadowing().map(Screen::new).collect();
+    let mut all: Vec<Screen> = lighting().map(Screen::new).collect();
     if all.is_empty() {
         return eprintln!("no graphics card: not tested");
     }
@@ -984,7 +984,7 @@ fn pictures_of_the_shaded_view() {
 fn shadows_go_with_their_bodies() {
     let _alone = alone();
     use construct_model::look::Surface;
-    for rs in shadowing() {
+    for rs in lighting() {
         let mut r = Run::new();
         let add = |r: &mut Run, x: &str, y: &str, z: &str, origin: [&str; 3]| BodyId(r.a.apply(Command::AddFeature { name: None, kind: FeatureKind::Primitive { kind: PrimitiveKind::Box { x: x.into(), y: y.into(), z: z.into() }, plane: PlaneRef::Origin(OriginPlane::XY), origin: origin.map(String::from), op: BodyOp::NewBody, targets: vec![] }, index: None }).unwrap().feature.unwrap(), 0);
         add(&mut r, "100", "100", "2", ["0", "0", "0"]);
@@ -1039,7 +1039,7 @@ fn the_ground_has_the_shadow_of_the_traced_picture() {
     let _alone = alone();
     let block = 4usize;
     let (w, h) = (SIZE[0] as usize / block, SIZE[1] as usize / block);
-    let mut all: Vec<Screen> = shadowing().map(Screen::new).collect();
+    let mut all: Vec<Screen> = lighting().map(Screen::new).collect();
     all.iter_mut().for_each(|s| s.back = [255; 3]);
     let mut r = Run::new();
     r.a.show_grid = false;
@@ -1144,7 +1144,7 @@ fn the_card_times_the_view_itself() {
         r.a.rebuild_draw();
         r.a.cam = Camera { target: DVec3::new(30.0, 20.0, 6.0), yaw: -1.1, pitch: 0.6, distance: 110.0, ..Default::default() };
         let screen = Screen::new(rs);
-        let shades = gpu::casts_shadows(&screen.rs.adapter);
+        let shades = gpu::has_light(&screen.rs.adapter);
         for on in [true, false].into_iter().filter(|on| shades || !on) {
             r.a.ui_cfg.live_shadows = on;
             let from = Instant::now();
@@ -1155,6 +1155,10 @@ fn the_card_times_the_view_itself() {
             let whole = from.elapsed().as_secs_f32();
             let took = std::mem::take(&mut *r.a.clock.took.lock().unwrap());
             let mut ms: Vec<f32> = took.iter().filter(|t| t.1 == on).map(|t| t.0 * 1e3).collect();
+            // (the software device of Windows Server 2022 has a clock that never says anything)
+            if !shades && took.is_empty() {
+                continue;
+            }
             assert!(ms.len() >= 5 && ms.len() + 1 >= took.len(), "{name}: {took:?}");
             assert!(ms.iter().all(|t| *t > 0.0) && ms.iter().sum::<f32>() < whole * 1e3, "{name}: {ms:?} in {whole} s");
             ms.sort_by(f32::total_cmp);

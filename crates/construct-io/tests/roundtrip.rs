@@ -2339,7 +2339,7 @@ fn inspect_analyses_agree_with_hand_figures() {
     let b = s.body(pocket).unwrap();
     let upright: Vec<EdgeRef> = b.mesh.edges.iter().zip(&b.edge_names).filter(|((_, p), _)| (p[0][2] - p[p.len() - 1][2]).abs() > 1.0).map(|(_, n)| EdgeRef { body: pocket, name: n.clone(), hint: None }).collect();
     assert_eq!(upright.len(), 4);
-    add(&mut doc, FeatureKind::Fillet { edges: upright, radius: "3".into(), radius_end: String::new() });
+    add(&mut doc, FeatureKind::Fillet { edges: upright, radius: "3".into(), radius_end: String::new(), how: Default::default() });
     add(&mut doc, FeatureKind::Combine { target: block, tools: vec![pocket], op: BodyOp::Cut, keep_tools: false });
     let s = e.recompute(&doc);
     assert_eq!(s.errors(), 0, "{:?}", s.status);

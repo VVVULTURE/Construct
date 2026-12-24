@@ -34,6 +34,8 @@ mod inplace;
 mod blendui;
 #[path = "chain.rs"]
 mod chain;
+#[path = "roundui.rs"]
+mod roundui;
 #[path = "gradedui.rs"]
 mod gradedui;
 #[path = "customui.rs"]
@@ -159,6 +161,8 @@ enum Field {
     Edges,
     /// The edges of the second side of a blend.
     Edges2,
+    /// The edges of a fillet's further set, by its number.
+    RoundSet(u8),
     OpenFaces,
     Bodies,
     Targets,
@@ -1705,7 +1709,7 @@ impl App {
                 FeatureKind::Fillet {
                     edges: self.sel_edges_chained(),
                     radius: "2 mm".into(),
-                    radius_end: String::new(),
+                    radius_end: String::new(), how: Default::default()
                 },
                 Field::Edges,
             ),
@@ -3050,6 +3054,9 @@ impl App {
                     }
                 }
             }
+            (FeatureKind::Fillet { edges, how, .. }, Field::Edges | Field::RoundSet(_)) if !how.sets.is_empty() => {
+                roundui::pick(edges, how, field, roundui::clicked(scene, sel, &own, chained));
+            }
             (
                 FeatureKind::Fillet { edges, .. }
                 | FeatureKind::Chamfer { edges, .. }
@@ -3643,7 +3650,7 @@ impl App {
                 }
                 let edge_first = matches!(
                     self.dialog.as_ref().map(|d| d.field),
-                    Some(Field::Edges | Field::Edges2 | Field::AxisEdge | Field::AxisEdge2 | Field::JointA | Field::JointB | Field::Spot(_))
+                    Some(Field::Edges | Field::Edges2 | Field::RoundSet(_) | Field::AxisEdge | Field::AxisEdge2 | Field::JointA | Field::JointB | Field::Spot(_))
                 ) || self.dialog.as_ref().is_some_and(|d| d.field == Field::Tools && matches!(d.kind, FeatureKind::Hole { .. })) || self.dialog.as_ref().is_some_and(|d| matches!(d.kind, FeatureKind::Align { .. }));
                 let e = if edge_first {
                     pick::pick_edge(s, &self.cam, lp, size, 6.0)
@@ -4610,17 +4617,19 @@ impl App {
             changed |= ui.radio_value(&mut self.ui_cfg.visual_style, st.index(), label).changed();
         }
         ui.separator();
+        let card = self.may_light();
         changed |= ui
             .checkbox(&mut self.ui_cfg.finishes, "Material finishes")
             .on_hover_text("Shade metals, plastics and glass by their material, with studio reflections")
             .changed();
         changed |= ui
-            .add_enabled(self.ui_cfg.finishes, egui::Checkbox::new(&mut self.ui_cfg.live_light, "Light of the render"))
+            .add_enabled(self.ui_cfg.finishes && card, egui::Checkbox::new(&mut self.ui_cfg.live_light, "Light of the render"))
+            .on_disabled_hover_text(if card { "Needs Material finishes" } else { "Needs a graphics card" })
             .on_hover_text("Shade materials as the ray-traced picture does, in the environment, sun, lights and exposure set for it, but without its mirrored parts")
             .changed();
         let shadows = ui
-            .add_enabled(self.ui_cfg.finishes && self.ui_cfg.live_light, egui::Checkbox::new(&mut self.ui_cfg.live_shadows, "Shadows in that light"))
-            .on_hover_text("The model casts soft shadows on itself and on the ground, and corners that see less of the sky are darker. Not without a graphics card")
+            .add_enabled(self.ui_cfg.finishes && card && self.ui_cfg.live_light, egui::Checkbox::new(&mut self.ui_cfg.live_shadows, "Shadows in that light"))
+            .on_hover_text("The model casts soft shadows on itself and on the ground, and corners that see less of the sky are darker")
             .changed();
         // (switched on by hand they are wanted, however long they take)
         self.ui_cfg.live_shadows_kept |= shadows && self.ui_cfg.live_shadows;
@@ -4904,7 +4913,8 @@ impl App {
             .iter()
             .any(|s| matches!(s, Sel::Edge { body: b, name: n, .. } if *b == body && n == name))
             || self.dialog.as_ref().is_some_and(|d| match &d.kind {
-                FeatureKind::Fillet { edges, .. } | FeatureKind::Chamfer { edges, .. } | FeatureKind::BoundaryPatch { edges, .. } | FeatureKind::Extend { edges, .. } | FeatureKind::Ruled { edges, .. } | FeatureKind::Untrim { edges, .. } => {
+                FeatureKind::Fillet { edges, how, .. } => edges.iter().chain(how.sets.iter().flat_map(|s| &s.edges)).any(|e| e.body == body && e.name == name),
+                FeatureKind::Chamfer { edges, .. } | FeatureKind::BoundaryPatch { edges, .. } | FeatureKind::Extend { edges, .. } | FeatureKind::Ruled { edges, .. } | FeatureKind::Untrim { edges, .. } => {
                     edges.iter().any(|e| e.body == body && e.name == name)
                 }
                 FeatureKind::Blend { from, to, .. } => from.iter().chain(to).any(|e| e.body == body && e.name == name),
@@ -5887,28 +5897,7 @@ impl App {
                         }
                         changed |= op_combo(ui, op);
                     }
-                    FeatureKind::Fillet { edges, radius, radius_end } => {
-                        field_btn(ui, Field::Edges, format!("Edges: {}", edges.len()), &mut d);
-                        let mut variable = !radius_end.is_empty();
-                        ui.horizontal(|ui| {
-                            ui.label("Radius type");
-                            if ui.selectable_value(&mut variable, false, "Constant").clicked() {
-                                radius_end.clear();
-                                changed = true;
-                            }
-                            if ui.selectable_value(&mut variable, true, "Variable").clicked() && radius_end.is_empty() {
-                                *radius_end = radius.clone();
-                                changed = true;
-                            }
-                        });
-                        if variable {
-                            changed |= expr_field(ui, "Start radius", radius, sc, Dim::LENGTH);
-                            changed |= expr_field(ui, "End radius", radius_end, sc, Dim::LENGTH);
-                            ui.label(RichText::new("The radius runs linearly along each edge or chain.").small().weak());
-                        } else {
-                            changed |= expr_field(ui, "Radius", radius, sc, Dim::LENGTH);
-                        }
-                    }
+                    FeatureKind::Fillet { edges, radius, radius_end, how } => changed |= roundui::ui(ui, &mut d, (edges, radius, radius_end, how), sc, &mut split_marks),
                     FeatureKind::Extend { edges, distance, natural } => {
                         field_btn(ui, Field::Edges, format!("Free edges: {}", edges.len()), &mut d);
                         changed |= expr_field(ui, "Distance", distance, sc, Dim::LENGTH);

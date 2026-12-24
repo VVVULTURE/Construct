@@ -1138,7 +1138,7 @@ fn baked_up_to_the_marker() {
     let mut edge = [format!("{a}:+x"), format!("{a}:+y")];
     edge.sort();
     let edges = vec![construct_model::EdgeRef { body: b, name: edge.join("&"), hint: None }];
-    let id = r.a.apply(Command::AddFeature { name: None, kind: FeatureKind::Fillet { edges, radius: "2".into(), radius_end: String::new() }, index: None }).unwrap().feature.unwrap();
+    let id = r.a.apply(Command::AddFeature { name: None, kind: FeatureKind::Fillet { edges, radius: "2".into(), radius_end: String::new(), how: Default::default() }, index: None }).unwrap().feature.unwrap();
     r.a.apply(Command::SetBodyColour { body: b, rgb: [1.0, 0.0, 0.0] }).unwrap();
     r.shown();
     let size = |r: &Run| match &r.a.scene.as_ref().unwrap().body(b).unwrap().kind {

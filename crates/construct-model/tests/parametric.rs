@@ -172,7 +172,7 @@ fn fillet_reference_survives_upstream_edit() {
                         hint: None,
                     }],
                     radius: "3".into(),
-                    radius_end: String::new(),
+                    radius_end: String::new(), how: Default::default()
                 },
                 index: None,
             },
@@ -519,7 +519,7 @@ fn errors_are_reported_not_fatal() {
                         hint: None,
                     }],
                     radius: "1".into(),
-                    radius_end: String::new(),
+                    radius_end: String::new(), how: Default::default()
                 },
                 index: None,
             },
@@ -1758,7 +1758,7 @@ fn surfaces_stand_off_faces() {
     let mut eng = engine();
     eng.recompute(&d2);
     let e = eng.edge_names(BodyId(b, 0)).into_values().find(|n| n.contains("+x") && n.contains("+z")).unwrap();
-    let fi = add(&mut d2, &mut h2, FeatureKind::Fillet { edges: vec![EdgeRef { body: BodyId(b, 0), name: e, hint: None }], radius: "5".into(), radius_end: String::new() });
+    let fi = add(&mut d2, &mut h2, FeatureKind::Fillet { edges: vec![EdgeRef { body: BodyId(b, 0), name: e, hint: None }], radius: "5".into(), radius_end: String::new(), how: Default::default() });
     let s = eng.recompute(&d2);
     let all = s.body(BodyId(b, 0)).unwrap().face_names.clone();
     let r = all.iter().find(|n| n.starts_with(&format!("{fi}:"))).unwrap_or_else(|| panic!("{all:?}"));
@@ -2444,7 +2444,7 @@ fn thin_extrude_makes_walls_of_the_right_size() {
         EdgeRef { body: b.id, name: b.edge_names[i].clone(), hint: None }
     };
     let mut round = doc.clone();
-    add(&mut round, &mut h, FeatureKind::Fillet { edges: vec![edge], radius: "1".into(), radius_end: String::new() });
+    add(&mut round, &mut h, FeatureKind::Fillet { edges: vec![edge], radius: "1".into(), radius_end: String::new(), how: Default::default() });
     let off = (1.0 - PI / 4.0) * 10.0;
     near(run(&round, ex), 10.0 * (1600.0 - 36.0 * 36.0 + PI * 24.0) - off);
     near(run(&with(&round, ex, "3", Centre, ""), ex), 10.0 * (43.0 * 43.0 - 37.0 * 37.0 + PI * (6.5 * 6.5 - 3.5 * 3.5)) - off);
@@ -3135,7 +3135,7 @@ fn unequal_chamfers_and_variable_fillet() {
     add(&mut doc, &mut h, FeatureKind::Chamfer { edges: edge(c), distance: "3".into(), kind: ChamferType::DistanceAngle, second: "60 deg".into(), flip: false });
     // variable fillet 1 -> 4 along the edge
     let d = add(&mut doc, &mut h, bx("20", "20", "20", ["120", "0", "0"]));
-    add(&mut doc, &mut h, FeatureKind::Fillet { edges: edge(d), radius: "1".into(), radius_end: "4".into() });
+    add(&mut doc, &mut h, FeatureKind::Fillet { edges: edge(d), radius: "1".into(), radius_end: "4".into(), how: Default::default() });
     let mut eng = engine();
     let s = eng.recompute(&doc);
     assert_eq!(s.errors(), 0, "{:?}", s.status);
@@ -5274,7 +5274,7 @@ fn silhouette_faces_stay_sound() {
             if round {
                 let sc = eng.recompute(&doc);
                 let edges = sc.body(body).unwrap().edge_names.iter().map(|n| EdgeRef { body, name: n.clone(), hint: None }).collect();
-                add(&mut doc, &mut h, FeatureKind::Fillet { edges, radius: "3".into(), radius_end: String::new() });
+                add(&mut doc, &mut h, FeatureKind::Fillet { edges, radius: "3".into(), radius_end: String::new(), how: Default::default() });
             }
             for (k, at, op) in &more { add(&mut doc, &mut h, prim(k.clone(), *at, op.clone(), vec![body])); }
             let was = solid(&eng.recompute(&doc), body);

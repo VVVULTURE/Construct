@@ -1444,10 +1444,21 @@ fn for_each_expr_mut(kind: &mut FeatureKind, f: &mut dyn FnMut(&mut String)) {
         }
         FeatureKind::DeleteFace { .. } | FeatureKind::ReplaceFace { .. } | FeatureKind::Split { .. } | FeatureKind::SilhouetteSplit { .. } | FeatureKind::BoundaryFill { .. } => {}
         FeatureKind::Revolve { angle, .. } => f(angle),
-        FeatureKind::Fillet { radius, radius_end, .. } => {
+        FeatureKind::Fillet { radius, radius_end, how, .. } => {
             f(radius);
             if !radius_end.trim().is_empty() {
                 f(radius_end);
+            }
+            for s in &mut how.sets {
+                f(&mut s.size);
+            }
+            for k in std::iter::once(&mut how.kind).chain(how.sets.iter_mut().map(|s| &mut s.kind)) {
+                if let crate::RoundKind::Sides { second, rho, .. } = k {
+                    f(second);
+                    if !rho.trim().is_empty() {
+                        f(rho);
+                    }
+                }
             }
         }
         FeatureKind::Extend { distance, .. } => f(distance),
