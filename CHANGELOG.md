@@ -283,6 +283,9 @@ Every push to `main` publishes a GitHub Release, versioned `<crate version>.<bui
 
 * New interface: a workspace switcher (Design, Surface, Sheet Metal, Mesh, Simulation, Manufacture, Render, Drawing) that picks the whole toolbar; tools grouped in dropdowns (CREATE, MODIFY, ASSEMBLE, CONSTRUCT, INSPECT, INSERT…) with the common ones pinned above them; pin or unpin any tool, or take it out of its menu (Customize), saved between sessions. Hand-drawn icons, a calmer dark theme, studio gradient backgrounds. The toolbar wraps instead of running off the window.
 * CAM tool library: saved cutters, starting speeds and feeds by workpiece material and spindle limit, and posts for GRBL, LinuxCNC and Fanuc as well as generic G-code. The Manufacture panel now has Additive and Subtractive tabs.
+* Geometric Pattern: many circles, squares, hexagons or triangles over a flat face, their size changing across it.
+* Extruding a sketch with many profiles is many times faster: 256 circles in 0.4 s instead of 10 s.
+* Pads of points are seen in the Generative workspace before a run.
 * Forms: Insert Point, Slide Edge, Bevel Edge, Interpolate, Circular, and changes made alike in every place round an axis. The toolbar no longer runs under the dialog. Insert Edge off the middle is alike on both sides.
 * An outcome shown in the view has the colours of its stress.
 * A render no longer waits without an end for a graphics card that does not answer: after 30 seconds it says so.

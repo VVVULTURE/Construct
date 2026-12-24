@@ -157,6 +157,13 @@ click a line to see it.
 **Assembly and measurement:** New Component, Place Again, Joint, As-Built Joint, Constrain, Measure,
 Zebra Analysis (reflection stripes that kink where faces are not tangent).
 
+## Patterns over a face
+
+DESIGN > CREATE > **Geometric Pattern**, then a flat face, covers it with circles, squares, hexagons or
+triangles, for a grille, a sieve or grip. Give the spacing and two sizes: the size goes from the first to
+the second from the middle out, across the face, or from the rim in. The pattern keeps clear of the rim
+and of holes. *Cut* with no depth goes right through; *Join* makes them stand on the face.
+
 ## Free-form shapes
 
 DESIGN > CREATE > **Create Form** starts with a rounded box, plane, cylinder, ball or ring. The blue
