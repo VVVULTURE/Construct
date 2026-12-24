@@ -125,8 +125,8 @@ struct Dialog {
     kind: FeatureKind,
     field: Field,
     /// Opening the dialog also made something (a sketch before it, or the copy it places);
-    /// cancelling undoes that.
-    made_sketch: bool,
+    /// cancelling undoes that, while it is the last thing done: the history's revision after it.
+    made_sketch: Option<u64>,
 }
 
 
@@ -1138,7 +1138,7 @@ impl App {
         if let Some(sk) = self.point_on_face(f) {
             self.open_dialog(Self::first_hole(sk, None, vec![body]), Field::Targets);
             if let Some(d) = &mut self.dialog {
-                d.made_sketch = true;
+                d.made_sketch = Some(self.hist.revision);
             }
         }
     }
@@ -1149,9 +1149,25 @@ impl App {
         if let Some(sk) = self.point_on_face(f) {
             self.open_dialog(FeatureKind::Boss { sketch: sk, points: vec![], body, shape: first_boss(), flip: false }, Field::Body);
             if let Some(d) = &mut self.dialog {
-                d.made_sketch = true;
+                d.made_sketch = Some(self.hist.revision);
             }
         }
+    }
+
+    /// Whether the last thing done is what was made for this dialog.
+    fn made_last(&self, d: &Dialog) -> bool {
+        d.made_sketch == Some(self.hist.revision)
+    }
+
+    /// Takes back what was made for a dialog. Whether that could be done.
+    fn unmake(&mut self, d: &Dialog) -> bool {
+        let last = self.made_last(d);
+        if last {
+            self.undo();
+        } else if d.made_sketch.is_some() {
+            self.info("Something else was changed meanwhile, so what was made for this stays in the timeline.");
+        }
+        last
     }
 
     /// A new sketch on a flat face with a point where it was clicked.
@@ -1180,7 +1196,7 @@ impl App {
             name,
             kind,
             field,
-            made_sketch: false,
+            made_sketch: None,
         });
         self.want += 1;
     }
@@ -1469,7 +1485,7 @@ impl App {
                 if let Some(sk) = self.point_on_face(f) {
                     self.open_dialog(FeatureKind::Snap { sketch: sk, points: vec![], body, shape: first_snap(), flip: false, mate: None }, Field::Tools);
                     if let Some(d) = &mut self.dialog {
-                        d.made_sketch = true;
+                        d.made_sketch = Some(self.hist.revision);
                     }
                 }
             }
@@ -2131,7 +2147,7 @@ impl App {
                     name: f.name,
                     kind,
                     field,
-                    made_sketch: false,
+                    made_sketch: None,
                 });
                 self.want += 1;
             }
@@ -2183,13 +2199,15 @@ impl App {
             }
         }
         let Some(d) = self.dialog.take() else { return };
+        // one step with what was made for it, unless something else was done since
+        let one = self.made_last(&d);
         let cmd = match d.edit {
             Some(id) => {
                 if let Some(f) = self.doc.feature(id)
                     && f.name != d.name
                 {
                     let cmd = Command::RenameFeature { id, name: d.name.clone() };
-                    let _ = if d.made_sketch { self.hist.amend(&mut self.doc, &cmd) } else { self.hist.apply(&mut self.doc, &cmd) };
+                    let _ = if one { self.hist.amend(&mut self.doc, &cmd) } else { self.hist.apply(&mut self.doc, &cmd) };
                 }
                 Command::EditFeature { id, kind: d.kind }
             }
@@ -2204,7 +2222,7 @@ impl App {
             Command::EditFeature { kind: FeatureKind::Derive { attachment, source, params, .. }, .. } => construct_io::embedded(&self.doc, attachment).map(|s| construct_io::parameter_commands(&self.doc, &s, source, params, true)).unwrap_or_default(),
             _ => Default::default(),
         };
-        let done = if d.made_sketch && d.edit.is_some() {
+        let done = if one && d.edit.is_some() {
             self.stop_joint();
             self.hist.amend(&mut self.doc, &cmd).map_err(|e| self.error(format!("{}: {e}", cmd.label()))).is_ok()
         } else {
@@ -6887,9 +6905,7 @@ impl App {
         }
         if cancel {
             self.want += 1;
-            if d.made_sketch {
-                self.undo();
-            }
+            self.unmake(&d);
             return;
         }
         self.mark_handles(split_marks);
@@ -7272,7 +7288,9 @@ impl App {
         }
         self.analysis_folder(ui);
         ui.separator();
-        if ui.button("Parameters…").clicked() {
+        let b = ui.button("Parameters…");
+        self.mark_handles(vec![("params".into(), b.rect)]);
+        if b.clicked() {
             self.show_params = !self.show_params;
         }
     }
@@ -7939,6 +7957,7 @@ impl App {
         let mut open = self.show_params;
         let s = self.scene.clone();
         let mut cmds: Vec<Command> = vec![];
+        let mut marks = vec![];
         egui::Window::new("Parameters").open(&mut open).default_width(520.0).show(ctx, |ui| {
             // configurations: named parameter values and suppression
             ui.horizontal(|ui| {
@@ -8003,15 +8022,18 @@ impl App {
             });
             ui.separator();
             ui.horizontal(|ui| {
-                ui.add(egui::TextEdit::singleline(&mut self.new_param.0).hint_text("name").desired_width(90.0));
-                ui.add(egui::TextEdit::singleline(&mut self.new_param.1).hint_text("expression, e.g. 20 mm").desired_width(160.0));
-                if ui.button("Add").clicked() && !self.new_param.0.is_empty() {
+                marks.push(("param-name".into(), ui.add(egui::TextEdit::singleline(&mut self.new_param.0).hint_text("name").desired_width(90.0)).rect));
+                marks.push(("param-expr".into(), ui.add(egui::TextEdit::singleline(&mut self.new_param.1).hint_text("expression, e.g. 20 mm").desired_width(160.0)).rect));
+                let add = ui.button("Add");
+                marks.push(("param-add".into(), add.rect));
+                if add.clicked() && !self.new_param.0.is_empty() {
                     cmds.push(Command::SetParam { name: self.new_param.0.trim().into(), expr: self.new_param.1.trim().into(), comment: String::new() });
                     self.new_param = (String::new(), String::new());
                 }
             });
             ui.label(RichText::new("Use parameter names in any dimension or feature field, e.g. `width / 2 + 3 mm`.").weak().small());
         });
+        self.mark_handles(marks);
         self.show_params = open;
         for c in cmds {
             self.apply(c);
@@ -8873,7 +8895,7 @@ impl App {
                 if let Some(id) = self.doc.features.iter().rev().find(|f| matches!(f.kind, FeatureKind::Derive { .. })).map(|f| f.id) {
                     self.edit_feature(id);
                     if let Some(d) = &mut self.dialog {
-                        d.made_sketch = true;
+                        d.made_sketch = Some(self.hist.revision);
                     }
                 }
             }

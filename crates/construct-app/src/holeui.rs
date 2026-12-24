@@ -150,18 +150,18 @@ impl App {
                 // before a hole that is there already, or it could not refer to it
                 let index = d.edit.and_then(|id| self.doc.index_of(id));
                 match face.and_then(|f| self.point_on_face_at(f, index)) {
-                    Some(sk) => (*sketch, d.made_sketch) = (sk, true),
+                    Some(sk) => (*sketch, d.made_sketch) = (sk, Some(self.hist.revision)),
                     None => self.info("Choose the sketch whose points are the centres."),
                 }
             }
             d.field = Field::Targets;
         } else {
             // the sketch a click made for this hole is not needed
-            if d.made_sketch {
+            if d.made_sketch == Some(self.hist.revision) {
                 let said = self.log.len();
                 self.undo();
                 self.log.truncate(said);
-                (*sketch, d.made_sketch) = (FeatureId(0), false);
+                (*sketch, d.made_sketch) = (FeatureId(0), None);
             }
             let none = face.is_none();
             let face = face.unwrap_or(FaceRef { body: BodyId(FeatureId(0), 0), name: String::new(), hint: None });

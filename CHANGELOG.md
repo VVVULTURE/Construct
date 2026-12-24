@@ -49,6 +49,7 @@ Every push to `main` publishes a GitHub Release, versioned `<crate version>.<bui
 * Fixed: a click on a face of the view cube sets the view again (broken since holding the mouse came in).
 * Fixed: a hole measured from an inner edge of an L, a U or a pocket goes where the face is. Holes placed that way before may move.
 * Fixed: switching a finished hole to sketch points could not be saved; bolt circles on flanges round a bore; a changed joint kept motion studies from being edited; a collision check says when the design changed since; Play Motion with the Motion Study window open.
+* Fixed: Cancel in a Hole, Boss or Snap dialog could undo a parameter added while it was open.
 * Repair, under MODIFY: mends damaged imported bodies (faces the wrong way round, gaps, missing flat faces) and makes closed surfaces solid. It says what it mended and what is left. A file that comes in damaged says so.
 * IGES files with open surfaces can be imported.
 * Isolate, in the right-click menu of bodies and components, shows them alone for a while. `V` hides or shows what is selected.

@@ -301,7 +301,7 @@ impl App {
                 if let Some(id) = self.apply(cmd).and_then(|a| a.feature) {
                     self.edit_feature(id);
                     if let Some(d) = &mut self.dialog {
-                        d.made_sketch = true;
+                        d.made_sketch = Some(self.hist.revision);
                     }
                     self.info(format!("{component} once more: say where, or leave it here and join it."));
                 }
