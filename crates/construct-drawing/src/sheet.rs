@@ -1122,6 +1122,41 @@ type Rect = (DVec2, DVec2);
 /// Room for the name under a view.
 const CAPTION: f64 = 6.0;
 
+/// The box round something drawn; words at about 0.6 of their height a letter.
+fn boxed(i: &Item) -> Rect {
+    match i {
+        Item::Text { at, height, text, anchor, .. } => {
+            let w = text.chars().count() as f64 * height * 0.6;
+            let x = at.x - match anchor { Anchor::Start => 0.0, Anchor::Middle => w / 2.0, Anchor::End => w };
+            (DVec2::new(x, at.y), DVec2::new(x + w, at.y + height * 0.72))
+        }
+        Item::Line { pts, .. } | Item::Fill { pts } => pts.iter().fold((DVec2::MAX, DVec2::MIN), |(lo, hi), p| (lo.min(*p), hi.max(*p))),
+        Item::Image { lo, hi, .. } => (*lo, *hi),
+    }
+}
+
+/// The lines of the sections drawn on a view, one by one.
+fn cut_marks(spec: &Spec, v: &Placed) -> Result<Vec<Item>, String> {
+    let mut items = Vec::new();
+    for s in spec.sections.iter().filter(|s| s.of == v.kind) {
+        cut_line(&mut items, spec, v, s)?;
+    }
+    Ok(items)
+}
+
+/// How far the lines of the sections on a view reach past it, left and below, then right and
+/// above, and how far under the view its name `text` stands to be clear of them, where it
+/// would stand at `usual`.
+fn reach(spec: &Spec, v: &Placed, text: &str, usual: f64) -> Result<(DVec2, DVec2, f64), String> {
+    let marks: Vec<Rect> = cut_marks(spec, v)?.iter().map(boxed).collect();
+    let (lo, hi) = marks.iter().fold((v.at, v.at + v.size), |m, b| (m.0.min(b.0), m.1.max(b.1)));
+    let (under, over) = (v.at - lo, hi - v.at - v.size);
+    let name = boxed(&label_at(spec.standard, v.at + DVec2::new(v.size.x / 2.0, -usual), text.into()));
+    let near = (name.0 - 1.0, name.1 + 1.0);
+    let base = if marks.iter().any(|m| overlap(m, &near)) { usual.max(under.y + 1.0 + spec.standard.letters() * 0.72) } else { usual };
+    Ok((under, over, base))
+}
+
 fn overlap(a: &Rect, b: &Rect) -> bool {
     a.0.x < b.1.x && b.0.x < a.1.x && a.0.y < b.1.y && b.0.y < a.1.y
 }
@@ -1150,18 +1185,36 @@ fn place(views: &[ViewData], spec: &Spec, k: f64, tight: bool) -> Result<Option<
     edge(ViewKind::Front).ok_or("the front view is empty: nothing to draw")?;
     let (ef, et, er, ei) = (ext(ViewKind::Front), ext(ViewKind::Top), ext(ViewKind::Right), ext(ViewKind::Iso));
     let dims = if spec.dimensions { 30.0 } else { 0.0 };
+    let third = spec.projection == Projection::ThirdAngle;
+    // what the lines of sections take beyond the usual: past the view, and lower for its name
+    let usual = 3.5 + spec.standard.letters();
+    let past = |p: &Placed| -> Result<(DVec2, DVec2, f64), String> {
+        let room = if matches!(p.kind, ViewKind::Front | ViewKind::Top | ViewKind::Right) { room } else { 0.0 };
+        let (lo, hi, base) = reach(spec, p, &caption(spec, p.kind, p.scale, k), room + usual)?;
+        Ok((lo, hi, base.max(lo.y) - room - usual))
+    };
+    let of = |kind| edge(kind).map_or(Ok((DVec2::ZERO, DVec2::ZERO, 0.0)), |(a, b)| past(&Placed::new(spec, kind, a, b, k)));
+    let (pf, pt, pr) = (of(ViewKind::Front)?, of(ViewKind::Top)?, of(ViewKind::Right)?);
+    let (low, high) = if third || et.y == 0.0 { (pf.2.max(pr.2), if et.y == 0.0 { pf.1.y.max(pr.1.y) } else { pt.1.y }) } else { (pt.2, pf.1.y.max(pr.1.y)) };
+    let (left, right) = ([pf, pt, pr].iter().map(|p| p.0.x).fold(0.0, f64::max), [pf, pt, pr].iter().map(|p| p.1.x).fold(0.0, f64::max));
+    // left and below, then right and above; 5 mm to the frame are there anyway
+    let extra = DVec2::new((left - room - 4.0).max(0.0), low.max(0.0));
+    let beyond = DVec2::new(if ei.x == 0.0 || spec.portrait { (right - 4.0).max(0.0) } else { 0.0 }, (high - 4.0).max(0.0));
+    // between the views, across and up
+    let (upper, lower) = if third { (pt, pf) } else { (pf, pt) };
+    let (first, second) = if third { (pf, pr) } else { (pr, pf) };
+    let apart = DVec2::new(gap.max(first.1.x + room.max(second.0.x) + 1.0), gap.max(room + usual + upper.2 + lower.1.y + 1.0));
     // room around the isometric view for balloons
     let pad = if spec.balloons.iter().any(|b| b.view == ViewKind::Iso) { 20.0 } else { 0.0 };
-    let third = spec.projection == Projection::ThirdAngle;
     // across an upright sheet there is no room for three views: the isometric view goes in the
     // corner that the top and right views leave free
     let corner_iso = spec.portrait && ei.x > 0.0;
     let need = if corner_iso {
         let iso = ei * k + 2.0 * pad;
-        DVec2::new(ef.x * k + (er.x * k).max(iso.x) + gap + dims, (et.y * k).max(iso.y) + ef.y * k + gap + dims)
+        DVec2::new(ef.x * k + (er.x * k).max(iso.x) + apart.x + dims, (et.y * k).max(iso.y) + ef.y * k + apart.y + dims)
     } else {
-        DVec2::new((ef.x + er.x + ei.x) * k + gap * 2.0 + dims, (ef.y + et.y).max(ei.y) * k + gap + dims)
-    };
+        DVec2::new((ef.x + er.x + ei.x) * k + apart.x + gap + dims, (ef.y + et.y).max(ei.y) * k + apart.y + dims)
+    } + extra + beyond;
     if tight && (need.x > area.x || need.y > area.y) {
         return Ok(None);
     }
@@ -1174,22 +1227,24 @@ fn place(views: &[ViewData], spec: &Spec, k: f64, tight: bool) -> Result<Option<
     };
     let f = match moved(ViewKind::Front) {
         Some(c) => c - ef * k / 2.0,
-        None if corner_iso && !third => area_lo + room + DVec2::new((er.x * k).max(ei.x * k + 2.0 * pad), (et.y * k).max(ei.y * k + 2.0 * pad)) + gap,
-        None => area_lo + room + if third { DVec2::ZERO } else { DVec2::new(if er.x > 0.0 { er.x * k + gap } else { 0.0 }, if et.y > 0.0 { et.y * k + gap } else { 0.0 }) },
+        None if corner_iso && !third => area_lo + room + extra + DVec2::new((er.x * k).max(ei.x * k + 2.0 * pad), (et.y * k).max(ei.y * k + 2.0 * pad)) + apart,
+        None => area_lo + room + extra + if third { DVec2::ZERO } else { DVec2::new(if er.x > 0.0 { er.x * k + apart.x } else { 0.0 }, if et.y > 0.0 { et.y * k + apart.y } else { 0.0 }) },
     };
     put(&mut out, ViewKind::Front, f);
     // the top and right views stay in line with the front view
-    let top = moved(ViewKind::Top).map_or(if third { f.y + ef.y * k + gap } else { f.y - gap - et.y * k }, |c| c.y - et.y * k / 2.0);
+    let top = moved(ViewKind::Top).map_or(if third { f.y + ef.y * k + apart.y } else { f.y - apart.y - et.y * k }, |c| c.y - et.y * k / 2.0);
     put(&mut out, ViewKind::Top, DVec2::new(f.x, top));
-    let right = moved(ViewKind::Right).map_or(if third { f.x + ef.x * k + gap } else { f.x - gap - er.x * k }, |c| c.x - er.x * k / 2.0);
+    let right = moved(ViewKind::Right).map_or(if third { f.x + ef.x * k + apart.x } else { f.x - apart.x - er.x * k }, |c| c.x - er.x * k / 2.0);
     put(&mut out, ViewKind::Right, DVec2::new(right, f.y));
     // the isometric view goes upper right, or under the right view where that is to the left
     put(&mut out, ViewKind::Iso, moved(ViewKind::Iso).map_or(if corner_iso && !third { area_lo + pad } else { area_lo + area - ei * k - pad }, |c| c - ei * k / 2.0));
     // sections and details: where the user put them, else the nearest free place to their view
-    let taken = |p: &Placed| -> Rect {
-        let (l, b) = if matches!(p.kind, ViewKind::Front | ViewKind::Top | ViewKind::Right) { (room, room) } else { (0.0, 0.0) };
-        (p.at - DVec2::new(l + 5.0, b + 9.0 + more), p.at + p.size + 5.0)
+    let around = |p: &Placed| -> Result<(DVec2, DVec2), String> {
+        let own = if matches!(p.kind, ViewKind::Front | ViewKind::Top | ViewKind::Right) { room } else { 0.0 };
+        let (lo, hi, name) = past(p)?;
+        Ok((DVec2::new((own + 5.0).max(lo.x + 1.0), own + 9.0 + more + name), (hi + 1.0).max(DVec2::splat(5.0))))
     };
+    let taken = |p: &Placed, (lo, hi): (DVec2, DVec2)| -> Rect { (p.at - lo, p.at + p.size + hi) };
     let block: Rect = (DVec2::new(size.x - MARGIN - TITLE_W, MARGIN), DVec2::new(size.x - MARGIN, MARGIN + title_h(spec) + table));
     let corner: Option<Rect> = (revs > 0.0).then(|| (size - MARGIN - DVec2::new(REV_W, revs), size - MARGIN));
     for v in views.iter().filter(|v| matches!(v.kind, ViewKind::Section(_) | ViewKind::Detail(_))) {
@@ -1208,8 +1263,13 @@ fn place(views: &[ViewData], spec: &Spec, k: f64, tight: bool) -> Result<Option<
             continue;
         }
         let near = out.iter().find(|q| Some(q.kind) == of).map_or(size / 2.0, |q| q.centre());
-        let busy: Vec<Rect> = out.iter().map(taken).chain([block]).chain(corner).collect();
-        let (low, high) = (DVec2::splat(MARGIN + 6.0) + DVec2::new(0.0, 8.0 + more), size - MARGIN - 6.0 - e);
+        let mut busy = Vec::new();
+        for q in &out {
+            busy.push(taken(q, around(q)?));
+        }
+        busy.extend([block].into_iter().chain(corner));
+        let own = around(&p)?;
+        let (low, high) = (own.0 + MARGIN + DVec2::new(1.0, 5.0), size - MARGIN - 1.0 - e - own.1);
         let mut best: Option<(f64, DVec2)> = None;
         // in line with the view it belongs to, or every 4 mm
         let steps = |low: f64, high: f64, mid: f64| {
@@ -1221,7 +1281,7 @@ fn place(views: &[ViewData], spec: &Spec, k: f64, tight: bool) -> Result<Option<
             for x in steps(low.x, high.x, near.x - e.x / 2.0) {
                 p.at = DVec2::new(x, y);
                 let d = p.centre().distance_squared(near);
-                if best.is_none_or(|b| d < b.0) && !busy.iter().any(|b| overlap(b, &taken(&p))) {
+                if best.is_none_or(|b| d < b.0) && !busy.iter().any(|b| overlap(b, &taken(&p, own))) {
                     best = Some((d, p.at));
                 }
             }
@@ -1882,16 +1942,16 @@ pub fn compose(views: &[ViewData], spec: &Spec) -> Result<(Page, Vec<(Part, Stri
             _ => false,
         };
         let drop = if bare { 0.0 } else { room };
-        items.push(label_at(spec.standard, v.at + DVec2::new(v.size.x / 2.0, -drop - 3.5 - high), caption(spec, v.kind, v.scale, k)));
+        let name = caption(spec, v.kind, v.scale, k);
+        let low = reach(spec, v, &name, drop + 3.5 + high)?.2;
+        items.push(label_at(spec.standard, v.at + DVec2::new(v.size.x / 2.0, -low), name));
         if overall {
             let per = unit_mm(&spec.unit).ok_or_else(|| format!("unknown unit {}", spec.unit))?;
             let e = v.true_size() / per;
             crate::dimension(&mut items, spec.standard, v.at, v.at + DVec2::new(v.size.x, 0.0), -8.0, trim_to(e.x, spec.decimals), true);
             crate::dimension(&mut items, spec.standard, v.at, v.at + DVec2::new(0.0, v.size.y), -8.0, trim_to(e.y, spec.decimals), false);
         }
-        for s in spec.sections.iter().filter(|s| s.of == v.kind) {
-            cut_line(&mut items, spec, v, s)?;
-        }
+        items.extend(cut_marks(spec, v)?);
         for d in spec.details.iter().filter(|d| d.of == v.kind) {
             let (c, r) = (v.to_sheet(DVec2::from(d.at)), d.radius * v.scale);
             items.push(line(circle(c, r, 0.0, std::f64::consts::TAU, 72), Pen::Thin));
@@ -1970,6 +2030,46 @@ pub fn compose(views: &[ViewData], spec: &Spec) -> Result<(Page, Vec<(Part, Stri
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Cutting lines stay 1 mm inside the frame, and off the names of views and one another.
+    #[test]
+    fn views_leave_room_for_cutting_lines() {
+        let cut = |name, of, line: [[f64; 2]; 2]| SectionDef { name, of, line, flip: false, half: false, uncut: false, steps: vec![], bend: None };
+        let box_of = |w, d, h| -> Vec<ViewData> {
+            [(ViewKind::Front, w, h), (ViewKind::Top, w, d), (ViewKind::Right, d, h), (ViewKind::Section('A'), w, h), (ViewKind::Section('B'), d, h)].map(|(kind, x, y)| ViewData { kind, curves: rect(x, y), cut: vec![] }).to_vec()
+        };
+        let mut wrong = Vec::new();
+        for (w, d, h) in [(80.0, 80.0, 20.0), (60.0, 40.0, 20.0), (150.0, 30.0, 90.0)] {
+            for of in [ViewKind::Top, ViewKind::Front] {
+                let tall = if of == ViewKind::Top { d } else { h };
+                for (sheet, portrait) in [(SheetSize::A4, false), (SheetSize::A4, true), (SheetSize::A3, false)] {
+                    for projection in [Projection::ThirdAngle, Projection::FirstAngle] {
+                        for (standard, dimensions) in [(Standard::Plain, false), (Standard::Plain, true), (Standard::Asme, false), (Standard::Asme, true)] {
+                            let sections = vec![cut('A', of, [[0.0, tall / 2.0], [w, tall / 2.0]]), cut('B', of, [[w / 2.0, 0.0], [w / 2.0, tall]])];
+                            let spec = Spec { sheet, portrait, projection, standard, dimensions, sections, ..Default::default() };
+                            let (page, _) = compose(&box_of(w, d, h), &spec).unwrap();
+                            let what = format!("{w} x {d} x {h} on {of:?}, {sheet:?} portrait {portrait}, {projection:?}, {standard:?}, sizes {dimensions}");
+                            let mut marks = Vec::new();
+                            let v = page.views.iter().find(|v| v.kind == of).unwrap();
+                            for s in &spec.sections {
+                                cut_line(&mut marks, &spec, v, s).unwrap();
+                            }
+                            let (lo, hi) = (DVec2::splat(MARGIN + 0.99), spec.size() - MARGIN - 0.99);
+                            if marks.iter().map(boxed).any(|(a, b)| a.cmplt(lo).any() || b.cmpgt(hi).any()) {
+                                wrong.push(format!("on the frame: {what}"));
+                            }
+                            let names: Vec<_> = page.items.iter().filter(|i| matches!(i, Item::Text { text, .. } if text.len() > 2 && page.views.iter().any(|v| spec.title_of(v.kind) == *text))).map(boxed).collect();
+                            assert_eq!(names.len(), 5);
+                            if marks.iter().map(boxed).any(|m| names.iter().any(|n| overlap(&m, n))) {
+                                wrong.push(format!("on a name: {what}"));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "{} wrong:\n{}", wrong.len(), wrong.join("\n"));
+    }
 
     /// The sources are named at [`Standard`].
     #[test]

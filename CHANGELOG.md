@@ -95,6 +95,7 @@ Every push to `main` publishes a GitHub Release, versioned `<crate version>.<bui
 * CONSTRUCT > Pattern Plane or Axis: a construction plane or axis repeated in rows, round an axis or along a path. Sketches, splits, mirrors and everything else that takes a plane or axis can use any of the copies.
 * Construction planes can be clicked on the canvas and in the browser when a sketch or a dialog asks for a plane, and a plane selected first is used by the next tool.
 * Fixed: clicking a feature's own preview put it among what the feature is made from, and the feature could then not be made.
+* Fixed: the arrows and letters of a section line could lie on the sheet's frame or on the name of the view. Views now stand far enough in, and the name goes lower where a line ends at it. Views you moved by hand stay where they are.
 * Drawing sheets can follow ISO or ASME in text heights, arrowheads, line widths and, for ISO, how sizes stand on their line: Standard in the drawing panel. The ISO and ASME templates set it. Sheets you have stay as they are.
 * Aligned sections in drawings: DRAWING VIEWS > Aligned Section, a cutting line with a bend, such as at the middle of a round part. The second leg is turned into the plane of the first. One bend; a size that goes round it is refused.
 * Sections can be drawn on other sections and on auxiliary views. They cut the whole part, not only what the first section left.
