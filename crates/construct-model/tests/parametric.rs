@@ -6677,3 +6677,63 @@ fn faces_made_from_several_are_named_the_same_again() {
         h.undo(&mut doc).unwrap();
     }
 }
+
+/// A cube of 20 mm in a row of `n`, so far from one to the next.
+fn row(n: usize, gap: &str) -> (Document, BodyId) {
+    let (mut doc, mut h) = (Document::new("row"), History::new());
+    let b = add(&mut doc, &mut h, bx("20", "20", "20", ["0", "0", "0"]));
+    let kind = PatternKind::Linear { axis: AxisRef::Origin(OriginAxis::X), count: n.to_string(), spacing: gap.into(), second: None, spread: Default::default() };
+    add(&mut doc, &mut h, FeatureKind::FeaturePattern { feature: b, body: BodyId(b, 0), kind, skip: vec![], faces: None, also: vec![] });
+    (doc, BodyId(b, 0))
+}
+
+/// Every copy of a pattern makes faces nothing is known of. Each has a name of its own, which
+/// means the same one in every engine.
+#[test]
+fn faces_of_a_pattern_have_names_of_their_own() {
+    for (n, gap) in [(3, "20"), (3, "30"), (4, "15"), (5, "20"), (5, "30")] {
+        let (doc, body) = row(n, gap);
+        let named = || {
+            let mut e = engine();
+            let s = e.recompute(&doc);
+            assert_eq!(s.errors(), 0, "{:?}", s.status);
+            let (faces, edges) = (e.face_names(body), e.edge_names(body));
+            let k = e.kernel();
+            let at = |p: glam::DVec3| p.to_array().map(|v| (v * 1e3).round() as i64);
+            let f: std::collections::BTreeMap<String, [i64; 3]> = faces.iter().map(|(h, n)| (n.clone(), at(k.face_sample(*h).unwrap().0))).collect();
+            let g: std::collections::BTreeMap<String, [i64; 3]> = edges.iter().map(|(h, n)| (n.clone(), at(k.edge_info(*h).unwrap().mid))).collect();
+            assert_eq!((f.len(), g.len()), (faces.len(), edges.len()), "{n} copies {gap} apart: {:?}", faces.values());
+            (f, g)
+        };
+        let first = named();
+        (0..8).for_each(|_| assert_eq!(named(), first, "{n} copies {gap} apart"));
+    }
+}
+
+/// Names that were one of a kind before are what they were, for designs that go by them; and one
+/// that several faces shared goes to that of them which was clicked.
+#[test]
+fn designs_from_before_find_the_faces_of_a_pattern() {
+    let (doc, body) = row(4, "20");
+    let mut e = engine();
+    e.recompute(&doc);
+    let mut now: Vec<String> = e.face_names(body).into_values().collect();
+    now.sort();
+    let before = "f1:+y f1:+z f1:-x f1:-y f1:-z f2:new#1 f2:new#1#1 f2:new#1#2 f2:new#2 f2:new#2#1 f2:new#2#2 f2:new#3 f2:new#3#1 f2:new#3#2 f2:new#4 f2:new#4#1 f2:new#4#2 f2:new#5";
+    assert_eq!(now.join(" "), before.replace("f1:", &format!("{}:", body.0)).replace("f2:", &format!("{}:", FeatureId(body.0.0 + 1))));
+
+    // in a row of three, the fronts of the second and of the third were both f2:new#1
+    let (doc, body) = row(3, "20");
+    let name = format!("{}:new#1", FeatureId(body.0.0 + 1));
+    for x in [25.0, 35.0, 45.0, 55.0] {
+        let hint = Hint { point: glam::DVec3::new(x, 0.0, 10.0), dir: glam::DVec3::NEG_Y, of: 9 };
+        let mut doc = doc.clone();
+        let f = add(&mut doc, &mut History::new(), FeatureKind::Sketch { plane: PlaneRef::Origin(OriginPlane::XZ), sketch: Default::default(), projected: vec![ProjectRef::Face(FaceRef { body, name: name.clone(), hint: Some(hint) })] });
+        for _ in 0..4 {
+            let s = engine().recompute(&doc);
+            assert!(s.status[&f].errors.is_empty() && s.status[&f].warnings.is_empty(), "{:?}", s.status[&f]);
+            let middle = s.sketches[&f].sketch.points.iter().map(|p| p.x).sum::<f64>() / s.sketches[&f].sketch.points.len() as f64;
+            assert!((middle.abs() - x).abs() < 10.0, "clicked at {x}, found at {middle}");
+        }
+    }
+}

@@ -464,12 +464,12 @@ impl Engine {
 
     /// The names of a body's faces in the last recompute.
     pub fn face_names(&self, body: BodyId) -> HashMap<FaceH, String> {
-        self.last.bodies.get(&body).map(|b| b.names.faces.clone()).unwrap_or_default()
+        self.last.bodies.get(&body).map(|b| b.names.each_face().map(|(h, n)| (h, n.clone())).collect()).unwrap_or_default()
     }
 
     /// The names of a body's edges in the last recompute.
     pub fn edge_names(&self, body: BodyId) -> HashMap<EdgeH, String> {
-        self.last.bodies.get(&body).map(|b| b.names.edges.iter().map(|(h, n)| (*h, n.clone())).collect()).unwrap_or_default()
+        self.last.bodies.get(&body).map(|b| b.names.each_edge().map(|(h, n)| (h, n.clone())).collect()).unwrap_or_default()
     }
 
     pub fn kernel(&mut self) -> &mut dyn KernelSession {
@@ -744,12 +744,12 @@ impl Engine {
             let face_names = mesh
                 .faces
                 .iter()
-                .map(|f| b.names.faces.get(f).cloned().unwrap_or_default())
+                .map(|f| b.names.face(*f).cloned().unwrap_or_default())
                 .collect();
             let edge_names = mesh
                 .edges
                 .iter()
-                .map(|(e, _)| b.names.edges.get(e).cloned().unwrap_or_default())
+                .map(|(e, _)| b.names.edge(*e).cloned().unwrap_or_default())
                 .collect();
             scene.bodies.push(SceneBody {
                 id: *id,
@@ -2042,7 +2042,7 @@ impl Engine {
                 }
                 // in the order of their names, so that the sides stay what they were
                 let mut fs = self.kernel.edge_faces(b.h, eh).map_err(ke)?;
-                fs.sort_by_key(|f| b.names.faces.get(f).cloned());
+                fs.sort_by_key(|f| b.names.face(*f).cloned());
                 let [fa, fb] = fs[..] else { return Err("the edge must be between two walls of the sheet".into()) };
                 let (ia, ib) = (side_of(self, fa)?, side_of(self, fb)?);
                 let (p, len) = (ei.start, (ei.end - ei.start).length());

@@ -637,8 +637,22 @@ impl Run {
         looks(self.a.scene.as_ref().unwrap())
     }
 
+    /// No two faces or edges of a body may have one name: what is on one would go to the other.
+    fn names_differ(&self) -> Result<(), String> {
+        for b in self.a.scene.iter().flat_map(|s| &s.bodies) {
+            for names in [&b.face_names, &b.edge_names] {
+                let mut seen = std::collections::HashSet::new();
+                if let Some(n) = names.iter().find(|n| !seen.insert(*n)) {
+                    return Err(format!("two of {} are both called {n}", b.name));
+                }
+            }
+        }
+        Ok(())
+    }
+
     fn same_as(&mut self, view: &str, when: &str) -> Result<(), String> {
         let now = self.view();
+        self.names_differ()?;
         if now == view { Ok(()) } else { Err(format!("the view {when} is not what it was: {}", first_difference(view, &now))) }
     }
 

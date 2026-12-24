@@ -10,6 +10,10 @@
 //! * fillet/chamfer faces: `f9:blend[<edge name>]`; offset faces: `<parent>~f9`
 //! * faces with no recorded origin: `f9:new#k`
 //!
+//! Every step of a pattern names the faces it makes afresh, so two can come to one name. Those
+//! are kept as they are for what is named after them, but told apart by numbers nothing else has
+//! wherever a name is shown or looked up.
+//!
 //! An edge is named by the sorted names of the faces it joins (`a&b`), with `#k` if several
 //! edges join the same faces.
 //!
@@ -28,6 +32,58 @@ use std::collections::{BTreeMap, HashMap};
 pub struct Names {
     pub faces: HashMap<FaceH, String>,
     pub edges: HashMap<EdgeH, String>,
+    /// Names of their own for those that share one in `faces` or `edges`.
+    own_faces: HashMap<FaceH, String>,
+    own_edges: HashMap<EdgeH, String>,
+}
+
+impl Names {
+    /// The name that is this face's alone.
+    pub fn face(&self, h: FaceH) -> Option<&String> {
+        self.own_faces.get(&h).or_else(|| self.faces.get(&h))
+    }
+
+    pub fn edge(&self, h: EdgeH) -> Option<&String> {
+        self.own_edges.get(&h).or_else(|| self.edges.get(&h))
+    }
+
+    pub fn each_face(&self) -> impl Iterator<Item = (FaceH, &String)> {
+        self.faces.iter().map(|(h, n)| (*h, self.own_faces.get(h).unwrap_or(n)))
+    }
+
+    pub fn each_edge(&self) -> impl Iterator<Item = (EdgeH, &String)> {
+        self.edges.iter().map(|(h, n)| (*h, self.own_edges.get(h).unwrap_or(n)))
+    }
+
+    fn tell_apart(&mut self, k: &dyn KernelSession) {
+        self.own_faces = told_apart(&self.faces, |h| k.face_sample(h).map(|(p, _)| key(p)).unwrap_or((0, 0, 0)));
+        self.own_edges = told_apart(&self.edges, |h| k.edge_info(h).map(|i| key(i.mid)).unwrap_or((0, 0, 0)));
+    }
+}
+
+/// Names for those that share one, in the order of their places. None keeps the shared name: what
+/// asks for that is from before, and means one of them.
+fn told_apart<H: Copy + Eq + std::hash::Hash>(names: &HashMap<H, String>, place: impl Fn(H) -> (i64, i64, i64)) -> HashMap<H, String> {
+    let mut by: BTreeMap<&String, Vec<H>> = BTreeMap::new();
+    names.iter().for_each(|(h, n)| by.entry(n).or_default().push(*h));
+    let mut taken: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let mut out = HashMap::new();
+    for (n, l) in by.iter().filter(|(_, l)| l.len() > 1) {
+        let mut l: Vec<_> = l.iter().map(|h| (place(*h), *h)).collect();
+        l.sort_by_key(|x| x.0);
+        let mut k = 0;
+        for (_, h) in l {
+            let name = loop {
+                k += 1;
+                let name = format!("{}#{k}", strip_piece(n));
+                if !by.contains_key(&name) && taken.insert(name.clone()) {
+                    break name;
+                }
+            };
+            out.insert(h, name);
+        }
+    }
+    out
 }
 
 /// Context for naming a result: the names of every input entity.
@@ -125,6 +181,7 @@ pub fn name_edges(
             }
         }
     }
+    names.tell_apart(k);
     Ok(())
 }
 
@@ -218,10 +275,10 @@ fn related(candidate: &str, wanted: &str) -> bool {
 
 pub fn resolve_face(k: &dyn KernelSession, names: &Names, r: &FaceRef) -> Resolution<FaceH> {
     let again = renumbered(names.faces.values(), &r.name, &r.hint);
-    if let Some((h, _)) = names.faces.iter().find(|(_, n)| **n == r.name)
+    if let Some((h, _)) = names.each_face().find(|(_, n)| **n == r.name)
         && !again
     {
-        return Resolution::Exact(*h);
+        return Resolution::Exact(h);
     }
     let score = |h: FaceH, hint: &Hint| -> f64 {
         match k.face_sample(h) {
@@ -235,21 +292,25 @@ pub fn resolve_face(k: &dyn KernelSession, names: &Names, r: &FaceRef) -> Resolu
         .filter(|(_, n)| related(n, &r.name) || (again && stem(n) == stem(&r.name)))
         .map(|(h, _)| *h)
         .collect();
+    // from before names were told apart: one of those that share it
+    let shared: Vec<FaceH> = names.faces.iter().filter(|(_, n)| **n == r.name && !again).map(|(h, _)| *h).collect();
+    let several = !shared.is_empty();
+    let pieces = if several { shared } else { pieces };
     if !pieces.is_empty() {
         let best = match &r.hint {
             Some(hint) => pieces
                 .iter()
                 .copied()
                 .map(|h| (!k.covers(h, hint.point, OFF).unwrap_or(false), score(h, hint), h))
-                .min_by(|a, b| a.0.cmp(&b.0).then(a.1.total_cmp(&b.1)))
+                .min_by(|a, b| a.0.cmp(&b.0).then(a.1.total_cmp(&b.1)).then_with(|| names.face(a.2).cmp(&names.face(b.2))))
                 .map(|b| b.2),
             None => pieces
                 .iter()
                 .copied()
-                .min_by_key(|h| names.faces[h].clone()),
+                .min_by_key(|h| names.face(*h).cloned()),
         };
         if let Some(b) = best {
-            return Resolution::Piece(b);
+            return if several { Resolution::Exact(b) } else { Resolution::Piece(b) };
         }
     }
     if let Some(hint) = &r.hint {
@@ -260,7 +321,7 @@ pub fn resolve_face(k: &dyn KernelSession, names: &Names, r: &FaceRef) -> Resolu
                 && n.dot(hint.dir) > 0.999
             {
                 let d = (p - hint.point).length();
-                if best.is_none_or(|(bd, _)| d < bd) {
+                if best.is_none_or(|(bd, b)| d < bd || d == bd && names.face(*h) < names.face(b)) {
                     best = Some((d, *h));
                 }
             }
@@ -280,10 +341,11 @@ pub fn same_edge(a: &str, b: &str) -> bool {
 }
 
 pub fn resolve_edge(k: &dyn KernelSession, names: &Names, r: &EdgeRef) -> Resolution<EdgeH> {
-    if let Some((h, _)) = names.edges.iter().find(|(_, n)| **n == r.name)
-        && !renumbered(names.edges.values(), &r.name, &r.hint)
+    let again = renumbered(names.edges.values(), &r.name, &r.hint);
+    if let Some((h, _)) = names.each_edge().find(|(_, n)| **n == r.name)
+        && !again
     {
-        return Resolution::Exact(*h);
+        return Resolution::Exact(h);
     }
     let dist = |h: EdgeH, hint: &Hint| -> f64 {
         k.edge_info(h)
@@ -301,28 +363,32 @@ pub fn resolve_edge(k: &dyn KernelSession, names: &Names, r: &EdgeRef) -> Resolu
         })
         .map(|(h, _)| *h)
         .collect();
+    // from before names were told apart: one of those that share it
+    let shared: Vec<EdgeH> = names.edges.iter().filter(|(_, n)| **n == r.name && !again).map(|(h, _)| *h).collect();
+    let several = !shared.is_empty();
+    let pieces = if several { shared } else { pieces };
     if !pieces.is_empty() {
         let best = match &r.hint {
             Some(hint) => pieces
                 .iter()
                 .copied()
                 .map(|h| (k.edge_distance(h, hint.point).unwrap_or(f64::INFINITY), dist(h, hint), h))
-                .min_by(|a, b| a.0.total_cmp(&b.0).then(a.1.total_cmp(&b.1)))
+                .min_by(|a, b| a.0.total_cmp(&b.0).then(a.1.total_cmp(&b.1)).then_with(|| names.edge(a.2).cmp(&names.edge(b.2))))
                 .map(|b| b.2),
             None => pieces
                 .iter()
                 .copied()
-                .min_by_key(|h| names.edges[h].clone()),
+                .min_by_key(|h| names.edge(*h).cloned()),
         };
         if let Some(b) = best {
-            return Resolution::Piece(b);
+            return if several { Resolution::Exact(b) } else { Resolution::Piece(b) };
         }
     }
     if let Some(hint) = &r.hint {
         let mut best: Option<(f64, EdgeH)> = None;
         for h in names.edges.keys() {
             let d = dist(*h, hint);
-            if best.is_none_or(|(bd, _)| d < bd) {
+            if best.is_none_or(|(bd, b)| d < bd || d == bd && names.edge(*h) < names.edge(b)) {
                 best = Some((d, *h));
             }
         }
