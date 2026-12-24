@@ -473,11 +473,11 @@ pub fn paint(p: &Painter, r: Rect, key: &str) {
                 s.thin(&[(x, 0.40), (x, if i % 2 == 0 { 0.54 } else { 0.48 })], EDGE);
             }
         }
-        "import" | "derive" | "import_sketch" => {
+        "import" | "derive" | "insert_design" | "import_sketch" => {
             s.fill(&[(0.22, 0.06), (0.66, 0.06), (0.80, 0.20), (0.80, 0.76), (0.22, 0.76)], Color32::from_rgb(196, 204, 216));
             match key {
                 "import" => s.arrow((0.50, 0.20), (0.50, 0.66), BLUE),
-                "derive" => s.cube(0.30, 0.30, 0.28, 0.22),
+                "derive" | "insert_design" => s.cube(0.30, 0.30, 0.28, 0.22),
                 _ => s.arc(0.50, 0.50, 0.16, 0.16, 180.0, 450.0, BLUE),
             }
             s.line(&[(0.10, 0.74), (0.10, 0.94), (0.90, 0.94), (0.90, 0.74)], INK);

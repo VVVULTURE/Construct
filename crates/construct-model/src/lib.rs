@@ -2036,6 +2036,17 @@ pub enum FeatureKind {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         params: Vec<DerivedParam>,
     },
+    /// Another Construct design as a part of this one: an embedded copy (a [`DerivedSource`])
+    /// worked out with it, all its visible bodies, standing on a plane, as a rule that of its
+    /// component's origin. A body has a number that follows from the one it has in its own
+    /// design ([`inserted`]) and its faces are called as there, so what is built on them holds
+    /// when the copy is brought up to date.
+    Insert {
+        attachment: String,
+        #[serde(default)]
+        source: String,
+        on: PlaneRef,
+    },
     /// A STEP file embedded in the document; bodies come in as dumb solids.
     ImportStep {
         attachment: String,
@@ -2053,6 +2064,21 @@ pub const MANY_TRIANGLES: usize = 200_000;
 /// and 10.7 GB for a million.
 pub fn solid_memory_gb(triangles: usize) -> f64 {
     triangles as f64 * 10.7e-6
+}
+
+/// The number an inserted design's body has among those of the feature that inserts it: worked
+/// out from its own, so that it stays the same whatever comes or goes beside it.
+pub fn inserted(b: BodyId) -> u32 {
+    let (f, n) = (b.0.0, b.1);
+    if f < 5000 && n < 1000 {
+        return f * 1000 + n;
+    }
+    // of a pattern or of a design inserted there: one of five million others
+    let mut h = 0xcbf2_9ce4_8422_2325u64;
+    for v in f.to_le_bytes().into_iter().chain(n.to_le_bytes()) {
+        h = (h ^ u64::from(v)).wrapping_mul(0x100_0000_01b3);
+    }
+    5_000_000 + (h % 4_999_999) as u32
 }
 
 impl FeatureKind {
@@ -2141,6 +2167,7 @@ impl FeatureKind {
             FeatureKind::Text { .. } => "Text",
             FeatureKind::ImportStep { .. } => "Import STEP",
             FeatureKind::Derive { .. } => "Derive",
+            FeatureKind::Insert { .. } => "Design",
             FeatureKind::MeshToBrep { .. } => "Mesh to B-Rep",
             FeatureKind::ImportMesh { .. } => "Import mesh",
         }
@@ -2362,10 +2389,20 @@ impl FeatureKind {
             | FeatureKind::MeshEdit { op: MeshOp::Repair | MeshOp::FillHoles | MeshOp::CombineGroups { .. } | MeshOp::DeleteGroups { .. }, .. }
             | FeatureKind::ImportStep { .. }
             | FeatureKind::Derive { .. }
+            | FeatureKind::Insert { .. }
             | FeatureKind::MeshToBrep { .. }
             | FeatureKind::ImportMesh { .. } => {}
         }
         v
+    }
+
+    /// For a feature that holds a copy of another design: the embedded file, and where it came
+    /// from.
+    pub fn external(&self) -> Option<(&str, &str)> {
+        match self {
+            FeatureKind::Derive { attachment, source, .. } | FeatureKind::Insert { attachment, source, .. } => Some((attachment, source)),
+            _ => None,
+        }
     }
 
     /// Features this one reads from.
@@ -2409,7 +2446,7 @@ impl FeatureKind {
                     });
                 }
             }
-            FeatureKind::ConstructionPlane { base, .. } | FeatureKind::ComponentOrigin { base, .. } => plane(base, &mut d),
+            FeatureKind::ConstructionPlane { base, .. } | FeatureKind::ComponentOrigin { base, .. } | FeatureKind::Insert { on: base, .. } => plane(base, &mut d),
             FeatureKind::ConstructionPlaneBy { def } => match def {
                 PlaneDef::ThreePoints(..) => {}
                 PlaneDef::Points(a, b, c) => [a, b, c].into_iter().for_each(|o| on(o, &mut d)),

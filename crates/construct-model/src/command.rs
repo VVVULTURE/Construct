@@ -1261,6 +1261,7 @@ fn for_each_expr_mut(kind: &mut FeatureKind, f: &mut dyn FnMut(&mut String)) {
         | FeatureKind::MeshEdit { op: MeshOp::Repair | MeshOp::FillHoles | MeshOp::CombineGroups { .. } | MeshOp::DeleteGroups { .. }, .. }
         | FeatureKind::ImportStep { .. }
         | FeatureKind::Derive { .. }
+        | FeatureKind::Insert { .. }
         | FeatureKind::MeshToBrep { .. }
         | FeatureKind::ImportMesh { .. } => {}
     }

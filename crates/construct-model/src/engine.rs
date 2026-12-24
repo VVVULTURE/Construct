@@ -116,6 +116,18 @@ struct State {
     late: std::collections::BTreeSet<BodyId>,
 }
 
+/// What an inserted design comes to: independent of where it is put.
+#[derive(Default)]
+struct Inserted {
+    name: String,
+    /// Its solids and surfaces, each under its number.
+    step: String,
+    /// Number, name, and what each face is called and like.
+    bodies: Vec<(u32, String, Vec<(String, FaceInfo)>)>,
+    meshes: Vec<(u32, Arc<MeshBody>)>,
+    warnings: Vec<String>,
+}
+
 impl State {
     fn has(&self, b: BodyId) -> bool {
         self.bodies.contains_key(&b) || self.meshes.contains_key(&b)
@@ -287,6 +299,8 @@ pub struct Engine {
     at: Option<u64>,
     /// Features the kernel broke down on, by their hashes, and what it said.
     broke: HashMap<u64, String>,
+    /// Inserted designs worked out so far, by their file; the last few.
+    inserted: Vec<(u64, Arc<Inserted>)>,
     pub mesh_decoder: Option<MeshDecoder>,
     last: State,
     /// Whether to tessellate bodies into the scene (the CLI turns this off).
@@ -416,6 +430,7 @@ impl Engine {
             meshed: Quality::default(),
             at: None,
             broke: HashMap::new(),
+            inserted: vec![],
             mesh_decoder: None,
             last: State::default(),
             tessellate: true,
@@ -537,7 +552,7 @@ impl Engine {
             }
         }
         match &f.kind {
-            FeatureKind::ImportStep { attachment } | FeatureKind::ImportMesh { attachment } | FeatureKind::Derive { attachment, .. } => {
+            FeatureKind::ImportStep { attachment } | FeatureKind::ImportMesh { attachment } | FeatureKind::Derive { attachment, .. } | FeatureKind::Insert { attachment, .. } => {
                 doc.attachments.get(attachment).hash(&mut h);
             }
             _ => {}
@@ -1677,6 +1692,62 @@ impl Engine {
                 }
             }
         })
+    }
+
+    /// An inserted design worked out in an engine of its own, or as it was the last time.
+    fn insert(&mut self, file: &str, bytes: &[u8]) -> FResult<Arc<Inserted>> {
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        bytes.hash(&mut h);
+        let key = h.finish();
+        if let Some(i) = self.inserted.iter().position(|p| p.0 == key) {
+            let p = self.inserted.remove(i);
+            self.inserted.push(p.clone());
+            return Ok(p.1);
+        }
+        if self.depth >= 8 {
+            return Err("designs are inserted in each other more than 8 deep".into());
+        }
+        let src: DerivedSource = serde_json::from_slice(bytes).map_err(|e| format!("the inserted design {file} is unreadable: {e}"))?;
+        let doc = Document { attachments: src.attachments, ..src.document };
+        let make = self.make.clone();
+        let mut sub = Engine::new(Box::new(move || make()));
+        (sub.depth, sub.tessellate, sub.mesh_decoder) = (self.depth + 1, false, self.mesh_decoder);
+        let scene = sub.recompute(&doc);
+        let name = doc.meta.name.clone();
+        if scene.errors() > 0 {
+            let first = scene.status.values().flat_map(|s| s.errors.iter()).next().cloned().unwrap_or_default();
+            return Err(format!("the inserted design {name} has {} error(s): {first}", scene.errors()));
+        }
+        let mut out = Inserted { name, ..Default::default() };
+        let mut solid = Vec::new();
+        for b in scene.bodies.iter().filter(|b| b.visible) {
+            let n = crate::inserted(b.id);
+            if out.bodies.iter().any(|x| x.0 == n) || out.meshes.iter().any(|x| x.0 == n) {
+                out.warnings.push(format!("{} of {} was left out: another body has its number", b.name, out.name));
+            } else if let Some(m) = sub.mesh_body(b.id) {
+                out.meshes.push((n, m));
+            } else if let Some(h) = sub.body_handle(b.id) {
+                let mut faces = Vec::new();
+                for (f, name) in sub.face_names(b.id) {
+                    faces.push((name, sub.kernel.face_info(f).map_err(ke)?));
+                }
+                faces.sort_by(|a, b| a.0.cmp(&b.0));
+                solid.push((n.to_string(), h));
+                out.bodies.push((n, b.name.clone(), faces));
+            }
+        }
+        if out.bodies.is_empty() && out.meshes.is_empty() {
+            return Err(format!("the inserted design {} has no bodies to show", out.name));
+        }
+        if !solid.is_empty() {
+            out.step = sub.kernel.export_step(&solid).map_err(ke)?;
+        }
+        let out = Arc::new(out);
+        if self.inserted.len() >= 32 {
+            self.inserted.remove(0);
+        }
+        self.inserted.push((key, out.clone()));
+        Ok(out)
     }
 
     fn new_body_id(st: &State, fid: FeatureId) -> BodyId {
@@ -4970,6 +5041,7 @@ impl Engine {
                 let mut sub = Engine::new(Box::new(move || make()));
                 sub.depth = self.depth + 1;
                 sub.tessellate = false;
+                sub.mesh_decoder = self.mesh_decoder;
                 let scene = sub.recompute(&sub_doc);
                 if scene.errors() > 0 {
                     let first = scene.status.values().flat_map(|s| s.errors.iter()).next().cloned().unwrap_or_default();
@@ -5015,6 +5087,44 @@ impl Engine {
                     let names = self.name(fid, &out, vec![])?;
                     let id = Self::new_body_id(st, fid);
                     st.bodies.insert(id, BodyState { h, names });
+                }
+            }
+            FeatureKind::Insert { attachment, on, .. } => {
+                let bytes = doc.attachments.get(attachment).ok_or_else(|| format!("the inserted design {attachment} is missing"))?;
+                let part = self.insert(attachment, bytes)?;
+                status.warnings.extend(part.warnings.iter().cloned());
+                let f = self.plane_frame(on, st, status)?;
+                let (x, y, z) = (f.x.normalize(), f.y.normalize(), f.z().normalize());
+                let m = DMat4::from_cols(x.extend(0.0), y.extend(0.0), z.extend(0.0), f.origin.extend(1.0));
+                for (n, mesh) in &part.meshes {
+                    st.meshes.insert(BodyId(fid, *n), Arc::new(mesh.transformed(&m)));
+                }
+                let got = if part.step.is_empty() { vec![] } else { self.kernel.import_step(&part.step).map_err(ke)? };
+                status.warnings.extend(self.kernel.left_out().iter().cloned());
+                let mut left: Vec<&(u32, String, Vec<(String, FaceInfo)>)> = part.bodies.iter().collect();
+                for (name, h) in got {
+                    // each body has its number for a name on the way
+                    let Some(i) = left.iter().position(|b| b.0.to_string() == name) else {
+                        status.warnings.push(format!("a body of {} came across without its number and was left out", part.name));
+                        continue;
+                    };
+                    let (n, _, was) = left.remove(i);
+                    let mut faces = Vec::new();
+                    let mut free: Vec<&(String, FaceInfo)> = was.iter().collect();
+                    for h in self.kernel.faces(h).map_err(ke)? {
+                        let i = self.kernel.face_info(h).map_err(ke)?;
+                        let near = |o: &FaceInfo| (o.centroid - i.centroid).length();
+                        let same = |o: &FaceInfo| o.kind == i.kind && near(o) < 1e-4 && (o.area - i.area).abs() <= 1e-5 * i.area.max(1.0) && o.normal.dot(i.normal) > -0.5;
+                        let k = (0..free.len()).filter(|k| same(&free[*k].1)).min_by(|a, b| near(&free[*a].1).total_cmp(&near(&free[*b].1)));
+                        faces.push((h, k.map(|k| Parent::Role(format!("{n}/{}", free.remove(k).0))).into_iter().collect()));
+                    }
+                    let there = self.name(fid, &OpOut { body: h, lineage: Lineage { faces }, warnings: vec![] }, vec![])?;
+                    let out = self.kernel.transform(h, &m).map_err(ke)?;
+                    let names = self.name(fid, &out, vec![&there])?;
+                    st.bodies.insert(BodyId(fid, *n), BodyState { h: out.body, names });
+                }
+                for (_, name, _) in left {
+                    status.warnings.push(format!("{name} of {} did not come across", part.name));
                 }
             }
             FeatureKind::ImportStep { attachment } => {

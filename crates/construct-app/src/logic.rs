@@ -714,3 +714,46 @@ fn features_are_moved_within_the_timeline_of_a_component() {
         assert_eq!(r.a.doc.rollback.unwrap_or(5), at, "button {button}");
     }
 }
+
+#[test]
+fn another_design_comes_in_as_a_component() {
+    let part = folder("parts").join("Bracket.construct");
+    let mut d = Document::new("bracket");
+    Command::AddFeature { name: None, kind: sized("8"), index: None }.apply(&mut d).unwrap();
+    construct_io::save(&d, &part).unwrap();
+    let mut r = Run::new();
+    r.add("10");
+    r.shown();
+    let steps = r.a.hist.undo_len();
+    // cancelled, nothing of it stays
+    r.a.insert_design(&part);
+    assert_eq!((r.a.doc.components.len(), r.shown()), (1, 2));
+    r.frame(vec![]);
+    r.key(egui::Key::Escape, egui::Modifiers::NONE);
+    assert_eq!((r.a.doc.components.len(), r.a.doc.features.len(), r.a.hist.undo_len(), r.shown()), (0, 1, steps, 1));
+    // put 20 to the right, all of it one step
+    r.a.insert_design(&part);
+    r.shown();
+    if let FeatureKind::ComponentOrigin { translate, .. } = &mut r.a.dialog.as_mut().unwrap().kind {
+        translate[0] = "20 mm".into();
+    }
+    r.a.want += 1;
+    r.a.commit_dialog();
+    r.shown();
+    r.shown();
+    assert_eq!(r.a.hist.undo_len(), steps + 1);
+    let c = r.a.doc.components[0].clone();
+    assert_eq!((c.name.as_str(), c.bodies.len()), ("Bracket", 1));
+    let low = |r: &Run| r.a.scene.as_ref().unwrap().body(c.bodies[0]).unwrap().mesh.positions.iter().map(|p| p[0]).fold(f32::INFINITY, f32::min);
+    assert_eq!(low(&r), 20.0);
+    // its own design changes, and that is offered and taken over
+    Command::EditFeature { id: d.features[0].id, kind: sized("9") }.apply(&mut d).unwrap();
+    construct_io::save(&d, &part).unwrap();
+    r.a.derived_at = None;
+    r.frame(vec![]);
+    r.frame(vec![]);
+    r.click("update-Bracket");
+    r.shown();
+    let high = r.a.scene.as_ref().unwrap().body(c.bodies[0]).unwrap().mesh.positions.iter().map(|p| p[0]).fold(0.0, f32::max);
+    assert_eq!((low(&r), high), (20.0, 29.0));
+}

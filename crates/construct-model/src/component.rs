@@ -148,6 +148,12 @@ fn next_name(name: &str, mirrored: bool, taken: impl Fn(&String) -> bool) -> Str
     (first..).map(|i: u32| if i == 1 { root.clone() } else { format!("{root}:{i}") }).find(|n| !taken(n)).unwrap_or_default()
 }
 
+/// `name`, or that with the first number after it that no component has.
+pub fn free_name(all: &[Component], name: &str) -> String {
+    let taken = |n: &String| all.iter().any(|c| c.name == *n);
+    if taken(&name.to_string()) { next_name(name, false, taken) } else { name.to_string() }
+}
+
 /// What a face of a copy is called; a mesh's faces keep their names.
 fn copied_face(to: BodyId, n: &str) -> String {
     if n == "mesh" || n.strip_prefix('g').is_some_and(|g| g.parse::<u32>().is_ok()) { n.to_string() } else { copied(to) + n }

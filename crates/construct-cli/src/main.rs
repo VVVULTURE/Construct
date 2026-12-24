@@ -81,6 +81,7 @@ USAGE:
                   (3D parallel finishing by drop-cutter)
   construct bom <file.construct> [--csv out.csv [--force]]   (identical bodies counted together)
   construct derive <host.construct> <source.construct> [--bodies NAME,NAME] [--params NAME,NAME|all] [--at X,Y,Z]   (embed another design's bodies and parameters)
+  construct insert <host.construct> <part.construct> [--in COMPONENT] [--at X,Y,Z]   (another design as a component, linked to its file)
   construct derive <host.construct> --update   (refresh embedded copies and their parameters from their source files)
   construct config <file.construct> [--capture NAME] [--apply NAME] [--remove NAME]   (named sets of parameters, suppression, materials and appearances)
   construct property <file.construct> BODY|COMPONENT [NAME=VALUE...] [--remove NAME] [--unlisted]   (told in the parts list unless --unlisted)
@@ -552,6 +553,31 @@ fn main() -> ExitCode {
                     }
                 }
             }
+            Ok(ExitCode::SUCCESS)
+        }
+        "insert" => {
+            // construct insert HOST PART [--in COMPONENT] [--at X,Y,Z]
+            let p = args.get(1).ok_or("missing host file")?;
+            let sp = args.get(2).filter(|a| !a.starts_with("--")).ok_or("missing the design to insert")?;
+            if std::fs::canonicalize(sp).ok().is_some_and(|a| std::fs::canonicalize(p).is_ok_and(|b| a == b)) {
+                return Err("a design cannot be inserted into itself".into());
+            }
+            let mut doc = load(p)?;
+            let at: Vec<String> = opt(&args, "--at").map_or_else(|| vec!["0".into(); 3], |v| v.split(',').map(|s| s.trim().to_string()).collect());
+            let at = <[String; 3]>::try_from(at).map_err(|_| "--at takes three lengths: X,Y,Z")?;
+            let (cmds, name) = construct_io::insert_commands(&doc, Path::new(sp), &opt(&args, "--in").unwrap_or_default(), at)?;
+            let mut h = History::new();
+            h.apply_all(&mut doc, "Insert", &cmds).map_err(|e| e.to_string())?;
+            let scene = engine().recompute(&doc);
+            if scene.errors() > 0 {
+                let first = scene.status.values().flat_map(|s| s.errors.iter()).next().cloned().unwrap_or_default();
+                return Err(format!("not saved: {first}"));
+            }
+            if let Some(components) = doc.take_in(scene.bodies.iter().map(|b| b.id)) {
+                h.apply(&mut doc, &Command::SetComponents { components }).map_err(|e| e.to_string())?;
+            }
+            save(&doc, p)?;
+            println!("inserted {sp} into {p} as {name}: {} bodies", scene.bodies.iter().filter(|b| doc.home(b.id.0).is_some_and(|c| c.name == name)).count());
             Ok(ExitCode::SUCCESS)
         }
         "derive" => {

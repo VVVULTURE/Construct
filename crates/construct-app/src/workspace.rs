@@ -151,6 +151,7 @@ pub const TOOLS: &[ToolDef] = &[
     ToolDef { key: "toolana", label: "Minimum Radius Analysis", tip: "Where inside curves are too tight for a round tool, and which inside edges are sharp" },
     ToolDef { key: "reachana", label: "Accessibility Analysis", tip: "What can be reached straight in from one side, and what is covered" },
     ToolDef { key: "import", label: "Import", tip: "Import STEP / IGES / STL / OBJ / 3MF" },
+    ToolDef { key: "insert_design", label: "Insert Design", tip: "Another Construct design as a component of this one, linked to its file" },
     ToolDef { key: "derive", label: "Derive", tip: "Bring the bodies of another Construct design" },
     ToolDef { key: "bake", label: "Bake history", tip: "Replace the timeline with the current solids, for direct editing (one undo step)" },
     ToolDef { key: "import_sketch", label: "DXF/SVG", tip: "Import a DXF or SVG as a sketch" },
@@ -296,7 +297,7 @@ pub fn groups(space: Space) -> Groups {
             ("ASSEMBLE", &["component", "occurrence", "joint", "asbuilt", "constrain", "motion", "parts"]),
             ("CONSTRUCT", &["plane", "midplane", "plane_angle", "plane_tangent", "plane_3pt", "plane_path", "axis", "axis_cyl", "axis_normal", "axis_points", "point", "planepattern"]),
             ("INSPECT", &["measure", "interference", "zebra", "envana", "draftana", "curvana", "combana", "isoana", "reachana", "toolana"]),
-            ("INSERT", &["import", "derive", "import_sketch"]),
+            ("INSERT", &["import", "insert_design", "derive", "import_sketch"]),
         ],
         Space::Surface => &[
             ("CREATE", &["sketch", "surf_extrude", "surf_revolve", "surf_loft", "surf_sweep", "surf_box", "surf_cylinder", "surf_sphere", "surf_cone", "surf_torus", "patch", "boundary_patch", "ruled", "surf_offset", "thicken", "bfill"]),

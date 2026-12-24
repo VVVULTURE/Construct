@@ -4,7 +4,7 @@
 use std::path::{Path, PathBuf};
 
 use construct_model::command::Command;
-use construct_model::{DerivedParam, DerivedSource, Document, FeatureId, FeatureKind};
+use construct_model::{BodyId, Component, DerivedParam, DerivedSource, Document, FeatureId, FeatureKind, OriginPlane, PlaneRef, component};
 use construct_params::{Dim, Quantity};
 
 /// The embedded copy of a source document for a Derive feature.
@@ -108,6 +108,96 @@ pub fn derive_commands(host: &Document, path: &Path, bodies: Vec<String>, params
     Ok((cmds, notes))
 }
 
+/// What a design tells about its visible bodies, for those that `by` puts into `host`.
+fn told(host: &Document, src: &Document, by: FeatureId) -> Vec<Command> {
+    let here = |b: &BodyId| (!src.hidden_bodies.contains(b)).then(|| BodyId(by, construct_model::inserted(*b)));
+    let mut cmds = vec![];
+    // materials of its own come along; one that is something else here gets another name
+    let mut called: Vec<(&str, String)> = vec![];
+    for m in &src.materials {
+        let same = |name: &str| construct_model::material::Material { name: name.to_string().into(), ..m.clone() };
+        let name = (1..).map(|i| if i == 1 { m.name.to_string() } else { format!("{} {i}", m.name) }).find(|n| host.material(n).is_none_or(|h| h == same(n))).unwrap_or_default();
+        if host.material(&name).is_none() && src.body_materials.values().any(|v| v.eq_ignore_ascii_case(&m.name)) {
+            cmds.push(Command::SetMaterial { name: String::new(), material: Some(same(&name)) });
+        }
+        called.push((&m.name, name));
+    }
+    let mut put = |b: &BodyId, make: &dyn Fn(BodyId) -> Command| cmds.extend(here(b).map(make));
+    for (b, n) in &src.body_names {
+        put(b, &|body| Command::RenameBody { body, name: n.clone() });
+    }
+    for (b, m) in &src.body_materials {
+        let m = called.iter().find(|c| c.0.eq_ignore_ascii_case(m)).map_or(m, |c| &c.1);
+        put(b, &|body| Command::SetBodyMaterial { body, material: m.clone() });
+    }
+    for (b, rgb) in &src.body_appearance {
+        match src.body_finishes.get(b) {
+            Some(surface) => {
+                let texture = src.body_textures.get(b).cloned().unwrap_or_else(|| "None".into());
+                put(b, &|body| Command::SetBodyLook { body, look: Some(construct_model::look::Look { rgb: *rgb, surface: *surface, texture: texture.clone() }) });
+            }
+            None => put(b, &|body| Command::SetBodyColour { body, rgb: *rgb }),
+        }
+    }
+    for (b, t) in src.body_textures.iter().filter(|(b, _)| !src.body_finishes.contains_key(b)) {
+        put(b, &|body| Command::SetBodyTexture { body, texture: t.clone() });
+    }
+    for (b, p) in &src.body_properties {
+        put(b, &|body| Command::SetBodyProperties { body, properties: p.clone() });
+    }
+    for (b, looks) in &src.face_looks {
+        for (face, look) in looks {
+            put(b, &|body| Command::SetFaceLook { body, face: format!("{by}:{}/{face}", body.1), look: Some(look.clone()) });
+        }
+    }
+    cmds
+}
+
+/// Commands that put another Construct design into `host` as a component, inside the one called
+/// `parent` or in none: with an origin of its own, `at` from that one's, and the components and
+/// everything that is told about its bodies in its own design. With them the component's name.
+pub fn insert_commands(host: &Document, path: &Path, parent: &str, at: [String; 3]) -> Result<(Vec<Command>, String), String> {
+    let src = crate::load(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let mut one = derive_commands(host, path, vec![], &[])?.0;
+    let Some(Command::AddFeature { kind: FeatureKind::Derive { attachment, source, .. }, .. }) = one.pop() else { return Err("nothing to insert".into()) };
+    let base = match host.components.iter().find(|c| c.name == parent) {
+        Some(c) => c.origin.map_or(PlaneRef::Origin(OriginPlane::XY), |o| PlaneRef::Copy(o, 1)),
+        None if parent.is_empty() => PlaneRef::Origin(OriginPlane::XY),
+        None => return Err(format!("no component named {parent}")),
+    };
+    let stem = path.file_stem().map(|s| s.to_string_lossy().trim().to_string()).filter(|s| !s.is_empty()).unwrap_or_else(|| "Design".into());
+    let (origin, made) = (FeatureId(host.next_feature), FeatureId(host.next_feature + 1));
+    let mut components = host.components.clone();
+    let top = component::free_name(&components, &stem);
+    components.push(Component { name: top.clone(), parent: parent.into(), ..Default::default() });
+    // names here may be taken: what each is called now
+    let mut called: Vec<(&str, String)> = vec![("", top.clone())];
+    for c in &src.components {
+        let name = component::free_name(&components, &c.name);
+        components.push(Component { name: name.clone(), ..Default::default() });
+        called.push((&c.name, name));
+    }
+    for c in &src.components {
+        let new = |n: &str| called.iter().find(|x| x.0 == n).map(|x| x.1.clone()).unwrap_or_else(|| top.clone());
+        let (name, parent) = (new(&c.name), new(&c.parent));
+        if let Some(to) = components.iter_mut().find(|x| x.name == name) {
+            to.parent = parent;
+            to.part_number.clone_from(&c.part_number);
+            to.properties.clone_from(&c.properties);
+            to.bodies = c.bodies.iter().filter(|b| !src.hidden_bodies.contains(b)).map(|b| BodyId(made, construct_model::inserted(*b))).collect();
+        }
+    }
+    let mut cmds = vec![
+        Command::SetComponents { components },
+        Command::GiveOrigin { component: top.clone(), kind: FeatureKind::ComponentOrigin { base, translate: at, angle: "0 deg".into() } },
+    ];
+    cmds.append(&mut one);
+    cmds.push(Command::AddFeature { name: Some(stem), kind: FeatureKind::Insert { attachment, source, on: PlaneRef::Copy(origin, 1) }, index: None });
+    cmds.push(Command::SetHome { ids: vec![made], origin: Some(origin) });
+    cmds.extend(told(host, &src, made));
+    Ok((cmds, top))
+}
+
 /// Where on a network a path leads: the server and the share. `Some(None)` where it is some
 /// other place that is no drive of this computer, `None` for a path on this computer.
 fn network(path: &str) -> Option<Option<(String, String)>> {
@@ -174,8 +264,8 @@ fn compare(host: &Document, at: Option<&Path>, attachment: &str, source: &str) -
 
 /// Each Derive feature with the state of its source, as far as [`may_look`] allows.
 pub fn sources(host: &Document, at: Option<&Path>) -> Vec<(FeatureId, Source)> {
-    let one = |f: &construct_model::Feature| match &f.kind {
-        FeatureKind::Derive { attachment, source, .. } => Some((
+    let one = |f: &construct_model::Feature| match f.kind.external() {
+        Some((attachment, source)) => Some((
             f.id,
             match if may_look(at, source) { compare(host, at, attachment, source) } else { return Some((f.id, Source::Unseen)) } {
                 Ok(None) => Source::Same,
@@ -183,7 +273,7 @@ pub fn sources(host: &Document, at: Option<&Path>) -> Vec<(FeatureId, Source)> {
                 Err(e) => Source::Gone(e),
             },
         )),
-        _ => None,
+        None => None,
     };
     host.features.iter().filter_map(one).collect()
 }
@@ -193,12 +283,18 @@ pub fn sources(host: &Document, at: Option<&Path>) -> Vec<(FeatureId, Source)> {
 pub fn update_commands(host: &Document, at: Option<&Path>, only: Option<FeatureId>) -> Result<(Vec<Command>, Vec<String>), String> {
     let (mut cmds, mut notes) = (vec![], vec![]);
     for f in host.features.iter().filter(|f| only.is_none_or(|o| o == f.id)) {
-        let FeatureKind::Derive { attachment, source, params, .. } = &f.kind else { continue };
+        let Some((attachment, source)) = f.kind.external() else { continue };
+        let params: &[DerivedParam] = if let FeatureKind::Derive { params, .. } = &f.kind { params } else { &[] };
         match compare(host, at, attachment, source) {
             Err(e) => notes.push(format!("{}: {e}; kept the copy", f.name)),
             Ok(None) => notes.push(format!("{}: up to date", f.name)),
             Ok(Some(src)) => {
-                cmds.push(Command::Attach { name: attachment.clone(), bytes: derived_copy(&src)? });
+                cmds.push(Command::Attach { name: attachment.to_string(), bytes: derived_copy(&src)? });
+                if matches!(f.kind, FeatureKind::Insert { .. }) {
+                    // what its bodies look like, are made of and are called there, as far as that changed
+                    let was = embedded(host, attachment).map(|o| told(host, &o, f.id)).unwrap_or_default();
+                    cmds.extend(told(host, &src, f.id).into_iter().filter(|c| !was.contains(c)));
+                }
                 // one that was deleted here stays deleted
                 let linked: Vec<DerivedParam> = params.iter().filter(|p| host.params.get(&p.to).is_some()).cloned().collect();
                 let (c, n) = parameter_commands(host, &src, source, &linked, false);

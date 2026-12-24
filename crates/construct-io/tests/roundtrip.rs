@@ -3140,3 +3140,127 @@ fn a_file_that_was_read_only_can_be_saved_again() {
     assert_eq!(construct_io::load(&p).unwrap().meta.name, "two");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// A design put into another as a component, with a part joined to a face of it: its own file is
+/// changed so that bodies and faces come and go before the ones used here.
+#[test]
+fn an_inserted_design_keeps_what_is_built_on_it() {
+    use construct_io::Source;
+    use construct_model::command::{Command, History};
+    use construct_model::engine::{Scene, SceneBodyKind};
+    use construct_model::*;
+    let dir = tmpdir("insert");
+    let (part, host_at) = (dir.join("Motor mount.construct"), dir.join("host.construct"));
+    let block = |at: [&str; 3], size: [&str; 3], op, targets| FeatureKind::Primitive { kind: PrimitiveKind::Box { x: size[0].into(), y: size[1].into(), z: size[2].into() }, plane: PlaneRef::Origin(OriginPlane::XY), origin: at.map(String::from), op, targets };
+    let add = |d: &mut Document, kind, index| Command::AddFeature { name: None, kind, index }.apply(d).unwrap().feature.unwrap();
+    // a foot, and an arm in a component of its own; a helper body that is hidden
+    let mut src = Document::new("mount");
+    let run = |d: &mut Document, c: Command| History::new().apply(d, &c).unwrap();
+    let foot = add(&mut src, block(["0", "0", "0"], ["40", "20", "5"], BodyOp::NewBody, vec![]), None);
+    let arm = add(&mut src, block(["0", "0", "5"], ["5", "20", "30"], BodyOp::NewBody, vec![]), None);
+    let help = add(&mut src, block(["90", "0", "0"], ["1", "1", "1"], BodyOp::NewBody, vec![]), None);
+    run(&mut src, Command::SetBodyVisible { body: BodyId(help, 0), visible: false });
+    run(&mut src, Command::RenameBody { body: BodyId(arm, 0), name: "Upright".into() });
+    let own = material::Material { name: "Mystery alloy".to_string().into(), ..src.material("Steel").unwrap() };
+    run(&mut src, Command::SetMaterial { name: String::new(), material: Some(own.clone()) });
+    run(&mut src, Command::SetBodyMaterial { body: BodyId(arm, 0), material: "Mystery alloy".into() });
+    run(&mut src, Command::SetBodyColour { body: BodyId(foot, 0), rgb: [0.25, 0.5, 0.75] });
+    run(&mut src, Command::SetComponents { components: vec![Component { name: "Arm".into(), part_number: "A-7".into(), bodies: vec![BodyId(arm, 0)], ..Default::default() }] });
+    construct_io::save(&src, &part).unwrap();
+
+    // the host has an Arm and another alloy of that name
+    let mut host = Document::new("host");
+    let mut h = History::new();
+    let pin = add(&mut host, FeatureKind::Primitive { kind: PrimitiveKind::Cylinder { radius: "2".into(), height: "10".into() }, plane: PlaneRef::Origin(OriginPlane::XY), origin: ["0", "0", "0"].map(String::from), op: BodyOp::NewBody, targets: vec![] }, None);
+    run(&mut host, Command::SetComponents { components: vec![Component { name: "Arm".into(), bodies: vec![BodyId(pin, 0)], ..Default::default() }] });
+    run(&mut host, Command::SetMaterial { name: String::new(), material: Some(material::Material { density: 1.0, ..own.clone() }) });
+    let put = |host: &mut Document, h: &mut History, parent: &str, at: [&str; 3]| {
+        let (cmds, name) = construct_io::insert_commands(host, &part, parent, at.map(String::from)).unwrap();
+        h.apply_all(host, "Insert", &cmds).unwrap();
+        let s = engine().recompute(host);
+        assert_eq!(s.errors(), 0, "{:?}", s.status);
+        let components = host.take_in(s.bodies.iter().map(|b| b.id)).unwrap();
+        h.amend(host, &Command::SetComponents { components }).unwrap();
+        name
+    };
+    assert!(construct_io::insert_commands(&host, &part, "Nowhere", ["0", "0", "0"].map(String::from)).is_err());
+    let name = put(&mut host, &mut h, "", ["100", "0", "0"]);
+    assert_eq!(name, "Motor mount");
+    let made = host.features.last().unwrap().id;
+    let (b_foot, b_arm) = (BodyId(made, 1000), BodyId(made, 2000));
+    let comp = |d: &Document, n: &str| d.components.iter().find(|c| c.name == n).cloned().unwrap_or_else(|| panic!("no {n}"));
+    assert_eq!((comp(&host, "Motor mount").bodies, comp(&host, "Arm:2").bodies), (vec![b_foot], vec![b_arm]));
+    assert_eq!((comp(&host, "Arm:2").parent.as_str(), comp(&host, "Arm:2").part_number.as_str()), ("Motor mount", "A-7"));
+    assert_eq!((host.body_names[&b_arm].as_str(), host.body_materials[&b_arm].as_str(), host.body_appearance[&b_foot]), ("Upright", "Mystery alloy 2", [0.25, 0.5, 0.75]));
+    assert_eq!(host.material("Mystery alloy 2").unwrap().density, own.density);
+    let box_of = |s: &Scene, b: BodyId| match &s.body(b).unwrap_or_else(|| panic!("no {b}")).kind {
+        SceneBodyKind::Solid { mass: Some(m), .. } => (m.bbox_min.round(), m.bbox_max.round(), m.volume),
+        _ => panic!(),
+    };
+    let v = glam::DVec3::new;
+    let s = engine().recompute(&host);
+    assert_eq!(s.bodies.len(), 3, "the hidden one stays where it is");
+    assert_eq!((box_of(&s, b_foot).0, box_of(&s, b_arm).1), (v(100.0, 0.0, 0.0), v(105.0, 20.0, 35.0)));
+    // the faces are called as in their own design
+    let own_face = |s: &Scene, b: BodyId, end: &str| s.body(b).unwrap().face_names.iter().find(|n| n.ends_with(end)).cloned().unwrap_or_else(|| panic!("{:?}", s.body(b).unwrap().face_names));
+    let top = own_face(&s, b_foot, &format!("/{foot}:+z"));
+    assert_eq!(top, format!("{made}:1000/{foot}:+z"));
+    // a pin stands on the foot's top, in the middle of it, by a joint
+    let face = |b: BodyId, name: String| JointOrigin::Face(FaceRef { body: b, name, hint: None });
+    let under = own_face(&s, BodyId(pin, 0), ":bottom");
+    let joint = FeatureKind::Joint { moving: BodyId(pin, 0), on_moving: face(BodyId(pin, 0), under), target: face(b_foot, top), kind: JointKind::Rigid, angle: String::new(), offset: String::new(), slide: Default::default(), tilt: String::new(), flip: false, limits: Default::default(), link: None, as_built: false, along: None };
+    h.apply(&mut host, &Command::AddFeature { name: None, kind: joint, index: None }).unwrap();
+    let s = engine().recompute(&host);
+    assert_eq!(s.errors(), 0, "{:?}", s.status);
+    assert_eq!(box_of(&s, BodyId(pin, 0)).0, v(118.0, 8.0, 5.0));
+    construct_io::save(&host, &host_at).unwrap();
+
+    // in its own file: a body made first of all, a notch in the foot, a thicker foot, another colour
+    assert_eq!(construct_io::sources(&host, Some(&host_at))[0].1, Source::Same);
+    add(&mut src, block(["-50", "0", "0"], ["10", "10", "10"], BodyOp::NewBody, vec![]), Some(0));
+    run(&mut src, Command::EditFeature { id: foot, kind: block(["0", "0", "0"], ["40", "20", "8"], BodyOp::NewBody, vec![]) });
+    add(&mut src, block(["35", "0", "0"], ["5", "5", "8"], BodyOp::Cut, vec![BodyId(foot, 0)]), None);
+    run(&mut src, Command::SetBodyColour { body: BodyId(foot, 0), rgb: [1.0, 0.0, 0.0] });
+    construct_io::save(&src, &part).unwrap();
+    // the arm was given another material here meanwhile, and keeps it
+    run(&mut host, Command::SetBodyMaterial { body: b_arm, material: "Brass".into() });
+    assert_eq!(construct_io::sources(&host, Some(&host_at))[0].1, Source::Changed);
+    let (cmds, notes) = construct_io::update_commands(&host, Some(&host_at), None).unwrap();
+    assert!(notes[0].contains("updated"), "{notes:?}");
+    h.apply_all(&mut host, "Update", &cmds).unwrap();
+    let s = engine().recompute(&host);
+    assert_eq!(s.errors(), 0, "{:?}", s.status);
+    assert!(s.status.values().all(|f| f.warnings.is_empty()), "{:?}", s.status);
+    assert_eq!(s.bodies.len(), 4);
+    assert!((box_of(&s, b_foot).2 - (40.0 * 20.0 * 8.0 - 5.0 * 5.0 * 8.0)).abs() < 1e-6);
+    // the pin stands on the same face, where its middle is now: (800·20 - 25·37.5)/775 and so on
+    let (lo, hi, _) = box_of(&s, BodyId(pin, 0));
+    let m = match &s.body(BodyId(pin, 0)).unwrap().kind { SceneBodyKind::Solid { mass: Some(m), .. } => m.centroid, _ => panic!() };
+    let at = v(100.0 + (800.0 * 20.0 - 25.0 * 37.5) / 775.0, (800.0 * 10.0 - 25.0 * 2.5) / 775.0, 13.0);
+    assert!(m.distance(at) < 1e-6 && lo.z == 8.0 && hi.z == 18.0, "{m} for {at}");
+    assert_eq!((host.body_appearance[&b_foot], host.body_materials[&b_arm].as_str()), ([1.0, 0.0, 0.0], "Brass"));
+    // the new body comes into the component, and undone all is as before
+    let new = host.take_in(s.bodies.iter().map(|b| b.id)).unwrap();
+    assert_eq!(new.iter().find(|c| c.name == "Motor mount").unwrap().bodies.len(), 2);
+    h.undo(&mut host);
+    assert_eq!(construct_io::sources(&host, Some(&host_at))[0].1, Source::Changed);
+
+    // once more, inside the first: its origin goes where that one goes
+    let again = put(&mut host, &mut h, "Motor mount", ["0", "0", "50"]);
+    assert_eq!((again.as_str(), comp(&host, "Motor mount:2").parent.as_str()), ("Motor mount:2", "Motor mount"));
+    let first = comp(&host, "Motor mount").origin.unwrap();
+    let kind = FeatureKind::ComponentOrigin { base: PlaneRef::Origin(OriginPlane::XZ), translate: ["0", "0", "0"].map(String::from), angle: "0".into() };
+    h.apply(&mut host, &Command::EditFeature { id: first, kind }).unwrap();
+    let s = engine().recompute(&host);
+    // lying on xz, y goes up and z to the front
+    let two = comp(&host, "Motor mount:2").bodies[0];
+    assert_eq!((box_of(&s, two).0, box_of(&s, two).1), (v(0.0, -58.0, 0.0), v(40.0, -50.0, 20.0)));
+    let back = construct_io::load(&{ construct_io::save(&host, &host_at).unwrap(); host_at.clone() }).unwrap();
+    assert_eq!(back, host);
+    // a design that inserts a design, in a third
+    let mut third = Document::new("third");
+    let (cmds, _) = construct_io::insert_commands(&third, &host_at, "", ["0", "0", "0"].map(String::from)).unwrap();
+    History::new().apply_all(&mut third, "Insert", &cmds).unwrap();
+    let t = engine().recompute(&third);
+    assert_eq!((t.errors(), t.bodies.len()), (0, s.bodies.len()), "{:?}", t.status);
+}

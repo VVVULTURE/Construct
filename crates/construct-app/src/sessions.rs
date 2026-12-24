@@ -79,7 +79,7 @@ enum Step {
 
 const VALUES: [&str; 14] = ["5", "10 mm", "2 mm", "0.5", "-3", "0", "1e9", "width", "width / 2", "abc", "", "45 deg", "3", "7,5"];
 /// Files, the taking over of whole windows, and what is not of this app's logic is left out.
-const NOT: [&str; 5] = ["import", "derive", "import_sketch", "parts", "motion"];
+const NOT: [&str; 6] = ["import", "derive", "insert_design", "import_sketch", "parts", "motion"];
 
 /// Good ones, one that breaks off half way, one that never ends and one that cannot be read.
 const SCRIPTS: [&str; 5] = [

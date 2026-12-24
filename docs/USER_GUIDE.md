@@ -190,6 +190,12 @@ component is by then. What was drawn before that stays where it was drawn. Doubl
 it is. In a joint, click *Point* under a component's origin to join by the origin; joined that way, the
 two components stand alike.
 
+**Another design as a component.** INSERT > Insert Design brings a Construct file in as a component with
+an origin, its own components, materials and colours. The design keeps a copy, so it opens without the
+file. Right-click the component and choose *Open Its Design* to work on it in a window of its own. Once
+that is saved, the browser here says it has changed and offers *Update*. What you built on its faces
+stays on them.
+
 **Ground** (right-click) keeps a component where it is. A joint, Move or Align that would move it says so
 instead.
 

@@ -83,6 +83,8 @@ enum Act {
     Activate(Option<String>),
     Ground(String, bool),
     GiveOrigin(String),
+    /// Its own design, in a window of its own.
+    Open(std::path::PathBuf),
     EditOrigin(FeatureId),
     /// A plane of a component's origin, by its number.
     Plane(FeatureId, u32),
@@ -207,6 +209,12 @@ impl App {
                     t.item(ui, "ground", if c.grounded { "Unground" } else { "Ground" }, Act::Ground(c.name.clone(), !c.grounded));
                     if c.origin.is_none() {
                         t.item(ui, "origin", "Give It an Origin…", Act::GiveOrigin(c.name.clone()));
+                    }
+                    if let Some(source) = self.doc.features.iter().filter(|f| c.origin.is_some() && f.home == c.origin).find_map(|f| if let FeatureKind::Insert { source, .. } = &f.kind { Some(source) } else { None }) {
+                        match construct_io::may_look(self.path.as_deref(), source).then(|| construct_io::find_source(self.path.as_deref(), source)).flatten() {
+                            Some(p) => t.item(ui, "open", "Open Its Design", Act::Open(p)),
+                            None => drop(ui.add_enabled(false, egui::Button::new("Open Its Design")).on_disabled_hover_text(format!("{source} was not found, or is on another computer"))),
+                        }
                     }
                     ui.separator();
                     let chosen = self.sel_bodies();
@@ -454,6 +462,10 @@ impl App {
                     }
                 }
             }
+            Act::Open(p) => match std::env::current_exe().and_then(|me| std::process::Command::new(me).arg(&p).spawn()) {
+                Ok(_) => self.info(format!("Opening {}. Saved there, its changes are offered here.", p.display())),
+                Err(e) => self.error(format!("{}: {e}", p.display())),
+            },
             Act::EditOrigin(o) => self.edit_feature(o),
             Act::Plane(o, n) => {
                 if !self.take_plane(PlaneRef::Copy(o, n)) {

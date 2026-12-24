@@ -2196,6 +2196,7 @@ impl App {
             | FeatureKind::ConstructionPattern { kind: PatternKind::Mirror { plane }, .. }
             | FeatureKind::ConstructionPlane { base: plane, .. }
             | FeatureKind::ComponentOrigin { base: plane, .. }
+            | FeatureKind::Insert { on: plane, .. }
             | FeatureKind::SurfacePrimitive { plane, .. }
             | FeatureKind::Split { plane, tool: None, .. }
             | FeatureKind::SplitFace { by: Some(FaceCutter::Plane(plane)), .. }
@@ -5781,6 +5782,11 @@ impl App {
                     | FeatureKind::ImportMesh { .. } => {
                         ui.label("Nothing to edit here.");
                     }
+                    FeatureKind::Insert { source, on, .. } => {
+                        ui.label(format!("From: {source}"));
+                        ui.label("Stands on");
+                        changed |= plane_ui(ui, on, &mut d.field);
+                    }
                     FeatureKind::Derive { bodies, source, place, params, attachment } => {
                         ui.label(format!("From: {source}"));
                         ui.label("Bodies");
@@ -9070,6 +9076,11 @@ impl App {
             "zebra" | "draftana" | "curvana" | "envana" | "combana" | "isoana" | "toolana" | "reachana" => self.toggle_analysis(k),
             "import" => self.import(),
             "derive" => self.derive_from_file(),
+            "insert_design" => {
+                if let Some(p) = rfd::FileDialog::new().add_filter("Construct", &["construct"]).pick_file() {
+                    self.insert_design(&p);
+                }
+            }
             "bake" => self.confirm_bake = true,
             "import_sketch" => self.import_sketch(),
             "export_drawing" => self.export_drawing(0.0),
@@ -9211,6 +9222,35 @@ impl App {
         }
     }
 
+    /// Puts another design into this one as a component, in the one that is worked in, and asks
+    /// where its origin goes; Cancel takes all of it back.
+    pub(crate) fn insert_design(&mut self, p: &Path) {
+        if let (Ok(a), Some(Ok(b))) = (std::fs::canonicalize(p), self.path.as_ref().map(std::fs::canonicalize))
+            && a == b
+        {
+            return self.error("A design cannot be inserted into itself.");
+        }
+        let parent = self.working_in().map(|c| c.name.clone()).unwrap_or_default();
+        let (cmds, name) = match construct_io::insert_commands(&self.doc, p, &parent, ["0", "0", "0"].map(|v| format!("{v} mm"))) {
+            Ok(c) => c,
+            Err(e) => return self.error(e),
+        };
+        match self.hist.apply_all(&mut self.doc, &format!("Insert {name}"), &cmds) {
+            Ok(_) => {
+                self.want += 1;
+                self.fitted = false;
+                if let Some(o) = self.doc.components.iter().find(|c| c.name == name).and_then(|c| c.origin) {
+                    self.edit_feature(o);
+                    if let Some(d) = &mut self.dialog {
+                        d.made_sketch = Some(self.hist.revision);
+                    }
+                }
+                self.info(format!("{name} came in as a component. Say where its origin goes, or leave it here and join it."));
+            }
+            Err(e) => self.error(e.to_string()),
+        }
+    }
+
     /// Looks now and then whether the files designs were derived from have changed.
     fn watch_sources(&mut self) {
         if self.derived_at.is_some_and(|t| t.elapsed().as_secs_f32() < 2.0) {
@@ -9220,7 +9260,7 @@ impl App {
         let mut h = std::hash::DefaultHasher::new();
         let mut any = false;
         for f in &self.doc.features {
-            if let FeatureKind::Derive { attachment, source, .. } = &f.kind {
+            if let Some((attachment, source)) = f.kind.external() {
                 any = true;
                 let host = self.path.as_deref().or(self.came_from.as_deref());
                 let p = construct_io::may_look(host, source).then(|| construct_io::find_source(host, source)).flatten();
@@ -10027,6 +10067,10 @@ impl App {
                 if ui.button("Import STEP / IGES / STL / OBJ / 3MF…").clicked() {
                     ui.close();
                     self.import();
+                }
+                if ui.button("Insert a Construct design…").clicked() {
+                    self.run_tool("insert_design");
+                    ui.close();
                 }
                 if ui.button("Derive from a Construct design…").clicked() {
                     ui.close();
@@ -11974,6 +12018,7 @@ fn feature_icon(k: &FeatureKind) -> &'static str {
         FeatureKind::Text { .. } => "text",
         FeatureKind::ImportStep { .. } | FeatureKind::ImportMesh { .. } => "import",
         FeatureKind::Derive { .. } => "derive",
+        FeatureKind::Insert { .. } => "insert_design",
         FeatureKind::MeshToBrep { .. } => "mesh2brep",
     }
 }
