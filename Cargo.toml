@@ -45,6 +45,7 @@ zune-jpeg = { version = "0.5.15", default-features = false, features = ["std"] }
 ogeom-hlr = { path = "vendor/ogeom-hlr" }
 ogeom-algo = { path = "vendor/ogeom-algo" }
 ogeom-offset = { path = "vendor/ogeom-offset" }
+ogeom-bool = { path = "vendor/ogeom-bool" }
 # see vendor/egui-wgpu/CHANGED.md
 egui-wgpu = { path = "vendor/egui-wgpu" }
 

@@ -2605,8 +2605,6 @@ dependencies = [
 [[package]]
 name = "ogeom-bool"
 version = "0.24.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "13062658119a4353737eb3b8fbfe35f6278d8377f07ec8479e20cf1033a4b16c"
 dependencies = [
  "ogeom-algo",
  "ogeom-core",

@@ -167,4 +167,37 @@ mod tests {
         toggle(&mut v, vec![e(1), e(2)]);
         assert_eq!(v.iter().map(|e| e.name.clone()).collect::<Vec<_>>(), [b.edge_names[0].clone()]);
     }
+
+    /// Its rim rounded, then its top pushed up: the rim goes along, and every face and edge keeps
+    /// its name, so that a chamfer made after it on the lower rim and one on the round still hold.
+    #[test]
+    fn a_pushed_part_keeps_its_names() {
+        let (mut r, id) = slot();
+        let rim = |r: &Run, z: f32| {
+            let b = r.a.scene.as_ref().unwrap().body(id).unwrap();
+            let i = b.mesh.edges.iter().position(|e| e.1.iter().all(|p| (p[2] - z).abs() < 1e-4)).unwrap();
+            of(r.a.scene.as_ref().unwrap(), &edge_ref(b, i))
+        };
+        let look = |r: &Run| {
+            let s = r.a.scene.as_ref().unwrap();
+            assert_eq!(s.errors(), 0, "{:?}", s.status);
+            let b = s.body(id).unwrap();
+            let SceneBodyKind::Solid { mass: Some(m), .. } = &b.kind else { panic!() };
+            let sorted = |v: &[String]| { let mut v = v.to_vec(); v.sort(); v };
+            (m.volume, sorted(&b.face_names), sorted(&b.edge_names))
+        };
+        let add = |r: &mut Run, kind| { r.a.apply(Command::AddFeature { name: None, kind, index: None }).unwrap(); r.shown(); };
+        let edges = rim(&r, 6.0);
+        add(&mut r, FeatureKind::Fillet { edges, radius: "2".into(), radius_end: String::new() });
+        let was = look(&r);
+        let top = { let b = r.a.scene.as_ref().unwrap().body(id).unwrap(); let k = b.face_names.iter().position(|n| n.contains("end")).unwrap(); FaceRef { body: id, name: b.face_names[k].clone(), hint: None } };
+        add(&mut r, FeatureKind::PressPull { faces: vec![top], distance: "3".into() });
+        let is = look(&r);
+        let by = 3.0 * (200.0 + 25.0 * std::f64::consts::PI);
+        assert!((is.0 - was.0 - by).abs() < 1e-6 && is.1 == was.1 && is.2 == was.2, "{was:?} {is:?}");
+        let edges = rim(&r, 0.0);
+        assert_eq!(edges.len(), 4);
+        add(&mut r, FeatureKind::Chamfer { edges, distance: "1".into(), kind: ChamferType::Equal, second: String::new(), flip: false });
+        assert_eq!(look(&r).1.len(), was.1.len() + 4);
+    }
 }

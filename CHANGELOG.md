@@ -291,6 +291,7 @@ Every push to `main` publishes a GitHub Release, versioned `<crate version>.<bui
 * Milling: the last operation of a Fanuc-style program was written without its last checks; now it has them like the others.
 * Motion Study: joints can start and stop smoothly.
 * Press Pull works beside rounded edges: they go along with the face and keep their radius. Pushing a round itself changes its radius, and a face goes on through what is in its way, so a blind hole can become a through hole.
+* Fixed: Delete Face on the round of a half circle, such as the end of a slot, gave a damaged body.
 * Fixed: Press Pull on a part that had a ring-shaped round anywhere (such as at the foot of a boss) could give a damaged body with a wrong volume, without saying so.
 * Tangent chain: a click on an edge for Fillet, Chamfer, Blend, Patch, Extend or Ruled takes the edges that run on from it as well. A tick box in the dialog switches it off.
 * Mesh Edit > Reduce takes out triangles where they are not needed: say how far off the mesh may be, or how many triangles are to be left. Face groups stay. The way on a grid is still there.

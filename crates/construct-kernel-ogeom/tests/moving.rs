@@ -156,3 +156,35 @@ fn a_face_goes_on_through_what_is_in_its_way() {
     let f = k.faces(lean).unwrap().into_iter().find(|f| { let i = k.face_info(*f).unwrap(); flat(&i, DVec3::Z) && i.point.z < 5.0 }).unwrap();
     assert!(k.offset_faces(lean, &[f], -5.0).is_err());
 }
+
+/// A slot's ends are half circles: taken off there, a round once gave the edge back as the other
+/// half of the circle.
+#[test]
+fn slots_take_their_rounds_along() {
+    use std::f64::consts::FRAC_PI_2;
+    let mut k = OgeomSession::new();
+    let v = |x: f64, y: f64| glam::DVec2::new(x, y);
+    let outer = vec![
+        PSeg::Line { a: v(-10.0, -5.0), b: v(10.0, -5.0), tag: 1 },
+        PSeg::Arc { c: v(10.0, 0.0), r: 5.0, a0: -FRAC_PI_2, a1: FRAC_PI_2, tag: 2 },
+        PSeg::Line { a: v(10.0, 5.0), b: v(-10.0, 5.0), tag: 3 },
+        PSeg::Arc { c: v(-10.0, 0.0), r: 5.0, a0: FRAC_PI_2, a1: 3.0 * FRAC_PI_2, tag: 4 },
+    ];
+    let slot = k.extrude(&Frame3::WORLD, &[PRegion { outer, holes: vec![] }], 0.0, 6.0).unwrap().body;
+    let area = 200.0 + 25.0 * PI;
+    let rim = (1.0 - PI / 4.0) * 4.0 * 40.0;
+    let on = |z: f64| move |e: &EdgeInfo| (e.start.z - z).abs() < 1e-6 && (e.end.z - z).abs() < 1e-6;
+    let soft = round(&mut k, slot, 2.0, on(6.0));
+    let gone: Vec<FaceH> = k.faces(soft).unwrap().into_iter().filter(|f| { let i = k.face_info(*f).unwrap(); i.kind == SurfaceKind::Torus || i.axis.is_some_and(|a| a.2 < 3.0) }).collect();
+    let bare = k.remove_faces(soft, &gone).unwrap().body;
+    assert!((k.mass(bare).unwrap().volume - 6.0 * area).abs() < 1e-6 && k.check(bare).unwrap().is_empty());
+    moved(&mut k, soft, 3.0, 9.0 * area - rim - ring(5.0, 2.0, false), 10, |i| flat(i, DVec3::Z));
+    // let into a block, with the round at its floor
+    let block = k.primitive(&Primitive::Box { dx: 40.0, dy: 20.0, dz: 9.0 }, &at(-20.0, -10.0, -3.0)).unwrap().body;
+    let pocket = k.boolean(block, slot, BoolOp::Subtract).unwrap().body;
+    let pocket = round(&mut k, pocket, 2.0, on(0.0));
+    let left = |deep: f64| 40.0 * 20.0 * 9.0 - deep * area + rim + ring(5.0, 2.0, false);
+    assert!((k.mass(pocket).unwrap().volume - left(6.0)).abs() < 1e-3);
+    moved(&mut k, pocket, -2.0, left(8.0), 15, |i| flat(i, DVec3::Z) && i.point.z < 1.0);
+    moved(&mut k, pocket, 2.0, left(4.0), 15, |i| flat(i, DVec3::Z) && i.point.z < 1.0);
+}
