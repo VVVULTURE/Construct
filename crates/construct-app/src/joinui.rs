@@ -1,5 +1,5 @@
-//! Simulation, Join: a part between chosen places, from nothing. Places are picked in the view before
-//! or after the button that adds them.
+//! The panel of the Generative workspace: a part between chosen places, from nothing. Places are picked
+//! in the view before or after the button that adds them.
 use super::light::{Effort, Finished, Num, Work, thickness_for, wishes_missing, wishes_ui};
 use super::sim::{NEED, Step, amount_field, mark, material_combo, step, three_fields};
 use super::*;
@@ -20,19 +20,25 @@ enum Adding {
 #[derive(Default)]
 pub(super) struct JoinUi {
     /// The study being edited, and which of the design's it is; one past them for a new one.
-    draft: Option<JoinStudy>,
+    pub(super) draft: Option<JoinStudy>,
     which: usize,
     /// The load case on show.
-    case: usize,
+    pub(super) case: usize,
+    /// The tool of the toolbar that was pressed.
+    pressed: Option<&'static str>,
     adding: Option<Adding>,
     /// The smallest thickness was typed and no longer follows the places' size.
     by_hand: bool,
-    work: Work<JoinStudy>,
+    pub(super) work: Work<JoinStudy>,
 }
 
 impl JoinUi {
     pub fn running(&self) -> bool {
         self.work.running()
+    }
+    /// A tool of the toolbar, which does what the button in the panel does.
+    pub fn press(&mut self, tool: &str) {
+        self.pressed = ["gen_bodies", "gen_faces", "gen_point", "gen_clear"].into_iter().find(|t| *t == tool);
     }
     pub fn stop_picking(&mut self) {
         self.adding = None;
@@ -222,11 +228,13 @@ impl App {
         let cell = num(&s.cell, Dim::LENGTH).filter(|c| *c > 0.0);
         let need = missing(&s, &there, cell, &num);
         let state = |n: u8| need.iter().find(|m| m.0 == n).map_or(Step::Done, |m| Step::Need(m.1));
+        let pressed = l.pressed.take();
         let button = |ui: &mut egui::Ui, key: &str, label: &str, what: Adding, tip: &str, adding: &mut Option<Adding>, s: &mut JoinStudy| {
             let on = *adding == Some(what);
             let r = ui.add(egui::Button::selectable(on, if on { "Done picking" } else { label })).on_hover_text(tip);
             mark(ui, key, &r);
-            if r.clicked() {
+            let tool = match what { Adding::Bodies => "gen_bodies", Adding::Faces => "gen_faces", Adding::Clear => "gen_clear" };
+            if r.clicked() || pressed == Some(tool) {
                 if on {
                     *adding = None;
                 } else if take(what, s) {
@@ -263,7 +271,7 @@ impl App {
                 button(ui, "join-faces", "+ Faces", Adding::Faces, "faces of something else that the new part lies against", &mut l.adding, &mut s);
                 let r = ui.button("+ Point").on_hover_text("a point with a pad round it");
                 mark(ui, "join-point", &r);
-                if r.clicked() {
+                if r.clicked() || pressed == Some("gen_point") {
                     let n = s.places.iter().filter(|p| matches!(p.spot, JoinSpot::Point { .. })).count() + 1;
                     let at = corner.map_or(["0 mm".to_string(), "0 mm".into(), "0 mm".into()], |c| c.to_array().map(|v| format!("{} mm", super::sim::trim(v))));
                     used.set(used.get() || corner.is_some());
@@ -465,23 +473,7 @@ impl App {
 
     /// The longest side of the box round the places (mm), of what can be told quickly.
     fn join_size(&self, s: &JoinStudy) -> Option<f64> {
-        let sc = self.scene.as_ref()?;
-        let mut ends: Option<(DVec3, DVec3)> = None;
-        let mut take = |p: DVec3| ends = Some(ends.map_or((p, p), |(a, b)| (a.min(p), b.max(p))));
-        for p in &s.places {
-            match &p.spot {
-                JoinSpot::Body(b) => sc.body(*b)?.mesh.positions.iter().for_each(|p| take(DVec3::from(p.map(f64::from)))),
-                JoinSpot::Faces(f) => construct_io::faces_of(sc, f.first()?.body, f).ok()?.iter().flatten().for_each(|p| take(*p)),
-                JoinSpot::Point { at: JoinPoint::At(t), .. } => {
-                    let v: Vec<f64> = t.iter().filter_map(|t| sc.params.eval_field(t, Dim::LENGTH).ok()).collect();
-                    if let [x, y, z] = v[..] {
-                        take(DVec3::new(x, y, z));
-                    }
-                }
-                JoinSpot::Point { .. } => {}
-            }
-        }
-        ends.map(|(a, b)| (b - a).max_element()).filter(|l| *l > 0.0)
+        self.places_box(s, None).map(|(a, b)| (b - a).max_element()).filter(|l| *l > 0.0)
     }
 
     /// Changes with the colours of [`App::join_face`].

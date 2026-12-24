@@ -1,20 +1,19 @@
 //! Join, several answers: a study worked out for several materials, ways of making and thicknesses,
 //! one after another in the background, and the outcomes side by side.
-use super::light::{Num, wishes_missing};
+use super::light::{Growing, Num, wishes_missing};
 use super::sim::{BAD, DONE, NEED, Step, amount_field, mark, step};
 use super::*;
-use construct_generative::Progress;
 use construct_io::generative::{made_words, SolidPart, outcome_mesh, outcome_solid, outcomes_csv, stamp_now, time_a_step, work_out};
 use construct_model::generative::{JoinOutcome, JoinStudy, Made, Verdict, Way};
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::mpsc::{Receiver, channel};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 /// One combination in the queue.
 struct Item {
     study: JoinStudy,
     stop: Arc<AtomicBool>,
-    progress: Arc<Mutex<Option<Progress>>>,
+    progress: Growing,
 }
 
 #[derive(Default)]
@@ -62,6 +61,10 @@ impl Drop for TriesUi {
 }
 
 impl TriesUi {
+    /// The shape of the one that runs, as it grows.
+    pub fn grown(&self) -> Option<(u64, Arc<construct_mesh::TriMesh>)> {
+        self.queue.front().filter(|_| self.rx.is_some())?.progress.shape()
+    }
     pub fn running(&self) -> bool {
         self.rx.is_some() || self.timing.is_some() || self.adding.is_some() || !self.queue.is_empty()
     }
@@ -105,7 +108,7 @@ fn ways(s: &JoinStudy) -> Vec<Made> {
 }
 
 /// "3 min" and the like.
-fn while_words(seconds: f64) -> String {
+pub(super) fn while_words(seconds: f64) -> String {
     if seconds < 90.0 { format!("{} s", seconds.ceil()) } else if seconds < 5400.0 { format!("{} min", (seconds / 60.0).ceil()) } else { format!("{:.1} h", seconds / 3600.0) }
 }
 
@@ -178,7 +181,7 @@ impl App {
         }
         if let Some(first) = t.queue.front() {
             // in the place of the button, so that it is in view
-            let at = first.progress.lock().ok().and_then(|p| p.as_ref().map(|p| (p.step, p.steps)));
+            let at = first.progress.last().map(|p| (p.0, p.1));
             let one = at.map_or(0.0, |(a, b)| a as f32 / b.max(1) as f32);
             let done = t.all.saturating_sub(t.queue.len());
             let mut stop = false;
@@ -251,9 +254,7 @@ impl App {
                 let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                     let sc = super::sim::fresh_scene(&doc);
                     work_out(&sc, &doc, &study, threads(), &stop, &mut |g| {
-                        if let Ok(mut p) = told.lock() {
-                            *p = Some(g.clone());
-                        }
+                        told.tell(g);
                         ctx.request_repaint();
                         true
                     })
@@ -289,11 +290,11 @@ impl App {
                         // one that waits just goes; the one that runs ends by itself
                         out = (i > 0).then_some(i);
                     }
-                    let p = q.progress.lock().ok().and_then(|p| p.clone());
+                    let p = q.progress.last();
                     ui.label(short(&q.study.material, &q.study.wishes.made, &q.study.wishes.member));
                     ui.label(RichText::new(match p {
                         _ if q.stop.load(Relaxed) => "stopping".to_string(),
-                        Some(p) => format!("step {} of {}", p.step, p.steps),
+                        Some((step, steps, _)) => format!("step {step} of {steps}{}", q.progress.left().map_or(String::new(), |s| format!(", at most {} to go", while_words(s)))),
                         None if i == 0 => "getting ready".into(),
                         None => "waits".into(),
                     }).weak());

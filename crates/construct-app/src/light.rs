@@ -259,8 +259,61 @@ impl<Q> Default for Work<Q> {
 struct Running {
     rx: Receiver<Result<Found, String>>,
     stop: Arc<AtomicBool>,
-    progress: Arc<Mutex<Option<Progress>>>,
+    progress: Growing,
 }
+
+/// How far a run is, as it tells: its last step, how long steps take, and now and then its shape.
+#[derive(Clone, Default)]
+pub(super) struct Growing(Arc<Mutex<Grown>>);
+
+#[derive(Default)]
+struct Grown {
+    last: Option<Progress>,
+    /// When the last few steps ended.
+    at: std::collections::VecDeque<std::time::Instant>,
+    shape: Option<(u64, Arc<TriMesh>, std::time::Instant)>,
+}
+
+/// How often the shape is made anew to be shown.
+const SHOWN: std::time::Duration = std::time::Duration::from_millis(400);
+
+impl Growing {
+    pub fn tell(&self, g: &Progress) {
+        let now = std::time::Instant::now();
+        let due = self.0.lock().is_ok_and(|p| p.shape.as_ref().is_none_or(|s| now - s.2 > SHOWN));
+        // made on the run's own thread, and not while the window waits for the lock
+        let shape = due.then(|| Arc::new(g.look.shape()));
+        let Ok(mut p) = self.0.lock() else { return };
+        if let Some(m) = shape {
+            // as long again as it took at the least, for a large part
+            p.shape = Some((SHAPES.fetch_add(1, Relaxed), m, std::time::Instant::now() + now.elapsed() * 4));
+        }
+        p.at.push_back(now);
+        if p.at.len() > 10 {
+            p.at.pop_front();
+        }
+        p.last = Some(g.clone());
+    }
+
+    pub fn last(&self) -> Option<(usize, usize, f64)> {
+        self.0.lock().ok()?.last.as_ref().map(|p| (p.step, p.steps, p.kept))
+    }
+
+    pub fn shape(&self) -> Option<(u64, Arc<TriMesh>)> {
+        self.0.lock().ok()?.shape.as_ref().map(|s| (s.0, s.1.clone()))
+    }
+
+    /// Seconds the steps that may still come take, at the pace of the last ones. It may settle sooner.
+    pub fn left(&self) -> Option<f64> {
+        let p = self.0.lock().ok()?;
+        let (first, last) = (p.at.front()?, p.at.back()?);
+        let g = p.last.as_ref()?;
+        (p.at.len() > 3).then(|| (*last - *first).as_secs_f64() / (p.at.len() - 1) as f64 * g.steps.saturating_sub(g.step) as f64)
+    }
+}
+
+/// Tells the shapes of all runs apart.
+static SHAPES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
 impl Drop for Running {
     fn drop(&mut self) {
@@ -272,16 +325,14 @@ impl Drop for Running {
 fn start(doc: Document, ctx: egui::Context, work: impl FnOnce(&Scene, &Document) -> Result<(construct_generative::Problem, Light, Finish), String> + Send + 'static) -> Running {
     let (tx, rx) = channel();
     let stop = Arc::new(AtomicBool::new(false));
-    let progress = Arc::new(Mutex::new(None));
+    let progress = Growing::default();
     let (halt, told) = (stop.clone(), progress.clone());
     std::thread::spawn(move || {
         let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             let sc = super::sim::fresh_scene(&doc);
             let (p, asked, shape) = work(&sc, &doc)?;
             let mut light = construct_generative::lightest(&p, &asked, &halt, &mut |g| {
-                if let Ok(mut p) = told.lock() {
-                    *p = Some(g.clone());
-                }
+                told.tell(g);
                 ctx.request_repaint();
                 true
             })?;
@@ -299,15 +350,22 @@ impl<Q: Clone + PartialEq> Work<Q> {
         self.run.is_some()
     }
 
+    /// The shape as it grows.
+    pub fn grown(&self) -> Option<(u64, Arc<TriMesh>)> {
+        self.run.as_ref()?.progress.shape()
+    }
+
     /// The button to run it with what is still missing; while it runs, how far it is and Stop are in
     /// its place, so that they are in view. True when it is to be run.
     pub fn button(&self, ui: &mut egui::Ui, missing: &[(u8, &'static str)], label: &str) -> bool {
         let Some(r) = &self.run else { return run_button(ui, missing, false, label, None) };
-        let p = r.progress.lock().ok().and_then(|p| p.clone());
-        let (part, text) = match p {
+        let (part, text) = match r.progress.last() {
             _ if r.stop.load(Relaxed) => (1.0, "Stopping…".to_string()),
-            Some(p) if p.step >= p.steps => (1.0, "Checking the finished shape…".to_string()),
-            Some(p) => (p.step as f32 / p.steps as f32, format!("Step {} of {}, {:.0}% left", p.step, p.steps, p.kept * 100.0)),
+            Some((step, steps, _)) if step >= steps => (1.0, "Checking the finished shape…".to_string()),
+            Some((step, steps, kept)) => (step as f32 / steps as f32, match r.progress.left() {
+                Some(s) => format!("Step {step} of {steps}, {} at most", super::tries::while_words(s)),
+                None => format!("Step {step} of {steps}, fills {:.0}%", kept * 100.0),
+            }),
             None => (0.0, "Getting ready…".to_string()),
         };
         ui.add_space(6.0);

@@ -541,7 +541,7 @@ impl App {
     pub(super) fn simulation_panel(&mut self, ui: &mut egui::Ui) {
         ui.heading("Simulation");
         ui.horizontal_wrapped(|ui| {
-            for (i, (l, tip)) in [("Strength", "Will it hold? Stress: forces on a part, how much it bends and how close it is to breaking"), ("Heat", "How hot does it get? Thermal: the steady temperatures in a part"), ("Collisions", "Do parts collide? Interference: overlaps and gaps between bodies"), ("Lightest", "What is the least material that still holds? Takes away what a part does not need"), ("Join", "Which places should hang together? Makes a part between them, from nothing")].iter().enumerate() {
+            for (i, (l, tip)) in [("Strength", "Will it hold? Stress: forces on a part, how much it bends and how close it is to breaking"), ("Heat", "How hot does it get? Thermal: the steady temperatures in a part"), ("Collisions", "Do parts collide? Interference: overlaps and gaps between bodies"), ("Lightest", "What is the least material that still holds? Takes away what a part does not need")].iter().enumerate() {
                 if {
                     let r = ui.add(egui::Button::selectable(self.sim.tab == i as u8, *l).min_size(egui::vec2(0.0, 28.0))).on_hover_text(*tip);
                     mark(ui, &format!("sim-tab-{i}"), &r);
@@ -557,7 +557,6 @@ impl App {
             0 => self.stress_panel(ui),
             1 => self.thermal_panel(ui),
             3 => self.light_panel(ui),
-            4 => self.join_panel(ui),
             _ => self.interference_panel(ui),
         }
         self.take_marks(ui);
@@ -1466,6 +1465,9 @@ impl App {
 
     /// The colour of a face the open study uses: green held, teal sliding, red loaded.
     pub(super) fn sim_face(&self, body: BodyId, name: &str) -> Option<[f32; 3]> {
+        if self.ui_cfg.space == Space::Generative {
+            return self.join_face(body, name);
+        }
         if self.ui_cfg.space != Space::Simulation {
             return None;
         }
@@ -1486,18 +1488,19 @@ impl App {
                 ThermalLoadDef::Temperature { .. } => [0.95, 0.72, 0.25],
                 ThermalLoadDef::HeatFlow { .. } => LOADED,
             }),
-            4 => self.join_face(body, name),
             _ => None,
         }
     }
 
     /// What the draw key needs to notice a change of study.
     pub(super) fn sim_key(&self) -> String {
+        if self.ui_cfg.space == Space::Generative {
+            return self.join_key();
+        }
         if self.ui_cfg.space != Space::Simulation {
             return String::new();
         }
-        let join = if self.sim.tab == 4 { self.join_key() } else { String::new() };
-        format!("{join}{}{:?}{:?}{}{}{:?}{:?}", self.sim.tab, self.study_draft, self.thermal_draft, self.stress_view, self.thermal_view, self.sim.hash, (self.sim_result().map(|r| r.0), self.sim.movement))
+        format!("{}{:?}{:?}{}{}{:?}{:?}", self.sim.tab, self.study_draft, self.thermal_draft, self.stress_view, self.thermal_view, self.sim.hash, (self.sim_result().map(|r| r.0), self.sim.movement))
     }
 
     /// Adds a point to read at, or takes away the one clicked.

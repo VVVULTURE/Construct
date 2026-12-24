@@ -38,6 +38,7 @@ use glam::DVec3;
 use rayon::prelude::*;
 use solver::{Shape, Solver};
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use std::sync::Arc;
 
 /// A set of supports and loads that act at one time.
 #[derive(Debug, Clone, PartialEq)]
@@ -110,6 +111,34 @@ pub struct Progress {
     pub change: f64,
     /// Steps of the linear solver, over all cases.
     pub solves: usize,
+    pub look: Look,
+}
+
+/// The design as it is at a step, to be shown.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Look {
+    pub origin: DVec3,
+    pub cell: f64,
+    pub dims: [usize; 3],
+    pub density: Arc<Vec<f32>>,
+    /// The cells that have to stay.
+    pub kept: Arc<Vec<bool>>,
+}
+
+impl Look {
+    fn new(m: &Model, origin: DVec3, cell: f64, density: &[f64], kept: &Arc<Vec<bool>>) -> Look {
+        Look { origin, cell, dims: m.dims, density: Arc::new(density.iter().map(|d| *d as f32).collect()), kept: kept.clone() }
+    }
+
+    /// The outside of the fullest cells, as many as there is material for, without those that have to
+    /// stay: in the first steps nothing is quite full yet.
+    pub fn shape(&self) -> TriMesh {
+        let mut free: Vec<f32> = self.density.iter().zip(self.kept.iter()).filter(|c| !c.1).map(|c| *c.0).collect();
+        let many = free.iter().map(|d| *d as f64).sum::<f64>().round() as usize;
+        let least = if many == 0 || many >= free.len() { 0.5 } else { *free.select_nth_unstable_by(many, |a, b| b.total_cmp(a)).1 };
+        let solid: Vec<bool> = self.density.iter().zip(self.kept.iter()).map(|(d, k)| *d > least.clamp(1e-3, 0.5) && !k).collect();
+        shape_of(self.origin, self.cell, self.dims, &solid)
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -584,12 +613,13 @@ pub fn optimise(p: &Problem, s: &Settings, stop: &AtomicBool, on: &mut (dyn FnMu
     pool.install(|| run(p, s, stop, on))
 }
 
-fn progress(w: &Worth, step: usize, steps: usize, change: f64, solves: usize, room: usize) -> Progress {
-    Progress { step, steps, compliance: w.compliance.clone(), kept: w.density.iter().sum::<f64>() / room as f64, change, solves }
+fn progress(w: &Worth, step: usize, steps: usize, change: f64, solves: usize, room: usize, look: Look) -> Progress {
+    Progress { step, steps, compliance: w.compliance.clone(), kept: w.density.iter().sum::<f64>() / room as f64, change, solves, look }
 }
 
 fn run(p: &Problem, s: &Settings, stop: &AtomicBool, on: &mut (dyn FnMut(&Progress) -> bool + Send)) -> Result<Outcome, String> {
     let (mut m, origin) = Model::new(p, s)?;
+    let kept = Arc::new(m.cells.iter().map(|c| *c == Cell::Kept).collect::<Vec<bool>>());
     let free: Vec<usize> = (0..m.design.len()).filter(|e| m.design[*e]).collect();
     let mut x: Vec<f64> = m.design.iter().map(|d| if *d { s.keep } else { 0.0 }).collect();
     let mut mma = mma::Mma::new(x.len());
@@ -615,7 +645,7 @@ fn run(p: &Problem, s: &Settings, stop: &AtomicBool, on: &mut (dyn FnMut(&Progre
         had.push(w.value);
         let gain = |back: usize| if had.len() > back { had[had.len() - 1 - back] / w.value - 1.0 } else { f64::INFINITY };
         if sharp >= SHARP && w.over < 1e-3 && (change < 0.01 || gain(10).abs() < 1e-3) {
-            on(&progress(&w, steps, s.steps, change, solves, m.room));
+            on(&progress(&w, steps, s.steps, change, solves, m.room, Look::new(&m, origin, p.cell, &w.density, &kept)));
             break Why::Settled;
         }
         // the last steps have to be enough to come to full and empty
@@ -634,7 +664,7 @@ fn run(p: &Problem, s: &Settings, stop: &AtomicBool, on: &mut (dyn FnMut(&Progre
             mma.forget();
             had.clear();
         }
-        if !on(&progress(&w, steps, s.steps, change, solves, m.room)) {
+        if !on(&progress(&w, steps, s.steps, change, solves, m.room, Look::new(&m, origin, p.cell, &w.density, &kept))) {
             break Why::Stopped;
         }
         if steps >= s.steps {

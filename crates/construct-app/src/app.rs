@@ -32,6 +32,8 @@ mod finder;
 mod inplace;
 #[path = "joinui.rs"]
 mod joinui;
+#[path = "generative.rs"]
+mod generative;
 #[path = "tries.rs"]
 mod tries;
 #[path = "motion.rs"]
@@ -3900,6 +3902,7 @@ impl App {
         self.radial_menu(ui);
         self.feed_waiting();
         self.sim_arrows(&painter);
+        self.generative_canvas(ui, &painter, rect, size);
         if let Some(t) = self.sim_prompt().or_else(|| self.mills_prompt()) {
             painter.text(rect.center_top() + egui::vec2(0.0, 18.0), egui::Align2::CENTER_CENTER, t, egui::FontId::proportional(15.0), Color32::from_rgb(255, 220, 120));
         }
@@ -4926,7 +4929,8 @@ impl App {
         self.mills_key().hash(&mut h);
         // (bodies that only stand elsewhere are drawn as they are, where they stand)
         (self.stage.on, if self.stage.quick { 0 } else { self.stage.count }).hash(&mut h);
-        (self.ui_cfg.space == Space::Simulation).hash(&mut h);
+        self.ui_cfg.space.hash(&mut h);
+        self.generative_key().hash(&mut h);
         self.sim_key().hash(&mut h);
         format!("{:?}{:?}{:?}{:?}{:?}{:?}{:?}", self.doc.face_looks, self.doc.body_appearance, self.doc.materials, self.doc.body_materials, self.doc.body_textures, self.doc.body_finishes, self.doc.hidden_sketches).hash(&mut h);
         format!("{:?}{:?}", self.doc.decals, self.doc.body_pictures).hash(&mut h);
@@ -4974,8 +4978,9 @@ impl App {
                     .collect();
                 let m = &b.mesh;
                 let normals = if matches!(b.kind, SceneBodyKind::Mesh) { construct_mesh::groups::corner_normals(&m.positions, &m.indices, 30.0) } else { face_normals(m) };
-                let fin = self.body_finish(b.id);
-                let face_fin: Vec<[f32; 3]> = b.face_names.iter().map(|n| looks.and_then(|l| l.get(n)).map_or(fin, |l| Self::finish_parts(construct_io::look_finish(l)))).collect();
+                let through = self.seen_through(b.id);
+                let fin = if through { generative::SEEN_THROUGH } else { self.body_finish(b.id) };
+                let face_fin: Vec<[f32; 3]> = b.face_names.iter().map(|n| looks.filter(|_| !through).and_then(|l| l.get(n)).map_or(fin, |l| Self::finish_parts(construct_io::look_finish(l)))).collect();
                 // a study's answer is painted over the whole part
                 let painted = self.sim_paint(b.id, m, &normals).or_else(|| self.ana_paint(b.id, m, &normals));
                 let sharp = self.ana_sharp(b.id);
@@ -5036,7 +5041,7 @@ impl App {
                 }
                 // which are clear; not where colours tell something else
                 let glass = |f: &[f32; 3]| f[2] - 2.0 * (f[2] * 0.5 + 0.01).floor() > 0.001;
-                if !spot.painted && hangs.is_none() && self.ui_cfg.space != Space::Simulation && (glass(&fin) || face_fin.iter().any(glass)) {
+                if !spot.painted && hangs.is_none() && (through || !matches!(self.ui_cfg.space, Space::Simulation | Space::Generative)) && (glass(&fin) || face_fin.iter().any(glass)) {
                     let mut at = [spot.plain, spot.pictured];
                     for ti in 0..m.indices.len() / 3 {
                         let kind = usize::from(spot.has.get(ti).copied().unwrap_or(false));
@@ -5104,6 +5109,7 @@ impl App {
                 }
             }
             self.mills_draw(&mut dd);
+            self.generative_draw(&mut dd, &mut tris);
             // CAM toolpath preview
             if let Some(tp) = &self.cam_preview {
                 for p in &tp.passes {
@@ -9564,10 +9570,15 @@ impl App {
             "draw_dim" | "draw_arc" | "draw_chamfer" | "draw_jog" | "draw_break" | "draw_chain" | "draw_baseline" | "draw_ordinate" | "draw_section" | "draw_offset" | "draw_aligned" | "draw_aux" | "draw_detail" | "draw_note" | "draw_table" | "draw_holes" | "draw_frame" | "draw_datum" | "draw_texture" | "draw_weld" | "draw_revision" => self.sheet_tool(k),
             "fit" => self.fit(),
             "m_size" | "m_frame" | "m_datum" | "m_texture" | "m_weld" | "m_note" => self.callout_tool(k),
-            "stress" | "thermal" | "interference" | "lightest" | "joinplaces" => {
+            "joinplaces" => self.set_space(Space::Generative),
+            "gen_bodies" | "gen_faces" | "gen_point" | "gen_clear" => {
+                self.set_space(Space::Generative);
+                self.sim.join.press(k);
+            }
+            "stress" | "thermal" | "interference" | "lightest" => {
                 self.set_space(Space::Simulation);
                 self.sim.pick = None;
-                self.sim.tab = ["stress", "thermal", "interference", "lightest", "joinplaces"].iter().position(|x| *x == k).unwrap_or(0) as u8;
+                self.sim.tab = ["stress", "thermal", "interference", "lightest"].iter().position(|x| *x == k).unwrap_or(0) as u8;
             }
             "print" | "mill" => {
                 self.set_space(Space::Manufacture);
@@ -11647,6 +11658,7 @@ impl eframe::App for App {
                             Space::Simulation => {
                                 self.simulation_panel(ui);
                             }
+                            Space::Generative => self.generative_panel(ui),
                             Space::Render => self.render_panel(ui),
                             Space::Animation => self.stage_panel(ui),
                             Space::Drawing => self.drawing_panel(ui),
@@ -11961,7 +11973,7 @@ impl App {
                     println!("rule: {:?} mine {:?}", self.doc.sheet_rule, self.ui_cfg.sheet_rules);
                     println!("print: {:?} nozzle {} profiles {:?}", self.ui_cfg.print_profile, self.print_settings.nozzle_temp, self.ui_cfg.print_profiles.iter().map(|p| (&p.name, p.settings.nozzle_temp)).collect::<Vec<_>>());
                     println!("dialog: {}", self.dialog.as_ref().map(|d| serde_json::to_string(&d.kind).unwrap_or_default()).unwrap_or_else(|| "none".into()));
-                    if self.ui_cfg.space == Space::Simulation {
+                    if matches!(self.ui_cfg.space, Space::Simulation | Space::Generative) {
                         self.sim_report();
                     }
                     self.measure_report();

@@ -266,6 +266,7 @@ fn run(p: &Problem, l: &Light, stop: &AtomicBool, on: &mut (dyn FnMut(&Progress)
         }
     }
     let (mut m, origin) = Model::with(&all, &s, &places)?;
+    let kept = Arc::new(m.cells.iter().map(|c| *c == Cell::Kept).collect::<Vec<bool>>());
     m.make(&l.making, p.cell)?;
     let allowed = p.material.yield_strength / l.safety;
     let free: Vec<usize> = (0..m.design.len()).filter(|e| m.design[*e]).collect();
@@ -341,7 +342,8 @@ fn run(p: &Problem, l: &Light, stop: &AtomicBool, on: &mut (dyn FnMut(&Progress)
         let change = free.iter().map(|e| (next[*e] - x[*e]).abs()).fold(0.0, f64::max);
         let met = w.limits.iter().all(|g| g.0 < 0.01);
         (steps, since) = (steps + 1, since + 1);
-        if !on(&Progress { step: steps, steps: l.steps, compliance: w.compliance[..p.cases.len()].to_vec(), kept: w.value, change, solves: w.solves }) {
+        let now = m.shaped_at(&m.soft(&x), sharp, EVEN, false).density;
+        if !on(&Progress { step: steps, steps: l.steps, compliance: w.compliance[..p.cases.len()].to_vec(), kept: w.value, change, solves: w.solves, look: Look::new(&m, origin, p.cell, &now, &kept) }) {
             why = Why::Stopped;
             break;
         }

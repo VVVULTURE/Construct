@@ -1,4 +1,4 @@
-//! Workspaces (Design, Surface, Sheet Metal, Mesh, Simulation, Manufacture, Render, Animation, Drawing),
+//! Workspaces (Design, Surface, Sheet Metal, Mesh, Simulation, Generative, Manufacture, Render, Animation, Drawing),
 //! the tool catalogue, each workspace's dropdown groups and default toolbar, and the user's
 //! saved toolbar/menu choices and snap settings.
 
@@ -13,6 +13,7 @@ pub enum Space {
     SheetMetal,
     Mesh,
     Simulation,
+    Generative,
     Manufacture,
     Render,
     Animation,
@@ -20,12 +21,13 @@ pub enum Space {
 }
 
 impl Space {
-    pub const ALL: [Space; 9] = [
+    pub const ALL: [Space; 10] = [
         Space::Design,
         Space::Surface,
         Space::SheetMetal,
         Space::Mesh,
         Space::Simulation,
+        Space::Generative,
         Space::Manufacture,
         Space::Render,
         Space::Animation,
@@ -38,6 +40,7 @@ impl Space {
             Space::SheetMetal => "SHEET METAL",
             Space::Mesh => "MESH",
             Space::Simulation => "SIMULATION",
+            Space::Generative => "GENERATIVE",
             Space::Manufacture => "MANUFACTURE",
             Space::Render => "RENDER",
             Space::Animation => "ANIMATION",
@@ -51,6 +54,7 @@ impl Space {
             Space::SheetMetal => "Flanges, bends and flat patterns",
             Space::Mesh => "Repair and convert imported meshes",
             Space::Simulation => "Stress, thermal, interference",
+            Space::Generative => "New parts between places, from their loads",
             Space::Manufacture => "3D printing and CNC toolpaths",
             Space::Render => "Appearance and images",
             Space::Animation => "Exploded views and videos",
@@ -64,6 +68,7 @@ impl Space {
             Space::SheetMetal => "sheetmetal",
             Space::Mesh => "mesh",
             Space::Simulation => "simulation",
+            Space::Generative => "generative",
             Space::Manufacture => "manufacture",
             Space::Render => "render",
             Space::Animation => "animation",
@@ -244,6 +249,10 @@ pub const TOOLS: &[ToolDef] = &[
     ToolDef { key: "thermal", label: "Thermal", tip: "Steady thermal study" },
     ToolDef { key: "lightest", label: "Lightest", tip: "Take away from a part all it does not need for its loads" },
     ToolDef { key: "joinplaces", label: "Join", tip: "Make the lightest part between chosen places, from nothing" },
+    ToolDef { key: "gen_bodies", label: "Bodies", tip: "Bodies that become the ends of a new part, such as bolt pads: select them before or after" },
+    ToolDef { key: "gen_faces", label: "Faces", tip: "Faces the new part lies against: select them before or after" },
+    ToolDef { key: "gen_point", label: "Point", tip: "A point with a pad round it, at the selected corner if there is one" },
+    ToolDef { key: "gen_clear", label: "Stay Clear", tip: "Bodies nothing of the new part may touch: select them before or after" },
     ToolDef { key: "interference", label: "Interference", tip: "Find bodies that overlap or come too close" },
     ToolDef { key: "print", label: "3D Print", tip: "Check, orient and slice for FFF printing" },
     ToolDef { key: "mill", label: "Milling", tip: "2.5D milling toolpaths and G-code" },
@@ -375,7 +384,8 @@ pub fn groups(space: Space) -> Groups {
             ("MODIFY", &["meshcut", "lattice", "mesh2brep", "move", "scale", "combine"]),
             ("INSPECT", &["measure"]),
         ],
-        Space::Simulation => &[("STUDIES", &["stress", "thermal", "interference", "lightest", "joinplaces"]), ("INSPECT", &["measure"])],
+        Space::Simulation => &[("STUDIES", &["stress", "thermal", "interference", "lightest"]), ("INSPECT", &["measure"])],
+        Space::Generative => &[("PLACES", &["joinplaces", "gen_bodies", "gen_faces", "gen_point"]), ("ROOM", &["gen_clear"]), ("INSPECT", &["measure"])],
         Space::Manufacture => &[("ADDITIVE", &["print"]), ("MILLING", &["mill"]), ("INSPECT", &["measure"])],
         Space::Animation => &[("STORYBOARD", &["anim_new"]), ("TRANSFORM", &["anim_move", "anim_home", "anim_explode", "anim_explode_all", "anim_show", "anim_hide", "anim_colour", "anim_motion"]), ("VIEW", &["anim_view"]), ("PUBLISH", &["anim_publish"])],
         Space::Render => &[("SETUP", &["appearance", "scene"]), ("RENDER", &["capture"])],
@@ -390,7 +400,8 @@ pub fn default_bar(space: Space) -> &'static [&'static str] {
         Space::Surface => &["sketch", "surf_extrude", "surf_revolve", "surf_loft", "patch", "surf_offset", "trim", "stitch", "plane", "measure"],
         Space::SheetMetal => &["sketch", "flange", "edge_flange", "bend", "corner", "join_bend", "sheet_rule", "rip", "unfold", "plane", "measure"],
         Space::Mesh => &["import", "meshedit", "facegroups", "meshcut", "lattice", "meshsection", "mesh2brep", "measure"],
-        Space::Simulation => &["stress", "thermal", "interference", "lightest", "joinplaces", "measure"],
+        Space::Simulation => &["stress", "thermal", "interference", "lightest", "measure"],
+        Space::Generative => &["gen_bodies", "gen_faces", "gen_point", "gen_clear", "measure"],
         Space::Manufacture => &["print", "mill", "measure"],
         Space::Render => &["appearance", "scene", "capture"],
         Space::Animation => &["anim_new", "anim_move", "anim_home", "anim_explode", "anim_explode_all", "anim_show", "anim_hide", "anim_colour", "anim_motion", "anim_view", "anim_publish"],

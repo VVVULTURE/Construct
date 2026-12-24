@@ -863,7 +863,23 @@ pub fn paint(p: &Painter, r: Rect, key: &str) {
             s.fill_plain(&[(0.82, 0.28), (0.56, 0.28), (0.82, 0.62)], BLUE);
             s.fill_plain(&[(0.50, 0.38), (0.72, 0.72), (0.28, 0.72)], BLUE);
         }
-        "joinplaces" => {
+        "gen_bodies" | "gen_faces" | "gen_point" | "gen_clear" => {
+            // a place with a strut that goes on from it, or one it keeps away from
+            let clear = key == "gen_clear";
+            if !clear {
+                s.line(&[(0.34, 0.62), (0.88, 0.16)], ORANGE);
+            }
+            match key {
+                "gen_faces" => s.fill(&[(0.10, 0.52), (0.52, 0.52), (0.62, 0.86), (0.20, 0.86)], FRONT),
+                "gen_point" => s.circle(0.34, 0.64, 0.11, Some(BLUE), EDGE),
+                _ => s.fill(&[(0.12, 0.44), (0.56, 0.44), (0.56, 0.88), (0.12, 0.88)], FRONT),
+            }
+            if clear {
+                s.line(&[(0.70, 0.14), (0.70, 0.88)], RED);
+                s.line(&[(0.82, 0.14), (0.82, 0.88)], RED);
+            }
+        }
+        "joinplaces" | "generative" => {
             for (a, b) in [((0.18, 0.76), (0.50, 0.40)), ((0.82, 0.76), (0.50, 0.40)), ((0.50, 0.20), (0.50, 0.40))] {
                 s.line(&[a, b], ORANGE);
             }
