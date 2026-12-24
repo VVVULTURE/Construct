@@ -2,13 +2,14 @@
 //! dimensions placed on them.
 
 use crate::*;
-use glam::DVec3;
+use glam::{DQuat, DVec3};
 
 /// A view cut by a plane seen edge-on as a line in another view.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SectionDef {
     pub name: char,
-    /// The view the line is drawn on: front, top or right.
+    /// The view the line is drawn on: front, top, right, or a section or auxiliary view made
+    /// before this one.
     pub of: ViewKind,
     /// Two points of the line, in that view's own coordinates (model mm).
     pub line: [[f64; 2]; 2],
@@ -26,6 +27,10 @@ pub struct SectionDef {
     /// the point given, and runs on from there.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub steps: Vec<[f64; 2]>,
+    /// An aligned section: the line turns at its second point and runs on to here. What this
+    /// second leg cuts is turned about the bend into the plane of the first.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bend: Option<[f64; 2]>,
 }
 
 /// A round part of another view, drawn larger.
@@ -106,7 +111,8 @@ impl Placed {
         if !matches!(kind, ViewKind::Iso | ViewKind::Detail(_))
             && let Ok(ax) = axes(spec, kind)
         {
-            for (i, way) in [ax.right, ax.up].into_iter().enumerate() {
+            for i in 0..2 {
+                let Some(way) = ax.way(i) else { continue };
                 let mut found: Vec<[f64; 2]> = spec
                     .breaks
                     .iter()
@@ -433,7 +439,7 @@ fn hole_rows(spec: &Spec, v: &Placed, curves: &[ViewCurve], origin: DVec3) -> Re
     let per = unit_mm(&spec.unit).unwrap_or(1.0);
     let num = |x: f64| Some(trim_to(x / per, spec.decimals)).filter(|t| t != "-0").unwrap_or("0".into());
     let sees = |h: &Hole| {
-        let at = ax.project(h.at);
+        let at = ax.see(h.at);
         let rim = |r: f64| curves.iter().filter(|c| !c.hidden).flat_map(|c| &c.points).filter(|p| (p.distance(at) - r).abs() < 1e-4 * r.max(1.0)).count() > 2;
         h.dir.dot(ax.eye) > 1.0 - 1e-9 && (rim(h.radius) || h.wider.iter().any(|w| rim(w.0)) || h.sink.is_some_and(|s| rim(s.0)))
     };
@@ -442,7 +448,7 @@ fn hole_rows(spec: &Spec, v: &Placed, curves: &[ViewCurve], origin: DVec3) -> Re
     seen.sort_by(|a, b| b.at.dot(ax.eye).total_cmp(&a.at.dot(ax.eye)));
     let mut front: Vec<(&Hole, DVec2)> = Vec::new();
     for h in seen {
-        let at = ax.project(h.at);
+        let at = ax.see(h.at);
         if !front.iter().any(|f| f.1.distance(at) < 1e-6) {
             front.push((h, at));
         }
@@ -628,6 +634,37 @@ fn centre_lines(rounds: &[Round], ax: &Axes, shown: &[&ViewCurve], scale: f64, r
     out
 }
 
+/// The centre lines of an aligned section: each half has its own, as far as the bend.
+fn folded_centre_lines(rounds: &[Round], ax: &Axes, f: &Fold, shown: &[&ViewCurve], scale: f64) -> Vec<[DVec2; 2]> {
+    let (bend, way) = (ax.project(f.at), ax.project(f.ways[0]));
+    let mut out: Vec<[DVec2; 2]> = Vec::new();
+    for half in 0..2 {
+        let side = |p: DVec2| (p - bend).dot(way) * if half == 0 { -1.0 } else { 1.0 };
+        let own: Vec<&ViewCurve> = shown.iter().copied().filter(|c| c.points.iter().all(|p| side(*p) > -1e-6)).collect();
+        let turned: Vec<Round> = rounds
+            .iter()
+            .filter(|r| r.rims.iter().any(|x| f.inside(half, r.on + r.dir * x.0) > -1e-6))
+            .map(|r| {
+                let on = f.unfold(half, r.on);
+                Round { on, dir: f.unfold(half, r.on + r.dir) - on, rims: r.rims.clone() }
+            })
+            .collect();
+        for [a, b] in centre_lines(&turned, ax, &own, scale, &[]) {
+            let (p, q) = (side(a), side(b));
+            if p.max(q) < -1e-6 {
+                continue;
+            }
+            let cut = |a: DVec2, b: DVec2, p: f64, q: f64| if p < -1e-6 { a + (b - a) * (p / (p - q)) } else { a };
+            let (a, b) = (cut(a, b, p, q), cut(b, a, q, p));
+            // one along the bend belongs to both
+            if a.distance(b) > 1e-6 && !out.iter().any(|[c, d]| c.distance(a).max(d.distance(b)).min(c.distance(b).max(d.distance(a))) < 1e-6) {
+                out.push([a, b]);
+            }
+        }
+    }
+    out
+}
+
 /// A line of long and short dashes, the same from its middle both ways, with a dash at each end.
 fn chain(a: DVec2, b: DVec2) -> Vec<[DVec2; 2]> {
     let half = a.distance(b) / 2.0;
@@ -702,43 +739,179 @@ pub struct Axes {
     pub up: DVec3,
     pub eye: DVec3,
     pub on: DVec3,
+    /// Where the line of an aligned section turns.
+    pub fold: Option<Fold>,
 }
 
+/// The bend of an aligned section. Its two halves are what lies along the first leg up to the
+/// bend, and what lies along the second from there on; that one is seen turned about the bend.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Fold {
+    /// A point of the line the second half is turned about.
+    pub at: DVec3,
+    /// The ways the line runs before the bend and after it.
+    pub ways: [DVec3; 2],
+    /// Toward the eye, before the bend and after it.
+    pub eyes: [DVec3; 2],
+    /// Takes the first way to the second.
+    pub turn: DQuat,
+}
+
+impl Fold {
+    /// How far inside a half a point of the model is, along its leg; less than 0 outside.
+    pub fn inside(&self, half: usize, p: DVec3) -> f64 {
+        (p - self.at).dot(self.ways[half]) * if half == 0 { -1.0 } else { 1.0 }
+    }
+    /// How far in front of its cutting plane.
+    fn depth(&self, half: usize, p: DVec3) -> f64 {
+        (p - self.at).dot(self.eyes[half])
+    }
+    /// The half that shows all of these points; where both do, the one whose cut is nearer.
+    fn half(&self, pts: &[DVec3]) -> Option<usize> {
+        let front = |h: usize| pts.iter().map(|p| self.depth(h, *p)).fold(f64::MIN, f64::max);
+        let score = |h: usize| if front(h) > 1e-6 { f64::INFINITY } else { pts.iter().map(|p| self.depth(h, *p).abs()).sum() };
+        [0, 1].into_iter().filter(|h| pts.iter().all(|p| self.inside(*h, *p) > -1e-6)).min_by(|a, b| score(*a).total_cmp(&score(*b)))
+    }
+    /// Where the view shows a point of a half, as a point of the model that is not turned.
+    pub fn unfold(&self, half: usize, p: DVec3) -> DVec3 {
+        if half == 0 { p } else { self.at + self.turn.inverse() * (p - self.at) }
+    }
+    /// The point of the model that is shown there.
+    pub fn refold(&self, p: DVec3) -> DVec3 {
+        if self.inside(0, p) >= 0.0 { p } else { self.at + self.turn * (p - self.at) }
+    }
+}
+
+const ROUND_BEND: &str = "it does not lie on one side of the bend: measure each side by itself, or on another view";
+
 impl Axes {
+    /// Where a direction points in the view, or a point of a view without a bend is seen.
     pub fn project(&self, p: DVec3) -> DVec2 {
         DVec2::new(p.dot(self.right), p.dot(self.up))
+    }
+    /// A point of the model where the view shows it: turned about the bend of an aligned
+    /// section when it lies past there.
+    pub fn unfold(&self, p: DVec3) -> DVec3 {
+        self.fold.map_or(p, |f| f.unfold(f.half(&[p]).unwrap_or(0), p))
+    }
+    /// The same for points that belong together, such as the ends of an edge; an error when a
+    /// bend comes between them.
+    pub fn unfold_all<const N: usize>(&self, pts: [DVec3; N]) -> Result<[DVec3; N], String> {
+        let Some(f) = self.fold else { return Ok(pts) };
+        let h = f.half(&pts).ok_or(ROUND_BEND)?;
+        Ok(pts.map(|p| f.unfold(h, p)))
+    }
+    /// Where a point of the model is seen, in the view's coordinates.
+    pub fn see(&self, p: DVec3) -> DVec2 {
+        self.project(self.unfold(p))
+    }
+    /// The one direction of the model that runs across (0) or up (1) all of the view.
+    pub fn way(&self, i: usize) -> Option<DVec3> {
+        let way = [self.right, self.up][i];
+        (self.fold.is_none_or(|f| f.ways[0].dot(way).abs() < 1e-9)).then_some(way)
+    }
+    /// A shape as the view shows it, turned about the bend where it lies past there.
+    fn shape(&self, s: &DimShape) -> Result<DimShape, String> {
+        let Some(f) = self.fold else { return Ok(s.clone()) };
+        // square to the line a length is true from one half to the other too
+        let pair = |a: DVec3, b: DVec3, dir: DimDir| match dir {
+            DimDir::Horizontal if self.way(0).is_some() => Ok([self.unfold(a), self.unfold(b)]),
+            DimDir::Vertical if self.way(1).is_some() => Ok([self.unfold(a), self.unfold(b)]),
+            _ => self.unfold_all([a, b]),
+        };
+        let round = |c: DVec3, axis: DVec3| {
+            let h = f.half(&[c]).ok_or(ROUND_BEND)?;
+            Ok::<_, String>((f.unfold(h, c), f.unfold(h, c + axis) - f.unfold(h, c), h))
+        };
+        Ok(match *s {
+            DimShape::Linear { a, b, dir, jog } => {
+                let [a, b] = pair(a, b, dir)?;
+                DimShape::Linear { a, b, dir, jog }
+            }
+            DimShape::Ordinate { origin, at, dir } => {
+                let [origin, at] = pair(origin, at, dir)?;
+                DimShape::Ordinate { origin, at, dir }
+            }
+            DimShape::Round { centre, axis, radius, diameter, jog } => {
+                let (centre, axis, _) = round(centre, axis)?;
+                DimShape::Round { centre, axis, radius, diameter, jog }
+            }
+            DimShape::Arc { centre, axis, radius, ends, on } => {
+                let [a, b, on, centre, tip] = self.unfold_all([ends[0], ends[1], on, centre, centre + axis])?;
+                DimShape::Arc { centre, axis: tip - centre, radius, ends: [a, b], on }
+            }
+            DimShape::Chamfer { edge, base } => {
+                let [a, b, c, d] = self.unfold_all([edge[0], edge[1], base[0], base[1]])?;
+                DimShape::Chamfer { edge: [a, b], base: [c, d] }
+            }
+            DimShape::Angle { a, b } => {
+                let [p, q, r, s] = self.unfold_all([a[0], a[1], b[0], b[1]])?;
+                DimShape::Angle { a: [p, q], b: [r, s] }
+            }
+        })
     }
 }
 
 fn base_axes(kind: ViewKind) -> Axes {
     let (eye, up) = kind.camera();
     let right = up.cross(eye).normalize();
-    Axes { right, up: eye.cross(right), eye, on: DVec3::ZERO }
+    Axes { right, up: eye.cross(right), eye, on: DVec3::ZERO, fold: None }
 }
 
 impl SectionDef {
-    /// Where a half section stops, across its own view, and whether what is cut away lies to the
-    /// right of there.
-    pub fn split(&self) -> Result<Option<(f64, bool)>, String> {
-        let ax = self.axes()?;
-        let p = base_axes(self.of);
-        let x = |v: [f64; 2]| (p.right * v[0] + p.up * v[1]).dot(ax.right);
+    /// How the view its line is drawn on is looked at.
+    fn base(&self, spec: &Spec) -> Result<Axes, String> {
+        match self.of {
+            ViewKind::Front | ViewKind::Top | ViewKind::Right => Ok(base_axes(self.of)),
+            // only on those before it, so that none hangs on itself
+            ViewKind::Section(n) => {
+                let end = spec.sections.iter().position(|s| s.name == self.name).unwrap_or(spec.sections.len());
+                let of = spec.sections[..end].iter().find(|s| s.name == n).ok_or(format!("there is no section {n} made before it"))?;
+                let ax = of.axes(spec)?;
+                if ax.fold.is_some() {
+                    return Err(format!("section {n} has a bend, so no plane is one line across it: use another view"));
+                }
+                Ok(ax)
+            }
+            _ => Err("a section line goes on the front, top or right view, or on another section".into()),
+        }
+    }
+
+    /// Whether the line runs up its own view rather than across it: places along it are then
+    /// heights, not distances to the right.
+    pub fn upright(&self) -> bool {
+        let d = DVec2::from(self.line[1]) - DVec2::from(self.line[0]);
+        d.x.abs() < d.y.abs()
+    }
+
+    /// Where a half section stops, along its line, and whether what is cut away lies further
+    /// on than there.
+    pub fn split(&self, spec: &Spec) -> Result<Option<(f64, bool)>, String> {
+        let (ax, p) = (self.axes(spec)?, self.base(spec)?);
+        let along = if self.upright() { ax.up } else { ax.right };
+        let x = |v: [f64; 2]| (p.right * v[0] + p.up * v[1]).dot(along);
         Ok((self.half && !self.uncut).then(|| (x(self.line[1]), x(self.line[0]) > x(self.line[1]))))
     }
 
-    /// The stretches across its own view, from left to right, and how far in front of the line's
-    /// first point each is cut; not cut at all past the end of a half section.
-    pub fn bands(&self) -> Result<Vec<(f64, f64, Option<f64>)>, String> {
-        let (ax, p) = (self.axes()?, base_axes(self.of));
+    /// The stretches of its own view along the line, from left to right or, for an upright
+    /// line, from the foot up, and how far in front of the line's first point each is cut; not
+    /// cut at all past the end of a half section. An aligned one is a single stretch, as it
+    /// is seen.
+    pub fn bands(&self, spec: &Spec) -> Result<Vec<(f64, f64, Option<f64>)>, String> {
+        let (ax, p) = (self.axes(spec)?, self.base(spec)?);
         let end = f64::INFINITY;
         if !self.steps.is_empty() && (self.half || self.uncut) {
             return Err("only a whole section can have steps".into());
         }
-        if let Some((x, right)) = self.split()? {
+        if self.bend.is_some() && (self.half || self.uncut || !self.steps.is_empty()) {
+            return Err("only a whole section without steps can have a bend".into());
+        }
+        if let Some((x, right)) = self.split(spec)? {
             return Ok(if right { vec![(-end, x, None), (x, end, Some(0.0))] } else { vec![(-end, x, Some(0.0)), (x, end, None)] });
         }
         let space = |v: [f64; 2]| p.right * v[0] + p.up * v[1];
-        let x = |v| space(v).dot(ax.right);
+        let along = if self.upright() { ax.up } else { ax.right };
+        let x = |v| space(v).dot(along);
         let way = (x(self.line[1]) - x(self.line[0])).signum();
         // going along the line, then turned round if that is from right to left
         let (mut at, mut depth, mut out) = (-end, 0.0, Vec::new());
@@ -758,33 +931,43 @@ impl SectionDef {
     }
 
     /// Is this point of the model cut away?
-    pub fn takes(&self, p: DVec3) -> bool {
-        let (Ok(ax), Ok(bands)) = (self.axes(), self.bands()) else { return false };
-        let (x, z) = (p.dot(ax.right), (p - ax.on).dot(ax.eye));
+    pub fn takes(&self, spec: &Spec, p: DVec3) -> bool {
+        let (Ok(ax), Ok(bands)) = (self.axes(spec), self.bands(spec)) else { return false };
+        if let Some(f) = ax.fold {
+            // what neither half shows is as good as gone
+            return f.half(&[p]).is_none_or(|h| f.depth(h, p) > 1e-6);
+        }
+        let (x, z) = (p.dot(if self.upright() { ax.up } else { ax.right }), (p - ax.on).dot(ax.eye));
         !self.uncut && bands.iter().any(|b| x > b.0 + 1e-6 && x < b.1 - 1e-6 && b.2.is_some_and(|d| z > d + 1e-6))
     }
 
     /// How the section is looked at.
-    pub fn axes(&self) -> Result<Axes, String> {
-        if !matches!(self.of, ViewKind::Front | ViewKind::Top | ViewKind::Right) {
-            return Err("a section line goes on the front, top or right view".into());
-        }
-        let p = base_axes(self.of);
+    pub fn axes(&self, spec: &Spec) -> Result<Axes, String> {
+        let p = self.base(spec)?;
         let [a, b] = self.line.map(DVec2::from);
         let d = (b - a).try_normalize().ok_or("the section line has no length")?;
         let space = |v: DVec2| p.right * v.x + p.up * v.y;
         let on = space(a);
         let side = if self.flip { -1.0 } else { 1.0 };
         // a line across is looked at from above, one up the view from its right
-        Ok(if d.x.abs() >= d.y.abs() {
+        let mut ax = if !self.upright() {
             let d = d * d.x.signum();
             let (right, eye) = (space(d), space(d.perp()) * side);
-            Axes { right, up: eye.cross(right), eye, on }
+            Axes { right, up: eye.cross(right), eye, on, fold: None }
         } else {
             let d = d * d.y.signum();
             let (up, eye) = (space(d), space(-d.perp()) * side);
-            Axes { right: up.cross(eye), up, eye, on }
-        })
+            Axes { right: up.cross(eye), up, eye, on, fold: None }
+        };
+        if let Some(c) = self.bend.map(DVec2::from) {
+            let e = (c - b).try_normalize().filter(|_| c.distance(b) > 1e-6).ok_or("the line ends where it bends")?;
+            if d.dot(e) < -0.999 {
+                return Err("the line turns back on itself at its bend".into());
+            }
+            let turn = DQuat::from_rotation_arc(space(d), space(e));
+            ax.fold = Some(Fold { at: space(b), ways: [space(d), space(e)], eyes: [ax.eye, turn * ax.eye], turn });
+        }
+        Ok(ax)
     }
 }
 
@@ -803,10 +986,47 @@ impl Spec {
     }
 }
 
+/// Looks at a section from its other side. What is drawn on it stays where it is on the part:
+/// its details, and its sections, with theirs.
+pub fn flip(spec: &mut Spec, name: char) -> Result<(), String> {
+    let before = spec.clone();
+    let Some(s) = spec.sections.iter_mut().find(|s| s.name == name) else { return Err(format!("there is no section {name}")) };
+    s.flip = !s.flip;
+    // the views that are turned, each before those on it
+    let mut turned = vec![name];
+    for i in 0..spec.sections.len() {
+        let ViewKind::Section(of) = spec.sections[i].of else { continue };
+        if !turned.contains(&of) {
+            continue;
+        }
+        let (was, now) = (axes(&before, ViewKind::Section(of))?, axes(spec, ViewKind::Section(of))?);
+        let same = |p: [f64; 2]| now.project(was.right * p[0] + was.up * p[1]).to_array();
+        let own = spec.sections[i].name;
+        let s = &mut spec.sections[i];
+        s.line = s.line.map(same);
+        s.steps.iter_mut().for_each(|p| *p = same(*p));
+        s.bend = s.bend.map(same);
+        if axes(spec, ViewKind::Section(own))?.eye.dot(axes(&before, ViewKind::Section(own))?.eye) < 0.0 {
+            spec.sections[i].flip ^= true;
+        }
+        turned.push(own);
+    }
+    for i in 0..spec.details.len() {
+        let of = spec.details[i].of;
+        if matches!(of, ViewKind::Section(n) if turned.contains(&n)) {
+            let (was, now) = (axes(&before, of)?, axes(spec, of)?);
+            let [x, y] = spec.details[i].at;
+            // the bend of an aligned section does not matter: both are where the view shows it
+            spec.details[i].at = now.project(was.right * x + was.up * y).to_array();
+        }
+    }
+    Ok(())
+}
+
 /// How a view looks at the model.
 pub fn axes(spec: &Spec, kind: ViewKind) -> Result<Axes, String> {
     match kind {
-        ViewKind::Section(n) => spec.sections.iter().find(|s| s.name == n).ok_or(format!("there is no section {n}"))?.axes(),
+        ViewKind::Section(n) => spec.sections.iter().find(|s| s.name == n).ok_or(format!("there is no section {n}"))?.axes(spec),
         ViewKind::Detail(n) => match spec.details.iter().find(|d| d.name == n).ok_or(format!("there is no detail {n}"))?.of {
             ViewKind::Detail(_) => Err("a detail of a detail is not supported".into()),
             of => axes(spec, of),
@@ -1034,7 +1254,7 @@ fn draw_balloons(items: &mut Vec<Item>, spec: &Spec, placed: &[Placed]) -> Resul
     let mut tips = Vec::new();
     for b in &spec.balloons {
         if let Some(v) = placed.iter().find(|v| v.kind == b.view) {
-            tips.push((b, v, v.to_sheet(axes(spec, b.view)?.project(b.at))));
+            tips.push((b, v, v.to_sheet(axes(spec, b.view)?.see(b.at))));
         }
     }
     let mut taken: Vec<DVec2> = tips.iter().filter_map(|(b, _, a)| b.offset.map(|o| *a + DVec2::from(o))).collect();
@@ -1119,6 +1339,8 @@ fn sweep(items: &mut Vec<Item>, c: DVec2, start: f64, turn: f64, radius: f64, t:
 /// One dimension, drawn on a placed view.
 pub fn dimension(spec: &Spec, v: &Placed, d: &Dim) -> Result<(Vec<Item>, DimBox), String> {
     let ax = axes(spec, v.kind)?;
+    // from here on nothing is turned any more
+    let d = &Dim { shape: ax.shape(&d.shape)?, ..d.clone() };
     let at = |p: DVec3| v.to_sheet(ax.project(p));
     let mut items = Vec::new();
     let full = |sym: &str, value: f64, size: bool| Words::of(spec, d, sym, value, false, size);
@@ -1403,7 +1625,7 @@ fn break_line(items: &mut Vec<Item>, v: &Placed, i: usize, at: f64) {
 }
 
 /// The line a section is cut along, with arrows the way it is looked at.
-fn cut_line(items: &mut Vec<Item>, v: &Placed, s: &SectionDef) -> Result<(), String> {
+fn cut_line(items: &mut Vec<Item>, spec: &Spec, v: &Placed, s: &SectionDef) -> Result<(), String> {
     let [a, b] = s.line.map(|p| v.to_sheet(DVec2::from(p)));
     let d = (b - a).normalize_or_zero();
     // across the whole view, as the cut is
@@ -1414,9 +1636,10 @@ fn cut_line(items: &mut Vec<Item>, v: &Placed, s: &SectionDef) -> Result<(), Str
         s1 = a.distance(b);
     }
     let eye = {
-        let (ax, base) = (s.axes()?, base_axes(s.of));
-        base.project(ax.eye)
+        let (ax, base) = (s.axes(spec)?, s.base(spec)?);
+        [ax.eye, ax.fold.map_or(ax.eye, |f| f.eyes[1])].map(|e| base.project(e))
     };
+    let [eye, eye2] = eye;
     if s.uncut {
         // only an arrow, the way it is looked at
         let m = (a + b) / 2.0;
@@ -1426,6 +1649,7 @@ fn cut_line(items: &mut Vec<Item>, v: &Placed, s: &SectionDef) -> Result<(), Str
         return Ok(());
     }
     let (p, mut q) = (a + d * s0, a + d * s1);
+    let mut d2 = d;
     let mut corners_of = Vec::new();
     let mut dashes = |from: DVec2, d: DVec2, mut x: f64, to: f64| {
         while x < to {
@@ -1454,7 +1678,15 @@ fn cut_line(items: &mut Vec<Item>, v: &Placed, s: &SectionDef) -> Result<(), Str
             path.extend([from + d * (to - from).dot(d), to]);
             from = to;
         }
-        q = from + d * (s1 - (from - a).dot(d));
+        if let Some(c) = s.bend {
+            // on from the bend, out of the view as well
+            path.push(b);
+            d2 = (v.to_sheet(DVec2::from(c)) - b).normalize_or(d);
+            s1 = corners.map(|c| (c - b).dot(d2)).into_iter().fold(0.0, f64::max) + 5.0;
+            q = b + d2 * s1;
+        } else {
+            q = from + d * (s1 - (from - a).dot(d));
+        }
         path.push(q);
         let last = path.len() - 2;
         for (i, w) in path.windows(2).enumerate() {
@@ -1471,7 +1703,7 @@ fn cut_line(items: &mut Vec<Item>, v: &Placed, s: &SectionDef) -> Result<(), Str
         }
     }
     items.append(&mut corners_of);
-    for (end, inward) in [(p, d), (q, -d)].into_iter().take(if s.half { 1 } else { 2 }) {
+    for (end, inward, eye) in [(p, d, eye), (q, -d2, eye2)].into_iter().take(if s.half { 1 } else { 2 }) {
         items.push(line(vec![end, end + inward * 6.0], Pen::Visible));
         let tip = end - eye * 9.0;
         items.push(line(vec![end, tip], Pen::Thin));
@@ -1522,18 +1754,15 @@ pub fn compose(views: &[ViewData], spec: &Spec) -> Result<(Page, Vec<(Part, Stri
             items.extend(runs.into_iter().map(|r| line(r.into_iter().map(|p| v.to_sheet(p)).collect(), pen)));
         };
         // where a half section stops there is no edge, only a centre line
-        let split = match base {
-            ViewKind::Section(n) => spec.sections.iter().find(|s| s.name == n).map(|s| s.split()).transpose()?.flatten().map(|s| s.0),
-            _ => None,
-        };
-        let there = |p: &DVec2| split.is_some_and(|x| (p.x - x).abs() < 1e-5);
+        let section = if let ViewKind::Section(n) = base { spec.sections.iter().find(|s| s.name == n) } else { None };
+        let split = section.map(|s| s.split(spec)).transpose()?.flatten().map(|s| s.0);
+        // along the line: across the view, or up it
+        let along = usize::from(section.is_some_and(|s| s.upright()));
+        let there = |p: &DVec2| split.is_some_and(|x| (p[along] - x).abs() < 1e-5);
         // nor where an offset section steps: there is not even a line
-        let mut steps = match base {
-            ViewKind::Section(n) => spec.sections.iter().find(|s| s.name == n && !s.steps.is_empty()).map(|s| s.bands()).transpose()?.unwrap_or_default(),
-            _ => vec![],
-        };
+        let mut steps = section.filter(|s| !s.steps.is_empty()).map(|s| s.bands(spec)).transpose()?.unwrap_or_default();
         steps.pop();
-        let stepped = |c: &ViewCurve| steps.iter().any(|b| c.points.iter().all(|p| (p.x - b.1).abs() < 1e-5));
+        let stepped = |c: &ViewCurve| steps.iter().any(|b| c.points.iter().all(|p| (p[along] - b.1).abs() < 1e-5));
         for c in data.curves.iter().filter(|c| !c.points.iter().all(there) && !stepped(c)) {
             // hidden lines only where they help
             if c.hidden && (!spec.show_hidden || base == ViewKind::Iso || spec.cuts(base)) {
@@ -1552,8 +1781,12 @@ pub fn compose(views: &[ViewData], spec: &Spec) -> Result<(Page, Vec<(Part, Stri
         if spec.centres && base != ViewKind::Iso {
             let shown: Vec<&ViewCurve> = data.curves.iter().filter(|c| !c.hidden || (spec.show_hidden && !spec.cuts(base))).collect();
             let ax = axes(spec, base)?;
-            let around = if spec.bolt_circles { rings(&spec.rounds, &ax, &shown) } else { vec![] };
-            centres = centre_lines(&spec.rounds, &ax, &shown, v.scale, &around);
+            // round a bend no ring of holes is one circle
+            let around = if spec.bolt_circles && ax.fold.is_none() { rings(&spec.rounds, &ax, &shown) } else { vec![] };
+            centres = match ax.fold {
+                Some(f) => folded_centre_lines(&spec.rounds, &ax, &f, &shown, v.scale),
+                None => centre_lines(&spec.rounds, &ax, &shown, v.scale, &around),
+            };
             for g in &around {
                 for dash in chain_circle(g.centre, g.radius, v.scale) {
                     draw(&dash, Pen::Centre);
@@ -1568,8 +1801,8 @@ pub fn compose(views: &[ViewData], spec: &Spec) -> Result<(Page, Vec<(Part, Stri
         }
         if let Some(x) = split {
             centres.retain(|l| !l.iter().all(there));
-            let (lo, hi) = data.curves.iter().flat_map(|c| &c.points).fold((f64::MAX, f64::MIN), |m, p| (m.0.min(p.y), m.1.max(p.y)));
-            centres.push([DVec2::new(x, lo - PAST / v.scale), DVec2::new(x, hi + PAST / v.scale)]);
+            let (lo, hi) = data.curves.iter().flat_map(|c| &c.points).fold((f64::MAX, f64::MIN), |m, p| (m.0.min(p[1 - along]), m.1.max(p[1 - along])));
+            centres.push([lo - PAST / v.scale, hi + PAST / v.scale].map(|y| if along == 0 { DVec2::new(x, y) } else { DVec2::new(y, x) }));
         }
         for [a, b] in centres {
             let runs = match round {
@@ -1606,7 +1839,7 @@ pub fn compose(views: &[ViewData], spec: &Spec) -> Result<(Page, Vec<(Part, Stri
             crate::dimension(&mut items, v.at, v.at + DVec2::new(0.0, v.size.y), -8.0, trim_to(e.y, spec.decimals), false);
         }
         for s in spec.sections.iter().filter(|s| s.of == v.kind) {
-            cut_line(&mut items, v, s)?;
+            cut_line(&mut items, spec, v, s)?;
         }
         for d in spec.details.iter().filter(|d| d.of == v.kind) {
             let (c, r) = (v.to_sheet(DVec2::from(d.at)), d.radius * v.scale);
@@ -1623,7 +1856,7 @@ pub fn compose(views: &[ViewData], spec: &Spec) -> Result<(Page, Vec<(Part, Stri
             }
             return Err(format!("the {} view is empty: nothing to annotate", a.view.label()));
         };
-        let at = v.to_sheet(axes(spec, a.view)?.project(a.at));
+        let at = v.to_sheet(axes(spec, a.view)?.see(a.at));
         let off = if a.offset == [0.0, 0.0] { DVec2::new(12.0, 12.0) } else { DVec2::from(a.offset) };
         annotate(&mut items, at, at + off, &a.kind);
     }
@@ -1646,7 +1879,7 @@ pub fn compose(views: &[ViewData], spec: &Spec) -> Result<(Page, Vec<(Part, Stri
         let tip = match m.at {
             None => None,
             Some((kind, p)) => match placed.iter().find(|v| v.kind == kind) {
-                Some(v) => Some(v.to_sheet(axes(spec, kind)?.project(p))),
+                Some(v) => Some(v.to_sheet(axes(spec, kind)?.see(p))),
                 None => {
                     faults.push((Part::Mark(m.id), "its view is not on the sheet".into()));
                     continue;
@@ -1831,7 +2064,7 @@ mod tests {
 
     #[test]
     fn a_section_is_looked_at_square_to_its_line() {
-        let s = |of, line, flip| SectionDef { name: 'A', of, line, flip, half: false, uncut: false, steps: vec![] }.axes().unwrap();
+        let s = |of, line, flip| SectionDef { name: 'A', of, line, flip, half: false, uncut: false, steps: vec![], bend: None }.axes(&Spec::default()).unwrap();
         // across the front view: the same axes as the top view, from below when flipped
         let a = s(ViewKind::Front, [[0.0, 10.0], [60.0, 10.0]], false);
         assert_eq!((a.right, a.up, a.eye), (DVec3::X, DVec3::Y, DVec3::Z));
@@ -1849,9 +2082,9 @@ mod tests {
                 }
             }
         }
-        assert!(SectionDef { name: 'A', of: ViewKind::Iso, line: [[0.0; 2], [1.0; 2]], flip: false, half: false, uncut: false, steps: vec![] }.axes().is_err());
+        assert!(SectionDef { name: 'A', of: ViewKind::Iso, line: [[0.0; 2], [1.0; 2]], flip: false, half: false, uncut: false, steps: vec![], bend: None }.axes(&Spec::default()).is_err());
         // a half section is cut on the side its line starts, whichever way it is looked at
-        let h = |line, flip| SectionDef { name: 'A', of: ViewKind::Top, line, flip, half: true, uncut: false, steps: vec![] }.split().unwrap();
+        let h = |line, flip| SectionDef { name: 'A', of: ViewKind::Top, line, flip, half: true, uncut: false, steps: vec![], bend: None }.split(&Spec::default()).unwrap();
         for flip in [false, true] {
             assert_eq!(h([[0.0, 20.0], [30.0, 20.0]], flip), Some((30.0, false)));
             assert_eq!(h([[60.0, 20.0], [30.0, 20.0]], flip), Some((30.0, true)));
@@ -1955,7 +2188,7 @@ mod tests {
         views.push(ViewData { kind: ViewKind::Section('A'), curves: rect(40.0, 20.0), cut: vec![vec![vec![DVec2::ZERO, DVec2::new(40.0, 0.0), DVec2::new(40.0, 20.0), DVec2::new(0.0, 20.0)]]] });
         views.push(ViewData { kind: ViewKind::Detail('B'), curves: vec![], cut: vec![] });
         let mut spec = Spec {
-            sections: vec![SectionDef { name: 'A', of: ViewKind::Front, line: [[30.0, 0.0], [30.0, 20.0]], flip: false, half: false, uncut: false, steps: vec![] }],
+            sections: vec![SectionDef { name: 'A', of: ViewKind::Front, line: [[30.0, 0.0], [30.0, 20.0]], flip: false, half: false, uncut: false, steps: vec![], bend: None }],
             details: vec![DetailDef { name: 'B', of: ViewKind::Front, at: [60.0, 20.0], radius: 8.0, factor: 2.0 }],
             ..Default::default()
         };

@@ -472,7 +472,7 @@ fn a_saved_drawing_cuts_enlarges_and_follows_the_model() {
     let mut d = Drawing::new("Sheet 1", "drawn");
     d.spec.dimensions = false;
     // through the hole, seen from the front: a line across the top view, looked at from below it
-    d.spec.sections = vec![SectionDef { name: 'A', of: ViewKind::Top, line: [[0.0, 20.0], [60.0, 20.0]], flip: true, half: false, uncut: false, steps: vec![] }];
+    d.spec.sections = vec![SectionDef { name: 'A', of: ViewKind::Top, line: [[0.0, 20.0], [60.0, 20.0]], flip: true, half: false, uncut: false, steps: vec![], bend: None }];
     d.spec.details = vec![DetailDef { name: 'B', of: ViewKind::Section('A'), at: [30.0, 10.0], radius: 9.0, factor: 2.0 }];
     let mut cache = Default::default();
     let drawn = construct_io::drawing::draw(&mut e, &scene, &doc, &d, &mut cache).unwrap();
@@ -589,7 +589,7 @@ fn a_slanted_face_is_seen_square_on() {
     let mut d = Drawing::new("Sheet 1", "wedge");
     d.spec.dimensions = false;
     // half is of no account when nothing is cut
-    d.spec.sections = vec![SectionDef { name: 'A', of: ViewKind::Top, line: [[40.0, 0.0], [0.0, 30.0]], flip: false, half: true, uncut: true, steps: vec![] }];
+    d.spec.sections = vec![SectionDef { name: 'A', of: ViewKind::Top, line: [[40.0, 0.0], [0.0, 30.0]], flip: false, half: true, uncut: true, steps: vec![], bend: None }];
     let mut cache = Default::default();
     let drawn = construct_io::drawing::draw(&mut e, &scene, &doc, &d, &mut cache).unwrap();
     let v = drawn.views.iter().find(|v| v.kind == ViewKind::Section('A')).unwrap();
@@ -656,7 +656,7 @@ fn a_half_section_shows_both_sides() {
         (0.0, [0.0, 25.0], vec![0.0, 25.0, 60.0, 40.0, 45.0]),
         (60.0, [35.0, 60.0], vec![0.0, 35.0, 60.0, 20.0, 4.0]),
     ] {
-        d.spec.sections = vec![SectionDef { name: 'A', of: ViewKind::Top, line: [[start, 20.0], [30.0, 20.0]], flip: true, half: true, uncut: false, steps: vec![] }];
+        d.spec.sections = vec![SectionDef { name: 'A', of: ViewKind::Top, line: [[start, 20.0], [30.0, 20.0]], flip: true, half: true, uncut: false, steps: vec![], bend: None }];
         let drawn = construct_io::drawing::draw(&mut e, &scene, &doc, &d, &mut cache).unwrap();
         let v = drawn.views.iter().find(|v| v.kind == ViewKind::Section('A')).unwrap();
         // one of the two areas beside the hole
@@ -730,7 +730,7 @@ fn an_offset_section_steps_across() {
     let mut cache = Default::default();
     // drawn from the left and from the right: the same section
     for (line, steps) in [([[0.0, 15.0], [30.0, 15.0]], vec![[35.0, 45.0], [65.0, 20.0]]), ([[100.0, 20.0], [70.0, 20.0]], vec![[65.0, 45.0], [35.0, 15.0]])] {
-        d.spec.sections = vec![SectionDef { name: 'A', of: ViewKind::Top, line, flip: true, half: false, uncut: false, steps }];
+        d.spec.sections = vec![SectionDef { name: 'A', of: ViewKind::Top, line, flip: true, half: false, uncut: false, steps, bend: None }];
         let drawn = construct_io::drawing::draw(&mut e, &scene, &doc, &d, &mut cache).unwrap();
         let v = drawn.views.iter().find(|v| v.kind == ViewKind::Section('A')).unwrap();
         // 35 x 20 less the hole of 10, 30 x 20 less 10, and 35 x 20 less 8 x 12
@@ -764,7 +764,7 @@ fn an_offset_section_steps_across() {
         }
         // a dimension can go on what is left, not on what is cut away
         let s = &d.spec.sections[0];
-        assert!(s.takes(glam::DVec3::new(50.0, 25.0, 35.0)) && !s.takes(glam::DVec3::new(20.0, 25.0, 35.0)) && s.takes(glam::DVec3::new(20.0, 5.0, 0.0)));
+        assert!(s.takes(&d.spec, glam::DVec3::new(50.0, 25.0, 35.0)) && !s.takes(&d.spec, glam::DVec3::new(20.0, 25.0, 35.0)) && s.takes(&d.spec, glam::DVec3::new(20.0, 5.0, 0.0)));
     }
     let good = d.spec.sections[0].clone();
     let mut refuse = |s: SectionDef, why: &str| {
@@ -778,6 +778,254 @@ fn an_offset_section_steps_across() {
     refuse(SectionDef { steps: vec![[f64::NAN, 15.0]], ..good.clone() }, "further along");
     refuse(SectionDef { half: true, ..good.clone() }, "whole section");
     refuse(SectionDef { uncut: true, ..good }, "whole section");
+}
+
+/// A part from boxes and holes, worked out, with what a section of it needs.
+fn machined(steps: &[(PrimitiveKind, [&str; 3], bool)]) -> (Document, Engine, construct_model::engine::Scene) {
+    let (mut doc, mut h) = (Document::new("part"), History::new());
+    let mut first = None;
+    for (kind, at, own) in steps {
+        let (op, targets) = match first {
+            Some(b) if !own => (BodyOp::Cut, vec![b]),
+            _ => (BodyOp::NewBody, vec![]),
+        };
+        let kind = FeatureKind::Primitive { kind: kind.clone(), plane: PlaneRef::Origin(OriginPlane::XY), origin: at.map(String::from), op, targets };
+        let f = h.apply(&mut doc, &Command::AddFeature { name: None, kind, index: None }).unwrap().feature.unwrap();
+        first.get_or_insert(BodyId(f, 0));
+    }
+    let mut e = engine();
+    let scene = e.recompute(&doc);
+    assert_eq!(scene.errors(), 0, "{:?}", scene.status);
+    (doc, e, scene)
+}
+fn a_box(x: &str, y: &str, z: &str) -> PrimitiveKind {
+    PrimitiveKind::Box { x: x.into(), y: y.into(), z: z.into() }
+}
+fn a_pin(r: &str, h: &str) -> PrimitiveKind {
+    PrimitiveKind::Cylinder { radius: r.into(), height: h.into() }
+}
+fn ring_area(l: &[glam::DVec2]) -> f64 {
+    (0..l.len()).map(|i| l[i].perp_dot(l[(i + 1) % l.len()])).sum::<f64>().abs() / 2.0
+}
+fn span(l: &[glam::DVec2], i: usize) -> [f64; 2] {
+    l.iter().fold([f64::MAX, f64::MIN], |m, p| [m[0].min(p[i]), m[1].max(p[i])])
+}
+
+/// A line with a bend at the bore in the middle: the second leg runs 4 across for 3 down, so a
+/// hole at (24, -18) is 30 from the middle, and the edge at (40, -30) is 50.
+#[test]
+fn an_aligned_section_turns_its_second_leg() {
+    use construct_drawing::sheet::{self, DimDir};
+    use construct_drawing::{Item, Pen, SectionDef, ViewKind};
+    use construct_model::drawing::{DimKind, Drawing, DrawingDim, PointRef};
+    let part = [
+        (a_box("80", "80", "20"), ["-40", "-40", "0"], true),
+        (a_pin("8", "20"), ["0", "0", "0"], false),
+        (a_pin("5", "20"), ["-25", "0", "0"], false),
+        (a_pin("4", "20"), ["24", "-18", "0"], false),
+        // a pin of its own in that hole
+        (a_pin("2", "20"), ["24", "-18", "0"], true),
+    ];
+    let (doc, mut e, scene) = machined(&part);
+    let mut d = Drawing::new("Sheet 1", "aligned");
+    d.spec.dimensions = false;
+    let a = SectionDef { name: 'A', of: ViewKind::Top, line: [[-40.0, 0.0], [0.0, 0.0]], flip: true, half: false, uncut: false, steps: vec![], bend: Some([40.0, -30.0]) };
+    d.spec.sections = vec![a.clone()];
+    d.parts_list = true;
+    d.balloon_views = vec![ViewKind::Section('A')];
+    let mut cache = Default::default();
+    let mut drawn = construct_io::drawing::draw(&mut e, &scene, &doc, &d, &mut cache).unwrap();
+    let v = drawn.views.iter().find(|v| v.kind == ViewKind::Section('A')).unwrap().clone();
+    // before the bend 32 less a hole of 10, past it 42 less one of 8, all 20 high
+    let mut spans: Vec<[f64; 2]> = v.cut[0].iter().map(|l| span(l, 0)).collect();
+    spans.sort_by(|a, b| a[0].total_cmp(&b[0]));
+    let want = [[-40.0, -30.0], [-20.0, -8.0], [8.0, 26.0], [34.0, 50.0]];
+    assert!(spans.len() == 4 && spans.iter().flatten().zip(want.iter().flatten()).all(|(a, b)| (a - b).abs() < 1e-6), "{spans:?}");
+    let total = |i: usize| v.cut[i].iter().map(|l| ring_area(l)).sum::<f64>();
+    assert!((total(0) - 1120.0).abs() < 1e-6 && (total(1) - 80.0).abs() < 1e-6, "{} {}", total(0), total(1));
+    assert!(v.cut.iter().flatten().all(|l| { let [a, b] = span(l, 1); a.abs() < 1e-6 && (b - 20.0).abs() < 1e-6 }));
+    // the balloon of the pin points at it, past the bend
+    let of_pin = drawn.ballooned.iter().position(|b| b.iter().any(|b| *b != scene.bodies[0].id)).unwrap();
+    let at = drawn.balloons[of_pin].at;
+    assert!((at.x * 0.8 - at.y * 0.6 - 30.0).abs() < 2.0 && at.truncate().distance(glam::DVec2::new(24.0, -18.0)) < 2.0, "{at}");
+    // sizes along a leg are true; one round the bend is refused, but not a height
+    let centre = |x: f64, y: f64, z: f64| {
+        let e = drawn.edges.iter().find(|e| e.info.circle.is_some_and(|c| c.0.distance(glam::DVec3::new(x, y, z)) < 1e-6)).unwrap();
+        PointRef::Centre(e.to_ref())
+    };
+    let dim = |a, b, dir| DrawingDim { view: ViewKind::Section('A'), kind: DimKind::Linear { a, b, dir, jog: false }, offset: [0.0, 30.0], prefix: String::new(), suffix: String::new(), tolerance: None };
+    d.dims = vec![
+        dim(centre(0.0, 0.0, 20.0), centre(24.0, -18.0, 20.0), DimDir::Horizontal),
+        dim(centre(-25.0, 0.0, 20.0), centre(0.0, 0.0, 20.0), DimDir::Aligned),
+        dim(centre(-25.0, 0.0, 20.0), centre(24.0, -18.0, 20.0), DimDir::Horizontal),
+        dim(centre(-25.0, 0.0, 0.0), centre(24.0, -18.0, 20.0), DimDir::Vertical),
+    ];
+    drawn.balloons.clear();
+    let (page, faults) = drawn.page(&d).unwrap();
+    assert!(faults.len() == 1 && faults[0].0 == sheet::Part::Dim(2) && faults[0].1.contains("bend"), "{faults:?}");
+    for t in ["30", "25", "20", "SECTION A-A"] {
+        assert!(page.items.iter().any(|i| matches!(i, Item::Text { text, .. } if text == t)), "no {t}");
+    }
+    let p = page.views.iter().find(|v| v.kind == ViewKind::Section('A')).unwrap();
+    assert!((p.size / p.scale - glam::DVec2::new(90.0, 20.0)).length() < 1e-6, "{}", p.size / p.scale);
+    // uprights on the sheet: sides of holes and ends, nothing where the halves meet but the
+    // centre line of the bore
+    let upright = |x: f64, want: Pen| {
+        let x = p.to_sheet(glam::DVec2::new(x, 0.0)).x;
+        page.items.iter().any(|i| matches!(i, Item::Line { pts, pen } if *pen == want && pts.iter().all(|q| (q.x - x).abs() < 1e-4 && q.y > p.at.y - 4.0 && q.y < p.at.y + p.size.y + 4.0)))
+    };
+    for x in [-40.0, -30.0, -20.0, -8.0, 8.0, 26.0, 34.0, 50.0] {
+        assert!(upright(x, Pen::Visible), "nothing at {x}");
+    }
+    assert!(!upright(0.0, Pen::Visible));
+    for x in [-25.0, 0.0, 30.0] {
+        assert!(upright(x, Pen::Centre), "no centre line at {x}");
+    }
+    // on the top view its second arrow is square to the second leg, and points against the eye
+    let top = page.views.iter().find(|v| v.kind == ViewKind::Top).unwrap();
+    let (c, way) = (top.to_sheet(glam::DVec2::ZERO), glam::DVec2::new(0.8, -0.6));
+    let heads: Vec<glam::DVec2> = page.items.iter().filter_map(|i| if let Item::Fill { pts } = i { Some((pts[0] - (pts[1] + pts[2]) / 2.0).normalize()) } else { None }).collect();
+    assert!([glam::DVec2::Y, way.perp()].iter().all(|w| heads.iter().any(|h| h.distance(*w) < 1e-9)), "{heads:?}");
+    let drawn_on = page.items.iter().filter_map(|i| if let Item::Line { pts, .. } = i { Some(pts) } else { None }).filter(|l| l.len() == 2 && l.iter().all(|q| (*q - c).perp_dot(way).abs() < 1e-6 && (*q - c).dot(way) > -1e-6)).map(|l| l[0].distance(l[1])).sum::<f64>();
+    assert!(drawn_on > 50.0 * top.scale * 0.6, "{drawn_on}");
+    // in front of either leg is cut away; between the two halves is not shown either
+    let gone = |x: f64, y: f64| a.takes(&d.spec, glam::DVec3::new(x, y, 10.0));
+    assert!(gone(0.0, -30.0) && gone(-20.0, -1.0) && gone(20.0, -20.0) && gone(10.0, 30.0));
+    assert!(!gone(-20.0, 1.0) && !gone(20.0, 10.0) && !gone(24.0, -18.0));
+
+    // up the view: 32 below the bore, then 3 across for 4 up, 42 past it, with no hole in either
+    let up = SectionDef { line: [[0.0, -40.0], [0.0, 0.0]], bend: Some([30.0, 40.0]), ..a.clone() };
+    for flip in [false, true] {
+        d.dims.clear();
+        d.spec.sections = vec![SectionDef { flip, ..up.clone() }];
+        let drawn = construct_io::drawing::draw(&mut e, &scene, &doc, &d, &mut cache).unwrap();
+        let v = drawn.views.iter().find(|v| v.kind == ViewKind::Section('A')).unwrap();
+        let mut spans: Vec<[f64; 2]> = v.cut[0].iter().map(|l| span(l, 1)).collect();
+        spans.sort_by(|a, b| a[0].total_cmp(&b[0]));
+        assert!(spans.len() == 2 && spans.iter().flatten().zip([-40.0, -8.0, 8.0, 50.0]).all(|(a, b)| (a - b).abs() < 1e-6), "{spans:?}");
+        assert!((v.cut[0].iter().map(|l| ring_area(l)).sum::<f64>() - 1480.0).abs() < 1e-6);
+        // the lines lie where the cut does; from the other side the corner of the plate at
+        // (40, 40) stands behind the second leg, 0.6 x 40 + 0.8 x 40 along it
+        let lines = v.curves.iter().flat_map(|c| c.points.iter().copied()).collect::<Vec<_>>();
+        let cut = v.cut[0].concat();
+        let end = if flip { 56.0 } else { 50.0 };
+        for (got, want) in [(span(&lines, 0), span(&cut, 0)), (span(&lines, 1), [-40.0, end])] {
+            assert!(got.iter().zip(want).all(|(a, b)| (a - b).abs() < 1e-6), "flip {flip}: {got:?} for {want:?}");
+        }
+    }
+
+    let mut doc = doc;
+    let mut refuse = |s: SectionDef, why: &str| {
+        d.spec.sections = vec![s];
+        let e = History::new().apply(&mut doc, &Command::SetDrawings { drawings: vec![d.clone()] }).unwrap_err().to_string();
+        assert!(e.contains(why), "{e}");
+    };
+    refuse(SectionDef { bend: Some([-40.0, 0.0]), ..a.clone() }, "back on itself");
+    refuse(SectionDef { bend: Some([0.0, 0.0]), ..a.clone() }, "ends where it bends");
+    refuse(SectionDef { half: true, ..a.clone() }, "can have a bend");
+    refuse(SectionDef { steps: vec![[-10.0, 5.0]], ..a.clone() }, "can have a bend");
+    // sections saved before there were bends open as they were, and are written the same
+    let old = r#"{"name":"A","of":"Top","line":[[0.0,20.0],[60.0,20.0]],"flip":true}"#;
+    let s: SectionDef = serde_json::from_str(old).unwrap();
+    assert!(s.bend.is_none() && serde_json::to_string(&s).unwrap() == old);
+    let s: SectionDef = serde_json::from_str(&serde_json::to_string(&a).unwrap()).unwrap();
+    assert_eq!(s, a);
+}
+
+/// A section drawn on a section cuts the whole part, also what the first one took away.
+#[test]
+fn a_section_of_a_section_cuts_the_whole_part() {
+    use construct_drawing::sheet;
+    use construct_drawing::{DetailDef, SectionDef, ViewKind};
+    use construct_model::drawing::Drawing;
+    // through the hole at y 20, and one 12 deep at y 8, in the half that A-A cuts away
+    let part = [(a_box("60", "40", "20"), ["0", "0", "0"], true), (a_pin("5", "20"), ["15", "20", "0"], false), (a_pin("3", "12"), ["15", "8", "8"], false)];
+    let (mut doc, mut e, scene) = machined(&part);
+    let mut d = Drawing::new("Sheet 1", "twice");
+    d.spec.dimensions = false;
+    let s = |name, of, line| SectionDef { name, of, line, flip: false, half: false, uncut: false, steps: vec![], bend: None };
+    let a = SectionDef { flip: true, ..s('A', ViewKind::Top, [[0.0, 20.0], [60.0, 20.0]]) };
+    d.spec.sections = vec![a.clone(), s('B', ViewKind::Section('A'), [[15.0, 0.0], [15.0, 20.0]]), s('C', ViewKind::Section('B'), [[0.0, 10.0], [40.0, 10.0]])];
+    d.spec.details = vec![DetailDef { name: 'D', of: ViewKind::Section('A'), at: [15.0, 5.0], radius: 4.0, factor: 2.0 }];
+    let mut areas = |d: &Drawing| {
+        let drawn = construct_io::drawing::draw(&mut e, &scene, &doc, d, &mut Default::default()).unwrap();
+        assert!(drawn.page(d).unwrap().1.is_empty());
+        ['A', 'B', 'C'].map(|n| drawn.views.iter().find(|v| v.kind == ViewKind::Section(n)).unwrap().cut[0].iter().map(|l| ring_area(l)).sum::<f64>())
+    };
+    // A: 50 x 20. B at x 15: 40 x 20 less 10 x 20 and 6 x 12. C at height 10: the plate less
+    // both holes, drawn as polygons within 0.02 of the circles
+    let round = std::f64::consts::PI * (25.0 + 9.0);
+    let check = |[a, b, c]: [f64; 3]| assert!((a - 1000.0).abs() < 1e-6 && (b - 528.0).abs() < 1e-6 && (c - (2400.0 + round)).abs() < 1.5, "{a} {b} {c}");
+    // the outline and both holes come as loops of their own, so their areas add up here
+    check(areas(&d));
+    // turned round, everything drawn on A is still about the same place of the part
+    let eyes = |d: &Drawing| ['B', 'C'].map(|n| sheet::axes(&d.spec, ViewKind::Section(n)).unwrap().eye);
+    let detail = |d: &Drawing| { let ax = sheet::axes(&d.spec, ViewKind::Section('A')).unwrap(); ax.right * d.spec.details[0].at[0] + ax.up * d.spec.details[0].at[1] };
+    let (was, at) = (eyes(&d), detail(&d));
+    assert!(at.distance(glam::DVec3::new(15.0, 0.0, 5.0)) < 1e-9);
+    sheet::flip(&mut d.spec, 'A').unwrap();
+    assert!(!d.spec.sections[0].flip && d.spec.sections[1].line != [[15.0, 0.0], [15.0, 20.0]]);
+    assert!(eyes(&d).iter().zip(was).all(|(a, b)| a.distance(b) < 1e-9) && detail(&d).distance(at) < 1e-9);
+    check(areas(&d));
+    sheet::flip(&mut d.spec, 'B').unwrap();
+    assert!(eyes(&d)[0].distance(-was[0]) < 1e-9 && eyes(&d)[1].distance(was[1]) < 1e-9);
+    check(areas(&d));
+    // a section hangs only on one before it that is one plane
+    let mut refuse = |sections: Vec<SectionDef>, why: &str| {
+        let mut bad = Drawing::new("Sheet 1", "twice");
+        bad.spec.sections = sections;
+        let e = History::new().apply(&mut doc, &Command::SetDrawings { drawings: vec![bad] }).unwrap_err().to_string();
+        assert!(e.contains(why), "{e}");
+    };
+    let on = |name, of| s(name, ViewKind::Section(of), [[15.0, 0.0], [15.0, 20.0]]);
+    refuse(vec![on('B', 'A'), a.clone()], "no section A made before");
+    refuse(vec![on('A', 'A')], "no section A made before");
+    refuse(vec![on('A', 'B'), on('B', 'A')], "no section B made before");
+    refuse(vec![SectionDef { line: [[0.0, 20.0], [30.0, 20.0]], bend: Some([50.0, 30.0]), ..a }, on('B', 'A')], "has a bend");
+}
+
+/// Half and offset sections along a line that goes up its view: cut where the line runs, not
+/// square to it.
+#[test]
+fn half_and_offset_sections_run_up_a_view_too() {
+    use construct_drawing::{Item, Pen, SectionDef, ViewKind};
+    use construct_model::drawing::Drawing;
+    let (doc, mut e, scene) = machined(&[(a_box("60", "40", "20"), ["0", "0", "0"], true)]);
+    let mut d = Drawing::new("Sheet 1", "up");
+    d.spec.dimensions = false;
+    let s = |line, half, steps| SectionDef { name: 'A', of: ViewKind::Top, line, flip: false, half, uncut: false, steps, bend: None };
+    let cases = [
+        // from y 0 to 20 at x 30, and from 40 down to 25: 20 x 20 and 15 x 20
+        (s([[30.0, 0.0], [30.0, 20.0]], true, vec![]), vec![[0.0, 20.0]], Some(20.0)),
+        (s([[30.0, 40.0], [30.0, 25.0]], true, vec![]), vec![[25.0, 40.0]], Some(25.0)),
+        // up at x 30, from y 25 on at x 45
+        (s([[30.0, 0.0], [30.0, 15.0]], false, vec![[45.0, 25.0]]), vec![[0.0, 25.0], [25.0, 40.0]], None),
+    ];
+    for (s, want, middle) in cases {
+        d.spec.sections = vec![s];
+        for flip in [false, true] {
+            d.spec.sections[0].flip = flip;
+            let drawn = construct_io::drawing::draw(&mut e, &scene, &doc, &d, &mut Default::default()).unwrap();
+            let v = drawn.views.iter().find(|v| v.kind == ViewKind::Section('A')).unwrap();
+            let mut got: Vec<[f64; 2]> = v.cut[0].iter().map(|l| span(l, 1)).collect();
+            got.sort_by(|a, b| a[0].total_cmp(&b[0]));
+            assert!(got.len() == want.len() && got.iter().flatten().zip(want.iter().flatten()).all(|(a, b)| (a - b).abs() < 1e-6), "{got:?} {want:?}");
+            for l in &v.cut[0] {
+                let [a, b] = span(l, 1);
+                assert!((ring_area(l) - (b - a) * 20.0).abs() < 1e-6);
+            }
+            let (page, _) = drawn.page(&d).unwrap();
+            let p = page.views.iter().find(|v| v.kind == ViewKind::Section('A')).unwrap();
+            assert!((p.size / p.scale - glam::DVec2::new(20.0, 40.0)).length() < 1e-6);
+            // the level line where the cut changes: a centre line in a half section, else none
+            let level = |y: f64, want: Pen| {
+                let y = p.to_sheet(glam::DVec2::new(0.0, y)).y;
+                page.items.iter().any(|i| matches!(i, Item::Line { pts, pen } if *pen == want && pts.iter().all(|q| (q.y - y).abs() < 1e-4 && q.x > p.at.x - 4.0 && q.x < p.at.x + p.size.x + 4.0)))
+            };
+            let y = middle.unwrap_or(25.0);
+            assert!(level(y, Pen::Centre) == middle.is_some() && !level(y, Pen::Visible) && level(0.0, Pen::Visible));
+        }
+    }
 }
 
 #[test]
@@ -1712,7 +1960,7 @@ fn a_long_part_is_drawn_broken() {
     assert_eq!(scene.errors(), 0, "{:?}", scene.status);
     let mut d = Drawing::new("Sheet 1", "bar");
     d.spec.centres = true;
-    d.spec.sections = vec![SectionDef { name: 'A', of: ViewKind::Top, line: [[0.0, 15.0], [400.0, 15.0]], flip: false, half: false, uncut: false, steps: vec![] }];
+    d.spec.sections = vec![SectionDef { name: 'A', of: ViewKind::Top, line: [[0.0, 15.0], [400.0, 15.0]], flip: false, half: false, uncut: false, steps: vec![], bend: None }];
     d.spec.breaks = vec![Break { along: Along::X, from: 60.0, to: 340.0 }];
     let drawn = construct_io::drawing::draw(&mut e, &scene, &doc, &d, &mut Default::default()).unwrap();
     let hole = |x: f64| PointRef::Centre(drawn.edges.iter().find(|o| o.info.circle.is_some_and(|c| c.0.x == x && c.0.z > 19.0)).unwrap().to_ref());
@@ -2251,7 +2499,7 @@ fn balloons_point_at_what_a_view_shows() {
     let mut d = Drawing::new("Sheet 1", "set");
     assert!(!serde_json::to_string(&d).unwrap().contains("balloon_views"), "nothing is written for the usual view");
     d.parts_list = true;
-    let line = |y: f64| SectionDef { name: 'A', of: V::Top, line: [[-30.0, y], [120.0, y]], flip: true, half: false, uncut: false, steps: vec![] };
+    let line = |y: f64| SectionDef { name: 'A', of: V::Top, line: [[-30.0, y], [120.0, y]], flip: true, half: false, uncut: false, steps: vec![], bend: None };
     d.spec.sections = vec![line(12.0)];
     d.spec.details = vec![DetailDef { name: 'B', of: V::Front, at: [50.0, 5.0], radius: 4.0, factor: 2.0 }];
     d.balloon_views = vec![V::Front, V::Top, V::Iso, V::Section('A'), V::Detail('B'), V::Section('Q'), V::Front];

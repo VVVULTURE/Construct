@@ -104,35 +104,62 @@ impl Seen {
     }
 }
 
+/// The part of a triangle where `inside` is not below 0.
+fn part(t: &[DVec3; 3], inside: impl Fn(DVec3) -> f64) -> Vec<[DVec3; 3]> {
+    let d = t.map(inside);
+    let mut left: Vec<DVec3> = Vec::new();
+    for i in 0..3 {
+        let j = (i + 1) % 3;
+        if d[i] >= 0.0 {
+            left.push(t[i]);
+        }
+        if (d[i] >= 0.0) != (d[j] >= 0.0) {
+            left.push(t[i] + (t[j] - t[i]) * (d[i] / (d[i] - d[j])));
+        }
+    }
+    (2..left.len()).map(|i| [left[0], left[i - 1], left[i]]).collect()
+}
+
 /// For each row of the parts list, a place where a view shows one of its bodies.
 pub(crate) fn places(meshes: &Meshes, spec: &Spec, view: ViewKind, offsets: &BTreeMap<BodyId, DVec3>, rows: &[&BomRow]) -> Result<Vec<Option<DVec3>>, String> {
     let ax = sheet::axes(spec, view)?;
     let detail = if let ViewKind::Detail(n) = view { spec.details.iter().find(|d| d.name == n) } else { None };
     let base = detail.map_or(view, |d| d.of);
     let cut = match base {
-        ViewKind::Section(n) if spec.cuts(base) => Some(spec.sections.iter().find(|s| s.name == n).ok_or("its section is gone")?.bands()?),
+        ViewKind::Section(n) if spec.cuts(base) => Some(spec.sections.iter().find(|s| s.name == n).ok_or("its section is gone")?),
         _ => None,
     };
     // what the breaks leave out across and up the view
     let gone: Vec<(usize, f64, f64)> = if matches!(view, ViewKind::Iso | ViewKind::Detail(_)) {
         vec![]
     } else {
-        let one = |b: &sheet::Break, i: usize, way: DVec3| {
-            let c = b.along.dir().dot(way);
+        let one = |b: &sheet::Break, i: usize| {
+            let c = b.along.dir().dot(ax.way(i)?);
             (c.abs() > 1.0 - 1e-9).then(|| (i, (b.from * c).min(b.to * c), (b.from * c).max(b.to * c)))
         };
-        spec.breaks.iter().flat_map(|b| [one(b, 0, ax.right), one(b, 1, ax.up)]).flatten().collect()
+        spec.breaks.iter().flat_map(|b| [one(b, 0), one(b, 1)]).flatten().collect()
     };
+    let along = usize::from(cut.is_some_and(|s| s.upright()));
+    let cut = cut.map(|s| s.bands(spec)).transpose()?;
     let front = ax.on.dot(ax.eye);
     let shown = |p: DVec3| {
-        let cut = cut.as_ref().is_some_and(|c| c.iter().any(|b| p.x >= b.0 && p.x <= b.1 && b.2.is_some_and(|d| p.z - front > d + 1e-6)));
+        let cut = cut.as_ref().is_some_and(|c| c.iter().any(|b| p[along] >= b.0 && p[along] <= b.1 && b.2.is_some_and(|d| p.z - front > d + 1e-6)));
         !cut && !gone.iter().any(|(i, a, b)| p[*i] > *a && p[*i] < *b) && detail.is_none_or(|d| p.truncate().distance(DVec2::from(d.at)) < d.radius)
     };
     // seen from the view: across, up and toward the eye
     let mut tris: Vec<(u32, [DVec3; 3])> = Vec::new();
     for (i, (id, m)) in meshes.iter().enumerate() {
         let off = if base == ViewKind::Iso { offsets.get(id).copied().unwrap_or_default() } else { DVec3::ZERO };
-        tris.extend(m.iter().map(|t| (i as u32, t.map(|p| ax.project(p + off).extend((p + off).dot(ax.eye))))));
+        let seen = |p: DVec3| ax.project(p).extend(p.dot(ax.eye));
+        match ax.fold {
+            None => tris.extend(m.iter().map(|t| (i as u32, t.map(|p| seen(p + off))))),
+            // each half as far as the bend, the second turned
+            Some(f) => {
+                for half in 0..2 {
+                    tris.extend(m.iter().flat_map(|t| part(t, |p| f.inside(half, p))).map(|t| (i as u32, t.map(|p| seen(f.unfold(half, p))))));
+                }
+            }
+        }
     }
     let bounds = |of: Option<u32>| {
         tris.iter().filter(|t| of.is_none_or(|o| o == t.0)).flat_map(|t| t.1).fold(None, |b: Option<(DVec2, DVec2)>, p| {
@@ -160,7 +187,8 @@ pub(crate) fn places(meshes: &Meshes, spec: &Spec, view: ViewKind, offsets: &BTr
                 Seen::look(&tris, l, h, &shown).inside(*b)
             })
         }?;
-        Some(ax.right * at.x + ax.up * at.y + ax.eye * at.z)
+        let at = ax.right * at.x + ax.up * at.y + ax.eye * at.z;
+        Some(ax.fold.map_or(at, |f| f.refold(at)))
     };
     Ok(rows.iter().map(one).collect())
 }

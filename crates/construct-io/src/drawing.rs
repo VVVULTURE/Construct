@@ -2,7 +2,7 @@
 
 use crate::{balloons, bom, explode_offsets};
 use construct_drawing::{Balloon, Dim, DimDir, DimShape, Page, PartRow, Spec, ViewData, ViewKind, sheet};
-use construct_geom::{CurveKind, EdgeInfo, Frame3, Quality};
+use construct_geom::{BodyH, CurveKind, CutBand, EdgeInfo, Frame3, Quality, ViewCurve};
 use construct_model::drawing::{DimKind, Drawing, DrawingDim, PointRef, NoteAt};
 use construct_drawing::sheet::Part;
 use construct_model::engine::{Engine, Scene, SceneBodyKind};
@@ -78,6 +78,9 @@ pub struct Drawn {
     pub unseen: Vec<u32>,
 }
 
+/// Where a section cuts each body, and what it shows.
+type Cut = (Vec<Vec<Vec<DVec2>>>, Vec<ViewCurve>);
+
 /// The views a sheet shows, from the visible solids.
 pub(crate) fn views(engine: &mut Engine, scene: &Scene, spec: &Spec, offsets: &BTreeMap<BodyId, DVec3>, cache: &mut BTreeMap<String, ViewData>) -> Result<Vec<ViewData>, String> {
     let bodies: Vec<_> = scene.bodies.iter().filter(|b| b.visible).filter_map(|b| if let SceneBodyKind::Solid { h, .. } = b.kind { Some((b.id, h)) } else { None }).collect();
@@ -86,7 +89,7 @@ pub(crate) fn views(engine: &mut Engine, scene: &Scene, spec: &Spec, offsets: &B
     }
     let hs: Vec<_> = bodies.iter().map(|b| b.1).collect();
     let standard = [ViewKind::Front, ViewKind::Top, ViewKind::Right, ViewKind::Iso].into_iter().filter(|k| *k == ViewKind::Front || !spec.omit.contains(k));
-    let bands = |n: char| spec.sections.iter().find(|s| s.name == n).map_or(Ok(vec![]), |s| s.bands());
+    let bands = |n: char| spec.sections.iter().find(|s| s.name == n).map_or(Ok(vec![]), |s| s.bands(spec));
     let mut out = Vec::new();
     for kind in standard.chain(spec.sections.iter().map(|s| ViewKind::Section(s.name))) {
         let name = spec.title_of(kind);
@@ -103,8 +106,8 @@ pub(crate) fn views(engine: &mut Engine, scene: &Scene, spec: &Spec, offsets: &B
         let v = if let ViewKind::Section(n) = kind
             && spec.cuts(kind)
         {
-            let plane = Frame3 { origin: ax.eye * ax.on.dot(ax.eye), x: ax.right, y: ax.up };
-            let (cut, curves) = engine.kernel().section_bodies(&hs, &plane, &bands(n)?).map_err(|e| format!("{name}: {e}"))?;
+            let upright = spec.sections.iter().any(|s| s.name == n && s.upright());
+            let (cut, curves) = cut_open(engine, &hs, &ax, upright, &bands(n)?).map_err(|e| format!("{name}: {e}"))?;
             if cut.iter().all(|c| c.is_empty()) {
                 return Err(format!("{name}: its line does not cross the part"));
             }
@@ -127,6 +130,58 @@ pub(crate) fn views(engine: &mut Engine, scene: &Scene, spec: &Spec, offsets: &B
         out.push(v);
     }
     Ok(out)
+}
+
+/// The bodies cut open, in the view's coordinates. The kernel takes its bands side by side
+/// along the plane's x, so that runs along the line, whichever way the view shows that. An
+/// aligned section is cut once for each leg, and the second half laid beside the first.
+fn cut_open(engine: &mut Engine, hs: &[BodyH], ax: &sheet::Axes, upright: bool, bands: &[CutBand]) -> Result<Cut, String> {
+    let along = if upright { ax.up } else { ax.right };
+    let (mut cut, mut curves) = match ax.fold {
+        // one stretch needs no turning
+        None if bands.len() < 2 => {
+            let plane = Frame3 { origin: ax.eye * ax.on.dot(ax.eye), x: ax.right, y: ax.up };
+            return engine.kernel().section_bodies(hs, &plane, bands).map_err(|e| e.to_string());
+        }
+        None => {
+            let plane = Frame3 { origin: ax.eye * ax.on.dot(ax.eye), x: along, y: ax.eye.cross(along) };
+            engine.kernel().section_bodies(hs, &plane, bands).map_err(|e| e.to_string())?
+        }
+        Some(f) => {
+            // past the bend all of it goes, as deep as anything is
+            let mut deep = f.at.length();
+            for h in hs {
+                let (lo, hi) = engine.kernel().bounds(*h).map_err(|e| e.to_string())?;
+                deep = deep.max(lo.abs().max(hi.abs()).length());
+            }
+            let deep = Some(-2.0 * deep - 10.0);
+            let (mut cuts, mut lines) = (vec![Vec::new(); hs.len()], Vec::new());
+            let bend = f.at.dot(along);
+            for half in 0..2 {
+                let (way, eye) = (if half == 0 { along } else { f.turn * along }, f.eyes[half]);
+                let here = f.at.dot(way);
+                let end = f64::INFINITY;
+                // the first leg comes to the bend, the second goes on from it
+                let bands = if (f.ways[0].dot(along) > 0.0) == (half == 0) { [(-end, here, Some(0.0)), (here, end, deep)] } else { [(-end, here, deep), (here, end, Some(0.0))] };
+                let plane = Frame3 { origin: eye * f.at.dot(eye), x: way, y: eye.cross(way) };
+                let (cut, curves) = engine.kernel().section_bodies(hs, &plane, &bands).map_err(|e| e.to_string())?;
+                let to = DVec2::new(bend - here, 0.0);
+                for (all, own) in cuts.iter_mut().zip(cut) {
+                    all.extend(own.into_iter().map(|l| l.into_iter().map(|p| p + to).collect::<Vec<_>>()));
+                }
+                // where the halves meet there is no edge
+                lines.extend(curves.into_iter().filter(|c| !c.points.iter().all(|p| (p.x - here).abs() < 1e-5)).map(|c| ViewCurve { points: c.points.into_iter().map(|p| p + to).collect(), ..c }));
+            }
+            (cuts, lines)
+        }
+    };
+    if upright {
+        // back from along the line and square to it
+        let turn = |p: &mut DVec2| *p = DVec2::new(-p.y, p.x);
+        cut.iter_mut().flatten().flatten().for_each(turn);
+        curves.iter_mut().flat_map(|c| &mut c.points).for_each(turn);
+    }
+    Ok((cut, curves))
 }
 
 /// The rows of the parts list and their balloons.
@@ -344,13 +399,15 @@ impl Drawn {
             DimKind::Between { a, b, jog } => {
                 let ax = sheet::axes(spec, d.view)?;
                 let (a, b) = (line(a)?, line(b)?);
-                let (da, db) = (ax.project(a[1] - a[0]), ax.project(b[1] - b[0]));
+                // as they are seen; the points on them stay where they are on the model
+                let [a0, a1, b0, b1] = ax.unfold_all([a[0], a[1], b[0], b[1]])?;
+                let (da, db) = (ax.project(a1 - a0), ax.project(b1 - b0));
                 if da.length() < 1e-9 || db.length() < 1e-9 || da.normalize().perp_dot(db.normalize()).abs() > 1e-6 {
                     return Err("its two edges are no longer parallel".into());
                 }
                 // square across from the middle of one to the other
                 let m = (a[0] + a[1]) / 2.0;
-                let t = ax.project(m - b[0]).dot(db) / db.length_squared();
+                let t = ax.project((a0 + a1) / 2.0 - b0).dot(db) / db.length_squared();
                 DimShape::Linear { a: m, b: b[0] + (b[1] - b[0]) * t, dir: DimDir::Aligned, jog: *jog }
             }
             DimKind::Round { edge, diameter, jog } => {

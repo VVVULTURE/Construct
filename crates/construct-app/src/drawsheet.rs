@@ -20,6 +20,8 @@ enum SheetTool {
     Section,
     /// A section whose line steps aside, to go through things that are not in line.
     Offset,
+    /// A section whose line has a bend, seen with both legs in one plane.
+    Aligned,
     /// A view square to a line, usually a slanted edge.
     Auxiliary,
     /// The length along an arc.
@@ -47,6 +49,7 @@ impl SheetTool {
             "draw_ordinate" => SheetTool::Ordinate,
             "draw_section" => SheetTool::Section,
             "draw_offset" => SheetTool::Offset,
+            "draw_aligned" => SheetTool::Aligned,
             "draw_aux" => SheetTool::Auxiliary,
             "draw_arc" => SheetTool::Arc,
             "draw_chamfer" => SheetTool::Chamfer,
@@ -74,7 +77,7 @@ impl SheetTool {
             SheetTool::Datum => AnnotationKind::Datum { letter: next_datum(d).to_string() },
             SheetTool::Texture => AnnotationKind::SurfaceTexture { roughness: "Ra 3.2".into(), removal: Removal::Required },
             SheetTool::Weld => AnnotationKind::Weld { kind: WeldKind::Fillet, size: "3".into(), arrow_side: true, other_side: false, all_around: false },
-            SheetTool::Dim | SheetTool::Arc | SheetTool::Chamfer | SheetTool::Jogged | SheetTool::Break | SheetTool::Chain | SheetTool::Baseline | SheetTool::Ordinate | SheetTool::Section | SheetTool::Offset | SheetTool::Auxiliary | SheetTool::Detail => return None,
+            SheetTool::Dim | SheetTool::Arc | SheetTool::Chamfer | SheetTool::Jogged | SheetTool::Break | SheetTool::Chain | SheetTool::Baseline | SheetTool::Ordinate | SheetTool::Section | SheetTool::Offset | SheetTool::Aligned | SheetTool::Auxiliary | SheetTool::Detail => return None,
         })
     }
 }
@@ -274,7 +277,8 @@ fn measure(drawn: &Drawn, d: &Drawing, v: &Placed, tool: SheetTool, picks: &[Pic
         }
         [Pick::Edge(i, a), Pick::Edge(j, b)] => {
             let ax = sheet::axes(&d.spec, v.kind).ok()?;
-            let [da, db] = [i, j].map(|k| ax.project(drawn.edges[*k].info.end - drawn.edges[*k].info.start).normalize_or_zero());
+            let way = |k: &usize| ax.unfold_all(drawn.edges[*k].ends()).map(|[p, q]| ax.project(q - p).normalize_or_zero()).ok();
+            let (da, db) = (way(i)?, way(j)?);
             if da.perp_dot(db).abs() < 1e-6 { DimKind::Between { a: a.clone(), b: b.clone(), jog: false } } else { DimKind::Angle { a: a.clone(), b: b.clone() } }
         }
         _ => return None,
@@ -388,7 +392,7 @@ fn run_next(drawn: &Drawn, d: &Drawing, v: &Placed, page: &Page, run: &[usize], 
         _ => return Err(gone()),
     };
     let (u, n) = if dir == DimDir::Horizontal { (DVec2::X, DVec2::Y) } else { (DVec2::Y, DVec2::X) };
-    let start = v.to_sheet(sheet::axes(&d.spec, v.kind)?.project(drawn.point(from)?));
+    let start = v.to_sheet(sheet::axes(&d.spec, v.kind)?.see(drawn.point(from)?));
     // the points it has are level with nothing new
     let ax = sheet::axes(&d.spec, v.kind)?;
     let taken = run.iter().filter_map(|i| match &d.dims.get(*i)?.kind {
@@ -396,7 +400,7 @@ fn run_next(drawn: &Drawn, d: &Drawing, v: &Placed, page: &Page, run: &[usize], 
         DimKind::Ordinate { at, .. } => Some(at),
         _ => None,
     });
-    if taken.filter_map(|r| drawn.point(r).ok()).any(|q| (v.to_sheet(ax.project(q)) - at).dot(u).abs() < 1e-6) {
+    if taken.filter_map(|r| drawn.point(r).ok()).any(|q| (v.to_sheet(ax.see(q)) - at).dot(u).abs() < 1e-6) {
         return Err("Already measured: click the next corner or centre, Esc when done".into());
     }
     let new = |kind| DrawingDim { view: v.kind, kind, offset: [0.0, 0.0], prefix: String::new(), suffix: String::new(), tolerance: None };
@@ -432,9 +436,10 @@ fn snap(drawn: &Drawn, d: &Drawing, v: &Placed, at: DVec2, reach: f64, edges: bo
     let section = if let ViewKind::Section(n) = base { d.spec.sections.iter().find(|s| s.name == n) } else { None };
     let shown = |p: DVec3| {
         // a section does not show what is cut away, nor a detail what is outside its circle
-        !section.is_some_and(|s| s.takes(p)) && detail.is_none_or(|x| ax.project(p).distance(DVec2::from(x.at)) <= x.radius + 1e-9)
+        !section.is_some_and(|s| s.takes(&d.spec, p)) && detail.is_none_or(|x| ax.see(p).distance(DVec2::from(x.at)) <= x.radius + 1e-9)
     };
-    let on = |p: DVec3| v.to_sheet(ax.project(p));
+    let on = |p: DVec3| v.to_sheet(ax.see(p));
+    let near = |p: DVec3| ax.unfold(p).dot(ax.eye);
     let better = |best: &Option<(f64, f64, Pick)>, dist: f64, depth: f64| best.as_ref().is_none_or(|b| dist < b.0 - 1e-6 || (dist < b.0 + 1e-6 && depth > b.1 + 1e-9));
     let mut best: Option<(f64, f64, Pick)> = None;
     for (i, e) in drawn.edges.iter().enumerate() {
@@ -444,9 +449,9 @@ fn snap(drawn: &Drawn, d: &Drawing, v: &Placed, at: DVec2, reach: f64, edges: bo
         let ends = ends.into_iter().filter(|(p, _)| !joint(*p));
         for (p, end) in ends.chain(e.info.circle.map(|c| (c.0, None))) {
             let dist = on(p).distance(at);
-            if dist <= reach && shown(p) && !v.hides(ax.project(p)) && better(&best, dist, p.dot(ax.eye)) {
+            if dist <= reach && shown(p) && !v.hides(ax.see(p)) && better(&best, dist, near(p)) {
                 let r = end.map_or_else(|| PointRef::Centre(e.to_ref()), |end| drawn.end_ref(i, end));
-                best = Some((dist, p.dot(ax.eye), Pick::Point(r, on(p))));
+                best = Some((dist, near(p), Pick::Point(r, on(p))));
             }
         }
     }
@@ -465,7 +470,9 @@ fn snap(drawn: &Drawn, d: &Drawing, v: &Placed, at: DVec2, reach: f64, edges: bo
             continue;
         }
         for w in e.line.windows(2).filter(|w| shown(w[0]) && shown(w[1])) {
-            for piece in v.pieces(&[ax.project(w[0]), ax.project(w[1])]) {
+            // one that goes round the bend of a section is in two places: no edge to measure
+            let Ok(ends) = ax.unfold_all([w[0], w[1]]) else { continue };
+            for piece in v.pieces(&ends.map(|p| ax.project(p))) {
                 let (p, q) = (v.to_sheet(piece[0]), v.to_sheet(piece[piece.len() - 1]));
                 let t = ((at - p).dot(q - p) / (q - p).length_squared()).clamp(0.0, 1.0);
                 // an edge seen end on is a point, with nothing to measure along it
@@ -473,8 +480,8 @@ fn snap(drawn: &Drawn, d: &Drawing, v: &Placed, at: DVec2, reach: f64, edges: bo
                     continue;
                 }
                 let dist = (p + (q - p) * t).distance(at);
-                if dist <= reach * 0.8 && better(&best, dist, w[0].dot(ax.eye)) {
-                    best = Some((dist, w[0].dot(ax.eye), Pick::Edge(i, e.to_ref())));
+                if dist <= reach * 0.8 && better(&best, dist, ends[0].dot(ax.eye)) {
+                    best = Some((dist, ends[0].dot(ax.eye), Pick::Edge(i, e.to_ref())));
                 }
             }
         }
@@ -496,7 +503,10 @@ fn part_way(drawn: &Drawn, d: &Drawing, v: &Placed, edge: usize, at: DVec2) -> f
     let at = v.to_view(at);
     let (mut best, mut gone, mut found) = (f64::MAX, 0.0, 0.0);
     for w in line.windows(2) {
-        let (p, q) = (ax.project(w[0]), ax.project(w[1]));
+        let Ok([p, q]) = ax.unfold_all([w[0], w[1]]).map(|e| e.map(|p| ax.project(p))) else {
+            gone += w[0].distance(w[1]);
+            continue;
+        };
         let t = ((at - p).dot(q - p) / (q - p).length_squared().max(1e-18)).clamp(0.0, 1.0);
         let l = w[0].distance(w[1]);
         let dist = (p + (q - p) * t).distance(at);
@@ -565,7 +575,7 @@ impl App {
         }
         let mut d = self.current_drawing();
         let Some(name) = next_letter(&d.spec) else { return self.error("Every letter is used: delete a section or detail first.") };
-        d.spec.sections.push(SectionDef { name, of, line: [from.to_array(), first.to_array()], flip: false, half: false, uncut: false, steps });
+        d.spec.sections.push(SectionDef { name, of, line: [from.to_array(), first.to_array()], flip: false, half: false, uncut: false, steps, bend: None });
         self.store_drawing(d);
         self.sheet.drop_tool();
     }
@@ -874,7 +884,7 @@ impl App {
                     if let Some(at) = self.sheet.mark.clone() {
                         let tip = drawn.note_point(&at).ok().flatten().and_then(|(k, p)| {
                             let v = page.views.iter().find(|v| v.kind == k)?;
-                            Some(v.to_sheet(sheet::axes(&d.spec, k).ok()?.project(p)))
+                            Some(v.to_sheet(sheet::axes(&d.spec, k).ok()?.see(p)))
                         });
                         match tip {
                             Some(tip) => {
@@ -947,7 +957,7 @@ impl App {
                         if self.sheet.from.is_some() {
                             mark(v.to_sheet(from)[i]);
                             mark(c[i]);
-                            let way = if i == 0 { ax.right } else { ax.up };
+                            let way = ax.way(i).unwrap_or_default();
                             let along = [Along::X, Along::Y, Along::Z].into_iter().find(|a| a.dir().dot(way).abs() > 1.0 - 1e-9);
                             let (lo, hi) = (v.lo[i], v.lo[i] + v.true_size()[i]);
                             let (p, q) = (from[i].min(to[i]), from[i].max(to[i]));
@@ -974,12 +984,15 @@ impl App {
                 }
                 Some(tool) => {
                     let fits = |k: ViewKind| match tool {
-                        SheetTool::Section | SheetTool::Offset | SheetTool::Auxiliary => matches!(k, ViewKind::Front | ViewKind::Top | ViewKind::Right),
+                        SheetTool::Section | SheetTool::Offset | SheetTool::Aligned | SheetTool::Auxiliary => match k {
+                            ViewKind::Section(n) => d.spec.sections.iter().any(|s| s.name == n && s.bend.is_none()),
+                            k => matches!(k, ViewKind::Front | ViewKind::Top | ViewKind::Right),
+                        },
                         _ => !matches!(k, ViewKind::Detail(_)),
                     };
                     let v = view.or(over(c)).filter(|v| fits(v.kind));
                     status = Some(match (tool, v, self.sheet.from) {
-                        (SheetTool::Section, None, _) => "Section: draw its line across the front, top or right view".into(),
+                        (SheetTool::Section, None, _) => "Section: draw its line across the front, top or right view, or another section".into(),
                         (SheetTool::Section, _, None) => "Section: click where the cut line starts".into(),
                         (SheetTool::Section, ..) => "Click where the cut line ends".into(),
                         (SheetTool::Offset, None, _) => "Offset section: start its line on the front, top or right view".into(),
@@ -990,6 +1003,9 @@ impl App {
                             n if n % 2 == 0 => "Press Enter to finish, or click where it steps aside again",
                             _ => "Click how far it steps, or press Enter to finish",
                         }.into(),
+                        (SheetTool::Aligned, None, _) => "Aligned section: start its line on the front, top or right view".into(),
+                        (SheetTool::Aligned, _, None) => "Aligned section: click where the cut line starts; the view lies in this first leg".into(),
+                        (SheetTool::Aligned, ..) => if self.sheet.corners.is_empty() { "Click where the line bends, such as the middle of a round part" } else { "Click where its second leg goes" }.into(),
                         (SheetTool::Auxiliary, None, _) => "Auxiliary view: click along a slanted edge on the front, top or right view".into(),
                         (SheetTool::Auxiliary, _, None) => "Auxiliary view: click one end of the slanted edge".into(),
                         (SheetTool::Auxiliary, ..) => "Click the other end of the edge".into(),
@@ -1038,6 +1054,35 @@ impl App {
                             if click && fine && last.distance(at) > 1.0 {
                                 self.sheet.corners.push(v.to_view(at));
                             }
+                        } else if let (SheetTool::Aligned, Some(from)) = (tool, self.sheet.from) {
+                            let path: Vec<DVec2> = std::iter::once(from).chain(self.sheet.corners.first().copied()).map(|p| v.to_sheet(p)).collect();
+                            let last = path[path.len() - 1];
+                            let w = (at - last).abs();
+                            if w.y < w.x * 0.12 {
+                                at.y = last.y;
+                            } else if w.x < w.y * 0.12 {
+                                at.x = last.x;
+                            }
+                            for w in path.iter().chain([&at]).collect::<Vec<_>>().windows(2) {
+                                painter.line_segment([self.sheet_point(*w[0]), self.sheet_point(*w[1])], egui::Stroke::new(2.0, blue));
+                            }
+                            if click && last.distance(at) > 1.0 {
+                                let to = v.to_view(at);
+                                if let Some(bend) = self.sheet.corners.first().copied() {
+                                    let s = next_letter(&d.spec).map(|name| SectionDef { name, of: v.kind, line: [from.to_array(), bend.to_array()], flip: false, half: false, uncut: false, steps: vec![], bend: Some(to.to_array()) });
+                                    match s.map(|s| s.axes(&d.spec).map(|_| s)) {
+                                        None => self.error("Every letter is used: delete a section or detail first."),
+                                        Some(Err(e)) => self.error(e),
+                                        Some(Ok(s)) => {
+                                            d.spec.sections.push(s);
+                                            self.store_drawing(d.clone());
+                                        }
+                                    }
+                                    self.sheet.drop_tool();
+                                } else {
+                                    self.sheet.corners.push(to);
+                                }
+                            }
                         } else if let Some(from) = self.sheet.from {
                             let a = v.to_sheet(from);
                             if matches!(tool, SheetTool::Section | SheetTool::Auxiliary) {
@@ -1056,10 +1101,10 @@ impl App {
                                 if let Some(name) = next_letter(&d.spec) {
                                     let to = v.to_view(at);
                                     if tool != SheetTool::Detail {
-                                        let mut s = SectionDef { name, of: v.kind, line: [from.to_array(), to.to_array()], flip: false, half: false, uncut: tool == SheetTool::Auxiliary, steps: vec![] };
+                                        let mut s = SectionDef { name, of: v.kind, line: [from.to_array(), to.to_array()], flip: false, half: false, uncut: tool == SheetTool::Auxiliary, steps: vec![], bend: None };
                                         // a slanted side is looked at from outside the part
                                         let of = sheet::axes(&d.spec, v.kind);
-                                        if s.uncut && let (Ok(x), Ok(of)) = (s.axes(), of) {
+                                        if s.uncut && let (Ok(x), Ok(of)) = (s.axes(&d.spec), of) {
                                             s.flip = of.project(x.eye).dot(v.to_view(v.centre()) - from) > 1e-6;
                                         }
                                         d.spec.sections.push(s);
@@ -1189,7 +1234,7 @@ impl App {
                 let Ok(ax) = sheet::axes(&d.spec, v.kind) else { return };
                 let e = &drawn.edges[*i];
                 for o in std::iter::once(e).chain(drawn.rim(e)) {
-                    for run in v.pieces(&o.line.iter().map(|p| ax.project(*p)).collect::<Vec<_>>()) {
+                    for run in v.pieces(&o.line.iter().map(|p| ax.see(*p)).collect::<Vec<_>>()) {
                         let pts = run.iter().map(|p| self.sheet_point(v.to_sheet(*p))).collect();
                         painter.add(egui::Shape::line(pts, egui::Stroke::new(3.0, c)));
                     }
@@ -1589,6 +1634,7 @@ impl App {
                 ("draw_chamfer", SheetTool::Chamfer, "Chamfer", "click the slanted edge, then the straight edge beside it: 2 × 45°"),
                 ("draw_jog", SheetTool::Jogged, "Jogged", "a radius with a broken line, for a centre far off"),
                 ("draw_section", SheetTool::Section, "Section", "draw a line across the front, top or right view to see the inside"),
+                ("draw_aligned", SheetTool::Aligned, "Aligned section", "a section whose line has a bend, such as at the middle of a round part: the second leg is turned into the plane of the first"),
                 ("draw_offset", SheetTool::Offset, "Offset section", "a section whose line steps aside, to go through holes that are not in line; Enter finishes it"),
                 ("draw_aux", SheetTool::Auxiliary, "Auxiliary", "click the two ends of a slanted edge to see that side square on, at its true size"),
                 ("draw_detail", SheetTool::Detail, "Detail", "circle a small part to draw it larger"),
@@ -1609,6 +1655,7 @@ impl App {
             ui.label(RichText::new("SECTIONS, DETAILS AND BREAKS").small().weak());
             let mut drop = None;
             let mut mend = None;
+            let mut flip = None;
             let per = construct_drawing::unit_mm(&s.unit).unwrap_or(1.0);
             for (i, b) in s.breaks.iter().enumerate() {
                 ui.horizontal(|ui| {
@@ -1626,13 +1673,13 @@ impl App {
             for x in &mut s.sections {
                 ui.horizontal(|ui| {
                     let of = x.of.label().to_lowercase();
-                    ui.label(if x.uncut { format!("View {} of {of}", x.name) } else { format!("{0}-{0}, across {of}{1}", x.name, if x.steps.is_empty() { "" } else { ", stepped" }) });
+                    ui.label(if x.uncut { format!("View {} of {of}", x.name) } else { format!("{0}-{0}, across {of}{1}", x.name, if x.bend.is_some() { ", with a bend" } else if x.steps.is_empty() { "" } else { ", stepped" }) });
                     let r = ui.button("Flip").on_hover_text("look from the other side");
                     marks.push((format!("sheet-flip{}", x.name), r.rect));
                     if r.clicked() {
-                        x.flip = !x.flip;
+                        flip = Some(x.name);
                     }
-                    if !x.uncut && x.steps.is_empty() {
+                    if !x.uncut && x.steps.is_empty() && x.bend.is_none() {
                         let r = ui.selectable_label(x.half, "Half").on_hover_text("Cut away only the side where the line starts, as far as its end, and show the rest from outside. Draw the line from that side to the middle of the part.");
                         marks.push((format!("sheet-half{}", x.name), r.rect));
                         if r.clicked() {
@@ -1646,6 +1693,9 @@ impl App {
                     }
                 });
             }
+            if let Some(Err(e)) = flip.map(|n| sheet::flip(s, n)) {
+                self.sheet.error = Some(e);
+            }
             for x in &mut s.details {
                 ui.horizontal(|ui| {
                     ui.label(format!("Detail {} of {}", x.name, x.of.label().to_lowercase()));
@@ -1658,10 +1708,16 @@ impl App {
                 });
             }
             if let Some(n) = drop {
-                // with everything drawn on it
+                // with everything drawn on it, sections of this section and theirs too: each comes
+                // after the one it is on
                 let mut dead = vec![ViewKind::Section(n), ViewKind::Detail(n)];
-                dead.extend(s.details.iter().filter(|x| x.of == ViewKind::Section(n)).map(|x| ViewKind::Detail(x.name)));
-                s.sections.retain(|x| x.name != n);
+                for x in &s.sections {
+                    if dead.contains(&x.of) {
+                        dead.push(ViewKind::Section(x.name));
+                    }
+                }
+                dead.extend(s.details.iter().filter(|x| matches!(x.of, ViewKind::Section(_)) && dead.contains(&x.of)).map(|x| ViewKind::Detail(x.name)).collect::<Vec<_>>());
+                s.sections.retain(|x| !dead.contains(&ViewKind::Section(x.name)));
                 s.details.retain(|x| !dead.contains(&ViewKind::Detail(x.name)));
                 s.placed.retain(|p| !dead.contains(&p.0));
                 d.balloons.retain(|b| !dead.contains(&b.view));

@@ -8794,7 +8794,7 @@ impl App {
             "import_sketch" => self.import_sketch(),
             "export_drawing" => self.export_drawing(0.0),
             "export_exploded" => self.export_drawing(1.0),
-            "draw_dim" | "draw_arc" | "draw_chamfer" | "draw_jog" | "draw_break" | "draw_chain" | "draw_baseline" | "draw_ordinate" | "draw_section" | "draw_offset" | "draw_aux" | "draw_detail" | "draw_note" | "draw_table" | "draw_holes" | "draw_frame" | "draw_datum" | "draw_texture" | "draw_weld" => self.sheet_tool(k),
+            "draw_dim" | "draw_arc" | "draw_chamfer" | "draw_jog" | "draw_break" | "draw_chain" | "draw_baseline" | "draw_ordinate" | "draw_section" | "draw_offset" | "draw_aligned" | "draw_aux" | "draw_detail" | "draw_note" | "draw_table" | "draw_holes" | "draw_frame" | "draw_datum" | "draw_texture" | "draw_weld" => self.sheet_tool(k),
             "fit" => self.fit(),
             "stress" | "thermal" | "interference" => {
                 self.set_space(Space::Simulation);

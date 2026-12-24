@@ -729,6 +729,12 @@ pub fn paint(p: &Painter, r: Rect, key: &str) {
             s.arrow((0.06, 0.30), (0.06, 0.04), BLUE);
             s.arrow((0.94, 0.66), (0.94, 0.40), BLUE);
         }
+        "draw_aligned" => {
+            s.circle(0.50, 0.50, 0.36, None, INK);
+            s.circle(0.50, 0.50, 0.10, None, INK);
+            s.line(&[(0.50, 0.04), (0.50, 0.50), (0.14, 0.86)], ORANGE);
+            s.arrow((0.26, 0.06), (0.48, 0.06), BLUE);
+        }
         "draw_aux" => {
             s.closed(&[(0.06, 0.92), (0.06, 0.40), (0.62, 0.92)], INK);
             s.line(&[(0.06, 0.40), (0.62, 0.92)], ORANGE);

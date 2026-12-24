@@ -84,6 +84,10 @@ Every push to `main` publishes a GitHub Release, versioned `<crate version>.<bui
 * CONSTRUCT > Pattern Plane or Axis: a construction plane or axis repeated in rows, round an axis or along a path. Sketches, splits, mirrors and everything else that takes a plane or axis can use any of the copies.
 * Construction planes can be clicked on the canvas and in the browser when a sketch or a dialog asks for a plane, and a plane selected first is used by the next tool.
 * Fixed: clicking a feature's own preview put it among what the feature is made from, and the feature could then not be made.
+* Aligned sections in drawings: DRAWING VIEWS > Aligned Section, a cutting line with a bend, such as at the middle of a round part. The second leg is turned into the plane of the first. One bend; a size that goes round it is refused.
+* Sections can be drawn on other sections and on auxiliary views. They cut the whole part, not only what the first section left.
+* Fixed: a half section along a line going up a view was cut square to where it should be, and an offset section along such a line was refused.
+* Fixed: Flip on a section moved the details drawn on it to another place of the part.
 * Offset sections in drawings: DRAWING VIEWS > Offset Section, a cutting line that steps aside to go through holes that are not in line.
 * ASSEMBLE > Parts List: every part with its quantity and mass, and rows of your own for what is not modelled, such as screws and glue. They are in the CSV and on drawings too.
 * Components have properties of their own (vendor, finish, anything) for the parts list, beside the part number.
