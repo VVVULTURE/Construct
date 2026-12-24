@@ -17,6 +17,7 @@ mod limits;
 mod mma;
 mod printing;
 mod solver;
+mod swing;
 
 pub use making::{Build, Making};
 pub use printing::unheld;

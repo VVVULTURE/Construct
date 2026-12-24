@@ -6,7 +6,7 @@ use construct_model::engine::Scene;
 use construct_model::{BodyId, Document, FaceRef, StressStudy};
 
 /// The options with a value that only `--lightest` and `--optimize … --member` know.
-const VALUED: [&str; 9] = ["--print", "--lightest", "--member", "--still", "--mirror", "--plate", "--solid", "--empty", "--threads"];
+const VALUED: [&str; 10] = ["--above", "--print", "--lightest", "--member", "--still", "--mirror", "--plate", "--solid", "--empty", "--threads"];
 
 pub fn run(args: &[String], scene: &Scene, doc: &Document, studies: &[StressStudy]) -> Result<(), String> {
     let (p, l) = read(args, scene, doc, studies)?;
@@ -32,6 +32,9 @@ pub fn run(args: &[String], scene: &Scene, doc: &Document, studies: &[StressStud
             continue;
         }
         println!("  {}: highest stress {:.1} MPa, safety {:.2} of {}, moves up to {:.4} mm", c.name, c.stress, c.safety, l.safety, c.movement);
+        if let (Some(f), Some(above)) = (c.frequency, l.above) {
+            println!("    lowest natural frequency {f:.0} Hz, asked for {above} or more");
+        }
         for (far, (_, most)) in c.still.iter().zip(&l.still) {
             println!("    the place held to {most} mm moves {far:.4} mm");
         }
@@ -85,6 +88,7 @@ fn read(args: &[String], scene: &Scene, doc: &Document, studies: &[StressStudy])
     let l = Light {
         safety: number("--lightest")?.ok_or("--lightest needs a safety factor, e.g. 2")?,
         still,
+        above: number("--above")?,
         making,
         member: number("--member")?.ok_or("--lightest needs --member, the smallest member size in mm")?,
         steps: count("--iterations", 150)?,
@@ -109,7 +113,8 @@ mod tests {
         let face = |n: &str| FaceRef { body, name: format!("{f}:{n}"), hint: None };
         let st = StressStudy { name: "pull".into(), body, cell: "2.5".into(), material: "Steel".into(), fixed: vec![face("-x")], sliding: vec![], loads: vec![StudyLoad::Force { faces: vec![face("+x")], force: ["100", "0", "0"].map(String::from) }], delta_t: String::new(), thermal: None };
         let get = |line: &str| read(&line.split(' ').map(String::from).collect::<Vec<_>>(), &scene, &doc, std::slice::from_ref(&st));
-        let (p, l) = get(&format!("--lightest 2 --member 5 --mirror yZ --plate x --still {f}:+x=0.1 --still {f}:+y,{f}:-y=0.2 --iterations 70")).unwrap();
+        let (p, l) = get(&format!("--lightest 2 --member 5 --mirror yZ --plate x --still {f}:+x=0.1 --still {f}:+y,{f}:-y=0.2 --iterations 70 --above 250")).unwrap();
+        assert_eq!(l.above, Some(250.0));
         assert_eq!((l.safety, l.member, l.steps), (2.0, 5.0, 70));
         assert_eq!(l.making, Making { mirror: [false, true, true], plate: Some(0), print: None });
         assert_eq!(l.still.iter().map(|(p, m)| (p.len(), *m)).collect::<Vec<_>>(), [(2, 0.1), (4, 0.2)]);

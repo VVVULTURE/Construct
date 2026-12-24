@@ -558,6 +558,11 @@ impl Solver {
         (steps, there)
     }
 
+    /// 1 for each movement that is free, 0 where held.
+    pub fn free(&self) -> &[f64] {
+        &self.free
+    }
+
     /// uᵀ k u of every cell as if it were full.
     pub fn energies(&self, u: &[f64]) -> Vec<f64> {
         let s = self.shape;

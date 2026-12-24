@@ -52,7 +52,8 @@ USAGE:
                   [--worst] [--solid BODY,..] [--empty BODY,..] [--threads N] can be given; under supports and loads it keeps
                   a solid skin half a member deep, which costs some stiffness but makes the design the same at any cell size)
                   --lightest S --member MM  finds the least material that keeps the safety factor S in every study, and checks the
-                  finished shape; [--still FACE[,FACE]=MM] (moves no more than that) [--mirror yz] (both sides alike) [--plate z]
+                  finished shape; [--still FACE[,FACE]=MM] (moves no more than that) [--above HZ] (its lowest natural
+                  frequency) [--mirror yz] (both sides alike) [--plate z]
                   (one outline through the plate) [--print +z=45] (nothing
                   leans more than 45 degrees from the way up without something beneath) [--iterations N] [--solid ..] [--empty ..] [--threads N] [--shape out.stl]
   construct thermal <file.construct> [--body f2.0 --temp FACE[,FACE]=C --flow FACE[,FACE]=W
@@ -1004,7 +1005,7 @@ fn main() -> ExitCode {
                 lightest::run(&args, &scene, &doc, &studies)?;
                 return Ok(ExitCode::SUCCESS);
             }
-            if let Some(f) = ["--still", "--mirror", "--plate", "--print"].iter().find(|f| args.iter().any(|a| a == *f)) {
+            if let Some(f) = ["--above", "--still", "--mirror", "--plate", "--print"].iter().find(|f| args.iter().any(|a| a == *f)) {
                 return Err(format!("{f} goes with --lightest"));
             }
             if let Some(v) = opt(&args, "--optimize") {

@@ -158,7 +158,7 @@ mod tests {
     }
 
     fn made(making: Making, steps: usize) -> Lightest {
-        let l = Light { safety: 2.0, still: vec![], making, member: 4.0, steps, threads: 0 };
+        let l = Light { safety: 2.0, still: vec![], above: None, making, member: 4.0, steps, threads: 0 };
         let r = lightest(&lopsided(), &l, &AtomicBool::new(false), &mut |_| true).unwrap();
         println!("{:?} {:.2} g", r.checked, r.mass);
         r
@@ -199,7 +199,7 @@ mod tests {
     #[test]
     fn members_of_a_thin_plate_keep_their_width() {
         let p = arm(v(40.0, 2.0, 24.0), 1.0, &[v(0.0, 0.0, -20.0)]);
-        let l = Light { safety: 2.0, still: vec![], making: Making { mirror: [false; 3], plate: Some(1), print: None }, member: 4.0, steps: 70, threads: 0 };
+        let l = Light { safety: 2.0, still: vec![], above: None, making: Making { mirror: [false; 3], plate: Some(1), print: None }, member: 4.0, steps: 70, threads: 0 };
         let r = lightest(&p, &l, &AtomicBool::new(false), &mut |_| true).unwrap();
         println!("{:?} {:.2} g kept {:.3} thinnest {}", r.checked, r.mass, r.outcome.kept, r.outcome.thinnest(4.0));
         assert!(r.holds && r.outcome.thinnest(4.0) >= 3.0, "{:?} {}", r.checked, r.outcome.thinnest(4.0));
@@ -229,7 +229,7 @@ mod tests {
     fn a_room_that_is_not_alike_is_refused() {
         let mut p = lopsided();
         p.empty = vec![block(v(10.0, -1.0, 16.0), v(20.0, 5.0, 30.0))];
-        let l = |making| Light { safety: 2.0, still: vec![], making, member: 4.0, steps: 5, threads: 0 };
+        let l = |making| Light { safety: 2.0, still: vec![], above: None, making, member: 4.0, steps: 5, threads: 0 };
         let no = |making| lightest(&p, &l(making), &AtomicBool::new(false), &mut |_| true).unwrap_err();
         assert!(no(Making { mirror: [false, false, true], plate: None, print: None }).contains("both sides"));
         assert!(no(Making { mirror: [false; 3], plate: Some(1), print: None }).contains("through the plate"));
@@ -283,7 +283,7 @@ mod tests {
 
     fn printed(member: f64, steps: usize) -> Light {
         let print = Some(Build { axis: 2, down: false, overhang: 45.0 });
-        Light { safety: 2.0, still: vec![], making: Making { print, ..Making::default() }, member, steps, threads: 1 }
+        Light { safety: 2.0, still: vec![], above: None, making: Making { print, ..Making::default() }, member, steps, threads: 1 }
     }
 
     #[test]
