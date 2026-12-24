@@ -3758,6 +3758,7 @@ impl App {
             );
         }
         self.decal_outline(&painter, rect, size);
+        self.light_marks(ui, &painter, rect, size);
         // construction planes that are selected, or would be by a click
         if let Some(s) = &self.scene {
             for (p, fr) in shown_planes(s, &self.doc, self.home_planes()) {
@@ -9765,7 +9766,9 @@ impl App {
                     rt.sun_strength = e.sun_strength;
                 }
             });
-            let head = egui::CollapsingHeader::new("Scene settings").default_open(false).show(ui, |ui| {
+            // a mark that was clicked is shown in here
+            let show = std::mem::take(&mut rt.show_light);
+            let head = egui::CollapsingHeader::new("Scene settings").default_open(false).open(show.then_some(true)).show(ui, |ui| {
                 // a value past the end of a slider stays as it is until it is moved: looking changes nothing
                 let edits = egui::SliderClamping::Edits;
                 ui.add(egui::Slider::new(&mut rt.sun_az, -180.0..=180.0).clamping(edits).text("Sun direction °"));
@@ -9775,7 +9778,7 @@ impl App {
                 ui.checkbox(&mut rt.ground, "Ground plane and shadow");
                 ui.add_enabled(rt.ground, egui::Slider::new(&mut rt.ground_reflection, 0.0..=1.0).clamping(edits).text("Ground reflections"));
                 ui.separator();
-                lights::lights_ui(ui, &mut rt.lights, &mut self.handle_rects);
+                lights::lights_ui(ui, &mut rt.lights, &mut rt.light, show, &mut self.handle_rects);
                 ui.separator();
                 ui.horizontal(|ui| {
                     ui.checkbox(&mut rt.solid_bg, "Solid background");
@@ -12720,6 +12723,11 @@ struct RayTrace {
     /// A solid backdrop instead of the environment's sky.
     solid_bg: bool,
     bg: Color32,
+    /// The light chosen by its mark or in the panel, and whether the panel has yet to show it.
+    light: Option<usize>,
+    show_light: bool,
+    /// The box round what is shown, by the revision it was taken from.
+    around: Option<(u64, Option<(DVec3, f64)>)>,
     /// Why the graphics card is not asked again, once it failed.
     failed: Option<String>,
     /// What the design had when this was last taken from it.
@@ -12749,6 +12757,9 @@ impl Default for RayTrace {
             ground_reflection: 0.0,
             solid_bg: false,
             bg: Color32::from_rgb(236, 238, 242),
+            light: None,
+            show_light: false,
+            around: None,
             failed: None,
             seen: None,
             turntable_frames: 36,

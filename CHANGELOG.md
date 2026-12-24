@@ -154,6 +154,7 @@ Every push to `main` publishes a GitHub Release, versioned `<crate version>.<bui
 * Render: decals, PNG or JPEG pictures on single faces, flat or wrapped round cylinders, kept in the design.
 * Render: a picture of your own as the texture of a body, repeated at a size in mm.
 * Decals and picture textures are shown in the live view, not only in a render.
+* Render: your lights are marks in the view; click one to choose it, drag it round the model.
 * Render: environment, sun, lights, ground, lens and exposure are kept in the design; `construct render` uses them too.
 * Aligned sections in drawings: DRAWING VIEWS > Aligned Section, a cutting line with a bend, such as at the middle of a round part. The second leg is turned into the plane of the first. One bend; a size that goes round it is refused.
 * Sections can be drawn on other sections and on auxiliary views. They cut the whole part, not only what the first section left.
