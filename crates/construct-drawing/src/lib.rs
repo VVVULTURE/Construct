@@ -171,6 +171,9 @@ pub struct Spec {
     /// Most decimal places in a dimension.
     #[serde(default = "three")]
     pub decimals: u8,
+    /// The columns of the parts list; none for the usual ones.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub columns: Vec<Column>,
     /// Numbers have a decimal comma: sizes, hole tables, masses and scales, not what the user typed.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub comma: bool,
@@ -317,7 +320,80 @@ pub struct PartRow {
     pub properties: Vec<(String, String)>,
 }
 
-/// The most columns of properties there is room for in a parts list.
+/// A column of the parts list.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Column {
+    Item,
+    Name,
+    Material,
+    Quantity,
+    Mass,
+    /// A property of the parts, by its name in any case.
+    Property(String),
+}
+
+impl Column {
+    pub const OWN: [Column; 5] = [Column::Item, Column::Name, Column::Material, Column::Quantity, Column::Mass];
+
+    pub fn heading(&self) -> String {
+        match self {
+            Column::Item => "ITEM".into(),
+            Column::Name => "NAME".into(),
+            Column::Material => "MATERIAL".into(),
+            Column::Quantity => "QTY".into(),
+            Column::Mass => "MASS g".into(),
+            Column::Property(n) => n.to_uppercase(),
+        }
+    }
+
+    /// Whether both are the same column; properties are told apart as in a parts list.
+    pub fn same(&self, o: &Column) -> bool {
+        match (self, o) {
+            (Column::Property(a), Column::Property(b)) => a.to_lowercase() == b.to_lowercase(),
+            _ => self == o,
+        }
+    }
+
+    fn cell(&self, spec: &Spec, p: &PartRow) -> String {
+        match self {
+            Column::Item => p.item.to_string(),
+            Column::Name => p.name.clone(),
+            Column::Material => p.material.clone(),
+            Column::Quantity => p.qty.to_string(),
+            Column::Mass => p.mass_g.map(|m| pointed(spec, &format!("{m:.1}"))).unwrap_or_default(),
+            Column::Property(n) => property(&p.properties, n).to_string(),
+        }
+    }
+}
+
+/// The most columns a parts list may have.
+pub const COLUMNS: usize = Column::OWN.len() + PROPERTY_COLUMNS;
+
+/// The columns of the parts list from left to right: those chosen, or item, name, material,
+/// the first properties, quantity and mass.
+pub fn columns(chosen: &[Column], parts: &[PartRow]) -> Vec<Column> {
+    if !chosen.is_empty() {
+        return chosen.to_vec();
+    }
+    let mut all = Column::OWN.to_vec();
+    let more = property_names(parts.iter().map(|p| &p.properties[..]));
+    all.splice(3..3, more.into_iter().take(PROPERTY_COLUMNS).map(|n| Column::Property(n.into())));
+    all
+}
+
+/// How wide each column is; together as wide as the title block.
+fn column_widths(chosen: &[Column], columns: &[Column]) -> Vec<f64> {
+    if chosen.is_empty() && columns.len() == Column::OWN.len() {
+        return vec![14.0, 62.0, 50.0, 14.0, 30.0];
+    }
+    // figures need so much, and words share what is left, a name half as much again
+    let fixed = |c: &Column| match c { Column::Item | Column::Quantity => 11.0, Column::Mass => 22.0, _ => 0.0 };
+    let share = |c: &Column| match c { Column::Name => 1.5, Column::Material | Column::Property(_) => 1.0, _ => 0.0 };
+    let (figures, shares) = (columns.iter().map(fixed).sum::<f64>(), columns.iter().map(share).sum::<f64>());
+    columns.iter().map(|c| if shares == 0.0 { fixed(c) * TITLE_W / figures } else { fixed(c) + share(c) * ((TITLE_W - figures) / shares) }).collect()
+}
+
+/// The most columns of properties a parts list has unless they are chosen.
 pub const PROPERTY_COLUMNS: usize = 4;
 
 /// The names of the properties parts have, each once, in the order they come.
@@ -398,6 +474,7 @@ impl Default for Spec {
             omit: Vec::new(),
             unit: mm(),
             decimals: 3,
+            columns: vec![],
             comma: false,
             centres: true,
             bolt_circles: false,
@@ -979,16 +1056,8 @@ fn frame(spec: &Spec, k: f64, tables: &Tables) -> Vec<Item> {
     }
     // the parts list: a table above the title block, header at the bottom, items reading up
     if !spec.parts.is_empty() {
-        let mut more = property_names(spec.parts.iter().map(|p| &p.properties[..]));
-        more.truncate(PROPERTY_COLUMNS);
-        // with more columns the name and material share what the figures leave
-        let widths: Vec<f64> = if more.is_empty() {
-            vec![14.0, 62.0, 50.0, 14.0, 30.0]
-        } else {
-            let one = (TITLE_W - 44.0) / (more.len() as f64 + 2.5);
-            [11.0, one * 1.5, one].into_iter().chain(more.iter().map(|_| one)).chain([11.0, 22.0]).collect()
-        };
-        let with = |start: [String; 3], own: Vec<String>, end: [String; 2]| start.into_iter().chain(own).chain(end).collect::<Vec<_>>();
+        let columns = columns(&spec.columns, &spec.parts);
+        let widths = column_widths(&spec.columns, &columns);
         for (at, some) in tables.parts(spec) {
             let (x0, y0, x1, top) = (at.0.x, at.0.y, at.1.x, at.1.y);
             items.push(rect(at.0, at.1, Pen::Frame));
@@ -1011,17 +1080,9 @@ fn frame(spec: &Spec, k: f64, tables: &Tables) -> Vec<Item> {
                     x += w;
                 }
             };
-            row_text(&mut items, 0, with(["ITEM", "NAME", "MATERIAL"].map(String::from), more.iter().map(|n| n.to_uppercase()).collect(), ["QTY", "MASS g"].map(String::from)));
+            row_text(&mut items, 0, columns.iter().map(Column::heading).collect());
             for (i, p) in some.iter().enumerate() {
-                row_text(
-                    &mut items,
-                    i + 1,
-                    with(
-                        [p.item.to_string(), p.name.clone(), p.material.clone()],
-                        more.iter().map(|n| property(&p.properties, n).to_string()).collect(),
-                        [p.qty.to_string(), p.mass_g.map(|m| pointed(spec, &format!("{m:.1}"))).unwrap_or_default()],
-                    ),
-                );
+                row_text(&mut items, i + 1, columns.iter().map(|c| c.cell(spec, p)).collect());
             }
         }
     }

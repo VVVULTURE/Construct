@@ -349,6 +349,59 @@ fn tolerance_ui(ui: &mut egui::Ui, d: &mut DrawingDim, unit: &str, marks: &mut V
 }
 
 /// The dimension with its text at `cursor`, and how it looks there.
+/// The columns of the parts list: which, and in what order.
+fn list_columns(ui: &mut egui::Ui, s: &mut construct_drawing::Spec, parts: &[construct_drawing::PartRow], marks: &mut Vec<(String, egui::Rect)>) {
+    use construct_drawing::{COLUMNS, Column, columns, property_names};
+    let now = columns(&s.columns, parts);
+    let head = egui::CollapsingHeader::new("Columns of the list").id_salt("sheet-columns").show(ui, |ui| {
+        let mut new = now.clone();
+        for (i, c) in now.iter().enumerate() {
+            ui.horizontal(|ui| {
+                for (key, label, tip, can) in [("up", "Up", "further left in the list", i > 0), ("down", "Down", "further right in the list", i + 1 < now.len())] {
+                    let r = ui.add_enabled(can, egui::Button::new(label).small()).on_hover_text(tip);
+                    marks.push((format!("column-{key}{i}"), r.rect));
+                    if r.clicked() {
+                        new.swap(i, if key == "up" { i - 1 } else { i + 1 });
+                    }
+                }
+                let r = ui.add_enabled(now.len() > 1, egui::Button::new("×").small()).on_hover_text("leave out");
+                marks.push((format!("column-out{i}"), r.rect));
+                if r.clicked() {
+                    new.remove(i);
+                }
+                ui.label(c.heading());
+            });
+        }
+        let named = property_names(parts.iter().map(|p| &p.properties[..])).into_iter().map(|n| Column::Property(n.into()));
+        let out: Vec<Column> = Column::OWN.into_iter().chain(named).filter(|c| !now.iter().any(|x| x.same(c))).collect();
+        if now.len() >= COLUMNS {
+            ui.label(RichText::new(format!("{COLUMNS} columns at most.")).small().weak());
+        } else if !out.is_empty() {
+            ui.horizontal_wrapped(|ui| {
+                ui.label("Add");
+                for (i, c) in out.into_iter().enumerate() {
+                    let r = ui.small_button(c.heading());
+                    marks.push((format!("column-add{i}"), r.rect));
+                    if r.clicked() {
+                        new.push(c);
+                    }
+                }
+            });
+        }
+        if new != now {
+            s.columns = new;
+        }
+        if !s.columns.is_empty() {
+            let r = ui.small_button("The usual columns");
+            marks.push(("column-usual".into(), r.rect));
+            if r.clicked() {
+                s.columns.clear();
+            }
+        }
+    });
+    marks.push(("sheet-columns".into(), head.header_response.rect));
+}
+
 fn placed_at(drawn: &Drawn, d: &Drawing, v: &Placed, mut x: DrawingDim, cursor: DVec2) -> Result<(DrawingDim, Vec<Item>), String> {
     let mut r = drawn.resolve(&d.spec, 0, &x)?;
     let (_, b) = sheet::dimension(&d.spec, v, &r)?;
@@ -1878,9 +1931,10 @@ impl App {
             && let Some(w) = &self.sheet.drawn
         {
             let n = construct_drawing::property_names(w.parts.iter().map(|p| &p.properties[..])).len();
-            if n > construct_drawing::PROPERTY_COLUMNS {
-                ui.label(RichText::new(format!("Only the first {} of {n} properties fit in the list.", construct_drawing::PROPERTY_COLUMNS)).small().weak());
+            if s.columns.is_empty() && n > construct_drawing::PROPERTY_COLUMNS {
+                ui.label(RichText::new(format!("Only the first {} of {n} properties are in the list; Columns has the others.", construct_drawing::PROPERTY_COLUMNS)).small().weak());
             }
+            list_columns(ui, s, &w.parts, &mut marks);
             let mut on = d.balloon_views.clone();
             ui.horizontal_wrapped(|ui| {
                 ui.label("Balloons on");

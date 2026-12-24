@@ -199,6 +199,7 @@ fn settings(to: &mut Spec, from: &Spec) {
     to.unit = from.unit.clone();
     to.decimals = from.decimals;
     to.comma = from.comma;
+    to.columns = from.columns.clone();
     // a view with something drawn on it stays
     let used: Vec<ViewKind> = to.sections.iter().map(|s| s.of).chain(to.details.iter().map(|d| d.of)).collect();
     to.omit = from.omit.iter().copied().filter(|k| !used.contains(k)).collect();
@@ -274,6 +275,12 @@ impl Drawing {
         if s.scale.is_some_and(|k| !(k > 0.0 && k.is_finite())) {
             return bad("the scale must be positive".into());
         }
+        if s.columns.len() > construct_drawing::COLUMNS {
+            return bad(format!("a parts list may have {} columns at most", construct_drawing::COLUMNS));
+        }
+        if let Some((_, c)) = s.columns.iter().enumerate().find(|(i, c)| s.columns[..*i].iter().any(|x| x.same(c))) {
+            return bad(format!("the parts list has the column {} twice", c.heading()));
+        }
         if construct_drawing::unit_mm(&s.unit).is_none() {
             return bad(format!("unknown unit '{}'", s.unit));
         }
@@ -326,6 +333,13 @@ mod tests {
         // the right view carries the detail, so it stays
         assert_eq!(to.spec.omit, vec![ViewKind::Iso]);
         to.check().unwrap();
+        // the columns of a parts list: each once, nine at most
+        use construct_drawing::Column;
+        let with = |c: Vec<Column>| { let mut d = to.clone(); d.spec.columns = c; d.check() };
+        let own = |n: &str| Column::Property(n.into());
+        with(vec![Column::Item, own("Vendor"), own("Material"), Column::Material]).unwrap();
+        assert!(with(vec![own("Vendor"), Column::Item, own("vendor")]).is_err());
+        assert!(with((0..10).map(|i| own(&i.to_string())).collect()).is_err());
         for s in standards() {
             let mut d = Drawing::new("x", "y");
             s.apply(&mut d);

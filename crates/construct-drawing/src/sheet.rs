@@ -2172,6 +2172,42 @@ mod tests {
         assert!(!serde_json::to_string(&Spec::default()).unwrap().contains("comma"));
     }
 
+    /// Chosen columns stand in their order, as wide together as the title block.
+    #[test]
+    fn a_parts_list_has_the_columns_chosen() {
+        let own = |p: &[(&str, &str)]| p.iter().map(|(a, b)| (a.to_string(), b.to_string())).collect::<Vec<_>>();
+        let part = PartRow { item: 7, name: "Pin".into(), material: "Steel".into(), qty: 3, mass_g: Some(2.5), properties: own(&[("Material", "1.4301"), ("Vendor", "ACME")]) };
+        let mut spec = Spec { parts: vec![part], ..Default::default() };
+        // the words of a row of the table, from the left
+        let row = |spec: &Spec, n: usize| -> Vec<(String, f64)> {
+            let page = compose(&block(), spec).unwrap().0;
+            let y = MARGIN + title_h(spec) + ROW * n as f64 + 1.8;
+            let mut all: Vec<(String, f64)> = page.items.iter().filter_map(|i| if let Item::Text { at, text, .. } = i { ((at.y - y).abs() < 1e-9 && at.x > 240.0).then(|| (text.clone(), at.x)) } else { None }).collect();
+            all.sort_by(|a, b| a.1.total_cmp(&b.1));
+            all
+        };
+        let words = |r: &[(String, f64)]| r.iter().map(|x| x.0.clone()).collect::<Vec<_>>();
+        assert_eq!(words(&row(&spec, 0)), ["ITEM", "NAME", "MATERIAL", "MATERIAL", "VENDOR", "QTY", "MASS g"]);
+        // A3: the table begins at 420 - 10 - 170 = 240. The figures take 11 and 22, so 137 is
+        // shared 1 : 1.5 : 1, 39.142857 a share
+        spec.columns = vec![Column::Quantity, Column::Property("VENDOR".into()), Column::Name, Column::Mass, Column::Property("Colour".into())];
+        let (head, body) = (row(&spec, 0), row(&spec, 1));
+        assert_eq!(words(&head), ["QTY", "VENDOR", "NAME", "MASS g", "COLOUR"]);
+        assert_eq!(words(&body), ["3", "ACME", "Pin", "2.5", ""]);
+        let share = 137.0 / 3.5;
+        for (x, at) in head.iter().zip([0.0, 11.0, 11.0 + share, 11.0 + 2.5 * share, 33.0 + 2.5 * share]) {
+            assert!((x.1 - 241.5 - at).abs() < 1e-9, "{head:?}");
+        }
+        // figures alone fill the width as 11 : 22
+        spec.columns = vec![Column::Item, Column::Mass];
+        assert!((row(&spec, 0)[1].1 - 241.5 - 170.0 / 3.0).abs() < 1e-9);
+        // saved, and nothing written where nothing was chosen
+        let back: Spec = serde_json::from_str(&serde_json::to_string(&spec).unwrap()).unwrap();
+        assert_eq!(back.columns, spec.columns);
+        assert!(!serde_json::to_string(&Spec::default()).unwrap().contains("columns"));
+        assert!(Column::Property("Vendor".into()).same(&Column::Property("vendor".into())) && !Column::Property("Material".into()).same(&Column::Material));
+    }
+
     /// Long lists go on in columns to the left, inside the frame and clear of the views, or
     /// the sheet is refused; none of the rows is lost.
     #[test]
