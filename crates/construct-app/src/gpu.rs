@@ -303,7 +303,8 @@ fn picture_pixels(i: u32) -> vec4<u32> { return pixels[i]; }
         fin.y = pr.w;
     }
     let l = laid(v.on, v.w, n, pow(max(base, vec3<f32>(0.0)), vec3<f32>(2.2)), foot);
-    let c = mix(pow(l.xyz, vec3<f32>(1.0 / 2.2)), v.tint.xyz, v.tint.w);
+    // rounding may leave a black one a hair below nothing
+    let c = mix(pow(max(l.xyz, vec3<f32>(0.0)), vec3<f32>(1.0 / 2.2)), v.tint.xyz, v.tint.w);
     return shaded(VO(v.pos, v.n, c, v.w, vec3<f32>(fin.x * l.w, fin.y, fin.z * l.w)));
 }
 ";

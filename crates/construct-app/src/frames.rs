@@ -178,6 +178,34 @@ fn the_view_shows_pictures_where_they_are() {
     }
 }
 
+/// A black picture is black all over, and one colour all over where the face is selected: rounding
+/// in its sampling leaves no specks.
+#[test]
+fn a_black_picture_has_no_specks() {
+    use construct_model::decal::BodyPicture;
+    let Some(rs) = card().filter(|rs| construct_render::gpu::can_trace(&rs.adapter)) else { return eprintln!("no graphics card: not tested") };
+    let mut png = vec![];
+    let mut e = png::Encoder::new(&mut png, 7, 5);
+    e.set_color(png::ColorType::Rgba);
+    e.write_header().unwrap().write_image_data([0, 0, 0, 255].repeat(35).as_slice()).unwrap();
+    let mut r = Run::new();
+    let id = r.a.apply(Command::AddFeature { name: None, kind: super::logic::sized("10"), index: None }).unwrap().feature.unwrap();
+    let b = BodyId(id, 0);
+    r.a.apply(Command::Attach { name: "picture-black.png".into(), bytes: png });
+    r.a.apply(Command::SetBodyPicture { body: b, picture: Some(BodyPicture { picture: "picture-black.png".into(), width: 3.0, angle: 20.0 }) }).unwrap();
+    r.shown();
+    let face = r.a.scene.as_ref().unwrap().body(b).unwrap().face_names.iter().find(|n| n.ends_with(":+z")).unwrap().clone();
+    r.a.sel = vec![Sel::Face { body: b, name: face, hint: Hint { point: DVec3::ZERO, dir: DVec3::Z, of: 0 } }];
+    r.a.rebuild_draw();
+    r.a.cam = Camera { target: DVec3::new(5.0, 5.0, 10.0), yaw: -std::f64::consts::FRAC_PI_2, pitch: std::f64::consts::FRAC_PI_2 - 1e-4, ortho: true, ..Default::default() };
+    r.a.cam.distance = 7.5 / (r.a.cam.fov_y / 2.0).tan();
+    let p = Screen::new(rs).see(&r.a);
+    // 8 of the 10 mm, 60 pixels to each
+    let at: Vec<usize> = (210..690).flat_map(|y| (460..940).map(move |x| y * SIZE[0] as usize + x)).collect();
+    let specks = at.iter().filter(|i| (0..3).any(|k| p[**i][k].abs_diff(p[**i + 1][k]) > 4)).count();
+    assert!(specks == 0 && p[at[0]].iter().max() > Some(&20), "{specks} of {} are not as the one beside them, as {:?}", at.len(), p[at[0]]);
+}
+
 /// A device as egui-wgpu asks the OpenGL backend for one, without storage buffers: the view
 /// starts, and a body with a picture is drawn, plain.
 #[test]
