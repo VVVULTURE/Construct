@@ -1445,9 +1445,14 @@ fn main() -> ExitCode {
             let mesh = construct_io::print_mesh(&scene);
             let tp = construct_slice::cam::plan(&mesh, &m)?;
             let (g, st) = construct_slice::cam::mill_gcode(&tp);
+            let g = construct_slice::tools::post_process(&g, post, tool_number);
+            // the program as it will be written, followed as the machine would
+            let sim = construct_slice::cam::check(&mesh, &tp, &g)?;
+            if let Some(why) = sim.fault() {
+                return Err(format!("not written, as it must not be run: {why}"));
+            }
             let mut simulation = None;
             if !args.iter().any(|a| a == "--no-sim") {
-                let sim = construct_slice::cam::simulate(&mesh, &tp, (m.tool.diameter / 30.0).max(0.05), 2.0 * m.cell)?;
                 println!(
                     "simulated: {:.0} mm3 removed; {}; material left on the part up to {:.3} mm (mean {:.3})",
                     sim.removed_volume,
@@ -1457,7 +1462,6 @@ fn main() -> ExitCode {
                 );
                 simulation = Some(sim);
             }
-            let g = construct_slice::tools::post_process(&g, post, tool_number);
             std::fs::write(out, g).map_err(|e| format!("{out}: {e}"))?;
             println!(
                 "wrote {out} ({} post): {} passes, {} holes drilled, cutting {:.0} mm, about {:.1} min",

@@ -8146,12 +8146,17 @@ impl App {
                 self.cam_preview = None;
             }
             if ui.button("Save G-code…").clicked() {
-                match construct_slice::cam::plan(&construct_io::print_mesh(s), &self.mill_settings) {
+                let mesh = construct_io::print_mesh(s);
+                match construct_slice::cam::plan(&mesh, &self.mill_settings) {
                     Ok(tp) => {
                         let (g, st) = construct_slice::cam::mill_gcode(&tp);
                         let number = self.camlib.selected.and_then(|i| self.camlib.tools.get(i)).map(|t| t.number).unwrap_or(1);
                         let g = construct_slice::tools::post_process(&g, self.camlib.post, number);
-                        if let Some(p) = rfd::FileDialog::new().add_filter("G-code", &["nc", "gcode", "tap"]).set_file_name(format!("{}.nc", self.doc.meta.name)).save_file() {
+                        // the program as it will be written, followed as the machine would
+                        let bad = construct_slice::cam::check(&mesh, &tp, &g).map_or_else(Some, |sim| sim.fault());
+                        if let Some(why) = bad {
+                            self.error(format!("Not saved, as it must not be run: {why}"));
+                        } else if let Some(p) = rfd::FileDialog::new().add_filter("G-code", &["nc", "gcode", "tap"]).set_file_name(format!("{}.nc", self.doc.meta.name)).save_file() {
                             match std::fs::write(&p, g) {
                                 Ok(()) => self.info(format!("cutting {:.0} mm, about {:.1} min: {}", st.cutting_length, st.time_min, p.display())),
                                 Err(e) => self.error(format!("{}: {e}", p.display())),

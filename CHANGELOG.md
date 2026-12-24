@@ -86,7 +86,8 @@ Every push to `main` publishes a GitHub Release, versioned `<crate version>.<bui
 * Sketch: parts of ellipses stay ellipses, drawn, trimmed or imported. Both radii take dimensions, for whole ellipses too.
 * Trim keeps the new ends on the curves that cut them, so the shape stays closed when a size changes.
 * Trim, Break and Extend also see curves that only touch.
-* **Milling, important:** with step-downs over 1 mm (2 mm is the default) the G-code moved at rapid speed up to the last millimetre above a pass, which is inside the stock. Rapids now end above the stock and the tool goes down at the plunge feed. Do not run milling G-code made with earlier versions; make it again. A flange thinner than the step-down that lies between two levels is not seen yet: use a smaller step-down there.
+* **Milling, important:** do not run milling G-code made with earlier versions; make it again. With step-downs over 1 mm (2 mm is the default) the tool moved at rapid speed up to a millimetre into the stock, what lay between two depth levels was not seen and could be cut into, and with a wide stepover the tool could go straight through thin walls. All three are fixed.
+* Every milling program is read back and followed as the machine would before it is written. One that runs into the part, or makes a rapid move into material, is refused with the line and the depth.
 * Components can be worked in: click the ring beside a component's name. What you make belongs to it, tools start from its planes, the other parts stand back, and the timeline shows its own part of the history.
 * Components have an origin of their own, with planes to sketch on and a point to join by. It goes where the component goes.
 * Components can be grounded, so that nothing moves them.
