@@ -106,7 +106,7 @@ impl Metal {
 /// What is worked out once for a place in an element: slopes and how much of the volume it stands for.
 type Place = ([[f64; 3]; 10], f64);
 
-struct Part<'a> {
+pub(crate) struct Part<'a> {
     m: &'a TetMesh,
     metal: Metal,
     large: bool,
@@ -114,7 +114,47 @@ struct Part<'a> {
     places: Vec<Vec<Place>>,
 }
 
-impl Part<'_> {
+impl<'a> Part<'a> {
+    pub fn new(m: &'a TetMesh, material: &Material, large: bool, yielding: Option<f64>) -> Part<'a> {
+        let places: Vec<Vec<Place>> = m
+            .tets
+            .par_iter()
+            .map(|t| {
+                let p = m.corners(t);
+                let own = sums(&p);
+                let more = if own.len() == 4 { vec![] } else { places().map(|l| (l, 0.0)).to_vec() };
+                own.into_iter().chain(more).map(|(l, w)| { let (g, det) = real_slopes(&p, l); (g, det * w / 6.0) }).collect()
+            })
+            .collect();
+        Part { m, metal: Metal { d: elasticity(material), shear: material.youngs / (2.0 * (1.0 + material.poisson)), yields: yielding.map(|h| (material.yield_strength, h)) }, large, places }
+    }
+
+    /// Nothing plastic anywhere yet.
+    fn fresh(&self) -> Vec<Vec<Past>> {
+        self.places.iter().map(|p| vec![Past::default(); p.len()]).collect()
+    }
+
+    /// How stiff an element is against small movements from `u`.
+    pub fn stiffness(&self, t: usize, u: &[DVec3]) -> SMatrix<f64, 30, 30> {
+        self.element(t, u, &vec![Past::default(); self.places[t].len()], true).map_or_else(SMatrix::zeros, |e| e.1)
+    }
+
+    /// The forces with which a springy part holds against `u`; nothing if an element is turned inside out.
+    pub fn forces(&self, u: &[DVec3]) -> Option<Vec<DVec3>> {
+        let all: Option<Vec<_>> = (0..self.m.tets.len()).into_par_iter().map(|t| self.element(t, u, &[Past::default(); 18][..self.places[t].len()], false).map(|e| e.0)).collect();
+        let mut f = vec![DVec3::ZERO; u.len()];
+        for (t, own) in self.m.tets.iter().zip(all?) {
+            t.iter().enumerate().for_each(|(i, n)| f[*n as usize] += DVec3::new(own[3 * i], own[3 * i + 1], own[3 * i + 2]));
+        }
+        Some(f)
+    }
+
+    /// Its stress at the nodes and von Mises' of it.
+    pub fn stresses(&self, u: &[DVec3]) -> (Vec<[f64; 6]>, Vec<f64>) {
+        let s = self.stage(0.0, u, &self.fresh(), vec![], 0);
+        (s.stress, s.von_mises)
+    }
+
     /// One element moved by `u`: its forces at the nodes, how they change, and what is plastic then.
     fn element(&self, t: usize, u: &[DVec3], past: &[Past], tangent: bool) -> Option<(SVector<f64, 30>, SMatrix<f64, 30, 30>, Vec<Past>)> {
         let mut f = SVector::<f64, 30>::zeros();
@@ -247,18 +287,8 @@ pub fn solve_steps(m: &TetMesh, material: &Material, given: &[(u32, usize, f64)]
         return Err("an element is turned inside out".into());
     }
     let n = m.nodes.len();
-    let places: Vec<Vec<Place>> = m
-        .tets
-        .par_iter()
-        .map(|t| {
-            let p = m.corners(t);
-            let own = sums(&p);
-            let more = if own.len() == 4 { vec![] } else { places().map(|l| (l, 0.0)).to_vec() };
-            own.into_iter().chain(more).map(|(l, w)| { let (g, det) = real_slopes(&p, l); (g, det * w / 6.0) }).collect()
-        })
-        .collect();
-    let mut past: Vec<Vec<Past>> = places.iter().map(|p| vec![Past::default(); p.len()]).collect();
-    let part = Part { m, metal: Metal { d: elasticity(material), shear: material.youngs / (2.0 * (1.0 + material.poisson)), yields: how.yielding.map(|h| (material.yield_strength, h)) }, large: how.large, places };
+    let part = Part::new(m, material, how.large, how.yielding);
+    let mut past = part.fresh();
     let mut held = vec![[false; 3]; n];
     given.iter().for_each(|g| held[g.0 as usize][g.1] = true);
     let norm = |f: &[DVec3], at: bool| f.iter().zip(&held).map(|(f, h)| (0..3).filter(|a| h[*a] == at).map(|a| f[a] * f[a]).sum::<f64>()).sum::<f64>().sqrt();

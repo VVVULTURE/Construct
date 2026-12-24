@@ -152,10 +152,70 @@ impl TetMesh {
 }
 
 /// A matrix of 3×3 blocks by rows, with its rows' first places.
-struct Blocks {
+pub(crate) struct Blocks {
     from: Vec<usize>,
     at: Vec<u32>,
     v: Vec<[f64; 9]>,
+}
+
+impl Blocks {
+    /// All nothing, with a place for each two nodes that share an element.
+    fn beside(m: &TetMesh) -> Blocks {
+        let mut beside: Vec<Vec<u32>> = vec![vec![]; m.nodes.len()];
+        for t in &m.tets {
+            t.iter().for_each(|a| beside[*a as usize].extend(t));
+        }
+        beside.par_iter_mut().for_each(|b| { b.sort_unstable(); b.dedup() });
+        let mut k = Blocks { from: vec![0], at: vec![], v: vec![] };
+        for b in beside {
+            k.at.extend(b);
+            k.from.push(k.at.len());
+        }
+        k.v = vec![[0.0; 9]; k.at.len()];
+        k
+    }
+
+    fn add(&mut self, tets: &[[u32; 10]], done: &[SMatrix<f64, 30, 30>]) -> Result<(), String> {
+        for (t, ke) in tets.iter().zip(done) {
+            for (i, a) in t.iter().enumerate() {
+                let row = self.from[*a as usize]..self.from[*a as usize + 1];
+                for (j, b) in t.iter().enumerate() {
+                    let at = row.start + self.at[row.clone()].binary_search(b).map_err(|_| "the mesh does not hang together")?;
+                    for x in 0..3 {
+                        for y in 0..3 {
+                            self.v[at][3 * x + y] += ke[(3 * i + x, 3 * j + y)];
+                        }
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    pub fn times(&self, x: &[DVec3]) -> Vec<DVec3> {
+        (0..x.len())
+            .into_par_iter()
+            .map(|i| {
+                let mut s = DVec3::ZERO;
+                for q in self.from[i]..self.from[i + 1] {
+                    let (b, x) = (&self.v[q], x[self.at[q] as usize]);
+                    s += DVec3::new(b[0] * x.x + b[1] * x.y + b[2] * x.z, b[3] * x.x + b[4] * x.y + b[5] * x.z, b[6] * x.x + b[7] * x.y + b[8] * x.z);
+                }
+                s
+            })
+            .collect()
+    }
+}
+
+/// The matrix of all elements, some at a time for the memory and added up in order.
+pub(crate) fn assemble(m: &TetMesh, element: impl Fn(usize) -> SMatrix<f64, 30, 30> + Sync) -> Result<Blocks, String> {
+    let mut k = Blocks::beside(m);
+    for (k0, some) in m.tets.chunks(4096).enumerate() {
+        go_on()?;
+        let done: Vec<_> = (0..some.len()).into_par_iter().map(|i| element(4096 * k0 + i)).collect();
+        k.add(some, &done)?;
+    }
+    Ok(k)
 }
 
 /// What an element gives to the matrix: 10×10 blocks of 3×3.
@@ -345,18 +405,7 @@ pub(crate) fn solve_by(m: &TetMesh, material: &Material, given: &[(u32, usize, f
 /// how many steps that took, and whether it settled.
 pub(crate) fn balance(m: &TetMesh, given: &[(u32, usize, f64)], force: &[DVec3], element: impl Fn(usize) -> SMatrix<f64, 30, 30> + Sync, tolerance: f64, most: usize, plain: bool) -> Result<(Vec<DVec3>, usize, bool), String> {
     let n = m.nodes.len();
-    // which nodes each is beside
-    let mut beside: Vec<Vec<u32>> = vec![vec![]; n];
-    for t in &m.tets {
-        t.iter().for_each(|a| beside[*a as usize].extend(t));
-    }
-    beside.par_iter_mut().for_each(|b| { b.sort_unstable(); b.dedup() });
-    let mut k = Blocks { from: vec![0], at: vec![], v: vec![] };
-    for b in beside {
-        k.at.extend(b);
-        k.from.push(k.at.len());
-    }
-    k.v = vec![[0.0; 9]; k.at.len()];
+    let mut k = Blocks::beside(m);
     let mut held = vec![[false; 3]; n];
     let mut u = vec![DVec3::ZERO; n];
     for (node, a, v) in given {
@@ -370,34 +419,10 @@ pub(crate) fn balance(m: &TetMesh, given: &[(u32, usize, f64)], force: &[DVec3],
         go_on()?;
         let done: Vec<_> = (0..some.len()).into_par_iter().map(|i| element(4096 * k0 + i)).collect();
         coarse.add(some, &done, &held);
-        for (t, ke) in some.iter().zip(done) {
-            for (i, a) in t.iter().enumerate() {
-                let row = k.from[*a as usize]..k.from[*a as usize + 1];
-                for (j, b) in t.iter().enumerate() {
-                    let at = row.start + k.at[row.clone()].binary_search(b).map_err(|_| "the mesh does not hang together")?;
-                    for x in 0..3 {
-                        for y in 0..3 {
-                            k.v[at][3 * x + y] += ke[(3 * i + x, 3 * j + y)];
-                        }
-                    }
-                }
-            }
-        }
+        k.add(some, &done)?;
     }
     let free = |i: usize, v: DVec3| DVec3::from_array([0, 1, 2].map(|a| if held[i][a] { 0.0 } else { v[a] }));
-    let times = |x: &[DVec3]| -> Vec<DVec3> {
-        (0..n)
-            .into_par_iter()
-            .map(|i| {
-                let mut s = DVec3::ZERO;
-                for q in k.from[i]..k.from[i + 1] {
-                    let (b, x) = (&k.v[q], x[k.at[q] as usize]);
-                    s += DVec3::new(b[0] * x.x + b[1] * x.y + b[2] * x.z, b[3] * x.x + b[4] * x.y + b[5] * x.z, b[6] * x.x + b[7] * x.y + b[8] * x.z);
-                }
-                s
-            })
-            .collect()
-    };
+    let times = |x: &[DVec3]| k.times(x);
     // each node's own block, with what is held taken out, turned round
     let own: Vec<Matrix3<f64>> = (0..n)
         .into_par_iter()

@@ -1,0 +1,336 @@
+//! What happens to a part in time: a load put on suddenly or changing, a start with some speed, a fall onto a hard
+//! floor. Many small steps, each from the forces there are (central differences), no equations to solve; a step may
+//! not be longer than sound takes through the smallest element.
+//!
+//! Units are mm, N, MPa and s, so mass is in tonnes (N s²/mm).
+
+use super::large::Part;
+use super::tet::{Blocks, assemble, sums, weights};
+use super::*;
+use rayon::prelude::*;
+
+/// What happens.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Event {
+    /// How long to look (s).
+    pub lasts: f64,
+    /// How fast the part moves at the start (mm/s).
+    pub speed: DVec3,
+    /// The share of the load at times (s), straight between them and even beyond the last; empty for all of it at once.
+    pub load: Vec<(f64, f64)>,
+    /// A place on a hard floor and the way up from it. The part cannot get below, and slides on it freely.
+    pub floor: Option<(DVec3, DVec3)>,
+    /// The change of shape and turning count. Needed for what falls and tumbles; slower.
+    pub large: bool,
+    /// How much movement is lost to air and the like: speed falls by this share in a second (1/s).
+    pub damping: f64,
+    /// How many moments to keep.
+    pub keep: usize,
+    /// A step size (s) in the place of the program's own. One that is too long is cut.
+    pub step: Option<f64>,
+}
+
+impl Default for Event {
+    fn default() -> Self {
+        Event { lasts: 1e-3, speed: DVec3::ZERO, load: vec![], floor: None, large: false, damping: 0.0, keep: 100, step: None }
+    }
+}
+
+/// The part at one moment.
+#[derive(Debug, Clone)]
+pub struct Moment {
+    pub time: f64,
+    pub displacement: Vec<DVec3>,
+    pub velocity: Vec<DVec3>,
+    /// xx, yy, zz, xy, yz, zx at every node (MPa).
+    pub stress: Vec<[f64; 6]>,
+    pub von_mises: Vec<f64>,
+    /// In the movement, in the strained material, put in by the loads and lost to floor and damping (mJ).
+    pub energy: [f64; 4],
+    /// What the floor pushes with (N).
+    pub floor: f64,
+}
+
+#[derive(Debug, Clone)]
+pub struct Course {
+    pub moments: Vec<Moment>,
+    /// The step taken (s), the longest that would be stable, and how many there were.
+    pub step: f64,
+    pub longest: f64,
+    pub steps: usize,
+    /// The largest error of the energy account, as a share of the most energy there was.
+    pub energy_off: f64,
+    pub notes: Vec<String>,
+}
+
+/// The mass at each node (t). A share of the whole element's by what each of its nodes has on the matrix's diagonal
+/// (Hinton, Rock and Zienkiewicz, 1976): summing its rows instead would give the corners of these elements less than
+/// nothing.
+fn masses(m: &TetMesh, density: f64) -> Vec<f64> {
+    let mut out = vec![0.0; m.nodes.len()];
+    for t in &m.tets {
+        let p = m.corners(t);
+        let (mut own, mut whole) = ([0.0; 10], 0.0);
+        for (l, w) in sums(&p) {
+            let part = tet::real_slopes(&p, l).1 * w / 6.0;
+            weights(l).iter().zip(&mut own).for_each(|(n, o)| *o += n * n * part);
+            whole += part;
+        }
+        let all: f64 = own.iter().sum();
+        t.iter().zip(own).for_each(|(n, o)| out[*n as usize] += density * 1e-9 * whole * o / all);
+    }
+    out
+}
+
+/// The longest stable step (s): two over the highest frequency there can be, which is no higher than that of the
+/// stiffest element by itself with its nodes' share of the mass.
+fn longest(m: &TetMesh, element: impl Fn(usize) -> SMatrix<f64, 30, 30> + Sync, mass: &[f64]) -> f64 {
+    let mut round = vec![0.0f64; m.nodes.len()];
+    let stiff: Vec<SMatrix<f64, 30, 30>> = (0..m.tets.len()).into_par_iter().map(&element).collect();
+    // each node's mass is shared by its elements in the measure of their stiffness there
+    let trace = |k: &SMatrix<f64, 30, 30>, i: usize| k[(3 * i, 3 * i)] + k[(3 * i + 1, 3 * i + 1)] + k[(3 * i + 2, 3 * i + 2)];
+    m.tets.iter().zip(&stiff).for_each(|(t, k)| t.iter().enumerate().for_each(|(i, n)| round[*n as usize] += trace(k, i)));
+    let most = m
+        .tets
+        .par_iter()
+        .zip(&stiff)
+        .map(|(t, k)| {
+            let half: [f64; 10] = std::array::from_fn(|i| { let n = t[i] as usize; (round[n] / (mass[n] * trace(k, i))).sqrt() });
+            SMatrix::<f64, 30, 30>::from_fn(|a, b| k[(a, b)] * half[a / 3] * half[b / 3]).symmetric_eigenvalues().max()
+        })
+        .reduce(|| 0.0, f64::max);
+    2.0 / most.sqrt()
+}
+
+fn share(load: &[(f64, f64)], t: f64) -> f64 {
+    match load {
+        [] => 1.0,
+        [first, ..] if t <= first.0 => first.1,
+        _ => load.windows(2).find(|w| t < w[1].0).map_or(load[load.len() - 1].1, |w| w[0].1 + (w[1].1 - w[0].1) * (t - w[0].0) / (w[1].0 - w[0].0)),
+    }
+}
+
+/// Follows a part through an event, with supports (node, axis) and forces at nodes (N).
+pub fn solve_event(m: &TetMesh, material: &Material, held: &[(u32, usize)], force: &[DVec3], what: &Event) -> Result<Course, String> {
+    if !(material.density > 0.0) {
+        return Err("a study in time needs the material's density".into());
+    }
+    if !(what.lasts > 0.0 && what.lasts.is_finite()) {
+        return Err("say how long to look: a time above 0".into());
+    }
+    if what.load.windows(2).any(|w| !(w[1].0 > w[0].0)) || what.load.iter().any(|l| !l.0.is_finite() || !l.1.is_finite()) {
+        return Err("the times of the load have to follow each other".into());
+    }
+    if m.least_form() <= 0.0 {
+        return Err("an element is turned inside out".into());
+    }
+    let n = m.nodes.len();
+    let part = Part::new(m, material, what.large, None);
+    let rest: Vec<DVec3> = vec![DVec3::ZERO; n];
+    let stiff = |t: usize| part.stiffness(t, &rest);
+    doing(|| "working out the step".into());
+    let mass = masses(m, material.density);
+    let longest = longest(m, stiff, &mass);
+    let mut notes = vec![];
+    // (a tenth less, as a strained part is a little stiffer)
+    let own = 0.9 * longest;
+    let mut step = match what.step {
+        Some(s) if !(s > 0.0) => return Err("a step has to be longer than 0".into()),
+        Some(s) if s > own => {
+            notes.push(format!("a step of {s:.3e} s would not be stable: {own:.3e} s was taken"));
+            own
+        }
+        Some(s) => s,
+        None => own,
+    };
+    let steps = (what.lasts / step).ceil() as usize;
+    if steps > 5_000_000 {
+        return Err(format!("this takes {:.0} million steps of {step:.1e} s: look for a shorter time, take larger elements, or work it out as a study at rest", steps as f64 * 1e-6));
+    }
+    step = what.lasts / steps as f64;
+    let mut fast = vec![[false; 3]; n];
+    held.iter().for_each(|(n, a)| fast[*n as usize][*a] = true);
+    let free = |i: usize, v: DVec3| DVec3::from_array([0, 1, 2].map(|a| if fast[i][a] { 0.0 } else { v[a] }));
+    let matrix: Option<Blocks> = if what.large { None } else { Some(assemble(m, stiff)?) };
+    let holds = |u: &[DVec3]| -> Result<Vec<DVec3>, String> {
+        match &matrix {
+            Some(k) => Ok(k.times(u)),
+            None => part.forces(u).ok_or_else(|| "an element was turned inside out: the part is crushed there, which this cannot follow".into()),
+        }
+    };
+    let dot = |a: &[DVec3], b: &[DVec3]| a.par_chunks(4096).zip(b.par_chunks(4096)).map(|(a, b)| a.iter().zip(b).map(|(a, b)| a.dot(*b)).sum::<f64>()).collect::<Vec<_>>().iter().sum::<f64>();
+    let moving = |v: &[DVec3]| v.par_chunks(4096).zip(mass.par_chunks(4096)).map(|(v, m)| v.iter().zip(m).map(|(v, m)| 0.5 * m * v.length_squared()).sum::<f64>()).collect::<Vec<_>>().iter().sum::<f64>();
+    let up = what.floor.map(|(p, n)| (p, n.normalize_or_zero()));
+    if up.is_some_and(|f| f.1 == DVec3::ZERO) {
+        return Err("a floor needs a way up".into());
+    }
+    let mut u = rest.clone();
+    let mut v: Vec<DVec3> = (0..n).map(|i| free(i, what.speed)).collect();
+    let mut inner = holds(&u)?;
+    let (mut given, mut lost, mut strained) = (0.0, 0.0, 0.0);
+    let start = moving(&v);
+    let (mut most, mut off) = (start, 0.0f64);
+    let mut moments = vec![];
+    let keep = what.keep.clamp(1, steps);
+    let moment = |time: f64, u: &[DVec3], v: &[DVec3], energy: [f64; 4], floor: f64| {
+        let (stress, von_mises) = part.stresses(u);
+        Moment { time, displacement: u.to_vec(), velocity: v.to_vec(), stress, von_mises, energy, floor }
+    };
+    moments.push(moment(0.0, &u, &v, [start, 0.0, 0.0, 0.0], 0.0));
+    for k in 0..steps {
+        if stopped() {
+            return Err(STOPPED.into());
+        }
+        let t = k as f64 * step;
+        // half a step of speed, a step of way, and with the forces there the other half
+        let pull = share(&what.load, t);
+        let half: Vec<DVec3> = (0..n).into_par_iter().map(|i| free(i, v[i] + (force[i] * pull - inner[i] - v[i] * (what.damping * mass[i])) * (0.5 * step / mass[i]))).collect();
+        let mut to: Vec<DVec3> = u.par_iter().zip(&half).map(|(u, v)| *u + *v * step).collect();
+        let mut stops = vec![];
+        if let Some((p, n)) = up {
+            // what would get below the floor is stopped on it
+            for i in 0..to.len() {
+                let below = (m.nodes[i] + to[i] - p).dot(n);
+                if below < 0.0 {
+                    to[i] -= free(i, n * below);
+                    stops.push(i);
+                }
+            }
+        }
+        let went: Vec<DVec3> = to.par_iter().zip(&u).map(|(a, b)| (*a - *b) / step).collect();
+        let next = holds(&to)?;
+        let then = share(&what.load, t + step);
+        let mut speed: Vec<DVec3> = (0..n).into_par_iter().map(|i| free(i, (went[i] + (force[i] * then - next[i]) * (0.5 * step / mass[i])) / (1.0 + 0.5 * step * what.damping))).collect();
+        let mut push = 0.0;
+        if let Some((_, n)) = up {
+            for i in stops {
+                // stopped in both halves of the step, as long as it would go on down
+                push += mass[i] * (went[i] - half[i]).dot(n) / step;
+                let down = speed[i].dot(n);
+                if down < 0.0 {
+                    push -= mass[i] * down / step;
+                    speed[i] -= free(i, n * down);
+                }
+                // what the other forces did on it and is not in its speed went into the floor
+                let others = (force[i] * (pull + then) - inner[i] - next[i]) * 0.5;
+                lost += others.dot(to[i] - u[i]) - 0.5 * mass[i] * (speed[i].length_squared() - v[i].length_squared());
+            }
+        }
+        let way: Vec<DVec3> = to.par_iter().zip(&u).map(|(a, b)| *a - *b).collect();
+        given += 0.5 * (pull + then) * dot(force, &way);
+        strained += 0.5 * (dot(&inner, &way) + dot(&next, &way));
+        lost += what.damping * step * (moving(&v) + moving(&speed));
+        (u, v, inner) = (to, speed, next);
+        let kinetic = moving(&v);
+        if !kinetic.is_finite() {
+            return Err(format!("the movement grew without bound after {t:.3e} s"));
+        }
+        most = most.max(kinetic + strained).max(given.abs());
+        off = off.max((kinetic + strained + lost - given - start).abs());
+        if (k + 1) * keep / steps != k * keep / steps {
+            doing(|| format!("{:.0} % of the time, step {} of {steps}", 100.0 * (k + 1) as f64 / steps as f64, k + 1));
+            moments.push(moment((k + 1) as f64 * step, &u, &v, [kinetic, strained, given, lost], push));
+        }
+    }
+    Ok(Course { moments, step, longest, steps, energy_off: if most > 0.0 { off / most } else { 0.0 }, notes })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::tet::tests::{held, mapped, sides_where};
+    use super::*;
+
+    const STEEL: Material = Material { youngs: 200_000.0, poisson: 0.0, yield_strength: 250.0, density: 7.85, conductivity: 0.0, expansion: 0.0 };
+    const LONG: f64 = 100.0;
+
+    fn bar(n: u32) -> TetMesh {
+        mapped([n, 1, 1], |p| DVec3::new(LONG * p.x, 2.0 * p.y, 2.0 * p.z))
+    }
+
+    fn sound() -> f64 {
+        let c = (STEEL.youngs / (STEEL.density * 1e-9)).sqrt();
+        assert!((c / 5.0475e6 - 1.0).abs() < 1e-4);
+        c
+    }
+
+    fn mean(m: &TetMesh, u: &[DVec3], on: impl Fn(DVec3) -> bool) -> f64 {
+        let v: Vec<f64> = (0..m.nodes.len()).filter(|n| on(m.nodes[*n])).map(|n| u[n].x).collect();
+        v.iter().sum::<f64>() / v.len() as f64
+    }
+
+    #[test]
+    fn the_mass_is_the_parts() {
+        let m = bar(10);
+        let all: f64 = masses(&m, 7.85).iter().sum();
+        assert!((all / (400.0 * 7.85e-9) - 1.0).abs() < 1e-12 && masses(&m, 7.85).iter().all(|m| *m > 0.0));
+    }
+
+    /// A bar held at one end and suddenly pulled at the other: its end swings between nothing and twice what it moves
+    /// at rest, once in 4 L / c, and no energy goes amiss over ten swings.
+    #[test]
+    fn a_sudden_load_moves_twice_as_far() {
+        let m = bar(40);
+        let fixed: Vec<(u32, usize)> = held(&m, 0, |p| p.x < 1e-9).into_iter().chain(held(&m, 1, |p| p.x < 1e-9)).chain(held(&m, 2, |p| p.x < 1e-9)).map(|h| (h.0, h.1)).collect();
+        let f = push_on(&m, &sides_where(&m, |p| p.x > LONG - 1e-9), |_, _| DVec3::X * 10.0);
+        let period = 4.0 * LONG / sound();
+        assert!((period / 7.925e-5 - 1.0).abs() < 1e-3);
+        let r = solve_event(&m, &STEEL, &fixed, &f, &Event { lasts: 10.0 * period, keep: 1000, ..Default::default() }).unwrap();
+        let rest = 10.0 / STEEL.youngs * LONG;
+        let tip: Vec<f64> = r.moments.iter().map(|k| mean(&m, &k.displacement, |p| p.x > LONG - 1e-9) / rest).collect();
+        let (most, least) = (tip.iter().copied().fold(0.0, f64::max), tip.iter().skip(50).copied().fold(9.0, f64::min));
+        // the swing's period from how it goes with a cosine of that period
+        let phase = |t: f64| { let (mut c, mut s) = (0.0, 0.0); r.moments.iter().zip(&tip).for_each(|(k, u)| { let a = std::f64::consts::TAU * k.time / t; c += (u - 1.0) * a.cos(); s += (u - 1.0) * a.sin(); }); c.hypot(s) };
+        let best = (0..401).map(|k| period * (0.98 + 1e-4 * k as f64)).max_by(|a, b| phase(*a).total_cmp(&phase(*b))).unwrap();
+        println!("{} steps of {:.3e} s; swings from {least:.3} to {most:.3} of 0 to 2, period {:.4e} of {period:.4e} s, energy off by {:.1e}", r.steps, r.step, best, r.energy_off);
+        assert!((most - 2.0).abs() < 0.06 && least.abs() < 0.06 && (best / period - 1.0).abs() < 0.005 && r.energy_off < 0.01);
+        let half = &r.moments[50];
+        assert!((half.time / period - 0.5).abs() < 1e-3 && (tip[50] - 2.0).abs() < 0.06);
+    }
+
+    /// The same bar thrown at a hard wall with 1 m/s: a front of ρ c v runs back through it.
+    #[test]
+    fn a_bar_that_hits_a_wall_feels_rho_c_v() {
+        let m = bar(60);
+        let c = sound();
+        let right = STEEL.density * 1e-9 * c * 1000.0;
+        assert!((right - 39.6).abs() < 0.05);
+        // it is off the wall again after the front has gone there and back
+        let r = solve_event(&m, &STEEL, &[], &vec![DVec3::ZERO; m.nodes.len()], &Event { lasts: 3.0 * LONG / c, speed: DVec3::X * -1000.0, floor: Some((DVec3::ZERO, DVec3::X)), keep: 60, ..Default::default() }).unwrap();
+        let at = |k: &Moment, x: f64| { let v: Vec<f64> = (0..m.nodes.len()).filter(|n| (m.nodes[*n].x - x).abs() < 2.0).map(|n| k.stress[n][0]).collect(); v.iter().sum::<f64>() / v.len() as f64 };
+        let mid = &r.moments[20];
+        // (a kept moment is that of a whole step)
+        assert!((mid.time * c / LONG - 1.0).abs() < 2.0 * r.step * c / LONG);
+        let back = r.moments.last().unwrap();
+        println!("behind the front {:.2} and {:.2} of -{right:.2} MPa, floor {:.1} of {:.1} N; at the end {:.0} mm/s, energy off by {:.1e}, lost {:.1e} of {:.1e}", at(mid, 20.0), at(mid, 60.0), mid.floor, 4.0 * right, mean(&m, &back.velocity, |_| true), r.energy_off, back.energy[3], r.moments[0].energy[0]);
+        assert!((at(mid, 20.0) / -right - 1.0).abs() < 0.05 && (at(mid, 60.0) / -right - 1.0).abs() < 0.05);
+        assert!(mean(&m, &back.velocity, |_| true) > 900.0 && back.floor == 0.0 && r.energy_off < 0.02);
+        assert!((mid.floor / (4.0 * right) - 1.0).abs() < 0.05 && back.energy[3] < 0.03 * r.moments[0].energy[0], "only the nodes at its end stop dead");
+    }
+
+    /// Nothing but its weight: v = g t and g t² / 2, and nothing strained.
+    #[test]
+    fn it_falls_freely() {
+        let m = bar(6);
+        let g = -9806.65;
+        let f: Vec<DVec3> = masses(&m, 7.85).iter().map(|m| DVec3::Z * (m * g)).collect();
+        for large in [false, true] {
+            let r = solve_event(&m, &STEEL, &[], &f, &Event { lasts: 2e-4, large, keep: 4, ..Default::default() }).unwrap();
+            for k in &r.moments {
+                assert!(k.displacement.iter().all(|u| (*u - DVec3::Z * (0.5 * g * k.time * k.time)).length() < 1e-9 * g.abs() * 4e-8 + 1e-15), "{}", k.time);
+                assert!(k.von_mises.iter().all(|s| *s < 1e-5));
+            }
+        }
+    }
+
+    /// A step that is too long would blow up: it is cut and that is told. The one it finds is not far from the limit.
+    #[test]
+    fn too_long_a_step_is_cut() {
+        let m = bar(10);
+        let f = vec![DVec3::ZERO; m.nodes.len()];
+        let r = solve_event(&m, &STEEL, &[], &f, &Event { lasts: 1e-5, step: Some(1e-3), speed: DVec3::X, ..Default::default() }).unwrap();
+        assert!(r.step <= 0.9 * r.longest * 1.0001 && r.notes[0].contains("would not be stable"));
+        assert!(solve_event(&m, &STEEL, &[], &f, &Event { step: Some(0.0), ..Default::default() }).is_err());
+        assert!(solve_event(&m, &STEEL, &[], &f, &Event { lasts: 1e6, ..Default::default() }).unwrap_err().contains("million steps"));
+        assert_eq!([0.0, 0.5, 1.5, 9.0].map(|t| share(&[(0.0, 0.0), (1.0, 1.0), (2.0, 0.0)], t)), [0.0, 0.5, 0.5, 0.0]);
+    }
+}
