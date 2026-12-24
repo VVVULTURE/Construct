@@ -40,6 +40,8 @@ mod roundui;
 mod printing;
 #[path = "printui.rs"]
 mod printui;
+#[path = "layerview.rs"]
+mod layerview;
 #[path = "gradedui.rs"]
 mod gradedui;
 #[path = "customui.rs"]
@@ -363,7 +365,9 @@ pub struct App {
     clearance: f64,
     interference: Option<Vec<String>>,
     interference_rx: Option<std::sync::mpsc::Receiver<Result<Vec<String>, String>>>,
-    slicing: Option<std::sync::mpsc::Receiver<Result<(String, construct_slice::Stats, Option<String>), String>>>,
+    slicing: Option<std::sync::mpsc::Receiver<Result<layerview::Layers, String>>>,
+    /// The print made last.
+    layers: Option<layerview::Layers>,
     section: Option<f32>,
     log: Vec<(String, bool)>,
     show_params: bool,
@@ -409,7 +413,8 @@ pub struct App {
     /// The meshes to print, looked over.
     checks: printui::Checks,
     /// What is being sliced is for a printer, not for a file.
-    slice_to_printer: bool,
+    /// What was asked for when slicing began.
+    slice_for: printui::For,
     last_autosave: Instant,
     recovery: crate::recovery::Copies,
     /// The revision of the design in the recovery copy.
@@ -696,6 +701,7 @@ impl App {
             interference: None,
             interference_rx: None,
             slicing: None,
+            layers: None,
             section: None,
             log: vec![(
                 "Welcome to Construct. Start with Sketch or a primitive.".into(),
@@ -728,7 +734,7 @@ impl App {
             versions: None,
             printing: None,
             checks: Default::default(),
-            slice_to_printer: false,
+            slice_for: Default::default(),
             last_autosave: Instant::now(),
             recovery: crate::recovery::Copies::new(None, PathBuf::new()),
             copied: None,
@@ -3714,6 +3720,8 @@ impl App {
             if resp.secondary_clicked() && self.dialog.is_none() {
                 self.radial = resp.interact_pointer_pos();
             }
+            // (the print is not something to pick from)
+            let seen = seen.filter(|_| self.layers_shown().is_none());
             self.hover = seen.filter(|p| rect.contains(*p)).and_then(|p| {
                 let lp = local(p);
                 let s = self.scene.as_ref()?;
@@ -5070,7 +5078,7 @@ impl App {
         let mut h = std::collections::hash_map::DefaultHasher::new();
         self.drawn_of().hash(&mut h);
         format!("{}{}{}{:?}", self.ui_cfg.visual_style, self.overhang_view, self.overhang_deg, self.section).hash(&mut h);
-        self.cam_rev.hash(&mut h);
+        (self.cam_rev, self.layers_shown().is_some()).hash(&mut h);
         self.mills_key().hash(&mut h);
         // (bodies that only stand elsewhere are drawn as they are, where they stand)
         (self.stage.on, if self.stage.quick { 0 } else { self.stage.count }).hash(&mut h);
@@ -5107,7 +5115,7 @@ impl App {
                 dd.parts.push(from.map(|n| n as u32..n as u32));
                 let out = self.sim_moves(b.id).map_or(0.0, |(m, f)| (m.most * f.abs()) as f32);
                 dd.boxes.push(b.visible.then(|| crate::gpu::box_of(&b.mesh.positions)).flatten().map(|(lo, hi)| (lo - out, hi + out)));
-                if !b.visible {
+                if !b.visible || self.layers_shown().is_some() {
                     continue;
                 }
                 let base = self.body_colour(b.id, bi);
@@ -5237,6 +5245,9 @@ impl App {
                 dd.parts.last_mut().expect("just put there").iter_mut().zip(to).for_each(|(r, n)| r.end = n as u32);
             }
             self.draw_around(&mut tris, &mut dd);
+            if let Some(l) = self.layers_shown() {
+                l.draw(&mut tris, &mut dd);
+            }
             // section curves (Make workspace)
             if let Some(z) = self.section {
                 for b in s.bodies.iter().filter(|b| b.visible) {
@@ -8506,8 +8517,13 @@ impl App {
             let settings = self.print_settings.clone();
             let orient = self.auto_orient;
             let lay = self.arrange.then(|| (construct_io::scene_meshes(s, None, true), construct_slice::plate::PlateSettings { orient, ..self.plate_settings.clone() }));
+            let of = self.print_key();
             let (tx, rx) = std::sync::mpsc::channel();
             std::thread::spawn(move || {
+                // where it is in the design: the middle of the bed goes there
+                let (lo, hi) = mesh.positions.iter().fold((glam::Vec3::INFINITY, glam::Vec3::NEG_INFINITY), |(a, b), p| (a.min((*p).into()), b.max((*p).into())));
+                let (lo, hi) = (lo.as_dvec3(), hi.as_dvec3());
+                let off = DVec3::new((lo.x + hi.x - settings.bed[0]) / 2.0, (lo.y + hi.y - settings.bed[1]) / 2.0, lo.z);
                 let mesh = match lay {
                     Some((bodies, ps)) => construct_slice::plate::arrange(&bodies, &settings, &ps).map(|p| p.mesh),
                     None => Ok(match orient.then(|| construct_mesh::best_orientation(&mesh, 45.0)).flatten() {
@@ -8515,12 +8531,7 @@ impl App {
                         None => mesh,
                     }),
                 };
-                let r = mesh.and_then(|m| construct_slice::slice(&m, &settings)).map(|sl| {
-                    let (g, st) = construct_slice::gcode(&sl);
-                    let said: Vec<String> = sl.left_out_text().into_iter().chain(sl.inside_text).collect();
-                    (g, st, (!said.is_empty()).then(|| said.join("; ")))
-                });
-                let _ = tx.send(r);
+                let _ = tx.send(mesh.and_then(|m| construct_slice::slice(&m, &settings)).map(|sl| layerview::Layers::new(sl, off, of)));
             });
             self.slicing = Some(rx);
         }
@@ -8773,21 +8784,12 @@ impl App {
         ui.label(RichText::new("Check toolpaths in a simulator before cutting: no machine has run them yet.").weak().small());
     }
 
-    fn save_gcode(&mut self, g: String, st: construct_slice::Stats) {
-        {
-            {
-                {
-                    if let Some(p) = rfd::FileDialog::new().add_filter("G-code", &["gcode"]).set_file_name(format!("{}.gcode", self.doc.meta.name)).save_file() {
-                        match std::fs::write(&p, g) {
-                            Ok(()) => self.info(format!(
-                                "{} layers, {:.2} m filament ({:.1} cm³), about {:.0} min: {}",
-                                st.layers, st.filament_length / 1000.0, st.volume / 1000.0, st.time / 60.0, p.display()
-                            )),
-                            Err(e) => self.error(format!("{}: {e}", p.display())),
-                        }
-                    }
-                }
-            }
+    fn save_gcode(&mut self) {
+        let Some(p) = rfd::FileDialog::new().add_filter("G-code", &["gcode"]).set_file_name(format!("{}.gcode", self.doc.meta.name)).save_file() else { return };
+        let Some(l) = &self.layers else { return };
+        match std::fs::write(&p, &l.gcode) {
+            Ok(()) => self.info(format!("{}: {}", l.about(), p.display())),
+            Err(e) => self.error(format!("{}: {e}", p.display())),
         }
     }
 

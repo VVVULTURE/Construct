@@ -393,7 +393,9 @@ the bed, and either exports it for your slicer or slices it to G-code itself. Su
 layers towards the part, so that they break off, and end in some denser layers for a smoother side.
 Supports are *Lines* straight down from what hangs over, or *Trees*: thin tips that join into branches and go round
 the part to the bed, for less material and fewer marks.
-**Slice and send to printer** hands the print to OctoPrint, Klipper or PrusaLink on your network: type the address
+**Slice** shows the print in place of the parts: walls, skin, infill and supports each in a colour, up to the layer
+on the slider. *Save G-code* and *Send to printer* then take that very print; after a change it is sliced anew.
+**Send to printer** hands the print to OctoPrint, Klipper or PrusaLink on your network: type the address
 you would type into a browser and, if it wants one, its API key, and press *Check* to see who answers. *Start
 printing right away* is off each time; tick it only with a clear bed and someone near the printer. The key is kept
 in Construct's settings on your computer as it is.

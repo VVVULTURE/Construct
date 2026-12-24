@@ -296,6 +296,7 @@ Every push to `main` publishes a GitHub Release, versioned `<crate version>.<bui
 * Fixed: Delete Face on the round of a half circle, such as the end of a slot, gave a damaged body.
 * Fixed: Press Pull on a part that had a ring-shaped round anywhere (such as at the foot of a boss) could give a damaged body with a wrong volume, without saying so.
 * Studies draw the part as it moves, at its true size or enlarged, and the shape it buckles in; they say how far they are, and stop within about a second.
+* 3D Print: **Slice** shows the print in the view before it is saved or sent: every line in the colour of what it is, up to the layer you choose.
 * 3D Print: supports as **trees**, which join on the way down and go round the part to the bed. On a ball on a stem they take less than half the material.
 * Fixed: supports were left out, or came out as dots, under slopes between the angle set (50° from upright) and about 71°. Such parts get more support now than before.
 * The printer's program says what each line is (`;TYPE:`), for previews in other programs.

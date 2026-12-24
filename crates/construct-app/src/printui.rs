@@ -4,6 +4,15 @@ use construct_mesh::Analysis;
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, channel};
 
+/// What a print is made for.
+#[derive(Default, Clone, Copy)]
+pub(super) enum For {
+    #[default]
+    Look,
+    File,
+    Printer,
+}
+
 /// What the visible bodies were like when last looked over, on a thread of its own: a large mesh
 /// takes a while, and the panel is drawn many times a second.
 #[derive(Default)]
@@ -177,7 +186,7 @@ impl App {
         self.mark_handles(marks);
     }
 
-    /// The two buttons, and what became of the slicing.
+    /// The buttons, and what became of the slicing.
     fn slice_ui(&mut self, ui: &mut egui::Ui, s: &Scene) {
         if let Some(rx) = &self.slicing {
             ui.horizontal(|ui| {
@@ -189,32 +198,53 @@ impl App {
                 self.slicing = None;
                 match r {
                     Err(e) => self.error(e),
-                    Ok((g, st, left)) if self.slice_to_printer => {
-                        let about = format!("{} layers, {:.2} m of filament ({:.1} cm³), about {:.0} min", st.layers, st.filament_length / 1000.0, st.volume / 1000.0, st.time / 60.0);
-                        self.printing = Some(printing::Printing::new(&self.doc.meta.name, g, about, left));
-                    }
-                    Ok((g, st, left)) => {
-                        self.save_gcode(g, st);
-                        if let Some(t) = left {
-                            self.error(t);
-                        }
+                    Ok(l) => {
+                        self.layers = Some(l);
+                        self.hand_on(self.slice_for);
                     }
                 }
             }
             return;
         }
         let mut marks = vec![];
-        ui.horizontal(|ui| {
+        let mut ask = None;
+        ui.horizontal_wrapped(|ui| {
             let any = s.bodies.iter().any(|b| b.visible);
-            let file = ui.add_enabled(any, egui::Button::new("Slice to G-code…")).on_hover_text("Saves the program for the printer as a file");
-            let send = ui.add_enabled(any, egui::Button::new("Slice and send to printer…")).on_hover_text("OctoPrint, Klipper or PrusaLink on your network. You see what it is before anything is sent");
-            marks.push(("slice-send".into(), send.rect));
-            if file.clicked() || send.clicked() {
-                self.slice_to_printer = send.clicked();
-                self.slice_start(s);
+            for (what, key, text, tip) in [
+                (For::Look, "layers-slice", "Slice", "Shows the print in the view, layer by layer"),
+                (For::File, "slice-file", "Save G-code…", "Saves the program for the printer as a file"),
+                (For::Printer, "slice-send", "Send to printer…", "OctoPrint, Klipper or PrusaLink on your network. You see what it is before anything is sent"),
+            ] {
+                let r = ui.add_enabled(any, egui::Button::new(text)).on_hover_text(tip);
+                marks.push((key.to_string(), r.rect));
+                if r.clicked() {
+                    ask = Some(what);
+                }
             }
         });
         self.mark_handles(marks);
+        if let Some(what) = ask {
+            if self.fresh_print().is_some() {
+                self.hand_on(what);
+            } else {
+                self.slice_for = what;
+                self.slice_start(s);
+            }
+        }
+        self.layers_ui(ui);
+    }
+
+    /// Does with the print what was asked for.
+    fn hand_on(&mut self, what: For) {
+        let Some(l) = &mut self.layers else { return };
+        match what {
+            For::Look => {
+                l.on = true;
+                self.cam_rev += 1;
+            }
+            For::File => self.save_gcode(),
+            For::Printer => self.printing = Some(printing::Printing::new(&self.doc.meta.name, l.gcode.clone(), l.about(), l.left.clone())),
+        }
     }
 
     fn profiles_ui(&mut self, ui: &mut egui::Ui) {
