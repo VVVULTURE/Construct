@@ -30,6 +30,8 @@ mod direct;
 mod finder;
 #[path = "inplace.rs"]
 mod inplace;
+#[path = "blendui.rs"]
+mod blendui;
 #[path = "gradedui.rs"]
 mod gradedui;
 #[path = "customui.rs"]
@@ -151,6 +153,8 @@ enum Field {
     None,
     Profiles,
     Edges,
+    /// The edges of the second side of a blend.
+    Edges2,
     OpenFaces,
     Bodies,
     Targets,
@@ -2112,6 +2116,11 @@ impl App {
             }
             "boundary_patch" => self.open_dialog(FeatureKind::BoundaryPatch { edges: self.sel_edges(), meet: Meeting::Touch, flip: false, own: vec![], through: vec![] }, Field::Edges),
             "extend" => self.open_dialog(FeatureKind::Extend { edges: self.sel_edges(), distance: "10 mm".into(), natural: true }, Field::Edges),
+            "blend" => {
+                let (from, to) = blendui::sides(self.sel_edges());
+                let field = if to.is_empty() { Field::Edges } else { Field::Edges2 };
+                self.open_dialog(FeatureKind::Blend { from, to, meet: [Meeting::Tangent; 2], flip: [false; 2], weight: ["1", "1"].map(String::from) }, field);
+            }
             "ruled" => self.open_dialog(FeatureKind::Ruled { edges: self.sel_edges_and_outlines(), way: RuledWay::Tangent, distance: "10 mm".into(), angle: "0 deg".into(), flip: false, mitred: false, join: false }, Field::Edges),
             "untrim" => self.open_dialog(FeatureKind::Untrim { faces: self.sel_faces(), what: UntrimLoops::All, edges: vec![], distance: "0 mm".into() }, Field::Faces),
             "trim" => match self.sel_bodies().first().copied() {
@@ -2502,7 +2511,7 @@ impl App {
             kind => {
                 let field = match &kind {
                     FeatureKind::Extrude { .. } | FeatureKind::Revolve { .. } | FeatureKind::Loft { .. } => Field::Profiles,
-                    FeatureKind::Fillet { .. } | FeatureKind::Chamfer { .. } | FeatureKind::BoundaryPatch { .. } | FeatureKind::Ruled { .. } | FeatureKind::Extend { .. } => Field::Edges,
+                    FeatureKind::Fillet { .. } | FeatureKind::Chamfer { .. } | FeatureKind::BoundaryPatch { .. } | FeatureKind::Ruled { .. } | FeatureKind::Extend { .. } | FeatureKind::Blend { .. } => Field::Edges,
                     FeatureKind::Trim { .. } | FeatureKind::Unstitch { .. } => Field::Body,
                     FeatureKind::Shell { .. } => Field::OpenFaces,
                     FeatureKind::Combine { .. } | FeatureKind::BoundaryFill { .. } => Field::Tools,
@@ -3060,6 +3069,11 @@ impl App {
                     }
                 }
             }
+            (FeatureKind::Blend { from, to, .. }, Field::Edges | Field::Edges2) => {
+                if let Some(Sel::Edge { body, name, hint }) = sel {
+                    blendui::pick(from, to, &mut d.field, EdgeRef { body, name, hint: Some(hint) });
+                }
+            }
             (
                 FeatureKind::Shell {
                     body: sb,
@@ -3612,7 +3626,7 @@ impl App {
                 }
                 let edge_first = matches!(
                     self.dialog.as_ref().map(|d| d.field),
-                    Some(Field::Edges | Field::AxisEdge | Field::AxisEdge2 | Field::JointA | Field::JointB | Field::Spot(_))
+                    Some(Field::Edges | Field::Edges2 | Field::AxisEdge | Field::AxisEdge2 | Field::JointA | Field::JointB | Field::Spot(_))
                 ) || self.dialog.as_ref().is_some_and(|d| d.field == Field::Tools && matches!(d.kind, FeatureKind::Hole { .. })) || self.dialog.as_ref().is_some_and(|d| matches!(d.kind, FeatureKind::Align { .. }));
                 let e = if edge_first {
                     pick::pick_edge(s, &self.cam, lp, size, 6.0)
@@ -4864,6 +4878,7 @@ impl App {
                 FeatureKind::Fillet { edges, .. } | FeatureKind::Chamfer { edges, .. } | FeatureKind::BoundaryPatch { edges, .. } | FeatureKind::Extend { edges, .. } | FeatureKind::Ruled { edges, .. } | FeatureKind::Untrim { edges, .. } => {
                     edges.iter().any(|e| e.body == body && e.name == name)
                 }
+                FeatureKind::Blend { from, to, .. } => from.iter().chain(to).any(|e| e.body == body && e.name == name),
                 FeatureKind::EdgeFlange { edge, also, .. } => also.iter().chain([edge]).any(|e| e.body == body && e.name == name),
                 FeatureKind::Hole { place: Some(p), .. } => match &p.at {
                     HoleAt::FromEdges(v) => v.iter().any(|e| e.edge.body == body && e.edge.name == name),
@@ -6966,6 +6981,13 @@ impl App {
                     }
                     FeatureKind::ReverseNormal { body } | FeatureKind::Unstitch { body } => {
                         field_btn(ui, Field::Body, format!("Body: {}", body_label(body)), &mut d);
+                    }
+                    FeatureKind::Blend { from, to, meet, flip, weight } => {
+                        for (i, (edges, field)) in [(&*from, Field::Edges), (&*to, Field::Edges2)].into_iter().enumerate() {
+                            let which = ["First side", "Second side"][i];
+                            field_btn(ui, field, if edges.is_empty() { format!("{which}: click its edges") } else { format!("{which}: {} edge{}", edges.len(), if edges.len() == 1 { "" } else { "s" }) }, &mut d);
+                            changed |= blendui::ui(ui, i, meet, flip, weight, sc, &mut split_marks);
+                        }
                     }
                     FeatureKind::Ruled { edges, way, distance, angle, flip, mitred, join } => {
                         field_btn(ui, Field::Edges, if edges.is_empty() { "Click the edges to stand on".into() } else { format!("Edges: {}", edges.len()) }, &mut d);
@@ -12644,6 +12666,7 @@ fn feature_icon(k: &FeatureKind) -> &'static str {
         FeatureKind::Sketch { .. } => "sketch",
         FeatureKind::Extend { .. } => "extend",
         FeatureKind::Untrim { .. } => "untrim",
+        FeatureKind::Blend { .. } => "blend",
         FeatureKind::Ruled { .. } => "ruled",
         FeatureKind::SplitFace { .. } => "splitface",
         FeatureKind::Align { .. } => "align",

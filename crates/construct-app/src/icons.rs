@@ -753,6 +753,13 @@ pub fn paint(p: &Painter, r: Rect, key: &str) {
             s.dashed((0.52, 0.80), (0.82, 0.80), ORANGE);
             s.line(&[(0.92, 0.30), (0.82, 0.80)], ORANGE);
         }
+        "blend" => {
+            // two sheets and the skin that swings from one to the other
+            s.fill(&[(0.06, 0.84), (0.30, 0.94), (0.30, 0.62), (0.06, 0.52)], BLUE);
+            s.fill(&[(0.70, 0.40), (0.94, 0.50), (0.94, 0.18), (0.70, 0.08)], BLUE);
+            s.line(&[(0.30, 0.94), (0.44, 0.92), (0.54, 0.70), (0.60, 0.46), (0.70, 0.40)], ORANGE);
+            s.line(&[(0.30, 0.62), (0.44, 0.60), (0.54, 0.38), (0.60, 0.14), (0.70, 0.08)], ORANGE);
+        }
         "ruled" => {
             // a fan of straight lines standing on a bent edge
             s.fill(&[(0.10, 0.78), (0.46, 0.90), (0.88, 0.72), (0.94, 0.22), (0.50, 0.40), (0.06, 0.26)], BLUE);

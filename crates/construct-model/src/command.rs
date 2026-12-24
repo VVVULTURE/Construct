@@ -1451,6 +1451,7 @@ fn for_each_expr_mut(kind: &mut FeatureKind, f: &mut dyn FnMut(&mut String)) {
             }
         }
         FeatureKind::Extend { distance, .. } => f(distance),
+        FeatureKind::Blend { weight, .. } => weight.iter_mut().filter(|w| !w.trim().is_empty()).for_each(f),
         FeatureKind::Ruled { distance, angle, .. } => {
             f(distance);
             if !angle.trim().is_empty() {

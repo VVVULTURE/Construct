@@ -1929,6 +1929,19 @@ pub enum FeatureKind {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         through: Vec<FeatureId>,
     },
+    /// A smooth surface from one run of edges to another, each side going on from the faces
+    /// beside it as asked; the weight says how strongly it holds to their way (1 is usual).
+    Blend {
+        from: Vec<EdgeRef>,
+        to: Vec<EdgeRef>,
+        meet: [Meeting; 2],
+        /// At edges of two faces, meet the other one.
+        #[serde(default)]
+        flip: [bool; 2],
+        /// Empty for 1.
+        #[serde(default)]
+        weight: [String; 2],
+    },
     /// A surface of straight lines standing on edges, set against the edges' faces or one way
     /// all along.
     Ruled {
@@ -2350,6 +2363,7 @@ impl FeatureKind {
             FeatureKind::BoundaryPatch { .. } => "Boundary Patch",
             FeatureKind::Trim { .. } => "Trim",
             FeatureKind::Untrim { .. } => "Untrim",
+            FeatureKind::Blend { .. } => "Blend",
             FeatureKind::Ruled { .. } => "Ruled",
             FeatureKind::Unstitch { .. } => "Unstitch",
             FeatureKind::Constrain { .. } => "Constrain",
@@ -2537,6 +2551,7 @@ impl FeatureKind {
             }
             FeatureKind::Extend { distance, .. } => v.push(distance),
             FeatureKind::Untrim { distance, .. } => v.extend(said([distance])),
+            FeatureKind::Blend { weight, .. } => v.extend(said([&weight[0], &weight[1]])),
             FeatureKind::Ruled { distance, angle, .. } => {
                 v.push(distance);
                 v.extend(said([angle]));
@@ -2964,6 +2979,7 @@ impl FeatureKind {
                 d.extend(through);
             }
             FeatureKind::Untrim { faces, .. } => d.extend(faces.iter().map(|f| f.body.0)),
+            FeatureKind::Blend { from, to, .. } => d.extend(from.iter().chain(to).map(|e| e.body.0)),
             FeatureKind::Ruled { edges, way, .. } => {
                 d.extend(edges.iter().map(|e| e.body.0));
                 if let RuledWay::Along(a) = way {

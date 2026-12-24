@@ -146,6 +146,10 @@ impl Run {
     }
     /// A click in the view on a place of the design.
     pub fn click_on(&mut self, p: DVec3) {
+        // before the first frame the view is nowhere yet
+        while !self.a.viewport_rect.is_finite() {
+            self.frame(vec![]);
+        }
         let q = self.a.cam.project(p, self.a.viewport_size).unwrap();
         // beside the view it would click a button, and the test would not know
         assert!(q.cmpge(DVec2::ZERO).all() && q.cmple(self.a.viewport_size).all(), "{p} is not in the view: {q}");

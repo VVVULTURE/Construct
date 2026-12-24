@@ -4928,6 +4928,27 @@ impl Engine {
                 }
                 st.bodies.insert(*first, BodyState { h: out.body, names });
             }
+            FeatureKind::Blend { from, to, meet, flip, weight } => {
+                let mut sides = Vec::new();
+                for (i, edges) in [from, to].into_iter().enumerate() {
+                    if edges.is_empty() {
+                        return Err(format!("pick the edges of the {} side", ["first", "second"][i]));
+                    }
+                    let w = if weight[i].trim().is_empty() { 1.0 } else { Self::num(ev, &weight[i])? };
+                    let mut all = Vec::new();
+                    for e in edges {
+                        let h = self.edge(st, e, status)?;
+                        let b = st.bodies.get(&e.body).ok_or_else(|| format!("body {} is not available", e.body))?;
+                        all.push(construct_geom::FillSide { body: b.h, edge: h, how: meet[i], other: flip[i] });
+                    }
+                    sides.push(construct_geom::BlendSide { edges: all, meet: meet[i], weight: w });
+                }
+                let out = self.kernel.blend(&sides[0], &sides[1]).map_err(ke)?;
+                status.warnings.extend(out.warnings.iter().cloned());
+                let names = self.name(fid, &out, vec![])?;
+                let id = Self::new_body_id(st, fid);
+                st.bodies.insert(id, BodyState { h: out.body, names });
+            }
             FeatureKind::Ruled { edges, way, distance, angle, flip, mitred, join } => {
                 let d = Self::len(ev, distance)?;
                 let a = if angle.trim().is_empty() { 0.0 } else { Self::ang(ev, angle)? };
