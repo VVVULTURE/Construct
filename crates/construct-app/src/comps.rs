@@ -103,6 +103,8 @@ struct Tree {
     marks: Vec<(String, egui::Rect)>,
     /// Whether rows out of sight are left out.
     skip: bool,
+    /// Where each body is in the scene.
+    at: std::collections::HashMap<BodyId, usize>,
 }
 
 impl Tree {
@@ -126,7 +128,7 @@ impl Tree {
 impl App {
     /// The component tree, then the bodies in none.
     pub(super) fn components_ui(&mut self, ui: &mut egui::Ui, s: &Scene) {
-        let mut t = Tree { skip: may_skip(ui), ..Default::default() };
+        let mut t = Tree { skip: may_skip(ui), at: s.bodies.iter().enumerate().map(|(i, b)| (b.id, i)).collect(), ..Default::default() };
         let scale = ui.ctx().pixels_per_point();
         // names long gone need not be kept
         if self.row_sizes.0 != scale || self.row_sizes.1.len() > 2 * s.bodies.len() + 100 {
@@ -152,7 +154,8 @@ impl App {
                 }
             });
         }
-        let loose: Vec<&SceneBody> = s.bodies.iter().filter(|b| self.doc.component_of(b.id).is_none()).collect();
+        let housed: std::collections::HashSet<BodyId> = all.iter().flat_map(|c| c.bodies.iter().copied()).collect();
+        let loose: Vec<&SceneBody> = s.bodies.iter().filter(|b| !housed.contains(&b.id)).collect();
         if !loose.is_empty() || all.is_empty() {
             egui::CollapsingHeader::new(format!("Bodies ({})", loose.len())).id_salt("bodies").default_open(true).show(ui, |ui| {
                 for b in loose {
@@ -172,11 +175,11 @@ impl App {
             return;
         }
         let within = component::with_parts(all, &c.name);
-        let bodies: Vec<BodyId> = within.iter().flat_map(|c| c.bodies.iter().copied()).filter(|b| s.body(*b).is_some()).collect();
+        let bodies: Vec<BodyId> = within.iter().flat_map(|c| c.bodies.iter().copied()).filter(|b| t.at.contains_key(b)).collect();
         let id = ui.make_persistent_id(("component", &c.name));
         egui::collapsing_header::CollapsingState::load_with_default_open(ui.ctx(), id, true)
             .show_header(ui, |ui| {
-                let mut vis = bodies.is_empty() || bodies.iter().any(|b| s.body(*b).is_some_and(|b| b.visible));
+                let mut vis = bodies.is_empty() || bodies.iter().any(|b| t.at.get(b).is_some_and(|i| s.bodies[*i].visible));
                 let r = eye_toggle(ui, &mut vis);
                 t.marks.push((format!("comp-eye-{}", c.name), r.rect));
                 if r.changed() {
@@ -260,8 +263,12 @@ impl App {
                 for inner in all.iter().filter(|o| o.parent == c.name) {
                     self.component_row(ui, s, all, inner, depth + 1, t);
                 }
-                for b in s.bodies.iter().filter(|b| c.bodies.contains(&b.id)) {
-                    self.body_row(ui, all, b, t);
+                // in the order of the scene, each once
+                let mut own: Vec<usize> = c.bodies.iter().filter_map(|b| t.at.get(b).copied()).collect();
+                own.sort_unstable();
+                own.dedup();
+                for i in own {
+                    self.body_row(ui, all, &s.bodies[i], t);
                 }
                 if bodies.is_empty() && within.len() == 1 {
                     ui.label(RichText::new("empty").small().weak());

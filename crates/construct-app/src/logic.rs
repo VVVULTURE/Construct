@@ -1029,9 +1029,10 @@ fn leaving_out_what_is_out_of_sight_shows() {
         if all {
             r.ctx.enable_accesskit();
         }
-        for _ in 0..120 {
-            r.add("10");
-        }
+        let made: Vec<BodyId> = (0..120).map(|_| BodyId(r.add("10"), 0)).collect();
+        // half of them in components, one inside another, and not in the order they were made
+        let part = |name: &str, parent: &str, b: &[BodyId]| construct_model::Component { name: name.into(), parent: parent.into(), bodies: b.iter().rev().copied().collect(), ..Default::default() };
+        r.a.apply(Command::SetComponents { components: vec![part("A", "", &made[..30]), part("B", "A", &made[30..45]), part("C", "", &made[45..60])] }).unwrap();
         assert_eq!(r.shown(), 120);
         // the time it took is written at the bottom
         r.a.scene.as_mut().unwrap().stats.millis = 0.0;

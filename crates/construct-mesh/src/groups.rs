@@ -87,18 +87,36 @@ pub fn face_groups(m: &TriMesh, angle_deg: f64) -> Vec<u32> {
     group
 }
 
+/// Fills `out` on several cores where it is long: `work` gets pieces of it, `unit` things or a
+/// multiple of them, and where in it each piece begins.
+pub fn in_pieces<T: Send>(out: &mut [T], unit: usize, work: impl Fn(usize, &mut [T]) + Sync) {
+    let cores = std::thread::available_parallelism().map_or(1, |n| n.get()).min(8);
+    if out.len() < 100_000 || cores == 1 {
+        return work(0, out);
+    }
+    let each = out.len().div_ceil(cores).next_multiple_of(unit);
+    std::thread::scope(|s| {
+        for (i, piece) in out.chunks_mut(each).enumerate() {
+            let work = &work;
+            s.spawn(move || work(i * each, piece));
+        }
+    });
+}
+
 /// A normal for every triangle corner that is smooth across edges flatter than `angle_deg` and
 /// sharp at the others: the area-weighted mean of the triangles round the vertex that face
 /// nearly the same way as the corner's own.
 pub fn corner_normals(positions: &[[f32; 3]], indices: &[u32], angle_deg: f32) -> Vec<[f32; 3]> {
     use glam::Vec3;
-    let faces: Vec<Vec3> = indices
-        .chunks_exact(3)
-        .map(|t| {
+    // each triangle's, as long as it is large, and one long
+    let mut faces = vec![(Vec3::ZERO, Vec3::ZERO); indices.len() / 3];
+    in_pieces(&mut faces, 1, |from, some| {
+        for (f, t) in some.iter_mut().zip(indices[3 * from..].chunks_exact(3)) {
             let p = [0, 1, 2].map(|i| Vec3::from(positions[t[i] as usize]));
-            (p[1] - p[0]).cross(p[2] - p[0])
-        })
-        .collect();
+            let n = (p[1] - p[0]).cross(p[2] - p[0]);
+            *f = (n, n.normalize_or_zero());
+        }
+    });
     // the triangles round each vertex, one list after another
     let mut start = vec![0u32; positions.len() + 1];
     for i in &indices[..faces.len() * 3] {
@@ -114,21 +132,22 @@ pub fn corner_normals(positions: &[[f32; 3]], indices: &[u32], angle_deg: f32) -
         fill[*i as usize] += 1;
     }
     let limit = angle_deg.to_radians().cos();
-    let mut out = Vec::with_capacity(faces.len() * 3);
-    for (t, own) in faces.iter().enumerate() {
-        let n = own.normalize_or_zero();
-        for k in 0..3 {
-            let v = indices[3 * t + k] as usize;
+    let mut out = vec![[0.0; 3]; faces.len() * 3];
+    in_pieces(&mut out, 3, |from, some| {
+        for (c, to) in some.iter_mut().enumerate() {
+            let c = from + c;
+            let n = faces[c / 3].1;
+            let v = indices[c] as usize;
             let near = &round[start[v] as usize..start[v + 1] as usize];
             // the hub of a huge fan is left flat: comparing all its triangles would take ages
             let sum: Vec3 = if near.len() > 1024 {
                 n
             } else {
-                near.iter().map(|j| faces[*j as usize]).filter(|f| n == Vec3::ZERO || f.normalize_or_zero().dot(n) >= limit).sum()
+                near.iter().map(|j| faces[*j as usize]).filter(|f| n == Vec3::ZERO || f.1.dot(n) >= limit).map(|f| f.0).sum()
             };
-            out.push(if sum == Vec3::ZERO { n } else { sum.normalize_or_zero() }.to_array());
+            *to = if sum == Vec3::ZERO { n } else { sum.normalize_or_zero() }.to_array();
         }
-    }
+    });
     out
 }
 
@@ -514,5 +533,34 @@ mod tests {
         // a plane that misses, and one that only touches the bottom
         assert!(section(&m, DVec3::new(0.0, 0.0, 50.0), DVec3::X, DVec3::Y).is_empty());
         assert!(section(&m, DVec3::ZERO, DVec3::X, DVec3::Y).is_empty());
+    }
+
+    /// Large meshes are worked on by several cores: to the last bit the same as one triangle
+    /// after another.
+    #[test]
+    fn corner_normals_are_the_same_on_several_cores() {
+        use glam::Vec3;
+        let n = 200u32;
+        let at = |i: u32, j: u32| [i as f32, j as f32, if (i / 9 + j / 9) % 2 == 0 { 0.0 } else { 4.0 + (i as f32).sin() }];
+        let positions: Vec<[f32; 3]> = (0..=n).flat_map(|i| (0..=n).map(move |j| at(i, j))).collect();
+        let indices: Vec<u32> = (0..n).flat_map(|i| (0..n).flat_map(move |j| { let a = i * (n + 1) + j; [a, a + n + 1, a + n + 2, a, a + n + 2, a + 1] })).collect();
+        let face = |t: &[u32]| { let p = [0, 1, 2].map(|i| Vec3::from(positions[t[i] as usize])); (p[1] - p[0]).cross(p[2] - p[0]) };
+        let faces: Vec<Vec3> = indices.chunks_exact(3).map(face).collect();
+        let mut round = vec![vec![]; positions.len()];
+        indices.iter().enumerate().for_each(|(c, v)| round[*v as usize].push(c / 3));
+        let limit = 30f32.to_radians().cos();
+        let plain: Vec<[f32; 3]> = indices.iter().enumerate().map(|(c, v)| {
+            let own = faces[c / 3].normalize_or_zero();
+            let sum: Vec3 = round[*v as usize].iter().map(|j| faces[*j]).filter(|f| f.normalize_or_zero().dot(own) >= limit).sum();
+            sum.normalize_or_zero().to_array()
+        }).collect();
+        assert!(plain.len() > 200_000);
+        assert!(corner_normals(&positions, &indices, 30.0) == plain);
+        // pieces of any length, begun where they say
+        for len in [0, 3, 99_999, 100_002, 300_003] {
+            let mut v = vec![0; len];
+            in_pieces(&mut v, 3, |from, some| { assert_eq!(from % 3, 0); some.iter_mut().enumerate().for_each(|(i, x)| *x = from + i) });
+            assert!(v.iter().enumerate().all(|(i, x)| i == *x));
+        }
     }
 }

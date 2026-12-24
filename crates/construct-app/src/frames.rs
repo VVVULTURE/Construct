@@ -389,7 +389,7 @@ fn memory() -> f64 {
 }
 
 /// Prints what a large design costs: CONSTRUCT_LARGE is a number of triangles in one body, or
-/// of bodies as in `2000b`. Run it alone, once for each, so that the memory is that of one.
+/// of bodies as in `2000b`, or `2000c` with twenty in each component. Run it alone, once for each, so that the memory is that of one.
 #[test]
 #[ignore = "a measurement: CONSTRUCT_LARGE=1000000 cargo test -p construct-app large_design -- --ignored --nocapture"]
 fn how_a_large_design_does() {
@@ -397,13 +397,18 @@ fn how_a_large_design_does() {
     let size = std::env::var("CONSTRUCT_LARGE").unwrap_or("1000000".into());
     let mut r = Run::new();
     let at = Instant::now();
-    if let Some(n) = size.strip_suffix('b') {
+    if let Some(n) = size.strip_suffix(['b', 'c']) {
         let n: usize = n.parse().unwrap();
         for i in 0..n {
             let kind = PrimitiveKind::Cylinder { radius: "1".into(), height: format!("{}", 1 + i % 5) };
             let origin = [format!("{}", (i % 50) * 3), format!("{}", (i / 50) * 3), "0".into()];
             let kind = FeatureKind::Primitive { kind, plane: PlaneRef::Origin(OriginPlane::XY), origin, op: BodyOp::NewBody, targets: vec![] };
             r.a.hist.apply(&mut r.a.doc, &Command::AddFeature { name: None, kind, index: None }).unwrap();
+        }
+        if size.ends_with('c') {
+            let bodies: Vec<BodyId> = r.a.doc.features.iter().map(|f| BodyId(f.id, 0)).collect();
+            let components = bodies.chunks(20).enumerate().map(|(i, b)| construct_model::Component { name: format!("Part{i}"), bodies: b.to_vec(), ..Default::default() }).collect();
+            r.a.apply(Command::SetComponents { components }).unwrap();
         }
         r.a.want += 1;
     } else {

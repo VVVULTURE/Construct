@@ -4883,6 +4883,7 @@ impl App {
             }
             (dd.rows, dd.pixels) = (self.pictured.rows.clone(), self.pictured.pixels.clone());
             let hangs = self.overhangs();
+            tris.reserve_exact(s.bodies.iter().filter(|b| b.visible && self.pictured.body(b.id).is_none()).map(|b| b.mesh.indices.len()).sum());
             for (bi, b) in s.bodies.iter().enumerate() {
                 if !b.visible {
                     continue;
@@ -4914,15 +4915,33 @@ impl App {
                 }
                 let own = if painted.is_some() { &[][..] } else { &m.indices[..] };
                 let pictured = self.pictured.body(b.id);
+                let colour_of = |fi: usize, t: &[u32]| {
+                    let col = if hangs.as_ref().is_some_and(|f| f(m, t)) { [0.92, 0.25, 0.22] } else { face_col.get(fi).copied().unwrap_or(base) };
+                    if back { [0, 1, 2].map(|c| col[c] * 0.3 + [0.27, 0.29, 0.33][c] * 0.7) } else { col }
+                };
+                // without pictures it is the same for all, on several cores
+                let own = if pictured.is_none() {
+                    let from = tris.len();
+                    tris.resize(from + own.len() / 3 * 3, bytemuck::Zeroable::zeroed());
+                    construct_mesh::groups::in_pieces(&mut tris[from..], 3, |at, some| {
+                        for (i, to) in some.chunks_exact_mut(3).enumerate() {
+                            let ti = at / 3 + i;
+                            let t = &own[3 * ti..3 * ti + 3];
+                            let fi = m.tri_face.get(ti).copied().unwrap_or(0) as usize;
+                            let col = colour_of(fi, t);
+                            let fin = face_fin.get(fi).copied().unwrap_or(fin);
+                            for (j, v) in to.iter_mut().enumerate() {
+                                *v = Vtx { pos: m.positions[t[j] as usize], nrm: normals[ti * 3 + j], col, fin };
+                            }
+                        }
+                    });
+                    &[][..]
+                } else {
+                    own
+                };
                 for (ti, t) in own.chunks_exact(3).enumerate() {
                     let fi = m.tri_face.get(ti).copied().unwrap_or(0) as usize;
-                    let mut col = face_col.get(fi).copied().unwrap_or(base);
-                    if hangs.as_ref().is_some_and(|f| f(m, t)) {
-                        col = [0.92, 0.25, 0.22];
-                    }
-                    if back {
-                        col = [0, 1, 2].map(|c| col[c] * 0.3 + [0.27, 0.29, 0.33][c] * 0.7);
-                    }
+                    let col = colour_of(fi, t);
                     if let Some((on, tint)) = pictured.and_then(|p| self.picture_on(b, p, ti, t, back)) {
                         if spot.has.is_empty() {
                             spot.has = vec![false; own.len() / 3];
@@ -12107,25 +12126,34 @@ fn snap_opts(c: &crate::workspace::UiSettings) -> construct_sketch::snap::SnapOp
 fn face_normals(m: &construct_geom::BodyMesh) -> Vec<[f32; 3]> {
     use glam::Vec3;
     let p = |k: u32| Vec3::from(m.positions[k as usize]);
+    // nearly every vertex is of one face: its sum is with the vertex, those of others apart
+    let mut own = vec![(u32::MAX, Vec3::ZERO); m.positions.len()];
     let mut acc: std::collections::HashMap<(u32, u32), Vec3> = std::collections::HashMap::new();
     for (ti, t) in m.indices.chunks_exact(3).enumerate() {
         let f = m.tri_face.get(ti).copied().unwrap_or(0);
         let n = (p(t[1]) - p(t[0])).cross(p(t[2]) - p(t[0])); // area-weighted
         for k in t {
-            *acc.entry((*k, f)).or_insert(Vec3::ZERO) += n;
+            let o = &mut own[*k as usize];
+            if o.0 == u32::MAX || o.0 == f {
+                *o = (f, o.1 + n);
+            } else {
+                *acc.entry((*k, f)).or_insert(Vec3::ZERO) += n;
+            }
         }
     }
     let cos_limit = 35f32.to_radians().cos();
-    let mut out = Vec::with_capacity(m.indices.len());
-    for (ti, t) in m.indices.chunks_exact(3).enumerate() {
-        let f = m.tri_face.get(ti).copied().unwrap_or(0);
-        for k in t {
-            let local = acc.get(&(*k, f)).copied().unwrap_or(Vec3::Z).normalize_or_zero();
+    let mut out = vec![[0.0; 3]; m.indices.len() / 3 * 3];
+    construct_mesh::groups::in_pieces(&mut out, 3, |from, some| {
+        for (c, to) in some.iter_mut().enumerate() {
+            let k = &m.indices[from + c];
+            let f = m.tri_face.get((from + c) / 3).copied().unwrap_or(0);
+            let o = own[*k as usize];
+            let local = if o.0 == f { o.1 } else { acc.get(&(*k, f)).copied().unwrap_or(Vec3::Z) }.normalize_or_zero();
             let orig = m.normals.get(*k as usize).map(|n| Vec3::from(*n)).unwrap_or(local);
             let n = if local == Vec3::ZERO || orig.dot(local).abs() >= cos_limit { orig } else { local };
-            out.push(n.to_array());
+            *to = n.to_array();
         }
-    }
+    });
     out
 }
 
@@ -13227,6 +13255,48 @@ mod shading_tests {
     /// A flat cap fanned from a rim vertex that the kernel's welded mesh gave the side
     /// face's (horizontal) normal: the cap's corners must come out vertical, the side's keep
     /// their analytic normal.
+    /// On several cores and without a lookup for each corner they are, to the last bit, what the
+    /// plain way gives: a sum for each vertex and face. Faces that share vertices, too.
+    #[test]
+    fn normals_are_as_the_plain_way_gives_them() {
+        use glam::Vec3;
+        let n = 300u32;
+        let mut m = construct_geom::BodyMesh::default();
+        for i in 0..=n {
+            for j in 0..=n {
+                let (x, y) = (i as f32 * 0.1, j as f32 * 0.1);
+                m.positions.push([x, y, (x * 3.0).sin() * (y * 2.0).cos()]);
+                m.normals.push(Vec3::new((x * 5.0).sin(), 0.3, 1.0).normalize().to_array());
+            }
+        }
+        for i in 0..n {
+            for j in 0..n {
+                let a = i * (n + 1) + j;
+                m.indices.extend([a, a + n + 1, a + n + 2, a, a + n + 2, a + 1]);
+                // squares of seven in turn: their borders have vertices of up to four faces
+                m.tri_face.extend([(i / 7 + j / 7) % 5; 2]);
+            }
+        }
+        let p = |k: u32| Vec3::from(m.positions[k as usize]);
+        let mut sums: std::collections::HashMap<(u32, u32), Vec3> = Default::default();
+        for (t, f) in m.indices.chunks_exact(3).zip(&m.tri_face) {
+            for k in t {
+                *sums.entry((*k, *f)).or_insert(Vec3::ZERO) += (p(t[1]) - p(t[0])).cross(p(t[2]) - p(t[0]));
+            }
+        }
+        let limit = 35f32.to_radians().cos();
+        let mut kept = 0;
+        let plain: Vec<[f32; 3]> = m.indices.iter().enumerate().map(|(c, k)| {
+            let local = sums[&(*k, m.tri_face[c / 3])].normalize_or_zero();
+            let own = Vec3::from(m.normals[*k as usize]);
+            let keep = own.dot(local).abs() >= limit;
+            kept += usize::from(keep);
+            if keep { own } else { local }.to_array()
+        }).collect();
+        assert!(plain.len() > 500_000 && kept > 10_000 && kept < plain.len() - 10_000, "{kept} of {}", plain.len());
+        assert!(face_normals(&m) == plain);
+    }
+
     #[test]
     fn corner_normals_do_not_smooth_across_faces() {
         let mut m = construct_geom::BodyMesh::default();
