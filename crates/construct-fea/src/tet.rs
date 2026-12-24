@@ -43,14 +43,14 @@ pub(crate) fn weights(l: [f64; 4]) -> [f64; 10] {
     std::array::from_fn(|n| if n < 4 { l[n] * (2.0 * l[n] - 1.0) } else { let [a, b] = MIDDLE[n - 4]; 4.0 * l[a] * l[b] })
 }
 
-fn places() -> [[f64; 4]; 4] {
+pub(crate) fn places() -> [[f64; 4]; 4] {
     std::array::from_fn(|q| std::array::from_fn(|i| if i == q { NEAR } else { FAR }))
 }
 
 /// Where an element is summed, and the weights there, which make one. With straight edges the four places are
 /// exact. Curved ones take fourteen, exact to the fifth power (Walkington 2000): with fewer the outside of a
 /// curved element does not balance that of its neighbour, and constant strain would not be exact.
-fn sums(p: &[DVec3; 10]) -> Vec<([f64; 4], f64)> {
+pub(crate) fn sums(p: &[DVec3; 10]) -> Vec<([f64; 4], f64)> {
     let size = (p[1] - p[0]).length_squared();
     if MIDDLE.iter().enumerate().all(|(k, [a, b])| (p[4 + k] - (p[*a] + p[*b]) / 2.0).length_squared() < 1e-24 * size) {
         return places().map(|l| (l, 0.25)).to_vec();
@@ -63,7 +63,7 @@ fn sums(p: &[DVec3; 10]) -> Vec<([f64; 4], f64)> {
 
 /// Slopes in x, y and z at a place, and six times the volume a unit of the weights has there; negative
 /// where the element is turned inside out.
-fn real_slopes(p: &[DVec3; 10], l: [f64; 4]) -> ([[f64; 3]; 10], f64) {
+pub(crate) fn real_slopes(p: &[DVec3; 10], l: [f64; 4]) -> ([[f64; 3]; 10], f64) {
     let s = slopes(l);
     let mut j = Matrix3::<f64>::zeros();
     for (d, x) in s.iter().zip(p) {
@@ -122,7 +122,7 @@ impl TetMesh {
         m
     }
 
-    fn corners(&self, t: &[u32; 10]) -> [DVec3; 10] {
+    pub(crate) fn corners(&self, t: &[u32; 10]) -> [DVec3; 10] {
         t.map(|n| self.nodes[n as usize])
     }
 
@@ -294,7 +294,6 @@ pub(crate) fn solve_by(m: &TetMesh, material: &Material, given: &[(u32, usize, f
     if m.least_form() <= 0.0 {
         return Err("an element is turned inside out".into());
     }
-    let n = m.nodes.len();
     let d = elasticity(material);
     // the strain of a free part there, which makes no stress
     let grown = |t: &[u32; 10], l: [f64; 4]| {
@@ -315,6 +314,35 @@ pub(crate) fn solve_by(m: &TetMesh, material: &Material, given: &[(u32, usize, f
             }
         }
     }
+    let (u, iterations, converged) = balance(m, given, &force, |t| stiffness(&m.corners(&m.tets[t]), &d), tolerance, most, plain)?;
+    // the stress is best at the four places
+    let best: Vec<[(DVec3, [f64; 6]); 4]> = m
+        .tets
+        .par_iter()
+        .map(|t| {
+            let x = m.corners(t);
+            places().map(|l| {
+                let g = real_slopes(&x, l).0;
+                let mut e = SVector::<f64, 6>::zeros();
+                for (g, n) in g.into_iter().zip(t) {
+                    let v = u[*n as usize];
+                    e += b_block(g) * nalgebra::Vector3::new(v.x, v.y, v.z);
+                }
+                (weights(l).iter().zip(x).map(|(w, x)| x * *w).sum(), (d * (e - grown(t, l))).into())
+            })
+        })
+        .collect();
+    let stress = at_nodes(m, &best);
+    let mises = |[x, y, z, a, b, c]: &[f64; 6]| (((x - y).powi(2) + (y - z).powi(2) + (z - x).powi(2)) / 2.0 + 3.0 * (a * a + b * b + c * c)).sqrt();
+    let von_mises = stress.iter().map(mises).collect();
+    let doubt = m.tets.par_iter().zip(&best).map(|(t, own)| places().iter().zip(own).map(|(l, (_, s))| { let w = weights(*l); mises(&std::array::from_fn(|j| (0..10).map(|n| w[n] * stress[t[n] as usize][j]).sum::<f64>() - s[j])) }).fold(0.0, f64::max)).collect();
+    Ok(TetResults { displacement: u, stress, von_mises, doubt, iterations, converged })
+}
+
+/// The movements at which elements as stiff as `element` says balance forces at the nodes, with some movements given;
+/// how many steps that took, and whether it settled.
+pub(crate) fn balance(m: &TetMesh, given: &[(u32, usize, f64)], force: &[DVec3], element: impl Fn(usize) -> SMatrix<f64, 30, 30> + Sync, tolerance: f64, most: usize, plain: bool) -> Result<(Vec<DVec3>, usize, bool), String> {
+    let n = m.nodes.len();
     // which nodes each is beside
     let mut beside: Vec<Vec<u32>> = vec![vec![]; n];
     for t in &m.tets {
@@ -336,8 +364,8 @@ pub(crate) fn solve_by(m: &TetMesh, material: &Material, given: &[(u32, usize, f
     // the same with the corners alone, middles moving halfway between them: the first coarse level
     let mut coarse = Corners::new(m);
     // some at a time, for the memory, and added up in order, so that the threads do not matter
-    for some in m.tets.chunks(4096) {
-        let done: Vec<_> = some.par_iter().map(|t| stiffness(&m.corners(t), &d)).collect();
+    for (k0, some) in m.tets.chunks(4096).enumerate() {
+        let done: Vec<_> = (0..some.len()).into_par_iter().map(|i| element(4096 * k0 + i)).collect();
         coarse.add(some, &done, &held);
         for (t, ke) in some.iter().zip(done) {
             for (i, a) in t.iter().enumerate() {
@@ -397,7 +425,7 @@ pub(crate) fn solve_by(m: &TetMesh, material: &Material, given: &[(u32, usize, f
     };
     // in pieces of one size, whatever the threads
     let dot = |a: &[DVec3], b: &[DVec3]| a.par_chunks(4096).zip(b.par_chunks(4096)).map(|(a, b)| a.iter().zip(b).map(|(a, b)| a.dot(*b)).sum::<f64>()).collect::<Vec<_>>().iter().sum::<f64>();
-    let mut r: Vec<DVec3> = times(&u).into_iter().zip(&force).enumerate().map(|(i, (k, f))| free(i, *f - k)).collect();
+    let mut r: Vec<DVec3> = times(&u).into_iter().zip(force).enumerate().map(|(i, (k, f))| free(i, *f - k)).collect();
     let whole = dot(&r, &r).sqrt();
     let mut z = ease(&r);
     let mut p = z.clone();
@@ -422,35 +450,14 @@ pub(crate) fn solve_by(m: &TetMesh, material: &Material, given: &[(u32, usize, f
         rz = next;
         p.par_iter_mut().zip(&z).for_each(|(p, z)| *p = *z + *p * b);
     }
-    // the stress is best at the four places
-    let best: Vec<[(DVec3, [f64; 6]); 4]> = m
-        .tets
-        .par_iter()
-        .map(|t| {
-            let x = m.corners(t);
-            places().map(|l| {
-                let g = real_slopes(&x, l).0;
-                let mut e = SVector::<f64, 6>::zeros();
-                for (g, n) in g.into_iter().zip(t) {
-                    let v = u[*n as usize];
-                    e += b_block(g) * nalgebra::Vector3::new(v.x, v.y, v.z);
-                }
-                (weights(l).iter().zip(x).map(|(w, x)| x * *w).sum(), (d * (e - grown(t, l))).into())
-            })
-        })
-        .collect();
-    let stress = at_nodes(m, &best);
-    let mises = |[x, y, z, a, b, c]: &[f64; 6]| (((x - y).powi(2) + (y - z).powi(2) + (z - x).powi(2)) / 2.0 + 3.0 * (a * a + b * b + c * c)).sqrt();
-    let von_mises = stress.iter().map(mises).collect();
-    let doubt = m.tets.par_iter().zip(&best).map(|(t, own)| places().iter().zip(own).map(|(l, (_, s))| { let w = weights(*l); mises(&std::array::from_fn(|j| (0..10).map(|n| w[n] * stress[t[n] as usize][j]).sum::<f64>() - s[j])) }).fold(0.0, f64::max)).collect();
-    Ok(TetResults { displacement: u, stress, von_mises, doubt, iterations, converged })
+    Ok((u, iterations, converged))
 }
 
 /// Stress at the nodes from what it is at the best places of the elements, as Zienkiewicz and Zhu have it (The
 /// superconvergent patch recovery, 1992): round each corner a polynomial of the second degree goes as near
 /// as it can to all of them, the nearest above all, and tells the stress there. On the outside, where few elements meet, those round
 /// their other corners count too. A middle takes the mean of what is told round its two ends.
-fn at_nodes(m: &TetMesh, best: &[[(DVec3, [f64; 6]); 4]]) -> Vec<[f64; 6]> {
+pub(crate) fn at_nodes(m: &TetMesh, best: &[[(DVec3, [f64; 6]); 4]]) -> Vec<[f64; 6]> {
     let n = m.nodes.len();
     let mut round: Vec<Vec<u32>> = vec![vec![]; n];
     for (i, t) in m.tets.iter().enumerate() {
@@ -559,11 +566,11 @@ pub fn push_on(m: &TetMesh, sides: &[[u32; 6]], pull: impl Fn(DVec3, DVec3) -> D
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     /// Blocks of six tetrahedra each, laid out in a box of 1×1×1 and moved from there, middles as well.
-    fn mapped(n: [u32; 3], to: impl Fn(DVec3) -> DVec3) -> TetMesh {
+    pub fn mapped(n: [u32; 3], to: impl Fn(DVec3) -> DVec3) -> TetMesh {
         let id = |c: [u32; 3]| (c[2] * (n[1] + 1) + c[1]) * (n[0] + 1) + c[0];
         let mut points = vec![];
         for k in 0..=n[2] { for j in 0..=n[1] { for i in 0..=n[0] { points.push(DVec3::new(i as f64 / n[0] as f64, j as f64 / n[1] as f64, k as f64 / n[2] as f64)) } } }
@@ -581,11 +588,11 @@ mod tests {
         m
     }
 
-    fn sides_where(m: &TetMesh, on: impl Fn(DVec3) -> bool) -> Vec<[u32; 6]> {
+    pub fn sides_where(m: &TetMesh, on: impl Fn(DVec3) -> bool) -> Vec<[u32; 6]> {
         m.sides.iter().filter(|s| s.iter().all(|n| on(m.nodes[*n as usize]))).copied().collect()
     }
 
-    fn held(m: &TetMesh, axis: usize, on: impl Fn(DVec3) -> bool) -> Vec<(u32, usize, f64)> {
+    pub fn held(m: &TetMesh, axis: usize, on: impl Fn(DVec3) -> bool) -> Vec<(u32, usize, f64)> {
         (0..m.nodes.len()).filter(|n| on(m.nodes[*n])).map(|n| (n as u32, axis, 0.0)).collect()
     }
 
