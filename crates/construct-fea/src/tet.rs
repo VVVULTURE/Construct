@@ -170,7 +170,7 @@ fn stiffness(p: &[DVec3; 10], d: &M6) -> SMatrix<f64, 30, 30> {
 #[derive(Debug, Clone)]
 pub struct TetResults {
     pub displacement: Vec<DVec3>,
-    /// xx, yy, zz, xy, yz, zx at every node (MPa), the mean of the elements round it.
+    /// xx, yy, zz, xy, yz, zx at every node (MPa), from the elements round it, see [`at_nodes`].
     pub stress: Vec<[f64; 6]>,
     pub von_mises: Vec<f64>,
     pub iterations: usize,
@@ -270,39 +270,88 @@ pub fn solve_tets(m: &TetMesh, material: &Material, given: &[(u32, usize, f64)],
         rz = next;
         p.par_iter_mut().zip(&z).for_each(|(p, z)| *p = *z + *p * b);
     }
-    // the stress is best at the four places; from there it runs on straight to the nodes
-    let each: Vec<[[f64; 6]; 10]> = m
+    // the stress is best at the four places
+    let best: Vec<[(DVec3, [f64; 6]); 4]> = m
         .tets
         .par_iter()
         .map(|t| {
             let x = m.corners(t);
-            let at: [SVector<f64, 6>; 4] = places().map(|l| {
+            places().map(|l| {
                 let g = real_slopes(&x, l).0;
                 let mut e = SVector::<f64, 6>::zeros();
                 for (g, n) in g.into_iter().zip(t) {
                     let v = u[*n as usize];
                     e += b_block(g) * nalgebra::Vector3::new(v.x, v.y, v.z);
                 }
-                d * e
-            });
-            std::array::from_fn(|n| {
-                let l: [f64; 4] = std::array::from_fn(|i| if n < 4 { (n == i) as u8 as f64 } else if MIDDLE[n - 4].contains(&i) { 0.5 } else { 0.0 });
-                let s: SVector<f64, 6> = (0..4).map(|q| at[q] * ((l[q] - FAR) / (NEAR - FAR))).sum();
-                s.into()
+                (weights(l).iter().zip(x).map(|(w, x)| x * *w).sum(), (d * e).into())
             })
         })
         .collect();
-    let mut sum = vec![([0.0; 6], 0.0); n];
-    for (t, s) in m.tets.iter().zip(each) {
-        for (n, s) in t.iter().zip(s) {
-            let to = &mut sum[*n as usize];
-            to.0.iter_mut().zip(s).for_each(|(a, b)| *a += b);
-            to.1 += 1.0;
-        }
-    }
-    let stress: Vec<[f64; 6]> = sum.into_iter().map(|(s, n)| s.map(|v| v / f64::max(n, 1.0))).collect();
+    let stress = at_nodes(m, &best);
     let von_mises = stress.iter().map(|[x, y, z, a, b, c]| (((x - y).powi(2) + (y - z).powi(2) + (z - x).powi(2)) / 2.0 + 3.0 * (a * a + b * b + c * c)).sqrt()).collect();
     Ok(TetResults { displacement: u, stress, von_mises, iterations, converged })
+}
+
+/// Stress at the nodes from what it is at the best places of the elements, as Zienkiewicz and Zhu have it (The
+/// superconvergent patch recovery, 1992): round each corner a polynomial of the second degree goes as near
+/// as it can to all of them, and tells the stress there. On the outside, where few elements meet, those round
+/// their other corners count too. A middle takes the mean of what is told round its two ends.
+fn at_nodes(m: &TetMesh, best: &[[(DVec3, [f64; 6]); 4]]) -> Vec<[f64; 6]> {
+    let n = m.nodes.len();
+    let mut round: Vec<Vec<u32>> = vec![vec![]; n];
+    for (i, t) in m.tets.iter().enumerate() {
+        t[..4].iter().for_each(|v| round[*v as usize].push(i as u32));
+    }
+    let powers = |p: DVec3| [1.0, p.x, p.y, p.z, p.x * p.x, p.y * p.y, p.z * p.z, p.x * p.y, p.y * p.z, p.z * p.x];
+    type Told = (DVec3, f64, SMatrix<f64, 10, 6>);
+    let told: Vec<Option<Told>> = (0..n)
+        .into_par_iter()
+        .map(|v| {
+            let own = round[v].first()?;
+            let at = m.nodes[v];
+            let mut all = round[v].clone();
+            // so many that the ten terms are told several times over, also at an edge
+            if all.len() < 15 {
+                let mut more: Vec<u32> = all.iter().flat_map(|t| m.tets[*t as usize][..4].iter().flat_map(|c| round[*c as usize].iter().copied())).collect();
+                more.sort_unstable();
+                more.dedup();
+                all = more;
+            }
+            let far = all.iter().flat_map(|t| best[*t as usize].iter().map(|b| b.0.distance(at))).fold(0.0, f64::max).max(1e-300);
+            let (mut a, mut b) = (SMatrix::<f64, 10, 10>::zeros(), SMatrix::<f64, 10, 6>::zeros());
+            for (p, s) in all.iter().flat_map(|t| best[*t as usize]) {
+                let q = powers((p - at) / far);
+                for i in 0..10 {
+                    for j in 0..10 {
+                        a[(i, j)] += q[i] * q[j];
+                    }
+                    for j in 0..6 {
+                        b[(i, j)] += q[i] * s[j];
+                    }
+                }
+            }
+            // where the places do not tell all ten terms, those that are not told stay near nothing
+            let many = 4.0 * all.len() as f64;
+            (1..10).for_each(|i| a[(i, i)] += 1e-9 * many);
+            let c = a.cholesky().map(|c| c.solve(&b)).filter(|c| c.iter().all(|v| v.is_finite())).unwrap_or_else(|| {
+                let mut c = SMatrix::<f64, 10, 6>::zeros();
+                (0..6).for_each(|j| c[(0, j)] = best[*own as usize].iter().map(|b| b.1[j]).sum::<f64>() / 4.0);
+                c
+            });
+            Some((at, far, c))
+        })
+        .collect();
+    let read = |v: usize, p: DVec3| told[v].as_ref().map(|(at, far, c)| { let q = powers((p - *at) / *far); [0, 1, 2, 3, 4, 5].map(|j| (0..10).map(|i| q[i] * c[(i, j)]).sum::<f64>()) });
+    let mut out: Vec<[f64; 6]> = (0..n).into_par_iter().map(|v| read(v, m.nodes[v]).unwrap_or_default()).collect();
+    for t in &m.tets {
+        for (k, [a, b]) in MIDDLE.into_iter().enumerate() {
+            let v = t[4 + k] as usize;
+            if let (Some(x), Some(y)) = (read(t[a] as usize, m.nodes[v]), read(t[b] as usize, m.nodes[v])) {
+                out[v] = std::array::from_fn(|j| (x[j] + y[j]) / 2.0);
+            }
+        }
+    }
+    out
 }
 
 /// Forces at the nodes that a push of so many MPa in some direction makes over sides, told by the place
@@ -445,16 +494,17 @@ mod tests {
     }
 
     /// A strip pulled along with a round hole a fifth as wide as it. The highest stress over the mean in the
-    /// section that is left: 2 + 0.284 q - 0.600 q² + 1.32 q³ with q = 1 - d/H, which is chart 4.1 in Pilkey
-    /// and Pilkey, Peterson's Stress Concentration Factors, 3rd edition (after Howland 1929-30): 2.519 here.
+    /// section that is left is 3.000 - 3.140 x + 3.667 x² - 1.527 x³ with x = d/D (Pilkey, Formulas for Stress,
+    /// Strain, and Structural Matrices, 2nd edition, as amesweb.info gives it): 2.507 here. Heywood's
+    /// 2 + (1 - x)³ is 2.512.
     #[test]
-    fn a_hole_in_a_strip_has_petersons_factor() {
-        let q: f64 = 0.8;
-        let expected = 2.0 + 0.284 * q - 0.6 * q * q + 1.32 * q * q * q;
+    fn a_hole_in_a_strip_has_the_known_factor() {
+        let x: f64 = 0.2;
+        let expected = 3.0 - 3.14 * x + 3.667 * x * x - 1.527 * x * x * x;
         // without sideways contraction the strip is in plane stress, whatever its thickness
         let steel = Material { poisson: 0.0, ..Material::STEEL };
         let mut off = vec![];
-        for n in [6u32, 12] {
+        for n in [6u32, 12, 24] {
             // a quarter: the hole of radius 1 at the corner, 5 to the side, 20 along
             let m = mapped([n, 2 * n, 1], |p| {
                 let a = p.y * std::f64::consts::FRAC_PI_2;
@@ -472,7 +522,33 @@ mod tests {
             println!("{n}: {top:.4} of {expected:.4}, {} steps", r.iterations);
             off.push((top / expected - 1.0).abs());
         }
-        assert!(off[1] < 0.01, "{off:?}");
+        assert!(off[1] < 0.01 && off[2] < 0.01, "{off:?}");
+    }
+
+    /// NAFEMS LE10, a thick plate under pressure (The Standard NAFEMS Benchmarks, TNSB Rev. 3, 1990): a quarter
+    /// between the ellipses 2 × 1 and 3.25 × 2.75 m, 0.6 m thick, 1 MPa on top. Its outer side is held in x and y
+    /// and at half its height in z. The stress along y at the inner end of the long axis, on top: -5.38 MPa.
+    /// Shape and supports as in the case files of Fino (seamplex.com, 012-nafems-le10).
+    #[test]
+    fn nafems_le10_thick_plate() {
+        let material = Material { youngs: 210e3, poisson: 0.3, ..Material::STEEL };
+        let mut off = vec![];
+        for n in [[8u32, 12, 4], [12, 18, 6]] {
+            let m = mapped(n, |p| {
+                let (s, c) = (p.y * std::f64::consts::FRAC_PI_2).sin_cos();
+                DVec3::new(2.0 * c, s, 0.0).lerp(DVec3::new(3.25 * c, 2.75 * s, 0.0), p.x) + DVec3::Z * 0.6 * p.z
+            });
+            let outer = |p: DVec3| ((p.x / 3.25).powi(2) + (p.y / 2.75).powi(2) - 1.0).abs() < 1e-9;
+            let given = [held(&m, 0, |p| p.x.abs() < 1e-9 || outer(p)), held(&m, 1, |p| p.y.abs() < 1e-9 || outer(p)), held(&m, 2, |p| outer(p) && (p.z - 0.3).abs() < 1e-9)].concat();
+            let f = push_on(&m, &sides_where(&m, |p| p.z > 0.6 - 1e-9), |_, _| -DVec3::Z);
+            let r = solve_tets(&m, &material, &given, &f, 1e-10, 20_000).unwrap();
+            assert!(r.converged);
+            let d = (0..m.nodes.len()).find(|n| m.nodes[*n].distance(DVec3::new(2.0, 0.0, 0.6)) < 1e-9).unwrap();
+            println!("{n:?}: {} nodes, {:.3} of -5.38 MPa, {} steps", m.nodes.len(), r.stress[d][1], r.iterations);
+            off.push((r.stress[d][1] / -5.38 - 1.0).abs());
+        }
+        // finer still, 27,489 nodes give -5.379
+        assert!(off[0] < 0.02 && off[1] < 0.005, "{off:?}");
     }
 
     #[test]
