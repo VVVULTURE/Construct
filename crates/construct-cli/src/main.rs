@@ -53,6 +53,7 @@ USAGE:
                   --remote FACE[,FACE]=FX,FY,FZ@X,Y,Z (a force at a point off the part)] [--modes N] [--buckling N]   (no flags: runs the saved studies;
                   --modes lists the N lowest natural frequencies with the study's supports instead;
                   --buckling lists the N lowest buckling load factors for the study's loads;
+                  --calculix FILE.inp [--overwrite] writes the study as an input file of CalculiX instead;
                   --optimize VF [--iterations N] [--shape out.stl --overwrite] keeps VF of the volume where it stiffens the part most;
                   with --member MM no member gets thinner than that, all studies of the document count as load cases, and
                   [--worst] [--solid BODY,..] [--empty BODY,..] [--threads N] can be given; under supports and loads it keeps
@@ -1134,6 +1135,16 @@ fn main() -> ExitCode {
             }
             if studies.is_empty() {
                 return Err("the document has no stress studies; define one with --body, --fixed and --force".into());
+            }
+            if args.iter().any(|a| a == "--calculix") {
+                let out = opt(&args, "--calculix").filter(|v| !v.starts_with("--")).ok_or("--calculix needs the file to write, e.g. part.inp")?;
+                let [st] = &studies[..] else { return Err("--calculix writes one study, and the document has more; define it with --body, --fixed and --force".into()) };
+                if Path::new(&out).exists() && !args.iter().any(|a| a == "--overwrite") {
+                    return Err(format!("{out} exists; pass --overwrite to replace it"));
+                }
+                std::fs::write(&out, construct_io::stress_calculix(&scene, &doc, st)?).map_err(|e| format!("{out}: {e}"))?;
+                println!("wrote {out}");
+                return Ok(ExitCode::SUCCESS);
             }
             if args.iter().any(|a| a == "--lightest") {
                 lightest::run(&args, &scene, &doc, &studies)?;

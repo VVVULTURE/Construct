@@ -1021,6 +1021,12 @@ pub fn stress_answer(scene: &Scene, doc: &Document, study: &construct_model::Str
     }
 }
 
+/// The study as an input file of CalculiX, on the elements that follow the surface.
+pub fn stress_calculix(scene: &Scene, doc: &Document, study: &construct_model::StressStudy) -> Result<String, String> {
+    let (s, tm) = fea_setup(scene, doc, study)?;
+    construct_fea::calculix(&tm, &s)
+}
+
 /// The same always with cubes, and all that is known of them.
 pub fn stress(scene: &Scene, doc: &Document, study: &construct_model::StressStudy) -> Result<construct_fea::Results, String> {
     let (s, tm) = fea_setup(scene, doc, study)?;

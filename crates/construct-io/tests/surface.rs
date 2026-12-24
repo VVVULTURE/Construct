@@ -26,10 +26,16 @@ fn the_example_bracket_is_filled_and_studied() {
     s.sliding = vec![SlidingSupport::new(foot, true, true, true)];
     s.loads = vec![Load::Gravity { acceleration: DVec3::Z * -981_000.0 }];
     let r = solve_on_surface(&part, &s).unwrap();
-    let c = solve(&part, &Study { cell: 1.5, ..s }).unwrap();
+    let c = solve(&part, &Study { cell: 1.5, ..s.clone() }).unwrap();
     println!("moves {:.3e} and on cubes {:.3e} mm, highest {:.3} and {:.3} MPa, mass {:.2} and {:.2} g, {:?}", r.max_displacement, c.max_displacement, r.max_von_mises, c.max_von_mises, r.mass_g, c.mass_g, r.notes);
     assert!(r.at.converged && (r.max_displacement / c.max_displacement - 1.0).abs() < 0.1);
     assert!((r.mass_g / (a.volume * 7.85e-3) - 1.0).abs() < 0.002);
+    // for a comparison with CalculiX, which is run by hand: the file, and the answer at each node
+    if let Ok(to) = std::env::var("CCX_OUT") {
+        std::fs::write(format!("{to}/bracket.inp"), construct_fea::calculix(&part, &s).unwrap()).unwrap();
+        let own: String = r.at.displacement.iter().zip(&r.at.stress).map(|(u, v)| format!("{:e} {:e} {:e} {}\n", u.x, u.y, u.z, v.iter().map(|x| format!("{x:e}")).collect::<Vec<_>>().join(" "))).collect();
+        std::fs::write(format!("{to}/bracket.own"), own).unwrap();
+    }
 }
 
 /// A bar of 10 × 10 with a hole of 5 through it, pulled by 1000 N.

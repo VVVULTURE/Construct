@@ -25,8 +25,22 @@ pub struct SurfaceResults {
 const MISSED: f64 = 5.0;
 const TOLD: f64 = 1.0;
 
-/// Works a study out with elements about `study.cell` long.
-pub fn solve_on_surface(part: &TriMesh, study: &Study) -> Result<SurfaceResults, String> {
+/// A study put on its elements, ready to be worked out.
+pub(crate) struct Ready {
+    pub mesh: TetMesh,
+    /// Places where a sharp edge stayed blunt.
+    left: usize,
+    /// How much of the part's volume the elements miss (%).
+    missed: f64,
+    /// Node, direction and how far it is moved.
+    pub given: Vec<(u32, usize, f64)>,
+    pub force: Vec<DVec3>,
+    /// How much warmer each node is.
+    pub warm: Option<Vec<f64>>,
+}
+
+/// Fills the part with elements about `study.cell` long and puts supports and loads on their nodes.
+pub(crate) fn ready(part: &TriMesh, study: &Study) -> Result<Ready, String> {
     let m = &study.material;
     if !(m.youngs > 0.0 && m.poisson > -1.0 && m.poisson < 0.5) {
         return Err("the material needs E > 0 and -1 < ν < 0.5".into());
@@ -145,6 +159,13 @@ pub fn solve_on_surface(part: &TriMesh, study: &Study) -> Result<SurfaceResults,
         Some(TemperatureField::Uniform(t)) => Some(vec![*t; mesh.nodes.len()]),
         Some(TemperatureField::Nodes { .. }) => return Err("the temperatures of a heat study are on its cells: take cells for this study as well".into()),
     };
+    Ok(Ready { mesh, left, missed, given, force, warm })
+}
+
+/// Works a study out with elements about `study.cell` long.
+pub fn solve_on_surface(part: &TriMesh, study: &Study) -> Result<SurfaceResults, String> {
+    let Ready { mesh, left, missed, given, force, warm } = ready(part, study)?;
+    let (m, size) = (&study.material, study.cell);
     let at = solve_warm(&mesh, m, &given, &force, warm.as_deref(), study.tolerance, study.max_iterations)?;
     let max_von_mises = at.von_mises.iter().copied().fold(0.0, f64::max);
     let thin = thin(&mesh);
