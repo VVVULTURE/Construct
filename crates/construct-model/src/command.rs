@@ -78,6 +78,10 @@ pub enum Command {
     SetJoins {
         joins: Vec<crate::generative::JoinStudy>,
     },
+    /// Replaces what is kept of what join studies gave.
+    SetOutcomes {
+        outcomes: Vec<crate::generative::JoinOutcome>,
+    },
     /// Replaces the document's stress studies.
     SetStudies {
         studies: Vec<StressStudy>,
@@ -662,12 +666,18 @@ impl Command {
                     if !names.insert(j.name.trim()) {
                         return Err(inv(format!("there are two studies called {}", j.name)));
                     }
-                    if !j.material.is_empty() && doc.material(&j.material).is_none() {
-                        return Err(CommandError::Invalid(format!("unknown material '{}'", j.material)));
+                    if let Some(m) = std::iter::once(&j.material).chain(&j.tries.materials).find(|m| !m.is_empty() && doc.material(m).is_none()) {
+                        return Err(CommandError::Invalid(format!("unknown material '{m}'")));
                     }
                     parses(j.clone().expressions())?;
                 }
                 doc.joins = joins.clone();
+            }
+            Command::SetOutcomes { outcomes } => {
+                if outcomes.iter().filter_map(|o| o.shape.as_ref()).any(|s| s.cells().is_none()) {
+                    return Err(inv("the shape of an outcome is damaged".into()));
+                }
+                doc.outcomes = outcomes.clone();
             }
             Command::SetStudies { studies } => {
                 for st in studies {
@@ -920,6 +930,7 @@ impl Command {
             Command::SetMotions { .. } => "Motion study".into(),
             Command::SetLightest { .. } => "Lightest shape".into(),
             Command::SetJoins { .. } => "Join places".into(),
+            Command::SetOutcomes { .. } => "Outcomes".into(),
             Command::SetStudies { .. } => "Stress study".into(),
             Command::SetThermalStudies { .. } => "Thermal study".into(),
             Command::SetDrawings { .. } => "Drawing".into(),
@@ -1055,7 +1066,7 @@ fn set_material(doc: &mut Document, name: &str, material: Option<&crate::materia
     let mut users: Vec<String> = doc.body_materials.iter().filter(|(_, m)| called(m)).map(|(b, _)| doc.body_names.get(b).cloned().unwrap_or_else(|| format!("body {b}"))).collect();
     users.extend(doc.studies.iter().filter(|s| called(&s.material)).map(|s| s.name.clone()));
     users.extend(doc.thermal_studies.iter().filter(|s| called(&s.material)).map(|s| s.name.clone()));
-    users.extend(doc.joins.iter().filter(|s| called(&s.material)).map(|s| s.name.clone()));
+    users.extend(doc.joins.iter().filter(|s| called(&s.material) || s.tries.materials.iter().any(|m| called(m))).map(|s| s.name.clone()));
     users.extend(doc.configurations.iter().filter(|c| c.styles.iter().flatten().any(|s| s.material.as_deref().is_some_and(called))).map(|c| format!("configuration {}", c.name)));
     match (at, material) {
         (Some(_), None) if !users.is_empty() => return Err(CommandError::InUse { what: name.into(), users: users.join(", ") }),
@@ -1063,7 +1074,7 @@ fn set_material(doc: &mut Document, name: &str, material: Option<&crate::materia
         (None, Some(m)) => doc.materials.push(m.clone()),
         (Some(i), Some(m)) => {
             doc.materials[i] = m.clone();
-            let studies = doc.studies.iter_mut().map(|s| &mut s.material).chain(doc.thermal_studies.iter_mut().map(|s| &mut s.material)).chain(doc.joins.iter_mut().map(|s| &mut s.material));
+            let studies = doc.studies.iter_mut().map(|s| &mut s.material).chain(doc.thermal_studies.iter_mut().map(|s| &mut s.material)).chain(doc.joins.iter_mut().flat_map(|s| std::iter::once(&mut s.material).chain(&mut s.tries.materials)));
             let styles = doc.configurations.iter_mut().flat_map(|c| c.styles.iter_mut().flatten()).filter_map(|s| s.material.as_mut());
             for n in doc.body_materials.values_mut().chain(studies).chain(styles).filter(|n| called(n)) {
                 *n = m.name.to_string();

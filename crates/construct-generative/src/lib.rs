@@ -207,7 +207,7 @@ impl Outcome {
 }
 
 /// The outside of some cells of a box as a closed mesh.
-fn shape_of(origin: DVec3, cell: f64, dims: [usize; 3], cells: &[bool]) -> TriMesh {
+pub fn shape_of(origin: DVec3, cell: f64, dims: [usize; 3], cells: &[bool]) -> TriMesh {
     let elements: Vec<[usize; 3]> = (0..cells.len()).filter(|e| cells[*e]).map(|e| [e % dims[0], e / dims[0] % dims[1], e / dims[0] / dims[1]]).collect();
     TopologyResult { origin, cell, dims, density: vec![1.0; elements.len()], elements, compliance: vec![], solid_compliance: 0.0, solid_fraction: 1.0, iterations: 0, converged: true }.shape(0.5)
 }

@@ -92,8 +92,12 @@ impl Joined {
     /// What is new of a shape: all but the places that are bodies, whose exact form is better than
     /// their cells.
     pub fn new_part(&self, o: &Outcome) -> TriMesh {
-        let new: Vec<bool> = (0..o.solid.len()).map(|e| o.solid[e] && !self.places.iter().zip(&self.bodies).any(|(p, b)| *b && p[e])).collect();
-        shape_of(o.origin, o.cell, o.dims, &new)
+        shape_of(o.origin, o.cell, o.dims, &self.new_cells(o))
+    }
+
+    /// The cells of that.
+    pub fn new_cells(&self, o: &Outcome) -> Vec<bool> {
+        (0..o.solid.len()).map(|e| o.solid[e] && !self.places.iter().zip(&self.bodies).any(|(p, b)| *b && p[e])).collect()
     }
 }
 

@@ -3062,6 +3062,9 @@ pub struct Document {
     pub lightest: Option<generative::LightestStudy>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub joins: Vec<generative::JoinStudy>,
+    /// What came out of them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub outcomes: Vec<generative::JoinOutcome>,
     /// Drawings of the design (not part of the timeline).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub drawings: Vec<drawing::Drawing>,
@@ -3122,6 +3125,7 @@ impl Default for Document {
             thermal_studies: Vec::new(),
             lightest: None,
             joins: Vec::new(),
+            outcomes: Vec::new(),
             unknown: Default::default(),
             drawings: Vec::new(),
             sheet_rule: None,
@@ -3231,7 +3235,7 @@ impl Document {
     /// open a newer one, so it is the newer one just where they would drop something without a word.
     pub fn format_needed(&self) -> u32 {
         // format 1 ends where studies that make shapes, named views and storyboards begin
-        let since_2 = !self.joins.is_empty() || self.lightest.is_some() || !self.storyboards.is_empty() || !self.named_views.is_empty() || !self.unknown.is_empty();
+        let since_2 = !self.joins.is_empty() || !self.outcomes.is_empty() || self.lightest.is_some() || !self.storyboards.is_empty() || !self.named_views.is_empty() || !self.unknown.is_empty();
         if since_2 { 2 } else { 1 }
     }
 

@@ -390,6 +390,8 @@ impl App {
             });
         });
         l.by_hand |= wishes_ui(ui, &mut s.wishes, 5, &need, "loaded places", &EFFORT, |_| {});
+        let cell = num(&s.cell, Dim::LENGTH).filter(|c| *c > 0.0);
+        self.tries_step(ui, &mut s, cell, &num);
 
         let need = missing(&s, &there, num(&s.cell, Dim::LENGTH).filter(|c| *c > 0.0), &num);
         let h = self.design_hash();
@@ -436,6 +438,8 @@ impl App {
             let done = self.add_shape(&f.shape, "Joining part", vec![], "The new part is in the design as a mesh body. The places it joins stay bodies of their own.");
             l.work.was_added(done);
         }
+        let ready = need.is_empty() && !l.work.running() && self.doc.joins.get(l.which) == Some(&s);
+        self.tries_ui(ui, &s, ready);
         if used.get() {
             self.sel.clear();
         }

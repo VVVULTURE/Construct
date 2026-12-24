@@ -24,6 +24,8 @@ mod sim;
 mod light;
 #[path = "joinui.rs"]
 mod joinui;
+#[path = "tries.rs"]
+mod tries;
 #[path = "motion.rs"]
 mod motion;
 #[path = "animate.rs"]

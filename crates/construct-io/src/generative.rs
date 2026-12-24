@@ -1,13 +1,15 @@
 //! From the studies in a design that make a shape to what construct-generative works out.
 
 use construct_fea::Patch;
-use construct_generative::{Build, Clear, Join, JoinCase, Joined, Light, Making, Milling, Place, Push, Room, Spot};
+use construct_generative::{Progress, Why, Build, Clear, Join, JoinCase, Joined, Light, Making, Milling, Place, Push, Room, Spot};
 use construct_mesh::TriMesh;
 use construct_model::engine::{Scene, SceneBody};
-use construct_model::generative::{JoinPoint, JoinRoom, JoinSpot, JoinStudy, Made, Pad, Way, Wishes};
+use construct_model::generative::{CaseFigures, CellShape, JoinOutcome, JoinPoint, JoinRoom, JoinSpot, JoinStudy, Made, Pad, Way, Wishes};
 use construct_model::{BodyId, Document, FaceRef};
 use construct_params::Dim;
 use glam::DVec3;
+use std::sync::atomic::AtomicBool;
+use std::time::Instant;
 
 /// Numbers of the expressions in a study, with what they are for in the words of a failure.
 struct Numbers<'a>(&'a Scene);
@@ -85,8 +87,22 @@ fn middle(p: &Patch) -> DVec3 {
 
 /// A study that joins places, ready to be worked out: the join itself, and how it is to be done.
 pub fn join_study(scene: &Scene, doc: &Document, s: &JoinStudy) -> Result<(Join, Joined, Light), String> {
+    let (j, mut wished) = read(scene, doc, s)?;
+    let joined = construct_generative::join(&j)?;
+    if let Some(most) = wished.moves {
+        // the solid regions of the problem are its places, in their order
+        let mut pushed: Vec<usize> = j.cases.iter().flat_map(|c| c.pushes.iter().map(|p| p.0)).collect();
+        pushed.sort_unstable();
+        pushed.dedup();
+        wished.light.still_in = pushed.iter().map(|i| (joined.problem.solid[*i].clone(), most)).collect();
+    }
+    Ok((j, joined, wished.light))
+}
+
+/// The same before anything is made of it: what it says, in numbers and meshes.
+fn read(scene: &Scene, doc: &Document, s: &JoinStudy) -> Result<(Join, Wished), String> {
     let n = Numbers(scene);
-    let mut wished = wishes(scene, &s.wishes)?;
+    let wished = wishes(scene, &s.wishes)?;
     let mut places = Vec::new();
     for p in &s.places {
         let what = if p.name.trim().is_empty() { "a place" } else { p.name.as_str() };
@@ -162,14 +178,125 @@ pub fn join_study(scene: &Scene, doc: &Document, s: &JoinStudy) -> Result<(Join,
     };
     let own = places.iter().enumerate().find_map(|(i, _)| if let JoinSpot::Body(b) = &s.places[i].spot { Some(*b) } else { None });
     let material = crate::fea_material(doc, own.unwrap_or(BodyId(construct_model::FeatureId(0), 0)), if s.material.is_empty() && own.is_none() { "Steel" } else { &s.material })?;
-    let j = Join { places, cases, clear, room, material, cell, member };
-    let joined = construct_generative::join(&j)?;
-    if let Some(most) = wished.moves {
-        // the solid regions of the problem are its places, in their order
-        let mut pushed: Vec<usize> = j.cases.iter().flat_map(|c| c.pushes.iter().map(|p| p.0)).collect();
-        pushed.sort_unstable();
-        pushed.dedup();
-        wished.light.still_in = pushed.iter().map(|i| (joined.problem.solid[*i].clone(), most)).collect();
+    Ok((Join { places, cases, clear, room, material, cell, member }, wished))
+}
+
+/// Something that stands for all a study is worked out from, the same in every run and version of the
+/// program that reads it alike.
+pub fn stamp(scene: &Scene, doc: &Document, s: &JoinStudy) -> Result<String, String> {
+    let (j, w) = read(scene, doc, s)?;
+    // FNV-1a, 64 bit
+    let mut h = 0xcbf2_9ce4_8422_2325u64;
+    for b in format!("{j:?}{:?}{:?}", w.light, w.moves).bytes() {
+        h = (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3);
     }
-    Ok((j, joined, wished.light))
+    Ok(format!("{h:016x}"))
+}
+
+/// The stamp a kept outcome would have if it were worked out now; none when its study is gone or
+/// cannot be worked out any more.
+pub fn stamp_now(scene: &Scene, doc: &Document, o: &JoinOutcome) -> Option<String> {
+    let s = doc.joins.iter().find(|j| j.name == o.study)?;
+    stamp(scene, doc, &JoinStudy { material: o.material.clone(), wishes: o.wishes.clone(), tries: Default::default(), ..s.clone() }).ok()
+}
+
+/// Works out one variant of a study, see [`JoinStudy::variants`]. What goes wrong is told in the
+/// outcome; only a stop gives none.
+pub fn work_out(scene: &Scene, doc: &Document, s: &JoinStudy, threads: usize, stop: &AtomicBool, on: &mut (dyn FnMut(&Progress) -> bool + Send)) -> Option<JoinOutcome> {
+    let from = Instant::now();
+    let mut o = JoinOutcome { study: s.name.clone(), material: s.material.clone(), wishes: s.wishes.clone(), ..Default::default() };
+    let r = stamp(scene, doc, s).and_then(|t| {
+        o.stamp = t;
+        let (j, q, light) = join_study(scene, doc, s)?;
+        let r = construct_generative::lightest(&q.problem, &Light { threads, ..light }, stop, on)?;
+        Ok((j, q, r))
+    });
+    o.seconds = from.elapsed().as_secs_f64();
+    match r {
+        Err(e) if e == construct_fea::STOPPED => return None,
+        Err(e) => o.failed = e,
+        Ok((j, q, r)) => {
+            let a = &r.outcome;
+            let there = |v: f64| v.is_finite().then_some(v);
+            (o.holds, o.settled, o.steps, o.pieces) = (r.holds, a.why == Why::Settled, a.steps, a.pieces);
+            o.volume = a.solid.iter().filter(|s| **s).count() as f64 * a.cell.powi(3);
+            o.mass = o.volume * j.material.density / 1000.0;
+            o.thinnest = a.thinnest(j.member);
+            o.hanging = construct_generative::unheld(&a.solid, a.dims, 2, 1, 45.0).len();
+            o.cases = r.checked.iter().map(|c| CaseFigures { name: c.name.clone(), stress: there(c.stress), safety: there(c.stress).and(there(c.safety)), movement: there(c.stress).and(there(c.movement)), frequency: c.frequency }).collect();
+            o.shape = Some(CellShape::new(a.origin.to_array(), a.cell, a.dims, &q.new_cells(a)));
+        }
+    }
+    Some(o)
+}
+
+/// Seconds a run takes for each step, by doing three of them. The steps get slower as the part gets
+/// thin, so all of them take longer than this says.
+pub fn time_a_step(scene: &Scene, doc: &Document, s: &JoinStudy, threads: usize, stop: &AtomicBool) -> Result<f64, String> {
+    let (_, q, light) = join_study(scene, doc, s)?;
+    let mut at = Vec::new();
+    // it ends as stopped, or with a shape if there were no more steps to do
+    let r = construct_generative::lightest(&q.problem, &Light { threads, ..light }, stop, &mut |_| {
+        at.push(Instant::now());
+        at.len() < 4
+    });
+    match (r, &at[..]) {
+        (_, [first, .., last]) => Ok((*last - *first).as_secs_f64() / (at.len() - 1) as f64),
+        (Err(e), _) => Err(e),
+        _ => Err("it has too few steps to time".into()),
+    }
+}
+
+/// The new part of an outcome as a mesh.
+pub fn outcome_mesh(o: &JoinOutcome) -> Option<TriMesh> {
+    let s = o.shape.as_ref()?;
+    Some(construct_generative::shape_of(DVec3::from_array(s.origin), s.cell, s.dims, &s.cells()?))
+}
+
+/// How a part is made, in a few words.
+pub fn made_words(m: &Made) -> String {
+    let side = |w: &Way| format!("{}{}", if w.up { "+" } else { "-" }, ["x", "y", "z"][w.axis as usize % 3]);
+    match m {
+        Made::Any => "any way".into(),
+        Made::Printed { up, overhang } => format!("printed {} to {overhang}", side(up)),
+        Made::Milled { from, radius } => format!("milled from {}{}", from.iter().map(side).collect::<Vec<_>>().join(" "), if radius.trim().is_empty() { String::new() } else { format!(", tool {radius}") }),
+        Made::Plate { axis } => format!("plate across {}", ["x", "y", "z"][*axis as usize % 3]),
+    }
+}
+
+/// Outcomes as CSV (RFC 4180 quoting). `now` gives the stamp a study's variant would have now.
+pub fn outcomes_csv(all: &[JoinOutcome], now: &dyn Fn(&JoinOutcome) -> Option<String>) -> String {
+    let quoted = |t: &str| if t.contains([',', '"', '\n', '\r']) { format!("\"{}\"", t.replace('"', "\"\"")) } else { t.to_string() };
+    let mut out = String::from("study,material,made,smallest thickness,result,mass g,volume mm3,highest stress MPa,safety,movement mm,thinnest mm,hanging cells,pieces,steps,settled,seconds,up to date,beaten\r\n");
+    for o in all {
+        let stress = o.cases.iter().map(|c| c.stress).collect::<Option<Vec<_>>>().and_then(|v| v.into_iter().reduce(f64::max));
+        let some = |v: Option<f64>| v.map_or(String::new(), |v| format!("{v:.6}"));
+        let worst = o.worst();
+        let result = if !o.failed.is_empty() { o.failed.clone() } else if o.holds { "holds".into() } else { "limits not met".into() };
+        let shape = o.failed.is_empty();
+        let yes = |b: bool| if b { "yes" } else { "no" }.to_string();
+        let row = [
+            o.study.clone(),
+            if o.material.is_empty() { "as the first place, or Steel".into() } else { o.material.clone() },
+            made_words(&o.wishes.made),
+            o.wishes.member.clone(),
+            result,
+            some(shape.then_some(o.mass)),
+            some(shape.then_some(o.volume)),
+            some(stress),
+            some(worst.map(|w| w.0)),
+            some(worst.map(|w| w.1)),
+            some(shape.then_some(o.thinnest)),
+            if shape { o.hanging.to_string() } else { String::new() },
+            if shape { o.pieces.to_string() } else { String::new() },
+            o.steps.to_string(),
+            yes(o.settled),
+            format!("{:.1}", o.seconds),
+            yes(now(o).as_ref() == Some(&o.stamp)),
+            yes(all.iter().any(|q| q.study == o.study && q.beats(o))),
+        ];
+        out += &row.iter().map(|t| quoted(t)).collect::<Vec<_>>().join(",");
+        out += "\r\n";
+    }
+    out
 }

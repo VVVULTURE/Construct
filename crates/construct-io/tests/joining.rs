@@ -168,3 +168,105 @@ fn bodies_of_one_name_are_all_kept_clear() {
         assert!(!inside || q.clear[((c.z as usize) * q.dims[1] + c.y as usize) * q.dims[0] + c.x as usize], "{x}");
     }
 }
+
+fn keep(doc: &Document) -> Vec<JoinOutcome> {
+    let sc = scene(doc);
+    doc.joins[0].variants().iter().map(|v| construct_io::generative::work_out(&sc, doc, v, 0, &Default::default(), &mut |_| true).unwrap()).collect()
+}
+
+#[test]
+fn every_combination_is_tried_once() {
+    let (doc, _, _, _) = tie();
+    let mut s = doc.joins[0].clone();
+    assert_eq!(s.variants(), [s.clone()]);
+    s.tries = Tries { materials: vec!["Steel".into(), "Aluminium 6061".into(), "Steel".into()], made: vec![Made::Any, Made::Plate { axis: 1 }], members: vec!["5 mm".into(), "6 mm".into()] };
+    let v = s.variants();
+    assert_eq!(v.len(), 2 * 2 * 2);
+    assert!(v.iter().all(|v| v.tries.is_empty() && v.places == s.places) && (0..8).all(|i| !v[..i].contains(&v[i])));
+    assert_eq!((v[7].material.as_str(), v[7].wishes.member.as_str(), &v[7].wishes.made), ("Aluminium 6061", "6 mm", &Made::Plate { axis: 1 }));
+}
+
+/// A pull needs an area of F/σ. Aluminium 7075 is stronger than steel and lighter, so it wins in
+/// weight; what cannot be done says why, and all of it stays with the design.
+#[test]
+fn outcomes_are_compared_and_kept() {
+    let (mut doc, mut h, _, _) = tie();
+    let mut joins = doc.joins.clone();
+    joins[0].tries = Tries { materials: vec!["Steel".into(), "Aluminium 7075".into()], made: vec![], members: vec!["5 mm".into(), "1 mm".into()] };
+    h.apply(&mut doc, &Command::SetJoins { joins }).unwrap();
+    let o = keep(&doc);
+    assert_eq!(o.iter().map(|o| o.failed.contains("too coarse")).collect::<Vec<_>>(), [false, true, false, true]);
+    let (steel, alu) = (&o[0], &o[2]);
+    println!("{} g {:?}, {} g {:?}", steel.mass, steel.worst(), alu.mass, alu.worst());
+    for (o, density, strength) in [(steel, 7.85, 250.0), (alu, 2.81, 503.0)] {
+        // plates of 4,000 mm³ and 40 mm between of at least F/(σ/2)
+        let least = 4000.0 + 40.0 * 10_000.0 / (strength / 2.0);
+        assert!(o.holds && o.pieces == 1 && o.volume >= least, "{} {least}", o.volume);
+        assert!((o.mass - o.volume * density / 1000.0).abs() < 1e-9);
+        // the kept cells are the new part alone
+        let s = o.shape.as_ref().unwrap();
+        let new = s.cells().unwrap().iter().filter(|c| **c).count() as f64 * s.cell.powi(3);
+        assert!((new + 4000.0 - o.volume).abs() < 1e-6, "{new} {}", o.volume);
+        assert!(!construct_io::generative::outcome_mesh(o).unwrap().indices.is_empty());
+    }
+    assert!(alu.mass < steel.mass);
+    assert!(!o[1].beats(steel) && !steel.beats(&o[1]));
+
+    let before = construct_io::to_bytes(&doc).unwrap().len();
+    h.apply(&mut doc, &Command::SetOutcomes { outcomes: o.clone() }).unwrap();
+    let bytes = construct_io::to_bytes(&doc).unwrap();
+    assert!(bytes.len() < before + 4000, "{before} {}", bytes.len());
+    let back = construct_io::from_bytes(&bytes).unwrap();
+    assert_eq!(back.outcomes, o);
+
+    // up to date until something it was made of changes, and again when that is taken back
+    let fresh = |doc: &Document| { let sc = scene(doc); doc.joins[0].variants().iter().zip(&o).map(|(v, o)| construct_io::generative::stamp(&sc, doc, v).unwrap() == o.stamp).collect::<Vec<_>>() };
+    assert_eq!(fresh(&back), [true; 4]);
+    h.apply(&mut doc, &Command::SetParam { name: "gap".into(), expr: "42 mm".into(), comment: String::new() }).unwrap();
+    assert_eq!(fresh(&doc), [false; 4]);
+    h.undo(&mut doc).unwrap();
+    assert_eq!(fresh(&doc), [true; 4]);
+
+    let csv = construct_io::generative::outcomes_csv(&o, &|o| Some(o.stamp.clone()));
+    let lines: Vec<&str> = csv.split("\r\n").collect();
+    assert_eq!((lines.len(), lines[5]), (6, ""));
+    assert!(lines[1].starts_with("Tie,Steel,any way,5 mm,holds,") && lines[2].contains("too coarse"), "{csv}");
+}
+
+#[test]
+fn an_outcome_beats_another_only_if_it_is_nowhere_worse() {
+    let o = |mass: f64, safety: f64, movement: f64| JoinOutcome { holds: true, mass, cases: vec![CaseFigures { stress: Some(1.0), safety: Some(safety), movement: Some(movement), ..Default::default() }], ..Default::default() };
+    let a = o(10.0, 2.0, 0.1);
+    assert!(a.beats(&o(11.0, 2.0, 0.1)) && a.beats(&o(10.0, 1.9, 0.1)) && a.beats(&o(10.0, 2.0, 0.2)));
+    assert!(!a.beats(&a) && !a.beats(&o(11.0, 2.1, 0.1)) && !a.beats(&o(9.0, 1.0, 1.0)));
+    let failed = JoinOutcome { holds: false, ..o(1.0, 9.0, 0.0) };
+    assert!(!failed.beats(&a) && !a.beats(&failed));
+    // the worst of several cases counts
+    let mut two = a.clone();
+    two.cases.push(CaseFigures { stress: Some(1.0), safety: Some(1.5), movement: Some(0.05), ..Default::default() });
+    assert_eq!(two.worst(), Some((1.5, 0.1)));
+    assert!(a.beats(&two));
+}
+
+#[test]
+fn cells_are_written_short_and_damage_is_seen() {
+    let full: Vec<bool> = (0..60).map(|e| e % 7 < 3).collect();
+    for f in [full, vec![true; 60], vec![false; 60]] {
+        assert_eq!(CellShape::new([0.0; 3], 1.0, [3, 4, 5], &f).cells().unwrap(), f);
+    }
+    let shape = |runs: &str, dims: [usize; 3]| -> CellShape { serde_json::from_value(serde_json::json!({ "origin": [0, 0, 0], "cell": 1.0, "dims": dims, "runs": runs })).unwrap() };
+    assert!(shape("3 5", [2, 2, 2]).cells().is_some());
+    for s in [shape("3 4", [2, 2, 2]), shape("x", [2, 2, 2]), shape("", [2, 2, 2]), shape("ffffffffffffffff 9", [2, 2, 2]), shape("1", [usize::MAX, 2, 2])] {
+        assert_eq!(s.cells(), None);
+        let mut doc = Document::new("d");
+        assert!(History::new().apply(&mut doc, &Command::SetOutcomes { outcomes: vec![JoinOutcome { shape: Some(s), ..Default::default() }] }).is_err());
+    }
+}
+
+/// Timed by some steps of itself.
+#[test]
+fn a_step_is_timed() {
+    let (doc, _, _, _) = tie();
+    let t = construct_io::generative::time_a_step(&scene(&doc), &doc, &doc.joins[0], 0, &Default::default()).unwrap();
+    assert!(t > 0.0 && t < 60.0, "{t}");
+}

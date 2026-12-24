@@ -66,6 +66,7 @@ pub(super) struct SimUi {
     pub pick: Option<SimPick>,
     pub light: super::light::LightUi,
     pub join: super::joinui::JoinUi,
+    pub tries: super::tries::TriesUi,
     /// Why the last run failed.
     error: Option<String>,
     /// What the shown results were solved for.
@@ -907,6 +908,7 @@ impl App {
         }
         self.light_report();
         self.join_report();
+        self.tries_report();
         println!("sim buckling: {:?} collisions: {:?}", self.buckle_factors, self.interference);
     }
 
@@ -1417,7 +1419,7 @@ impl App {
 
     /// True while a study is being solved.
     pub(super) fn solving(&self) -> bool {
-        self.stress_rx.is_some() || self.thermal_rx.is_some() || self.buckle_rx.is_some() || self.interference_rx.is_some() || self.sim.light.running() || self.sim.join.running()
+        self.stress_rx.is_some() || self.thermal_rx.is_some() || self.buckle_rx.is_some() || self.interference_rx.is_some() || self.sim.light.running() || self.sim.join.running() || self.sim.tries.running()
     }
 
     /// A click on the model while a step is picking its faces. False when none is.

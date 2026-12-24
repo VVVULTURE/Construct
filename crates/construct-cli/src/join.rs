@@ -8,6 +8,12 @@ pub fn run(args: &[String], scene: &Scene, doc: &Document) -> Result<(), String>
     if doc.joins.is_empty() {
         return Err("the design has no study that joins places; add one with a set_joins command".into());
     }
+    if args.iter().any(|a| a == "--all") {
+        return all(args, scene, doc);
+    }
+    if let Some(f) = ["--csv", "--keep"].iter().find(|f| args.iter().any(|a| a == *f)) {
+        return Err(format!("{f} goes with --all"));
+    }
     let one = opt(args, "--study");
     let studies: Vec<_> = doc.joins.iter().filter(|j| one.as_ref().is_none_or(|n| *n == j.name)).collect();
     if studies.is_empty() {
@@ -49,6 +55,60 @@ pub fn run(args: &[String], scene: &Scene, doc: &Document) -> Result<(), String>
             std::fs::write(o, construct_mesh::write_stl_binary(&q.new_part(&r.outcome), "Construct joined places")).map_err(|e| e.to_string())?;
             println!("the new part between the places -> {o}; places that are bodies stay the bodies they are");
         }
+    }
+    Ok(())
+}
+
+/// Every combination of what the studies say is to be tried.
+fn all(args: &[String], scene: &Scene, doc: &Document) -> Result<(), String> {
+    use construct_io::generative::{made_words, outcomes_csv, stamp_now, time_a_step, work_out};
+    let free = |flag: &str| -> Result<Option<String>, String> {
+        let Some(o) = opt(args, flag) else { return Ok(None) };
+        if std::path::Path::new(&o).exists() && !args.iter().any(|a| a == "--overwrite") {
+            return Err(format!("{o} exists; pass --overwrite to replace it"));
+        }
+        Ok(Some(o))
+    };
+    let (csv, keep) = (free("--csv")?, free("--keep")?);
+    let threads = opt(args, "--threads").map_or(Ok(0), |n| n.parse().map_err(|_| format!("--threads needs a count, not {n}")))?;
+    let one = opt(args, "--study");
+    let variants: Vec<_> = doc.joins.iter().filter(|j| one.as_ref().is_none_or(|n| *n == j.name)).flat_map(|j| j.variants()).collect();
+    if variants.is_empty() {
+        return Err(format!("there is no study called {}", one.unwrap_or_default()));
+    }
+    let stop = Default::default();
+    // one that cannot be worked out has no steps to time
+    match variants.iter().find_map(|v| time_a_step(scene, doc, v, threads, &stop).ok().map(|t| t * f64::from(v.wishes.steps))) {
+        Some(t) => println!("{} combinations; the first steps, timed, make it {:.0} s or more, as steps get slower while the part gets thin", variants.len(), t * variants.len() as f64),
+        None => println!("{} combinations", variants.len()),
+    }
+    let mut out = Vec::new();
+    for (i, v) in variants.iter().enumerate() {
+        let what = format!("{}: {}, {}, {}", v.name, if v.material.is_empty() { "own material" } else { &v.material }, made_words(&v.wishes.made), v.wishes.member);
+        let Some(o) = work_out(scene, doc, v, threads, &stop, &mut |g| { eprint!("\r{} of {}: step {} of at most {} ", i + 1, variants.len(), g.step, g.steps); true }) else { continue };
+        eprintln!();
+        match o.worst() {
+            _ if !o.failed.is_empty() => println!("{what}: no shape: {}", o.failed),
+            Some((s, m)) => println!("{what}: {:.2} g, safety {s:.2}, moves {m:.4} mm, {}, {:.0} s", o.mass, if o.holds { "holds" } else { "LIMITS NOT MET" }, o.seconds),
+            None => println!("{what}: does not carry its loads"),
+        }
+        out.push(o);
+    }
+    for (i, o) in out.iter().enumerate() {
+        if let Some(b) = out.iter().position(|q| q.study == o.study && q.beats(o)) {
+            println!("number {} is beaten in weight, safety and movement by number {}", i + 1, b + 1);
+        }
+    }
+    if let Some(f) = csv {
+        std::fs::write(&f, outcomes_csv(&out, &|o| stamp_now(scene, doc, o))).map_err(|e| format!("{f}: {e}"))?;
+        println!("figures -> {f}");
+    }
+    if let Some(f) = keep {
+        let mut doc = doc.clone();
+        doc.outcomes.retain(|o| !out.iter().any(|n| (&n.study, &n.material, &n.wishes) == (&o.study, &o.material, &o.wishes)));
+        doc.outcomes.extend(out);
+        construct_io::save(&doc, std::path::Path::new(&f)).map_err(|e| format!("{f}: {e}"))?;
+        println!("the design with its outcomes -> {f}");
     }
     Ok(())
 }

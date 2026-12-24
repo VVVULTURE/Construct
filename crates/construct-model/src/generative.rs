@@ -173,6 +173,9 @@ pub struct JoinStudy {
     #[serde(skip_serializing_if = "String::is_empty")]
     pub cell: String,
     pub wishes: Wishes,
+    /// What to try beside what is set above.
+    #[serde(skip_serializing_if = "Tries::is_empty")]
+    pub tries: Tries,
 }
 
 impl Wishes {
@@ -214,6 +217,14 @@ impl JoinStudy {
         if let JoinRoom::Round(m) = &mut self.room {
             t.push(m);
         }
+        t.extend(&mut self.tries.members);
+        for m in &mut self.tries.made {
+            match m {
+                Made::Printed { overhang, .. } => t.push(overhang),
+                Made::Milled { radius, .. } => t.push(radius),
+                Made::Any | Made::Plate { .. } => {}
+            }
+        }
         t
     }
 
@@ -232,7 +243,11 @@ impl JoinStudy {
                 axis(*a)?;
             }
         }
-        self.wishes.check().map_err(|e| format!("{}: {e}", self.name))
+        let all = std::iter::once(&self.wishes.made).chain(&self.tries.made);
+        for made in all {
+            Wishes { made: made.clone(), ..Default::default() }.check().map_err(|e| format!("{}: {e}", self.name))?;
+        }
+        Ok(())
     }
 }
 
@@ -245,5 +260,144 @@ impl Wishes {
             Made::Plate { axis } => *axis < 3,
         };
         if ok { Ok(()) } else { Err("an axis is x, y or z".into()) }
+    }
+}
+
+/// Materials, ways of making and smallest thicknesses to work a study out for, every one with every
+/// other. Where one is empty, what the study itself says is used.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Tries {
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub materials: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub made: Vec<Made>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub members: Vec<String>,
+}
+
+impl Tries {
+    pub fn is_empty(&self) -> bool {
+        *self == Tries::default()
+    }
+}
+
+impl JoinStudy {
+    /// The study once for each combination of what is to be tried, no two alike.
+    pub fn variants(&self) -> Vec<JoinStudy> {
+        fn or<T: Clone>(v: &[T], one: &T) -> Vec<T> {
+            if v.is_empty() { vec![one.clone()] } else { v.to_vec() }
+        }
+        let mut out: Vec<JoinStudy> = Vec::new();
+        for material in or(&self.tries.materials, &self.material) {
+            for made in or(&self.tries.made, &self.wishes.made) {
+                for member in or(&self.tries.members, &self.wishes.member) {
+                    let wishes = Wishes { made: made.clone(), member, ..self.wishes.clone() };
+                    let one = JoinStudy { material: material.clone(), wishes, tries: Tries::default(), ..self.clone() };
+                    if !out.contains(&one) {
+                        out.push(one);
+                    }
+                }
+            }
+        }
+        out
+    }
+}
+
+/// What a study of the finished shape gave for one load case. A figure is missing where the shape
+/// does not carry the case.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct CaseFigures {
+    pub name: String,
+    /// Highest stress (MPa), the yield stress over it, and the largest movement (mm).
+    pub stress: Option<f64>,
+    pub safety: Option<f64>,
+    pub movement: Option<f64>,
+    /// The lowest natural frequency (Hz), where one was asked for.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub frequency: Option<f64>,
+}
+
+/// Which cells of a box are filled, written short: lengths of empty and full runs in turn.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CellShape {
+    pub origin: [f64; 3],
+    pub cell: f64,
+    pub dims: [usize; 3],
+    runs: String,
+}
+
+impl CellShape {
+    pub fn new(origin: [f64; 3], cell: f64, dims: [usize; 3], full: &[bool]) -> CellShape {
+        let mut lengths = Vec::new();
+        let (mut now, mut n) = (false, 0usize);
+        for f in full {
+            if *f != now {
+                lengths.push(n);
+                (now, n) = (*f, 0);
+            }
+            n += 1;
+        }
+        lengths.push(n);
+        CellShape { origin, cell, dims, runs: lengths.iter().map(|l| format!("{l:x}")).collect::<Vec<_>>().join(" ") }
+    }
+
+    /// The cells again; none when the text is damaged, whatever sizes it names.
+    pub fn cells(&self) -> Option<Vec<bool>> {
+        let count = self.dims.iter().try_fold(1usize, |a, b| a.checked_mul(*b)).filter(|c| *c <= 100_000_000)?;
+        let lengths = self.runs.split(' ').map(|l| usize::from_str_radix(l, 16).ok()).collect::<Option<Vec<_>>>()?;
+        if lengths.iter().try_fold(0usize, |a, b| a.checked_add(*b)) != Some(count) {
+            return None;
+        }
+        Some(lengths.iter().enumerate().flat_map(|(i, l)| std::iter::repeat_n(i % 2 == 1, *l)).collect())
+    }
+}
+
+/// One answer to a study, kept with the design.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct JoinOutcome {
+    /// The name of the study, and what was tried of it.
+    pub study: String,
+    pub material: String,
+    pub wishes: Wishes,
+    /// Stands for all it was worked out from; another one means that it is out of date.
+    pub stamp: String,
+    /// Why there is no shape; empty when there is one.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub failed: String,
+    /// All that was asked for is kept, by a study of the finished shape.
+    pub holds: bool,
+    pub settled: bool,
+    pub steps: usize,
+    /// How long it took (s).
+    pub seconds: f64,
+    /// With the places (g, mm³).
+    pub mass: f64,
+    pub volume: f64,
+    /// Separate pieces it is in.
+    pub pieces: usize,
+    /// Its thinnest member (mm), to about a cell.
+    pub thinnest: f64,
+    /// Cells that hang free when it is printed upwards along z at 45°.
+    pub hanging: usize,
+    pub cases: Vec<CaseFigures>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub shape: Option<CellShape>,
+}
+
+impl JoinOutcome {
+    /// The least safety and the largest movement over all cases.
+    pub fn worst(&self) -> Option<(f64, f64)> {
+        let v = self.cases.iter().map(|c| c.safety.zip(c.movement)).collect::<Option<Vec<_>>>()?;
+        v.into_iter().reduce(|a, b| (a.0.min(b.0), a.1.max(b.1)))
+    }
+
+    /// Whether this one is as good as another in weight, safety and movement, and better in one.
+    pub fn beats(&self, other: &JoinOutcome) -> bool {
+        let (Some(a), Some(b)) = (self.worst(), other.worst()) else { return false };
+        let good = self.holds && other.holds && self.mass <= other.mass && a.0 >= b.0 && a.1 <= b.1;
+        good && (self.mass < other.mass || a.0 > b.0 || a.1 < b.1)
     }
 }
