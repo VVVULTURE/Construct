@@ -800,6 +800,88 @@ const GAP: f64 = 25.0;
 const ROW: f64 = 6.0;
 const REV_W: f64 = 140.0;
 
+/// How the parts list and the revisions stand: in how many columns side by side, the first
+/// at the right edge, and whether the views keep to the left of them or between them.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Tables {
+    parts: usize,
+    revs: usize,
+    pub(crate) aside: bool,
+}
+
+type Box2 = (DVec2, DVec2);
+
+impl Tables {
+    /// Every way the tables fit inside the frame, the plainest first: one column each.
+    pub(crate) fn ways(spec: &Spec) -> Vec<Tables> {
+        let inner = spec.size() - 2.0 * MARGIN;
+        let most = |rows: usize, w: f64| rows.clamp(1, ((inner.x / w) as usize).max(1));
+        let mut all = Vec::new();
+        for aside in [false, true] {
+            for parts in 1..=most(spec.parts.len(), TITLE_W) {
+                for revs in 1..=most(spec.revisions.len(), REV_W) {
+                    let t = Tables { parts, revs, aside };
+                    let (list, revisions) = (t.parts(spec), t.revisions(spec));
+                    let inside = list.iter().all(|c| c.0.1.y <= spec.size().y - MARGIN) && revisions.iter().all(|c| c.0.0.y >= MARGIN);
+                    // under the revisions are the title block and the list
+                    let block = (DVec2::new(spec.size().x - MARGIN - TITLE_W, MARGIN), DVec2::new(spec.size().x - MARGIN, MARGIN + title_h(spec)));
+                    let clear = |a: &Box2| revisions.iter().all(|(b, _)| a.1.x <= b.0.x || b.1.x <= a.0.x || a.1.y <= b.0.y || b.1.y <= a.0.y);
+                    if inside && clear(&block) && list.iter().all(|c| clear(&c.0)) {
+                        all.push(t);
+                    }
+                }
+            }
+        }
+        all
+    }
+
+    /// One column each and no more than half the height inside the frame, title block
+    /// included: too short to be worth another way.
+    pub(crate) fn short(spec: &Spec) -> bool {
+        let rows = |n: usize| if n == 0 { 0.0 } else { ROW * (n + 1) as f64 };
+        title_h(spec) + rows(spec.parts.len()) + rows(spec.revisions.len()) <= (spec.size().y - 2.0 * MARGIN) / 2.0
+    }
+
+    /// The columns of the parts list: where each stands, its header included, and its rows.
+    pub(crate) fn parts<'a>(&self, spec: &'a Spec) -> Vec<(Box2, &'a [PartRow])> {
+        let (x, y) = (spec.size().x - MARGIN, MARGIN + title_h(spec));
+        let each = spec.parts.len().div_ceil(self.parts).max(1);
+        spec.parts.chunks(each).enumerate().map(|(i, c)| {
+            let x = x - TITLE_W * i as f64;
+            ((DVec2::new(x - TITLE_W, y), DVec2::new(x, y + ROW * (c.len() + 1) as f64)), c)
+        }).collect()
+    }
+
+    /// The columns of the revisions, hanging from the top.
+    pub(crate) fn revisions<'a>(&self, spec: &'a Spec) -> Vec<(Box2, &'a [Revision])> {
+        let hi = spec.size() - MARGIN;
+        let each = spec.revisions.len().div_ceil(self.revs).max(1);
+        spec.revisions.chunks(each).enumerate().map(|(i, c)| {
+            let x = hi.x - REV_W * i as f64;
+            ((DVec2::new(x - REV_W, hi.y - ROW * (c.len() + 1) as f64), DVec2::new(x, hi.y)), c)
+        }).collect()
+    }
+
+    /// Where the title block and the tables stand.
+    pub(crate) fn boxes(&self, spec: &Spec) -> Vec<Box2> {
+        let x = spec.size().x - MARGIN;
+        let title = (DVec2::new(x - TITLE_W, MARGIN), DVec2::new(x, MARGIN + title_h(spec)));
+        [title].into_iter().chain(self.parts(spec).into_iter().map(|c| c.0)).chain(self.revisions(spec).into_iter().map(|c| c.0)).collect()
+    }
+
+    /// What is left for the views, inside the frame.
+    pub(crate) fn free(&self, spec: &Spec) -> Box2 {
+        let (mut lo, mut hi) = (DVec2::splat(MARGIN), spec.size() - MARGIN);
+        if self.aside {
+            hi.x = self.boxes(spec).iter().map(|b| b.0.x).fold(hi.x, f64::min);
+        } else {
+            lo.y = self.parts(spec).iter().map(|c| c.0.1.y).fold(MARGIN + title_h(spec), f64::max);
+            hi.y = self.revisions(spec).iter().map(|c| c.0.0.y).fold(hi.y, f64::min);
+        }
+        (lo, hi)
+    }
+}
+
 /// Lays out views (model-space curves, mm) on the sheet.
 pub fn layout(views: &[(ViewKind, Vec<ViewCurve>)], spec: &Spec) -> Result<Page, String> {
     let views: Vec<ViewData> = views.iter().map(|(kind, curves)| ViewData { kind: *kind, curves: curves.clone(), cut: vec![] }).collect();
@@ -807,7 +889,7 @@ pub fn layout(views: &[(ViewKind, Vec<ViewCurve>)], spec: &Spec) -> Result<Page,
 }
 
 /// The sheet's border, title block and parts list.
-fn frame(spec: &Spec, k: f64) -> Vec<Item> {
+fn frame(spec: &Spec, k: f64, tables: &Tables) -> Vec<Item> {
     let size = spec.size();
     let mut items = Vec::new();
     // frame and title block
@@ -868,29 +950,31 @@ fn frame(spec: &Spec, k: f64) -> Vec<Item> {
     // revisions: a table hanging from the top right corner, newest lowest
     if !spec.revisions.is_empty() {
         let widths = [12.0, 80.0, 26.0, 22.0];
-        let (x0, x1, top) = (size.x - MARGIN - REV_W, size.x - MARGIN, size.y - MARGIN);
-        let rows = spec.revisions.len() + 1;
-        let low = top - ROW * rows as f64;
-        items.push(rect(DVec2::new(x0, low), DVec2::new(x1, top), Pen::Frame));
-        for i in 1..rows {
-            let y = top - ROW * i as f64;
-            items.push(Item::Line { pts: vec![DVec2::new(x0, y), DVec2::new(x1, y)], pen: Pen::Thin });
-        }
-        let mut x = x0;
-        for (c, w) in widths.into_iter().enumerate() {
-            if c > 0 {
-                items.push(Item::Line { pts: vec![DVec2::new(x, low), DVec2::new(x, top)], pen: Pen::Thin });
+        for (at, some) in tables.revisions(spec) {
+            let (x0, x1, top) = (at.0.x, at.1.x, at.1.y);
+            let rows = some.len() + 1;
+            let low = top - ROW * rows as f64;
+            items.push(rect(DVec2::new(x0, low), DVec2::new(x1, top), Pen::Frame));
+            for i in 1..rows {
+                let y = top - ROW * i as f64;
+                items.push(Item::Line { pts: vec![DVec2::new(x0, y), DVec2::new(x1, y)], pen: Pen::Thin });
             }
-            for r in 0..rows {
-                let t = match r.checked_sub(1).map(|i| &spec.revisions[i]) {
-                    None => ["REV", "DESCRIPTION", "DATE", "BY"][c],
-                    Some(v) => [&v.rev, &v.what, &v.date, &v.by][c],
-                };
-                let max = ((w - 3.0) / (3.0 * 0.6)) as usize;
-                let t = if t.chars().count() > max { t.chars().take(max.saturating_sub(1)).collect::<String>() + "…" } else { t.to_string() };
-                items.push(Item::Text { at: DVec2::new(x + 1.5, top - ROW * (r + 1) as f64 + 1.8), height: 3.0, text: t, anchor: Anchor::Start, turn: 0.0 });
+            let mut x = x0;
+            for (c, w) in widths.into_iter().enumerate() {
+                if c > 0 {
+                    items.push(Item::Line { pts: vec![DVec2::new(x, low), DVec2::new(x, top)], pen: Pen::Thin });
+                }
+                for r in 0..rows {
+                    let t = match r.checked_sub(1).map(|i| &some[i]) {
+                        None => ["REV", "DESCRIPTION", "DATE", "BY"][c],
+                        Some(v) => [&v.rev, &v.what, &v.date, &v.by][c],
+                    };
+                    let max = ((w - 3.0) / (3.0 * 0.6)) as usize;
+                    let t = if t.chars().count() > max { t.chars().take(max.saturating_sub(1)).collect::<String>() + "…" } else { t.to_string() };
+                    items.push(Item::Text { at: DVec2::new(x + 1.5, top - ROW * (r + 1) as f64 + 1.8), height: 3.0, text: t, anchor: Anchor::Start, turn: 0.0 });
+                }
+                x += w;
             }
-            x += w;
         }
     }
     // the parts list: a table above the title block, header at the bottom, items reading up
@@ -904,42 +988,41 @@ fn frame(spec: &Spec, k: f64) -> Vec<Item> {
             let one = (TITLE_W - 44.0) / (more.len() as f64 + 2.5);
             [11.0, one * 1.5, one].into_iter().chain(more.iter().map(|_| one)).chain([11.0, 22.0]).collect()
         };
-        let x0 = tb_lo.x;
-        let y0 = MARGIN + title_h(spec);
-        let rows = spec.parts.len() + 1;
-        let top = y0 + ROW * rows as f64;
-        items.push(rect(DVec2::new(x0, y0), DVec2::new(tb_hi.x, top), Pen::Frame));
-        for i in 1..rows {
-            let y = y0 + ROW * i as f64;
-            items.push(Item::Line { pts: vec![DVec2::new(x0, y), DVec2::new(tb_hi.x, y)], pen: Pen::Thin });
-        }
-        let mut x = x0;
-        for w in &widths[..widths.len() - 1] {
-            x += w;
-            items.push(Item::Line { pts: vec![DVec2::new(x, y0), DVec2::new(x, top)], pen: Pen::Thin });
-        }
-        let row_text = |items: &mut Vec<Item>, r: usize, cells: Vec<String>| {
-            let mut x = x0;
-            for (c, w) in cells.into_iter().zip(&widths) {
-                // keep text inside its cell: about 0.6 × height per character
-                let max = ((w - 3.0) / (3.0 * 0.6)) as usize;
-                let c = if c.chars().count() > max { c.chars().take(max.saturating_sub(1)).collect::<String>() + "…" } else { c };
-                items.push(Item::Text { at: DVec2::new(x + 1.5, y0 + ROW * r as f64 + 1.8), height: 3.0, text: c, anchor: Anchor::Start, turn: 0.0 });
-                x += w;
-            }
-        };
         let with = |start: [String; 3], own: Vec<String>, end: [String; 2]| start.into_iter().chain(own).chain(end).collect::<Vec<_>>();
-        row_text(&mut items, 0, with(["ITEM", "NAME", "MATERIAL"].map(String::from), more.iter().map(|n| n.to_uppercase()).collect(), ["QTY", "MASS g"].map(String::from)));
-        for (i, p) in spec.parts.iter().enumerate() {
-            row_text(
-                &mut items,
-                i + 1,
-                with(
-                    [p.item.to_string(), p.name.clone(), p.material.clone()],
-                    more.iter().map(|n| property(&p.properties, n).to_string()).collect(),
-                    [p.qty.to_string(), p.mass_g.map(|m| pointed(spec, &format!("{m:.1}"))).unwrap_or_default()],
-                ),
-            );
+        for (at, some) in tables.parts(spec) {
+            let (x0, y0, x1, top) = (at.0.x, at.0.y, at.1.x, at.1.y);
+            items.push(rect(at.0, at.1, Pen::Frame));
+            for i in 1..some.len() + 1 {
+                let y = y0 + ROW * i as f64;
+                items.push(Item::Line { pts: vec![DVec2::new(x0, y), DVec2::new(x1, y)], pen: Pen::Thin });
+            }
+            let mut x = x0;
+            for w in &widths[..widths.len() - 1] {
+                x += w;
+                items.push(Item::Line { pts: vec![DVec2::new(x, y0), DVec2::new(x, top)], pen: Pen::Thin });
+            }
+            let row_text = |items: &mut Vec<Item>, r: usize, cells: Vec<String>| {
+                let mut x = x0;
+                for (c, w) in cells.into_iter().zip(&widths) {
+                    // keep text inside its cell: about 0.6 × height per character
+                    let max = ((w - 3.0) / (3.0 * 0.6)) as usize;
+                    let c = if c.chars().count() > max { c.chars().take(max.saturating_sub(1)).collect::<String>() + "…" } else { c };
+                    items.push(Item::Text { at: DVec2::new(x + 1.5, y0 + ROW * r as f64 + 1.8), height: 3.0, text: c, anchor: Anchor::Start, turn: 0.0 });
+                    x += w;
+                }
+            };
+            row_text(&mut items, 0, with(["ITEM", "NAME", "MATERIAL"].map(String::from), more.iter().map(|n| n.to_uppercase()).collect(), ["QTY", "MASS g"].map(String::from)));
+            for (i, p) in some.iter().enumerate() {
+                row_text(
+                    &mut items,
+                    i + 1,
+                    with(
+                        [p.item.to_string(), p.name.clone(), p.material.clone()],
+                        more.iter().map(|n| property(&p.properties, n).to_string()).collect(),
+                        [p.qty.to_string(), p.mass_g.map(|m| pointed(spec, &format!("{m:.1}"))).unwrap_or_default()],
+                    ),
+                );
+            }
         }
     }
     items

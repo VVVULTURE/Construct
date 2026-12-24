@@ -1205,17 +1205,16 @@ fn overlap(a: &Rect, b: &Rect) -> bool {
 }
 
 /// Every view placed on the sheet at scale `k`; `tight` refuses a scale that leaves no room.
-fn place(views: &[ViewData], spec: &Spec, k: f64, tight: bool) -> Result<Option<Vec<Placed>>, String> {
+fn place(views: &[ViewData], spec: &Spec, tables: &Tables, k: f64, tight: bool) -> Result<Option<Vec<Placed>>, String> {
     let size = spec.size();
     let room = if spec.dimensions { 15.0 } else { 0.0 };
     // higher names need more
     let more = spec.standard.letters() - TEXT;
     let (gap, under) = (GAP + more, CAPTION + more);
-    let table = if spec.parts.is_empty() { 0.0 } else { ROW * (spec.parts.len() + 1) as f64 };
     // the names under the lowest views stay clear of the title block
-    let area_lo = DVec2::new(MARGIN + 5.0, MARGIN + title_h(spec) + table + 5.0 + under);
-    let revs = if spec.revisions.is_empty() { 0.0 } else { ROW * (spec.revisions.len() + 1) as f64 };
-    let area = size - DVec2::new(2.0 * MARGIN + 10.0, 2.0 * MARGIN + title_h(spec) + table + revs + 10.0 + under);
+    let free = tables.free(spec);
+    let area_lo = free.0 + DVec2::new(5.0, 5.0 + under);
+    let area = free.1 - 5.0 - area_lo;
     let edge = |kind: ViewKind| -> Option<(DVec2, DVec2)> {
         if let ViewKind::Detail(n) = kind {
             let d = spec.details.iter().find(|d| d.name == n)?;
@@ -1288,8 +1287,6 @@ fn place(views: &[ViewData], spec: &Spec, k: f64, tight: bool) -> Result<Option<
         Ok((DVec2::new((own + 5.0).max(lo.x + 1.0), own + 9.0 + more + name), (hi + 1.0).max(DVec2::splat(5.0))))
     };
     let taken = |p: &Placed, (lo, hi): (DVec2, DVec2)| -> Rect { (p.at - lo, p.at + p.size + hi) };
-    let block: Rect = (DVec2::new(size.x - MARGIN - TITLE_W, MARGIN), DVec2::new(size.x - MARGIN, MARGIN + title_h(spec) + table));
-    let corner: Option<Rect> = (revs > 0.0).then(|| (size - MARGIN - DVec2::new(REV_W, revs), size - MARGIN));
     for v in views.iter().filter(|v| matches!(v.kind, ViewKind::Section(_) | ViewKind::Detail(_))) {
         let (of, factor) = match v.kind {
             ViewKind::Section(n) => (spec.sections.iter().find(|s| s.name == n).map(|s| s.of), 1.0),
@@ -1310,7 +1307,7 @@ fn place(views: &[ViewData], spec: &Spec, k: f64, tight: bool) -> Result<Option<
         for q in &out {
             busy.push(taken(q, around(q)?));
         }
-        busy.extend([block].into_iter().chain(corner));
+        busy.extend(tables.boxes(spec));
         let own = around(&p)?;
         let (low, high) = (own.0 + MARGIN + DVec2::new(1.0, 5.0), size - MARGIN - 1.0 - e - own.1);
         let mut best: Option<(f64, DVec2)> = None;
@@ -1346,7 +1343,7 @@ fn width(s: &str) -> f64 {
 
 /// Balloons: a leader from the part out to a numbered circle. One that was not put anywhere
 /// goes outward from its view, turned aside or further out where something is drawn already.
-fn draw_balloons(items: &mut Vec<Item>, spec: &Spec, placed: &[Placed]) -> Result<Vec<DimBox>, String> {
+fn draw_balloons(items: &mut Vec<Item>, spec: &Spec, tables: &Tables, placed: &[Placed]) -> Result<Vec<DimBox>, String> {
     let rad = 4.0;
     let size = spec.size();
     let mut words: Vec<Rect> = items
@@ -1361,8 +1358,7 @@ fn draw_balloons(items: &mut Vec<Item>, spec: &Spec, placed: &[Placed]) -> Resul
             at.into_iter().fold((DVec2::MAX, DVec2::MIN), |(lo, hi), p| (lo.min(p), hi.max(p)))
         })
         .collect();
-    let table = if spec.parts.is_empty() { 0.0 } else { ROW * (spec.parts.len() + 1) as f64 };
-    words.push((DVec2::new(size.x - MARGIN - TITLE_W, MARGIN), DVec2::new(size.x - MARGIN, MARGIN + title_h(spec) + table)));
+    words.extend(tables.boxes(spec));
     let drawn: Vec<[DVec2; 2]> = items.iter().filter_map(|i| if let Item::Line { pts, .. } = i { Some(pts) } else { None }).flat_map(|p| p.windows(2).map(|w| [w[0], w[1]])).collect();
     // clear of the lines of the views too, where there is room for that
     let clear = |c: DVec2| {
@@ -1870,28 +1866,43 @@ fn cut_line(items: &mut Vec<Item>, spec: &Spec, v: &Placed, s: &SectionDef) -> R
 /// that cannot be drawn is left out and returned with why.
 pub fn compose(views: &[ViewData], spec: &Spec) -> Result<(Page, Vec<(Part, String)>), String> {
     let size = spec.size();
-    let (k, placed) = match spec.scale {
-        Some(k) if k > 0.0 && k.is_finite() => (k, place(views, spec, k, false)?),
+    let ways = Tables::ways(spec);
+    let first = *ways.first().ok_or_else(|| format!("{} parts and {} revisions do not fit on this sheet: take a larger one", spec.parts.len(), spec.revisions.len()))?;
+    // short tables stand as they always have; longer ones where the views come out largest
+    let ways = if Tables::short(spec) { vec![first] } else { ways };
+    let fits = |k: f64| -> Result<Option<(Tables, Vec<Placed>)>, String> {
+        for t in &ways {
+            if let Some(p) = place(views, spec, t, k, true)? {
+                return Ok(Some((*t, p)));
+            }
+        }
+        Ok(None)
+    };
+    let (k, (tables, placed)) = match spec.scale {
+        Some(k) if k > 0.0 && k.is_finite() => (k, match fits(k)? {
+            Some(f) => f,
+            None => (first, place(views, spec, &first, k, false)?.unwrap_or_default()),
+        }),
         Some(_) => return Err("the scale must be positive".into()),
         None => {
             let mut found = None;
             for k in SCALES {
-                if let Some(p) = place(views, spec, k, true)? {
-                    found = Some((k, Some(p)));
+                if let Some(f) = fits(k)? {
+                    found = Some((k, f));
                     break;
                 }
             }
             match found {
                 Some(f) => f,
+                None if ways.len() > 1 || !Tables::short(spec) => return Err(format!("{} parts and {} revisions leave no room for the views: take a larger sheet", spec.parts.len(), spec.revisions.len())),
                 None => {
                     let k = SCALES[SCALES.len() - 1];
-                    (k, place(views, spec, k, false)?)
+                    (k, (first, place(views, spec, &first, k, false)?.unwrap_or_default()))
                 }
             }
         }
     };
-    let placed = placed.unwrap_or_default();
-    let mut items = frame(spec, k);
+    let mut items = frame(spec, k, &tables);
     let high = spec.standard.letters();
     let room = if spec.dimensions { 15.0 } else { 0.0 };
     let mut faults = Vec::new();
@@ -2000,7 +2011,7 @@ pub fn compose(views: &[ViewData], spec: &Spec) -> Result<(Page, Vec<(Part, Stri
             items.push(label_at(spec.standard, c + out * (r + 1.75 + high / 2.0) - DVec2::new(0.0, high * 0.36), d.name.to_string()));
         }
     }
-    let balloons = draw_balloons(&mut items, spec, &placed)?;
+    let balloons = draw_balloons(&mut items, spec, &tables, &placed)?;
     for a in &spec.annotations {
         let Some(v) = placed.iter().find(|v| v.kind == a.view) else {
             if matches!(a.view, ViewKind::Section(_) | ViewKind::Detail(_)) || spec.omit.contains(&a.view) {
@@ -2159,6 +2170,60 @@ mod tests {
         // off for every standard, and not written where it is off
         assert!([Standard::Plain, Standard::Iso, Standard::Asme].iter().all(|s| !Spec { standard: *s, ..Default::default() }.comma));
         assert!(!serde_json::to_string(&Spec::default()).unwrap().contains("comma"));
+    }
+
+    /// Long lists go on in columns to the left, inside the frame and clear of the views, or
+    /// the sheet is refused; none of the rows is lost.
+    #[test]
+    fn long_lists_go_on_in_columns() {
+        let part = |i: usize| PartRow { item: i as u32, name: format!("Part {i}"), material: "Steel".into(), qty: 1, mass_g: None, properties: vec![] };
+        let rev = |i: usize| Revision { rev: format!("R{i}"), what: format!("Change {i}"), date: String::new(), by: String::new() };
+        let sheet = |size, portrait, parts, revs| Spec { sheet: size, portrait, parts: (1..=parts).map(part).collect(), revisions: (1..=revs).map(rev).collect(), ..Default::default() };
+        let box_of = |t: &str, page: &Page| page.items.iter().filter(|i| matches!(i, Item::Text { text, .. } if text == t)).map(boxed).collect::<Vec<_>>();
+        // A3, 40 parts: one column would be 42 + 41 × 6 = 288 mm high, 1 mm over the frame, so
+        // two of 20 rows; the second begins 170 mm further left, on the same height
+        let page = compose(&block(), &sheet(SheetSize::A3, false, 40, 0)).unwrap().0;
+        let (one, next) = (box_of("Part 1", &page), box_of("Part 21", &page));
+        assert!((one[0].0.x - next[0].0.x - 170.0).abs() < 1e-9 && (one[0].0.y - next[0].0.y).abs() < 1e-9);
+        assert_eq!(box_of("ITEM", &page).len(), 2);
+        // 39 parts: 282 mm, one column
+        let page = compose(&block(), &sheet(SheetSize::A3, false, 39, 0));
+        assert!(page.is_ok_and(|p| (1..=2).contains(&box_of("ITEM", &p.0).len())));
+        let (mut drawn, mut refused) = (0, 0);
+        for size in [SheetSize::A4, SheetSize::A3, SheetSize::A2, SheetSize::A1] {
+            for portrait in [false, true] {
+                for (parts, revs) in [(12, 0), (30, 0), (35, 4), (60, 0), (0, 50), (25, 25), (100, 10), (200, 0)] {
+                    let spec = sheet(size, portrait, parts, revs);
+                    let what = format!("{size:?} portrait {portrait}, {parts} parts, {revs} revisions");
+                    let page = match compose(&block(), &spec) {
+                        Ok(p) => p.0,
+                        Err(e) => {
+                            assert!(e.contains("take a larger"), "{what}: {e}");
+                            refused += 1;
+                            continue;
+                        }
+                    };
+                    drawn += 1;
+                    for i in (1..=parts).map(|i| format!("Part {i}")).chain((1..=revs).map(|i| format!("Change {i}"))) {
+                        assert_eq!(box_of(&i, &page).len(), 1, "{what}: {i}");
+                    }
+                    for b in page.items.iter().map(boxed) {
+                        assert!(b.0.cmpge(DVec2::splat(MARGIN - 1e-6)).all() && b.1.cmple(spec.size() - MARGIN + 1e-6).all(), "{what}: {b:?}");
+                    }
+                    // rows with their words, and the views with their names
+                    let rows: Vec<Rect> = page.items.iter().filter(|i| matches!(i, Item::Text { text, .. } if ["Part ", "Change ", "Steel", "ITEM", "MASS", "DESC", "BY"].iter().any(|s| text.starts_with(s)))).map(boxed).collect();
+                    for (n, v) in page.views.iter().enumerate() {
+                        let own = (v.at, v.at + v.size);
+                        assert!(!rows.iter().any(|r| overlap(r, &own)), "{what}: a view on a list");
+                        assert!(!page.views[n + 1..].iter().any(|w| overlap(&own, &(w.at, w.at + w.size))), "{what}: views on each other");
+                        assert!(box_of(&spec.title_of(v.kind), &page).iter().all(|t| !rows.iter().any(|r| overlap(r, t))), "{what}: a name on a list");
+                    }
+                    assert!(rows.iter().enumerate().all(|(n, a)| !rows[n + 1..].iter().any(|b| overlap(a, b))), "{what}: lists on each other");
+                }
+            }
+        }
+        println!("{drawn} drawn, {refused} refused");
+        assert!(drawn > refused && refused > 0);
     }
 
     /// The sources are named at [`Standard`].
