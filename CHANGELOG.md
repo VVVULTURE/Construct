@@ -182,7 +182,7 @@ Every push to `main` publishes a GitHub Release, versioned `<crate version>.<bui
 * STEP import: a tolerance to a common datum (A-B) keeps both letters, each hole of a group its own annotation, and the depth of a hole is no longer taken for its diameter.
 * The annotations on the model can be written into pictures and videos.
 * Named views keep which annotations are shown.
-* The view can show materials in the light of the render (style menu), without its shadows and mirrored parts.
+* The view can show materials in the light of the render (style menu), with soft shadows and darker corners, without its mirrored parts.
 * STEP import takes over the sizes, tolerances and datums of AP242 files.
 * STEP export has the sizes, tolerances and datums on the model (AP242).
 * "Take from the model" on a drawing: the annotations of the model on the views that show them true.

@@ -91,6 +91,7 @@ impl Screen {
             extent: a.model_extent,
             flat: a.flat_view(),
             live: a.live_light(),
+            shadows: a.ui_cfg.live_shadows,
         };
         let [red, green, blue] = self.back.map(|c| f64::from(c) / 255.0);
         let back = wgpu::Color { r: red, g: green, b: blue, a: 1.0 };
@@ -362,7 +363,8 @@ fn median(mut v: Vec<f64>) -> [f64; 3] {
 #[ignore = "a measurement: cargo test -p construct-app how_long -- --ignored --nocapture"]
 fn how_long_a_frame_takes() {
     let _alone = alone();
-    // CONSTRUCT_PICTURE: with that picture all over it; CONSTRUCT_LIGHT: in the light of the render
+    // CONSTRUCT_PICTURE: with that picture all over it; CONSTRUCT_LIGHT: in the light of the render,
+    // with its shadows if it is "shadows"
     let Some(rs) = card() else { return eprintln!("no graphics card") };
     eprintln!("{}", rs.adapter.get_info().name);
     let mut r = Run::new();
@@ -376,6 +378,7 @@ fn how_long_a_frame_takes() {
     r.shown();
     r.frame(vec![]);
     r.a.ui_cfg.live_light = std::env::var_os("CONSTRUCT_LIGHT").is_some();
+    r.a.ui_cfg.live_shadows = std::env::var("CONSTRUCT_LIGHT").is_ok_and(|v| v == "shadows");
     let screen = Screen::new(rs);
     r.a.cam.target = DVec3::new(50.0, 50.0, 0.0);
     r.a.cam.distance = 110.0;
@@ -387,15 +390,22 @@ fn how_long_a_frame_takes() {
             t.elapsed().as_secs_f64() * 1e3
         })
         .collect();
-    let draw: Vec<f64> = (0..1200)
-        .map(|_| {
-            let t = Instant::now();
-            screen.draw(&r.a);
-            t.elapsed().as_secs_f64() * 1e3
-        })
-        .skip(200)
-        .collect();
-    let ([a, b, c], [d, e, f]) = (median(make), median(draw));
+    let mut draw = |r: &mut Run, moved: bool| -> Vec<f64> {
+        (0..1200)
+            .map(|_| {
+                if moved {
+                    r.a.stand = Arc::new(gpu::Stand { rev: r.a.stand.rev + 1, all: vec![] });
+                }
+                let t = Instant::now();
+                screen.draw(&r.a);
+                t.elapsed().as_secs_f64() * 1e3
+            })
+            .skip(200)
+            .collect()
+    };
+    let ([a, b, c], [d, e, f]) = (median(make), median(draw(&mut r, false)));
+    let [g, i, j] = median(draw(&mut r, true));
+    println!("where bodies move in each: frame {g:.3} {i:.3} {j:.3}");
     println!("{} triangles; ms, 10th, 50th and 90th of a hundred: vertices {a:.2} {b:.2} {c:.2}; frame {d:.3} {e:.3} {f:.3}", (r.a.draw.tris.len() + r.a.draw.pictured.len()) / 3);
 }
 
@@ -821,4 +831,192 @@ fn the_view_can_have_the_light_of_the_render() {
     };
     let (plain, marked) = (look(vec![]), look(vec![Sel::Body(id)]));
     assert!(plain.iter().zip(&marked).filter(|(a, b)| (0..3).any(|c| a[c].abs_diff(b[c]) > 15)).count() > 20_000);
+}
+
+/// A plate with a post and a block on it, joined: they throw shadows on it and on each other,
+/// and corners see less of the sky.
+fn shading_part(r: &mut Run) -> BodyId {
+    let add = |r: &mut Run, kind, origin: [&str; 3], op| r.a.apply(Command::AddFeature { name: None, kind: FeatureKind::Primitive { kind, plane: PlaneRef::Origin(OriginPlane::XY), origin: origin.map(String::from), op, targets: vec![] }, index: None }).unwrap().feature.unwrap();
+    let id = add(r, PrimitiveKind::Box { x: "60".into(), y: "40".into(), z: "5".into() }, ["0", "0", "0"], BodyOp::NewBody);
+    add(r, PrimitiveKind::Cylinder { radius: "6".into(), height: "20".into() }, ["16", "24", "0"], BodyOp::Join);
+    add(r, PrimitiveKind::Box { x: "12".into(), y: "16".into(), z: "14".into() }, ["38", "8", "0"], BodyOp::Join);
+    BodyId(id, 0)
+}
+
+/// With its shadows the view is closer to the traced picture than without, in each light, for
+/// what is matt, shines, or is metal. CONSTRUCT_PICTURES: a folder to put them side by side in;
+/// CONSTRUCT_DESIGN: another design, of one body.
+#[test]
+fn a_part_shades_itself_in_the_light_of_the_render() {
+    let _alone = alone();
+    use construct_model::look::Surface;
+    let block = 4usize;
+    let (w, h) = (SIZE[0] as usize / block, SIZE[1] as usize / block);
+    let mut all: Vec<Screen> = cards().map(Screen::new).collect();
+    if all.is_empty() {
+        return eprintln!("no graphics card: not tested");
+    }
+    let back = [48; 3];
+    all.iter_mut().for_each(|s| s.back = back);
+    let mut r = Run::new();
+    r.a.show_grid = false;
+    r.a.ui_cfg.visual_style = gpu::Style::Shaded.index();
+    r.a.ui_cfg.live_light = true;
+    let (id, middle, far) = if let Some(p) = std::env::var_os("CONSTRUCT_DESIGN") {
+        r.a.doc = construct_io::from_bytes(&std::fs::read(p).unwrap()).unwrap();
+        r.a.want += 1;
+        r.shown();
+        r.a.rebuild_draw();
+        let (lo, hi) = r.a.model_box;
+        (r.a.scene.as_ref().unwrap().bodies[0].id, ((lo + hi) / 2.0).as_dvec3(), f64::from((hi - lo).length()) * 1.5)
+    } else {
+        (shading_part(&mut r), DVec3::new(30.0, 20.0, 6.0), 110.0)
+    };
+    r.a.doc.body_appearance.insert(id, [0.62, 0.66, 0.72]);
+    let lamp = construct_model::rendering::Light { azimuth: 200.0, elevation: 35.0, distance: 1.4, radius: 0.1, strength: 1.5, color: [255, 190, 120] };
+    for (n, (metal, roughness, env, lit, ortho, strength)) in [
+        (0.0, 1.0, "Studio", false, false, 1.0),
+        (0.0, 1.0, "Overcast", false, true, 1.0),
+        (0.0, 1.0, "Sharp highlights", false, false, 1.0),
+        (0.0, 1.0, "Studio", false, false, 0.0),
+        (0.0, 0.4, "Studio", true, false, 1.0),
+        (1.0, 0.4, "Studio", false, false, 1.0),
+    ].into_iter().enumerate() {
+        r.a.doc.body_finishes.insert(id, Surface { metal, roughness, clear: 0.0 });
+        let e = construct_render::Environment::named(env).unwrap();
+        let t = &mut r.a.raytrace;
+        t.env = construct_render::ENVIRONMENTS.iter().position(|x| x.name == env).unwrap();
+        (t.sun_az, t.sun_el, t.sun_strength, t.exposure, t.ground) = (e.sun_azimuth, e.sun_elevation, e.sun_strength * strength, 1.2, false);
+        t.lights = if lit { vec![lamp.clone()] } else { vec![] };
+        (t.solid_bg, t.bg) = (true, Color32::from_rgb(back[0], back[1], back[2]));
+        r.a.want += 1;
+        r.shown();
+        r.a.cam = Camera { target: middle, yaw: -1.1, pitch: 0.6, distance: far, ortho, ..Default::default() };
+        r.a.draw_key = 0;
+        r.a.rebuild_draw();
+        let scene = r.a.scene.clone().unwrap();
+        let settings = construct_render::Settings { samples: 400, ..r.a.raytrace.settings(w, h) };
+        let traced = construct_render::render(&construct_io::render_meshes(&scene, &r.a.doc), &r.a.render_camera(), &settings, None);
+        for (card, screen) in all.iter().enumerate() {
+            let mut seen = |on: bool| {
+                r.a.ui_cfg.live_shadows = on;
+                r.a.draw_key = 0;
+                r.a.rebuild_draw();
+                screen.see(&r.a)
+            };
+            let small = |p: &[[u8; 3]]| -> Vec<Option<[f32; 3]>> {
+                (0..w * h)
+                    .map(|i| {
+                        let own = |k: usize| p[(i / w * block + k / block) * SIZE[0] as usize + i % w * block + k % block];
+                        (0..block * block).all(|k| own(k) != back).then(|| [0, 1, 2].map(|c| (0..block * block).map(|k| f32::from(own(k)[c])).sum::<f32>() / (block * block) as f32))
+                    })
+                    .collect()
+            };
+            let (plain, shaded) = (small(&seen(false)), small(&seen(true)));
+            let off = |p: &[Option<[f32; 3]>]| {
+                let d: Vec<f32> = p.iter().enumerate().filter_map(|(i, c)| c.map(|c| (0..3).map(|k| (c[k] - f32::from(traced.pixel(i % w, i / w)[k])).abs()).sum::<f32>() / 3.0)).collect();
+                assert!(d.len() > 5000, "{}", d.len());
+                (d.iter().sum::<f32>() / d.len() as f32, d.iter().filter(|d| **d > 12.0).count() as f32 * 100.0 / d.len() as f32)
+            };
+            let (was, now) = (off(&plain), off(&shaded));
+            eprintln!("card {card} metal {metal} rough {roughness} {env} sun {strength} lamp {lit}: off by {:.2} of 255, {:.1} % by more than 12; without shadows {:.2}, {:.1} %", now.0, now.1, was.0, was.1);
+            if let Some(dir) = std::env::var_os("CONSTRUCT_PICTURES") {
+                let mut img = construct_render::Image { width: 3 * w, height: h, rgba: vec![255; 12 * w * h] };
+                for i in 0..w * h {
+                    let t = traced.pixel(i % w, i / w);
+                    for (k, c) in [plain[i].unwrap_or([48.0; 3]), shaded[i].unwrap_or([48.0; 3]), [0, 1, 2].map(|c| f32::from(t[c]))].into_iter().enumerate() {
+                        let at = 4 * (i / w * 3 * w + k * w + i % w);
+                        (0..3).for_each(|q| img.rgba[at + q] = c[q] as u8);
+                    }
+                }
+                std::fs::write(std::path::Path::new(&dir).join(format!("shade-{n}-{card}.png")), img.png().unwrap()).unwrap();
+            }
+            assert!(now.0 < 0.75 * was.0 && now.0 < 7.0);
+        }
+    }
+}
+
+/// Writes the view as large as it is, for the eye: CONSTRUCT_DESIGN, into CONSTRUCT_PICTURES.
+#[test]
+#[ignore = "pictures to look at"]
+fn pictures_of_the_shaded_view() {
+    let _alone = alone();
+    let Some(rs) = card() else { return eprintln!("no graphics card") };
+    let mut r = Run::new();
+    if let Some(p) = std::env::var_os("CONSTRUCT_DESIGN") {
+        r.a.doc = construct_io::from_bytes(&std::fs::read(p).unwrap()).unwrap();
+        r.a.want += 1;
+    } else {
+        shading_part(&mut r);
+    }
+    r.shown();
+    r.a.show_grid = false;
+    r.a.ui_cfg.visual_style = gpu::Style::Shaded.index();
+    r.a.ui_cfg.live_light = true;
+    let mut screen = Screen::new(rs);
+    screen.back = [60, 64, 72];
+    r.a.rebuild_draw();
+    let (lo, hi) = r.a.model_box;
+    r.a.cam = Camera { target: ((lo + hi) / 2.0).as_dvec3(), yaw: -1.1, pitch: 0.6, distance: f64::from((hi - lo).length()) * 1.5, ..Default::default() };
+    let dir = std::path::PathBuf::from(std::env::var_os("CONSTRUCT_PICTURES").unwrap());
+    for (name, on) in [("plain", false), ("shaded", true)] {
+        r.a.ui_cfg.live_shadows = on;
+        r.a.draw_key = 0;
+        r.a.rebuild_draw();
+        let rgba = screen.see(&r.a).iter().flat_map(|p| [p[0], p[1], p[2], 255]).collect();
+        let img = construct_render::Image { width: SIZE[0] as usize, height: SIZE[1] as usize, rgba };
+        std::fs::write(dir.join(format!("view-{name}.png")), img.png().unwrap()).unwrap();
+    }
+}
+
+/// A shadow goes with the body that casts it, is gone with it, and what is clear casts none.
+#[test]
+fn shadows_go_with_their_bodies() {
+    let _alone = alone();
+    use construct_model::look::Surface;
+    for rs in cards() {
+        let mut r = Run::new();
+        let add = |r: &mut Run, x: &str, y: &str, z: &str, origin: [&str; 3]| BodyId(r.a.apply(Command::AddFeature { name: None, kind: FeatureKind::Primitive { kind: PrimitiveKind::Box { x: x.into(), y: y.into(), z: z.into() }, plane: PlaneRef::Origin(OriginPlane::XY), origin: origin.map(String::from), op: BodyOp::NewBody, targets: vec![] }, index: None }).unwrap().feature.unwrap(), 0);
+        add(&mut r, "100", "100", "2", ["0", "0", "0"]);
+        // 10 above the plate, under a sun straight above: its shadow is right below it
+        let block = add(&mut r, "10", "10", "10", ["20", "45", "12"]);
+        r.shown();
+        r.a.show_grid = false;
+        r.a.ui_cfg.visual_style = gpu::Style::Shaded.index();
+        r.a.ui_cfg.live_light = true;
+        let t = &mut r.a.raytrace;
+        (t.sun_az, t.sun_el, t.sun_strength, t.exposure) = (0.0, 90.0, 3.0, 0.5);
+        r.a.cam = Camera { target: DVec3::new(50.0, 50.0, 2.0), yaw: -std::f64::consts::FRAC_PI_2, pitch: 0.35, distance: 200.0, ortho: true, ..Default::default() };
+        let screen = Screen::new(rs);
+        // how bright the plate is at a place under where the block is or will be
+        let at = |r: &mut Run, screen: &Screen| {
+            r.a.draw_key = 0;
+            r.a.rebuild_draw();
+            let p = screen.see(&r.a);
+            [25.0, 75.0].map(|x| {
+                let q = r.a.cam.project(DVec3::new(x, 50.0, 2.0), DVec2::new(f64::from(SIZE[0]), f64::from(SIZE[1]))).unwrap();
+                i32::from(p[q.y as usize * SIZE[0] as usize + q.x as usize][1])
+            })
+        };
+        let [under, beside] = at(&mut r, &screen);
+        assert!(beside - under > 40, "{under} {beside}");
+        // moved by 50 as in a video, without being drawn anew
+        let place = |x: f64| gpu::Stood::new(&glam::DAffine3::from_translation(DVec3::new(x, 0.0, 0.0)), None);
+        r.a.stand = Arc::new(gpu::Stand { rev: 1, all: vec![(gpu::Stood::STILL, true), (place(50.0), true)] });
+        let [was, now] = at(&mut r, &screen);
+        assert!((was - beside).abs() < 6 && (now - under).abs() < 6, "{was} {now}");
+        r.a.stand = Arc::new(gpu::Stand { rev: 2, all: vec![(gpu::Stood::STILL, true), (place(50.0), false)] });
+        let none = at(&mut r, &screen);
+        assert!(none.iter().all(|n| (n - beside).abs() < 6), "{none:?}");
+        // and switched off, or clear
+        r.a.stand = Arc::new(gpu::Stand { rev: 3, all: vec![] });
+        assert!((at(&mut r, &screen)[0] - under).abs() < 3);
+        r.a.ui_cfg.live_shadows = false;
+        assert!((at(&mut r, &screen)[0] - beside).abs() < 6);
+        r.a.ui_cfg.live_shadows = true;
+        r.a.doc.body_finishes.insert(block, Surface { metal: 0.0, roughness: 0.1, clear: 0.9 });
+        r.a.want += 1;
+        r.shown();
+        assert!((at(&mut r, &screen)[0] - beside).abs() < 6);
+    }
 }

@@ -441,6 +441,8 @@ pub struct UiSettings {
     pub finishes: bool,
     /// Those in the light that pictures are traced in.
     pub live_light: bool,
+    /// And with the shadows the model casts on itself.
+    pub live_shadows: bool,
     pub zebra: bool,
     /// Viewport analysis shading: 0 none, 1 draft, 2 curvature map, 3 environment map,
     /// 4 tool radius, 5 reach.
@@ -539,6 +541,7 @@ impl Default for UiSettings {
             visual_style: 0,
             finishes: true,
             live_light: false,
+            live_shadows: true,
             zebra: false,
             analysis: 0,
             draft_dir: 0,

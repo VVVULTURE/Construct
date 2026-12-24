@@ -3729,6 +3729,7 @@ impl App {
                 extent: self.model_extent,
                 flat: self.flat_view(),
                 live: self.live_light(),
+                shadows: self.ui_cfg.live_shadows,
             },
         ));
 
@@ -4571,7 +4572,11 @@ impl App {
             .changed();
         changed |= ui
             .add_enabled(self.ui_cfg.finishes, egui::Checkbox::new(&mut self.ui_cfg.live_light, "Light of the render"))
-            .on_hover_text("Shade materials as the ray-traced picture does, in the environment, sun, lights and exposure set for it, but without its shadows and mirrored parts")
+            .on_hover_text("Shade materials as the ray-traced picture does, in the environment, sun, lights and exposure set for it, but without its mirrored parts")
+            .changed();
+        changed |= ui
+            .add_enabled(self.ui_cfg.finishes && self.ui_cfg.live_light, egui::Checkbox::new(&mut self.ui_cfg.live_shadows, "Shadows in that light"))
+            .on_hover_text("The model casts soft shadows on itself, and corners that see less of the sky are darker")
             .changed();
         if ui
             .checkbox(&mut self.ui_cfg.zebra, "Zebra stripes")
@@ -4968,6 +4973,7 @@ impl App {
             for (bi, b) in s.bodies.iter().enumerate() {
                 let from = [tris.len(), with_pictures.len(), dd.edges.len()];
                 dd.parts.push(from.map(|n| n as u32..n as u32));
+                dd.boxes.push(b.visible.then(|| crate::gpu::box_of(&b.mesh.positions)).flatten());
                 if !b.visible {
                     continue;
                 }

@@ -11,6 +11,7 @@ mod icons;
 mod pick;
 mod prefs;
 mod recovery;
+mod shade;
 mod sketcher;
 mod versions;
 mod slicer;

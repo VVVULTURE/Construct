@@ -149,6 +149,8 @@ pub struct DrawData {
     pub rev: u64,
     /// Where each body's faces, faces with pictures and edges are, in the order of the scene.
     pub parts: Vec<[std::ops::Range<u32>; 3]>,
+    /// The box round each as it was drawn; none of one that is not.
+    pub boxes: Vec<Option<(glam::Vec3, glam::Vec3)>>,
     pub tris: Once<Vtx>,
     /// Triangles with pictures on them, how those lie, and their pixels.
     pub pictured: Once<PicVtx>,
@@ -183,7 +185,7 @@ struct Uniforms {
     over: [f32; 4],
 }
 
-struct Buf {
+pub struct Buf {
     /// Vertices and how many: more than one where they do not fit the largest buffer the
     /// graphics card takes.
     parts: Vec<(wgpu::Buffer, u32)>,
@@ -202,7 +204,7 @@ impl Buf {
     }
 
     /// Some of the vertices, in the order of all of them, each stretch where its body stands.
-    fn draw_runs(&self, pass: &mut wgpu::RenderPass<'static>, runs: &[Stretch]) {
+    pub fn draw_runs(&self, pass: &mut wgpu::RenderPass<'static>, runs: &[Stretch]) {
         let mut from = 0;
         for (b, n) in &self.parts {
             let mine = |(r, at): &Stretch| Some((r.start.max(from) - from..r.end.min(from + n).checked_sub(from)?, *at)).filter(|r| r.0.start < r.0.end);
@@ -220,7 +222,7 @@ impl Buf {
 
 /// Vertices one after another, and where in the buffer of places it says how they stand; the
 /// first there is for all that stand still.
-type Stretch = (std::ops::Range<u32>, u32);
+pub type Stretch = (std::ops::Range<u32>, u32);
 
 /// Runs, in order, cut where another body begins that stands otherwise, without the bodies that
 /// are not seen. `which` of the three kinds of vertices they are.
@@ -372,6 +374,9 @@ pub struct Resources {
     moving: Option<Pipes>,
     ubuf: wgpu::Buffer,
     live: wgpu::Buffer,
+    shadows: crate::shade::Shadows,
+    /// How the first group of what the shaders read lies.
+    lies: wgpu::BindGroupLayout,
     /// Whether its table is in it: only once it is wanted.
     tabled: bool,
     bind: wgpu::BindGroup,
@@ -454,7 +459,7 @@ fn in_light(v: VO, n: vec3<f32>, to_eye: vec3<f32>) -> Lit {
         base = pr.xyz;
         rough = pr.w;
     }
-    return live_light(v.w, n, vd, base, v.f.x, rough);
+    return live_light(v.w, n, dot(n, v.n) > 0.0, vd, base, v.f.x, rough);
 }
 fn shaded(v: VO) -> vec4<f32> {
     var n = normalize(v.n);
@@ -848,17 +853,11 @@ pub fn init(rs: &egui_wgpu::RenderState) {
                 min_binding_size: None,
             },
             count: None,
-        }),
+        }).into_iter().chain(crate::shade::entries(2)).collect::<Vec<_>>(),
     });
     let live = device.create_buffer(&wgpu::BufferDescriptor { label: Some("light"), size: construct_render::live::SIZE, usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
-    let bound = |buf: &wgpu::Buffer| device.create_bind_group(&wgpu::BindGroupDescriptor {
-        label: None,
-        layout: &bgl,
-        entries: &[wgpu::BindGroupEntry {
-            binding: 0,
-            resource: buf.as_entire_binding(),
-        }, wgpu::BindGroupEntry { binding: 1, resource: live.as_entire_binding() }],
-    });
+    let shadows = crate::shade::Shadows::new(device);
+    let bound = |buf: &wgpu::Buffer| bound(device, &bgl, buf, &live, &shadows);
     let bind = bound(&ubuf);
     let marking = [0, 1].map(|_| {
         let b = device.create_buffer(&wgpu::BufferDescriptor { label: Some("marking"), size: std::mem::size_of::<Uniforms>() as u64, usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
@@ -885,6 +884,8 @@ pub fn init(rs: &egui_wgpu::RenderState) {
         layouts,
         ubuf,
         live,
+        shadows,
+        lies: bgl,
         tabled: false,
         bind,
         marking,
@@ -907,6 +908,11 @@ pub fn init(rs: &egui_wgpu::RenderState) {
         xlines: None,
         glass: None,
     });
+}
+
+fn bound(device: &wgpu::Device, layout: &wgpu::BindGroupLayout, buf: &wgpu::Buffer, live: &wgpu::Buffer, shadows: &crate::shade::Shadows) -> wgpu::BindGroup {
+    let own = [buf, live].into_iter().zip(0..).map(|(b, binding)| wgpu::BindGroupEntry { binding, resource: b.as_entire_binding() });
+    device.create_bind_group(&wgpu::BindGroupDescriptor { label: None, layout, entries: &own.chain(shadows.bound(2)).collect::<Vec<_>>() })
 }
 
 /// The buffer of places: for what stands still, and for each body.
@@ -935,6 +941,14 @@ pub struct ViewportCallback {
     pub flat: glam::Vec3,
     /// The light of the pictures, to show finishes in.
     pub live: Option<construct_render::live::Light>,
+    /// And the model casts shadows on itself in it.
+    pub shadows: bool,
+}
+
+/// The box round some places.
+pub fn box_of(all: &[[f32; 3]]) -> Option<(glam::Vec3, glam::Vec3)> {
+    let b = all.iter().map(|p| glam::Vec3::from_array(*p)).fold((glam::Vec3::INFINITY, glam::Vec3::NEG_INFINITY), |b, p| (b.0.min(p), b.1.max(p)));
+    b.0.is_finite().then_some(b)
 }
 
 fn upload<V: bytemuck::Pod>(device: &wgpu::Device, v: &[V]) -> Option<Buf> {
@@ -948,6 +962,25 @@ fn upload<V: bytemuck::Pod>(device: &wgpu::Device, v: &[V]) -> Option<Buf> {
 }
 
 impl ViewportCallback {
+    /// The box round the bodies that are seen, where they stand.
+    fn around(&self) -> Option<(glam::Vec3, glam::Vec3)> {
+        let mut all = (glam::Vec3::INFINITY, glam::Vec3::NEG_INFINITY);
+        for (k, b) in self.data.boxes.iter().enumerate() {
+            let Some((lo, hi)) = b else { continue };
+            let how = match self.stand.all.get(k) {
+                Some((_, false)) => continue,
+                Some((s, _)) => s.place,
+                None => Stood::STILL.place,
+            };
+            for i in 0..8 {
+                let p = glam::Vec4::new([lo.x, hi.x][i & 1], [lo.y, hi.y][i >> 1 & 1], [lo.z, hi.z][i >> 2], 1.0);
+                let q = glam::Vec3::from_array(how.map(|r| glam::Vec4::from_array(r).dot(p)));
+                all = (all.0.min(q), all.1.max(q));
+            }
+        }
+        all.0.is_finite().then_some(all)
+    }
+
     /// Whether clear materials are seen through: where materials are shown, and nothing else is
     /// told by the colours.
     fn sees_through(&self) -> bool {
@@ -961,7 +994,7 @@ impl egui_wgpu::CallbackTrait for ViewportCallback {
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         _sd: &egui_wgpu::ScreenDescriptor,
-        _enc: &mut wgpu::CommandEncoder,
+        enc: &mut wgpu::CommandEncoder,
         res: &mut egui_wgpu::CallbackResources,
     ) -> Vec<wgpu::CommandBuffer> {
         let Some(r) = res.get_mut::<Resources>() else {
@@ -1051,6 +1084,26 @@ impl egui_wgpu::CallbackTrait for ViewportCallback {
             if !std::mem::replace(&mut r.tabled, true) {
                 queue.write_buffer(&r.live, size_of_val(l) as u64, bytemuck::cast_slice(construct_render::live::table()));
             }
+        }
+        match self.live.as_ref().filter(|_| self.shadows && self.finishes && self.style != Style::Wireframe).zip(self.around()) {
+            Some((l, b)) => {
+                if r.shadows.ready(device) {
+                    r.bind = bound(device, &r.lies, &r.ubuf, &r.live, &r.shadows);
+                    for (b, g) in &mut r.marking {
+                        *g = bound(device, &r.lies, b, &r.live, &r.shadows);
+                    }
+                }
+                // (what is seen through is taken to let the light through too)
+                let casts = |k: usize, b: Option<&'_ Buf>| {
+                    let own = self.data.parts.last().map_or(0, |p| p[k].end);
+                    let runs = shared(&left_by(self.data.clear[k].clone(), own), &[0..own]);
+                    b.map(|_| stood(&runs, &self.data.parts, k, &self.stand))
+                };
+                let (tris, pictured) = (r.tris.as_ref(), r.pictured.as_ref().map(|p| &p.0));
+                let of = [tris.zip(casts(0, tris)), pictured.zip(casts(1, pictured))];
+                r.shadows.draw(queue, enc, (self.data.rev, self.stand.rev), Box::new(construct_render::live::Shades::new(l, b)), of, &r.places);
+            }
+            None => r.shadows.off(queue),
         }
         if !r.marks.is_empty() {
             for ((b, _), [red, green, blue]) in r.marking.iter().zip(self.top.colours) {
