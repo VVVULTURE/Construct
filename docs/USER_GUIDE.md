@@ -102,6 +102,7 @@ The workspace switcher at the top left changes which tools are shown:
 | SIMULATION | Analysis |
 | MANUFACTURE | Printing and milling |
 | RENDER | Images |
+| ANIMATION | Exploded views and videos |
 | DRAWING | Drawings |
 
 ## Tools
@@ -175,6 +176,26 @@ lines are its cage: the smooth body is drawn towards it. While the form is open 
 An open form is a surface; closed, it is a solid for holes, joins and cuts. Shell does not work on
 rounded forms: use an open form and Thicken instead.
 
+## Animation
+
+Choose ANIMATION in the workspace list. A *storyboard* is a list of things that happen by time; the
+design itself stays as it is. The strip at the bottom is its timeline: drag along the ruler to see
+another time, drag a bar to move it, or the end of a bar to make it longer.
+
+1. Press **+** for a storyboard. It begins with the view as it is now.
+2. **Explode** pulls the assembly apart, **Explode All** down to the innermost components. On the right,
+   choose how far, along which direction, and whether one part goes after another.
+3. **Transform** moves one part: click it, then drag the arrows or the ring, or type numbers on the right.
+   A body in a component takes the whole component along.
+4. **Home** brings parts back, **Show** and **Hide** do what they say, **Colour** paints them.
+5. To lead the view, go to a time, turn the model as you want to see it, and press **View**.
+6. **Motion** plays a motion study of the design, with its joints.
+7. **Publish** makes a video. GIF and single pictures always work; MP4 and WebM need the free program
+   ffmpeg on your computer. The light and ground are those of the Render workspace.
+
+A new action begins at the time shown, takes as long as "New actions" says, and the timeline goes on to its
+end, so one press after another makes one thing happen after another. Delete takes the chosen action away.
+
 ## Files
 
 Your design is saved as a **`.construct`** file. It holds the whole history, so reopening it rebuilds
@@ -201,6 +222,12 @@ For strength, choose the part and its material, the faces that are held, and wha
 The result is the stress and the movement, painted on the part, with the safety factor. A part that can
 still move is refused, with the ways it can move. Run it again with a finer detail before you trust the
 numbers; FEATURE_STATUS.md says how they were checked. *Check buckling* is for long, thin parts.
+
+**Join** makes a new part between places you choose, from nothing. Click the places (bodies, faces, or a
+typed point), say which are held and what pushes on the others, which bodies to stay clear of, how strong
+and how thick it must be and how it will be made. A run takes minutes. Under *Compare several* it does the
+same for other materials and thicknesses, and shows the outcomes side by side. The new part is a mesh with
+steps, to be smoothed or modelled over; check the final part again by a strength study.
 
 ## Components
 

@@ -112,6 +112,10 @@ Every push to `main` publishes a GitHub Release, versioned `<crate version>.<bui
 * Printing: walls too thin for two lines get one line down their middle (0.25 to 0.45 mm walls were left out, 0.6 mm got half as much again as needed). What is still too thin to print is said, with layer and place.
 * Fixed: bodies that overlap came out hollow where they overlap, in printing, resin, milling and profile cutting.
 * Fixed: Repair and Mesh to BRep filled the hollow of a part that is inside out as a whole. Printing, resin, milling and cutting no longer mind faces of an imported mesh that look the wrong way.
+* Animation workspace: storyboards with parts that move, turn, hide and take on colours, exploded views, and a view that is led from place to place. Drag actions along the timeline; publish as MP4, WebM, GIF or pictures. `construct animate` does it from the command line.
+* Simulation has a tab Join: the lightest part between chosen places, from nothing, for several materials, ways of making and thicknesses side by side. The wishes of Lightest are saved.
+* Fixed: copies of bodies with a ring joined to them were damaged (edges off by up to 10 mm), could not be cut, and took a minute to check. Mirrored, scaled and stretched ones too.
+* Create Form: Enter in a number ends the typing, not the form.
 * Stop: when something takes more than a second to work out, a button in the bar at the bottom ends it and takes the design back to what it was.
 * `construct join`: a study saved in the design joins chosen places (bodies, faces, points) by the lightest part that carries the loads, clear of what is in the way. A panel for it follows.
 * Create Form, under CREATE: free-form shapes. Pull the points, edges and faces of a cage, and a smooth body follows; extrude, bridge, crease, thicken, mirror and more in a toolbar of their own, with undo inside. The result is an exact solid (or a surface while it is open) that can be bored, joined and exported like any other.
