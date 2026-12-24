@@ -38,6 +38,8 @@ mod chain;
 mod roundui;
 #[path = "printing.rs"]
 mod printing;
+#[path = "postui.rs"]
+mod postui;
 #[path = "printui.rs"]
 mod printui;
 #[path = "layerview.rs"]
@@ -410,6 +412,8 @@ pub struct App {
     /// The version history window, when open.
     pub(crate) versions: Option<crate::versions::Versions>,
     printing: Option<printing::Printing>,
+    /// The machines of one's own that milling programs are written for.
+    posts: postui::Posts,
     /// The meshes to print, looked over.
     checks: printui::Checks,
     /// What is being sliced is for a printer, not for a file.
@@ -564,13 +568,15 @@ impl App {
         }
         apply_style(&cc.egui_ctx);
         let ui_cfg = crate::workspace::UiSettings::load();
+        let (posts, base) = postui::Posts::load(crate::workspace::UiSettings::path().and_then(|p| p.parent().map(|d| d.join("posts.json"))));
         let mut app = App {
             worker: Worker::spawn(cc.egui_ctx.clone()),
             wgpu: cc.wgpu_render_state.clone(),
             watch: cc.wgpu_render_state.as_ref().map(|rs| card::Watch::over(rs, &cc.egui_ctx)).unwrap_or_default(),
             print_settings: ui_cfg.print_settings(),
             ui_cfg,
-            camlib: CamLib::load(),
+            posts,
+            camlib: CamLib { post: base, ..CamLib::load() },
             home_ui: HomeUi::new(crate::home::data_dir()),
             addins: addin_dir().map(|d| construct_io::addin::scan(&d)).unwrap_or_default(),
             scripts: addin_dir().map(|d| script::scan(&d)).unwrap_or_default(),
@@ -733,6 +739,7 @@ impl App {
             confirm: None,
             versions: None,
             printing: None,
+            posts: Default::default(),
             checks: Default::default(),
             slice_for: Default::default(),
             last_autosave: Instant::now(),
@@ -1065,7 +1072,7 @@ impl App {
             ui_cfg: old.ui_cfg, customize: old.customize, prefs: old.prefs, prefs_changed: old.prefs_changed, scale_set: old.scale_set,
             show_params: old.show_params, home: old.home, home_ui: old.home_ui, left: old.left, deleting: old.deleting, confirm: old.confirm,
             allow_close: old.allow_close, last_autosave: old.last_autosave, titled: old.titled, busy_at: old.busy_at, last_tool: old.last_tool,
-            addins: old.addins, scripts: old.scripts, script: old.script.without_run(), camlib: old.camlib, slicers: old.slicers, viewport_rect: old.viewport_rect, viewport_size: old.viewport_size,
+            addins: old.addins, scripts: old.scripts, script: old.script.without_run(), camlib: old.camlib, posts: old.posts, slicers: old.slicers, viewport_rect: old.viewport_rect, viewport_size: old.viewport_size,
             cube_hold: old.cube_hold, show_grid: old.show_grid, show_sketches: old.show_sketches, overhang_view: old.overhang_view,
             overhang_deg: old.overhang_deg, print_settings: old.print_settings, profile_name: old.profile_name, mill_settings: old.mill_settings,
             cut_kerf: old.cut_kerf, auto_orient: old.auto_orient, arrange: old.arrange, plate_settings: old.plate_settings, clearance: old.clearance,
@@ -8539,7 +8546,7 @@ impl App {
 
     /// Cutter library, starting speeds and feeds, and the post-processor.
     fn cam_library_ui(&mut self, ui: &mut egui::Ui) {
-        use construct_slice::tools::{Post, WORK_MATERIALS, speeds_feeds};
+        use construct_slice::tools::{WORK_MATERIALS, speeds_feeds};
         let lib = &mut self.camlib;
         let mut picked = None;
         ui.horizontal(|ui| {
@@ -8585,12 +8592,6 @@ impl App {
                 }
                 lib.note = format!("{:.0} rpm{}, {:.0} mm/min, {} mm deep", sf.rpm, if sf.rpm_limited { " (spindle limit)" } else { "" }, sf.feed, sf.stepdown);
             }
-            ui.label("Post");
-            egui::ComboBox::from_id_salt("cam_post").selected_text(lib.post.label()).show_ui(ui, |ui| {
-                for p in Post::ALL {
-                    ui.selectable_value(&mut lib.post, p, p.label());
-                }
-            });
         });
         if !lib.note.is_empty() {
             ui.label(RichText::new(&lib.note).small().weak());
@@ -8649,7 +8650,8 @@ impl App {
     }
 
     fn mill_ui(&mut self, ui: &mut egui::Ui, s: &Scene) {
-        ui.strong("Tool, material and post");
+        self.machine_ui(ui);
+        ui.strong("Tool and material");
         self.cam_library_ui(ui);
         let m = &mut self.mill_settings;
         ui.add(egui::Slider::new(&mut m.tool.diameter, 0.5..=25.0).text("tool Ø mm"));
@@ -8707,8 +8709,11 @@ impl App {
                         let bad = construct_slice::cam::check(&mesh, &tp, &g).map_or_else(Some, |sim| sim.fault());
                         if let Some(why) = bad {
                             self.error(format!("Not saved, as it must not be run: {why}"));
-                        } else if let Some(p) = rfd::FileDialog::new().add_filter("G-code", &["nc", "gcode", "tap"]).set_file_name(format!("{}.nc", self.doc.meta.name)).save_file() {
-                            match std::fs::write(&p, g) {
+                        } else if let Some(p) = rfd::FileDialog::new().add_filter("G-code", &["nc", "gcode", "tap", self.posts.ending()]).set_file_name(format!("{}.{}", self.doc.meta.name, self.posts.ending())).save_file() {
+                            let t = self.camlib.selected.and_then(|i| self.camlib.tools.get(i));
+                            let used = construct_slice::ownpost::Named { number, name: t.map(|t| t.name.clone()).unwrap_or_default(), diameter: self.mill_settings.tool.diameter };
+                            let g = self.posts.write(&g, &self.doc.meta.name, &[used]);
+                            match g.map_err(std::io::Error::other).and_then(|g| std::fs::write(&p, g)) {
                                 Ok(()) => self.info(format!("cutting {:.0} mm, about {:.1} min: {}", st.cutting_length, st.time_min, p.display())),
                                 Err(e) => self.error(format!("{}: {e}", p.display())),
                             }
@@ -11777,6 +11782,7 @@ impl eframe::App for App {
             self.versions_window(&ctx);
         }
         self.printing_window(&ctx);
+        self.post_window(&ctx);
         self.prefs_window(&ctx);
         self.rule_window(&ctx);
         self.convert_window(&ctx);

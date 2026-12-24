@@ -5,6 +5,7 @@ use super::sim::{BAD, DONE, NEED, Step, amount_field, mark, step};
 use super::*;
 use construct_io::milling::{Job as Given, Milled, STOPPED, file_names};
 use construct_model::milling::*;
+use construct_slice::ownpost::Named;
 use construct_slice::tools::{CutterKind, LibTool, Post};
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
@@ -587,13 +588,7 @@ impl App {
         let (now, post) = (self.mill_mark(id), self.camlib.post);
         let running = self.mills.run.is_some();
         let current = self.mills.found.as_ref().is_some_and(|f| (f.id, &f.mark, f.post) == (id, &now, post)) && self.mills.draft.is_none();
-        ui.horizontal(|ui| {
-            ui.label("Machine");
-            for p in Post::ALL {
-                let r = ui.selectable_value(&mut self.camlib.post, p, p.label());
-                mark(ui, &format!("mill-post-{}", p.label()), &r);
-            }
-        });
+        self.machine_ui(ui);
         let ready = settled && !running && !current && matches!(self.mills.given, Some(Ok(_)));
         let r = ui.add_enabled(ready, egui::Button::new(RichText::new(if running { "Working it out…" } else { "Work out the programs" }).strong()).min_size(egui::vec2(ui.available_width(), 30.0)));
         mark(ui, "mill-run", &r);
@@ -839,21 +834,27 @@ impl App {
     }
 
     fn save_programs(&mut self, id: u32, m: &Milled, now: &str) {
-        let Some(p) = self.mill_path("G-code", "nc", &["nc", "gcode", "tap"], format!("{} - {}.nc", self.doc.meta.name, m.name)) else { return };
+        let used: Vec<Named> = m.operations.iter().map(|o| Named { number: o.cutter.number, name: o.cutter.name.clone(), diameter: o.cutter.diameter }).collect();
+        let texts = match m.work.programs.iter().map(|p| self.posts.write(&p.text, &self.doc.meta.name, &used)).collect::<Result<Vec<_>, _>>() {
+            Ok(t) => t,
+            Err(e) => return self.error(e),
+        };
+        let end = self.posts.ending().to_string();
+        let Some(p) = self.mill_path("G-code", &end, &["nc", "gcode", "tap", &end], format!("{} - {}.{end}", self.doc.meta.name, m.name)) else { return };
         let files = file_names(&p, m.work.programs.len());
         let name = |p: &PathBuf| p.file_name().unwrap_or_default().to_string_lossy().into_owned();
         let names: Vec<String> = files.iter().map(name).collect();
         let own = self.doc.mill_setups.iter().find(|s| s.id == id).and_then(|s| s.written.as_ref()).is_some_and(|w| w.files == names);
         // the window asked about the name given, not about the numbered ones: only programs of
         // this setup are written over, which say so in their second line
-        let same = |f: &PathBuf, text: &str| std::fs::read(f).is_ok_and(|b| String::from_utf8_lossy(&b).lines().nth(1).is_some_and(|l| text.lines().nth(1) == Some(l)));
+        let same = |f: &PathBuf, text: &str| std::fs::read(f).is_ok_and(|b| String::from_utf8_lossy(&b).lines().nth(1).is_some_and(|l| l.starts_with(['(', ';']) && text.lines().nth(1) == Some(l)));
         if files.len() > 1
-            && let Some((f, _)) = files.iter().zip(&m.work.programs).find(|(f, p)| f.exists() && !(own && same(f, &p.text)))
+            && let Some((f, _)) = files.iter().zip(&texts).find(|(f, t)| f.exists() && !(own && same(f, t)))
         {
             return self.error(format!("{} is there already: choose another name.", f.display()));
         }
-        for (f, p) in files.iter().zip(&m.work.programs) {
-            if let Err(e) = std::fs::write(f, &p.text) {
+        for (f, t) in files.iter().zip(&texts) {
+            if let Err(e) = std::fs::write(f, t) {
                 return self.error(format!("{}: {e}", f.display()));
             }
         }
@@ -869,7 +870,7 @@ impl App {
 
     fn save_work_sheet(&mut self, id: u32, m: &Milled, post: Post) {
         let files = self.doc.mill_setups.iter().find(|s| s.id == id).and_then(|s| s.written.as_ref()).map(|w| w.files.clone()).filter(|f| f.len() == m.work.programs.len()).unwrap_or_else(|| file_names(Path::new("program"), m.work.programs.len()).iter().map(|f| f.display().to_string()).collect());
-        let page = m.sheet(&self.doc.meta.name, post, &files);
+        let page = m.sheet(&self.doc.meta.name, self.posts.picked().filter(|p| p.base == post).map_or(post.label(), |p| &p.name), &files);
         let Some(p) = self.mill_path("Web page", "html", &["html"], format!("{} - {}.html", self.doc.meta.name, m.name)) else { return };
         match std::fs::write(&p, page) {
             Ok(()) => self.info(format!("Saved {}", p.display())),

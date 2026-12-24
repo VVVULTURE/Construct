@@ -138,7 +138,7 @@ fn a_sheet_says_where_zero_is_and_what_is_up() {
     let m = mill(&mut doc, &mut h, vec![s], "Top", Post::Grbl).unwrap();
     let files: Vec<String> = file_names(std::path::Path::new("a/plate.nc"), m.work.programs.len()).iter().map(|f| f.file_name().unwrap().to_string_lossy().into_owned()).collect();
     assert_eq!(files, ["plate-1.nc", "plate-2.nc"]);
-    let html = m.sheet("Plate", Post::Grbl, &files);
+    let html = m.sheet("Plate", Post::Grbl.label(), &files);
     for want in ["<h1>Plate: Top</h1>", "<td>G54</td>", "<td>the front left corner of the stock, at the top</td>", "<td>+Z of the design</td>", "<td>66.00 × 46.00 × 13.00 mm</td>", "<td>on top of the stock</td>", "<td>on the left side of the stock</td>", "<td>T4</td>", "<td>plate-2.nc</td>", "After a change of cutter set Z0 again", "or what holds it", "From the front"] {
         assert!(html.contains(want), "{want} not in {html}");
     }

@@ -333,8 +333,8 @@ impl Job {
 
 impl Milled {
     /// The setup sheet as a web page. `files` are the names of the programs.
-    pub fn sheet(&self, design: &str, post: Post, files: &[String]) -> String {
-        let clamped = construct_slice::sheet::Clamped { design, setup: &self.name, wcs: self.wcs, zero: &self.zero, up: &self.up, right: &self.right, back: &self.back, post: post.label(), files };
+    pub fn sheet(&self, design: &str, post: &str, files: &[String]) -> String {
+        let clamped = construct_slice::sheet::Clamped { design, setup: &self.name, wcs: self.wcs, zero: &self.zero, up: &self.up, right: &self.right, back: &self.back, post, files };
         construct_slice::sheet::work_sheet(&self.work, &self.held, &self.operations, &clamped)
     }
 }

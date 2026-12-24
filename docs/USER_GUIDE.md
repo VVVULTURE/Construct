@@ -415,6 +415,8 @@ in Construct's settings on your computer as it is.
    clamp, or move fast into material, there is no program, and you read which line it is.
 5. **Save programs** and **Setup sheet**, the page to take to the machine: how it is clamped, where zero is, the cutters
    and each step. GRBL gets a file for each cutter, as it cannot change them.
+   *Own…* beside the machines makes one of your own: what it needs at the start, at a change of cutter, when the
+   spindle turns on and off and at the end. Lines that would make the checked program unsafe are refused.
 
 **+ Other side** makes the setup for the part turned over, with what the first one leaves as its stock.
 When the design or a setup has changed since its programs were written, the list says so.

@@ -4,6 +4,7 @@ use construct_io::ExportFormat;
 use construct_model::Document;
 use construct_model::command::{Command, History};
 use construct_model::engine::{Engine, Scene, SceneBodyKind};
+use construct_slice::ownpost::{Named, OwnPost};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
@@ -45,7 +46,7 @@ USAGE:
                   [--allowance MM] [--no-finish] [--drill MAX_DIA] [--rpm N] [--feed MM_MIN] [--force]
                   [--tool-name NAME [--material MAT --max-rpm N]] [--post generic|grbl|linuxcnc|fanuc]
                   [--sheet OUT.html]   a setup sheet: stock, zero, cutter, steps and times, with a plan
-  construct mill <file.construct> <out.nc> --setup NAME [--post generic|grbl|linuxcnc|fanuc]
+  construct mill <file.construct> <out.nc> --setup NAME [--post generic|grbl|linuxcnc|fanuc | --post-file MINE.json]
                   [--sheet OUT.html] [--force]   a milling setup kept in the design, all its steps;
                   for grbl, which changes no cutters, a file for each: out-1.nc, out-2.nc
   construct cut <file.construct> <out.nc> [--kerf MM] [--feed MM_MIN] [--power S] [--z MM] [--force]
@@ -1671,10 +1672,7 @@ fn main() -> ExitCode {
             } else if opt(&args, "--material").is_some() {
                 return Err("--material needs --tool-name".into());
             }
-            let post = match opt(&args, "--post") {
-                Some(v) => construct_slice::tools::Post::parse(&v).ok_or("--post is generic, grbl, linuxcnc or fanuc")?,
-                None => construct_slice::tools::Post::Generic,
-            };
+            let (post, mine) = the_post(&args)?;
             if let Some(v) = num("--tool")? { m.tool.diameter = v; }
             if let Some(v) = num("--flute")? { m.tool.flute_length = v; }
             if let Some(v) = num("--stepover")? { m.stepover = v / 100.0; }
@@ -1712,10 +1710,16 @@ fn main() -> ExitCode {
                 );
                 simulation = Some(sim);
             }
+            let label = mine.as_ref().map_or(post.label(), |p| &p.name);
+            let used = Named { number: tool_number, name: cutter.as_ref().map(|c| c.1.to_string()).unwrap_or_default(), diameter: m.tool.diameter };
+            let g = match &mine {
+                Some(o) => o.write(&g, &doc.meta.name, &[used])?,
+                None => g,
+            };
             std::fs::write(out, g).map_err(|e| format!("{out}: {e}"))?;
             println!(
                 "wrote {out} ({} post): {} passes, {} holes drilled, cutting {:.0} mm, about {:.1} min",
-                post.label(),
+                label,
                 tp.passes.len(),
                 tp.holes.len(),
                 st.cutting_length,
@@ -1724,7 +1728,7 @@ fn main() -> ExitCode {
             if let Some(h) = sheet {
                 // a cutter changed by hand is no longer the library's
                 let own = ["--tool", "--flute"].iter().any(|f| opt(&args, f).is_some());
-                let job = construct_slice::sheet::Job { design: &doc.meta.name, cutter: cutter.as_ref().filter(|_| !own).map(|c| (c.0, c.1.as_str())), post: post.label(), simulation: simulation.as_ref() };
+                let job = construct_slice::sheet::Job { design: &doc.meta.name, cutter: cutter.as_ref().filter(|_| !own).map(|c| (c.0, c.1.as_str())), post: label, simulation: simulation.as_ref() };
                 std::fs::write(&h, construct_slice::sheet::setup_sheet(&tp, &st, &job)).map_err(|e| format!("{h}: {e}"))?;
                 println!("wrote {h} (setup sheet)");
             }
@@ -2137,17 +2141,32 @@ fn main() -> ExitCode {
     }
 }
 
+/// The machine a milling program is for: a family, or a post of one's own from a file.
+fn the_post(args: &[String]) -> Result<(construct_slice::tools::Post, Option<OwnPost>), String> {
+    let Some(f) = opt(args, "--post-file") else {
+        let post = match opt(args, "--post") {
+            Some(v) => construct_slice::tools::Post::parse(&v).ok_or("--post is generic, grbl, linuxcnc or fanuc")?,
+            None => construct_slice::tools::Post::Generic,
+        };
+        return Ok((post, None));
+    };
+    if opt(args, "--post").is_some() {
+        return Err("--post-file says itself which family it is based on: leave --post out".into());
+    }
+    let text = std::fs::read_to_string(&f).map_err(|e| format!("{f}: {e}"))?;
+    let own: OwnPost = serde_json::from_str(&text).map_err(|e| format!("{f}: {e}"))?;
+    own.check().map_err(|e| format!("{f}: {e}"))?;
+    Ok((own.base, Some(own)))
+}
+
 /// Benchmarks: full and incremental recompute of a parametric part with N drilled holes.
 /// Writes the programs of a milling setup kept in the design, and its sheet.
 fn mill_setup(p: &str, out: &str, name: &str, sheet: Option<&str>, args: &[String]) -> Result<ExitCode, String> {
     // what the setup says is not to be thought changed from here
-    if let Some(a) = args.iter().find(|a| a.starts_with("--") && !["--setup", "--post", "--sheet", "--force"].contains(&a.as_str())) {
+    if let Some(a) = args.iter().find(|a| a.starts_with("--") && !["--setup", "--post", "--post-file", "--sheet", "--force"].contains(&a.as_str())) {
         return Err(format!("{a} does not go with --setup: the setup in the design says that"));
     }
-    let post = match opt(args, "--post") {
-        Some(v) => construct_slice::tools::Post::parse(&v).ok_or("--post is generic, grbl, linuxcnc or fanuc")?,
-        None => construct_slice::tools::Post::Generic,
-    };
+    let (post, mine) = the_post(args)?;
     let doc = load(p)?;
     let mut e = engine();
     let scene = e.recompute(&doc);
@@ -2165,13 +2184,16 @@ fn mill_setup(p: &str, out: &str, name: &str, sheet: Option<&str>, args: &[Strin
         d.notes.iter().for_each(|n| println!("    check: {n}"));
     }
     println!("followed: nothing cuts into the part; up to {:.3} mm of material left on it", m.work.left.rest);
-    for (f, p) in files.iter().zip(&m.work.programs) {
-        std::fs::write(f, &p.text).map_err(|e| format!("{}: {e}", f.display()))?;
-        println!("wrote {} ({} post)", f.display(), post.label());
+    let label = mine.as_ref().map_or(post.label(), |p| &p.name);
+    let used: Vec<Named> = m.operations.iter().map(|o| Named { number: o.cutter.number, name: o.cutter.name.clone(), diameter: o.cutter.diameter }).collect();
+    let texts = m.work.programs.iter().map(|p| mine.as_ref().map_or(Ok(p.text.clone()), |o| o.write(&p.text, &doc.meta.name, &used))).collect::<Result<Vec<_>, _>>()?;
+    for (f, t) in files.iter().zip(&texts) {
+        std::fs::write(f, t).map_err(|e| format!("{}: {e}", f.display()))?;
+        println!("wrote {} ({label} post)", f.display());
     }
     if let Some(h) = sheet {
         let names: Vec<String> = files.iter().map(|f| f.file_name().unwrap_or_default().to_string_lossy().into_owned()).collect();
-        std::fs::write(h, m.sheet(&doc.meta.name, post, &names)).map_err(|e| format!("{h}: {e}"))?;
+        std::fs::write(h, m.sheet(&doc.meta.name, label, &names)).map_err(|e| format!("{h}: {e}"))?;
         println!("wrote {h} (setup sheet)");
     }
     Ok(ExitCode::SUCCESS)
