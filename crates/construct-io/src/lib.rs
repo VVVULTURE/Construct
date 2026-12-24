@@ -1009,6 +1009,20 @@ pub fn stress_answer(scene: &Scene, doc: &Document, study: &construct_model::Str
     use construct_fea::Answer;
     use construct_model::StudyElements;
     let (s, tm) = fea_setup(scene, doc, study)?;
+    let b = &study.beyond;
+    if !b.is_none() {
+        if study.elements == StudyElements::Cubes {
+            return Err("large movement and yielding need elements that follow the surface: choose Best or On the surface".into());
+        }
+        let rise = if b.rise.trim().is_empty() { 0.0 } else { scene.params.eval_field(&b.rise, construct_params::Dim::NONE).map_err(|e| e.to_string())? };
+        let how = construct_fea::Further { large: b.large, yielding: b.yields.then_some(rise), shares: if b.let_go { vec![1.0, 0.0] } else { vec![1.0] }, ..Default::default() };
+        let (r, way) = construct_fea::solve_beyond(&tm, &s, &how)?;
+        let mut a = Answer::of_way(r, way, b.yields)?;
+        if b.large && s.loads.iter().any(|l| matches!(l, construct_fea::Load::Pressure { .. })) {
+            a.notes.push("the pressure keeps the direction it had before the part moved; it does not turn with its face".into());
+        }
+        return Ok(a);
+    }
     let cubes = || construct_fea::solve(&tm, &s).map(|r| Answer::of_cubes(&r));
     if study.elements == StudyElements::Cubes {
         return cubes();

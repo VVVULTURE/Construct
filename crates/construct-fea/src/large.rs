@@ -213,8 +213,18 @@ impl Part<'_> {
             })
             .collect();
         let (stress, plastic): (Vec<_>, Vec<_>) = best.into_iter().unzip();
-        let stress = at_nodes(self.m, &stress);
+        let mut stress = at_nodes(self.m, &stress);
         let plastic = if self.metal.yields.is_some() { at_nodes(self.m, &plastic).into_iter().map(|p| p[0].max(0.0)).collect() } else { vec![0.0; u.len()] };
+        // nowhere is the stress above that at which it yields, but between the places it is known at it may seem so
+        if let Some((first, rise)) = self.metal.yields {
+            for (s, p) in stress.iter_mut().zip(&plastic) {
+                let v = V6::from(*s);
+                let over = mises(&v) / (first + rise * p);
+                if over > 1.0 {
+                    *s = (v - deviator(&v) * (1.0 - 1.0 / over)).into();
+                }
+            }
+        }
         Stage { share, displacement: u.to_vec(), von_mises: stress.iter().map(|s| mises(&V6::from(*s))).collect(), stress, plastic, reaction, iterations }
     }
 }
@@ -455,6 +465,38 @@ mod tests {
         assert!((at(off, 0.5) + 93.75).abs() < 5.0 && (at(off, 0.125) - 39.06).abs() < 5.0 && (at(off, 0.375) + 7.8).abs() < 7.5);
     }
 
+    /// A study of a part, from its surface: a block pulled past its yield strength. By hand: 260 MPa, so a plastic
+    /// strain of 10 / 1000 where nothing holds it from thinning, and that much of its length stays when it is let go.
+    #[test]
+    fn a_study_goes_on_to_yield() {
+        let part = super::super::fill::tests::block(DVec3::ZERO, DVec3::new(20.0, 5.0, 5.0));
+        let end = |x: f64| -> Patch { (0..part.triangle_count()).map(|t| part.tri(t)).filter(|t| t.iter().all(|p| (p.x - x).abs() < 1e-6)).collect() };
+        let side = |a: usize| -> Patch { (0..part.triangle_count()).map(|t| part.tri(t)).filter(|t| t.iter().all(|p| p[a].abs() < 1e-6)).collect() };
+        let mut s = Study::new(Material::STEEL, 3.0);
+        s.sliding = vec![SlidingSupport::new(end(0.0), true, false, false), SlidingSupport::new(side(1), false, true, false), SlidingSupport::new(side(2), false, false, true)];
+        s.loads = vec![Load::Force { patch: end(20.0), force: DVec3::X * 260.0 * 25.0 }];
+        let how = Further { large: false, yielding: Some(1000.0), shares: vec![1.0, 0.0], steps: 5 };
+        let (r, way) = solve_beyond(&part, &s, &how).unwrap();
+        let a = Answer::of_way(r, way, true).unwrap();
+        let p = a.path.as_ref().unwrap();
+        println!("{:?} {}", p.rows(), a.highest());
+        // it thins by half of what it lengthens plastically
+        let far = |long: f64, thin: f64| ((20.0 * long).powi(2) + 2.0 * (5.0 * thin).powi(2)).sqrt();
+        assert!((p.linear - far(0.0013, 0.3 * 0.0013)).abs() < 1e-6 && p.reached == 1.0 && !p.gave_way);
+        assert!((p.plastic.unwrap() - 0.01).abs() < 1e-6 && (a.max_von_mises - 260.0).abs() < 1e-3);
+        assert!((a.max_displacement - far(0.01 + 0.0013, 0.005 + 0.3 * 0.0013)).abs() < 1e-5, "{}", a.max_displacement);
+        let (left, stress) = p.left.unwrap();
+        assert!((left - far(0.01, 0.005)).abs() < 1e-5 && stress < 1e-3, "{left} {stress}");
+        // more than it can bear: with no rise it gives way at 250 of 260
+        let (r, way) = solve_beyond(&part, &s, &Further { yielding: Some(0.0), ..how.clone() }).unwrap();
+        let a = Answer::of_way(r, way, true).unwrap();
+        let p = a.path.as_ref().unwrap();
+        println!("{:?} {:?}", p.rows(), a.notes);
+        assert!(p.gave_way && (p.reached - 250.0 / 260.0).abs() < 0.006 && a.notes.iter().any(|n| n.contains("of the load")));
+        s.temperature = Some(TemperatureField::Uniform(10.0));
+        assert!(solve_beyond(&part, &s, &how).err().unwrap().contains("temperatures"));
+    }
+
     /// A long tube pressed from inside until its wall yields from the bore outwards (Timoshenko, Strength of Materials
     /// II, article 70, as in Ansys' verification case VM-WB-MECH-068: 4 and 8 in, 30e6 psi, 0.3, 30,000 psi; it
     /// yields first at 12,990 psi and gives way at 24,011). Between, against rings in one dimension worked out by
@@ -475,6 +517,7 @@ mod tests {
             // yielded: the stress is at the yield strength
             let far = (0..m.nodes.len()).filter(|n| s.von_mises[*n] > 29_900.0).map(|n| m.nodes[n].truncate().length()).fold(0.0, f64::max);
             println!("{p}: bore {:.6} of {moves}, outside {:.6} of {outside}, yielded to {far:.2} of {to}, highest {:.0}", mean(4.0), mean(8.0), s.von_mises.iter().copied().fold(0.0, f64::max));
+            assert!(s.von_mises.iter().all(|v| *v < 30_000.1));
             assert!((mean(4.0) / moves - 1.0).abs() < 0.02 && (mean(8.0) / outside - 1.0).abs() < 0.02 && (far - to).abs() < 0.41);
         }
         let last = way.stages.last().unwrap().share * 25_000.0;

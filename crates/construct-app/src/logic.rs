@@ -1209,6 +1209,7 @@ fn a_strength_study_says_what_it_was_made_with() {
         delta_t: String::new(),
         thermal: None,
         elements: Default::default(),
+        beyond: Default::default(),
     };
     r.a.apply(Command::SetStudies { studies: vec![study] });
     r.shown();
@@ -1234,6 +1235,19 @@ fn a_strength_study_says_what_it_was_made_with() {
     let second = run(&mut r);
     assert_eq!((second.kind, second.elements), (construct_fea::Kind::Cubes, 64));
     assert!(r.a.report().unwrap().1.contains("cubes of 5.000 mm"));
+    // cubes cannot go beyond the linear study; elements on the surface can, and the panel and report tell of it
+    r.click("stress-more");
+    (0..30).for_each(|_| r.frame(vec![]));
+    r.click("stress-yields");
+    r.click("stress-let-go");
+    r.click("stress-elements-auto");
+    let b = r.a.study_draft.as_ref().unwrap().beyond.clone();
+    assert!(b.yields && b.let_go && !b.large);
+    let third = run(&mut r);
+    let p = third.path.as_ref().unwrap();
+    assert!(p.reached == 1.0 && p.plastic == Some(0.0) && p.left.is_some_and(|l| l.0 < 1e-6));
+    let page = r.a.report().unwrap().1;
+    assert!(page.contains("Load reached") && page.contains("none: it does not yield") && page.contains("Yielding"));
     // 1000 N on 400 mm² make 2.5 MPa, a little more at the held edge
     for a in [&first, &second] {
         assert!((2.0..6.0).contains(&a.max_von_mises), "{}", a.max_von_mises);

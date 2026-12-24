@@ -31,6 +31,39 @@ pub struct Answer {
     /// Von Mises stress (MPa) and movement (mm), to read anywhere on the part.
     pub stress: Field,
     pub movement: Field,
+    /// How the load came on, if the study went beyond small movements of a springy material.
+    pub path: Option<Path>,
+}
+
+/// How a study with large movement or yielding went. Its answer is that of the most load there was a balance at.
+#[derive(Debug, Clone)]
+pub struct Path {
+    /// The share of the load that was reached.
+    pub reached: f64,
+    /// Whether it went no further.
+    pub gave_way: bool,
+    /// What the linear study says it moves (mm).
+    pub linear: f64,
+    /// The highest plastic strain, if it could yield.
+    pub plastic: Option<f64>,
+    /// How far it stays moved (mm) and the highest stress left (MPa) when the load is off again.
+    pub left: Option<(f64, f64)>,
+    /// Share of the load and how far it moves at most (mm), in the order it was put on.
+    pub curve: Vec<(f64, f64)>,
+}
+
+impl Path {
+    /// What to tell of it, line by line.
+    pub fn rows(&self) -> Vec<(&'static str, String)> {
+        let mut v = vec![("Load reached", format!("{:.1} %{}", 100.0 * self.reached, if self.gave_way { ", no balance beyond it" } else { "" })), ("Linear study moves", format!("{:.6} mm", self.linear))];
+        if let Some(p) = self.plastic {
+            v.push(("Plastic strain, highest", if p > 0.0 { format!("{:.3} %", 100.0 * p) } else { "none: it does not yield".into() }));
+        }
+        if let Some((u, s)) = self.left {
+            v.push(("Let go, it stays moved", format!("{u:.6} mm, with up to {s:.3} MPa left in it")));
+        }
+        v
+    }
 }
 
 /// Values at the nodes of a mesh of tetrahedra.
@@ -88,6 +121,7 @@ impl Answer {
             notes: vec![],
             stress: Field::stress(r),
             movement: Field::movement(r),
+            path: None,
         }
     }
 
@@ -121,6 +155,39 @@ impl Answer {
             notes: r.notes,
             stress: field(r.at.von_mises, r.max_von_mises),
             movement: field(r.at.displacement.iter().map(|u| u.length()).collect(), r.max_displacement),
+            path: None,
+        }
+    }
+
+    /// The answer of a study with large movement or yielding, from the linear one on the same elements.
+    pub fn of_way(mut r: SurfaceResults, way: Way, yields: bool) -> Result<Answer, String> {
+        let far = |s: &Stage| s.displacement.iter().map(|u| u.length()).fold(0.0, f64::max);
+        let high = |s: &Stage| s.von_mises.iter().copied().fold(0.0, f64::max);
+        let most = way.stages.iter().map(|s| s.share).fold(0.0, f64::max);
+        let Some(at) = way.stages.iter().find(|s| s.share == most) else { return Err(way.gave_up.unwrap_or_else(|| "there is no load to put on".into())) };
+        let path = Path {
+            reached: most,
+            gave_way: way.gave_up.is_some(),
+            linear: r.max_displacement,
+            plastic: yields.then(|| way.stages.iter().flat_map(|s| &s.plastic).copied().fold(0.0, f64::max)),
+            left: way.stages.last().filter(|s| s.share == 0.0).map(|s| (far(s), high(s))),
+            curve: way.stages.iter().map(|s| (s.share, far(s))).collect(),
+        };
+        let strength = r.safety_factor * r.max_von_mises;
+        (r.max_displacement, r.max_von_mises) = (far(at), high(at));
+        r.safety_factor = strength / r.max_von_mises;
+        (r.at.displacement, r.at.von_mises, r.at.stress) = (at.displacement.clone(), at.von_mises.clone(), at.stress.clone());
+        r.notes.extend(way.gave_up);
+        let mut a = Answer::of_surface(r);
+        a.path = Some(path);
+        Ok(a)
+    }
+
+    /// The safety factor in words.
+    pub fn safety(&self) -> String {
+        match self.path.as_ref().and_then(|p| p.plastic) {
+            Some(p) if p > 0.0 => "below 1: it yields".into(),
+            _ => format!("{:.2}  (strength ÷ highest stress)", self.safety_factor),
         }
     }
 

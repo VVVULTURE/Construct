@@ -651,6 +651,32 @@ pub struct StressStudy {
     /// What the part is divided into.
     #[serde(default, skip_serializing_if = "StudyElements::is_auto")]
     pub elements: StudyElements,
+    /// What it takes into account beyond small movements of a springy material.
+    #[serde(default, skip_serializing_if = "Beyond::is_none")]
+    pub beyond: Beyond,
+}
+
+/// What a stress study takes into account beyond small movements of a material that springs back.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct Beyond {
+    /// The part's change of shape while it moves.
+    #[serde(default)]
+    pub large: bool,
+    /// The material yields above its yield strength.
+    #[serde(default)]
+    pub yields: bool,
+    /// By how much the yield stress rises for a plastic strain of 1 (MPa); empty for not at all.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub rise: String,
+    /// The load is taken off again, to see what stays.
+    #[serde(default)]
+    pub let_go: bool,
+}
+
+impl Beyond {
+    pub fn is_none(&self) -> bool {
+        !self.large && !self.yields
+    }
 }
 
 /// The elements a stress study is made with.

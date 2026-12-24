@@ -244,6 +244,9 @@ fn stress_missing(st: &StressStudy, part: bool, num: &dyn Fn(&str, Dim) -> Optio
     if !st.delta_t.trim().is_empty() && num(&st.delta_t, Dim::NONE).is_none() {
         v.push((4, "the temperature rise is not a number"));
     }
+    if st.beyond.yields && !st.beyond.rise.trim().is_empty() && num(&st.beyond.rise, Dim::NONE).is_none_or(|r| r < 0.0) {
+        v.push((5, "enter how the yield stress rises as a number, 0 or more"));
+    }
     if num(&st.cell, Dim::LENGTH).is_none_or(|c| c <= 0.0) {
         v.push((5, "enter a cell size above 0"));
     }
@@ -619,7 +622,7 @@ impl App {
             self.study_draft = self.doc.studies.first().cloned().or_else(|| {
                 let body = self.part_to_study()?;
                 let (v, s) = self.part_size(body)?;
-                Some(StressStudy { name: "Study 1".into(), body, cell: cell_for(v, s, DETAIL[1].1), material: String::new(), fixed: vec![], sliding: vec![], loads: vec![], delta_t: String::new(), thermal: None, elements: Default::default() })
+                Some(StressStudy { name: "Study 1".into(), body, cell: cell_for(v, s, DETAIL[1].1), material: String::new(), fixed: vec![], sliding: vec![], loads: vec![], delta_t: String::new(), thermal: None, elements: Default::default(), beyond: Default::default() })
             });
         }
         let Some(mut st) = self.study_draft.clone() else {
@@ -637,7 +640,7 @@ impl App {
         if let Some(b) = self.part_step(ui, part.map(|_| st.body), &missing)
             && let Some((v, s)) = self.part_size(b)
         {
-            st = StressStudy { name: st.name.clone(), body: b, cell: cell_for(v, s, DETAIL[1].1), material: String::new(), fixed: vec![], sliding: vec![], loads: vec![], delta_t: String::new(), thermal: None, elements: Default::default() };
+            st = StressStudy { name: st.name.clone(), body: b, cell: cell_for(v, s, DETAIL[1].1), material: String::new(), fixed: vec![], sliding: vec![], loads: vec![], delta_t: String::new(), thermal: None, elements: Default::default(), beyond: Default::default() };
             pick = None;
         }
         let own = self.own_material(st.body);
@@ -765,7 +768,23 @@ impl App {
                 }
             });
         });
-        egui::CollapsingHeader::new("More (optional): temperature").id_salt("stress-more").show(ui, |ui| {
+        let more = egui::CollapsingHeader::new("More (optional): large movement, yielding, temperature").id_salt("stress-more").show(ui, |ui| {
+            let b = &mut st.beyond;
+            let r = ui.checkbox(&mut b.large, "Large movement").on_hover_text("for thin parts that bend far: the load comes on in steps and the part's new shape counts. Takes longer");
+            mark(ui, "stress-large", &r);
+            let r = ui.checkbox(&mut b.yields, "Metal yields").on_hover_text("above its yield strength the material gives and stays bent. Good for strains up to 5 %. Takes longer");
+            mark(ui, "stress-yields", &r);
+            if b.yields {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label("yield stress rises by");
+                    amount_field(ui, &mut b.rise, 50.0);
+                    ui.label("MPa for a plastic strain of 1 (empty: not at all)");
+                });
+            }
+            if !b.is_none() {
+                let r = ui.checkbox(&mut b.let_go, "Take the load off again").on_hover_text("shows how far the part stays bent, and the stress left in it");
+                mark(ui, "stress-let-go", &r);
+            }
             ui.horizontal_wrapped(|ui| {
                 ui.label("Heated evenly by");
                 amount_field(ui, &mut st.delta_t, 50.0);
@@ -786,6 +805,7 @@ impl App {
                 }
             }
         });
+        mark(ui, "stress-more", &more.header_response);
 
         let missing = stress_missing(&st, self.part_size(st.body).is_some(), &num);
         let (mut run, mut buckle, mut over) = (false, false, false);
@@ -958,7 +978,6 @@ impl App {
         for n in &r.notes {
             ui.colored_label(NEED, format!("Note: {n}."));
         }
-        let sf = r.safety_factor;
         let (col, text) = stress_verdict(&r);
         if r.converged {
             ui.colored_label(col, RichText::new(text).strong().size(15.0));
@@ -966,14 +985,14 @@ impl App {
         let wide = (ui.available_width() - 170.0).max(120.0);
         egui::Grid::new("stress-numbers").num_columns(2).show(ui, |ui| {
             for (a, b) in [
-                ("Safety factor", format!("{sf:.2}  (strength ÷ highest stress)")),
+                ("Safety factor", r.safety()),
                 ("Highest stress, von Mises", r.highest()),
                 ("Moves at most", format!("{} mm", neat(r.max_displacement))),
                 ("Made with", made_with(&r)),
-            ] {
+            ].into_iter().chain(r.path.iter().flat_map(|p| p.rows())) {
                 ui.label(a);
                 // (a grid does not wrap by itself)
-                ui.vertical(|ui| {
+                ui.scope(|ui| {
                     ui.set_max_width(wide);
                     ui.add(egui::Label::new(b).wrap());
                 });
@@ -994,7 +1013,7 @@ impl App {
         });
         self.points_ui(ui, stale);
         self.runs_ui(ui, &r, stale);
-        ui.label(RichText::new(format!("Blue is 0, red is {}. An estimate for small bending; run it with a finer detail too, and trust it once the numbers stop changing.", if self.sim.movement { format!("{} mm", neat(r.max_displacement)) } else { format!("{:.3} MPa", r.max_von_mises) })).weak().small());
+        ui.label(RichText::new(format!("Blue is 0, red is {}. An estimate{}; run it with a finer detail too, and trust it once the numbers stop changing.", if self.sim.movement { format!("{} mm", neat(r.max_displacement)) } else { format!("{:.3} MPa", r.max_von_mises) }, if r.path.is_none() { " for small bending" } else { "" })).weak().small());
     }
 
     /// The points where the result is read, and their values.
@@ -1159,16 +1178,23 @@ impl App {
             if !st.delta_t.is_empty() {
                 setup.push(row("Warmed by", format!("{} K", st.delta_t)));
             }
+            if st.beyond.large {
+                setup.push(row("Large movement", "counted, the load in steps".into()));
+            }
+            if st.beyond.yields {
+                setup.push(row("Yielding", format!("above the yield strength, which rises by {} MPa for a plastic strain of 1", if st.beyond.rise.is_empty() { "0" } else { &st.beyond.rise })));
+            }
             if let Some((t, from)) = &st.thermal {
                 setup.push(row("Temperatures", format!("from {t}, stress-free at {from} °C")));
             }
             let answer = vec![
-                row("Safety factor", format!("{:.2}", r.safety_factor)),
+                row("Safety factor", r.safety()),
                 row("Highest stress (von Mises)", r.highest()),
                 row("Moves at most", format!("{} mm", neat(r.max_displacement))),
                 row("Made with", made_with(r)),
             ];
             let mut answer = answer;
+            answer.extend(r.path.iter().flat_map(|p| p.rows()).map(|(a, b)| row(a, b)));
             answer.extend(r.notes.iter().map(|n| row("Note", n.clone())));
             let mut t = vec![("Set up".into(), vec![], setup), ("Result".into(), vec![], answer)];
             if self.sim.runs.len() > 1 {
@@ -1200,7 +1226,13 @@ impl App {
         let cubes = self.sim.tab != 0 || self.stress_result.as_ref().is_some_and(|r| r.kind == construct_fea::Kind::Cubes);
         let mut notes = vec![if cubes { "Made with Construct. An estimate from a model cut into small cubes: check it with a finer detail, and with a real test before relying on it." } else { "Made with Construct. An estimate from a model divided into small elements that follow the surface: check it with a finer detail, and with a real test before relying on it." }];
         if self.sim.tab == 0 {
-            notes.push("It assumes small bending and a material that springs back.");
+            let b = self.study_draft.as_ref().map(|s| s.beyond.clone()).unwrap_or_default();
+            notes.push(match (b.large, b.yields) {
+                (false, false) => "It assumes small bending and a material that springs back.",
+                (true, false) => "It counts large movement, and assumes a material that springs back and is strained by less than 5 %.",
+                (false, true) => "It counts yielding, and assumes small bending and strains below 5 %.",
+                (true, true) => "It counts large movement and yielding, and assumes strains below 5 %.",
+            });
         }
         let design = &self.doc.meta.name;
         Some((format!("{design} - {name}"), report::html(&format!("{design}: {name}"), &verdict, "", &tables, &notes)))
@@ -1769,6 +1801,10 @@ const NOT_SETTLED: &str = "The solver did not settle, so these numbers cannot be
 fn stress_verdict(r: &construct_fea::Answer) -> (Color32, &'static str) {
     if !r.converged {
         (BAD, NOT_SETTLED)
+    } else if r.path.as_ref().is_some_and(|p| p.gave_way) {
+        (BAD, "It gives way before the whole load is on")
+    } else if r.path.as_ref().and_then(|p| p.plastic).is_some_and(|p| p > 0.0) {
+        (NEED, "It carries the load, but yields and stays bent")
     } else if r.safety_factor >= 1.0 && r.doubt.is_some() {
         (NEED, "It seems to hold, but the highest stress can be far off")
     } else if r.safety_factor >= 2.0 {
@@ -1853,7 +1889,7 @@ mod tests {
         FaceRef { body: BodyId(FeatureId(1), 0), name: n.into(), hint: None }
     }
     fn study() -> StressStudy {
-        StressStudy { name: "s".into(), body: BodyId(FeatureId(1), 0), cell: "2 mm".into(), material: String::new(), fixed: vec![], sliding: vec![], loads: vec![], delta_t: String::new(), thermal: None, elements: Default::default() }
+        StressStudy { name: "s".into(), body: BodyId(FeatureId(1), 0), cell: "2 mm".into(), material: String::new(), fixed: vec![], sliding: vec![], loads: vec![], delta_t: String::new(), thermal: None, elements: Default::default(), beyond: Default::default() }
     }
 
     #[test]

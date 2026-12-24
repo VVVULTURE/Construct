@@ -53,6 +53,8 @@ USAGE:
                   --remote FACE[,FACE]=FX,FY,FZ@X,Y,Z (a force at a point off the part)] [--modes N] [--buckling N]   (no flags: runs the saved studies;
                   --modes lists the N lowest natural frequencies with the study's supports instead;
                   --buckling lists the N lowest buckling load factors for the study's loads;
+                  --large counts the part's change of shape while it moves; --yields [MPA] lets the material yield, its yield stress
+                  rising by MPA for a plastic strain of 1; --let-go with either takes the load off again;
                   --calculix FILE.inp [--overwrite] writes the study as an input file of CalculiX instead;
                   --optimize VF [--iterations N] [--shape out.stl --overwrite] keeps VF of the volume where it stiffens the part most;
                   with --member MM no member gets thinner than that, all studies of the document count as load cases, and
@@ -1125,6 +1127,7 @@ fn main() -> ExitCode {
                     delta_t: opt(&args, "--delta-t").unwrap_or_default(),
                     thermal: None,
                     elements: Default::default(),
+                    beyond: Default::default(),
                 }];
             }
             if let Some(e) = opt(&args, "--elements") {
@@ -1138,6 +1141,13 @@ fn main() -> ExitCode {
             }
             if studies.is_empty() {
                 return Err("the document has no stress studies; define one with --body, --fixed and --force".into());
+            }
+            let has = |f: &str| args.iter().any(|a| a == f);
+            if has("--large") || has("--yields") {
+                let rise = opt(&args, "--yields").filter(|v| !v.starts_with("--")).unwrap_or_default();
+                studies.iter_mut().for_each(|s| s.beyond = construct_model::Beyond { large: has("--large"), yields: has("--yields"), rise: rise.clone(), let_go: has("--let-go") });
+            } else if has("--let-go") {
+                return Err("--let-go goes with --large or --yields".into());
             }
             if args.iter().any(|a| a == "--calculix") {
                 let out = opt(&args, "--calculix").filter(|v| !v.starts_with("--")).ok_or("--calculix needs the file to write, e.g. part.inp")?;
@@ -1261,6 +1271,9 @@ fn main() -> ExitCode {
                     r.safety_factor,
                     if r.converged { "" } else { " (NOT converged)" }
                 );
+                for (a, b) in r.path.iter().flat_map(|p| p.rows()) {
+                    println!("  {}: {b}", a.to_lowercase());
+                }
                 for n in &r.notes {
                     println!("  note: {n}");
                 }

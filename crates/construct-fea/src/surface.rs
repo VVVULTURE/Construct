@@ -230,6 +230,18 @@ const NOTCH: f64 = 0.05;
 /// The same, then with smaller elements where the stress is in doubt, and there only. Where walls are thinner than
 /// the elements, smaller ones are taken from the start.
 pub fn solve_finer(part: &TriMesh, study: &Study) -> Result<SurfaceResults, String> {
+    refined(part, study, None).map(|r| r.0)
+}
+
+/// The linear study with its smaller elements, then on these the same with large movement or yielding.
+pub fn solve_beyond(part: &TriMesh, study: &Study, how: &Further) -> Result<(SurfaceResults, Way), String> {
+    if study.temperature.is_some() {
+        return Err("large movement and yielding do not take temperatures yet: leave them out".into());
+    }
+    refined(part, study, Some(how)).and_then(|(r, w)| Ok((r, w.ok_or("no steps were made")?)))
+}
+
+fn refined(part: &TriMesh, study: &Study, how: Option<&Further>) -> Result<(SurfaceResults, Option<Way>), String> {
     let mut study = study.clone();
     let asked = study.cell;
     let mut r = ready(part, &study);
@@ -265,6 +277,7 @@ pub fn solve_finer(part: &TriMesh, study: &Study) -> Result<SurfaceResults, Stri
     if finer {
         high.push(r.in_doubt(&at, study.cell).1);
     }
+    let way = how.map(|h| solve_steps(&r.fill.mesh, &study.material, &r.given, &r.force, h)).transpose()?;
     let mut r = told(&study, r, at)?;
     r.finer = finer;
     if let [.., (a, _), (b, p)] = high[..] && finer {
@@ -281,7 +294,7 @@ pub fn solve_finer(part: &TriMesh, study: &Study) -> Result<SurfaceResults, Stri
     if study.cell < asked {
         r.notes.insert(0, format!("elements of {:.2} mm were taken, as those of {asked:.2} mm are too large for the thinnest walls or gaps", study.cell));
     }
-    Ok(r)
+    Ok((r, way))
 }
 
 impl Ready {

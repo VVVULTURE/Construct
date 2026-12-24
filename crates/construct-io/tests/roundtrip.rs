@@ -1065,6 +1065,7 @@ fn stress_study_on_a_modelled_cantilever() {
         delta_t: String::new(),
         thermal: None,
         elements: Default::default(),
+        beyond: Default::default(),
     });
     let mut e = engine();
     let scene = e.recompute(&doc);
@@ -1151,6 +1152,7 @@ fn thermal_study_and_thermal_stress_on_a_modelled_bar() {
         delta_t: String::new(),
         thermal: Some(("heat".into(), "100".into())),
         elements: Default::default(),
+        beyond: Default::default(),
     };
     let r = construct_io::stress(&scene, &doc, &st).unwrap();
     // growth of the free end: α ∫ΔT dx = α · (ΔT_end / 2) · L (linear profile from 0)
@@ -1790,7 +1792,7 @@ fn materials_of_ones_own() {
     assert_eq!(construct_io::body_finish(&doc, b), brass.1);
     // a configuration and a study hold on to it as well
     h.apply(&mut doc, &Command::CaptureConfiguration { name: "Light".into() }).unwrap();
-    let study = StressStudy { name: "Bend".into(), body: b, cell: "2".into(), material: "Shop alloy".into(), fixed: vec![], sliding: vec![], loads: vec![], delta_t: String::new(), thermal: None, elements: Default::default() };
+    let study = StressStudy { name: "Bend".into(), body: b, cell: "2".into(), material: "Shop alloy".into(), fixed: vec![], sliding: vec![], loads: vec![], delta_t: String::new(), thermal: None, elements: Default::default(), beyond: Default::default() };
     h.apply(&mut doc, &Command::SetStudies { studies: vec![study] }).unwrap();
     let d = tmpdir("materials");
     let p = d.join("m.construct");
@@ -3165,6 +3167,7 @@ fn studies_take_weight_sliding_supports_and_far_forces() {
         delta_t: String::new(),
         thermal: None,
         elements: Default::default(),
+        beyond: Default::default(),
     };
     let mut off = hang.clone();
     off.name = "arm".into();

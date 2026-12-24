@@ -26,11 +26,11 @@ mod multigrid;
 mod answer;
 mod calculix;
 mod large;
-pub use answer::{Answer, Kind};
+pub use answer::{Answer, Kind, Path};
 pub use calculix::calculix;
 pub use large::{Further, Stage, Way, solve_steps};
 pub use fill::tetrahedra;
-pub use surface::{SurfaceResults, solve_finer, solve_on_surface};
+pub use surface::{SurfaceResults, solve_beyond, solve_finer, solve_on_surface};
 pub use tet::{TetMesh, TetResults, push_on, solve_tets};
 pub use grid::{GridCase, cells_inside, free_motion, grid_case};
 
