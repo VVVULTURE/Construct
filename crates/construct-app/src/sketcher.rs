@@ -474,6 +474,7 @@ pub fn curve_poly(s: &Sketch2d, c: &SCurve) -> Vec<[f64; 2]> {
         // handled here, not crash a file open.
         Geom::Spline { .. }
         | Geom::Ellipse { .. }
+        | Geom::EllipseArc { .. }
         | Geom::CpSpline { .. }
         | Geom::Nurbs { .. }
         | Geom::Conic { .. } => Vec::new(),
@@ -967,6 +968,10 @@ impl SketchEdit {
         )
     }
 
+    fn is_oval(&self, id: Id) -> bool {
+        matches!(self.sketch.curve(id).map(|c| &c.geom), Some(Geom::Ellipse { .. } | Geom::EllipseArc { .. }))
+    }
+
     /// Constraint buttons available for the current selection.
     pub fn constraint_options(&self) -> Vec<(&'static str, Kind)> {
         let (p, c, _) = self.sel_split();
@@ -999,6 +1004,9 @@ impl SketchEdit {
                 }
                 if self.is_round(a) && self.is_round(b) {
                     v.push(("Concentric", Kind::Concentric(a, b)));
+                    v.push(("Equal", Kind::Equal(a, b)));
+                }
+                if self.is_oval(a) && self.is_oval(b) {
                     v.push(("Equal", Kind::Equal(a, b)));
                 }
                 let plain = |c: Id| self.is_line(c) || self.is_round(c);
@@ -1052,8 +1060,15 @@ impl SketchEdit {
                         value: len(&k),
                     }
                 }
-                // No single dimension describes a spline, ellipse, control-point spline or conic.
-                Geom::Spline { .. } | Geom::Ellipse { .. } | Geom::CpSpline { .. } | Geom::Nurbs { .. } | Geom::Conic { .. } => {
+                // the major radius first, and the minor one when that is there
+                Geom::Ellipse { c: o, a, .. } | Geom::EllipseArc { c: o, a, .. } => {
+                    let major = s.constraints.iter().any(|k| matches!(k.kind, Kind::Distance { a: p, b: q, .. } if (p, q) == (o, a) || (q, p) == (o, a)));
+                    let k = if major { Kind::Radius { c: c[0], value: String::new() } } else { Kind::Distance { a: o, b: a, value: String::new() } };
+                    let value = len(&k);
+                    if major { Kind::Radius { c: c[0], value } } else { Kind::Distance { a: o, b: a, value } }
+                }
+                // No single dimension describes a spline, control-point spline or conic.
+                Geom::Spline { .. } | Geom::CpSpline { .. } | Geom::Nurbs { .. } | Geom::Conic { .. } => {
                     return None
                 }
             },
@@ -1382,6 +1397,17 @@ impl SketchEdit {
                 lay.arrows.push((ea, -u));
                 lay.arrows.push((eb, u));
                 lay.label = ea + (eb - ea) / 2.0;
+            }
+            // the minor radius of an ellipse, square to its major one
+            Kind::Radius { c: cid, .. } | Kind::Diameter { c: cid, .. } if self.is_oval(cid) => {
+                let (Geom::Ellipse { c, a, rb } | Geom::EllipseArc { c, a, rb, .. }) = s.curve(cid)?.geom else { return None };
+                let (pc, pa) = (s.pos(c)?, s.pos(a)?);
+                let k = rb / (pa[0] - pc[0]).hypot(pa[1] - pc[1]).max(1e-12);
+                let (sc, rim) = (scr(pc)?, scr([pc[0] - (pa[1] - pc[1]) * k, pc[1] + (pa[0] - pc[0]) * k])?);
+                let u = if (rim - sc).length() > 1e-3 { (rim - sc).normalized() } else { egui::vec2(0.7, -0.7) };
+                lay.lines.push([sc, rim + u * 22.0]);
+                lay.arrows.push((rim, u));
+                lay.label = rim + u * 34.0;
             }
             Kind::Radius { c: cid, .. } | Kind::Diameter { c: cid, .. } => {
                 let (ctr, r) = match s.curve(cid)?.geom {

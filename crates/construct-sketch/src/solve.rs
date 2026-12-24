@@ -82,7 +82,7 @@ impl Layout {
         }
         let mut radius = HashMap::new();
         for c in &s.curves {
-            if let Geom::Circle { r, .. } | Geom::Ellipse { rb: r, .. } = c.geom {
+            if let Geom::Circle { r, .. } | Geom::Ellipse { rb: r, .. } | Geom::EllipseArc { rb: r, .. } = c.geom {
                 radius.insert(c.id, x.len());
                 x.push(r);
             }
@@ -163,6 +163,19 @@ fn round_of(s: &Sketch2d, id: Id) -> Option<(Id, Radius)> {
     }
 }
 
+/// Centre and the end of the major radius, for an ellipse or part of one.
+fn oval(s: &Sketch2d, id: Id) -> Option<(Id, Id)> {
+    match s.curve(id)?.geom {
+        Geom::Ellipse { c, a, .. } | Geom::EllipseArc { c, a, .. } => Some((c, a)),
+        _ => None,
+    }
+}
+
+/// The curve with its points and, for an ellipse, its minor radius where the solver has them.
+fn shape(g: &Geom, id: Id, l: &Layout, x: &[f64]) -> Option<crate::spline::Nurbs2> {
+    g.nurbs_with(&|i| Some(l.p(x, i)), l.radius.get(&id).map(|i| x[*i]))
+}
+
 #[derive(Clone, Copy)]
 enum Radius {
     Var(Id),
@@ -194,11 +207,15 @@ fn norm(a: [f64; 2]) -> f64 {
 fn build<'s>(s: &'s Sketch2d, dims: &BTreeMap<Id, f64>) -> Result<System<'s>, String> {
     let (lay, _) = Layout::new(s);
     let mut rows: Vec<(Id, Row)> = Vec::new();
-    // Implicit: arc end points stay on the arc's circle.
+    // Implicit: arc end points stay on the arc's circle, or its ellipse.
     for c in &s.curves {
         if let Geom::Arc { c: cc, a, b } = c.geom {
             row!(rows, 0, |l, x| dist(l.p(x, a), l.p(x, cc))
                 - dist(l.p(x, b), l.p(x, cc)));
+        }
+        if let Geom::EllipseArc { from, to, .. } = c.geom {
+            on_curve(s, &mut rows, 0, from, c.id);
+            on_curve(s, &mut rows, 0, to, c.id);
         }
     }
     for con in &s.constraints {
@@ -259,8 +276,16 @@ fn build<'s>(s: &'s Sketch2d, dims: &BTreeMap<Id, f64>) -> Result<System<'s>, St
                         - dist(l.p(x, a2), l.p(x, b2)));
                 } else if let (Some((_, r1)), Some((_, r2))) = (round_of(s, c1), round_of(s, c2)) {
                     row!(rows, cid, |l, x| r1.get(l, x) - r2.get(l, x));
+                } else if let (Some((p1, a1)), Some((p2, a2))) = (oval(s, c1), oval(s, c2)) {
+                    let (r1, r2) = (Radius::Var(c1), Radius::Var(c2));
+                    row!(rows, cid, |l, x| r1.get(l, x) - r2.get(l, x));
+                    // where they do not share it, or have it mirrored
+                    let same = |p: Id, q: Id| p == q || s.constraints.iter().any(|k| matches!(k.kind, Kind::Symmetric(u, v, _) if (u == p && v == q) || (u == q && v == p)));
+                    if !(same(p1, p2) && same(a1, a2)) {
+                        row!(rows, cid, |l, x| dist(l.p(x, p1), l.p(x, a1)) - dist(l.p(x, p2), l.p(x, a2)));
+                    }
                 } else {
-                    return Err(bad("equal needs two lines or two circles/arcs"));
+                    return Err(bad("equal needs two lines, two circles/arcs or two ellipses"));
                 }
             }
             Kind::Concentric(c1, c2) => {
@@ -322,7 +347,8 @@ fn build<'s>(s: &'s Sketch2d, dims: &BTreeMap<Id, f64>) -> Result<System<'s>, St
                 } else {
                     1.0
                 };
-                let (_, r) = round_of(s, c).ok_or_else(|| bad("radius needs a circle or arc"))?;
+                // of an ellipse, the minor one
+                let r = round_of(s, c).map(|r| r.1).or(oval(s, c).map(|_| Radius::Var(c))).ok_or_else(|| bad("radius needs a circle, arc or ellipse"))?;
                 let v = dims[&cid];
                 row!(rows, cid, |l, x| k * r.get(l, x) - v);
             }
@@ -395,7 +421,7 @@ fn on_curve(s: &Sketch2d, rows: &mut Vec<(Id, Row)>, cid: Id, p: Id, c: Id) -> O
         }
         Geom::Arc { c: cc, a, .. } => row!(rows, cid, |l, x| dist(l.p(x, p), l.p(x, cc))
             - dist(l.p(x, a), l.p(x, cc))),
-        Geom::Ellipse { c: cc, a, .. } => {
+        Geom::Ellipse { c: cc, a, .. } | Geom::EllipseArc { c: cc, a, .. } => {
             // implicit ellipse equation in the ellipse's own frame, scaled to a length
             let rb = Radius::Var(c);
             row!(rows, cid, |l, x| {
@@ -437,7 +463,7 @@ pub fn joint(s: &Sketch2d, c1: Id, c2: Id) -> Option<(bool, bool)> {
 }
 
 /// Which way a curve runs at its first or last point.
-fn heading(g: &Geom, last: bool) -> Box<dyn Fn(&Layout, &[f64]) -> [f64; 2]> {
+fn heading((g, id): (&Geom, Id), last: bool) -> Box<dyn Fn(&Layout, &[f64]) -> [f64; 2]> {
     match g.clone() {
         Geom::Line { a, b } => Box::new(move |l, x| sub(l.p(x, b), l.p(x, a))),
         Geom::Arc { c, a, b } => Box::new(move |l, x| {
@@ -445,7 +471,7 @@ fn heading(g: &Geom, last: bool) -> Box<dyn Fn(&Layout, &[f64]) -> [f64; 2]> {
             [-r[1], r[0]]
         }),
         g => Box::new(move |l, x| {
-            let Some(n) = g.nurbs_with(&|i| Some(l.p(x, i)), None) else { return [0.0; 2] };
+            let Some(n) = shape(&g, id, l, x) else { return [0.0; 2] };
             let end = if last { n.ctrl[n.ctrl.len() - 1] } else { n.ctrl[0] };
             let beside = |c: &&[f64; 2]| dist(**c, end) > 1e-9;
             match if last { n.ctrl.iter().rev().find(beside) } else { n.ctrl.iter().find(beside) } {
@@ -457,7 +483,7 @@ fn heading(g: &Geom, last: bool) -> Box<dyn Fn(&Layout, &[f64]) -> [f64; 2]> {
 }
 
 /// The second curve carries on from the first where they are joined, without a turn.
-fn no_turn(rows: &mut Vec<(Id, Row)>, cid: Id, (g1, last1): (&Geom, bool), (g2, last2): (&Geom, bool)) {
+fn no_turn(rows: &mut Vec<(Id, Row)>, cid: Id, (g1, last1): ((&Geom, Id), bool), (g2, last2): ((&Geom, Id), bool)) {
     let (h1, h2) = (heading(g1, last1), heading(g2, last2));
     row!(rows, cid, |l, x| {
         // the turn from coming in along one to going out along the other: nought only
@@ -476,17 +502,17 @@ fn curvature(s: &Sketch2d, rows: &mut Vec<(Id, Row)>, cid: Id, c1: Id, c2: Id) -
     if stiff(g1) && stiff(g2) {
         return None;
     }
-    no_turn(rows, cid, (g1, last1), (g2, last2));
+    no_turn(rows, cid, ((g1, c1), last1), ((g2, c2), last2));
     // how sharply it bends, running through the joint from the first curve to the second
-    let bend = |g: &Geom, last: bool, on: bool| -> Box<dyn Fn(&Layout, &[f64]) -> f64> {
+    let bend = |g: &Geom, id: Id, last: bool, on: bool| -> Box<dyn Fn(&Layout, &[f64]) -> f64> {
         let way = if on { 1.0 } else { -1.0 };
         match g.clone() {
             Geom::Line { .. } => Box::new(|_, _| 0.0),
             Geom::Arc { c, a, .. } => Box::new(move |l, x| way / dist(l.p(x, c), l.p(x, a)).max(1e-9)),
-            g => Box::new(move |l, x| g.nurbs_with(&|i| Some(l.p(x, i)), None).map_or(0.0, |n| way * n.end_curvature(last))),
+            g => Box::new(move |l, x| shape(&g, id, l, x).map_or(0.0, |n| way * n.end_curvature(last))),
         }
     };
-    let (b1, b2) = (bend(g1, last1, last1), bend(g2, last2, !last2));
+    let (b1, b2) = (bend(g1, c1, last1, last1), bend(g2, c2, last2, !last2));
     // as a length: how far to the side of the tangent that puts the next control point
     let (lay, x0) = Layout::new(s);
     let handle = |g: &Geom, last: bool| {
@@ -508,7 +534,7 @@ fn tangent(s: &Sketch2d, rows: &mut Vec<(Id, Row)>, cid: Id, c1: Id, c2: Id) -> 
     let plain = |g: &Geom| matches!(g, Geom::Line { .. } | Geom::Circle { .. } | Geom::Arc { .. });
     if !(plain(g1) && plain(g2)) {
         if let Some((last1, last2)) = joint(s, c1, c2) {
-            no_turn(rows, cid, (g1, last1), (g2, last2));
+            no_turn(rows, cid, ((g1, c1), last1), ((g2, c2), last2));
             return Some(());
         }
         let (bent, other) = match (plain(g1), plain(g2)) {
@@ -516,11 +542,8 @@ fn tangent(s: &Sketch2d, rows: &mut Vec<(Id, Row)>, cid: Id, c1: Id, c2: Id) -> 
             (true, false) => (c2, c1),
             _ => {
                 let (g1, g2) = (g1.clone(), g2.clone());
-                let minor = |g: &Geom, c: Id| matches!(g, Geom::Ellipse { .. }).then_some(Radius::Var(c));
-                let (m1, m2) = (minor(&g1, c1), minor(&g2, c2));
                 row!(rows, cid, |l, x| {
-                    let of = |g: &Geom, m: &Option<Radius>| g.nurbs_with(&|i| Some(l.p(x, i)), m.as_ref().map(|m| m.get(l, x)));
-                    match (of(&g1, &m1), of(&g2, &m2)) {
+                    match (shape(&g1, c1, l, x), shape(&g2, c2, l, x)) {
                         (Some(a), Some(b)) => crate::meet::alongside(&a, &b).0,
                         _ => 0.0,
                     }
@@ -528,11 +551,10 @@ fn tangent(s: &Sketch2d, rows: &mut Vec<(Id, Row)>, cid: Id, c1: Id, c2: Id) -> 
                 return Some(());
             }
         };
-        let (g, minor) = (s.curve(bent)?.geom.clone(), Radius::Var(bent));
+        let g = s.curve(bent)?.geom.clone();
         let (line, round) = (line_pts(s, other), round_of(s, other));
         row!(rows, cid, |l, x| {
-            let minor = matches!(g, Geom::Ellipse { .. }).then(|| minor.get(l, x));
-            let Some(n) = g.nurbs_with(&|i| Some(l.p(x, i)), minor) else { return 0.0 };
+            let Some(n) = shape(&g, bent, l, x) else { return 0.0 };
             // how far a place is to one side of the line, or outside the circle
             let off = |q: [f64; 2]| match (line, round) {
                 (Some((a, b)), _) => {
@@ -849,7 +871,7 @@ fn solve_inner(s: &mut Sketch2d, eval: DimEval, drag: Option<(Id, [f64; 2])>) ->
         }
     }
     for c in s.curves.iter_mut() {
-        if let Geom::Circle { r, .. } | Geom::Ellipse { rb: r, .. } = &mut c.geom
+        if let Geom::Circle { r, .. } | Geom::Ellipse { rb: r, .. } | Geom::EllipseArc { rb: r, .. } = &mut c.geom
             && let Some(i) = sys.lay.radius.get(&c.id)
         {
             *r = x[*i].abs();

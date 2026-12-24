@@ -24,7 +24,7 @@ const MAX_FLAT: usize = 200_000;
 /// could not be saved.
 fn usable(s: &Sketch2d) -> Result<(), String> {
     let ok = |v: f64| v.abs() <= REACH;
-    let sizes = s.curves.iter().all(|c| if let Geom::Circle { r, .. } | Geom::Ellipse { rb: r, .. } = c.geom { ok(r) } else { true });
+    let sizes = s.curves.iter().all(|c| if let Geom::Circle { r, .. } | Geom::Ellipse { rb: r, .. } | Geom::EllipseArc { rb: r, .. } = c.geom { ok(r) } else { true });
     if sizes && s.points.iter().all(|p| ok(p.x) && ok(p.y)) { Ok(()) } else { Err("the drawing has places that are not numbers or are too far away".into()) }
 }
 
@@ -105,6 +105,30 @@ impl Builder {
     }
     fn ellipse(&mut self, c: DVec2, major: DVec2, minor: f64) {
         self.s.add_ellipse(c.into(), (c + major).into(), minor);
+        self.rep.curves += 1;
+    }
+    /// Part of an ellipse with these semi-axes. Skewed ones, which are not its axes any more,
+    /// make a free curve.
+    fn oval(&mut self, c: DVec2, u: DVec2, v: DVec2, from: f64, turn: f64) {
+        let n = ellipse_arc(c.into(), u.into(), v.into(), from, turn);
+        let (a, b) = (u.length(), v.length());
+        let (p, q) = (n.ctrl[0], n.ctrl[n.ctrl.len() - 1]);
+        // counter-clockwise, whichever way it was drawn
+        let (p, q) = if (turn > 0.0) == (u.perp_dot(v) > 0.0) { (p, q) } else { (q, p) };
+        let (major, rb) = if a >= b { (u, b) } else { (v, a) };
+        let same = crate::spline::ellipse_turn(c.into(), major.into(), rb, p, q).is_some_and(|(_, t)| (t - turn.abs()).abs() < 1e-6);
+        if u.dot(v).abs() > 1e-9 * a * b || !same {
+            self.curve(&n);
+            return;
+        }
+        let (from, to) = (self.pt(p.into()), self.pt(q.into()));
+        if from == to {
+            self.curve(&n);
+            return;
+        }
+        let [c, a] = [c, c + major].map(|q| self.s.add_point(q.x, q.y));
+        let id = self.s.alloc();
+        self.s.curves.push(SCurve { id, geom: Geom::EllipseArc { c, a, rb, from, to }, construction: false });
         self.rep.curves += 1;
     }
     /// A free curve, in two halves if it ends where it starts. False if it cannot be held.
@@ -438,7 +462,7 @@ fn read_entities(pairs: &[(i32, &str)], scale: f64, paper: bool) -> Result<Build
                     b.ellipse(c, major, major.length() * ratio);
                 } else {
                     let minor = major.perp() * if under { -ratio } else { ratio };
-                    b.curve(&ellipse_arc(c.into(), major.into(), minor.into(), t0, turn));
+                    b.oval(c, major, minor, t0, turn);
                 }
             }
             other => b.skip(other),
@@ -847,7 +871,7 @@ fn put_path(b: &mut Builder, d: &str, m: &DAffine2, similar: bool) {
                     b.arc(mid, p.length(), p.to_angle(), q.to_angle());
                 } else {
                     let (u, v) = (m.transform_vector2(u), m.transform_vector2(v));
-                    b.curve(&ellipse_arc(mid.into(), u.into(), v.into(), from, turn));
+                    b.oval(mid, u, v, from, turn);
                 }
             }
         }
@@ -1080,6 +1104,7 @@ mod tests {
             let (mut s, rep) = from_dxf(&dxf(&quarter)).unwrap();
             assert_eq!((rep.curves, rep.lines), (1, 2));
             assert!((area(&mut s) - PI * 6.0).abs() < 1e-2, "{below}");
+            assert!(s.curves.iter().any(|c| matches!(c.geom, Geom::EllipseArc { rb, .. } if (rb - 3.0).abs() < 1e-12)));
         }
         // an arc from 0 to 90 degrees seen from below runs from 90 to 180, about the other side
         let (s, _) = from_dxf(&dxf("0\nARC\n10\n10\n20\n0\n40\n5\n50\n0\n51\n90\n230\n-1\n")).unwrap();

@@ -63,6 +63,15 @@ pub enum Geom {
         a: Id,
         rb: f64,
     },
+    /// Part of an ellipse, counter-clockwise from `from` to `to`, which are kept on it: centre
+    /// `c`, `a` the end of the major radius, `rb` the minor radius.
+    EllipseArc {
+        c: Id,
+        a: Id,
+        rb: f64,
+        from: Id,
+        to: Id,
+    },
     /// Control-point spline (B-spline): pulled towards `ctrl` but not through it, except at
     /// the ends of an open curve and at the seam of a closed one. `degree` is 1 to 5; a closed
     /// curve needs at least three points and none of them repeated.
@@ -109,7 +118,8 @@ fn handles_from(pts: &[Id], handles: &[Handle], pos: &dyn Fn(Id) -> Option<[f64;
 
 impl Geom {
     /// The exact curve of every kind but lines, circles and arcs, with its points where `pos`
-    /// says they are and, for an ellipse, `rb` as its minor radius.
+    /// says they are and, for an ellipse or part of one, `minor`
+    /// as its minor radius.
     pub(crate) fn nurbs_with(&self, pos: &dyn Fn(Id) -> Option<[f64; 2]>, minor: Option<f64>) -> Option<spline::Nurbs2> {
         let all = |ids: &[Id]| ids.iter().map(|i| pos(*i)).collect::<Option<Vec<[f64; 2]>>>();
         match self {
@@ -121,6 +131,16 @@ impl Geom {
                     return None;
                 }
                 Some(spline::ellipse(pc, [pa[0] - pc[0], pa[1] - pc[1]], rb))
+            }
+            Geom::EllipseArc { c, a, rb, from, to } => {
+                let (pc, pa, p, q) = (pos(*c)?, pos(*a)?, pos(*from)?, pos(*to)?);
+                let (u, rb) = ([pa[0] - pc[0], pa[1] - pc[1]], minor.unwrap_or(*rb));
+                let (from, turn) = spline::ellipse_turn(pc, u, rb, p, q)?;
+                let k = rb / u[0].hypot(u[1]);
+                let mut n = spline::ellipse_arc(pc, u, [-u[1] * k, u[0] * k], from, turn);
+                // it ends where its points are, to the last digit
+                (n.ctrl[0], *n.ctrl.last_mut()?) = (p, q);
+                Some(n)
             }
             Geom::CpSpline { ctrl, closed, degree } => spline::cp_spline(&all(ctrl)?, *closed, *degree).ok(),
             Geom::Conic { a, b, apex, rho } => spline::conic(pos(*a)?, pos(*apex)?, pos(*b)?, *rho).ok(),
@@ -146,6 +166,7 @@ impl Geom {
             Geom::Spline { pts, closed: false, .. } if pts.len() >= 2 => Some((pts[0], pts[pts.len() - 1])),
             Geom::CpSpline { ctrl, closed: false, .. } if ctrl.len() >= 2 => Some((ctrl[0], ctrl[ctrl.len() - 1])),
             Geom::Conic { a, b, .. } => Some((*a, *b)),
+            Geom::EllipseArc { from, to, .. } => Some((*from, *to)),
             Geom::Nurbs { ctrl, .. } if ctrl.len() >= 2 => Some((ctrl[0], ctrl[ctrl.len() - 1])),
             _ => None,
         }
@@ -592,7 +613,7 @@ impl Sketch2d {
                     }
                     vec![*c]
                 }
-                Geom::Ellipse { rb, .. } if !(rb.is_finite() && *rb > 0.0) => {
+                Geom::Ellipse { rb, .. } | Geom::EllipseArc { rb, .. } if !(rb.is_finite() && *rb > 0.0) => {
                     return Err(SketchError::Invalid(format!("ellipse {} has minor radius {rb}", c.id)));
                 }
                 Geom::Spline { pts, closed, .. } if pts.len() < if *closed { 3 } else { 2 } => {
@@ -724,7 +745,8 @@ impl Sketch2d {
             _ => None,
         };
         let radius = |id| match self.curve(id)?.geom {
-            Geom::Circle { r, .. } => Some(r),
+            // of an ellipse, the minor one: the major one is the distance between two points
+            Geom::Circle { r, .. } | Geom::Ellipse { rb: r, .. } | Geom::EllipseArc { rb: r, .. } => Some(r),
             Geom::Arc { c, a, .. } => Some(dist(p(c)?, p(a)?)),
             _ => None,
         };
@@ -781,6 +803,7 @@ pub fn curve_points(g: &Geom) -> Vec<Id> {
         Geom::Arc { c, a, b } => vec![*c, *a, *b],
         Geom::Spline { pts, handles, .. } => pts.iter().copied().chain(handles.iter().map(|h| h.tip)).collect(),
         Geom::Ellipse { c, a, .. } => vec![*c, *a],
+        Geom::EllipseArc { c, a, from, to, .. } => vec![*c, *a, *from, *to],
         Geom::CpSpline { ctrl, .. } | Geom::Nurbs { ctrl, .. } => ctrl.clone(),
         Geom::Conic { a, b, apex, .. } => vec![*a, *b, *apex],
     }

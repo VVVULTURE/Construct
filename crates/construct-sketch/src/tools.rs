@@ -516,14 +516,22 @@ impl Sketch2d {
         let conic = matches!(old.geom, Geom::Conic { .. });
         let mut out = Vec::new();
         for (n, first, last) in pieces {
-            let g = self.as_geom(&n, first, last, conic);
+            let g = match old.geom {
+                Geom::Ellipse { c, a, rb } | Geom::EllipseArc { c, a, rb, .. } => Geom::EllipseArc { c, a, rb, from: first, to: last },
+                _ => self.as_geom(&n, first, last, conic),
+            };
             if out.is_empty() {
                 if let Some(c) = self.curves.iter_mut().find(|c| c.id == curve) {
                     c.geom = g;
                 }
                 out.push(curve);
             } else {
+                let oval = matches!(g, Geom::EllipseArc { .. });
                 out.push(self.push_curve(g, old.construction));
+                // still one ellipse
+                if let (true, Some(&piece)) = (oval, out.last()) {
+                    self.constrain(Kind::Equal(curve, piece));
+                }
             }
         }
         for p in curve_points(&old.geom) {
@@ -548,7 +556,31 @@ impl Sketch2d {
         })
     }
 
-    /// Extend for splines, pieces of ellipses and conics: on as the last stretch runs.
+    /// Extend for part of an ellipse: on along what is missing of it.
+    fn extend_oval(&mut self, curve: Id, pick: P, (from, to): (Id, Id), (c, major, rb): (Id, Id, f64)) -> Result<(), String> {
+        let last = len(sub(self.xy(to)?, pick)) < len(sub(self.xy(from)?, pick));
+        let rest = Geom::EllipseArc { c, a: major, rb, from: to, to: from };
+        let gap = rest.nurbs_with(&|i| self.pos(i), None).ok_or("there is nothing left of the ellipse to add")?;
+        let gap = if last { gap } else { gap.reversed() };
+        let (lo, hi) = gap.domain();
+        let others = self.curves.iter().filter(|o| o.id != curve).filter_map(|o| Some((o.id, self.whole(o.id)?, self.prim(o.id).ok())));
+        let next = others
+            .flat_map(|(id, n, arc)| meet::crossings(&gap, &n).into_iter().map(move |x| (x.0, id, arc)))
+            .filter(|(u, _, arc)| {
+                let q = gap.eval(*u);
+                *u > lo && *u < hi && len(sub(q, gap.ctrl[0])) > 1e-7 && len(sub(q, gap.ctrl[gap.ctrl.len() - 1])) > 1e-7 && arc.is_none_or(|x| x.on(q, 1e-7))
+            })
+            .min_by(|x, y| x.0.total_cmp(&y.0));
+        let (u, other, _) = next.ok_or("there is no curve in its way to extend to")?;
+        let p = self.point_kept_on(other, gap.eval(u));
+        if let Some(Geom::EllipseArc { from, to, .. }) = self.curves.iter_mut().find(|x| x.id == curve).map(|c| &mut c.geom) {
+            *(if last { to } else { from }) = p;
+        }
+        self.drop_if_unused(if last { to } else { from });
+        Ok(())
+    }
+
+    /// Extend for splines and conics: on as the last stretch runs.
     fn extend_spline(&mut self, curve: Id, pick: P, (a, b): (Id, Id)) -> Result<(), String> {
         let me = self.nurbs(curve).ok_or_else(|| format!("curve {curve} cannot be made"))?;
         let (first, end) = (me.ctrl[0], me.ctrl[me.ctrl.len() - 1]);
@@ -629,7 +661,68 @@ impl Sketch2d {
         let before = self.clone();
         self.trim_only(curve, pick)?;
         self.mend(&before, curve);
+        self.hold_cuts(&before, curve);
         Ok(())
+    }
+
+    /// Keeps the ends that trimming `curve` made at the curves that cut it, so that the shape
+    /// stays closed when a dimension changes.
+    fn hold_cuts(&mut self, before: &Sketch2d, curve: Id) {
+        let mine = |id: Id| id == curve || before.curve(id).is_none();
+        let ends: Vec<(Id, Id)> = self
+            .curves
+            .iter()
+            .filter(|c| mine(c.id))
+            .filter_map(|c| c.geom.ends().map(|(a, b)| (c.id, a, b)))
+            .flat_map(|(c, a, b)| [(c, a), (c, b)])
+            .filter(|(_, p)| before.point(*p).is_none())
+            .collect();
+        for (piece, p) in ends {
+            let Some(at) = self.pos(p) else { continue };
+            // which way a curve runs there, if it goes through there
+            let way = |s: &Sketch2d, id: Id| {
+                let n = s.whole(id)?;
+                let (u, q) = meet::nearest(&n, at);
+                let d = n.eval_d(u).1;
+                let l = len(d);
+                (len(sub(q, at)) < 1e-7 && s.prim(id).map_or(true, |x| x.on(at, 1e-7)) && l > 0.0).then(|| mul(d, 1.0 / l))
+            };
+            let through: Vec<Id> = self.curves.iter().map(|c| c.id).filter(|c| !mine(*c) && way(self, *c).is_some()).collect();
+            let end = through.iter().filter_map(|c| self.curve(*c)?.geom.ends()).flat_map(|(a, b)| [a, b]).find(|e| self.pos(*e).is_some_and(|e| len(sub(e, at)) < 1e-7));
+            if let Some(end) = end {
+                self.join_points(p, end);
+                continue;
+            }
+            // where they only touch, a place on both could be anywhere near
+            let Some(run) = way(self, piece) else { continue };
+            if let Some(other) = through.into_iter().find(|c| way(self, *c).is_some_and(|w| cross(run, w).abs() > 1e-3)) {
+                self.constrain(Kind::PointOnCurve(p, other));
+            }
+        }
+    }
+
+    /// Puts point `to` in the place of `p`, which was just made, in curves and constraints.
+    fn join_points(&mut self, p: Id, to: Id) {
+        let put = |x: &mut Id| if *x == p { *x = to };
+        for c in &mut self.curves {
+            match &mut c.geom {
+                Geom::Line { a, b } => [a, b].into_iter().for_each(put),
+                Geom::Arc { a, b, .. } | Geom::Conic { a, b, .. } => [a, b].into_iter().for_each(put),
+                Geom::EllipseArc { from, to, .. } => [from, to].into_iter().for_each(put),
+                Geom::Nurbs { ctrl, .. } | Geom::CpSpline { ctrl, .. } => ctrl.iter_mut().for_each(put),
+                Geom::Spline { pts, .. } => pts.iter_mut().for_each(put),
+                Geom::Circle { .. } | Geom::Ellipse { .. } => {}
+            }
+        }
+        for c in &mut self.constraints {
+            if let Kind::PointOnCurve(x, _) = &mut c.kind {
+                put(x);
+            }
+        }
+        // a curve's own end is on it anyway
+        let own: Vec<(Id, Id)> = self.curves.iter().filter_map(|c| c.geom.ends().map(|e| (c.id, e))).flat_map(|(c, (a, b))| [(a, c), (b, c)]).collect();
+        self.constraints.retain(|c| !matches!(c.kind, Kind::PointOnCurve(x, l) | Kind::Coincident(x, l) if own.contains(&(x, l))));
+        self.drop_if_unused(p);
     }
 
     /// After `curve` was cut or lengthened: what held for it and no longer does (its joint or a
@@ -755,12 +848,15 @@ impl Sketch2d {
         let Some((a, b)) = self.curve(curve).and_then(|c| c.geom.ends()) else {
             return Err("a closed curve has no end to extend".into());
         };
+        if let Some(Geom::EllipseArc { c, a: major, rb, .. }) = self.curve(curve).map(|c| c.geom.clone()) {
+            return self.extend_oval(curve, pick, (a, b), (c, major, rb));
+        }
         let Ok(me) = self.prim(curve) else { return self.extend_spline(curve, pick, (a, b)) };
         let last = len(sub(me.at(me.span()), pick)) < len(sub(me.at(0.0), pick));
         let end = me.at(if last { me.span() } else { 0.0 });
         // as far as anything there is to reach
         let reach = self.points.iter().map(|p| len(sub([p.x, p.y], end))).fold(0.0, f64::max)
-            + self.curves.iter().map(|c| if let Geom::Circle { r, .. } | Geom::Ellipse { rb: r, .. } = c.geom { r } else { 0.0 }).fold(0.0, f64::max);
+            + self.curves.iter().map(|c| if let Geom::Circle { r, .. } | Geom::Ellipse { rb: r, .. } | Geom::EllipseArc { rb: r, .. } = c.geom { r } else { 0.0 }).fold(0.0, f64::max);
         // a spline may swing out past its points
         let reach = 4.0 * reach + 1.0;
         let way = match me {
@@ -996,27 +1092,22 @@ impl Sketch2d {
     }
 
     /// Part of an ellipse, counter-clockwise from the angle of one place to that of another as
-    /// seen from its centre. Its points are held, as they only mean an ellipse together.
+    /// seen from its centre.
     pub fn add_ellipse_arc(&mut self, c: P, major_end: P, rb: f64, from: P, to: P) -> Result<Id, String> {
         let u = sub(major_end, c);
         let ra = len(u);
         if !(ra > 1e-9 && rb > 1e-9) {
             return Err("an ellipse needs two radii".into());
         }
-        let v = [-u[1] / ra * rb, u[0] / ra * rb];
-        let place = |p: P| {
-            let d = sub(p, c);
-            (len(d) > 1e-9).then(|| (cross(u, d) / (ra * rb)).atan2((d[0] * u[0] + d[1] * u[1]) / (ra * ra)))
-        };
-        let (Some(a), Some(b)) = (place(from), place(to)) else { return Err("the start and the end cannot be the centre".into()) };
-        let turn = (b - a).rem_euclid(std::f64::consts::TAU);
-        if !(1e-6..std::f64::consts::TAU - 1e-6).contains(&turn) {
-            return Err("the start and the end are in the same direction".into());
+        if len(sub(from, c)) < 1e-9 || len(sub(to, c)) < 1e-9 {
+            return Err("the start and the end cannot be the centre".into());
         }
-        let n = crate::spline::ellipse_arc(c, u, v, a, turn);
-        let (p, q) = (n.ctrl[0], n.ctrl[n.ctrl.len() - 1]);
-        let (p, q) = (self.add_point(p[0], p[1]), self.add_point(q[0], q[1]));
-        Ok(self.put_followed(&n, p, q))
+        let Some((a, turn)) = crate::spline::ellipse_turn(c, u, rb, from, to).filter(|(_, t)| (1e-6..TAU - 1e-6).contains(t)) else {
+            return Err("the start and the end are in the same direction".into());
+        };
+        let n = crate::spline::ellipse_arc(c, u, [-u[1] / ra * rb, u[0] / ra * rb], a, turn);
+        let [c, a, from, to] = [c, major_end, n.ctrl[0], n.ctrl[n.ctrl.len() - 1]].map(|q| self.add_point(q[0], q[1]));
+        Ok(self.push_curve(Geom::EllipseArc { c, a, rb, from, to }, false))
     }
 
     /// Whether these curves close into one shape whose positive offset goes inward: several run
@@ -1218,6 +1309,7 @@ impl Sketch2d {
                     handles: handles.iter().map(|h| Ok(Handle { at: img(self, h.at)?, tip: img(self, h.tip)? })).collect::<Result<_, String>>()?,
                 },
                 Geom::Ellipse { c: cc, a, rb } => Geom::Ellipse { c: img(self, cc)?, a: img(self, a)?, rb },
+                Geom::EllipseArc { c: cc, a, rb, from, to } => Geom::EllipseArc { c: img(self, cc)?, a: img(self, a)?, rb, from: img(self, to)?, to: img(self, from)? },
                 // reflection reverses orientation, so an open control-point spline runs back
                 Geom::CpSpline { ctrl, closed, degree } => Geom::CpSpline {
                     ctrl: if closed {
@@ -1241,7 +1333,7 @@ impl Sketch2d {
                     rho,
                 },
             };
-            let round = matches!(g, Geom::Circle { .. });
+            let round = matches!(g, Geom::Circle { .. } | Geom::Ellipse { .. } | Geom::EllipseArc { .. });
             let image = self.push_curve(g, c.construction);
             // the points of the others say how large they are
             if round {
@@ -1277,6 +1369,7 @@ impl Sketch2d {
                     handles: handles.iter().map(|h| Ok(Handle { at: img(self, h.at)?, tip: img(self, h.tip)? })).collect::<Result<_, String>>()?,
                 },
                 Geom::Ellipse { c: cc, a, rb } => Geom::Ellipse { c: img(self, cc)?, a: img(self, a)?, rb },
+                Geom::EllipseArc { c: cc, a, rb, from, to } => Geom::EllipseArc { c: img(self, cc)?, a: img(self, a)?, rb, from: img(self, from)?, to: img(self, to)? },
                 Geom::CpSpline { ctrl, closed, degree } => Geom::CpSpline {
                     ctrl: ctrl.iter().map(|p| img(self, *p)).collect::<Result<_, _>>()?,
                     closed,

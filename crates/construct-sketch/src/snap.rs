@@ -286,7 +286,7 @@ pub fn snap_with(s: &Sketch2d, model: &ModelSnaps, cursor: [f64; 2], px_per_mm: 
             .curves
             .iter()
             .filter_map(|c| match c.geom {
-                Geom::Circle { c, .. } | Geom::Arc { c, .. } | Geom::Ellipse { c, .. } => Some(c),
+                Geom::Circle { c, .. } | Geom::Arc { c, .. } | Geom::Ellipse { c, .. } | Geom::EllipseArc { c, .. } => Some(c),
                 _ => None,
             })
             .collect();

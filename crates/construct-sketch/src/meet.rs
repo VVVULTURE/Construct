@@ -111,6 +111,17 @@ pub fn touching(n: &Nurbs2, off: impl Fn(P) -> (f64, P)) -> Option<f64> {
 /// there, to one side of `b`, where that is least. Without such a place, how much the best one
 /// lacks, as a length, and `false`.
 pub fn alongside(a: &Nurbs2, b: &Nurbs2) -> (f64, bool) {
+    let (all, lack) = side_by_side(a, b);
+    match all.iter().map(|x| x.2).min_by(|x, y| x.abs().total_cmp(&y.abs())) {
+        Some(far) => (far, true),
+        None => (lack, false),
+    }
+}
+
+/// Every place where two curves run the same way side by side between their ends, as the
+/// parameters on both and how far apart they are, to one side of `b`; and how much the best
+/// other place lacks of being one.
+fn side_by_side(a: &Nurbs2, b: &Nurbs2) -> (Vec<(f64, f64, f64)>, f64) {
     let unit = |d: P| {
         let k = d[0].hypot(d[1]).max(1e-300);
         [d[0] / k, d[1] / k]
@@ -139,9 +150,13 @@ pub fn alongside(a: &Nurbs2, b: &Nurbs2) -> (f64, bool) {
             (*u, t, miss(*u, t).0)
         })
         .collect();
-    let mut best: Option<f64> = None;
+    let mut out = Vec::new();
     for w in across.windows(2).filter(|w| w[0].2[0] * w[1].2[0] <= 0.0) {
         let (mut u, mut t) = ((w[0].0 + w[1].0) / 2.0, (w[0].1 + w[1].1) / 2.0);
+        // on both sides of where a closed curve starts
+        if b.is_closed() && (w[0].1 - w[1].1).abs() > (db.1 - db.0) / 2.0 {
+            t += (db.1 - db.0) / 2.0;
+        }
         let mut settled = false;
         for _ in 0..40 {
             let (f, _) = miss(u, t);
@@ -165,21 +180,15 @@ pub fn alongside(a: &Nurbs2, b: &Nurbs2) -> (f64, bool) {
             }
         }
         if settled {
-            let far = miss(u, t).1;
-            if best.is_none_or(|x| far.abs() < x.abs()) {
-                best = Some(far);
-            }
+            out.push((round(u, a), round(t, b), miss(u, t).1));
         }
     }
-    if let Some(far) = best {
-        return (far, true);
-    }
     let lack = across.iter().map(|x| x.2[0]).min_by(|x, y| x.abs().total_cmp(&y.abs())).unwrap_or(1.0);
-    (lack * size, false)
+    (out, lack * size)
 }
 
-/// Where two curves cross or an end of one lies on the other, as the parameters on both. Two
-/// that only touch between their ends, without crossing, may be missed.
+/// Where two curves cross or touch, or an end of one lies on the other, as the parameters on
+/// both.
 pub fn crossings(a: &Nurbs2, b: &Nurbs2) -> Vec<(f64, f64)> {
     const ON: f64 = 1e-7;
     let (pa, pb) = (places(a), places(b));
@@ -197,6 +206,23 @@ pub fn crossings(a: &Nurbs2, b: &Nurbs2) -> Vec<(f64, f64)> {
         add(&mut out, nearest(a, b.eval(u)).0, u);
     }
     let within = |u: f64, n: &Nurbs2| u.clamp(n.domain().0, n.domain().1);
+    let settle = |u: f64, t: f64| {
+        let (mut ua, mut ub) = (within(u, a), within(t, b));
+        for _ in 0..30 {
+            let ((qa, da), (qb, db)) = (a.eval_d(ua), b.eval_d(ub));
+            let f = [qa[0] - qb[0], qa[1] - qb[1]];
+            let den = da[1] * db[0] - da[0] * db[1];
+            if den == 0.0 {
+                break;
+            }
+            let (sa, sb) = ((f[0] * db[1] - f[1] * db[0]) / den, (f[0] * da[1] - f[1] * da[0]) / den);
+            (ua, ub) = (within(ua + sa, a), within(ub + sb, b));
+            if sa.abs() < 1e-15 && sb.abs() < 1e-15 {
+                break;
+            }
+        }
+        (ua, ub)
+    };
     for v in pa.windows(2) {
         let ((u0, p), (u1, q)) = (v[0], v[1]);
         for w in pb.windows(2) {
@@ -217,21 +243,35 @@ pub fn crossings(a: &Nurbs2, b: &Nurbs2) -> Vec<(f64, f64)> {
             if !(-0.5..=1.5).contains(&x) || !(-0.5..=1.5).contains(&y) {
                 continue;
             }
-            let (mut ua, mut ub) = (within(u0 + (u1 - u0) * x, a), within(t0 + (t1 - t0) * y, b));
-            for _ in 0..30 {
-                let ((qa, da), (qb, db)) = (a.eval_d(ua), b.eval_d(ub));
-                let f = [qa[0] - qb[0], qa[1] - qb[1]];
-                let den = da[1] * db[0] - da[0] * db[1];
-                if den == 0.0 {
-                    break;
-                }
-                let (sa, sb) = ((f[0] * db[1] - f[1] * db[0]) / den, (f[0] * da[1] - f[1] * da[0]) / den);
-                (ua, ub) = (within(ua + sa, a), within(ub + sb, b));
-                if sa.abs() < 1e-15 && sb.abs() < 1e-15 {
-                    break;
-                }
-            }
+            let (ua, ub) = settle(u0 + (u1 - u0) * x, t0 + (t1 - t0) * y);
             add(&mut out, ua, ub);
+        }
+    }
+    // where they only touch: two that go through each other by less than can be told do so once
+    let sides = side_by_side(a, b).0;
+    let step = pa.windows(2).chain(pb.windows(2)).map(|w| dist(w[0].1, w[1].1)).fold(0.0, f64::max);
+    // two that reach a little into each other cross on both sides of there, closer together
+    // than the places looked at
+    let (lo, hi) = a.domain();
+    for (u, _, _) in sides.iter().filter(|x| x.2.abs() >= ON && x.2.abs() < step) {
+        for k in 0..14 {
+            let far = (hi - lo) * 0.05 / f64::powi(2.0, k);
+            for v in [u - far, u + far] {
+                let v = if a.is_closed() { lo + (v - lo).rem_euclid(hi - lo) } else { within(v, a) };
+                let (ua, ub) = settle(v, nearest(b, a.eval(v)).0);
+                add(&mut out, ua, ub);
+            }
+        }
+    }
+    for (u, t, _) in sides.into_iter().filter(|x| x.2.abs() < ON) {
+        let same = |v: f64| (1..=4).all(|i| {
+            let q = a.eval(u + (v - u) * i as f64 / 4.0);
+            dist(nearest(b, q).1, q) < ON
+        });
+        let ends = [a.domain().0, a.domain().1];
+        if !out.iter().any(|(v, _)| ends.contains(v) && same(*v)) {
+            out.retain(|(v, _)| !same(*v));
+            out.push((u, t));
         }
     }
     out.sort_by(|x, y| x.0.total_cmp(&y.0));
@@ -337,6 +377,46 @@ mod tests {
         // two that cross are not touching where they cross
         let (d, there) = alongside(&w, &straight([-5.0, 1.0], [50.0, 1.0]));
         assert!(there && d.abs() > 0.5, "{d}");
+    }
+
+    /// Curves that touch without crossing do so once, wherever on them it is, also when they are
+    /// a hair apart or a hair into each other, and not when they are farther.
+    #[test]
+    fn touching_counts_once() {
+        let mut n = 0;
+        for k in 0..60 {
+            // an ellipse, and what touches it at a place where theory gives its slope and bend
+            let (t, big, small) = (0.05 + k as f64 * 0.1037, 8.0, 3.0);
+            let e = ellipse([0.0, 0.0], [big, 0.0], small);
+            let q = [big * f64::cos(t), small * f64::sin(t)];
+            let out = [q[0] / (big * big), q[1] / (small * small)];
+            let m = out[0].hypot(out[1]);
+            let (out, bend) = ([out[0] / m, out[1] / m], big * small / (big * f64::sin(t)).hypot(small * f64::cos(t)).powi(3));
+            for gap in [0.0, 3e-9, -3e-9] {
+                let off = |d: f64| [q[0] + out[0] * (d + gap), q[1] + out[1] * (d + gap)];
+                let c = off(0.0);
+                let line = straight([c[0] - out[1] * 30.0, c[1] + out[0] * 30.0], [c[0] + out[1] * 17.0, c[1] - out[0] * 17.0]);
+                // round it from outside, and inside it with a tighter bend than its own
+                let outer = circle(off(5.0), 5.0);
+                let inner = circle(off(-0.5 / bend.max(8.0 / 9.0)), 0.5 / bend.max(8.0 / 9.0));
+                let curve = fit_spline(&[off(3.0), [off(0.0)[0] + out[1], off(0.0)[1] - out[0]], [off(4.0)[0] + 9.0 * out[1], off(4.0)[1] - 9.0 * out[0]]], false).unwrap();
+                for o in [&line, &outer, &inner] {
+                    for (x, y) in [(&e, o), (o, &e)] {
+                        let hits = crossings(x, y);
+                        assert_eq!(hits.len(), 1, "{k} {gap}: {hits:?}");
+                        assert!(dist(x.eval(hits[0].0), q) < 1e-4 && dist(y.eval(hits[0].1), q) < 1e-4);
+                        n += 1;
+                    }
+                }
+                // through it and not along it: as many as from the other side
+                assert_eq!(crossings(&curve, &e).len(), crossings(&e, &curve).len());
+            }
+            let clear = [q[0] + out[0] * 5.001, q[1] + out[1] * 5.001];
+            assert!(crossings(&e, &circle(clear, 5.0)).is_empty());
+            let deep = [q[0] + out[0] * 4.999, q[1] + out[1] * 4.999];
+            assert_eq!(crossings(&e, &circle(deep, 5.0)).len(), 2);
+        }
+        assert_eq!(n, 1080);
     }
 
     #[test]

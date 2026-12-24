@@ -426,7 +426,7 @@ impl Sketch2d {
                     Some(Seg::Spline { n: n.reversed(), curve: cid })
                 }
             }
-            Geom::Conic { a, .. } => {
+            Geom::Conic { a, .. } | Geom::EllipseArc { from: a, .. } => {
                 let n = self.nurbs(cid)?;
                 if dsu.find(a) == from {
                     Some(Seg::Spline { n, curve: cid })
@@ -719,6 +719,7 @@ impl Sketch2d {
                 Geom::Spline { closed: false, .. }
                 | Geom::CpSpline { closed: false, .. }
                 | Geom::Nurbs { .. }
+                | Geom::EllipseArc { .. }
                 | Geom::Conic { .. } => {
                     let n = self.nurbs(c.id).ok_or("the curve cannot be built")?;
                     let (a, b) = (n.eval(n.domain().0), n.eval(n.domain().1));

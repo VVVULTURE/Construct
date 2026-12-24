@@ -292,7 +292,12 @@ fn damaged_curves_are_refused() {
     let (e, ..) = s.add_ellipse([0.0, 0.0], [8.0, 0.0], 3.0);
     s.add_line_xy([0.0, -9.0], [0.0, 9.0]);
     s.trim(e, [7.0, 0.0]).unwrap();
-    let Geom::Nurbs { ctrl, weights, knots, degree } = s.curve(e).unwrap().geom.clone() else { panic!() };
+    // as files from before parts of ellipses had a kind of their own hold them
+    let n = s.nurbs(e).unwrap();
+    let (a, b) = s.curve(e).unwrap().geom.ends().unwrap();
+    let last = n.ctrl.len() - 1;
+    let ctrl: Vec<_> = n.ctrl.iter().enumerate().map(|(i, q)| if i == 0 { a } else if i == last { b } else { s.add_point(q[0], q[1]) }).collect();
+    let (weights, knots, degree) = (n.weights, n.knots, n.degree);
     let mut with = |g: Geom| {
         s.curves.iter_mut().find(|c| c.id == e).unwrap().geom = g;
         s.validate().is_ok()
@@ -675,4 +680,193 @@ fn part_of_an_ellipse() {
         assert!(s.add_ellipse_arc([5.0, 5.0], [5.0, 25.0], 8.0, bad.0, bad.1).is_err());
     }
     assert!(s.add_ellipse_arc([5.0, 5.0], [5.0, 5.0], 8.0, [9.0, 9.0], [0.0, 0.0]).is_err());
+}
+
+/// How far the curve is from an ellipse round `c` with the major radius to `a`, at worst.
+fn off_ellipse(s: &Sketch2d, id: u32, (c, a, rb): (P, P, f64)) -> f64 {
+    let (ux, uy) = (a[0] - c[0], a[1] - c[1]);
+    let ra = ux.hypot(uy);
+    let level = |p: P| {
+        let d = [p[0] - c[0], p[1] - c[1]];
+        (((d[0] * ux + d[1] * uy) / ra / ra).powi(2) + ((ux * d[1] - uy * d[0]) / ra / rb).powi(2) - 1.0).abs()
+    };
+    s.nurbs(id).unwrap().sample(40).into_iter().map(level).fold(0.0, f64::max)
+}
+
+fn area_of(s: &Sketch2d) -> f64 {
+    let (r, issues) = s.regions();
+    assert_eq!((r.len(), issues.len()), (1, 0), "{issues:?}");
+    r[0].outer.signed_area().abs()
+}
+
+#[test]
+fn a_line_that_only_touches_cuts() {
+    let mut s = Sketch2d::default();
+    let (e, ..) = s.add_ellipse([0.0, 0.0], [8.0, 0.0], 3.0);
+    s.add_line_xy([-9.0, 3.0], [10.0, 3.0]);
+    s.add_line_xy([-9.0, -3.0], [10.0, -3.0]);
+    s.trim(e, [8.0, 0.1]).unwrap();
+    let (a, b) = s.curve(e).unwrap().geom.ends().unwrap();
+    assert!(far(s.pos(a).unwrap(), [0.0, 3.0]) < 1e-6 && far(s.pos(b).unwrap(), [0.0, -3.0]) < 1e-6);
+    assert!(s.nurbs(e).unwrap().sample(30).iter().all(|p| p[0] < 1e-6));
+    // a spline over a circle, touching its top
+    let mut s = Sketch2d::default();
+    let (c, _) = s.add_circle([0.0, 0.0], 5.0);
+    let (w, ..) = s.add_spline(&[[-12.0, 9.0], [0.0, 5.0], [12.0, 9.0]], false);
+    s.add_line_xy([0.0, 0.0], [0.0, -9.0]);
+    s.trim(c, [5.0, 0.0]).unwrap();
+    assert!(matches!(s.curve(c).unwrap().geom, Geom::Arc { .. }));
+    s.trim(w, [6.0, 6.5]).unwrap();
+    assert!(s.nurbs(w).unwrap().sample(30).iter().all(|p| p[0] < 1e-6));
+}
+
+#[test]
+fn what_is_left_of_an_ellipse_is_one_and_has_sizes() {
+    let mut s = Sketch2d::default();
+    let (e, c, a) = s.add_ellipse([0.0, 0.0], [8.0, 0.0], 3.0);
+    s.point_mut(c).unwrap().fixed = true;
+    let (l, ..) = s.add_line_xy([-20.0, 0.0], [20.0, 0.0]);
+    s.constrain(Kind::Horizontal(l));
+    s.constrain(Kind::PointOnCurve(c, l));
+    s.constrain(Kind::PointOnCurve(a, l));
+    s.trim(e, [0.0, -3.0]).unwrap();
+    assert!(matches!(s.curve(e).unwrap().geom, Geom::EllipseArc { .. }), "{:?}", s.curve(e));
+    s.trim(l, [19.0, 0.0]).unwrap();
+    s.trim(l, [-19.0, 0.0]).unwrap();
+    let pi = std::f64::consts::PI;
+    assert!((area_of(&s) / (pi * 12.0) - 1.0).abs() < 2e-3, "{}", area_of(&s));
+    // half as wide again and twice as high
+    s.constrain(Kind::Distance { a: c, b: a, value: "12".into() });
+    s.constrain(Kind::Radius { c: e, value: "6".into() });
+    assert_eq!(s.measure(&Kind::Radius { c: e, value: String::new() }), Some(3.0));
+    let r = solve(&mut s, &lengths);
+    assert!(r.ok(), "{r:?}");
+    let to = s.pos(a).unwrap();
+    assert!((to[0].hypot(to[1]) - 12.0).abs() < 1e-9 && off_ellipse(&s, e, ([0.0; 2], to, 6.0)) < 1e-9, "{}", off_ellipse(&s, e, ([0.0; 2], to, 6.0)));
+    assert!((area_of(&s) / (pi * 36.0) - 1.0).abs() < 2e-3, "{}", area_of(&s));
+    let t: Sketch2d = serde_json::from_str(&serde_json::to_string(&s).unwrap()).unwrap();
+    assert_eq!(t, s);
+    // out of a damaged file
+    for bad in [0.0, -1.0, f64::NAN, f64::INFINITY] {
+        let mut s = s.clone();
+        let Geom::EllipseArc { rb, .. } = &mut s.curves.iter_mut().find(|x| x.id == e).unwrap().geom else { panic!() };
+        *rb = bad;
+        assert!(s.validate().is_err(), "{bad}");
+        let _ = s.regions();
+    }
+}
+
+#[test]
+fn pieces_of_an_ellipse_stay_one() {
+    let mut s = Sketch2d::default();
+    let (e, c, a) = s.add_ellipse([2.0, 1.0], [10.0, 7.0], 4.0);
+    for p in [c, a] {
+        s.point_mut(p).unwrap().fixed = true;
+    }
+    s.add_line_xy([2.0, -20.0], [2.0, 20.0]);
+    s.add_line_xy([-20.0, 1.0], [20.0, 1.0]);
+    let all = s.break_at_crossings(e).unwrap();
+    assert_eq!(all.len(), 4);
+    let mut higher = s.clone();
+    higher.constrain(Kind::Radius { c: all[2], value: "5.5".into() });
+    let r = solve(&mut higher, &lengths);
+    assert!(r.ok(), "{r:?}");
+    for id in &all {
+        assert!(off_ellipse(&higher, *id, ([2.0, 1.0], [10.0, 7.0], 5.5)) < 1e-9);
+    }
+    // one taken away, and the next lengthened over where it was
+    let (_, end) = s.curve(all[0]).unwrap().geom.ends().unwrap();
+    let to = s.nurbs(all[1]).unwrap();
+    let to = to.eval(to.domain().1);
+    s.delete(&[all[1]]);
+    let at = s.pos(end).unwrap();
+    s.extend(all[0], at).unwrap();
+    let n = s.nurbs(all[0]).unwrap();
+    assert!(far(n.eval(n.domain().1), to) < 1e-6, "{:?} {to:?}", n.eval(n.domain().1));
+    assert!(off_ellipse(&s, all[0], ([2.0, 1.0], [10.0, 7.0], 4.0)) < 1e-9);
+    // backwards, from its start, as far as the last piece begins: there is a line there
+    let start = s.pos(s.curve(all[0]).unwrap().geom.ends().unwrap().0).unwrap();
+    s.delete(&[all[3]]);
+    s.extend(all[0], start).unwrap();
+    assert!(off_ellipse(&s, all[0], ([2.0, 1.0], [10.0, 7.0], 4.0)) < 1e-9);
+}
+
+#[test]
+fn part_of_an_ellipse_holds_on_to_others() {
+    // a line going on from it without a corner, as its height is changed
+    let mut s = Sketch2d::default();
+    let e = s.add_ellipse_arc([0.0, 0.0], [20.0, 0.0], 8.0, [10.0, 9.0], [-10.0, 9.0]).unwrap();
+    let Geom::EllipseArc { c, a, to, .. } = s.curve(e).unwrap().geom else { panic!() };
+    for p in [c, a] {
+        s.point_mut(p).unwrap().fixed = true;
+    }
+    let q = s.add_point(-30.0, 2.0);
+    let l = s.add_line(to, q);
+    s.constrain(Kind::Tangent(e, l));
+    s.constrain(Kind::Length { l, value: "15".into() });
+    for h in ["8", "13", "5"] {
+        s.constraints.retain(|k| !matches!(k.kind, Kind::Radius { .. }));
+        s.constrain(Kind::Radius { c: e, value: h.into() });
+        let r = solve(&mut s, &lengths);
+        assert!(r.ok(), "{h}: {r:?}");
+        let (n, rb) = (s.nurbs(e).unwrap(), h.parse::<f64>().unwrap());
+        assert!(off_ellipse(&s, e, ([0.0; 2], [20.0, 0.0], rb)) < 1e-9);
+        let (p, d) = n.eval_d(n.domain().1);
+        let (t, q) = (s.pos(to).unwrap(), s.pos(q).unwrap());
+        assert!(far(p, t) < 1e-9 && (d[0] * (q[1] - t[1]) - d[1] * (q[0] - t[0])).abs() < 1e-6 * d[0].hypot(d[1]) * 15.0);
+    }
+    // its mirror image goes with it
+    let (axis, u, v) = s.add_line_xy([30.0, -5.0], [30.0, 5.0]);
+    for p in [u, v] {
+        s.point_mut(p).unwrap().fixed = true;
+    }
+    let m = s.mirror_curves(&[e], axis).unwrap()[0];
+    s.constraints.retain(|k| !matches!(k.kind, Kind::Radius { .. }));
+    s.constrain(Kind::Radius { c: e, value: "9".into() });
+    let r = solve(&mut s, &lengths);
+    assert!(r.ok(), "{r:?}");
+    assert!(off_ellipse(&s, m, ([60.0, 0.0], [40.0, 0.0], 9.0)) < 1e-8);
+    // the same stretch of it: the upper side
+    assert!(s.nurbs(m).unwrap().sample(20).iter().all(|p| p[1] > 1.0));
+    // two on their own made equal
+    let (o, ..) = s.add_ellipse([0.0, 50.0], [7.0, 52.0], 2.0);
+    s.constrain(Kind::Equal(e, o));
+    let r = solve(&mut s, &lengths);
+    assert!(r.ok(), "{r:?}");
+    let Geom::Ellipse { c, a, rb } = s.curve(o).unwrap().geom else { panic!() };
+    assert!((rb - 9.0).abs() < 1e-8 && (far(s.pos(c).unwrap(), s.pos(a).unwrap()) - 20.0).abs() < 1e-8);
+}
+
+#[test]
+fn a_trimmed_shape_stays_closed() {
+    // a plate with a round end, cut out of a circle and lines that ran past each other
+    let mut s = Sketch2d::default();
+    let (c, o) = s.add_circle([0.0, 0.0], 10.0);
+    s.point_mut(o).unwrap().fixed = true;
+    let (top, ..) = s.add_line_xy([-20.0, 6.0], [40.0, 6.0]);
+    let (low, ..) = s.add_line_xy([-20.0, -6.0], [40.0, -6.0]);
+    let (side, ..) = s.add_line_xy([30.0, -20.0], [30.0, 20.0]);
+    for l in [top, low] {
+        s.constrain(Kind::Horizontal(l));
+    }
+    s.constrain(Kind::Vertical(side));
+    for (l, at) in [(top, [-15.0, 6.0]), (top, [38.0, 6.0]), (low, [-15.0, -6.0]), (low, [38.0, -6.0]), (side, [30.0, 15.0]), (side, [30.0, -15.0]), (c, [10.0, 0.0]), (c, [0.0, 10.0]), (c, [0.0, -10.0])] {
+        s.trim(l, at).unwrap();
+    }
+    let (r, issues) = s.regions();
+    assert_eq!((r.len(), issues.len()), (1, 0), "{issues:?}");
+    let area = |r: f64, h: f64, x: f64| {
+        // left of the middle, the circle between the two lines; right of it, the plate
+        let t = (h / r).asin();
+        2.0 * h * x + 2.0 * (r * r * t / 2.0 + h * (r * r - h * h).sqrt() / 2.0)
+    };
+    assert!((area_of(&s) / area(10.0, 6.0, 30.0) - 1.0).abs() < 1e-3, "{}", area_of(&s));
+    // every size of it changed
+    s.constrain(Kind::Radius { c, value: "14".into() });
+    s.constrain(Kind::PointLineDistance { p: o, l: top, value: "8".into() });
+    s.constrain(Kind::PointLineDistance { p: o, l: low, value: "8".into() });
+    s.constrain(Kind::PointLineDistance { p: o, l: side, value: "50".into() });
+    let r = solve(&mut s, &lengths);
+    assert!(r.ok() && r.conflicting.is_empty(), "{r:?}");
+    assert!((area_of(&s) / area(14.0, 8.0, 50.0) - 1.0).abs() < 1e-3, "{} {}", area_of(&s), area(14.0, 8.0, 50.0));
 }

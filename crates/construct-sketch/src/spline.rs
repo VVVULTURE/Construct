@@ -724,6 +724,23 @@ pub fn ellipse_arc(c: [f64; 2], u: [f64; 2], v: [f64; 2], from: f64, turn: f64) 
     Nurbs2 { degree: 2, knots, ctrl, weights }
 }
 
+/// The angles, as [`ellipse_arc`] takes them, at which part of an ellipse with semi-axis `u` and
+/// minor radius `rb` starts and how far it turns, counter-clockwise from the direction of one
+/// place to that of another. `None` where there is no such part.
+pub fn ellipse_turn(c: [f64; 2], u: [f64; 2], rb: f64, from: [f64; 2], to: [f64; 2]) -> Option<(f64, f64)> {
+    let ra = u[0].hypot(u[1]);
+    if !(ra > 1e-9 && rb > 1e-9) {
+        return None;
+    }
+    let place = |p: [f64; 2]| {
+        let d = [p[0] - c[0], p[1] - c[1]];
+        (d[0].hypot(d[1]) > 1e-9).then(|| ((u[0] * d[1] - u[1] * d[0]) / (ra * rb)).atan2((d[0] * u[0] + d[1] * u[1]) / (ra * ra)))
+    };
+    let (a, b) = (place(from)?, place(to)?);
+    let turn = (b - a).rem_euclid(std::f64::consts::TAU);
+    (1e-9..std::f64::consts::TAU - 1e-9).contains(&turn).then_some((a, turn))
+}
+
 /// An exact full ellipse: centre `c`, semi-axis vector `major` (the direction and length of
 /// the major radius), minor radius `rb`. Starts at `c + major`, counter-clockwise.
 pub fn ellipse(c: [f64; 2], major: [f64; 2], rb: f64) -> Nurbs2 {

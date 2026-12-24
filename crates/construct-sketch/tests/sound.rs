@@ -217,8 +217,9 @@ fn pieces_of_a_line_or_arc_stay_in_line() {
     let mut broken = s.clone();
     s.trim(l, [15.0, 0.0]).unwrap();
     let rep = solve(&mut s, &eval);
-    // each of the two new ends can only slide along
-    assert_eq!((rep.dof, rep.redundant_equations), (dof + 2, 0));
+    // the two new ends are held where the line meets those that cut it
+    assert_eq!((rep.dof, rep.redundant_equations), (dof, 0));
+    // broken, each of them can slide along
     broken.break_at_crossings(l).unwrap();
     let rep = solve(&mut broken, &eval);
     assert_eq!((rep.dof, rep.redundant_equations), (dof + 2, 0));
