@@ -177,6 +177,8 @@ pub struct SizeFigures {
     pub bounds: Option<(f64, f64)>,
     /// A class such as H7.
     pub class: Option<String>,
+    /// Only for reference.
+    pub aside: bool,
     /// The largest unit it is given in.
     pub unit: f64,
     /// What it has that is not known here.
@@ -187,13 +189,47 @@ pub struct SizeFigures {
 pub struct ToleranceFigures {
     pub size: Option<f64>,
     pub round: bool,
+    /// How many datums it names, where that can be told.
+    pub datums: Option<usize>,
     pub odd: Option<String>,
+}
+
+/// Whether words beside an annotation leave it what it is: how often there is such a thing, a
+/// sign, the name of a face, a datum's letter.
+fn says_nothing(words: &str) -> bool {
+    let w = words.trim();
+    let count = w.trim_end_matches('R').trim_end().trim_end_matches(['x', 'X']).trim_end();
+    let name = w.strip_prefix('F').is_some_and(|n| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit() || c == '.'));
+    let sign = (w.starts_with("\\X2\\") && w.ends_with("\\X0\\") && w.len() == 12) || (w.starts_with("#{") && w.find('}') == Some(w.len() - 1)) || (w.starts_with("<!") && w.find('>') == Some(w.len() - 1));
+    w.is_empty() || w == "/n" || count.bytes().all(|b| b.is_ascii_digit()) || name || sign || (w.len() == 1 && w.bytes().all(|b| b.is_ascii_uppercase()))
+}
+
+/// The words that stand with a feature and could change what is said of it: a file has them as
+/// nothing but text, such as MAX, L1<>L2 or 4 COPLANAR SURFACES.
+fn words(f: &File) -> HashMap<u64, String> {
+    let texts: HashMap<u64, u64> = f.with("PROPERTY_DEFINITION").into_iter().filter(|s| args(s.1, "PROPERTY_DEFINITION").is_some_and(|a| a[0] == "'semantic text'")).filter_map(|s| Some((s.0, *refs(s.1).first()?))).collect();
+    let mut out: HashMap<u64, Vec<String>> = HashMap::new();
+    for (_, s) in f.with("PROPERTY_DEFINITION_REPRESENTATION") {
+        let [text, list] = refs(s)[..] else { continue };
+        let Some(on) = texts.get(&text) else { continue };
+        let lines = refs(f.get(list)).into_iter().filter_map(|i| Some(args(f.get(i), "DESCRIPTIVE_REPRESENTATION_ITEM")?.get(1)?.trim_matches('\'').to_string()));
+        out.entry(*on).or_default().extend(lines);
+    }
+    out.into_iter()
+        // (some files hang the general notes on any feature)
+        .filter(|(_, l)| !l.iter().any(|w| w.trim_start().starts_with("NOTES")))
+        .filter_map(|(on, l)| {
+            let l: Vec<&str> = l.iter().filter(|w| !says_nothing(w)).map(|w| w.trim()).collect();
+            (!l.is_empty()).then(|| (on, format!("the words '{}' with it, which are only text", l.join(" "))))
+        })
+        .collect()
 }
 
 /// The figures of all sizes and tolerances in the order of their numbers, in which ogeom gives
 /// them.
 pub fn figures(text: &str) -> (Vec<SizeFigures>, Vec<ToleranceFigures>) {
     let f = File::new(text);
+    let words = words(&f);
     let mut allowed: HashMap<u64, Vec<u64>> = HashMap::new();
     for (_, s) in f.with("PLUS_MINUS_TOLERANCE") {
         if let [range, dim] = refs(s)[..] {
@@ -209,6 +245,14 @@ pub fn figures(text: &str) -> (Vec<SizeFigures>, Vec<ToleranceFigures>) {
             let Some((v, unit)) = f.figure(id, 4) else {
                 if parts(s).iter().any(|p| p.ends_with("MEASURE_WITH_UNIT")) {
                     out.odd = Some("a unit that is not known here".into());
+                }
+                // a mark that makes it another kind of size, or several
+                match args(s, "DESCRIPTIVE_REPRESENTATION_ITEM") {
+                    Some(a) if a.get(1) == Some(&"'auxiliary'") => out.aside = true,
+                    Some(a) if a.get(1).is_some_and(|w| says_nothing(w.trim_matches('\''))) => {}
+                    Some(a) => out.odd = Some(format!("the mark {}", a.get(1).unwrap_or(&""))),
+                    None if parts(s).contains(&"COMPOUND_REPRESENTATION_ITEM") => out.odd = Some("several marks".into()),
+                    None => {}
                 }
                 continue;
             };
@@ -252,6 +296,9 @@ pub fn figures(text: &str) -> (Vec<SizeFigures>, Vec<ToleranceFigures>) {
                 out.odd = Some("a tolerance that is not known here".into());
             }
         }
+        if out.odd.is_none() {
+            out.odd = std::iter::once(dim).chain(refs(f.get(dim))).find_map(|i| words.get(&i).cloned());
+        }
         out
     });
     let zones = f.with("TOLERANCE_ZONE");
@@ -266,20 +313,41 @@ pub fn figures(text: &str) -> (Vec<SizeFigures>, Vec<ToleranceFigures>) {
         let first = |i: usize| a.get(i).and_then(|a| refs(a).first().copied()).unwrap_or(0);
         let mut out = ToleranceFigures { size: f.figure(first(2), 4).map(|v| v.0), ..Default::default() };
         let odd = [("GEOMETRIC_TOLERANCE_WITH_DEFINED_UNIT", "it is for each so much of the face"), ("GEOMETRIC_TOLERANCE_WITH_DEFINED_AREA_UNIT", "it is for each so much of the face"), ("GEOMETRIC_TOLERANCE_WITH_MAXIMUM_TOLERANCE", "it has a largest value"), ("UNEQUALLY_DISPOSED_GEOMETRIC_TOLERANCE", "its zone lies more to one side"), ("MODIFIED_GEOMETRIC_TOLERANCE", "it has a modifier")];
+        let known = ["GEOMETRIC_TOLERANCE", "GEOMETRIC_TOLERANCE_WITH_DATUM_REFERENCE", "GEOMETRIC_TOLERANCE_WITH_MODIFIERS", &name];
         out.odd = odd.iter().find(|o| parts(s).contains(&o.0)).map(|o| o.1.to_string());
+        if out.odd.is_none() && parts(s).iter().any(|p| !known.contains(p)) {
+            out.odd = Some("it has something that is not known here".into());
+        }
         let what = parts(f.get(first(3)));
         if what.iter().any(|p| p.starts_with("ALL_AROUND") || p.starts_with("BETWEEN")) {
             out.odd = Some("it goes all round, or from one place to another".into());
         }
+        if let Some(w) = words.get(&first(3)).or_else(|| words.get(&id)).filter(|_| out.odd.is_none()) {
+            out.odd = Some(format!("it has {w}"));
+        }
+        // its datums: in a system of them, or each by itself
+        let named = args(s, "GEOMETRIC_TOLERANCE_WITH_DATUM_REFERENCE").and_then(|d| d.first().copied()).or_else(|| a.get(4).copied()).unwrap_or("");
+        out.datums = refs(named).into_iter().map(|d| match args(f.get(d), "DATUM_SYSTEM") {
+            Some(l) => l.get(4).map(|l| {
+                let own = refs(l);
+                // (of several that are one datum each may have its own modifiers)
+                let parts_of = own.iter().flat_map(|c| args(f.get(*c), "DATUM_REFERENCE_COMPARTMENT").and_then(|a| a.get(4).map(|b| refs(b))).unwrap_or_default());
+                if parts_of.into_iter().any(|e| args(f.get(e), "DATUM_REFERENCE_ELEMENT").is_some_and(|a| a.get(5).is_some_and(|m| *m != "$"))) {
+                    out.odd = Some("it has modifiers that are not known here".into());
+                }
+                own.len()
+            }),
+            None => Some(1),
+        }).sum();
         for (zone, z) in &zones {
             let Some(a) = args(z, "TOLERANCE_ZONE").filter(|a| a.len() == 6 && refs(a[4]).contains(&id)) else { continue };
             let form = refs(a[5]).first().map_or("", |i| f.get(*i));
-            out.round |= ["cylindrical or circular", "within a cylinder", "within a circle"].iter().any(|f| form.contains(f));
-            if form.contains("non uniform") {
-                out.odd = Some("its zone changes along the face".into());
-            }
-            if form.contains("spherical") {
+            let is = |of: &[&str]| of.iter().any(|f| form.contains(f));
+            out.round |= is(&["cylindrical or circular", "within a cylinder", "within a circle"]);
+            if is(&["spher"]) {
                 out.odd = Some("its zone is a ball".into());
+            } else if !out.round && !is(&["between two"]) {
+                out.odd = Some("its zone has a form that is not known here".into());
             }
             if more.contains(zone) {
                 out.odd = Some("its zone stands out, or changes".into());
@@ -395,6 +463,31 @@ ENDSEC;";
         near(tolerances[0].size, 0.254);
         near(tolerances[1].size, -0.2);
         assert_eq!(tolerances.iter().map(|t| (t.round, t.odd.is_some())).collect::<Vec<_>>(), [(false, false), (true, false), (false, true)]);
+    }
+
+    /// What stands beside a figure only as a mark or as words, and changes what it says, is not
+    /// lost without a word; nor a datum, nor what a common one has of its own.
+    #[test]
+    fn marks_and_words_are_not_lost() {
+        let text = "DATA;
+#1=(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT(.MILLI.,.METRE.));#2=(LENGTH_MEASURE_WITH_UNIT()MEASURE_REPRESENTATION_ITEM()MEASURE_WITH_UNIT(LENGTH_MEASURE(5.),#1)REPRESENTATION_ITEM(''));
+#3=DESCRIPTIVE_REPRESENTATION_ITEM('dimensional note','auxiliary');#4=DESCRIPTIVE_REPRESENTATION_ITEM('dimensional note','theoretical');
+#5=SHAPE_DIMENSION_REPRESENTATION('',(#2,#3),#99);#6=SHAPE_DIMENSION_REPRESENTATION('',(#2,#4),#99);#7=SHAPE_DIMENSION_REPRESENTATION('',(#2),#99);
+#10=DIMENSIONAL_SIZE(#20,'radius');#11=DIMENSIONAL_SIZE(#21,'radius');#12=DIMENSIONAL_SIZE(#22,'radius');
+#14=DIMENSIONAL_CHARACTERISTIC_REPRESENTATION(#10,#5);#15=DIMENSIONAL_CHARACTERISTIC_REPRESENTATION(#10,#6);#16=DIMENSIONAL_CHARACTERISTIC_REPRESENTATION(#11,#7);#17=DIMENSIONAL_CHARACTERISTIC_REPRESENTATION(#12,#7);
+#20=SHAPE_ASPECT('','',#99,.T.);#21=SHAPE_ASPECT('','',#99,.T.);#22=SHAPE_ASPECT('','',#99,.T.);
+#30=PROPERTY_DEFINITION('semantic text','',#21);#31=DESCRIPTIVE_REPRESENTATION_ITEM('','2X');#32=DESCRIPTIVE_REPRESENTATION_ITEM('','MAX');#33=REPRESENTATION('',(#31,#32),#99);#34=PROPERTY_DEFINITION_REPRESENTATION(#30,#33);
+#35=PROPERTY_DEFINITION('semantic text','',#22);#36=REPRESENTATION('',(#31),#99);#37=PROPERTY_DEFINITION_REPRESENTATION(#35,#36);
+#40=FLATNESS_TOLERANCE('','',#2,#21);#41=FLATNESS_TOLERANCE('','',#2,#20);
+#42=(GEOMETRIC_TOLERANCE('','',#2,#20)GEOMETRIC_TOLERANCE_WITH_DATUM_REFERENCE((#50))POSITION_TOLERANCE());#43=(GEOMETRIC_TOLERANCE('','',#2,#20)GEOMETRIC_TOLERANCE_WITH_DATUM_REFERENCE((#51))POSITION_TOLERANCE());
+#44=(GEOMETRIC_TOLERANCE('','',#2,#20)NEW_KIND_OF_THING()POSITION_TOLERANCE());#45=POSITION_TOLERANCE('','',#2,#20);#46=TOLERANCE_ZONE_FORM('within a sphere');#47=TOLERANCE_ZONE('','',#99,.F.,(#45),#46);
+#50=DATUM_SYSTEM('','',#99,.F.,(#52,#53));#51=DATUM_SYSTEM('','',#99,.F.,(#54));#52=DATUM_REFERENCE_COMPARTMENT('','',#99,.F.,#60,$);#53=DATUM_REFERENCE_COMPARTMENT('','',#99,.F.,COMMON_DATUM_LIST((#55,#55)),$);
+#54=DATUM_REFERENCE_COMPARTMENT('','',#99,.F.,COMMON_DATUM_LIST((#55,#56)),$);#55=DATUM_REFERENCE_ELEMENT('','',#99,.F.,#60,$);#56=DATUM_REFERENCE_ELEMENT('','',#99,.F.,#60,(SIMPLE_DATUM_REFERENCE_MODIFIER(.MAXIMUM_MATERIAL_REQUIREMENT.)));#60=DATUM('','',#99,.F.,'A');
+ENDSEC;";
+        let (sizes, tolerances) = figures(text);
+        assert_eq!(sizes.iter().map(|s| (s.aside, s.odd.is_some())).collect::<Vec<_>>(), [(true, false), (false, true), (false, true), (false, false)]);
+        assert!(sizes[2].odd.as_ref().unwrap().contains("'MAX'"), "{:?}", sizes[2]);
+        assert_eq!(tolerances.iter().map(|t| (t.datums, t.odd.is_some())).collect::<Vec<_>>(), [(Some(0), true), (Some(0), false), (Some(2), false), (Some(1), true), (Some(0), true), (Some(0), true)]);
     }
 
     #[test]

@@ -44,7 +44,14 @@ fn one(engine: &mut Engine, doc: &Document, i: usize, c: &Callout, out: &mut Ste
     let first = *on.first().ok_or("it stands on nothing")?;
     let name = format!("Annotation {}", i + 1);
     match &c.says {
-        Says::Size { of, tolerance, .. } => {
+        Says::Size { of, tolerance, prefix, suffix } => {
+            let words = format!("{} {}", prefix.trim(), suffix.trim()).trim().to_string();
+            // how often there is one changes nothing about it, but (12) or 12 MAX is no plain 12
+            let count = words.trim_end_matches(['x', 'X', '×']).trim_end();
+            let counts = !words.is_empty() && count.len() < words.len() && count.bytes().all(|b| b.is_ascii_digit());
+            if !words.is_empty() && !counts {
+                return Err(format!("'{words}' beside a size is not written to STEP yet, and without it the size would say something else"));
+            }
             let value = engine.callout_value(c)?;
             let bounds = tolerance.as_ref().map(|t| bounds(t, value)).transpose()?;
             let angle = *of == SizeOf::Angle;
@@ -56,7 +63,10 @@ fn one(engine: &mut Engine, doc: &Document, i: usize, c: &Callout, out: &mut Ste
                 SizeOf::Distance => "linear distance",
                 SizeOf::Angle => "angle",
             };
-            out.sizes.push(StepSize { what: what.into(), value: own(value), angle, bounds: bounds.map(|(u, l)| (own(u), own(l))), class: None, about: 0.0, on: on.into_iter().map(|on| vec![on]).collect() });
+            out.sizes.push(StepSize { what: what.into(), value: own(value), angle, bounds: bounds.map(|(u, l)| (own(u), own(l))), class: None, aside: false, about: 0.0, on: on.into_iter().map(|on| vec![on]).collect() });
+            if counts {
+                return Err(format!("it is there without its '{words}'"));
+            }
         }
         Says::Symbol(AnnotationKind::Datum { letter }) => {
             let letter = letter.trim().to_string();

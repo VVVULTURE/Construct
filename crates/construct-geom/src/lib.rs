@@ -429,6 +429,8 @@ pub struct StepSize {
     pub bounds: Option<(f64, f64)>,
     /// A tolerance class such as H7, only when read.
     pub class: Option<String>,
+    /// Only for reference, as in brackets, when read.
+    pub aside: bool,
     /// How exactly the file gives it, when read.
     pub about: f64,
     /// The faces or edges of the one thing, or of each of two.

@@ -2735,6 +2735,20 @@ fn annotations_on_the_model_follow_it() {
     let o = engine().recompute(&other).offered.unwrap();
     assert!(o.callouts.len() == 8 && o.left.len() == 1 && o.left[0].contains("the file says 61, the model measures 60"), "{:?}", o.left);
     assert!(o.callouts.iter().any(|c| matches!(&c.says, Says::Symbol(AnnotationKind::FeatureControl { diameter: true, .. }))));
+    // words beside a size change it: (60) and 60 MAX are no plain 60; 2X only counts
+    for (words, there) in [(["(", ")"], false), (["", " MAX"], false), (["2X ", ""], true)] {
+        let mut d = doc.clone();
+        let at = d.callouts.iter().position(|c| matches!(c.says, Says::Size { .. })).unwrap();
+        if let Says::Size { prefix, suffix, .. } = &mut d.callouts[at].says {
+            (*prefix, *suffix) = (words[0].into(), words[1].into());
+        }
+        d.callouts = vec![d.callouts[at].clone()];
+        let mut e = engine();
+        let s = e.recompute(&d);
+        let (bytes, left) = construct_io::export_noted(&mut e, &s, &d, None, ExportFormat::Step).unwrap();
+        assert_eq!(String::from_utf8(bytes).unwrap().contains("DIMENSIONAL_CHARACTERISTIC_REPRESENTATION("), there, "{words:?}");
+        assert_eq!(left.len(), 1, "{left:?}");
+    }
     // where the design is in inches so are its tolerances: a hundredth is 0.254 mm
     let mut inches = noted.clone();
     inches.units = construct_params::LengthUnit::Inch;

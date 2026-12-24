@@ -3855,7 +3855,7 @@ impl OgeomSession {
                 }
                 let value = f.value.ok_or("it has no figure")?;
                 // (three places are usual)
-                Ok(StepSize { what: d.name.clone(), value, angle: d.kind == ogeom::doc::MeasureKind::Angle, bounds: f.bounds, class: f.class, about: 0.51e-3 * f.unit, on })
+                Ok(StepSize { what: d.name.clone(), value, angle: d.kind == ogeom::doc::MeasureKind::Angle, bounds: f.bounds, class: f.class, aside: f.aside, about: 0.51e-3 * f.unit, on })
             });
             match made {
                 Ok(s) => out.sizes.push(s),
@@ -3867,6 +3867,8 @@ impl OgeomSession {
             let more = t.modifiers.len() > 1 || t.modifiers.iter().any(|m| !known.contains(&m.as_str())) || t.datums.iter().any(|d| !d.modifiers.is_empty());
             let made = on(&t.items).and_then(|on| match f.odd {
                 Some(odd) => Err(odd),
+                // (one that ogeom could not read is missing without a word)
+                None if f.datums.is_some_and(|n| n != t.datums.len()) => Err("not all of its datums could be read".into()),
                 None if more => Err("it has modifiers that are not known here".into()),
                 None => Ok((on, f.size.ok_or("it has no figure in a unit known here")?)),
             });
@@ -4406,9 +4408,9 @@ mod tests {
         let list = [("block".to_string(), b)];
         let notes = StepNotes {
             sizes: vec![
-                StepSize { what: "linear distance".into(), value: 40.0, angle: false, bounds: Some((0.2, -0.1)), class: None, about: 0.0, on: vec![vec![StepOn::Face(left)], vec![StepOn::Face(right)]] },
-                StepSize { what: "curve length".into(), value: 40.0, angle: false, bounds: None, class: None, about: 0.0, on: vec![vec![StepOn::Edge(edge)]] },
-                StepSize { what: "angle".into(), value: PI / 2.0, angle: true, bounds: Some((0.01, -0.01)), class: None, about: 0.0, on: vec![vec![StepOn::Face(left)], vec![StepOn::Face(top)]] },
+                StepSize { what: "linear distance".into(), value: 40.0, angle: false, bounds: Some((0.2, -0.1)), class: None, aside: false, about: 0.0, on: vec![vec![StepOn::Face(left)], vec![StepOn::Face(right)]] },
+                StepSize { what: "curve length".into(), value: 40.0, angle: false, bounds: None, class: None, aside: false, about: 0.0, on: vec![vec![StepOn::Edge(edge)]] },
+                StepSize { what: "angle".into(), value: PI / 2.0, angle: true, bounds: Some((0.01, -0.01)), class: None, aside: false, about: 0.0, on: vec![vec![StepOn::Face(left)], vec![StepOn::Face(top)]] },
             ],
             tolerances: vec![
                 StepTolerance { name: "Annotation 4".into(), kind: "flatness".into(), size: 0.05, round: false, condition: None, datums: vec![], on: StepOn::Face(top) },

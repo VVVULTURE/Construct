@@ -368,7 +368,8 @@ impl Engine {
             'found: for of in of {
                 let all: Vec<Vec<Spot>> = if of.takes() == 2 { pairs.clone() } else { single().collect() };
                 for on in all {
-                    let says = Says::Size { of: *of, prefix: String::new(), suffix: String::new(), tolerance: tolerance.clone() };
+                    let round = |sign: &str| if s.aside { sign.to_string() } else { String::new() };
+                    let says = Says::Size { of: *of, prefix: round("("), suffix: round(")"), tolerance: tolerance.clone() };
                     match self.callout_value(&Callout { on: on.clone(), says: says.clone(), offset: DVec3::ZERO }) {
                         Ok(v) if (v - own(s.value)).abs() < near => {
                             found = Some((on, says));
