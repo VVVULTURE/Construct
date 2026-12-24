@@ -575,6 +575,14 @@ pub enum MeshOp {
     Smooth { iterations: String, factor: String },
     /// Fewer triangles by merging vertices on a grid of this size.
     Reduce { cell: String },
+    /// Fewer triangles where they are not needed, until it is as far off as `off` anywhere or
+    /// `left` triangles are left; the other is empty.
+    Simplify {
+        #[serde(default)]
+        off: String,
+        #[serde(default)]
+        left: String,
+    },
     /// Split the mesh into face groups at edges sharper than this angle.
     FaceGroups { angle: String },
     /// Make one group of these (numbered as in their names, g1, g2, ...); it takes the lowest
@@ -2597,6 +2605,7 @@ impl FeatureKind {
             }
             FeatureKind::MeshEdit { op: MeshOp::Smooth { iterations, factor }, .. } => v.extend([iterations.as_str(), factor]),
             FeatureKind::MeshEdit { op: MeshOp::Reduce { cell }, .. } => v.push(cell),
+            FeatureKind::MeshEdit { op: MeshOp::Simplify { off, left }, .. } => v.extend(said([off, left])),
             FeatureKind::MeshEdit { op: MeshOp::FaceGroups { angle }, .. } => v.push(angle),
             FeatureKind::MeshEdit { op: MeshOp::PlaneCut { offset, .. }, .. } => v.push(offset),
             FeatureKind::MeshEdit { op: MeshOp::Lattice { cell, wall, skin, detail, .. }, .. } => {

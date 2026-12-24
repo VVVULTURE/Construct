@@ -4830,6 +4830,25 @@ impl Engine {
                         construct_mesh::smooth(&tm, n, f)
                     }
                     MeshOp::Reduce { cell } => construct_mesh::reduce(&tm, Self::len(ev, cell)?),
+                    MeshOp::Simplify { off, left } => {
+                        use construct_mesh::simplify::{Until, simplify};
+                        let until = match (off.trim().is_empty(), left.trim().is_empty()) {
+                            (false, true) => Until::Off(Self::len(ev, off)?),
+                            (true, false) => Until::Left(Self::count(ev, left)?),
+                            _ => return Err("give the greatest deviation, or how many triangles are to be left".into()),
+                        };
+                        if matches!(until, Until::Off(d) if !(d > 0.0)) {
+                            return Err("the greatest deviation must be above nothing".into());
+                        }
+                        let stop = self.stop.clone();
+                        let s = simplify(&tm, &mb.groups, until, &|| stop.load(std::sync::atomic::Ordering::Relaxed)).ok_or("stopped")?;
+                        status.notes.push(format!("{} triangles became {}, at most {:.4} mm off", tm.triangle_count(), s.mesh.triangle_count(), s.off));
+                        if let Until::Left(n) = until && s.mesh.triangle_count() > n {
+                            status.warnings.push("no more triangles can go without the mesh folding over or touching itself".into());
+                        }
+                        groups = s.groups;
+                        s.mesh
+                    }
                     MeshOp::Lattice { .. } => unreachable!("filled above"),
                 };
                 if out.indices.is_empty() {

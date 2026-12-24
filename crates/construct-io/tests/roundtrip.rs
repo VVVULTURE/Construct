@@ -3685,3 +3685,56 @@ fn an_inserted_design_keeps_what_is_built_on_it() {
     let t = engine().recompute(&third);
     assert_eq!((t.errors(), t.bodies.len()), (0, s.bodies.len()), "{:?}", t.status);
 }
+
+/// A mesh of a rod made lighter: by what may be lost, by number from an expression, with its
+/// groups kept; what it did is told, and it survives a save.
+#[test]
+fn a_mesh_is_made_lighter() {
+    let (n, m) = (96u32, 30u32);
+    let at = |i: u32, k: u32| { let a = f64::from(i % n) / f64::from(n) * std::f64::consts::TAU; [(10.0 * a.cos()) as f32, (10.0 * a.sin()) as f32, k as f32] };
+    let (mut positions, mut indices) = (vec![], vec![]);
+    let mut tri = |t: [[f32; 3]; 3]| for p in t { indices.push(positions.len() as u32); positions.push(p); };
+    for i in 0..n {
+        for k in 0..m {
+            tri([at(i, k), at(i + 1, k), at(i + 1, k + 1)]);
+            tri([at(i, k), at(i + 1, k + 1), at(i, k + 1)]);
+        }
+        tri([[0.0; 3], at(i + 1, 0), at(i, 0)]);
+        tri([[0.0, 0.0, m as f32], at(i, m), at(i + 1, m)]);
+    }
+    let d = tmpdir("lighter");
+    let stl = d.join("rod.stl");
+    std::fs::write(&stl, construct_mesh::write_stl_binary(&construct_mesh::TriMesh { positions, indices }, "rod")).unwrap();
+    let (mut doc, mut h, mut e) = (Document::new("lighter"), History::new(), engine());
+    for c in construct_io::import_commands(&stl).unwrap() {
+        h.apply(&mut doc, &c).unwrap();
+    }
+    let body = BodyId(doc.features.last().unwrap().id, 0);
+    let edit = |doc: &mut Document, h: &mut History, op| h.apply(doc, &Command::AddFeature { name: None, kind: FeatureKind::MeshEdit { body, op }, index: None }).unwrap().feature.unwrap();
+    let light = |off: &str, left: &str| MeshOp::Simplify { off: off.into(), left: left.into() };
+    let look = |s: &engine::Scene| {
+        assert_eq!(s.errors(), 0, "{:?}", s.status);
+        let b = s.body(body).unwrap();
+        let a = construct_mesh::analyse(&construct_mesh::TriMesh { positions: b.mesh.positions.clone(), indices: b.mesh.indices.clone() }.welded(0.0), 45.0);
+        assert!(a.watertight());
+        (b.mesh.indices.len() / 3, a.volume, b.face_names.clone())
+    };
+    edit(&mut doc, &mut h, MeshOp::FaceGroups { angle: "40 deg".into() });
+    let (all, volume, groups) = look(&e.recompute(&doc));
+    assert_eq!((all, groups.len()), (5952, 3));
+    let id = edit(&mut doc, &mut h, light("0.05 mm", ""));
+    let s = e.recompute(&doc);
+    let (few, v, kept) = look(&s);
+    println!("{all} to {few}, volume {volume} {v}: {:?}", s.status[&id].notes);
+    assert!(few < all / 15 && (v / volume - 1.0).abs() < 0.01 && kept == groups);
+    assert!(s.status[&id].notes[0].starts_with(&format!("{all} triangles became {few}, at most 0.0")));
+    h.apply(&mut doc, &Command::EditFeature { id, kind: FeatureKind::MeshEdit { body, op: light("", "2 * 500") } }).unwrap();
+    assert!((998..=1000).contains(&look(&e.recompute(&doc)).0));
+    let p = d.join("light.construct");
+    construct_io::save(&doc, &p).unwrap();
+    assert_eq!(construct_io::load(&p).unwrap().feature(id).unwrap().kind, doc.feature(id).unwrap().kind);
+    for (off, left, say) in [("", "", "how many triangles"), ("-1 mm", "", "above nothing"), ("1 mm", "5", "how many triangles")] {
+        h.apply(&mut doc, &Command::EditFeature { id, kind: FeatureKind::MeshEdit { body, op: light(off, left) } }).unwrap();
+        assert!(e.recompute(&doc).status[&id].errors[0].contains(say));
+    }
+}

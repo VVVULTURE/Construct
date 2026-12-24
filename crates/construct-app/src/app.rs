@@ -6849,7 +6849,7 @@ impl App {
                             MeshOp::Repair => 0,
                             MeshOp::FillHoles => 1,
                             MeshOp::Smooth { .. } => 2,
-                            MeshOp::Reduce { .. } => 3,
+                            MeshOp::Reduce { .. } | MeshOp::Simplify { .. } => 3,
                             MeshOp::FaceGroups { .. } => 4,
                             MeshOp::CombineGroups { .. } => 5,
                             MeshOp::DeleteGroups { .. } => 6,
@@ -6867,7 +6867,7 @@ impl App {
                                 0 => MeshOp::Repair,
                                 1 => MeshOp::FillHoles,
                                 2 => MeshOp::Smooth { iterations: "5".into(), factor: "0.5".into() },
-                                3 => MeshOp::Reduce { cell: "1 mm".into() },
+                                3 => MeshOp::Simplify { off: "0.05 mm".into(), left: String::new() },
                                 4 => MeshOp::FaceGroups { angle: "25 deg".into() },
                                 5 => MeshOp::CombineGroups { groups: vec![] },
                                 6 => MeshOp::DeleteGroups { groups: vec![] },
@@ -6884,7 +6884,42 @@ impl App {
                             };
                             changed = true;
                         }
+                        // how much is left out: by what may be lost, by number, or as on a grid
+                        if cur == 3 && pick == 3 {
+                            let now = match op {
+                                MeshOp::Simplify { left, .. } if left.trim().is_empty() => 0,
+                                MeshOp::Simplify { .. } => 1,
+                                _ => 2,
+                            };
+                            let mut way = now;
+                            ui.horizontal(|ui| {
+                                for (i, (l, tip)) in [("Deviation", "As few triangles as stay within a distance of the mesh"), ("Triangles", "So many, the least harmful taken out first"), ("On a grid", "Corners closer together than a size become one: quick and rough")].iter().enumerate() {
+                                    let r = ui.selectable_value(&mut way, i, *l).on_hover_text(*tip);
+                                    split_marks.push((format!("mesh-reduce{i}"), r.rect));
+                                }
+                            });
+                            if way != now {
+                                // half of what is there now
+                                let half = sc.and_then(|s| s.body(*body)).map_or(1000, |b| b.mesh.indices.len() / 6);
+                                *op = match way {
+                                    0 => MeshOp::Simplify { off: "0.05 mm".into(), left: String::new() },
+                                    1 => MeshOp::Simplify { off: String::new(), left: half.to_string() },
+                                    _ => MeshOp::Reduce { cell: "1 mm".into() },
+                                };
+                                changed = true;
+                            }
+                        }
                         match op {
+                            MeshOp::Simplify { off, left } => {
+                                if left.trim().is_empty() && !off.trim().is_empty() {
+                                    changed |= expr_field(ui, "At most off by", off, sc, Dim::LENGTH);
+                                } else {
+                                    changed |= expr_field(ui, "Triangles left", left, sc, Dim::NONE);
+                                }
+                                if let Some(b) = sc.and_then(|s| s.body(*body)) {
+                                    ui.label(format!("{} triangles", b.mesh.indices.len() / 3));
+                                }
+                            }
                             MeshOp::Smooth { iterations, factor } => {
                                 changed |= expr_field(ui, "Passes", iterations, sc, Dim::NONE);
                                 changed |= expr_field(ui, "Factor (0–1)", factor, sc, Dim::NONE);

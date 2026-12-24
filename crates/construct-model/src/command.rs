@@ -1488,6 +1488,7 @@ fn for_each_expr_mut(kind: &mut FeatureKind, f: &mut dyn FnMut(&mut String)) {
             f(factor);
         }
         FeatureKind::MeshEdit { op: MeshOp::Reduce { cell }, .. } => f(cell),
+        FeatureKind::MeshEdit { op: MeshOp::Simplify { off, left }, .. } => [off, left].into_iter().filter(|t| !t.trim().is_empty()).for_each(f),
         FeatureKind::MeshEdit { op: MeshOp::FaceGroups { angle }, .. } => f(angle),
         FeatureKind::MeshEdit { op: MeshOp::PlaneCut { offset, .. }, .. } => f(offset),
         FeatureKind::MeshEdit { op: MeshOp::Lattice { cell, wall, skin, detail, .. }, .. } => {

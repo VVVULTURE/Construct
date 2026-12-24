@@ -290,6 +290,7 @@ Every push to `main` publishes a GitHub Release, versioned `<crate version>.<bui
 * A strength study says when a small hole is missing in its elements, and when its highest stress is in a sharp inner corner.
 * Milling: the last operation of a Fanuc-style program was written without its last checks; now it has them like the others.
 * Motion Study: joints can start and stop smoothly.
+* Mesh Edit > Reduce takes out triangles where they are not needed: say how far off the mesh may be, or how many triangles are to be left. Face groups stay. The way on a grid is still there.
 * Blend: a smooth surface from the edges of one body to those of another, tangent to their faces or bent as they are, with a weight for each side.
 * Forms: Sweep Sketch and Loft Sketches make a form from the lines of sketches.
 * Custom features: a script as a step of the timeline that follows its values. A script that came with a design runs only once you allow it.
