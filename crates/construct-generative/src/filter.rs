@@ -48,6 +48,21 @@ impl Filter {
         Filter { dims, reach, wide, rows, fixed }
     }
 
+    /// Looks only across the axis, as if everything went on for ever along it: for what is the
+    /// same all the way through a plate, whose faces are no edges of its members.
+    pub fn through(&mut self, axis: usize) {
+        let (span, r) = (2 * self.reach + 1, self.reach);
+        let mut flat = vec![0.0; span * span * span];
+        for ([k, j], w) in &self.rows {
+            for (i, w) in w.iter().enumerate() {
+                let mut at = [i, *j, *k];
+                at[axis] = r;
+                flat[(at[2] * span + at[1]) * span + at[0]] += w;
+            }
+        }
+        self.rows = flat.chunks(span).enumerate().filter(|(_, w)| w.iter().any(|w| *w > 0.0)).map(|(e, w)| ([e / span, e % span], w.to_vec())).collect();
+    }
+
     /// The box of cells within the wide one.
     fn within(&self, [i, j, k]: [usize; 3]) -> usize {
         ((k + self.reach) * self.wide[1] + j + self.reach) * self.wide[0] + i + self.reach

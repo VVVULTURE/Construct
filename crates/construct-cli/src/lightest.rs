@@ -1,0 +1,126 @@
+//! `construct stress … --lightest S`: the least material that keeps a safety factor.
+
+use crate::opt;
+use construct_generative::{Light, Making, Problem, Why, lightest};
+use construct_model::engine::Scene;
+use construct_model::{BodyId, Document, FaceRef, StressStudy};
+
+/// The options with a value that only `--lightest` and `--optimize … --member` know.
+const VALUED: [&str; 8] = ["--lightest", "--member", "--still", "--mirror", "--plate", "--solid", "--empty", "--threads"];
+
+pub fn run(args: &[String], scene: &Scene, doc: &Document, studies: &[StressStudy]) -> Result<(), String> {
+    let (p, l) = read(args, scene, doc, studies)?;
+    let out = opt(args, "--shape");
+    if let Some(o) = &out
+        && std::path::Path::new(o).exists()
+        && !args.iter().any(|a| a == "--overwrite")
+    {
+        return Err(format!("{o} exists; pass --overwrite to replace it"));
+    }
+    let r = lightest(&p, &l, &std::sync::atomic::AtomicBool::new(false), &mut |g| {
+        eprint!("\rstep {} of at most {}, {:.1}% kept ", g.step, g.steps, g.kept * 100.0);
+        true
+    })?;
+    eprintln!();
+    let o = &r.outcome;
+    let why = if o.why == Why::Settled { "settled" } else { "stopped at the limit; more --iterations may make it lighter" };
+    println!("{:.2} g, {:.1}% of the room; {} cells, {} steps ({why}), {} piece{}", r.mass, o.kept * 100.0, o.density.len(), o.steps, o.pieces, if o.pieces == 1 { "" } else { "s" });
+    println!("the finished shape in an ordinary stress study with the same cells:");
+    for c in &r.checked {
+        if !c.stress.is_finite() {
+            println!("  {}: it does not carry this", c.name);
+            continue;
+        }
+        println!("  {}: highest stress {:.1} MPa, safety {:.2} of {}, moves up to {:.4} mm", c.name, c.stress, c.safety, l.safety, c.movement);
+        for (far, (_, most)) in c.still.iter().zip(&l.still) {
+            println!("    the place held to {most} mm moves {far:.4} mm");
+        }
+    }
+    println!("  thinnest member, measured to about a cell: {} mm of the {} asked for", (o.thinnest(l.member) * 100.0).round() / 100.0, l.member);
+    if r.cramped {
+        println!("  the room is hardly thicker than a member in places, which makes it heavier: allow thinner members, or use --plate if it is cut from one");
+    }
+    if !r.holds {
+        println!("THE LIMITS ARE NOT MET: nothing that holds was found in this room. Give it more room, a stronger material, or milder limits");
+    }
+    if let Some(o) = out {
+        std::fs::write(&o, construct_mesh::write_stl_binary(&r.outcome.shape(), "Construct lightest shape")).map_err(|e| e.to_string())?;
+        println!("shape -> {o} (import it as a mesh to model over it)");
+    }
+    Ok(())
+}
+
+fn read(args: &[String], scene: &Scene, doc: &Document, studies: &[StressStudy]) -> Result<(Problem, Light), String> {
+    if let Some(f) = ["--optimize", "--worst", "--modes", "--buckling"].iter().find(|f| args.iter().any(|a| a == *f)) {
+        return Err(format!("{f} and --lightest are two different questions: ask one at a time"));
+    }
+    if let Some(f) = VALUED.iter().find(|f| args.iter().any(|a| a == *f) && opt(args, f).is_none_or(|v| v.starts_with("--"))) {
+        return Err(format!("{f} needs a value after it"));
+    }
+    let number = |flag: &str| opt(args, flag).map(|v| v.parse::<f64>().map_err(|_| format!("{flag} needs a number, not {v}"))).transpose();
+    let count = |flag: &str, or: usize| opt(args, flag).map_or(Ok(or), |v| v.parse::<usize>().map_err(|_| format!("{flag} needs a count, not {v}")));
+    let bodies = |flag: &str| opt(args, flag).map_or(Ok(vec![]), |v| v.split(',').map(|b| b.trim().parse()).collect::<Result<Vec<BodyId>, _>>());
+    let axis = |c: char| "xyz".find(c.to_ascii_lowercase());
+    let mut making = Making::default();
+    for c in opt(args, "--mirror").unwrap_or_default().chars() {
+        making.mirror[axis(c).ok_or("--mirror names the axes across which both sides are alike, e.g. y or yz")?] = true;
+    }
+    if let Some(v) = opt(args, "--plate") {
+        let mut c = v.chars();
+        making.plate = Some(c.next().filter(|_| c.next().is_none()).and_then(axis).ok_or("--plate names the axis through the plate: x, y or z")?);
+    }
+    let mut still = Vec::new();
+    for (i, _) in args.iter().enumerate().filter(|(_, a)| *a == "--still") {
+        let (faces, most) = args.get(i + 1).and_then(|v| v.split_once('=')).ok_or("--still is like FACE=0.1, the most it may move in mm")?;
+        let body = studies[0].body;
+        let faces: Vec<FaceRef> = faces.split(',').map(|n| FaceRef { body, name: n.trim().into(), hint: None }).collect();
+        still.push((construct_io::faces_of(scene, body, &faces)?, most.parse().map_err(|_| format!("--still needs a distance in mm, not {most}"))?));
+    }
+    let l = Light {
+        safety: number("--lightest")?.ok_or("--lightest needs a safety factor, e.g. 2")?,
+        still,
+        making,
+        member: number("--member")?.ok_or("--lightest needs --member, the smallest member size in mm")?,
+        steps: count("--iterations", 150)?,
+        threads: count("--threads", 0)?,
+    };
+    Ok((construct_io::optimisation(scene, doc, studies, &bodies("--solid")?, &bodies("--empty")?)?, l))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use construct_model::command::{Command, History};
+    use construct_model::*;
+
+    #[test]
+    fn options_are_read_or_refused() {
+        let mut doc = Document::new("tie");
+        let kind = FeatureKind::Primitive { kind: PrimitiveKind::Box { x: "50".into(), y: "20".into(), z: "20".into() }, plane: PlaneRef::Origin(OriginPlane::XY), origin: ["0", "0", "0"].map(String::from), op: BodyOp::NewBody, targets: vec![] };
+        let f = History::new().apply(&mut doc, &Command::AddFeature { name: None, kind, index: None }).unwrap().feature.unwrap();
+        let scene = crate::engine().recompute(&doc);
+        let body = BodyId(f, 0);
+        let face = |n: &str| FaceRef { body, name: format!("{f}:{n}"), hint: None };
+        let st = StressStudy { name: "pull".into(), body, cell: "2.5".into(), material: "Steel".into(), fixed: vec![face("-x")], sliding: vec![], loads: vec![StudyLoad::Force { faces: vec![face("+x")], force: ["100", "0", "0"].map(String::from) }], delta_t: String::new(), thermal: None };
+        let get = |line: &str| read(&line.split(' ').map(String::from).collect::<Vec<_>>(), &scene, &doc, std::slice::from_ref(&st));
+        let (p, l) = get(&format!("--lightest 2 --member 5 --mirror yZ --plate x --still {f}:+x=0.1 --still {f}:+y,{f}:-y=0.2 --iterations 70")).unwrap();
+        assert_eq!((l.safety, l.member, l.steps), (2.0, 5.0, 70));
+        assert_eq!(l.making, Making { mirror: [false, true, true], plate: Some(0) });
+        assert_eq!(l.still.iter().map(|(p, m)| (p.len(), *m)).collect::<Vec<_>>(), [(2, 0.1), (4, 0.2)]);
+        assert_eq!(p.cases.len(), 1);
+        for (line, said) in [
+            ("--lightest 2", "--member"),
+            ("--lightest --member 4", "--lightest needs a value"),
+            ("--lightest two --member 4", "needs a number"),
+            ("--lightest 2 --member 4 --mirror q", "--mirror names"),
+            ("--lightest 2 --member 4 --plate xy", "--plate names"),
+            ("--lightest 2 --member 4 --still top", "--still is like"),
+            ("--lightest 2 --member 4 --still nowhere=1", "not on the body"),
+            ("--lightest 2 --member 4 --iterations -3", "needs a count"),
+            ("--lightest 2 --member 4 --optimize 0.3", "one at a time"),
+        ] {
+            let e = get(line).err().unwrap_or_else(|| panic!("{line} was taken"));
+            assert!(e.contains(said), "{line}: {e}");
+        }
+    }
+}

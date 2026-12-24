@@ -21,6 +21,9 @@ pub struct GridCase {
     pub gravity: DVec3,
     /// The stiffness of a full cell by rows (N/mm). Its corners run x first, then y, then z.
     pub stiffness: Box<[[f64; 24]; 24]>,
+    /// The stress in the middle of a full cell from its corners' movements, corners as above:
+    /// xx, yy, zz, xy, yz, zx (MPa/mm). [`solve`] gives the same stress.
+    pub stress: Box<[[f64; 24]; 6]>,
 }
 
 /// Puts a part with these supports and loads on its box of cells. What [`solve`] refuses, this
@@ -55,7 +58,14 @@ pub fn grid_case(mesh: &TriMesh, material: &Material, cell: f64, fixed: &[Patch]
             *v = sys.ke[(3 * ROUND[r / 3] + r % 3, 3 * ROUND[c / 3] + c % 3)];
         }
     }
-    Ok(GridCase { origin: sys.g.origin, cell: sys.g.h, dims: sys.g.n, solid: sys.g.solid, hold, force, gravity, stiffness })
+    let by = sys.d * sys.b0;
+    let mut stress = Box::new([[0.0; 24]; 6]);
+    for (r, row) in stress.iter_mut().enumerate() {
+        for (c, v) in row.iter_mut().enumerate() {
+            *v = by[(r, 3 * ROUND[c / 3] + c % 3)];
+        }
+    }
+    Ok(GridCase { origin: sys.g.origin, cell: sys.g.h, dims: sys.g.n, solid: sys.g.solid, hold, force, gravity, stiffness, stress })
 }
 
 /// Which cells of a box have their centres inside a closed mesh.

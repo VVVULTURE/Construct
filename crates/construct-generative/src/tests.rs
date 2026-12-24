@@ -1,13 +1,13 @@
 use super::*;
 use construct_fea::{Study, solve};
 
-fn block(a: DVec3, b: DVec3) -> TriMesh {
+pub fn block(a: DVec3, b: DVec3) -> TriMesh {
     let p = |i: usize| [if i & 1 == 0 { a.x } else { b.x } as f32, if i & 2 == 0 { a.y } else { b.y } as f32, if i & 4 == 0 { a.z } else { b.z } as f32];
     TriMesh { positions: (0..8).map(p).collect(), indices: vec![0, 2, 3, 0, 3, 1, 4, 5, 7, 4, 7, 6, 0, 1, 5, 0, 5, 4, 2, 6, 7, 2, 7, 3, 0, 4, 6, 0, 6, 2, 1, 3, 7, 1, 7, 5] }
 }
 
 /// The rectangle from `a` to `b`, flat along one axis.
-fn flat(a: DVec3, b: DVec3) -> Patch {
+pub fn flat(a: DVec3, b: DVec3) -> Patch {
     let n = (0..3).find(|i| a[*i] == b[*i]).unwrap();
     let (mut c, mut d) = (a, a);
     c[(n + 1) % 3] = b[(n + 1) % 3];
@@ -15,18 +15,18 @@ fn flat(a: DVec3, b: DVec3) -> Patch {
     vec![[a, c, b], [a, b, d]]
 }
 
-fn v(x: f64, y: f64, z: f64) -> DVec3 {
+pub fn v(x: f64, y: f64, z: f64) -> DVec3 {
     DVec3::new(x, y, z)
 }
 
-const STEEL: Material = Material { youngs: 200_000.0, poisson: 0.29, yield_strength: 250.0, density: 7.85, conductivity: 50.0, expansion: 12e-6 };
+pub const STEEL: Material = Material { youngs: 200_000.0, poisson: 0.29, yield_strength: 250.0, density: 7.85, conductivity: 50.0, expansion: 12e-6 };
 
 fn case(name: &str, fixed: Vec<Patch>, loads: Vec<Load>) -> Case {
     Case { name: name.into(), weight: 1.0, fixed, sliding: vec![], loads }
 }
 
 /// A block held at x = 0 with a force on its other end.
-fn arm(size: DVec3, cell: f64, forces: &[DVec3]) -> Problem {
+pub fn arm(size: DVec3, cell: f64, forces: &[DVec3]) -> Problem {
     let far = flat(v(size.x, 0.0, 0.0), size);
     let near = flat(DVec3::ZERO, v(0.0, size.y, size.z));
     let cases = forces.iter().enumerate().map(|(i, f)| case(&format!("{i}"), vec![near.clone()], vec![Load::Force { patch: far.clone(), force: *f }])).collect();
@@ -335,7 +335,7 @@ fn in_little_room_members_are_less_than_a_cell_thinner() {
 fn the_thinnest_member_is_measured() {
     // a bar of 2 by 8 cells is thinner than 5, and not than 2
     let solid: Vec<bool> = (0..20 * 20 * 20).map(|e| [e / 20 % 20, e / 400]).map(|[j, k]| (9..11).contains(&j) && (6..14).contains(&k)).collect();
-    let o = Outcome { origin: DVec3::ZERO, cell: 1.0, dims: [20; 3], density: vec![], solid, kept_cells: vec![false; 8000], part: vec![true; 8000], kept: 0.0, compliance: vec![], whole: vec![], grey: 0.0, pieces: 1, steps: 0, why: Why::Settled };
+    let o = Outcome { origin: DVec3::ZERO, cell: 1.0, dims: [20; 3], density: vec![], solid, kept_cells: vec![false; 8000], part: vec![true; 8000], plate: None, kept: 0.0, compliance: vec![], whole: vec![], grey: 0.0, pieces: 1, steps: 0, why: Why::Settled };
     assert!(o.thinner_than(2.0).is_empty());
     // to a cell either way, as cells are all it has to measure with
     assert!((2.0..=3.0).contains(&o.thinnest(6.0)), "{}", o.thinnest(6.0));

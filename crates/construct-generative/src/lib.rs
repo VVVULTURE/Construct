@@ -11,8 +11,14 @@
 //! finished shape have to come from a stress study of it.
 
 mod filter;
+mod making;
+mod lightest;
+mod limits;
 mod mma;
 mod solver;
+
+pub use making::Making;
+pub use lightest::{Checked, Light, Lightest, lightest};
 
 use construct_fea::{GridCase, HOLD_ALL, Load, Material, Patch, SlidingSupport, TopologyResult};
 use construct_mesh::TriMesh;
@@ -118,6 +124,8 @@ pub struct Outcome {
     pub kept_cells: Vec<bool>,
     /// The cells of the part.
     pub part: Vec<bool>,
+    /// The axis through the plate it is cut from, if it is.
+    pub plate: Option<usize>,
     /// How much of what may be filled is.
     pub kept: f64,
     /// The compliance of the finished design with full and empty cells only, for each case
@@ -167,6 +175,15 @@ impl Outcome {
         (0..self.solid.len()).filter(|e| self.kept_cells[*e]).for_each(|e| kept[at(e)] = true);
         let mut solid = near(&kept, wide, 2.0 * r + 1.0, true);
         (0..self.solid.len()).filter(|e| self.part[*e]).for_each(|e| solid[at(e)] = self.solid[e]);
+        if let Some(a) = self.plate {
+            // the faces of a plate are no edges of its members
+            let step = [1, wide[0], wide[0] * wide[1]][a];
+            for e in 0..solid.len() {
+                let q = e / step % wide[a];
+                let to = q.clamp(m, m + n[a] - 1);
+                solid[e] = solid[e + to * step - q * step];
+            }
+        }
         let full = near(&solid, wide, r, false);
         let balls: Vec<bool> = solid.iter().zip(&full).map(|(s, n)| *s && !n).collect();
         let covered = near(&balls, wide, r + 3f64.sqrt(), true);
@@ -245,6 +262,10 @@ struct Model {
     cases: Vec<Loaded>,
     aim: Aim,
     keep: f64,
+    /// The stress in a full cell from its corners' movements.
+    stress: Box<[[f64; 24]; 6]>,
+    /// The group of each cell that has to be like others, if any do.
+    groups: Option<Vec<u32>>,
 }
 
 /// What a design is worth, and how each `x` changes that.
@@ -388,7 +409,7 @@ impl Model {
             }
             cases.push(Loaded { weight: c.weight, solver, force, own: g.gravity * own, moved: vec![0.0; shape.len()] });
         }
-        Ok((Model { dims, part: g.solid.clone(), shape, cells, design, room, filter, solvers, cases, aim: s.aim, keep: s.keep }, origin))
+        Ok((Model { dims, part: g.solid.clone(), shape, cells, design, room, filter, solvers, cases, aim: s.aim, keep: s.keep, stress: g.stress.clone(), groups: None }, origin))
     }
 
     fn corner_rows(&self, e: usize) -> [[usize; 3]; 8] {
@@ -434,7 +455,7 @@ impl Model {
     }
 
     fn worth(&mut self, x: &[f64], beta: f64, tolerance: f64, stop: &AtomicBool) -> Result<Worth, String> {
-        let soft = self.filter.apply(x, &self.design);
+        let soft = self.soft(x);
         let (thin, thin_slope) = self.density(&soft, beta, THIN);
         let (density, even_slope) = self.density(&soft, beta, EVEN);
         let (scale, scale_slope): (Vec<f64>, Vec<f64>) = thin.iter().zip(&self.cells).map(|(v, c)| if *c == Cell::Off { (0.0, 0.0) } else { stiffness(*v) }).unzip();
@@ -460,10 +481,10 @@ impl Model {
             }
         }
         by.iter_mut().zip(&thin_slope).for_each(|(b, s)| *b *= s);
-        let slope = self.filter.back(&by, &self.design);
+        let slope = self.back(&by);
         let room = self.room as f64;
         let over = density.iter().sum::<f64>() / room - self.keep;
-        let over_slope = self.filter.back(&even_slope.iter().map(|s| s / room).collect::<Vec<_>>(), &self.design);
+        let over_slope = self.back(&even_slope.iter().map(|s| s / room).collect::<Vec<_>>());
         Ok(Worth { compliance, value, slope, over, over_slope, density, solves })
     }
 }
@@ -561,7 +582,7 @@ fn run(p: &Problem, s: &Settings, stop: &AtomicBool, on: &mut (dyn FnMut(&Progre
             break Why::StepLimit;
         }
     };
-    let soft = m.filter.apply(&x, &m.design);
+    let soft = m.soft(&x);
     let (density, _) = m.density(&soft, sharp, EVEN);
     let solid: Vec<bool> = density.iter().map(|d| *d >= 0.5).collect();
     let full = |s: &bool, c: &Cell| if *c == Cell::Off { 0.0 } else if *s { 1.0 } else { EMPTY };
@@ -578,7 +599,7 @@ fn run(p: &Problem, s: &Settings, stop: &AtomicBool, on: &mut (dyn FnMut(&Progre
     let grey = density.iter().map(|d| 4.0 * d * (1.0 - d)).sum::<f64>() / m.room as f64;
     let pieces = pieces(&solid, m.dims).1;
     let kept_cells = m.cells.iter().map(|c| *c == Cell::Kept).collect();
-    Ok(Outcome { origin, cell: p.cell, dims: m.dims, density, solid, kept_cells, part: m.part, kept, compliance, whole, grey, pieces, steps, why })
+    Ok(Outcome { origin, cell: p.cell, dims: m.dims, density, solid, kept_cells, part: m.part, plate: None, kept, compliance, whole, grey, pieces, steps, why })
 }
 
 #[cfg(test)]

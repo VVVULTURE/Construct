@@ -944,6 +944,11 @@ pub fn topology(scene: &Scene, doc: &Document, study: &construct_model::StressSt
     construct_fea::topology(&tm, &s, t)
 }
 
+/// Where the named faces of a body are, for limits on places.
+pub fn faces_of(scene: &Scene, body: BodyId, faces: &[construct_model::FaceRef]) -> Result<construct_fea::Patch, String> {
+    face_patch(scene.body(body).ok_or_else(|| format!("body {body} is not in the model"))?, faces)
+}
+
 /// The studies of one body as load cases of a shape optimisation. What lies in the bodies
 /// `solid` stays, and nothing is left in the bodies `empty`.
 pub fn optimisation(scene: &Scene, doc: &Document, studies: &[construct_model::StressStudy], solid: &[BodyId], empty: &[BodyId]) -> Result<construct_generative::Problem, String> {
