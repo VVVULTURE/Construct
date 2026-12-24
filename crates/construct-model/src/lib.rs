@@ -19,6 +19,7 @@ pub mod drawing;
 pub mod engine;
 pub mod loft;
 pub mod look;
+pub mod graded;
 pub mod material;
 pub mod measure;
 pub mod animation;
@@ -1699,6 +1700,45 @@ pub enum FeatureKind {
         #[serde(default, skip_serializing_if = "String::is_empty")]
         turn: String,
     },
+    /// Geometric Pattern: like objects laid out over a flat face, their size going from one to
+    /// another across it. See [`graded`].
+    GeometricPattern {
+        face: FaceRef,
+        #[serde(default)]
+        object: graded::PatternObject,
+        #[serde(default)]
+        layout: graded::PatternLayout,
+        spacing: String,
+        /// How many spokes a radial one has; empty for 12.
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        spokes: String,
+        /// The first and the second size.
+        sizes: [String; 2],
+        #[serde(default)]
+        grade: graded::PatternGrade,
+        /// How the size goes from the first to the second: 1, or empty, evenly.
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        spread: String,
+        /// Turns the pattern about its middle; empty: not at all.
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        angle: String,
+        /// Moves it from the middle of the face; empty: not at all.
+        #[serde(default, skip_serializing_if = "unsaid")]
+        offset: [String; 2],
+        /// Each object turned to the middle.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        facing: bool,
+        /// Nothing nearer to the rim than this; empty: up to the rim.
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        margin: String,
+        /// Also objects that run over the rim.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        over: bool,
+        /// How high they stand, or how deep they go; empty goes through all of the body.
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        depth: String,
+        op: BodyOp,
+    },
     /// Holes at sketch points, drilled against the sketch plane's normal.
     Hole {
         /// Not looked at when `place` says where the holes go.
@@ -2263,6 +2303,7 @@ impl FeatureKind {
             FeatureKind::Emboss { .. } => "Emboss",
             FeatureKind::Snap { .. } => "Snap Fit",
             FeatureKind::Lip { .. } => "Lip",
+            FeatureKind::GeometricPattern { .. } => "Geometric Pattern",
             FeatureKind::Hole { .. } => "Hole",
             FeatureKind::Draft { .. } => "Draft",
             FeatureKind::Loft { .. } => "Loft",
@@ -2401,6 +2442,7 @@ impl FeatureKind {
             }
             FeatureKind::Snap { shape, .. } => v.extend(shape.texts()),
             FeatureKind::Lip { width, height, gap, .. } => v.extend([width.as_str(), height, gap]),
+            FeatureKind::GeometricPattern { spacing, spokes, sizes: [a, b], spread, angle, offset: [x, y], margin, depth, .. } => v.extend(said([spacing, a, b, spokes, spread, angle, x, y, margin, depth])),
             FeatureKind::Rib { thickness, .. } => v.push(thickness),
             FeatureKind::SurfaceExtrude { distance, .. } => v.push(distance),
             FeatureKind::SurfaceRevolve { angle, .. } => v.push(angle),
@@ -2863,6 +2905,9 @@ impl FeatureKind {
             FeatureKind::Snap { sketch, body, mate, .. } => {
                 d.extend([*sketch, body.0]);
                 d.extend(mate.iter().map(|b| b.0));
+            }
+            FeatureKind::GeometricPattern { face, .. } => {
+                d.insert(face.body.0);
             }
             FeatureKind::Lip { face, mate, .. } => {
                 d.insert(face.body.0);

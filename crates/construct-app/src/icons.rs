@@ -144,6 +144,15 @@ pub fn paint(p: &Painter, r: Rect, key: &str) {
             s.cube(0.10, 0.52, 0.70, 0.18);
             s.fill(&[(0.40, 0.52), (0.50, 0.16), (0.56, 0.16), (0.46, 0.52)], BLUE);
         }
+        "geopattern" => {
+            for (j, row) in [[0.03f32, 0.045, 0.06], [0.05, 0.075, 0.095], [0.07, 0.10, 0.125]].iter().enumerate() {
+                for (i, r) in row.iter().enumerate() {
+                    let (x, y) = (0.20 + 0.29 * i as f32, 0.20 + 0.29 * j as f32);
+                    let ring: Vec<(f32, f32)> = (0..=12).map(|k| { let (s, c) = (k as f32 * std::f32::consts::TAU / 12.0).sin_cos(); (x + r * c, y + r * s) }).collect();
+                    s.line(&ring, if i + j > 2 { ORANGE } else { INK });
+                }
+            }
+        }
         "lip" => {
             for (y, c) in [(0.14, EDGE), (0.54, BLUE)] {
                 s.fill(&[(0.10, y), (0.84, y), (0.84, y + 0.28), (0.10, y + 0.28)], c);

@@ -30,6 +30,8 @@ mod direct;
 mod finder;
 #[path = "inplace.rs"]
 mod inplace;
+#[path = "gradedui.rs"]
+mod gradedui;
 #[path = "joinui.rs"]
 mod joinui;
 #[path = "generative.rs"]
@@ -1818,6 +1820,10 @@ impl App {
                 },
                 Field::PlaneFace,
             ),
+            "geopattern" => match flat {
+                Some(face) => self.open_dialog(Self::first_graded(face), Field::Face),
+                None => self.wait_for(t, "the flat face to lay the pattern out on"),
+            },
             "lip" => match flat {
                 Some(face) => {
                     let mate = self.sel_bodies().into_iter().find(|b| *b != face.body);
@@ -2507,7 +2513,7 @@ impl App {
                     FeatureKind::FeaturePattern { faces: Some(_), .. } | FeatureKind::FeatureMirror { faces: Some(_), .. } => Field::Faces,
                     FeatureKind::Boss { .. } | FeatureKind::Rest { .. } | FeatureKind::ReverseNormal { .. } | FeatureKind::FeaturePattern { .. } | FeatureKind::FeatureMirror { .. } => Field::Body,
                     FeatureKind::Draft { .. } | FeatureKind::PressPull { .. } | FeatureKind::DeleteFace { .. } | FeatureKind::SplitFace { .. } | FeatureKind::Untrim { .. } | FeatureKind::Emboss { .. } => Field::Faces,
-                    FeatureKind::Thread { .. } | FeatureKind::Lip { .. } | FeatureKind::Rip { along: RipAlong::Face(_), .. } => Field::Face,
+                    FeatureKind::Thread { .. } | FeatureKind::Lip { .. } | FeatureKind::GeometricPattern { .. } | FeatureKind::Rip { along: RipAlong::Face(_), .. } => Field::Face,
                     FeatureKind::Rip { .. } | FeatureKind::JoinByBend { .. } | FeatureKind::CornerClosure { .. } => Field::AxisEdge,
                     FeatureKind::ReplaceFace { .. } | FeatureKind::Snap { .. } => Field::Tools,
                     FeatureKind::Split { .. } => Field::PlaneFace,
@@ -3287,7 +3293,7 @@ impl App {
                     *mate = Some(b).filter(|b| *mate != Some(*b));
                 }
             }
-            (FeatureKind::Lip { face, .. } | FeatureKind::Thread { face, .. } | FeatureKind::Unfold { face, .. } | FeatureKind::Bend { face, .. }, Field::Face) => {
+            (FeatureKind::Lip { face, .. } | FeatureKind::GeometricPattern { face, .. } | FeatureKind::Thread { face, .. } | FeatureKind::Unfold { face, .. } | FeatureKind::Bend { face, .. }, Field::Face) => {
                 if let Some(Sel::Face { body, name, hint }) = sel {
                     *face = FaceRef { body, name, hint: Some(hint) };
                 }
@@ -4828,7 +4834,7 @@ impl App {
             }
             FeatureKind::Hole { place: Some(p), .. } => p.face.body == body && p.face.name == name,
             FeatureKind::Lip { mate: Some(m), .. } | FeatureKind::Snap { mate: Some(m), .. } if *m == body => true,
-            FeatureKind::Lip { face, .. } | FeatureKind::Thread { face, .. } | FeatureKind::Unfold { face, .. } | FeatureKind::Bend { face, .. } => face.body == body && face.name == name,
+            FeatureKind::Lip { face, .. } | FeatureKind::GeometricPattern { face, .. } | FeatureKind::Thread { face, .. } | FeatureKind::Unfold { face, .. } | FeatureKind::Bend { face, .. } => face.body == body && face.name == name,
             FeatureKind::ReplaceFace { face, also, .. } => also.iter().chain([face]).any(|f| f.body == body && f.name == name),
             FeatureKind::Rip { along: RipAlong::Face(f), .. } => f.body == body && f.name == name,
             FeatureKind::Align { with, from, to, .. } => with.contains(&body) || [from, to].into_iter().any(|o| matches!(o, AlignOn::Face(f) if f.body == body && f.name == name)),
@@ -7054,6 +7060,12 @@ impl App {
                             TrimTool::Body(b) => field_btn(ui, Field::Tools, format!("Cutting surface or body: {}", body_label(b)), &mut d),
                         }
                         changed |= ui.checkbox(flip, "Keep the other side").changed();
+                    }
+                    k @ FeatureKind::GeometricPattern { .. } => {
+                        if let FeatureKind::GeometricPattern { face, .. } = &*k {
+                            field_btn(ui, Field::Face, format!("Face: {} of {}", face.name, body_label(&face.body)), &mut d);
+                        }
+                        changed |= gradedui::ui(ui, k, sc, &mut split_marks);
                     }
                     FeatureKind::Lip { face, outside, groove, width, height, gap, mate } => {
                         field_btn(ui, Field::Face, format!("Rim: {} of {}", face.name, body_label(&face.body)), &mut d);
@@ -12616,6 +12628,7 @@ fn feature_icon(k: &FeatureKind) -> &'static str {
         FeatureKind::Emboss { .. } => "emboss",
         FeatureKind::Snap { .. } => "snap",
         FeatureKind::Lip { .. } => "lip",
+        FeatureKind::GeometricPattern { .. } => "geopattern",
         FeatureKind::Hole { .. } => "hole",
         FeatureKind::Draft { .. } => "draft",
         FeatureKind::Loft { .. } => "loft",

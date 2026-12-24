@@ -71,3 +71,32 @@ fn how_late_a_stop_is() {
         }
     }
 }
+
+/// Where the time goes when a face takes many holes: for `--ignored --nocapture`.
+#[test]
+#[ignore]
+fn how_long_many_holes_take() {
+    use construct_geom::*;
+    for n in [8usize, 12, 16] {
+        let mut k = OgeomSession::new();
+        let flat = Frame3 { origin: DVec3::ZERO, x: DVec3::X, y: DVec3::Y };
+        let side = 5.0 * n as f64;
+        let plate = k.primitive(&Primitive::Box { dx: side, dy: side, dz: 4.0 }, &flat).unwrap().body;
+        let regions: Vec<PRegion> = (0..n * n).map(|i| PRegion { outer: vec![PSeg::Circle { c: glam::DVec2::new((i % n) as f64 * 5.0 + 2.5, (i / n) as f64 * 5.0 + 2.5), r: 1.5, tag: i as u32 }], holes: vec![] }).collect();
+        let t = Instant::now();
+        let pins = k.extrude(&flat, &regions, -1.0, 5.0).unwrap().body;
+        let made = t.elapsed();
+        let t = Instant::now();
+        let out = k.boolean(plate, pins, BoolOp::Subtract).unwrap().body;
+        let cut = t.elapsed();
+        let t = Instant::now();
+        k.mass(out).unwrap();
+        let mass = t.elapsed();
+        let t = Instant::now();
+        k.check(out).unwrap();
+        let check = t.elapsed();
+        let t = Instant::now();
+        k.tessellate(out, Default::default()).unwrap();
+        println!("{}: extrude {made:.2?}, boolean {cut:.2?}, mass {mass:.2?}, check {check:.2?}, mesh {:.2?}", n * n, t.elapsed());
+    }
+}

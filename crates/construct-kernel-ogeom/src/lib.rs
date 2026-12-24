@@ -1358,16 +1358,48 @@ impl OgeomSession {
     }
 
     fn fuse_all(&mut self, solids: Vec<Shape>) -> KResult<Shape> {
-        let mut it = solids.into_iter();
-        let mut acc = it
-            .next()
-            .ok_or_else(|| KernelError::Invalid("nothing to fuse".into()))?;
-        for s in it {
-            acc = ogeom::boolean::fuse(&mut self.model, &acc, &s, T)
-                .map_err(err)?
-                .shape;
+        // only those that may touch are fused; it takes longer the more there is already
+        let mut boxes: Vec<(DVec3, DVec3)> = Vec::with_capacity(solids.len());
+        for s in &solids {
+            let b = ogeom::algo::shape_bounds(&self.model, s, T).map_err(err)?;
+            let (lo, hi) = b.corners().iter().map(|c| g(*c)).fold((DVec3::INFINITY, DVec3::NEG_INFINITY), |(lo, hi), c| (lo.min(c), hi.max(c)));
+            boxes.push((lo - DVec3::splat(1e-3), hi + DVec3::splat(1e-3)));
         }
-        Ok(acc)
+        let mut done = vec![false; solids.len()];
+        let mut lumps = vec![];
+        for first in 0..solids.len() {
+            if done[first] {
+                continue;
+            }
+            // all it can be reached from, over others
+            done[first] = true;
+            let (mut all, mut k) = (vec![first], 0);
+            while let Some(&i) = all.get(k) {
+                k += 1;
+                for j in 0..solids.len() {
+                    if !done[j] && boxes[i].0.cmple(boxes[j].1).all() && boxes[j].0.cmple(boxes[i].1).all() {
+                        done[j] = true;
+                        all.push(j);
+                    }
+                }
+            }
+            all.sort_unstable();
+            let mut acc = solids[first].clone();
+            for i in &all[1..] {
+                acc = ogeom::boolean::fuse(&mut self.model, &acc, &solids[*i], T).map_err(err)?.shape;
+            }
+            // (some may only have been near each other: no compound within the compound)
+            if all.len() > 1 {
+                lumps.extend(explore_unique(&self.model, &acc, ShapeType::Solid).map_err(err)?);
+            } else {
+                lumps.push(acc);
+            }
+        }
+        match &lumps[..] {
+            [] => Err(KernelError::Invalid("nothing to fuse".into())),
+            [one] => Ok(one.clone()),
+            many => Ok(ogeom::algo::make_compound(&mut self.model, many).map_err(err)?.shape),
+        }
     }
 
     fn classify_sweep(
@@ -1379,19 +1411,18 @@ impl OgeomSession {
         end: Option<(DVec3, DVec3)>,
     ) -> KResult<Lineage> {
         let mut lin = Lineage::default();
-        for f in self.faces_of(out)? {
-            let key = SameKey(f.clone());
-            let mut parents = Vec::new();
-            for (e, tag) in tags {
-                if hists.iter().any(|h| {
-                    h.generated(e)
-                        .iter()
-                        .chain(h.modified(e).iter())
-                        .any(|m| SameKey(m.clone()) == key)
-                }) {
-                    parents.push(Parent::ProfileSeg(*tag));
+        // what came of each part of the profile, in the order of the parts
+        let mut came: HashMap<SameKey, Vec<(usize, u32)>> = HashMap::new();
+        for (i, (e, tag)) in tags.iter().enumerate() {
+            for m in hists.iter().flat_map(|h| h.generated(e).iter().chain(h.modified(e).iter())) {
+                let of = came.entry(SameKey(m.clone())).or_default();
+                if of.last().is_none_or(|l| l.0 != i) {
+                    of.push((i, *tag));
                 }
             }
+        }
+        for f in self.faces_of(out)? {
+            let mut parents: Vec<Parent> = came.get(&SameKey(f.clone())).into_iter().flatten().map(|(_, tag)| Parent::ProfileSeg(*tag)).collect();
             if parents.is_empty()
                 && let Ok((pt, _)) = ogeom::algo::face_normal(&self.model, &f, T)
             {

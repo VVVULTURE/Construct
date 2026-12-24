@@ -3117,6 +3117,61 @@ impl Engine {
     }
 
     /// Applies a tool body made by feature `fid` with `op` to the state.
+    /// The objects of a geometric pattern, made as one body and put to the face's.
+    #[allow(clippy::too_many_arguments)]
+    fn graded(&mut self, st: &mut State, fid: FeatureId, face: &FaceRef, mut l: crate::graded::Layout, depth: Option<f64>, op: BodyOp, status: &mut FeatureStatus) -> FResult<()> {
+        let h = self.face(st, face, status)?;
+        let info = self.kernel.face_info(h).map_err(ke)?;
+        if info.kind != construct_geom::SurfaceKind::Plane {
+            return Err("a geometric pattern goes on a flat face".into());
+        }
+        let body = st.bodies.get(&face.body).ok_or_else(|| format!("body {} is not available", face.body))?.h;
+        let out = info.normal.normalize();
+        let fr = face_frame(info.point, out);
+        let edges = self.kernel.face_edges(h).map_err(ke)?;
+        // curves as chords, and that much more room to them
+        let mut sides = vec![];
+        let mut chords = |p: Vec<DVec2>| sides.extend(p.windows(2).map(|w| (w[0], w[1])));
+        let mut near = 0.0f64;
+        let mut arc = |c: DVec2, r: f64, a: f64, b: f64| -> Vec<DVec2> {
+            near = near.max(1e-3);
+            let step = 2.0 * (1.0 - (1e-3 / r).min(0.5)).acos();
+            let n = ((b - a) / step).ceil().clamp(8.0, 4000.0) as usize;
+            (0..=n).map(|i| c + DVec2::from_angle(a + (b - a) * i as f64 / n as f64) * r).collect()
+        };
+        let mut loose = false;
+        for p in self.kernel.project_edges(&edges, &fr).map_err(ke)? {
+            use construct_geom::Projected2 as P;
+            chords(match p {
+                P::Line(a, b) => vec![a, b],
+                P::Arc { c, r, a0, a1 } => arc(c, r, a0, a1),
+                P::Circle { c, r } => arc(c, r, 0.0, std::f64::consts::TAU),
+                P::Chain(p) => { loose = true; p }
+            });
+        }
+        l.margin += if loose { 0.01 } else { near };
+        let places = crate::graded::place(&l, &sides)?;
+        let regions: Vec<PRegion> = places.iter().zip(0..).map(|(o, i)| l.object.region(o, i * 8)).collect();
+        // out of the face, or down into it
+        let up = matches!(op, BodyOp::Join | BodyOp::NewBody);
+        let (from, to) = match depth {
+            Some(d) if !(d > 0.0) => return Err("the depth has to be more than nothing".into()),
+            Some(d) => if up { (0.0, d) } else { (-d, 0.0) },
+            None if up => return Err("objects that stand on the face need a height".into()),
+            None => {
+                let (lo, hi) = self.kernel.bounds(body).map_err(ke)?;
+                let deep = (0..8).map(|i| DVec3::new(if i & 1 == 0 { lo.x } else { hi.x }, if i & 2 == 0 { lo.y } else { hi.y }, if i & 4 == 0 { lo.z } else { hi.z })).map(|c| (info.point - c).dot(out)).fold(0.0, f64::max);
+                (-deep - 1.0, 0.0)
+            }
+        };
+        let made = self.kernel.extrude(&fr, &regions, from, to).map_err(ke)?;
+        let names = self.name(fid, &made, vec![])?;
+        self.apply_op(st, fid, op, made, names, &[face.body], status)?;
+        let (a, b) = places.iter().map(|o| o.size).fold((f64::INFINITY, 0.0f64), |(a, b), s| (a.min(s), b.max(s)));
+        status.notes.push(format!("{} objects, {a:.3} to {b:.3} mm", places.len()));
+        Ok(())
+    }
+
     fn apply_op(
         &mut self,
         st: &mut State,
@@ -4403,6 +4458,30 @@ impl Engine {
             FeatureKind::Lip { face, outside, groove, width, height, gap, mate } => {
                 let size = [Self::len(ev, width)?, Self::len(ev, height)?, Self::len(ev, gap)?];
                 self.lip(st, fid, face, *outside, *groove, size, *mate, status)?;
+            }
+            FeatureKind::GeometricPattern { face, object, layout, spacing, spokes, sizes, grade, spread, angle, offset, facing, margin, over, depth, op } => {
+                let blank = |t: &str| t.trim().is_empty();
+                let len = |t: &str| if blank(t) { Ok(0.0) } else { Self::len(ev, t) };
+                let spokes = if blank(spokes) { 12.0 } else { Self::num(ev, spokes)? };
+                if !(2.0..=3600.0).contains(&spokes) || spokes.fract() != 0.0 {
+                    return Err("a radial pattern has from 2 to 3600 spokes".into());
+                }
+                let l = crate::graded::Layout {
+                    object: *object,
+                    layout: *layout,
+                    spacing: Self::len(ev, spacing)?,
+                    spokes: spokes as u32,
+                    sizes: [Self::len(ev, &sizes[0])?, Self::len(ev, &sizes[1])?],
+                    grade: *grade,
+                    spread: if blank(spread) { 1.0 } else { Self::num(ev, spread)? },
+                    angle: if blank(angle) { 0.0 } else { Self::ang(ev, angle)? },
+                    offset: DVec2::new(len(&offset[0])?, len(&offset[1])?),
+                    facing: *facing,
+                    margin: len(margin)?,
+                    whole: !*over,
+                };
+                let depth = if blank(depth) { None } else { Some(Self::len(ev, depth)?) };
+                self.graded(st, fid, face, l, depth, *op, status)?;
             }
             FeatureKind::Snap { sketch, points, body, shape, flip, mate } => self.snaps(st, fid, ev, *sketch, points, *body, shape, *flip, *mate)?,
             FeatureKind::Boss { sketch, points, body, shape, flip } => self.bosses(st, fid, ev, *sketch, points, *body, shape, *flip)?,

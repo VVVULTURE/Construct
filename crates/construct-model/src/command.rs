@@ -1281,6 +1281,9 @@ fn for_each_expr_mut(kind: &mut FeatureKind, f: &mut dyn FnMut(&mut String)) {
         }
         FeatureKind::Draft { angle, .. } => f(angle),
         FeatureKind::Lip { width, height, gap, .. } => [width, height, gap].into_iter().for_each(&mut *f),
+        FeatureKind::GeometricPattern { spacing, spokes, sizes, spread, angle, offset, margin, depth, .. } => {
+            [spacing, spokes, spread, angle, margin, depth].into_iter().chain(sizes).chain(offset).filter(|s| !s.trim().is_empty()).for_each(&mut *f);
+        }
         FeatureKind::Snap { shape, .. } => shape.texts_mut().into_iter().for_each(&mut *f),
         FeatureKind::Boss { shape, .. } => shape.texts_mut().into_iter().for_each(&mut *f),
         FeatureKind::Emboss { depth, shift, turn, .. } => {
