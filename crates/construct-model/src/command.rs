@@ -205,6 +205,10 @@ pub enum Command {
     SetCallouts {
         callouts: Vec<crate::callout::Callout>,
     },
+    /// Replaces the design's milling setups.
+    SetMillSetups {
+        setups: Vec<crate::milling::MillSetup>,
+    },
     /// Replaces the design's motion studies.
     SetMotions {
         motions: Vec<crate::MotionStudy>,
@@ -634,6 +638,10 @@ impl Command {
                 crate::callout::check(callouts).map_err(CommandError::Invalid)?;
                 doc.callouts = callouts.clone();
             }
+            Command::SetMillSetups { setups } => {
+                crate::milling::check(setups).map_err(CommandError::Invalid)?;
+                doc.mill_setups = setups.iter().map(|s| crate::milling::MillSetup { name: s.name.trim().into(), ..s.clone() }).collect();
+            }
             Command::SetAnalyses { analyses } => {
                 crate::check_analyses(analyses).map_err(CommandError::Invalid)?;
                 doc.analyses = analyses.iter().map(|a| crate::SavedAnalysis { name: a.name.trim().into(), kind: a.kind.clone() }).collect();
@@ -934,6 +942,7 @@ impl Command {
             Command::SetExtraParts { .. } => "Parts list".into(),
             Command::SetAnalyses { .. } => "Analyses".into(),
             Command::SetNamedViews { .. } => "Named views".into(),
+            Command::SetMillSetups { .. } => "Milling setups".into(),
             Command::SetStoryboards { .. } => "Animation".into(),
             Command::SetCallouts { .. } => "Annotations".into(),
             Command::SetMotions { .. } => "Motion study".into(),
@@ -1047,6 +1056,10 @@ fn study_exprs(doc: &mut Document) -> Vec<(String, &mut String)> {
     }
     if let Some(s) = &mut doc.lightest {
         v.extend(s.wishes.expressions().into_iter().map(|t| ("Lightest shape".to_string(), t)));
+    }
+    for s in &mut doc.mill_setups {
+        let name = s.name.clone();
+        v.extend(s.expressions().into_iter().map(|t| (name.clone(), t)));
     }
     for s in &mut doc.joins {
         let name = s.name.clone();
