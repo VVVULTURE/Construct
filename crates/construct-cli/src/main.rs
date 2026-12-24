@@ -32,6 +32,9 @@ USAGE:
   construct drawing <file.construct> <out.svg|dxf|pdf> [--sheet A4|A3|A2|A1|letter|tabloid] [--portrait]
                     [--scale 1:2] [--first-angle] [--no-hidden] [--no-centres] [--bolt-circles] [--no-dims] [--parts] [--explode F] [--named NAME]... [--annotations FILE.json] [--logo FILE.png] [--row NAME=TEXT]... [--force]
   construct drawing <file.construct> <out.svg|dxf|pdf> --saved [NAME] [--force]   a drawing saved in the design (the first, or by name)
+  construct send <print.gcode> --to HOST[:PORT] [--kind octoprint|klipper|prusalink] [--start] [--force]
+      sends a sliced program to a printer on your network; its API key, if it wants one, comes from the
+      environment variable CONSTRUCT_PRINTER_KEY; --start prints it right away
   construct slice <file.construct> <out.gcode> [--layer MM] [--width MM] [--perimeters N] [--infill PCT]
                   [--supports [--support-spacing MM] [--support-interface LAYERS] [--support-interface-spacing MM]
                   [--support-gap LAYERS]] [--no-support-in X,Y,Z,X,Y,Z]... [--support-in X,Y,Z,X,Y,Z]...
@@ -1712,6 +1715,33 @@ fn main() -> ExitCode {
                 println!("wrote {h} (setup sheet)");
             }
             Ok(ExitCode::SUCCESS)
+        }
+        "send" => {
+            use construct_io::printer::{self, NotSent, Printer, PrinterKind};
+            let file = args.get(1).ok_or("missing file")?;
+            let address = opt(&args, "--to").ok_or("--to HOST[:PORT] says where the printer is")?;
+            let kind = match opt(&args, "--kind").as_deref() {
+                Some("octoprint") | None => PrinterKind::OctoPrint,
+                Some("klipper" | "moonraker") => PrinterKind::Moonraker,
+                Some("prusalink") => PrinterKind::PrusaLink,
+                Some(k) => return Err(format!("--kind is octoprint, klipper or prusalink, not {k}")),
+            };
+            // not on the command line, where other programs can read it
+            let key = std::env::var("CONSTRUCT_PRINTER_KEY").unwrap_or_default();
+            let p = Printer { name: String::new(), kind, address, key };
+            let stop = std::sync::atomic::AtomicBool::new(false);
+            println!("{}", printer::hello(&p, &stop).map_err(|e| e.to_string())?);
+            let text = std::fs::read(file).map_err(|e| format!("{file}: {e}"))?;
+            let name = printer::file_name(&Path::new(file).file_stem().unwrap_or_default().to_string_lossy());
+            let has = |a: &str| args.iter().any(|x| x == a);
+            match printer::send(&p, &name, &text, has("--start"), has("--force"), &Default::default(), &stop) {
+                Ok(said) => {
+                    println!("{said}");
+                    Ok(ExitCode::SUCCESS)
+                }
+                Err(NotSent::Exists) => Err(format!("{name} is on the printer already; pass --force to replace it")),
+                Err(e) => Err(e.to_string()),
+            }
         }
         "slice" => {
             let p = args.get(1).ok_or("missing file")?;
