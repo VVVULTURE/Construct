@@ -181,6 +181,10 @@ pub enum Command {
     SetAnalyses {
         analyses: Vec<crate::SavedAnalysis>,
     },
+    /// Replaces the views kept with the design.
+    SetNamedViews {
+        views: Vec<crate::views::NamedView>,
+    },
     /// Replaces the design's motion studies.
     SetMotions {
         motions: Vec<crate::MotionStudy>,
@@ -584,6 +588,10 @@ impl Command {
                 crate::check_extra_parts(parts).map_err(CommandError::Invalid)?;
                 doc.extra_parts = parts.iter().cloned().map(crate::ExtraPart::tidy).collect();
             }
+            Command::SetNamedViews { views } => {
+                crate::views::check(views).map_err(CommandError::Invalid)?;
+                doc.named_views = views.iter().map(|v| crate::views::NamedView { name: v.name.trim().into(), ..v.clone() }).collect();
+            }
             Command::SetAnalyses { analyses } => {
                 crate::check_analyses(analyses).map_err(CommandError::Invalid)?;
                 doc.analyses = analyses.iter().map(|a| crate::SavedAnalysis { name: a.name.trim().into(), kind: a.kind.clone() }).collect();
@@ -858,6 +866,7 @@ impl Command {
             Command::SetBodyProperties { .. } => "Properties".into(),
             Command::SetExtraParts { .. } => "Parts list".into(),
             Command::SetAnalyses { .. } => "Analyses".into(),
+            Command::SetNamedViews { .. } => "Named views".into(),
             Command::SetMotions { .. } => "Motion study".into(),
             Command::SetStudies { .. } => "Stress study".into(),
             Command::SetThermalStudies { .. } => "Thermal study".into(),

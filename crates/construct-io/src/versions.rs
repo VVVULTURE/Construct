@@ -258,6 +258,9 @@ pub fn changes(from: &Document, to: &Document) -> Vec<String> {
     if from.motions != to.motions {
         out.push("Changed the motion studies".into());
     }
+    if from.named_views != to.named_views {
+        out.push("Changed the named views".into());
+    }
     if from.analyses != to.analyses {
         out.push("Changed the analyses".into());
     }

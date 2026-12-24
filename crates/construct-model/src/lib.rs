@@ -21,6 +21,7 @@ pub mod material;
 pub mod measure;
 pub mod motion;
 pub mod rendering;
+pub mod views;
 pub mod sheetmetal;
 pub mod naming;
 pub mod snap;
@@ -2963,6 +2964,9 @@ pub struct Document {
     /// Analyses kept to be shown again (not part of the timeline).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub analyses: Vec<SavedAnalysis>,
+    /// Views kept to be gone back to (not part of the timeline).
+    #[serde(default, deserialize_with = "views::from_file", skip_serializing_if = "Vec::is_empty")]
+    pub named_views: Vec<views::NamedView>,
     /// Joints moving on their own timing (not part of the timeline).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub motions: Vec<MotionStudy>,
@@ -3022,6 +3026,7 @@ impl Default for Document {
             extra_parts: Vec::new(),
             motions: Vec::new(),
             analyses: Vec::new(),
+            named_views: Vec::new(),
             studies: Vec::new(),
             thermal_studies: Vec::new(),
             drawings: Vec::new(),

@@ -36,6 +36,8 @@ mod boundary;
 mod sheetrule;
 #[path = "measure.rs"]
 mod measure;
+#[path = "views.rs"]
+mod views;
 #[path = "analyse.rs"]
 mod analyse;
 #[path = "comps.rs"]
@@ -329,6 +331,8 @@ pub struct App {
     viewport_size: DVec2,
     measuring: measure::MeasureUi,
     ana: analyse::AnaUi,
+    /// The named view being renamed, and what is typed.
+    view_naming: Option<(String, String)>,
     /// Where a window selection drag started (screen points).
     win_start: Option<Pos2>,
     select: select::SelectUi,
@@ -602,6 +606,7 @@ impl App {
             viewport_size: DVec2::new(800.0, 600.0),
             measuring: Default::default(),
             ana: Default::default(),
+            view_naming: None,
             win_start: None,
             select: Default::default(),
             over_feature: None,
@@ -7601,6 +7606,7 @@ impl App {
         });
         ui.separator();
         self.derived_ui(ui);
+        self.views_folder(ui);
         egui::CollapsingHeader::new("Origin")
             .default_open(true)
             .show(ui, |ui| {
@@ -12907,9 +12913,10 @@ impl RayTrace {
         }
         let focal = |r: &Option<construct_model::rendering::Rendering>| r.as_ref().and_then(|r| r.focal);
         match focal(&doc.rendering) {
+            // a lens that a named view brought along stays while the design's is not changed
+            now if now == focal(&self.seen) => {}
             Some(mm) => cam.fov_y = fov_for_focal_length(mm.into()),
-            None if focal(&self.seen).is_some() => cam.fov_y = crate::camera::Camera::default().fov_y,
-            None => {}
+            None => cam.fov_y = crate::camera::Camera::default().fov_y,
         }
         let r = doc.rendering.clone().unwrap_or_default();
         self.env = construct_render::ENVIRONMENTS.iter().position(|e| e.name == r.environment).unwrap_or(0);

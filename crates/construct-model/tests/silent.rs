@@ -347,6 +347,7 @@ fn every_command_is_undone_exactly_and_leaves_no_trace_when_refused() {
         Command::SetDrawings { drawings: vec![] },
         Command::SetSheetRule { rule: Some(rule) },
         Command::SetAnalyses { analyses: vec![SavedAnalysis { name: s("Stripes"), kind: AnalysisKind::Zebra }] },
+        Command::SetNamedViews { views: vec![views::NamedView { name: s("Near"), target: DVec3::ZERO, azimuth: 0.0, elevation: 0.0, distance: 10.0, orthographic: false, focal: 38.0 }] },
         Command::SetExtraParts { parts: vec![part] },
         Command::SetBodyLook { body, look: Some(look.clone()) },
         Command::SetFaceLook { body, face: s("f2:+z"), look: Some(look) },
