@@ -581,10 +581,100 @@ fn looks(s: &Scene) -> String {
     }
     for (f, st) in &s.status {
         // where the kernel gives up first, and so its words, can differ from session to session
-        let ours: Vec<&str> = st.errors.iter().map(|e| e.split(" (the kernel").next().unwrap()).collect();
-        t += &format!("{f} {ours:?} {:?}\n", st.warnings);
+        let ours: Vec<String> = st.errors.iter().map(|e| without_keys(e.split(" (the kernel").next().unwrap())).collect();
+        t += &format!("{f} {ours:?} {:?}\n", st.warnings.iter().map(|w| without_keys(w)).collect::<Vec<_>>());
     }
     t.replace("-0.0000", "0.0000")
+}
+
+/// A message without the numbers the kernel gives its parts, which are others in each session.
+fn without_keys(t: &str) -> String {
+    let mut parts = t.split("Key(");
+    let first = parts.next().unwrap_or_default().to_string();
+    parts.fold(first, |t, p| t + "Key(" + p.trim_start_matches(|c: char| c != ')'))
+}
+
+/// Bakes a design at a marker somewhere in it and looks at what comes of that: in a file of its own
+/// and an engine that knows nothing, every body has to be the one it was, with the names it had, at
+/// the marker and to the end of the timeline.
+fn baking_holds(doc: &Document, seed: u64, seen: &mut Seen) -> Result<(), String> {
+    use construct_model::engine::Engine;
+    let fresh = || {
+        let mut e = Engine::new(Box::new(|| Box::new(construct_kernel_ogeom::OgeomSession::new())));
+        construct_io::wire_engine(&mut e);
+        e
+    };
+    let mut doc = doc.clone();
+    if doc.direct || doc.features.is_empty() {
+        return Ok(());
+    }
+    doc.rollback = None;
+    let whole = doc.clone();
+    let mut h = History::new();
+    let at = 1 + (seed as usize).wrapping_mul(7919) % doc.features.len();
+    let marker = (at < doc.features.len()).then_some(at);
+    h.apply(&mut doc, &Command::SetRollback { at: marker }).map_err(|e| format!("the marker cannot be put at {at}: {e}"))?;
+    let marked = doc.clone();
+    // a body: its size, where it is, its names in order, how many faults the kernel finds in it
+    type Body = (construct_model::BodyId, [f64; 2], [DVec3; 2], [Vec<String>; 2], usize);
+    let bodies = |e: &mut Engine, doc: &Document| -> Vec<Body> {
+        let s = e.recompute(doc);
+        s.bodies
+            .iter()
+            .map(|b| {
+                let (size, place) = match &b.kind {
+                    SceneBodyKind::Solid { mass: Some(m), .. } => ([m.volume, m.area], [m.bbox_min, m.bbox_max]),
+                    SceneBodyKind::Sheet { area, .. } => ([0.0, *area], [DVec3::ZERO; 2]),
+                    _ => ([0.0; 2], [DVec3::ZERO; 2]),
+                };
+                let sorted = |n: Vec<String>| { let mut n = n; n.sort(); n };
+                let names = [sorted(e.face_names(b.id).into_values().collect()), sorted(e.edge_names(b.id).into_values().collect())];
+                (b.id, size, place, names, b.problems.len())
+            })
+            .collect()
+    };
+    let mut e = fresh();
+    let (all, here) = (bodies(&mut e, &whole), bodies(&mut e, &marked));
+    let scene = e.recompute(&marked);
+    let cmds = match construct_io::bake_commands(&mut e, &scene, &marked) {
+        Ok(c) => c,
+        Err(why) => {
+            // it says no where it would not hold, and what for
+            seen.said.entry(format!("Not baked, {}", sort_of(&why))).or_insert((0, seed, why.clone())).0 += 1;
+            return Ok(());
+        }
+    };
+    h.apply_all(&mut doc, "Bake history", &cmds).map_err(|e| format!("baked at {at}, but the design does not take it: {e}"))?;
+    let bytes = construct_io::to_bytes(&doc).map_err(|e| format!("baked at {at} it cannot be saved: {e}"))?;
+    let read = construct_io::from_bytes(&bytes).map_err(|e| format!("baked at {at} it cannot be opened again: {e}"))?;
+    if read != doc {
+        return Err(format!("baked at {at} it is not the same after saving and opening"));
+    }
+    let mut e = fresh();
+    for (what, was, now) in [("at the marker", &here, bodies(&mut e, &read)), ("to the end", &all, bodies(&mut e, &Document { rollback: None, ..read.clone() }))] {
+        if was.len() != now.len() {
+            return Err(format!("baked at {at} there are {} bodies {what}, not {}", now.len(), was.len()));
+        }
+        for (a, b) in was.iter().zip(&now) {
+            let long = (a.2[1] - a.2[0]).length() + a.2[0].length();
+            let same = a.0 == b.0 && (0..2).all(|k| (a.1[k] - b.1[k]).abs() <= 1e-6 * a.1[k].abs() && a.2[k].distance(b.2[k]) <= 1e-5 * (1.0 + long));
+            if !same {
+                return Err(format!("baked at {at} body {} is otherwise {what}: {:?} {:?} and {:?} {:?} before", b.0, b.1, b.2, a.1, a.2));
+            }
+            if a.3 != b.3 {
+                return Err(format!("baked at {at} body {} has other names {what}: {}", b.0, first_difference(&format!("{:?}", a.3), &format!("{:?}", b.3))));
+            }
+            if b.4 > a.4 {
+                return Err(format!("baked at {at} body {} has {} faults {what}, and {} before", b.0, b.4, a.4));
+            }
+        }
+    }
+    h.undo(&mut doc);
+    if doc != marked {
+        return Err(format!("undoing the baking at {at} does not give the design back"));
+    }
+    *seen.made.entry("Baked".into()).or_default() += 1;
+    Ok(())
 }
 
 /// The first line two texts differ in.
@@ -979,7 +1069,12 @@ impl Run {
         let k = e.kernel();
         let m = glam::DMat4::from_translation(DVec3::new(31.0, -17.0, 5.0)) * glam::DMat4::from_rotation_z(0.4);
         for b in &scene.bodies {
-            let SceneBodyKind::Solid { h, .. } = b.kind else { continue };
+            let SceneBodyKind::Solid { h, mass } = &b.kind else { continue };
+            let h = *h;
+            // a thousand kilometres out a number's last digit is more than the kernel's tolerance
+            if mass.as_ref().is_some_and(|m| m.bbox_min.abs().max(m.bbox_max.abs()).max_element() > 1e8) {
+                continue;
+            }
             let loosest = |k: &dyn construct_geom::KernelSession, h| k.edges(h).unwrap_or_default().into_iter().map(|e| k.edge_tolerance(e)).fold(0.0, f64::max);
             let was = loosest(k, h);
             let two = k.transform(h, &m).map_err(|e| format!("{} cannot be copied: {e}", b.name))?.body;
@@ -1187,6 +1282,15 @@ fn session(seed: u64, steps: &[Step], seen: &mut Seen) -> Result<(), String> {
     }
     let clock = Instant::now();
     r.leave()?;
+    // without history the last step goes into the base feature once it is worked out
+    for _ in 0..3 {
+        r.shown();
+        let since = Instant::now();
+        while r.a.settling == Some(r.a.want) && construct_io::settles(&r.a.doc) && since.elapsed().as_secs() < 20 {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            r.frame(vec![]);
+        }
+    }
     let last = r.a.doc.clone();
     let file = folder("session").join("a.construct");
     construct_io::save_fresh(&last, &file).map_err(|e| format!("cannot be saved: {e}"))?;
@@ -1196,6 +1300,7 @@ fn session(seed: u64, steps: &[Step], seen: &mut Seen) -> Result<(), String> {
     }
     r.same_as_fresh("at the end")?;
     r.copies_hold()?;
+    baking_holds(&last, seed, seen)?;
     if seed >= MILLING {
         // every setup, from the file, with an engine that knows nothing yet
         let mut e = construct_model::engine::Engine::new(Box::new(|| Box::new(construct_kernel_ogeom::OgeomSession::new())));
