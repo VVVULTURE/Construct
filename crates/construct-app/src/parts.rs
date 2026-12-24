@@ -246,7 +246,8 @@ impl App {
     pub(super) fn draw_parts(&self, painter: &egui::Painter, rect: egui::Rect, size: DVec2) {
         let Some(sc) = &self.scene else { return };
         let col = Color32::from_rgb(255, 170, 60);
-        let loft = self.loft_parts();
+        let mut loft = self.loft_parts();
+        loft.extend(self.path_parts());
         for x in self.sel.iter().filter(|_| loft.is_empty()).chain(&self.over_part).chain(&loft) {
             let Sel::Sketched { sketch, part } = x else { continue };
             let Some(s) = sc.sketches.get(sketch) else { continue };

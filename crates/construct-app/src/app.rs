@@ -40,6 +40,8 @@ mod analyse;
 mod comps;
 #[path = "labels.rs"]
 mod labels;
+#[path = "paths.rs"]
+mod paths;
 #[path = "points.rs"]
 mod points;
 #[path = "parts.rs"]
@@ -134,6 +136,8 @@ enum Field {
     ConB(u8),
     /// A point, line or plane that construction geometry goes through, by its number.
     Spot(u8),
+    /// A path of sketch curves (see `paths`).
+    Curves(u8),
 }
 
 #[derive(Clone)]
@@ -1833,7 +1837,7 @@ impl App {
                     if sections.len() < 2 {
                         sections = sk[sk.len() - 2..].iter().map(|s| LoftSection { sketch: *s, profile: None }).collect();
                     }
-                    self.open_dialog(FeatureKind::Loft { sections, ruled: false, op: BodyOp::NewBody, targets: vec![] }, Field::Profiles);
+                    self.open_dialog(FeatureKind::Loft { sections, ruled: false, way: Default::default(), op: BodyOp::NewBody, targets: vec![] }, Field::Profiles);
                 }
             }
             "sweep" => {
@@ -1854,7 +1858,7 @@ impl App {
                             prof = sk.iter().rev().copied().find(|s| *s != path).unwrap_or(prof);
                         }
                     }
-                    self.open_dialog(FeatureKind::Sweep { sketch: prof, profiles: vec![], path: PathRef { sketch: path, curves: vec![] }, op: BodyOp::NewBody, targets: vec![] }, Field::Profiles);
+                    self.open_dialog(FeatureKind::Sweep { sketch: prof, profiles: vec![], path: PathRef { sketch: path, curves: vec![] }, way: Default::default(), op: BodyOp::NewBody, targets: vec![] }, Field::Profiles);
                 }
             }
             "mesh2brep" => {
@@ -2129,7 +2133,7 @@ impl App {
             },
             "coil" => match self.last_sketch() {
                 Some(s) => self.open_dialog(
-                    FeatureKind::Coil { sketch: s, profiles: vec![], axis: AxisRef::Origin(OriginAxis::Z), pitch: "5 mm".into(), turns: "5".into(), left_handed: false, op: BodyOp::NewBody, targets: vec![] },
+                    FeatureKind::Coil { sketch: s, profiles: vec![], axis: AxisRef::Origin(OriginAxis::Z), pitch: "5 mm".into(), turns: "5".into(), left_handed: false, taper: String::new(), op: BodyOp::NewBody, targets: vec![] },
                     Field::Profiles,
                 ),
                 None => self.error("Coil needs a sketch with a closed profile (e.g. a circle) beside the axis."),
@@ -2608,6 +2612,9 @@ impl App {
         }
         if field == Field::Profiles && matches!(d.kind, FeatureKind::Loft { .. }) {
             return self.pick_section(px);
+        }
+        if matches!(field, Field::Curves(_)) {
+            return self.pick_path(px);
         }
         let sel = hit.as_ref().and_then(|h| self.hit_to_sel(h));
         self.dialog_take(sel, px);
@@ -3443,6 +3450,10 @@ impl App {
             let idle = free && !drawing && self.sim.pick.is_none() && self.looks.brush.is_none();
             self.over_vertex = seen.filter(|p| idle && rect.contains(*p)).and_then(|p| self.free_vertex(local(p), size));
             if self.over_vertex.is_some() {
+                self.hover = None;
+            }
+            if let Some((sketch, curve)) = seen.filter(|p| rect.contains(*p)).and_then(|p| self.path_curve(local(p))) {
+                self.over_part = Some(Sel::Sketched { sketch, part: Part::Curve(curve) });
                 self.hover = None;
             }
             self.over_land = None;
@@ -6342,7 +6353,7 @@ impl App {
                             changed |= expr_field(ui, l, v, sc, Dim::LENGTH);
                         }
                     }
-                    FeatureKind::Loft { sections, ruled, op, .. } => {
+                    FeatureKind::Loft { sections, ruled, way, op, .. } => {
                         let (count, mut gone) = (sections.len(), None);
                         for (i, sec) in sections.iter_mut().enumerate() {
                             ui.horizontal(|ui| {
@@ -6376,13 +6387,18 @@ impl App {
                             changed = true;
                         }
                         changed |= ui.checkbox(ruled, "Ruled (straight sides)").changed();
+                        changed |= paths::loft_ui(&self.doc, sc, ui, way, *ruled, &mut d.field, &mut split_marks);
                         changed |= op_combo(ui, op);
                     }
-                    FeatureKind::Sweep { sketch, profiles, path, op, .. } => {
+                    FeatureKind::Sweep { sketch, profiles, path, way, op, .. } => {
                         changed |= sketch_combo(ui, sketch, &sketches);
                         field_btn(ui, Field::Profiles, format!("Profiles: {}", if profiles.is_empty() { "all".to_string() } else { profiles.len().to_string() }), &mut d);
-                        ui.label("Path sketch (all its curves unless listed):");
-                        changed |= sketch_combo(ui, &mut path.sketch, &sketches);
+                        let r = ui.selectable_label(d.field == Field::Curves(paths::PATH), format!("Path: {}", paths::path_name(&self.doc, path))).on_hover_text("click, then click a curve in the view");
+                        split_marks.push(("path-path".into(), r.rect));
+                        if r.clicked() {
+                            d.field = Field::Curves(paths::PATH);
+                        }
+                        changed |= paths::sweep_ui(&self.doc, sc, ui, way, &mut d.field, &mut split_marks);
                         changed |= op_combo(ui, op);
                     }
                     FeatureKind::MeshToBrep { body, merge_planar } => {
@@ -7155,11 +7171,16 @@ impl App {
                         }
                         changed |= op_combo(ui, op);
                     }
-                    FeatureKind::Coil { sketch, axis, pitch, turns, left_handed, op, .. } => {
+                    FeatureKind::Coil { sketch, axis, pitch, turns, left_handed, taper, op, .. } => {
                         changed |= sketch_combo(ui, sketch, &sketches);
                         changed |= axis_ui(ui, axis, &mut d.field, Field::AxisEdge);
                         changed |= expr_field(ui, "Pitch", pitch, sc, Dim::LENGTH);
                         changed |= expr_field(ui, "Turns", turns, sc, Dim::NONE);
+                        let mut lean = if taper.trim().is_empty() { "0 deg".to_string() } else { taper.clone() };
+                        if expr_field(ui, "Leans outwards", &mut lean, sc, Dim::ANGLE) {
+                            *taper = lean;
+                            changed = true;
+                        }
                         changed |= ui.checkbox(left_handed, "Left-handed").changed();
                         changed |= op_combo(ui, op);
                     }

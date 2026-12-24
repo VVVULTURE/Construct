@@ -1,0 +1,352 @@
+//! Lofts and sweeps against volumes and places worked out by hand.
+
+use construct_model::command::{Command, History};
+use construct_model::engine::{Engine, Scene, SceneBodyKind};
+use construct_model::sketch::Sketch2d;
+use construct_model::*;
+use std::f64::consts::PI;
+
+struct Part {
+    eng: Engine,
+    doc: Document,
+    h: History,
+}
+
+fn square(half: f64, first: usize, back: bool) -> Sketch2d {
+    let mut p = [[-half, -half], [half, -half], [half, half], [-half, half]];
+    p.rotate_left(first);
+    if back {
+        p.reverse();
+    }
+    let mut s = Sketch2d::default();
+    s.add_polygon(&p);
+    s
+}
+
+fn round(r: f64) -> Sketch2d {
+    let mut s = Sketch2d::default();
+    s.add_circle([0.0, 0.0], r);
+    s
+}
+
+impl Part {
+    fn new() -> Part {
+        Part { eng: Engine::new(Box::new(|| Box::new(construct_kernel_ogeom::OgeomSession::new()))), doc: Document::new("lofts"), h: History::new() }
+    }
+    fn add(&mut self, kind: FeatureKind) -> FeatureId {
+        self.h.apply(&mut self.doc, &Command::AddFeature { name: None, kind, index: None }).unwrap().feature.unwrap()
+    }
+    fn on(&mut self, plane: PlaneRef, sketch: Sketch2d) -> LoftSection {
+        LoftSection { sketch: self.add(FeatureKind::Sketch { plane, sketch, projected: vec![] }), profile: None }
+    }
+    fn up(&mut self, z: f64, sketch: Sketch2d) -> LoftSection {
+        let p = self.add(FeatureKind::ConstructionPlane { base: PlaneRef::Origin(OriginPlane::XY), offset: z.to_string() });
+        self.on(PlaneRef::Construction(p), sketch)
+    }
+    fn scene(&mut self) -> Scene {
+        self.eng.recompute(&self.doc)
+    }
+    /// The volume of what the feature made, or why there is none.
+    fn made(&mut self, f: FeatureId) -> Result<f64, String> {
+        let s = self.scene();
+        if s.errors() > 0 {
+            return Err(s.status.values().flat_map(|f| f.errors.clone()).collect::<Vec<_>>().join("; "));
+        }
+        let b = s.body(BodyId(f, 0)).ok_or("no body")?;
+        assert!(b.problems.is_empty(), "{:?}", b.problems);
+        match &b.kind {
+            SceneBodyKind::Solid { mass: Some(m), .. } => Ok(m.volume),
+            _ => Err("no solid".into()),
+        }
+    }
+    fn loft(&mut self, sections: Vec<LoftSection>, ruled: bool) -> Result<f64, String> {
+        let f = self.add(FeatureKind::Loft { sections, ruled, way: Default::default(), op: BodyOp::NewBody, targets: vec![] });
+        self.made(f)
+    }
+}
+
+fn near(got: Result<f64, String>, want: f64, rel: f64, what: &str) {
+    match got {
+        Ok(v) => assert!((v / want - 1.0).abs() < rel, "{what}: {v} for {want}"),
+        Err(e) => panic!("{what}: {e}"),
+    }
+}
+
+#[test]
+fn a_loft_does_not_twist_with_how_it_was_drawn() {
+    for ruled in [true, false] {
+        for first in 0..4 {
+            for back in [false, true] {
+                let mut p = Part::new();
+                let a = p.up(0.0, square(5.0, 0, false));
+                let b = p.up(10.0, square(10.0, first, back));
+                near(p.loft(vec![a, b], ruled), 7000.0 / 3.0, 1e-9, &format!("ruled {ruled}, from corner {first}, back {back}"));
+            }
+        }
+        // a plane that looks the other way
+        let mut p = Part::new();
+        let a = p.up(0.0, square(5.0, 0, false));
+        let block = FeatureKind::Primitive { kind: PrimitiveKind::Box { x: "40".into(), y: "40".into(), z: "5".into() }, plane: PlaneRef::Origin(OriginPlane::XY), origin: ["-20", "-20", "10"].map(String::from), op: BodyOp::NewBody, targets: vec![] };
+        let over = p.add(block);
+        let b = p.on(PlaneRef::Face(FaceRef { body: BodyId(over, 0), name: format!("{over}:-z"), hint: None }), square(10.0, 1, false));
+        near(p.loft(vec![a, b], ruled), 7000.0 / 3.0, 1e-9, "onto a face from below");
+    }
+}
+
+impl Part {
+    fn way(&mut self, sections: Vec<LoftSection>, way: LoftWay) -> Result<(f64, BodyId), String> {
+        let f = self.add(FeatureKind::Loft { sections, ruled: false, way, op: BodyOp::NewBody, targets: vec![] });
+        self.made(f).map(|v| (v, BodyId(f, 0)))
+    }
+    /// A sketch on a plane through the origin, as a path.
+    fn path(&mut self, plane: OriginPlane, draw: impl Fn(&mut Sketch2d)) -> PathRef {
+        let mut s = Sketch2d::default();
+        draw(&mut s);
+        PathRef { sketch: self.on(PlaneRef::Origin(plane), s).sketch, curves: vec![] }
+    }
+    fn swept(&mut self, profile: LoftSection, path: PathRef, way: SweepWay) -> Result<(f64, BodyId), String> {
+        let f = self.add(FeatureKind::Sweep { sketch: profile.sketch, profiles: vec![], path, way, op: BodyOp::NewBody, targets: vec![] });
+        self.made(f).map(|v| (v, BodyId(f, 0)))
+    }
+    /// The places of the mesh of a body.
+    fn places(&mut self, b: BodyId) -> Vec<[f64; 3]> {
+        self.scene().body(b).unwrap().mesh.positions.iter().map(|p| p.map(f64::from)).collect()
+    }
+}
+
+fn widest(p: &[[f64; 3]], axis: usize) -> (f64, f64) {
+    p.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), q| (a.min(q[axis]), b.max(q[axis])))
+}
+
+#[test]
+fn a_loft_takes_holes_along() {
+    let mut p = Part::new();
+    let ring = |half: f64, hole: f64, first: usize| {
+        let mut s = square(half, first, first % 2 == 1);
+        let mut h = [[-hole, -hole], [hole, -hole], [hole, hole], [-hole, hole]];
+        h.rotate_left(3 - first);
+        s.add_polygon(&h);
+        s
+    };
+    let (a, b) = (p.up(0.0, ring(5.0, 2.0, 0)), p.up(12.0, ring(10.0, 6.0, 1)));
+    let frustum = |a: f64, b: f64, h: f64| h / 3.0 * (a * a + a * b + b * b);
+    near(p.loft(vec![a.clone(), b.clone()], true), frustum(10.0, 20.0, 12.0) - frustum(4.0, 12.0, 12.0), 1e-9, "a square tube");
+    // two holes keep to their sides, though the second sketch has them the other way round
+    let two = |s: f64, swap: bool| {
+        let mut k = square(10.0 * s, 0, false);
+        for x in if swap { [5.0, -5.0] } else { [-5.0, 5.0] } {
+            k.add_circle([x * s, 0.0], if x < 0.0 { 1.0 } else { 2.0 } * s);
+        }
+        k
+    };
+    let (c, d) = (p.up(20.0, two(1.0, false)), p.up(30.0, two(1.5, true)));
+    let round = |r: f64| PI * 10.0 / 3.0 * r * r * (1.0 + 1.5 + 2.25);
+    near(p.loft(vec![c, d], true), frustum(20.0, 30.0, 10.0) - round(1.0) - round(2.0), 1e-6, "two holes");
+    // as many holes in each
+    let plain = p.up(40.0, square(5.0, 0, false));
+    assert!(p.loft(vec![a, plain], true).unwrap_err().contains("every profile needs as many"));
+}
+
+#[test]
+fn a_loft_follows_rails() {
+    let mut p = Part::new();
+    let (a, b) = (p.up(0.0, round(5.0)), p.up(10.0, round(5.0)));
+    // on both sides an arc through (5, 0), (8, 5) and (5, 10), one of them drawn downwards
+    let bulge = |s: &mut Sketch2d, side: f64| {
+        // of radius (25 + 9) / 6 about (8 - r, 5)
+        let r = 34.0 / 6.0;
+        let half = f64::asin(5.0 / r);
+        if side > 0.0 { s.add_arc([8.0 - r, 5.0], r, -half, half); } else { s.add_arc([r - 8.0, 5.0], r, PI - half, PI + half); }
+    };
+    let rails: Vec<PathRef> = [1.0, -1.0].map(|side| p.path(OriginPlane::XZ, |s| bulge(s, side))).into();
+    let (v, id) = p.way(vec![a.clone(), b.clone()], LoftWay { rails: rails.clone(), ..Default::default() }).unwrap();
+    let at = p.places(id);
+    for side in [1.0, -1.0] {
+        // along the arcs the skin is as wide as they are; between them it bulges a little more
+        let r = 34.0 / 6.0;
+        for q in at.iter().filter(|q| q[1].abs() < 0.02 && q[0] * side > 0.0 && q[2] > 0.0 && q[2] < 10.0) {
+            assert!((q[0] * side - (8.0 - r) - (r * r - (q[2] - 5.0).powi(2)).sqrt()).abs() < 2e-3, "{q:?}");
+        }
+        assert!(at.iter().any(|q| q[1].abs() < 0.02 && (q[0] * side - 8.0).abs() < 0.05));
+    }
+    // more than the straight one and less than one as wide all round
+    assert!(v > PI * 25.0 * 10.0 && v < PI * 64.0 * 10.0, "{v}");
+    // profiles with corners want one through every corner, and that is said
+    let (c, d) = (p.up(0.0, square(5.0, 0, false)), p.up(10.0, square(5.0, 2, true)));
+    let e = p.way(vec![c, d], LoftWay { rails: rails.clone(), ..Default::default() }).unwrap_err();
+    assert!(e.contains("corner") || e.contains("misses"), "{e}");
+    let mut p = Part::new();
+    let (c, d) = (p.up(0.0, square(5.0, 0, false)), p.up(10.0, square(5.0, 2, true)));
+    let mut corners = vec![];
+    for turn in ["45 deg", "135 deg", "225 deg", "315 deg"] {
+        // a plane through the z axis, its x to a corner
+        let axis = AxisRef::Origin(OriginAxis::Z);
+        let plane = p.add(FeatureKind::ConstructionPlaneBy { def: PlaneDef::AtAngle { axis, reference: PlaneRef::Origin(OriginPlane::XZ), angle: turn.into() } });
+        let f = p.scene().planes[&plane];
+        let mut s = Sketch2d::default();
+        // out from (5√2, 0) by 2 and back
+        let out = 5.0 * 2f64.sqrt();
+        let place = |r: f64, z: f64| { let a = turn.trim_end_matches(" deg").parse::<f64>().unwrap().to_radians(); let q = f.to_local(glam::DVec3::new(r * a.cos(), r * a.sin(), z)); [q.x, q.y] };
+        s.add_spline(&[place(out, 0.0), place(out + 2.0, 5.0), place(out, 10.0)], false);
+        corners.push(PathRef { sketch: p.on(PlaneRef::Construction(plane), s).sketch, curves: vec![] });
+    }
+    let (_, id) = p.way(vec![c.clone(), d.clone()], LoftWay { rails: corners, ..Default::default() }).unwrap();
+    let at = p.places(id);
+    let far = at.iter().map(|q| q[0].hypot(q[1])).fold(0.0, f64::max);
+    assert!((far - (5.0 * 2f64.sqrt() + 2.0)).abs() < 1e-2, "{far}");
+    // what does not go together is said
+    let e = p.way(vec![c, d], LoftWay { rails: vec![], centre: None, closed: true, ends: [None, None] }).unwrap_err();
+    assert!(e.contains("at least three"), "{e}");
+}
+
+#[test]
+fn a_loft_has_ends_a_centreline_and_goes_round() {
+    // a disc moved 6 to the side on the way up: every cut is that disc, however it gets there
+    let mut p = Part::new();
+    let a = p.up(0.0, round(5.0));
+    let mut moved = Sketch2d::default();
+    moved.add_circle([6.0, 0.0], 5.0);
+    let b = p.up(10.0, moved);
+    let lean = |p: &mut Part, id| {
+        // how far to the right the rim has gone, by how high it is there
+        let at = p.places(id);
+        at.iter().filter(|q| q[2] > 1.0 && q[2] < 1.5).map(|q| (q[0] - 5.0) / q[2]).fold(f64::NEG_INFINITY, f64::max)
+    };
+    let (v, free) = p.way(vec![a.clone(), b.clone()], LoftWay::default()).unwrap();
+    assert!((v / (PI * 250.0) - 1.0).abs() < 1e-6, "{v}");
+    let (v, held) = p.way(vec![a.clone(), b.clone()], LoftWay { ends: [Some("1".into()), Some("2 / 2".into())], ..Default::default() }).unwrap();
+    assert!((v / (PI * 250.0) - 1.0).abs() < 1e-6, "{v}");
+    let (x, y) = (lean(&mut p, free), lean(&mut p, held));
+    assert!((x - 0.6).abs() < 0.03, "{x}");
+    // by hand 0.137 at 1, from the cubic that starts and ends square and as steep as it is long
+    assert!((0.12..0.2).contains(&y), "{y}");
+    assert!(p.way(vec![a, b], LoftWay { ends: [Some("0".into()), None], ..Default::default() }).unwrap_err().contains("more than 0"));
+
+    // carried round a quarter of a circle of radius 10: Pappus
+    let mut p = Part::new();
+    let a = p.up(0.0, round(2.0));
+    let side = p.add(FeatureKind::ConstructionPlane { base: PlaneRef::Origin(OriginPlane::YZ), offset: "10".into() });
+    let f = p.scene().planes[&side];
+    let c = f.to_local(glam::DVec3::new(10.0, 0.0, 10.0));
+    let mut s = Sketch2d::default();
+    s.add_circle([c.x, c.y], 2.0);
+    let b = p.on(PlaneRef::Construction(side), s);
+    let centre = p.path(OriginPlane::XZ, |s| { s.add_arc([10.0, 0.0], 10.0, PI / 2.0, PI); });
+    let (v, _) = p.way(vec![a, b], LoftWay { centre: Some(centre), ..Default::default() }).unwrap();
+    assert!((v / (PI * 4.0 * 5.0 * PI) - 1.0).abs() < 1e-3, "{v}");
+
+    // eight discs about the z axis make a ring
+    let mut p = Part::new();
+    let mut all = vec![];
+    for k in 0..8 {
+        let axis = AxisRef::Origin(OriginAxis::Z);
+        let plane = p.add(FeatureKind::ConstructionPlaneBy { def: PlaneDef::AtAngle { axis, reference: PlaneRef::Origin(OriginPlane::XZ), angle: format!("{} deg", 45 * k) } });
+        let f = p.scene().planes[&plane];
+        // a plane does not say which side of the axis is meant: the place does
+        let a = (45.0 * k as f64).to_radians();
+        let want = glam::DVec3::new(10.0 * a.cos(), 10.0 * a.sin(), 0.0);
+        let c = f.to_local(want);
+        assert!(f.to_world(c).distance(want) < 1e-9);
+        let mut s = Sketch2d::default();
+        s.add_circle([c.x, c.y], 2.0);
+        all.push(p.on(PlaneRef::Construction(plane), s));
+    }
+    let (v, id) = p.way(all, LoftWay { closed: true, ..Default::default() }).unwrap();
+    assert!((v / (2.0 * PI * PI * 10.0 * 4.0) - 1.0).abs() < 0.01, "{v}");
+    let names = p.scene().body(id).unwrap().face_names.clone();
+    assert!(names.iter().all(|n| !n.contains("start") && !n.contains("end")), "{names:?}");
+}
+
+#[test]
+fn a_sweep_turns_grows_and_stops() {
+    let up = |p: &mut Part| p.path(OriginPlane::XZ, |s| { s.add_line_xy([0.0, 0.0], [0.0, 10.0]); });
+    let mut p = Part::new();
+    let sq = p.up(0.0, square(1.0, 0, false));
+    let line = up(&mut p);
+    // every cut is the square
+    let (v, id) = p.swept(sq.clone(), line.clone(), SweepWay { twist: "45 deg".into(), ..Default::default() }).unwrap();
+    assert!((v - 40.0).abs() < 1e-3, "{v}");
+    let top: Vec<[f64; 3]> = p.places(id).into_iter().filter(|q| q[2] > 9.999).collect();
+    assert!((widest(&top, 0).1 - 2f64.sqrt()).abs() < 1e-3, "{:?}", widest(&top, 0));
+    let frustum = |a: f64, b: f64, h: f64| h / 3.0 * (a * a + a * b + b * b);
+    let mut same = |way: SweepWay, want: f64, rel: f64| {
+        let what = format!("{way:?}");
+        near(p.swept(sq.clone(), line.clone(), way).map(|v| v.0), want, rel, &what);
+    };
+    same(SweepWay { scale: "0.5".into(), ..Default::default() }, frustum(2.0, 1.0, 10.0), 1e-9);
+    same(SweepWay { scale: "0".into(), ..Default::default() }, 40.0 / 3.0, 1e-9);
+    same(SweepWay { distance: "4".into(), ..Default::default() }, 16.0, 1e-9);
+    same(SweepWay { distance: "4".into(), scale: "3".into(), ..Default::default() }, frustum(2.0, 6.0, 4.0), 1e-9);
+    for (way, said) in [
+        (SweepWay { distance: "10.5".into(), ..Default::default() }, "10.000 mm long"),
+        (SweepWay { distance: "0".into(), ..Default::default() }, "more than 0"),
+        (SweepWay { scale: "-1".into(), ..Default::default() }, "below 0"),
+    ] {
+        let mut p = Part::new();
+        let sq = p.up(0.0, square(1.0, 0, false));
+        let line = up(&mut p);
+        let e = p.swept(sq, line, way).unwrap_err();
+        assert!(e.contains(said), "{e}");
+    }
+    // a guide that goes from 5 to 10 beside it, drawn from the top down
+    let mut p = Part::new();
+    let sq = p.up(0.0, square(1.0, 0, false));
+    let line = up(&mut p);
+    let guide = p.path(OriginPlane::XZ, |s| { s.add_line_xy([11.0, 12.0], [5.0, 0.0]); });
+    near(p.swept(sq.clone(), line.clone(), SweepWay { guide: Some(guide.clone()), grow: true, ..Default::default() }).map(|v| v.0), frustum(2.0, 4.0, 10.0), 1e-4, "growing");
+    near(p.swept(sq.clone(), line.clone(), SweepWay { guide: Some(guide.clone()), grow: true, distance: "4".into(), ..Default::default() }).map(|v| v.0), frustum(2.0, 2.8, 4.0), 1e-4, "growing so far");
+    near(p.swept(sq.clone(), line.clone(), SweepWay { guide: Some(guide.clone()), ..Default::default() }).map(|v| v.0), 40.0, 1e-4, "along a guide");
+    let short = p.path(OriginPlane::XZ, |s| { s.add_line_xy([5.0, 0.0], [5.0, 9.0]); });
+    assert!(p.swept(sq, line, SweepWay { guide: Some(short), grow: true, ..Default::default() }).unwrap_err().contains("all the way"));
+    // kept level along a path that rises 10 on its way: each cut is the square, 10 high
+    let mut p = Part::new();
+    let sq = p.up(0.0, square(1.0, 0, false));
+    let bent = p.path(OriginPlane::XZ, |s| { s.add_spline(&[[0.0, 0.0], [1.0, 4.0], [6.0, 7.0], [8.0, 10.0]], false); });
+    near(p.swept(sq, bent, SweepWay { parallel: true, ..Default::default() }).map(|v| v.0), 40.0, 1e-4, "kept level");
+}
+
+#[test]
+fn a_path_may_be_drawn_towards_the_profile() {
+    // a quarter circle of radius 10 from the profile, or to it; alone, and with a line after it
+    for (more, towards) in [(false, false), (false, true), (true, false), (true, true)] {
+        let mut p = Part::new();
+        let disc = p.up(0.0, round(1.0));
+        let path = p.path(OriginPlane::XZ, |s| {
+            let (from, to) = (PI, PI / 2.0);
+            // arcs are always kept counter-clockwise: it is the line that says where one begins
+            s.add_arc([10.0, 0.0], 10.0, to, from);
+            if more {
+                if towards { s.add_line_xy([25.0, 10.0], [10.0, 10.0]); } else { s.add_line_xy([10.0, 10.0], [25.0, 10.0]); }
+            }
+        });
+        near(p.swept(disc, path, SweepWay::default()).map(|v| v.0), PI * (5.0 * PI + if more { 15.0 } else { 0.0 }), 1e-4, &format!("{more} {towards}"));
+    }
+}
+
+#[test]
+fn a_coil_leans_outwards() {
+    let mut p = Part::new();
+    let mut s = Sketch2d::default();
+    s.add_circle([10.0, 0.0], 1.0);
+    let sk = p.on(PlaneRef::Origin(OriginPlane::XZ), s).sketch;
+    let f = p.add(FeatureKind::Coil { sketch: sk, profiles: vec![], axis: AxisRef::Origin(OriginAxis::Z), pitch: "5".into(), turns: "2".into(), left_handed: false, taper: "30 deg".into(), op: BodyOp::NewBody, targets: vec![] });
+    // the middle of the wire is 10 out at the start and two times 5 tan 30 further at the end
+    let mean = 10.0 + 5.0 * 30f64.to_radians().tan();
+    near(p.made(f), PI * 4.0 * PI * mean, 1e-3, "a cone of wire");
+}
+
+#[test]
+fn ways_are_written_only_where_they_say_something() {
+    let mut p = Part::new();
+    let (a, b) = (p.up(0.0, round(5.0)), p.up(10.0, round(4.0)));
+    p.loft(vec![a.clone(), b.clone()], false).unwrap();
+    assert!(!p.doc.to_json().contains("\"way\""));
+    let line = p.path(OriginPlane::XZ, |s| { s.add_line_xy([0.0, 0.0], [0.0, 10.0]); });
+    p.swept(a, line.clone(), SweepWay { twist: "a * 2".into(), guide: Some(line), ..Default::default() }).unwrap_err();
+    let back = Document::from_json(&p.doc.to_json()).unwrap();
+    assert_eq!(back, p.doc);
+    p.h.apply(&mut p.doc, &Command::SetParam { name: "b".into(), expr: "1".into(), comment: String::new() }).unwrap();
+    let f = p.doc.features.last().unwrap();
+    assert!(f.kind.expressions().contains(&"a * 2"));
+}
+

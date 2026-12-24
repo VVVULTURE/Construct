@@ -15,6 +15,7 @@ pub mod component;
 pub mod decal;
 pub mod drawing;
 pub mod engine;
+pub mod loft;
 pub mod look;
 pub mod material;
 pub mod measure;
@@ -959,6 +960,52 @@ pub struct PathRef {
     pub curves: Vec<u32>,
 }
 
+/// How the skin of a loft runs between its profiles, besides through them.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct LoftWay {
+    /// From the last profile back to the first.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub closed: bool,
+    /// Square to the first and to the last profile there, with this weight (1 is usual); none:
+    /// as it comes.
+    pub ends: [Option<String>; 2],
+    /// Curves the skin follows; each crosses every profile's outline.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub rails: Vec<PathRef>,
+    /// A path the profiles are carried along.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub centre: Option<PathRef>,
+}
+
+/// How a swept profile is carried along its path, where not simply square to it.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SweepWay {
+    /// Turned by this from the start of the path to its end.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub twist: String,
+    /// How large it is at the end, of what it is at the start.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub scale: String,
+    /// Only so far along the path.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub distance: String,
+    /// Kept as it stands instead of square to the path.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub parallel: bool,
+    /// A curve beside the path it stays turned to.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub guide: Option<PathRef>,
+    /// It grows and shrinks with the distance to the guide.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub grow: bool,
+}
+
+fn plain<T: Default + PartialEq>(t: &T) -> bool {
+    *t == T::default()
+}
+
 /// The other way a linear pattern runs: whole rows are repeated along it.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PatternRows {
@@ -1629,6 +1676,8 @@ pub enum FeatureKind {
         sections: Vec<LoftSection>,
         #[serde(default)]
         ruled: bool,
+        #[serde(default, skip_serializing_if = "plain")]
+        way: LoftWay,
         op: BodyOp,
         #[serde(default)]
         targets: Vec<BodyId>,
@@ -1639,6 +1688,8 @@ pub enum FeatureKind {
         #[serde(default)]
         profiles: Vec<String>,
         path: PathRef,
+        #[serde(default, skip_serializing_if = "plain")]
+        way: SweepWay,
         op: BodyOp,
         #[serde(default)]
         targets: Vec<BodyId>,
@@ -1653,6 +1704,9 @@ pub enum FeatureKind {
         turns: String,
         #[serde(default)]
         left_handed: bool,
+        /// How far its windings lean outwards, as on a cone; blank: not at all.
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        taper: String,
         op: BodyOp,
         #[serde(default)]
         targets: Vec<BodyId>,
@@ -2309,7 +2363,12 @@ impl FeatureKind {
                     v.push(wall);
                 }
             }
-            FeatureKind::Coil { pitch, turns, .. } => v.extend([pitch.as_str(), turns]),
+            FeatureKind::Coil { pitch, turns, taper, .. } => {
+                v.extend([pitch.as_str(), turns]);
+                v.extend(Some(taper.as_str()).filter(|t| !t.trim().is_empty()));
+            }
+            FeatureKind::Loft { way, .. } => v.extend(way.ends.iter().flatten().map(|s| s.as_str())),
+            FeatureKind::Sweep { way, .. } => v.extend([&way.twist, &way.scale, &way.distance].into_iter().map(|s| s.as_str()).filter(|t| !t.trim().is_empty())),
             FeatureKind::Thread { pitch, .. } => v.push(pitch),
             FeatureKind::PressPull { distance, .. } => v.push(distance),
             FeatureKind::Scale { factor, point, xyz, .. } => {
@@ -2317,7 +2376,7 @@ impl FeatureKind {
                 v.extend(point.iter().map(|s| s.as_str()));
                 v.extend(xyz.iter().flatten().map(|s| s.as_str()));
             }
-            FeatureKind::Loft { .. } | FeatureKind::Sweep { .. } | FeatureKind::DeleteFace { .. } | FeatureKind::ReplaceFace { .. } | FeatureKind::Split { .. } | FeatureKind::SilhouetteSplit { .. } | FeatureKind::BoundaryFill { .. } => {}
+            FeatureKind::DeleteFace { .. } | FeatureKind::ReplaceFace { .. } | FeatureKind::Split { .. } | FeatureKind::SilhouetteSplit { .. } | FeatureKind::BoundaryFill { .. } => {}
             FeatureKind::Revolve { angle, .. } => v.push(angle),
             FeatureKind::Fillet { radius, radius_end, .. } => {
                 v.push(radius);
@@ -2651,12 +2710,14 @@ impl FeatureKind {
                 d.extend(faces.iter().map(|f| f.body.0));
                 plane(p, &mut d);
             }
-            FeatureKind::Loft { sections, targets, .. } => {
+            FeatureKind::Loft { sections, targets, way, .. } => {
                 d.extend(sections.iter().map(|s| s.sketch));
+                d.extend(way.rails.iter().chain(&way.centre).map(|p| p.sketch));
                 d.extend(targets.iter().map(|b| b.0));
             }
-            FeatureKind::Sweep { sketch, path, targets, .. } => {
+            FeatureKind::Sweep { sketch, path, targets, way, .. } => {
                 d.insert(*sketch);
+                d.extend(way.guide.iter().map(|p| p.sketch));
                 d.insert(path.sketch);
                 d.extend(targets.iter().map(|b| b.0));
             }

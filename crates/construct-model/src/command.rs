@@ -1170,10 +1170,15 @@ fn for_each_expr_mut(kind: &mut FeatureKind, f: &mut dyn FnMut(&mut String)) {
                 f(wall);
             }
         }
-        FeatureKind::Coil { pitch, turns, .. } => {
+        FeatureKind::Coil { pitch, turns, taper, .. } => {
             f(pitch);
             f(turns);
+            if !taper.trim().is_empty() {
+                f(taper);
+            }
         }
+        FeatureKind::Loft { way, .. } => way.ends.iter_mut().flatten().for_each(&mut *f),
+        FeatureKind::Sweep { way, .. } => [&mut way.twist, &mut way.scale, &mut way.distance].into_iter().filter(|t| !t.trim().is_empty()).for_each(&mut *f),
         FeatureKind::Thread { pitch, .. } => f(pitch),
         FeatureKind::PressPull { distance, .. } => f(distance),
         FeatureKind::Scale { factor, point, xyz, .. } => {
@@ -1181,7 +1186,7 @@ fn for_each_expr_mut(kind: &mut FeatureKind, f: &mut dyn FnMut(&mut String)) {
             point.iter_mut().for_each(&mut *f);
             xyz.iter_mut().flatten().for_each(&mut *f);
         }
-        FeatureKind::Loft { .. } | FeatureKind::Sweep { .. } | FeatureKind::DeleteFace { .. } | FeatureKind::ReplaceFace { .. } | FeatureKind::Split { .. } | FeatureKind::SilhouetteSplit { .. } | FeatureKind::BoundaryFill { .. } => {}
+        FeatureKind::DeleteFace { .. } | FeatureKind::ReplaceFace { .. } | FeatureKind::Split { .. } | FeatureKind::SilhouetteSplit { .. } | FeatureKind::BoundaryFill { .. } => {}
         FeatureKind::Revolve { angle, .. } => f(angle),
         FeatureKind::Fillet { radius, radius_end, .. } => {
             f(radius);

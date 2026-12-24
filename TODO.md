@@ -117,3 +117,9 @@ FEATURE_STATUS honest; work at low priority (the user may be gaming).
 - [x] Turntable into one user-chosen folder (+ looping GIF)
 - [x] Depth of field, focal length; procedural textures; per-body texture choice
 - [x] Sketch AutoConstrain
+
+## Paused 2026-12-24 (usage limit): resume here
+
+- [ ] Loft/Sweep/Coil dialogs (app `paths.rs`): try them in the running app (rails, centreline, guide, path by clicking), add a windowless test, user guide
+- [ ] Read and merge what the helpers sent meanwhile (`link.py list`), then start `wait` again
+- [ ] See that the CI passes again and installers are published (it failed on Windows from the decals commit to 109b91e)

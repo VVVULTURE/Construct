@@ -1183,6 +1183,25 @@ impl OgeomSession {
     }
 
     /// Fuses several solids into one (used for multi-region extrudes).
+    /// Curves joined end to end as one path.
+    fn path_wire(&mut self, fr: &Frame3, segs: &[PSeg]) -> KResult<Shape> {
+        let mut fr = fr.normalized();
+        let mut segs = segs.to_vec();
+        // an edge runs the way its circle does: an arc run clockwise is counter-clockwise as seen
+        // from behind. In a wire the others tell which way it goes
+        if let [PSeg::Arc { c, a0, a1, .. }] = &mut segs[..]
+            && *a1 < *a0
+        {
+            fr.y = -fr.y;
+            (c.y, *a0, *a1) = (-c.y, -*a0, -*a1);
+        }
+        let (edges, _) = self.loop_edges(&fr, &segs)?;
+        match &edges[..] {
+            [one] => Ok(one.clone()),
+            all => Ok(ogeom::algo::make_wire_welded(&mut self.model, all, 1e-6, T).map_err(err)?.shape),
+        }
+    }
+
     fn fuse_all(&mut self, solids: Vec<Shape>) -> KResult<Shape> {
         let mut it = solids.into_iter();
         let mut acc = it
@@ -2108,53 +2127,104 @@ impl KernelSession for OgeomSession {
         self.finish(built, &fs, &es)
     }
 
-    fn loft(&mut self, sections: &[(Frame3, PRegion)], ruled: bool) -> KResult<OpOut> {
+    fn loft(&mut self, sections: &[(Frame3, Vec<PSeg>)], how: &LoftHow) -> KResult<OpOut> {
         if sections.len() < 2 {
             return Err(KernelError::Invalid("a loft needs at least two profiles".into()));
         }
-        let mut wires = Vec::new();
-        let mut first_tags = Vec::new();
-        for (k, (fr, r)) in sections.iter().enumerate() {
-            if !r.holes.is_empty() {
-                return Err(KernelError::Invalid("loft profiles with holes are not supported yet".into()));
-            }
-            let (edges, t) = self.loop_edges(&fr.normalized(), &r.outer)?;
-            let wb = ogeom::algo::make_wire_welded(&mut self.model, &edges, 1e-6, T).map_err(err)?;
-            if k == 0 {
-                for (e, tag) in t {
-                    let mut images = wb.history.modified(&e).to_vec();
-                    images.extend(wb.history.generated(&e).iter().cloned());
-                    first_tags.push((e, tag));
-                    for im in images {
-                        first_tags.push((im, tag));
-                    }
-                }
-            }
-            wires.push(wb.shape);
+        if how.closed && sections.len() < 3 {
+            return Err(KernelError::Invalid("a loft that closes on itself needs at least three profiles".into()));
         }
-        let built = ogeom::offset::make_loft_solid(&mut self.model, &wires, &[], ruled, T).map_err(err)?;
+        let (free, straight) = (how.ends == [None, None], how.rails.is_empty() && how.centre.is_none());
+        if how.ruled && !(free && straight) {
+            return Err(KernelError::Invalid("a ruled loft has straight sides: it takes no rails, centreline or directions at its ends".into()));
+        }
+        if !how.rails.is_empty() && !(free && !how.closed && how.centre.is_none()) {
+            return Err(KernelError::Invalid("with rails a loft takes no centreline or directions at its ends, and does not close on itself".into()));
+        }
+        if how.centre.is_some() && !(free && !how.closed) {
+            return Err(KernelError::Invalid("with a centreline a loft takes no directions at its ends, and does not close on itself".into()));
+        }
+        if how.closed && !free {
+            return Err(KernelError::Invalid("a loft that closes on itself has no ends to give a direction".into()));
+        }
+        let mut wires = Vec::new();
+        let mut first = Vec::new();
+        for (k, (fr, segs)) in sections.iter().enumerate() {
+            let (edges, tagged) = self.loop_edges(&fr.normalized(), segs)?;
+            let w = ogeom::algo::make_wire_welded(&mut self.model, &edges, 1e-6, T).map_err(err)?;
+            if k == 0 {
+                first = self.through_weld(&w, &tagged);
+                first.extend(tagged);
+            }
+            wires.push(w.shape);
+        }
+        let mut rails = Vec::new();
+        for (fr, segs) in &how.rails {
+            rails.push(self.path_wire(fr, segs)?);
+        }
+        let built = if let Some((fr, segs)) = &how.centre {
+            let spine = self.path_wire(fr, segs)?;
+            ogeom::offset::make_pipe_sections(&mut self.model, &wires, &spine, false, 1e-4, T).map_err(err)?
+        } else if how.closed {
+            let sheet = ogeom::offset::make_loft_surface(&mut self.model, &wires, true, &[], how.ruled, T).map_err(err)?;
+            let faces = self.faces_of(&sheet.shape)?;
+            let sewn = ogeom::algo::sew(&mut self.model, &faces, T).map_err(err)?;
+            if sewn.shells.len() != 1 || !sewn.free_edges.is_empty() {
+                return Err(KernelError::Failed("the walls of the loft did not close".into()));
+            }
+            let solid = ogeom::algo::make_solid(&mut self.model, &sewn.shells).map_err(err)?;
+            Built { shape: solid.shape, history: sheet.history.then(&sewn.history).then(&solid.history) }
+        } else if !free {
+            use ogeom::offset::{LoftEnd, LoftEnds};
+            let end = |e: Option<f64>| e.map_or(LoftEnd::Free, LoftEnd::Normal);
+            ogeom::offset::make_loft_solid_with_ends(&mut self.model, &wires, LoftEnds::new(end(how.ends[0]), end(how.ends[1])), T).map_err(err)?
+        } else {
+            ogeom::offset::make_loft_solid(&mut self.model, &wires, &rails, how.ruled, T).map_err(err)?
+        };
         let (f0, fl) = (sections[0].0.normalized(), sections[sections.len() - 1].0.normalized());
-        let lineage = self.classify_sweep(&built.shape, std::slice::from_ref(&built.history), &first_tags, (f0.origin, f0.z()), Some((fl.origin, fl.z())))?;
+        // one that closes on itself has no ends: nothing lies on a plane this far off
+        let lost = (f0.origin + f0.z() * 1e9, f0.z());
+        let (start, end) = if how.closed { (lost, None) } else { ((f0.origin, f0.z()), Some((fl.origin, fl.z()))) };
+        let lineage = self.classify_sweep(&built.shape, std::slice::from_ref(&built.history), &first, start, end)?;
         let body = self.intern_body(&built.shape)?;
         Ok(OpOut { body, lineage, warnings: vec![] })
     }
 
-    fn sweep(&mut self, plane: &Frame3, regions: &[PRegion], path_plane: &Frame3, path: &[PSeg]) -> KResult<OpOut> {
-        if path.is_empty() {
+    fn sweep(&mut self, plane: &Frame3, regions: &[PRegion], path: &(Frame3, Vec<PSeg>), how: &SweepHow) -> KResult<OpOut> {
+        use ogeom::offset::{PipeCorners, PipeLaw, PipeLaws, SpineLaw};
+        if path.1.is_empty() {
             return Err(KernelError::Invalid("the sweep path is empty".into()));
         }
         let fr = plane.normalized();
         let (faces, tags) = self.region_faces(&fr, regions)?;
-        let (pedges, _) = self.loop_edges(&path_plane.normalized(), path)?;
-        let spine = if pedges.len() == 1 {
-            pedges[0].clone()
-        } else {
-            ogeom::algo::make_wire_welded(&mut self.model, &pedges, 1e-6, T).map_err(err)?.shape
+        let spine = self.path_wire(&path.0, &path.1)?;
+        let guide = match &how.guide {
+            Some((f, s)) => Some(self.path_wire(f, s)?),
+            None => None,
         };
+        let law = match &guide {
+            Some(_) if how.parallel => return Err(KernelError::Invalid("a profile that keeps its direction cannot turn with a guide".into())),
+            Some(guide) => PipeLaw::Auxiliary { guide },
+            None if how.parallel => PipeLaw::Fixed,
+            None => PipeLaw::RotationMinimizing,
+        };
+        let scale = match how.scales.as_slice() {
+            [] => SpineLaw::Linear(1.0),
+            [(_, s)] => SpineLaw::Linear(*s),
+            many => SpineLaw::Through(many.to_vec()),
+        };
+        let mut laws = PipeLaws::default();
+        (laws.scale, laws.twist) = (scale, SpineLaw::Linear(how.twist));
+        let plain = guide.is_none() && *how == SweepHow::default();
         let mut solids = Vec::new();
         let mut hists = Vec::new();
         for f in &faces {
-            let b = ogeom::offset::make_pipe_shell(&mut self.model, f, &spine, false, 1e-4, T).map_err(err)?;
+            let b = if plain {
+                ogeom::offset::make_pipe_shell(&mut self.model, f, &spine, false, 1e-4, T)
+            } else {
+                ogeom::offset::make_pipe_shell_laws(&mut self.model, f, &spine, &law, &laws, PipeCorners::Mitre, 1e-4, T)
+            }
+            .map_err(err)?;
             solids.push(b.shape);
             hists.push(b.history);
         }
@@ -2173,6 +2243,7 @@ impl KernelSession for OgeomSession {
         pitch: f64,
         turns: f64,
         left_handed: bool,
+        outwards: f64,
     ) -> KResult<OpOut> {
         let fr = plane.normalized();
         let (faces, tags) = self.region_faces(&fr, regions)?;
@@ -2180,7 +2251,7 @@ impl KernelSession for OgeomSession {
         let mut solids = Vec::new();
         let mut hists = Vec::new();
         for f in &faces {
-            let b = ogeom::offset::make_helical_sweep(&mut self.model, f, axis, pitch, turns, left_handed, 0.0, T).map_err(err)?;
+            let b = ogeom::offset::make_helical_sweep(&mut self.model, f, axis, pitch, turns, left_handed, outwards, T).map_err(err)?;
             solids.push(b.shape);
             hists.push(b.history);
         }
@@ -3930,7 +4001,7 @@ mod tests {
     fn loft_sweep_and_coil_match_closed_forms() {
         let mut k = OgeomSession::new();
         // ruled loft between a 10 square at z=0 and a 20 square at z=10 is a frustum
-        let l = k.loft(&[(Frame3::WORLD, centred_rect(10.0)), (Frame3::WORLD.translated(DVec3::Z * 10.0), centred_rect(20.0))], true).unwrap();
+        let l = k.loft(&[(Frame3::WORLD, centred_rect(10.0).outer), (Frame3::WORLD.translated(DVec3::Z * 10.0), centred_rect(20.0).outer)], &LoftHow { ruled: true, ..Default::default() }).unwrap();
         assert!((vol(&k, l.body) - frustum(100.0, 400.0, 10.0)).abs() < 1e-6, "loft {}", vol(&k, l.body));
         assert!(k.check(l.body).unwrap().is_empty());
         // sweep a radius-1 disc on the XY plane along a path in the XZ plane: up 10, then a
@@ -3940,11 +4011,11 @@ mod tests {
             PSeg::Line { a: DVec2::new(0.0, 0.0), b: DVec2::new(0.0, 10.0), tag: 1 },
             PSeg::Arc { c: DVec2::new(10.0, 10.0), r: 10.0, a0: PI, a1: PI / 2.0, tag: 2 },
         ];
-        let sw = k.sweep(&Frame3::WORLD, &[disc(DVec2::ZERO, 1.0)], &xz, &path).unwrap();
+        let sw = k.sweep(&Frame3::WORLD, &[disc(DVec2::ZERO, 1.0)], &(xz, path.to_vec()), &SweepHow::default()).unwrap();
         let exact = PI * (10.0 + PI * 10.0 / 2.0);
         assert!((vol(&k, sw.body) - exact).abs() / exact < 1e-4, "sweep {} vs {exact}", vol(&k, sw.body));
         // a coil: radius-1 disc 10 from the Z axis, 2 turns of pitch 5
-        let c = k.coil(&xz, &[disc(DVec2::new(10.0, 0.0), 1.0)], DVec3::ZERO, DVec3::Z, 5.0, 2.0, false).unwrap();
+        let c = k.coil(&xz, &[disc(DVec2::new(10.0, 0.0), 1.0)], DVec3::ZERO, DVec3::Z, 5.0, 2.0, false, 0.0).unwrap();
         let exact = PI * 2.0 * PI * 10.0 * 2.0;
         assert!((vol(&k, c.body) - exact).abs() / exact < 1e-3, "coil {} vs {exact}", vol(&k, c.body));
     }

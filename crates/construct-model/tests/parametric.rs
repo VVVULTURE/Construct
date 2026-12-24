@@ -1071,7 +1071,7 @@ fn loft_sweep_coil_thread_features() {
     let mut b = Sketch2d::default();
     b.add_rectangle([-10.0, -10.0], [10.0, 10.0]);
     let skb = sketch_on(&mut doc, &mut h, PlaneRef::Construction(pl), b);
-    let lo = add(&mut doc, &mut h, FeatureKind::Loft { sections: vec![LoftSection { sketch: ska, profile: None }, LoftSection { sketch: skb, profile: None }], ruled: true, op: BodyOp::NewBody, targets: vec![] });
+    let lo = add(&mut doc, &mut h, FeatureKind::Loft { sections: vec![LoftSection { sketch: ska, profile: None }, LoftSection { sketch: skb, profile: None }], ruled: true, way: Default::default(), op: BodyOp::NewBody, targets: vec![] });
     // sweep: a radius-1 circle on a plane 100 to the side, along a path drawn on XZ
     let mut c = Sketch2d::default();
     c.add_circle([100.0, 0.0], 1.0);
@@ -1081,12 +1081,12 @@ fn loft_sweep_coil_thread_features() {
     let (l1, ..) = p.add_line_xy([100.0, 0.0], [100.0, 10.0]);
     let arc = p.add_arc([110.0, 10.0], 10.0, std::f64::consts::FRAC_PI_2, PI);
     let skp = sketch_on(&mut doc, &mut h, PlaneRef::Origin(OriginPlane::XZ), p);
-    let sw = add(&mut doc, &mut h, FeatureKind::Sweep { sketch: skc, profiles: vec![], path: PathRef { sketch: skp, curves: vec![arc, l1] }, op: BodyOp::NewBody, targets: vec![] });
+    let sw = add(&mut doc, &mut h, FeatureKind::Sweep { sketch: skc, profiles: vec![], path: PathRef { sketch: skp, curves: vec![arc, l1] }, way: Default::default(), op: BodyOp::NewBody, targets: vec![] });
     // coil: radius-1 disc 10 from Z on the XZ plane (x = X, y = Z), 3 turns of pitch 4
     let mut d = Sketch2d::default();
     d.add_circle([-200.0 + 210.0, 0.0], 1.0);
     let skd = sketch_on(&mut doc, &mut h, PlaneRef::Origin(OriginPlane::XZ), d);
-    let co = add(&mut doc, &mut h, FeatureKind::Coil { sketch: skd, profiles: vec![], axis: AxisRef::Origin(OriginAxis::Z), pitch: "4".into(), turns: "3".into(), left_handed: false, op: BodyOp::NewBody, targets: vec![] });
+    let co = add(&mut doc, &mut h, FeatureKind::Coil { sketch: skd, profiles: vec![], axis: AxisRef::Origin(OriginAxis::Z), pitch: "4".into(), turns: "3".into(), left_handed: false, taper: String::new(), op: BodyOp::NewBody, targets: vec![] });
     // thread a rod
     let rod = add(&mut doc, &mut h, FeatureKind::Primitive { kind: PrimitiveKind::Cylinder { radius: "5".into(), height: "20".into() }, plane: PlaneRef::Origin(OriginPlane::XY), origin: ["300".into(), "0".into(), "0".into()], op: BodyOp::NewBody, targets: vec![] });
     add(&mut doc, &mut h, FeatureKind::Thread { face: FaceRef { body: BodyId(rod, 0), name: format!("{rod}:side"), hint: None }, pitch: "1.5".into(), left_handed: false });

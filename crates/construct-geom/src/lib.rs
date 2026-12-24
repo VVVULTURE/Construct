@@ -172,6 +172,36 @@ pub struct PRegion {
     pub holes: Vec<Vec<PSeg>>,
 }
 
+/// How the skin of a loft runs between its sections.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct LoftHow {
+    /// Straight from each section to the next.
+    pub ruled: bool,
+    /// From the last section back to the first, without ends.
+    pub closed: bool,
+    /// At the first and at the last section: square to its plane, this strongly (1: as long as
+    /// the loft); free without.
+    pub ends: [Option<f64>; 2],
+    /// Curves the skin follows, each crossing every section, from the first to the last.
+    pub rails: Vec<(Frame3, Vec<PSeg>)>,
+    /// A path the sections are carried along.
+    pub centre: Option<(Frame3, Vec<PSeg>)>,
+}
+
+/// How a swept profile is carried along its path.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct SweepHow {
+    /// Radians turned about the path from its start to its end, counter-clockwise as it goes.
+    pub twist: f64,
+    /// How large it is, of what it is at the start, at shares of the path's length up to 1; one
+    /// value alone is reached evenly.
+    pub scales: Vec<(f64, f64)>,
+    /// Kept as it stands instead of square to the path.
+    pub parallel: bool,
+    /// A curve beside the path that the profile keeps turned to.
+    pub guide: Option<(Frame3, Vec<PSeg>)>,
+}
+
 /// Part of a section, from one x of its plane to another (or endless): how far in front of the
 /// plane it is cut, or not cut there at all.
 pub type CutBand = (f64, f64, Option<f64>);
@@ -493,16 +523,17 @@ pub trait KernelSession: Send {
     fn remove_faces(&mut self, _body: BodyH, _faces: &[FaceH]) -> KResult<OpOut> {
         Err(KernelError::Unsupported("delete face".into()))
     }
-    /// A solid through closed `sections` (outer loops of each region, in order).
-    fn loft(&mut self, _sections: &[(Frame3, PRegion)], _ruled: bool) -> KResult<OpOut> {
+    /// The sections are closed curves, in order, started and run alike.
+    fn loft(&mut self, _sections: &[(Frame3, Vec<PSeg>)], _how: &LoftHow) -> KResult<OpOut> {
         Err(KernelError::Unsupported("loft".into()))
     }
     /// Sweeps the regions on `plane` along `path` (segments in `path_plane`, starting at the
     /// profile).
-    fn sweep(&mut self, _plane: &Frame3, _regions: &[PRegion], _path_plane: &Frame3, _path: &[PSeg]) -> KResult<OpOut> {
+    fn sweep(&mut self, _plane: &Frame3, _regions: &[PRegion], _path: &(Frame3, Vec<PSeg>), _how: &SweepHow) -> KResult<OpOut> {
         Err(KernelError::Unsupported("sweep".into()))
     }
-    /// Sweeps the regions along a helix about the axis: a coil or spring.
+    /// Sweeps the regions along a helix about the axis: a coil or spring, further out by
+    /// `outwards` with every turn.
     #[allow(clippy::too_many_arguments)]
     fn coil(
         &mut self,
@@ -513,6 +544,7 @@ pub trait KernelSession: Send {
         _pitch: f64,
         _turns: f64,
         _left_handed: bool,
+        _outwards: f64,
     ) -> KResult<OpOut> {
         Err(KernelError::Unsupported("coil".into()))
     }

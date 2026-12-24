@@ -1750,6 +1750,16 @@ impl Engine {
         Ok(out)
     }
 
+    /// Curves of a sketch joined end to end, where they are in space.
+    fn path(&self, st: &State, p: &crate::PathRef) -> FResult<crate::loft::Section> {
+        let sk = st.sketches.get(&p.sketch).ok_or_else(|| format!("sketch {} is not available", p.sketch))?;
+        let chain = sk.sketch.chain(&all_if_empty(&sk.sketch, &p.curves))?;
+        if chain.is_empty() {
+            return Err(format!("sketch {} has no curves to follow", p.sketch));
+        }
+        Ok((sk.frame, chain.iter().map(to_pseg).collect()))
+    }
+
     fn new_body_id(st: &State, fid: FeatureId) -> BodyId {
         let k = st
             .bodies
@@ -4021,7 +4031,7 @@ impl Engine {
                     self.replace_face(st, fid, face, with, status)?;
                 }
             }
-            FeatureKind::Loft { sections, ruled, op, targets } => {
+            FeatureKind::Loft { sections, ruled, way, op, targets } => {
                 let mut secs = Vec::new();
                 for s in sections {
                     let keys: Vec<String> = s.profile.iter().cloned().collect();
@@ -4031,28 +4041,94 @@ impl Engine {
                     }
                     secs.push((fr, regs.into_iter().next().unwrap()));
                 }
-                let out = self.kernel.loft(&secs, *ruled).map_err(ke)?;
-                let names = self.name(fid, &out, vec![])?;
-                self.apply_op(st, fid, *op, out, names, targets, status)?;
-            }
-            FeatureKind::Sweep { sketch, profiles, path, op, targets } => {
-                let (frame, regions) = self.regions(st, *sketch, profiles)?;
-                let ps = st.sketches.get(&path.sketch).ok_or_else(|| format!("sketch {} is not available", path.sketch))?.clone();
-                let mut chain = ps.sketch.chain(&all_if_empty(&ps.sketch, &path.curves))?;
-                // start the path at the end nearest the profile
-                let world = |p: [f64; 2]| ps.frame.to_world(DVec2::new(p[0], p[1]));
-                let pc = frame.origin;
-                if let (Some(a), Some(b)) = (chain.first(), chain.last())
-                    && (world(b.end()) - pc).length() < (world(a.start()) - pc).length() - 1e-9
-                {
-                    chain = construct_sketch::profile::reverse_chain(chain);
+                let holes = secs.first().map_or(0, |s| s.1.holes.len());
+                if let Some((s, (_, r))) = sections.iter().zip(&secs).find(|(_, (_, r))| r.holes.len() != holes) {
+                    return Err(format!("the first profile has {holes} holes and that of sketch {} has {}: every profile needs as many", s.sketch, r.holes.len()));
                 }
-                let segs: Vec<PSeg> = chain.iter().map(to_pseg).collect();
-                let out = self.kernel.sweep(&frame, &regions, &ps.frame, &segs).map_err(ke)?;
+                let how = |s: &mut Self, rails: bool, sec: &[crate::loft::Section]| -> FResult<LoftHow> {
+                    let (first, last) = (crate::loft::middle(&sec[0]), crate::loft::middle(&sec[sec.len() - 1]));
+                    let mut r = Vec::new();
+                    for p in way.rails.iter().filter(|_| rails) {
+                        r.push(crate::loft::from_near(&s.path(st, p)?, first, last));
+                    }
+                    let centre = match &way.centre {
+                        Some(p) => Some(crate::loft::from_near(&s.path(st, p)?, first, last)),
+                        None => None,
+                    };
+                    let mut ends = [None, None];
+                    for (e, w) in ends.iter_mut().zip(&way.ends) {
+                        if let Some(w) = w {
+                            let v = Self::num(ev, w)?;
+                            if v <= 0.0 {
+                                return Err("the weight of a loft's end must be more than 0".into());
+                            }
+                            *e = Some(v);
+                        }
+                    }
+                    Ok(LoftHow { ruled: *ruled, closed: way.closed, ends, rails: r, centre })
+                };
+                let loops = crate::loft::loops(&secs);
+                let h = how(self, true, &loops[0])?;
+                let mut out = self.kernel.loft(&loops[0], &h).map_err(|e| loft_error(ke(e), &h))?;
+                let mut names = self.name(fid, &out, vec![])?;
+                for l in &loops[1..] {
+                    let h = how(self, false, l)?;
+                    let hole = self.kernel.loft(l, &h).map_err(|e| format!("a hole: {}", ke(e)))?;
+                    let inner = self.name(fid, &hole, vec![])?;
+                    out = self.kernel.boolean(out.body, hole.body, BoolOp::Subtract).map_err(ke)?;
+                    names = self.name(fid, &out, vec![&names, &inner])?;
+                }
+                self.apply_op(st, fid, *op, out, names, targets, status)?;
+            }
+            FeatureKind::Sweep { sketch, profiles, path, way, op, targets } => {
+                let (frame, regions) = self.regions(st, *sketch, profiles)?;
+                // start the path at the end nearest the profile
+                let mut path = self.path(st, path)?;
+                if crate::loft::ends(&path)[1].distance(frame.origin) < crate::loft::ends(&path)[0].distance(frame.origin) - 1e-9 {
+                    path = crate::loft::reversed(&path);
+                }
+                let said = |t: &String| !t.trim().is_empty();
+                let mut how = SweepHow { parallel: way.parallel, ..Default::default() };
+                if said(&way.twist) {
+                    how.twist = Self::ang(ev, &way.twist)?;
+                }
+                if said(&way.scale) {
+                    let s = Self::num(ev, &way.scale)?;
+                    if s < 0.0 {
+                        return Err("the size at the end must not be below 0".into());
+                    }
+                    if s != 1.0 {
+                        how.scales = vec![(1.0, s)];
+                    }
+                }
+                if let Some(g) = &way.guide {
+                    let g = self.path(st, g)?;
+                    let start = crate::loft::ends(&path)[0];
+                    let g = if crate::loft::ends(&g)[1].distance(start) < crate::loft::ends(&g)[0].distance(start) - 1e-9 { crate::loft::reversed(&g) } else { g };
+                    if way.grow {
+                        if !how.scales.is_empty() {
+                            return Err("the profile grows with the guide: give no size at the end as well".into());
+                        }
+                        how.scales = crate::loft::scales(&path, &g)?;
+                    }
+                    how.guide = Some(g);
+                }
+                if said(&way.distance) {
+                    let (d, whole) = (Self::len(ev, &way.distance)?, crate::loft::length(&path));
+                    if !(d > 0.0 && d <= whole * (1.0 + 1e-9)) {
+                        return Err(format!("the path is {whole:.3} mm long: the distance along it must be more than 0 and no more than that"));
+                    }
+                    if d < whole * (1.0 - 1e-9) {
+                        // what the guide asks for is a matter of the whole path
+                        how.scales = if way.grow { crate::loft::scales_to(&how.scales, d / whole) } else { how.scales };
+                        path = crate::loft::first_part(&path, d);
+                    }
+                }
+                let out = self.kernel.sweep(&frame, &regions, &path, &how).map_err(ke)?;
                 let names = self.name(fid, &out, vec![])?;
                 self.apply_op(st, fid, *op, out, names, targets, status)?;
             }
-            FeatureKind::Coil { sketch, profiles, axis, pitch, turns, left_handed, op, targets } => {
+            FeatureKind::Coil { sketch, profiles, axis, pitch, turns, left_handed, taper, op, targets } => {
                 let (frame, regions) = self.regions(st, *sketch, profiles)?;
                 let (o, d) = self.axis(axis, st, status)?;
                 if d.dot(frame.z()).abs() > 1e-6 {
@@ -4062,7 +4138,11 @@ impl Engine {
                 if pitch <= 0.0 || turns <= 0.0 {
                     return Err("pitch and turns must be positive".into());
                 }
-                let out = self.kernel.coil(&frame, &regions, o, d, pitch, turns, *left_handed).map_err(ke)?;
+                let taper = if taper.trim().is_empty() { 0.0 } else { Self::ang(ev, taper)? };
+                if taper.abs() > 80f64.to_radians() {
+                    return Err("the taper goes from -80 to 80 degrees".into());
+                }
+                let out = self.kernel.coil(&frame, &regions, o, d, pitch, turns, *left_handed, pitch * taper.tan()).map_err(ke)?;
                 let names = self.name(fid, &out, vec![])?;
                 self.apply_op(st, fid, *op, out, names, targets, status)?;
             }
@@ -4413,7 +4493,7 @@ impl Engine {
                     let chain = sk.sketch.chain(&all_if_empty(&sk.sketch, curves))?;
                     secs.push((sk.frame, chain.iter().map(to_pseg).collect::<Vec<PSeg>>()));
                 }
-                let out = self.kernel.sheet_loft(&secs, *ruled).map_err(ke)?;
+                let out = self.kernel.sheet_loft(&crate::loft::aligned(&secs), *ruled).map_err(ke)?;
                 let names = self.name(fid, &out, vec![])?;
                 let id = Self::new_body_id(st, fid);
                 st.bodies.insert(id, BodyState { h: out.body, names });
@@ -4822,7 +4902,7 @@ impl Engine {
                     holes: w.map(|w| vec![vec![PSeg::Circle { c: DVec2::ZERO, r: r - w, tag: 2 }]]).unwrap_or_default(),
                 };
                 let segs: Vec<PSeg> = chain.iter().map(to_pseg).collect();
-                let out = self.kernel.sweep(&pf, &[region], &ps.frame, &segs).map_err(ke)?;
+                let out = self.kernel.sweep(&pf, &[region], &(ps.frame, segs), &SweepHow::default()).map_err(ke)?;
                 let names = self.name(fid, &out, vec![])?;
                 self.apply_op(st, fid, *op, out, names, targets, status)?;
             }
@@ -5696,6 +5776,20 @@ fn flange_region(chain: &[Seg], t: f64, r: f64, flip: bool) -> Result<PRegion, S
 }
 
 /// The listed curves, or every non-construction curve when the list is empty.
+/// What the kernel says of rails, in words that say what to do.
+fn loft_error(e: String, how: &LoftHow) -> String {
+    let more = if how.rails.is_empty() {
+        ""
+    } else if e.contains("corner") {
+        ". Profiles with corners need a rail through every corner, in the same order on each"
+    } else if e.contains("misses") {
+        ". A rail has to cross the outline of every profile: hold its ends or points on them"
+    } else {
+        ""
+    };
+    e + more
+}
+
 fn all_if_empty(s: &construct_sketch::Sketch2d, curves: &[u32]) -> Vec<u32> {
     if curves.is_empty() {
         s.curves.iter().filter(|c| !c.construction).map(|c| c.id).collect()
