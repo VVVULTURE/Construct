@@ -1191,6 +1191,14 @@ fn reach(spec: &Spec, v: &Placed, text: &str, usual: f64) -> Result<(DVec2, DVec
     let marks: Vec<Rect> = cut_marks(spec, v)?.iter().map(boxed).collect();
     let (lo, hi) = marks.iter().fold((v.at, v.at + v.size), |m, b| (m.0.min(b.0), m.1.max(b.1)));
     let (mut under, over) = (v.at - lo, hi - v.at - v.size);
+    // on ISO sheets short sizes run on past the view
+    let mut over = over;
+    if spec.standard == Standard::Iso && has_overall(spec, v.kind) {
+        let mut items = Vec::new();
+        overall(&mut items, spec, v, sizes.y, true)?;
+        overall(&mut items, spec, v, sizes.x, false)?;
+        over = items.iter().map(boxed).fold(over, |o, b| o.max(b.1 - v.at - v.size));
+    }
     // sizes further out take as much more room
     if sizes.x > 8.0 {
         under.x = under.x.max(15.0 + sizes.x - 4.0);
@@ -1285,7 +1293,10 @@ fn place(views: &[ViewData], spec: &Spec, tables: &Tables, k: f64, tight: bool) 
     let around = |p: &Placed| -> Result<(DVec2, DVec2), String> {
         let own = if matches!(p.kind, ViewKind::Front | ViewKind::Top | ViewKind::Right) { room } else { 0.0 };
         let (lo, hi, name) = past(p)?;
-        Ok((DVec2::new((own + 5.0).max(lo.x + 1.0), own + 9.0 + more + name), (hi + 1.0).max(DVec2::splat(5.0))))
+        // a name may be wider than its view
+        let wide = caption(spec, p.kind, p.scale, k).chars().count() as f64 * spec.standard.letters() * 0.6;
+        let side = (wide - p.size.x) / 2.0 + 1.0;
+        Ok((DVec2::new((own + 5.0).max(lo.x + 1.0).max(side), own + 9.0 + more + name), (hi + 1.0).max(DVec2::new(side.max(5.0), 5.0))))
     };
     let taken = |p: &Placed, (lo, hi): (DVec2, DVec2)| -> Rect { (p.at - lo, p.at + p.size + hi) };
     for v in views.iter().filter(|v| matches!(v.kind, ViewKind::Section(_) | ViewKind::Detail(_))) {
@@ -2141,6 +2152,77 @@ mod tests {
             }
         }
         assert!(wrong.is_empty(), "{} wrong:\n{}", wrong.len(), wrong.join("\n"));
+    }
+
+    /// ISO 129-1:2018 5.3 and ISO 129:1985 4.4.2 b).
+    #[test]
+    fn a_short_iso_size_has_its_value_past_its_end() {
+        // "20.25" is 5 x 2.1 = 10.5 mm long
+        let size = |standard, len: f64| {
+            let mut i = Vec::new();
+            crate::dimension(&mut i, standard, DVec2::new(100.0, 50.0), DVec2::new(100.0, 50.0 + len), -8.0, "20.25".into(), false);
+            let [_, _, Item::Line { pts, .. }, Item::Fill { pts: low }, Item::Fill { pts: high }, Item::Text { at, .. }] = &i[..] else { panic!("{i:?}") };
+            assert!(pts.iter().chain(low.iter().take(1)).all(|p| (p.x - 92.0).abs() < 1e-9));
+            [pts[0].y, pts[1].y, low[0].y, low[1].y, high[0].y, high[1].y, at.y].map(|y| y - 50.0)
+        };
+        let near = |a: [f64; 7], b: [f64; 7]| assert!(a.iter().zip(b).all(|(a, b)| (a - b).abs() < 1e-9), "{a:?} {b:?}");
+        // room for it: 12.5 is just enough
+        near(size(Standard::Iso, 12.5), [0.0, 12.5, 0.0, 3.0, 12.5, 9.5, 6.25]);
+        // the line runs on 1.5 and the value's length, the arrowheads stay between
+        near(size(Standard::Iso, 8.0), [0.0, 20.0, 0.0, 3.0, 8.0, 5.0, 14.75]);
+        // no room for the arrowheads either
+        near(size(Standard::Iso, 5.0), [-6.0, 19.5, 0.0, -3.0, 5.0, 8.0, 14.25]);
+        // the others stay as they were
+        near(size(Standard::Plain, 5.0), [0.0, 5.0, 0.0, 3.0, 5.0, 2.0, 2.5]);
+    }
+
+    /// Names wider than their view stay off everything else, and on ISO sheets the value of a
+    /// short overall size off its own lines and arrowheads.
+    #[test]
+    fn wide_names_and_short_sizes_have_room() {
+        let cut = |name, line: [[f64; 2]; 2]| SectionDef { name, of: ViewKind::Top, line, flip: false, half: false, uncut: false, steps: vec![], bend: None };
+        let mut wrong = Vec::new();
+        for (w, d, h) in [(80.5, 80.0, 20.25), (60.25, 40.0, 5.125), (12.375, 60.0, 8.25), (150.0, 30.5, 90.0)] {
+            let views: Vec<ViewData> = [(ViewKind::Front, w, h), (ViewKind::Top, w, d), (ViewKind::Right, d, h), (ViewKind::Section('A'), w, h), (ViewKind::Section('B'), h, d)].map(|(kind, x, y)| ViewData { kind, curves: rect(x, y), cut: vec![] }).to_vec();
+            for (sheet, portrait) in [(SheetSize::A4, false), (SheetSize::A4, true), (SheetSize::A3, false)] {
+                for projection in [Projection::ThirdAngle, Projection::FirstAngle] {
+                    for standard in [Standard::Plain, Standard::Iso, Standard::Asme] {
+                        let sections = vec![cut('A', [[0.0, d / 2.0], [w, d / 2.0]]), cut('B', [[w / 2.0, 0.0], [w / 2.0, d]])];
+                        let spec = Spec { sheet, portrait, projection, standard, sections, dimensions: true, ..Default::default() };
+                        let (page, _) = compose(&views, &spec).unwrap();
+                        let what = format!("{w} x {d} x {h}, {sheet:?} portrait {portrait}, {projection:?}, {standard:?}, 1:{}", 1.0 / page.scale);
+                        let frame = (DVec2::splat(MARGIN), spec.size() - MARGIN);
+                        let names: Vec<(ViewKind, Rect)> = page.views.iter().map(|v| {
+                            let own: Vec<_> = page.items.iter().filter(|i| matches!(i, Item::Text { text, .. } if *text == spec.title_of(v.kind))).map(boxed).collect();
+                            assert_eq!(own.len(), 1, "{what}");
+                            (v.kind, own[0])
+                        }).collect();
+                        let mut say = |bad: bool, t: &str| if bad { wrong.push(format!("{t}: {what}")) };
+                        for (n, (kind, a)) in names.iter().enumerate() {
+                            say(names[n + 1..].iter().any(|b| overlap(a, &b.1)), "a name on a name");
+                            say(page.views.iter().any(|v| v.kind != *kind && overlap(a, &(v.at, v.at + v.size))), "a name on a view");
+                            say(a.0.cmplt(frame.0).any() || a.1.cmpgt(frame.1).any(), "a name on the frame");
+                        }
+                        for v in page.views.iter().filter(|v| has_overall(&spec, v.kind)) {
+                            let off = overall_at(&spec, v).unwrap();
+                            for (off, across) in [(off.y, true), (off.x, false)] {
+                                let mut size = Vec::new();
+                                overall(&mut size, &spec, v, off, across).unwrap();
+                                assert!(size.iter().all(|i| page.items.contains(i)), "{what}");
+                                let value = boxed(size.last().unwrap());
+                                say(size.iter().map(boxed).any(|s| names.iter().any(|n| overlap(&s, &n.1))), "a name on a size");
+                                say(standard == Standard::Iso && size[..size.len() - 1].iter().map(boxed).any(|s| overlap(&s, &value)), "a value on its own lines");
+                                say(page.views.iter().any(|v| overlap(&value, &(v.at, v.at + v.size))), "a value on a view");
+                                say(value.0.cmplt(frame.0).any() || value.1.cmpgt(frame.1).any(), "a value on the frame");
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        let count = |t: &str| wrong.iter().filter(|w| w.starts_with(t)).count();
+        let kinds = ["a name on a name", "a name on a view", "a name on the frame", "a name on a size", "a value on its own lines", "a value on a view", "a value on the frame"];
+        assert!(wrong.is_empty(), "{:?}\n{}", kinds.map(|k| (k, count(k))), wrong.join("\n"));
     }
 
     /// A decimal comma stands in every number the sheet works out, and in nothing typed.

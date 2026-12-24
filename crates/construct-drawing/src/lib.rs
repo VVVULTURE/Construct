@@ -1110,14 +1110,22 @@ fn dimension(items: &mut Vec<Item>, standard: Standard, a: DVec2, b: DVec2, off:
     let over = n.normalize_or_zero() * 2.0;
     items.push(Item::Line { pts: vec![a + gap, da + over], pen: Pen::Thin });
     items.push(Item::Line { pts: vec![b + gap, db + over], pen: Pen::Thin });
-    items.push(Item::Line { pts: vec![da, db], pen: Pen::Thin });
     let u = (db - da).normalize_or_zero();
+    // ISO 129-1:2018 5.3: where space is limited the arrowheads stand outside, reversed; ISO
+    // 129:1985 4.4.2 b): and the value above the line's extension beyond one of them
+    let long = label.chars().count() as f64 * 3.5 * 0.6;
+    let iso = standard == Standard::Iso;
+    let (beyond, reversed) = (iso && long + 2.0 > da.distance(db), iso && da.distance(db) <= 7.0);
+    let start = if reversed { 4.0 } else { 1.5 };
+    let (from, to) = (if reversed { da - u * 6.0 } else { da }, if beyond { db + u * (start + long) } else if reversed { db + u * 6.0 } else { db });
+    items.push(Item::Line { pts: vec![from, to], pen: Pen::Thin });
     let w = DVec2::new(-u.y, u.x);
     for (tip, dirn) in [(da, u), (db, -u)] {
         let half = if standard == Standard::Asme { 0.5 } else { 0.8 };
+        let dirn = if reversed { -dirn } else { dirn };
         items.push(Item::Fill { pts: vec![tip, tip + dirn * 3.0 + w * half, tip + dirn * 3.0 - w * half] });
     }
-    let mid = (da + db) / 2.0;
+    let mid = if beyond { db + u * (start + long / 2.0) } else { (da + db) / 2.0 };
     let at = if horizontal { mid + DVec2::new(0.0, 1.0) } else { mid + DVec2::new(-1.0, 0.0) };
     // ISO: along the line, to be read from the right
     let turn = if !horizontal && standard == Standard::Iso { std::f64::consts::FRAC_PI_2 } else { 0.0 };
