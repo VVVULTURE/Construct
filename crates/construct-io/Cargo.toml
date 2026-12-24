@@ -11,6 +11,7 @@ construct-mesh.workspace = true
 construct-geom.workspace = true
 construct-drawing.workspace = true
 construct-fea.workspace = true
+construct-generative.workspace = true
 construct-params.workspace = true
 construct-render.workspace = true
 glam.workspace = true

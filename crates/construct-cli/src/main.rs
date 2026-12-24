@@ -43,7 +43,9 @@ USAGE:
                   --remote FACE[,FACE]=FX,FY,FZ@X,Y,Z (a force at a point off the part)] [--modes N] [--buckling N]   (no flags: runs the saved studies;
                   --modes lists the N lowest natural frequencies with the study's supports instead;
                   --buckling lists the N lowest buckling load factors for the study's loads;
-                  --optimize VF [--iterations N] [--shape out.stl --overwrite] keeps VF of the volume where it stiffens the part most)
+                  --optimize VF [--iterations N] [--shape out.stl --overwrite] keeps VF of the volume where it stiffens the part most;
+                  with --member MM no member gets thinner than that, all studies of the document count as load cases, and
+                  [--worst] [--solid BODY,..] [--empty BODY,..] [--threads N] can be given)
   construct thermal <file.construct> [--body f2.0 --temp FACE[,FACE]=C --flow FACE[,FACE]=W
                   --convect FACE[,FACE]=H,AMBIENT --cell MM --material NAME]   (no flags: saved thermal studies)
   construct nest <file.construct> <out.nc> [--sheet WxH --spacing MM --kerf MM --qty N --svg out.svg --no-rotate --sheets N --force]
@@ -933,6 +935,46 @@ fn main() -> ExitCode {
                     && !args.iter().any(|a| a == "--overwrite")
                 {
                     return Err(format!("{o} exists; pass --overwrite to replace it"));
+                }
+                if let Some(f) = ["--member", "--solid", "--empty", "--threads"].iter().find(|f| args.iter().any(|a| a == *f) && opt(&args, f).is_none_or(|v| v.starts_with("--"))) {
+                    return Err(format!("{f} needs a value after it"));
+                }
+                if let Some(m) = opt(&args, "--member") {
+                    let bodies = |flag: &str| opt(&args, flag).map_or(Ok(vec![]), |v| v.split(',').map(|b| b.trim().parse()).collect::<Result<Vec<construct_model::BodyId>, _>>());
+                    let mut s = construct_generative::Settings { keep: vf, member: m.parse().map_err(|_| "--member needs a size in mm, e.g. 4")?, ..Default::default() };
+                    if let Some(n) = opt(&args, "--iterations") {
+                        s.steps = n.parse().map_err(|_| "--iterations: a count")?;
+                    }
+                    if let Some(n) = opt(&args, "--threads") {
+                        s.threads = n.parse().map_err(|_| "--threads: a count")?;
+                    }
+                    if args.iter().any(|a| a == "--worst") {
+                        s.aim = construct_generative::Aim::Worst;
+                    }
+                    let p = construct_io::optimisation(&scene, &doc, &studies, &bodies("--solid")?, &bodies("--empty")?)?;
+                    let r = construct_generative::optimise(&p, &s, &std::sync::atomic::AtomicBool::new(false), &mut |g| {
+                        eprint!("\rstep {} of at most {}, {:.1}% kept ", g.step, g.steps, g.kept * 100.0);
+                        true
+                    })?;
+                    eprintln!();
+                    let why = if r.why == construct_generative::Why::Settled { "settled" } else { "stopped at the limit" };
+                    println!("{} cells, {} steps ({why}); {:.1}% of the volume kept, in {} piece{}", r.density.len(), r.steps, r.kept * 100.0, r.pieces, if r.pieces == 1 { "" } else { "s" });
+                    for ((c, v), w) in p.cases.iter().zip(&r.compliance).zip(&r.whole) {
+                        println!("  {}: compliance {w:.4} -> {v:.4} N mm", c.name);
+                    }
+                    if !r.carries() {
+                        println!("  the design does not carry this: {:.0}% is too little for members of {} mm; keep more, or allow thinner ones", vf * 100.0, s.member);
+                    }
+                    println!("  thinnest member, measured to about a cell: {} mm of the {} asked for", (r.thinnest(s.member) * 100.0).round() / 100.0, s.member);
+                    println!("stress is not looked at: run a stress study on the finished shape");
+                    if let Some(o) = out {
+                        std::fs::write(&o, construct_mesh::write_stl_binary(&r.shape(), "Construct shape optimisation")).map_err(|e| e.to_string())?;
+                        println!("shape -> {o} (import it as a mesh to model over it)");
+                    }
+                    return Ok(ExitCode::SUCCESS);
+                }
+                if let Some(f) = ["--worst", "--solid", "--empty", "--threads"].iter().find(|f| args.iter().any(|a| a == *f)) {
+                    return Err(format!("{f} needs --member, the smallest member size in mm"));
                 }
                 let st = &studies[0];
                 let r = construct_io::topology(&scene, &doc, st, &t)?;

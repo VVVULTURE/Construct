@@ -1,0 +1,13 @@
+[package]
+name = "construct-generative"
+description = "Shape optimisation for Construct: density design on equal cells, with a multigrid solver"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+construct-fea.workspace = true
+construct-mesh.workspace = true
+glam.workspace = true
+nalgebra.workspace = true
+rayon = "1.12"
