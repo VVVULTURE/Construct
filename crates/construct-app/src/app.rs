@@ -4965,6 +4965,22 @@ impl App {
                         });
                     }
                 }
+                // which are clear; not where colours tell something else
+                let glass = |f: &[f32; 3]| f[2] - 2.0 * (f[2] * 0.5 + 0.01).floor() > 0.001;
+                if !spot.painted && hangs.is_none() && self.ui_cfg.space != Space::Simulation && (glass(&fin) || face_fin.iter().any(glass)) {
+                    let mut at = [spot.plain, spot.pictured];
+                    for ti in 0..m.indices.len() / 3 {
+                        let kind = usize::from(spot.has.get(ti).copied().unwrap_or(false));
+                        let from = at[kind];
+                        at[kind] += 3;
+                        if glass(face_fin.get(m.tri_face.get(ti).copied().unwrap_or(0) as usize).unwrap_or(&fin)) {
+                            match dd.clear[kind].last_mut() {
+                                Some(r) if r.end == from => r.end += 3,
+                                _ => dd.clear[kind].push(from..from + 3),
+                            }
+                        }
+                    }
+                }
                 spots.insert(b.id, spot);
                 if crate::gpu::Style::from_u8(self.ui_cfg.visual_style).edges() {
                     let folds = self.folds_of(b.id, m);
@@ -5206,31 +5222,19 @@ impl App {
             for i in -n..=n {
                 let o = i as f64 * step;
                 let g = [0.27f32, 0.28, 0.32];
-                dd.lines.push(Vtx {
-                    pos: [(cx + o) as f32, (cy - ext) as f32, 0.0],
-                    nrm: [0.0; 3], fin: crate::gpu::NO_FINISH,
-                    col: g,
-                });
-                dd.lines.push(Vtx {
-                    pos: [(cx + o) as f32, (cy + ext) as f32, 0.0],
-                    nrm: [0.0; 3], fin: crate::gpu::NO_FINISH,
-                    col: g,
-                });
-                dd.lines.push(Vtx {
-                    pos: [(cx - ext) as f32, (cy + o) as f32, 0.0],
-                    nrm: [0.0; 3], fin: crate::gpu::NO_FINISH,
-                    col: g,
-                });
-                dd.lines.push(Vtx {
-                    pos: [(cx + ext) as f32, (cy + o) as f32, 0.0],
-                    nrm: [0.0; 3], fin: crate::gpu::NO_FINISH,
-                    col: g,
-                });
+                // not where the axes are: of two lines in one place either may be seen
+                let (x, y) = (cx + o, cy + o);
+                let along = [(x, [[x, cy - ext], [x, cy + ext]]), (y, [[cx - ext, y], [cx + ext, y]])];
+                for (_, ends) in along.into_iter().filter(|l| l.0.abs() > step / 2.0) {
+                    dd.lines.extend(ends.map(|p| Vtx { pos: [p[0] as f32, p[1] as f32, 0.0], nrm: [0.0; 3], fin: crate::gpu::NO_FINISH, col: g }));
+                }
             }
             let big = (ext * 1.2) as f32;
+            let reach = |c: f64| ((c - ext).min(-ext * 1.2) as f32, (c + ext).max(ext * 1.2) as f32);
+            let ((x0, x1), (y0, y1)) = (reach(cx), reach(cy));
             for (a, b, col) in [
-                ([-big, 0.0, 0.0], [big, 0.0, 0.0], [0.75, 0.3, 0.3]),
-                ([0.0, -big, 0.0], [0.0, big, 0.0], [0.3, 0.7, 0.3]),
+                ([x0, 0.0, 0.0], [x1, 0.0, 0.0], [0.75, 0.3, 0.3]),
+                ([0.0, y0, 0.0], [0.0, y1, 0.0], [0.3, 0.7, 0.3]),
                 ([0.0, 0.0, 0.0], [0.0, 0.0, big / 2.0], [0.35, 0.45, 0.85]),
             ] {
                 dd.lines.push(Vtx {

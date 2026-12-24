@@ -119,6 +119,8 @@ pub struct DrawData {
     pub pictured: Once<PicVtx>,
     pub rows: Vec<[u32; 4]>,
     pub pixels: Arc<Vec<[u32; 4]>>,
+    /// Which of the triangles are of clear materials: their vertices, plain and with pictures.
+    pub clear: [Vec<std::ops::Range<u32>>; 2],
     pub lines: Vec<Vtx>,
     /// Body edges: drawn like lines, and dashed where hidden in that visual style.
     pub edges: Vec<Vtx>,
@@ -199,6 +201,29 @@ fn left_by(mut runs: Vec<std::ops::Range<u32>>, all: u32) -> Vec<std::ops::Range
     out
 }
 
+/// What two lists of runs have in common, both in order.
+fn shared(a: &[std::ops::Range<u32>], b: &[std::ops::Range<u32>]) -> Vec<std::ops::Range<u32>> {
+    let (mut i, mut j, mut out) = (0, 0, vec![]);
+    while let (Some(x), Some(y)) = (a.get(i), b.get(j)) {
+        let r = x.start.max(y.start)..x.end.min(y.end);
+        if !r.is_empty() {
+            out.push(r);
+        }
+        if x.end < y.end { i += 1 } else { j += 1 }
+    }
+    out
+}
+
+/// The pipelines of clear materials, for faces and for those with pictures.
+struct Clear {
+    /// What is not clear, and the same over itself.
+    solid: wgpu::RenderPipeline,
+    again: wgpu::RenderPipeline,
+    /// What a surface lets through of what is behind it, and what it adds.
+    dims: wgpu::RenderPipeline,
+    adds: wgpu::RenderPipeline,
+}
+
 /// More runs than this are drawn as single vertices, in one go.
 const RUNS: usize = 1000;
 
@@ -243,6 +268,9 @@ pub struct Resources {
     marking: [(wgpu::Buffer, wgpu::BindGroup); 2],
     /// Faces and faces with pictures over themselves.
     again: (wgpu::RenderPipeline, Option<wgpu::RenderPipeline>),
+    clear: [Option<Clear>; 2],
+    /// Clear surfaces in the order drawn: with pictures or not, a colour they are marked in, which.
+    through: Vec<(bool, Option<usize>, Vec<std::ops::Range<u32>>)>,
     top_rev: u64,
     marks: Vec<(bool, usize, Marks)>,
     /// What is left to draw in its own colours, plain and with pictures; none: all of it.
@@ -389,10 +417,45 @@ fn shaded(v: VO) -> vec4<f32> {
     col = mix(col, base * 0.25 + env(r) * (0.15 + 0.85 * pow(1.0 - head, 3.0)) + vec3<f32>(spec), clear);
     return vec4<f32>(col, 1.0);
 }
-@fragment fn fs_tri(v: VO) -> @location(0) vec4<f32> {
+// How much of the light a surface of a clear material lets through, and what it adds itself, as
+// the traced pictures have it. All surfaces dim first and then all add, so that their order
+// does not matter; those at the back of a body add what the one before them lets through.
+struct Through { dims: vec3<f32>, adds: vec3<f32>, };
+fn through(v: VO, amount: f32) -> Through {
+    let vd = normalize(u.eye.xyz - v.w);
+    var n = normalize(v.n);
+    let back = dot(n, vd) < 0.0;
+    if (back) { n = -n; }
+    let head = max(dot(n, vd), 0.0);
+    let away = pow(1.0 - head, 5.0);
+    let lin = mix(pow(max(v.c, vec3<f32>(0.0)), vec3<f32>(2.2)), vec3<f32>(1.0), 0.5) * amount * (0.96 - 0.96 * away);
+    var o: Through;
+    o.dims = pow(max(lin, vec3<f32>(0.0)), vec3<f32>(1.0 / 2.2));
+    let l = normalize(u.light.xyz);
+    let rough = clamp(v.f.y, 0.03, 1.0);
+    let spec = pow(max(dot(n, normalize(l + vd)), 0.0), mix(400.0, 8.0, rough)) * (1.0 - rough) * 0.9;
+    let own = v.c * (0.16 + 0.12 * (0.5 + 0.5 * n.z) + 0.42 * head + 0.30 * max(dot(n, l), 0.0));
+    o.adds = own * (1.0 - amount) + env(reflect(-vd, n)) * (0.05 + 0.75 * away) + vec3<f32>(spec);
+    if (back) { o.adds *= o.dims; }
+    return o;
+}
+fn clear_of(z: f32) -> f32 { return z - floor(z * 0.5 + 0.01) * 2.0; }
+fn plain_through(v: VO) -> Through {
+    // what is marked is seen to be, and still what is behind it
+    if (u.over.w > 0.5) { return through(VO(v.pos, v.n, u.over.xyz, v.w, v.f), min(clear_of(v.f.z), 0.5)); }
+    return through(v, clear_of(v.f.z));
+}
+@fragment fn fs_dims(v: VO) -> @location(0) vec4<f32> { return vec4<f32>(plain_through(v).dims, 1.0); }
+@fragment fn fs_adds(v: VO) -> @location(0) vec4<f32> { return vec4<f32>(plain_through(v).adds, 1.0); }
+@fragment fn fs_solid(v: VO) -> @location(0) vec4<f32> {
+    if (clear_of(v.f.z) > 0.001) { discard; }
+    return own_or_marked(v);
+}
+fn own_or_marked(v: VO) -> vec4<f32> {
     if (u.over.w > 0.5) { return shaded(VO(v.pos, v.n, u.over.xyz, v.w, v.f)); }
     return shaded(v);
 }
+@fragment fn fs_tri(v: VO) -> @location(0) vec4<f32> { return own_or_marked(v); }
 @fragment fn fs_line(v: VO) -> @location(0) vec4<f32> {
     return vec4<f32>(v.c, 1.0);
 }
@@ -426,7 +489,28 @@ fn picture_pixels(i: u32) -> vec4<u32> { return pixels[i]; }
 @vertex fn vs_pic(@location(0) p: vec3<f32>, @location(1) n: vec3<f32>, @location(2) c: vec3<f32>, @location(3) f: vec3<f32>, @location(4) on: u32, @location(5) tint: vec4<f32>) -> PO {
     return PO(u.vp * vec4<f32>(p, 1.0), n, c, p, f, on, tint);
 }
+struct Laid { c: vec3<f32>, fin: vec3<f32>, bare: f32, };
 @fragment fn fs_pic(v: PO) -> @location(0) vec4<f32> {
+    let p = pictured(v);
+    return shaded(VO(v.pos, v.n, p.c, v.w, vec3<f32>(p.fin.x * p.bare, p.fin.y, p.fin.z * p.bare)));
+}
+// on a clear material a picture is paint: where it covers more than half it hides what is behind
+@fragment fn fs_solid_pic(v: PO) -> @location(0) vec4<f32> {
+    let p = pictured(v);
+    let clear = p.fin.z > 0.001;
+    if (clear && p.bare > 0.5) { discard; }
+    return shaded(VO(v.pos, v.n, p.c, v.w, vec3<f32>(p.fin.x * p.bare, p.fin.y, select(p.fin.z * p.bare, 0.0, clear))));
+}
+fn pic_through(v: PO) -> Through {
+    let p = pictured(v);
+    if (p.bare <= 0.5) { discard; }
+    var amount = p.fin.z * p.bare;
+    if (u.over.w > 0.5) { amount = min(amount, 0.5); }
+    return through(VO(v.pos, v.n, p.c, v.w, p.fin), amount);
+}
+@fragment fn fs_dims_pic(v: PO) -> @location(0) vec4<f32> { return vec4<f32>(pic_through(v).dims, 1.0); }
+@fragment fn fs_adds_pic(v: PO) -> @location(0) vec4<f32> { return vec4<f32>(pic_through(v).adds, 1.0); }
+fn pictured(v: PO) -> Laid {
     let foot = max(length(dpdx(v.w)), length(dpdy(v.w)));
     let n = normalize(v.n);
     let pat = floor(v.f.z * 0.5 + 0.01);
@@ -444,7 +528,7 @@ fn picture_pixels(i: u32) -> vec4<u32> { return pixels[i]; }
     if (u.over.w > 0.5) { tint = vec4<f32>(u.over.xyz, 90.0 / 255.0); }
     // rounding may leave a black one a hair below nothing
     let c = mix(pow(max(l.xyz, vec3<f32>(0.0)), vec3<f32>(1.0 / 2.2)), tint.xyz, tint.w);
-    return shaded(VO(v.pos, v.n, c, v.w, vec3<f32>(fin.x * l.w, fin.y, fin.z * l.w)));
+    return Laid(c, fin, l.w);
 }
 ";
 
@@ -516,6 +600,11 @@ pub fn init(rs: &egui_wgpu::RenderState) {
     };
     let pic_layout = pictures.then(|| device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some("pictures"), entries: &[read(0), read(1)] }));
     let pic_pipe_layout = pic_layout.as_ref().map(|l| device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: None, bind_group_layouts: &[Some(&bgl), Some(l)], immediate_size: 0 }));
+    // colours put together so, and what is there stays as opaque as it is
+    let onto = |src_factor, dst_factor| {
+        let with = |src_factor, dst_factor| wgpu::BlendComponent { src_factor, dst_factor, operation: wgpu::BlendOperation::Add };
+        wgpu::BlendState { color: with(src_factor, dst_factor), alpha: with(wgpu::BlendFactor::Zero, wgpu::BlendFactor::One) }
+    };
     let make = |topo: wgpu::PrimitiveTopology,
                 fs: &str,
                 depth_write: bool,
@@ -523,11 +612,11 @@ pub fn init(rs: &egui_wgpu::RenderState) {
                 bias: wgpu::DepthBiasState| {
         device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some(fs),
-            layout: if fs == "fs_pic" { pic_pipe_layout.as_ref() } else { Some(&layout) },
+            layout: if fs.ends_with("_pic") { pic_pipe_layout.as_ref() } else { Some(&layout) },
             vertex: wgpu::VertexState {
                 module: &module,
-                entry_point: Some(if fs == "fs_pic" { "vs_pic" } else { "vs" }),
-                buffers: if fs == "fs_pic" { &pic_vbl } else { &vbl },
+                entry_point: Some(if fs.ends_with("_pic") { "vs_pic" } else { "vs" }),
+                buffers: if fs.ends_with("_pic") { &pic_vbl } else { &vbl },
                 compilation_options: Default::default(),
             },
             fragment: Some(wgpu::FragmentState {
@@ -535,7 +624,12 @@ pub fn init(rs: &egui_wgpu::RenderState) {
                 entry_point: Some(fs),
                 targets: &[Some(wgpu::ColorTargetState {
                     format: rs.target_format,
-                    blend: Some(if fs == "fs_glass" { wgpu::BlendState::ALPHA_BLENDING } else { wgpu::BlendState::REPLACE }),
+                    blend: Some(match fs {
+                        "fs_glass" => wgpu::BlendState::ALPHA_BLENDING,
+                        "fs_dims" | "fs_dims_pic" => onto(wgpu::BlendFactor::Dst, wgpu::BlendFactor::Zero),
+                        "fs_adds" | "fs_adds_pic" => onto(wgpu::BlendFactor::One, wgpu::BlendFactor::One),
+                        _ => wgpu::BlendState::REPLACE,
+                    }),
                     write_mask: wgpu::ColorWrites::ALL,
                 })],
                 compilation_options: Default::default(),
@@ -564,7 +658,7 @@ pub fn init(rs: &egui_wgpu::RenderState) {
         make(
             wgpu::PrimitiveTopology::TriangleList,
             fs,
-            true,
+            !fs.starts_with("fs_dims") && !fs.starts_with("fs_adds"),
             compare,
             wgpu::DepthBiasState {
                 constant: 3,
@@ -577,6 +671,9 @@ pub fn init(rs: &egui_wgpu::RenderState) {
     let (tri, pic) = (face("fs_tri", Less), pic_layout.clone().map(|l| (face("fs_pic", Less), l)));
     // the same triangles once more are as deep as they were
     let again = (face("fs_tri", LessEqual), pic_layout.as_ref().map(|_| face("fs_pic", LessEqual)));
+    let clear = [["fs_solid", "fs_dims", "fs_adds"], ["fs_solid_pic", "fs_dims_pic", "fs_adds_pic"]].map(|[solid, dims, adds]| {
+        (!solid.ends_with("_pic") || pictures).then(|| Clear { solid: face(solid, Less), again: face(solid, LessEqual), dims: face(dims, LessEqual), adds: face(adds, LessEqual) })
+    });
     let line = make(
         wgpu::PrimitiveTopology::LineList,
         "fs_line",
@@ -614,6 +711,8 @@ pub fn init(rs: &egui_wgpu::RenderState) {
         bind,
         marking,
         again,
+        clear,
+        through: vec![],
         top_rev: u64::MAX,
         marks: vec![],
         rest: [None, None],
@@ -659,6 +758,14 @@ fn upload<V: bytemuck::Pod>(device: &wgpu::Device, v: &[V]) -> Option<Buf> {
     Some(Buf { parts: v.chunks(most).map(part).collect() })
 }
 
+impl ViewportCallback {
+    /// Whether clear materials are seen through: where materials are shown, and nothing else is
+    /// told by the colours.
+    fn sees_through(&self) -> bool {
+        self.finishes && !self.zebra && self.analysis == 0 && self.style != Style::Wireframe && self.data.clear.iter().any(|c| !c.is_empty())
+    }
+}
+
 impl egui_wgpu::CallbackTrait for ViewportCallback {
     fn prepare(
         &self,
@@ -700,6 +807,13 @@ impl egui_wgpu::CallbackTrait for ViewportCallback {
                 let runs: Vec<_> = r.marks.iter().filter(|m| m.0 == pictured).filter_map(|m| if let Marks::Runs(r) = &m.2 { Some(r.clone()) } else { None }).flatten().collect();
                 (!runs.is_empty()).then(|| left_by(runs, of(pictured).map_or(0, |b| b.parts.iter().map(|p| p.1).sum())))
             });
+            r.through = vec![];
+            for (kind, clear) in self.data.clear.iter().enumerate().filter(|c| !c.1.is_empty()) {
+                let mine = || self.top.marked.iter().filter(|m| usize::from(m.pictured) == kind);
+                let rest = left_by(mine().flat_map(|m| m.runs.clone()).collect(), clear.last().map_or(0, |r| r.end));
+                r.through.push((kind == 1, None, shared(clear, &rest)));
+                r.through.extend(mine().map(|m| (kind == 1, Some(m.colour), shared(clear, &m.runs))));
+            }
             r.top_edges = upload(device, &self.top.edges);
             r.top_lines = upload(device, &self.top.lines);
             r.top_rev = self.top.rev;
@@ -737,10 +851,11 @@ impl egui_wgpu::CallbackTrait for ViewportCallback {
             return;
         };
         pass.set_bind_group(0, &r.bind, &[]);
+        let through = self.sees_through();
         if let Some(b) = &r.tris
             && self.style != Style::Wireframe
         {
-            pass.set_pipeline(&r.tri);
+            pass.set_pipeline(r.clear[0].as_ref().filter(|_| through).map_or(&r.tri, |c| &c.solid));
             match &r.rest[0] {
                 Some(left) => b.draw_runs(pass, left),
                 None => b.draw(pass),
@@ -749,7 +864,7 @@ impl egui_wgpu::CallbackTrait for ViewportCallback {
         if let (Some((b, bind)), Some((pipe, _))) = (&r.pictured, &r.pic)
             && self.style != Style::Wireframe
         {
-            pass.set_pipeline(pipe);
+            pass.set_pipeline(r.clear[1].as_ref().filter(|_| through).map_or(pipe, |c| &c.solid));
             pass.set_bind_group(1, bind, &[]);
             match &r.rest[1] {
                 Some(left) => b.draw_runs(pass, left),
@@ -760,7 +875,7 @@ impl egui_wgpu::CallbackTrait for ViewportCallback {
             for (pictured, colour, m) in &r.marks {
                 let (of, pipe) = if *pictured { (r.pictured.as_ref().map(|p| &p.0), r.again.1.as_ref()) } else { (r.tris.as_ref(), Some(&r.again.0)) };
                 if let (Some(of), Some(pipe)) = (of, pipe) {
-                    pass.set_pipeline(pipe);
+                    pass.set_pipeline(r.clear[usize::from(*pictured)].as_ref().filter(|_| through).map_or(pipe, |c| &c.again));
                     pass.set_bind_group(0, &r.marking[*colour].1, &[]);
                     if let Some((_, bind)) = r.pictured.as_ref().filter(|_| *pictured) {
                         pass.set_bind_group(1, bind, &[]);
@@ -783,6 +898,21 @@ impl egui_wgpu::CallbackTrait for ViewportCallback {
                 pass.set_pipeline(&r.hidden);
                 b.draw(pass);
             }
+        }
+        if through {
+            for adds in [false, true] {
+                for (pictured, colour, runs) in &r.through {
+                    let of = if *pictured { r.pictured.as_ref().map(|p| &p.0) } else { r.tris.as_ref() };
+                    let (Some(of), Some(c)) = (of, &r.clear[usize::from(*pictured)]) else { continue };
+                    pass.set_pipeline(if adds { &c.adds } else { &c.dims });
+                    pass.set_bind_group(0, colour.map_or(&r.bind, |c| &r.marking[c].1), &[]);
+                    if let Some((_, bind)) = r.pictured.as_ref().filter(|_| *pictured) {
+                        pass.set_bind_group(1, bind, &[]);
+                    }
+                    of.draw_runs(pass, runs);
+                }
+            }
+            pass.set_bind_group(0, &r.bind, &[]);
         }
         if let Some(b) = &r.glass {
             pass.set_pipeline(&r.glass_pipe);

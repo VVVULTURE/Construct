@@ -389,7 +389,8 @@ fn memory() -> f64 {
 }
 
 /// Prints what a large design costs: CONSTRUCT_LARGE is a number of triangles in one body, or
-/// of bodies as in `2000b`, or `2000c` with twenty in each component. Run it alone, once for each, so that the memory is that of one.
+/// of bodies as in `2000b`, or `2000c` with twenty in each component; with CONSTRUCT_CLEAR they
+/// are of glass. Run it alone, once for each, so that the memory is that of one.
 #[test]
 #[ignore = "a measurement: CONSTRUCT_LARGE=1000000 cargo test -p construct-app large_design -- --ignored --nocapture"]
 fn how_a_large_design_does() {
@@ -415,6 +416,10 @@ fn how_a_large_design_does() {
         let n = (size.parse::<f64>().unwrap() / 2.0).sqrt().round() as usize;
         r.a.apply(Command::Attach { name: "wavy.stl".into(), bytes: wavy(n) });
         r.a.apply(Command::AddFeature { name: None, kind: FeatureKind::ImportMesh { attachment: "wavy.stl".into() }, index: None });
+    }
+    if std::env::var_os("CONSTRUCT_CLEAR").is_some() {
+        let ids: Vec<BodyId> = r.a.doc.features.iter().map(|f| BodyId(f.id, 0)).collect();
+        r.a.doc.body_finishes.extend(ids.into_iter().map(|b| (b, construct_model::look::Surface { metal: 0.0, roughness: 0.02, clear: 0.9 })));
     }
     let bodies = r.shown();
     let made = at.elapsed().as_secs_f64();
@@ -580,4 +585,100 @@ fn what_is_marked_has_that_colour_and_nothing_else_changes() {
         }
     }
     eprintln!("{cards} graphics tried");
+}
+
+/// Clear parts let through what is behind them, as much as the traced pictures have it, on both
+/// kinds of graphics; the order they are made in does not
+/// show.
+#[test]
+fn clear_materials_are_seen_through() {
+    use construct_model::look::Surface;
+    let mut cards = 0;
+    for rs in [card(), card_with(wgpu::Limits::downlevel_webgl2_defaults(), wgpu::Backends::GL)].into_iter().flatten() {
+        cards += 1;
+        let screen = Screen::new(rs);
+        // (all matt: the light mirrored in smooth ones is white all over, looked at from above)
+        // two parts side by side, x 0 to 10 and 10 to 20, under two plates, x 0 to 20
+        let seen = |order: [usize; 4], clear: [Option<([f32; 3], f32)>; 2], change: &dyn Fn(&mut App, BodyId)| {
+            let mut r = Run::new();
+            r.a.show_grid = false;
+            r.a.ui_cfg.visual_style = gpu::Style::Shaded.index();
+            let boxes = [([10, 10, 2], [0, 0, 0]), ([10, 10, 2], [10, 0, 0]), ([20, 10, 1], [0, 0, 4]), ([20, 10, 1], [0, 0, 7])];
+            let mut ids = [BodyId(FeatureId(0), 0); 4];
+            for i in order {
+                let ([x, y, z], at) = boxes[i];
+                let kind = PrimitiveKind::Box { x: x.to_string(), y: y.to_string(), z: z.to_string() };
+                let kind = FeatureKind::Primitive { kind, plane: PlaneRef::Origin(OriginPlane::XY), origin: at.map(|v: i32| v.to_string()), op: BodyOp::NewBody, targets: vec![] };
+                ids[i] = BodyId(r.a.apply(Command::AddFeature { name: None, kind, index: None }).unwrap().feature.unwrap(), 0);
+            }
+            r.a.doc.body_appearance.insert(ids[0], [0.6, 0.1, 0.5]);
+            r.a.doc.body_appearance.insert(ids[1], [0.2, 0.5, 0.1]);
+            ids[..2].iter().for_each(|b| drop(r.a.doc.body_finishes.insert(*b, Surface { metal: 0.0, roughness: 1.0, clear: 0.0 })));
+            for (id, c) in ids[2..].iter().zip(clear) {
+                match c {
+                    Some((colour, clear)) => {
+                        r.a.doc.body_appearance.insert(*id, colour);
+                        r.a.doc.body_finishes.insert(*id, Surface { metal: 0.0, roughness: 1.0, clear });
+                    }
+                    None => r.a.doc.hidden_bodies.extend([*id]),
+                }
+            }
+            change(&mut r.a, ids[2]);
+            r.a.want += 1;
+            r.shown();
+            r.a.cam = Camera { target: DVec3::new(10.0, 5.0, 8.0), yaw: -std::f64::consts::FRAC_PI_2, pitch: std::f64::consts::FRAC_PI_2 - 1e-4, ortho: true, ..Default::default() };
+            r.a.cam.distance = 7.5 / (r.a.cam.fov_y / 2.0).tan();
+            r.a.rebuild_draw();
+            screen.see(&r.a)
+        };
+        let nothing = |_: &mut App, _: BodyId| {};
+        // the middle of the left part and of the right
+        let two = |p: &[[u8; 3]]| [400, 1000].map(|x| p[450 * SIZE[0] as usize + x].map(f32::from));
+        let bare = two(&seen([0, 1, 2, 3], [None, None], &nothing));
+        let white = [1.0; 3];
+        // what a plate adds is the same over both parts, so the difference between them is what
+        // it lets through: 0.96 of its clearness at each of its two sides; a colour, half of it
+        for (plates, lets) in [([Some((white, 0.95)), None], [0.8317f32; 3]), ([Some((white, 0.95)), Some((white, 0.95))], [0.6918; 3]), ([Some(([0.0, 1.0, 0.0], 0.95)), None], [0.2079, 0.8317, 0.2079])] {
+            let p = two(&seen([0, 1, 2, 3], plates, &nothing));
+            for c in 0..3 {
+                let wanted = (bare[0][c] - bare[1][c]) * lets[c].powf(1.0 / 2.2);
+                assert!((p[0][c] - p[1][c] - wanted).abs() < 2.5, "{plates:?} {c}: {} {} for {wanted}", p[0][c], p[1][c]);
+            }
+        }
+        let apart = |a: &[[u8; 3]], b: &[[u8; 3]]| a.iter().zip(b).filter(|(a, b)| (0..3).any(|c| a[c].abs_diff(b[c]) > 2)).count();
+        let plates = [Some(([0.9, 0.5, 0.2], 0.7)), Some(([0.2, 0.5, 0.9], 0.8))];
+        let one = seen([0, 1, 2, 3], plates, &nothing);
+        assert_eq!(apart(&one, &seen([3, 0, 2, 1], plates, &nothing)), 0);
+        // selected: another colour, and still seen through
+        let single = [plates[1], None];
+        let marked = seen([0, 1, 2, 3], single, &|a, b| a.sel = vec![Sel::Body(b)]);
+        let p = two(&marked);
+        assert!(apart(&seen([0, 1, 2, 3], single, &nothing), &marked) > 100_000 && p[1][1] - p[0][1] > 15.0 && p[0][2] - p[1][2] > 15.0, "{p:?}");
+        // not where materials are not shown
+        let off = |a: &mut App, _: BodyId| a.ui_cfg.finishes = false;
+        let solid = plates.map(|p| p.map(|p| (p.0, 0.0)));
+        assert_eq!(apart(&seen([0, 1, 2, 3], plates, &off), &seen([0, 1, 2, 3], solid, &off)), 0);
+    }
+    eprintln!("{cards} graphics tried");
+}
+
+/// The axes are seen all along, not a line of the grid in their place, wherever one looks.
+#[test]
+fn the_axes_are_not_lost_in_the_grid() {
+    let Some(rs) = card() else { return eprintln!("no graphics card: not tested") };
+    let screen = Screen::new(rs);
+    let mut r = Run::new();
+    r.a.show_grid = true;
+    for target in [[0.0, 0.0], [30.0, -10.0], [1000.0, 0.0]] {
+        r.a.cam.target = DVec3::new(target[0], target[1], 0.0);
+        r.a.cam.distance = 100.0;
+        r.a.rebuild_draw();
+        let p = screen.see(&r.a);
+        // places along the x axis: the red line is there within a pixel
+        for x in [-15.0, -5.0, 5.0, 15.0] {
+            let q = r.a.cam.project(DVec3::new(target[0] + x + 0.5, 0.0, 0.0), DVec2::new(f64::from(SIZE[0]), f64::from(SIZE[1]))).unwrap();
+            let red = (-2..=2).any(|dy| { let c = p[(q.y as i64 + dy) as usize * SIZE[0] as usize + q.x as usize]; c[0] > c[1].saturating_add(30) });
+            assert!(red, "{target:?} {x}");
+        }
+    }
 }
