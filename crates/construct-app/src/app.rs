@@ -38,6 +38,8 @@ mod measure;
 mod analyse;
 #[path = "comps.rs"]
 mod comps;
+#[path = "labels.rs"]
+mod labels;
 #[path = "points.rs"]
 mod points;
 #[path = "parts.rs"]
@@ -3276,6 +3278,8 @@ impl App {
                     i.pointer.delta(),
                 )
             });
+        // nothing lights up behind a window or a menu
+        let seen = pointer.filter(|p| self.shot.as_ref().is_some_and(|s| s.hover.is_some()) || ui.ctx().layer_id_at(*p).is_none_or(|l| l == ui.layer_id()));
         let ev = self
             .scene
             .as_ref()
@@ -3353,7 +3357,7 @@ impl App {
         self.over_land = None;
         // sketch interaction
         if self.sketch.is_some() && self.project_mode {
-            self.hover = pointer.filter(|p| rect.contains(*p)).and_then(|p| {
+            self.hover = seen.filter(|p| rect.contains(*p)).and_then(|p| {
                 let lp = local(p);
                 let s = self.scene.as_ref()?;
                 pick::pick_edge(s, &self.cam, lp, size, 6.0).or_else(|| {
@@ -3416,7 +3420,7 @@ impl App {
             if resp.secondary_clicked() && self.dialog.is_none() {
                 self.radial = resp.interact_pointer_pos();
             }
-            self.hover = pointer.filter(|p| rect.contains(*p)).and_then(|p| {
+            self.hover = seen.filter(|p| rect.contains(*p)).and_then(|p| {
                 let lp = local(p);
                 let s = self.scene.as_ref()?;
                 if self.dialog.is_none() {
@@ -3437,16 +3441,16 @@ impl App {
                 })
             });
             let idle = free && !drawing && self.sim.pick.is_none() && self.looks.brush.is_none();
-            self.over_vertex = pointer.filter(|p| idle && rect.contains(*p)).and_then(|p| self.free_vertex(local(p), size));
+            self.over_vertex = seen.filter(|p| idle && rect.contains(*p)).and_then(|p| self.free_vertex(local(p), size));
             if self.over_vertex.is_some() {
                 self.hover = None;
             }
             self.over_land = None;
             let wanted = self.wanted();
-            if let (Some(w), Some(p)) = (&wanted, pointer.filter(|p| rect.contains(*p))) {
+            if let (Some(w), Some(p)) = (&wanted, seen.filter(|p| rect.contains(*p))) {
                 self.seek(w, local(p), size);
             }
-            if let Some(p) = pointer.filter(|p| idle && self.over_vertex.is_none() && rect.contains(*p)).map(local) {
+            if let Some(p) = seen.filter(|p| idle && self.over_vertex.is_none() && rect.contains(*p)).map(local) {
                 // a point or line of a sketch, a whole sketch, a profile, then a plane
                 self.over_part = self.free_part(p, size, &self.hover);
                 if self.over_part.is_none() {
@@ -5086,8 +5090,8 @@ fn is_construction(f: &construct_model::Feature) -> bool {
 fn plane_label(p: &PlaneRef) -> String {
     match p {
         PlaneRef::Origin(o) => format!("{o:?} plane"),
-        PlaneRef::Face(f) => format!("face {}", f.name),
-        PlaneRef::Construction(id) => format!("plane {id}"),
+        PlaneRef::Face(f) => labels::face(&f.name),
+        PlaneRef::Construction(id) => labels::feature(&id.to_string()),
         PlaneRef::Copy(id, n) => CONSTRUCTION.with(|c| c.borrow().0.iter().find(|x| x.0 == *p).map(|x| x.1.clone())).unwrap_or_else(|| format!("plane {n} of {id}")),
     }
 }
@@ -5099,11 +5103,11 @@ thread_local! {
 
 fn axis_label(a: &AxisRef) -> String {
     match a {
-        AxisRef::Construction(id) => format!("axis {id}"),
+        AxisRef::Construction(id) => labels::feature(&id.to_string()),
         AxisRef::Copy(id, n) => CONSTRUCTION.with(|c| c.borrow().1.iter().find(|x| x.0 == *a).map(|x| x.1.clone())).unwrap_or_else(|| format!("axis {n} of {id}")),
         AxisRef::Origin(o) => format!("{o:?} axis"),
         AxisRef::SketchLine { curve, .. } => format!("sketch line {curve}"),
-        AxisRef::Edge(e) => format!("edge {}", e.name),
+        AxisRef::Edge(e) => labels::edge(&e.name),
     }
 }
 
@@ -5133,6 +5137,7 @@ impl App {
             }
         }
         CONSTRUCTION.with(|c| *c.borrow_mut() = (planes, axes));
+        labels::set_features(&self.doc);
         let mut ok = false;
         let mut split_marks: Vec<(String, egui::Rect)> = Vec::new();
         let mut cancel = false;
@@ -5165,8 +5170,8 @@ impl App {
         };
         let spot_label = |o: &AlignOn| match o {
             o if o.name().is_empty() => "(click a face, edge or corner)".to_string(),
-            AlignOn::Face(f) => format!("face {}", f.name),
-            AlignOn::Edge { edge, .. } => format!("edge {}", edge.name),
+            AlignOn::Face(f) => labels::face(&f.name),
+            AlignOn::Edge { edge, .. } => labels::edge(&edge.name),
             AlignOn::Plane { plane } => plane_label(plane),
             AlignOn::Axis { axis } => axis_label(axis),
             AlignOn::Corner { corner, .. } => format!("a corner of {}", body_label(&corner.body)),
@@ -5791,10 +5796,20 @@ impl App {
                     FeatureKind::Derive { bodies, source, place, params, attachment } => {
                         ui.label(format!("From: {source}"));
                         ui.label("Bodies");
-                        let mut list = bodies.join(", ");
-                        if ui.add(egui::TextEdit::singleline(&mut list).hint_text("all bodies")).on_hover_text("names of the bodies to bring, separated by commas").changed() {
+                        // as typed for as long as it is being typed: a comma at the end is on its way to
+                        // another name
+                        let typed = egui::Id::unique("derive-bodies");
+                        let mut list = ui.data(|d| d.get_temp::<String>(typed)).unwrap_or_else(|| bodies.join(", "));
+                        let r = ui.add(egui::TextEdit::singleline(&mut list).hint_text("all bodies")).on_hover_text("names of the bodies to bring, separated by commas");
+                        split_marks.push(("derive-bodies".into(), r.rect));
+                        if r.changed() {
                             *bodies = list.split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect();
                             changed = true;
+                        }
+                        if r.has_focus() {
+                            ui.data_mut(|d| d.insert_temp(typed, list));
+                        } else {
+                            ui.data_mut(|d| d.remove::<String>(typed));
                         }
                         let mut p = place.clone().unwrap_or_default();
                         let mut moved = false;
@@ -5995,7 +6010,7 @@ impl App {
                             Some(FaceCutter::Body(b)) if b.0.0 == 0 => field_btn(ui, Field::Tools, "Click the surface or solid to split with".into(), &mut d),
                             Some(FaceCutter::Body(b)) => field_btn(ui, Field::Tools, format!("Splitting body: {}", body_label(b)), &mut d),
                             Some(FaceCutter::Face { face, extend }) => {
-                                let l = if face.name.is_empty() { "Click the face to split with".into() } else { format!("Splitting face: {}", face.name) };
+                                let l = if face.name.is_empty() { "Click the face to split with".into() } else { format!("Splitting face: {}", labels::face(&face.name)) };
                                 field_btn(ui, Field::Tools, l, &mut d);
                                 let r = ui.checkbox(extend, "Extend past its edges").on_hover_text("for a flat face");
                                 split_marks.push(("splitface-extend".into(), r.rect));
@@ -6014,7 +6029,7 @@ impl App {
                         changed |= expr_field(ui, "Distance", distance, sc, Dim::LENGTH);
                     }
                     FeatureKind::ReplaceFace { face, with, also } => {
-                        let l = if also.is_empty() { format!("Face: {}", face.name) } else { format!("Faces: {}", also.len() + 1) };
+                        let l = if also.is_empty() { format!("Face: {}", labels::face(&face.name)) } else { format!("Faces: {}", also.len() + 1) };
                         let r = ui.selectable_label(d.field == Field::Face, l).on_hover_text("click more flat faces to put them on it too, or one again to take it out");
                         split_marks.push(("replace-faces".into(), r.rect));
                         if r.clicked() {
@@ -6047,14 +6062,14 @@ impl App {
                         field_btn(ui, Field::Faces, format!("Faces: {}", faces.len()), &mut d);
                     }
                     FeatureKind::Thread { face, pitch, left_handed } => {
-                        field_btn(ui, Field::Face, format!("Face: {}", face.name), &mut d);
+                        field_btn(ui, Field::Face, format!("Face: {}", labels::face(&face.name)), &mut d);
                         changed |= expr_field(ui, "Pitch", pitch, sc, Dim::LENGTH);
                         changed |= ui.checkbox(left_handed, "Left-handed").changed();
                     }
                     FeatureKind::Constrain { moving, constraints } => {
                         let lab = |g: &GeoRef| match g {
-                            GeoRef::Face(f) => format!("face {}", f.name),
-                            GeoRef::Edge(e) => format!("edge {}", e.name),
+                            GeoRef::Face(f) => labels::face(&f.name),
+                            GeoRef::Edge(e) => labels::edge(&e.name),
                             GeoRef::Plane(p) => format!("plane {p:?}"),
                             GeoRef::Axis(a) => format!("axis {a:?}"),
                         };
@@ -6091,8 +6106,8 @@ impl App {
                     }
                     FeatureKind::Joint { moving, on_moving, target, kind, angle, offset, slide, tilt, flip, limits, link, as_built, along } => {
                         let lab = |o: &JointOrigin| match o {
-                            JointOrigin::Face(f) => format!("face {}", f.name),
-                            JointOrigin::Circle(e) => format!("circle {}", e.name),
+                            JointOrigin::Face(f) => labels::face(&f.name),
+                            JointOrigin::Circle(e) => labels::edge(&e.name),
                             JointOrigin::On(o) => spot_label(o),
                             JointOrigin::Origin(o) => format!("origin of {}", self.doc.origin_of(*o).map_or("a component", |c| &c.name)),
                             JointOrigin::Point(_) => "point (click a face, edge or corner)".to_string(),
@@ -6131,7 +6146,7 @@ impl App {
                         });
                         split_marks.push(("joint-type".into(), r.response.rect));
                         if *kind == JointKind::PinSlot {
-                            let t = along.as_ref().map_or("pick a straight edge".to_string(), |e| format!("edge {}", e.name));
+                            let t = along.as_ref().map_or("pick a straight edge".to_string(), |e| labels::edge(&e.name));
                             let r = ui.selectable_label(d.field == Field::AxisEdge, format!("Slot along: {t}"));
                             split_marks.push(("joint-slot".into(), r.rect));
                             if r.clicked() {
@@ -6298,7 +6313,7 @@ impl App {
                             Some(SplitTool::Body(b)) if b.0.0 == 0 => field_btn(ui, Field::Tools, "Click the surface or solid to split with".into(), &mut d),
                             Some(SplitTool::Body(b)) => field_btn(ui, Field::Tools, format!("Splitting body: {}", body_label(b)), &mut d),
                             Some(SplitTool::Face(f)) if f.name.is_empty() => field_btn(ui, Field::Tools, "Click the face to split with".into(), &mut d),
-                            Some(SplitTool::Face(f)) => field_btn(ui, Field::Tools, format!("Splitting face: {}", f.name), &mut d),
+                            Some(SplitTool::Face(f)) => field_btn(ui, Field::Tools, format!("Splitting face: {}", labels::face(&f.name)), &mut d),
                         }
                     }
                     FeatureKind::Scale { bodies, factor, point, xyz } => {
@@ -6995,11 +7010,11 @@ impl App {
                         changed |= op_combo(ui, op);
                     }
                     FeatureKind::Unfold { face, k_factor } => {
-                        field_btn(ui, Field::Face, format!("Fixed face: {}", face.name), &mut d);
+                        field_btn(ui, Field::Face, format!("Fixed face: {}", labels::face(&face.name)), &mut d);
                         changed |= rule_field(ui, "K-factor", k_factor, &rule.k_factor, sc, Dim::NONE);
                     }
                     FeatureKind::EdgeFlange { edge, also, length, angle, bend_radius, k_factor, insets, relief } => {
-                        field_btn(ui, Field::AxisEdge, if also.is_empty() { format!("Edge: {}", edge.name) } else { format!("Edges: {}", also.len() + 1) }, &mut d);
+                        field_btn(ui, Field::AxisEdge, if also.is_empty() { format!("Edge: {}", labels::edge(&edge.name)) } else { format!("Edges: {}", also.len() + 1) }, &mut d);
                         changed |= expr_field(ui, "Length (past the bend)", length, sc, Dim::LENGTH);
                         changed |= expr_field(ui, "Angle (+ out of the sheet's face)", angle, sc, Dim::ANGLE);
                         changed |= rule_field(ui, "Bend radius (inner)", bend_radius, &rule.bend_radius, sc, Dim::LENGTH);
@@ -7112,7 +7127,7 @@ impl App {
                         }
                     }
                     FeatureKind::Bend { face, sketch, line, angle, bend_radius, k_factor, flip } => {
-                        field_btn(ui, Field::Face, format!("Sheet face: {}", face.name), &mut d);
+                        field_btn(ui, Field::Face, format!("Sheet face: {}", labels::face(&face.name)), &mut d);
                         ui.label("Bend line sketch:");
                         changed |= sketch_combo(ui, sketch, &sketches);
                         let lines = sketch_lines.iter().find(|(id, _)| id == sketch).map(|(_, l)| l.clone()).unwrap_or_default();
@@ -7610,6 +7625,7 @@ impl App {
             return;
         }
         self.measure_table(ui);
+        labels::set_features(&self.doc);
         for sel in self.sel.clone() {
             match &sel {
                 Sel::Body(b) => {
@@ -7666,11 +7682,19 @@ impl App {
                             )
                             .on_hover_text(format!("{}\n\nRepair, under MODIFY, can mend much of this.", body.problems.join("\n")));
                         }
-                        let mut name = body.name.clone();
+                        // what is typed stays until the field is left; Escape gives the old name back
+                        let typed = egui::Id::unique(("body-name", *b));
+                        let mut name = ui.data(|d| d.get_temp::<String>(typed)).unwrap_or_else(|| body.name.clone());
                         ui.horizontal(|ui| {
                             ui.label("Name");
-                            if ui.text_edit_singleline(&mut name).lost_focus() && name != body.name
-                            {
+                            let r = ui.text_edit_singleline(&mut name);
+                            self.mark_handles(vec![("body-name".into(), r.rect)]);
+                            if r.has_focus() {
+                                ui.data_mut(|d| d.insert_temp(typed, name.clone()));
+                            } else {
+                                ui.data_mut(|d| d.remove::<String>(typed));
+                            }
+                            if r.lost_focus() && !ui.input(|i| i.key_pressed(egui::Key::Escape)) && !name.trim().is_empty() && name != body.name {
                                 self.apply(Command::RenameBody {
                                     body: *b,
                                     name: name.clone(),
@@ -7690,7 +7714,7 @@ impl App {
                 }
                 Sel::Face { body, name, hint } => {
                     ui.strong("Face");
-                    ui.label(RichText::new(name).monospace().small());
+                    ui.label(labels::face(name)).on_hover_text(name);
                     ui.label(format!(
                         "on {}",
                         s.body(*body).map(|b| b.name.as_str()).unwrap_or("?")
@@ -7702,7 +7726,7 @@ impl App {
                 }
                 Sel::Edge { name, body, .. } => {
                     ui.strong("Edge");
-                    ui.label(RichText::new(name).monospace().small());
+                    ui.label(labels::edge(name)).on_hover_text(name);
                     ui.label(format!("on {}", s.body(*body).map(|b| b.name.as_str()).unwrap_or("?")));
                 }
                 Sel::Vertex { edge, at } => {

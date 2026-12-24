@@ -757,3 +757,69 @@ fn another_design_comes_in_as_a_component() {
     let high = r.a.scene.as_ref().unwrap().body(c.bodies[0]).unwrap().mesh.positions.iter().map(|p| p[0]).fold(0.0, f32::max);
     assert_eq!((low(&r), high), (20.0, 29.0));
 }
+
+#[test]
+fn nothing_lights_up_behind_a_window() {
+    let mut r = Run::new();
+    r.add("10");
+    r.shown();
+    // so close that the box is behind everything
+    r.a.cam.fit(DVec3::splat(4.9), DVec3::splat(5.1));
+    let over = |r: &mut Run, p: egui::Pos2| {
+        r.frame(vec![egui::Event::PointerMoved(p)]);
+        r.frame(vec![egui::Event::PointerMoved(p)]);
+        r.a.hover.is_some()
+    };
+    r.frame(vec![]);
+    let middle = r.a.viewport_rect.center();
+    assert!(over(&mut r, middle));
+    // a window in the middle of the program's own
+    r.a.confirm_bake = true;
+    r.frame(vec![]);
+    r.frame(vec![]);
+    assert!(!over(&mut r, egui::pos2(700.0, 450.0)));
+    assert!(over(&mut r, egui::pos2(700.0, 250.0)), "beside it as before");
+    r.a.confirm_bake = false;
+    r.frame(vec![]);
+    assert!(over(&mut r, egui::pos2(700.0, 450.0)));
+}
+
+#[test]
+fn a_body_is_named_in_the_panel() {
+    let mut r = Run::new();
+    let b = BodyId(r.add("10"), 0);
+    r.shown();
+    r.a.sel = vec![Sel::Body(b)];
+    r.frame(vec![]);
+    r.click("body-name");
+    r.key(egui::Key::A, egui::Modifiers::COMMAND);
+    for c in ["L", "i", "d"] {
+        r.frame(vec![egui::Event::Text(c.into())]);
+        r.frame(vec![]);
+    }
+    assert!(!r.a.doc.body_names.contains_key(&b), "not at every letter");
+    r.key(egui::Key::Enter, egui::Modifiers::NONE);
+    assert_eq!(r.a.doc.body_names.get(&b).map(String::as_str), Some("Lid"));
+}
+
+#[test]
+fn several_bodies_are_named_for_a_derived_design() {
+    let part = folder("parts").join("Two.construct");
+    let mut d = Document::new("two");
+    for (n, name) in ["Lid", "Box"].iter().enumerate() {
+        let id = Command::AddFeature { name: None, kind: sized(&format!("{}", 8 - n)), index: None }.apply(&mut d).unwrap().feature.unwrap();
+        Command::RenameBody { body: BodyId(id, 0), name: name.to_string() }.apply(&mut d).unwrap();
+    }
+    construct_io::save(&d, &part).unwrap();
+    let mut r = Run::new();
+    r.a.derive_from(&part);
+    r.shown();
+    for _ in 0..3 {
+        r.frame(vec![]);
+    }
+    r.click("derive-bodies");
+    for c in "Lid, Box".chars() {
+        r.frame(vec![egui::Event::Text(c.to_string())]);
+    }
+    assert!(matches!(&r.a.dialog.as_ref().unwrap().kind, FeatureKind::Derive { bodies, .. } if *bodies == ["Lid", "Box"]), "{:?}", r.a.dialog.as_ref().unwrap().kind);
+}

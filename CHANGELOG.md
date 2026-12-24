@@ -97,6 +97,9 @@ Every push to `main` publishes a GitHub Release, versioned `<crate version>.<bui
 * Insert Design, under INSERT and in the File menu: another Construct design as a component of this one, linked to its file. It brings its own components, materials, colours and names. When its file changes, Update takes the changes over, and joints and sketches on its faces hold. Right-click it for Open Its Design. On the command line: `construct insert`.
 * On computers without a graphics card a render no longer runs on Windows' software device, which could take the program down. The turntable and the command line use the processor there.
 * Milling cuts level floors at their own height, also between two depth levels, and leaves no pillar in a pocket with a wide stepover. The simulation line says how much is left that the cutter could have reached.
+* Dialogs and the panel on the right say "+Z side of Box1" or "rounding of Fillet2" in place of internal names.
+* Fixed: a body could not be named in the panel on the right, and only one body could be named in the Derive dialog: what was typed did not stay.
+* Fixed: faces no longer light up behind an open window.
 * Repair, under MODIFY: mends damaged imported bodies (faces the wrong way round, gaps, missing flat faces) and makes closed surfaces solid. It says what it mended and what is left. A file that comes in damaged says so.
 * IGES files with open surfaces can be imported.
 * Isolate, in the right-click menu of bodies and components, shows them alone for a while. `V` hides or shows what is selected.

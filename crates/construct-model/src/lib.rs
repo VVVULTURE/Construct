@@ -3026,7 +3026,8 @@ impl Document {
     }
     /// A fresh name like "Extrude3" for a feature type.
     pub fn next_name(&self, type_name: &str) -> String {
-        let base: String = type_name.split_whitespace().collect();
+        // "Join by Bend" gives JoinByBend1
+        let base: String = type_name.split_whitespace().flat_map(|w| w[..1].to_uppercase().chars().chain(w[1..].chars()).collect::<Vec<_>>()).collect();
         let n = self
             .features
             .iter()
