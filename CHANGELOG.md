@@ -290,6 +290,7 @@ Every push to `main` publishes a GitHub Release, versioned `<crate version>.<bui
 * A strength study says when a small hole is missing in its elements, and when its highest stress is in a sharp inner corner.
 * Milling: the last operation of a Fanuc-style program was written without its last checks; now it has them like the others.
 * Motion Study: joints can start and stop smoothly.
+* Tangent chain: a click on an edge for Fillet, Chamfer, Blend, Patch, Extend or Ruled takes the edges that run on from it as well. A tick box in the dialog switches it off.
 * Mesh Edit > Reduce takes out triangles where they are not needed: say how far off the mesh may be, or how many triangles are to be left. Face groups stay. The way on a grid is still there.
 * `construct stress --calculix` writes a strength study as an input file for CalculiX.
 * Blend: a smooth surface from the edges of one body to those of another, tangent to their faces or bent as they are, with a weight for each side.

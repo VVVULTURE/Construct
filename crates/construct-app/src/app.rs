@@ -32,6 +32,8 @@ mod finder;
 mod inplace;
 #[path = "blendui.rs"]
 mod blendui;
+#[path = "chain.rs"]
+mod chain;
 #[path = "gradedui.rs"]
 mod gradedui;
 #[path = "customui.rs"]
@@ -1459,6 +1461,15 @@ impl App {
         v
     }
 
+    /// The same with what runs on from each edge, where that is wanted.
+    fn sel_edges_chained(&self) -> Vec<EdgeRef> {
+        let v = self.sel_edges_and_outlines();
+        match &self.scene {
+            Some(sc) if self.ui_cfg.tangent_chain => chain::all_of(sc, v),
+            _ => v,
+        }
+    }
+
     /// The tool was chosen before anything it can use: hold it until something is clicked.
     /// What a click on a face means to a tool that takes a surface: the whole of a surface body,
     /// or that face of a solid.
@@ -1692,7 +1703,7 @@ impl App {
             ),
             "fillet" => self.open_dialog(
                 FeatureKind::Fillet {
-                    edges: self.sel_edges_and_outlines(),
+                    edges: self.sel_edges_chained(),
                     radius: "2 mm".into(),
                     radius_end: String::new(),
                 },
@@ -1700,7 +1711,7 @@ impl App {
             ),
             "chamfer" => self.open_dialog(
                 FeatureKind::Chamfer {
-                    edges: self.sel_edges_and_outlines(),
+                    edges: self.sel_edges_chained(),
                     distance: "1 mm".into(),
                     kind: ChamferType::Equal,
                     second: String::new(),
@@ -2931,6 +2942,7 @@ impl App {
             }
         }
         let outlines = matches!(d.kind, FeatureKind::Fillet { .. } | FeatureKind::Chamfer { .. });
+        let chained = self.ui_cfg.tangent_chain && !matches!(d.kind, FeatureKind::Untrim { .. });
         let own = format!("{}:", d.edit.unwrap_or(FeatureId(self.doc.next_feature)));
         match (&mut d.kind, field) {
             (
@@ -3067,21 +3079,15 @@ impl App {
                     }
                 }
                 if let Some(Sel::Edge { body, name, hint }) = sel {
-                    match edges.iter().position(|e| e.body == body && e.name == name) {
-                        Some(i) => {
-                            edges.remove(i);
-                        }
-                        None => edges.push(EdgeRef {
-                            body,
-                            name,
-                            hint: Some(hint),
-                        }),
-                    }
+                    let e = EdgeRef { body, name, hint: Some(hint) };
+                    chain::toggle(edges, scene.filter(|_| chained).map_or_else(|| vec![e.clone()], |s| chain::of(s, &e)));
                 }
             }
             (FeatureKind::Blend { from, to, .. }, Field::Edges | Field::Edges2) => {
                 if let Some(Sel::Edge { body, name, hint }) = sel {
-                    blendui::pick(from, to, &mut d.field, EdgeRef { body, name, hint: Some(hint) });
+                    let e = EdgeRef { body, name, hint: Some(hint) };
+                    let all = scene.filter(|_| chained).map_or_else(|| vec![e.clone()], |s| chain::of(s, &e));
+                    blendui::pick(from, to, &mut d.field, all);
                 }
             }
             (
@@ -5546,6 +5552,7 @@ impl App {
         let mut ok = false;
         let mut split_marks: Vec<(String, egui::Rect)> = Vec::new();
         let mut scripted = customui::Asked::default();
+        let mut chained = self.ui_cfg.tangent_chain;
         let mut form = std::mem::take(&mut self.form);
         let mut cancel = false;
         let mut changed = false;
@@ -5603,6 +5610,10 @@ impl App {
                     ui.label("Name");
                     ui.text_edit_singleline(&mut d.name);
                 });
+                if matches!(d.kind, FeatureKind::Fillet { .. } | FeatureKind::Chamfer { .. } | FeatureKind::BoundaryPatch { .. } | FeatureKind::Extend { .. } | FeatureKind::Ruled { .. } | FeatureKind::Blend { .. }) {
+                    let r = ui.checkbox(&mut chained, "Tangent chain").on_hover_text("A click on an edge takes those that run on from it without a corner as well");
+                    split_marks.push(("tangent-chain".into(), r.rect));
+                }
                 ui.separator();
                 use construct_params::Dim;
                 let mut kind = d.kind.clone();
@@ -7726,6 +7737,10 @@ impl App {
             return;
         }
         self.mark_handles(split_marks);
+        if chained != self.ui_cfg.tangent_chain {
+            self.ui_cfg.tangent_chain = chained;
+            self.save_ui();
+        }
         let loft = std::mem::take(&mut self.form.make);
         if let FeatureKind::Custom { script, .. } = &mut d.kind {
             if scripted.take {
@@ -11516,21 +11531,20 @@ fn region_under_ray(ss: &construct_model::engine::SolvedSketch, o: DVec3, dir: D
 
 /// Every edge round a face, with repair hints. Edge names join their two faces' names with `&`
 /// (and `#n` when several edges join the same two).
+/// An edge of a body by its number, with where and which way it runs in its middle.
+fn edge_ref(b: &construct_model::engine::SceneBody, i: usize) -> EdgeRef {
+    let name = b.edge_names[i].clone();
+    let hint = b.mesh.edges.get(i).filter(|e| e.1.len() > 1).map(|(_, pts)| {
+        let p = |k: usize| DVec3::from(pts[k].map(|v| v as f64));
+        let m = (pts.len() - 1) / 2;
+        Hint { point: (p(m) + p(m + 1)) * 0.5, dir: (p(m + 1) - p(m)).normalize_or_zero(), of: construct_model::naming::pieces(&b.edge_names, &name) }
+    });
+    EdgeRef { body: b.id, name, hint }
+}
+
 fn face_outline(sc: &Scene, body: BodyId, face: &str) -> Vec<EdgeRef> {
     let Some(b) = sc.bodies.iter().find(|b| b.id == body) else { return vec![] };
-    b.edge_names
-        .iter()
-        .enumerate()
-        .filter(|(_, n)| edge_is_on_face(n, face))
-        .map(|(i, n)| {
-            let hint = b.mesh.edges.get(i).filter(|e| e.1.len() > 1).map(|(_, pts)| {
-                let p = |k: usize| DVec3::from(pts[k].map(|v| v as f64));
-                let m = (pts.len() - 1) / 2;
-                Hint { point: (p(m) + p(m + 1)) * 0.5, dir: (p(m + 1) - p(m)).normalize_or_zero(), of: construct_model::naming::pieces(&b.edge_names, n) }
-            });
-            EdgeRef { body, name: n.clone(), hint }
-        })
-        .collect()
+    (0..b.edge_names.len()).filter(|i| edge_is_on_face(&b.edge_names[*i], face)).map(|i| edge_ref(b, i)).collect()
 }
 
 fn edge_is_on_face(edge: &str, face: &str) -> bool {

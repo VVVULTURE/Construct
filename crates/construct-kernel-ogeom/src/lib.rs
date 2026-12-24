@@ -1018,6 +1018,16 @@ impl OgeomSession {
         }
     }
 
+    /// The ways an edge runs at its two ends, the first being the one at `start`; nothing where it
+    /// has none.
+    fn edge_ways(&self, e: &Shape, start: DVec3) -> [DVec3; 2] {
+        use ogeom::geom::Curve3d as _;
+        let Ok(Some((curve, (lo, hi)))) = ogeom::algo::placed_edge_curve(&self.model, &e.oriented(ogeom::topo::Orientation::Forward), T) else { return [DVec3::ZERO; 2] };
+        let way = |u: f64| curve.tangent_at(u, T).map_or(DVec3::ZERO, |t| gv(t.vector()));
+        let far = |u: f64| curve.point_at(u, T).map_or(f64::INFINITY, |p| g(p).distance(start));
+        if far(lo) <= far(hi) { [way(lo), way(hi)] } else { [-way(hi), -way(lo)] }
+    }
+
     /// An edge as it lies on one of its faces.
     fn seat(&mut self, edge: EdgeH, face: FaceH) -> KResult<Seat> {
         let bad = |t: &str| KernelError::Invalid(t.into());
@@ -2265,6 +2275,7 @@ impl KernelSession for OgeomSession {
                         .map(|p| [p.x as f32, p.y as f32, p.z as f32])
                         .collect(),
                 ));
+                mesh.ends.push(self.edge_ways(&e, g(pts[0])).map(|w| w.as_vec3().to_array()));
             }
         }
         Ok(mesh)

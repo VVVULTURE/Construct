@@ -368,6 +368,9 @@ pub struct BodyMesh {
     pub faces: Vec<FaceH>,
     /// Edge polylines.
     pub edges: Vec<(EdgeH, Vec<[f32; 3]>)>,
+    /// The way each edge runs at its start and at its end, one long; empty where nobody asked
+    /// the kernel.
+    pub ends: Vec<[[f32; 3]; 2]>,
 }
 
 impl BodyMesh {

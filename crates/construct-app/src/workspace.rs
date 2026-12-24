@@ -447,6 +447,8 @@ pub struct UiSettings {
     pub live_light: bool,
     /// And with the shadows the model casts on itself.
     pub live_shadows: bool,
+    /// A click on an edge for a tool takes those that run on from it without a corner too.
+    pub tangent_chain: bool,
     /// Also where they take long: they were switched on by hand.
     pub live_shadows_kept: bool,
     pub zebra: bool,
@@ -550,6 +552,7 @@ impl Default for UiSettings {
             finishes: true,
             live_light: false,
             live_shadows: true,
+            tangent_chain: true,
             live_shadows_kept: false,
             zebra: false,
             analysis: 0,

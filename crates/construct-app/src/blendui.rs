@@ -2,20 +2,19 @@
 
 use super::*;
 
-/// A click on an edge: into the side whose turn it is, or out again. An edge of another body
+/// A click on an edge, given with what runs on from it: into the side whose turn it is, or out again. An edge of another body
 /// while the second side is still empty begins that one.
-pub(super) fn pick(from: &mut Vec<EdgeRef>, to: &mut Vec<EdgeRef>, field: &mut Field, edge: EdgeRef) {
-    let is = |e: &EdgeRef| e.body == edge.body && e.name == edge.name;
+pub(super) fn pick(from: &mut Vec<EdgeRef>, to: &mut Vec<EdgeRef>, field: &mut Field, all: Vec<EdgeRef>) {
+    let edge = all[0].clone();
     for v in [&mut *from, &mut *to] {
-        if let Some(i) = v.iter().position(is) {
-            v.remove(i);
-            return;
+        if v.iter().any(|e| e.body == edge.body && e.name == edge.name) {
+            return chain::toggle(v, all);
         }
     }
     if *field == Field::Edges && to.is_empty() && from.first().is_some_and(|e| e.body != edge.body) {
         *field = Field::Edges2;
     }
-    if *field == Field::Edges2 { to.push(edge) } else { from.push(edge) }
+    chain::toggle(if *field == Field::Edges2 { to } else { from }, all);
 }
 
 /// What was selected before: the edges of the first body, and those of the others.

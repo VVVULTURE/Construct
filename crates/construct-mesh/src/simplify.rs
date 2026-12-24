@@ -46,7 +46,9 @@ impl Quadric {
         let (x, y, z) = (DVec3::new(a, b, c), DVec3::new(b, e, f), DVec3::new(c, f, h));
         let det = x.dot(y.cross(z));
         let size = (a + e + h) / 3.0;
-        if !(det > 1e-4 * size * size * size) {
+        // (a fine mesh is nearly flat from corner to corner: were it taken for flat, old corners would
+        // be used and round things would shrink)
+        if !(det > 1e-8 * size * size * size) {
             return None;
         }
         let r = -DVec3::new(d, g, i);
@@ -450,10 +452,16 @@ mod tests {
             assert!(n < last && (n as f64) < 3.0 * best, "{n} {best}");
             last = n;
         }
-        // by number, and its volume with it
-        let s = go(&m, &[], Until::Left(2000));
-        let a = analyse(&s.mesh, 45.0);
-        assert!((1999..=2000).contains(&s.mesh.triangle_count()) && a.watertight() && (a.volume / analyse(&m, 45.0).volume - 1.0).abs() < 0.002, "{}", a.volume);
+        // by number: less of its volume goes than with even triangles that have their corners on
+        // the ball, whose middles are l²/6r inside
+        for k in [8000, 2000, 500] {
+            let s = go(&m, &[], Until::Left(k));
+            let a = analyse(&s.mesh, 45.0);
+            let deep = 4.0 * std::f64::consts::PI * 100.0 / k as f64 * 4.0 / 3f64.sqrt() / 60.0;
+            let lost = 1.0 - a.volume / analyse(&m, 45.0).volume;
+            println!("{k}: {lost:.5} of the volume lost");
+            assert!((k - 1..=k).contains(&s.mesh.triangle_count()) && a.watertight() && lost.abs() < 3.0 * deep / 2.0 / 10.0, "{k}: {lost}");
+        }
     }
 
     /// Open, with a wave in it and two groups: rims, corners and the line between stay.
