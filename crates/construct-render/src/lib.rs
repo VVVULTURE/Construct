@@ -7,8 +7,9 @@
 //! gives the same image.
 
 use glam::Vec3;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
+pub mod cpu;
 pub mod gpu;
 pub mod picture;
 pub use picture::{Cover, Layer, Picture, Place};
@@ -1040,64 +1041,97 @@ pub fn render(meshes: &[Mesh], cam: &Camera, s: &Settings, progress: Option<&Ato
 }
 
 pub fn render_scene(sc: &Scene, cam: &Camera, s: &Settings, progress: Option<&AtomicUsize>) -> Image {
-    let (w, h) = (s.width.max(1), s.height.max(1));
-    let fwd = (cam.target - cam.eye).normalize();
-    let right = fwd.cross(cam.up).normalize_or(Vec3::X);
-    let up = right.cross(fwd);
-    let aspect = w as f32 / h as f32;
-    let half_h = match cam.ortho_half_height {
-        Some(hh) => hh,
-        None => (cam.fov_y / 2.0).tan(),
-    };
-    let focus = s.focus_distance.unwrap_or((cam.target - cam.eye).length()).max(1e-6);
-    let lens_r = s.depth_of_field.max(0.0) * focus;
-    let mut rgba = vec![0u8; w * h * 4];
-    let threads = s.threads.clamp(1, 64);
-    let rows: Vec<&mut [u8]> = rgba.chunks_mut(w * 4).collect();
-    let mut buckets: Vec<Vec<(usize, &mut [u8])>> = (0..threads).map(|_| vec![]).collect();
-    for (y, row) in rows.into_iter().enumerate() {
-        buckets[y % threads].push((y, row));
+    let mut t = Tally::new(s);
+    t.add(sc, cam, s, s.samples.clamp(1, u32::MAX as usize) as u32, progress, None);
+    t.image(s)
+}
+
+/// The light gathered so far for every pixel of a picture.
+struct Tally {
+    width: usize,
+    height: usize,
+    /// The sum of what hit something, and how many samples missed everything.
+    sum: Vec<(Vec3, u32)>,
+    samples: u32,
+}
+
+impl Tally {
+    fn new(s: &Settings) -> Tally {
+        let (width, height) = (s.width.max(1), s.height.max(1));
+        Tally { width, height, sum: vec![(Vec3::ZERO, 0); width * height], samples: 0 }
     }
-    std::thread::scope(|scope| {
-        for bucket in buckets {
-            scope.spawn(move || {
-                for (y, row) in bucket {
-                    for x in 0..w {
-                        let mut rng = Rng(0x9E37_79B9_7F4A_7C15 ^ ((y as u64) << 32 | x as u64).wrapping_mul(0x2545_F491_4F6C_DD1D) | 1);
-                        let mut acc = Vec3::ZERO;
-                        let mut misses = 0usize;
-                        let n = s.samples.max(1);
-                        for k in 0..n {
-                            // jittered within the pixel (stratified along a short sequence)
-                            let jx = (k as f32 + rng.next()) / n as f32;
-                            let jy = rng.next();
-                            let sx = ((x as f32 + jx) / w as f32 * 2.0 - 1.0) * aspect * half_h;
-                            let sy = (1.0 - (y as f32 + jy) / h as f32 * 2.0) * half_h;
-                            let (o, d) = match cam.ortho_half_height {
-                                Some(_) => (cam.eye + right * sx + up * sy, fwd),
-                                None => lens_ray(cam.eye, fwd, right, up, (fwd + right * sx + up * sy).normalize(), focus, lens_r, &mut rng),
-                            };
-                            match shade(sc, s, o, d, &mut rng) {
-                                Some(c) => acc += c,
-                                None => misses += 1,
+
+    /// Adds `n` samples to every pixel; `false` when it was stopped before the end, and the
+    /// tally is of no use any more.
+    fn add(&mut self, sc: &Scene, cam: &Camera, s: &Settings, n: u32, progress: Option<&AtomicUsize>, stop: Option<&AtomicBool>) -> bool {
+        let (w, h) = (self.width, self.height);
+        let fwd = (cam.target - cam.eye).normalize();
+        let right = fwd.cross(cam.up).normalize_or(Vec3::X);
+        let up = right.cross(fwd);
+        let aspect = w as f32 / h as f32;
+        let half_h = match cam.ortho_half_height {
+            Some(hh) => hh,
+            None => (cam.fov_y / 2.0).tan(),
+        };
+        let focus = s.focus_distance.unwrap_or((cam.target - cam.eye).length()).max(1e-6);
+        let lens_r = s.depth_of_field.max(0.0) * focus;
+        let threads = s.threads.clamp(1, 64);
+        let mut buckets: Vec<Vec<(usize, &mut [(Vec3, u32)])>> = (0..threads).map(|_| vec![]).collect();
+        for (y, row) in self.sum.chunks_mut(w).enumerate() {
+            buckets[y % threads].push((y, row));
+        }
+        // each round of samples has random numbers of its own
+        let round = u64::from(self.samples).wrapping_mul(0xD6E8_FEB8_6659_FD93);
+        let stopped = || stop.is_some_and(|s| s.load(Ordering::Relaxed));
+        std::thread::scope(|scope| {
+            for bucket in buckets {
+                scope.spawn(move || {
+                    for (y, row) in bucket {
+                        if stopped() {
+                            return;
+                        }
+                        for (x, (acc, misses)) in row.iter_mut().enumerate() {
+                            let mut rng = Rng(0x9E37_79B9_7F4A_7C15 ^ (((y as u64) << 32 | x as u64) ^ round).wrapping_mul(0x2545_F491_4F6C_DD1D) | 1);
+                            for k in 0..n {
+                                // jittered within the pixel (stratified along a short sequence)
+                                let jx = (k as f32 + rng.next()) / n as f32;
+                                let jy = rng.next();
+                                let sx = ((x as f32 + jx) / w as f32 * 2.0 - 1.0) * aspect * half_h;
+                                let sy = (1.0 - (y as f32 + jy) / h as f32 * 2.0) * half_h;
+                                let (o, d) = match cam.ortho_half_height {
+                                    Some(_) => (cam.eye + right * sx + up * sy, fwd),
+                                    None => lens_ray(cam.eye, fwd, right, up, (fwd + right * sx + up * sy).normalize(), focus, lens_r, &mut rng),
+                                };
+                                match shade(sc, s, o, d, &mut rng) {
+                                    Some(c) => *acc += c,
+                                    None => *misses += 1,
+                                }
                             }
                         }
-                        let hits = n - misses;
-                        let lit = if hits > 0 { tonemap(acc / hits as f32 * s.exposure) } else { [0; 3] };
-                        // edge pixels blend the lit model with the backdrop, in display space
-                        let bg = s.background.map(|b| [b.x, b.y, b.z].map(|v| (v.clamp(0.0, 1.0) * 255.0 + 0.5) as u8)).unwrap_or([0; 3]);
-                        let f = misses as f32 / n as f32;
-                        let c: [u8; 3] = std::array::from_fn(|i| (lit[i] as f32 * (1.0 - f) + bg[i] as f32 * f + 0.5) as u8);
-                        row[x * 4..x * 4 + 4].copy_from_slice(&[c[0], c[1], c[2], 255]);
+                        if let Some(p) = progress {
+                            p.fetch_add(1, Ordering::Relaxed);
+                        }
                     }
-                    if let Some(p) = progress {
-                        p.fetch_add(1, Ordering::Relaxed);
-                    }
-                }
-            });
-        }
-    });
-    Image { width: w, height: h, rgba }
+                });
+            }
+        });
+        self.samples += n;
+        !stopped()
+    }
+
+    fn image(&self, s: &Settings) -> Image {
+        let n = self.samples.max(1);
+        let bg = s.background.map(|b| [b.x, b.y, b.z].map(|v| (v.clamp(0.0, 1.0) * 255.0 + 0.5) as u8)).unwrap_or([0; 3]);
+        let pixel = |(acc, misses): &(Vec3, u32)| {
+            let hits = n - misses;
+            let lit = if hits > 0 { tonemap(*acc / hits as f32 * s.exposure) } else { [0; 3] };
+            // edge pixels blend the lit model with the backdrop, in display space
+            let f = *misses as f32 / n as f32;
+            let c: [u8; 3] = std::array::from_fn(|i| (lit[i] as f32 * (1.0 - f) + bg[i] as f32 * f + 0.5) as u8);
+            [c[0], c[1], c[2], 255]
+        };
+        Image { width: self.width, height: self.height, rgba: self.sum.iter().flat_map(pixel).collect() }
+    }
 }
 
 #[cfg(test)]
@@ -1413,19 +1447,19 @@ mod tests {
         // progressive use, as the app drives it: samples add up, a restart starts again from
         // none and shows the new view
         let mut t = gpu::GpuTracer::new(&dev, &q, &sc, 48, 32).unwrap();
-        t.restart(&cam, &s);
+        t.restart(&cam, &s).unwrap();
         let fired = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let f2 = fired.clone();
-        t.step(3);
-        t.step_then(5, move || f2.store(true, std::sync::atomic::Ordering::SeqCst));
-        t.wait();
-        t.poll();
+        t.step(3).unwrap();
+        t.step_then(5, move || f2.store(true, std::sync::atomic::Ordering::SeqCst)).unwrap();
+        t.wait().unwrap();
+        t.poll().unwrap();
         assert!(fired.load(std::sync::atomic::Ordering::SeqCst));
         assert_eq!(t.samples(), 8);
         let before = t.read().unwrap();
-        t.restart(&cam.orbited(std::f32::consts::PI), &s);
+        t.restart(&cam.orbited(std::f32::consts::PI), &s).unwrap();
         assert_eq!(t.samples(), 0);
-        t.step(8);
+        t.step(8).unwrap();
         let after = t.read().unwrap();
         assert_ne!(before.rgba, after.rgba);
         assert_eq!((after.width, after.height), (48, 32));
@@ -1540,6 +1574,56 @@ mod tests {
                 let (a, b) = (im.pixel(x, y), bare.pixel(x, y));
                 assert!((0..3).all(|i| a[i].abs_diff(b[i]) <= 1), "{x},{y}: {a:?} {b:?} on the GPU: {on_gpu}");
             }
+        }
+    }
+
+    /// In the background the picture refines round by round to the samples asked for, which come
+    /// to the same as all at once; one that is stopped stays as it is.
+    #[test]
+    fn the_processor_renders_round_by_round() {
+        let meshes = vec![cube(Vec3::new(0.0, 0.0, 5.0), 10.0)];
+        let cam = Camera::fit(&meshes, -60.0, 30.0);
+        let s = Settings { width: 96, height: 64, samples: 200, ..Default::default() };
+        let (tx, rx) = std::sync::mpsc::channel();
+        let r = cpu::CpuRender::start(Scene::new(&meshes), cam, s, Some(200), move || drop(tx.send(()))).unwrap();
+        // the channel closes when it is done
+        let rounds = rx.iter().count();
+        assert!(rounds > 1 && r.samples() == 200, "{rounds} rounds, {} samples", r.samples());
+        let (a, b) = (r.image().unwrap(), render(&meshes, &cam, &s, None));
+        let apart = |a: &Image, b: &Image| a.rgba.iter().zip(&b.rgba).map(|(a, b)| f64::from(a.abs_diff(*b))).sum::<f64>() / a.rgba.len() as f64;
+        assert!(apart(&a, &b) < 1.0, "{}", apart(&a, &b));
+        // as two halves that are not the same samples again: closer than the first round alone
+        let few = render(&meshes, &cam, &Settings { samples: 2, ..s }, None);
+        assert!(apart(&a, &b) < 0.4 * apart(&few, &b), "{} and {}", apart(&a, &b), apart(&few, &b));
+        // on and on, until it is stopped
+        let (tx, rx) = std::sync::mpsc::channel();
+        let r = cpu::CpuRender::start(Scene::new(&meshes), cam, s, None, move || drop(tx.send(()))).unwrap();
+        (rx.recv().unwrap(), rx.recv().unwrap());
+        r.stop();
+        while rx.recv_timeout(std::time::Duration::from_secs(20)).is_ok() {}
+        let n = r.samples();
+        assert!(n >= 2 && r.image().is_some());
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        assert_eq!(r.samples(), n);
+    }
+
+    /// A graphics card that is gone gives an error each time, and never takes the program down.
+    #[test]
+    fn a_lost_graphics_card_is_an_error_and_no_panic() {
+        let Ok((dev, q, _)) = gpu::headless_device() else { return eprintln!("no GPU adapter: not tested") };
+        let meshes = vec![cube(Vec3::ZERO, 10.0)];
+        let (sc, cam) = (Scene::new(&meshes), Camera::fit(&meshes, -60.0, 30.0));
+        let s = Settings { width: 32, height: 32, samples: 4, ..Default::default() };
+        let mut t = gpu::GpuTracer::new(&dev, &q, &sc, 32, 32).unwrap();
+        t.restart(&cam, &s).unwrap();
+        t.step(1).unwrap();
+        dev.destroy();
+        // it is told at the latest when the samples are waited for
+        let told = t.step(1).and_then(|()| t.wait()).and_then(|()| t.read().map(drop));
+        assert!(told.is_err());
+        for _ in 0..2 {
+            assert!(gpu::render_gpu(&dev, &q, &sc, &cam, &s).is_err());
+            assert!(gpu::GpuTracer::new(&dev, &q, &sc, 32, 32).is_err());
         }
     }
 

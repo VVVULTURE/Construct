@@ -108,7 +108,7 @@ fn main() -> eframe::Result {
             if home_flag {
                 a.home = true;
             }
-            Ok(Box::new(a))
+            Ok(Box::new(app::Kept(a)))
         }),
     );
     // a screenshot run's throwaway recent list and thumbnails (a folder this run named)

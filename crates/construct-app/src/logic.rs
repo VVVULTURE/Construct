@@ -213,6 +213,94 @@ fn unsaved_work_is_offered_after_a_crash() {
     assert_eq!(std::fs::read_dir(copies()).unwrap().count(), 0, "nothing else lies about");
 }
 
+/// The graphics card is gone: what was not saved is there again at the next start.
+#[test]
+fn a_lost_card_leaves_the_work_behind() {
+    let mut r = Run::new();
+    r.add("10");
+    assert_eq!(copied(), 0);
+    r.a.watch.lose("Unknown, for a test");
+    r.frame(vec![]);
+    assert!(r.a.allow_close && copied() == 1);
+    assert!(r.a.log.last().unwrap().0.contains("offered on the home page"), "{:?}", r.a.log.last());
+    drop(r);
+    let mut r = Run::new();
+    r.a.left = r.a.recovery.left();
+    r.a.recover(0);
+    assert_eq!((r.a.doc.features.len(), r.a.dirty()), (1, true));
+    r.a.recovery.forget();
+    // nothing unsaved: nothing is left behind
+    let mut r = Run::new();
+    r.a.watch.lose("Unknown, for a test");
+    r.frame(vec![]);
+    assert!(r.a.allow_close && copied() == 0);
+}
+
+/// A fall in the middle of a frame does the same, and other faults of the card are messages.
+#[test]
+fn work_survives_a_fall_and_faults_are_said_once() {
+    let mut r = Run::new();
+    r.add("10");
+    for _ in 0..3 {
+        r.a.watch.fault("Validation Error\n\nCaused by:\n  something\n");
+        r.frame(vec![]);
+    }
+    let said = r.a.log.iter().filter(|l| l.0.contains("Validation Error Caused by: something")).count();
+    assert_eq!((said, r.a.allow_close, copied()), (1, false, 0));
+    let app = Kept(r.a);
+    let fell = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
+        let _app = app;
+        panic!("for a test");
+    }));
+    assert!(fell.is_err() && copied() == 1);
+}
+
+/// Without a graphics card the processor renders: to the end, on and on until it is stopped, and
+/// not past leaving the workspace.
+#[test]
+fn renders_without_a_graphics_card() {
+    let mut r = Run::new();
+    r.add("10");
+    r.shown();
+    r.a.ui_cfg.space = Space::Render;
+    r.a.raytrace.quality = 0;
+    r.frame(vec![]);
+    let until = |r: &mut Run, done: &dyn Fn(&RenderSession) -> bool| {
+        let since = Instant::now();
+        while !done(r.a.raytrace.session.as_ref().unwrap()) {
+            assert!(since.elapsed().as_secs() < 60);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            r.frame(vec![]);
+        }
+    };
+    let ctx = r.ctx.clone();
+    r.a.start_render(&ctx);
+    until(&mut r, &|s| !s.running);
+    let s = r.a.raytrace.session.as_ref().unwrap();
+    assert!(matches!(s.by, Tracing::Processor { .. }) && s.by.samples() == 32 && s.by.texture().is_some());
+    let i = s.by.read().unwrap();
+    assert_eq!((i.width as u32, i.height as u32), s.by.size());
+    // the box is there: not all of one colour
+    assert!(i.rgba.chunks(4).any(|p| p[0].abs_diff(i.rgba[0]) > 30));
+    // moving the view takes it away
+    r.a.cam.distance *= 1.1;
+    r.frame(vec![]);
+    assert!(r.a.raytrace.session.is_none());
+    r.a.raytrace.quality = 3;
+    r.a.start_render(&ctx);
+    until(&mut r, &|s| s.by.samples() >= 3);
+    r.a.raytrace.session.as_mut().unwrap().stop();
+    let n = |r: &Run| r.a.raytrace.session.as_ref().unwrap().by.samples();
+    std::thread::sleep(std::time::Duration::from_millis(600));
+    let was = n(&r);
+    std::thread::sleep(std::time::Duration::from_millis(600));
+    assert!(n(&r) == was && !r.a.raytrace.session.as_ref().unwrap().running);
+    r.a.start_render(&ctx);
+    r.a.ui_cfg.space = Space::Design;
+    (r.frame(vec![]), r.frame(vec![]));
+    assert!(r.a.raytrace.session.is_none());
+}
+
 #[test]
 fn recovered_work_belongs_to_the_file_it_came_from() {
     let p = folder("from").join("part.construct");

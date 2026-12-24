@@ -428,7 +428,7 @@ fn main() -> ExitCode {
                 }
             }
             // the GPU unless asked for the CPU or there is none
-            let gpu = if args.iter().any(|a| a == "--cpu") {
+            let mut gpu = if args.iter().any(|a| a == "--cpu") {
                 None
             } else {
                 match construct_render::gpu::headless_device() {
@@ -458,7 +458,7 @@ fn main() -> ExitCode {
             let (meshes, cam) = construct_io::render_setup(&scene, &doc, &view)?;
             let sc = construct_render::Scene::new(&meshes);
             let n = outs.len();
-            let on = match &gpu {
+            let mut on = match &gpu {
                 Some((.., name)) => format!("GPU ({name})"),
                 None => "CPU".to_string(),
             };
@@ -469,8 +469,19 @@ fn main() -> ExitCode {
             for (i, o) in outs.iter().enumerate() {
                 let c = if frames.is_some() { cam.orbited(std::f32::consts::TAU * i as f32 / n as f32) } else { cam };
                 let img = match &gpu {
-                    Some((dev, q, _)) => construct_render::gpu::render_gpu(dev, q, &sc, &c, &st)?,
-                    None => construct_render::render_scene(&sc, &c, &st, None),
+                    Some((dev, q, _)) => construct_render::gpu::render_gpu(dev, q, &sc, &c, &st),
+                    None => Err(String::new()),
+                };
+                let img = match img {
+                    Ok(img) => img,
+                    Err(e) => {
+                        // a card that fails leaves this and the rest to the CPU
+                        if gpu.take().is_some() {
+                            eprintln!("the GPU failed: {e}; rendering on the CPU");
+                            on = "CPU, as the GPU failed,".into();
+                        }
+                        construct_render::render_scene(&sc, &c, &st, None)
+                    }
                 };
                 std::fs::write(o, img.png()?).map_err(|e| format!("{}: {e}", o.display()))?;
                 if let Some(g) = &mut gif {

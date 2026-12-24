@@ -21,12 +21,36 @@ const WG: u32 = 8;
 /// Whether tracing on this adapter is any use: one that is only software takes far longer than
 /// the CPU tracer does, and the one Windows has loses its device or crashes on the way (seen in
 /// construct-render's tests, several at once). CONSTRUCT_SOFTWARE_GPU=1 asks for it all the same.
+/// CONSTRUCT_NO_GPU=1 says no to every one, to try what computers without a card get.
 pub fn can_trace(adapter: &wgpu::Adapter) -> bool {
-    adapter.get_info().device_type != wgpu::DeviceType::Cpu || software_asked()
+    !no_gpu() && (adapter.get_info().device_type != wgpu::DeviceType::Cpu || software_asked())
+}
+
+fn no_gpu() -> bool {
+    std::env::var_os("CONSTRUCT_NO_GPU").is_some()
 }
 
 fn software_asked() -> bool {
     std::env::var_os("CONSTRUCT_SOFTWARE_GPU").is_some()
+}
+
+/// Runs calls to the graphics card and gives what went wrong as an error, whether wgpu reports
+/// it or panics, as it does when a lost device is waited for.
+fn guarded<T>(device: &wgpu::Device, f: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
+    let scopes = [wgpu::ErrorFilter::OutOfMemory, wgpu::ErrorFilter::Validation, wgpu::ErrorFilter::Internal].map(|k| device.push_error_scope(k));
+    let done = std::panic::catch_unwind(std::panic::AssertUnwindSafe(f));
+    let mut told: Vec<String> = scopes.into_iter().rev().filter_map(|s| pollster::block_on(s.pop())).map(|e| e.to_string()).collect();
+    match done {
+        Err(p) => {
+            told.push(p.downcast_ref::<String>().cloned().or_else(|| p.downcast_ref::<&str>().map(|s| s.to_string())).unwrap_or_else(|| "it stopped without a word".into()));
+        }
+        Ok(Err(e)) => told.push(e),
+        Ok(Ok(v)) if told.is_empty() => return Ok(v),
+        Ok(Ok(_)) => {}
+    }
+    // the first line says it; what follows is where in wgpu it was
+    let first = told.swap_remove(0);
+    Err(first.lines().map(str::trim).filter(|l| !l.is_empty()).take(4).collect::<Vec<_>>().join(" "))
 }
 
 /// A device and queue of its own, for rendering without a window.
@@ -41,6 +65,9 @@ pub fn headless_device() -> Result<(wgpu::Device, wgpu::Queue, String), String> 
     }))
     .map_err(|e| format!("no GPU adapter: {e}"))?;
     let name = adapter.get_info().name;
+    if no_gpu() {
+        return Err("CONSTRUCT_NO_GPU is set".into());
+    }
     if !can_trace(&adapter) {
         return Err(format!("no graphics card, only software ({name})"));
     }
@@ -95,6 +122,10 @@ fn v4(v: Vec3, w: f32) -> [f32; 4] {
 impl GpuTracer {
     /// Uploads `scene` and makes buffers for a `width` x `height` image.
     pub fn new(device: &wgpu::Device, queue: &wgpu::Queue, scene: &Scene, width: u32, height: u32) -> Result<GpuTracer, String> {
+        guarded(device, || GpuTracer::make(device, queue, scene, width, height))
+    }
+
+    fn make(device: &wgpu::Device, queue: &wgpu::Queue, scene: &Scene, width: u32, height: u32) -> Result<GpuTracer, String> {
         let (width, height) = (width.max(1), height.max(1));
         let lim = device.limits();
         if width > lim.max_texture_dimension_2d || height > lim.max_texture_dimension_2d {
@@ -268,7 +299,7 @@ impl GpuTracer {
 
     /// Starts again from no samples, seen by `cam` and lit by `s` (its size and sample count
     /// are not used: the size is fixed at creation and samples come from [`step`](Self::step)).
-    pub fn restart(&mut self, cam: &Camera, s: &Settings) {
+    pub fn restart(&mut self, cam: &Camera, s: &Settings) -> Result<(), String> {
         let fwd = (cam.target - cam.eye).normalize();
         let right = fwd.cross(cam.up).normalize_or(Vec3::X);
         let up = right.cross(fwd);
@@ -297,47 +328,61 @@ impl GpuTracer {
         }
         p.lens = [s.depth_of_field.max(0.0) * focus, focus, n as f32, 0.0];
         self.samples = 0;
-        let mut enc = self.device.create_command_encoder(&Default::default());
-        enc.clear_buffer(&self.acc, 0, None);
-        self.queue.submit([enc.finish()]);
+        guarded(&self.device, || {
+            let mut enc = self.device.create_command_encoder(&Default::default());
+            enc.clear_buffer(&self.acc, 0, None);
+            self.queue.submit([enc.finish()]);
+            Ok(())
+        })
     }
 
     /// Adds `spp` samples per pixel (queued on the GPU; this does not wait for them).
-    pub fn step(&mut self, spp: u32) {
+    pub fn step(&mut self, spp: u32) -> Result<(), String> {
         let spp = spp.max(1);
         let mut p = self.base;
         p.dims = [self.width, self.height, self.samples, spp];
-        self.queue.write_buffer(&self.params, 0, bytemuck::bytes_of(&p));
-        let mut enc = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("trace") });
-        {
-            let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("trace"), timestamp_writes: None });
-            pass.set_pipeline(&self.pipeline);
-            pass.set_bind_group(0, &self.bind, &[]);
-            pass.dispatch_workgroups(self.width.div_ceil(WG), self.height.div_ceil(WG), 1);
-        }
-        self.queue.submit([enc.finish()]);
+        guarded(&self.device, || {
+            self.queue.write_buffer(&self.params, 0, bytemuck::bytes_of(&p));
+            let mut enc = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("trace") });
+            {
+                let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("trace"), timestamp_writes: None });
+                pass.set_pipeline(&self.pipeline);
+                pass.set_bind_group(0, &self.bind, &[]);
+                pass.dispatch_workgroups(self.width.div_ceil(WG), self.height.div_ceil(WG), 1);
+            }
+            self.queue.submit([enc.finish()]);
+            Ok(())
+        })?;
         self.samples += spp;
+        Ok(())
     }
 
     /// [`step`](Self::step), then `done` once the GPU has finished those samples (call
     /// [`poll`](Self::poll) now and then for it to run), so steps never pile up.
-    pub fn step_then(&mut self, spp: u32, done: impl FnOnce() + Send + 'static) {
-        self.step(spp);
-        self.queue.on_submitted_work_done(done);
+    pub fn step_then(&mut self, spp: u32, done: impl FnOnce() + Send + 'static) -> Result<(), String> {
+        self.step(spp)?;
+        guarded(&self.device, || {
+            self.queue.on_submitted_work_done(done);
+            Ok(())
+        })
     }
 
     /// Lets finished work report back without waiting.
-    pub fn poll(&self) {
-        let _ = self.device.poll(wgpu::PollType::Poll);
+    pub fn poll(&self) -> Result<(), String> {
+        guarded(&self.device, || self.device.poll(wgpu::PollType::Poll).map(drop).map_err(|e| e.to_string()))
     }
 
     /// Waits for the queued samples to finish.
-    pub fn wait(&self) {
-        let _ = self.device.poll(wgpu::PollType::wait_indefinitely());
+    pub fn wait(&self) -> Result<(), String> {
+        guarded(&self.device, || self.device.poll(wgpu::PollType::wait_indefinitely()).map(drop).map_err(|e| e.to_string()))
     }
 
     /// The image as it stands (waits for the GPU).
     pub fn read(&self) -> Result<Image, String> {
+        guarded(&self.device, || self.copy())
+    }
+
+    fn copy(&self) -> Result<Image, String> {
         let (w, h) = (self.width as usize, self.height as usize);
         let row = (w * 4).next_multiple_of(256);
         let buf = self.device.create_buffer(&wgpu::BufferDescriptor {
@@ -374,13 +419,13 @@ impl GpuTracer {
 /// Renders `s.samples` samples per pixel on the GPU and reads the image back.
 pub fn render_gpu(device: &wgpu::Device, queue: &wgpu::Queue, scene: &Scene, cam: &Camera, s: &Settings) -> Result<Image, String> {
     let mut t = GpuTracer::new(device, queue, scene, s.width as u32, s.height as u32)?;
-    t.restart(cam, s);
+    t.restart(cam, s)?;
     let total = s.samples.max(1) as u32;
     // a few samples per dispatch keeps each one short (desktops reset GPUs that hang)
     let per = (4_000_000 / (s.width * s.height).max(1)).clamp(1, 16) as u32;
     while t.samples() < total {
-        t.step(per.min(total - t.samples()));
-        t.wait();
+        t.step(per.min(total - t.samples()))?;
+        t.wait()?;
     }
     t.read()
 }

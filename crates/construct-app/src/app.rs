@@ -53,6 +53,9 @@ pub use parts::Part;
 mod mats;
 #[path = "props.rs"]
 mod props;
+#[path = "card.rs"]
+mod card;
+pub use card::Kept;
 #[path = "decals.rs"]
 mod decals;
 #[path = "lights.rs"]
@@ -211,6 +214,7 @@ pub struct App {
     model_extent: f32,
     /// The window's GPU (shared by the in-canvas renderer).
     wgpu: Option<egui_wgpu::RenderState>,
+    watch: card::Watch,
     camlib: CamLib,
     confirm_bake: bool,
     addins: Vec<Result<construct_io::addin::AddIn, (std::path::PathBuf, String)>>,
@@ -366,6 +370,8 @@ pub enum InputStep {
     Tool(String),
     /// Turn the wheel where the pointer is, in points (negative: down a panel).
     Scroll(f32),
+    /// The graphics card is lost, as when its driver starts anew.
+    LoseCard,
     /// Let frames pass.
     Wait(u32),
     /// Let real time pass (milliseconds): clicks further apart than egui's double-click
@@ -433,6 +439,7 @@ impl App {
         let mut app = App {
             worker: Worker::spawn(cc.egui_ctx.clone()),
             wgpu: cc.wgpu_render_state.clone(),
+            watch: cc.wgpu_render_state.as_ref().map(|rs| card::Watch::over(rs, &cc.egui_ctx)).unwrap_or_default(),
             print_settings: ui_cfg.print_settings(),
             ui_cfg,
             camlib: CamLib::load(),
@@ -469,6 +476,7 @@ impl App {
             first: 1,
             scene: None,
             scene_rev: 0,
+            watch: Default::default(),
             cam: Camera::default(),
             fitted: false,
             sel: vec![],
@@ -881,7 +889,7 @@ impl App {
             cam,
             raytrace,
             // the program's own, its settings and its windows
-            worker: old.worker, sent: old.sent, scene_rev: old.scene_rev, wgpu: old.wgpu, recovery: old.recovery, shot: old.shot, log: old.log,
+            worker: old.worker, sent: old.sent, scene_rev: old.scene_rev, wgpu: old.wgpu, watch: old.watch, recovery: old.recovery, shot: old.shot, log: old.log,
             ui_cfg: old.ui_cfg, customize: old.customize, prefs: old.prefs, prefs_changed: old.prefs_changed, scale_set: old.scale_set,
             show_params: old.show_params, home: old.home, home_ui: old.home_ui, left: old.left, deleting: old.deleting, confirm: old.confirm,
             allow_close: old.allow_close, last_autosave: old.last_autosave, titled: old.titled, busy_at: old.busy_at, last_tool: old.last_tool,
@@ -9652,7 +9660,8 @@ impl App {
     /// viewport until the chosen quality is reached (or, for Infinite, until Stop).
     fn raytrace_ui(&mut self, ui: &mut egui::Ui) {
         ui.strong("Render");
-        ui.label(RichText::new("Path traced on the graphics card. Orbit, pan and zoom (or use the view cube) to frame the shot, then press Start.").small().weak());
+        let on = if self.card().is_some() { "graphics card" } else { "processor, which takes longer than a graphics card would" };
+        ui.label(RichText::new(format!("Path traced on the {on}. Orbit, pan and zoom (or use the view cube) to frame the shot, then press Start.")).small().weak());
         let running = self.raytrace.session.as_ref().is_some_and(|s| s.running);
         self.end_drag(ui);
         let mut focal = self.doc.rendering.as_ref().and_then(|r| r.focal);
@@ -9746,7 +9755,7 @@ impl App {
         let mut clear = false;
         match &mut self.raytrace.session {
             Some(s) if s.running => {
-                let n = s.tracer.samples();
+                let n = s.by.samples();
                 match s.target {
                     Some(t) => {
                         ui.add(egui::ProgressBar::new(n as f32 / t.max(1) as f32).text(format!("{n} / {t} samples")));
@@ -9758,9 +9767,10 @@ impl App {
                         });
                     }
                 }
-                if icon_button(ui, "Stop", false).clicked() {
-                    s.running = false;
-                    s.secs = s.started.elapsed().as_secs_f64();
+                let r = icon_button(ui, "Stop", false);
+                self.handle_rects.insert("render-stop".into(), r.rect);
+                if r.clicked() {
+                    s.stop();
                 }
                 ui.label(RichText::new("The view stays where it is until you stop.").small().weak());
             }
@@ -9771,8 +9781,8 @@ impl App {
                     start = true;
                 }
                 if let Some(s) = other {
-                    let (w, h) = s.tracer.size();
-                    ui.label(RichText::new(format!("{w}×{h}, {} samples in {:.1} s. Moving the view returns to the live preview.", s.tracer.samples(), s.secs)).small().weak());
+                    let (w, h) = s.by.size();
+                    ui.label(RichText::new(format!("{w}×{h}, {} samples in {:.1} s. Moving the view returns to the live preview.", s.by.samples(), s.secs)).small().weak());
                     ui.horizontal(|ui| {
                         save = ui.button("Save image…").clicked();
                         clear = ui.button("Clear").clicked();
@@ -9792,7 +9802,7 @@ impl App {
             && let Some(p) = rfd::FileDialog::new().add_filter("PNG image", &["png"]).set_file_name("render.png").save_file()
         {
             // the system dialog has already asked before replacing an existing file
-            match s.tracer.read().and_then(|img| img.png()).and_then(|b| std::fs::write(&p, b).map_err(|e| e.to_string())) {
+            match s.by.read().and_then(|img| img.png()).and_then(|b| std::fs::write(&p, b).map_err(|e| e.to_string())) {
                 Ok(()) => self.info(format!("Saved {}", p.display())),
                 Err(e) => self.error(format!("Could not save: {e}")),
             }
@@ -9826,14 +9836,6 @@ impl App {
 
     /// Uploads the visible bodies to the GPU and starts refining from the current view.
     fn start_render(&mut self, ctx: &egui::Context) {
-        let Some(rs) = self.wgpu.clone() else {
-            self.error("Rendering needs the graphics card, and this window has none.".to_string());
-            return;
-        };
-        if !construct_render::gpu::can_trace(&rs.adapter) {
-            self.error("This computer has no graphics card to render with. The turntable renders on the processor instead, and so does 'construct render' on the command line.");
-            return;
-        }
         let meshes = self.scene.as_ref().map(|sc| construct_io::render_meshes(sc, &self.doc)).unwrap_or_default();
         if meshes.is_empty() {
             self.error("Nothing visible to render.".to_string());
@@ -9843,31 +9845,48 @@ impl App {
         let (w, h) = self.render_size(ctx);
         let st = self.raytrace.settings(w as usize, h as usize);
         let sc = construct_render::Scene::new(&meshes);
-        match construct_render::gpu::GpuTracer::new(&rs.device, &rs.queue, &sc, w, h) {
-            Ok(mut tracer) => {
-                tracer.restart(&self.render_camera(), &st);
-                let view = tracer.texture().create_view(&Default::default());
-                let tex = rs.renderer.write().register_native_texture(&rs.device, &view, egui_wgpu::wgpu::FilterMode::Linear);
-                self.raytrace.session = Some(RenderSession {
-                    tracer,
-                    tex,
-                    cam: self.cam,
-                    target: construct_render::QUALITY[self.raytrace.quality].1,
-                    running: true,
-                    started: std::time::Instant::now(),
-                    secs: 0.0,
-                    idle: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true)),
-                });
+        let mut by = None;
+        if let Some(rs) = self.card() {
+            match construct_render::gpu::GpuTracer::new(&rs.device, &rs.queue, &sc, w, h).and_then(|mut t| t.restart(&self.render_camera(), &st).map(|()| t)) {
+                Ok(tracer) => {
+                    let view = tracer.texture().create_view(&Default::default());
+                    let tex = rs.renderer.write().register_native_texture(&rs.device, &view, egui_wgpu::wgpu::FilterMode::Linear);
+                    by = Some(Tracing::Card { tracer: Box::new(tracer), tex, idle: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true)) });
+                }
+                // the model may be too much for this card, and the next one not
+                Err(e) => self.error(format!("The graphics card could not render this, so the processor does: {e}")),
             }
-            Err(e) => self.error(format!("Could not start the render: {e}")),
         }
+        let target = construct_render::QUALITY[self.raytrace.quality].1;
+        let by = match by {
+            Some(by) => by,
+            None => {
+                let c2 = ctx.clone();
+                match construct_render::cpu::CpuRender::start(sc, self.render_camera(), st, target, move || c2.request_repaint()) {
+                    Ok(render) => Tracing::Processor { render, shown: None },
+                    Err(e) => return self.error(format!("Could not start the render: {e}")),
+                }
+            }
+        };
+        self.raytrace.session = Some(RenderSession { by, cam: self.cam, target, running: true, started: std::time::Instant::now(), secs: 0.0 });
+    }
+
+    /// The graphics card, if there is one that renders.
+    fn card(&self) -> Option<egui_wgpu::RenderState> {
+        self.wgpu.as_ref().filter(|rs| self.raytrace.failed.is_none() && construct_render::gpu::can_trace(&rs.adapter)).cloned()
+    }
+
+    /// The graphics card failed: from here on renders are made on the processor.
+    fn no_card(&mut self, why: String) {
+        self.error(format!("The graphics card could not render, so the processor does: {why}"));
+        self.raytrace.failed = Some(why);
     }
 
     fn drop_render(&mut self) {
-        if let Some(s) = self.raytrace.session.take()
+        if let Some(RenderSession { by: Tracing::Card { tex, .. }, .. }) = self.raytrace.session.take()
             && let Some(rs) = &self.wgpu
         {
-            rs.renderer.write().free_texture(&s.tex);
+            rs.renderer.write().free_texture(&tex);
         }
     }
 
@@ -9877,6 +9896,7 @@ impl App {
     fn drive_render(&mut self, ctx: &egui::Context) {
         let in_render = self.ui_cfg.space == Space::Render;
         let Some(s) = &mut self.raytrace.session else { return };
+        s.take_over(ctx);
         if !s.running {
             if self.cam != s.cam || !in_render {
                 self.drop_render();
@@ -9884,29 +9904,45 @@ impl App {
             return;
         }
         if !in_render {
-            s.running = false;
-            s.secs = s.started.elapsed().as_secs_f64();
+            s.stop();
             return;
         }
         self.cam = s.cam;
-        s.tracer.poll();
-        if s.idle.load(std::sync::atomic::Ordering::Acquire) {
-            let left = s.target.map(|t| t.saturating_sub(s.tracer.samples()));
-            if left == Some(0) {
-                s.running = false;
-                s.secs = s.started.elapsed().as_secs_f64();
-            } else {
-                let (w, h) = s.tracer.size();
-                let per = (3_000_000 / (w * h).max(1)).clamp(1, 16);
-                let spp = left.map_or(per, |l| per.min(l));
-                s.idle.store(false, std::sync::atomic::Ordering::Release);
-                let flag = s.idle.clone();
-                let c2 = ctx.clone();
-                s.tracer.step_then(spp, move || {
-                    flag.store(true, std::sync::atomic::Ordering::Release);
-                    c2.request_repaint();
-                });
+        let left = s.target.map(|t| t.saturating_sub(s.by.samples()));
+        let mut failed = None;
+        match &mut s.by {
+            Tracing::Processor { .. } => {
+                if left == Some(0) {
+                    s.stop();
+                }
+                // the seconds go on between two rounds
+                return ctx.request_repaint_after(std::time::Duration::from_millis(100));
             }
+            Tracing::Card { tracer, idle, .. } => {
+                failed = failed.or(tracer.poll().err());
+                if failed.is_none() && idle.load(std::sync::atomic::Ordering::Acquire) {
+                    if left == Some(0) {
+                        s.stop();
+                    } else {
+                        let (w, h) = tracer.size();
+                        let per = (3_000_000 / (w * h).max(1)).clamp(1, 16);
+                        let spp = left.map_or(per, |l| per.min(l));
+                        idle.store(false, std::sync::atomic::Ordering::Release);
+                        let flag = idle.clone();
+                        let c2 = ctx.clone();
+                        failed = tracer
+                            .step_then(spp, move || {
+                                flag.store(true, std::sync::atomic::Ordering::Release);
+                                c2.request_repaint();
+                            })
+                            .err();
+                    }
+                }
+            }
+        }
+        if let Some(e) = failed {
+            self.no_card(e);
+            self.start_render(ctx);
         }
         ctx.request_repaint();
     }
@@ -9917,7 +9953,7 @@ impl App {
         if self.ui_cfg.space != Space::Render {
             return;
         }
-        let (w, h) = s.tracer.size();
+        let (w, h) = s.by.size();
         let aspect = w as f32 / h as f32;
         let fit = if rect.width() / rect.height() > aspect {
             egui::Rect::from_center_size(rect.center(), egui::vec2(rect.height() * aspect, rect.height()))
@@ -9926,8 +9962,10 @@ impl App {
         };
         let p = ui.painter().with_clip_rect(rect);
         p.rect_filled(rect, 0.0, Color32::from_rgb(24, 25, 29));
-        p.image(s.tex, fit, egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), Color32::WHITE);
-        let n = s.tracer.samples();
+        if let Some(tex) = s.by.texture() {
+            p.image(tex, fit, egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), Color32::WHITE);
+        }
+        let n = s.by.samples();
         let text = if s.running {
             match s.target {
                 Some(t) => format!("Rendering  {n} / {t} samples  ·  {:.1} s  ·  Stop to move the view", s.started.elapsed().as_secs_f64()),
@@ -9995,7 +10033,7 @@ impl App {
             let mut st = self.raytrace.settings(w as usize, h as usize);
             st.samples = construct_render::QUALITY[self.raytrace.quality].1.unwrap_or(512) as usize;
             let cam = self.render_camera();
-            let gpu = self.wgpu.as_ref().filter(|rs| construct_render::gpu::can_trace(&rs.adapter)).map(|rs| (rs.device.clone(), rs.queue.clone()));
+            let mut gpu = self.card().map(|rs| (rs.device, rs.queue));
             let progress = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
             let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
             let (p2, c2) = (progress.clone(), cancel.clone());
@@ -10012,9 +10050,14 @@ impl App {
                             return Ok(format!("Turntable cancelled after {i} of {n} frames in {}", dir.display()));
                         }
                         let c = cam.orbited(std::f32::consts::TAU * i as f32 / n as f32);
-                        let img = match &gpu {
-                            Some((d, q)) => construct_render::gpu::render_gpu(d, q, &sc, &c, &st)?,
-                            None => construct_render::render_scene(&sc, &c, &st, None),
+                        // a card that fails leaves the rest of the frames to the processor
+                        let by_card = gpu.as_ref().map(|(d, q)| construct_render::gpu::render_gpu(d, q, &sc, &c, &st));
+                        let img = match by_card {
+                            Some(Ok(img)) => img,
+                            _ => {
+                                gpu = None;
+                                construct_render::render_scene(&sc, &c, &st, None)
+                            }
                         };
                         std::fs::write(path, img.png()?).map_err(|e| format!("{}: {e}", path.display()))?;
                         if let Some(g) = &mut gif {
@@ -11045,6 +11088,7 @@ impl eframe::App for App {
         self.measure_pump();
         self.play_bar(&ctx);
         self.drive_render(&ctx);
+        self.mind_card();
         self.drive_shot(&ctx);
         self.autosave();
         self.stay_awake(&ctx);
@@ -11376,6 +11420,12 @@ impl App {
             InputStep::Wait(n) => (0..n).map(|_| vec![]).collect(),
             InputStep::Pause(ms) => {
                 self.script_resume = Some(Instant::now() + std::time::Duration::from_millis(ms));
+                vec![vec![]]
+            }
+            InputStep::LoseCard => {
+                if let Some(rs) = &self.wgpu {
+                    rs.device.destroy();
+                }
                 vec![vec![]]
             }
             InputStep::Solve(s) => {
@@ -12610,6 +12660,8 @@ struct RayTrace {
     /// A solid backdrop instead of the environment's sky.
     solid_bg: bool,
     bg: Color32,
+    /// Why the graphics card is not asked again, once it failed.
+    failed: Option<String>,
     /// What the design had when this was last taken from it.
     seen: Option<construct_model::rendering::Rendering>,
     turntable_frames: usize,
@@ -12637,6 +12689,7 @@ impl Default for RayTrace {
             ground_reflection: 0.0,
             solid_bg: false,
             bg: Color32::from_rgb(236, 238, 242),
+            failed: None,
             seen: None,
             turntable_frames: 36,
             turntable: None,
@@ -12648,20 +12701,98 @@ impl Default for RayTrace {
     }
 }
 
-/// A progressive render on the GPU, shown in the viewport.
+/// A render that refines in the viewport.
 struct RenderSession {
-    tracer: construct_render::gpu::GpuTracer,
-    /// The tracer's image, registered with egui.
-    tex: egui::TextureId,
+    by: Tracing,
     /// The view it was started from (fixed while it runs).
     cam: crate::camera::Camera,
-    /// Samples per pixel to stop at; `None` for Infinite.
+    /// Samples to stop at; none for Infinite.
     target: Option<u32>,
     running: bool,
     started: std::time::Instant,
+    /// How long it took, once stopped.
     secs: f64,
-    /// Set when the last batch of samples is done.
-    idle: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
+
+/// What a render is made by.
+enum Tracing {
+    Card {
+        tracer: Box<construct_render::gpu::GpuTracer>,
+        /// The tracer's image, registered with egui.
+        tex: egui::TextureId,
+        /// Set once the last batch of samples is done.
+        idle: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    },
+    Processor {
+        render: construct_render::cpu::CpuRender,
+        /// The image as last put on screen, and how many samples it had.
+        shown: Option<(egui::TextureHandle, u32)>,
+    },
+}
+
+impl Tracing {
+    fn samples(&self) -> u32 {
+        match self {
+            Tracing::Card { tracer, .. } => tracer.samples(),
+            Tracing::Processor { render, .. } => render.samples(),
+        }
+    }
+
+    fn size(&self) -> (u32, u32) {
+        match self {
+            Tracing::Card { tracer, .. } => tracer.size(),
+            Tracing::Processor { render, .. } => render.size(),
+        }
+    }
+
+    /// None before there is anything to see.
+    fn texture(&self) -> Option<egui::TextureId> {
+        match self {
+            Tracing::Card { tex, .. } => Some(*tex),
+            Tracing::Processor { shown, .. } => shown.as_ref().map(|s| s.0.id()),
+        }
+    }
+
+    fn read(&self) -> Result<std::sync::Arc<construct_render::Image>, String> {
+        match self {
+            Tracing::Card { tracer, .. } => tracer.read().map(std::sync::Arc::new),
+            Tracing::Processor { render, .. } => render.image().ok_or_else(|| "there is no picture yet".into()),
+        }
+    }
+}
+
+impl RenderSession {
+    fn stop(&mut self) {
+        self.running = false;
+        self.secs = self.started.elapsed().as_secs_f64();
+        if let Tracing::Processor { render, .. } = &self.by {
+            render.stop();
+        }
+    }
+
+    /// Puts what the processor has done since on screen.
+    fn take_over(&mut self, ctx: &egui::Context) {
+        let Tracing::Processor { render, shown } = &mut self.by else { return };
+        let n = render.samples();
+        if shown.as_ref().is_some_and(|s| s.1 == n) {
+            return;
+        }
+        if let Some(i) = render.image() {
+            // no larger than the window can show
+            let most = ctx.input(|i| i.max_texture_side);
+            let k = (most as f64 / i.width.max(i.height) as f64).min(1.0);
+            let small = (k < 1.0).then(|| i.scaled(((i.width as f64 * k) as usize).max(1), ((i.height as f64 * k) as usize).max(1)));
+            let i = small.as_ref().unwrap_or(&i);
+            let i = egui::ColorImage::from_rgba_unmultiplied([i.width, i.height], &i.rgba);
+            match shown {
+                Some((t, of)) => {
+                    t.set(i, egui::TextureOptions::LINEAR);
+                    *of = n;
+                }
+                None => *shown = Some((ctx.load_texture("render", i, egui::TextureOptions::LINEAR), n)),
+            }
+        }
+    }
 }
 
 /// A turntable being rendered frame by frame into a folder.
