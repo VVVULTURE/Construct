@@ -528,7 +528,8 @@ fn contact(m: &Machine, f: &Field, after: &[f64], n: u32, text: &str, tool: Shap
         // (what goes on this very line lies behind)
         let p = a.lerp(b, k as f64 / steps as f64);
         let hits = round.iter().filter(|u| {
-            let q = ((p.truncate() + **u - f.lo) / f.cell).floor();
+            // (cut off rather than rounded down, which is the same from zero on and much quicker)
+            let q = (p.truncate() + **u - f.lo) / f.cell;
             q.x >= 0.0 && q.y >= 0.0 && (q.x as usize) < f.nx && (q.y as usize) < f.ny && {
                 let c = q.y as usize * f.nx + q.x as usize;
                 f.z[c] > p.z + 2.0 * even::FILM && after[c] <= p.z + 2.0 * even::FILM
@@ -537,6 +538,62 @@ fn contact(m: &Machine, f: &Field, after: &[f64], n: u32, text: &str, tool: Shap
         most = most.max(hits.count());
     }
     Ok(PI * most as f64 / points as f64)
+}
+
+/// The material and the machine as they are before a line, to measure from there on.
+struct Mark {
+    line: usize,
+    machine: Machine,
+    field: Field,
+    helix: bool,
+}
+
+/// Whether a line is a comment that says so (some machines read capitals only).
+fn says(line: &str, what: &str) -> bool {
+    line.get(..what.len()).is_some_and(|l| l.eq_ignore_ascii_case(what))
+}
+
+/// Into full material there is no other way than a helix, in contact all round: whether a line
+/// belongs to one, from whether the one before did.
+fn in_helix(line: &str, before: bool) -> bool {
+    says(line, "(helix") || before && !says(line, "(even load")
+}
+
+/// Measures the angle of contact over the lines of an operation, from each mark to the next at the
+/// same time. Only what is gone `after` it is in the cutter's way, not what it goes past. Gives
+/// the largest, or the first line with more than `asked`, or with something that cannot be read.
+fn contacts(marks: Vec<Mark>, last: usize, lines: &[&str], after: &[f64], tool: Shape, asked: f64, stop: &AtomicBool) -> Result<f64, (Option<(usize, f64)>, String)> {
+    let ends: Vec<usize> = marks.iter().skip(1).map(|m| m.line).chain([last]).collect();
+    let part = |mut m: Mark, end: usize| {
+        let mut by = vec![0u32; m.field.z.len()];
+        let mut most = 0.0f64;
+        for k in m.line..end {
+            if stop.load(Relaxed) {
+                return Err((None, STOPPED.into()));
+            }
+            let line = lines[k];
+            if line.starts_with('%') || line.starts_with('O') {
+                continue;
+            }
+            m.helix = in_helix(line, m.helix);
+            if !m.helix {
+                let now = contact(&m.machine, &m.field, after, k as u32 + 1, line, tool).map_err(|e| (None, e))?;
+                if now > asked + 1e-9 {
+                    return Err((Some((k, now)), String::new()));
+                }
+                most = most.max(now);
+            }
+            m.machine.line(&mut m.field, k as u32 + 1, line, tool, &|_| None, &mut by, &mut vec![]).map_err(|e| (None, e))?;
+        }
+        Ok(most)
+    };
+    let part = &part;
+    std::thread::scope(|s| {
+        let all: Vec<_> = marks.into_iter().zip(ends).map(|(m, end)| s.spawn(move || part(m, end))).collect();
+        // (in the order of the lines, so that it is the first fault that is told)
+        let all: Vec<_> = all.into_iter().map(|t| t.join().unwrap_or_else(|e| std::panic::resume_unwind(e))).collect();
+        all.into_iter().try_fold(0.0, |most: f64, one| Ok(most.max(one?)))
+    })
 }
 
 /// The stock from above, in cells fit for the cutters, with room round it where something holds
@@ -587,11 +644,11 @@ fn follow(held: &Held, ops: &[Operation], drilled: &[Vec<(DVec2, f64)>], texts: 
     kept.iter_mut().zip(&material).for_each(|(p, m)| *p = p.min(*m));
     let mut gripped = holds.as_ref().map(|h| cam::shrunk(h, nx, ny, side / cell));
     let mut gouge = 0.0f64;
-    let mut contacts: Vec<Option<f64>> = vec![None; ops.len()];
+    let mut contacts_of: Vec<Option<f64>> = vec![None; ops.len()];
     for (n, (text, from)) in texts.iter().enumerate() {
         let file = if texts.len() > 1 { format!("program {}, ", n + 1) } else { String::new() };
         let mut machine = Machine { at: DVec3::new(lo.x, lo.y, f64::INFINITY), rapid: true };
-        let (mut after, mut helix) = (Vec::new(), false);
+        let (mut marks, mut helix): (Vec<Mark>, bool) = (Vec::new(), false);
         let mut by = vec![0u32; nx * ny];
         let mut crashes: Vec<Crash> = Vec::new();
         let lines: Vec<&str> = text.lines().collect();
@@ -603,44 +660,30 @@ fn follow(held: &Held, ops: &[Operation], drilled: &[Vec<(DVec2, f64)>], texts: 
             // before the first operation nothing moves
             let o = &ops[op.unwrap_or(from[0].1)];
             let tool = Shape { r: o.cutter.diameter / 2.0, ball: o.cutter.kind == CutterKind::BallEnd };
-            if line.starts_with('%') || line.starts_with('O') {
-                continue;
-            }
-            // into full material there is no other way than a helix, in contact all round
-            // (some machines read capitals only)
-            let says = |what: &str| line.get(..what.len()).is_some_and(|l| l.eq_ignore_ascii_case(what));
-            if says("(helix") {
-                helix = true;
-            } else if says("(even load") {
-                helix = false;
-            }
-            if let Some(op) = op.filter(|_| !helix).filter(|op| matches!(ops[*op].kind, Kind::Clear { even: true, .. })) {
-                if from.iter().any(|f| f.0 == k + 1) {
-                    // what this operation takes in all: only that is in the cutter's way, not
-                    // what it goes past
-                    let (mut f, mut m, last) = (field.clone(), Machine { ..machine }, from.iter().find(|f| f.0 > k + 1).map_or(lines.len(), |f| f.0 - 1));
-                    for l in lines[k..last].iter().filter(|l| !l.starts_with('%')) {
-                        if stop.load(Relaxed) {
-                            return Err(STOPPED.into());
-                        }
-                        m.line(&mut f, 0, l, tool, &|_| None, &mut by, &mut vec![])?;
-                    }
-                    by.fill(0);
-                    after = f.z;
+            // (nothing to do there, but an operation may end with it)
+            let line = if line.starts_with('%') || line.starts_with('O') { "" } else { *line };
+            if op.is_some_and(|op| matches!(ops[op].kind, Kind::Clear { even: true, .. })) {
+                let (first, last) = (from.iter().rev().find(|f| f.0 <= k + 1).map_or(0, |f| f.0 - 1), from.iter().find(|f| f.0 > k + 1).map_or(lines.len(), |f| f.0 - 1));
+                // the longer it is the more at once, but a copy of the material is not for nothing
+                let parts = ((last - first) / 500 + 1).min(std::thread::available_parallelism().map_or(1, |n| n.get())).min(8);
+                if marks.is_empty() || k >= first + (last - first) * marks.len() / parts {
+                    marks.push(Mark { line: k, machine: Machine { ..machine }, field: field.clone(), helix });
                 }
-                let most = contact(&machine, &field, &after, k as u32 + 1, line, tool)?;
-                let Kind::Clear { stepover, .. } = o.kind else { unreachable!() };
-                let asked = even::contact_of(stepover);
-                if most > asked + 1e-9 {
-                    return Err(format!("{}: {file}line {} ({}) has the cutter in material over {:.0} degrees, and {:.0} were asked for", o.name, k + 1, line.trim(), most.to_degrees(), asked.to_degrees()));
-                }
-                contacts[op] = Some(contacts[op].unwrap_or(0.0).max(most));
+                helix = in_helix(line, helix);
             }
             machine.line(&mut field, k as u32 + 1, line, tool, &|_| None, &mut by, &mut crashes)?;
             // looked at when an operation ends, so that its own exactness counts
             let ends = from.iter().any(|f| f.0 == k + 2) || k + 1 == lines.len();
             if !ends {
                 continue;
+            }
+            if let (Some(op), Kind::Clear { stepover, .. }, false) = (op, &o.kind, marks.is_empty()) {
+                let asked = even::contact_of(*stepover);
+                let most = contacts(std::mem::take(&mut marks), k + 1, &lines, &field.z, tool, asked, stop).map_err(|(at, e)| match at {
+                    Some((k, most)) => format!("{}: {file}line {} ({}) has the cutter in material over {:.0} degrees, and {:.0} were asked for", o.name, k + 1, lines[k].trim(), most.to_degrees(), asked.to_degrees()),
+                    None => e,
+                })?;
+                contacts_of[op] = Some(contacts_of[op].unwrap_or(0.0).max(most));
             }
             let name = &o.name;
             if let Some(c) = crashes.iter().max_by(|a, b| a.depth.total_cmp(&b.depth)) {
@@ -691,7 +734,7 @@ fn follow(held: &Held, ops: &[Operation], drilled: &[Vec<(DVec2, f64)>], texts: 
         field.z.iter_mut().zip(&material).for_each(|(z, m)| *z = z.min(m.max(floor)));
     }
     let rest = field.z.iter().zip(&part).filter(|(_, p)| **p > f64::NEG_INFINITY).map(|(z, p)| z - p).fold(0.0, f64::max);
-    Ok((Left { field, low: floor, gouge, rest, uncut, cleared: None }, contacts))
+    Ok((Left { field, low: floor, gouge, rest, uncut, cleared: None }, contacts_of))
 }
 
 #[cfg(test)]
@@ -1151,8 +1194,11 @@ mod tests {
             (put(second + 6, "G1 X30.000 Y15.000 Z11.900"), "Over: line "),
             (put(plunge, "G2 X30.000 Y15.000 I3 J3"), "G2 is not known"),
         ] {
-            let e = tried(t).unwrap_err();
-            assert!(e.contains(says), "{e}, not {says}");
+            // some machines want a last line after the end, which must not hide the last operation
+            for t in [t.clone(), format!("{t}\n%")] {
+                let e = tried(t).expect_err(says);
+                assert!(e.contains(says), "{e}, not {says}");
+            }
         }
     }
 

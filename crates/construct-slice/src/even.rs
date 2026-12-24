@@ -66,7 +66,8 @@ fn at(b: &Bits, k: usize) -> bool {
 
 impl Drive<'_> {
     fn cell(&self, p: DVec2) -> Option<usize> {
-        let q = ((p - self.a.g.o) / self.a.g.cell).floor();
+        // (cut off rather than rounded down, which is the same from zero on and much quicker)
+        let q = (p - self.a.g.o) / self.a.g.cell;
         (q.x >= 0.0 && q.y >= 0.0 && (q.x as usize) < self.a.g.nx && (q.y as usize) < self.a.g.ny).then(|| self.a.g.idx(q.x as usize, q.y as usize))
     }
 
