@@ -269,6 +269,8 @@ pub struct Scene {
     /// Joint origins and axes, for display.
     pub joints: BTreeMap<FeatureId, (DVec3, DVec3)>,
     pub status: BTreeMap<FeatureId, FeatureStatus>,
+    /// Where each of the design's annotations stands, or why it cannot.
+    pub callouts: Vec<Result<crate::callout::Placed, String>>,
     pub params: Evaluated,
     pub stats: RecomputeStats,
     /// It was stopped before it was all worked out: there is nothing in it to show.
@@ -716,6 +718,9 @@ impl Engine {
             return Scene { stopped: true, ..Default::default() };
         }
         stats.millis = t0.elapsed().as_secs_f64() * 1000.0;
+        if !doc.callouts.is_empty() && !self.stopped() {
+            scene.callouts = self.place_callouts(&doc.callouts, &scene);
+        }
         scene.stats = stats;
         scene
     }

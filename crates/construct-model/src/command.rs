@@ -201,6 +201,10 @@ pub enum Command {
     SetStoryboards {
         storyboards: Vec<crate::animation::Storyboard>,
     },
+    /// Replaces the sizes, tolerances and notes on the model.
+    SetCallouts {
+        callouts: Vec<crate::callout::Callout>,
+    },
     /// Replaces the design's motion studies.
     SetMotions {
         motions: Vec<crate::MotionStudy>,
@@ -626,6 +630,10 @@ impl Command {
                 crate::views::check(views).map_err(CommandError::Invalid)?;
                 doc.named_views = views.iter().map(|v| crate::views::NamedView { name: v.name.trim().into(), ..v.clone() }).collect();
             }
+            Command::SetCallouts { callouts } => {
+                crate::callout::check(callouts).map_err(CommandError::Invalid)?;
+                doc.callouts = callouts.clone();
+            }
             Command::SetAnalyses { analyses } => {
                 crate::check_analyses(analyses).map_err(CommandError::Invalid)?;
                 doc.analyses = analyses.iter().map(|a| crate::SavedAnalysis { name: a.name.trim().into(), kind: a.kind.clone() }).collect();
@@ -927,6 +935,7 @@ impl Command {
             Command::SetAnalyses { .. } => "Analyses".into(),
             Command::SetNamedViews { .. } => "Named views".into(),
             Command::SetStoryboards { .. } => "Animation".into(),
+            Command::SetCallouts { .. } => "Annotations".into(),
             Command::SetMotions { .. } => "Motion study".into(),
             Command::SetLightest { .. } => "Lightest shape".into(),
             Command::SetJoins { .. } => "Join places".into(),

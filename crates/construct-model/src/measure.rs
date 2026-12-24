@@ -66,7 +66,7 @@ pub struct Measured {
     pub axes: Option<f64>,
 }
 
-fn angle(a: &Size, b: &Size) -> Option<f64> {
+pub(crate) fn angle(a: &Size, b: &Size) -> Option<f64> {
     let ((da, fa), (db, fb)) = (a.dir()?, b.dir()?);
     let deg = |c: f64| c.clamp(-1.0, 1.0).acos().to_degrees();
     if let (Size::Edge(x), Size::Edge(y)) = (a, b) {
@@ -194,7 +194,7 @@ impl Engine {
         Ok((all, i))
     }
 
-    fn find_edge(&mut self, r: &EdgeRef) -> Result<EdgeH, String> {
+    pub(crate) fn find_edge(&mut self, r: &EdgeRef) -> Result<EdgeH, String> {
         let names = self.names(r.body).ok_or_else(|| format!("{} has no exact geometry", r.body))?;
         naming::resolve_edge(self.kernel(), &names, r).get().ok_or_else(|| format!("edge {} is gone", r.name))
     }

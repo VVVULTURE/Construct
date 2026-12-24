@@ -2614,6 +2614,85 @@ fn analyses_are_kept_with_the_design() {
 }
 
 /// Balloons on every kind of view point at places of their part that the view shows.
+/// Sizes and symbols on the model say what it measures by hand, stand on it, follow it when it
+/// changes, and say so when what they stood on is gone.
+#[test]
+fn annotations_on_the_model_follow_it() {
+    use construct_drawing::AnnotationKind;
+    use construct_model::callout::{Callout, On, Says, SizeOf};
+    // 40 (w) x 20 x 10, a hole of 8 through it at x 10, y 5
+    let mut doc = Document::new("mbd");
+    let mut h = History::new();
+    h.apply(&mut doc, &Command::SetParam { name: "w".into(), expr: "40 mm".into(), comment: String::new() }).unwrap();
+    let mut add = |doc: &mut Document, kind, origin: [&str; 3], op, targets| {
+        let kind = FeatureKind::Primitive { kind, plane: PlaneRef::Origin(OriginPlane::XY), origin: origin.map(String::from), op, targets };
+        h.apply(doc, &Command::AddFeature { name: None, kind, index: None }).unwrap().feature.unwrap()
+    };
+    let body = BodyId(add(&mut doc, PrimitiveKind::Box { x: "w".into(), y: "20".into(), z: "10".into() }, ["0", "0", "0"], BodyOp::NewBody, vec![]), 0);
+    add(&mut doc, PrimitiveKind::Cylinder { radius: "4".into(), height: "30".into() }, ["10", "5", "-10"], BodyOp::Cut, vec![body]);
+    let mut e = engine();
+    let scene = e.recompute(&doc);
+    assert_eq!(scene.errors(), 0, "{:?}", scene.status);
+    // spots made as a click makes them: the face or edge found by where it is
+    let b = scene.body(body).unwrap().clone();
+    let mid = |ps: &mut dyn Iterator<Item = [f32; 3]>| { let b = ps.fold(([f32::MAX; 3], [f32::MIN; 3]), |b, p| (std::array::from_fn(|i| b.0[i].min(p[i])), std::array::from_fn(|i| b.1[i].max(p[i])))); glam::DVec3::from_array(std::array::from_fn(|i| f64::from(b.0[i] + b.1[i]) / 2.0)) };
+    let face = |at: [f64; 3], p: [f64; 3]| {
+        let i = (0..b.face_names.len()).find(|i| mid(&mut b.mesh.indices.chunks(3).zip(&b.mesh.tri_face).filter(|t| *t.1 as usize == *i).flat_map(|t| t.0.iter().map(|k| b.mesh.positions[*k as usize]).collect::<Vec<_>>())).distance(at.into()) < 1e-3).unwrap_or_else(|| panic!("no face round {at:?}"));
+        scene.spot(body, true, i, p.into(), On::Face(FaceRef { body, name: b.face_names[i].clone(), hint: None })).unwrap()
+    };
+    let edge = |at: [f64; 3]| {
+        let i = b.mesh.edges.iter().position(|x| mid(&mut x.1.iter().copied()).distance(at.into()) < 1e-3).unwrap_or_else(|| panic!("no edge round {at:?}"));
+        scene.spot(body, false, i, at.into(), On::Edge(EdgeRef { body, name: b.edge_names[i].clone(), hint: None })).unwrap()
+    };
+    let (left, right, top, front) = (face([0.0, 10.0, 5.0], [0.0, 5.0, 5.0]), face([40.0, 10.0, 5.0], [40.0, 15.0, 7.5]), face([20.0, 10.0, 10.0], [30.0, 10.0, 10.0]), face([20.0, 0.0, 5.0], [20.0, 0.0, 5.0]));
+    let wall = b.face_names.iter().position(|n| ![&left, &right, &top, &front].iter().any(|s| matches!(&s.on, On::Face(f) if f.name == *n)) && n.contains("side")).unwrap_or_else(|| panic!("{:?}", b.face_names));
+    let hole = scene.spot(body, true, wall, [10.0, 9.0, 5.0].into(), On::Face(FaceRef { body, name: b.face_names[wall].clone(), hint: None })).unwrap();
+    let size = |of, on: &[&construct_model::callout::Spot]| Callout { on: on.iter().map(|s| (*s).clone()).collect(), says: Says::Size { of, prefix: String::new(), suffix: String::new(), tolerance: None }, offset: glam::DVec3::new(0.0, 0.0, 8.0) };
+    let note = |on: &construct_model::callout::Spot| Callout { on: vec![on.clone()], says: Says::Symbol(AnnotationKind::Datum { letter: "A".into() }), offset: glam::DVec3::Z };
+    let all = vec![
+        size(SizeOf::Distance, &[&left, &right]),
+        size(SizeOf::Distance, &[&hole, &left]),
+        size(SizeOf::Distance, &[&front, &hole]),
+        size(SizeOf::Diameter, &[&hole]),
+        size(SizeOf::Radius, &[&hole]),
+        size(SizeOf::Length, &[&edge([20.0, 0.0, 10.0])]),
+        size(SizeOf::Angle, &[&left, &top]),
+        note(&top),
+        size(SizeOf::Diameter, &[&top]),
+    ];
+    h.apply(&mut doc, &Command::SetCallouts { callouts: all.clone() }).unwrap();
+    let mut placed = |doc: &Document| e.recompute(doc).callouts;
+    let p = placed(&doc);
+    let value = |p: &Result<construct_model::callout::Placed, String>| p.as_ref().unwrap_or_else(|e| panic!("{e}")).value;
+    for (i, by_hand) in [40.0, 10.0, 5.0, 8.0, 4.0, 40.0, 90.0].into_iter().enumerate() {
+        assert!((value(&p[i]).unwrap() - by_hand).abs() < 1e-6, "{i}: {:?}", p[i]);
+    }
+    let near = |a: glam::DVec3, b: [f64; 3]| assert!(a.distance(b.into()) < 1e-4, "{a} {b:?}");
+    // the width begins where the left face was clicked and runs square across
+    let span = p[0].as_ref().unwrap().span.unwrap();
+    (near(span[0], [0.0, 5.0, 5.0]), near(span[1], [40.0, 5.0, 5.0]));
+    let d = p[7].as_ref().unwrap();
+    (near(d.tips[0], [30.0, 10.0, 10.0]), near(d.out, [0.0, 0.0, 1.0]));
+    assert!(d.value.is_none() && p[8].as_ref().unwrap_err().contains("not round"), "{:?}", p[8]);
+    // half as wide again: the size says so, and three quarters along the top is at 45 now
+    h.apply(&mut doc, &Command::SetParam { name: "w".into(), expr: "60 mm".into(), comment: String::new() }).unwrap();
+    let p = placed(&doc);
+    assert!((value(&p[0]).unwrap() - 60.0).abs() < 1e-6 && (value(&p[1]).unwrap() - 10.0).abs() < 1e-6);
+    near(p[7].as_ref().unwrap().tips[0], [45.0, 10.0, 10.0]);
+    // the hole goes: what stood on it says so, the rest stays
+    let cut = doc.features[1].id;
+    h.apply(&mut doc, &Command::SuppressFeature { id: cut, suppressed: true }).unwrap();
+    let p = placed(&doc);
+    assert!(p[3].as_ref().unwrap_err().contains("gone") && p[1].is_err() && (value(&p[0]).unwrap() - 60.0).abs() < 1e-6, "{p:?}");
+    // kept with the design; one without any says nothing of them
+    assert_eq!(Document::from_json(&doc.to_json()).unwrap().callouts, all);
+    assert!(!Document::new("x").to_json().contains("callouts"));
+    // what cannot be is refused
+    for bad in [size(SizeOf::Distance, &[&left]), size(SizeOf::Diameter, &[&hole, &left]), Callout { offset: glam::DVec3::NAN, ..note(&top) }, Callout { says: Says::Symbol(AnnotationKind::Holes), ..note(&top) }] {
+        assert!(h.apply(&mut doc, &Command::SetCallouts { callouts: vec![bad] }).is_err());
+    }
+}
+
 /// A parts list on sheets of its own: every row once, going on from sheet to sheet, also when
 /// one before it changes, and the balloons left where the parts are.
 #[test]

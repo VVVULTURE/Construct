@@ -382,6 +382,21 @@ impl Words {
     }
 }
 
+/// A size written by itself with its middle at `at`, as a dimension of a sheet with this `spec`
+/// says it: `sign` before the figure, `value` in mm or degrees, a fit only for one with `fits`.
+/// With it half the room it takes up.
+#[allow(clippy::too_many_arguments)]
+pub fn size_text(spec: &Spec, sign: &str, value: f64, angle: bool, fits: bool, prefix: &str, suffix: &str, tolerance: &Option<Tolerance>, at: DVec2) -> Result<(Vec<Item>, DVec2), String> {
+    let shape = DimShape::Linear { a: DVec3::ZERO, b: DVec3::ZERO, dir: DimDir::Aligned, jog: false };
+    let d = Dim { id: 0, view: ViewKind::Front, shape, offset: DVec2::ZERO, prefix: prefix.into(), suffix: suffix.into(), tolerance: tolerance.clone(), label: None };
+    let w = Words::of(spec, &d, sign, value, angle, fits)?;
+    let half = w.half();
+    let mut items = vec![];
+    w.write(&mut items, at, DVec2::X);
+    conform(&mut items, spec.standard);
+    Ok((items, half))
+}
+
 /// Where a dimension's text ended up, and the point its offset counts from.
 #[derive(Debug, Clone, PartialEq)]
 pub struct DimBox {

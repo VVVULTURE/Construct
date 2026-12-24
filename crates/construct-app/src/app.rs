@@ -44,6 +44,8 @@ mod sheetrule;
 mod measure;
 #[path = "views.rs"]
 mod views;
+#[path = "callouts.rs"]
+mod callouts;
 #[path = "analyse.rs"]
 mod analyse;
 #[path = "comps.rs"]
@@ -372,6 +374,7 @@ pub struct App {
     allow_close: bool,
     viewport_size: DVec2,
     measuring: measure::MeasureUi,
+    callouts: callouts::CalloutUi,
     ana: analyse::AnaUi,
     /// The named view being renamed, and what is typed.
     view_naming: Option<(String, String)>,
@@ -670,6 +673,7 @@ impl App {
             allow_close: false,
             viewport_size: DVec2::new(800.0, 600.0),
             measuring: Default::default(),
+            callouts: Default::default(),
             ana: Default::default(),
             view_naming: None,
             win_start: None,
@@ -3808,6 +3812,7 @@ impl App {
             }
         }
         self.measure_marks(&painter, rect, size);
+        self.callout_canvas(ui, &painter, rect, size);
         self.extrude_handle(ui, &painter, rect, size);
         self.presspull_handle(ui, &painter, rect, size);
         self.move_handles(ui, &painter, rect, size);
@@ -7843,6 +7848,7 @@ impl App {
         ui.separator();
         self.derived_ui(ui);
         self.views_folder(ui);
+        self.callouts_folder(ui);
         egui::CollapsingHeader::new("Origin")
             .default_open(true)
             .show(ui, |ui| {
@@ -7929,6 +7935,9 @@ impl App {
         let Some(s) = self.scene.clone() else { return };
         if self.measuring.on {
             self.measure_panel(ui);
+            return;
+        }
+        if self.callout_panel(ui) {
             return;
         }
         if self.sel.is_empty() {
@@ -9467,6 +9476,7 @@ impl App {
             "export_exploded" => self.export_drawing(1.0),
             "draw_dim" | "draw_arc" | "draw_chamfer" | "draw_jog" | "draw_break" | "draw_chain" | "draw_baseline" | "draw_ordinate" | "draw_section" | "draw_offset" | "draw_aligned" | "draw_aux" | "draw_detail" | "draw_note" | "draw_table" | "draw_holes" | "draw_frame" | "draw_datum" | "draw_texture" | "draw_weld" | "draw_revision" => self.sheet_tool(k),
             "fit" => self.fit(),
+            "m_size" | "m_frame" | "m_datum" | "m_texture" | "m_weld" | "m_note" => self.callout_tool(k),
             "stress" | "thermal" | "interference" | "lightest" | "joinplaces" => {
                 self.set_space(Space::Simulation);
                 self.sim.pick = None;
@@ -10817,6 +10827,7 @@ impl App {
                 }
                 Key::Delete if self.form_open() => self.form_delete(),
                 Key::Delete if self.stage_delete() => {}
+                Key::Delete if self.sel.is_empty() && self.callout_delete() => {}
                 Key::Delete => {
                     let ids: Vec<FeatureId> = self
                         .sel

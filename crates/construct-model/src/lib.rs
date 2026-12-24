@@ -11,6 +11,7 @@
 pub mod generative;
 pub mod asm;
 pub mod boss;
+pub mod callout;
 pub mod command;
 pub mod component;
 pub mod decal;
@@ -3046,6 +3047,9 @@ pub struct Document {
     /// Views kept to be gone back to (not part of the timeline).
     #[serde(default, deserialize_with = "views::from_file", skip_serializing_if = "Vec::is_empty")]
     pub named_views: Vec<views::NamedView>,
+    /// Sizes, tolerances and notes on the model itself.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub callouts: Vec<callout::Callout>,
     /// Joints moving on their own timing (not part of the timeline).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub motions: Vec<MotionStudy>,
@@ -3121,6 +3125,7 @@ impl Default for Document {
             storyboards: Vec::new(),
             analyses: Vec::new(),
             named_views: Vec::new(),
+            callouts: Vec::new(),
             studies: Vec::new(),
             thermal_studies: Vec::new(),
             lightest: None,
@@ -3234,8 +3239,8 @@ impl Document {
     /// The format the design has to be written in. Versions that only know an older one refuse to
     /// open a newer one, so it is the newer one just where they would drop something without a word.
     pub fn format_needed(&self) -> u32 {
-        // format 1 ends where studies that make shapes, named views and storyboards begin
-        let since_2 = !self.joins.is_empty() || !self.outcomes.is_empty() || self.lightest.is_some() || !self.storyboards.is_empty() || !self.named_views.is_empty() || !self.unknown.is_empty();
+        // format 1 ends where studies that make shapes, named views, storyboards and annotations begin
+        let since_2 = !self.joins.is_empty() || !self.outcomes.is_empty() || self.lightest.is_some() || !self.storyboards.is_empty() || !self.named_views.is_empty() || !self.callouts.is_empty() || !self.unknown.is_empty();
         if since_2 { 2 } else { 1 }
     }
 
