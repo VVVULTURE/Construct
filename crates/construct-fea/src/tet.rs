@@ -478,6 +478,11 @@ mod tests {
         let expected = elasticity(&Material::STEEL) * strain;
         let off = r.stress.iter().flat_map(|s| (0..6).map(|i| (s[i] - expected[i]).abs())).fold(0.0, f64::max) / expected.amax();
         let moved = m.nodes.iter().zip(&r.displacement).map(|(p, u)| (*u - rule(*p)).length()).fold(0.0, f64::max) / 0.01;
+        // von Mises by another way: from the three main stresses, which are the roots of the tensor
+        let e = expected;
+        let main = Matrix3::new(e[0], e[3], e[5], e[3], e[1], e[4], e[5], e[4], e[2]).symmetric_eigenvalues();
+        let one = (((main[0] - main[1]).powi(2) + (main[1] - main[2]).powi(2) + (main[2] - main[0]).powi(2)) / 2.0).sqrt();
+        assert!(e[3].abs() > 0.05 * one && r.von_mises.iter().all(|v| (v / one - 1.0).abs() < 1e-9), "{one}");
         println!("stress off by {off:.1e}, movement by {moved:.1e}, form {:.2}", m.least_form());
         assert!(off < 1e-9 && moved < 1e-9, "{off} {moved}");
     }

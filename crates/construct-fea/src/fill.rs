@@ -450,7 +450,12 @@ pub(crate) mod tests {
         let tube = turned(&[(10.0, 0.0), (20.0, 0.0), (20.0, 10.0), (10.0, 10.0)], 180);
         assert!(construct_mesh::analyse(&tube, 45.0).volume > 0.0);
         for s in [4.0, 2.0] {
-            assert!(v(&look("tube", &tube, s), &tube) < 1e-3);
+            let m = look("tube", &tube, s);
+            assert!(v(&m, &tube) < 1e-3);
+            // every outer node lies on one of its four faces, middles too (the round ones have 180 flats)
+            let off = |n: u32| { let p = m.nodes[n as usize]; let r = p.x.hypot(p.y); [r - 10.0, r - 20.0, p.z, p.z - 10.0].map(f64::abs).into_iter().fold(9.0, f64::min) };
+            let far = m.sides.iter().filter(|q| q.iter().any(|n| off(*n) > 0.005)).count();
+            assert!(far * 100 < m.sides.len(), "{far} of {} at {s}", m.sides.len());
         }
         // a shaft with a shoulder and a fillet of 1 mm in it
         let mut rings = vec![(0.5, 0.0), (10.0, 0.0), (10.0, 10.0)];
@@ -500,6 +505,9 @@ pub(crate) mod tests {
             println!("  highest von Mises of 231 MPa, with its radius and height: near the rims {:.1?}, elsewhere {:.1?}", top(true), top(false));
             println!("elements at {size}: {} nodes, inside {:+.2} % (worst {:.2}), outside {:+.2} % (worst {:.2}), {} steps, {:.0?}", m.nodes.len(), i.0, i.1, o.0, o.1, r.iterations, from.elapsed());
             worst.push(i.1);
+            // von Mises at the inside: hoop 166.667, radial -100, along 0.3 × 66.667 make 231.3
+            let peak = r.von_mises.iter().copied().fold(0.0, f64::max);
+            assert!(size > 2.0 || (peak / 231.3 - 1.0).abs() < 0.03, "{peak}");
         }
         for size in [2.0, 1.0, 0.5] {
             let from = std::time::Instant::now();

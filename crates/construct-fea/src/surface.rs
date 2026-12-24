@@ -21,6 +21,10 @@ pub struct SurfaceResults {
     pub notes: Vec<String>,
 }
 
+/// More of the volume than this may not be missing (%), and from this on it is told.
+const MISSED: f64 = 5.0;
+const TOLD: f64 = 1.0;
+
 /// Works a study out with elements about `study.cell` long.
 pub fn solve_on_surface(part: &TriMesh, study: &Study) -> Result<SurfaceResults, String> {
     let m = &study.material;
@@ -32,6 +36,12 @@ pub fn solve_on_surface(part: &TriMesh, study: &Study) -> Result<SurfaceResults,
     }
     let size = study.cell;
     let (mesh, left) = filled(part, size)?;
+    // what is thinner than the elements can be missed without a trace
+    let real = construct_mesh::analyse(part, 45.0).volume;
+    let missed = 100.0 * (1.0 - mesh.volume() / real);
+    if missed.abs() > MISSED {
+        return Err(format!("elements of {size} mm {} {:.0} % of the part's volume: take a smaller size", if missed > 0.0 { "miss" } else { "add" }, missed.abs()));
+    }
     // to a face a node belongs that lies on it, edges and all
     let near = 0.02 * size;
     let on = |patch: &Patch| { let s = Surface::of(patch.clone(), size); move |p: DVec3| s.nearest_of(p).is_some_and(|q| q.0.distance(p) < near) };
@@ -131,6 +141,9 @@ pub fn solve_on_surface(part: &TriMesh, study: &Study) -> Result<SurfaceResults,
     }
     if let Some((least, share)) = thin {
         notes.push(format!("a wall has only {least} element{} through it, on {:.0} % of the outside: the stress there can be far off; take a smaller size", if least == 1 { "" } else { "s" }, (100.0 * share).max(1.0)));
+    }
+    if missed.abs() > TOLD {
+        notes.push(format!("the elements have {:.1} % {} volume than the part; a smaller size follows it better", missed.abs(), if missed > 0.0 { "less" } else { "more" }));
     }
     if left > 0 {
         notes.push(format!("at {left} places a sharp edge of the part is blunt in the elements; a smaller size follows it"));
@@ -298,9 +311,26 @@ mod tests {
             assert!((r.max_displacement - (0.003f64.powi(2) + 2.0 * (0.3 * 0.0005f64).powi(2)).sqrt()).abs() < 1e-8, "{}", r.max_displacement);
             assert!((r.safety_factor - 25.0).abs() < 1e-4 && (r.mass_g - 47.1).abs() < 1e-6);
         }
-        let r = solve_on_surface(&b, &Study { temperature: Some(TemperatureField::Uniform(50.0)), loads: vec![], ..s }).unwrap();
-        assert!(r.max_von_mises < 1e-4, "{}", r.max_von_mises);
+        let r = solve_on_surface(&b, &Study { temperature: Some(TemperatureField::Uniform(50.0)), loads: vec![], ..s.clone() }).unwrap();
+        // (von Mises alone would not see a stress that is alike all round)
+        assert!(r.at.stress.iter().flatten().all(|s| s.abs() < 1e-4), "{:?}", r.at.stress[0]);
+        // held at both ends it cannot grow along: E α ΔT = 120 MPa of pressure
+        let mut both = Study { temperature: Some(TemperatureField::Uniform(50.0)), loads: vec![], ..s };
+        both.sliding.push(SlidingSupport::new(end, true, false, false));
+        let h = solve_on_surface(&b, &both).unwrap();
+        assert!(h.at.stress.iter().all(|s| (s[0] + 120.0).abs() < 1e-4 && s[1..].iter().all(|v| v.abs() < 1e-4)), "{:?}", h.at.stress[0]);
         assert!((r.max_displacement - 12e-6 * 50.0 * DVec3::new(60.0, 10.0, 10.0).length()).abs() < 1e-7);
+    }
+
+    /// Hung up by one end under 1000 g it carries what hangs below: ρ a (L - x), 4.620 MPa at the top.
+    #[test]
+    fn a_hanging_bar_carries_its_own_weight() {
+        let (b, s) = bar();
+        // (if it thinned out, more so where it carries more, its held end could not stay flat)
+        let material = Material { poisson: 0.0, ..Material::STEEL };
+        let r = solve_on_surface(&b, &Study { material, loads: vec![Load::Gravity { acceleration: DVec3::X * 9_810_000.0 }], ..s }).unwrap();
+        let off = r.mesh.nodes.iter().zip(&r.at.stress).map(|(p, s)| (s[0] - 7.85e-9 * 9.81e6 * (60.0 - p.x)).abs()).fold(0.0, f64::max);
+        assert!(off < 1e-4 && (r.max_von_mises - 4.620_51).abs() < 1e-3, "{off} {}", r.max_von_mises);
     }
 
     /// The reactions are not asked: what is put on at the nodes has the force and the moment that were given.
@@ -347,8 +377,27 @@ mod tests {
         let sheet = block(DVec3::ZERO, DVec3::new(40.0, 20.0, 3.0));
         let (coarse, fine) = (study(&sheet, 3.0), study(&sheet, 0.75));
         println!("{:?} {:?}", coarse.thin, fine.thin);
-        assert!(coarse.thin.is_some_and(|t| t.0 < 3 && t.1 > 0.5) && coarse.notes[0].contains("through it"), "{:?}", coarse.notes);
+        assert!(coarse.thin.is_some_and(|t| t.0 == 1 && t.1 > 0.5) && coarse.notes[0].contains("through it"), "{:?}", coarse.notes);
         assert!(fine.thin.is_none(), "{:?}", fine.thin);
+    }
+
+    /// A thin fin on a block is lost between large elements: then there is no answer rather than a wrong one,
+    /// and with small ones it is there.
+    #[test]
+    fn what_the_elements_miss_is_told() {
+        // side by side, a hair apart: two closed bodies in one mesh
+        let mut part = block(DVec3::ZERO, DVec3::splat(20.0));
+        let fin = block(DVec3::new(20.5, 0.0, 0.0), DVec3::new(60.0, 20.0, 1.0));
+        let from = part.positions.len() as u32;
+        part.positions.extend(fin.positions);
+        part.indices.extend(fin.indices.iter().map(|i| i + from));
+        let mut s = Study::new(Material::STEEL, 8.0);
+        s.fixed = vec![faces(&part, |p| p.z < 1e-6)];
+        s.loads = vec![Load::Gravity { acceleration: DVec3::Z * -9810.0 }];
+        let e = solve_on_surface(&part, &s).unwrap_err();
+        assert!(e.contains("miss 9 %") && e.contains("smaller"), "{e}");
+        let r = solve_on_surface(&part, &Study { cell: 1.0, ..s }).unwrap();
+        assert!((r.mass_g / (8790.0 * 7.85e-3) - 1.0).abs() < 1e-3, "{}", r.mass_g);
     }
 
     #[test]
