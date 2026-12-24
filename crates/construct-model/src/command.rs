@@ -143,6 +143,11 @@ pub enum Command {
         face: String,
         look: Option<crate::look::Look>,
     },
+    /// Replaces the pictures on faces. Their files are attached before; a `decal-` file that
+    /// none of them uses any more is dropped.
+    SetDecals {
+        decals: Vec<crate::decal::Decal>,
+    },
     /// Replaces a body's properties.
     SetBodyProperties {
         body: BodyId,
@@ -392,6 +397,7 @@ impl Command {
                 doc.body_names.retain(|b, _| !gone(b));
                 doc.body_appearance.retain(|b, _| !gone(b));
                 doc.face_looks.retain(|b, _| !gone(b));
+                doc.decals.retain(|d| !gone(&d.body));
                 doc.body_materials.retain(|b, _| !gone(b));
                 doc.body_textures.retain(|b, _| !gone(b));
                 doc.body_finishes.retain(|b, _| !gone(b));
@@ -511,6 +517,15 @@ impl Command {
                     doc.face_looks.retain(|_, f| !f.is_empty());
                 }
             },
+            Command::SetDecals { decals } => {
+                crate::decal::check(decals, doc).map_err(CommandError::Invalid)?;
+                let old = std::mem::replace(&mut doc.decals, decals.clone());
+                for d in old.iter().filter(|d| d.picture.starts_with(crate::decal::PREFIX)) {
+                    if !decals.iter().any(|n| n.picture == d.picture) {
+                        doc.attachments.remove(&d.picture);
+                    }
+                }
+            }
             Command::SetBodyProperties { body, properties } => {
                 crate::check_properties(properties).map_err(CommandError::Invalid)?;
                 let tidy: Vec<Property> = properties.iter().map(|p| Property { name: p.name.trim().into(), value: p.value.trim().into(), listed: p.listed }).collect();
@@ -759,6 +774,7 @@ impl Command {
             Command::SetBodyMaterial { .. } => "Body material".into(),
             Command::SetMaterial { .. } => "Material".into(),
             Command::SetFaceLook { .. } => "Appearance".into(),
+            Command::SetDecals { .. } => "Decal".into(),
             Command::SetBodyLook { .. } => "Appearance".into(),
             Command::SetBodyProperties { .. } => "Properties".into(),
             Command::SetExtraParts { .. } => "Parts list".into(),

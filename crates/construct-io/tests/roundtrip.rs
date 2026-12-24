@@ -1824,6 +1824,88 @@ fn materials_of_ones_own() {
     assert!(doc.materials.is_empty());
 }
 
+/// A decal on a box's top and one round a shaft made by the kernel: where each is worked out by
+/// hand, also after the box has grown, and what becomes of its file.
+#[test]
+fn decals_lie_on_their_faces_and_travel_in_the_file() {
+    use construct_model::decal::Decal;
+    // grey, 4 × 2 pixels
+    let png = b"\x89PNG\x0d\x0a\x1a\x0a\x00\x00\x00\x0dIHDR\x00\x00\x00\x04\x00\x00\x00\x02\x08\x00\x00\x00\x00Z\xc3\x22\xbf\x00\x00\x00\x10IDATx\x9cc8q\xe2\xc4\x09\x06\x10\x01\x00\x1fJ\x06A\x11\xc8DZ\x00\x00\x00\x00IEND\xaeB`\x82".to_vec();
+    let mut doc = Document::new("decals");
+    let mut h = History::new();
+    h.apply(&mut doc, &Command::SetParam { name: "tall".into(), expr: "30 mm".into(), comment: String::new() }).unwrap();
+    let solid = |doc: &mut Document, h: &mut History, kind, at: [&str; 3]| {
+        let kind = FeatureKind::Primitive { kind, plane: PlaneRef::Origin(OriginPlane::XY), origin: at.map(String::from), op: BodyOp::NewBody, targets: vec![] };
+        BodyId(h.apply(doc, &Command::AddFeature { name: None, kind, index: None }).unwrap().feature.unwrap(), 0)
+    };
+    let b = solid(&mut doc, &mut h, PrimitiveKind::Box { x: "10".into(), y: "20".into(), z: "tall".into() }, ["0", "0", "0"]);
+    let shaft = solid(&mut doc, &mut h, PrimitiveKind::Cylinder { radius: "8".into(), height: "40".into() }, ["100", "0", "0"]);
+    let mut e = engine();
+    let bare = doc.clone();
+    let scene = e.recompute(&doc);
+    let plain = construct_io::render_meshes(&scene, &doc);
+    assert!(plain.len() == 2 && plain.iter().all(|m| m.layers.is_empty()));
+    // the shaft's face that is not flat
+    let s = scene.body(shaft).unwrap();
+    let side = (0..s.face_names.len()).find(|f| construct_model::decal::place(&s.mesh, *f as u32).unwrap().radius > 0.0).unwrap();
+    let on = |body, face: &str, at| Decal { name: "Badge".into(), picture: "decal-badge.png".into(), body, face: face.into(), width: 6.0, at, angle: 90.0, opacity: 0.5 };
+    let decals = vec![on(b, &format!("{}:+z", b.0), [1.0, 2.0]), on(shaft, &s.face_names[side], [0.0, 0.0])];
+    assert!(h.apply(&mut doc, &Command::SetDecals { decals: decals.clone() }).is_err(), "without its file");
+    h.apply_all(&mut doc, "Decal", &[Command::Attach { name: "decal-badge.png".into(), bytes: png.clone() }, Command::SetDecals { decals }]).unwrap();
+    let mut shown = |doc: &Document, z: f32| {
+        let scene = e.recompute(doc);
+        let m = construct_io::render_meshes(&scene, doc);
+        // the box without its top, the top, then the shaft's ends and its side
+        assert_eq!(m.iter().map(|m| m.layers.len()).collect::<Vec<_>>(), [0, 1, 0, 1]);
+        assert!(m[1].positions.iter().all(|p| (p[2] - z).abs() < 1e-5));
+        let (top, round) = (&m[1].layers[0], &m[3].layers[0]);
+        let near = |a: glam::Vec3, b: [f32; 3]| assert!((a - glam::Vec3::from(b)).length() < 1e-3, "{a} for {b:?}");
+        near(top.place.origin, [5.0, 10.0, z]);
+        (near(top.place.across, [1.0, 0.0, 0.0]), near(top.place.up, [0.0, 1.0, 0.0]));
+        assert_eq!((top.size.to_array(), top.at.to_array(), top.opacity, top.place.radius), ([6.0, 3.0], [1.0, 2.0], 0.5, 0.0));
+        near(round.place.origin, [100.0, 0.0, 20.0]);
+        (near(round.place.across, [1.0, 0.0, 0.0]), near(round.place.out, [0.0, -1.0, 0.0]));
+        assert!((round.place.radius - 8.0).abs() < 1e-3);
+        // a quarter round to the right, 12.566 along the surface
+        let p = construct_io::decal_place(scene.body(shaft).unwrap(), &doc.decals[1]).unwrap().1;
+        near(p.on(glam::DVec2::new(4.0 * std::f64::consts::PI, 3.0)).as_vec3(), [108.0, 0.0, 23.0]);
+    };
+    shown(&doc, 30.0);
+    h.apply(&mut doc, &Command::SetParam { name: "tall".into(), expr: "45 mm".into(), comment: String::new() }).unwrap();
+    shown(&doc, 45.0);
+    let p = tmpdir("decals").join("d.construct");
+    construct_io::save(&doc, &p).unwrap();
+    let back = construct_io::load(&p).unwrap();
+    assert!(back == doc && back.attachments["decal-badge.png"] == png);
+    // a hole through a plate, whose rims the mesh shares with the plate
+    let mut drilled = Document::new("hole");
+    let mut plate = |kind, op, targets, at: [&str; 3]| Command::AddFeature { name: None, kind: FeatureKind::Primitive { kind, plane: PlaneRef::Origin(OriginPlane::XY), origin: at.map(String::from), op, targets }, index: None }.apply(&mut drilled).unwrap().feature.unwrap();
+    let f = plate(PrimitiveKind::Box { x: "30".into(), y: "30".into(), z: "10".into() }, BodyOp::NewBody, vec![], ["0", "0", "0"]);
+    plate(PrimitiveKind::Cylinder { radius: "6".into(), height: "10".into() }, BodyOp::Cut, vec![BodyId(f, 0)], ["12", "15", "0"]);
+    let s = engine().recompute(&drilled);
+    let bored = s.body(BodyId(f, 0)).unwrap();
+    let round: Vec<_> = (0..bored.face_names.len()).filter_map(|i| construct_model::decal::place(&bored.mesh, i as u32)).filter(|p| p.radius > 0.0).collect();
+    assert_eq!(round.len(), 1, "{:?}", bored.face_names);
+    assert!((round[0].radius - 6.0).abs() < 1e-3 && (round[0].origin - glam::DVec3::new(12.0, 15.0, 5.0)).length() < 1e-3 && (round[0].out - glam::DVec3::Y).length() < 1e-3, "{:?}", round[0]);
+    // a design without any says nothing of them, so it is written as before
+    assert!(!bare.to_json().contains("\"decals\":"));
+    // a damaged picture is left out, and the rest is drawn
+    let mut torn = doc.clone();
+    torn.attachments.insert("decal-badge.png".into(), png[..40].to_vec());
+    let m = construct_io::render_meshes(&engine().recompute(&torn), &torn);
+    assert!(m.len() == 2 && m.iter().all(|m| m.layers.is_empty()));
+    // the last one to use the file takes it along; undone, both are back
+    let one = doc.decals[..1].to_vec();
+    h.apply(&mut doc, &Command::SetDecals { decals: one }).unwrap();
+    assert_eq!(doc.attachments.len(), 1);
+    h.apply(&mut doc, &Command::SetDecals { decals: vec![] }).unwrap();
+    assert!(doc.attachments.is_empty());
+    h.undo(&mut doc);
+    assert!(doc.decals.len() == 1 && doc.attachments["decal-badge.png"] == png);
+    h.apply(&mut doc, &Command::DeleteFeatures { ids: vec![b.0], cascade: true }).unwrap();
+    assert!(doc.decals.is_empty());
+}
+
 #[test]
 fn single_faces_have_appearances_of_their_own() {
     let mut doc = Document::new("faces");

@@ -12,6 +12,7 @@ pub mod asm;
 pub mod boss;
 pub mod command;
 pub mod component;
+pub mod decal;
 pub mod drawing;
 pub mod engine;
 pub mod look;
@@ -2816,6 +2817,9 @@ pub struct Document {
     /// Appearances of single faces, by name, over their body's.
     #[serde(default, with = "body_map", skip_serializing_if = "BTreeMap::is_empty")]
     pub face_looks: BTreeMap<BodyId, BTreeMap<String, look::Look>>,
+    /// Pictures on faces, each over those before it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub decals: Vec<decal::Decal>,
     /// The user's own materials, beside the library's.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub materials: Vec<material::Material>,
@@ -2885,6 +2889,7 @@ impl Default for Document {
             body_names: BTreeMap::new(),
             body_appearance: BTreeMap::new(),
             face_looks: BTreeMap::new(),
+            decals: vec![],
             materials: Vec::new(),
             body_materials: BTreeMap::new(),
             body_textures: BTreeMap::new(),

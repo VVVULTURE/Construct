@@ -49,6 +49,8 @@ pub use parts::Part;
 mod mats;
 #[path = "props.rs"]
 mod props;
+#[path = "decals.rs"]
+mod decals;
 #[path = "lights.rs"]
 mod lights;
 #[path = "script.rs"]
@@ -185,6 +187,7 @@ pub struct App {
     raytrace: RayTrace,
     sheet: drawsheet::SheetUi,
     looks: looks::LooksUi,
+    decals: decals::DecalsUi,
     props: props::PropsUi,
     naming: Option<comps::Naming>,
     /// The only bodies on show for now; the design keeps its own shown and hidden.
@@ -477,6 +480,7 @@ impl App {
             raytrace: RayTrace::default(),
             sheet: Default::default(),
             looks: Default::default(),
+            decals: Default::default(),
             props: Default::default(),
             naming: None,
             isolated: None,
@@ -3698,6 +3702,7 @@ impl App {
                 Color32::from_rgb(255, 220, 120),
             );
         }
+        self.decal_outline(&painter, rect, size);
         // construction planes that are selected, or would be by a click
         if let Some(s) = &self.scene {
             for (p, fr) in shown_planes(s, &self.doc) {
@@ -9423,6 +9428,9 @@ impl App {
         ui.separator();
         ui.strong("Appearance");
         self.looks_ui(ui);
+        ui.separator();
+        ui.strong("Decals");
+        self.decals_ui(ui);
         ui.separator();
         ui.strong("Bodies");
         let bodies: Vec<(BodyId, String, [f32; 3])> = self

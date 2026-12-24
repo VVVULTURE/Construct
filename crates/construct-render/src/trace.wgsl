@@ -22,7 +22,7 @@ struct Params {
 @group(0) @binding(0) var<uniform> p: Params;
 @group(0) @binding(1) var<storage, read> tris: array<vec4f>;
 @group(0) @binding(2) var<storage, read> nodes: array<vec4f>;
-@group(0) @binding(3) var<storage, read> mats: array<vec4f>;
+@group(0) @binding(3) var<storage, read> mats: array<vec4u>;
 @group(0) @binding(4) var<storage, read_write> acc: array<vec4f>;
 @group(0) @binding(5) var out_tex: texture_storage_2d<rgba8unorm, write>;
 
@@ -120,6 +120,8 @@ struct Hit {
     rough: f32,
     trans: f32,
     pattern: u32,
+    // where the pictures on it are described, and how many
+    layers: u32,
 };
 
 fn hit(o: vec3f, d: vec3f) -> Hit {
@@ -141,17 +143,55 @@ fn hit(o: vec3f, d: vec3f) -> Hit {
         }
         if (dot(n, gn) <= 0.0) { n = gn; }
         let m = bitcast<u32>(a.w);
-        let m0 = mats[m * 2u];
+        let m0 = bitcast<vec4f>(mats[m * 2u]);
         let m1 = mats[m * 2u + 1u];
-        h = Hit(true, false, tr.t, n, m0.xyz, m0.w, m1.x, m1.y, u32(m1.z + 0.5));
+        h = Hit(true, false, tr.t, n, m0.xyz, m0.w, bitcast<f32>(m1.x), bitcast<f32>(m1.y), m1.z, m1.w);
     }
     if (p.sky_hor.w > 0.5 && d.z < -1e-6) {
         let t = (p.ground.w - o.z) / d.z;
         let q = o + d * t;
         let far = p.misc.x * 40.0 + length(o.xy);
         if (t > 0.0 && t < h.t && length(q.xy) < far) {
-            h = Hit(true, true, t, vec3f(0.0, 0.0, 1.0), p.ground.xyz, 0.0, 0.85, 0.0, 0u);
+            h = Hit(true, true, t, vec3f(0.0, 0.0, 1.0), p.ground.xyz, 0.0, 0.85, 0.0, 0u, 0u);
         }
+    }
+    return h;
+}
+
+// A pixel of a picture, linear, its colour times how solid it is.
+fn pixel(l: vec4u, x: f32, y: f32) -> vec4f {
+    let i = min(u32(max(y, 0.0)), l.z - 1u) * l.y + min(u32(max(x, 0.0)), l.y - 1u);
+    let c = unpack4x8unorm(mats[l.x + i / 4u][i % 4u]);
+    return vec4f(pow(c.xyz, vec3f(2.2)), 1.0) * c.w;
+}
+
+// The pictures at q over a hit's colour, as Layer in picture.rs: paint, neither metal nor clear.
+fn lay(h0: Hit, q: vec3f) -> Hit {
+    var h = h0;
+    for (var k = 0u; k < (h.layers & 255u); k += 1u) {
+        let i = (h.layers >> 8u) + 6u * k;
+        let o = bitcast<vec4f>(mats[i]);
+        let across = bitcast<vec4f>(mats[i + 1u]);
+        let up = bitcast<vec4f>(mats[i + 2u]);
+        let out = bitcast<vec4f>(mats[i + 3u]);
+        let turn = bitcast<vec4f>(mats[i + 4u]);
+        let pic = mats[i + 5u];
+        let d = q - o.xyz;
+        var x = dot(d, across.xyz) - across.w;
+        let y = dot(d, up.xyz) - up.w;
+        if (o.w > 0.0) {
+            x = atan2(dot(d, across.xyz), dot(d, out.xyz)) * o.w - across.w;
+            x -= round(x / (TAU * o.w)) * TAU * o.w;
+        }
+        let v = vec2f(x * turn.x + y * turn.y, x * turn.z - y * turn.w) + 0.5;
+        if (min(v.x, v.y) < 0.0 || max(v.x, v.y) > 1.0) { continue; }
+        let s = v * vec2f(f32(pic.y), f32(pic.z)) - 0.5;
+        let b = floor(s);
+        let f = s - b;
+        let c = mix(mix(pixel(pic, b.x, b.y), pixel(pic, b.x + 1.0, b.y), f.x), mix(pixel(pic, b.x, b.y + 1.0), pixel(pic, b.x + 1.0, b.y + 1.0), f.x), f.y) * out.w;
+        h.color = c.xyz + h.color * (1.0 - c.w);
+        h.metal *= 1.0 - c.w;
+        h.trans *= 1.0 - c.w;
     }
     return h;
 }
@@ -207,8 +247,8 @@ fn transmittance(o0: vec3f, d: vec3f, eps: f32, far0: f32) -> vec3f {
         let h = trace(o, d, far);
         if (h.i < 0) { return tr; }
         let m = bitcast<u32>(tris[u32(h.i) * 6u].w);
-        let m0 = mats[m * 2u];
-        let tm = mats[m * 2u + 1u].y;
+        let m0 = bitcast<vec4f>(mats[m * 2u]);
+        let tm = bitcast<f32>(mats[m * 2u + 1u].y);
         if (tm <= 0.0) { return vec3f(0.0); }
         tr *= mix(m0.xyz, vec3f(1.0), 0.5) * sqrt(tm);
         if (max(tr.x, max(tr.y, tr.z)) < 0.01) { return vec3f(0.0); }
@@ -275,6 +315,7 @@ fn radiance(o0: vec3f, d0: vec3f) -> vec4f {
             h.color = pr.xyz;
             h.rough = pr.w;
         }
+        h = lay(h, pt);
         let cosv = clamp(dot(-d, h.n), 0.0, 1.0);
         if (h.ground) {
             let k = p.misc.y;

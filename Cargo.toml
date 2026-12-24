@@ -33,6 +33,8 @@ serde_json = { version = "1", features = ["float_roundtrip"] }
 thiserror = "2"
 zip = { version = "9", default-features = false, features = ["deflate"] }
 tracing = "0.1"
+# with no more features than ogeom-io has on already
+zune-jpeg = { version = "0.5.15", default-features = false, features = ["std"] }
 
 # see vendor/ogeom-hlr/CHANGED.md
 [patch.crates-io]

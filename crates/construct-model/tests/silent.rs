@@ -312,6 +312,7 @@ fn every_command_is_undone_exactly_and_leaves_no_trace_when_refused() {
     d.drawings.push(serde_json::from_value(serde_json::json!({ "name": "Sheet", "spec": serde_json::to_value(construct_drawing::Spec::default()).unwrap() })).unwrap());
     set(&mut d, "spare", "1 mm");
     let look = look::library()[0].1[0].look.clone();
+    let sticker = |file: &str| decal::Decal { name: s("Badge"), picture: s(file), body, face: s("f2:+z"), width: 5.0, at: [0.0; 2], angle: 0.0, opacity: 1.0 };
     let part = ExtraPart { name: s("Screw"), material: s(""), qty: 4, mass_g: None, properties: vec![] };
     let rule = sheetmetal::SheetRule { name: s("Thin"), thickness: s("1"), bend_radius: s("1"), k_factor: s("0.4") };
     let cube = || cuboid("2", "2", "2", ["0", "0", "0"]);
@@ -352,6 +353,7 @@ fn every_command_is_undone_exactly_and_leaves_no_trace_when_refused() {
         Command::SetUnits { units: construct_params::LengthUnit::Inch },
         named("y"),
         Command::Attach { name: s("a.stl"), bytes: vec![4, 5] },
+        Command::SetDecals { decals: vec![sticker("a.stl")] },
         Command::Attach { name: s("b.stl"), bytes: vec![6] },
     ];
     let bad = vec![
@@ -366,6 +368,9 @@ fn every_command_is_undone_exactly_and_leaves_no_trace_when_refused() {
         Command::MoveFeature { id: m, to: 0 },
         Command::SetRollback { at: Some(9) },
         Command::SetBodyTexture { body, texture: s("Marble of no kind") },
+        Command::SetDecals { decals: vec![sticker("nowhere.png")] },
+        Command::SetDecals { decals: vec![decal::Decal { width: 0.0, ..sticker("a.stl") }] },
+        Command::SetDecals { decals: vec![decal::Decal { opacity: f64::NAN, ..sticker("a.stl") }] },
         Command::SetBodyMaterial { body, material: s("Unobtainium") },
         Command::SetConfigurations { configurations: vec![config("One", &[("nobody", "1 mm")])] },
         Command::ApplyConfiguration { name: s("None") },

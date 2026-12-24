@@ -10,6 +10,8 @@ use glam::Vec3;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 pub mod gpu;
+pub mod picture;
+pub use picture::{Layer, Picture, Place};
 
 /// Render quality, by Fusion's names: samples per pixel, or `None` to keep refining until
 /// stopped (Infinite).
@@ -95,6 +97,8 @@ pub struct Mesh {
     pub indices: Vec<u32>,
     pub color: [f32; 3],
     pub finish: Finish,
+    /// Pictures on it, each over those before it.
+    pub layers: Vec<Layer>,
 }
 
 /// How a surface reflects light.
@@ -587,6 +591,7 @@ pub struct Scene {
     nodes: Vec<Node>,
     colors: Vec<Vec3>,
     finishes: Vec<Finish>,
+    layers: Vec<Vec<Layer>>,
     ground_z: f32,
     extent: f32,
     centre: Vec3,
@@ -598,6 +603,8 @@ struct Hit {
     color: Vec3,
     finish: Finish,
     ground: bool,
+    /// Not of the ground.
+    mesh: usize,
 }
 
 impl Scene {
@@ -648,6 +655,7 @@ impl Scene {
             nodes: vec![],
             colors: meshes.iter().map(|m| Vec3::from(m.color)).collect(),
             finishes: meshes.iter().map(|m| m.finish).collect(),
+            layers: meshes.iter().map(|m| m.layers.clone()).collect(),
             ground_z: mn.z - (mx - mn).length() * 1e-4,
             extent: (mx - mn).length().max(1e-3),
             centre: (mn + mx) / 2.0,
@@ -804,17 +812,31 @@ impl Scene {
             if n.dot(gn) <= 0.0 {
                 n = gn;
             }
-            Hit { t, n, color: self.colors[tr.mesh as usize], finish: self.finishes[tr.mesh as usize], ground: false }
+            Hit { t, n, color: self.colors[tr.mesh as usize], finish: self.finishes[tr.mesh as usize], ground: false, mesh: tr.mesh as usize }
         });
         if ground && d.z < -1e-6 {
             let t = (self.ground_z - o.z) / d.z;
             let p = o + d * t;
             let far = self.extent * 40.0;
             if t > 0.0 && best.as_ref().is_none_or(|h| t < h.t) && (p.x * p.x + p.y * p.y).sqrt() < far + o.truncate().length() {
-                best = Some(Hit { t, n: Vec3::Z, color: ground_color, finish: Finish::MATTE, ground: true });
+                best = Some(Hit { t, n: Vec3::Z, color: ground_color, finish: Finish::MATTE, ground: true, mesh: 0 });
             }
         }
         best
+    }
+
+    /// Puts the pictures at `p` over a hit's colour: paint, neither metal nor clear.
+    fn lay(&self, h: &mut Hit, p: Vec3) {
+        if h.ground {
+            return;
+        }
+        for l in &self.layers[h.mesh] {
+            let c = l.colour(p);
+            let rest = 1.0 - c.w;
+            h.color = c.truncate() + h.color * rest;
+            h.finish.metal *= rest;
+            h.finish.transmission *= rest;
+        }
     }
 }
 
@@ -906,6 +928,7 @@ fn radiance(sc: &Scene, s: &Settings, o: Vec3, d: Vec3, r: &mut Rng, depth: u32)
     if h.finish.pattern != Pattern::None {
         (h.color, h.finish.roughness) = pattern_shade(h.finish.pattern, p, h.n, h.color, h.finish.roughness, sc.extent);
     }
+    sc.lay(&mut h, p);
     let eps = sc.extent * 2e-5 + 1e-5;
     let po = p + h.n * eps;
     let f = h.finish;
@@ -924,8 +947,10 @@ fn radiance(sc: &Scene, s: &Settings, o: Vec3, d: Vec3, r: &mut Rng, depth: u32)
             let bd = cosine_dir(h.n, r);
             match sc.hit(po, bd, s.ground, s.ground_color) {
                 None => sky(s, bd),
-                Some(h2) => {
-                    let p2 = po + bd * h2.t + h2.n * eps;
+                Some(mut h2) => {
+                    let on = po + bd * h2.t;
+                    sc.lay(&mut h2, on);
+                    let p2 = on + h2.n * eps;
                     let l2 = sun_sample(s, r);
                     let lit = if h2.n.dot(l2) > 0.0 { sc.transmittance(p2, l2, eps, f32::INFINITY) * (h2.n.dot(l2) * s.sun_strength) } else { Vec3::ZERO };
                     let lit = lit + lamp_light(sc, s, p2, h2.n, eps, r);
@@ -1089,7 +1114,7 @@ mod tests {
             }
             indices.extend([base, base + 1, base + 2, base, base + 2, base + 3]);
         }
-        Mesh { positions, indices, color: [0.7, 0.72, 0.78], finish: Finish::default() }
+        Mesh { positions, indices, color: [0.7, 0.72, 0.78], finish: Finish::default(), layers: vec![] }
     }
 
     /// A light on an empty floor, on both tracers, against the square of the distance and the
@@ -1444,6 +1469,49 @@ mod tests {
         assert_eq!(quality("excellent"), Some(Some(512)));
         assert_eq!(quality("Infinite"), Some(None));
         assert_eq!(quality("ultra"), None);
+    }
+
+    /// A picture on a metal cube, on both tracers: one all of a colour looks as a plain cube of
+    /// that colour, one of four colours has each in its corner, and beside it nothing changes.
+    #[test]
+    fn a_picture_lies_on_a_surface_as_paint() {
+        use picture::tests::picture;
+        let gpu = gpu::headless_device().map_err(|e| eprintln!("no GPU adapter: only the CPU was tested: {e}")).ok();
+        let cam = Camera { eye: Vec3::new(0.0, -40.0, 0.0), target: Vec3::ZERO, up: Vec3::Z, fov_y: 0.5, ortho_half_height: Some(6.0) };
+        let st = Settings { width: 60, height: 60, samples: 64, ground: false, ..Default::default() };
+        let place = Place { origin: Vec3::new(0.0, -5.0, 0.0), across: Vec3::X, up: Vec3::Z, out: -Vec3::Y, radius: 0.0 };
+        let steel = Finish::metal(0.4);
+        let layer = |p: Picture, size: f32| Layer { picture: std::sync::Arc::new(p), place, at: glam::Vec2::ZERO, angle: 0.0, size: glam::Vec2::splat(size), opacity: 1.0 };
+        let draw = |finish: Finish, color: [f32; 3], layers: Vec<Layer>, on_gpu: bool| {
+            let sc = Scene::new(&[Mesh { color, finish, layers, ..cube(Vec3::ZERO, 10.0) }]);
+            match &gpu {
+                Some((d, q, _)) if on_gpu => gpu::render_gpu(d, q, &sc, &cam, &st).unwrap(),
+                _ => render_scene(&sc, &cam, &st, None),
+            }
+        };
+        for on_gpu in [false, true] {
+            let bare = draw(steel, [0.7; 3], vec![], on_gpu);
+            // the cube is 50 pixels wide, from 5 to 55
+            let red = picture(3, 2, |_, _| [230, 40, 20, 255]);
+            let c = [230.0, 40.0, 20.0].map(|v: f32| (v / 255.0).powf(2.2));
+            let painted = draw(steel, [0.7; 3], vec![layer(red, 20.0)], on_gpu);
+            let plain = draw(Finish { metal: 0.0, ..steel }, c, vec![], on_gpu);
+            let most = painted.rgba.iter().zip(&plain.rgba).map(|(a, b)| a.abs_diff(*b)).max().unwrap();
+            assert!(most <= 1, "{most} on the GPU: {on_gpu}");
+            assert!(bare.rgba.iter().zip(&plain.rgba).any(|(a, b)| a.abs_diff(*b) > 50));
+            // half as wide as the cube: from 17.5 to 42.5
+            let four = picture(2, 2, |x, y| [[255, 0, 0, 255], [0, 255, 0, 255], [0, 0, 255, 255], [0, 0, 0, 0]][x + 2 * y]);
+            let im = draw(steel, [0.7; 3], vec![layer(four, 5.0)], on_gpu);
+            for (x, y, most) in [(22, 22, 0), (37, 22, 1), (22, 37, 2)] {
+                let p = im.pixel(x, y);
+                assert!((0..3).all(|i| i == most || i32::from(p[most]) > i32::from(p[i]) + 60), "{x},{y}: {p:?} on the GPU: {on_gpu}");
+            }
+            // seen through where the picture is, and untouched beside it
+            for (x, y) in [(38, 38), (10, 30), (30, 50), (50, 10), (15, 22)] {
+                let (a, b) = (im.pixel(x, y), bare.pixel(x, y));
+                assert!((0..3).all(|i| a[i].abs_diff(b[i]) <= 1), "{x},{y}: {a:?} {b:?} on the GPU: {on_gpu}");
+            }
+        }
     }
 
     /// A turntable GIF: frames added one at a time, scaled down to the width limit, looping;

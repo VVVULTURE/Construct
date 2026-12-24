@@ -96,25 +96,52 @@ impl GpuTracer {
             nodes.push(v4(n.min, f32::from_bits(n.first)));
             nodes.push(v4(n.max, f32::from_bits(n.count)));
         }
-        let mut mats: Vec<[f32; 4]> = vec![];
-        for (c, f) in scene.colors.iter().zip(&scene.finishes) {
-            mats.push(v4(*c, f.metal));
-            mats.push([f.roughness, f.transmission, f.pattern.id() as f32, 0.0]);
+        // two rows a material, then the pictures' layers, then their pixels, four to a row
+        let mut mats: Vec<[u32; 4]> = vec![];
+        let mut next = 2 * scene.colors.len();
+        for ((c, f), l) in scene.colors.iter().zip(&scene.finishes).zip(&scene.layers) {
+            mats.push(v4(*c, f.metal).map(f32::to_bits));
+            // where its layers begin, and how many there are
+            mats.push([f.roughness.to_bits(), f.transmission.to_bits(), f.pattern.id(), (next as u32) << 8 | l.len().min(255) as u32]);
+            next += 6 * l.len().min(255);
+        }
+        let mut pictures: Vec<&std::sync::Arc<crate::Picture>> = vec![];
+        for l in scene.layers.iter().flat_map(|l| l.iter().take(255)) {
+            // one picture used again is there once
+            let mut first = next;
+            match pictures.iter().position(|p| std::sync::Arc::ptr_eq(p, &l.picture)) {
+                Some(i) => first += pictures[..i].iter().map(|p| p.pixels().len().div_ceil(4)).sum::<usize>(),
+                None => {
+                    first += pictures.iter().map(|p| p.pixels().len().div_ceil(4)).sum::<usize>();
+                    pictures.push(&l.picture);
+                }
+            }
+            mats.extend(l.packed(first as u32));
+        }
+        for p in pictures {
+            mats.extend(p.pixels().chunks(4).map(|c| [0, 1, 2, 3].map(|i| c.get(i).map_or(0, |p| u32::from_le_bytes(*p)))));
         }
         // a binding may not be empty
-        for v in [&mut tris, &mut nodes, &mut mats] {
+        for v in [&mut tris, &mut nodes] {
             if v.is_empty() {
                 v.push([0.0; 4]);
             }
+        }
+        if mats.is_empty() {
+            mats.push([0; 4]);
         }
         let biggest = (tris.len() * 16) as u64;
         if biggest > lim.max_storage_buffer_binding_size as u64 {
             return Err(format!("the model has too many triangles for this GPU ({} MB of {} MB)", biggest >> 20, lim.max_storage_buffer_binding_size >> 20));
         }
-        let storage = |label: &str, data: &[[f32; 4]]| {
-            device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some(label), contents: bytemuck::cast_slice(data), usage: wgpu::BufferUsages::STORAGE })
+        let pixels = (mats.len() * 16) as u64;
+        if pixels > lim.max_storage_buffer_binding_size as u64 {
+            return Err(format!("the pictures on the model are too large for this GPU ({} MB of {} MB)", pixels >> 20, lim.max_storage_buffer_binding_size >> 20));
+        }
+        let storage = |label: &str, data: &[u8]| {
+            device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some(label), contents: data, usage: wgpu::BufferUsages::STORAGE })
         };
-        let (tb, nb, mb) = (storage("tris", &tris), storage("nodes", &nodes), storage("mats", &mats));
+        let (tb, nb, mb) = (storage("tris", bytemuck::cast_slice(&tris)), storage("nodes", bytemuck::cast_slice(&nodes)), storage("mats", bytemuck::cast_slice(&mats)));
         let params = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("params"),
             size: std::mem::size_of::<Params>() as u64,

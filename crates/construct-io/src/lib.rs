@@ -1087,29 +1087,69 @@ pub fn body_finish(doc: &Document, body: construct_model::BodyId) -> construct_r
     f
 }
 
+/// Where a decal's face is, as the scene has it now; none once the face is gone.
+pub fn decal_place(b: &construct_model::engine::SceneBody, d: &construct_model::decal::Decal) -> Option<(u32, construct_model::decal::FacePlace)> {
+    let face = b.face_names.iter().position(|n| *n == d.face)? as u32;
+    Some((face, construct_model::decal::place(&b.mesh, face)?))
+}
+
+/// A body's decals as layers for a render, by the face they are on. A picture that is missing
+/// or cannot be read is left out; `read` keeps those read.
+fn decal_layers(b: &construct_model::engine::SceneBody, doc: &Document, read: &mut std::collections::HashMap<String, Option<std::sync::Arc<construct_render::Picture>>>) -> Vec<(u32, construct_render::Layer)> {
+    let mut out = vec![];
+    for d in doc.decals.iter().filter(|d| d.body == b.id) {
+        let picture = read.entry(d.picture.clone()).or_insert_with(|| doc.attachments.get(&d.picture).and_then(|f| construct_render::Picture::read(f).ok()).map(std::sync::Arc::new));
+        let (Some((face, p)), Some(picture)) = (decal_place(b, d), picture.clone()) else { continue };
+        let [w, h] = picture.size().map(|n| n as f64);
+        out.push((
+            face,
+            construct_render::Layer {
+                place: construct_render::Place { origin: p.origin.as_vec3(), across: p.across.as_vec3(), up: p.up.as_vec3(), out: p.out.as_vec3(), radius: p.radius as f32 },
+                at: glam::DVec2::from(d.at).as_vec2(),
+                angle: d.angle.to_radians() as f32,
+                size: glam::DVec2::new(d.width, d.width * h / w).as_vec2(),
+                opacity: d.opacity as f32,
+                picture,
+            },
+        ));
+    }
+    out
+}
+
 /// The visible bodies of a scene as render meshes, in their appearance colours; faces with an
-/// appearance of their own are meshes of their own.
+/// appearance of their own or decals are meshes of their own.
 pub fn render_meshes(scene: &construct_model::engine::Scene, doc: &Document) -> Vec<construct_render::Mesh> {
     let linear = |srgb: [f32; 3]| srgb.map(|c| c.clamp(0.0, 1.0).powf(2.2));
     let mut out = Vec::new();
+    let mut read = Default::default();
     for (i, b) in scene.bodies.iter().enumerate().filter(|(_, b)| b.visible && !b.mesh.indices.is_empty()) {
         // an explicit colour wins; otherwise the material's own, otherwise the palette
         let srgb = doc.body_appearance.get(&b.id).copied().or(body_material_look(doc, b.id).map(|l| l.0)).unwrap_or(BODY_PALETTE[i % BODY_PALETTE.len()]);
         let (color, finish) = (linear(srgb), body_finish(doc, b.id));
-        let Some(own) = doc.face_looks.get(&b.id) else {
-            out.push(construct_render::Mesh { positions: b.mesh.positions.clone(), indices: b.mesh.indices.clone(), color, finish });
+        let layers = decal_layers(b, doc, &mut read);
+        let own = doc.face_looks.get(&b.id);
+        if own.is_none() && layers.is_empty() {
+            out.push(construct_render::Mesh { positions: b.mesh.positions.clone(), indices: b.mesh.indices.clone(), color, finish, layers: vec![] });
             continue;
-        };
+        }
         // the triangles of each appearance, the body's first
-        let mut parts: Vec<(Option<&construct_model::look::Look>, Vec<u32>)> = vec![(None, vec![])];
+        type Part<'a> = (Option<&'a construct_model::look::Look>, Option<u32>, Vec<u32>);
+        let mut parts: Vec<Part> = vec![(None, None, vec![])];
         for (t, tri) in b.mesh.indices.chunks_exact(3).enumerate() {
-            let look = b.mesh.tri_face.get(t).and_then(|f| b.face_names.get(*f as usize)).and_then(|n| own.get(n));
-            match parts.iter_mut().find(|p| p.0 == look) {
-                Some(p) => p.1.extend_from_slice(tri),
-                None => parts.push((look, tri.to_vec())),
+            let face = b.mesh.tri_face.get(t).copied();
+            let look = face.and_then(|f| b.face_names.get(f as usize)).and_then(|n| own?.get(n));
+            // with a decal straight on, what faces the other way has none
+            let away = |l: &construct_render::Layer| {
+                let [p, q, r] = [tri[0], tri[1], tri[2]].map(|i| glam::Vec3::from(b.mesh.positions[i as usize]));
+                l.place.radius == 0.0 && (q - p).cross(r - p).dot(l.place.out) <= 0.0
+            };
+            let laid = face.filter(|f| layers.iter().any(|(on, l)| on == f && !away(l)));
+            match parts.iter_mut().find(|p| p.0 == look && p.1 == laid) {
+                Some(p) => p.2.extend_from_slice(tri),
+                None => parts.push((look, laid, tri.to_vec())),
             }
         }
-        for (look, mut indices) in parts.into_iter().filter(|p| !p.1.is_empty()) {
+        for (look, laid, mut indices) in parts.into_iter().filter(|p| !p.2.is_empty()) {
             // only the points it uses
             let mut at = std::collections::HashMap::new();
             let mut positions = Vec::new();
@@ -1120,7 +1160,7 @@ pub fn render_meshes(scene: &construct_model::engine::Scene, doc: &Document) -> 
                 });
             }
             let (color, finish) = look.map_or((color, finish), |l| (linear(l.rgb), look_finish(l)));
-            out.push(construct_render::Mesh { positions, indices, color, finish });
+            out.push(construct_render::Mesh { positions, indices, color, finish, layers: layers.iter().filter(|(f, _)| Some(*f) == laid).map(|(_, l)| l.clone()).collect() });
         }
     }
     out
