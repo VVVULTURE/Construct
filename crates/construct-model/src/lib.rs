@@ -146,6 +146,8 @@ pub enum PlaneRef {
     Construction(FeatureId),
     /// A copy a pattern of a construction plane makes, by its number (the original is 1).
     Copy(FeatureId, u32),
+    /// Where one was once: what it was on may be gone, or elsewhere.
+    Fixed(construct_geom::Frame3),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -2548,6 +2550,11 @@ impl FeatureKind {
         matches!(self, FeatureKind::MeshToBrep { large: Some(true), .. } | FeatureKind::MeshEdit { op: MeshOp::Lattice { large: Some(true), .. }, .. })
     }
 
+    /// A sketch, or a plane, axis, point or origin: what has no body.
+    pub fn is_reference(&self) -> bool {
+        matches!(self, FeatureKind::Sketch { .. } | FeatureKind::ConstructionPlane { .. } | FeatureKind::ConstructionPlaneBy { .. } | FeatureKind::ConstructionAxis { .. } | FeatureKind::ConstructionPoint { .. } | FeatureKind::ConstructionPattern { .. } | FeatureKind::ComponentOrigin { .. })
+    }
+
     /// For a feature that holds a copy of another design: the embedded file, and where it came
     /// from.
     pub fn external(&self) -> Option<(&str, &str)> {
@@ -2561,7 +2568,7 @@ impl FeatureKind {
     pub fn depends_on(&self) -> BTreeSet<FeatureId> {
         let mut d = BTreeSet::new();
         let plane = |p: &PlaneRef, d: &mut BTreeSet<FeatureId>| match p {
-            PlaneRef::Origin(_) => {}
+            PlaneRef::Origin(_) | PlaneRef::Fixed(_) => {}
             PlaneRef::Face(f) => {
                 d.insert(f.body.0);
             }
@@ -3089,6 +3096,10 @@ pub struct Document {
     /// How the design is milled (not part of the timeline).
     #[serde(default, deserialize_with = "milling::from_file", serialize_with = "milling::to_file", skip_serializing_if = "Vec::is_empty")]
     pub mill_setups: Vec<milling::MillSetup>,
+    /// The design is worked on without its history: what is done to bodies goes into one base
+    /// feature.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub direct: bool,
     /// Drawings of the design (not part of the timeline).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub drawings: Vec<drawing::Drawing>,
@@ -3153,6 +3164,7 @@ impl Default for Document {
             outcomes: Vec::new(),
             unknown: Default::default(),
             mill_setups: Vec::new(),
+            direct: false,
             drawings: Vec::new(),
             sheet_rule: None,
             components: Vec::new(),

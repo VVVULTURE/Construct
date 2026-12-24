@@ -233,7 +233,12 @@ pub enum Command {
         bytes: Vec<u8>,
         bodies: Vec<crate::BaseBody>,
         features: Vec<FeatureId>,
+        /// Sketches, planes, axes, points and origins that stay, put where they are now.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        fixed: Vec<(FeatureId, FeatureKind)>,
     },
+    /// Whether what is done to bodies is kept as history.
+    SetDirect { on: bool },
 }
 
 #[derive(Debug, Clone, PartialEq, thiserror::Error)]
@@ -473,7 +478,8 @@ impl Command {
                 all.extend(based);
                 forget(doc, &all, |b| all.contains(&b.0));
             }
-            Command::Bake { attachment, bytes, bodies, features } => {
+            Command::SetDirect { on } => doc.direct = *on,
+            Command::Bake { attachment, bytes, bodies, features, fixed } => {
                 let all: BTreeSet<FeatureId> = features.iter().copied().collect();
                 let first = doc.features.iter().position(|f| all.contains(&f.id)).ok_or_else(|| inv("there is nothing to bake".into()))?;
                 if let Some(id) = all.iter().find(|id| doc.index_of(**id).is_none()) {
@@ -503,6 +509,13 @@ impl Command {
                     *r = (*r + 1).saturating_sub(active).min(doc.features.len());
                 }
                 doc.rollback = doc.rollback.filter(|r| *r < doc.features.len());
+                for (id, kind) in fixed {
+                    let f = doc.feature_mut(*id).ok_or(CommandError::NoFeature(*id))?;
+                    if !(f.kind.is_reference() && kind.is_reference()) {
+                        return Err(inv(format!("{} cannot be put where it is", f.name)));
+                    }
+                    f.kind = kind.clone();
+                }
                 // what stays has to have all it reads before it
                 for (k, f) in doc.features.iter().enumerate() {
                     for d in doc.needs(&f.kind) {
@@ -1012,6 +1025,7 @@ impl Command {
             Command::SetMeta { .. } => "Document properties".into(),
             Command::Attach { .. } => "Embed file".into(),
             Command::Bake { .. } => "Bake history".into(),
+            Command::SetDirect { on } => if *on { "Work without history" } else { "Keep history" }.into(),
         }
     }
 }

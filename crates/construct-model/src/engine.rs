@@ -1581,6 +1581,13 @@ impl Engine {
                 x: DVec3::Y,
                 y: DVec3::Z,
             },
+            PlaneRef::Fixed(f) => {
+                let ok = (f.x.length() - 1.0).abs().max((f.y.length() - 1.0).abs()).max(f.x.dot(f.y).abs()) < 1e-6 && f.origin.is_finite();
+                if !ok {
+                    return Err("the fixed plane is damaged".into());
+                }
+                *f
+            }
             PlaneRef::Construction(id) => *st
                 .planes
                 .get(id)

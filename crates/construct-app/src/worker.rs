@@ -19,6 +19,11 @@ pub enum Job {
         doc: Box<Document>,
         ask: construct_io::analysis::Ask,
     },
+    /// What puts the last step of a design without history into its base feature.
+    Settle {
+        rev: u64,
+        doc: Box<Document>,
+    },
     /// The part, stock and zero of a milling setup.
     Mill {
         number: u64,
@@ -50,6 +55,7 @@ pub enum Done {
     Stopped { rev: u64 },
     Message(Result<String, String>),
     Sheet { face: construct_model::FaceRef, result: Result<construct_model::engine::SheetCheck, String> },
+    Settled { rev: u64, result: Result<Option<construct_model::command::Command>, String> },
     Milling { number: u64, result: Result<construct_io::milling::Job, String> },
     Analysed { number: u64, result: Result<construct_io::analysis::Found, String> },
     Measured { number: u64, result: Result<construct_model::measure::Measured, String> },
@@ -143,6 +149,17 @@ fn run(engine: &mut Engine, job: Job, done: &Sender<Done>, now: &Mutex<Now>) {
                 "the geometry kernel failed".to_string()
             });
             let _ = done.send(Done::Analysed { number, result });
+        }
+        Job::Settle { rev, doc } => {
+            let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let scene = engine.recompute(&doc);
+                construct_io::settle_commands(engine, &scene, &doc)
+            }));
+            let result = r.unwrap_or_else(|_| {
+                engine.reset();
+                Err("the geometry kernel failed".into())
+            });
+            let _ = done.send(Done::Settled { rev, result });
         }
         Job::Mill { number, doc, name } => {
             let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {

@@ -1429,7 +1429,6 @@ mod look_tests {
 /// what the engine worked out last, for this design.
 pub fn bake_commands(engine: &mut Engine, scene: &Scene, doc: &Document) -> Result<Vec<construct_model::command::Command>, String> {
     use construct_model::command::Command;
-    use construct_model::FeatureKind as K;
     if scene.errors() > 0 {
         return Err("fix the features with errors first".into());
     }
@@ -1454,16 +1453,82 @@ pub fn bake_commands(engine: &mut Engine, scene: &Scene, doc: &Document) -> Resu
     while let Some(f) = next.pop() {
         for d in doc.needs(&f.kind) {
             if let Some(i) = doc.index_of(d).filter(|i| *i < at)
-                && matches!(doc.features[i].kind, K::Sketch { .. } | K::ConstructionPlane { .. } | K::ConstructionPlaneBy { .. } | K::ConstructionAxis { .. } | K::ConstructionPoint { .. } | K::ConstructionPattern { .. } | K::ComponentOrigin { .. })
+                && doc.features[i].kind.is_reference()
                 && stays.insert(d)
             {
                 next.push(&doc.features[i]);
             }
         }
     }
-    let features = doc.features[..at].iter().map(|f| f.id).filter(|f| !stays.contains(f)).collect();
-    let bake = Command::Bake { attachment: key, bytes: text.into_bytes(), bodies, features };
+    let features: Vec<_> = doc.features[..at].iter().map(|f| f.id).filter(|f| !stays.contains(f)).collect();
+    let bake = Command::Bake { attachment: key, bytes: text.into_bytes(), bodies, features, fixed: vec![] };
+    checked(engine, doc, bake).map(|b| vec![b])
+}
 
+/// What working without history leaves in the timeline.
+fn stays(f: &construct_model::Feature) -> bool {
+    use construct_model::FeatureKind as K;
+    f.kind.is_reference() || matches!(f.kind, K::Joint { .. } | K::Constrain { .. })
+}
+
+/// Whether a design worked on without history has steps that would go into its base feature.
+pub fn settles(doc: &Document) -> bool {
+    doc.direct && doc.rollback.is_none() && doc.features.iter().any(|f| !stays(f) && !matches!(f.kind, construct_model::FeatureKind::Base { .. }))
+}
+
+/// The same for a design worked on without history: all that was done to bodies goes into the
+/// base feature. Sketches, planes, axes, points and origins stay, where they are now, and so do
+/// joints that leave the bodies where they are. None where there is nothing to put away.
+pub fn settle_commands(engine: &mut Engine, scene: &Scene, doc: &Document) -> Result<Option<construct_model::command::Command>, String> {
+    use construct_model::command::Command;
+    use construct_model::{AlignOn, AxisDef, FeatureKind as K, PlaneRef, PointDef};
+    if !settles(doc) || scene.errors() > 0 {
+        return Ok(None);
+    }
+    if let Some(m) = scene.bodies.iter().find(|b| matches!(b.kind, SceneBodyKind::Mesh)) {
+        return Err(format!("{} is a mesh body, which a base feature cannot have", m.name));
+    }
+    let ids: Vec<_> = scene.bodies.iter().map(|b| b.id).collect();
+    let features: Vec<_> = doc.features.iter().filter(|f| !stays(f)).map(|f| f.id).collect();
+    if ids.is_empty() {
+        return Err("there are no bodies left to keep".into());
+    }
+    // what reads what goes, or something that does
+    let mut loose: std::collections::BTreeSet<_> = features.iter().copied().collect();
+    let mut fixed = vec![];
+    for f in doc.features.iter().filter(|f| f.kind.is_reference()) {
+        let reads = doc.needs(&f.kind).iter().any(|d| loose.contains(d));
+        if !reads && !matches!(f.kind, K::ComponentOrigin { .. }) {
+            continue;
+        }
+        loose.insert(f.id);
+        let lost = || format!("{} is not there to be put where it is", f.name);
+        let mm = |p: glam::DVec3| p.to_array().map(|v| format!("{v} mm"));
+        let kind = match &f.kind {
+            K::Sketch { sketch, projected, .. } => {
+                let s = scene.sketches.get(&f.id).ok_or_else(lost)?;
+                // what was projected into it is part of it from now
+                let sketch = if projected.is_empty() { sketch.clone() } else { s.sketch.clone() };
+                K::Sketch { plane: PlaneRef::Fixed(s.frame), sketch, projected: vec![] }
+            }
+            K::ConstructionPlane { .. } | K::ConstructionPlaneBy { .. } => K::ConstructionPlane { base: PlaneRef::Fixed(*scene.planes.get(&f.id).ok_or_else(lost)?), offset: "0 mm".into() },
+            K::ConstructionAxis { .. } => {
+                let (p, d) = scene.axes.get(&f.id).ok_or_else(lost)?;
+                K::ConstructionAxis { def: AxisDef::TwoPoints(mm(*p), mm(*p + d.normalize() * 10.0)) }
+            }
+            K::ConstructionPoint { .. } => K::ConstructionPoint { def: PointDef::On(AlignOn::Place { place: mm(*scene.points.get(&f.id).ok_or_else(lost)?) }) },
+            K::ComponentOrigin { .. } => K::ComponentOrigin { base: PlaneRef::Fixed(*scene.plane_copies.get(&(f.id, 1)).ok_or_else(lost)?), translate: ["0 mm", "0 mm", "0 mm"].map(String::from), angle: "0 deg".into() },
+            _ => return Err(format!("{} cannot do without the history", f.name)),
+        };
+        fixed.push((f.id, kind));
+    }
+    let (text, bodies) = engine.based(&ids)?;
+    let key = (1..).map(|n| if n == 1 { "base.og".to_string() } else { format!("base-{n}.og") }).find(|k| !doc.attachments.contains_key(k)).expect("there is a free name");
+    checked(engine, doc, Command::Bake { attachment: key, bytes: text.into_bytes(), bodies, features, fixed }).map(Some)
+}
+
+/// Works the design out with a base feature in it, and refuses that if anything comes out otherwise.
+fn checked(engine: &mut Engine, doc: &Document, bake: construct_model::command::Command) -> Result<construct_model::command::Command, String> {
     // the whole design before and after
     let whole = |doc: &Document| Document { rollback: None, ..doc.clone() };
     let (was, mut trial) = (whole(doc), doc.clone());
@@ -1485,16 +1550,25 @@ pub fn bake_commands(engine: &mut Engine, scene: &Scene, doc: &Document) -> Resu
         SceneBodyKind::Sheet { area, .. } => *area,
         SceneBodyKind::Mesh => 0.0,
     };
+    let there = |b: &construct_model::engine::SceneBody| match &b.kind {
+        SceneBodyKind::Solid { mass: Some(m), .. } => Some((m.centroid, (m.bbox_max - m.bbox_min).length())),
+        _ => None,
+    };
     for b in &was.bodies {
         let same = now.body(b.id).is_some_and(|n| (size(n) - size(b)).abs() <= 1e-6 * size(b).abs());
         if !same {
             return Err(format!("{} would come out otherwise", b.name));
         }
+        if let (Some((a, long)), Some((c, _))) = (there(b), now.body(b.id).and_then(there))
+            && a.distance(c) > 1e-6 * (long + a.length())
+        {
+            return Err(format!("{} would come out elsewhere", b.name));
+        }
     }
     if called(engine, &now) != names {
         return Err("other bodies or faces would come out".into());
     }
-    Ok(vec![bake])
+    Ok(bake)
 }
 
 #[cfg(test)]

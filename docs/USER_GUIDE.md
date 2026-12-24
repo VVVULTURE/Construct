@@ -176,6 +176,15 @@ lines are its cage: the smooth body is drawn towards it. While the form is open 
 An open form is a surface; closed, it is a solid for holes, joins and cuts. Shell does not work on
 rounded forms: use an open form and Thicken instead.
 
+## With and without history
+
+Every step goes into the timeline and can be changed later. When that is not wanted:
+
+- **Bake history** (Design, Modify) puts the bodies in the place of the features before the timeline's marker. What comes after the marker goes on working, as bodies, faces and edges keep their names. If something would come out otherwise it says so and changes nothing.
+- **Work without history** (Design, Modify) does that after every step by itself. Sketches and planes stay where they are, also when the face they were on moves. The timeline says "Without history"; **Keep history** beside it goes back to steps being kept.
+
+Undo works as always, and brings baked features back.
+
 ## Animation
 
 Choose ANIMATION in the workspace list. A *storyboard* is a list of things that happen by time; the

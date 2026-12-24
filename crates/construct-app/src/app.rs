@@ -24,6 +24,8 @@ mod sim;
 mod light;
 #[path = "millui.rs"]
 mod millui;
+#[path = "direct.rs"]
+mod direct;
 #[path = "joinui.rs"]
 mod joinui;
 #[path = "tries.rs"]
@@ -270,6 +272,8 @@ pub struct App {
     watch: card::Watch,
     camlib: CamLib,
     confirm_bake: bool,
+    /// The state whose last step was asked to go into the base feature.
+    settling: Option<u64>,
     addins: Vec<Result<construct_io::addin::AddIn, (std::path::PathBuf, String)>>,
     addin_open: Option<(construct_io::addin::AddIn, Vec<String>)>,
     /// Scripts in the add-ins folder.
@@ -595,6 +599,7 @@ impl App {
             model_extent: 100.0,
             camlib: CamLib::of(None),
             confirm_bake: false,
+            settling: None,
             addins: vec![],
             addin_open: None,
             scripts: vec![],
@@ -914,6 +919,7 @@ impl App {
                 Done::Stopped { rev } => self.work_stopped(rev),
                 Done::Sheet { face, result } => self.sheet_checked(face, result),
                 Done::Milling { number, result } => self.mills_given(number, result),
+                Done::Settled { rev, result } => self.settled(rev, result),
                 Done::Measured { number, result } => self.measured(number, result),
                 Done::Analysed { number, result } => self.analysed(number, result),
                 Done::Message(Ok(m)) => self.info(m),
@@ -924,6 +930,7 @@ impl App {
             self.motion_on();
             if self.dialog.is_none() && self.sketch.is_none() && !self.playing() {
                 self.take_in();
+                self.settle();
             }
         }
         // the next place of a playing joint, once the last one is on screen
@@ -2285,6 +2292,7 @@ impl App {
             PlaneRef::Origin(OriginPlane::XY) => Some(construct_geom::Frame3::WORLD),
             PlaneRef::Origin(OriginPlane::XZ) => Some(through(DVec3::X, DVec3::Z)),
             PlaneRef::Origin(OriginPlane::YZ) => Some(through(DVec3::Y, DVec3::Z)),
+            PlaneRef::Fixed(f) => Some(*f),
             PlaneRef::Construction(id) => s.planes.get(id).copied(),
             PlaneRef::Copy(id, n) => s.plane_copies.get(&(*id, *n)).copied(),
             PlaneRef::Face(_) => None,
@@ -5411,6 +5419,7 @@ fn plane_label(p: &PlaneRef) -> String {
     match p {
         PlaneRef::Origin(o) => format!("{o:?} plane"),
         PlaneRef::Face(f) => labels::face(&f.name),
+        PlaneRef::Fixed(_) => "where it was".into(),
         PlaneRef::Construction(id) => labels::feature(&id.to_string()),
         PlaneRef::Copy(id, n) => CONSTRUCTION.with(|c| c.borrow().0.iter().find(|x| x.0 == *p).map(|x| x.1.clone())).unwrap_or_else(|| format!("plane {n} of {id}")),
     }
@@ -9070,6 +9079,16 @@ impl App {
         let mut tl_items: Vec<(String, egui::Rect)> = Vec::new();
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 2.0;
+            if self.doc.direct {
+                ui.label(RichText::new("Without history").strong()).on_hover_text("What is done to bodies goes into the base feature and is not kept as steps.");
+                ui.add_space(4.0);
+                let r = ui.button("Keep history").on_hover_text("From now on every step is kept in the timeline again");
+                tl_items.push(("tl-history".into(), r.rect));
+                if r.clicked() {
+                    self.set_direct(false);
+                }
+                ui.add_space(8.0);
+            }
             let playing = self.tl.playing.is_some();
             self.tl.buttons.clear();
             for (k, tip) in [
@@ -9515,6 +9534,7 @@ impl App {
                 }
             }
             "bake" => self.confirm_bake = true,
+            "direct" => self.set_direct(!self.doc.direct),
             "import_sketch" => self.import_sketch(),
             "export_drawing" => self.export_drawing(0.0),
             "export_exploded" => self.export_drawing(1.0),

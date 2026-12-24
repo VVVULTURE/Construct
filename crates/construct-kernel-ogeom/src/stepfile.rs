@@ -365,7 +365,7 @@ pub fn sets_apart(text: &str) -> Option<String> {
         return None;
     }
     let f = File::new(text);
-    let mut next = f.0.keys().max()? + 1;
+    let mut next = f.0.keys().max()?.checked_add(1).filter(|n| *n < 1 << 60)?;
     let mut more = String::new();
     for (_, s) in f.with("ITEM_IDENTIFIED_REPRESENTATION_USAGE") {
         let Some(a) = args(s, "ITEM_IDENTIFIED_REPRESENTATION_USAGE").filter(|a| a.len() == 5) else { continue };

@@ -81,7 +81,7 @@ impl Run {
         a.recovery = crate::recovery::Copies::new(Some(copies()), folder("old"));
         Run { a, ctx, time: 0.0, last: egui::Pos2::ZERO, textures: None, shapes: vec![], nodes: vec![], size: egui::vec2(1400.0, 900.0) }
     }
-    fn add(&mut self, side: &str) -> FeatureId {
+    pub fn add(&mut self, side: &str) -> FeatureId {
         self.a.apply(Command::AddFeature { name: None, kind: sized(side), index: None }).unwrap().feature.unwrap()
     }
     /// The view as it is once everything asked for is worked out.

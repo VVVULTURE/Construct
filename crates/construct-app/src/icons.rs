@@ -647,6 +647,12 @@ pub fn paint(p: &Painter, r: Rect, key: &str) {
             }
             s.line(&[(0.10, 0.74), (0.10, 0.94), (0.90, 0.94), (0.90, 0.74)], INK);
         }
+        "direct" => {
+            // a solid pulled at one face, with no timeline below
+            s.cube(0.14, 0.26, 0.42, 0.30);
+            s.line(&[(0.62, 0.40), (0.94, 0.40)], BLUE);
+            s.line(&[(0.84, 0.30), (0.94, 0.40), (0.84, 0.50)], BLUE);
+        }
         "bake" => {
             // a solid above a timeline that is struck out
             s.cube(0.26, 0.10, 0.40, 0.30);

@@ -199,3 +199,52 @@ fn a_damaged_base_says_so() {
     bodies.pop();
     assert!(engine().recompute(&d).errors() == 1);
 }
+
+/// Without history a step goes into the base, and what stays is where it was, though the face
+/// it was on has gone elsewhere.
+#[test]
+fn without_history_what_stays_is_where_it_was() {
+    use construct_io::settle_commands;
+    let (mut doc, mut h) = (Document::new("d"), History::new());
+    let mut e = engine();
+    let settle = |doc: &mut Document, h: &mut History, e: &mut Engine| {
+        let s = e.recompute(doc);
+        assert_eq!(s.errors(), 0);
+        let c = settle_commands(e, &s, doc).unwrap().unwrap();
+        h.amend(doc, &c).unwrap();
+        let s = e.recompute(doc);
+        assert_eq!(s.errors(), 0, "{:?}", s.status);
+        s
+    };
+    let a = block(&mut doc, &mut h, ["0", "0", "0"], ["40", "30", "10"]);
+    let top = FaceRef { body: a, name: format!("{}:+z", a.0), hint: None };
+    assert!(!construct_io::settles(&doc));
+    h.apply(&mut doc, &Command::SetDirect { on: true }).unwrap();
+    settle(&mut doc, &mut h, &mut e);
+    let sk = add(&mut doc, &mut h, FeatureKind::Sketch { plane: PlaneRef::Face(top.clone()), sketch: round([20.0, 15.0], 3.0), projected: vec![ProjectRef::Face(top.clone())] });
+    let plane = add(&mut doc, &mut h, FeatureKind::ConstructionPlane { base: PlaneRef::Face(top.clone()), offset: "5".into() });
+    let axis = add(&mut doc, &mut h, FeatureKind::ConstructionAxis { def: AxisDef::NormalToFace(top.clone()) });
+    let free = add(&mut doc, &mut h, FeatureKind::ConstructionPlane { base: PlaneRef::Origin(OriginPlane::XY), offset: "7".into() });
+    // only sketches and planes: nothing to put away
+    assert!(!construct_io::settles(&doc));
+    let was = e.recompute(&doc);
+    // the face goes up by 2, and a hole is made through the sketch
+    add(&mut doc, &mut h, FeatureKind::PressPull { faces: vec![top], distance: "2".into(), });
+    let s = settle(&mut doc, &mut h, &mut e);
+    assert!((volumes(&s)[0].1 - 40.0 * 30.0 * 12.0).abs() < 1e-6);
+    assert_eq!(doc.features.len(), 5);
+    assert_eq!((s.planes[&plane], s.sketches[&sk].frame), (was.planes[&plane], was.sketches[&sk].frame));
+    assert!(s.axes[&axis].0.distance(was.axes[&axis].0) < 1e-9);
+    // the same areas, by the same names, what was projected with them
+    let regions = |s: &Scene| s.sketches[&sk].regions.iter().map(|r| format!("{r:?}")).collect::<Vec<_>>();
+    assert_eq!(regions(&s), regions(&was));
+    assert!(matches!(&doc.feature(free).unwrap().kind, FeatureKind::ConstructionPlane { base: PlaneRef::Origin(_), .. }));
+    let area = 40.0 * 30.0 - 9.0 * std::f64::consts::PI;
+    add(&mut doc, &mut h, drill(sk, a));
+    let s = settle(&mut doc, &mut h, &mut e);
+    // the sketch stayed 2 below the top now: its profile, the ring round the circle, goes 4 down
+    // from there, inside
+    assert!((volumes(&s)[0].1 - 40.0 * 30.0 * 12.0 + 4.0 * area).abs() < 1e-6, "{:?}", volumes(&s));
+    assert_eq!((doc.features.len(), doc.attachments.len()), (5, 1));
+    assert_eq!(construct_io::from_bytes(&construct_io::to_bytes(&doc).unwrap()).unwrap(), doc);
+}
