@@ -295,6 +295,7 @@ Every push to `main` publishes a GitHub Release, versioned `<crate version>.<bui
 * Draft takes rounded edges beside the drafted faces along. Before, a rounded rim stayed where it was and hung over the leaning sides; designs with such a draft change when they are opened.
 * Fixed: Delete Face on the round of a half circle, such as the end of a slot, gave a damaged body.
 * Fixed: Press Pull on a part that had a ring-shaped round anywhere (such as at the foot of a boss) could give a damaged body with a wrong volume, without saying so.
+* Simulation: **How it swings**, the rates at which a part swings by itself, each shown swinging, and whether a motor of yours would make it shake.
 * Stress studies can follow a part in time: a load that is there at once, a blow, or a fall on a hard floor, with a time slider and charts of places on the part.
 * Studies draw the part as it moves, at its true size or enlarged, and the shape it buckles in; they say how far they are, and stop within about a second.
 * Fixed: a mirrored shell of a pointed cone was drawn as something else.
