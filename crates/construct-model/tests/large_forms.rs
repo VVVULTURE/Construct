@@ -17,7 +17,7 @@ fn what_a_large_form_costs() {
         let mut lap = || std::mem::replace(&mut t, Instant::now()).elapsed().as_secs_f64() * 1e3;
         let p = construct_form::patches(&c).unwrap();
         let patches = lap();
-        let w = Patchwork { points: p.points, curves: p.curves.into_iter().map(|(e, c)| (e.map(|x| x as usize), c)).collect(), faces: p.faces.into_iter().map(|f| PatchFace { spans: f.spans, net: f.net, sides: f.sides }).collect() };
+        let w = Patchwork { points: p.points, curves: p.curves.into_iter().map(|(e, c)| (e.map(|x| x as usize), c)).collect(), faces: p.faces.into_iter().map(|f| PatchFace { spans: [f.spans; 2], net: f.net, sides: f.sides }).collect() };
         lap();
         let mut k = OgeomSession::new();
         let out = k.patchwork(&w).unwrap();

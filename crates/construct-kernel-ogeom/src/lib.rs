@@ -5,6 +5,7 @@
 //! adapter interns ogeom shapes behind integer handles and turns that history into the
 //! backend-neutral [`Lineage`] Construct's naming layer consumes.
 
+mod blend;
 mod facets;
 
 mod weigh;
@@ -3648,12 +3649,15 @@ impl KernelSession for OgeomSession {
         let mut used = vec![0; edges.len()];
         let mut faces = Vec::with_capacity(of.faces.len());
         for f in &of.faces {
-            let (w, m) = (f.spans + 3, f.spans as f64);
-            let grid = ControlGrid::new(f.net.iter().map(|c| p(*c)).collect(), w, w).map_err(err)?;
+            let ([l, w], [mu, mv]) = (f.spans.map(|s| s + 3), f.spans.map(|s| s as f64));
+            if f.net.len() != l * w {
+                return Err(KernelError::Invalid("a patch has too few points or too many".into()));
+            }
+            let grid = ControlGrid::new(f.net.iter().map(|c| p(*c)).collect(), l, w).map_err(err)?;
             // a flat one is a plane, whatever it does within itself
             let area: DVec3 = {
                 let at = |i: usize, j: usize| f.net[i * w + j];
-                let rim: Vec<DVec3> = (0..w - 1).map(|k| at(k, 0)).chain((0..w - 1).map(|k| at(w - 1, k))).chain((1..w).rev().map(|k| at(k, w - 1))).chain((1..w).rev().map(|k| at(0, k))).collect();
+                let rim: Vec<DVec3> = (0..l - 1).map(|k| at(k, 0)).chain((0..w - 1).map(|k| at(l - 1, k))).chain((1..l).rev().map(|k| at(k, w - 1))).chain((1..w).rev().map(|k| at(0, k))).collect();
                 (1..rim.len() - 1).map(|k| (rim[k] - rim[0]).cross(rim[k + 1] - rim[0])).sum()
             };
             let flat = area.try_normalize().filter(|n| f.net.iter().all(|q| (*q - f.net[0]).dot(*n).abs() < 1e-9));
@@ -3666,10 +3670,10 @@ impl KernelSession for OgeomSession {
             };
             let surface = match &plane {
                 Some(fr) => ogeom::geom::SurfaceGeometry::Plane(ogeom::geom::PlaneSurface::new(ogeom::math::Plane::new(frame(fr)?))),
-                None => ogeom::geom::SurfaceGeometry::BSpline(ogeom::geom::BSplineSurface::new(knots(f.spans)?, knots(f.spans)?, &grid, T).map_err(err)?),
+                None => ogeom::geom::SurfaceGeometry::BSpline(ogeom::geom::BSplineSurface::new(knots(f.spans[0])?, knots(f.spans[1])?, &grid, T).map_err(err)?),
             };
             let id = self.model.geometry_mut().add_surface(surface);
-            let corner = [Point2::new(0.0, 0.0), Point2::new(m, 0.0), Point2::new(m, m), Point2::new(0.0, m)];
+            let corner = [Point2::new(0.0, 0.0), Point2::new(mu, 0.0), Point2::new(mu, mv), Point2::new(0.0, mv)];
             let mut ring = Vec::with_capacity(4);
             for (k, (e, along)) in f.sides.iter().enumerate() {
                 let (edge, long, straight) = edges.get(*e).ok_or_else(|| KernelError::Invalid("a patch has a side that is not there".into()))?.clone();
@@ -3709,6 +3713,10 @@ impl KernelSession for OgeomSession {
         // a shell used the other way round has its faces so too
         let faces = self.faces(body)?;
         Ok(OpOut { body, lineage: Lineage { faces: faces.into_iter().map(|f| (f, vec![])).collect() }, warnings: vec![] })
+    }
+
+    fn blend(&mut self, from: &BlendSide, to: &BlendSide) -> KResult<OpOut> {
+        self.blend_edges([from, to])
     }
 
     fn unify(&mut self, body: BodyH) -> KResult<OpOut> {

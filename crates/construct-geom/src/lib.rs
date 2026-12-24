@@ -156,6 +156,15 @@ pub struct FillSide {
     pub other: bool,
 }
 
+/// One side of a skin between two runs of edges: how it meets the faces there, and how strongly
+/// it holds to their way (1 is usual).
+#[derive(Debug, Clone)]
+pub struct BlendSide {
+    pub edges: Vec<FillSide>,
+    pub meet: Meeting,
+    pub weight: f64,
+}
+
 /// The second size of an unequal chamfer.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum ChamferSecond {
@@ -405,8 +414,9 @@ pub struct Patchwork {
 
 #[derive(Debug, Clone)]
 pub struct PatchFace {
-    pub spans: usize,
-    /// (spans + 3)² control points, v running fastest; the face looks the way u × v does.
+    /// Along u and along v.
+    pub spans: [usize; 2],
+    /// Three control points more than spans each way, v running fastest; the face looks the way u × v does.
     pub net: Vec<DVec3>,
     /// The curves along v = 0, u = 1, v = 1 and u = 0, going round, and whether each runs that way.
     pub sides: [(usize, bool); 4],
@@ -765,6 +775,10 @@ pub trait KernelSession: Send {
     /// the curves and points given.
     fn fill(&mut self, _sides: &[FillSide], _curves: &[(Frame3, Vec<PSeg>)], _points: &[DVec3]) -> KResult<OpOut> {
         Err(KernelError::Unsupported("boundary patch".into()))
+    }
+    /// A skin from one run of edges to another, going on from the faces beside them.
+    fn blend(&mut self, _from: &BlendSide, _to: &BlendSide) -> KResult<OpOut> {
+        Err(KernelError::Unsupported("a blend between edges".into()))
     }
     /// Strips `distance` wide standing on edges, leaned by `angle` about them, sewn where they
     /// meet; gaps at open corners are filled round, or the strips run on to a mitre. One body

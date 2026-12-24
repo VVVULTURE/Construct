@@ -14,7 +14,7 @@ fn work(c: &Cage) -> (Patchwork, f64) {
         Patchwork {
             points: p.points,
             curves: p.curves.into_iter().map(|(e, c)| (e.map(|x| x as usize), c)).collect(),
-            faces: p.faces.into_iter().map(|f| PatchFace { spans: f.spans, net: f.net, sides: f.sides }).collect(),
+            faces: p.faces.into_iter().map(|f| PatchFace { spans: [f.spans; 2], net: f.net, sides: f.sides }).collect(),
         },
         v,
     )
@@ -118,7 +118,7 @@ fn a_form_through_itself_is_told() {
     let mut out = sound.clone();
     let right = { let mut k = OgeomSession::new(); let b = k.patchwork(&sound).unwrap().body; k.mass(b).unwrap().volume };
     for f in &mut out.faces {
-        let w = f.spans + 3;
+        let w = f.spans[1] + 3;
         f.net = (0..w * w).map(|i| f.net[(i % w) * w + i / w]).collect();
         let s = f.sides;
         f.sides = [s[3], s[2], s[1], s[0]].map(|(e, a)| (e, !a));

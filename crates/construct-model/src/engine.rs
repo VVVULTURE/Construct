@@ -3749,7 +3749,7 @@ impl Engine {
                     let work = construct_geom::Patchwork {
                         points: made.points.iter().map(|p| at.to_world(p.truncate()) + at.z() * p.z).collect(),
                         curves: made.curves.iter().map(|(e, c)| (e.map(|x| x as usize), c.iter().map(|p| at.to_world(p.truncate()) + at.z() * p.z).collect())).collect(),
-                        faces: made.faces.iter().map(|f| construct_geom::PatchFace { spans: f.spans, net: f.net.iter().map(|p| at.to_world(p.truncate()) + at.z() * p.z).collect(), sides: f.sides }).collect(),
+                        faces: made.faces.iter().map(|f| construct_geom::PatchFace { spans: [f.spans; 2], net: f.net.iter().map(|p| at.to_world(p.truncate()) + at.z() * p.z).collect(), sides: f.sides }).collect(),
                     };
                     let mut out = self.kernel.patchwork(&work).map_err(ke)?;
                     // by the face of the cage; the parts of one with other than four sides are numbered

@@ -8,7 +8,7 @@ use glam::DVec3;
 const GAUSS: [(f64, f64); 4] = [(0.069_431_844_202_973_71, 0.173_927_422_568_726_93), (0.330_009_478_207_571_87, 0.326_072_577_431_273_07), (0.669_990_521_792_428_1, 0.326_072_577_431_273_07), (0.930_568_155_797_026_3, 0.173_927_422_568_726_93)];
 
 /// How much each of the four control points of a span counts at `t`, and for the slope there.
-fn weights(spans: usize, span: usize, t: f64) -> ([f64; 4], [f64; 4]) {
+pub(super) fn weights(spans: usize, span: usize, t: f64) -> ([f64; 4], [f64; 4]) {
     let knot = |i: usize| (i as f64 - 3.0).clamp(0.0, spans as f64);
     let mut n = [1.0, 0.0, 0.0, 0.0];
     let mut low = n;
@@ -33,10 +33,10 @@ fn weights(spans: usize, span: usize, t: f64) -> ([f64; 4], [f64; 4]) {
 }
 
 fn place(f: &PatchFace, u: f64, v: f64) -> DVec3 {
-    let w = f.spans + 3;
-    let span = |t: f64| (t.floor().max(0.0) as usize).min(f.spans - 1);
-    let (i, j) = (span(u), span(v));
-    let ((a, _), (b, _)) = (weights(f.spans, i, u), weights(f.spans, j, v));
+    let ([m, n], w) = (f.spans, f.spans[1] + 3);
+    let span = |t: f64, n: usize| (t.floor().max(0.0) as usize).min(n - 1);
+    let (i, j) = (span(u, m), span(v, n));
+    let ((a, _), (b, _)) = (weights(m, i, u), weights(n, j, v));
     (0..4).map(|x| (0..4).map(|y| f.net[(i + x) * w + j + y] * (a[x] * b[y])).sum::<DVec3>()).sum()
 }
 
@@ -48,13 +48,13 @@ pub fn weigh(of: &Patchwork) -> Option<MassProps> {
     // the furthest place so far each way, and on which face
     let mut far = [(f64::NEG_INFINITY, 0, 0.0, 0.0); 6];
     for (k, f) in of.faces.iter().enumerate() {
-        let w = f.spans + 3;
-        let at: Vec<_> = (0..f.spans).flat_map(|s| GAUSS.map(|(t, g)| (s, t, g, weights(f.spans, s, s as f64 + t)))).collect();
-        for (i, t, gu, (a, da)) in &at {
+        let w = f.spans[1] + 3;
+        let [along, over] = f.spans.map(|n| (0..n).flat_map(|s| GAUSS.map(|(t, g)| (s, t, g, weights(n, s, s as f64 + t)))).collect::<Vec<_>>());
+        for (i, t, gu, (a, da)) in &along {
             // the lines across, first
             let row = |by: &[f64; 4]| -> Vec<DVec3> { (0..w).map(|j| (0..4).map(|x| (f.net[(i + x) * w + j] - mid) * by[x]).sum()).collect() };
             let (here, slope) = (row(a), row(da));
-            for (j, s, gv, (b, db)) in &at {
+            for (j, s, gv, (b, db)) in &over {
                 let sum = |r: &[DVec3], by: &[f64; 4]| (0..4).map(|y| r[j + y] * by[y]).sum::<DVec3>();
                 let q = sum(&here, b);
                 let n = sum(&slope, b).cross(sum(&here, db)) * (gu * gv);
@@ -83,10 +83,10 @@ pub fn weigh(of: &Patchwork) -> Option<MassProps> {
     let reach = far.iter().enumerate().map(|(d, (_, k, u, v))| {
         let f = &of.faces[*k];
         let much = |u: f64, v: f64| { let q = place(f, u, v); if d < 3 { q[d] } else { -q[d - 3] } };
-        let (m, mut u, mut v, mut step) = (f.spans as f64, *u, *v, 0.25);
+        let ([m, n], mut u, mut v, mut step) = (f.spans.map(|s| s as f64), *u, *v, 0.25);
         let mut best = much(u, v);
         while step > 1e-7 {
-            let next = [(step, 0.0), (-step, 0.0), (0.0, step), (0.0, -step)].map(|(a, b)| ((u + a).clamp(0.0, m), (v + b).clamp(0.0, m))).map(|(a, b)| (much(a, b), a, b)).into_iter().max_by(|a, b| a.0.total_cmp(&b.0));
+            let next = [(step, 0.0), (-step, 0.0), (0.0, step), (0.0, -step)].map(|(a, b)| ((u + a).clamp(0.0, m), (v + b).clamp(0.0, n))).map(|(a, b)| (much(a, b), a, b)).into_iter().max_by(|a, b| a.0.total_cmp(&b.0));
             match next {
                 Some(n) if n.0 > best => (best, u, v) = n,
                 _ => step /= 2.0,
