@@ -189,8 +189,9 @@ pub struct SizeFigures {
 pub struct ToleranceFigures {
     pub size: Option<f64>,
     pub round: bool,
-    /// How many datums it names, where that can be told.
-    pub datums: Option<usize>,
+    /// The datums it names, where that can be told: several that are one as `A-B`, and nothing for
+    /// one that is not in a system of them, which ogeom reads.
+    pub datums: Option<Vec<String>>,
     pub odd: Option<String>,
 }
 
@@ -327,18 +328,29 @@ pub fn figures(text: &str) -> (Vec<SizeFigures>, Vec<ToleranceFigures>) {
         }
         // its datums: in a system of them, or each by itself
         let named = args(s, "GEOMETRIC_TOLERANCE_WITH_DATUM_REFERENCE").and_then(|d| d.first().copied()).or_else(|| a.get(4).copied()).unwrap_or("");
-        out.datums = refs(named).into_iter().map(|d| match args(f.get(d), "DATUM_SYSTEM") {
-            Some(l) => l.get(4).map(|l| {
-                let own = refs(l);
-                // (of several that are one datum each may have its own modifiers)
-                let parts_of = own.iter().flat_map(|c| args(f.get(*c), "DATUM_REFERENCE_COMPARTMENT").and_then(|a| a.get(4).map(|b| refs(b))).unwrap_or_default());
-                if parts_of.into_iter().any(|e| args(f.get(e), "DATUM_REFERENCE_ELEMENT").is_some_and(|a| a.get(5).is_some_and(|m| *m != "$"))) {
-                    out.odd = Some("it has modifiers that are not known here".into());
-                }
-                own.len()
-            }),
-            None => Some(1),
-        }).sum();
+        let mut modified = false;
+        out.datums = refs(named).into_iter().map(|d| {
+            let Some(l) = args(f.get(d), "DATUM_SYSTEM") else { return Some(vec![String::new()]) };
+            refs(l.get(4)?).into_iter().map(|c| {
+                let a = args(f.get(c), "DATUM_REFERENCE_COMPARTMENT")?;
+                modified |= a.get(5).is_some_and(|m| *m != "$");
+                // (ogeom takes the first alone of several that are one datum: COMMON_DATUM_LIST)
+                let letters = refs(a.get(4)?).into_iter().map(|e| {
+                    let of = match args(f.get(e), "DATUM_REFERENCE_ELEMENT") {
+                        Some(a) => {
+                            modified |= a.get(5).is_some_and(|m| *m != "$");
+                            *refs(a.get(4)?).first()?
+                        }
+                        None => e,
+                    };
+                    Some(args(f.get(of), "DATUM")?.get(4)?.trim_matches('\'').to_string()).filter(|l| !l.is_empty())
+                });
+                letters.collect::<Option<Vec<_>>>().map(|l| l.join("-")).filter(|l| !l.is_empty())
+            }).collect::<Option<Vec<_>>>()
+        }).collect::<Option<Vec<_>>>().map(|l| l.concat());
+        if modified {
+            out.odd = Some("it has modifiers that are not known here".into());
+        }
         for (zone, z) in &zones {
             let Some(a) = args(z, "TOLERANCE_ZONE").filter(|a| a.len() == 6 && refs(a[4]).contains(&id)) else { continue };
             let form = refs(a[5]).first().map_or("", |i| f.get(*i));
@@ -358,24 +370,85 @@ pub fn figures(text: &str) -> (Vec<SizeFigures>, Vec<ToleranceFigures>) {
     (sizes.collect(), tolerances.collect())
 }
 
-/// Annotations on several faces at once are tied to them by a set, which ogeom does not read:
-/// the text with each of those faces tied by itself, where there is such a set.
-pub fn sets_apart(text: &str) -> Option<String> {
-    if !text.contains("ITEM_IDENTIFIED_REPRESENTATION_USAGE") {
+/// The text with each annotation tied to its own faces and nothing else, where a file ties them
+/// by way of others. ogeom does not read sets of faces, nor what is derived from others (the
+/// middle of a hole); and it follows the ties of a whole and its parts both ways, by which one
+/// hole of three gets the faces of all three.
+pub fn tied(text: &str) -> Option<String> {
+    let link = "SHAPE_ASPECT_RELATIONSHIP";
+    if ![link, "SHAPE_ASPECT_DERIVING_RELATIONSHIP", "ITEM_IDENTIFIED_REPRESENTATION_USAGE"].iter().any(|n| text.contains(n)) {
         return None;
     }
     let f = File::new(text);
     let mut next = f.0.keys().max()?.checked_add(1).filter(|n| *n < 1 << 60)?;
+    // what each has of its own, and its parts
+    let mut own: HashMap<u64, Vec<(String, u64)>> = HashMap::new();
+    for name in ["GEOMETRIC_ITEM_SPECIFIC_USAGE", "ITEM_IDENTIFIED_REPRESENTATION_USAGE"] {
+        for (_, s) in f.with(name) {
+            let Some(a) = args(s, name).filter(|a| a.len() == 5) else { continue };
+            let Some(on) = refs(a[2]).first().copied() else { continue };
+            own.entry(on).or_default().extend(refs(a[4]).into_iter().map(|i| (a[3].to_string(), i)));
+        }
+    }
+    let mut parts_of: HashMap<u64, Vec<u64>> = HashMap::new();
+    let mut links = vec![];
+    for name in [link, "SHAPE_ASPECT_DERIVING_RELATIONSHIP"] {
+        for (id, s) in f.with(name) {
+            links.push(id);
+            let Some(a) = args(s, link).filter(|a| a.len() == 4).or_else(|| args(s, name)) else { continue };
+            let [Some(whole), Some(part)] = [2, 3].map(|i| a.get(i).and_then(|a| refs(a).first().copied())) else { continue };
+            // (a datum is the last of the chain from its feature: there it is the other way round)
+            let (whole, part) = if parts(f.get(part)).contains(&"DATUM") { (part, whole) } else { (whole, part) };
+            parts_of.entry(whole).or_default().push(part);
+        }
+    }
     let mut more = String::new();
-    for (_, s) in f.with("ITEM_IDENTIFIED_REPRESENTATION_USAGE") {
-        let Some(a) = args(s, "ITEM_IDENTIFIED_REPRESENTATION_USAGE").filter(|a| a.len() == 5) else { continue };
-        for item in refs(a[4]) {
-            more += &format!("#{next}=GEOMETRIC_ITEM_SPECIFIC_USAGE('','',{},{},#{item});\n", a[2], a[3]);
+    let mut wholes: Vec<u64> = parts_of.keys().chain(own.keys()).copied().collect();
+    wholes.sort_unstable();
+    wholes.dedup();
+    for on in wholes {
+        let (mut seen, mut at) = (vec![on], 0);
+        while at < seen.len() {
+            for p in parts_of.get(&seen[at]).into_iter().flatten() {
+                if !seen.contains(p) {
+                    seen.push(*p);
+                }
+            }
+            at += 1;
+        }
+        let mut items: Vec<&(String, u64)> = seen.iter().filter_map(|a| own.get(a)).flatten().collect();
+        items.sort_unstable();
+        items.dedup();
+        for (of, item) in items {
+            more += &format!("#{next}=GEOMETRIC_ITEM_SPECIFIC_USAGE('','',#{on},{of},#{item});\n");
             next += 1;
         }
     }
+    // without the ties themselves, which would be followed again
+    let links: std::collections::HashSet<u64> = links.into_iter().collect();
+    let mut out = String::with_capacity(text.len() + more.len());
     let end = text.rfind("ENDSEC")?;
-    Some(format!("{}{more}{}", &text[..end], &text[end..]))
+    // (a statement begins at its number: a remark may stand before it, with any marks in it)
+    let (mut one, mut number, mut quoted, mut remark, mut last) = (0, None, false, false, ' ');
+    for (i, c) in text[..end].char_indices() {
+        match c {
+            '/' if remark && last == '*' => remark = false,
+            _ if remark => {}
+            '*' if !quoted && last == '/' => remark = true,
+            '\'' => quoted = !quoted,
+            '#' if !quoted && number.is_none() => number = Some(i + 1),
+            ';' if !quoted => {
+                let id = number.take().and_then(|n| text[n..i].split_once('=')).and_then(|s| s.0.trim().parse::<u64>().ok());
+                if !id.is_some_and(|id| links.contains(&id)) {
+                    out += &text[one..=i];
+                }
+                one = i + 1;
+            }
+            _ => {}
+        }
+        last = c;
+    }
+    Some(format!("{out}{}{more}{}", &text[one..end], &text[end..]))
 }
 
 /// Makes a file with annotations say it is AP242, which has them, where ogeom always says AP214;
@@ -481,20 +554,34 @@ ENDSEC;";
 #40=FLATNESS_TOLERANCE('','',#2,#21);#41=FLATNESS_TOLERANCE('','',#2,#20);
 #42=(GEOMETRIC_TOLERANCE('','',#2,#20)GEOMETRIC_TOLERANCE_WITH_DATUM_REFERENCE((#50))POSITION_TOLERANCE());#43=(GEOMETRIC_TOLERANCE('','',#2,#20)GEOMETRIC_TOLERANCE_WITH_DATUM_REFERENCE((#51))POSITION_TOLERANCE());
 #44=(GEOMETRIC_TOLERANCE('','',#2,#20)NEW_KIND_OF_THING()POSITION_TOLERANCE());#45=POSITION_TOLERANCE('','',#2,#20);#46=TOLERANCE_ZONE_FORM('within a sphere');#47=TOLERANCE_ZONE('','',#99,.F.,(#45),#46);
-#50=DATUM_SYSTEM('','',#99,.F.,(#52,#53));#51=DATUM_SYSTEM('','',#99,.F.,(#54));#52=DATUM_REFERENCE_COMPARTMENT('','',#99,.F.,#60,$);#53=DATUM_REFERENCE_COMPARTMENT('','',#99,.F.,COMMON_DATUM_LIST((#55,#55)),$);
-#54=DATUM_REFERENCE_COMPARTMENT('','',#99,.F.,COMMON_DATUM_LIST((#55,#56)),$);#55=DATUM_REFERENCE_ELEMENT('','',#99,.F.,#60,$);#56=DATUM_REFERENCE_ELEMENT('','',#99,.F.,#60,(SIMPLE_DATUM_REFERENCE_MODIFIER(.MAXIMUM_MATERIAL_REQUIREMENT.)));#60=DATUM('','',#99,.F.,'A');
+#50=DATUM_SYSTEM('','',#99,.F.,(#52,#53));#51=DATUM_SYSTEM('','',#99,.F.,(#54));#52=DATUM_REFERENCE_COMPARTMENT('','',#99,.F.,#60,$);#53=DATUM_REFERENCE_COMPARTMENT('','',#99,.F.,COMMON_DATUM_LIST((#55,#57)),$);
+#54=DATUM_REFERENCE_COMPARTMENT('','',#99,.F.,COMMON_DATUM_LIST((#55,#56)),$);#55=DATUM_REFERENCE_ELEMENT('','',#99,.F.,#60,$);#56=DATUM_REFERENCE_ELEMENT('','',#99,.F.,#61,(SIMPLE_DATUM_REFERENCE_MODIFIER(.MAXIMUM_MATERIAL_REQUIREMENT.)));#57=DATUM_REFERENCE_ELEMENT('','',#99,.F.,#61,$);#60=DATUM('','',#99,.F.,'A');#61=DATUM('','',#99,.F.,'B');
 ENDSEC;";
         let (sizes, tolerances) = figures(text);
         assert_eq!(sizes.iter().map(|s| (s.aside, s.odd.is_some())).collect::<Vec<_>>(), [(true, false), (false, true), (false, true), (false, false)]);
         assert!(sizes[2].odd.as_ref().unwrap().contains("'MAX'"), "{:?}", sizes[2]);
-        assert_eq!(tolerances.iter().map(|t| (t.datums, t.odd.is_some())).collect::<Vec<_>>(), [(Some(0), true), (Some(0), false), (Some(2), false), (Some(1), true), (Some(0), true), (Some(0), true)]);
+        assert_eq!(tolerances.iter().map(|t| (t.datums.clone().unwrap(), t.odd.is_some())).collect::<Vec<_>>(), [(vec![], true), (vec![], false), (vec!["A".to_string(), "A-B".into()], false), (vec!["A-B".into()], true), (vec![], true), (vec![], true)]);
     }
 
+    /// Each annotation gets the faces of what it is on: a set, a group with all its holes, one
+    /// hole of the group with its own alone, what is derived from a hole, a datum by its feature.
     #[test]
-    fn a_set_of_faces_is_taken_apart() {
-        let text = "DATA;\n#1=ADVANCED_FACE('');\n#7=ITEM_IDENTIFIED_REPRESENTATION_USAGE('',$,#3,#4,SET_REPRESENTATION_ITEM((#1,#2)));\nENDSEC;\nEND-ISO-10303-21;\n";
-        let got = sets_apart(text).unwrap();
-        assert!(got.contains("#8=GEOMETRIC_ITEM_SPECIFIC_USAGE('','',#3,#4,#1);\n#9=GEOMETRIC_ITEM_SPECIFIC_USAGE('','',#3,#4,#2);\nENDSEC;"), "{got}");
-        assert!(sets_apart("DATA;\n#1=X();\nENDSEC;").is_none());
+    fn annotations_are_tied_to_their_own_faces() {
+        let text = "DATA;\n#1=ADVANCED_FACE('a;b');\n#7=ITEM_IDENTIFIED_REPRESENTATION_USAGE('',$,#3,#4,SET_REPRESENTATION_ITEM((#1,#2)));
+#10=GEOMETRIC_ITEM_SPECIFIC_USAGE('','',#20,#4,#11);#12=GEOMETRIC_ITEM_SPECIFIC_USAGE('','',#21,#4,#13);
+#20=SHAPE_ASPECT('','',#99,.T.);#21=SHAPE_ASPECT('','',#99,.T.);#22=COMPOSITE_GROUP_SHAPE_ASPECT('','',#99,.T.);#23=CENTRE_OF_SYMMETRY('','',#99,.F.);#24=DATUM('','',#99,.F.,'A');
+#30=SHAPE_ASPECT_RELATIONSHIP('','',#22,#20);
+#31=SHAPE_ASPECT_RELATIONSHIP('','',#22,#21); /* the hole's; */ #32=SHAPE_ASPECT_DERIVING_RELATIONSHIP('','',#23,#21);#33=SHAPE_ASPECT_RELATIONSHIP('','',#20,#24);\nENDSEC;\nEND-ISO-10303-21;\n";
+        let got = tied(text).unwrap();
+        assert!(got.starts_with("DATA;\n#1=ADVANCED_FACE('a;b');") && got.ends_with("ENDSEC;\nEND-ISO-10303-21;\n") && !got.contains("RELATIONSHIP("), "{got}");
+        let f = File::new(&got);
+        let on = |id: u64| {
+            let mut l: Vec<u64> = f.with("GEOMETRIC_ITEM_SPECIFIC_USAGE").iter().filter_map(|s| args(s.1, "GEOMETRIC_ITEM_SPECIFIC_USAGE")).filter(|a| a[2] == format!("#{id}")).flat_map(|a| refs(a[4])).collect();
+            l.sort_unstable();
+            l.dedup();
+            l
+        };
+        assert_eq!([3, 20, 21, 22, 23, 24].map(on), [vec![1, 2], vec![11], vec![13], vec![11, 13], vec![13], vec![11]]);
+        assert!(tied("DATA;\n#1=X();\nENDSEC;").is_none());
     }
 }

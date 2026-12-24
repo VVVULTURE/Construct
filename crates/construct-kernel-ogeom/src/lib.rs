@@ -2533,8 +2533,8 @@ impl KernelSession for OgeomSession {
     fn import_step(&mut self, text: &str) -> KResult<Vec<(String, BodyH)>> {
         self.left_out.clear();
         self.notes = Default::default();
-        let apart = stepfile::sets_apart(text);
-        let imp = unbroken("STEP", || ogeom::io::read_step(apart.as_deref().unwrap_or(text), T))?;
+        let tied = stepfile::tied(text);
+        let imp = unbroken("STEP", || ogeom::io::read_step(tied.as_deref().unwrap_or(text), T))?;
         let doc = &imp.document;
         let mut named: Vec<(String, Shape)> = Vec::new();
         for root in doc.roots() {
@@ -3830,7 +3830,7 @@ impl OgeomSession {
             if all.is_empty() { Err("the face or edge it was on was not found".to_string()) } else { Ok(all) }
         };
         // (a feature may have several faces, such as the halves of a hole: one of them has it)
-        let on = |items: &[ogeom::topo::TShapeId]| group(items).map(|g| g[0]);
+        let on = |items: &[ogeom::topo::TShapeId]| group(items).map(|g| g.iter().find(|i| matches!(i, StepOn::Face(_))).copied().unwrap_or(g[0]));
         let (mut out, mut left) = (StepNotes::default(), vec![]);
         let pmi = doc.pmi();
         for d in &pmi.datums {
@@ -3865,15 +3865,27 @@ impl OgeomSession {
         for (t, f) in pmi.tolerances.iter().zip(tolerances) {
             let known = [ogeom::doc::MAXIMUM_MATERIAL, ogeom::doc::LEAST_MATERIAL];
             let more = t.modifiers.len() > 1 || t.modifiers.iter().any(|m| !known.contains(&m.as_str())) || t.datums.iter().any(|d| !d.modifiers.is_empty());
-            let made = on(&t.items).and_then(|on| match f.odd {
+            let datums: Option<Vec<String>> = match f.datums {
+                Some(own) if own.iter().all(|l| !l.is_empty()) => Some(own),
+                Some(own) if own.len() == t.datums.len() => Some(own.into_iter().zip(&t.datums).map(|(l, d)| if l.is_empty() { d.label.clone() } else { l }).collect()),
+                _ => None,
+            };
+            // (a round zone is about an axis: of a counterbore its wall has it, not its floor)
+            // and of a drilled one its wall before its tip
+            let round = |o: &StepOn, wall: bool| matches!(o, StepOn::Face(h) if self.face_info(*h).is_ok_and(|i| i.axis.is_some() && (!wall || i.kind == SurfaceKind::Cylinder)));
+            let place = group(&t.items).and_then(|g| match g.iter().find(|o| round(o, true)).or_else(|| g.iter().find(|o| round(o, false))) {
+                Some(o) if f.round => Ok(*o),
+                _ => on(&t.items),
+            });
+            let made = place.and_then(|on| match f.odd {
                 Some(odd) => Err(odd),
                 // (one that ogeom could not read is missing without a word)
-                None if f.datums.is_some_and(|n| n != t.datums.len()) => Err("not all of its datums could be read".into()),
+                None if datums.is_none() => Err("not all of its datums could be read".into()),
                 None if more => Err("it has modifiers that are not known here".into()),
                 None => Ok((on, f.size.ok_or("it has no figure in a unit known here")?)),
             });
             match made {
-                Ok((on, size)) => out.tolerances.push(StepTolerance { name: t.name.clone(), kind: t.kind.clone(), size, round: f.round, condition: t.modifiers.first().cloned(), datums: t.datums.iter().map(|d| d.label.clone()).collect(), on }),
+                Ok((on, size)) => out.tolerances.push(StepTolerance { name: t.name.clone(), kind: t.kind.clone(), size, round: f.round, condition: t.modifiers.first().cloned(), datums: datums.unwrap_or_default(), on }),
                 Err(e) => left.push(format!("{}: {e}", t.kind.replace('_', " "))),
             }
         }

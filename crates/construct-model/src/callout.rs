@@ -361,6 +361,9 @@ impl Engine {
                 _ if s.on.len() > 1 => &[SizeOf::Distance],
                 _ if s.what.contains("radius") => &[SizeOf::Radius],
                 _ if s.what.contains("diameter") => &[SizeOf::Diameter],
+                // (the depth of a hole may be the same figure as its diameter)
+                _ if s.what.contains("thickness") => &[SizeOf::Distance],
+                _ if s.what.contains("length") => &[SizeOf::Length, SizeOf::Distance],
                 _ => &[SizeOf::Length, SizeOf::Diameter, SizeOf::Radius, SizeOf::Distance],
             };
             let tolerance = match (s.class, s.bounds) {

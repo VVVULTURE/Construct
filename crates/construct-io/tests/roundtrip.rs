@@ -2735,6 +2735,14 @@ fn annotations_on_the_model_follow_it() {
     let o = engine().recompute(&other).offered.unwrap();
     assert!(o.callouts.len() == 8 && o.left.len() == 1 && o.left[0].contains("the file says 61, the model measures 60"), "{:?}", o.left);
     assert!(o.callouts.iter().any(|c| matches!(&c.says, Says::Symbol(AnnotationKind::FeatureControl { diameter: true, .. }))));
+    // a depth that has the figure of the hole's diameter is not its diameter
+    let deep = text.replacen(",'diameter')", ",'thickness')", 1);
+    assert_ne!(deep, text);
+    let mut other = Document::new("deep");
+    std::fs::write(dir.join("deep.step"), &deep).unwrap();
+    History::new().apply_all(&mut other, "import", &import_commands(&dir.join("deep.step")).unwrap()).unwrap();
+    let o = engine().recompute(&other).offered.unwrap();
+    assert!(o.callouts.len() == 8 && o.left.len() == 1 && o.left[0].starts_with("thickness"), "{:?}", o.left);
     // words beside a size change it: (60) and 60 MAX are no plain 60; 2X only counts
     for (words, there) in [(["(", ")"], false), (["", " MAX"], false), (["2X ", ""], true)] {
         let mut d = doc.clone();
