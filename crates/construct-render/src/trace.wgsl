@@ -169,19 +169,9 @@ fn pixel(l: vec4u, x: f32, y: f32, again: bool) -> vec4f {
     return vec4f(pow(c.xyz, vec3f(2.2)), 1.0) * c.w;
 }
 
-// A picture at v, from 0 to 1, between its four nearest pixels.
-fn sample_picture(pic: vec4u, v: vec2f, again: bool) -> vec4f {
-    let s = v * vec2f(f32(pic.y), f32(pic.z)) - 0.5;
-    let b = floor(s);
-    let f = s - b;
-    return mix(mix(pixel(pic, b.x, b.y, again), pixel(pic, b.x + 1.0, b.y, again), f.x), mix(pixel(pic, b.x, b.y + 1.0, again), pixel(pic, b.x + 1.0, b.y + 1.0, again), f.x), f.y);
-}
-
-fn cover_side(pic: vec4u, turn: vec4f, x: f32, y: f32) -> vec4f {
-    return sample_picture(pic, vec2f(x * turn.x + y * turn.y, x * turn.z - y * turn.w), true);
-}
-
-// The pictures at q over a hit's colour, as Cover and Layer in picture.rs: paint, neither metal nor clear.
+// The pictures at q over a hit's colour, as Cover and Layer in picture.rs: those laid on are
+// paint, neither metal nor clear. One loop over the sides a cover is seen from (a layer has one)
+// and one over the four nearest pixels, so that the program holds the sampling once.
 fn lay(h0: Hit, q: vec3f) -> Hit {
     var h = h0;
     for (var k = 0u; k < (h.layers & 255u); k += 1u) {
@@ -192,27 +182,46 @@ fn lay(h0: Hit, q: vec3f) -> Hit {
         let out = bitcast<vec4f>(mats[i + 3u]);
         let turn = bitcast<vec4f>(mats[i + 4u]);
         let pic = mats[i + 5u];
-        if (o.w < 0.0) {
-            var w = pow(abs(h.n), vec3f(8.0));
-            w /= w.x + w.y + w.z;
-            let side = select(vec3f(1.0), vec3f(-1.0), h.n < vec3f(0.0));
-            let c = cover_side(pic, turn, q.y * side.x, q.z) * w.x + cover_side(pic, turn, -q.x * side.y, q.z) * w.y + cover_side(pic, turn, q.x * side.z, q.y) * w.z;
-            h.color = c.xyz + h.color * (1.0 - c.w);
-            continue;
-        }
+        let all_over = o.w < 0.0;
         let d = q - o.xyz;
-        var x = dot(d, across.xyz) - across.w;
-        let y = dot(d, up.xyz) - up.w;
+        var at = vec2f(dot(d, across.xyz) - across.w, dot(d, up.xyz) - up.w);
         if (o.w > 0.0) {
-            x = atan2(dot(d, across.xyz), dot(d, out.xyz)) * o.w - across.w;
-            x -= round(x / (TAU * o.w)) * TAU * o.w;
+            at.x = atan2(dot(d, across.xyz), dot(d, out.xyz)) * o.w - across.w;
+            at.x -= round(at.x / (TAU * o.w)) * TAU * o.w;
         }
-        let v = vec2f(x * turn.x + y * turn.y, x * turn.z - y * turn.w) + 0.5;
-        if (min(v.x, v.y) < 0.0 || max(v.x, v.y) > 1.0) { continue; }
-        let c = sample_picture(pic, v, false) * out.w;
+        // how much of each side, and which way right is on it
+        var share = vec3f(out.w, 0.0, 0.0);
+        var right = vec3f(0.0);
+        if (all_over) {
+            share = pow(abs(h.n), vec3f(8.0));
+            share /= share.x + share.y + share.z;
+            right = select(vec3f(1.0), vec3f(-1.0), h.n < vec3f(0.0)) * vec3f(q.y, -q.x, q.x);
+        }
+        var c = vec4f(0.0);
+        for (var side = 0u; side < 3u; side += 1u) {
+            if (share[side] <= 0.0) { continue; }
+            if (all_over) { at = vec2f(right[side], select(q.z, q.y, side == 2u)); }
+            var v = vec2f(at.x * turn.x + at.y * turn.y, at.x * turn.z - at.y * turn.w);
+            if (!all_over) {
+                v += 0.5;
+                if (min(v.x, v.y) < 0.0 || max(v.x, v.y) > 1.0) { continue; }
+            }
+            let s = v * vec2f(f32(pic.y), f32(pic.z)) - 0.5;
+            let b = floor(s);
+            let f = s - b;
+            var near = vec4f(0.0);
+            for (var m = 0u; m < 4u; m += 1u) {
+                let step = vec2f(f32(m & 1u), f32(m >> 1u));
+                let w = mix(vec2f(1.0) - f, f, step);
+                near += pixel(pic, b.x + step.x, b.y + step.y, all_over) * (w.x * w.y);
+            }
+            c += near * share[side];
+        }
         h.color = c.xyz + h.color * (1.0 - c.w);
-        h.metal *= 1.0 - c.w;
-        h.trans *= 1.0 - c.w;
+        if (!all_over) {
+            h.metal *= 1.0 - c.w;
+            h.trans *= 1.0 - c.w;
+        }
     }
     return h;
 }
@@ -279,40 +288,56 @@ fn transmittance(o0: vec3f, d: vec3f, eps: f32, far0: f32) -> vec3f {
     return tr;
 }
 
-fn sun_light(po: vec3f, n: vec3f, eps: f32) -> vec3f {
-    let l = sun_dir();
-    let ndl = dot(n, l);
-    if (ndl <= 0.0) { return vec3f(0.0); }
-    return transmittance(po, l, eps, BIG) * (ndl * p.sun.w);
-}
-
 // How bright light k is at a point `far` away from it, facing it.
 fn lamp_at(k: u32, far: f32) -> vec3f {
     let r = p.lamps[2u * k].w;
     return p.lamps[2u * k + 1u].xyz / max(max(far * far, r * r), 1e-9);
 }
 
-// The sun and the other lights, each from a point of its disc.
-fn direct_light(po: vec3f, n: vec3f, eps: f32) -> vec3f {
-    var sum = sun_light(po, n, eps);
-    for (var k = 0u; k < u32(p.lens.z); k += 1u) {
-        let c = p.lamps[2u * k];
-        let t = basis_t(normalize(c.xyz - po));
-        let b = cross(normalize(c.xyz - po), t);
-        let rad = c.w * sqrt(rnd());
-        let phi = TAU * rnd();
-        let to = c.xyz + t * (rad * cos(phi)) + b * (rad * sin(phi)) - po;
-        let far = length(to);
-        let ndl = dot(n, to / far);
-        if (ndl > 0.0) {
-            sum += transmittance(po, to / far, eps, far) * lamp_at(k, far) * ndl;
+fn mean(v: vec3f) -> f32 {
+    return (v.x + v.y + v.z) / 3.0;
+}
+
+// The sun and the other lights on a surface: what it scatters of each, from a point of its disc,
+// or with `shin` above 0 their highlights round `rd`, from the middle. One loop for all of them,
+// as a ray towards a light is much of the program wherever it is written.
+fn lit(po: vec3f, n: vec3f, eps: f32, rd: vec3f, shin: f32) -> vec3f {
+    var sum = vec3f(0.0);
+    let shine = shin > 0.0;
+    for (var k = 0u; k <= u32(p.lens.z); k += 1u) {
+        var to = p.sun.xyz;
+        var far = BIG;
+        var light = vec3f(p.sun.w);
+        if (k > 0u) {
+            let c = p.lamps[2u * k - 2u];
+            to = c.xyz - po;
+            if (!shine) {
+                let t = basis_t(normalize(to));
+                let b = cross(normalize(to), t);
+                let rad = c.w * sqrt(rnd());
+                let phi = TAU * rnd();
+                to = c.xyz + t * (rad * cos(phi)) + b * (rad * sin(phi)) - po;
+            }
+            far = length(to);
+            to /= far;
+            light = lamp_at(k - 1u, far);
+        } else if (!shine) {
+            to = sun_dir();
+        }
+        var much = dot(n, to);
+        if (shine) {
+            much = pow(max(dot(rd, to), 0.0), shin) * (shin + 2.0) / 8.0;
+        }
+        if (much > select(0.0, 1e-4, shine)) {
+            var through = transmittance(po, to, eps, far);
+            if (shine) {
+                much *= 0.25;
+                if (k == 0u) { through = vec3f(mean(through)); }
+            }
+            sum += through * light * much;
         }
     }
     return sum;
-}
-
-fn mean(v: vec3f) -> f32 {
-    return (v.x + v.y + v.z) / 3.0;
 }
 
 // One path from the camera. w = 1 when a solid backdrop is set and the ray misses everything.
@@ -338,6 +363,10 @@ fn radiance(o0: vec3f, d0: vec3f) -> vec4f {
         }
         h = lay(h, pt);
         let cosv = clamp(dot(-d, h.n), 0.0, 1.0);
+        // what is left for the light that the surface scatters, or the highlight of one that shines
+        var rest = vec3f(1.0);
+        var rd = vec3f(0.0);
+        var shin = 0.0;
         if (h.ground) {
             let k = p.misc.y;
             if (k > 0.0) {
@@ -348,46 +377,32 @@ fn radiance(o0: vec3f, d0: vec3f) -> vec4f {
                     continue;
                 }
             }
-            thr *= h.color;
-            col += thr * direct_light(po, h.n, eps);
-            o = po;
-            d = cosine_dir(h.n);
         } else {
             let f0 = mix(vec3f(0.04), h.color, h.metal);
             let fres = f0 + (vec3f(1.0) - f0) * pow(1.0 - cosv, 5.0);
             let ps = clamp(mix(mean(fres), 1.0, h.metal), 0.04, 1.0);
-            let rd = reflect(d, h.n);
             if (rnd() < ps) {
                 // a reflection, blurred by roughness, with the sun's own highlight
                 thr *= fres / ps;
-                let shin = 2.0 / max(h.rough * h.rough, 2e-3);
-                let hl = pow(max(dot(rd, p.sun.xyz), 0.0), shin) * (shin + 2.0) / 8.0;
-                if (hl > 1e-4) {
-                    col += thr * hl * p.sun.w * 0.25 * mean(transmittance(po, p.sun.xyz, eps, BIG));
-                }
-                for (var k = 0u; k < u32(p.lens.z); k += 1u) {
-                    let to = p.lamps[2u * k].xyz - po;
-                    let far = length(to);
-                    let shine = pow(max(dot(rd, to / far), 0.0), shin) * (shin + 2.0) / 8.0;
-                    if (shine > 1e-4) {
-                        col += thr * shine * 0.25 * lamp_at(k, far) * transmittance(po, to / far, eps, far);
-                    }
-                }
-                o = po;
-                d = glossy_dir(rd, h.n, h.rough);
+                rd = reflect(d, h.n);
+                shin = 2.0 / max(h.rough * h.rough, 2e-3);
             } else {
-                let rest = (vec3f(1.0) - fres) / (1.0 - ps);
+                rest = (vec3f(1.0) - fres) / (1.0 - ps);
                 if (h.trans > 0.0 && rnd() < h.trans) {
                     // clear bodies let what lies behind through, tinted
                     thr *= rest * mix(h.color, vec3f(1.0), 0.5);
                     o = pt - h.n * eps;
                     continue;
                 }
-                thr *= rest * h.color;
-                col += thr * direct_light(po, h.n, eps);
-                o = po;
-                d = cosine_dir(h.n);
             }
+        }
+        if (shin == 0.0) { thr *= rest * h.color; }
+        col += thr * lit(po, h.n, eps, rd, shin);
+        o = po;
+        if (shin > 0.0) {
+            d = glossy_dir(rd, h.n, h.rough);
+        } else {
+            d = cosine_dir(h.n);
         }
         // Russian roulette after a few bounces keeps long paths cheap but unbiased
         if (bounce >= 2) {
