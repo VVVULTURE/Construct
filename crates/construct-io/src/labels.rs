@@ -61,13 +61,27 @@ const GAP: f64 = 0.6;
 /// How far each of these boxes, given by its middle and half its size, has to go so that none is
 /// over another: from its own place, by the shortest way out of each other, so that they go on
 /// steadily while the view turns. The one that is held stays. The middle of each stays between its
-/// two corners in `limits`, also where they then find no room.
-fn apart(boxes: &[(DVec2, DVec2)], held: Option<usize>, limits: &[[DVec2; 2]]) -> Vec<DVec2> {
+/// two corners in `limits`, also where they then find no room. Each keeps off the place in `off`,
+/// a box too, if there is room for it on one side of that.
+fn apart(boxes: &[(DVec2, DVec2)], held: Option<usize>, limits: &[[DVec2; 2]], off: &[Option<(DVec2, DVec2)>]) -> Vec<DVec2> {
     let within = |i: usize, by: DVec2| if held == Some(i) { by } else { (boxes[i].0 + by).max(limits[i][0]).min(limits[i][1]) - boxes[i].0 };
     let mut by: Vec<DVec2> = (0..boxes.len()).map(|i| within(i, DVec2::ZERO)).collect();
     // (a few rounds, but forty at one place are a stack that is pushed out from its middle)
     for _ in 0..2500 {
         let mut met = false;
+        for i in (0..boxes.len()).filter(|i| held != Some(*i)) {
+            let Some((at, half)) = off[i] else { continue };
+            let (d, room) = (boxes[i].0 + by[i] - at, boxes[i].1 + half);
+            if (room - d.abs()).min_element() <= 1e-6 {
+                continue;
+            }
+            // to the nearest side where it is not over the limit
+            let ways = [DVec2::new(room.x - d.x, 0.0), DVec2::new(-room.x - d.x, 0.0), DVec2::new(0.0, room.y - d.y), DVec2::new(0.0, -room.y - d.y)];
+            let free = ways.into_iter().map(|w| by[i] + w * 1.001).filter(|b| within(i, *b).distance(*b) < 1e-9);
+            if let Some(b) = free.min_by(|a, b| a.distance(by[i]).total_cmp(&b.distance(by[i]))) {
+                (by[i], met) = (b, true);
+            }
+        }
         for i in 0..boxes.len() {
             for j in i + 1..boxes.len() {
                 let d = boxes[j].0 + by[j] - boxes[i].0 - by[i];
@@ -115,7 +129,16 @@ pub fn lay(all: &[(usize, &Callout, Placed, DVec3)], held: Option<usize>, spec: 
             if keep && points { [lo, hi] } else { [lo.min(*at), hi.max(*at)] }
         })
         .collect();
-    for (k, by) in there.iter().zip(apart(&boxes, there.iter().position(|k| Some(all[*k].0) == held), &limits)) {
+    // what it points at, unless it was put over that; so much of it that the arrow is to be told
+    let off: Vec<_> = there
+        .iter()
+        .zip(&boxes)
+        .map(|(k, (at, half))| {
+            let (tip, much) = (out[*k].as_ref()?.tip, DVec2::splat(2.0 * scale));
+            (tip - *at).abs().cmpge(*half + much).any().then_some((tip, much))
+        })
+        .collect();
+    for (k, by) in there.iter().zip(apart(&boxes, there.iter().position(|k| Some(all[*k].0) == held), &limits, &off)) {
         let Some(own) = out[*k].as_ref().filter(|_| by != DVec2::ZERO) else { continue };
         // it goes on to the side of its leader where it is now, if it is wholly on one
         let to = own.centre + DVec2::new(by.x, -by.y) / scale;
@@ -356,7 +379,7 @@ mod tests {
     /// place all find room, and what is clear stays where it is.
     #[test]
     fn words_keep_apart() {
-        let apart = |all: &[(DVec2, DVec2)], held| super::apart(all, held, &vec![[DVec2::NEG_INFINITY, DVec2::INFINITY]; all.len()]);
+        let apart = |all: &[(DVec2, DVec2)], held| super::apart(all, held, &vec![[DVec2::NEG_INFINITY, DVec2::INFINITY]; all.len()], &vec![None; all.len()]);
         let b = |x: f64, y: f64| (DVec2::new(x, y), DVec2::new(10.0, 3.0));
         let near = |a: &[DVec2], b: &[[f64; 2]]| assert!(a.len() == b.len() && a.iter().zip(b).all(|(a, b)| a.distance((*b).into()) < 0.02), "{a:?} {b:?}");
         near(&apart(&[b(0.0, 0.0), b(5.0, 4.0), b(50.0, 0.0)], None), &[[0.0, -1.0], [0.0, 1.0], [0.0, 0.0]]);
@@ -365,10 +388,17 @@ mod tests {
         assert!(apart(&[], None).is_empty());
         // at a wall one stays and the other goes the whole way; between two walls that are too
         // near both stay in, though they meet; and one that begins outside comes in
-        let to = |all: &[(DVec2, DVec2)], lo: [f64; 2], hi: [f64; 2]| super::apart(all, None, &vec![[lo.into(), hi.into()]; all.len()]);
+        let to = |all: &[(DVec2, DVec2)], lo: [f64; 2], hi: [f64; 2]| super::apart(all, None, &vec![[lo.into(), hi.into()]; all.len()], &vec![None; all.len()]);
         near(&to(&[b(0.0, 0.0), b(5.0, 4.0)], [-99.0, 0.0], [99.0, 99.0]), &[[0.0, 0.0], [0.0, 2.0]]);
         near(&to(&[b(0.0, 0.0), b(5.0, 4.0)], [-99.0, 0.0], [99.0, 5.0]), &[[0.0, 0.0], [0.0, 1.0]]);
         near(&to(&[b(-30.0, 7.0)], [-20.0, -5.0], [20.0, 5.0]), &[[10.0, -2.0]]);
+        // one held in at 20 would lie on its place at 15, 1 large, half its height and 1 below the
+        // middle of that: up is nearest, down where there is no room above, and nowhere if there is none
+        let beside = |lo: f64, hi: f64| super::apart(&[b(40.0, 1.0)], None, &[[DVec2::new(-20.0, lo), DVec2::new(20.0, hi)]], &[Some((DVec2::new(15.0, 0.0), DVec2::ONE))]);
+        near(&beside(-50.0, 50.0), &[[-20.0, 3.0]]);
+        near(&beside(-50.0, 2.0), &[[-20.0, -5.0]]);
+        near(&beside(0.0, 2.0), &[[-36.0, 0.0]]);
+        near(&super::apart(&[b(40.0, 1.0)], None, &[[DVec2::new(12.0, 0.0), DVec2::new(20.0, 2.0)]], &[Some((DVec2::new(15.0, 0.0), DVec2::ONE))]), &[[-20.0, 0.0]]);
         for n in [2, 7, 40] {
             let all: Vec<_> = (0..n).map(|i| b(f64::from(i % 3), f64::from(i % 5) * 0.5)).collect();
             let by = apart(&all, None);
@@ -430,6 +460,32 @@ mod tests {
                 assert!((l[i].0 - l[i].1).cmpge(DVec2::splat(-0.01)).all() && (l[i].0 + l[i].1).cmple(DVec2::new(400.01, 200.01)).all(), "{x} {off}: {l:?}");
                 assert!((0..i).all(|j| (l[i].0 - l[j].0).abs().cmpge(l[i].1 + l[j].1).any()), "{x} {off}: {l:?}");
             }
+        }
+    }
+
+    /// As drawn, words held in at an edge leave free the tip of their own arrow.
+    #[test]
+    fn words_leave_their_arrow_free() {
+        use construct_drawing::AnnotationKind;
+        let c = Callout { id: 1, on: vec![], says: Says::Symbol(AnnotationKind::Note { text: "DEBURR ALL EDGES".into() }), offset: DVec3::ZERO };
+        let size = DVec2::new(400.0, 200.0);
+        for (tip, off) in [([390.0, 100.0], [30.0, 0.0]), ([10.0, 100.0], [-30.0, 3.0]), ([200.0, 5.0], [10.0, -20.0]), ([395.0, 195.0], [20.0, 20.0])] {
+            let p = Placed { tips: vec![DVec3::new(tip[0], tip[1], 0.0)], out: DVec3::Z, value: None, span: None };
+            let set = [(0, &c, p, DVec3::new(off[0], off[1], 0.0))];
+            let l = lay(&set, None, &Spec::default(), 2.0, [DVec2::ZERO, size], true, &|p| Some(DVec2::new(p.x, p.y))).remove(0).unwrap();
+            // the words themselves, from what is written
+            let (mut lo, mut hi) = (DVec2::MAX, DVec2::MIN);
+            for i in &l.items {
+                if let Item::Text { at, height, text, .. } = i {
+                    let w = text.chars().count() as f64 * height * 0.6;
+                    for q in [*at, *at + DVec2::new(w, *height)] {
+                        let q = l.tip + DVec2::new(q.x, -q.y) * 2.0;
+                        (lo, hi) = (lo.min(q), hi.max(q));
+                    }
+                }
+            }
+            assert!(lo.cmpge(DVec2::ZERO).all() && hi.cmple(size).all(), "{tip:?}: {lo} {hi}");
+            assert!(l.tip.cmplt(lo).any() || l.tip.cmpgt(hi).any(), "{tip:?}: {lo} {hi}");
         }
     }
 
