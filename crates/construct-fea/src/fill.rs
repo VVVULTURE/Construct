@@ -8,7 +8,7 @@ use rayon::prelude::*;
 use std::collections::HashMap;
 
 /// The triangles of a surface by the cells of a grid they go near to, to find the nearest place on it.
-struct Surface {
+pub(crate) struct Surface {
     tris: Vec<[DVec3; 3]>,
     size: f64,
     by: HashMap<[i64; 3], Vec<u32>>,
@@ -16,8 +16,11 @@ struct Surface {
 
 impl Surface {
     /// Finds places up to `reach` away.
-    fn new(m: &TriMesh, reach: f64) -> Surface {
-        let tris: Vec<[DVec3; 3]> = (0..m.triangle_count()).map(|t| m.tri(t)).collect();
+    pub fn new(m: &TriMesh, reach: f64) -> Surface {
+        Surface::of((0..m.triangle_count()).map(|t| m.tri(t)).collect(), reach)
+    }
+
+    pub fn of(tris: Vec<[DVec3; 3]>, reach: f64) -> Surface {
         let size = reach;
         let mut by: HashMap<[i64; 3], Vec<u32>> = HashMap::new();
         for (i, t) in tris.iter().enumerate() {
@@ -33,9 +36,156 @@ impl Surface {
         Surface { tris, size, by }
     }
 
+    /// The nearest place, and the triangle it is on.
+    pub fn nearest_of(&self, p: DVec3) -> Option<(DVec3, usize)> {
+        let near = self.by.get(&(p / self.size).floor().to_array().map(|v| v as i64))?;
+        near.iter().map(|t| (nearest_on_triangle(p, &self.tris[*t as usize]), *t as usize)).min_by(|a, b| a.0.distance_squared(p).total_cmp(&b.0.distance_squared(p)))
+    }
+
     fn nearest(&self, p: DVec3) -> Option<DVec3> {
         let near = self.by.get(&(p / self.size).floor().to_array().map(|v| v as i64))?;
         near.iter().map(|t| nearest_on_triangle(p, &self.tris[*t as usize])).min_by(|a, b| a.distance_squared(p).total_cmp(&b.distance_squared(p)))
+    }
+}
+
+/// The sharp edges of a surface: where its faces bend by more than 30°, and the corners where such lines
+/// meet, end or turn.
+struct Sharp {
+    lines: Vec<[DVec3; 2]>,
+    corners: Vec<DVec3>,
+}
+
+impl Sharp {
+    fn of(m: &TriMesh) -> Sharp {
+        let m = m.welded(m.slack());
+        let at = |i: u32| DVec3::from(m.positions[i as usize].map(f64::from));
+        let mut beside: std::collections::BTreeMap<[u32; 2], Vec<DVec3>> = Default::default();
+        for t in m.indices.chunks_exact(3) {
+            let n = (at(t[1]) - at(t[0])).cross(at(t[2]) - at(t[0])).normalize_or_zero();
+            if n != DVec3::ZERO {
+                (0..3).for_each(|k| { let (a, b) = (t[k], t[(k + 1) % 3]); beside.entry([a.min(b), a.max(b)]).or_default().push(n) });
+            }
+        }
+        let sharp: Vec<[u32; 2]> = beside.into_iter().filter(|(_, n)| n.len() == 2 && n[0].dot(n[1]) < 30f64.to_radians().cos()).map(|e| e.0).collect();
+        let mut ways: std::collections::BTreeMap<u32, Vec<DVec3>> = Default::default();
+        for [a, b] in &sharp {
+            let d = (at(*b) - at(*a)).normalize_or_zero();
+            ways.entry(*a).or_default().push(d);
+            ways.entry(*b).or_default().push(-d);
+        }
+        let turns = |w: &Vec<DVec3>| w.len() != 2 || w[0].dot(w[1]) > -(30f64.to_radians().cos());
+        Sharp { lines: sharp.iter().map(|[a, b]| [at(*a), at(*b)]).collect(), corners: ways.iter().filter(|w| turns(w.1)).map(|w| at(*w.0)).collect() }
+    }
+
+    /// The place on a sharp edge nearest to `p`, up to `far` away.
+    fn nearest(&self, p: DVec3, far: f64) -> Option<DVec3> {
+        self.lines
+            .iter()
+            .map(|[a, b]| { let d = *b - *a; *a + d * ((p - *a).dot(d) / d.length_squared().max(1e-300)).clamp(0.0, 1.0) })
+            .map(|q| (q.distance(p), q))
+            .filter(|q| q.0 <= far)
+            .min_by(|a, b| a.0.total_cmp(&b.0))
+            .map(|q| q.1)
+    }
+}
+
+/// How well an element has to be formed after a node of it was moved.
+const BEARS: f64 = 0.06;
+
+/// Moves outer nodes onto the sharp edges and corners of the part, so that no outer edge cuts across one.
+/// Gives which nodes lie there now, and how many edges still cut across.
+fn sharpen(points: &mut [DVec3], tets: &[[u32; 4]], round: &[Vec<u32>], outer: &[bool], surface: &Surface, sharp: &Sharp, size: f64) -> (Vec<bool>, usize) {
+    let worst = |points: &[DVec3], v: usize| round[v].iter().map(|t| quality(tets[*t as usize].map(|v| points[v as usize]))).fold(f64::INFINITY, f64::min);
+    let mut there = vec![false; points.len()];
+    let mut fixed = vec![false; points.len()];
+    let all: Vec<usize> = (0..points.len()).filter(|v| outer[*v]).collect();
+    for c in &sharp.corners {
+        let mut near: Vec<(f64, usize)> = all.iter().map(|v| (points[*v].distance(*c), *v)).filter(|v| v.0 < size && !fixed[v.1]).collect();
+        near.sort_by(|a, b| a.0.total_cmp(&b.0));
+        for (_, v) in near.into_iter().take(4) {
+            let from = std::mem::replace(&mut points[v], *c);
+            if worst(points, v) >= BEARS {
+                (there[v], fixed[v]) = (true, true);
+                break;
+            }
+            points[v] = from;
+        }
+    }
+    // the outer edges: those of a side that only one element has
+    let mut sides: HashMap<[u32; 3], u32> = HashMap::new();
+    for t in tets {
+        for k in 0..4 {
+            let mut s = [t[(k + 1) % 4], t[(k + 2) % 4], t[(k + 3) % 4]];
+            s.sort_unstable();
+            *sides.entry(s).or_default() += 1;
+        }
+    }
+    let mut edges: Vec<[u32; 2]> = sides.into_iter().filter(|s| s.1 == 1).flat_map(|(s, _)| [[s[0], s[1]], [s[1], s[2]], [s[0], s[2]]]).collect();
+    edges.sort_unstable();
+    edges.dedup();
+    let cuts = |points: &[DVec3], [a, b]: [u32; 2]| {
+        let (p, q) = (points[a as usize], points[b as usize]);
+        let mid = (p + q) / 2.0;
+        let long = p.distance(q);
+        let off = surface.nearest(mid).map_or(0.0, |s| s.distance(mid));
+        (off > 0.04 * long).then(|| sharp.nearest(mid, 0.75 * long)).flatten()
+    };
+    for _ in 0..4 {
+        let mut moved = 0;
+        for e in &edges {
+            let Some(to) = cuts(points, *e) else { continue };
+            // the end that has less far to go, where it is nearest or where the edge crosses, then the other
+            let mut ways: Vec<(f64, usize, DVec3)> = e.iter().map(|v| *v as usize).filter(|v| !there[*v]).flat_map(|v| { let p = points[v]; [sharp.nearest(p, size), Some(to)].into_iter().flatten().map(move |q| (p.distance(q), v, q)) }).collect();
+            ways.sort_by(|a, b| a.0.total_cmp(&b.0));
+            for (_, v, q) in ways {
+                let from = std::mem::replace(&mut points[v], q);
+                if worst(points, v) >= BEARS {
+                    there[v] = true;
+                    moved += 1;
+                    break;
+                }
+                points[v] = from;
+            }
+        }
+        if moved == 0 {
+            break;
+        }
+        // the inner nodes, and outer ones along their face, make room for the next
+        ease(points, tets, round, outer, &there, surface);
+    }
+    let left = edges.iter().filter(|e| cuts(points, **e).is_some()).count();
+    (there, left)
+}
+
+/// Moves each node towards the middle of its neighbours where the worst element round it gets better.
+fn ease(points: &mut [DVec3], tets: &[[u32; 4]], round: &[Vec<u32>], outer: &[bool], there: &[bool], surface: &Surface) {
+    let worst = |points: &[DVec3], v: usize| round[v].iter().map(|t| quality(tets[*t as usize].map(|v| points[v as usize]))).fold(f64::INFINITY, f64::min);
+    for _ in 0..2 {
+        for v in 0..points.len() {
+            let before = worst(points, v);
+            if there[v] || before > 0.35 {
+                continue;
+            }
+            let mut mean = DVec3::ZERO;
+            let mut many = 0.0;
+            for n in round[v].iter().flat_map(|t| tets[*t as usize]).filter(|n| *n as usize != v && (!outer[v] || outer[*n as usize])) {
+                mean += points[n as usize];
+                many += 1.0;
+            }
+            if many == 0.0 {
+                continue;
+            }
+            let from = points[v];
+            let mut to = from.lerp(mean / many, 0.5);
+            if outer[v] {
+                let Some(q) = surface.nearest(to) else { continue };
+                to = q;
+            }
+            points[v] = to;
+            if worst(points, v) <= before {
+                points[v] = from;
+            }
+        }
     }
 }
 
@@ -48,6 +198,11 @@ fn quality(p: [DVec3; 4]) -> f64 {
 
 /// Fills a closed surface with elements about `size` long.
 pub fn tetrahedra(mesh: &TriMesh, size: f64) -> Result<TetMesh, String> {
+    filled(mesh, size).map(|f| f.0)
+}
+
+/// The same, with how many outer edges still cut across a sharp edge of the part.
+pub(crate) fn filled(mesh: &TriMesh, size: f64) -> Result<(TetMesh, usize), String> {
     if !(size.is_finite() && size > 0.0) {
         return Err("the element size must be positive".into());
     }
@@ -185,12 +340,23 @@ pub fn tetrahedra(mesh: &TriMesh, size: f64) -> Result<TetMesh, String> {
             points[v] = from;
         }
     }
+    let sharp = Sharp::of(mesh);
+    let (there, left) = sharpen(&mut points, &tets, &round, &outer, &surface, &sharp, size);
     let mut m = TetMesh::from_corners(points, &tets);
     // the middles of outer edges as well: these bend the elements, back again where one is bent too much
     let mut middles: Vec<u32> = m.sides.iter().flat_map(|s| [s[3], s[4], s[5]]).collect();
     middles.sort_unstable();
     middles.dedup();
-    let to: Vec<Option<DVec3>> = middles.par_iter().map(|v| surface.nearest(m.nodes[*v as usize])).collect();
+    // (between two nodes on a sharp edge along that edge, if they are on the same)
+    let mut on_line: HashMap<u32, f64> = HashMap::new();
+    for t in &m.tets {
+        for (k, [a, b]) in tet::MIDDLE.into_iter().enumerate() {
+            if there.get(t[a] as usize) == Some(&true) && there.get(t[b] as usize) == Some(&true) {
+                on_line.insert(t[4 + k], m.nodes[t[a] as usize].distance(m.nodes[t[b] as usize]));
+            }
+        }
+    }
+    let to: Vec<Option<DVec3>> = middles.par_iter().map(|v| { let p = m.nodes[*v as usize]; on_line.get(v).and_then(|long| sharp.nearest(p, 0.12 * long)).or_else(|| surface.nearest(p)) }).collect();
     let straight: HashMap<u32, DVec3> = middles.iter().map(|v| (*v, m.nodes[*v as usize])).collect();
     middles.iter().zip(to).for_each(|(v, p)| if let Some(p) = p { m.nodes[*v as usize] = p });
     for part in [0.5, 0.0] {
@@ -217,7 +383,7 @@ pub fn tetrahedra(mesh: &TriMesh, size: f64) -> Result<TetMesh, String> {
             }
         }
     }
-    Ok(m)
+    Ok((m, left))
 }
 
 /// A side of four corners as two of three, across from its lowest number: the same from both sides of it.
@@ -238,16 +404,16 @@ fn wedge(v: [u32; 6], out: &mut Vec<[u32; 4]>) {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
-    fn block(lo: DVec3, hi: DVec3) -> TriMesh {
+    pub fn block(lo: DVec3, hi: DVec3) -> TriMesh {
         let positions = (0..8).map(|k| [0, 1, 2].map(|a| if k >> a & 1 == 0 { lo[a] } else { hi[a] } as f32)).collect();
         TriMesh { positions, indices: vec![0, 2, 1, 1, 2, 3, 4, 5, 6, 5, 7, 6, 0, 1, 4, 1, 5, 4, 2, 6, 3, 3, 6, 7, 0, 4, 2, 2, 4, 6, 1, 3, 5, 3, 7, 5] }
     }
 
     /// A shape turned about z: rings of (radius, height), closed on itself.
-    fn turned(rings: &[(f64, f64)], n: u32) -> TriMesh {
+    pub fn turned(rings: &[(f64, f64)], n: u32) -> TriMesh {
         let mut m = TriMesh::default();
         for (r, z) in rings { for i in 0..n { let (s, c) = (i as f64 / n as f64 * std::f64::consts::TAU).sin_cos(); m.positions.push([(r * c) as f32, (r * s) as f32, *z as f32]); } }
         let k = rings.len() as u32;
@@ -279,11 +445,12 @@ mod tests {
         let v = |m: &TetMesh, t: &TriMesh| (m.volume() / construct_mesh::analyse(t, 45.0).volume - 1.0).abs();
         let b = block(DVec3::ZERO, DVec3::new(30.0, 20.0, 10.0));
         let (x, y) = (v(&look("block", &b, 4.0), &b), v(&look("block", &b, 2.0), &b));
-        assert!(y < 0.5 * x && y < 0.02, "{x} {y}");
+        // flat sides and sharp edges are followed exactly
+        assert!(x < 1e-6 && y < 1e-6, "{x} {y}");
         let tube = turned(&[(10.0, 0.0), (20.0, 0.0), (20.0, 10.0), (10.0, 10.0)], 180);
         assert!(construct_mesh::analyse(&tube, 45.0).volume > 0.0);
         for s in [4.0, 2.0] {
-            assert!(v(&look("tube", &tube, s), &tube) < 0.04);
+            assert!(v(&look("tube", &tube, s), &tube) < 1e-3);
         }
         // a shaft with a shoulder and a fillet of 1 mm in it
         let mut rings = vec![(0.5, 0.0), (10.0, 0.0), (10.0, 10.0)];

@@ -8,7 +8,7 @@ use rayon::prelude::*;
 use std::collections::HashMap;
 
 /// The corners each middle node lies between.
-const MIDDLE: [[usize; 2]; 6] = [[0, 1], [1, 2], [2, 0], [0, 3], [1, 3], [2, 3]];
+pub(crate) const MIDDLE: [[usize; 2]; 6] = [[0, 1], [1, 2], [2, 0], [0, 3], [1, 3], [2, 3]];
 /// The nodes of each side, corners first, counter-clockwise from outside; middles follow their corners.
 const SIDES: [[usize; 6]; 4] = [[0, 2, 1, 6, 5, 4], [0, 1, 3, 4, 8, 7], [1, 2, 3, 5, 9, 8], [2, 0, 3, 6, 7, 9]];
 /// The four places a tetrahedron is summed at: this near to one corner, and this to the others.
@@ -179,11 +179,35 @@ pub struct TetResults {
 
 /// Solves with some of the movements given (node, axis, mm) and forces at nodes (N).
 pub fn solve_tets(m: &TetMesh, material: &Material, given: &[(u32, usize, f64)], force: &[DVec3], tolerance: f64, most: usize) -> Result<TetResults, String> {
+    solve_warm(m, material, given, force, None, tolerance, most)
+}
+
+/// The same with a rise of temperature at each node (K), by which the part would grow if it could.
+pub(crate) fn solve_warm(m: &TetMesh, material: &Material, given: &[(u32, usize, f64)], force: &[DVec3], warm: Option<&[f64]>, tolerance: f64, most: usize) -> Result<TetResults, String> {
     if m.least_form() <= 0.0 {
         return Err("an element is turned inside out".into());
     }
     let n = m.nodes.len();
     let d = elasticity(material);
+    // the strain of a free part there, which makes no stress
+    let grown = |t: &[u32; 10], l: [f64; 4]| {
+        let rise = warm.map_or(0.0, |w| weights(l).iter().zip(t).map(|(a, n)| a * w[*n as usize]).sum::<f64>());
+        SVector::<f64, 6>::from([1.0, 1.0, 1.0, 0.0, 0.0, 0.0]) * (rise * material.expansion)
+    };
+    let mut force = force.to_vec();
+    if warm.is_some() {
+        for t in &m.tets {
+            let p = m.corners(t);
+            for (l, w) in sums(&p) {
+                let (g, det) = real_slopes(&p, l);
+                let s = d * grown(t, l) * (det * w / 6.0);
+                for (g, n) in g.into_iter().zip(t) {
+                    let v = b_block(g).transpose() * s;
+                    force[*n as usize] += DVec3::new(v.x, v.y, v.z);
+                }
+            }
+        }
+    }
     // which nodes each is beside
     let mut beside: Vec<Vec<u32>> = vec![vec![]; n];
     for t in &m.tets {
@@ -245,7 +269,7 @@ pub fn solve_tets(m: &TetMesh, material: &Material, given: &[(u32, usize, f64)],
     let ease = |r: &[DVec3]| -> Vec<DVec3> { r.par_iter().zip(&own).enumerate().map(|(i, (r, b))| { let v = b * nalgebra::Vector3::new(r.x, r.y, r.z); free(i, DVec3::new(v.x, v.y, v.z)) }).collect() };
     // in pieces of one size, whatever the threads
     let dot = |a: &[DVec3], b: &[DVec3]| a.par_chunks(4096).zip(b.par_chunks(4096)).map(|(a, b)| a.iter().zip(b).map(|(a, b)| a.dot(*b)).sum::<f64>()).collect::<Vec<_>>().iter().sum::<f64>();
-    let mut r: Vec<DVec3> = times(&u).into_iter().zip(force).enumerate().map(|(i, (k, f))| free(i, *f - k)).collect();
+    let mut r: Vec<DVec3> = times(&u).into_iter().zip(&force).enumerate().map(|(i, (k, f))| free(i, *f - k)).collect();
     let whole = dot(&r, &r).sqrt();
     let mut z = ease(&r);
     let mut p = z.clone();
@@ -283,7 +307,7 @@ pub fn solve_tets(m: &TetMesh, material: &Material, given: &[(u32, usize, f64)],
                     let v = u[*n as usize];
                     e += b_block(g) * nalgebra::Vector3::new(v.x, v.y, v.z);
                 }
-                (weights(l).iter().zip(x).map(|(w, x)| x * *w).sum(), (d * e).into())
+                (weights(l).iter().zip(x).map(|(w, x)| x * *w).sum(), (d * (e - grown(t, l))).into())
             })
         })
         .collect();
@@ -352,6 +376,21 @@ fn at_nodes(m: &TetMesh, best: &[[(DVec3, [f64; 6]); 4]]) -> Vec<[f64; 6]> {
         }
     }
     out
+}
+
+/// Forces at the nodes that a pull of so many N/mm³ makes within the elements, told by the place.
+pub(crate) fn pull_in(m: &TetMesh, pull: impl Fn(DVec3) -> DVec3) -> Vec<DVec3> {
+    let mut f = vec![DVec3::ZERO; m.nodes.len()];
+    for t in &m.tets {
+        let p = m.corners(t);
+        for (l, w) in sums(&p) {
+            let full = weights(l);
+            let at: DVec3 = full.iter().zip(p).map(|(w, x)| x * *w).sum();
+            let q = pull(at) * (real_slopes(&p, l).1 * w / 6.0);
+            t.iter().zip(full).for_each(|(n, w)| f[*n as usize] += q * w);
+        }
+    }
+    f
 }
 
 /// Forces at the nodes that a push of so many MPa in some direction makes over sides, told by the place

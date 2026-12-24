@@ -1,0 +1,365 @@
+//! A static study with elements that follow the surface: the supports and loads of a [`Study`], put on
+//! the real faces of the part.
+
+use super::fill::{Surface, filled};
+use super::tet::{pull_in, solve_warm};
+use super::*;
+
+/// What such a study found.
+#[derive(Debug, Clone)]
+pub struct SurfaceResults {
+    pub mesh: TetMesh,
+    pub at: TetResults,
+    pub max_displacement: f64,
+    pub max_von_mises: f64,
+    pub safety_factor: f64,
+    pub mass_g: f64,
+    /// The fewest elements there are through a wall, where fewer than three are, and how much of the
+    /// outside is so thin (0 to 1).
+    pub thin: Option<(usize, f64)>,
+    /// What to know before the figures are relied on.
+    pub notes: Vec<String>,
+}
+
+/// Works a study out with elements about `study.cell` long.
+pub fn solve_on_surface(part: &TriMesh, study: &Study) -> Result<SurfaceResults, String> {
+    let m = &study.material;
+    if !(m.youngs > 0.0 && m.poisson > -1.0 && m.poisson < 0.5) {
+        return Err("the material needs E > 0 and -1 < ν < 0.5".into());
+    }
+    if study.fixed.is_empty() && study.sliding.is_empty() {
+        return Err("hold at least one face fixed: an unsupported part has no single answer".into());
+    }
+    let size = study.cell;
+    let (mesh, left) = filled(part, size)?;
+    // to a face a node belongs that lies on it, edges and all
+    let near = 0.02 * size;
+    let on = |patch: &Patch| { let s = Surface::of(patch.clone(), size); move |p: DVec3| s.nearest_of(p).is_some_and(|q| q.0.distance(p) < near) };
+    let mut hold = vec![0u8; mesh.nodes.len()];
+    let mut held = |patch: &Patch, bits: u8| {
+        let on = on(patch);
+        // by whole sides, so that a face beside it is not held along its edge alone
+        let mut any = false;
+        for s in mesh.sides.iter().filter(|s| s.iter().all(|n| on(mesh.nodes[*n as usize]))) {
+            s.iter().for_each(|n| hold[*n as usize] |= bits);
+            any = true;
+        }
+        any
+    };
+    for p in &study.fixed {
+        if !held(p, HOLD_ALL) {
+            return Err("no elements lie on a supported face; try a smaller size".into());
+        }
+    }
+    for s in &study.sliding {
+        if s.hold == 0 || s.hold & !HOLD_ALL != 0 {
+            return Err("a sliding support holds x, y or z".into());
+        }
+        if !s.patch.is_empty() && !held(&s.patch, s.hold) {
+            return Err("no elements lie on a supported face; try a smaller size".into());
+        }
+    }
+    for s in &study.sliding {
+        let Some(body) = &s.body else { continue };
+        let inside = within(body, &mesh.nodes);
+        if !inside.contains(&true) {
+            return Err("no elements lie in a body that is held; try a smaller size".into());
+        }
+        hold.iter_mut().zip(inside).filter(|h| h.1).for_each(|h| *h.0 |= s.hold);
+    }
+    let points: Vec<(DVec3, usize)> = mesh.nodes.iter().zip(&hold).flat_map(|(p, h)| (0..3).filter(move |a| h >> a & 1 != 0).map(move |a| (*p, a))).collect();
+    if let Some(free) = left_free(&points) {
+        return Err(format!("the supports still let the whole part {free}, so there is no single answer; hold it in those directions as well"));
+    }
+    let given: Vec<(u32, usize, f64)> = hold.iter().enumerate().flat_map(|(n, h)| (0..3).filter(move |a| h >> a & 1 != 0).map(move |a| (n as u32, a, 0.0))).collect();
+    let mut force = vec![DVec3::ZERO; mesh.nodes.len()];
+    let whole = Surface::new(part, 1.5 * size);
+    for l in &study.loads {
+        let more = match l {
+            Load::Gravity { acceleration } => {
+                if !acceleration.is_finite() {
+                    return Err("a gravity acceleration must be a finite number".into());
+                }
+                let q = *acceleration * (m.density * 1e-9);
+                pull_in(&mesh, |_| q)
+            }
+            Load::Pressure { patch, pressure } => {
+                let own = Loaded::new(&mesh, &whole, patch, near)?;
+                let p = *pressure;
+                own.push(&mesh, |_, out| -out * p)
+            }
+            Load::Force { patch, force } => {
+                let own = Loaded::new(&mesh, &whole, patch, near)?;
+                let q = *force / own.area;
+                own.push(&mesh, |_, _| q)
+            }
+            Load::Remote { patch, force, at } => Loaded::new(&mesh, &whole, patch, near)?.spread(&mesh, *force, Some(*at), DVec3::ZERO)?,
+            Load::Moment { patch, moment } => Loaded::new(&mesh, &whole, patch, near)?.spread(&mesh, DVec3::ZERO, None, *moment)?,
+            Load::Within { body, force, at, moment } => {
+                let places: std::cell::RefCell<Vec<DVec3>> = Default::default();
+                let first = pull_in(&mesh, |p| { places.borrow_mut().push(p); DVec3::ZERO });
+                drop(first);
+                let inside = within(body, &places.into_inner());
+                if !inside.contains(&true) {
+                    return Err("no elements lie in a loaded body; try a smaller size".into());
+                }
+                // the same places come in the same order again
+                let count = std::cell::Cell::new(0);
+                let mine = |v: DVec3| { let i = count.get(); count.set(i + 1); if inside[i] { v } else { DVec3::ZERO } };
+                let sum = |f: &dyn Fn(DVec3) -> DVec3| { count.set(0); pull_in(&mesh, |p| mine(f(p))) };
+                let even = Even::of(&|f| sum(f).into_iter().sum())?;
+                let (q, w) = even.by(*force, Some(*at), *moment)?;
+                sum(&|p| q + w.cross(p - even.mid))
+            }
+        };
+        if more.iter().any(|f| !f.is_finite()) {
+            return Err("a load must be a finite number".into());
+        }
+        force.iter_mut().zip(more).for_each(|(a, b)| *a += b);
+    }
+    let warm = match &study.temperature {
+        None => None,
+        Some(TemperatureField::Uniform(t)) => Some(vec![*t; mesh.nodes.len()]),
+        Some(TemperatureField::Nodes { .. }) => return Err("the temperatures of a heat study are on its cells: take cells for this study as well".into()),
+    };
+    let at = solve_warm(&mesh, m, &given, &force, warm.as_deref(), study.tolerance, study.max_iterations)?;
+    let max_von_mises = at.von_mises.iter().copied().fold(0.0, f64::max);
+    let thin = thin(&mesh);
+    let mut notes = vec![];
+    if !at.converged {
+        notes.push("the solver did not settle, so these numbers cannot be trusted".into());
+    }
+    if let Some((least, share)) = thin {
+        notes.push(format!("a wall has only {least} element{} through it, on {:.0} % of the outside: the stress there can be far off; take a smaller size", if least == 1 { "" } else { "s" }, (100.0 * share).max(1.0)));
+    }
+    if left > 0 {
+        notes.push(format!("at {left} places a sharp edge of the part is blunt in the elements; a smaller size follows it"));
+    }
+    Ok(SurfaceResults {
+        max_displacement: at.displacement.iter().map(|u| u.length()).fold(0.0, f64::max),
+        max_von_mises,
+        safety_factor: m.yield_strength / max_von_mises,
+        mass_g: mesh.volume() * m.density / 1000.0,
+        thin,
+        notes,
+        mesh,
+        at,
+    })
+}
+
+/// Which places lie in a closed mesh, by how often a line from each goes through it.
+fn within(body: &TriMesh, places: &[DVec3]) -> Vec<bool> {
+    use rayon::prelude::*;
+    let tris: Vec<[DVec3; 3]> = (0..body.triangle_count()).map(|t| body.tri(t)).collect();
+    // a slant that no edge is likely to have
+    let way = DVec3::new(0.577_21, 0.301_03, 0.759_81);
+    places
+        .par_iter()
+        .map(|p| {
+            tris.iter()
+                .filter(|t| {
+                    let (a, b) = (t[1] - t[0], t[2] - t[0]);
+                    let h = way.cross(b);
+                    let d = a.dot(h);
+                    let s = *p - t[0];
+                    let u = s.dot(h) / d;
+                    let q = s.cross(a);
+                    let v = way.dot(q) / d;
+                    d != 0.0 && u >= 0.0 && v >= 0.0 && u + v <= 1.0 && b.dot(q) / d > 0.0
+                })
+                .count()
+                % 2
+                == 1
+        })
+        .collect()
+}
+
+/// The sides a face of the part is made of.
+struct Loaded {
+    sides: Vec<[u32; 6]>,
+    area: f64,
+}
+
+impl Loaded {
+    fn new(m: &TetMesh, whole: &Surface, patch: &Patch, near: f64) -> Result<Loaded, String> {
+        let face = Surface::of(patch.clone(), 0.5f64.max(8.0 * near));
+        let middle = |s: &[u32; 6]| { let p = [0, 1, 2].map(|k| m.nodes[s[k] as usize]); let q = [3, 4, 5].map(|k| m.nodes[s[k] as usize]); (q[0] + q[1] + q[2]) * (4.0 / 9.0) - (p[0] + p[1] + p[2]) / 9.0 };
+        // the middle of a side lies on the face, or no further off it than the part's own surface is
+        let sides: Vec<[u32; 6]> = m
+            .sides
+            .iter()
+            .filter(|s| {
+                let p = middle(s);
+                let far = whole.nearest_of(p).map_or(0.0, |q| q.0.distance(p));
+                face.nearest_of(p).is_some_and(|q| q.0.distance(p) <= far + near)
+            })
+            .copied()
+            .collect();
+        let area = push_on(m, &sides, |_, _| DVec3::X).iter().map(|f| f.x).sum();
+        if sides.is_empty() || !(area > 0.0) {
+            return Err("no elements lie on a loaded face; try a smaller size".into());
+        }
+        Ok(Loaded { sides, area })
+    }
+
+    fn push(&self, m: &TetMesh, q: impl Fn(DVec3, DVec3) -> DVec3) -> Vec<DVec3> {
+        push_on(m, &self.sides, q)
+    }
+
+    fn spread(&self, m: &TetMesh, force: DVec3, at: Option<DVec3>, moment: DVec3) -> Result<Vec<DVec3>, String> {
+        let even = Even::of(&|f| self.push(m, |p, _| f(p)).into_iter().sum())?;
+        let (q, w) = even.by(force, at, moment)?;
+        Ok(self.push(m, |p, _| q + w.cross(p - even.mid)))
+    }
+}
+
+/// What it takes to spread a force and a moment over something as evenly as can be: q + w × r.
+struct Even {
+    size: f64,
+    mid: DVec3,
+    inertia: nalgebra::Matrix3<f64>,
+}
+
+impl Even {
+    /// `sum` adds up a function over it.
+    #[allow(clippy::type_complexity)]
+    fn of(sum: &dyn Fn(&dyn Fn(DVec3) -> DVec3) -> DVec3) -> Result<Even, String> {
+        let size = sum(&|_| DVec3::X).x;
+        if !(size > 0.0) {
+            return Err("a load acts on nothing; try a smaller size".into());
+        }
+        let mid = sum(&|p| p) / size;
+        let own = sum(&|p| (p - mid) * (p - mid));
+        let mixed = sum(&|p| { let r = p - mid; DVec3::new(r.x * r.y, r.y * r.z, r.z * r.x) });
+        let inertia = nalgebra::Matrix3::new(own.y + own.z, -mixed.x, -mixed.z, -mixed.x, own.x + own.z, -mixed.y, -mixed.z, -mixed.y, own.x + own.y);
+        Ok(Even { size, mid, inertia })
+    }
+
+    fn by(&self, force: DVec3, at: Option<DVec3>, moment: DVec3) -> Result<(DVec3, DVec3), String> {
+        let moment = moment + at.map_or(DVec3::ZERO, |at| (at - self.mid).cross(force));
+        let w = self.inertia.try_inverse().ok_or("a load acts on too small a face for this size")? * nalgebra::Vector3::new(moment.x, moment.y, moment.z);
+        Ok((force / self.size, DVec3::new(w.x, w.y, w.z)))
+    }
+}
+
+/// Where walls have fewer than three elements through them: the fewest, and the share of the outer corners.
+fn thin(m: &TetMesh) -> Option<(usize, f64)> {
+    let n = m.nodes.len();
+    let mut out = vec![DVec3::ZERO; n];
+    for s in &m.sides {
+        let p = [0, 1, 2].map(|k| m.nodes[s[k] as usize]);
+        let w = (p[1] - p[0]).cross(p[2] - p[0]);
+        s[..3].iter().for_each(|v| out[*v as usize] += w);
+    }
+    let mut beside: Vec<Vec<u32>> = vec![vec![]; n];
+    for t in &m.tets {
+        t[..4].iter().for_each(|a| beside[*a as usize].extend(&t[..4]));
+    }
+    beside.iter_mut().for_each(|b| { b.sort_unstable(); b.dedup() });
+    let across = |v: usize| -> Option<usize> {
+        let up = out[v].normalize();
+        let other = |w: u32| { let (p, o) = (m.nodes[w as usize] - m.nodes[v], out[w as usize]); o != DVec3::ZERO && o.normalize().dot(up) < -0.7 && p.normalize_or_zero().dot(up) < -0.7 };
+        if beside[v].iter().any(|w| other(*w)) {
+            return Some(1);
+        }
+        beside[v].iter().flat_map(|w| &beside[*w as usize]).any(|w| other(*w)).then_some(2)
+    };
+    let all: Vec<usize> = (0..n).filter(|v| out[*v] != DVec3::ZERO && !beside[*v].is_empty()).collect();
+    let few: Vec<usize> = all.iter().filter_map(|v| across(*v)).collect();
+    few.iter().min().map(|k| (*k, few.len() as f64 / all.len() as f64))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::fill::tests::block;
+    use super::*;
+
+    fn faces(m: &TriMesh, on: impl Fn(DVec3) -> bool) -> Patch {
+        (0..m.triangle_count()).map(|t| m.tri(t)).filter(|t| t.iter().all(|p| on(*p))).collect()
+    }
+
+    fn bar() -> (TriMesh, Study) {
+        let b = block(DVec3::ZERO, DVec3::new(60.0, 10.0, 10.0));
+        let mut s = Study::new(Material::STEEL, 4.0);
+        // held so that it can thin out: the stress is the same everywhere
+        s.sliding = vec![SlidingSupport::new(faces(&b, |p| p.x < 1e-6), true, false, false), SlidingSupport::new(faces(&b, |p| p.y < 1e-6), false, true, false), SlidingSupport::new(faces(&b, |p| p.z < 1e-6), false, false, true)];
+        (b, s)
+    }
+
+    /// Pulled by 1000 N a bar of 10 × 10 has 10 MPa everywhere and grows by F L / E A; pressed on by 10 MPa
+    /// the same the other way; warmed by 50 K and free it has none.
+    #[test]
+    fn a_bar_is_right_under_each_even_load() {
+        let (b, s) = bar();
+        let end = faces(&b, |p| p.x > 60.0 - 1e-6);
+        for (load, pull) in [(Load::Force { patch: end.clone(), force: DVec3::X * 1000.0 }, 10.0), (Load::Pressure { patch: end.clone(), pressure: 10.0 }, -10.0)] {
+            let r = solve_on_surface(&b, &Study { loads: vec![load], ..s.clone() }).unwrap();
+            assert!(r.at.stress.iter().all(|s| (s[0] - pull).abs() < 1e-5 && s[1..].iter().all(|v| v.abs() < 1e-5)), "{:?}", r.at.stress[0]);
+            assert!((r.max_displacement - (0.003f64.powi(2) + 2.0 * (0.3 * 0.0005f64).powi(2)).sqrt()).abs() < 1e-8, "{}", r.max_displacement);
+            assert!((r.safety_factor - 25.0).abs() < 1e-4 && (r.mass_g - 47.1).abs() < 1e-6);
+        }
+        let r = solve_on_surface(&b, &Study { temperature: Some(TemperatureField::Uniform(50.0)), loads: vec![], ..s }).unwrap();
+        assert!(r.max_von_mises < 1e-4, "{}", r.max_von_mises);
+        assert!((r.max_displacement - 12e-6 * 50.0 * DVec3::new(60.0, 10.0, 10.0).length()).abs() < 1e-7);
+    }
+
+    /// The reactions are not asked: what is put on at the nodes has the force and the moment that were given.
+    #[test]
+    fn loads_have_the_force_and_moment_they_were_given() {
+        let (b, _) = bar();
+        let (mesh, _) = filled(&b, 4.0).unwrap();
+        let whole = Surface::new(&b, 6.0);
+        let own = Loaded::new(&mesh, &whole, &faces(&b, |p| p.x > 60.0 - 1e-6), 0.08).unwrap();
+        assert!((own.area - 100.0).abs() < 1e-9);
+        let (f, at, m) = (DVec3::new(10.0, -20.0, 30.0), DVec3::new(80.0, 3.0, -7.0), DVec3::new(100.0, 200.0, -50.0));
+        let n = own.spread(&mesh, f, Some(at), m).unwrap();
+        let (sum, about) = n.iter().zip(&mesh.nodes).fold((DVec3::ZERO, DVec3::ZERO), |(s, t), (f, p)| (s + *f, t + (*p - at).cross(*f)));
+        assert!((sum - f).length() < 1e-9 && (about - m).length() < 1e-7, "{sum} {about}");
+        let weight: DVec3 = pull_in(&mesh, |_| DVec3::Z * -2.0).into_iter().sum();
+        assert!((weight.z + 2.0 * 6000.0).abs() < 1e-7);
+        let inside = within(&block(DVec3::ZERO, DVec3::splat(1.0)), &[DVec3::splat(0.4), DVec3::new(0.4, 0.4, 1.2), DVec3::new(-0.2, 0.5, 0.5)]);
+        assert_eq!(inside, [true, false, false]);
+    }
+
+    /// A bar held at one end and bent, against the same study on cubes: both near F L³ / 3 E I + F L / κ G A.
+    #[test]
+    fn a_bent_bar_agrees_with_theory_and_cubes() {
+        let b = block(DVec3::ZERO, DVec3::new(100.0, 10.0, 10.0));
+        let mut s = Study::new(Material::STEEL, 2.5);
+        s.fixed = vec![faces(&b, |p| p.x < 1e-6)];
+        s.loads = vec![Load::Remote { patch: faces(&b, |p| p.x > 100.0 - 1e-6), force: DVec3::Z * -100.0, at: DVec3::new(100.0, 5.0, 5.0) }];
+        let (r, c) = (solve_on_surface(&b, &s).unwrap(), solve(&b, &s).unwrap());
+        let g = 200e3 / 2.6;
+        let expected = 100.0 * 1e6 / (3.0 * 200e3 * 10_000.0 / 12.0) + 100.0 * 100.0 / (g * 100.0 * 10.0 * 1.3 / (12.0 + 3.3));
+        println!("{:.5} and cubes {:.5} of {expected:.5} mm; highest {:.1} and cubes {:.1} MPa, 60 at the held end by the beam", r.max_displacement, c.max_displacement, r.max_von_mises, c.max_von_mises);
+        assert!((r.max_displacement / expected - 1.0).abs() < 0.01);
+        // (the held end is a little higher, as it cannot thin out)
+        assert!((r.max_von_mises / 60.0 - 1.0).abs() < 0.1, "{}", r.max_von_mises);
+        // half way along, on top, the beam has M / W = 5000 / 166.667 = 30 MPa
+        let top = (0..r.mesh.nodes.len()).filter(|n| { let p = r.mesh.nodes[*n]; (p.x - 50.0).abs() < 1.5 && p.z > 10.0 - 1e-6 }).map(|n| r.at.stress[n][0] / (30.0 * (100.0 - r.mesh.nodes[n].x) / 50.0)).collect::<Vec<_>>();
+        assert!(!top.is_empty() && top.iter().all(|t| (t - 1.0).abs() < 0.01), "{top:?}");
+        assert!(r.notes.is_empty() && r.thin.is_none(), "{:?}", r.notes);
+    }
+
+    #[test]
+    fn thin_walls_are_told() {
+        let study = |b: &TriMesh, size: f64| { let mut s = Study::new(Material::STEEL, size); s.fixed = vec![faces(b, |p| p.x < 1e-6)]; s.loads = vec![Load::Gravity { acceleration: DVec3::Z * -9810.0 }]; solve_on_surface(b, &s).unwrap() };
+        let sheet = block(DVec3::ZERO, DVec3::new(40.0, 20.0, 3.0));
+        let (coarse, fine) = (study(&sheet, 3.0), study(&sheet, 0.75));
+        println!("{:?} {:?}", coarse.thin, fine.thin);
+        assert!(coarse.thin.is_some_and(|t| t.0 < 3 && t.1 > 0.5) && coarse.notes[0].contains("through it"), "{:?}", coarse.notes);
+        assert!(fine.thin.is_none(), "{:?}", fine.thin);
+    }
+
+    #[test]
+    fn studies_that_cannot_be_are_refused() {
+        let (b, s) = bar();
+        let no = |f: &dyn Fn(&mut Study)| { let mut s = s.clone(); f(&mut s); solve_on_surface(&b, &s).unwrap_err() };
+        assert!(no(&|s| s.sliding.clear()).contains("hold at least one face"));
+        assert!(no(&|s| s.sliding.truncate(1)).contains("no single answer"));
+        assert!(no(&|s| s.material.poisson = 0.5).contains("material"));
+        assert!(no(&|s| s.cell = 0.0).contains("size"));
+        assert!(no(&|s| s.loads = vec![Load::Force { patch: vec![[DVec3::splat(500.0), DVec3::splat(501.0), DVec3::new(500.0, 501.0, 502.0)]], force: DVec3::X }]).contains("no elements lie on a loaded face"));
+        assert!(no(&|s| s.loads = vec![Load::Gravity { acceleration: DVec3::splat(f64::NAN) }]).contains("finite"));
+    }
+}
