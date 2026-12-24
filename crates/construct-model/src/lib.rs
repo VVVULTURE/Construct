@@ -21,6 +21,7 @@ pub mod loft;
 pub mod look;
 pub mod graded;
 pub mod plastic;
+pub mod rules;
 pub mod material;
 pub mod measure;
 pub mod animation;
@@ -3166,6 +3167,9 @@ pub struct Document {
     /// What sheet metal features use where a field is blank; none: the first rule of the library.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sheet_rule: Option<sheetmetal::SheetRule>,
+    /// Which features are there and which values may be, by the values of parameters.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub rules: Vec<rules::Rule>,
     /// What Design Advice asks of a moulded part; none: the first rule of the library.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub plastic_rule: Option<plastic::PlasticRule>,
@@ -3231,6 +3235,7 @@ impl Default for Document {
             drawings: Vec::new(),
             sheet_rule: None,
             plastic_rule: None,
+            rules: vec![],
             components: Vec::new(),
             late: BTreeMap::new(),
             configurations: Vec::new(),

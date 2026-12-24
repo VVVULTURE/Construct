@@ -168,6 +168,22 @@ read what helps. *Thickness* colours every wall instead, from blue (thin) to red
 *Edit* changes the values for this design. The wall thicknesses are those Protolabs publishes for each
 plastic; the other values are starting points, and the maker of the mould has the last word.
 
+## Values that depend on others, and rules
+
+Any field can choose its value: `if(length > 100 mm, 5 mm, 3 mm)`. Compare with `<`, `<=`, `>`, `>=`,
+`==` and `!=`, and put comparisons together with `and(..)`, `or(..)` and `not(..)`.
+
+Under MODIFY > **Configurations** a design can have rules. *Features only while…* keeps features only as
+long as something holds: a rib only while `length > 100 mm`. *Values never…* forbids a combination and says
+why. A rule acts as soon as a value changes. A row of the table that breaks one is marked with a red **!** and
+cannot be used.
+
+## Surfaces within curves
+
+SURFACE > CREATE > **Loft** goes through its sections. Choose *Rails* and click curves that cross every
+section, and the surface follows them too. Two curves and two rails that meet at their ends make a surface
+within four edges.
+
 ## Patterns over a face
 
 DESIGN > CREATE > **Geometric Pattern**, then a flat face, covers it with circles, squares, hexagons or

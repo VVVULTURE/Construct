@@ -98,6 +98,10 @@ pub enum Command {
     SetPlasticRule {
         rule: Option<crate::plastic::PlasticRule>,
     },
+    /// Replaces the rules over the design's values.
+    SetRules {
+        rules: Vec<crate::rules::Rule>,
+    },
     /// Replaces the document's configurations.
     SetConfigurations {
         configurations: Vec<Configuration>,
@@ -338,6 +342,9 @@ impl Command {
                 for k in doc.motions.iter_mut().flat_map(|m| &mut m.tracks).flat_map(|t| &mut t.keys) {
                     k.value = construct_params::rename(&k.value, from, to);
                 }
+                for r in &mut doc.rules {
+                    r.when = construct_params::rename(&r.when, from, to);
+                }
                 for e in doc.plastic_rule.iter_mut().flat_map(|r| r.expressions_mut()) {
                     *e = construct_params::rename(e, from, to);
                 }
@@ -370,6 +377,7 @@ impl Command {
                 if doc.sheet_rule.iter().flat_map(|r| r.expressions()).any(|e| construct_params::Expr::parse(e).is_ok_and(|x| x.references().contains(name))) {
                     feat_users.push("the sheet metal rule".into());
                 }
+                feat_users.extend(doc.rules.iter().filter(|r| uses(&r.when, name)).map(|r| format!("rule {}", r.name)));
                 if doc.plastic_rule.iter().flat_map(|r| r.expressions()).any(|e| uses(e, name)) {
                     feat_users.push("the plastic rule".into());
                 }
@@ -806,6 +814,24 @@ impl Command {
                 }
                 doc.plastic_rule = rule.clone();
             }
+            Command::SetRules { rules } => {
+                let mut names = BTreeSet::new();
+                for r in rules {
+                    r.check().map_err(inv)?;
+                    if !names.insert(&r.name) {
+                        return Err(inv(format!("there is more than one rule called {}", r.name)));
+                    }
+                    if let crate::rules::Then::Only(all) = &r.then
+                        && let Some(f) = all.iter().find(|f| doc.feature(**f).is_none())
+                    {
+                        return Err(inv(format!("rule {}: no feature {f}", r.name)));
+                    }
+                }
+                if let Some(why) = crate::rules::apply(rules, &doc.params.evaluate(doc.units)).broken.first() {
+                    return Err(inv(why.clone()));
+                }
+                doc.rules = rules.clone();
+            }
             Command::SetConfigurations { configurations } => {
                 let mut names = std::collections::BTreeSet::new();
                 for c in configurations {
@@ -871,6 +897,9 @@ impl Command {
                     if let Some(Err(e)) = now.values.get(pn) {
                         return Err(inv(format!("configuration {name}: {pn}: {e}")));
                     }
+                }
+                if let Some(why) = crate::rules::apply(&doc.rules, &now).refused.first() {
+                    return Err(inv(format!("configuration {name} is not allowed: {why}")));
                 }
                 doc.params = table;
                 for (fid, sup) in &c.suppressed {
@@ -1036,6 +1065,7 @@ impl Command {
             Command::SetDrawings { .. } => "Drawing".into(),
             Command::SetSheetRule { .. } => "Sheet metal rule".into(),
             Command::SetPlasticRule { .. } => "Plastic rule".into(),
+            Command::SetRules { .. } => "Rules".into(),
             Command::SetComponents { .. } => "Components".into(),
             Command::GiveOrigin { component, .. } => format!("Origin of {component}"),
             Command::SetHome { .. } => "Component of features".into(),
@@ -1067,6 +1097,12 @@ fn forget(doc: &mut Document, all: &BTreeSet<FeatureId>, gone: impl Fn(&BodyId) 
     doc.body_textures.retain(|b, _| !gone(b));
     doc.body_finishes.retain(|b, _| !gone(b));
     doc.body_properties.retain(|b, _| !gone(b));
+    for r in &mut doc.rules {
+        if let crate::rules::Then::Only(of) = &mut r.then {
+            of.retain(|f| !all.contains(f));
+        }
+    }
+    doc.rules.retain(|r| !matches!(&r.then, crate::rules::Then::Only(of) if of.is_empty()));
     for c in &mut doc.configurations {
         c.suppressed.retain(|(f, _)| !all.contains(f));
         c.styles.iter_mut().for_each(|s| s.retain(|s| !gone(&s.body)));

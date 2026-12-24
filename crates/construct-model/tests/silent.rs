@@ -346,6 +346,7 @@ fn every_command_is_undone_exactly_and_leaves_no_trace_when_refused() {
         Command::SetMotions { motions: vec![] },
         Command::SetDrawings { drawings: vec![] },
         Command::SetSheetRule { rule: Some(rule) },
+        Command::SetRules { rules: vec![rules::Rule { name: s("Never"), when: s("1 > 2"), then: rules::Then::Refuse(s("so")) }] },
         Command::SetPlasticRule { rule: Some(plastic::PlasticRule::default()) },
         Command::SetAnalyses { analyses: vec![SavedAnalysis { name: s("Stripes"), kind: AnalysisKind::Zebra }] },
         Command::SetNamedViews { views: vec![views::NamedView { name: s("Near"), target: DVec3::ZERO, azimuth: 0.0, elevation: 0.0, distance: 10.0, orthographic: false, focal: 38.0, shows: None }] },

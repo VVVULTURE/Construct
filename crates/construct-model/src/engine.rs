@@ -274,6 +274,8 @@ pub struct Scene {
     /// The annotations of a STEP file that was read for this, once.
     pub offered: Option<crate::callout::Offered>,
     pub params: Evaluated,
+    /// What the design's rules leave out and refuse.
+    pub ruled: crate::rules::Ruled,
     pub stats: RecomputeStats,
     /// It was stopped before it was all worked out: there is nothing in it to show.
     pub stopped: bool,
@@ -297,6 +299,8 @@ pub struct Engine {
     /// deeper).
     depth: u32,
     cache: Vec<CacheEntry>,
+    /// Features the rules of the design leave out now.
+    left_out: BTreeSet<FeatureId>,
     mesh_cache: HashMap<BodyH, Arc<BodyMesh>>,
     mass_cache: HashMap<BodyH, Option<MassProps>>,
     problems_cache: HashMap<BodyH, Vec<String>>,
@@ -441,6 +445,7 @@ impl Engine {
             kernel,
             depth: 0,
             cache: Vec::new(),
+            left_out: BTreeSet::new(),
             mesh_cache: HashMap::new(),
             mass_cache: HashMap::new(),
             problems_cache: HashMap::new(),
@@ -630,6 +635,8 @@ impl Engine {
             self.meshed = self.quality;
         }
         let ev = doc.params.evaluate(doc.units);
+        let ruled = crate::rules::apply(&doc.rules, &ev);
+        self.left_out = ruled.out.keys().copied().collect();
         // blank sheet metal fields filled in first, so a change of rule recomputes what uses it
         let rule = doc.sheet_rule.clone().unwrap_or_default();
         let active: Vec<std::borrow::Cow<Feature>> = doc
@@ -639,6 +646,7 @@ impl Engine {
                 Some(kind) => std::borrow::Cow::Owned(Feature { kind, ..f.clone() }),
                 None => std::borrow::Cow::Borrowed(f),
             })
+            .map(|f| if ruled.out.contains_key(&f.id) { std::borrow::Cow::Owned(Feature { suppressed: true, ..f.into_owned() }) } else { f })
             .collect();
         let mut seed = std::collections::hash_map::DefaultHasher::new();
         format!("{:?}", doc.units).hash(&mut seed);
@@ -715,6 +723,7 @@ impl Engine {
         }
         let mut scene = Scene {
             params: ev,
+            ruled,
             ..Default::default()
         };
         for (f, c) in active.iter().zip(self.cache.iter()) {
@@ -5592,7 +5601,7 @@ impl Engine {
         if src >= here {
             return Err(format!("feature {feature} comes after this pattern"));
         }
-        if active[src].suppressed {
+        if active[src].suppressed || self.left_out.contains(feature) {
             return Err(format!("feature {feature} is suppressed"));
         }
         // the body just before and just after the feature

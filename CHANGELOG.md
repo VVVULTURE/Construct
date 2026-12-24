@@ -284,6 +284,9 @@ Every push to `main` publishes a GitHub Release, versioned `<crate version>.<bui
 
 * New interface: a workspace switcher (Design, Surface, Sheet Metal, Mesh, Simulation, Manufacture, Render, Drawing) that picks the whole toolbar; tools grouped in dropdowns (CREATE, MODIFY, ASSEMBLE, CONSTRUCT, INSPECT, INSERT…) with the common ones pinned above them; pin or unpin any tool, or take it out of its menu (Customize), saved between sessions. Hand-drawn icons, a calmer dark theme, studio gradient backgrounds. The toolbar wraps instead of running off the window.
 * CAM tool library: saved cutters, starting speeds and feeds by workpiece material and spindle limit, and posts for GRBL, LinuxCNC and Fanuc as well as generic G-code. The Manufacture panel now has Additive and Subtractive tabs.
+* Comparisons, `and`, `or`, `not` and `if(test, a, b)` in every expression.
+* Rules, in the Configurations window: features that are there only while something holds, and values that may not be.
+* Surface Loft follows rails, closes on itself, and takes its sections and rails from clicks: a surface within four edges.
 * Milling: Clear can keep an even load on the cutter (adaptive clearing); the angle it is in material over is measured from the written program, and one over the limit is refused.
 * Design Advice, under INSPECT: what of a part will be hard to mould in plastic (thin and thick walls, undercuts, little draft, narrow gaps), by a plastic rule kept with the design.
 * Geometric Pattern: many circles, squares, hexagons or triangles over a flat face, their size changing across it.

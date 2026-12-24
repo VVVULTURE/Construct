@@ -168,7 +168,9 @@ fn report(doc: &Document, scene: &Scene) {
             Some(s) if !s.ok() => "ERROR",
             Some(s) if !s.warnings.is_empty() => "warning",
             Some(_) => {
-                if f.suppressed {
+                if scene.ruled.out.contains_key(&f.id) {
+                    "left out"
+                } else if f.suppressed {
                     "suppressed"
                 } else {
                     "ok"
@@ -193,6 +195,9 @@ fn report(doc: &Document, scene: &Scene) {
                 println!("        {n}");
             }
         }
+    }
+    for why in scene.ruled.told() {
+        println!("  against a rule: {why}");
     }
     println!("bodies:");
     for b in &scene.bodies {

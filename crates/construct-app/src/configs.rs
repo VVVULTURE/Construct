@@ -3,6 +3,7 @@
 
 use super::*;
 use construct_model::Configuration;
+use construct_model::rules::{self, Rule, Then};
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub(super) enum Column {
@@ -97,6 +98,7 @@ impl App {
         let every = all_columns(&self.doc);
         let mut ui_state = std::mem::take(&mut self.configs);
         let shown: Vec<Column> = every.iter().filter(|c| ui_state.more.contains(c) || differs(&all, c) && !ui_state.less.contains(c)).cloned().collect();
+        let mut ruled = None;
         let (mut change, mut single): (Option<(Vec<Configuration>, Option<String>)>, Option<Command>) = (None, None);
         let mut marks = vec![];
         egui::Window::new("Configurations").id(egui::Id::unique("configs-window")).open(&mut open).default_pos([240.0, 150.0]).default_width(640.0).show(ctx, |ui| {
@@ -121,7 +123,16 @@ impl App {
                     }
                     for (i, row) in all.iter().enumerate() {
                         let used = active.as_deref() == Some(row.name.as_str());
-                        let r = ui.radio(used, "").on_hover_text("make the design this one");
+                        let values = row.table(&self.doc).ok().map(|t| t.evaluate(self.doc.units));
+                        let against = values.as_ref().map(|v| rules::apply(&self.doc.rules, v).refused).unwrap_or_default();
+                        let r = ui.horizontal(|ui| {
+                            let r = ui.radio(used, "").on_hover_text("make the design this one");
+                            if !against.is_empty() {
+                                let r = ui.colored_label(Color32::from_rgb(255, 110, 90), "!").on_hover_text(against.join("\n"));
+                                marks.push((format!("config-against{i}"), r.rect));
+                            }
+                            r
+                        }).inner;
                         marks.push((format!("config-use{i}"), r.rect));
                         if r.clicked() {
                             single = Some(Command::ApplyConfiguration { name: row.name.clone() });
@@ -147,7 +158,6 @@ impl App {
                                 change = Some((new, None));
                             }
                         });
-                        let values = row.table(&self.doc).ok().map(|t| t.evaluate(self.doc.units));
                         for c in &shown {
                             let had = c.of(row);
                             let mut put = None;
@@ -235,6 +245,8 @@ impl App {
                 }
             });
             ui.label(RichText::new("Columns that differ between rows are shown by themselves. A change to the row in use changes the design.").weak().small());
+            ui.separator();
+            ruled = self.rules_ui(ui, &mut marks);
         });
         self.mark_handles(marks);
         ui_state.open = open;
@@ -245,6 +257,92 @@ impl App {
         if let Some((all, now)) = change {
             self.set_configurations(all, now);
         }
+        if let Some(rules) = ruled {
+            self.apply(Command::SetRules { rules });
+        }
+    }
+
+    /// The rules, and what they come to if something was changed.
+    fn rules_ui(&self, ui: &mut egui::Ui, marks: &mut Vec<(String, egui::Rect)>) -> Option<Vec<Rule>> {
+        let mut all = self.doc.rules.clone();
+        let mut out = None;
+        let now = self.doc.params.evaluate(self.doc.units);
+        ui.strong("Rules").on_hover_text("they hold for the design and for every row, whenever a value changes");
+        for i in 0..all.len() {
+            let mut gone = false;
+            ui.horizontal_wrapped(|ui| {
+                if let Some(t) = cell(ui, ("rule-name", i), &all[i].name, 90.0, marks) {
+                    all[i].name = t.trim().into();
+                    out = Some(());
+                }
+                ui.label(if matches!(all[i].then, Then::Only(_)) { "only while" } else { "never" });
+                if let Some(t) = cell(ui, ("rule-when", i), &all[i].when, 170.0, marks) {
+                    all[i].when = t.trim().into();
+                    out = Some(());
+                }
+                match now.eval_field(&all[i].when, construct_params::Dim::NONE) {
+                    Ok(v) => drop(ui.weak(if v != 0.0 { "(it is so)" } else { "(it is not)" })),
+                    Err(e) => drop(ui.colored_label(Color32::from_rgb(255, 110, 90), "!").on_hover_text(e.to_string())),
+                }
+                match &mut all[i].then {
+                    Then::Only(of) => {
+                        let names: Vec<&str> = of.iter().filter_map(|f| self.doc.feature(*f)).map(|f| f.name.as_str()).collect();
+                        let stay = egui::containers::menu::MenuConfig::new().close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside);
+                        let title = if names.len() > 3 { format!("{} features", names.len()) } else { names.join(", ") };
+                        let (r, _) = egui::containers::menu::MenuButton::new(title).config(stay).ui(ui, |ui| {
+                            egui::ScrollArea::vertical().max_height(320.0).show(ui, |ui| {
+                                for f in &self.doc.features {
+                                    let mut on = of.contains(&f.id);
+                                    let r = ui.checkbox(&mut on, &f.name);
+                                    marks.push((format!("rule-{i}-{}", f.name), r.rect));
+                                    // the last one stays: a rule about nothing is none
+                                    if r.changed() && (on || of.len() > 1) {
+                                        if on { of.push(f.id) } else { of.retain(|x| *x != f.id) }
+                                        out = Some(());
+                                    }
+                                }
+                            });
+                        });
+                        marks.push((format!("rule-features-{i}"), r.rect));
+                    }
+                    Then::Refuse(why) => {
+                        ui.label("because");
+                        if let Some(t) = cell(ui, ("rule-why", i), why, 170.0, marks) {
+                            *why = t.trim().into();
+                            out = Some(());
+                        }
+                    }
+                }
+                let r = ui.small_button("×").on_hover_text("no such rule");
+                marks.push((format!("rule-out{i}"), r.rect));
+                gone = r.clicked();
+            });
+            if gone {
+                all.remove(i);
+                return Some(all);
+            }
+        }
+        ui.horizontal(|ui| {
+            let name = (1..).map(|n| format!("Rule {n}")).find(|n| !all.iter().any(|r| r.name == *n)).unwrap_or_default();
+            // something that changes nothing until it is written
+            let p = self.doc.params.params.first().map_or("1", |p| p.name.as_str());
+            let picked: Vec<FeatureId> = self.sel.iter().filter_map(|s| if let Sel::Feature(f) = s { Some(*f) } else { None }).collect();
+            let of = if picked.is_empty() { self.doc.features.last().map(|f| f.id).into_iter().collect() } else { picked };
+            let r = ui.add_enabled(!of.is_empty(), egui::Button::new("Features only while…")).on_hover_text("for the features selected in the timeline, or the last one");
+            marks.push(("rule-only".into(), r.rect));
+            if r.clicked() {
+                all.push(Rule { name: name.clone(), when: format!("{p} == {p}"), then: Then::Only(of) });
+                out = Some(());
+            }
+            let r = ui.button("Values never…").on_hover_text("a combination of values that must not be, with the reason");
+            marks.push(("rule-never".into(), r.rect));
+            if r.clicked() {
+                all.push(Rule { name, when: format!("{p} != {p}"), then: Then::Refuse(String::new()) });
+                out = Some(());
+            }
+        });
+        ui.label(RichText::new("Write comparisons as length > 100 mm, and(a < b, n == 3), or(..), not(..). In any field, if(length > 100 mm, 5 mm, 3 mm) chooses a value.").weak().small());
+        out.map(|()| all)
     }
 }
 
@@ -280,6 +378,53 @@ mod tests {
     fn volume(r: &mut Run) -> f64 {
         r.shown();
         r.a.scene.as_ref().unwrap().bodies.iter().map(|b| if let SceneBodyKind::Solid { mass: Some(m), .. } = &b.kind { m.volume } else { 0.0 }).sum()
+    }
+
+    /// Rules made and written by clicks: a feature that comes and goes with a size, and a size
+    /// that may not be.
+    #[test]
+    fn rules_over_the_sizes() {
+        let mut r = Run::new();
+        r.a.apply(Command::SetParam { name: "side".into(), expr: "10 mm".into(), comment: String::new() });
+        r.a.apply(Command::AddFeature { name: Some("Main".into()), kind: sized("side"), index: None });
+        r.a.apply(Command::AddFeature { name: Some("Extra".into()), kind: FeatureKind::Primitive { kind: PrimitiveKind::Box { x: "5".into(), y: "5".into(), z: "5".into() }, plane: PlaneRef::Origin(OriginPlane::XY), origin: ["100".into(), "0".into(), "0".into()], op: BodyOp::NewBody, targets: vec![] }, index: None });
+        r.a.configs.open = true;
+        (0..5).for_each(|_| r.frame(vec![]));
+        assert!((volume(&mut r) - 1125.0).abs() < 1e-6);
+        r.click("rule-only");
+        (0..4).for_each(|_| r.frame(vec![]));
+        // nothing changes until it says something
+        assert!((volume(&mut r) - 1125.0).abs() < 1e-6 && r.a.doc.rules.len() == 1);
+        write(&mut r, "config-rule-when-0", "side > 15 mm");
+        assert!((volume(&mut r) - 1000.0).abs() < 1e-6, "{:?}", r.a.doc.rules);
+        let side = |r: &mut Run, v: &str| { r.a.apply(Command::SetParam { name: "side".into(), expr: v.into(), comment: String::new() }); };
+        side(&mut r, "20 mm");
+        assert!((volume(&mut r) - 8125.0).abs() < 1e-6);
+        r.click("rule-never");
+        (0..4).for_each(|_| r.frame(vec![]));
+        write(&mut r, "config-rule-when-1", "side >= 30 mm");
+        write(&mut r, "config-rule-why-1", "the shelf is 300 wide");
+        assert!(r.a.scene.as_ref().unwrap().ruled.refused.is_empty());
+        // a value that is typed is told, a configuration that has it is refused
+        side(&mut r, "30 mm");
+        volume(&mut r);
+        assert!(r.a.scene.as_ref().unwrap().ruled.refused[0].contains("the shelf is 300 wide"));
+        r.a.apply(Command::CaptureConfiguration { name: "Wide".into() });
+        side(&mut r, "20 mm");
+        volume(&mut r);
+        (0..4).for_each(|_| r.frame(vec![]));
+        assert!(r.a.handle_rects.contains_key("config-against0"));
+        r.click("config-use0");
+        r.frame(vec![]);
+        assert!((volume(&mut r) - 8125.0).abs() < 1e-6 && r.a.log.last().unwrap().0.contains("not allowed"), "{:?}", r.a.log.last());
+        // what cannot be read is not taken
+        write(&mut r, "config-rule-when-0", "side > 15 deg");
+        assert!(r.a.log.last().unwrap().1 && r.a.doc.rules[0].when == "side > 15 mm");
+        r.click("rule-out1");
+        (r.frame(vec![]), r.frame(vec![]));
+        r.click("config-use0");
+        r.frame(vec![]);
+        assert!((volume(&mut r) - 27125.0).abs() < 1e-6 && r.a.doc.rules.len() == 1);
     }
 
     /// Rows made, filled in, used and taken out by clicks and typing.

@@ -6788,7 +6788,7 @@ fn a_surface_follows_its_rails() {
         let (p, q, m) = (to(&f, DVec3::new(0.0, 5.0, z(0.0, 5.0))), to(&f, DVec3::new(10.0, 5.0, z(10.0, 5.0))), to(&f, DVec3::new(5.0, 5.0, 6.0)));
         at(&mut doc, &mut h, OriginPlane::XZ, side(1, DVec3::new(0.0, 5.0, 0.0)), &|s| { s.add_spline(&[p, m, q], false); })
     };
-    Command::EditFeature { id: saddle, kind: loft(&[a, b], &[u, mid, v]) }.apply(&mut doc).unwrap();
+    let saddle = add(&mut doc, &mut h, loft(&[a, b], &[u, mid, v]));
     let s = e.recompute(&doc);
     assert_eq!(s.errors(), 0, "{:?}", s.status);
     let m = &s.body(BodyId(saddle, 0)).unwrap().mesh;
@@ -6799,6 +6799,7 @@ fn a_surface_follows_its_rails() {
     assert!(m.positions.iter().filter(|p| on(p)).all(|p| (p[2] as f64 - z(p[0] as f64, p[1] as f64)).abs() < 1e-4 || (p[1] - 5.0).abs() > 1e-3));
     // a rail that passes the second line by
     let short = line(&mut doc, &mut h, 1, c(0.0, 0.0), DVec3::new(9.0, 0.0, 4.0));
+    let saddle = add(&mut doc, &mut h, loft(&[a, b], &[u, v]));
     let told = |doc: &mut Document, e: &mut Engine, kind| { Command::EditFeature { id: saddle, kind }.apply(doc).unwrap(); let s = e.recompute(doc); s.status[&saddle].errors.join("; ") };
     let t = told(&mut doc, &mut e, loft(&[a, b], &[short, v]));
     assert!(t.contains("has to cross the outline"), "{t}");

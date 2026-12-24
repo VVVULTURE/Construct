@@ -321,10 +321,12 @@ mod tests {
         // it begins with the last two sketches: the arches; the lines become its rails
         r.click("loft-rails");
         r.shown();
-        r.click_on(DVec3::new(-10.0, 15.0, 0.0));
-        r.shown();
-        r.frame(vec![]);
         r.click_on(DVec3::new(10.0, 15.0, 0.0));
+        r.shown();
+        // the other one is behind the surface, until the view is turned
+        r.a.cam.yaw += std::f64::consts::PI;
+        r.frame(vec![]);
+        r.click_on(DVec3::new(-10.0, 15.0, 0.0));
         r.shown();
         let FeatureKind::SurfaceLoft { sections, rails, .. } = kind(&r) else { panic!() };
         assert!(sections.len() == 2 && rails.len() == 2 && rails.iter().all(|p| p.sketch == lines && p.curves.len() == 1), "{sections:?} {rails:?}");

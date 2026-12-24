@@ -77,6 +77,10 @@ pub fn is_valid_name(name: &str) -> bool {
                 | "round"
                 | "min"
                 | "max"
+                | "if"
+                | "and"
+                | "or"
+                | "not"
         )
 }
 

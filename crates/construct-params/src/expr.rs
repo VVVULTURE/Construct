@@ -2,7 +2,8 @@
 //!
 //! Grammar (precedence low → high):
 //! ```text
-//! expr    := term (('+' | '-') term)*
+//! expr    := sum (('<' | '<=' | '>' | '>=' | '==' | '!=') sum)?
+//! sum     := term (('+' | '-') term)*
 //! term    := unary (('*' | '/') unary)*
 //! unary   := '-' unary | power
 //! power   := postfix ('^' unary)?
@@ -15,6 +16,11 @@
 //!
 //! By this grammar `100 mm^2` is (100 mm)^2, and people mean 100 square mm by it, so a number
 //! other than 1 with a unit straight before `^` has no value: it says how to write either.
+//!
+//! A comparison is 1 where it holds and 0 where it does not; two values that differ only in the
+//! last digits are equal, as 0.1 + 0.2 and 0.3 are. `if(test, a, b)` is `a` where the test is not
+//! 0, else `b`, and what is not taken may have no value: `if(n > 0, l / n, l)`. `and(..)`,
+//! `or(..)` and `not(..)` put tests together. Between arguments `;` is as good as `,`.
 //!
 //! `sin`, `cos` and `tan` take a bare number as radians, as in `sin(pi/6)`, though a bare number
 //! in an angle field is degrees: `sin(30 deg)`.
@@ -143,6 +149,10 @@ impl Expr {
         lookup: &dyn Fn(&str) -> Option<Quantity>,
     ) -> Result<f64, ExprError> {
         let q = self.eval_in(mm, lookup)?;
+        if is_test(&self.ast) && !want.is_none() {
+            // or a length of 1 would come of it
+            return Err(ExprError::Unclear("this is a comparison: to choose between two values by it, write if(test, one, other)".into()));
+        }
         if q.dim == want {
             Ok(q.value)
         } else if q.dim.is_none() && !want.is_none() {
@@ -171,6 +181,18 @@ pub fn rename(text: &str, from: &str, to: &str) -> String {
     out.extend(&chars[at..]);
     out
 }
+
+/// Whether only yes or no can come of it.
+fn is_test(a: &Ast) -> bool {
+    match a {
+        Ast::Bin(op, ..) => COMPARE.contains(*op),
+        Ast::Call(f, args) => matches!(f.as_str(), "and" | "or" | "not") || f == "if" && args.iter().skip(1).any(is_test),
+        _ => false,
+    }
+}
+
+/// `≤`, `≥`, `=` and `≠` stand for `<=`, `>=`, `==` and `!=`.
+const COMPARE: &str = "<>≤≥=≠";
 
 fn is_constant(n: &str) -> bool {
     matches!(n, "pi" | "e")
@@ -207,6 +229,19 @@ fn eval_ast(a: &Ast, scope: &Scope) -> Result<Quantity, ExprError> {
             let a = eval_ast(x, scope)?;
             let b = eval_ast(y, scope)?;
             match op {
+                op if COMPARE.contains(*op) => {
+                    let (a, b) = unify(a, b, "compare")?;
+                    let (x, y) = (a.value, b.value);
+                    let same = (x - y).abs() <= 1e-9 * x.abs().max(y.abs());
+                    Quantity::scalar(f64::from(match op {
+                        '<' => !same && x < y,
+                        '>' => !same && x > y,
+                        '≤' => same || x < y,
+                        '≥' => same || x > y,
+                        '=' => same,
+                        _ => !same,
+                    }))
+                }
                 '+' | '-' => {
                     let (a, b) = unify(a, b, if *op == '+' { "add" } else { "subtract" })?;
                     Quantity::new(
@@ -243,6 +278,16 @@ fn eval_ast(a: &Ast, scope: &Scope) -> Result<Quantity, ExprError> {
                 _ => unreachable!(),
             }
         }
+        Ast::Call(f, args) if f == "if" => {
+            let [test, a, b] = &args[..] else { return Err(ExprError::Arity { func: f.clone(), expected: 3, got: args.len() }) };
+            let (one, other) = if truth(eval_ast(test, scope)?)? { (a, b) } else { (b, a) };
+            let q = eval_ast(one, scope)?;
+            // the other may have no value now, but if it has one it is of the same kind
+            if let Ok(o) = eval_ast(other, scope) {
+                unify(q, o, "choose between")?;
+            }
+            q
+        }
         Ast::Call(f, args) => {
             let vals = args
                 .iter()
@@ -272,6 +317,10 @@ fn unify(a: Quantity, b: Quantity, op: &str) -> Result<(Quantity, Quantity), Exp
 fn whole(x: f64, way: fn(f64) -> f64) -> f64 {
     let n = x.round();
     if (x - n).abs() <= (1e-12 * x.abs()).clamp(1e-12, 1e-6) { n } else { way(x) }
+}
+
+fn truth(q: Quantity) -> Result<bool, ExprError> {
+    if q.dim.is_none() { Ok(q.value != 0.0) } else { Err(ExprError::WrongDimension { expected: "a comparison, such as a > 5 mm".into(), got: q.dim.to_string() }) }
 }
 
 fn call(f: &str, v: &[Quantity], mm: f64) -> Result<Quantity, ExprError> {
@@ -330,6 +379,17 @@ fn call(f: &str, v: &[Quantity], mm: f64) -> Result<Quantity, ExprError> {
             arity(2)?;
             let (a, b) = unify(v[0], v[1], "compare")?;
             Quantity::angle_rad(a.value.atan2(b.value))
+        }
+        "and" | "or" => {
+            if v.is_empty() {
+                arity(1)?;
+            }
+            let all = v.iter().map(|q| truth(*q)).collect::<Result<Vec<_>, _>>()?;
+            Quantity::scalar(f64::from(if f == "and" { all.iter().all(|x| *x) } else { all.iter().any(|x| *x) }))
+        }
+        "not" => {
+            arity(1)?;
+            Quantity::scalar(f64::from(!truth(v[0])?))
         }
         "sqrt" => {
             arity(1)?;
@@ -467,13 +527,24 @@ fn lex(s: &str) -> Result<Vec<Token>, ExprError> {
                 pos,
                 spaced,
             });
-        } else if "+-*/^(),".contains(c) {
+        } else if "+-*/^(),;".contains(c) {
             out.push(Token {
-                tok: Tok::Sym(c),
+                tok: Tok::Sym(if c == ';' { ',' } else { c }),
                 pos,
                 spaced,
             });
             i += 1;
+        } else if COMPARE.contains(c) || c == '!' {
+            let two = b.get(i + 1) == Some(&'=');
+            let sym = match (c, two) {
+                ('<', true) => '≤',
+                ('>', true) => '≥',
+                ('!', true) => '≠',
+                ('!', false) => return Err(ExprError::Syntax { pos, msg: "write not(..) or != here".into() }),
+                (c, _) => c,
+            };
+            i += if two { 2 } else { 1 };
+            out.push(Token { tok: Tok::Sym(sym), pos, spaced });
         } else if c == '°' {
             out.push(Token {
                 tok: Tok::Ident("deg".into()),
@@ -538,6 +609,18 @@ impl Parser {
         }
     }
     fn expr(&mut self) -> Result<Ast, ExprError> {
+        let a = self.sum()?;
+        let Some(op) = COMPARE.chars().find(|c| self.eat(*c)) else { return Ok(a) };
+        self.step()?;
+        let a = Ast::Bin(op, Box::new(a), Box::new(self.sum()?));
+        if let Some(Tok::Sym(c)) = self.peek()
+            && COMPARE.contains(*c)
+        {
+            return Err(ExprError::Syntax { pos: self.pos(), msg: "compare two at a time: and(a < b, b < c)".into() });
+        }
+        Ok(a)
+    }
+    fn sum(&mut self) -> Result<Ast, ExprError> {
         let mut a = self.term()?;
         loop {
             if self.eat('+') {
@@ -701,6 +784,36 @@ mod tests {
         assert_eq!(ev("sqrt(width * width)"), Quantity::length_mm(40.0));
         assert_eq!(ev("width^2").dim, Dim::AREA);
         assert!((ev("2*pi").value - 2.0 * PI).abs() < 1e-12);
+    }
+
+    #[test]
+    fn tests_and_choices() {
+        for (t, v) in [("1 < 2", 1.0), ("2 < 1", 0.0), ("0.1 + 0.2 == 0.3", 1.0), ("0.1 + 0.2 < 0.3", 0.0), ("0.1 + 0.2 <= 0.3", 1.0), ("0.1 + 0.2 > 0.3", 0.0), ("3 ≥ 3", 1.0), ("3 != 3", 0.0), ("3 ≠ 4", 1.0), ("width = 4 cm", 1.0), ("0 == 0", 1.0), ("0 < 1e-15", 1.0), ("-1 < 0", 1.0),
+            ("and(1 < 2, 2 < 3)", 1.0), ("and(1 < 2, 3 < 2)", 0.0), ("or(1 > 2, count == 3)", 1.0), ("or(1 > 2, 2 > 3)", 0.0), ("not(1 > 2)", 1.0), ("(1 < 2) * 5", 5.0), ("(1 < 2) + (2 < 3)", 2.0)] {
+            assert_eq!(ev(t), Quantity::scalar(v), "{t}");
+        }
+        assert_eq!(ev("if(width > 30 mm, 5 mm, 3 mm)"), Quantity::length_mm(5.0));
+        assert_eq!(ev("if(width > 50 mm; 5 mm; 3 mm)"), Quantity::length_mm(3.0));
+        assert_eq!(ev("if(count, if(count > 5, 1, 2), 3)").value, 2.0);
+        // what is not taken may have no value, but not one of another kind
+        assert_eq!(ev("if(count > 3, 1 / (count - 3), 7)").value, 7.0);
+        let why = |t: &str| Expr::parse(t).and_then(|e| e.eval_as(Dim::LENGTH, 1.0, &|n| (n == "width").then(|| Quantity::length_mm(40.0)))).unwrap_err().to_string();
+        assert!(why("if(width > 1 mm, 5 mm, 3 deg)").contains("choose between"));
+        assert!(why("if(width > 5, 1, 2)").contains("compare"));
+        assert!(why("if(width, 1, 2)").contains("comparison"));
+        assert!(why("if(1 < 2, 3)").contains("3 argument"));
+        assert!(why("1 < 2 < 3").contains("two at a time"));
+        assert!(why("!width").contains("not("));
+        assert!(why("if(1 / 0, 1, 2)").contains("finite"));
+        // a comparison is no length, wherever it stands last
+        for t in ["width > 30 mm", "and(1, 1)", "if(1, 1 < 2, 0)", "not(0)"] {
+            assert!(why(t).contains("if(test"), "{t}: {}", why(t));
+        }
+        assert_eq!(Expr::parse("if(a >= b, c, d)").unwrap().references(), ["a", "b", "c", "d"].map(String::from).into());
+        assert_eq!(rename("if(a>=ab, a, 3)", "a", "long"), "if(long>=ab, long, 3)");
+        assert!(Expr::parse(&"if(1, ".repeat(300)).is_err());
+        // names that were free before stay readable
+        assert_eq!(Expr::parse("or + 1").unwrap().eval(&|_| Some(Quantity::scalar(2.0))).unwrap().value, 3.0);
     }
 
     #[test]

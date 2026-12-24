@@ -9215,10 +9215,14 @@ impl App {
                     };
                     let selected = self.sel.contains(&Sel::Feature(f.id));
                     let dragging = self.tl.moving.is_some_and(|(id, _)| id == f.id);
-                    paint_timeline_cell(ui.painter(), rect, feature_icon(&f.kind), selected, r.hovered() || dragging, i >= shown, f.suppressed, state);
+                    let out = self.scene.as_ref().and_then(|s| s.ruled.out.get(&f.id));
+                    paint_timeline_cell(ui.painter(), rect, feature_icon(&f.kind), selected, r.hovered() || dragging, i >= shown, f.suppressed || out.is_some(), state);
                     let mut tip = format!("{}  ({})", f.name, f.kind.type_name());
                     if f.suppressed {
                         tip.push_str("\nsuppressed");
+                    }
+                    if let Some(rule) = out {
+                        tip.push_str(&format!("\nleft out by {rule} (see Configurations)"));
                     }
                     if let Some(s) = st {
                         for e in &s.errors {
@@ -11042,6 +11046,9 @@ impl App {
                         Color32::from_rgb(255, 110, 90),
                         format!("{errs} feature error(s) — hover the red timeline items"),
                     );
+                }
+                if let Some(why) = s.ruled.told().next() {
+                    ui.colored_label(Color32::from_rgb(240, 170, 80), why).on_hover_text("a rule of this design, under Modify > Configurations");
                 }
             }
             self.stop_ui(ui);
