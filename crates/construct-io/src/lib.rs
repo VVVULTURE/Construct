@@ -17,6 +17,7 @@
 
 mod hand;
 pub mod addin;
+pub mod named;
 pub mod analysis;
 pub mod drawing;
 mod balloons;

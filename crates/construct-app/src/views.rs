@@ -113,6 +113,15 @@ mod tests {
             let c = camera(&NamedView { orthographic: ortho, elevation: 0.0, ..v.clone() });
             assert!(c.project(DVec3::new(1.0, 2.0, 27.0), size).unwrap().y.abs() < 1e-6);
         }
+        // a render from the command line has the same camera as one of the app from this view
+        for ortho in [false, true] {
+            let v = NamedView { orthographic: ortho, ..v.clone() };
+            let mut r = Run::new();
+            r.a.cam = camera(&v);
+            let (a, b) = (r.a.render_camera(), construct_io::named::view_camera(&v));
+            assert!((a.eye - b.eye).length() < 1e-4 && a.target == b.target && (a.fov_y - b.fov_y).abs() < 1e-6 && a.up == b.up);
+            assert!(a.ortho_half_height.is_some() == ortho && (a.ortho_half_height.unwrap_or(0.0) - b.ortho_half_height.unwrap_or(0.0)).abs() < 1e-4);
+        }
         // another zoom, lens or kind is another view
         for other in [Camera { distance: 101.0, ..cam }, Camera { fov_y: 0.6, ..cam }, Camera { ortho: true, ..cam }] {
             assert!(!is_shown(&other, &v));

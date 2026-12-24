@@ -63,7 +63,8 @@ USAGE:
                   (lays each part flat and nests the copies on a sheet for laser/router cutting; --sheets N
                   goes on over up to N sheets, writing out.nc, out-2.nc, ...)
   construct bake <file.construct> (-o OUT | --in-place) [--force]   (replace the timeline with the current solids, for direct editing)
-  construct render <file.construct> <out.png | --turntable N FOLDER> [--view iso|front|top|...] [--size WxH]
+  construct render <file.construct> <out.png | --turntable N FOLDER> [--view iso|front|top|... | --named NAME] [--size WxH]
+  construct render <file.construct> <folder> --all-named   a picture of every named view, as NAME.png
                    [--quality draft|normal|excellent | --samples N] [--cpu]
                    [--environment Studio|\"Sharp highlights\"|Overcast|\"Warm light\"|\"Cool light\"|\"Dark sky\"]
                    [--exposure X] [--ground-reflection 0..1] [--background R,G,B] [--no-ground]
@@ -342,7 +343,7 @@ fn main() -> ExitCode {
             Ok(if after.errors() > 0 { ExitCode::from(1) } else { ExitCode::SUCCESS })
         }
         "render" => {
-            // construct render FILE OUT.png [--view iso] [--size 1600x1000] [--samples 32]
+            // construct render FILE OUT.png [--view iso | --named NAME | --all-named] [--size 1600x1000] [--samples 32]
             //   [--environment NAME] [--exposure X] [--ground-reflection 0..1] [--background R,G,B]
             //   [--no-ground] [--turntable N] [--force]
             let p = args.get(1).ok_or("missing file")?;
@@ -350,14 +351,35 @@ fn main() -> ExitCode {
             if frames.is_some_and(|n| !(1..=720).contains(&n)) {
                 return Err("--turntable takes 1 to 720 frames".into());
             }
+            let (named, all) = (opt(&args, "--named"), args.iter().any(|a| a == "--all-named"));
+            if args.last().is_some_and(|a| a == "--named") {
+                return Err("--named needs the name of a view".into());
+            }
+            if [named.is_some(), all, opt(&args, "--view").is_some()].iter().filter(|x| **x).count() > 1 || (all && frames.is_some()) {
+                return Err("--view, --named and --all-named exclude each other, and --all-named makes no turntable".into());
+            }
+            let doc = load(p)?;
+            let views = match &named {
+                Some(n) => vec![construct_io::named::view_named(&doc.named_views, n)?.clone()],
+                None if all && doc.named_views.is_empty() => return Err("the design has no named views".into()),
+                None if all => doc.named_views.clone(),
+                None => vec![],
+            };
             // the output: a PNG, or for a turntable the folder that takes the frames (the
             // argument after the frame count, or the one after the file)
             let out = match frames {
                 Some(_) => args.iter().position(|a| a == "--turntable").and_then(|i| args.get(i + 2)).filter(|a| !a.starts_with("--")).or(args.get(2).filter(|a| !a.starts_with("--"))),
                 None => args.get(2).filter(|a| !a.starts_with("--")),
             }
-            .ok_or(if frames.is_some() { "missing output folder for the turntable" } else { "missing output PNG" })?;
+            .ok_or(if frames.is_some() { "missing output folder for the turntable" } else if all { "missing output folder for the views" } else { "missing output PNG" })?;
             let outs: Vec<std::path::PathBuf> = match frames {
+                None if all => {
+                    if Path::new(out).extension().is_some_and(|e| e.eq_ignore_ascii_case("png")) {
+                        return Err(format!("{out}: the views go into a folder, not a PNG file"));
+                    }
+                    std::fs::create_dir_all(out).map_err(|e| format!("{out}: {e}"))?;
+                    construct_io::named::view_files(&views, Path::new(out))
+                }
                 None => vec![Path::new(out).to_path_buf()],
                 Some(n) => {
                     let dir = Path::new(out);
@@ -383,7 +405,6 @@ fn main() -> ExitCode {
                 return Err(format!("{} already exists; refusing to overwrite (use --force)", e.display()));
             }
             // as the design has it, unless said otherwise
-            let doc = load(p)?;
             let mut st = doc.rendering.as_ref().map(construct_io::render_settings).unwrap_or_default();
             if let Some(v) = opt(&args, "--environment") {
                 let env = construct_render::Environment::named(&v).ok_or_else(|| {
@@ -457,8 +478,10 @@ fn main() -> ExitCode {
             let mut e = engine();
             let scene = e.recompute(&doc);
             let t = std::time::Instant::now();
-            let (meshes, cam) = construct_io::render_setup(&scene, &doc, &view)?;
-            let cam = cam.for_size(st.width, st.height);
+            let (meshes, fitted) = construct_io::render_setup(&scene, &doc, &view)?;
+            let cams: Vec<_> = views.iter().map(construct_io::named::view_camera).collect();
+            // an upright picture shows all of it too; a named view keeps the height it has
+            let fitted = fitted.for_size(st.width, st.height);
             let sc = construct_render::Scene::new(&meshes);
             let n = outs.len();
             if let Some((dev, q, _)) = &gpu
@@ -482,6 +505,7 @@ fn main() -> ExitCode {
                 None => None,
             };
             for (i, o) in outs.iter().enumerate() {
+                let cam = cams.get(if all { i } else { 0 }).copied().unwrap_or(fitted);
                 let c = if frames.is_some() { cam.orbited(std::f32::consts::TAU * i as f32 / n as f32) } else { cam };
                 let img = match &gpu {
                     Some((dev, q, _)) => construct_render::gpu::render_gpu(dev, q, &sc, &c, &st),
@@ -503,7 +527,9 @@ fn main() -> ExitCode {
                     g.add(&img)?;
                 }
             }
-            if frames.is_none() {
+            if all {
+                println!("rendered {n} views ({}x{}, {} samples) on the {on} in {:.1} s into {out}: {}", st.width, st.height, st.samples, t.elapsed().as_secs_f64(), outs.iter().filter_map(|o| o.file_name()).map(|o| o.to_string_lossy()).collect::<Vec<_>>().join(", "));
+            } else if frames.is_none() {
                 println!("rendered {}x{} at {} samples per pixel on the {on} in {:.1} s to {out}", st.width, st.height, st.samples, t.elapsed().as_secs_f64());
             } else {
                 println!("rendered a {n}-frame turntable ({}x{}, {} samples) on the {on} in {:.1} s into {out}: {} .. {}", st.width, st.height, st.samples, t.elapsed().as_secs_f64(), outs[0].display(), outs[n - 1].display());

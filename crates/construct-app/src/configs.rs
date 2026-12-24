@@ -99,7 +99,7 @@ impl App {
         let shown: Vec<Column> = every.iter().filter(|c| ui_state.more.contains(c) || differs(&all, c) && !ui_state.less.contains(c)).cloned().collect();
         let (mut change, mut single): (Option<(Vec<Configuration>, Option<String>)>, Option<Command>) = (None, None);
         let mut marks = vec![];
-        egui::Window::new("Configurations").id(egui::Id::unique("configs-window")).open(&mut open).default_width(640.0).show(ctx, |ui| {
+        egui::Window::new("Configurations").id(egui::Id::unique("configs-window")).open(&mut open).default_pos([240.0, 150.0]).default_width(640.0).show(ctx, |ui| {
             if all.is_empty() {
                 ui.label("A configuration is the design with these values, these features and these materials. Keep the design as it is now as the first, then add others and change what differs.");
             }
@@ -160,7 +160,7 @@ impl App {
                                             ui.weak("as it is");
                                         } else {
                                             match values.as_ref().and_then(|v| v.values.get(p)) {
-                                                Some(Ok(q)) if text.trim().parse::<f64>().is_err() => drop(ui.weak(q.display(self.doc.units))),
+                                                Some(Ok(q)) if text.trim().parse::<f64>().is_err() && q.display(self.doc.units) != text.trim() => drop(ui.weak(q.display(self.doc.units))),
                                                 Some(Err(e)) => drop(ui.colored_label(Color32::from_rgb(255, 110, 90), "!").on_hover_text(e.to_string())),
                                                 _ => {}
                                             }
@@ -212,7 +212,8 @@ impl App {
                     ui_state.name.clear();
                 }
                 if !all.is_empty() {
-                    let r = ui.menu_button("Columns", |ui| {
+                    let stay = egui::containers::menu::MenuConfig::new().close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside);
+                    let (r, _) = egui::containers::menu::MenuButton::new("Columns").config(stay).ui(ui, |ui| {
                         egui::ScrollArea::vertical().max_height(320.0).show(ui, |ui| {
                             for c in &every {
                                 let mut on = shown.contains(c);
@@ -230,7 +231,7 @@ impl App {
                             }
                         });
                     });
-                    marks.push(("config-columns".into(), r.response.rect));
+                    marks.push(("config-columns".into(), r.rect));
                 }
             });
             ui.label(RichText::new("Columns that differ between rows are shown by themselves. A change to the row in use changes the design.").weak().small());
