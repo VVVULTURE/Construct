@@ -902,6 +902,7 @@ impl App {
                             se.model = model_snaps(&scene, &se.frame);
                         }
                         self.scene = Some(scene);
+                        self.callouts_offered();
                         if !self.fitted {
                             self.fit();
                         }
@@ -1201,9 +1202,14 @@ impl App {
         else {
             return;
         };
-        match construct_io::import_commands_into(&self.doc, &p) {
+        self.import_file(&p);
+    }
+
+    fn import_file(&mut self, p: &std::path::Path) {
+        match construct_io::import_commands_into(&self.doc, p) {
             Ok(cmds) => match self.hist.apply_all(&mut self.doc, "Import", &cmds) {
                 Ok(_) => {
+                    self.callouts.awaits = self.doc.features.last().map(|f| f.id);
                     self.want += 1;
                     self.fitted = false;
                     self.info(format!("Imported {}", p.display()));

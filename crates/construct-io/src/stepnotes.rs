@@ -2,31 +2,11 @@
 //! and datums, as figures another program can read.
 
 use construct_drawing::sheet::Tolerance;
-use construct_drawing::{AnnotationKind, Characteristic, MaterialCondition};
+use construct_drawing::{AnnotationKind, MaterialCondition};
 use construct_geom::{BodyH, StepDatum, StepNotes, StepSize, StepTolerance};
 use construct_model::Document;
-use construct_model::callout::{Callout, Says, SizeOf};
+use construct_model::callout::{Callout, Says, SizeOf, step_kind};
 use construct_model::engine::Engine;
-
-/// What each geometric tolerance is called there.
-fn word(c: Characteristic) -> &'static str {
-    match c {
-        Characteristic::Straightness => "straightness",
-        Characteristic::Flatness => "flatness",
-        Characteristic::Circularity => "roundness",
-        Characteristic::Cylindricity => "cylindricity",
-        Characteristic::ProfileOfLine => "line_profile",
-        Characteristic::ProfileOfSurface => "surface_profile",
-        Characteristic::Angularity => "angularity",
-        Characteristic::Perpendicularity => "perpendicularity",
-        Characteristic::Parallelism => "parallelism",
-        Characteristic::Position => "position",
-        Characteristic::Concentricity => "concentricity",
-        Characteristic::Symmetry => "symmetry",
-        Characteristic::CircularRunout => "circular_runout",
-        Characteristic::TotalRunout => "total_runout",
-    }
-}
 
 /// How far over and under a size may be, in mm or degrees.
 fn bounds(t: &Tolerance, value: f64) -> Result<(f64, f64), String> {
@@ -76,7 +56,7 @@ fn one(engine: &mut Engine, doc: &Document, i: usize, c: &Callout, out: &mut Ste
                 SizeOf::Distance => "linear distance",
                 SizeOf::Angle => "angle",
             };
-            out.sizes.push(StepSize { what: what.into(), value: own(value), angle, bounds: bounds.map(|(u, l)| (own(u), own(l))), on });
+            out.sizes.push(StepSize { what: what.into(), value: own(value), angle, bounds: bounds.map(|(u, l)| (own(u), own(l))), class: None, about: 0.0, on: on.into_iter().map(|on| vec![on]).collect() });
         }
         Says::Symbol(AnnotationKind::Datum { letter }) => {
             let letter = letter.trim().to_string();
@@ -96,7 +76,7 @@ fn one(engine: &mut Engine, doc: &Document, i: usize, c: &Callout, out: &mut Ste
             }
             out.tolerances.push(StepTolerance {
                 name,
-                kind: word(*characteristic).into(),
+                kind: step_kind(*characteristic).into(),
                 size: size * doc.units.factor(),
                 round: *diameter,
                 condition: condition.map(|c| if c == MaterialCondition::Mmc { "maximum_material_requirement" } else { "least_material_requirement" }.into()),

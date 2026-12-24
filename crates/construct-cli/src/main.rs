@@ -1925,11 +1925,16 @@ fn main() -> ExitCode {
             let input = args.get(2).ok_or("missing input")?;
             let mut doc = load(p)?;
             let cmds = construct_io::import_commands_into(&doc, &PathBuf::from(input))?;
-            History::new()
-                .apply_all(&mut doc, "import", &cmds)
-                .map_err(|e| e.to_string())?;
+            let mut h = History::new();
+            h.apply_all(&mut doc, "import", &cmds).map_err(|e| e.to_string())?;
             let scene = engine().recompute(&doc);
             report(&doc, &scene);
+            if let Some(o) = scene.offered.as_ref().filter(|o| doc.features.last().is_some_and(|f| f.id == o.feature)) {
+                let callouts = doc.callouts.iter().chain(&o.callouts).cloned().collect();
+                h.apply(&mut doc, &Command::SetCallouts { callouts }).map_err(|e| e.to_string())?;
+                println!("annotations: {}", o.callouts.len());
+                o.left.iter().for_each(|l| eprintln!("not taken over: {l}"));
+            }
             save(&doc, p)?;
             Ok(if scene.errors() > 0 {
                 ExitCode::from(1)

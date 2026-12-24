@@ -3,9 +3,9 @@
 
 use crate::engine::{Engine, Scene};
 use crate::measure::{self, Pick, Size};
-use crate::{BodyId, EdgeRef, FaceRef};
-use construct_drawing::{AnnotationKind, Tolerance};
-use construct_geom::{StepOn, SurfaceKind};
+use crate::{BodyId, Document, EdgeRef, FaceRef, FeatureId, Hint};
+use construct_drawing::{AnnotationKind, Characteristic, MaterialCondition, Tolerance};
+use construct_geom::{StepNotes, StepOn, SurfaceKind};
 use glam::DVec3;
 use serde::{Deserialize, Serialize};
 
@@ -97,6 +97,15 @@ pub struct Placed {
     pub value: Option<f64>,
     /// The two ends of a distance.
     pub span: Option<[DVec3; 2]>,
+}
+
+/// The annotations of a file that was read, for the design it came into.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Offered {
+    pub feature: FeatureId,
+    pub callouts: Vec<Callout>,
+    /// Those that could not be taken over, with why.
+    pub left: Vec<String>,
 }
 
 /// What is wrong with them, if anything is.
@@ -237,7 +246,149 @@ fn across(a: &From, b: &From, tip: DVec3, other: DVec3) -> Option<[DVec3; 2]> {
     })
 }
 
+/// What STEP calls a geometric tolerance.
+const KINDS: [(&str, Characteristic); 15] = [
+    ("straightness", Characteristic::Straightness),
+    ("flatness", Characteristic::Flatness),
+    ("roundness", Characteristic::Circularity),
+    ("cylindricity", Characteristic::Cylindricity),
+    ("line_profile", Characteristic::ProfileOfLine),
+    ("surface_profile", Characteristic::ProfileOfSurface),
+    ("angularity", Characteristic::Angularity),
+    ("perpendicularity", Characteristic::Perpendicularity),
+    ("parallelism", Characteristic::Parallelism),
+    ("position", Characteristic::Position),
+    ("concentricity", Characteristic::Concentricity),
+    // (one sign stands for both)
+    ("coaxiality", Characteristic::Concentricity),
+    ("symmetry", Characteristic::Symmetry),
+    ("circular_runout", Characteristic::CircularRunout),
+    ("total_runout", Characteristic::TotalRunout),
+];
+
+/// What a geometric tolerance is called in STEP.
+pub fn step_kind(c: Characteristic) -> &'static str {
+    KINDS.iter().find(|k| k.1 == c).map_or("", |k| k.0)
+}
+
+/// So many faces of one feature are tried for a size.
+const MANY: usize = 8;
+
+/// A figure without needless zeros.
+fn figure(v: f64) -> String {
+    let t = format!("{v:.6}");
+    t.trim_end_matches('0').trim_end_matches('.').to_string()
+}
+
 impl Engine {
+    /// The annotations of a file on the design it was read into. A size is taken over only where
+    /// the model measures what the file says.
+    pub(crate) fn offer(&mut self, doc: &Document, feature: FeatureId, notes: StepNotes, mut left: Vec<String>, scene: &Scene) -> Offered {
+        // the face or edge by its name here
+        let mut names: Vec<(StepOn, On)> = vec![];
+        for b in scene.bodies.iter().filter(|b| b.id.0 == feature) {
+            for (h, name) in self.face_names(b.id) {
+                let hint = self.kernel().face_sample(h).ok().map(|(point, dir)| Hint { point, dir, of: 0 });
+                names.push((StepOn::Face(h), On::Face(FaceRef { body: b.id, name, hint })));
+            }
+            for (h, name) in self.edge_names(b.id) {
+                let hint = self.kernel().edge_info(h).ok().map(|e| Hint { point: e.mid, dir: (e.end - e.start).normalize_or_zero(), of: 0 });
+                names.push((StepOn::Edge(h), On::Edge(EdgeRef { body: b.id, name, hint })));
+            }
+        }
+        let spot = |on: &StepOn| names.iter().find(|n| n.0 == *on).map(|n| Spot { on: n.1.clone(), at: DVec3::splat(0.5) }).ok_or("the face or edge it was on is not there".to_string());
+        let mut callouts: Vec<Callout> = vec![];
+        // out from the part, and not all to one place
+        let size = scene.bodies.iter().filter(|b| b.id.0 == feature).flat_map(|b| b.mesh.positions.iter()).fold((DVec3::INFINITY, DVec3::NEG_INFINITY), |b, p| (b.0.min(v(*p)), b.1.max(v(*p))));
+        let long = if size.0.is_finite() { (size.1 - size.0).length() } else { 100.0 };
+        let mut add = |on: Vec<Spot>, says: Says| {
+            let n = match on.first().map(|s| &s.on) {
+                Some(On::Face(FaceRef { hint: Some(h), .. })) => h.dir,
+                _ => DVec3::Z,
+            };
+            let turn = callouts.len() as f64 * 2.4;
+            let side = n.any_orthonormal_vector();
+            let offset = (n + (side * turn.cos() + n.cross(side) * turn.sin()) * 0.7) * long * 0.15;
+            callouts.push(Callout { on, says, offset });
+        };
+        for d in notes.datums {
+            match spot(&d.on) {
+                Ok(on) => add(vec![on], Says::Symbol(AnnotationKind::Datum { letter: d.letter })),
+                Err(e) => left.push(format!("datum {}: {e}", d.letter)),
+            }
+        }
+        for t in notes.tolerances {
+            let kind = KINDS.iter().find(|k| k.0 == t.kind).map(|k| k.1).ok_or(format!("a tolerance called {} is not known here", t.kind));
+            match kind.and_then(|k| Ok((k, spot(&t.on)?))) {
+                Ok((characteristic, on)) => add(
+                    vec![on],
+                    Says::Symbol(AnnotationKind::FeatureControl {
+                        characteristic,
+                        tolerance: figure(t.size / doc.units.factor()),
+                        diameter: t.round,
+                        condition: t.condition.map(|c| if c.starts_with("max") { MaterialCondition::Mmc } else { MaterialCondition::Lmc }),
+                        datums: t.datums,
+                    }),
+                ),
+                Err(e) => left.push(format!("{}: {e}", t.kind.replace('_', " "))),
+            }
+        }
+        for s in notes.sizes {
+            let what = if s.what.is_empty() { "a size".to_string() } else { s.what.clone() };
+            let own = |v: f64| if s.angle { v.to_degrees() } else { v };
+            let of: &[SizeOf] = match s.angle {
+                true => &[SizeOf::Angle],
+                _ if s.on.len() > 1 => &[SizeOf::Distance],
+                _ if s.what.contains("radius") => &[SizeOf::Radius],
+                _ if s.what.contains("diameter") => &[SizeOf::Diameter],
+                _ => &[SizeOf::Length, SizeOf::Diameter, SizeOf::Radius, SizeOf::Distance],
+            };
+            let tolerance = match (s.class, s.bounds) {
+                (Some(class), _) => Some(Tolerance::Fit { class, figures: false }),
+                (_, Some((u, l))) => Some(if (u + l).abs() < 1e-9 { Tolerance::Equal(own(u)) } else { Tolerance::Deviations { upper: own(u), lower: own(l) } }),
+                _ => None,
+            };
+            let groups = match s.on.iter().map(|g| g.iter().map(&spot).collect::<Result<Vec<_>, _>>()).collect::<Result<Vec<_>, _>>() {
+                Ok(g) => g,
+                Err(e) => {
+                    left.push(format!("{what}: {e}"));
+                    continue;
+                }
+            };
+            // of several faces, those between which it is; two of one feature for a thickness
+            let single = || groups.iter().take(1).flat_map(|g| g.iter().take(MANY)).map(|a| vec![a.clone()]);
+            let pairs: Vec<Vec<Spot>> = match &groups[..] {
+                [a, b] => a.iter().take(MANY).flat_map(|a| b.iter().take(MANY).map(move |b| vec![a.clone(), b.clone()])).collect(),
+                [one] => one.iter().take(MANY).enumerate().flat_map(|(i, a)| one.iter().take(MANY).skip(i + 1).map(move |b| vec![a.clone(), b.clone()])).collect(),
+                _ => vec![],
+            };
+            let near = if s.angle { 1e-2 } else { s.about.max(6e-3) };
+            let mut why = None;
+            let mut found = None;
+            'found: for of in of {
+                let all: Vec<Vec<Spot>> = if of.takes() == 2 { pairs.clone() } else { single().collect() };
+                for on in all {
+                    let says = Says::Size { of: *of, prefix: String::new(), suffix: String::new(), tolerance: tolerance.clone() };
+                    match self.callout_value(&Callout { on: on.clone(), says: says.clone(), offset: DVec3::ZERO }) {
+                        Ok(v) if (v - own(s.value)).abs() < near => {
+                            found = Some((on, says));
+                            break 'found;
+                        }
+                        // the nearest of what it might have been
+                        Ok(v) if why.as_ref().is_none_or(|w: &(f64, String)| (v - own(s.value)).abs() < w.0) => why = Some(((v - own(s.value)).abs(), format!("the file says {}, the model measures {}", figure(own(s.value)), figure(v)))),
+                        Err(e) if why.is_none() => why = Some((f64::INFINITY, e)),
+                        _ => {}
+                    }
+                }
+            }
+            match found {
+                Some((on, says)) => add(on, says),
+                None => left.push(format!("{what}: {}", why.map_or("it is not on two things".into(), |w| w.1))),
+            }
+        }
+        Offered { feature, callouts, left }
+    }
+
     /// What the edges of a face, or an edge itself, are called now.
     pub fn callout_edges(&mut self, on: &On) -> Result<Vec<String>, String> {
         let body = on.body();

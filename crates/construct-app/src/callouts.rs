@@ -16,6 +16,8 @@ pub(super) struct CalloutUi {
     focus: bool,
     /// While its fields are typed in: the design's list as it will be.
     draft: Option<Vec<Callout>>,
+    /// A file just imported, whose annotations are to be taken over.
+    pub awaits: Option<FeatureId>,
 }
 
 /// Pixels to a millimetre of the symbols, which are as large as on a sheet.
@@ -103,6 +105,24 @@ impl App {
     fn callouts_done(&mut self) {
         if let Some(callouts) = self.callouts.draft.take().filter(|d| *d != self.doc.callouts) {
             self.apply(Command::SetCallouts { callouts });
+        }
+    }
+
+    /// Takes over the annotations of a file that was just imported, as a step of its own.
+    pub(super) fn callouts_offered(&mut self) {
+        let Some(o) = self.scene.as_mut().and_then(|s| s.offered.take()) else { return };
+        // (a design that is opened reads its files again)
+        if self.callouts.awaits.take_if(|f| *f == o.feature).is_none() {
+            return;
+        }
+        let n = o.callouts.len();
+        if n > 0 {
+            let callouts = self.doc.callouts.iter().cloned().chain(o.callouts).collect();
+            self.apply(Command::SetCallouts { callouts });
+            self.info(format!("The file has {n} annotation{} that can be shown on the model", if n == 1 { "" } else { "s" }));
+        }
+        if !o.left.is_empty() {
+            self.error(format!("Annotations of the file that were not taken over: {}", o.left.join("; ")));
         }
     }
 
@@ -509,5 +529,47 @@ mod tests {
         r.a.apply(Command::EditFeature { id, kind: sized("12") });
         frames(&mut r);
         assert!((value(&r, 0) - 12.0).abs() < 1e-6 && (value(&r, 1) - 12.0).abs() < 1e-6);
+    }
+
+    /// A STEP file brings its annotations, as a step of its own; opened again the design has
+    /// them once.
+    #[test]
+    fn an_imported_file_brings_its_annotations() {
+        let mut r = Run::new();
+        r.a.apply(Command::AddFeature { name: None, kind: sized("10"), index: None });
+        frames(&mut r);
+        r.a.sel = vec![pick(&r, true, [0.0, 5.0, 5.0]), pick(&r, true, [10.0, 5.0, 5.0])];
+        r.a.run_tool("m_size");
+        r.a.sel = vec![pick(&r, true, [5.0, 5.0, 10.0])];
+        r.a.run_tool("m_datum");
+        frames(&mut r);
+        let mut engine = construct_model::engine::Engine::new(Box::new(|| Box::new(construct_kernel_ogeom::OgeomSession::new())));
+        let scene = engine.recompute(&r.a.doc);
+        let (bytes, left) = construct_io::export_noted(&mut engine, &scene, &r.a.doc, None, ExportFormat::Step).unwrap();
+        assert!(left.is_empty());
+        let file = super::super::logic::folder("notes").join("cube.step");
+        std::fs::write(&file, bytes).unwrap();
+
+        let mut r = Run::new();
+        r.a.import_file(&file);
+        frames(&mut r);
+        frames(&mut r);
+        assert_eq!((r.a.doc.features.len(), r.a.doc.callouts.len()), (1, 2), "{:?}", r.a.log);
+        assert!((value(&r, 1) - 10.0).abs() < 1e-6);
+        // opened again it is what it was
+        let doc = r.a.doc.clone();
+        r.a.reset_doc(doc.clone(), None);
+        frames(&mut r);
+        assert_eq!(r.a.doc.callouts, doc.callouts);
+        // two steps back
+        let mut r = Run::new();
+        r.a.import_file(&file);
+        frames(&mut r);
+        frames(&mut r);
+        r.a.undo();
+        frames(&mut r);
+        assert_eq!((r.a.doc.features.len(), r.a.doc.callouts.len()), (1, 0));
+        r.a.undo();
+        assert!(r.a.doc.features.is_empty());
     }
 }

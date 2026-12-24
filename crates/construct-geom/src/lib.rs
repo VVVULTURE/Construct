@@ -427,7 +427,12 @@ pub struct StepSize {
     pub value: f64,
     pub angle: bool,
     pub bounds: Option<(f64, f64)>,
-    pub on: Vec<StepOn>,
+    /// A tolerance class such as H7, only when read.
+    pub class: Option<String>,
+    /// How exactly the file gives it, when read.
+    pub about: f64,
+    /// The faces or edges of the one thing, or of each of two.
+    pub on: Vec<Vec<StepOn>>,
 }
 
 /// A geometric tolerance, in mm.
@@ -441,6 +446,7 @@ pub struct StepTolerance {
     /// Its zone is a circle or a cylinder.
     pub round: bool,
     pub condition: Option<String>,
+    /// The letters of its datums, the first first.
     pub datums: Vec<String>,
     pub on: StepOn,
 }
@@ -649,6 +655,11 @@ pub trait KernelSession: Send {
     }
     /// Bodies read from STEP text, with their product names when present.
     fn import_step(&mut self, text: &str) -> KResult<Vec<(String, BodyH)>>;
+    /// The annotations that were in the last STEP file read, on its faces and edges, and why some
+    /// are not among them. They are given once.
+    fn take_notes(&mut self) -> (StepNotes, Vec<String>) {
+        Default::default()
+    }
     /// What the last import from STEP or IGES could not bring in, or not exactly, one line each.
     fn left_out(&self) -> &[String] {
         &[]

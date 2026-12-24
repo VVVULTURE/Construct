@@ -7,6 +7,8 @@
 
 mod weigh;
 
+mod stepfile;
+
 use construct_geom::*;
 use glam::{DMat4, DVec2, DVec3};
 use ogeom::algo::{Built, History};
@@ -59,6 +61,8 @@ pub struct OgeomSession {
     index: HashMap<SameKey, u32>,
     /// See `KernelSession::left_out`.
     left_out: Vec<String>,
+    /// The annotations of the file read last, until they are asked for.
+    notes: (StepNotes, Vec<String>),
     /// What bodies are known to weigh already.
     known: HashMap<u32, MassProps>,
     /// Solids put together from patches side by side, every edge between two that run along it
@@ -240,6 +244,7 @@ impl OgeomSession {
             shapes: Vec::new(),
             index: HashMap::new(),
             left_out: Vec::new(),
+            notes: Default::default(),
             known: HashMap::new(),
             joined: Default::default(),
         }
@@ -1551,40 +1556,6 @@ fn in_one_way(of: &construct_geom::Patchwork) -> bool {
     n == of.faces.len()
 }
 
-/// Makes a file with annotations say it is AP242, which has them, where ogeom always says AP214;
-/// the words are those OpenCASCADE writes (StepAP214_Protocol.cxx, STEPConstruct_ContextTool.cxx).
-/// And adds what ogeom cannot say: which tolerances have a round zone.
-fn as_ap242(text: String, notes: &StepNotes) -> KResult<String> {
-    let lost = |what: &str| KernelError::Failed(format!("the STEP file has no {what} where it was looked for"));
-    let mut out = text;
-    for (from, to) in [
-        ("FILE_SCHEMA(('AUTOMOTIVE_DESIGN { 1 0 10303 214 1 1 1 1 }'));", "FILE_SCHEMA(('AP242_MANAGED_MODEL_BASED_3D_ENGINEERING_MIM_LF {1 0 10303 442 1 1 4 }'));"),
-        ("APPLICATION_CONTEXT('automotive design')", "APPLICATION_CONTEXT('Managed model based 3d engineering')"),
-        ("APPLICATION_PROTOCOL_DEFINITION('international standard','automotive_design',2010,", "APPLICATION_PROTOCOL_DEFINITION('international standard','ap242_managed_model_based_3d_engineering',2013,"),
-    ] {
-        if out.matches(from).count() != 1 {
-            return Err(lost("header"));
-        }
-        out = out.replacen(from, to, 1);
-    }
-    let mut more = String::new();
-    let mut next = out.lines().filter_map(|l| l.strip_prefix('#')?.split_once('=')?.0.parse::<u64>().ok()).max().unwrap_or(0) + 1;
-    for t in notes.tolerances.iter().filter(|t| t.round) {
-        // #12=POSITION_TOLERANCE('Annotation 3','',#10,#11,(#9)); its third is what it is on
-        let mark = format!("_TOLERANCE('{}','',", t.name);
-        let line = out.lines().find(|l| l.contains(&mark) || l.contains(&mark[1..])).ok_or_else(|| lost("tolerance"))?;
-        let own = line.split_once('=').ok_or_else(|| lost("tolerance"))?.0;
-        let on = line.split_once(&mark[1..]).and_then(|x| x.1.split([',', ')']).nth(1)).ok_or_else(|| lost("tolerance"))?;
-        let start = format!("{on}=SHAPE_ASPECT(");
-        let of = out.lines().find_map(|l| l.strip_prefix(&start)?.split(',').nth(2)).ok_or_else(|| lost("feature"))?;
-        more += &format!("#{next}=TOLERANCE_ZONE_FORM('cylindrical or circular');\n#{}=TOLERANCE_ZONE('','',{of},.F.,({own}),#{next});\n", next + 1);
-        next += 2;
-    }
-    let end = out.rfind("ENDSEC;").ok_or_else(|| lost("end"))?;
-    out.insert_str(end, &more);
-    Ok(out)
-}
-
 impl KernelSession for OgeomSession {
     fn name(&self) -> &'static str {
         "ogeom 0.24.3"
@@ -1996,86 +1967,7 @@ impl KernelSession for OgeomSession {
     }
 
     fn edge_info(&self, edge: EdgeH) -> KResult<EdgeInfo> {
-        let e = self.shape(edge)?;
-        let pts = ogeom::mesh::polyline_of_edge(
-            &self.model,
-            e,
-            Deflection {
-                chord: 0.01,
-                angular: 0.1,
-                min_segments: 4,
-                ..Deflection::default()
-            },
-            T,
-        )
-        .map_err(err)?;
-        if pts.is_empty() {
-            return Err(KernelError::Failed("edge has no points".into()));
-        }
-        let pts: Vec<DVec3> = pts.into_iter().map(g).collect();
-        let length: f64 = pts.windows(2).map(|w| (w[1] - w[0]).length()).sum();
-        // middle by arc length
-        let mut acc = 0.0;
-        let mut mid = pts[0];
-        for w in pts.windows(2) {
-            let l = (w[1] - w[0]).length();
-            if acc + l >= length / 2.0 {
-                let t = if l > 0.0 {
-                    (length / 2.0 - acc) / l
-                } else {
-                    0.0
-                };
-                mid = w[0] + (w[1] - w[0]) * t;
-                break;
-            }
-            acc += l;
-        }
-        let data = self.model.node(e).and_then(|n| n.data().as_edge().cloned());
-        let kind = match data.as_ref().and_then(|d| d.curve3d()) {
-            Some(ogeom::topo::EdgeRepr::Curve3d { curve, .. }) => {
-                match self.model.geometry().curve(*curve) {
-                    Some(Curve::Line(_)) => CurveKind::Line,
-                    Some(Curve::Circle(_)) => CurveKind::Circle,
-                    _ => CurveKind::Other,
-                }
-            }
-            _ => CurveKind::Other,
-        };
-        // a circle's centre and axis from three of its (world) points
-        let circle = if kind == CurveKind::Circle && pts.len() >= 4 {
-            let n = pts.len() - 1;
-            let (a, b, c) = (pts[0], pts[n / 3], pts[2 * n / 3]);
-            let (ab, ac) = (b - a, c - a);
-            let nrm = ab.cross(ac);
-            let l2 = nrm.length_squared();
-            (l2 > 1e-24).then(|| {
-                let centre = a + (nrm.cross(ab) * ac.length_squared() + ac.cross(nrm) * ab.length_squared()) / (2.0 * l2);
-                (centre, nrm.normalize(), (a - centre).length())
-            })
-        } else {
-            None
-        };
-        // the length of the curve itself: chords cut every corner
-        let length = match (&circle, data.as_ref().and_then(|d| d.curve3d())) {
-            (Some((_, _, r)), _) => pts.windows(2).map(|w| 2.0 * r * ((w[1] - w[0]).length() / (2.0 * r)).min(1.0).asin()).sum(),
-            (None, Some(ogeom::topo::EdgeRepr::Curve3d { curve, range, .. })) if kind == CurveKind::Other => self
-                .model
-                .geometry()
-                .curve(*curve)
-                .and_then(|c| ogeom::algo::curve_length(c, *range, T).ok())
-                // chords are never longer, and only a little shorter
-                .filter(|l| *l >= length * (1.0 - 1e-9) && *l <= length * 1.02)
-                .unwrap_or(length),
-            _ => length,
-        };
-        Ok(EdgeInfo {
-            kind,
-            start: pts[0],
-            end: *pts.last().unwrap(),
-            mid,
-            length,
-            circle,
-        })
+        edge_info_of(&self.model, self.shape(edge)?)
     }
 
     fn mass(&self, body: BodyH) -> KResult<MassProps> {
@@ -2603,7 +2495,7 @@ impl KernelSession for OgeomSession {
                 kind: if s.angle { MeasureKind::Angle } else { MeasureKind::Length },
                 plus: s.bounds.map(|b| b.0),
                 minus: s.bounds.map(|b| b.1),
-                features: s.on.iter().map(|on| Ok(vec![node(on)?])).collect::<KResult<_>>()?,
+                features: s.on.iter().map(|g| g.iter().map(&node).collect()).collect::<KResult<_>>()?,
                 location: s.on.len() > 1,
             });
         }
@@ -2618,7 +2510,7 @@ impl KernelSession for OgeomSession {
                 items: vec![node(&t.on)?],
             });
         }
-        as_ap242(ogeom::io::write_step(&doc, T).map_err(err)?, notes)
+        stepfile::as_ap242(ogeom::io::write_step(&doc, T).map_err(err)?, notes)
     }
 
     fn left_out(&self) -> &[String] {
@@ -2640,7 +2532,9 @@ impl KernelSession for OgeomSession {
 
     fn import_step(&mut self, text: &str) -> KResult<Vec<(String, BodyH)>> {
         self.left_out.clear();
-        let imp = unbroken("STEP", || ogeom::io::read_step(text, T))?;
+        self.notes = Default::default();
+        let apart = stepfile::sets_apart(text);
+        let imp = unbroken("STEP", || ogeom::io::read_step(apart.as_deref().unwrap_or(text), T))?;
         let doc = &imp.document;
         let mut named: Vec<(String, Shape)> = Vec::new();
         for root in doc.roots() {
@@ -2675,9 +2569,17 @@ impl KernelSession for OgeomSession {
         let shapes = ["ADVANCED_FACE", "FACE_SURFACE", "CLOSED_SHELL", "OPEN_SHELL", "MANIFOLD_SOLID_BREP", "BREP_WITH_VOIDS", "FACETED_BREP", "SHELL_BASED_SURFACE_MODEL", "TRIANGULATED_FACE", "COMPLEX_TRIANGULATED_FACE", "TESSELLATED_SOLID", "TESSELLATED_SHELL"];
         let unread: Vec<String> = shapes.iter().filter_map(|k| imp.report.skipped.get(*k).map(|n| format!("{n} {k}"))).collect();
         let notes = notes(&imp.report.warnings, &unread);
+        let placed: Vec<Shape> = if doc.pmi().is_empty() { vec![] } else { named.iter().map(|n| n.1.clone()).collect() };
         let out = self.absorb(doc.model(), named)?;
+        if !placed.is_empty() {
+            self.notes = self.notes_of(doc, &placed, &out, stepfile::figures(text));
+        }
         self.left_out = notes;
         Ok(out)
+    }
+
+    fn take_notes(&mut self) -> (StepNotes, Vec<String>) {
+        std::mem::take(&mut self.notes)
     }
 
     fn rib(&mut self, body: BodyH, plane: &Frame3, chain: &[PSeg], thickness: f64, along_normal: bool) -> KResult<OpOut> {
@@ -3899,6 +3801,83 @@ impl OgeomSession {
 
     /// Copies shapes from another model into this session (through the native format, so
     /// nothing of the other model is shared) and bakes their placements.
+    /// The annotations of a file on the bodies made from it. `placed` are those as the file has
+    /// them, `made` as they are here; ogeom says what they are on, `figures` what they say.
+    fn notes_of(&mut self, doc: &ogeom::doc::Document, placed: &[Shape], made: &[(String, BodyH)], figures: (Vec<stepfile::SizeFigures>, Vec<stepfile::ToleranceFigures>)) -> (StepNotes, Vec<String>) {
+        // what each face and edge has become: the same in the order of its body, and in its place
+        let mut now: HashMap<ogeom::topo::TShapeId, StepOn> = HashMap::new();
+        for (was, (_, h)) in placed.iter().zip(made) {
+            let Ok((_, fs, es)) = self.body_faces_edges(*h) else { continue };
+            for (kind, list) in [(ShapeType::Face, fs), (ShapeType::Edge, es)] {
+                let Ok(own) = explore_unique(doc.model(), was, kind) else { continue };
+                if own.len() != list.len() {
+                    continue;
+                }
+                for (a, (b, h)) in own.iter().zip(&list) {
+                    let same = if kind == ShapeType::Face {
+                        face_info_of(doc.model(), a).ok().zip(face_info_of(&self.model, b).ok()).is_some_and(|(a, b)| a.kind == b.kind && a.centroid.distance(b.centroid) < 1e-4)
+                    } else {
+                        edge_info_of(doc.model(), a).ok().zip(edge_info_of(&self.model, b).ok()).is_some_and(|(a, b)| a.mid.distance(b.mid) < 1e-4)
+                    };
+                    if same {
+                        now.entry(a.node()).or_insert(if kind == ShapeType::Face { StepOn::Face(*h) } else { StepOn::Edge(*h) });
+                    }
+                }
+            }
+        }
+        let group = |items: &[ogeom::topo::TShapeId]| {
+            let all: Vec<StepOn> = items.iter().filter_map(|i| now.get(i).copied()).collect();
+            if all.is_empty() { Err("the face or edge it was on was not found".to_string()) } else { Ok(all) }
+        };
+        // (a feature may have several faces, such as the halves of a hole: one of them has it)
+        let on = |items: &[ogeom::topo::TShapeId]| group(items).map(|g| g[0]);
+        let (mut out, mut left) = (StepNotes::default(), vec![]);
+        let pmi = doc.pmi();
+        for d in &pmi.datums {
+            match on(&d.items) {
+                Ok(on) => out.datums.push(StepDatum { letter: d.label.clone(), on }),
+                Err(e) => left.push(format!("datum {}: {e}", d.label)),
+            }
+        }
+        let (sizes, tolerances) = figures;
+        if (sizes.len(), tolerances.len()) != (pmi.dimensions.len(), pmi.tolerances.len()) {
+            left.push("its sizes and tolerances: their figures could not be told apart".into());
+            return (out, left);
+        }
+        for (d, f) in pmi.dimensions.iter().zip(sizes) {
+            let what = if d.name.is_empty() { "a size".to_string() } else { d.name.clone() };
+            let made = d.features.iter().map(|g| group(g)).collect::<Result<Vec<_>, _>>().and_then(|on| {
+                if let Some(odd) = f.odd {
+                    return Err(format!("it has {odd}"));
+                }
+                if on.is_empty() || on.len() > 2 {
+                    return Err("it is on nothing, or on more than two".into());
+                }
+                let value = f.value.ok_or("it has no figure")?;
+                // (three places are usual)
+                Ok(StepSize { what: d.name.clone(), value, angle: d.kind == ogeom::doc::MeasureKind::Angle, bounds: f.bounds, class: f.class, about: 0.51e-3 * f.unit, on })
+            });
+            match made {
+                Ok(s) => out.sizes.push(s),
+                Err(e) => left.push(format!("{what}: {e}")),
+            }
+        }
+        for (t, f) in pmi.tolerances.iter().zip(tolerances) {
+            let known = [ogeom::doc::MAXIMUM_MATERIAL, ogeom::doc::LEAST_MATERIAL];
+            let more = t.modifiers.len() > 1 || t.modifiers.iter().any(|m| !known.contains(&m.as_str())) || t.datums.iter().any(|d| !d.modifiers.is_empty());
+            let made = on(&t.items).and_then(|on| match f.odd {
+                Some(odd) => Err(odd),
+                None if more => Err("it has modifiers that are not known here".into()),
+                None => Ok((on, f.size.ok_or("it has no figure in a unit known here")?)),
+            });
+            match made {
+                Ok((on, size)) => out.tolerances.push(StepTolerance { name: t.name.clone(), kind: t.kind.clone(), size, round: f.round, condition: t.modifiers.first().cloned(), datums: t.datums.iter().map(|d| d.label.clone()).collect(), on }),
+                Err(e) => left.push(format!("{}: {e}", t.kind.replace('_', " "))),
+            }
+        }
+        (out, left)
+    }
+
     fn absorb(&mut self, from: &Model, named: Vec<(String, Shape)>) -> KResult<Vec<(String, BodyH)>> {
         let shapes: Vec<Shape> = named.iter().map(|(_, s)| s.clone()).collect();
         let text = ogeom::io::native::write(
@@ -3962,6 +3941,88 @@ fn triangles_mass(pts: &[DVec3], tris: &[[u32; 3]]) -> Option<MassProps> {
         }
     }
     Some(MassProps { volume: vol, area, centroid: c + o, bbox_min: mn, bbox_max: mx, inertia })
+}
+
+fn edge_info_of(model: &Model, edge: &Shape) -> KResult<EdgeInfo> {
+    let e = edge;
+    let pts = ogeom::mesh::polyline_of_edge(
+        model,
+        e,
+        Deflection {
+            chord: 0.01,
+            angular: 0.1,
+            min_segments: 4,
+            ..Deflection::default()
+        },
+        T,
+    )
+    .map_err(err)?;
+    if pts.is_empty() {
+        return Err(KernelError::Failed("edge has no points".into()));
+    }
+    let pts: Vec<DVec3> = pts.into_iter().map(g).collect();
+    let length: f64 = pts.windows(2).map(|w| (w[1] - w[0]).length()).sum();
+    // middle by arc length
+    let mut acc = 0.0;
+    let mut mid = pts[0];
+    for w in pts.windows(2) {
+        let l = (w[1] - w[0]).length();
+        if acc + l >= length / 2.0 {
+            let t = if l > 0.0 {
+                (length / 2.0 - acc) / l
+            } else {
+                0.0
+            };
+            mid = w[0] + (w[1] - w[0]) * t;
+            break;
+        }
+        acc += l;
+    }
+    let data = model.node(e).and_then(|n| n.data().as_edge().cloned());
+    let kind = match data.as_ref().and_then(|d| d.curve3d()) {
+        Some(ogeom::topo::EdgeRepr::Curve3d { curve, .. }) => {
+            match model.geometry().curve(*curve) {
+                Some(Curve::Line(_)) => CurveKind::Line,
+                Some(Curve::Circle(_)) => CurveKind::Circle,
+                _ => CurveKind::Other,
+            }
+        }
+        _ => CurveKind::Other,
+    };
+    // a circle's centre and axis from three of its (world) points
+    let circle = if kind == CurveKind::Circle && pts.len() >= 4 {
+        let n = pts.len() - 1;
+        let (a, b, c) = (pts[0], pts[n / 3], pts[2 * n / 3]);
+        let (ab, ac) = (b - a, c - a);
+        let nrm = ab.cross(ac);
+        let l2 = nrm.length_squared();
+        (l2 > 1e-24).then(|| {
+            let centre = a + (nrm.cross(ab) * ac.length_squared() + ac.cross(nrm) * ab.length_squared()) / (2.0 * l2);
+            (centre, nrm.normalize(), (a - centre).length())
+        })
+    } else {
+        None
+    };
+    // the length of the curve itself: chords cut every corner
+    let length = match (&circle, data.as_ref().and_then(|d| d.curve3d())) {
+        (Some((_, _, r)), _) => pts.windows(2).map(|w| 2.0 * r * ((w[1] - w[0]).length() / (2.0 * r)).min(1.0).asin()).sum(),
+        (None, Some(ogeom::topo::EdgeRepr::Curve3d { curve, range, .. })) if kind == CurveKind::Other => model
+            .geometry()
+            .curve(*curve)
+            .and_then(|c| ogeom::algo::curve_length(c, *range, T).ok())
+            // chords are never longer, and only a little shorter
+            .filter(|l| *l >= length * (1.0 - 1e-9) && *l <= length * 1.02)
+            .unwrap_or(length),
+        _ => length,
+    };
+    Ok(EdgeInfo {
+        kind,
+        start: pts[0],
+        end: *pts.last().unwrap(),
+        mid,
+        length,
+        circle,
+    })
 }
 
 fn face_info_of(model: &Model, f: &Shape) -> KResult<FaceInfo> {
@@ -4345,9 +4406,9 @@ mod tests {
         let list = [("block".to_string(), b)];
         let notes = StepNotes {
             sizes: vec![
-                StepSize { what: "linear distance".into(), value: 40.0, angle: false, bounds: Some((0.2, -0.1)), on: vec![StepOn::Face(left), StepOn::Face(right)] },
-                StepSize { what: "curve length".into(), value: 40.0, angle: false, bounds: None, on: vec![StepOn::Edge(edge)] },
-                StepSize { what: "angle".into(), value: PI / 2.0, angle: true, bounds: Some((0.01, -0.01)), on: vec![StepOn::Face(left), StepOn::Face(top)] },
+                StepSize { what: "linear distance".into(), value: 40.0, angle: false, bounds: Some((0.2, -0.1)), class: None, about: 0.0, on: vec![vec![StepOn::Face(left)], vec![StepOn::Face(right)]] },
+                StepSize { what: "curve length".into(), value: 40.0, angle: false, bounds: None, class: None, about: 0.0, on: vec![vec![StepOn::Edge(edge)]] },
+                StepSize { what: "angle".into(), value: PI / 2.0, angle: true, bounds: Some((0.01, -0.01)), class: None, about: 0.0, on: vec![vec![StepOn::Face(left)], vec![StepOn::Face(top)]] },
             ],
             tolerances: vec![
                 StepTolerance { name: "Annotation 4".into(), kind: "flatness".into(), size: 0.05, round: false, condition: None, datums: vec![], on: StepOn::Face(top) },
@@ -4387,9 +4448,24 @@ mod tests {
         near(middle(&t[0].items), [20.0, 10.0, 10.0]);
         assert_eq!((pmi.datums.len(), pmi.datums[0].label.as_str()), (1, "A"));
         near(middle(&pmi.datums[0].items), [20.0, 10.0, 10.0]);
+        assert!(text.matches("=DATUM_FEATURE(").count() == 1 && text.matches("=SHAPE_ASPECT_RELATIONSHIP(").count() == 1);
         // the body is the same, and without annotations so is the file
         let again = k.import_step(&text).unwrap();
         assert!((k.mass(again[0].1).unwrap().volume - 8000.0).abs() < 1e-6);
+        // and so read as they were written: on the same places of what is made from them
+        let (got, left) = k.take_notes();
+        assert!(left.is_empty(), "{left:?}");
+        assert!(k.take_notes().0.is_empty(), "given once");
+        let at = |k: &OgeomSession, on: &StepOn| match on { StepOn::Face(h) => k.face_info(*h).unwrap().centroid, StepOn::Edge(h) => k.edge_info(*h).unwrap().mid };
+        assert_eq!((got.sizes.len(), got.tolerances.len(), got.datums.len()), (3, 3, 1));
+        for (a, b) in got.sizes.iter().zip(&notes.sizes) {
+            assert_eq!((&a.what, a.angle, a.bounds, a.on.len()), (&b.what, b.angle, b.bounds, b.on.len()));
+            assert!(a.on.iter().zip(&b.on).all(|(a, b)| at(&k, &a[0]).distance(at(&k, &b[0])) < 1e-6));
+        }
+        for (a, b) in got.tolerances.iter().zip(&notes.tolerances) {
+            assert_eq!((&a.kind, a.size, a.round, &a.condition, &a.datums), (&b.kind, b.size, b.round, &b.condition, &b.datums));
+            assert!(at(&k, &a.on).distance(at(&k, &b.on)) < 1e-6);
+        }
         assert_eq!(k.export_step_noted(&list, &StepNotes::default()).unwrap(), k.export_step(&list).unwrap());
     }
 

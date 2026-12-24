@@ -1,0 +1,407 @@
+//! What ogeom leaves out of the annotations of a STEP file, taken from its text: the units of
+//! single figures, the shape of tolerance zones, annotations on several faces; and what it
+//! cannot write. How others write them was read off the AP242 test files of NIST (PMI
+//! validation, from several CAD programs) and OpenCASCADE's source.
+
+use construct_geom::{KResult, KernelError, StepNotes};
+use std::collections::HashMap;
+
+/// The statements of a file by their number.
+struct File(HashMap<u64, String>);
+
+/// Numbers named in a text.
+fn refs(s: &str) -> Vec<u64> {
+    let (mut out, mut quoted, mut at) = (vec![], false, 0);
+    let b = s.as_bytes();
+    while at < b.len() {
+        match b[at] {
+            b'\'' => quoted = !quoted,
+            b'#' if !quoted => {
+                let from = at + 1;
+                while at + 1 < b.len() && b[at + 1].is_ascii_digit() {
+                    at += 1;
+                }
+                out.extend(s[from..=at].parse::<u64>().ok());
+            }
+            _ => {}
+        }
+        at += 1;
+    }
+    out
+}
+
+/// What stands in the brackets after a name in a statement, parted at its commas.
+fn args<'a>(s: &'a str, name: &str) -> Option<Vec<&'a str>> {
+    let mark = format!("{name}(");
+    let from = s.match_indices(&mark).map(|m| m.0).find(|i| {
+        let before = s[..*i].chars().next_back();
+        !before.is_some_and(|c| c.is_ascii_alphanumeric() || c == '_') && s[..*i].matches('\'').count() % 2 == 0
+    })? + mark.len();
+    let (mut depth, mut quoted, mut start, mut out) = (0, false, from, vec![]);
+    for (i, c) in s[from..].char_indices() {
+        let i = from + i;
+        match c {
+            '\'' => quoted = !quoted,
+            _ if quoted => {}
+            '(' => depth += 1,
+            ')' if depth == 0 => {
+                out.push(&s[start..i]);
+                return Some(out);
+            }
+            ')' => depth -= 1,
+            ',' if depth == 0 => {
+                out.push(&s[start..i]);
+                start = i + 1;
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+/// The names of the parts a statement has.
+fn parts(s: &str) -> Vec<&str> {
+    let (mut out, mut quoted, mut depth) = (vec![], false, 0);
+    let whole = i32::from(s.starts_with('('));
+    let mut start = whole as usize;
+    for (i, c) in s.char_indices() {
+        match c {
+            '\'' => quoted = !quoted,
+            _ if quoted => {}
+            '(' => {
+                if depth == whole && i > start {
+                    out.push(&s[start..i]);
+                }
+                depth += 1;
+            }
+            ')' => {
+                depth -= 1;
+                if depth == whole {
+                    start = i + 1;
+                }
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+impl File {
+    fn new(text: &str) -> File {
+        // without what is blank between them, and remarks
+        let (mut all, mut one, mut quoted) = (HashMap::new(), String::new(), false);
+        let mut chars = text.chars().peekable();
+        while let Some(c) = chars.next() {
+            if c == '\'' {
+                quoted = !quoted;
+            }
+            match c {
+                '/' if !quoted && chars.peek() == Some(&'*') => {
+                    let mut last = ' ';
+                    chars.next();
+                    for c in chars.by_ref() {
+                        if last == '*' && c == '/' {
+                            break;
+                        }
+                        last = c;
+                    }
+                }
+                ';' if !quoted => {
+                    if let Some((id, what)) = one.strip_prefix('#').and_then(|s| s.split_once('='))
+                        && let Ok(id) = id.parse()
+                    {
+                        all.insert(id, what.to_string());
+                    }
+                    one.clear();
+                }
+                // (a line may end in the middle of a text)
+                '\n' | '\r' => {}
+                c if c.is_whitespace() && !quoted => {}
+                c => one.push(c),
+            }
+        }
+        File(all)
+    }
+
+    fn get(&self, id: u64) -> &str {
+        self.0.get(&id).map_or("", |s| s.as_str())
+    }
+
+    fn with(&self, name: &str) -> Vec<(u64, &str)> {
+        let mut out: Vec<_> = self.0.iter().filter(|s| parts(s.1).contains(&name)).map(|s| (*s.0, s.1.as_str())).collect();
+        out.sort_unstable_by_key(|s| s.0);
+        out
+    }
+
+    /// A unit in mm or radians.
+    fn unit(&self, id: u64, deep: u8) -> Option<f64> {
+        let s = self.get(id);
+        if deep == 0 {
+            return None;
+        }
+        if let Some(a) = args(s, "CONVERSION_BASED_UNIT") {
+            return self.figure(*refs(a.get(1)?).first()?, deep - 1).map(|f| f.0);
+        }
+        let a = args(s, "SI_UNIT")?;
+        let much = match *a.first()? {
+            "$" => 1.0,
+            ".MILLI." => 1e-3,
+            ".CENTI." => 1e-2,
+            ".DECI." => 0.1,
+            ".MICRO." => 1e-6,
+            ".KILO." => 1e3,
+            _ => return None,
+        };
+        match *a.get(1)? {
+            ".METRE." => Some(much * 1e3),
+            ".RADIAN." => Some(much),
+            _ => None,
+        }
+    }
+
+    /// A figure with its unit, in mm or radians, and that unit.
+    fn figure(&self, id: u64, deep: u8) -> Option<(f64, f64)> {
+        let s = self.get(id);
+        let a = ["MEASURE_WITH_UNIT", "LENGTH_MEASURE_WITH_UNIT", "PLANE_ANGLE_MEASURE_WITH_UNIT"].iter().find_map(|n| args(s, n).filter(|a| a.len() == 2))?;
+        let inner = a[0].split_once('(').map_or(a[0], |x| x.1).trim_end_matches(')');
+        let unit = self.unit(*refs(a[1]).first()?, deep)?;
+        Some((inner.parse::<f64>().ok()? * unit, unit))
+    }
+}
+
+/// What a size says, in mm or radians.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct SizeFigures {
+    pub value: Option<f64>,
+    /// How far over and under it may be.
+    pub bounds: Option<(f64, f64)>,
+    /// A class such as H7.
+    pub class: Option<String>,
+    /// The largest unit it is given in.
+    pub unit: f64,
+    /// What it has that is not known here.
+    pub odd: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ToleranceFigures {
+    pub size: Option<f64>,
+    pub round: bool,
+    pub odd: Option<String>,
+}
+
+/// The figures of all sizes and tolerances in the order of their numbers, in which ogeom gives
+/// them.
+pub fn figures(text: &str) -> (Vec<SizeFigures>, Vec<ToleranceFigures>) {
+    let f = File::new(text);
+    let mut allowed: HashMap<u64, Vec<u64>> = HashMap::new();
+    for (_, s) in f.with("PLUS_MINUS_TOLERANCE") {
+        if let [range, dim] = refs(s)[..] {
+            allowed.entry(dim).or_default().push(range);
+        }
+    }
+    let sizes = f.with("DIMENSIONAL_CHARACTERISTIC_REPRESENTATION").into_iter().map(|(_, s)| {
+        let mut out = SizeFigures::default();
+        let [dim, list] = refs(s)[..] else { return out };
+        let (mut own, mut least, mut most, mut others) = (None, None, None, vec![]);
+        for id in refs(f.get(list)) {
+            let s = f.get(id);
+            let Some((v, unit)) = f.figure(id, 4) else {
+                if parts(s).iter().any(|p| p.ends_with("MEASURE_WITH_UNIT")) {
+                    out.odd = Some("a unit that is not known here".into());
+                }
+                continue;
+            };
+            out.unit = out.unit.max(unit);
+            if refs(s).iter().any(|q| f.get(*q).starts_with("TYPE_QUALIFIER(")) {
+                out.odd = Some("a qualifier such as a maximum".into());
+            }
+            match args(s, "REPRESENTATION_ITEM").and_then(|a| a.first().copied()).unwrap_or("") {
+                "'nominal value'" => own = Some(v),
+                "'upper limit'" => most = Some(v),
+                "'lower limit'" => least = Some(v),
+                _ => others.push(v),
+            }
+        }
+        // files that do not say which is which
+        others.sort_by(f64::total_cmp);
+        match (own, &others[..]) {
+            (None, [one]) => own = Some(*one),
+            (None, [a, b]) if least.is_none() && most.is_none() => (least, most) = (Some(*a), Some(*b)),
+            (None, [a, b, c]) if least.is_none() && most.is_none() => (least, own, most) = (Some(*a), Some(*b), Some(*c)),
+            (_, []) => {}
+            _ => out.odd = Some("more figures than are known here".into()),
+        }
+        if let (Some(a), Some(b)) = (least, most) {
+            let v = own.unwrap_or((a + b) / 2.0);
+            (own, out.bounds) = (Some(v), Some((b - v, a - v)));
+        } else if least.is_some() || most.is_some() {
+            out.odd = Some("a limit on one side only".into());
+        }
+        out.value = own;
+        for range in allowed.get(&dim).into_iter().flatten() {
+            let s = f.get(*range);
+            if let Some(a) = args(s, "LIMITS_AND_FITS") {
+                let class = format!("{}{}", a.first().unwrap_or(&"").trim_matches('\''), a.get(2).unwrap_or(&"").trim_matches('\''));
+                if class.len() > 1 && class.ends_with(|c: char| c.is_ascii_digit()) { out.class = Some(class) } else { out.odd = Some("a fit that is not known here".into()) }
+            } else if let [lower, upper] = refs(s)[..]
+                && let (Some(l), Some(u)) = (f.figure(lower, 4), f.figure(upper, 4))
+            {
+                out.bounds = Some((u.0, l.0));
+            } else {
+                out.odd = Some("a tolerance that is not known here".into());
+            }
+        }
+        out
+    });
+    let zones = f.with("TOLERANCE_ZONE");
+    let more: Vec<u64> = f.0.values().filter(|s| parts(s).iter().any(|p| p.ends_with("ZONE_DEFINITION") && *p != "TOLERANCE_ZONE_DEFINITION")).flat_map(|s| refs(s)).collect();
+    // its own name among those of its parts, as ogeom takes it
+    let general = ["GEOMETRIC_TOLERANCE", "PLUS_MINUS_TOLERANCE"];
+    let own = |s: &str| parts(s).into_iter().find(|p| p.ends_with("_TOLERANCE") && !general.contains(p) && !p.starts_with("GEOMETRIC_TOLERANCE_WITH")).map(str::to_string);
+    let mut all: Vec<(u64, &str, String)> = f.0.iter().filter_map(|s| Some((*s.0, s.1.as_str(), own(s.1)?))).collect();
+    all.sort_unstable_by_key(|s| s.0);
+    let tolerances = all.into_iter().map(|(id, s, name)| {
+        let a = args(s, "GEOMETRIC_TOLERANCE").or_else(|| args(s, &name)).unwrap_or_default();
+        let first = |i: usize| a.get(i).and_then(|a| refs(a).first().copied()).unwrap_or(0);
+        let mut out = ToleranceFigures { size: f.figure(first(2), 4).map(|v| v.0), ..Default::default() };
+        let odd = [("GEOMETRIC_TOLERANCE_WITH_DEFINED_UNIT", "it is for each so much of the face"), ("GEOMETRIC_TOLERANCE_WITH_DEFINED_AREA_UNIT", "it is for each so much of the face"), ("GEOMETRIC_TOLERANCE_WITH_MAXIMUM_TOLERANCE", "it has a largest value"), ("UNEQUALLY_DISPOSED_GEOMETRIC_TOLERANCE", "its zone lies more to one side"), ("MODIFIED_GEOMETRIC_TOLERANCE", "it has a modifier")];
+        out.odd = odd.iter().find(|o| parts(s).contains(&o.0)).map(|o| o.1.to_string());
+        let what = parts(f.get(first(3)));
+        if what.iter().any(|p| p.starts_with("ALL_AROUND") || p.starts_with("BETWEEN")) {
+            out.odd = Some("it goes all round, or from one place to another".into());
+        }
+        for (zone, z) in &zones {
+            let Some(a) = args(z, "TOLERANCE_ZONE").filter(|a| a.len() == 6 && refs(a[4]).contains(&id)) else { continue };
+            let form = refs(a[5]).first().map_or("", |i| f.get(*i));
+            out.round |= ["cylindrical or circular", "within a cylinder", "within a circle"].iter().any(|f| form.contains(f));
+            if form.contains("non uniform") {
+                out.odd = Some("its zone changes along the face".into());
+            }
+            if form.contains("spherical") {
+                out.odd = Some("its zone is a ball".into());
+            }
+            if more.contains(zone) {
+                out.odd = Some("its zone stands out, or changes".into());
+            }
+        }
+        out
+    });
+    (sizes.collect(), tolerances.collect())
+}
+
+/// Annotations on several faces at once are tied to them by a set, which ogeom does not read:
+/// the text with each of those faces tied by itself, where there is such a set.
+pub fn sets_apart(text: &str) -> Option<String> {
+    if !text.contains("ITEM_IDENTIFIED_REPRESENTATION_USAGE") {
+        return None;
+    }
+    let f = File::new(text);
+    let mut next = f.0.keys().max()? + 1;
+    let mut more = String::new();
+    for (_, s) in f.with("ITEM_IDENTIFIED_REPRESENTATION_USAGE") {
+        let Some(a) = args(s, "ITEM_IDENTIFIED_REPRESENTATION_USAGE").filter(|a| a.len() == 5) else { continue };
+        for item in refs(a[4]) {
+            more += &format!("#{next}=GEOMETRIC_ITEM_SPECIFIC_USAGE('','',{},{},#{item});\n", a[2], a[3]);
+            next += 1;
+        }
+    }
+    let end = text.rfind("ENDSEC")?;
+    Some(format!("{}{more}{}", &text[..end], &text[end..]))
+}
+
+/// Makes a file with annotations say it is AP242, which has them, where ogeom always says AP214;
+/// the words are those OpenCASCADE writes (StepAP214_Protocol.cxx, STEPConstruct_ContextTool.cxx).
+/// And writes what ogeom does not: which tolerances have a round zone, and the feature a datum
+/// is of, by way of which others tie it to its face.
+pub fn as_ap242(text: String, notes: &StepNotes) -> KResult<String> {
+    let lost = |what: &str| KernelError::Failed(format!("the STEP file has no {what} where it was looked for"));
+    let mut out = text;
+    for (from, to) in [
+        ("FILE_SCHEMA(('AUTOMOTIVE_DESIGN { 1 0 10303 214 1 1 1 1 }'));", "FILE_SCHEMA(('AP242_MANAGED_MODEL_BASED_3D_ENGINEERING_MIM_LF {1 0 10303 442 1 1 4 }'));"),
+        ("APPLICATION_CONTEXT('automotive design')", "APPLICATION_CONTEXT('Managed model based 3d engineering')"),
+        ("APPLICATION_PROTOCOL_DEFINITION('international standard','automotive_design',2010,", "APPLICATION_PROTOCOL_DEFINITION('international standard','ap242_managed_model_based_3d_engineering',2013,"),
+    ] {
+        if out.matches(from).count() != 1 {
+            return Err(lost("header"));
+        }
+        out = out.replacen(from, to, 1);
+    }
+    let f = File::new(&out);
+    let mut next = f.0.keys().max().map_or(1, |m| m + 1);
+    let mut more = String::new();
+    for t in notes.tolerances.iter().filter(|t| t.round) {
+        let name = format!("'{}'", t.name);
+        let (id, on) = f.0.iter().find_map(|(id, s)| {
+            let a = parts(s).into_iter().filter(|p| p.ends_with("_TOLERANCE")).filter_map(|p| args(s, p)).find(|a| a.len() > 3 && a[0] == name)?;
+            Some((*id, *refs(a[3]).first()?))
+        }).ok_or_else(|| lost("tolerance"))?;
+        let of = args(f.get(on), "SHAPE_ASPECT").and_then(|a| a.get(2).copied()).ok_or_else(|| lost("feature"))?;
+        more += &format!("#{next}=TOLERANCE_ZONE_FORM('cylindrical or circular');\n#{}=TOLERANCE_ZONE('','',{of},.F.,(#{id}),#{next});\n", next + 1);
+        next += 2;
+    }
+    for (datum, s) in f.with("DATUM") {
+        let of = args(s, "DATUM").and_then(|a| a.get(2).copied()).ok_or_else(|| lost("datum"))?;
+        more += &format!("#{next}=DATUM_FEATURE('','',{of},.T.);\n#{}=SHAPE_ASPECT_RELATIONSHIP('','',#{next},#{datum});\n", next + 1);
+        let (from, to) = (format!("GEOMETRIC_ITEM_SPECIFIC_USAGE('','',#{datum},"), format!("GEOMETRIC_ITEM_SPECIFIC_USAGE('','',#{next},"));
+        if !out.contains(&from) {
+            return Err(lost("face of a datum"));
+        }
+        out = out.replace(&from, &to);
+        next += 2;
+    }
+    let end = out.rfind("ENDSEC;").ok_or_else(|| lost("end"))?;
+    out.insert_str(end, &more);
+    Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Figures in their own units, whatever that of the shape is; and what would say something
+    /// else without what is not known here is called odd.
+    #[test]
+    fn figures_have_their_own_units() {
+        let text = "DATA;\n#1=(CONVERSION_BASED_UNIT('inch',#2)LENGTH_UNIT()NAMED_UNIT(#3));#2=LENGTH_MEASURE_WITH_UNIT(LENGTH_MEASURE(25.4),#4);
+#4=(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT(.MILLI.,.METRE.)); /* a ; remark ' */ #5=(CONVERSION_BASED_UNIT('DEGREE',#6)NAMED_UNIT(#3)PLANE_ANGLE_UNIT());
+#6=PLANE_ANGLE_MEASURE_WITH_UNIT(PLANE_ANGLE_MEASURE(0.0174532925199433),#7);#7=(NAMED_UNIT(*)PLANE_ANGLE_UNIT()SI_UNIT($,.RADIAN.));
+#10=(LENGTH_MEASURE_WITH_UNIT()MEASURE_REPRESENTATION_ITEM()MEASURE_WITH_UNIT(LENGTH_MEASURE(0.5),#1)REPRESENTATION_ITEM('nominal
+ value'));
+#11=(LENGTH_MEASURE_WITH_UNIT()MEASURE_REPRESENTATION_ITEM()MEASURE_WITH_UNIT(LENGTH_MEASURE(0.01),#1)REPRESENTATION_ITEM(''));
+#12=(LENGTH_MEASURE_WITH_UNIT()MEASURE_REPRESENTATION_ITEM()MEASURE_WITH_UNIT(LENGTH_MEASURE(-2.0E-1),#4)REPRESENTATION_ITEM(''));
+#13=(MEASURE_REPRESENTATION_ITEM()MEASURE_WITH_UNIT(PLANE_ANGLE_MEASURE(90.),#5)PLANE_ANGLE_MEASURE_WITH_UNIT()REPRESENTATION_ITEM(''));
+#14=(LENGTH_MEASURE_WITH_UNIT()MEASURE_REPRESENTATION_ITEM()MEASURE_WITH_UNIT(LENGTH_MEASURE(12.8),#4)REPRESENTATION_ITEM('upper limit'));
+#15=(LENGTH_MEASURE_WITH_UNIT()MEASURE_REPRESENTATION_ITEM()MEASURE_WITH_UNIT(LENGTH_MEASURE(12.6),#4)REPRESENTATION_ITEM('lower limit'));
+#16=(LENGTH_MEASURE_WITH_UNIT()MEASURE_REPRESENTATION_ITEM()MEASURE_WITH_UNIT(LENGTH_MEASURE(3.),#4)QUALIFIED_REPRESENTATION_ITEM((#17))REPRESENTATION_ITEM(''));#17=TYPE_QUALIFIER('maximum');
+#20=SHAPE_DIMENSION_REPRESENTATION('',(#10),#99);#21=SHAPE_DIMENSION_REPRESENTATION('',(#13),#99);#22=SHAPE_DIMENSION_REPRESENTATION('',(#14,#10,#15),#99);#23=SHAPE_DIMENSION_REPRESENTATION('',(#16),#99);
+#30=DIMENSIONAL_CHARACTERISTIC_REPRESENTATION(#40,#20);#31=DIMENSIONAL_CHARACTERISTIC_REPRESENTATION(#41,#21);#32=DIMENSIONAL_CHARACTERISTIC_REPRESENTATION(#42,#22);#33=DIMENSIONAL_CHARACTERISTIC_REPRESENTATION(#43,#23);
+#50=TOLERANCE_VALUE(#12,#11);#51=PLUS_MINUS_TOLERANCE(#50,#40);#52=LIMITS_AND_FITS('H','hole','7','');#53=PLUS_MINUS_TOLERANCE(#52,#43);
+#60=FLATNESS_TOLERANCE('it''s #1, (flat)','',#11,#70);#61=(GEOMETRIC_TOLERANCE('','',#12,#70)GEOMETRIC_TOLERANCE_WITH_DATUM_REFERENCE((#80))POSITION_TOLERANCE());#62=(FLATNESS_TOLERANCE()GEOMETRIC_TOLERANCE('','',#11,#70)GEOMETRIC_TOLERANCE_WITH_DEFINED_UNIT(#10));
+#70=SHAPE_ASPECT('','',#99,.T.);#71=TOLERANCE_ZONE_FORM('cylindrical or circular');#72=TOLERANCE_ZONE('','',#99,.F.,(#61),#71);
+ENDSEC;";
+        let (sizes, tolerances) = figures(text);
+        let near = |a: Option<f64>, b: f64| assert!((a.unwrap() - b).abs() < 1e-9, "{a:?} {b}");
+        assert_eq!((sizes.len(), tolerances.len()), (4, 3));
+        near(sizes[0].value, 12.7);
+        let b = sizes[0].bounds.unwrap();
+        (near(Some(b.0), 0.254), near(Some(b.1), -0.2));
+        near(sizes[1].value, std::f64::consts::FRAC_PI_2);
+        near(sizes[2].value, 12.7);
+        let b = sizes[2].bounds.unwrap();
+        (near(Some(b.0), 0.1), near(Some(b.1), -0.1));
+        assert!(sizes[..3].iter().all(|s| s.odd.is_none()) && sizes[3].odd.is_some());
+        assert_eq!(sizes[3].class.as_deref(), Some("H7"));
+        near(tolerances[0].size, 0.254);
+        near(tolerances[1].size, -0.2);
+        assert_eq!(tolerances.iter().map(|t| (t.round, t.odd.is_some())).collect::<Vec<_>>(), [(false, false), (true, false), (false, true)]);
+    }
+
+    #[test]
+    fn a_set_of_faces_is_taken_apart() {
+        let text = "DATA;\n#1=ADVANCED_FACE('');\n#7=ITEM_IDENTIFIED_REPRESENTATION_USAGE('',$,#3,#4,SET_REPRESENTATION_ITEM((#1,#2)));\nENDSEC;\nEND-ISO-10303-21;\n";
+        let got = sets_apart(text).unwrap();
+        assert!(got.contains("#8=GEOMETRIC_ITEM_SPECIFIC_USAGE('','',#3,#4,#1);\n#9=GEOMETRIC_ITEM_SPECIFIC_USAGE('','',#3,#4,#2);\nENDSEC;"), "{got}");
+        assert!(sets_apart("DATA;\n#1=X();\nENDSEC;").is_none());
+    }
+}

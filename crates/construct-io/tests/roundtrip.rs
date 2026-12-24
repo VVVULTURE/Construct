@@ -2700,6 +2700,41 @@ fn annotations_on_the_model_follow_it() {
         assert!(numbers.iter().any(|n| (n - want).abs() < 1e-9), "{want}: {numbers:?}");
     }
     assert!(why.len() == 3 && why[0].contains("annotation 10") && why[0].contains("datum B") && why[1].contains("no figure") && why[2].contains("note"), "{why:?}");
+    // read into another design they are on the same faces and say the same; once, not each time
+    let mut other = Document::new("read");
+    let dir = tmpdir("notes");
+    std::fs::write(dir.join("noted.step"), &text).unwrap();
+    let mut hist = History::new();
+    hist.apply_all(&mut other, "import", &import_commands(&dir.join("noted.step")).unwrap()).unwrap();
+    let mut read = engine();
+    let offered = read.recompute(&other).offered.unwrap();
+    assert!(offered.left.is_empty(), "{:?}", offered.left);
+    assert_eq!((offered.feature, offered.callouts.len()), (other.features[0].id, 9));
+    hist.apply(&mut other, &Command::SetCallouts { callouts: offered.callouts.clone() }).unwrap();
+    let there = read.recompute(&other);
+    assert!(there.offered.is_none());
+    let stand: Vec<_> = there.callouts.iter().map(|p| p.as_ref().unwrap()).collect();
+    near(stand[0].out, [0.0, 0.0, 1.0]);
+    let says = |c: &Callout| if let Says::Size { of, tolerance, .. } = &c.says { (*of, tolerance.clone()) } else { panic!() };
+    let mut was: Vec<_> = (0..7).map(|i| (says(&all[i]).0, value(&p[i]).unwrap())).collect();
+    let mut now: Vec<_> = (2..9).map(|i| (says(&offered.callouts[i]).0, stand[i].value.unwrap())).collect();
+    for l in [&mut was, &mut now] {
+        l.sort_by(|a, b| (a.0 as u8).cmp(&(b.0 as u8)).then(a.1.total_cmp(&b.1)));
+    }
+    assert!(was.len() == 7 && was.iter().zip(&now).all(|(a, b)| a.0 == b.0 && (a.1 - b.1).abs() < 1e-6), "{was:?} {now:?}");
+    assert!(offered.callouts.iter().any(|c| matches!(&c.says, Says::Size { of: SizeOf::Diameter, tolerance: Some(construct_drawing::sheet::Tolerance::Deviations { upper, lower }), .. } if (upper - 0.015).abs() < 1e-9 && lower.abs() < 1e-9)));
+    assert!(matches!(&offered.callouts[1].says, Says::Symbol(AnnotationKind::FeatureControl { characteristic: construct_drawing::Characteristic::Position, tolerance, diameter: true, datums, .. }) if tolerance == "0.01" && datums[..] == ["A".to_string()]));
+    // a figure the model does not have is not believed, and one in another place of the file no
+    // worse for blanks and line ends
+    assert!(text.contains("LENGTH_MEASURE(60"));
+    let wrong = text.replacen("LENGTH_MEASURE(60", "LENGTH_MEASURE(61", 1).replace("=TOLERANCE_ZONE(", "= TOLERANCE_ZONE\n (").replace("TOLERANCE(", "TOLERANCE (");
+    assert_ne!(wrong, text);
+    let mut other = Document::new("wrong");
+    std::fs::write(dir.join("wrong.step"), &wrong).unwrap();
+    History::new().apply_all(&mut other, "import", &import_commands(&dir.join("wrong.step")).unwrap()).unwrap();
+    let o = engine().recompute(&other).offered.unwrap();
+    assert!(o.callouts.len() == 8 && o.left.len() == 1 && o.left[0].contains("the file says 61, the model measures 60"), "{:?}", o.left);
+    assert!(o.callouts.iter().any(|c| matches!(&c.says, Says::Symbol(AnnotationKind::FeatureControl { diameter: true, .. }))));
     // where the design is in inches so are its tolerances: a hundredth is 0.254 mm
     let mut inches = noted.clone();
     inches.units = construct_params::LengthUnit::Inch;

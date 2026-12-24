@@ -271,6 +271,8 @@ pub struct Scene {
     pub status: BTreeMap<FeatureId, FeatureStatus>,
     /// Where each of the design's annotations stands, or why it cannot.
     pub callouts: Vec<Result<crate::callout::Placed, String>>,
+    /// The annotations of a STEP file that was read for this, once.
+    pub offered: Option<crate::callout::Offered>,
     pub params: Evaluated,
     pub stats: RecomputeStats,
     /// It was stopped before it was all worked out: there is nothing in it to show.
@@ -309,6 +311,8 @@ pub struct Engine {
     inserted: Vec<(u64, Arc<Inserted>)>,
     pub mesh_decoder: Option<MeshDecoder>,
     last: State,
+    /// Annotations that came with a file, until the design they came into stands.
+    noted: Option<(FeatureId, construct_geom::StepNotes, Vec<String>)>,
     /// Whether to tessellate bodies into the scene (the CLI turns this off).
     pub tessellate: bool,
     /// Makes every step as if it were allowed to come to any number of triangles.
@@ -447,6 +451,7 @@ impl Engine {
             inserted: vec![],
             mesh_decoder: None,
             last: State::default(),
+            noted: None,
             tessellate: true,
             large: false,
             stop: Default::default(),
@@ -734,6 +739,11 @@ impl Engine {
         stats.millis = t0.elapsed().as_secs_f64() * 1000.0;
         if self.tessellate && !doc.callouts.is_empty() && !self.stopped() {
             scene.callouts = self.place_callouts(&doc.callouts, &scene);
+        }
+        if !self.stopped()
+            && let Some((feature, notes, left)) = self.noted.take()
+        {
+            scene.offered = Some(self.offer(doc, feature, notes, left, &scene));
         }
         scene.stats = stats;
         scene
@@ -5387,6 +5397,10 @@ impl Engine {
                     self.kernel.import_step(&text)
                 }
                 .map_err(ke)?;
+                let (notes, left) = self.kernel.take_notes();
+                if !notes.is_empty() || !left.is_empty() {
+                    self.noted = Some((fid, notes, left));
+                }
                 status.warnings.extend(self.kernel.left_out().iter().cloned());
                 for (n, h) in bodies {
                     let wrong = match self.problems_cache.get(&h) {
