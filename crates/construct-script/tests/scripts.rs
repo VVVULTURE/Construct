@@ -224,3 +224,28 @@ fn the_examples_run() {
     assert!(n > 0);
     assert!(construct_script::read_file(std::path::Path::new("no such file")).is_err());
 }
+
+#[test]
+fn lofts_sweeps_and_pipes() {
+    let mut d = Document::new("x");
+    let (v, _) = build(&mut d, r#"
+        let low = sketch("XY"); low.rect([0, 0], [20, 10]);
+        let high = sketch("XY", 12); high.rect([5, 2], [15, 8]);
+        let a = loft([low, high]);
+        // on from its top, and a loft off the side of another body
+        let ring = sketch("XY", 20); ring.rect([5, 2], [15, 8]);
+        loft([faces(a).filter(|f| f.normal[2] > 0.99)[0], ring], "join", a);
+        let way = sketch("XZ"); way.line([100, 0], [100, 30]);
+        let foot = sketch("XY"); foot.circle([100, 0], 3);
+        sweep(foot, way);
+        let bend = sketch("XZ"); bend.line([200, 0], [200, 30]); bend.arc([210, 30], 10, 90, 180);
+        pipe(bend, 4);
+        let bar = block(10, 10, 40, [295, -5, 0]);
+        let through = sketch("XZ"); through.line([300, -5], [300, 45]);
+        pipe(through, 4, "cut", bar);
+    "#);
+    // the frustum by Simpson's rule: 200, 120 at half height, 60
+    let frustum = 12.0 / 6.0 * (200.0 + 4.0 * 15.0 * 8.0 + 60.0);
+    near(&v, &[frustum + 480.0, 270.0 * PI, 4.0 * PI * (30.0 + 5.0 * PI), 4000.0 - 160.0 * PI]);
+    assert!(why("loft([1, 2]);").contains("a sketch or a flat face"));
+}

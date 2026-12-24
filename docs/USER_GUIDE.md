@@ -366,6 +366,8 @@ Numbers are in the unit of the design, and angles in degrees. Wherever a size go
 | `s.line(a, b)`, `s.rect(a, b)`, `s.circle(c, r)`, `s.arc(c, r, from, to)`, `s.polygon(points)`, `s.spline(points, closed)` | draw in it, with points as `[x, y]` |
 | `on_face(face, [x, y, z])` | where a point in space is in a sketch on that face |
 | `extrude(s, d)`, `revolve(s, "Z", angle)` | a new body; add `"join"`, `"cut"` or `"common"` and the body to change one |
+| `loft([s1, s2, face])`, `sweep(s, path)`, `pipe(path, diameter)` | the same, through sketches and flat faces in order, or along the lines of another sketch |
+| `place(s)` | put the sketch in the design and give its number, for `feature()` |
 | `join(a, b)`, `cut(a, b)`, `common(a, b)` | combine bodies; the first one stays |
 | `fillet(edges, r)`, `chamfer(edges, d)`, `shell(body, open_faces, t)` | change a body |
 | `shift(body, [x, y, z])`, `turn(body, "Z", angle)`, `rename(body, name)` | move, turn, name |

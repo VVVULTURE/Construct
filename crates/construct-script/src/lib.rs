@@ -591,6 +591,32 @@ fn words(l: &mut rhai::Engine, at: &Rc<RefCell<Work>>) {
     word!("revolve", |w, s: Drawing, about: &str, angle: D| -> D { let f = revolve(&mut w, &s, about, &angle, BodyOp::NewBody, vec![])?; w.first(f) });
     word!("revolve", |w, s: Drawing, about: &str, angle: D, how: &str, on: D| -> () { revolve(&mut w, &s, about, &angle, op(how)?, some(&on, "a body")?).map(drop) });
 
+    /// Profiles in order: sketches with one outline each, and flat faces.
+    fn loft(w: &mut Work, all: Array, how: BodyOp, targets: Vec<BodyId>) -> Res<FeatureId> {
+        let mut sections = vec![];
+        for s in all {
+            sections.push(match s.clone().try_cast::<Drawing>() {
+                Some(d) => LoftSection::of(w.placed(&d)?, None),
+                None => LoftSection::on(one(&s, "a sketch or a flat face")?),
+            });
+        }
+        w.add(FeatureKind::Loft { sections, ruled: false, way: Default::default(), op: how, targets })
+    }
+    fn sweep(w: &mut Work, s: &Drawing, along: &Drawing, how: BodyOp, targets: Vec<BodyId>) -> Res<FeatureId> {
+        let (sketch, path) = (w.placed(s)?, w.placed(along)?);
+        w.add(FeatureKind::Sweep { sketch, profiles: vec![], path: PathRef { sketch: path, curves: vec![] }, way: Default::default(), op: how, targets })
+    }
+    fn pipe(w: &mut Work, along: &Drawing, wide: &Dynamic, how: BodyOp, targets: Vec<BodyId>) -> Res<FeatureId> {
+        let path = PathRef { sketch: w.placed(along)?, curves: vec![] };
+        w.add(FeatureKind::Pipe { path, diameter: size(wide)?, wall: String::new(), op: how, targets })
+    }
+    word!("loft", |w, all: Array| -> D { let f = loft(&mut w, all, BodyOp::NewBody, vec![])?; w.first(f) });
+    word!("loft", |w, all: Array, how: &str, on: D| -> () { loft(&mut w, all, op(how)?, some(&on, "a body")?).map(drop) });
+    word!("sweep", |w, s: Drawing, along: Drawing| -> D { let f = sweep(&mut w, &s, &along, BodyOp::NewBody, vec![])?; w.first(f) });
+    word!("sweep", |w, s: Drawing, along: Drawing, how: &str, on: D| -> () { sweep(&mut w, &s, &along, op(how)?, some(&on, "a body")?).map(drop) });
+    word!("pipe", |w, along: Drawing, wide: D| -> D { let f = pipe(&mut w, &along, &wide, BodyOp::NewBody, vec![])?; w.first(f) });
+    word!("pipe", |w, along: Drawing, wide: D, how: &str, on: D| -> () { pipe(&mut w, &along, &wide, op(how)?, some(&on, "a body")?).map(drop) });
+
     // changes to bodies
     word!("join", |w, a: D, b: D| -> D { w.combine(&a, &b, BodyOp::Join) });
     word!("cut", |w, a: D, b: D| -> D { w.combine(&a, &b, BodyOp::Cut) });
