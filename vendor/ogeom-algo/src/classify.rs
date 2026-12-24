@@ -107,10 +107,31 @@ pub fn classify_on_face(
         return Ok(Containment::Out);
     }
 
+    // Rings as fine as the confusion have thousands of points on every arc, and are drawn
+    // anew for each point asked about. A coarse one stands within its chord of the finest, so
+    // a point further off it than that is on the same side of both.
+    let (u, v) = projection.parameters;
+    let coarse = Deflection {
+        chord: 1e-3,
+        ..deflection
+    };
+    if deflection.chord < 0.1 * coarse.chord
+        && let Ok(rings) = Rings::of(model, face, surface, coarse, tol)
+    {
+        let at = rings.place(surface, Point2::new(u, v), tol);
+        let band = parametric_band(surface, (u, v), reach + 2.0 * coarse.chord, tol);
+        if !rings.within(model, face, coarse, at, band, tol)? {
+            return Ok(if rings.inside(model, face, coarse, at, tol)? {
+                Containment::In
+            } else {
+                Containment::Out
+            });
+        }
+    }
+
     // A plane's holes are drawn only near the point: a face with hundreds
     // of holes is asked about beside a few of them.
     let rings = Rings::of(model, face, surface, deflection, tol)?;
-    let (u, v) = projection.parameters;
     let at = rings.place(surface, Point2::new(u, v), tol);
     // The uncertain band, converted from a distance in space into one in
     // parameter units through the surface's own scale. A fixed parameter

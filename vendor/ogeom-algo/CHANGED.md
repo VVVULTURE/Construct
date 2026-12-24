@@ -40,3 +40,8 @@ Making a solid of facets (`src/primitive.rs`) and joining faces and edges (`src/
 stopped while they run (`checkpoint` in their loops); `construct-kernel-ogeom/tests/stops.rs`.
 
 Construct's tests of both are in `construct-kernel-ogeom/tests/moved.rs`.
+
+`classify_on_face` (`src/classify.rs`), asked for on a finer chord than a ten thousandth of a millimetre, looks at
+the face's rings drawn to a thousandth first, and answers by them where the point is more than two such chords and
+the face's reach off them. `ogeom-fillet` asks at the confusion distance, for one point at a time, and each time
+thousands of points were drawn on every arc of the face: two thirds of the time of rounding a rim with arcs.
