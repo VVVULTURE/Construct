@@ -20,6 +20,8 @@ use serde::{Deserialize, Serialize};
 
 mod grid;
 mod tet;
+mod fill;
+pub use fill::tetrahedra;
 pub use tet::{TetMesh, TetResults, push_on, solve_tets};
 pub use grid::{GridCase, cells_inside, free_motion, grid_case};
 

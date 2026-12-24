@@ -123,16 +123,21 @@ impl TetMesh {
     /// How the worst element is formed: its smallest part of volume anywhere it is looked at, over its mean.
     /// 1 for straight edges; 0 or less where one is turned inside out.
     pub fn least_form(&self) -> f64 {
-        self.tets
-            .par_iter()
-            .map(|t| {
-                let p = self.corners(t);
-                let corner = |i: usize| std::array::from_fn(|k| (k == i) as u8 as f64);
-                let all: Vec<f64> = (0..4).map(corner).chain(places()).map(|l| real_slopes(&p, l).1).collect();
-                let mean = all[4..].iter().sum::<f64>() / 4.0;
-                if mean > 0.0 { all.into_iter().fold(f64::INFINITY, f64::min) / mean } else { -1.0 }
-            })
-            .reduce(|| f64::INFINITY, f64::min)
+        self.tets.par_iter().map(|t| self.form(t)).reduce(|| f64::INFINITY, f64::min)
+    }
+
+    fn form(&self, t: &[u32; 10]) -> f64 {
+        let p = self.corners(t);
+        let corner = |i: usize| std::array::from_fn(|k| (k == i) as u8 as f64);
+        let middle = MIDDLE.map(|m| std::array::from_fn(|k| if m.contains(&k) { 0.5 } else { 0.0 }));
+        let all: Vec<f64> = places().into_iter().chain((0..4).map(corner)).chain(middle).map(|l| real_slopes(&p, l).1).collect();
+        let mean = all[..4].iter().sum::<f64>() / 4.0;
+        if mean > 0.0 { all.into_iter().fold(f64::INFINITY, f64::min) / mean } else { -1.0 }
+    }
+
+    /// The elements that are formed worse than this.
+    pub(crate) fn bent(&self, least: f64) -> Vec<usize> {
+        (0..self.tets.len()).into_par_iter().filter(|t| self.form(&self.tets[*t]) < least).collect()
     }
 
     pub fn volume(&self) -> f64 {
