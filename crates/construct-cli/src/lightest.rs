@@ -1,12 +1,12 @@
 //! `construct stress … --lightest S`: the least material that keeps a safety factor.
 
 use crate::opt;
-use construct_generative::{Light, Making, Problem, Why, lightest};
+use construct_generative::{Build, Light, Making, Problem, Why, lightest};
 use construct_model::engine::Scene;
 use construct_model::{BodyId, Document, FaceRef, StressStudy};
 
 /// The options with a value that only `--lightest` and `--optimize … --member` know.
-const VALUED: [&str; 8] = ["--lightest", "--member", "--still", "--mirror", "--plate", "--solid", "--empty", "--threads"];
+const VALUED: [&str; 9] = ["--print", "--lightest", "--member", "--still", "--mirror", "--plate", "--solid", "--empty", "--threads"];
 
 pub fn run(args: &[String], scene: &Scene, doc: &Document, studies: &[StressStudy]) -> Result<(), String> {
     let (p, l) = read(args, scene, doc, studies)?;
@@ -69,6 +69,12 @@ fn read(args: &[String], scene: &Scene, doc: &Document, studies: &[StressStudy])
         let mut c = v.chars();
         making.plate = Some(c.next().filter(|_| c.next().is_none()).and_then(axis).ok_or("--plate names the axis through the plate: x, y or z")?);
     }
+    if let Some(v) = opt(args, "--print") {
+        let (way, angle) = v.split_once('=').unwrap_or((&v, "45"));
+        let mut c = way.trim_start_matches(['+', '-']).chars();
+        let up = c.next().filter(|_| c.next().is_none()).and_then(axis).ok_or("--print names the way up in the printer: +z, -x and so on, and =55 for overhangs up to 55 degrees")?;
+        making.print = Some(Build { axis: up, down: way.starts_with('-'), overhang: angle.parse().map_err(|_| format!("--print needs an angle in degrees after =, not {angle}"))? });
+    }
     let mut still = Vec::new();
     for (i, _) in args.iter().enumerate().filter(|(_, a)| *a == "--still") {
         let (faces, most) = args.get(i + 1).and_then(|v| v.split_once('=')).ok_or("--still is like FACE=0.1, the most it may move in mm")?;
@@ -105,15 +111,19 @@ mod tests {
         let get = |line: &str| read(&line.split(' ').map(String::from).collect::<Vec<_>>(), &scene, &doc, std::slice::from_ref(&st));
         let (p, l) = get(&format!("--lightest 2 --member 5 --mirror yZ --plate x --still {f}:+x=0.1 --still {f}:+y,{f}:-y=0.2 --iterations 70")).unwrap();
         assert_eq!((l.safety, l.member, l.steps), (2.0, 5.0, 70));
-        assert_eq!(l.making, Making { mirror: [false, true, true], plate: Some(0) });
+        assert_eq!(l.making, Making { mirror: [false, true, true], plate: Some(0), print: None });
         assert_eq!(l.still.iter().map(|(p, m)| (p.len(), *m)).collect::<Vec<_>>(), [(2, 0.1), (4, 0.2)]);
         assert_eq!(p.cases.len(), 1);
+        assert_eq!(get("--lightest 2 --member 4 --print -y=60").unwrap().1.making.print, Some(Build { axis: 1, down: true, overhang: 60.0 }));
+        assert_eq!(get("--lightest 2 --member 4 --print z").unwrap().1.making.print, Some(Build { axis: 2, down: false, overhang: 45.0 }));
         for (line, said) in [
             ("--lightest 2", "--member"),
             ("--lightest --member 4", "--lightest needs a value"),
             ("--lightest two --member 4", "needs a number"),
             ("--lightest 2 --member 4 --mirror q", "--mirror names"),
             ("--lightest 2 --member 4 --plate xy", "--plate names"),
+            ("--lightest 2 --member 4 --print up", "--print names"),
+            ("--lightest 2 --member 4 --print z=steep", "needs an angle"),
             ("--lightest 2 --member 4 --still top", "--still is like"),
             ("--lightest 2 --member 4 --still nowhere=1", "not on the body"),
             ("--lightest 2 --member 4 --iterations -3", "needs a count"),

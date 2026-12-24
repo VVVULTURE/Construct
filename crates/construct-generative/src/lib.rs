@@ -15,9 +15,11 @@ mod making;
 mod lightest;
 mod limits;
 mod mma;
+mod printing;
 mod solver;
 
-pub use making::Making;
+pub use making::{Build, Making};
+pub use printing::unheld;
 pub use lightest::{Checked, Light, Lightest, lightest};
 
 use construct_fea::{GridCase, HOLD_ALL, Load, Material, Patch, SlidingSupport, TopologyResult};
@@ -266,6 +268,7 @@ struct Model {
     stress: Box<[[f64; 24]; 6]>,
     /// The group of each cell that has to be like others, if any do.
     groups: Option<Vec<u32>>,
+    printer: Option<printing::Printer>,
 }
 
 /// What a design is worth, and how each `x` changes that.
@@ -409,7 +412,7 @@ impl Model {
             }
             cases.push(Loaded { weight: c.weight, solver, force, own: g.gravity * own, moved: vec![0.0; shape.len()] });
         }
-        Ok((Model { dims, part: g.solid.clone(), shape, cells, design, room, filter, solvers, cases, aim: s.aim, keep: s.keep, stress: g.stress.clone(), groups: None }, origin))
+        Ok((Model { dims, part: g.solid.clone(), shape, cells, design, room, filter, solvers, cases, aim: s.aim, keep: s.keep, stress: g.stress.clone(), groups: None, printer: None }, origin))
     }
 
     fn corner_rows(&self, e: usize) -> [[usize; 3]; 8] {

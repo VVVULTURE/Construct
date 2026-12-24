@@ -51,10 +51,14 @@ pub struct Lightest {
 /// How many times the whole part's compliance the thinned design's may be. A small load is content
 /// with next to nothing spread everywhere, which leaves no member when the design gets sharp.
 const FLOOR: f64 = 100.0;
+/// How much worse one step may make a limit before it is taken back.
+const JUMP: f64 = 0.5;
 /// How sharp a design that missed a limit goes on.
 const SOFTER: f64 = 8.0;
 /// How many times as soft thinning may make the whole part before its room is called cramped.
 const CRAMPED: f64 = 4.0;
+/// The same for a printed design as it comes out.
+const PRINTED: f64 = 30.0;
 /// What missing a limit by its whole size costs, in rooms full of material.
 const PRICE: f64 = 100.0;
 /// The furthest a cell goes in one step while the design is soft, and less as it gets sharper: with
@@ -97,46 +101,51 @@ fn look(m: &mut Model, x: &[f64], sharp: f64, allowed: f64, aim: &mut [f64], fre
     let room = m.room as f64;
     let stiff = |m: &Model, d: &[f64]| -> (Vec<f64>, Vec<f64>) { d.iter().zip(&m.cells).map(|(v, c)| if *c == Cell::Off { (0.0, 0.0) } else { stiffness(*v) }).unzip() };
     let mut limits = Vec::new();
-    let through = |m: &Model, by: Vec<f64>, step: &[f64]| m.back(&by.iter().zip(step).map(|(b, s)| b * s).collect::<Vec<_>>());
 
-    let (even, even_slope) = m.density(&soft, sharp, EVEN);
-    let (scale, scale_slope) = stiff(m, &even);
-    let (compliance, mut solves) = m.carry(&scale, &even, 1e-6, stop)?;
+    let made = m.shaped(&soft, sharp, false);
+    let even = &made.density;
+    let (scale, scale_slope) = stiff(m, even);
+    let (compliance, mut solves) = m.carry(&scale, even, 1e-6, stop)?;
+    let worth: Vec<Vec<f64>> = if m.printed() { (0..m.cases.len()).map(|n| m.worth_of(n, &scale_slope)).collect() } else { vec![] };
     let kept: Vec<Vec<f64>> = m.cases.iter().map(|c| c.moved.clone()).collect();
     for n in 0..m.cases.len() {
-        let s = m.stresses(n, &even, &scale_slope, allowed, 1e-5, stop)?;
+        let s = m.stresses(n, even, &scale_slope, allowed, 1e-5, stop)?;
         if s.value > 0.0 {
             // the gathered figure is somewhat above the largest stress: held to that, bit by bit
             aim[n] = 0.5 * aim[n] + 0.5 * s.most / s.value;
         }
         let by = aim[n] * fresh[n];
-        limits.push((by * s.value - 1.0, through(m, s.slope.iter().map(|v| v * by).collect(), &even_slope)));
+        limits.push((by * s.value - 1.0, m.unshaped(&made, &s.slope.iter().map(|v| v * by).collect::<Vec<_>>())));
         for (q, place) in still.iter().enumerate() {
             let i = m.cases.len() + n * still.len() + q;
-            let s = m.movements(n, &place.nodes, &even, &scale_slope, place.most, 1e-5, stop)?;
+            let s = m.movements(n, &place.nodes, even, &scale_slope, place.most, 1e-5, stop)?;
             if s.value > 0.0 {
                 aim[i] = 0.5 * aim[i] + 0.5 * s.most / s.value;
             }
             let by = aim[i] * fresh[i];
-            limits.push((by * s.value - 1.0, through(m, s.slope.iter().map(|v| v * by).collect(), &even_slope)));
+            limits.push((by * s.value - 1.0, m.unshaped(&made, &s.slope.iter().map(|v| v * by).collect::<Vec<_>>())));
         }
     }
-    let (thin, thin_slope) = m.density(&soft, sharp, THIN);
-    let (scale, scale_slope) = stiff(m, &thin);
-    let (thinned, more) = m.carry(&scale, &thin, 1e-6, stop)?;
+    let thin = m.shaped(&soft, sharp, true);
+    let (scale, scale_slope) = stiff(m, &thin.density);
+    let (thinned, more) = m.carry(&scale, &thin.density, 1e-6, stop)?;
     solves += more;
     for n in 0..m.cases.len() {
-        let a = through(m, m.worth_of(n, &scale_slope).iter().map(|v| v / thinned[n]).collect(), &thin_slope);
+        let a = m.unshaped(&thin, &m.worth_of(n, &scale_slope).iter().map(|v| v / thinned[n]).collect::<Vec<_>>());
         limits.push(((thinned[n] / whole[n] / FLOOR).ln(), a));
+        if m.printed() {
+            // the thinned one is not printed, so it says nothing about what has fallen off
+            limits.push(((compliance[n] / whole[n] / PRINTED).ln(), m.unshaped(&made, &worth[n].iter().map(|v| v / compliance[n]).collect::<Vec<_>>())));
+        }
     }
     m.cases.iter_mut().zip(kept).for_each(|(c, u)| c.moved = u);
-    let slope = through(m, vec![1.0 / room; x.len()], &even_slope);
+    let slope = m.unshaped(&made, &vec![1.0 / room; x.len()]);
     Ok(Round { value: even.iter().sum::<f64>() / room, slope, limits, compliance, solves })
 }
 
 /// The compliances of the thinned design.
 fn thinned(m: &mut Model, x: &[f64], sharp: f64, stop: &AtomicBool) -> Result<Vec<f64>, String> {
-    let (thin, _) = m.density(&m.soft(x), sharp, THIN);
+    let thin = m.shaped(&m.soft(x), sharp, true).density;
     let scale: Vec<f64> = thin.iter().zip(&m.cells).map(|(v, c)| if *c == Cell::Off { 0.0 } else { stiffness(*v).0 }).collect();
     Ok(m.carry(&scale, &thin, 1e-5, stop)?.0)
 }
@@ -189,19 +198,43 @@ fn run(p: &Problem, l: &Light, stop: &AtomicBool, on: &mut (dyn FnMut(&Progress)
     let (mut sharp, mut steps, mut since) = (1.0f64, 0, 0);
     let mut had: Vec<f64> = vec![];
     let mut best: Option<Lightest> = None;
+    // the design a step ago with how far it was over its limits, and how much of a full step to go
+    let (mut before, mut reach): (Option<(Vec<f64>, f64)>, f64) = (None, 1.0);
     let mut round = 0;
     let mut why = Why::StepLimit;
     // half of the steps at most to come to full and empty, the rest for checking and correcting
     let stage = (l.steps / (2 * SHARP.log2() as usize)).clamp(3, 25);
+    let mut pause = stage;
     let wait = (l.steps / 10).clamp(6, 40);
     while steps < l.steps {
-        let w = look(&mut m, &x, sharp, allowed, &mut aim, &fresh, &still, &whole, stop)?;
+        let w = match look(&mut m, &x, sharp, allowed, &mut aim, &fresh, &still, &whole, stop) {
+            Ok(w) => Some(w),
+            // a design in pieces can be more than the solver takes
+            Err(_) if before.is_some() => None,
+            Err(e) => return Err(e),
+        };
         if stop.load(Relaxed) {
             why = Why::Stopped;
             break;
         }
+        // a step that breaks something: back, and shorter ones from there
+        let worst = w.as_ref().map_or(f64::INFINITY, |w| w.limits.iter().map(|l| l.0).fold(0.0, f64::max));
+        if let Some((at, was)) = before.take()
+            && worst > was + JUMP
+        {
+            x = at;
+            reach *= 0.5;
+            (steps, since) = (steps + 1, since + 1);
+            mma.forget();
+            if reach < 1e-3 {
+                reach = 1.0;
+            }
+            continue;
+        }
+        let Some(w) = w else { return Err("the solver did not converge; try a larger cell size".into()) };
+        reach = (reach * 1.1).min(1.0);
         let limits: Vec<(f64, &[f64])> = w.limits.iter().map(|(g, d)| (*g, &d[..])).collect();
-        let next = mma.next_many(&x, &w.slope, &limits, &free, PRICE, REACH / sharp.sqrt());
+        let next = mma.next_many(&x, &w.slope, &limits, &free, PRICE, reach * REACH / sharp.sqrt());
         let change = free.iter().map(|e| (next[*e] - x[*e]).abs()).fold(0.0, f64::max);
         let met = w.limits.iter().all(|g| g.0 < 0.01);
         (steps, since) = (steps + 1, since + 1);
@@ -211,24 +244,27 @@ fn run(p: &Problem, l: &Light, stop: &AtomicBool, on: &mut (dyn FnMut(&Progress)
         }
         had.push(w.value);
         let steady = met && had.len() > 5 && (had[had.len() - 6] / w.value - 1.0).abs() < 5e-3;
+        before = Some((x.clone(), worst));
         if sharp < SHARP {
-            if since >= stage || since >= 5 && steady {
+            if since >= pause || since >= pause.min(5) && steady {
                 // no further than the thinned design can take: a member that falls below the step
                 // all at once has no slope left to come back by
                 let mut by = SHARPER;
-                if l.steps - steps > l.steps / 3 {
+                if l.steps - steps > l.steps / 4 {
                     let now = thinned(&mut m, &x, sharp, stop)?;
-                    while by > 1.05 && !stop.load(Relaxed) && thinned(&mut m, &x, sharp * by, stop)?.iter().zip(&now).any(|(a, b)| *a > WORSE * b) {
+                    while by > 1.05 && !stop.load(Relaxed) && thinned(&mut m, &x, sharp * by, stop).map_or(true, |t| t.iter().zip(&now).any(|(a, b)| *a > WORSE * b)) {
                         by = by.sqrt();
                     }
                 }
-                (sharp, since) = ((sharp * by).min(SHARP), 0);
+                // a small step needs a short rest, so that all of them fit
+                pause = ((stage as f64 * by.log2()).round() as usize).max(2);
+                (sharp, since, before) = ((sharp * by).min(SHARP), 0, None);
                 mma.forget();
                 had.clear();
             }
         } else if steady || since >= wait || steps == l.steps {
             // the finished shape as it is now, in an ordinary study
-            let found = check(p, l, &m, &x, sharp, origin, &whole, &still, steps)?;
+            let found = check(p, l, &m, &x, sharp, 0.5, origin, &whole, &still, steps)?;
             // in the order of `fresh`: the stresses, then each case's movements
             let stress: Vec<f64> = found.checked.iter().map(|c| c.stress / allowed).chain(found.checked.iter().flat_map(|c| c.still.iter().zip(&still).map(|(a, s)| a / s.most))).collect();
             let holds = found.holds;
@@ -243,11 +279,12 @@ fn run(p: &Problem, l: &Light, stop: &AtomicBool, on: &mut (dyn FnMut(&Progress)
                 why = Why::Settled;
                 break;
             }
+            before = None;
             fresh.iter_mut().zip(&stress).for_each(|(f, s)| *f *= (s / 0.985).clamp(0.8, 1.25));
             if !holds && l.steps - steps >= 3 * stage.max(5) + wait {
                 // full and empty cells hardly change any more: soften it, or what is missing
                 // where the stress is highest gets added everywhere else
-                sharp = SOFTER;
+                (sharp, before) = (sharp.min(SOFTER), None);
                 mma.forget();
             }
             since = 0;
@@ -257,16 +294,69 @@ fn run(p: &Problem, l: &Light, stop: &AtomicBool, on: &mut (dyn FnMut(&Progress)
     }
     let mut out = match best {
         Some(b) => b,
-        None => check(p, l, &m, &x, sharp, origin, &whole, &still, steps)?,
+        None => check(p, l, &m, &x, sharp, 0.5, origin, &whole, &still, steps)?,
     };
+    if !out.holds && why == Why::StepLimit {
+        // out of steps with cells still half full: counting more of them as full may do
+        for full in [0.4, 0.3, 0.2, 0.1] {
+            let fuller = check(p, l, &m, &x, sharp, full, origin, &whole, &still, steps)?;
+            if fuller.holds {
+                out = fuller;
+                break;
+            }
+        }
+    }
     (out.outcome.why, out.outcome.steps, out.cramped) = (why, steps, cramped);
     Ok(out)
 }
 
-fn check(p: &Problem, l: &Light, m: &Model, x: &[f64], sharp: f64, origin: DVec3, whole: &[f64], still: &[Still], steps: usize) -> Result<Lightest, String> {
+/// Where two solid cells meet along an edge only, with nothing beside it, a study lets the edge
+/// carry what a real part would break at. Both cells beside it are filled, where they may be.
+fn fill_edges(solid: &mut [bool], m: &Model) {
+    let n = m.dims;
+    let step = [1, n[0], n[0] * n[1]];
+    loop {
+        let mut more: Vec<usize> = Vec::new();
+        for e in 0..solid.len() {
+            let at = [e % n[0], e / n[0] % n[1], e / n[0] / n[1]];
+            for (a, b) in [(0, 1), (0, 2), (1, 2)] {
+                if at[a] + 1 == n[a] || at[b] + 1 == n[b] {
+                    continue;
+                }
+                let four = [e, e + step[a] + step[b], e + step[a], e + step[b]];
+                let is = four.map(|q| solid[q]);
+                if is == [true, true, false, false] || is == [false, false, true, true] {
+                    more.extend(four.iter().filter(|q| !solid[**q] && m.cells[**q] != Cell::Off));
+                }
+            }
+        }
+        if more.is_empty() {
+            return;
+        }
+        more.iter().for_each(|e| solid[*e] = true);
+    }
+}
+
+fn check(p: &Problem, l: &Light, m: &Model, x: &[f64], sharp: f64, full: f64, origin: DVec3, whole: &[f64], still: &[Still], steps: usize) -> Result<Lightest, String> {
     let soft = m.soft(x);
-    let (density, _) = m.density(&soft, sharp, EVEN);
-    let solid: Vec<bool> = density.iter().map(|d| *d >= 0.5).collect();
+    let density = m.shaped(&soft, sharp, false).density;
+    let mut solid: Vec<bool> = density.iter().map(|d| *d >= full).collect();
+    fill_edges(&mut solid, m);
+    loop {
+        // crumbs that hang on nothing that has to stay carry nothing
+        let (piece, count) = pieces(&solid, m.dims);
+        let mut stays = vec![false; count];
+        (0..solid.len()).filter(|e| solid[*e] && m.cells[*e] == Cell::Kept).for_each(|e| stays[piece[e] as usize] = true);
+        let mut falls: Vec<usize> = (0..solid.len()).filter(|e| solid[*e] && !stays[piece[*e] as usize]).collect();
+        if let Some(b) = l.making.print {
+            // nor is there what a printer could not hold; without it more can have nothing beneath
+            falls.extend(unheld(&solid, m.dims, b.axis, if b.down { -1 } else { 1 }, b.overhang));
+        }
+        if falls.is_empty() {
+            break;
+        }
+        falls.iter().for_each(|e| solid[*e] = false);
+    }
     let count = solid.iter().filter(|s| **s).count() as f64;
     let mut o = Outcome {
         origin,
