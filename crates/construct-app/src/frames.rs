@@ -31,6 +31,11 @@ fn card_with(required_limits: wgpu::Limits, backends: wgpu::Backends) -> Option<
     Some(rs)
 }
 
+/// A card of each kind there is: the one the window has, and OpenGL as asked of it.
+pub(super) fn cards() -> impl Iterator<Item = egui_wgpu::RenderState> {
+    [card(), card_with(wgpu::Limits::downlevel_webgl2_defaults(), wgpu::Backends::GL)].into_iter().flatten()
+}
+
 pub(super) struct Screen {
     rs: egui_wgpu::RenderState,
     many: wgpu::TextureView,
@@ -65,6 +70,7 @@ impl Screen {
         let call = gpu::ViewportCallback {
             data: a.draw.clone(),
             top: a.top.clone(),
+            stand: a.stand.clone(),
             vp: a.cam.view_proj(f64::from(SIZE[0]) / f64::from(SIZE[1])).as_mat4(),
             eye: a.cam.eye().as_vec3(),
             light: (a.cam.eye_dir() + DVec3::new(0.3, 0.2, 0.8)).normalize().as_vec3(),
@@ -388,16 +394,10 @@ fn memory() -> f64 {
     }
 }
 
-/// Prints what a large design costs: CONSTRUCT_LARGE is a number of triangles in one body, or
-/// of bodies as in `2000b`, or `2000c` with twenty in each component; with CONSTRUCT_CLEAR they
-/// are of glass. Run it alone, once for each, so that the memory is that of one.
-#[test]
-#[ignore = "a measurement: CONSTRUCT_LARGE=1000000 cargo test -p construct-app large_design -- --ignored --nocapture"]
-fn how_a_large_design_does() {
-    let Some(rs) = card() else { return eprintln!("no graphics card") };
-    let size = std::env::var("CONSTRUCT_LARGE").unwrap_or("1000000".into());
+/// A design of so many triangles in one mesh, or with a b after it of so many cylinders; with a c
+/// those in components of 20.
+pub(super) fn large(size: &str) -> Run {
     let mut r = Run::new();
-    let at = Instant::now();
     if let Some(n) = size.strip_suffix(['b', 'c']) {
         let n: usize = n.parse().unwrap();
         for i in 0..n {
@@ -417,6 +417,19 @@ fn how_a_large_design_does() {
         r.a.apply(Command::Attach { name: "wavy.stl".into(), bytes: wavy(n) });
         r.a.apply(Command::AddFeature { name: None, kind: FeatureKind::ImportMesh { attachment: "wavy.stl".into() }, index: None });
     }
+    r
+}
+
+/// Prints what a large design costs: CONSTRUCT_LARGE is a number of triangles in one body, or
+/// of bodies as in `2000b`, or `2000c` with twenty in each component; with CONSTRUCT_CLEAR they
+/// are of glass. Run it alone, once for each, so that the memory is that of one.
+#[test]
+#[ignore = "a measurement: CONSTRUCT_LARGE=1000000 cargo test -p construct-app large_design -- --ignored --nocapture"]
+fn how_a_large_design_does() {
+    let Some(rs) = card() else { return eprintln!("no graphics card") };
+    let size = std::env::var("CONSTRUCT_LARGE").unwrap_or("1000000".into());
+    let at = Instant::now();
+    let mut r = large(&size);
     if std::env::var_os("CONSTRUCT_CLEAR").is_some() {
         let ids: Vec<BodyId> = r.a.doc.features.iter().map(|f| BodyId(f.id, 0)).collect();
         r.a.doc.body_finishes.extend(ids.into_iter().map(|b| (b, construct_model::look::Surface { metal: 0.0, roughness: 0.02, clear: 0.9 })));

@@ -233,6 +233,8 @@ pub struct App {
     draw_key: u64,
     /// What lies over that: marked faces and edges, and the grid.
     top: Arc<Top>,
+    /// How the bodies stand on the stage; empty where the design has them.
+    stand: Arc<crate::gpu::Stand>,
     top_key: u64,
     /// What the bodies and construction geometry were by the scene's revision, with the meshes
     /// it was taken from, so that none makes room for another at its address.
@@ -567,6 +569,7 @@ impl App {
             draw: Arc::new(DrawData::default()),
             draw_key: 0,
             top: Default::default(),
+            stand: Default::default(),
             top_key: 0,
             drawn_of: None,
             spots: Default::default(),
@@ -3673,6 +3676,7 @@ impl App {
             ViewportCallback {
                 data: self.draw.clone(),
                 top: self.top.clone(),
+                stand: self.stand.clone(),
                 vp,
                 eye,
                 light,
@@ -4869,11 +4873,21 @@ impl App {
     }
 
     fn rebuild_draw(&mut self) {
+        // on the stage the bodies are drawn as the design has them, each at its place
+        let rest = if self.stage.quick { self.stage.rest.take() } else { None };
+        let Some((rev, rest)) = rest else { return self.rebuild_drawn() };
+        let posed = self.scene.replace(rest);
+        self.rebuild_drawn();
+        self.stage.rest = std::mem::replace(&mut self.scene, posed).map(|s| (rev, s));
+    }
+
+    fn rebuild_drawn(&mut self) {
         let mut h = std::collections::hash_map::DefaultHasher::new();
         self.drawn_of().hash(&mut h);
         format!("{}{}{}{:?}", self.ui_cfg.visual_style, self.overhang_view, self.overhang_deg, self.section).hash(&mut h);
         self.cam_rev.hash(&mut h);
-        self.stage.count.hash(&mut h);
+        // (bodies that only stand elsewhere are drawn as they are, where they stand)
+        (self.stage.on, if self.stage.quick { 0 } else { self.stage.count }).hash(&mut h);
         (self.ui_cfg.space == Space::Simulation).hash(&mut h);
         self.sim_key().hash(&mut h);
         format!("{:?}{:?}{:?}{:?}{:?}{:?}{:?}", self.doc.face_looks, self.doc.body_appearance, self.doc.materials, self.doc.body_materials, self.doc.body_textures, self.doc.body_finishes, self.doc.hidden_sketches).hash(&mut h);
@@ -4902,6 +4916,8 @@ impl App {
             let hangs = self.overhangs();
             tris.reserve_exact(s.bodies.iter().filter(|b| b.visible && self.pictured.body(b.id).is_none()).map(|b| b.mesh.indices.len()).sum());
             for (bi, b) in s.bodies.iter().enumerate() {
+                let from = [tris.len(), with_pictures.len(), dd.edges.len()];
+                dd.parts.push(from.map(|n| n as u32..n as u32));
                 if !b.visible {
                     continue;
                 }
@@ -5022,6 +5038,8 @@ impl App {
                         }
                     }
                 }
+                let to = [tris.len(), with_pictures.len(), dd.edges.len()];
+                dd.parts.last_mut().expect("just put there").iter_mut().zip(to).for_each(|(r, n)| r.end = n as u32);
             }
             // section curves (Make workspace)
             if let Some(z) = self.section {
@@ -5202,7 +5220,7 @@ impl App {
                     }
                     for (colour, kinds) in runs.into_iter().enumerate() {
                         for (kind, runs) in kinds.into_iter().enumerate().filter(|k| !k.1.is_empty()) {
-                            dd.marked.push(Marked { pictured: kind == 1, colour, runs });
+                            dd.marked.push(Marked { pictured: kind == 1, colour, runs, body: bi });
                         }
                     }
                 }
@@ -5221,7 +5239,9 @@ impl App {
                     for (e, col) in own {
                         for (ei, (_, pts)) in m.edges.iter().enumerate().filter(|(ei, _)| *ei == e || rims[*ei] == Some(e)) {
                             debug_assert!(ei < b.edge_names.len());
+                            let from = dd.edges.len() as u32;
                             dd.edges.extend(pts.windows(2).flat_map(|w| [w[0], w[1]]).map(|pos| Vtx { pos, nrm: [0.0; 3], fin: crate::gpu::NO_FINISH, col }));
+                            dd.edges_of.push((from..dd.edges.len() as u32, bi as u32));
                         }
                     }
                 }
@@ -11539,7 +11559,7 @@ impl eframe::App for App {
                     }
                 });
             });
-        egui::CentralPanel::no_frame().show(ui, |ui| if self.sheet_shown() { self.sheet_view(ui) } else { self.staged(|a| a.viewport(ui)) });
+        egui::CentralPanel::no_frame().show(ui, |ui| if self.sheet_shown() { self.sheet_view(ui) } else { self.stage_view(ui) });
         }
         self.dialog_ui(&ctx);
         self.command_search(&ctx);

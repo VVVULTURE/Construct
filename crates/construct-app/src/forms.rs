@@ -128,7 +128,8 @@ impl FormUi {
             return k.clone();
         }
         let links = c.links();
-        let k = std::rc::Rc::new(Known { closed: links.edges.values().all(|f| f.len() == 2), links, sharp: c.creases.iter().rev().copied().collect(), faces: c.faces.clone(), creases: c.creases.clone() });
+        let closed = links.edges.values().all(|f| f.len() == 2);
+        let k = std::rc::Rc::new(Known { closed, links, sharp: c.creases.iter().rev().copied().collect(), faces: c.faces.clone(), creases: c.creases.clone() });
         *kept = Some(k.clone());
         k
     }

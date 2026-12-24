@@ -3,6 +3,7 @@
 //! drawn, which only the view sees.
 
 use super::*;
+use crate::gpu::{Stand, Stood};
 use construct_io::animation::{Film, Player, film, has_ffmpeg, missing, pose_at, staged, weight};
 use construct_model::animation::{Action, ActionKind, Pose, Storyboard, explode, parts};
 use std::sync::Arc;
@@ -53,6 +54,12 @@ pub struct Stage {
     counted: u64,
     /// Whether what `App::scene` holds now is that.
     pub on: bool,
+    /// The bodies as the design has them, all that are ever to be seen, for which result; the
+    /// view draws these, each at its place, while `quick`.
+    pub rest: Option<(u64, Box<Scene>)>,
+    pub quick: bool,
+    /// How they stood in the last frame, and a scene with none in sight for while they move.
+    shown: Option<(u64, Pose)>,
     /// An action being moved along the timeline: which, by its end, and how far from its beginning
     /// it was taken.
     held: Option<(usize, bool, f64)>,
@@ -86,6 +93,9 @@ impl Default for Stage {
             count: 0,
             counted: 0,
             on: false,
+            rest: None,
+            quick: false,
+            shown: None,
             held: None,
             naming: None,
             format: 0,
@@ -109,7 +119,7 @@ impl Stage {
 
     /// The colour over a body's own, while it is on the stage.
     pub fn tint(&self, b: BodyId, own: [f32; 3]) -> [f32; 3] {
-        let tint = self.posed.as_ref().filter(|_| self.on).and_then(|p| p.1.colours.get(&b));
+        let tint = self.posed.as_ref().filter(|_| self.on && !self.quick).and_then(|p| p.1.colours.get(&b));
         construct_io::animation::tinted(own, tint)
     }
 }
@@ -231,6 +241,70 @@ impl App {
         }
     }
 
+    /// The view of the workspace. What moves is only drawn at another place, with the vertices
+    /// there are; the scene is made anew, for what is pointed at and picked, once it stands
+    /// still or something is clicked.
+    pub(super) fn stage_view(&mut self, ui: &mut egui::Ui) {
+        self.stage.quick = self.on_stage() && !self.home && self.section.is_none() && !self.overhang_view && self.ui_cfg.analysis < 4 && !self.ana.comb && !self.ana.iso;
+        let pose = match (&self.scene, self.board()) {
+            (Some(s), Some(b)) if self.stage.quick => pose_at(s, b, self.stage.t),
+            _ => {
+                self.stage.quick = false;
+                self.stand_still();
+                return self.staged(|a| a.viewport(ui));
+            }
+        };
+        // what it is drawn from
+        let ever: Vec<BodyId> = self.board().into_iter().flat_map(|b| &b.actions).filter(|a| matches!(a.kind, ActionKind::Show { .. })).flat_map(|a| a.kind.bodies().to_vec()).collect();
+        let seen = |b: &construct_model::engine::SceneBody| b.visible || ever.contains(&b.id);
+        let Some(own) = &self.scene else { return };
+        let same = self.stage.rest.as_ref().is_some_and(|(rev, r)| *rev == self.scene_rev && r.bodies.len() == own.bodies.len() && r.bodies.iter().zip(&own.bodies).all(|(r, b)| r.visible == seen(b)));
+        if !same {
+            let mut rest = staged(own, &Pose::default());
+            for (r, b) in rest.bodies.iter_mut().zip(&own.bodies) {
+                r.visible = seen(b);
+            }
+            self.stage.rest = Some((self.scene_rev, Box::new(rest)));
+            self.drawn_of = None;
+        }
+        // where each stands
+        let all: Vec<_> = own
+            .bodies
+            .iter()
+            .map(|b| {
+                let place = pose.places.get(&b.id).copied().unwrap_or(glam::DAffine3::IDENTITY);
+                (Stood::new(&place, pose.colours.get(&b.id)), pose.shown.get(&b.id).copied().unwrap_or(b.visible))
+            })
+            .collect();
+        if self.stand.all != all {
+            self.stand = Arc::new(Stand { rev: self.stand.rev + 1, all });
+        }
+        let still = self.stage.shown.as_ref().is_some_and(|(rev, p)| *rev == self.scene_rev && *p == pose);
+        if still || ui.input(|i| i.pointer.any_pressed() || i.pointer.any_released()) {
+            self.stage.shown = Some((self.scene_rev, pose));
+            return self.staged(|a| a.viewport(ui));
+        }
+        self.stage.shown = Some((self.scene_rev, pose));
+        // nothing to point at while it moves
+        let none = Scene { params: own.params.clone(), ..Default::default() };
+        let own = self.scene.replace(Box::new(none));
+        self.stage.on = true;
+        self.viewport(ui);
+        self.stage.on = false;
+        self.scene = own;
+        ui.ctx().request_repaint();
+    }
+
+    /// The bodies where the design has them again.
+    fn stand_still(&mut self) {
+        if !self.stand.all.is_empty() {
+            self.stand = Arc::new(Stand { rev: self.stand.rev + 1, all: vec![] });
+        }
+        if self.stage.rest.take().is_some() {
+            (self.stage.shown, self.drawn_of) = (None, None);
+        }
+    }
+
     /// Does something while the scene is as the storyboard has it.
     pub(super) fn staged(&mut self, f: impl FnOnce(&mut App)) {
         let pose = match (&self.scene, self.board()) {
@@ -241,7 +315,10 @@ impl App {
         if self.stage.posed.as_ref().is_none_or(|p| p.0 != self.scene_rev || p.1 != pose) {
             let scene = staged(&own, &pose);
             self.stage.counted += 1;
-            (self.stage.count, self.drawn_of) = (self.stage.counted, None);
+            self.stage.count = self.stage.counted;
+            if !self.stage.quick {
+                self.drawn_of = None;
+            }
             self.stage.posed = Some((self.scene_rev, pose, Box::new(scene)));
         }
         let Some((rev, pose, scene)) = self.stage.posed.take() else { return };
@@ -1050,6 +1127,172 @@ mod tests {
         // and never over what is there
         r.a.publish(&dir);
         assert!(r.a.stage.job.is_none() && r.a.log.last().unwrap().0.contains("already exists"));
+    }
+
+    /// A cylinder, a clear cube, a cube with a face marked and one that is hidden, all of them
+    /// moved, turned and coloured by a storyboard.
+    fn stage() -> (Run, Vec<BodyId>) {
+        let mut r = Run::new();
+        r.a.show_grid = false;
+        let mut ids = vec![];
+        for (i, kind) in [PrimitiveKind::Cylinder { radius: "8".into(), height: "20".into() }, PrimitiveKind::Box { x: "14".into(), y: "14".into(), z: "14".into() }, PrimitiveKind::Box { x: "10".into(), y: "12".into(), z: "16".into() }, PrimitiveKind::Sphere { radius: "6".into() }].into_iter().enumerate() {
+            let origin = [format!("{}", 25 * i), "0".into(), "0".into()];
+            let kind = FeatureKind::Primitive { kind, plane: PlaneRef::Origin(OriginPlane::XY), origin, op: BodyOp::NewBody, targets: vec![] };
+            ids.push(BodyId(r.a.apply(Command::AddFeature { name: None, kind, index: None }).unwrap().feature.unwrap(), 0));
+        }
+        r.a.doc.body_finishes.insert(ids[1], construct_model::look::Surface { metal: 0.0, roughness: 0.1, clear: 0.8 });
+        r.shown();
+        let action = |at, kind| Action { at, long: 1.0, even: true, kind };
+        let go = |b: BodyId, by: [f64; 3], angle: f64| ActionKind::Move { bodies: vec![b], by: by.into(), about: DVec3::new(20.0, 3.0, 5.0), axis: DVec3::new(1.0, 2.0, 0.5), angle };
+        let actions = vec![
+            action(0.0, go(ids[0], [5.0, -12.0, 9.0], 70.0)),
+            action(0.0, go(ids[1], [-20.0, 4.0, 3.0], -40.0)),
+            action(0.0, go(ids[2], [3.0, 14.0, -6.0], 25.0)),
+            action(0.0, ActionKind::Colour { bodies: vec![ids[0], ids[2]], rgb: [0.9, 0.3, 0.1] }),
+            action(0.0, ActionKind::Show { bodies: vec![ids[3]], on: false }),
+        ];
+        r.a.apply(Command::SetStoryboards { storyboards: vec![Storyboard { actions, ..Storyboard::new("S") }] }).unwrap();
+        r.a.set_space(Space::Animation);
+        (r.a.cam.target, r.a.cam.distance) = (DVec3::new(25.0, 0.0, 8.0), 120.0);
+        frames(&mut r, 3);
+        (r, ids)
+    }
+
+    /// As it was before bodies had places: all vertices where the storyboard has them.
+    fn plainly(a: &mut App) {
+        a.staged(|a| {
+            (a.stage.quick, a.stand, a.drawn_of, a.draw_key) = (false, Default::default(), None, 0);
+            a.rebuild_draw();
+        });
+    }
+
+    /// Bodies drawn at their places look as those made there: turned, coloured, clear, marked,
+    /// hidden, with their edges and in each style, on both kinds of graphics; and no vertex is
+    /// made for it.
+    #[test]
+    fn bodies_at_their_places_look_as_if_made_there() {
+        let mut cards = 0;
+        for rs in super::super::frames::cards() {
+            cards += 1;
+            let screen = super::super::frames::Screen::new(rs);
+            let (mut r, ids) = stage();
+            let before = screen.see(&r.a);
+            for (style, marked) in [(crate::gpu::Style::ShadedEdges, false), (crate::gpu::Style::ShadedEdges, true), (crate::gpu::Style::ShadedHidden, true), (crate::gpu::Style::Wireframe, true)] {
+                r.a.ui_cfg.visual_style = style.index();
+                r.a.stage_to(0.0);
+                r.a.sel.clear();
+                if marked {
+                    let s = r.a.scene.as_ref().unwrap();
+                    let b = s.body(ids[2]).unwrap();
+                    let hint = Hint { point: DVec3::ZERO, dir: DVec3::Z, of: 0 };
+                    r.a.sel = vec![Sel::Face { body: ids[2], name: b.face_names[0].clone(), hint }, Sel::Edge { body: ids[2], name: b.edge_names[3].clone(), hint }, Sel::Body(ids[1])];
+                }
+                frames(&mut r, 2);
+                let made = r.a.draw.clone();
+                assert!(!marked || r.a.top.marked.len() > 1);
+                let apart = |a: &[[u8; 3]], b: &[[u8; 3]]| a.iter().zip(b).filter(|(a, b)| (0..3).any(|c| a[c].abs_diff(b[c]) > 2)).count();
+                let seen = [0.35, 1.0].map(|t| {
+                    r.a.stage_to(t);
+                    // as it moves, and as it stands
+                    frames(&mut r, 1);
+                    let moving = screen.see(&r.a);
+                    frames(&mut r, 2);
+                    let still = screen.see(&r.a);
+                    assert!(Arc::ptr_eq(&made, &r.a.draw), "vertices were made anew");
+                    assert_eq!(apart(&moving, &still), 0);
+                    (t, still)
+                });
+                for (t, still) in seen {
+                    r.a.stage_to(t);
+                    plainly(&mut r.a);
+                    // (places are rounded otherwise: a pixel on a border may go to the other side)
+                    let n = apart(&still, &screen.see(&r.a));
+                    println!("{style:?} marked {marked} at {t}: {n} pixels differ, {} from where they were", apart(&still, &before));
+                    assert!(n < 60 && apart(&still, &before) > 3000, "{style:?} {marked} {t}: {n}");
+                }
+                (r.a.draw_key, r.a.drawn_of) = (0, None);
+                r.a.stage_to(0.0);
+                frames(&mut r, 2);
+            }
+        }
+        println!("{cards} kinds of graphics");
+    }
+
+    /// What is pointed at and clicked is the body where it is drawn, also in the middle of a
+    /// movement; and the grain of wood goes with its body.
+    #[test]
+    fn a_moved_body_is_picked_where_it_is_and_keeps_its_grain() {
+        let (mut r, ids) = stage();
+        r.a.stage_to(1.0);
+        frames(&mut r, 2);
+        let body = |r: &Run| match &r.a.hover { Some(Hit::Face { body, .. } | Hit::Edge { body, .. }) => Some(*body), _ => None };
+        let place = r.a.stage.posed.as_ref().unwrap().1.places[&ids[0]];
+        let (was, now) = (DVec3::new(0.0, 0.0, 10.0), place.transform_point3(DVec3::new(0.0, 0.0, 10.0)));
+        // a corner it had at rest that is seen well beside all it covers now
+        let corners: Vec<DVec3> = r.a.scene.as_ref().unwrap().body(ids[0]).unwrap().mesh.positions.iter().map(|p| DVec3::from(p.map(f64::from))).collect();
+        let on = |p: DVec3| r.a.cam.project(p, r.a.viewport_size).unwrap();
+        let (lo, hi) = corners.iter().map(|p| on(place.transform_point3(*p))).fold((DVec2::INFINITY, DVec2::NEG_INFINITY), |b, p| (b.0.min(p), b.1.max(p)));
+        let left = *corners.iter().find(|p| on(**p).cmplt(lo - 10.0).any() || on(**p).cmpgt(hi + 10.0).any()).unwrap();
+        for (at, want) in [(now, true), (left, false)] {
+            let px = r.a.cam.project(at, r.a.viewport_size).unwrap();
+            let px = r.a.viewport_rect.min + egui::vec2(px.x as f32, px.y as f32);
+            r.frame(vec![egui::Event::PointerMoved(px)]);
+            frames(&mut r, 1);
+            assert_eq!(body(&r) == Some(0), want, "{at}");
+        }
+        // clicked in the very frame it comes to stand elsewhere
+        r.a.sel.clear();
+        let there = pose_at(r.a.scene.as_ref().unwrap(), r.a.board().unwrap(), 0.4).places[&ids[0]].transform_point3(was);
+        r.a.stage_to(0.4);
+        r.click_on(there);
+        assert!(matches!(r.a.sel[..], [Sel::Face { body, .. } | Sel::Edge { body, .. }] if body == ids[0]), "{:?}", r.a.sel);
+        // wood, and the view moved as the body is
+        let Some(rs) = super::super::frames::cards().next() else { return };
+        let screen = super::super::frames::Screen::new(rs);
+        let (mut r, ids) = stage();
+        r.a.doc.body_textures.insert(ids[2], "Wood".into());
+        let by = DVec3::new(7.0, -30.0, 11.0);
+        let go = Action { at: 0.0, long: 1.0, even: true, kind: ActionKind::Move { bodies: ids.clone(), by, about: DVec3::ZERO, axis: DVec3::Z, angle: 0.0 } };
+        r.a.apply(Command::SetStoryboards { storyboards: vec![Storyboard { actions: vec![go], ..Storyboard::new("S") }] }).unwrap();
+        r.a.stage_to(0.0);
+        frames(&mut r, 3);
+        let rest = screen.see(&r.a);
+        r.a.stage_to(1.0);
+        r.a.cam.target += by;
+        frames(&mut r, 2);
+        let moved = screen.see(&r.a);
+        let apart = |a: &[[u8; 3]], b: &[[u8; 3]]| a.iter().zip(b).filter(|(a, b)| (0..3).any(|c| a[c].abs_diff(b[c]) > 2)).count();
+        let n = apart(&rest, &moved);
+        plainly(&mut r.a);
+        let swims = apart(&rest, &screen.see(&r.a));
+        println!("wood moved with the view: {n} pixels differ, made there {swims}");
+        assert!(n < 60 && swims > 1000, "{n} {swims}");
+    }
+
+    #[test]
+    #[ignore = "a measurement: CONSTRUCT_LARGE=1000000 cargo test -p construct-app moving_bodies -- --ignored --nocapture"]
+    fn how_long_moving_bodies_take() {
+        let Some(rs) = super::super::frames::card() else { return eprintln!("no graphics card") };
+        let screen = super::super::frames::Screen::new(rs);
+        let size = std::env::var("CONSTRUCT_LARGE").unwrap_or("1000000".into());
+        let mut r = super::super::frames::large(&size);
+        r.shown();
+        let ids: Vec<BodyId> = r.a.scene.as_ref().unwrap().bodies.iter().map(|b| b.id).collect();
+        let actions = ids.iter().enumerate().map(|(i, b)| Action { at: 0.0, long: 10.0, even: true, kind: ActionKind::Move { bodies: vec![*b], by: DVec3::new(1.0, 2.0, 0.1 * i as f64), about: DVec3::ZERO, axis: DVec3::Z, angle: 30.0 } }).collect();
+        r.a.apply(Command::SetStoryboards { storyboards: vec![Storyboard { actions, ..Storyboard::new("S") }] }).unwrap();
+        r.a.set_space(Space::Animation);
+        (r.a.cam.target, r.a.cam.distance) = (DVec3::new(50.0, 50.0, 0.0), 160.0);
+        frames(&mut r, 3);
+        screen.draw(&r.a);
+        let mut time = |f: &mut dyn FnMut(&mut Run, usize)| {
+            let mut all: Vec<f64> = (0..15).map(|i| { let t = Instant::now(); f(&mut r, i); screen.draw(&r.a); t.elapsed().as_secs_f64() * 1e3 }).collect();
+            all.sort_by(f64::total_cmp);
+            all[all.len() / 2]
+        };
+        let quick = time(&mut |r, i| { r.a.stage_to(1.0 + i as f64 * 0.1); frames(r, 1) });
+        let stops = time(&mut |r, i| { r.a.stage_to(3.0 + i as f64 * 0.1); frames(r, 2) });
+        let plain = time(&mut |r, i| { r.a.stage_to(5.0 + i as f64 * 0.1); plainly(&mut r.a) });
+        println!("{size}, {} bodies, all moving; ms a frame with the card: at places {quick:.1}, with the frame after it in which it stands {stops:.1}, all vertices anew {plain:.1} (without the window)", ids.len());
     }
 
     #[test]

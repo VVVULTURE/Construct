@@ -29,6 +29,37 @@ pub struct PicVtx {
     pub tint: [u8; 4],
 }
 
+/// Where one body stands, and a colour over its own: as much of it as the last number says.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
+pub struct Stood {
+    /// Three rows of a matrix.
+    pub place: [[f32; 4]; 3],
+    pub tint: [f32; 4],
+}
+
+impl Stood {
+    /// Where the design has it, as it is.
+    pub const STILL: Stood = Stood { place: [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0]], tint: [0.0; 4] };
+
+    pub fn new(at: &glam::DAffine3, tint: Option<&([f32; 3], f32)>) -> Stood {
+        let m = at.matrix3.transpose();
+        let row = |r: glam::DVec3, t: f64| r.extend(t).as_vec4().to_array();
+        Stood {
+            place: [row(m.x_axis, at.translation.x), row(m.y_axis, at.translation.y), row(m.z_axis, at.translation.z)],
+            tint: tint.map_or([0.0; 4], |([r, g, b], much)| [*r, *g, *b, *much]),
+        }
+    }
+}
+
+/// How the bodies stand, where that is not as they were drawn: for each of `DrawData::parts`,
+/// and whether it is seen. Moving them is then no more than this.
+#[derive(Default)]
+pub struct Stand {
+    pub rev: u64,
+    pub all: Vec<(Stood, bool)>,
+}
+
 /// A plain matte-plastic finish for lines and overlays.
 pub const NO_FINISH: [f32; 3] = [0.0, 0.5, 0.0];
 
@@ -94,8 +125,9 @@ pub struct Marked {
     pub pictured: bool,
     /// Which of `Top::colours`.
     pub colour: usize,
-    /// Their vertices.
+    /// Their vertices, and the body in the order of the scene.
     pub runs: Vec<std::ops::Range<u32>>,
+    pub body: usize,
 }
 
 /// What lies over the geometry and changes with the pointer, the selection and the view.
@@ -104,8 +136,9 @@ pub struct Top {
     pub rev: u64,
     pub colours: [[f32; 3]; 2],
     pub marked: Vec<Marked>,
-    /// Edges selected or pointed at.
+    /// Edges selected or pointed at, and which body each stretch of them is of.
     pub edges: Vec<Vtx>,
+    pub edges_of: Vec<(std::ops::Range<u32>, u32)>,
     /// The ground's grid.
     pub lines: Vec<Vtx>,
 }
@@ -114,6 +147,8 @@ pub struct Top {
 #[derive(Default)]
 pub struct DrawData {
     pub rev: u64,
+    /// Where each body's faces, faces with pictures and edges are, in the order of the scene.
+    pub parts: Vec<[std::ops::Range<u32>; 3]>,
     pub tris: Once<Vtx>,
     /// Triangles with pictures on them, how those lie, and their pixels.
     pub pictured: Once<PicVtx>,
@@ -161,28 +196,64 @@ impl Buf {
         }
     }
 
-    /// Some of the vertices, in the order of all of them.
-    fn draw_runs(&self, pass: &mut wgpu::RenderPass<'static>, runs: &[std::ops::Range<u32>]) {
+    fn len(&self) -> u32 {
+        self.parts.iter().map(|p| p.1).sum()
+    }
+
+    /// Some of the vertices, in the order of all of them, each stretch where its body stands.
+    fn draw_runs(&self, pass: &mut wgpu::RenderPass<'static>, runs: &[Stretch]) {
         let mut from = 0;
         for (b, n) in &self.parts {
-            let mine = |r: &std::ops::Range<u32>| Some(r.start.max(from) - from..r.end.min(from + n).checked_sub(from)?).filter(|r| r.start < r.end);
+            let mine = |(r, at): &Stretch| Some((r.start.max(from) - from..r.end.min(from + n).checked_sub(from)?, *at)).filter(|r| r.0.start < r.0.end);
             let mut bound = false;
-            for r in runs.iter().filter_map(mine) {
+            for (r, at) in runs.iter().filter_map(mine) {
                 if !std::mem::replace(&mut bound, true) {
                     pass.set_vertex_buffer(0, b.slice(..));
                 }
-                pass.draw(r, 0..1);
+                pass.draw(r, at..at + 1);
             }
             from += n;
         }
     }
 }
 
+/// Vertices one after another, and where in the buffer of places it says how they stand; the
+/// first there is for all that stand still.
+type Stretch = (std::ops::Range<u32>, u32);
+
+/// Runs, in order, cut where another body begins that stands otherwise, without the bodies that
+/// are not seen. `which` of the three kinds of vertices they are.
+fn stood(runs: &[std::ops::Range<u32>], parts: &[[std::ops::Range<u32>; 3]], which: usize, stand: &Stand) -> Vec<Stretch> {
+    if stand.all.len() != parts.len() || parts.is_empty() {
+        return runs.iter().map(|r| (r.clone(), 0)).collect();
+    }
+    let mut out: Vec<Stretch> = vec![];
+    let mut i = 0;
+    for (k, (part, (how, seen))) in parts.iter().zip(&stand.all).enumerate() {
+        let part = &part[which];
+        if part.is_empty() {
+            continue;
+        }
+        while runs.get(i).is_some_and(|r| r.end <= part.start) {
+            i += 1;
+        }
+        let at = if *how == Stood::STILL { 0 } else { k as u32 + 1 };
+        for r in runs[i..].iter().take_while(|r| r.start < part.end).filter(|_| *seen) {
+            let r = r.start.max(part.start)..r.end.min(part.end);
+            match out.last_mut() {
+                Some((l, a)) if l.end == r.start && *a == at => l.end = r.end,
+                _ => out.push((r, at)),
+            }
+        }
+    }
+    out
+}
+
 /// How marked triangles are asked for: as runs, or one by one where they are too scattered for
-/// that; those by the part of the buffer they are in.
+/// that; those by the part of the buffer they are in, and the body they are of.
 enum Marks {
     Runs(Vec<std::ops::Range<u32>>),
-    Each(Vec<(usize, wgpu::Buffer, u32)>),
+    Each(Vec<(usize, wgpu::Buffer, u32, usize)>),
 }
 
 /// What some runs leave of so many vertices.
@@ -228,7 +299,7 @@ struct Clear {
 const RUNS: usize = 1000;
 
 impl Marks {
-    fn new(device: &wgpu::Device, of: &Buf, runs: &[std::ops::Range<u32>]) -> Marks {
+    fn new(device: &wgpu::Device, of: &Buf, runs: &[std::ops::Range<u32>], body: usize) -> Marks {
         if runs.len() <= RUNS {
             return Marks::Runs(runs.to_vec());
         }
@@ -236,43 +307,82 @@ impl Marks {
         for (i, (_, n)) in of.parts.iter().enumerate() {
             let all: Vec<u32> = runs.iter().flat_map(|r| r.start.max(from)..r.end.min(from + n)).map(|v| v - from).collect();
             if !all.is_empty() {
-                out.push((i, device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some("marked"), contents: bytemuck::cast_slice(&all), usage: wgpu::BufferUsages::INDEX }), all.len() as u32));
+                out.push((i, device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some("marked"), contents: bytemuck::cast_slice(&all), usage: wgpu::BufferUsages::INDEX }), all.len() as u32, body));
             }
             from += n;
         }
         Marks::Each(out)
     }
 
-    fn draw(&self, of: &Buf, pass: &mut wgpu::RenderPass<'static>) {
+    /// `runs` are its own as they stand now.
+    fn draw(&self, of: &Buf, runs: &[Stretch], stand: &Stand, pass: &mut wgpu::RenderPass<'static>) {
         match self {
-            Marks::Runs(r) => of.draw_runs(pass, r),
+            Marks::Runs(_) => of.draw_runs(pass, runs),
             Marks::Each(all) => {
-                for (i, b, n) in all {
+                for (i, b, n, body) in all {
+                    let at = match stand.all.get(*body) {
+                        Some((_, false)) => continue,
+                        Some(_) => *body as u32 + 1,
+                        None => 0,
+                    };
                     pass.set_vertex_buffer(0, of.parts[*i].0.slice(..));
                     pass.set_index_buffer(b.slice(..), wgpu::IndexFormat::Uint32);
-                    pass.draw_indexed(0..*n, 0, 0..1);
+                    pass.draw_indexed(0..*n, 0, at..at + 1);
                 }
             }
         }
     }
 }
 
-pub struct Resources {
+#[derive(Default)]
+struct Now {
+    rest: [Vec<Stretch>; 2],
+    edges: Vec<Stretch>,
+    marks: Vec<Vec<Stretch>>,
+    through: Vec<Vec<Stretch>>,
+    top_edges: Vec<Stretch>,
+}
+
+/// What draws, for what stands still or for what may move.
+struct Pipes {
     tri: wgpu::RenderPipeline,
     line: wgpu::RenderPipeline,
     xray: wgpu::RenderPipeline,
     hidden: wgpu::RenderPipeline,
+    glass: wgpu::RenderPipeline,
+    pic: Option<wgpu::RenderPipeline>,
+    /// Faces and faces with pictures over themselves.
+    again: (wgpu::RenderPipeline, Option<wgpu::RenderPipeline>),
+    clear: [Option<Clear>; 2],
+}
+
+/// What pipelines are made from.
+struct Layouts {
+    format: wgpu::TextureFormat,
+    plain: wgpu::PipelineLayout,
+    /// Where the device shows pictures.
+    pictures: Option<wgpu::PipelineLayout>,
+}
+
+pub struct Resources {
+    layouts: Layouts,
+    still: Pipes,
+    /// Made when bodies first stand elsewhere.
+    moving: Option<Pipes>,
     ubuf: wgpu::Buffer,
     bind: wgpu::BindGroup,
     /// The same with each colour of what is marked.
     marking: [(wgpu::Buffer, wgpu::BindGroup); 2],
-    /// Faces and faces with pictures over themselves.
-    again: (wgpu::RenderPipeline, Option<wgpu::RenderPipeline>),
-    clear: [Option<Clear>; 2],
     /// Clear surfaces in the order drawn: with pictures or not, a colour they are marked in, which.
     through: Vec<(bool, Option<usize>, Vec<std::ops::Range<u32>>)>,
     top_rev: u64,
     marks: Vec<(bool, usize, Marks)>,
+    /// Where bodies stand: that of all that are still, and one for each.
+    places: wgpu::Buffer,
+    stand_rev: u64,
+    /// What is to be drawn as it stands: the faces, those with pictures, the edges, the marks,
+    /// the clear surfaces and the marked edges.
+    now: Now,
     /// What is left to draw in its own colours, plain and with pictures; none: all of it.
     rest: [Option<Vec<std::ops::Range<u32>>>; 2],
     top_edges: Option<Buf>,
@@ -280,14 +390,13 @@ pub struct Resources {
     rev: u64,
     tris: Option<Buf>,
     /// Where the device shows pictures.
-    pic: Option<(wgpu::RenderPipeline, wgpu::BindGroupLayout)>,
+    pic: Option<wgpu::BindGroupLayout>,
     pictured: Option<(Buf, wgpu::BindGroup)>,
     /// The pixels on the graphics card, kept while they are the same.
     pixels: Option<(Arc<Vec<[u32; 4]>>, wgpu::Buffer)>,
     lines: Option<Buf>,
     edges: Option<Buf>,
     xlines: Option<Buf>,
-    glass_pipe: wgpu::RenderPipeline,
     glass: Option<Buf>,
 }
 
@@ -300,11 +409,22 @@ struct VO {
     @location(1) c: vec3<f32>,
     @location(2) w: vec3<f32>,
     @location(3) f: vec3<f32>,
+    @location(4) own: vec3<f32>, //moving
+    @location(5) face: vec3<f32>, //moving
 };
-@vertex fn vs(@location(0) p: vec3<f32>, @location(1) n: vec3<f32>, @location(2) c: vec3<f32>, @location(3) f: vec3<f32>) -> VO {
+// How a body stands: rows of a matrix, and a colour over its own.
+struct Stood { @location(6) x: vec4<f32>, @location(7) y: vec4<f32>, @location(8) z: vec4<f32>, @location(9) tint: vec4<f32>, }; //moving
+fn placed(s: Stood, p: vec4<f32>) -> vec3<f32> { return vec3<f32>(dot(s.x, p), dot(s.y, p), dot(s.z, p)); } //moving
+// (lines have no normal, and keep their colour)
+fn tinted(s: Stood, n: vec3<f32>, c: vec3<f32>) -> vec3<f32> { return mix(c, s.tint.xyz, select(0.0, s.tint.w, any(n != vec3<f32>(0.0)))); } //moving
+@vertex fn vs(@location(0) p: vec3<f32>, @location(1) n: vec3<f32>, @location(2) c: vec3<f32>, @location(3) f: vec3<f32>, s: Stood) -> VO { //moving
+@vertex fn vs(@location(0) p: vec3<f32>, @location(1) n: vec3<f32>, @location(2) c: vec3<f32>, @location(3) f: vec3<f32>) -> VO { //still
     var o: VO;
-    o.pos = u.vp * vec4<f32>(p, 1.0);
-    o.n = n; o.c = c; o.w = p; o.f = f;
+    o.pos = u.vp * vec4<f32>(p, 1.0); //still
+    o.n = n; o.c = c; o.w = p; o.f = f; //still
+    let w = placed(s, vec4<f32>(p, 1.0)); //moving
+    o.pos = u.vp * vec4<f32>(w, 1.0); //moving
+    o.n = placed(s, vec4<f32>(n, 0.0)); o.c = tinted(s, n, c); o.w = w; o.f = f; o.own = p; o.face = n; //moving
     return o;
 }
 // A soft studio environment: bright overhead softbox, grey walls, dark floor.
@@ -398,7 +518,7 @@ fn shaded(v: VO) -> vec4<f32> {
     var base = v.c;
     var rough = clamp(v.f.y, 0.03, 1.0);
     if (pat > 0.5) {
-        let pr = pattern_shade(u32(pat), v.w, normalize(v.n), base, rough, u.ext.x);
+        let pr = pattern_shade(u32(pat), v.own, normalize(v.face), base, rough, u.ext.x);
         base = pr.xyz;
         rough = clamp(pr.w, 0.03, 1.0);
     }
@@ -442,7 +562,7 @@ fn through(v: VO, amount: f32) -> Through {
 fn clear_of(z: f32) -> f32 { return z - floor(z * 0.5 + 0.01) * 2.0; }
 fn plain_through(v: VO) -> Through {
     // what is marked is seen to be, and still what is behind it
-    if (u.over.w > 0.5) { return through(VO(v.pos, v.n, u.over.xyz, v.w, v.f), min(clear_of(v.f.z), 0.5)); }
+    if (u.over.w > 0.5) { return through(VO(v.pos, v.n, u.over.xyz, v.w, v.f, v.own, v.face), min(clear_of(v.f.z), 0.5)); }
     return through(v, clear_of(v.f.z));
 }
 @fragment fn fs_dims(v: VO) -> @location(0) vec4<f32> { return vec4<f32>(plain_through(v).dims, 1.0); }
@@ -452,7 +572,7 @@ fn plain_through(v: VO) -> Through {
     return own_or_marked(v);
 }
 fn own_or_marked(v: VO) -> vec4<f32> {
-    if (u.over.w > 0.5) { return shaded(VO(v.pos, v.n, u.over.xyz, v.w, v.f)); }
+    if (u.over.w > 0.5) { return shaded(VO(v.pos, v.n, u.over.xyz, v.w, v.f, v.own, v.face)); }
     return shaded(v);
 }
 @fragment fn fs_tri(v: VO) -> @location(0) vec4<f32> { return own_or_marked(v); }
@@ -481,48 +601,53 @@ struct PO {
     @location(3) f: vec3<f32>,
     @location(4) @interpolate(flat) on: u32,
     @location(5) @interpolate(flat) tint: vec4<f32>,
+    @location(6) own: vec3<f32>, //moving
+    @location(7) face: vec3<f32>, //moving
 };
 @group(1) @binding(0) var<storage, read> rows: array<vec4<u32>>;
 @group(1) @binding(1) var<storage, read> pixels: array<vec4<u32>>;
 fn picture_row(i: u32) -> vec4<u32> { return rows[i]; }
 fn picture_pixels(i: u32) -> vec4<u32> { return pixels[i]; }
-@vertex fn vs_pic(@location(0) p: vec3<f32>, @location(1) n: vec3<f32>, @location(2) c: vec3<f32>, @location(3) f: vec3<f32>, @location(4) on: u32, @location(5) tint: vec4<f32>) -> PO {
-    return PO(u.vp * vec4<f32>(p, 1.0), n, c, p, f, on, tint);
+@vertex fn vs_pic(@location(0) p: vec3<f32>, @location(1) n: vec3<f32>, @location(2) c: vec3<f32>, @location(3) f: vec3<f32>, @location(4) on: u32, @location(5) tint: vec4<f32>, s: Stood) -> PO { //moving
+@vertex fn vs_pic(@location(0) p: vec3<f32>, @location(1) n: vec3<f32>, @location(2) c: vec3<f32>, @location(3) f: vec3<f32>, @location(4) on: u32, @location(5) tint: vec4<f32>) -> PO { //still
+    return PO(u.vp * vec4<f32>(p, 1.0), n, c, p, f, on, tint); //still
+    let w = placed(s, vec4<f32>(p, 1.0)); //moving
+    return PO(u.vp * vec4<f32>(w, 1.0), placed(s, vec4<f32>(n, 0.0)), tinted(s, n, c), w, f, on, tint, p, n); //moving
 }
 struct Laid { c: vec3<f32>, fin: vec3<f32>, bare: f32, };
 @fragment fn fs_pic(v: PO) -> @location(0) vec4<f32> {
     let p = pictured(v);
-    return shaded(VO(v.pos, v.n, p.c, v.w, vec3<f32>(p.fin.x * p.bare, p.fin.y, p.fin.z * p.bare)));
+    return shaded(VO(v.pos, v.n, p.c, v.w, vec3<f32>(p.fin.x * p.bare, p.fin.y, p.fin.z * p.bare), v.own, v.face));
 }
 // on a clear material a picture is paint: where it covers more than half it hides what is behind
 @fragment fn fs_solid_pic(v: PO) -> @location(0) vec4<f32> {
     let p = pictured(v);
     let clear = p.fin.z > 0.001;
     if (clear && p.bare > 0.5) { discard; }
-    return shaded(VO(v.pos, v.n, p.c, v.w, vec3<f32>(p.fin.x * p.bare, p.fin.y, select(p.fin.z * p.bare, 0.0, clear))));
+    return shaded(VO(v.pos, v.n, p.c, v.w, vec3<f32>(p.fin.x * p.bare, p.fin.y, select(p.fin.z * p.bare, 0.0, clear)), v.own, v.face));
 }
 fn pic_through(v: PO) -> Through {
     let p = pictured(v);
     if (p.bare <= 0.5) { discard; }
     var amount = p.fin.z * p.bare;
     if (u.over.w > 0.5) { amount = min(amount, 0.5); }
-    return through(VO(v.pos, v.n, p.c, v.w, p.fin), amount);
+    return through(VO(v.pos, v.n, p.c, v.w, p.fin, v.own, v.face), amount);
 }
 @fragment fn fs_dims_pic(v: PO) -> @location(0) vec4<f32> { return vec4<f32>(pic_through(v).dims, 1.0); }
 @fragment fn fs_adds_pic(v: PO) -> @location(0) vec4<f32> { return vec4<f32>(pic_through(v).adds, 1.0); }
 fn pictured(v: PO) -> Laid {
-    let foot = max(length(dpdx(v.w)), length(dpdy(v.w)));
-    let n = normalize(v.n);
+    let foot = max(length(dpdx(v.own)), length(dpdy(v.own)));
+    let n = normalize(v.face);
     let pat = floor(v.f.z * 0.5 + 0.01);
     var base = v.c;
     var fin = vec3<f32>(v.f.x, v.f.y, v.f.z - pat * 2.0);
     // the texture lies under the pictures
     if (pat > 0.5 && u.mode.y > 0.5) {
-        let pr = pattern_shade(u32(pat), v.w, n, base, clamp(fin.y, 0.03, 1.0), u.ext.x);
+        let pr = pattern_shade(u32(pat), v.own, n, base, clamp(fin.y, 0.03, 1.0), u.ext.x);
         base = pr.xyz;
         fin.y = pr.w;
     }
-    let l = laid(v.on, v.w, n, pow(max(base, vec3<f32>(0.0)), vec3<f32>(2.2)), foot);
+    let l = laid(v.on, v.own, n, pow(max(base, vec3<f32>(0.0)), vec3<f32>(2.2)), foot);
     // enough of the colour to see that it is marked, and still what is on it
     var tint = v.tint;
     if (u.over.w > 0.5) { tint = vec4<f32>(u.over.xyz, 90.0 / 255.0); }
@@ -532,74 +657,41 @@ fn pictured(v: PO) -> Laid {
 }
 ";
 
+/// The shader of what stands where it was made, or of what may stand elsewhere. That one has to
+/// carry where a surface is on its body too, as what is on it goes with it: a fifth more time for
+/// a million triangles, which a design that stands still is not to pay.
+fn shader(text: &str, moving: bool) -> String {
+    let other = if moving { "//still" } else { "//moving" };
+    let own: String = text.lines().filter(|l| !l.ends_with(other)).flat_map(|l| [l, "\n"]).collect();
+    if moving { own } else { own.replace(", v.own, v.face)", ")").replace("v.own", "v.w").replace("v.face", "v.n") }
+}
+
 /// Whether a device can have the pictures of faces: they are in two storage buffers. One of the
 /// OpenGL backend is asked for as WebGL 2 has it, without any.
 pub fn shows_pictures(device: &wgpu::Device) -> bool {
     device.limits().max_storage_buffers_per_shader_stage >= 2
 }
 
-pub fn init(rs: &egui_wgpu::RenderState) {
-    let device = &rs.device;
-    let pictures = shows_pictures(device);
+fn pipes(device: &wgpu::Device, of: &Layouts, moving: bool) -> Pipes {
+    let pictures = of.pictures.is_some();
     let more = if pictures { [construct_render::gpu::PICTURES_WGSL, PICTURE_SHADER] } else { [""; 2] };
     let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some("construct-viewport"),
-        source: wgpu::ShaderSource::Wgsl(format!("{SHADER}\n{}\n{}\n{}", construct_render::gpu::PATTERNS_WGSL, more[0], more[1]).into()),
-    });
-    let ubuf = device.create_buffer(&wgpu::BufferDescriptor {
-        label: Some("uniforms"),
-        size: std::mem::size_of::<Uniforms>() as u64,
-        usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-        mapped_at_creation: false,
-    });
-    let bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-        label: None,
-        entries: &[wgpu::BindGroupLayoutEntry {
-            binding: 0,
-            visibility: wgpu::ShaderStages::VERTEX | wgpu::ShaderStages::FRAGMENT,
-            ty: wgpu::BindingType::Buffer {
-                ty: wgpu::BufferBindingType::Uniform,
-                has_dynamic_offset: false,
-                min_binding_size: None,
-            },
-            count: None,
-        }],
-    });
-    let bound = |buf: &wgpu::Buffer| device.create_bind_group(&wgpu::BindGroupDescriptor {
-        label: None,
-        layout: &bgl,
-        entries: &[wgpu::BindGroupEntry {
-            binding: 0,
-            resource: buf.as_entire_binding(),
-        }],
-    });
-    let bind = bound(&ubuf);
-    let marking = [0, 1].map(|_| {
-        let b = device.create_buffer(&wgpu::BufferDescriptor { label: Some("marking"), size: std::mem::size_of::<Uniforms>() as u64, usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
-        let g = bound(&b);
-        (b, g)
-    });
-    let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-        label: None,
-        bind_group_layouts: &[Some(&bgl)],
-        immediate_size: 0,
+        source: wgpu::ShaderSource::Wgsl(format!("{}\n{}\n{}\n{}", shader(SHADER, moving), construct_render::gpu::PATTERNS_WGSL, more[0], shader(more[1], moving)).into()),
     });
     let attrs = wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Float32x3, 3 => Float32x3];
+    // (one place for all the vertices of a draw, so that no device needs a storage buffer for it)
+    let stood_attrs = wgpu::vertex_attr_array![6 => Float32x4, 7 => Float32x4, 8 => Float32x4, 9 => Float32x4];
+    let stood_vbl = wgpu::VertexBufferLayout { array_stride: std::mem::size_of::<Stood>() as u64, step_mode: wgpu::VertexStepMode::Instance, attributes: &stood_attrs };
     let vbl = [Some(wgpu::VertexBufferLayout {
         array_stride: std::mem::size_of::<Vtx>() as u64,
         step_mode: wgpu::VertexStepMode::Vertex,
         attributes: &attrs,
-    })];
+    }), Some(stood_vbl.clone())];
     let pic_attrs = wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Float32x3, 3 => Float32x3, 4 => Uint32, 5 => Unorm8x4];
-    let pic_vbl = [Some(wgpu::VertexBufferLayout { array_stride: std::mem::size_of::<PicVtx>() as u64, step_mode: wgpu::VertexStepMode::Vertex, attributes: &pic_attrs })];
-    let read = |binding| wgpu::BindGroupLayoutEntry {
-        binding,
-        visibility: wgpu::ShaderStages::FRAGMENT,
-        ty: wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Storage { read_only: true }, has_dynamic_offset: false, min_binding_size: None },
-        count: None,
-    };
-    let pic_layout = pictures.then(|| device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some("pictures"), entries: &[read(0), read(1)] }));
-    let pic_pipe_layout = pic_layout.as_ref().map(|l| device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: None, bind_group_layouts: &[Some(&bgl), Some(l)], immediate_size: 0 }));
+    let pic_vbl = [Some(wgpu::VertexBufferLayout { array_stride: std::mem::size_of::<PicVtx>() as u64, step_mode: wgpu::VertexStepMode::Vertex, attributes: &pic_attrs }), Some(stood_vbl)];
+    // (what stands still has no place)
+    let (vbl, pic_vbl) = if moving { (&vbl[..], &pic_vbl[..]) } else { (&vbl[..1], &pic_vbl[..1]) };
     // colours put together so, and what is there stays as opaque as it is
     let onto = |src_factor, dst_factor| {
         let with = |src_factor, dst_factor| wgpu::BlendComponent { src_factor, dst_factor, operation: wgpu::BlendOperation::Add };
@@ -612,18 +704,18 @@ pub fn init(rs: &egui_wgpu::RenderState) {
                 bias: wgpu::DepthBiasState| {
         device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some(fs),
-            layout: if fs.ends_with("_pic") { pic_pipe_layout.as_ref() } else { Some(&layout) },
+            layout: if fs.ends_with("_pic") { of.pictures.as_ref() } else { Some(&of.plain) },
             vertex: wgpu::VertexState {
                 module: &module,
                 entry_point: Some(if fs.ends_with("_pic") { "vs_pic" } else { "vs" }),
-                buffers: if fs.ends_with("_pic") { &pic_vbl } else { &vbl },
+                buffers: if fs.ends_with("_pic") { pic_vbl } else { vbl },
                 compilation_options: Default::default(),
             },
             fragment: Some(wgpu::FragmentState {
                 module: &module,
                 entry_point: Some(fs),
                 targets: &[Some(wgpu::ColorTargetState {
-                    format: rs.target_format,
+                    format: of.format,
                     blend: Some(match fs {
                         "fs_glass" => wgpu::BlendState::ALPHA_BLENDING,
                         "fs_dims" | "fs_dims_pic" => onto(wgpu::BlendFactor::Dst, wgpu::BlendFactor::Zero),
@@ -668,9 +760,9 @@ pub fn init(rs: &egui_wgpu::RenderState) {
         )
     };
     use wgpu::CompareFunction::{Less, LessEqual};
-    let (tri, pic) = (face("fs_tri", Less), pic_layout.clone().map(|l| (face("fs_pic", Less), l)));
+    let (tri, pic) = (face("fs_tri", Less), pictures.then(|| face("fs_pic", Less)));
     // the same triangles once more are as deep as they were
-    let again = (face("fs_tri", LessEqual), pic_layout.as_ref().map(|_| face("fs_pic", LessEqual)));
+    let again = (face("fs_tri", LessEqual), pictures.then(|| face("fs_pic", LessEqual)));
     let clear = [["fs_solid", "fs_dims", "fs_adds"], ["fs_solid_pic", "fs_dims_pic", "fs_adds_pic"]].map(|[solid, dims, adds]| {
         (!solid.ends_with("_pic") || pictures).then(|| Clear { solid: face(solid, Less), again: face(solid, LessEqual), dims: face(dims, LessEqual), adds: face(adds, LessEqual) })
     });
@@ -695,45 +787,104 @@ pub fn init(rs: &egui_wgpu::RenderState) {
         wgpu::CompareFunction::Greater,
         Default::default(),
     );
-    let glass_pipe = make(
+    let glass = make(
         wgpu::PrimitiveTopology::TriangleList,
         "fs_glass",
         false,
         wgpu::CompareFunction::LessEqual,
         Default::default(),
     );
+    Pipes { tri, line, xray, hidden, glass, pic, again, clear }
+}
+
+pub fn init(rs: &egui_wgpu::RenderState) {
+    let device = &rs.device;
+    let pictures = shows_pictures(device);
+    let ubuf = device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("uniforms"),
+        size: std::mem::size_of::<Uniforms>() as u64,
+        usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    });
+    let bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        label: None,
+        entries: &[wgpu::BindGroupLayoutEntry {
+            binding: 0,
+            visibility: wgpu::ShaderStages::VERTEX | wgpu::ShaderStages::FRAGMENT,
+            ty: wgpu::BindingType::Buffer {
+                ty: wgpu::BufferBindingType::Uniform,
+                has_dynamic_offset: false,
+                min_binding_size: None,
+            },
+            count: None,
+        }],
+    });
+    let bound = |buf: &wgpu::Buffer| device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: None,
+        layout: &bgl,
+        entries: &[wgpu::BindGroupEntry {
+            binding: 0,
+            resource: buf.as_entire_binding(),
+        }],
+    });
+    let bind = bound(&ubuf);
+    let marking = [0, 1].map(|_| {
+        let b = device.create_buffer(&wgpu::BufferDescriptor { label: Some("marking"), size: std::mem::size_of::<Uniforms>() as u64, usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
+        let g = bound(&b);
+        (b, g)
+    });
+    let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        label: None,
+        bind_group_layouts: &[Some(&bgl)],
+        immediate_size: 0,
+    });
+    let read = |binding| wgpu::BindGroupLayoutEntry {
+        binding,
+        visibility: wgpu::ShaderStages::FRAGMENT,
+        ty: wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Storage { read_only: true }, has_dynamic_offset: false, min_binding_size: None },
+        count: None,
+    };
+    let pic_layout = pictures.then(|| device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some("pictures"), entries: &[read(0), read(1)] }));
+    let pic_pipe_layout = pic_layout.as_ref().map(|l| device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: None, bind_group_layouts: &[Some(&bgl), Some(l)], immediate_size: 0 }));
+    let layouts = Layouts { format: rs.target_format, plain: layout, pictures: pic_pipe_layout };
     rs.renderer.write().callback_resources.insert(Resources {
-        tri,
-        line,
-        xray,
-        hidden,
+        still: pipes(device, &layouts, false),
+        moving: None,
+        layouts,
         ubuf,
         bind,
         marking,
-        again,
-        clear,
         through: vec![],
         top_rev: u64::MAX,
         marks: vec![],
+        places: places(device, &[]),
+        stand_rev: u64::MAX,
+        now: Now::default(),
         rest: [None, None],
         top_edges: None,
         top_lines: None,
         rev: u64::MAX,
         tris: None,
-        pic,
+        pic: pic_layout,
         pictured: None,
         pixels: None,
         lines: None,
         edges: None,
         xlines: None,
-        glass_pipe,
         glass: None,
     });
+}
+
+/// The buffer of places: for what stands still, and for each body.
+fn places(device: &wgpu::Device, all: &[(Stood, bool)]) -> wgpu::Buffer {
+    let v: Vec<Stood> = std::iter::once(Stood::STILL).chain(all.iter().map(|s| s.0)).collect();
+    device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some("places"), contents: bytemuck::cast_slice(&v), usage: wgpu::BufferUsages::VERTEX })
 }
 
 pub struct ViewportCallback {
     pub data: Arc<DrawData>,
     pub top: Arc<Top>,
+    pub stand: Arc<Stand>,
     pub vp: glam::Mat4,
     pub eye: glam::Vec3,
     pub light: glam::Vec3,
@@ -780,7 +931,7 @@ impl egui_wgpu::CallbackTrait for ViewportCallback {
         };
         if r.rev != self.data.rev {
             r.tris = upload(device, &self.data.tris.take());
-            r.pictured = r.pic.as_ref().zip(upload(device, &self.data.pictured.take())).map(|((_, layout), b)| {
+            r.pictured = r.pic.as_ref().zip(upload(device, &self.data.pictured.take())).map(|(layout, b)| {
                 let storage = |v: &[[u32; 4]]| device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some("pictures"), contents: bytemuck::cast_slice(v), usage: wgpu::BufferUsages::STORAGE });
                 if r.pixels.as_ref().is_none_or(|(of, _)| !Arc::ptr_eq(of, &self.data.pixels)) {
                     r.pixels = Some((self.data.pixels.clone(), storage(&self.data.pixels)));
@@ -799,13 +950,22 @@ impl egui_wgpu::CallbackTrait for ViewportCallback {
             r.rev = self.data.rev;
             r.top_rev = u64::MAX;
         }
+        let mut anew = r.stand_rev != self.stand.rev;
+        if anew {
+            r.places = places(device, &self.stand.all);
+            if !self.stand.all.is_empty() && r.moving.is_none() {
+                r.moving = Some(pipes(device, &r.layouts, true));
+            }
+            r.stand_rev = self.stand.rev;
+        }
         if r.top_rev != self.top.rev {
+            anew = true;
             let of = |pictured: bool| if pictured { r.pictured.as_ref().map(|p| &p.0) } else { r.tris.as_ref() };
-            r.marks = self.top.marked.iter().filter_map(|m| Some((m.pictured, m.colour, Marks::new(device, of(m.pictured)?, &m.runs)))).collect();
+            r.marks = self.top.marked.iter().filter_map(|m| Some((m.pictured, m.colour, Marks::new(device, of(m.pictured)?, &m.runs, m.body)))).collect();
             // those marked as runs are drawn once, in their colour; the others over themselves
             r.rest = [false, true].map(|pictured| {
                 let runs: Vec<_> = r.marks.iter().filter(|m| m.0 == pictured).filter_map(|m| if let Marks::Runs(r) = &m.2 { Some(r.clone()) } else { None }).flatten().collect();
-                (!runs.is_empty()).then(|| left_by(runs, of(pictured).map_or(0, |b| b.parts.iter().map(|p| p.1).sum())))
+                (!runs.is_empty()).then(|| left_by(runs, of(pictured).map_or(0, Buf::len)))
             });
             r.through = vec![];
             for (kind, clear) in self.data.clear.iter().enumerate().filter(|c| !c.1.is_empty()) {
@@ -817,6 +977,21 @@ impl egui_wgpu::CallbackTrait for ViewportCallback {
             r.top_edges = upload(device, &self.top.edges);
             r.top_lines = upload(device, &self.top.lines);
             r.top_rev = self.top.rev;
+        }
+        if anew {
+            let as_stood = |runs: &[std::ops::Range<u32>], which| stood(runs, &self.data.parts, which, &self.stand);
+            let whole = |b: Option<&Buf>| [0..b.map_or(0, Buf::len)];
+            let rest = |k: usize, b: Option<&Buf>| r.rest[k].as_ref().map_or_else(|| as_stood(&whole(b), k), |left| as_stood(left, k));
+            r.now = Now {
+                rest: [rest(0, r.tris.as_ref()), rest(1, r.pictured.as_ref().map(|p| &p.0))],
+                edges: as_stood(&whole(r.edges.as_ref()), 2),
+                marks: r.marks.iter().map(|m| if let Marks::Runs(runs) = &m.2 { as_stood(runs, usize::from(m.0)) } else { vec![] }).collect(),
+                through: r.through.iter().map(|(pictured, _, runs)| as_stood(runs, usize::from(*pictured))).collect(),
+                top_edges: self.top.edges_of.iter().filter_map(|(runs, body)| match self.stand.all.get(*body as usize) {
+                    Some((_, seen)) => seen.then(|| (runs.clone(), body + 1)),
+                    None => Some((runs.clone(), 0)),
+                }).collect(),
+            };
         }
         let u = Uniforms {
             vp: self.vp.to_cols_array_2d(),
@@ -851,59 +1026,57 @@ impl egui_wgpu::CallbackTrait for ViewportCallback {
             return;
         };
         pass.set_bind_group(0, &r.bind, &[]);
+        pass.set_vertex_buffer(1, r.places.slice(..));
         let through = self.sees_through();
+        // bodies may stand elsewhere, the ground and the like do not
+        let own = r.moving.as_ref().filter(|_| !self.stand.all.is_empty()).unwrap_or(&r.still);
         if let Some(b) = &r.tris
             && self.style != Style::Wireframe
         {
-            pass.set_pipeline(r.clear[0].as_ref().filter(|_| through).map_or(&r.tri, |c| &c.solid));
-            match &r.rest[0] {
-                Some(left) => b.draw_runs(pass, left),
-                None => b.draw(pass),
-            }
+            pass.set_pipeline(own.clear[0].as_ref().filter(|_| through).map_or(&own.tri, |c| &c.solid));
+            b.draw_runs(pass, &r.now.rest[0]);
         }
-        if let (Some((b, bind)), Some((pipe, _))) = (&r.pictured, &r.pic)
+        if let (Some((b, bind)), Some(pipe)) = (&r.pictured, &own.pic)
             && self.style != Style::Wireframe
         {
-            pass.set_pipeline(r.clear[1].as_ref().filter(|_| through).map_or(pipe, |c| &c.solid));
+            pass.set_pipeline(own.clear[1].as_ref().filter(|_| through).map_or(pipe, |c| &c.solid));
             pass.set_bind_group(1, bind, &[]);
-            match &r.rest[1] {
-                Some(left) => b.draw_runs(pass, left),
-                None => b.draw(pass),
-            }
+            b.draw_runs(pass, &r.now.rest[1]);
         }
         if self.style != Style::Wireframe && !r.marks.is_empty() {
-            for (pictured, colour, m) in &r.marks {
-                let (of, pipe) = if *pictured { (r.pictured.as_ref().map(|p| &p.0), r.again.1.as_ref()) } else { (r.tris.as_ref(), Some(&r.again.0)) };
+            for ((pictured, colour, m), runs) in r.marks.iter().zip(&r.now.marks) {
+                let (of, pipe) = if *pictured { (r.pictured.as_ref().map(|p| &p.0), own.again.1.as_ref()) } else { (r.tris.as_ref(), Some(&own.again.0)) };
                 if let (Some(of), Some(pipe)) = (of, pipe) {
-                    pass.set_pipeline(r.clear[usize::from(*pictured)].as_ref().filter(|_| through).map_or(pipe, |c| &c.again));
+                    pass.set_pipeline(own.clear[usize::from(*pictured)].as_ref().filter(|_| through).map_or(pipe, |c| &c.again));
                     pass.set_bind_group(0, &r.marking[*colour].1, &[]);
                     if let Some((_, bind)) = r.pictured.as_ref().filter(|_| *pictured) {
                         pass.set_bind_group(1, bind, &[]);
                     }
-                    m.draw(of, pass);
+                    m.draw(of, runs, &self.stand, pass);
                 }
             }
             pass.set_bind_group(0, &r.bind, &[]);
         }
         for b in [&r.lines, &r.top_lines].into_iter().flatten() {
-            pass.set_pipeline(&r.line);
+            pass.set_pipeline(&r.still.line);
             b.draw(pass);
         }
-        for b in [&r.edges, &r.top_edges].into_iter().flatten() {
-            pass.set_pipeline(&r.line);
-            b.draw(pass);
+        let edges = || [(&r.edges, &r.now.edges), (&r.top_edges, &r.now.top_edges)].into_iter().filter_map(|(b, runs)| Some((b.as_ref()?, runs)));
+        for (b, runs) in edges() {
+            pass.set_pipeline(&own.line);
+            b.draw_runs(pass, runs);
         }
         if self.style == Style::ShadedHidden {
-            for b in [&r.edges, &r.top_edges].into_iter().flatten() {
-                pass.set_pipeline(&r.hidden);
-                b.draw(pass);
+            for (b, runs) in edges() {
+                pass.set_pipeline(&own.hidden);
+                b.draw_runs(pass, runs);
             }
         }
         if through {
             for adds in [false, true] {
-                for (pictured, colour, runs) in &r.through {
+                for ((pictured, colour, _), runs) in r.through.iter().zip(&r.now.through) {
                     let of = if *pictured { r.pictured.as_ref().map(|p| &p.0) } else { r.tris.as_ref() };
-                    let (Some(of), Some(c)) = (of, &r.clear[usize::from(*pictured)]) else { continue };
+                    let (Some(of), Some(c)) = (of, &own.clear[usize::from(*pictured)]) else { continue };
                     pass.set_pipeline(if adds { &c.adds } else { &c.dims });
                     pass.set_bind_group(0, colour.map_or(&r.bind, |c| &r.marking[c].1), &[]);
                     if let Some((_, bind)) = r.pictured.as_ref().filter(|_| *pictured) {
@@ -915,11 +1088,11 @@ impl egui_wgpu::CallbackTrait for ViewportCallback {
             pass.set_bind_group(0, &r.bind, &[]);
         }
         if let Some(b) = &r.glass {
-            pass.set_pipeline(&r.glass_pipe);
+            pass.set_pipeline(&r.still.glass);
             b.draw(pass);
         }
         if let Some(b) = &r.xlines {
-            pass.set_pipeline(&r.xray);
+            pass.set_pipeline(&r.still.xray);
             b.draw(pass);
         }
     }
