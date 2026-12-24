@@ -4138,6 +4138,10 @@ impl Engine {
                     fs.push(self.face(st, r, status)?);
                 }
                 let out = self.kernel.shell(b.h, &fs, t).map_err(ke)?;
+                // (a body that was not sound before is not made worse by saying so now)
+                if self.kernel.check(out.body).is_ok_and(|p| !p.is_empty()) && self.kernel.check(b.h).is_ok_and(|p| p.is_empty()) {
+                    return Err("walls this thick run into each other here, as they do at a step narrower than the wall: try a thinner wall, or open another face".into());
+                }
                 status.warnings.extend(out.warnings.iter().cloned());
                 let names = self.name(fid, &out, vec![&b.names])?;
                 st.bodies.insert(*body, BodyState { h: out.body, names });

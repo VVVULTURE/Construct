@@ -163,5 +163,5 @@ pub use upgrade::{
 // joined at named vertices only, an edge's measured deviation, and the map
 // between two charts of one curved carrier.
 #[doc(hidden)]
-pub use upgrade::{carrier_chart_map, measure_edge, merge_edges_at};
+pub use upgrade::{carrier_chart_map, measure_edge, merge_edges_at, merge_seams_at};
 pub use volume_difference::{Form, Material, Region, volume_difference};

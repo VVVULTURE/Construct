@@ -961,13 +961,33 @@ pub fn merge_edges_at(
     at: Option<&FastSet<TShapeId>>,
     tol: Tolerances,
 ) -> OgeomResult<(Built, usize)> {
+    merge_at(model, shape, at, false, tol)
+}
+
+/// Construct: [`merge_edges_at`] that joins the pieces of one seam as well.
+pub fn merge_seams_at(
+    model: &mut Model,
+    shape: &Shape,
+    at: &FastSet<TShapeId>,
+    tol: Tolerances,
+) -> OgeomResult<(Built, usize)> {
+    merge_at(model, shape, Some(at), true, tol)
+}
+
+fn merge_at(
+    model: &mut Model,
+    shape: &Shape,
+    at: Option<&FastSet<TShapeId>>,
+    seams: bool,
+    tol: Tolerances,
+) -> OgeomResult<(Built, usize)> {
     // One pass merges disjoint pairs; a chain of three needs the next pass
     // to see the pair the first one made. Eight is well past any real chain.
     let mut current = shape.clone();
     let mut steps: Vec<History> = Vec::new();
     let mut merged = 0;
     for _ in 0..8 {
-        let Some((step, joined)) = merge_pass(model, &current, at, tol)? else {
+        let Some((step, joined)) = merge_pass(model, &current, at, seams, tol)? else {
             break;
         };
         current = step.shape;
@@ -988,6 +1008,7 @@ fn merge_pass(
     model: &mut Model,
     shape: &Shape,
     at: Option<&FastSet<TShapeId>>,
+    seams: bool,
     tol: Tolerances,
 ) -> OgeomResult<Option<(Built, usize)>> {
     // Which parameterizations each edge is actually *read* on: the faces
@@ -1055,7 +1076,7 @@ fn merge_pass(
                     slots.push(slot.clone());
                 }
             }
-            let Some(join) = joinable(model, &a, &b, &slots, tol)? else {
+            let Some(join) = joinable(model, &a, &b, &slots, seams, tol)? else {
                 i += 1;
                 continue;
             };
@@ -1089,6 +1110,18 @@ fn merge_pass(
             };
             let joined = joined.shape;
             for pcurve in join.pcurves {
+                if let Some(other) = pcurve.other {
+                    crate::attach_seam(
+                        model,
+                        &joined,
+                        pcurve.curve,
+                        other,
+                        pcurve.surface,
+                        pcurve.location,
+                        pcurve.range,
+                    )?;
+                    continue;
+                }
                 crate::attach_pcurve(
                     model,
                     &joined,
@@ -1156,6 +1189,8 @@ struct PcurveJoin {
     location: Location,
     curve: PlanarCurve,
     range: (f64, f64),
+    /// Construct: a seam's other side.
+    other: Option<PlanarCurve>,
 }
 
 /// The three-dimensional half of a join: the curve, the range it runs
@@ -1234,6 +1269,7 @@ fn joinable(
     a: &Shape,
     b: &Shape,
     slots: &[(SurfaceId, Location)],
+    seams: bool,
     tol: Tolerances,
 ) -> OgeomResult<Option<Join>> {
     let Some((curve, range, a_first)) = joinable_curve(model, a, b, tol)? else {
@@ -1249,7 +1285,7 @@ fn joinable(
     };
     let (first_reprs, second_reprs) = (reprs(first), reprs(second));
     // A seam is a face's own doubling, not a split; leave those pairs be.
-    if first_reprs
+    if !seams && first_reprs
         .iter()
         .chain(&second_reprs)
         .any(|r| matches!(r, EdgeRepr::Seam { .. }))
@@ -1274,6 +1310,58 @@ fn joinable(
     let mut pcurves = Vec::with_capacity(slots.len());
     for (surface, location) in slots {
         let (surface, location) = (*surface, location.clone());
+        // Construct: two pieces of one seam, each with a line on both sides.
+        let sides = |from: &[EdgeRepr]| {
+            from.iter().find_map(|r| match r {
+                EdgeRepr::Seam {
+                    forward,
+                    reversed,
+                    surface: s,
+                    location: l,
+                    range,
+                } if *s == surface && *l == location => {
+                    let store = model.geometry();
+                    let forward = store.pcurve(*forward)?.clone();
+                    let reversed = store.pcurve(*reversed)?.clone();
+                    Some((forward, reversed, *range))
+                }
+                _ => None,
+            })
+        };
+        if let (Some(one), Some(two)) = (sides(&first_reprs), sides(&second_reprs)) {
+            let side = |a: &PlanarCurve, b: &PlanarCurve| -> OgeomResult<Option<PlanarCurve>> {
+                let (PlanarCurve::Line(_), PlanarCurve::Line(_)) = (a, b) else {
+                    return Ok(None);
+                };
+                let (end, start) = (a.point_at(one.2.1, tol)?, b.point_at(two.2.0, tol)?);
+                if end.distance(start) > tol.confusion() {
+                    return Ok(None);
+                }
+                let (from, to) = (a.point_at(one.2.0, tol)?, b.point_at(two.2.1, tol)?);
+                Ok(Some(chart_line(from, to, (0.0, from.distance(to)), tol)?))
+            };
+            // (the second piece may name its sides the other way about)
+            let (Some(curve), Some(other)) = (match side(&one.0, &two.0)? {
+                Some(curve) => (Some(curve), side(&one.1, &two.1)?),
+                None => (side(&one.0, &two.1)?, side(&one.1, &two.0)?),
+            }) else {
+                return Ok(None);
+            };
+            // (as long as the chart has it, which on a cone is not the slant)
+            let long = {
+                use ogeom_geom::Curve2d as _;
+                let (a, b) = curve.domain();
+                b - a
+            };
+            pcurves.push(PcurveJoin {
+                surface,
+                location,
+                curve,
+                range: (0.0, long),
+                other: Some(other),
+            });
+            continue;
+        }
         let find = |from: &[(SurfaceId, Location, PCurveId, (f64, f64))]| {
             from.iter()
                 .find(|(s, l, _, _)| *s == surface && *l == location)
@@ -1314,12 +1402,25 @@ fn joinable(
             location,
             curve: joined.0,
             range: joined.1,
+            other: None,
         });
     }
     // The plan is only a plan until it measures up against the joined curve.
     for pcurve in &pcurves {
         if !agrees(model, &curve, range, pcurve, tol)? {
             return Ok(None);
+        }
+        if let Some(other) = &pcurve.other {
+            let other = PcurveJoin {
+                surface: pcurve.surface,
+                location: pcurve.location.clone(),
+                curve: other.clone(),
+                range: pcurve.range,
+                other: None,
+            };
+            if !agrees(model, &curve, range, &other, tol)? {
+                return Ok(None);
+            }
         }
     }
     let bounds = |e: &Shape| {

@@ -54,3 +54,6 @@ rounding prepares a solid a thousand times and more.
 new chart's `u` even where the old one had run against it, as it does on a cone moved outwards. A mirrored Shell of a
 pointed cone was drawn as something else, by up to several times its volume. The test is
 `a_mirrored_shell_keeps_its_tips` in `construct-kernel-ogeom/tests/moved.rs`.
+
+Added: `merge_seams_at` (`src/upgrade.rs`), which joins the pieces of one seam at the vertices named. `merge_edges`
+and `merge_edges_at` leave seams as they are, as before.

@@ -39,3 +39,12 @@ A solid grown by at least the radius of a round in an inner corner, or of a hole
 walls put round the outside of it (`make_thick_solid_with`), now go through the solid without that round,
 as shrinking past the rounds on outer edges already did (`consumed_rounds` has a side). Construct's test is
 `walls_can_be_thicker_than_the_rounds` in `construct-kernel-ogeom/tests/rounding.rs`.
+
+Cones moved inward (`src/shape.rs`; the tests are in `construct-kernel-ogeom/tests/cones.rs`, against volumes by
+formula). A cone is measured from a circle somewhere on it, and one whose circle lies at its narrow end or its tip
+was refused as soon as the wall was as thick as that is wide: it is measured from further along then. The edge without
+length at the tip goes where the moved cone has its tip, and a piece of a seam where its ends are, not where one
+that starts at that circle would be (`assembled_with_seam`). Where the moved cone closes before its moved narrow end
+(`end_consumed`), Shell and offset go through the solid without that end, as they do with rounds that vanish; past
+its tip a cone opens again, and the end was built there, with a body through itself. An opening at a narrow end that
+the walls close is refused by name.

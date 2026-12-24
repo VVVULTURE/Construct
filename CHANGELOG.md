@@ -298,6 +298,8 @@ Every push to `main` publishes a GitHub Release, versioned `<crate version>.<bui
 * Simulation: **How it swings**, the rates at which a part swings by itself, each shown swinging, and whether a motor of yours would make it shake.
 * Stress studies can follow a part in time: a load that is there at once, a blow, or a fall on a hard floor, with a time slider and charts of places on the part.
 * Studies draw the part as it moves, at its true size or enlarged, and the shape it buckles in; they say how far they are, and stop within about a second.
+* Shell and Offset Body work on cones up to the tip. Shell refuses walls that run into each other, with the reason, where it gave a broken body before.
+* Fixed: Delete Face on the narrow end of a cone gave a broken body; the cone runs on to its tip now.
 * Fixed: a mirrored shell of a pointed cone was drawn as something else.
 * Milling: a **machine of your own**, with its lines at the start, at a change of cutter, round the spindle and at the end, its comments, line numbers and file ending. The machine chosen is remembered.
 * 3D Print: **Slice** shows the print in the view before it is saved or sent: every line in the colour of what it is, up to the layer you choose.

@@ -173,9 +173,18 @@ pub fn offset_shape(
         out.history = prefix.then(&out.history);
         return Ok(out);
     }
-    match rebuilt(model, solid, &|_| offset, &|_| None, tol)
-        .and_then(|b| right_side_out(model, b, tol))
-    {
+    // (Construct: past its tip a cone opens again, and the moved end of one
+    // would stand there without anything refusing it)
+    let built = if any_end_consumed(model, solid, &[], offset.abs(), offset > 0.0, tol)? {
+        Err(ogeom_core::ogeom_err!(
+            Construction,
+            "the offset closes a cone before its end"
+        ))
+    } else {
+        rebuilt(model, solid, &|_| offset, &|_| None, tol)
+            .and_then(|b| right_side_out(model, b, tol))
+    };
+    match built {
         Err(refused @ ogeom_core::OgeomError::Construction(_)) => {
             // Moved inward past a convex round's radius, the round has no
             // place in the offset: the offset is the solid's without it,
@@ -259,6 +268,14 @@ fn consumed_rounds(
                 let tube = origin + flat * (torus.major_radius() * scale / flat.magnitude());
                 (tube, torus.minor_radius() * scale)
             }
+            Some(SurfaceGeometry::Plane(_)) => {
+                // (Construct: the narrow end of a cone whose tip, moved with the
+                // cone, no longer reaches the moved end)
+                if end_consumed(model, solid, &face, (at, normal), (reach, reach), hollow, tol)? {
+                    out.push(face);
+                }
+                continue;
+            }
             _ => continue,
         };
         if radius <= reach + tol.confusion() && (normal.dot(at - centre) < 0.0) == hollow {
@@ -266,6 +283,112 @@ fn consumed_rounds(
         }
     }
     Ok(out)
+}
+
+/// Construct: whether a cone of `solid` has an end that [`end_consumed`]
+/// names; one among `skip` stays where it is, and is refused.
+fn any_end_consumed(
+    model: &Model,
+    solid: &Shape,
+    skip: &[TShapeId],
+    reach: f64,
+    hollow: bool,
+    tol: Tolerances,
+) -> OgeomResult<bool> {
+    let faces = explore_unique(model, solid, ShapeType::Face)?;
+    let is = |face: &Shape, cone: bool| {
+        let data = model.node(face).and_then(|n| n.data().as_face());
+        let mut surface = data.and_then(|d| model.geometry().surface(d.surface));
+        while let Some(SurfaceGeometry::Trimmed(t)) = surface {
+            surface = Some(t.basis());
+        }
+        match surface {
+            Some(SurfaceGeometry::Cone(_)) => cone,
+            Some(SurfaceGeometry::Plane(_)) => !cone,
+            _ => false,
+        }
+    };
+    if !faces.iter().any(|f| is(f, true)) {
+        return Ok(false);
+    }
+    for face in faces.iter().filter(|f| is(f, false)) {
+        let stays = skip.contains(&face.node());
+        let at = ogeom_algo::face_normal(model, face, tol)?;
+        let moves = (reach, if stays { 0.0 } else { reach });
+        if end_consumed(model, solid, face, at, moves, hollow, tol)? {
+            if stays {
+                ogeom_bail!(
+                    Construction,
+                    "walls of {reach} close the opening at the narrow end of a cone"
+                );
+            }
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// Construct: whether the flat face at `at` with that outward normal is the
+/// narrow end of one cone and has no place left when both move by `reach`
+/// into the material, or out of it with `hollow`: the moved cone comes to its
+/// tip before it comes to the moved face. `moves` is how far the cone goes, and
+/// how far the face.
+fn end_consumed(
+    model: &Model,
+    solid: &Shape,
+    face: &Shape,
+    (at, normal): (Point, Vector),
+    moves: (f64, f64),
+    hollow: bool,
+    tol: Tolerances,
+) -> OgeomResult<bool> {
+    let mut beside: Option<Shape> = None;
+    for edge in explore_unique(model, face, ShapeType::Edge)? {
+        for other in ogeom_topo::ancestors_of(model, solid, &edge, ShapeType::Face)? {
+            if other.node() == face.node() {
+                continue;
+            }
+            match &beside {
+                Some(b) if b.node() != other.node() => return Ok(false),
+                _ => beside = Some(other),
+            }
+        }
+    }
+    let Some(beside) = beside else {
+        return Ok(false);
+    };
+    let Some(NodeData::Face(data)) = model.node(&beside).map(ogeom_topo::TShape::data) else {
+        return Ok(false);
+    };
+    let mut surface = model.geometry().surface(data.surface);
+    while let Some(SurfaceGeometry::Trimmed(t)) = surface {
+        surface = Some(t.basis());
+    }
+    let Some(SurfaceGeometry::Cone(cone)) = surface else {
+        return Ok(false);
+    };
+    let placement = beside.transform(model.datums())?;
+    let tip = placement.apply(cone.cone().apex());
+    let axis = placement
+        .apply_direction(cone.cone().frame().z(), tol)?
+        .vector();
+    // Into the material, or out of it: the way the face moves, and against it
+    // the tip stands beyond the face.
+    let inward = if hollow { normal } else { -normal };
+    let beyond = -(tip - at).dot(inward);
+    if axis.dot(normal).abs() < 1.0 - tol.angular() || beyond <= tol.confusion() {
+        return Ok(false);
+    }
+    // The cone moves the same way as the face only where the material lies on
+    // the same side of both.
+    let (on, out) = ogeom_algo::face_normal(model, &beside, tol)?;
+    let from = on - tip;
+    let off = from - axis * from.dot(axis);
+    if (out.dot(off) > 0.0) == hollow {
+        return Ok(false);
+    }
+    let lower = moves.0 / cone.cone().half_angle().sin().abs();
+    Ok(lower - moves.1 >= beyond - tol.confusion())
 }
 
 /// `solid` hollowed as [`make_thick_solid_with`] hollows it, through the
@@ -716,6 +839,19 @@ pub fn make_thick_solid_with(
         if !own.contains(&face.node()) {
             ogeom_bail!(Construction, "a removed face is not a face of the solid");
         }
+    }
+
+    // (Construct: past its tip a cone opens again, and the moved end of one
+    // would stand there without anything refusing it)
+    let skip: Vec<TShapeId> = removed.iter().map(Shape::node).collect();
+    if any_end_consumed(model, solid, &skip, reach, outward_walls, tol)? {
+        return match shell_past_rounds(model, solid, removed, thickness, join, tol)? {
+            Some(built) => Ok(built),
+            None => ogeom_bail!(
+                Construction,
+                "the walls close a cone before its end, which does not come away"
+            ),
+        };
     }
 
     let mut tangent_opening = false;
@@ -1457,13 +1593,27 @@ fn rebuilt_in(
                     // radius moved by the offset over the slant's cosine.
                     let grown = (sign * amount / cone.half_angle().cos())
                         .mul_add(1.0, cone.reference_radius());
-                    if grown <= tol.confusion() {
-                        ogeom_bail!(Construction, "the offset consumes the cone's throat");
-                    }
                     let (_, (v0, v1)) = surface.domain();
+                    // (Construct: a cone measured where it is narrow has no radius left
+                    // there, but is the same cone further along: it is measured from as
+                    // far to its wide side as makes up for the offset twice)
+                    let (frame, grown, along) = if grown <= tol.confusion() {
+                        let slope = cone.half_angle().tan();
+                        let wider = 2.0 * amount.abs() / cone.half_angle().cos();
+                        let along = wider / slope;
+                        let frame = cone.frame();
+                        let there = frame.origin() + frame.z().vector() * along;
+                        (
+                            ogeom_math::Frame::new(there, frame.z(), frame.x(), tol)?,
+                            grown + wider,
+                            along,
+                        )
+                    } else {
+                        (cone.frame(), grown, 0.0)
+                    };
                     ogeom_geom::ConeSurface::new(
-                        ogeom_math::Cone::new(cone.frame(), grown, cone.half_angle(), tol)?,
-                        (v0 - grow, v1 + grow),
+                        ogeom_math::Cone::new(frame, grown, cone.half_angle(), tol)?,
+                        (v0 - along - grow, v1 - along + grow),
                     )?
                     .into()
                 }
@@ -1720,6 +1870,20 @@ fn rebuilt_in(
             // answer: no corner to solve, nothing to polish.
             let moved = at + normals[0] * amounts[0];
             corner_met(&prepared, &kept, moved, tol)?;
+            // (Construct: beyond its tip a cone opens again, and a joint in its
+            // seam would come out there)
+            for fi in &kept {
+                if let SurfaceGeometry::Cone(c) = &prepared[*fi].surface {
+                    let cone = c.cone();
+                    let axis = cone.frame().z().vector() * cone.half_angle().signum();
+                    if (moved - cone.apex()).dot(axis) < -tol.confusion() {
+                        ogeom_bail!(
+                            Construction,
+                            "a corner on a cone comes out beyond the moved cone's tip"
+                        );
+                    }
+                }
+            }
             new_vertices.insert(vertex.node(), (make_vertex(model, moved).shape, moved));
             continue;
         }
@@ -2827,6 +2991,19 @@ fn assembled_with_seam(
             let Some(row) = model.geometry().pcurve(curve).cloned() else {
                 ogeom_bail!(Dangling, "a pole's row is not in this model");
             };
+            // (Construct: a moved cone has its tip at another height)
+            let (row, range) = if let SurfaceGeometry::Cone(c) = &prep.surface {
+                use ogeom_geom::Curve2d as _;
+                let cone = c.cone();
+                let height = (cone.apex() - cone.frame().origin()).dot(cone.frame().z().vector());
+                let end = |t: f64| -> OgeomResult<ogeom_math::Point2> {
+                    Ok(ogeom_math::Point2::new(row.point_at(t, tol)?.x, height))
+                };
+                let line = ogeom_geom::Line2d::segment(end(range.0)?, end(range.1)?, tol)?;
+                (line.into(), line.domain())
+            } else {
+                (row, range)
+            };
             ogeom_algo::attach_pcurve(
                 model,
                 &fresh,
@@ -2912,19 +3089,27 @@ fn assembled_with_seam(
             )?;
         } else if let Some((false, forward_col, reversed_col)) = columns {
             // The rows the moved seam spans, from its own rebuilt range,
-            // identical to the curve range except a cone's slant rescale.
-            let rows = match &prep.surface {
+            // identical to the curve range except a cone's. (Construct: of a
+            // cone the heights where the seam starts and ends; it may be a
+            // piece of the seam that is measured from elsewhere, or runs
+            // against the height.)
+            let (start, rows, up) = match &prep.surface {
                 SurfaceGeometry::Cone(c) => {
-                    let cos = c.cone().half_angle().cos();
-                    (fresh_range.0 * cos, fresh_range.1 * cos)
+                    let frame = c.cone().frame();
+                    let height = |t: f64| -> OgeomResult<f64> {
+                        Ok((fresh_curve.point_at(t, tol)? - frame.origin()).dot(frame.z().vector()))
+                    };
+                    let (a, b) = (height(fresh_range.0)?, height(fresh_range.1)?);
+                    (a, (0.0, (b - a).abs()), b >= a)
                 }
-                _ => fresh_range,
+                _ => (0.0, fresh_range, true),
             };
             let column = |u: f64| -> OgeomResult<ogeom_geom::PlanarCurve> {
+                let way = if up { 1.0 } else { -1.0 };
                 Ok(ogeom_geom::Line2d::over(
                     ogeom_math::Axis2::new(
-                        ogeom_math::Point2::new(u, 0.0),
-                        ogeom_math::Direction2::new(ogeom_math::Vector2::new(0.0, 1.0), tol)?,
+                        ogeom_math::Point2::new(u, start),
+                        ogeom_math::Direction2::new(ogeom_math::Vector2::new(0.0, way), tol)?,
                     ),
                     rows.0 - 1.0,
                     rows.1 + 1.0,

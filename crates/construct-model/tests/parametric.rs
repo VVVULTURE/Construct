@@ -6839,3 +6839,34 @@ fn a_surface_follows_its_rails() {
     let (got, torus) = (sheet_area(&s, BodyId(ring, 0)), 4.0 * PI * PI * 100.0);
     assert!((got / torus - 1.0).abs() < 0.03, "{got} {torus}");
 }
+
+/// Two blocks, one turned so that a step between them is narrower than the wall: the hollow would
+/// cross itself there, and was taken without a word.
+#[test]
+fn a_shell_whose_walls_run_into_each_other_is_refused() {
+    for (turn, sound) in [("30 deg", false), ("20 deg", true)] {
+        let (mut doc, mut h, mut e) = (Document::default(), History::new(), engine());
+        let mut add = |kind| h.apply(&mut doc, &Command::AddFeature { name: None, kind, index: None }).unwrap().feature.unwrap();
+        let block = |x: &str, y: &str, z: &str| FeatureKind::Primitive {
+            kind: PrimitiveKind::Box { x: x.into(), y: y.into(), z: z.into() },
+            plane: PlaneRef::Origin(OriginPlane::XY),
+            origin: ["0".into(), "0".into(), "0".into()],
+            op: BodyOp::NewBody,
+            targets: vec![],
+        };
+        let a = BodyId(add(block("20", "12", "10")), 0);
+        let b = BodyId(add(block("14", "8", "9")), 0);
+        add(FeatureKind::Move { bodies: vec![b], translate: ["8".into(), "5".into(), "-3".into()], axis: OriginAxis::Z, angle: turn.into() });
+        add(FeatureKind::Combine { target: a, tools: vec![b], op: BodyOp::Join, keep_tools: false });
+        let whole = volume(&e.recompute(&doc), a);
+        let mut h = h;
+        let shell = h.apply(&mut doc, &Command::AddFeature { name: None, kind: FeatureKind::Shell { body: a, open_faces: vec![], thickness: "1".into() }, index: None }).unwrap().feature.unwrap();
+        let scene = e.recompute(&doc);
+        let said = scene.status.get(&shell).and_then(|s| s.errors.first().cloned());
+        if sound {
+            assert!(said.is_none() && volume(&scene, a) < 0.8 * whole, "{said:?}");
+        } else {
+            assert!(said.is_some_and(|e| e.contains("thinner wall")) && volume(&scene, a) == whole);
+        }
+    }
+}

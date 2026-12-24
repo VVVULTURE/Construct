@@ -143,6 +143,11 @@ fn remove_faces_own(
         }
         return Ok(current);
     }
+    if let [face] = faces
+        && let Some(built) = run_to_tip(model, solid, face, tol)?
+    {
+        return Ok(built);
+    }
     let all_faces = explore(model, solid, Filter::OfType(ShapeType::Face))?;
     let removed: FastSet<TShapeId> = faces.iter().map(Shape::node).collect();
     for face in faces {
@@ -325,6 +330,93 @@ fn remove_faces_own(
     let mut solid_history = history.then(&sewn.history);
     solid_history.modify(solid, built.shape.clone());
     Ok(Built::new(built.shape, solid_history))
+}
+
+/// Construct: the narrow end of a cone taken away: the cone runs on to its
+/// tip. Closed by the piece that is missing, joined where the material lies
+/// inside the cone and cut where it lies outside, and the two pieces of the
+/// cone made one face again. `None` where `face` is no such end.
+fn run_to_tip(
+    model: &mut Model,
+    solid: &Shape,
+    face: &Shape,
+    tol: Tolerances,
+) -> OgeomResult<Option<Built>> {
+    let SurfaceGeometry::Plane(_) = placed_surface(model, face, tol)? else {
+        return Ok(None);
+    };
+    let mut beside: Option<Shape> = None;
+    let mut rim = Vec::new();
+    for edge in explore(model, face, Filter::OfType(ShapeType::Edge))? {
+        rim.extend(sample_edge(model, &edge, tol)?);
+        for other in ogeom_topo::ancestors_of(model, solid, &edge, ShapeType::Face)? {
+            if other.node() == face.node() {
+                continue;
+            }
+            match &beside {
+                Some(b) if b.node() != other.node() => return Ok(None),
+                _ => beside = Some(other),
+            }
+        }
+    }
+    let Some(beside) = beside else {
+        return Ok(None);
+    };
+    let SurfaceGeometry::Cone(c) = placed_surface(model, &beside, tol)? else {
+        return Ok(None);
+    };
+    let (at, out) = ogeom_algo::face_normal(model, face, tol)?;
+    let (tip, axis) = (c.cone().apex(), c.cone().frame().z().vector());
+    let (on, side) = ogeom_algo::face_normal(model, &beside, tol)?;
+    let off = (on - tip) - axis * (on - tip).dot(axis);
+    let within = side.dot(off) > 0.0;
+    // The end moves to the tip out of the material, or on into it for a pit.
+    let on_out = if within { out } else { -out };
+    let height = (tip - at).dot(on_out);
+    if height <= tol.confusion() {
+        // Its wide end, from which it runs on without end.
+        return Ok(None);
+    }
+    let foot = tip - on_out * height;
+    let radius = height * c.cone().half_angle().tan().abs();
+    if rim.iter().any(|p| (p.distance(foot) - radius).abs() > tol.confusion() * 10.0) {
+        ogeom_bail!(
+            Construction,
+            "a cone cut off at a slant cannot be run on to its tip yet"
+        );
+    }
+    // (from the tip on, the way the seam of the cone runs)
+    let frame = ogeom_math::Frame::new(
+        tip,
+        ogeom_math::Direction::new(-on_out, tol)?,
+        c.cone().frame().x(),
+        tol,
+    )?;
+    let piece = ogeom_algo::make_cone(model, frame, 0.0, radius, height, tol)?;
+    let joined = if within {
+        crate::fuse(model, solid, &piece.shape, tol)?
+    } else {
+        crate::cut(model, solid, &piece.shape, tol)?
+    };
+    let (whole, _) = ogeom_algo::unify_same_domain(model, &joined.shape, tol)?;
+    let mut history = joined.history.then(&whole.history);
+    // Where the seam went from the old end on, it is one seam now.
+    let mut rejoined = FastSet::default();
+    for vertex in explore(model, &whole.shape, Filter::OfType(ShapeType::Vertex))? {
+        let Some(data) = model.node(&vertex).and_then(|n| n.data().as_vertex()) else {
+            continue;
+        };
+        let p = vertex.transform(model.datums())?.apply(data.point);
+        if (p.distance(foot) - radius).abs() <= tol.confusion() * 10.0
+            && (p - foot).dot(on_out).abs() <= tol.confusion() * 10.0
+        {
+            rejoined.insert(vertex.node());
+        }
+    }
+    let (one, _) = ogeom_algo::merge_seams_at(model, &whole.shape, &rejoined, tol)?;
+    history = history.then(&one.history);
+    history.delete(face);
+    Ok(Some(Built::new(one.shape, history)))
 }
 
 /// A face's surface, carried into space by the face's own placement.

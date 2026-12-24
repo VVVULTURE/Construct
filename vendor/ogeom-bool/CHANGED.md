@@ -25,3 +25,8 @@ only asked where its box lies in the other's. A box may be drawn larger than wha
 several millimetres; the hollow was then handed back as a body of its own beside the full one, and its volume added
 instead of taken off. Now a corner outside the other's box settles it, not the box. The test is
 `a_hollow_stays_a_hollow_where_its_box_is_drawn_too_large` in `construct-kernel-ogeom/tests/moved.rs`.
+
+A sixth, in `src/defeature.rs` (`run_to_tip`): the narrow end of a cone taken away left the seam ending where the end
+had been, a body 16 % too small with, one way up, nothing said. The cone now runs on to its tip, and a pit with it; one
+cut off at a slant is refused. The test is `a_cone_without_its_narrow_end_has_a_tip` in
+`construct-kernel-ogeom/tests/cones.rs`.
