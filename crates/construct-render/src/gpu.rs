@@ -12,6 +12,7 @@
 use crate::{Camera, Cover, Image, Layer, Picture, Scene, Settings};
 use glam::Vec3;
 use std::sync::Arc;
+use std::time::Duration;
 use wgpu::util::DeviceExt;
 
 /// The procedural textures in WGSL, for any shader that draws Construct's materials.
@@ -37,6 +38,24 @@ fn software_asked() -> bool {
     std::env::var_os("CONSTRUCT_SOFTWARE_GPU").is_some()
 }
 
+/// So long a graphics card may take to answer: a batch of samples takes well under a second, and
+/// Windows resets a card that is stuck after a few.
+pub const PATIENCE: Duration = Duration::from_secs(30);
+
+/// Waits for all that was given to the card, and no longer than `most`.
+fn wait_for(device: &wgpu::Device, most: Duration) -> Result<(), String> {
+    match device.poll(wgpu::PollType::Wait { submission_index: None, timeout: Some(most) }) {
+        Ok(_) => Ok(()),
+        Err(wgpu::PollError::Timeout) => Err(no_answer(most)),
+        Err(e) => Err(e.to_string()),
+    }
+}
+
+/// What is said of a card that does not answer.
+pub fn no_answer(after: Duration) -> String {
+    format!("the graphics card has not answered for {} seconds", after.as_secs())
+}
+
 /// Runs calls to the graphics card and gives what went wrong as an error, whether wgpu reports
 /// it or panics, as it does when a lost device is waited for.
 fn guarded<T>(device: &wgpu::Device, f: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
@@ -56,8 +75,20 @@ fn guarded<T>(device: &wgpu::Device, f: impl FnOnce() -> Result<T, String>) -> R
     Err(first.lines().map(str::trim).filter(|l| !l.is_empty()).take(4).collect::<Vec<_>>().join(" "))
 }
 
-/// A device and queue of its own, for rendering without a window.
+/// A device and queue of its own, for rendering without a window. One is enough for a program:
+/// a graphics driver was seen to stop for good where one thread asked for a device while
+/// another used its own (NVIDIA 621.40, Vulkan).
 pub fn headless_device() -> Result<(wgpu::Device, wgpu::Queue, String), String> {
+    // (the driver is asked by another thread, which is left alone if it never comes back)
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::Builder::new().name("graphics card".into()).spawn(move || tx.send(new_device())).map_err(|e| e.to_string())?;
+    rx.recv_timeout(PATIENCE).map_err(|e| match e {
+        std::sync::mpsc::RecvTimeoutError::Timeout => no_answer(PATIENCE),
+        std::sync::mpsc::RecvTimeoutError::Disconnected => "the graphics driver failed".into(),
+    })?
+}
+
+fn new_device() -> Result<(wgpu::Device, wgpu::Queue, String), String> {
     let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
     let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
         power_preference: wgpu::PowerPreference::HighPerformance,
@@ -438,9 +469,13 @@ impl GpuTracer {
         guarded(&self.device, || self.device.poll(wgpu::PollType::Poll).map(drop).map_err(|e| e.to_string()))
     }
 
-    /// Waits for the queued samples to finish.
+    /// Waits for the queued samples to finish; an error if they do not in [`PATIENCE`].
     pub fn wait(&self) -> Result<(), String> {
-        guarded(&self.device, || self.device.poll(wgpu::PollType::wait_indefinitely()).map(drop).map_err(|e| e.to_string()))
+        self.wait_at_most(PATIENCE)
+    }
+
+    pub(crate) fn wait_at_most(&self, most: Duration) -> Result<(), String> {
+        guarded(&self.device, || wait_for(&self.device, most))
     }
 
     /// The image as it stands (waits for the GPU).
@@ -469,8 +504,8 @@ impl GpuTracer {
         slice.map_async(wgpu::MapMode::Read, move |r| {
             let _ = tx.send(r);
         });
-        self.device.poll(wgpu::PollType::wait_indefinitely()).map_err(|e| format!("GPU: {e}"))?;
-        rx.recv().map_err(|e| e.to_string())?.map_err(|e| format!("GPU readback: {e}"))?;
+        wait_for(&self.device, PATIENCE)?;
+        rx.recv_timeout(PATIENCE).map_err(|e| e.to_string())?.map_err(|e| format!("GPU readback: {e}"))?;
         let data = slice.get_mapped_range().map_err(|e| format!("GPU readback: {e:?}"))?;
         let mut rgba = Vec::with_capacity(w * h * 4);
         for y in 0..h {

@@ -15,6 +15,13 @@ fn at_once<T>(f: impl Future<Output = T>) -> T {
     }
 }
 
+/// Held by each test with a graphics card, as its first: one at a time. A driver was seen to stop
+/// for good where one thread asked for a device while another used its own.
+pub(super) fn alone() -> std::sync::MutexGuard<'static, ()> {
+    static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    ONE.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 /// A graphics card as the window has it, or none.
 pub(super) fn card() -> Option<egui_wgpu::RenderState> {
     card_with(wgpu::Limits::default(), wgpu::Backends::PRIMARY)
@@ -173,6 +180,7 @@ impl Screen {
 /// taken away.
 #[test]
 fn the_view_shows_pictures_where_they_are() {
+    let _alone = alone();
     use construct_model::decal::{BodyPicture, Decal};
     let Some(rs) = card().filter(|rs| construct_render::gpu::can_trace(&rs.adapter)) else { return eprintln!("no graphics card: not tested") };
     let png = |w: u32, h: u32, px: &[[u8; 4]]| {
@@ -231,6 +239,7 @@ fn the_view_shows_pictures_where_they_are() {
 /// in its sampling leaves no specks.
 #[test]
 fn a_black_picture_has_no_specks() {
+    let _alone = alone();
     use construct_model::decal::BodyPicture;
     let Some(rs) = card().filter(|rs| construct_render::gpu::can_trace(&rs.adapter)) else { return eprintln!("no graphics card: not tested") };
     let mut png = vec![];
@@ -259,6 +268,7 @@ fn a_black_picture_has_no_specks() {
 /// own backend. The depth texture is used as egui makes the window's.
 #[test]
 fn the_whole_window_is_drawn_on_opengl() {
+    let _alone = alone();
     let limits = wgpu::Limits { max_texture_dimension_2d: 8192, ..wgpu::Limits::downlevel_webgl2_defaults() };
     let seen = [wgpu::Backends::PRIMARY, wgpu::Backends::GL].map(|backends| {
         let rs = card_with(limits.clone(), backends).filter(|rs| construct_render::gpu::can_trace(&rs.adapter))?;
@@ -283,6 +293,7 @@ fn the_whole_window_is_drawn_on_opengl() {
 /// starts, and a body with a picture is drawn, plain.
 #[test]
 fn a_device_without_storage_buffers_shows_bodies_plain() {
+    let _alone = alone();
     let limits = wgpu::Limits { max_texture_dimension_2d: 8192, ..wgpu::Limits::downlevel_webgl2_defaults() };
     assert_eq!(limits.max_storage_buffers_per_shader_stage, 0);
     // such a device of the card's own backend, and OpenGL itself where there is one
@@ -350,6 +361,7 @@ fn median(mut v: Vec<f64>) -> [f64; 3] {
 #[test]
 #[ignore = "a measurement: cargo test -p construct-app how_long -- --ignored --nocapture"]
 fn how_long_a_frame_takes() {
+    let _alone = alone();
     // CONSTRUCT_PICTURE: with that picture all over it; CONSTRUCT_LIGHT: in the light of the render
     let Some(rs) = card() else { return eprintln!("no graphics card") };
     eprintln!("{}", rs.adapter.get_info().name);
@@ -433,6 +445,7 @@ pub(super) fn large(size: &str) -> Run {
 #[test]
 #[ignore = "a measurement: CONSTRUCT_LARGE=1000000 cargo test -p construct-app large_design -- --ignored --nocapture"]
 fn how_a_large_design_does() {
+    let _alone = alone();
     let Some(rs) = card() else { return eprintln!("no graphics card") };
     let size = std::env::var("CONSTRUCT_LARGE").unwrap_or("1000000".into());
     let at = Instant::now();
@@ -550,6 +563,7 @@ fn boxes_leave_nothing_out() {
 /// kinds of graphics.
 #[test]
 fn what_is_marked_has_that_colour_and_nothing_else_changes() {
+    let _alone = alone();
     // OpenGL does not give the last of 255 steps the same each time, for the same drawing too
     let apart = |a: &[[u8; 3]], b: &[[u8; 3]]| a.iter().zip(b).filter(|(a, b)| (0..3).any(|c| a[c].abs_diff(b[c]) > 1)).count();
     let mut cards = 0;
@@ -612,6 +626,7 @@ fn what_is_marked_has_that_colour_and_nothing_else_changes() {
 /// show.
 #[test]
 fn clear_materials_are_seen_through() {
+    let _alone = alone();
     use construct_model::look::Surface;
     let mut cards = 0;
     for rs in [card(), card_with(wgpu::Limits::downlevel_webgl2_defaults(), wgpu::Backends::GL)].into_iter().flatten() {
@@ -685,6 +700,7 @@ fn clear_materials_are_seen_through() {
 /// The axes are seen all along, not a line of the grid in their place, wherever one looks.
 #[test]
 fn the_axes_are_not_lost_in_the_grid() {
+    let _alone = alone();
     let Some(rs) = card() else { return eprintln!("no graphics card: not tested") };
     let screen = Screen::new(rs);
     let mut r = Run::new();
@@ -708,6 +724,7 @@ fn the_axes_are_not_lost_in_the_grid() {
 /// neither shades nor mirrors itself.
 #[test]
 fn the_view_can_have_the_light_of_the_render() {
+    let _alone = alone();
     use construct_model::look::Surface;
     let block = 10usize;
     let (w, h) = (SIZE[0] as usize / block, SIZE[1] as usize / block);

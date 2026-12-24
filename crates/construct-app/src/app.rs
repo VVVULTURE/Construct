@@ -10303,7 +10303,7 @@ impl App {
                 Ok(tracer) => {
                     let view = tracer.texture().create_view(&Default::default());
                     let tex = rs.renderer.write().register_native_texture(&rs.device, &view, egui_wgpu::wgpu::FilterMode::Linear);
-                    by = Some(Tracing::Card { tracer: Box::new(tracer), tex, idle: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true)) });
+                    by = Some(Tracing::Card { tracer: Box::new(tracer), tex, idle: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true)), since: std::time::Instant::now() });
                 }
                 // the model may be too much for this card, and the next one not
                 Err(e) => self.error(format!("The graphics card could not render this, so the processor does: {e}")),
@@ -10371,7 +10371,7 @@ impl App {
                 // the seconds go on between two rounds
                 return ctx.request_repaint_after(std::time::Duration::from_millis(100));
             }
-            Tracing::Card { tracer, idle, .. } => {
+            Tracing::Card { tracer, idle, since, .. } => {
                 failed = failed.or(tracer.poll().err());
                 if failed.is_none() && idle.load(std::sync::atomic::Ordering::Acquire) {
                     if left == Some(0) {
@@ -10381,6 +10381,7 @@ impl App {
                         let per = (3_000_000 / (w * h).max(1)).clamp(1, 16);
                         let spp = left.map_or(per, |l| per.min(l));
                         idle.store(false, std::sync::atomic::Ordering::Release);
+                        *since = std::time::Instant::now();
                         let flag = idle.clone();
                         let c2 = ctx.clone();
                         failed = tracer
@@ -10390,6 +10391,8 @@ impl App {
                             })
                             .err();
                     }
+                } else if failed.is_none() && since.elapsed() > construct_render::gpu::PATIENCE {
+                    failed = Some(construct_render::gpu::no_answer(construct_render::gpu::PATIENCE));
                 }
             }
         }
@@ -13261,6 +13264,8 @@ enum Tracing {
         tex: egui::TextureId,
         /// Set once the last batch of samples is done.
         idle: std::sync::Arc<std::sync::atomic::AtomicBool>,
+        /// When that batch began.
+        since: std::time::Instant,
     },
     Processor {
         render: construct_render::cpu::CpuRender,

@@ -1282,10 +1282,16 @@ mod tests {
         Mesh { positions, indices, color: [0.7, 0.72, 0.78], finish: Finish::default(), cover: None, layers: vec![], place: Affine3A::IDENTITY }
     }
 
+    /// One device for all tests: see [`gpu::headless_device`].
+    fn device() -> Result<(wgpu::Device, wgpu::Queue, String), String> {
+        static ONE: std::sync::OnceLock<Result<(wgpu::Device, wgpu::Queue, String), String>> = std::sync::OnceLock::new();
+        ONE.get_or_init(gpu::headless_device).clone()
+    }
+
     /// The mean colour of the picture's middle, on each tracer there is.
     fn middle(sc: &Scene, cam: &Camera, s: &Settings) -> Vec<[f32; 3]> {
         let mut all = vec![render_scene(sc, cam, s, None)];
-        if let Ok((d, q, _)) = gpu::headless_device() {
+        if let Ok((d, q, _)) = device() {
             all.push(gpu::render_gpu(&d, &q, sc, cam, s).unwrap());
         }
         let near = |im: &Image, c: usize| (25..35).flat_map(|y| (25..35).map(move |x| (x, y))).map(|(x, y)| im.pixel(x, y)[c] as f32).sum::<f32>() / 100.0;
@@ -1412,7 +1418,7 @@ mod tests {
     /// 4000 x 3000 takes more than the 128 MB a buffer has at the least: it is made or refused.
     #[test]
     fn a_large_picture_is_made_or_refused() {
-        let Ok((d, q, _)) = gpu::headless_device() else { return };
+        let Ok((d, q, _)) = device() else { return };
         let sc = Scene::new(&[cube(Vec3::ZERO, 2.0)]);
         let large = gpu::GpuTracer::new(&d, &q, &sc, 4000, 3000).map(|_| ());
         assert_eq!(large.is_ok(), 4000 * 3000 * 16 <= d.limits().max_storage_buffer_binding_size as u64, "{large:?}");
@@ -1439,7 +1445,7 @@ mod tests {
         };
         // straight down, 32.5 to the edge: a pixel is 1 wide, the middle one at 0
         let cam = Camera { eye: Vec3::new(0.0, 0.0, 30.0), target: Vec3::ZERO, up: Vec3::Y, fov_y: 0.5, ortho_half_height: Some(32.5) };
-        let gpu = gpu::headless_device();
+        let gpu = device();
         let render = |sc: &Scene, s: &Settings| -> Vec<Image> {
             let mut all = vec![render_scene(sc, &cam, s, None)];
             if let Ok((d, q, _)) = &gpu {
@@ -1637,7 +1643,7 @@ mod tests {
     /// samples settle the noise. Skipped (with a note) where there is no GPU adapter.
     #[test]
     fn gpu_matches_cpu_and_converges() {
-        let Ok((dev, q, name)) = gpu::headless_device() else {
+        let Ok((dev, q, name)) = device() else {
             eprintln!("no GPU adapter: GPU render test skipped");
             return;
         };
@@ -1777,7 +1783,7 @@ mod tests {
     #[test]
     fn a_picture_lies_on_a_surface_as_paint() {
         use picture::tests::picture;
-        let gpu = gpu::headless_device().map_err(|e| eprintln!("no GPU adapter: only the CPU was tested: {e}")).ok();
+        let gpu = device().map_err(|e| eprintln!("no GPU adapter: only the CPU was tested: {e}")).ok();
         let cam = Camera { eye: Vec3::new(0.0, -40.0, 0.0), target: Vec3::ZERO, up: Vec3::Z, fov_y: 0.5, ortho_half_height: Some(6.0) };
         let st = Settings { width: 60, height: 60, samples: 64, ground: false, ..Default::default() };
         let place = Place { origin: Vec3::new(0.0, -5.0, 0.0), across: Vec3::X, up: Vec3::Z, out: -Vec3::Y, radius: 0.0 };
@@ -1841,7 +1847,7 @@ mod tests {
     #[test]
     fn a_part_takes_its_patterns_and_pictures_along() {
         use picture::tests::picture;
-        let gpu = gpu::headless_device().map_err(|e| eprintln!("no GPU adapter: only the CPU was tested: {e}")).ok();
+        let gpu = device().map_err(|e| eprintln!("no GPU adapter: only the CPU was tested: {e}")).ok();
         let four = std::sync::Arc::new(picture(2, 2, |x, y| [[250, 30, 20, 255], [30, 240, 20, 255], [20, 40, 230, 255], [200, 200, 20, 255]][x + 2 * y]));
         let layer = Layer { picture: four.clone(), place: Place { origin: Vec3::new(5.0, 0.0, 0.0), across: Vec3::Y, up: Vec3::Z, out: Vec3::X, radius: 0.0 }, at: glam::Vec2::ZERO, angle: 0.0, size: glam::Vec2::splat(6.0), opacity: 1.0 };
         let wood = Finish { pattern: Pattern::Wood, ..Finish::MATTE };
@@ -1932,24 +1938,18 @@ mod tests {
         assert_eq!(r.samples(), n);
     }
 
-    /// A graphics card that is gone gives an error each time, and never takes the program down.
+    /// A card that takes too long is an error that says so, and one that is only slow goes on.
     #[test]
-    fn a_lost_graphics_card_is_an_error_and_no_panic() {
-        let Ok((dev, q, _)) = gpu::headless_device() else { return eprintln!("no GPU adapter: not tested") };
+    fn no_wait_is_without_an_end() {
+        let Ok((dev, q, _)) = device() else { return eprintln!("no GPU adapter: not tested") };
         let meshes = vec![cube(Vec3::ZERO, 10.0)];
-        let (sc, cam) = (Scene::new(&meshes), Camera::fit(&meshes, -60.0, 30.0));
-        let s = Settings { width: 32, height: 32, samples: 4, ..Default::default() };
-        let mut t = gpu::GpuTracer::new(&dev, &q, &sc, 32, 32).unwrap();
-        t.restart(&cam, &s).unwrap();
-        t.step(1).unwrap();
-        dev.destroy();
-        // it is told at the latest when the samples are waited for
-        let told = t.step(1).and_then(|()| t.wait()).and_then(|()| t.read().map(drop));
-        assert!(told.is_err());
-        for _ in 0..2 {
-            assert!(gpu::render_gpu(&dev, &q, &sc, &cam, &s).is_err());
-            assert!(gpu::GpuTracer::new(&dev, &q, &sc, 32, 32).is_err());
-        }
+        let mut t = gpu::GpuTracer::new(&dev, &q, &Scene::new(&meshes), 1024, 1024).unwrap();
+        t.restart(&Camera::fit(&meshes, -60.0, 30.0), &Settings { width: 1024, height: 1024, ..Default::default() }).unwrap();
+        t.step(16).unwrap();
+        let e = t.wait_at_most(std::time::Duration::ZERO).unwrap_err();
+        assert_eq!(e, "the graphics card has not answered for 0 seconds");
+        t.wait().unwrap();
+        assert_eq!(t.read().unwrap().rgba.len(), 4 << 20);
     }
 
     /// A turntable GIF: frames added one at a time, scaled down to the width limit, looping;
