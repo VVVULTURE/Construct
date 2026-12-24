@@ -295,23 +295,23 @@ impl Words {
         let deg = if angle { "°" } else { "" };
         // a tolerance is finer than the size: to the micrometre in every unit
         let places = spec.decimals.max(if angle { 3 } else { 3 + per.log10().ceil().max(0.0) as u8 });
-        let fine = |x: f64| trim_to(x / per, places);
+        let fine = |x: f64| pointed(spec, &trim_to(x / per, places));
         let same = |a: f64, b: f64| {
-            let n = [a, b].map(|x| fine(x).split_once('.').map_or(0, |(_, f)| f.len())).into_iter().max().unwrap_or(0);
-            [a, b].map(|x| format!("{:.n$}", x / per))
+            let n = [a, b].map(|x| trim_to(x / per, places).split_once('.').map_or(0, |(_, f)| f.len())).into_iter().max().unwrap_or(0);
+            [a, b].map(|x| pointed(spec, &format!("{:.n$}", x / per)))
         };
         let stacked = |upper: f64, lower: f64| {
             let t = same(upper, lower);
             let [u, l] = [(upper, &t[0]), (lower, &t[1])].map(|(x, t)| {
-                let zero = t.chars().all(|c| matches!(c, '0' | '.' | '-'));
+                let zero = t.chars().all(|c| matches!(c, '0' | '.' | ',' | '-'));
                 if zero { "0".to_string() } else { format!("{}{t}{deg}", if x > 0.0 { "+" } else { "" }) }
             });
             (u, l)
         };
         let order = |upper: f64, lower: f64| if upper >= lower && upper.is_finite() && lower.is_finite() { Ok(()) } else { Err("its upper tolerance is below the lower one".to_string()) };
         let number = match &d.label {
-            Some(l) if d.tolerance.is_none() => format!("{}{l}", d.prefix),
-            _ => format!("{}{sym}{}{deg}", d.prefix, trim_to(value / per, spec.decimals)),
+            Some(l) if d.tolerance.is_none() => format!("{}{}", d.prefix, pointed(spec, l)),
+            _ => format!("{}{sym}{}{deg}", d.prefix, pointed(spec, &trim_to(value / per, spec.decimals))),
         };
         let mut w = Words { small: spec.standard.height(2.5), before: number, stack: None, after: d.suffix.clone() };
         match &d.tolerance {
@@ -484,7 +484,7 @@ fn hole_rows(spec: &Spec, v: &Placed, curves: &[ViewCurve], origin: DVec3) -> Re
             g = (g - 1) / 26;
         }
         let name = format!("{letters}{n}");
-        rows.push(vec![name.clone(), num(at.x - o.x), num(at.y - o.y), size.clone()]);
+        rows.push([&name, &num(at.x - o.x), &num(at.y - o.y), size].map(|t| pointed(spec, t)).to_vec());
         if !v.hides(*at) {
             names.push((v.to_sheet(*at) + DVec2::splat(wide * v.scale * std::f64::consts::FRAC_1_SQRT_2 + 0.6), name));
         }
@@ -1112,7 +1112,7 @@ fn conform(items: &mut [Item], standard: Standard) {
 fn caption(spec: &Spec, kind: ViewKind, scale: f64, sheet: f64) -> String {
     match kind {
         ViewKind::Iso if spec.explode != 0.0 => "EXPLODED ISOMETRIC".into(),
-        _ if scale != sheet => format!("{} ({})", spec.title_of(kind), scale_label(scale)),
+        _ if scale != sheet => format!("{} ({})", spec.title_of(kind), pointed(spec, &scale_label(scale))),
         _ => spec.title_of(kind),
     }
 }
@@ -1125,10 +1125,12 @@ const CAPTION: f64 = 6.0;
 /// The box round something drawn; words at about 0.6 of their height a letter.
 fn boxed(i: &Item) -> Rect {
     match i {
-        Item::Text { at, height, text, anchor, .. } => {
+        Item::Text { at, height, text, anchor, turn } => {
             let w = text.chars().count() as f64 * height * 0.6;
-            let x = at.x - match anchor { Anchor::Start => 0.0, Anchor::Middle => w / 2.0, Anchor::End => w };
-            (DVec2::new(x, at.y), DVec2::new(x + w, at.y + height * 0.72))
+            let x = -match anchor { Anchor::Start => 0.0, Anchor::Middle => w / 2.0, Anchor::End => w };
+            let u = DVec2::from_angle(*turn);
+            let c = [(x, 0.0), (x + w, 0.0), (x, height * 0.72), (x + w, height * 0.72)].map(|(x, y)| *at + u * x + u.perp() * y);
+            c.into_iter().fold((DVec2::MAX, DVec2::MIN), |(lo, hi), p| (lo.min(p), hi.max(p)))
         }
         Item::Line { pts, .. } | Item::Fill { pts } => pts.iter().fold((DVec2::MAX, DVec2::MIN), |(lo, hi), p| (lo.min(*p), hi.max(*p))),
         Item::Image { lo, hi, .. } => (*lo, *hi),
@@ -1144,13 +1146,54 @@ fn cut_marks(spec: &Spec, v: &Placed) -> Result<Vec<Item>, String> {
     Ok(items)
 }
 
+/// The overall size across a view, or up it, on a line `off` below or left of it.
+fn overall(items: &mut Vec<Item>, spec: &Spec, v: &Placed, off: f64, across: bool) -> Result<(), String> {
+    let per = unit_mm(&spec.unit).ok_or_else(|| format!("unknown unit {}", spec.unit))?;
+    let (size, to) = if across { (v.true_size().x, DVec2::new(v.size.x, 0.0)) } else { (v.true_size().y, DVec2::new(0.0, v.size.y)) };
+    crate::dimension(items, spec.standard, v.at, v.at + to, -off, pointed(spec, &trim_to(size / per, spec.decimals)), across);
+    Ok(())
+}
+
+fn has_overall(spec: &Spec, kind: ViewKind) -> bool {
+    spec.dimensions && matches!(kind, ViewKind::Front | ViewKind::Top | ViewKind::Right)
+}
+
+/// How far the lines of the overall sizes stand below and left of a view: 8 mm, or as much
+/// more as keeps them clear of the lines of sections.
+fn overall_at(spec: &Spec, v: &Placed) -> Result<DVec2, String> {
+    let mut off = DVec2::splat(8.0);
+    if !has_overall(spec, v.kind) {
+        return Ok(off);
+    }
+    let marks: Vec<Rect> = cut_marks(spec, v)?.iter().map(boxed).collect();
+    let under = v.at - marks.iter().fold(v.at, |m, b| m.min(b.0));
+    for (i, across) in [(1, true), (0, false)] {
+        let mut size = Vec::new();
+        overall(&mut size, spec, v, off[i], across)?;
+        // its line, arrowheads and figures, not the two lines out to them
+        let hit = |s: &Item| { let s = boxed(s); marks.iter().any(|m| overlap(m, &(s.0 - 0.5, s.1 + 0.5))) };
+        if size[2..].iter().any(hit) {
+            // room for the figures over the line, where they stand there
+            let figures = if across || spec.standard == Standard::Iso { 3.5 } else { 0.0 };
+            off[i] = off[i].max(under[i] + 1.0 + figures);
+        }
+    }
+    Ok(off)
+}
+
 /// How far the lines of the sections on a view reach past it, left and below, then right and
-/// above, and how far under the view its name `text` stands to be clear of them, where it
-/// would stand at `usual`.
+/// above, and how far under the view its name `text` stands to be clear of them and of the
+/// overall sizes, where it would stand at `usual`.
 fn reach(spec: &Spec, v: &Placed, text: &str, usual: f64) -> Result<(DVec2, DVec2, f64), String> {
+    let sizes = overall_at(spec, v)?;
+    let usual = usual.max(if sizes.y > 8.0 { sizes.y + 3.0 + spec.standard.letters() * 0.72 } else { 0.0 });
     let marks: Vec<Rect> = cut_marks(spec, v)?.iter().map(boxed).collect();
     let (lo, hi) = marks.iter().fold((v.at, v.at + v.size), |m, b| (m.0.min(b.0), m.1.max(b.1)));
-    let (under, over) = (v.at - lo, hi - v.at - v.size);
+    let (mut under, over) = (v.at - lo, hi - v.at - v.size);
+    // sizes further out take as much more room
+    if sizes.x > 8.0 {
+        under.x = under.x.max(15.0 + sizes.x - 4.0);
+    }
     let name = boxed(&label_at(spec.standard, v.at + DVec2::new(v.size.x / 2.0, -usual), text.into()));
     let near = (name.0 - 1.0, name.1 + 1.0);
     let base = if marks.iter().any(|m| overlap(m, &near)) { usual.max(under.y + 1.0 + spec.standard.letters() * 0.72) } else { usual };
@@ -1663,7 +1706,7 @@ pub fn dimension(spec: &Spec, v: &Placed, d: &Dim) -> Result<(Vec<Item>, DimBox)
                 return Err("a chamfer is measured from an edge it slants away from".into());
             }
             // the angle comes after the size and its tolerance
-            let angle = trim_to(up.atan2(along).to_degrees(), spec.decimals);
+            let angle = pointed(spec, &trim_to(up.atan2(along).to_degrees(), spec.decimals));
             let d = Dim { suffix: format!(" × {angle}°{}", d.suffix), ..d.clone() };
             let text = Words::of(spec, &d, "", along, false, false)?;
             let half = text.half();
@@ -1934,7 +1977,6 @@ pub fn compose(views: &[ViewData], spec: &Spec) -> Result<(Page, Vec<(Part, Stri
         if round.is_some() {
             items.push(line(circle(v.centre(), v.size.x / 2.0, 0.0, std::f64::consts::TAU, 72), Pen::Thin));
         }
-        let overall = spec.dimensions && matches!(v.kind, ViewKind::Front | ViewKind::Top | ViewKind::Right);
         // under the overall sizes, or the balloons, where there are any
         let bare = match v.kind {
             ViewKind::Section(_) | ViewKind::Detail(_) => true,
@@ -1945,11 +1987,10 @@ pub fn compose(views: &[ViewData], spec: &Spec) -> Result<(Page, Vec<(Part, Stri
         let name = caption(spec, v.kind, v.scale, k);
         let low = reach(spec, v, &name, drop + 3.5 + high)?.2;
         items.push(label_at(spec.standard, v.at + DVec2::new(v.size.x / 2.0, -low), name));
-        if overall {
-            let per = unit_mm(&spec.unit).ok_or_else(|| format!("unknown unit {}", spec.unit))?;
-            let e = v.true_size() / per;
-            crate::dimension(&mut items, spec.standard, v.at, v.at + DVec2::new(v.size.x, 0.0), -8.0, trim_to(e.x, spec.decimals), true);
-            crate::dimension(&mut items, spec.standard, v.at, v.at + DVec2::new(0.0, v.size.y), -8.0, trim_to(e.y, spec.decimals), false);
+        if has_overall(spec, v.kind) {
+            let off = overall_at(spec, v)?;
+            overall(&mut items, spec, v, off.y, true)?;
+            overall(&mut items, spec, v, off.x, false)?;
         }
         items.extend(cut_marks(spec, v)?);
         for d in spec.details.iter().filter(|d| d.of == v.kind) {
@@ -2009,7 +2050,7 @@ pub fn compose(views: &[ViewData], spec: &Spec) -> Result<(Page, Vec<(Part, Stri
                     items.extend(names.into_iter().map(|(at, text)| Item::Text { at, height: 2.5, text, anchor: Anchor::Start, turn: 0.0 }));
                     // what is measured from
                     items.push(line(circle(tip, 1.2, 0.0, std::f64::consts::TAU, 16), Pen::Thin));
-                    items.push(Item::Text { at: tip + DVec2::new(-1.6, -3.6), height: 2.5, text: "0,0".into(), anchor: Anchor::End, turn: 0.0 });
+                    items.push(Item::Text { at: tip + DVec2::new(-1.6, -3.6), height: 2.5, text: if spec.comma { "0; 0" } else { "0,0" }.into(), anchor: Anchor::End, turn: 0.0 });
                 }
                 Err(e) => faults.push((Part::Mark(m.id), e)),
             }
@@ -2060,6 +2101,25 @@ mod tests {
                             }
                             let names: Vec<_> = page.items.iter().filter(|i| matches!(i, Item::Text { text, .. } if text.len() > 2 && page.views.iter().any(|v| spec.title_of(v.kind) == *text))).map(boxed).collect();
                             assert_eq!(names.len(), 5);
+                            // the figures and lines of the overall sizes, but not the lines out to them
+                            let sizes: Vec<Rect> = if dimensions {
+                                let mut all = Vec::new();
+                                let at = |i: &Item, k: usize| matches!(i, Item::Line { pts, pen: Pen::Thin } if pts.len() == 2 && (pts[0][k] - pts[1][k]).abs() < 1e-9 && ((pts[0][1 - k] - v.at[1 - k]).abs() < 1e-9 && (pts[1][1 - k] - v.at[1 - k] - v.size[1 - k]).abs() < 1e-9) && pts[0][k] < v.at[k] - 7.0);
+                                for (k, value) in [(1, w), (0, tall)] {
+                                    let l = page.items.iter().position(|i| at(i, k)).expect("an overall size");
+                                    all.extend(page.items[l..l + 4].iter().map(boxed));
+                                    assert!(matches!(&page.items[l + 3], Item::Text { text, .. } if *text == trim_to(value, 3)));
+                                }
+                                all
+                            } else {
+                                vec![]
+                            };
+                            if marks.iter().map(boxed).any(|m| sizes.iter().any(|n| overlap(&m, n))) {
+                                wrong.push(format!("on an overall size: {what}"));
+                            }
+                            if sizes.iter().any(|s| names.iter().any(|n| overlap(s, n)) || s.0.cmplt(lo).any()) {
+                                wrong.push(format!("an overall size on a name or the frame: {what}"));
+                            }
                             if marks.iter().map(boxed).any(|m| names.iter().any(|n| overlap(&m, n))) {
                                 wrong.push(format!("on a name: {what}"));
                             }
@@ -2069,6 +2129,36 @@ mod tests {
             }
         }
         assert!(wrong.is_empty(), "{} wrong:\n{}", wrong.len(), wrong.join("\n"));
+    }
+
+    /// A decimal comma stands in every number the sheet works out, and in nothing typed.
+    #[test]
+    fn a_decimal_comma_is_a_choice() {
+        let lin = |id, tolerance| Dim { id, view: ViewKind::Front, shape: DimShape::Linear { a: DVec3::ZERO, b: DVec3::new(12.5, 0.0, 0.0), dir: DimDir::Horizontal, jog: false }, offset: DVec2::new(0.0, 30.0 + 10.0 * id as f64), prefix: "v1.2 ".into(), suffix: String::new(), tolerance, label: None };
+        let mut thread = Dim { prefix: "4x ".into(), ..lin(3, None) };
+        thread.label = Some("M3x0.5".into());
+        let part = PartRow { item: 1, name: "Pin 2.5".into(), material: "S1.4".into(), qty: 1, mass_g: Some(7.25), properties: vec![] };
+        let mut spec = Spec {
+            scale: Some(0.4),
+            dims: vec![lin(0, None), lin(1, Some(Tolerance::Deviations { upper: 0.25, lower: 0.0 })), lin(2, Some(Tolerance::Limits { upper: 0.1, lower: -0.1 })), thread],
+            general: "±0.1".into(),
+            parts: vec![part],
+            details: vec![DetailDef { name: 'D', of: ViewKind::Front, at: [5.0, 5.0], radius: 3.0, factor: 1.0 }],
+            ..Default::default()
+        };
+        let views: Vec<_> = block().into_iter().chain([ViewData { kind: ViewKind::Detail('D'), curves: vec![], cut: vec![] }]).collect();
+        let mut all = |comma| -> Vec<String> {
+            spec.comma = comma;
+            compose(&views, &spec).unwrap().0.items.iter().filter_map(|i| if let Item::Text { text, .. } = i { Some(text.clone()) } else { None }).collect()
+        };
+        let (points, commas) = (all(false), all(true));
+        for (a, b) in [("v1.2 12.5", "v1.2 12,5"), ("+0.25", "+0,25"), ("12.6", "12,6"), ("12.4", "12,4"), ("4x M3x0.5", "4x M3x0,5"), ("7.2", "7,2"), ("SCALE 1:2.5", "SCALE 1:2,5")] {
+            assert!(points.iter().any(|t| t == a) && commas.iter().any(|t| t == b) && !commas.iter().any(|t| t == a), "{a} {b}: {points:?} {commas:?}");
+        }
+        assert!(["Pin 2.5", "S1.4", "TOLERANCES ±0.1", "0"].iter().all(|t| commas.iter().any(|x| x == t)), "{commas:?}");
+        // off for every standard, and not written where it is off
+        assert!([Standard::Plain, Standard::Iso, Standard::Asme].iter().all(|s| !Spec { standard: *s, ..Default::default() }.comma));
+        assert!(!serde_json::to_string(&Spec::default()).unwrap().contains("comma"));
     }
 
     /// The sources are named at [`Standard`].

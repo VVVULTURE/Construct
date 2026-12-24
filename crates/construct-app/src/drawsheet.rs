@@ -1807,6 +1807,8 @@ impl App {
                     }
                 });
                 ui.add(egui::DragValue::new(&mut s.decimals).range(0..=6).suffix(" places"));
+                let r = ui.checkbox(&mut s.comma, "Comma").on_hover_text("0,5 in place of 0.5, in sizes, hole tables, masses and scales; what you type stays");
+                marks.push(("sheet-comma".into(), r.rect));
             });
             ui.end_row();
             for (l, t, k) in [("Title", &mut s.title, "sheet-title"), ("Number", &mut s.number, "sheet-number"), ("Company", &mut s.company, "sheet-company"), ("Drawn by", &mut s.drawn_by, "sheet-by"), ("Date", &mut s.date, "sheet-date"), ("Tolerances", &mut s.general, "sheet-general")] {

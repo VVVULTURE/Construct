@@ -198,6 +198,7 @@ fn settings(to: &mut Spec, from: &Spec) {
     to.general = from.general.clone();
     to.unit = from.unit.clone();
     to.decimals = from.decimals;
+    to.comma = from.comma;
     // a view with something drawn on it stays
     let used: Vec<ViewKind> = to.sections.iter().map(|s| s.of).chain(to.details.iter().map(|d| d.of)).collect();
     to.omit = from.omit.iter().copied().filter(|k| !used.contains(k)).collect();

@@ -171,6 +171,9 @@ pub struct Spec {
     /// Most decimal places in a dimension.
     #[serde(default = "three")]
     pub decimals: u8,
+    /// Numbers have a decimal comma: sizes, hole tables, masses and scales, not what the user typed.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub comma: bool,
     /// Centre lines through round features, and marks at the centres of those seen end on.
     #[serde(default)]
     pub centres: bool,
@@ -395,6 +398,7 @@ impl Default for Spec {
             omit: Vec::new(),
             unit: mm(),
             decimals: 3,
+            comma: false,
             centres: true,
             bolt_circles: false,
             rounds: Vec::new(),
@@ -742,6 +746,16 @@ fn trim(v: f64) -> String {
 }
 
 /// A number with at most this many places, without trailing zeros.
+/// The points between two figures as the sheet has them.
+pub(crate) fn pointed(spec: &Spec, text: &str) -> String {
+    if !spec.comma {
+        return text.into();
+    }
+    let c: Vec<char> = text.chars().collect();
+    let figure = |i: Option<usize>| i.and_then(|i| c.get(i)).is_some_and(char::is_ascii_digit);
+    c.iter().enumerate().map(|(i, x)| if *x == '.' && figure(i.checked_sub(1)) && figure(Some(i + 1)) { ',' } else { *x }).collect()
+}
+
 pub(crate) fn trim_to(v: f64, places: u8) -> String {
     let s = format!("{v:.*}", places.min(9) as usize);
     if s.contains('.') { s.trim_end_matches('0').trim_end_matches('.').to_string() } else { s }
@@ -814,7 +828,7 @@ fn frame(spec: &Spec, k: f64) -> Vec<Item> {
     text(&mut items, DVec2::new(tb_lo.x + 3.0, MARGIN + 2.0 * row + 3.0), 5.0, fitted(&spec.title, TITLE_W - 6.0, 5.0));
     text(&mut items, DVec2::new(tb_lo.x + 3.0, MARGIN + row + 3.5), 3.0, format!("DRAWN {}", spec.drawn_by));
     text(&mut items, DVec2::new(tb_lo.x + 3.0, MARGIN + 3.5), 3.0, format!("DATE {}", spec.date));
-    text(&mut items, DVec2::new(split + 3.0, MARGIN + row + 3.5), 3.0, format!("SCALE {}", scale_label(k)));
+    text(&mut items, DVec2::new(split + 3.0, MARGIN + row + 3.5), 3.0, format!("SCALE {}", pointed(spec, &scale_label(k))));
     text(&mut items, DVec2::new(split + 3.0, MARGIN + 3.5), 3.0, format!("UNITS {}  {}", spec.unit, match spec.projection {
         Projection::ThirdAngle => "3RD ANGLE",
         Projection::FirstAngle => "1ST ANGLE",
@@ -923,7 +937,7 @@ fn frame(spec: &Spec, k: f64) -> Vec<Item> {
                 with(
                     [p.item.to_string(), p.name.clone(), p.material.clone()],
                     more.iter().map(|n| property(&p.properties, n).to_string()).collect(),
-                    [p.qty.to_string(), p.mass_g.map(|m| format!("{m:.1}")).unwrap_or_default()],
+                    [p.qty.to_string(), p.mass_g.map(|m| pointed(spec, &format!("{m:.1}"))).unwrap_or_default()],
                 ),
             );
         }
@@ -933,6 +947,7 @@ fn frame(spec: &Spec, k: f64) -> Vec<Item> {
 
 /// A linear dimension between two sheet points along x (`horizontal`) or y, offset by `off`
 /// (negative: below / left).
+#[allow(clippy::too_many_arguments)]
 fn dimension(items: &mut Vec<Item>, standard: Standard, a: DVec2, b: DVec2, off: f64, label: String, horizontal: bool) {
     let n = if horizontal { DVec2::new(0.0, off) } else { DVec2::new(off, 0.0) };
     let (da, db) = (a + n, b + n);
