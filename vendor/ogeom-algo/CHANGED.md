@@ -24,6 +24,15 @@ a millionth of a millimetre: rounding an edge at a torus took over 60 GB. The fa
 in the usual band, nor than a hundred thousandth of their size; what is aimed at is tested as before. 0.27.0 has
 this fault too. The test is `construct-kernel-ogeom/tests/memory.rs`.
 
+`join_seam_columns` (`src/seam_columns.rs`) gives an edge that a face goes along there and back the two curves it
+needs, one for each side of the chart. It asked the edges next to it which side a walk is on. That says nothing
+where they are pieces of the same seam, or stated a whole turn away, and the edge stayed with one curve: a box with
+a torus, one edge rounded, was sound to the check and could not be cut, and a moved or mirrored copy was not sound.
+Where the neighbours do not say, it now goes round the whole ring, each edge taken by whole turns to where the one
+before it ends (`copies_walked`). Construct calls it after each step whose body has such an edge; the rounding in
+`ogeom-fillet` has its own (`seam_columns_split`), which only knows charts that close in `u`. 0.27.0 has the same
+function there.
+
 And `check_crossings` is new (`src/check.rs`): the part of `check` that looks for a boundary passing
 through itself, alone.
 

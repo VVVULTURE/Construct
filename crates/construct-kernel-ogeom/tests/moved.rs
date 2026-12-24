@@ -90,3 +90,36 @@ fn a_mirrored_or_scaled_body_is_as_good_as_it_was() {
         }
     });
 }
+
+/// The outer equator of a torus is an edge its face runs along twice, there and back.
+#[test]
+fn a_rounded_body_with_a_torus_is_as_good_as_it_was() {
+    let turned = DMat4::from_translation(DVec3::new(31.0, -17.0, 5.0)) * DMat4::from_rotation_z(0.4);
+    let mirror = DMat4::from_scale(DVec3::new(-1.0, 1.0, 1.0));
+    let mut tried = 0;
+    for (side, centre) in [(20.0, DVec3::new(17.0, 0.0, 17.0)), (30.0, DVec3::new(28.2, 0.0, 0.5))] {
+        for k in 0.. {
+            let mut s = OgeomSession::new();
+            let a = s.primitive(&Primitive::Box { dx: side, dy: side, dz: side }, &at(DVec3::ZERO, DVec3::Z)).unwrap().body;
+            let b = s.primitive(&Primitive::Torus { major: 20.0, minor: 5.0 }, &Frame3 { origin: centre, x: DVec3::X, y: DVec3::Z }).unwrap().body;
+            let one = s.boolean(a, b, BoolOp::Union).unwrap().body;
+            let Some(edge) = s.edges(one).unwrap().get(k).copied() else { break };
+            let Ok(round) = s.fillet(one, &[edge], 1.0) else { continue };
+            let one = round.body;
+            if !s.check(one).unwrap().is_empty() {
+                continue;
+            }
+            tried += 1;
+            let volume = s.mass(one).unwrap().volume;
+            let left = cut(&mut s, one, &DMat4::IDENTITY).unwrap_or_else(|e| panic!("{side} edge {k} cannot be cut: {e}"));
+            for (how, m) in [("turned", turned), ("mirrored", mirror)] {
+                let two = s.transform(one, &m).unwrap().body;
+                assert_eq!(s.check(two).unwrap(), Vec::<String>::new(), "{side} edge {k} {how}");
+                assert!((s.mass(two).unwrap().volume - volume).abs() < 1e-3, "{side} edge {k} {how}");
+                let l = cut(&mut s, two, &m);
+                assert!(l.as_ref().is_ok_and(|l| (l - left).abs() < 1e-3), "{side} edge {k} {how}: cut it is {l:?}, and {left} before");
+            }
+        }
+    }
+    assert!(tried > 25, "only {tried} could be rounded");
+}

@@ -731,7 +731,14 @@ impl OgeomSession {
         in_faces: &[(Shape, u32)],
         in_edges: &[(Shape, u32)],
     ) -> KResult<OpOut> {
-        let lineage = self.lineage(&built.shape, &built.history, in_faces, in_edges)?;
+        let mut lineage = self.lineage(&built.shape, &built.history, in_faces, in_edges)?;
+        if self.runs_twice_on_one_curve(&built.shape)? {
+            ogeom::algo::join_seam_columns(&mut self.model, &built.shape, T).map_err(err)?;
+            // what other bodies hold as well was copied for that: the same faces in the same order
+            for (known, f) in lineage.faces.iter_mut().zip(self.faces_of(&built.shape)?) {
+                known.0 = self.intern(&f);
+            }
+        }
         let body = self.intern_body(&built.shape)?;
         // Validity is checked once per final body by the model (KernelSession::check), not
         // after every operation: a full check per step made long timelines quadratic.
@@ -740,6 +747,25 @@ impl OgeomSession {
             lineage,
             warnings: Vec::new(),
         })
+    }
+
+    /// Whether a face goes along an edge there and back, as a ring does along its seam, and has only
+    /// one curve for both. The rounding leaves that at a ring that closes the other way round, and
+    /// such a body cannot be cut.
+    fn runs_twice_on_one_curve(&self, s: &Shape) -> KResult<bool> {
+        for f in self.faces_of(s)? {
+            let Some(surface) = self.model.node(&f).and_then(|n| n.data().as_face()).map(|d| d.surface) else { continue };
+            for wire in self.model.ordered_children_of(&f).map_err(err)? {
+                let mut met = std::collections::HashSet::new();
+                for e in self.model.ordered_children_of(&wire).map_err(err)? {
+                    let plain = |d: &ogeom::topo::EdgeData| d.representations.iter().any(|r| matches!(r, ogeom::topo::EdgeRepr::PCurve { surface: on, .. } if *on == surface));
+                    if !met.insert(e.node()) && self.model.node(&e).and_then(|n| n.data().as_edge()).is_some_and(plain) {
+                        return Ok(true);
+                    }
+                }
+            }
+        }
+        Ok(false)
     }
 
     /// The wire's own edges, tagged as the profile edges they came from.

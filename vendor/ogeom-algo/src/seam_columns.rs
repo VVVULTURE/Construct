@@ -80,11 +80,18 @@ pub fn join_seam_columns(model: &mut Model, shape: &Shape, tol: Tolerances) -> O
             if walk_x == walk_y {
                 continue;
             }
-            let (Some(sx), Some(sy)) = (
+            let met = (
                 copy_met(model, &stated, ring_x, *at_x, tol)?,
                 copy_met(model, &stated, ring_y, *at_y, tol)?,
-            ) else {
-                continue;
+            );
+            let (sx, sy) = match met {
+                (Some(sx), Some(sy)) => (sx, sy),
+                // Construct: the neighbours do not say where such a seam is
+                // in several pieces, or where they stand in other periods.
+                _ => match copies_walked(model, &stated, (ring_x, *at_x), (ring_y, *at_y), tol)? {
+                    Some(copies) => copies,
+                    None => continue,
+                },
             };
             if (sx - sy).magnitude() <= tol.parametric() {
                 continue;
@@ -297,6 +304,86 @@ fn copy_met(
         }
         _ => Ok(None),
     }
+}
+
+/// Construct: the shifts of the edge's column that its two walks in one ring
+/// read, found by going round the whole ring: each edge is taken a whole
+/// period over, or none, so that it starts where the one before it ends.
+/// Where the edge comes by twice it stands in two places, and these are its
+/// copies, the lower of them in the surface's own chart. `None` where the
+/// two walks are not in one ring, where an edge does not go on from the one
+/// before it, or where the ring does not end where it began.
+fn copies_walked(
+    model: &Model,
+    stated: &StatedColumn,
+    (ring, at_x): (&[Shape], usize),
+    (other, at_y): (&[Shape], usize),
+    tol: Tolerances,
+) -> OgeomResult<Option<(Vector2, Vector2)>> {
+    // How far of a period an edge may start from the end of the last: a
+    // fitted trim's slack.
+    const SLACK: f64 = 1e-3;
+    let one_ring = ring.len() == other.len()
+        && at_x != at_y
+        && ring.iter().zip(other).all(|(a, b)| a.is_same(b));
+    let Some(surface) = model.geometry().surface(stated.surface).filter(|_| one_ring) else {
+        return Ok(None);
+    };
+    let ((u0, u1), (v0, v1)) = surface.domain();
+    let periods = [
+        (surface.is_periodic_u() || surface.is_closed_u(tol)).then_some(u1 - u0),
+        (surface.is_periodic_v() || surface.is_closed_v(tol)).then_some(v1 - v0),
+    ]
+    .map(|p| p.filter(|p| *p > 0.0 && p.is_finite()));
+    // The whole periods nearest a distance, and whether it is that.
+    let whole = |by: f64, period: Option<f64>| match period {
+        Some(p) => {
+            let near = (by / p).round() * p;
+            (near, (by - near).abs() <= SLACK * p)
+        }
+        None => (0.0, by.abs() <= SLACK),
+    };
+    let mut copies = [Vector2::new(0.0, 0.0); 2];
+    let mut start: Option<Point2> = None;
+    let mut end: Option<Point2> = None;
+    for (k, edge) in ring.iter().enumerate() {
+        let Some(&(from, to)) = ends_on(model, stated.surface, edge, tol)?.first() else {
+            return Ok(None);
+        };
+        let last = *end.get_or_insert(from);
+        let ((x, x_holds), (y, y_holds)) = (
+            whole(last.x - from.x, periods[0]),
+            whole(last.y - from.y, periods[1]),
+        );
+        if !(x_holds && y_holds) {
+            return Ok(None);
+        }
+        let shift = Vector2::new(x, y);
+        start.get_or_insert(from);
+        end = Some(to + shift);
+        if k == at_x {
+            copies[0] = shift;
+        } else if k == at_y {
+            copies[1] = shift;
+        }
+    }
+    let (Some(start), Some(end)) = (start, end) else {
+        return Ok(None);
+    };
+    if (end.x - start.x).abs() > SLACK * periods[0].unwrap_or(1.0)
+        || (end.y - start.y).abs() > SLACK * periods[1].unwrap_or(1.0)
+    {
+        return Ok(None);
+    }
+    let middle = stated.ends.0 + (stated.ends.1 - stated.ends.0) * 0.5;
+    let home = |at: f64, a: f64, b: f64, low: f64, period: Option<f64>| {
+        period.map_or(0.0, |p| (((at + a.min(b) - low) / p) + SLACK).floor() * p)
+    };
+    let back = Vector2::new(
+        home(middle.x, copies[0].x, copies[1].x, u0, periods[0]),
+        home(middle.y, copies[0].y, copies[1].y, v0, periods[1]),
+    );
+    Ok(Some((copies[0] - back, copies[1] - back)))
 }
 
 /// Every reading of an edge's ends in a surface's chart, as its occurrence
