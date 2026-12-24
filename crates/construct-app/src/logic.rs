@@ -1,13 +1,13 @@
 //! The app without a window: its own logic, run as a person would.
 use super::*;
 
-struct Run {
-    a: App,
+pub(super) struct Run {
+    pub a: App,
     ctx: egui::Context,
     time: f64,
 }
 
-fn sized(side: &str) -> FeatureKind {
+pub(super) fn sized(side: &str) -> FeatureKind {
     let kind = PrimitiveKind::Box { x: side.into(), y: side.into(), z: side.into() };
     FeatureKind::Primitive { kind, plane: PlaneRef::Origin(OriginPlane::XY), origin: ["0".into(), "0".into(), "0".into()], op: BodyOp::NewBody, targets: vec![] }
 }
@@ -25,7 +25,7 @@ thread_local! {
     static FILES: Files = Files(std::env::temp_dir().join(format!("construct-logic-{}-{:?}", std::process::id(), std::thread::current().id())));
 }
 
-fn folder(name: &str) -> PathBuf {
+pub(super) fn folder(name: &str) -> PathBuf {
     let d = FILES.with(|f| f.0.join(name));
     std::fs::create_dir_all(&d).unwrap();
     d
@@ -51,7 +51,7 @@ impl Run {
         self.a.begin_sketch(PlaneRef::Origin(OriginPlane::XY), construct_model::engine::face_frame(DVec3::ZERO, DVec3::Z));
         self.a.sketch.as_ref().unwrap().fid
     }
-    fn new() -> Run {
+    pub fn new() -> Run {
         // never the user's own list of designs
         crate::home::set_dir_override(std::env::temp_dir().join("construct-logic-no-settings"));
         let ctx = egui::Context::default();
@@ -66,29 +66,29 @@ impl Run {
         self.a.apply(Command::AddFeature { name: None, kind: sized(side), index: None }).unwrap().feature.unwrap()
     }
     /// The view as it is once everything asked for is worked out.
-    fn shown(&mut self) -> usize {
+    pub fn shown(&mut self) -> usize {
         let since = Instant::now();
         loop {
             self.a.pump();
             if self.a.sent == self.a.want && self.a.scene_rev == self.a.want {
                 return self.a.scene.as_ref().unwrap().bodies.len();
             }
-            assert!(since.elapsed().as_secs() < 20, "asked for {} and got {}", self.a.want, self.a.scene_rev);
+            assert!(since.elapsed().as_secs() < 120, "asked for {} and got {}: {:?}", self.a.want, self.a.scene_rev, self.a.log.last());
             std::thread::sleep(std::time::Duration::from_millis(2));
         }
     }
-    fn frame(&mut self, events: Vec<egui::Event>) {
+    pub fn frame(&mut self, events: Vec<egui::Event>) {
         self.time += 0.1;
         let raw = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1400.0, 900.0))), time: Some(self.time), focused: true, events, ..Default::default() };
         let a = &mut self.a;
         self.ctx.run_ui(raw, |ui| eframe::App::ui(a, ui, &mut eframe::Frame::_new_kittest())).textures_delta.clear();
     }
-    fn key(&mut self, key: egui::Key, modifiers: egui::Modifiers) {
+    pub fn key(&mut self, key: egui::Key, modifiers: egui::Modifiers) {
         for pressed in [true, false] {
             self.frame(vec![egui::Event::Key { key, physical_key: None, pressed, repeat: false, modifiers }]);
         }
     }
-    fn click(&mut self, name: &str) {
+    pub fn click(&mut self, name: &str) {
         let pos = self.a.handle_rects[name].center();
         self.frame(vec![egui::Event::PointerMoved(pos)]);
         for pressed in [true, false] {

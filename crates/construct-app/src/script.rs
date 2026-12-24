@@ -65,6 +65,11 @@ impl Default for ScriptUi {
 }
 
 impl ScriptUi {
+    #[cfg(test)]
+    pub fn running(&self) -> bool {
+        self.run.is_some()
+    }
+
     fn unsaved(&self) -> bool {
         self.text != self.kept
     }

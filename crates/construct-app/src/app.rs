@@ -62,6 +62,12 @@ mod drawsheet;
 #[cfg(test)]
 #[path = "logic.rs"]
 mod logic;
+#[cfg(test)]
+#[path = "sessions.rs"]
+mod sessions;
+/// In a test no window of the system opens: every file dialog is cancelled at once.
+#[cfg(test)]
+use sessions::rfd;
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Sel {
@@ -884,7 +890,6 @@ impl App {
         // which windows and tabs are open, and numbers that tell a late answer from a new one
         (self.rule_ui.open, self.parts.open, self.motion.open, self.sim.tab) = (old.rule_ui.open, old.parts.open, old.motion.open, old.sim.tab);
         (self.measuring.number, self.ana.number) = (old.measuring.number, old.ana.number);
-        self.reset_sim();
     }
 
     fn open_path(&mut self, p: PathBuf) {
@@ -7170,8 +7175,11 @@ impl App {
         if ctx.input(|i| i.key_pressed(egui::Key::Enter)) && !ctx.egui_wants_keyboard_input() && !asked {
             ok = true;
         }
+        if let Some(w) = &window {
+            self.handle_rects.insert("dialog".into(), w.response.rect);
+        }
         // Escape in a text field of another window is for that one
-        let here = self.typing_in.is_none() || self.typing_in == window.map(|w| w.response.layer_id);
+        let here = self.typing_in.is_none() || self.typing_in == window.as_ref().map(|w| w.response.layer_id);
         if ctx.input(|i| i.key_pressed(egui::Key::Escape)) && here && !asked {
             cancel = true;
         }

@@ -74,6 +74,17 @@ An earlier build took 754.9 ms for the 37-feature case. Four changes made it 7.2
 * Any comparison against Autodesk Fusion. Nothing is marked "Validated against reference"; see
   MCP_CAPABILITIES.md.
 
+## Random sessions
+
+`sessions.rs` in construct-app runs the app without a window through random clicks, keys and
+typing, each session from its number alone. After every step the design may only have changed
+with a step in the history; at the end everything open can be left, the file reads back the
+same, undo and redo give the same documents, and the view is that of a new engine. A few run
+with the other tests. Many: `CONSTRUCT_SECONDS=600 CONSTRUCT_THREADS=4 cargo test -p
+construct-app many_sessions -- --ignored --nocapture`, which prints what was covered. One again,
+shortened to the fewest steps: `CONSTRUCT_SEED=10767 cargo test -p construct-app one_session --
+--ignored --nocapture`.
+
 ## Scripted UI input
 
 `construct-app FILE --screenshot OUT.png --input STEPS.json` replays real pointer and key

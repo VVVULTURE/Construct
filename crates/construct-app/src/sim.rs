@@ -466,20 +466,6 @@ impl App {
         h
     }
 
-    pub(super) fn reset_sim(&mut self) {
-        self.sim = SimUi { tab: self.sim.tab, ..Default::default() };
-        self.study_draft = None;
-        self.thermal_draft = None;
-        self.stress_result = None;
-        self.thermal_result = None;
-        self.stress_rx = None;
-        self.thermal_rx = None;
-        self.buckle_rx = None;
-        self.buckle_factors.clear();
-        self.interference = None;
-        self.interference_rx = None;
-    }
-
     pub(super) fn simulation_panel(&mut self, ui: &mut egui::Ui) {
         ui.heading("Simulation");
         ui.horizontal_wrapped(|ui| {

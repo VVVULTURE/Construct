@@ -1,0 +1,689 @@
+//! Sessions of random clicks, keys and typing in the app without a window. What one does follows
+//! from its number alone, so a fault can be had again: `CONSTRUCT_SEED=n cargo test one_session`.
+use super::logic::{Run, folder, sized};
+use super::*;
+use egui::{Event, Key, Modifiers, PointerButton};
+use std::collections::BTreeMap;
+use std::panic::{AssertUnwindSafe, catch_unwind};
+
+/// Stands in for the system's file dialogs.
+pub mod rfd {
+    use std::path::{Path, PathBuf};
+    #[derive(Default)]
+    pub struct FileDialog;
+    impl FileDialog {
+        pub fn new() -> Self {
+            FileDialog
+        }
+        pub fn add_filter(self, _: impl Into<String>, _: &[impl ToString]) -> Self {
+            self
+        }
+        pub fn set_file_name(self, _: impl Into<String>) -> Self {
+            self
+        }
+        pub fn set_directory(self, _: impl AsRef<Path>) -> Self {
+            self
+        }
+        pub fn set_title(self, _: impl Into<String>) -> Self {
+            self
+        }
+        pub fn pick_file(self) -> Option<PathBuf> {
+            None
+        }
+        pub fn save_file(self) -> Option<PathBuf> {
+            None
+        }
+        pub fn pick_folder(self) -> Option<PathBuf> {
+            None
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Aim {
+    Face(u32),
+    Edge(u32),
+    Corner(u32),
+    Drawn(u32),
+    /// A place in the view, in parts of its width and height.
+    At(f32, f32),
+}
+
+#[derive(Debug, Clone, PartialEq)]
+enum Step {
+    Tool(&'static str),
+    Click(Aim, bool),
+    Drag(Aim, Aim),
+    Orbit(f32, f32),
+    Look(Aim),
+    /// A place in the dialog, in parts.
+    Dialog(f32, f32),
+    Type(&'static str),
+    Ok,
+    Cancel,
+    Undo,
+    Redo,
+    Press(Key),
+    SketchTool(usize),
+    /// An origin plane for the sketch that waits for one, as from the browser.
+    Plane(usize),
+    Panel(f32, f32),
+    /// Something from the right-click menu of a feature in the timeline.
+    Menu(u32, &'static str),
+    RollTo(u32),
+    Move(u32, u32),
+    Finish(bool),
+    /// A script run to its end, or stopped soon.
+    Script(usize, bool),
+}
+
+const VALUES: [&str; 14] = ["5", "10 mm", "2 mm", "0.5", "-3", "0", "1e9", "width", "width / 2", "abc", "", "45 deg", "3", "7,5"];
+/// Files, the taking over of whole windows, and what is not of this app's logic is left out.
+const NOT: [&str; 5] = ["import", "derive", "import_sketch", "parts", "motion"];
+
+/// Good ones, one that breaks off half way, one that never ends and one that cannot be read.
+const SCRIPTS: [&str; 5] = [
+    "// input a = 9 mm : Side\nlet b = block(a, a, a);\nlet c = cylinder(3, 20, [4, 4, -5]);\nprint(volume(join(b, c)));",
+    "for i in 0..3 { block(4, 4, 4 + i, [40 + 9 * i, 0, 0]); }",
+    "block(5, 5, 5, [0, 60, 0]);\nblock(0, 1, 1);",
+    "print(1);\nlet i = 0;\nloop { i += 1; }",
+    "let a = (;",
+];
+
+struct Dice(u64);
+
+impl Dice {
+    fn next(&mut self) -> u64 {
+        self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        let mut z = self.0;
+        z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        z ^ (z >> 31)
+    }
+    fn below(&mut self, n: usize) -> usize {
+        (self.next() % n as u64) as usize
+    }
+    fn part(&mut self) -> f32 {
+        self.below(1000) as f32 / 1000.0
+    }
+    fn aim(&mut self) -> Aim {
+        let n = self.next() as u32;
+        match self.below(12) {
+            0..5 => Aim::Face(n),
+            5..8 => Aim::Edge(n),
+            8 => Aim::Corner(n),
+            9 | 10 => Aim::Drawn(n),
+            _ => Aim::At(self.part(), self.part()),
+        }
+    }
+}
+
+fn tools() -> Vec<&'static str> {
+    use crate::workspace::{Space, groups};
+    let mut v: Vec<&str> = [Space::Design, Space::Surface, Space::SheetMetal, Space::Mesh].into_iter().flat_map(|s| groups(s).iter().flat_map(|g| g.1.iter().copied())).filter(|k| !NOT.contains(k)).collect();
+    v.sort();
+    v.dedup();
+    v
+}
+
+/// What session `seed` does.
+fn plan(seed: u64) -> Vec<Step> {
+    let mut d = Dice(seed);
+    let tools = tools();
+    let mut v = vec![];
+    let whole = 4 + d.below(5);
+    for _ in 0..whole {
+        match d.below(21) {
+            // a sketch with something drawn in it
+            0..5 => {
+                v.extend([Step::Tool("sketch"), Step::Click(d.aim(), false), Step::Plane(d.below(3))]);
+                for _ in 0..1 + d.below(4) {
+                    v.push(Step::SketchTool(d.below(Tool::ALL.len())));
+                    for _ in 0..1 + d.below(5) {
+                        v.push(match d.below(12) {
+                            0 => Step::Drag(Aim::Drawn(d.next() as u32), Aim::At(d.part(), d.part())),
+                            1 => Step::Panel(d.part(), d.part()),
+                            2 => Step::Type(VALUES[d.below(VALUES.len())]),
+                            3 => Step::Press([Key::Enter, Key::Delete, Key::D, Key::X, Key::Escape][d.below(5)]),
+                            4 => [Step::Undo, Step::Redo][d.below(2)].clone(),
+                            5 | 6 => Step::Click(Aim::Drawn(d.next() as u32), d.below(2) == 0),
+                            _ => Step::Click(Aim::At(0.25 + d.part() / 2.0, 0.25 + d.part() / 2.0), false),
+                        });
+                    }
+                    // what ends a spline
+                    if d.below(3) == 0 {
+                        v.push(Step::Press(Key::Enter));
+                    }
+                }
+                v.push(Step::Finish(d.below(5) > 0));
+            }
+            // a tool, with things picked before and after
+            5..15 => {
+                for _ in 0..d.below(3) {
+                    v.push(Step::Click(d.aim(), d.below(2) == 0));
+                }
+                v.push(Step::Tool(tools[d.below(tools.len())]));
+                for _ in 0..d.below(7) {
+                    v.push(match d.below(12) {
+                        0..5 => Step::Click(d.aim(), false),
+                        5..9 => Step::Dialog(d.part(), d.part()),
+                        9 | 10 => Step::Type(VALUES[d.below(VALUES.len())]),
+                        _ => [Step::Undo, Step::Redo, Step::Orbit(d.part(), d.part()), Step::Look(d.aim())][d.below(4)].clone(),
+                    });
+                }
+                v.push(if d.below(5) > 0 { Step::Ok } else { Step::Cancel });
+            }
+            15 | 16 => {
+                let what = ["edit", "edit", "suppress", "unsuppress", "delete", "delete_all"][d.below(6)];
+                v.push(Step::Menu(d.next() as u32, what));
+                if what == "edit" {
+                    v.extend([Step::Dialog(d.part(), d.part()), Step::Type(VALUES[d.below(VALUES.len())]), Step::Ok]);
+                }
+            }
+            17 => v.push([Step::RollTo(d.next() as u32), Step::Move(d.next() as u32, d.next() as u32)][d.below(2)].clone()),
+            20 => {
+                let n = d.below(SCRIPTS.len());
+                v.push(Step::Script(n, n == 3 || d.below(4) == 0));
+            }
+            18 => v.push([Step::Undo, Step::Redo][d.below(2)].clone()),
+            _ => v.push([Step::Press(Key::Delete), Step::Press(Key::V), Step::Look(d.aim()), Step::Orbit(d.part(), d.part()), Step::Drag(d.aim(), d.aim())][d.below(5)].clone()),
+        }
+    }
+    v
+}
+
+/// What happened in many sessions.
+#[derive(Default)]
+struct Seen {
+    opened: BTreeMap<String, usize>,
+    made: BTreeMap<String, usize>,
+    drawn: BTreeMap<String, usize>,
+    broke: BTreeMap<String, (usize, u64)>,
+    slow: Vec<(u128, u64)>,
+    /// Seconds for starting, for frames, for waiting on the kernel and for the checks.
+    time: [f64; 4],
+}
+
+fn json(d: &Document) -> String {
+    d.to_json()
+}
+
+/// The bodies and messages of a view, to compare with another. Numbers of the kernel's own differ.
+fn looks(s: &Scene) -> String {
+    let mut t = String::new();
+    for b in &s.bodies {
+        let size = match &b.kind {
+            SceneBodyKind::Solid { mass: Some(m), .. } => format!("{:.6e} {:.6e} {:.4?} {:.4?}", m.volume, m.area, m.bbox_min.to_array(), m.bbox_max.to_array()),
+            SceneBodyKind::Solid { .. } => "no mass".into(),
+            SceneBodyKind::Sheet { area, .. } => format!("{area:.6e}"),
+            SceneBodyKind::Mesh => format!("{}", b.mesh.triangle_count()),
+        };
+        t += &format!("{} {} {} {size} {:?} {:?}\n", b.id, b.name, b.visible, b.face_names, b.edge_names);
+    }
+    for (f, st) in &s.status {
+        // where the kernel gives up first, and so its words, can differ from session to session
+        let ours: Vec<&str> = st.errors.iter().map(|e| e.split(" (the kernel").next().unwrap()).collect();
+        t += &format!("{f} {ours:?} {:?}\n", st.warnings);
+    }
+    t.replace("-0.0000", "0.0000")
+}
+
+/// The first line two texts differ in.
+fn first_difference(a: &str, b: &str) -> String {
+    let cut = |s: &str| s.trim().chars().take(260).collect::<String>();
+    a.lines().zip(b.lines()).find(|(x, y)| x != y).map_or_else(|| format!("{} and {} lines", a.lines().count(), b.lines().count()), |(x, y)| format!("[{}] and [{}]", cut(x), cut(y)))
+}
+
+impl Run {
+    fn at(&self, aim: Aim) -> Pos2 {
+        let r = self.a.viewport_rect;
+        let free = |x: f32, y: f32| r.min + egui::vec2(x * r.width(), y * r.height());
+        let put = |p: DVec3| self.a.cam.project(p, self.a.viewport_size).map(|q| r.min + egui::vec2(q.x as f32, q.y as f32)).filter(|q| r.contains(*q)).unwrap_or(free(0.5, 0.5));
+        let v = |p: [f32; 3]| DVec3::from(p.map(f64::from));
+        let Some(s) = &self.a.scene else { return free(0.5, 0.5) };
+        let all: Vec<&SceneBody> = s.bodies.iter().filter(|b| b.visible && !b.mesh.indices.is_empty()).collect();
+        let of = |n: u32| (!all.is_empty()).then(|| all[n as usize % all.len()]);
+        match aim {
+            Aim::At(x, y) => free(x, y),
+            Aim::Face(n) => of(n).map_or(free(0.4, 0.6), |b| {
+                let t = (n / 7) as usize % b.mesh.triangle_count();
+                put((0..3).map(|k| v(b.mesh.positions[b.mesh.indices[3 * t + k] as usize])).sum::<DVec3>() / 3.0)
+            }),
+            Aim::Edge(n) | Aim::Corner(n) => of(n).filter(|b| !b.mesh.edges.is_empty()).map_or(free(0.6, 0.4), |b| {
+                let line = &b.mesh.edges[(n / 7) as usize % b.mesh.edges.len()].1;
+                match aim {
+                    Aim::Corner(_) => put(v(line[0])),
+                    _ if line.len() == 2 => put((v(line[0]) + v(line[1])) / 2.0),
+                    _ => put(v(line[line.len() / 2])),
+                }
+            }),
+            Aim::Drawn(n) => {
+                let drawn: Vec<DVec3> = match &self.a.sketch {
+                    Some(se) => se.sketch.points.iter().map(|p| se.frame.to_world(DVec2::new(p.x, p.y))).collect(),
+                    None => s.sketches.values().flat_map(|k| k.sketch.points.iter().map(|p| k.frame.to_world(DVec2::new(p.x, p.y)))).collect(),
+                };
+                if drawn.is_empty() { free(0.5, 0.5) } else { put(drawn[n as usize % drawn.len()]) }
+            }
+        }
+    }
+
+    fn button(&mut self, pos: Pos2, pressed: bool, modifiers: Modifiers) {
+        self.frame(vec![Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers }]);
+    }
+
+    fn press_at(&mut self, pos: Pos2, shift: bool) {
+        let m = if shift { Modifiers::SHIFT } else { Modifiers::NONE };
+        // no double click with the one before
+        self.frame(vec![Event::PointerMoved(pos)]);
+        for _ in 0..4 {
+            self.frame(vec![]);
+        }
+        self.button(pos, true, m);
+        self.button(pos, false, m);
+    }
+
+    fn go(&mut self, step: &Step, seen: &mut Seen) {
+        match step {
+            Step::Tool(k) => {
+                // as the toolbar and the search are: shut while something is open
+                if self.a.sketch.is_none() && self.a.dialog.is_none() {
+                    self.a.run_tool(k);
+                    if self.a.dialog.is_some() || self.a.sketch.is_some() || self.a.waiting.is_some() || self.a.pick_sketch_plane {
+                        *seen.opened.entry(k.to_string()).or_default() += 1;
+                    }
+                }
+            }
+            Step::Click(a, shift) => {
+                let p = self.at(*a);
+                self.press_at(p, *shift);
+            }
+            Step::Look(a) => {
+                let p = self.at(*a);
+                self.frame(vec![Event::PointerMoved(p)]);
+            }
+            Step::Drag(a, b) => {
+                let (a, b) = (self.at(*a), self.at(*b));
+                self.frame(vec![Event::PointerMoved(a)]);
+                self.button(a, true, Modifiers::NONE);
+                for k in 1..=4 {
+                    self.frame(vec![Event::PointerMoved(a + (b - a) * (k as f32 / 4.0))]);
+                }
+                self.button(b, false, Modifiers::NONE);
+            }
+            Step::Orbit(x, y) => {
+                let (a, b) = (self.at(Aim::At(0.5, 0.5)), self.at(Aim::At(*x, *y)));
+                self.frame(vec![Event::PointerMoved(a)]);
+                self.frame(vec![Event::PointerButton { pos: a, button: PointerButton::Middle, pressed: true, modifiers: Modifiers::NONE }]);
+                self.frame(vec![Event::PointerMoved(b)]);
+                self.frame(vec![Event::PointerButton { pos: b, button: PointerButton::Middle, pressed: false, modifiers: Modifiers::NONE }]);
+            }
+            Step::Dialog(x, y) => {
+                if self.a.dialog.is_some() {
+                    self.frame(vec![]);
+                    if let Some(r) = self.a.handle_rects.get("dialog").copied() {
+                        self.press_at(r.min + egui::vec2(x * r.width(), y * r.height()), false);
+                    }
+                }
+            }
+            Step::Panel(x, y) => {
+                if self.a.sketch.is_some() {
+                    let v = self.a.viewport_rect;
+                    self.press_at(egui::pos2(v.max.x + 10.0 + x * (1390.0 - v.max.x).max(1.0), v.min.y + y * v.height()), false);
+                }
+            }
+            Step::Type(t) => {
+                if self.typing() {
+                    self.key(Key::A, Modifiers::COMMAND);
+                    self.frame(vec![Event::Text(t.to_string())]);
+                }
+            }
+            Step::Ok => {
+                if let Some(d) = &self.a.dialog {
+                    let (what, before) = (d.kind.type_name().to_string(), self.a.hist.revision);
+                    self.a.commit_dialog();
+                    if self.a.dialog.is_none() && self.a.hist.revision != before {
+                        *seen.made.entry(what).or_default() += 1;
+                    }
+                }
+            }
+            Step::Cancel => self.key(Key::Escape, Modifiers::NONE),
+            Step::Undo => self.key(Key::Z, Modifiers::COMMAND),
+            Step::Redo => self.key(Key::Y, Modifiers::COMMAND),
+            Step::Press(k) => self.key(*k, Modifiers::NONE),
+            Step::SketchTool(i) => {
+                if let Some(se) = &mut self.a.sketch {
+                    // as the button does
+                    se.tool = Tool::ALL[*i].0;
+                    se.chain = None;
+                    se.clicks.clear();
+                }
+            }
+            Step::Menu(n, what) => {
+                let Some(id) = (!self.a.doc.features.is_empty()).then(|| self.a.doc.features[*n as usize % self.a.doc.features.len()].id) else { return };
+                match *what {
+                    "edit" => self.a.edit_feature(id),
+                    "suppress" | "unsuppress" => {
+                        self.a.apply(Command::SuppressFeature { id, suppressed: *what == "suppress" });
+                    }
+                    _ => {
+                        self.a.apply(Command::DeleteFeatures { ids: vec![id], cascade: *what == "delete_all" });
+                    }
+                }
+            }
+            Step::RollTo(n) => self.a.roll_to(*n as usize % (self.a.doc.features.len() + 1)),
+            Step::Move(a, b) => {
+                let n = self.a.doc.features.len();
+                if n > 1 {
+                    let id = self.a.doc.features[*a as usize % n].id;
+                    self.a.apply(Command::MoveFeature { id, to: *b as usize % n });
+                }
+            }
+            Step::Plane(n) => {
+                if self.a.pick_sketch_plane {
+                    let p = PlaneRef::Origin([OriginPlane::XY, OriginPlane::XZ, OriginPlane::YZ][*n]);
+                    let f = self.a.frame_of(&p).unwrap();
+                    self.a.begin_sketch(p, f);
+                }
+            }
+            Step::Script(n, stop) => {
+                self.a.script.open = true;
+                self.a.script_set(SCRIPTS[*n]);
+                self.frame(vec![]);
+                self.frame(vec![]);
+                let before = self.a.hist.revision;
+                self.click("script-run");
+                self.frame(vec![]);
+                if *stop && self.a.script.running() {
+                    self.click("script-stop");
+                }
+                let since = Instant::now();
+                while self.a.script.running() {
+                    assert!(since.elapsed().as_secs() < 60, "a script goes on and on");
+                    std::thread::sleep(std::time::Duration::from_millis(2));
+                    self.frame(vec![]);
+                }
+                self.a.script.open = false;
+                if matches!(self.a.script_said().1, Some(Err(_))) {
+                    assert_eq!(before, self.a.hist.revision, "a script that failed left something behind");
+                } else if self.a.hist.revision != before {
+                    *seen.made.entry("Script".into()).or_default() += 1;
+                }
+            }
+            Step::Finish(keep) => {
+                if let Some(se) = &self.a.sketch {
+                    for c in &se.sketch.curves {
+                        let name = format!("{:?}", c.geom);
+                        *seen.drawn.entry(name.split([' ', '{', '(']).next().unwrap().into()).or_default() += 1;
+                    }
+                }
+                self.a.finish_sketch(*keep);
+            }
+        }
+    }
+
+    fn typing(&self) -> bool {
+        self.a.typing_in.is_some()
+    }
+
+    /// Leaves whatever is open, as a person who wants out.
+    fn leave(&mut self) -> Result<(), String> {
+        self.frame(vec![Event::PointerMoved(egui::pos2(700.0, 5.0))]);
+        for _ in 0..8 {
+            if self.a.dialog.is_none() && self.a.sketch.is_none() && !self.a.pick_sketch_plane && self.a.waiting.is_none() && !self.a.measuring.on {
+                return Ok(());
+            }
+            self.key(Key::Escape, Modifiers::NONE);
+        }
+        let said = self.a.log.last().map(|l| l.0.clone());
+        if self.a.sketch.is_some() {
+            self.a.finish_sketch(false);
+        }
+        if self.a.sketch.is_none() && self.a.dialog.is_none() && !self.a.pick_sketch_plane {
+            return Err(format!("only Cancel in the panel gets out of this sketch: {}", said.unwrap_or_default()));
+        }
+        Err(format!("cannot be left: dialog {:?}, sketch {}", self.a.dialog.as_ref().map(|d| d.kind.type_name()), self.a.sketch.is_some()))
+    }
+
+    fn fresh_view(&self) -> String {
+        let mut e = construct_model::engine::Engine::new(Box::new(|| Box::new(construct_kernel_ogeom::OgeomSession::new())));
+        construct_io::wire_engine(&mut e);
+        looks(&e.recompute(&self.a.doc))
+    }
+
+    fn view(&mut self) -> String {
+        self.shown();
+        looks(self.a.scene.as_ref().unwrap())
+    }
+
+    fn same_as(&mut self, view: &str, when: &str) -> Result<(), String> {
+        let now = self.view();
+        if now == view { Ok(()) } else { Err(format!("the view {when} is not what it was: {}", first_difference(view, &now))) }
+    }
+
+    fn same_as_fresh(&mut self, when: &str) -> Result<(), String> {
+        let (now, new) = (self.view(), self.fresh_view());
+        if now == new { Ok(()) } else { Err(format!("the view {when} is not that of a new engine: {}", first_difference(&now, &new))) }
+    }
+}
+
+fn start(seed: u64) -> Run {
+    let mut r = Run::new();
+    let mut d = Document::new("session");
+    let mut add = |c: Command| c.apply(&mut d).unwrap();
+    add(Command::SetParam { name: "width".into(), expr: "12 mm".into(), comment: String::new() });
+    match seed % 4 {
+        0 => {}
+        1 => {
+            add(Command::AddFeature { name: None, kind: sized("20 mm"), index: None });
+        }
+        n => {
+            add(Command::AddFeature { name: None, kind: sized("30 mm"), index: None });
+            let mut sk = Sketch2d::default();
+            let p: Vec<_> = [[5.0, 5.0], [20.0, 5.0], [20.0, 15.0], [5.0, 15.0]].iter().map(|p| sk.add_point(p[0], p[1])).collect();
+            for i in 0..4 {
+                sk.add_line(p[i], p[(i + 1) % 4]);
+            }
+            add(Command::AddFeature { name: None, kind: FeatureKind::Sketch { plane: PlaneRef::Origin(if n == 2 { OriginPlane::XY } else { OriginPlane::XZ }), sketch: sk, projected: vec![] }, index: None });
+            if n == 3 {
+                let kind = PrimitiveKind::Cylinder { radius: "8 mm".into(), height: "40 mm".into() };
+                add(Command::AddFeature { name: None, kind: FeatureKind::Primitive { kind, plane: PlaneRef::Origin(OriginPlane::XY), origin: ["50".into(), "0".into(), "0".into()], op: BodyOp::NewBody, targets: vec![] }, index: None });
+            }
+        }
+    }
+    r.a.reset_doc(d, None);
+    r.shown();
+    r.frame(vec![]);
+    r.frame(vec![]);
+    r
+}
+
+/// Goes through the steps and says what is wrong, if anything.
+fn session(seed: u64, steps: &[Step], seen: &mut Seen) -> Result<(), String> {
+    let clock = Instant::now();
+    let mut r = start(seed);
+    seen.time[0] += clock.elapsed().as_secs_f64();
+    let (first, first_view) = (r.a.doc.clone(), r.view());
+    let mut known = (r.a.hist.revision, json(&r.a.doc));
+    for (i, s) in steps.iter().enumerate() {
+        let began = Instant::now();
+        r.go(s, seen);
+        seen.time[1] += began.elapsed().as_secs_f64();
+        let kernel = Instant::now();
+        r.shown();
+        seen.time[2] += kernel.elapsed().as_secs_f64();
+        let took = began.elapsed().as_millis();
+        if took > 1500 {
+            seen.slow.push((took, seed));
+            if std::env::var_os("CONSTRUCT_TELL").is_some() {
+                let last = r.a.dialog.as_ref().map(|d| &d.kind).or(r.a.doc.features.last().map(|f| &f.kind));
+                println!("{took} ms: step {i} {s:?}: {}", serde_json::to_string(&last).unwrap().chars().take(500).collect::<String>());
+            }
+        }
+        for st in r.a.scene.iter().flat_map(|s| s.status.values()) {
+            for e in st.errors.iter().filter(|e| e.contains("broke down")) {
+                seen.broke.entry(e.clone()).or_insert((0, seed)).0 += 1;
+            }
+        }
+        let now = json(&r.a.doc);
+        if r.a.hist.revision == known.0 && now != known.1 {
+            return Err(format!("changed without a step in the history: step {i} {s:?}: {}", first_difference(&known.1, &now)));
+        }
+        if matches!(s, Step::Look(_) | Step::Orbit(..)) && now != known.1 {
+            return Err(format!("changed by looking: step {i} {s:?}: {}", first_difference(&known.1, &now)));
+        }
+        known = (r.a.hist.revision, now);
+    }
+    let clock = Instant::now();
+    r.leave()?;
+    let last = r.a.doc.clone();
+    let file = folder("session").join("a.construct");
+    construct_io::save_fresh(&last, &file).map_err(|e| format!("cannot be saved: {e}"))?;
+    let read = construct_io::load(&file).map_err(|e| format!("cannot be opened again: {e}"))?;
+    if read != last {
+        return Err(format!("not the same after saving and opening: {}", first_difference(&json(&last), &json(&read))));
+    }
+    r.same_as_fresh("at the end")?;
+    let last_view = r.view();
+    let steps = r.a.hist.undo_len();
+    for k in 0..steps {
+        r.a.undo();
+        if k == steps / 2 {
+            r.same_as_fresh("after undo")?;
+        }
+    }
+    if r.a.doc != first {
+        return Err(format!("undone to the start it is not the same: {}", first_difference(&json(&first), &json(&r.a.doc))));
+    }
+    r.same_as(&first_view, "undone to the start")?;
+    for _ in 0..steps {
+        r.a.redo();
+    }
+    if r.a.doc != last {
+        return Err(format!("redone to the end it is not the same: {}", first_difference(&json(&last), &json(&r.a.doc))));
+    }
+    r.same_as(&last_view, "after redo")?;
+    seen.time[3] += clock.elapsed().as_secs_f64();
+    Ok(())
+}
+
+thread_local! {
+    static PANIC: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) };
+}
+
+/// The same, with a panic as one more fault, named by its place.
+fn tried(seed: u64, steps: &[Step], seen: &mut Seen) -> Result<(), String> {
+    static HOOK: std::sync::Once = std::sync::Once::new();
+    HOOK.call_once(|| {
+        let old = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |i| {
+            PANIC.with(|p| *p.borrow_mut() = i.to_string().replace('\n', " "));
+            let quiet = std::thread::current().name().is_some_and(|n| n.contains("session") || n.contains("recompute"));
+            if !quiet {
+                old(i);
+            }
+        }));
+    });
+    catch_unwind(AssertUnwindSafe(|| session(seed, steps, seen))).unwrap_or_else(|_| Err(PANIC.with(|p| p.borrow().clone())))
+}
+
+/// What sort of fault it is, whatever the numbers in it.
+fn sort_of(e: &str) -> String {
+    e.split([':', '[']).next().unwrap().chars().filter(|c| !c.is_ascii_digit()).collect::<String>() + e.split("panicked at ").nth(1).map_or("", |w| w.split(' ').next().unwrap())
+}
+
+/// Leaves out steps as long as the same sort of fault stays.
+fn shorten(seed: u64, mut steps: Vec<Step>, fault: String) -> (Vec<Step>, String) {
+    let (sort, mut fault) = (sort_of(&fault), fault);
+    let mut size = steps.len() / 2;
+    while size > 0 {
+        let mut i = 0;
+        while i < steps.len() {
+            let mut less = steps.clone();
+            less.drain(i..(i + size).min(steps.len()));
+            match tried(seed, &less, &mut Seen::default()) {
+                Err(e) if sort_of(&e) == sort => (steps, fault) = (less, e),
+                _ => i += size,
+            }
+        }
+        size /= 2;
+    }
+    (steps, fault)
+}
+
+/// A few in every run of the tests.
+#[test]
+fn a_few_random_sessions() {
+    for seed in (0..14).chain([10767]) {
+        if let Err(e) = tried(seed, &plan(seed), &mut Seen::default()) {
+            let (steps, e) = shorten(seed, plan(seed), e);
+            panic!("session {seed}: {e}\n{steps:#?}");
+        }
+    }
+}
+
+/// One again, by its number.
+#[test]
+#[ignore]
+fn one_session() {
+    let seed = std::env::var("CONSTRUCT_SEED").ok().and_then(|s| s.parse().ok()).unwrap_or(0);
+    let r = tried(seed, &plan(seed), &mut Seen::default());
+    println!("session {seed}: {r:?}");
+    if let Err(e) = r
+        && std::env::var_os("CONSTRUCT_TELL").is_none()
+    {
+        let (steps, e) = shorten(seed, plan(seed), e);
+        println!("{e}\n{steps:#?}");
+    }
+}
+
+/// Many: CONSTRUCT_SECONDS long (30) from CONSTRUCT_SEED on, CONSTRUCT_THREADS at once (4).
+#[test]
+#[ignore]
+fn many_sessions() {
+    let env = |n: &str, or: u64| std::env::var(n).ok().and_then(|s| s.parse().ok()).unwrap_or(or);
+    let (first, seconds, threads) = (env("CONSTRUCT_SEED", 1000), env("CONSTRUCT_SECONDS", 30), env("CONSTRUCT_THREADS", 4));
+    let next = std::sync::atomic::AtomicU64::new(first);
+    let all = std::sync::Mutex::new((Seen::default(), BTreeMap::<String, (usize, u64, String)>::new()));
+    let since = Instant::now();
+    std::thread::scope(|s| {
+        for t in 0..threads {
+            let (next, all) = (&next, &all);
+            std::thread::Builder::new()
+                .name(format!("session {t}"))
+                .stack_size(8 << 20)
+                .spawn_scoped(s, move || {
+                    while since.elapsed().as_secs() < seconds {
+                        let seed = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        let mut seen = Seen::default();
+                        let r = tried(seed, &plan(seed), &mut seen);
+                        let mut guard = all.lock().unwrap();
+                        let a = &mut *guard;
+                        for (to, from) in [(&mut a.0.opened, seen.opened), (&mut a.0.made, seen.made), (&mut a.0.drawn, seen.drawn)] {
+                            from.into_iter().for_each(|(k, n)| *to.entry(k).or_default() += n);
+                        }
+                        seen.broke.into_iter().for_each(|(k, (n, s))| a.0.broke.entry(k).or_insert((0, s)).0 += n);
+                        a.0.slow.extend(seen.slow);
+                        a.0.time.iter_mut().zip(seen.time).for_each(|(a, b)| *a += b);
+                        if let Err(e) = r {
+                            a.1.entry(sort_of(&e)).or_insert((0, seed, e)).0 += 1;
+                        }
+                    }
+                })
+                .unwrap();
+        }
+    });
+    let done = next.into_inner() - first;
+    let (mut seen, faults) = all.into_inner().unwrap();
+    println!("{done} sessions in {:.0} s, {:.0} a minute", since.elapsed().as_secs_f64(), done as f64 * 60.0 / since.elapsed().as_secs_f64());
+    println!("opened {:?}\nnever opened {:?}", seen.opened, tools().into_iter().filter(|t| !seen.opened.contains_key(*t)).collect::<Vec<_>>());
+    println!("reached OK {:?}\ndrawn {:?}", seen.made, seen.drawn);
+    println!("seconds in all threads: start {:.0?}", seen.time);
+    seen.slow.sort();
+    println!("slow steps (ms, session) {} {:?}", seen.slow.len(), seen.slow.iter().rev().take(8).collect::<Vec<_>>());
+    println!("kernel panics {}", seen.broke.len());
+    seen.broke.iter().for_each(|(k, (n, s))| println!("  {n} from session {s}: {k}"));
+    println!("FAULTS {}", faults.len());
+    for (n, seed, e) in faults.values() {
+        println!("  {n} from session {seed}: {e}");
+    }
+}

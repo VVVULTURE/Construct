@@ -179,6 +179,17 @@ impl SketchEdit {
             self.settled.1 = self.chain;
             return;
         }
+        // Finish refuses an unsound sketch, and nothing but Cancel would then lead out of it
+        if let Err(e) = self.sketch.validate()
+            && self.settled.0.validate().is_ok()
+        {
+            (self.sketch, self.chain) = self.settled.clone();
+            self.sel.clear();
+            self.dim_edit = None;
+            self.report = None;
+            self.message = Some(format!("Taken back: {e}"));
+            return;
+        }
         let was = std::mem::replace(&mut self.settled, (self.sketch.clone(), self.chain));
         self.back.push(was);
         if self.back.len() > STEPS {
@@ -1913,6 +1924,24 @@ mod tests {
         se.add_constraint(Kind::Curvature(l, w), &ev);
         assert!(se.sketch.constraints.iter().any(|c| matches!(c.kind, Kind::Curvature(..))), "{:?}", se.message);
         assert!(se.sketch.nurbs(w).unwrap().end_curvature(false).abs() < 1e-8);
+    }
+
+    /// A conic whose corner was dragged into the line of its ends is refused by Finish.
+    #[test]
+    fn an_edit_that_leaves_an_unsound_sketch_is_taken_back() {
+        let mut sk = Sketch2d::default();
+        let [a, b, apex] = [[0.0, 0.0], [10.0, 0.0], [5.0, 5.0]].map(|p| sk.add_point(p[0], p[1]));
+        let id = sk.alloc();
+        sk.curves.push(SCurve { id, geom: Geom::Conic { a, b, apex, rho: 0.5 }, construction: false });
+        let mut se = SketchEdit::new(FeatureId(1), sk.clone(), Frame3::WORLD, true, false);
+        let to = |se: &mut SketchEdit, y: f64| se.sketch.points.iter_mut().find(|p| p.id == apex).unwrap().y = y;
+        to(&mut se, 0.0);
+        se.settle();
+        assert!(se.sketch == sk && !se.can_undo(), "{:?}", se.message);
+        assert!(se.message.as_ref().unwrap().contains("in a line"));
+        to(&mut se, 3.0);
+        se.settle();
+        assert!(se.sketch != sk && se.can_undo());
     }
 
     #[test]

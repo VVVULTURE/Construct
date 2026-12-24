@@ -506,6 +506,10 @@ impl Default for UiSettings {
 
 impl UiSettings {
     pub fn path() -> Option<PathBuf> {
+        // a test never touches the settings of whoever runs it
+        if cfg!(test) {
+            return None;
+        }
         let base = if cfg!(windows) {
             std::env::var_os("APPDATA").map(PathBuf::from)
         } else {
