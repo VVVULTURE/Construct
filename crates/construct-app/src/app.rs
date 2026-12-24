@@ -771,7 +771,7 @@ impl App {
         self.log.push((m.into(), true));
     }
 
-    fn dirty(&self) -> bool {
+    pub(crate) fn dirty(&self) -> bool {
         self.hist.revision != self.saved_revision || self.sketch.as_ref().is_some_and(|se| se.sketch != *self.saved_sketch.as_ref().unwrap_or(&se.original))
     }
 

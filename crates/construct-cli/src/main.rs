@@ -22,6 +22,7 @@ USAGE:
   construct new <file.construct> [--name NAME]
   construct info <file.construct> [--faces]
   construct versions <file.construct> [--name N NAME] [--clear]   list the versions kept, name one, or keep only the newest
+  construct versions <file.construct> --release REV [--version N] [--what TEXT] [--by NAME] | --take-back   release a version (the last, unless told), or undo the last release
   construct restore <file.construct> <N> <out.construct>   write version N to a new file
   construct check <file.construct> [--overhang DEG]   exit 1 if any feature fails
   construct set <file.construct> NAME=EXPR...          set parameters, recompute, save
@@ -669,7 +670,17 @@ fn main() -> ExitCode {
         "bom" => {
             let p = args.get(1).ok_or("missing file")?;
             let doc = load(p)?;
+            let mut doc = doc;
             let scene = engine().recompute(&doc);
+            if let Some(first) = opt(&args, "--number") {
+                let n = construct_io::number_parts(&scene, &doc, &first)?;
+                n.unsure.iter().for_each(|u| eprintln!("{u}: equal parts have different numbers, so it is left without one"));
+                if !n.cmds.is_empty() {
+                    History::new().apply_all(&mut doc, "Number parts", &n.cmds).map_err(|e| e.to_string())?;
+                    save(&doc, p)?;
+                }
+                println!("{} parts numbered", n.given.len());
+            }
             let rows = construct_io::bom(&scene, &doc);
             if let Some(out) = opt(&args, "--csv") {
                 if Path::new(&out).exists() && !args.iter().any(|a| a == "--force") {
@@ -1853,6 +1864,16 @@ fn main() -> ExitCode {
             let v = if let Some(i) = args.iter().position(|a| a == "--name") {
                 let id = args.get(i + 1).and_then(|n| n.parse().ok()).ok_or("--name needs a version number and a name")?;
                 versions::name(p, id, args.get(i + 2).ok_or("--name needs a version number and a name")?)
+            } else if let Some(rev) = opt(&args, "--release") {
+                let id = match opt(&args, "--version") {
+                    Some(n) => n.parse().map_err(|_| "--version needs a number")?,
+                    None => versions::list(p).map_err(|e| format!("{}: {e}", p.display()))?.last().ok_or("no versions kept yet: each save adds one")?.id,
+                };
+                let told = |k: &str| opt(&args, k).unwrap_or_default();
+                let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+                versions::release(p, id, construct_drawing::Revision { rev, what: told("--what"), by: told("--by"), date: versions::date(now)[..10].into() })
+            } else if args.iter().any(|a| a == "--take-back") {
+                versions::take_back(p)
             } else if args.iter().any(|a| a == "--clear") {
                 versions::clear(p)
             } else {
@@ -1862,6 +1883,9 @@ fn main() -> ExitCode {
             let mut before: Option<Document> = None;
             for x in &v {
                 println!("{:>4}  {}  {}", x.id, versions::date(x.saved), x.name);
+                if let Some(r) = &x.release {
+                    println!("        released as revision {} on {}{}{}", r.rev, r.date, if r.by.is_empty() { String::new() } else { format!(" by {}", r.by) }, if r.what.is_empty() { String::new() } else { format!(": {}", r.what) });
+                }
                 let d = x.design().map_err(|e| e.to_string())?;
                 for l in before.iter().flat_map(|b| versions::changes(b, &d)) {
                     println!("        {l}");

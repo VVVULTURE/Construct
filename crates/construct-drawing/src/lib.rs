@@ -253,6 +253,29 @@ pub struct Revision {
     pub by: String,
 }
 
+/// What comes after a revision: numbers count on, and letters go from Z to AA. I, O and Q,
+/// which are read as something else, are left out. Nothing for what is neither.
+pub fn next_rev(last: Option<&str>) -> String {
+    const LETTERS: &[u8] = b"ABCDEFGHJKLMNPRSTUVWXYZ";
+    let Some(last) = last.map(|l| l.trim().to_ascii_uppercase()) else { return "A".into() };
+    if let Ok(n) = last.parse::<u32>() {
+        return n.checked_add(1).map(|n| format!("{n:0w$}", w = last.len())).unwrap_or_default();
+    }
+    if last.is_empty() || !last.bytes().all(|b| b.is_ascii_uppercase()) {
+        return String::new();
+    }
+    let mut all = last.into_bytes();
+    for i in (0..all.len()).rev() {
+        if let Some(n) = LETTERS.iter().find(|l| **l > all[i]) {
+            all[i] = *n;
+            return String::from_utf8(all).unwrap_or_default();
+        }
+        all[i] = b'A';
+    }
+    all.insert(0, b'A');
+    String::from_utf8(all).unwrap_or_default()
+}
+
 /// A drawing annotation with a leader to a model point in one view.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Annotation {

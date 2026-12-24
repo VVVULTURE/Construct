@@ -1414,3 +1414,35 @@ fn origin_planes_are_there_to_be_clicked() {
         assert!(matches!(&r.a.doc.features.last().unwrap().kind, FeatureKind::Sketch { plane, .. } if matches!(plane, PlaneRef::Face(_)) == part), "{:?}", r.a.doc.features.last());
     }
 }
+
+#[test]
+fn a_version_is_released_by_clicks_and_its_revision_goes_on_the_drawing() {
+    use construct_io::versions;
+    let mut r = Run::new();
+    r.add("20");
+    r.shown();
+    let p = std::env::temp_dir().join(format!("construct-release-{}.construct", std::process::id()));
+    construct_io::save(&r.a.doc, &p).unwrap();
+    r.a.path = Some(p.clone());
+    r.a.open_versions();
+    let click = |r: &mut Run, name: &str| {
+        (0..3).for_each(|_| r.frame(vec![]));
+        r.click(name);
+        r.frame(vec![]);
+    };
+    click(&mut r, "version-release1");
+    click(&mut r, "release-what");
+    r.frame(vec![egui::Event::Text("First issue".into())]);
+    click(&mut r, "release-ok");
+    let v = versions::list(&p).unwrap();
+    let got = v[0].release.clone().unwrap();
+    assert_eq!((got.rev.as_str(), got.what.as_str(), got.date.len()), ("A", "First issue", 10));
+    // on the sheet, once
+    let mut rows = vec![];
+    assert_eq!(r.a.add_releases(&mut rows), Ok(1));
+    assert_eq!(r.a.add_releases(&mut rows), Ok(0));
+    assert_eq!(rows[0].rev, "A");
+    click(&mut r, "version-take-back");
+    assert!(versions::list(&p).unwrap()[0].release.is_none());
+    std::fs::remove_file(&p).unwrap();
+}

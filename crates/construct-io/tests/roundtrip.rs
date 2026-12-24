@@ -3741,3 +3741,62 @@ fn a_mesh_is_made_lighter() {
         assert!(e.recompute(&doc).status[&id].errors[0].contains(say));
     }
 }
+
+#[test]
+fn releases_stay_with_their_version_and_have_a_revision_each() {
+    use construct_drawing::{Revision, next_rev};
+    use construct_io::versions;
+    let p = tmpdir("releases").join("part.construct");
+    let mut doc = holed_box();
+    save(&doc, &p).unwrap();
+    let rev = |r: &str| Revision { rev: r.into(), what: " first ".into(), by: "V".into(), date: "2026-12-24".into() };
+    assert!(versions::release(&p, 1, rev(" ")).is_err());
+    assert!(versions::release(&p, 7, rev("A")).is_err());
+    versions::release(&p, 1, rev(" A ")).unwrap();
+    // one revision for each version, one version for each revision
+    assert!(versions::release(&p, 1, rev("B")).is_err());
+    // it is still there after more saves than are kept
+    for i in 0..versions::KEEP + 5 {
+        doc.meta.description = format!("{i}");
+        save(&doc, &p).unwrap();
+    }
+    let v = versions::list(&p).unwrap();
+    assert_eq!((v[0].id, v[0].release.clone().unwrap()), (1, Revision { what: "first".into(), ..rev("A") }));
+    assert_eq!(v.len(), versions::KEEP + 1);
+    assert!(versions::release(&p, v[9].id, rev("a")).is_err());
+    let v = versions::release(&p, v[9].id, rev("B")).unwrap();
+    assert_eq!(versions::releases(&v).iter().map(|r| r.rev.as_str()).collect::<Vec<_>>(), ["A", "B"]);
+    assert_eq!(versions::releases(&versions::take_back(&p).unwrap()).len(), 1);
+    assert_eq!(load(&p).unwrap(), doc);
+    assert!(versions::take_back(&p).unwrap().iter().all(|v| v.release.is_none()));
+    assert!(versions::take_back(&p).is_err());
+    for (a, b) in [(None, "A"), (Some("A"), "B"), (Some("H"), "J"), (Some("P"), "R"), (Some("Z"), "AA"), (Some("AZ"), "BA"), (Some("ZZ"), "AAA"), (Some("9"), "10"), (Some("01"), "02"), (Some("x-1"), ""), (Some("i"), "J")] {
+        assert_eq!(next_rev(a), b, "after {a:?}");
+    }
+}
+
+#[test]
+fn parts_get_the_next_free_number_and_equal_ones_the_same() {
+    let mut doc = Document::new("n");
+    let mut h = History::new();
+    let mut cube = |x: f64, side: &str| {
+        let kind = FeatureKind::Primitive { kind: PrimitiveKind::Box { x: side.into(), y: side.into(), z: side.into() }, plane: PlaneRef::Origin(OriginPlane::XY), origin: [x.to_string(), "0".into(), "0".into()], op: BodyOp::NewBody, targets: vec![] };
+        BodyId(h.apply(&mut doc, &Command::AddFeature { name: None, kind, index: None }).unwrap().feature.unwrap(), 0)
+    };
+    // two and two equal ones, one of the second pair numbered; one alone; a pair at odds with one bare
+    let b: Vec<BodyId> = [(0.0, "5"), (10.0, "5"), (20.0, "6"), (30.0, "6"), (40.0, "7"), (50.0, "8"), (60.0, "8"), (70.0, "8")].map(|(x, s)| cube(x, s)).to_vec();
+    let part = |n: &str, no: &str, b| construct_model::Component { name: n.into(), part_number: no.into(), bodies: vec![b], ..Default::default() };
+    h.apply(&mut doc, &Command::SetComponents { components: vec![part("Foot", "", b[0]), part("Cap", "P-010", b[2]), part("X", "Q1", b[5]), part("Y", "Q2", b[6])] }).unwrap();
+    let scene = engine().recompute(&doc);
+    assert!(construct_io::number_parts(&scene, &doc, "P").is_err());
+    let n = construct_io::number_parts(&scene, &doc, "P-009").unwrap();
+    assert_eq!(n.unsure.len(), 1);
+    h.apply_all(&mut doc, "Number parts", &n.cmds).unwrap();
+    let of = |b: BodyId| doc.component_of(b).map(|c| c.part_number.clone()).unwrap_or_else(|| doc.body_properties.get(&b).and_then(|p| p.first()).map(|p| p.value.clone()).unwrap_or_default());
+    // 010 is taken by the cap, so the lone one gets 011
+    assert_eq!(b.iter().map(|b| of(*b)).collect::<Vec<_>>(), ["P-009", "P-009", "P-010", "P-010", "P-011", "Q1", "Q2", ""]);
+    let rows = construct_io::bom(&scene, &doc);
+    assert_eq!(rows.iter().map(|r| r.qty).collect::<Vec<_>>(), [2, 2, 1, 1, 1, 1]);
+    // nothing more to do
+    assert!(construct_io::number_parts(&scene, &doc, "P-009").unwrap().cmds.is_empty());
+}

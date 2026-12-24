@@ -13,8 +13,8 @@ Last updated 2026-12-24, Construct 0.1.0.
 ## Summary
 
 * Tested: 78
-* Partially supported: 60
-* Not started: 24
+* Partially supported: 61
+* Not started: 23
 * Implemented: 5
 * Unsupported: 2
 
@@ -269,7 +269,7 @@ Last updated 2026-12-24, Construct 0.1.0.
 | DM-03 | Sharing, roles, comments | 7 | Optional | **Not started** |  |
 | DM-04 | Reservation and collaborative editing | 7 | Optional | **Not started** |  |
 | DM-05 | Offline cache | 1 | Critical | **Implemented** | Everything is local and offline; there is no online dependency to cache. |
-| DM-06 | Change, release, item numbering (Manage) | 7 | Optional | **Not started** |  |
+| DM-06 | Change, release, item numbering (Manage) | 7 | Optional | **Partially supported** | A saved version is released under a revision of its own (the next letter or number is proposed), with what changed, who approved it and when; it is never dropped to make room, the window says whether the design was changed since, and the last release can be taken back. A drawing takes its revision rows from the releases. Parts without a number get the next free one from a first number such as P-001: equal parts share it, numbers there are stay, and equal parts that disagree are left and named. Also `construct versions --release` and `construct bom --number`. Tested: round trips, more saves than are kept, refused doubles, and by clicks. Assemblies are not numbered. No change orders, no approval by somebody else, nothing locked: a release is a note in the file. |
 
 ## Import/export
 

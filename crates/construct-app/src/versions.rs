@@ -2,6 +2,7 @@
 //! opening, naming or clearing them.
 use crate::app::App;
 use construct_io::versions::{self, Version};
+use construct_drawing::Revision;
 use eframe::egui::{self, RichText};
 
 pub struct Versions {
@@ -9,6 +10,8 @@ pub struct Versions {
     list: Vec<(Version, Vec<String>)>,
     /// The version being named, and the text so far.
     naming: Option<(u32, String)>,
+    /// The version being released, and what is told about it.
+    releasing: Option<(u32, Revision)>,
     clearing: bool,
 }
 
@@ -20,7 +23,7 @@ impl Versions {
             (_, None) => vec!["This version cannot be read".into()],
             _ => vec![],
         };
-        Versions { list: list.iter().cloned().enumerate().map(|(i, v)| (v, changed(i))).rev().collect(), naming: None, clearing: false }
+        Versions { list: list.iter().cloned().enumerate().map(|(i, v)| (v, changed(i))).rev().collect(), naming: None, releasing: None, clearing: false }
     }
 }
 
@@ -37,6 +40,14 @@ fn ago(then: u64, now: u64) -> String {
 }
 
 impl App {
+    /// Adds what was released to the revisions of a drawing, those it has not yet: how many.
+    pub(crate) fn add_releases(&self, rows: &mut Vec<Revision>) -> Result<usize, String> {
+        let p = self.file().ok_or("the design has not been saved yet")?;
+        let new: Vec<Revision> = versions::releases(&versions::list(&p).map_err(|e| e.to_string())?).into_iter().filter(|r| !rows.iter().any(|x| x.rev.eq_ignore_ascii_case(&r.rev))).collect();
+        rows.extend(new.iter().cloned());
+        Ok(new.len())
+    }
+
     pub(crate) fn open_versions(&mut self) {
         let Some(p) = self.file() else { return };
         match versions::list(&p) {
@@ -49,12 +60,23 @@ impl App {
         let Some(mut w) = self.versions.take() else { return };
         let Some(path) = self.file() else { return };
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+        let dirty = self.dirty();
         let mut shown = true;
         let mut open = None;
         let mut result = None;
         let mut marks = Vec::new();
         egui::Window::new("Version history").open(&mut shown).collapsible(false).default_width(420.0).anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0]).show(ctx, |ui| {
-            ui.label(RichText::new(format!("Every save keeps a version inside the file. The last {} are kept, and named ones for good.", versions::KEEP)).weak());
+            ui.label(RichText::new(format!("Every save keeps a version inside the file. The last {} are kept, and named and released ones for good.", versions::KEEP)).weak());
+            if let Some((i, r)) = w.list.iter().enumerate().find_map(|(i, x)| x.0.release.as_ref().map(|r| (i, r))) {
+                ui.horizontal(|ui| {
+                    ui.label(format!("Released: revision {}{}", r.rev, if i == 0 && !dirty { ", which is what you see" } else { ", changed since" }));
+                    let b = ui.small_button("Take back").on_hover_text("undoes the last release; the version stays");
+                    marks.push(("version-take-back".into(), b.rect));
+                    if b.clicked() {
+                        result = Some(versions::take_back(&path));
+                    }
+                });
+            }
             ui.separator();
             if w.list.is_empty() {
                 ui.label("None yet. The next save adds the first.");
@@ -64,6 +86,10 @@ impl App {
                     ui.horizontal(|ui| {
                         let title = if v.name.is_empty() { format!("Version {}", v.id) } else { format!("{}: {}", v.id, v.name) };
                         ui.strong(title);
+                        if let Some(r) = &v.release {
+                            let by = if r.by.is_empty() { String::new() } else { format!(" by {}", r.by) };
+                            ui.colored_label(egui::Color32::from_rgb(120, 220, 120), format!("Rev {}", r.rev)).on_hover_text(format!("{}\nreleased {}{by}", r.what, r.date).trim().to_string());
+                        }
                         ui.label(RichText::new(ago(v.saved, now)).weak()).on_hover_text(versions::date(v.saved));
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             if i == 0 {
@@ -78,6 +104,19 @@ impl App {
                             marks.push((format!("version-name{}", v.id), b.rect));
                             if b.clicked() {
                                 w.naming = Some((v.id, v.name.clone()));
+                            }
+                            if v.release.is_none() {
+                                let b = ui.button("Release…").on_hover_text("says that this version is the one to make, under a revision of its own");
+                                marks.push((format!("version-release{}", v.id), b.rect));
+                                if b.clicked() {
+                                    let last = w.list.iter().find_map(|x| x.0.release.as_ref());
+                                    w.releasing = Some((v.id, Revision {
+                                        rev: construct_drawing::next_rev(last.map(|r| r.rev.as_str())),
+                                        by: last.map(|r| r.by.clone()).unwrap_or_default(),
+                                        date: chrono::Local::now().format("%Y-%m-%d").to_string(),
+                                        what: String::new(),
+                                    }));
+                                }
                             }
                         });
                     });
@@ -95,6 +134,38 @@ impl App {
                             r.request_focus();
                         }
                     }
+                    if let Some((id, r)) = &mut w.releasing
+                        && *id == v.id
+                    {
+                        let mut done = None;
+                        ui.group(|ui| {
+                            if i == 0 && dirty {
+                                ui.colored_label(egui::Color32::from_rgb(255, 180, 80), "What you changed since the last save is not in it. Save first to release that too.");
+                            }
+                            egui::Grid::new("version-release").num_columns(2).show(ui, |ui| {
+                                for (key, label, hint, text) in [("rev", "Revision", "A, B … or 1, 2 …", &mut r.rev), ("what", "What changed", "", &mut r.what), ("by", "Approved by", "", &mut r.by), ("date", "Date", "", &mut r.date)] {
+                                    ui.label(label);
+                                    marks.push((format!("release-{key}"), ui.add(egui::TextEdit::singleline(text).desired_width(240.0).hint_text(hint)).rect));
+                                    ui.end_row();
+                                }
+                            });
+                            ui.horizontal(|ui| {
+                                let b = ui.add_enabled(!r.rev.trim().is_empty(), egui::Button::new("Release"));
+                                marks.push(("release-ok".into(), b.rect));
+                                if b.clicked() {
+                                    done = Some(true);
+                                }
+                                if ui.button("Cancel").clicked() {
+                                    done = Some(false);
+                                }
+                            });
+                        });
+                        match done {
+                            Some(true) => result = Some(versions::release(&path, v.id, r.clone())),
+                            Some(false) => w.releasing = None,
+                            None => {}
+                        }
+                    }
                     const LINES: usize = 4;
                     for l in changed.iter().take(LINES) {
                         ui.label(RichText::new(format!("   {l}")).small());
@@ -108,7 +179,7 @@ impl App {
             if w.list.len() > 1 {
                 ui.separator();
                 if w.clearing {
-                    ui.label(format!("Remove the {} earlier versions, named ones too? This cannot be undone.", w.list.len() - 1));
+                    ui.label(format!("Remove the {} earlier versions, named and released ones too? This cannot be undone.", w.list.len() - 1));
                     ui.horizontal(|ui| {
                         let b = ui.button("Remove them");
                         marks.push(("version-clear-yes".into(), b.rect));

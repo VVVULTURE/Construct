@@ -2150,6 +2150,7 @@ impl App {
             ui.add(egui::Slider::new(&mut s.explode, 0.1..=4.0).text("apart"));
         }
 
+        let mut released = None;
         let head = egui::CollapsingHeader::new(format!("Revisions ({})", d.spec.revisions.len())).id_salt("sheet-revisions").show(ui, |ui| {
             let mut drop = None;
             for (i, r) in d.spec.revisions.iter_mut().enumerate() {
@@ -2172,18 +2173,22 @@ impl App {
             let r = ui.button("Add revision").on_hover_text("a row in the table at the top right of the sheet");
             marks.push(("sheet-revision".into(), r.rect));
             if r.clicked() {
-                let last = d.spec.revisions.last().and_then(|r| r.rev.chars().next());
-                // the next letter, I, O and Q left out; numbers count on
-                let rev = match last {
-                    None => "A".to_string(),
-                    Some(c) if c.is_ascii_digit() => d.spec.revisions.last().and_then(|r| r.rev.parse::<u32>().ok()).map(|n| (n + 1).to_string()).unwrap_or_default(),
-                    Some(c) => ('A'..='Z').filter(|x| !"IOQ".contains(*x)).find(|x| *x > c.to_ascii_uppercase()).map(String::from).unwrap_or_default(),
-                };
+                let rev = construct_drawing::next_rev(d.spec.revisions.last().map(|r| r.rev.as_str()));
                 let date = chrono::Local::now().format("%Y-%m-%d").to_string();
                 d.spec.revisions.push(Revision { rev, what: String::new(), date, by: d.spec.drawn_by.clone() });
             }
+            let r = ui.button("Take from the releases").on_hover_text("a row for each revision released in File > Version history that is not here yet");
+            marks.push(("sheet-releases".into(), r.rect));
+            if r.clicked() {
+                released = Some(self.add_releases(&mut d.spec.revisions));
+            }
         });
         marks.push(("sheet-revisions".into(), head.header_response.rect));
+        match released {
+            Some(Ok(0)) => self.info("There is no release that is not here yet. File > Version history releases a version."),
+            Some(Err(e)) => self.error(format!("Releases: {e}")),
+            _ => {}
+        }
 
         if let Some(e) = logo_error {
             self.error(e);

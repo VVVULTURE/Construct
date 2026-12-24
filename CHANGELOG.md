@@ -295,6 +295,8 @@ Every push to `main` publishes a GitHub Release, versioned `<crate version>.<bui
 * Draft takes rounded edges beside the drafted faces along. Before, a rounded rim stayed where it was and hung over the leaning sides; designs with such a draft change when they are opened.
 * Fixed: Delete Face on the round of a half circle, such as the end of a slot, gave a damaged body.
 * Fixed: Press Pull on a part that had a ring-shaped round anywhere (such as at the foot of a boss) could give a damaged body with a wrong volume, without saying so.
+* File > Version history: **Release** a version under a revision (A, B …), with what changed and who approved it. A drawing takes its revision table from the releases.
+* Parts List: **Number the parts**, with equal parts sharing a number and those there are kept.
 * Fixed: some hollow parts, such as a closed shell with a cut-off cone in it, counted the hollow as material: volume and weight came out far too high.
 * Origin planes are shown in the view to be clicked whenever a plane is asked for, such as by Sketch.
 * The 3D Print tab begins with what is needed most, and no longer slows the view with large parts.

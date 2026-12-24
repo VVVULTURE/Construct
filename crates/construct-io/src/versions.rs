@@ -4,10 +4,13 @@
 //! files. Content that several versions share, or that the current design has, is stored once.
 
 use crate::*;
+use construct_drawing::Revision;
 use std::sync::Arc;
 
 /// Versions without a name that are kept; named ones stay until they are removed.
 pub const KEEP: usize = 50;
+/// Characters a revision may have.
+const MOST_REV: usize = 12;
 /// Unnamed versions are dropped, oldest first, to hold the stored history under this.
 const KEEP_BYTES: usize = 256 * 1024 * 1024;
 /// Most that is read for a whole history.
@@ -23,6 +26,8 @@ pub struct Version {
     pub saved: u64,
     /// A milestone's name; empty for an ordinary save.
     pub name: String,
+    /// Released under this revision, which is never dropped to make room.
+    pub release: Option<Revision>,
     document: Blob,
     files: BTreeMap<String, Blob>,
 }
@@ -33,6 +38,8 @@ struct Entry {
     saved: u64,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    release: Option<Revision>,
     document: String,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     files: BTreeMap<String, String>,
@@ -41,6 +48,10 @@ struct Entry {
 impl Version {
     fn same_design(&self, o: &Version) -> bool {
         self.document == o.document && self.files == o.files
+    }
+
+    fn may_go(&self) -> bool {
+        self.name.is_empty() && self.release.is_none()
     }
 
     /// The design as it was.
@@ -80,7 +91,7 @@ pub(crate) fn write<W: Write + std::io::Seek>(z: &mut zip::ZipWriter<W>, doc: &D
             let p: &BTreeMap<String, String> = &files;
             at.entry(b).or_insert_with(|| p[k].clone());
         }
-        list.push(Entry { id: v.id, saved: v.saved, name: v.name.clone(), document, files });
+        list.push(Entry { id: v.id, saved: v.saved, name: v.name.clone(), release: v.release.clone(), document, files });
     }
     z.start_file("history.json", opts)?;
     z.write_all(&serde_json::to_vec(&list).map_err(|e| fmt_err(e.to_string()))?)?;
@@ -124,7 +135,7 @@ pub fn from_archive(bytes: &[u8]) -> Result<Vec<Version>, IoError> {
             return Err(fmt_err(format!("refusing attachment with unsafe name {n:?}")));
         }
         let files = e.files.iter().map(|(k, p)| Ok((k.clone(), get(p)?))).collect::<Result<_, IoError>>()?;
-        out.push(Version { id: e.id, saved: e.saved, name: e.name, document: get(&e.document)?, files });
+        out.push(Version { id: e.id, saved: e.saved, name: e.name, release: e.release, document: get(&e.document)?, files });
     }
     Ok(out)
 }
@@ -152,23 +163,24 @@ pub(crate) fn after_save(old: Option<&[u8]>, old_time: u64, doc: &Document, json
 
 fn add(v: &mut Vec<Version>, saved: u64, document: Blob, doc: &Document) {
     let files = doc.attachments.iter().map(|(k, b)| (k.clone(), Arc::new(b.clone()))).collect();
-    let new = Version { id: v.last().map_or(1, |l| l.id + 1), saved, name: String::new(), document, files };
+    let new = Version { id: v.last().map_or(1, |l| l.id + 1), saved, name: String::new(), release: None, document, files };
     if !v.last().is_some_and(|l| l.same_design(&new)) {
         v.push(new);
     }
 }
 
-/// Drops the oldest unnamed versions over the limits; the newest always stays.
+/// Drops the oldest versions over the limits that are neither named nor released; the newest
+/// always stays.
 fn thin(v: &mut Vec<Version>, keep: usize, bytes: usize) {
     loop {
-        let unnamed = v.iter().filter(|x| x.name.is_empty()).count();
+        let unnamed = v.iter().filter(|x| x.may_go()).count();
         let mut seen = std::collections::HashSet::new();
         let size: usize = v.iter().flat_map(|x| std::iter::once(&x.document).chain(x.files.values())).filter(|b| seen.insert(b.as_slice())).map(|b| b.len()).sum();
         if unnamed <= keep && size <= bytes {
             return;
         }
         let last = v.len() - 1;
-        let Some(i) = v[..last].iter().position(|x| x.name.is_empty()) else { return };
+        let Some(i) = v[..last].iter().position(Version::may_go) else { return };
         v.remove(i);
     }
 }
@@ -192,6 +204,39 @@ pub fn name(path: &Path, id: u32, name: &str) -> Result<Vec<Version>, IoError> {
         x.name = name.trim().to_string();
         Ok(())
     })
+}
+
+/// Releases a version under a revision, such as "B", that no other one has.
+pub fn release(path: &Path, id: u32, r: Revision) -> Result<Vec<Version>, IoError> {
+    let r = Revision { rev: r.rev.trim().into(), what: r.what.trim().into(), by: r.by.trim().into(), date: r.date.trim().into() };
+    if r.rev.is_empty() || r.rev.chars().count() > MOST_REV {
+        return Err(fmt_err(format!("a revision needs a letter or number, of {MOST_REV} characters at most")));
+    }
+    change(path, |v| {
+        if let Some(x) = v.iter().find(|x| x.release.as_ref().is_some_and(|o| o.rev.eq_ignore_ascii_case(&r.rev))) {
+            return Err(fmt_err(format!("revision {} is released already, as version {}", r.rev, x.id)));
+        }
+        let x = v.iter_mut().find(|x| x.id == id).ok_or_else(|| fmt_err(format!("there is no version {id}")))?;
+        if let Some(o) = &x.release {
+            return Err(fmt_err(format!("version {id} is released already, as revision {}", o.rev)));
+        }
+        x.release = Some(r);
+        Ok(())
+    })
+}
+
+/// Takes back the last release, as when something was found right after it. The version stays.
+pub fn take_back(path: &Path) -> Result<Vec<Version>, IoError> {
+    change(path, |v| {
+        let x = v.iter_mut().rev().find(|x| x.release.is_some()).ok_or_else(|| fmt_err("nothing has been released"))?;
+        x.release = None;
+        Ok(())
+    })
+}
+
+/// What was released, oldest first.
+pub fn releases(v: &[Version]) -> Vec<Revision> {
+    v.iter().filter_map(|x| x.release.clone()).collect()
 }
 
 /// Removes every version but the newest, for passing a design on without its past.
@@ -296,7 +341,7 @@ mod tests {
     use super::*;
 
     fn version(id: u32, name: &str) -> Version {
-        Version { id, saved: 0, name: name.into(), document: Arc::new(vec![id as u8; 100]), files: Default::default() }
+        Version { id, saved: 0, name: name.into(), release: None, document: Arc::new(vec![id as u8; 100]), files: Default::default() }
     }
 
     #[test]

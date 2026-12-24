@@ -35,6 +35,8 @@ pub mod threemf;
 mod derive;
 pub use derive::*;
 pub mod versions;
+mod numbers;
+pub use numbers::*;
 
 use std::collections::BTreeMap;
 use construct_mesh::TriMesh;

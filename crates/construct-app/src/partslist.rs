@@ -12,6 +12,8 @@ pub struct PartsUi {
     rows: Vec<ExtraPart>,
     /// The one being edited.
     at: Option<usize>,
+    /// The first number for parts that have none.
+    first: String,
 }
 
 impl App {
@@ -23,7 +25,7 @@ impl App {
             (self.parts.from, self.parts.rows) = (self.doc.extra_parts.clone(), self.doc.extra_parts.clone());
         }
         let rows = self.scene.as_ref().map(|s| construct_io::bom(s, &self.doc)).unwrap_or_default();
-        let (mut open, mut marks, mut done, mut csv, mut pick) = (true, Vec::new(), false, false, None);
+        let (mut open, mut marks, mut done, mut csv, mut pick, mut number) = (true, Vec::new(), false, false, None, false);
         let mut p = std::mem::take(&mut self.parts);
         egui::Window::new("Parts List").default_pos([260.0, 180.0]).default_width(460.0).collapsible(false).open(&mut open).show(ctx, |ui| {
             let names = construct_drawing::property_names(rows.iter().map(|r| &r.properties[..]));
@@ -67,6 +69,15 @@ impl App {
                 let b = ui.button("Save as CSV…");
                 marks.push(("parts-csv".into(), b.rect));
                 csv = b.clicked();
+            });
+            ui.horizontal(|ui| {
+                if p.first.is_empty() {
+                    p.first = "P-001".into();
+                }
+                let b = ui.button("Number the parts from").on_hover_text("Gives each part without a number the next free one, and equal parts the same. Numbers there are stay.");
+                marks.push(("parts-number".into(), b.rect));
+                number = b.clicked();
+                marks.push(("parts-first".into(), ui.add(egui::TextEdit::singleline(&mut p.first).desired_width(80.0)).rect));
             });
             ui.separator();
             ui.label(RichText::new("Added by hand").strong()).on_hover_text("Parts that are not modelled: screws, glue, packaging. They have no balloon on a drawing.");
@@ -132,6 +143,26 @@ impl App {
             }
         });
         p.open = open;
+        if number && let Some(s) = self.scene.clone() {
+            match construct_io::number_parts(&s, &self.doc, &p.first) {
+                Err(e) => self.error(e),
+                Ok(n) if n.cmds.is_empty() && n.unsure.is_empty() => self.info("Every part has a number."),
+                Ok(n) => {
+                    if !n.cmds.is_empty() {
+                        match self.hist.apply_all(&mut self.doc, "Number parts", &n.cmds) {
+                            Ok(_) => {
+                                self.want += 1;
+                                self.info(format!("{} parts have a number now.", n.given.len()));
+                            }
+                            Err(e) => self.error(e.to_string()),
+                        }
+                    }
+                    if !n.unsure.is_empty() {
+                        self.error(format!("Left without a number, as equal parts have different ones: {}", n.unsure.join(", ")));
+                    }
+                }
+            }
+        }
         self.parts = p;
         self.mark_handles(marks);
         if let Some(b) = pick {
