@@ -81,6 +81,12 @@ pub struct Player {
     motions: Vec<(String, f64)>,
     /// The box round the design at rest: the ground and the grain of wood stay as they are there.
     rest: Option<(glam::Vec3, glam::Vec3)>,
+    /// How it is at the time asked for last.
+    now: Pose,
+    /// Whether the annotations are to be in the pictures.
+    pub annotated: bool,
+    /// Their colours: as the first picture asks for, so that they do not change on the way.
+    ink: Option<crate::labels::Ink>,
 }
 
 impl Player {
@@ -89,7 +95,7 @@ impl Player {
         let base = engine.recompute(doc);
         let meshes = crate::render_meshes(&base, doc);
         let rest = (!meshes.is_empty()).then(|| construct_render::bounds(&meshes));
-        Ok(Player { engine, doc: doc.clone(), story: story.clone(), base, motions: vec![], rest })
+        Ok(Player { engine, doc: doc.clone(), story: story.clone(), base, motions: vec![], rest, now: Pose::default(), annotated: false, ink: None })
     }
 
     /// The times of the frames of a video, the last one at the very end.
@@ -112,7 +118,19 @@ impl Player {
             self.motions = ways;
         }
         let pose = pose_at(&self.base, &self.story, t);
-        Ok((crate::render_meshes_posed(&self.base, &self.doc, &pose), pose.view.as_ref().map(crate::named::view_camera)))
+        let out = (crate::render_meshes_posed(&self.base, &self.doc, &pose), pose.view.as_ref().map(crate::named::view_camera));
+        self.now = pose;
+        Ok(out)
+    }
+
+    /// Writes the annotations into a picture of the time asked for last, if they are to be in it.
+    /// How many there are.
+    pub fn annotate(&mut self, img: &mut construct_render::Image, traced: &construct_render::Scene, cam: &construct_render::Camera) -> usize {
+        if !self.annotated {
+            return 0;
+        }
+        let ink = *self.ink.get_or_insert_with(|| crate::labels::Ink::of(img));
+        crate::labels::annotate(img, traced, cam, &self.base, &self.doc, self.now.view.as_ref().and_then(|v| v.shows.as_deref()), &self.now, ink)
     }
 }
 
@@ -247,7 +265,10 @@ pub fn film(players: &mut [Player], mut to: Film, fps: f64, otherwise: construct
     let times: Vec<(usize, f64)> = players.iter().enumerate().flat_map(|(i, p)| p.times(fps).into_iter().map(move |t| (i, t))).collect();
     let mut one = |to: &mut Film, (i, t): (usize, f64)| {
         let (scene, camera) = players[i].scene(t)?;
-        to.add(&draw(&scene, &camera.unwrap_or(otherwise))?)
+        let camera = camera.unwrap_or(otherwise);
+        let mut img = draw(&scene, &camera)?;
+        players[i].annotate(&mut img, &scene, &camera);
+        to.add(&img)
     };
     for (i, t) in times.iter().enumerate() {
         if !go_on(i, times.len()) {

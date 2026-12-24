@@ -44,6 +44,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
     let (_, fitted) = construct_io::render_setup(&scene, &doc, "iso")?;
     let to = Film::create(Path::new(out), st.width, st.height, fps)?;
     let mut players = [Player::new(e, &doc, story)?];
+    players[0].annotated = args.iter().any(|a| a == "--annotations");
     let t = std::time::Instant::now();
     let mut draw = |sc: &construct_render::Scene, c: &construct_render::Camera| {
         if let Some((dev, q, _)) = &gpu {

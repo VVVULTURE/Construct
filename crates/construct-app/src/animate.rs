@@ -878,6 +878,7 @@ impl App {
         if self.boards().len() > 1 {
             ui.checkbox(&mut self.stage.every, "All storyboards, one after another");
         }
+        self.annotated_ui(ui);
         ui.label(RichText::new("Rendered like a picture, with the light and ground of the Render workspace.").small().weak());
         let r = ui.add_enabled(!coded || self.stage.coder == Some(true), egui::Button::new("Publish…"));
         marks.push(("anim-publish".into(), r.rect));
@@ -914,7 +915,7 @@ impl App {
             Ok(f) => f,
             Err(e) => return self.error(e),
         };
-        let (doc, otherwise) = (self.doc.clone(), self.render_camera());
+        let (doc, otherwise, annotated) = (self.doc.clone(), self.render_camera(), self.raytrace.annotated);
         let mut gpu = self.card().map(|rs| (rs.device, rs.queue));
         let (done, all, stop) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)), Arc::new(AtomicBool::new(false)));
         let (d2, a2, s2, to) = (done.clone(), all.clone(), stop.clone(), to.to_path_buf());
@@ -923,7 +924,9 @@ impl App {
             for s in &stories {
                 let mut e = construct_model::engine::Engine::new(Box::new(|| Box::new(construct_kernel_ogeom::OgeomSession::new())));
                 construct_io::wire_engine(&mut e);
-                players.push(Player::new(e, &doc, s)?);
+                let mut p = Player::new(e, &doc, s)?;
+                p.annotated = annotated;
+                players.push(p);
             }
             let mut draw = |sc: &construct_render::Scene, c: &construct_render::Camera| {
                 // a card that fails leaves the rest to the processor

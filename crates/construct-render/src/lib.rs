@@ -287,6 +287,27 @@ impl Camera {
         if self.ortho_half_height.is_some() && back > 0.0 { self.eye - fwd * back } else { self.eye }
     }
 
+    /// Its ways ahead, right and up.
+    fn ways(&self) -> (Vec3, Vec3, Vec3) {
+        let fwd = (self.target - self.eye).normalize();
+        let right = fwd.cross(self.up).normalize();
+        (fwd, right, right.cross(fwd))
+    }
+
+    /// Where a place is in a picture of this size, in pixels from its upper left corner; none
+    /// behind the eye.
+    pub fn project(&self, p: Vec3, width: usize, height: usize) -> Option<glam::Vec2> {
+        let (fwd, right, up) = self.ways();
+        let d = p - self.eye;
+        let half = match self.ortho_half_height {
+            Some(h) => h,
+            None if d.dot(fwd) > 1e-6 => d.dot(fwd) * (self.fov_y / 2.0).tan(),
+            None => return None,
+        };
+        let (w, h) = (width as f32, height as f32);
+        Some(glam::Vec2::new(w / 2.0 + d.dot(right) / half * h / 2.0, h / 2.0 - d.dot(up) / half * h / 2.0))
+    }
+
     /// The camera carried `angle` radians round the vertical through its target (a turntable
     /// frame): same distance, same height.
     pub fn orbited(&self, angle: f32) -> Camera {
@@ -846,6 +867,15 @@ impl Scene {
         Vec3::ZERO
     }
 
+    /// Whether some of the model is between the eye and a place on it.
+    pub fn covers(&self, cam: &Camera, p: Vec3) -> bool {
+        let d = if cam.ortho_half_height.is_some() { cam.ways().0 } else { (p - cam.eye).normalize_or_zero() };
+        // (the place is on a face itself, and edges have two)
+        let room = 2e-3 * self.all.1;
+        let far = if cam.ortho_half_height.is_some() { 2.0 * self.all.1 + (p - self.all.0).length() } else { (p - cam.eye).length() };
+        self.trace_tri(p - d * far, d, f32::INFINITY).is_some_and(|h| h.1 < far - room)
+    }
+
     fn hit(&self, o: Vec3, d: Vec3, ground: bool, ground_color: Vec3) -> Option<Hit> {
         let mut best = self.trace_tri(o, d, f32::INFINITY).map(|(i, t, u, v)| {
             let tr = &self.tris[i];
@@ -1333,6 +1363,25 @@ mod tests {
         for c in [[0u8, 0, 0], [255, 0, 255], [30, 128, 200]] {
             let back = tonemap(untone(Vec3::from(c.map(|v| v as f32 / 255.0))));
             assert!((0..3).all(|i| back[i].abs_diff(c[i]) <= 1), "{c:?} {back:?}");
+        }
+    }
+
+    /// Where a place is in a picture, by hand: 100 away with half a height of 50 there, 200 pixels
+    /// high, 1 is 2 pixels; nearer it is more, in parallel it is not. And what hides it.
+    #[test]
+    fn places_are_found_in_a_picture() {
+        let cam = Camera { eye: Vec3::new(0.0, -100.0, 0.0), target: Vec3::ZERO, up: Vec3::Z, fov_y: 2.0 * 0.5f32.atan(), ortho_half_height: None };
+        let near = |a: Option<glam::Vec2>, x: f32, y: f32| assert!(a.unwrap().distance(glam::Vec2::new(x, y)) < 1e-3, "{a:?} {x} {y}");
+        near(cam.project(Vec3::new(10.0, 0.0, 5.0), 300, 200), 170.0, 90.0);
+        near(cam.project(Vec3::new(10.0, -50.0, 5.0), 300, 200), 190.0, 80.0);
+        assert!(cam.project(Vec3::new(0.0, -101.0, 0.0), 300, 200).is_none());
+        let flat = Camera { ortho_half_height: Some(50.0), ..cam };
+        near(flat.project(Vec3::new(10.0, -50.0, 5.0), 300, 200), 170.0, 90.0);
+        // a cube of 10 round the middle: its front is seen, its back is not, nor what is behind it
+        let sc = Scene::new(&[cube(Vec3::ZERO, 10.0)]);
+        for c in [cam, flat] {
+            assert!(!sc.covers(&c, Vec3::new(1.0, -5.0, 1.0)) && sc.covers(&c, Vec3::new(1.0, 5.0, 1.0)) && sc.covers(&c, Vec3::new(0.0, 60.0, 0.0)));
+            assert!(!sc.covers(&c, Vec3::new(20.0, 5.0, 0.0)) && !sc.covers(&c, Vec3::new(0.0, -20.0, 0.0)));
         }
     }
 

@@ -10225,17 +10225,24 @@ impl App {
             && let Some(p) = rfd::FileDialog::new().add_filter("PNG image", &["png"]).set_file_name("render.png").save_file()
         {
             // the system dialog has already asked before replacing an existing file
-            match s.by.read().and_then(|img| img.png()).and_then(|b| std::fs::write(&p, b).map_err(|e| e.to_string())) {
+            match s.by.read().and_then(|mut img| {
+                self.annotate_picture(std::sync::Arc::make_mut(&mut img), &self.render_camera_of(&s.cam));
+                img.png()
+            }).and_then(|b| std::fs::write(&p, b).map_err(|e| e.to_string())) {
                 Ok(()) => self.info(format!("Saved {}", p.display())),
                 Err(e) => self.error(format!("Could not save: {e}")),
             }
         }
+        self.annotated_ui(ui);
         self.turntable_ui(ui);
     }
 
     /// The renderer's camera for the current view.
     fn render_camera(&self) -> construct_render::Camera {
-        let c = &self.cam;
+        self.render_camera_of(&self.cam)
+    }
+
+    fn render_camera_of(&self, c: &Camera) -> construct_render::Camera {
         let v = |d: glam::DVec3| glam::Vec3::new(d.x as f32, d.y as f32, d.z as f32);
         construct_render::Camera {
             eye: v(c.eye()),
@@ -10470,6 +10477,12 @@ impl App {
                 ((0..n).map(|i| cam.orbited(std::f32::consts::TAU * i as f32 / n as f32)).collect(), construct_render::turntable_paths(&dir, n))
             };
             let n = cams.len();
+            // what of the annotations each picture has
+            let shown = self.raytrace.annotated.then(|| self.scene.clone()).flatten().map(|s| {
+                let own = self.callouts_chosen();
+                let each: Vec<_> = (0..n).map(|i| if views { self.doc.named_views[i].shows.clone() } else { own.clone() }).collect();
+                (s, self.doc.clone(), each)
+            });
             let (name, what) = if views { ("Named views", "named views") } else { ("Turntable", "turntable frames") };
             let gif_path = (self.raytrace.turntable_gif && !views).then(|| dir.join("turntable.gif"));
             // never replace earlier frames silently
@@ -10492,19 +10505,24 @@ impl App {
                         Some(g) => Some(construct_render::GifWriter::create(g, st.width, st.height, 800, 12.0)?),
                         None => None,
                     };
+                    let mut ink = None;
                     for (i, (path, c)) in paths.iter().zip(&cams).enumerate() {
                         if c2.load(std::sync::atomic::Ordering::Relaxed) {
                             return Ok(format!("{name} cancelled after {i} of {n} {what} in {}", dir.display()));
                         }
                         // a card that fails leaves the rest of the frames to the processor
                         let by_card = gpu.as_ref().map(|(d, q)| construct_render::gpu::render_gpu(d, q, &sc, c, &st));
-                        let img = match by_card {
+                        let mut img = match by_card {
                             Some(Ok(img)) => img,
                             _ => {
                                 gpu = None;
                                 construct_render::render_scene(&sc, c, &st, None)
                             }
                         };
+                        if let Some((s, doc, each)) = &shown {
+                            let ink = *ink.get_or_insert_with(|| construct_io::labels::Ink::of(&img));
+                            construct_io::labels::annotate(&mut img, &sc, c, s, doc, each[i].as_deref(), &Default::default(), ink);
+                        }
                         std::fs::write(path, img.png()?).map_err(|e| format!("{}: {e}", path.display()))?;
                         if let Some(g) = &mut gif {
                             g.add(&img)?;
@@ -13143,6 +13161,8 @@ struct RayTrace {
     ground_reflection: f32,
     /// A solid backdrop instead of the environment's sky.
     solid_bg: bool,
+    /// Pictures and videos have the annotations.
+    annotated: bool,
     bg: Color32,
     /// The light chosen by its mark or in the panel, and whether the panel has yet to show it.
     light: Option<usize>,
@@ -13177,6 +13197,7 @@ impl Default for RayTrace {
             exposure: 1.0,
             ground_reflection: 0.0,
             solid_bg: false,
+            annotated: false,
             bg: Color32::from_rgb(236, 238, 242),
             light: None,
             show_light: false,

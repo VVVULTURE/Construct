@@ -124,3 +124,40 @@ fn videos_are_whole_and_nothing_is_written_over() {
     }
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+/// Annotations go with the bodies they stand on, are gone with them, and a distance between two
+/// is gone once one of them has moved; a view shows those it chose.
+#[test]
+fn annotations_go_along_in_a_video() {
+    use construct_drawing::AnnotationKind;
+    use construct_model::callout::{Callout, On, Says, SizeOf, Spot};
+    let (mut doc, a, b, _) = two();
+    let spot = |body: BodyId, side: &str| Spot { on: On::Face(FaceRef { body, name: format!("{}:{side}", body.0), hint: None }), at: DVec3::splat(0.5) };
+    let note = |on, offset| Callout { id: 0, on: vec![on], says: Says::Symbol(AnnotationKind::Note { text: "DRY".into() }), offset };
+    let gap = Callout { id: 0, on: vec![spot(a, "+x"), spot(b, "-x")], says: Says::Size { of: SizeOf::Distance, prefix: String::new(), suffix: String::new(), tolerance: None }, offset: DVec3::new(0.0, 0.0, -8.0) };
+    History::new().apply(&mut doc, &Command::SetCallouts { callouts: vec![note(spot(b, "+z"), DVec3::new(0.0, 0.0, 8.0)), note(spot(a, "+z"), DVec3::new(0.0, 0.0, 8.0)), gap] }).unwrap();
+    // from in front, in parallel: half the height is 100 * 12 / 50 = 24 mm, of 480 pixels 10 to a mm
+    let from = |shows| NamedView { target: DVec3::new(20.0, 5.0, 20.0), azimuth: -90.0, elevation: 0.0, distance: 100.0, orthographic: true, shows, ..view(0.0) };
+    let up = ActionKind::Move { bodies: vec![b], by: DVec3::new(0.0, 0.0, 20.0), about: DVec3::ZERO, axis: DVec3::Z, angle: 0.0 };
+    let play = |shows: Option<Vec<u32>>, annotated: bool| {
+        let actions = vec![act(0.0, 0.0, ActionKind::View(from(shows))), act(0.0, 1.0, up.clone()), act(0.9, 0.0, ActionKind::Show { bodies: vec![a], on: false })];
+        let mut p = Player::new(engine(), &doc, &Storyboard { name: "s".into(), actions, rest: 0.0 }).unwrap();
+        p.annotated = annotated;
+        [0.0, 0.5, 1.0].map(|t| {
+            let (sc, cam) = p.scene(t).unwrap();
+            let mut img = construct_render::Image { width: 640, height: 480, rgba: [90, 90, 90, 255].repeat(640 * 480) };
+            let n = p.annotate(&mut img, &sc, &cam.unwrap());
+            // the lowest of what was written on the right, where the second cube is
+            let low = (0..480).rev().find(|y| (420..640).any(|x| img.pixel(x, *y) != [90, 90, 90, 255]));
+            (n, low)
+        })
+    };
+    let [start, half, end] = play(None, true);
+    assert_eq!((start.0, half.0, end.0), (3, 2, 1));
+    let only = play(Some(vec![1]), true);
+    assert_eq!(only.map(|x| x.0), [1, 1, 1]);
+    // its arrow ends on top of the cube, 10 up and then 30: rows 240 + 100 and 200 less
+    let low = only.map(|x| x.1.unwrap() as i32);
+    assert!((low[0] - 340).abs() <= 3 && low[0] - low[1] == 100 && low[0] - low[2] == 200, "{low:?}");
+    assert_eq!(play(None, false), [(0, None); 3]);
+}

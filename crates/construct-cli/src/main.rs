@@ -78,10 +78,10 @@ USAGE:
                    [--environment Studio|\"Sharp highlights\"|Overcast|\"Warm light\"|\"Cool light\"|\"Dark sky\"]
                    [--exposure X] [--ground-reflection 0..1] [--background R,G,B] [--no-ground]
                    [--light DIRECTION,HEIGHT,DISTANCE,SIZE,BRIGHTNESS[,RRGGBB]]... (up to 4; degrees, then parts of the model's diagonal)
-                   [--dof AMOUNT (lens radius / focus distance, e.g. 0.02)] [--gif (turntable.gif too)] [--force]
+                   [--dof AMOUNT (lens radius / focus distance, e.g. 0.02)] [--gif (turntable.gif too)] [--annotations (those on the model; of a named view, those it shows)] [--force]
                    (path-traced on the GPU, or the CPU with --cpu or when there is no GPU; a turntable
                    writes frame_000.png .. into FOLDER)
-  construct animate <file.construct> <out.mp4 | out.webm | out.gif | FOLDER> [--storyboard NAME] [--fps 30] [--size 1280x720]
+  construct animate <file.construct> <out.mp4 | out.webm | out.gif | FOLDER> [--storyboard NAME] [--fps 30] [--size 1280x720] [--annotations]
                    [--quality draft|normal|excellent | --samples N] [--cpu]   (.mp4 and .webm are made by ffmpeg, if it is installed)
   construct animate <file.construct> --list
   construct surface <file.construct> <body> [--pull X,Y,Z] [--min-draft DEG]   (curvature and draft per face, inside radii, reach)
@@ -555,6 +555,7 @@ fn main() -> ExitCode {
                 Some(g) => Some(construct_render::GifWriter::create(g, st.width, st.height, 800, 12.0)?),
                 None => None,
             };
+            let mut ink = None;
             for (i, o) in outs.iter().enumerate() {
                 let cam = cams.get(if all { i } else { 0 }).copied().unwrap_or(fitted);
                 let c = if frames.is_some() { cam.orbited(std::f32::consts::TAU * i as f32 / n as f32) } else { cam };
@@ -562,7 +563,7 @@ fn main() -> ExitCode {
                     Some((dev, q, _)) => construct_render::gpu::render_gpu(dev, q, &sc, &c, &st),
                     None => Err(String::new()),
                 };
-                let img = match img {
+                let mut img = match img {
                     Ok(img) => img,
                     Err(e) => {
                         // a card that fails leaves this and the rest to the CPU
@@ -573,6 +574,11 @@ fn main() -> ExitCode {
                         construct_render::render_scene(&sc, &c, &st, None)
                     }
                 };
+                if args.iter().any(|a| a == "--annotations") {
+                    let shows = views.get(if all { i } else { 0 }).and_then(|v| v.shows.as_deref());
+                    let ink = *ink.get_or_insert_with(|| construct_io::labels::Ink::of(&img));
+                    construct_io::labels::annotate(&mut img, &sc, &c, &scene, &doc, shows, &Default::default(), ink);
+                }
                 std::fs::write(o, img.png()?).map_err(|e| format!("{}: {e}", o.display()))?;
                 if let Some(g) = &mut gif {
                     g.add(&img)?;

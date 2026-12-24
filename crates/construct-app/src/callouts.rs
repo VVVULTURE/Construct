@@ -2,7 +2,8 @@
 //! moved and changed. Where they stand and what they measure comes with the scene.
 
 use super::*;
-use construct_drawing::{AnnotationKind, Characteristic, Item, Pen, Removal, Spec, Standard, WeldKind, sheet};
+use construct_io::labels::{self, Label, SCALE};
+use construct_drawing::{AnnotationKind, Characteristic, Removal, Spec, Standard, WeldKind};
 use construct_model::callout::{Callout, On, Placed, Says, SizeOf, Spot};
 
 #[derive(Default)]
@@ -21,12 +22,6 @@ pub(super) struct CalloutUi {
     /// A file just imported, whose annotations are to be taken over.
     pub awaits: Option<FeatureId>,
 }
-
-/// Pixels to a millimetre of the symbols, which are as large as on a sheet.
-const SCALE: f64 = 3.6;
-
-/// The colour of those that point at the far side.
-const FAINT: Color32 = Color32::from_rgb(122, 132, 148);
 
 /// What a tool puts on the model.
 fn symbol(tool: &str, letter: char) -> Option<AnnotationKind> {
@@ -112,6 +107,23 @@ impl App {
     pub(super) fn callouts_chosen(&self) -> Option<Vec<u32>> {
         let all = self.doc.callouts.iter().map(|c| c.id);
         self.callouts.only.as_ref().map(|o| all.filter(|id| o.contains(id)).collect())
+    }
+
+    /// The box to tick for having them in pictures and videos.
+    pub(super) fn annotated_ui(&mut self, ui: &mut egui::Ui) {
+        if !self.doc.callouts.is_empty() {
+            let r = ui.checkbox(&mut self.raytrace.annotated, "Annotations in what is saved").on_hover_text("Writes the sizes, tolerances and notes on the model into pictures and videos; of a named view, those it shows");
+            self.handle_rects.insert("annotated".into(), r.rect);
+        }
+    }
+
+    /// Writes those shown into a finished picture, if they are wanted there.
+    pub(super) fn annotate_picture(&self, img: &mut construct_render::Image, cam: &construct_render::Camera) {
+        if let Some(s) = self.scene.as_ref().filter(|_| self.raytrace.annotated) {
+            let traced = construct_render::Scene::new(&construct_io::render_meshes(s, &self.doc));
+            let ink = labels::Ink::of(img);
+            labels::annotate(img, &traced, cam, s, &self.doc, self.callouts_chosen().as_deref(), &Default::default(), ink);
+        }
     }
 
     /// Keeps what was typed, as one step.
@@ -228,53 +240,14 @@ impl App {
                 continue;
             }
             let offset = self.callouts.moving.as_ref().filter(|m| m.0 == i).map_or(c.offset, |m| m.3);
-            // a distance is written on its line, which stands off square to it
             let from = p.span.map_or(p.tips[0], |[a, b]| (a + b) / 2.0);
-            let label = from + offset;
-            let (Some(tip), Some(at)) = (px(from), px(label)) else { continue };
+            let place = from + offset;
             let sel = self.callouts.sel == Some(i);
             // fainter where all it points at is behind the model
             let behind = !sel && p.tips.iter().all(|t| self.covered(&s, *t));
-            let ink = if sel { Color32::from_rgb(255, 196, 90) } else if behind { FAINT } else { Color32::from_rgb(214, 232, 255) };
-            let off = DVec2::new(f64::from(at.x - tip.x), f64::from(tip.y - at.y)) / SCALE;
-            let to = |q: DVec2| tip + egui::vec2((q.x * SCALE) as f32, (-q.y * SCALE) as f32);
-            let mm = |q: egui::Pos2| DVec2::new(f64::from(q.x - tip.x), f64::from(tip.y - q.y)) / SCALE;
-            let drawn = match (&c.says, p.value) {
-                (Says::Symbol(k), _) => sheet::mark(Standard::Plain, Some(DVec2::ZERO), i, off, k).map(|(items, b)| (items, b.centre, b.half + 1.0)),
-                (Says::Size { of, prefix, suffix, tolerance }, Some(v)) => {
-                    let sign = match of { SizeOf::Diameter => "Ø", SizeOf::Radius => "R", _ => "" };
-                    let fits = matches!(of, SizeOf::Diameter | SizeOf::Distance);
-                    sheet::size_text(&spec, sign, v, *of == SizeOf::Angle, fits, prefix, suffix, tolerance, off).map(|(mut items, half)| {
-                        let line = |a: DVec2, b: DVec2| Item::Line { pts: vec![a, b], pen: Pen::Thin };
-                        let arrow = |tip: DVec2, from: DVec2| {
-                            let d = (from - tip).normalize_or(DVec2::X);
-                            Item::Fill { pts: vec![tip, tip + d * 3.0 + d.perp() * 0.5, tip + d * 3.0 - d.perp() * 0.5] }
-                        };
-                        if let Some([a, b]) = p.span {
-                            let dir = (b - a).normalize_or_zero();
-                            let shift = offset - dir * offset.dot(dir);
-                            if let [Some(a), Some(b), Some(x), Some(y)] = [a, b, a + shift, b + shift].map(px) {
-                                let [a, b, x, y] = [a, b, x, y].map(mm);
-                                items.extend([line(a, x), line(b, y), arrow(x, y), arrow(y, x)]);
-                                // the line, left open where the words are, and on to them where they are beside it
-                                let ends = [x, y].into_iter().filter_map(|e| entry(e, off, half).map(|q| line(e, q)));
-                                let beside = (off - x).dot(y - x) < 0.0 || (off - x).dot(y - x) > (y - x).length_squared();
-                                if beside { items.push(line(x, y)) }
-                                items.extend(ends);
-                            }
-                        } else {
-                            for t in p.tips.iter().filter_map(|t| px(*t)).map(mm) {
-                                if let Some(q) = entry(t, off, half) {
-                                    items.extend([line(t, q), arrow(t, q)]);
-                                }
-                            }
-                        }
-                        (items, off, half)
-                    })
-                }
-                _ => continue,
-            };
-            let Ok((items, centre, half)) = drawn else { continue };
+            let ink = if sel { Color32::from_rgb(255, 196, 90) } else if behind { labels::FAINT } else { Color32::from_rgb(214, 232, 255) };
+            let Some(Label { items, tip, centre, half }) = labels::label(i, c, p, offset, &spec, SCALE, &|p| px(p).map(|q| DVec2::new(f64::from(q.x), f64::from(q.y)))) else { continue };
+            let to = |q: DVec2| egui::pos2((tip.x + q.x * SCALE) as f32, (tip.y - q.y * SCALE) as f32);
             let words = egui::Rect::from_two_pos(to(centre - half), to(centre + half));
             painter.rect_filled(words, 2.0, Color32::from_rgba_unmultiplied(22, 25, 32, 170));
             drawsheet::paint_items(painter, Standard::Plain, &items, ink, SCALE, &to);
@@ -293,7 +266,7 @@ impl App {
                 && let Some(q) = ui.input(|i| i.pointer.press_origin())
             {
                 // (from where it was taken: a drag is one only after some pixels)
-                self.callouts.moving = Some((i, hit(&self.cam, q, label), c.offset, c.offset));
+                self.callouts.moving = Some((i, hit(&self.cam, q, place), c.offset, c.offset));
             }
             if let (Some(m), Some(q), true) = (&mut self.callouts.moving, r.interact_pointer_pos(), r.dragged()) {
                 m.3 = m.2 + hit(&self.cam, q, m.1) - m.1;
@@ -446,13 +419,6 @@ impl App {
         marks.push(("callouts".into(), head.header_response.rect));
         self.mark_handles(marks);
     }
-}
-
-/// Where the line from `from` to the middle of a box comes to the box; none from inside it.
-fn entry(from: DVec2, centre: DVec2, half: DVec2) -> Option<DVec2> {
-    let d = from - centre;
-    let t = (half / d.abs().max(DVec2::splat(1e-12))).min_element();
-    (t < 1.0).then(|| centre + d * t)
 }
 
 #[cfg(test)]

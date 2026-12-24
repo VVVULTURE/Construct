@@ -812,6 +812,7 @@ dependencies = [
  "construct-params",
  "construct-render",
  "construct-slice",
+ "epaint",
  "glam 0.34.3",
  "serde",
  "serde_json",
