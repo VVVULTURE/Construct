@@ -18,6 +18,10 @@ pub struct Light {
     sky_hor: [f32; 4],
     sun: [f32; 4],
     more: [f32; 4],
+    /// Its colour, and whether there is one.
+    ground: [f32; 4],
+    /// The light from below the horizon.
+    low: [f32; 4],
     lamps: [[f32; 4]; 2 * LIGHTS],
 }
 
@@ -37,8 +41,13 @@ pub const SIDES: [u32; 2] = [8, 4];
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
 pub struct Shades {
-    /// Whether there are any, then how far off a surface they are looked for, for sky and lights.
+    /// Whether there are any, then how far off a surface they are looked for, for sky and lights,
+    /// and how high the ground is.
     how: [f32; 4],
+    /// The least and the most x and y of what shadows may lie on of it.
+    floor: [f32; 4],
+    /// The same of the model itself.
+    foot: [f32; 4],
     /// The first map of the sun and of each lamp, and how many it has.
     runs: [[f32; 4]; LIGHTS + 1],
     /// Towards the sky, and how bright it is there.
@@ -61,7 +70,7 @@ pub fn wgsl(group: u32, binding: u32) -> String {
 
 impl Light {
     /// None: the view has a light of its own.
-    pub const OFF: Light = Light { sky_top: [0.0; 4], sky_hor: [0.0; 4], sun: [0.0; 4], more: [0.0; 4], lamps: [[0.0; 4]; 2 * LIGHTS] };
+    pub const OFF: Light = Light { sky_top: [0.0; 4], sky_hor: [0.0; 4], sun: [0.0; 4], more: [0.0; 4], ground: [0.0; 4], low: [0.0; 4], lamps: [[0.0; 4]; 2 * LIGHTS] };
 
     /// That of a picture of a model between two corners; `back` is how bright the background is
     /// shown, 0 to 1.
@@ -69,6 +78,7 @@ impl Light {
         let mut out = Light {
             sky_top: s.sky_top.extend(back).to_array(),
             sky_hor: s.sky_horizon.extend(s.exposure).to_array(),
+            ground: s.ground_color.extend(f32::from(u8::from(s.ground))).to_array(),
             sun: s.sun.normalize_or_zero().extend(s.sun_strength).to_array(),
             ..Light::OFF
         };
@@ -80,8 +90,23 @@ impl Light {
         // (the pictures aim at a disc one away, whose rim is further off)
         let r2 = s.sun_radius * s.sun_radius;
         let slant = if r2 > 1e-6 { 2.0 * ((1.0 + r2).sqrt() - 1.0) / r2 } else { 1.0 };
+        out.low = if s.ground {
+            // (what the open ground gives back of sky and sun; the mean of the sky over it, by the
+            // cosine, is 2 / 2.6 of its top)
+            let sky = s.sky_horizon.lerp(s.sky_top, 2.0 / 2.6);
+            s.ground_color * (sky + s.sun_strength * slant * out.sun[2].max(0.0))
+        } else {
+            s.sky_horizon * 0.55
+        }
+        .extend(0.0)
+        .to_array();
         out.more = [s.sun_radius, slant, n as f32, crate::untone(Vec3::splat(back)).x / s.exposure.max(1e-6)];
         out
+    }
+
+    /// Whether there is a ground for shadows to lie on.
+    pub fn grounded(&self) -> bool {
+        self.ground[3] > 0.0
     }
 }
 
@@ -157,9 +182,31 @@ fn from_near(at: Vec3, c: Vec3, r: f32) -> Mat4 {
     Mat4::from_cols(row(x) * zoom, row(y) * zoom, (deep - glam::Vec4::W * near) * (end / (end - near)), deep).transpose()
 }
 
+/// What of the ground at a height the shadows of a box may lie on: under it, as far as each light
+/// throws them, and round that as far as they are to be told from the sky's light.
+fn floor(light: &Light, (least, most): (Vec3, Vec3), low: f32) -> [f32; 4] {
+    let (c, tall) = ((least + most) / 2.0, most.z - low);
+    let far = 12.0 * (most - least).length().max(1e-3);
+    let mut b = (least.truncate(), most.truncate());
+    let lamps = light.more[2] as usize;
+    for k in (0..=lamps).filter(|k| *k > 0 || light.sun[3] > 0.0) {
+        for i in 0..4 {
+            let p = Vec3::new([least.x, most.x][i & 1], [least.y, most.y][i >> 1], most.z);
+            // away from the light, so much to the side for each step down
+            let away = if k == 0 { -Vec3::from_slice(&light.sun) } else { p - Vec3::from_slice(&light.lamps[2 * k - 2]) };
+            let side = away.truncate() * (tall / (-away.z).max(1e-6));
+            let q = p.truncate() + side.clamp_length_max(far);
+            b = (b.0.min(q), b.1.max(q));
+        }
+    }
+    let (lo, hi) = (b.0 - 5.0 * tall, b.1 + 5.0 * tall);
+    let (lo, hi) = (lo.max(c.truncate() - far), hi.min(c.truncate() + far));
+    [lo.x, lo.y, hi.x, hi.y]
+}
+
 impl Shades {
     /// None at all.
-    pub const OFF: Shades = Shades { how: [0.0; 4], runs: [[0.0; 4]; LIGHTS + 1], ways: [[0.0; 4]; SKIES], views: [[[0.0; 4]; 4]; SKIES + NEAR] };
+    pub const OFF: Shades = Shades { how: [0.0; 4], floor: [0.0; 4], foot: [0.0; 4], runs: [[0.0; 4]; LIGHTS + 1], ways: [[0.0; 4]; SKIES], views: [[[0.0; 4]; 4]; SKIES + NEAR] };
 
     /// Those of what stands between two corners, in a light.
     pub fn new(light: &Light, (least, most): (Vec3, Vec3)) -> Shades {
@@ -167,7 +214,11 @@ impl Shades {
         let (c, r) = ((least + most) / 2.0, ((most - least).length() / 2.0).max(1e-3));
         // about one and a half cells of a map
         let cell = |side: u32| 1.5 * 2.0 * r / (MAPS / side) as f32;
-        out.how = [1.0, cell(SIDES[0]), cell(SIDES[1]), 0.0];
+        // (a hair below, as in the pictures)
+        let low = least.z - 2.0 * r * 1e-4;
+        out.how = [1.0, cell(SIDES[0]), cell(SIDES[1]), low];
+        out.floor = floor(light, (least, most), low);
+        out.foot = [least.x, least.y, most.x, most.y];
         // evenly round the ball, on a spiral
         const TURN: f32 = 2.399_963_2;
         let mean = |c: [f32; 4]| (c[0] + c[1] + c[2]) / 3.0;
@@ -176,7 +227,7 @@ impl Shades {
             let flat = (1.0 - z * z).sqrt();
             let d = Vec3::new((TURN * i as f32).cos() * flat, (TURN * i as f32).sin() * flat, z);
             let up = z.max(0.0).powf(0.6);
-            let bright = if z > 0.0 { mean(light.sky_hor) * (1.0 - up) + mean(light.sky_top) * up } else { 0.55 * mean(light.sky_hor) };
+            let bright = if z > 0.0 { mean(light.sky_hor) * (1.0 - up) + mean(light.sky_top) * up } else { mean(light.low) };
             out.ways[i] = d.extend(bright).to_array();
             out.views[i] = from_afar(d, (least, most)).to_cols_array_2d();
         }

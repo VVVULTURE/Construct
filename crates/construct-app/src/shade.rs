@@ -50,7 +50,7 @@ pub fn entries(binding: u32) -> [wgpu::BindGroupLayoutEntry; 4] {
     let mut at = binding;
     [shades, depth, depth, wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Comparison)].map(|ty| {
         at += 1;
-        wgpu::BindGroupLayoutEntry { binding: at - 1, visibility: wgpu::ShaderStages::FRAGMENT, ty, count: None }
+        wgpu::BindGroupLayoutEntry { binding: at - 1, visibility: if at - 1 == binding { wgpu::ShaderStages::VERTEX_FRAGMENT } else { wgpu::ShaderStages::FRAGMENT }, ty, count: None }
     })
 }
 
@@ -152,6 +152,11 @@ impl Shadows {
             first += most as u64;
         }
         self.of = Some((rev.0, rev.1, shades));
+    }
+
+    /// Whether there are shadows now.
+    pub fn any(&self) -> bool {
+        self.of.is_some()
     }
 
     /// No shadows from here on.

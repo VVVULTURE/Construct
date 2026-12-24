@@ -1024,3 +1024,97 @@ fn shadows_go_with_their_bodies() {
         assert!((at(&mut r, &screen)[0] - beside).abs() < 6);
     }
 }
+
+/// The shadow on the ground dims a white background as the ground of the traced picture is dimmer
+/// than without the part; none from below, without a ground, or away from the part.
+/// CONSTRUCT_PICTURES: a folder to put them side by side in; CONSTRUCT_DESIGN: another design.
+#[test]
+fn the_ground_has_the_shadow_of_the_traced_picture() {
+    let _alone = alone();
+    let block = 4usize;
+    let (w, h) = (SIZE[0] as usize / block, SIZE[1] as usize / block);
+    let mut all: Vec<Screen> = cards().map(Screen::new).collect();
+    all.iter_mut().for_each(|s| s.back = [255; 3]);
+    let mut r = Run::new();
+    r.a.show_grid = false;
+    r.a.ui_cfg.visual_style = gpu::Style::Shaded.index();
+    r.a.ui_cfg.live_light = true;
+    if let Some(p) = std::env::var_os("CONSTRUCT_DESIGN") {
+        r.a.doc = construct_io::from_bytes(&std::fs::read(p).unwrap()).unwrap();
+        r.a.want += 1;
+    } else {
+        shading_part(&mut r);
+    }
+    r.shown();
+    r.a.rebuild_draw();
+    let (lo, hi) = r.a.model_box;
+    let size = f64::from((hi - lo).length());
+    let lamp = construct_model::rendering::Light { azimuth: 200.0, elevation: 35.0, distance: 1.4, radius: 0.1, strength: 1.5, color: [255, 190, 120] };
+    for (n, (env, strength, low, lit, ortho)) in [("Studio", 1.0, None, false, false), ("Overcast", 1.0, None, false, true), ("Sharp highlights", 1.0, None, false, false), ("Studio", 0.0, None, false, false), ("Studio", 0.5, None, true, false), ("Studio", 1.0, Some(15.0), false, false)].into_iter().enumerate() {
+        let e = construct_render::Environment::named(env).unwrap();
+        let t = &mut r.a.raytrace;
+        t.env = construct_render::ENVIRONMENTS.iter().position(|x| x.name == env).unwrap();
+        (t.sun_az, t.sun_el, t.sun_strength, t.exposure, t.ground) = (e.sun_azimuth, low.unwrap_or(e.sun_elevation), e.sun_strength * strength, 1.0, true);
+        t.lights = if lit { vec![lamp.clone()] } else { vec![] };
+        r.a.cam = Camera { target: ((lo + hi) / 2.0).as_dvec3(), yaw: -1.1, pitch: 0.6, distance: size * 1.9, ortho, ..Default::default() };
+        let settings = construct_render::Settings { samples: 600, ..r.a.raytrace.settings(w, h) };
+        let meshes = construct_io::render_meshes(&r.a.scene.clone().unwrap(), &r.a.doc);
+        let picture = |m: &[construct_render::Mesh]| construct_render::render_scene(&construct_render::Scene::within(m, Some((lo, hi))), &r.a.render_camera(), &settings, None);
+        let (with, without) = (picture(&meshes), picture(&[]));
+        for (card, screen) in all.iter().enumerate() {
+            // where the part is, by a picture without shadows
+            let mut seen = |on: bool| {
+                r.a.ui_cfg.live_shadows = on;
+                r.a.draw_key = 0;
+                r.a.rebuild_draw();
+                screen.see(&r.a)
+            };
+            let (bare, shaded) = (seen(false), seen(true));
+            let mut img = construct_render::Image { width: 2 * w, height: h, rgba: vec![255; 8 * w * h] };
+            let (mut sum, mut most, mut flat, mut count) = (0.0, 0.0f32, 0.0, 0);
+            let (mut own_sum, mut own_count) = (0.0, 0);
+            for i in 0..w * h {
+                let own = |k: usize| (i / w * block + k / block) * SIZE[0] as usize + i % w * block + k % block;
+                let mean = |p: &[[u8; 3]], c: usize| (0..block * block).map(|k| f32::from(p[own(k)][c])).sum::<f32>() / (block * block) as f32;
+                let (a, b) = (with.pixel(i % w, i / w), without.pixel(i % w, i / w));
+                let ground = (0..block * block).all(|k| bare[own(k)] == [255; 3]);
+                let part = (0..block * block).all(|k| bare[own(k)] != [255; 3]);
+                for c in 0..3 {
+                    // (above the horizon there is no ground, and nothing differs)
+                    let is = (f32::from(a[c]) / f32::from(b[c]).max(1.0)).min(1.0) * 255.0;
+                    let got = mean(&shaded, c);
+                    img.rgba[4 * (i / w * 2 * w + i % w) + c] = got as u8;
+                    img.rgba[4 * (i / w * 2 * w + w + i % w) + c] = if ground { is as u8 } else { a[c] };
+                    if part {
+                        (own_sum, own_count) = (own_sum + (got - f32::from(a[c])).abs(), own_count + 1);
+                    }
+                    if ground {
+                        (sum, flat, count) = (sum + (got - is).abs(), flat + (255.0 - is), count + 1);
+                        most = most.max((got - is).abs());
+                    }
+                }
+            }
+            let (off, was) = (sum / count as f32, flat / count as f32);
+            eprintln!("card {card} {env} sun {strength} at {low:?} lamp {lit}: off by {off:.2} of 255, at most {most:.0}; without {was:.2}; the part itself {:.2}", own_sum / own_count as f32);
+            if let Some(dir) = std::env::var_os("CONSTRUCT_PICTURES") {
+                std::fs::write(std::path::Path::new(&dir).join(format!("ground-{n}-{card}.png")), img.png().unwrap()).unwrap();
+            }
+            assert!(off < 0.55 * was && off < 1.6 && own_sum / (own_count as f32) < 7.0);
+            // what is white with them on, where the part is not, from below and without a ground
+            let mut all_white = |pitch: f64, ground: bool| {
+                let was = (r.a.cam.pitch, r.a.raytrace.ground);
+                (r.a.cam.pitch, r.a.raytrace.ground) = (pitch, ground);
+                let see = |r: &mut Run, on: bool| {
+                    r.a.ui_cfg.live_shadows = on;
+                    r.a.draw_key = 0;
+                    r.a.rebuild_draw();
+                    screen.see(&r.a)
+                };
+                let (bare, shaded) = (see(&mut r, false), see(&mut r, true));
+                (r.a.cam.pitch, r.a.raytrace.ground) = was;
+                bare.iter().zip(&shaded).filter(|(b, _)| **b == [255; 3]).all(|(_, s)| *s == [255; 3])
+            };
+            assert!(all_white(-0.6, true) && all_white(0.6, false) && !all_white(0.6, true));
+        }
+    }
+}

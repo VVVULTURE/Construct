@@ -357,6 +357,8 @@ struct Pipes {
     /// Faces and faces with pictures over themselves.
     again: (wgpu::RenderPipeline, Option<wgpu::RenderPipeline>),
     clear: [Option<Clear>; 2],
+    /// The shadow on the ground.
+    ground: wgpu::RenderPipeline,
 }
 
 /// What pipelines are made from.
@@ -611,6 +613,12 @@ fn own_or_marked(v: VO) -> vec4<f32> {
 @fragment fn fs_line(v: VO) -> @location(0) vec4<f32> {
     return vec4<f32>(v.c, 1.0);
 }
+struct GO { @builtin(position) pos: vec4<f32>, @location(0) w: vec3<f32>, };
+@vertex fn vs_ground(@builtin(vertex_index) i: u32) -> GO {
+    let w = live_floor(i);
+    return GO(u.vp * vec4<f32>(w, 1.0), w);
+}
+@fragment fn fs_ground(v: GO) -> @location(0) vec4<f32> { return vec4<f32>(live_ground(v.w), 1.0); }
 @fragment fn fs_glass(v: VO) -> @location(0) vec4<f32> {
     return vec4<f32>(v.c, 0.18);
 }
@@ -743,8 +751,8 @@ fn pipes(device: &wgpu::Device, of: &Layouts, moving: bool) -> Pipes {
             layout: if fs.ends_with("_pic") { of.pictures.as_ref() } else { Some(&of.plain) },
             vertex: wgpu::VertexState {
                 module: &module,
-                entry_point: Some(if fs.ends_with("_pic") { "vs_pic" } else { "vs" }),
-                buffers: if fs.ends_with("_pic") { pic_vbl } else { vbl },
+                entry_point: Some(if fs.ends_with("_pic") { "vs_pic" } else if fs == "fs_ground" { "vs_ground" } else { "vs" }),
+                buffers: if fs == "fs_ground" { &[] } else if fs.ends_with("_pic") { pic_vbl } else { vbl },
                 compilation_options: Default::default(),
             },
             fragment: Some(wgpu::FragmentState {
@@ -754,7 +762,7 @@ fn pipes(device: &wgpu::Device, of: &Layouts, moving: bool) -> Pipes {
                     format: of.format,
                     blend: Some(match fs {
                         "fs_glass" => wgpu::BlendState::ALPHA_BLENDING,
-                        "fs_dims" | "fs_dims_pic" => onto(wgpu::BlendFactor::Dst, wgpu::BlendFactor::Zero),
+                        "fs_dims" | "fs_dims_pic" | "fs_ground" => onto(wgpu::BlendFactor::Dst, wgpu::BlendFactor::Zero),
                         "fs_adds" | "fs_adds_pic" => onto(wgpu::BlendFactor::One, wgpu::BlendFactor::One),
                         _ => wgpu::BlendState::REPLACE,
                     }),
@@ -764,6 +772,8 @@ fn pipes(device: &wgpu::Device, of: &Layouts, moving: bool) -> Pipes {
             }),
             primitive: wgpu::PrimitiveState {
                 topology: topo,
+                // (from below there is no ground)
+                cull_mode: (fs == "fs_ground").then_some(wgpu::Face::Back),
                 ..Default::default()
             },
             depth_stencil: Some(wgpu::DepthStencilState {
@@ -830,7 +840,8 @@ fn pipes(device: &wgpu::Device, of: &Layouts, moving: bool) -> Pipes {
         wgpu::CompareFunction::LessEqual,
         Default::default(),
     );
-    Pipes { tri, line, xray, hidden, glass, pic, again, clear }
+    let ground = make(wgpu::PrimitiveTopology::TriangleList, "fs_ground", false, LessEqual, Default::default());
+    Pipes { tri, line, xray, hidden, glass, pic, again, clear, ground }
 }
 
 pub fn init(rs: &egui_wgpu::RenderState) {
@@ -981,6 +992,11 @@ impl ViewportCallback {
         all.0.is_finite().then_some(all)
     }
 
+    /// Whether shadows are to be seen, where there is a light for them.
+    fn shadowed(&self) -> bool {
+        self.shadows && self.finishes && !self.zebra && self.analysis == 0 && self.style != Style::Wireframe
+    }
+
     /// Whether clear materials are seen through: where materials are shown, and nothing else is
     /// told by the colours.
     fn sees_through(&self) -> bool {
@@ -1085,7 +1101,7 @@ impl egui_wgpu::CallbackTrait for ViewportCallback {
                 queue.write_buffer(&r.live, size_of_val(l) as u64, bytemuck::cast_slice(construct_render::live::table()));
             }
         }
-        match self.live.as_ref().filter(|_| self.shadows && self.finishes && self.style != Style::Wireframe).zip(self.around()) {
+        match self.live.as_ref().filter(|_| self.shadowed()).zip(self.around()) {
             Some((l, b)) => {
                 if r.shadows.ready(device) {
                     r.bind = bound(device, &r.lies, &r.ubuf, &r.live, &r.shadows);
@@ -1168,6 +1184,11 @@ impl egui_wgpu::CallbackTrait for ViewportCallback {
                 pass.set_pipeline(&own.hidden);
                 b.draw_runs(pass, runs);
             }
+        }
+        // the shadow on the ground dims what is behind it (the grid lies a hair above it and stays as clear as it is)
+        if self.shadowed() && self.live.as_ref().is_some_and(|l| l.grounded()) && r.shadows.any() {
+            pass.set_pipeline(&r.still.ground);
+            pass.draw(0..6, 0..1);
         }
         if through {
             for adds in [false, true] {
