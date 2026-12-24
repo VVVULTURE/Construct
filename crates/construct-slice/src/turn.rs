@@ -26,6 +26,13 @@ pub struct TurnSettings {
     pub face_stock: f64,
 }
 
+impl TurnPath {
+    /// How much of the length (mm) is a recess the tool cannot dive into.
+    pub fn unreached(&self) -> f64 {
+        (1..self.zs.len()).filter(|i| self.reach[*i] - self.profile[*i] > 1e-6).map(|i| self.zs[i] - self.zs[i - 1]).sum()
+    }
+}
+
 impl Default for TurnSettings {
     fn default() -> Self {
         TurnSettings { stock_diameter: 0.0, depth_of_cut: 1.0, allowance: 0.2, max_plunge_angle: 30.0, step: 0.05, rough_feed: 0.25, finish_feed: 0.08, spindle_rpm: 1200.0, face: true, face_stock: 1.0 }
@@ -41,7 +48,9 @@ pub struct TurnPath {
     /// What the tool can reach from outside (the profile, with recesses it cannot dive into
     /// left filled).
     pub reach: Vec<f64>,
+    /// From outside to the middle, two places for each cut.
     pub facing: Vec<DVec2>,
+    /// Those that do not start at the free end start just off the stock, behind a shoulder.
     pub rough: Vec<Vec<DVec2>>,
     pub finish: Vec<DVec2>,
     pub stock_radius: f64,
@@ -131,30 +140,41 @@ pub fn plan(mesh: &TriMesh, s: &TurnSettings) -> Result<TurnPath, String> {
     }
     let floor: Vec<f64> = reach.iter().map(|r| r + s.allowance).collect();
     // roughing: levels from the stock down. Each pass runs from the free end toward the
-    // chuck at its level, or on the floor where the floor stands above the level, for as long
-    // as there is material over the floor (the floor below the previous level); where the
-    // floor reaches the previous level the pass is done (a shoulder).
+    // chuck at its level, or on the floor where the floor stands above the level, wherever
+    // there is material over the floor (the floor below the previous level).
     let mut rough = Vec::new();
     let lowest = floor.iter().copied().fold(f64::INFINITY, f64::min);
     let mut prev = stock_radius;
     while prev > lowest + 1e-9 {
         let level = (prev - s.depth_of_cut).max(lowest);
         let mut pass = Vec::new();
+        let mut take = |pass: &mut Vec<DVec2>| {
+            if pass.len() >= 2 {
+                rough.push(simplify2(pass));
+            }
+            pass.clear();
+        };
         for i in (0..=n).rev() {
             if floor[i] >= prev - 1e-9 {
-                // the tool backs straight out from here (the G-code retracts in X)
-                break;
+                // a shoulder: the tool backs straight out here (the G-code retracts in X), and
+                // what is behind it is a pass of its own
+                take(&mut pass);
+                continue;
+            }
+            if pass.is_empty() && i < n {
+                pass.push(DVec2::new(zs[i], prev + 0.5));
             }
             pass.push(DVec2::new(zs[i], level.max(floor[i])));
         }
-        if pass.len() >= 2 {
-            rough.push(simplify2(&pass));
-        }
+        take(&mut pass);
         prev = level;
     }
     let finish = simplify2(&(0..=n).rev().map(|i| DVec2::new(zs[i], reach[i])).collect::<Vec<_>>());
     let z_end = z1 + s.face_stock.max(0.0);
-    let facing = if s.face && s.face_stock > 0.0 { vec![DVec2::new(z1, stock_radius + 1.0), DVec2::new(z1, 0.0)] } else { vec![] };
+    let facing = if s.face && s.face_stock > 0.0 { {
+        let cuts = (s.face_stock / s.depth_of_cut).ceil();
+        (1..=cuts as usize).flat_map(|k| { let z = z_end - s.face_stock * k as f64 / cuts; [DVec2::new(z, stock_radius + 1.0), DVec2::new(z, 0.0)] }).collect()
+    } } else { vec![] };
     Ok(TurnPath { zs, profile, reach, facing, rough, finish, stock_radius, z_end, settings: s.clone() })
 }
 
@@ -187,14 +207,21 @@ pub fn gcode(t: &TurnPath) -> String {
     let _ = writeln!(o, "G0 X{safe_x:.3} Z{safe_z:.3}");
     if !t.facing.is_empty() {
         o += "(face)\n";
-        let _ = writeln!(o, "G0 X{:.3} Z{:.4}", x(t.facing[0].y), t.facing[0].x);
-        let _ = writeln!(o, "G1 X{:.3} F{:.3}", x(t.facing[1].y), s.rough_feed);
-        let _ = writeln!(o, "G0 Z{safe_z:.3}");
+        for c in t.facing.chunks_exact(2) {
+            let _ = writeln!(o, "G0 X{:.3}\nG0 Z{:.4}", x(c[0].y), c[0].x);
+            let _ = writeln!(o, "G1 X{:.3} F{:.3}", x(c[1].y), s.rough_feed);
+            let _ = writeln!(o, "G0 Z{safe_z:.3}");
+        }
     }
     let run = |o: &mut String, pass: &[DVec2], feed: f64| {
         let Some(f) = pass.first() else { return };
-        let _ = writeln!(o, "G0 X{:.3}", x(f.y));
-        let _ = writeln!(o, "G1 Z{:.4} F{:.3}", f.x, feed);
+        if f.x < t.zs[t.zs.len() - 1] - 1e-9 {
+            // behind a shoulder: along outside the stock, then in
+            let _ = writeln!(o, "G0 Z{:.4}\nG0 X{:.3}\nG1 F{feed:.3}", f.x, x(f.y));
+        } else {
+            let _ = writeln!(o, "G0 X{:.3}", x(f.y));
+            let _ = writeln!(o, "G1 Z{:.4} F{:.3}", f.x, feed);
+        }
         for p in &pass[1..] {
             let _ = writeln!(o, "G1 X{:.4} Z{:.4}", x(p.y), p.x);
         }

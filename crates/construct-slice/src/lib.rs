@@ -420,6 +420,11 @@ fn par_map<T: Send>(n: usize, f: impl Fn(usize) -> T + Sync) -> Vec<T> {
 
 /// Closed iso-lines where `val` crosses zero (positive inside), by marching squares.
 fn contours(g: &Grid, val: &[f64]) -> Vec<Vec<DVec2>> {
+    contours_whole(g, val).iter().map(|l| simplify_closed(l, g.cell * 0.2)).collect()
+}
+
+/// The same with a point for every cell they go through.
+fn contours_whole(g: &Grid, val: &[f64]) -> Vec<Vec<DVec2>> {
     let (nx, ny) = (g.nx, g.ny);
     // edge ids: horizontal (i,j)-(i+1,j) = 2*idx, vertical (i,j)-(i,j+1) = 2*idx+1
     let h = |i: usize, j: usize| 2 * (j * nx + i);
@@ -487,7 +492,7 @@ fn contours(g: &Grid, val: &[f64]) -> Vec<Vec<DVec2>> {
             }
         }
         if loop_.len() >= 3 {
-            out.push(simplify_closed(&loop_, g.cell * 0.2));
+            out.push(loop_);
         }
     }
     out

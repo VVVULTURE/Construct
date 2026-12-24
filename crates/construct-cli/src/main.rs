@@ -1357,13 +1357,13 @@ fn main() -> ExitCode {
             }
             let path = construct_slice::turn::plan(&mesh, &t)?;
             std::fs::write(out, construct_slice::turn::gcode(&path)).map_err(|e| e.to_string())?;
-            let filled = path.reach.iter().zip(&path.profile).filter(|(r, p)| *r - *p > 1e-6).count();
+            let filled = path.unreached();
             println!(
                 "stock Ø{:.2}, {} roughing passes, finish {} points{} -> {out}",
                 path.stock_radius * 2.0,
                 path.rough.len(),
                 path.finish.len(),
-                if filled > 0 { format!("; {:.1} mm of recess the tool cannot dive into at {}°", filled as f64 * t.step, t.max_plunge_angle) } else { String::new() }
+                if filled > 0.0 { format!("; {filled:.1} mm of recess the tool cannot dive into at {}°", t.max_plunge_angle) } else { String::new() }
             );
             Ok(ExitCode::SUCCESS)
         }

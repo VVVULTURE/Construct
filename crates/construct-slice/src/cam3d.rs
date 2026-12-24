@@ -43,6 +43,9 @@ impl Default for Finish3d {
 #[derive(Debug, Clone)]
 pub struct Path3d {
     pub lines: Vec<Vec<DVec3>>,
+    /// For each line, the height at which the tool can go straight to it from the end of the one
+    /// before.
+    pub over: Vec<f64>,
     pub settings: Finish3d,
     pub top: f64,
 }
@@ -246,15 +249,22 @@ pub fn finish(mesh: &TriMesh, s: &Finish3d) -> Result<Path3d, String> {
         // half the tolerance for the chords between samples, half for simplifying
         lines.push(simplify(&pts, s.tolerance * 0.5));
     }
-    Ok(Path3d { lines, settings: s.clone(), top: hi.z })
+    let mut over = vec![f64::INFINITY; lines.len()];
+    for k in 1..lines.len() {
+        let (a, b): (DVec3, DVec3) = (*lines[k - 1].last().unwrap(), lines[k][0]);
+        let n = ((b - a).truncate().length() / s.step.min(0.1)).ceil().max(1.0) as usize;
+        over[k] = (0..=n).map(|i| drop(a.truncate().lerp(b.truncate(), i as f64 / n as f64))).fold(a.z.max(b.z), f64::max);
+    }
+    Ok(Path3d { lines, over, settings: s.clone(), top: hi.z })
 }
 
 /// Pushes the points after `a` up to `b`, adding middles wherever the straight move from
-/// `a` to `b` would pass more than `tol` below the height the tool needs there.
+/// `a` to `b` would pass more than `tol` off the height the tool needs there. Above it matters
+/// as well: at a step a middle that is still low says nothing about the rest of the way up.
 fn refine(a: DVec3, b: DVec3, f: &dyn Fn(DVec2) -> DVec3, tol: f64, depth: u32, out: &mut Vec<DVec3>) {
     if depth > 0 {
         let m = f((a.truncate() + b.truncate()) / 2.0);
-        if m.z > (a.z + b.z) / 2.0 + tol {
+        if (m.z - (a.z + b.z) / 2.0).abs() > tol {
             refine(a, m, f, tol, depth - 1, out);
             refine(m, b, f, tol, depth - 1, out);
             return;
@@ -304,7 +314,7 @@ pub fn finish_gcode(p: &Path3d) -> (String, f64) {
         let linked = i > 0 && p.lines[i - 1].last().is_some_and(|q| (q.truncate() - first.truncate()).length() <= s.stepover * 1.5 + 1e-9);
         if linked {
             let q = p.lines[i - 1].last().unwrap();
-            let z = q.z.max(first.z);
+            let z = p.over[i];
             let _ = writeln!(o, "G1 Z{z:.4} F{:.0}", s.plunge_feed);
             let _ = writeln!(o, "G1 X{:.4} Y{:.4} F{:.0}", first.x, first.y, s.feed);
             len += (first.truncate() - q.truncate()).length();

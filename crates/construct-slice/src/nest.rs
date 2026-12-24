@@ -53,6 +53,8 @@ pub struct Nest {
     /// Part area over sheet area.
     pub utilisation: f64,
     pub cell: f64,
+    /// The gap that was asked for.
+    pub spacing: f64,
 }
 
 struct Mask {
@@ -228,7 +230,7 @@ pub fn nest(parts: &[NestPart], s: &NestSettings) -> Result<Nest, String> {
             unplaced.push((pi, missing));
         }
     }
-    Ok(Nest { placements, unplaced, utilisation: used / (sw * sh), cell })
+    Ok(Nest { placements, unplaced, utilisation: used / (sw * sh), cell, spacing: s.spacing })
 }
 
 /// Nests over as many sheets as it takes, `max_sheets` at most, each filled by [`nest`] with what
@@ -267,6 +269,9 @@ pub fn nest_sheets(parts: &[NestPart], s: &NestSettings, max_sheets: usize) -> R
 /// Cut G-code for a nest: each part's outline (from `cam::profile_cut`) moved to its places,
 /// holes before outlines within each part. Returns the program and the cut length (mm).
 pub fn nest_gcode(parts: &[NestPart], n: &Nest, cut: &cam::CutSettings) -> Result<(String, f64), String> {
+    if cut.kerf > n.spacing + 1e-9 {
+        return Err(format!("a cut {} mm wide does not fit the gap of {} mm between the parts: it would cut into them", cut.kerf, n.spacing));
+    }
     let mut loops_of = Vec::new();
     for p in parts {
         loops_of.push(if p.qty > 0 { cam::profile_cut(&p.mesh, cut)?.0 } else { vec![] });
