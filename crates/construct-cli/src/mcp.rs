@@ -457,6 +457,7 @@ impl Server {
                                 r.safety_factor,
                                 if r.converged { "" } else { " (not converged)" }
                             );
+                            r.plain().iter().for_each(|t| out += &format!("  {t}\n"));
                             r.path.iter().flat_map(|p| p.rows()).for_each(|(a, b)| out += &format!("  {}: {b}\n", a.to_lowercase()));
                             r.notes.iter().for_each(|n| out += &format!("  note: {n}\n"));
                             let (s, d) = (&r.stress, &r.movement);

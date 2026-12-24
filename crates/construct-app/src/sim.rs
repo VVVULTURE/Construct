@@ -768,23 +768,39 @@ impl App {
                 }
             });
         });
-        let more = egui::CollapsingHeader::new("More (optional): large movement, yielding, temperature").id_salt("stress-more").show(ui, |ui| {
+        ui.add_space(4.0);
+        ui.label(RichText::new("Does it bend a lot, or stay bent?").strong());
+        ui.horizontal_wrapped(|ui| {
             let b = &mut st.beyond;
-            let r = ui.checkbox(&mut b.large, "Large movement").on_hover_text("for thin parts that bend far: the load comes on in steps and the part's new shape counts. Takes longer");
-            mark(ui, "stress-large", &r);
-            let r = ui.checkbox(&mut b.yields, "Metal yields").on_hover_text("above its yield strength the material gives and stays bent. Good for strains up to 5 %. Takes longer");
-            mark(ui, "stress-yields", &r);
-            if b.yields {
+            for (large, yields, key, words, tip) in [
+                (false, false, "usual", "Neither", "the usual study: for stiff parts that move little and spring back. Quick"),
+                (true, false, "large", "It bends a lot", "for thin parts such as springs, clips and strips: the load comes on in steps, and the part's new shape counts. Takes minutes"),
+                (false, true, "yields", "It may stay bent", "metal loaded past its strength gives, and does not spring back all the way. Shows how much stays when the load is off, or at what load it gives way. Takes minutes"),
+                (true, true, "both", "Both", "for thin metal parts that are bent far and stay bent. Takes minutes"),
+            ] {
+                let r = ui.selectable_label((b.large, b.yields) == (large, yields), words).on_hover_text(tip);
+                mark(ui, &format!("stress-bend-{key}"), &r);
+                if r.clicked() {
+                    // what stays is the answer to the question, so the load comes off again
+                    *b = construct_model::Beyond { large, yields, rise: if yields { b.rise.clone() } else { String::new() }, let_go: yields };
+                }
+            }
+        });
+        if st.beyond.yields {
+            let own = if st.material.is_empty() { self.own_material(st.body) } else { st.material.clone() };
+            if let Some(m) = construct_io::stress_material(&self.doc, st.body, &st.material).ok().filter(|m| m.yield_strength > 0.0) {
+                ui.label(format!("{own} starts to stay bent at {} MPa (its yield strength).", neat(m.yield_strength)));
+            }
+            egui::CollapsingHeader::new("If you know how the metal hardens").id_salt("stress-hardens").show(ui, |ui| {
                 ui.horizontal_wrapped(|ui| {
-                    ui.label("yield stress rises by");
-                    amount_field(ui, &mut b.rise, 50.0);
-                    ui.label("MPa for a plastic strain of 1 (empty: not at all)");
+                    ui.label("its yield stress rises by");
+                    amount_field(ui, &mut st.beyond.rise, 50.0);
+                    ui.label("MPa for a plastic strain of 1. Empty: not at all, which is the careful side.");
                 });
-            }
-            if !b.is_none() {
-                let r = ui.checkbox(&mut b.let_go, "Take the load off again").on_hover_text("shows how far the part stays bent, and the stress left in it");
-                mark(ui, "stress-let-go", &r);
-            }
+                ui.checkbox(&mut st.beyond.let_go, "Take the load off again at the end");
+            });
+        }
+        let more = egui::CollapsingHeader::new("More (optional): temperature").id_salt("stress-more").show(ui, |ui| {
             ui.horizontal_wrapped(|ui| {
                 ui.label("Heated evenly by");
                 amount_field(ui, &mut st.delta_t, 50.0);
@@ -981,6 +997,9 @@ impl App {
         let (col, text) = stress_verdict(&r);
         if r.converged {
             ui.colored_label(col, RichText::new(text).strong().size(15.0));
+        }
+        if let Some(t) = r.plain() {
+            ui.label(RichText::new(t).strong());
         }
         let wide = (ui.available_width() - 170.0).max(120.0);
         egui::Grid::new("stress-numbers").num_columns(2).show(ui, |ui| {
@@ -1194,6 +1213,7 @@ impl App {
                 row("Made with", made_with(r)),
             ];
             let mut answer = answer;
+            answer.extend(r.plain().map(|t| row("In plain words", t)));
             answer.extend(r.path.iter().flat_map(|p| p.rows()).map(|(a, b)| row(a, b)));
             answer.extend(r.notes.iter().map(|n| row("Note", n.clone())));
             let mut t = vec![("Set up".into(), vec![], setup), ("Result".into(), vec![], answer)];

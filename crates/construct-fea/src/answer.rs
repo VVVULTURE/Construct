@@ -21,6 +21,8 @@ pub struct Answer {
     pub finer: bool,
     /// Why the highest stress can be far off, to stand beside it.
     pub doubt: Option<String>,
+    /// Set where the highest stress has no true value; the safety factor goes by the highest elsewhere then.
+    pub elsewhere: Option<Elsewhere>,
     pub converged: bool,
     pub max_displacement: f64,
     pub max_von_mises: f64,
@@ -55,7 +57,7 @@ pub struct Path {
 impl Path {
     /// What to tell of it, line by line.
     pub fn rows(&self) -> Vec<(&'static str, String)> {
-        let mut v = vec![("Load reached", format!("{:.1} %{}", 100.0 * self.reached, if self.gave_way { ", no balance beyond it" } else { "" })), ("Linear study moves", format!("{:.6} mm", self.linear))];
+        let mut v = vec![("Load reached", format!("{:.1} %{}", 100.0 * self.reached, if self.gave_way { ", no balance beyond it" } else { "" })), ("The usual study would say", format!("it moves {:.6} mm", self.linear))];
         if let Some(p) = self.plastic {
             v.push(("Plastic strain, highest", if p > 0.0 { format!("{:.3} %", 100.0 * p) } else { "none: it does not yield".into() }));
         }
@@ -113,6 +115,7 @@ impl Answer {
             cell: r.cell,
             finer: false,
             doubt: None,
+            elsewhere: None,
             converged: r.converged,
             max_displacement: r.max_displacement,
             max_von_mises: r.max_von_mises,
@@ -147,6 +150,7 @@ impl Answer {
             cell: size,
             finer: r.finer,
             doubt: r.doubt,
+            elsewhere: r.elsewhere,
             converged: r.at.converged,
             max_displacement: r.max_displacement,
             max_von_mises: r.max_von_mises,
@@ -173,9 +177,15 @@ impl Answer {
             left: way.stages.last().filter(|s| s.share == 0.0).map(|s| (far(s), high(s))),
             curve: way.stages.iter().map(|s| (s.share, far(s))).collect(),
         };
-        let strength = r.safety_factor * r.max_von_mises;
+        let strength = r.safety_factor * r.elsewhere.as_ref().map_or(r.max_von_mises, |e| e.highest);
         (r.max_displacement, r.max_von_mises) = (far(at), high(at));
-        r.safety_factor = strength / r.max_von_mises;
+        if let Some(e) = &mut r.elsewhere {
+            let best = (0..at.von_mises.len()).filter(|n| e.away[*n]).max_by(|a, b| at.von_mises[*a].total_cmp(&at.von_mises[*b])).unwrap_or(0);
+            (e.highest, e.at) = (at.von_mises[best], r.mesh.nodes[best]);
+        }
+        // (where it yields the stress has a bound, and at an edge as well)
+        r.elsewhere = r.elsewhere.filter(|e| !yields && e.highest < r.max_von_mises);
+        r.safety_factor = strength / r.elsewhere.as_ref().map_or(r.max_von_mises, |e| e.highest);
         (r.at.displacement, r.at.von_mises, r.at.stress) = (at.displacement.clone(), at.von_mises.clone(), at.stress.clone());
         r.notes.extend(way.gave_up);
         let mut a = Answer::of_surface(r);
@@ -183,17 +193,40 @@ impl Answer {
         Ok(a)
     }
 
+    /// The answer to whether it bends a lot or stays bent, in plain words.
+    pub fn plain(&self) -> Option<String> {
+        let p = self.path.as_ref()?;
+        let mm = |v: f64| if v >= 0.1 { format!("{v:.2} mm") } else { format!("{v:.4} mm") };
+        if p.gave_way {
+            return Some(format!("It carries {:.0} % of the load and has moved {} by then. With more than that it gives way.", (100.0 * p.reached).floor(), mm(self.max_displacement)));
+        }
+        let moves = format!("It moves {} under the load", mm(self.max_displacement));
+        Some(match (p.plastic, p.left) {
+            (Some(s), Some((left, _))) if s > 0.0 => format!("{moves}. When the load is off, {} of that stays: it does not spring back all the way.", mm(left)),
+            (Some(s), None) if s > 0.0 => format!("{moves}, and does not spring back all the way."),
+            (Some(_), _) => format!("{moves} and springs back all the way."),
+            (None, _) => format!("{moves}. The usual study would say {}.", mm(p.linear)),
+        })
+    }
+
     /// The safety factor in words.
     pub fn safety(&self) -> String {
         match self.path.as_ref().and_then(|p| p.plastic) {
             Some(p) if p > 0.0 => "below 1: it yields".into(),
-            _ => format!("{:.2}  (strength ÷ highest stress)", self.safety_factor),
+            _ => match &self.elsewhere {
+                Some(e) => format!("{:.2}  (strength ÷ highest stress, not counting that {})", self.safety_factor, e.what),
+                None => format!("{:.2}  (strength ÷ highest stress)", self.safety_factor),
+            },
         }
     }
 
     /// The highest stress in words, and beside it why it can be far off.
     pub fn highest(&self) -> String {
-        format!("{:.3} MPa{}", self.max_von_mises, self.doubt.as_ref().map_or(String::new(), |d| format!(" ({d})")))
+        let doubt = self.doubt.as_ref().map_or(String::new(), |d| format!(" ({d})"));
+        match &self.elsewhere {
+            Some(e) => format!("{:.3} MPa {}, where a finer study would only give more; {:.3} MPa elsewhere, at ({:.1}, {:.1}, {:.1}){doubt}", self.max_von_mises, e.what, e.highest, e.at.x, e.at.y, e.at.z),
+            None => format!("{:.3} MPa{doubt}", self.max_von_mises),
+        }
     }
 
     /// What it was made with, in words.

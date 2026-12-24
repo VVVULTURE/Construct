@@ -22,6 +22,8 @@ pub struct SurfaceResults {
     pub finer: bool,
     /// Why the highest stress can be far off, in a few words to stand beside it.
     pub doubt: Option<String>,
+    /// Set where the highest stress has no true value. The safety factor goes by the highest elsewhere then.
+    pub elsewhere: Option<Elsewhere>,
     /// What to know before the figures are relied on.
     pub notes: Vec<String>,
 }
@@ -285,7 +287,7 @@ fn refined(part: &TriMesh, study: &Study, how: Option<&Further>) -> Result<(Surf
         if change.abs() > SETTLED {
             r.notes.insert(0, format!("the highest stress near ({:.1}, {:.1}, {:.1}) still {} by {:.0} % when the elements there were made smaller, so it is not settled: take a smaller size", p.x, p.y, p.z, if change > 0.0 { "rose" } else { "fell" }, change.abs()));
             r.doubt = Some("can be far off: it is not settled".into());
-        } else if b == r.max_von_mises {
+        } else if b >= 0.99 * r.elsewhere.as_ref().map_or(r.max_von_mises, |e| e.highest) {
             // smaller elements where it is the highest did not change it: that tells more than how many a wall has
             r.doubt = None;
             r.notes.retain(|n| !n.starts_with(WALL));
@@ -297,7 +299,74 @@ fn refined(part: &TriMesh, study: &Study, how: Option<&Further>) -> Result<(Surf
     Ok((r, way))
 }
 
+/// So many thicknesses away from a held edge or a sharp inner corner its stress is gone. Measured on a bar and a plate,
+/// held at one end and pulled or bent: from 0.4 on the stress is at most 4 % above that of the bar and the same for
+/// elements of a sixth and a tenth of the thickness, where at the edge itself it goes from 62 to 97 % above it.
+const AWAY: f64 = 0.5;
+
+/// The highest stress is where it has no true value: where that is, and the highest away from there.
+#[derive(Debug, Clone)]
+pub struct Elsewhere {
+    pub what: &'static str,
+    pub highest: f64,
+    pub at: DVec3,
+    /// Which nodes lie away from such places.
+    pub away: Vec<bool>,
+}
+
 impl Ready {
+    /// The nodes round the outline of what is held so that it cannot thin out. A face that is only kept from moving
+    /// straight on, as in the middle of an even part, has no such edge.
+    fn held_edge(&self) -> std::collections::BTreeSet<u32> {
+        let m = &self.fill.mesh;
+        let mut held = vec![0u8; m.nodes.len()];
+        self.given.iter().for_each(|g| held[g.0 as usize] |= 1 << g.1);
+        let fast = |s: &[u32; 6]| {
+            let p = [0, 1, 2].map(|k| m.nodes[s[k] as usize]);
+            let n = (p[1] - p[0]).cross(p[2] - p[0]).normalize_or_zero().to_array();
+            let all = s.iter().fold(HOLD_ALL, |a, n| a & held[*n as usize]);
+            (0..3).any(|a| all >> a & 1 != 0 && n[a].abs() < 0.9)
+        };
+        let on: std::collections::BTreeSet<u32> = m.sides.iter().filter(|s| fast(s)).flatten().copied().collect();
+        m.sides.iter().filter(|s| !fast(s)).flatten().filter(|n| on.contains(n)).copied().collect()
+    }
+
+    /// If the highest stress is at a held edge or in a sharp inner corner, that and the highest elsewhere.
+    fn elsewhere(&self, at: &TetResults, size: f64) -> Option<Elsewhere> {
+        use rayon::prelude::*;
+        let m = &self.fill.mesh;
+        let edge = self.held_edge();
+        let corner: std::collections::BTreeSet<u32> = m.sides.iter().flatten().filter(|n| self.fill.sharp.within(m.nodes[**n as usize], 1e-3 * size)).copied().collect();
+        // how thick the part is there: straight in from the free sides beside it
+        let tris: Vec<[DVec3; 3]> = m.sides.iter().map(|s| [0, 1, 2].map(|k| m.nodes[s[k] as usize])).collect();
+        let through = |t: &[DVec3; 3]| {
+            let n = (t[1] - t[0]).cross(t[2] - t[0]).normalize_or_zero();
+            let from = (t[0] + t[1] + t[2]) / 3.0 - n * (1e-6 * size);
+            tris.iter().filter_map(|t| ray(from, -n, t)).fold(f64::INFINITY, f64::min)
+        };
+        let of = |set: &std::collections::BTreeSet<u32>| -> Vec<(DVec3, f64)> {
+            let beside: Vec<(&[u32; 6], &[DVec3; 3])> = m.sides.iter().zip(&tris).filter(|(s, _)| s.iter().any(|n| set.contains(n)) && !s.iter().all(|n| set.contains(n))).collect();
+            let cell = |p: DVec3| (p / size).floor().to_array().map(|v| v as i64);
+            // one look for each way the sides face in a place of an element's size, and the least of them there: the
+            // slanted side of a blunt edge looks along the part
+            let mut looks: std::collections::BTreeMap<([i64; 3], [i64; 3]), &[DVec3; 3]> = Default::default();
+            beside.iter().for_each(|(_, t)| { let n = (t[1] - t[0]).cross(t[2] - t[0]).normalize_or_zero(); looks.entry((cell(t[0]), (n * 2.0).round().to_array().map(|v| v as i64))).or_insert(t); });
+            let looks: Vec<([i64; 3], f64)> = looks.into_par_iter().map(|(k, t)| (k.0, through(t))).collect();
+            let mut thick: std::collections::HashMap<[i64; 3], f64> = Default::default();
+            looks.into_iter().for_each(|(k, v)| { let t = thick.entry(k).or_insert(f64::INFINITY); *t = t.min(v); });
+            let least = |p: DVec3| { let c = cell(p); (0..27).filter_map(|k| thick.get(&[c[0] + k % 3 - 1, c[1] + k / 3 % 3 - 1, c[2] + k / 9 - 1])).copied().fold(f64::INFINITY, f64::min) };
+            let nodes: std::collections::BTreeSet<u32> = beside.iter().flat_map(|(s, _)| s.iter()).filter(|n| set.contains(n)).copied().collect();
+            nodes.into_iter().map(|n| m.nodes[n as usize]).map(|p| (p, least(p))).filter(|v| v.1.is_finite()).collect()
+        };
+        let (edge, corner) = (of(&edge), of(&corner));
+        let near = |p: DVec3, from: &[(DVec3, f64)]| from.iter().any(|(q, thick)| q.distance(p) < AWAY * thick);
+        let top = (0..m.nodes.len()).max_by(|a, b| at.von_mises[*a].total_cmp(&at.von_mises[*b]))?;
+        let what = if near(m.nodes[top], &edge) { "at the held edge" } else if near(m.nodes[top], &corner) { "in a sharp inner corner" } else { return None };
+        let away: Vec<bool> = m.nodes.par_iter().map(|p| !near(*p, &edge) && !near(*p, &corner)).collect();
+        let n = (0..m.nodes.len()).filter(|n| away[*n]).max_by(|a, b| at.von_mises[*a].total_cmp(&at.von_mises[*b]))?;
+        Some(Elsewhere { what, highest: at.von_mises[n], at: m.nodes[n], away })
+    }
+
     fn solve(&self, study: &Study) -> Result<TetResults, String> {
         solve_warm(&self.fill.mesh, &study.material, &self.given, &self.force, self.warm.as_deref(), study.tolerance, study.max_iterations)
     }
@@ -307,13 +376,11 @@ impl Ready {
     fn in_doubt(&self, at: &TetResults, size: f64) -> (Vec<usize>, (f64, DVec3)) {
         use rayon::prelude::*;
         let m = &self.fill.mesh;
-        let mut held = vec![false; m.nodes.len()];
-        self.given.iter().for_each(|g| held[g.0 as usize] = true);
-        // the outline of what is held
         let mut round: std::collections::HashMap<[i64; 3], Vec<DVec3>> = Default::default();
         let cell = |p: DVec3| (p / size).floor().to_array().map(|v| v as i64);
-        for s in m.sides.iter().filter(|s| !s.iter().all(|n| held[*n as usize])) {
-            s.iter().filter(|n| held[**n as usize]).for_each(|n| { let p = m.nodes[*n as usize]; round.entry(cell(p)).or_default().push(p) });
+        for n in self.held_edge() {
+            let p = m.nodes[n as usize];
+            round.entry(cell(p)).or_default().push(p);
         }
         let close = |p: DVec3| {
             let c = cell(p);
@@ -336,6 +403,7 @@ impl Ready {
 
 /// What a study found, with what to know of it.
 fn told(study: &Study, r: Ready, at: TetResults) -> Result<SurfaceResults, String> {
+    let elsewhere = r.elsewhere(&at, study.cell);
     let Ready { fill, missed, hole, wall, .. } = r;
     let Filled { mesh, left, sharp, .. } = fill;
     let (m, size) = (&study.material, study.cell);
@@ -350,8 +418,9 @@ fn told(study: &Study, r: Ready, at: TetResults) -> Result<SurfaceResults, Strin
         notes.push(format!("{WALL} {least} element{} through it, on {:.0} % of the outside: the stress there can be far off; take a smaller size", if least == 1 { "" } else { "s" }, (100.0 * share).max(1.0)));
     }
     let top = (0..mesh.nodes.len()).max_by(|a, b| at.von_mises[*a].total_cmp(&at.von_mises[*b]));
-    // whether that is on such a wall
-    let there = top.and_then(|n| mesh.sides.iter().filter(|s| s.contains(&(n as u32))).flat_map(|s| &s[..3]).filter_map(|v| few.as_ref()?.2[*v as usize]).min());
+    // whether that, or the one that counts, is on such a wall
+    let counts = elsewhere.as_ref().map_or(top, |e| (0..mesh.nodes.len()).find(|n| mesh.nodes[*n] == e.at));
+    let there = counts.and_then(|n| mesh.sides.iter().filter(|s| s.contains(&(n as u32))).flat_map(|s| &s[..3]).filter_map(|v| few.as_ref()?.2[*v as usize]).min());
     let top = top.map(|n| mesh.nodes[n]);
     if let Some(p) = top.filter(|p| sharp.within(*p, 0.75 * size)) {
         notes.push(format!("the highest stress is in a sharp inner corner, at ({:.1}, {:.1}, {:.1}): there it rises with every smaller size and has no true value; give the corner its real radius to judge it", p.x, p.y, p.z));
@@ -374,7 +443,8 @@ fn told(study: &Study, r: Ready, at: TetResults) -> Result<SurfaceResults, Strin
         doubt: there.map(|least| format!("can be far off: the wall there is only {least} element{} thick", if least == 1 { "" } else { "s" })),
         max_displacement: at.displacement.iter().map(|u| u.length()).fold(0.0, f64::max),
         max_von_mises,
-        safety_factor: m.yield_strength / max_von_mises,
+        safety_factor: m.yield_strength / elsewhere.as_ref().map_or(max_von_mises, |e| e.highest),
+        elsewhere,
         mass_g: mesh.volume() * m.density / 1000.0,
         thin,
         notes,
@@ -465,6 +535,17 @@ fn solids(part: &TriMesh) -> usize {
         (0..3).for_each(|k| { let (a, b) = (t[k], t[(k + 1) % 3]); *e.1.entry((a.min(b), a.max(b))).or_default() += if a < b { 1 } else { -1 } });
     }
     each.values().filter(|e| e.0 > 0.0 && e.1.values().all(|n| *n == 0)).count()
+}
+
+/// How far along `way` a line from `p` meets a triangle.
+fn ray(p: DVec3, way: DVec3, t: &[DVec3; 3]) -> Option<f64> {
+    let (a, b) = (t[1] - t[0], t[2] - t[0]);
+    let h = way.cross(b);
+    let d = a.dot(h);
+    let s = p - t[0];
+    let (u, q) = (s.dot(h) / d, s.cross(a));
+    let (v, far) = (way.dot(q) / d, b.dot(q) / d);
+    (d.abs() > 1e-300 && u >= -1e-9 && v >= -1e-9 && u + v <= 1.0 + 1e-9 && far > 1e-9).then_some(far)
 }
 
 /// Which body each node belongs to, by what hangs together through elements.
@@ -793,6 +874,34 @@ mod tests {
         assert!(b.max_von_mises > 1.1 * a.max_von_mises);
         assert!([&a, &b].iter().all(|r| r.notes.iter().any(|n| n.contains("sharp inner corner, at (10.0, "))), "{:?}", b.notes);
         assert!((beam(&b) - 1.0).abs() < 0.05 && (beam(&a) - beam(&b)).abs() < 0.05);
+    }
+
+    /// A bar held fast at one end and pulled: the highest stress is at the held edge and has no true value, so it is
+    /// told apart from the 10 MPa of the bar, and the safety factor goes by those. Held only straight on, the bar has
+    /// no such edge, and nothing is said.
+    #[test]
+    fn a_held_edge_is_told_apart() {
+        let part = block(DVec3::ZERO, DVec3::new(60.0, 10.0, 10.0));
+        let mut s = Study::new(Material::STEEL, 2.5);
+        s.fixed = vec![faces(&part, |p| p.x < 1e-6)];
+        s.loads = vec![Load::Force { patch: faces(&part, |p| p.x > 60.0 - 1e-6), force: DVec3::X * 1000.0 }];
+        for r in [solve_on_surface(&part, &s).unwrap(), solve_finer(&part, &s).unwrap()] {
+            let e = r.elsewhere.clone().unwrap();
+            println!("{:.2} {}, {:.2} at {}", r.max_von_mises, e.what, e.highest, e.at);
+            assert!(e.what == "at the held edge" && r.max_von_mises > 13.0);
+            // (half a thickness away up to 4 % of the edge's stress is left, see AWAY)
+            assert!((e.highest - 10.0).abs() < 0.4 && e.at.x > 4.9 && (r.safety_factor - 250.0 / e.highest).abs() < 1e-9);
+            // half a thickness of 10
+            assert!(r.mesh.nodes.iter().zip(&e.away).all(|(p, a)| if p.x < 4.9 && [p.y, p.z].iter().any(|v| *v < 1e-6 || *v > 10.0 - 1e-6) { !a } else { p.x < 5.1 || *a }));
+            let a = Answer::of_surface(r);
+            assert!(a.highest().contains("at the held edge, where a finer study would only give more; ") && a.safety().contains("not counting that at the held edge"));
+        }
+        s.fixed.clear();
+        s.sliding = vec![SlidingSupport::new(faces(&part, |p| p.x < 1e-6), true, false, false), SlidingSupport::new(faces(&part, |p| p.y < 1e-6), false, true, false), SlidingSupport::new(faces(&part, |p| p.z < 1e-6), false, false, true)];
+        let r = ready(&part, &s).unwrap();
+        assert!(r.held_edge().is_empty());
+        let r = solve_finer(&part, &s).unwrap();
+        assert!(r.elsewhere.is_none() && (r.max_von_mises - 10.0).abs() < 1e-4);
     }
 
     /// Two bodies, one held and both under their weight: no answer. Each held in part, so that only together

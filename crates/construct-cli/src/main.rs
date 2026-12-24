@@ -1274,6 +1274,9 @@ fn main() -> ExitCode {
                     r.safety_factor,
                     if r.converged { "" } else { " (NOT converged)" }
                 );
+                if let Some(t) = r.plain() {
+                    println!("  {t}");
+                }
                 for (a, b) in r.path.iter().flat_map(|p| p.rows()) {
                     println!("  {}: {b}", a.to_lowercase());
                 }

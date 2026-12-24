@@ -930,6 +930,11 @@ fn face_patch(b: &construct_model::engine::SceneBody, faces: &[construct_model::
     Ok(out)
 }
 
+/// What a study of a body takes for its material: the one named, else the body's own, else steel.
+pub fn stress_material(doc: &Document, body: BodyId, name: &str) -> Result<construct_fea::Material, String> {
+    fea_material(doc, body, name)
+}
+
 fn fea_material(doc: &Document, body: BodyId, name: &str) -> Result<construct_fea::Material, String> {
     let name = if name.is_empty() { doc.body_materials.get(&body).cloned().unwrap_or_else(|| "Steel".into()) } else { name.to_string() };
     let m = doc.material(&name).ok_or_else(|| format!("unknown material {name}"))?;

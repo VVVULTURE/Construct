@@ -485,6 +485,7 @@ mod tests {
         assert!((p.linear - far(0.0013, 0.3 * 0.0013)).abs() < 1e-6 && p.reached == 1.0 && !p.gave_way);
         assert!((p.plastic.unwrap() - 0.01).abs() < 1e-6 && (a.max_von_mises - 260.0).abs() < 1e-3);
         assert!((a.max_displacement - far(0.01 + 0.0013, 0.005 + 0.3 * 0.0013)).abs() < 1e-5, "{}", a.max_displacement);
+        assert_eq!(a.plain().unwrap(), "It moves 0.23 mm under the load. When the load is off, 0.20 mm of that stays: it does not spring back all the way.");
         let (left, stress) = p.left.unwrap();
         assert!((left - far(0.01, 0.005)).abs() < 1e-5 && stress < 1e-3, "{left} {stress}");
         // more than it can bear: with no rise it gives way at 250 of 260
@@ -492,7 +493,7 @@ mod tests {
         let a = Answer::of_way(r, way, true).unwrap();
         let p = a.path.as_ref().unwrap();
         println!("{:?} {:?}", p.rows(), a.notes);
-        assert!(p.gave_way && (p.reached - 250.0 / 260.0).abs() < 0.006 && a.notes.iter().any(|n| n.contains("of the load")));
+        assert!(p.gave_way && (p.reached - 250.0 / 260.0).abs() < 0.006 && a.notes.iter().any(|n| n.contains("of the load")) && a.plain().unwrap().contains("With more than that it gives way"));
         s.temperature = Some(TemperatureField::Uniform(10.0));
         assert!(solve_beyond(&part, &s, &how).err().unwrap().contains("temperatures"));
     }
