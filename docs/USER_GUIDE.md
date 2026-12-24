@@ -265,6 +265,8 @@ stays on them.
 **Ground** (right-click) keeps a component where it is. A joint, Move or Align that would move it says so
 instead.
 
+**Edit In Place** (right-click a component that was inserted from another file): its design opens in this window, with the rest of the assembly standing round it in grey. **Finish** saves it in its own file and brings the change into the assembly; **Leave** goes back without saving.
+
 ## Scripts
 
 **Add-ins > Script** opens a window to write, open and run a script: a small program, in the

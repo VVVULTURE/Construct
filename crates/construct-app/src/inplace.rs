@@ -11,6 +11,7 @@ pub struct Outer {
     path: Option<PathBuf>,
     /// The feature that inserts the part.
     of: FeatureId,
+    component: String,
     camera: Camera,
     around: Arc<Around>,
 }
@@ -57,7 +58,7 @@ impl App {
         };
         let mut outer = std::mem::take(&mut self.outer);
         let (doc, hist) = (std::mem::replace(&mut self.doc, Document::new("")), std::mem::replace(&mut self.hist, History::new()));
-        outer.push(Outer { doc, hist, path: self.path.clone(), of, camera: self.cam.clone(), around });
+        outer.push(Outer { doc, hist, path: self.path.clone(), of, component: component.into(), camera: self.cam.clone(), around });
         self.reset_doc(inner, Some(file.to_path_buf()));
         self.outer = outer;
         self.home = false;
@@ -113,13 +114,14 @@ impl App {
     /// The bar over the view while a part is worked on in place.
     pub(super) fn place_bar(&mut self, ctx: &egui::Context) {
         let Some(o) = self.outer.last() else { return };
-        let of = o.doc.meta.name.clone();
+        let of = o.path.as_ref().and_then(|p| p.file_stem()).map_or(o.doc.meta.name.clone(), |n| n.to_string_lossy().into_owned());
+        let part = o.component.clone();
         let (mut done, mut leave, mut marks) = (false, false, vec![]);
         let at = egui::pos2(self.viewport_rect.center().x, self.viewport_rect.top() + 10.0);
         egui::Area::new(egui::Id::unique("in-place")).fixed_pos(at).pivot(egui::Align2::CENTER_TOP).order(egui::Order::Middle).show(ctx, |ui| {
             egui::Frame::popup(ui.style()).show(ui, |ui| {
                 ui.horizontal(|ui| {
-                    ui.label(format!("{} in place, in {of}", self.doc.meta.name));
+                    ui.label(format!("{part}, in place in {of}"));
                     let r = ui.button("Finish").on_hover_text("Saves this design in its own file, goes back, and takes it over there");
                     marks.push(("place-finish".into(), r.rect));
                     done = r.clicked();
