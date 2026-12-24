@@ -75,14 +75,9 @@ pub fn pick_face(scene: &Scene, o: DVec3, d: DVec3) -> Option<Hit> {
                     .as_ref()
                     .is_none_or(|h| matches!(h, Hit::Face { t, .. } if dist < *t))
                 {
-                    let mut n = (bb - a).cross(c - a).normalize_or_zero();
-                    // the stored normals point outward; align the triangle normal with them
-                    let sn = v(m.normals[t[0] as usize])
-                        + v(m.normals[t[1] as usize])
-                        + v(m.normals[t[2] as usize]);
-                    if n.dot(sn) < 0.0 {
-                        n = -n;
-                    }
+                    // (triangles go round so that they look outward; a corner's normal may be that of
+                    // another face)
+                    let n = (bb - a).cross(c - a).normalize_or_zero();
                     best = Some(Hit::Face {
                         body: bi,
                         face: m.tri_face.get(ti).copied().unwrap_or(0) as usize,
@@ -387,7 +382,8 @@ impl Seen {
                 let plane = DVec3::new(-n.x / n.z, -n.y / n.z, a.z + (n.x * a.x + n.y * a.y) / n.z);
                 let p0 = v(m.positions[t[0]]);
                 let to_eye = if on.ortho.is_some() { on.dir } else { on.eye - p0 };
-                let front = v(m.normals[t[0]]).dot(to_eye) > 0.0;
+                // (by the triangle: a corner's normal may be that of another face)
+                let front = (v(m.positions[t[1]]) - p0).cross(v(m.positions[t[2]]) - p0).dot(to_eye) > 0.0;
                 s.put([a, b, c].map(|q| q.truncate() - lo), (plane, bi as u32, m.tri_face.get(ti).copied().unwrap_or(0), front));
             }
         }
@@ -619,6 +615,45 @@ pub fn pick_sketch_part(scene: &Scene, cam: &Camera, px: DVec2, size: DVec2, tol
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Corners on a rim are shared, and stand for one of the faces there only: what a click says
+    /// of a face has to be its own.
+    #[test]
+    fn a_face_looks_out_of_the_body_wherever_it_is_hit() {
+        use construct_model::{BodyId, BodyOp, Document, FeatureKind, OriginPlane, PlaneRef, PrimitiveKind};
+        for kind in [
+            PrimitiveKind::Cone { r1: "5".into(), r2: "2".into(), height: "9".into() },
+            PrimitiveKind::Cone { r1: "2".into(), r2: "5".into(), height: "9".into() },
+            PrimitiveKind::Cylinder { radius: "5".into(), height: "9".into() },
+            PrimitiveKind::Box { x: "6".into(), y: "7".into(), z: "8".into() },
+        ] {
+            let mut doc = Document::new("t");
+            let c = construct_model::command::Command::AddFeature { name: None, kind: FeatureKind::Primitive { kind: kind.clone(), plane: PlaneRef::Origin(OriginPlane::XY), origin: ["0", "0", "0"].map(String::from), op: BodyOp::NewBody, targets: vec![] }, index: None };
+            let mut h = construct_model::command::History::new();
+            let id = h.apply(&mut doc, &c).unwrap().feature.unwrap();
+            // and one that is mirrored
+            let c = construct_model::command::Command::AddFeature { name: None, kind: FeatureKind::Mirror { bodies: vec![BodyId(id, 0)], plane: PlaneRef::Origin(OriginPlane::YZ), join: false, gap: String::new() }, index: None };
+            let other = h.apply(&mut doc, &c).unwrap().feature.unwrap();
+            let mut e = construct_model::engine::Engine::new(Box::new(|| Box::new(construct_kernel_ogeom::OgeomSession::new())));
+            let s = e.recompute(&doc);
+            for id in [id, other] {
+            let m = &s.body(BodyId(id, 0)).unwrap().mesh;
+            let mid = m.positions.iter().map(|p| v(*p)).sum::<DVec3>() / m.positions.len() as f64;
+            // at the middle of each triangle, from outside
+            for t in m.indices.chunks_exact(3) {
+                let [a, b, c] = [0, 1, 2].map(|i| v(m.positions[t[i] as usize]));
+                let out = (b - a).cross(c - a);
+                if out.length() < 1e-3 {
+                    continue;
+                }
+                let out = if out.dot((a + b + c) / 3.0 - mid) < 0.0 { -out } else { out }.normalize();
+                let Some(Hit::Face { normal, .. }) = pick_face(&s, (a + b + c) / 3.0 + out * 50.0, -out) else { panic!("nothing is hit") };
+                assert!(normal.dot(out) > 0.99, "{kind:?}: {normal:.3}, not {out:.3}");
+            }
+            }
+        }
+    }
+
     #[test]
     fn ray_hits_triangle() {
         let t = ray_tri(

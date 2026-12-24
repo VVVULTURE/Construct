@@ -239,7 +239,39 @@ fn across(a: &Start, b: &Start, weight: [f64; 2], meet: [Meeting; 2]) -> KResult
     Ok(vec![a.at, c1, c2, c3, c4, b.at])
 }
 
+/// Whether the line from `a` to `b` goes through the inside of a triangle.
+fn through_inside(a: DVec3, b: DVec3, t: &[DVec3; 3]) -> bool {
+    let n = (t[1] - t[0]).cross(t[2] - t[0]);
+    let (x, y) = ((a - t[0]).dot(n), (b - t[0]).dot(n));
+    if x * y >= 0.0 {
+        return false;
+    }
+    let p = a + (b - a) * (x / (x - y));
+    (0..3).all(|i| (t[(i + 1) % 3] - t[i]).cross(p - t[i]).dot(n) > 1e-3 * n.length_squared())
+}
+
 impl OgeomSession {
+    /// Whether a surface passes through itself, as far as coarse triangles of it tell.
+    fn meets_itself(&mut self, body: BodyH) -> KResult<bool> {
+        let (lo, hi) = self.bounds(body)?;
+        let m = self.tessellate(body, Quality { chord: (hi - lo).length() / 200.0, angle: 0.3 })?;
+        let at = |i: u32| DVec3::from(m.positions[i as usize].map(f64::from));
+        let mut all: Vec<([DVec3; 3], DVec3, DVec3)> = m.indices.chunks_exact(3).map(|t| [at(t[0]), at(t[1]), at(t[2])]).map(|t| (t, t[0].min(t[1]).min(t[2]), t[0].max(t[1]).max(t[2]))).collect();
+        // swept along x, so that only what lies side by side is looked at
+        all.sort_by(|a, b| a.1.x.total_cmp(&b.1.x));
+        for (i, (s, lo, hi)) in all.iter().enumerate() {
+            for (t, from, to) in all[i + 1..].iter().take_while(|o| o.1.x <= hi.x) {
+                if from.y > hi.y || to.y < lo.y || from.z > hi.z || to.z < lo.z {
+                    continue;
+                }
+                if (0..3).any(|k| through_inside(s[k], s[(k + 1) % 3], t) || through_inside(t[k], t[(k + 1) % 3], s)) {
+                    return Ok(true);
+                }
+            }
+        }
+        Ok(false)
+    }
+
     /// The edges of one side in turn, the first walked with its face on the right.
     fn run(&mut self, side: &BlendSide) -> KResult<Run> {
         let bad = |t: &str| KernelError::Invalid(t.into());
@@ -430,6 +462,12 @@ impl OgeomSession {
         let mut out = self.patchwork(&of)?;
         for (i, f) in out.lineage.faces.iter_mut().enumerate() {
             f.1 = vec![Parent::Role(if i == 0 { "blend".into() } else { format!("blend{i}") })];
+        }
+        if !self.check(out.body)?.is_empty() {
+            return Err(bad("a skin between these edges would fold over at its rim. Take the other face at one side, less weight, or edges that lie across from each other"));
+        }
+        if self.meets_itself(out.body)? {
+            out.warnings.push("the skin passes through itself; the other face at one side or less weight can mend that".into());
         }
         if apart > 1e-5 {
             out.warnings.push(format!("the skin stands up to {apart:.5} mm off its edges"));

@@ -149,6 +149,8 @@ enum Step {
     Source(usize, u32),
     /// Milling setups made at random from the bodies there are.
     Setups(u64),
+    /// Bodies with edges to go from one to the other, made at random.
+    Bodies(u64),
 }
 
 const VALUES: [&str; 14] = ["5", "10 mm", "2 mm", "0.5", "-3", "0", "1e9", "width", "width / 2", "abc", "", "45 deg", "3", "7,5"];
@@ -169,6 +171,9 @@ const SECOND: u64 = 1_000_000;
 const MILLING: u64 = 3_000_000;
 /// From here on: drawing sheets, printing and milling, linked designs and forms.
 const THIRD: u64 = 2_000_000;
+
+/// From here on: skins between bodies, and rims rounded in one go.
+const SKINS: u64 = 4_000_000;
 
 struct Dice(u64);
 
@@ -350,6 +355,130 @@ fn third_round(d: &mut Dice) -> Vec<Step> {
     v
 }
 
+/// Two or three bodies, edges of them blended, and something done with the skin; or rims rounded.
+fn skin_round(d: &mut Dice) -> Vec<Step> {
+    let mut v = vec![Step::Bodies(d.next())];
+    let edge = |d: &mut Dice| Step::Click(Aim::Edge(d.next() as u32), false);
+    for _ in 0..1 + d.below(3) {
+        if d.below(3) == 0 {
+            v.extend([Step::Tool(["fillet", "chamfer"][d.below(2)]), edge(d)]);
+            if d.below(2) == 0 {
+                v.push(edge(d));
+            }
+            v.extend([Step::Type(["1", "2 mm", "0.5", "3"][d.below(4)]), Step::Ok]);
+            continue;
+        }
+        v.push(Step::Tool("blend"));
+        for _ in 0..2 + d.below(3) {
+            v.push(edge(d));
+        }
+        for _ in 0..d.below(5) {
+            v.push(match d.below(6) {
+                0 => edge(d),
+                1 => Step::Dialog(d.part(), d.part()),
+                2 => Step::Type(["0.3", "2", "-1", "0", "5"][d.below(5)]),
+                _ => Step::Mark("blend-", d.next() as u32, How::Once),
+            });
+        }
+        v.push(Step::Ok);
+        for _ in 0..d.below(3) {
+            v.extend([Step::Click(d.aim(), false), Step::Tool(["stitch", "thicken", "trim", "surf_offset", "extend", "move", "scale", "fillet", "patch", "reverse", "split", "mirror"][d.below(12)]), Step::Click(d.aim(), false), Step::Click(d.aim(), false), Step::Ok]);
+        }
+    }
+    if d.below(3) == 0 {
+        v.extend([Step::Menu(d.next() as u32, "edit"), Step::Dialog(d.part(), d.part()), Step::Type(VALUES[d.below(4)]), Step::Ok]);
+    }
+    v
+}
+
+/// The bodies for it: some way from each other, round and square, with and without rounded
+/// edges, and surfaces.
+fn bodies(d: &mut Dice, first: u32) -> Vec<FeatureKind> {
+    use construct_model::EdgeRef;
+    let mm = |v: f64| format!("{v}");
+    let mut all = vec![];
+    for n in 0..2 + d.below(2) {
+        let origin = [26.0 * (n + 1) as f64 + d.below(8) as f64, d.below(12) as f64 - 6.0, d.below(16) as f64 - 4.0 + if n == 2 { 24.0 } else { 0.0 }].map(mm);
+        let mut size = || mm(4.0 + d.below(12) as f64);
+        let kind = match (size(), size(), size()) {
+            (a, b, _) if n == 1 && a > b => PrimitiveKind::Cylinder { radius: "5".into(), height: b },
+            (a, b, _) if n == 2 && a > b => PrimitiveKind::Cone { r1: "7".into(), r2: "3".into(), height: b },
+            (x, y, z) => PrimitiveKind::Box { x, y, z },
+        };
+        let square = matches!(kind, PrimitiveKind::Box { .. });
+        all.push(FeatureKind::Primitive { kind, plane: PlaneRef::Origin([OriginPlane::XY, OriginPlane::XY, OriginPlane::XZ][d.below(3)]), origin, op: BodyOp::NewBody, targets: vec![] });
+        // (each step has the number after the one before)
+        let id = FeatureId(first + all.len() as u32 - 1);
+        if square && d.below(3) == 0 {
+            let sides = [("+x", "+y"), ("+x", "-y"), ("-x", "+y"), ("-x", "-y")];
+            let edges = sides.iter().map(|(a, b)| EdgeRef { body: BodyId(id, 0), name: format!("{id}:{a}&{id}:{b}"), hint: None }).collect();
+            all.push(FeatureKind::Fillet { edges, radius: "1.5".into(), radius_end: String::new(), how: Default::default() });
+        }
+    }
+    all
+}
+
+/// Each skin that says it is one is sound, goes from edge to edge, and where it is to run on
+/// from the faces it does so without a crease.
+fn skins_hold(doc: &Document) -> Result<usize, String> {
+    let mut e = construct_model::engine::Engine::new(Box::new(|| Box::new(construct_kernel_ogeom::OgeomSession::new())));
+    construct_io::wire_engine(&mut e);
+    let mut good = 0;
+    for (i, f) in doc.features.iter().enumerate() {
+        let FeatureKind::Blend { from, to, meet, .. } = &f.kind else { continue };
+        if f.suppressed {
+            continue;
+        }
+        let s = e.recompute(&Document { rollback: (i + 1 < doc.features.len()).then_some(i + 1), ..doc.clone() });
+        if s.status.get(&f.id).is_none_or(|s| !s.ok()) {
+            continue;
+        }
+        let skin = s.body(BodyId(f.id, 0)).ok_or_else(|| format!("{} made nothing", f.name))?;
+        if let Some(p) = skin.problems.first() {
+            return Err(format!("the skin {} is not sound: {p}", f.name));
+        }
+        for (edges, meet) in [from, to].into_iter().zip(meet) {
+            for r in edges {
+                let Some(b) = s.body(r.body) else { continue };
+                let Some(k) = b.edge_names.iter().position(|n| *n == r.name) else { continue };
+                let line: Vec<DVec3> = b.mesh.edges[k].1.iter().map(|p| DVec3::from(p.map(f64::from))).collect();
+                // where the faces that come by a place look there, by the kernel: the corners of a
+                // mesh may have the normal of another face
+                let mut looks = |m: &construct_geom::BodyMesh, p: DVec3| -> Vec<DVec3> {
+                    let v = |i: u32| DVec3::from(m.positions[i as usize].map(f64::from));
+                    let far = |t: &[u32]| {
+                        let [a, b, c] = [v(t[0]), v(t[1]), v(t[2])];
+                        let n = (b - a).cross(c - a);
+                        let l = n.length_squared().max(1e-300);
+                        let w = [(c - b).cross(p - b).dot(n) / l, (a - c).cross(p - c).dot(n) / l, (b - a).cross(p - a).dot(n) / l].map(|w| w.clamp(0.0, 1.0));
+                        ((a * w[0] + b * w[1] + c * w[2]) / (w[0] + w[1] + w[2])).distance(p)
+                    };
+                    let mut by: Vec<u32> = m.indices.chunks_exact(3).zip(&m.tri_face).filter(|(t, _)| far(t) < 0.3).map(|(_, f)| *f).collect();
+                    by.sort_unstable();
+                    by.dedup();
+                    by.iter().filter_map(|f| e.kernel().normals_at(m.faces[*f as usize], &[p]).ok()?.first().copied()).collect()
+                };
+                for t in [0.3, 0.5, 0.7] {
+                    let k = (line.len() - 1) as f64 * t;
+                    let p = line[k as usize].lerp(line[(k as usize + 1).min(line.len() - 1)], k.fract());
+                    let own = looks(&skin.mesh, p);
+                    if own.is_empty() {
+                        return Err(format!("the skin {} does not come to the edge {} at {p:.2}", f.name, r.name));
+                    }
+                    // of the faces at the edge the one it runs on from; and where the skin comes by
+                    // again, the sheet of it that ends there
+                    let off = looks(&b.mesh, p).iter().flat_map(|t| own.iter().map(move |o| t.dot(*o).abs().min(1.0).acos())).fold(f64::INFINITY, f64::min);
+                    if *meet != construct_geom::Meeting::Touch && off.is_finite() && off > 0.06 {
+                        return Err(format!("the skin {} has a crease of {:.1} degrees at {p:.2} on {}", f.name, off.to_degrees(), r.name));
+                    }
+                }
+            }
+        }
+        good += 1;
+    }
+    Ok(good)
+}
+
 /// Milling setups made at random or by hand, worked out, written, and the design changed under them.
 fn milling_round(d: &mut Dice) -> Vec<Step> {
     let mut v = vec![Step::File(d.below(9))];
@@ -454,6 +583,9 @@ fn source(dir: &Path, name: &str, size: u32) {
 /// sessions are the ones they always were.
 fn plan(seed: u64) -> Vec<Step> {
     let mut d = Dice(seed);
+    if seed >= SKINS {
+        return skin_round(&mut d);
+    }
     if seed >= MILLING {
         return milling_round(&mut d);
     }
@@ -956,6 +1088,17 @@ impl Run {
                     self.hit(&there[*n as usize % there.len()], *how, seen);
                 }
             }
+            Step::Bodies(n) => {
+                for kind in bodies(&mut Dice(*n), self.a.doc.next_feature) {
+                    if let Err(e) = self.a.hist.apply(&mut self.a.doc, &Command::AddFeature { name: None, kind, index: None }) {
+                        panic!("the bodies cannot be made: {e}");
+                    }
+                }
+                self.a.want += 1;
+                self.shown();
+                self.a.fit();
+                self.a.cam.pitch = 0.6;
+            }
             Step::Setups(n) => {
                 // nothing is milled from a design with errors
                 while self.a.sketch.is_none() && self.a.dialog.is_none() && self.a.scene.as_ref().is_some_and(|s| s.errors() > 0) && self.a.hist.undo_len() > 0 {
@@ -1305,8 +1448,12 @@ fn session(seed: u64, steps: &[Step], seen: &mut Seen) -> Result<(), String> {
     }
     r.same_as_fresh("at the end")?;
     r.copies_hold()?;
+    match skins_hold(&last)? {
+        0 => {}
+        n => *seen.made.entry("Skins that hold".into()).or_default() += n,
+    }
     baking_holds(&last, seed, seen)?;
-    if seed >= MILLING {
+    if (MILLING..SKINS).contains(&seed) {
         // every setup, from the file, with an engine that knows nothing yet
         let mut e = construct_model::engine::Engine::new(Box::new(|| Box::new(construct_kernel_ogeom::OgeomSession::new())));
         construct_io::wire_engine(&mut e);
@@ -1398,7 +1545,7 @@ fn shorten(seed: u64, mut steps: Vec<Step>, fault: String) -> (Vec<Step>, String
 /// A few in every run of the tests.
 #[test]
 fn a_few_random_sessions() {
-    for seed in (0..14).chain(SECOND..SECOND + 14).chain(THIRD..THIRD + 8).chain(MILLING..MILLING + 6).chain([10767]) {
+    for seed in (0..14).chain(SECOND..SECOND + 14).chain(THIRD..THIRD + 8).chain(MILLING..MILLING + 6).chain(SKINS..SKINS + 10).chain([10767]) {
         if let Err(e) = tried(seed, &plan(seed), &mut Seen::default()) {
             let (steps, e) = shorten(seed, plan(seed), e);
             panic!("session {seed}: {e}\n{steps:#?}");

@@ -165,3 +165,55 @@ fn over_the_corner_of_a_plate() {
         assert!(e.contains(say), "{e}");
     }
 }
+
+/// Whether a surface goes through itself, by triangles of that fineness: their planes and the
+/// two stretches they cut from the line both have in common (Moeller, 1997).
+fn crosses(k: &mut OgeomSession, b: BodyH, chord: f64) -> bool {
+    let m = k.tessellate(b, Quality { chord, angle: 0.1 }).unwrap();
+    let t: Vec<[DVec3; 3]> = m.indices.chunks_exact(3).map(|t| [0, 1, 2].map(|i| DVec3::from(m.positions[t[i] as usize].map(f64::from)))).collect();
+    let cut = |a: &[DVec3; 3], b: &[DVec3; 3], along: DVec3| -> Option<(f64, f64)> {
+        let n = (b[1] - b[0]).cross(b[2] - b[0]).normalize_or_zero();
+        let d = a.map(|p| (p - b[0]).dot(n));
+        // (one that only comes up to the other does not count)
+        if d.iter().all(|d| *d > -1e-4) || d.iter().all(|d| *d < 1e-4) {
+            return None;
+        }
+        let at: Vec<f64> = (0..3).filter(|i| d[*i] * d[(i + 1) % 3] < 0.0).map(|i| { let j = (i + 1) % 3; (a[i] + (a[j] - a[i]) * (d[i] / (d[i] - d[j]))).dot(along) }).collect();
+        (at.len() == 2).then(|| (at[0].min(at[1]), at[0].max(at[1])))
+    };
+    (0..t.len()).any(|i| {
+        (i + 1..t.len()).any(|j| {
+            let (a, b) = (&t[i], &t[j]);
+            if (0..3).any(|x| a.iter().all(|p| b.iter().all(|q| p[x] < q[x])) || a.iter().all(|p| b.iter().all(|q| p[x] > q[x]))) {
+                return false;
+            }
+            let along = (a[1] - a[0]).cross(a[2] - a[0]).cross((b[1] - b[0]).cross(b[2] - b[0])).normalize_or_zero();
+            matches!((cut(a, b, along), cut(b, a, along)), (Some(x), Some(y)) if x.1.min(y.1) - x.0.max(y.0) > 1e-3)
+        })
+    })
+}
+
+/// It says so when it passes through itself, and only then.
+#[test]
+fn a_skin_that_crosses_itself_says_so() {
+    let mut k = OgeomSession::new();
+    let a = k.primitive(&Primitive::Box { dx: 30.0, dy: 30.0, dz: 30.0 }, &Frame3::WORLD).unwrap().body;
+    let b = k.primitive(&Primitive::Box { dx: 12.0, dy: 9.0, dz: 10.0 }, &Frame3 { origin: DVec3::new(45.0, 5.0, 12.0), ..Frame3::WORLD }).unwrap().body;
+    let (of_a, of_b) = (k.edges(a).unwrap(), k.edges(b).unwrap());
+    let step = if std::env::var_os("CONSTRUCT_MANY").is_some() { 1 } else { 11 };
+    let (mut said, mut wrong, mut n) = (0, vec![], 0);
+    for c in (0..of_a.len() * of_b.len() * 4).step_by(step) {
+        let (x, y, f) = (c / 4 / of_b.len(), c / 4 % of_b.len(), c % 4);
+        let one = |body, edge, other| side(vec![FillSide { body, edge, how: Meeting::Tangent, other }], Meeting::Tangent);
+        let out = k.blend(&one(a, of_a[x], f & 1 == 1), &one(b, of_b[y], f & 2 == 2)).unwrap();
+        let says = out.warnings.iter().any(|w| w.contains("through itself"));
+        let is = crosses(&mut k, out.body, 0.05);
+        n += 1;
+        said += usize::from(says);
+        if says != is {
+            wrong.push((x, y, f, says));
+        }
+    }
+    println!("CROSS {said} of {n} say so, {} otherwise than by fine triangles: {wrong:?}", wrong.len());
+    assert!(said > 2 && wrong.is_empty());
+}

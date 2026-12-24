@@ -10,7 +10,8 @@ use std::collections::BinaryHeap;
 /// When to stop.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Until {
-    /// No place of the mesh as it was is further than this from the new one.
+    /// No place of the mesh as it was is further than this from the new one, nor one of its rims
+    /// and of the lines between groups from those.
     Off(f64),
     /// So many triangles are left, or none more can go.
     Left(usize),
@@ -20,7 +21,8 @@ pub struct Simple {
     pub mesh: TriMesh,
     /// The group of each triangle, where groups were given.
     pub groups: Vec<u32>,
-    /// The furthest a corner or middle of a triangle as it was is from the new surface.
+    /// The furthest a corner or middle of a triangle as it was is from the new surface, or one of
+    /// a rim from the new rim.
     pub off: f64,
 }
 
@@ -131,6 +133,14 @@ struct Work {
     first: Vec<u32>,
     next: Vec<u32>,
     places: Vec<DVec3>,
+    /// The same for the edges that have to stay lines: over a hole there is no surface that would
+    /// tell how far a rim has gone.
+    lines: std::collections::HashMap<[u32; 2], Vec<DVec3>>,
+}
+
+/// An edge, whichever way it is named.
+fn key(a: u32, b: u32) -> [u32; 2] {
+    [a.min(b), a.max(b)]
 }
 
 impl Work {
@@ -226,7 +236,12 @@ impl Work {
         around.dedup();
         let stay: Vec<u32> = around.iter().copied().filter(|f| !gone.contains(f)).collect();
         let now: Vec<[DVec3; 3]> = stay.iter().map(|f| self.faces[*f as usize].map(|v| if v == a || v == b { to } else { self.at[v as usize] })).collect();
-        let (mut hung, mut worst) = (vec![], 0.0f64);
+        // the new corner may not stand off by itself either, where no place as it was would tell
+        let mut worst = around.iter().map(|f| apart(to, self.tri(*f))).fold(f64::INFINITY, f64::min);
+        if worst > most * most {
+            return None;
+        }
+        let mut hung = vec![];
         for f in &around {
             let mut s = self.first[*f as usize];
             while s != NONE {
@@ -238,6 +253,35 @@ impl Work {
                 hung.push((s, stay[k]));
                 s = self.next[s as usize];
             }
+        }
+        // the lines that end in one of the two end where they meet from now on
+        let mut lines: Vec<(u32, Vec<DVec3>)> = vec![];
+        if self.lines.contains_key(&key(a, b)) {
+            let old: Vec<[u32; 2]> = [(a, b), (b, a)].into_iter().flat_map(|(v, not)| self.beside(v).into_iter().filter(move |o| *o != not).map(move |o| key(v, o))).filter(|k| self.lines.contains_key(k)).collect();
+            lines = old.iter().map(|k| if k[0] == a || k[0] == b { k[1] } else { k[0] }).map(|o| (o, vec![])).collect();
+            lines.sort_unstable_by_key(|l| l.0);
+            lines.dedup_by_key(|l| l.0);
+            for p in old.iter().chain([&key(a, b)]).flat_map(|k| &self.lines[k]) {
+                let near = |o: u32| { let q = self.at[o as usize]; let d = q - to; (to + d * ((*p - to).dot(d) / d.length_squared().max(f64::MIN_POSITIVE)).clamp(0.0, 1.0)).distance_squared(*p) };
+                let (k, d) = lines.iter().map(|l| near(l.0)).enumerate().min_by(|x, y| x.1.total_cmp(&y.1))?;
+                if d > most * most {
+                    return None;
+                }
+                worst = worst.max(d);
+                lines[k].1.push(*p);
+            }
+            for k in old.iter().chain([&key(a, b)]) {
+                self.lines.remove(k);
+            }
+        }
+        // (of a corner inside and one on a line, the line's may be the one that loses its number)
+        for o in self.beside(b).into_iter().filter(|o| *o != a) {
+            if let Some(places) = self.lines.remove(&key(b, o)) {
+                self.lines.insert(key(a, o), places);
+            }
+        }
+        for (o, places) in lines {
+            self.lines.insert(key(a, o), places);
         }
         for f in &around {
             self.first[*f as usize] = NONE;
@@ -277,7 +321,7 @@ pub fn simplify(m: &TriMesh, groups: &[u32], until: Until, quit: &dyn Fn() -> bo
     // near the origin nothing is lost
     let mid = at.iter().sum::<DVec3>() / at.len().max(1) as f64;
     let at: Vec<DVec3> = at.iter().map(|p| *p - mid).collect();
-    let mut w = Work { quadric: vec![Quadric::default(); at.len()], version: vec![0; at.len()], round: vec![vec![]; at.len()], at, faces: vec![], alive: vec![], group: vec![], first: vec![], next: vec![], places: vec![] };
+    let mut w = Work { quadric: vec![Quadric::default(); at.len()], version: vec![0; at.len()], round: vec![vec![]; at.len()], at, faces: vec![], alive: vec![], group: vec![], first: vec![], next: vec![], places: vec![], lines: Default::default() };
     for (k, t) in ids.chunks_exact(3).enumerate() {
         if t[0] == t[1] || t[1] == t[2] || t[2] == t[0] {
             continue;
@@ -306,12 +350,14 @@ pub fn simplify(m: &TriMesh, groups: &[u32], until: Until, quit: &dyn Fn() -> bo
         }
     }
     let mut edges = vec![];
+    let mut lines = std::collections::HashMap::new();
     for (f, t) in w.faces.iter().enumerate() {
         for i in 0..3 {
             let (a, b) = (t[i], t[(i + 1) % 3]);
             // walls on the lines that stay hold them where they are
             if w.rim(a, b) == Some(true) {
                 let (p, q, o) = (w.at[a as usize], w.at[b as usize], w.at[t[(i + 2) % 3] as usize]);
+                lines.insert(key(a, b), vec![p, (p + q) / 2.0, q]);
                 let wall = (q - p).cross((q - p).cross(o - p));
                 if let Some(n) = wall.try_normalize() {
                     edges.push((f, a, b, Some(Quadric::plane(n, p, 10.0 * p.distance_squared(q)))));
@@ -321,6 +367,7 @@ pub fn simplify(m: &TriMesh, groups: &[u32], until: Until, quit: &dyn Fn() -> bo
             edges.push((f, a, b, None));
         }
     }
+    w.lines = lines;
     for (_, a, b, q) in &edges {
         if let Some(q) = q {
             for v in [a, b] {
