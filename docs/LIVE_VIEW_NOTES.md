@@ -7,6 +7,8 @@ What is easy to get wrong there, for whoever works on it next.
 * The view's shader comes in versions: lines ending in `//still` or `//moving` go into only one of the two, and
   without the render's light its branches (`u.mode.y > 1.5`) are taken out. The software device of Windows Server
   2022 is lost over the whole shader when bodies stand elsewhere, so the ordinary view must stay without them.
+* A software device has the light without shadows (`casts_shadows`, `LIVE_SHADES`): Server 2022's is lost over their
+  shader as well, and a frame would take over half a second.
 * `CONSTRUCT_SOFTWARE=1` lets the view's tests run on the software device. Do that for each change here; Windows 11
   has a newer one than Server 2022, so GitHub's run counts too.
 * `Light`, `Shades` and the structs of `live.wgsl` are changed together, in the same order. Each buffer stays below

@@ -58,12 +58,14 @@ pub struct Shades {
 
 /// The shader's functions; `live` is a uniform buffer at this place, and after it are the shades,
 /// the two textures of depths and what compares with them.
-pub fn wgsl(group: u32, binding: u32) -> String {
+///
+/// Without `shades` nothing looks for shadows.
+pub fn wgsl(group: u32, binding: u32, shades: bool) -> String {
     format!(
         "const LIVE_SKIES: u32 = {SKIES}u;\nconst LIVE_MAPS: f32 = {MAPS}.0;\nconst LIVE_SIDES: vec2<f32> = vec2<f32>({}.0, {}.0);\nconst LIVE_VIEWS: u32 = {}u;\nconst LIVE_LAMPS: u32 = {LIGHTS}u;\n@group({group}) @binding({}) var<uniform> live_shades: Shades;\n@group({group}) @binding({}) var live_sky_maps: texture_depth_2d;\n@group({group}) @binding({}) var live_near_maps: texture_depth_2d;\n@group({group}) @binding({}) var live_nearer: sampler_comparison;\n",
         SIDES[0], SIDES[1], SKIES + NEAR, binding + 1, binding + 2, binding + 3, binding + 4
     ) + &format!(
-        "const LIVE_COLS: u32 = {COLS}u;\nconst LIVE_ROUGH: u32 = {ROUGH}u;\nconst LIVE_CELLS: u32 = {CELLS}u;\n@group({group}) @binding({binding}) var<uniform> live: Light;\n{}",
+        "const LIVE_SHADES: bool = {shades};\nconst LIVE_COLS: u32 = {COLS}u;\nconst LIVE_ROUGH: u32 = {ROUGH}u;\nconst LIVE_CELLS: u32 = {CELLS}u;\n@group({group}) @binding({binding}) var<uniform> live: Light;\n{}",
         include_str!("live.wgsl")
     )
 }

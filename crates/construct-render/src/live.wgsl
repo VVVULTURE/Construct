@@ -129,7 +129,7 @@ fn live_light(at: vec3<f32>, n: vec3<f32>, front: bool, vd: vec3<f32>, color: ve
     var shines = live_sky(mix(live_seen(r.z, row), live_seen(r.z, 0.0), inside));
     var scatters = live_sky(live_seen(n.z, f32(LIVE_ROUGH + 1u)));
     var open = vec2<f32>(1.0);
-    if (front) { open = live_open(at + n * live_shades.how.y, n, r, min(shin, 3.0)); }
+    if (LIVE_SHADES && front) { open = live_open(at + n * live_shades.how.y, n, r, min(shin, 3.0)); }
     scatters *= live_back(open.x, color);
     let dim = scatters;
     var spots = vec3<f32>(0.0);
@@ -140,7 +140,7 @@ fn live_light(at: vec3<f32>, n: vec3<f32>, front: bool, vd: vec3<f32>, color: ve
         let slant = lamp.slant;
         var light = lamp.light;
         let facing = dot(n, to);
-        if (front && facing > -wide) { light *= live_arrives(k, at + n * live_shades.how.z); }
+        if (LIVE_SHADES && front && facing > -wide) { light *= live_arrives(k, at + n * live_shades.how.z); }
         scatters += light * slant * live_facing(facing, wide);
         if (facing > 0.0) { spots += light * pow(max(dot(r, to), 0.0), shin) * (shin + 2.0) / 32.0; }
     }
@@ -164,6 +164,7 @@ fn live_floor(i: u32) -> vec3<f32> {
 // How bright the ground is shown there against how it would be without the model. (It is in no map
 // itself, so its shadows are looked for right on it.)
 fn live_ground(at: vec3<f32>) -> vec3<f32> {
+    if (!LIVE_SHADES) { return vec3<f32>(1.0); }
     let up = vec3<f32>(0.0, 0.0, 1.0);
     let sky = live_sky(live_seen(1.0, f32(LIVE_ROUGH + 1u)));
     var full = sky;

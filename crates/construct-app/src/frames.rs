@@ -47,6 +47,11 @@ pub(super) fn cards() -> impl Iterator<Item = egui_wgpu::RenderState> {
     [card(), card_with(wgpu::Limits::downlevel_webgl2_defaults(), wgpu::Backends::GL)].into_iter().flatten()
 }
 
+/// Those of them that have shadows in the view.
+fn shadowing() -> impl Iterator<Item = egui_wgpu::RenderState> {
+    cards().filter(|rs| gpu::casts_shadows(&rs.adapter))
+}
+
 pub(super) struct Screen {
     rs: egui_wgpu::RenderState,
     many: wgpu::TextureView,
@@ -857,7 +862,7 @@ fn a_part_shades_itself_in_the_light_of_the_render() {
     use construct_model::look::Surface;
     let block = 4usize;
     let (w, h) = (SIZE[0] as usize / block, SIZE[1] as usize / block);
-    let mut all: Vec<Screen> = cards().map(Screen::new).collect();
+    let mut all: Vec<Screen> = shadowing().map(Screen::new).collect();
     if all.is_empty() {
         return eprintln!("no graphics card: not tested");
     }
@@ -979,7 +984,7 @@ fn pictures_of_the_shaded_view() {
 fn shadows_go_with_their_bodies() {
     let _alone = alone();
     use construct_model::look::Surface;
-    for rs in cards() {
+    for rs in shadowing() {
         let mut r = Run::new();
         let add = |r: &mut Run, x: &str, y: &str, z: &str, origin: [&str; 3]| BodyId(r.a.apply(Command::AddFeature { name: None, kind: FeatureKind::Primitive { kind: PrimitiveKind::Box { x: x.into(), y: y.into(), z: z.into() }, plane: PlaneRef::Origin(OriginPlane::XY), origin: origin.map(String::from), op: BodyOp::NewBody, targets: vec![] }, index: None }).unwrap().feature.unwrap(), 0);
         add(&mut r, "100", "100", "2", ["0", "0", "0"]);
@@ -1034,7 +1039,7 @@ fn the_ground_has_the_shadow_of_the_traced_picture() {
     let _alone = alone();
     let block = 4usize;
     let (w, h) = (SIZE[0] as usize / block, SIZE[1] as usize / block);
-    let mut all: Vec<Screen> = cards().map(Screen::new).collect();
+    let mut all: Vec<Screen> = shadowing().map(Screen::new).collect();
     all.iter_mut().for_each(|s| s.back = [255; 3]);
     let mut r = Run::new();
     r.a.show_grid = false;
@@ -1139,7 +1144,8 @@ fn the_card_times_the_view_itself() {
         r.a.rebuild_draw();
         r.a.cam = Camera { target: DVec3::new(30.0, 20.0, 6.0), yaw: -1.1, pitch: 0.6, distance: 110.0, ..Default::default() };
         let screen = Screen::new(rs);
-        for on in [true, false] {
+        let shades = gpu::casts_shadows(&screen.rs.adapter);
+        for on in [true, false].into_iter().filter(|on| shades || !on) {
             r.a.ui_cfg.live_shadows = on;
             let from = Instant::now();
             for _ in 0..24 {
@@ -1158,12 +1164,12 @@ fn the_card_times_the_view_itself() {
         r.a.ui_cfg.live_shadows = true;
         let ctx = egui::Context::default();
         let from = Instant::now();
-        while from.elapsed().as_secs_f32() < if std::env::var_os("CONSTRUCT_SOFTWARE").is_some() { 40.0 } else { 4.0 } && r.a.ui_cfg.live_shadows {
+        while from.elapsed().as_secs_f32() < if shades { 4.0 } else { 0.0 } && r.a.ui_cfg.live_shadows {
             r.a.mind_shadows(&ctx);
             screen.draw(&r.a);
         }
         eprintln!("{name}: after {:.1} s shadows {}: {:?}", from.elapsed().as_secs_f32(), r.a.ui_cfg.live_shadows, r.a.log.iter().rev().find(|l| l.0.contains("switched off")));
-        if std::env::var_os("CONSTRUCT_SOFTWARE").is_none() && screen.rs.adapter.get_info().device_type == wgpu::DeviceType::DiscreteGpu {
+        if screen.rs.adapter.get_info().device_type == wgpu::DeviceType::DiscreteGpu {
             assert!(r.a.ui_cfg.live_shadows);
         }
     }

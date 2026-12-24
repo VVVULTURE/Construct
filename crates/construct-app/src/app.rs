@@ -4604,7 +4604,7 @@ impl App {
             .changed();
         let shadows = ui
             .add_enabled(self.ui_cfg.finishes && self.ui_cfg.live_light, egui::Checkbox::new(&mut self.ui_cfg.live_shadows, "Shadows in that light"))
-            .on_hover_text("The model casts soft shadows on itself and on the ground, and corners that see less of the sky are darker")
+            .on_hover_text("The model casts soft shadows on itself and on the ground, and corners that see less of the sky are darker. Not without a graphics card")
             .changed();
         // (switched on by hand they are wanted, however long they take)
         self.ui_cfg.live_shadows_kept |= shadows && self.ui_cfg.live_shadows;
@@ -6859,7 +6859,8 @@ impl App {
                         let mut pick = cur;
                         ui.horizontal_wrapped(|ui| {
                             for (i, l) in ["Repair", "Fill holes", "Smooth", "Reduce", "Face groups", "Combine groups", "Delete groups", "Plane cut"].iter().enumerate() {
-                                ui.selectable_value(&mut pick, i, *l);
+                                let r = ui.selectable_value(&mut pick, i, *l);
+                                split_marks.push((format!("mesh-op{i}"), r.rect));
                             }
                         });
                         if pick != cur {

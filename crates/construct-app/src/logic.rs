@@ -1281,3 +1281,36 @@ fn shadows_that_take_too_long_are_switched_off_once() {
     assert_eq!(slow(&mut r, 90.0, 5.0), 0);
     assert!(r.a.shadows_now());
 }
+
+/// Reduce in the dialog of Mesh Edit: by deviation, by number, on a grid and back.
+#[test]
+fn a_mesh_is_reduced_by_clicks() {
+    let mut r = Run::new();
+    let solid = BodyId(r.add("20"), 0);
+    let op = MeshOp::Lattice { surface: Default::default(), cell: "14".into(), wall: "3".into(), skin: "2".into(), detail: "1".into(), large: None };
+    r.a.apply(Command::AddFeature { name: None, kind: FeatureKind::MeshEdit { body: solid, op }, index: None }).unwrap();
+    r.shown();
+    let triangles = |r: &mut Run| {
+        r.shown();
+        (0..4).for_each(|_| r.frame(vec![]));
+        let s = r.a.scene.as_ref().unwrap();
+        assert_eq!(s.errors(), 0, "{:?}", s.status);
+        s.body(solid).unwrap().mesh.indices.len() / 3
+    };
+    let all = triangles(&mut r);
+    r.a.open_dialog(FeatureKind::MeshEdit { body: solid, op: MeshOp::Repair }, Field::Body);
+    triangles(&mut r);
+    r.click("mesh-op3");
+    let near = triangles(&mut r);
+    assert!(near < all && near > 100, "{all} {near}");
+    r.click("mesh-reduce1");
+    let half = triangles(&mut r);
+    assert!(half <= near / 2 && half + 2 >= near / 2, "{near} {half}");
+    r.click("mesh-reduce2");
+    assert!(triangles(&mut r) < all);
+    assert!(matches!(&r.a.dialog.as_ref().unwrap().kind, FeatureKind::MeshEdit { op: MeshOp::Reduce { .. }, .. }));
+    r.click("mesh-reduce0");
+    assert_eq!(triangles(&mut r), near);
+    r.a.commit_dialog();
+    assert_eq!(triangles(&mut r), near);
+}

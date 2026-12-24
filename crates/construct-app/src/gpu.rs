@@ -367,6 +367,8 @@ struct Layouts {
     plain: wgpu::PipelineLayout,
     /// Where the device shows pictures.
     pictures: Option<wgpu::PipelineLayout>,
+    /// Whether it casts shadows, see [`casts_shadows`].
+    shades: bool,
 }
 
 pub struct Resources {
@@ -715,6 +717,12 @@ fn shader(text: &str, moving: bool, lit: bool) -> String {
     if moving { own } else { own.replace(", v.own, v.face)", ")").replace("v.own", "v.w").replace("v.face", "v.n") }
 }
 
+/// Whether the view has shadows on a device: not where the processor does its work. They take it
+/// over half a second a frame, and the one of Windows Server 2022 is lost over their shader.
+pub fn casts_shadows(adapter: &wgpu::Adapter) -> bool {
+    adapter.get_info().device_type != wgpu::DeviceType::Cpu
+}
+
 /// Whether a device can have the pictures of faces: they are in two storage buffers. One of the
 /// OpenGL backend is asked for as WebGL 2 has it, without any.
 pub fn shows_pictures(device: &wgpu::Device) -> bool {
@@ -726,7 +734,7 @@ fn pipes(device: &wgpu::Device, of: &Layouts, moving: bool, lit: bool) -> Pipes 
     let more = if pictures { [construct_render::gpu::PICTURES_WGSL, PICTURE_SHADER] } else { [""; 2] };
     let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some("construct-viewport"),
-        source: wgpu::ShaderSource::Wgsl(format!("{}\n{}\n{}\n{}\n{}", construct_render::live::wgsl(0, 1), shader(SHADER, moving, lit), construct_render::gpu::PATTERNS_WGSL, more[0], shader(more[1], moving, lit)).into()),
+        source: wgpu::ShaderSource::Wgsl(format!("{}\n{}\n{}\n{}\n{}", construct_render::live::wgsl(0, 1, lit && of.shades), shader(SHADER, moving, lit), construct_render::gpu::PATTERNS_WGSL, more[0], shader(more[1], moving, lit)).into()),
     });
     let attrs = wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Float32x3, 3 => Float32x3];
     // (one place for all the vertices of a draw, so that no device needs a storage buffer for it)
@@ -893,7 +901,7 @@ pub fn init(rs: &egui_wgpu::RenderState) {
     };
     let pic_layout = pictures.then(|| device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some("pictures"), entries: &[read(0), read(1)] }));
     let pic_pipe_layout = pic_layout.as_ref().map(|l| device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: None, bind_group_layouts: &[Some(&bgl), Some(l)], immediate_size: 0 }));
-    let layouts = Layouts { format: rs.target_format, plain: layout, pictures: pic_pipe_layout };
+    let layouts = Layouts { format: rs.target_format, plain: layout, pictures: pic_pipe_layout, shades: casts_shadows(&rs.adapter) };
     rs.renderer.write().callback_resources.insert(Resources {
         still: pipes(device, &layouts, false, false),
         others: [None, None, None],
@@ -1120,9 +1128,9 @@ impl egui_wgpu::CallbackTrait for ViewportCallback {
             }
         }
         if let Some(t) = &mut r.timer {
-            t.before(device, enc, &self.clock, self.live.is_some() && self.shadowed());
+            t.before(device, enc, &self.clock, self.live.is_some() && r.layouts.shades && self.shadowed());
         }
-        match self.live.as_ref().filter(|_| self.shadowed()).zip(self.around()) {
+        match self.live.as_ref().filter(|_| r.layouts.shades && self.shadowed()).zip(self.around()) {
             Some((l, b)) => {
                 if r.shadows.ready(device) {
                     r.bind = bound(device, &r.lies, &r.ubuf, &r.live, &r.shadows);
@@ -1210,8 +1218,8 @@ impl egui_wgpu::CallbackTrait for ViewportCallback {
             }
         }
         // the shadow on the ground dims what is behind it (the grid lies a hair above it and stays as clear as it is)
-        if self.shadowed() && self.live.as_ref().is_some_and(|l| l.grounded()) && r.shadows.any() {
-            pass.set_pipeline(&r.still.ground);
+        if r.layouts.shades && self.shadowed() && self.live.as_ref().is_some_and(|l| l.grounded()) && r.shadows.any() {
+            pass.set_pipeline(&own.ground);
             pass.draw(0..6, 0..1);
         }
         if through {
