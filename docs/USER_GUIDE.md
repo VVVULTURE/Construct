@@ -115,7 +115,8 @@ profiles; click them one after another), Rib (a wall from an open chain of lines
 **Loft** goes through its profiles freely, or as you say in its dialog: Rails are curves its skin follows
 (press Rails, then click curves in the view; each has to cross the outline of every profile, and profiles
 with corners need one through every corner). Centreline is a path the profiles are carried along. Start
-and End can leave their profile square to it, and Close goes from the last profile back to the first.
+and End can leave their profile square to it. A flat face of a body can be a profile as well: there Smooth
+goes on from the faces beside it without a crease. Close goes from the last profile back to the first.
 **Sweep** can twist on its way, end larger or smaller, stop part of the way, keep its direction, or turn
 with a Guide beside the path. A curve is clicked together with all that is joined to it end to end.
 

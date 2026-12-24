@@ -1847,19 +1847,25 @@ impl App {
             ),
             "loft" => {
                 let sk: Vec<FeatureId> = self.doc.active().iter().filter(|f| matches!(f.kind, FeatureKind::Sketch { .. })).map(|f| f.id).collect();
-                if sk.len() < 2 {
-                    self.error("Loft needs two or more sketches, each with one closed profile.");
+                let faces: Vec<FaceRef> = self.sel_faces().into_iter().filter(|f| self.face_is_flat(f)).collect();
+                if sk.len() + faces.len() < 2 {
+                    self.error("Loft needs two or more profiles: sketches with one closed profile each, or flat faces selected before.");
                 } else {
-                    // the profiles or sketches selected, in that order; else the two newest
+                    // the profiles, faces or sketches selected, in that order; else the two newest
                     let mut sections: Vec<LoftSection> = self.sel.iter().filter_map(|s| match s {
-                        Sel::Sketched { sketch, part: Part::Profile(k) } => Some(LoftSection { sketch: *sketch, profile: Some(k.clone()) }),
-                        Sel::Feature(f) if sk.contains(f) => Some(LoftSection { sketch: *f, profile: None }),
+                        Sel::Face { body, name, .. } => faces.iter().find(|f| f.body == *body && f.name == *name).cloned().map(LoftSection::on),
+                        Sel::Sketched { sketch, part: Part::Profile(k) } => Some(LoftSection::of(*sketch, Some(k.clone()))),
+                        Sel::Feature(f) if sk.contains(f) => Some(LoftSection::of(*f, None)),
                         _ => None,
                     }).collect();
-                    if sections.len() < 2 {
-                        sections = sk[sk.len() - 2..].iter().map(|s| LoftSection { sketch: *s, profile: None }).collect();
+                    // one alone goes with the newest sketch
+                    if sections.len() == 1 && let Some(s) = sk.iter().rev().find(|s| sections[0].face.is_some() || sections[0].sketch != **s) {
+                        sections.push(LoftSection::of(*s, None));
+                    } else if sections.len() < 2 {
+                        sections = sk[sk.len() - 2..].iter().map(|s| LoftSection::of(*s, None)).collect();
                     }
-                    self.open_dialog(FeatureKind::Loft { sections, ruled: false, way: Default::default(), op: BodyOp::NewBody, targets: vec![] }, Field::Profiles);
+                    let op = if sections.iter().any(|s| s.face.is_some()) { BodyOp::Join } else { BodyOp::NewBody };
+                    self.open_dialog(FeatureKind::Loft { sections, ruled: false, way: Default::default(), op, targets: vec![] }, Field::Profiles);
                 }
             }
             "sweep" => {
@@ -2633,7 +2639,7 @@ impl App {
             return;
         }
         if field == Field::Profiles && matches!(d.kind, FeatureKind::Loft { .. }) {
-            return self.pick_section(px);
+            return self.pick_section(hit, px);
         }
         if matches!(field, Field::Curves(_)) {
             return self.pick_path(px);
@@ -4661,9 +4667,9 @@ impl App {
                 targets.contains(&body) || faces.iter().any(|f| f.body == body && f.name == name)
             }
             FeatureKind::Hole { targets, place: None, .. }
-            | FeatureKind::Loft { targets, .. }
             | FeatureKind::Sweep { targets, .. }
             | FeatureKind::Coil { targets, .. } => targets.contains(&body),
+            FeatureKind::Loft { targets, sections, .. } => targets.contains(&body) || sections.iter().filter_map(|s| s.face.as_ref()).any(|f| f.body == body && f.name == name),
             FeatureKind::Draft { faces, .. } | FeatureKind::PressPull { faces, .. } | FeatureKind::DeleteFace { faces } | FeatureKind::SplitFace { faces, .. } | FeatureKind::Untrim { faces, .. } | FeatureKind::Emboss { faces, .. } => {
                 faces.iter().any(|f| f.body == body && f.name == name)
             }
@@ -6415,7 +6421,9 @@ impl App {
                         let (count, mut gone) = (sections.len(), None);
                         for (i, sec) in sections.iter_mut().enumerate() {
                             ui.horizontal(|ui| {
-                                if sketch_combo(ui, &mut sec.sketch, &sketches) {
+                                if let Some(f) = &sec.face {
+                                    ui.label(labels::face(&f.name)).on_hover_text(body_label(&f.body));
+                                } else if sketch_combo(ui, &mut sec.sketch, &sketches) {
                                     sec.profile = None;
                                     changed = true;
                                 }
@@ -6433,7 +6441,7 @@ impl App {
                             sections.remove(i);
                             changed = true;
                         }
-                        let r = ui.selectable_label(d.field == Field::Profiles, "Click profiles in the view").on_hover_text("each click puts the profile's sketch in the loft, changes which of its profiles is used, or takes it out again");
+                        let r = ui.selectable_label(d.field == Field::Profiles, "Click profiles or flat faces in the view").on_hover_text("each click puts the profile or face in the loft, changes which profile of a sketch is used, or takes it out again");
                         split_marks.push(("loft-pick".into(), r.rect));
                         if r.clicked() {
                             d.field = Field::Profiles;
@@ -6441,11 +6449,12 @@ impl App {
                         if ui.button("Add section").clicked()
                             && let Some((id, _)) = sketches.last()
                         {
-                            sections.push(LoftSection { sketch: *id, profile: None });
+                            sections.push(LoftSection::of(*id, None));
                             changed = true;
                         }
                         changed |= ui.checkbox(ruled, "Ruled (straight sides)").changed();
-                        changed |= paths::loft_ui(&self.doc, sc, ui, way, *ruled, &mut d.field, &mut split_marks);
+                        let faces = [sections.first(), sections.last()].map(|s| s.is_some_and(|s| s.face.is_some()));
+                        changed |= paths::loft_ui(&self.doc, sc, ui, way, *ruled, faces, &mut d.field, &mut split_marks);
                         changed |= op_combo(ui, op);
                     }
                     FeatureKind::Sweep { sketch, profiles, path, way, op, .. } => {

@@ -120,7 +120,7 @@ pub(super) fn sweep_ui(doc: &Document, sc: Option<&Scene>, ui: &mut egui::Ui, wa
 }
 
 /// The part of the Loft dialog that says how it runs between its profiles.
-pub(super) fn loft_ui(doc: &Document, sc: Option<&Scene>, ui: &mut egui::Ui, way: &mut LoftWay, ruled: bool, field: &mut Field, marks: &mut Vec<(String, egui::Rect)>) -> bool {
+pub(super) fn loft_ui(doc: &Document, sc: Option<&Scene>, ui: &mut egui::Ui, way: &mut LoftWay, ruled: bool, faces: [bool; 2], field: &mut Field, marks: &mut Vec<(String, egui::Rect)>) -> bool {
     let mut changed = false;
     if !ruled {
         ui.horizontal(|ui| {
@@ -141,16 +141,22 @@ pub(super) fn loft_ui(doc: &Document, sc: Option<&Scene>, ui: &mut egui::Ui, way
     changed |= r.changed();
     if !ruled && !way.closed && way.rails.is_empty() && way.centre.is_none() {
         for (k, label) in ["Start", "End"].into_iter().enumerate() {
-            let end = &mut way.ends[k];
+            let (end, on) = (&mut way.ends[k], &mut way.on[k]);
             ui.horizontal(|ui| {
                 ui.label(label);
-                let mut square = end.is_some();
-                for (v, l, tip) in [(false, "Free", "as the other profiles make it"), (true, "Square", "leaves the profile square to its plane")] {
-                    let r = ui.selectable_label(square == v, l).on_hover_text(tip);
+                for (v, l, tip) in [((false, false), "Free", "as the other profiles make it"), ((true, false), "Square", "leaves the profile square to its plane"), ((true, true), "Smooth", "goes on from the faces beside this one, without a crease")] {
+                    if v.1 && !faces[k] {
+                        continue;
+                    }
+                    let r = ui.selectable_label((end.is_some(), *on) == v, l).on_hover_text(tip);
                     marks.push((format!("loft-{}-{}", label.to_lowercase(), l.to_lowercase()), r.rect));
-                    if r.clicked() && square != v {
-                        square = v;
-                        *end = v.then(|| "1".into());
+                    if r.clicked() && (end.is_some(), *on) != v {
+                        if !v.0 {
+                            *end = None;
+                        } else if end.is_none() {
+                            *end = Some("1".into());
+                        }
+                        *on = v.1;
                         changed = true;
                     }
                 }
@@ -168,6 +174,12 @@ pub(super) fn loft_ui(doc: &Document, sc: Option<&Scene>, ui: &mut egui::Ui, way
     if (way.closed || !way.rails.is_empty() || way.centre.is_some()) && way.ends != [None, None] {
         way.ends = [None, None];
         changed = true;
+    }
+    for k in 0..2 {
+        if way.on[k] && !(faces[k] && way.ends[k].is_some()) {
+            way.on[k] = false;
+            changed = true;
+        }
     }
     changed
 }
@@ -296,6 +308,57 @@ mod tests {
         r.click("loft-closed");
         r.a.commit_dialog();
         assert!(r.a.dialog.is_none() && (volume(&mut r) / straight - 1.0).abs() < 1e-6);
+    }
+
+    /// Between two faces picked beforehand, on from what is beside them; a click takes one out and
+    /// puts it back.
+    #[test]
+    fn a_loft_goes_between_faces() {
+        let mut r = Run::new();
+        // pyramids of 45 degrees: from 20 mm at the bottom to 10, and from 30 at 20 to 40
+        let mut lean = |z: &str, half: f64, taper: &str| {
+            let s = up(&mut r, z, &|s| { s.add_polygon(&[[-half, -half], [half, -half], [half, half], [-half, half]]); });
+            r.a.apply(Command::AddFeature { name: None, kind: FeatureKind::Extrude { sketch: s, profiles: vec![], extent: Extent::Distance("5".into()), op: BodyOp::NewBody, targets: vec![], taper: taper.into(), faces: vec![], wall: None }, index: None }).unwrap().feature.unwrap()
+        };
+        let (low, high) = (lean("0", 10.0, "45 deg"), lean("15", 5.0, "0"));
+        r.shown();
+        let face = |r: &Run, f: FeatureId, z: f32| {
+            let b = r.a.scene.as_ref().unwrap().body(BodyId(f, 0)).unwrap();
+            let n = (0..b.face_names.len()).find(|n| (0..b.mesh.tri_face.len()).filter(|t| b.mesh.tri_face[*t] as usize == *n).all(|t| b.mesh.indices[3 * t..3 * t + 3].iter().all(|i| b.mesh.positions[*i as usize][2] == z))).unwrap();
+            Sel::Face { body: b.id, name: b.face_names[n].clone(), hint: Hint { point: DVec3::new(0.0, 0.0, z.into()), dir: DVec3::Z, of: 0 } }
+        };
+        r.a.sel = vec![face(&r, low, 5.0), face(&r, high, 15.0)];
+        open(&mut r, "loft");
+        let part = |r: &Run| if let FeatureKind::Loft { sections, way, op, .. } = &r.a.dialog.as_ref().unwrap().kind { (sections.iter().filter(|s| s.face.is_some()).count(), way.on, *op) } else { panic!() };
+        assert_eq!(part(&r), (2, [false; 2], BodyOp::Join));
+        // all three are one body: 5/3 of 400 + 200 + 100, 10 by 100 and 5 by 100
+        let ends = 5.0 / 3.0 * 700.0 + 500.0;
+        assert!((volume(&mut r) - ends - 1000.0).abs() < 1e-6);
+        (r.frame(vec![]), r.frame(vec![]));
+        r.click("loft-start-smooth");
+        assert_eq!(part(&r).1, [true, false]);
+        // it leaves the lower one still getting thinner, and has to come back
+        let v = volume(&mut r) - ends;
+        assert!(v < 990.0 && v > 300.0, "{v}");
+        (r.frame(vec![]), r.frame(vec![]));
+        r.click("loft-out-0");
+        r.frame(vec![]);
+        assert_eq!(part(&r).0, 2, "two are needed");
+        r.a.commit_dialog();
+        assert!(r.a.dialog.is_none());
+        r.shown();
+        assert_eq!(r.a.scene.as_ref().unwrap().errors(), 0);
+        // with nothing selected a click on a face puts it in
+        let s = up(&mut r, "40", &|s| { s.add_polygon(&[[-5.0, -5.0], [5.0, -5.0], [5.0, 5.0], [-5.0, 5.0]]); });
+        let t = up(&mut r, "50", &|s| { s.add_circle([0.0, 0.0], 5.0); });
+        open(&mut r, "loft");
+        r.click_on(DVec3::new(1.0, 1.0, 20.0));
+        let FeatureKind::Loft { sections, .. } = &r.a.dialog.as_ref().unwrap().kind else { panic!() };
+        assert_eq!((sections.len(), sections[0].sketch, sections[1].sketch, sections[2].face.is_some()), (3, s, t, true));
+        assert_eq!(part(&r).2, BodyOp::Join);
+        r.shown();
+        r.click_on(DVec3::new(1.0, 1.0, 20.0));
+        assert_eq!(part(&r).0, 0, "clicked again it is out");
     }
 
     /// Twist, size and distance typed, and a guide clicked.

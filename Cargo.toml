@@ -25,6 +25,8 @@ construct-mesh = { path = "crates/construct-mesh" }
 construct-render = { path = "crates/construct-render" }
 construct-script = { path = "crates/construct-script" }
 ogeom = "=0.24.3"
+# for what the changed copy in vendor/ adds, which ogeom does not hand on
+ogeom-offset = "=0.24.3"
 glam = { version = "0.34", features = ["serde"] }
 nalgebra = "0.35"
 serde = { version = "1", features = ["derive"] }

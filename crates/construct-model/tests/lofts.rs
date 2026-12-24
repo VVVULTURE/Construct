@@ -37,7 +37,7 @@ impl Part {
         self.h.apply(&mut self.doc, &Command::AddFeature { name: None, kind, index: None }).unwrap().feature.unwrap()
     }
     fn on(&mut self, plane: PlaneRef, sketch: Sketch2d) -> LoftSection {
-        LoftSection { sketch: self.add(FeatureKind::Sketch { plane, sketch, projected: vec![] }), profile: None }
+        LoftSection::of(self.add(FeatureKind::Sketch { plane, sketch, projected: vec![] }), None)
     }
     fn up(&mut self, z: f64, sketch: Sketch2d) -> LoftSection {
         let p = self.add(FeatureKind::ConstructionPlane { base: PlaneRef::Origin(OriginPlane::XY), offset: z.to_string() });
@@ -195,8 +195,70 @@ fn a_loft_follows_rails() {
     let far = at.iter().map(|q| q[0].hypot(q[1])).fold(0.0, f64::max);
     assert!((far - (5.0 * 2f64.sqrt() + 2.0)).abs() < 1e-2, "{far}");
     // what does not go together is said
-    let e = p.way(vec![c, d], LoftWay { rails: vec![], centre: None, closed: true, ends: [None, None] }).unwrap_err();
+    let e = p.way(vec![c, d], LoftWay { closed: true, ..Default::default() }).unwrap_err();
     assert!(e.contains("at least three"), "{e}");
+}
+
+/// Between flat faces of two bodies, on from what is beside them. Where both lean the same way as
+/// the line from one to the other, that is a plain cone or pyramid.
+#[test]
+fn a_loft_goes_on_from_the_faces_beside() {
+    let part = |z: f64, a: f64, b: f64| FeatureKind::Primitive {
+        kind: if a == b { PrimitiveKind::Cylinder { radius: a.to_string(), height: "10".into() } } else { PrimitiveKind::Cone { r1: a.to_string(), r2: b.to_string(), height: "10".into() } },
+        plane: PlaneRef::Origin(OriginPlane::XY),
+        origin: ["0".into(), "0".into(), z.to_string()],
+        op: BodyOp::NewBody,
+        targets: vec![],
+    };
+    let both = || LoftWay { ends: [Some("1".into()), Some("1".into())], on: [true, true], ..Default::default() };
+    let flat = |p: &mut Part, f: FeatureId, top: bool| {
+        let s = p.scene();
+        let b = s.body(BodyId(f, 0)).unwrap();
+        let level = |n: usize| (0..b.mesh.tri_face.len()).filter(|t| b.mesh.tri_face[*t] as usize == n).flat_map(|t| b.mesh.indices[3 * t..3 * t + 3].to_vec()).map(|i| b.mesh.positions[i as usize][2]).fold((f32::MAX, f32::MIN), |a, z| (a.0.min(z), a.1.max(z)));
+        let n = (0..b.face_names.len()).filter(|n| level(*n).0 == level(*n).1).max_by(|x, y| if top { level(*x).0.total_cmp(&level(*y).0) } else { level(*y).0.total_cmp(&level(*x).0) }).unwrap();
+        LoftSection::on(FaceRef { body: BodyId(f, 0), name: b.face_names[n].clone(), hint: None })
+    };
+    let frustum = |a: f64, b: f64, h: f64| PI * h / 3.0 * (a * a + a * b + b * b);
+    let mut p = Part::new();
+    let (low, high) = (p.add(part(0.0, 10.0, 8.0)), p.add(part(30.0, 4.0, 2.0)));
+    let (a, b) = (flat(&mut p, low, true), flat(&mut p, high, false));
+    let (v, _) = p.way(vec![a.clone(), b.clone()], both()).unwrap();
+    assert!((v / frustum(8.0, 4.0, 20.0) - 1.0).abs() < 1e-6, "{v}");
+    // the other way round too
+    let (v, _) = p.way(vec![b, a.clone()], both()).unwrap();
+    assert!((v / frustum(8.0, 4.0, 20.0) - 1.0).abs() < 1e-6, "{v}");
+    // to a straight cylinder: it leaves the cone leaning as the cone does, by 0.2 for 1, where
+    // one square to the face would go straight up, and comes to the cylinder upright
+    let rod = p.add(part(30.0, 4.0, 4.0));
+    let c = flat(&mut p, rod, false);
+    for (on, want) in [(true, 7.94), (false, 8.0)] {
+        let (_, id) = p.way(vec![a.clone(), c.clone()], LoftWay { on: [on, on], ..both() }).unwrap();
+        let m = p.scene().body(id).unwrap().mesh.clone();
+        assert!(off(&m, [want, 0.0, 10.3]) < 0.025 && off(&m, [0.0, -want, 10.3]) < 0.025, "{on}: {}", off(&m, [want, 0.0, 10.3]));
+        assert!(off(&m, [4.0, 0.0, 29.7]) < 0.025, "{on}: {}", off(&m, [4.0, 0.0, 29.7]));
+    }
+    // and with corners: a pyramid of 16 mm leaning in by 1 in 5 on all sides
+    let mut p = Part::new();
+    let (low, high) = (p.up(0.0, square(10.0, 0, false)).sketch, p.up(30.0, square(4.0, 1, true)).sketch);
+    let lean = |s: FeatureId| FeatureKind::Extrude { sketch: s, profiles: vec![], extent: Extent::Distance("10".into()), op: BodyOp::NewBody, targets: vec![], taper: "atan(0.2)".into(), faces: vec![], wall: None };
+    let (low, high) = (p.add(lean(low)), p.add(lean(high)));
+    let v = p.made(low).unwrap();
+    assert!((v - 10.0 / 3.0 * (400.0 + 320.0 + 256.0)).abs() < 1e-6, "{v}");
+    let (a, b) = (flat(&mut p, low, true), flat(&mut p, high, false));
+    let (v, _) = p.way(vec![a.clone(), b.clone()], both()).unwrap();
+    assert!((v - 20.0 / 3.0 * (256.0 + 128.0 + 64.0)).abs() < 1e-6, "{v}");
+    // a sketch has nothing beside it
+    let c = p.up(60.0, square(3.0, 0, false));
+    let bad = p.add(FeatureKind::Loft { sections: vec![a.clone(), c], ruled: false, way: both(), op: BodyOp::NewBody, targets: vec![] });
+    let e = p.made(bad).unwrap_err();
+    assert!(e.contains("only from a face"), "{e}");
+    p.h.undo(&mut p.doc).unwrap();
+    // joined it is one body: a pyramid all the way up, from 20 to 4 mm over 40
+    let f = p.add(FeatureKind::Loft { sections: vec![a.clone(), b], ruled: false, way: both(), op: BodyOp::Join, targets: vec![] });
+    let s = p.scene();
+    assert_eq!(s.errors(), 0, "{:?}", s.status[&f]);
+    let all: Vec<f64> = s.bodies.iter().filter_map(|b| if let SceneBodyKind::Solid { mass: Some(m), .. } = &b.kind { Some(m.volume) } else { None }).collect();
+    assert!(all.iter().any(|v| (v - 40.0 / 3.0 * (400.0 + 80.0 + 16.0)).abs() < 1e-5), "{all:?}");
 }
 
 /// How far a place is from a body's surface.

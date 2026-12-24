@@ -11,7 +11,8 @@
 
 use ogeom_algo::{Built, History};
 use ogeom_core::{OgeomResult, Tolerances, ogeom_bail};
-use ogeom_math::{KnotVector, Point, Vector, Weighted};
+use ogeom_geom::Curve3d as _;
+use ogeom_math::{KnotVector, Point, Vector, Weighted, bspline};
 use ogeom_topo::{Model, Shape};
 
 use super::{
@@ -97,7 +98,96 @@ pub fn make_loft_surface_with_ends(
     let length: f64 = chords.iter().sum();
     let start = end_vector(ends.start, &read[0], &read[1], length, true, tol)?;
     let end = end_vector(ends.end, &read[n - 1], &read[n - 2], length, false, tol)?;
-    let params = unit_params(&chords);
+    let even = |d: Option<Vector>, s: &Section| -> Slopes {
+        d.map(|d| s.edges.iter().map(|e| evenly(d, e.curve.control_points())).collect())
+    };
+    let (start, end) = (even(start, &read[0]), even(end, &read[n - 1]));
+    skinned(model, sections, &read, &chords, &start, &end, tol)
+}
+
+/// The derivative across the sections along an end section, for each of its
+/// edges as control points in that edge's own space; none where it is free.
+type Slopes = Option<Vec<Vec<Weighted<Point>>>>;
+
+/// How a skin leaves or arrives at a point of its end section.
+pub type SlopeAt<'a> = &'a dyn Fn(Point) -> OgeomResult<Vector>;
+
+/// [`make_loft_surface_with_ends`] with a direction of its own at every
+/// point of an end section, such as the way the faces beside that section
+/// go on: `slopes` give it at the first and at the last section, in the way
+/// of the loft, as long as for [`LoftEnd::Direction`]. The skin has that
+/// derivative at the places a spline of the section's own knots is
+/// interpolated at, both ends of every edge among them, and between them
+/// what that spline has.
+///
+/// # Errors
+///
+/// As [`make_loft_surface_with_ends`], and whatever `slopes` give.
+pub fn make_loft_surface_with_slopes(
+    model: &mut Model,
+    sections: &[Shape],
+    slopes: [Option<SlopeAt>; 2],
+    tol: Tolerances,
+) -> OgeomResult<Built> {
+    if sections.len() < 2 {
+        ogeom_bail!(
+            Construction,
+            "a loft surface needs at least 2 sections, given {}",
+            sections.len()
+        );
+    }
+    let read = matched_sections(model, sections, false, tol)?;
+    let n = read.len();
+    let mut chords = Vec::with_capacity(n - 1);
+    for k in 0..n - 1 {
+        chords.push(section_chord(&read[k], &read[k + 1], k, tol)?);
+    }
+    let length: f64 = chords.iter().sum();
+    let along = |at: Option<SlopeAt>, s: &Section| -> OgeomResult<Slopes> {
+        let Some(at) = at else { return Ok(None) };
+        let mut all = Vec::with_capacity(s.edges.len());
+        for edge in &s.edges {
+            let (knots, control) = (edge.curve.knots(), edge.curve.control_points());
+            let (degree, flat) = (knots.degree(), knots.knots());
+            let count = control.len();
+            let mut matrix = vec![vec![0.0; count]; count];
+            let mut right = Vec::with_capacity(count);
+            for (i, line) in matrix.iter_mut().enumerate() {
+                #[allow(clippy::cast_precision_loss)]
+                let u = flat[i + 1..=i + degree].iter().sum::<f64>() / degree as f64;
+                let span = knots.span(u, tol)?;
+                for (b, j) in knots.basis(span, u).iter().zip(span - degree..=span) {
+                    line[j] = *b;
+                }
+                let weight = bspline::evaluate(knots, control, u, tol)?.weight;
+                let d = at(edge.curve.point_at(u, tol)?)? * length;
+                right.push(vec![Weighted {
+                    scaled: Point::new(d.x * weight, d.y * weight, d.z * weight),
+                    weight: 0.0,
+                }]);
+            }
+            let solved = combined(&inverted(matrix)?, &right);
+            all.push(solved.into_iter().map(|row| row[0]).collect());
+        }
+        Ok(Some(all))
+    };
+    let (start, end) = (along(slopes[0], &read[0])?, along(slopes[1], &read[n - 1])?);
+    skinned(model, sections, &read, &chords, &start, &end, tol)
+}
+
+/// The smooth sheet through sections already matched, with these slopes at
+/// its ends.
+fn skinned(
+    model: &mut Model,
+    sections: &[Shape],
+    read: &[Section],
+    chords: &[f64],
+    start: &Slopes,
+    end: &Slopes,
+    tol: Tolerances,
+) -> OgeomResult<Built> {
+    let n = read.len();
+    let params = unit_params(chords);
     let count = read[0].edges.len();
     let mut surfaces = Vec::with_capacity(count);
     for e in 0..count {
@@ -105,7 +195,8 @@ pub fn make_loft_surface_with_ends(
             .iter()
             .map(|s| s.edges[e].curve.control_points().to_vec())
             .collect();
-        let (v_knots, net) = interpolated_with_ends(&rows, &params, start, end, tol)?;
+        let of = |s: &Slopes| s.as_ref().map(|s| s[e].clone());
+        let (v_knots, net) = interpolated_with_ends(&rows, &params, of(start), of(end), tol)?;
         surfaces.push(vec![surface_of(
             read[0].edges[e].curve.knots(),
             v_knots,
@@ -113,7 +204,7 @@ pub fn make_loft_surface_with_ends(
             tol,
         )?]);
     }
-    let shape = sheet(model, &read, &surfaces, &[(0, n - 1)], false, false, tol)?;
+    let shape = sheet(model, read, &surfaces, &[(0, n - 1)], false, false, tol)?;
     let mut history = History::new();
     for section in sections {
         history.generate(section, shape.clone());
@@ -228,6 +319,17 @@ fn centroid(section: &Section) -> Point {
     Point::ORIGIN + sum / count
 }
 
+/// One derivative at every control point of an end section, whose weight
+/// stands still there.
+fn evenly(d: Vector, at: &[Weighted<Point>]) -> Vec<Weighted<Point>> {
+    at.iter()
+        .map(|w| Weighted {
+            scaled: Point::new(d.x * w.weight, d.y * w.weight, d.z * w.weight),
+            weight: 0.0,
+        })
+        .collect()
+}
+
 /// The rows interpolated across at `params` as [`super::interpolated`]
 /// does, with the first derivative across set to `start` at the first row
 /// and `end` at the last where given: cubic from four conditions up, over
@@ -238,8 +340,8 @@ fn centroid(section: &Section) -> Point {
 fn interpolated_with_ends(
     rows: &[Vec<Weighted<Point>>],
     params: &[f64],
-    start: Option<Vector>,
-    end: Option<Vector>,
+    start: Option<Vec<Weighted<Point>>>,
+    end: Option<Vec<Weighted<Point>>>,
     tol: Tolerances,
 ) -> OgeomResult<(KnotVector, Vec<Vec<Weighted<Point>>>)> {
     let n = rows.len();
@@ -268,14 +370,6 @@ fn interpolated_with_ends(
     let p = degree as f64;
     let mut matrix: Vec<Vec<f64>> = Vec::with_capacity(count);
     let mut right: Vec<Vec<Weighted<Point>>> = Vec::with_capacity(count);
-    let derivative_row = |d: Vector, at: &[Weighted<Point>]| -> Vec<Weighted<Point>> {
-        at.iter()
-            .map(|w| Weighted {
-                scaled: Point::new(d.x * w.weight, d.y * w.weight, d.z * w.weight),
-                weight: 0.0,
-            })
-            .collect()
-    };
     for (k, v) in params.iter().enumerate() {
         let mut line = vec![0.0; count];
         let span = knots.span(*v, tol)?;
@@ -293,7 +387,7 @@ fn interpolated_with_ends(
         line[0] = -f;
         line[1] = f;
         matrix.push(line);
-        right.push(derivative_row(d, &rows[0]));
+        right.push(d);
     }
     if let Some(d) = end {
         let mut line = vec![0.0; count];
@@ -301,7 +395,7 @@ fn interpolated_with_ends(
         line[count - 2] = -f;
         line[count - 1] = f;
         matrix.push(line);
-        right.push(derivative_row(d, &rows[n - 1]));
+        right.push(d);
     }
     let inverse = inverted(matrix)?;
     Ok((knots, combined(&inverse, &right)))

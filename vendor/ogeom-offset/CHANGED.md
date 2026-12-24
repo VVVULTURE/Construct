@@ -3,7 +3,7 @@
 From https://crates.io/crates/ogeom-offset, LGPL-2.1-only (COPYING.LESSER). Construct uses this copy
 through `[patch.crates-io]` in its workspace's Cargo.toml. Its tests are left out.
 
-Two changes, on 2026-12-24, both in `src/sheet/guided.rs`.
+Three changes, on 2026-12-24. The first two are in `src/sheet/guided.rs`.
 
 A loft through closed profiles that follows
 guides spreads each guide's pull round the profile by functions that go on smoothly across the
@@ -14,3 +14,8 @@ added to weighted points without the weight the profile has there, so round a ci
 to 17 % too strong between the quarters, with creases at them; the blends now carry that weight
 (`gordon`). Construct's test of both is
 `rails_that_mirror_each_other_make_a_loft_that_does` in construct-model.
+
+Added in `src/sheet/ends.rs` and `src/loft.rs`: `make_loft_surface_with_slopes` and
+`make_loft_solid_with_slopes`, a loft with a direction of its own at every point of its first and last
+section, so that it can run on from the faces beside them. What was there gives what it gave.
+Construct's tests are in `construct-model/tests/lofts.rs`.

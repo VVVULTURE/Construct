@@ -1071,7 +1071,7 @@ fn loft_sweep_coil_thread_features() {
     let mut b = Sketch2d::default();
     b.add_rectangle([-10.0, -10.0], [10.0, 10.0]);
     let skb = sketch_on(&mut doc, &mut h, PlaneRef::Construction(pl), b);
-    let lo = add(&mut doc, &mut h, FeatureKind::Loft { sections: vec![LoftSection { sketch: ska, profile: None }, LoftSection { sketch: skb, profile: None }], ruled: true, way: Default::default(), op: BodyOp::NewBody, targets: vec![] });
+    let lo = add(&mut doc, &mut h, FeatureKind::Loft { sections: vec![LoftSection::of(ska, None), LoftSection::of(skb, None)], ruled: true, way: Default::default(), op: BodyOp::NewBody, targets: vec![] });
     // sweep: a radius-1 circle on a plane 100 to the side, along a path drawn on XZ
     let mut c = Sketch2d::default();
     c.add_circle([100.0, 0.0], 1.0);

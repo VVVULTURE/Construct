@@ -218,18 +218,42 @@ impl App {
     }
 
     /// A click while a Loft asks for its profiles.
-    pub(super) fn pick_section(&mut self, px: DVec2) {
+    pub(super) fn pick_section(&mut self, hit: Option<Hit>, px: DVec2) {
         let Some(sc) = self.scene.clone() else { return };
         let (o, dir) = self.cam.ray(px, self.viewport_size);
         let upto = self.dialog.as_ref().and_then(|d| d.edit).and_then(|e| self.doc.index_of(e)).unwrap_or(usize::MAX);
         let shown = sc.sketches.iter().filter(|(f, _)| !self.doc.hidden_sketches.contains(f) && self.doc.index_of(**f).is_some_and(|i| i < upto));
         let found = shown.filter_map(|(f, s)| region_under_ray(s, o, dir).map(|(t, key)| (t, *f, key))).min_by(|a, b| a.0.total_cmp(&b.0));
+        // a face stands before a profile behind it, and is one itself where there is none
+        let face = match (&hit, hit.as_ref().and_then(|h| self.hit_to_sel(h))) {
+            (Some(Hit::Face { t, .. }), Some(Sel::Face { body, name, hint })) => Some((*t, FaceRef { body, name, hint: Some(hint) })),
+            _ => None,
+        };
+        if let Some((_, f)) = face.filter(|f| found.as_ref().is_none_or(|r| f.0 < r.0 - 1e-4 * (1.0 + r.0.abs()))) {
+            if !self.face_is_flat(&f) {
+                return self.error("That face is curved: a loft goes through flat faces and sketch profiles.");
+            }
+            let Some(Dialog { kind: FeatureKind::Loft { sections, op, .. }, edit, .. }) = &mut self.dialog else { return };
+            match sections.iter().position(|s| s.face.as_ref().is_some_and(|x| x.body == f.body && x.name == f.name)) {
+                Some(i) => drop(sections.remove(i)),
+                None => {
+                    // the first one joins its body
+                    if edit.is_none() && *op == BodyOp::NewBody && sections.iter().all(|s| s.face.is_none()) {
+                        *op = BodyOp::Join;
+                    }
+                    sections.push(LoftSection::on(f));
+                }
+            }
+            self.sel.clear();
+            self.want += 1;
+            return;
+        }
         let (Some((_, sketch, key)), Some(Dialog { kind: FeatureKind::Loft { sections, .. }, .. })) = (found, &mut self.dialog) else { return };
         let one = sc.sketches[&sketch].regions.len() == 1;
-        match sections.iter().position(|s| s.sketch == sketch) {
+        match sections.iter().position(|s| s.face.is_none() && s.sketch == sketch) {
             Some(i) if one || sections[i].profile.as_ref() == Some(&key) => drop(sections.remove(i)),
             Some(i) => sections[i].profile = Some(key),
-            None => sections.push(LoftSection { sketch, profile: Some(key) }),
+            None => sections.push(LoftSection::of(sketch, Some(key))),
         }
         self.sel.clear();
         self.want += 1;

@@ -30,6 +30,80 @@ pub struct OgeomSession {
 const STEPS: usize = 96;
 
 /// An edge on one of its faces: the face's surface, and which way round each is used.
+/// How a face beside a flat one goes on past an edge of it, as far for every step up from the flat
+/// face as it leans.
+struct Way {
+    seat: Seat,
+    up: DVec3,
+    /// How far along the edge it goes besides, for each step up, at both ends of the edge.
+    ends: [f64; 2],
+}
+
+impl Way {
+    fn square_to(&self, t: DVec3, n: DVec3) -> KResult<DVec3> {
+        let out = t.cross(n).normalize_or_zero();
+        let rise = out.dot(self.up);
+        if rise < 0.02 {
+            return Err(KernelError::Invalid("a face beside this one does not go on past it: it lies in its plane or turns back".into()));
+        }
+        Ok(out / rise)
+    }
+    fn at(&self, f: f64) -> KResult<DVec3> {
+        let (_, t, n) = self.seat.at(f)?;
+        Ok(self.square_to(t, n)? + t * (self.ends[0] * (1.0 - f) + self.ends[1] * f))
+    }
+}
+
+/// How a skin goes on from the faces round a flat face; square to it where there are none.
+struct Outward {
+    ways: Vec<Way>,
+    square: DVec3,
+}
+
+/// Where a stretch of a curve is nearest to a place, and how far from it.
+fn nearest(curve: &Curve, (lo, hi): (f64, f64), q: ogeom::math::Point) -> Result<(f64, f64), ogeom::core::OgeomError> {
+    use ogeom::geom::Curve3d as _;
+    const N: usize = 64;
+    let far = |u: f64| curve.point_at(u, T).map(|p| (g(p) - g(q)).length());
+    let mut best = (lo, far(lo)?);
+    for i in 1..=N {
+        let u = lo + (hi - lo) * i as f64 / N as f64;
+        let d = far(u)?;
+        if d < best.1 {
+            best = (u, d);
+        }
+    }
+    for _ in 0..20 {
+        let d = curve.derivatives_at(best.0, 2, T)?;
+        let (off, d1, d2) = (gv(d[0]) - g(q), gv(d[1]), gv(d[2]));
+        let slope = d1.dot(d1) + off.dot(d2);
+        if slope <= 0.0 {
+            break;
+        }
+        let u = (best.0 - off.dot(d1) / slope).clamp(lo, hi);
+        let now = far(u)?;
+        if now >= best.1 {
+            break;
+        }
+        best = (u, now);
+    }
+    Ok(best)
+}
+
+impl Outward {
+    fn at(&self, q: ogeom::math::Point) -> Result<DVec3, ogeom::core::OgeomError> {
+        let mut best: Option<(f64, &Way, f64)> = None;
+        for w in &self.ways {
+            let (u, far) = nearest(&w.seat.curve, w.seat.range, q)?;
+            if best.is_none_or(|b| far < b.0) {
+                best = Some((far, w, (u - w.seat.range.0) / (w.seat.range.1 - w.seat.range.0)));
+            }
+        }
+        let Some((_, w, f)) = best else { return Ok(self.square) };
+        w.at(f.clamp(0.0, 1.0)).map_err(|e| ogeom::core::ogeom_err!(Construction, "{e}"))
+    }
+}
+
 struct Seat {
     edge: Shape,
     surface: ogeom::geom::SurfaceGeometry,
@@ -887,6 +961,39 @@ impl OgeomSession {
         let surface = self.model.geometry().surface(data.surface).cloned().ok_or_else(|| bad("the face has no surface"))?;
         let (curve, range) = ogeom::algo::placed_edge_curve(&self.model, &edge.oriented(Forward), T).map_err(err)?.ok_or_else(|| bad("the edge has no curve"))?;
         Ok(Seat { edge: edge.oriented(Forward), surface, curve, range, ahead, side })
+    }
+
+    /// How the faces round a flat face go on past its edges.
+    fn outward(&mut self, body: BodyH, face: FaceH) -> KResult<Outward> {
+        let bad = |t: &str| KernelError::Invalid(t.into());
+        let up = self.face_info(face)?.normal.normalize();
+        let mut ways = Vec::new();
+        for edge in self.face_edges(face)? {
+            let beside = self.edge_faces(body, edge)?.into_iter().find(|f| *f != face).ok_or_else(|| bad("an edge of the face has no other face beside it to go on from"))?;
+            ways.push(Way { seat: self.seat(edge, beside)?, up, ends: [0.0; 2] });
+        }
+        // where two of them meet both go on along the line their planes share there
+        let ends: Vec<[(DVec3, DVec3, DVec3); 2]> = ways.iter().map(|w| Ok([w.seat.at(0.0)?, w.seat.at(1.0)?])).collect::<KResult<_>>()?;
+        for i in 0..ways.len() {
+            for a in 0..2 {
+                let (q, t, n) = ends[i][a];
+                if (ends[i][0].0 - ends[i][1].0).length() < 1e-6 {
+                    continue;
+                }
+                let mate = (0..ways.len()).filter(|j| *j != i).flat_map(|j| [ends[j][0], ends[j][1]]).find(|e| (e.0 - q).length() < 1e-5);
+                let Some((_, _, other)) = mate else { continue };
+                let line = n.cross(other);
+                if line.length() < 1e-6 {
+                    continue;
+                }
+                let rise = line.normalize().dot(up);
+                if rise.abs() < 0.02 {
+                    return Err(bad("two faces beside this one meet along a line in its plane, so a loft cannot go on from both"));
+                }
+                ways[i].ends[a] = (line.normalize() / rise - ways[i].square_to(t, n)?).dot(t);
+            }
+        }
+        Ok(Outward { ways, square: up })
     }
 
     /// An edge as a ruled strip reads it: the curve, and along it the way off and the way the
@@ -2195,7 +2302,7 @@ impl KernelSession for OgeomSession {
         if how.closed && sections.len() < 3 {
             return Err(KernelError::Invalid("a loft that closes on itself needs at least three profiles".into()));
         }
-        let (free, straight) = (how.ends == [None, None], how.rails.is_empty() && how.centre.is_none());
+        let (free, straight) = (how.ends == [None, None] && how.on == [None, None], how.rails.is_empty() && how.centre.is_none());
         if how.ruled && !(free && straight) {
             return Err(KernelError::Invalid("a ruled loft has straight sides: it takes no rails, centreline or directions at its ends".into()));
         }
@@ -2236,6 +2343,27 @@ impl KernelSession for OgeomSession {
             }
             let solid = ogeom::algo::make_solid(&mut self.model, &sewn.shells).map_err(err)?;
             Built { shape: solid.shape, history: sheet.history.then(&sewn.history).then(&solid.history) }
+        } else if how.on != [None, None] {
+            let mut ways = [None, None];
+            for k in 0..2 {
+                let (fr, weight) = (&sections[k * (sections.len() - 1)].0, how.ends[k].unwrap_or(1.0));
+                ways[k] = match (how.on[k], how.ends[k]) {
+                    (Some((body, face)), _) => Some((self.outward(body, face)?, weight)),
+                    (None, Some(_)) => {
+                        // square to its plane, the way the loft goes
+                        let mid = |s: &(Frame3, Vec<PSeg>)| s.0.origin;
+                        let n = fr.normalized().z();
+                        let ahead = mid(&sections[sections.len() - 1]) - mid(&sections[0]);
+                        Some((Outward { ways: vec![], square: if n.dot(ahead) < 0.0 { -n } else { n } }, weight))
+                    }
+                    _ => None,
+                };
+            }
+            // into the loft at its start; at its end into the body it arrives at
+            let at = |k: usize, sign: f64| ways[k].as_ref().map(|(o, w)| move |q: ogeom::math::Point| o.at(q).map(|d| v3(d * if o.ways.is_empty() { *w } else { sign * w })));
+            let (a, b) = (at(0, 1.0), at(1, -1.0));
+            let slopes: [Option<ogeom_offset::SlopeAt>; 2] = [a.as_ref().map(|f| f as _), b.as_ref().map(|f| f as _)];
+            ogeom_offset::make_loft_solid_with_slopes(&mut self.model, &wires, slopes, T).map_err(err)?
         } else if !free {
             use ogeom::offset::{LoftEnd, LoftEnds};
             let end = |e: Option<f64>| e.map_or(LoftEnd::Free, LoftEnd::Normal);

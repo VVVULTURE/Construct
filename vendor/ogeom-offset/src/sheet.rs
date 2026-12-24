@@ -50,7 +50,7 @@ use crate::sweep::{PipeLaw, SpineStation, law_normals, spine_curve_of, station_f
 mod ends;
 mod guided;
 
-pub use ends::{LoftEnd, LoftEnds, make_loft_surface_with_ends};
+pub use ends::{LoftEnd, LoftEnds, SlopeAt, make_loft_surface_with_ends, make_loft_surface_with_slopes};
 
 /// Knots closer than this, on the unit domain every section is restated
 /// over, are one knot.

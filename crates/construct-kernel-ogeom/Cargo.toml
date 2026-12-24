@@ -8,4 +8,5 @@ license.workspace = true
 [dependencies]
 construct-geom.workspace = true
 ogeom.workspace = true
+ogeom-offset.workspace = true
 glam.workspace = true

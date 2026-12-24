@@ -182,6 +182,9 @@ pub struct LoftHow {
     /// At the first and at the last section: square to its plane, this strongly (1: as long as
     /// the loft); free without.
     pub ends: [Option<f64>; 2],
+    /// The section there is the outline of this flat face of a body: the skin goes on from the
+    /// faces beside it without a crease, instead of square to its plane.
+    pub on: [Option<(BodyH, FaceH)>; 2],
     /// Curves the skin follows, each crossing every section, from the first to the last.
     pub rails: Vec<(Frame3, Vec<PSeg>)>,
     /// A path the sections are carried along.

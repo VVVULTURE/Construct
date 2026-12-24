@@ -4035,7 +4035,7 @@ impl Engine {
                 let mut secs = Vec::new();
                 for s in sections {
                     let keys: Vec<String> = s.profile.iter().cloned().collect();
-                    let (fr, regs) = self.regions(st, s.sketch, &keys)?;
+                    let (fr, regs) = self.profile_sets(st, s.sketch, &keys, s.face.as_slice(), status)?.swap_remove(0);
                     if regs.len() != 1 {
                         return Err(format!("sketch {} has {} profiles; pick one for the loft", s.sketch, regs.len()));
                     }
@@ -4043,9 +4043,10 @@ impl Engine {
                 }
                 let holes = secs.first().map_or(0, |s| s.1.holes.len());
                 if let Some((s, (_, r))) = sections.iter().zip(&secs).find(|(_, (_, r))| r.holes.len() != holes) {
-                    return Err(format!("the first profile has {holes} holes and that of sketch {} has {}: every profile needs as many", s.sketch, r.holes.len()));
+                    let of = s.face.as_ref().map_or_else(|| format!("sketch {}", s.sketch), |f| format!("face {}", f.name));
+                    return Err(format!("the first profile has {holes} holes and that of {of} has {}: every profile needs as many", r.holes.len()));
                 }
-                let how = |s: &mut Self, rails: bool, sec: &[crate::loft::Section]| -> FResult<LoftHow> {
+                let mut how = |s: &mut Self, rails: bool, sec: &[crate::loft::Section]| -> FResult<LoftHow> {
                     let (first, last) = (crate::loft::middle(&sec[0]), crate::loft::middle(&sec[sec.len() - 1]));
                     let mut r = Vec::new();
                     for p in way.rails.iter().filter(|_| rails) {
@@ -4055,6 +4056,11 @@ impl Engine {
                         Some(p) => Some(crate::loft::from_near(&s.path(st, p)?, first, last)),
                         None => None,
                     };
+                    let mut on = [None, None];
+                    for (k, at) in on.iter_mut().enumerate().filter(|(k, _)| way.on[*k]) {
+                        let f = sections[k * (sections.len() - 1)].face.as_ref().ok_or("only from a face can a loft go on along what is beside it")?;
+                        *at = Some((st.bodies.get(&f.body).ok_or_else(|| format!("{} is not available", f.body))?.h, s.face(st, f, status)?));
+                    }
                     let mut ends = [None, None];
                     for (e, w) in ends.iter_mut().zip(&way.ends) {
                         if let Some(w) = w {
@@ -4065,9 +4071,10 @@ impl Engine {
                             *e = Some(v);
                         }
                     }
-                    Ok(LoftHow { ruled: *ruled, closed: way.closed, ends, rails: r, centre })
+                    Ok(LoftHow { ruled: *ruled, closed: way.closed, ends, on, rails: r, centre })
                 };
                 let loops = crate::loft::loops(&secs);
+                let targets = &face_targets(*op, targets, &sections.iter().filter_map(|s| s.face.clone()).collect::<Vec<_>>());
                 let h = how(self, true, &loops[0])?;
                 let mut out = self.kernel.loft(&loops[0], &h).map_err(|e| loft_error(ke(e), &h))?;
                 let mut names = self.name(fid, &out, vec![])?;

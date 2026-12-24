@@ -946,12 +946,28 @@ pub enum HoleDepth {
     ThroughAll,
 }
 
-/// One loft profile: a region of a sketch (`None`: the sketch's only region).
+fn neither(on: &[bool; 2]) -> bool {
+    *on == [false; 2]
+}
+
+/// One loft profile: a region of a sketch (`None`: the sketch's only region), or a flat face.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct LoftSection {
+    /// 0 with a face.
     pub sketch: FeatureId,
     #[serde(default)]
     pub profile: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub face: Option<FaceRef>,
+}
+
+impl LoftSection {
+    pub fn of(sketch: FeatureId, profile: Option<String>) -> LoftSection {
+        LoftSection { sketch, profile, face: None }
+    }
+    pub fn on(face: FaceRef) -> LoftSection {
+        LoftSection { sketch: FeatureId(0), profile: None, face: Some(face) }
+    }
 }
 
 /// Curves of a sketch joined end to end.
@@ -971,6 +987,10 @@ pub struct LoftWay {
     /// Square to the first and to the last profile there, with this weight (1 is usual); none:
     /// as it comes.
     pub ends: [Option<String>; 2],
+    /// With an end's weight, where its profile is a face: on from the faces beside that one,
+    /// without a crease, instead of square to it.
+    #[serde(skip_serializing_if = "neither")]
+    pub on: [bool; 2],
     /// Curves the skin follows; each crosses every profile's outline.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub rails: Vec<PathRef>,
@@ -2712,7 +2732,7 @@ impl FeatureKind {
                 plane(p, &mut d);
             }
             FeatureKind::Loft { sections, targets, way, .. } => {
-                d.extend(sections.iter().map(|s| s.sketch));
+                d.extend(sections.iter().map(|s| s.face.as_ref().map_or(s.sketch, |f| f.body.0)));
                 d.extend(way.rails.iter().chain(&way.centre).map(|p| p.sketch));
                 d.extend(targets.iter().map(|b| b.0));
             }

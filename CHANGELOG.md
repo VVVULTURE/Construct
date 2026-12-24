@@ -112,6 +112,7 @@ Every push to `main` publishes a GitHub Release, versioned `<crate version>.<bui
 * Printing: walls too thin for two lines get one line down their middle (0.25 to 0.45 mm walls were left out, 0.6 mm got half as much again as needed). What is still too thin to print is said, with layer and place.
 * Fixed: bodies that overlap came out hollow where they overlap, in printing, resin, milling and profile cutting.
 * Fixed: Repair and Mesh to BRep filled the hollow of a part that is inside out as a whole. Printing, resin, milling and cutting no longer mind faces of an imported mesh that look the wrong way.
+* Loft between flat faces of bodies, clicked like profiles. Smooth, at its start or end, goes on from the faces beside that one without a crease.
 * Fixed: a loft with rails through round profiles came out lopsided, with creases along the first rail and at the quarters of the circle.
 * Fixed: single empty rows in sliced layers where an edge lay exactly on a row.
 * Holes too small for the cut are named when cutting and nesting.

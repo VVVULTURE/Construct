@@ -17,7 +17,9 @@ use ogeom_geom::{PlaneSurface, SurfaceGeometry};
 use ogeom_math::Plane;
 use ogeom_topo::{Filter, Location, Model, NodeData, Shape, ShapeType, TShapeId, explore};
 
-use crate::sheet::{LoftEnds, make_loft_surface, make_loft_surface_with_ends};
+use crate::sheet::{
+    LoftEnds, SlopeAt, make_loft_surface, make_loft_surface_with_ends, make_loft_surface_with_slopes,
+};
 
 /// Loft a solid through closed sections, in order, its ends capped by the
 /// first and last sections' planes.
@@ -117,6 +119,31 @@ pub fn make_loft_solid_with_ends(
         }
     }
     let sheet = make_loft_surface_with_ends(model, sections, ends, tol)?.shape;
+    capped(model, &sheet, sections, &[], tol)
+}
+
+/// [`make_loft_solid`] smooth and unguided, with a direction of its own at
+/// every point of its end sections ([`make_loft_surface_with_slopes`]).
+///
+/// # Errors
+///
+/// As [`make_loft_solid`] and [`make_loft_surface_with_slopes`].
+pub fn make_loft_solid_with_slopes(
+    model: &mut Model,
+    sections: &[Shape],
+    slopes: [Option<SlopeAt>; 2],
+    tol: Tolerances,
+) -> OgeomResult<Built> {
+    for (k, section) in sections.iter().enumerate() {
+        if !is_closed_section(model, section, tol)? {
+            ogeom_bail!(
+                Construction,
+                "a solid loft runs through closed sections; section {k} is not a closed edge or \
+                 wire"
+            );
+        }
+    }
+    let sheet = make_loft_surface_with_slopes(model, sections, slopes, tol)?.shape;
     capped(model, &sheet, sections, &[], tol)
 }
 
