@@ -109,18 +109,22 @@ fn mill(code: &str, tp: &Toolpath, r: f64, top: impl Fn(f64, f64) -> Option<f64>
             at = to;
         }
     }
-    // what a cutter could leave at best: the lowest it can stand over each place
-    let n = (r / C).ceil() as isize;
-    let disc: Vec<(isize, isize)> = (-n..=n).flat_map(|a| (-n..=n).map(move |b| (a, b))).filter(|(a, b)| ((a * a + b * b) as f64).sqrt() * C <= r).collect();
+    // what a cutter could leave at best: the lowest it can stand over each place, in gaps that
+    // it fits with a little to spare
+    let round = |r: f64| -> Vec<(isize, isize)> {
+        let n = (r / C).ceil() as isize;
+        (-n..=n).flat_map(|a| (-n..=n).map(move |b| (a, b))).filter(|(a, b)| ((a * a + b * b) as f64).sqrt() * C <= r).collect()
+    };
+    let (disc, wide) = (round(r), round(r + 1.5 * C));
     let part: Vec<f64> = (0..nx * ny).map(|k| { let c = centre(k % nx, k / nx); top(c[0], c[1]).unwrap_or(lo.z) }).collect();
     let over = |v: &[f64], i: isize, j: isize, disc: &[(isize, isize)], or: f64, pick: fn(f64, f64) -> f64, start: f64| {
         disc.iter().map(|(a, b)| (i + a, j + b)).map(|(a, b)| if a < 0 || b < 0 || a >= nx as isize || b >= ny as isize { or } else { v[b as usize * nx + a as usize] }).fold(start, pick)
     };
     let all = |f: &dyn Fn(isize, isize) -> f64| -> Vec<f64> { (0..nx * ny).map(|k| f((k % nx) as isize, (k / nx) as isize)).collect() };
-    let stand = all(&|i, j| over(&part, i, j, &disc, lo.z, f64::max, lo.z));
+    let stand = all(&|i, j| over(&part, i, j, &wide, lo.z, f64::max, lo.z));
     let best = all(&|i, j| over(&stand, i, j, &disc, lo.z, f64::min, f64::INFINITY));
     // two cells about each place: walls are as good as the planner's own accuracy
-    let near: Vec<(isize, isize)> = (-2..=2).flat_map(|a| (-2..=2).map(move |b| (a, b))).collect();
+    let near: Vec<(isize, isize)> = (-3..=3).flat_map(|a| (-3..=3).map(move |b| (a, b))).collect();
     for j in 0..ny {
         for i in 0..nx {
             let (s, c, i, j) = (stock[j * nx + i], centre(i, j), i as isize, j as isize);
@@ -152,11 +156,15 @@ fn height(m: &TriMesh) -> impl Fn(f64, f64) -> Option<f64> + '_ {
 fn done(what: &str, mesh: &TriMesh, s: &MillSettings) -> Milled {
     let tp = plan(mesh, s).unwrap();
     let (g, _) = mill_gcode(&tp);
-    let m = mill(&g, &tp, s.tool.diameter / 2.0, height(mesh));
+    let mut m = mill(&g, &tp, s.tool.diameter / 2.0, height(mesh));
     let sim = check(mesh, &tp, &g).unwrap();
     println!("{what}: {} rapids into material; gouge {:.3} at {:.1?}; left over the best {:.2} at {:.1?}; its own check: {:?}", m.crashes.len(), m.gouge.0, m.gouge.1, m.rest.0, m.rest.1, sim.fault());
     assert!(m.crashes.is_empty() && sim.crashes.is_empty(), "{what}: {:?} {:?}", m.crashes.first(), sim.crashes.first());
     assert!(m.gouge.0 < 1e-3 && sim.gouged_cells == 0, "{what}: {:?} {:?}", m.gouge, sim.fault());
+    // on slopes a step may be left; the two readers' grids differ, and with them the narrowest
+    // gaps they count
+    assert!(sim.max_uncut < s.stepdown + 0.01 && m.rest.0 < s.stepdown + 0.01, "{what}: {} {:?}", sim.max_uncut, m.rest);
+    m.rest.0 = m.rest.0.max(if sim.max_uncut < 0.01 { 0.0 } else { sim.max_uncut });
     m
 }
 
@@ -170,13 +178,13 @@ fn pocket(floor: f64) -> (TriMesh, impl Fn(f64, f64) -> Option<f64>) {
 fn pockets_and_walls_are_cut_clean() {
     let base = MillSettings::default();
     for (what, floor, stepover) in [("pocket", 6.0, 0.4), ("floor between levels", 5.0, 0.4), ("stepover 0.6", 6.0, 0.6), ("stepover 0.9", 6.0, 0.9), ("stepover 1", 6.0, 1.0)] {
-        done(what, &pocket(floor).0, &MillSettings { stepover, ..base.clone() });
+        assert!(done(what, &pocket(floor).0, &MillSettings { stepover, ..base.clone() }).rest.0 < 0.01);
     }
     // walls of 1 mm between pockets, which a tool that stays down must not go through
     let xs: Vec<f64> = (0..=8).map(|k| (k / 2) as f64 * 8.0 + (k % 2) as f64).collect();
     let mesh = blocks(&xs, &[0.0, 1.0, 20.0, 21.0], &[0.0, 6.0, 10.0], |i, j, k| k == 0 || i % 2 == 0 || j != 1);
     for stepover in [0.4, 0.8, 1.0] {
-        done(&format!("walls, stepover {stepover}"), &mesh, &MillSettings { stepover, ..base.clone() });
+        assert!(done(&format!("walls, stepover {stepover}"), &mesh, &MillSettings { stepover, ..base.clone() }).rest.0 < 0.01);
     }
 }
 
@@ -186,7 +194,7 @@ fn what_is_thinner_than_a_step_stays() {
     let s = MillSettings::default();
     let flange = |z0: f64, z1: f64| blocks(&[0.0, 10.0, 20.0, 30.0], &[0.0, 10.0, 20.0, 30.0], &[0.0, z0, z1, 10.0], |i, j, k| k == 1 || (i == 1 && j == 1));
     for (a, b) in [(4.6, 5.4), (4.01, 4.02), (4.0, 6.0), (5.9, 6.1), (8.5, 9.5)] {
-        done(&format!("flange {a} to {b}"), &flange(a, b), &s);
+        assert!(done(&format!("flange {a} to {b}"), &flange(a, b), &s).rest.0 < 0.01);
     }
     let mut m = flange(4.6, 5.4);
     m.positions.iter_mut().filter(|p| p[2] > 1.0 && p[2] < 9.0).for_each(|p| p[2] += (p[0] - 15.0) * 0.1);
@@ -215,7 +223,10 @@ fn parts_at_random_are_cut_without_harm() {
             mesh.positions.iter_mut().filter(|p| p[2] > 0.0).for_each(|p| p[2] += p[0] * 0.05 + p[1] * 0.03);
         }
         let s = MillSettings { stepdown: [0.7, 2.0, 5.0][dice(3) as usize], stepover: [0.3, 0.5, 0.8, 1.0][dice(4) as usize], tool: Tool { diameter: [3.0, 6.0][dice(2) as usize], flutes: 2, flute_length: 60.0 }, ..MillSettings::default() };
-        rest.push(done(&format!("part {n}"), &mesh, &s).rest.0);
+        let left = done(&format!("part {n}"), &mesh, &s).rest;
+        // a slope is left in steps, the rest is cut down to the part, as both readers see it
+        assert!(left.0 < if n % 3 == 0 { s.stepdown + 0.01 } else { 0.01 }, "part {n}: {left:?} {s:?}");
+        rest.push(left.0);
     }
     rest.sort_by(f64::total_cmp);
     println!("left over the best: middle {:.2}, most {:.2}", rest[rest.len() / 2], rest[rest.len() - 1]);
@@ -264,4 +275,32 @@ fn how_long_the_check_takes() {
         check(&m, &tp, &g).unwrap();
         println!("{} x {} mm, {} lines: plan {a} ms, G-code {b}, check {}", 40.0 * k, 30.0 * k, g.lines().count(), t.elapsed().as_millis());
     }
+}
+
+/// What is left uncut within reach is a figure: a pass left out shows, an inner corner does not.
+#[test]
+fn what_could_have_been_cut_is_counted() {
+    let mesh = pocket(6.0).0;
+    let mut tp = plan(&mesh, &MillSettings::default()).unwrap();
+    let whole = check(&mesh, &tp, &mill_gcode(&tp).0).unwrap();
+    assert!(whole.max_uncut == 0.0 && whole.uncut_volume == 0.0 && whole.max_rest > 3.9, "{} {} {}", whole.max_uncut, whole.uncut_volume, whole.max_rest);
+    // nothing done inside the pocket on its lowest level, 2 mm deep
+    let inside = |p: &Pass| p.pts.iter().all(|q| q.x > 8.0 && q.x < 32.0 && q.y > 8.0 && q.y < 22.0);
+    tp.passes.retain(|p| !(inside(p) && (p.z - 6.0).abs() < 1e-6));
+    let less = check(&mesh, &tp, &mill_gcode(&tp).0).unwrap();
+    assert!((less.max_uncut - 2.0).abs() < 1e-6 && less.uncut_volume > 500.0 && less.uncut_volume < 24.0 * 14.0 * 2.0, "{} {}", less.max_uncut, less.uncut_volume);
+}
+
+/// Many small steps cost a strip each, not a whole level each.
+#[test]
+fn many_small_steps_do_not_run_away() {
+    let n = 60;
+    let line = |k: usize, by: f64| (0..=k).map(|i| i as f64 * by).collect::<Vec<f64>>();
+    let stairs = blocks(&line(n, 1.0), &[0.0, 30.0], &line(n, 0.15), |i, _, k| k <= n - 1 - i);
+    let plain = blocks(&[0.0, 60.0], &[0.0, 30.0], &[0.0, 9.0], |_, _, _| true);
+    let s = MillSettings::default();
+    let length = |m: &TriMesh| mill_gcode(&plan(m, &s).unwrap()).1.cutting_length;
+    let m = done("60 steps of 0.15", &stairs, &s);
+    println!("cutting {:.0} mm against {:.0} for a block of that size", length(&stairs), length(&plain));
+    assert!(m.rest.0 < 0.01, "{:?}", m.rest);
 }

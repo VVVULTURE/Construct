@@ -18,17 +18,32 @@ pub const PATTERNS_WGSL: &str = include_str!("patterns.wgsl");
 const SHADER: &str = include_str!("trace.wgsl");
 const WG: u32 = 8;
 
+/// Whether tracing on this adapter is any use: one that is only software takes far longer than
+/// the CPU tracer does, and the one Windows has loses its device or crashes on the way (seen in
+/// construct-render's tests, several at once). CONSTRUCT_SOFTWARE_GPU=1 asks for it all the same.
+pub fn can_trace(adapter: &wgpu::Adapter) -> bool {
+    adapter.get_info().device_type != wgpu::DeviceType::Cpu || software_asked()
+}
+
+fn software_asked() -> bool {
+    std::env::var_os("CONSTRUCT_SOFTWARE_GPU").is_some()
+}
+
 /// A device and queue of its own, for rendering without a window.
 pub fn headless_device() -> Result<(wgpu::Device, wgpu::Queue, String), String> {
     let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
     let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
         power_preference: wgpu::PowerPreference::HighPerformance,
-        force_fallback_adapter: false,
+        // the system's software device, as on computers without a graphics card, to test with
+        force_fallback_adapter: software_asked(),
         compatible_surface: None,
         ..Default::default()
     }))
     .map_err(|e| format!("no GPU adapter: {e}"))?;
     let name = adapter.get_info().name;
+    if !can_trace(&adapter) {
+        return Err(format!("no graphics card, only software ({name})"));
+    }
     let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
         label: Some("construct-render"),
         required_limits: wgpu::Limits::downlevel_defaults().using_resolution(adapter.limits()),

@@ -8199,11 +8199,13 @@ impl App {
                 match r {
                     Ok(sim) => {
                         let msg = format!(
-                            "{:.0} mm³ removed; {}; up to {:.3} mm left on the part (mean {:.3})",
+                            "{:.0} mm³ removed; {}; up to {:.3} mm left on the part (mean {:.3}); of what this cutter can reach {:.0} mm³ left, up to {:.3} mm",
                             sim.removed_volume,
                             if sim.gouged_cells == 0 { "no gouges".to_string() } else { format!("GOUGES in {} cells, up to {:.3} mm", sim.gouged_cells, sim.max_gouge) },
                             sim.max_rest,
-                            sim.mean_rest
+                            sim.mean_rest,
+                            sim.uncut_volume,
+                            sim.max_uncut
                         );
                         if sim.gouged_cells == 0 {
                             self.info(msg);
@@ -9770,6 +9772,10 @@ impl App {
             self.error("Rendering needs the graphics card, and this window has none.".to_string());
             return;
         };
+        if !construct_render::gpu::can_trace(&rs.adapter) {
+            self.error("This computer has no graphics card to render with. The turntable renders on the processor instead, and so does 'construct render' on the command line.");
+            return;
+        }
         let meshes = self.scene.as_ref().map(|sc| construct_io::render_meshes(sc, &self.doc)).unwrap_or_default();
         if meshes.is_empty() {
             self.error("Nothing visible to render.".to_string());
@@ -9931,7 +9937,7 @@ impl App {
             let mut st = self.raytrace.settings(w as usize, h as usize);
             st.samples = construct_render::QUALITY[self.raytrace.quality].1.unwrap_or(512) as usize;
             let cam = self.render_camera();
-            let gpu = self.wgpu.as_ref().map(|rs| (rs.device.clone(), rs.queue.clone()));
+            let gpu = self.wgpu.as_ref().filter(|rs| construct_render::gpu::can_trace(&rs.adapter)).map(|rs| (rs.device.clone(), rs.queue.clone()));
             let progress = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
             let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
             let (p2, c2) = (progress.clone(), cancel.clone());

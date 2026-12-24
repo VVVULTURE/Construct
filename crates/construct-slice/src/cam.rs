@@ -223,6 +223,66 @@ fn link(g: &Grid, d: &[f64], passes: &mut [Pass], need: f64, far: f64) {
     }
 }
 
+/// Loops that clear a region from the open towards the part: at `first` from the part, by the
+/// distances `d`, and every `so` further out, as far as `limit` is positive.
+fn rings(g: &Grid, d: &[f64], limit: &[f64], first: f64, so: f64, r: f64) -> Vec<Vec<DVec2>> {
+    let far = d.iter().zip(limit).filter(|(_, q)| **q > 0.0).map(|(x, _)| *x).fold(0.0, f64::max);
+    let n = if far >= first { ((far - first) / so) as usize + 2 } else { 1 };
+    let level = |k: usize| first + k as f64 * so;
+    let at = |lvl: f64| -> Vec<f64> { d.iter().zip(limit).map(|(x, q)| (x - lvl).min(*q)).collect() };
+    let mut out: Vec<Vec<Vec<DVec2>>> = (0..n).map(|k| contours(g, &at(level(k)))).collect();
+    if so > r {
+        // in the middle of a place more than a radius can be left between the last loop and the
+        // furthest spot: such spots get a loop of their own, half a step in
+        let mut on = vec![0u64; (g.nx * g.ny).div_ceil(64)];
+        for c in 0..d.len() {
+            let off = (d[c] - first) / so;
+            // just past a loop's level, as only then there is a loop
+            if limit[c] > 0.0 && off > 0.0 && ((off - off.floor()) * so <= 1.5 * g.cell || limit[c] <= 1.5 * g.cell) {
+                set(&mut on, c);
+            }
+        }
+        let away = distance_inside(g, &on, false);
+        for (k, loops) in out.iter_mut().enumerate() {
+            let val = at(level(k) + so / 2.0);
+            let mut todo: Vec<usize> = (0..d.len()).filter(|c| val[*c] > 0.0 && away[*c] > r - 2.0 * g.cell && d[*c] < level(k + 1)).collect();
+            if todo.is_empty() {
+                continue;
+            }
+            let mut mine: Vec<f64> = val.iter().map(|v| v.min(-0.1 * g.cell)).collect();
+            while let Some(c) = todo.pop() {
+                if mine[c] > 0.0 || val[c] <= 0.0 {
+                    continue;
+                }
+                mine[c] = val[c];
+                let (i, j) = (c % g.nx, c / g.nx);
+                todo.extend([(i > 0).then(|| c - 1), (i + 1 < g.nx).then(|| c + 1), (j > 0).then(|| c - g.nx), (j + 1 < g.ny).then(|| c + g.nx)].into_iter().flatten());
+            }
+            loops.splice(0..0, contours(g, &mine));
+        }
+    }
+    out.into_iter().rev().flatten().collect()
+}
+
+/// Level faces that look up, by height: where each is seen from above, as triangles.
+fn floors(pos: &[DVec3], idx: &[u32]) -> Vec<(f64, Vec<[DVec2; 3]>)> {
+    let mut all: Vec<(f64, [DVec2; 3])> = idx
+        .chunks_exact(3)
+        .map(|t| [pos[t[0] as usize], pos[t[1] as usize], pos[t[2] as usize]])
+        .filter(|t| (t[0].z - t[1].z).abs().max((t[0].z - t[2].z).abs()) < 1e-6 && (t[1] - t[0]).cross(t[2] - t[0]).z > 0.0)
+        .map(|t| (t[0].z, t.map(|p| p.truncate())))
+        .collect();
+    all.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let mut out: Vec<(f64, Vec<[DVec2; 3]>)> = Vec::new();
+    for (z, t) in all {
+        match out.last_mut() {
+            Some(l) if z - l.0 < 1e-3 => (l.0, _) = (z, l.1.push(t)),
+            _ => out.push((z, vec![t])),
+        }
+    }
+    out
+}
+
 /// Plans 2.5D toolpaths for a part.
 pub fn plan(mesh: &TriMesh, s: &MillSettings) -> Result<Toolpath, String> {
     if mesh.indices.is_empty() {
@@ -286,43 +346,51 @@ pub fn plan(mesh: &TriMesh, s: &MillSettings) -> Result<Toolpath, String> {
         })
         .collect();
     let so = s.stepover * t.diameter;
+    let first = r + s.allowance;
+    let floors = floors(&pos, &mesh.indices);
+    // what is done at one height: the passes of roughing and finishing
+    let work = |z: f64, d: &[f64], limit: &[f64]| -> (Vec<Pass>, Vec<Pass>) {
+        let pass = |kind: MoveKind| move |pts: Vec<DVec2>| Pass { kind, z, pts, closed: true, from: None };
+        let mut rough: Vec<Pass> = rings(&g, d, limit, first, so, r).into_iter().map(pass(MoveKind::Rough)).collect();
+        link(&g, d, &mut rough, first - g.cell, 2.0 * t.diameter);
+        let mut walls = Vec::new();
+        if s.finish {
+            // one finishing loop at the tool radius, at each level, after roughing
+            let val: Vec<f64> = d.iter().zip(limit).map(|(x, q)| (x - r).min(*q)).collect();
+            walls = contours(&g, &val).into_iter().map(pass(MoveKind::Finish)).collect();
+            link(&g, d, &mut walls, r - g.cell, 2.0 * t.diameter);
+        }
+        (rough, walls)
+    };
     let per_level = par_map(levels.len(), |k| {
-        let z = levels[k];
-        let d = distance_inside(&g, &keep_out[k], false);
-        let far = d.iter().zip(&rect).filter(|(_, q)| **q > 0.0).map(|(x, _)| *x).fold(0.0, f64::max);
-        let mut passes = Vec::new();
-        let first = r + s.allowance;
-        let mut lvl = first;
-        let mut rings = Vec::new();
-        while lvl <= far + so {
-            let val: Vec<f64> = d.iter().zip(&rect).map(|(x, q)| (x - lvl).min(*q)).collect();
-            rings.push(contours(&g, &val));
-            lvl += so;
-        }
-        // outside in: start in the open and work towards the part
-        for loops in rings.into_iter().rev() {
-            for lp in loops {
-                passes.push(Pass { kind: MoveKind::Rough, z, pts: lp, closed: true, from: None });
+        let over = if k == 0 { top } else { levels[k - 1] };
+        let (mut rough, mut walls) = (Vec::new(), Vec::new());
+        // floors between this level and the one above are cut at their own height: the level
+        // above leaves them too high and this one goes round them
+        for (z, tris) in floors.iter().rev().filter(|f| f.0 > levels[k] + 1e-3 && f.0 < over - 1e-3) {
+            let mut floor = vec![0u64; slabs[0].len()];
+            tris.iter().for_each(|t| cover(&g, t, &mut floor));
+            let mut above = if k == 0 { vec![0u64; floor.len()] } else { keep_out[k - 1].clone() };
+            above.iter_mut().zip(section_at(z + 1e-4)).for_each(|(a, b)| *a |= b);
+            shadow(&g, &pos, &mesh.indices, z + 1e-4, if k == 0 { f64::INFINITY } else { over + 1e-4 }, &mut above);
+            floor.iter_mut().zip(&above).for_each(|(f, a)| *f &= !a);
+            if floor.iter().all(|w| *w == 0) {
+                continue;
             }
+            let to_floor = distance_inside(&g, &floor, false);
+            // beside a wall the tool's middle may have to stay a whole radius off a narrow floor
+            let limit: Vec<f64> = to_floor.iter().zip(&rect).map(|(f, q)| (r - f).min(*q)).collect();
+            let (a, b) = work(*z, &distance_inside(&g, &above, false), &limit);
+            rough.extend(a);
+            walls.extend(b);
         }
-        link(&g, &d, &mut passes, first - g.cell, 2.0 * t.diameter);
-        (passes, d)
+        let (a, b) = work(levels[k], &distance_inside(&g, &keep_out[k], false), &rect);
+        rough.extend(a);
+        walls.extend(b);
+        (rough, walls)
     });
-    let mut passes = Vec::new();
-    let mut walls = Vec::new();
-    for (k, (p, d)) in per_level.into_iter().enumerate() {
-        passes.extend(p);
-        walls.push((levels[k], d));
-    }
-    if s.finish {
-        // one finishing loop at the tool radius, at each level, after roughing
-        for (z, d) in &walls {
-            let val: Vec<f64> = d.iter().zip(&rect).map(|(x, q)| (x - r).min(*q)).collect();
-            let mut loops: Vec<Pass> = contours(&g, &val).into_iter().map(|pts| Pass { kind: MoveKind::Finish, z: *z, pts, closed: true, from: None }).collect();
-            link(&g, d, &mut loops, r - g.cell, 2.0 * t.diameter);
-            passes.extend(loops);
-        }
-    }
+    let (rough, walls): (Vec<_>, Vec<_>) = per_level.into_iter().unzip();
+    let mut passes: Vec<Pass> = rough.into_iter().chain(walls).flatten().collect();
     let mut holes = Vec::new();
     if s.drill_max_diameter > 0.0 {
         let low = section_at(lo.z + 1e-3);
@@ -527,6 +595,10 @@ pub struct Simulation {
     /// Material left above the part's surface: the most anywhere, and the mean over the part.
     pub max_rest: f64,
     pub mean_rest: f64,
+    /// Material left where this cutter could have taken it away: the most anywhere (mm), and all
+    /// of it (mm³). Not counted is what no cutter of its size gets at, such as inner corners.
+    pub max_uncut: f64,
+    pub uncut_volume: f64,
     /// Rapid moves into material.
     pub crashes: Vec<Crash>,
     /// The line that cut deepest into the part, counted from 1.
@@ -551,6 +623,50 @@ impl Simulation {
         }
         self.gouged_by.as_ref().map(|(n, t)| format!("line {n} ({t}) cuts {:.2} mm into the part", self.max_gouge))
     }
+}
+
+/// The highest value within `r` cells of each, or the lowest with `low`; beyond the grid it is `or`.
+fn spread(v: &[f64], nx: usize, ny: usize, r: f64, low: bool, or: f64) -> Vec<f64> {
+    let sign = if low { -1.0 } else { 1.0 };
+    let n = r as isize;
+    // row by row: how far a disc reaches sideways that many rows off
+    let rows: Vec<(isize, usize)> = (-n..=n).map(|j| (j, (r * r - (j * j) as f64).sqrt() as usize)).collect();
+    let line = |j: usize| -> Vec<f64> {
+        let mut out = vec![f64::NEG_INFINITY; nx];
+        for (dj, w) in &rows {
+            let k = j as isize + dj;
+            if k < 0 || k >= ny as isize {
+                out.iter_mut().for_each(|o| *o = o.max(or * sign));
+                continue;
+            }
+            let row = &v[k as usize * nx..][..nx];
+            // the highest in a window that slides along the row
+            let mut best: std::collections::VecDeque<usize> = Default::default();
+            for i in 0..nx + w {
+                if i < nx {
+                    while best.back().is_some_and(|b| row[*b] * sign <= row[i] * sign) {
+                        best.pop_back();
+                    }
+                    best.push_back(i);
+                }
+                if i < *w {
+                    continue;
+                }
+                let at = i - w;
+                while best.front().is_some_and(|b| b + w < at) {
+                    best.pop_front();
+                }
+                let mut most = best.front().map_or(f64::NEG_INFINITY, |b| row[*b] * sign);
+                if at < *w || at + w >= nx {
+                    most = most.max(or * sign);
+                }
+                out[at] = out[at].max(most);
+            }
+        }
+        out.iter_mut().for_each(|o| *o *= sign);
+        out
+    };
+    par_map(ny, line).concat()
 }
 
 /// Simulates a flat end mill (and drills) following the G-code of `tp` through a block of
@@ -762,6 +878,15 @@ pub fn read_back(mesh: &TriMesh, tp: &Toolpath, code: &str, cell: f64, side_tole
             sum_rest += d;
         }
     }
+    // the lowest this cutter can stand over each place, in gaps it fits with a little to spare,
+    // against what is left; walls are as good as the planner's own accuracy
+    let floor = tp.stock_min.z;
+    let solid: Vec<f64> = part.iter().map(|p| p.max(floor)).collect();
+    let spare = side_tolerance.max(0.0) / cell + 1.5;
+    let stand = spread(&solid, nx, ny, r_tool / cell + spare, false, floor);
+    let best = spread(&spread(&stand, nx, ny, r_tool / cell, true, floor), nx, ny, spare + 1.0, false, floor);
+    let over = stock.iter().zip(&best).map(|(s, b)| s - b).filter(|d| *d > 0.01);
+    let (max_uncut, uncut_volume) = over.fold((0.0f64, 0.0), |(m, v), d| (m.max(d), v + d * area));
     Ok(Simulation {
         origin: lo,
         cell,
@@ -773,6 +898,8 @@ pub fn read_back(mesh: &TriMesh, tp: &Toolpath, code: &str, cell: f64, side_tole
         gouged_cells,
         max_rest,
         mean_rest: if part_cells > 0 { sum_rest / part_cells as f64 } else { 0.0 },
+        max_uncut,
+        uncut_volume,
         crashes,
         gouged_by: worst.and_then(|n| Some((n, code.lines().nth(n.checked_sub(1)?)?.trim().to_string()))),
     })

@@ -1577,3 +1577,18 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
+
+#[cfg(test)]
+mod compile_time {
+    /// How long the tracing program takes to be made ready on this device.
+    #[test]
+    #[ignore = "a measurement"]
+    fn of_the_tracer() {
+        let (dev, q, name) = crate::gpu::headless_device().unwrap();
+        let sc = crate::Scene::new(&[]);
+        let t = std::time::Instant::now();
+        let g = crate::gpu::GpuTracer::new(&dev, &q, &sc, 16, 16);
+        let _ = dev.poll(wgpu::PollType::wait_indefinitely());
+        println!("{name}: {:.2} s, {}", t.elapsed().as_secs_f64(), g.is_ok());
+    }
+}
