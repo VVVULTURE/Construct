@@ -103,7 +103,7 @@ fn colour(f: &Field, p: DVec3) -> [f32; 3] {
 }
 
 /// Blue, cyan, green, yellow, red for 0 to 1.
-fn ramp(t: f32) -> [f32; 3] {
+pub(super) fn ramp(t: f32) -> [f32; 3] {
     const C: [[f32; 3]; 5] = [[0.10, 0.25, 0.85], [0.10, 0.70, 0.85], [0.20, 0.75, 0.30], [0.95, 0.80, 0.15], [0.88, 0.15, 0.12]];
     let x = t.clamp(0.0, 1.0) * 4.0;
     let i = (x as usize).min(3);
@@ -1611,6 +1611,11 @@ impl App {
             (1, _, Some(r)) => (r.min, r.max, "Temperature, °C"),
             _ => return,
         };
+        self.colour_scale(painter, low, high, title);
+    }
+
+    /// A bar of the colours from `low` to `high`, with figures beside it.
+    pub(super) fn colour_scale(&self, painter: &egui::Painter, low: f64, high: f64, title: &str) {
         let bar = egui::Rect::from_min_size(self.viewport_rect.left_center() + egui::vec2(18.0, -100.0), egui::vec2(16.0, 200.0));
         const N: usize = 40;
         for i in 0..N {

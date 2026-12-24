@@ -81,7 +81,12 @@ impl App {
         format!("{:?}{:?}{:?}", s.and_then(|s| self.room_box(s)), s.map(|s| &s.room), self.grown().map(|g| g.0))
     }
 
-    /// The part as it grows, with a number that changes with it.
+    /// Whether a part grows in the view now.
+    fn growing(&self) -> bool {
+        self.sim.join.work.grown().is_some() || self.sim.tries.grown().is_some()
+    }
+
+    /// The part as it grows, or the outcome on show, with a number that changes with it.
     fn grown(&self) -> Option<(u64, Arc<construct_mesh::TriMesh>)> {
         self.sim.join.work.grown().or_else(|| self.sim.tries.grown()).or_else(|| self.sim.tries.shown(&self.doc.outcomes))
     }
@@ -102,10 +107,13 @@ impl App {
             }
         }
         if let Some((_, m)) = self.grown() {
+            // what grows is not the outcome on show
+            let stress = if self.growing() { None } else { self.sim.tries.stress().filter(|s| s.0.len() == m.positions.len()) };
             for t in m.indices.chunks_exact(3) {
                 let p = [0, 1, 2].map(|k| glam::Vec3::from(m.positions[t[k] as usize]));
                 let n = (p[1] - p[0]).cross(p[2] - p[0]).normalize_or_zero().to_array();
-                tris.extend(p.map(|p| Vtx { pos: p.to_array(), nrm: n, col: [0.93, 0.72, 0.30], fin: [0.0, 0.6, 0.0] }));
+                let col = |k: usize| stress.map_or([0.93, 0.72, 0.30], |s| super::sim::ramp(s.0[t[k] as usize] / s.1.max(1e-12) as f32));
+                tris.extend([0, 1, 2].map(|k| Vtx { pos: p[k].to_array(), nrm: n, col: col(k), fin: [0.0, 0.6, 0.0] }));
             }
         }
     }
@@ -115,6 +123,9 @@ impl App {
     pub(super) fn generative_canvas(&mut self, ui: &mut egui::Ui, painter: &egui::Painter, rect: egui::Rect, size: DVec2) {
         if self.ui_cfg.space != Space::Generative || self.dialog.is_some() {
             return;
+        }
+        if let Some(s) = self.sim.tries.stress().filter(|_| !self.growing() && self.sim.tries.shown(&self.doc.outcomes).is_some()) {
+            self.colour_scale(painter, 0.0, s.1, "Stress, MPa");
         }
         let Some(s) = self.sim.join.draft.clone() else { return };
         let case = self.sim.join.case;

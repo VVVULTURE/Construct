@@ -293,6 +293,12 @@ pub fn outcome_mesh(scene: &Scene, doc: &Document, o: &JoinOutcome) -> Result<Tr
     construct_generative::smooth_mesh(&j, &q, &light, &found, how.fuller)
 }
 
+/// The stress in an outcome's new part `m`, see [`construct_generative::stress_of`].
+pub fn outcome_stress(scene: &Scene, doc: &Document, o: &JoinOutcome, m: &TriMesh) -> Result<construct_fea::Field, String> {
+    let (_, j, q, _, found) = again(scene, doc, o)?;
+    construct_generative::stress_of(&j, &q, &found, m)
+}
+
 /// The new part of an outcome as a solid, see [`into_solid`]. Takes seconds.
 pub fn outcome_solid(scene: &Scene, doc: &Document, o: &JoinOutcome, keep: bool, stop: &AtomicBool, look: &dyn Fn(&Document) -> Scene) -> Result<SolidPart, String> {
     let (s, j, q, light, found) = again(scene, doc, o)?;

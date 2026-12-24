@@ -800,6 +800,28 @@ pub(crate) fn keeps(l: &Light, checked: &[Checked]) -> bool {
     checked.iter().all(|c| c.safety >= l.safety && c.still.iter().zip(&l.still_in).all(|(a, s)| *a <= s.1) && l.above.is_none_or(|f| c.frequency.is_some_and(|c| c >= f)))
 }
 
+/// The stress in the new part `mesh` with its places, everywhere the highest of all load cases, from the
+/// study with the cells it was found with, by which it holds.
+pub fn stress_of(j: &Join, q: &Joined, o: &Outcome, mesh: &TriMesh) -> Result<construct_fea::Field, String> {
+    let (cells, all, _) = filled(j, q, o, mesh, 1);
+    let shape = shape_of(cells.origin, cells.cell, cells.dims, &all);
+    let mut worst: Option<construct_fea::Field> = None;
+    for c in &q.problem.cases {
+        let mut study = construct_fea::Study::new(j.material, cells.cell);
+        (study.fixed, study.sliding, study.loads) = (c.fixed.clone(), c.sliding.clone(), c.loads.clone());
+        let f = construct_fea::Field::stress(&construct_fea::solve(&shape, &study)?);
+        match &mut worst {
+            // the same cells for every case, so the same corners
+            Some(w) => {
+                w.high = w.high.max(f.high);
+                f.values.into_iter().for_each(|(k, v)| { let s = w.values.entry(k).or_insert(v); *s = s.max(v) });
+            }
+            None => worst = Some(f),
+        }
+    }
+    worst.ok_or_else(|| "there is no load case".into())
+}
+
 /// A study of the new part `mesh` with its places, in cells `parts` times as fine as the design's.
 pub(crate) fn study(j: &Join, q: &Joined, l: &Light, o: &Outcome, mesh: &TriMesh, parts: usize) -> Result<Vec<Checked>, String> {
     let (cells, all, _) = filled(j, q, o, mesh, parts);
@@ -903,6 +925,18 @@ pub(crate) mod tests {
         // as strong by the same study takes a little more than the cells, which stand out in steps
         assert!((s.volume / cells - 1.0).abs() < 0.1, "{} {cells}", s.volume);
         assert!(s.off < 2.0 * 2.5, "{}", s.off);
+        // the highest stress that is painted is that of the figures
+        let q = join(&j).unwrap();
+        let f = stress_of(&j, &q, &o, &s.mesh).unwrap();
+        assert!((f.high - s.checked[0].stress).abs() < 1e-6 * f.high, "{} {}", f.high, s.checked[0].stress);
+        let corner = f.at(v(47.5, 1.0, 1.0)).unwrap();
+        assert!(corner < 0.5 * f.high, "the corner of a plate carries little: {corner}");
+        // two cases at once: the higher counts
+        let mut two = j.clone();
+        two.cases.push(two.cases[0].clone());
+        if let Push::Force { force, .. } = &mut two.cases[1].pushes[0].1 { *force *= 2.0 }
+        let twice = stress_of(&two, &join(&two).unwrap(), &o, &s.mesh).unwrap();
+        assert!((twice.high / f.high - 2.0).abs() < 1e-3, "{}", twice.high);
         // 80 mm² all the way, by hand: in slices across, counted in squares of 0.1 mm
         // no film on the plates: just off the left one it covers what the cells there do, or not much more
         let c = Cells { origin: v(5.2, -10.0, -10.0), cell: 0.1, dims: [1, 400, 400] };

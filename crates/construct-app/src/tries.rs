@@ -4,7 +4,7 @@ use super::light::{Growing, Num, wishes_missing};
 use super::outcomes::{Order, chart, compared, ordered, picture};
 use super::sim::{BAD, DONE, NEED, Step, amount_field, mark, step};
 use super::*;
-use construct_io::generative::{made_words, SolidPart, outcome_cells, outcome_mesh, outcome_solid, outcomes_csv, stamp_now, time_a_step, work_out};
+use construct_io::generative::{made_words, SolidPart, outcome_cells, outcome_mesh, outcome_solid, outcome_stress, outcomes_csv, stamp_now, time_a_step, work_out};
 use construct_model::generative::{JoinOutcome, JoinStudy, Made, Verdict, Way};
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::mpsc::{Receiver, channel};
@@ -38,7 +38,9 @@ pub(super) struct TriesUi {
     /// The outcomes ticked to be compared, two at most.
     compare: Vec<String>,
     /// The outcome on show in the view, and its shape.
-    view: Option<(String, u64, Arc<construct_mesh::TriMesh>)>,
+    view: Option<View>,
+    /// The shape on show is plain, without the colours of its stress.
+    plain: bool,
     /// A small picture of each outcome, once it is made.
     pictures: std::collections::HashMap<String, Picture>,
     /// Which kept outcomes are up to date, at a state of the design.
@@ -73,8 +75,21 @@ fn key(o: &JoinOutcome) -> String {
     format!("{}{:?}{}{}", o.material, o.wishes, o.stamp, o.study)
 }
 
+/// The stress at each corner of a shape (MPa), and the highest there is in a cell.
+pub(super) type Stress = (Vec<f32>, f64);
+
+struct View {
+    of: String,
+    /// Another one whenever it is to be drawn anew.
+    number: u64,
+    shape: Arc<construct_mesh::TriMesh>,
+    stress: Result<Stress, String>,
+    /// The stress comes later than the shape.
+    coming: Option<Receiver<Result<Stress, String>>>,
+}
+
 enum Part {
-    Show(String, construct_mesh::TriMesh),
+    Show(String, construct_mesh::TriMesh, Receiver<Result<Stress, String>>),
     Mesh(construct_mesh::TriMesh),
     Solid(Box<SolidPart>),
 }
@@ -94,14 +109,19 @@ impl Drop for TriesUi {
 impl TriesUi {
     /// The shape of the outcome on show, while there is that outcome.
     pub fn shown(&self, all: &[JoinOutcome]) -> Option<(u64, Arc<construct_mesh::TriMesh>)> {
-        self.view.as_ref().filter(|v| all.iter().any(|o| key(o) == v.0)).map(|v| (v.1, v.2.clone()))
+        self.view.as_ref().filter(|v| all.iter().any(|o| key(o) == v.of)).map(|v| (2 * v.number + u64::from(self.plain), v.shape.clone()))
+    }
+
+    /// The stress in it, when that is known and wanted.
+    pub fn stress(&self) -> Option<&Stress> {
+        self.view.as_ref().filter(|_| !self.plain)?.stress.as_ref().ok()
     }
     /// The shape of the one that runs, as it grows.
     pub fn grown(&self) -> Option<(u64, Arc<construct_mesh::TriMesh>)> {
         self.queue.front().filter(|_| self.rx.is_some())?.progress.shape()
     }
     pub fn running(&self) -> bool {
-        self.rx.is_some() || self.timing.is_some() || self.adding.is_some() || !self.queue.is_empty()
+        self.rx.is_some() || self.timing.is_some() || self.adding.is_some() || self.view.as_ref().is_some_and(|v| v.coming.is_some()) || !self.queue.is_empty()
     }
 }
 
@@ -225,6 +245,11 @@ impl App {
             t.timed = Some((of.clone(), r));
             t.timing = None;
         }
+        if let Some(v) = &mut t.view
+            && let Some(Ok(r)) = v.coming.as_ref().map(|c| c.try_recv())
+        {
+            (v.stress, v.coming, v.number) = (r, None, super::light::next_shape());
+        }
         let made = t.adding.as_ref().and_then(|a| match a.rx.try_recv() {
             Err(std::sync::mpsc::TryRecvError::Empty) => None,
             r => Some(r.unwrap_or_else(|_| Err("making it failed".into()))),
@@ -244,7 +269,7 @@ impl App {
                     }
                     Err(e) => self.error(e.to_string()),
                 },
-                Ok(Part::Show(k, m)) => t.view = Some((k, super::light::next_shape(), Arc::new(m))),
+                Ok(Part::Show(of, m, rx)) => t.view = Some(View { of, number: super::light::next_shape(), shape: Arc::new(m), stress: Err("working out the stress…".into()), coming: Some(rx) }),
                 Ok(Part::Mesh(m)) => drop(self.add_shape(&m, "Joining part", vec![], "The new part is in the design as a mesh body. The places it joins stay bodies of their own.")),
                 Err(e) => self.error(format!("This shape cannot be added: {e}.")),
             }
@@ -409,7 +434,18 @@ impl App {
             });
         }
         let list = ordered(&all, study, t.order, t.holding);
-        let on_show = t.view.as_ref().and_then(|v| all.iter().position(|o| key(o) == v.0));
+        let on_show = t.view.as_ref().and_then(|v| all.iter().position(|o| key(o) == v.of));
+        if on_show.is_some() {
+            ui.horizontal(|ui| {
+                let mut on = !t.plain;
+                let r = ui.checkbox(&mut on, "stress on the shape").on_hover_text("everywhere the highest of all load cases, with the cells it was found with");
+                mark(ui, "try-stress", &r);
+                t.plain = !on;
+                if let (true, Some(Err(e))) = (on, t.view.as_ref().map(|v| &v.stress)) {
+                    ui.label(RichText::new(e).weak().small());
+                }
+            });
+        }
         let mut show = chart(ui, &all, &list, on_show);
         if list.is_empty() {
             ui.label(RichText::new("None of them holds.").weak());
@@ -544,7 +580,19 @@ impl App {
                         What::Solid => outcome_solid(&sc, &doc, &o, keep, &halt, &super::sim::fresh_scene).map(|f| Part::Solid(Box::new(f))),
                         What::Mesh => outcome_mesh(&sc, &doc, &o).map(Part::Mesh),
                         // out of date it can still be looked at, with the steps of its cells
-                        What::Show => outcome_mesh(&sc, &doc, &o).or_else(|e| outcome_cells(&o).ok_or(e)).map(|m| Part::Show(key(&o), m)),
+                        What::Show => outcome_mesh(&sc, &doc, &o).or_else(|e| outcome_cells(&o).ok_or(e)).map(|m| {
+                            let (later, coming) = channel();
+                            let (doc, of, shape, ctx) = (doc.clone(), o.clone(), m.clone(), ctx.clone());
+                            std::thread::spawn(move || {
+                                let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                                    let f = outcome_stress(&super::sim::fresh_scene(&doc), &doc, &of, &shape)?;
+                                    Ok((shape.positions.iter().map(|p| f.at(DVec3::from(p.map(f64::from))).unwrap_or(0.0) as f32).collect(), f.high))
+                                }));
+                                let _ = later.send(r.unwrap_or_else(|_| Err("the stress could not be worked out".into())));
+                                ctx.request_repaint();
+                            });
+                            Part::Show(key(&o), m, coming)
+                        }),
                     }
                 }));
                 let _ = tx.send(r.unwrap_or_else(|_| Err("making it failed".into())));

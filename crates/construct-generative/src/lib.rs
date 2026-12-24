@@ -26,7 +26,7 @@ mod swing;
 pub use making::{Build, Making, Milling};
 pub use milling::unreached;
 pub use printing::unheld;
-pub use smooth::{Smooth, smooth, smooth_mesh};
+pub use smooth::{Smooth, smooth, smooth_mesh, stress_of};
 pub use solid::{OTHERS, Solid, solid};
 pub use join::{Clear, Join, JoinCase, Joined, Place, Push, Room, Spot, extent_of, join};
 pub use lightest::{Checked, Light, Lightest, lightest};
