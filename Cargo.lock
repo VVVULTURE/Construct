@@ -767,6 +767,7 @@ dependencies = [
  "construct-mesh",
  "glam 0.34.3",
  "nalgebra",
+ "rayon",
  "serde",
 ]
 

@@ -19,6 +19,8 @@ use nalgebra::{SMatrix, SVector};
 use serde::{Deserialize, Serialize};
 
 mod grid;
+mod tet;
+pub use tet::{TetMesh, TetResults, push_on, solve_tets};
 pub use grid::{GridCase, cells_inside, free_motion, grid_case};
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]

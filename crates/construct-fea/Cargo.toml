@@ -9,4 +9,5 @@ license.workspace = true
 construct-mesh.workspace = true
 glam.workspace = true
 nalgebra.workspace = true
+rayon = "1.12"
 serde.workspace = true
