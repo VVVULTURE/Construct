@@ -271,6 +271,8 @@ pub struct Scene {
     pub status: BTreeMap<FeatureId, FeatureStatus>,
     pub params: Evaluated,
     pub stats: RecomputeStats,
+    /// It was stopped before it was all worked out: there is nothing in it to show.
+    pub stopped: bool,
 }
 
 impl Scene {
@@ -309,6 +311,9 @@ pub struct Engine {
     pub tessellate: bool,
     /// Makes every step as if it were allowed to come to any number of triangles.
     pub large: bool,
+    /// Set from elsewhere, it ends a recompute at the next step. What was worked out before
+    /// that is kept; what the kernel says from then on is not believed, nor kept.
+    pub stop: Arc<std::sync::atomic::AtomicBool>,
 }
 
 type FResult<T> = Result<T, String>;
@@ -442,6 +447,7 @@ impl Engine {
             last: State::default(),
             tessellate: true,
             large: false,
+            stop: Default::default(),
         }
     }
 
@@ -580,6 +586,11 @@ impl Engine {
                 Err(why) => why,
             };
             self.reset();
+            if self.stopped() {
+                // no fault of the feature's: it was cut short
+                self.at = None;
+                return Scene { stopped: true, ..Default::default() };
+            }
             // one already passed over breaks down in what comes after it: that does not get better
             let Some(at) = self.at.take().filter(|at| !self.broke.contains_key(at)) else { std::panic::resume_unwind(why) };
             // it may have been the session, so it gets a second go in a new one
@@ -649,6 +660,9 @@ impl Engine {
             .map(|c| c.state.clone())
             .unwrap_or_default();
         for (i, f) in active.iter().enumerate().skip(reuse) {
+            if self.stopped() {
+                return Scene { stopped: true, ..Default::default() };
+            }
             let mut status = FeatureStatus::default();
             self.at = Some(hashes[i]);
             if let Some(why) = self.broke.get(&hashes[i]).filter(|_| !f.suppressed) {
@@ -668,6 +682,9 @@ impl Engine {
                 self.place_late(doc, &active[..=i], &mut state, &mut status);
             }
             self.at = None;
+            if self.stopped() {
+                return Scene { stopped: true, ..Default::default() };
+            }
             stats.computed += 1;
             self.cache.push(CacheEntry {
                 hash: hashes[i],
@@ -691,14 +708,28 @@ impl Engine {
         scene.joints = state.joints.clone();
         self.build_bodies(doc, &state, &mut scene);
         self.last = state;
+        if self.stopped() {
+            // a mesh or a mass that was cut short is none
+            self.mesh_cache.clear();
+            self.mass_cache.clear();
+            self.problems_cache.clear();
+            return Scene { stopped: true, ..Default::default() };
+        }
         stats.millis = t0.elapsed().as_secs_f64() * 1000.0;
         scene.stats = stats;
         scene
     }
 
+    fn stopped(&self) -> bool {
+        self.stop.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
     fn build_bodies(&mut self, doc: &Document, state: &State, scene: &mut Scene) {
         let mut n = 0;
         for (id, b) in &state.bodies {
+            if self.stopped() {
+                return;
+            }
             n += 1;
             let name = doc
                 .body_names
@@ -1720,7 +1751,11 @@ impl Engine {
         let make = self.make.clone();
         let mut sub = Engine::new(Box::new(move || make()));
         (sub.depth, sub.tessellate, sub.mesh_decoder) = (self.depth + 1, false, self.mesh_decoder);
+        sub.stop = self.stop.clone();
         let scene = sub.recompute(&doc);
+        if scene.stopped {
+            return Err("stopped".into());
+        }
         let name = doc.meta.name.clone();
         if scene.errors() > 0 {
             let first = scene.status.values().flat_map(|s| s.errors.iter()).next().cloned().unwrap_or_default();
@@ -5183,7 +5218,11 @@ impl Engine {
                 sub.depth = self.depth + 1;
                 sub.tessellate = false;
                 sub.mesh_decoder = self.mesh_decoder;
+                sub.stop = self.stop.clone();
                 let scene = sub.recompute(&sub_doc);
+                if scene.stopped {
+                    return Err("stopped".into());
+                }
                 if scene.errors() > 0 {
                     let first = scene.status.values().flat_map(|s| s.errors.iter()).next().cloned().unwrap_or_default();
                     return Err(format!("the derived document {} has {} error(s): {first}", sub_doc.meta.name, scene.errors()));

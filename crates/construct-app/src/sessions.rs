@@ -281,6 +281,8 @@ struct Seen {
     marks: BTreeMap<String, usize>,
     /// Sessions that ended early with a new design.
     left: usize,
+    /// How often what was being worked out was stopped.
+    stopped: usize,
     broke: BTreeMap<String, (usize, u64)>,
     slow: Vec<(u128, u64)>,
     /// Seconds for starting, for frames, for waiting on the kernel and for the checks.
@@ -658,6 +660,7 @@ impl Run {
 
     fn same_as_fresh(&mut self, when: &str) -> Result<(), String> {
         let (now, new) = (self.view(), self.fresh_view());
+        self.names_differ()?;
         if now == new { Ok(()) } else { Err(format!("the view {when} is not that of a new engine: {}", first_difference(&now, &new))) }
     }
 }
@@ -714,6 +717,22 @@ fn session(seed: u64, steps: &[Step], seen: &mut Seen) -> Result<(), String> {
         }
         seen.time[1] += began.elapsed().as_secs_f64();
         let kernel = Instant::now();
+        // now and then it is stopped after some milliseconds
+        let chance = seed.wrapping_mul(31).wrapping_add(i as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15) >> 32;
+        if chance % 8 == 0 {
+            r.a.pump();
+            std::thread::sleep(std::time::Duration::from_millis(chance / 8 % 40));
+            r.a.pump();
+            if r.a.want != r.a.scene_rev {
+                let changed = r.a.hist.revision != known.0;
+                r.a.stop_work();
+                let now = json(&r.a.doc);
+                if changed && r.a.sketch.is_none() && now != known.1 {
+                    return Err(format!("stopped it is not what it was: step {i} {s:?}: {}", first_difference(&known.1, &now)));
+                }
+                seen.stopped += 1;
+            }
+        }
         r.shown();
         seen.time[2] += kernel.elapsed().as_secs_f64();
         let took = began.elapsed().as_millis();
@@ -869,6 +888,7 @@ fn many_sessions() {
                         seen.broke.into_iter().for_each(|(k, (n, s))| a.0.broke.entry(k).or_insert((0, s)).0 += n);
                         a.0.slow.extend(seen.slow);
                         a.0.left += seen.left;
+                        a.0.stopped += seen.stopped;
                         a.0.time.iter_mut().zip(seen.time).for_each(|(a, b)| *a += b);
                         if let Err(e) = r {
                             a.1.entry(sort_of(&e)).or_insert((0, seed, e)).0 += 1;
@@ -887,7 +907,7 @@ fn many_sessions() {
     println!("seconds in all threads: start {:.0?}", seen.time);
     seen.slow.sort();
     println!("slow steps (ms, session) {} {:?}", seen.slow.len(), seen.slow.iter().rev().take(8).collect::<Vec<_>>());
-    println!("kernel panics {}", seen.broke.len());
+    println!("stopped {}\nkernel panics {}", seen.stopped, seen.broke.len());
     seen.broke.iter().for_each(|(k, (n, s))| println!("  {n} from session {s}: {k}"));
     println!("FAULTS {}", faults.len());
     for (n, seed, e) in faults.values() {

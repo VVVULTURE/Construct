@@ -4,7 +4,9 @@ use construct_io::ExportFormat;
 use construct_model::Document;
 use construct_model::engine::{Engine, Scene};
 use std::path::PathBuf;
+use construct_kernel_ogeom::Stop;
 use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::{Arc, Mutex};
 
 pub enum Job {
     Measure {
@@ -38,6 +40,8 @@ pub enum Job {
 
 pub enum Done {
     Scene { rev: u64, scene: Box<Scene> },
+    /// A recompute that was stopped: there is nothing of it.
+    Stopped { rev: u64 },
     Message(Result<String, String>),
     Sheet { face: construct_model::FaceRef, result: Result<construct_model::engine::SheetCheck, String> },
     Analysed { number: u64, result: Result<construct_io::analysis::Found, String> },
@@ -47,17 +51,27 @@ pub enum Done {
 pub struct Worker {
     tx: Sender<Job>,
     pub rx: Receiver<Done>,
+    now: Arc<Mutex<Now>>,
+}
+
+/// The recompute under way, and up to which number they are stopped.
+#[derive(Default)]
+struct Now {
+    upto: u64,
+    at: Option<(u64, Stop)>,
 }
 
 impl Worker {
     /// One that does nothing.
     pub fn idle() -> Worker {
-        Worker { tx: channel().0, rx: channel().1 }
+        Worker { tx: channel().0, rx: channel().1, now: Default::default() }
     }
 
     pub fn spawn(ctx: egui::Context) -> Worker {
         let (tx, jobs) = channel::<Job>();
         let (done, rx) = channel::<Done>();
+        let now = Arc::<Mutex<Now>>::default();
+        let at = now.clone();
         std::thread::Builder::new()
             .name("construct-recompute".into())
             .spawn(move || {
@@ -71,17 +85,26 @@ impl Worker {
                         match (&job, &next) {
                             (Job::Recompute { .. }, Job::Recompute { .. }) => job = next,
                             _ => {
-                                run(&mut engine, job, &done);
+                                run(&mut engine, job, &done, &at);
                                 job = next;
                             }
                         }
                     }
-                    run(&mut engine, job, &done);
+                    run(&mut engine, job, &done, &at);
                     ctx.request_repaint();
                 }
             })
             .expect("spawn worker");
-        Worker { tx, rx }
+        Worker { tx, rx, now }
+    }
+
+    /// Ends the recomputes up to number `upto`, the one under way as soon as it listens.
+    pub fn stop(&self, upto: u64) {
+        let mut now = self.now.lock().unwrap_or_else(|e| e.into_inner());
+        now.upto = now.upto.max(upto);
+        if let Some((_, s)) = now.at.as_ref().filter(|(rev, _)| *rev <= upto) {
+            s.stop();
+        }
     }
 
     pub fn send(&self, job: Job) {
@@ -89,7 +112,7 @@ impl Worker {
     }
 }
 
-fn run(engine: &mut Engine, job: Job, done: &Sender<Done>) {
+fn run(engine: &mut Engine, job: Job, done: &Sender<Done>, now: &Mutex<Now>) {
     match job {
         Job::Measure { number, doc, picks } => {
             // everything is still cached unless an export came between
@@ -126,10 +149,24 @@ fn run(engine: &mut Engine, job: Job, done: &Sender<Done>) {
             let _ = done.send(Done::Sheet { face, result });
         }
         Job::Recompute { rev, doc } => {
+            let stop = Stop::default();
+            {
+                let mut now = now.lock().unwrap_or_else(|e| e.into_inner());
+                if rev <= now.upto {
+                    let _ = done.send(Done::Stopped { rev });
+                    return;
+                }
+                now.at = Some((rev, stop.clone()));
+            }
+            engine.stop = stop.asked();
             // A panic in geometry code must not take the application (and unsaved work) down.
-            let r =
-                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| engine.recompute(&doc)));
+            let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| stop.over(|| engine.recompute(&doc))));
+            now.lock().unwrap_or_else(|e| e.into_inner()).at = None;
+            engine.stop = Default::default();
             match r {
+                Ok(scene) if scene.stopped => {
+                    let _ = done.send(Done::Stopped { rev });
+                }
                 Ok(scene) => {
                     let _ = done.send(Done::Scene {
                         rev,

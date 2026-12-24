@@ -19,6 +19,39 @@ use std::collections::HashMap;
 
 const T: Tolerances = Tolerances::millimetres();
 
+/// Ends what runs under it early, from any thread. Not every step listens all the way through:
+/// sewing facets into a solid, joining faces on one plane and finding which way the faces of a
+/// solid look end only when they are done.
+#[derive(Clone)]
+pub struct Stop {
+    watch: std::sync::Arc<ogeom::core::progress::Watch>,
+    asked: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl Default for Stop {
+    fn default() -> Self {
+        Stop { watch: std::sync::Arc::new(ogeom::core::progress::Watch::new()), asked: Default::default() }
+    }
+}
+
+impl Stop {
+    pub fn stop(&self) {
+        // the engine's first: what fails from here on is thrown away
+        self.asked.store(true, std::sync::atomic::Ordering::SeqCst);
+        self.watch.canceller().cancel();
+    }
+
+    /// For `Engine::stop`.
+    pub fn asked(&self) -> std::sync::Arc<std::sync::atomic::AtomicBool> {
+        self.asked.clone()
+    }
+
+    /// Runs `f`, which this can end: kernel calls in it then fail.
+    pub fn over<R>(&self, f: impl FnOnce() -> R) -> R {
+        ogeom::core::progress::watched(&self.watch, f)
+    }
+}
+
 /// An ogeom-backed kernel session.
 pub struct OgeomSession {
     model: Model,

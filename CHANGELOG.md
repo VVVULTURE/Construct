@@ -112,6 +112,7 @@ Every push to `main` publishes a GitHub Release, versioned `<crate version>.<bui
 * Printing: walls too thin for two lines get one line down their middle (0.25 to 0.45 mm walls were left out, 0.6 mm got half as much again as needed). What is still too thin to print is said, with layer and place.
 * Fixed: bodies that overlap came out hollow where they overlap, in printing, resin, milling and profile cutting.
 * Fixed: Repair and Mesh to BRep filled the hollow of a part that is inside out as a whole. Printing, resin, milling and cutting no longer mind faces of an imported mesh that look the wrong way.
+* Stop: when something takes more than a second to work out, a button in the bar at the bottom ends it and takes the design back to what it was.
 * `construct join`: a study saved in the design joins chosen places (bodies, faces, points) by the lightest part that carries the loads, clear of what is in the way. A panel for it follows.
 * Create Form, under CREATE: free-form shapes. Pull the points, edges and faces of a cage, and a smooth body follows; extrude, bridge, crease, thicken, mirror and more in a toolbar of their own, with undo inside. The result is an exact solid (or a surface while it is open) that can be bored, joined and exported like any other.
 * Copies of a pattern: a sketch, fillet or hole on one copy could jump to another when a design was opened again, because their faces shared a name. Every face and edge now has a name of its own; designs saved before go to the face that was clicked.

@@ -74,6 +74,8 @@ mod lights;
 mod script;
 #[path = "looks.rs"]
 mod looks;
+#[path = "stop.rs"]
+mod stop;
 #[path = "drawsheet.rs"]
 mod drawsheet;
 #[cfg(test)]
@@ -193,6 +195,7 @@ pub struct App {
     /// The sketch being edited as it went into the file last, when it was saved meanwhile.
     saved_sketch: Option<construct_sketch::Sketch2d>,
     worker: Worker,
+    stopping: stop::Stopping,
     sent: u64,
     want: u64,
     /// The first of these that is of the design now open.
@@ -502,6 +505,7 @@ impl App {
             saved_revision: 0,
             saved_sketch: None,
             worker: Worker::idle(),
+            stopping: Default::default(),
             sent: 0,
             want: 1,
             first: 1,
@@ -793,7 +797,7 @@ impl App {
         }
         // what comes to very many triangles is made when OK is pressed, not as a preview the moment it is allowed
         let held = |dl: &Dialog| dl.kind.is_large() && dl.edit.and_then(|id| self.doc.feature(id)).is_none_or(|f| f.kind != dl.kind);
-        if let Some(dl) = self.dialog.as_ref().filter(|dl| !held(dl) && !(dl.edit.is_none() && picks_openings(dl))) {
+        if let Some(dl) = self.dialog.as_ref().filter(|dl| !held(dl) && self.stopping.still.as_ref() != Some(&dl.kind) && !(dl.edit.is_none() && picks_openings(dl))) {
             let cmd = match dl.edit {
                 Some(id) if picks_openings(dl) => Command::SuppressFeature { id, suppressed: true },
                 Some(id) => Command::EditFeature {
@@ -848,8 +852,12 @@ impl App {
                         if !self.fitted {
                             self.fit();
                         }
+                        if rev == self.want {
+                            self.all_shown();
+                        }
                     }
                 }
+                Done::Stopped { rev } => self.work_stopped(rev),
                 Done::Sheet { face, result } => self.sheet_checked(face, result),
                 Done::Measured { number, result } => self.measured(number, result),
                 Done::Analysed { number, result } => self.analysed(number, result),
@@ -911,6 +919,8 @@ impl App {
     /// is named here outlasts a design, so that nothing has to be remembered to be forgotten.
     fn reset_doc(&mut self, doc: Document, path: Option<PathBuf>) {
         self.recovery.forget();
+        // of no use to anyone any more
+        self.worker.stop(self.sent);
         let old = std::mem::replace(self, App::blank());
         // drawing a sketch turned this on
         let cam = Camera { ortho: old.cam.ortho && old.sketch.is_none(), ..old.cam };
@@ -2485,6 +2495,7 @@ impl App {
         {
             *l = Some(true);
         }
+        self.stopping.still = None;
         let Some(d) = self.dialog.take() else { return };
         // refused, it stays open with all that was put in
         let back = d.clone();
@@ -10687,9 +10698,7 @@ impl App {
                     );
                 }
             }
-            if self.want != self.scene_rev && !self.playing() {
-                ui.spinner();
-            }
+            self.stop_ui(ui);
             ui.separator();
             if let Some((m, err)) = self.log.last() {
                 ui.colored_label(

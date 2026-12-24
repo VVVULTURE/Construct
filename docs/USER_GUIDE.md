@@ -291,6 +291,8 @@ laser or router and lists what does not fit, and `construct help` shows the rest
 
 ## When something goes wrong
 
+**It takes too long.** After a second the bar at the bottom shows how long it has been working, and a **Stop** button. Stop takes the design back to what was last shown, and Redo does the step again. While a dialog is open only its preview is stopped, and OK then makes the step without one. Some steps end only when they are done, among them Mesh to B-Rep, Lattice and the check of a body; the bar says so while it waits.
+
 The line at the bottom says how long the last update took and, in red, how many features failed. Point at
 the red items in the timeline to read why. A feature that fails leaves the model as it was before it, and
 the ones after it go on if they can.
