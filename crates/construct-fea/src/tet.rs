@@ -276,6 +276,13 @@ pub fn solve_tets(m: &TetMesh, material: &Material, given: &[(u32, usize, f64)],
 
 /// The same with a rise of temperature at each node (K), by which the part would grow if it could.
 pub(crate) fn solve_warm(m: &TetMesh, material: &Material, given: &[(u32, usize, f64)], force: &[DVec3], warm: Option<&[f64]>, tolerance: f64, most: usize) -> Result<TetResults, String> {
+    solve_by(m, material, given, force, warm, tolerance, most, false)
+}
+
+/// `plain` takes each node's own block alone to guide it: many more steps, and nothing else in common with the
+/// quick way, to check that by.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn solve_by(m: &TetMesh, material: &Material, given: &[(u32, usize, f64)], force: &[DVec3], warm: Option<&[f64]>, tolerance: f64, most: usize, plain: bool) -> Result<TetResults, String> {
     if m.least_form() <= 0.0 {
         return Err("an element is turned inside out".into());
     }
@@ -371,6 +378,9 @@ pub(crate) fn solve_warm(m: &TetMesh, material: &Material, given: &[(u32, usize,
     let most_of = multigrid::stretch(3 * n, |x| over(&through(x)));
     let ease = |r: &[DVec3]| -> Vec<DVec3> {
         let b = flat(r);
+        if plain {
+            return nodes(&over(&b));
+        }
         let mut x = multigrid::smooth(3, most_of, &b, None, through, over);
         let left: Vec<f64> = b.iter().zip(through(&x)).map(|(b, a)| b - a).collect();
         let more = grid.down(&left, &held);
@@ -665,7 +675,7 @@ mod tests {
                 let from = DVec3::new(a.cos(), a.sin(), 0.0);
                 // the outer end runs up the far edge, then back along the side
                 let to = if p.y <= 0.5 { DVec3::new(20.0, 10.0 * p.y, 0.0) } else { DVec3::new(20.0 * (2.0 - 2.0 * p.y), 5.0, 0.0) };
-                from.lerp(to, ((5.0 * p.x).exp_m1() / 5f64.exp_m1())) + DVec3::Z * p.z * 0.3
+                from.lerp(to, (5.0 * p.x).exp_m1() / 5f64.exp_m1()) + DVec3::Z * p.z * 0.3
             });
             assert!(m.least_form() > 0.0, "{}", m.least_form());
             let given = [held(&m, 0, |p| p.x.abs() < 1e-9), held(&m, 1, |p| p.y.abs() < 1e-9), held(&m, 2, |p| p.z < 1e-9)].concat();

@@ -81,6 +81,15 @@ pub fn solve_on_surface(part: &TriMesh, study: &Study) -> Result<SurfaceResults,
     if let Some(free) = left_free(&points) {
         return Err(format!("the supports still let the whole part {free}, so there is no single answer; hold it in those directions as well"));
     }
+    // each body of its own has to be held: together they may seem to be
+    let body = bodies(&mesh);
+    let many = body.iter().filter(|b| **b != u32::MAX).max().map_or(0, |b| b + 1);
+    for b in 0..many {
+        let own: Vec<(DVec3, usize)> = (0..mesh.nodes.len()).filter(|n| body[*n] == b).flat_map(|n| (0..3).filter(|a| hold[n] >> a & 1 != 0).map(|a| (mesh.nodes[n], a)).collect::<Vec<_>>()).collect();
+        if many > 1 && (own.is_empty() || left_free(&own).is_some()) {
+            return Err(format!("the part is {many} separate bodies, and one of them is not held: hold each, or join them"));
+        }
+    }
     let given: Vec<(u32, usize, f64)> = hold.iter().enumerate().flat_map(|(n, h)| (0..3).filter(move |a| h >> a & 1 != 0).map(move |a| (n as u32, a, 0.0))).collect();
     let mut force = vec![DVec3::ZERO; mesh.nodes.len()];
     let whole = Surface::new(part, 1.5 * size);
@@ -158,6 +167,28 @@ pub fn solve_on_surface(part: &TriMesh, study: &Study) -> Result<SurfaceResults,
         mesh,
         at,
     })
+}
+
+/// Which body each node belongs to, by what hangs together through elements.
+fn bodies(m: &TetMesh) -> Vec<u32> {
+    let mut to: Vec<u32> = (0..m.nodes.len() as u32).collect();
+    let root = |to: &mut Vec<u32>, mut a: u32| {
+        while to[a as usize] != a {
+            to[a as usize] = to[to[a as usize] as usize];
+            a = to[a as usize];
+        }
+        a
+    };
+    let mut used = vec![false; to.len()];
+    for t in &m.tets {
+        for n in t {
+            used[*n as usize] = true;
+            let (x, y) = (root(&mut to, t[0]), root(&mut to, *n));
+            to[x.max(y) as usize] = x.min(y);
+        }
+    }
+    let mut number = std::collections::HashMap::new();
+    (0..to.len() as u32).map(|n| if used[n as usize] { let r = root(&mut to, n); let next = number.len() as u32; *number.entry(r).or_insert(next) } else { u32::MAX }).collect()
 }
 
 /// Which places lie in a closed mesh, by how often a line from each goes through it.
@@ -371,6 +402,63 @@ mod tests {
         assert!(r.notes.is_empty() && r.thin.is_none(), "{:?}", r.notes);
     }
 
+    /// The quick solver against one that has nothing in common with it but the matrix: the same movement and
+    /// stress, on a bent bar, a sheet, an angle with a sharp inner corner, and a shaft.
+    #[test]
+    fn the_quick_solver_gives_what_the_plain_one_does() {
+        let sheet = block(DVec3::ZERO, DVec3::new(40.0, 20.0, 3.0));
+        let shaft = super::super::fill::tests::turned(&[(0.5, 0.0), (10.0, 0.0), (10.0, 10.0), (6.0, 10.0), (6.0, 25.0), (0.5, 25.0)], 60);
+        for (name, part, size) in [("bar", bar().0, 4.0), ("sheet", sheet, 1.5), ("angle", angle(), 3.0), ("shaft", shaft, 2.5)] {
+            let (m, _) = filled(&part, size).unwrap();
+            let low = m.nodes.iter().map(|p| p.z).fold(f64::INFINITY, f64::min);
+            let given: Vec<_> = (0..m.nodes.len()).filter(|n| m.nodes[*n].z < low + 1e-6).flat_map(|n| (0..3).map(move |a| (n as u32, a, 0.0))).collect();
+            let force = pull_in(&m, |p| DVec3::new(1e-3, 2e-3 * p.y, -1e-3));
+            let by = |plain: bool| super::super::tet::solve_by(&m, &Material::STEEL, &given, &force, None, 1e-11, 20_000, plain).unwrap();
+            let (q, p) = (by(false), by(true));
+            let far = |f: &dyn Fn(&TetResults, usize) -> f64| { let most = (0..m.nodes.len()).map(|n| f(&p, n).abs()).fold(0.0, f64::max); (0..m.nodes.len()).map(|n| (f(&p, n) - f(&q, n)).abs()).fold(0.0, f64::max) / most };
+            let (moves, stress) = (far(&|r, n| r.displacement[n].x + r.displacement[n].z), far(&|r, n| r.von_mises[n]));
+            println!("{name}: {} nodes, {} steps and {}, movement apart by {moves:.1e}, stress by {stress:.1e}", m.nodes.len(), q.iterations, p.iterations);
+            assert!(q.converged && p.converged && moves < 1e-7 && stress < 1e-7 && q.iterations * 3 < p.iterations);
+        }
+    }
+
+    /// An angle of two legs, 30 × 20 × 30 and 10 thick, with a sharp corner within.
+    fn angle() -> TriMesh {
+        let line = [(0.0, 0.0), (30.0, 0.0), (30.0, 10.0), (10.0, 10.0), (10.0, 30.0), (0.0, 30.0)];
+        let mut m = TriMesh::default();
+        for y in [0.0f32, 20.0] {
+            line.iter().for_each(|(x, z)| m.positions.push([*x as f32, y, *z as f32]));
+        }
+        for i in 0..6u32 {
+            let k = (i + 1) % 6;
+            m.indices.extend([i, k, k + 6, i, k + 6, i + 6]);
+        }
+        for t in [[0, 1, 2], [0, 2, 3], [0, 3, 4], [0, 4, 5]] {
+            m.indices.extend([t[0], t[2], t[1]].map(|v: u32| v + 6));
+            m.indices.extend(t);
+        }
+        m
+    }
+
+    /// Two bodies, one held and both under their weight: no answer. Each held in part, so that only together
+    /// they would seem to be held: none either.
+    #[test]
+    fn every_body_has_to_be_held() {
+        let mut part = block(DVec3::ZERO, DVec3::splat(10.0));
+        let other = block(DVec3::new(15.0, 0.0, 0.0), DVec3::new(25.0, 10.0, 10.0));
+        part.positions.extend(other.positions);
+        part.indices.extend(other.indices.iter().map(|i| i + 8));
+        let mut s = Study::new(Material::STEEL, 4.0);
+        s.loads = vec![Load::Gravity { acceleration: DVec3::Z * -9810.0 }];
+        s.fixed = vec![faces(&part, |p| p.z < 1e-6 && p.x < 11.0)];
+        assert!(solve_on_surface(&part, &s).unwrap_err().contains("2 separate bodies"));
+        s.fixed = vec![];
+        s.sliding = vec![SlidingSupport::new(faces(&part, |p| p.z < 1e-6 && p.x < 11.0), true, true, false), SlidingSupport::new(faces(&part, |p| p.z < 1e-6 && p.x > 11.0), false, false, true), SlidingSupport::new(faces(&part, |p| p.x < 1e-6), true, true, true)];
+        assert!(solve_on_surface(&part, &s).unwrap_err().contains("2 separate bodies"));
+        s.fixed = vec![faces(&part, |p| p.z < 1e-6)];
+        assert!(solve_on_surface(&part, &s).unwrap().at.converged);
+    }
+
     #[test]
     fn thin_walls_are_told() {
         let study = |b: &TriMesh, size: f64| { let mut s = Study::new(Material::STEEL, size); s.fixed = vec![faces(b, |p| p.x < 1e-6)]; s.loads = vec![Load::Gravity { acceleration: DVec3::Z * -9810.0 }]; solve_on_surface(b, &s).unwrap() };
@@ -418,7 +506,7 @@ mod tests {
     fn large_studies_settle_in_few_steps() {
         let b = block(DVec3::ZERO, DVec3::new(100.0, 20.0, 20.0));
         let mut most = 0;
-        for size in [3.0, 2.0, 1.4, 1.0] {
+        for size in std::env::var("SIZE").ok().and_then(|s| s.parse().ok()).map_or(vec![3.0, 2.0, 1.4, 1.0], |s| vec![s]) {
             let mut s = Study::new(Material::STEEL, size);
             s.fixed = vec![faces(&b, |p| p.x < 1e-6)];
             s.loads = vec![Load::Gravity { acceleration: DVec3::Z * -9810.0 }];
