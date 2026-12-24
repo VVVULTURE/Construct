@@ -193,6 +193,10 @@ pub enum Command {
     SetNamedViews {
         views: Vec<crate::views::NamedView>,
     },
+    /// Replaces the design's storyboards.
+    SetStoryboards {
+        storyboards: Vec<crate::animation::Storyboard>,
+    },
     /// Replaces the design's motion studies.
     SetMotions {
         motions: Vec<crate::MotionStudy>,
@@ -622,6 +626,10 @@ impl Command {
                 crate::check_analyses(analyses).map_err(CommandError::Invalid)?;
                 doc.analyses = analyses.iter().map(|a| crate::SavedAnalysis { name: a.name.trim().into(), kind: a.kind.clone() }).collect();
             }
+            Command::SetStoryboards { storyboards } => {
+                crate::animation::check_storyboards(storyboards).map_err(CommandError::Invalid)?;
+                doc.storyboards = storyboards.iter().map(|s| crate::animation::Storyboard { name: s.name.trim().into(), ..s.clone() }).collect();
+            }
             Command::SetMotions { motions } => {
                 crate::motion::check_motions(motions, doc).map_err(CommandError::Invalid)?;
                 doc.motions = motions.iter().map(|m| crate::MotionStudy { name: m.name.trim().into(), ..m.clone() }).collect();
@@ -908,6 +916,7 @@ impl Command {
             Command::SetExtraParts { .. } => "Parts list".into(),
             Command::SetAnalyses { .. } => "Analyses".into(),
             Command::SetNamedViews { .. } => "Named views".into(),
+            Command::SetStoryboards { .. } => "Animation".into(),
             Command::SetMotions { .. } => "Motion study".into(),
             Command::SetLightest { .. } => "Lightest shape".into(),
             Command::SetJoins { .. } => "Join places".into(),

@@ -20,6 +20,7 @@ pub mod loft;
 pub mod look;
 pub mod material;
 pub mod measure;
+pub mod animation;
 pub mod motion;
 pub mod rendering;
 pub mod views;
@@ -3048,6 +3049,9 @@ pub struct Document {
     /// Joints moving on their own timing (not part of the timeline).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub motions: Vec<MotionStudy>,
+    /// What the Animation workspace plays (not part of the timeline).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub storyboards: Vec<animation::Storyboard>,
     /// Stress studies (run on demand; not part of the timeline).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub studies: Vec<StressStudy>,
@@ -3111,6 +3115,7 @@ impl Default for Document {
             body_properties: BTreeMap::new(),
             extra_parts: Vec::new(),
             motions: Vec::new(),
+            storyboards: Vec::new(),
             analyses: Vec::new(),
             named_views: Vec::new(),
             studies: Vec::new(),
@@ -3225,8 +3230,8 @@ impl Document {
     /// The format the design has to be written in. Versions that only know an older one refuse to
     /// open a newer one, so it is the newer one just where they would drop something without a word.
     pub fn format_needed(&self) -> u32 {
-        // format 1 ends where studies that make shapes begin
-        let since_2 = !self.joins.is_empty() || self.lightest.is_some() || !self.unknown.is_empty();
+        // format 1 ends where studies that make shapes, named views and storyboards begin
+        let since_2 = !self.joins.is_empty() || self.lightest.is_some() || !self.storyboards.is_empty() || !self.named_views.is_empty() || !self.unknown.is_empty();
         if since_2 { 2 } else { 1 }
     }
 
