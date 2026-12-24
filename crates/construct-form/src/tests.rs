@@ -323,3 +323,111 @@ fn forms_from_lines() {
     assert!(Cage::turned(&line, DVec3::X * 5.0, DVec3::Z, TAU, 8, false).unwrap_err().contains("crosses"));
     assert!(Cage::drawn(&line, DVec3::ZERO, 1, false).is_err() && Line::along(&[vec![DVec3::X, DVec3::X]], 4).is_err());
 }
+
+fn near(c: &Cage, p: DVec3) -> u32 {
+    c.points.iter().position(|q| q.distance(p) < 1e-9).unwrap_or_else(|| panic!("{p} in {:?}", c.points)) as u32
+}
+
+/// A line of edges round a block 3 high in rows of 1, and one across an open sheet.
+#[test]
+fn lines_slide_and_are_beveled() {
+    let c = Cage::block(DVec3::new(2.0, 2.0, 3.0), [1, 1, 3]);
+    let heights = |c: &Cage| { let mut z: Vec<i64> = c.points.iter().map(|p| (p.z * 1e6).round() as i64).collect(); z.sort_unstable(); z.dedup(); z };
+    let level = |c: &Cage, z: f64| -> BTreeSet<Edge> { c.links().edges.into_keys().filter(|e| e.iter().all(|p| (c.points[*p as usize].z - z).abs() < 1e-9)).collect() };
+    let line = level(&c, 1.0);
+    assert_eq!(line.len(), 4);
+    let mut to = vec![];
+    for by in [0.5, -0.5] {
+        let mut s = c.clone();
+        s.slide(&line, by).unwrap();
+        assert_eq!(s.faces, c.faces);
+        to.push(heights(&s));
+    }
+    to.sort();
+    assert_eq!(to, [vec![0, 500_000, 2_000_000, 3_000_000], vec![0, 1_500_000, 2_000_000, 3_000_000]]);
+    // a row of four faces from 0.75 to 1.25, sharp on both sides where the line was
+    let mut b = c.clone();
+    b.set_crease(&line, SHARP).unwrap();
+    b.bevel(&line, 0.25).unwrap();
+    assert_eq!((b.faces.len(), euler(&b), b.is_closed()), (c.faces.len() + 4, 2, true));
+    assert_eq!(heights(&b), [0, 750_000, 1_250_000, 2_000_000, 3_000_000]);
+    assert_eq!(b.creases.iter().map(|x| x.0).collect::<BTreeSet<_>>(), level(&b, 0.75).union(&level(&b, 1.25)).copied().collect());
+    // two lines at once, beside each other
+    let mut b = c.clone();
+    b.bevel(&line.union(&level(&c, 2.0)).copied().collect(), 0.25).unwrap();
+    assert_eq!((b.faces.len(), euler(&b)), (c.faces.len() + 8, 2));
+    assert_eq!(heights(&b), [0, 750_000, 1_250_000, 1_750_000, 2_250_000, 3_000_000]);
+    patches(&b).unwrap();
+
+    // from rim to rim, and one that ends inside: its last face has three sides
+    let sheet = Cage::plane([4.0, 4.0], [4, 4]);
+    let up = |to: i32| -> BTreeSet<Edge> { (-2..to).map(|y| edge(near(&sheet, DVec3::new(0.0, y.into(), 0.0)), near(&sheet, DVec3::new(0.0, f64::from(y) + 1.0, 0.0)))).collect() };
+    for (to, points, threes) in [(2, 5, 0), (1, 3, 1)] {
+        let mut b = sheet.clone();
+        b.bevel(&up(to), 0.25).unwrap();
+        assert_eq!((b.points.len(), b.faces.len(), euler(&b)), (25 + points, 16 + up(to).len(), 1));
+        assert_eq!(b.faces.iter().filter(|f| f.len() == 3).count(), threes);
+        near(&b, DVec3::new(0.25, -2.0, 0.0));
+        near(&b, DVec3::new(-0.25, 0.0, 0.0));
+        // still flat, still facing up, still as large
+        let area: f64 = (0..b.faces.len() as u32).map(|f| face_normal(&b, f)).map(|n| { assert!(n.z > 0.0); n.z / 2.0 }).sum();
+        assert!((area - 16.0).abs() < 1e-9);
+    }
+    // what cannot be is refused and changes nothing
+    let was = sheet.clone();
+    let mut s = sheet.clone();
+    let rim: BTreeSet<Edge> = sheet.links().edges.iter().filter(|(_, f)| f.len() == 1).map(|x| *x.0).collect();
+    assert!(s.bevel(&rim, 0.2).is_err());
+    let inside = edge(near(&s, DVec3::ZERO), near(&s, DVec3::X));
+    assert!(s.bevel(&BTreeSet::from([inside]), 0.2).is_err());
+    let cross: BTreeSet<Edge> = sheet.links().edges.into_keys().filter(|e| e.contains(&near(&sheet, DVec3::ZERO))).collect();
+    assert!(s.slide(&cross, 0.2).is_err() && s.bevel(&cross, 0.2).is_err() && s.slide(&rim, 1.0).is_err());
+    assert_eq!(s, was);
+}
+
+#[test]
+fn points_are_put_on_edges_and_joined() {
+    let c = Cage::block(DVec3::splat(4.0), [1; 3]);
+    let at = |x: f64, y: f64| near(&c, DVec3::new(x, y, 4.0));
+    // two opposite edges of the top, cut a quarter along: the cut is straight, the sides get a point
+    let pair = [(at(-2.0, -2.0), at(2.0, -2.0)), (at(2.0, 2.0), at(-2.0, 2.0))];
+    let mut d = c.clone();
+    let made = d.insert_points(&pair, 0.25).unwrap();
+    assert_eq!((d.faces.len(), euler(&d), d.faces.iter().filter(|f| f.len() == 5).count()), (7, 2, 2));
+    let x: Vec<f64> = made.iter().map(|p| d.points[*p as usize].x).collect();
+    assert!(x.len() == 2 && (x[0] + 1.0).abs() < 1e-12 && (x[0] - x[1]).abs() < 1e-12, "{x:?}");
+    patches(&d).unwrap();
+    // across a face, corner to corner
+    let mut d = c.clone();
+    d.connect(&BTreeSet::from([at(-2.0, -2.0), at(2.0, 2.0)])).unwrap();
+    assert_eq!((d.faces.len(), euler(&d), d.faces.iter().filter(|f| f.len() == 3).count()), (7, 2, 2));
+    assert!(c.clone().connect(&BTreeSet::from([at(-2.0, -2.0), at(2.0, -2.0)])).is_err());
+}
+
+#[test]
+fn the_surface_goes_through_its_points() {
+    for c in [cube(), Cage::ball(10.0, 2), Cage::plane([10.0, 6.0], [3, 2]), Cage::block(DVec3::new(9.0, 4.0, 2.0), [3, 2, 1])] {
+        let mut d = c.clone();
+        d.interpolate().unwrap();
+        for (p, q) in c.points.iter().zip(d.surface_points()) {
+            assert!(p.distance(q) < 1e-6, "{p} {q}");
+        }
+        assert_eq!((d.faces, d.creases), (c.faces, c.creases));
+    }
+}
+
+/// A quarter of a ring, put round four times, is the ring.
+#[test]
+fn a_part_goes_round_an_axis() {
+    let ring = Cage::torus(20.0, 5.0, 8, 6);
+    let mut part = ring.clone();
+    let middle = |c: &Cage, f: usize| c.faces[f].iter().map(|p| c.points[*p as usize]).sum::<DVec3>();
+    let rest = (0..ring.faces.len()).filter(|f| { let m = middle(&ring, *f); !(m.x > 0.0 && m.y > 0.0) }).map(|f| f as u32).collect();
+    part.delete_faces(&rest).unwrap();
+    assert_eq!(part.faces.len(), 12);
+    part.repeat_round(DVec3::ZERO, DVec3::Z, 4, 1e-4).unwrap();
+    assert_eq!((part.faces.len(), part.points.len(), euler(&part), part.is_closed()), (48, 48, 0, true));
+    let (a, b) = (patches(&part).unwrap().volume(), patches(&ring).unwrap().volume());
+    assert!((a - b).abs() < 1e-6 * b && b > 1000.0, "{a} {b}");
+    assert!(ring.clone().repeat_round(DVec3::ZERO, DVec3::Z, 1, 1e-4).is_err());
+}

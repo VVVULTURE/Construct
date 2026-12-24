@@ -167,6 +167,8 @@ lines are its cage: the smooth body is drawn towards it. While the form is open 
   Hold Alt as you begin to drag faces, and they are drawn out of the form.
 * **Soft over** takes the points round them along, less the further away. **Both sides of** does
   everything on the other side of the form too.
+* **Slide Edge** moves a line of edges sideways, **Bevel Edge** puts a row of faces in its place, and **Insert Point** cuts single faces, without going right round. Their amounts are under *Tools*.
+* **Alike round** makes every change in as many places round an axis, for a form that is alike there; **Circular** makes such a form from one part of it.
 * **Crease** makes edges sharp, **Insert Edge** adds a line where more shape is needed, **Bridge** joins two
   faces, also straight through the form, **Thicken** makes a wall of an open form.
 * **Pipe**, **Draw Sketch** and **Turn Sketch** make the form from a line of a sketch: press one, then click the line.

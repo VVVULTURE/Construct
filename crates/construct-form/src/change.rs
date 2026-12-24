@@ -7,7 +7,7 @@ type Done<T = ()> = Result<T, String>;
 
 impl Cage {
     /// Takes out points no face uses and creases on no edge.
-    fn tidy(&mut self) -> Vec<Option<u32>> {
+    pub(crate) fn tidy(&mut self) -> Vec<Option<u32>> {
         let mut to = vec![None; self.points.len()];
         self.faces.iter().flatten().for_each(|p| to[*p as usize] = Some(0));
         let mut n = 0;
@@ -25,7 +25,7 @@ impl Cage {
     }
 
     /// Runs a change on a copy and keeps it only when it is sound.
-    fn soundly<T>(&mut self, f: impl FnOnce(&mut Cage) -> Done<T>) -> Done<T> {
+    pub(crate) fn soundly<T>(&mut self, f: impl FnOnce(&mut Cage) -> Done<T>) -> Done<T> {
         let mut c = self.clone();
         let t = f(&mut c)?;
         c.check()?;

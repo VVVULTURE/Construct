@@ -9,6 +9,7 @@ use std::collections::BTreeMap;
 
 mod edges;
 mod change;
+mod lines;
 mod make;
 mod patch;
 pub use make::Line;

@@ -145,6 +145,10 @@ pub const TOOLS: &[ToolDef] = &[
     ToolDef { key: "form_turn", label: "Turn Sketch", tip: "Turn a sketch's line about an axis: click a curve of it" },
     ToolDef { key: "form_extrude", label: "Extrude", tip: "Draw the picked faces out of the form" },
     ToolDef { key: "form_insert", label: "Insert Edge", tip: "A new line of edges across the picked edge, right round the form" },
+    ToolDef { key: "form_point", label: "Insert Point", tip: "A point on each picked edge, joined where two lie on one face; or join two picked points across a face" },
+    ToolDef { key: "form_slide", label: "Slide Edge", tip: "Move the picked edges along the form towards the next ones; a negative number goes the other way" },
+    ToolDef { key: "form_bevel", label: "Bevel Edge", tip: "A row of faces in place of the picked line of edges" },
+    ToolDef { key: "form_interpolate", label: "Interpolate", tip: "Move the cage so that the surface goes through where its points are" },
     ToolDef { key: "form_subdivide", label: "Subdivide", tip: "Cut the picked faces into smaller ones" },
     ToolDef { key: "form_bridge", label: "Bridge", tip: "Join the two picked faces by a tube, also through the form" },
     ToolDef { key: "form_fill", label: "Fill Hole", tip: "Close the opening at the picked edge with a face" },
@@ -155,6 +159,7 @@ pub const TOOLS: &[ToolDef] = &[
     ToolDef { key: "form_smooth", label: "Smooth", tip: "Even the picked points out between their neighbours" },
     ToolDef { key: "form_thicken", label: "Thicken", tip: "Make a wall of an open form" },
     ToolDef { key: "form_delete", label: "Delete", tip: "Take the picked faces out, or join what an edge or a point divides" },
+    ToolDef { key: "form_round", label: "Circular", tip: "Put the form round an axis, joined where it meets itself; say the axis and how often under Alike round" },
     ToolDef { key: "form_mirror", label: "Mirror", tip: "Add the form's image in the plane through the origin" },
     ToolDef { key: "configs", label: "Configurations", tip: "A table of variants of the design: other sizes, features left out, other materials" },
     ToolDef { key: "component", label: "New Component", tip: "Group the selected bodies: they move together and count as one part" },
@@ -347,8 +352,10 @@ pub fn search(query: &str, current: Space, limit: usize) -> Vec<Found> {
 /// The toolbar while a form is open.
 pub const FORM_TOOLS: &[(&str, &[&str])] = &[
     ("CREATE", &["form_box", "form_plane", "form_cylinder", "form_ball", "form_ring", "form_pipe", "form_draw", "form_turn"]),
-    ("MODIFY", &["form_extrude", "form_insert", "form_subdivide", "form_bridge", "form_fill", "form_weld", "form_crease", "form_uncrease", "form_flatten", "form_smooth", "form_thicken", "form_delete"]),
-    ("SYMMETRY", &["form_mirror"]),
+    ("SYMMETRY", &["form_mirror", "form_round"]),
+    ("CLOSE", &["form_fill", "form_thicken"]),
+    ("MODIFY", &["form_extrude", "form_insert", "form_point", "form_slide", "form_bevel", "form_subdivide", "form_bridge", "form_delete"]),
+    ("SMOOTHNESS", &["form_weld", "form_crease", "form_uncrease", "form_flatten", "form_smooth", "form_interpolate"]),
 ];
 
 pub type Groups = &'static [(&'static str, &'static [&'static str])];

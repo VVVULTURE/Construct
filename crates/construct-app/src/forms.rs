@@ -3,7 +3,7 @@
 
 use super::*;
 use construct_form::{Cage, Edge, SHARP, edge};
-use glam::DQuat;
+use glam::{DMat3, DQuat};
 use std::collections::BTreeSet;
 
 /// What is picked of the cage.
@@ -69,8 +69,12 @@ pub(super) struct FormUi {
     grip: Grip,
     /// Points this near to what is moved come along, less the further away.
     soft: f64,
-    /// Changes happen on both sides of the plane this axis stands on.
-    mirror: Option<usize>,
+    /// Where changes happen besides.
+    alike: Option<Alike>,
+    /// About which axis and how often a form goes round.
+    round: (usize, u32),
+    slide: f64,
+    bevel: f64,
     back: Vec<(Cage, Picked)>,
     ahead: Vec<(Cage, Picked)>,
     /// A tool that waits for what it is to work on.
@@ -116,7 +120,7 @@ struct Known {
 
 impl Default for FormUi {
     fn default() -> Self {
-        FormUi { picked: Picked::default(), want: 0, grip: Grip::Move, soft: 0.0, mirror: None, back: vec![], ahead: vec![], pending: None, shape: SHAPES[0].1, at: [0.0; 2], fresh: true, out: 5.0, cut: 0.5, sharp: SHARP, rows: 1, wall: 2.0, line: (8, 2), high: 20.0, angle: 360.0, about: 2, pipe: 3.0, ends: true, by: [0.0; 3], turn: (2, 0.0), scale: 1.0, moving: None, free: None, typing: false, known: Default::default() }
+        FormUi { picked: Picked::default(), want: 0, grip: Grip::Move, soft: 0.0, alike: None, round: (2, 6), slide: 0.3, bevel: 0.25, back: vec![], ahead: vec![], pending: None, shape: SHAPES[0].1, at: [0.0; 2], fresh: true, out: 5.0, cut: 0.5, sharp: SHARP, rows: 1, wall: 2.0, line: (8, 2), high: 20.0, angle: 360.0, about: 2, pipe: 3.0, ends: true, by: [0.0; 3], turn: (2, 0.0), scale: 1.0, moving: None, free: None, typing: false, known: Default::default() }
     }
 }
 
@@ -191,15 +195,29 @@ impl Picked {
         self.edges.iter().copied().chain(self.faces.iter().flat_map(of)).collect()
     }
 
-    /// The same on the other side of a plane through the origin too, as far as it is there.
-    fn with_image(&self, c: &Cage, axis: Option<usize>) -> Picked {
-        let Some(axis) = axis else { return self.clone() };
-        let to = images(c, axis);
+    /// The same wherever the form is alike, as far as it is there.
+    fn with_image(&self, c: &Cage, alike: Option<Alike>) -> Picked {
+        let Some(alike) = alike else { return self.clone() };
         let mut all = self.clone();
-        all.points.extend(self.points.iter().filter_map(|p| to[*p as usize]));
-        all.edges.extend(self.edges.iter().filter_map(|e| Some(edge(to[e[0] as usize]?, to[e[1] as usize]?))));
-        let sets: std::collections::HashMap<BTreeSet<u32>, u32> = c.faces.iter().zip(0..).map(|(f, k)| (f.iter().copied().collect(), k)).collect();
-        all.faces.extend(self.faces.iter().filter_map(|f| c.faces[*f as usize].iter().map(|p| to[*p as usize]).collect::<Option<BTreeSet<u32>>>().and_then(|s| sets.get(&s).copied())));
+        let sets: std::collections::HashMap<BTreeSet<u32>, u32> = if self.faces.is_empty() { Default::default() } else { c.faces.iter().zip(0..).map(|(f, k)| (f.iter().copied().collect(), k)).collect() };
+        for m in alike.maps() {
+            let to = images(c, &m);
+            all.points.extend(self.points.iter().filter_map(|p| to[*p as usize]));
+            all.edges.extend(self.edges.iter().filter_map(|e| Some(edge(to[e[0] as usize]?, to[e[1] as usize]?))));
+            all.faces.extend(self.faces.iter().filter_map(|f| c.faces[*f as usize].iter().map(|p| to[*p as usize]).collect::<Option<BTreeSet<u32>>>().and_then(|s| sets.get(&s).copied())));
+        }
+        all
+    }
+
+    /// The edges picked and those alike, each from the end that is alike as well.
+    fn directed(&self, c: &Cage, alike: Option<Alike>) -> Vec<(u32, u32)> {
+        let mut all: Vec<(u32, u32)> = self.edges.iter().map(|e| (e[0], e[1])).collect();
+        for m in alike.into_iter().flat_map(Alike::maps) {
+            let to = images(c, &m);
+            all.extend(self.edges.iter().filter_map(|e| Some((to[e[0] as usize]?, to[e[1] as usize]?))));
+        }
+        let mut seen = BTreeSet::new();
+        all.retain(|(a, b)| seen.insert(edge(*a, *b)));
         all
     }
 }
@@ -219,23 +237,54 @@ impl With for Cage {
     }
 }
 
-/// The point that is each one's image in the plane through the origin square to an axis.
-fn images(c: &Cage, axis: usize) -> Vec<Option<u32>> {
-    let key = |p: DVec3| p.to_array().map(|v| (v * 1e4).round() as i64);
-    let at: std::collections::HashMap<[i64; 3], u32> = c.points.iter().zip(0..).map(|(p, k)| (key(*p), k)).collect();
-    c.points
-        .iter()
-        .map(|p| {
-            let mut q = *p;
-            q[axis] = -q[axis];
-            at.get(&key(q)).copied()
+/// What of a form is alike, so that a change in one place is made in the others too.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Alike {
+    /// Both sides of the plane through the origin square to an axis.
+    Both(usize),
+    /// So many places round an axis through the origin.
+    Round(usize, u32),
+}
+
+impl Alike {
+    /// The turns or the image that take one place to each of the others.
+    fn maps(self) -> Vec<DMat3> {
+        match self {
+            Alike::Both(axis) => vec![DMat3::from_diagonal({ let mut d = DVec3::ONE; d[axis] = -1.0; d })],
+            Alike::Round(axis, n) => (1..n).map(|i| DMat3::from_axis_angle(DVec3::AXES[axis], std::f64::consts::TAU * f64::from(i) / f64::from(n))).collect(),
+        }
+    }
+}
+
+/// The point that is where a map takes each one. Of several in one place, as when faces begin to
+/// be drawn out, the first goes with the first there.
+fn images(c: &Cage, map: &DMat3) -> Vec<Option<u32>> {
+    const NEAR: f64 = 1e-4;
+    let cell = |p: DVec3| (p / NEAR).to_array().map(|v| v.floor() as i64);
+    let mut at: std::collections::HashMap<[i64; 3], Vec<u32>> = std::collections::HashMap::with_capacity(c.points.len());
+    c.points.iter().zip(0..).for_each(|(p, k)| at.entry(cell(*p)).or_default().push(k));
+    let there = |q: DVec3| -> Vec<u32> {
+        let k = cell(q);
+        let mut all: Vec<u32> = (0..27).filter_map(|d| at.get(&[k[0] + d % 3 - 1, k[1] + d / 3 % 3 - 1, k[2] + d / 9 - 1])).flatten().copied().filter(|j| c.points[*j as usize].distance(q) <= NEAR).collect();
+        all.sort_unstable();
+        all
+    };
+    (0..c.points.len())
+        .map(|j| {
+            let p = c.points[j];
+            let to = there(*map * p);
+            if to.len() < 2 {
+                return to.first().copied();
+            }
+            let rank = there(p).iter().position(|k| *k as usize == j)?;
+            to.get(rank).copied()
         })
         .collect()
 }
 
 /// The cage with some points taken along by a change of place: wholly those picked, partly those
-/// within `soft` of them, and the same on the other side.
-fn carried(c: &Cage, points: &BTreeSet<u32>, soft: f64, mirror: Option<usize>, to: impl Fn(DVec3) -> DVec3) -> Cage {
+/// within `soft` of them, and the same wherever it is alike.
+fn carried(c: &Cage, points: &BTreeSet<u32>, soft: f64, alike: Option<Alike>, to: impl Fn(DVec3) -> DVec3) -> Cage {
     let mut much = vec![0.0f64; c.points.len()];
     for (k, m) in much.iter_mut().enumerate() {
         *m = if points.contains(&(k as u32)) {
@@ -251,23 +300,37 @@ fn carried(c: &Cage, points: &BTreeSet<u32>, soft: f64, mirror: Option<usize>, t
     for (k, m) in much.iter().enumerate().filter(|(_, m)| **m > 0.0) {
         out.points[k] = c.points[k].lerp(to(c.points[k]), *m);
     }
-    if let Some(a) = mirror {
-        let to = images(c, a);
-        for k in 0..c.points.len() {
-            let was = c.points[k][a];
-            match to[k] {
-                Some(j) if j as usize == k => out.points[k][a] = was,
-                // the side that is moved more says where; the far side of the plane when equal
-                Some(j) if much[k] > much[j as usize] || much[k] == much[j as usize] && was > 0.0 => {
-                    let mut q = out.points[k];
-                    q[a] = -q[a];
-                    out.points[j as usize] = q;
-                }
+    everywhere(c, &mut out, &much, alike);
+    out
+}
+
+/// Makes a move of points the same wherever the form is alike. `much` says how much each was
+/// moved: of those that belong together the one moved most says where to.
+fn everywhere(was: &Cage, out: &mut Cage, much: &[f64], alike: Option<Alike>) {
+    let Some(alike) = alike else { return };
+    let maps: Vec<(DMat3, Vec<Option<u32>>)> = alike.maps().into_iter().map(|m| { let to = images(was, &m); (m, to) }).collect();
+    let moved = out.points.clone();
+    // of two moved as much, the one before the plane, or the first
+    let ahead = |k: usize| match alike {
+        Alike::Both(axis) => (much[k], was.points[k][axis], -(k as f64)),
+        Alike::Round(..) => (much[k], 0.0, -(k as f64)),
+    };
+    for j in 0..moved.len() {
+        let mut best = (ahead(j), moved[j]);
+        let mut own = vec![];
+        for (m, to) in &maps {
+            match to[j] {
+                Some(k) if k as usize == j => own.push(m),
+                // it is where this map takes j, so it comes back the other way
+                Some(k) if ahead(k as usize) > best.0 => best = (ahead(k as usize), m.transpose() * moved[k as usize]),
                 _ => {}
             }
         }
+        if best.0.0 > 0.0 {
+            // on the plane or the axis it stays there
+            out.points[j] = (best.1 + own.iter().map(|m| **m * best.1).sum::<DVec3>()) / (1 + own.len()) as f64;
+        }
     }
-    out
 }
 
 impl App {
@@ -371,6 +434,8 @@ impl App {
         let (enough, ask) = match k {
             "form_extrude" | "form_subdivide" => (!p.faces.is_empty(), "Click the faces, then the tool again; or one face"),
             "form_insert" => (!p.edges.is_empty(), "Click the edge to cut across"),
+            "form_slide" | "form_bevel" => (!p.edges.is_empty(), "Click the edges, then the tool again; or one edge"),
+            "form_point" => (!p.edges.is_empty() || p.points.len() >= 2, "Click an edge for a point on it, or two points of a face to join"),
             "form_bridge" => (p.faces.len() == 2, "Click the two faces to join"),
             "form_fill" => (!p.edges.is_empty(), "Click an edge at the opening"),
             "form_weld" => (p.all_points(c).len() >= 2, "Click the points to make one"),
@@ -455,7 +520,7 @@ impl App {
 
     fn form_do(&mut self, k: &'static str) {
         self.form_change(|c, ui| {
-            let p = ui.picked.with_image(c, ui.mirror);
+            let p = ui.picked.with_image(c, ui.alike);
             let keep = ui.picked.clone();
             let none = Picked::default();
             match k {
@@ -467,10 +532,11 @@ impl App {
                 }
                 "form_insert" => {
                     let mut made = BTreeSet::new();
-                    for e in &p.edges {
+                    for (a, b) in ui.picked.directed(c, ui.alike) {
                         // one across the same faces is cut by the line of the first
-                        if c.links().edges.contains_key(e) {
-                            made.extend(c.insert_edge(*e, ui.cut)?);
+                        let e = edge(a, b);
+                        if c.links().edges.contains_key(&e) {
+                            made.extend(c.insert_edge(e, if e[0] == a { ui.cut } else { 1.0 - ui.cut })?);
                         }
                     }
                     let l = c.links();
@@ -495,9 +561,29 @@ impl App {
                 "form_smooth" => c.smooth(&p.all_points(c), 0.5).map(|()| keep),
                 "form_thicken" => c.thicken(ui.wall).map(|()| none),
                 "form_mirror" => {
-                    let axis = [DVec3::X, DVec3::Y, DVec3::Z][ui.mirror.unwrap_or(0)];
-                    c.mirror(DVec3::ZERO, axis, 1e-4).map(|()| none)
+                    let axis = if let Some(Alike::Both(a)) = ui.alike { a } else { 0 };
+                    c.mirror(DVec3::ZERO, DVec3::AXES[axis], 1e-4).map(|()| none)
                 }
+                "form_round" => c.repeat_round(DVec3::ZERO, DVec3::AXES[ui.round.0], ui.round.1, 1e-4).map(|()| none),
+                "form_slide" => {
+                    let was = c.clone();
+                    c.slide(&ui.picked.edges, ui.slide)?;
+                    let mut much = vec![0.0; was.points.len()];
+                    ui.picked.edges.iter().flatten().for_each(|p| much[*p as usize] = 1.0);
+                    everywhere(&was, c, &much, ui.alike);
+                    Ok(keep)
+                }
+                "form_bevel" => {
+                    let before = c.faces.len() as u32;
+                    c.bevel(&p.edges, ui.bevel)?;
+                    Ok(Picked { faces: (before..c.faces.len() as u32).collect(), ..none })
+                }
+                "form_point" if !p.edges.is_empty() => {
+                    let edges = ui.picked.directed(c, ui.alike);
+                    Ok(Picked { points: c.insert_points(&edges, ui.cut)?, ..none })
+                }
+                "form_point" => c.connect(&p.points).map(|()| none),
+                "form_interpolate" => c.interpolate().map(|()| keep),
                 "form_delete" if !p.faces.is_empty() => c.delete_faces(&p.faces).map(|()| none),
                 "form_delete" if !p.edges.is_empty() => c.delete_edges(&p.edges).map(|()| none),
                 "form_delete" => c.delete_points(&p.points).map(|()| none),
@@ -744,7 +830,7 @@ impl App {
         if self.form.moving.as_ref().is_none_or(|m| m.1 != key) {
             let Some(mut c) = self.form_cage().cloned() else { return };
             let was = c.clone();
-            let faces = self.form.picked.with_image(&c, self.form.mirror).faces;
+            let faces = self.form.picked.with_image(&c, self.form.alike).faces;
             if ui.input(|i| i.modifiers.alt) && !faces.is_empty() && let Err(e) = c.extrude(&faces, DVec3::ZERO, 0.0) {
                 self.error(e);
             }
@@ -758,7 +844,7 @@ impl App {
         // drawn out, the faces have points of their own
         let own = self.form.picked.all_points(start);
         let points = if own.len() == points.len() { &own } else { points };
-        let now = carried(start, points, self.form.soft, self.form.mirror, to);
+        let now = carried(start, points, self.form.soft, self.form.alike, to);
         self.form_put(now);
     }
 
@@ -766,7 +852,24 @@ impl App {
     pub(super) fn form_bar(&mut self, ui: &mut egui::Ui) {
         let mut run = None;
         let mut marks = vec![];
+        let mut done = None;
+        ui.vertical(|ui| {
+            let r = ui.add(egui::Button::new(RichText::new("Finish Form").strong().color(Color32::WHITE)).fill(Color32::from_rgb(46, 125, 70)).min_size(egui::vec2(104.0, 26.0)));
+            marks.push(("form-finish".into(), r.rect));
+            if r.clicked() {
+                done = Some(true);
+            }
+            if ui.button("Cancel").clicked() {
+                done = Some(false);
+            }
+        });
+        // clear of the dialog, which is at the right
+        let end = ui.ctx().content_rect().right() - 356.0;
         for (group, tools) in crate::workspace::FORM_TOOLS {
+            let wide = tools.len() as f32 * if self.ui_cfg.icon_labels { 54.0 } else { 36.0 };
+            if ui.cursor().left() + wide > end && ui.cursor().left() > ui.max_rect().left() + 1.0 {
+                ui.end_row();
+            }
             ui.vertical(|ui| {
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 2.0;
@@ -783,17 +886,6 @@ impl App {
             let (sep, _) = ui.allocate_exact_size(egui::vec2(1.0, 52.0), egui::Sense::hover());
             ui.painter().rect_filled(sep.shrink2(egui::vec2(0.0, 6.0)), 0.0, Color32::from_rgb(52, 56, 64));
         }
-        let mut done = None;
-        ui.vertical(|ui| {
-            let r = ui.add(egui::Button::new(RichText::new("Finish Form").strong().color(Color32::WHITE)).fill(Color32::from_rgb(46, 125, 70)).min_size(egui::vec2(104.0, 26.0)));
-            marks.push(("form-finish".into(), r.rect));
-            if r.clicked() {
-                done = Some(true);
-            }
-            if ui.button("Cancel").clicked() {
-                done = Some(false);
-            }
-        });
         self.mark_handles(marks);
         if let Some(k) = run {
             self.form_tool(k);
@@ -928,7 +1020,7 @@ pub(super) fn panel(ui: &mut egui::Ui, f: &mut FormUi, cage: &mut Cage, marks: &
                     marks.push(("form-by-go".into(), r.rect));
                     if r.clicked() {
                         let by = DVec3::from(f.by);
-                        now = Some(carried(cage, &points, f.soft, f.mirror, |p| p + by));
+                        now = Some(carried(cage, &points, f.soft, f.alike, |p| p + by));
                     }
                 });
             }
@@ -940,7 +1032,7 @@ pub(super) fn panel(ui: &mut egui::Ui, f: &mut FormUi, cage: &mut Cage, marks: &
                     ui.add(egui::DragValue::new(&mut f.turn.1).suffix("°"));
                     if ui.button("Turn").clicked() {
                         let q = DQuat::from_axis_angle([DVec3::X, DVec3::Y, DVec3::Z][f.turn.0], f.turn.1.to_radians());
-                        now = Some(carried(cage, &points, f.soft, f.mirror, |p| mid + q * (p - mid)));
+                        now = Some(carried(cage, &points, f.soft, f.alike, |p| mid + q * (p - mid)));
                     }
                 });
             }
@@ -949,7 +1041,7 @@ pub(super) fn panel(ui: &mut egui::Ui, f: &mut FormUi, cage: &mut Cage, marks: &
                     ui.add(egui::DragValue::new(&mut f.scale).range(0.001..=1000.0).speed(0.01).prefix("times "));
                     if ui.button("Scale").clicked() {
                         let s = f.scale;
-                        now = Some(carried(cage, &points, f.soft, f.mirror, |p| mid + (p - mid) * s));
+                        now = Some(carried(cage, &points, f.soft, f.alike, |p| mid + (p - mid) * s));
                     }
                 });
             }
@@ -967,12 +1059,29 @@ pub(super) fn panel(ui: &mut egui::Ui, f: &mut FormUi, cage: &mut Cage, marks: &
     });
     ui.horizontal(|ui| {
         ui.label("Both sides of");
-        for (l, m) in [("none", None), ("X", Some(0)), ("Y", Some(1)), ("Z", Some(2))] {
-            let r = ui.selectable_label(f.mirror == m, l).on_hover_text("what is done on one side of the plane through the origin square to this axis is done on the other too, where the form is alike there");
+        for (l, m) in [("none", None), ("X", Some(Alike::Both(0))), ("Y", Some(Alike::Both(1))), ("Z", Some(Alike::Both(2)))] {
+            let r = ui.selectable_label(f.alike == m, l).on_hover_text("what is done on one side of the plane through the origin square to this axis is done on the other too, where the form is alike there");
             marks.push((format!("form-both-{}", l.to_lowercase()), r.rect));
             if r.clicked() {
-                f.mirror = m;
+                f.alike = m;
             }
+        }
+    });
+    ui.horizontal(|ui| {
+        ui.label("Alike round");
+        for (i, l) in ["X", "Y", "Z"].iter().enumerate() {
+            let on = matches!(f.alike, Some(Alike::Round(a, _)) if a == i);
+            let r = ui.selectable_label(on, *l).on_hover_text("what is done in one place is done as often round this axis, where the form is alike there");
+            marks.push((format!("form-round-{}", l.to_lowercase()), r.rect));
+            if r.clicked() {
+                f.round.0 = i;
+                f.alike = (!on).then_some(Alike::Round(i, f.round.1));
+            }
+        }
+        let r = ui.add(egui::DragValue::new(&mut f.round.1).range(2..=360).speed(0.05).suffix(" times"));
+        marks.push(("form-round-n".into(), r.rect));
+        if r.changed() && let Some(Alike::Round(a, _)) = f.alike {
+            f.alike = Some(Alike::Round(a, f.round.1));
         }
     });
     egui::CollapsingHeader::new("Tools").default_open(true).show(ui, |ui| {
@@ -983,22 +1092,11 @@ pub(super) fn panel(ui: &mut egui::Ui, f: &mut FormUi, cage: &mut Cage, marks: &
                 ui.end_row();
             };
             row(ui, "Extrude by", "form-out", egui::DragValue::new(&mut f.out).speed(0.1).suffix(" mm"));
-            row(ui, "Insert Edge at", "form-cut", egui::DragValue::new(&mut f.cut).range(0.001..=0.999).speed(0.005));
+            row(ui, "Slide Edge by", "form-slide-by", egui::DragValue::new(&mut f.slide).range(-0.95..=0.95).speed(0.005));
+            row(ui, "Bevel Edge by", "form-bevel-by", egui::DragValue::new(&mut f.bevel).range(0.01..=0.49).speed(0.003));
+            row(ui, "Insert at", "form-cut", egui::DragValue::new(&mut f.cut).range(0.001..=0.999).speed(0.005));
             row(ui, "Bridge rows", "form-rows", egui::DragValue::new(&mut f.rows).range(1..=32).speed(0.05));
             row(ui, "Thicken by", "form-wall", egui::DragValue::new(&mut f.wall).speed(0.1).suffix(" mm"));
-            row(ui, "Faces along a line", "form-line", egui::DragValue::new(&mut f.line.0).range(1..=64).speed(0.05));
-            row(ui, "Rows of them", "form-line-rows", egui::DragValue::new(&mut f.line.1).range(1..=64).speed(0.05));
-            row(ui, "Draw Sketch by", "form-high", egui::DragValue::new(&mut f.high).speed(0.1).suffix(" mm"));
-            row(ui, "Turn Sketch by", "form-angle", egui::DragValue::new(&mut f.angle).range(-360.0..=360.0).suffix("°"));
-            row(ui, "Pipe radius", "form-pipe-r", egui::DragValue::new(&mut f.pipe).range(0.01..=1e5).speed(0.05).suffix(" mm"));
-            ui.label("Turn it about");
-            ui.horizontal(|ui| {
-                for (i, l) in ["X", "Y", "Z"].iter().enumerate() {
-                    ui.selectable_value(&mut f.about, i, *l);
-                }
-                ui.checkbox(&mut f.ends, "Closed ends");
-            });
-            ui.end_row();
             ui.label("Crease");
             ui.horizontal(|ui| {
                 let mut soft = f.sharp < SHARP;
@@ -1016,6 +1114,31 @@ pub(super) fn panel(ui: &mut egui::Ui, f: &mut FormUi, cage: &mut Cage, marks: &
             ui.end_row();
         });
     });
+    // opened by the tools it is for
+    let wanted = f.pending.is_some_and(|k| FROM_SKETCH.contains(&k)).then_some(true);
+    let r = egui::CollapsingHeader::new("From a sketch").open(wanted).show(ui, |ui| {
+        egui::Grid::new("form-sketch").num_columns(2).show(ui, |ui| {
+            let mut row = |ui: &mut egui::Ui, l: &str, key: &str, w: egui::DragValue<'_>| {
+                ui.label(l);
+                marks.push((key.into(), ui.add(w).rect));
+                ui.end_row();
+            };
+            row(ui, "Faces along a line", "form-line", egui::DragValue::new(&mut f.line.0).range(1..=64).speed(0.05));
+            row(ui, "Rows of them", "form-line-rows", egui::DragValue::new(&mut f.line.1).range(1..=64).speed(0.05));
+            row(ui, "Draw Sketch by", "form-high", egui::DragValue::new(&mut f.high).speed(0.1).suffix(" mm"));
+            row(ui, "Turn Sketch by", "form-angle", egui::DragValue::new(&mut f.angle).range(-360.0..=360.0).suffix("°"));
+            row(ui, "Pipe radius", "form-pipe-r", egui::DragValue::new(&mut f.pipe).range(0.01..=1e5).speed(0.05).suffix(" mm"));
+            ui.label("Turn it about");
+            ui.horizontal(|ui| {
+                for (i, l) in ["X", "Y", "Z"].iter().enumerate() {
+                    ui.selectable_value(&mut f.about, i, *l);
+                }
+                ui.checkbox(&mut f.ends, "Closed ends");
+            });
+            ui.end_row();
+        });
+    });
+    marks.push(("form-from-sketch".into(), r.header_response.rect));
     ui.label(RichText::new("Click to pick, Shift for more, double-click an edge for its whole line. Drag the handles to move; hold Alt as you begin to draw faces out. Ctrl+Z steps back inside the form.").weak().small());
     if !f.known(cage).closed {
         ui.label(RichText::new("The form is open: it becomes a surface. Fill Hole or Thicken makes a solid of it.").weak().small());
@@ -1119,7 +1242,7 @@ mod tests {
         r.a.run_tool("form");
         frames(&mut r);
         volume(&mut r);
-        r.a.form.mirror = Some(0);
+        r.a.form.alike = Some(Alike::Both(0));
         let c = cage(&r);
         let right = (0..c.faces.len() as u32).find(|f| c.faces[*f as usize].iter().all(|p| c.points[*p as usize].x == 10.0)).unwrap();
         r.a.form.picked.faces.insert(right);
@@ -1176,10 +1299,65 @@ mod tests {
         // half way out it is half as much; at 20 and beyond nothing
         assert_eq!((z(0.0, 0.0), z(10.0, 0.0), z(20.0, 0.0), z(20.0, 20.0)), (8.0, 4.0, 0.0, 0.0));
         let side = c.points.iter().position(|p| *p == DVec3::new(10.0, 10.0, 0.0)).unwrap() as u32;
-        let both = carried(&c, &BTreeSet::from([side, mid]), 0.0, Some(0), |p| p + DVec3::new(3.0, 1.0, 2.0));
+        let both = carried(&c, &BTreeSet::from([side, mid]), 0.0, Some(Alike::Both(0)), |p| p + DVec3::new(3.0, 1.0, 2.0));
         assert!(both.points.contains(&DVec3::new(13.0, 11.0, 2.0)) && both.points.contains(&DVec3::new(-13.0, 11.0, 2.0)));
         // one on the plane stays on it
         assert_eq!(both.points[mid as usize], DVec3::new(0.0, 1.0, 2.0));
+        // round an axis: the four corners go out and up, the middle only up
+        let round = carried(&c, &BTreeSet::from([side, mid]), 0.0, Some(Alike::Round(2, 4)), |p| p + DVec3::new(3.0, 1.0, 2.0));
+        for want in [[13.0, 11.0], [-11.0, 13.0], [-13.0, -11.0], [11.0, -13.0]] {
+            assert!(round.points.iter().any(|p| p.distance(DVec3::new(want[0], want[1], 2.0)) < 1e-9), "{want:?}");
+        }
+        assert!(round.points[mid as usize].distance(DVec3::Z * 2.0) < 1e-9);
+        assert_eq!(round.points.iter().filter(|p| p.z != 0.0).count(), 5);
+    }
+
+    /// The tools for lines of edges, on one side and wherever the form is alike.
+    #[test]
+    fn lines_change_alike_in_every_place() {
+        let mut r = Run::new();
+        r.a.run_tool("form");
+        volume(&mut r);
+        r.a.form_put(Cage::block(DVec3::new(20.0, 20.0, 30.0), [1, 1, 3]));
+        frames(&mut r);
+        let up = |c: &Cage, x: f64, y: f64| { let at = |z: f64| c.points.iter().position(|p| p.distance(DVec3::new(x, y, z)) < 1e-9).unwrap() as u32; (at(10.0), at(20.0)) };
+        // off the middle, one upright edge and its images are cut at the same height
+        for alike in [Alike::Both(0), Alike::Round(2, 4)] {
+            let c = cage(&r);
+            let (a, b) = up(&c, 10.0, 10.0);
+            r.a.form.alike = Some(alike);
+            r.a.form.picked = Picked { edges: BTreeSet::from([edge(a, b)]), ..Default::default() };
+            r.a.form.cut = if a < b { 0.2 } else { 0.8 };
+            r.a.form_tool("form_point");
+            let made: Vec<DVec3> = r.a.form.picked.points.iter().map(|p| cage(&r).points[*p as usize]).collect();
+            assert_eq!(made.len(), if alike == Alike::Both(0) { 2 } else { 4 });
+            assert!(made.iter().all(|p| (p.z - 12.0).abs() < 1e-9), "{made:?}");
+            assert!(r.a.form_step(false));
+            // moved sideways: the images go the same way round
+            let c = cage(&r);
+            r.a.form.picked = Picked { edges: BTreeSet::from([edge(a, b)]), ..Default::default() };
+            r.a.form.slide = 0.25;
+            r.a.form_tool("form_slide");
+            let now = cage(&r);
+            let moved: Vec<DVec3> = (0..c.points.len()).filter(|k| now.points[*k].distance(c.points[*k]) > 1e-9).map(|k| now.points[k]).collect();
+            assert_eq!(moved.len(), if alike == Alike::Both(0) { 4 } else { 8 }, "{moved:?}");
+            for m in alike.maps() {
+                assert!(moved.iter().all(|p| moved.iter().any(|q| (m * *p).distance(*q) < 1e-9)), "{moved:?}");
+            }
+            assert!(r.a.form_step(false));
+        }
+        // a level line round it, beveled by the button: four more faces, and it is still a body
+        r.a.form.alike = None;
+        let c = cage(&r);
+        r.a.form.picked = Picked { edges: c.links().edges.into_keys().filter(|e| e.iter().all(|p| c.points[*p as usize].z == 10.0)).collect(), ..Default::default() };
+        frames(&mut r);
+        r.a.form_tool("form_bevel");
+        assert_eq!((cage(&r).faces.len(), r.a.form.picked.faces.len()), (c.faces.len() + 4, 4));
+        let v = volume(&mut r);
+        r.a.form_tool("form_interpolate");
+        // through its points it is larger than within them
+        assert!(volume(&mut r) > v * 1.2);
+        assert_eq!(r.a.scene.as_ref().unwrap().errors(), 0);
     }
 
     /// What is kept of how a cage hangs together is what it is, after moves, and after changes of
