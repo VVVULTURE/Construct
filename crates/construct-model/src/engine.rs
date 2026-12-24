@@ -4327,6 +4327,7 @@ impl Engine {
                 for (bid, hs) in by_body {
                     let b = st.bodies[&bid].clone();
                     let out = self.kernel.draft(b.h, &hs, &fr, pull, a).map_err(ke)?;
+                    status.warnings.extend(out.warnings.iter().cloned());
                     let names = self.name(fid, &out, vec![&b.names])?;
                     st.bodies.insert(bid, BodyState { h: out.body, names });
                 }

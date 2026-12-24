@@ -72,7 +72,7 @@ pub struct OgeomSession {
     /// opposite ways, and more than nothing inside.
     joined: std::collections::HashSet<BodyH>,
     /// Whether the rounds beside faces of a body can be taken off and put back as they were.
-    put_back: HashMap<(BodyH, Vec<FaceH>), bool>,
+    put_back: HashMap<(BodyH, Vec<FaceH>, bool), bool>,
 }
 
 /// How many steps a ruled strip is read in along its edge.
@@ -2346,11 +2346,16 @@ impl KernelSession for OgeomSession {
         if faces.is_empty() {
             return Err(KernelError::Invalid("no faces to draft".into()));
         }
-        let (s, fs, es) = self.body_faces_edges(body)?;
-        let picked: Vec<Shape> = faces.iter().map(|h| self.shape(*h).cloned()).collect::<KResult<_>>()?;
-        let plane = ogeom::math::Plane::new(frame(neutral)?);
-        let built = ogeom::offset::apply_draft(&mut self.model, &s, &picked, plane, dir(pull)?, angle, T).map_err(err)?;
-        self.finish(built, &fs, &es)
+        // rounds beside the faces would stay where they are and hang over
+        let lean = rounds::Act::Lean { neutral, pull, angle };
+        if let Some(out) = self.with_rounds(body, faces, &lean)? {
+            return Ok(out);
+        }
+        let mut out = self.lean(body, faces, neutral, pull, angle)?;
+        if self.rounds_beside(body, faces)? {
+            out.warnings.push("rounded edges beside the drafted faces stayed where they were: draft first and round the edges after it".into());
+        }
+        Ok(out)
     }
 
     fn offset_faces(&mut self, body: BodyH, faces: &[FaceH], distance: f64) -> KResult<OpOut> {
@@ -2359,7 +2364,7 @@ impl KernelSession for OgeomSession {
         }
         match self.move_plainly(body, faces, distance) {
             Ok(out) => Ok(out),
-            Err(e) => self.move_with_rounds(body, faces, distance)?.ok_or(e),
+            Err(e) => self.with_rounds(body, faces, &rounds::Act::Push(distance))?.ok_or(e),
         }
     }
 

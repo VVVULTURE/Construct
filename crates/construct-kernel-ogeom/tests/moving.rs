@@ -188,3 +188,34 @@ fn slots_take_their_rounds_along() {
     moved(&mut k, pocket, -2.0, left(8.0), 15, |i| flat(i, DVec3::Z) && i.point.z < 1.0);
     moved(&mut k, pocket, 2.0, left(4.0), 15, |i| flat(i, DVec3::Z) && i.point.z < 1.0);
 }
+
+/// A round beside a drafted face once stayed where it was and hung over the leaning side.
+#[test]
+fn rounds_go_with_drafted_faces() {
+    let mut k = OgeomSession::new();
+    let b = plate(&mut k);
+    let a = 5f64.to_radians();
+    let lean = |k: &mut OgeomSession, b: BodyH, is: &dyn Fn(&FaceInfo) -> bool, volume: f64, faces: usize| {
+        let pick: Vec<FaceH> = k.faces(b).unwrap().into_iter().filter(|f| is(&k.face_info(*f).unwrap())).collect();
+        let o = k.draft(b, &pick, &Frame3::WORLD, DVec3::Z, a).unwrap();
+        let v = k.mass(o.body).unwrap().volume;
+        assert!((v - volume).abs() < 1e-6 * volume, "{v} for {volume}");
+        assert!(o.warnings.is_empty() && k.check(o.body).unwrap().is_empty() && k.faces(o.body).unwrap().len() == faces);
+        assert!(o.lineage.faces.iter().all(|(_, p)| p.iter().any(|p| matches!(p, Parent::Face(_)))));
+    };
+    let upright_flat = |i: &FaceInfo| i.kind == SurfaceKind::Plane && i.normal.z.abs() < 0.1;
+    // a rim of radius 2: how far in the side is at a height, up its lean and over the round
+    let rim = round(&mut k, b, 2.0, |e| e.mid.z > 9.99);
+    let cx = (2.0 + 8.0 * a.sin()) / a.cos();
+    let at = |z: f64| if z < 8.0 + 2.0 * a.sin() { z * a.tan() } else { cx - (4.0 - (z - 8.0).powi(2)).max(0.0).sqrt() };
+    let n = 400_000;
+    let slices: f64 = (0..n).map(|i| { let s = at((f64::from(i) + 0.5) / f64::from(n) * 10.0); (40.0 - 2.0 * s) * (30.0 - 2.0 * s) }).sum::<f64>() * 10.0 / f64::from(n);
+    lean(&mut k, rim, &upright_flat, slices, 10);
+    // one side between two rounded upright edges, of 4: they lean with it, as deep as they were
+    let four = round(&mut k, b, 4.0, upright);
+    let corner = 16.0 * (1.0 - PI / 4.0);
+    let one = 12000.0 - a.tan() * 50.0 * 30.0 - 2.0 * corner * 10.0 - 2.0 * corner * 10.0 / a.cos();
+    lean(&mut k, four, &|i| flat(i, DVec3::X), one, 10);
+    // the rounds drafted too: they become cones, as before
+    lean(&mut k, four, &|i| i.normal.z.abs() < 0.1, 11288.290_1, 10);
+}
