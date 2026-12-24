@@ -17,7 +17,8 @@ pub struct Swing {
 }
 
 pub struct Swung {
-    /// The lowest frequencies (Hz).
+    /// The lowest frequencies (Hz), to hold against a study's.
+    #[cfg(test)]
     pub frequencies: Vec<f64>,
     /// (f/f0)² of the asked frequency f over the design's, gathered: 1 or less is good.
     pub value: f64,
@@ -66,7 +67,10 @@ impl Model {
                 let mut u: Vec<f64> = x.iter().map(|x| if values[j] > 0.0 { x / values[j] } else { 0.0 }).collect();
                 let (_, there) = self.solvers[solver].solve(&f, &mut u, tolerance, 2000, stop);
                 if stop.load(Relaxed) {
-                    return Ok(Swung { frequencies: vec![], value: 0.0, most: 0.0, slope: vec![0.0; density.len()] });
+                    return Ok(Swung {
+                        #[cfg(test)]
+                        frequencies: vec![],
+                        value: 0.0, most: 0.0, slope: vec![0.0; density.len()] });
                 }
                 if !there {
                     return Err("the solver did not converge; try a larger cell size".into());
@@ -121,7 +125,9 @@ impl Model {
             });
         }
         from.shapes = x;
-        Ok(Swung { frequencies: values[..MODES].iter().map(|v| v.sqrt() / (2.0 * std::f64::consts::PI)).collect(), value, most, slope })
+        Ok(Swung {
+            #[cfg(test)]
+            frequencies: values[..MODES].iter().map(|v| v.sqrt() / (2.0 * std::f64::consts::PI)).collect(), value, most, slope })
     }
 }
 

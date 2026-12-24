@@ -705,6 +705,7 @@ dependencies = [
  "chrono",
  "construct-drawing",
  "construct-fea",
+ "construct-generative",
  "construct-geom",
  "construct-io",
  "construct-kernel-ogeom",

@@ -350,6 +350,7 @@ fn run(p: &Problem, l: &Light, stop: &AtomicBool, on: &mut (dyn FnMut(&Progress)
     }
     let mut out = match best {
         Some(b) => b,
+        None if why == Why::Stopped => return Err(construct_fea::STOPPED.into()),
         None => check(p, l, &m, &x, sharp, 0.5, origin, &whole, &still, steps)?,
     };
     if !out.holds && why == Why::StepLimit {

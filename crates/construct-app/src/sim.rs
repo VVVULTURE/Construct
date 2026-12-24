@@ -6,9 +6,9 @@ use construct_slice::report;
 use construct_fea::Field;
 use construct_params::Dim;
 
-const DONE: Color32 = Color32::from_rgb(120, 220, 120);
-const NEED: Color32 = Color32::from_rgb(255, 190, 80);
-const BAD: Color32 = Color32::from_rgb(255, 110, 90);
+pub(super) const DONE: Color32 = Color32::from_rgb(120, 220, 120);
+pub(super) const NEED: Color32 = Color32::from_rgb(255, 190, 80);
+pub(super) const BAD: Color32 = Color32::from_rgb(255, 110, 90);
 const HELD: [f32; 3] = [0.25, 0.78, 0.45];
 const LOADED: [f32; 3] = [0.93, 0.33, 0.27];
 const SLIDES: [f32; 3] = [0.25, 0.72, 0.78];
@@ -61,9 +61,10 @@ fn settled(stress: (f64, f64), moved: (f64, f64)) -> (bool, String) {
 
 #[derive(Default)]
 pub(super) struct SimUi {
-    /// 0 stress, 1 thermal, 2 interference.
+    /// 0 stress, 1 thermal, 2 interference, 3 the lightest shape.
     pub tab: u8,
     pub pick: Option<SimPick>,
+    pub light: super::light::LightUi,
     /// Why the last run failed.
     error: Option<String>,
     /// What the shown results were solved for.
@@ -140,7 +141,7 @@ fn paint(m: &construct_geom::BodyMesh, normals: &[[f32; 3]], field: &Field) -> V
 }
 
 /// A step's state, shown beside its title.
-enum Step {
+pub(super) enum Step {
     Done,
     /// Required, and what is missing.
     Need(&'static str),
@@ -285,7 +286,7 @@ fn step_state(missing: &[Missing], n: u8) -> Step {
 }
 
 /// One numbered step: its title, REQUIRED / done / optional, then its controls.
-fn step(ui: &mut egui::Ui, n: u8, title: &str, state: Step, body: impl FnOnce(&mut egui::Ui)) {
+pub(super) fn step(ui: &mut egui::Ui, n: u8, title: &str, state: Step, body: impl FnOnce(&mut egui::Ui)) {
     ui.add_space(4.0);
     let edge = if matches!(state, Step::Need(_)) { NEED } else { Color32::from_rgb(58, 63, 74) };
     egui::Frame::new().fill(Color32::from_rgb(38, 41, 49)).stroke(egui::Stroke::new(1.0, edge)).corner_radius(6.0).inner_margin(8.0).show(ui, |ui| {
@@ -321,7 +322,7 @@ pub(super) fn mark(ui: &egui::Ui, key: &str, r: &egui::Response) {
 
 /// The run button, and beside it what is still missing. True when pressed. While it solves, a
 /// Stop button sets `stop`.
-fn run_button(ui: &mut egui::Ui, missing: &[Missing], running: bool, label: &str, stop: Option<&Arc<std::sync::atomic::AtomicBool>>) -> bool {
+pub(super) fn run_button(ui: &mut egui::Ui, missing: &[Missing], running: bool, label: &str, stop: Option<&Arc<std::sync::atomic::AtomicBool>>) -> bool {
     ui.add_space(6.0);
     let ready = missing.is_empty() && !running;
     let b = egui::Button::new(RichText::new(label).strong().color(Color32::WHITE)).min_size(egui::vec2(ui.available_width(), 32.0));
@@ -431,7 +432,7 @@ fn detail_ui(ui: &mut egui::Ui, id: &str, cell: &mut String, part: Option<(f64, 
 
 impl App {
     /// The volume and box of a solid body, when it is in the model.
-    fn part_size(&self, body: BodyId) -> Option<(f64, DVec3)> {
+    pub(super) fn part_size(&self, body: BodyId) -> Option<(f64, DVec3)> {
         match &self.scene.as_ref()?.body(body)?.kind {
             SceneBodyKind::Solid { mass: Some(m), .. } => Some((m.volume, m.bbox_max - m.bbox_min)),
             _ => None,
@@ -453,7 +454,7 @@ impl App {
     }
 
     /// A hash of everything in the design that a result depends on.
-    fn design_hash(&mut self) -> u64 {
+    pub(super) fn design_hash(&mut self) -> u64 {
         if let Some((rev, h)) = self.sim.hash
             && rev == self.scene_rev
         {
@@ -469,8 +470,12 @@ impl App {
     pub(super) fn simulation_panel(&mut self, ui: &mut egui::Ui) {
         ui.heading("Simulation");
         ui.horizontal_wrapped(|ui| {
-            for (i, (l, tip)) in [("Strength", "Will it hold? Stress: forces on a part, how much it bends and how close it is to breaking"), ("Heat", "How hot does it get? Thermal: the steady temperatures in a part"), ("Collisions", "Do parts collide? Interference: overlaps and gaps between bodies")].iter().enumerate() {
-                if ui.add(egui::Button::selectable(self.sim.tab == i as u8, *l).min_size(egui::vec2(0.0, 28.0))).on_hover_text(*tip).clicked() {
+            for (i, (l, tip)) in [("Strength", "Will it hold? Stress: forces on a part, how much it bends and how close it is to breaking"), ("Heat", "How hot does it get? Thermal: the steady temperatures in a part"), ("Collisions", "Do parts collide? Interference: overlaps and gaps between bodies"), ("Lightest", "What is the least material that still holds? Takes away what a part does not need")].iter().enumerate() {
+                if {
+                    let r = ui.add(egui::Button::selectable(self.sim.tab == i as u8, *l).min_size(egui::vec2(0.0, 28.0))).on_hover_text(*tip);
+                    mark(ui, &format!("sim-tab-{i}"), &r);
+                    r.clicked()
+                } {
                     self.sim.tab = i as u8;
                     self.sim.pick = None;
                     self.sim.error = None;
@@ -480,6 +485,7 @@ impl App {
         match self.sim.tab {
             0 => self.stress_panel(ui),
             1 => self.thermal_panel(ui),
+            3 => self.light_panel(ui),
             _ => self.interference_panel(ui),
         }
         self.take_marks(ui);
@@ -523,6 +529,17 @@ impl App {
             Some(m) => format!("{m} (the part's own)"),
             None => "Steel (none set on the part)".into(),
         }
+    }
+
+    /// The study of the Strength tab, as it is there or would be.
+    pub(super) fn strength_study(&self) -> Option<StressStudy> {
+        self.study_draft.clone().or_else(|| self.doc.studies.first().cloned())
+    }
+
+    /// How many things that study still needs.
+    pub(super) fn strength_missing(&self, st: &StressStudy) -> usize {
+        let num = |t: &str, d: Dim| self.scene.as_ref().and_then(|s| s.params.eval_field(t, d).ok()).filter(|v| v.is_finite());
+        stress_missing(st, self.part_size(st.body).is_some(), &num).len()
     }
 
     fn stress_panel(&mut self, ui: &mut egui::Ui) {
@@ -824,6 +841,7 @@ impl App {
         if let Some(t) = self.stress_result.as_ref().and_then(|r| self.settling(r)) {
             println!("sim settled: {t:?}");
         }
+        self.light_report();
         println!("sim buckling: {:?} collisions: {:?}", self.buckle_factors, self.interference);
     }
 
@@ -1334,7 +1352,7 @@ impl App {
 
     /// True while a study is being solved.
     pub(super) fn solving(&self) -> bool {
-        self.stress_rx.is_some() || self.thermal_rx.is_some() || self.buckle_rx.is_some() || self.interference_rx.is_some()
+        self.stress_rx.is_some() || self.thermal_rx.is_some() || self.buckle_rx.is_some() || self.interference_rx.is_some() || self.sim.light.running()
     }
 
     /// A click on the model while a step is picking its faces. False when none is.
@@ -1651,7 +1669,7 @@ fn trim(v: f64) -> f64 {
 }
 
 /// The design computed afresh, for a solver on its own thread.
-fn fresh_scene(doc: &Document) -> Scene {
+pub(super) fn fresh_scene(doc: &Document) -> Scene {
     let mut e = construct_model::engine::Engine::new(Box::new(|| Box::new(construct_kernel_ogeom::OgeomSession::new())));
     construct_io::wire_engine(&mut e);
     e.recompute(doc)
