@@ -5,9 +5,9 @@ use crate::TriMesh;
 use glam::{DVec2, DVec3};
 use std::collections::{BTreeMap, HashMap};
 
-/// Corner ids with vertices at the same place (within 1e-5) sharing one.
+/// Corner ids with vertices at the same place (see `TriMesh::slack`) sharing one.
 fn corner_ids(m: &TriMesh) -> Vec<u32> {
-    m.welded(1e-5).indices
+    m.welded(m.slack()).indices
 }
 
 /// The group of every triangle, numbered from 1 in order of appearance: neighbours whose

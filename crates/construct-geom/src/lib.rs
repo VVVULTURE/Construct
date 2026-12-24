@@ -517,6 +517,10 @@ pub trait KernelSession: Send {
     fn export_step(&mut self, bodies: &[(String, BodyH)]) -> KResult<String>;
     /// Bodies read from STEP text, with their product names when present.
     fn import_step(&mut self, text: &str) -> KResult<Vec<(String, BodyH)>>;
+    /// What the last import from STEP or IGES could not bring in, or not exactly, one line each.
+    fn left_out(&self) -> &[String] {
+        &[]
+    }
     /// A rib: a wall of `thickness` grown from an open chain in `plane` until it meets `body`;
     /// in the plane, or along the plane's normal when `along_normal`.
     fn rib(&mut self, _body: BodyH, _plane: &Frame3, _chain: &[PSeg], _thickness: f64, _along_normal: bool) -> KResult<OpOut> {

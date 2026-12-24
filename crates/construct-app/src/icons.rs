@@ -1015,7 +1015,7 @@ pub fn paint(p: &Painter, r: Rect, key: &str) {
             let v: Vec<(f32, f32)> = (0..=24)
                 .map(|i| {
                     let t = i as f32 / 24.0;
-                    (0.10 + 0.80 * t, 0.55 - 0.30 * (t * 6.2832).sin() * (1.0 - 0.3 * t))
+                    (0.10 + 0.80 * t, 0.55 - 0.30 * (t * std::f32::consts::TAU).sin() * (1.0 - 0.3 * t))
                 })
                 .collect();
             s.line(&v, BLUE);

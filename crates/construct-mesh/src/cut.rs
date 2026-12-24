@@ -19,7 +19,7 @@ pub struct Side {
 /// `cap` closes both with a flat face.
 pub fn plane_cut(m: &TriMesh, o: DVec3, n: DVec3, cap: bool) -> [Side; 2] {
     let n = n.normalize();
-    let w = m.welded(1e-5);
+    let w = m.welded(m.slack());
     let mut pos = w.positions;
     let at = |p: [f32; 3]| DVec3::from(p.map(|v| v as f64));
     let size = pos.iter().map(|p| (at(*p) - o).abs().max_element()).fold(0.0, f64::max);

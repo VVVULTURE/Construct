@@ -4643,6 +4643,7 @@ impl Engine {
                 // across kernels through STEP (exact B-rep)
                 let step = sub.kernel.export_step(&picked).map_err(ke)?;
                 let got = self.kernel.import_step(&step).map_err(ke)?;
+                status.warnings.extend(self.kernel.left_out().iter().cloned());
                 if got.len() != picked.len() {
                     status.warnings.push(format!("{} of {} bodies came across", got.len(), picked.len()));
                 }
@@ -4674,6 +4675,7 @@ impl Engine {
                     self.kernel.import_step(&text)
                 }
                 .map_err(ke)?;
+                status.warnings.extend(self.kernel.left_out().iter().cloned());
                 for (n, h) in bodies {
                     let wrong = match self.problems_cache.get(&h) {
                         Some(p) => p.clone(),

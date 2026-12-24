@@ -12,7 +12,7 @@ use ogeom::core::Tolerances;
 use ogeom::geom::{Curve, SurfaceGeometry};
 use ogeom::math::{Axis, Direction, Frame, Point, Vector};
 use ogeom::mesh::Deflection;
-use ogeom::topo::{Model, SameKey, Shape, ShapeType, explore_unique};
+use ogeom::topo::{Model, PartnerKey, SameKey, Shape, ShapeType, explore_unique};
 use std::collections::HashMap;
 
 const T: Tolerances = Tolerances::millimetres();
@@ -22,6 +22,8 @@ pub struct OgeomSession {
     model: Model,
     shapes: Vec<Shape>,
     index: HashMap<SameKey, u32>,
+    /// See `KernelSession::left_out`.
+    left_out: Vec<String>,
 }
 
 /// How many steps a ruled strip is read in along its edge.
@@ -123,6 +125,7 @@ impl OgeomSession {
             model: Model::new(),
             shapes: Vec::new(),
             index: HashMap::new(),
+            left_out: Vec::new(),
         }
     }
 
@@ -2171,8 +2174,13 @@ impl KernelSession for OgeomSession {
         ogeom::io::write_step(&doc, T).map_err(err)
     }
 
+    fn left_out(&self) -> &[String] {
+        &self.left_out
+    }
+
     fn import_step(&mut self, text: &str) -> KResult<Vec<(String, BodyH)>> {
-        let imp = ogeom::io::read_step(text, T).map_err(err)?;
+        self.left_out.clear();
+        let imp = unbroken("STEP", || ogeom::io::read_step(text, T))?;
         let doc = &imp.document;
         let mut named: Vec<(String, Shape)> = Vec::new();
         for root in doc.roots() {
@@ -2186,20 +2194,30 @@ impl KernelSession for OgeomSession {
                 named.push((name, occ.shape));
             }
         }
-        if named.is_empty() {
-            named = imp
-                .solids
-                .iter()
-                .enumerate()
-                .map(|(i, s)| (format!("Solid {}", i + 1), s.clone()))
-                .collect();
+        // a solid or surface that no product of the file has is still in the file
+        let faces = |s: &Shape| explore_unique(doc.model(), s, ShapeType::Face).map_err(err);
+        let mut have = std::collections::HashSet::new();
+        for (_, s) in &named {
+            have.extend(faces(s)?.into_iter().map(PartnerKey));
+        }
+        for (what, list) in [("Solid", &imp.solids), ("Surface", &imp.shells)] {
+            for (i, s) in list.iter().enumerate() {
+                if !faces(s)?.into_iter().any(|f| have.contains(&PartnerKey(f))) {
+                    named.push((format!("{what} {}", i + 1), s.clone()));
+                }
+            }
         }
         if named.is_empty() {
             return Err(KernelError::Failed(
                 "the STEP file contains no solids".into(),
             ));
         }
-        self.absorb(doc.model(), named)
+        let shapes = ["ADVANCED_FACE", "FACE_SURFACE", "CLOSED_SHELL", "OPEN_SHELL", "MANIFOLD_SOLID_BREP", "BREP_WITH_VOIDS", "FACETED_BREP", "SHELL_BASED_SURFACE_MODEL", "TRIANGULATED_FACE", "COMPLEX_TRIANGULATED_FACE", "TESSELLATED_SOLID", "TESSELLATED_SHELL"];
+        let unread: Vec<String> = shapes.iter().filter_map(|k| imp.report.skipped.get(*k).map(|n| format!("{n} {k}"))).collect();
+        let notes = notes(&imp.report.warnings, &unread);
+        let out = self.absorb(doc.model(), named)?;
+        self.left_out = notes;
+        Ok(out)
     }
 
     fn rib(&mut self, body: BodyH, plane: &Frame3, chain: &[PSeg], thickness: f64, along_normal: bool) -> KResult<OpOut> {
@@ -3218,7 +3236,8 @@ impl KernelSession for OgeomSession {
     }
 
     fn import_iges(&mut self, text: &str) -> KResult<Vec<(String, BodyH)>> {
-        let imp = ogeom::io::read_iges(text, T).map_err(err)?;
+        self.left_out.clear();
+        let imp = unbroken("IGES", || ogeom::io::read_iges(text, T))?;
         let named: Vec<(String, Shape)> = imp
             .solids
             .iter()
@@ -3229,8 +3248,52 @@ impl KernelSession for OgeomSession {
         if named.is_empty() {
             return Err(KernelError::Failed(format!("the IGES file contains no solids or surfaces ({} wires)", imp.wires.len())));
         }
-        self.absorb(imp.document.model(), named)
+        // trimmed and bounded surfaces, solids, shells and faces
+        let shapes = ["type 143", "type 144", "type 186", "type 510", "type 514"];
+        let unread: Vec<String> = imp.report.skipped.iter().filter(|(k, _)| shapes.iter().any(|s| *k == s || k.strip_prefix(s).is_some_and(|r| r.starts_with(' ')))).map(|(k, n)| format!("{n} of {k}")).collect();
+        let mut notes = notes(&imp.report.warnings, &unread);
+        notes.splice(0..0, iges_lines_missing(text));
+        if !imp.wires.is_empty() {
+            notes.push(format!("{} curves of the file were left out: only solids and surfaces are brought in", imp.wires.len()));
+        }
+        let out = self.absorb(imp.document.model(), named)?;
+        self.left_out = notes;
+        Ok(out)
     }
+}
+
+/// Runs a reader so that a fault in it is an error like any other: it is given nothing but the
+/// text, so there is nothing it could leave half done.
+fn unbroken<R>(what: &str, read: impl FnOnce() -> ogeom::core::OgeomResult<R>) -> KResult<R> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(read)).unwrap_or_else(|_| Err(ogeom::core::OgeomError::Construction(format!("the {what} reader broke down on this file").into()))).map_err(err)
+}
+
+/// What a reader reports, short enough to show: the first few warnings and how many more.
+fn notes(warnings: &[String], unread: &[String]) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    if !unread.is_empty() {
+        out.push(format!("part of the file could not be read, and something may be missing: {}", unread.join(", ")));
+    }
+    let mut once = std::collections::HashSet::new();
+    let list: Vec<&String> = warnings.iter().filter(|w| once.insert(*w)).collect();
+    out.extend(list.iter().take(5).map(|w| format!("the file was not read exactly: {w}")));
+    if list.len() > 5 {
+        out.push(format!("and {} more like it", list.len() - 5));
+    }
+    out
+}
+
+/// An IGES file ends with the number of lines in each of its sections: what is wrong where they
+/// are not all there, such as a unit that is read as another.
+fn iges_lines_missing(text: &str) -> Option<String> {
+    let of = |l: &str| l.as_bytes().get(72).copied();
+    let last = text.lines().rev().find(|l| of(l) == Some(b'T')).and_then(|l| l.get(..72));
+    let Some(last) = last else { return Some("the file is cut short: its last line is missing".into()) };
+    let says = |k: u8| last.as_bytes().chunks_exact(8).find(|c| c[0] == k).and_then(|c| std::str::from_utf8(&c[1..]).ok()?.trim().parse::<usize>().ok());
+    [(b'S', "start"), (b'G', "global"), (b'D', "directory"), (b'P', "parameter")].into_iter().find_map(|(k, name)| {
+        let (want, got) = (says(k)?, text.lines().filter(|l| of(l) == Some(k)).count());
+        (want != got).then(|| format!("the file is damaged: its {name} section should have {want} lines and has {got}. Check the size and the number of bodies"))
+    })
 }
 
 fn say_more(did: &mut Vec<String>, n: usize, one: &str, many: &str) {

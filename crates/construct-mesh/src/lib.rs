@@ -35,28 +35,52 @@ impl TriMesh {
             v(self.indices[3 * i + 2]),
         ]
     }
-    /// Merges vertices closer than `eps` (exact float equality when `eps` is 0).
+    /// Merges vertices no farther apart than `eps` (only those at the same place when it is 0).
     pub fn welded(&self, eps: f32) -> TriMesh {
-        let q = |v: f32| {
-            if eps > 0.0 {
-                (v / eps).round() as i64
-            } else {
-                v.to_bits() as i64
-            }
-        };
-        let mut map: HashMap<(i64, i64, i64), u32> = HashMap::new();
         let mut out = TriMesh::default();
         let mut remap = Vec::with_capacity(self.positions.len());
+        // a cell holds every place its corners could be merged into, unless it lies within `eps`
+        // of the next one; `+ 0.0` makes one zero of the two that floats have
+        let eps = eps as f64;
+        let cell = if eps > 0.0 { eps * 8.0 } else { 0.0 };
+        let mut map: HashMap<[u64; 3], Vec<u32>> = HashMap::new();
         for p in &self.positions {
-            let k = (q(p[0]), q(p[1]), q(p[2]));
-            let id = *map.entry(k).or_insert_with(|| {
+            let at = p.map(|v| if cell > 0.0 { v as f64 / cell } else { v as f64 });
+            let key = |v: f64| (if cell > 0.0 { v.floor() } else { v } + 0.0).to_bits();
+            let near = |i: u32| {
+                let q: [f32; 3] = out.positions[i as usize];
+                cell == 0.0 || (0..3).map(|k| (q[k] as f64 - p[k] as f64).powi(2)).sum::<f64>() <= eps * eps
+            };
+            let ways = at.map(|v| if cell > 0.0 { [key(v - 0.125), key(v), key(v + 0.125)] } else { [key(v); 3] });
+            let own = ways.map(|w| w[1]);
+            let mut found = map.get(&own).and_then(|l| l.iter().copied().find(|i| near(*i)));
+            if found.is_none() && ways.iter().any(|w| w[0] != w[1] || w[2] != w[1]) {
+                'all: for x in ways[0] {
+                    for y in ways[1] {
+                        for z in ways[2] {
+                            found = map.get(&[x, y, z]).and_then(|l| l.iter().copied().find(|i| near(*i)));
+                            if found.is_some() {
+                                break 'all;
+                            }
+                        }
+                    }
+                }
+            }
+            remap.push(found.unwrap_or_else(|| {
+                let i = out.positions.len() as u32;
                 out.positions.push(*p);
-                (out.positions.len() - 1) as u32
-            });
-            remap.push(id);
+                map.entry(own).or_default().push(i);
+                i
+            }));
         }
         out.indices = self.indices.iter().map(|i| remap[*i as usize]).collect();
         out
+    }
+    /// How far apart two corners may be and still be one: 0.00001 mm, or on a mesh so large that
+    /// the stored coordinates are coarser than that, two of their steps.
+    pub fn slack(&self) -> f32 {
+        let far = self.positions.iter().flatten().fold(0.0f32, |m, v| m.max(v.abs()));
+        if far.is_finite() { (far * 2.5e-7).max(1e-5) } else { 1e-5 }
     }
     fn check(&self) -> Result<(), String> {
         if self.indices.len() % 3 != 0 {
@@ -86,7 +110,16 @@ pub fn read_stl(bytes: &[u8]) -> Result<TriMesh, String> {
     // Binary when the size matches the triangle count; some binary files start with "solid".
     if bytes.len() >= 84 {
         let n = u32::from_le_bytes([bytes[80], bytes[81], bytes[82], bytes[83]]) as usize;
-        if n <= MAX_TRIANGLES && 84 + n * 50 == bytes.len() {
+        let whole = n.checked_mul(50).map(|b| b + 84);
+        // ASCII has no zero bytes; every binary file does, and some have a byte or two too many
+        let text = starts_solid(bytes) && !bytes.contains(&0);
+        if whole.is_none_or(|w| w > bytes.len()) && !text && bytes.contains(&0) {
+            return Err(format!("the STL file is cut short: it should have {n} triangles, and there is room for {}", (bytes.len() - 84) / 50));
+        }
+        if whole == Some(bytes.len()) || (!text && whole.is_some_and(|w| w <= bytes.len())) {
+            if n == 0 {
+                return Err("the STL file has no triangles".into());
+            }
             let mut m = TriMesh {
                 positions: Vec::with_capacity(n * 3),
                 indices: Vec::with_capacity(n * 3),
@@ -110,16 +143,17 @@ pub fn read_stl(bytes: &[u8]) -> Result<TriMesh, String> {
             return Ok(m);
         }
     }
-    let text = std::str::from_utf8(bytes)
-        .map_err(|_| "not a valid STL file (binary size mismatch, and not text)".to_string())?;
-    if !text.trim_start().starts_with("solid") {
+    if !starts_solid(bytes) {
         return Err("not a valid STL file".into());
     }
+    // names and comments come in any encoding
+    let text = String::from_utf8_lossy(bytes);
+    let mut ended = false;
     let mut m = TriMesh::default();
     let mut cur: Vec<[f32; 3]> = Vec::new();
     for (ln, line) in text.lines().enumerate() {
         let mut it = line.split_whitespace();
-        match it.next() {
+        match it.next().map(str::to_ascii_lowercase).as_deref() {
             Some("vertex") => {
                 let mut v = [0f32; 3];
                 for c in &mut v {
@@ -130,6 +164,8 @@ pub fn read_stl(bytes: &[u8]) -> Result<TriMesh, String> {
                 }
                 cur.push(v);
             }
+            Some("endsolid" | "end") => ended = true,
+            Some("solid" | "facet") => ended = false,
             Some("endloop") => {
                 if cur.len() != 3 {
                     return Err(format!("line {}: a facet must have 3 vertices", ln + 1));
@@ -147,10 +183,19 @@ pub fn read_stl(bytes: &[u8]) -> Result<TriMesh, String> {
     }
     let m = m.welded(0.0);
     m.check()?;
+    if !ended || !cur.is_empty() {
+        return Err(format!("the STL file is cut short: it stops after {} triangles without its last line (endsolid)", m.triangle_count()));
+    }
     if m.indices.is_empty() {
         return Err("the STL file has no triangles".into());
     }
     Ok(m)
+}
+
+/// Whether a file starts with the word "solid", in capitals or not, as ASCII STL does.
+fn starts_solid(bytes: &[u8]) -> bool {
+    let b = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes).trim_ascii_start();
+    b.get(..5).is_some_and(|w| w.eq_ignore_ascii_case(b"solid"))
 }
 
 fn normal(t: &[DVec3; 3]) -> DVec3 {
@@ -209,10 +254,17 @@ pub fn write_stl_ascii(m: &TriMesh, name: &str) -> String {
 // ---- OBJ --------------------------------------------------------------------------------
 
 pub fn read_obj(bytes: &[u8]) -> Result<TriMesh, String> {
-    let text =
-        std::str::from_utf8(bytes).map_err(|_| "the OBJ file is not UTF-8 text".to_string())?;
+    // names and comments come in any encoding
+    let text = String::from_utf8_lossy(bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes));
     let mut m = TriMesh::default();
-    for (ln, line) in text.lines().enumerate() {
+    let mut lines = text.lines().enumerate();
+    while let Some((ln, line)) = lines.next() {
+        // a backslash at the end carries a record on in the next line
+        let mut line = std::borrow::Cow::Borrowed(line);
+        while !line.starts_with('#') && line.trim_end().ends_with('\\') {
+            let l = line.trim_end().trim_end_matches('\\').to_string();
+            line = (l + " " + lines.next().map_or("", |n| n.1)).into();
+        }
         let mut it = line.split_whitespace();
         match it.next() {
             Some("v") => {
@@ -245,8 +297,9 @@ pub fn read_obj(bytes: &[u8]) -> Result<TriMesh, String> {
                 if idx.len() < 3 {
                     return Err(format!("line {}: a face needs 3 vertices", ln + 1));
                 }
-                for k in 1..idx.len() - 1 {
-                    m.indices.extend([idx[0], idx[k], idx[k + 1]]);
+                let at: Vec<DVec3> = idx.iter().map(|i| DVec3::from(m.positions[*i as usize].map(f64::from))).collect();
+                for t in polygon(&at) {
+                    m.indices.extend(t.map(|k| idx[k]));
                 }
                 if m.triangle_count() > MAX_TRIANGLES {
                     return Err("too many triangles".into());
@@ -260,6 +313,39 @@ pub fn read_obj(bytes: &[u8]) -> Result<TriMesh, String> {
         return Err("the OBJ file has no faces".into());
     }
     Ok(m)
+}
+
+/// The triangles of a polygon with `p` as corners, facing as it does: all from the first corner
+/// where that covers it, else cut off corner by corner.
+fn polygon(p: &[DVec3]) -> Vec<[usize; 3]> {
+    let n = p.len();
+    let fan = || (1..n - 1).map(|k| [0, k, k + 1]).collect::<Vec<_>>();
+    let cross = |t: [usize; 3]| (p[t[1]] - p[t[0]]).cross(p[t[2]] - p[t[0]]);
+    let up = fan().into_iter().map(cross).sum::<DVec3>().normalize_or_zero();
+    let size = p.iter().map(|q| q.distance(p[0])).fold(0.0, f64::max);
+    let flat = 1e-12 * size * size;
+    if n == 3 || up == DVec3::ZERO || fan().into_iter().all(|t| cross(t).dot(up) > flat) {
+        return fan();
+    }
+    let mut left: Vec<usize> = (0..n).collect();
+    let mut out = Vec::with_capacity(n - 2);
+    while left.len() > 3 {
+        let m = left.len();
+        let at = |i: usize| [left[(i + m - 1) % m], left[i], left[(i + 1) % m]];
+        let ear = |i: &usize| {
+            let t = at(*i);
+            cross(t).dot(up) > flat
+                && left.iter().all(|&q| {
+                    t.iter().any(|&c| c == q || p[c] == p[q]) || (0..3).any(|k| cross([t[k], t[(k + 1) % 3], q]).dot(up) < -flat)
+                })
+        };
+        // a polygon that crosses itself may have none left; corners in a line go last
+        let i = (0..m).find(ear).or_else(|| (0..m).find(|i| cross(at(*i)).dot(up).abs() <= flat)).unwrap_or(0);
+        out.push(at(i));
+        left.remove(i);
+    }
+    out.push([left[0], left[1], left[2]]);
+    out
 }
 
 pub fn write_obj(m: &TriMesh, name: &str) -> String {
@@ -325,7 +411,7 @@ impl Analysis {
 /// Analyses a mesh for 3D printing. `overhang_deg` is the steepest overhang printable without
 /// support, measured from vertical (45° is typical); the build plate is the lowest Z.
 pub fn analyse(m: &TriMesh, overhang_deg: f64) -> Analysis {
-    let w = m.welded(1e-5);
+    let w = m.welded(m.slack());
     let mut a = Analysis {
         triangles: w.triangle_count(),
         vertices: w.positions.len(),
@@ -343,18 +429,23 @@ pub fn analyse(m: &TriMesh, overhang_deg: f64) -> Analysis {
         let t = w.tri(i);
         let c = (t[1] - t[0]).cross(t[2] - t[0]);
         let area = c.length() * 0.5;
+        let ids = &w.indices[3 * i..3 * i + 3];
         if area < 1e-12 {
             a.degenerate_triangles += 1;
-            continue;
+            // three corners in a line have no area, and yet close the mesh between a long edge
+            // and the two halves of it
+            if ids[0] == ids[1] || ids[1] == ids[2] || ids[2] == ids[0] {
+                continue;
+            }
+        } else {
+            a.area += area;
+            a.volume += t[0].dot(t[1].cross(t[2])) / 6.0;
+            let n = c / (2.0 * area);
+            let on_bed = t.iter().all(|p| (p.z - mn.z).abs() < 1e-4);
+            if n.z < -cos_limit && !on_bed {
+                a.overhang_area += area;
+            }
         }
-        a.area += area;
-        a.volume += t[0].dot(t[1].cross(t[2])) / 6.0;
-        let n = c / (2.0 * area);
-        let on_bed = t.iter().all(|p| (p.z - mn.z).abs() < 1e-4);
-        if n.z < -cos_limit && !on_bed {
-            a.overhang_area += area;
-        }
-        let ids = &w.indices[3 * i..3 * i + 3];
         for k in 0..3 {
             let (u, v) = (ids[k], ids[(k + 1) % 3]);
             let key = (u.min(v), u.max(v));
@@ -408,9 +499,10 @@ pub fn analyse(m: &TriMesh, overhang_deg: f64) -> Analysis {
 }
 
 /// Repairs what can be repaired safely: welds near-coincident vertices, drops degenerate and
-/// duplicate triangles, and makes orientation consistent and outward. Holes are not filled.
+/// duplicate triangles, and makes every shell consistent, facing out, or in where it is the wall
+/// of a hollow. Holes are not filled.
 pub fn repair(m: &TriMesh) -> TriMesh {
-    let mut w = m.welded(1e-5);
+    let mut w = m.welded(m.slack());
     let mut seen = std::collections::HashSet::new();
     let mut tris: Vec<[u32; 3]> = Vec::new();
     for t in w.indices.chunks_exact(3) {
@@ -424,6 +516,8 @@ pub fn repair(m: &TriMesh) -> TriMesh {
             tris.push([a, b, c]);
         }
     }
+    let at = |k: u32| DVec3::from(w.positions[k as usize].map(f64::from));
+    without_slivers(&mut tris, m.slack() as f64, &at);
     // Orientation: flood fill across manifold edges, flipping to agree with the seed.
     let mut by_edge: HashMap<(u32, u32), Vec<usize>> = HashMap::new();
     for (i, t) in tris.iter().enumerate() {
@@ -439,6 +533,7 @@ pub fn repair(m: &TriMesh) -> TriMesh {
             continue;
         }
         done[s] = true;
+        let mut turned = 0;
         let mut comp = vec![s];
         let mut stack = vec![s];
         while let Some(i) = stack.pop() {
@@ -460,6 +555,7 @@ pub fn repair(m: &TriMesh) -> TriMesh {
                     let same_dir = (0..3).any(|q| tj[q] == u && tj[(q + 1) % 3] == v);
                     if same_dir {
                         tris[j] = [tj[0], tj[2], tj[1]];
+                        turned += 1;
                     }
                     done[j] = true;
                     comp.push(j);
@@ -467,28 +563,144 @@ pub fn repair(m: &TriMesh) -> TriMesh {
                 }
             }
         }
+        // the way most of it faced is the way it is meant to
+        if 2 * turned > comp.len() {
+            comp.iter().for_each(|&i| tris[i].swap(1, 2));
+        }
         comps.push(comp);
     }
-    // Each closed component should enclose positive volume; flip those that do not.
-    for comp in comps {
-        let mut vol = 0.0;
-        for &i in &comp {
-            let p = |k: u32| {
-                let q = w.positions[k as usize];
-                DVec3::new(q[0] as f64, q[1] as f64, q[2] as f64)
-            };
-            let t = tris[i];
-            vol += p(t[0]).dot(p(t[1]).cross(p(t[2])));
-        }
-        if vol < 0.0 {
-            for &i in &comp {
-                let t = tris[i];
-                tris[i] = [t[0], t[2], t[1]];
+    let shells: Vec<Shell> = comps.into_iter().map(|c| Shell::new(c, &tris, &at)).collect();
+    let over: Vec<usize> = (0..shells.len())
+        .filter(|&i| {
+            let s = &shells[i];
+            // facing in, it is inside out, unless it is a hollow: inside an odd number of others
+            s.volume < 0.0 && s.shut && {
+                let p = at(tris[s.tris[0]][0]);
+                let round = shells.iter().enumerate().filter(|(j, o)| *j != i && o.shut && o.volume != 0.0 && o.holds(p, &tris, &at)).count();
+                round % 2 == 0
             }
-        }
+        })
+        .collect();
+    for i in over {
+        shells[i].tris.iter().for_each(|&t| tris[t].swap(1, 2));
     }
     w.indices = tris.into_iter().flatten().collect();
     w
+}
+
+/// Takes out triangles whose corners lie in a line: the triangle beyond the long side is parted at
+/// the corner in the middle instead, so the surface stays as closed as it was.
+fn without_slivers(tris: &mut Vec<[u32; 3]>, slack: f64, at: &dyn Fn(u32) -> DVec3) {
+    // the corner nearest the opposite side, turned to the front, if it is on that side
+    let sliver = |t: [u32; 3]| -> Option<[u32; 3]> {
+        let k = (0..3).max_by(|&i, &j| {
+            let far = |k: usize| at(t[(k + 1) % 3]).distance_squared(at(t[(k + 2) % 3]));
+            far(i).total_cmp(&far(j))
+        })?;
+        let [m, a, b] = [t[k], t[(k + 1) % 3], t[(k + 2) % 3]];
+        let long = at(b) - at(a);
+        (long.cross(at(m) - at(a)).length() <= slack * long.length()).then_some([m, a, b])
+    };
+    let mut todo: Vec<usize> = (0..tris.len()).filter(|&i| sliver(tris[i]).is_some()).collect();
+    if todo.is_empty() {
+        return;
+    }
+    let key = |a: u32, b: u32| (a.min(b), a.max(b));
+    let mut by_edge: HashMap<(u32, u32), Vec<usize>> = HashMap::new();
+    for (i, t) in tris.iter().enumerate() {
+        (0..3).for_each(|k| by_edge.entry(key(t[k], t[(k + 1) % 3])).or_default().push(i));
+    }
+    let mut gone = vec![false; tris.len()];
+    let mut left = 10 * todo.len() + 100;
+    while let Some(i) = todo.pop().filter(|_| left > 0) {
+        left -= 1;
+        let Some([m, a, b]) = sliver(tris[i]).filter(|_| !gone[i]) else { continue };
+        let beyond: Vec<usize> = by_edge[&key(a, b)].iter().copied().filter(|j| *j != i).collect();
+        // at a rim there is none; where more than two meet it is not clear which to part
+        if beyond.len() > 1 {
+            continue;
+        }
+        let mut out = vec![i];
+        let mut new = Vec::new();
+        if let Some(&j) = beyond.first() {
+            let t = tris[j];
+            let k = (0..3).find(|&k| t[k] != a && t[k] != b).unwrap_or(0);
+            let [x, u, v] = [t[k], t[(k + 1) % 3], t[(k + 2) % 3]];
+            if x == m {
+                // the two lie on each other: both go
+            } else {
+                new = vec![[x, u, m], [x, m, v]];
+            }
+            out.push(j);
+        }
+        for j in out {
+            gone[j] = true;
+            let t = tris[j];
+            (0..3).for_each(|k| by_edge.entry(key(t[k], t[(k + 1) % 3])).or_default().retain(|q| *q != j));
+        }
+        for t in new {
+            let j = tris.len();
+            (0..3).for_each(|k| by_edge.entry(key(t[k], t[(k + 1) % 3])).or_default().push(j));
+            tris.push(t);
+            gone.push(false);
+            if sliver(t).is_some() {
+                todo.push(j);
+            }
+        }
+    }
+    let mut gone = gone.into_iter();
+    tris.retain(|_| !gone.next().unwrap());
+}
+
+/// Triangles of one connected surface.
+struct Shell {
+    tris: Vec<usize>,
+    /// Closed, or open by no more than holes that are small beside it.
+    shut: bool,
+    /// Signed, with flat lids on what is open.
+    volume: f64,
+    min: DVec3,
+    max: DVec3,
+}
+
+impl Shell {
+    fn new(list: Vec<usize>, tris: &[[u32; 3]], at: &dyn Fn(u32) -> DVec3) -> Shell {
+        let mut net: HashMap<(u32, u32), i32> = HashMap::new();
+        let (mut min, mut max, mut area) = (DVec3::INFINITY, DVec3::NEG_INFINITY, 0.0);
+        for &i in &list {
+            let t = tris[i];
+            for k in 0..3 {
+                let (a, b) = (t[k], t[(k + 1) % 3]);
+                *net.entry((a.min(b), a.max(b))).or_default() += if a < b { 1 } else { -1 };
+                (min, max) = (min.min(at(a)), max.max(at(a)));
+            }
+            area += (at(t[1]) - at(t[0])).cross(at(t[2]) - at(t[0])).length() / 2.0;
+        }
+        let mut open: Vec<(u32, u32)> = net.into_iter().filter(|(_, n)| *n != 0).map(|(e, _)| e).collect();
+        open.sort();
+        let round: f64 = open.iter().map(|(a, b)| at(*a).distance(at(*b))).sum();
+        // measured from the middle of the rim, the lids add nothing
+        let o = if open.is_empty() { (min + max) / 2.0 } else { open.iter().map(|(a, b)| at(*a) + at(*b)).sum::<DVec3>() / (2 * open.len()) as f64 };
+        let volume = list.iter().map(|&i| tris[i].map(|k| at(k) - o)).map(|[a, b, c]| a.dot(b.cross(c)) / 6.0).sum();
+        Shell { shut: round * round < 5.0 * area, volume, min, max, tris: list }
+    }
+
+    /// Whether `p` is inside: seen from there, the surface goes all the way round.
+    fn holds(&self, p: DVec3, tris: &[[u32; 3]], at: &dyn Fn(u32) -> DVec3) -> bool {
+        if p.cmplt(self.min).any() || p.cmpgt(self.max).any() {
+            return false;
+        }
+        let angle: f64 = self
+            .tris
+            .iter()
+            .map(|&i| {
+                let [a, b, c] = tris[i].map(|k| at(k) - p);
+                let (la, lb, lc) = (a.length(), b.length(), c.length());
+                2.0 * a.dot(b.cross(c)).atan2(la * lb * lc + a.dot(b) * lc + b.dot(c) * la + c.dot(a) * lb)
+            })
+            .sum();
+        angle.abs() > 2.0 * std::f64::consts::PI
+    }
 }
 
 /// The cross-section of a mesh with the plane `z = h`, as closed or open polylines.
@@ -758,7 +970,7 @@ pub fn rotated(m: &TriMesh, o: &Orientation) -> TriMesh {
 /// Closes each hole (a loop of edges used by one triangle) with a fan of triangles about the
 /// loop's centre, facing the same way as its neighbours. Returns the mesh and the holes closed.
 pub fn fill_holes(m: &TriMesh) -> (TriMesh, usize) {
-    let mut w = m.welded(1e-5);
+    let mut w = m.welded(m.slack());
     // directed boundary edges: an edge (a, b) of a triangle whose reverse (b, a) is not used
     let mut dir: HashMap<(u32, u32), usize> = HashMap::new();
     for t in w.indices.chunks_exact(3) {
@@ -767,47 +979,46 @@ pub fn fill_holes(m: &TriMesh) -> (TriMesh, usize) {
         }
     }
     // the hole runs opposite to its neighbours' edges: follow (b, a) for every open (a, b)
-    let mut next: HashMap<u32, u32> = HashMap::new();
-    for (&(a, b), _) in dir.iter() {
-        if !dir.contains_key(&(b, a)) {
-            next.insert(b, a);
+    let mut next: std::collections::BTreeMap<u32, Vec<u32>> = Default::default();
+    for &(a, b) in dir.keys() {
+        if a != b && !dir.contains_key(&(b, a)) {
+            next.entry(b).or_default().push(a);
+        }
+    }
+    next.values_mut().for_each(|v| v.sort());
+    // where holes meet at a corner, the way round comes back to it and one of them is whole
+    let mut loops: Vec<Vec<u32>> = Vec::new();
+    let starts: Vec<u32> = next.keys().copied().collect();
+    for s in starts {
+        let mut way = vec![s];
+        let mut place = HashMap::from([(s, 0)]);
+        while let Some(n) = next.get_mut(way.last().unwrap()).and_then(Vec::pop) {
+            if let Some(&k) = place.get(&n) {
+                let whole = way.split_off(k);
+                for i in &whole {
+                    place.remove(i);
+                }
+                loops.push(whole);
+            }
+            place.insert(n, way.len());
+            way.push(n);
         }
     }
     let mut filled = 0;
-    let mut done = std::collections::HashSet::new();
-    let starts: Vec<u32> = {
-        let mut v: Vec<u32> = next.keys().copied().collect();
-        v.sort();
-        v
-    };
-    for s in starts {
-        if done.contains(&s) {
+    for lp in loops {
+        if lp.len() < 3 {
             continue;
         }
-        let mut lp = vec![s];
-        let mut cur = s;
-        let mut ok = false;
-        while let Some(&n) = next.get(&cur) {
-            done.insert(cur);
-            if n == s {
-                ok = true;
-                break;
-            }
-            if lp.len() > next.len() || done.contains(&n) {
-                break;
-            }
-            lp.push(n);
-            cur = n;
-        }
-        if !ok || lp.len() < 3 {
-            continue;
-        }
+        let at: Vec<DVec3> = lp.iter().map(|&i| DVec3::from(w.positions[i as usize].map(f64::from))).collect();
         let c = lp.iter().fold(DVec3::ZERO, |acc, &i| {
             let p = w.positions[i as usize];
             acc + DVec3::new(p[0] as f64, p[1] as f64, p[2] as f64)
         }) / lp.len() as f64;
-        if lp.len() == 3 {
-            w.indices.extend([lp[0], lp[1], lp[2]]);
+        // spokes from the middle, unless some would fold back over the rest
+        let spokes: Vec<DVec3> = (0..at.len()).map(|k| (at[k] - c).cross(at[(k + 1) % at.len()] - c)).collect();
+        let up = spokes.iter().sum::<DVec3>();
+        if lp.len() == 3 || spokes.iter().any(|s| s.dot(up) < 0.0) {
+            w.indices.extend(polygon(&at).into_iter().flat_map(|t| t.map(|k| lp[k])));
         } else {
             let ci = w.positions.len() as u32;
             w.positions.push([c.x as f32, c.y as f32, c.z as f32]);
@@ -823,7 +1034,7 @@ pub fn fill_holes(m: &TriMesh) -> (TriMesh, usize) {
 /// Taubin λ|μ smoothing: shrink-free Laplacian smoothing over `iterations` passes.
 /// Boundary vertices stay put.
 pub fn smooth(m: &TriMesh, iterations: usize, lambda: f64) -> TriMesh {
-    let w = m.welded(1e-5);
+    let w = m.welded(m.slack());
     let n = w.positions.len();
     let mut nb: Vec<Vec<u32>> = vec![Vec::new(); n];
     let mut use_count: HashMap<(u32, u32), u32> = HashMap::new();
