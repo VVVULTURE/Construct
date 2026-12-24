@@ -6290,20 +6290,15 @@ fn replace_face_leaves_the_rest_of_the_body_alone() {
         (doc, h, b)
     };
     let on = |b: BodyId, n: &str| FaceRef { body: b, name: format!("{}:{n}", b.0), hint: None };
-    for (to, want) in [("15", Some(400.0 * 15.0)), ("6", Some(400.0 * 6.0)), ("45", None)] {
+    // (past the tower's own top it gets a side of its own there)
+    for (to, low) in [("15", 400.0 * 15.0), ("6", 400.0 * 6.0), ("45", 400.0 * 45.0)] {
         let (mut doc, mut h, b) = start();
         let mark = BodyId(add(&mut doc, &mut h, bx("5", "5", to, ["100", "0", "0"])), 0);
         let r = add(&mut doc, &mut h, FeatureKind::ReplaceFace { face: on(b, "+z"), with: SplitTool::Face(on(mark, "+z")), also: vec![] });
         let s = engine().recompute(&doc);
-        match want {
-            Some(low) => {
-                assert_eq!(s.errors(), 0, "{:?}", s.status);
-                assert!((volume(&s, b) - low - 400.0 * 30.0).abs() < 1e-6, "{to}: {}", volume(&s, b));
-                assert_eq!(s.body(b).unwrap().face_names.len(), 8, "{:?}", s.body(b).unwrap().face_names);
-            }
-            // past the tower's own top there is no wall to go up along
-            None => assert!(s.status[&r].errors[0].contains("the sides must reach it") && (volume(&s, b) - 16000.0).abs() < 1e-6, "{:?}", s.status[&r]),
-        }
+        assert_eq!(s.errors(), 0, "{:?}", s.status[&r]);
+        assert!((volume(&s, b) - low - 400.0 * 30.0).abs() < 1e-6, "{to}: {}", volume(&s, b));
+        assert_eq!(s.body(b).unwrap().face_names.len(), 8, "{:?}", s.body(b).unwrap().face_names);
     }
     // a slope from 5 to 15 over the step alone, as a surface: the mean height stays 10
     let (mut doc, mut h, b) = start();
