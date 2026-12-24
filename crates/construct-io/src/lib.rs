@@ -1166,24 +1166,25 @@ impl Pictured {
 /// The visible bodies of a scene as render meshes, in their appearance colours; faces with an
 /// appearance of their own or decals are meshes of their own.
 pub fn render_meshes(scene: &construct_model::engine::Scene, doc: &Document) -> Vec<construct_render::Mesh> {
-    render_meshes_tinted(scene, doc, &Default::default())
+    render_meshes_posed(scene, doc, &Default::default())
 }
 
-/// The same with colours over the bodies' own, as an animation puts them there.
-pub fn render_meshes_tinted(scene: &construct_model::engine::Scene, doc: &Document, tints: &animation::Tints) -> Vec<construct_render::Mesh> {
+/// The same with the bodies where a pose of an animation has them, and in its colours.
+pub fn render_meshes_posed(scene: &construct_model::engine::Scene, doc: &Document, pose: &construct_model::animation::Pose) -> Vec<construct_render::Mesh> {
     let linear = |srgb: [f32; 3]| srgb.map(|c| c.clamp(0.0, 1.0).powf(2.2));
     let mut out = Vec::new();
     let mut read = Default::default();
-    for (i, b) in scene.bodies.iter().enumerate().filter(|(_, b)| b.visible && !b.mesh.indices.is_empty()) {
+    for (i, b) in scene.bodies.iter().enumerate().filter(|(_, b)| pose.shown.get(&b.id).copied().unwrap_or(b.visible) && !b.mesh.indices.is_empty()) {
+        let place = pose.places.get(&b.id).map_or(glam::Affine3A::IDENTITY, |p| p.as_affine3a());
         // an explicit colour wins; otherwise the material's own, otherwise the palette
         let srgb = doc.body_appearance.get(&b.id).copied().or(body_material_look(doc, b.id).map(|l| l.0)).unwrap_or(BODY_PALETTE[i % BODY_PALETTE.len()]);
-        let tint = tints.get(&b.id);
+        let tint = pose.colours.get(&b.id);
         let (color, finish) = (linear(animation::tinted(srgb, tint)), body_finish(doc, b.id));
         let pictured = Pictured::of(b, doc, &mut read);
         let cover = pictured.cover.clone();
         let own = doc.face_looks.get(&b.id);
         if own.is_none() && pictured.layers.is_empty() {
-            out.push(construct_render::Mesh { positions: b.mesh.positions.clone(), indices: b.mesh.indices.clone(), color, finish, cover, layers: vec![] });
+            out.push(construct_render::Mesh { positions: b.mesh.positions.clone(), indices: b.mesh.indices.clone(), color, finish, cover, layers: vec![], place });
             continue;
         }
         // the triangles of each appearance, the body's first
@@ -1209,7 +1210,7 @@ pub fn render_meshes_tinted(scene: &construct_model::engine::Scene, doc: &Docume
                 });
             }
             let (color, finish) = look.map_or((color, finish), |l| (linear(animation::tinted(l.rgb, tint)), look_finish(l)));
-            out.push(construct_render::Mesh { positions, indices, color, finish, cover: cover.clone().filter(|_| look.is_none()), layers: pictured.on(laid) });
+            out.push(construct_render::Mesh { positions, indices, color, finish, cover: cover.clone().filter(|_| look.is_none()), layers: pictured.on(laid), place });
         }
     }
     out

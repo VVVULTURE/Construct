@@ -8,9 +8,6 @@ use glam::{DAffine3, DVec3};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-/// Colours put on bodies, and how much of each over their own.
-pub type Tints = std::collections::BTreeMap<BodyId, ([f32; 3], f32)>;
-
 /// `own` with a tint over it, both as they are seen (sRGB).
 pub fn tinted(own: [f32; 3], tint: Option<&([f32; 3], f32)>) -> [f32; 3] {
     tint.map_or(own, |(c, much)| std::array::from_fn(|i| own[i] + (c[i] - own[i]) * much))
@@ -82,13 +79,17 @@ pub struct Player {
     base: Scene,
     /// How far along the motion studies are in `base`.
     motions: Vec<(String, f64)>,
+    /// The box round the design at rest: the ground and the grain of wood stay as they are there.
+    rest: Option<(glam::Vec3, glam::Vec3)>,
 }
 
 impl Player {
     pub fn new(mut engine: Engine, doc: &Document, story: &Storyboard) -> Result<Player, String> {
         story.check()?;
         let base = engine.recompute(doc);
-        Ok(Player { engine, doc: doc.clone(), story: story.clone(), base, motions: vec![] })
+        let meshes = crate::render_meshes(&base, doc);
+        let rest = (!meshes.is_empty()).then(|| construct_render::bounds(&meshes));
+        Ok(Player { engine, doc: doc.clone(), story: story.clone(), base, motions: vec![], rest })
     }
 
     /// The times of the frames of a video, the last one at the very end.
@@ -96,7 +97,13 @@ impl Player {
         frame_times(self.story.long(), fps)
     }
 
-    /// What is to be seen at a time: the meshes for a render, and the view it is led to.
+    /// What is to be seen at a time: the scene for a render, and the view it is led to.
+    pub fn scene(&mut self, t: f64) -> Result<(construct_render::Scene, Option<construct_render::Camera>), String> {
+        let rest = self.rest;
+        self.at(t).map(|(meshes, camera)| (construct_render::Scene::within(&meshes, rest), camera))
+    }
+
+    /// The meshes, each with its place, and the view.
     pub fn at(&mut self, t: f64) -> Result<(Vec<construct_render::Mesh>, Option<construct_render::Camera>), String> {
         let ways = pose_at(&self.base, &self.story, t).motions;
         if ways != self.motions {
@@ -105,8 +112,7 @@ impl Player {
             self.motions = ways;
         }
         let pose = pose_at(&self.base, &self.story, t);
-        let scene = staged(&self.base, &pose);
-        Ok((crate::render_meshes_tinted(&scene, &self.doc, &pose.colours), pose.view.as_ref().map(crate::named::view_camera)))
+        Ok((crate::render_meshes_posed(&self.base, &self.doc, &pose), pose.view.as_ref().map(crate::named::view_camera)))
     }
 }
 
@@ -234,14 +240,14 @@ impl Film {
     }
 }
 
-/// Draws storyboards, one after another, frame by frame into a video. `draw` makes a picture of meshes from a
+/// Draws storyboards, one after another, frame by frame into a video. `draw` makes a picture of a scene from a
 /// camera, `otherwise` is where it is seen from as long as the storyboard does not say, and
 /// `go_on` is told how many are done and says whether to. How many were made.
-pub fn film(players: &mut [Player], mut to: Film, fps: f64, otherwise: construct_render::Camera, draw: &mut dyn FnMut(&[construct_render::Mesh], &construct_render::Camera) -> Result<construct_render::Image, String>, go_on: &mut dyn FnMut(usize, usize) -> bool) -> Result<usize, String> {
+pub fn film(players: &mut [Player], mut to: Film, fps: f64, otherwise: construct_render::Camera, draw: &mut dyn FnMut(&construct_render::Scene, &construct_render::Camera) -> Result<construct_render::Image, String>, go_on: &mut dyn FnMut(usize, usize) -> bool) -> Result<usize, String> {
     let times: Vec<(usize, f64)> = players.iter().enumerate().flat_map(|(i, p)| p.times(fps).into_iter().map(move |t| (i, t))).collect();
     let mut one = |to: &mut Film, (i, t): (usize, f64)| {
-        let (meshes, camera) = players[i].at(t)?;
-        to.add(&draw(&meshes, &camera.unwrap_or(otherwise))?)
+        let (scene, camera) = players[i].scene(t)?;
+        to.add(&draw(&scene, &camera.unwrap_or(otherwise))?)
     };
     for (i, t) in times.iter().enumerate() {
         if !go_on(i, times.len()) {

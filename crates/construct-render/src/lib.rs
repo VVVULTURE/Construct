@@ -6,7 +6,7 @@
 //! jittered samples per pixel smooth the edges and the noise. Deterministic: the same input
 //! gives the same image.
 
-use glam::Vec3;
+use glam::{Affine3A, Vec3};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 pub mod cpu;
@@ -102,6 +102,9 @@ pub struct Mesh {
     pub cover: Option<Cover>,
     /// Pictures on it, each over those before it.
     pub layers: Vec<Layer>,
+    /// Where it is, from where it was made: its positions, patterns and pictures are as in the
+    /// design, and go along when it moves.
+    pub place: Affine3A,
 }
 
 /// How a surface reflects light.
@@ -575,7 +578,7 @@ pub fn bounds(meshes: &[Mesh]) -> (Vec3, Vec3) {
     let mut mx = Vec3::splat(f32::NEG_INFINITY);
     for m in meshes {
         for p in &m.positions {
-            let v = Vec3::from(*p);
+            let v = m.place.transform_point3(Vec3::from(*p));
             mn = mn.min(v);
             mx = mx.max(v);
         }
@@ -616,9 +619,13 @@ pub struct Scene {
     finishes: Vec<Finish>,
     covers: Vec<Option<Cover>>,
     layers: Vec<Vec<Layer>>,
+    /// From where each mesh is back to where it was made.
+    homes: Vec<Affine3A>,
     ground_z: f32,
     extent: f32,
     centre: Vec3,
+    /// The middle and the size of what there is, also where another size was given.
+    all: (Vec3, f32),
     /// How far off a surface the next ray begins.
     eps: f32,
 }
@@ -635,8 +642,15 @@ struct Hit {
 
 impl Scene {
     pub fn new(meshes: &[Mesh]) -> Scene {
+        Scene::within(meshes, None)
+    }
+
+    /// As `new`, but the ground, the lights and the grain of patterns go by a model between two
+    /// corners, not by where the meshes are: so that they stay as they are while meshes move.
+    pub fn within(meshes: &[Mesh], model: Option<(Vec3, Vec3)>) -> Scene {
         let mut tris = vec![];
         for (mi, m) in meshes.iter().enumerate() {
+            let at: Vec<Vec3> = m.positions.iter().map(|p| m.place.transform_point3(Vec3::from(*p))).collect();
             // smooth normals within a crease angle: each corner averages the (area-weighted)
             // normals of the triangles around its vertex that face nearly the same way, so
             // curved faces look round and sharp edges stay sharp
@@ -644,7 +658,7 @@ impl Scene {
                 .indices
                 .chunks_exact(3)
                 .map(|t| {
-                    let [a, b, c] = [t[0], t[1], t[2]].map(|i| Vec3::from(m.positions[i as usize]));
+                    let [a, b, c] = [t[0], t[1], t[2]].map(|i| at[i as usize]);
                     (b - a).cross(c - a)
                 })
                 .collect();
@@ -656,7 +670,7 @@ impl Scene {
             }
             let crease = 35f32.to_radians().cos();
             for (ti, t) in m.indices.chunks_exact(3).enumerate() {
-                let [a, b, c] = [t[0], t[1], t[2]].map(|i| Vec3::from(m.positions[i as usize]));
+                let [a, b, c] = [t[0], t[1], t[2]].map(|i| at[i as usize]);
                 let fnn = tri_n[ti].normalize_or_zero();
                 if fnn == Vec3::ZERO {
                     continue;
@@ -675,7 +689,9 @@ impl Scene {
                 tris.push(Tri { a, e1: b - a, e2: c - a, na: corner(t[0]), nb: corner(t[1]), nc: corner(t[2]), mesh: mi as u32 });
             }
         }
-        let (mn, mx) = bounds(meshes);
+        let (least, most) = bounds(meshes);
+        let (mn, mx) = model.unwrap_or((least, most));
+        let size = |a: Vec3, b: Vec3| (b - a).length().max(1e-3);
         let mut s = Scene {
             tris,
             nodes: vec![],
@@ -683,11 +699,13 @@ impl Scene {
             finishes: meshes.iter().map(|m| m.finish).collect(),
             covers: meshes.iter().map(|m| m.cover.clone()).collect(),
             layers: meshes.iter().map(|m| m.layers.clone()).collect(),
+            homes: meshes.iter().map(|m| m.place.inverse()).collect(),
+            all: ((least + most) / 2.0, size(least, most)),
             ground_z: mn.z - (mx - mn).length() * 1e-4,
-            extent: (mx - mn).length().max(1e-3),
+            extent: size(mn, mx),
             centre: (mn + mx) / 2.0,
             // far from the origin a place is only known to the last bit of its largest number
-            eps: (mx - mn).length().max(1e-3) * 2e-5 + 1e-5 + mn.abs().max(mx.abs()).max_element() * 2.5e-7,
+            eps: size(least, most) * 2e-5 + 1e-5 + least.abs().max(most.abs()).max_element() * 2.5e-7,
         };
         s.build();
         s
@@ -854,14 +872,27 @@ impl Scene {
         best
     }
 
+    /// Where a place on a surface was when it was made, and its normal there.
+    fn home(&self, h: &Hit, p: Vec3) -> (Vec3, Vec3) {
+        let to = &self.homes[h.mesh];
+        // square to the surface it stays with the inverse, turned over, of what moves the surface
+        let [a, b, c] = to.matrix3.to_cols_array_2d().map(Vec3::from);
+        let n = b.cross(c) * h.n.x + c.cross(a) * h.n.y + a.cross(b) * h.n.z;
+        (to.transform_point3(p), (n * a.dot(b.cross(c)).signum()).normalize_or(h.n))
+    }
+
     /// Puts the pictures at `p` over a hit's colour. Those that are laid on are paint, neither
     /// metal nor clear.
     fn lay(&self, h: &mut Hit, p: Vec3) {
         if h.ground {
             return;
         }
+        if self.covers[h.mesh].is_none() && self.layers[h.mesh].is_empty() {
+            return;
+        }
+        let (p, n) = self.home(h, p);
         if let Some(l) = &self.covers[h.mesh] {
-            let c = l.colour(p, h.n);
+            let c = l.colour(p, n);
             h.color = c.truncate() + h.color * (1.0 - c.w);
         }
         for l in &self.layers[h.mesh] {
@@ -970,7 +1001,8 @@ fn radiance(sc: &Scene, s: &Settings, o: Vec3, d: Vec3, r: &mut Rng, depth: u32,
     };
     let p = o + d * h.t;
     if h.finish.pattern != Pattern::None {
-        (h.color, h.finish.roughness) = pattern_shade(h.finish.pattern, p, h.n, h.color, h.finish.roughness, sc.extent);
+        let (at, n) = sc.home(&h, p);
+        (h.color, h.finish.roughness) = pattern_shade(h.finish.pattern, at, n, h.color, h.finish.roughness, sc.extent);
     }
     sc.lay(&mut h, p);
     let eps = sc.eps;
@@ -1126,7 +1158,7 @@ impl Tally {
         let fwd = (cam.target - cam.eye).normalize();
         let right = fwd.cross(cam.up).normalize_or(Vec3::X);
         let up = right.cross(fwd);
-        let start = cam.start(fwd, sc.centre, sc.extent);
+        let start = cam.start(fwd, sc.all.0, sc.all.1);
         let aspect = w as f32 / h as f32;
         let half_h = match cam.ortho_half_height {
             Some(hh) => hh,
@@ -1216,7 +1248,7 @@ mod tests {
             }
             indices.extend([base, base + 1, base + 2, base, base + 2, base + 3]);
         }
-        Mesh { positions, indices, color: [0.7, 0.72, 0.78], finish: Finish::default(), cover: None, layers: vec![] }
+        Mesh { positions, indices, color: [0.7, 0.72, 0.78], finish: Finish::default(), cover: None, layers: vec![], place: Affine3A::IDENTITY }
     }
 
     /// The mean colour of the picture's middle, on each tracer there is.
@@ -1389,7 +1421,7 @@ mod tests {
         for (z, dark) in [(5.0, true), (15.0, false)] {
             // seen from under the plate, so that it does not hide the floor
             let mut sc = Scene::new(&[plate(z)]);
-            (sc.centre, sc.extent, sc.ground_z) = (Vec3::ZERO, extent, -1.0);
+            (sc.centre, sc.extent, sc.ground_z, sc.all) = (Vec3::ZERO, extent, -1.0, (Vec3::ZERO, extent));
             let cam = Camera { eye: Vec3::new(0.0, 0.0, 3.0), ..cam };
             let mut all = vec![render_scene(&sc, &cam, &s, None)];
             if let Ok((d, q, _)) = &gpu {
@@ -1751,6 +1783,73 @@ mod tests {
                 assert!((0..3).all(|i| a[i].abs_diff(b[i]) <= 1), "{x},{y}: {a:?} {b:?} on the GPU: {on_gpu}");
             }
         }
+    }
+
+    /// A part that is moved and turned, and the camera and the sun with it, gives the picture of
+    /// the part at rest: grain, picture and decal go along. And nothing given for the size keeps
+    /// ground and grain where they are when another part goes away.
+    #[test]
+    fn a_part_takes_its_patterns_and_pictures_along() {
+        use picture::tests::picture;
+        let gpu = gpu::headless_device().map_err(|e| eprintln!("no GPU adapter: only the CPU was tested: {e}")).ok();
+        let four = std::sync::Arc::new(picture(2, 2, |x, y| [[250, 30, 20, 255], [30, 240, 20, 255], [20, 40, 230, 255], [200, 200, 20, 255]][x + 2 * y]));
+        let layer = Layer { picture: four.clone(), place: Place { origin: Vec3::new(5.0, 0.0, 0.0), across: Vec3::Y, up: Vec3::Z, out: Vec3::X, radius: 0.0 }, at: glam::Vec2::ZERO, angle: 0.0, size: glam::Vec2::splat(6.0), opacity: 1.0 };
+        let wood = Finish { pattern: Pattern::Wood, ..Finish::MATTE };
+        let kinds = [
+            Mesh { finish: wood, ..cube(Vec3::ZERO, 10.0) },
+            Mesh { finish: Finish { pattern: Pattern::Carbon, ..Finish::MATTE }, layers: vec![layer], ..cube(Vec3::ZERO, 10.0) },
+            Mesh { finish: Finish::MATTE, cover: Some(Cover { picture: four, size: glam::Vec2::splat(7.0), angle: 0.3 }), ..cube(Vec3::ZERO, 10.0) },
+        ];
+        // the sun alone, a point, as the sky does not turn
+        let even = Vec3::ZERO;
+        let st = Settings { width: 80, height: 60, samples: 16, ground: false, background: Some(Vec3::splat(0.2)), sky_top: even, sky_horizon: even, ground_color: even, sun: Vec3::new(0.7, 0.45, 0.55).normalize(), sun_strength: 2.5, sun_radius: 0.0, ..Default::default() };
+        let cam = Camera { eye: Vec3::new(30.0, 16.0, 14.0), target: Vec3::ZERO, up: Vec3::Z, fov_y: 0.5, ortho_half_height: None };
+        let turn = glam::Quat::from_axis_angle(Vec3::new(1.0, 2.0, -0.5).normalize(), 2.1);
+        // mirrored, too
+        for mirror in [1.0, -1.0] {
+            let to = Affine3A::from_scale_rotation_translation(Vec3::new(mirror, 1.0, 1.0), turn, Vec3::new(13.0, -40.0, 8.0));
+            let (m, v) = (|p: Vec3| to.transform_point3(p), |d: Vec3| to.transform_vector3(d));
+            // in the mirrored picture each pixel is sampled at other places: enough of them
+            let st = Settings { samples: if mirror > 0.0 { 16 } else { 512 }, ..st };
+            let (cam2, st2) = (Camera { eye: m(cam.eye), target: m(cam.target), up: v(cam.up), ..cam }, Settings { sun: v(st.sun), ..st });
+            for (k, part) in kinds.iter().enumerate() {
+                let moved = Mesh { place: to, ..part.clone() };
+                let box_of = Some((Vec3::splat(-5.0), Vec3::splat(5.0)));
+                for on_gpu in [false, true] {
+                    let draw = |mesh: &Mesh, cam: &Camera, st: &Settings| {
+                        let sc = Scene::within(std::slice::from_ref(mesh), box_of);
+                        let mut im = match &gpu {
+                            Some((d, q, _)) if on_gpu => gpu::render_gpu(d, q, &sc, cam, st).unwrap(),
+                            _ => render_scene(&sc, cam, st, None),
+                        };
+                        if mirror < 0.0 && cam.eye == cam2.eye {
+                            // the camera is not mirrored: its picture is, left for right
+                            let w = im.width * 4;
+                            im.rgba = im.rgba.chunks(w).flat_map(|r| r.chunks(4).rev().flatten().copied().collect::<Vec<_>>()).collect();
+                        }
+                        im
+                    };
+                    let rest = draw(part, &cam, &st);
+                    let there = draw(&moved, &cam2, &st2);
+                    let others = |a: &Image, b: &Image| a.rgba.chunks(4).zip(b.rgba.chunks(4)).filter(|(a, b)| (0..3).any(|c| a[c].abs_diff(b[c]) > 6)).count();
+                    let n = others(&rest, &there);
+                    // as it would be if they stayed behind
+                    let mut plain = part.clone();
+                    plain.positions = part.positions.iter().map(|p| m(Vec3::from(*p)).to_array()).collect();
+                    let behind = others(&draw(&plain, &cam2, &st2), &there);
+                    eprintln!("part {k}, mirror {mirror}, card {on_gpu}: {n} of 4800 others, left behind {behind}");
+                    assert!(n <= if mirror > 0.0 { 5 } else { 100 } && behind > 500, "part {k}: {n}, {behind}, on the GPU: {on_gpu}");
+                }
+            }
+        }
+        // one that goes away: the ground under the other stays, and its grain
+        let (near, far) = (Mesh { finish: wood, ..cube(Vec3::new(0.0, 0.0, 5.0), 10.0) }, cube(Vec3::new(20.0, 0.0, 5.0), 10.0));
+        let gone = Mesh { place: Affine3A::from_translation(Vec3::new(300.0, 0.0, -200.0)), ..far.clone() };
+        let model = bounds(&[near.clone(), far.clone()]);
+        assert_eq!(model, (Vec3::new(-5.0, -5.0, 0.0), Vec3::new(25.0, 5.0, 10.0)));
+        let (a, b, c) = (Scene::new(&[near.clone(), far]), Scene::within(&[near.clone(), gone.clone()], Some(model)), Scene::new(&[near, gone]));
+        assert_eq!((a.ground_z, a.extent, a.centre), (b.ground_z, b.extent, b.centre));
+        assert!(c.ground_z < -190.0 && c.extent > 300.0 && b.all.1 > 300.0);
     }
 
     /// In the background the picture refines round by round to the samples asked for, which come

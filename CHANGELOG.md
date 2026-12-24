@@ -172,6 +172,7 @@ Every push to `main` publishes a GitHub Release, versioned `<crate version>.<bui
 * `construct render --named NAME` renders from a named view, `--all-named` a picture of every one into a folder; the Render panel has a button for that.
 * Drawings take views from named views, in the panel of the sheet and with `construct drawing --named NAME`.
 * The parts list can stand on sheets of its own, going on from one to the next, while the views keep their balloons.
+* construct-render: a mesh can have a place; its grain, pictures and decals move with it, and a scene can keep its ground, lights and grain while parts move.
 * Forms with thousands of faces: the view keeps up with the pointer.
 * Glass and other clear materials are seen through in the live view, not only in renders.
 * Fixed: the red or green axis was sometimes hidden by the line of the grid in the same place.

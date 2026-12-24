@@ -536,17 +536,17 @@ impl Outline<'_> {
         let list = self.near.get(&((p.x / self.cell).floor() as i64, (p.y / self.cell).floor() as i64))?;
         list.iter().map(|k| Self::on(&self.segs[*k as usize].0, &self.segs[*k as usize].1, p)).min_by(|a, b| (*a - p).length_squared().total_cmp(&(*b - p).length_squared()))
     }
-    /// The middle between the walls on both sides of a place, and how far apart they are.
-    pub(crate) fn between_walls(&self, p: DVec2) -> Option<(DVec2, f64)> {
-        let one = self.nearest(p)?;
-        let to = (one - p).try_normalize()?;
+    /// The middle between the walls on both sides of a place, how far apart they are, and the
+    /// place on the nearer one. Where bodies overlap, what lies inside the material is no wall.
+    pub(crate) fn between_walls(&self, p: DVec2) -> Option<(DVec2, f64, DVec2)> {
         let list = self.near.get(&((p.x / self.cell).floor() as i64, (p.y / self.cell).floor() as i64))?;
-        let other = list
-            .iter()
-            .map(|k| Self::on(&self.segs[*k as usize].0, &self.segs[*k as usize].1, p))
-            .filter(|q| (*q - p).normalize_or_zero().dot(to) < -0.8)
-            .min_by(|a, b| (*a - p).length_squared().total_cmp(&(*b - p).length_squared()))?;
-        Some(((one + other) / 2.0, (one - other).length()))
+        let mut at: Vec<DVec2> = list.iter().map(|k| Self::on(&self.segs[*k as usize].0, &self.segs[*k as usize].1, p)).collect();
+        at.sort_by(|a, b| (*a - p).length_squared().total_cmp(&(*b - p).length_squared()));
+        let wall = |q: &DVec2| (*q - p).try_normalize().is_some_and(|to| !self.holds(*q + to * 1e-3));
+        let one = *at.iter().find(|q| wall(q))?;
+        let to = (one - p).try_normalize()?;
+        let other = *at.iter().find(|q| (**q - p).normalize_or_zero().dot(to) < -0.8 && wall(q))?;
+        Some(((one + other) / 2.0, (one - other).length(), one))
     }
     fn across(&self, p: DVec2, level: f64) -> Option<DVec2> {
         let q = self.nearest(p)?;
@@ -872,11 +872,20 @@ pub fn slice(mesh: &TriMesh, s: &Settings) -> Result<Sliced, String> {
             if let Some((to_core, _)) = &thin {
                 val.iter_mut().zip(to_core).for_each(|(v, c)| *v = v.min(w - c));
             }
-            for lp in contours(&g, &val) {
-                paths.push(Path { kind, pts: lp, closed: true, width: None });
+            let room = (s.perimeters as f64 + 1.0) * w;
+            if thin::has_pairs(&g, &d, from, w) {
+                let walls = walls.get_or_insert_with(|| Outline::new(&outlines[li], room));
+                for whole in contours_whole(&g, &val) {
+                    match thin::pairs(&g, &d, walls, &whole, from, w) {
+                        Some(parts) => paths.extend(parts.into_iter().map(|(pts, width)| Path { kind, pts, closed: false, width })),
+                        None => paths.push(Path { kind, pts: simplify_closed(&whole, g.cell * 0.2), closed: true, width: None }),
+                    }
+                }
+            } else {
+                paths.extend(contours(&g, &val).into_iter().map(|pts| Path { kind, pts, closed: true, width: None }));
             }
             if let Some((_, cells)) = thin {
-                let walls = walls.get_or_insert_with(|| Outline::new(&outlines[li], (s.perimeters as f64 + 1.0) * w));
+                let walls = walls.get_or_insert_with(|| Outline::new(&outlines[li], room));
                 let (lines, left) = thin::lines(&g, &d, walls, &cells, from, w);
                 paths.extend(lines.into_iter().map(|(pts, width)| Path { kind, pts, closed: false, width: Some(width) }));
                 if k == 1 {
@@ -892,8 +901,14 @@ pub fn slice(mesh: &TriMesh, s: &Settings) -> Result<Sliced, String> {
         let inset = s.perimeters as f64 * w - 0.25 * w;
         let mut solid = vec![0u64; words];
         let mut sparse = vec![0u64; words];
+        // where the last two lines share what there is, nothing is left between them
+        let last = s.perimeters.saturating_sub(1) as f64 * w;
+        let full = (s.perimeters > 0 && thin::has_pairs(&g, &d, last, w)).then(|| {
+            let walls = walls.get_or_insert_with(|| Outline::new(&outlines[li], (s.perimeters as f64 + 1.0) * w));
+            thin::full(&g, &d, walls, last, w)
+        });
         for c in 0..g.nx * g.ny {
-            if d[c] <= inset.max(w * 0.5) {
+            if d[c] <= inset.max(w * 0.5) || full.as_ref().is_some_and(|f| f[c]) {
                 continue;
             }
             let skin = li < s.bottom_layers

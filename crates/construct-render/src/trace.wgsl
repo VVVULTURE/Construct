@@ -124,6 +124,7 @@ struct Hit {
     pattern: u32,
     // where the pictures on it are described, and how many
     layers: u32,
+    mesh: u32,
 };
 
 fn hit(o: vec3f, d: vec3f) -> Hit {
@@ -145,25 +146,39 @@ fn hit(o: vec3f, d: vec3f) -> Hit {
         }
         if (dot(n, gn) <= 0.0) { n = gn; }
         let m = bitcast<u32>(a.w);
-        let m0 = bitcast<vec4f>(mats[m * 2u]);
-        let m1 = mats[m * 2u + 1u];
-        h = Hit(true, false, tr.t, n, m0.xyz, m0.w, bitcast<f32>(m1.x), bitcast<f32>(m1.y), m1.z, m1.w);
+        let m0 = bitcast<vec4f>(mats[m * 5u]);
+        let m1 = mats[m * 5u + 1u];
+        h = Hit(true, false, tr.t, n, m0.xyz, m0.w, bitcast<f32>(m1.x), bitcast<f32>(m1.y), m1.z, m1.w, m);
     }
     if (p.sky_hor.w > 0.5 && d.z < -1e-6) {
         let t = (p.ground.w - o.z) / d.z;
         let q = o + d * t;
         let far = p.misc.x * 40.0 + length(o.xy);
         if (t > 0.0 && t < h.t && length(q.xy) < far) {
-            h = Hit(true, true, t, vec3f(0.0, 0.0, 1.0), p.ground.xyz, 0.0, 0.85, 0.0, 0u, 0u);
+            h = Hit(true, true, t, vec3f(0.0, 0.0, 1.0), p.ground.xyz, 0.0, 0.85, 0.0, 0u, 0u, 0u);
         }
     }
     return h;
 }
 
+// Where a place on a surface was when it was made, and its normal there; not of the ground.
+struct Home { q: vec3f, n: vec3f, };
+fn home(h: Hit, q: vec3f) -> Home {
+    let a = bitcast<vec4f>(mats[h.mesh * 5u + 2u]);
+    let b = bitcast<vec4f>(mats[h.mesh * 5u + 3u]);
+    let c = bitcast<vec4f>(mats[h.mesh * 5u + 4u]);
+    // square to the surface it stays with the inverse, turned over, of what moves the surface
+    let bc = cross(b.xyz, c.xyz);
+    let n = vec3f(dot(bc, h.n), dot(cross(c.xyz, a.xyz), h.n), dot(cross(a.xyz, b.xyz), h.n));
+    return Home(vec3f(dot(a.xyz, q) + a.w, dot(b.xyz, q) + b.w, dot(c.xyz, q) + c.w), normalize(n * sign(dot(a.xyz, bc))));
+}
+
 // The pictures at q over a hit's colour.
 fn lay(h0: Hit, q: vec3f) -> Hit {
     var h = h0;
-    let l = laid(h.layers, q, h.n, h.color, 0.0);
+    if ((h.layers & 255u) == 0u) { return h; }
+    let was = home(h, q);
+    let l = laid(h.layers, was.q, was.n, h.color, 0.0);
     h.color = l.xyz;
     h.metal *= l.w;
     h.trans *= l.w;
@@ -225,8 +240,8 @@ fn transmittance(o0: vec3f, d: vec3f, eps: f32, far0: f32) -> vec3f {
         let h = trace(o, d, far);
         if (h.i < 0) { return tr; }
         let m = bitcast<u32>(tris[u32(h.i) * 6u].w);
-        let m0 = bitcast<vec4f>(mats[m * 2u]);
-        let tm = bitcast<f32>(mats[m * 2u + 1u].y);
+        let m0 = bitcast<vec4f>(mats[m * 5u]);
+        let tm = bitcast<f32>(mats[m * 5u + 1u].y);
         if (tm <= 0.0) { return vec3f(0.0); }
         tr *= mix(m0.xyz, vec3f(1.0), 0.5) * sqrt(tm);
         if (max(tr.x, max(tr.y, tr.z)) < 0.01) { return vec3f(0.0); }
@@ -320,7 +335,8 @@ fn radiance(o0: vec3f, d0: vec3f) -> vec4f {
         let pt = o + d * h.t;
         let po = pt + h.n * eps;
         if (h.pattern > 0u) {
-            let pr = pattern_shade(h.pattern, pt, h.n, h.color, h.rough, p.misc.x);
+            let was = home(h, pt);
+            let pr = pattern_shade(h.pattern, was.q, was.n, h.color, h.rough, p.misc.x);
             h.color = pr.xyz;
             h.rough = pr.w;
         }

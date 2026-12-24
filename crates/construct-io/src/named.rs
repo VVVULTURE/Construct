@@ -74,7 +74,7 @@ mod tests {
     fn the_picture_shows_what_the_view_does() {
         use construct_render::{Mesh, Scene, Settings};
         let quad = [[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0]].map(|[x, z]: [f32; 2]| [x, 0.0, z]);
-        let mesh = Mesh { positions: quad.to_vec(), indices: vec![0, 1, 2, 0, 2, 3], color: [0.8, 0.5, 0.2], finish: Default::default(), cover: None, layers: vec![] };
+        let mesh = Mesh { positions: quad.to_vec(), indices: vec![0, 1, 2, 0, 2, 3], color: [0.8, 0.5, 0.2], finish: Default::default(), cover: None, layers: vec![], place: Default::default() };
         let v = NamedView { target: DVec3::new(5.0, 0.0, 5.0), azimuth: -90.0, elevation: 0.0, distance: 50.0, orthographic: true, ..view("a") };
         let st = Settings { width: 480, height: 240, samples: 1, ground: false, background: Some(Vec3::new(0.0, 0.0, 1.0)), ..Default::default() };
         let img = construct_render::render_scene(&Scene::new(&[mesh]), &view_camera(&v), &st, None);

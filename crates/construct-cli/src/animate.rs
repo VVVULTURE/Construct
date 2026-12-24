@@ -45,16 +45,15 @@ pub fn run(args: &[String]) -> Result<(), String> {
     let to = Film::create(Path::new(out), st.width, st.height, fps)?;
     let mut players = [Player::new(e, &doc, story)?];
     let t = std::time::Instant::now();
-    let mut draw = |meshes: &[construct_render::Mesh], c: &construct_render::Camera| {
-        let sc = construct_render::Scene::new(meshes);
+    let mut draw = |sc: &construct_render::Scene, c: &construct_render::Camera| {
         if let Some((dev, q, _)) = &gpu {
-            match construct_render::gpu::render_gpu(dev, q, &sc, c, &st) {
+            match construct_render::gpu::render_gpu(dev, q, sc, c, &st) {
                 Ok(img) => return Ok(img),
                 Err(e) => eprintln!("the GPU failed: {e}; rendering on the CPU"),
             }
             gpu = None;
         }
-        Ok(construct_render::render_scene(&sc, c, &st, None))
+        Ok(construct_render::render_scene(sc, c, &st, None))
     };
     let mut said = 0;
     let n = film(&mut players, to, fps, fitted.for_size(st.width, st.height), &mut draw, &mut |i, n| {

@@ -63,7 +63,7 @@ fn ball(l: &Look) -> Vec<u8> {
             indices.extend([a, b, b + 1, a, b + 1, a + 1]);
         }
     }
-    let meshes = [construct_render::Mesh { positions, indices, color: l.rgb.map(|c| c.powf(2.2)), finish: construct_io::look_finish(l), cover: None, layers: vec![] }];
+    let meshes = [construct_render::Mesh { positions, indices, color: l.rgb.map(|c| c.powf(2.2)), finish: construct_io::look_finish(l), cover: None, layers: vec![], place: Default::default() }];
     let mut cam = construct_render::Camera::fit(&meshes, 45.0, 25.0);
     cam.fov_y *= 0.66;
     let st = construct_render::Settings { width: PIXELS, height: PIXELS, samples: 24, ground: false, background: Some(glam::Vec3::new(0.15, 0.16, 0.19)), threads: 2, ..Default::default() };

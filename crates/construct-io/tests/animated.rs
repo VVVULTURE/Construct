@@ -40,7 +40,7 @@ fn two() -> (Document, BodyId, BodyId, Storyboard) {
 }
 
 fn spread(m: &construct_render::Mesh) -> (DVec3, DVec3) {
-    m.positions.iter().fold((DVec3::INFINITY, DVec3::NEG_INFINITY), |(lo, hi), p| { let p = DVec3::from(p.map(f64::from)); (lo.min(p), hi.max(p)) })
+    m.positions.iter().fold((DVec3::INFINITY, DVec3::NEG_INFINITY), |(lo, hi), p| { let p = m.place.transform_point3(glam::Vec3::from(*p)).as_dvec3(); (lo.min(p), hi.max(p)) })
 }
 
 #[test]

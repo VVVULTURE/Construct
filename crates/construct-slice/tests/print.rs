@@ -135,6 +135,42 @@ fn thin_walls_are_printed_or_reported() {
     }
 }
 
+/// Two lines share a wall that is not twice as wide as one, and a third or the infill comes in only
+/// where there is room: a wall holds what it is made of, whatever its thickness.
+#[test]
+fn two_lines_share_a_wall() {
+    for perimeters in [1, 2, 3] {
+        let s = Settings { infill_density: 1.0, perimeters, ..Settings::default() };
+        let of = |m: &TriMesh, area: f64| {
+            let sl = slice(m, &s).unwrap();
+            let l = printed(&gcode(&sl).0, &s)[2];
+            (l.0 / s.layer_height / area, l.1 / area)
+        };
+        // the last two lines of a wall that is all lines, too
+        let deep = [1.7, 1.8, 1.9, 2.0].into_iter().filter(|_| perimeters > 1);
+        for angle in [0.0, 0.4, 1.1] {
+            for t in [0.7, 0.75, 0.8, 0.85, 0.9, 0.95, 1.0, 1.05, 1.1, 1.12].into_iter().chain(deep.clone()) {
+                let (vol, covered) = of(&turn(brick(20.0, t, 2.0), angle), 20.0 * t);
+                // (the area is counted in cells of 0.05 mm)
+                assert!(vol > 0.94 && vol < 1.03 && covered > 0.94, "{t} at {angle}, {perimeters} perimeters: {vol} {covered}");
+            }
+            // just too wide for two: no gap opens there
+            for t in [1.125, 1.13, 1.14, 1.16] {
+                let (vol, covered) = of(&turn(brick(20.0, t, 2.0), angle), 20.0 * t);
+                assert!(vol > 0.98 && vol < 1.2 && covered > 0.95, "{t} at {angle}, {perimeters} perimeters: {vol} {covered}");
+            }
+        }
+        // a frame of such walls, and one that gets thicker along its length
+        let frame = blocks(&[0.0, 1.0, 19.0, 20.0], &[0.0, 1.0, 9.0, 10.0], &[0.0, 2.0], |i, j, _| i != 1 || j != 1);
+        let (vol, covered) = of(&frame, 200.0 - 18.0 * 8.0);
+        assert!(vol > 0.97 && vol < 1.03 && covered > 0.96, "frame, {perimeters} perimeters: {vol} {covered}");
+        let mut wedge = brick(40.0, 1.0, 2.0);
+        wedge.positions.iter_mut().for_each(|p| p[1] *= if p[0] > 1.0 { 1.12 } else { 0.7 });
+        let (vol, covered) = of(&wedge, 40.0 * 0.91);
+        assert!(vol > 0.97 && vol < 1.03 && covered > 0.96, "wedge, {perimeters} perimeters: {vol} {covered}");
+    }
+}
+
 /// Bodies that overlap are one solid, hollows stay hollow: the same as one body of that shape, on
 /// every machine.
 #[test]

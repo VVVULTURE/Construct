@@ -848,16 +848,15 @@ impl App {
                 construct_io::wire_engine(&mut e);
                 players.push(Player::new(e, &doc, s)?);
             }
-            let mut draw = |meshes: &[construct_render::Mesh], c: &construct_render::Camera| {
-                let sc = construct_render::Scene::new(meshes);
+            let mut draw = |sc: &construct_render::Scene, c: &construct_render::Camera| {
                 // a card that fails leaves the rest to the processor
                 if let Some((d, q)) = &gpu {
-                    if let Ok(img) = construct_render::gpu::render_gpu(d, q, &sc, c, &st) {
+                    if let Ok(img) = construct_render::gpu::render_gpu(d, q, sc, c, &st) {
                         return Ok(img);
                     }
                     gpu = None;
                 }
-                Ok(construct_render::render_scene(&sc, c, &st, None))
+                Ok(construct_render::render_scene(sc, c, &st, None))
             };
             let n = film(&mut players, film_to, fps, otherwise, &mut draw, &mut |i, n| {
                 d2.store(i, Relaxed);

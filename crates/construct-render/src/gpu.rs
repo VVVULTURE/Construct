@@ -120,7 +120,7 @@ pub struct GpuTracer {
     samples: u32,
     /// The middle of the model, which the lights go by, its size, and how far off a surface a ray begins.
     centre: Vec3,
-    extent: f32,
+    all: (Vec3, f32),
     eps: f32,
 }
 
@@ -224,16 +224,18 @@ impl GpuTracer {
             nodes.push(v4(n.min, f32::from_bits(n.first)));
             nodes.push(v4(n.max, f32::from_bits(n.count)));
         }
-        // two rows a material, then the pictures' layers, then their pixels
+        // two rows a material and three for where it was made, then the pictures' layers, then their pixels
         let covers: Vec<_> = scene.covers.iter().map(Option::as_ref).zip(scene.layers.iter().map(Vec::as_slice)).collect();
         let used = pictures(&covers);
         let (first, pixels) = pixels(&used, 0);
-        let rows = 2 * scene.colors.len();
+        let rows = 5 * scene.colors.len();
         let packed = pack(&covers, &used, &first, rows as u32, |rows| rows);
         let mut mats: Vec<[u32; 4]> = Vec::with_capacity(rows + packed.rows.len() + pixels.len());
-        for ((c, f), on) in scene.colors.iter().zip(&scene.finishes).zip(&packed.on) {
+        for (((c, f), on), home) in scene.colors.iter().zip(&scene.finishes).zip(&packed.on).zip(&scene.homes) {
             mats.push(v4(*c, f.metal).map(f32::to_bits));
             mats.push([f.roughness.to_bits(), f.transmission.to_bits(), f.pattern.id(), *on]);
+            let (m, t) = (home.matrix3.transpose(), home.translation);
+            mats.extend([(m.x_axis, t.x), (m.y_axis, t.y), (m.z_axis, t.z)].map(|(r, t)| v4(r.into(), t).map(f32::to_bits)));
         }
         mats.extend(packed.rows);
         mats.extend(pixels);
@@ -343,7 +345,7 @@ impl GpuTracer {
         base.misc = [scene.extent, 0.0, 1.0, scene.nodes.len() as f32];
         base.ground[3] = scene.ground_z;
         base.dims = [width, height, 0, 1];
-        Ok(GpuTracer { device: device.clone(), queue: queue.clone(), pipeline, bind, params, acc, out, base, width, height, samples: 0, centre: scene.centre, extent: scene.extent, eps: scene.eps })
+        Ok(GpuTracer { device: device.clone(), queue: queue.clone(), pipeline, bind, params, acc, out, base, width, height, samples: 0, centre: scene.centre, all: scene.all, eps: scene.eps })
     }
 
     pub fn size(&self) -> (u32, u32) {
@@ -369,7 +371,7 @@ impl GpuTracer {
         let up = right.cross(fwd);
         let half_h = cam.ortho_half_height.unwrap_or((cam.fov_y / 2.0).tan());
         let p = &mut self.base;
-        p.eye = v4(cam.start(fwd, self.centre, self.extent), 0.0);
+        p.eye = v4(cam.start(fwd, self.all.0, self.all.1), 0.0);
         p.fwd = v4(fwd, half_h);
         p.right = v4(right, self.width as f32 / self.height as f32);
         p.up = v4(up, if cam.ortho_half_height.is_some() { 1.0 } else { 0.0 });

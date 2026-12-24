@@ -1,4 +1,5 @@
 //! Places that hold one printed line but not two: a line down their middle, as wide as they are.
+//! And places for two lines that are not twice as wide as a line: two that share what there is.
 
 use super::*;
 use glam::Vec2Swizzles;
@@ -20,15 +21,18 @@ const TWO: f64 = 1.5;
 /// Thinner than this many line widths, nothing is printed.
 pub(crate) const NONE: f64 = 0.5;
 
-/// Whether a region that starts `from` deep in the part has places thinner than a line and a
-/// half: along the middle of such a place the depth `d` hardly grows in any direction.
-fn has_thin(g: &Grid, d: &[f64], from: f64, w: f64) -> bool {
+/// Up to this many line widths, two lines fill a wall; in a thicker one a third fits between them.
+/// (A little more than two lines and the thinnest third, so that no wall falls between the two.)
+const THREE: f64 = 2.0 + NONE + 0.02;
+
+/// Whether a region that starts `from` deep in the part has places thinner than `most` lines: along the middle of such a place the depth `d` hardly grows in any direction.
+fn has_thin(g: &Grid, d: &[f64], from: f64, w: f64, most: f64) -> bool {
     let (nx, ny) = (g.nx, g.ny);
     (1..ny - 1).any(|j| {
         (1..nx - 1).any(|i| {
             let c = j * nx + i;
             let v = d[c];
-            v > from && v < from + TWO / 2.0 * w && [c - 1, c + 1, c - nx, c + nx, c - nx - 1, c - nx + 1, c + nx - 1, c + nx + 1].iter().all(|n| d[*n] - v < 0.5 * g.cell)
+            v > from && v < from + most / 2.0 * w && [c - 1, c + 1, c - nx, c + nx, c - nx - 1, c - nx + 1, c + nx - 1, c + nx + 1].iter().all(|n| d[*n] - v < 0.5 * g.cell)
         })
     })
 }
@@ -36,7 +40,7 @@ fn has_thin(g: &Grid, d: &[f64], from: f64, w: f64) -> bool {
 /// How far each cell is from where the region is wide enough for two lines, and the cells that
 /// are out of those lines' reach. None where the whole region is wide enough.
 pub(crate) fn split(g: &Grid, d: &[f64], from: f64, w: f64) -> Option<(Vec<f64>, Vec<usize>)> {
-    if !has_thin(g, d, from, w) {
+    if !has_thin(g, d, from, w, TWO) {
         return None;
     }
     let mut core = vec![0u64; d.len().div_ceil(64)];
@@ -62,6 +66,72 @@ pub(crate) fn split(g: &Grid, d: &[f64], from: f64, w: f64) -> Option<(Vec<f64>,
     all.retain(|c| thin[*c] == 2);
     let thin = all;
     (!thin.is_empty()).then_some((to_core, thin))
+}
+
+/// Whether two lines may have to share a place in a region that starts `from` deep.
+pub(crate) fn has_pairs(g: &Grid, d: &[f64], from: f64, w: f64) -> bool {
+    // (the grid may see a wall a cell too thick; what is shared goes by the outline)
+    has_thin(g, d, from, w, THREE + 2.0 * g.cell / w)
+}
+
+/// The room between two walls in a region that starts `from` deep, if two lines have to
+/// share it, and the place on the nearer one.
+fn shared(g: &Grid, d: &[f64], outline: &Outline, p: DVec2, from: f64, w: f64) -> Option<(f64, DVec2)> {
+    let (mid, apart, wall) = outline.between_walls(p)?;
+    let c = ((mid - g.o) / g.cell).floor().max(DVec2::ZERO);
+    let depth = d[(c.y as usize).min(g.ny - 1) * g.nx + (c.x as usize).min(g.nx - 1)];
+    let room = apart - 2.0 * from;
+    (room >= TWO * w && room < THREE * w && (depth - apart / 2.0).abs() <= g.cell).then_some((room, wall))
+}
+
+/// The cells two lines share, which are full with that.
+pub(crate) fn full(g: &Grid, d: &[f64], outline: &Outline, from: f64, w: f64) -> Vec<bool> {
+    let mut wide = vec![0u64; d.len().div_ceil(64)];
+    (0..d.len()).filter(|c| d[*c] >= from + THREE / 2.0 * w + g.cell).for_each(|c| set(&mut wide, c));
+    let far = distance_inside(g, &wide, false);
+    (0..d.len()).map(|c| d[c] > from && far[c] > w && shared(g, d, outline, g.centre(c % g.nx, c / g.nx), from, w).is_some()).collect()
+}
+
+/// A loop round a region that starts `from` deep, in stretches: where it and the one coming back
+/// have to share a wall, each lies in the middle of its half and is as wide as that. The others
+/// have no width of their own. None where the loop shares nothing.
+pub(crate) fn pairs(g: &Grid, d: &[f64], outline: &Outline, whole: &[DVec2], from: f64, w: f64) -> Option<Vec<(Vec<DVec2>, Option<f64>)>> {
+    let put: Vec<(DVec2, Option<f64>)> = whole
+        .iter()
+        .map(|p| {
+            let half = || {
+                let (room, wall) = shared(g, d, outline, *p, from, w)?;
+                Some((wall + (*p - wall).try_normalize()? * (from + room / 4.0), Some(room / 2.0)))
+            };
+            half().unwrap_or((*p, None))
+        })
+        .collect();
+    let n = put.len();
+    // stretches of about one width
+    let like = |a: Option<f64>, b: Option<f64>| match (a, b) {
+        (Some(a), Some(b)) => (a - b).abs() < 0.05 * w,
+        (None, None) => true,
+        _ => false,
+    };
+    let start = (0..n).find(|k| !like(put[*k].1, put[(*k + n - 1) % n].1)).unwrap_or(0);
+    put.iter().find(|p| p.1.is_some())?;
+    let mut out = Vec::new();
+    let mut k = 0;
+    while k < n {
+        let first = put[(start + k) % n];
+        let mut line = vec![first.0];
+        let (mut sum, mut e) = (first.1.unwrap_or(0.0), k + 1);
+        while e < n && like(first.1, put[(start + e) % n].1) {
+            line.push(put[(start + e) % n].0);
+            sum += put[(start + e) % n].1.unwrap_or(0.0);
+            e += 1;
+        }
+        // on to where the next begins, and at last round to the first
+        line.push(put[(start + e) % n].0);
+        out.push((simplify(&line, g.cell * 0.2), first.1.map(|_| sum / (e - k) as f64)));
+        k = e;
+    }
+    Some(out)
 }
 
 /// Thins cells down to lines one cell wide, taking them away from the outside in and never the
@@ -146,6 +216,8 @@ fn trace(g: &Grid, on: &[bool], cells: &[usize]) -> Vec<Vec<usize>> {
 /// Lines down the middle of the thin cells of a region that starts `from` deep, each with its
 /// width, and the places too thin for one.
 pub(crate) fn lines(g: &Grid, d: &[f64], outline: &Outline, thin: &[usize], from: f64, w: f64) -> (Vec<(Vec<DVec2>, f64)>, Vec<DVec2>) {
+    // between two lines that did not have to share, there is that much
+    let least = if from > 0.0 { THREE - 2.0 - 1e-6 } else { NONE } * w;
     let on = skeleton(g, d, thin);
     let at = |c: usize| g.centre(c % g.nx, c / g.nx);
     let (mut out, mut none) = (Vec::new(), Vec::new());
@@ -153,7 +225,7 @@ pub(crate) fn lines(g: &Grid, d: &[f64], outline: &Outline, thin: &[usize], from
     let forks = |c: usize| around(g, c).into_iter().filter(|n| on[*n]).count() > 2;
     for l in &all {
         // between the walls exactly, as cells are coarse
-        let mut pts: Vec<(DVec2, Option<f64>)> = l.iter().map(|c| outline.between_walls(at(*c)).map_or((at(*c), None), |(p, t)| (p, Some(t - 2.0 * from)))).collect();
+        let mut pts: Vec<(DVec2, Option<f64>)> = l.iter().map(|c| outline.between_walls(at(*c)).map_or((at(*c), None), |(p, t, _)| (p, Some(t - 2.0 * from)))).collect();
         // where there are no two walls (at an end) it is as wide as beside it
         let known: Vec<usize> = (0..pts.len()).filter(|k| pts[*k].1.is_some()).collect();
         for k in 0..pts.len() {
@@ -171,7 +243,7 @@ pub(crate) fn lines(g: &Grid, d: &[f64], outline: &Outline, thin: &[usize], from
         }
         if long < wide && !fork0 && !fork1 {
             // a pin: a short line with what the pin holds
-            if wide < NONE * w {
+            if wide < least {
                 none.extend(pts.iter().map(|p| p.0));
                 continue;
             }
@@ -185,7 +257,7 @@ pub(crate) fn lines(g: &Grid, d: &[f64], outline: &Outline, thin: &[usize], from
         let mut k = 0;
         while k + 1 < pts.len() {
             let first = pts[k].1.unwrap();
-            let fits = |t: f64| (t < NONE * w) == (first < NONE * w) && (t - first).abs() < 0.1 * w;
+            let fits = |t: f64| (t < least) == (first < least) && (t - first).abs() < 0.1 * w;
             let mut e = k + 1;
             while e + 1 < pts.len() && fits(pts[e].1.unwrap()) {
                 e += 1;
@@ -193,7 +265,7 @@ pub(crate) fn lines(g: &Grid, d: &[f64], outline: &Outline, thin: &[usize], from
             let part = &pts[k..=e];
             let width = part.iter().map(|p| p.1.unwrap()).sum::<f64>() / part.len() as f64;
             let line: Vec<DVec2> = part.iter().map(|p| p.0).collect();
-            if width < NONE * w {
+            if width < least {
                 none.extend(line);
             } else {
                 out.push((simplify(&line, g.cell * 0.2), width.min(TWO * w)));
