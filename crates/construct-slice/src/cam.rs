@@ -283,18 +283,20 @@ pub fn mill_gcode(tp: &Toolpath) -> (String, MillStats) {
             continue;
         }
         let start = DVec3::new(first.x, first.y, p.z);
-        // stay down for short hops on the same level when the straight move is clear of the
-        // stock's walls (a hop of at most a stepover between neighbouring loops); else lift
+        // stay down only between neighbouring loops, a stepover apart: nothing of the part fits
+        // between those; else lift
         let hop = (start - at).truncate().length();
-        if (at.z - p.z).abs() < 1e-9 && hop <= s.stepover * s.tool.diameter * 1.5 {
+        if (at.z - p.z).abs() < 1e-9 && hop <= s.stepover * s.tool.diameter * 1.01 {
             let _ = writeln!(o, "G1 X{:.3} Y{:.3} F{:.0}", start.x, start.y, s.feed);
             st.cut(p.kind, hop, hop / s.feed);
         } else {
             let up = safe - at.z;
-            let _ = writeln!(o, "G0 Z{safe:.3}\nG0 X{:.3} Y{:.3}\nG0 Z{:.3}", start.x, start.y, (p.z + 1.0).min(safe));
+            // rapids end above the stock: from there on there may be material in the way
+            let down = (tp.stock_max.z + 1.0).min(safe);
+            let _ = writeln!(o, "G0 Z{safe:.3}\nG0 X{:.3} Y{:.3}\nG0 Z{down:.3}", start.x, start.y);
             let _ = writeln!(o, "G1 Z{:.3} F{:.0}", p.z, s.plunge_feed);
-            st.rapid_length += up.max(0.0) + hop + (safe - p.z - 1.0).max(0.0);
-            st.cut(p.kind, 1.0, 1.0 / s.plunge_feed);
+            st.rapid_length += up.max(0.0) + hop + (safe - down);
+            st.cut(p.kind, down - p.z, (down - p.z) / s.plunge_feed);
         }
         at = start;
         let mut pts: Vec<DVec2> = p.pts[1..].to_vec();
@@ -602,6 +604,31 @@ mod tests {
         // the ring between the 40 and 20 squares
         let inner = 10.0 - p.x.abs().max(p.y.abs());
         if inner > 0.0 { inner } else { outer.max(0.0) }
+    }
+
+    /// Every rapid of the G-code as a machine reads it stays above the stock, with the settings
+    /// one starts with too, and steps larger than the way left above a pass.
+    #[test]
+    fn rapids_stay_above_the_stock() {
+        for (stepdown, clearance) in [(2.0, MillSettings::default().clearance), (5.0, 3.0), (0.5, 0.5)] {
+            let s = MillSettings { stepdown, clearance, ..MillSettings::default() };
+            let tp = plan(&pocket_block(), &s).unwrap();
+            let (g, _) = mill_gcode(&tp);
+            let (mut z, mut rapids, mut plunges) = (f64::INFINITY, 0, 0);
+            for l in g.lines().filter(|l| l.starts_with("G0 ") || l.starts_with("G1 ")) {
+                let to = l.split(' ').find_map(|w| w.strip_prefix('Z')).map_or(z, |v| v.parse().unwrap());
+                if l.starts_with("G0 ") {
+                    assert!(to > tp.stock_max.z && z > tp.stock_min.z - 1e-9, "{l}");
+                    rapids += 1;
+                    // sideways only once it is up
+                    assert!(!l.contains('X') || z > tp.stock_max.z, "{l} at {z}");
+                } else if to < z {
+                    plunges += 1;
+                }
+                z = to;
+            }
+            assert!(rapids > 10 && plunges > 5, "{rapids} {plunges}");
+        }
     }
 
     #[test]
