@@ -177,11 +177,12 @@ impl Server {
                 let fmt = ExportFormat::from_path(&p).ok_or("unknown format: use .step .iges .stl .obj .3mf")?;
                 self.scene_ref();
                 let scene = self.scene.take().unwrap();
-                let r = construct_io::export(&mut self.engine, &scene, None, fmt);
+                let r = construct_io::export_noted(&mut self.engine, &scene, &self.doc, None, fmt);
                 self.scene = Some(scene);
-                let bytes = r?;
+                let (bytes, left) = r?;
                 std::fs::write(&p, &bytes).map_err(|e| format!("{}: {e}", p.display()))?;
-                Ok(format!("wrote {} ({} bytes)", p.display(), bytes.len()))
+                let left: String = left.iter().map(|l| format!("\nnot in the file: {l}")).collect();
+                Ok(format!("wrote {} ({} bytes){left}", p.display(), bytes.len()))
             }
             "motion_study" => {
                 let clr = a.get("clearance").and_then(Value::as_f64).unwrap_or(0.0);

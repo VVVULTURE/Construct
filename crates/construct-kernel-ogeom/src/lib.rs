@@ -1551,6 +1551,40 @@ fn in_one_way(of: &construct_geom::Patchwork) -> bool {
     n == of.faces.len()
 }
 
+/// Makes a file with annotations say it is AP242, which has them, where ogeom always says AP214;
+/// the words are those OpenCASCADE writes (StepAP214_Protocol.cxx, STEPConstruct_ContextTool.cxx).
+/// And adds what ogeom cannot say: which tolerances have a round zone.
+fn as_ap242(text: String, notes: &StepNotes) -> KResult<String> {
+    let lost = |what: &str| KernelError::Failed(format!("the STEP file has no {what} where it was looked for"));
+    let mut out = text;
+    for (from, to) in [
+        ("FILE_SCHEMA(('AUTOMOTIVE_DESIGN { 1 0 10303 214 1 1 1 1 }'));", "FILE_SCHEMA(('AP242_MANAGED_MODEL_BASED_3D_ENGINEERING_MIM_LF {1 0 10303 442 1 1 4 }'));"),
+        ("APPLICATION_CONTEXT('automotive design')", "APPLICATION_CONTEXT('Managed model based 3d engineering')"),
+        ("APPLICATION_PROTOCOL_DEFINITION('international standard','automotive_design',2010,", "APPLICATION_PROTOCOL_DEFINITION('international standard','ap242_managed_model_based_3d_engineering',2013,"),
+    ] {
+        if out.matches(from).count() != 1 {
+            return Err(lost("header"));
+        }
+        out = out.replacen(from, to, 1);
+    }
+    let mut more = String::new();
+    let mut next = out.lines().filter_map(|l| l.strip_prefix('#')?.split_once('=')?.0.parse::<u64>().ok()).max().unwrap_or(0) + 1;
+    for t in notes.tolerances.iter().filter(|t| t.round) {
+        // #12=POSITION_TOLERANCE('Annotation 3','',#10,#11,(#9)); its third is what it is on
+        let mark = format!("_TOLERANCE('{}','',", t.name);
+        let line = out.lines().find(|l| l.contains(&mark) || l.contains(&mark[1..])).ok_or_else(|| lost("tolerance"))?;
+        let own = line.split_once('=').ok_or_else(|| lost("tolerance"))?.0;
+        let on = line.split_once(&mark[1..]).and_then(|x| x.1.split([',', ')']).nth(1)).ok_or_else(|| lost("tolerance"))?;
+        let start = format!("{on}=SHAPE_ASPECT(");
+        let of = out.lines().find_map(|l| l.strip_prefix(&start)?.split(',').nth(2)).ok_or_else(|| lost("feature"))?;
+        more += &format!("#{next}=TOLERANCE_ZONE_FORM('cylindrical or circular');\n#{}=TOLERANCE_ZONE('','',{of},.F.,({own}),#{next});\n", next + 1);
+        next += 2;
+    }
+    let end = out.rfind("ENDSEC;").ok_or_else(|| lost("end"))?;
+    out.insert_str(end, &more);
+    Ok(out)
+}
+
 impl KernelSession for OgeomSession {
     fn name(&self) -> &'static str {
         "ogeom 0.24.3"
@@ -2547,6 +2581,44 @@ impl KernelSession for OgeomSession {
             doc.add_part(name.clone(), self.shape(*b)?.clone());
         }
         ogeom::io::write_step(&doc, T).map_err(err)
+    }
+
+    fn export_step_noted(&mut self, bodies: &[(String, BodyH)], notes: &StepNotes) -> KResult<String> {
+        if notes.is_empty() {
+            return self.export_step(bodies);
+        }
+        use ogeom::doc::{DatumReference, Dimension, GeometricTolerance, MeasureKind};
+        let mut doc = ogeom::doc::Document::over(self.model.clone());
+        for (name, b) in bodies {
+            doc.add_part(name.clone(), self.shape(*b)?.clone());
+        }
+        let node = |on: &StepOn| self.shape(match on { StepOn::Face(h) | StepOn::Edge(h) => *h }).map(|s| s.node());
+        for d in &notes.datums {
+            doc.pmi_mut().datums.push(ogeom::doc::Datum { label: d.letter.clone(), items: vec![node(&d.on)?] });
+        }
+        for s in &notes.sizes {
+            doc.pmi_mut().dimensions.push(Dimension {
+                name: s.what.clone(),
+                values: vec![s.value],
+                kind: if s.angle { MeasureKind::Angle } else { MeasureKind::Length },
+                plus: s.bounds.map(|b| b.0),
+                minus: s.bounds.map(|b| b.1),
+                features: s.on.iter().map(|on| Ok(vec![node(on)?])).collect::<KResult<_>>()?,
+                location: s.on.len() > 1,
+            });
+        }
+        for t in &notes.tolerances {
+            doc.pmi_mut().tolerances.push(GeometricTolerance {
+                kind: t.kind.clone(),
+                name: t.name.clone(),
+                magnitude: t.size,
+                modifiers: t.condition.iter().cloned().collect(),
+                datums: t.datums.iter().map(|d| DatumReference::new(d.clone())).collect(),
+                datum_system: !t.datums.is_empty(),
+                items: vec![node(&t.on)?],
+            });
+        }
+        as_ap242(ogeom::io::write_step(&doc, T).map_err(err)?, notes)
     }
 
     fn left_out(&self) -> &[String] {
@@ -4245,6 +4317,67 @@ mod tests {
         let mir = glam::DMat4::from_scale(DVec3::new(-1.0, 1.0, 1.0));
         let mm = k.transform(b.body, &mir).unwrap();
         assert!((k.mass(mm.body).unwrap().volume - 4000.0).abs() < 1e-6);
+    }
+
+    /// Sizes, tolerances and datums are read back as they were put in, on the faces and edges
+    /// they were put on; a file without any is what it always was.
+    #[test]
+    fn step_has_the_annotations() {
+        let mut k = OgeomSession::new();
+        let b = k.primitive(&Primitive::Box { dx: 40.0, dy: 20.0, dz: 10.0 }, &Frame3::WORLD).unwrap().body;
+        let faces = k.faces(b).unwrap();
+        let find = |k: &OgeomSession, n: DVec3| *faces.iter().find(|f| k.face_info(**f).unwrap().normal.distance(n) < 1e-9).unwrap();
+        let (top, left, right) = (find(&k, DVec3::Z), find(&k, -DVec3::X), find(&k, DVec3::X));
+        let edge = k.edges(b).unwrap().into_iter().find(|e| (k.edge_info(*e).unwrap().length - 40.0).abs() < 1e-9).unwrap();
+        let list = [("block".to_string(), b)];
+        let notes = StepNotes {
+            sizes: vec![
+                StepSize { what: "linear distance".into(), value: 40.0, angle: false, bounds: Some((0.2, -0.1)), on: vec![StepOn::Face(left), StepOn::Face(right)] },
+                StepSize { what: "curve length".into(), value: 40.0, angle: false, bounds: None, on: vec![StepOn::Edge(edge)] },
+                StepSize { what: "angle".into(), value: PI / 2.0, angle: true, bounds: Some((0.01, -0.01)), on: vec![StepOn::Face(left), StepOn::Face(top)] },
+            ],
+            tolerances: vec![
+                StepTolerance { name: "Annotation 4".into(), kind: "flatness".into(), size: 0.05, round: false, condition: None, datums: vec![], on: StepOn::Face(top) },
+                StepTolerance { name: "Annotation 5".into(), kind: "position".into(), size: 0.1, round: true, condition: Some("maximum_material_requirement".into()), datums: vec!["A".into()], on: StepOn::Face(left) },
+                StepTolerance { name: "Annotation 6".into(), kind: "perpendicularity".into(), size: 0.2, round: true, condition: None, datums: vec!["A".into()], on: StepOn::Face(right) },
+            ],
+            datums: vec![StepDatum { letter: "A".into(), on: StepOn::Face(top) }],
+        };
+        let text = k.export_step_noted(&list, &notes).unwrap();
+        assert!(text.contains("AP242_MANAGED_MODEL_BASED_3D_ENGINEERING_MIM_LF") && !text.contains("AUTOMOTIVE_DESIGN"));
+        // each round zone names its own tolerance, and no number is used twice
+        let id = |what: &str| text.lines().find(|l| l.contains(what)).unwrap().split_once('=').unwrap().0.to_string();
+        let zones: Vec<&str> = text.lines().filter(|l| l.contains("=TOLERANCE_ZONE(")).collect();
+        assert!(zones.len() == 2 && zones[0].contains(&format!("({})", id("'Annotation 5'"))) && zones[1].contains(&format!("({})", id("'Annotation 6'"))), "{zones:?}");
+        let mut ids: Vec<&str> = text.lines().filter(|l| l.starts_with('#')).map(|l| l.split_once('=').unwrap().0).collect();
+        let n = ids.len();
+        (ids.sort_unstable(), ids.dedup());
+        assert_eq!(ids.len(), n);
+        let shape = format!("={}", "PRODUCT_DEFINITION_SHAPE(");
+        assert!(text.lines().any(|l| l.contains(&shape) && l.starts_with(&format!("{}=", zones[0].split(',').nth(2).unwrap()))));
+
+        let back = ogeom::io::read_step(&text, T).unwrap();
+        let (doc, pmi) = (&back.document, back.document.pmi());
+        // what a feature is on: the middles of the faces and edges read, by hand
+        let mut read = OgeomSession::new();
+        read.model = doc.model().clone();
+        let mut middle = |items: &[ogeom::topo::TShapeId]| -> Vec<DVec3> {
+            items.iter().map(|i| { let h = read.intern(&Shape::of(*i)); read.face_info(h).unwrap().centroid }).collect()
+        };
+        let near = |a: Vec<DVec3>, b: [f64; 3]| assert!(a.len() == 1 && a[0].distance(b.into()) < 1e-6, "{a:?} {b:?}");
+        let d = &pmi.dimensions;
+        assert_eq!(d.iter().map(|d| (d.name.as_str(), d.values.clone(), d.plus, d.minus, d.location)).collect::<Vec<_>>(), [("linear distance", vec![40.0], Some(0.2), Some(-0.1), true), ("curve length", vec![40.0], None, None, false), ("angle", vec![PI / 2.0], Some(0.01), Some(-0.01), true)]);
+        near(middle(&d[0].features[0]), [0.0, 10.0, 5.0]);
+        near(middle(&d[0].features[1]), [40.0, 10.0, 5.0]);
+        let t = &pmi.tolerances;
+        assert_eq!(t.iter().map(|t| (t.kind.as_str(), t.magnitude, t.modifiers.len(), t.datums.iter().map(|d| d.label.clone()).collect::<String>())).collect::<Vec<_>>(), [("flatness", 0.05, 0, String::new()), ("position", 0.1, 1, "A".into()), ("perpendicularity", 0.2, 0, "A".into())]);
+        near(middle(&t[0].items), [20.0, 10.0, 10.0]);
+        assert_eq!((pmi.datums.len(), pmi.datums[0].label.as_str()), (1, "A"));
+        near(middle(&pmi.datums[0].items), [20.0, 10.0, 10.0]);
+        // the body is the same, and without annotations so is the file
+        let again = k.import_step(&text).unwrap();
+        assert!((k.mass(again[0].1).unwrap().volume - 8000.0).abs() < 1e-6);
+        assert_eq!(k.export_step_noted(&list, &StepNotes::default()).unwrap(), k.export_step(&list).unwrap());
     }
 
     #[test]

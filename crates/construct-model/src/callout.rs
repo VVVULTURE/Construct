@@ -5,7 +5,7 @@ use crate::engine::{Engine, Scene};
 use crate::measure::{self, Pick, Size};
 use crate::{BodyId, EdgeRef, FaceRef};
 use construct_drawing::{AnnotationKind, Tolerance};
-use construct_geom::SurfaceKind;
+use construct_geom::{StepOn, SurfaceKind};
 use glam::DVec3;
 use serde::{Deserialize, Serialize};
 
@@ -278,21 +278,45 @@ impl Engine {
             outs.push(out);
         }
         let mut p = Placed { out: *outs.first().ok_or("it stands on nothing")?, tips, value: None, span: None };
-        let Says::Size { of, .. } = &c.says else { return Ok(p) };
+        if let Says::Size { .. } = c.says {
+            let (value, span) = self.size_of_callout(c, &p.tips)?;
+            (p.value, p.span) = (Some(value), span);
+        }
+        Ok(p)
+    }
+
+    /// What a size is, in mm or degrees.
+    pub fn callout_value(&mut self, c: &Callout) -> Result<f64, String> {
+        // (from where a distance is taken changes its ends, not itself)
+        self.size_of_callout(c, &[DVec3::ZERO; 2]).map(|v| v.0)
+    }
+
+    /// The face or edge it stands on.
+    pub fn callout_shape(&mut self, on: &On) -> Result<StepOn, String> {
+        Ok(match on {
+            On::Face(f) => StepOn::Face(self.find_face(f)?),
+            On::Edge(e) => StepOn::Edge(self.find_edge(e)?),
+        })
+    }
+
+    /// The size, and the two ends of a distance.
+    fn size_of_callout(&mut self, c: &Callout, tips: &[DVec3]) -> Result<(f64, Option<[DVec3; 2]>), String> {
+        let Says::Size { of, .. } = &c.says else { return Err("it is no size".into()) };
         let sizes = c.on.iter().map(|s| Ok(self.measure(&[s.on.pick()])?.sizes.remove(0))).collect::<Result<Vec<Size>, String>>()?;
         let round = |s: &Size| match s {
             Size::Edge(e) => e.circle.map(|c| c.2),
             Size::Face(f) if matches!(f.kind, SurfaceKind::Cylinder | SurfaceKind::Sphere) => f.axis.map(|a| a.2),
             _ => None,
         };
-        p.value = Some(match (of, &sizes[..]) {
+        let mut span = None;
+        let value = match (of, &sizes[..]) {
             (SizeOf::Diameter, [s]) => 2.0 * round(s).ok_or("it is not round, so it has no diameter")?,
             (SizeOf::Radius, [s]) => round(s).ok_or("it is not round, so it has no radius")?,
             (SizeOf::Length, [Size::Edge(e)]) => e.length,
             (SizeOf::Length, _) => return Err("a length is of an edge".into()),
             (SizeOf::Angle, [a, b]) => measure::angle(a, b).ok_or("an angle is between straight edges and flat faces")?,
             (SizeOf::Distance, [a, b]) => {
-                let ends = from(a).zip(from(b)).and_then(|(a, b)| across(&a, &b, p.tips[0], p.tips[1]));
+                let ends = from(a).zip(from(b)).and_then(|(a, b)| across(&a, &b, tips[0], tips[1]));
                 let [x, y] = match ends {
                     Some(e) => e,
                     None => {
@@ -300,11 +324,11 @@ impl Engine {
                         [g.1, g.2]
                     }
                 };
-                p.span = Some([x, y]);
+                span = Some([x, y]);
                 x.distance(y)
             }
             _ => return Err("it needs two faces or edges".into()),
-        });
-        Ok(p)
+        };
+        Ok((value, span))
     }
 }

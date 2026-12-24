@@ -22,6 +22,7 @@ pub mod analysis;
 pub mod animation;
 pub mod drawing;
 pub mod taken;
+mod stepnotes;
 mod balloons;
 mod holes;
 pub mod generative;
@@ -352,6 +353,41 @@ impl ExportFormat {
     }
 }
 
+/// The bodies with exact geometry to write, by name.
+fn exact_bodies(scene: &Scene, bodies: Option<&[BodyId]>) -> Result<Vec<(String, construct_geom::BodyH)>, String> {
+    let mut list = Vec::new();
+    for b in &scene.bodies {
+        if bodies.is_some_and(|ids| !ids.contains(&b.id)) || (bodies.is_none() && !b.visible) {
+            continue;
+        }
+        match b.kind {
+            SceneBodyKind::Solid { h, .. } | SceneBodyKind::Sheet { h, .. } => list.push((b.name.clone(), h)),
+            SceneBodyKind::Mesh => {
+                return Err(format!(
+                    "{} is a mesh body; STEP and IGES export need solids",
+                    b.name
+                ));
+            }
+        }
+    }
+    if list.is_empty() {
+        return Err("nothing to export".into());
+    }
+    Ok(list)
+}
+
+/// As `export`, with the design's annotations where the format has them, which is STEP; and which
+/// of them are not in it, with why.
+pub fn export_noted(engine: &mut Engine, scene: &Scene, doc: &Document, bodies: Option<&[BodyId]>, format: ExportFormat) -> Result<(Vec<u8>, Vec<String>), String> {
+    if format != ExportFormat::Step || doc.callouts.is_empty() {
+        return Ok((export(engine, scene, bodies, format)?, vec![]));
+    }
+    let list = exact_bodies(scene, bodies)?;
+    let (notes, left) = stepnotes::of(engine, doc, &list.iter().map(|b| b.1).collect::<Vec<_>>());
+    let text = engine.kernel().export_step_noted(&list, &notes).map_err(|e| e.to_string())?;
+    Ok((text.into_bytes(), left))
+}
+
 /// Exports bodies to bytes. STEP needs the engine (exact B-rep); meshes use the scene's
 /// tessellation (refine with `Engine::quality` before recomputing for finer output).
 pub fn export(
@@ -361,24 +397,7 @@ pub fn export(
     format: ExportFormat,
 ) -> Result<Vec<u8>, String> {
     if matches!(format, ExportFormat::Step | ExportFormat::Iges) {
-        let mut list = Vec::new();
-        for b in &scene.bodies {
-            if bodies.is_some_and(|ids| !ids.contains(&b.id)) || (bodies.is_none() && !b.visible) {
-                continue;
-            }
-            match b.kind {
-                SceneBodyKind::Solid { h, .. } | SceneBodyKind::Sheet { h, .. } => list.push((b.name.clone(), h)),
-                SceneBodyKind::Mesh => {
-                    return Err(format!(
-                        "{} is a mesh body; STEP and IGES export need solids",
-                        b.name
-                    ));
-                }
-            }
-        }
-        if list.is_empty() {
-            return Err("nothing to export".into());
-        }
+        let list = exact_bodies(scene, bodies)?;
         let k = engine.kernel();
         return if format == ExportFormat::Step { k.export_step(&list) } else { k.export_iges(&list) }
             .map(String::into_bytes)

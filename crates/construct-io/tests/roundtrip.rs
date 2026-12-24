@@ -2679,6 +2679,37 @@ fn annotations_on_the_model_follow_it() {
     let p = placed(&doc);
     assert!((value(&p[0]).unwrap() - 60.0).abs() < 1e-6 && (value(&p[1]).unwrap() - 10.0).abs() < 1e-6);
     near(p[7].as_ref().unwrap().tips[0], [45.0, 10.0, 10.0]);
+    // in a STEP file: the sizes with what they allow, a datum and a tolerance to it, in mm; and
+    // said of the others why not
+    let control = |on: &construct_model::callout::Spot, tolerance: &str, diameter, datum: &str| Callout { on: vec![on.clone()], says: Says::Symbol(AnnotationKind::FeatureControl { characteristic: construct_drawing::Characteristic::Position, tolerance: tolerance.into(), diameter, condition: None, datums: vec![datum.into()] }), offset: glam::DVec3::Z };
+    let mut noted = doc.clone();
+    noted.callouts = all[..8].to_vec();
+    noted.callouts.extend([control(&hole, "0.01", true, "A"), control(&hole, "0.01", true, "B"), control(&hole, "wide", false, "A"), Callout { says: Says::Symbol(AnnotationKind::Note { text: "DRY".into() }), ..note(&top) }]);
+    if let Says::Size { tolerance, .. } = &mut noted.callouts[3].says {
+        *tolerance = Some(construct_drawing::sheet::Tolerance::Fit { class: "H7".into(), figures: false });
+    }
+    let mut e = engine();
+    let scene = e.recompute(&noted);
+    let (bytes, why) = export_noted(&mut e, &scene, &noted, None, ExportFormat::Step).unwrap();
+    let text = String::from_utf8(bytes).unwrap();
+    let count = |what: &str| text.matches(what).count();
+    assert_eq!((count("=DIMENSIONAL_SIZE("), count("=DIMENSIONAL_LOCATION("), count("=ANGULAR_LOCATION("), count("=DATUM("), count("=TOLERANCE_ZONE(")), (3, 3, 1, 1, 1));
+    // 60 wide; a hole of 8 H7 is 0 to 15 thousandths over; the tolerance
+    let numbers: Vec<f64> = text.split("LENGTH_MEASURE(").skip(1).filter_map(|t| t.split(')').next()?.parse().ok()).collect();
+    for want in [60.0, 10.0, 5.0, 8.0, 4.0, 0.015, 0.01] {
+        assert!(numbers.iter().any(|n| (n - want).abs() < 1e-9), "{want}: {numbers:?}");
+    }
+    assert!(why.len() == 3 && why[0].contains("annotation 10") && why[0].contains("datum B") && why[1].contains("no figure") && why[2].contains("note"), "{why:?}");
+    // where the design is in inches so are its tolerances: a hundredth is 0.254 mm
+    let mut inches = noted.clone();
+    inches.units = construct_params::LengthUnit::Inch;
+    inches.callouts = vec![note(&top), control(&top, "0.01", false, "A")];
+    let whole = e.recompute(&inches);
+    let (bytes, why) = export_noted(&mut e, &whole, &inches, None, ExportFormat::Step).unwrap();
+    assert!(why.is_empty() && String::from_utf8(bytes).unwrap().contains("LENGTH_MEASURE(0.254)"), "{why:?}");
+    let scene = e.recompute(&noted);
+    let plain = export(&mut e, &scene, None, ExportFormat::Step).unwrap();
+    assert!(String::from_utf8(plain).unwrap().contains("AUTOMOTIVE_DESIGN"));
     // the hole goes: what stood on it says so, the rest stays
     let cut = doc.features[1].id;
     h.apply(&mut doc, &Command::SuppressFeature { id: cut, suppressed: true }).unwrap();

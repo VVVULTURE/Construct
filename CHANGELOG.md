@@ -176,6 +176,7 @@ Every push to `main` publishes a GitHub Release, versioned `<crate version>.<bui
 * `construct render --named NAME` renders from a named view, `--all-named` a picture of every one into a folder; the Render panel has a button for that.
 * Drawings take views from named views, in the panel of the sheet and with `construct drawing --named NAME`.
 * The parts list can stand on sheets of its own, going on from one to the next, while the views keep their balloons.
+* STEP export has the sizes, tolerances and datums on the model (AP242).
 * "Take from the model" on a drawing: the annotations of the model on the views that show them true.
 * Sizes, tolerances, datums, finishes and notes on the model itself: select a face or edge, or two, then a tool under ANNOTATE. They follow the design.
 * construct-render: a mesh can have a place; its grain, pictures and decals move with it, and a scene can keep its ground, lights and grain while parts move.

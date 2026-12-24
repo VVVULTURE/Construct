@@ -1951,7 +1951,8 @@ fn main() -> ExitCode {
                     scene.errors()
                 );
             }
-            let bytes = construct_io::export(&mut e, &scene, None, fmt)?;
+            let (bytes, left) = construct_io::export_noted(&mut e, &scene, &doc, None, fmt)?;
+            left.iter().for_each(|l| eprintln!("not in the file: {l}"));
             if Path::new(out).exists() {
                 return Err(format!(
                     "{out} already exists; refusing to overwrite (delete it first)"

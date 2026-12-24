@@ -412,6 +412,59 @@ pub struct PatchFace {
     pub sides: [(usize, bool); 4],
 }
 
+/// What an annotation in a STEP file stands on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StepOn {
+    Face(FaceH),
+    Edge(EdgeH),
+}
+
+/// A size in mm or radians, with how far over and under it may be. Of one thing, or between two.
+#[derive(Debug, Clone, PartialEq)]
+pub struct StepSize {
+    /// As STEP calls it: diameter, linear distance.
+    pub what: String,
+    pub value: f64,
+    pub angle: bool,
+    pub bounds: Option<(f64, f64)>,
+    pub on: Vec<StepOn>,
+}
+
+/// A geometric tolerance, in mm.
+#[derive(Debug, Clone, PartialEq)]
+pub struct StepTolerance {
+    /// Its own among all of them.
+    pub name: String,
+    /// As STEP calls it: flatness, position.
+    pub kind: String,
+    pub size: f64,
+    /// Its zone is a circle or a cylinder.
+    pub round: bool,
+    pub condition: Option<String>,
+    pub datums: Vec<String>,
+    pub on: StepOn,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct StepDatum {
+    pub letter: String,
+    pub on: StepOn,
+}
+
+/// The annotations of a model for a STEP file.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct StepNotes {
+    pub sizes: Vec<StepSize>,
+    pub tolerances: Vec<StepTolerance>,
+    pub datums: Vec<StepDatum>,
+}
+
+impl StepNotes {
+    pub fn is_empty(&self) -> bool {
+        self.sizes.is_empty() && self.tolerances.is_empty() && self.datums.is_empty()
+    }
+}
+
 pub trait KernelSession: Send {
     fn name(&self) -> &'static str;
 
@@ -582,6 +635,10 @@ pub trait KernelSession: Send {
 
     /// STEP AP214 text for the named bodies.
     fn export_step(&mut self, bodies: &[(String, BodyH)]) -> KResult<String>;
+    /// The same with sizes, tolerances and datums on faces and edges of the bodies.
+    fn export_step_noted(&mut self, bodies: &[(String, BodyH)], notes: &StepNotes) -> KResult<String> {
+        if notes.is_empty() { self.export_step(bodies) } else { Err(KernelError::Unsupported("annotations in STEP".into())) }
+    }
     /// Bodies read from STEP text, with their product names when present.
     fn import_step(&mut self, text: &str) -> KResult<Vec<(String, BodyH)>>;
     /// What the last import from STEP or IGES could not bring in, or not exactly, one line each.

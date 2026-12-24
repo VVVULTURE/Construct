@@ -192,7 +192,8 @@ fn run(engine: &mut Engine, job: Job, done: &Sender<Done>, now: &Mutex<Now>) {
                     engine.quality.chord = chord;
                     let scene = engine.recompute(&doc);
                     engine.quality = old;
-                    let bytes = construct_io::export(engine, &scene, None, format)?;
+                    let (bytes, left) = construct_io::export_noted(engine, &scene, &doc, None, format)?;
+                    let left = if left.is_empty() { String::new() } else { format!(". Not in it: {}", left.join("; ")) };
                     let tmp = path.with_extension("construct-export-tmp");
                     std::fs::write(&tmp, &bytes).map_err(|e| format!("{}: {e}", path.display()))?;
                     std::fs::rename(&tmp, &path).map_err(|e| format!("{}: {e}", path.display()))?;
@@ -201,7 +202,7 @@ fn run(engine: &mut Engine, job: Job, done: &Sender<Done>, now: &Mutex<Now>) {
                         return Ok(format!("Sent {} to {}", path.display(), program.file_stem().unwrap_or_default().to_string_lossy()));
                     }
                     Ok(format!(
-                        "Exported {} ({} KB)",
+                        "Exported {} ({} KB){left}",
                         path.display(),
                         bytes.len() / 1024
                     ))
