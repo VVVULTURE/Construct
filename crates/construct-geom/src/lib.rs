@@ -548,6 +548,12 @@ pub trait KernelSession: Send {
         let _ = (body, sets, rolling);
         Err(KernelError::Unsupported("rounds of several kinds".into()))
     }
+    /// Each of these faces replaced by a round that touches it and the faces on two opposite sides
+    /// of it; the longest two that have a constant distance, or with `other` the next.
+    fn full_rounds(&mut self, body: BodyH, faces: &[FaceH], other: bool) -> KResult<OpOut> {
+        let _ = (body, faces, other);
+        Err(KernelError::Unsupported("full rounds".into()))
+    }
     /// A round whose radius runs linearly from `start` to `end` along the chain of edges.
     fn fillet_variable(&mut self, body: BodyH, edges: &[EdgeH], start: f64, end: f64) -> KResult<OpOut> {
         let _ = (body, edges, start, end);

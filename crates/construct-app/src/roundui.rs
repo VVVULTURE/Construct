@@ -94,14 +94,35 @@ fn kind_ui(ui: &mut egui::Ui, n: usize, size: &mut String, kind: &mut RoundKind,
 /// The whole of the dialog but its name and buttons.
 pub(super) fn ui(ui: &mut egui::Ui, d: &mut Dialog, (edges, radius, radius_end, how): (&[EdgeRef], &mut String, &mut String, &mut RoundHow), sc: Option<&Scene>, marks: &mut Vec<(String, egui::Rect)>) -> bool {
     let mut changed = false;
-    let mut button = |ui: &mut egui::Ui, f: Field, n: usize, marks: &mut Vec<(String, egui::Rect)>| {
+    let button = |ui: &mut egui::Ui, d: &mut Dialog, f: Field, n: usize, marks: &mut Vec<(String, egui::Rect)>| {
         let r = ui.selectable_label(d.field == f, format!("Edges: {n}"));
         marks.push((if let Field::RoundSet(i) = f { format!("round-set{i}") } else { "round-set".into() }, r.rect));
         if r.clicked() {
             d.field = f;
         }
     };
-    button(ui, Field::Edges, edges.len(), marks);
+    // a full round is about faces
+    let mut full = d.field == Field::Faces;
+    ui.horizontal(|ui| {
+        for (l, v, tip) in [("Edges", false, "Round edges"), ("Full round", true, "A face gives way to a round that touches the faces on both sides of it, such as the top of a rib")] {
+            let r = ui.selectable_value(&mut full, v, l).on_hover_text(tip);
+            marks.push((format!("round-{}", if v { "full" } else { "edges" }), r.rect));
+        }
+    });
+    if full != (d.field == Field::Faces) {
+        d.field = if full { Field::Faces } else { Field::Edges };
+        if !full {
+            how.full.clear();
+        }
+        return true;
+    }
+    if full {
+        ui.label(if how.full.is_empty() { "Click the face to round over".into() } else { format!("Faces: {}", how.full.len()) });
+        let r = ui.checkbox(&mut how.other, "Between the other two sides");
+        marks.push(("round-other".into(), r.rect));
+        return r.changed();
+    }
+    button(ui, d, Field::Edges, edges.len(), marks);
     // (one that changes along its edges is made alone)
     let alone = how.sets.is_empty() && !how.rolling;
     changed |= kind_ui(ui, 0, radius, &mut how.kind, alone.then_some(radius_end), sc, marks);
@@ -109,7 +130,7 @@ pub(super) fn ui(ui: &mut egui::Ui, d: &mut Dialog, (edges, radius, radius_end, 
     for (i, s) in how.sets.iter_mut().enumerate() {
         ui.separator();
         ui.horizontal(|ui| {
-            button(ui, Field::RoundSet(i as u8), s.edges.len(), marks);
+            button(ui, d, Field::RoundSet(i as u8), s.edges.len(), marks);
             let r = ui.small_button("Remove").on_hover_text("These edges stay sharp");
             marks.push((format!("round-gone{i}"), r.rect));
             if r.clicked() {
@@ -252,6 +273,44 @@ mod tests {
         near(gone(&mut r), off(2.0));
         r.click("round0-kind3");
         r.a.commit_dialog();
+    }
+
+    #[test]
+    fn a_full_round_by_one_click() {
+        let mut r = Run::new();
+        let id = BodyId(r.add("20"), 0);
+        r.shown();
+        r.a.run_tool("fillet");
+        (0..4).for_each(|_| r.frame(vec![]));
+        r.click("round-full");
+        r.click_on(DVec3::new(9.0, 9.0, 20.0));
+        r.a.want += 1;
+        r.shown();
+        let volume = |r: &Run| {
+            let s = r.a.scene.as_ref().unwrap();
+            assert_eq!(s.errors(), 0, "{:?}", s.status);
+            let SceneBodyKind::Solid { mass: Some(m), .. } = &s.body(id).unwrap().kind else { panic!() };
+            (m.volume, m.inertia)
+        };
+        let want = 8000.0 - 20.0 * 2.0 * 100.0 * (1.0 - PI / 4.0);
+        let one = volume(&r);
+        assert!((one.0 - want).abs() < 1e-6, "{one:?}");
+        // across the other way: as much off, and the part turned by a quarter
+        r.click("round-other");
+        r.a.want += 1;
+        r.shown();
+        let two = volume(&r);
+        assert!((two.0 - want).abs() < 1e-6 && one.1 != two.1, "{two:?}");
+        // editing it starts with its face
+        r.a.commit_dialog();
+        r.shown();
+        let f = r.a.doc.features.last().unwrap().id;
+        r.a.edit_feature(f);
+        assert_eq!(r.a.dialog.as_ref().unwrap().field, Field::Faces);
+        (0..3).for_each(|_| r.frame(vec![]));
+        // back to edges, of which there are none
+        r.click("round-edges");
+        assert!(how(&mut r).3.full.is_empty());
     }
 
     /// Designs from before have no such part, and one without it is written as they are.

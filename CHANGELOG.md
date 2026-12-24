@@ -295,6 +295,7 @@ Every push to `main` publishes a GitHub Release, versioned `<crate version>.<bui
 * Draft takes rounded edges beside the drafted faces along. Before, a rounded rim stayed where it was and hung over the leaning sides; designs with such a draft change when they are opened.
 * Fixed: Delete Face on the round of a half circle, such as the end of a slot, gave a damaged body.
 * Fixed: Press Pull on a part that had a ring-shaped round anywhere (such as at the foot of a boss) could give a damaged body with a wrong volume, without saying so.
+* Fillet: Full round, where a face gives way to a round that touches the faces on both sides of it, such as the top of a rib or the wall of a slot.
 * Fillet: several sets of edges in one step, each with its own size; by chord length; by two distances, as an ellipse or a conic; and corners a rolling ball makes.
 * Tangent chain: a click on an edge for Fillet, Chamfer, Blend, Patch, Extend or Ruled takes the edges that run on from it as well. A tick box in the dialog switches it off.
 * Mesh Edit > Reduce takes out triangles where they are not needed: say how far off the mesh may be, or how many triangles are to be left. Face groups stay. The way on a grid is still there.

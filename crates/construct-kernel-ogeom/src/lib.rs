@@ -1047,6 +1047,86 @@ impl OgeomSession {
         Ok(turns[1])
     }
 
+    /// The radius of the ball that touches a face and those on two opposite sides of it, and the
+    /// edges between them. Edges to other `picked` faces are no sides.
+    fn ball_between(&mut self, body: BodyH, face: FaceH, picked: &[FaceH], other: bool) -> KResult<(f64, Vec<EdgeH>)> {
+        let solid = self.shape(body)?.clone();
+        let mut left: Vec<EdgeH> = Vec::new();
+        for e in self.face_edges(face)? {
+            // (a seam has the face on both sides)
+            let on = self.edge_faces(body, e)?;
+            if on.len() == 2 && !on.iter().all(|f| picked.contains(f)) && !left.contains(&e) {
+                left.push(e);
+            }
+        }
+        // sides: edges that run on into each other without a corner
+        let mut sides: Vec<(f64, Vec<EdgeH>)> = Vec::new();
+        while let Some(first) = left.first().copied() {
+            let run = ogeom::fillet::tangent_chain(&self.model, &solid, &[self.shape(first)?.clone()], 1e-3, T).map_err(err)?;
+            let run: Vec<EdgeH> = run.iter().map(|e| self.intern(e)).collect();
+            let (own, rest): (Vec<_>, Vec<_>) = left.into_iter().partition(|e| *e == first || run.contains(e));
+            left = rest;
+            let length = own.iter().map(|e| self.edge_info(*e).map(|i| i.length)).sum::<KResult<f64>>()?;
+            sides.push((length, own));
+        }
+        let mut pairs: Vec<(f64, f64, Vec<EdgeH>)> = Vec::new();
+        for (i, (la, a)) in sides.iter().enumerate() {
+            for (lb, b) in &sides[i + 1..] {
+                let (sa, sb) = (self.shapes(a)?, self.shapes(b)?);
+                let [sa, sb] = [ogeom::algo::make_compound(&mut self.model, &sa).map_err(err)?.shape, ogeom::algo::make_compound(&mut self.model, &sb).map_err(err)?.shape];
+                let wide = ogeom::algo::distance_between_shapes(&self.model, &sa, &sb, ogeom::intersect::ExtremaOptions::default(), T).map_err(err)?.distance;
+                if wide < 1e-6 {
+                    continue;
+                }
+                // the ball touches the face this many radii from an edge
+                let half = |me: &Self, side: &[EdgeH]| -> KResult<Option<f64>> {
+                    let turns = side.iter().map(|e| me.edge_turn(body, *e).ok()).collect::<Option<Vec<f64>>>();
+                    Ok(turns.filter(|t| t.iter().all(|x| (x - t[0]).abs() < 1e-4)).map(|t| (t[0] / 2.0).tan()))
+                };
+                if let (Some(x), Some(y)) = (half(self, a)?, half(self, b)?) {
+                    pairs.push((la + lb, wide / (x + y), [a.as_slice(), b].concat()));
+                }
+            }
+        }
+        pairs.sort_by(|a, b| b.0.total_cmp(&a.0));
+        match pairs.into_iter().nth(usize::from(other)) {
+            Some((_, r, edges)) => Ok((r, edges)),
+            None => Err(KernelError::Invalid(if other { "the face has only two sides that a round could run between" } else { "a full round needs a face between two opposite sides" }.into())),
+        }
+    }
+
+    /// A solid without some faces of no width, sewn together where they were.
+    fn closed_over(&mut self, out: &OpOut, gone: &[FaceH]) -> KResult<OpOut> {
+        let kept: Vec<(Shape, u32)> = out.lineage.faces.iter().filter(|(f, _)| !gone.contains(f)).map(|(f, _)| Ok((self.shape(*f)?.clone(), *f))).collect::<KResult<_>>()?;
+        let faces: Vec<Shape> = kept.iter().map(|k| k.0.clone()).collect();
+        let sewn = ogeom::algo::sew(&mut self.model, &faces, T).map_err(err)?;
+        if sewn.shells.len() != 1 || !sewn.free_edges.is_empty() {
+            return Err(KernelError::Failed("the rounds on both sides did not close".into()));
+        }
+        let solid = ogeom::algo::make_solid(&mut self.model, &sewn.shells).map_err(err)?;
+        let (one, _) = ogeom::heal::unify_same_domain(&mut self.model, &solid.shape, T).map_err(err)?;
+        let history = sewn.history.then(&solid.history).then(&one.history);
+        let mut next = self.finish(Built::new(one.shape, history), &kept, &[])?;
+        // from what those came from
+        for (_, from) in &mut next.lineage.faces {
+            let all = std::mem::take(from);
+            for p in all {
+                let Parent::Face(f) = p else { continue };
+                for q in out.lineage.faces.iter().filter(|(g, _)| *g == f).flat_map(|(_, q)| q) {
+                    if !from.contains(q) {
+                        from.push(q.clone());
+                    }
+                }
+            }
+        }
+        next.warnings = out.warnings.clone();
+        Ok(next)
+    }
+
+    fn shapes(&self, of: &[u32]) -> KResult<Vec<Shape>> {
+        of.iter().map(|h| self.shape(*h).cloned()).collect()
+    }
+
     /// The edges with the face of each that is on one side of the whole run: on edges that share a
     /// face it is the same one, or none of them has it.
     fn same_side(&self, body: BodyH, edges: &[EdgeH], flip: bool) -> KResult<Vec<(EdgeH, FaceH)>> {
@@ -1970,6 +2050,40 @@ impl KernelSession for OgeomSession {
             (Err(e), _) => return Err(err(e)),
         };
         self.finish(built, &fs, &es)
+    }
+
+    fn full_rounds(&mut self, body: BodyH, faces: &[FaceH], other: bool) -> KResult<OpOut> {
+        if faces.is_empty() {
+            return Err(KernelError::Invalid("no faces selected".into()));
+        }
+        // the ball that touches a face and those on both sides of it rounds both edges, and
+        // nothing is left between the two rounds
+        let mut sets: Vec<RoundSet> = Vec::new();
+        for f in faces {
+            let (r, edges) = self.ball_between(body, *f, faces, other)?;
+            match sets.iter_mut().find(|s| matches!(s.how, EdgeRound::Ball(q) if (q - r).abs() < 1e-7)) {
+                Some(s) => s.edges.extend(edges.into_iter().filter(|e| !s.edges.contains(e)).collect::<Vec<_>>()),
+                None => sets.push(RoundSet { edges, how: EdgeRound::Ball(r), flip: false }),
+            }
+        }
+        let mut out = self.round_edges(body, &sets, false)?;
+        let middle = |o: &OpOut| -> Vec<FaceH> { o.lineage.faces.iter().filter(|(_, from)| from.iter().any(|p| matches!(p, Parent::Face(f) if faces.contains(f)))).map(|(f, _)| *f).collect() };
+        // between two round rims a ring of no width can be left of it
+        let left = middle(&out);
+        if !left.is_empty() {
+            let mut thin = true;
+            for f in &left {
+                let round = self.face_edges(*f)?.iter().map(|e| self.edge_info(*e).map(|i| i.length)).sum::<KResult<f64>>()?;
+                thin &= self.face_info(*f)?.area < 1e-6 * round;
+            }
+            if thin {
+                out = self.closed_over(&out, &left)?;
+            }
+        }
+        if !middle(&out).is_empty() {
+            return Err(KernelError::Failed("no ball touches the face and both sides of it all along: they must keep the same distance and angle".into()));
+        }
+        Ok(out)
     }
 
     fn fillet_variable(&mut self, body: BodyH, edges: &[EdgeH], start: f64, end: f64) -> KResult<OpOut> {

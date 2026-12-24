@@ -2536,6 +2536,7 @@ impl App {
             kind => {
                 let field = match &kind {
                     FeatureKind::Extrude { .. } | FeatureKind::Revolve { .. } | FeatureKind::Loft { .. } => Field::Profiles,
+                    FeatureKind::Fillet { how, .. } if !how.full.is_empty() => Field::Faces,
                     FeatureKind::Fillet { .. } | FeatureKind::Chamfer { .. } | FeatureKind::BoundaryPatch { .. } | FeatureKind::Ruled { .. } | FeatureKind::Extend { .. } | FeatureKind::Blend { .. } => Field::Edges,
                     FeatureKind::Trim { .. } | FeatureKind::Unstitch { .. } => Field::Body,
                     FeatureKind::Shell { .. } => Field::OpenFaces,
@@ -3280,7 +3281,8 @@ impl App {
                 | FeatureKind::OffsetSurface { faces, .. }
                 | FeatureKind::SplitFace { faces, .. }
                 | FeatureKind::Untrim { faces, .. }
-                | FeatureKind::Emboss { faces, .. },
+                | FeatureKind::Emboss { faces, .. }
+                | FeatureKind::Fillet { how: construct_model::RoundHow { full: faces, .. }, .. },
                 Field::Faces,
             ) => {
                 if let Some(Sel::Face { body, name, hint }) = sel {
@@ -4210,7 +4212,7 @@ impl App {
     fn blend_handle(&mut self, ui: &mut egui::Ui, painter: &egui::Painter, rect: egui::Rect, size: DVec2) {
         let Some(d) = &self.dialog else { return };
         let (edges, expr, key) = match &d.kind {
-            FeatureKind::Fillet { edges, radius, .. } => (edges, radius, "fillet"),
+            FeatureKind::Fillet { edges, radius, how, .. } if how.kind == construct_model::RoundKind::Radius && how.full.is_empty() && d.field != Field::Faces => (edges, radius, "fillet"),
             FeatureKind::Chamfer { edges, distance, .. } => (edges, distance, "chamfer"),
             _ => return,
         };
@@ -4890,6 +4892,7 @@ impl App {
             | FeatureKind::Sweep { targets, .. }
             | FeatureKind::Coil { targets, .. } => targets.contains(&body),
             FeatureKind::Loft { targets, sections, .. } => targets.contains(&body) || sections.iter().filter_map(|s| s.face.as_ref()).any(|f| f.body == body && f.name == name),
+            FeatureKind::Fillet { how, .. } => how.full.iter().any(|f| f.body == body && f.name == name),
             FeatureKind::Draft { faces, .. } | FeatureKind::PressPull { faces, .. } | FeatureKind::MoveFaces { faces, .. } | FeatureKind::DeleteFace { faces } | FeatureKind::SplitFace { faces, .. } | FeatureKind::Untrim { faces, .. } | FeatureKind::Emboss { faces, .. } => {
                 faces.iter().any(|f| f.body == body && f.name == name)
             }

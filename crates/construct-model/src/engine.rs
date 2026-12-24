@@ -3897,6 +3897,18 @@ impl Engine {
                     self.apply_op(st, fid, *op, out, names, targets, status)?;
                 }
             }
+            FeatureKind::Fillet { how, .. } if !how.full.is_empty() => {
+                let mut by_body: BTreeMap<BodyId, Vec<FaceH>> = BTreeMap::new();
+                for r in &how.full {
+                    by_body.entry(r.body).or_default().push(self.face(st, r, status)?);
+                }
+                for (bid, faces) in by_body {
+                    let b = st.bodies[&bid].clone();
+                    let out = self.kernel.full_rounds(b.h, &faces, how.other).map_err(ke)?;
+                    let names = self.name(fid, &out, vec![&b.names])?;
+                    st.bodies.insert(bid, BodyState { h: out.body, names });
+                }
+            }
             FeatureKind::Fillet { edges, radius, radius_end, how } if *how != crate::RoundHow::default() => {
                 if !radius_end.trim().is_empty() {
                     return Err("a radius that changes along its edges is made alone: take out the other edges and kinds".into());

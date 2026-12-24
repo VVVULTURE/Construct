@@ -1105,6 +1105,13 @@ pub struct RoundHow {
     /// More edges, with sizes of their own.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub sets: Vec<RoundSet>,
+    /// Full rounds instead: faces that give way to a round between both sides of them. The edges and
+    /// their size count for nothing then.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub full: Vec<FaceRef>,
+    /// Those between the other two sides.
+    #[serde(default, skip_serializing_if = "plain")]
+    pub other: bool,
     /// Where rounds meet, the ball rolls through the corner instead of being set back from it.
     #[serde(default, skip_serializing_if = "plain")]
     pub rolling: bool,
@@ -2890,6 +2897,7 @@ impl FeatureKind {
                 for e in edges.iter().chain(how.sets.iter().flat_map(|s| &s.edges)) {
                     d.insert(e.body.0);
                 }
+                d.extend(how.full.iter().map(|f| f.body.0));
             }
             FeatureKind::Chamfer { edges, .. } | FeatureKind::Extend { edges, .. } => {
                 d.extend(edges.iter().map(|e| e.body.0))
