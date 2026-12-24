@@ -239,24 +239,36 @@ impl Command {
                 p.name = to.clone();
                 // Rewrite references in parameters and every feature expression.
                 for q in doc.params.params.iter_mut() {
-                    q.expr = rename_ident(&q.expr, from, to);
+                    q.expr = construct_params::rename(&q.expr, from, to);
                 }
                 for f in doc.features.iter_mut() {
-                    for_each_expr_mut(&mut f.kind, &mut |e| *e = rename_ident(e, from, to));
+                    for_each_expr_mut(&mut f.kind, &mut |e| *e = construct_params::rename(e, from, to));
                     if let FeatureKind::Derive { params, .. } = &mut f.kind {
                         params.iter_mut().filter(|p| p.to == *from).for_each(|p| p.to = to.clone());
                     }
                 }
+                for (_, e) in study_exprs(doc) {
+                    *e = construct_params::rename(e, from, to);
+                }
+                for (n, e) in doc.configurations.iter_mut().flat_map(|c| &mut c.params) {
+                    if n == from {
+                        n.clone_from(to);
+                    }
+                    *e = construct_params::rename(e, from, to);
+                }
                 for k in doc.motions.iter_mut().flat_map(|m| &mut m.tracks).flat_map(|t| &mut t.keys) {
-                    k.value = rename_ident(&k.value, from, to);
+                    k.value = construct_params::rename(&k.value, from, to);
                 }
                 if let Some(r) = &mut doc.sheet_rule {
                     for e in [&mut r.thickness, &mut r.bend_radius, &mut r.k_factor] {
-                        *e = rename_ident(e, from, to);
+                        *e = construct_params::rename(e, from, to);
                     }
                 }
             }
             Command::RemoveParam { name } => {
+                if doc.params.get(name).is_none() {
+                    return Err(inv(format!("no parameter '{name}'")));
+                }
                 let users = doc.params.dependents(name);
                 let mut feat_users = Vec::new();
                 for f in &doc.features {
@@ -276,6 +288,11 @@ impl Command {
                 if doc.sheet_rule.iter().flat_map(|r| r.expressions()).any(|e| construct_params::Expr::parse(e).is_ok_and(|x| x.references().contains(name))) {
                     feat_users.push("the sheet metal rule".into());
                 }
+                let mut studies: Vec<String> = study_exprs(doc).into_iter().filter(|(_, e)| uses(e, name)).map(|s| s.0).collect();
+                studies.dedup();
+                feat_users.extend(studies);
+                // a configuration that sets it just stops doing so; one that reads it does not
+                feat_users.extend(doc.configurations.iter().filter(|c| c.params.iter().any(|(n, e)| n != name && uses(e, name))).map(|c| format!("configuration {}", c.name)));
                 if !users.is_empty() || !feat_users.is_empty() {
                     let mut all = users;
                     all.extend(feat_users);
@@ -285,6 +302,7 @@ impl Command {
                     });
                 }
                 doc.params.params.retain(|p| p.name != *name);
+                doc.configurations.iter_mut().for_each(|c| c.params.retain(|p| p.0 != *name));
             }
             Command::AddFeature { name, kind, index } => {
                 check_refs(doc, kind, index.unwrap_or(doc.active().len()))?;
@@ -786,24 +804,38 @@ fn check_refs(doc: &Document, kind: &FeatureKind, at: usize) -> Result<(), Comma
     Ok(())
 }
 
-fn rename_ident(text: &str, from: &str, to: &str) -> String {
-    let mut out = String::new();
-    let chars: Vec<char> = text.chars().collect();
-    let mut i = 0;
-    while i < chars.len() {
-        if chars[i].is_alphabetic() || chars[i] == '_' {
-            let s = i;
-            while i < chars.len() && (chars[i].is_alphanumeric() || chars[i] == '_') {
-                i += 1;
+/// Every expression of the design's studies, and the names of the studies they are in.
+fn study_exprs(doc: &mut Document) -> Vec<(String, &mut String)> {
+    let mut v: Vec<(String, &mut String)> = Vec::new();
+    for s in &mut doc.studies {
+        let mut t = vec![&mut s.cell, &mut s.delta_t];
+        t.extend(s.thermal.iter_mut().map(|t| &mut t.1));
+        for l in &mut s.loads {
+            match l {
+                StudyLoad::Force { force, .. } => t.extend(force),
+                StudyLoad::Pressure { pressure, .. } => t.push(pressure),
+                StudyLoad::Gravity { acceleration } => t.extend(acceleration),
+                StudyLoad::Remote { force, at, .. } => t.extend(force.iter_mut().chain(at)),
             }
-            let word: String = chars[s..i].iter().collect();
-            out.push_str(if word == from { to } else { &word });
-        } else {
-            out.push(chars[i]);
-            i += 1;
         }
+        v.extend(t.into_iter().map(|t| (s.name.clone(), t)));
     }
-    out
+    for s in &mut doc.thermal_studies {
+        let mut t = vec![&mut s.cell];
+        for l in &mut s.loads {
+            match l {
+                ThermalLoadDef::Temperature { celsius, .. } => t.push(celsius),
+                ThermalLoadDef::HeatFlow { watts, .. } => t.push(watts),
+                ThermalLoadDef::Convection { coefficient, ambient, .. } => t.extend([coefficient, ambient]),
+            }
+        }
+        v.extend(t.into_iter().map(|t| (s.name.clone(), t)));
+    }
+    v
+}
+
+fn uses(text: &str, name: &str) -> bool {
+    construct_params::Expr::parse(text).is_ok_and(|x| x.references().contains(name))
 }
 
 fn set_material(doc: &mut Document, name: &str, material: Option<&crate::material::Material>) -> Result<(), CommandError> {

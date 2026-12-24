@@ -61,29 +61,18 @@ impl Dim {
         time: 1,
     };
 
-    pub fn mul(self, o: Dim) -> Dim {
-        Dim {
-            length: self.length + o.length,
-            angle: self.angle + o.angle,
-            mass: self.mass + o.mass,
-            time: self.time + o.time,
-        }
+    /// Each exponent of the two put together by `f`; none where one leaves its range.
+    fn each(self, o: Dim, f: impl Fn(i8, i8) -> Option<i8>) -> Option<Dim> {
+        Some(Dim { length: f(self.length, o.length)?, angle: f(self.angle, o.angle)?, mass: f(self.mass, o.mass)?, time: f(self.time, o.time)? })
     }
-    pub fn div(self, o: Dim) -> Dim {
-        Dim {
-            length: self.length - o.length,
-            angle: self.angle - o.angle,
-            mass: self.mass - o.mass,
-            time: self.time - o.time,
-        }
+    pub fn mul(self, o: Dim) -> Option<Dim> {
+        self.each(o, i8::checked_add)
     }
-    pub fn powi(self, n: i8) -> Dim {
-        Dim {
-            length: self.length * n,
-            angle: self.angle * n,
-            mass: self.mass * n,
-            time: self.time * n,
-        }
+    pub fn div(self, o: Dim) -> Option<Dim> {
+        self.each(o, i8::checked_sub)
+    }
+    pub fn powi(self, n: i8) -> Option<Dim> {
+        self.each(self, |a, _| a.checked_mul(n))
     }
     pub fn is_none(self) -> bool {
         self == Dim::NONE
@@ -316,9 +305,9 @@ mod tests {
 
     #[test]
     fn dims_compose() {
-        assert_eq!(Dim::LENGTH.mul(Dim::LENGTH), Dim::AREA);
-        assert_eq!(Dim::VOLUME.div(Dim::LENGTH), Dim::AREA);
-        assert_eq!(Dim::LENGTH.powi(3), Dim::VOLUME);
+        assert_eq!(Dim::LENGTH.mul(Dim::LENGTH), Some(Dim::AREA));
+        assert_eq!(Dim::VOLUME.div(Dim::LENGTH), Some(Dim::AREA));
+        assert_eq!(Dim::LENGTH.powi(3), Some(Dim::VOLUME));
     }
 
     #[test]

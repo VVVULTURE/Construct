@@ -7,6 +7,6 @@ pub mod expr;
 pub mod table;
 pub mod units;
 
-pub use expr::{Expr, ExprError};
+pub use expr::{Expr, ExprError, rename};
 pub use table::{Evaluated, Param, ParamTable, is_valid_name};
 pub use units::{Dim, LengthUnit, Quantity, trim};

@@ -421,7 +421,8 @@ impl Engine {
                 for r in e.references() {
                     r.hash(&mut h);
                     match ev.get(&r) {
-                        Some(q) => q.value.to_bits().hash(&mut h),
+                        // 10 mm and a bare 10 are the same number and not the same size
+                        Some(q) => (q.value.to_bits(), q.dim).hash(&mut h),
                         None => 0u8.hash(&mut h),
                     }
                 }

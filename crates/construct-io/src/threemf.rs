@@ -293,7 +293,7 @@ pub fn read(bytes: &[u8]) -> Result<TriMesh, String> {
         Ok(text)
     };
     // the package says which part is the model; the others only hold objects for it
-    let root = names.iter().find(|n| part_name(n) == "_rels/.rels").map(|n| text_of(n)).transpose()?.and_then(|t| {
+    let root = names.iter().find(|n| part_name(n) == "_rels/.rels").map(|n| without_comments(&text_of(n)?)).transpose()?.and_then(|t| {
         let tags = t.split('<').filter(|t| t.starts_with("Relationship ") && attr(t, "Type").is_some_and(|k| k.ends_with("/3dmodel")));
         tags.filter_map(|t| attr(t, "Target").map(part_name)).next()
     });

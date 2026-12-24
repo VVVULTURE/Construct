@@ -44,7 +44,11 @@ impl Evaluated {
         } else {
             1.0
         };
-        e.eval_as(want, default, &|n| self.get(n))
+        // why a parameter has no value says more than that it has none
+        if let Some(Err(why)) = e.references().iter().filter_map(|r| self.values.get(r)).find(|r| r.is_err()) {
+            return Err(why.clone());
+        }
+        e.eval_as_in(want, default, self.default_length, &|n| self.get(n))
     }
 }
 
@@ -92,53 +96,57 @@ impl ParamTable {
             values: BTreeMap::new(),
             default_length: length_unit.factor(),
         };
-        let parsed: BTreeMap<String, Result<Expr, ExprError>> = self
-            .params
-            .iter()
-            .map(|p| (p.name.clone(), Expr::parse(&p.expr)))
-            .collect();
-        // Depth-first evaluation with cycle detection.
-        fn visit(
-            name: &str,
-            parsed: &BTreeMap<String, Result<Expr, ExprError>>,
-            ev: &mut Evaluated,
-            stack: &mut Vec<String>,
-        ) -> Result<Quantity, ExprError> {
-            if let Some(r) = ev.values.get(name) {
-                return r.clone();
-            }
-            if stack.iter().any(|s| s == name) {
-                return Err(ExprError::Cycle(name.to_string()));
-            }
-            let Some(p) = parsed.get(name) else {
-                return Err(ExprError::UnknownName(name.to_string()));
-            };
-            let e = p.clone()?;
-            stack.push(name.to_string());
-            let mut deps = BTreeMap::new();
-            let mut err = None;
-            for r in e.references() {
-                match visit(&r, parsed, ev, stack) {
-                    Ok(q) => {
-                        deps.insert(r, q);
+        let mut parsed: BTreeMap<&str, Result<Expr, ExprError>> = BTreeMap::new();
+        for p in &self.params {
+            let e = if parsed.contains_key(p.name.as_str()) { Err(ExprError::Duplicate(p.name.clone())) } else { Expr::parse(&p.expr) };
+            parsed.insert(&p.name, e);
+        }
+        // Depth first, with a stack of its own: a file may have a chain of any length.
+        for p in &self.params {
+            let mut open: Vec<(String, Vec<String>)> = Vec::new();
+            let mut on = BTreeSet::new();
+            let mut next = Some(p.name.clone());
+            loop {
+                if let Some(name) = next.take() {
+                    if ev.values.contains_key(&name) {
+                        // known already
+                    } else {
+                        match parsed.get(name.as_str()) {
+                            Some(Ok(e)) => {
+                                on.insert(name.clone());
+                                open.push((name, e.references().into_iter().rev().collect()));
+                            }
+                            Some(Err(e)) => drop(ev.values.insert(name, Err(e.clone()))),
+                            None => {}
+                        }
                     }
-                    Err(x) => {
-                        err = Some(x);
+                }
+                let Some((name, left)) = open.last_mut() else { break };
+                let mut fault = None;
+                while let Some(r) = left.last() {
+                    match ev.values.get(r) {
+                        Some(Ok(_)) => drop(left.pop()),
+                        Some(Err(e)) => fault = Some(e.clone()),
+                        None if on.contains(r) => fault = Some(ExprError::Cycle(r.clone())),
+                        None if !parsed.contains_key(r.as_str()) => fault = Some(ExprError::UnknownName(r.clone())),
+                        None => next = Some(r.clone()),
+                    }
+                    if fault.is_some() || next.is_some() {
                         break;
                     }
                 }
+                if next.is_some() {
+                    continue;
+                }
+                let res = match (fault, &parsed[name.as_str()]) {
+                    (Some(e), _) => Err(e),
+                    (None, Err(e)) => Err(e.clone()),
+                    (None, Ok(e)) => e.eval_in(ev.default_length, &|n| ev.get(n)),
+                };
+                let (name, _) = open.pop().unwrap();
+                on.remove(&name);
+                ev.values.insert(name, res);
             }
-            stack.pop();
-            let res = match err {
-                Some(x) => Err(x),
-                None => e.eval(&|n| deps.get(n).copied()),
-            };
-            ev.values.insert(name.to_string(), res.clone());
-            res
-        }
-        for p in &self.params {
-            let mut stack = Vec::new();
-            let _ = visit(&p.name, &parsed, &mut ev, &mut stack);
         }
         ev
     }
@@ -202,53 +210,69 @@ impl ParamTable {
 
     /// CSV import (the format of [`ParamTable::to_csv`]).
     pub fn from_csv(text: &str) -> Result<ParamTable, String> {
-        let mut params = Vec::new();
-        for (i, line) in text.lines().enumerate().skip(1) {
-            if line.trim().is_empty() {
+        let mut t = ParamTable::default();
+        for (line, f) in csv_records(text).into_iter().skip(1) {
+            if f.len() == 1 && f[0].trim().is_empty() {
                 continue;
             }
-            let f = parse_csv_line(line);
             if f.len() < 2 {
-                return Err(format!(
-                    "line {}: expected at least name and expression",
-                    i + 1
-                ));
+                return Err(format!("line {line}: expected at least name and expression"));
             }
-            params.push(Param {
+            if !is_valid_name(&f[0]) {
+                return Err(format!("line {line}: `{}` is not a valid parameter name", f[0]));
+            }
+            if t.get(&f[0]).is_some() {
+                return Err(format!("line {line}: there is more than one parameter called `{}`", f[0]));
+            }
+            t.params.push(Param {
                 name: f[0].clone(),
                 expr: f[1].clone(),
                 comment: f.get(2).cloned().unwrap_or_default(),
             });
         }
-        Ok(ParamTable { params })
+        Ok(t)
     }
 }
 
 fn csv(s: &str) -> String {
-    if s.contains([',', '"', '\n']) {
+    if s.contains([',', '"', '\n', '\r']) {
         format!("\"{}\"", s.replace('"', "\"\""))
     } else {
         s.to_string()
     }
 }
 
-fn parse_csv_line(line: &str) -> Vec<String> {
+/// The records of a CSV text, each with the line it starts on; a quoted field may go on over
+/// several lines.
+fn csv_records(text: &str) -> Vec<(usize, Vec<String>)> {
     let mut out = Vec::new();
+    let mut rec = Vec::new();
     let mut cur = String::new();
     let mut q = false;
-    let mut it = line.chars().peekable();
+    let (mut line, mut start) = (1, 1);
+    let mut it = text.chars().peekable();
     while let Some(c) = it.next() {
+        line += usize::from(c == '\n');
         match (c, q) {
             ('"', true) if it.peek() == Some(&'"') => {
                 cur.push('"');
                 it.next();
             }
             ('"', _) => q = !q,
-            (',', false) => out.push(std::mem::take(&mut cur)),
+            (',', false) => rec.push(std::mem::take(&mut cur)),
+            ('\r', false) if it.peek() == Some(&'\n') => {}
+            ('\n', false) => {
+                rec.push(std::mem::take(&mut cur));
+                out.push((start, std::mem::take(&mut rec)));
+                start = line;
+            }
             _ => cur.push(c),
         }
     }
-    out.push(cur);
+    if !cur.is_empty() || !rec.is_empty() {
+        rec.push(cur);
+        out.push((start, rec));
+    }
     out
 }
 

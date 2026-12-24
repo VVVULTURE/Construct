@@ -40,6 +40,8 @@ pub enum ExprError {
     NotFinite,
     #[error("circular reference through `{0}`")]
     Cycle(String),
+    #[error("there is more than one parameter called `{0}`")]
+    Duplicate(String),
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -62,7 +64,7 @@ pub struct Expr {
 impl Expr {
     pub fn parse(text: &str) -> Result<Expr, ExprError> {
         let toks = lex(text)?;
-        let mut p = Parser { toks, i: 0 };
+        let mut p = Parser { toks, i: 0, steps: 0, deep: 0 };
         let ast = p.expr()?;
         if p.i < p.toks.len() {
             return Err(ExprError::Syntax {
@@ -99,13 +101,15 @@ impl Expr {
         out
     }
 
-    /// Evaluates with `lookup` resolving parameter names.
+    /// Evaluates with `lookup` resolving parameter names; lengths are rounded to whole mm.
     pub fn eval(&self, lookup: &dyn Fn(&str) -> Option<Quantity>) -> Result<Quantity, ExprError> {
-        let q = eval_ast(&self.ast, lookup)?;
-        if !q.value.is_finite() {
-            return Err(ExprError::NotFinite);
-        }
-        Ok(q)
+        self.eval_in(1.0, lookup)
+    }
+
+    /// As `eval`, in a design whose length unit is `mm` millimetres: `floor`, `ceil` and `round`
+    /// take lengths to whole ones of that unit, and angles to whole degrees.
+    pub fn eval_in(&self, mm: f64, lookup: &dyn Fn(&str) -> Option<Quantity>) -> Result<Quantity, ExprError> {
+        eval_ast(&self.ast, &Scope { mm, lookup })
     }
 
     /// Evaluates and checks the result has dimension `want`. A dimensionless result is
@@ -117,11 +121,22 @@ impl Expr {
         default_unit: f64,
         lookup: &dyn Fn(&str) -> Option<Quantity>,
     ) -> Result<f64, ExprError> {
-        let q = self.eval(lookup)?;
+        self.eval_as_in(want, default_unit, if want == Dim::LENGTH { default_unit } else { 1.0 }, lookup)
+    }
+
+    /// As `eval_as`, with the design's length unit for rounding (see `eval_in`).
+    pub fn eval_as_in(
+        &self,
+        want: Dim,
+        default_unit: f64,
+        mm: f64,
+        lookup: &dyn Fn(&str) -> Option<Quantity>,
+    ) -> Result<f64, ExprError> {
+        let q = self.eval_in(mm, lookup)?;
         if q.dim == want {
             Ok(q.value)
         } else if q.dim.is_none() && !want.is_none() {
-            Ok(q.value * default_unit)
+            finite(Quantity::scalar(q.value * default_unit)).map(|q| q.value)
         } else {
             Err(ExprError::WrongDimension {
                 expected: want.to_string(),
@@ -131,26 +146,55 @@ impl Expr {
     }
 }
 
+/// `text` with the parameter `from` called `to`. Only names change: the `e3` in `1e3` is part of
+/// a number. Text that is no expression stays as it is.
+pub fn rename(text: &str, from: &str, to: &str) -> String {
+    let Ok(toks) = lex(text) else { return text.to_string() };
+    let chars: Vec<char> = text.chars().collect();
+    let (mut out, mut at) = (String::new(), 0);
+    for t in toks.iter().filter(|t| matches!(&t.tok, Tok::Ident(n) if n == from)) {
+        // `°` reads as `deg`, which no parameter can be called
+        out.extend(&chars[at..t.pos]);
+        out.push_str(to);
+        at = t.pos + from.chars().count();
+    }
+    out.extend(&chars[at..]);
+    out
+}
+
 fn is_constant(n: &str) -> bool {
     matches!(n, "pi" | "e")
 }
 
-fn eval_ast(a: &Ast, lookup: &dyn Fn(&str) -> Option<Quantity>) -> Result<Quantity, ExprError> {
-    Ok(match a {
+/// What an expression is evaluated in.
+struct Scope<'a> {
+    /// Millimetres per length unit of the design.
+    mm: f64,
+    lookup: &'a dyn Fn(&str) -> Option<Quantity>,
+}
+
+fn finite(q: Quantity) -> Result<Quantity, ExprError> {
+    if q.value.is_finite() { Ok(q) } else { Err(ExprError::NotFinite) }
+}
+
+/// Every step has to be finite: `1/(1/0)` is not 0, and `min(5, sqrt(-1))` not 5.
+fn eval_ast(a: &Ast, scope: &Scope) -> Result<Quantity, ExprError> {
+    let dim = |d: Option<Dim>| d.ok_or_else(|| ExprError::WrongDimension { expected: "a dimension with smaller exponents".into(), got: "one past 127".into() });
+    finite(match a {
         Ast::Num(v) => Quantity::scalar(*v),
         Ast::Quantity(v, d) => Quantity::new(*v, *d),
         Ast::Name(n) => match n.as_str() {
             "pi" => Quantity::scalar(std::f64::consts::PI),
             "e" => Quantity::scalar(std::f64::consts::E),
-            _ => lookup(n).ok_or_else(|| ExprError::UnknownName(n.clone()))?,
+            _ => (scope.lookup)(n).ok_or_else(|| ExprError::UnknownName(n.clone()))?,
         },
         Ast::Neg(x) => {
-            let q = eval_ast(x, lookup)?;
+            let q = eval_ast(x, scope)?;
             Quantity::new(-q.value, q.dim)
         }
         Ast::Bin(op, x, y) => {
-            let a = eval_ast(x, lookup)?;
-            let b = eval_ast(y, lookup)?;
+            let a = eval_ast(x, scope)?;
+            let b = eval_ast(y, scope)?;
             match op {
                 '+' | '-' => {
                     let (a, b) = unify(a, b, if *op == '+' { "add" } else { "subtract" })?;
@@ -163,8 +207,8 @@ fn eval_ast(a: &Ast, lookup: &dyn Fn(&str) -> Option<Quantity>) -> Result<Quanti
                         a.dim,
                     )
                 }
-                '*' => Quantity::new(a.value * b.value, a.dim.mul(b.dim)),
-                '/' => Quantity::new(a.value / b.value, a.dim.div(b.dim)),
+                '*' => Quantity::new(a.value * b.value, dim(a.dim.mul(b.dim))?),
+                '/' => Quantity::new(a.value / b.value, dim(a.dim.div(b.dim))?),
                 '^' => {
                     if !b.dim.is_none() {
                         return Err(ExprError::WrongDimension {
@@ -182,7 +226,7 @@ fn eval_ast(a: &Ast, lookup: &dyn Fn(&str) -> Option<Quantity>) -> Result<Quanti
                                 got: format!("{}", b.value),
                             });
                         }
-                        Quantity::new(a.value.powi(n as i32), a.dim.powi(n as i8))
+                        Quantity::new(a.value.powi(n as i32), dim(a.dim.powi(n as i8))?)
                     }
                 }
                 _ => unreachable!(),
@@ -191,9 +235,9 @@ fn eval_ast(a: &Ast, lookup: &dyn Fn(&str) -> Option<Quantity>) -> Result<Quanti
         Ast::Call(f, args) => {
             let vals = args
                 .iter()
-                .map(|x| eval_ast(x, lookup))
+                .map(|x| eval_ast(x, scope))
                 .collect::<Result<Vec<_>, _>>()?;
-            call(f, &vals)?
+            call(f, &vals, scope.mm)?
         }
     })
 }
@@ -212,7 +256,14 @@ fn unify(a: Quantity, b: Quantity, op: &str) -> Result<(Quantity, Quantity), Exp
     }
 }
 
-fn call(f: &str, v: &[Quantity]) -> Result<Quantity, ExprError> {
+/// `x` by `way` to a whole number, which a result that is one but for the last digits already is:
+/// 0.6 / 0.2 is 2.9999999999999996, and three of 0.2 fit in 0.6.
+fn whole(x: f64, way: fn(f64) -> f64) -> f64 {
+    let n = x.round();
+    if (x - n).abs() <= (1e-12 * x.abs()).clamp(1e-12, 1e-6) { n } else { way(x) }
+}
+
+fn call(f: &str, v: &[Quantity], mm: f64) -> Result<Quantity, ExprError> {
     let arity = |n: usize| -> Result<(), ExprError> {
         if v.len() == n {
             Ok(())
@@ -290,15 +341,17 @@ fn call(f: &str, v: &[Quantity]) -> Result<Quantity, ExprError> {
         }
         "abs" | "floor" | "ceil" | "round" => {
             arity(1)?;
-            let x = v[0].value;
+            let (x, d) = (v[0].value, v[0].dim);
+            // to whole ones of the unit people see, not of the one used inside
+            let unit = mm.powi(d.length.into()) * (std::f64::consts::PI / 180.0).powi(d.angle.into());
             Quantity::new(
                 match f {
                     "abs" => x.abs(),
-                    "floor" => x.floor(),
-                    "ceil" => x.ceil(),
-                    _ => x.round(),
+                    "floor" => whole(x / unit, f64::floor) * unit,
+                    "ceil" => whole(x / unit, f64::ceil) * unit,
+                    _ => (x / unit).round() * unit,
                 },
-                v[0].dim,
+                d,
             )
         }
         "min" | "max" => {
@@ -428,12 +481,37 @@ fn lex(s: &str) -> Result<Vec<Token>, ExprError> {
     Ok(out)
 }
 
+/// Most operators and brackets in one expression, and most of them inside each other: what is
+/// read is walked by recursion, and a file must not run it out of stack.
+const MAX_STEPS: usize = 500;
+const MAX_DEEP: usize = 100;
+
 struct Parser {
     toks: Vec<Token>,
     i: usize,
+    steps: usize,
+    deep: usize,
 }
 
 impl Parser {
+    fn step(&mut self) -> Result<(), ExprError> {
+        self.steps += 1;
+        self.bounds()
+    }
+    fn bounds(&self) -> Result<(), ExprError> {
+        if self.steps > MAX_STEPS || self.deep > MAX_DEEP {
+            return Err(ExprError::Syntax { pos: self.pos(), msg: "the expression is too long: split it into parameters".into() });
+        }
+        Ok(())
+    }
+    /// Reads what stands inside something else.
+    fn inside(&mut self, f: fn(&mut Self) -> Result<Ast, ExprError>) -> Result<Ast, ExprError> {
+        self.deep += 1;
+        self.bounds()?;
+        let a = f(self)?;
+        self.deep -= 1;
+        Ok(a)
+    }
     fn peek(&self) -> Option<&Tok> {
         self.toks.get(self.i).map(|t| &t.tok)
     }
@@ -452,8 +530,10 @@ impl Parser {
         let mut a = self.term()?;
         loop {
             if self.eat('+') {
+                self.step()?;
                 a = Ast::Bin('+', Box::new(a), Box::new(self.term()?));
             } else if self.eat('-') {
+                self.step()?;
                 a = Ast::Bin('-', Box::new(a), Box::new(self.term()?));
             } else {
                 return Ok(a);
@@ -464,8 +544,10 @@ impl Parser {
         let mut a = self.unary()?;
         loop {
             if self.eat('*') {
+                self.step()?;
                 a = Ast::Bin('*', Box::new(a), Box::new(self.unary()?));
             } else if self.eat('/') {
+                self.step()?;
                 a = Ast::Bin('/', Box::new(a), Box::new(self.unary()?));
             } else {
                 return Ok(a);
@@ -474,17 +556,17 @@ impl Parser {
     }
     fn unary(&mut self) -> Result<Ast, ExprError> {
         if self.eat('-') {
-            return Ok(Ast::Neg(Box::new(self.unary()?)));
+            return Ok(Ast::Neg(Box::new(self.inside(Self::unary)?)));
         }
         if self.eat('+') {
-            return self.unary();
+            return self.inside(Self::unary);
         }
         self.power()
     }
     fn power(&mut self) -> Result<Ast, ExprError> {
         let base = self.postfix()?;
         if self.eat('^') {
-            let e = self.unary()?;
+            let e = self.inside(Self::unary)?;
             return Ok(Ast::Bin('^', Box::new(base), Box::new(e)));
         }
         Ok(base)
@@ -510,7 +592,7 @@ impl Parser {
                     let mut args = Vec::new();
                     if !self.eat(')') {
                         loop {
-                            args.push(self.expr()?);
+                            args.push(self.inside(Self::expr)?);
                             if self.eat(')') {
                                 break;
                             }
@@ -528,7 +610,7 @@ impl Parser {
             }
             Some(Tok::Sym('(')) => {
                 self.i += 1;
-                let e = self.expr()?;
+                let e = self.inside(Self::expr)?;
                 if !self.eat(')') {
                     return Err(ExprError::Syntax {
                         pos: self.pos(),

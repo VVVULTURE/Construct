@@ -64,6 +64,12 @@ Every push to `main` publishes a GitHub Release, versioned `<crate version>.<bui
 * Fixed: repairing a mesh, or making a solid from it, filled in its hollows.
 * Fixed: OBJ faces and mesh holes with a dent were covered with triangles lying over each other.
 * Mesh files with small oddities (a byte too many, capitals, names in other encodings) are read; STL files that are cut short are refused.
+* **Changed:** `round`, `floor` and `ceil` in expressions go to whole degrees and to whole ones of the design's length unit. They worked on radians and millimetres inside, so `round(2.3 in)` was 58 mm. Designs in millimetres that round lengths stay as they are; designs in other units that round lengths, and any that round angles, can come out different.
+* Fixed: changing a parameter from `10 mm` to `10` in an inch design left the part at its old size.
+* Fixed: `floor(0.6/0.2)` gave 2 instead of 3, one copy too few in a pattern.
+* Fixed: a division by zero could be hidden by the next step of an expression, and give a size.
+* Fixed: renaming a parameter missed simulation studies and configurations, and could change numbers such as `1e3`.
+* Fixed: a file with a very deep expression, or a very long chain of parameters, ended the program.
 * Repair, under MODIFY: mends damaged imported bodies (faces the wrong way round, gaps, missing flat faces) and makes closed surfaces solid. It says what it mended and what is left. A file that comes in damaged says so.
 * IGES files with open surfaces can be imported.
 * Isolate, in the right-click menu of bodies and components, shows them alone for a while. `V` hides or shows what is selected.
