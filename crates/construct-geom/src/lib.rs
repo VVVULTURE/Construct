@@ -434,6 +434,11 @@ pub trait KernelSession: Send {
         angle: f64,
     ) -> KResult<OpOut>;
     fn boolean(&mut self, a: BodyH, b: BodyH, op: BoolOp) -> KResult<OpOut>;
+    /// How far from its curve an edge may lie, where the kernel knows of such a thing.
+    fn edge_tolerance(&self, edge: EdgeH) -> f64 {
+        let _ = edge;
+        0.0
+    }
     fn fillet(&mut self, body: BodyH, edges: &[EdgeH], radius: f64) -> KResult<OpOut>;
     fn chamfer(&mut self, body: BodyH, edges: &[EdgeH], distance: f64) -> KResult<OpOut>;
     /// An unequal chamfer: `d1` along one face of each edge and, on the other, a second

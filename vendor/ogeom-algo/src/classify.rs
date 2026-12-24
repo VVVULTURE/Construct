@@ -1,0 +1,3626 @@
+//! Where a point sits relative to a shape.
+//!
+//! Three answers, never two: inside, outside, or *on* the boundary within
+//! tolerance. The third is not a hedge. Geometry that meets is the normal case
+//! in a kernel (a boolean's whole job is finding it), and a classifier that
+//! forces every point to one side has to pick, silently, for exactly the points
+//! where the choice matters most.
+//!
+//! # Accuracy
+//!
+//! [`classify_in_solid`] and [`classify_on_face`] work from the tessellation,
+//! so a point nearer the boundary than the deflection cannot be told from one
+//! on it. That is reported as [`Containment::On`] rather than guessed: the
+//! band the answer is uncertain within is the deflection, and saying so is the
+//! difference between an approximate answer and a wrong one.
+//!
+//! Tightening the deflection narrows the band. It never removes it: the
+//! exact question needs ray/surface intersection, which is
+//! [`classify_in_solid_exact`]: rays cast against the faces' true surfaces,
+//! where the uncertain band shrinks from the deflection to the tolerance.
+
+use ogeom_core::{OgeomResult, Tolerances, ogeom_bail};
+use ogeom_math::{Aabb, Direction, Point, Point2, Vector};
+use ogeom_mesh::{
+    Deflection, face_boundary_in_chart, inside_boundary, open_chart_ring, triangulate,
+};
+use ogeom_topo::{Model, NodeData, Shape, ShapeType};
+
+use crate::measure::project_on_surface;
+
+/// Where a point sits relative to a shape.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Containment {
+    /// Strictly inside.
+    In,
+    /// On the boundary, within tolerance of it.
+    On,
+    /// Strictly outside.
+    Out,
+}
+
+impl Containment {
+    /// Whether the point is inside or on the boundary.
+    #[must_use]
+    pub const fn is_inside_or_on(self) -> bool {
+        matches!(self, Self::In | Self::On)
+    }
+
+    /// The classification of the same point against the complement.
+    ///
+    /// `In` and `Out` swap; `On` is its own opposite, since a boundary is
+    /// shared by both sides.
+    #[must_use]
+    pub const fn inverted(self) -> Self {
+        match self {
+            Self::In => Self::Out,
+            Self::On => Self::On,
+            Self::Out => Self::In,
+        }
+    }
+}
+
+/// Where a point sits relative to a face.
+///
+/// A point off the face's surface is [`Containment::Out`]: a face is a patch of
+/// surface, so "inside" can only mean inside its trimming, and a point in space
+/// that does not lie on the surface at all is not inside anything.
+///
+/// # Errors
+///
+/// [`OgeomError::Construction`](ogeom_core::OgeomError::Construction) if `face` is not a
+/// face, or the deflection settings are unusable;
+/// [`OgeomError::Dangling`](ogeom_core::OgeomError::Dangling) if a handle fails to
+/// resolve.
+pub fn classify_on_face(
+    model: &Model,
+    face: &Shape,
+    point: Point,
+    deflection: Deflection,
+    tol: Tolerances,
+) -> OgeomResult<Containment> {
+    deflection.validate()?;
+    if model.kind_of(face)? != ShapeType::Face {
+        ogeom_bail!(Construction, "expected a face");
+    }
+    let Some(node) = model.node(face) else {
+        ogeom_bail!(Dangling, "face is not in this model");
+    };
+    let NodeData::Face(data) = node.data() else {
+        ogeom_bail!(Construction, "face node holds no face data");
+    };
+    let Some(surface) = model.geometry().surface(data.surface) else {
+        ogeom_bail!(Dangling, "face refers to a surface not in this model");
+    };
+
+    // Into the surface's own frame first: the trimming lives in parameter
+    // space, and the face may be placed anywhere.
+    let placement = face.transform(model.datums())?;
+    let local = placement.inverse()?.apply(point);
+
+    // A grid dense enough to bracket a foot point on a surface that folds:
+    // too coarse and Newton starts in the wrong basin and converges on a far
+    // side of a cylinder.
+    let projection = project_on_surface(surface, local, 32, tol)?;
+    let reach = tol.confusion().max(data.tolerance.get());
+    if projection.distance > reach {
+        return Ok(Containment::Out);
+    }
+
+    // A plane's holes are drawn only near the point: a face with hundreds
+    // of holes is asked about beside a few of them.
+    let rings = Rings::of(model, face, surface, deflection, tol)?;
+    let (u, v) = projection.parameters;
+    let at = rings.place(surface, Point2::new(u, v), tol);
+    // The uncertain band, converted from a distance in space into one in
+    // parameter units through the surface's own scale. A fixed parameter
+    // tolerance would be metres wide at a sphere's equator and nothing at its
+    // pole. The rings are polylines drawn at the caller's deflection, so the
+    // band carries that sag too: without it, a point between a tangent chord
+    // and its arc (inside the true trim, outside the sampled one) would
+    // read as Out when the honest answer at this resolution is On.
+    let band = parametric_band(surface, (u, v), reach + deflection.chord, tol);
+    if rings.within(model, face, deflection, at, band, tol)? {
+        return Ok(Containment::On);
+    }
+    Ok(if rings.inside(model, face, deflection, at, tol)? {
+        Containment::In
+    } else {
+        Containment::Out
+    })
+}
+
+/// A face's trim drawn once, for asking where many chart points of it fall,
+/// as [`classify_on_face`] places a point it has projected.
+pub struct FaceTrim<'m> {
+    face: &'m Shape,
+    surface: &'m ogeom_geom::SurfaceGeometry,
+    rings: Rings,
+    deflection: Deflection,
+    /// Where the trim is one ring lying along the sides of its chart box
+    /// (a ball's or a whole drum side's window), that box.
+    window: Option<ChartWindow>,
+    /// The surface's periods, read once for the folds into the box.
+    periods: Periods,
+}
+
+/// A trim whose only ring lies along the four sides of its chart box,
+/// each of its points and each of its segments within `slack` of a side,
+/// with the box's middle inside it.
+#[derive(Debug, Clone, Copy)]
+struct ChartWindow {
+    low: Point2,
+    high: Point2,
+    slack: f64,
+}
+
+impl ChartWindow {
+    /// The window of `rings`, where they are one ring along their box's
+    /// sides to a billionth of the box's reach from the origin.
+    fn of(rings: &[Vec<Point2>]) -> Option<Self> {
+        let [ring] = rings else {
+            return None;
+        };
+        if ring.len() < 4 {
+            return None;
+        }
+        let (mut low, mut high) = (ring[0], ring[0]);
+        for q in ring {
+            low = Point2::new(low.x.min(q.x), low.y.min(q.y));
+            high = Point2::new(high.x.max(q.x), high.y.max(q.y));
+        }
+        let reach = low
+            .x
+            .abs()
+            .max(low.y.abs())
+            .max(high.x.abs())
+            .max(high.y.abs());
+        let slack = 1e-9 * (1.0 + reach);
+        if !(reach.is_finite() && high.x - low.x > 4.0 * slack && high.y - low.y > 4.0 * slack) {
+            return None;
+        }
+        // Each segment along one side: both its ends within the slack of
+        // that side, so every point of it is too.
+        let sides = |q: Point2| {
+            [
+                (q.x - low.x).abs() <= slack,
+                (q.x - high.x).abs() <= slack,
+                (q.y - low.y).abs() <= slack,
+                (q.y - high.y).abs() <= slack,
+            ]
+        };
+        let along = (0..ring.len()).all(|i| {
+            let (a, b) = (sides(ring[i]), sides(ring[(i + 1) % ring.len()]));
+            (0..4).any(|k| a[k] && b[k])
+        });
+        let middle = Point2::new(f64::midpoint(low.x, high.x), f64::midpoint(low.y, high.y));
+        (along && inside_boundary(rings, middle)).then_some(Self { low, high, slack })
+    }
+
+    /// Whether the chart point `p`, carried into the box's period, stands
+    /// farther than the slack inside every side of the box.
+    ///
+    /// Every point of the ring lies within the slack of a side, so such a
+    /// point is joined to the box's middle by a segment that meets no ring:
+    /// inside the trim, as the middle is.
+    fn clear_of_sides(&self, p: Point2) -> bool {
+        let du = (p.x - self.low.x).min(self.high.x - p.x) - self.slack;
+        let dv = (p.y - self.low.y).min(self.high.y - p.y) - self.slack;
+        du > 0.0 && dv > 0.0
+    }
+
+    /// Whether the chart point `p`, carried into the box's period, is
+    /// inside the trim and farther than `band` from its ring, as the
+    /// rings would say.
+    ///
+    /// Inside as [`clear_of_sides`](Self::clear_of_sides) has it. Its
+    /// distance to the ring, in the band's scaled chart, is at least its
+    /// distance in from the nearest side less the slack, scaled; held
+    /// clear of the band's reach by a margin for rounding, so a point the
+    /// ring's own segments would put on the band's edge is left to them.
+    fn clearly_inside(&self, p: Point2, band: ChartBand) -> bool {
+        let du = (p.x - self.low.x).min(self.high.x - p.x) - self.slack;
+        let dv = (p.y - self.low.y).min(self.high.y - p.y) - self.slack;
+        let clear = band.reach.mul_add(1.0 + 1e-9, 1e-300);
+        du > 0.0 && dv > 0.0 && du * band.su > clear && dv * band.sv > clear
+    }
+}
+
+impl core::fmt::Debug for FaceTrim<'_> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("FaceTrim")
+            .field("face", self.face)
+            .field("deflection", &self.deflection)
+            .finish_non_exhaustive()
+    }
+}
+
+impl<'m> FaceTrim<'m> {
+    /// The trim of `face`, its rings drawn at `deflection`.
+    ///
+    /// # Errors
+    ///
+    /// As [`classify_on_face`].
+    pub fn of(
+        model: &'m Model,
+        face: &'m Shape,
+        deflection: Deflection,
+        tol: Tolerances,
+    ) -> OgeomResult<Self> {
+        deflection.validate()?;
+        let Some(NodeData::Face(data)) = model.node(face).map(|n| n.data()) else {
+            ogeom_bail!(Construction, "expected a face");
+        };
+        let Some(surface) = model.geometry().surface(data.surface) else {
+            ogeom_bail!(Dangling, "face refers to a surface not in this model");
+        };
+        let rings = Rings::of(model, face, surface, deflection, tol)?;
+        let window = match &rings {
+            Rings::All(all) => ChartWindow::of(all),
+            Rings::Open { .. } => None,
+        };
+        Ok(Self {
+            face,
+            surface,
+            rings,
+            deflection,
+            window,
+            periods: Periods::of(surface),
+        })
+    }
+
+    /// Where the chart point `at` falls: [`Containment::On`] within `reach`
+    /// in space of the trim, plus the sag of the rings' chords.
+    ///
+    /// The answer is about the chart point, in any of its period copies.
+    /// Where the surface passes through the same point of space at a second
+    /// chart place (a whole circle revolved about an axis through its
+    /// centre covers its surface twice), the place the face does not cover
+    /// is [`Containment::Out`] although the other is not: the two have
+    /// opposite normals. [`holds_in_space`](Self::holds_in_space) asks about
+    /// the point of space instead.
+    ///
+    /// # Errors
+    ///
+    /// As [`classify_on_face`].
+    pub fn holds(
+        &self,
+        model: &Model,
+        at: (f64, f64),
+        reach: f64,
+        tol: Tolerances,
+    ) -> OgeomResult<Containment> {
+        if self.inside_window(at, reach, tol).is_some() {
+            return Ok(Containment::In);
+        }
+        let folded = self.rings.fold(self.surface, Point2::new(at.0, at.1));
+        self.holds_folded(model, folded, reach, tol)
+    }
+
+    /// Where the point of the surface at the chart point `at` falls, read
+    /// in space as [`classify_on_face`] reads a point it has projected,
+    /// and the chart place the answer is at.
+    ///
+    /// As [`holds`](Self::holds), except that where the surface passes
+    /// through the same point at a second chart place (a whole circle
+    /// revolved covers its surface twice, so a projection's foot may land
+    /// on either), both places are asked and the one the face holds
+    /// answers: `In` before `On` before `Out`. The chart place returned is
+    /// that one, carried into the period the rings are drawn in; its normal
+    /// is the face's own.
+    ///
+    /// # Errors
+    ///
+    /// As [`classify_on_face`].
+    pub fn holds_in_space(
+        &self,
+        model: &Model,
+        at: (f64, f64),
+        reach: f64,
+        tol: Tolerances,
+    ) -> OgeomResult<(Containment, (f64, f64))> {
+        // In at the first place is the answer whatever the twin says.
+        if let Some(inside) = self.inside_window(at, reach, tol) {
+            return Ok((Containment::In, (inside.x, inside.y)));
+        }
+        let folded = self.rings.fold(self.surface, Point2::new(at.0, at.1));
+        let first = self.holds_folded(model, folded, reach, tol)?;
+        if first == Containment::In {
+            return Ok((first, (folded.x, folded.y)));
+        }
+        let Some(twin) = (match self.rings {
+            Rings::All(_) => revolution_twin(self.surface, Point2::new(at.0, at.1), tol),
+            Rings::Open { .. } => None,
+        }) else {
+            return Ok((first, (folded.x, folded.y)));
+        };
+        let twin = self.rings.fold(self.surface, twin);
+        let second = self.holds_folded(model, twin, reach, tol)?;
+        let rank = |c: Containment| match c {
+            Containment::In => 0,
+            Containment::On => 1,
+            Containment::Out => 2,
+        };
+        Ok(if rank(second) < rank(first) {
+            (second, (twin.x, twin.y))
+        } else {
+            (first, (folded.x, folded.y))
+        })
+    }
+
+    /// The chart place [`holds_in_space`](Self::holds_in_space) answers
+    /// with for the chart point `at`, found from the trim's chart box
+    /// alone, without reading the surface.
+    ///
+    /// `Some` where the trim is that box's sides, the surface passes
+    /// through no point of space at two chart places, and `at`, carried
+    /// into the box, stands inside it farther than the box's slack from
+    /// every side. Such a point is inside the ring, as the box's middle is,
+    /// so `holds_in_space` finds it `In` or `On` at that place and has no
+    /// second place to ask: the place is the answer either way, and only
+    /// which of the two the point is needs the surface's tangents there.
+    #[must_use]
+    pub fn place_in_box(&self, at: (f64, f64)) -> Option<(f64, f64)> {
+        let window = self.window.as_ref()?;
+        if matches!(self.surface, ogeom_geom::SurfaceGeometry::Revolution(_)) {
+            return None;
+        }
+        let folded = self
+            .periods
+            .fold(Point2::new(at.0, at.1), window.low, window.high);
+        window
+            .clear_of_sides(folded)
+            .then_some((folded.x, folded.y))
+    }
+
+    /// The chart point `at` carried into the trim's chart box, where the
+    /// trim is that box's sides and the point stands inside the ring and
+    /// clear of its band: `In`, answered from the box alone.
+    ///
+    /// The box is the rings' extent, so the point folds there as
+    /// [`fold_toward_rings`] folds it, and inside the ring it stays: the
+    /// same chart place, which [`holds_folded`](Self::holds_folded) would
+    /// find `In`. `None` sends the point to the full test.
+    fn inside_window(&self, at: (f64, f64), reach: f64, tol: Tolerances) -> Option<Point2> {
+        let window = self.window.as_ref()?;
+        let folded = self
+            .periods
+            .fold(Point2::new(at.0, at.1), window.low, window.high);
+        let band = parametric_band(
+            self.surface,
+            (folded.x, folded.y),
+            reach + self.deflection.chord,
+            tol,
+        );
+        window.clearly_inside(folded, band).then_some(folded)
+    }
+
+    /// Where the chart point `at`, already carried into the rings' period,
+    /// falls.
+    fn holds_folded(
+        &self,
+        model: &Model,
+        at: Point2,
+        reach: f64,
+        tol: Tolerances,
+    ) -> OgeomResult<Containment> {
+        let band = parametric_band(
+            self.surface,
+            (at.x, at.y),
+            reach + self.deflection.chord,
+            tol,
+        );
+        if self
+            .rings
+            .within(model, self.face, self.deflection, at, band, tol)?
+        {
+            return Ok(Containment::On);
+        }
+        Ok(
+            if self
+                .rings
+                .inside(model, self.face, self.deflection, at, tol)?
+            {
+                Containment::In
+            } else {
+                Containment::Out
+            },
+        )
+    }
+}
+
+/// Where a point sits relative to a closed shell or solid.
+///
+/// Ray casting against the tessellation: a ray from the point crosses the
+/// boundary an odd number of times if and only if it started inside. Where
+/// every ray meets an edge or a vertex, the point's winding number against
+/// the tessellation answers instead, where it is within a hundredth of zero
+/// or one.
+///
+/// # Errors
+///
+/// As [`triangulate()`], plus
+/// [`OgeomError::Construction`](ogeom_core::OgeomError::Construction) if the boundary is
+/// not closed (an open shell has no inside), and
+/// [`OgeomError::NotDone`](ogeom_core::OgeomError::NotDone) if every ray tried hit an
+/// edge or a vertex, where the crossing count is ambiguous, and the winding
+/// number reads neither zero nor one.
+pub fn classify_in_solid(
+    model: &Model,
+    solid: &Shape,
+    point: Point,
+    deflection: Deflection,
+    tol: Tolerances,
+) -> OgeomResult<Containment> {
+    SolidMesh::of(model, solid, deflection, tol)?.holds(point, tol)
+}
+
+/// A solid's boundary meshed once, to classify many points against.
+///
+/// [`classify_in_solid`] triangulates the whole solid for every point it is
+/// asked about; a caller stepping a probe along a ray (a fillet feeling for
+/// where its ball runs out of material) asks dozens of times about one
+/// solid, and pays for dozens of meshes. This keeps the one.
+#[derive(Debug, Clone)]
+pub struct SolidMesh {
+    triangles: Vec<[Point; 3]>,
+    bound: ogeom_math::Aabb,
+    reach: f64,
+}
+
+impl SolidMesh {
+    /// Mesh `solid` at `deflection`.
+    ///
+    /// # Errors
+    ///
+    /// As [`classify_in_solid`].
+    pub fn of(
+        model: &Model,
+        solid: &Shape,
+        deflection: Deflection,
+        tol: Tolerances,
+    ) -> OgeomResult<Self> {
+        deflection.validate()?;
+        let mesh = triangulate(model, solid, deflection, tol)?;
+        if mesh.is_empty() || !mesh.is_closed() {
+            ogeom_bail!(
+                Construction,
+                "the boundary is not closed, so there is no inside to be in"
+            );
+        }
+        let triangles: Vec<[Point; 3]> = mesh
+            .triangles
+            .iter()
+            .map(|t| t.map(|i| mesh.positions[i as usize]))
+            .collect();
+        let bound = ogeom_math::Aabb::of_points(&mesh.positions);
+        Ok(Self {
+            triangles,
+            bound,
+            reach: tol.confusion() + deflection.chord,
+        })
+    }
+
+    /// Where `point` stands against the meshed boundary.
+    ///
+    /// # Errors
+    ///
+    /// [`OgeomError::NotDone`](ogeom_core::OgeomError::NotDone) if every ray
+    /// tried hit an edge or a vertex, where the crossing count is ambiguous,
+    /// and the winding number reads neither zero nor one.
+    pub fn holds(&self, point: Point, tol: Tolerances) -> OgeomResult<Containment> {
+        // Outside the mesh's box by more than the boundary band, nothing is
+        // near enough to be on it and no ray can cross it.
+        if !self.bound.expanded(self.reach).contains(point) {
+            return Ok(Containment::Out);
+        }
+        // On the boundary beats either side, and is decided in space rather
+        // than along a ray: a point sitting on a face is on the boundary from
+        // every direction, and no crossing count says so.
+        for t in &self.triangles {
+            if distance_to_triangle(point, *t) <= self.reach {
+                return Ok(Containment::On);
+            }
+        }
+        // A ray that grazes an edge or passes through a vertex is counted
+        // once by one triangle and twice by its neighbour, or not at all.
+        // Rather than patch the count, notice the near-miss and cast again
+        // somewhere else.
+        for direction in RAY_DIRECTIONS {
+            let ray = Direction::new(Vector::new(direction[0], direction[1], direction[2]), tol)?;
+            if let Some(crossings) = count_crossings(&self.triangles, point, ray, tol) {
+                return Ok(if crossings % 2 == 1 {
+                    Containment::In
+                } else {
+                    Containment::Out
+                });
+            }
+        }
+        // No ray counts, but the point stands off every triangle, and its
+        // winding number against the closed mesh is an integer whatever the
+        // rays met.
+        if let Some(read) =
+            crate::winding::reading(crate::winding::winding_number(point, self.triangles.iter()))
+        {
+            return Ok(read);
+        }
+        ogeom_bail!(
+            NotDone,
+            "every ray tried met an edge or a vertex, where the crossing count is \
+             ambiguous, and the winding number is not near zero or one"
+        )
+    }
+}
+
+/// Where a point sits relative to a closed shell or solid, decided against
+/// the true surfaces.
+///
+/// Rays are cast against each face's actual geometry through the
+/// curve/surface intersector, so the band where the answer is *On* rather
+/// than a side is the tolerance, not the deflection. A
+/// point a micron off a sphere's wall classifies as the side it is on;
+/// [`classify_in_solid`] at any practical deflection could only say *On*.
+///
+/// The crossing-parity argument is the same as the tessellated one, and so is
+/// the discipline about degenerate hits. A ray that grazes a surface
+/// tangentially, meets a face too near its boundary to be sure which side of
+/// the trim it crossed, lies *in* a face's surface, or passes through a
+/// pole or an apex, is not patched into a count; the ray is abandoned and
+/// the next direction tried. Six directions, deterministic, none axis-aligned.
+/// Where all six are abandoned, the point's winding number against the
+/// faces' meshes answers, where the point stands clear of the band between
+/// each face and its mesh and the number is within a hundredth of zero or
+/// one.
+///
+/// # Errors
+///
+/// [`OgeomError::Construction`](ogeom_core::OgeomError::Construction) if the shape is
+/// not a solid or a shell, or its boundary is not closed;
+/// [`OgeomError::NotDone`](ogeom_core::OgeomError::NotDone) if every ray met a
+/// degeneracy and the winding number could not be read: the point stands
+/// within a curved face's mesh band at the finest chord tried, or the
+/// boundary does not wind zero or one times about it.
+pub fn classify_in_solid_exact(
+    model: &Model,
+    solid: &Shape,
+    point: Point,
+    tol: Tolerances,
+) -> OgeomResult<Containment> {
+    classify_in_solid_exact_banded(model, solid, point, exact_ring_chord(tol), tol)
+}
+
+/// The ring chord [`classify_in_solid_exact`] prepares a boundary at.
+pub(crate) fn exact_ring_chord(tol: Tolerances) -> f64 {
+    tol.confusion() * 1e4
+}
+
+/// [`classify_in_solid_exact`] with the boundary band under the caller's
+/// control.
+///
+/// The band is the ring polylines' chord tolerance, and with it the width of
+/// the region that answers `On`. The default is generous (a boolean wants a
+/// piece near a boundary called On and resolved against its partner), but a
+/// caller that got On *without* a partner to resolve against needs to ask
+/// again at a width where proximity stops impersonating coincidence.
+///
+/// # Errors
+///
+/// As [`classify_in_solid_exact`].
+pub fn classify_in_solid_exact_banded(
+    model: &Model,
+    solid: &Shape,
+    point: Point,
+    ring_chord: f64,
+    tol: Tolerances,
+) -> OgeomResult<Containment> {
+    SolidBoundary::of(model, solid, ring_chord, tol)?.holds(model, point, tol)
+}
+
+/// One face of a prepared boundary, with everything about it that does not
+/// depend on the point being classified.
+#[derive(Debug)]
+struct PreparedFace {
+    /// The surface, and the placement's inverse for carrying a point into
+    /// the surface's frame, read the first time a point or a ray comes near
+    /// the face.
+    placed: std::sync::OnceLock<OgeomResult<(ogeom_geom::SurfaceGeometry, ogeom_math::Transform)>>,
+    /// The face itself, for drawing its rings when first asked.
+    face: Shape,
+    /// The trimming rings, polylined at the boundary's stated chord, drawn
+    /// the first time a point or a ray comes near the face: a boolean asks
+    /// about a few faces of a large solid, and drawing every face's rings
+    /// up front cost more than all its questions.
+    rings: std::sync::OnceLock<OgeomResult<Rings>>,
+    /// The rings drawn ten times finer, for a ray that meets the face
+    /// near its trim (see [`PreparedFace::fine_rings`]).
+    fine_rings: std::sync::OnceLock<OgeomResult<Rings>>,
+    /// The face's surface in the model's store, under which rays cast
+    /// against it are kept.
+    surface: ogeom_topo::SurfaceId,
+    /// Where the face can be, padded past anything its bound could miss: a
+    /// point outside is not on it, and a ray missing it does not cross it.
+    bound: Aabb,
+    /// The face's own box, that `bound` pads.
+    own: Aabb,
+    /// How far off the surface a point still lies on the face: the face's
+    /// own tolerance, never under the confusion distance.
+    reach: f64,
+    /// The widest tolerance among the face's edges and vertices, read the
+    /// first time a ray meets the face (see [`PreparedFace::rim`]).
+    rim: std::sync::OnceLock<OgeomResult<f64>>,
+    /// A spline surface's span boxes as projection seeds, built the first
+    /// time a point comes near the face; `None` inside for any other
+    /// surface, or a spline without them.
+    seeds: std::sync::OnceLock<Option<ogeom_geom::SurfaceSeeds>>,
+}
+
+/// The seed samples a point asking a face projects with.
+const PROJECTION_SAMPLES: usize = 32;
+
+/// How many bands from a curved face's trim a ray's hit is read again
+/// against the rings drawn finer.
+const NEAR_TRIM: f64 = 50.0;
+
+/// A face's trimming rings at one chord.
+#[derive(Debug)]
+enum Rings {
+    /// Every ring, drawn together.
+    All(Vec<Vec<Point2>>),
+    /// A plane's outer ring, and its holes each drawn the first time a
+    /// point comes near it: a face with hundreds of holes is asked about
+    /// near a few.
+    Open {
+        outer: Vec<Point2>,
+        holes: Vec<Hole>,
+    },
+}
+
+/// A hole of a plane face, its ring drawn when first needed.
+#[derive(Debug)]
+struct Hole {
+    wire: Shape,
+    /// A chart box holding every point its ring can have.
+    low: Point2,
+    high: Point2,
+    ring: std::sync::OnceLock<OgeomResult<Option<Vec<Point2>>>>,
+}
+
+impl Hole {
+    fn ring(
+        &self,
+        model: &Model,
+        face: &Shape,
+        deflection: Deflection,
+        tol: Tolerances,
+    ) -> OgeomResult<Option<&[Point2]>> {
+        match self
+            .ring
+            .get_or_init(|| open_chart_ring(model, face, &self.wire, false, deflection, tol))
+        {
+            Ok(ring) => Ok(ring.as_deref()),
+            Err(e) => Err(e.clone()),
+        }
+    }
+
+    /// How far `p` stands from the box, nothing inside it.
+    fn box_distance(&self, p: Point2) -> f64 {
+        let dx = (self.low.x - p.x).max(p.x - self.high.x).max(0.0);
+        let dy = (self.low.y - p.y).max(p.y - self.high.y).max(0.0);
+        dx.hypot(dy)
+    }
+}
+
+impl Rings {
+    /// A face's rings as [`face_boundary_in_chart`] draws them: a plane's with
+    /// several wires one wire at a time, where each hole's box can be read
+    /// from its pcurves and is smaller than the outer ring, so the outer
+    /// ring is the largest, as drawing all of them would find.
+    fn of(
+        model: &Model,
+        face: &Shape,
+        surface: &ogeom_geom::SurfaceGeometry,
+        deflection: Deflection,
+        tol: Tolerances,
+    ) -> OgeomResult<Self> {
+        let all = || face_boundary_in_chart(model, face, deflection, tol).map(Rings::All);
+        let Some(NodeData::Face(data)) = model.node(face).map(|n| n.data()) else {
+            return all();
+        };
+        // Stored order, the outer wire first: the walk of a reversed face
+        // lists its holes first.
+        let wires = model.children_of(face)?;
+        if !matches!(surface, ogeom_geom::SurfaceGeometry::Plane(_)) || wires.len() < 2 {
+            return all();
+        }
+        let Some(outer) = open_chart_ring(model, face, &wires[0], true, deflection, tol)? else {
+            return all();
+        };
+        // About the ring's first point: the plane's origin may stand far
+        // off, where the sum is a difference of huge products.
+        let mut area = 0.0;
+        if let Some(&anchor) = outer.first() {
+            for i in 0..outer.len() {
+                area += (outer[i] - anchor).cross(outer[(i + 1) % outer.len()] - anchor);
+            }
+        }
+        let area = area.abs() * 0.5;
+        let mut holes = Vec::with_capacity(wires.len() - 1);
+        for wire in &wires[1..] {
+            let Some((low, high)) = chart_box(model, data.surface, wire, tol) else {
+                return all();
+            };
+            if (high.x - low.x) * (high.y - low.y) >= area {
+                return all();
+            }
+            holes.push(Hole {
+                wire: wire.clone(),
+                low,
+                high,
+                ring: std::sync::OnceLock::new(),
+            });
+        }
+        Ok(Rings::Open { outer, holes })
+    }
+
+    /// [`fold_toward_rings`]: on a plane the point stands where it is.
+    fn fold(&self, surface: &ogeom_geom::SurfaceGeometry, at: Point2) -> Point2 {
+        match self {
+            Rings::All(rings) => fold_toward_rings(surface, rings, at),
+            Rings::Open { .. } => at,
+        }
+    }
+
+    /// [`place_on_rings`]: on a plane the point stands where it is.
+    fn place(&self, surface: &ogeom_geom::SurfaceGeometry, at: Point2, tol: Tolerances) -> Point2 {
+        match self {
+            Rings::All(rings) => place_on_rings(surface, rings, at, tol),
+            Rings::Open { .. } => at,
+        }
+    }
+
+    /// Whether `at` lies within `band` of a ring.
+    fn within(
+        &self,
+        model: &Model,
+        face: &Shape,
+        deflection: Deflection,
+        at: Point2,
+        band: ChartBand,
+        tol: Tolerances,
+    ) -> OgeomResult<bool> {
+        match self {
+            Rings::All(rings) => Ok(band.meets_rings(rings, at)),
+            Rings::Open { outer, holes } => {
+                if band.meets_ring(outer, at) {
+                    return Ok(true);
+                }
+                for hole in holes {
+                    if hole.box_distance(at) <= band.radius()
+                        && let Some(ring) = hole.ring(model, face, deflection, tol)?
+                        && band.meets_ring(ring, at)
+                    {
+                        return Ok(true);
+                    }
+                }
+                Ok(false)
+            }
+        }
+    }
+
+    /// Whether `at` lies inside the rings, by the even-odd count.
+    fn inside(
+        &self,
+        model: &Model,
+        face: &Shape,
+        deflection: Deflection,
+        at: Point2,
+        tol: Tolerances,
+    ) -> OgeomResult<bool> {
+        match self {
+            Rings::All(rings) => Ok(inside_boundary(rings, at)),
+            Rings::Open { outer, holes } => {
+                let mut inside = inside_boundary(core::slice::from_ref(outer), at);
+                for hole in holes {
+                    if hole.box_distance(at) <= 0.0
+                        && let Some(ring) = hole.ring(model, face, deflection, tol)?
+                        && inside_boundary(&[ring.to_vec()], at)
+                    {
+                        inside = !inside;
+                    }
+                }
+                Ok(inside)
+            }
+        }
+    }
+}
+
+/// A chart box holding every point a wire's pcurves on `surface` reach,
+/// for lines and circles; `None` for a wire with another kind of pcurve.
+fn chart_box(
+    model: &Model,
+    surface: ogeom_topo::SurfaceId,
+    wire: &Shape,
+    tol: Tolerances,
+) -> Option<(Point2, Point2)> {
+    use ogeom_geom::Curve2d as _;
+    use ogeom_geom::PlanarCurve;
+    let mut low = Point2::new(f64::INFINITY, f64::INFINITY);
+    let mut high = Point2::new(f64::NEG_INFINITY, f64::NEG_INFINITY);
+    let mut take = |p: Point2, rx: f64, ry: f64| {
+        low = Point2::new(low.x.min(p.x - rx), low.y.min(p.y - ry));
+        high = Point2::new(high.x.max(p.x + rx), high.y.max(p.y + ry));
+    };
+    // How far a ring's ends may be moved onto the vertices they belong to:
+    // a vertex lies within its tolerance of its edge's end, and the edge
+    // within its own of its pcurve.
+    let mut loose = tol.confusion();
+    for edge in model.ordered_children_of(wire).ok()? {
+        let data = model.node(&edge)?.data().as_edge()?;
+        loose = loose.max(data.tolerance.get());
+        for vertex in model.children_of(&edge).ok()? {
+            if let Some(v) = model.node(&vertex).and_then(|n| n.data().as_vertex()) {
+                loose = loose.max(v.tolerance.get());
+            }
+        }
+        let ogeom_topo::EdgeRepr::PCurve { curve, range, .. } =
+            data.pcurve_for(surface, edge.location())?
+        else {
+            return None;
+        };
+        match model.geometry().pcurve(*curve)? {
+            line @ PlanarCurve::Line(_) => {
+                take(line.point_at(range.0, tol).ok()?, 0.0, 0.0);
+                take(line.point_at(range.1, tol).ok()?, 0.0, 0.0);
+            }
+            PlanarCurve::Circle(arc) => {
+                let circle = arc.circle();
+                let (x, y) = (circle.frame().x().vector(), circle.frame().y().vector());
+                let r = circle.radius();
+                take(
+                    circle.centre(),
+                    r * (x.x.abs() + y.x.abs()),
+                    r * (x.y.abs() + y.y.abs()),
+                );
+            }
+            _ => return None,
+        }
+    }
+    if !(low.x.is_finite() && low.y.is_finite() && high.x.is_finite() && high.y.is_finite()) {
+        return None;
+    }
+    // Those moves twice over, and rounding in the points drawn and in a
+    // line's points just past its ends.
+    let slack = loose.mul_add(
+        4.0,
+        1e-9 * (1.0
+            + low
+                .x
+                .abs()
+                .max(low.y.abs())
+                .max(high.x.abs())
+                .max(high.y.abs())),
+    );
+    Some((
+        Point2::new(low.x - slack, low.y - slack),
+        Point2::new(high.x + slack, high.y + slack),
+    ))
+}
+
+impl PreparedFace {
+    /// The face's surface and its placement's inverse, read once.
+    fn placed(
+        &self,
+        model: &Model,
+    ) -> OgeomResult<&(ogeom_geom::SurfaceGeometry, ogeom_math::Transform)> {
+        let read = || -> OgeomResult<(ogeom_geom::SurfaceGeometry, ogeom_math::Transform)> {
+            let Some(NodeData::Face(data)) = model.node(&self.face).map(|n| n.data()) else {
+                ogeom_bail!(Dangling, "face is not in this model");
+            };
+            let Some(surface) = model.geometry().surface(data.surface) else {
+                ogeom_bail!(Dangling, "face refers to a surface not in this model");
+            };
+            let inverse = self.face.transform(model.datums())?.inverse()?;
+            Ok((surface.clone(), inverse))
+        };
+        match self.placed.get_or_init(read) {
+            Ok(placed) => Ok(placed),
+            Err(e) => Err(e.clone()),
+        }
+    }
+
+    /// The face's trimming rings at `deflection`, drawn once.
+    fn rings(&self, model: &Model, deflection: Deflection, tol: Tolerances) -> OgeomResult<&Rings> {
+        let (surface, _) = self.placed(model)?;
+        match self
+            .rings
+            .get_or_init(|| Rings::of(model, &self.face, surface, deflection, tol))
+        {
+            Ok(rings) => Ok(rings),
+            Err(e) => Err(e.clone()),
+        }
+    }
+
+    /// The rings drawn at a tenth of `deflection`'s chord. A ring
+    /// is a polyline in the chart, straight between points its edges are
+    /// drawn at in space, and where the chart stretches (beside a sphere's
+    /// pole) a chord that keeps to its edge in space strays from it in the
+    /// chart by many times the band a hit near it is held to. The chord
+    /// holds the chart, and the angle is the coarse rings' own: a thread's
+    /// edges wind round every turn, and a tenth of the angle would draw
+    /// them in hundreds of thousands of points. Drawn when a ray first
+    /// meets the face near its trim.
+    fn fine_rings(
+        &self,
+        model: &Model,
+        deflection: Deflection,
+        tol: Tolerances,
+    ) -> OgeomResult<&Rings> {
+        let (surface, _) = self.placed(model)?;
+        let fine = Deflection {
+            chord: deflection.chord * 0.1,
+            ..deflection
+        };
+        match self
+            .fine_rings
+            .get_or_init(|| Rings::of(model, &self.face, surface, fine, tol))
+        {
+            Ok(rings) => Ok(rings),
+            Err(e) => Err(e.clone()),
+        }
+    }
+
+    /// The widest tolerance among the face's edges and vertices: how far
+    /// the face's trim may stand from where its neighbours' trims meet it.
+    /// Two faces sharing an edge lie within the edge's tolerance of it, not
+    /// on it, and between them the boundary overlaps itself or leaves a gap
+    /// that wide: a ray crossing either face that near its trim may cross
+    /// both or neither.
+    fn rim(&self, model: &Model) -> OgeomResult<f64> {
+        let read = || -> OgeomResult<f64> {
+            let mut widest = 0.0_f64;
+            for kind in [ShapeType::Edge, ShapeType::Vertex] {
+                for shape in ogeom_topo::explore_unique(model, &self.face, kind)? {
+                    widest = widest.max(match model.node(&shape).map(|n| n.data()) {
+                        Some(NodeData::Edge(data)) => data.tolerance.get(),
+                        Some(NodeData::Vertex(data)) => data.tolerance.get(),
+                        _ => 0.0,
+                    });
+                }
+            }
+            Ok(widest)
+        };
+        match self.rim.get_or_init(read) {
+            Ok(rim) => Ok(*rim),
+            Err(e) => Err(e.clone()),
+        }
+    }
+
+    /// Where a point sits against this face: [`classify_on_face`] on what
+    /// was prepared, with no surface lookup, placement or ring walk per
+    /// question.
+    fn holds(
+        &self,
+        model: &Model,
+        point: Point,
+        deflection: Deflection,
+        tol: Tolerances,
+    ) -> OgeomResult<Containment> {
+        let (surface, inverse) = self.placed(model)?;
+        let local = inverse.apply(point);
+        // A spline's span boxes, kept, project as `project_on_surface`
+        // does to the bit; and where they hold the point farther than the
+        // reach from every point of the surface, the foot it would find is
+        // farther too, and the answer is the same without it.
+        let seeds = self
+            .seeds
+            .get_or_init(|| ogeom_geom::SurfaceSeeds::spans_of(surface));
+        let projection = match seeds {
+            Some(seeds) if seeds.farther_than(surface, local, self.reach, tol) => {
+                return Ok(Containment::Out);
+            }
+            Some(seeds) => seeds.project(surface, local, tol)?,
+            None => project_on_surface(surface, local, PROJECTION_SAMPLES, tol)?,
+        };
+        if projection.distance > self.reach {
+            return Ok(Containment::Out);
+        }
+        // Against the rings drawn so far.
+        let rings = self.rings(model, deflection, tol)?;
+        let (u, v) = projection.parameters;
+        let at = rings.place(surface, Point2::new(u, v), tol);
+        let band = parametric_band(surface, (u, v), self.reach + deflection.chord, tol);
+        if rings.within(model, &self.face, deflection, at, band, tol)? {
+            return Ok(Containment::On);
+        }
+        Ok(if rings.inside(model, &self.face, deflection, at, tol)? {
+            Containment::In
+        } else {
+            Containment::Out
+        })
+    }
+}
+
+/// A solid's boundary, prepared once and asked about many points.
+///
+/// Classifying a point casts rays and counts crossings, which is cheap. What
+/// is not cheap is what the rays are cast *against*: every face's trimming
+/// rings, polylined, plus its placement's inverse. That work depends on the
+/// solid and the chord, never on the point, and a boolean asks once per face
+/// piece. Preparing costs hundreds of times the ray casting it serves, so it
+/// is done once.
+#[derive(Debug)]
+pub struct SolidBoundary {
+    /// The faces prepared, which a boundary kept in the model shares with
+    /// every boundary of the same solid read back from it.
+    prepared: std::sync::Arc<Prepared>,
+    /// Per face, the kept surface rays are cast against, looked up the
+    /// first time a ray comes near the face; `None` inside for a surface a
+    /// line meets in closed form.
+    rays: Vec<std::sync::OnceLock<Option<std::sync::Arc<KeptSurface>>>>,
+    /// What the rays cast against spline faces found, shared with whoever
+    /// handed the cache over.
+    kept: ProbeCache,
+}
+
+/// A solid's faces prepared, with what is drawn of them as points and
+/// rays come near.
+///
+/// Everything prepared of a face depends only on the nodes below it, the
+/// chord and the tolerances, so a solid prepared beside a kept one holding
+/// the same face shares it, with what has been drawn of it.
+#[derive(Debug)]
+struct Prepared {
+    faces: Vec<std::sync::Arc<PreparedFace>>,
+    /// The tolerances the boundary was prepared at, which its kept rays
+    /// are cast at.
+    tol: Tolerances,
+    bound: ogeom_math::Aabb,
+    centre: Point,
+    diagonal: f64,
+    ring_chord: f64,
+    /// Whether the solid's shells were found closed here.
+    checked: bool,
+    /// The solid, meshed for winding numbers when a point no ray reads
+    /// first asks.
+    solid: Shape,
+    /// Its faces meshed at [`Prepared::winding_chord`], or `None` where
+    /// they would not mesh.
+    winding: std::sync::OnceLock<Option<std::sync::Arc<crate::winding::WindingMesh>>>,
+    /// Each face's place among `faces`, found when first asked.
+    places: std::sync::OnceLock<ogeom_core::FastMap<ogeom_topo::SameKey, u32>>,
+    /// The faces' bounds in a tree, built when first asked.
+    boxes: std::sync::OnceLock<FaceBoxes>,
+}
+
+impl Prepared {
+    /// The faces' bounds in a tree: see [`FaceBoxes`].
+    fn boxes(&self) -> &FaceBoxes {
+        self.boxes.get_or_init(|| {
+            let bounds: Vec<Aabb> = self.faces.iter().map(|f| f.bound).collect();
+            FaceBoxes::of(&bounds)
+        })
+    }
+
+    /// The face prepared among these, as the solid holds it.
+    fn face_of(&self, face: &Shape) -> Option<&std::sync::Arc<PreparedFace>> {
+        let places = self.places.get_or_init(|| {
+            self.faces
+                .iter()
+                .enumerate()
+                .map(|(i, f)| {
+                    let at = u32::try_from(i).unwrap_or(u32::MAX);
+                    (ogeom_topo::SameKey(f.face.clone()), at)
+                })
+                .collect()
+        });
+        let at = *places.get(&ogeom_topo::SameKey(face.clone()))?;
+        let prepared = self.faces.get(at as usize)?;
+        (prepared.face == *face).then_some(prepared)
+    }
+
+    /// Whether two preparations agree in everything prepared up front.
+    fn same(&self, other: &Self) -> bool {
+        self.faces.len() == other.faces.len()
+            && self.faces.iter().zip(&other.faces).all(|(a, b)| {
+                a.face == b.face
+                    && a.surface == b.surface
+                    && a.bound == b.bound
+                    && a.own == b.own
+                    && a.reach.to_bits() == b.reach.to_bits()
+            })
+            && self.tol == other.tol
+            && self.bound == other.bound
+            && self.centre == other.centre
+            && self.diagonal.to_bits() == other.diagonal.to_bits()
+            && self.ring_chord.to_bits() == other.ring_chord.to_bits()
+            && self.checked == other.checked
+            && self.solid == other.solid
+    }
+}
+
+/// The fewest faces a solid has for its prepared boundary to be kept in
+/// the model: below that, preparing it again costs about what keeping it
+/// does.
+const KEPT_FACES: usize = 64;
+
+impl SolidBoundary {
+    /// Prepare a solid's boundary for classification at a given ring chord.
+    ///
+    /// # Errors
+    ///
+    /// As [`classify_in_solid_exact`].
+    pub fn of(model: &Model, solid: &Shape, ring_chord: f64, tol: Tolerances) -> OgeomResult<Self> {
+        Self::prepare(model, solid, ring_chord, true, tol)
+    }
+
+    /// [`SolidBoundary::of`] for a solid whose shells the caller has
+    /// already found closed: their closure is not asked again, and a shell
+    /// that is open after all classifies as its faces fall.
+    ///
+    /// # Errors
+    ///
+    /// As [`SolidBoundary::of`], but for an open shell.
+    pub fn of_closed(
+        model: &Model,
+        solid: &Shape,
+        ring_chord: f64,
+        tol: Tolerances,
+    ) -> OgeomResult<Self> {
+        Self::prepare(model, solid, ring_chord, false, tol)
+    }
+
+    /// [`SolidBoundary::of`], or [`SolidBoundary::of_closed`] where
+    /// `closed` says the caller has found the shells closed, kept in the
+    /// model for a solid of many faces: a later boundary of the solid
+    /// unchanged, at the same chord and tolerances, shares the faces
+    /// prepared and the rings drawn of them. A solid prepared for the first
+    /// time shares each face it holds as a solid kept so holds it (a
+    /// boolean's result, the faces it passed through from its operand).
+    ///
+    /// The rings are drawn at the tolerances a point is asked about at,
+    /// the first time one comes near: the boundary is to be asked at
+    /// `tol`.
+    ///
+    /// # Errors
+    ///
+    /// As [`SolidBoundary::of`], or [`SolidBoundary::of_closed`] where
+    /// `closed`.
+    pub fn of_kept(
+        model: &Model,
+        solid: &Shape,
+        ring_chord: f64,
+        closed: bool,
+        tol: Tolerances,
+    ) -> OgeomResult<Self> {
+        let check_closed = !closed;
+        let prepared = model.kept_read(
+            solid,
+            |p: &Prepared| {
+                p.ring_chord.to_bits() == ring_chord.to_bits()
+                    && p.tol == tol
+                    && (p.checked || !check_closed)
+            },
+            || {
+                // The faces of a solid prepared and kept at this chord and
+                // these tolerances, however its shells were checked.
+                let kept = model.kept_reads(|p: &Prepared| {
+                    p.ring_chord.to_bits() == ring_chord.to_bits() && p.tol == tol
+                });
+                let (prepared, boxed, taken) =
+                    Self::prepared(model, solid, ring_chord, check_closed, tol, &kept)?;
+                if taken > 0 {
+                    crate::derived::note_derived(taken);
+                    if crate::derived::checks_derived_reads() {
+                        let (fresh, fresh_boxed, _) =
+                            Self::prepared(model, solid, ring_chord, check_closed, tol, &[])?;
+                        assert!(
+                            boxed == fresh_boxed && prepared.same(&fresh),
+                            "a boundary prepared from kept faces differs from its fresh one"
+                        );
+                    }
+                }
+                let keep = boxed && prepared.faces.len() >= KEPT_FACES;
+                Ok((prepared, keep))
+            },
+        )?;
+        Ok(Self::sharing(prepared))
+    }
+
+    /// A boundary over faces prepared, with no ray cast yet.
+    fn sharing(prepared: std::sync::Arc<Prepared>) -> Self {
+        let rays = (0..prepared.faces.len())
+            .map(|_| std::sync::OnceLock::new())
+            .collect();
+        Self {
+            prepared,
+            rays,
+            kept: ProbeCache::default(),
+        }
+    }
+
+    fn prepare(
+        model: &Model,
+        solid: &Shape,
+        ring_chord: f64,
+        check_closed: bool,
+        tol: Tolerances,
+    ) -> OgeomResult<Self> {
+        let (prepared, _, _) = Self::prepared(model, solid, ring_chord, check_closed, tol, &[])?;
+        Ok(Self::sharing(std::sync::Arc::new(prepared)))
+    }
+
+    /// The faces of `solid` prepared; whether every face's box was the one
+    /// the model keeps for it; and how many faces were taken from `kept`.
+    ///
+    /// `kept` are faces prepared at the same chord and tolerances, kept
+    /// for solids whose nodes stand as they were read: a face one of them
+    /// holds as this solid does is shared with it, as it would be prepared
+    /// again.
+    fn prepared(
+        model: &Model,
+        solid: &Shape,
+        ring_chord: f64,
+        check_closed: bool,
+        tol: Tolerances,
+        kept: &[std::sync::Arc<Prepared>],
+    ) -> OgeomResult<(Prepared, bool, usize)> {
+        let kind = model.kind_of(solid)?;
+        // A compound of solids bounds their union: each lump's shells are
+        // boundary, and a ray counts the crossings of all of them.
+        let lumps = kind == ShapeType::Compound
+            && model
+                .children_of(solid)?
+                .iter()
+                .all(|part| model.kind_of(part).is_ok_and(|k| k == ShapeType::Solid));
+        if !matches!(kind, ShapeType::Solid | ShapeType::Shell) && !lumps {
+            ogeom_bail!(Construction, "expected a solid or a shell, got {kind:?}");
+        }
+        let shells = if kind == ShapeType::Shell {
+            vec![solid.clone()]
+        } else {
+            ogeom_topo::explore_unique(model, solid, ShapeType::Shell)?
+        };
+        if shells.is_empty() {
+            ogeom_bail!(Construction, "the shape has no shell, so no boundary");
+        }
+        for shell in shells.iter().filter(|_| check_closed) {
+            if !crate::build::is_shell_closed(model, shell)? {
+                ogeom_bail!(
+                    Construction,
+                    "the boundary is not closed, so there is no inside to be in"
+                );
+            }
+        }
+
+        let faces = ogeom_topo::explore_unique(model, solid, ShapeType::Face)?;
+        // One prepared face per face, in face order: its box, and what a
+        // point or a ray coming near it reads of it then.
+        let prepare = |face: &Shape| -> OgeomResult<std::sync::Arc<PreparedFace>> {
+            ogeom_core::progress::checkpoint()?;
+            let Some(node) = model.node(face) else {
+                ogeom_bail!(Dangling, "face is not in this model");
+            };
+            let NodeData::Face(data) = node.data() else {
+                ogeom_bail!(Construction, "face node holds no face data");
+            };
+            let Some(surface) = model.geometry().surface(data.surface) else {
+                ogeom_bail!(Dangling, "face refers to a surface not in this model");
+            };
+            // The box the model keeps for the face where it keeps one: found
+            // on a mesh for a surface without a closed form, it may fall
+            // short by the mesh's chord.
+            let own = match model.face_bounds(face) {
+                Some(kept) if closed_form(surface) => kept,
+                Some(kept) => kept.expanded(Deflection::default().chord),
+                None => crate::measure::shape_bounds(model, face, tol)?,
+            };
+            let bound = own.expanded(
+                ring_chord + data.tolerance.get() + tol.confusion() * 1e2 + own.diagonal() * 0.02,
+            );
+            Ok(std::sync::Arc::new(PreparedFace {
+                placed: std::sync::OnceLock::new(),
+                face: face.clone(),
+                rings: std::sync::OnceLock::new(),
+                fine_rings: std::sync::OnceLock::new(),
+                surface: data.surface,
+                bound,
+                own,
+                reach: tol.confusion().max(data.tolerance.get()),
+                rim: std::sync::OnceLock::new(),
+                seeds: std::sync::OnceLock::new(),
+            }))
+        };
+        // Where every face keeps its box, preparing is a read per face. A
+        // face without one is bounded from its geometry, which is the cost
+        // worth spreading over threads.
+        let boxed = faces.iter().all(|face| model.face_bounds(face).is_some());
+        let shared: Vec<Option<std::sync::Arc<PreparedFace>>> = faces
+            .iter()
+            .map(|face| kept.iter().find_map(|k| k.face_of(face)).cloned())
+            .collect();
+        let taken = shared.iter().flatten().count();
+        let each = |face: &Shape, shared: &Option<std::sync::Arc<PreparedFace>>| match shared {
+            Some(shared) => Ok(std::sync::Arc::clone(shared)),
+            None => prepare(face),
+        };
+        let prepared = if boxed {
+            faces
+                .iter()
+                .zip(&shared)
+                .map(|(face, shared)| each(face, shared))
+                .collect::<OgeomResult<Vec<_>>>()?
+        } else {
+            ogeom_core::parallel::map_ordered(&faces, |i, face| each(face, &shared[i]))
+                .into_iter()
+                .collect::<OgeomResult<Vec<_>>>()?
+        };
+        // Anything outside the shape's bound is outside the shape, and the bound
+        // also sets how long a ray must be to have left everything behind. A
+        // solid holds shells and a shell faces, so the faces' bounds together
+        // are the shape's.
+        let bound = prepared
+            .iter()
+            .fold(Aabb::EMPTY, |bound, face| bound.union(&face.own));
+        let (Some(centre), diagonal) = (bound.centre(), bound.diagonal()) else {
+            ogeom_bail!(Construction, "the boundary bounds nothing");
+        };
+        Ok((
+            Prepared {
+                faces: prepared,
+                tol,
+                bound,
+                centre,
+                diagonal,
+                ring_chord,
+                checked: check_closed,
+                solid: solid.clone(),
+                winding: std::sync::OnceLock::new(),
+                places: std::sync::OnceLock::new(),
+                boxes: std::sync::OnceLock::new(),
+            },
+            boxed,
+            taken,
+        ))
+    }
+
+    /// The cache this boundary casts its rays through.
+    pub(crate) const fn kept(&self) -> &ProbeCache {
+        &self.kept
+    }
+
+    /// This boundary, casting its rays through `kept`.
+    pub(crate) fn keeping(mut self, kept: &ProbeCache) -> Self {
+        self.kept = kept.clone();
+        self
+    }
+
+    /// Where a point stands against this boundary.
+    ///
+    /// # Errors
+    ///
+    /// As [`classify_in_solid_exact`].
+    pub fn holds(&self, model: &Model, point: Point, tol: Tolerances) -> OgeomResult<Containment> {
+        let Prepared {
+            faces,
+            bound,
+            ring_chord,
+            ..
+        } = &*self.prepared;
+        let ring_deflection = Deflection {
+            chord: *ring_chord,
+            angular: 0.05,
+            ..Deflection::default()
+        };
+        if !bound.expanded(tol.confusion()).contains(point) {
+            return Ok(Containment::Out);
+        }
+
+        // On the boundary beats either side, and each face answers exactly:
+        // projection distance against the true surface, trimming in parameter
+        // space.
+        for k in self.prepared.boxes().holding(point) {
+            let prepared = &faces[k];
+            if !prepared.bound.contains(point) {
+                continue;
+            }
+            if prepared.holds(model, point, ring_deflection, tol)? != Containment::Out {
+                return Ok(Containment::On);
+            }
+        }
+        if let Some(read) = self.cast(model, point, tol)? {
+            return Ok(read);
+        }
+        if let Some(read) = self.reached(model, point, tol)? {
+            return Ok(read);
+        }
+        if let Some(read) = self.wound(model, point, tol) {
+            return Ok(read);
+        }
+        ogeom_bail!(
+            NotDone,
+            "every ray tried met a tangency, a boundary, or a degenerate point, \
+             where the crossing count is ambiguous, and the winding number is \
+             not near zero or one"
+        )
+    }
+
+    /// Whether the segment from `from` to `to` meets no face of the boundary
+    /// but `except`: it crosses none inside its trim, comes within the
+    /// rings' band of none's boundary, and lies in none's surface.
+    ///
+    /// A probe stepping off a face reads that face's two sides only along
+    /// such a segment; one that meets another face on the way reads
+    /// whatever that face bounds.
+    ///
+    /// # Errors
+    ///
+    /// As [`classify_in_solid_exact`].
+    pub(crate) fn clear_between(
+        &self,
+        model: &Model,
+        from: Point,
+        to: Point,
+        except: &Shape,
+        tol: Tolerances,
+    ) -> OgeomResult<bool> {
+        self.clear_of(model, (from, to), std::slice::from_ref(except), false, tol)
+    }
+
+    /// Whether the segment from `from` to `to` meets no face of the boundary
+    /// past the faces `from` lies on, `on`: it crosses none inside its trim
+    /// but those at its start, comes within the rings' band of none's
+    /// boundary, and lies in none's surface.
+    ///
+    /// A step off faces lying together reads their two sides only along
+    /// such a segment. A face of `on` met again further along (the far
+    /// wall of a drum stepped across) is met.
+    ///
+    /// # Errors
+    ///
+    /// As [`classify_in_solid_exact`].
+    pub fn clear_from(
+        &self,
+        model: &Model,
+        from: Point,
+        to: Point,
+        on: &[Shape],
+        tol: Tolerances,
+    ) -> OgeomResult<bool> {
+        self.clear_of(model, (from, to), on, true, tol)
+    }
+
+    /// [`SolidBoundary::clear_between`] past `except`: wholly, or only at
+    /// the segment's start where `at_start`.
+    fn clear_of(
+        &self,
+        model: &Model,
+        (from, to): (Point, Point),
+        except: &[Shape],
+        at_start: bool,
+        tol: Tolerances,
+    ) -> OgeomResult<bool> {
+        let Prepared {
+            faces, ring_chord, ..
+        } = &*self.prepared;
+        let ring_chord = *ring_chord;
+        let ring_deflection = Deflection {
+            chord: ring_chord,
+            angular: 0.05,
+            ..Deflection::default()
+        };
+        let reach = tol.confusion();
+        for k in self.prepared.boxes().meeting(from, to) {
+            let (prepared, rays) = (&faces[k], &self.rays[k]);
+            let excepted = except.iter().any(|face| prepared.face.is_same(face));
+            if (excepted && !at_start) || !segment_meets(&prepared.bound, from, to) {
+                continue;
+            }
+            let (surface, inverse) = prepared.placed(model)?;
+            let (start, end) = (inverse.apply(from), inverse.apply(to));
+            // The segment's parameter runs with distance in the face's
+            // frame, which a scaling placement stretches.
+            let scale = (end - start).magnitude() / (to - from).magnitude();
+            let found = match rays.get_or_init(|| {
+                self.kept
+                    .surface(prepared.surface, surface, self.prepared.tol)
+            }) {
+                Some(kept) if kept.tol == tol => kept.cross((start, end))?,
+                _ => {
+                    let ray: ogeom_geom::Curve =
+                        ogeom_geom::LineCurve::segment(start, end, tol)?.into();
+                    ogeom_intersect::intersect_curve_surface(
+                        &ray,
+                        surface,
+                        ogeom_intersect::CurveSurfaceOptions::default(),
+                        tol,
+                    )?
+                }
+            };
+            if !found.lying.is_empty() {
+                return Ok(false);
+            }
+            for hit in &found.crossings {
+                if excepted && hit.on_curve <= (reach + ring_chord) * scale {
+                    continue;
+                }
+                let (u, v) = hit.on_surface;
+                let rings = prepared.rings(model, ring_deflection, tol)?;
+                let at = rings.place(surface, Point2::new(u, v), tol);
+                let band = parametric_band(surface, (u, v), reach + ring_chord, tol);
+                let face = &prepared.face;
+                if rings.within(model, face, ring_deflection, at, band, tol)?
+                    || rings.inside(model, face, ring_deflection, at, tol)?
+                {
+                    return Ok(false);
+                }
+            }
+        }
+        Ok(true)
+    }
+
+    /// The distance from `from` along the unit `along` to the first face
+    /// the ray meets within `max`, past the faces `from` lies on, `on`, at
+    /// its start; `None` where it meets none.
+    ///
+    /// A face is met where the ray crosses its surface inside its trim, or
+    /// within the rings' band of its boundary, at an angle to the surface
+    /// whose sine is larger than `sin`: a crossing at no larger an angle,
+    /// and a surface the ray runs in, are passed over. A face of `on` met
+    /// again further along is met.
+    ///
+    /// # Errors
+    ///
+    /// As [`classify_in_solid_exact`].
+    pub(crate) fn first_crossing(
+        &self,
+        model: &Model,
+        (from, along): (Point, Vector),
+        max: f64,
+        on: &[Shape],
+        sin: f64,
+        tol: Tolerances,
+    ) -> OgeomResult<Option<f64>> {
+        let Prepared {
+            faces,
+            centre,
+            diagonal,
+            ring_chord,
+            ..
+        } = &*self.prepared;
+        let ring_chord = *ring_chord;
+        let ring_deflection = Deflection {
+            chord: ring_chord,
+            angular: 0.05,
+            ..Deflection::default()
+        };
+        let reach = tol.confusion();
+        // Past the far side of the boundary's box, nothing is met.
+        let length = max.min(from.distance(*centre) + diagonal + 1.0);
+        if length.is_nan() || length <= 0.0 {
+            return Ok(None);
+        }
+        let to = from + along * length;
+        let mut first: Option<f64> = None;
+        for k in self.prepared.boxes().meeting(from, to) {
+            let (prepared, rays) = (&faces[k], &self.rays[k]);
+            if !segment_meets(&prepared.bound, from, to) {
+                continue;
+            }
+            let at_start = on.iter().any(|face| prepared.face.is_same(face));
+            let (surface, inverse) = prepared.placed(model)?;
+            let (start, end) = (inverse.apply(from), inverse.apply(to));
+            // The segment's parameter runs with distance in the face's
+            // frame, which a scaling placement stretches.
+            let scale = (end - start).magnitude() / length;
+            let direction = (end - start) / (end - start).magnitude();
+            let found = match rays.get_or_init(|| {
+                self.kept
+                    .surface(prepared.surface, surface, self.prepared.tol)
+            }) {
+                Some(kept) if kept.tol == tol => kept.cross((start, end))?,
+                _ => {
+                    let ray: ogeom_geom::Curve =
+                        ogeom_geom::LineCurve::segment(start, end, tol)?.into();
+                    ogeom_intersect::intersect_curve_surface(
+                        &ray,
+                        surface,
+                        ogeom_intersect::CurveSurfaceOptions::default(),
+                        tol,
+                    )?
+                }
+            };
+            for hit in &found.crossings {
+                let distance = hit.on_curve / scale;
+                if (at_start && hit.on_curve <= (reach + ring_chord) * scale)
+                    || first.is_some_and(|held| distance >= held)
+                {
+                    continue;
+                }
+                let (u, v) = hit.on_surface;
+                use ogeom_geom::Surface as _;
+                if let Ok((du, dv)) = surface.d1_at(u, v, tol) {
+                    let normal = du.cross(dv);
+                    let size = normal.magnitude();
+                    // A pole or an apex has no normal to be edge-on to.
+                    if size > tol.confusion() && normal.dot(direction).abs() <= sin * size {
+                        continue;
+                    }
+                }
+                let rings = prepared.rings(model, ring_deflection, tol)?;
+                let at = rings.place(surface, Point2::new(u, v), tol);
+                let band = parametric_band(surface, (u, v), reach + ring_chord, tol);
+                let face = &prepared.face;
+                if rings.within(model, face, ring_deflection, at, band, tol)?
+                    || rings.inside(model, face, ring_deflection, at, tol)?
+                {
+                    first = Some(distance);
+                }
+            }
+        }
+        Ok(first)
+    }
+
+    /// Where `point`, off every face, stands by the parity of a ray's
+    /// crossings, or `None` where every ray met a tangency, a face's
+    /// boundary or a degenerate point.
+    fn cast(
+        &self,
+        model: &Model,
+        point: Point,
+        tol: Tolerances,
+    ) -> OgeomResult<Option<Containment>> {
+        Ok(self.crossed(model, point, tol)?.map(|(crossings, _)| {
+            if crossings % 2 == 1 {
+                Containment::In
+            } else {
+                Containment::Out
+            }
+        }))
+    }
+
+    /// The winding number of the boundary about `point`: how many times
+    /// more a ray from it leaves through a face, along the face's outward
+    /// normal, than it enters through one. One inside a solid and zero
+    /// outside; past one where a boundary passing through itself encloses
+    /// a region twice. `None` where `point` lies on a face, or where every
+    /// ray met a tangency, a face's boundary or a degenerate point.
+    ///
+    /// # Errors
+    ///
+    /// As [`classify_in_solid_exact`].
+    pub fn winding(
+        &self,
+        model: &Model,
+        point: Point,
+        tol: Tolerances,
+    ) -> OgeomResult<Option<i64>> {
+        if !self.faces_at(model, point, tol)?.is_empty() {
+            return Ok(None);
+        }
+        Ok(self.crossed(model, point, tol)?.map(|(_, winding)| winding))
+    }
+
+    /// The faces `point` lies on, within each one's own reach.
+    ///
+    /// # Errors
+    ///
+    /// As [`classify_in_solid_exact`].
+    pub fn faces_at(
+        &self,
+        model: &Model,
+        point: Point,
+        tol: Tolerances,
+    ) -> OgeomResult<Vec<Shape>> {
+        Ok(self
+            .faces_holding(model, point, tol)?
+            .into_iter()
+            .map(|(face, _)| face)
+            .collect())
+    }
+
+    /// [`SolidBoundary::faces_at`], with how each face holds `point`:
+    /// [`Containment::On`] where it lies within the band of the face's
+    /// trim, [`Containment::In`] where it lies inside the trim clear of it.
+    pub(crate) fn faces_holding(
+        &self,
+        model: &Model,
+        point: Point,
+        tol: Tolerances,
+    ) -> OgeomResult<Vec<(Shape, Containment)>> {
+        let Prepared {
+            faces, ring_chord, ..
+        } = &*self.prepared;
+        let ring_deflection = Deflection {
+            chord: *ring_chord,
+            angular: 0.05,
+            ..Deflection::default()
+        };
+        let mut on = Vec::new();
+        for k in self.prepared.boxes().holding(point) {
+            let prepared = &faces[k];
+            if !prepared.bound.contains(point) {
+                continue;
+            }
+            let held = prepared.holds(model, point, ring_deflection, tol)?;
+            if held != Containment::Out {
+                on.push((prepared.face.clone(), held));
+            }
+        }
+        Ok(on)
+    }
+
+    /// The first ray from `point` that crosses every face it meets
+    /// transversally and clear of its trim: how many faces it crosses, and
+    /// how many more of those it leaves through along their outward normal
+    /// than it enters through. `None` where every ray met a tangency, a
+    /// face's boundary or a degenerate point.
+    fn crossed(
+        &self,
+        model: &Model,
+        point: Point,
+        tol: Tolerances,
+    ) -> OgeomResult<Option<(usize, i64)>> {
+        let Prepared {
+            faces,
+            centre,
+            diagonal,
+            ring_chord,
+            ..
+        } = &*self.prepared;
+        let ring_chord = *ring_chord;
+        let ring_deflection = Deflection {
+            chord: ring_chord,
+            angular: 0.05,
+            ..Deflection::default()
+        };
+        let reach = tol.confusion();
+        let length = point.distance(*centre) + diagonal + 1.0;
+        'directions: for direction in RAY_DIRECTIONS {
+            let along = Vector::new(direction[0], direction[1], direction[2]);
+            let far = point + along * length;
+            let mut crossings = 0_usize;
+            let mut winding = 0_i64;
+
+            for k in self.prepared.boxes().meeting(point, far) {
+                let (prepared, rays) = (&faces[k], &self.rays[k]);
+                if !segment_meets(&prepared.bound, point, far) {
+                    continue;
+                }
+                let (surface, inverse) = prepared.placed(model)?;
+                // Into the face's frame, as two points rather than a direction, so
+                // a placement that scales still carries the ray faithfully.
+                let from = inverse.apply(point);
+                let to = inverse.apply(far);
+                let found = match rays.get_or_init(|| {
+                    self.kept
+                        .surface(prepared.surface, surface, self.prepared.tol)
+                }) {
+                    Some(kept) if kept.tol == tol => kept.cross((from, to))?,
+                    _ => {
+                        let ray: ogeom_geom::Curve =
+                            ogeom_geom::LineCurve::segment(from, to, tol)?.into();
+                        ogeom_intersect::intersect_curve_surface(
+                            &ray,
+                            surface,
+                            ogeom_intersect::CurveSurfaceOptions::default(),
+                            tol,
+                        )?
+                    }
+                };
+                if !found.lying.is_empty() {
+                    // The ray runs in this face's surface: it crosses nothing and
+                    // touches everything, which no parity expresses.
+                    continue 'directions;
+                }
+                for hit in &found.crossings {
+                    if hit.on_curve <= tol.confusion() {
+                        // At the very start: the probe lies in this face's
+                        // *surface*. Whether that matters depends on the trim:
+                        // the boundary test above already said the point is off
+                        // every face, so a start-crossing far from this face's
+                        // rings is the unbounded surface talking, not the face,
+                        // and it neither counts nor poisons the ray.
+                        let (u, v) = hit.on_surface;
+                        let rings = prepared.rings(model, ring_deflection, tol)?;
+                        let at = rings.place(surface, Point2::new(u, v), tol);
+                        let band = parametric_band(surface, (u, v), reach + ring_chord, tol);
+                        let face = &prepared.face;
+                        if rings.within(model, face, ring_deflection, at, band, tol)?
+                            || rings.inside(model, face, ring_deflection, at, tol)?
+                        {
+                            continue 'directions;
+                        }
+                        continue;
+                    }
+                    let (u, v) = hit.on_surface;
+                    use ogeom_geom::Surface as _;
+                    let Ok((du, dv)) = surface.d1_at(u, v, tol) else {
+                        continue 'directions;
+                    };
+                    let normal = du.cross(dv);
+                    if normal.magnitude() <= tol.confusion() {
+                        // A pole or an apex: no normal, no transversality.
+                        continue 'directions;
+                    }
+                    let ray_direction = (to - from) / (to - from).magnitude();
+                    if normal.dot(ray_direction).abs() <= GRAZING * normal.magnitude() {
+                        // Tangential. A grazing contact counts once where parity
+                        // needs zero or two; abandon the ray rather than guess.
+                        continue 'directions;
+                    }
+                    let mut rings = prepared.rings(model, ring_deflection, tol)?;
+                    let mut at = rings.place(surface, Point2::new(u, v), tol);
+                    let band = parametric_band(
+                        surface,
+                        (u, v),
+                        reach.max(prepared.rim(model)?) + ring_chord,
+                        tol,
+                    );
+                    let face = &prepared.face;
+                    // Near the trim on a curved face, the rings are read again
+                    // drawn finer: drawn straight in a stretched chart, they
+                    // can stray from the trim by more than the band.
+                    if !matches!(surface, ogeom_geom::SurfaceGeometry::Plane(_))
+                        && rings.within(
+                            model,
+                            face,
+                            ring_deflection,
+                            at,
+                            parametric_band(surface, (u, v), (reach + ring_chord) * NEAR_TRIM, tol),
+                            tol,
+                        )?
+                    {
+                        rings = prepared.fine_rings(model, ring_deflection, tol)?;
+                        at = rings.place(surface, Point2::new(u, v), tol);
+                    }
+                    if rings.within(model, face, ring_deflection, at, band, tol)? {
+                        // Too near the face's boundary to know which side of the
+                        // trim it crossed, and a shared edge would be counted by
+                        // both faces or neither: within the ring's chord, or
+                        // within the tolerance its edges and vertices are
+                        // known to.
+                        continue 'directions;
+                    }
+                    if rings.inside(model, face, ring_deflection, at, tol)? {
+                        crossings += 1;
+                        // The face's own frame reads the sign alike under a
+                        // reflecting placement, which turns the normal and
+                        // the ray together.
+                        let leaves = (normal.dot(ray_direction) > 0.0)
+                            != (face.orientation() == ogeom_topo::Orientation::Reversed);
+                        winding += if leaves { 1 } else { -1 };
+                    }
+                }
+            }
+            return Ok(Some((crossings, winding)));
+        }
+        Ok(None)
+    }
+
+    /// Where `point`, off every face, stands by the segment to a face's own
+    /// point nearest it: where that segment meets no face before its end,
+    /// and meets the face there transversally and clear of its trim, the
+    /// point lies on the side of that face the segment comes from, In when
+    /// the segment runs out through the face along its outward normal.
+    ///
+    /// No ray direction is guessed: each segment ends inside one face, and
+    /// is taken only where every other face it passes is shown to be
+    /// missed. `None` where no face offers such a segment.
+    fn reached(
+        &self,
+        model: &Model,
+        point: Point,
+        tol: Tolerances,
+    ) -> OgeomResult<Option<Containment>> {
+        use ogeom_geom::Surface as _;
+        let Prepared {
+            faces, ring_chord, ..
+        } = &*self.prepared;
+        let ring_chord = *ring_chord;
+        let ring_deflection = Deflection {
+            chord: ring_chord,
+            angular: 0.05,
+            ..Deflection::default()
+        };
+        let reach = tol.confusion();
+        // Each face's own nearest point, inside its trim and clear of it,
+        // nearest first: the face's index, the distance, the point in
+        // world space, the face's chart point and its normal there.
+        let mut feet = Vec::new();
+        for (k, prepared) in faces.iter().enumerate() {
+            let (surface, inverse) = prepared.placed(model)?;
+            let local = inverse.apply(point);
+            let forward = inverse.inverse()?;
+            // The face's point nearest the probe, and where that falls on
+            // or past its trim, the middles of its mesh's triangles nearest
+            // the probe: points a ray can aim at inside the face.
+            let mut aims: Vec<(f64, f64)> = Vec::new();
+            if let Ok(found) = project_on_surface(surface, local, 16, tol) {
+                aims.push(found.parameters);
+            }
+            if let Ok(mesh) =
+                ogeom_mesh::triangulate_face(model, &prepared.face, ring_deflection, tol)
+                && mesh.has_parameters()
+            {
+                let mut middles: Vec<(f64, (f64, f64))> = mesh
+                    .triangles
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(i, t)| Some((t, mesh.triangle_parameters(i)?)))
+                    .map(|(t, [pa, pb, pc])| {
+                        let [a, b, c] = t.map(|i| i as usize);
+                        let uv = ((pa.0 + pb.0 + pc.0) / 3.0, (pa.1 + pb.1 + pc.1) / 3.0);
+                        let at = Point::new(
+                            (mesh.positions[a].x + mesh.positions[b].x + mesh.positions[c].x) / 3.0,
+                            (mesh.positions[a].y + mesh.positions[b].y + mesh.positions[c].y) / 3.0,
+                            (mesh.positions[a].z + mesh.positions[b].z + mesh.positions[c].z) / 3.0,
+                        );
+                        (at.distance(point), uv)
+                    })
+                    .collect();
+                middles.sort_by(|a, b| a.0.total_cmp(&b.0));
+                aims.extend(middles.into_iter().take(AIMS_PER_FACE).map(|(_, uv)| uv));
+            }
+            let rings = prepared.rings(model, ring_deflection, tol)?;
+            for (u, v) in aims {
+                let Ok((du, dv)) = surface.d1_at(u, v, tol) else {
+                    continue;
+                };
+                let normal = du.cross(dv);
+                if normal.magnitude() <= tol.confusion() {
+                    continue;
+                }
+                let at = rings.place(surface, Point2::new(u, v), tol);
+                let band = parametric_band(surface, (u, v), reach + ring_chord, tol);
+                let face = &prepared.face;
+                if rings.within(model, face, ring_deflection, at, band, tol)?
+                    || !rings.inside(model, face, ring_deflection, at, tol)?
+                {
+                    continue;
+                }
+                let foot = forward.apply(surface.point_at(u, v, tol)?);
+                feet.push((point.distance(foot), k, foot, (u, v), normal));
+            }
+        }
+        feet.sort_by(|a, b| a.0.total_cmp(&b.0));
+        'feet: for (length, k, foot, _, normal) in feet {
+            if length <= reach {
+                continue;
+            }
+            // Past the foot by half the segment again, so the face's own
+            // crossing stands inside the segment rather than at its end.
+            let along = (foot - point) / length;
+            let far = point + along * (length * 1.5);
+            let margin = reach + ring_chord;
+            for j in self.prepared.boxes().meeting(point, far) {
+                let prepared = &faces[j];
+                if !segment_meets(&prepared.bound, point, far) {
+                    continue;
+                }
+                let (surface, inverse) = prepared.placed(model)?;
+                let (from, to) = (inverse.apply(point), inverse.apply(far));
+                let ray: ogeom_geom::Curve = ogeom_geom::LineCurve::segment(from, to, tol)?.into();
+                let found = ogeom_intersect::intersect_curve_surface(
+                    &ray,
+                    surface,
+                    ogeom_intersect::CurveSurfaceOptions::default(),
+                    tol,
+                )?;
+                if !found.lying.is_empty() {
+                    continue 'feet;
+                }
+                // The segment's parameter runs with distance in the face's
+                // frame; the foot stands `length` along it in world space,
+                // which a scaling placement stretches alike.
+                let scale = (to - from).magnitude() / (length * 1.5);
+                let at_foot = length * scale;
+                for hit in &found.crossings {
+                    let (hu, hv) = hit.on_surface;
+                    if j == k && (hit.on_curve - at_foot).abs() <= margin * scale {
+                        // The segment's own end on this face: it crosses
+                        // there, not along it.
+                        let Ok((du, dv)) = surface.d1_at(hu, hv, tol) else {
+                            continue 'feet;
+                        };
+                        let n = du.cross(dv);
+                        let d = (to - from) / (to - from).magnitude();
+                        if n.dot(d).abs() <= GRAZING * n.magnitude() {
+                            continue 'feet;
+                        }
+                        continue;
+                    }
+                    if hit.on_curve > at_foot + margin * scale {
+                        continue;
+                    }
+                    // Any other face met before the foot, or at it, must be
+                    // met outside its trim and clear of it.
+                    let rings = prepared.rings(model, ring_deflection, tol)?;
+                    let at = rings.place(surface, Point2::new(hu, hv), tol);
+                    let band = parametric_band(surface, (hu, hv), margin, tol);
+                    let face = &prepared.face;
+                    if rings.within(model, face, ring_deflection, at, band, tol)?
+                        || rings.inside(model, face, ring_deflection, at, tol)?
+                    {
+                        continue 'feet;
+                    }
+                }
+            }
+            // Out through the face along its outward normal: inside. The
+            // face's own frame reads the sign alike under a reflecting
+            // placement, which turns the normal and the segment together.
+            let prepared = &faces[k];
+            let (_, inverse) = prepared.placed(model)?;
+            let side = normal.dot(inverse.apply(foot) - inverse.apply(point));
+            let outward = if prepared.face.orientation() == ogeom_topo::Orientation::Reversed {
+                -side
+            } else {
+                side
+            };
+            if outward.abs() <= GRAZING * normal.magnitude() * length {
+                continue;
+            }
+            return Ok(Some(if outward > 0.0 {
+                Containment::In
+            } else {
+                Containment::Out
+            }));
+        }
+        Ok(None)
+    }
+
+    /// Where `point`, off every face, stands by its winding number against
+    /// the faces' meshes, or `None` where that reads neither in nor out.
+    ///
+    /// The mesh's number is the solid's where the point stands clear of the
+    /// band between each face and its mesh (see [`crate::winding`]). A
+    /// point within a curved face's band asks again at a chord a quarter of
+    /// its distance from the mesh, twice at most, and no finer than
+    /// [`WINDING_FINEST`] of the solid's size.
+    fn wound(&self, model: &Model, point: Point, tol: Tolerances) -> Option<Containment> {
+        self.wound_finer(model, point, 3, tol)
+    }
+
+    /// [`SolidBoundary::wound`] at the first chord alone, never meshing the
+    /// faces finer: `None` also where the point stands within a curved
+    /// face's band at that chord.
+    pub(crate) fn wound_coarsely(
+        &self,
+        model: &Model,
+        point: Point,
+        tol: Tolerances,
+    ) -> Option<Containment> {
+        self.wound_finer(model, point, 1, tol)
+    }
+
+    /// [`SolidBoundary::wound`], meshing the faces at most `meshes` times.
+    fn wound_finer(
+        &self,
+        model: &Model,
+        point: Point,
+        meshes: usize,
+        tol: Tolerances,
+    ) -> Option<Containment> {
+        use crate::winding::{WindingMesh, Wound};
+        let prepared = &*self.prepared;
+        let finest = (prepared.diagonal * WINDING_FINEST).max(tol.confusion() * 1e3);
+        let mesh = |chord: f64| {
+            WindingMesh::of(model, &prepared.solid, chord, Some(self.kept.meshes()), tol)
+                .ok()
+                .map(std::sync::Arc::new)
+        };
+        let mut meshed = prepared
+            .winding
+            .get_or_init(|| mesh(prepared.winding_chord(tol)))
+            .clone()?;
+        for asked in 1..=meshes {
+            match meshed.wind(point) {
+                Wound::Reads(read) => return Some(read),
+                Wound::Unread => return None,
+                Wound::Near(distance) => {
+                    let chord = distance * 0.25;
+                    if asked == meshes || chord < finest || chord >= meshed.chord() {
+                        return None;
+                    }
+                    meshed = mesh(chord)?;
+                }
+            }
+        }
+        None
+    }
+}
+
+/// The finest chord, over the solid's diagonal, a winding number meshes
+/// its faces at.
+const WINDING_FINEST: f64 = 1e-5;
+
+impl Prepared {
+    /// The chord the faces are first meshed at for winding numbers: a
+    /// thousandth of the solid's size.
+    fn winding_chord(&self, tol: Tolerances) -> f64 {
+        (self.diagonal * 1e-3).max(tol.confusion() * 1e3)
+    }
+}
+
+/// What probing a model's solids finds that probing them again would find
+/// the same: the faces' meshes, and where each ray cast meets a surface
+/// that has no closed form against a line.
+///
+/// Kept by what each answer reads: a mesh by the face's content (see
+/// [`ogeom_mesh::FaceMeshCache`]), a ray by its two ends to the bit and the
+/// surface it was cast against, compared whole. An answer read back is the
+/// one asking again gives, so one cache serves probes of a model before and
+/// after it is mended, and only what the mend left alone is read back.
+/// Clones share what is kept.
+#[derive(Debug, Clone, Default)]
+pub struct ProbeCache(std::sync::Arc<Kept>);
+
+#[derive(Debug, Default)]
+struct Kept {
+    meshes: ogeom_mesh::FaceMeshCache,
+    rays: std::sync::Mutex<ogeom_core::FastMap<ogeom_topo::SurfaceId, std::sync::Arc<KeptSurface>>>,
+}
+
+/// One surface readied for rays, and the rays cast against it.
+#[derive(Debug)]
+struct KeptSurface {
+    readied: ogeom_intersect::PreparedSurface,
+    tol: Tolerances,
+    answers:
+        std::sync::Mutex<ogeom_core::FastMap<[u64; 6], ogeom_intersect::CurveSurfaceIntersection>>,
+}
+
+impl ProbeCache {
+    /// An empty cache.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// The face meshes kept.
+    pub(crate) fn meshes(&self) -> &ogeom_mesh::FaceMeshCache {
+        &self.0.meshes
+    }
+
+    /// The surface stored under `id`, readied for rays at `tol`: the one
+    /// kept where it is still the same surface, else a fresh one, kept
+    /// from then on. `None` for a surface a line meets in closed form,
+    /// where asking costs less than looking up.
+    fn surface(
+        &self,
+        id: ogeom_topo::SurfaceId,
+        surface: &ogeom_geom::SurfaceGeometry,
+        tol: Tolerances,
+    ) -> Option<std::sync::Arc<KeptSurface>> {
+        use ogeom_geom::SurfaceGeometry as S;
+        if matches!(
+            surface,
+            S::Plane(_) | S::Sphere(_) | S::Cylinder(_) | S::Cone(_) | S::Torus(_)
+        ) {
+            return None;
+        }
+        let mut rays = self
+            .0
+            .rays
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(kept) = rays.get(&id)
+            && kept.tol == tol
+            && kept.readied.surface() == surface
+        {
+            return Some(kept.clone());
+        }
+        let options = ogeom_intersect::CurveSurfaceOptions::default();
+        let kept = std::sync::Arc::new(KeptSurface {
+            readied: ogeom_intersect::PreparedSurface::new(surface.clone(), options, tol),
+            tol,
+            answers: std::sync::Mutex::default(),
+        });
+        rays.insert(id, kept.clone());
+        Some(kept)
+    }
+}
+
+impl KeptSurface {
+    /// Where the segment from `from` to `to` pierces the surface, as
+    /// [`ogeom_intersect::intersect_curve_surface`] at its default options
+    /// answers.
+    fn cross(
+        &self,
+        (from, to): (Point, Point),
+    ) -> OgeomResult<ogeom_intersect::CurveSurfaceIntersection> {
+        let key = [from.x, from.y, from.z, to.x, to.y, to.z].map(f64::to_bits);
+        let answers = || {
+            self.answers
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+        };
+        if let Some(found) = answers().get(&key) {
+            return Ok(found.clone());
+        }
+        let ray: ogeom_geom::Curve = ogeom_geom::LineCurve::segment(from, to, self.tol)?.into();
+        let found = self.readied.intersect(&ray)?;
+        answers().insert(key, found.clone());
+        Ok(found)
+    }
+}
+
+/// The sine of the shallowest crossing angle a counted ray/surface crossing
+/// may make.
+///
+/// Below this the hit is treated as a graze: a tangential contact is one
+/// crossing where parity arithmetic needs zero or two, and the seed of the
+/// threshold is the same as the marching intersector's `SHALLOWEST`: beneath
+/// a microradian, rounding in the evaluated normal can no longer tell a
+/// crossing from a touch.
+const GRAZING: f64 = 1e-6;
+
+/// How many of a face's mesh triangles, nearest the probe first, offer
+/// their middles for a segment to aim at when the face's own nearest
+/// point lies on or past its trim.
+const AIMS_PER_FACE: usize = 3;
+
+/// Directions to cast rays along, tried in order.
+///
+/// Deterministic, not random: a classifier that gives different answers on
+/// different runs is worse than one that fails, because the failure can be
+/// handled and the inconsistency cannot. They are deliberately not axis-aligned
+/// and share no common plane, so a mesh built on a regular grid (where an
+/// axis-aligned ray runs along a whole row of edges) does not defeat all of
+/// them at once.
+const RAY_DIRECTIONS: [[f64; 3]; 6] = [
+    [0.577_35, 0.577_35, 0.577_35],
+    [-0.301_5, 0.904_5, 0.301_5],
+    [0.727_6, -0.485_1, 0.485_1],
+    [0.259_5, 0.259_5, -0.930_0],
+    [-0.816_5, -0.408_2, 0.408_2],
+    [0.132_5, -0.662_3, -0.737_5],
+];
+
+/// Count how many triangles a ray from `from` crosses, or `None` if any hit was
+/// too close to an edge or vertex to count reliably.
+fn count_crossings(
+    triangles: &[[Point; 3]],
+    from: Point,
+    along: Direction,
+    tol: Tolerances,
+) -> Option<usize> {
+    let mut crossings = 0;
+    for t in triangles {
+        match ray_hits_triangle(from, along, *t, tol) {
+            Hit::Crosses => crossings += 1,
+            Hit::Misses => {}
+            Hit::Ambiguous => return None,
+        }
+    }
+    Some(crossings)
+}
+
+/// What a ray did to a triangle.
+enum Hit {
+    /// Passed through its interior, ahead of the start.
+    Crosses,
+    /// Did not meet it.
+    Misses,
+    /// Met an edge, a vertex, or the plane edge-on, where counting it once is
+    /// as defensible as counting it twice or not at all.
+    Ambiguous,
+}
+
+/// Möller-Trumbore, with the degenerate cases separated out rather than
+/// rounded away.
+fn ray_hits_triangle(from: Point, along: Direction, t: [Point; 3], tol: Tolerances) -> Hit {
+    let direction = along.vector();
+    let (e1, e2) = (t[1] - t[0], t[2] - t[0]);
+    let h = direction.cross(e2);
+    let determinant = e1.dot(h);
+
+    // Scale the comparison by the triangle: a determinant is a volume, so a
+    // fixed threshold rejects small triangles and accepts edge-on hits on
+    // large ones.
+    let scale = e1.magnitude() * e2.magnitude();
+    let flat = tol.confusion() * scale;
+    if determinant.abs() <= flat {
+        // Edge-on. It cannot cross cleanly, but it may lie in the plane and
+        // touch, which no crossing count expresses.
+        let normal = e1.cross(e2);
+        let reach = tol.confusion() * scale;
+        return if normal.dot(from - t[0]).abs() <= reach {
+            Hit::Ambiguous
+        } else {
+            Hit::Misses
+        };
+    }
+
+    let inverse = 1.0 / determinant;
+    let s = from - t[0];
+    let u = inverse * s.dot(h);
+    let q = s.cross(e1);
+    let v = inverse * direction.dot(q);
+    let w = 1.0 - u - v;
+
+    // Barycentric coordinates near zero mean the ray passed along an edge, and
+    // near one that it went through a vertex.
+    let edge = tol.confusion();
+    if [u, v, w].iter().any(|c| c.abs() <= edge) {
+        // Only ambiguous if the ray would otherwise have hit: a grazing miss
+        // well outside the triangle is a miss.
+        return if u >= -edge && v >= -edge && w >= -edge {
+            Hit::Ambiguous
+        } else {
+            Hit::Misses
+        };
+    }
+    if u < 0.0 || v < 0.0 || w < 0.0 {
+        return Hit::Misses;
+    }
+
+    let distance = inverse * e2.dot(q);
+    if distance <= tol.confusion() {
+        // Behind the start, or right at it, and right at it was already ruled
+        // out by the on-boundary test before any ray was cast.
+        return Hit::Misses;
+    }
+    Hit::Crosses
+}
+
+/// The distance from a point to a triangle.
+pub(crate) fn distance_to_triangle(p: Point, t: [Point; 3]) -> f64 {
+    // Clamp the projection onto the triangle's plane into the triangle, by
+    // checking the three edge regions and the interior. Solving the 2×2 normal
+    // equations directly and clamping is shorter than a region case analysis
+    // and gives the same closest point.
+    let (e1, e2) = (t[1] - t[0], t[2] - t[0]);
+    let d = t[0] - p;
+    let (a, b, c) = (e1.dot(e1), e1.dot(e2), e2.dot(e2));
+    let (dd, e) = (e1.dot(d), e2.dot(d));
+    let determinant = b.mul_add(-b, a * c);
+
+    if determinant.abs() <= f64::MIN_POSITIVE {
+        // A degenerate triangle is a segment; its edges still answer.
+        return edge_distance(p, t);
+    }
+    let mut s = b.mul_add(e, -(c * dd)) / determinant;
+    let mut u = b.mul_add(dd, -(a * e)) / determinant;
+
+    if s >= 0.0 && u >= 0.0 && s + u <= 1.0 {
+        let closest = t[0] + e1 * s + e2 * u;
+        return p.distance(closest);
+    }
+    // Outside: the closest point is on an edge.
+    s = s.clamp(0.0, 1.0);
+    u = u.clamp(0.0, 1.0);
+    let _ = (s, u);
+    edge_distance(p, t)
+}
+
+/// The distance from a point to the nearest of a triangle's three edges.
+fn edge_distance(p: Point, t: [Point; 3]) -> f64 {
+    let mut best = f64::INFINITY;
+    for i in 0..3 {
+        best = best.min(segment_distance(p, t[i], t[(i + 1) % 3]));
+    }
+    best
+}
+
+/// The distance from a point to a segment.
+pub(crate) fn segment_distance(p: Point, a: Point, b: Point) -> f64 {
+    let d = b - a;
+    let squared = d.dot(d);
+    if squared <= f64::MIN_POSITIVE {
+        return p.distance(a);
+    }
+    let t = ((p - a).dot(d) / squared).clamp(0.0, 1.0);
+    p.distance(a + d * t)
+}
+
+/// The distance from a 2D point to a 2D segment.
+fn segment_distance_2d(p: Point2, a: Point2, b: Point2) -> f64 {
+    let d = b - a;
+    let squared = d.dot(d);
+    if squared <= f64::MIN_POSITIVE {
+        return p.distance(a);
+    }
+    let t = ((p - a).dot(d) / squared).clamp(0.0, 1.0);
+    p.distance(a + d * t)
+}
+
+/// The first step of [`fold_toward_rings`]: `at` carried a period at a
+/// time along each periodic parameter toward the rings' extent, from
+/// `low` to `high`.
+fn fold_into_extent(
+    surface: &ogeom_geom::SurfaceGeometry,
+    at: Point2,
+    low: Point2,
+    high: Point2,
+) -> Point2 {
+    Periods::of(surface).fold(at, low, high)
+}
+
+/// What repeats in a surface's chart: the canonical surfaces' angles, a
+/// whole turn of a revolution, a periodic patch.
+#[derive(Debug, Clone, Copy)]
+struct Periods {
+    u: Option<f64>,
+    v: Option<f64>,
+}
+
+impl Periods {
+    fn of(surface: &ogeom_geom::SurfaceGeometry) -> Self {
+        use ogeom_geom::Surface as _;
+        let ((ua, ub), (va, vb)) = surface.domain();
+        Self {
+            u: (surface.is_periodic_u() && ub > ua).then_some(ub - ua),
+            v: (surface.is_periodic_v() && vb > va).then_some(vb - va),
+        }
+    }
+
+    /// [`fold_into_extent`] on a surface with these periods.
+    fn fold(self, mut at: Point2, low: Point2, high: Point2) -> Point2 {
+        let fold = |x: f64, lo: f64, hi: f64, period: f64| -> f64 {
+            let mut x = x;
+            while x < lo && x + period <= hi + period {
+                x += period;
+                if x >= lo {
+                    break;
+                }
+            }
+            while x > hi && x - period >= lo - period {
+                x -= period;
+                if x <= hi {
+                    break;
+                }
+            }
+            x
+        };
+        if let Some(period) = self.u
+            && low.x.is_finite()
+        {
+            at.x = fold(at.x, low.x, high.x, period);
+        }
+        if let Some(period) = self.v
+            && low.y.is_finite()
+        {
+            at.y = fold(at.y, low.y, high.y, period);
+        }
+        at
+    }
+}
+
+/// Fold a chart point toward the rings' own window, one period at a time.
+///
+/// Projection and intersection answer parameters in a surface's principal
+/// range, but a face's trim may live in any window of a periodic chart: a
+/// band anchored where its rings happened to start. The trim tests compare
+/// against the rings, so the point folds to them, not the other way round.
+pub(crate) fn fold_toward_rings(
+    surface: &ogeom_geom::SurfaceGeometry,
+    rings: &[Vec<Point2>],
+    at: Point2,
+) -> Point2 {
+    use ogeom_geom::Surface as _;
+    let (mut low, mut high) = (
+        Point2::new(f64::INFINITY, f64::INFINITY),
+        Point2::new(f64::NEG_INFINITY, f64::NEG_INFINITY),
+    );
+    for q in rings.iter().flatten() {
+        low = Point2::new(low.x.min(q.x), low.y.min(q.y));
+        high = Point2::new(high.x.max(q.x), high.y.max(q.y));
+    }
+    let at = fold_into_extent(surface, at, low, high);
+    let ((ua, ub), (va, vb)) = surface.domain();
+    let u_period = (surface.is_periodic_u() && ub > ua).then_some(ub - ua);
+    let v_period = (surface.is_periodic_v() && vb > va).then_some(vb - va);
+    // The window alone cannot say which side of a seam a point is on when
+    // the seam runs diagonally round (a band opened along the widest gap
+    // its mesh left): both a point and its copy a period over lie within
+    // the rings' extent, only one inside them. Nor which turn of a strip
+    // winding round many times (a thread's flank on its drum): every copy
+    // of the point a whole period over within the strip's extent is a
+    // candidate, and one of them lies on the strip. The one inside is the
+    // face's, the nearest first.
+    if !inside_boundary(rings, at) {
+        // The whole periods that carry `x` into [lo, hi], and one further
+        // either way, nearest first; none where the extent is not finite.
+        let turns = |x: f64, lo: f64, hi: f64, period: f64| -> Vec<f64> {
+            if !(lo.is_finite() && hi.is_finite()) {
+                return Vec::new();
+            }
+            let first = ((lo - x) / period).ceil() - 1.0;
+            let last = ((hi - x) / period).floor() + 1.0;
+            if !(first.is_finite() && last.is_finite()) || last - first > 4096.0 {
+                return vec![-1.0, 1.0];
+            }
+            #[allow(clippy::cast_possible_truncation, reason = "at most 4096 turns")]
+            let (first, last) = (first as i64, last as i64);
+            #[allow(clippy::cast_precision_loss, reason = "at most 4096 turns")]
+            let mut all: Vec<f64> = (first..=last)
+                .filter(|k| *k != 0)
+                .map(|k| k as f64)
+                .collect();
+            all.sort_by(|a, b| a.abs().total_cmp(&b.abs()));
+            all
+        };
+        let mut shifts: Vec<(f64, f64)> = Vec::new();
+        if let Some(p) = u_period {
+            shifts.extend(
+                turns(at.x, low.x, high.x, p)
+                    .into_iter()
+                    .map(|k| (k * p, 0.0)),
+            );
+        }
+        if let Some(p) = v_period {
+            shifts.extend(
+                turns(at.y, low.y, high.y, p)
+                    .into_iter()
+                    .map(|k| (0.0, k * p)),
+            );
+        }
+        if let Some(inside) = shifts
+            .into_iter()
+            .map(|(du, dv)| Point2::new(at.x + du, at.y + dv))
+            .find(|q| inside_boundary(rings, *q))
+        {
+            return inside;
+        }
+    }
+    at
+}
+
+/// [`fold_toward_rings`], and where the point folds outside them on a
+/// revolution, its other place in the chart.
+///
+/// A profile crossing the axis (a whole circle revolved) covers its surface
+/// twice: the point at `(u, v)` is also at `u` a half turn over, on the
+/// profile's far side. A projection or a crossing answers either, and a face
+/// using one half of the profile holds only one of them.
+fn place_on_rings(
+    surface: &ogeom_geom::SurfaceGeometry,
+    rings: &[Vec<Point2>],
+    at: Point2,
+    tol: Tolerances,
+) -> Point2 {
+    let folded = fold_toward_rings(surface, rings, at);
+    if inside_boundary(rings, folded) {
+        return folded;
+    }
+    revolution_twin(surface, at, tol)
+        .map(|q| fold_toward_rings(surface, rings, q))
+        .filter(|q| inside_boundary(rings, *q))
+        .unwrap_or(folded)
+}
+
+/// The other chart place of the point at `at` on a revolution whose
+/// profile passes through it twice: `u` a half turn over, on the profile's
+/// far side. `None` on any other surface, or where the profile does not
+/// reach the point there.
+fn revolution_twin(
+    surface: &ogeom_geom::SurfaceGeometry,
+    at: Point2,
+    tol: Tolerances,
+) -> Option<Point2> {
+    use ogeom_geom::Surface as _;
+    let ogeom_geom::SurfaceGeometry::Revolution(revolution) = surface else {
+        return None;
+    };
+    let point = surface.point_at(at.x, at.y, tol).ok()?;
+    let ((u0, u1), _) = surface.domain();
+    let half = core::f64::consts::PI;
+    // A whole turn's chart takes the half turn over in whichever period
+    // the point was given in.
+    let u = if surface.is_periodic_u() {
+        at.x + half
+    } else {
+        [at.x + half, at.x - half]
+            .into_iter()
+            .find(|u| *u >= u0 - tol.angular() && *u <= u1 + tol.angular())?
+    };
+    let back = ogeom_math::Transform::rotation(revolution.axis(), -u).apply(point);
+    let found = crate::measure::project_on_curve(revolution.curve(), back, 64, tol).ok()?;
+    (found.distance <= tol.confusion()).then(|| Point2::new(u, found.parameter))
+}
+
+/// A distance of `reach` in space about a chart point, read in the chart.
+///
+/// Each chart direction keeps its own scale, the length of the surface's
+/// tangent along it: near a sphere's pole a step in `u` covers a sliver of
+/// the space a step in `v` does, and one scale for both would either miss
+/// rings along `v` or reach far past them across it. A chart step
+/// `(du, dv)` is within the band when `(du * su, dv * sv)` is within
+/// `reach`. Where both tangents vanish (a cone's apex) no chart distance
+/// corresponds to a spatial one, and the band covers the whole
+/// neighbourhood rather than closing to nothing.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct ChartBand {
+    reach: f64,
+    su: f64,
+    sv: f64,
+}
+
+impl ChartBand {
+    /// The widest the band reaches along any chart direction, in chart
+    /// units.
+    pub(crate) fn radius(self) -> f64 {
+        let scale = self.su.min(self.sv);
+        if scale <= 0.0 {
+            f64::INFINITY
+        } else {
+            self.reach / scale
+        }
+    }
+
+    /// Whether a ring passes within the band about `p`.
+    pub(crate) fn meets_ring(self, ring: &[Point2], p: Point2) -> bool {
+        if self.su <= 0.0 && self.sv <= 0.0 {
+            return true;
+        }
+        let scaled = |q: Point2| Point2::new((q.x - p.x) * self.su, (q.y - p.y) * self.sv);
+        let origin = Point2::new(0.0, 0.0);
+        (0..ring.len()).any(|i| {
+            let (a, b) = (ring[i], ring[(i + 1) % ring.len()]);
+            segment_distance_2d(origin, scaled(a), scaled(b)) <= self.reach
+        })
+    }
+
+    /// Whether any of the rings passes within the band about `p`.
+    pub(crate) fn meets_rings(self, rings: &[Vec<Point2>], p: Point2) -> bool {
+        rings.iter().any(|ring| self.meets_ring(ring, p))
+    }
+}
+
+/// The band a distance of `reach` in space makes about `(u, v)` in the
+/// chart, scaled by the surface's tangents there.
+pub(crate) fn parametric_band(
+    surface: &ogeom_geom::SurfaceGeometry,
+    at: (f64, f64),
+    reach: f64,
+    tol: Tolerances,
+) -> ChartBand {
+    use ogeom_geom::Surface;
+    let Ok((du, dv)) = surface.d1_at(at.0, at.1, tol) else {
+        return ChartBand {
+            reach,
+            su: 1.0,
+            sv: 1.0,
+        };
+    };
+    // A tangent shorter than the confusion distance is a collapsed one.
+    let scale = |t: ogeom_math::Vector| {
+        let m = t.magnitude();
+        if m <= tol.confusion() { 0.0 } else { m }
+    };
+    ChartBand {
+        reach,
+        su: scale(du),
+        sv: scale(dv),
+    }
+}
+
+/// Whether the box kept for a face on `surface` is found exactly, not
+/// from a mesh.
+fn closed_form(surface: &ogeom_geom::SurfaceGeometry) -> bool {
+    use ogeom_geom::SurfaceGeometry as S;
+    matches!(
+        surface,
+        S::Plane(_) | S::Cylinder(_) | S::Cone(_) | S::Sphere(_) | S::Torus(_)
+    )
+}
+
+/// Whether the segment from `a` to `b` passes through the box, by slabs.
+/// Faces' bounds in a tree, for the faces a segment or a point may meet
+/// without asking each face's bound.
+///
+/// Each node's box is the union of its children's. [`segment_meets`] and
+/// [`Aabb::contains`] are monotone in the box: a box inside another gives
+/// a slab interval inside the other's, rounded alike, and passes every
+/// comparison the larger passes. So a node whose box a segment or point
+/// does not meet holds no face's bound that it meets, and every face the
+/// test would pass is among the candidates; a bound with a coordinate that
+/// is not finite, outside that ordering, is always a candidate. Callers
+/// still ask each candidate's own bound, in the faces' order, so they ask
+/// exactly what they asked of every face, of the same faces, in the same
+/// order.
+#[derive(Debug)]
+struct FaceBoxes {
+    nodes: Vec<BoxNode>,
+    /// The faces with a bound, ordered so that each leaf holds a run.
+    order: Vec<u32>,
+    /// The faces whose bound has a coordinate that is not finite.
+    always: Vec<u32>,
+}
+
+/// A node of [`FaceBoxes`]: its box, and either its two children or the
+/// run of `order` it holds.
+#[derive(Debug, Clone, Copy)]
+struct BoxNode {
+    bound: Aabb,
+    children: Option<(u32, u32)>,
+    run: (u32, u32),
+}
+
+/// The most faces a leaf of [`FaceBoxes`] holds.
+const LEAF_FACES: usize = 8;
+
+impl FaceBoxes {
+    fn of(bounds: &[Aabb]) -> Self {
+        let finite = |b: &Aabb| {
+            b.low()
+                .zip(b.high())
+                .is_some_and(|(l, h)| [l.x, l.y, l.z, h.x, h.y, h.z].iter().all(|c| c.is_finite()))
+        };
+        let mut order = Vec::new();
+        let mut always = Vec::new();
+        for (k, b) in bounds.iter().enumerate() {
+            let k = u32::try_from(k).unwrap_or(u32::MAX);
+            if finite(b) {
+                order.push(k);
+            } else if !b.is_empty() {
+                always.push(k);
+            }
+        }
+        let mut tree = Self {
+            nodes: Vec::new(),
+            order,
+            always,
+        };
+        if !tree.order.is_empty() {
+            tree.split(bounds, 0, tree.order.len());
+        }
+        tree
+    }
+
+    /// The node over `order[from..to]`, split at the median of the boxes'
+    /// middles along their widest spread; its index.
+    fn split(&mut self, bounds: &[Aabb], from: usize, to: usize) -> u32 {
+        let middle = |k: u32| bounds[k as usize].centre().unwrap_or(Point::ORIGIN);
+        let bound = self.order[from..to]
+            .iter()
+            .fold(Aabb::EMPTY, |b, &k| b.union(&bounds[k as usize]));
+        let at = u32::try_from(self.nodes.len()).unwrap_or(u32::MAX);
+        let run = (
+            u32::try_from(from).unwrap_or(u32::MAX),
+            u32::try_from(to).unwrap_or(u32::MAX),
+        );
+        self.nodes.push(BoxNode {
+            bound,
+            children: None,
+            run,
+        });
+        if to - from <= LEAF_FACES {
+            return at;
+        }
+        let spread = self.order[from..to]
+            .iter()
+            .fold(Aabb::EMPTY, |b, &k| b.with_point(middle(k)))
+            .size();
+        let axis = if spread.x >= spread.y && spread.x >= spread.z {
+            0
+        } else if spread.y >= spread.z {
+            1
+        } else {
+            2
+        };
+        let key = |k: u32| {
+            let m = middle(k);
+            [m.x, m.y, m.z][axis]
+        };
+        let half = from + (to - from) / 2;
+        self.order[from..to].select_nth_unstable_by(half - from, |&a, &b| {
+            key(a).total_cmp(&key(b)).then(a.cmp(&b))
+        });
+        let left = self.split(bounds, from, half);
+        let right = self.split(bounds, half, to);
+        self.nodes[at as usize].children = Some((left, right));
+        at
+    }
+
+    /// The faces whose bound the test may pass, in the faces' order.
+    fn candidates(&self, meets: impl Fn(&Aabb) -> bool) -> Vec<usize> {
+        let mut out: Vec<usize> = self.always.iter().map(|&k| k as usize).collect();
+        if !self.nodes.is_empty() {
+            let mut stack = vec![0_u32];
+            while let Some(n) = stack.pop() {
+                let node = &self.nodes[n as usize];
+                if !meets(&node.bound) {
+                    continue;
+                }
+                match node.children {
+                    Some((left, right)) => {
+                        stack.push(right);
+                        stack.push(left);
+                    }
+                    None => out.extend(
+                        self.order[node.run.0 as usize..node.run.1 as usize]
+                            .iter()
+                            .map(|&k| k as usize),
+                    ),
+                }
+            }
+        }
+        out.sort_unstable();
+        out
+    }
+
+    /// The faces whose bound the segment from `a` to `b` may meet.
+    fn meeting(&self, a: Point, b: Point) -> Vec<usize> {
+        self.candidates(|bound| segment_meets(bound, a, b))
+    }
+
+    /// The faces whose bound may hold `point`.
+    fn holding(&self, point: Point) -> Vec<usize> {
+        self.candidates(|bound| bound.contains(point))
+    }
+}
+
+fn segment_meets(bound: &Aabb, a: Point, b: Point) -> bool {
+    let (Some(low), Some(high)) = (bound.low(), bound.high()) else {
+        return false;
+    };
+    let (mut enter, mut leave) = (0.0_f64, 1.0_f64);
+    for (from, to, lo, hi) in [
+        (a.x, b.x, low.x, high.x),
+        (a.y, b.y, low.y, high.y),
+        (a.z, b.z, low.z, high.z),
+    ] {
+        let d = to - from;
+        if d.abs() <= f64::EPSILON * (from.abs() + to.abs() + 1.0) {
+            if from < lo || from > hi {
+                return false;
+            }
+            continue;
+        }
+        let (t0, t1) = ((lo - from) / d, (hi - from) / d);
+        let (t0, t1) = if t0 <= t1 { (t0, t1) } else { (t1, t0) };
+        enter = enter.max(t0);
+        leave = leave.min(t1);
+        if enter > leave {
+            return false;
+        }
+    }
+    true
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests {
+    use super::*;
+
+    /// The tree's candidates hold every face whose bound a segment or a
+    /// point meets, in the faces' order: on boxes of every size scattered
+    /// by a fixed generator, among them empty ones, flat ones and one with
+    /// a coordinate that is not finite, against segments short and long,
+    /// along an axis and not, and points on box faces.
+    #[test]
+    fn face_boxes_hold_every_bound_a_probe_meets() {
+        let mut state = 0x9e37_79b9_7f4a_7c15_u64;
+        let mut step = || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            u32::try_from(state >> 40).unwrap()
+        };
+        let unit = |n: u32| f64::from(n) / f64::from(1_u32 << 24);
+        let mut bounds = Vec::new();
+        for k in 0..600 {
+            let low = Point::new(
+                unit(step()) * 100.0,
+                unit(step()) * 100.0,
+                unit(step()) * 100.0,
+            );
+            let size = if k % 50 == 0 {
+                0.0
+            } else {
+                unit(step()) * 20.0
+            };
+            let high = Point::new(low.x + size, low.y + unit(step()) * 20.0, low.z);
+            bounds.push(if k % 97 == 0 {
+                Aabb::EMPTY
+            } else {
+                Aabb::of_corners(low, high)
+            });
+        }
+        bounds.push(Aabb::of_corners(
+            Point::new(f64::NAN, 0.0, 0.0),
+            Point::new(1.0, 1.0, 1.0),
+        ));
+        let tree = FaceBoxes::of(&bounds);
+        for _ in 0..400 {
+            let a = Point::new(
+                unit(step()) * 120.0 - 10.0,
+                unit(step()) * 120.0 - 10.0,
+                unit(step()) * 120.0 - 10.0,
+            );
+            let b = if unit(step()) < 0.3 {
+                Point::new(a.x, a.y, unit(step()) * 120.0 - 10.0)
+            } else {
+                Point::new(
+                    unit(step()) * 120.0 - 10.0,
+                    unit(step()) * 120.0 - 10.0,
+                    unit(step()) * 120.0 - 10.0,
+                )
+            };
+            let along = tree.meeting(a, b);
+            assert!(along.windows(2).all(|w| w[0] < w[1]));
+            for (k, bound) in bounds.iter().enumerate() {
+                if segment_meets(bound, a, b) {
+                    assert!(
+                        along.binary_search(&k).is_ok(),
+                        "face {k} missed by {a:?}-{b:?}"
+                    );
+                }
+            }
+            let pick = usize::try_from(step() % 600).unwrap();
+            let at = bounds[pick].high().unwrap_or(a);
+            let held = tree.holding(at);
+            assert!(held.windows(2).all(|w| w[0] < w[1]));
+            for (k, bound) in bounds.iter().enumerate() {
+                if bound.contains(at) {
+                    assert!(held.binary_search(&k).is_ok(), "face {k} missed at {at:?}");
+                }
+            }
+        }
+    }
+
+    /// A strip winding fourteen turns up a drum, as a thread's flank does,
+    /// unrolled in the drum's chart: a parallelogram rising 0.7 a turn,
+    /// 0.2 high. A point on the strip near its top, named in the chart's
+    /// first turn, is the same point thirteen turns over, and that copy is
+    /// the one inside the ring.
+    #[test]
+    fn a_point_on_a_strip_winding_many_turns_folds_onto_its_own_turn() {
+        use core::f64::consts::TAU;
+        use ogeom_geom::{CylinderSurface, SurfaceGeometry};
+        use ogeom_math::{Cylinder, Frame};
+        let t = Tolerances::millimetres();
+        let drum: SurfaceGeometry =
+            CylinderSurface::new(Cylinder::new(Frame::WORLD, 1.6, t).unwrap(), (-10.0, 10.0))
+                .unwrap()
+                .into();
+        let (turns, rise, height) = (14.0, 0.7, 0.2);
+        let (u0, u1) = (0.3, 0.3 + turns * TAU);
+        let v = |u: f64| -5.0 + (u - u0) / TAU * rise;
+        let ring = vec![
+            Point2::new(u0, v(u0)),
+            Point2::new(u1, v(u1)),
+            Point2::new(u1, v(u1) + height),
+            Point2::new(u0, v(u0) + height),
+        ];
+        let rings = vec![ring];
+        // On the strip in its thirteenth turn, a tenth of its height up.
+        let on = 0.3 + 13.5 * TAU;
+        let here = Point2::new(on, v(on) + height * 0.1);
+        assert!(inside_boundary(&rings, here));
+        let named = Point2::new(here.x - 13.0 * TAU, here.y);
+        let folded = fold_toward_rings(&drum, &rings, named);
+        assert!(inside_boundary(&rings, folded), "{folded:?}");
+        assert!(
+            (folded.x - here.x).abs() < 1e-9,
+            "{folded:?} against {here:?}"
+        );
+        // Off the strip at that height in every turn: no copy is inside,
+        // and the point comes back as it was asked.
+        let off = Point2::new(named.x + 0.5 * TAU, named.y);
+        let kept = fold_toward_rings(&drum, &rings, off);
+        assert!(!inside_boundary(&rings, kept));
+    }
+    use crate::make_box;
+    use ogeom_math::Frame;
+    use ogeom_topo::{ShapeType, explore_unique};
+
+    const T: Tolerances = Tolerances::millimetres();
+
+    fn fine() -> Deflection {
+        Deflection {
+            chord: 1e-3,
+            angular: 0.05,
+            ..Deflection::default()
+        }
+    }
+
+    #[test]
+    fn a_point_inside_a_box_is_inside_it() {
+        let mut model = Model::new();
+        let built = make_box(&mut model, Frame::WORLD, (2.0, 2.0, 2.0), T).unwrap();
+
+        for p in [
+            Point::new(1.0, 1.0, 1.0),
+            Point::new(0.1, 0.1, 0.1),
+            Point::new(1.9, 1.9, 1.9),
+        ] {
+            assert_eq!(
+                classify_in_solid(&model, &built.shape, p, fine(), T).unwrap(),
+                Containment::In,
+                "{p:?} should be inside"
+            );
+        }
+    }
+
+    /// A box with a spherical void bounded by a sphere's face turned inside
+    /// out: a point in the void is out of the material, exactly and by mesh.
+    #[test]
+    fn a_point_in_a_spherical_void_is_outside_the_material() {
+        let mut model = Model::new();
+        let corner = Frame::new(
+            Point::new(-20.0, -20.0, -20.0),
+            ogeom_math::Direction::Z,
+            ogeom_math::Direction::X,
+            T,
+        )
+        .unwrap();
+        let block = make_box(&mut model, corner, (40.0, 40.0, 40.0), T).unwrap();
+        let ball = crate::make_sphere(&mut model, Frame::WORLD, 10.0, T).unwrap();
+        let outer = explore_unique(&model, &block.shape, ShapeType::Shell).unwrap()[0].clone();
+        let skin = explore_unique(&model, &ball.shape, ShapeType::Face).unwrap()[0].clone();
+        let void = model.add_shell(&[skin.reversed()]).unwrap();
+        let holed = crate::make_solid(&mut model, &[outer, void]).unwrap().shape;
+        for (p, want) in [
+            (Point::new(0.0, 0.0, 0.0), Containment::Out),
+            (Point::new(3.0, 3.0, 3.0), Containment::Out),
+            (Point::new(-3.0, -3.0, -3.0), Containment::Out),
+            (Point::new(15.0, 0.0, 0.0), Containment::In),
+        ] {
+            assert_eq!(
+                classify_in_solid_exact(&model, &holed, p, T).unwrap(),
+                want,
+                "{p:?}"
+            );
+            assert_eq!(
+                classify_in_solid(&model, &holed, p, fine(), T).unwrap(),
+                want,
+                "{p:?}"
+            );
+        }
+    }
+
+    /// A sphere's cap whose rim runs half a millimetre from the pole: near
+    /// the pole a step round the chart covers a twentieth of the space a
+    /// step toward it does, and the boundary band is read in space along
+    /// each, so points a tenth of a millimetre either side of the rim are in
+    /// and out, and only a point within the band is on it.
+    #[test]
+    fn points_beside_a_rim_near_a_sphere_s_pole_are_in_or_out() {
+        use core::f64::consts::TAU;
+        let mut model = Model::new();
+        let radius = 10.0;
+        let sphere = ogeom_math::Sphere::new(Frame::WORLD, radius, T).unwrap();
+        let surface: ogeom_geom::SurfaceGeometry = ogeom_geom::SphereSurface::new(sphere).into();
+        // The rim: the parallel at a polar distance of 0.5.
+        let height = |off: f64| (radius * radius - off * off).sqrt();
+        let rim_frame = Frame::new(
+            Point::new(0.0, 0.0, height(0.5)),
+            ogeom_math::Direction::Z,
+            ogeom_math::Direction::X,
+            T,
+        )
+        .unwrap();
+        let circle = ogeom_math::Circle::new(rim_frame, 0.5, T).unwrap();
+        let start = crate::make_vertex(&mut model, Point::new(0.5, 0.0, height(0.5))).shape;
+        let rim = crate::make_edge_between(
+            &mut model,
+            ogeom_geom::CircleCurve::new(circle).into(),
+            (0.0, TAU),
+            &start,
+            &start,
+            T,
+        )
+        .unwrap()
+        .shape;
+        let top = crate::make_vertex(&mut model, Point::new(0.0, 0.0, radius)).shape;
+        let mut data = ogeom_topo::EdgeData::new();
+        data.degenerate = true;
+        let pole = model.add_edge(data, &[top.clone(), top]).unwrap();
+        let cap = crate::make_revolution_band(&mut model, &surface, &rim, &pole, T).unwrap();
+        // The side probe's own resolution: a chord of a hundredth.
+        let deflection = Deflection {
+            chord: 1e-2,
+            ..Deflection::default()
+        };
+        // Across the rim, on the side away from the seam.
+        let at = |off: f64| Point::new(-off, 0.0, height(off));
+        for (off, want) in [
+            (0.4, Containment::In),
+            (0.45, Containment::In),
+            (0.5, Containment::On),
+            (0.505, Containment::On),
+            (0.55, Containment::Out),
+            (0.6, Containment::Out),
+        ] {
+            assert_eq!(
+                classify_on_face(&model, &cap, at(off), deflection, T).unwrap(),
+                want,
+                "{off} from the pole"
+            );
+        }
+    }
+
+    #[test]
+    fn a_point_outside_a_box_is_outside_it() {
+        let mut model = Model::new();
+        let built = make_box(&mut model, Frame::WORLD, (2.0, 2.0, 2.0), T).unwrap();
+
+        for p in [
+            Point::new(3.0, 1.0, 1.0),
+            Point::new(-1.0, 1.0, 1.0),
+            Point::new(1.0, 1.0, -0.5),
+            Point::new(-5.0, -5.0, -5.0),
+        ] {
+            assert_eq!(
+                classify_in_solid(&model, &built.shape, p, fine(), T).unwrap(),
+                Containment::Out,
+                "{p:?} should be outside"
+            );
+        }
+    }
+
+    #[test]
+    fn a_point_on_a_boxs_face_is_on_it_rather_than_forced_to_a_side() {
+        // The case a two-valued classifier has to guess at, and the case a
+        // boolean spends all its time in.
+        let mut model = Model::new();
+        let built = make_box(&mut model, Frame::WORLD, (2.0, 2.0, 2.0), T).unwrap();
+
+        for p in [
+            Point::new(1.0, 1.0, 0.0), // face centre
+            Point::new(0.0, 1.0, 1.0), // another face
+            Point::new(2.0, 2.0, 1.0), // an edge
+            Point::ORIGIN,             // a vertex
+            Point::new(2.0, 2.0, 2.0), // the far vertex
+        ] {
+            assert_eq!(
+                classify_in_solid(&model, &built.shape, p, fine(), T).unwrap(),
+                Containment::On,
+                "{p:?} should be on the boundary"
+            );
+        }
+    }
+
+    #[test]
+    fn a_ray_along_a_grid_of_edges_does_not_defeat_the_classifier() {
+        // A box tessellated into two triangles per face has a diagonal across
+        // every face and an edge along every side. An axis-aligned ray from the
+        // centre runs straight into a face centre; a diagonal one can run along
+        // a triangle edge. The retry is what makes either survivable.
+        let mut model = Model::new();
+        let built = make_box(&mut model, Frame::WORLD, (2.0, 2.0, 2.0), T).unwrap();
+
+        // The centre of a cube: every axis-aligned ray hits a face centre, and
+        // the main diagonal goes through a vertex.
+        assert_eq!(
+            classify_in_solid(&model, &built.shape, Point::new(1.0, 1.0, 1.0), fine(), T).unwrap(),
+            Containment::In
+        );
+    }
+
+    #[test]
+    fn an_open_shell_has_no_inside() {
+        let mut model = Model::new();
+        let built = make_box(&mut model, Frame::WORLD, (1.0, 1.0, 1.0), T).unwrap();
+        let face = explore_unique(&model, &built.shape, ShapeType::Face).unwrap()[0].clone();
+        assert!(classify_in_solid(&model, &face, Point::ORIGIN, fine(), T).is_err());
+    }
+
+    #[test]
+    fn a_point_on_a_face_is_inside_its_trimming_or_not() {
+        let mut model = Model::new();
+        let built = make_box(&mut model, Frame::WORLD, (2.0, 3.0, 4.0), T).unwrap();
+        // The face at z = 0, spanning x in [0, 2] and y in [0, 3]. Found by
+        // the role make_box gave it, which is what provenance is for.
+        let bottom = explore_unique(&model, &built.shape, ShapeType::Face)
+            .unwrap()
+            .into_iter()
+            .find(|f| {
+                model
+                    .provenance_of(f)
+                    .and_then(ogeom_core::Provenance::role)
+                    == Some(crate::primitive::roles::FACE_MIN_Z)
+            })
+            .expect("the box has a face at z = 0");
+
+        assert_eq!(
+            classify_on_face(&model, &bottom, Point::new(1.0, 1.5, 0.0), fine(), T).unwrap(),
+            Containment::In
+        );
+        assert_eq!(
+            classify_on_face(&model, &bottom, Point::new(5.0, 1.5, 0.0), fine(), T).unwrap(),
+            Containment::Out,
+            "on the surface's plane but outside the trimming"
+        );
+        assert_eq!(
+            classify_on_face(&model, &bottom, Point::new(1.0, 1.5, 1.0), fine(), T).unwrap(),
+            Containment::Out,
+            "off the surface entirely"
+        );
+        assert_eq!(
+            classify_on_face(&model, &bottom, Point::new(0.0, 1.5, 0.0), fine(), T).unwrap(),
+            Containment::On,
+            "on the trimming boundary"
+        );
+    }
+
+    #[test]
+    fn the_answers_invert_the_way_a_complement_does() {
+        assert_eq!(Containment::In.inverted(), Containment::Out);
+        assert_eq!(Containment::Out.inverted(), Containment::In);
+        // A boundary belongs to both sides, so complementing leaves it alone.
+        assert_eq!(Containment::On.inverted(), Containment::On);
+
+        assert!(Containment::In.is_inside_or_on());
+        assert!(Containment::On.is_inside_or_on());
+        assert!(!Containment::Out.is_inside_or_on());
+    }
+
+    #[test]
+    fn a_translated_box_classifies_the_same_way_translated_points() {
+        let offset = Vector::new(10.0, -20.0, 30.0);
+        let mut model = Model::new();
+        let frame = Frame::new(Point::ORIGIN + offset, Direction::Z, Direction::X, T).unwrap();
+        let built = make_box(&mut model, frame, (2.0, 2.0, 2.0), T).unwrap();
+
+        assert_eq!(
+            classify_in_solid(
+                &model,
+                &built.shape,
+                Point::new(1.0, 1.0, 1.0) + offset,
+                fine(),
+                T
+            )
+            .unwrap(),
+            Containment::In
+        );
+        assert_eq!(
+            classify_in_solid(&model, &built.shape, Point::new(1.0, 1.0, 1.0), fine(), T).unwrap(),
+            Containment::Out,
+            "the untranslated point is nowhere near the translated box"
+        );
+    }
+
+    #[test]
+    fn the_exact_classifier_agrees_with_the_tessellated_one_on_a_box() {
+        let mut model = Model::new();
+        let built = make_box(&mut model, Frame::WORLD, (2.0, 2.0, 2.0), T).unwrap();
+
+        for (p, want) in [
+            (Point::new(1.0, 1.0, 1.0), Containment::In),
+            (Point::new(0.1, 0.1, 0.1), Containment::In),
+            (Point::new(3.0, 1.0, 1.0), Containment::Out),
+            (Point::new(1.0, 1.0, -0.5), Containment::Out),
+            (Point::new(-50.0, -50.0, -50.0), Containment::Out),
+            (Point::new(1.0, 1.0, 0.0), Containment::On),
+            (Point::new(2.0, 2.0, 1.0), Containment::On),
+            (Point::ORIGIN, Containment::On),
+        ] {
+            assert_eq!(
+                classify_in_solid_exact(&model, &built.shape, p, T).unwrap(),
+                want,
+                "{p:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_exact_classifier_resolves_what_the_deflection_band_cannot() {
+        // The reason this function exists. A point a micron off a sphere's
+        // wall is far inside any practical deflection band; the tessellated
+        // classifier must say On, because against a mesh it genuinely cannot
+        // tell. Against the true sphere the side is knowable, and known.
+        let mut model = Model::new();
+        let built = crate::make_sphere(&mut model, Frame::WORLD, 2.0, T).unwrap();
+
+        let barely_in = Point::new(0.0, 0.0, 2.0 - 1e-5);
+        let barely_out = Point::new(0.0, 0.0, 2.0 + 1e-5);
+
+        assert_eq!(
+            classify_in_solid(&model, &built.shape, barely_in, fine(), T).unwrap(),
+            Containment::On,
+            "the mesh cannot tell a micron from the wall"
+        );
+        assert_eq!(
+            classify_in_solid_exact(&model, &built.shape, barely_in, T).unwrap(),
+            Containment::In
+        );
+        assert_eq!(
+            classify_in_solid_exact(&model, &built.shape, barely_out, T).unwrap(),
+            Containment::Out
+        );
+        // Exactly on the wall: On, decided by projection, not by a ray.
+        assert_eq!(
+            classify_in_solid_exact(&model, &built.shape, Point::new(0.0, 0.0, 2.0), T).unwrap(),
+            Containment::On
+        );
+    }
+
+    #[test]
+    fn the_exact_classifier_handles_a_cylinder_wall_and_caps() {
+        let mut model = Model::new();
+        let built = crate::make_cylinder(&mut model, Frame::WORLD, 1.5, 4.0, T).unwrap();
+
+        for (p, want) in [
+            (Point::new(0.0, 0.0, 2.0), Containment::In),
+            (Point::new(1.5 - 1e-5, 0.0, 2.0), Containment::In),
+            (Point::new(1.5 + 1e-5, 0.0, 2.0), Containment::Out),
+            (Point::new(0.3, 0.4, 4.0 - 1e-5), Containment::In),
+            (Point::new(0.3, 0.4, 4.0 + 1e-5), Containment::Out),
+            (Point::new(1.5, 0.0, 2.0), Containment::On),
+            (Point::new(0.3, 0.4, 0.0), Containment::On),
+        ] {
+            assert_eq!(
+                classify_in_solid_exact(&model, &built.shape, p, T).unwrap(),
+                want,
+                "{p:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_exact_classifier_walks_the_general_path_through_a_torus() {
+        // No analytic ray/torus case exists, so every crossing here came from
+        // the seeded Newton path, and a torus also puts the hole in the
+        // middle, where a ray to the outside crosses the tube wall twice.
+        let mut model = Model::new();
+        let built = crate::make_torus(&mut model, Frame::WORLD, 3.0, 1.0, T).unwrap();
+
+        for (p, want) in [
+            (Point::new(3.0, 0.0, 0.0), Containment::In),
+            (Point::new(3.0, 0.0, 0.9), Containment::In),
+            (Point::ORIGIN, Containment::Out),
+            (Point::new(3.0, 0.0, 1.5), Containment::Out),
+            (Point::new(5.0, 5.0, 0.0), Containment::Out),
+            (Point::new(3.0, 0.0, 1.0), Containment::On),
+        ] {
+            assert_eq!(
+                classify_in_solid_exact(&model, &built.shape, p, T).unwrap(),
+                want,
+                "{p:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_exact_classifier_respects_a_placed_solid() {
+        let offset = Vector::new(10.0, -20.0, 30.0);
+        let mut model = Model::new();
+        let frame = Frame::new(Point::ORIGIN + offset, Direction::Z, Direction::X, T).unwrap();
+        let built = make_box(&mut model, frame, (2.0, 2.0, 2.0), T).unwrap();
+
+        assert_eq!(
+            classify_in_solid_exact(&model, &built.shape, Point::new(1.0, 1.0, 1.0) + offset, T)
+                .unwrap(),
+            Containment::In
+        );
+        assert_eq!(
+            classify_in_solid_exact(&model, &built.shape, Point::new(1.0, 1.0, 1.0), T).unwrap(),
+            Containment::Out
+        );
+    }
+
+    #[test]
+    fn the_exact_classifier_refuses_an_open_boundary() {
+        let mut model = Model::new();
+        let built = make_box(&mut model, Frame::WORLD, (1.0, 1.0, 1.0), T).unwrap();
+        let face = explore_unique(&model, &built.shape, ShapeType::Face).unwrap()[0].clone();
+        assert!(classify_in_solid_exact(&model, &face, Point::ORIGIN, T).is_err());
+    }
+
+    #[test]
+    fn distance_to_a_triangle_is_measured_from_the_nearest_part_of_it() {
+        let t = [
+            Point::ORIGIN,
+            Point::new(1.0, 0.0, 0.0),
+            Point::new(0.0, 1.0, 0.0),
+        ];
+        // Above the interior: the plane distance.
+        assert!((distance_to_triangle(Point::new(0.25, 0.25, 2.0), t) - 2.0).abs() < 1e-12);
+        // Beyond a vertex: the distance to that vertex.
+        assert!((distance_to_triangle(Point::new(-3.0, 0.0, 0.0), t) - 3.0).abs() < 1e-12);
+        // On it: nothing.
+        assert!(distance_to_triangle(Point::new(0.25, 0.25, 0.0), t) < 1e-12);
+    }
+
+    /// A solid whose vertices stand one along each of the six ray
+    /// directions from `apex`, about which it is convex: every ray from
+    /// `apex` leaves through a vertex.
+    fn every_ray_through_a_vertex(model: &mut Model, apex: Point) -> Shape {
+        let positions: Vec<Point> = RAY_DIRECTIONS
+            .iter()
+            .map(|d| apex + Vector::new(d[0], d[1], d[2]))
+            .collect();
+        // The convex hull of the six directions, which the builder winds
+        // outward.
+        let hull: Vec<Vec<usize>> = [
+            [3, 1, 4],
+            [5, 2, 4],
+            [5, 3, 4],
+            [5, 3, 2],
+            [0, 2, 4],
+            [0, 1, 4],
+            [0, 3, 2],
+            [0, 3, 1],
+        ]
+        .map(Vec::from)
+        .into();
+        crate::make_polyhedron(model, &positions, &hull, T)
+            .unwrap()
+            .shape
+    }
+
+    /// No ray from a point inside a solid counts, each meeting a vertex;
+    /// the winding number answers instead. The point is inside by
+    /// construction, a third of a unit from every facet of the convex
+    /// solid.
+    #[test]
+    fn a_point_every_ray_from_which_meets_a_vertex_is_read_by_its_winding_number() {
+        let mut model = Model::new();
+        let apex = Point::new(0.3, 0.2, 0.1);
+        let solid = every_ray_through_a_vertex(&mut model, apex);
+
+        let boundary = SolidBoundary::of(&model, &solid, T.confusion() * 1e4, T).unwrap();
+        assert_eq!(boundary.cast(&model, apex, T).unwrap(), None);
+        assert_eq!(boundary.holds(&model, apex, T).unwrap(), Containment::In);
+
+        let meshed = SolidMesh::of(&model, &solid, fine(), T).unwrap();
+        for d in RAY_DIRECTIONS {
+            let ray = Direction::new(Vector::new(d[0], d[1], d[2]), T).unwrap();
+            assert_eq!(count_crossings(&meshed.triangles, apex, ray, T), None);
+        }
+        assert_eq!(meshed.holds(apex, T).unwrap(), Containment::In);
+
+        // A facet's centroid is on the boundary, whatever its rays meet.
+        let [a, b, c] = [0, 1, 3].map(|i| {
+            let d = RAY_DIRECTIONS[i];
+            apex + Vector::new(d[0], d[1], d[2])
+        });
+        let on = Point::new(
+            (a.x + b.x + c.x) / 3.0,
+            (a.y + b.y + c.y) / 3.0,
+            (a.z + b.z + c.z) / 3.0,
+        );
+        assert_eq!(boundary.holds(&model, on, T).unwrap(), Containment::On);
+        assert_eq!(meshed.holds(on, T).unwrap(), Containment::On);
+    }
+
+    /// A boundary with a face missing winds a fraction of a turn about a
+    /// point it half encloses, and two solids overlapping wind twice about
+    /// their common part: neither is read as a side.
+    #[test]
+    fn an_open_or_doubled_boundary_is_not_read_by_its_winding_number() {
+        let mut model = Model::new();
+        let built = make_box(&mut model, Frame::WORLD, (2.0, 2.0, 2.0), T).unwrap();
+        let faces = explore_unique(&model, &built.shape, ShapeType::Face).unwrap();
+        let open = crate::make_shell(&mut model, &faces[1..]).unwrap().shape;
+        let boundary = SolidBoundary::of_closed(&model, &open, T.confusion() * 1e4, T).unwrap();
+        assert_eq!(boundary.wound(&model, Point::new(1.0, 1.0, 1.0), T), None);
+
+        let moved = Frame::WORLD.with_origin(Point::new(1.0, 1.0, 1.0));
+        let other = make_box(&mut model, moved, (2.0, 2.0, 2.0), T).unwrap();
+        let both = crate::make_compound(&mut model, &[built.shape.clone(), other.shape])
+            .unwrap()
+            .shape;
+        let boundary = SolidBoundary::of(&model, &both, T.confusion() * 1e4, T).unwrap();
+        assert_eq!(boundary.wound(&model, Point::new(1.5, 1.5, 1.5), T), None);
+        // Inside one of the two only, it winds once.
+        assert_eq!(
+            boundary.wound(&model, Point::new(0.5, 0.5, 0.5), T),
+            Some(Containment::In)
+        );
+        assert_eq!(
+            boundary.wound(&model, Point::new(3.5, 0.5, 0.5), T),
+            Some(Containment::Out)
+        );
+    }
+
+    #[test]
+    fn an_unusable_deflection_is_refused() {
+        let mut model = Model::new();
+        let built = make_box(&mut model, Frame::WORLD, (1.0, 1.0, 1.0), T).unwrap();
+        let bad = Deflection {
+            chord: f64::NAN,
+            ..Deflection::default()
+        };
+        assert!(classify_in_solid(&model, &built.shape, Point::ORIGIN, bad, T).is_err());
+    }
+
+    /// A trim that is its chart box's sides answers every point as its rings
+    /// do, and in space at the same chart place: on a turned ball (one ring,
+    /// the chart window), a drum's side and a sphere's, against the same trim
+    /// with the box left out, over a grid across three periods each way, a
+    /// band of chart points hugging each side at the band's edge, and reaches
+    /// from nothing to a tenth.
+    #[test]
+    fn a_trim_that_is_its_chart_box_answers_as_its_rings_do() {
+        use ogeom_geom::{CircleCurve, Curve};
+        use ogeom_math::{Axis, Circle, Direction};
+        let mut model = Model::new();
+        let frame = Frame::new(Point::ORIGIN, -Direction::Y, Direction::X, T).unwrap();
+        let arc = Curve::Circle(CircleCurve::new(Circle::new(frame, 4.0, T).unwrap()));
+        let half = core::f64::consts::FRAC_PI_2;
+        let edge = crate::make_edge(&mut model, arc, (-half, half), T)
+            .unwrap()
+            .shape;
+        let axis = Axis {
+            location: Point::ORIGIN,
+            direction: Direction::Z,
+        };
+        let ball = crate::make_revolution(&mut model, &edge, axis, core::f64::consts::TAU, T)
+            .unwrap()
+            .shape;
+        let drum = crate::make_cylinder(&mut model, Frame::WORLD, 3.0, 5.0, T)
+            .unwrap()
+            .shape;
+        let sphere = crate::make_sphere(&mut model, Frame::WORLD, 2.0, T)
+            .unwrap()
+            .shape;
+        let mut faces = ogeom_topo::explore_unique(&model, &ball, ShapeType::Face).unwrap();
+        faces.extend(
+            ogeom_topo::explore_unique(&model, &drum, ShapeType::Face)
+                .unwrap()
+                .into_iter()
+                .filter(|f| {
+                    matches!(
+                        model.node(f).map(|n| n.data()),
+                        Some(NodeData::Face(d)) if matches!(
+                            model.geometry().surface(d.surface),
+                            Some(ogeom_geom::SurfaceGeometry::Cylinder(_))
+                        )
+                    )
+                }),
+        );
+        faces.extend(ogeom_topo::explore_unique(&model, &sphere, ShapeType::Face).unwrap());
+        let mut windows = 0;
+        let mut quick = 0_usize;
+        for face in &faces {
+            for chord in [0.1, 1e-3] {
+                let deflection = Deflection {
+                    chord,
+                    ..Deflection::default()
+                };
+                let trim = FaceTrim::of(&model, face, deflection, T).unwrap();
+                let Some(window) = trim.window else {
+                    continue;
+                };
+                windows += 1;
+                let full = FaceTrim {
+                    window: None,
+                    ..FaceTrim::of(&model, face, deflection, T).unwrap()
+                };
+                let (lo, hi) = (window.low, window.high);
+                let (w, h) = (hi.x - lo.x, hi.y - lo.y);
+                let mut points = Vec::new();
+                for i in 0..=90 {
+                    for j in 0..=90 {
+                        points.push((
+                            lo.x - w + 3.0 * w * f64::from(i) / 90.0,
+                            lo.y - h + 3.0 * h * f64::from(j) / 90.0,
+                        ));
+                    }
+                }
+                // Hugging each side, from well in to a hair out, where the
+                // band's edge falls.
+                for k in 0..=400 {
+                    let t = f64::from(k) / 400.0;
+                    for d in [1e-1, 3e-2, 1e-2, 3e-3, 1e-3, 1e-4, 1e-6, 0.0, -1e-6] {
+                        points.push((lo.x + d, lo.y + h * t));
+                        points.push((hi.x - d, lo.y + h * t));
+                        points.push((lo.x + w * t, lo.y + d));
+                        points.push((lo.x + w * t, hi.y - d));
+                    }
+                }
+                for reach in [0.0, 1e-7, 1e-3, 0.1] {
+                    for &at in &points {
+                        let fast = trim.holds(&model, at, reach, T).unwrap();
+                        let slow = full.holds(&model, at, reach, T).unwrap();
+                        assert_eq!(fast, slow, "{at:?} reach {reach}");
+                        let fast = trim.holds_in_space(&model, at, reach, T).unwrap();
+                        let slow = full.holds_in_space(&model, at, reach, T).unwrap();
+                        assert_eq!(fast, slow, "{at:?} reach {reach} in space");
+                        let folded =
+                            fold_into_extent(trim.surface, Point2::new(at.0, at.1), lo, hi);
+                        let band =
+                            parametric_band(trim.surface, at, reach + trim.deflection.chord, T);
+                        quick += usize::from(window.clearly_inside(folded, band));
+                    }
+                }
+            }
+        }
+        assert!(windows >= 4, "{windows} trims are their chart box");
+        assert!(quick > 10_000, "{quick} answered from the box");
+    }
+}

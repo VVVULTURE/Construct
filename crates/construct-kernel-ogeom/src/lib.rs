@@ -2180,6 +2180,10 @@ impl KernelSession for OgeomSession {
         Ok(Some(most))
     }
 
+    fn edge_tolerance(&self, edge: EdgeH) -> f64 {
+        self.shape(edge).ok().and_then(|e| self.model.node(e)).and_then(|n| n.data().tolerance()).map_or(0.0, |t| t.get())
+    }
+
     fn check(&self, body: BodyH) -> KResult<Vec<String>> {
         let s = self.shape(body)?;
         let d = ogeom::algo::check(&self.model, s, T).map_err(err)?;

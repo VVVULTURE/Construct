@@ -634,6 +634,38 @@ impl Run {
         looks(&e.recompute(&self.a.doc))
     }
 
+    /// A copy of a body that only stands somewhere else is as good as the body.
+    fn copies_hold(&self) -> Result<(), String> {
+        let mut e = construct_model::engine::Engine::new(Box::new(|| Box::new(construct_kernel_ogeom::OgeomSession::new())));
+        construct_io::wire_engine(&mut e);
+        let scene = e.recompute(&self.a.doc);
+        let k = e.kernel();
+        let m = glam::DMat4::from_translation(DVec3::new(31.0, -17.0, 5.0)) * glam::DMat4::from_rotation_z(0.4);
+        for b in &scene.bodies {
+            let SceneBodyKind::Solid { h, .. } = b.kind else { continue };
+            let loosest = |k: &dyn construct_geom::KernelSession, h| k.edges(h).unwrap_or_default().into_iter().map(|e| k.edge_tolerance(e)).fold(0.0, f64::max);
+            let was = loosest(k, h);
+            let two = k.transform(h, &m).map_err(|e| format!("{} cannot be copied: {e}", b.name))?.body;
+            let now = loosest(k, two);
+            // (one hundredth of a thousandth is what a curve that has to be fitted is held to)
+            if now > was.max(1e-5) * 1.01 {
+                return Err(format!("an edge of a copy of {} is off by {now:.1e}, of the body by {was:.1e}", b.name));
+            }
+            let clock = Instant::now();
+            let first = k.check(h).map_err(|e| e.to_string())?;
+            let (one, clock) = (clock.elapsed().as_secs_f64(), Instant::now());
+            let second = k.check(two).map_err(|e| e.to_string())?;
+            let other = clock.elapsed().as_secs_f64();
+            if first.len() != second.len() {
+                return Err(format!("the check of a copy of {} says {second:?}, of the body {first:?}", b.name));
+            }
+            if other > 3.0 + 10.0 * one {
+                return Err(format!("the check of a copy of {} takes {other:.1} s, of the body {one:.1} s", b.name));
+            }
+        }
+        Ok(())
+    }
+
     fn view(&mut self) -> String {
         self.shown();
         looks(self.a.scene.as_ref().unwrap())
@@ -767,6 +799,7 @@ fn session(seed: u64, steps: &[Step], seen: &mut Seen) -> Result<(), String> {
         return Err(format!("not the same after saving and opening: {}", first_difference(&json(&last), &json(&read))));
     }
     r.same_as_fresh("at the end")?;
+    r.copies_hold()?;
     let last_view = r.view();
     let steps = r.a.hist.undo_len();
     for k in 0..steps {

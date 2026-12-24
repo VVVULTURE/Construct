@@ -1,0 +1,2881 @@
+//! Mass properties of a trimmed face, integrated in its own chart.
+//!
+//! A face is a region of its surface's `(u, v)` chart bounded by its
+//! pcurves. Green's theorem turns the integral over that region into one
+//! round its boundary:
+//!
+//! ```text
+//! ∬ f du dv = ∮ F dv,   F(u, v) = ∫ f(s, v) ds from u_ref to u
+//! ```
+//!
+//! so each quadrature node on a boundary loop carries an inner integral
+//! along `u` from a fixed `u_ref` to the node. Every sample of that inner
+//! integral is a point of the surface with its `n dA` and a weight, which
+//! is what the mass accumulators take: the region is never meshed and its
+//! boundary is the exact pcurves, whatever surface and whatever trim.
+//!
+//! The surfaces taken are those whose integrands are trigonometric
+//! polynomials or polynomials in the chart: the analytic ones, and lines
+//! and conics swept or revolved. Panels break at a pcurve's knots and at
+//! every quarter turn, where the ten-point Gauss rule integrates such an
+//! integrand to rounding. A short boundary panel on an analytic surface
+//! takes as few points as its error bound allows, and the inner integrals
+//! there, exact on quarter turns, are summed once. Every other boundary
+//! panel takes the ten-point Gauss and twenty-one-point Kronrod pair, along
+//! it and, where the inner rule is not exact, across, and only the panels
+//! whose two estimates miss are halved, along or across (Piessens et al.,
+//! QUADPACK, 1983), until what the panels miss in all is below a part in a
+//! million million of what the caller sums: a volume's flux integrands of
+//! the volume and its moments, an area's also `|n dA|`. Near a fold of a
+//! spline surface `|n|` dips almost to nothing between two nodes of an
+//! inner panel, and no uniform split takes `|n dA|` there quickly: an
+//! area's inner panel across such a dip is graded towards its bottom
+//! instead.
+//!
+//! A pcurve that lifts off its edge's own curve by more than a confusion
+//! distance, while its neighbour across the edge runs along the curve,
+//! would leave a slit in the boundary the divergence theorem closes over.
+//! The strip between the lifted pcurve and the curve is integrated with
+//! the face as a ruled surface, and a volume closes the strips' ends onto
+//! the curves' ends at each corner, so the faces still close; an area
+//! counts a strip as surface the face lacks, or takes it away where it
+//! lies back over the face.
+
+use core::f64::consts::FRAC_1_SQRT_2;
+use std::sync::OnceLock;
+
+use ogeom_core::{OgeomResult, Tolerances};
+use ogeom_geom::{
+    Curve, Curve2d as _, Curve3d as _, PlanarCurve, Surface as _, SurfaceGeometry,
+    Transformable as _,
+};
+use ogeom_math::{Point, Point2, Vector, Vector2, gauss_kronrod_21_rule, gauss_legendre_rule};
+use ogeom_topo::{EdgeRepr, Model, NodeData, Orientation, Shape};
+
+/// One pcurve piece of a boundary loop, walked from `t0` to `t1` and moved
+/// by `shift` in the chart: a whole number of periods where the walk
+/// crossed a periodic surface's join.
+#[derive(Clone)]
+struct Segment {
+    edge: Shape,
+    curve: PlanarCurve,
+    t0: f64,
+    t1: f64,
+    shift: Vector2,
+    /// The edge's own curve where the pcurve lifts off it by more than the
+    /// edge states, for the strip between the two.
+    ribbon: Option<Ribbon>,
+}
+
+/// An edge's curve, placed, which a piece's lifted pcurve runs beside
+/// instead of along. The face's neighbour across the edge is bounded by the
+/// curve, so the strip between the lifted pcurve and the curve is
+/// integrated with the face as a ruled surface, each ruling from a point of
+/// the lifted pcurve to its nearest point on the curve. The face, its
+/// strips and its neighbours' then close: what is left open is a gap no
+/// wider than the strip at each end of it.
+#[derive(Clone)]
+struct Ribbon {
+    curve: Curve,
+    range: (f64, f64),
+    /// The curve's parameter at the piece's start and end, the guesses the
+    /// nearest points are sought from.
+    ends: (f64, f64),
+    /// How far the piece was found to stand off the curve at most.
+    reach: f64,
+    /// How far a nearest point may lie before it is taken for a wrong one.
+    limit: f64,
+    /// Whether an area counts the strip: where the neighbour across the
+    /// edge is bounded by another curve than the piece, a curve with a
+    /// closed form it stands off by more than a hundred confusion
+    /// distances or any curve past what the edge states. A fitted curve's
+    /// own pieces within its tolerance bound the face as they lie, and the
+    /// strip, standing up from the surface as much as lying in it, is
+    /// counted by the volume alone, which needs it closed.
+    area: bool,
+    /// The curve's parameter nearest the lifted piece at [`FEET`] even
+    /// shares of the piece and its ends, each sought from the last, so a
+    /// nearest point is sought from where the strip's feet run and does
+    /// not jump to another stretch of the curve passing as near.
+    feet: Vec<f64>,
+    /// The piece's parameters where the feet cross one of the curve's
+    /// knots or come to rest at one of its ends: there the strip's
+    /// integrand changes piece, and the panels break.
+    breaks: Vec<f64>,
+    /// The strip's lobes in walking order, each as the piece's parameter
+    /// where it ends and whether it lies back over the face, which then
+    /// counts its area already: an area takes such a lobe away, and adds
+    /// one lying out past the face's edge or standing up from it. A lobe
+    /// ends where the piece crosses the curve and the rulings turn round,
+    /// or where their feet come to rest at an end of the curve; the last
+    /// ends with the piece. Read for an area only, the first time one is
+    /// asked; a volume takes the strip's `n dA` the same way either side.
+    lobes: OnceLock<Vec<(f64, bool)>>,
+}
+
+/// How many even steps along a piece its strip's feet are traced at.
+const FEET: u32 = 64;
+
+impl Ribbon {
+    /// Where to seek the nearest point from at `share` of the piece: read
+    /// off the traced feet.
+    fn guess(&self, share: f64) -> f64 {
+        let last = self.feet.len().saturating_sub(1);
+        if last == 0 {
+            return self.ends.0 + (self.ends.1 - self.ends.0) * share;
+        }
+        let x = share.clamp(0.0, 1.0) * f64::from(FEET);
+        // `x` lies in `[0, FEET]`, so its floor is a valid index.
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let k = (x.floor() as usize).min(last - 1);
+        #[allow(clippy::cast_precision_loss)]
+        let f = x - k as f64;
+        self.feet[k] + (self.feet[k + 1] - self.feet[k]) * f
+    }
+
+    /// The curve's parameter nearest `at`, by Newton's method from `guess`,
+    /// held to the curve's range.
+    fn foot(&self, at: Point, guess: f64, tol: Tolerances) -> OgeomResult<f64> {
+        foot_on(&self.curve, self.range, at, guess, tol)
+    }
+
+    /// Traces [`Ribbon::feet`] along a piece, each foot sought from the
+    /// last ones carried on, or from the curve's nearest sample where that
+    /// lands further than twice `seen`, the widest gap sampled so far; and
+    /// finds [`Ribbon::breaks`]. Returns how far the piece stands off the
+    /// curve at most, or `None` where it stands further than `widest`.
+    fn trace(
+        &mut self,
+        placed: &SurfaceGeometry,
+        segment: &Segment,
+        seen: f64,
+        widest: f64,
+        tol: Tolerances,
+    ) -> OgeomResult<Option<f64>> {
+        let lifted = |share: f64| -> OgeomResult<Point> {
+            let t = segment.t0 + (segment.t1 - segment.t0) * share;
+            let (at, _) = segment.at(t, tol)?;
+            let at = into_domain(placed, at);
+            placed.point_at(at.x, at.y, tol)
+        };
+        let off = |tau: f64, point: Point| -> OgeomResult<f64> {
+            Ok(self.curve.point_at(tau, tol)?.distance(point))
+        };
+        let mut feet: Vec<f64> = Vec::with_capacity(FEET as usize + 1);
+        let mut points = Vec::with_capacity(FEET as usize + 1);
+        let mut reach: f64 = 0.0;
+        for k in 0..=FEET {
+            let point = lifted(f64::from(k) / f64::from(FEET))?;
+            let guess = match feet.as_slice() {
+                [] => self.ends.0,
+                [one] => *one,
+                [.., a, b] => 2.0 * b - a,
+            };
+            let mut tau = self.foot(point, guess, tol)?;
+            let mut gap = off(tau, point)?;
+            if gap > 2.0 * seen.max(reach) {
+                let (from, _) = nearest_on(&self.curve, self.range, point, tol)?;
+                tau = self.foot(point, from, tol)?;
+                gap = off(tau, point)?;
+            }
+            if gap > widest {
+                return Ok(None);
+            }
+            reach = reach.max(gap);
+            feet.push(tau);
+            points.push(point);
+        }
+        // Where the feet pass a knot `kappa` of the curve, or leave or come
+        // to rest at an end of its range: the piece's point there lies on
+        // the plane through the curve's point at `kappa` square to it.
+        let (lo, hi) = (
+            self.range.0.min(self.range.1),
+            self.range.0.max(self.range.1),
+        );
+        let mut marks = spline_knots(&self.curve).unwrap_or_default();
+        marks.retain(|k| *k > lo && *k < hi);
+        marks.extend([lo, hi]);
+        let mut breaks = Vec::new();
+        for kappa in marks {
+            let d = self.curve.derivatives_at(kappa, 1, tol)?;
+            let (base, tangent) = (Point::ORIGIN + d[0], d[1]);
+            let side = |tau: f64| {
+                if tau == kappa {
+                    0.0
+                } else {
+                    (tau - kappa).signum()
+                }
+            };
+            for k in 0..FEET as usize {
+                if side(feet[k]) == side(feet[k + 1]) {
+                    continue;
+                }
+                let plane = |point: Point| (point - base).dot(tangent);
+                #[allow(clippy::cast_precision_loss)]
+                let (mut a, mut b) = (k as f64 / f64::from(FEET), (k + 1) as f64 / f64::from(FEET));
+                let (mut fa, mut fb) = (plane(points[k]), plane(points[k + 1]));
+                if fa * fb > 0.0 {
+                    continue;
+                }
+                // Regula falsi, the end held twice in a row halved.
+                let mut held = 0i8;
+                for _ in 0..60 {
+                    if fa == fb || b - a <= 1e-15 {
+                        break;
+                    }
+                    let c = (a * fb - b * fa) / (fb - fa);
+                    let fc = plane(lifted(c)?);
+                    if fc == 0.0 {
+                        (a, b) = (c, c);
+                        break;
+                    }
+                    if fc * fa < 0.0 {
+                        (b, fb) = (c, fc);
+                        if held == -1 {
+                            fa *= 0.5;
+                        }
+                        held = -1;
+                    } else {
+                        (a, fa) = (c, fc);
+                        if held == 1 {
+                            fb *= 0.5;
+                        }
+                        held = 1;
+                    }
+                }
+                breaks.push(segment.t0 + (segment.t1 - segment.t0) * f64::midpoint(a, b));
+            }
+        }
+        self.feet = feet;
+        self.breaks = breaks;
+        Ok(Some(reach))
+    }
+
+    /// The point of the curve nearest `at`, the curve's tangent there, how
+    /// fast that point moves along the curve as `at` moves by `moving`, and
+    /// whether it is held at an end of the edge's range, where it stands
+    /// still. `guess` starts the search.
+    fn nearest(
+        &self,
+        at: Point,
+        moving: Vector,
+        guess: f64,
+        tol: Tolerances,
+    ) -> OgeomResult<(Point, Vector, f64, bool)> {
+        let (lo, hi) = (
+            self.range.0.min(self.range.1),
+            self.range.0.max(self.range.1),
+        );
+        let tau = self.foot(at, guess, tol)?;
+        let d = self.curve.derivatives_at(tau, 2, tol)?;
+        let point = Point::ORIGIN + d[0];
+        if point.distance(at) > self.limit {
+            ogeom_core::ogeom_bail!(
+                NotDone,
+                "a boundary point found no nearest point on its edge's curve"
+            );
+        }
+        let slope = d[1].dot(d[1]) + (point - at).dot(d[2]);
+        let held = tau <= lo || tau >= hi;
+        // Differentiating `(C(tau) - at) . C'(tau) = 0` along the piece.
+        let rate = if held || slope <= 0.0 {
+            0.0
+        } else {
+            moving.dot(d[1]) / slope
+        };
+        Ok((point, d[1], rate, held))
+    }
+}
+
+/// The parameter of `curve` over `range` nearest `at`, by Newton's method
+/// from `guess`, held to the range.
+fn foot_on(
+    curve: &Curve,
+    range: (f64, f64),
+    at: Point,
+    guess: f64,
+    tol: Tolerances,
+) -> OgeomResult<f64> {
+    let (lo, hi) = (range.0.min(range.1), range.0.max(range.1));
+    let mut tau = guess.clamp(lo, hi);
+    for _ in 0..30 {
+        let d = curve.derivatives_at(tau, 2, tol)?;
+        let off = (Point::ORIGIN + d[0]) - at;
+        let slope = d[1].dot(d[1]) + off.dot(d[2]);
+        if slope <= 0.0 {
+            break;
+        }
+        let next = (tau - off.dot(d[1]) / slope).clamp(lo, hi);
+        let moved = (next - tau).abs();
+        tau = next;
+        if moved <= 1e-15 * (1.0 + tau.abs()) {
+            break;
+        }
+    }
+    Ok(tau)
+}
+
+impl Segment {
+    fn at(&self, t: f64, tol: Tolerances) -> OgeomResult<(Point2, Vector2)> {
+        let d = self.curve.derivatives_at(t, 1, tol)?;
+        Ok((Point2::ORIGIN + d[0] + self.shift, d[1]))
+    }
+}
+
+/// A face as its surface and the closed chart loops that bound it, each
+/// with the sign that makes its enclosed region count positive for the
+/// face's outer boundary and negative for a hole.
+#[derive(Clone)]
+pub(crate) struct ChartFace {
+    /// The surface placed as the face is less the placement's scale, which
+    /// `split` applies to every sample.
+    surface: SurfaceGeometry,
+    split: Split,
+    loops: Vec<(Vec<Segment>, f64)>,
+    /// The face's orientation: `-1` where it uses its surface reversed.
+    sign: f64,
+    /// Where the inner integrals start.
+    u_ref: f64,
+    /// The chart's size, for weighing a miss against it.
+    scale: f64,
+    /// The surface's own knot lines in `u` and in `v`, where panels break:
+    /// read once, not once per inner integral.
+    knot_lines: (Vec<f64>, Vec<f64>),
+    /// The straight chart steps closing each junction where one piece ends
+    /// short of where the next begins, as their start, their step and their
+    /// loop's sign. A fitted pcurve may end anywhere within its edge's
+    /// tolerance of the vertex, and an open loop's integral depends on
+    /// where the inner integrals start: a step of `dv` costs the strip from
+    /// `u_ref` across, the chart's whole width on a face wrapping round its
+    /// axis. Closed by these steps, every loop measures the region it
+    /// bounds whatever `u_ref` is.
+    bridges: Vec<(Point2, Vector2, f64)>,
+    /// Where a piece with a strip meets the next, the polygon closing the
+    /// strips' ends onto the curves' ends (see [`corner`]), and the sign
+    /// its loop counts with.
+    corners: Vec<(Vec<Point>, f64)>,
+}
+
+/// A face's chart loops, or `None` where they cannot be had exactly: a
+/// surface whose integrand is not a trigonometric polynomial, an edge
+/// without a pcurve on the face or whose pcurve strays from it further than
+/// [`BESIDE`] allows, or a loop whose pieces do not meet.
+pub(crate) fn chart_face(model: &Model, face: &Shape, tol: Tolerances) -> Option<ChartFace> {
+    loops_of(model, face, tol).ok().flatten()
+}
+
+/// Whether a surface's integrands are trigonometric polynomials in its
+/// chart, or polynomials: the analytic surfaces, and a line or conic swept
+/// or revolved. A spline's are neither, and a rule that integrates them to
+/// rounding costs more than the mesh.
+fn integrable(surface: &SurfaceGeometry) -> bool {
+    fn conic(curve: &Curve) -> bool {
+        match curve {
+            Curve::Line(_)
+            | Curve::Circle(_)
+            | Curve::Ellipse(_)
+            | Curve::Hyperbola(_)
+            | Curve::Parabola(_) => true,
+            Curve::Trimmed(trimmed) => conic(trimmed.basis()),
+            _ => false,
+        }
+    }
+    match surface {
+        SurfaceGeometry::Plane(_)
+        | SurfaceGeometry::Cylinder(_)
+        | SurfaceGeometry::Cone(_)
+        | SurfaceGeometry::Sphere(_)
+        | SurfaceGeometry::Torus(_) => true,
+        // A spline, and a spline curve swept or revolved, is a polynomial
+        // (or rational) piece by knot span: taken with the panels broken
+        // at its knots.
+        SurfaceGeometry::BSpline(_) => true,
+        SurfaceGeometry::Extrusion(e) => conic(e.curve()) || spline_knots(e.curve()).is_some(),
+        SurfaceGeometry::Revolution(r) => conic(r.curve()) || spline_knots(r.curve()).is_some(),
+        _ => false,
+    }
+}
+
+/// A spline curve's distinct knots, through a trim.
+fn spline_knots(curve: &Curve) -> Option<Vec<f64>> {
+    match curve {
+        Curve::BSpline(b) => Some(b.knots().distinct().into_iter().map(|(k, _)| k).collect()),
+        Curve::Trimmed(t) => spline_knots(t.basis()),
+        _ => None,
+    }
+}
+
+/// Where a surface's integrand changes piece: its knot lines in `u` and
+/// in `v`.
+fn knot_lines(surface: &SurfaceGeometry) -> (Vec<f64>, Vec<f64>) {
+    let distinct = |k: &ogeom_math::KnotVector| -> Vec<f64> {
+        k.distinct().into_iter().map(|(x, _)| x).collect()
+    };
+    match surface {
+        SurfaceGeometry::BSpline(b) => (distinct(b.u_knots()), distinct(b.v_knots())),
+        SurfaceGeometry::Extrusion(e) => (spline_knots(e.curve()).unwrap_or_default(), Vec::new()),
+        SurfaceGeometry::Revolution(r) => (Vec::new(), spline_knots(r.curve()).unwrap_or_default()),
+        _ => (Vec::new(), Vec::new()),
+    }
+}
+
+fn loops_of(model: &Model, face: &Shape, tol: Tolerances) -> OgeomResult<Option<ChartFace>> {
+    let Some(NodeData::Face(data)) = model.node(face).map(|n| n.data()) else {
+        return Ok(None);
+    };
+    let Some(surface) = model.geometry().surface(data.surface) else {
+        return Ok(None);
+    };
+    if !integrable(surface) {
+        return Ok(None);
+    }
+    let Some(walked) = walked(model, face, true, tol)? else {
+        return Ok(None);
+    };
+    let ((u0, u1), (v0, v1)) = surface.domain();
+    let u_ref = if surface.is_periodic_u() {
+        walked.lo.x
+    } else {
+        walked.lo.x.clamp(u0, u1)
+    };
+    let knot_lines = knot_lines(&walked.placed);
+    let period = Vector2::new(
+        if surface.is_periodic_u() {
+            u1 - u0
+        } else {
+            0.0
+        },
+        if surface.is_periodic_v() {
+            v1 - v0
+        } else {
+            0.0
+        },
+    );
+    let Walked {
+        placed,
+        split,
+        loops,
+        scale,
+        ..
+    } = walked;
+    let mut bridges = Vec::new();
+    for (segments, region) in &loops {
+        for (k, segment) in segments.iter().enumerate() {
+            let next = &segments[(k + 1) % segments.len()];
+            let (end, _) = segment.at(segment.t1, tol)?;
+            let (start, _) = next.at(next.t0, tol)?;
+            // A loop wrapping round a periodic chart closes a whole period
+            // from where it began; only what is left over is a step.
+            let gap = start - end;
+            let step = gap - fold(gap, period);
+            if step.y != 0.0 {
+                bridges.push((end, step, *region));
+            }
+        }
+    }
+    let sign = split.handedness()
+        * if face.orientation() == Orientation::Reversed {
+            -1.0
+        } else {
+            1.0
+        };
+    let mut corners = Vec::new();
+    for (segments, region) in &loops {
+        for (k, segment) in segments.iter().enumerate() {
+            let next = &segments[(k + 1) % segments.len()];
+            if let Some(polygon) = corner(&placed, segment, next, period, tol) {
+                corners.push((polygon, sign * region));
+            }
+        }
+    }
+    Ok(Some(ChartFace {
+        knot_lines,
+        bridges,
+        corners,
+        surface: placed,
+        loops,
+        sign,
+        u_ref,
+        scale,
+        split,
+    }))
+}
+
+/// The polygon closing a face's boundary where `segment` meets `next`
+/// and either has a strip, or `None` where neither has one.
+///
+/// Walked as the face's boundary runs, the strips end in rulings from the
+/// lifted pieces' ends to their feet on the curves, and the face's own
+/// boundary steps from one lifted end to the other; the neighbours across
+/// the two edges end on the curves' own ends instead. The polygon runs
+/// from the first strip's last foot along its curve to the curve's end, on
+/// to the next curve's start and along it to the next strip's first foot,
+/// then back up that ruling, across the step and down the first ruling.
+/// Integrated with the face it leaves the face ending on the curves' ends,
+/// as its neighbours do. A piece without a strip lies along its curve and
+/// stands for it, its lifted end for the curve's end.
+fn corner(
+    placed: &SurfaceGeometry,
+    segment: &Segment,
+    next: &Segment,
+    period: Vector2,
+    tol: Tolerances,
+) -> Option<Vec<Point>> {
+    const PIECES: u32 = 4;
+    if segment.ribbon.is_none() && next.ribbon.is_none() {
+        return None;
+    }
+    let lift = |at: Point2| -> Option<Point> {
+        let at = into_domain(placed, at);
+        placed.point_at(at.x, at.y, tol).ok()
+    };
+    let (end, _) = segment.at(segment.t1, tol).ok()?;
+    let (start, _) = next.at(next.t0, tol).ok()?;
+    let (last, first) = (lift(end)?, lift(start)?);
+    let along = |ribbon: &Ribbon, from: f64, to: f64| -> Option<Vec<Point>> {
+        (0..=PIECES)
+            .map(|j| {
+                let tau = from + (to - from) * f64::from(j) / f64::from(PIECES);
+                ribbon.curve.point_at(tau, tol).ok()
+            })
+            .collect()
+    };
+    let mut polygon = Vec::new();
+    match &segment.ribbon {
+        Some(ribbon) => {
+            let foot = ribbon.foot(last, ribbon.guess(1.0), tol).ok()?;
+            polygon.extend(along(ribbon, foot, ribbon.ends.1)?);
+        }
+        None => polygon.push(last),
+    }
+    if let Some(ribbon) = &next.ribbon {
+        let foot = ribbon.foot(first, ribbon.guess(0.0), tol).ok()?;
+        polygon.extend(along(ribbon, ribbon.ends.0, foot)?);
+    }
+    polygon.push(first);
+    // Back across the step from the next piece's start to this one's end.
+    let gap = start - end;
+    let step = gap - fold(gap, period);
+    for j in 1..PIECES {
+        polygon.push(lift(end + step * (1.0 - f64::from(j) / f64::from(PIECES)))?);
+    }
+    if segment.ribbon.is_some() {
+        polygon.push(last);
+    }
+    Some(polygon)
+}
+
+/// A piece's strip split into lobes where the piece crosses its edge's
+/// curve (see [`Ribbon::lobes`]), and where its rulings' feet come to rest
+/// at an end of the curve. A lobe lies back over the face where its
+/// rulings, read at a few points, run on the whole within half a right
+/// angle of straight into the face. Each lobe is one answer and its ends
+/// break the panels, so the strip's area is smooth across every panel and
+/// every node of a panel counts it the same way.
+fn lobes(
+    placed: &SurfaceGeometry,
+    segment: &Segment,
+    ribbon: &Ribbon,
+    region: f64,
+    tol: Tolerances,
+) -> Vec<(f64, bool)> {
+    // The face lies to the left of the walk in the chart where the region
+    // counts positive.
+    let turn = region * (segment.t1 - segment.t0).signum();
+    // The ruling at `t`, the unit direction into the face there, and
+    // whether the ruling's foot is held at an end of the curve.
+    let ruling = |t: f64| -> Option<(Vector, Vector, bool)> {
+        let (at, d) = segment.at(t, tol).ok()?;
+        let at = into_domain(placed, at);
+        let (point, du, dv) = placed.point_d1_at(at.x, at.y, tol).ok()?;
+        let share = if segment.t1 == segment.t0 {
+            0.0
+        } else {
+            (t - segment.t0) / (segment.t1 - segment.t0)
+        };
+        let guess = ribbon.guess(share);
+        let (target, _, _, held) = ribbon
+            .nearest(point, du * d.x + dv * d.y, guess, tol)
+            .ok()?;
+        let inward = (dv * d.x - du * d.y) * turn;
+        let length = inward.magnitude();
+        (length > 0.0).then(|| (target - point, inward / length, held))
+    };
+    const SAMPLES: u32 = 32;
+    let at = |k: u32| segment.t0 + (segment.t1 - segment.t0) * f64::from(k) / f64::from(SAMPLES);
+    let mut ends = Vec::new();
+    // The last sample read: where, its ruling, and whether its foot was held.
+    let mut last: Option<(f64, Vector, bool)> = None;
+    for k in 0..=SAMPLES {
+        let Some((across, _, held)) = ruling(at(k)) else {
+            continue;
+        };
+        if let Some((from, before, was_held)) = last {
+            let turned = across.dot(before) < 0.0;
+            if turned || held != was_held {
+                // Where the rulings shrink to nothing and turn round, or
+                // where the foot comes to rest, by bisection.
+                let changed = |x: &(Vector, Vector, bool)| {
+                    if turned {
+                        x.0.dot(before) < 0.0
+                    } else {
+                        x.2 != was_held
+                    }
+                };
+                let (mut lo, mut hi) = (from, at(k));
+                for _ in 0..50 {
+                    let mid = f64::midpoint(lo, hi);
+                    match ruling(mid) {
+                        Some(x) if !changed(&x) => lo = mid,
+                        Some(_) => hi = mid,
+                        None => break,
+                    }
+                }
+                let end = f64::midpoint(lo, hi);
+                if end != segment.t0 && end != segment.t1 {
+                    ends.push(end);
+                }
+            }
+        }
+        let before = match last {
+            Some((_, before, _)) if across.magnitude() == 0.0 => before,
+            _ => across,
+        };
+        last = Some((at(k), before, held));
+    }
+    ends.push(segment.t1);
+    let mut start = segment.t0;
+    let mut out = Vec::with_capacity(ends.len());
+    for end in ends {
+        let (mut into, mut width) = (0.0, 0.0);
+        for k in 1..=5 {
+            if let Some((across, inward, _)) = ruling(start + (end - start) * f64::from(k) / 6.0) {
+                into += across.dot(inward);
+                width += across.magnitude();
+            }
+        }
+        out.push((end, into > FRAC_1_SQRT_2 * width));
+        start = end;
+    }
+    out
+}
+
+/// A face's placement taken apart as `p -> magnify * rigid(p)`: a rigid
+/// motion, possibly reflecting, then a uniform scale about the origin.
+///
+/// The pcurves are the unplaced surface's, and a placed surface keeps its
+/// chart under a rigid motion but not under a scale, which stretches a
+/// length parameter (a plane's, a cylinder's height) under them. So a face
+/// is walked and integrated on its surface placed by `rigid`, and each
+/// sample is carried into the world by `magnify`: a point by the factor, an
+/// `n dA` by its square.
+#[derive(Clone, Copy)]
+pub(crate) struct Split {
+    rigid: ogeom_math::Transform,
+    magnify: f64,
+    /// `-1` where the placement reflects: the placed chart's own normal
+    /// then points against the face's.
+    handedness: f64,
+}
+
+impl Split {
+    /// `placement` taken apart, or `None` for one with no usable scale.
+    pub(crate) fn of(placement: &ogeom_math::Transform) -> Option<Self> {
+        let scale = placement.scale_factor();
+        let magnify = scale.abs();
+        if !magnify.is_finite() || magnify == 0.0 {
+            return None;
+        }
+        let handedness = if placement.preserves_handedness() {
+            1.0
+        } else {
+            -1.0
+        };
+        let rigid = if scale == 1.0 {
+            *placement
+        } else {
+            ogeom_math::Transform::from_parts(
+                placement.linear() * scale.signum(),
+                1.0,
+                placement.translation_vector() * (1.0 / magnify),
+                1e-9,
+            )
+            .ok()?
+        };
+        Some(Self {
+            rigid,
+            magnify,
+            handedness,
+        })
+    }
+
+    /// The face's placement less its scale.
+    pub(crate) const fn rigid(&self) -> &ogeom_math::Transform {
+        &self.rigid
+    }
+
+    /// `1`, or `-1` where the placement reflects.
+    pub(crate) const fn handedness(&self) -> f64 {
+        self.handedness
+    }
+
+    /// Another placement under the same scale with it taken out: where a
+    /// curve of the face's own boundary stands against the surface placed
+    /// by [`Split::rigid`].
+    fn unscaled(&self, placement: &ogeom_math::Transform) -> OgeomResult<ogeom_math::Transform> {
+        if self.magnify == 1.0 {
+            return Ok(*placement);
+        }
+        ogeom_math::Transform::from_parts(
+            placement.linear(),
+            placement.scale_factor() / self.magnify,
+            placement.translation_vector() * (1.0 / self.magnify),
+            1e-9,
+        )
+    }
+
+    /// A point of the rigidly placed face carried into the world.
+    pub(crate) fn point(&self, p: Point) -> Point {
+        if self.magnify == 1.0 {
+            return p;
+        }
+        Point::from_vector(p.to_vector() * self.magnify)
+    }
+
+    /// A world point carried back beside the rigidly placed face.
+    pub(crate) fn unpoint(&self, p: Point) -> Point {
+        if self.magnify == 1.0 {
+            return p;
+        }
+        Point::from_vector(p.to_vector() * (1.0 / self.magnify))
+    }
+
+    /// An `n dA` of the rigidly placed face carried into the world.
+    pub(crate) fn area(&self, n_da: Vector) -> Vector {
+        n_da * (self.magnify * self.magnify)
+    }
+}
+
+/// Whether a pcurve of the face runs beside its edge's curve (see
+/// [`Fit::Beside`]) further than a confusion distance: the region its
+/// pcurves bound then leaves a strip open against the neighbour across
+/// that edge, which only the chart loops close. Only edges stating that
+/// much are read.
+pub(crate) fn runs_wide_of_an_edge(
+    model: &Model,
+    face: &Shape,
+    tol: Tolerances,
+) -> OgeomResult<bool> {
+    let Some(NodeData::Face(data)) = model.node(face).map(|n| n.data()) else {
+        return Ok(false);
+    };
+    let Some(surface) = model.geometry().surface(data.surface) else {
+        return Ok(false);
+    };
+    let mut placed = None;
+    for wire in model.ordered_children_of(face)? {
+        for edge in model.ordered_children_of(&wire)? {
+            let Some(edge_data) = model.node(&edge).and_then(|n| n.data().as_edge()) else {
+                continue;
+            };
+            if edge_data.tolerance.get() <= tol.confusion() {
+                continue;
+            }
+            let (ids, range) = match edge_data.pcurve_for(data.surface, edge.location()) {
+                Some(EdgeRepr::PCurve { curve, range, .. }) => (vec![*curve], *range),
+                Some(EdgeRepr::Seam {
+                    forward,
+                    reversed,
+                    range,
+                    ..
+                }) => (vec![*forward, *reversed], *range),
+                _ => continue,
+            };
+            if placed.is_none() {
+                let Some(split) = Split::of(&face.transform(model.datums())?) else {
+                    return Ok(false);
+                };
+                placed = Some((surface.clone().transformed(split.rigid(), tol)?, split));
+            }
+            let Some((placed, split)) = placed.as_ref() else {
+                continue;
+            };
+            for id in ids {
+                let Some(curve) = model.geometry().pcurve(id) else {
+                    continue;
+                };
+                let segment = Segment {
+                    edge: edge.clone(),
+                    curve: curve.clone(),
+                    t0: range.0,
+                    t1: range.1,
+                    shift: Vector2::new(0.0, 0.0),
+                    ribbon: None,
+                };
+                if let Fit::Beside(ribbon) =
+                    fit_to_edge(model, &edge, placed, split, &segment, tol)?
+                    && ribbon.reach > tol.confusion()
+                {
+                    return Ok(true);
+                }
+            }
+        }
+    }
+    Ok(false)
+}
+
+/// A face's boundary walked into closed chart loops.
+struct Walked {
+    /// The surface, placed as the face is less the placement's scale.
+    placed: SurfaceGeometry,
+    /// The face's placement taken apart.
+    split: Split,
+    /// Each loop, with the sign that turns it round its region: `1` where
+    /// the face lies to the left of the walk, `-1` where to the right.
+    loops: Vec<(Vec<Segment>, f64)>,
+    /// The chart's lower corner and its size.
+    lo: Point2,
+    scale: f64,
+}
+
+/// Points along a face's boundary, each with its edge and the chart
+/// direction the face lies in from there, read off the walked loops'
+/// windings. `None` where the boundary cannot be walked into closed loops.
+pub(crate) fn material_sides(
+    model: &Model,
+    face: &Shape,
+    tol: Tolerances,
+) -> Option<Vec<(Shape, Point2, Vector2)>> {
+    let walked = walked(model, face, false, tol).ok()??;
+    let mut out = Vec::new();
+    for (segments, region) in &walked.loops {
+        for segment in segments {
+            for k in 1..=4 {
+                let t = segment.t0 + (segment.t1 - segment.t0) * f64::from(k) / 5.0;
+                let (at, d) = segment.at(t, tol).ok()?;
+                let heading = if segment.t1 < segment.t0 { -d } else { d };
+                out.push((segment.edge.clone(), at, heading.perpendicular() * *region));
+            }
+        }
+    }
+    Some(out)
+}
+
+/// A face's loops in its chart, or `None` where they cannot be had: an
+/// edge without a pcurve on the face, or a loop whose pieces do not meet;
+/// and where `strict`, a pcurve straying from its edge.
+fn walked(
+    model: &Model,
+    face: &Shape,
+    strict: bool,
+    tol: Tolerances,
+) -> OgeomResult<Option<Walked>> {
+    let Some(NodeData::Face(data)) = model.node(face).map(|n| n.data()) else {
+        return Ok(None);
+    };
+    let Some(surface) = model.geometry().surface(data.surface) else {
+        return Ok(None);
+    };
+    // The pcurves are the unplaced surface's, which a rigid placement
+    // keeps the chart of; the scale is applied to the samples.
+    let Some(split) = Split::of(&face.transform(model.datums())?) else {
+        return Ok(None);
+    };
+    let placed = surface.clone().transformed(split.rigid(), tol)?;
+    let ((u0, u1), (v0, v1)) = surface.domain();
+    let period = Vector2::new(
+        if surface.is_periodic_u() {
+            u1 - u0
+        } else {
+            0.0
+        },
+        if surface.is_periodic_v() {
+            v1 - v0
+        } else {
+            0.0
+        },
+    );
+
+    let mut loops = Vec::new();
+    for wire in model.ordered_children_of(face)? {
+        let Some(segments) = walk(
+            model,
+            data.surface,
+            &placed,
+            &split,
+            &wire,
+            period,
+            strict,
+            tol,
+        )?
+        else {
+            return Ok(None);
+        };
+        loops.push(segments);
+    }
+    if loops.is_empty() {
+        return Ok(None);
+    }
+
+    // The chart's extent, from a few points of every piece.
+    let (mut lo, mut hi) = (
+        Point2::new(f64::INFINITY, f64::INFINITY),
+        Point2::new(f64::NEG_INFINITY, f64::NEG_INFINITY),
+    );
+    for segments in &loops {
+        for segment in segments {
+            for k in 0..=4 {
+                let t = segment.t0 + (segment.t1 - segment.t0) * f64::from(k) / 4.0;
+                let (p, _) = segment.at(t, tol)?;
+                lo = Point2::new(lo.x.min(p.x), lo.y.min(p.y));
+                hi = Point2::new(hi.x.max(p.x), hi.y.max(p.y));
+            }
+        }
+    }
+    let scale = (hi.x - lo.x).max(hi.y - lo.y);
+    if !scale.is_finite() || scale <= 0.0 {
+        return Ok(None);
+    }
+
+    // Each loop must close, piece to piece, to a millionth of the chart, or
+    // to what the two edges meeting there own: fitted sections each miss
+    // their junction by up to their stated tolerance, possibly opposite
+    // ways, and the vertex there holds both ends within its tolerance, so
+    // they may stand its diameter apart. The chart reads that slack
+    // through the surface's stretch there.
+    let reach = scale * 1e-6 + tol.parametric();
+    let owned = |edge: &Shape| {
+        let own = model
+            .node(edge)
+            .and_then(|n| n.data().as_edge())
+            .map_or(0.0, |d| d.tolerance.get());
+        let ends = crate::edge_vertices(model, edge)
+            .ok()
+            .flatten()
+            .map_or(0.0, |(a, b)| {
+                [a, b]
+                    .iter()
+                    .filter_map(|v| model.node(v).and_then(|n| n.data().as_vertex()))
+                    .map(|d| d.tolerance.get())
+                    .fold(0.0, f64::max)
+            });
+        (own, ends)
+    };
+    for segments in &loops {
+        for (k, segment) in segments.iter().enumerate() {
+            let next = &segments[(k + 1) % segments.len()];
+            let (end, _) = segment.at(segment.t1, tol)?;
+            let (start, _) = next.at(next.t0, tol)?;
+            let (a, b) = (owned(&segment.edge), owned(&next.edge));
+            let slack = (a.0 + b.0).max(2.0 * a.1).max(2.0 * b.1);
+            let stretch = placed.d1_at(end.x, end.y, tol).map_or(1.0, |(du, dv)| {
+                du.magnitude().min(dv.magnitude()).max(tol.confusion())
+            });
+            if end.distance(start) > reach + slack / stretch
+                && !within_one_vertex(
+                    model,
+                    face,
+                    surface,
+                    (&segment.edge, &next.edge),
+                    (end, start),
+                    tol,
+                )?
+            {
+                return Ok(None);
+            }
+        }
+    }
+
+    // Which loop is the boundary and which the holes: the boundary encloses
+    // the most chart, whichever way each was wound, and its winding says
+    // which side of the walk the face lies on. A spline is integrated
+    // knot span by knot span: one rule across a closed spline of many spans
+    // can miss its area entirely and give the wrong winding.
+    let mut areas = Vec::with_capacity(loops.len());
+    for segments in &loops {
+        let mut area = 0.0;
+        for segment in segments {
+            let (lo, hi) = (segment.t0.min(segment.t1), segment.t0.max(segment.t1));
+            let mut breaks = vec![segment.t0, segment.t1];
+            if let PlanarCurve::BSpline(spline) = &segment.curve {
+                breaks.extend(
+                    spline
+                        .knots()
+                        .distinct()
+                        .into_iter()
+                        .map(|(k, _)| k)
+                        .filter(|k| *k > lo && *k < hi),
+                );
+            }
+            breaks.sort_by(f64::total_cmp);
+            if segment.t1 < segment.t0 {
+                breaks.reverse();
+            }
+            for pair in breaks.windows(2) {
+                for (t, w) in gauss_legendre_rule(pair[0], pair[1]) {
+                    let (p, d) = segment.at(t, tol)?;
+                    area += p.x * d.y * w;
+                }
+            }
+        }
+        // Closed as the integrand closes it: each junction's step, less
+        // any whole period a loop round a periodic chart wraps by. The
+        // pieces alone are an open path, whose `x dy` hangs on where the
+        // chart's origin lies by the junctions' gaps times their distance
+        // from it, which on a narrow face far from the origin is more than
+        // the face's own area, and turns its winding.
+        for (k, segment) in segments.iter().enumerate() {
+            let next = &segments[(k + 1) % segments.len()];
+            let (end, _) = segment.at(segment.t1, tol)?;
+            let (start, _) = next.at(next.t0, tol)?;
+            let gap = start - end;
+            let step = gap - fold(gap, period);
+            area += step.x.mul_add(0.5, end.x) * step.y;
+        }
+        areas.push(area);
+    }
+    let Some(outer) = (0..areas.len()).max_by(|a, b| areas[*a].abs().total_cmp(&areas[*b].abs()))
+    else {
+        return Ok(None);
+    };
+    let loops = loops
+        .into_iter()
+        .zip(&areas)
+        .enumerate()
+        .map(|(k, (segments, area))| {
+            let region = if k == outer { 1.0 } else { -1.0 };
+            (segments, region * area.signum())
+        })
+        .collect();
+    Ok(Some(Walked {
+        placed,
+        split,
+        loops,
+        lo,
+        scale,
+    }))
+}
+
+/// Whether a joint's two chart ends, `ends`, are the one vertex the two
+/// edges share, where the chart stretches past what the vertex's radius
+/// reads as there: each end lies within the vertex's radius (its own and
+/// the looser edge's) on the surface, and so does the straight stretch of
+/// chart between them, read as an edge is at seventeen points. The curves a
+/// file closes on one vertex can stop either side of it, each within the
+/// radius, and on a cylinder narrower than the radius they stand a quarter
+/// turn apart in the chart. Nothing of the face between them leaves the
+/// vertex, and the stretch closes the loop there.
+fn within_one_vertex(
+    model: &Model,
+    face: &Shape,
+    surface: &SurfaceGeometry,
+    (one, other): (&Shape, &Shape),
+    (end, start): (Point2, Point2),
+    tol: Tolerances,
+) -> OgeomResult<bool> {
+    let (Some((a0, a1)), Some((b0, b1))) = (
+        crate::edge_vertices(model, one)?,
+        crate::edge_vertices(model, other)?,
+    ) else {
+        return Ok(false);
+    };
+    let edge_tolerance = |e: &Shape| {
+        model
+            .node(e)
+            .and_then(|n| n.data().as_edge())
+            .map_or(0.0, |d| d.tolerance.get())
+    };
+    let placement = face.transform(model.datums())?;
+    // Two edges may share both their vertices (a sliver of two rulings and
+    // an arc closing on one of them): each shared one is asked.
+    for shared in [a0, a1]
+        .into_iter()
+        .filter(|a| a.node() == b0.node() || a.node() == b1.node())
+    {
+        let Some(vertex) = model.node(&shared).and_then(|n| n.data().as_vertex()) else {
+            continue;
+        };
+        let at = shared.transform(model.datums())?.apply(vertex.point);
+        let within = vertex.tolerance.get() + edge_tolerance(one).max(edge_tolerance(other));
+        let mut inside = true;
+        for k in 0..=16 {
+            let t = f64::from(k) / 16.0;
+            let p = Point2::new(end.x + (start.x - end.x) * t, end.y + (start.y - end.y) * t);
+            inside &= surface
+                .point_at(p.x, p.y, tol)
+                .is_ok_and(|on| placement.apply(on).distance(at) <= within);
+            if !inside {
+                break;
+            }
+        }
+        if inside {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// A wire's pcurve pieces in walking order, or `None` where one is missing.
+///
+/// A seam bounds its face twice, once down each side of the chart; which
+/// side an occurrence takes is the one continuing the point already walked
+/// to, so the walk starts off a seam where it can. A piece that starts a
+/// whole period from where the last one ended is moved by that period.
+#[allow(clippy::too_many_arguments)]
+fn walk(
+    model: &Model,
+    surface: ogeom_topo::SurfaceId,
+    placed: &SurfaceGeometry,
+    split: &Split,
+    wire: &Shape,
+    period: Vector2,
+    strict: bool,
+    tol: Tolerances,
+) -> OgeomResult<Option<Vec<Segment>>> {
+    // The periods the chart closes over, whether or not it repeats.
+    let ((u0, u1), (v0, v1)) = placed.domain();
+    let closure = Vector2::new(
+        if period.x > 0.0 || placed.is_closed_u(tol) {
+            u1 - u0
+        } else {
+            0.0
+        },
+        if period.y > 0.0 || placed.is_closed_v(tol) {
+            v1 - v0
+        } else {
+            0.0
+        },
+    );
+    if closure == period {
+        return walk_folding(model, surface, placed, split, wire, period, strict, tol);
+    }
+    // On a chart that closes without repeating, a file may state a piece
+    // whole periods off the window, or a seam's far side whole periods
+    // further than the one it stands from its near side: the same points.
+    // The loop is walked folding every piece by whole periods onto it, as
+    // on a chart that repeats, and then moved whole periods onto the
+    // window; it is read so where every piece then lies on a stretch the
+    // window covers, and as stated otherwise.
+    let Some(mut segments) =
+        walk_folding(model, surface, placed, split, wire, closure, strict, tol)?
+    else {
+        return walk_folding(model, surface, placed, split, wire, period, strict, tol);
+    };
+    let mut lo = Point2::new(f64::INFINITY, f64::INFINITY);
+    for sg in &segments {
+        for t in [sg.t0, sg.t1] {
+            let p = sg.at(t, tol)?.0;
+            lo = Point2::new(lo.x.min(p.x), lo.y.min(p.y));
+        }
+    }
+    let slack = tol.parametric();
+    let by = fold(
+        Vector2::new(
+            if period.x == 0.0 {
+                u0 - lo.x + slack
+            } else {
+                0.0
+            },
+            if period.y == 0.0 {
+                v0 - lo.y + slack
+            } else {
+                0.0
+            },
+        ),
+        closure,
+    );
+    let mut home = true;
+    for sg in &mut segments {
+        sg.shift += by;
+        for k in 0..=4 {
+            let t = sg.t0 + (sg.t1 - sg.t0) * f64::from(k) / 4.0;
+            let p = sg.at(t, tol)?.0;
+            home &= (period.x > 0.0 || (p.x >= u0 - slack && p.x <= u1 + slack))
+                && (period.y > 0.0 || (p.y >= v0 - slack && p.y <= v1 + slack));
+        }
+    }
+    if home {
+        return Ok(Some(segments));
+    }
+    walk_folding(model, surface, placed, split, wire, period, strict, tol)
+}
+
+/// [`walk`] folding each piece by whole multiples of `period` onto the
+/// point walked to.
+#[allow(clippy::too_many_arguments)]
+fn walk_folding(
+    model: &Model,
+    surface: ogeom_topo::SurfaceId,
+    placed: &SurfaceGeometry,
+    split: &Split,
+    wire: &Shape,
+    period: Vector2,
+    strict: bool,
+    tol: Tolerances,
+) -> OgeomResult<Option<Vec<Segment>>> {
+    let mut edges = model.ordered_children_of(wire)?;
+    let is_seam = |e: &Shape| {
+        model
+            .node(e)
+            .and_then(|n| n.data().as_edge())
+            .and_then(|d| d.pcurve_for(surface, e.location()))
+            .is_some_and(|r| matches!(r, EdgeRepr::Seam { .. }))
+    };
+    if let Some(start) = edges.iter().position(|e| !is_seam(e)) {
+        edges.rotate_left(start);
+    }
+    let mut segments: Vec<Segment> = Vec::with_capacity(edges.len());
+    let mut last: Option<Point2> = None;
+    for edge in &edges {
+        let Some(repr) = model
+            .node(edge)
+            .and_then(|n| n.data().as_edge())
+            .and_then(|d| d.pcurve_for(surface, edge.location()))
+        else {
+            return Ok(None);
+        };
+        let reversed = edge.orientation() == Orientation::Reversed;
+        let (ids, range) = match repr {
+            EdgeRepr::PCurve { curve, range, .. } => (vec![*curve], *range),
+            EdgeRepr::Seam {
+                forward,
+                reversed: back,
+                range,
+                ..
+            } => {
+                let preferred = if reversed {
+                    [*back, *forward]
+                } else {
+                    [*forward, *back]
+                };
+                (preferred.to_vec(), *range)
+            }
+            _ => return Ok(None),
+        };
+        let (t0, t1) = if reversed { (range.1, range.0) } else { range };
+        // Of the candidate sides, the one whose start lies nearest the walk,
+        // after folding by whole periods.
+        let mut best: Option<(f64, Segment)> = None;
+        for id in ids {
+            let Some(curve) = model.geometry().pcurve(id) else {
+                return Ok(None);
+            };
+            let start = Point2::ORIGIN + curve.derivatives_at(t0, 0, tol)?[0];
+            let shift = match last {
+                Some(at) => fold(at - start, period),
+                None => Vector2::new(0.0, 0.0),
+            };
+            let miss = last.map_or(0.0, |at| (start + shift).distance(at));
+            if best.as_ref().is_none_or(|(held, _)| miss < *held) {
+                best = Some((
+                    miss,
+                    Segment {
+                        edge: edge.clone(),
+                        curve: curve.clone(),
+                        t0,
+                        t1,
+                        shift,
+                        ribbon: None,
+                    },
+                ));
+            }
+        }
+        let Some((_, mut segment)) = best else {
+            return Ok(None);
+        };
+        if strict {
+            match fit_to_edge(model, edge, placed, split, &segment, tol)? {
+                Fit::Along => {}
+                Fit::Beside(ribbon) => segment.ribbon = Some(*ribbon),
+                Fit::Off => return Ok(None),
+            }
+        }
+        last = Some(segment.at(segment.t1, tol)?.0);
+        segments.push(segment);
+    }
+    if segments.is_empty() {
+        return Ok(None);
+    }
+    Ok(Some(segments))
+}
+
+/// How far, in confusion distances, a piece's lifted pcurve on a curve
+/// with a closed form may run beside the curve past what the edge states,
+/// and still be integrated with the strip between them: a thousandth of a
+/// millimetre at millimetre tolerances. The strip's rulings are straight,
+/// and a ruled strip of width `w` departs from any smooth surface through
+/// both its sides by about `w^2` times the curvature, so what it leaves
+/// out of a volume goes as `w^3`.
+const BESIDE: f64 = 1e4;
+
+/// How a piece's lifted pcurve lies against its edge's own curve.
+enum Fit {
+    /// Along it, to a confusion distance; or the edge has no curve of its
+    /// own (a pole) to stray from; or further than [`BESIDE`] confusion
+    /// distances but within the edge's stated tolerance, which then owns
+    /// the gap.
+    Along,
+    /// Beside it, further than a confusion distance but within the edge's
+    /// stated tolerance, or on a curve with a closed form within [`BESIDE`]
+    /// confusion distances: a fitted section, or a curve whose edge took a
+    /// curve close by for its own, or a chord standing for an arc. The
+    /// strip between is integrated with the face.
+    Beside(Box<Ribbon>),
+    /// Further: the region the pcurve bounds is not the face's, and the
+    /// face is left to the mesh, which takes its boundary from the edge.
+    Off,
+}
+
+/// How a piece's pcurve, lifted through the surface, lies against its
+/// edge's own curve. The two curves need not share a parameter, so each
+/// lifted point is measured against the nearest point of the edge's curve
+/// over its range.
+fn fit_to_edge(
+    model: &Model,
+    edge: &Shape,
+    placed: &SurfaceGeometry,
+    split: &Split,
+    segment: &Segment,
+    tol: Tolerances,
+) -> OgeomResult<Fit> {
+    let Some(EdgeRepr::Curve3d { curve, range, .. }) = model
+        .node(edge)
+        .and_then(|n| n.data().as_edge())
+        .and_then(|d| d.curve3d())
+    else {
+        return Ok(Fit::Along);
+    };
+    let Some(curve) = model.geometry().curve(*curve) else {
+        return Ok(Fit::Off);
+    };
+    let curve = curve
+        .clone()
+        .transformed(&split.unscaled(&edge.transform(model.datums())?)?, tol)?;
+    let stated = model
+        .node(edge)
+        .and_then(|n| n.data().as_edge())
+        .map_or(0.0, |d| d.tolerance.get());
+    let reach = (tol.confusion() * 100.0).max(stated);
+    let lifted = |t: f64| -> OgeomResult<Point> {
+        let (at, _) = segment.at(t, tol)?;
+        let at = into_domain(placed, at);
+        placed.point_at(at.x, at.y, tol)
+    };
+    let mut seen: f64 = 0.0;
+    let mut within_stated = true;
+    for k in 1..=5 {
+        let t = segment.t0 + (segment.t1 - segment.t0) * f64::from(k) / 6.0;
+        let off = nearest(&curve, *range, lifted(t)?, tol)?;
+        seen = seen.max(off);
+        if off > reach {
+            within_stated = false;
+            break;
+        }
+    }
+    // A fitted pcurve can meet the curve at every inner sample and stray
+    // towards its ends, where it answers to its vertices' tolerance rather
+    // than the edge's: the ends ask for a strip but do not refuse one.
+    if within_stated {
+        for t in [segment.t0, segment.t1] {
+            seen = seen.max(nearest(&curve, *range, lifted(t)?, tol)?);
+        }
+    }
+    if seen <= tol.confusion() && within_stated {
+        return Ok(Fit::Along);
+    }
+    // A curve with a closed form carries no fit error of its own, so a
+    // pcurve standing off it past what the edge states is another curve's
+    // description beside it: two edges a little apart taken for one. The
+    // strip is integrated there all the same, to [`BESIDE`]. Within the
+    // stated tolerance the strip is the face's to close however wide it
+    // is: an edge taking a straight chord or an arc for a curved section
+    // states the chord's sag, its neighbour across the edge is bounded by
+    // the chord, and so is a fitted curve's neighbour by the fit.
+    let exact = matches!(
+        curve,
+        Curve::Line(_)
+            | Curve::Circle(_)
+            | Curve::Ellipse(_)
+            | Curve::Hyperbola(_)
+            | Curve::Parabola(_)
+    );
+    if !within_stated && !exact {
+        return Ok(Fit::Off);
+    }
+    let widest_strip = if within_stated {
+        (tol.confusion() * BESIDE).max(stated)
+    } else {
+        tol.confusion() * BESIDE
+    };
+    // Which way the curve runs along the piece: the reading that keeps
+    // the piece's points nearer the curve's at the same share of the way,
+    // the quarter points included so a closed curve is told apart too.
+    let mut ahead = 0.0;
+    let mut behind = 0.0;
+    for k in 0..=4 {
+        let share = f64::from(k) / 4.0;
+        let at = lifted(segment.t0 + (segment.t1 - segment.t0) * share)?;
+        ahead += at.distance(curve.point_at(range.0 + (range.1 - range.0) * share, tol)?);
+        behind += at.distance(curve.point_at(range.1 + (range.0 - range.1) * share, tol)?);
+    }
+    let ends = if ahead <= behind {
+        *range
+    } else {
+        (range.1, range.0)
+    };
+    let mut ribbon = Ribbon {
+        area: !within_stated || (exact && seen > tol.confusion() * 100.0),
+        curve,
+        range: *range,
+        ends,
+        reach: 0.0,
+        limit: widest_strip,
+        feet: Vec::new(),
+        breaks: Vec::new(),
+        lobes: OnceLock::new(),
+    };
+    // Beside the curve all the way, ends included.
+    let Some(widest) = ribbon.trace(placed, segment, seen, widest_strip, tol)? else {
+        return Ok(if within_stated { Fit::Along } else { Fit::Off });
+    };
+    ribbon.reach = widest;
+    ribbon.limit = (4.0 * widest).max(widest_strip);
+    Ok(Fit::Beside(Box::new(ribbon)))
+}
+
+/// A chart point brought into the surface's domain where a pcurve fitted
+/// along its border strays past it by rounding, a millionth of the span or
+/// less; any further is left for the evaluation to refuse.
+pub(crate) fn into_domain(surface: &SurfaceGeometry, at: Point2) -> Point2 {
+    let ((u0, u1), (v0, v1)) = surface.domain();
+    let onto = |x: f64, lo: f64, hi: f64, periodic: bool| {
+        let slack = (hi - lo) * 1e-6;
+        if periodic || !(lo..=hi).contains(&x) && (x < lo - slack || x > hi + slack) {
+            x
+        } else {
+            x.clamp(lo, hi)
+        }
+    };
+    Point2::new(
+        onto(at.x, u0, u1, surface.is_periodic_u()),
+        onto(at.y, v0, v1, surface.is_periodic_v()),
+    )
+}
+
+/// The distance from `target` to `curve` over `range`: the best of a
+/// sampling, narrowed by golden sections about it.
+fn nearest(curve: &Curve, range: (f64, f64), target: Point, tol: Tolerances) -> OgeomResult<f64> {
+    Ok(nearest_on(curve, range, target, tol)?.1)
+}
+
+/// The parameter of `curve` over `range` nearest `target`, and how far it
+/// lies: the nearest of a sampling, settled by golden section.
+fn nearest_on(
+    curve: &Curve,
+    range: (f64, f64),
+    target: Point,
+    tol: Tolerances,
+) -> OgeomResult<(f64, f64)> {
+    const SAMPLES: u32 = 32;
+    let at = |t: f64| -> OgeomResult<f64> { Ok(curve.point_at(t, tol)?.distance(target)) };
+    let step = (range.1 - range.0) / f64::from(SAMPLES);
+    let mut best = (range.0, at(range.0)?);
+    for k in 1..=SAMPLES {
+        let t = range.0 + step * f64::from(k);
+        let d = at(t)?;
+        if d < best.1 {
+            best = (t, d);
+        }
+    }
+    let (mut a, mut b) = (
+        (best.0 - step).max(range.0.min(range.1)),
+        (best.0 + step).min(range.0.max(range.1)),
+    );
+    let ratio = (5.0_f64.sqrt() - 1.0) / 2.0;
+    for _ in 0..60 {
+        let (c, d) = (b - (b - a) * ratio, a + (b - a) * ratio);
+        if at(c)? < at(d)? {
+            b = d;
+        } else {
+            a = c;
+        }
+    }
+    let middle = f64::midpoint(a, b);
+    let settled = at(middle)?;
+    Ok(if settled < best.1 {
+        (middle, settled)
+    } else {
+        best
+    })
+}
+
+/// The whole number of periods nearest to `gap`, along each periodic
+/// direction.
+fn fold(gap: Vector2, period: Vector2) -> Vector2 {
+    let along = |g: f64, p: f64| if p > 0.0 { (g / p).round() * p } else { 0.0 };
+    Vector2::new(along(gap.x, period.x), along(gap.y, period.y))
+}
+
+/// The most times a panel's inner panels are halved, and the panels a face
+/// may evaluate in all against those it starts from, as `2^DOUBLINGS`,
+/// before the face is left to the mesh.
+const DOUBLINGS: u32 = 5;
+
+/// The most times a panel is halved: down to where a kink inside it costs
+/// a rounding.
+const HALVINGS: u32 = 40;
+
+/// What the panels may miss in all, relative to the size of what they
+/// integrate.
+const AGREE: f64 = 1e-12;
+
+/// What the panels' estimates may miss by in all through rounding alone,
+/// relative to the sum of their samples' magnitudes.
+const ROUNDING: f64 = 64.0 * f64::EPSILON;
+
+/// A quarter turn: the widest panel on an angular parameter, over which a
+/// trigonometric polynomial integrates to rounding under the ten-point
+/// rule.
+const QUARTER: f64 = core::f64::consts::FRAC_PI_2;
+
+/// The boundary rules a short panel may take, by their number of points.
+const ORDERS: [usize; 5] = [3, 4, 5, 6, 7];
+
+/// The Gauss-Legendre rules of [`ORDERS`] on `[-1, 1]`: nodes and weights.
+const RULES: [(&[f64], &[f64]); 5] = [
+    (
+        &[-0.7745966692414834, 0.0, 0.7745966692414834],
+        &[0.5555555555555557, 0.8888888888888888, 0.5555555555555557],
+    ),
+    (
+        &[
+            -0.8611363115940526,
+            -0.33998104358485626,
+            0.33998104358485626,
+            0.8611363115940526,
+        ],
+        &[
+            0.34785484513745357,
+            0.6521451548625464,
+            0.6521451548625464,
+            0.34785484513745357,
+        ],
+    ),
+    (
+        &[
+            -0.906179845938664,
+            -0.5384693101056831,
+            0.0,
+            0.5384693101056831,
+            0.906179845938664,
+        ],
+        &[
+            0.23692688505618928,
+            0.4786286704993663,
+            0.5688888888888887,
+            0.4786286704993663,
+            0.23692688505618928,
+        ],
+    ),
+    (
+        &[
+            -0.9324695142031519,
+            -0.6612093864662645,
+            -0.2386191860831969,
+            0.2386191860831969,
+            0.6612093864662645,
+            0.9324695142031519,
+        ],
+        &[
+            0.17132449237917027,
+            0.3607615730481387,
+            0.46791393457269104,
+            0.46791393457269104,
+            0.3607615730481387,
+            0.17132449237917027,
+        ],
+    ),
+    (
+        &[
+            -0.9491079123427586,
+            -0.7415311855993945,
+            -0.4058451513773972,
+            0.0,
+            0.4058451513773972,
+            0.7415311855993945,
+            0.9491079123427586,
+        ],
+        &[
+            0.12948496616886973,
+            0.27970539148927687,
+            0.3818300505051187,
+            0.4179591836734693,
+            0.3818300505051187,
+            0.27970539148927687,
+            0.12948496616886973,
+        ],
+    ),
+];
+
+/// The highest frequency taken for a boundary integrand in an angle: the
+/// second moments' on a sphere or a torus, a cubic in the point times the
+/// `n dA`.
+const FREQUENCY: f64 = 6.0;
+
+/// What a boundary panel's rule may miss by, against the panel's own size:
+/// below what ten points over a quarter turn are bounded by.
+const PANEL_MISS: f64 = 1e-16;
+
+/// The `order`-point Gauss-Legendre rule on `[a, b]`: one of [`ORDERS`],
+/// or ten points.
+fn rule(order: usize, a: f64, b: f64) -> Vec<(f64, f64)> {
+    let (half, middle) = ((b - a) * 0.5, f64::midpoint(a, b));
+    match ORDERS.iter().position(|&n| n == order) {
+        Some(i) => {
+            let (nodes, weights) = RULES[i];
+            nodes
+                .iter()
+                .zip(weights)
+                .map(|(x, w)| (middle + half * x, w * half))
+                .collect()
+        }
+        None => gauss_legendre_rule(a, b).to_vec(),
+    }
+}
+
+/// One sample of a face's integral: the surface point, its outward
+/// `Su x Sv`, and the quadrature weight.
+type Sample = (Point, Vector, f64);
+
+/// What a face is integrated for, which says which measures a panel's
+/// estimates must agree on before it is taken.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Measure {
+    /// The area and its moments: the estimates agree on `|n dA|`, `n dA`
+    /// and the flux of the point.
+    Area,
+    /// The volume and its moments, which integrate `n dA` times a
+    /// polynomial in the point: the estimates agree on `n dA` and on the
+    /// flux integrands of the volume, its first moments and its second,
+    /// never on `|n dA|`. Near a fold of the surface `|n|` almost vanishes
+    /// and its square root converges slowly, which says nothing about a
+    /// volume.
+    Volume,
+}
+
+/// The measures a panel's estimates are compared by: `|n dA|` (an area's
+/// only), `n dA`, the flux of the point, and a volume's first and second
+/// moment integrands.
+const PROXIES: usize = 17;
+type Proxy = [f64; PROXIES];
+
+/// The [`PROXIES`] measures at one sample, for `measure`, and the farthest
+/// a volume's sample has been from `reference` (squared).
+struct Proxies {
+    measure: Measure,
+    reference: Point,
+    /// The chart's size, which the flux is taken against.
+    size: f64,
+    reach: f64,
+}
+
+impl Proxies {
+    fn at(&mut self, p: Point, n: Vector) -> Proxy {
+        let mut row = [0.0; PROXIES];
+        let e = p - self.reference;
+        let flux = e.dot(n) / self.size;
+        match self.measure {
+            Measure::Area => {
+                row[..5].copy_from_slice(&[n.magnitude(), n.x, n.y, n.z, flux]);
+            }
+            Measure::Volume => {
+                self.reach = self.reach.max(e.dot(e));
+                row[1..5].copy_from_slice(&[n.x, n.y, n.z, flux]);
+                let (q, nq) = ([e.x, e.y, e.z], [n.x, n.y, n.z]);
+                for i in 0..3 {
+                    let lift = q[i] * q[i] * nq[i] / self.size;
+                    row[5 + i] = lift;
+                    for j in 0..3 {
+                        row[8 + 3 * i + j] = lift * q[j];
+                    }
+                }
+            }
+        }
+        row
+    }
+}
+
+/// `sum += row * w`, for each measure.
+fn add_scaled(sum: &mut Proxy, row: &Proxy, w: f64) {
+    for (s, x) in sum.iter_mut().zip(row) {
+        *s += x * w;
+    }
+}
+
+/// `sum += |row * w|`, for each measure: what a sum's rounding is in
+/// proportion to.
+fn add_magnitude(sum: &mut Proxy, row: &Proxy, w: f64) {
+    for (s, x) in sum.iter_mut().zip(row) {
+        *s += (x * w).abs();
+    }
+}
+
+/// A piece of a face's boundary integral whose panels are refined each on
+/// its own.
+enum Piece<'a> {
+    /// The strip beside a lifted piece (see [`Ribbon`]): the seven-point
+    /// Kronrod rule along the piece, against the three-point Gauss rule on
+    /// the same nodes.
+    Strip {
+        segment: &'a Segment,
+        ribbon: &'a Ribbon,
+        lobes: &'a [(f64, bool)],
+        region: f64,
+    },
+    /// A boundary piece with no error bound on its rule, or on a surface
+    /// whose inner integrals are not taken to rounding: the twenty-one-point
+    /// Kronrod rule along it, against the ten-point Gauss rule.
+    Boundary { segment: &'a Segment, region: f64 },
+    /// A bridge (see `ChartFace::bridges`) on a surface whose inner
+    /// integrals are not taken to rounding: the ten-point rule along it, as
+    /// straight a step as the chart has, and only its inner panels refined.
+    Bridge {
+        start: Point2,
+        step: Vector2,
+        region: f64,
+    },
+}
+
+/// One panel of a [`Piece`], as its estimates left it. Three sums are
+/// read on its nodes: `KG`, the Kronrod rule along the panel over the
+/// inner Gauss sums; `GG`, the Gauss rule along over the same; and `GK`,
+/// the Gauss rule along over the inner Kronrod sums. The panel takes
+/// `KG + GK - GG`, the Kronrod sum along it with the inner Kronrod rule's
+/// correction carried at the Gauss nodes. `|KG - GG|` measures what the
+/// rule along the panel misses, and `|GK - GG|` what the inner rule does
+/// (zero where that is exact).
+struct Panel {
+    piece: usize,
+    a: f64,
+    b: f64,
+    /// How many times the panel was halved from the piece's own panel.
+    depth: u32,
+    /// How many times its inner panels were halved.
+    level: u32,
+    value: Proxy,
+    along: Proxy,
+    across: Proxy,
+    /// The sum of its samples' magnitudes, which its rounding is in
+    /// proportion to.
+    magnitude: Proxy,
+}
+
+/// The seven-point Kronrod rule extending the three-point Gauss rule on
+/// `[-1, 1]`: the nodes it adds, and its weights at those and at the Gauss
+/// nodes, positive halves, centre first.
+const KRONROD7_NODES: [f64; 2] = [0.434_243_749_346_802_56, 0.960_491_268_708_020_3];
+const KRONROD7_WEIGHTS: [f64; 2] = [0.401_397_414_775_962_2, 0.104_656_226_026_467_27];
+const KRONROD7_AT_GAUSS: [f64; 2] = [0.450_916_538_658_474_14, 0.268_488_089_868_333_44];
+
+/// The three-point Gauss and seven-point Kronrod pair on `[a, b]`: each
+/// node with its Kronrod weight and its Gauss weight, zero at the nodes
+/// Kronrod adds. The Kronrod rule is exact to degree ten.
+fn kronrod_7(a: f64, b: f64) -> [(f64, f64, f64); 7] {
+    let (half, middle) = ((b - a) * 0.5, f64::midpoint(a, b));
+    let (gauss, gauss_weights) = RULES[0];
+    let mut rule = [(0.0, 0.0, 0.0); 7];
+    // The Gauss nodes run from -1 to 1, centre in the middle.
+    for (i, (x, w)) in gauss.iter().zip(gauss_weights).enumerate() {
+        let k = KRONROD7_AT_GAUSS[i.abs_diff(1)];
+        rule[i] = (middle + half * x, k * half, w * half);
+    }
+    for (i, (x, w)) in KRONROD7_NODES.iter().zip(KRONROD7_WEIGHTS).enumerate() {
+        rule[3 + 2 * i] = (middle - half * x, w * half, 0.0);
+        rule[4 + 2 * i] = (middle + half * x, w * half, 0.0);
+    }
+    rule
+}
+
+impl ChartFace {
+    /// A point of the face's surface, to take moments from.
+    pub(crate) fn anchor(&self, tol: Tolerances) -> OgeomResult<Point> {
+        let segment = &self.loops[0].0[0];
+        let (at, _) = segment.at(segment.t0, tol)?;
+        let at = into_domain(&self.surface, at);
+        Ok(self.split.point(self.surface.point_at(at.x, at.y, tol)?))
+    }
+
+    /// The face's integral summed into an accumulator from `fresh`: every
+    /// sample is handed to `contribute` as the surface point, its `n dA`
+    /// with the weight's magnitude folded in, and the weight's sign (an area
+    /// takes `|n dA|` times that sign, a volume the product). The samples
+    /// whose rule takes the integrand to rounding are summed once; every
+    /// other panel is refined on its own (see [`Panel`]) until what the
+    /// panels still miss is below [`AGREE`] of what they sum, and the
+    /// panels taken are summed then; `None` where they cannot get there.
+    pub(crate) fn integrate<A: Clone>(
+        &self,
+        measure: Measure,
+        reference: Point,
+        tol: Tolerances,
+        fresh: impl Fn() -> A,
+        contribute: impl Fn(&mut A, Point, Vector, f64),
+        merge: impl Fn(&mut A, &A),
+    ) -> Option<A> {
+        self.adapt(measure, reference, tol, fresh, contribute, merge)
+            .ok()
+            .flatten()
+    }
+
+    /// [`ChartFace::integrate`], with a failed evaluation as an error.
+    fn adapt<A: Clone>(
+        &self,
+        measure: Measure,
+        reference: Point,
+        tol: Tolerances,
+        fresh: impl Fn() -> A,
+        contribute: impl Fn(&mut A, Point, Vector, f64),
+        merge: impl Fn(&mut A, &A),
+    ) -> OgeomResult<Option<A>> {
+        // The face is integrated where its surface stands less the
+        // placement's scale, and each sample carried into the world.
+        let reference = self.split.unpoint(reference);
+        let contribute = |sum: &mut A, p: Point, n_da: Vector, sign: f64| {
+            contribute(sum, self.split.point(p), self.split.area(n_da), sign);
+        };
+        let analytic = self.analytic();
+        let exact_inner = self.exact_inner(measure);
+        // An area's inner panel across which `|n|` dips is graded towards
+        // the dip (see [`fold_in`]); an analytic surface's has none.
+        let grade = measure == Measure::Area && !analytic;
+        let mut proxies = Proxies {
+            measure,
+            reference,
+            size: self.scale.max(1.0),
+            reach: 0.0,
+        };
+        let mut sum = fresh();
+        let mut exact = [0.0; PROXIES];
+        let mut rounding = [0.0; PROXIES];
+        let mut keep = |proxies: &mut Proxies, (p, n, w): Sample| {
+            let row = proxies.at(p, n);
+            add_scaled(&mut exact, &row, w);
+            add_magnitude(&mut rounding, &row, w);
+            contribute(&mut sum, p, n * w.abs(), w.signum());
+        };
+        let mut pieces = Vec::new();
+        let mut panels: Vec<(usize, f64, f64)> = Vec::new();
+        for (segments, region) in &self.loops {
+            let region = *region;
+            for segment in segments {
+                if let Some(ribbon) = segment
+                    .ribbon
+                    .as_ref()
+                    .filter(|r| measure == Measure::Volume || r.area)
+                {
+                    let lobes: &[(f64, bool)] = match measure {
+                        Measure::Area => ribbon
+                            .lobes
+                            .get_or_init(|| lobes(&self.surface, segment, ribbon, region, tol)),
+                        Measure::Volume => &[],
+                    };
+                    let mut breaks = self.outer_breaks(segment, tol)?;
+                    breaks.extend(ribbon.breaks.iter().copied());
+                    breaks.extend(lobes.iter().map(|(end, _)| *end));
+                    breaks.sort_by(f64::total_cmp);
+                    if segment.t1 < segment.t0 {
+                        breaks.reverse();
+                    }
+                    breaks.dedup();
+                    pieces.push(Piece::Strip {
+                        segment,
+                        ribbon,
+                        lobes,
+                        region,
+                    });
+                    panels.extend(breaks.windows(2).map(|w| (pieces.len() - 1, w[0], w[1])));
+                }
+                // A straight piece along which `v` does not move adds
+                // nothing.
+                if let PlanarCurve::Line(_) = segment.curve {
+                    let (_, d) = segment.at(segment.t0, tol)?;
+                    if d.y.abs() <= 1e-14 * d.x.abs() {
+                        continue;
+                    }
+                }
+                let breaks = self.outer_breaks(segment, tol)?;
+                let mut boundary = None;
+                for pair in breaks.windows(2) {
+                    let bound = self.outer_order(segment, pair[0], pair[1], tol)?;
+                    if let Some(order) = bound.filter(|_| analytic) {
+                        for (t, wt) in rule(order, pair[0], pair[1]) {
+                            let (at, d) = segment.at(t, tol)?;
+                            let outer = region * wt * d.y;
+                            self.inner(at, 0, false, false, tol, &mut |p, n, wg, _| {
+                                keep(&mut proxies, (p, n, outer * wg));
+                            })?;
+                        }
+                        continue;
+                    }
+                    let piece = *boundary.get_or_insert_with(|| {
+                        pieces.push(Piece::Boundary { segment, region });
+                        pieces.len() - 1
+                    });
+                    panels.push((piece, pair[0], pair[1]));
+                }
+            }
+        }
+        // The corners close a volume; an area has nothing to close.
+        if measure == Measure::Volume {
+            for (polygon, turn) in &self.corners {
+                // A fan of triangles from the first corner, each
+                // integrated on its unit square collapsed onto it.
+                let hub = polygon[0];
+                for k in 1..polygon.len() {
+                    let (a, b) = (polygon[k], polygon[(k + 1) % polygon.len()]);
+                    let n = (a - hub).cross(b - a) * *turn;
+                    for (x, wx) in rule(3, 0.0, 1.0) {
+                        for (y, wy) in rule(3, 0.0, 1.0) {
+                            let p = hub + (a - hub) * x + (b - a) * (x * y);
+                            keep(&mut proxies, (p, n * x, wx * wy));
+                        }
+                    }
+                }
+            }
+        }
+        for &(start, step, region) in &self.bridges {
+            if exact_inner {
+                for (t, wt) in gauss_legendre_rule(0.0, 1.0) {
+                    let outer = region * wt * step.y;
+                    self.inner(
+                        start + step * t,
+                        0,
+                        false,
+                        false,
+                        tol,
+                        &mut |p, n, wg, _| {
+                            keep(&mut proxies, (p, n, outer * wg));
+                        },
+                    )?;
+                }
+            } else {
+                pieces.push(Piece::Bridge {
+                    start,
+                    step,
+                    region,
+                });
+                panels.push((pieces.len() - 1, 0.0, 1.0));
+            }
+        }
+        // Each panel's samples are summed on their own, and the sums of the
+        // panels taken added to the face's at the end.
+        let evaluate = |proxies: &mut Proxies, key: (usize, f64, f64), fineness| {
+            let mut sums = fresh();
+            let panel = self.panel(
+                &pieces[key.0],
+                key,
+                fineness,
+                exact_inner,
+                grade,
+                proxies,
+                &mut |p, n, w| contribute(&mut sums, p, n * w.abs(), w.signum()),
+                tol,
+            )?;
+            OgeomResult::Ok((panel, sums))
+        };
+        let mut panels = panels
+            .into_iter()
+            .map(|key| evaluate(&mut proxies, key, (0, 0)))
+            .collect::<OgeomResult<Vec<_>>>()?;
+        // The moments are weighed against the volume by the face's reach
+        // from the reference, as the first panels found it: once for the
+        // first, twice for the second.
+        let mut budget = panels.len() << DOUBLINGS;
+        let reach = proxies.reach.sqrt();
+        let weigh = |mut proxy: Proxy| {
+            if reach > 0.0 {
+                for x in &mut proxy[5..8] {
+                    *x /= reach;
+                }
+                for x in &mut proxy[8..] {
+                    *x /= reach * reach;
+                }
+            }
+            proxy
+        };
+        loop {
+            let (mut total, mut magnitude) = (exact, rounding);
+            let mut miss = [0.0; PROXIES];
+            for (panel, _) in &panels {
+                add_scaled(&mut total, &panel.value, 1.0);
+                add_scaled(&mut magnitude, &panel.magnitude, 1.0);
+                add_scaled(&mut miss, &panel.along, 1.0);
+                add_scaled(&mut miss, &panel.across, 1.0);
+            }
+            let size: f64 = weigh(total).iter().map(|x| x.abs()).sum();
+            // Below what the sums' own rounding may leave, no estimate
+            // tells a miss from noise.
+            let noise = ROUNDING * weigh(magnitude).iter().sum::<f64>();
+            let (measure_at, worst) =
+                weigh(miss)
+                    .into_iter()
+                    .enumerate()
+                    .fold(
+                        (0, 0.0),
+                        |best, (k, x)| if x > best.1 { (k, x) } else { best },
+                    );
+            if worst <= (AGREE * size).max(noise) || size == 0.0 {
+                break;
+            }
+            // Each refinement costs a panel's worth: a cancelled watch is
+            // honoured between them, and the caller's own checkpoint then
+            // reports it.
+            if ogeom_core::progress::checkpoint().is_err() || budget < 2 {
+                return Ok(None);
+            }
+            budget -= 2;
+            // The panel that misses most on the measure missed most, refined
+            // along or across, whichever it misses more by.
+            let Some(at) = (0..panels.len()).max_by(|&i, &j| {
+                let miss =
+                    |k: usize| panels[k].0.along[measure_at] + panels[k].0.across[measure_at];
+                miss(i).total_cmp(&miss(j))
+            }) else {
+                return Ok(None);
+            };
+            let panel = &panels[at].0;
+            let key = (panel.piece, panel.a, panel.b);
+            let (depth, level) = (panel.depth, panel.level);
+            if panel.across[measure_at] > panel.along[measure_at] {
+                if level >= DOUBLINGS {
+                    return Ok(None);
+                }
+                panels[at] = evaluate(&mut proxies, key, (depth, level + 1))?;
+            } else {
+                if depth >= HALVINGS || matches!(pieces[key.0], Piece::Bridge { .. }) {
+                    return Ok(None);
+                }
+                let (piece, a, b) = key;
+                let middle = f64::midpoint(a, b);
+                let first = evaluate(&mut proxies, (piece, a, middle), (depth + 1, level))?;
+                let second = evaluate(&mut proxies, (piece, middle, b), (depth + 1, level))?;
+                panels[at] = first;
+                panels.insert(at + 1, second);
+            }
+        }
+        for (_, sums) in &panels {
+            merge(&mut sum, sums);
+        }
+        Ok(Some(sum))
+    }
+
+    /// The panel of `piece` from `a` to `b`, halved `depth` times from the
+    /// piece's own panel and with its inner panels halved `level` times:
+    /// its samples handed to `sink` weighted as the panel takes them, and
+    /// its estimates (see [`Panel`]).
+    #[allow(clippy::too_many_arguments)]
+    fn panel(
+        &self,
+        piece: &Piece<'_>,
+        (at, a, b): (usize, f64, f64),
+        (depth, level): (u32, u32),
+        exact_inner: bool,
+        grade: bool,
+        proxies: &mut Proxies,
+        sink: &mut dyn FnMut(Point, Vector, f64),
+        tol: Tolerances,
+    ) -> OgeomResult<Panel> {
+        let [mut value, mut along, mut across, mut magnitude] = [[0.0; PROXIES]; 4];
+        // What one node along the panel adds, from its inner sums under the
+        // Gauss rule across and the Kronrod rule, weighted by the Kronrod
+        // and Gauss weights along.
+        let mut node = |gauss: &Proxy, kronrod: &Proxy, wk: f64, wg: f64| {
+            for k in 0..PROXIES {
+                let correction = wg * (kronrod[k] - gauss[k]);
+                value[k] += wk * gauss[k] + correction;
+                along[k] += (wk - wg) * gauss[k];
+                across[k] += correction;
+            }
+        };
+        match *piece {
+            Piece::Strip {
+                segment,
+                ribbon,
+                lobes,
+                region,
+            } => {
+                // A strip is as wide as the piece stands off its curve, a
+                // sliver of the face's own integral, and its Kronrod rule
+                // takes it far closer than the face is asked to agree.
+                for (t, wk, wg) in kronrod_7(a, b) {
+                    let mut gauss = [0.0; PROXIES];
+                    self.strip(
+                        segment,
+                        ribbon,
+                        lobes,
+                        t,
+                        region * wk,
+                        tol,
+                        &mut |(p, n, w)| {
+                            let row = proxies.at(p, n);
+                            add_scaled(&mut gauss, &row, w);
+                            add_magnitude(&mut magnitude, &row, w);
+                            sink(p, n, w);
+                        },
+                    )?;
+                    node(&gauss, &gauss, 1.0, wg / wk);
+                }
+            }
+            Piece::Boundary { segment, region } => {
+                for (t, wk, wg) in gauss_kronrod_21_rule(a, b) {
+                    let (at, d) = segment.at(t, tol)?;
+                    let outer = region * d.y;
+                    if outer == 0.0 {
+                        continue;
+                    }
+                    // The inner Kronrod rule is read at the Gauss nodes
+                    // along the panel only.
+                    let read = !exact_inner && wg != 0.0;
+                    let mut gauss = [0.0; PROXIES];
+                    let mut kronrod = [0.0; PROXIES];
+                    self.inner(at, level, grade, read, tol, &mut |p, n, ig, ik| {
+                        let row = proxies.at(p, n);
+                        add_scaled(&mut gauss, &row, ig);
+                        let mut taken = wk * ig;
+                        if read {
+                            add_scaled(&mut kronrod, &row, ik);
+                            taken += wg * (ik - ig);
+                        }
+                        if taken != 0.0 {
+                            add_magnitude(&mut magnitude, &row, outer * taken);
+                            sink(p, n, outer * taken);
+                        }
+                    })?;
+                    node(
+                        &gauss,
+                        if read { &kronrod } else { &gauss },
+                        outer * wk,
+                        outer * wg,
+                    );
+                }
+            }
+            Piece::Bridge {
+                start,
+                step,
+                region,
+            } => {
+                for (t, wt) in gauss_legendre_rule(0.0, 1.0) {
+                    let outer = region * wt * step.y;
+                    let mut gauss = [0.0; PROXIES];
+                    let mut kronrod = [0.0; PROXIES];
+                    self.inner(
+                        start + step * t,
+                        level,
+                        grade,
+                        true,
+                        tol,
+                        &mut |p, n, ig, ik| {
+                            let row = proxies.at(p, n);
+                            add_scaled(&mut gauss, &row, ig);
+                            add_scaled(&mut kronrod, &row, ik);
+                            add_magnitude(&mut magnitude, &row, outer * ik);
+                            sink(p, n, outer * ik);
+                        },
+                    )?;
+                    node(&gauss, &kronrod, outer, outer);
+                }
+            }
+        }
+        for x in along.iter_mut().chain(&mut across) {
+            *x = x.abs();
+        }
+        Ok(Panel {
+            piece: at,
+            a,
+            b,
+            depth,
+            level,
+            value,
+            along,
+            across,
+            magnitude,
+        })
+    }
+
+    /// Whether the surface is one whose inner integrals a quarter-turn
+    /// panel takes to rounding.
+    fn analytic(&self) -> bool {
+        matches!(
+            self.surface,
+            SurfaceGeometry::Plane(_)
+                | SurfaceGeometry::Cylinder(_)
+                | SurfaceGeometry::Cone(_)
+                | SurfaceGeometry::Sphere(_)
+                | SurfaceGeometry::Torus(_)
+        )
+    }
+
+    /// Whether the ten-point rule on the inner panels takes what `measure`
+    /// sums to rounding, so that only the boundary's panels are refined:
+    /// on an analytic surface, and for a volume on a polynomial patch of
+    /// degree four or less in `u`. Along `u` within a knot span such a
+    /// patch's point is a polynomial of degree `p` and its `n dA` one of
+    /// degree `2p - 1`, so a volume's integrands, the cube of the point
+    /// times `n dA` at most, are of degree `5p - 1`, at most nineteen. An
+    /// area's `|n dA|` is no polynomial.
+    fn exact_inner(&self, measure: Measure) -> bool {
+        match &self.surface {
+            SurfaceGeometry::BSpline(patch) => {
+                measure == Measure::Volume && !patch.is_rational() && patch.u_knots().degree() <= 4
+            }
+            _ => self.analytic(),
+        }
+    }
+
+    /// The rulings of a piece's strip at `t`, its samples weighted by
+    /// `outer`: the boundary weight at `t`, signed as the walk runs. The
+    /// face's boundary runs the lifted pcurve one way; the strip, to close
+    /// on it, runs it the other, so its `n dA` is `-sign` times the
+    /// ruling's sweep along the walk crossed with the ruling.
+    #[allow(clippy::too_many_arguments)]
+    fn strip(
+        &self,
+        segment: &Segment,
+        ribbon: &Ribbon,
+        lobes: &[(f64, bool)],
+        t: f64,
+        outer: f64,
+        tol: Tolerances,
+        sink: &mut dyn FnMut(Sample),
+    ) -> OgeomResult<()> {
+        let (at, d) = segment.at(t, tol)?;
+        let at = into_domain(&self.surface, at);
+        let (point, du, dv) = self.surface.point_d1_at(at.x, at.y, tol)?;
+        let moving = du * d.x + dv * d.y;
+        let share = if segment.t1 == segment.t0 {
+            0.0
+        } else {
+            (t - segment.t0) / (segment.t1 - segment.t0)
+        };
+        let guess = ribbon.guess(share);
+        let (target, tangent, rate, _) = ribbon.nearest(point, moving, guess, tol)?;
+        let across = target - point;
+        let ahead = (segment.t1 - segment.t0).signum();
+        let over = lobes
+            .iter()
+            .find(|(end, _)| (end - t) * ahead >= 0.0)
+            .is_some_and(|(_, over)| *over);
+        for (s, ws) in rule(3, 0.0, 1.0) {
+            let sweep = moving * (1.0 - s) + tangent * (rate * s);
+            let (n, w) = (sweep.cross(across), -self.sign * outer * ws);
+            // The weight's sign is the area's (see [`Ribbon::lobes`]); the
+            // product `n w`, which a volume takes, is the strip's own
+            // either way.
+            if (w < 0.0) == over {
+                sink((point + across * s, n, w));
+            } else {
+                sink((point + across * s, -n, -w));
+            }
+        }
+        Ok(())
+    }
+
+    /// Where a boundary piece's panels break: its own ends, its knots, and
+    /// every quarter turn it makes in an angular chart.
+    fn outer_breaks(&self, segment: &Segment, tol: Tolerances) -> OgeomResult<Vec<f64>> {
+        let (t0, t1) = (segment.t0, segment.t1);
+        let mut breaks = vec![t0, t1];
+        let (lo, hi) = (t0.min(t1), t0.max(t1));
+        let knots = match &segment.curve {
+            PlanarCurve::BSpline(spline) => spline
+                .knots()
+                .distinct()
+                .into_iter()
+                .map(|(k, _)| k)
+                .collect(),
+            _ => Vec::new(),
+        };
+        breaks.extend(knots.into_iter().filter(|k| *k > lo && *k < hi));
+        // Where the piece crosses the surface's own knot lines, found on a
+        // sampling and settled by bisection.
+        let (u_knots, v_knots) = &self.knot_lines;
+        if !u_knots.is_empty() || !v_knots.is_empty() {
+            const N: usize = 32;
+            let mut prev: Option<(f64, Point2)> = None;
+            for k in 0..=N {
+                #[allow(clippy::cast_precision_loss)]
+                let t = t0 + (t1 - t0) * k as f64 / N as f64;
+                let (p, _) = segment.at(t, tol)?;
+                if let Some((tp, pp)) = prev {
+                    for (lines, read) in [(&u_knots, 0usize), (&v_knots, 1usize)] {
+                        let coord = |q: Point2| if read == 0 { q.x } else { q.y };
+                        for line in lines.iter() {
+                            let (a, b) = (coord(pp) - line, coord(p) - line);
+                            if a * b >= 0.0 {
+                                continue;
+                            }
+                            let (mut lo_t, mut hi_t, mut f_lo) = (tp, t, a);
+                            for _ in 0..60 {
+                                let mid = 0.5 * (lo_t + hi_t);
+                                let f = coord(segment.at(mid, tol)?.0) - line;
+                                if f.signum() == f_lo.signum() {
+                                    (lo_t, f_lo) = (mid, f);
+                                } else {
+                                    hi_t = mid;
+                                }
+                            }
+                            breaks.push(0.5 * (lo_t + hi_t));
+                        }
+                    }
+                }
+                prev = Some((t, p));
+            }
+        }
+        // How far the piece reaches across the chart, in quarter turns of
+        // whichever parameters are angles.
+        let mut pieces = match segment.curve {
+            PlanarCurve::Line(_) => 1.0,
+            _ => ((t1 - t0).abs() / QUARTER).ceil(),
+        };
+        if !matches!(self.surface, SurfaceGeometry::Plane(_)) {
+            let (mut u, mut v) = (
+                (f64::INFINITY, f64::NEG_INFINITY),
+                (f64::INFINITY, f64::NEG_INFINITY),
+            );
+            for k in 0..=8 {
+                let t = t0 + (t1 - t0) * f64::from(k) / 8.0;
+                let (p, _) = segment.at(t, tol)?;
+                u = (u.0.min(p.x), u.1.max(p.x));
+                v = (v.0.min(p.y), v.1.max(p.y));
+            }
+            pieces = pieces
+                .max(((u.1 - u.0) / QUARTER).ceil())
+                .max(((v.1 - v.0) / QUARTER).ceil());
+        }
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let pieces = pieces.clamp(1.0, 64.0) as u32;
+        for k in 1..pieces {
+            breaks.push(t0 + (t1 - t0) * f64::from(k) / f64::from(pieces));
+        }
+        breaks.sort_by(f64::total_cmp);
+        if t1 < t0 {
+            breaks.reverse();
+        }
+        breaks.dedup();
+        Ok(breaks)
+    }
+
+    /// How many Gauss points a boundary panel from `a` to `b` takes: the
+    /// fewest whose error bound is below [`PANEL_MISS`] of the panel's own
+    /// size, or `None` where no bound holds and the panel takes ten.
+    ///
+    /// The integrand along a panel is a trigonometric polynomial of the
+    /// chart point, of frequency at most [`FREQUENCY`] in an angle (a
+    /// polynomial in a length, whose chart size stands in for a radian),
+    /// times the pcurve's `v` speed. On a polynomial piece of degree three
+    /// or less, written `c(s) = c0 + A1 s + A2 s^2 + A3 s^3` over the panel
+    /// as `s` runs over `[-1, 1]`, the integrand is analytic in the
+    /// Bernstein ellipse of every `rho`, bounded there through the bounds
+    /// of `|Im c|` and `|c'|`, and the `n`-point rule misses by at most
+    /// `64/15 M rho^(2 - 2n) / (rho^2 - 1)`. Any other piece, or a surface
+    /// whose integrand is of another kind, has no bound.
+    fn outer_order(
+        &self,
+        segment: &Segment,
+        a: f64,
+        b: f64,
+        tol: Tolerances,
+    ) -> OgeomResult<Option<usize>> {
+        let cubic = match &segment.curve {
+            PlanarCurve::Line(_) => true,
+            PlanarCurve::BSpline(spline) => !spline.is_rational() && spline.knots().degree() <= 3,
+            _ => false,
+        };
+        let length = 1.0 / self.scale.max(f64::MIN_POSITIVE);
+        let (wu, wv) = match self.surface {
+            SurfaceGeometry::Sphere(_) | SurfaceGeometry::Torus(_) => (1.0, 1.0),
+            SurfaceGeometry::Cylinder(_) | SurfaceGeometry::Cone(_) => (1.0, length),
+            SurfaceGeometry::Plane(_) => (length, length),
+            _ => return Ok(None),
+        };
+        if !cubic {
+            return Ok(None);
+        }
+        // The cubic's coefficients from its points at s = -1, -1/3, 1/3, 1.
+        let (middle, half) = (f64::midpoint(a, b), (b - a) * 0.5);
+        let mut y = [Point2::ORIGIN; 4];
+        for (slot, s) in y.iter_mut().zip([-1.0, -1.0 / 3.0, 1.0 / 3.0, 1.0]) {
+            *slot = segment.at(middle + half * s, tol)?.0;
+        }
+        let odd = (y[3] - y[0]) * 0.5;
+        let odd_inner = (y[2] - y[1]) * 0.5;
+        let a3 = (odd - odd_inner * 3.0) * (9.0 / 8.0);
+        let a1 = odd - a3;
+        let a2 = ((y[0].to_vector() + y[3].to_vector()) - (y[1].to_vector() + y[2].to_vector()))
+            * (9.0 / 16.0);
+        let size = a1.y.abs() + a2.y.abs() + a3.y.abs();
+        if size == 0.0 {
+            return Ok(Some(ORDERS[0]));
+        }
+        let reach = |c: Vector2| c.x.abs() * wu + c.y.abs() * wv;
+        let (r1, r2, r3) = (reach(a1), reach(a2), reach(a3));
+        let mut best = [f64::INFINITY; ORDERS.len()];
+        for k in 0..48 {
+            let rho = 1.05 * 1.25_f64.powi(k);
+            let (big, small) = (0.5 * (rho + 1.0 / rho), 0.5 * (rho - 1.0 / rho));
+            // |Im c| on the ellipse, and |dv/ds| there against the panel's
+            // own size.
+            let im = r1 * small
+                + r2 * 2.0 * big * small
+                + r3 * (3.0 * big * big + small * small) * small;
+            let exponent = FREQUENCY * im;
+            if exponent > 600.0 {
+                break;
+            }
+            let speed = (a1.y.abs() + 2.0 * big * a2.y.abs() + 3.0 * big * big * a3.y.abs()) / size;
+            let common = 64.0 / 15.0 * exponent.exp() * speed * rho * rho / (rho * rho - 1.0);
+            for (slot, &n) in best.iter_mut().zip(&ORDERS) {
+                #[allow(clippy::cast_possible_truncation, clippy::cast_possible_wrap)]
+                let miss = common * rho.powi(-2 * n as i32);
+                *slot = slot.min(miss);
+            }
+        }
+        Ok(ORDERS
+            .iter()
+            .zip(best)
+            .find(|&(_, miss)| miss <= PANEL_MISS)
+            .map(|(&n, _)| n))
+    }
+
+    /// The inner integral from `u_ref` to the boundary point `at`, along
+    /// `u` at its `v`, on panels no wider than a quarter turn and cut at
+    /// the surface's knots, each halved `level` times. Each sample is handed
+    /// to `sink` with its weights under the ten-point Gauss rule (zero at
+    /// a node the Kronrod rule adds) and, where `kronrod` asks for them,
+    /// the twenty-one-point Kronrod rule. Where `grade` asks for it, a
+    /// panel across which `|n|` dips is graded towards the dip (see
+    /// [`fold_in`]), both rules then taken on the graded panels.
+    fn inner(
+        &self,
+        at: Point2,
+        level: u32,
+        grade: bool,
+        kronrod: bool,
+        tol: Tolerances,
+        sink: &mut dyn FnMut(Point, Vector, f64, f64),
+    ) -> OgeomResult<()> {
+        let at = into_domain(&self.surface, at);
+        let (ua, ub) = (self.u_ref, at.x);
+        if ua == ub {
+            return Ok(());
+        }
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let pieces = if matches!(self.surface, SurfaceGeometry::Plane(_)) {
+            1
+        } else {
+            ((ub - ua).abs() / QUARTER).ceil().clamp(1.0, 64.0) as u32
+        } << level;
+        let u_knots = &self.knot_lines.0;
+        let (lo, hi) = (ua.min(ub), ua.max(ub));
+        let mut cuts: Vec<f64> = (0..=pieces)
+            .map(|k| ua + (ub - ua) * f64::from(k) / f64::from(pieces))
+            .collect();
+        cuts.extend(u_knots.iter().copied().filter(|k| *k > lo && *k < hi));
+        cuts.sort_by(f64::total_cmp);
+        if ub < ua {
+            cuts.reverse();
+        }
+        cuts.dedup();
+        let isoline = Isoline::of(&self.surface, at.y, tol);
+        let point = |u: f64| -> OgeomResult<(Point, Vector)> {
+            let (p, du, dv) = match isoline.as_ref().and_then(|line| line.at(u, tol)) {
+                Some(found) => found,
+                None => self.surface.point_d1_at(u, at.y, tol)?,
+            };
+            Ok((p, du.cross(dv) * self.sign))
+        };
+        // The Kronrod nodes of a panel whose Gauss nodes were taken.
+        let rest = |rule: &[(f64, f64, f64); 21],
+                    sink: &mut dyn FnMut(Point, Vector, f64, f64)|
+         -> OgeomResult<()> {
+            for &(u, wk, _) in &rule[10..] {
+                let (p, n) = point(u)?;
+                sink(p, n, 0.0, wk);
+            }
+            Ok(())
+        };
+        let mut found = [(Point::ORIGIN, Vector::ZERO); 10];
+        for pair in cuts.windows(2) {
+            let (a, b) = (pair[0], pair[1]);
+            let rule = gauss_kronrod_21_rule(a, b);
+            for (slot, &(u, _, _)) in found.iter_mut().zip(&rule[..10]) {
+                *slot = point(u)?;
+            }
+            // Near its bottom a dip of `|n|` runs up both sides in
+            // proportion to the distance, so a dip anywhere on the panel,
+            // or just past its end, brings some node below half the
+            // largest; a panel whose nodes all stand above that has none.
+            let fold = if grade {
+                let (least, most) =
+                    found
+                        .iter()
+                        .fold((f64::INFINITY, 0.0_f64), |(l, m), (_, n)| {
+                            let q = n.dot(*n);
+                            (l.min(q), m.max(q))
+                        });
+                if least < 0.25 * most {
+                    fold_in(&found.map(|(_, n)| n))
+                } else {
+                    None
+                }
+            } else {
+                None
+            };
+            if let Some((x, levels)) = fold {
+                let fold = f64::midpoint(a, b) + (b - a) * 0.5 * x;
+                for (from, to) in graded(a, fold, b, levels) {
+                    let rule = gauss_kronrod_21_rule(from, to);
+                    for &(u, wk, wg) in &rule[..10] {
+                        let (p, n) = point(u)?;
+                        sink(p, n, wg, wk);
+                    }
+                    if kronrod {
+                        rest(&rule, sink)?;
+                    }
+                }
+                continue;
+            }
+            for (&(_, wk, wg), &(p, n)) in rule[..10].iter().zip(&found) {
+                sink(p, n, wg, wk);
+            }
+            if kronrod {
+                rest(&rule, sink)?;
+            }
+        }
+        Ok(())
+    }
+}
+
+/// How small `|n|` may grow across an inner panel, against its largest
+/// at the panel's nodes, before the panel is graded towards the fold.
+const DIP: f64 = 0.25;
+
+/// The ten-point rule's Legendre transform on `[-1, 1]`: row `k` carries
+/// each node's share of the `k`-th Legendre coefficient of the values
+/// there, exact for a polynomial of degree nine or less.
+fn legendre_transform() -> &'static [[f64; 10]; 10] {
+    static TABLE: std::sync::OnceLock<[[f64; 10]; 10]> = std::sync::OnceLock::new();
+    TABLE.get_or_init(|| {
+        let mut table = [[0.0; 10]; 10];
+        for (i, (x, w)) in gauss_legendre_rule(-1.0, 1.0).into_iter().enumerate() {
+            let (mut before, mut p) = (0.0, 1.0);
+            for (k, row) in table.iter_mut().enumerate() {
+                #[allow(clippy::cast_precision_loss)]
+                let k = k as f64;
+                row[i] = (2.0 * k + 1.0) * 0.5 * w * p;
+                let next = ((2.0 * k + 1.0) * x * p - k * before) / (k + 1.0);
+                (before, p) = (p, next);
+            }
+        }
+        table
+    })
+}
+
+/// The Legendre series `c` at `x` in `[-1, 1]`.
+fn legendre_at(c: &[Vector; 10], x: f64) -> Vector {
+    let (mut before, mut p) = (0.0, 1.0);
+    let mut sum = Vector::ZERO;
+    for (k, ck) in c.iter().enumerate() {
+        sum += *ck * p;
+        #[allow(clippy::cast_precision_loss)]
+        let k = k as f64;
+        let next = ((2.0 * k + 1.0) * x * p - k * before) / (k + 1.0);
+        (before, p) = (p, next);
+    }
+    sum
+}
+
+/// Where along an inner panel `|n|` nearly vanishes, from `n` at the
+/// panel's ten Gauss nodes: the place in `[-1, 1]` and how many times the
+/// panel is halved towards it to resolve the dip. `None` where `|n|` stays
+/// above [`DIP`] of its largest at the nodes, or vanishes only at the
+/// panel's end.
+///
+/// Along `u` at a fixed `v` a polynomial patch's `n` is a polynomial of
+/// degree `2p - 1` within a knot span, which the nodes' Legendre series
+/// gives exactly up to degree five in `u`. Near a fold `|n|` dips to a sliver
+/// the nodes can step over, and `sqrt(|n|^2)` there converges slowly under
+/// any uniform split; the series finds the dip, and panels halving towards
+/// it down to its width take it to rounding.
+fn fold_in(normals: &[Vector; 10]) -> Option<(f64, u32)> {
+    let largest = normals.iter().map(|n| n.magnitude()).fold(0.0, f64::max);
+    if largest == 0.0 {
+        return None;
+    }
+    let table = legendre_transform();
+    let mut c = [Vector::ZERO; 10];
+    for (ck, row) in c.iter_mut().zip(table) {
+        for (n, share) in normals.iter().zip(row) {
+            *ck += *n * *share;
+        }
+    }
+    // `|n|` stays at least the mean's length less every other term's,
+    // each Legendre polynomial at most one in size.
+    let rest: f64 = c[1..].iter().map(|ck| ck.magnitude()).sum();
+    if c[0].magnitude() - rest > DIP * largest {
+        return None;
+    }
+    let squared = |x: f64| {
+        let n = legendre_at(&c, x);
+        n.dot(n)
+    };
+    const SAMPLES: u32 = 32;
+    let step = 2.0 / f64::from(SAMPLES);
+    let (mut best, mut low) = (-1.0, squared(-1.0));
+    for k in 1..=SAMPLES {
+        let x = -1.0 + step * f64::from(k);
+        let q = squared(x);
+        if q < low {
+            (best, low) = (x, q);
+        }
+    }
+    let (mut a, mut b) = ((best - step).max(-1.0), (best + step).min(1.0));
+    let ratio = (5.0_f64.sqrt() - 1.0) / 2.0;
+    for _ in 0..50 {
+        let (c1, c2) = (b - (b - a) * ratio, a + (b - a) * ratio);
+        if squared(c1) < squared(c2) {
+            b = c2;
+        } else {
+            a = c1;
+        }
+    }
+    let x = f64::midpoint(a, b);
+    let low = squared(x);
+    if low.sqrt() > DIP * largest {
+        return None;
+    }
+    // The dip's width from `|n|^2 = m^2 + q (x - x*)^2` about its bottom.
+    let h = 1e-3;
+    let bend: f64 = ((squared(x + h) + squared(x - h) - 2.0 * low) / (h * h) * 0.5).max(0.0);
+    let width: f64 = if bend > 0.0 { (low / bend).sqrt() } else { 0.0 };
+    // Each side of the bottom, `|n|` runs as `sqrt(t^2 + w^2)` in the
+    // distance `t`, which the rule takes to within about `w^2` of the
+    // panel's own integral: a dip narrower than [`NARROW`] needs only the
+    // cut at its bottom, and none at the panel's end (a pole on its edge).
+    if width < NARROW {
+        return (x.abs() < 1.0 - 1e-6).then_some((x, 0));
+    }
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let levels = ((2.0 / width).log2().ceil() + 2.0) as u32;
+    Some((x, levels))
+}
+
+/// How narrow a dip of `|n|`, against the panel's half-width, is taken
+/// without grading towards it.
+const NARROW: f64 = 1e-6;
+
+/// The panels from `a` to `b` halving towards `fold` between them, `levels`
+/// on each side, in order.
+fn graded(a: f64, fold: f64, b: f64, levels: u32) -> Vec<(f64, f64)> {
+    let mut panels = Vec::with_capacity(2 * levels as usize + 2);
+    if fold != a {
+        let mut from = a;
+        for k in 1..=levels {
+            let to = fold + (a - fold) * 0.5_f64.powi(k.cast_signed());
+            panels.push((from, to));
+            from = to;
+        }
+        panels.push((from, fold));
+    }
+    if fold != b {
+        let mut from = fold;
+        for k in (1..=levels).rev() {
+            let to = fold + (b - fold) * 0.5_f64.powi(k.cast_signed());
+            panels.push((from, to));
+            from = to;
+        }
+        panels.push((from, b));
+    }
+    panels
+}
+
+/// A spline patch read along one `v`: its control net summed across `v`
+/// once, into the control points of the row at `v` and of its `v`
+/// derivative, with their weights where the patch is rational. Every sample
+/// of an inner integral shares that `v`, so a sample costs one row's worth
+/// of basis functions instead of the grid's.
+struct Isoline<'a> {
+    knots: &'a ogeom_math::KnotVector,
+    row: Vec<Point>,
+    across: Vec<Vector>,
+    /// The weights of `row` and of `across` on a rational patch, whose rows
+    /// then hold weighted points.
+    weights: Option<(Vec<f64>, Vec<f64>)>,
+    /// The least weight a point may have; below it the general evaluation
+    /// is left to refuse the point.
+    confusion: f64,
+}
+
+impl<'a> Isoline<'a> {
+    fn of(surface: &'a SurfaceGeometry, v: f64, tol: Tolerances) -> Option<Self> {
+        let SurfaceGeometry::BSpline(patch) = surface else {
+            return None;
+        };
+        let rational = patch.is_rational();
+        let v_knots = patch.v_knots();
+        let span = v_knots.span(v, tol).ok()?;
+        let q = v_knots.degree();
+        let basis = v_knots.basis_derivatives(span, v, 1);
+        let grid = patch.grid();
+        let mut row = Vec::with_capacity(grid.u_count());
+        let mut across = Vec::with_capacity(grid.u_count());
+        let (mut row_w, mut across_w) = (Vec::new(), Vec::new());
+        for i in 0..grid.u_count() {
+            let (mut p, mut d) = (Vector::ZERO, Vector::ZERO);
+            let (mut pw, mut dw) = (0.0, 0.0);
+            for k in 0..=q {
+                let control = grid.get(i, span - q + k)?;
+                let c = control.scaled.to_vector();
+                p += c * basis[0][k];
+                d += c * basis[1][k];
+                pw += control.weight * basis[0][k];
+                dw += control.weight * basis[1][k];
+            }
+            row.push(Point::ORIGIN + p);
+            across.push(d);
+            if rational {
+                row_w.push(pw);
+                across_w.push(dw);
+            }
+        }
+        Some(Self {
+            knots: patch.u_knots(),
+            row,
+            across,
+            weights: rational.then_some((row_w, across_w)),
+            confusion: tol.confusion(),
+        })
+    }
+
+    /// The point, `du` and `dv` at `u`; `None` off the knots' domain, or
+    /// where a rational patch's weight vanishes.
+    #[inline(always)]
+    fn at(&self, u: f64, tol: Tolerances) -> Option<(Point, Vector, Vector)> {
+        let span = self.knots.span(u, tol).ok()?;
+        let p = self.knots.degree();
+        let basis = self.knots.basis_derivatives(span, u, 1);
+        let (mut point, mut du, mut dv) = (Vector::ZERO, Vector::ZERO, Vector::ZERO);
+        for k in 0..=p {
+            let c = self.row[span - p + k].to_vector();
+            point += c * basis[0][k];
+            du += c * basis[1][k];
+            dv += self.across[span - p + k] * basis[0][k];
+        }
+        let Some((row_w, across_w)) = &self.weights else {
+            return Some((Point::ORIGIN + point, du, dv));
+        };
+        // The weighted point and its derivatives divided through by the
+        // weight: `S = A / w`, `S_u = (A_u - w_u S) / w`, and so in `v`.
+        let (mut w, mut wu, mut wv) = (0.0, 0.0, 0.0);
+        for k in 0..=p {
+            w += row_w[span - p + k] * basis[0][k];
+            wu += row_w[span - p + k] * basis[1][k];
+            wv += across_w[span - p + k] * basis[0][k];
+        }
+        if w.abs() <= self.confusion {
+            return None;
+        }
+        let point = point / w;
+        Some((
+            Point::ORIGIN + point,
+            (du - point * wu) / w,
+            (dv - point * wv) / w,
+        ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Each short rule integrates every polynomial of degree below twice
+    /// its points exactly, on a panel away from the origin.
+    #[test]
+    fn the_short_rules_are_exact_to_their_degree() {
+        let (a, b) = (0.75, 2.0);
+        for n in ORDERS {
+            let points = rule(n, a, b);
+            assert_eq!(points.len(), n);
+            for degree in 0..2 * n {
+                #[allow(clippy::cast_possible_truncation, clippy::cast_possible_wrap)]
+                let k = degree as i32;
+                let exact = (b.powi(k + 1) - a.powi(k + 1)) / f64::from(k + 1);
+                let sum: f64 = points.iter().map(|&(x, w)| w * x.powi(k)).sum();
+                assert!(
+                    (sum - exact).abs() <= 1e-14 * exact.abs(),
+                    "{n} points, degree {degree}: {sum} against {exact}"
+                );
+            }
+        }
+    }
+
+    /// The strip's pair: its Gauss half is the three-point rule, the
+    /// Kronrod sum is exact to degree ten and the Gauss sum to five and no
+    /// further, on a panel with an end at the origin.
+    #[test]
+    fn the_strip_pair_is_exact_to_its_degrees() {
+        let (a, b) = (0.0, 2.0);
+        let pair = kronrod_7(a, b);
+        for (&(x, _, wg), (y, w)) in pair.iter().zip(rule(3, a, b)) {
+            assert_eq!((x, wg), (y, w));
+        }
+        for k in 0..=10 {
+            let exact = (b.powi(k + 1) - a.powi(k + 1)) / f64::from(k + 1);
+            let kronrod: f64 = pair.iter().map(|&(x, wk, _)| wk * x.powi(k)).sum();
+            let gauss: f64 = pair.iter().map(|&(x, _, wg)| wg * x.powi(k)).sum();
+            let miss = |sum: f64| ((sum - exact) / exact).abs();
+            assert!(miss(kronrod) < 1e-14, "Kronrod, degree {k}");
+            assert_eq!(miss(gauss) < 1e-14, k <= 5, "Gauss, degree {k}");
+        }
+    }
+
+    /// A normal that nearly vanishes between two of a panel's nodes, as
+    /// across a fold: `n = (x - b, e, 0)`, so `|n| = sqrt((x - b)^2 + e^2)`
+    /// with a closed-form integral. The dip is found, and the panels graded
+    /// towards it integrate `|n|` to rounding where the plain rule misses
+    /// by orders of magnitude more. A normal vanishing at the panel's end
+    /// (a pole on its edge) is left to the plain rule.
+    #[test]
+    fn a_dip_of_the_normal_between_nodes_is_graded_to_rounding() {
+        let (bottom, e) = (0.3, 1e-4);
+        let normal = |x: f64| Vector::new(x - bottom, e, 0.0);
+        let primitive = |t: f64| 0.5 * (t * t.hypot(e) + e * e * (t / e).asinh());
+        let exact = primitive(1.0 - bottom) - primitive(-1.0 - bottom);
+        let rule = gauss_legendre_rule(-1.0, 1.0);
+        let normals = rule.map(|(x, _)| normal(x));
+        let plain: f64 = rule.iter().map(|&(x, w)| normal(x).magnitude() * w).sum();
+        let Some((x, levels)) = fold_in(&normals) else {
+            panic!("the dip is not found");
+        };
+        // The bottom is found on the nodes' Legendre series, which carries
+        // this linear normal exactly.
+        assert!((x - bottom).abs() < 1e-9, "dip found at {x}");
+        let graded: f64 = graded(-1.0, x, 1.0, levels)
+            .into_iter()
+            .flat_map(|(a, b)| gauss_legendre_rule(a, b))
+            .map(|(u, w)| normal(u).magnitude() * w)
+            .sum();
+        // Rounding over a few hundred samples of an integral of about one.
+        assert!(
+            (graded - exact).abs() < 1e-13,
+            "graded {graded} against {exact}"
+        );
+        assert!(
+            (plain - exact).abs() > 1e-6,
+            "plain {plain} against {exact}"
+        );
+
+        let pole = rule.map(|(x, _)| Vector::new(x + 1.0, 0.0, 0.0));
+        assert!(fold_in(&pole).is_none(), "a pole on the panel's end");
+    }
+}
