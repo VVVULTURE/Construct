@@ -91,7 +91,7 @@ pub(crate) fn views(engine: &mut Engine, scene: &Scene, spec: &Spec, offsets: &B
     let standard = [ViewKind::Front, ViewKind::Top, ViewKind::Right, ViewKind::Iso].into_iter().filter(|k| *k == ViewKind::Front || !spec.omit.contains(k));
     let bands = |n: char| spec.sections.iter().find(|s| s.name == n).map_or(Ok(vec![]), |s| s.bands(spec));
     let mut out = Vec::new();
-    for kind in standard.chain(spec.sections.iter().map(|s| ViewKind::Section(s.name))) {
+    for kind in standard.chain(spec.sections.iter().map(|s| ViewKind::Section(s.name))).chain(spec.named.iter().map(|n| ViewKind::Named(n.id))) {
         let name = spec.title_of(kind);
         let ax = sheet::axes(spec, kind)?;
         let key = match kind {
@@ -207,6 +207,7 @@ pub(crate) fn parts(engine: &mut Engine, scene: &Scene, doc: &Document, spec: &S
     let there = |v: &ViewKind| match v {
         ViewKind::Section(n) => spec.sections.iter().any(|s| s.name == *n),
         ViewKind::Detail(n) => spec.details.iter().any(|d| d.name == *n),
+        ViewKind::Named(n) => spec.named.iter().any(|d| d.id == *n),
         v => *v == ViewKind::Front || !spec.omit.contains(v),
     };
     let mut views: Vec<ViewKind> = Vec::new();

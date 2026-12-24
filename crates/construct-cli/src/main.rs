@@ -27,7 +27,7 @@ USAGE:
   construct import <file.construct> <part.step|iges|stl|obj|3mf>
   construct export <file.construct> <out.stl|obj|3mf|step|iges> [--ascii] [--chord MM]
   construct drawing <file.construct> <out.svg|dxf|pdf> [--sheet A4|A3|A2|A1|letter|tabloid] [--portrait]
-                    [--scale 1:2] [--first-angle] [--no-hidden] [--no-centres] [--bolt-circles] [--no-dims] [--parts] [--explode F] [--annotations FILE.json] [--logo FILE.png] [--row NAME=TEXT]... [--force]
+                    [--scale 1:2] [--first-angle] [--no-hidden] [--no-centres] [--bolt-circles] [--no-dims] [--parts] [--explode F] [--named NAME]... [--annotations FILE.json] [--logo FILE.png] [--row NAME=TEXT]... [--force]
   construct drawing <file.construct> <out.svg|dxf|pdf> --saved [NAME] [--force]   a drawing saved in the design (the first, or by name)
   construct slice <file.construct> <out.gcode> [--layer MM] [--width MM] [--perimeters N] [--infill PCT]
                   [--supports [--support-spacing MM] [--support-interface LAYERS] [--support-interface-spacing MM]
@@ -293,6 +293,10 @@ fn main() -> ExitCode {
             spec.dimensions = !args.iter().any(|a| a == "--no-dims");
             spec.centres = !args.iter().any(|a| a == "--no-centres");
             spec.bolt_circles = args.iter().any(|a| a == "--bolt-circles");
+            for w in args.windows(2).filter(|w| w[0] == "--named") {
+                let v = construct_io::named::view_named(&doc.named_views, &w[1])?;
+                spec.add_named(&v.name, v.azimuth, v.elevation)?;
+            }
             if let Some(x) = opt(&args, "--explode") {
                 spec.explode = x.parse().map_err(|_| "--explode takes a factor, e.g. 1")?;
             }

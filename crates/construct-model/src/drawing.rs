@@ -232,6 +232,17 @@ impl Drawing {
                 return bad(format!("detail {}: {e}", x.name));
             }
         }
+        for (i, n) in s.named.iter().enumerate() {
+            if n.title.trim().is_empty() || n.title.chars().any(char::is_control) {
+                return bad("a named view needs a name of one line".into());
+            }
+            if !(-360.0..=360.0).contains(&n.azimuth) || !(-90.0..=90.0).contains(&n.elevation) {
+                return bad(format!("{}: a direction goes from -360 to 360 degrees and a height from -90 to 90", n.title));
+            }
+            if s.named[..i].iter().any(|o| o.id == n.id) {
+                return bad(format!("two named views have the number {}", n.id));
+            }
+        }
         for (i, b) in s.breaks.iter().enumerate() {
             if !(b.from < b.to && b.from.is_finite() && b.to.is_finite()) {
                 return bad("a break goes from one place to one further on".into());

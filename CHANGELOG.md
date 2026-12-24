@@ -163,7 +163,8 @@ Every push to `main` publishes a GitHub Release, versioned `<crate version>.<bui
 * Decals and picture textures are shown in the live view, not only in a render.
 * Render: your lights are marks in the view; click one to choose it, drag it round the model.
 * Named Views, a folder in the browser: keep the view you have, go back to it with a click, rename, update or delete it with a right click.
-* `construct render --named NAME` renders from a named view, `--all-named` a picture of every one into a folder.
+* `construct render --named NAME` renders from a named view, `--all-named` a picture of every one into a folder; the Render panel has a button for that.
+* Drawings take views from named views, in the panel of the sheet and with `construct drawing --named NAME`.
 * Fixed: on computers with neither Vulkan nor DirectX 12, where the program runs on OpenGL, the whole window was black.
 * Render: environment, sun, lights, ground, lens and exposure are kept in the design; `construct render` uses them too.
 * Aligned sections in drawings: DRAWING VIEWS > Aligned Section, a cutting line with a bend, such as at the middle of a round part. The second leg is turned into the plane of the first. One bend; a size that goes round it is refused.

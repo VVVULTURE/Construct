@@ -2614,6 +2614,91 @@ fn analyses_are_kept_with_the_design() {
 }
 
 /// Balloons on every kind of view point at places of their part that the view shows.
+/// A view from a named view's direction on a sheet: its size by hand from several sides, its
+/// place and its name, what it does not take, and a part that only it shows.
+#[test]
+fn a_drawing_shows_the_part_from_a_named_view() {
+    use construct_drawing::{sheet::DetailDef, DimDir, Item, Pen, ViewKind as V};
+    use construct_model::drawing::{DimKind, Drawing, DrawingDim};
+    let mut doc = Document::new("named");
+    let mut h = History::new();
+    let mut add = |x: &str, y: &str, z: &str, at: [&str; 3]| BodyId(h.apply(&mut doc, &Command::AddFeature { name: None, kind: FeatureKind::Primitive { kind: PrimitiveKind::Box { x: x.into(), y: y.into(), z: z.into() }, plane: PlaneRef::Origin(OriginPlane::XY), origin: at.map(String::from), op: BodyOp::NewBody, targets: vec![] }, index: None }).unwrap().feature.unwrap(), 0);
+    let block = add("40", "20", "10", ["0", "0", "0"]);
+    let mut e = engine();
+    let scene = e.recompute(&doc);
+    let mut d = Drawing::new("Sheet 1", "named");
+    assert!(!serde_json::to_string(&d).unwrap().contains("\"named\":["), "nothing is written for a sheet without");
+    let size = |e: &mut construct_model::engine::Engine, scene: &construct_model::engine::Scene, doc: &Document, azimuth: f64, elevation: f64| {
+        let mut d = Drawing::new("Sheet 1", "named");
+        let k = d.spec.add_named("a", azimuth, elevation).unwrap();
+        let w = construct_io::drawing::draw(e, scene, doc, &d, &mut Default::default()).unwrap();
+        w.views.iter().find(|v| v.kind == k).unwrap().curves.iter().flat_map(|c| &c.points).fold([f64::MAX, f64::MIN, f64::MAX, f64::MIN], |m, p| [m[0].min(p.x), m[1].max(p.x), m[2].min(p.y), m[3].max(p.y)])
+    };
+    let (sin, cos) = 30f64.to_radians().sin_cos();
+    for (az, el, want) in [
+        // from the front, behind, the right, above and below
+        (-90.0, 0.0, [0.0, 40.0, 0.0, 10.0]),
+        (90.0, 0.0, [-40.0, 0.0, 0.0, 10.0]),
+        (0.0, 0.0, [0.0, 20.0, 0.0, 10.0]),
+        (-90.0, 90.0, [0.0, 40.0, 0.0, 20.0]),
+        (-90.0, -90.0, [0.0, 40.0, -20.0, 0.0]),
+        // from the front and 30 degrees up: the top shows half its depth over the front
+        (-90.0, 30.0, [0.0, 40.0, 0.0, 10.0 * cos + 20.0 * sin]),
+    ] {
+        let got = size(&mut e, &scene, &doc, az, el);
+        assert!(got.iter().zip(want).all(|(a, b)| (a - b).abs() < 1e-5), "{az} {el}: {got:?} for {want:?}");
+    }
+    // a small block behind it, which none of the standard views shows but the one from above
+    let mut add = |x: &str, y: &str, z: &str, at: [&str; 3]| BodyId(h.apply(&mut doc, &Command::AddFeature { name: None, kind: FeatureKind::Primitive { kind: PrimitiveKind::Box { x: x.into(), y: y.into(), z: z.into() }, plane: PlaneRef::Origin(OriginPlane::XY), origin: at.map(String::from), op: BodyOp::NewBody, targets: vec![] }, index: None }).unwrap().feature.unwrap(), 0);
+    let small = add("8", "4", "6", ["16", "30", "0"]);
+    let scene = e.recompute(&doc);
+    let k = d.spec.add_named(" From behind ", 90.0, 20.0).unwrap();
+    let other = d.spec.add_named("Corner", -30.0, 25.0).unwrap();
+    d.spec.details = vec![DetailDef { name: 'B', of: k, at: [-20.0, 5.0], radius: 4.0, factor: 2.0 }];
+    d.parts_list = true;
+    d.balloon_views = vec![V::Front, k];
+    let w = construct_io::drawing::draw(&mut e, &scene, &doc, &d, &mut Default::default()).unwrap();
+    let on = |v: V| w.balloons.iter().zip(&w.ballooned).filter(|x| x.0.view == v).flat_map(|x| x.1.clone()).collect::<Vec<_>>();
+    assert_eq!((on(V::Front), on(k)), (vec![block], vec![block, small]));
+    // lengths are not taken in it
+    let edge = w.edges.iter().position(|x| x.straight() && x.body == block && x.ends().iter().all(|p| p.y == 20.0 && p.z == 10.0)).unwrap();
+    let (a, b) = (w.end_ref(edge, false), w.end_ref(edge, true));
+    let dim = |view| DrawingDim { view, kind: DimKind::Linear { a: a.clone(), b: b.clone(), dir: DimDir::Horizontal, jog: false }, offset: [0.0, 12.0], prefix: String::new(), suffix: String::new(), tolerance: None };
+    d.dims = vec![dim(V::Top), dim(k)];
+    let (page, faults) = w.page(&d).unwrap();
+    assert!(page.dims.len() == 1 && faults.len() == 1 && faults[0].1.contains("not true"), "{faults:?}");
+    // every view is on the sheet and beside the others, with its name
+    let size = d.spec.size();
+    for (i, v) in page.views.iter().enumerate() {
+        assert!(v.at.min_element() > 0.0 && (v.at + v.size).cmplt(size).all(), "{:?} at {}", v.kind, v.at);
+        for o in &page.views[i + 1..] {
+            assert!((v.at + v.size).cmple(o.at).any() || (o.at + o.size).cmple(v.at).any(), "{:?} on {:?}", v.kind, o.kind);
+        }
+    }
+    let texts: Vec<&str> = page.items.iter().filter_map(|i| if let Item::Text { text, .. } = i { Some(text.as_str()) } else { None }).collect();
+    assert!(["FROM BEHIND", "CORNER"].iter().all(|t| texts.contains(t)) && texts.iter().any(|t| t.starts_with("DETAIL B")), "{texts:?}");
+    // hidden lines are for the front, top and right views
+    let v = *page.views.iter().find(|v| v.kind == other).unwrap();
+    let inside = |p: &glam::DVec2| p.cmpge(v.at - 0.1).all() && p.cmple(v.at + v.size + 0.1).all();
+    let pens = |pen: Pen| page.items.iter().filter(|i| matches!(i, Item::Line { pts, pen: q } if *q == pen && pts.iter().all(inside))).count();
+    assert!(pens(Pen::Visible) > 9 && pens(Pen::Hidden) == 0);
+    // kept with the design, and checked
+    let set = |h: &mut History, doc: &mut Document, d: &Drawing| h.apply(doc, &Command::SetDrawings { drawings: vec![d.clone()] });
+    set(&mut h, &mut doc, &d).unwrap();
+    assert_eq!(Document::from_json(&doc.to_json()).unwrap().drawings, vec![d.clone()]);
+    for (bad, why) in [
+        (Box::new(|d: &mut Drawing| d.spec.named[1].id = 1) as Box<dyn Fn(&mut Drawing)>, "the number 1"),
+        (Box::new(|d| d.spec.named[1].title = " ".into()), "a name"),
+        (Box::new(|d| d.spec.named[1].elevation = f64::NAN), "height"),
+        (Box::new(|d| drop(d.spec.named.remove(0))), "detail B"),
+    ] {
+        let mut x = d.clone();
+        bad(&mut x);
+        let e = set(&mut h, &mut doc, &x).unwrap_err().to_string();
+        assert!(e.contains(why), "{e} without {why}");
+    }
+}
+
 #[test]
 fn balloons_point_at_what_a_view_shows() {
     use construct_drawing::sheet::{Along, Break, DetailDef, SectionDef};

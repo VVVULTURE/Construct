@@ -108,7 +108,7 @@ impl Placed {
     /// A view of what lies between `lo` and `hi`, with the breaks of the sheet that help there.
     fn new(spec: &Spec, kind: ViewKind, lo: DVec2, hi: DVec2, scale: f64) -> Placed {
         let mut cuts = [Cuts::default(); 2];
-        if !matches!(kind, ViewKind::Iso | ViewKind::Detail(_))
+        if !matches!(kind, ViewKind::Iso | ViewKind::Named(_) | ViewKind::Detail(_))
             && let Ok(ax) = axes(spec, kind)
         {
             for i in 0..2 {
@@ -433,7 +433,7 @@ pub const HOLES: [&str; 4] = ["HOLE", "X", "Y", "SIZE"];
 /// The rows of a hole table under their heading, and each hole's name with where it goes.
 /// Holes of one size share a letter; X and Y are the view's own, from `origin`.
 fn hole_rows(spec: &Spec, v: &Placed, curves: &[ViewCurve], origin: DVec3) -> Result<(Vec<Vec<String>>, Vec<(DVec2, String)>), String> {
-    if matches!(v.kind, ViewKind::Iso | ViewKind::Detail(_)) || spec.cuts(v.kind) {
+    if matches!(v.kind, ViewKind::Iso | ViewKind::Named(_) | ViewKind::Detail(_)) || spec.cuts(v.kind) {
         return Err("a hole table belongs to a front, top, right or auxiliary view".into());
     }
     let ax = axes(spec, v.kind)?;
@@ -980,9 +980,22 @@ impl Spec {
         matches!(kind, ViewKind::Section(n) if self.sections.iter().any(|s| s.name == n && !s.uncut))
     }
 
+    /// Shows the part from anywhere, or is a detail of a view that does.
+    pub fn is_pictorial(&self, kind: ViewKind) -> bool {
+        kind.is_pictorial() || matches!(kind, ViewKind::Detail(n) if self.details.iter().any(|x| x.name == n && x.of.is_pictorial()))
+    }
+
+    /// Puts a view from a direction on the sheet, and says which it is.
+    pub fn add_named(&mut self, title: &str, azimuth: f64, elevation: f64) -> Result<ViewKind, String> {
+        let id = (1..=u8::MAX).find(|i| !self.named.iter().any(|n| n.id == *i)).ok_or("there are too many named views on the sheet")?;
+        self.named.push(crate::NamedDef { id, title: title.trim().into(), azimuth, elevation });
+        Ok(ViewKind::Named(id))
+    }
+
     /// What a view is called.
     pub fn title_of(&self, kind: ViewKind) -> String {
         match kind {
+            ViewKind::Named(n) => self.named.iter().find(|d| d.id == n).map_or_else(|| kind.label(), |d| d.title.to_uppercase()),
             ViewKind::Section(n) if !self.cuts(kind) => format!("VIEW {n}"),
             k => k.label(),
         }
@@ -1034,6 +1047,13 @@ pub fn axes(spec: &Spec, kind: ViewKind) -> Result<Axes, String> {
             ViewKind::Detail(_) => Err("a detail of a detail is not supported".into()),
             of => axes(spec, of),
         },
+        ViewKind::Named(n) => {
+            let d = spec.named.iter().find(|d| d.id == n).ok_or("a named view is gone from the sheet")?;
+            let ((sa, ca), (se, ce)) = (d.azimuth.to_radians().sin_cos(), d.elevation.to_radians().sin_cos());
+            // level, so that there is a way up from straight above too
+            let (eye, right) = (DVec3::new(ce * ca, ce * sa, se), DVec3::new(-sa, ca, 0.0));
+            Ok(Axes { right, up: eye.cross(right), eye, on: DVec3::ZERO, fold: None })
+        }
         k => Ok(base_axes(k)),
     }
 }
@@ -1299,11 +1319,11 @@ fn place(views: &[ViewData], spec: &Spec, tables: &Tables, k: f64, tight: bool) 
         Ok((DVec2::new((own + 5.0).max(lo.x + 1.0).max(side), own + 9.0 + more + name), (hi + 1.0).max(DVec2::new(side.max(5.0), 5.0))))
     };
     let taken = |p: &Placed, (lo, hi): (DVec2, DVec2)| -> Rect { (p.at - lo, p.at + p.size + hi) };
-    for v in views.iter().filter(|v| matches!(v.kind, ViewKind::Section(_) | ViewKind::Detail(_))) {
+    for v in views.iter().filter(|v| matches!(v.kind, ViewKind::Section(_) | ViewKind::Detail(_) | ViewKind::Named(_))) {
         let (of, factor) = match v.kind {
             ViewKind::Section(n) => (spec.sections.iter().find(|s| s.name == n).map(|s| s.of), 1.0),
             ViewKind::Detail(n) => spec.details.iter().find(|d| d.name == n).map_or((None, 1.0), |d| (Some(d.of), d.factor)),
-            _ => unreachable!(),
+            _ => (None, 1.0),
         };
         let Some((lo, hi)) = edge(v.kind) else { continue };
         let scale = k * factor;
@@ -1533,8 +1553,8 @@ pub fn dimension(spec: &Spec, v: &Placed, d: &Dim) -> Result<(Vec<Item>, DimBox)
     };
     let b = match &d.shape {
         DimShape::Linear { a, b, dir, jog } => {
-            if v.kind == ViewKind::Iso || matches!(v.kind, ViewKind::Detail(n) if spec.details.iter().any(|x| x.name == n && x.of == ViewKind::Iso)) {
-                return Err("lengths are not true in an isometric view".into());
+            if spec.is_pictorial(v.kind) {
+                return Err("lengths are not true in an isometric or named view".into());
             }
             let (pa, pb) = (ax.project(*a), ax.project(*b));
             let u = match dir {
@@ -1550,8 +1570,8 @@ pub fn dimension(spec: &Spec, v: &Placed, d: &Dim) -> Result<(Vec<Item>, DimBox)
             straight(at(*a), at(*b), u, *jog, full("", value, true)?)
         }
         DimShape::Ordinate { origin, at: to, dir } => {
-            if v.kind == ViewKind::Iso || matches!(v.kind, ViewKind::Detail(n) if spec.details.iter().any(|x| x.name == n && x.of == ViewKind::Iso)) {
-                return Err("lengths are not true in an isometric view".into());
+            if spec.is_pictorial(v.kind) {
+                return Err("lengths are not true in an isometric or named view".into());
             }
             let (u, n) = match dir {
                 DimDir::Horizontal => (DVec2::X, DVec2::Y),
@@ -1942,7 +1962,7 @@ pub fn compose(views: &[ViewData], spec: &Spec) -> Result<(Page, Vec<(Part, Stri
         let stepped = |c: &ViewCurve| steps.iter().any(|b| c.points.iter().all(|p| (p[along] - b.1).abs() < 1e-5));
         for c in data.curves.iter().filter(|c| !c.points.iter().all(there) && !stepped(c)) {
             // hidden lines only where they help
-            if c.hidden && (!spec.show_hidden || base == ViewKind::Iso || spec.cuts(base)) {
+            if c.hidden && (!spec.show_hidden || base.is_pictorial() || spec.cuts(base)) {
                 continue;
             }
             draw(&c.points, if c.hidden { Pen::Hidden } else { Pen::Visible });
@@ -1955,7 +1975,7 @@ pub fn compose(views: &[ViewData], spec: &Spec) -> Result<(Page, Vec<(Part, Stri
             }
         }
         let mut centres = Vec::new();
-        if spec.centres && base != ViewKind::Iso {
+        if spec.centres && !base.is_pictorial() {
             let shown: Vec<&ViewCurve> = data.curves.iter().filter(|c| !c.hidden || (spec.show_hidden && !spec.cuts(base))).collect();
             let ax = axes(spec, base)?;
             // round a bend no ring of holes is one circle
@@ -2003,7 +2023,7 @@ pub fn compose(views: &[ViewData], spec: &Spec) -> Result<(Page, Vec<(Part, Stri
         // under the overall sizes, or the balloons, where there are any
         let bare = match v.kind {
             ViewKind::Section(_) | ViewKind::Detail(_) => true,
-            ViewKind::Iso => !spec.balloons.iter().any(|b| b.view == ViewKind::Iso),
+            ViewKind::Iso | ViewKind::Named(_) => !spec.balloons.iter().any(|b| b.view == v.kind),
             _ => false,
         };
         let drop = if bare { 0.0 } else { room };
@@ -2026,7 +2046,7 @@ pub fn compose(views: &[ViewData], spec: &Spec) -> Result<(Page, Vec<(Part, Stri
     let balloons = draw_balloons(&mut items, spec, &tables, &placed)?;
     for a in &spec.annotations {
         let Some(v) = placed.iter().find(|v| v.kind == a.view) else {
-            if matches!(a.view, ViewKind::Section(_) | ViewKind::Detail(_)) || spec.omit.contains(&a.view) {
+            if matches!(a.view, ViewKind::Section(_) | ViewKind::Detail(_) | ViewKind::Named(_)) || spec.omit.contains(&a.view) {
                 continue;
             }
             return Err(format!("the {} view is empty: nothing to annotate", a.view.label()));

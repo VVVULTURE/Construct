@@ -72,6 +72,8 @@ pub enum ViewKind {
     Section(char),
     /// The detail of this name.
     Detail(char),
+    /// The view from a direction of its own, by its number in `Spec::named`.
+    Named(u8),
 }
 
 impl ViewKind {
@@ -83,7 +85,13 @@ impl ViewKind {
             ViewKind::Iso => "ISOMETRIC".into(),
             ViewKind::Section(n) => format!("SECTION {n}-{n}"),
             ViewKind::Detail(n) => format!("DETAIL {n}"),
+            // `Spec::title_of` knows its name
+            ViewKind::Named(n) => format!("NAMED VIEW {n}"),
         }
+    }
+    /// Shows the part from anywhere: lengths are not true, and nothing is measured in it.
+    pub fn is_pictorial(self) -> bool {
+        matches!(self, ViewKind::Iso | ViewKind::Named(_))
     }
     /// (toward the eye, up) in model space, Z up, of a standard view; `sheet::axes` knows the
     /// others.
@@ -96,6 +104,16 @@ impl ViewKind {
             _ => (DVec3::new(1.0, -1.0, 1.0).normalize(), DVec3::Z),
         }
     }
+}
+
+/// A view from a direction of its own, as a named view of the design had it when this was made.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct NamedDef {
+    pub id: u8,
+    pub title: String,
+    /// Where it is seen from: degrees round Z from +X, and above the XY plane.
+    pub azimuth: f64,
+    pub elevation: f64,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -147,6 +165,8 @@ pub struct Spec {
     pub sections: Vec<SectionDef>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub details: Vec<DetailDef>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub named: Vec<NamedDef>,
     /// Stretches of a long part left out.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub breaks: Vec<sheet::Break>,
@@ -469,6 +489,7 @@ impl Default for Spec {
             revisions: Vec::new(),
             explode: 0.0,
             sections: Vec::new(),
+            named: Vec::new(),
             details: Vec::new(),
             breaks: vec![],
             dims: Vec::new(),

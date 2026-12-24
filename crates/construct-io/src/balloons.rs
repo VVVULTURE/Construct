@@ -130,7 +130,7 @@ pub(crate) fn places(meshes: &Meshes, spec: &Spec, view: ViewKind, offsets: &BTr
         _ => None,
     };
     // what the breaks leave out across and up the view
-    let gone: Vec<(usize, f64, f64)> = if matches!(view, ViewKind::Iso | ViewKind::Detail(_)) {
+    let gone: Vec<(usize, f64, f64)> = if matches!(view, ViewKind::Iso | ViewKind::Named(_) | ViewKind::Detail(_)) {
         vec![]
     } else {
         let one = |b: &sheet::Break, i: usize| {
@@ -199,7 +199,8 @@ pub(crate) fn key(spec: &Spec, view: ViewKind) -> String {
     let base = detail.map_or(view, |d| d.of);
     let section = if let ViewKind::Section(n) = base { spec.sections.iter().find(|s| s.name == n) } else { None };
     let breaks: Vec<(Along, f64, f64)> = spec.breaks.iter().map(|b| (b.along, b.from, b.to)).collect();
-    format!("{view:?} {detail:?} {section:?} {breaks:?} {}", if base == ViewKind::Iso { spec.explode } else { 0.0 })
+    let named = if let ViewKind::Named(n) = base { spec.named.iter().find(|d| d.id == n) } else { None };
+    format!("{view:?} {detail:?} {section:?} {named:?} {breaks:?} {}", if base == ViewKind::Iso { spec.explode } else { 0.0 })
 }
 
 #[cfg(test)]

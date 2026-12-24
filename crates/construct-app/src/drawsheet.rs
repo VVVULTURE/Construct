@@ -229,6 +229,20 @@ fn worker(ctx: egui::Context) -> (mpsc::Sender<Ask>, mpsc::Receiver<Answer>) {
     (tx, rx)
 }
 
+/// Takes views off the sheet, with their details and what is drawn on them.
+fn drop_views(d: &mut Drawing, mut dead: Vec<ViewKind>) {
+    let s = &mut d.spec;
+    dead.extend(s.details.iter().filter(|x| dead.contains(&x.of)).map(|x| ViewKind::Detail(x.name)).collect::<Vec<_>>());
+    s.sections.retain(|x| !dead.contains(&ViewKind::Section(x.name)));
+    s.details.retain(|x| !dead.contains(&ViewKind::Detail(x.name)));
+    s.named.retain(|x| !dead.contains(&ViewKind::Named(x.id)));
+    s.placed.retain(|p| !dead.contains(&p.0));
+    d.balloons.retain(|b| !dead.contains(&b.view));
+    d.balloon_views.retain(|v| !dead.contains(v));
+    d.dims.retain(|x| !dead.contains(&x.view));
+    d.notes.retain(|x| x.at.view().is_none_or(|v| !dead.contains(&v)));
+}
+
 /// What of a drawing the kernel's answer depends on.
 fn needs(d: &Drawing) -> Drawing {
     let mut n = Drawing::new("", "");
@@ -239,6 +253,7 @@ fn needs(d: &Drawing) -> Drawing {
         n.spec.details = d.spec.details.iter().filter(|x| d.balloon_views.contains(&ViewKind::Detail(x.name))).cloned().collect();
     }
     n.spec.sections = d.spec.sections.clone();
+    n.spec.named = d.spec.named.clone();
     n.spec.omit = d.spec.omit.clone();
     n.spec.explode = d.spec.explode;
     // holes are looked for when a table lists them, wherever it stands
@@ -792,7 +807,7 @@ impl App {
             match self.sheet.tool {
                 Some(tool @ (SheetTool::Dim | SheetTool::Arc | SheetTool::Chamfer | SheetTool::Jogged)) => {
                     let v = view.or(over(c));
-                    let iso = |k: ViewKind| k == ViewKind::Iso || matches!(k, ViewKind::Detail(n) if d.spec.details.iter().any(|x| x.name == n && x.of == ViewKind::Iso));
+                    let iso = |k: ViewKind| d.spec.is_pictorial(k);
                     let second = matches!(&self.sheet.picks[..], [Pick::Point(..)]);
                     let line = matches!(&self.sheet.picks[..], [Pick::Edge(i, _)] if drawn.edges[*i].straight());
                     let found = v.filter(|v| !iso(v.kind)).filter(|_| self.sheet.picks.is_empty() || second || line).and_then(|v| snap(drawn, &d, &v, c, reach, !second));
@@ -822,7 +837,7 @@ impl App {
                     match &shown {
                         Some(Ok((_, items))) => self.sheet_items(&painter, d.spec.standard, items, blue),
                         Some(Err(e)) => status = Some(e.clone()),
-                        None if v.is_some_and(|v| iso(v.kind)) => status = Some("Lengths are not true in an isometric view: use another view".into()),
+                        None if v.is_some_and(|v| iso(v.kind)) => status = Some("Lengths are not true in an isometric or named view: use another view".into()),
                         None => {}
                     }
                     if click {
@@ -867,7 +882,7 @@ impl App {
                     }
                     let view = self.sheet.view.and_then(|k| page.views.iter().find(|v| v.kind == k).copied());
                     let v = view.or(over(c));
-                    let iso = |k: ViewKind| k == ViewKind::Iso || matches!(k, ViewKind::Detail(n) if d.spec.details.iter().any(|x| x.name == n && x.of == ViewKind::Iso));
+                    let iso = |k: ViewKind| d.spec.is_pictorial(k);
                     let going = !self.sheet.run.is_empty();
                     let found = v.filter(|v| !iso(v.kind) && (going || self.sheet.picks.len() < 2)).and_then(|v| snap(drawn, &d, &v, c, reach, false));
                     let found = found.filter(|p| !matches!((p, self.sheet.picks.first()), (Pick::Point(_, at), Some(Pick::Point(_, from))) if at.distance(*from) < 1e-6));
@@ -920,7 +935,7 @@ impl App {
                         }
                     }
                     if v.is_some_and(|v| iso(v.kind)) {
-                        status = Some("Lengths are not true in an isometric view: use another view".into());
+                        status = Some("Lengths are not true in an isometric or named view: use another view".into());
                     }
                     status = status.or(Some(
                         match (tool, going, self.sheet.picks.len()) {
@@ -959,7 +974,7 @@ impl App {
                         let found = match tool {
                             SheetTool::Table => None,
                             // measured from a point, in a view that shows holes end on
-                            SheetTool::Holes => v.filter(|v| !matches!(v.kind, ViewKind::Iso | ViewKind::Detail(_)) && !d.spec.cuts(v.kind)).and_then(|v| snap(drawn, &d, &v, c, reach, false)),
+                            SheetTool::Holes => v.filter(|v| !matches!(v.kind, ViewKind::Iso | ViewKind::Named(_) | ViewKind::Detail(_)) && !d.spec.cuts(v.kind)).and_then(|v| snap(drawn, &d, &v, c, reach, false)),
                             _ => v.and_then(|v| snap(drawn, &d, &v, c, reach, true)),
                         };
                         if tool == SheetTool::Table && let Ok((items, _)) = sheet::mark(d.spec.standard, None, 0, c, &kind) {
@@ -993,7 +1008,7 @@ impl App {
                     }
                 }
                 Some(SheetTool::Break) => {
-                    let v = view.or(over(c)).filter(|v| !matches!(v.kind, ViewKind::Iso | ViewKind::Detail(_)));
+                    let v = view.or(over(c)).filter(|v| !matches!(v.kind, ViewKind::Iso | ViewKind::Named(_) | ViewKind::Detail(_)));
                     status = Some(match (&v, self.sheet.from) {
                         (None, _) => "Break: click where the part is to be broken off, on the front, top or right view or a section".to_string(),
                         (_, None) => "Break: click where the part is to be broken off".into(),
@@ -1779,9 +1794,10 @@ impl App {
             if let Some(Err(e)) = flip.map(|n| sheet::flip(s, n)) {
                 self.sheet.error = Some(e);
             }
-            for x in &mut s.details {
+            let names: Vec<String> = s.details.iter().map(|x| s.title_of(x.of).to_lowercase()).collect();
+            for (x, of) in s.details.iter_mut().zip(names) {
                 ui.horizontal(|ui| {
-                    ui.label(format!("Detail {} of {}", x.name, x.of.label().to_lowercase()));
+                    ui.label(format!("Detail {} of {of}", x.name));
                     ui.add(egui::DragValue::new(&mut x.factor).range(1.0..=20.0).speed(0.05).suffix("×"));
                     let r = ui.button("×").on_hover_text("delete");
                     marks.push((format!("sheet-drop{}", x.name), r.rect));
@@ -1799,19 +1815,14 @@ impl App {
                         dead.push(ViewKind::Section(x.name));
                     }
                 }
-                dead.extend(s.details.iter().filter(|x| matches!(x.of, ViewKind::Section(_)) && dead.contains(&x.of)).map(|x| ViewKind::Detail(x.name)).collect::<Vec<_>>());
-                s.sections.retain(|x| !dead.contains(&ViewKind::Section(x.name)));
-                s.details.retain(|x| !dead.contains(&ViewKind::Detail(x.name)));
-                s.placed.retain(|p| !dead.contains(&p.0));
-                d.balloons.retain(|b| !dead.contains(&b.view));
-                d.balloon_views.retain(|v| !dead.contains(v));
-                d.dims.retain(|x| !dead.contains(&x.view));
-                d.notes.retain(|x| x.at.view().is_none_or(|v| !dead.contains(&v)));
+                drop_views(&mut d, dead);
                 self.sheet.sel = None;
             }
         }
         ui.separator();
 
+        let views = self.doc.named_views.clone();
+        let mut off = None;
         let s = &mut d.spec;
         egui::Grid::new("sheet-settings").num_columns(2).spacing([10.0, 6.0]).show(ui, |ui| {
             ui.label("Sheet");
@@ -1860,6 +1871,34 @@ impl App {
                 }
             });
             ui.end_row();
+            if !(views.is_empty() && s.named.is_empty()) {
+                ui.label("From named");
+                ui.vertical(|ui| {
+                    for n in &s.named {
+                        ui.horizontal(|ui| {
+                            ui.label(&n.title);
+                            let r = ui.button("×").on_hover_text("take it off the sheet");
+                            marks.push((format!("sheet-unnamed{}", n.id), r.rect));
+                            if r.clicked() {
+                                off = Some(ViewKind::Named(n.id));
+                            }
+                        });
+                    }
+                    let r = egui::ComboBox::from_id_salt("sheet-named").selected_text("Add…").show_ui(ui, |ui| {
+                        for v in &views {
+                            let r = ui.selectable_label(false, &v.name);
+                            marks.push((format!("sheet-named-{}", v.name), r.rect));
+                            if r.clicked()
+                                && let Err(e) = s.add_named(&v.name, v.azimuth, v.elevation)
+                            {
+                                self.sheet.error = Some(e);
+                            }
+                        }
+                    });
+                    marks.push(("sheet-named".into(), r.response.on_hover_text("the design as one of its named views sees it, in the scale of the sheet and without perspective; it keeps this direction when the named view is changed").rect));
+                });
+                ui.end_row();
+            }
             ui.label("Standard");
             ui.horizontal(|ui| {
                 use construct_drawing::Standard;
@@ -1892,6 +1931,12 @@ impl App {
                 ui.end_row();
             }
         });
+        if let Some(k) = off {
+            drop_views(&mut d, vec![k]);
+            self.sheet.sel = None;
+            self.sheet.view = None;
+        }
+        let s = &mut d.spec;
         let mut logo_error = None;
         let scripted = self.shot.is_some();
         let head = egui::CollapsingHeader::new("Logo and more rows").id_salt("sheet-rows").show(ui, |ui| {
@@ -1960,7 +2005,7 @@ impl App {
             ui.horizontal_wrapped(|ui| {
                 ui.label("Balloons on");
                 let standard = [ViewKind::Front, ViewKind::Top, ViewKind::Right, ViewKind::Iso].into_iter().filter(|k| *k == ViewKind::Front || !s.omit.contains(k));
-                for k in standard.chain(s.sections.iter().map(|x| ViewKind::Section(x.name))).chain(s.details.iter().map(|x| ViewKind::Detail(x.name))) {
+                for k in standard.chain(s.sections.iter().map(|x| ViewKind::Section(x.name))).chain(s.details.iter().map(|x| ViewKind::Detail(x.name))).chain(s.named.iter().map(|x| ViewKind::Named(x.id))) {
                     let mut has = on.contains(&k);
                     let r = ui.checkbox(&mut has, s.title_of(k).to_lowercase());
                     marks.push((format!("balloons-{k:?}"), r.rect));

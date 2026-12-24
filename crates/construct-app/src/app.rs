@@ -10132,17 +10132,18 @@ impl App {
         ui.label(RichText::new("The camera circles the model from the current view; every frame goes into the folder you choose. Infinite quality renders turntable frames at Excellent.").small().weak());
         if let Some(job) = &self.raytrace.turntable {
             let done = job.progress.load(std::sync::atomic::Ordering::Relaxed);
-            ui.add(egui::ProgressBar::new(done as f32 / job.frames.max(1) as f32).text(format!("frame {done} of {}", job.frames)));
+            ui.add(egui::ProgressBar::new(done as f32 / job.frames.max(1) as f32).text(format!("{} {done} of {}", if job.views { "view" } else { "frame" }, job.frames)));
             if ui.button("Cancel").clicked() {
                 job.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
             }
             ui.ctx().request_repaint_after(std::time::Duration::from_millis(200));
             if job.handle.as_ref().is_some_and(|h| h.is_finished()) {
                 let job = self.raytrace.turntable.take().unwrap();
+                let what = if job.views { "Named views" } else { "Turntable" };
                 match job.handle.map(|h| h.join()) {
                     Some(Ok(Ok(msg))) => self.info(msg),
-                    Some(Ok(Err(e))) => self.error(format!("Turntable stopped: {e}")),
-                    _ => self.error("The turntable render failed.".to_string()),
+                    Some(Ok(Err(e))) => self.error(format!("{what} stopped: {e}")),
+                    _ => self.error(format!("{what}: the render failed.")),
                 }
             }
             return;
@@ -10155,28 +10156,50 @@ impl App {
             }
         });
         ui.checkbox(&mut self.raytrace.turntable_gif, "Also save turntable.gif (loops, up to 800 px wide)");
-        if ui.add_enabled(!running, egui::Button::new("Render turntable to folder…")).clicked() {
-            let Some(dir) = rfd::FileDialog::new().set_title("Folder for the turntable frames").pick_folder() else {
-                return;
-            };
+        if ui.add_enabled(!running, egui::Button::new("Render turntable to folder…")).clicked()
+            && let Some(dir) = rfd::FileDialog::new().set_title("Folder for the turntable frames").pick_folder()
+        {
+            self.render_to(ui.ctx(), dir, false);
+        }
+        if !self.doc.named_views.is_empty() {
+            let r = ui.add_enabled(!running, egui::Button::new("Render all named views to folder…")).on_hover_text("a picture of each, by its name, at the size and quality chosen above");
+            self.handle_rects.insert("render-views".into(), r.rect);
+            if r.clicked()
+                && let Some(dir) = rfd::FileDialog::new().set_title("Folder for a picture of each named view").pick_folder()
+            {
+                self.render_to(ui.ctx(), dir, true);
+            }
+        }
+    }
+
+    /// Renders the frames of a turntable, or a picture of each named view, into a folder in the
+    /// background.
+    fn render_to(&mut self, ctx: &egui::Context, dir: PathBuf, views: bool) {
+        {
             let meshes = self.scene.as_ref().map(|sc| construct_io::render_meshes(sc, &self.doc)).unwrap_or_default();
             if meshes.is_empty() {
                 self.error("Nothing visible to render.".to_string());
                 return;
             }
-            let n = self.raytrace.turntable_frames;
-            let paths = construct_render::turntable_paths(&dir, n);
-            let gif_path = self.raytrace.turntable_gif.then(|| dir.join("turntable.gif"));
+            let cam = self.render_camera();
+            let (cams, paths): (Vec<_>, _) = if views {
+                let all = &self.doc.named_views;
+                (all.iter().map(construct_io::named::view_camera).collect(), construct_io::named::view_files(all, &dir))
+            } else {
+                let n = self.raytrace.turntable_frames;
+                ((0..n).map(|i| cam.orbited(std::f32::consts::TAU * i as f32 / n as f32)).collect(), construct_render::turntable_paths(&dir, n))
+            };
+            let n = cams.len();
+            let (name, what) = if views { ("Named views", "named views") } else { ("Turntable", "turntable frames") };
+            let gif_path = (self.raytrace.turntable_gif && !views).then(|| dir.join("turntable.gif"));
             // never replace earlier frames silently
             if let Some(p) = paths.iter().chain(gif_path.iter()).find(|p| p.exists()) {
-                self.error(format!("{} already exists; choose an empty folder or move the old frames", p.display()));
+                self.error(format!("{} already exists; choose an empty folder or move the old {}", p.display(), if views { "pictures" } else { "frames" }));
                 return;
             }
-            let ctx = ui.ctx().clone();
-            let (w, h) = self.render_size(&ctx);
+            let (w, h) = self.render_size(ctx);
             let mut st = self.raytrace.settings(w as usize, h as usize);
             st.samples = construct_render::QUALITY[self.raytrace.quality].1.unwrap_or(512) as usize;
-            let cam = self.render_camera();
             let mut gpu = self.card().map(|rs| (rs.device, rs.queue));
             let progress = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
             let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -10189,18 +10212,17 @@ impl App {
                         Some(g) => Some(construct_render::GifWriter::create(g, st.width, st.height, 800, 12.0)?),
                         None => None,
                     };
-                    for (i, path) in paths.iter().enumerate() {
+                    for (i, (path, c)) in paths.iter().zip(&cams).enumerate() {
                         if c2.load(std::sync::atomic::Ordering::Relaxed) {
-                            return Ok(format!("Turntable cancelled after {i} of {n} frames in {}", dir.display()));
+                            return Ok(format!("{name} cancelled after {i} of {n} {what} in {}", dir.display()));
                         }
-                        let c = cam.orbited(std::f32::consts::TAU * i as f32 / n as f32);
                         // a card that fails leaves the rest of the frames to the processor
-                        let by_card = gpu.as_ref().map(|(d, q)| construct_render::gpu::render_gpu(d, q, &sc, &c, &st));
+                        let by_card = gpu.as_ref().map(|(d, q)| construct_render::gpu::render_gpu(d, q, &sc, c, &st));
                         let img = match by_card {
                             Some(Ok(img)) => img,
                             _ => {
                                 gpu = None;
-                                construct_render::render_scene(&sc, &c, &st, None)
+                                construct_render::render_scene(&sc, c, &st, None)
                             }
                         };
                         std::fs::write(path, img.png()?).map_err(|e| format!("{}: {e}", path.display()))?;
@@ -10209,10 +10231,10 @@ impl App {
                         }
                         p2.store(i + 1, std::sync::atomic::Ordering::Relaxed);
                     }
-                    Ok(format!("Saved {n} turntable frames to {}", dir.display()))
+                    Ok(format!("Saved {n} {what} to {}", dir.display()))
                 })
                 .ok();
-            self.raytrace.turntable = Some(TurnJob { progress, frames: n, cancel, handle });
+            self.raytrace.turntable = Some(TurnJob { progress, frames: n, views, cancel, handle });
         }
     }
 
@@ -12956,6 +12978,8 @@ impl RenderSession {
 struct TurnJob {
     progress: std::sync::Arc<std::sync::atomic::AtomicUsize>,
     frames: usize,
+    /// Named views, and no turntable.
+    views: bool,
     cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
     handle: Option<std::thread::JoinHandle<Result<String, String>>>,
 }

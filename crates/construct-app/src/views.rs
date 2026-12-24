@@ -199,4 +199,28 @@ mod tests {
         r.a.undo();
         assert_eq!(r.a.doc.named_views[0].name, "View 1");
     }
+
+    #[test]
+    fn all_views_are_rendered_into_a_folder() {
+        let mut r = Run::new();
+        r.a.apply(Command::AddFeature { name: None, kind: sized("10"), index: None });
+        let from = |name: &str, elevation| NamedView { name: name.into(), target: DVec3::splat(5.0), azimuth: -90.0, elevation, distance: 60.0, orthographic: false, focal: 40.0 };
+        r.a.apply(Command::SetNamedViews { views: vec![from("Front", 0.0), from("High: up", 60.0)] });
+        r.shown();
+        r.a.viewport_rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(120.0, 90.0));
+        r.a.raytrace.size = 0;
+        r.a.raytrace.quality = 0;
+        let dir = super::super::logic::folder("all-views");
+        let ctx = egui::Context::default();
+        r.a.render_to(&ctx, dir.clone(), true);
+        let job = r.a.raytrace.turntable.take().unwrap();
+        assert!(job.views && job.frames == 2);
+        assert!(job.handle.unwrap().join().unwrap().unwrap().starts_with("Saved 2 named views to "));
+        let read = |n: &str| std::fs::read(dir.join(n)).unwrap();
+        let (a, b) = (read("Front.png"), read("High_ up.png"));
+        assert!(a.starts_with(b"\x89PNG") && a != b && std::fs::read_dir(&dir).unwrap().count() == 2);
+        // once more: nothing is replaced
+        r.a.render_to(&ctx, dir.clone(), true);
+        assert!(r.a.raytrace.turntable.is_none() && read("Front.png") == a);
+    }
 }
