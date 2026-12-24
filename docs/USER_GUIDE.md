@@ -223,6 +223,8 @@ lines are its cage: the smooth body is drawn towards it. While the form is open 
 An open form is a surface; closed, it is a solid for holes, joins and cuts. Shell does not work on
 rounded forms: use an open form and Thicken instead.
 
+**Blend** (Surface → Create) joins two runs of edges by a smooth surface: click the edges of the first body, then those of the other. Each side only touches its edges, is tangent to the faces beside them, or bends as those do; *Other face* takes the edges' other face, and a larger weight holds longer to that face's way. *Stitch* then makes one skin of it all.
+
 ## With and without history
 
 Every step goes into the timeline and can be changed later. When that is not wanted:

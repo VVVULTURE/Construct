@@ -284,6 +284,9 @@ Every push to `main` publishes a GitHub Release, versioned `<crate version>.<bui
 
 * New interface: a workspace switcher (Design, Surface, Sheet Metal, Mesh, Simulation, Manufacture, Render, Drawing) that picks the whole toolbar; tools grouped in dropdowns (CREATE, MODIFY, ASSEMBLE, CONSTRUCT, INSPECT, INSERT…) with the common ones pinned above them; pin or unpin any tool, or take it out of its menu (Customize), saved between sessions. Hand-drawn icons, a calmer dark theme, studio gradient backgrounds. The toolbar wraps instead of running off the window.
 * CAM tool library: saved cutters, starting speeds and feeds by workpiece material and spindle limit, and posts for GRBL, LinuxCNC and Fanuc as well as generic G-code. The Manufacture panel now has Additive and Subtractive tabs.
+* Strength studies use elements that follow the surface. Studies saved before give other, better figures at curved faces and edges; choose Cubes in step 5 for the old way.
+* The render's light in the view: soft shadows on the ground under the model.
+* A sketch line to a place far outside the window no longer takes all of the memory.
 * Blend: a smooth surface from the edges of one body to those of another, tangent to their faces or bent as they are, with a weight for each side.
 * Forms: Sweep Sketch and Loft Sketches make a form from the lines of sketches.
 * Custom features: a script as a step of the timeline that follows its values. A script that came with a design runs only once you allow it.
