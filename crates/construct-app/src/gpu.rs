@@ -372,8 +372,9 @@ struct Layouts {
 pub struct Resources {
     layouts: Layouts,
     still: Pipes,
-    /// Made when bodies first stand elsewhere.
-    moving: Option<Pipes>,
+    /// For what may stand elsewhere, for the light of the render, and for both: each only once
+    /// it is wanted.
+    others: [Option<Pipes>; 3],
     ubuf: wgpu::Buffer,
     live: wgpu::Buffer,
     shadows: crate::shade::Shadows,
@@ -704,9 +705,12 @@ fn pictured(v: PO) -> Laid {
 /// The shader of what stands where it was made, or of what may stand elsewhere. That one has to
 /// carry where a surface is on its body too, as what is on it goes with it: a fifth more time for
 /// a million triangles, which a design that stands still is not to pay.
-fn shader(text: &str, moving: bool) -> String {
+fn shader(text: &str, moving: bool, lit: bool) -> String {
     let other = if moving { "//still" } else { "//moving" };
     let own: String = text.lines().filter(|l| !l.ends_with(other)).flat_map(|l| [l, "\n"]).collect();
+    // without the light of the render nothing of it is left in: the software device of Windows
+    // Server 2022 is lost over the whole of it, and it takes longer to be made
+    let own = if lit { own } else { own.replace("u.mode.y > 1.5", "false") };
     if moving { own } else { own.replace(", v.own, v.face)", ")").replace("v.own", "v.w").replace("v.face", "v.n") }
 }
 
@@ -716,12 +720,12 @@ pub fn shows_pictures(device: &wgpu::Device) -> bool {
     device.limits().max_storage_buffers_per_shader_stage >= 2
 }
 
-fn pipes(device: &wgpu::Device, of: &Layouts, moving: bool) -> Pipes {
+fn pipes(device: &wgpu::Device, of: &Layouts, moving: bool, lit: bool) -> Pipes {
     let pictures = of.pictures.is_some();
     let more = if pictures { [construct_render::gpu::PICTURES_WGSL, PICTURE_SHADER] } else { [""; 2] };
     let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some("construct-viewport"),
-        source: wgpu::ShaderSource::Wgsl(format!("{}\n{}\n{}\n{}\n{}", construct_render::live::wgsl(0, 1), shader(SHADER, moving), construct_render::gpu::PATTERNS_WGSL, more[0], shader(more[1], moving)).into()),
+        source: wgpu::ShaderSource::Wgsl(format!("{}\n{}\n{}\n{}\n{}", construct_render::live::wgsl(0, 1), shader(SHADER, moving, lit), construct_render::gpu::PATTERNS_WGSL, more[0], shader(more[1], moving, lit)).into()),
     });
     let attrs = wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Float32x3, 3 => Float32x3];
     // (one place for all the vertices of a draw, so that no device needs a storage buffer for it)
@@ -890,8 +894,8 @@ pub fn init(rs: &egui_wgpu::RenderState) {
     let pic_pipe_layout = pic_layout.as_ref().map(|l| device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: None, bind_group_layouts: &[Some(&bgl), Some(l)], immediate_size: 0 }));
     let layouts = Layouts { format: rs.target_format, plain: layout, pictures: pic_pipe_layout };
     rs.renderer.write().callback_resources.insert(Resources {
-        still: pipes(device, &layouts, false),
-        moving: None,
+        still: pipes(device, &layouts, false, false),
+        others: [None, None, None],
         layouts,
         ubuf,
         live,
@@ -973,6 +977,16 @@ fn upload<V: bytemuck::Pod>(device: &wgpu::Device, v: &[V]) -> Option<Buf> {
 }
 
 impl ViewportCallback {
+    /// Which of the other pipelines it is drawn with, if any.
+    fn other(&self) -> Option<usize> {
+        match (!self.stand.all.is_empty(), self.live.is_some()) {
+            (false, false) => None,
+            (true, false) => Some(0),
+            (false, true) => Some(1),
+            (true, true) => Some(2),
+        }
+    }
+
     /// The box round the bodies that are seen, where they stand.
     fn around(&self) -> Option<(glam::Vec3, glam::Vec3)> {
         let mut all = (glam::Vec3::INFINITY, glam::Vec3::NEG_INFINITY);
@@ -1040,10 +1054,10 @@ impl egui_wgpu::CallbackTrait for ViewportCallback {
         let mut anew = r.stand_rev != self.stand.rev;
         if anew {
             r.places = places(device, &self.stand.all);
-            if !self.stand.all.is_empty() && r.moving.is_none() {
-                r.moving = Some(pipes(device, &r.layouts, true));
-            }
             r.stand_rev = self.stand.rev;
+        }
+        if let Some(k) = self.other() && r.others[k].is_none() {
+            r.others[k] = Some(pipes(device, &r.layouts, k != 1, k != 0));
         }
         if r.top_rev != self.top.rev {
             anew = true;
@@ -1142,7 +1156,7 @@ impl egui_wgpu::CallbackTrait for ViewportCallback {
         pass.set_vertex_buffer(1, r.places.slice(..));
         let through = self.sees_through();
         // bodies may stand elsewhere, the ground and the like do not
-        let own = r.moving.as_ref().filter(|_| !self.stand.all.is_empty()).unwrap_or(&r.still);
+        let own = self.other().and_then(|k| r.others[k].as_ref()).unwrap_or(&r.still);
         if let Some(b) = &r.tris
             && self.style != Style::Wireframe
         {
