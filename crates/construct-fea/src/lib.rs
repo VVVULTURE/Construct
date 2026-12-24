@@ -65,12 +65,19 @@ pub struct SlidingSupport {
     pub patch: Patch,
     /// Which of x, y and z to hold here.
     pub hold: Hold,
+    /// A closed mesh whose cells are held through and through, beside the patch.
+    pub body: Option<TriMesh>,
 }
 
 impl SlidingSupport {
     /// A support holding `patch` in the directions named by the flags (x, y, z).
     pub fn new(patch: Patch, x: bool, y: bool, z: bool) -> Self {
-        SlidingSupport { patch, hold: (x as u8) | ((y as u8) << 1) | ((z as u8) << 2) }
+        SlidingSupport { patch, hold: (x as u8) | ((y as u8) << 1) | ((z as u8) << 2), body: None }
+    }
+
+    /// One that holds all of the part that lies in `body`, a closed mesh, as in a clamp.
+    pub fn within(body: TriMesh, hold: Hold) -> Self {
+        SlidingSupport { patch: vec![], hold, body: Some(body) }
     }
 }
 
@@ -92,6 +99,11 @@ pub enum Load {
     /// This is how a load hung off the part rather than on it is put on: the patch sees the same
     /// push and the same twist, without a singular stress under one node.
     Remote { patch: Patch, force: DVec3, at: DVec3 },
+    /// A total force (N) at the point `at` and a moment (N·mm), spread over all of the part that
+    /// lies in `body`, a closed mesh, with the same resultants.
+    Within { body: TriMesh, force: DVec3, at: DVec3, moment: DVec3 },
+    /// A moment (N·mm) spread over the patch, with no force.
+    Moment { patch: Patch, moment: DVec3 },
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -637,6 +649,17 @@ fn left_free(held: &[(DVec3, usize)]) -> Option<String> {
     Some(said.join(" and "))
 }
 
+/// The solid cells of a grid whose centres are inside a closed mesh.
+fn cells_of(g: &Grid, body: &TriMesh) -> Vec<[usize; 3]> {
+    let inside = fill(body, g.origin, g.h, g.n);
+    (0..g.solid.len()).filter(|e| g.solid[*e] && inside[*e]).map(|e| [e % g.n[0], e / g.n[0] % g.n[1], e / g.n[0] / g.n[1]]).collect()
+}
+
+/// The eight nodes of a cell.
+fn corners_of([i, j, k]: [usize; 3]) -> [[usize; 3]; 8] {
+    std::array::from_fn(|q| [i + (q & 1), j + (q >> 1 & 1), k + (q >> 2)])
+}
+
 impl System {
     fn build(mesh: &TriMesh, m: &Material, cell: f64, fixed_patches: &[Patch], sliding: &[SlidingSupport]) -> Result<System, String> {
         if !(m.youngs > 0.0 && m.poisson > -1.0 && m.poisson < 0.5) {
@@ -670,6 +693,16 @@ impl System {
                         hold[node_id[node_key(n)] as usize] |= s.hold;
                     }
                 }
+            }
+        }
+        for s in sliding {
+            let Some(body) = &s.body else { continue };
+            let inside = cells_of(&g, body);
+            if inside.is_empty() {
+                return Err("no cells lie in a body that is held; try a smaller cell size".into());
+            }
+            for n in inside.into_iter().flat_map(corners_of) {
+                hold[node_id[node_key(n)] as usize] |= s.hold;
             }
         }
         let fixed_nodes = hold.iter().filter(|x| **x != 0).count();
@@ -755,7 +788,7 @@ impl System {
                         let fv = match load {
                             Load::Pressure { pressure, .. } => -x.normal * *pressure * h * h,
                             Load::Force { force, .. } => *force / hit.len() as f64,
-                            Load::Gravity { .. } | Load::Remote { .. } => continue,
+                            _ => continue,
                         };
                         for n in x.nodes {
                             let id = self.node_of(n);
@@ -772,6 +805,27 @@ impl System {
                     let hit = self.faces_on(patch, r)?;
                     loaded_faces += hit.len();
                     self.spread_remote(&hit, *force, *at, &mut f)?;
+                }
+                Load::Moment { patch, moment } => {
+                    if !moment.is_finite() {
+                        return Err("a moment must be a finite number".into());
+                    }
+                    let hit = self.faces_on(patch, r)?;
+                    loaded_faces += hit.len();
+                    let corners: Vec<usize> = hit.iter().flat_map(|x| x.nodes).map(|n| self.node_of(n)).collect();
+                    self.spread(&corners, DVec3::ZERO, None, *moment, &mut f)?;
+                }
+                Load::Within { body, force, at, moment } => {
+                    if !force.is_finite() || !at.is_finite() || !moment.is_finite() {
+                        return Err("a force, its point and its moment must be finite numbers".into());
+                    }
+                    let inside = cells_of(&self.g, body);
+                    if inside.is_empty() {
+                        return Err("no cells lie in a loaded body; try a smaller cell size".into());
+                    }
+                    loaded_faces += inside.len();
+                    let corners: Vec<usize> = inside.into_iter().flat_map(corners_of).map(|n| self.node_of(n)).collect();
+                    self.spread(&corners, *force, Some(*at), *moment, &mut f)?;
                 }
             }
         }
@@ -794,18 +848,24 @@ impl System {
     fn spread_remote(&self, hit: &[&BFace], force: DVec3, at: DVec3, f: &mut [f64]) -> Result<(), String> {
         // a corner counts once for each face it is on, so a corner between four carries four shares
         let corners: Vec<usize> = hit.iter().flat_map(|x| x.nodes).map(|n| self.node_of(n)).collect();
+        self.spread(&corners, force, Some(at), DVec3::ZERO, f)
+    }
+
+    /// The same over these nodes, each as often as it is named, with a moment beside the force.
+    /// Without a point the force goes through their middle.
+    fn spread(&self, corners: &[usize], force: DVec3, at: Option<DVec3>, moment: DVec3, f: &mut [f64]) -> Result<(), String> {
         let n = corners.len() as f64;
         let mid = corners.iter().map(|c| self.node_position(*c)).sum::<DVec3>() / n;
         // each corner carries F/n + w × r, with w from Σ r × (w × r) = the moment about the middle
         let mut inertia = nalgebra::Matrix3::<f64>::zeros();
-        for c in &corners {
+        for c in corners {
             let r = self.node_position(*c) - mid;
             inertia += nalgebra::Matrix3::from_fn(|i, j| (i == j) as u8 as f64 * r.length_squared() - r[i] * r[j]);
         }
-        let moment = (at - mid).cross(force);
+        let moment = moment + at.map_or(DVec3::ZERO, |at| (at - mid).cross(force));
         let w = inertia.try_inverse().ok_or("the remote force's faces are too small for this cell size")? * nalgebra::Vector3::new(moment.x, moment.y, moment.z);
         let w = DVec3::new(w.x, w.y, w.z);
-        for c in &corners {
+        for c in corners {
             let v = force / n + w.cross(self.node_position(*c) - mid);
             for a in 0..3 {
                 f[3 * c + a] += v[a];
@@ -2372,6 +2432,61 @@ mod tests {
             let sunk = -end_moves(&r, 30).z;
             assert!((sunk / want - 1.0).abs() < 0.02, "{away}: {sunk} {want}");
         }
+    }
+
+    /// The bar of [`bar`] moved along x.
+    fn bar_from(x: f32, l: f32, w: f32, t: f32) -> TriMesh {
+        let mut m = bar(l, w, t);
+        m.positions.iter_mut().for_each(|p| p[0] += x);
+        m
+    }
+
+    /// A body load gives the force, the moment of its point and its own moment, wherever it is.
+    #[test]
+    fn a_load_on_a_body_has_the_right_resultant_and_moment() {
+        let m = Material::STEEL;
+        let sys = System::build(&bar(60.0, 10.0, 8.0), &m, 2.0, &[end(0.0, 10.0, 8.0)], &[]).unwrap();
+        let (force, at, moment) = (DVec3::new(3.0, -20.0, 100.0), DVec3::new(90.0, 1.0, -7.0), DVec3::new(500.0, -40.0, 7.0));
+        let (f, _) = sys.load_vector(&[Load::Within { body: bar_from(44.0, 10.0, 10.0, 8.0), force, at, moment }], m.density).unwrap();
+        let v = |n: usize| DVec3::new(f[3 * n], f[3 * n + 1], f[3 * n + 2]);
+        let nodes = 0..sys.nodes.len();
+        assert!((nodes.clone().map(v).sum::<DVec3>() - force).length() < 1e-9);
+        assert!((nodes.clone().map(|n| sys.node_position(n).cross(v(n))).sum::<DVec3>() - at.cross(force) - moment).length() < 1e-7);
+        // and only there: 44 to 54 mm
+        assert!(nodes.filter(|n| v(*n) != DVec3::ZERO).all(|n| (44.0..=54.0).contains(&sys.node_position(n).x)));
+        let e = sys.load_vector(&[Load::Within { body: bar_from(80.0, 5.0, 10.0, 8.0), force, at, moment }], m.density).unwrap_err();
+        assert!(e.contains("no cells"), "{e}");
+    }
+
+    /// Held in its first 10 mm a bar of 50 moves as one of 40 held at its end.
+    #[test]
+    fn a_bar_held_in_a_body_is_a_shorter_bar() {
+        let m = Material::STEEL;
+        let pull = |l: f64| vec![Load::Force { patch: end(l, 10.0, 8.0), force: DVec3::new(50.0, 7.0, -100.0) }];
+        let mut long = Study::new(m, 2.0);
+        long.sliding = vec![SlidingSupport::within(bar(10.0, 10.0, 8.0), HOLD_ALL)];
+        long.loads = pull(50.0);
+        let mut short = Study::new(m, 2.0);
+        short.fixed = vec![end(0.0, 10.0, 8.0)];
+        short.loads = pull(40.0);
+        let (a, b) = (solve(&bar(50.0, 10.0, 8.0), &long).unwrap(), solve(&bar(40.0, 10.0, 8.0), &short).unwrap());
+        assert!((a.max_displacement / b.max_displacement - 1.0).abs() < 1e-6, "{} {}", a.max_displacement, b.max_displacement);
+        assert!(a.nodes.iter().zip(&a.displacement).all(|(n, d)| n[0] > 5 || *d == DVec3::ZERO));
+        long.sliding = vec![SlidingSupport::within(bar_from(70.0, 5.0, 10.0, 8.0), HOLD_ALL)];
+        assert!(solve(&bar(50.0, 10.0, 8.0), &long).unwrap_err().contains("no cells"));
+    }
+
+    /// A moment alone bends a bar by M L²/2EI.
+    #[test]
+    fn a_moment_bends_a_bar() {
+        let m = Material::STEEL;
+        let mut s = Study::new(m, 2.0);
+        s.fixed.push(end(0.0, 10.0, 10.0));
+        s.loads = vec![Load::Moment { patch: end(60.0, 10.0, 10.0), moment: DVec3::new(0.0, 1e5, 0.0) }];
+        let r = solve(&bar(60.0, 10.0, 10.0), &s).unwrap();
+        let want = 1e5 * 3600.0 / (2.0 * m.youngs * 1e4 / 12.0);
+        let sunk = -end_moves(&r, 30).z;
+        assert!((sunk / want - 1.0).abs() < 0.02, "{sunk} {want}");
     }
 
     /// Supports that leave the part a movement are refused, in words that say which.
