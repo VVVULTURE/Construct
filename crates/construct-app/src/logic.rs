@@ -509,3 +509,94 @@ fn a_late_view_of_the_design_before_is_not_shown() {
         assert!(since.elapsed().as_secs() < 20);
     }
 }
+
+/// Runs what is in the Script window with its button.
+fn run_script(r: &mut Run) -> (Vec<String>, Option<Result<String, String>>) {
+    r.frame(vec![]);
+    r.frame(vec![]);
+    r.click("script-run");
+    let since = Instant::now();
+    loop {
+        r.frame(vec![]);
+        let s = r.a.script_said();
+        if s.1.is_some() {
+            return s;
+        }
+        assert!(since.elapsed().as_secs() < 60);
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+}
+
+/// The script the window starts with is one step; a failed one changes nothing; one that is
+/// overtaken by the user is not put in; and no script is lost or runs on by opening something.
+#[test]
+fn scripts_run_from_their_window() {
+    let mut r = Run::new();
+    r.a.script.open = true;
+    let (said, done) = run_script(&mut r);
+    assert!(matches!(&done, Some(Ok(_))), "{done:?}");
+    // 60 x 12 x 3 and five posts of radius 3 that stand 5, 7, 9, 11, 13 over it
+    let v = 2160.0 + std::f64::consts::PI * 9.0 * 45.0;
+    assert!(said.len() == 1 && (said[0].trim_start_matches("Volume: ").parse::<f64>().unwrap() - v).abs() < 1e-6, "{said:?}");
+    assert_eq!(r.shown(), 1);
+    r.a.undo();
+    assert!(r.a.doc.features.is_empty() && r.a.hist.can_undo().is_none());
+
+    r.a.script_set("block(1, 1, 1);\nblock(0, 1, 1);");
+    let (_, done) = run_script(&mut r);
+    assert!(matches!(&done, Some(Err(e)) if e.starts_with("line 2: ")), "{done:?}");
+    assert!(r.a.doc.features.is_empty());
+
+    // a loop without an end, stopped
+    r.a.script_set("print(1); let i = 0; loop { block(1, 1, 1); i += 1; }");
+    r.frame(vec![]);
+    r.frame(vec![]);
+    r.click("script-run");
+    r.frame(vec![]);
+    r.click("script-stop");
+    let since = Instant::now();
+    while r.a.script_said().1.is_none() {
+        assert!(since.elapsed().as_secs() < 60);
+        r.frame(vec![]);
+    }
+    assert!(matches!(&r.a.script_said().1, Some(Err(e)) if e.starts_with("line 1: stopped")), "{:?}", r.a.script_said());
+    assert!(r.a.doc.features.is_empty());
+
+    // something was done meanwhile
+    r.a.script_set("for i in 0..200000 { let x = i; } block(1, 1, 1);");
+    r.frame(vec![]);
+    r.frame(vec![]);
+    r.click("script-run");
+    r.add("7 mm");
+    let since = Instant::now();
+    while r.a.script_said().1.is_none() {
+        assert!(since.elapsed().as_secs() < 60);
+        r.frame(vec![]);
+    }
+    assert!(matches!(&r.a.script_said().1, Some(Err(e)) if e.contains("worked on while")), "{:?}", r.a.script_said());
+    assert_eq!(r.a.doc.features.len(), 1);
+
+    // another file: asks first, then replaces
+    let p = folder("scripts").join("one.rhai");
+    std::fs::write(&p, "// input a = 3 : Side\nblock(a, a, a);").unwrap();
+    r.a.open_script(p.clone());
+    assert!(r.a.script_text().starts_with("for i"));
+    r.frame(vec![]);
+    r.frame(vec![]);
+    r.click("script-discard");
+    assert!(r.a.script_text().starts_with("// input a"));
+    assert_eq!(r.a.doc.features.len(), 1, "opening runs nothing");
+    // a value put in by hand
+    r.frame(vec![]);
+    r.frame(vec![]);
+    r.click("script-input-a");
+    r.key(egui::Key::A, egui::Modifiers::COMMAND);
+    r.frame(vec![egui::Event::Text("20 mm".into())]);
+    let (_, done) = run_script(&mut r);
+    assert!(matches!(&done, Some(Ok(_))), "{done:?}");
+    assert!(matches!(&r.a.doc.features[1].kind, FeatureKind::Primitive { kind: PrimitiveKind::Box { x, .. }, .. } if x == "20 mm"));
+    // the script stays with another design
+    r.a.reset_doc(Document::new("next"), None);
+    assert!(r.a.script_text().starts_with("// input a") && r.a.script_said().1.is_none());
+    assert_eq!(script::scan(&folder("scripts")), [p]);
+}

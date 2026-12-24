@@ -1241,8 +1241,9 @@ impl OgeomSession {
         Ok(lin)
     }
 
-    /// Fallback for sweep side faces the history does not name: the profile edge whose
-    /// polyline passes closest to the face's sample point projected onto the base plane.
+    /// Fallback for sweep side faces the history does not name: the profile edge that the
+    /// face's sample point, projected onto the base plane, lies on. A polyline tells which of
+    /// several it is, and the curve itself whether it is on it.
     fn nearest_seg_tag(
         &self,
         f: &Shape,
@@ -1252,9 +1253,10 @@ impl OgeomSession {
         let (pt, _) = ogeom::algo::face_normal(&self.model, f, T).ok()?;
         let q = g(pt);
         let q = q - base.1 * (q - base.0).dot(base.1);
-        let mut best: Option<(f64, u32)> = None;
+        let mut best: Option<(f64, &Shape, u32)> = None;
         for (e, tag) in tags {
-            let pts = ogeom::mesh::polyline_of_edge(
+            // some of them are points or areas, not edges
+            let Ok(pts) = ogeom::mesh::polyline_of_edge(
                 &self.model,
                 e,
                 Deflection {
@@ -1264,8 +1266,9 @@ impl OgeomSession {
                     ..Deflection::default()
                 },
                 T,
-            )
-            .ok()?;
+            ) else {
+                continue;
+            };
             for w in pts.windows(2) {
                 let (a, b) = (g(w[0]), g(w[1]));
                 let ab = b - a;
@@ -1275,12 +1278,19 @@ impl OgeomSession {
                     0.0
                 };
                 let d = (a + ab * t - q).length();
-                if best.is_none_or(|(bd, _)| d < bd) {
-                    best = Some((d, *tag));
+                if best.is_none_or(|(bd, ..)| d < bd) {
+                    best = Some((d, e, *tag));
                 }
             }
         }
-        best.filter(|(d, _)| *d < 1e-4).map(|(_, t)| t)
+        let (d, e, tag) = best?;
+        // a point on a round edge is as far from its polyline as the chord allows
+        let on = d < 1e-4
+            || d < 0.011
+                && ogeom::algo::placed_edge_curve(&self.model, &e.oriented(ogeom::topo::Orientation::Forward), T).ok().flatten()
+                    .and_then(|(c, _)| ogeom::algo::project_on_curve(&c, p(q), 64, T).ok())
+                    .is_some_and(|n| n.distance < 1e-4);
+        on.then_some(tag)
     }
 }
 

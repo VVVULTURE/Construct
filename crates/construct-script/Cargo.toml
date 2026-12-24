@@ -1,0 +1,19 @@
+[package]
+name = "construct-script"
+description = "Scripts for Construct: a small language that builds and asks about a design, without access to files or the network"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+construct-model.workspace = true
+construct-geom.workspace = true
+glam.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+# how much memory a script takes, which the limits of the language do not always see
+memory-stats = "1"
+rhai = { version = "1.27", default-features = false, features = ["std", "serde", "no_module", "no_custom_syntax", "no_time"] }
+
+[dev-dependencies]
+construct-kernel-ogeom.workspace = true

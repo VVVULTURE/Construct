@@ -30,6 +30,21 @@ the example and a GUI screenshot), and both ran correctly.
 * Neither imports a networking library such as ws2_32, winhttp or wininet. Construct makes no
   network connections.
 
+## Scripts
+
+Scripts (`.rhai`) are programs, so they are held in rather than trusted (crate `construct-script`,
+test `scripts_are_kept_in`):
+
+* The language is built without modules, custom syntax and the clock, `eval` is switched off, and no
+  function given to it opens files, sockets or processes. A script can only issue the app's own
+  commands on a copy of the design.
+* Limits on steps, depth of calls, sizes of text, lists and maps, memory taken, what is printed and
+  the number of commands. The user can stop a run.
+* Nothing runs by itself: opening a script, or a design, runs nothing.
+* What is not limited: how long the geometry kernel works on one step.
+
+This is a design and a set of tests, not an outside audit of the language's implementation.
+
 ## Exposure
 
 * `native.debug_companions` (medium): `.pdb` files sit next to the executables in

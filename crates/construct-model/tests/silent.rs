@@ -392,3 +392,35 @@ fn every_command_is_undone_exactly_and_leaves_no_trace_when_refused() {
         assert!(state(&d) == was, "{} left a trace", c.label());
     }
 }
+
+/// The side of every hole is known by the circle it comes from, however many are cut at once.
+#[test]
+fn round_sides_of_many_profiles_keep_their_names() {
+    let mut d = Document::new("x");
+    add(&mut d, cuboid("60", "40", "5", ["0"; 3]));
+    let mut sketch = Sketch2d::default();
+    let mut all = vec![];
+    for i in 0..5 {
+        for j in 0..3 {
+            let (c, r) = ([8.0 + 11.0 * i as f64, 8.0 + 11.0 * j as f64], 1.0 + 0.27 * (i + j) as f64);
+            sketch.add_circle(c, r);
+            all.push((c, r));
+        }
+    }
+    let s = add(&mut d, FeatureKind::Sketch { plane: PlaneRef::Origin(OriginPlane::XY), sketch, projected: vec![] });
+    let body = BodyId(FeatureId(1), 0);
+    add(&mut d, FeatureKind::Extrude { sketch: s, profiles: vec![], extent: Extent::Distance("5".into()), op: BodyOp::Cut, targets: vec![body], taper: String::new(), faces: vec![], wall: None });
+    let mut e = engine();
+    let scene = e.recompute(&d);
+    assert_eq!(says(&scene, &d), (vec![], vec![]));
+    let names = e.face_names(body);
+    let mut seen = std::collections::HashSet::new();
+    for (f, n) in &names {
+        let i = e.kernel().face_info(*f).unwrap();
+        if let Some((at, _, r)) = i.axis {
+            assert!(all.iter().any(|(c, q)| (at.x - c[0]).hypot(at.y - c[1]) < 1e-6 && (q - r).abs() < 1e-6));
+            assert!(seen.insert(n.clone()), "{n} twice");
+        }
+    }
+    assert_eq!((names.len(), seen.len()), (21, 15), "{names:?}");
+}

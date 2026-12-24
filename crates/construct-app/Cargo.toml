@@ -15,6 +15,7 @@ construct-kernel-ogeom.workspace = true
 construct-io.workspace = true
 construct-drawing.workspace = true
 construct-slice.workspace = true
+construct-script.workspace = true
 construct-fea.workspace = true
 construct-mesh.workspace = true
 construct-geom.workspace = true

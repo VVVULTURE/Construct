@@ -58,6 +58,8 @@ lists, honestly, which of the 169 researched capabilities exist: most do not yet
   interference/clearance checks.
 * **Headless CLI**: the same engine as the app, for scripts and CI (`construct slice`,
   `construct drawing`, `construct export` and more).
+* **Scripts**: small programs with loops and conditions that build things, held away from files and the
+  network, one step to undo each (Add-ins > Script, `construct run`).
 * **MCP server**: `construct mcp` lets AI assistants build and edit models through the same
   command layer as the app.
 

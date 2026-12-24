@@ -51,6 +51,8 @@ mod mats;
 mod props;
 #[path = "lights.rs"]
 mod lights;
+#[path = "script.rs"]
+mod script;
 #[path = "looks.rs"]
 mod looks;
 #[path = "drawsheet.rs"]
@@ -196,6 +198,9 @@ pub struct App {
     confirm_bake: bool,
     addins: Vec<Result<construct_io::addin::AddIn, (std::path::PathBuf, String)>>,
     addin_open: Option<(construct_io::addin::AddIn, Vec<String>)>,
+    /// Scripts in the add-ins folder.
+    scripts: Vec<PathBuf>,
+    script: script::ScriptUi,
     /// Shading triangles of each shown sketch's profiles, keyed by the solved sketch.
     profile_tris: std::collections::BTreeMap<FeatureId, (usize, Arc<Vec<[[f64; 2]; 3]>>)>,
     overhang_view: bool,
@@ -416,6 +421,7 @@ impl App {
             camlib: CamLib::load(),
             home_ui: HomeUi::new(crate::home::data_dir()),
             addins: addin_dir().map(|d| construct_io::addin::scan(&d)).unwrap_or_default(),
+            scripts: addin_dir().map(|d| script::scan(&d)).unwrap_or_default(),
             recovery: crate::recovery::Copies::new(crate::home::data_dir().map(|d| d.join("recovery")), std::env::temp_dir().join("construct-recovery")),
             ..App::blank()
         };
@@ -481,6 +487,8 @@ impl App {
             confirm_bake: false,
             addins: vec![],
             addin_open: None,
+            scripts: vec![],
+            script: Default::default(),
             profile_tris: Default::default(),
             overhang_view: false,
             overhang_deg: 45.0,
@@ -852,7 +860,7 @@ impl App {
             ui_cfg: old.ui_cfg, customize: old.customize, prefs: old.prefs, prefs_changed: old.prefs_changed, scale_set: old.scale_set,
             show_params: old.show_params, home: old.home, home_ui: old.home_ui, left: old.left, deleting: old.deleting, confirm: old.confirm,
             allow_close: old.allow_close, last_autosave: old.last_autosave, titled: old.titled, busy_at: old.busy_at, last_tool: old.last_tool,
-            addins: old.addins, camlib: old.camlib, slicers: old.slicers, viewport_rect: old.viewport_rect, viewport_size: old.viewport_size,
+            addins: old.addins, scripts: old.scripts, script: old.script.without_run(), camlib: old.camlib, slicers: old.slicers, viewport_rect: old.viewport_rect, viewport_size: old.viewport_size,
             cube_hold: old.cube_hold, show_grid: old.show_grid, show_sketches: old.show_sketches, overhang_view: old.overhang_view,
             overhang_deg: old.overhang_deg, print_settings: old.print_settings, profile_name: old.profile_name, mill_settings: old.mill_settings,
             cut_kerf: old.cut_kerf, auto_orient: old.auto_orient, arrange: old.arrange, plate_settings: old.plate_settings, clearance: old.clearance,
@@ -9219,8 +9227,20 @@ impl App {
 
     /// Which tools sit on the toolbar and in the menus of the current workspace.
     fn addins_menu(&mut self, ui: &mut egui::Ui) {
-        if self.addins.is_empty() {
+        if ui.button("Script…").on_hover_text("Write or open a script that builds things, with loops and conditions").clicked() {
+            self.script.open = true;
+            ui.close();
+        }
+        ui.separator();
+        if self.addins.is_empty() && self.scripts.is_empty() {
             ui.label(RichText::new("No add-ins yet.").weak());
+        }
+        let mut show = None;
+        for p in &self.scripts {
+            if ui.button(format!("{}…", p.file_stem().unwrap_or_default().to_string_lossy())).on_hover_text("Opens in the Script window").clicked() {
+                show = Some(p.clone());
+                ui.close();
+            }
         }
         let mut open = None;
         for a in &self.addins {
@@ -9242,12 +9262,17 @@ impl App {
         ui.separator();
         if ui.button("Run a script file…").clicked() {
             ui.close();
-            if let Some(p) = rfd::FileDialog::new().add_filter("Construct add-in", &["json"]).pick_file() {
-                match construct_io::addin::AddIn::load(&p) {
+            if let Some(p) = rfd::FileDialog::new().add_filter("Construct script or add-in", &["rhai", "json"]).pick_file() {
+                if script::is_script(&p) {
+                    show = Some(p);
+                } else { match construct_io::addin::AddIn::load(&p) {
                     Ok(a) => open = Some(a),
                     Err(e) => self.error(format!("{}: {e}", p.display())),
-                }
+                } }
             }
+        }
+        if let Some(p) = show {
+            self.open_script(p);
         }
         if let Some(d) = addin_dir() {
             if ui.button("Open add-ins folder").clicked() {
@@ -9257,9 +9282,10 @@ impl App {
             }
             if ui.button("Reload").clicked() {
                 self.addins = construct_io::addin::scan(&d);
+                self.scripts = script::scan(&d);
             }
         }
-        ui.label(RichText::new("Add-ins are JSON command scripts: data, never code. Each run is one undo step.").small().weak());
+        ui.label(RichText::new("Add-ins (.json) are lists of commands and scripts (.rhai) small programs. Neither can reach files or the network, and each run is one undo step.").small().weak());
         if let Some(a) = open {
             let v = a.defaults();
             if a.inputs.is_empty() {
@@ -10856,10 +10882,12 @@ impl eframe::App for App {
         if ctx.input(|i| i.viewport().close_requested()) && self.dirty() && !self.allow_close {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             self.confirm = Some(Confirm::Discard(Box::new(|a: &mut App| {
-                a.allow_close = true;
+                a.allow_close = a.script.may_close();
                 a.saved_revision = a.hist.revision;
                 a.recovery.forget();
             })));
+        } else if ctx.input(|i| i.viewport().close_requested()) && !self.allow_close && !self.script.may_close() {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
         }
         if self.allow_close {
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
@@ -10930,6 +10958,7 @@ impl eframe::App for App {
         if self.addin_open.is_some() {
             self.addin_window(&ctx);
         }
+        self.script_window(&ctx);
         if self.confirm_bake {
             self.bake_window(&ctx);
         }

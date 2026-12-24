@@ -22,7 +22,7 @@ USAGE:
   construct restore <file.construct> <N> <out.construct>   write version N to a new file
   construct check <file.construct> [--overhang DEG]   exit 1 if any feature fails
   construct set <file.construct> NAME=EXPR...          set parameters, recompute, save
-  construct run <file.construct> <script.json> [-o OUT] [--input NAME=VALUE]...   apply a JSON command list or add-in
+  construct run <file.construct> <script.json|script.rhai> [-o OUT] [--input NAME=VALUE]...   apply a JSON command list or add-in, or run a script (see docs/USER_GUIDE.md)
   construct import <file.construct> <part.step|iges|stl|obj|3mf>
   construct export <file.construct> <out.stl|obj|3mf|step|iges> [--ascii] [--chord MM]
   construct drawing <file.construct> <out.svg|dxf|pdf> [--sheet A4|A3|A2|A1|letter|tabloid] [--portrait]
@@ -1701,17 +1701,30 @@ fn main() -> ExitCode {
                 )
             };
             // a bare command list, or an add-in with inputs (--input NAME=VALUE, repeatable)
-            let addin = construct_io::addin::AddIn::load(Path::new(script)).map_err(|e| format!("{script}: {e}"))?;
-            let mut vals = addin.defaults();
+            let rhai = Path::new(script).extension().is_some_and(|x| x.eq_ignore_ascii_case("rhai"));
+            let name = Path::new(script).file_stem().unwrap_or_default().to_string_lossy();
+            let program = rhai.then(|| construct_script::read_file(Path::new(script)).and_then(|t| construct_script::Script::parse(&t, &name))).transpose().map_err(|e| format!("{script}: {e}"))?;
+            let addin = (!rhai).then(|| construct_io::addin::AddIn::load(Path::new(script))).transpose().map_err(|e| format!("{script}: {e}"))?;
+            let names: Vec<&str> = program.iter().flat_map(|p| &p.inputs).map(|i| i.name.as_str()).chain(addin.iter().flat_map(|a| &a.inputs).map(|i| i.name.as_str())).collect();
+            let mut vals = program.as_ref().map(|p| p.defaults()).or(addin.as_ref().map(|a| a.defaults())).unwrap_or_default();
             for (i, a) in args.iter().enumerate() {
                 if a == "--input" {
                     let kv = args.get(i + 1).ok_or("--input needs NAME=VALUE")?;
                     let (k, v) = kv.split_once('=').ok_or("--input needs NAME=VALUE")?;
-                    let at = addin.inputs.iter().position(|x| x.name == k).ok_or_else(|| format!("{script} has no input {k}"))?;
+                    let at = names.iter().position(|x| *x == k).ok_or_else(|| format!("{script} has no input {k}"))?;
                     vals[at] = v.to_string();
                 }
             }
-            let cmds: Vec<Command> = addin.commands(&vals).map_err(|e| format!("{script}: {e}"))?;
+            let cmds: Vec<Command> = match (&program, &addin) {
+                (Some(p), _) => {
+                    let done = p.run(&vals, &doc, engine, &Default::default());
+                    let said = done.as_ref().map_or_else(|e| &e.printed, |d| &d.printed);
+                    said.iter().for_each(|l| println!("{l}"));
+                    done.map_err(|e| format!("{script}: {e} (nothing changed)"))?.commands
+                }
+                (_, Some(a)) => a.commands(&vals).map_err(|e| format!("{script}: {e}"))?,
+                _ => vec![],
+            };
             let mut h = History::new();
             h.apply_all(&mut doc, "script", &cmds)
                 .map_err(|e| format!("script refused, nothing changed: {e}"))?;

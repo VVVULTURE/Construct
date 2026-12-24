@@ -87,7 +87,7 @@ exploded too; and export to STEP, IGES, 3MF, STL (binary or ASCII) and OBJ.
 **View** — the seven standard views (Front, Back, Left, Right, Top, Bottom and Home isometric), Fit all
 (`F`), an orthographic toggle, visual style, and switches for the grid and for sketches.
 
-**Add-ins** runs small scripts that build things. **Help** shows the version, the mouse and the keys.
+**Add-ins** runs lists of commands and scripts that build things (see Scripts). **Help** shows the version, the mouse and the keys.
 
 ## Workspaces
 
@@ -173,6 +173,57 @@ For strength, choose the part and its material, the faces that are held, and wha
 The result is the stress and the movement, painted on the part, with the safety factor. A part that can
 still move is refused, with the ways it can move. Run it again with a finer detail before you trust the
 numbers; FEATURE_STATUS.md says how they were checked. *Check buckling* is for long, thin parts.
+
+## Scripts
+
+**Add-ins > Script** opens a window to write, open and run a script: a small program, in the
+[Rhai](https://rhai.rs/book/language/) language, that builds things. Files ending in `.rhai` in the
+add-ins folder are listed in the menu; clicking one shows it, and it runs when you click **Run**.
+
+A script works on a copy of the design. What it makes goes in as one step, which one undo takes out
+again. If it fails, nothing changes and the window says which line and why. Scripts cannot reach
+files, the network or other programs, and are stopped when they take too long or too much memory.
+
+```
+// name: Row of posts
+// about: Posts of growing height on a plate
+// input count = 5 : How many
+// input step = 12 mm : From one to the next
+
+let step = value(step);
+let plate = block(value(count) * step, step, 3);
+for i in 0..value(count).to_int() {
+    plate = join(plate, cylinder(3, 8 + 2 * i, [(i + 0.5) * step, step / 2, 0]));
+}
+fillet(edges(plate).filter(|e| e.kind == "circle" && e.middle[2] > 3), 0.5);
+```
+
+Numbers are in the unit of the design, and angles in degrees. Wherever a size goes, text works too:
+`"5 mm"`, or a parameter such as `"width / 2"`, which the feature then keeps. Inputs come as text;
+`value()` makes a number of it.
+
+| Words | What they do |
+|---|---|
+| `param(name, size)`, `value(size)` | set a parameter; work a size out |
+| `block(x, y, z)`, `cylinder(r, h)`, `cone(r1, r2, h)`, `ball(r)`, `ring(r, thickness)` | a solid; one more argument `[x, y, z]` places it |
+| `sketch("XY")`, `sketch("XY", offset)`, `sketch(face)` | begin a sketch on a plane or a flat face |
+| `s.line(a, b)`, `s.rect(a, b)`, `s.circle(c, r)`, `s.arc(c, r, from, to)`, `s.polygon(points)`, `s.spline(points, closed)` | draw in it, with points as `[x, y]` |
+| `on_face(face, [x, y, z])` | where a point in space is in a sketch on that face |
+| `extrude(s, d)`, `revolve(s, "Z", angle)` | a new body; add `"join"`, `"cut"` or `"common"` and the body to change one |
+| `join(a, b)`, `cut(a, b)`, `common(a, b)` | combine bodies; the first one stays |
+| `fillet(edges, r)`, `chamfer(edges, d)`, `shell(body, open_faces, t)` | change a body |
+| `shift(body, [x, y, z])`, `turn(body, "Z", angle)`, `rename(body, name)` | move, turn, name |
+| `bodies()`, `faces(body)`, `edges(body)` | lists to look through |
+| `volume(body)`, `area(body)`, `centre(body)`, `bounds(body)`, `overlap(a, b)` | measure |
+| `feature(kind, #{...})`, `command(#{cmd: ...})`, `body(feature)`, `remove(feature)` | anything else, with the fields it has in a design's file |
+| `print(...)` | say something in the window |
+
+A face has `kind` (`"flat"`, `"cylinder"`, `"cone"`, `"ball"`, `"ring"`, `"free"`), `area`, `centre`,
+`normal`, and `radius` and `axis` where it is round. An edge has `kind` (`"line"`, `"circle"`,
+`"free"`), `length`, `start`, `end`, `middle`, and `radius`, `centre` and `axis` where it is a circle.
+Both can be given as they are to the words that want faces or edges.
+
+`construct run design.construct script.rhai --input count=8` does the same without the window.
 
 ## Printing and cutting
 

@@ -145,6 +145,21 @@ impl Server {
                 self.changed();
                 Ok(self.summary_text())
             }
+            "run_script" => {
+                let script = construct_script::Script::parse(&s("script").ok_or("missing script")?, "script")?;
+                let mut vals = script.defaults();
+                for (k, v) in a.get("inputs").and_then(Value::as_object).into_iter().flatten() {
+                    let at = script.inputs.iter().position(|i| i.name == *k).ok_or_else(|| format!("the script has no input {k}"))?;
+                    vals[at] = v.as_str().map_or_else(|| v.to_string(), String::from);
+                }
+                let said = |p: &[String]| p.iter().map(|l| format!("{l}\n")).collect::<String>();
+                let done = script.run(&vals, &self.doc, crate::engine, &Default::default()).map_err(|e| format!("{}{e}\nnothing changed", said(&e.printed)))?;
+                if !done.commands.is_empty() {
+                    self.history.apply_all(&mut self.doc, &script.name, &done.commands).map_err(|e| format!("refused, nothing changed: {e}"))?;
+                    self.changed();
+                }
+                Ok(format!("{}{}", said(&done.printed), self.summary_text()))
+            }
             "undo" | "redo" => {
                 let r = if name == "undo" { self.history.undo(&mut self.doc) } else { self.history.redo(&mut self.doc) };
                 self.changed();
@@ -430,6 +445,7 @@ fn tools() -> Vec<Value> {
         tool("open_document", "Open a .construct file.", json!({ "path": path }), &["path"]),
         tool("save_document", "Save the document (to its own path, or a new one).", json!({ "path": path, "overwrite": ow }), &[]),
         tool("apply_commands", "Apply a list of commands atomically, recompute, and return the summary.", json!({ "commands": { "type": "array", "items": { "type": "object" } } }), &["commands"]),
+        tool("run_script", "Run a script in the Rhai language on the design: loops, conditions, functions, questions about bodies, faces and edges. All it makes is one undo step; when it fails nothing changes and the error names the line. Numbers are in the unit of the design, text such as \"5 mm\" or a parameter works too. Words: param(name, expr), value(expr); block(x,y,z[,at]), cylinder(r,h[,at]), cone, ball, ring; sketch(\"XY\"|face[, offset]) with .line .rect .circle .arc .polygon .spline; extrude(sketch, d[, \"join\"|\"cut\"|\"common\", body]), revolve(sketch, \"Z\", angle[, how, body]); join(a,b), cut(a,b), common(a,b), fillet(edges, r), chamfer(edges, d), shell(body, open_faces, t), shift(body, [x,y,z]), turn(body, \"Z\", angle); faces(body), edges(body), bodies(), volume, area, centre, bounds, overlap; feature(kind, #{fields}) and command(#{cmd: ...}) for all else; print. No files, no network.", json!({ "script": { "type": "string" }, "inputs": { "type": "object", "description": "values for the script's `// input name = default : label` lines" } }), &["script"]),
         tool("undo", "Undo the last change.", json!({}), &[]),
         tool("redo", "Redo the last undone change.", json!({}), &[]),
         tool("get_summary", "Parameters, timeline with errors, and bodies with volume, mass and face names.", json!({}), &[]),
@@ -654,5 +670,19 @@ mod tests {
         let unknown = s.handle(&json!({ "jsonrpc": "2.0", "id": 11, "method": "bogus" })).unwrap();
         assert_eq!(unknown["error"]["code"], -32601);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_script_is_one_step_or_none() {
+        let mut s = Server::new(crate::engine());
+        let r = call(&mut s, 1, "run_script", json!({ "script": "// input a = 2 mm : Side\nlet b = block(a, a, a);\nfor i in 1..3 { b = join(b, block(a, a, a, [0, 0, 2 * i])); }\nprint(volume(b));", "inputs": { "a": "3 mm" } }));
+        assert!(text(&r).starts_with("63.0") && text(&r).contains("0 error(s)"), "{}", text(&r));
+        let r = call(&mut s, 2, "run_script", json!({ "script": "print(\"here\");\nblock(1, 1, 1);\nthrow \"no\";" }));
+        assert!(r["result"]["isError"] == true && text(&r).contains("here\nline 3: no"), "{}", text(&r));
+        assert_eq!(s.doc.features.len(), 5);
+        call(&mut s, 3, "undo", json!({}));
+        assert!(s.doc.features.is_empty());
+        let r = call(&mut s, 4, "run_script", json!({ "script": "block(1, 1, 1);", "inputs": { "b": "1" } }));
+        assert!(text(&r).contains("no input b"), "{}", text(&r));
     }
 }
