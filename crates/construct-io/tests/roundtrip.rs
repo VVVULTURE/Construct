@@ -2693,3 +2693,33 @@ fn motion_studies_move_several_joints() {
     h.apply(&mut doc, &Command::DeleteFeatures { ids: vec![turn], cascade: false }).unwrap();
     assert_eq!(doc.motions[0].tracks.len(), 1);
 }
+
+/// Every number comes back from a file as it was, to the last bit. Saving checks that and writes
+/// nothing otherwise, so one number that did not made a design impossible to save.
+#[test]
+fn any_coordinate_can_be_saved() {
+    let mut n = 0x9e37_79b9_7f4a_7c15_u64;
+    let mut next = || {
+        n ^= n << 13;
+        n ^= n >> 7;
+        n ^= n << 17;
+        (n >> 11) as f64 / (1u64 << 53) as f64 * 200.0 - 100.0
+    };
+    let dir = tmpdir("numbers");
+    let mut refused = 0;
+    for i in 0..200 {
+        let mut sketch = construct_model::sketch::Sketch2d::default();
+        for _ in 0..5 {
+            sketch.add_point(next(), next());
+        }
+        let mut doc = Document::new("numbers");
+        let mut h = History::new();
+        h.apply(&mut doc, &Command::AddFeature { name: None, kind: FeatureKind::Sketch { plane: PlaneRef::Origin(OriginPlane::XY), sketch, projected: vec![] }, index: None }).unwrap();
+        let path = dir.join(format!("{i}.construct"));
+        match construct_io::save(&doc, &path) {
+            Ok(_) => assert_eq!(construct_io::load(&path).unwrap().to_json(), doc.to_json()),
+            Err(_) => refused += 1,
+        }
+    }
+    assert_eq!(refused, 0, "sketches of 200 with five points that could not be saved");
+}

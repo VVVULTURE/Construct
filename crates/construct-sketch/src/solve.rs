@@ -8,7 +8,7 @@
 //! the Jacobian gives the remaining degrees of freedom, its null space tells which points are
 //! fully determined, and constraints left with residuals are reported as conflicting.
 
-use crate::{Geom, Id, Kind, Sketch2d, dist, point_line_signed};
+use crate::{Handle, Geom, Id, Kind, Sketch2d, dist, point_line_signed};
 use nalgebra::{DMatrix, DVector};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -672,12 +672,45 @@ fn eval_dims(s: &Sketch2d, eval: DimEval) -> (BTreeMap<Id, f64>, Vec<(Id, String
 
 /// Solves the sketch in place.
 pub fn solve(s: &mut Sketch2d, eval: DimEval) -> SolveReport {
-    solve_inner(s, eval, None)
+    solve_carrying(s, eval, None)
 }
 
 /// Solves while pulling point `drag` toward `target` as closely as the constraints allow.
 pub fn solve_drag(s: &mut Sketch2d, eval: DimEval, drag: Id, target: [f64; 2]) -> SolveReport {
-    solve_inner(s, eval, Some((drag, target)))
+    solve_carrying(s, eval, Some((drag, target)))
+}
+
+/// Solves, and takes the handles of splines along with the points they are at: a point that
+/// moves keeps the direction and length of its handle wherever nothing else holds that.
+fn solve_carrying(s: &mut Sketch2d, eval: DimEval, drag: Option<(Id, [f64; 2])>) -> SolveReport {
+    let mut handles: Vec<(Handle, [f64; 2], [f64; 2])> = Vec::new();
+    for c in &s.curves {
+        if let Geom::Spline { handles: hs, .. } = &c.geom {
+            handles.extend(hs.iter().filter_map(|h| Some((*h, s.pos(h.at)?, s.pos(h.tip)?))));
+        }
+    }
+    let report = solve_inner(s, eval, drag);
+    if handles.is_empty() || !report.ok() {
+        return report;
+    }
+    let mut carried = s.clone();
+    let mut any = false;
+    for (h, at, tip) in handles {
+        let (Some(now), Some(p)) = (s.pos(h.at), carried.point_mut(h.tip)) else { continue };
+        let to = [tip[0] + now[0] - at[0], tip[1] + now[1] - at[1]];
+        if dist(now, at) > 1e-9 && !p.fixed && drag.is_none_or(|d| d.0 != h.tip) && dist([p.x, p.y], to) > 1e-9 {
+            (p.x, p.y) = (to[0], to[1]);
+            any = true;
+        }
+    }
+    if any {
+        let again = solve_inner(&mut carried, eval, None);
+        if again.ok() {
+            *s = carried;
+            return again;
+        }
+    }
+    report
 }
 
 fn solve_inner(s: &mut Sketch2d, eval: DimEval, drag: Option<(Id, [f64; 2])>) -> SolveReport {
@@ -1035,6 +1068,57 @@ mod tests {
         let rep = solve(&mut s, &mm);
         assert_eq!(rep.status, SolveStatus::InvalidDimension);
         assert_eq!(rep.dimension_errors.len(), 1);
+    }
+
+    /// The handle of a spline goes where its point goes, is a point like any other to
+    /// constraints, and goes away without the spline.
+    #[test]
+    fn handles_follow_their_points() {
+        let mut s = Sketch2d::default();
+        let (c, p) = s.add_spline(&[[0.0, 0.0], [20.0, 10.0], [40.0, 0.0], [60.0, 5.0]], false);
+        let before = s.nurbs(c).unwrap();
+        let tip = s.add_handle(c, p[1]).unwrap();
+        assert!(s.add_handle(c, p[1]).is_err() && s.add_handle(c, tip).is_err());
+        let after = s.nurbs(c).unwrap();
+        assert!((0..=50).all(|k| dist(before.eval(k as f64 / 50.0), after.eval(k as f64 / 50.0)) < 1e-9));
+        let way = |s: &Sketch2d| { let (a, b) = (s.pos(p[1]).unwrap(), s.pos(tip).unwrap()); [b[0] - a[0], b[1] - a[1]] };
+        let was = way(&s);
+        assert!(solve_drag(&mut s, &mm, p[1], [25.0, 18.0]).ok());
+        assert!(dist(s.pos(p[1]).unwrap(), [25.0, 18.0]) < 1e-3 && dist(way(&s), was) < 1e-6, "{:?}", way(&s));
+        // the end itself is dragged alone
+        assert!(solve_drag(&mut s, &mm, tip, [35.0, 28.0]).ok());
+        assert!(dist(s.pos(p[1]).unwrap(), [25.0, 18.0]) < 1e-3 && dist(way(&s), [10.0, 10.0]) < 1e-2);
+        // a line on the handle takes a direction, and the curve with it
+        let l = s.add_line(p[1], tip);
+        s.constrain(Horizontal(l));
+        assert!(solve(&mut s, &mm).ok());
+        assert!(way(&s)[1].abs() < 1e-6);
+        let n = s.nurbs(c).unwrap();
+        let at = s.pos(p[1]).unwrap();
+        let near = (0..=20000).map(|k| k as f64 / 20000.0).min_by(|a, b| dist(n.eval(*a), at).total_cmp(&dist(n.eval(*b), at))).unwrap();
+        let d = n.eval_d(near).1;
+        assert!((d[1] / d[0]).abs() < 1e-2, "{d:?}");
+        s.constrain(Length { l, value: "12".into() });
+        assert!(solve_drag(&mut s, &mm, p[1], [22.0, 5.0]).ok());
+        assert!((way(&s)[0].abs() - 12.0).abs() < 1e-6 && way(&s)[1].abs() < 1e-6);
+        // files keep it, and those from before have none
+        let text = serde_json::to_string(&s).unwrap();
+        assert_eq!(serde_json::from_str::<Sketch2d>(&text).unwrap(), s);
+        assert!(s.validate().is_ok());
+        assert!(serde_json::from_str::<Geom>(r#"{"Spline":{"pts":[1,2],"closed":false}}"#).is_ok());
+        // taken away, the line on it stays; with the spline the end goes too
+        let mut o = s.clone();
+        o.remove_handle(c, p[1]);
+        assert!(o.curve(l).is_some() && o.splines_at(p[1]) == vec![(c, None)] && o.validate().is_ok());
+        s.delete(&[l]);
+        o = s.clone();
+        o.remove_handle(c, p[1]);
+        assert!(o.point(tip).is_none() && o.curve(c).is_some());
+        o = s.clone();
+        o.delete(&[tip]);
+        assert!(o.point(tip).is_none() && o.curve(c).is_some() && o.validate().is_ok());
+        s.delete(&[c]);
+        assert!(s.points.is_empty());
     }
 
     #[test]

@@ -50,6 +50,9 @@ Every push to `main` publishes a GitHub Release, versioned `<crate version>.<bui
 * Fixed: a hole measured from an inner edge of an L, a U or a pocket goes where the face is. Holes placed that way before may move.
 * Fixed: switching a finished hole to sketch points could not be saved; bolt circles on flanges round a bore; a changed joint kept motion studies from being edited; a collision check says when the design changed since; Play Motion with the Motion Study window open.
 * Fixed: Cancel in a Hole, Boss or Snap dialog could undo a parameter added while it was open.
+* Fixed: many designs with a freely placed sketch point could not be saved ("does not read back identically"). Numbers now come back from a file to the last bit.
+* Fixed: saving while a sketch was open left out what was drawn in it, the copy for recovery did too, and closing the window then did not always ask.
+* Tangent handles on the points of a spline: select a point, Add tangent handle, and drag its square end. The handle goes along with its point and can be constrained like any other.
 * Repair, under MODIFY: mends damaged imported bodies (faces the wrong way round, gaps, missing flat faces) and makes closed surfaces solid. It says what it mended and what is left. A file that comes in damaged says so.
 * IGES files with open surfaces can be imported.
 * Isolate, in the right-click menu of bodies and components, shows them alone for a while. `V` hides or shows what is selected.

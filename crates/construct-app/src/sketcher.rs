@@ -895,7 +895,7 @@ impl SketchEdit {
         }
         let ids = self.points_for(&clicks, &snaps);
         let id = self.sketch.alloc();
-        self.sketch.curves.push(SCurve { id, geom: if control { Geom::CpSpline { ctrl: ids, closed, degree } } else { Geom::Spline { pts: ids, closed } }, construction: false });
+        self.sketch.curves.push(SCurve { id, geom: if control { Geom::CpSpline { ctrl: ids, closed, degree } } else { Geom::Spline { pts: ids, closed, handles: vec![] } }, construction: false });
         self.solve(ev);
         true
     }
@@ -1149,6 +1149,30 @@ impl SketchEdit {
         }
         self.solve(ev);
         !p.is_empty()
+    }
+
+    /// Whether the points selected are fit points of splines that could get a tangent handle
+    /// (true), or all have theirs (false).
+    pub fn handle_option(&self) -> Option<bool> {
+        let at: Vec<_> = self.sel.iter().flat_map(|p| self.sketch.splines_at(*p)).collect();
+        (!at.is_empty()).then(|| at.iter().any(|(_, tip)| tip.is_none()))
+    }
+
+    /// Gives the splines through the points selected handles there, or takes them away.
+    pub fn toggle_handles(&mut self, ev: &Evaluated) {
+        let Some(add) = self.handle_option() else { return };
+        for at in self.sel.clone() {
+            for (c, tip) in self.sketch.splines_at(at) {
+                if !add {
+                    self.sketch.remove_handle(c, at);
+                } else if tip.is_none()
+                    && let Err(e) = self.sketch.add_handle(c, at)
+                {
+                    self.message = Some(e);
+                }
+            }
+        }
+        self.solve(ev);
     }
 
     pub fn delete_selection(&mut self, ev: &Evaluated) -> bool {
@@ -1515,6 +1539,17 @@ impl SketchEdit {
                 painter.line(pts, Stroke::new(2.0, col));
             }
         }
+        let mut tips = BTreeSet::new();
+        for c in &s.curves {
+            let Geom::Spline { handles, .. } = &c.geom else { continue };
+            for h in handles {
+                let on = |p: Id| s.pos(p).and_then(|p| self.to_screen(cam, size, origin, p));
+                if let (Some(a), Some(b)) = (on(h.at), on(h.tip)) {
+                    painter.line_segment([a, b], Stroke::new(1.0, Color32::from_rgb(130, 200, 130)));
+                    tips.insert(h.tip);
+                }
+            }
+        }
         let hidden = self.hidden_points();
         for p in s.points.iter().filter(|p| !hidden.contains(&p.id)) {
             if let Some(q) = self.to_screen(cam, size, origin, [p.x, p.y]) {
@@ -1527,7 +1562,11 @@ impl SketchEdit {
                 } else {
                     Color32::from_rgb(90, 170, 255)
                 };
-                painter.circle_filled(q, 3.0, col);
+                if tips.contains(&p.id) {
+                    painter.rect_filled(egui::Rect::from_center_size(q, egui::vec2(7.0, 7.0)), 0.0, col);
+                } else {
+                    painter.circle_filled(q, 3.0, col);
+                }
             }
         }
         // constraints: dimensions drawn as on a drawing, the rest as small badges

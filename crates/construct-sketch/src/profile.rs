@@ -409,7 +409,7 @@ impl Sketch2d {
                     })
                 }
             }
-            Geom::Spline { ref pts, closed: false } | Geom::CpSpline { ctrl: ref pts, closed: false, .. } | Geom::Nurbs { ctrl: ref pts, .. } => {
+            Geom::Spline { ref pts, closed: false, .. } | Geom::CpSpline { ctrl: ref pts, closed: false, .. } | Geom::Nurbs { ctrl: ref pts, .. } => {
                 let n = self.nurbs(cid)?;
                 if dsu.find(pts[0]) == from {
                     Some(Seg::Spline { n, curve: cid })

@@ -139,6 +139,8 @@ pub struct App {
     hist: History,
     path: Option<PathBuf>,
     saved_revision: u64,
+    /// The sketch being edited as it went into the file last, when it was saved meanwhile.
+    saved_sketch: Option<construct_sketch::Sketch2d>,
     worker: Worker,
     sent: u64,
     want: u64,
@@ -392,6 +394,7 @@ impl App {
             hist: History::new(),
             path: None,
             saved_revision: 0,
+            saved_sketch: None,
             worker: Worker::spawn(cc.egui_ctx.clone()),
             sent: 0,
             want: 1,
@@ -542,7 +545,12 @@ impl App {
     }
 
     fn dirty(&self) -> bool {
-        self.hist.revision != self.saved_revision
+        self.hist.revision != self.saved_revision || self.sketch.as_ref().is_some_and(|se| se.sketch != *self.saved_sketch.as_ref().unwrap_or(&se.original))
+    }
+
+    /// The design as it is on screen: with what was drawn so far in the sketch being edited.
+    fn doc_now(&self) -> std::borrow::Cow<'_, Document> {
+        with_sketch(&self.doc, self.sketch.as_ref().map(|se| (se.fid, &se.sketch)))
     }
 
     fn title(&self) -> String {
@@ -761,6 +769,7 @@ impl App {
         self.doc = doc;
         self.hist = History::new();
         self.saved_revision = 0;
+        self.saved_sketch = None;
         self.path = path;
         self.sel.clear();
         self.dialog = None;
@@ -815,10 +824,12 @@ impl App {
     fn save_to(&mut self, p: PathBuf) -> bool {
         // a design saved over another one does not take on its versions
         let same = self.path.as_ref() == Some(&p);
-        let saved = if same || !p.exists() { construct_io::save(&self.doc, &p) } else { construct_io::save_fresh(&self.doc, &p) };
+        let doc = self.doc_now();
+        let saved = if same || !p.exists() { construct_io::save(&doc, &p) } else { construct_io::save_fresh(&doc, &p) };
         match saved {
             Ok(_) => {
                 self.saved_revision = self.hist.revision;
+                self.saved_sketch = self.sketch.as_ref().map(|se| se.sketch.clone());
                 self.info(format!("Saved {}", p.display()));
                 self.home_ui.used(&p, &self.doc.meta.name);
                 // a fresh thumbnail of what was saved, drawn in the background
@@ -872,7 +883,7 @@ impl App {
                 .map(|c| if c.is_alphanumeric() { c } else { '_' })
                 .collect();
             let p = dir.join(format!("{name}.recovery.construct"));
-            if construct_io::save_fresh(&self.doc, &p).is_ok() {
+            if construct_io::save_fresh(&self.doc_now(), &p).is_ok() {
                 self.log
                     .push((format!("Recovery copy written to {}", p.display()), false));
             }
@@ -2088,6 +2099,7 @@ impl App {
         se.take_as_settled();
         self.cam.look_along(frame.z());
         self.cam.ortho = true;
+        self.saved_sketch = None;
         self.sketch = Some(se);
         self.sel.clear();
     }
@@ -2156,6 +2168,10 @@ impl App {
 
     fn finish_sketch(&mut self, keep: bool) {
         let Some(se) = self.sketch.take() else { return };
+        if self.saved_sketch.take().is_some() {
+            // the file has the sketch as it was on the way, not as it was before or is now
+            self.saved_revision = u64::MAX;
+        }
         self.project_mode = false;
         self.cam.ortho = false;
         if keep && se.changed() {
@@ -7017,6 +7033,15 @@ impl App {
             }
             if ui.button("Construction (X)").clicked() {
                 se.toggle_construction();
+            }
+            if let Some(add) = se.handle_option() {
+                let b = ui
+                    .button(if add { "Add tangent handle" } else { "Remove tangent handle" })
+                    .on_hover_text("holds the spline to a direction at this point: drag the square end, further out to keep to it longer");
+                self.handle_rects.insert("sketch-tangent-handle".into(), b.rect);
+                if b.clicked() {
+                    se.toggle_handles(&ev);
+                }
             }
             if ui.button("Delete").clicked() {
                 se.delete_selection(&ev);
@@ -11996,6 +12021,16 @@ fn model_snaps(s: &Scene, frame: &construct_geom::Frame3) -> construct_sketch::s
     construct_sketch::snap::ModelSnaps { edges }
 }
 
+/// A design with a sketch in it as it is being edited.
+fn with_sketch<'a>(doc: &'a Document, edited: Option<(FeatureId, &construct_sketch::Sketch2d)>) -> std::borrow::Cow<'a, Document> {
+    let Some((id, now)) = edited else { return std::borrow::Cow::Borrowed(doc) };
+    let mut doc = doc.clone();
+    if let Some(FeatureKind::Sketch { sketch, .. }) = doc.features.iter_mut().find(|f| f.id == id).map(|f| &mut f.kind) {
+        *sketch = now.clone();
+    }
+    std::borrow::Cow::Owned(doc)
+}
+
 #[cfg(test)]
 mod theme_tests {
     use super::*;
@@ -12519,5 +12554,24 @@ mod handle_tests {
         assert_eq!(c, vec![3]);
         assert!(toggle_cell(&mut c, 1, 3) && toggle_cell(&mut c, 2, 3));
         assert!(c.is_empty());
+    }
+}
+
+#[cfg(test)]
+mod saving_tests {
+    use super::*;
+
+    /// A file saved while a sketch is being edited has the sketch as it is on screen.
+    #[test]
+    fn the_sketch_being_edited_is_saved() {
+        let mut doc = Document::new("half drawn");
+        let kind = FeatureKind::Sketch { plane: PlaneRef::Origin(OriginPlane::XY), sketch: Default::default(), projected: vec![] };
+        let id = History::new().apply(&mut doc, &Command::AddFeature { name: None, kind, index: None }).unwrap().feature.unwrap();
+        let mut now = construct_sketch::Sketch2d::default();
+        now.add_line_xy([0.0, 0.0], [12.0, 5.0]);
+        let kept = with_sketch(&doc, Some((id, &now)));
+        assert!(matches!(&kept.feature(id).unwrap().kind, FeatureKind::Sketch { sketch, .. } if *sketch == now));
+        assert!(matches!(&doc.feature(id).unwrap().kind, FeatureKind::Sketch { sketch, .. } if sketch.points.is_empty()));
+        assert_eq!(with_sketch(&doc, None).to_json(), doc.to_json());
     }
 }

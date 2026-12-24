@@ -153,7 +153,7 @@ impl Builder {
             }
             _ => {
                 let id = self.s.alloc();
-                self.s.curves.push(SCurve { id, geom: Geom::Spline { pts: ids, closed }, construction: false });
+                self.s.curves.push(SCurve { id, geom: Geom::Spline { pts: ids, closed, handles: vec![] }, construction: false });
                 self.rep.curves += 1;
             }
         }

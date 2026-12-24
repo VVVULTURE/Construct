@@ -309,6 +309,16 @@ fn basis_all(knots: &[f64], p: usize, n_ctrl: usize, u: f64) -> Vec<f64> {
     n
 }
 
+/// The derivatives of those by `u`.
+fn basis_slopes(knots: &[f64], p: usize, n_ctrl: usize, u: f64) -> Vec<f64> {
+    let low = basis_all(knots, p - 1, n_ctrl + 1, u);
+    let part = |i: usize| {
+        let w = knots[i + p] - knots[i];
+        if w > 0.0 { p as f64 / w * low[i] } else { 0.0 }
+    };
+    (0..n_ctrl).map(|i| part(i) - part(i + 1)).collect()
+}
+
 /// Solves `a x = b` for two right-hand sides by Gaussian elimination with partial pivoting.
 fn solve2(mut a: Vec<Vec<f64>>, mut b: Vec<[f64; 2]>) -> Option<Vec<[f64; 2]>> {
     let n = b.len();
@@ -351,27 +361,87 @@ fn d2(a: [f64; 2], b: [f64; 2]) -> f64 {
 /// the highest degree the points allow). A closed spline passes through every point and
 /// back to the first with a smooth (C2) join; it needs at least three points.
 pub fn fit_spline(pts: &[[f64; 2]], closed: bool) -> Result<Nurbs2, String> {
-    // drop consecutive duplicates; chord-length parameters need distinct points
+    fit_spline_with(pts, closed, &[])
+}
+
+/// Consecutive duplicates left out, as chord-length parameters need distinct points, with where
+/// each point went.
+fn distinct(pts: &[[f64; 2]], closed: bool) -> (Vec<[f64; 2]>, Vec<usize>) {
     let mut q: Vec<[f64; 2]> = Vec::new();
+    let mut at = Vec::with_capacity(pts.len());
     for p in pts {
         if q.last().is_none_or(|l| d2(*l, *p) > 1e-9) {
             q.push(*p);
         }
+        at.push(q.len() - 1);
     }
     if closed && q.len() > 1 && d2(q[0], q[q.len() - 1]) < 1e-9 {
         q.pop();
+        at.iter_mut().filter(|i| **i == q.len()).for_each(|i| *i = 0);
+    }
+    (q, at)
+}
+
+/// What a handle of length 1 at point `i` is as a derivative by the parameter, which goes from 0
+/// to 1: a handle is a third of the way to the next point where the curve is even, as in a
+/// Bézier curve, and of the mean way where its two sides differ.
+fn handle_scale(q: &[[f64; 2]], closed: bool, i: usize) -> f64 {
+    let n = q.len();
+    let way = |j: usize| d2(q[j % n], q[(j + 1) % n]);
+    let total: f64 = (0..if closed { n } else { n - 1 }).map(way).sum();
+    let near = match (closed, i) {
+        (false, 0) => way(0),
+        (false, i) if i == n - 1 => way(n - 2),
+        _ => (way((i + n - 1) % n) + way(i)) / 2.0,
+    };
+    3.0 * total / near
+}
+
+/// The handle at fit point `i` that changes nothing: from the point, the way the curve runs there.
+pub fn natural_handle(pts: &[[f64; 2]], closed: bool, handles: &[(usize, [f64; 2])], i: usize) -> Option<[f64; 2]> {
+    let c = fit_spline_with(pts, closed, handles).ok()?;
+    let (q, at) = distinct(pts, closed);
+    let i = *at.get(i)?;
+    let n = q.len();
+    let way = |to: usize| (0..to).map(|j| d2(q[j % n], q[(j + 1) % n])).sum::<f64>();
+    let u = way(i) / way(if closed { n } else { n - 1 });
+    let (_, d) = c.eval_d(u);
+    let k = handle_scale(&q, closed, i);
+    Some([d[0] / k, d[1] / k])
+}
+
+/// The same as [`fit_spline`], held to a direction at some of its points: `handles` has the
+/// point's place in `pts` and the way from it to the handle's end. The longer the handle, the
+/// longer the curve keeps to it. An open curve keeps an even curvature (C2) through them, a
+/// closed one only its direction and speed (C1). A handle of no length is none.
+pub fn fit_spline_with(pts: &[[f64; 2]], closed: bool, handles: &[(usize, [f64; 2])]) -> Result<Nurbs2, String> {
+    let (q, at) = distinct(pts, closed);
+    let mut held: Vec<(usize, [f64; 2])> = Vec::new();
+    for (i, h) in handles {
+        let Some(&i) = at.get(*i) else { return Err("a handle of the spline is at no point of it".into()) };
+        if h[0].hypot(h[1]) > 1e-9 && held.iter().all(|o| o.0 != i) {
+            held.push((i, *h));
+        }
+    }
+    held.sort_by_key(|h| h.0);
+    if q.len() >= 2 {
+        for (i, h) in &mut held {
+            let k = handle_scale(&q, closed, *i);
+            *h = [h[0] * k, h[1] * k];
+        }
     }
     if closed {
         if q.len() < 3 {
             return Err("a closed spline needs at least three distinct points".into());
         }
-        return fit_closed(&q);
+        return fit_closed(&q, &held);
     }
     if q.len() < 2 {
         return Err("a spline needs at least two distinct points".into());
     }
     let n = q.len();
-    let p = 3.min(n - 1);
+    let all = n + held.len();
+    let p = 3.min(all - 1);
     // chord-length parameters on [0, 1]
     let mut t = vec![0.0; n];
     for i in 1..n {
@@ -381,20 +451,45 @@ pub fn fit_spline(pts: &[[f64; 2]], closed: bool) -> Result<Nurbs2, String> {
     for v in &mut t {
         *v /= total;
     }
-    // averaged knots (The NURBS Book, eq. 9.8)
+    // averaged knots (The NURBS Book, eq. 9.8); with less than four points each handle counts as
+    // its point once more
+    let mut data = t.clone();
+    if n < 4 {
+        data.extend(held.iter().map(|h| t[h.0]));
+        data.sort_by(f64::total_cmp);
+    }
     let mut knots = vec![0.0; p + 1];
-    for j in 1..n - p {
-        knots.push(t[j..j + p].iter().sum::<f64>() / p as f64);
+    for j in 1..data.len() - p {
+        knots.push(data[j..j + p].iter().sum::<f64>() / p as f64);
     }
     knots.extend(std::iter::repeat_n(1.0, p + 1));
-    let a: Vec<Vec<f64>> = t.iter().map(|&u| basis_all(&knots, p, n, u)).collect();
-    let ctrl = solve2(a, q.clone()).ok_or("the spline points give a singular fit")?;
-    Ok(Nurbs2 { degree: p, knots, weights: vec![1.0; n], ctrl })
+    if n >= 4 {
+        // one more knot for each handle, beside the others: what the curve could be before it
+        // still can be, so a handle along the curve changes nothing
+        for (i, _) in &held {
+            let u = match *i {
+                0 => knots[p + 1] / 2.0,
+                i if i == n - 1 => (knots[knots.len() - p - 2] + 1.0) / 2.0,
+                i => t[i],
+            };
+            let k = knots.partition_point(|x| *x <= u);
+            knots.insert(k, u);
+        }
+    }
+    let mut a: Vec<Vec<f64>> = t.iter().map(|&u| basis_all(&knots, p, all, u)).collect();
+    let mut b = q.clone();
+    for (i, h) in held {
+        a.push(basis_slopes(&knots, p, all, t[i]));
+        b.push(h);
+    }
+    let ctrl = solve2(a, b).ok_or("the spline points give a singular fit")?;
+    Ok(Nurbs2 { degree: p, knots, weights: vec![1.0; all], ctrl })
 }
 
 /// Closed cubic interpolation: a periodic spline (C2 at the seam), then clamped by knot
-/// insertion at the seam so the result is an ordinary clamped curve.
-fn fit_closed(q: &[[f64; 2]]) -> Result<Nurbs2, String> {
+/// insertion at the seam so the result is an ordinary clamped curve. A derivative held at a point
+/// doubles the knot there.
+fn fit_closed(q: &[[f64; 2]], held: &[(usize, [f64; 2])]) -> Result<Nurbs2, String> {
     let n = q.len();
     let p = 3;
     // periodic chord-length parameters: point i at u_i, the seam at u_n = total
@@ -406,11 +501,15 @@ fn fit_closed(q: &[[f64; 2]]) -> Result<Nurbs2, String> {
     for v in &mut u {
         *v /= total;
     }
+    let mut once: Vec<f64> = u[..n].iter().copied().chain(held.iter().map(|h| u[h.0])).collect();
+    once.sort_by(f64::total_cmp);
+    let points = n;
+    let n = once.len();
     let h = |i: isize| -> f64 {
         // knot at index i of the infinite periodic sequence
         let k = i.rem_euclid(n as isize) as usize;
         let wraps = i.div_euclid(n as isize) as f64;
-        u[k] + wraps
+        once[k] + wraps
     };
     // Uniform-in-index periodic B-spline: knots t_j = h(j - p) for j = 0..n+2p+1, control
     // P_0..P_{n-1} repeated for the first p after the end. Basis peaks are shifted so that
@@ -420,20 +519,21 @@ fn fit_closed(q: &[[f64; 2]]) -> Result<Nurbs2, String> {
     let mut a = vec![vec![0.0; n]; n];
     for (i, row) in a.iter_mut().enumerate() {
         // evaluate the unrolled basis at u_i (shifted into the domain [knots[p], knots[m]])
-        let ui = u[i];
-        let b = basis_all(&knots, p, m, ui);
+        let b = if i < points { basis_all(&knots, p, m, u[i]) } else { basis_slopes(&knots, p, m, u[held[i - points].0]) };
         for (j, v) in b.iter().enumerate() {
             row[j % n] += v;
         }
     }
-    let ctrl = solve2(a, q.to_vec()).ok_or("the spline points give a singular fit")?;
+    let b = q.iter().copied().chain(held.iter().map(|h| h.1)).collect();
+    let ctrl = solve2(a, b).ok_or("the spline points give a singular fit")?;
     let unrolled: Vec<[f64; 2]> = (0..m).map(|j| ctrl[j % n]).collect();
     let mut c = Nurbs2 { degree: p, knots: knots.clone(), weights: vec![1.0; m], ctrl: unrolled };
     // clamp at the domain ends [0, 1] by inserting each end knot until multiplicity p
     let (lo, hi) = (knots[p], knots[m]);
-    for _ in 0..p - 1 {
-        c.insert(lo);
-        c.insert(hi);
+    for end in [lo, hi] {
+        for _ in c.knots.iter().filter(|k| (**k - end).abs() < 1e-12).count()..p {
+            c.insert(end);
+        }
     }
     // drop the now-unused leading/trailing knots and control points
     let first = c.knots.iter().position(|k| (*k - lo).abs() < 1e-12).unwrap();
@@ -675,6 +775,66 @@ mod tests {
         assert_eq!(q.degree, 2);
         assert!(nearest(&q, pts[1]) < 1e-3);
         assert!(fit_spline(&[[1.0, 1.0], [1.0, 1.0]], false).is_err());
+    }
+
+    /// A handle along the curve changes nothing; one pulled elsewhere gives the curve its
+    /// direction there and leaves it through its points and smooth.
+    #[test]
+    fn handles_hold_a_spline() {
+        let far = [[0.0, 0.0], [10.0, 8.0], [25.0, -3.0], [27.0, 5.0], [50.0, 0.0], [70.0, 30.0]];
+        for closed in [false, true] {
+            for n in if closed { 3 } else { 2 }..=6 {
+                let pts = &far[..n];
+                let plain = fit_spline(pts, closed).unwrap();
+                let way = |to: usize| (0..to).map(|j| d2(pts[j % n], pts[(j + 1) % n])).sum::<f64>();
+                let u = |i: usize| way(i) / way(if closed { n } else { n - 1 });
+                // every choice of points with a handle
+                for set in 1..1usize << n {
+                    let on: Vec<usize> = (0..n).filter(|i| set >> i & 1 == 1).collect();
+                    let mut hs: Vec<(usize, [f64; 2])> = vec![];
+                    for &i in &on {
+                        hs.push((i, natural_handle(pts, closed, &hs, i).unwrap()));
+                    }
+                    let same = fit_spline_with(pts, closed, &hs).unwrap();
+                    for k in 0..=200 {
+                        let k = k as f64 / 200.0;
+                        assert!(d2(same.eval(k), plain.eval(k)) < 1e-8, "{closed} {n} {on:?} {k}: {:?} {:?}", same.eval(k), plain.eval(k));
+                    }
+                    // turned and made longer
+                    for (j, (_, h)) in hs.iter_mut().enumerate() {
+                        let (s, c) = (0.7 + j as f64).sin_cos();
+                        *h = [(h[0] * c - h[1] * s) * 1.6, (h[0] * s + h[1] * c) * 1.6];
+                    }
+                    let bent = fit_spline_with(pts, closed, &hs).unwrap();
+                    assert_eq!(bent.knots.len(), bent.ctrl.len() + bent.degree + 1);
+                    for (i, p) in pts.iter().enumerate() {
+                        assert!(d2(bent.eval(u(i)), *p) < 1e-8, "{closed} {on:?} {i}");
+                    }
+                    for (i, h) in &hs {
+                        let (_, d) = bent.eval_d(u(*i));
+                        let (l, k) = (d[0].hypot(d[1]), h[0].hypot(h[1]));
+                        assert!((d[0] * h[1] - d[1] * h[0]).abs() < 1e-7 * l * k && d[0] * h[0] + d[1] * h[1] > 0.0, "{closed} {on:?} {i}");
+                    }
+                    // no corners, at the seam of a closed one neither
+                    let e = 1e-7;
+                    for k in 1..400 {
+                        let k = k as f64 / 400.0;
+                        for k in bent.knots.iter().copied().filter(|x| *x > 0.0 && *x < 1.0).chain([k]) {
+                            let (a, b) = (bent.eval_d(k - e).1, bent.eval_d(k + e).1);
+                            assert!(d2(a, b) < 1e-2 * (1.0 + a[0].hypot(a[1])), "{closed} {on:?} {k} {a:?} {b:?}");
+                        }
+                    }
+                    if closed {
+                        assert!(d2(bent.eval_d(0.0).1, bent.eval_d(1.0).1) < 1e-6 && bent.is_closed());
+                    }
+                }
+            }
+        }
+        // a point given twice, a handle of no length, one at no point
+        let twice = [[0.0, 0.0], [0.0, 0.0], [10.0, 8.0], [25.0, -3.0]];
+        assert_eq!(fit_spline_with(&twice, false, &[(2, [0.0, 3.0])]).unwrap(), fit_spline_with(&twice[1..], false, &[(1, [0.0, 3.0])]).unwrap());
+        assert_eq!(fit_spline_with(&far, true, &[(2, [0.0, 0.0])]).unwrap(), fit_spline(&far, true).unwrap());
+        assert!(fit_spline_with(&far, true, &[(6, [1.0, 0.0])]).is_err());
     }
 
     #[test]

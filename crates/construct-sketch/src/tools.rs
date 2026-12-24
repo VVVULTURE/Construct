@@ -1071,9 +1071,10 @@ impl Sketch2d {
                 Geom::Circle { c: cc, r } => Geom::Circle { c: img(self, cc)?, r },
                 // reflection reverses orientation
                 Geom::Arc { c: cc, a, b } => Geom::Arc { c: img(self, cc)?, a: img(self, b)?, b: img(self, a)? },
-                Geom::Spline { pts, closed } => Geom::Spline {
+                Geom::Spline { pts, closed, handles } => Geom::Spline {
                     pts: pts.iter().map(|p| img(self, *p)).collect::<Result<_, _>>()?,
                     closed,
+                    handles: handles.iter().map(|h| Ok(Handle { at: img(self, h.at)?, tip: img(self, h.tip)? })).collect::<Result<_, String>>()?,
                 },
                 Geom::Ellipse { c: cc, a, rb } => Geom::Ellipse { c: img(self, cc)?, a: img(self, a)?, rb },
                 // reflection reverses orientation, so an open control-point spline runs back
@@ -1123,9 +1124,10 @@ impl Sketch2d {
                 Geom::Line { a, b } => Geom::Line { a: img(self, a)?, b: img(self, b)? },
                 Geom::Circle { c: cc, r } => Geom::Circle { c: img(self, cc)?, r },
                 Geom::Arc { c: cc, a, b } => Geom::Arc { c: img(self, cc)?, a: img(self, a)?, b: img(self, b)? },
-                Geom::Spline { pts, closed } => Geom::Spline {
+                Geom::Spline { pts, closed, handles } => Geom::Spline {
                     pts: pts.iter().map(|p| img(self, *p)).collect::<Result<_, _>>()?,
                     closed,
+                    handles: handles.iter().map(|h| Ok(Handle { at: img(self, h.at)?, tip: img(self, h.tip)? })).collect::<Result<_, String>>()?,
                 },
                 Geom::Ellipse { c: cc, a, rb } => Geom::Ellipse { c: img(self, cc)?, a: img(self, a)?, rb },
                 Geom::CpSpline { ctrl, closed, degree } => Geom::CpSpline {

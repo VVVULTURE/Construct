@@ -54,6 +54,8 @@ pub enum Geom {
         pts: Vec<Id>,
         #[serde(default)]
         closed: bool,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        handles: Vec<Handle>,
     },
     /// Full ellipse: centre `c`, `a` the end of the major radius, `rb` the minor radius.
     Ellipse {
@@ -88,13 +90,30 @@ pub enum Geom {
     },
 }
 
+/// Holds a fit-point spline to a direction at one of its points `at`: the way to `tip`, a point
+/// of the sketch like any other. The further it is, the longer the curve keeps to it.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct Handle {
+    pub at: Id,
+    pub tip: Id,
+}
+
+/// The handles of a spline as [`spline::fit_spline_with`] takes them.
+fn handles_from(pts: &[Id], handles: &[Handle], pos: &dyn Fn(Id) -> Option<[f64; 2]>) -> Option<Vec<(usize, [f64; 2])>> {
+    let one = |h: &Handle| {
+        let (a, t) = (pos(h.at)?, pos(h.tip)?);
+        Some((pts.iter().position(|p| *p == h.at)?, [t[0] - a[0], t[1] - a[1]]))
+    };
+    handles.iter().map(one).collect()
+}
+
 impl Geom {
     /// The exact curve of every kind but lines, circles and arcs, with its points where `pos`
     /// says they are and, for an ellipse, `rb` as its minor radius.
     pub(crate) fn nurbs_with(&self, pos: &dyn Fn(Id) -> Option<[f64; 2]>, minor: Option<f64>) -> Option<spline::Nurbs2> {
         let all = |ids: &[Id]| ids.iter().map(|i| pos(*i)).collect::<Option<Vec<[f64; 2]>>>();
         match self {
-            Geom::Spline { pts, closed } => spline::fit_spline(&all(pts)?, *closed).ok(),
+            Geom::Spline { pts, closed, handles } => spline::fit_spline_with(&all(pts)?, *closed, &handles_from(pts, handles, pos)?).ok(),
             Geom::Ellipse { c, a, rb } => {
                 let (pc, pa) = (pos(*c)?, pos(*a)?);
                 let rb = minor.unwrap_or(*rb);
@@ -123,7 +142,7 @@ impl Geom {
     pub fn ends(&self) -> Option<(Id, Id)> {
         match self {
             Geom::Line { a, b } | Geom::Arc { a, b, .. } => Some((*a, *b)),
-            Geom::Spline { pts, closed: false } if pts.len() >= 2 => Some((pts[0], pts[pts.len() - 1])),
+            Geom::Spline { pts, closed: false, .. } if pts.len() >= 2 => Some((pts[0], pts[pts.len() - 1])),
             Geom::CpSpline { ctrl, closed: false, .. } if ctrl.len() >= 2 => Some((ctrl[0], ctrl[ctrl.len() - 1])),
             Geom::Conic { a, b, .. } => Some((*a, *b)),
             Geom::Nurbs { ctrl, .. } if ctrl.len() >= 2 => Some((ctrl[0], ctrl[ctrl.len() - 1])),
@@ -372,10 +391,50 @@ impl Sketch2d {
         let id = self.alloc();
         self.curves.push(SCurve {
             id,
-            geom: Geom::Spline { pts: ids.clone(), closed },
+            geom: Geom::Spline { pts: ids.clone(), closed, handles: vec![] },
             construction: false,
         });
         (id, ids)
+    }
+
+    /// Gives a fit-point spline a handle at one of its points, along the curve as it is. Returns
+    /// the point at the handle's end.
+    pub fn add_handle(&mut self, curve: Id, at: Id) -> Result<Id, String> {
+        let Some(Geom::Spline { pts, closed, handles }) = self.curve(curve).map(|c| &c.geom) else { return Err("only a spline through its points has handles".into()) };
+        let i = pts.iter().position(|p| *p == at).ok_or("that is not a point of the spline")?;
+        if handles.iter().any(|h| h.at == at) {
+            return Err("the spline has a handle there already".into());
+        }
+        let read = || {
+            let all: Vec<[f64; 2]> = pts.iter().map(|p| self.pos(*p)).collect::<Option<_>>()?;
+            let h = spline::natural_handle(&all, *closed, &handles_from(pts, handles, &|p| self.pos(p))?, i)?;
+            Some([all[i][0] + h[0], all[i][1] + h[1]])
+        };
+        let to = read().filter(|p| p.iter().all(|v| v.is_finite())).ok_or("the spline cannot be drawn as it is")?;
+        let tip = self.add_point(to[0], to[1]);
+        if let Some(SCurve { geom: Geom::Spline { handles, .. }, .. }) = self.curves.iter_mut().find(|c| c.id == curve) {
+            handles.push(Handle { at, tip });
+        }
+        Ok(tip)
+    }
+
+    /// Takes the handle at a point of a spline away, and its end if nothing else is on it.
+    pub fn remove_handle(&mut self, curve: Id, at: Id) {
+        let Some(SCurve { geom: Geom::Spline { handles, .. }, .. }) = self.curves.iter_mut().find(|c| c.id == curve) else { return };
+        let Some(i) = handles.iter().position(|h| h.at == at) else { return };
+        let tip = handles.remove(i).tip;
+        if !self.curves.iter().any(|c| curve_points(&c.geom).contains(&tip)) {
+            self.delete(&[tip]);
+        }
+    }
+
+    /// The splines that go through a point, and whether each has a handle there.
+    pub fn splines_at(&self, at: Id) -> Vec<(Id, Option<Id>)> {
+        let of = |c: &SCurve| match &c.geom {
+            Geom::Spline { pts, handles, .. } if pts.contains(&at) => Some((c.id, handles.iter().find(|h| h.at == at).map(|h| h.tip))),
+            _ => None,
+        };
+        self.curves.iter().filter_map(of).collect()
     }
 
     /// Adds a control-point spline of new points. Returns the curve id and the point ids.
@@ -536,8 +595,11 @@ impl Sketch2d {
                 Geom::Ellipse { rb, .. } if !(rb.is_finite() && *rb > 0.0) => {
                     return Err(SketchError::Invalid(format!("ellipse {} has minor radius {rb}", c.id)));
                 }
-                Geom::Spline { pts, closed } if pts.len() < if *closed { 3 } else { 2 } => {
+                Geom::Spline { pts, closed, .. } if pts.len() < if *closed { 3 } else { 2 } => {
                     return Err(SketchError::Invalid(format!("spline {} has too few points", c.id)));
+                }
+                Geom::Spline { pts, handles, .. } if handles.iter().enumerate().any(|(i, h)| !pts.contains(&h.at) || pts.contains(&h.tip) || handles[..i].iter().any(|o| o.at == h.at)) => {
+                    return Err(SketchError::Invalid(format!("spline {} has a handle at none of its points, or two at one", c.id)));
                 }
                 Geom::CpSpline { ctrl, closed, degree } => {
                     if !matches!(degree, 1..=spline::CP_MAX_DEGREE) {
@@ -623,6 +685,12 @@ impl Sketch2d {
     /// constraints referring to a deleted entity). Points left unused by any curve are kept.
     pub fn delete(&mut self, ids: &[Id]) {
         let mut dead: std::collections::BTreeSet<Id> = ids.iter().copied().collect();
+        // without the end of its handle a spline only loses the handle
+        for c in &mut self.curves {
+            if let Geom::Spline { handles, .. } = &mut c.geom {
+                handles.retain(|h| !dead.contains(&h.tip));
+            }
+        }
         // a curve dies with any of its points; a curve's own centre/end points die with it
         // only if nothing else uses them.
         loop {
@@ -708,7 +776,7 @@ pub fn curve_points(g: &Geom) -> Vec<Id> {
         Geom::Line { a, b } => vec![*a, *b],
         Geom::Circle { c, .. } => vec![*c],
         Geom::Arc { c, a, b } => vec![*c, *a, *b],
-        Geom::Spline { pts, .. } => pts.clone(),
+        Geom::Spline { pts, handles, .. } => pts.iter().copied().chain(handles.iter().map(|h| h.tip)).collect(),
         Geom::Ellipse { c, a, .. } => vec![*c, *a],
         Geom::CpSpline { ctrl, .. } | Geom::Nurbs { ctrl, .. } => ctrl.clone(),
         Geom::Conic { a, b, apex, .. } => vec![*a, *b, *apex],

@@ -26,7 +26,8 @@ ogeom = "=0.24.3"
 glam = { version = "0.34", features = ["serde"] }
 nalgebra = "0.35"
 serde = { version = "1", features = ["derive"] }
-serde_json = "1"
+# numbers read back to the last bit; without it some differ and a design with one could not be saved
+serde_json = { version = "1", features = ["float_roundtrip"] }
 thiserror = "2"
 zip = { version = "9", default-features = false, features = ["deflate"] }
 tracing = "0.1"
