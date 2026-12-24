@@ -96,6 +96,8 @@ mod pictured;
 mod decals;
 #[path = "lights.rs"]
 mod lights;
+#[path = "slow.rs"]
+mod slow;
 #[path = "script.rs"]
 mod script;
 #[path = "looks.rs"]
@@ -288,6 +290,9 @@ pub struct App {
     /// The window's GPU (shared by the in-canvas renderer).
     wgpu: Option<egui_wgpu::RenderState>,
     watch: card::Watch,
+    slow: slow::Slow,
+    clock: Arc<crate::clock::Asked>,
+    started: Instant,
     camlib: CamLib,
     confirm_bake: bool,
     /// The state whose last step was asked to go into the base feature.
@@ -579,6 +584,9 @@ impl App {
             scene: None,
             scene_rev: 0,
             watch: Default::default(),
+            slow: Default::default(),
+            clock: Default::default(),
+            started: Instant::now(),
             cam: Camera::default(),
             fitted: false,
             sel: vec![],
@@ -3729,6 +3737,7 @@ impl App {
             .normalize()
             .as_vec3();
         self.viewport_rect = rect;
+        self.mind_shadows(ui.ctx());
         paint_background(ui.painter(), rect, self.ui_cfg.background);
         ui.painter().add(egui_wgpu::Callback::new_paint_callback(
             rect,
@@ -3747,7 +3756,8 @@ impl App {
                 extent: self.model_extent,
                 flat: self.flat_view(),
                 live: self.live_light(),
-                shadows: self.ui_cfg.live_shadows,
+                shadows: self.shadows_now(),
+                clock: self.clock.clone(),
             },
         ));
 
@@ -4592,10 +4602,13 @@ impl App {
             .add_enabled(self.ui_cfg.finishes, egui::Checkbox::new(&mut self.ui_cfg.live_light, "Light of the render"))
             .on_hover_text("Shade materials as the ray-traced picture does, in the environment, sun, lights and exposure set for it, but without its mirrored parts")
             .changed();
-        changed |= ui
+        let shadows = ui
             .add_enabled(self.ui_cfg.finishes && self.ui_cfg.live_light, egui::Checkbox::new(&mut self.ui_cfg.live_shadows, "Shadows in that light"))
-            .on_hover_text("The model casts soft shadows on itself, and corners that see less of the sky are darker")
+            .on_hover_text("The model casts soft shadows on itself and on the ground, and corners that see less of the sky are darker")
             .changed();
+        // (switched on by hand they are wanted, however long they take)
+        self.ui_cfg.live_shadows_kept |= shadows && self.ui_cfg.live_shadows;
+        changed |= shadows;
         if ui
             .checkbox(&mut self.ui_cfg.zebra, "Zebra stripes")
             .on_hover_text("Reflection stripes: they kink where faces meet without tangency and jump where curvature jumps")

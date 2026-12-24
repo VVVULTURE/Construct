@@ -4,6 +4,7 @@
 
 mod app;
 mod camera;
+mod clock;
 mod gpu;
 mod near;
 mod home;
@@ -76,7 +77,7 @@ fn main() -> eframe::Result {
         home::set_dir_override(d.clone());
     }
     let home_flag = args.iter().any(|a| a == "--home");
-    let options = eframe::NativeOptions {
+    let mut options = eframe::NativeOptions {
         viewport: {
             let vb = egui::ViewportBuilder::default()
                 .with_title("Construct")
@@ -96,6 +97,15 @@ fn main() -> eframe::Result {
         multisampling: gpu::MSAA as u16,
         ..Default::default()
     };
+    // with the card's own clock, where it has one
+    if let eframe::egui_wgpu::WgpuSetup::CreateNew(c) = &mut options.wgpu_options.wgpu_setup {
+        let own = c.device_descriptor.clone();
+        c.device_descriptor = std::sync::Arc::new(move |card| {
+            let mut d = own(card);
+            d.required_features |= clock::features(card.features());
+            d
+        });
+    }
     let r = eframe::run_native(
         "Construct",
         options,

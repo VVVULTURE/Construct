@@ -32,7 +32,7 @@ fn card_with(required_limits: wgpu::Limits, backends: wgpu::Backends) -> Option<
     // CONSTRUCT_SOFTWARE: as on a machine without a graphics card
     let force_fallback_adapter = std::env::var_os("CONSTRUCT_SOFTWARE").is_some();
     let adapter = at_once(instance.request_adapter(&wgpu::RequestAdapterOptions { power_preference: wgpu::PowerPreference::HighPerformance, force_fallback_adapter, ..Default::default() })).ok()?;
-    let (device, queue) = at_once(adapter.request_device(&wgpu::DeviceDescriptor { required_limits, ..Default::default() })).ok()?;
+    let (device, queue) = at_once(adapter.request_device(&wgpu::DeviceDescriptor { required_limits, required_features: crate::clock::features(adapter.features()), ..Default::default() })).ok()?;
     // (else a test only says that its picture could not be read)
     device.set_device_lost_callback(|why, what| if why != wgpu::DeviceLostReason::Destroyed { eprintln!("the graphics device was lost: {why:?} {what}") });
     let target_format = wgpu::TextureFormat::Bgra8Unorm;
@@ -95,7 +95,8 @@ impl Screen {
             extent: a.model_extent,
             flat: a.flat_view(),
             live: a.live_light(),
-            shadows: a.ui_cfg.live_shadows,
+            shadows: a.shadows_now(),
+            clock: a.clock.clone(),
         };
         let [red, green, blue] = self.back.map(|c| f64::from(c) / 255.0);
         let back = wgpu::Color { r: red, g: green, b: blue, a: 1.0 };
@@ -1115,6 +1116,55 @@ fn the_ground_has_the_shadow_of_the_traced_picture() {
                 bare.iter().zip(&shaded).filter(|(b, _)| **b == [255; 3]).all(|(_, s)| *s == [255; 3])
             };
             assert!(all_white(-0.6, true) && all_white(0.6, false) && !all_white(0.6, true));
+        }
+    }
+}
+
+/// The card's own clock gives a time for frames with shadows and without, on each card that has
+/// one, and less than those frames took altogether; a quick card keeps its shadows. With
+/// CONSTRUCT_SOFTWARE=1 the first card is one that is worked out by the processor.
+#[test]
+fn the_card_times_the_view_itself() {
+    let _alone = alone();
+    for rs in cards() {
+        let name = format!("{} ({:?})", rs.adapter.get_info().name, rs.adapter.get_info().backend);
+        if crate::clock::features(rs.device.features()).is_empty() {
+            eprintln!("{name}: no clock");
+            continue;
+        }
+        let mut r = Run::new();
+        shading_part(&mut r);
+        r.shown();
+        r.a.ui_cfg.live_light = true;
+        r.a.rebuild_draw();
+        r.a.cam = Camera { target: DVec3::new(30.0, 20.0, 6.0), yaw: -1.1, pitch: 0.6, distance: 110.0, ..Default::default() };
+        let screen = Screen::new(rs);
+        for on in [true, false] {
+            r.a.ui_cfg.live_shadows = on;
+            let from = Instant::now();
+            for _ in 0..24 {
+                r.a.clock.want.store(true, std::sync::atomic::Ordering::Relaxed);
+                screen.draw(&r.a);
+            }
+            let whole = from.elapsed().as_secs_f32();
+            let took = std::mem::take(&mut *r.a.clock.took.lock().unwrap());
+            let mut ms: Vec<f32> = took.iter().filter(|t| t.1 == on).map(|t| t.0 * 1e3).collect();
+            assert!(ms.len() >= 5 && ms.len() + 1 >= took.len(), "{name}: {took:?}");
+            assert!(ms.iter().all(|t| *t > 0.0) && ms.iter().sum::<f32>() < whole * 1e3, "{name}: {ms:?} in {whole} s");
+            ms.sort_by(f32::total_cmp);
+            eprintln!("{name}: shadows {on}: {:.2} ms on the card, {:.2} a frame in all", ms[ms.len() / 2], whole * 1e3 / 24.0);
+        }
+        // and what comes of it
+        r.a.ui_cfg.live_shadows = true;
+        let ctx = egui::Context::default();
+        let from = Instant::now();
+        while from.elapsed().as_secs_f32() < if std::env::var_os("CONSTRUCT_SOFTWARE").is_some() { 40.0 } else { 4.0 } && r.a.ui_cfg.live_shadows {
+            r.a.mind_shadows(&ctx);
+            screen.draw(&r.a);
+        }
+        eprintln!("{name}: after {:.1} s shadows {}: {:?}", from.elapsed().as_secs_f32(), r.a.ui_cfg.live_shadows, r.a.log.iter().rev().find(|l| l.0.contains("switched off")));
+        if std::env::var_os("CONSTRUCT_SOFTWARE").is_none() && screen.rs.adapter.get_info().device_type == wgpu::DeviceType::DiscreteGpu {
+            assert!(r.a.ui_cfg.live_shadows);
         }
     }
 }

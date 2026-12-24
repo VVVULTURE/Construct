@@ -121,7 +121,8 @@ impl Shadows {
 
     /// The maps of what casts shadows, plain faces and those with pictures, where they are not of
     /// just that already.
-    pub fn draw(&mut self, queue: &wgpu::Queue, enc: &mut wgpu::CommandEncoder, rev: (u64, u64), shades: Box<Shades>, casts: [Option<(&Buf, Vec<Stretch>)>; 2], places: &wgpu::Buffer) {
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw(&mut self, queue: &wgpu::Queue, enc: &mut wgpu::CommandEncoder, rev: (u64, u64), shades: Box<Shades>, casts: [Option<(&Buf, Vec<Stretch>)>; 2], places: &wgpu::Buffer, timer: Option<&crate::clock::Timer>) {
         let Some(m) = &self.drawn else { return };
         if self.of.as_ref().is_some_and(|(a, b, s)| (*a, *b) == rev && *s == shades) {
             return;
@@ -131,11 +132,14 @@ impl Shadows {
             queue.write_buffer(&m.views, STEP * i as u64, bytemuck::bytes_of(v));
         }
         let mut first = 0;
+        let times = timer.and_then(crate::clock::Timer::maps);
         for ((map, side), (most, used)) in self.maps.iter().zip(SIDES).zip([SKIES, NEAR].into_iter().zip(shades.used())) {
             let mut pass = enc
                 .begin_render_pass(&wgpu::RenderPassDescriptor {
                     label: Some("shadows"),
                     depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment { view: map, depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(1.0), store: wgpu::StoreOp::Store }), stencil_ops: None }),
+                    // from the begin of the first to the end of the second
+                    timestamp_writes: times.map(|query_set| wgpu::RenderPassTimestampWrites { query_set, beginning_of_pass_write_index: (first == 0).then_some(2), end_of_pass_write_index: (first > 0).then_some(3) }),
                     ..Default::default()
                 })
                 .forget_lifetime();

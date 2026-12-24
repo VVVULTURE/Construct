@@ -378,6 +378,7 @@ pub struct Resources {
     ubuf: wgpu::Buffer,
     live: wgpu::Buffer,
     shadows: crate::shade::Shadows,
+    timer: Option<crate::clock::Timer>,
     /// How the first group of what the shaders read lies.
     lies: wgpu::BindGroupLayout,
     /// Whether its table is in it: only once it is wanted.
@@ -900,6 +901,7 @@ pub fn init(rs: &egui_wgpu::RenderState) {
         ubuf,
         live,
         shadows,
+        timer: crate::clock::Timer::new(device, &rs.queue),
         lies: bgl,
         tabled: false,
         bind,
@@ -958,6 +960,8 @@ pub struct ViewportCallback {
     pub live: Option<construct_render::live::Light>,
     /// And the model casts shadows on itself in it.
     pub shadows: bool,
+    /// Where the card's time for it is asked for.
+    pub clock: Arc<crate::clock::Asked>,
 }
 
 /// The box round some places.
@@ -1115,6 +1119,9 @@ impl egui_wgpu::CallbackTrait for ViewportCallback {
                 queue.write_buffer(&r.live, size_of_val(l) as u64, bytemuck::cast_slice(construct_render::live::table()));
             }
         }
+        if let Some(t) = &mut r.timer {
+            t.before(device, enc, &self.clock, self.live.is_some() && self.shadowed());
+        }
         match self.live.as_ref().filter(|_| self.shadowed()).zip(self.around()) {
             Some((l, b)) => {
                 if r.shadows.ready(device) {
@@ -1131,7 +1138,7 @@ impl egui_wgpu::CallbackTrait for ViewportCallback {
                 };
                 let (tris, pictured) = (r.tris.as_ref(), r.pictured.as_ref().map(|p| &p.0));
                 let of = [tris.zip(casts(0, tris)), pictured.zip(casts(1, pictured))];
-                r.shadows.draw(queue, enc, (self.data.rev, self.stand.rev), Box::new(construct_render::live::Shades::new(l, b)), of, &r.places);
+                r.shadows.draw(queue, enc, (self.data.rev, self.stand.rev), Box::new(construct_render::live::Shades::new(l, b)), of, &r.places, r.timer.as_ref());
             }
             None => r.shadows.off(queue),
         }
@@ -1152,6 +1159,9 @@ impl egui_wgpu::CallbackTrait for ViewportCallback {
         let Some(r) = res.get::<Resources>() else {
             return;
         };
+        if let Some(t) = &r.timer {
+            t.view(pass, false);
+        }
         pass.set_bind_group(0, &r.bind, &[]);
         pass.set_vertex_buffer(1, r.places.slice(..));
         let through = self.sees_through();
@@ -1226,6 +1236,9 @@ impl egui_wgpu::CallbackTrait for ViewportCallback {
         if let Some(b) = &r.xlines {
             pass.set_pipeline(&r.still.xray);
             b.draw(pass);
+        }
+        if let Some(t) = &r.timer {
+            t.view(pass, true);
         }
     }
 }

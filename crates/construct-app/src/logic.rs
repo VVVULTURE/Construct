@@ -1239,3 +1239,45 @@ fn a_strength_study_says_what_it_was_made_with() {
         assert!((2.0..6.0).contains(&a.max_von_mises), "{}", a.max_von_mises);
     }
 }
+
+/// Where the card takes too long for shadows they are off after a while, told of once, and stay on
+/// when they are switched on again by hand; where all is slow they stay.
+#[test]
+fn shadows_that_take_too_long_are_switched_off_once() {
+    // so many milliseconds on the card, ten frames in a second
+    let slow = |r: &mut Run, with: f32, without: f32| {
+        let from = r.a.log.len();
+        for _ in 0..60 {
+            let on = r.a.shadows_now();
+            r.a.clock.took.lock().unwrap().push((if on { with } else { without } / 1e3, on));
+            r.a.started = r.a.started.checked_sub(std::time::Duration::from_millis(100)).unwrap();
+            r.frame(vec![]);
+        }
+        r.a.log[from..].iter().filter(|l| l.0.contains("Shadows in the view are switched off")).count()
+    };
+    let set = || {
+        let mut r = Run::new();
+        r.add("20");
+        r.shown();
+        r.a.ui_cfg.live_light = true;
+        r.frame(vec![]);
+        r
+    };
+    for (with, without) in [(90.0, 90.0), (40.0, 1.0)] {
+        let mut r = set();
+        assert_eq!(slow(&mut r, with, without), 0);
+        assert!(r.a.shadows_now());
+    }
+    let mut r = set();
+    assert_eq!(slow(&mut r, 90.0, 5.0), 1);
+    assert!(!r.a.ui_cfg.live_shadows && !r.a.ui_cfg.live_shadows_kept);
+    // by hand, in the menu of the bar below
+    let r_view = r.a.viewport_rect;
+    r.click_at(r_view.center_bottom() + egui::vec2(17.0, -26.0));
+    let tick = r.there().into_iter().find(|w| w.name == "Shadows in that light").expect("it is in the menu").rect;
+    r.click_at(egui::pos2(tick.min.x + 8.0, tick.center().y));
+    assert!(r.a.ui_cfg.live_shadows && r.a.ui_cfg.live_shadows_kept);
+    r.a.slow = Default::default();
+    assert_eq!(slow(&mut r, 90.0, 5.0), 0);
+    assert!(r.a.shadows_now());
+}
