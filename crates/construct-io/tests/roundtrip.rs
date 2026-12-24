@@ -2614,6 +2614,60 @@ fn analyses_are_kept_with_the_design() {
 }
 
 /// Balloons on every kind of view point at places of their part that the view shows.
+/// A parts list on sheets of its own: every row once, going on from sheet to sheet, also when
+/// one before it changes, and the balloons left where the parts are.
+#[test]
+fn a_parts_list_goes_on_over_sheets_of_its_own() {
+    use construct_drawing::{Item, SheetSize, ViewKind as V};
+    use construct_model::drawing::{Drawing, ListOn};
+    let mut doc = Document::new("many");
+    let mut h = History::new();
+    for i in 0..30 {
+        let kind = PrimitiveKind::Box { x: format!("{}", 5 + i), y: "10".into(), z: "10".into() };
+        h.apply(&mut doc, &Command::AddFeature { name: None, kind: FeatureKind::Primitive { kind, plane: PlaneRef::Origin(OriginPlane::XY), origin: [format!("{}", i * 50), "0".into(), "0".into()], op: BodyOp::NewBody, targets: vec![] }, index: None }).unwrap();
+    }
+    let mut e = engine();
+    let scene = e.recompute(&doc);
+    let mut main = Drawing::new("Sheet 1", "many");
+    assert!(!serde_json::to_string(&main).unwrap().contains("\"list\""), "nothing is written for a list beside the views");
+    (main.parts_list, main.list, main.balloon_views) = (true, ListOn::Elsewhere, vec![V::Top]);
+    main.spec.sheet = SheetSize::A2;
+    let alone = |name: &str| {
+        let mut d = Drawing::new(name, "many");
+        (d.parts_list, d.list, d.spec.sheet) = (true, ListOn::Alone, SheetSize::A4);
+        d
+    };
+    let mut all = vec![main, alone("Parts list"), alone("Parts list 2")];
+    let mut draw = |all: &[Drawing], i: usize| {
+        let w = construct_io::drawing::draw(&mut e, &scene, &doc, &all[i], &mut Default::default()).unwrap();
+        assert_eq!(w.parts.len(), 30);
+        (w.rows(&all[i].spec, &all[..i]), w.page_after(&all[i], &all[..i]))
+    };
+    let items = |p: &construct_drawing::Page| {
+        // the first column: the figures right under its heading
+        let head = p.items.iter().find_map(|i| if let Item::Text { at, text, .. } = i { (text == "ITEM").then_some(at.x) } else { None });
+        let mut n: Vec<u32> = p.items.iter().filter_map(|i| if let Item::Text { at, text, .. } = i { (Some(at.x) == head).then(|| text.parse().ok())? } else { None }).collect();
+        n.sort();
+        n
+    };
+    // 25 rows on an A4 sheet, and the others on the next
+    let (rows, page) = draw(&all, 1);
+    assert_eq!((rows, items(&page.unwrap().0)), (0..25, (1..=25).collect::<Vec<_>>()));
+    let (rows, page) = draw(&all, 2);
+    assert_eq!((rows, items(&page.unwrap().0)), (25..30, (26..=30).collect::<Vec<_>>()));
+    // the sheet with the views has no list, but the balloons
+    let page = draw(&all, 0).1.unwrap().0;
+    assert!(items(&page).is_empty() && page.views.len() == 4 && page.balloons.len() == 30, "{}", page.balloons.len());
+    // the first upright: 39 rows, all of them, and nothing for the second
+    all[1].spec.portrait = true;
+    assert_eq!(items(&draw(&all, 1).1.unwrap().0).len(), 30);
+    let (rows, page) = draw(&all, 2);
+    assert!(rows.is_empty() && page.unwrap_err().contains("nothing in the parts list"));
+    // kept with the design
+    h.apply(&mut doc, &Command::SetDrawings { drawings: all.clone() }).unwrap();
+    assert_eq!(Document::from_json(&doc.to_json()).unwrap().drawings, all);
+}
+
 /// A view from a named view's direction on a sheet: its size by hand from several sides, its
 /// place and its name, what it does not take, and a part that only it shows.
 #[test]

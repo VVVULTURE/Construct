@@ -6,7 +6,7 @@ use super::*;
 use construct_drawing::sheet::{Along, Break, Part};
 use construct_drawing::{AnnotationKind, Anchor, Characteristic, MaterialCondition, Removal, Revision, WeldKind, DetailDef, DimDir, Item, Page, Pen, Placed, Projection, SectionDef, SheetSize, ViewKind, sheet};
 use construct_io::drawing::{Cache, Drawn};
-use construct_model::drawing::{BalloonPlace, Template, DimKind, Drawing, DrawingDim, DrawingNote, NoteAt, PointRef, next_datum, next_letter};
+use construct_model::drawing::{BalloonPlace, Template, DimKind, Drawing, DrawingDim, DrawingNote, ListOn, NoteAt, PointRef, next_datum, next_letter};
 use std::sync::mpsc;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -141,6 +141,8 @@ pub(crate) struct SheetUi {
     error: Option<String>,
     /// The sheet as laid out, for this drawing and answer.
     page: Option<(Drawing, u64, Result<(Page, Vec<(Part, String)>), String>)>,
+    /// The sheets before one with the parts list alone, when its page was made.
+    listed: Vec<Drawing>,
     /// Sheet point at the middle of the canvas, and points per sheet mm.
     centre: DVec2,
     zoom: f64,
@@ -247,6 +249,10 @@ fn drop_views(d: &mut Drawing, mut dead: Vec<ViewKind>) {
 fn needs(d: &Drawing) -> Drawing {
     let mut n = Drawing::new("", "");
     n.parts_list = d.parts_list;
+    if d.parts_list && d.list == ListOn::Alone {
+        n.list = d.list;
+        return n;
+    }
     if d.parts_list {
         n.balloon_views = d.balloon_views.clone();
         n.spec.breaks = d.spec.breaks.clone();
@@ -720,10 +726,14 @@ impl App {
                 Err(e) => self.sheet.error = Some(e),
             }
         }
-        if self.sheet.page.as_ref().is_none_or(|(p, n, _)| *n != self.sheet.done || p != d)
+        // the rows of a list alone hang on the sheets before it too
+        let before = &self.doc.drawings[..self.sheet.active.min(self.doc.drawings.len())];
+        let alone = d.list == ListOn::Alone;
+        if (self.sheet.page.as_ref().is_none_or(|(p, n, _)| *n != self.sheet.done || p != d) || (alone && self.sheet.listed != before))
             && let Some(x) = &self.sheet.drawn
         {
-            self.sheet.page = Some((d.clone(), self.sheet.done, x.page(d)));
+            self.sheet.page = Some((d.clone(), self.sheet.done, x.page_after(d, before)));
+            self.sheet.listed = if alone { before.to_vec() } else { vec![] };
         }
     }
 
@@ -1937,6 +1947,7 @@ impl App {
             self.sheet.view = None;
         }
         let s = &mut d.spec;
+        let mut more = None;
         let mut logo_error = None;
         let scripted = self.shot.is_some();
         let head = egui::CollapsingHeader::new("Logo and more rows").id_salt("sheet-rows").show(ui, |ui| {
@@ -1996,13 +2007,49 @@ impl App {
         if d.parts_list
             && let Some(w) = &self.sheet.drawn
         {
+            match d.list {
+                ListOn::Here => {
+                    let r = ui.button("List on a sheet of its own").on_hover_text("this sheet keeps the balloons; as many sheets are added as the list needs");
+                    marks.push(("list-alone".into(), r.rect));
+                    if r.clicked() {
+                        d.list = ListOn::Elsewhere;
+                        more = Some(0);
+                    }
+                }
+                ListOn::Elsewhere => {
+                    ui.horizontal(|ui| {
+                        ui.label("The list is on another sheet.");
+                        let r = ui.button("Put it here").on_hover_text("the sheet with the list stays until you delete it");
+                        marks.push(("list-here".into(), r.rect));
+                        if r.clicked() {
+                            d.list = ListOn::Here;
+                        }
+                    });
+                }
+                ListOn::Alone => {
+                    let all = &self.doc.drawings;
+                    let at = self.sheet.active.min(all.len());
+                    let rows = w.rows(s, &all[..at]);
+                    ui.label(format!("Rows {} to {} of {}.", rows.start + 1, rows.end, w.parts.len()));
+                    let last = !all.iter().skip(at + 1).any(|x| x.parts_list && x.list == ListOn::Alone);
+                    if last && rows.end < w.parts.len() {
+                        let r = ui.button(format!("Add sheets for the other {}", w.parts.len() - rows.end));
+                        marks.push(("list-more".into(), r.rect));
+                        if r.clicked() {
+                            more = Some(rows.end);
+                        }
+                    }
+                }
+            }
             let n = construct_drawing::property_names(w.parts.iter().map(|p| &p.properties[..])).len();
             if s.columns.is_empty() && n > construct_drawing::PROPERTY_COLUMNS {
                 ui.label(RichText::new(format!("Only the first {} of {n} properties are in the list; Columns has the others.", construct_drawing::PROPERTY_COLUMNS)).small().weak());
             }
             list_columns(ui, s, &w.parts, &mut marks);
             let mut on = d.balloon_views.clone();
-            ui.horizontal_wrapped(|ui| {
+            // a list alone has no views
+            let alone = d.list == ListOn::Alone;
+            if !alone { ui.horizontal_wrapped(|ui| {
                 ui.label("Balloons on");
                 let standard = [ViewKind::Front, ViewKind::Top, ViewKind::Right, ViewKind::Iso].into_iter().filter(|k| *k == ViewKind::Front || !s.omit.contains(k));
                 for k in standard.chain(s.sections.iter().map(|x| ViewKind::Section(x.name))).chain(s.details.iter().map(|x| ViewKind::Detail(x.name))).chain(s.named.iter().map(|x| ViewKind::Named(x.id))) {
@@ -2015,7 +2062,7 @@ impl App {
                         self.sheet.sel = None;
                     }
                 }
-            });
+            }); }
             let out = d.balloons.iter().filter(|b| b.offset.is_none() && on.contains(&b.view)).count();
             if out > 0 {
                 let r = ui.button(format!("Show the {out} left out again"));
@@ -2024,11 +2071,14 @@ impl App {
                     d.balloons.retain(|b| b.offset.is_some());
                 }
             }
-            if !w.unseen.is_empty() && !on.is_empty() {
+            if !w.unseen.is_empty() && !on.is_empty() && !alone {
                 let list: Vec<String> = w.unseen.iter().map(u32::to_string).collect();
                 ui.label(RichText::new(format!("Hidden in these views, so without a balloon: item {}", list.join(", "))).small().weak());
             }
             d.balloon_views = on;
+        }
+        if !d.parts_list {
+            d.list = ListOn::Here;
         }
         let mut apart = s.explode != 0.0;
         if ui.checkbox(&mut apart, "Pull the parts apart in the isometric view").changed() {
@@ -2082,7 +2132,11 @@ impl App {
         }
         self.mark_handles(marks);
 
-        if d != before {
+        if let Some(from) = more
+            && let Some(w) = self.sheet.drawn.clone()
+        {
+            self.add_lists(d.clone(), w.parts.len(), from);
+        } else if d != before {
             self.sheet.draft = Some(d);
         }
         if let Some(k) = tool {
@@ -2118,6 +2172,32 @@ impl App {
         }
     }
 
+    /// Puts sheets behind the others for the rows of the parts list from `from` on, set up as `d`,
+    /// the sheet on screen, which is saved with them as one step.
+    fn add_lists(&mut self, d: Drawing, rows: usize, mut from: usize) {
+        let mut all = self.doc.drawings.clone();
+        let i = self.sheet.active.min(all.len());
+        if i < all.len() { all[i] = d.clone() } else { all.push(d.clone()) }
+        while from < rows {
+            let name = (1..).map(|n| if n == 1 { "Parts list".to_string() } else { format!("Parts list {n}") }).find(|n| !all.iter().any(|d| d.name == *n)).expect("some number is free");
+            let mut new = Drawing::new(name, d.spec.title.clone());
+            Template::of("", &d).apply(&mut new);
+            (new.parts_list, new.list) = (true, ListOn::Alone);
+            (new.spec.number, new.spec.date) = (d.spec.number.clone(), d.spec.date.clone());
+            new.spec.fields = d.spec.fields.clone();
+            let n = construct_drawing::rows_alone(&new.spec, rows - from);
+            if n == 0 {
+                self.error("No row of the parts list fits on a sheet of this size: take a larger one.".to_string());
+                return;
+            }
+            from += n;
+            all.push(new);
+        }
+        self.sheet.draft = None;
+        self.sheet.active = i;
+        self.apply(Command::SetDrawings { drawings: all });
+    }
+
     /// The drawing on screen as a file; `explode` pulls the isometric view apart by this.
     pub(super) fn export_drawing(&mut self, explode: f64) {
         let Some(p) = rfd::FileDialog::new().add_filter("PDF", &["pdf"]).add_filter("SVG", &["svg"]).add_filter("DXF", &["dxf"]).set_file_name(format!("{}.pdf", self.doc.meta.name)).save_file() else {
@@ -2132,7 +2212,7 @@ impl App {
         construct_io::wire_engine(&mut engine);
         engine.tessellate = false;
         let scene = engine.recompute(&self.doc);
-        let page = construct_io::drawing::draw(&mut engine, &scene, &self.doc, &d, &mut Cache::new()).and_then(|x| x.page(&d));
+        let page = construct_io::drawing::draw(&mut engine, &scene, &self.doc, &d, &mut Cache::new()).and_then(|x| x.page_after(&d, &self.doc.drawings[..self.sheet.active.min(self.doc.drawings.len())]));
         match page.and_then(|(page, faults)| Ok((construct_io::drawing_bytes(&page, &p)?, faults.len()))) {
             Ok((bytes, lost)) => match std::fs::write(&p, bytes) {
                 Ok(()) if lost > 0 => self.error(format!("Drawing written to {}, without {lost} dimension(s) or symbol(s) whose edges are gone", p.display())),

@@ -13,6 +13,9 @@ pub struct Drawing {
     /// A parts list and balloons from the bill of materials.
     #[serde(default)]
     pub parts_list: bool,
+    /// Where the list is, when there is one.
+    #[serde(default, skip_serializing_if = "ListOn::is_here")]
+    pub list: ListOn,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub dims: Vec<DrawingDim>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -23,6 +26,24 @@ pub struct Drawing {
     /// The views that have balloons, when there is a parts list.
     #[serde(default = "iso_only", skip_serializing_if = "is_iso_only")]
     pub balloon_views: Vec<ViewKind>,
+}
+
+/// Where the parts list of a drawing stands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum ListOn {
+    /// Beside the views.
+    #[default]
+    Here,
+    /// On another sheet: this one has the balloons.
+    Elsewhere,
+    /// Alone on this sheet, going on where those before it end.
+    Alone,
+}
+
+impl ListOn {
+    fn is_here(&self) -> bool {
+        *self == ListOn::Here
+    }
 }
 
 fn iso_only() -> Vec<ViewKind> {
@@ -174,7 +195,10 @@ impl Template {
     /// Sets a drawing up this way. What is drawn on it stays.
     pub fn apply(&self, d: &mut Drawing) {
         settings(&mut d.spec, &self.spec);
-        d.parts_list = self.parts_list;
+        // a sheet that has nothing but the list keeps it
+        if d.list != ListOn::Alone {
+            d.parts_list = self.parts_list;
+        }
     }
 }
 
@@ -208,7 +232,7 @@ fn settings(to: &mut Spec, from: &Spec) {
 impl Drawing {
     /// A sheet of the design with nothing added yet.
     pub fn new(name: impl Into<String>, title: impl Into<String>) -> Drawing {
-        Drawing { name: name.into(), spec: Spec { title: title.into(), ..Default::default() }, parts_list: false, dims: vec![], notes: vec![], balloons: vec![], balloon_views: iso_only() }
+        Drawing { name: name.into(), spec: Spec { title: title.into(), ..Default::default() }, parts_list: false, list: ListOn::Here, dims: vec![], notes: vec![], balloons: vec![], balloon_views: iso_only() }
     }
 
     pub(crate) fn check(&self) -> Result<(), CommandError> {

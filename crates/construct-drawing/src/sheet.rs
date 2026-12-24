@@ -1899,6 +1899,10 @@ fn cut_line(items: &mut Vec<Item>, spec: &Spec, v: &Placed, s: &SectionDef) -> R
 pub fn compose(views: &[ViewData], spec: &Spec) -> Result<(Page, Vec<(Part, String)>), String> {
     let size = spec.size();
     let ways = Tables::ways(spec);
+    // a sheet with the parts list and nothing else
+    if spec.list_alone && spec.parts.is_empty() {
+        return Err("there is nothing in the parts list for this sheet".into());
+    }
     let first = *ways.first().ok_or_else(|| format!("{} parts and {} revisions do not fit on this sheet: take a larger one", spec.parts.len(), spec.revisions.len()))?;
     // short tables stand as they always have; longer ones where the views come out largest
     let ways = if Tables::short(spec) { vec![first] } else { ways };
@@ -1911,6 +1915,7 @@ pub fn compose(views: &[ViewData], spec: &Spec) -> Result<(Page, Vec<(Part, Stri
         Ok(None)
     };
     let (k, (tables, placed)) = match spec.scale {
+        _ if spec.list_alone => (1.0, (first, vec![])),
         Some(k) if k > 0.0 && k.is_finite() => (k, match fits(k)? {
             Some(f) => f,
             None => (first, place(views, spec, &first, k, false)?.unwrap_or_default()),
@@ -2330,6 +2335,47 @@ mod tests {
         assert_eq!(back.columns, spec.columns);
         assert!(!serde_json::to_string(&Spec::default()).unwrap().contains("columns"));
         assert!(Column::Property("Vendor".into()).same(&Column::Property("vendor".into())) && !Column::Property("Material".into()).same(&Column::Material));
+    }
+
+    /// A list alone on its sheet: as many rows as fit by hand, its heading on top, the columns
+    /// from the left, clear of the title block and the revisions.
+    #[test]
+    fn a_parts_list_stands_alone() {
+        let part = |i: usize| PartRow { item: i as u32, name: format!("Part {i}"), material: "Steel".into(), qty: 1, mass_g: None, properties: vec![] };
+        let rev = |i: usize| Revision { rev: format!("R{i}"), what: format!("Change {i}"), date: String::new(), by: String::new() };
+        let sheet = |size, portrait, revs| Spec { sheet: size, portrait, revisions: (1..=revs).map(rev).collect(), list_alone: true, ..Default::default() };
+        // above the title block, which ends at 42, and 10 under the edge there are 158 mm on an
+        // A4 sheet: 26 rows, one of them the heading; upright and on A3 245 mm, 40 rows; A3 is
+        // wide enough for two columns of 170; a revision and its heading take 12 mm
+        for (size, portrait, revs, most) in [(SheetSize::A4, false, 0, 25), (SheetSize::A4, true, 0, 39), (SheetSize::A3, false, 0, 78), (SheetSize::A4, false, 1, 23), (SheetSize::A4, false, 40, 0)] {
+            let mut spec = sheet(size, portrait, revs);
+            assert_eq!((crate::rows_alone(&spec, 500), crate::rows_alone(&spec, 7)), (most, most.min(7)), "{size:?} {portrait} {revs}");
+            for n in [1, most / 2, most].into_iter().filter(|n| (1..=most).contains(n)) {
+                spec.parts = (1..=n).map(part).collect();
+                let (page, faults) = compose(&[], &spec).unwrap();
+                assert!(page.views.is_empty() && faults.is_empty());
+                let at = |t: &str| {
+                    let all: Vec<Rect> = page.items.iter().filter(|i| matches!(i, Item::Text { text, .. } if text == t)).map(boxed).collect();
+                    assert!(all.len() == 1 || t == "ITEM", "{t} {} times", all.len());
+                    all[0]
+                };
+                assert!(page.items.iter().map(boxed).all(|b| b.0.cmpge(DVec2::splat(MARGIN - 1e-6)).all() && b.1.cmple(spec.size() - MARGIN + 1e-6).all()));
+                let (head, first) = (at("ITEM"), at("Part 1"));
+                assert!(head.0.y > first.0.y && head.0.x < MARGIN + 3.0);
+                let title = at("PARTS LIST");
+                for i in 1..=n {
+                    let b = at(&format!("Part {i}"));
+                    assert!(b.0.y > 42.0 && b.0.y > title.1.y);
+                    if revs > 0 { assert!(b.1.y < at("Change 1").0.y) }
+                    if i > 1 && i <= n.div_ceil(if n > 39 { 2 } else { 1 }) {
+                        assert!((at(&format!("Part {}", i - 1)).0.y - b.0.y - 6.0).abs() < 1e-9);
+                    }
+                }
+            }
+            spec.parts = (1..=most + 1).map(part).collect();
+            assert!(compose(&[], &spec).is_err());
+        }
+        assert!(compose(&[], &sheet(SheetSize::A4, false, 0)).unwrap_err().contains("nothing in the parts list"));
     }
 
     /// Long lists go on in columns to the left, inside the frame and clear of the views, or

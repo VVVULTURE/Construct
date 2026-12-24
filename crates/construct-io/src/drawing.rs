@@ -3,7 +3,7 @@
 use crate::{balloons, bom, explode_offsets};
 use construct_drawing::{Balloon, Dim, DimDir, DimShape, Page, PartRow, Spec, ViewData, ViewKind, sheet};
 use construct_geom::{BodyH, CurveKind, CutBand, EdgeInfo, Frame3, Quality, ViewCurve};
-use construct_model::drawing::{DimKind, Drawing, DrawingDim, PointRef, NoteAt};
+use construct_model::drawing::{DimKind, Drawing, DrawingDim, ListOn, PointRef, NoteAt};
 use construct_drawing::sheet::Part;
 use construct_model::engine::{Engine, Scene, SceneBodyKind};
 use construct_model::{BodyId, Document, EdgeRef, FeatureKind, Hint};
@@ -243,6 +243,11 @@ pub(crate) fn parts(engine: &mut Engine, scene: &Scene, doc: &Document, spec: &S
 
 /// Works out what a saved drawing shows. `scene` must come from this engine.
 pub fn draw(engine: &mut Engine, scene: &Scene, doc: &Document, d: &Drawing, cache: &mut Cache) -> Result<Drawn, String> {
+    // the list alone needs nothing of the kernel
+    if d.parts_list && d.list == ListOn::Alone {
+        let Parts { parts, .. } = parts(engine, scene, doc, &d.spec, &[], &BTreeMap::new(), cache)?;
+        return Ok(Drawn { parts, ..Default::default() });
+    }
     let offsets = if d.spec.explode != 0.0 { explode_offsets(scene, Some(doc), d.spec.explode) } else { BTreeMap::new() };
     let views = views(engine, scene, &d.spec, &offsets, &mut cache.views)?;
     let edges = edges(engine, scene, Some(doc))?;
@@ -431,8 +436,38 @@ impl Drawn {
 
     /// The finished sheet, and the dimensions that could not be drawn with why.
     pub fn page(&self, d: &Drawing) -> Result<(Page, Vec<(Part, String)>), String> {
+        self.page_after(d, &[])
+    }
+
+    /// Which rows of the parts list a sheet with the list alone has, after the `before` it of
+    /// the design's sheets.
+    pub fn rows(&self, spec: &Spec, before: &[Drawing]) -> std::ops::Range<usize> {
+        let mut from = 0;
+        for b in before.iter().filter(|b| b.parts_list && b.list == ListOn::Alone) {
+            from += construct_drawing::rows_alone(&b.spec, self.parts.len() - from);
+        }
+        from..from + construct_drawing::rows_alone(spec, self.parts.len() - from)
+    }
+
+    /// The sheet, where those `before` it may have the first rows of the parts list.
+    pub fn page_after(&self, d: &Drawing, before: &[Drawing]) -> Result<(Page, Vec<(Part, String)>), String> {
         let mut spec = d.spec.clone();
-        spec.parts = self.parts.clone();
+        if d.parts_list && d.list == ListOn::Alone {
+            let rows = self.rows(&d.spec, before);
+            if rows.is_empty() && rows.end < self.parts.len() {
+                return Err("no row of the parts list fits on this sheet: take a larger one".into());
+            }
+            spec.list_alone = true;
+            // the same columns on every sheet, whatever the parts on it have
+            let all = construct_drawing::columns(&spec.columns, &self.parts);
+            if all.len() != construct_drawing::Column::OWN.len() {
+                spec.columns = all;
+            }
+            spec.parts = self.parts[rows].to_vec();
+            (spec.sections, spec.details, spec.named, spec.breaks) = Default::default();
+        } else if d.list != ListOn::Elsewhere {
+            spec.parts = self.parts.clone();
+        }
         spec.balloons.clear();
         spec.holes = self.holes.clone();
         for (b, bodies) in self.balloons.iter().zip(&self.ballooned) {

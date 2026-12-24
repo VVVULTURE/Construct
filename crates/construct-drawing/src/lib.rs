@@ -151,6 +151,9 @@ pub struct Spec {
     /// Rows of the parts list, drawn above the title block.
     #[serde(default)]
     pub parts: Vec<PartRow>,
+    /// The sheet has the parts list and no views: it reads down from the top, its heading first.
+    #[serde(skip)]
+    pub list_alone: bool,
     /// Item balloons, at model points.
     #[serde(default)]
     pub balloons: Vec<Balloon>,
@@ -403,6 +406,24 @@ pub fn columns(chosen: &[Column], parts: &[PartRow]) -> Vec<Column> {
     all
 }
 
+/// How many of `rows` rows of a parts list a sheet takes that has nothing but the list.
+pub fn rows_alone(spec: &Spec, rows: usize) -> usize {
+    // how high a row is does not hang on what it says
+    let row = PartRow { item: 0, name: String::new(), material: String::new(), qty: 0, mass_g: None, properties: vec![] };
+    let mut sheet = Spec { list_alone: true, ..spec.clone() };
+    let mut takes = |n: usize| {
+        sheet.parts.resize(n, row.clone());
+        !Tables::ways(&sheet).is_empty()
+    };
+    // of rows a millimetre high there would be so many
+    let (mut lo, mut hi) = (0, rows.min(spec.size().x as usize / TITLE_W as usize * spec.size().y as usize) + 1);
+    while hi - lo > 1 {
+        let n = (lo + hi) / 2;
+        if takes(n) { lo = n } else { hi = n }
+    }
+    lo
+}
+
 /// How wide each column is; together as wide as the title block.
 fn column_widths(chosen: &[Column], columns: &[Column]) -> Vec<f64> {
     if chosen.is_empty() && columns.len() == Column::OWN.len() {
@@ -488,6 +509,7 @@ impl Default for Spec {
             marks: Vec::new(),
             revisions: Vec::new(),
             explode: 0.0,
+            list_alone: false,
             sections: Vec::new(),
             named: Vec::new(),
             details: Vec::new(),
@@ -931,7 +953,9 @@ impl Tables {
                 for revs in 1..=most(spec.revisions.len(), REV_W) {
                     let t = Tables { parts, revs, aside };
                     let (list, revisions) = (t.parts(spec), t.revisions(spec));
-                    let inside = list.iter().all(|c| c.0.1.y <= spec.size().y - MARGIN) && revisions.iter().all(|c| c.0.0.y >= MARGIN);
+                    // one that stands alone ends above the title block, wherever that is
+                    let above = list.iter().all(|c| !spec.list_alone || c.0.0.y >= MARGIN + title_h(spec) - 1e-9);
+                    let inside = above && list.iter().all(|c| c.0.1.y <= spec.size().y - MARGIN) && revisions.iter().all(|c| c.0.0.y >= MARGIN);
                     // under the revisions are the title block and the list
                     let block = (DVec2::new(spec.size().x - MARGIN - TITLE_W, MARGIN), DVec2::new(spec.size().x - MARGIN, MARGIN + title_h(spec)));
                     let clear = |a: &Box2| revisions.iter().all(|(b, _)| a.1.x <= b.0.x || b.1.x <= a.0.x || a.1.y <= b.0.y || b.1.y <= a.0.y);
@@ -955,6 +979,14 @@ impl Tables {
     pub(crate) fn parts<'a>(&self, spec: &'a Spec) -> Vec<(Box2, &'a [PartRow])> {
         let (x, y) = (spec.size().x - MARGIN, MARGIN + title_h(spec));
         let each = spec.parts.len().div_ceil(self.parts).max(1);
+        if spec.list_alone {
+            // from the left, under the revisions
+            let top = self.revisions(spec).iter().map(|c| c.0.0.y).fold(spec.size().y - MARGIN, f64::min);
+            return spec.parts.chunks(each).enumerate().map(|(i, c)| {
+                let x = MARGIN + TITLE_W * i as f64;
+                ((DVec2::new(x, top - ROW * (c.len() + 1) as f64), DVec2::new(x + TITLE_W, top)), c)
+            }).collect();
+        }
         spec.parts.chunks(each).enumerate().map(|(i, c)| {
             let x = x - TITLE_W * i as f64;
             ((DVec2::new(x - TITLE_W, y), DVec2::new(x, y + ROW * (c.len() + 1) as f64)), c)
@@ -1019,11 +1051,13 @@ fn frame(spec: &Spec, k: f64, tables: &Tables) -> Vec<Item> {
     text(&mut items, DVec2::new(tb_lo.x + 3.0, MARGIN + 2.0 * row + 3.0), 5.0, fitted(&spec.title, TITLE_W - 6.0, 5.0));
     text(&mut items, DVec2::new(tb_lo.x + 3.0, MARGIN + row + 3.5), 3.0, format!("DRAWN {}", spec.drawn_by));
     text(&mut items, DVec2::new(tb_lo.x + 3.0, MARGIN + 3.5), 3.0, format!("DATE {}", spec.date));
-    text(&mut items, DVec2::new(split + 3.0, MARGIN + row + 3.5), 3.0, format!("SCALE {}", pointed(spec, &scale_label(k))));
-    text(&mut items, DVec2::new(split + 3.0, MARGIN + 3.5), 3.0, format!("UNITS {}  {}", spec.unit, match spec.projection {
-        Projection::ThirdAngle => "3RD ANGLE",
-        Projection::FirstAngle => "1ST ANGLE",
-    }));
+    text(&mut items, DVec2::new(split + 3.0, MARGIN + row + 3.5), 3.0, if spec.list_alone { "PARTS LIST".into() } else { format!("SCALE {}", pointed(spec, &scale_label(k))) });
+    if !spec.list_alone {
+        text(&mut items, DVec2::new(split + 3.0, MARGIN + 3.5), 3.0, format!("UNITS {}  {}", spec.unit, match spec.projection {
+            Projection::ThirdAngle => "3RD ANGLE",
+            Projection::FirstAngle => "1ST ANGLE",
+        }));
+    }
     let mut y = MARGIN + 3.0 * row;
     if !spec.general.is_empty() {
         text(&mut items, DVec2::new(tb_lo.x + 3.0, y + 3.5), 3.0, format!("TOLERANCES {}", fitted(&spec.general, TITLE_W - 26.0, 3.0)));
@@ -1086,7 +1120,8 @@ fn frame(spec: &Spec, k: f64, tables: &Tables) -> Vec<Item> {
             }
         }
     }
-    // the parts list: a table above the title block, header at the bottom, items reading up
+    // the parts list: a table above the title block, header at the bottom, items reading up; one
+    // that stands alone has its header at the top
     if !spec.parts.is_empty() {
         let columns = columns(&spec.columns, &spec.parts);
         let widths = column_widths(&spec.columns, &columns);
@@ -1108,7 +1143,8 @@ fn frame(spec: &Spec, k: f64, tables: &Tables) -> Vec<Item> {
                     // keep text inside its cell: about 0.6 × height per character
                     let max = ((w - 3.0) / (3.0 * 0.6)) as usize;
                     let c = if c.chars().count() > max { c.chars().take(max.saturating_sub(1)).collect::<String>() + "…" } else { c };
-                    items.push(Item::Text { at: DVec2::new(x + 1.5, y0 + ROW * r as f64 + 1.8), height: 3.0, text: c, anchor: Anchor::Start, turn: 0.0 });
+                    let y = if spec.list_alone { top - ROW * (r + 1) as f64 } else { y0 + ROW * r as f64 };
+                    items.push(Item::Text { at: DVec2::new(x + 1.5, y + 1.8), height: 3.0, text: c, anchor: Anchor::Start, turn: 0.0 });
                     x += w;
                 }
             };

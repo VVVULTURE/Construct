@@ -266,7 +266,8 @@ fn main() -> ExitCode {
                 if !drawn.unseen.is_empty() && !d.balloon_views.is_empty() {
                     eprintln!("without a balloon, as the views with balloons do not show them: items {}", drawn.unseen.iter().map(u32::to_string).collect::<Vec<_>>().join(", "));
                 }
-                let (page, faults) = drawn.page(d)?;
+                let at = doc.drawings.iter().position(|x| std::ptr::eq(x, d)).unwrap_or(0);
+                let (page, faults) = drawn.page_after(d, &doc.drawings[..at])?;
                 for (what, why) in &faults {
                     let (n, i) = match what { construct_drawing::sheet::Part::Dim(i) => ("dimension", i), construct_drawing::sheet::Part::Mark(i) => ("symbol", i), construct_drawing::sheet::Part::Balloon(i) => ("balloon", i) };
                     eprintln!("{n} {} left out: {why}", i + 1);
