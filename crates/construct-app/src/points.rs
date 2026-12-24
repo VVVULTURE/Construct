@@ -92,7 +92,7 @@ impl App {
         {
             self.over_vertex = self.vertex(&s, b, e, at);
         } else if (w.points || w.lines) && self.show_sketches {
-            let part = pick::pick_sketch_part(&s, &self.cam, p, size, 6.0, &|f| self.doc.hidden_sketches.contains(&f) || !before(f), pick::SketchWant { points: w.points, lines: w.lines, all_curves: false });
+            let part = pick::pick_sketch_part(&s, &self.cam, p, size, 6.0, &|f| self.doc.hidden_sketches.contains(&f) || !before(f), pick::SketchWant { points: w.points, lines: w.lines, all_curves: false, through: false });
             // a point of a sketch goes before an edge of a body, a line of one after it
             self.over_land = part.filter(|p| if p.1.is_ok() { w.points } else { w.lines && !matches!(self.hover, Some(Hit::Edge { .. })) }).map(|(f, what, at)| {
                 let on = match what {

@@ -168,6 +168,7 @@ lines are its cage: the smooth body is drawn towards it. While the form is open 
   everything on the other side of the form too.
 * **Crease** makes edges sharp, **Insert Edge** adds a line where more shape is needed, **Bridge** joins two
   faces, also straight through the form, **Thicken** makes a wall of an open form.
+* **Pipe**, **Draw Sketch** and **Turn Sketch** make the form from a line of a sketch: press one, then click the line.
 * A tool pressed with nothing picked waits for your clicks. Ctrl+Z steps back inside the form.
 * **Finish Form** makes it one step of the timeline; double-click that step to go on shaping.
 

@@ -559,6 +559,8 @@ pub struct SketchWant {
     pub lines: bool,
     /// Not only straight lines.
     pub all_curves: bool,
+    /// Also what stands behind a face.
+    pub through: bool,
 }
 
 /// A point or line of a shown sketch within `tol_px` of a place on the screen, unless a face
@@ -572,7 +574,7 @@ pub fn pick_sketch_part(scene: &Scene, cam: &Camera, px: DVec2, size: DVec2, tol
         for p in s.sketch.points.iter().filter(|_| want.points) {
             let Some(w) = world(p.id) else { continue };
             let Some(d) = on.px(w).map(|q| q.distance(px)).filter(|d| *d <= tol_px) else { continue };
-            if point.as_ref().is_none_or(|(b, _)| d < *b) && in_sight(scene, cam, size, w) {
+            if point.as_ref().is_none_or(|(b, _)| d < *b) && (want.through || in_sight(scene, cam, size, w)) {
                 point = Some((d, (*id, Ok(p.id), vec![w])));
             }
         }
@@ -585,7 +587,7 @@ pub fn pick_sketch_part(scene: &Scene, cam: &Camera, px: DVec2, size: DVec2, tol
             for l in pts.windows(2) {
                 let (Some(p), Some(q)) = (on.px(l[0]), on.px(l[1])) else { continue };
                 let (d, _) = seg_dist_px(px, p, q);
-                if d <= tol_px && line.as_ref().is_none_or(|(b, _)| d < *b) && in_sight(scene, cam, size, closest_on_segment_to_ray(l[0], l[1], o, dir)) {
+                if d <= tol_px && line.as_ref().is_none_or(|(b, _)| d < *b) && (want.through || in_sight(scene, cam, size, closest_on_segment_to_ray(l[0], l[1], o, dir))) {
                     line = Some((d, (*id, Err(c.id), pts.clone())));
                 }
             }

@@ -3,6 +3,55 @@
 use super::*;
 use std::f64::consts::TAU;
 
+/// A line in space as so many places, some of them corners.
+#[derive(Debug, Clone, Default)]
+pub struct Line {
+    pub places: Vec<DVec3>,
+    pub corner: Vec<bool>,
+    /// It ends where it begins (which is there once).
+    pub round: bool,
+}
+
+impl Line {
+    /// Some `n` places along pieces that follow each other, each given closely spaced; every end
+    /// of a piece is one of them, a corner where the way turns by more than 20 degrees.
+    pub fn along(pieces: &[Vec<DVec3>], n: u32) -> Result<Line, String> {
+        let long = |p: &[DVec3]| p.windows(2).map(|w| w[0].distance(w[1])).sum::<f64>();
+        let whole: f64 = pieces.iter().map(|p| long(p)).sum();
+        if pieces.iter().any(|p| p.len() < 2) || !(whole > 1e-6) {
+            return Err("the line has no length".into());
+        }
+        let mut l = Line::default();
+        let ways: Vec<(DVec3, DVec3)> = pieces.iter().map(|p| ((p[1] - p[0]).normalize_or_zero(), (p[p.len() - 1] - p[p.len() - 2]).normalize_or_zero())).collect();
+        l.round = pieces[0][0].distance(pieces[pieces.len() - 1][pieces[pieces.len() - 1].len() - 1]) < 1e-6;
+        let bent = |a: DVec3, b: DVec3| a.dot(b) < 0.94;
+        for (i, p) in pieces.iter().enumerate() {
+            let all = long(p);
+            let k = (all / whole * f64::from(n)).round().max(1.0) as usize;
+            let before = if i > 0 { Some(ways[i - 1].1) } else { l.round.then(|| ways[ways.len() - 1].1) };
+            let (mut at, mut gone) = (0, 0.0);
+            for j in 0..k {
+                let want = all * j as f64 / k as f64;
+                while at + 2 < p.len() && gone + p[at].distance(p[at + 1]) < want {
+                    gone += p[at].distance(p[at + 1]);
+                    at += 1;
+                }
+                let step = p[at].distance(p[at + 1]).max(1e-300);
+                l.places.push(p[at].lerp(p[at + 1], ((want - gone) / step).clamp(0.0, 1.0)));
+                l.corner.push(j == 0 && before.is_some_and(|w| bent(w, ways[i].0)));
+            }
+        }
+        if !l.round {
+            l.places.push(*pieces[pieces.len() - 1].last().unwrap_or(&DVec3::ZERO));
+            l.corner.push(false);
+        }
+        if l.places.len() < if l.round { 3 } else { 2 } {
+            return Err("the line needs more faces along it".into());
+        }
+        Ok(l)
+    }
+}
+
 impl Cage {
     /// A box about the origin, standing on z = 0, its sides cut into so many faces.
     pub fn block(size: DVec3, cuts: [u32; 3]) -> Cage {
@@ -61,6 +110,83 @@ impl Cage {
             c.faces.push(((m - 1) * n..m * n).collect());
         }
         c
+    }
+
+    /// A line carried from place to place, its corners staying sharp, the ends closed (and sharp)
+    /// if it goes round and that is wanted. The surface goes through every place.
+    fn carried(line: &Line, rows: &[Vec<DVec3>], round: bool, ends: bool) -> Result<Cage, String> {
+        let n = line.places.len();
+        let ends = ends && line.round && !round;
+        let mut c = Cage { points: rows.concat(), ..Default::default() };
+        let at = |k: usize, i: usize| (k % rows.len() * n + i % n) as u32;
+        let (along, across) = (if line.round { n } else { n - 1 }, if round { rows.len() } else { rows.len() - 1 });
+        for k in 0..across {
+            c.faces.extend((0..along).map(|i| vec![at(k, i), at(k, i + 1), at(k + 1, i + 1), at(k + 1, i)]));
+            c.creases.extend((0..n).filter(|i| line.corner[*i]).map(|i| (edge(at(k, i), at(k + 1, i)), SHARP)));
+        }
+        if ends {
+            c.faces.push((0..n).rev().map(|i| at(0, i)).collect());
+            c.faces.push((0..n).map(|i| at(rows.len() - 1, i)).collect());
+            for k in [0, rows.len() - 1] {
+                c.creases.extend((0..n).map(|i| (edge(at(k, i), at(k, i + 1)), SHARP)));
+            }
+        }
+        // places that are one, as on the axis of a turn, are one point
+        let mut into = BTreeMap::new();
+        let mut seen: HashMap<[i64; 3], u32> = HashMap::new();
+        for (p, k) in c.points.iter().zip(0..) {
+            let first = *seen.entry(p.to_array().map(|v| (v * 1e6).round() as i64)).or_insert(k);
+            if first != k {
+                into.insert(k, first);
+            }
+        }
+        if !into.is_empty() {
+            c.joined(&into);
+        }
+        c.creases.sort_by_key(|a| a.0);
+        c.creases.dedup_by_key(|a| a.0);
+        c.check()?;
+        if c.is_closed() && c.mesh(1).volume() < 0.0 {
+            c.faces.iter_mut().for_each(|f| f.reverse());
+        }
+        let on = c.points.clone();
+        c.through(&on);
+        Ok(c)
+    }
+
+    /// A line drawn out along a way in so many rows.
+    pub fn drawn(line: &Line, by: DVec3, cuts: u32, ends: bool) -> Result<Cage, String> {
+        if by.length() < 1e-6 {
+            return Err("give it a length".into());
+        }
+        let m = cuts.max(1);
+        let rows: Vec<Vec<DVec3>> = (0..=m).map(|k| line.places.iter().map(|p| *p + by * (f64::from(k) / f64::from(m))).collect()).collect();
+        Cage::carried(line, &rows, false, ends)
+    }
+
+    /// A line turned about an axis through a place, by an angle (once round at most).
+    pub fn turned(line: &Line, o: DVec3, axis: DVec3, angle: f64, cuts: u32, ends: bool) -> Result<Cage, String> {
+        let axis = axis.try_normalize().ok_or("the axis points nowhere")?;
+        if angle.abs() < 1e-6 || angle.abs() > TAU + 1e-9 {
+            return Err("turn it by more than nothing and once round at most".into());
+        }
+        let far = |p: DVec3| p - o - axis * (p - o).dot(axis);
+        let out = line.places.iter().map(|p| far(*p)).max_by(|a, b| a.length().total_cmp(&b.length())).unwrap_or(DVec3::ZERO);
+        if out.length() < 1e-6 {
+            return Err("the line lies on the axis".into());
+        }
+        if line.places.iter().any(|p| far(*p).dot(out) < -1e-6 * out.length()) {
+            return Err("the line crosses the axis it is turned about".into());
+        }
+        let whole = angle.abs() > TAU - 1e-9;
+        let m = cuts.max(if whole { 3 } else { 1 });
+        let rows: Vec<Vec<DVec3>> = (0..if whole { m } else { m + 1 })
+            .map(|k| {
+                let q = glam::DQuat::from_axis_angle(axis, angle * f64::from(k) / f64::from(m));
+                line.places.iter().map(|p| if far(*p).length() < 1e-6 { *p - far(*p) } else { o + q * (*p - o) }).collect()
+            })
+            .collect();
+        Cage::carried(line, &rows, whole, ends)
     }
 
     /// A round bar standing on z = 0, its surface through the radius at each side's corner, with
@@ -161,7 +287,7 @@ impl Cage {
                 worst = worst.max((*to - q).abs().max_element());
                 *p += (*to - q) * 1.5;
             }
-            if worst < size * 1e-12 {
+            if worst < size * 1e-11 {
                 break;
             }
         }

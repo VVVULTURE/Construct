@@ -380,7 +380,7 @@ impl Cage {
         })
     }
 
-    fn joined(&mut self, into: &BTreeMap<u32, u32>) {
+    pub(crate) fn joined(&mut self, into: &BTreeMap<u32, u32>) {
         for f in &mut self.faces {
             f.iter_mut().for_each(|p| *p = into.get(p).copied().unwrap_or(*p));
             f.dedup();

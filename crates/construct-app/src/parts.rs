@@ -111,7 +111,7 @@ impl App {
             return None;
         }
         let s = self.scene.as_ref()?;
-        let want = pick::SketchWant { points: t.points, lines: t.curves, all_curves: true };
+        let want = pick::SketchWant { points: t.points, lines: t.curves, all_curves: true, through: false };
         let (sketch, what, _) = pick::pick_sketch_part(s, &self.cam, lp, size, 5.0, &|f| self.doc.hidden_sketches.contains(&f), want)?;
         match what {
             Ok(p) => Some(Sel::Sketched { sketch, part: Part::Point(p) }),

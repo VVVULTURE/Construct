@@ -12,7 +12,7 @@ pub(super) const CENTRE: u8 = 3;
 
 /// A curve and all that is joined to it end to end, as a path; the curve alone where the others
 /// branch. None listed stands for all of the sketch's.
-fn joined(s: &Sketch2d, curve: u32) -> Vec<u32> {
+pub(super) fn joined(s: &Sketch2d, curve: u32) -> Vec<u32> {
     let ends = |id: u32| -> Vec<[f64; 2]> { s.curve(id).and_then(|c| c.geom.ends()).map(|(a, b)| [a, b].into_iter().filter_map(|p| s.pos(p)).collect()).unwrap_or_default() };
     let mut got = vec![curve];
     let mut k = 0;
@@ -40,7 +40,7 @@ impl App {
         let d = self.dialog.as_ref().filter(|d| matches!(d.field, Field::Curves(_)))?;
         let upto = d.edit.and_then(|e| self.doc.index_of(e)).unwrap_or(usize::MAX);
         let skip = |f: FeatureId| self.doc.hidden_sketches.contains(&f) || self.doc.index_of(f).is_none_or(|i| i >= upto);
-        let want = pick::SketchWant { points: false, lines: true, all_curves: true };
+        let want = pick::SketchWant { points: false, lines: true, all_curves: true, through: false };
         match pick::pick_sketch_part(self.scene.as_ref()?, &self.cam, px, self.viewport_size, 8.0, &skip, want)? {
             (sketch, Err(curve), _) => Some((sketch, curve)),
             _ => None,

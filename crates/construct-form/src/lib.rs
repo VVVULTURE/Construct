@@ -10,6 +10,7 @@ use std::collections::{BTreeMap, HashMap};
 mod change;
 mod make;
 mod patch;
+pub use make::Line;
 pub use patch::{Patch, Patches, patches};
 
 /// An edge by its two points, the lower first.

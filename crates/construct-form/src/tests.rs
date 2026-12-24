@@ -1,5 +1,6 @@
 use super::*;
 use std::collections::BTreeSet;
+use std::f64::consts::TAU;
 
 fn cube() -> Cage {
     let mut c = Cage::block(DVec3::splat(2.0), [1; 3]);
@@ -284,4 +285,41 @@ fn what_is_no_form_is_refused() {
     both.points.swap_remove(8 + j as usize);
     both.faces.iter_mut().flatten().for_each(|p| if *p == 16 - 1 && j != 7 { *p = 8 + j });
     assert!(both.check().unwrap_err().contains("only there"));
+}
+
+/// Lines drawn out and turned: through their places, sharp where the line has corners.
+#[test]
+fn forms_from_lines() {
+    let piece = |a: [f64; 2], b: [f64; 2]| vec![DVec3::new(a[0], 0.0, a[1]), DVec3::new(b[0], 0.0, b[1])];
+    let square = [piece([5.0, 0.0], [15.0, 0.0]), piece([15.0, 0.0], [15.0, 10.0]), piece([15.0, 10.0], [5.0, 10.0]), piece([5.0, 10.0], [5.0, 0.0])];
+    let line = Line::along(&square, 8).unwrap();
+    assert_eq!((line.places.len(), line.round, line.corner.iter().filter(|c| **c).count()), (8, true, 4));
+    // a square drawn out with its ends closed is a block, whichever way it is drawn
+    for by in [DVec3::Y * 20.0, DVec3::NEG_Y * 20.0] {
+        let c = Cage::drawn(&line, by, 2, true).unwrap();
+        assert_eq!((euler(&c), c.is_closed()), (2, true));
+        assert!((patches(&c).unwrap().volume() - 2000.0).abs() < 1e-6, "{}", patches(&c).unwrap().volume());
+    }
+    // open it is a tube of four walls
+    assert_eq!(euler(&Cage::drawn(&line, DVec3::Y * 20.0, 2, false).unwrap()), 0);
+    // turned about z it goes through its places: a square ring, near 2π·10·100 (the circle is
+    // met at 12 places and followed by a cubic between)
+    let c = Cage::turned(&line, DVec3::ZERO, DVec3::Z, TAU, 12, true).unwrap();
+    let v = patches(&c).unwrap().volume();
+    assert!((v / (TAU * 1000.0) - 1.0).abs() < 1e-3 && euler(&c) == 0, "{v}");
+    let half = Cage::turned(&line, DVec3::ZERO, DVec3::Z, TAU / 2.0, 6, true).unwrap();
+    assert_eq!((euler(&half), half.is_closed()), (2, true));
+    // half a circle from pole to pole makes a ball, closed by the poles
+    let arc: Vec<DVec3> = (0..=120).map(|i| { let a = (f64::from(i) * 1.5 - 90.0).to_radians(); DVec3::new(10.0 * a.cos(), 0.0, 10.0 * a.sin()) }).collect();
+    let line = Line::along(&[arc], 8).unwrap();
+    let c = Cage::turned(&line, DVec3::ZERO, DVec3::Z, TAU, 8, false).unwrap();
+    assert_eq!((euler(&c), c.is_closed()), (2, true));
+    for p in c.surface_points() {
+        assert!((p.length() - 10.0).abs() < 1e-8, "{}", p.length());
+    }
+    let v = patches(&c).unwrap().volume() / (4000.0 / 3.0 * std::f64::consts::PI);
+    assert!((v - 1.0).abs() < 0.01, "{v}");
+    // what cannot be made says why
+    assert!(Cage::turned(&line, DVec3::X * 5.0, DVec3::Z, TAU, 8, false).unwrap_err().contains("crosses"));
+    assert!(Cage::drawn(&line, DVec3::ZERO, 1, false).is_err() && Line::along(&[vec![DVec3::X, DVec3::X]], 4).is_err());
 }

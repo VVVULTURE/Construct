@@ -46,6 +46,9 @@ const SHAPES: [(&str, Shape); 5] = [
     ("Ring", Shape { kind: "form_ring", size: [20.0, 5.0, 0.0], cuts: [8, 6, 0], closed: true }),
 ];
 
+/// The tools that want a curve of a sketch.
+const FROM_SKETCH: [&str; 3] = ["form_pipe", "form_draw", "form_turn"];
+
 impl Shape {
     fn cage(&self) -> Cage {
         let ([a, b, c], n) = (self.size, self.cuts);
@@ -82,6 +85,14 @@ pub(super) struct FormUi {
     sharp: f64,
     rows: u32,
     wall: f64,
+    /// For what is made from a sketch: faces along the line and across it, how far it is drawn,
+    /// how far it is turned and about which axis, how thick a pipe is, and closed ends.
+    line: (u32, u32),
+    high: f64,
+    angle: f64,
+    about: usize,
+    pipe: f64,
+    ends: bool,
     by: [f64; 3],
     turn: (usize, f64),
     scale: f64,
@@ -92,7 +103,7 @@ pub(super) struct FormUi {
 
 impl Default for FormUi {
     fn default() -> Self {
-        FormUi { picked: Picked::default(), want: 0, grip: Grip::Move, soft: 0.0, mirror: None, back: vec![], ahead: vec![], pending: None, shape: SHAPES[0].1, at: [0.0; 2], fresh: true, out: 5.0, cut: 0.5, sharp: SHARP, rows: 1, wall: 2.0, by: [0.0; 3], turn: (2, 0.0), scale: 1.0, moving: None, free: None }
+        FormUi { picked: Picked::default(), want: 0, grip: Grip::Move, soft: 0.0, mirror: None, back: vec![], ahead: vec![], pending: None, shape: SHAPES[0].1, at: [0.0; 2], fresh: true, out: 5.0, cut: 0.5, sharp: SHARP, rows: 1, wall: 2.0, line: (8, 2), high: 20.0, angle: 360.0, about: 2, pipe: 3.0, ends: true, by: [0.0; 3], turn: (2, 0.0), scale: 1.0, moving: None, free: None }
     }
 }
 
@@ -164,6 +175,21 @@ impl Picked {
         let sets: std::collections::HashMap<BTreeSet<u32>, u32> = c.faces.iter().zip(0..).map(|(f, k)| (f.iter().copied().collect(), k)).collect();
         all.faces.extend(self.faces.iter().filter_map(|f| c.faces[*f as usize].iter().map(|p| to[*p as usize]).collect::<Option<BTreeSet<u32>>>().and_then(|s| sets.get(&s).copied())));
         all
+    }
+}
+
+trait With {
+    fn with(&mut self, more: &Cage) -> Picked;
+}
+
+impl With for Cage {
+    /// Puts another cage beside what is there, and picks it.
+    fn with(&mut self, more: &Cage) -> Picked {
+        let (n, f) = (self.points.len() as u32, self.faces.len() as u32);
+        self.points.extend(&more.points);
+        self.creases.extend(more.creases.iter().map(|(e, s)| ([e[0] + n, e[1] + n], *s)));
+        self.faces.extend(more.faces.iter().map(|r| r.iter().map(|p| p + n).collect::<Vec<_>>()));
+        Picked { faces: (f..self.faces.len() as u32).collect(), ..Default::default() }
     }
 }
 
@@ -309,6 +335,10 @@ impl App {
             self.form.shape = *s;
             return self.form_shape(if self.form.fresh { self.form.begun() } else { s.cage() });
         }
+        if FROM_SKETCH.contains(&k) {
+            self.form.pending = Some(k);
+            return self.info("Click a curve of a sketch: what is joined to it comes along");
+        }
         let Some(c) = self.form_cage() else { return };
         let p = &self.form.picked;
         let edges = p.all_edges(c).len();
@@ -342,12 +372,59 @@ impl App {
             let right = c.points.iter().map(|p| p.x).fold(f64::NEG_INFINITY, f64::max);
             let left = add.points.iter().map(|p| p.x).fold(f64::INFINITY, f64::min);
             add.points.iter_mut().for_each(|p| p.x += right - left + 10.0);
-            let (n, f) = (c.points.len() as u32, c.faces.len() as u32);
-            c.points.extend(add.points);
-            c.creases.extend(add.creases.iter().map(|(e, s)| ([e[0] + n, e[1] + n], *s)));
-            c.faces.extend(add.faces.iter().map(|r| r.iter().map(|p| p + n).collect()));
-            Ok(Picked { faces: (f..c.faces.len() as u32).collect(), ..Default::default() })
+            Ok(c.with(&add))
         });
+    }
+
+    /// A pipe along a sketch's line, or a skin drawn or turned from it, where the sketch lies.
+    fn form_from_sketch(&mut self, k: &str, sketch: FeatureId, curve: u32) {
+        let made = (|| {
+            let fr = self.form_frame().ok_or("the form's plane is not known")?;
+            let s = self.scene.as_ref().and_then(|s| s.sketches.get(&sketch)).ok_or("the sketch is not there")?;
+            let ids = paths::joined(&s.sketch, curve);
+            let ids = if ids.is_empty() { s.sketch.curves.iter().filter(|c| !c.construction).map(|c| c.id).collect() } else { ids };
+            let own = |p: [f64; 2]| {
+                let d = s.frame.to_world(DVec2::from(p)) - fr.origin;
+                DVec3::new(d.dot(fr.x), d.dot(fr.y), d.dot(fr.z()))
+            };
+            let pieces: Vec<Vec<DVec3>> = s
+                .sketch
+                .chain(&ids)?
+                .iter()
+                .map(|g| {
+                    let mut p: Vec<DVec3> = g.sample(1440).into_iter().map(own).collect();
+                    // a circle is given without its end
+                    if g.is_closed() && p[0].distance(p[p.len() - 1]) > 1e-9 {
+                        p.push(p[0]);
+                    }
+                    p
+                })
+                .collect();
+            let ui = &self.form;
+            let line = construct_form::Line::along(&pieces, ui.line.0)?;
+            let away = s.frame.z();
+            match k {
+                "form_pipe" => {
+                    let mut at = line.places.clone();
+                    if line.round {
+                        at.push(at[0]);
+                    }
+                    Cage::pipe(&at, ui.pipe, 8)
+                }
+                "form_draw" => Cage::drawn(&line, DVec3::new(away.dot(fr.x), away.dot(fr.y), away.dot(fr.z())) * ui.high, ui.line.1, ui.ends),
+                _ => Cage::turned(&line, DVec3::ZERO, DVec3::AXES[ui.about], ui.angle.to_radians(), ui.line.1.max(if ui.angle.abs() > 359.999 { 8 } else { 1 }), ui.ends),
+            }
+        })();
+        match made {
+            Err(e) => self.error(e),
+            Ok(c) if self.form.fresh => {
+                self.form.fresh = false;
+                self.form_put(c);
+            }
+            Ok(c) => {
+                self.form_change(|all, _| Ok(all.with(&c)));
+            }
+        }
     }
 
     fn form_do(&mut self, k: &'static str) {
@@ -452,6 +529,16 @@ impl App {
 
     /// A click in the view while a form is open.
     pub(super) fn form_click(&mut self, px: DVec2, size: DVec2, double: bool, more: bool) {
+        if let Some(k) = self.form.pending.filter(|k| FROM_SKETCH.contains(k)) {
+            let want = pick::SketchWant { points: false, lines: true, all_curves: true, through: true };
+            let hidden = |f: FeatureId| self.doc.hidden_sketches.contains(&f);
+            let found = self.scene.as_ref().and_then(|s| pick::pick_sketch_part(s, &self.cam, px, size, 8.0, &hidden, want));
+            if let Some((sketch, Err(curve), _)) = found {
+                self.form.pending = None;
+                self.form_from_sketch(k, sketch, curve);
+            }
+            return;
+        }
         let Some(part) = self.form_at(px, size) else {
             if !more && self.form.pending.is_none() {
                 self.form.picked = Picked::default();
@@ -868,6 +955,19 @@ pub(super) fn panel(ui: &mut egui::Ui, f: &mut FormUi, cage: &mut Cage, marks: &
             row(ui, "Insert Edge at", "form-cut", egui::DragValue::new(&mut f.cut).range(0.001..=0.999).speed(0.005));
             row(ui, "Bridge rows", "form-rows", egui::DragValue::new(&mut f.rows).range(1..=32).speed(0.05));
             row(ui, "Thicken by", "form-wall", egui::DragValue::new(&mut f.wall).speed(0.1).suffix(" mm"));
+            row(ui, "Faces along a line", "form-line", egui::DragValue::new(&mut f.line.0).range(1..=64).speed(0.05));
+            row(ui, "Rows of them", "form-line-rows", egui::DragValue::new(&mut f.line.1).range(1..=64).speed(0.05));
+            row(ui, "Draw Sketch by", "form-high", egui::DragValue::new(&mut f.high).speed(0.1).suffix(" mm"));
+            row(ui, "Turn Sketch by", "form-angle", egui::DragValue::new(&mut f.angle).range(-360.0..=360.0).suffix("°"));
+            row(ui, "Pipe radius", "form-pipe-r", egui::DragValue::new(&mut f.pipe).range(0.01..=1e5).speed(0.05).suffix(" mm"));
+            ui.label("Turn it about");
+            ui.horizontal(|ui| {
+                for (i, l) in ["X", "Y", "Z"].iter().enumerate() {
+                    ui.selectable_value(&mut f.about, i, *l);
+                }
+                ui.checkbox(&mut f.ends, "Closed ends");
+            });
+            ui.end_row();
             ui.label("Crease");
             ui.horizontal(|ui| {
                 let mut soft = f.sharp < SHARP;
@@ -995,6 +1095,34 @@ mod tests {
         assert!(!cage(&r).is_closed() && cage(&r).faces.len() == c.faces.len() + 6);
         r.shown();
         assert_eq!(r.a.scene.as_ref().unwrap().errors(), 0);
+    }
+
+    #[test]
+    fn forms_out_of_sketches() {
+        let mut r = Run::new();
+        let mut s = construct_sketch::Sketch2d::default();
+        s.add_polygon(&[[5.0, 0.0], [15.0, 0.0], [15.0, 10.0], [5.0, 10.0]]);
+        r.a.apply(Command::AddFeature { name: None, kind: FeatureKind::Sketch { plane: PlaneRef::Origin(OriginPlane::XZ), sketch: s, projected: vec![] }, index: None });
+        r.shown();
+        r.a.run_tool("form");
+        volume(&mut r);
+        // out of the way: the box is still there
+        r.click("form_draw");
+        frames(&mut r);
+        assert_eq!(r.a.form.pending, Some("form_draw"));
+        r.click_on(DVec3::new(12.0, 0.0, 0.0));
+        // the square of 10 by 10 drawn out by 20 takes the place of the box
+        assert!((volume(&mut r) - 2000.0).abs() < 1e-6 && r.a.form.pending.is_none());
+        // turned about z the ring comes beside it, as a body of its own
+        r.click("form_turn");
+        frames(&mut r);
+        r.a.form.line.1 = 12;
+        r.click_on(DVec3::new(12.0, 0.0, 0.0));
+        let v = volume(&mut r) - 2000.0;
+        assert!((v / (std::f64::consts::TAU * 1000.0) - 1.0).abs() < 1e-3, "{v}");
+        assert_eq!(r.a.scene.as_ref().unwrap().bodies.len(), 2);
+        assert!(r.a.form_step(false));
+        assert!((volume(&mut r) - 2000.0).abs() < 1e-6);
     }
 
     #[test]
