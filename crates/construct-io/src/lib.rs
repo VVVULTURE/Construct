@@ -1422,67 +1422,79 @@ mod look_tests {
     }
 }
 
-/// Commands that replace a design's history with its current solids (Fusion's "do not
-/// capture design history" applied to what is already there): every feature is deleted, the
-/// solids are embedded as one exact STEP base feature, and their colours and materials carry
-/// over. Parameters stay. One undoable step when applied with `History::apply_all`.
+/// Puts the bodies as they are at the timeline's marker in the place of the features before it.
+/// They keep their numbers and their faces the names, so that what comes after the marker, and
+/// what is said of them, goes on fitting; sketches and planes stay where something after it reads
+/// them. The design is worked out with it, and refused if a body comes out otherwise. `scene` is
+/// what the engine worked out last, for this design.
 pub fn bake_commands(engine: &mut Engine, scene: &Scene, doc: &Document) -> Result<Vec<construct_model::command::Command>, String> {
     use construct_model::command::Command;
-    if doc.rollback.is_some_and(|r| r < doc.features.len()) {
-        return Err("move the timeline marker to the end first".into());
-    }
+    use construct_model::FeatureKind as K;
     if scene.errors() > 0 {
         return Err("fix the features with errors first".into());
     }
-    let mut ids = vec![];
-    for b in &scene.bodies {
-        match b.kind {
-            SceneBodyKind::Solid { .. } | SceneBodyKind::Sheet { .. } => ids.push(b.id),
-            SceneBodyKind::Mesh => return Err(format!("{} is a mesh body; only solids and surfaces can be baked", b.name)),
-        }
+    if let Some(m) = scene.bodies.iter().find(|b| matches!(b.kind, SceneBodyKind::Mesh)) {
+        return Err(format!("{} is a mesh body; only solids and surfaces can be baked", m.name));
     }
+    let ids: Vec<_> = scene.bodies.iter().map(|b| b.id).collect();
     if ids.is_empty() {
         return Err("there are no bodies to keep".into());
     }
-    let step = export(engine, scene, Some(&ids), ExportFormat::Step)?;
-    let mut key = "base.step".to_string();
+    let (text, bodies) = engine.based(&ids)?;
+    let mut key = "base.og".to_string();
     let mut n = 2;
     while doc.attachments.contains_key(&key) {
-        key = format!("base-{n}.step");
+        key = format!("base-{n}.og");
         n += 1;
     }
-    let fid = construct_model::FeatureId(doc.next_feature);
-    let mut cmds = vec![
-        Command::DeleteFeatures { ids: doc.features.iter().map(|f| f.id).collect(), cascade: true },
-        Command::Attach { name: key.clone(), bytes: step },
-        Command::AddFeature { name: Some("Base".into()), kind: construct_model::FeatureKind::ImportStep { attachment: key }, index: None },
-    ];
-    for (i, old) in ids.iter().enumerate() {
-        let new = construct_model::BodyId(fid, i as u32);
-        if let (Some(rgb), Some(surface)) = (doc.body_appearance.get(old), doc.body_finishes.get(old)) {
-            let texture = doc.body_textures.get(old).cloned().unwrap_or_else(|| "None".into());
-            cmds.push(Command::SetBodyLook { body: new, look: Some(construct_model::look::Look { rgb: *rgb, surface: *surface, texture }) });
-        } else if let Some(rgb) = doc.body_appearance.get(old) {
-            cmds.push(Command::SetBodyColour { body: new, rgb: *rgb });
-        }
-        if let Some(p) = doc.body_properties.get(old) {
-            cmds.push(Command::SetBodyProperties { body: new, properties: p.clone() });
-        }
-        if let Some(m) = doc.body_materials.get(old) {
-            cmds.push(Command::SetBodyMaterial { body: new, material: m.clone() });
-        }
-        if let Some(t) = doc.body_textures.get(old) {
-            cmds.push(Command::SetBodyTexture { body: new, texture: t.clone() });
-        }
-        // its file went with the features
-        if let Some(p) = doc.body_pictures.get(old)
-            && let Some(bytes) = doc.attachments.get(&p.picture)
-        {
-            cmds.push(Command::Attach { name: p.picture.clone(), bytes: bytes.clone() });
-            cmds.push(Command::SetBodyPicture { body: new, picture: Some(p.clone()) });
+    // what is read after the marker and has no body of its own stays
+    let at = doc.active().len();
+    let mut stays = std::collections::BTreeSet::new();
+    let mut next: Vec<&construct_model::Feature> = doc.features[at..].iter().collect();
+    while let Some(f) = next.pop() {
+        for d in doc.needs(&f.kind) {
+            if let Some(i) = doc.index_of(d).filter(|i| *i < at)
+                && matches!(doc.features[i].kind, K::Sketch { .. } | K::ConstructionPlane { .. } | K::ConstructionPlaneBy { .. } | K::ConstructionAxis { .. } | K::ConstructionPoint { .. } | K::ConstructionPattern { .. } | K::ComponentOrigin { .. })
+                && stays.insert(d)
+            {
+                next.push(&doc.features[i]);
+            }
         }
     }
-    Ok(cmds)
+    let features = doc.features[..at].iter().map(|f| f.id).filter(|f| !stays.contains(f)).collect();
+    let bake = Command::Bake { attachment: key, bytes: text.into_bytes(), bodies, features };
+
+    // the whole design before and after
+    let whole = |doc: &Document| Document { rollback: None, ..doc.clone() };
+    let (was, mut trial) = (whole(doc), doc.clone());
+    bake.apply(&mut trial).map_err(|e| e.to_string())?;
+    let trial = whole(&trial);
+    let was = engine.recompute(&was);
+    let called = |e: &Engine, s: &Scene| -> Vec<_> {
+        let sorted = |v: Vec<String>| { let mut v = v; v.sort(); v };
+        s.bodies.iter().map(|b| (b.id, sorted(e.face_names(b.id).into_values().collect()), sorted(e.edge_names(b.id).into_values().collect()))).collect()
+    };
+    let names = called(engine, &was);
+    let now = engine.recompute(&trial);
+    let broken = |s: &Scene, d: &Document| d.features.iter().find(|f| s.status.get(&f.id).is_some_and(|s| !s.errors.is_empty())).map(|f| f.name.clone());
+    if let (Some(f), None) = (broken(&now, &trial), broken(&was, doc)) {
+        return Err(format!("{f} would not work without the history"));
+    }
+    let size = |b: &construct_model::engine::SceneBody| match &b.kind {
+        SceneBodyKind::Solid { mass, .. } => mass.as_ref().map_or(0.0, |m| m.volume),
+        SceneBodyKind::Sheet { area, .. } => *area,
+        SceneBodyKind::Mesh => 0.0,
+    };
+    for b in &was.bodies {
+        let same = now.body(b.id).is_some_and(|n| (size(n) - size(b)).abs() <= 1e-6 * size(b).abs());
+        if !same {
+            return Err(format!("{} would come out otherwise", b.name));
+        }
+    }
+    if called(engine, &now) != names {
+        return Err("other bodies or faces would come out".into());
+    }
+    Ok(vec![bake])
 }
 
 #[cfg(test)]

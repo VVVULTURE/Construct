@@ -2163,6 +2163,12 @@ pub enum FeatureKind {
         source: String,
         on: PlaneRef,
     },
+    /// Bodies as features that are no longer there have made them, exactly. They keep the
+    /// numbers they had, and their faces the names.
+    Base {
+        attachment: String,
+        bodies: Vec<BaseBody>,
+    },
     /// A STEP file embedded in the document; bodies come in as dumb solids.
     ImportStep {
         attachment: String,
@@ -2288,6 +2294,7 @@ impl FeatureKind {
             FeatureKind::OffsetBody { .. } => "Offset body",
             FeatureKind::OffsetSurface { .. } => "Offset Surface",
             FeatureKind::Text { .. } => "Text",
+            FeatureKind::Base { .. } => "Base",
             FeatureKind::ImportStep { .. } => "Import STEP",
             FeatureKind::Derive { .. } => "Derive",
             FeatureKind::Insert { .. } => "Design",
@@ -2516,6 +2523,7 @@ impl FeatureKind {
             | FeatureKind::SurfaceLoft { .. }
             | FeatureKind::SurfaceSweep { .. }
             | FeatureKind::MeshEdit { op: MeshOp::Repair | MeshOp::FillHoles | MeshOp::CombineGroups { .. } | MeshOp::DeleteGroups { .. }, .. }
+            | FeatureKind::Base { .. }
             | FeatureKind::ImportStep { .. }
             | FeatureKind::Derive { .. }
             | FeatureKind::Insert { .. }
@@ -2962,13 +2970,21 @@ impl FeatureKind {
                 d.insert(path.sketch);
                 d.extend(targets.iter().map(|b| b.0));
             }
-            FeatureKind::ImportStep { .. } | FeatureKind::ImportMesh { .. } | FeatureKind::Derive { .. } => {}
+            FeatureKind::Base { .. } | FeatureKind::ImportStep { .. } | FeatureKind::ImportMesh { .. } | FeatureKind::Derive { .. } => {}
             FeatureKind::MeshToBrep { body, .. } => {
                 d.insert(body.0);
             }
         }
         d
     }
+}
+
+/// One body of a base feature.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct BaseBody {
+    pub id: BodyId,
+    /// The names of its faces, in the order they are in the file.
+    pub faces: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -3180,13 +3196,26 @@ impl Document {
             .min(self.features.len());
         &self.features[..n]
     }
+    /// The feature that what a feature made is from now: itself, or the base feature that has its
+    /// bodies.
+    pub fn maker(&self, id: FeatureId) -> FeatureId {
+        if self.feature(id).is_some() {
+            return id;
+        }
+        let has = |f: &&Feature| matches!(&f.kind, FeatureKind::Base { bodies, .. } if bodies.iter().any(|b| b.id.0 == id));
+        self.features.iter().find(has).map_or(id, |f| f.id)
+    }
+    /// The features of the design that one reads from.
+    pub fn needs(&self, kind: &FeatureKind) -> BTreeSet<FeatureId> {
+        kind.depends_on().into_iter().map(|d| self.maker(d)).collect()
+    }
     /// Features that (directly or transitively) read from `id`.
     pub fn dependents(&self, id: FeatureId) -> Vec<FeatureId> {
         let mut out: BTreeSet<FeatureId> = BTreeSet::new();
         let mut frontier = vec![id];
         while let Some(x) = frontier.pop() {
             for f in &self.features {
-                if !out.contains(&f.id) && f.kind.depends_on().contains(&x) {
+                if !out.contains(&f.id) && self.needs(&f.kind).contains(&x) {
                     out.insert(f.id);
                     frontier.push(f.id);
                 }

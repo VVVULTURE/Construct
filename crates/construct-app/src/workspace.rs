@@ -187,7 +187,7 @@ pub const TOOLS: &[ToolDef] = &[
     ToolDef { key: "import", label: "Import", tip: "Import STEP / IGES / STL / OBJ / 3MF" },
     ToolDef { key: "insert_design", label: "Insert Design", tip: "Another Construct design as a component of this one, linked to its file" },
     ToolDef { key: "derive", label: "Derive", tip: "Bring the bodies of another Construct design" },
-    ToolDef { key: "bake", label: "Bake history", tip: "Replace the timeline with the current solids, for direct editing (one undo step)" },
+    ToolDef { key: "bake", label: "Bake history", tip: "Replace the features before the timeline's marker with their bodies; what is after it goes on working (one undo step)" },
     ToolDef { key: "import_sketch", label: "DXF/SVG", tip: "Import a DXF or SVG as a sketch" },
     ToolDef { key: "surf_extrude", label: "Extrude", tip: "Surface from sketch curves" },
     ToolDef { key: "surf_box", label: "Box", tip: "The four sides of a box as a surface" },

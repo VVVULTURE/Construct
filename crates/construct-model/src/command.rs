@@ -226,6 +226,14 @@ pub enum Command {
         #[serde(with = "b64")]
         bytes: Vec<u8>,
     },
+    /// Puts a base feature with these bodies in the place of these features.
+    Bake {
+        attachment: String,
+        #[serde(with = "b64")]
+        bytes: Vec<u8>,
+        bodies: Vec<crate::BaseBody>,
+        features: Vec<FeatureId>,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, thiserror::Error)]
@@ -450,6 +458,8 @@ impl Command {
                 crate::component::unplace(&mut doc.components, |b| placed.contains(&b.0));
                 let before = doc.features.len();
                 let active = doc.active().iter().filter(|f| all.contains(&f.id)).count();
+                // the bodies a base feature has are of features that are not there
+                let based: Vec<FeatureId> = doc.features.iter().filter(|f| all.contains(&f.id)).filter_map(|f| if let FeatureKind::Base { bodies, .. } = &f.kind { Some(bodies) } else { None }).flatten().map(|b| b.id.0).collect();
                 doc.features.retain(|f| !all.contains(&f.id));
                 doc.motions.iter_mut().for_each(|m| m.tracks.retain(|t| !all.contains(&t.joint)));
                 doc.components.iter_mut().for_each(|c| c.origin = c.origin.filter(|o| !all.contains(o)));
@@ -460,24 +470,62 @@ impl Command {
                 debug_assert!(doc.features.len() < before);
                 // ids are not used again: what was said of their bodies would only be in the way,
                 // as a material in use, or a feature that a configuration is refused for
-                let gone = |b: &BodyId| all.contains(&b.0);
-                doc.hidden_bodies.retain(|b| !gone(b));
-                doc.hidden_sketches.retain(|f| !all.contains(f));
-                doc.body_names.retain(|b, _| !gone(b));
-                doc.body_appearance.retain(|b, _| !gone(b));
-                doc.face_looks.retain(|b, _| !gone(b));
-                doc.tidy_pictures(|doc| {
-                    doc.decals.retain(|d| !gone(&d.body));
-                    doc.body_pictures.retain(|b, _| !gone(b));
-                });
-                doc.body_materials.retain(|b, _| !gone(b));
-                doc.body_textures.retain(|b, _| !gone(b));
-                doc.body_finishes.retain(|b, _| !gone(b));
-                doc.body_properties.retain(|b, _| !gone(b));
-                for c in &mut doc.configurations {
-                    c.suppressed.retain(|(f, _)| !all.contains(f));
-                    c.styles.iter_mut().for_each(|s| s.retain(|s| !gone(&s.body)));
+                all.extend(based);
+                forget(doc, &all, |b| all.contains(&b.0));
+            }
+            Command::Bake { attachment, bytes, bodies, features } => {
+                let all: BTreeSet<FeatureId> = features.iter().copied().collect();
+                let first = doc.features.iter().position(|f| all.contains(&f.id)).ok_or_else(|| inv("there is nothing to bake".into()))?;
+                if let Some(id) = all.iter().find(|id| doc.index_of(**id).is_none()) {
+                    return Err(CommandError::NoFeature(*id));
                 }
+                let kept: BTreeSet<BodyId> = bodies.iter().map(|b| b.id).collect();
+                if kept.is_empty() || kept.len() != bodies.len() || bodies.iter().any(|b| b.faces.is_empty()) {
+                    return Err(inv("a base feature needs bodies, each once and with its faces".into()));
+                }
+                // a body of a feature that stays is made by that
+                if let Some(b) = kept.iter().find(|b| !all.contains(&doc.maker(b.0))) {
+                    return Err(inv(format!("body {b} is not made by what is baked")));
+                }
+                if doc.attachments.contains_key(attachment) {
+                    return Err(inv(format!("there is a file {attachment} already")));
+                }
+                Command::Attach { name: attachment.clone(), bytes: bytes.clone() }.apply(doc)?;
+                let id = FeatureId(doc.next_feature);
+                doc.next_feature += 1;
+                let gone: Vec<Feature> = doc.features.iter().filter(|f| all.contains(&f.id)).cloned().collect();
+                let active = doc.active().iter().filter(|f| all.contains(&f.id)).count();
+                doc.features.retain(|f| !all.contains(&f.id));
+                let kind = FeatureKind::Base { attachment: attachment.clone(), bodies: bodies.clone() };
+                doc.features.insert(first, Feature { id, name: String::new(), suppressed: false, kind, home: None });
+                doc.features[first].name = doc.next_name("Base");
+                if let Some(r) = doc.rollback.as_mut() {
+                    *r = (*r + 1).saturating_sub(active).min(doc.features.len());
+                }
+                doc.rollback = doc.rollback.filter(|r| *r < doc.features.len());
+                // what stays has to have all it reads before it
+                for (k, f) in doc.features.iter().enumerate() {
+                    for d in doc.needs(&f.kind) {
+                        if doc.index_of(d).is_none_or(|j| j >= k) {
+                            let of = gone.iter().find(|g| g.id == d).map_or_else(|| d.to_string(), |g| g.name.clone());
+                            return Err(inv(format!("{} uses {of}, which would be gone", f.name)));
+                        }
+                    }
+                }
+                doc.motions.iter_mut().for_each(|m| m.tracks.retain(|t| !all.contains(&t.joint)));
+                doc.components.iter_mut().for_each(|c| c.origin = c.origin.filter(|o| !all.contains(o)));
+                doc.features.iter_mut().for_each(|f| f.home = f.home.filter(|o| !all.contains(o)));
+                doc.late.retain(|f, _| !all.contains(f));
+                // bodies that were used up on the way; those there are keep all that is said of them
+                forget(doc, &all, |b| all.contains(&b.0) && !kept.contains(b));
+                // files only what is gone has read
+                let files = |f: &Feature| match &f.kind {
+                    FeatureKind::ImportStep { attachment } | FeatureKind::ImportMesh { attachment } | FeatureKind::Base { attachment, .. } | FeatureKind::Derive { attachment, .. } | FeatureKind::Insert { attachment, .. } => Some(attachment.clone()),
+                    _ => None,
+                };
+                let still: BTreeSet<String> = doc.features.iter().filter_map(files).collect();
+                gone.iter().filter_map(files).filter(|f| !still.contains(f)).for_each(|f| drop(doc.attachments.remove(&f)));
+                out.feature = Some(id);
             }
             Command::MoveFeature { id, to } => {
                 let i = doc.index_of(*id).ok_or(CommandError::NoFeature(*id))?;
@@ -487,7 +535,7 @@ impl Command {
                 trial.insert(to, f);
                 // A feature may not move before what it reads, nor after what reads it.
                 for (k, f) in trial.iter().enumerate() {
-                    for d in f.kind.depends_on() {
+                    for d in doc.needs(&f.kind) {
                         if let Some(j) = trial.iter().position(|g| g.id == d)
                             && j > k
                         {
@@ -963,7 +1011,29 @@ impl Command {
             Command::SetUnits { .. } => "Change units".into(),
             Command::SetMeta { .. } => "Document properties".into(),
             Command::Attach { .. } => "Embed file".into(),
+            Command::Bake { .. } => "Bake history".into(),
         }
+    }
+}
+
+/// Drops what is said of features and bodies that are gone.
+fn forget(doc: &mut Document, all: &BTreeSet<FeatureId>, gone: impl Fn(&BodyId) -> bool) {
+    doc.hidden_bodies.retain(|b| !gone(b));
+    doc.hidden_sketches.retain(|f| !all.contains(f));
+    doc.body_names.retain(|b, _| !gone(b));
+    doc.body_appearance.retain(|b, _| !gone(b));
+    doc.face_looks.retain(|b, _| !gone(b));
+    doc.tidy_pictures(|doc| {
+        doc.decals.retain(|d| !gone(&d.body));
+        doc.body_pictures.retain(|b, _| !gone(b));
+    });
+    doc.body_materials.retain(|b, _| !gone(b));
+    doc.body_textures.retain(|b, _| !gone(b));
+    doc.body_finishes.retain(|b, _| !gone(b));
+    doc.body_properties.retain(|b, _| !gone(b));
+    for c in &mut doc.configurations {
+        c.suppressed.retain(|(f, _)| !all.contains(f));
+        c.styles.iter_mut().for_each(|s| s.retain(|s| !gone(&s.body)));
     }
 }
 
@@ -973,7 +1043,7 @@ fn check_refs(doc: &Document, kind: &FeatureKind, at: usize) -> Result<(), Comma
         .iter()
         .map(|f| f.id)
         .collect();
-    for d in kind.depends_on() {
+    for d in doc.needs(kind) {
         if !before.contains(&d) {
             return Err(CommandError::Invalid(format!(
                 "this feature refers to {d}, which is not earlier in the timeline"
@@ -1001,7 +1071,7 @@ fn check_refs(doc: &Document, kind: &FeatureKind, at: usize) -> Result<(), Comma
                 .validate()
                 .map_err(|e| CommandError::Invalid(e.to_string()))?;
         }
-        FeatureKind::ImportStep { attachment } | FeatureKind::ImportMesh { attachment } => {
+        FeatureKind::Base { attachment, .. } | FeatureKind::ImportStep { attachment } | FeatureKind::ImportMesh { attachment } => {
             if !doc.attachments.contains_key(attachment) {
                 return Err(CommandError::Invalid(format!(
                     "no embedded file named {attachment}"
@@ -1386,6 +1456,7 @@ fn for_each_expr_mut(kind: &mut FeatureKind, f: &mut dyn FnMut(&mut String)) {
         | FeatureKind::SurfaceLoft { .. }
         | FeatureKind::SurfaceSweep { .. }
         | FeatureKind::MeshEdit { op: MeshOp::Repair | MeshOp::FillHoles | MeshOp::CombineGroups { .. } | MeshOp::DeleteGroups { .. }, .. }
+        | FeatureKind::Base { .. }
         | FeatureKind::ImportStep { .. }
         | FeatureKind::Derive { .. }
         | FeatureKind::Insert { .. }

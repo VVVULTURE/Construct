@@ -1915,7 +1915,7 @@ fn decals_lie_on_their_faces_and_travel_in_the_file() {
     let cmds = construct_io::bake_commands(&mut e, &scene, &tiled).unwrap();
     History::new().apply_all(&mut tiled, "Bake", &cmds).unwrap();
     let m = construct_io::render_meshes(&engine().recompute(&tiled), &tiled);
-    assert_eq!(covers(&m), [is, None, is]);
+    assert_eq!(covers(&m), [is, None, None, None, is, None]);
     // the file stays while the second body has it
     for body in tiled.body_pictures.keys().copied().collect::<Vec<_>>() {
         assert!(tiled.attachments.contains_key("picture-tile.png"));

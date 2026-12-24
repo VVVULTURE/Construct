@@ -475,6 +475,20 @@ impl Engine {
         self.last.bodies.get(&body).map(|b| b.names.each_face().map(|(h, n)| (h, n.clone())).collect()).unwrap_or_default()
     }
 
+    /// Bodies of the last recompute as a base feature has them: the file, and what is in it.
+    pub fn based(&self, ids: &[BodyId]) -> Result<(String, Vec<crate::BaseBody>), String> {
+        let mut hs = vec![];
+        let mut bodies = vec![];
+        for id in ids {
+            let b = self.last.bodies.get(id).ok_or_else(|| format!("body {id} is not available"))?;
+            let faces = self.kernel.faces(b.h).map_err(ke)?;
+            let faces = faces.iter().map(|f| b.names.faces.get(f).cloned().ok_or("a face has no name")).collect::<Result<_, _>>()?;
+            hs.push(b.h);
+            bodies.push(crate::BaseBody { id: *id, faces });
+        }
+        Ok((self.kernel.write_bodies(&hs).map_err(ke)?, bodies))
+    }
+
     /// The names of a body's edges in the last recompute.
     pub fn edge_names(&self, body: BodyId) -> HashMap<EdgeH, String> {
         self.last.bodies.get(&body).map(|b| b.names.each_edge().map(|(h, n)| (h, n.clone())).collect()).unwrap_or_default()
@@ -568,7 +582,7 @@ impl Engine {
             }
         }
         match &f.kind {
-            FeatureKind::ImportStep { attachment } | FeatureKind::ImportMesh { attachment } | FeatureKind::Derive { attachment, .. } | FeatureKind::Insert { attachment, .. } => {
+            FeatureKind::Base { attachment, .. } | FeatureKind::ImportStep { attachment } | FeatureKind::ImportMesh { attachment } | FeatureKind::Derive { attachment, .. } | FeatureKind::Insert { attachment, .. } => {
                 doc.attachments.get(attachment).hash(&mut h);
             }
             _ => {}
@@ -5158,7 +5172,7 @@ impl Engine {
                         if slide > 0.0 {
                             at.push(format!("{:.3} mm", if sx == 0.0 && sy == 0.0 { rest.1 + (d - rest.1) * t } else { slide * t }));
                         }
-                        let name = doc.body_names.get(&other).cloned().or_else(|| doc.feature(other.0).map(|f| f.name.clone())).unwrap_or_else(|| format!("body {other}"));
+                        let name = doc.body_names.get(&other).cloned().or_else(|| doc.feature(doc.maker(other.0)).map(|f| f.name.clone())).unwrap_or_else(|| format!("body {other}"));
                         status.warnings.push(format!("stopped by contact with {name} at {}", at.join(", ")));
                     }
                 }
@@ -5337,6 +5351,27 @@ impl Engine {
                 }
                 for (_, name, _) in left {
                     status.warnings.push(format!("{name} of {} did not come across", part.name));
+                }
+            }
+            FeatureKind::Base { attachment, bodies } => {
+                let bytes = doc.attachments.get(attachment).ok_or_else(|| format!("the embedded file {attachment} is missing"))?;
+                let text = std::str::from_utf8(bytes).map_err(|_| "the embedded bodies cannot be read")?;
+                let hs = self.kernel.read_bodies(text).map_err(ke)?;
+                if hs.len() != bodies.len() {
+                    return Err("the embedded file does not have the bodies the feature names".into());
+                }
+                for (h, b) in hs.into_iter().zip(bodies) {
+                    let faces = self.kernel.faces(h).map_err(ke)?;
+                    if faces.len() != b.faces.len() {
+                        return Err(format!("the embedded file does not have the faces of body {}", b.id));
+                    }
+                    if st.bodies.contains_key(&b.id) || st.meshes.contains_key(&b.id) {
+                        return Err(format!("there is a body {} already", b.id));
+                    }
+                    let mut names = Names::default();
+                    names.faces.extend(faces.into_iter().zip(b.faces.iter().cloned()));
+                    naming::name_edges(self.kernel.as_ref(), h, &mut names).map_err(ke)?;
+                    st.bodies.insert(b.id, BodyState { h, names: Arc::new(names) });
                 }
             }
             FeatureKind::ImportStep { attachment } => {

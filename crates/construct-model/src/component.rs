@@ -378,7 +378,7 @@ impl Document {
                 let before: BTreeSet<BodyId> = groups.iter().flat_map(|g| held(was, g)).collect();
                 let now: BTreeSet<BodyId> = groups.iter().flat_map(|g| held(&self.components, g)).collect();
                 for l in &late {
-                    if !here(self, l.body.0) || before.contains(&l.body) && !now.contains(&l.body) {
+                    if !here(self, self.maker(l.body.0)) || before.contains(&l.body) && !now.contains(&l.body) {
                         self.late.entry(id).or_default().retain(|o| o.slot != l.slot);
                         let gone: Vec<BodyId> = ks.iter().map(|k| late_id(id, l.slot, *k)).collect();
                         unplace(&mut self.components, |b| gone.contains(&b));
@@ -388,7 +388,7 @@ impl Document {
                 }
                 // one made of these copies themselves would go on for ever
                 let own = |d: &Document, b: BodyId| std::iter::successors(Some(b), |b| d.source(*b)).take(d.features.len() + 1).any(|b| b.0 == id);
-                let fresh: Vec<BodyId> = now.iter().copied().filter(|b| !before.contains(b) && !all.contains(b) && here(self, b.0) && !own(self, *b)).collect();
+                let fresh: Vec<BodyId> = now.iter().copied().filter(|b| !before.contains(b) && !all.contains(b) && here(self, self.maker(b.0)) && !own(self, *b)).collect();
                 if fresh.is_empty() {
                     continue;
                 }

@@ -6105,6 +6105,7 @@ impl App {
                         }
                     }
                     FeatureKind::Sketch { .. }
+                    | FeatureKind::Base { .. }
                     | FeatureKind::ImportStep { .. }
                     | FeatureKind::ImportMesh { .. } => {
                         ui.label("Nothing to edit here.");
@@ -9587,8 +9588,13 @@ impl App {
         let mut close = false;
         let mut go = false;
         egui::Window::new("Bake history").collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0]).show(ctx, |ui| {
-            ui.label("Replace every feature in the timeline with the solids as they are now.");
-            ui.label("Parameters, colours and materials stay. Edit the result directly: press-pull,\nmove, fillet, cut. Undo (Ctrl+Z) brings the history back.");
+            let (at, all) = (self.doc.active().len(), self.doc.features.len());
+            if at < all {
+                ui.label(format!("Replace the {at} features before the timeline's marker with their bodies as they are there.\nThe {} after it stay and go on working.", all - at));
+            } else {
+                ui.label("Replace every feature in the timeline with the bodies as they are now.");
+            }
+            ui.label("Bodies, faces and edges keep their names, and with them their looks, materials,\ncomponents, studies and annotations. Undo (Ctrl+Z) brings the history back.");
             ui.horizontal(|ui| {
                 go = ui.button("Bake").clicked();
                 close = ui.button("Cancel").clicked();
@@ -9601,12 +9607,13 @@ impl App {
             let mut e = construct_model::engine::Engine::new(Box::new(|| Box::new(construct_kernel_ogeom::OgeomSession::new())));
             construct_io::wire_engine(&mut e);
             let sc = e.recompute(&self.doc);
+            let n = self.doc.features.len();
             let cmds = construct_io::bake_commands(&mut e, &sc, &self.doc);
             match cmds.and_then(|c| self.hist.apply_all(&mut self.doc, "Bake history", &c).map_err(|e| e.to_string())) {
                 Ok(_) => {
                     self.sel.clear();
                     self.want += 1;
-                    self.info("History baked into one base feature");
+                    self.info(format!("{} features baked into one base feature", n + 1 - self.doc.features.len()));
                 }
                 Err(e) => self.error(format!("Bake history: {e}")),
             }
@@ -12551,6 +12558,7 @@ fn feature_icon(k: &FeatureKind) -> &'static str {
         FeatureKind::OffsetBody { .. } => "offsetbody",
         FeatureKind::OffsetSurface { .. } => "surf_offset",
         FeatureKind::Text { .. } => "text",
+        FeatureKind::Base { .. } => "bake",
         FeatureKind::ImportStep { .. } | FeatureKind::ImportMesh { .. } => "import",
         FeatureKind::Derive { .. } => "derive",
         FeatureKind::Insert { .. } => "insert_design",

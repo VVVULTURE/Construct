@@ -639,6 +639,14 @@ pub trait KernelSession: Send {
     fn export_step_noted(&mut self, bodies: &[(String, BodyH)], notes: &StepNotes) -> KResult<String> {
         if notes.is_empty() { self.export_step(bodies) } else { Err(KernelError::Unsupported("annotations in STEP".into())) }
     }
+    /// Bodies written so that the same kernel reads them back exactly, faces and edges in the same
+    /// order.
+    fn write_bodies(&self, _bodies: &[BodyH]) -> KResult<String> {
+        Err(KernelError::Failed("this kernel cannot keep bodies".into()))
+    }
+    fn read_bodies(&mut self, _text: &str) -> KResult<Vec<BodyH>> {
+        Err(KernelError::Failed("this kernel cannot read bodies that were kept".into()))
+    }
     /// Bodies read from STEP text, with their product names when present.
     fn import_step(&mut self, text: &str) -> KResult<Vec<(String, BodyH)>>;
     /// What the last import from STEP or IGES could not bring in, or not exactly, one line each.

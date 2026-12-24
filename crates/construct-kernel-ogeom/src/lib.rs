@@ -2625,6 +2625,19 @@ impl KernelSession for OgeomSession {
         &self.left_out
     }
 
+    fn write_bodies(&self, bodies: &[BodyH]) -> KResult<String> {
+        let shapes = bodies.iter().map(|b| self.shape(*b).cloned()).collect::<KResult<Vec<_>>>()?;
+        ogeom::io::native::write(&self.model, &shapes, ogeom::io::native::WriteOptions { triangulations: false }).map_err(err)
+    }
+
+    fn read_bodies(&mut self, text: &str) -> KResult<Vec<BodyH>> {
+        // read by itself first, so that a damaged file leaves nothing behind in the session
+        unbroken("body", || ogeom::io::native::read(text))?;
+        let model = &mut self.model;
+        let shapes = unbroken("body", || ogeom::io::native::read_into(model, text))?.shapes;
+        shapes.iter().map(|s| self.intern_body(s)).collect()
+    }
+
     fn import_step(&mut self, text: &str) -> KResult<Vec<(String, BodyH)>> {
         self.left_out.clear();
         let imp = unbroken("STEP", || ogeom::io::read_step(text, T))?;

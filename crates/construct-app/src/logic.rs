@@ -1122,3 +1122,33 @@ fn the_fonts_have_every_sign_that_is_written() {
     assert!(seen > 100 && !r.has_glyph('\u{23EE}'), "{seen}: this test can tell");
     assert!(missing.is_empty(), "{missing:#?}");
 }
+
+/// Bake replaces what is before the marker, and what comes after still finds its edge.
+#[test]
+fn baked_up_to_the_marker() {
+    let mut r = Run::new();
+    let a = r.add("10");
+    let b = BodyId(a, 0);
+    let mut edge = [format!("{a}:+x"), format!("{a}:+y")];
+    edge.sort();
+    let edges = vec![construct_model::EdgeRef { body: b, name: edge.join("&"), hint: None }];
+    let id = r.a.apply(Command::AddFeature { name: None, kind: FeatureKind::Fillet { edges, radius: "2".into(), radius_end: String::new() }, index: None }).unwrap().feature.unwrap();
+    r.a.apply(Command::SetBodyColour { body: b, rgb: [1.0, 0.0, 0.0] }).unwrap();
+    r.shown();
+    let size = |r: &Run| match &r.a.scene.as_ref().unwrap().body(b).unwrap().kind {
+        construct_model::engine::SceneBodyKind::Solid { mass: Some(m), .. } => m.volume,
+        k => panic!("{k:?}"),
+    };
+    let was = size(&r);
+    r.a.apply(Command::SetRollback { at: Some(1) }).unwrap();
+    r.a.confirm_bake = true;
+    r.frame(vec![]);
+    r.frame(vec![]);
+    let go = r.there().into_iter().find(|w| w.name == "Bake").unwrap().rect.center();
+    r.click_at(go);
+    assert!(!r.a.confirm_bake && matches!(r.a.doc.features[0].kind, FeatureKind::Base { .. }), "{:?}", r.a.doc.features);
+    assert_eq!((r.a.doc.features[1].id, r.a.doc.body_appearance[&b]), (id, [1.0, 0.0, 0.0]));
+    r.a.apply(Command::SetRollback { at: None }).unwrap();
+    r.shown();
+    assert!((size(&r) - was).abs() < 1e-9);
+}

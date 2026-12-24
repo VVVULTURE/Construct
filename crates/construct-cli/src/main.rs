@@ -70,7 +70,7 @@ USAGE:
   construct nest <file.construct> <out.nc> [--sheet WxH --spacing MM --kerf MM --qty N --svg out.svg --no-rotate --sheets N --force]
                   (lays each part flat and nests the copies on a sheet for laser/router cutting; --sheets N
                   goes on over up to N sheets, writing out.nc, out-2.nc, ...)
-  construct bake <file.construct> (-o OUT | --in-place) [--force]   (replace the timeline with the current solids, for direct editing)
+  construct bake <file.construct> (-o OUT | --in-place) [--force]   (replace the features before the marker with their bodies, which keep their names)
   construct render <file.construct> <out.png | --turntable N FOLDER> [--view iso|front|top|... | --named NAME] [--size WxH]
   construct render <file.construct> <folder> --all-named   a picture of every named view, as NAME.png
                    [--quality draft|normal|excellent | --samples N] [--cpu]
@@ -359,7 +359,7 @@ fn main() -> ExitCode {
             let after = engine().recompute(&doc);
             report(&doc, &after);
             save(&doc, &out)?;
-            println!("baked {n} features into one base feature; saved {out}");
+            println!("baked {} features into one base feature; saved {out}", n + 1 - doc.features.len());
             Ok(if after.errors() > 0 { ExitCode::from(1) } else { ExitCode::SUCCESS })
         }
         "render" => {
