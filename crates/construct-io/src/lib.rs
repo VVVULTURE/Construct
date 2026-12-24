@@ -1099,7 +1099,7 @@ pub fn decal_place(b: &construct_model::engine::SceneBody, d: &construct_model::
 }
 
 /// Pictures read so far, by file; none for one that cannot be.
-type Pictures = std::collections::HashMap<String, Option<std::sync::Arc<construct_render::Picture>>>;
+pub type Pictures = std::collections::HashMap<String, Option<std::sync::Arc<construct_render::Picture>>>;
 
 fn picture(doc: &Document, file: &str, read: &mut Pictures) -> Option<std::sync::Arc<construct_render::Picture>> {
     read.entry(file.into()).or_insert_with(|| doc.attachments.get(file).and_then(|f| construct_render::Picture::read(f).ok()).map(std::sync::Arc::new)).clone()
@@ -1135,6 +1135,31 @@ fn decal_layers(b: &construct_model::engine::SceneBody, doc: &Document, read: &m
     out
 }
 
+/// The pictures on a body: all over it, and by face.
+#[derive(Default)]
+pub struct Pictured {
+    pub cover: Option<construct_render::Cover>,
+    pub layers: Vec<(u32, construct_render::Layer)>,
+}
+
+impl Pictured {
+    pub fn of(b: &construct_model::engine::SceneBody, doc: &Document, read: &mut Pictures) -> Pictured {
+        Pictured { cover: body_cover(b.id, doc, read), layers: decal_layers(b, doc, read) }
+    }
+
+    /// The face a triangle has decals of, if it has any: with one straight on, what faces the
+    /// other way has none.
+    pub fn laid(&self, face: Option<u32>, corners: [glam::Vec3; 3]) -> Option<u32> {
+        let [p, q, r] = corners;
+        let away = |l: &construct_render::Layer| l.place.radius == 0.0 && (q - p).cross(r - p).dot(l.place.out) <= 0.0;
+        face.filter(|f| self.layers.iter().any(|(on, l)| on == f && !away(l)))
+    }
+
+    pub fn on(&self, laid: Option<u32>) -> Vec<construct_render::Layer> {
+        self.layers.iter().filter(|(f, _)| Some(*f) == laid).map(|(_, l)| l.clone()).collect()
+    }
+}
+
 /// The visible bodies of a scene as render meshes, in their appearance colours; faces with an
 /// appearance of their own or decals are meshes of their own.
 pub fn render_meshes(scene: &construct_model::engine::Scene, doc: &Document) -> Vec<construct_render::Mesh> {
@@ -1145,10 +1170,10 @@ pub fn render_meshes(scene: &construct_model::engine::Scene, doc: &Document) -> 
         // an explicit colour wins; otherwise the material's own, otherwise the palette
         let srgb = doc.body_appearance.get(&b.id).copied().or(body_material_look(doc, b.id).map(|l| l.0)).unwrap_or(BODY_PALETTE[i % BODY_PALETTE.len()]);
         let (color, finish) = (linear(srgb), body_finish(doc, b.id));
-        let layers = decal_layers(b, doc, &mut read);
-        let cover = body_cover(b.id, doc, &mut read);
+        let pictured = Pictured::of(b, doc, &mut read);
+        let cover = pictured.cover.clone();
         let own = doc.face_looks.get(&b.id);
-        if own.is_none() && layers.is_empty() {
+        if own.is_none() && pictured.layers.is_empty() {
             out.push(construct_render::Mesh { positions: b.mesh.positions.clone(), indices: b.mesh.indices.clone(), color, finish, cover, layers: vec![] });
             continue;
         }
@@ -1158,12 +1183,7 @@ pub fn render_meshes(scene: &construct_model::engine::Scene, doc: &Document) -> 
         for (t, tri) in b.mesh.indices.chunks_exact(3).enumerate() {
             let face = b.mesh.tri_face.get(t).copied();
             let look = face.and_then(|f| b.face_names.get(f as usize)).and_then(|n| own?.get(n));
-            // with a decal straight on, what faces the other way has none
-            let away = |l: &construct_render::Layer| {
-                let [p, q, r] = [tri[0], tri[1], tri[2]].map(|i| glam::Vec3::from(b.mesh.positions[i as usize]));
-                l.place.radius == 0.0 && (q - p).cross(r - p).dot(l.place.out) <= 0.0
-            };
-            let laid = face.filter(|f| layers.iter().any(|(on, l)| on == f && !away(l)));
+            let laid = pictured.laid(face, [0, 1, 2].map(|i| glam::Vec3::from(b.mesh.positions[tri[i] as usize])));
             match parts.iter_mut().find(|p| p.0 == look && p.1 == laid) {
                 Some(p) => p.2.extend_from_slice(tri),
                 None => parts.push((look, laid, tri.to_vec())),
@@ -1180,7 +1200,7 @@ pub fn render_meshes(scene: &construct_model::engine::Scene, doc: &Document) -> 
                 });
             }
             let (color, finish) = look.map_or((color, finish), |l| (linear(l.rgb), look_finish(l)));
-            out.push(construct_render::Mesh { positions, indices, color, finish, cover: cover.clone().filter(|_| look.is_none()), layers: layers.iter().filter(|(f, _)| Some(*f) == laid).map(|(_, l)| l.clone()).collect() });
+            out.push(construct_render::Mesh { positions, indices, color, finish, cover: cover.clone().filter(|_| look.is_none()), layers: pictured.on(laid) });
         }
     }
     out

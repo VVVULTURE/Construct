@@ -58,6 +58,8 @@ mod props;
 #[path = "card.rs"]
 mod card;
 pub use card::Kept;
+#[path = "pictured.rs"]
+mod pictured;
 #[path = "decals.rs"]
 mod decals;
 #[path = "lights.rs"]
@@ -68,6 +70,9 @@ mod script;
 mod looks;
 #[path = "drawsheet.rs"]
 mod drawsheet;
+#[cfg(test)]
+#[path = "frames.rs"]
+mod frames;
 #[cfg(test)]
 #[path = "logic.rs"]
 mod logic;
@@ -205,6 +210,7 @@ pub struct App {
     sheet: drawsheet::SheetUi,
     looks: looks::LooksUi,
     decals: decals::DecalsUi,
+    pictured: pictured::Shown,
     props: props::PropsUi,
     naming: Option<comps::Naming>,
     /// The only bodies on show for now; the design keeps its own shown and hidden.
@@ -505,6 +511,7 @@ impl App {
             sheet: Default::default(),
             looks: Default::default(),
             decals: Default::default(),
+            pictured: Default::default(),
             props: Default::default(),
             naming: None,
             isolated: None,
@@ -4724,6 +4731,25 @@ impl App {
         r
     }
 
+    /// What the shader knows the pictures on a triangle by, and what goes over them; none where
+    /// there are no pictures, or a colour of another meaning.
+    fn picture_on(&self, b: &construct_model::engine::SceneBody, (on, surfaces): &(construct_io::Pictured, std::collections::HashMap<(Option<u32>, bool), u32>), ti: usize, t: &[u32], col: [f32; 3], back: bool) -> Option<(u32, [u8; 4])> {
+        let face = b.mesh.tri_face.get(ti).copied();
+        let name = face.and_then(|f| b.face_names.get(f as usize));
+        let laid = on.laid(face, [0, 1, 2].map(|i| glam::Vec3::from(b.mesh.positions[t[i] as usize])));
+        let covered = on.cover.is_some() && !name.is_some_and(|n| self.doc.face_looks.get(&b.id).is_some_and(|l| l.contains_key(n)));
+        let surface = *surfaces.get(&(laid, covered))?;
+        if self.overhang_view || name.is_some_and(|n| self.sim_face(b.id, n).is_some()) {
+            return None;
+        }
+        let over = |c: [f32; 3], much: u8| {
+            let [r, g, b] = c.map(|v| (v * 255.0) as u8);
+            [r, g, b, much]
+        };
+        // enough to see that it is selected, and still what is on it
+        Some((surface, if col == SEL || col == HOVER { over(col, 90) } else if back { over([0.27, 0.29, 0.33], 178) } else { [0; 4] }))
+    }
+
     fn rebuild_draw(&mut self) {
         let mut h = std::collections::hash_map::DefaultHasher::new();
         self.scene_rev.hash(&mut h);
@@ -4743,6 +4769,7 @@ impl App {
         (self.ui_cfg.space == Space::Simulation).hash(&mut h);
         self.sim_key().hash(&mut h);
         format!("{:?}{:?}{:?}{:?}{:?}{:?}{:?}", self.doc.face_looks, self.doc.body_appearance, self.doc.materials, self.doc.body_materials, self.doc.body_textures, self.doc.body_finishes, self.doc.hidden_sketches).hash(&mut h);
+        format!("{:?}{:?}", self.doc.decals, self.doc.body_pictures).hash(&mut h);
         self.ana_key().hash(&mut h);
         (self.active, self.home_planes()).hash(&mut h);
         let key = h.finish();
@@ -4764,6 +4791,9 @@ impl App {
         };
         let limit = (self.overhang_deg as f64).to_radians().sin();
         if let Some(s) = &self.scene {
+            let most = self.wgpu.as_ref().map_or(usize::MAX, |w| w.device.limits().max_storage_buffer_binding_size as usize);
+            self.pictured.update(&self.doc, s, self.scene_rev, most);
+            (dd.rows, dd.pixels) = (self.pictured.rows.clone(), self.pictured.pixels.clone());
             let bed = s
                 .bodies
                 .iter()
@@ -4803,6 +4833,7 @@ impl App {
                     dd.tris.extend_from_slice(v);
                 }
                 let own = if painted.is_some() { &[][..] } else { &m.indices[..] };
+                let pictured = self.pictured.body(b.id);
                 for (ti, t) in own.chunks_exact(3).enumerate() {
                     let fi = m.tri_face.get(ti).copied().unwrap_or(0) as usize;
                     let mut col = face_col.get(fi).copied().unwrap_or(base);
@@ -4820,6 +4851,14 @@ impl App {
                     }
                     if back && col != SEL && col != HOVER {
                         col = [0, 1, 2].map(|c| col[c] * 0.3 + [0.27, 0.29, 0.33][c] * 0.7);
+                    }
+                    if let Some((on, tint)) = pictured.and_then(|p| self.picture_on(b, p, ti, t, col, back)) {
+                        for (j, k) in t.iter().enumerate() {
+                            let own = looks.and_then(|l| l.get(&b.face_names[fi])).map_or(base, |l| l.rgb);
+                            let vtx = Vtx { pos: m.positions[*k as usize], nrm: normals[ti * 3 + j], col: own, fin: face_fin.get(fi).copied().unwrap_or(fin) };
+                            dd.pictured.push(crate::gpu::PicVtx { vtx, on, tint });
+                        }
+                        continue;
                     }
                     for (j, k) in t.iter().enumerate() {
                         dd.tris.push(Vtx {

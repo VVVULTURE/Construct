@@ -158,73 +158,19 @@ fn hit(o: vec3f, d: vec3f) -> Hit {
     return h;
 }
 
-// A pixel of a picture, linear, its colour times how solid it is; over an edge the picture
-// again, or its last pixel.
-fn pixel(l: vec4u, x: f32, y: f32, again: bool) -> vec4f {
-    let n = vec2f(f32(l.y), f32(l.z));
-    var q = max(vec2f(x, y), vec2f(0.0));
-    if (again) { q = vec2f(x, y) - n * floor(vec2f(x, y) / n); }
-    let i = min(u32(q.y), l.z - 1u) * l.y + min(u32(q.x), l.y - 1u);
-    let c = unpack4x8unorm(mats[l.x + i / 4u][i % 4u]);
-    return vec4f(pow(c.xyz, vec3f(2.2)), 1.0) * c.w;
-}
-
-// The pictures at q over a hit's colour, as Cover and Layer in picture.rs: those laid on are
-// paint, neither metal nor clear. One loop over the sides a cover is seen from (a layer has one)
-// and one over the four nearest pixels, so that the program holds the sampling once.
+// The pictures at q over a hit's colour.
 fn lay(h0: Hit, q: vec3f) -> Hit {
     var h = h0;
-    for (var k = 0u; k < (h.layers & 255u); k += 1u) {
-        let i = (h.layers >> 8u) + 6u * k;
-        let o = bitcast<vec4f>(mats[i]);
-        let across = bitcast<vec4f>(mats[i + 1u]);
-        let up = bitcast<vec4f>(mats[i + 2u]);
-        let out = bitcast<vec4f>(mats[i + 3u]);
-        let turn = bitcast<vec4f>(mats[i + 4u]);
-        let pic = mats[i + 5u];
-        let all_over = o.w < 0.0;
-        let d = q - o.xyz;
-        var at = vec2f(dot(d, across.xyz) - across.w, dot(d, up.xyz) - up.w);
-        if (o.w > 0.0) {
-            at.x = atan2(dot(d, across.xyz), dot(d, out.xyz)) * o.w - across.w;
-            at.x -= round(at.x / (TAU * o.w)) * TAU * o.w;
-        }
-        // how much of each side, and which way right is on it
-        var share = vec3f(out.w, 0.0, 0.0);
-        var right = vec3f(0.0);
-        if (all_over) {
-            share = pow(abs(h.n), vec3f(8.0));
-            share /= share.x + share.y + share.z;
-            right = select(vec3f(1.0), vec3f(-1.0), h.n < vec3f(0.0)) * vec3f(q.y, -q.x, q.x);
-        }
-        var c = vec4f(0.0);
-        for (var side = 0u; side < 3u; side += 1u) {
-            if (share[side] <= 0.0) { continue; }
-            if (all_over) { at = vec2f(right[side], select(q.z, q.y, side == 2u)); }
-            var v = vec2f(at.x * turn.x + at.y * turn.y, at.x * turn.z - at.y * turn.w);
-            if (!all_over) {
-                v += 0.5;
-                if (min(v.x, v.y) < 0.0 || max(v.x, v.y) > 1.0) { continue; }
-            }
-            let s = v * vec2f(f32(pic.y), f32(pic.z)) - 0.5;
-            let b = floor(s);
-            let f = s - b;
-            var near = vec4f(0.0);
-            for (var m = 0u; m < 4u; m += 1u) {
-                let step = vec2f(f32(m & 1u), f32(m >> 1u));
-                let w = mix(vec2f(1.0) - f, f, step);
-                near += pixel(pic, b.x + step.x, b.y + step.y, all_over) * (w.x * w.y);
-            }
-            c += near * share[side];
-        }
-        h.color = c.xyz + h.color * (1.0 - c.w);
-        if (!all_over) {
-            h.metal *= 1.0 - c.w;
-            h.trans *= 1.0 - c.w;
-        }
-    }
+    let l = laid(h.layers, q, h.n, h.color, 0.0);
+    h.color = l.xyz;
+    h.metal *= l.w;
+    h.trans *= l.w;
     return h;
 }
+
+// Where pictures.wgsl finds what it reads.
+fn picture_row(i: u32) -> vec4u { return mats[i]; }
+fn picture_pixels(i: u32) -> vec4u { return mats[i]; }
 
 fn sky(d: vec3f) -> vec3f {
     let h = clamp(d.z, -1.0, 1.0);

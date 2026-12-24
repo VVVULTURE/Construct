@@ -86,14 +86,23 @@ impl Picture {
         Ok(Picture { size: [w, h], rgba: px }.at_most(KEPT))
     }
 
-    /// Each new pixel the mean of those it covers.
-    fn at_most(self, side: usize) -> Picture {
+    /// Made smaller to so many pixels on its longer side, each new one the mean of those it covers.
+    pub fn at_most(self, side: usize) -> Picture {
         let [w, h] = self.size;
         if w.max(h) <= side {
             return self;
         }
         let less = |n: usize| ((n * side + w.max(h) / 2) / w.max(h)).max(1);
-        let (nw, nh) = (less(w), less(h));
+        self.sized(less(w), less(h))
+    }
+
+    /// Half as wide and high, or one pixel.
+    pub(crate) fn halved(&self) -> Picture {
+        self.sized((self.size[0] / 2).max(1), (self.size[1] / 2).max(1))
+    }
+
+    fn sized(&self, nw: usize, nh: usize) -> Picture {
+        let [w, h] = self.size;
         let span = |i: usize, n: usize, of: usize| i * of / n..((i + 1) * of).div_ceil(n);
         let mut rgba = Vec::with_capacity(nw * nh);
         for y in 0..nh {
@@ -186,12 +195,12 @@ impl Layer {
     }
 
     /// As the shader has it; the last holds where its pixels are, and its size.
-    pub(crate) fn packed(&self, first: u32) -> [[u32; 4]; 6] {
+    pub(crate) fn packed(&self, [first, smaller]: [u32; 2]) -> [[u32; 4]; 6] {
         let g = &self.place;
         let (s, c) = self.angle.sin_cos();
         let f = |v: Vec3, w: f32| v.extend(w).to_array().map(f32::to_bits);
         let [w, h] = self.picture.size.map(|n| n as u32);
-        [f(g.origin, g.radius), f(g.across, self.at.x), f(g.up, self.at.y), f(g.out, self.opacity), [c / self.size.x, s / self.size.x, s / self.size.y, c / self.size.y].map(f32::to_bits), [first, w, h, 0]]
+        [f(g.origin, g.radius), f(g.across, self.at.x), f(g.up, self.at.y), f(g.out, self.opacity), [c / self.size.x, s / self.size.x, s / self.size.y, c / self.size.y].map(f32::to_bits), [first, w, h, smaller]]
     }
 }
 
@@ -223,10 +232,10 @@ impl Cover {
     }
 
     /// As the shader has it: a layer whose radius is below 0.
-    pub(crate) fn packed(&self, first: u32) -> [[u32; 4]; 6] {
+    pub(crate) fn packed(&self, [first, smaller]: [u32; 2]) -> [[u32; 4]; 6] {
         let (s, c) = self.angle.sin_cos();
         let [w, h] = self.picture.size.map(|n| n as u32);
-        [[0, 0, 0, (-1.0f32).to_bits()], [0; 4], [0; 4], [0; 4], [c / self.size.x, s / self.size.x, s / self.size.y, c / self.size.y].map(f32::to_bits), [first, w, h, 0]]
+        [[0, 0, 0, (-1.0f32).to_bits()], [0; 4], [0; 4], [0; 4], [c / self.size.x, s / self.size.x, s / self.size.y, c / self.size.y].map(f32::to_bits), [first, w, h, smaller]]
     }
 }
 

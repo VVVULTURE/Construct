@@ -104,7 +104,7 @@ impl App {
             if size.is_none() {
                 ui.colored_label(Color32::from_rgb(255, 170, 60), "its picture cannot be read");
             }
-            ui.label(RichText::new("Seen in a render, not in the view; faces with an appearance of their own keep it.").small().weak());
+            ui.label(RichText::new("Faces with an appearance of their own keep it.").small().weak());
         }
         if pick && let Some(path) = self.ask_picture() {
             if let Some((_, file, attach)) = self.embed_picture(BODY_PREFIX, &path) {
@@ -211,7 +211,7 @@ impl App {
             self.apply_drag(ui, Command::SetDecals { decals: all });
         }
         if !self.doc.decals.is_empty() {
-            ui.label(RichText::new("Seen in a render; the view shows the outline of the one chosen here.").small().weak());
+            ui.label(RichText::new("The view shows the outline of the one chosen here.").small().weak());
         }
         self.mark_handles(marks);
     }

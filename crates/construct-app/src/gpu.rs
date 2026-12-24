@@ -18,6 +18,17 @@ pub struct Vtx {
     pub fin: [f32; 3],
 }
 
+/// A corner of a surface with pictures on it.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, bytemuck::Pod, bytemuck::Zeroable)]
+pub struct PicVtx {
+    pub vtx: Vtx,
+    /// Which, as `construct_render::gpu::Packed::on` has it.
+    pub on: u32,
+    /// A colour over them, and how much of it, of 255: what is selected, or stands back.
+    pub tint: [u8; 4],
+}
+
 /// A plain matte-plastic finish for lines and overlays.
 pub const NO_FINISH: [f32; 3] = [0.0, 0.5, 0.0];
 
@@ -53,6 +64,10 @@ impl Style {
 pub struct DrawData {
     pub rev: u64,
     pub tris: Vec<Vtx>,
+    /// Triangles with pictures on them, how those lie, and their pixels.
+    pub pictured: Vec<PicVtx>,
+    pub rows: Vec<[u32; 4]>,
+    pub pixels: Arc<Vec<[u32; 4]>>,
     pub lines: Vec<Vtx>,
     /// Body edges: drawn like lines, and dashed where hidden in that visual style.
     pub edges: Vec<Vtx>,
@@ -101,6 +116,11 @@ pub struct Resources {
     bind: wgpu::BindGroup,
     rev: u64,
     tris: Option<Buf>,
+    pic_pipe: wgpu::RenderPipeline,
+    pic_layout: wgpu::BindGroupLayout,
+    pictured: Option<(Buf, wgpu::BindGroup)>,
+    /// The pixels on the graphics card, kept while they are the same.
+    pixels: Option<(Arc<Vec<[u32; 4]>>, wgpu::Buffer)>,
     lines: Option<Buf>,
     edges: Option<Buf>,
     xlines: Option<Buf>,
@@ -136,7 +156,7 @@ fn env(r: vec3<f32>) -> vec3<f32> {
     c += vec3<f32>(0.55) * smoothstep(0.07, 0.0, abs(up - 0.12));
     return c;
 }
-@fragment fn fs_tri(v: VO) -> @location(0) vec4<f32> {
+fn shaded(v: VO) -> vec4<f32> {
     var n = normalize(v.n);
     let vd = normalize(u.eye.xyz - v.w);
     if (dot(n, vd) < 0.0) { n = -n; }
@@ -234,6 +254,41 @@ fn env(r: vec3<f32>) -> vec3<f32> {
     col = mix(col, base * 0.25 + env(r) * (0.15 + 0.85 * pow(1.0 - head, 3.0)) + vec3<f32>(spec), clear);
     return vec4<f32>(col, 1.0);
 }
+@fragment fn fs_tri(v: VO) -> @location(0) vec4<f32> {
+    return shaded(v);
+}
+struct PO {
+    @builtin(position) pos: vec4<f32>,
+    @location(0) n: vec3<f32>,
+    @location(1) c: vec3<f32>,
+    @location(2) w: vec3<f32>,
+    @location(3) f: vec3<f32>,
+    @location(4) @interpolate(flat) on: u32,
+    @location(5) @interpolate(flat) tint: vec4<f32>,
+};
+@group(1) @binding(0) var<storage, read> rows: array<vec4<u32>>;
+@group(1) @binding(1) var<storage, read> pixels: array<vec4<u32>>;
+fn picture_row(i: u32) -> vec4<u32> { return rows[i]; }
+fn picture_pixels(i: u32) -> vec4<u32> { return pixels[i]; }
+@vertex fn vs_pic(@location(0) p: vec3<f32>, @location(1) n: vec3<f32>, @location(2) c: vec3<f32>, @location(3) f: vec3<f32>, @location(4) on: u32, @location(5) tint: vec4<f32>) -> PO {
+    return PO(u.vp * vec4<f32>(p, 1.0), n, c, p, f, on, tint);
+}
+@fragment fn fs_pic(v: PO) -> @location(0) vec4<f32> {
+    let foot = max(length(dpdx(v.w)), length(dpdy(v.w)));
+    let n = normalize(v.n);
+    let pat = floor(v.f.z * 0.5 + 0.01);
+    var base = v.c;
+    var fin = vec3<f32>(v.f.x, v.f.y, v.f.z - pat * 2.0);
+    // the texture lies under the pictures
+    if (pat > 0.5 && u.mode.y > 0.5) {
+        let pr = pattern_shade(u32(pat), v.w, n, base, clamp(fin.y, 0.03, 1.0), u.ext.x);
+        base = pr.xyz;
+        fin.y = pr.w;
+    }
+    let l = laid(v.on, v.w, n, pow(max(base, vec3<f32>(0.0)), vec3<f32>(2.2)), foot);
+    let c = mix(pow(l.xyz, vec3<f32>(1.0 / 2.2)), v.tint.xyz, v.tint.w);
+    return shaded(VO(v.pos, v.n, c, v.w, vec3<f32>(fin.x * l.w, fin.y, fin.z * l.w)));
+}
 @fragment fn fs_line(v: VO) -> @location(0) vec4<f32> {
     return vec4<f32>(v.c, 1.0);
 }
@@ -252,7 +307,7 @@ pub fn init(rs: &egui_wgpu::RenderState) {
     let device = &rs.device;
     let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some("construct-viewport"),
-        source: wgpu::ShaderSource::Wgsl(format!("{SHADER}\n{}", construct_render::gpu::PATTERNS_WGSL).into()),
+        source: wgpu::ShaderSource::Wgsl(format!("{SHADER}\n{}\n{}", construct_render::gpu::PATTERNS_WGSL, construct_render::gpu::PICTURES_WGSL).into()),
     });
     let ubuf = device.create_buffer(&wgpu::BufferDescriptor {
         label: Some("uniforms"),
@@ -292,6 +347,16 @@ pub fn init(rs: &egui_wgpu::RenderState) {
         step_mode: wgpu::VertexStepMode::Vertex,
         attributes: &attrs,
     })];
+    let pic_attrs = wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Float32x3, 3 => Float32x3, 4 => Uint32, 5 => Unorm8x4];
+    let pic_vbl = [Some(wgpu::VertexBufferLayout { array_stride: std::mem::size_of::<PicVtx>() as u64, step_mode: wgpu::VertexStepMode::Vertex, attributes: &pic_attrs })];
+    let read = |binding| wgpu::BindGroupLayoutEntry {
+        binding,
+        visibility: wgpu::ShaderStages::FRAGMENT,
+        ty: wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Storage { read_only: true }, has_dynamic_offset: false, min_binding_size: None },
+        count: None,
+    };
+    let pic_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some("pictures"), entries: &[read(0), read(1)] });
+    let pic_pipe_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: None, bind_group_layouts: &[Some(&bgl), Some(&pic_layout)], immediate_size: 0 });
     let make = |topo: wgpu::PrimitiveTopology,
                 fs: &str,
                 depth_write: bool,
@@ -299,11 +364,11 @@ pub fn init(rs: &egui_wgpu::RenderState) {
                 bias: wgpu::DepthBiasState| {
         device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some(fs),
-            layout: Some(&layout),
+            layout: Some(if fs == "fs_pic" { &pic_pipe_layout } else { &layout }),
             vertex: wgpu::VertexState {
                 module: &module,
-                entry_point: Some("vs"),
-                buffers: &vbl,
+                entry_point: Some(if fs == "fs_pic" { "vs_pic" } else { "vs" }),
+                buffers: if fs == "fs_pic" { &pic_vbl } else { &vbl },
                 compilation_options: Default::default(),
             },
             fragment: Some(wgpu::FragmentState {
@@ -336,17 +401,19 @@ pub fn init(rs: &egui_wgpu::RenderState) {
         })
     };
     // Faces are pushed back slightly so edges drawn on them win the depth test.
-    let tri = make(
-        wgpu::PrimitiveTopology::TriangleList,
-        "fs_tri",
-        true,
-        wgpu::CompareFunction::Less,
-        wgpu::DepthBiasState {
-            constant: 3,
-            slope_scale: 1.5,
-            clamp: 0.0,
-        },
-    );
+    let [tri, pic_pipe] = ["fs_tri", "fs_pic"].map(|fs| {
+        make(
+            wgpu::PrimitiveTopology::TriangleList,
+            fs,
+            true,
+            wgpu::CompareFunction::Less,
+            wgpu::DepthBiasState {
+                constant: 3,
+                slope_scale: 1.5,
+                clamp: 0.0,
+            },
+        )
+    });
     let line = make(
         wgpu::PrimitiveTopology::LineList,
         "fs_line",
@@ -384,6 +451,10 @@ pub fn init(rs: &egui_wgpu::RenderState) {
         bind,
         rev: u64::MAX,
         tris: None,
+        pic_pipe,
+        pic_layout,
+        pictured: None,
+        pixels: None,
         lines: None,
         edges: None,
         xlines: None,
@@ -408,13 +479,13 @@ pub struct ViewportCallback {
     pub extent: f32,
 }
 
-fn upload(device: &wgpu::Device, v: &[Vtx]) -> Option<Buf> {
+fn upload<V: bytemuck::Pod>(device: &wgpu::Device, v: &[V]) -> Option<Buf> {
     if v.is_empty() {
         return None;
     }
     // whole triangles and lines in each
-    let most = (device.limits().max_buffer_size as usize / size_of::<Vtx>()).min(u32::MAX as usize) / 6 * 6;
-    let part = |v: &[Vtx]| (device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: None, contents: bytemuck::cast_slice(v), usage: wgpu::BufferUsages::VERTEX }), v.len() as u32);
+    let most = (device.limits().max_buffer_size as usize / size_of::<V>()).min(u32::MAX as usize) / 6 * 6;
+    let part = |v: &[V]| (device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: None, contents: bytemuck::cast_slice(v), usage: wgpu::BufferUsages::VERTEX }), v.len() as u32);
     Some(Buf { parts: v.chunks(most).map(part).collect() })
 }
 
@@ -432,6 +503,18 @@ impl egui_wgpu::CallbackTrait for ViewportCallback {
         };
         if r.rev != self.data.rev {
             r.tris = upload(device, &self.data.tris);
+            r.pictured = upload(device, &self.data.pictured).map(|b| {
+                let storage = |v: &[[u32; 4]]| device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some("pictures"), contents: bytemuck::cast_slice(v), usage: wgpu::BufferUsages::STORAGE });
+                if r.pixels.as_ref().is_none_or(|(of, _)| !Arc::ptr_eq(of, &self.data.pixels)) {
+                    r.pixels = Some((self.data.pixels.clone(), storage(&self.data.pixels)));
+                }
+                let (rows, (_, pixels)) = (storage(&self.data.rows), r.pixels.as_ref().expect("just put there"));
+                let entries = [wgpu::BindGroupEntry { binding: 0, resource: rows.as_entire_binding() }, wgpu::BindGroupEntry { binding: 1, resource: pixels.as_entire_binding() }];
+                (b, device.create_bind_group(&wgpu::BindGroupDescriptor { label: Some("pictures"), layout: &r.pic_layout, entries: &entries }))
+            });
+            if r.pictured.is_none() {
+                r.pixels = None;
+            }
             r.lines = upload(device, &self.data.lines);
             r.edges = upload(device, &self.data.edges);
             r.xlines = upload(device, &self.data.xray_lines);
@@ -469,6 +552,13 @@ impl egui_wgpu::CallbackTrait for ViewportCallback {
             && self.style != Style::Wireframe
         {
             pass.set_pipeline(&r.tri);
+            b.draw(pass);
+        }
+        if let Some((b, bind)) = &r.pictured
+            && self.style != Style::Wireframe
+        {
+            pass.set_pipeline(&r.pic_pipe);
+            pass.set_bind_group(1, bind, &[]);
             b.draw(pass);
         }
         if let Some(b) = &r.lines {

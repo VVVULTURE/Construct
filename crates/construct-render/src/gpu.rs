@@ -9,12 +9,15 @@
 //! [`GpuTracer`] runs on a device it is given (the app shares its window's device and shows
 //! [`GpuTracer::texture`] directly); [`headless_device`] makes one for the command line.
 
-use crate::{Camera, Image, Scene, Settings};
+use crate::{Camera, Cover, Image, Layer, Picture, Scene, Settings};
 use glam::Vec3;
+use std::sync::Arc;
 use wgpu::util::DeviceExt;
 
 /// The procedural textures in WGSL, for any shader that draws Construct's materials.
 pub const PATTERNS_WGSL: &str = include_str!("patterns.wgsl");
+/// Pictures on surfaces in WGSL, which reads what [`Packed`] and [`pixels`] hold.
+pub const PICTURES_WGSL: &str = include_str!("pictures.wgsl");
 const SHADER: &str = include_str!("trace.wgsl");
 const WG: u32 = 8;
 
@@ -115,6 +118,74 @@ pub struct GpuTracer {
     centre: Vec3,
 }
 
+/// What is on a surface: a picture all over it, and those laid on.
+pub type On<'a> = (Option<&'a Cover>, &'a [Layer]);
+
+/// The most pictures laid on one surface.
+const MOST_LAYERS: usize = 254;
+
+/// The pictures of some surfaces, each once.
+pub fn pictures(all: &[On]) -> Vec<Arc<Picture>> {
+    let mut out: Vec<Arc<Picture>> = vec![];
+    for p in all.iter().flat_map(|(c, l)| c.iter().map(|c| &c.picture).chain(l.iter().take(MOST_LAYERS).map(|l| &l.picture))) {
+        if !out.iter().any(|o| Arc::ptr_eq(o, p)) {
+            out.push(p.clone());
+        }
+    }
+    out
+}
+
+/// The pixels of pictures, four to a row, each picture followed by up to `smaller` sizes of it,
+/// every one half the one before; and for each its first row, and how many sizes follow.
+pub fn pixels(pictures: &[Arc<Picture>], smaller: u32) -> (Vec<[u32; 2]>, Vec<[u32; 4]>) {
+    let (mut first, mut rows) = (vec![], vec![]);
+    for p in pictures {
+        let at = rows.len() as u32;
+        let mut put = |p: &Picture| rows.extend(p.pixels().chunks(4).map(|c| [0, 1, 2, 3].map(|i| c.get(i).map_or(0, |p| u32::from_le_bytes(*p)))));
+        put(p);
+        let mut n = 0;
+        let mut last: Option<Picture> = None;
+        while n < smaller {
+            let from = last.as_ref().unwrap_or(p);
+            if from.size() == [1, 1] {
+                break;
+            }
+            let half = from.halved();
+            put(&half);
+            last = Some(half);
+            n += 1;
+        }
+        first.push([at, n]);
+    }
+    (first, rows)
+}
+
+/// Pictures on surfaces as the shader reads them.
+pub struct Packed {
+    /// For each surface where its rows begin, times 256, and how many pictures it has.
+    pub on: Vec<u32>,
+    pub rows: Vec<[u32; 4]>,
+}
+
+/// Packs what is on some surfaces, whose `pictures` have their pixels at `first`. Their rows go
+/// at `row` on; `base` tells where the pixels begin from how many rows there are to that.
+pub fn pack(all: &[On], pictures: &[Arc<Picture>], first: &[[u32; 2]], row: u32, base: impl Fn(u32) -> u32) -> Packed {
+    let laid = |(c, l): &On| c.is_some() as u32 + l.len().min(MOST_LAYERS) as u32;
+    let base = base(row + 6 * all.iter().map(laid).sum::<u32>());
+    let place = |p: &Arc<Picture>| {
+        let [at, n] = pictures.iter().position(|o| Arc::ptr_eq(o, p)).map_or([0, 0], |i| first[i]);
+        [base + at, n]
+    };
+    let mut out = Packed { on: vec![], rows: vec![] };
+    for on in all {
+        out.on.push((row + out.rows.len() as u32) << 8 | laid(on));
+        // a cover first, as the lowest layer
+        out.rows.extend(on.0.iter().flat_map(|c| c.packed(place(&c.picture))));
+        out.rows.extend(on.1.iter().take(MOST_LAYERS).flat_map(|l| l.packed(place(&l.picture))));
+    }
+    out
+}
+
 fn v4(v: Vec3, w: f32) -> [f32; 4] {
     [v.x, v.y, v.z, w]
 }
@@ -142,37 +213,19 @@ impl GpuTracer {
             nodes.push(v4(n.min, f32::from_bits(n.first)));
             nodes.push(v4(n.max, f32::from_bits(n.count)));
         }
-        // two rows a material, then the pictures' layers, then their pixels, four to a row
-        let mut mats: Vec<[u32; 4]> = vec![];
-        let mut next = 2 * scene.colors.len();
-        // a cover first, as the lowest layer
-        let laid = |i: usize| scene.layers[i].len().min(254) + usize::from(scene.covers[i].is_some());
-        for (i, (c, f)) in scene.colors.iter().zip(&scene.finishes).enumerate() {
+        // two rows a material, then the pictures' layers, then their pixels
+        let covers: Vec<_> = scene.covers.iter().map(Option::as_ref).zip(scene.layers.iter().map(Vec::as_slice)).collect();
+        let used = pictures(&covers);
+        let (first, pixels) = pixels(&used, 0);
+        let rows = 2 * scene.colors.len();
+        let packed = pack(&covers, &used, &first, rows as u32, |rows| rows);
+        let mut mats: Vec<[u32; 4]> = Vec::with_capacity(rows + packed.rows.len() + pixels.len());
+        for ((c, f), on) in scene.colors.iter().zip(&scene.finishes).zip(&packed.on) {
             mats.push(v4(*c, f.metal).map(f32::to_bits));
-            // where its layers begin, and how many there are
-            mats.push([f.roughness.to_bits(), f.transmission.to_bits(), f.pattern.id(), (next as u32) << 8 | laid(i) as u32]);
-            next += 6 * laid(i);
+            mats.push([f.roughness.to_bits(), f.transmission.to_bits(), f.pattern.id(), *on]);
         }
-        let mut pictures: Vec<&std::sync::Arc<crate::Picture>> = vec![];
-        for (cover, layers) in scene.covers.iter().zip(&scene.layers) {
-            // one picture used again is there once
-            let mut place = |picture| {
-                let i = pictures.iter().position(|p| std::sync::Arc::ptr_eq(p, picture)).unwrap_or(pictures.len());
-                if i == pictures.len() {
-                    pictures.push(picture);
-                }
-                (next + pictures[..i].iter().map(|p| p.pixels().len().div_ceil(4)).sum::<usize>()) as u32
-            };
-            if let Some(c) = cover {
-                mats.extend(c.packed(place(&c.picture)));
-            }
-            for l in layers.iter().take(254) {
-                mats.extend(l.packed(place(&l.picture)));
-            }
-        }
-        for p in pictures {
-            mats.extend(p.pixels().chunks(4).map(|c| [0, 1, 2, 3].map(|i| c.get(i).map_or(0, |p| u32::from_le_bytes(*p)))));
-        }
+        mats.extend(packed.rows);
+        mats.extend(pixels);
         // a binding may not be empty
         for v in [&mut tris, &mut nodes] {
             if v.is_empty() {
@@ -220,7 +273,7 @@ impl GpuTracer {
         };
         // sRGB-encoded bytes in a plain unorm texture: what egui samples (it works in gamma space)
         let out = tex("render", wgpu::TextureFormat::Rgba8Unorm, wgpu::TextureUsages::STORAGE_BINDING | wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_SRC);
-        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("trace"), source: wgpu::ShaderSource::Wgsl(format!("{SHADER}\n{PATTERNS_WGSL}").into()) });
+        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("trace"), source: wgpu::ShaderSource::Wgsl(format!("{SHADER}\n{PATTERNS_WGSL}\n{PICTURES_WGSL}").into()) });
         let ro = |b: u32| wgpu::BindGroupLayoutEntry {
             binding: b,
             visibility: wgpu::ShaderStages::COMPUTE,
