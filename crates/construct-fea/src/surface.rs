@@ -32,6 +32,10 @@ pub(crate) struct Ready {
     left: usize,
     /// How much of the part's volume the elements miss (%).
     missed: f64,
+    /// Where a hole is missing in them, and how much of its surface.
+    hole: Option<Missed>,
+    /// The same for a small piece of a thin wall.
+    wall: Option<Missed>,
     /// Node, direction and how far it is moved.
     pub given: Vec<(u32, usize, f64)>,
     pub force: Vec<DVec3>,
@@ -59,6 +63,11 @@ pub(crate) fn ready(part: &TriMesh, study: &Study) -> Result<Ready, String> {
     let missed = 100.0 * (1.0 - mesh.volume() / real);
     if missed.abs() > MISSED {
         return Err(format!("elements of {size} mm {} {:.0} % of the part's volume: take a smaller size", if missed > 0.0 { "miss" } else { "add" }, missed.abs()));
+    }
+    let (hole, wall) = overlooked(part, &mesh, size);
+    // a small piece less makes the part a few per cent softer; more can leave nothing of the wall
+    if let Some((at, area)) = wall.filter(|w| w.1 > 0.25 * size * size) {
+        return Err(format!("elements of {size} mm leave out a thin wall near ({:.1}, {:.1}, {:.1}), {area:.1} mm² of its surface: take a smaller size", at.x, at.y, at.z));
     }
     // to a face a node belongs that lies on it, edges and all
     let near = 0.02 * size;
@@ -102,6 +111,10 @@ pub(crate) fn ready(part: &TriMesh, study: &Study) -> Result<Ready, String> {
     // each body of its own has to be held: together they may seem to be
     let body = bodies(&mesh);
     let many = body.iter().filter(|b| **b != u32::MAX).max().map_or(0, |b| b + 1);
+    let whole = super::fill::by_sides(&mesh.tets.iter().map(|t| [t[0], t[1], t[2], t[3]]).collect::<Vec<_>>()).iter().max().map_or(0, |p| p + 1);
+    if whole > many {
+        return Err(format!("elements of {size} mm leave {whole} pieces that hang together by an edge or a corner alone, where a wall or a gap of the part is narrower than they are: take a smaller size"));
+    }
     for b in 0..many {
         let own: Vec<(DVec3, usize)> = (0..mesh.nodes.len()).filter(|n| body[*n] == b).flat_map(|n| (0..3).filter(|a| hold[n] >> a & 1 != 0).map(|a| (mesh.nodes[n], a)).collect::<Vec<_>>()).collect();
         if many > 1 && (own.is_empty() || left_free(&own).is_some()) {
@@ -159,12 +172,12 @@ pub(crate) fn ready(part: &TriMesh, study: &Study) -> Result<Ready, String> {
         Some(TemperatureField::Uniform(t)) => Some(vec![*t; mesh.nodes.len()]),
         Some(TemperatureField::Nodes { .. }) => return Err("the temperatures of a heat study are on its cells: take cells for this study as well".into()),
     };
-    Ok(Ready { mesh, left, missed, given, force, warm })
+    Ok(Ready { mesh, left, missed, hole, wall, given, force, warm })
 }
 
 /// Works a study out with elements about `study.cell` long.
 pub fn solve_on_surface(part: &TriMesh, study: &Study) -> Result<SurfaceResults, String> {
-    let Ready { mesh, left, missed, given, force, warm } = ready(part, study)?;
+    let Ready { mesh, left, missed, hole, wall, given, force, warm } = ready(part, study)?;
     let (m, size) = (&study.material, study.cell);
     let at = solve_warm(&mesh, m, &given, &force, warm.as_deref(), study.tolerance, study.max_iterations)?;
     let max_von_mises = at.von_mises.iter().copied().fold(0.0, f64::max);
@@ -183,7 +196,10 @@ pub fn solve_on_surface(part: &TriMesh, study: &Study) -> Result<SurfaceResults,
     if missed.abs() > TOLD {
         notes.push(format!("the elements have {:.1} % {} volume than the part; a smaller size follows it better", missed.abs(), if missed > 0.0 { "less" } else { "more" }));
     }
-    if let Some((at, area)) = overlooked(part, &mesh, size) {
+    if let Some((at, area)) = wall {
+        notes.push(format!("a piece of a thin wall is missing in the elements near ({:.1}, {:.1}, {:.1}), {area:.1} mm² of its surface: the part is stiffer than this, and the stress there can be far off; take a smaller size", at.x, at.y, at.z));
+    }
+    if let Some((at, area)) = hole {
         notes.push(format!("something smaller than the elements, such as a hole or a slot, is missing in them near ({:.1}, {:.1}, {:.1}), {area:.1} mm² of it: take a smaller size if it matters", at.x, at.y, at.z));
     }
     if left > 0 {
@@ -201,13 +217,16 @@ pub fn solve_on_surface(part: &TriMesh, study: &Study) -> Result<SurfaceResults,
     })
 }
 
-/// Where most of the part's own surface has no outside of an element beside it that looks the same way, and how
-/// much (mm²): there a small hole or slot was filled in, or a thin rib left out. The volume hardly tells that.
-fn overlooked(part: &TriMesh, m: &TetMesh, size: f64) -> Option<(DVec3, f64)> {
+/// A place on the part's surface that the elements miss, and how much there (mm²).
+type Missed = (DVec3, f64);
+
+/// Where most of the part's own surface has no outside of an element beside it that looks the same way: there a
+/// small hole or slot was filled in (the first), or a thin wall left out (the second). The volume hardly tells that.
+fn overlooked(part: &TriMesh, m: &TetMesh, size: f64) -> (Option<Missed>, Option<Missed>) {
     use rayon::prelude::*;
     let sides: Vec<[DVec3; 3]> = m.sides.iter().flat_map(|s| { let p = s.map(|n| m.nodes[n as usize]); [[p[0], p[3], p[5]], [p[3], p[1], p[4]], [p[5], p[4], p[2]], [p[3], p[4], p[5]]] }).collect();
     let skin = Surface::of(sides, 0.6 * size);
-    let missed: Vec<(DVec3, f64)> = (0..part.triangle_count())
+    let missed: Vec<(DVec3, f64, DVec3)> = (0..part.triangle_count())
         .into_par_iter()
         .flat_map_iter(|t| {
             let [a, b, c] = part.tri(t);
@@ -225,8 +244,8 @@ fn overlooked(part: &TriMesh, m: &TetMesh, size: f64) -> Option<(DVec3, f64)> {
                         }
                         let k = if turned { 2.0 / 3.0 } else { 1.0 / 3.0 };
                         let p = a + (b - a) * ((i as f64 + k) / many as f64) + (c - a) * ((j as f64 + k) / many as f64);
-                        if n != DVec3::ZERO && !skin.faces(p, n, 0.5 * size) {
-                            out.push((p, area));
+                        if n != DVec3::ZERO && !skin.faces(p, n, 0.25 * size) {
+                            out.push((p, area, n));
                         }
                     }
                 }
@@ -234,13 +253,22 @@ fn overlooked(part: &TriMesh, m: &TetMesh, size: f64) -> Option<(DVec3, f64)> {
             out
         })
         .collect();
-    // what lies together counts together; single specks are the roughness of a mesh
-    let mut by: std::collections::BTreeMap<[i64; 3], (DVec3, f64)> = Default::default();
-    for (p, a) in missed {
-        let to = by.entry((p / (3.0 * size)).floor().to_array().map(|v| v as i64)).or_default();
-        *to = (to.0 + p * a, to.1 + a);
-    }
-    by.into_values().max_by(|a, b| a.1.total_cmp(&b.1)).filter(|m| m.1 > 0.25 * size * size).map(|(p, a)| (p / a, a))
+    // a wall is missing where there is no element just beneath the surface, a hole where one lies over it
+    let beneath: Vec<DVec3> = missed.iter().map(|m| m.0 - m.2 * (0.02 * size)).collect();
+    let there = within_these(&skin.tris, &beneath);
+    let of = |hole: bool, least: f64| -> Option<Missed> {
+        // what lies together counts together; single specks are the roughness of a mesh
+        let mut by: std::collections::BTreeMap<[i64; 3], (DVec3, f64)> = Default::default();
+        let mine = || missed.iter().zip(&there).filter(|m| *m.1 == hole).map(|m| (m.0.0, m.0.1));
+        for (p, a) in mine() {
+            let to = by.entry((p / (3.0 * size)).floor().to_array().map(|v| v as i64)).or_default();
+            *to = (to.0 + p * a, to.1 + a);
+        }
+        let (p, a) = by.into_values().max_by(|a, b| a.1.total_cmp(&b.1)).filter(|m| m.1 > least * size * size)?;
+        // a place that is missed, not one between them
+        mine().map(|m| m.0).min_by(|x, y| x.distance_squared(p / a).total_cmp(&y.distance_squared(p / a))).map(|p| (p, a))
+    };
+    (of(true, 0.25), of(false, 0.04))
 }
 
 /// Which body each node belongs to, by what hangs together through elements.
@@ -266,9 +294,12 @@ fn bodies(m: &TetMesh) -> Vec<u32> {
 }
 
 /// Which places lie in a closed mesh, by how often a line from each goes through it.
-fn within(body: &TriMesh, places: &[DVec3]) -> Vec<bool> {
+pub(crate) fn within(body: &TriMesh, places: &[DVec3]) -> Vec<bool> {
+    within_these(&(0..body.triangle_count()).map(|t| body.tri(t)).collect::<Vec<_>>(), places)
+}
+
+fn within_these(tris: &[[DVec3; 3]], places: &[DVec3]) -> Vec<bool> {
     use rayon::prelude::*;
-    let tris: Vec<[DVec3; 3]> = (0..body.triangle_count()).map(|t| body.tri(t)).collect();
     // a slant that no edge is likely to have
     let way = DVec3::new(0.577_21, 0.301_03, 0.759_81);
     places
@@ -585,17 +616,17 @@ mod tests {
         };
         let a = construct_mesh::analyse(&plate, 45.0);
         assert!(a.watertight() && (a.volume - (4000.0 - 3.2)).abs() < 1e-2, "{a:?}");
-        let of = |size: f64| overlooked(&plate, &filled(&plate, size).unwrap().0, size);
+        let of = |size: f64| overlooked(&plate, &filled(&plate, size).unwrap().0, size).0;
         let (at, area) = of(2.5).unwrap();
         assert!(at.distance(DVec3::new(20.0, 10.0, 2.5)) < 0.5 && (area - 16.0).abs() < 4.0, "{at} {area}");
         assert_eq!(of(0.5), None);
         for size in [6.0, 3.0] {
-            assert_eq!(overlooked(&angle(), &filled(&angle(), size).unwrap().0, size), None);
+            assert_eq!(overlooked(&angle(), &filled(&angle(), size).unwrap().0, size), (None, None));
         }
         let shaft = super::super::fill::tests::turned(&[(0.5, 0.0), (10.0, 0.0), (10.0, 10.0), (6.0, 10.0), (6.0, 25.0), (0.5, 25.0)], 60);
         // (its bore of 0.5 is lost at first)
-        assert!(overlooked(&shaft, &filled(&shaft, 2.5).unwrap().0, 2.5).is_some_and(|m| m.0.x.hypot(m.0.y) < 1.0));
-        assert_eq!(overlooked(&shaft, &filled(&shaft, 0.5).unwrap().0, 0.5), None);
+        assert!(overlooked(&shaft, &filled(&shaft, 2.5).unwrap().0, 2.5).0.is_some_and(|m| m.0.x.hypot(m.0.y) < 1.0));
+        assert_eq!(overlooked(&shaft, &filled(&shaft, 0.5).unwrap().0, 0.5), (None, None));
     }
 
     #[test]
@@ -612,19 +643,64 @@ mod tests {
     /// and with small ones it is there.
     #[test]
     fn what_the_elements_miss_is_told() {
-        // side by side, a hair apart: two closed bodies in one mesh
-        let mut part = block(DVec3::ZERO, DVec3::splat(20.0));
-        let fin = block(DVec3::new(20.5, 0.0, 0.0), DVec3::new(60.0, 20.0, 1.0));
-        let from = part.positions.len() as u32;
-        part.positions.extend(fin.positions);
-        part.indices.extend(fin.indices.iter().map(|i| i + from));
+        // side by side, a hair apart or more: two closed bodies in one mesh
+        let two = |gap: f64| {
+            let mut part = block(DVec3::ZERO, DVec3::splat(20.0));
+            let fin = block(DVec3::new(20.0 + gap, 0.0, 0.0), DVec3::new(59.5 + gap, 20.0, 1.0));
+            let from = part.positions.len() as u32;
+            part.positions.extend(fin.positions);
+            part.indices.extend(fin.indices.iter().map(|i| i + from));
+            part
+        };
+        let part = two(0.5);
         let mut s = Study::new(Material::STEEL, 8.0);
         s.fixed = vec![faces(&part, |p| p.z < 1e-6)];
         s.loads = vec![Load::Gravity { acceleration: DVec3::Z * -9810.0 }];
         let e = solve_on_surface(&part, &s).unwrap_err();
         assert!(e.contains("miss 9 %") && e.contains("smaller"), "{e}");
-        let r = solve_on_surface(&part, &Study { cell: 1.0, ..s }).unwrap();
+        // across a gap narrower than they are elements would join what is apart
+        let e = solve_on_surface(&part, &Study { cell: 1.0, ..s.clone() }).unwrap_err();
+        assert!(e.contains("a gap of the part is narrower"), "{e}");
+        let part = two(3.0);
+        let r = solve_on_surface(&part, &Study { cell: 1.0, fixed: vec![faces(&part, |p| p.z < 1e-6)], ..s }).unwrap();
         assert!((r.mass_g / (8790.0 * 7.85e-3) - 1.0).abs() < 1e-3, "{}", r.mass_g);
+    }
+
+    /// Beside a hole a bar is thinner than its elements: they were left out there, and its halves turned on six nodes
+    /// like a hinge. As a chain of two bars and the narrow piece (the hole square, 5 of 10) it lengthens by
+    /// F / E (90 / 100 + 10 / 50); what turns moves far more.
+    #[test]
+    fn a_wall_thinner_than_the_elements_is_there() {
+        let ring = |x0: f32, x1: f32, y0: f32, y1: f32| [[x0, y0], [x1, y0], [x1, y1], [x0, y1]];
+        let part = {
+            let mut m = TriMesh::default();
+            for z in [0.0, 10.0] { for r in [ring(0.0, 100.0, 0.0, 10.0), ring(45.0, 55.0, 2.5, 7.5)] { r.iter().for_each(|p| m.positions.push([p[0], p[1], z])); } }
+            let mut four = |a: u32, b: u32, c: u32, d: u32| m.indices.extend([a, b, c, a, c, d]);
+            for k in 0..4u32 {
+                let n = (k + 1) % 4;
+                four(k, k + 4, n + 4, n);
+                four(k + 8, n + 8, n + 12, k + 12);
+                four(k, n, n + 8, k + 8);
+                four(k + 4, k + 12, n + 12, n + 4);
+            }
+            m
+        };
+        assert!((construct_mesh::analyse(&part, 45.0).volume - 9500.0).abs() < 0.1);
+        let right = 1000.0 / 200_000.0 * (90.0 / 100.0 + 10.0 / 50.0);
+        for size in [4.0, 3.5, 3.0, 2.6, 2.0, 1.8] {
+            let mut s = Study::new(Material::STEEL, size);
+            s.fixed = vec![faces(&part, |p| p.x < 1e-6)];
+            s.loads = vec![Load::Force { patch: faces(&part, |p| p.x > 100.0 - 1e-6), force: DVec3::X * 1000.0 }];
+            let r = solve_on_surface(&part, &s);
+            println!("{size}: {:?}", r.as_ref().map(|r| (r.max_displacement / right, &r.notes)));
+            match r {
+                Ok(r) => {
+                    let far = r.max_displacement / right - 1.0;
+                    assert!(far.abs() < 0.06 || far < 0.12 && r.notes.iter().any(|n| n.contains("a piece of a thin wall is missing")), "{size}: {far} {:?}", r.notes)
+                }
+                Err(e) => assert!((e.contains("narrower") || e.contains("a thin wall near")) && size > 2.5, "{e}"),
+            }
+        }
     }
 
     #[test]

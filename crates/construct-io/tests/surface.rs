@@ -38,15 +38,19 @@ fn the_example_bracket_is_filled_and_studied() {
     }
 }
 
-/// A bar of 10 × 10 with a hole of 5 through it, pulled by 1000 N.
+/// A bar of 10 × 10, 60 long or as said, with a hole of 5 through its middle, pulled by 1000 N.
 fn bar(cell: &str) -> (construct_model::Document, construct_model::engine::Scene) {
+    bar_of(60, cell)
+}
+
+fn bar_of(long: u32, cell: &str) -> (construct_model::Document, construct_model::engine::Scene) {
     use construct_model::command::{Command, History};
     let text = r#"[
-        {"cmd":"add_feature","kind":{"Primitive":{"kind":{"Box":{"x":"60","y":"10","z":"10"}},"plane":{"Origin":"XY"},"origin":["0","0","0"],"op":"NewBody","targets":[]}}},
-        {"cmd":"add_feature","kind":{"Primitive":{"kind":{"Cylinder":{"radius":"2.5","height":"20"}},"plane":{"Origin":"XY"},"origin":["30","5","-5"],"op":"Cut","targets":[[1,0]]}}},
+        {"cmd":"add_feature","kind":{"Primitive":{"kind":{"Box":{"x":"LONG","y":"10","z":"10"}},"plane":{"Origin":"XY"},"origin":["0","0","0"],"op":"NewBody","targets":[]}}},
+        {"cmd":"add_feature","kind":{"Primitive":{"kind":{"Cylinder":{"radius":"2.5","height":"20"}},"plane":{"Origin":"XY"},"origin":["HALF","5","-5"],"op":"Cut","targets":[[1,0]]}}},
         {"cmd":"set_studies","studies":[{"name":"Pull","body":[1,0],"cell":"CELL","fixed":[{"body":[1,0],"name":"f1:-x"}],"loads":[{"Force":{"faces":[{"body":[1,0],"name":"f1:+x"}],"force":["1000","0","0"]}}]}]}]"#;
     let mut doc = construct_model::Document::new("bar");
-    let all: Vec<Command> = serde_json::from_str(&text.replace("CELL", cell)).unwrap();
+    let all: Vec<Command> = serde_json::from_str(&text.replace("CELL", cell).replace("LONG", &long.to_string()).replace("HALF", &(long / 2).to_string())).unwrap();
     History::new().apply_all(&mut doc, "bar", &all).unwrap();
     let mut e = Engine::new(Box::new(|| Box::new(construct_kernel_ogeom::OgeomSession::new())));
     let sc = e.recompute(&doc);
@@ -93,4 +97,35 @@ fn a_study_takes_the_best_elements_it_can() {
     for e in [StudyElements::Auto, StudyElements::Cubes, StudyElements::Surface] {
         assert!(of(&construct_model::StressStudy { fixed: vec![], elements: e, ..st.clone() }).err().is_some_and(|e| e.contains("held fixed")));
     }
+}
+
+/// Beside its hole the bar is 2.5 thick. Elements of 3 once left that out: its halves turned on six nodes, it moved
+/// 0.0094 mm where 0.00537 is right (with elements of 0.7 and by CalculiX with those of 1), and said 151 MPa.
+/// Now each size gives the movement or no answer, with the place; and a study that may takes cubes then.
+#[test]
+fn walls_beside_a_hole_are_there_or_told() {
+    use construct_model::StudyElements;
+    let mut refused = 0;
+    for cell in ["5 mm", "4 mm", "3.5 mm", "3 mm", "2.4 mm", "2 mm"] {
+        let (doc, sc) = bar_of(100, cell);
+        let mut st = doc.studies[0].clone();
+        st.elements = StudyElements::Surface;
+        match construct_io::stress_answer(&sc, &doc, &st) {
+            Ok(a) => {
+                println!("{cell}: moves {:.6} mm, {:.1} MPa", a.max_displacement, a.max_von_mises);
+                assert!((a.max_displacement / 0.005_374 - 1.0).abs() < 0.03 && a.max_von_mises < 1.15 * 43.1, "{cell}: {} {}", a.max_displacement, a.max_von_mises);
+            }
+            Err(e) => {
+                println!("{cell}: {e}");
+                assert!(e.contains("leave out a thin wall near (") || e.contains("by an edge or a corner alone"), "{e}");
+                refused += 1;
+                if refused == 1 {
+                    st.elements = StudyElements::Auto;
+                    let a = construct_io::stress_answer(&sc, &doc, &st).unwrap();
+                    assert!(a.kind == construct_fea::Kind::Cubes && a.notes[0].contains(&e), "{:?}", a.notes);
+                }
+            }
+        }
+    }
+    assert!(refused < 5, "small elements are enough");
 }

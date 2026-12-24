@@ -9,7 +9,7 @@ use std::collections::HashMap;
 
 /// The triangles of a surface by the cells of a grid they go near to, to find the nearest place on it.
 pub(crate) struct Surface {
-    tris: Vec<[DVec3; 3]>,
+    pub tris: Vec<[DVec3; 3]>,
     size: f64,
     by: HashMap<[i64; 3], Vec<u32>>,
 }
@@ -316,9 +316,21 @@ pub(crate) fn filled(mesh: &TriMesh, size: f64) -> Result<(TetMesh, usize), Stri
     let mut number: HashMap<(u32, u32), u32> = HashMap::new();
     let mut outer: Vec<bool> = vec![];
     let mut tets: Vec<[u32; 4]> = vec![];
+    // one with all its corners on the surface: within a thin wall it belongs to the part, over a hollow it does not
+    let thin: Vec<([u32; 4], DVec3)> = lattice
+        .par_iter()
+        .filter(|t| t.iter().all(|v| deep[*v as usize] == 0.0))
+        .filter_map(|t| {
+            let p = t.map(of);
+            let mid = p.iter().sum::<DVec3>() / 4.0;
+            (quality(p).abs() > 0.05 && surface.nearest(mid).is_none_or(|q| q.distance(mid) > 0.02 * size)).then_some((*t, mid))
+        })
+        .collect();
+    let inside = super::surface::within(mesh, &thin.iter().map(|t| t.1).collect::<Vec<_>>());
+    let thin: std::collections::HashSet<[u32; 4]> = thin.into_iter().zip(inside).filter(|t| t.1).map(|t| t.0.0).collect();
     for t in &lattice {
         let sign = t.map(|v| deep[v as usize]);
-        if sign.iter().all(|s| *s <= 0.0) {
+        if sign.iter().all(|s| *s <= 0.0) && !thin.contains(t) {
             continue;
         }
         let mut node = |a: u32, b: u32| {
@@ -355,6 +367,26 @@ pub(crate) fn filled(mesh: &TriMesh, size: f64) -> Result<(TetMesh, usize), Stri
             }
             _ => {}
         }
+    }
+    // a flake that hangs on the rest by an edge or a corner alone carries nothing, and turns there like a hinge
+    let piece = by_sides(&tets);
+    let mut volume: HashMap<u32, f64> = HashMap::new();
+    let one = |t: &[u32; 4]| { let p = t.map(|v| points[v as usize]); (p[1] - p[0]).cross(p[2] - p[0]).dot(p[3] - p[0]).abs() / 6.0 };
+    tets.iter().zip(&piece).for_each(|(t, p)| *volume.entry(*p).or_default() += one(t));
+    if volume.len() > 1 {
+        let mut most: HashMap<u32, f64> = HashMap::new();
+        tets.iter().zip(&piece).for_each(|(t, p)| t.iter().for_each(|v| { let m = most.entry(*v).or_default(); *m = m.max(volume[p]) }));
+        let hangs: std::collections::HashSet<u32> = tets.iter().zip(&piece).filter(|(t, p)| volume[p] < size.powi(3) && t.iter().any(|v| most[v] > volume[p])).map(|t| *t.1).collect();
+        let mut keep = piece.iter().map(|p| !hangs.contains(p));
+        tets.retain(|_| keep.next() == Some(true));
+        // and its nodes
+        let mut number = vec![u32::MAX; points.len()];
+        tets.iter().flatten().for_each(|v| number[*v as usize] = 0);
+        let kept: Vec<usize> = (0..points.len()).filter(|v| number[*v] == 0).collect();
+        kept.iter().enumerate().for_each(|(i, v)| number[*v] = i as u32);
+        points = kept.iter().map(|v| points[*v]).collect();
+        outer = kept.iter().map(|v| outer[*v]).collect();
+        tets.iter_mut().for_each(|t| *t = t.map(|v| number[v as usize]));
     }
     if tets.is_empty() {
         return Err("no elements fit in the part: take a smaller size".into());
@@ -421,6 +453,31 @@ pub(crate) fn filled(mesh: &TriMesh, size: f64) -> Result<(TetMesh, usize), Stri
         }
     }
     Ok((m, left))
+}
+
+/// Which piece each element belongs to, by what shares whole sides.
+pub(crate) fn by_sides(tets: &[[u32; 4]]) -> Vec<u32> {
+    let mut to: Vec<u32> = (0..tets.len() as u32).collect();
+    let root = |to: &mut Vec<u32>, mut a: u32| {
+        while to[a as usize] != a {
+            to[a as usize] = to[to[a as usize] as usize];
+            a = to[a as usize];
+        }
+        a
+    };
+    let mut seen: HashMap<[u32; 3], u32> = HashMap::new();
+    for (i, t) in tets.iter().enumerate() {
+        for s in [[0, 1, 2], [0, 1, 3], [1, 2, 3], [0, 2, 3]] {
+            let mut k = s.map(|n| t[n]);
+            k.sort_unstable();
+            if let Some(other) = seen.insert(k, i as u32) {
+                let (x, y) = (root(&mut to, other), root(&mut to, i as u32));
+                to[x.max(y) as usize] = x.min(y);
+            }
+        }
+    }
+    let mut number: HashMap<u32, u32> = HashMap::new();
+    (0..to.len() as u32).map(|i| { let r = root(&mut to, i); let next = number.len() as u32; *number.entry(r).or_insert(next) }).collect()
 }
 
 /// A side of four corners as two of three, across from its lowest number: the same from both sides of it.
