@@ -166,6 +166,98 @@ fn stiffness(p: &[DVec3; 10], d: &M6) -> SMatrix<f64, 30, 30> {
     k
 }
 
+/// The corners of a mesh, numbered by themselves, and its matrix seen from them.
+struct Corners {
+    /// By node the one or two corners it moves with.
+    of: Vec<[u32; 2]>,
+    number: Vec<u32>,
+    at: Vec<DVec3>,
+    rows: Vec<std::collections::BTreeMap<u32, f64>>,
+}
+
+struct Coarse {
+    of: Vec<[u32; 2]>,
+    levels: multigrid::Multigrid,
+    /// Which corners are held: they are in no equation but their own.
+    mine: Vec<[bool; 3]>,
+}
+
+impl Corners {
+    fn new(m: &TetMesh) -> Corners {
+        let mut number = vec![u32::MAX; m.nodes.len()];
+        let mut at = vec![];
+        for t in &m.tets {
+            for v in &t[..4] {
+                if number[*v as usize] == u32::MAX {
+                    number[*v as usize] = at.len() as u32;
+                    at.push(m.nodes[*v as usize]);
+                }
+            }
+        }
+        let mut of: Vec<[u32; 2]> = number.iter().map(|n| [*n; 2]).collect();
+        for t in &m.tets {
+            for (k, e) in MIDDLE.into_iter().enumerate() {
+                of[t[4 + k] as usize] = e.map(|c| number[t[c] as usize]);
+            }
+        }
+        Corners { of, number, rows: vec![Default::default(); 3 * at.len()], at }
+    }
+
+    fn add(&mut self, tets: &[[u32; 10]], each: &[SMatrix<f64, 30, 30>], held: &[[bool; 3]]) {
+        // how the ten nodes move with the four corners
+        let mut q = SMatrix::<f64, 10, 4>::zeros();
+        (0..4).for_each(|i| q[(i, i)] = 1.0);
+        MIDDLE.into_iter().enumerate().for_each(|(k, e)| e.into_iter().for_each(|c| q[(4 + k, c)] = 0.5));
+        let done: Vec<SMatrix<f64, 12, 12>> = tets
+            .par_iter()
+            .zip(each)
+            .map(|(t, k)| {
+                let mut p = SMatrix::<f64, 30, 12>::zeros();
+                for (i, n) in t.iter().enumerate() {
+                    for a in (0..3).filter(|a| !held[*n as usize][*a]) {
+                        (0..4).filter(|c| !held[t[*c] as usize][a]).for_each(|c| p[(3 * i + a, 3 * c + a)] = q[(i, c)]);
+                    }
+                }
+                p.transpose() * k * p
+            })
+            .collect();
+        for (t, k) in tets.iter().zip(done) {
+            let at: [usize; 12] = std::array::from_fn(|i| 3 * self.number[t[i / 3] as usize] as usize + i % 3);
+            for i in 0..12 {
+                for j in 0..12 {
+                    if k[(i, j)] != 0.0 {
+                        *self.rows[at[i]].entry(at[j] as u32).or_default() += k[(i, j)];
+                    }
+                }
+            }
+        }
+    }
+
+    fn done(self, held: &[[bool; 3]]) -> Coarse {
+        let mut mine = vec![[false; 3]; self.at.len()];
+        self.number.iter().zip(held).filter(|n| *n.0 != u32::MAX).for_each(|(n, h)| mine[*n as usize] = *h);
+        let wide = self.rows.len();
+        let rows = self.rows.into_iter().enumerate().map(|(i, r)| if mine[i / 3][i % 3] || r.is_empty() { vec![(i as u32, 1.0)] } else { r.into_iter().collect() }).collect();
+        Coarse { of: self.of, levels: multigrid::Multigrid::new(multigrid::Sparse::from_rows(rows, wide), &self.at, &mine), mine }
+    }
+}
+
+impl Coarse {
+    fn up(&self, x: &[f64], held: &[[bool; 3]]) -> Vec<f64> {
+        self.of.par_iter().zip(held).flat_map_iter(|([a, b], h)| [0, 1, 2].map(|k| if h[k] { 0.0 } else { (x[3 * *a as usize + k] + x[3 * *b as usize + k]) / 2.0 })).collect()
+    }
+
+    fn down(&self, r: &[f64], held: &[[bool; 3]]) -> Vec<f64> {
+        let mut out = vec![0.0; 3 * self.mine.len()];
+        for ((c, h), r) in self.of.iter().zip(held).zip(r.chunks_exact(3)) {
+            for k in (0..3).filter(|k| !h[*k]) {
+                c.iter().filter(|c| !self.mine[**c as usize][k]).for_each(|c| out[3 * *c as usize + k] += r[k] / 2.0);
+            }
+        }
+        out
+    }
+}
+
 /// What a study with these elements found.
 #[derive(Debug, Clone)]
 pub struct TetResults {
@@ -220,9 +312,18 @@ pub(crate) fn solve_warm(m: &TetMesh, material: &Material, given: &[(u32, usize,
         k.from.push(k.at.len());
     }
     k.v = vec![[0.0; 9]; k.at.len()];
+    let mut held = vec![[false; 3]; n];
+    let mut u = vec![DVec3::ZERO; n];
+    for (node, a, v) in given {
+        held[*node as usize][*a] = true;
+        u[*node as usize][*a] = *v;
+    }
+    // the same with the corners alone, middles moving halfway between them: the first coarse level
+    let mut coarse = Corners::new(m);
     // some at a time, for the memory, and added up in order, so that the threads do not matter
     for some in m.tets.chunks(4096) {
         let done: Vec<_> = some.par_iter().map(|t| stiffness(&m.corners(t), &d)).collect();
+        coarse.add(some, &done, &held);
         for (t, ke) in some.iter().zip(done) {
             for (i, a) in t.iter().enumerate() {
                 let row = k.from[*a as usize]..k.from[*a as usize + 1];
@@ -236,12 +337,6 @@ pub(crate) fn solve_warm(m: &TetMesh, material: &Material, given: &[(u32, usize,
                 }
             }
         }
-    }
-    let mut held = vec![[false; 3]; n];
-    let mut u = vec![DVec3::ZERO; n];
-    for (node, a, v) in given {
-        held[*node as usize][*a] = true;
-        u[*node as usize][*a] = *v;
     }
     let free = |i: usize, v: DVec3| DVec3::from_array([0, 1, 2].map(|a| if held[i][a] { 0.0 } else { v[a] }));
     let times = |x: &[DVec3]| -> Vec<DVec3> {
@@ -266,7 +361,22 @@ pub(crate) fn solve_warm(m: &TetMesh, material: &Material, given: &[(u32, usize,
             b.try_inverse().unwrap_or_else(Matrix3::identity)
         })
         .collect();
-    let ease = |r: &[DVec3]| -> Vec<DVec3> { r.par_iter().zip(&own).enumerate().map(|(i, (r, b))| { let v = b * nalgebra::Vector3::new(r.x, r.y, r.z); free(i, DVec3::new(v.x, v.y, v.z)) }).collect() };
+    let flat = |v: &[DVec3]| -> Vec<f64> { v.iter().flat_map(|v| v.to_array()).collect() };
+    let nodes = |v: &[f64]| -> Vec<DVec3> { v.chunks_exact(3).map(DVec3::from_slice).collect() };
+    let over = |r: &[f64]| -> Vec<f64> {
+        r.par_chunks(3).zip(&own).enumerate().flat_map_iter(|(i, (r, b))| { let v = b * nalgebra::Vector3::new(r[0], r[1], r[2]); free(i, DVec3::new(v.x, v.y, v.z)).to_array() }).collect()
+    };
+    let through = |x: &[f64]| -> Vec<f64> { flat(&times(&nodes(x)).into_iter().enumerate().map(|(i, v)| free(i, v)).collect::<Vec<_>>()) };
+    let grid = coarse.done(&held);
+    let most_of = multigrid::stretch(3 * n, |x| over(&through(x)));
+    let ease = |r: &[DVec3]| -> Vec<DVec3> {
+        let b = flat(r);
+        let mut x = multigrid::smooth(3, most_of, &b, None, through, over);
+        let left: Vec<f64> = b.iter().zip(through(&x)).map(|(b, a)| b - a).collect();
+        let more = grid.down(&left, &held);
+        x.iter_mut().zip(grid.up(&grid.levels.solve(&more), &held)).for_each(|(x, m)| *x += m);
+        nodes(&multigrid::smooth(3, most_of, &b, Some(x), through, over))
+    };
     // in pieces of one size, whatever the threads
     let dot = |a: &[DVec3], b: &[DVec3]| a.par_chunks(4096).zip(b.par_chunks(4096)).map(|(a, b)| a.iter().zip(b).map(|(a, b)| a.dot(*b)).sum::<f64>()).collect::<Vec<_>>().iter().sum::<f64>();
     let mut r: Vec<DVec3> = times(&u).into_iter().zip(&force).enumerate().map(|(i, (k, f))| free(i, *f - k)).collect();

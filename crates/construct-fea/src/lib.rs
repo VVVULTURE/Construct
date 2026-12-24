@@ -22,6 +22,7 @@ mod grid;
 mod tet;
 mod fill;
 mod surface;
+mod multigrid;
 pub use fill::tetrahedra;
 pub use surface::{SurfaceResults, solve_on_surface};
 pub use tet::{TetMesh, TetResults, push_on, solve_tets};

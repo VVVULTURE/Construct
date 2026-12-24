@@ -411,4 +411,26 @@ mod tests {
         assert!(no(&|s| s.loads = vec![Load::Force { patch: vec![[DVec3::splat(500.0), DVec3::splat(501.0), DVec3::new(500.0, 501.0, 502.0)]], force: DVec3::X }]).contains("no elements lie on a loaded face"));
         assert!(no(&|s| s.loads = vec![Load::Gravity { acceleration: DVec3::splat(f64::NAN) }]).contains("finite"));
     }
+
+    /// 100 × 20 × 20 with ever smaller elements: how long it takes, and that the steps hardly grow.
+    #[test]
+    #[ignore = "a measurement, a minute optimised"]
+    fn large_studies_settle_in_few_steps() {
+        let b = block(DVec3::ZERO, DVec3::new(100.0, 20.0, 20.0));
+        let mut most = 0;
+        for size in [3.0, 2.0, 1.4, 1.0] {
+            let mut s = Study::new(Material::STEEL, size);
+            s.fixed = vec![faces(&b, |p| p.x < 1e-6)];
+            s.loads = vec![Load::Gravity { acceleration: DVec3::Z * -9810.0 }];
+            let t = std::time::Instant::now();
+            filled(&b, size).unwrap();
+            let fill = t.elapsed();
+            let t = std::time::Instant::now();
+            let r = solve_on_surface(&b, &s).unwrap();
+            println!("{size} mm: {} nodes, {} elements, {} steps, {fill:.1?} to fill, {:.1?} in all, moves {:.6e}", r.mesh.nodes.len(), r.mesh.tets.len(), r.at.iterations, t.elapsed(), r.max_displacement);
+            assert!(r.at.converged);
+            most = most.max(r.at.iterations);
+        }
+        assert!(most < 60, "{most}");
+    }
 }
