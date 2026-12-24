@@ -103,6 +103,7 @@ FEATURE_STATUS honest; work at low priority (the user may be gaming).
 - [x] Balloons that can be moved, properties in the drawing's parts list (DW-05, CP-08)
 - [x] Broken views (DW-01)
 - [x] Arc length, chamfer and jogged radius dimensions (DW-02)
+- [x] Jogged lengths (DW-02)
 - [x] Materials of your own, and appearances on single faces (CP-09)
 - [x] **Check the package's result the same way** when it comes back, then bring it in. Its gravity broke shape
       optimisation, free parts got absurd answers, support gaps ate the dense layers, and its lattice did not

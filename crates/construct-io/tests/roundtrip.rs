@@ -503,10 +503,10 @@ fn a_saved_drawing_cuts_enlarges_and_follows_the_model() {
     let front = drawn.edges[bottom].to_ref();
     let dim = |view, kind| DrawingDim { view, kind, offset: [0.0, -15.0], prefix: String::new(), suffix: String::new(), tolerance: None };
     d.dims = vec![
-        dim(ViewKind::Front, DimKind::Linear { a: left.clone(), b: right, dir: DimDir::Horizontal }),
+        dim(ViewKind::Front, DimKind::Linear { a: left.clone(), b: right, dir: DimDir::Horizontal, jog: false }),
         dim(ViewKind::Top, DimKind::Round { edge: hole.clone(), diameter: true, jog: false }),
-        dim(ViewKind::Top, DimKind::Linear { a: left, b: PointRef::Centre(hole), dir: DimDir::Horizontal }),
-        dim(ViewKind::Top, DimKind::Between { a: front, b: back }),
+        dim(ViewKind::Top, DimKind::Linear { a: left, b: PointRef::Centre(hole), dir: DimDir::Horizontal, jog: false }),
+        dim(ViewKind::Top, DimKind::Between { a: front, b: back, jog: false }),
         dim(ViewKind::Front, DimKind::Ordinate { origin: ord.1, at: ord.0, dir: DimDir::Horizontal }),
     ];
     d.dims[4].prefix = "ORD ".into();
@@ -1716,7 +1716,7 @@ fn a_long_part_is_drawn_broken() {
     d.spec.breaks = vec![Break { along: Along::X, from: 60.0, to: 340.0 }];
     let drawn = construct_io::drawing::draw(&mut e, &scene, &doc, &d, &mut Default::default()).unwrap();
     let hole = |x: f64| PointRef::Centre(drawn.edges.iter().find(|o| o.info.circle.is_some_and(|c| c.0.x == x && c.0.z > 19.0)).unwrap().to_ref());
-    d.dims = vec![DrawingDim { view: ViewKind::Top, kind: DimKind::Linear { a: hole(20.0), b: hole(380.0), dir: construct_drawing::DimDir::Horizontal }, offset: [0.0, 30.0], prefix: "C ".into(), suffix: String::new(), tolerance: None }];
+    d.dims = vec![DrawingDim { view: ViewKind::Top, kind: DimKind::Linear { a: hole(20.0), b: hole(380.0), dir: construct_drawing::DimDir::Horizontal, jog: true }, offset: [0.0, 30.0], prefix: "C ".into(), suffix: String::new(), tolerance: None }];
     let (page, faults) = drawn.page(&d).unwrap();
     assert!(faults.is_empty(), "{faults:?}");
     let texts: Vec<&str> = page.items.iter().filter_map(|i| if let Item::Text { text, .. } = i { Some(text.as_str()) } else { None }).collect();

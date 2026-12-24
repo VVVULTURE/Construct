@@ -229,7 +229,8 @@ pub enum DimDir {
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum DimShape {
-    Linear { a: DVec3, b: DVec3, dir: DimDir },
+    /// `jog` puts a zigzag in the line, for a length not drawn to scale.
+    Linear { a: DVec3, b: DVec3, dir: DimDir, jog: bool },
     /// How far `at` is from `origin`, across or up, written at the end of a line from `at`.
     Ordinate { origin: DVec3, at: DVec3, dir: DimDir },
     /// `jog` breaks the line of a radius sideways, for one whose centre is far off.
@@ -1065,6 +1066,11 @@ fn flat(a: &Axes, d: DVec3) -> bool {
 
 const BROKEN: &str = "the view is broken across it: move the break, or use a detail or another view";
 
+/// How long an arrowhead is with a little line after it, and the zigzag of a jogged length, in
+/// sheet mm.
+const ARROW: f64 = 4.0;
+const ZIG: f64 = 6.0;
+
 /// From the middle of a box to its side, along the unit vector `d`.
 fn box_edge(half: DVec2, d: DVec2) -> f64 {
     (half.x / d.x.abs().max(1e-9)).min(half.y / d.y.abs().max(1e-9))
@@ -1108,7 +1114,7 @@ pub fn dimension(spec: &Spec, v: &Placed, d: &Dim) -> Result<(Vec<Item>, DimBox)
     let mut items = Vec::new();
     let full = |sym: &str, value: f64, size: bool| Words::of(spec, d, sym, value, false, size);
     // the straight kind: between two sheet points along `u`
-    let mut straight = |a: DVec2, b: DVec2, u: DVec2, text: Words| {
+    let mut straight = |a: DVec2, b: DVec2, u: DVec2, jog: bool, text: Words| {
         let n = u.perp();
         let mid = (a + b) / 2.0;
         let level = mid.dot(n) + d.offset.dot(n);
@@ -1130,9 +1136,20 @@ pub fn dimension(spec: &Spec, v: &Placed, d: &Dim) -> Result<(Vec<Item>, DimBox)
         let inside = s1 - s0 > 7.0;
         let (l0, l1) = if inside { (s0, s1) } else { (s0 - 6.0, s1 + 6.0) };
         let (l0, l1) = (l0.min(ts), l1.max(ts));
-        for (p, q) in [(l0, ts - gap), (ts + gap, l1)] {
+        let runs = [(l0, ts - gap), (ts + gap, l1)];
+        // the zigzag goes in the longer stretch between the arrows, where it fits
+        let open = runs.map(|(p, q)| (p.max(s0) + ARROW, q.min(s1) - ARROW));
+        let k = usize::from(open[1].1 - open[1].0 > open[0].1 - open[0].0);
+        let jogged = jog && inside && open[k].1 - open[k].0 > ZIG;
+        for (i, (p, q)) in runs.into_iter().enumerate() {
             if q > p {
-                items.push(line(vec![o + u * p, o + u * q], Pen::Thin));
+                let mut pts = vec![o + u * p];
+                if jogged && i == k {
+                    let m = (open[k].0 + open[k].1) / 2.0;
+                    pts.extend([(-0.5, 0.0), (-0.25, 0.4), (0.25, -0.4), (0.5, 0.0)].map(|(x, y)| o + (u * x + u.perp() * y) * ZIG + u * m));
+                }
+                pts.push(o + u * q);
+                items.push(line(pts, Pen::Thin));
             }
         }
         for (tip, w) in [(s0, 1.0), (s1, -1.0)] {
@@ -1143,7 +1160,7 @@ pub fn dimension(spec: &Spec, v: &Placed, d: &Dim) -> Result<(Vec<Item>, DimBox)
         DimBox { id: d.id, anchor: mid, centre: t, half }
     };
     let b = match &d.shape {
-        DimShape::Linear { a, b, dir } => {
+        DimShape::Linear { a, b, dir, jog } => {
             if v.kind == ViewKind::Iso || matches!(v.kind, ViewKind::Detail(n) if spec.details.iter().any(|x| x.name == n && x.of == ViewKind::Iso)) {
                 return Err("lengths are not true in an isometric view".into());
             }
@@ -1158,7 +1175,7 @@ pub fn dimension(spec: &Spec, v: &Placed, d: &Dim) -> Result<(Vec<Item>, DimBox)
             if value < 1e-9 {
                 return Err("the two points are level in this direction".into());
             }
-            straight(at(*a), at(*b), u, full("", value, true)?)
+            straight(at(*a), at(*b), u, *jog, full("", value, true)?)
         }
         DimShape::Ordinate { origin, at: to, dir } => {
             if v.kind == ViewKind::Iso || matches!(v.kind, ViewKind::Detail(n) if spec.details.iter().any(|x| x.name == n && x.of == ViewKind::Iso)) {
@@ -1245,7 +1262,7 @@ pub fn dimension(spec: &Spec, v: &Placed, d: &Dim) -> Result<(Vec<Item>, DimBox)
                 let w = ax.project(axis).normalize_or(DVec2::X).perp();
                 let w = if w.x < -1e-9 || (w.x.abs() <= 1e-9 && w.y < 0.0) { -w } else { w };
                 let rim = |s: f64| v.to_sheet(mid + w * radius * s);
-                straight(if *diameter { rim(-1.0) } else { c }, rim(1.0), w, text)
+                straight(if *diameter { rim(-1.0) } else { c }, rim(1.0), w, false, text)
             }
         }
         DimShape::Arc { centre, axis, radius, ends, on } => {
@@ -1952,7 +1969,7 @@ mod tests {
         let dim = |id, view, shape| Dim { id, view, shape, offset: DVec2::new(0.0, 12.0), prefix: String::new(), suffix: String::new(), tolerance: None, label: None };
         let (o, far) = (DVec3::ZERO, DVec3::new(30.0, 5.0, 40.0));
         let mut spec = Spec { dimensions: false, ..Default::default() };
-        let linear = |dir| DimShape::Linear { a: o, b: far, dir };
+        let linear = |dir| DimShape::Linear { a: o, b: far, dir, jog: false };
         let round = |axis, diameter| DimShape::Round { centre: o, axis, radius: 6.25, diameter, jog: false };
         spec.dims = vec![
             dim(0, ViewKind::Front, linear(DimDir::Horizontal)),
@@ -1980,6 +1997,41 @@ mod tests {
         spec.decimals = 2;
         let (page, _) = compose(&views, &spec).unwrap();
         assert!(texts(&page).contains(&"1.97") && texts(&page).iter().any(|t| t.contains("UNITS in")));
+    }
+
+    /// The zigzag stands in the open part of the line, clear of arrows and text, and says the
+    /// true size; without room the line is plain.
+    #[test]
+    fn jogged_lengths() {
+        let views = block();
+        let make = |x: f64, z: f64, offset: DVec2, jog| {
+            let shape = DimShape::Linear { a: DVec3::ZERO, b: DVec3::new(x, 0.0, z), dir: DimDir::Aligned, jog };
+            let d = Dim { id: 0, view: ViewKind::Front, shape, offset, prefix: String::new(), suffix: String::new(), tolerance: None, label: None };
+            let spec = Spec { dimensions: false, scale: Some(1.0), dims: vec![d], ..Default::default() };
+            let (page, faults) = compose(&views, &spec).unwrap();
+            assert!(faults.is_empty(), "{faults:?}");
+            page
+        };
+        let bent = |p: &Page| p.items.iter().filter_map(|i| match i { Item::Line { pts, pen: Pen::Thin, .. } if pts.len() == 6 => Some(pts.clone()), _ => None }).collect::<Vec<_>>();
+        for (x, z, offset) in [(60.0, 0.0, [0.0, 12.0]), (60.0, 0.0, [15.0, -12.0]), (60.0, 0.0, [50.0, 12.0]), (0.0, 60.0, [12.0, 0.0]), (48.0, 36.0, [-6.0, 8.0])] {
+            let (page, plain) = (make(x, z, offset.into(), true), make(x, z, offset.into(), false));
+            assert!(bent(&plain).is_empty() && texts(&page).contains(&"60") && texts(&plain) == texts(&page));
+            let z6 = bent(&page);
+            assert_eq!(z6.len(), 1, "{offset:?}");
+            let (p, b) = (&z6[0], &page.dims[0]);
+            let (u, tip) = ((p[5] - p[0]).normalize(), page.views.iter().find(|v| v.kind == ViewKind::Front).unwrap().to_sheet(DVec2::ZERO));
+            // both ends of the line stay level, the middle goes to either side
+            assert!((p[1] - p[0]).perp_dot(u).abs() < 1e-9 && (p[4] - p[0]).perp_dot(u).abs() < 1e-9);
+            assert!((p[2] - p[0]).perp_dot(u) * (p[3] - p[0]).perp_dot(u) < -1.0);
+            for q in &p[1..5] {
+                let s = (*q - tip).dot(u);
+                assert!(s > 3.5 && s < 56.5, "{offset:?} {s}");
+                assert!((*q - b.centre).abs().cmpgt(b.half).any(), "{offset:?} {q}");
+            }
+        }
+        // too short for one beside the text
+        assert!(bent(&make(16.0, 0.0, DVec2::new(0.0, 12.0), true)).is_empty());
+        assert!(bent(&make(5.0, 0.0, DVec2::new(0.0, 12.0), true)).is_empty());
     }
 
     /// A table hangs from where it stands, its words inside their cells.
@@ -2110,7 +2162,7 @@ mod tests {
         let round = |x: f64, axis| DimShape::Round { centre: p(x, 10.0), axis, radius: 8.0, diameter: true, jog: false };
         let angle = |a: [DVec3; 2]| DimShape::Angle { a, b: [p(0.0, 0.0), p(0.0, 20.0)] };
         spec.dims = vec![
-            dim(0, DimShape::Linear { a: p(10.0, 0.0), b: p(290.0, 0.0), dir: DimDir::Horizontal }),
+            dim(0, DimShape::Linear { a: p(10.0, 0.0), b: p(290.0, 0.0), dir: DimDir::Horizontal, jog: false }),
             dim(1, angle([p(0.0, 0.0), p(300.0, 0.0)])),
             dim(2, angle([p(40.0, 0.0), p(260.0, 20.0)])),
             dim(3, round(20.0, DVec3::Y)),
@@ -2272,7 +2324,7 @@ mod tests {
     fn a_dimensions_text_goes_where_it_is_put() {
         let views = block();
         let mut spec = Spec { dimensions: false, ..Default::default() };
-        spec.dims = vec![Dim { id: 9, view: ViewKind::Front, shape: DimShape::Linear { a: DVec3::ZERO, b: DVec3::new(60.0, 0.0, 0.0), dir: DimDir::Horizontal }, offset: DVec2::new(7.0, -11.0), prefix: String::new(), suffix: String::new(), tolerance: None, label: None }];
+        spec.dims = vec![Dim { id: 9, view: ViewKind::Front, shape: DimShape::Linear { a: DVec3::ZERO, b: DVec3::new(60.0, 0.0, 0.0), dir: DimDir::Horizontal, jog: false }, offset: DVec2::new(7.0, -11.0), prefix: String::new(), suffix: String::new(), tolerance: None, label: None }];
         let (page, _) = compose(&views, &spec).unwrap();
         let b = &page.dims[0];
         assert!(b.id == 9 && (b.centre - b.anchor - DVec2::new(7.0, -11.0)).length() < 1e-9);

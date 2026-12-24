@@ -262,20 +262,20 @@ fn measure(drawn: &Drawn, d: &Drawing, v: &Placed, tool: SheetTool, picks: &[Pic
                 _ if out.y > out.x => DimDir::Horizontal,
                 _ => DimDir::Vertical,
             };
-            DimKind::Linear { a: a.clone(), b: b.clone(), dir }
+            DimKind::Linear { a: a.clone(), b: b.clone(), dir, jog: false }
         }
         [Pick::Edge(i, _)] => {
             let e = &drawn.edges[*i];
             match e.info.circle {
                 // a whole circle or more than half of one by its diameter, an arc by its radius
                 Some((_, _, r)) => DimKind::Round { edge: e.to_ref(), diameter: drawn.round_length(e) > std::f64::consts::PI * r * 1.001, jog: false },
-                None => DimKind::Linear { a: drawn.end_ref(*i, false), b: drawn.end_ref(*i, true), dir: DimDir::Aligned },
+                None => DimKind::Linear { a: drawn.end_ref(*i, false), b: drawn.end_ref(*i, true), dir: DimDir::Aligned, jog: false },
             }
         }
         [Pick::Edge(i, a), Pick::Edge(j, b)] => {
             let ax = sheet::axes(&d.spec, v.kind).ok()?;
             let [da, db] = [i, j].map(|k| ax.project(drawn.edges[*k].info.end - drawn.edges[*k].info.start).normalize_or_zero());
-            if da.perp_dot(db).abs() < 1e-6 { DimKind::Between { a: a.clone(), b: b.clone() } } else { DimKind::Angle { a: a.clone(), b: b.clone() } }
+            if da.perp_dot(db).abs() < 1e-6 { DimKind::Between { a: a.clone(), b: b.clone(), jog: false } } else { DimKind::Angle { a: a.clone(), b: b.clone() } }
         }
         _ => return None,
     };
@@ -358,7 +358,7 @@ fn placed_at(drawn: &Drawn, d: &Drawing, v: &Placed, mut x: DrawingDim, cursor: 
 fn run_start(drawn: &Drawn, d: &Drawing, v: &Placed, tool: SheetTool, picks: &[Pick], cursor: DVec2) -> Option<Vec<DrawingDim>> {
     let [Pick::Point(_, pa), Pick::Point(_, pb)] = picks else { return None };
     let mut x = measure(drawn, d, v, SheetTool::Dim, picks, cursor)?;
-    let DimKind::Linear { a, b, dir } = &mut x.kind else { return None };
+    let DimKind::Linear { a, b, dir, .. } = &mut x.kind else { return None };
     if *dir == DimDir::Aligned {
         let w = (*pb - *pa).abs();
         *dir = if w.x >= w.y { DimDir::Horizontal } else { DimDir::Vertical };
@@ -407,7 +407,7 @@ fn run_next(drawn: &Drawn, d: &Drawing, v: &Placed, page: &Page, run: &[usize], 
             let out = if (lead.centre - lead.anchor).dot(n) < 0.0 { -1.0 } else { 1.0 };
             level += out * (2.0 * line.half.dot(n) + 2.0).max(8.0);
         }
-        let x = new(DimKind::Linear { a: from.clone(), b: to.clone(), dir });
+        let x = new(DimKind::Linear { a: from.clone(), b: to.clone(), dir, jog: false });
         return placed_at(drawn, d, v, x, u * (start + at).dot(u) / 2.0 + n * level);
     }
     let x = new(DimKind::Ordinate { origin: from.clone(), at: to.clone(), dir });
@@ -1501,6 +1501,10 @@ impl App {
                     });
                 }
                 _ => {}
+            }
+            if let DimKind::Linear { jog, .. } | DimKind::Between { jog, .. } = &mut x.kind {
+                let r = ui.checkbox(jog, "Jogged line").on_hover_text("A zigzag in the line, for a length that is not drawn to scale. Needs room beside the text");
+                marks.push(("dim-jog-line".into(), r.rect));
             }
             ui.horizontal(|ui| {
                 ui.label("Before");

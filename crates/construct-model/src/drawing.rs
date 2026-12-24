@@ -114,11 +114,23 @@ pub enum PointRef {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum DimKind {
-    Linear { a: PointRef, b: PointRef, dir: DimDir },
+    Linear {
+        a: PointRef,
+        b: PointRef,
+        dir: DimDir,
+        /// A zigzag in its line, for a length not drawn to scale.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        jog: bool,
+    },
     /// How far `at` is from a shared `origin`, across or up.
     Ordinate { origin: PointRef, at: PointRef, dir: DimDir },
     /// The distance between two edges that are parallel in the view.
-    Between { a: EdgeRef, b: EdgeRef },
+    Between {
+        a: EdgeRef,
+        b: EdgeRef,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        jog: bool,
+    },
     Round {
         edge: EdgeRef,
         diameter: bool,

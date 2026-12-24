@@ -339,9 +339,9 @@ impl Drawn {
         };
         let mut label = None;
         let shape = match &d.kind {
-            DimKind::Linear { a, b, dir } => DimShape::Linear { a: self.point(a)?, b: self.point(b)?, dir: *dir },
+            DimKind::Linear { a, b, dir, jog } => DimShape::Linear { a: self.point(a)?, b: self.point(b)?, dir: *dir, jog: *jog },
             DimKind::Ordinate { origin, at, dir } => DimShape::Ordinate { origin: self.point(origin)?, at: self.point(at)?, dir: *dir },
-            DimKind::Between { a, b } => {
+            DimKind::Between { a, b, jog } => {
                 let ax = sheet::axes(spec, d.view)?;
                 let (a, b) = (line(a)?, line(b)?);
                 let (da, db) = (ax.project(a[1] - a[0]), ax.project(b[1] - b[0]));
@@ -351,7 +351,7 @@ impl Drawn {
                 // square across from the middle of one to the other
                 let m = (a[0] + a[1]) / 2.0;
                 let t = ax.project(m - b[0]).dot(db) / db.length_squared();
-                DimShape::Linear { a: m, b: b[0] + (b[1] - b[0]) * t, dir: DimDir::Aligned }
+                DimShape::Linear { a: m, b: b[0] + (b[1] - b[0]) * t, dir: DimDir::Aligned, jog: *jog }
             }
             DimKind::Round { edge, diameter, jog } => {
                 let e = self.find(edge).ok_or("the edge it was on is gone")?;

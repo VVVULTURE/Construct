@@ -45,6 +45,7 @@ Every push to `main` publishes a GitHub Release, versioned `<crate version>.<bui
 * Motion Study, under ASSEMBLE: move several joints, each on its own timing, play it and find where parts collide.
 * Hole: counterbore and countersink in the dialog (they were only in files and scripts), and holes without a sketch, measured from two edges or over points and round edges.
 * Drawings: bolt circles, a switch beside Centre lines.
+* Drawings: Jogged line, a switch on a selected length that puts a zigzag in its line.
 * Repair, under MODIFY: mends damaged imported bodies (faces the wrong way round, gaps, missing flat faces) and makes closed surfaces solid. It says what it mended and what is left. A file that comes in damaged says so.
 * IGES files with open surfaces can be imported.
 * Isolate, in the right-click menu of bodies and components, shows them alone for a while. `V` hides or shows what is selected.
