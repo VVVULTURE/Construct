@@ -21,6 +21,9 @@ pub(super) struct CalloutUi {
 /// Pixels to a millimetre of the symbols, which are as large as on a sheet.
 const SCALE: f64 = 3.6;
 
+/// The colour of those that point at the far side.
+const FAINT: Color32 = Color32::from_rgb(122, 132, 148);
+
 /// What a tool puts on the model.
 fn symbol(tool: &str, letter: char) -> Option<AnnotationKind> {
     Some(match tool {
@@ -191,7 +194,9 @@ impl App {
             let label = from + offset;
             let (Some(tip), Some(at)) = (px(from), px(label)) else { continue };
             let sel = self.callouts.sel == Some(i);
-            let ink = if sel { Color32::from_rgb(255, 196, 90) } else { Color32::from_rgb(214, 232, 255) };
+            // fainter where all it points at is behind the model
+            let behind = !sel && p.tips.iter().all(|t| self.covered(&s, *t));
+            let ink = if sel { Color32::from_rgb(255, 196, 90) } else if behind { FAINT } else { Color32::from_rgb(214, 232, 255) };
             let off = DVec2::new(f64::from(at.x - tip.x), f64::from(tip.y - at.y)) / SCALE;
             let to = |q: DVec2| tip + egui::vec2((q.x * SCALE) as f32, (-q.y * SCALE) as f32);
             let mm = |q: egui::Pos2| DVec2::new(f64::from(q.x - tip.x), f64::from(tip.y - q.y)) / SCALE;
@@ -270,6 +275,17 @@ impl App {
             self.callouts_done();
             self.callouts.sel = None;
         }
+    }
+
+    /// Whether some of the model is between the eye and a place on it.
+    fn covered(&self, s: &Scene, p: DVec3) -> bool {
+        let size = self.viewport_size;
+        let Some(px) = self.cam.project(p, size) else { return false };
+        let (o, d) = self.cam.ray(px, size);
+        let far = (p - o).dot(d) / d.length_squared();
+        // (the place is on a face itself, and edges have two)
+        let room = 2e-3 * f64::from(self.model_extent) / d.length();
+        matches!(pick::pick_face(s, o, d), Some(Hit::Face { t, .. }) if t < far - room)
     }
 
     /// The panel of the one selected. Whether there is one.
@@ -474,6 +490,20 @@ mod tests {
         r.key(egui::Key::Z, egui::Modifiers::COMMAND);
         frames(&mut r);
         assert_eq!(r.a.doc.callouts.len(), 6);
+        // what is seen from here and what is not, from both sides
+        let s = r.a.scene.clone().unwrap();
+        let places = [([5.0, 5.0, 10.0], [5.0, 5.0, 0.0]), ([5.0, 0.0, 5.0], [5.0, 10.0, 5.0]), ([5.0, 0.0, 10.0], [5.0, 10.0, 0.0])];
+        for (yaw, pitch) in [(r.a.cam.yaw, r.a.cam.pitch), (r.a.cam.yaw + 2.0, -r.a.cam.pitch)] {
+            (r.a.cam.yaw, r.a.cam.pitch) = (yaw, pitch);
+            let eye = r.a.cam.eye_dir();
+            for (a, b) in places.map(|(a, b)| (DVec3::from(a), DVec3::from(b))) {
+                // of two places across the cube the one nearer the eye is seen
+                let (near, far) = if (a - b).dot(eye) > 0.0 { (a, b) } else { (b, a) };
+                if (a - b).dot(eye).abs() > 3.0 {
+                    assert!(!r.a.covered(&s, near) && r.a.covered(&s, far), "{near} {far} from {eye}");
+                }
+            }
+        }
         // the cube grows: sizes follow, where they are not they say why
         let id = r.a.doc.features[0].id;
         r.a.apply(Command::EditFeature { id, kind: sized("12") });
