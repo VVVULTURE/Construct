@@ -53,6 +53,9 @@ mod props;
 mod looks;
 #[path = "drawsheet.rs"]
 mod drawsheet;
+#[cfg(test)]
+#[path = "logic.rs"]
+mod logic;
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Sel {
@@ -119,6 +122,7 @@ enum Field {
     Spot(u8),
 }
 
+#[derive(Clone)]
 struct Dialog {
     edit: Option<FeatureId>,
     name: String,
@@ -144,6 +148,8 @@ pub struct App {
     worker: Worker,
     sent: u64,
     want: u64,
+    /// The first of these that is of the design now open.
+    first: u64,
     scene: Option<Box<Scene>>,
     scene_rev: u64,
     cam: Camera,
@@ -268,6 +274,16 @@ pub struct App {
     /// The version history window, when open.
     pub(crate) versions: Option<crate::versions::Versions>,
     last_autosave: Instant,
+    recovery: crate::recovery::Copies,
+    /// The revision of the design in the recovery copy.
+    copied: Option<u64>,
+    /// The file that recovered work was open from. It is not the file of this design.
+    came_from: Option<PathBuf>,
+    /// Copies left by an app that did not end well, for the Home page, and the one asked about.
+    left: Vec<crate::recovery::Left>,
+    deleting: Option<PathBuf>,
+    /// The window with the text field being typed in, as the last frame ended.
+    typing_in: Option<egui::LayerId>,
     /// The title the window was given.
     titled: String,
     /// When something was last done.
@@ -389,15 +405,43 @@ impl App {
             crate::gpu::init(rs);
         }
         apply_style(&cc.egui_ctx);
+        let ui_cfg = crate::workspace::UiSettings::load();
         let mut app = App {
+            worker: Worker::spawn(cc.egui_ctx.clone()),
+            wgpu: cc.wgpu_render_state.clone(),
+            print_settings: ui_cfg.print_settings(),
+            ui_cfg,
+            camlib: CamLib::load(),
+            home_ui: HomeUi::new(crate::home::data_dir()),
+            addins: addin_dir().map(|d| construct_io::addin::scan(&d)).unwrap_or_default(),
+            recovery: crate::recovery::Copies::new(crate::home::data_dir().map(|d| d.join("recovery")), std::env::temp_dir().join("construct-recovery")),
+            ..App::blank()
+        };
+        app.start_design();
+        app.left = app.recovery.left();
+        if let Some(p) = open {
+            app.open_path(p);
+            if !app.left.is_empty() {
+                app.info("There is unsaved work from last time: see the Home page.");
+            }
+        } else if !app.left.is_empty() || !app.home_ui.recent.items.is_empty() {
+            app.home = true;
+        }
+        app
+    }
+
+    /// With an empty design and nothing of this computer: no settings read, no worker started.
+    fn blank() -> App {
+        App {
             doc: Document::new("Untitled"),
             hist: History::new(),
             path: None,
             saved_revision: 0,
             saved_sketch: None,
-            worker: Worker::spawn(cc.egui_ctx.clone()),
+            worker: Worker::idle(),
             sent: 0,
             want: 1,
+            first: 1,
             scene: None,
             scene_rev: 0,
             cam: Camera::default(),
@@ -407,7 +451,7 @@ impl App {
             dialog: None,
             sketch: None,
             pick_sketch_plane: false,
-            ui_cfg: crate::workspace::UiSettings::load(),
+            ui_cfg: Default::default(),
             customize: false,
             prefs: false,
             prefs_changed: false,
@@ -429,16 +473,16 @@ impl App {
             naming: None,
             isolated: None,
             mats: Default::default(),
-            wgpu: cc.wgpu_render_state.clone(),
+            wgpu: None,
             model_extent: 100.0,
-            camlib: CamLib::load(),
+            camlib: CamLib::of(None),
             confirm_bake: false,
-            addins: addin_dir().map(|d| construct_io::addin::scan(&d)).unwrap_or_default(),
+            addins: vec![],
             addin_open: None,
             profile_tris: Default::default(),
             overhang_view: false,
             overhang_deg: 45.0,
-            print_settings: crate::workspace::UiSettings::load().print_settings(),
+            print_settings: crate::workspace::UiSettings::default().print_settings(),
             profile_name: String::new(),
             rule_ui: Default::default(),
             parts: Default::default(),
@@ -482,7 +526,7 @@ impl App {
             play: None,
             tl: TimelineUi::default(),
             home: false,
-            home_ui: HomeUi::new(),
+            home_ui: HomeUi::new(None),
             cmd_search: None,
             script_events: Default::default(),
             script_last: egui::Pos2::ZERO,
@@ -499,6 +543,12 @@ impl App {
             confirm: None,
             versions: None,
             last_autosave: Instant::now(),
+            recovery: crate::recovery::Copies::new(None, PathBuf::new()),
+            copied: None,
+            came_from: None,
+            left: vec![],
+            deleting: None,
+            typing_in: None,
             titled: String::new(),
             busy_at: Instant::now(),
             export_chord: 0.01,
@@ -517,14 +567,7 @@ impl App {
             derived_key: 0,
             derived_params: None,
             shot: None,
-        };
-        app.start_design();
-        if let Some(p) = open {
-            app.open_path(p);
-        } else if !app.home_ui.recent.items.is_empty() {
-            app.home = true;
         }
-        app
     }
 
     /// A body's colour (sRGB): the one picked for it, else its material's, else the palette's.
@@ -569,9 +612,17 @@ impl App {
 
     fn apply(&mut self, cmd: Command) -> Option<construct_model::command::Applied> {
         self.stop_joint();
+        if let (Some(se), Command::DeleteFeatures { .. }) = (&self.sketch, &cmd) {
+            let mut after = self.doc.clone();
+            if cmd.apply(&mut after).is_ok() && after.feature(se.fid).is_none() {
+                self.error("The sketch being drawn would go too: finish or cancel it first.");
+                return None;
+            }
+        }
         match self.hist.apply(&mut self.doc, &cmd) {
             Ok(a) => {
                 self.want += 1;
+                self.drop_lost();
                 Some(a)
             }
             Err(e) => {
@@ -614,6 +665,19 @@ impl App {
     /// Whether a joint or a motion study is moving on screen.
     fn playing(&self) -> bool {
         self.play.is_some() || self.motion.runs()
+    }
+
+    /// Lets go of what is selected of features that are no more: a new one can get the same number.
+    fn drop_lost(&mut self) {
+        let doc = &self.doc;
+        self.sel.retain(|s| {
+            let of = match s {
+                Sel::Face { body, .. } | Sel::Edge { body, .. } | Sel::Body(body) => body.0,
+                Sel::Vertex { edge, .. } => edge.body.0,
+                Sel::Feature(f) | Sel::Sketched { sketch: f, .. } => *f,
+            };
+            doc.feature(of).is_some()
+        });
     }
 
     fn stop_joint(&mut self) {
@@ -696,7 +760,7 @@ impl App {
         while let Ok(d) = self.worker.rx.try_recv() {
             match d {
                 Done::Scene { rev, scene } => {
-                    if rev >= self.scene_rev {
+                    if rev >= self.scene_rev.max(self.first) {
                         self.scene_rev = rev;
                         if let Some(se) = &mut self.sketch {
                             if let Some(s) = scene.sketches.get(&se.fid) {
@@ -765,21 +829,39 @@ impl App {
         }
     }
 
+    /// Another design. All there is of the one before goes, by starting from a blank app: only what
+    /// is named here outlasts a design, so that nothing has to be remembered to be forgotten.
     fn reset_doc(&mut self, doc: Document, path: Option<PathBuf>) {
-        self.doc = doc;
-        self.hist = History::new();
-        self.saved_revision = 0;
-        self.saved_sketch = None;
-        self.path = path;
-        self.sel.clear();
-        self.dialog = None;
-        self.sketch = None;
+        self.recovery.forget();
+        let old = std::mem::replace(self, App::blank());
+        // drawing a sketch turned this on
+        let cam = Camera { ortho: old.cam.ortho && old.sketch.is_none(), ..old.cam };
+        let raytrace = RayTrace { session: None, ..old.raytrace };
+        let (want, first) = (old.want + 1, old.want + 1);
+        *self = App {
+            doc,
+            path,
+            want,
+            first,
+            cam,
+            raytrace,
+            // the program's own, its settings and its windows
+            worker: old.worker, sent: old.sent, scene_rev: old.scene_rev, wgpu: old.wgpu, recovery: old.recovery, shot: old.shot, log: old.log,
+            ui_cfg: old.ui_cfg, customize: old.customize, prefs: old.prefs, prefs_changed: old.prefs_changed, scale_set: old.scale_set,
+            show_params: old.show_params, home: old.home, home_ui: old.home_ui, left: old.left, deleting: old.deleting, confirm: old.confirm,
+            allow_close: old.allow_close, last_autosave: old.last_autosave, titled: old.titled, busy_at: old.busy_at, last_tool: old.last_tool,
+            addins: old.addins, camlib: old.camlib, slicers: old.slicers, viewport_rect: old.viewport_rect, viewport_size: old.viewport_size,
+            cube_hold: old.cube_hold, show_grid: old.show_grid, show_sketches: old.show_sketches, overhang_view: old.overhang_view,
+            overhang_deg: old.overhang_deg, print_settings: old.print_settings, profile_name: old.profile_name, mill_settings: old.mill_settings,
+            cut_kerf: old.cut_kerf, auto_orient: old.auto_orient, arrange: old.arrange, plate_settings: old.plate_settings, clearance: old.clearance,
+            export_chord: old.export_chord, stress_view: old.stress_view, thermal_view: old.thermal_view, script_events: old.script_events,
+            script_last: old.script_last, script_held: old.script_held, script_resume: old.script_resume, script_solving: old.script_solving,
+            ..App::blank()
+        };
+        // which windows and tabs are open, and numbers that tell a late answer from a new one
+        (self.rule_ui.open, self.parts.open, self.motion.open, self.sim.tab) = (old.rule_ui.open, old.parts.open, old.motion.open, old.sim.tab);
+        (self.measuring.number, self.ana.number) = (old.measuring.number, old.ana.number);
         self.reset_sim();
-        self.versions = None;
-        self.waiting = None;
-        self.isolated = None;
-        self.fitted = false;
-        self.want += 1;
     }
 
     fn open_path(&mut self, p: PathBuf) {
@@ -823,7 +905,7 @@ impl App {
 
     fn save_to(&mut self, p: PathBuf) -> bool {
         // a design saved over another one does not take on its versions
-        let same = self.path.as_ref() == Some(&p);
+        let same = self.path.as_ref().or(self.came_from.as_ref()).is_some_and(|o| crate::home::same_file(o, &p));
         let doc = self.doc_now();
         let saved = if same || !p.exists() { construct_io::save(&doc, &p) } else { construct_io::save_fresh(&doc, &p) };
         match saved {
@@ -838,7 +920,7 @@ impl App {
                 {
                     self.home_ui.thumb_from_meshes(&p, setup);
                 }
-                self.path = Some(p);
+                (self.path, self.came_from) = (Some(p), None);
                 if self.versions.is_some() {
                     self.open_versions();
                 }
@@ -851,12 +933,21 @@ impl App {
         }
     }
 
+    /// Where a design without a file would go: recovered work beside the file it came from.
+    fn save_place(&self) -> (Option<PathBuf>, String) {
+        let from = self.came_from.as_deref();
+        let name = from.and_then(Path::file_name).map(|n| n.to_string_lossy().into_owned());
+        (from.and_then(Path::parent).map(Path::to_path_buf), name.unwrap_or_else(|| format!("{}.construct", self.doc.meta.name)))
+    }
+
     fn save(&mut self, as_new: bool) {
         let target = if as_new || self.path.is_none() {
-            rfd::FileDialog::new()
-                .add_filter("Construct document", &["construct"])
-                .set_file_name(format!("{}.construct", self.doc.meta.name))
-                .save_file()
+            let (folder, name) = self.save_place();
+            let mut f = rfd::FileDialog::new().add_filter("Construct document", &["construct"]).set_file_name(name);
+            if let Some(d) = folder {
+                f = f.set_directory(d);
+            }
+            f.save_file()
         } else {
             self.path.clone()
         };
@@ -869,24 +960,88 @@ impl App {
     }
 
     fn autosave(&mut self) {
-        if !self.dirty() || self.last_autosave.elapsed().as_secs() < 60 * self.ui_cfg.recovery_minutes.max(1) as u64 {
+        if !self.dirty() {
+            self.recovery.forget();
+            self.copied = None;
+            return;
+        }
+        let due = self.last_autosave.elapsed().as_secs() >= 60 * self.ui_cfg.recovery_minutes.max(1) as u64;
+        // a replay is nobody's work
+        if !due || self.shot.is_some() || self.allow_close {
             return;
         }
         self.last_autosave = Instant::now();
-        let dir = std::env::temp_dir().join("construct-recovery");
-        if std::fs::create_dir_all(&dir).is_ok() {
-            let name: String = self
-                .doc
-                .meta
-                .name
-                .chars()
-                .map(|c| if c.is_alphanumeric() { c } else { '_' })
-                .collect();
-            let p = dir.join(format!("{name}.recovery.construct"));
-            if construct_io::save_fresh(&self.doc_now(), &p).is_ok() {
-                self.log
-                    .push((format!("Recovery copy written to {}", p.display()), false));
+        let now = self.sketch.is_none().then_some(self.hist.revision);
+        if now.is_some() && now == self.copied {
+            return;
+        }
+        match self.recovery.write(&with_sketch(&self.doc, self.sketch.as_ref().map(|se| (se.fid, &se.sketch))), self.path.as_deref().or(self.came_from.as_deref())) {
+            Ok(()) => self.copied = now,
+            Err(e) => self.error(format!("No recovery copy could be written: {e}")),
+        }
+    }
+
+    /// Goes on with work that was left unsaved.
+    fn recover(&mut self, i: usize) {
+        let l = self.left.remove(i);
+        match construct_io::load(&l.at) {
+            Ok(d) => {
+                self.reset_doc(d, None);
+                self.saved_revision = u64::MAX;
+                self.came_from = l.of.clone();
+                self.info(match &l.of {
+                    Some(p) => format!("This is what was not saved of {}. That file is as it was: save to keep this.", p.display()),
+                    None => "This is what was not saved. Save to keep it.".into(),
+                });
+                self.left.extend(self.recovery.take_over(l));
+                self.home = false;
             }
+            Err(e) => {
+                self.error(format!("Could not open {}: {e}", l.at.display()));
+                self.left.insert(i, l);
+            }
+        }
+    }
+
+    /// The Home page's list of work that was left unsaved.
+    fn left_ui(&mut self, ui: &mut egui::Ui) {
+        if self.left.is_empty() {
+            return;
+        }
+        let (mut open, mut delete, mut marks) = (None, None, vec![]);
+        ui.label(RichText::new("Work that was not saved").size(15.0).color(Color32::from_rgb(255, 200, 90)));
+        for (i, l) in self.left.iter().enumerate() {
+            ui.horizontal(|ui| {
+                let b = ui.add_enabled(l.name.is_ok(), egui::Button::new("Open"));
+                marks.push((format!("left-open{i}"), b.rect));
+                if b.clicked() {
+                    open = Some(i);
+                }
+                let sure = self.deleting.as_ref() == Some(&l.at);
+                let b = ui.button(if sure { "Delete for good" } else { "Delete" });
+                marks.push((format!("left-delete{i}"), b.rect));
+                if b.clicked() && sure {
+                    delete = Some(i);
+                } else if b.clicked() {
+                    self.deleting = Some(l.at.clone());
+                }
+                match &l.name {
+                    Ok(n) => ui.label(n),
+                    Err(e) => ui.colored_label(Color32::from_rgb(255, 110, 100), e),
+                };
+                ui.label(RichText::new(crate::home::when(l.time)).weak());
+                if let Some(p) = &l.of {
+                    ui.label(RichText::new(p.display().to_string()).weak());
+                }
+            });
+        }
+        ui.add_space(12.0);
+        self.mark_handles(marks);
+        if let Some(i) = delete {
+            crate::recovery::Copies::delete(self.left.remove(i));
+        }
+        if let Some(i) = open {
+            self.guard(move |a| a.recover(i));
         }
     }
 
@@ -2180,26 +2335,21 @@ impl App {
 
     fn finish_sketch(&mut self, keep: bool) {
         let Some(se) = self.sketch.take() else { return };
+        if keep && se.changed()
+            && let Some(FeatureKind::Sketch { plane, projected, .. }) = self.doc.feature(se.fid).map(|f| f.kind.clone())
+            && self.apply(Command::EditFeature { id: se.fid, kind: FeatureKind::Sketch { plane, sketch: se.sketch.clone(), projected } }).is_none()
+        {
+            // refused: what was drawn is still there to be put right
+            self.sketch = Some(se);
+            return;
+        }
         if self.saved_sketch.take().is_some() {
             // the file has the sketch as it was on the way, not as it was before or is now
             self.saved_revision = u64::MAX;
         }
         self.project_mode = false;
         self.cam.ortho = false;
-        if keep && se.changed() {
-            if let Some(FeatureKind::Sketch { plane, projected, .. }) =
-                self.doc.feature(se.fid).map(|f| f.kind.clone())
-            {
-                self.apply(Command::EditFeature {
-                    id: se.fid,
-                    kind: FeatureKind::Sketch {
-                        plane,
-                        sketch: se.sketch,
-                        projected,
-                    },
-                });
-            }
-        } else if !keep && se.is_new && se.original.points.is_empty() {
+        if !keep && se.is_new && se.original.points.is_empty() {
             // a brand-new sketch that was cancelled: take the empty feature back out (projecting
             // into it may have added edits since, so delete it rather than undo one step)
             self.apply(Command::DeleteFeatures { ids: vec![se.fid], cascade: true });
@@ -2226,19 +2376,17 @@ impl App {
                 return self.error(missing);
             }
         }
+        if self.dialog.as_ref().is_some_and(|d| d.name.trim().is_empty()) {
+            return self.error("Give it a name first.");
+        }
         let Some(d) = self.dialog.take() else { return };
+        // refused, it stays open with all that was put in
+        let back = d.clone();
         // one step with what was made for it, unless something else was done since
         let one = self.made_last(&d);
+        let rename = d.edit.filter(|id| self.doc.feature(*id).is_some_and(|f| f.name != d.name)).map(|id| Command::RenameFeature { id, name: d.name.clone() });
         let cmd = match d.edit {
-            Some(id) => {
-                if let Some(f) = self.doc.feature(id)
-                    && f.name != d.name
-                {
-                    let cmd = Command::RenameFeature { id, name: d.name.clone() };
-                    let _ = if one { self.hist.amend(&mut self.doc, &cmd) } else { self.hist.apply(&mut self.doc, &cmd) };
-                }
-                Command::EditFeature { id, kind: d.kind }
-            }
+            Some(id) => Command::EditFeature { id, kind: d.kind },
             None => Command::AddFeature {
                 name: Some(d.name),
                 kind: d.kind,
@@ -2250,9 +2398,11 @@ impl App {
             Command::EditFeature { kind: FeatureKind::Derive { attachment, source, params, .. }, .. } => construct_io::embedded(&self.doc, attachment).map(|s| construct_io::parameter_commands(&self.doc, &s, source, params, true)).unwrap_or_default(),
             _ => Default::default(),
         };
-        let done = if one && d.edit.is_some() {
+        let done = if d.edit.is_some() {
             self.stop_joint();
-            self.hist.amend(&mut self.doc, &cmd).map_err(|e| self.error(format!("{}: {e}", cmd.label()))).is_ok()
+            let all: Vec<Command> = std::iter::once(cmd.clone()).chain(rename).collect();
+            let r = if one { all.iter().try_for_each(|c| self.hist.amend(&mut self.doc, c).map(|_| ())) } else { self.hist.apply_all(&mut self.doc, &cmd.label(), &all).map(|_| ()) };
+            r.map_err(|e| self.error(format!("{}: {e}", cmd.label()))).is_ok()
         } else {
             self.apply(cmd).is_some()
         };
@@ -2266,6 +2416,8 @@ impl App {
                 self.info(notes.join("; "));
             }
             self.sel.clear();
+        } else {
+            self.dialog = Some(back);
         }
         self.want += 1;
     }
@@ -4982,7 +5134,7 @@ impl App {
             if d.edit.is_some() { "Edit" } else { "New" },
             d.kind.type_name()
         );
-        egui::Window::new(title)
+        let window = egui::Window::new(title)
             .anchor(egui::Align2::RIGHT_TOP, egui::vec2(-12.0, 278.0))
             .resizable(false)
             .collapsible(false)
@@ -6964,10 +7116,13 @@ impl App {
                     }
                 });
             });
-        if ctx.input(|i| i.key_pressed(egui::Key::Enter)) && !ctx.egui_wants_keyboard_input() {
+        let asked = self.confirm.is_some();
+        if ctx.input(|i| i.key_pressed(egui::Key::Enter)) && !ctx.egui_wants_keyboard_input() && !asked {
             ok = true;
         }
-        if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+        // Escape in a text field of another window is for that one
+        let here = self.typing_in.is_none() || self.typing_in == window.map(|w| w.response.layer_id);
+        if ctx.input(|i| i.key_pressed(egui::Key::Escape)) && here && !asked {
             cancel = true;
         }
         if changed {
@@ -8148,6 +8303,7 @@ impl App {
             });
         });
         ui.add_space(10.0);
+        self.left_ui(ui);
         let q = self.home_ui.search.trim().to_lowercase();
         let items: Vec<crate::home::Recent> = self
             .home_ui
@@ -8929,7 +9085,9 @@ impl App {
                 close = ui.button("Cancel").clicked();
             });
         });
-        if go {
+        if go && (self.sketch.is_some() || self.dialog.is_some()) {
+            self.error("Finish the current command first.");
+        } else if go {
             close = true;
             let mut e = construct_model::engine::Engine::new(Box::new(|| Box::new(construct_kernel_ogeom::OgeomSession::new())));
             construct_io::wire_engine(&mut e);
@@ -8993,7 +9151,7 @@ impl App {
         for f in &self.doc.features {
             if let FeatureKind::Derive { attachment, source, .. } = &f.kind {
                 any = true;
-                let host = self.path.as_deref();
+                let host = self.path.as_deref().or(self.came_from.as_deref());
                 let p = construct_io::may_look(host, source).then(|| construct_io::find_source(host, source)).flatten();
                 let time = p.as_ref().and_then(|p| std::fs::metadata(p).ok()).and_then(|m| m.modified().ok());
                 (f.id, source, p, time, self.doc.attachments.get(attachment)).hash(&mut h);
@@ -9004,12 +9162,12 @@ impl App {
             return;
         }
         self.derived_key = key;
-        self.derived = if any { construct_io::sources(&self.doc, self.path.as_deref()) } else { vec![] };
+        self.derived = if any { construct_io::sources(&self.doc, self.path.as_deref().or(self.came_from.as_deref())) } else { vec![] };
     }
 
     /// Brings derived designs up to date with their files, as one step that can be undone.
     fn update_derived(&mut self, only: Option<FeatureId>) {
-        match construct_io::update_commands(&self.doc, self.path.as_deref(), only) {
+        match construct_io::update_commands(&self.doc, self.path.as_deref().or(self.came_from.as_deref()), only) {
             Ok((cmds, notes)) => {
                 if !cmds.is_empty() {
                     if let Err(e) = self.hist.apply_all(&mut self.doc, "Update from source", &cmds) {
@@ -9738,6 +9896,7 @@ impl App {
                     ui.close();
                     self.guard(|a| {
                         a.reset_doc(a.ui_cfg.new_design(), None);
+                        a.home = false;
                     });
                 }
                 if ui.button("Open…").clicked() {
@@ -9813,7 +9972,7 @@ impl App {
                 let edit = |can: bool| can.then(|| "sketch edit".to_string());
                 let u = match &self.sketch {
                     Some(se) => edit(se.can_undo()),
-                    None => self.hist.can_undo().map(|s| s.to_string()),
+                    None => self.dialog.as_ref().map(|d| d.name.clone()).or_else(|| self.hist.can_undo().map(|s| s.to_string())),
                 };
                 if ui
                     .add_enabled(
@@ -9827,7 +9986,7 @@ impl App {
                 }
                 let r = match &self.sketch {
                     Some(se) => edit(se.can_redo()),
-                    None => self.hist.can_redo().map(|s| s.to_string()),
+                    None => self.hist.can_redo().filter(|_| self.dialog.is_none()).map(|s| s.to_string()),
                 };
                 if ui
                     .add_enabled(
@@ -9900,10 +10059,18 @@ impl App {
             self.sketch_step(false);
             return;
         }
-        self.dialog = None;
+        // the dialog is the last thing done, with what was made for it
+        if let Some(d) = self.dialog.take() {
+            self.want += 1;
+            if !self.unmake(&d) {
+                self.info(format!("Cancelled {}", d.name));
+            }
+            return;
+        }
         if let Some(l) = self.hist.undo(&mut self.doc) {
             self.info(format!("Undid {l}"));
             self.want += 1;
+            self.drop_lost();
         }
     }
     fn redo(&mut self) {
@@ -9911,15 +10078,20 @@ impl App {
             self.sketch_step(true);
             return;
         }
-        self.dialog = None;
+        if self.dialog.is_some() {
+            return self.info("Finish or cancel the open dialog first.");
+        }
         if let Some(l) = self.hist.redo(&mut self.doc) {
             self.info(format!("Redid {l}"));
             self.want += 1;
+            self.drop_lost();
         }
     }
 
     fn shortcuts(&mut self, ctx: &egui::Context) {
-        if ctx.egui_wants_keyboard_input() {
+        // Escape has left the text field by now, and that is all it was for
+        let left = self.typing_in.is_some() && ctx.input(|i| i.key_pressed(egui::Key::Escape));
+        if ctx.egui_wants_keyboard_input() || left || self.confirm.is_some() {
             return;
         }
         let ev = self
@@ -9956,14 +10128,18 @@ impl App {
             .collect();
             (z, y, s, keys)
         });
+        if s {
+            self.save(false);
+        }
+        // the design is out of sight behind the Home page
+        if self.home {
+            return;
+        }
         if z {
             self.undo();
         }
         if y {
             self.redo();
-        }
-        if s {
-            self.save(false);
         }
         use egui::Key;
         let mut fit = false;
@@ -10674,6 +10850,7 @@ impl eframe::App for App {
             self.confirm = Some(Confirm::Discard(Box::new(|a: &mut App| {
                 a.allow_close = true;
                 a.saved_revision = a.hist.revision;
+                a.recovery.forget();
             })));
         }
         if self.allow_close {
@@ -10820,6 +10997,8 @@ impl eframe::App for App {
         if self.want != self.scene_rev {
             ctx.request_repaint_after(std::time::Duration::from_millis(30));
         }
+        let field = ctx.memory(|m| m.focused()).filter(|_| ctx.egui_wants_keyboard_input());
+        self.typing_in = field.and_then(|id| ctx.read_response(id)).map(|r| r.layer_id);
     }
 }
 
@@ -11726,8 +11905,7 @@ struct HomeUi {
 }
 
 impl HomeUi {
-    fn new() -> HomeUi {
-        let dir = crate::home::data_dir();
+    fn new(dir: Option<PathBuf>) -> HomeUi {
         let recent = dir.as_deref().map(crate::home::RecentList::load).unwrap_or_default();
         let (tx, rx) = std::sync::mpsc::channel();
         HomeUi { recent, dir, thumbs: Default::default(), tx, rx, queue: vec![], running: false, search: String::new(), selected: None, renaming: None, cards: vec![], button: None, menu_items: Default::default() }
@@ -12317,7 +12495,9 @@ struct CamLib {
 impl CamLib {
     /// The saved library (next to the toolbar settings), or the built-in one.
     fn load() -> CamLib {
-        let path = crate::workspace::UiSettings::path().and_then(|p| p.parent().map(|d| d.join("tools.json")));
+        CamLib::of(crate::workspace::UiSettings::path().and_then(|p| p.parent().map(|d| d.join("tools.json"))))
+    }
+    fn of(path: Option<PathBuf>) -> CamLib {
         let tools = path.as_deref().and_then(|p| construct_slice::tools::load_library(p).ok()).unwrap_or_else(construct_slice::tools::builtin_library);
         CamLib { tab: 0, tools, selected: None, material: 0, max_rpm: 24000.0, post: construct_slice::tools::Post::Generic, new_name: String::new(), note: String::new(), path }
     }

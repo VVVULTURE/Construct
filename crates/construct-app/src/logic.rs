@@ -1,0 +1,511 @@
+//! The app without a window: its own logic, run as a person would.
+use super::*;
+
+struct Run {
+    a: App,
+    ctx: egui::Context,
+    time: f64,
+}
+
+fn sized(side: &str) -> FeatureKind {
+    let kind = PrimitiveKind::Box { x: side.into(), y: side.into(), z: side.into() };
+    FeatureKind::Primitive { kind, plane: PlaneRef::Origin(OriginPlane::XY), origin: ["0".into(), "0".into(), "0".into()], op: BodyOp::NewBody, targets: vec![] }
+}
+
+/// The files of one test, which go when its thread ends.
+struct Files(PathBuf);
+
+impl Drop for Files {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+thread_local! {
+    static FILES: Files = Files(std::env::temp_dir().join(format!("construct-logic-{}-{:?}", std::process::id(), std::thread::current().id())));
+}
+
+fn folder(name: &str) -> PathBuf {
+    let d = FILES.with(|f| f.0.join(name));
+    std::fs::create_dir_all(&d).unwrap();
+    d
+}
+
+/// A folder for the recovery copies of one test.
+fn copies() -> PathBuf {
+    folder("copies")
+}
+
+/// How many recovery copies there are, whoever has them.
+fn copied() -> usize {
+    std::fs::read_dir(copies()).map(|d| d.flatten().filter(|e| e.path().extension().is_some_and(|x| x == "construct")).count()).unwrap_or(0)
+}
+
+impl Run {
+    /// Lets the time for a recovery copy come.
+    fn later(&mut self) {
+        self.a.last_autosave = Instant::now().checked_sub(std::time::Duration::from_secs(3600)).unwrap();
+        self.a.autosave();
+    }
+    fn sketch(&mut self) -> FeatureId {
+        self.a.begin_sketch(PlaneRef::Origin(OriginPlane::XY), construct_model::engine::face_frame(DVec3::ZERO, DVec3::Z));
+        self.a.sketch.as_ref().unwrap().fid
+    }
+    fn new() -> Run {
+        // never the user's own list of designs
+        crate::home::set_dir_override(std::env::temp_dir().join("construct-logic-no-settings"));
+        let ctx = egui::Context::default();
+        let mut a = App::new(&eframe::CreationContext::_new_kittest(ctx.clone()), None);
+        a.ui_cfg = Default::default();
+        a.home = false;
+        a.home_ui.dir = None;
+        a.recovery = crate::recovery::Copies::new(Some(copies()), folder("old"));
+        Run { a, ctx, time: 0.0 }
+    }
+    fn add(&mut self, side: &str) -> FeatureId {
+        self.a.apply(Command::AddFeature { name: None, kind: sized(side), index: None }).unwrap().feature.unwrap()
+    }
+    /// The view as it is once everything asked for is worked out.
+    fn shown(&mut self) -> usize {
+        let since = Instant::now();
+        loop {
+            self.a.pump();
+            if self.a.sent == self.a.want && self.a.scene_rev == self.a.want {
+                return self.a.scene.as_ref().unwrap().bodies.len();
+            }
+            assert!(since.elapsed().as_secs() < 20, "asked for {} and got {}", self.a.want, self.a.scene_rev);
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+    }
+    fn frame(&mut self, events: Vec<egui::Event>) {
+        self.time += 0.1;
+        let raw = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1400.0, 900.0))), time: Some(self.time), focused: true, events, ..Default::default() };
+        let a = &mut self.a;
+        self.ctx.run_ui(raw, |ui| eframe::App::ui(a, ui, &mut eframe::Frame::_new_kittest())).textures_delta.clear();
+    }
+    fn key(&mut self, key: egui::Key, modifiers: egui::Modifiers) {
+        for pressed in [true, false] {
+            self.frame(vec![egui::Event::Key { key, physical_key: None, pressed, repeat: false, modifiers }]);
+        }
+    }
+    fn click(&mut self, name: &str) {
+        let pos = self.a.handle_rects[name].center();
+        self.frame(vec![egui::Event::PointerMoved(pos)]);
+        for pressed in [true, false] {
+            self.frame(vec![egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE }]);
+        }
+    }
+}
+
+#[test]
+fn undo_with_a_dialog_open_takes_back_the_dialog_alone() {
+    let mut r = Run::new();
+    r.add("10");
+    r.a.open_dialog(sized("20"), Field::None);
+    assert_eq!(r.shown(), 2);
+    r.a.undo();
+    assert!(r.a.dialog.is_none());
+    assert_eq!((r.a.doc.features.len(), r.shown()), (1, 1));
+}
+
+#[test]
+fn undo_with_nothing_to_undo_takes_the_preview_away() {
+    let mut r = Run::new();
+    r.a.open_dialog(sized("20"), Field::None);
+    assert_eq!(r.shown(), 1);
+    r.a.undo();
+    assert_eq!(r.shown(), 0);
+}
+
+#[test]
+fn redo_leaves_an_open_dialog_alone() {
+    let mut r = Run::new();
+    r.a.open_dialog(sized("20"), Field::None);
+    assert_eq!(r.shown(), 1);
+    r.a.redo();
+    assert_eq!((r.shown(), r.a.dialog.is_some()), (1, true));
+}
+
+#[test]
+fn a_refused_ok_leaves_the_dialog_open() {
+    let mut r = Run::new();
+    let id = r.add("10");
+    r.a.open_dialog(FeatureKind::Move { bodies: vec![BodyId(id, 0)], translate: ["1".into(), "2".into(), "3".into()], axis: OriginAxis::Z, angle: "0 deg".into() }, Field::Bodies);
+    // the timeline's own menu works beside a dialog
+    r.a.apply(Command::DeleteFeatures { ids: vec![id], cascade: false });
+    r.a.commit_dialog();
+    assert!(r.a.log.last().unwrap().1, "{:?}", r.a.log.last());
+    assert!(r.a.dialog.is_some());
+}
+
+#[test]
+fn a_new_name_and_size_are_one_step() {
+    let mut r = Run::new();
+    let id = r.add("10");
+    let steps = r.a.hist.undo_len();
+    r.a.edit_feature(id);
+    let d = r.a.dialog.as_mut().unwrap();
+    (d.name, d.kind) = ("Lid".into(), sized("20"));
+    r.a.commit_dialog();
+    assert_eq!((r.a.doc.features[0].name.as_str(), r.a.hist.undo_len() - steps), ("Lid", 1));
+}
+
+#[test]
+fn an_empty_name_is_said_to_be_wrong() {
+    let mut r = Run::new();
+    let id = r.add("10");
+    r.a.edit_feature(id);
+    r.a.dialog.as_mut().unwrap().name = " ".into();
+    r.a.commit_dialog();
+    assert!(r.a.log.last().unwrap().1, "{:?}", r.a.log.last());
+    r.a.dialog.as_mut().expect("the dialog is still open").name = "Lid".into();
+    r.a.commit_dialog();
+    assert_eq!(r.a.doc.features[0].name, "Lid");
+}
+
+#[test]
+fn what_was_drawn_outlives_its_sketch_in_the_timeline() {
+    let mut r = Run::new();
+    r.a.begin_sketch(PlaneRef::Origin(OriginPlane::XY), construct_model::engine::face_frame(DVec3::ZERO, DVec3::Z));
+    let se = r.a.sketch.as_mut().unwrap();
+    let fid = se.fid;
+    se.sketch.add_point(1.0, 2.0);
+    r.a.apply(Command::DeleteFeatures { ids: vec![fid], cascade: false });
+    r.a.finish_sketch(true);
+    assert!(r.a.sketch.is_none());
+    let kept = r.a.doc.features.iter().any(|f| matches!(&f.kind, FeatureKind::Sketch { sketch, .. } if sketch.points.len() == 1));
+    assert!(kept, "features {} log {:?}", r.a.doc.features.len(), r.a.log.last());
+}
+
+#[test]
+fn unsaved_work_is_offered_after_a_crash() {
+    // two designs of one name, at the same time
+    let (mut one, mut two) = (Run::new(), Run::new());
+    for (r, side) in [(&mut one, "10"), (&mut two, "20")] {
+        r.add(side);
+        r.later();
+    }
+    assert_eq!(copied(), 2);
+    let mut r = Run::new();
+    assert_eq!(r.a.recovery.left().len(), 0, "both are still at work");
+    // one ends without a word
+    drop(two);
+    r.a.left = r.a.recovery.left();
+    assert_eq!(r.a.left.len(), 1);
+    r.a.home = true;
+    r.frame(vec![]);
+    r.click("left-open0");
+    assert!(!r.a.home && r.a.dirty() && r.a.path.is_none());
+    assert!(matches!(&r.a.doc.features[0].kind, FeatureKind::Primitive { kind: PrimitiveKind::Box { x, .. }, .. } if x == "20"));
+    // it stays until the work is safe
+    assert_eq!(copied(), 2);
+    assert!(r.a.save_to(folder("saved").join("back.construct")));
+    r.frame(vec![]);
+    assert_eq!(copied(), 1);
+    drop(one);
+    r.a.left = r.a.recovery.left();
+    r.a.home = true;
+    r.frame(vec![]);
+    r.click("left-delete0");
+    assert_eq!(copied(), 1, "asked once more");
+    r.click("left-delete0");
+    assert_eq!((copied(), r.a.left.len()), (0, 0));
+    assert_eq!(std::fs::read_dir(copies()).unwrap().count(), 0, "nothing else lies about");
+}
+
+#[test]
+fn recovered_work_belongs_to_the_file_it_came_from() {
+    let p = folder("from").join("part.construct");
+    let mut r = Run::new();
+    r.add("10");
+    assert!(r.a.save_to(p.clone()));
+    r.later();
+    assert_eq!(copied(), 0, "nothing is unsaved");
+    // drawn, but not finished
+    let fid = r.sketch();
+    r.a.sketch.as_mut().unwrap().sketch.add_point(1.0, 2.0);
+    r.later();
+    drop(r);
+    let mut r = Run::new();
+    r.a.left = r.a.recovery.left();
+    r.a.recover(0);
+    // Save asks where, and offers that file
+    assert_eq!((r.a.path.as_ref(), r.a.dirty()), (None, true));
+    assert_eq!(r.a.save_place(), (Some(folder("from")), "part.construct".into()));
+    assert!(matches!(&r.a.doc.feature(fid).unwrap().kind, FeatureKind::Sketch { sketch, .. } if sketch.points.len() == 1));
+    assert_eq!(construct_io::load(&p).unwrap().features.len(), 1, "the file is as it was");
+    // saved there after all, what was in it is a version
+    assert!(r.a.save_to(p.clone()));
+    assert_eq!(construct_io::versions::list(&p).unwrap().len(), 2);
+    assert_eq!(r.a.path.as_ref(), Some(&p));
+    // thrown away on purpose
+    r.add("20");
+    r.later();
+    assert_eq!(copied(), 1);
+    r.a.reset_doc(Document::new("next"), None);
+    assert_eq!(copied(), 0);
+}
+
+/// Run by the next test as a program of its own, to be killed.
+#[test]
+fn works_until_it_is_killed() {
+    let Some(dir) = std::env::var_os("CONSTRUCT_TEST_COPIES") else { return };
+    let mut r = Run::new();
+    r.a.recovery = crate::recovery::Copies::new(Some(dir.into()), folder("old"));
+    r.add("20");
+    r.later();
+    println!("written");
+    std::thread::sleep(std::time::Duration::from_secs(60));
+}
+
+#[test]
+fn a_killed_run_leaves_its_work_and_one_beside_it_does_not_touch_it() {
+    use std::io::BufRead;
+    let start = || {
+        let me = std::env::current_exe().unwrap();
+        let mut c = std::process::Command::new(me).args(["--exact", "app::logic::works_until_it_is_killed", "--nocapture"]).env("CONSTRUCT_TEST_COPIES", copies()).stdout(std::process::Stdio::piped()).spawn().unwrap();
+        let said = std::io::BufReader::new(c.stdout.take().unwrap()).lines().map_while(Result::ok).any(|l| l.contains("written"));
+        assert!(said);
+        c
+    };
+    let (mut one, mut two) = (start(), start());
+    let r = Run::new();
+    assert_eq!((copied(), r.a.recovery.left().len()), (2, 0));
+    let end = |c: &mut std::process::Child| {
+        c.kill().unwrap();
+        c.wait().unwrap();
+        // its other files, which it had no time to tidy up
+        let of = format!("construct-logic-{}-", c.id());
+        for e in std::fs::read_dir(std::env::temp_dir()).unwrap().flatten().filter(|e| e.file_name().to_string_lossy().starts_with(&of)) {
+            let _ = std::fs::remove_dir_all(e.path());
+        }
+    };
+    end(&mut one);
+    let left = r.a.recovery.left();
+    end(&mut two);
+    assert_eq!(left.iter().map(|l| l.name.as_deref()).collect::<Vec<_>>(), [Ok("Untitled")]);
+    // the one that is looking has it now
+    let next = Run::new();
+    assert_eq!(next.a.recovery.left().len(), 1);
+    drop(left);
+    assert_eq!(next.a.recovery.left().len(), 2);
+}
+
+#[test]
+fn copies_of_earlier_versions_are_offered_and_stay() {
+    let mut d = Document::new("From before");
+    Command::AddFeature { name: None, kind: sized("5"), index: None }.apply(&mut d).unwrap();
+    let old = folder("old").join("From_before.recovery.construct");
+    construct_io::save_fresh(&d, &old).unwrap();
+    let mut r = Run::new();
+    r.a.left = r.a.recovery.left();
+    r.a.recover(0);
+    assert_eq!((r.a.doc.features.len(), r.a.dirty(), r.a.left.len()), (1, true, 1));
+    assert!(r.a.save_to(folder("saved").join("new.construct")));
+    r.frame(vec![]);
+    assert!(old.exists());
+    r.a.home = true;
+    r.frame(vec![]);
+    r.click("left-delete0");
+    assert!(old.exists(), "asked first");
+    r.click("left-delete0");
+    assert!(!old.exists() && std::fs::read_dir(folder("old")).unwrap().count() == 0);
+}
+
+#[test]
+fn a_damaged_copy_is_only_told_about() {
+    std::fs::write(folder("copies").join("1-1.construct"), "PK\u{3}\u{4} no more than this").unwrap();
+    let mut r = Run::new();
+    r.a.left = r.a.recovery.left();
+    assert!(r.a.left[0].name.is_err());
+    r.a.recover(0);
+    assert!(r.a.log.last().unwrap().1 && r.a.left.len() == 1);
+    r.a.home = true;
+    r.frame(vec![]);
+    r.click("left-open0");
+    assert!(r.a.home && copied() == 1);
+}
+
+#[test]
+fn work_goes_on_where_no_copy_can_be_written() {
+    // a file where the folder should be
+    let blocked = folder("saved").join("blocked");
+    std::fs::write(&blocked, "").unwrap();
+    let mut r = Run::new();
+    r.a.recovery = crate::recovery::Copies::new(Some(blocked), folder("old"));
+    r.add("10");
+    r.later();
+    assert!(r.a.log.last().unwrap().1, "{:?}", r.a.log.last());
+    assert_eq!(r.a.recovery.left().len(), 0);
+    // a copy that cannot be replaced stays as it was, and the next try is made
+    let mut r = Run::new();
+    r.add("10");
+    r.later();
+    let at = std::fs::read_dir(copies()).unwrap().flatten().map(|e| e.path()).find(|p| p.extension().is_some_and(|x| x == "construct")).unwrap();
+    let before = std::fs::read(&at).unwrap();
+    let lock = |on: bool| {
+        // on Windows a file marked so, elsewhere its folder, cannot be written
+        let p = if cfg!(windows) { at.clone() } else { copies() };
+        let mut m = std::fs::metadata(&p).unwrap().permissions();
+        #[allow(clippy::permissions_set_readonly_false)]
+        m.set_readonly(on);
+        #[cfg(unix)]
+        std::os::unix::fs::PermissionsExt::set_mode(&mut m, if on { 0o555 } else { 0o755 });
+        std::fs::set_permissions(&p, m).unwrap();
+    };
+    lock(true);
+    r.add("20");
+    r.later();
+    let (said, now) = (r.a.log.last().unwrap().1, std::fs::read(&at).unwrap());
+    lock(false);
+    assert!(said && now == before && r.a.doc.features.len() == 2);
+    r.later();
+    assert_eq!(construct_io::load(&at).unwrap().features.len(), 2);
+}
+
+#[test]
+fn a_refused_finish_leaves_the_sketch_open() {
+    let mut r = Run::new();
+    let fid = r.sketch();
+    let se = r.a.sketch.as_mut().unwrap();
+    se.sketch.add_line_xy([0.0, 0.0], [12.0, 5.0]);
+    let good = se.sketch.clone();
+    se.sketch.points.pop();
+    r.a.finish_sketch(true);
+    assert!(r.a.log.last().unwrap().1, "{:?}", r.a.log.last());
+    r.a.sketch.as_mut().expect("the sketch is still open").sketch = good.clone();
+    r.a.finish_sketch(true);
+    assert!(r.a.sketch.is_none() && !r.a.cam.ortho);
+    assert!(matches!(&r.a.doc.feature(fid).unwrap().kind, FeatureKind::Sketch { sketch, .. } if *sketch == good));
+}
+
+#[test]
+fn a_cancelled_new_sketch_leaves_nothing() {
+    let mut r = Run::new();
+    r.sketch();
+    r.a.sketch.as_mut().unwrap().sketch.add_point(1.0, 2.0);
+    r.a.finish_sketch(false);
+    assert!(r.a.sketch.is_none() && r.a.doc.features.is_empty());
+}
+
+#[cfg(windows)]
+#[test]
+fn saving_over_the_open_file_keeps_its_versions_however_its_path_is_written() {
+    let p = folder("same").join("part.construct");
+    let mut r = Run::new();
+    r.add("10");
+    assert!(r.a.save_to(p.clone()));
+    r.add("20");
+    assert!(r.a.save_to(p.with_file_name("PART.construct")));
+    assert_eq!(construct_io::versions::list(&p).unwrap().len(), 2);
+}
+
+#[test]
+fn keys_do_nothing_to_a_design_behind_the_home_page() {
+    let mut r = Run::new();
+    let id = r.add("10");
+    r.shown();
+    r.a.home = true;
+    r.a.sel = vec![Sel::Feature(id)];
+    r.key(egui::Key::E, egui::Modifiers::NONE);
+    let opened = r.a.dialog.take().is_some();
+    r.key(egui::Key::Delete, egui::Modifiers::NONE);
+    let gone = r.a.doc.features.is_empty();
+    r.key(egui::Key::Z, egui::Modifiers::COMMAND);
+    assert_eq!((opened, gone, r.a.hist.undo_len()), (false, false, 1));
+}
+
+#[test]
+fn keys_do_nothing_behind_the_question_to_save() {
+    let mut r = Run::new();
+    let id = r.add("10");
+    r.shown();
+    r.a.guard(|_| {});
+    r.a.sel = vec![Sel::Feature(id)];
+    r.frame(vec![]);
+    r.key(egui::Key::Delete, egui::Modifiers::NONE);
+    assert_eq!(r.a.doc.features.len(), 1);
+    // answered, they work again
+    r.a.confirm = None;
+    r.key(egui::Key::Delete, egui::Modifiers::NONE);
+    assert_eq!(r.a.doc.features.len(), 0);
+    r.key(egui::Key::Z, egui::Modifiers::COMMAND);
+    assert_eq!(r.a.doc.features.len(), 1);
+}
+
+#[test]
+fn escape_in_a_text_field_leaves_the_dialog_open() {
+    let mut r = Run::new();
+    r.a.show_params = true;
+    r.a.open_dialog(sized("20"), Field::None);
+    for _ in 0..3 {
+        r.frame(vec![]);
+    }
+    r.click("param-name");
+    assert!(r.ctx.egui_wants_keyboard_input());
+    r.key(egui::Key::Escape, egui::Modifiers::NONE);
+    assert!(r.a.dialog.is_some());
+    // the next one is for the dialog
+    r.key(egui::Key::Escape, egui::Modifiers::NONE);
+    assert!(r.a.dialog.is_none());
+}
+
+#[test]
+fn a_selection_does_not_pass_to_what_takes_its_place() {
+    let mut r = Run::new();
+    r.add("10");
+    let id = r.add("20");
+    r.a.sel = vec![Sel::Feature(id), Sel::Body(BodyId(id, 0))];
+    r.a.undo();
+    r.shown();
+    assert_eq!(r.add("30"), id);
+    r.shown();
+    assert_eq!(r.a.sel.len(), 0);
+}
+
+#[test]
+fn nothing_of_one_design_carries_over_to_the_next() {
+    let mut r = Run::new();
+    let id = r.add("10");
+    r.a.renaming = Some((id, "Old".into()));
+    r.a.tl.preview = Some(0);
+    r.a.tl.playing = Some(0.0);
+    r.a.confirm_bake = true;
+    r.a.measuring.on = true;
+    r.a.new_param = ("width".into(), "20 mm".into());
+    // the program's own
+    r.a.ui_cfg.recovery_minutes = 7;
+    r.a.show_grid = false;
+    r.a.parts.open = true;
+    r.a.cam.ortho = false;
+    r.a.begin_sketch(PlaneRef::Origin(OriginPlane::XY), construct_model::engine::face_frame(DVec3::ZERO, DVec3::Z));
+    let mut other = Document::new("other");
+    Command::AddFeature { name: None, kind: sized("5"), index: None }.apply(&mut other).unwrap();
+    r.a.reset_doc(other, None);
+    let a = &r.a;
+    let left: Vec<&str> = [("renaming", a.renaming.is_some()), ("timeline preview", a.tl.preview.is_some()), ("timeline playing", a.tl.playing.is_some()), ("bake question", a.confirm_bake), ("sketch camera", a.cam.ortho), ("measuring", a.measuring.on), ("typed parameter", !a.new_param.0.is_empty())].iter().filter(|x| x.1).map(|x| x.0).collect();
+    assert!(left.is_empty(), "{left:?}");
+    assert_eq!((r.a.ui_cfg.recovery_minutes, r.a.show_grid, r.a.parts.open), (7, false, true));
+    assert_eq!(r.shown(), 1);
+}
+
+#[test]
+fn a_late_view_of_the_design_before_is_not_shown() {
+    let mut r = Run::new();
+    r.shown();
+    for side in ["10", "20", "30"] {
+        r.add(side);
+    }
+    // asked for, and not waited for
+    r.a.pump();
+    let mut other = Document::new("other");
+    Command::AddFeature { name: None, kind: sized("5"), index: None }.apply(&mut other).unwrap();
+    r.a.reset_doc(other, None);
+    assert!(r.a.scene.is_none(), "nothing of the design before can be clicked");
+    let since = Instant::now();
+    while r.a.scene_rev != r.a.want || r.a.scene.is_none() {
+        r.a.pump();
+        assert!(r.a.scene.as_ref().is_none_or(|s| s.bodies.len() == 1));
+        assert!(since.elapsed().as_secs() < 20);
+    }
+}

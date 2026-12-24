@@ -9,6 +9,7 @@ mod home;
 mod icons;
 mod pick;
 mod prefs;
+mod recovery;
 mod sketcher;
 mod versions;
 mod slicer;

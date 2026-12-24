@@ -11,7 +11,7 @@ pub(crate) struct MeasureUi {
     pub picks: Vec<Pick>,
     /// What was last asked, at which state of the design.
     asked: Option<(Vec<Pick>, u64)>,
-    number: u64,
+    pub number: u64,
     answer: Option<(u64, Result<Measured, String>)>,
 }
 

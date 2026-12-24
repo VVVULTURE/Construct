@@ -63,7 +63,7 @@ fn strip_verbatim(c: &Path) -> PathBuf {
 }
 
 /// The same file, however its path was written (case and separators on Windows).
-fn same_file(a: &Path, b: &Path) -> bool {
+pub fn same_file(a: &Path, b: &Path) -> bool {
     match (a.canonicalize(), b.canonicalize()) {
         (Ok(x), Ok(y)) => x == y,
         _ => {

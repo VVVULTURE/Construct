@@ -2971,3 +2971,31 @@ fn any_coordinate_can_be_saved() {
     }
     assert_eq!(refused, 0, "sketches of 200 with five points that could not be saved");
 }
+
+/// Windows marks a copy read-only like its file: the backup must not be what stops every save
+/// after the mark has been taken off the file.
+#[test]
+#[allow(clippy::permissions_set_readonly_false)]
+fn a_file_that_was_read_only_can_be_saved_again() {
+    let dir = std::env::temp_dir().join(format!("construct-io-test-readonly-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let p = dir.join("part.construct");
+    let mut doc = Document::new("one");
+    construct_io::save(&doc, &p).unwrap();
+    let mark = |on: bool| {
+        let mut m = std::fs::metadata(&p).unwrap().permissions();
+        m.set_readonly(on);
+        std::fs::set_permissions(&p, m).unwrap();
+    };
+    mark(true);
+    doc.meta.name = "two".into();
+    let r = construct_io::save(&doc, &p);
+    if cfg!(windows) {
+        assert!(r.is_err());
+        assert_eq!(construct_io::load(&p).unwrap().meta.name, "one");
+    }
+    mark(false);
+    construct_io::save(&doc, &p).unwrap();
+    assert_eq!(construct_io::load(&p).unwrap().meta.name, "two");
+    let _ = std::fs::remove_dir_all(&dir);
+}

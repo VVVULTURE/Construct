@@ -50,6 +50,11 @@ pub struct Worker {
 }
 
 impl Worker {
+    /// One that does nothing.
+    pub fn idle() -> Worker {
+        Worker { tx: channel().0, rx: channel().1 }
+    }
+
     pub fn spawn(ctx: egui::Context) -> Worker {
         let (tx, jobs) = channel::<Job>();
         let (done, rx) = channel::<Done>();

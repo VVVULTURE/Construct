@@ -76,6 +76,11 @@ Every push to `main` publishes a GitHub Release, versioned `<crate version>.<bui
 * Fixed: interference and contact missed some overlaps. Undo no longer keeps a copy of the embedded files for every step.
 * Changed: "100 mm^2" is refused, as it can be read in two ways; the message says how to write either. Circular patterns of more than 360 degrees, drill points outside 0 to 180 degrees and rings that run through themselves are refused too.
 * When the geometry kernel breaks down on a feature, that feature gets an error and the rest of the design is still worked out, in the app, on the command line and in the MCP server.
+* Work that was not saved: after a crash the Home page offers it again, each running Construct with a copy of its own. Opened, it is an unsaved design that knows which file it came from; that file is not changed.
+* Fixed: undo with a tool open also undid the step before it; a tool or sketch that was refused was lost with all that was put in; deleting the sketch being drawn lost it.
+* Fixed: things of the last design could still be selected, shown or applied after another was opened.
+* Fixed: keys did things to the design behind the Home page and behind the question to save, and Escape in a text field of another window cancelled the open tool.
+* Fixed: a file that was read-only once could never be saved again on Windows.
 * Repair, under MODIFY: mends damaged imported bodies (faces the wrong way round, gaps, missing flat faces) and makes closed surfaces solid. It says what it mended and what is left. A file that comes in damaged says so.
 * IGES files with open surfaces can be imported.
 * Isolate, in the right-click menu of bodies and components, shows them alone for a while. `V` hides or shows what is selected.

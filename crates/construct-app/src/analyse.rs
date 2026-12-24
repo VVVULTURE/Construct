@@ -20,7 +20,7 @@ pub(crate) struct AnaUi {
     /// One being renamed, and its new name.
     naming: Option<(String, String)>,
     asked: Option<(Ask, u64)>,
-    number: u64,
+    pub number: u64,
     /// The answer and the state of the design it is for.
     answer: Option<(u64, Result<Arc<Found>, String>)>,
     paint: std::cell::RefCell<std::collections::HashMap<BodyId, (u64, Arc<Vec<Vtx>>)>>,

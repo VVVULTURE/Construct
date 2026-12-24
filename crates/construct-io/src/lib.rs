@@ -221,6 +221,17 @@ fn save_with(doc: &Document, path: &Path, versions: &[versions::Version]) -> Res
     if path.exists() {
         let file = path.file_name().ok_or_else(|| fmt_err("no file name"))?.to_string_lossy();
         let bak = path.with_file_name(format!("{file}.bak"));
+        // a backup of a file that was read-only at the time is so too, and could not be replaced
+        if let Ok(mut m) = std::fs::metadata(&bak).map(|m| m.permissions())
+            && m.readonly()
+        {
+            #[cfg(windows)]
+            #[allow(clippy::permissions_set_readonly_false)]
+            m.set_readonly(false);
+            #[cfg(unix)]
+            std::os::unix::fs::PermissionsExt::set_mode(&mut m, 0o644);
+            std::fs::set_permissions(&bak, m)?;
+        }
         std::fs::copy(path, &bak)?;
         backup = Some(bak);
     }
