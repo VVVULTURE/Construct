@@ -48,7 +48,8 @@ USAGE:
                   --buckling lists the N lowest buckling load factors for the study's loads;
                   --optimize VF [--iterations N] [--shape out.stl --overwrite] keeps VF of the volume where it stiffens the part most;
                   with --member MM no member gets thinner than that, all studies of the document count as load cases, and
-                  [--worst] [--solid BODY,..] [--empty BODY,..] [--threads N] can be given)
+                  [--worst] [--solid BODY,..] [--empty BODY,..] [--threads N] can be given; under supports and loads it keeps
+                  a solid skin half a member deep, which costs some stiffness but makes the design the same at any cell size)
   construct thermal <file.construct> [--body f2.0 --temp FACE[,FACE]=C --flow FACE[,FACE]=W
                   --convect FACE[,FACE]=H,AMBIENT --cell MM --material NAME]   (no flags: saved thermal studies)
   construct nest <file.construct> <out.nc> [--sheet WxH --spacing MM --kerf MM --qty N --svg out.svg --no-rotate --sheets N --force]
