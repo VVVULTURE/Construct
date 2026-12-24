@@ -390,7 +390,7 @@ fn how_long_a_frame_takes() {
             t.elapsed().as_secs_f64() * 1e3
         })
         .collect();
-    let mut draw = |r: &mut Run, moved: bool| -> Vec<f64> {
+    let draw = |r: &mut Run, moved: bool| -> Vec<f64> {
         (0..1200)
             .map(|_| {
                 if moved {

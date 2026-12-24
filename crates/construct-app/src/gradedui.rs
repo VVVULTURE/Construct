@@ -1,6 +1,7 @@
 //! The Geometric Pattern dialog.
 
 use super::*;
+use construct_params::Dim;
 use construct_model::graded::{PatternGrade as Grade, PatternLayout as Lay, PatternObject as Object};
 
 impl App {
@@ -84,4 +85,46 @@ fn choose<T: Copy + PartialEq>(ui: &mut egui::Ui, label: &str, now: &mut T, all:
         }
     });
     was != *now
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::logic::{Run, sized};
+    use super::*;
+
+    /// Tool first, then the face; other shapes and ways by clicks; made, and undone as one step.
+    #[test]
+    fn a_pattern_is_laid_out_by_clicks() {
+        let mut r = Run::new();
+        r.a.apply(Command::AddFeature { name: None, kind: sized("60"), index: None });
+        r.shown();
+        let volume = |r: &Run| match &r.a.scene.as_ref().unwrap().bodies[0].kind {
+            SceneBodyKind::Solid { mass: Some(m), .. } => m.volume,
+            k => panic!("{k:?}"),
+        };
+        let whole = volume(&r);
+        r.a.run_tool("geopattern");
+        r.frame(vec![]);
+        assert!(r.a.dialog.is_none());
+        r.click_on(DVec3::new(20.0, 30.0, 60.0));
+        r.shown();
+        let top = |r: &Run| matches!(&r.a.dialog, Some(Dialog { kind: FeatureKind::GeometricPattern { face, .. }, .. }) if face.name.ends_with("+z"));
+        assert!(top(&r), "{:?}", r.a.log);
+        r.frame(vec![]);
+        r.frame(vec![]);
+        for h in ["geo-hexagon", "geo-comb", "geo-rim"] {
+            r.click(h);
+            r.shown();
+            r.frame(vec![]);
+        }
+        assert_eq!(r.a.scene.as_ref().unwrap().errors(), 0);
+        let Some(Dialog { kind: FeatureKind::GeometricPattern { object, layout, grade, .. }, .. }) = &r.a.dialog else { panic!() };
+        assert_eq!((*object, *layout, *grade), (Object::Hexagon, Lay::Hexagonal, Grade::Rim));
+        r.key(egui::Key::Enter, Default::default());
+        r.shown();
+        assert!(r.a.dialog.is_none() && r.a.doc.features.len() == 2 && volume(&r) < whole - 1000.0);
+        r.key(egui::Key::Z, egui::Modifiers::COMMAND);
+        r.shown();
+        assert!((volume(&r) - whole).abs() < 1e-6 && r.a.doc.features.len() == 1);
+    }
 }
