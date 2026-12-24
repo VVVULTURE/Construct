@@ -389,6 +389,10 @@ allows steps that come to more triangles than the app shows without asking (see 
 In MANUFACTURE, **3D Print** checks that a part is closed, can turn it to need least support and lay several on
 the bed, and either exports it for your slicer or slices it to G-code itself. Supports can leave empty
 layers towards the part, so that they break off, and end in some denser layers for a smoother side.
+**Slice and send to printer** hands the print to OctoPrint, Klipper or PrusaLink on your network: type the address
+you would type into a browser and, if it wants one, its API key, and press *Check* to see who answers. *Start
+printing right away* is off each time; tick it only with a clear bed and someone near the printer. The key is kept
+in Construct's settings on your computer as it is.
 **Milling** works in setups, which are kept with the design. A setup is the part clamped one way:
 
 1. **+ Setup**, then say what the part is, the stock (a box, a round bar, a body, or what another setup

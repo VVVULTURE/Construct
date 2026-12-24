@@ -8,13 +8,13 @@ Statuses are from a fixed list: Not started · Research required · Architecture
 * **Partially supported** means a useful subset works; the note says what is missing.
 * Nothing is **Validated against reference** yet: no comparison with Autodesk Fusion has been run (see MCP_CAPABILITIES.md).
 
-Last updated 2026-12-23, Construct 0.1.0.
+Last updated 2026-12-24, Construct 0.1.0.
 
 ## Summary
 
-* Tested: 73
-* Partially supported: 49
-* Not started: 40
+* Tested: 78
+* Partially supported: 60
+* Not started: 24
 * Implemented: 5
 * Unsupported: 2
 
@@ -188,7 +188,7 @@ Last updated 2026-12-23, Construct 0.1.0.
 | AM-07 | SLA/SLS/MJF/binder jet build files | 7 | Optional | **Partially supported** | Masked-SLA/DLP resin: per-layer greyscale images anti-aliased (exact x coverage, supersampled y), part centred and quarter-turned to fit, SL1-style zip with config.ini and numbered PNGs, resin volume and print-time estimate (tested: block and cylinder section areas within the sampling bound; PNGs decode back to the same pixels; config keys). CLI 'construct resin'. Not tried on a physical printer; no supports, hollowing or ChituBox/CTB formats; SLS/MJF/binder jet not done. |
 | AM-08 | Metal PBF, eBeam, DED | 7 | Optional | **Not started** |  |
 | AM-09 | Additive process simulation | 7 | Optional | **Not started** |  |
-| AM-10 | Direct printer communication | 7 | Optional | **Not started** |  |
+| AM-10 | Direct printer communication | 7 | Optional | **Partially supported** | A sliced print goes to OctoPrint, Klipper (Moonraker) or PrusaLink on the network, from the 3D Print tab or with `construct send`: a check of who answers, the sending with its progress and a Stop, a file there replaced or a print started only when told. Tested against stand-ins that answer as the makers' documents say, and by hand against OctoPrint 2.0.3 with its virtual printer (same bytes, started, busy, wrong key). Not tried with a real Klipper or PrusaLink, nor with a printer. Plain http only; no watching of the print, no Bambu, no USB. |
 
 ## CAM
 

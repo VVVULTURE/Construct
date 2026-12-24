@@ -526,6 +526,9 @@ pub struct UiSettings {
     pub print_profiles: Vec<PrintProfile>,
     /// The profile printing starts with.
     pub print_profile: Option<String>,
+    /// Printers on the network, and the one chosen last.
+    pub printers: Vec<construct_io::printer::Printer>,
+    pub printer: usize,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -598,6 +601,8 @@ impl Default for UiSettings {
             allowed_scripts: vec![],
             print_profiles: vec![],
             print_profile: None,
+            printers: vec![],
+            printer: 0,
         }
     }
 }

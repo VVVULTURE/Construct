@@ -36,6 +36,8 @@ mod blendui;
 mod chain;
 #[path = "roundui.rs"]
 mod roundui;
+#[path = "printing.rs"]
+mod printing;
 #[path = "gradedui.rs"]
 mod gradedui;
 #[path = "customui.rs"]
@@ -396,6 +398,9 @@ pub struct App {
     confirm: Option<Confirm>,
     /// The version history window, when open.
     pub(crate) versions: Option<crate::versions::Versions>,
+    printing: Option<printing::Printing>,
+    /// What is being sliced is for a printer, not for a file.
+    slice_to_printer: bool,
     last_autosave: Instant,
     recovery: crate::recovery::Copies,
     /// The revision of the design in the recovery copy.
@@ -711,6 +716,8 @@ impl App {
             search_rows: vec![],
             confirm: None,
             versions: None,
+            printing: None,
+            slice_to_printer: false,
             last_autosave: Instant::now(),
             recovery: crate::recovery::Copies::new(None, PathBuf::new()),
             copied: None,
@@ -8523,6 +8530,10 @@ impl App {
                 self.slicing = None;
                 match r {
                     Err(e) => self.error(e),
+                    Ok((g, st, left)) if self.slice_to_printer => {
+                        let about = format!("{} layers, {:.2} m of filament ({:.1} cm³), about {:.0} min", st.layers, st.filament_length / 1000.0, st.volume / 1000.0, st.time / 60.0);
+                        self.printing = Some(printing::Printing::new(&self.doc.meta.name, g, about, left));
+                    }
                     Ok((g, st, left)) => {
                         self.save_gcode(g, st);
                         if let Some(t) = left {
@@ -8531,8 +8542,18 @@ impl App {
                     }
                 }
             }
-        } else if ui.button("Slice to G-code…").clicked() {
-            self.slice_start(&s);
+        } else {
+            let mut marks = vec![];
+            ui.horizontal(|ui| {
+                let file = ui.button("Slice to G-code…").on_hover_text("Saves the program for the printer as a file");
+                let send = ui.button("Slice and send to printer…").on_hover_text("OctoPrint, Klipper or PrusaLink on your network. You see what it is before anything is sent");
+                marks.push(("slice-send".into(), send.rect));
+                if file.clicked() || send.clicked() {
+                    self.slice_to_printer = send.clicked();
+                    self.slice_start(&s);
+                }
+            });
+            self.mark_handles(marks);
         }
     }
 
@@ -11874,6 +11895,7 @@ impl eframe::App for App {
         if self.versions.is_some() {
             self.versions_window(&ctx);
         }
+        self.printing_window(&ctx);
         self.prefs_window(&ctx);
         self.rule_window(&ctx);
         self.convert_window(&ctx);
