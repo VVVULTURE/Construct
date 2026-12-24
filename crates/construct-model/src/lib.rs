@@ -97,6 +97,14 @@ pub struct Hint {
     pub point: DVec3,
     /// Face normal, or edge direction (unsigned) for edges.
     pub dir: DVec3,
+    /// How many pieces its face or edge was in, itself among them (see `naming::pieces`), as the
+    /// numbers of pieces mean others once there are more or fewer; 0 where that is not known.
+    #[serde(default, skip_serializing_if = "no_pieces")]
+    pub of: u32,
+}
+
+fn no_pieces(n: &u32) -> bool {
+    *n == 0
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

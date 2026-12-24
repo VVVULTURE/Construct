@@ -105,12 +105,13 @@ impl App {
     fn picked_items(&self, s: &Scene, items: &[WinItem], what: WinWhat) -> Vec<Sel> {
         let one = |it: &WinItem| {
             let bd = &s.bodies[it.body];
-            let hint = Hint { point: it.point, dir: it.dir };
+            let of = |names: &[String], i: usize| names.get(i).map_or(0, |n| construct_model::naming::pieces(names, n));
+            let hint = |of: u32| Hint { point: it.point, dir: it.dir, of };
             Some(match (what, it.index) {
-                (WinWhat::Faces, Some(i)) => Sel::Face { body: bd.id, name: bd.face_names.get(i)?.clone(), hint },
+                (WinWhat::Faces, Some(i)) => Sel::Face { body: bd.id, name: bd.face_names.get(i)?.clone(), hint: hint(of(&bd.face_names, i)) },
                 (WinWhat::Edges, Some(i)) => {
                     let i = self.rims_of(bd.id, &bd.mesh).get(i).copied().flatten().map_or(i, |o| o.min(i));
-                    Sel::Edge { body: bd.id, name: bd.edge_names.get(i)?.clone(), hint }
+                    Sel::Edge { body: bd.id, name: bd.edge_names.get(i)?.clone(), hint: hint(of(&bd.edge_names, i)) }
                 }
                 (WinWhat::Vertices, Some(i)) => self.vertex(s, it.body, i, it.point)?,
                 _ => Sel::Body(bd.id),
@@ -263,7 +264,7 @@ impl App {
         let p = |q: &[f32; 3]| DVec3::from(q.map(f64::from));
         let (first, last) = (p(line.first()?), p(line.last()?));
         let dir = if first.distance(at) < last.distance(at) { p(&line[1]) - first } else { last - p(&line[line.len() - 2]) };
-        Some(Sel::Vertex { edge: EdgeRef { body: b.id, name: b.edge_names.get(edge)?.clone(), hint: Some(Hint { point: at, dir: dir.normalize_or_zero() }) }, at })
+        Some(Sel::Vertex { edge: EdgeRef { body: b.id, name: b.edge_names.get(edge)?.clone(), hint: Some(Hint { point: at, dir: dir.normalize_or_zero(), of: construct_model::naming::pieces(&b.edge_names, b.edge_names.get(edge)?) }) }, at })
     }
 
     /// The corner under a place in the view, where the filters allow it.

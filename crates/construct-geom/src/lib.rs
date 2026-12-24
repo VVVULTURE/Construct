@@ -421,6 +421,14 @@ pub trait KernelSession: Send {
         self.face_info(face).map(|i| (i.point, i.normal))
     }
     fn edge_info(&self, edge: EdgeH) -> KResult<EdgeInfo>;
+    /// Whether a point lies on a face, inside its edges, at most `off` away from its surface.
+    fn covers(&self, _face: FaceH, _p: DVec3, _off: f64) -> KResult<bool> {
+        Err(KernelError::Unsupported("a point on a face".into()))
+    }
+    /// How far a point is from an edge.
+    fn edge_distance(&self, _edge: EdgeH, _p: DVec3) -> KResult<f64> {
+        Err(KernelError::Unsupported("the distance to an edge".into()))
+    }
     fn mass(&self, body: BodyH) -> KResult<MassProps>;
     /// Validity problems; empty when the body is a valid solid.
     fn check(&self, body: BodyH) -> KResult<Vec<String>>;

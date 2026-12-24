@@ -2291,6 +2291,7 @@ impl App {
                     body: b.id,
                     name: b.face_names.get(*face)?.clone(),
                     hint: Hint {
+                        of: construct_model::naming::pieces(&b.face_names, b.face_names.get(*face)?),
                         point: *point,
                         dir: *normal,
                     },
@@ -2309,6 +2310,7 @@ impl App {
                     body: b.id,
                     name: b.edge_names.get(edge)?.clone(),
                     hint: Hint {
+                        of: construct_model::naming::pieces(&b.edge_names, b.edge_names.get(edge)?),
                         point: *point,
                         dir: *dir,
                     },
@@ -10460,7 +10462,7 @@ fn face_outline(sc: &Scene, body: BodyId, face: &str) -> Vec<EdgeRef> {
             let hint = b.mesh.edges.get(i).filter(|e| e.1.len() > 1).map(|(_, pts)| {
                 let p = |k: usize| DVec3::from(pts[k].map(|v| v as f64));
                 let m = (pts.len() - 1) / 2;
-                Hint { point: (p(m) + p(m + 1)) * 0.5, dir: (p(m + 1) - p(m)).normalize_or_zero() }
+                Hint { point: (p(m) + p(m + 1)) * 0.5, dir: (p(m + 1) - p(m)).normalize_or_zero(), of: construct_model::naming::pieces(&b.edge_names, n) }
             });
             EdgeRef { body, name: n.clone(), hint }
         })

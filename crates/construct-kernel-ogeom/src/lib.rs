@@ -1668,6 +1668,32 @@ impl KernelSession for OgeomSession {
         face_info_of(&self.model, self.shape(face)?)
     }
 
+    fn covers(&self, face: FaceH, q: DVec3, off: f64) -> KResult<bool> {
+        use ogeom::geom::Surface as _;
+        let f = self.shape(face)?;
+        let bad = |t: &str| KernelError::Invalid(t.into());
+        let data = self.model.node(f).and_then(|n| n.data().as_face()).ok_or_else(|| bad("not a face"))?;
+        let surface = self.model.geometry().surface(data.surface).ok_or_else(|| bad("the face has no surface"))?;
+        let placed = f.transform(self.model.datums()).map_err(err)?;
+        let (u, v) = ogeom::algo::project_on_surface(surface, placed.inverse().map_err(err)?.apply(p(q)), 16, T).map_err(err)?.parameters;
+        let on = placed.apply(surface.point_at(u, v, T).map_err(err)?);
+        if g(on).distance(q) > off {
+            return Ok(false);
+        }
+        Ok(ogeom::algo::classify_on_face(&self.model, f, on, Deflection::default(), T).map_err(err)?.is_inside_or_on())
+    }
+
+    fn edge_distance(&self, edge: EdgeH, q: DVec3) -> KResult<f64> {
+        let fine = Deflection { chord: 0.01, angular: 0.1, min_segments: 4, ..Deflection::default() };
+        let pts: Vec<DVec3> = ogeom::mesh::polyline_of_edge(&self.model, self.shape(edge)?, fine, T).map_err(err)?.into_iter().map(g).collect();
+        let off = |w: &[DVec3]| {
+            let d = w[1] - w[0];
+            let t = if d == DVec3::ZERO { 0.0 } else { ((q - w[0]).dot(d) / d.length_squared()).clamp(0.0, 1.0) };
+            (w[0] + d * t).distance(q)
+        };
+        Ok(pts.windows(2).map(off).fold(f64::INFINITY, f64::min))
+    }
+
     fn edge_info(&self, edge: EdgeH) -> KResult<EdgeInfo> {
         let e = self.shape(edge)?;
         let pts = ogeom::mesh::polyline_of_edge(

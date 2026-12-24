@@ -14,7 +14,8 @@
 //! edges join the same faces.
 //!
 //! A reference resolves by exact name first; then by base name (a face that has since been
-//! split) choosing the piece nearest the recorded hint; then purely by geometry near the hint,
+//! split, or is in more or fewer pieces than when it was picked) choosing the piece under the
+//! recorded hint, or the nearest to it; then purely by geometry near the hint,
 //! which succeeds with a warning. Otherwise it is reported as lost — never silently rebound.
 
 use crate::{EdgeRef, FaceRef, FeatureId, Hint};
@@ -177,6 +178,36 @@ fn strip_piece(n: &str) -> &str {
     }
 }
 
+/// A name without any number of a piece: an edge beside a piece has it in the middle of its name.
+fn stem(n: &str) -> String {
+    let mut out = String::with_capacity(n.len());
+    let mut parts = n.split('#');
+    out.push_str(parts.next().unwrap_or_default());
+    for p in parts {
+        let rest = p.trim_start_matches(|c: char| c.is_ascii_digit());
+        if rest.len() == p.len() {
+            out.push('#');
+        }
+        out.push_str(rest);
+    }
+    out
+}
+
+/// How many of these names are pieces of the same face or edge as `name`, itself among them.
+pub fn pieces<'a>(names: impl IntoIterator<Item = &'a String>, name: &str) -> u32 {
+    let of = stem(name);
+    names.into_iter().filter(|n| stem(n) == of).count() as u32
+}
+
+/// Whether the number of a piece no longer says which it is: it was one of so many, and there
+/// are more or fewer now.
+fn renumbered<'a>(names: impl IntoIterator<Item = &'a String>, name: &str, hint: &Option<Hint>) -> bool {
+    stem(name) != name && hint.is_some_and(|h| h.of != 0 && h.of != pieces(names, name))
+}
+
+/// A pick lies on the display mesh, so this far off a curved face or edge at most.
+const OFF: f64 = 0.1;
+
 fn related(candidate: &str, wanted: &str) -> bool {
     candidate == wanted
         || candidate
@@ -186,7 +217,10 @@ fn related(candidate: &str, wanted: &str) -> bool {
 }
 
 pub fn resolve_face(k: &dyn KernelSession, names: &Names, r: &FaceRef) -> Resolution<FaceH> {
-    if let Some((h, _)) = names.faces.iter().find(|(_, n)| **n == r.name) {
+    let again = renumbered(names.faces.values(), &r.name, &r.hint);
+    if let Some((h, _)) = names.faces.iter().find(|(_, n)| **n == r.name)
+        && !again
+    {
         return Resolution::Exact(*h);
     }
     let score = |h: FaceH, hint: &Hint| -> f64 {
@@ -198,7 +232,7 @@ pub fn resolve_face(k: &dyn KernelSession, names: &Names, r: &FaceRef) -> Resolu
     let pieces: Vec<FaceH> = names
         .faces
         .iter()
-        .filter(|(_, n)| related(n, &r.name))
+        .filter(|(_, n)| related(n, &r.name) || (again && stem(n) == stem(&r.name)))
         .map(|(h, _)| *h)
         .collect();
     if !pieces.is_empty() {
@@ -206,7 +240,9 @@ pub fn resolve_face(k: &dyn KernelSession, names: &Names, r: &FaceRef) -> Resolu
             Some(hint) => pieces
                 .iter()
                 .copied()
-                .min_by(|a, b| score(*a, hint).total_cmp(&score(*b, hint))),
+                .map(|h| (!k.covers(h, hint.point, OFF).unwrap_or(false), score(h, hint), h))
+                .min_by(|a, b| a.0.cmp(&b.0).then(a.1.total_cmp(&b.1)))
+                .map(|b| b.2),
             None => pieces
                 .iter()
                 .copied()
@@ -244,7 +280,9 @@ pub fn same_edge(a: &str, b: &str) -> bool {
 }
 
 pub fn resolve_edge(k: &dyn KernelSession, names: &Names, r: &EdgeRef) -> Resolution<EdgeH> {
-    if let Some((h, _)) = names.edges.iter().find(|(_, n)| **n == r.name) {
+    if let Some((h, _)) = names.edges.iter().find(|(_, n)| **n == r.name)
+        && !renumbered(names.edges.values(), &r.name, &r.hint)
+    {
         return Resolution::Exact(*h);
     }
     let dist = |h: EdgeH, hint: &Hint| -> f64 {
@@ -268,7 +306,9 @@ pub fn resolve_edge(k: &dyn KernelSession, names: &Names, r: &EdgeRef) -> Resolu
             Some(hint) => pieces
                 .iter()
                 .copied()
-                .min_by(|a, b| dist(*a, hint).total_cmp(&dist(*b, hint))),
+                .map(|h| (k.edge_distance(h, hint.point).unwrap_or(f64::INFINITY), dist(h, hint), h))
+                .min_by(|a, b| a.0.total_cmp(&b.0).then(a.1.total_cmp(&b.1)))
+                .map(|b| b.2),
             None => pieces
                 .iter()
                 .copied()
@@ -305,5 +345,9 @@ mod tests {
         assert!(related("f1:+z#1", "f1:+z"));
         assert!(related("f1:+z#1", "f1:+z#3"));
         assert!(!related("f1:+zz", "f1:+z"));
+        assert_eq!(stem("f9:blend[f1:+z#2&f1:-y]#13"), "f9:blend[f1:+z&f1:-y]");
+        assert_eq!(stem("a#b"), "a#b");
+        let names = ["f1:+z#1&f1:-y", "f1:+z#2&f1:-y", "f1:+z#2&f1:+x"].map(String::from);
+        assert_eq!((pieces(&names, &names[0]), pieces(&names, &names[2])), (2, 1));
     }
 }

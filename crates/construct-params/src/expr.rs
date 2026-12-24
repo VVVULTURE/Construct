@@ -12,6 +12,12 @@
 //! A number immediately followed by a unit symbol is a quantity in that unit. A bare number
 //! is dimensionless; [`Expr::eval_as`] then applies the field's default unit, which is how
 //! typing `10` into a length box means 10 of the document's length unit.
+//!
+//! By this grammar `100 mm^2` is (100 mm)^2, and people mean 100 square mm by it, so a number
+//! other than 1 with a unit straight before `^` has no value: it says how to write either.
+//!
+//! `sin`, `cos` and `tan` take a bare number as radians, as in `sin(pi/6)`, though a bare number
+//! in an angle field is degrees: `sin(30 deg)`.
 
 use crate::units::{Dim, Quantity, lookup_unit};
 use serde::{Deserialize, Serialize};
@@ -38,6 +44,8 @@ pub enum ExprError {
     WrongDimension { expected: String, got: String },
     #[error("the result is not a finite number")]
     NotFinite,
+    #[error("{0}")]
+    Unclear(String),
     #[error("circular reference through `{0}`")]
     Cycle(String),
     #[error("there is more than one parameter called `{0}`")]
@@ -51,6 +59,8 @@ pub enum Ast {
     Name(String),
     Neg(Box<Ast>),
     Bin(char, Box<Ast>, Box<Ast>),
+    /// A power that can be read in two ways, and what to write for either.
+    Unclear(Box<Ast>, String),
     Call(String, Vec<Ast>),
 }
 
@@ -87,7 +97,7 @@ impl Expr {
                         out.insert(n.clone());
                     }
                 }
-                Ast::Neg(x) => walk(x, out),
+                Ast::Neg(x) | Ast::Unclear(x, _) => walk(x, out),
                 Ast::Bin(_, a, b) => {
                     walk(a, out);
                     walk(b, out);
@@ -192,6 +202,7 @@ fn eval_ast(a: &Ast, scope: &Scope) -> Result<Quantity, ExprError> {
             let q = eval_ast(x, scope)?;
             Quantity::new(-q.value, q.dim)
         }
+        Ast::Unclear(_, why) => return Err(ExprError::Unclear(why.clone())),
         Ast::Bin(op, x, y) => {
             let a = eval_ast(x, scope)?;
             let b = eval_ast(y, scope)?;
@@ -564,10 +575,21 @@ impl Parser {
         self.power()
     }
     fn power(&mut self) -> Result<Ast, ExprError> {
+        let start = self.i;
         let base = self.postfix()?;
         if self.eat('^') {
+            // `100 mm`, not `(100 mm)`
+            let unit = match (&self.toks[start].tok, self.toks.get(start + 1).map(|t| &t.tok)) {
+                (Tok::Num(v), Some(Tok::Ident(u))) if *v != 1.0 => Some((*v, u.clone())),
+                _ => None,
+            };
+            let n = if let Some(Tok::Num(n)) = self.peek() { n.to_string() } else { "n".into() };
             let e = self.inside(Self::unary)?;
-            return Ok(Ast::Bin('^', Box::new(base), Box::new(e)));
+            let power = Ast::Bin('^', Box::new(base), Box::new(e));
+            return Ok(match unit {
+                Some((v, u)) => Ast::Unclear(Box::new(power), format!("`{v} {u}^{n}` can be read in two ways: write `{v} * 1 {u}^{n}`, or `({v} {u})^{n}` for the power of all of it")),
+                None => power,
+            });
         }
         Ok(base)
     }

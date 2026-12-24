@@ -252,6 +252,8 @@ pub struct Engine {
     mass_cache: HashMap<BodyH, Option<MassProps>>,
     problems_cache: HashMap<BodyH, Vec<String>>,
     pub quality: Quality,
+    /// The quality the kept meshes were made at.
+    meshed: Quality,
     pub mesh_decoder: Option<MeshDecoder>,
     last: State,
     /// Whether to tessellate bodies into the scene (the CLI turns this off).
@@ -378,6 +380,7 @@ impl Engine {
             mass_cache: HashMap::new(),
             problems_cache: HashMap::new(),
             quality: Quality::default(),
+            meshed: Quality::default(),
             mesh_decoder: None,
             last: State::default(),
             tessellate: true,
@@ -425,9 +428,11 @@ impl Engine {
                 if gap > clearance.max(0.0) + 1e-9 {
                     continue;
                 }
-                let shared = match self.kernel.boolean(a.1, b.1, BoolOp::Intersect) {
-                    Ok(o) => self.kernel.mass(o.body).map(|m| m.volume).unwrap_or(0.0),
-                    Err(_) => 0.0,
+                // a surface has no volume to share
+                let shared = if self.kernel.is_sheet(a.1) || self.kernel.is_sheet(b.1) {
+                    0.0
+                } else {
+                    self.overlap(a.1, b.1).map_err(|e| format!("whether bodies {} and {} overlap could not be worked out: {e}", a.0, b.0))?
                 };
                 if shared > 1e-9 {
                     out.push(Interference { a: a.0, b: b.0, volume: shared, distance: 0.0, points: None });
@@ -440,6 +445,30 @@ impl Engine {
             }
         }
         Ok(out)
+    }
+
+    /// The volume two solids share. Where the kernel cannot cut one with the other as they stand,
+    /// one is put aside by a hair, one way and the other: the lesser of the two volumes, so that
+    /// solids that only touch share nothing.
+    fn overlap(&mut self, a: BodyH, b: BodyH) -> FResult<f64> {
+        let mut at = |v: DVec3| -> FResult<f64> {
+            let a = if v == DVec3::ZERO { a } else { self.kernel.transform(a, &DMat4::from_translation(v * 1e-5)).map_err(ke)?.body };
+            match self.kernel.boolean(a, b, BoolOp::Intersect) {
+                Ok(o) => self.kernel.mass(o.body).map(|m| m.volume).map_err(ke),
+                Err(KernelError::Failed(m)) if m.contains("empty") => Ok(0.0),
+                Err(e) => Err(ke(e)),
+            }
+        };
+        let first = at(DVec3::ZERO);
+        if first.is_ok() {
+            return first;
+        }
+        for v in [DVec3::ONE, DVec3::new(-1.0, 0.7, 0.3), DVec3::Z, DVec3::X, DVec3::Y] {
+            if let (Ok(p), Ok(q)) = (at(v), at(-v)) {
+                return Ok(p.min(q));
+            }
+        }
+        first
     }
 
     pub fn body_handle(&self, id: BodyId) -> Option<BodyH> {
@@ -478,6 +507,11 @@ impl Engine {
 
     pub fn recompute(&mut self, doc: &Document) -> Scene {
         let t0 = Instant::now();
+        // an export asks for finer meshes than the ones on the screen
+        if self.meshed != self.quality {
+            self.mesh_cache.clear();
+            self.meshed = self.quality;
+        }
         let ev = doc.params.evaluate(doc.units);
         // blank sheet metal fields filled in first, so a change of rule recomputes what uses it
         let rule = doc.sheet_rule.clone().unwrap_or_default();
@@ -869,9 +903,7 @@ impl Engine {
                     if (a.0 - b.1).max(b.0 - a.1).max_element() > 1e-9 {
                         continue;
                     }
-                    if let Ok(x) = k.kernel.boolean(moved, *o, BoolOp::Intersect) {
-                        out[i] += k.kernel.mass(x.body).map(|m| m.volume).unwrap_or(0.0);
-                    }
+                    out[i] += k.overlap(moved, *o).map_err(|e| format!("whether the parts touch could not be worked out: {e}"))?;
                 }
             }
             Ok(out)
@@ -937,10 +969,13 @@ impl Engine {
                 r2: Self::len(ev, r2)?,
                 h: pos(Self::len(ev, height)?, "height")?,
             },
-            PrimitiveKind::Torus { major, minor } => Primitive::Torus {
-                major: pos(Self::len(ev, major)?, "major radius")?,
-                minor: pos(Self::len(ev, minor)?, "minor radius")?,
-            },
+            PrimitiveKind::Torus { major, minor } => {
+                let (major, minor) = (pos(Self::len(ev, major)?, "major radius")?, pos(Self::len(ev, minor)?, "minor radius")?);
+                if minor > major {
+                    return Err("the minor radius cannot be larger than the major radius: the ring would run through itself".into());
+                }
+                Primitive::Torus { major, minor }
+            }
         })
     }
 
@@ -3733,6 +3768,9 @@ impl Engine {
                     HoleDepth::Distance(t) => (Self::len(ev, t)?, false),
                     HoleDepth::ThroughAll => (reach(), true),
                 };
+                if !through && !(0.0..=std::f64::consts::PI).contains(&tip) {
+                    return Err("the drill-point angle must be between 0 and 180 degrees".into());
+                }
                 if d <= 0.0 {
                     return Err("the hole depth must be positive".into());
                 }
@@ -4837,6 +4875,10 @@ impl Engine {
                 if picked.is_empty() {
                     return Err("the derived document has no solid bodies".into());
                 }
+                let other = scene.bodies.iter().filter(|b| !matches!(b.kind, SceneBodyKind::Solid { .. })).count();
+                if bodies.is_empty() && other > 0 {
+                    status.warnings.push(format!("only solids come across: {other} surface or mesh bodies of {} were left out", sub_doc.meta.name));
+                }
                 // across kernels through STEP (exact B-rep)
                 let step = sub.kernel.export_step(&picked).map_err(ke)?;
                 let got = self.kernel.import_step(&step).map_err(ke)?;
@@ -5046,6 +5088,9 @@ impl Engine {
                 let (o, d) = self.axis(axis, st, status)?;
                 let n = Self::count(ev, count)?;
                 let total = Self::ang(ev, angle)?;
+                if total.abs() > std::f64::consts::TAU + 1e-9 {
+                    return Err("the pattern goes round more than once: its angle must be between -360 and 360 degrees".into());
+                }
                 let full = (total.abs() - std::f64::consts::TAU).abs() < 1e-9;
                 let step = if full {
                     total / n as f64
@@ -5143,6 +5188,13 @@ impl Engine {
                     .collect()
             }
         };
+        // a point off every axis comes to the same place twice only where two copies do
+        let p = DVec3::new(0.37, 0.61, 0.83) * 1e3;
+        let mut at: Vec<[i64; 3]> = std::iter::once(p).chain(mats.iter().map(|m| m.transform_point3(p))).map(|q| (q * 1e6).round().as_i64vec3().to_array()).collect();
+        at.sort_unstable();
+        if at.windows(2).any(|w| w[0] == w[1]) {
+            status.warnings.push("copies of the pattern lie in the same place: check its distance or angle".into());
+        }
         Ok(mats)
     }
 

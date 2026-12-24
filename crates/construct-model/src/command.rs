@@ -384,8 +384,22 @@ impl Command {
                     *r = r.saturating_sub(active).min(doc.features.len());
                 }
                 debug_assert!(doc.features.len() < before);
-                doc.hidden_bodies.retain(|b| !all.contains(&b.0));
-                doc.body_names.retain(|b, _| !all.contains(&b.0));
+                // ids are not used again: what was said of their bodies would only be in the way,
+                // as a material in use, or a feature that a configuration is refused for
+                let gone = |b: &BodyId| all.contains(&b.0);
+                doc.hidden_bodies.retain(|b| !gone(b));
+                doc.hidden_sketches.retain(|f| !all.contains(f));
+                doc.body_names.retain(|b, _| !gone(b));
+                doc.body_appearance.retain(|b, _| !gone(b));
+                doc.face_looks.retain(|b, _| !gone(b));
+                doc.body_materials.retain(|b, _| !gone(b));
+                doc.body_textures.retain(|b, _| !gone(b));
+                doc.body_finishes.retain(|b, _| !gone(b));
+                doc.body_properties.retain(|b, _| !gone(b));
+                for c in &mut doc.configurations {
+                    c.suppressed.retain(|(f, _)| !all.contains(f));
+                    c.styles.iter_mut().for_each(|s| s.retain(|s| !gone(&s.body)));
+                }
             }
             Command::MoveFeature { id, to } => {
                 let i = doc.index_of(*id).ok_or(CommandError::NoFeature(*id))?;
@@ -407,6 +421,14 @@ impl Command {
                     }
                 }
                 doc.features = trial;
+                // the marker stays between the features it stood between
+                if let Some(r) = doc.rollback.as_mut() {
+                    match (i < *r, to < *r) {
+                        (true, false) => *r -= 1,
+                        (false, true) => *r += 1,
+                        _ => {}
+                    }
+                }
             }
             Command::SetRollback { at } => {
                 if let Some(a) = at
@@ -613,16 +635,21 @@ impl Command {
             }
             Command::ApplyConfiguration { name } => {
                 let c = doc.configurations.iter().find(|x| x.name == *name).cloned().ok_or_else(|| inv(format!("no configuration named {name}")))?;
+                // all of them together: one by one, two that change places look like a circle
+                let mut table = doc.params.clone();
                 for (pn, expr) in &c.params {
-                    let Some(old) = doc.params.get(pn).cloned() else {
+                    let Some(q) = table.params.iter_mut().find(|q| q.name == *pn) else {
                         return Err(inv(format!("configuration {name}: parameter {pn} no longer exists")));
                     };
-                    let p = Param { name: pn.clone(), expr: expr.clone(), comment: old.comment.clone() };
-                    doc.params.validate_change(Some(pn), &p, doc.units).map_err(inv)?;
-                    if let Some(q) = doc.params.params.iter_mut().find(|q| q.name == *pn) {
-                        *q = p;
+                    q.expr.clone_from(expr);
+                }
+                let now = table.evaluate(doc.units);
+                for (pn, _) in &c.params {
+                    if let Some(Err(e)) = now.values.get(pn) {
+                        return Err(inv(format!("configuration {name}: {pn}: {e}")));
                     }
                 }
+                doc.params = table;
                 for (fid, sup) in &c.suppressed {
                     // features deleted since the configuration was captured are skipped
                     if let Some(f) = doc.features.iter_mut().find(|f| f.id == *fid) {
@@ -1156,11 +1183,38 @@ fn for_each_expr_mut(kind: &mut FeatureKind, f: &mut dyn FnMut(&mut String)) {
 /// Snapshot undo/redo.
 #[derive(Debug, Default)]
 pub struct History {
-    undo: Vec<(String, Document)>,
-    redo: Vec<(String, Document)>,
+    undo: Vec<(String, Kept)>,
+    redo: Vec<(String, Kept)>,
+    /// The embedded files as last seen, for steps to share.
+    files: Files,
     pub limit: usize,
     /// Increments on every change; the GUI compares it to decide when to recompute/save.
     pub revision: u64,
+}
+
+type Files = std::collections::BTreeMap<String, std::sync::Arc<Vec<u8>>>;
+
+/// A design at one step. An embedded file can be large, so steps share theirs: 200 steps beside
+/// a file of 40 MB would be 8 GB otherwise.
+#[derive(Debug)]
+struct Kept {
+    /// Without its files.
+    doc: Document,
+    files: Files,
+}
+
+impl Kept {
+    fn put_back(self, doc: &mut Document) {
+        let mut now = std::mem::replace(doc, self.doc).attachments;
+        doc.attachments = self
+            .files
+            .into_iter()
+            .map(|(n, k)| {
+                let b = now.remove(&n).filter(|b| *b == *k).unwrap_or_else(|| k.to_vec());
+                (n, b)
+            })
+            .collect();
+    }
 }
 
 impl History {
@@ -1170,68 +1224,92 @@ impl History {
             ..Default::default()
         }
     }
+    /// The design as it is now, without another copy of files that a step has already.
+    fn keep(&mut self, doc: &mut Document) -> Kept {
+        let files = std::mem::take(&mut doc.attachments);
+        let bare = doc.clone();
+        self.files = files
+            .iter()
+            .map(|(n, b)| {
+                let same = self.files.get(n).filter(|k| ***k == *b).cloned();
+                (n.clone(), same.unwrap_or_else(|| std::sync::Arc::new(b.clone())))
+            })
+            .collect();
+        doc.attachments = files;
+        Kept { doc: bare, files: self.files.clone() }
+    }
+    fn record(&mut self, label: String, before: Kept) {
+        self.undo.push((label, before));
+        if self.undo.len() > self.limit.max(1) {
+            self.undo.remove(0);
+        }
+        self.redo.clear();
+        self.revision += 1;
+    }
     /// Applies `cmd`; on success records an undo step. On failure the document is unchanged.
     pub fn apply(&mut self, doc: &mut Document, cmd: &Command) -> Result<Applied, CommandError> {
-        let before = doc.clone();
+        let before = self.keep(doc);
         match cmd.apply(doc) {
             Ok(a) => {
-                self.undo.push((cmd.label(), before));
-                if self.undo.len() > self.limit.max(1) {
-                    self.undo.remove(0);
-                }
-                self.redo.clear();
-                self.revision += 1;
+                self.record(cmd.label(), before);
                 Ok(a)
             }
             Err(e) => {
-                *doc = before;
+                before.put_back(doc);
                 Err(e)
             }
         }
     }
     /// Applies `cmd` as part of the last undo step, as while a slider is dragged.
     pub fn amend(&mut self, doc: &mut Document, cmd: &Command) -> Result<Applied, CommandError> {
-        let before = doc.clone();
+        let before = self.keep(doc);
         let done = cmd.apply(doc);
         match done {
-            Ok(_) => self.revision += 1,
-            Err(_) => *doc = before,
+            Ok(_) => {
+                // what was undone led on from another design than this one
+                self.redo.clear();
+                self.revision += 1;
+            }
+            Err(_) => before.put_back(doc),
         }
         done
     }
-    /// Applies several commands as one undo step; all or nothing.
+    /// Applies several commands as one undo step; all or nothing, and no step for none.
     pub fn apply_all(
         &mut self,
         doc: &mut Document,
         label: &str,
         cmds: &[Command],
     ) -> Result<Vec<Applied>, CommandError> {
-        let before = doc.clone();
+        if cmds.is_empty() {
+            return Ok(vec![]);
+        }
+        let before = self.keep(doc);
         let mut outs = Vec::new();
         for c in cmds {
             match c.apply(doc) {
                 Ok(a) => outs.push(a),
                 Err(e) => {
-                    *doc = before;
+                    before.put_back(doc);
                     return Err(e);
                 }
             }
         }
-        self.undo.push((label.to_string(), before));
-        self.redo.clear();
-        self.revision += 1;
+        self.record(label.to_string(), before);
         Ok(outs)
     }
     pub fn undo(&mut self, doc: &mut Document) -> Option<String> {
         let (label, prev) = self.undo.pop()?;
-        let cur = std::mem::replace(doc, prev);
+        let cur = self.keep(doc);
+        prev.put_back(doc);
         self.redo.push((label.clone(), cur));
         self.revision += 1;
         Some(label)
     }
     pub fn redo(&mut self, doc: &mut Document) -> Option<String> {
         let (label, next) = self.redo.pop()?;
-        let cur = std::mem::replace(doc, next);
+        let cur = self.keep(doc);
+        next.put_back(doc);
         self.undo.push((label.clone(), cur));
         self.revision += 1;
         Some(label)
@@ -1287,5 +1365,28 @@ mod b64 {
             }
         }
         Ok(out)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn steps_share_a_file_that_did_not_change() {
+        let (mut h, mut d) = (History::new(), Document::new("x"));
+        d.attachments.insert("big.step".into(), vec![7; 1000]);
+        for i in 0..5 {
+            h.apply(&mut d, &Command::SetMeta { name: i.to_string(), description: String::new() }).unwrap();
+        }
+        let at = |i: usize| &h.undo[i].1.files["big.step"];
+        assert!((1..5).all(|i| std::sync::Arc::ptr_eq(at(0), at(i)) && h.undo[i].1.doc.attachments.is_empty()));
+        // one that did is another
+        h.apply(&mut d, &Command::Attach { name: "big.step".into(), bytes: vec![8; 10] }).unwrap();
+        h.apply(&mut d, &Command::Attach { name: "small.stl".into(), bytes: vec![1] }).unwrap();
+        assert_eq!(h.undo[6].1.files["big.step"].len(), 10);
+        h.undo(&mut d).unwrap();
+        h.undo(&mut d).unwrap();
+        assert!(d.attachments.len() == 1 && d.attachments["big.step"] == vec![7; 1000]);
     }
 }

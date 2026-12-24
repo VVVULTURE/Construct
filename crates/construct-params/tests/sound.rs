@@ -105,3 +105,16 @@ fn csv_keeps_comments_of_several_lines_and_refuses_what_is_no_parameter() {
     assert!(read("a,1 mm\na,2 mm").unwrap_err().starts_with("line 3"));
     assert!(read("mm,1 mm").unwrap_err().starts_with("line 2"));
 }
+
+#[test]
+fn a_power_of_a_number_with_a_unit_has_to_be_clear() {
+    for t in ["100 mm^2", "sqrt(100 mm^2)", "2in^3", "3 * 5 mm^2 / 1 mm", "-4 mm^2"] {
+        assert!(matches!(num(t), Err(ExprError::Unclear(_))), "{t}: {:?}", num(t));
+    }
+    assert_eq!(num("100 mm^2").unwrap_err().to_string(), "`100 mm^2` can be read in two ways: write `100 * 1 mm^2`, or `(100 mm)^2` for the power of all of it");
+    let mm = |t: &str| field(LengthUnit::Millimetre, t, Dim::LENGTH);
+    assert_eq!((mm("sqrt(100 * 1 mm^2)"), mm("sqrt((100 mm)^2)"), mm("sqrt(1 mm^2)")), (10.0, 100.0, 1.0));
+    assert_eq!(num("2^3"), Ok(8.0));
+    // what it reads is known all the same
+    assert!(Expr::parse("w * 100 mm^2").unwrap().references().contains("w"));
+}

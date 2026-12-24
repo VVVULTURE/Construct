@@ -40,7 +40,7 @@ pub struct DrawEdge {
 
 impl DrawEdge {
     pub fn to_ref(&self) -> EdgeRef {
-        EdgeRef { body: self.body, name: self.name.clone(), hint: Some(Hint { point: self.info.mid, dir: (self.info.end - self.info.start).normalize_or_zero() }) }
+        EdgeRef { body: self.body, name: self.name.clone(), hint: Some(Hint { point: self.info.mid, dir: (self.info.end - self.info.start).normalize_or_zero(), of: 0 }) }
     }
     /// The point this part of the way (0 to 1) along it.
     pub fn along(&self, t: f64) -> DVec3 {
