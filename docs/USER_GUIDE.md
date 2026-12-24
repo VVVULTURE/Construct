@@ -277,7 +277,9 @@ Your design is saved as a **`.construct`** file. It holds the whole history, so 
 the model from the list of steps rather than from a finished shape.
 
 Every save keeps a version. **File → Version history** lets you look at them, name them, and bring one
-back.
+back. *Release* says that a version is the one to make: it gets a revision (A, B, … or 1, 2, …), what changed and
+who approved it, and is kept for good. In a drawing, *Revisions → Take from the releases* fills the revision table.
+Part numbers are given in the Parts List: *Number the parts from* P-001, or whatever yours begin with.
 
 Bodies derived from another Construct design are kept in this one. When that design changes, the feature
 says so and you choose when to take the new version.
