@@ -38,6 +38,8 @@ mod chain;
 mod roundui;
 #[path = "printing.rs"]
 mod printing;
+#[path = "printui.rs"]
+mod printui;
 #[path = "gradedui.rs"]
 mod gradedui;
 #[path = "customui.rs"]
@@ -399,6 +401,8 @@ pub struct App {
     /// The version history window, when open.
     pub(crate) versions: Option<crate::versions::Versions>,
     printing: Option<printing::Printing>,
+    /// The meshes to print, looked over.
+    checks: printui::Checks,
     /// What is being sliced is for a printer, not for a file.
     slice_to_printer: bool,
     last_autosave: Instant,
@@ -717,6 +721,7 @@ impl App {
             confirm: None,
             versions: None,
             printing: None,
+            checks: Default::default(),
             slice_to_printer: false,
             last_autosave: Instant::now(),
             recovery: crate::recovery::Copies::new(None, PathBuf::new()),
@@ -8332,59 +8337,6 @@ impl App {
     }
 
     /// Saved print settings, and filaments that set temperatures and speed.
-    fn profiles_ui(&mut self, ui: &mut egui::Ui) {
-        let mut marks = Vec::new();
-        let names: Vec<String> = self.ui_cfg.print_profiles.iter().map(|p| p.name.clone()).collect();
-        let changed = self.ui_cfg.print_settings() != self.print_settings;
-        let mut pick = None;
-        ui.horizontal(|ui| {
-            ui.label("Profile");
-            let now = self.ui_cfg.print_profile.clone();
-            let shown = now.clone().unwrap_or_else(|| "Standard".into()) + if changed { " (changed)" } else { "" };
-            let r = egui::ComboBox::from_id_salt("print-profile").selected_text(shown).show_ui(ui, |ui| {
-                for n in std::iter::once(None).chain(names.iter().cloned().map(Some)) {
-                    if ui.selectable_label(n == now, n.as_deref().unwrap_or("Standard")).clicked() {
-                        pick = Some(n);
-                    }
-                }
-            });
-            marks.push(("print-profile".into(), r.response.rect));
-            if now.is_some() && ui.button("×").on_hover_text("delete this profile").clicked() {
-                self.ui_cfg.print_profiles.retain(|p| Some(&p.name) != now.as_ref());
-                pick = Some(None);
-            }
-        });
-        if let Some(n) = pick {
-            self.ui_cfg.print_profile = n;
-            self.print_settings = self.ui_cfg.print_settings();
-            self.save_ui();
-        }
-        ui.horizontal(|ui| {
-            let r = ui.add(egui::TextEdit::singleline(&mut self.profile_name).desired_width(130.0).hint_text("printer, material…"));
-            marks.push(("print-name".into(), r.rect));
-            let name = self.profile_name.trim().to_string();
-            let r = ui.add_enabled(!name.is_empty() && name != "Standard", egui::Button::new("Save profile"));
-            marks.push(("print-save".into(), r.rect));
-            if r.clicked() {
-                self.ui_cfg.keep_profile(&name, self.print_settings.clone());
-                self.profile_name.clear();
-                self.save_ui();
-            }
-        });
-        ui.horizontal_wrapped(|ui| {
-            ui.label("Filament");
-            for f in construct_slice::FILAMENTS {
-                let ps = &mut self.print_settings;
-                let r = ui.selectable_label((ps.nozzle_temp, ps.bed_temp, ps.print_speed) == (f.1, f.2, f.3), f.0).on_hover_text(format!("nozzle {} °C, bed {} °C, {} mm/s: usual starting values", f.1, f.2, f.3));
-                marks.push((format!("print-{}", f.0), r.rect));
-                if r.clicked() {
-                    ps.set_filament(f.0);
-                }
-            }
-        });
-        self.mark_handles(marks);
-    }
-
     fn make_panel(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
             for (i, (icon, l)) in [("print", "Additive"), ("mill", "Subtractive")].iter().enumerate() {
@@ -8413,148 +8365,7 @@ impl App {
             });
             return;
         }
-        ui.heading("Make · 3D print");
-        ui.label(
-            RichText::new("Checks run on the display tessellation of each visible body.")
-                .weak()
-                .small(),
-        );
-        ui.add(egui::Slider::new(&mut self.overhang_deg, 20.0..=80.0).text("overhang limit °"));
-        ui.checkbox(&mut self.overhang_view, "Show overhangs in red");
-        let Some(s) = self.scene.clone() else { return };
-        for b in s.bodies.iter().filter(|b| b.visible) {
-            let tm = construct_mesh::TriMesh {
-                positions: b.mesh.positions.clone(),
-                indices: b.mesh.indices.clone(),
-            };
-            let a = construct_mesh::analyse(&tm, self.overhang_deg as f64);
-            ui.separator();
-            ui.strong(&b.name);
-            let ok = |ui: &mut egui::Ui, good: bool, t: &str| {
-                ui.colored_label(
-                    if good {
-                        Color32::from_rgb(120, 220, 120)
-                    } else {
-                        Color32::from_rgb(255, 110, 90)
-                    },
-                    format!("{} {t}", if good { "OK" } else { "NO" }),
-                );
-            };
-            ok(ui, a.watertight(), "watertight");
-            ok(ui, a.inconsistent_edges == 0, "consistent orientation");
-            ok(ui, a.components == 1, &format!("{} shell(s)", a.components));
-            ui.label(format!(
-                "volume {:.2} mm³ · {} triangles",
-                a.volume, a.triangles
-            ));
-            ui.label(format!("overhang area {:.1} mm²", a.overhang_area));
-            let e = a.bbox_max - a.bbox_min;
-            ui.label(format!(
-                "footprint {:.1} × {:.1} mm, height {:.1} mm",
-                e.x, e.y, e.z
-            ));
-        }
-        ui.separator();
-        let mut on = self.section.is_some();
-        if ui.checkbox(&mut on, "Layer section preview").changed() {
-            self.section = if on { Some(0.2) } else { None };
-        }
-        if let Some(z) = &mut self.section {
-            let top = s
-                .bodies
-                .iter()
-                .filter(|b| b.visible)
-                .flat_map(|b| b.mesh.positions.iter().map(|p| p[2]))
-                .fold(1.0f32, f32::max);
-            ui.add(egui::Slider::new(z, 0.0..=top).text("Z (mm)"));
-        }
-        ui.separator();
-        ui.add(
-            egui::Slider::new(&mut self.export_chord, 0.002..=0.2)
-                .logarithmic(true)
-                .text("export chord (mm)"),
-        );
-        ui.horizontal(|ui| {
-            if ui.button("Export 3MF…").clicked() {
-                self.export(ExportFormat::ThreeMf);
-            }
-            if ui.button("Export STL…").clicked() {
-                self.export(ExportFormat::StlBinary);
-            }
-        });
-        self.slicer_ui(ui);
-        ui.separator();
-        ui.strong("Slice (FFF, Marlin G-code)");
-        self.profiles_ui(ui);
-        let ps = &mut self.print_settings;
-        ui.add(egui::Slider::new(&mut ps.layer_height, 0.05..=0.4).text("layer height mm"));
-        ui.add(egui::Slider::new(&mut ps.line_width, 0.2..=1.0).text("line width mm"));
-        ui.add(egui::Slider::new(&mut ps.perimeters, 1..=6).text("perimeters"));
-        let mut infill = ps.infill_density * 100.0;
-        if ui.add(egui::Slider::new(&mut infill, 0.0..=100.0).text("infill %")).changed() {
-            ps.infill_density = infill / 100.0;
-        }
-        ui.add(egui::Slider::new(&mut ps.top_layers, 0..=10).text("top layers"));
-        ui.add(egui::Slider::new(&mut ps.bottom_layers, 0..=10).text("bottom layers"));
-        let r = ui.checkbox(&mut ps.supports, "supports");
-        let mark = vec![("print-supports".to_string(), r.rect)];
-        if ps.supports {
-            ui.indent("supports", |ui| {
-                ui.add(egui::Slider::new(&mut ps.support_spacing, 0.5..=6.0).text("line spacing mm"));
-                ui.add(egui::Slider::new(&mut ps.support_z_gap, 0..=3).text("empty layers to the part")).on_hover_text("a gap makes the support easier to break off, and the side over it rougher");
-                ui.add(egui::Slider::new(&mut ps.support_interface_layers, 0..=6).text("dense layers on top")).on_hover_text("closer lines right under the part, for a smoother side");
-                if ps.support_interface_layers > 0 {
-                    ui.add(egui::Slider::new(&mut ps.support_interface_spacing, 0.4..=3.0).text("their spacing mm"));
-                }
-            });
-        }
-        self.mark_handles(mark);
-        ui.checkbox(&mut self.auto_orient, "auto-orient (least support, then widest base)");
-        let ps = &mut self.print_settings;
-        ui.add(egui::Slider::new(&mut ps.nozzle_temp, 150.0..=300.0).text("nozzle °C"));
-        ui.add(egui::Slider::new(&mut ps.bed_temp, 0.0..=120.0).text("bed °C"));
-        ui.horizontal(|ui| {
-            ui.label("bed");
-            ui.add(egui::DragValue::new(&mut ps.bed[0]).suffix(" mm"));
-            ui.label("×");
-            ui.add(egui::DragValue::new(&mut ps.bed[1]).suffix(" mm"));
-        });
-        self.plate_ui(ui, &s);
-        if let Some(rx) = &self.slicing {
-            ui.horizontal(|ui| {
-                ui.spinner();
-                ui.label("slicing…");
-            });
-            ui.ctx().request_repaint_after(std::time::Duration::from_millis(200));
-            if let Ok(r) = rx.try_recv() {
-                self.slicing = None;
-                match r {
-                    Err(e) => self.error(e),
-                    Ok((g, st, left)) if self.slice_to_printer => {
-                        let about = format!("{} layers, {:.2} m of filament ({:.1} cm³), about {:.0} min", st.layers, st.filament_length / 1000.0, st.volume / 1000.0, st.time / 60.0);
-                        self.printing = Some(printing::Printing::new(&self.doc.meta.name, g, about, left));
-                    }
-                    Ok((g, st, left)) => {
-                        self.save_gcode(g, st);
-                        if let Some(t) = left {
-                            self.error(t);
-                        }
-                    }
-                }
-            }
-        } else {
-            let mut marks = vec![];
-            ui.horizontal(|ui| {
-                let file = ui.button("Slice to G-code…").on_hover_text("Saves the program for the printer as a file");
-                let send = ui.button("Slice and send to printer…").on_hover_text("OctoPrint, Klipper or PrusaLink on your network. You see what it is before anything is sent");
-                marks.push(("slice-send".into(), send.rect));
-                if file.clicked() || send.clicked() {
-                    self.slice_to_printer = send.clicked();
-                    self.slice_start(&s);
-                }
-            });
-            self.mark_handles(marks);
-        }
+        self.print_ui(ui);
     }
 
     /// Laying the bodies out on the bed, with a plan of it.
