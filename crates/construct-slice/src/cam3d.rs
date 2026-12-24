@@ -248,12 +248,22 @@ impl Dropper {
 
 /// Plans parallel finishing over the part.
 pub fn finish(mesh: &TriMesh, s: &Finish3d) -> Result<Path3d, String> {
+    finish_round(mesh, None, s)
+}
+
+/// The same, over what holds the part too, that far away from it.
+pub(crate) fn finish_round(mesh: &TriMesh, fixtures: Option<(&TriMesh, f64)>, s: &Finish3d) -> Result<Path3d, String> {
     if !(s.diameter > 0.0 && s.stepover > 0.0 && s.step > 0.0) {
         return Err("the tool diameter, stepover and step must be positive".into());
     }
     let part = Dropper::new(mesh, s, s.diameter / 2.0)?;
     let (lo, hi) = (part.lo, part.hi);
-    let drop = |p: DVec2| part.drop(p);
+    let held = match fixtures {
+        Some((f, away)) => Some((Dropper::new(f, &Finish3d { floor: -1e9, ..s.clone() }, s.diameter / 2.0 + away)?, away)),
+        None => None,
+    };
+    // (a wider ball stands higher beside a clamp than the cutter would: that is on the safe side)
+    let drop = |p: DVec2| held.iter().map(|(h, away)| h.drop(p) + away).fold(part.drop(p), f64::max);
     let m = s.margin.max(0.0);
     let (a0, a1, b0, b1) = if s.along_y { (lo.y - m, hi.y + m, lo.x - m, hi.x + m) } else { (lo.x - m, hi.x + m, lo.y - m, hi.y + m) };
     let nl = ((b1 - b0) / s.stepover).ceil() as usize + 1;

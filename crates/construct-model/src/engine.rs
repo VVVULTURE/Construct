@@ -1964,6 +1964,33 @@ impl Engine {
         if t.is_finite() { Ok(t) } else { Err("no other side was found behind this face: the body is not a sheet there".into()) }
     }
 
+    /// The point something picked stands for, once the whole timeline is worked out. What is not
+    /// surely the same as when it was picked is refused.
+    pub fn point_of(&mut self, on: &AlignOn, ev: &Evaluated) -> Result<DVec3, String> {
+        let mut status = FeatureStatus::default();
+        let last = std::mem::take(&mut self.last);
+        let p = self.spot(on, ev, &last, &mut status);
+        self.last = last;
+        match status.warnings.first() {
+            Some(w) => Err(format!("{w}; pick it again")),
+            None => p,
+        }
+    }
+
+    /// The middle of a flat face and the way it looks, once the whole timeline is worked out.
+    pub fn flat_face(&mut self, face: &FaceRef) -> Result<(DVec3, DVec3), String> {
+        let mut status = FeatureStatus::default();
+        let h = self.face(&self.last, face, &mut status)?;
+        if let Some(w) = status.warnings.first() {
+            return Err(format!("{w}; pick it again"));
+        }
+        let i = self.kernel.face_info(h).map_err(ke)?;
+        if i.kind != construct_geom::SurfaceKind::Plane {
+            return Err(format!("face {} is not flat", face.name));
+        }
+        Ok((i.centroid, i.normal.normalize()))
+    }
+
     /// How thick the body is behind one of its faces, and whether it can be laid flat from there
     /// as a sheet of that thickness: with how many bends, or why not.
     pub fn check_sheet(&mut self, face: &FaceRef) -> Result<SheetCheck, String> {

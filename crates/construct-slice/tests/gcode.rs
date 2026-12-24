@@ -339,3 +339,27 @@ fn steps(all: &[(f64, f64, f64)], wide: f64) -> TriMesh {
     }
     m
 }
+
+/// Stock over the part comes off, however much there is.
+#[test]
+fn stock_over_the_part_is_milled_off() {
+    let m = blocks(&[0.0, 20.0, 40.0], &[0.0, 30.0], &[0.0, 5.0, 12.0], |i, _, k| k == 0 || i == 1);
+    for over in [0.0, 0.3, 1.0, 3.0, 8.0] {
+        let s = MillSettings { stock_top: over, tool: Tool { diameter: 6.0, flutes: 2, flute_length: 40.0 }, ..Default::default() };
+        let tp = plan(&m, &s).unwrap();
+        let r = check(&m, &tp, &mill_gcode(&tp).0).unwrap();
+        assert!(r.max_uncut < 0.01 && r.max_gouge < 1e-3 && r.fault().is_none(), "{over} over it: {} left, {} deep", r.max_uncut, r.max_gouge);
+    }
+}
+
+/// A cutter wider than the stock beside the part: nothing is said to be left that it cannot reach.
+#[test]
+fn a_thin_margin_is_not_taken_for_material_left() {
+    let m = blocks(&[0.0, 20.0, 40.0], &[0.0, 30.0], &[0.0, 5.0, 12.0], |i, _, k| k == 0 || i == 1);
+    for margin in [0.0, 1.0, 2.0] {
+        let s = MillSettings { stock_margin: margin, tool: Tool { diameter: 8.0, flutes: 2, flute_length: 40.0 }, ..Default::default() };
+        let tp = plan(&m, &s).unwrap();
+        let r = check(&m, &tp, &mill_gcode(&tp).0).unwrap();
+        assert!(r.max_uncut < 0.01 && r.max_gouge < 1e-3, "margin {margin}: {} left, {} deep", r.max_uncut, r.max_gouge);
+    }
+}

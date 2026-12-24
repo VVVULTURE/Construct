@@ -14,7 +14,7 @@ pub struct MillSetup {
     /// by it.
     pub id: u32,
     pub name: String,
-    /// What is made; none: all visible solids.
+    /// What is made; none: all visible solids that no setup has for its stock or to hold the part.
     pub bodies: Vec<BodyId>,
     /// What the cutter keeps clear of, rapid moves too: clamps, a vice.
     pub fixtures: Vec<BodyId>,

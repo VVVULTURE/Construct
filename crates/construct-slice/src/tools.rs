@@ -180,63 +180,47 @@ fn word(line: &str, letter: char) -> Option<f64> {
     line.split_whitespace().find_map(|w| w.strip_prefix(letter).and_then(|v| v.parse().ok()))
 }
 
+/// Writes one line of generic milling G-code as a controller family reads it.
+pub(crate) fn rewrite(line: &str, post: Post, o: &mut String) {
+    let t = line.trim();
+    if post == Post::Grbl && t.starts_with("G83") {
+        // G83 X Y Z R Q F: peck down by Q, retract to R each time
+        let (x, y, z, r, q, f) = (word(t, 'X'), word(t, 'Y'), word(t, 'Z'), word(t, 'R'), word(t, 'Q'), word(t, 'F'));
+        if let (Some(x), Some(y), Some(z), Some(r), Some(q), Some(f)) = (x, y, z, r, q, f) {
+            let _ = writeln!(o, "G0 X{x:.3} Y{y:.3}\nG0 Z{r:.3}");
+            let mut depth = r;
+            let q = q.max(0.05);
+            while depth > z + 1e-9 {
+                depth = (depth - q).max(z);
+                let _ = writeln!(o, "G1 Z{depth:.3} F{f:.0}\nG0 Z{r:.3}");
+            }
+        }
+    } else if post == Post::Grbl && t == "G80" {
+        // no canned cycle to cancel
+    } else {
+        if post == Post::Fanuc { *o += &line.to_ascii_uppercase() } else { *o += line }
+        o.push('\n');
+    }
+}
+
 /// Rewrites generic milling G-code for a controller family.
 pub fn post_process(gcode: &str, post: Post, tool_number: u32) -> String {
     let mut o = String::new();
     if post == Post::Fanuc {
         o += "%\nO0001 (CONSTRUCT)\n";
     }
-    let mut safe = None;
     for line in gcode.lines() {
         let t = line.trim();
-        if safe.is_none() && t.starts_with("G0 Z") {
-            safe = word(t, 'Z');
-        }
-        match post {
-            Post::Generic => {
-                o += line;
-                o.push('\n');
-            }
-            Post::Grbl => {
-                if t.starts_with("G83") {
-                    // G83 X Y Z R Q F: peck down by Q, retract to R each time
-                    let (x, y, z, r, q, f) = (word(t, 'X'), word(t, 'Y'), word(t, 'Z'), word(t, 'R'), word(t, 'Q'), word(t, 'F'));
-                    if let (Some(x), Some(y), Some(z), Some(r), Some(q), Some(f)) = (x, y, z, r, q, f) {
-                        let _ = writeln!(o, "G0 X{x:.3} Y{y:.3}\nG0 Z{r:.3}");
-                        let mut depth = r;
-                        let q = q.max(0.05);
-                        while depth > z + 1e-9 {
-                            depth = (depth - q).max(z);
-                            let _ = writeln!(o, "G1 Z{depth:.3} F{f:.0}\nG0 Z{r:.3}");
-                        }
-                    }
-                } else if t == "G80" {
-                    // no canned cycle to cancel
-                } else {
-                    o += line;
-                    o.push('\n');
-                }
-            }
-            Post::LinuxCnc => {
-                if t == "M30" {
-                    o += "M2\n";
-                } else {
-                    o += line;
-                    o.push('\n');
-                    if t.starts_with("G21 G90") {
-                        o += "G64 P0.01\n";
-                    }
-                }
-            }
-            Post::Fanuc => {
-                if t.starts_with("G21 G90") {
-                    o += line;
-                    o.push('\n');
-                    let _ = writeln!(o, "T{tool_number} M6\nG43 H{tool_number}");
-                } else {
-                    o += &line.to_ascii_uppercase();
-                    o.push('\n');
-                }
+        if post == Post::Fanuc && t.starts_with("G21 G90") {
+            o += line;
+            o.push('\n');
+            let _ = writeln!(o, "T{tool_number} M6\nG43 H{tool_number}");
+        } else if post == Post::LinuxCnc && t == "M30" {
+            o += "M2\n";
+        } else {
+            rewrite(line, post, &mut o);
+            if post == Post::LinuxCnc && t.starts_with("G21 G90") {
+                o += "G64 P0.01\n";
             }
         }
     }

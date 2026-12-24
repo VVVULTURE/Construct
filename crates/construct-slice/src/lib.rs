@@ -16,6 +16,7 @@ pub mod plate;
 pub mod report;
 pub mod sheet;
 pub mod cam3d;
+pub mod mill;
 mod thin;
 pub use thin::LeftOut;
 pub mod turn;

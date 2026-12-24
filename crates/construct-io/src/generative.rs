@@ -12,20 +12,20 @@ use std::sync::atomic::AtomicBool;
 use std::time::Instant;
 
 /// Numbers of the expressions in a study, with what they are for in the words of a failure.
-struct Numbers<'a>(&'a Scene);
+pub(crate) struct Numbers<'a>(pub(crate) &'a Scene);
 
 impl Numbers<'_> {
-    fn of(&self, what: &str, t: &str, d: Dim) -> Result<f64, String> {
+    pub(crate) fn of(&self, what: &str, t: &str, d: Dim) -> Result<f64, String> {
         if t.trim().is_empty() {
             return Err(format!("{what} is not given"));
         }
         let v = self.0.params.eval_field(t, d).map_err(|e| format!("{what}: {e}"))?;
         if v.is_finite() { Ok(v) } else { Err(format!("{what} is no finite number")) }
     }
-    fn maybe(&self, what: &str, t: &str, d: Dim) -> Result<Option<f64>, String> {
+    pub(crate) fn maybe(&self, what: &str, t: &str, d: Dim) -> Result<Option<f64>, String> {
         if t.trim().is_empty() { Ok(None) } else { self.of(what, t, d).map(Some) }
     }
-    fn three(&self, what: &str, t: &[String; 3], d: Dim) -> Result<DVec3, String> {
+    pub(crate) fn three(&self, what: &str, t: &[String; 3], d: Dim) -> Result<DVec3, String> {
         let one = |i: usize| if t[i].trim().is_empty() { Ok(0.0) } else { self.of(&format!("{what} along {}", ["x", "y", "z"][i]), &t[i], d) };
         Ok(DVec3::new(one(0)?, one(1)?, one(2)?))
     }

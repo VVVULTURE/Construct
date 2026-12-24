@@ -1200,7 +1200,7 @@ fn many_sessions() {
         let mut told = std::collections::BTreeSet::new();
         loop {
             std::thread::sleep(std::time::Duration::from_secs(5));
-            for (seed, (began, step)) in NOW.lock().unwrap_or_else(|e| e.into_inner()).iter().filter(|n| n.1.0.elapsed().as_secs() >= 60) {
+            for (seed, (_, step)) in NOW.lock().unwrap_or_else(|e| e.into_inner()).iter().filter(|n| n.1.0.elapsed().as_secs() >= 60) {
                 if told.insert((*seed, step.clone())) {
                     println!("session {seed} is at this for a minute: {step}");
                 }
