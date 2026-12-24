@@ -6930,9 +6930,6 @@ impl App {
                                 } else {
                                     changed |= expr_field(ui, "Triangles left", left, sc, Dim::NONE);
                                 }
-                                if let Some(b) = sc.and_then(|s| s.body(*body)) {
-                                    ui.label(format!("{} triangles", b.mesh.indices.len() / 3));
-                                }
                             }
                             MeshOp::Smooth { iterations, factor } => {
                                 changed |= expr_field(ui, "Passes", iterations, sc, Dim::NONE);

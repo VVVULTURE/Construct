@@ -141,6 +141,10 @@ Face, Delete Face, Move/Copy, Align, Lattice (fill a part with a light pattern u
 becomes a mesh). A Mesh to B-Rep of more than 100,000 triangles, or a Lattice that by an estimate comes to
 more than 3,000,000, is not shown beforehand: its dialog says how many, and OK makes it.
 
+A click on an edge for Fillet or Chamfer takes the edges that run on from it without a
+corner as well, such as the whole rim of a slot. Clear **Tangent chain** in the dialog to pick
+them one by one.
+
 **Mending a damaged import:** Repair turns faces that look the wrong way, sews gaps, covers missing flat
 faces and makes a closed skin a solid. It lists what it mended and what is left.
 
