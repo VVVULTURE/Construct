@@ -86,10 +86,11 @@ fn an_assembly_comes_apart_from_its_middle() {
     assert_eq!(parts(&doc, &[A, B, C], true), [vec![A], vec![B], vec![C]]);
     // middles at 0, 10 and 50 on x, all as heavy: 20 is the middle
     let at = |b: BodyId| (DVec3::X * if b == A { 0.0 } else if b == B { 10.0 } else { 50.0 }, 2.0);
-    let all = explode(&parts(&doc, &[A, B, C], true), &at, 1.5, 1.0, 3.0, true);
+    let all = explode(&parts(&doc, &[A, B, C], true), &at, DVec3::splat(1.5), 1.0, 3.0, true);
     let far: Vec<(f64, f64, f64)> = all.iter().map(|a| if let ActionKind::Move { by, .. } = &a.kind { (a.at, a.long, by.x) } else { panic!() }).collect();
     assert_eq!(far, [(1.0, 1.0, 45.0), (2.0, 1.0, -30.0), (3.0, 1.0, -15.0)]);
-    assert!(explode(&[vec![A]], &at, 1.0, 0.0, 1.0, false).is_empty(), "one part stays in its place");
+    assert!(explode(&[vec![A]], &at, DVec3::ONE, 0.0, 1.0, false).is_empty(), "one part stays in its place");
+    assert!(explode(&parts(&doc, &[A, B, C], true), &at, DVec3::Z, 0.0, 1.0, false).is_empty(), "side by side, they are not above each other");
 }
 
 #[test]

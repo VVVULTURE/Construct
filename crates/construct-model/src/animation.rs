@@ -275,9 +275,9 @@ pub fn parts(doc: &Document, there: &[BodyId], deep: bool) -> Vec<Vec<BodyId>> {
 }
 
 /// Actions that pull an assembly apart, each part away from the middle of all by `factor` times
-/// its distance from it; `seconds` for all together, one after another if `in_turn`, the
+/// its distance from it in x, y and z; `seconds` for all together, one after another if `in_turn`, the
 /// outermost first. `at` gives a body's middle and volume.
-pub fn explode(parts: &[Vec<BodyId>], at: &dyn Fn(BodyId) -> (DVec3, f64), factor: f64, begin: f64, seconds: f64, in_turn: bool) -> Vec<Action> {
+pub fn explode(parts: &[Vec<BodyId>], at: &dyn Fn(BodyId) -> (DVec3, f64), factor: DVec3, begin: f64, seconds: f64, in_turn: bool) -> Vec<Action> {
     let weighed = |all: &mut dyn Iterator<Item = BodyId>| {
         let (mut sum, mut mass) = (DVec3::ZERO, 0.0);
         for b in all {
@@ -288,7 +288,7 @@ pub fn explode(parts: &[Vec<BodyId>], at: &dyn Fn(BodyId) -> (DVec3, f64), facto
         if mass > 0.0 { sum / mass } else { DVec3::ZERO }
     };
     let middle = weighed(&mut parts.iter().flatten().copied());
-    let mut go: Vec<(DVec3, &Vec<BodyId>, DVec3)> = parts.iter().map(|p| { let c = weighed(&mut p.iter().copied()); ((c - middle) * factor, p, c) }).filter(|g| g.0.length() > 1e-6).collect();
+    let mut go: Vec<(DVec3, &Vec<BodyId>, DVec3)> = parts.iter().map(|p| { let c = weighed(&mut p.iter().copied()); (((c - middle) * factor).map(|v| (v * 1e6).round() / 1e6 + 0.0), p, c) }).filter(|g| g.0.length() > 1e-6).collect();
     go.sort_by(|a, b| b.0.length().total_cmp(&a.0.length()));
     let each = if in_turn { seconds / go.len().max(1) as f64 } else { seconds };
     go.into_iter()

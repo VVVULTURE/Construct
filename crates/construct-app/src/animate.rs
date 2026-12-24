@@ -35,6 +35,8 @@ pub struct Stage {
     /// How long a new action takes.
     long: f64,
     apart: f64,
+    /// Which way parts come apart: every way, or along X, Y or Z only.
+    along: usize,
     in_turn: bool,
     /// The storyboards while something of them is held or typed; the design gets them after that.
     draft: Option<Vec<Storyboard>>,
@@ -74,6 +76,7 @@ impl Default for Stage {
             round: false,
             long: 1.0,
             apart: 1.0,
+            along: 0,
             in_turn: false,
             draft: None,
             waits: None,
@@ -341,7 +344,7 @@ impl App {
                 let Some(s) = &self.scene else { return };
                 let there: Vec<BodyId> = s.bodies.iter().filter(|b| b.visible && (bodies.is_empty() || bodies.contains(&b.id))).map(|b| b.id).collect();
                 let groups = parts(&self.doc, &there, key == "anim_explode_all");
-                let new = explode(&groups, &|b| weight(s, b), self.stage.apart, at, long.max(0.0), self.stage.in_turn);
+                let new = explode(&groups, &|b| weight(s, b), [DVec3::ONE, DVec3::X, DVec3::Y, DVec3::Z][self.stage.along] * self.stage.apart, at, long.max(0.0), self.stage.in_turn);
                 if new.is_empty() {
                     return self.info("There is nothing to pull apart: that takes at least two parts, each a component or a body in none.");
                 }
@@ -420,8 +423,8 @@ impl App {
         let Some(b) = self.board().cloned() else { return self.mark_handles(marks) };
         let long = b.long();
         ui.horizontal(|ui| {
-            for (key, sign, tip) in [("start", "⏮", "To the beginning"), ("play", if self.stage.run.is_some() { "⏸" } else { "▶" }, "Play or stop"), ("end", "⏭", "To the end")] {
-                let r = ui.button(sign).on_hover_text(tip);
+            for (key, sign, tip) in [("start", TlButton::Start, "To the beginning"), ("play", if self.stage.run.is_some() { TlButton::Pause } else { TlButton::Play }, "Play or stop"), ("end", TlButton::End, "To the end")] {
+                let r = timeline_button(ui, sign).on_hover_text(tip);
                 marks.push((format!("anim-{key}"), r.rect));
                 if r.clicked() {
                     match key {
@@ -591,7 +594,7 @@ impl App {
             }
         });
         ui.horizontal(|ui| {
-            for (key, words, tip, can) in [("copy", "Copy", "The same again as another storyboard", true), ("earlier", "◀", "Before the one before it", at > 0), ("later", "▶", "After the one after it", at + 1 < self.boards().len()), ("delete", "Delete", "Takes this storyboard out of the design", true)] {
+            for (key, words, tip, can) in [("copy", "Copy", "The same again as another storyboard", true), ("earlier", "Earlier", "Before the one before it", at > 0), ("later", "Later", "After the one after it", at + 1 < self.boards().len()), ("delete", "Delete", "Takes this storyboard out of the design", true)] {
                 let r = ui.add_enabled(can, egui::Button::new(words)).on_hover_text(tip);
                 marks.push((format!("anim-{key}"), r.rect));
                 if !r.clicked() {
@@ -642,9 +645,13 @@ impl App {
             ui.label("Explode by");
             let r = ui.add(egui::DragValue::new(&mut self.stage.apart).range(0.05..=20.0).speed(0.02)).on_hover_text("times how far each part is from the middle of all");
             marks.push(("anim-apart".into(), r.rect));
-            let r = ui.checkbox(&mut self.stage.in_turn, "one after another");
-            marks.push(("anim-turns".into(), r.rect));
+            for (i, (l, tip)) in [("every way", "away from the middle"), ("X", "along X only"), ("Y", "along Y only"), ("Z", "along Z only: up and down")].into_iter().enumerate() {
+                let r = ui.selectable_value(&mut self.stage.along, i, l).on_hover_text(tip);
+                marks.push((format!("anim-along{i}"), r.rect));
+            }
         });
+        let r = ui.checkbox(&mut self.stage.in_turn, "Explode one part after another");
+        marks.push(("anim-turns".into(), r.rect));
         if let Some(i) = self.stage.chosen
             && let Some(a) = b.actions.get(i)
         {
