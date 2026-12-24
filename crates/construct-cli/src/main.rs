@@ -9,6 +9,7 @@ use std::process::ExitCode;
 
 mod join;
 mod lightest;
+mod animate;
 mod mcp;
 #[cfg(test)]
 #[path = "../../construct-model/tests/brittle/mod.rs"]
@@ -75,6 +76,9 @@ USAGE:
                    [--dof AMOUNT (lens radius / focus distance, e.g. 0.02)] [--gif (turntable.gif too)] [--force]
                    (path-traced on the GPU, or the CPU with --cpu or when there is no GPU; a turntable
                    writes frame_000.png .. into FOLDER)
+  construct animate <file.construct> <out.mp4 | out.webm | out.gif | FOLDER> [--storyboard NAME] [--fps 30] [--size 1280x720]
+                   [--quality draft|normal|excellent | --samples N] [--cpu]   (.mp4 and .webm are made by ffmpeg, if it is installed)
+  construct animate <file.construct> --list
   construct surface <file.construct> <body> [--pull X,Y,Z] [--min-draft DEG]   (curvature and draft per face, inside radii, reach)
   construct motion <file.construct> <param> <from> <to> [--steps N] [--unit deg|mm] [--clearance MM]
                   (drives a parameter through a range and checks for collisions at each step)
@@ -548,6 +552,7 @@ fn main() -> ExitCode {
             }
             Ok(ExitCode::SUCCESS)
         }
+        "animate" => animate::run(&args).map(|()| ExitCode::SUCCESS),
         "surface" => {
             // construct surface FILE BODY [--pull X,Y,Z] [--min-draft DEG]
             let p = args.get(1).ok_or("missing file")?;

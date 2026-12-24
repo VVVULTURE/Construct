@@ -19,6 +19,7 @@ mod hand;
 pub mod addin;
 pub mod named;
 pub mod analysis;
+pub mod animation;
 pub mod drawing;
 mod balloons;
 mod holes;
@@ -1165,13 +1166,19 @@ impl Pictured {
 /// The visible bodies of a scene as render meshes, in their appearance colours; faces with an
 /// appearance of their own or decals are meshes of their own.
 pub fn render_meshes(scene: &construct_model::engine::Scene, doc: &Document) -> Vec<construct_render::Mesh> {
+    render_meshes_tinted(scene, doc, &Default::default())
+}
+
+/// The same with colours over the bodies' own, as an animation puts them there.
+pub fn render_meshes_tinted(scene: &construct_model::engine::Scene, doc: &Document, tints: &animation::Tints) -> Vec<construct_render::Mesh> {
     let linear = |srgb: [f32; 3]| srgb.map(|c| c.clamp(0.0, 1.0).powf(2.2));
     let mut out = Vec::new();
     let mut read = Default::default();
     for (i, b) in scene.bodies.iter().enumerate().filter(|(_, b)| b.visible && !b.mesh.indices.is_empty()) {
         // an explicit colour wins; otherwise the material's own, otherwise the palette
         let srgb = doc.body_appearance.get(&b.id).copied().or(body_material_look(doc, b.id).map(|l| l.0)).unwrap_or(BODY_PALETTE[i % BODY_PALETTE.len()]);
-        let (color, finish) = (linear(srgb), body_finish(doc, b.id));
+        let tint = tints.get(&b.id);
+        let (color, finish) = (linear(animation::tinted(srgb, tint)), body_finish(doc, b.id));
         let pictured = Pictured::of(b, doc, &mut read);
         let cover = pictured.cover.clone();
         let own = doc.face_looks.get(&b.id);
@@ -1201,7 +1208,7 @@ pub fn render_meshes(scene: &construct_model::engine::Scene, doc: &Document) -> 
                     positions.len() as u32 - 1
                 });
             }
-            let (color, finish) = look.map_or((color, finish), |l| (linear(l.rgb), look_finish(l)));
+            let (color, finish) = look.map_or((color, finish), |l| (linear(animation::tinted(l.rgb, tint)), look_finish(l)));
             out.push(construct_render::Mesh { positions, indices, color, finish, cover: cover.clone().filter(|_| look.is_none()), layers: pictured.on(laid) });
         }
     }
