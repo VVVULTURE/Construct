@@ -56,7 +56,9 @@ struct Sharp {
 }
 
 impl Sharp {
-    fn of(m: &TriMesh) -> Sharp {
+    /// Lines that hang together count when they are longer than `least` in all: shorter ones are roughness
+    /// between small triangles.
+    fn of(m: &TriMesh, least: f64) -> Sharp {
         let m = m.welded(m.slack());
         let at = |i: u32| DVec3::from(m.positions[i as usize].map(f64::from));
         let mut beside: std::collections::BTreeMap<[u32; 2], Vec<DVec3>> = Default::default();
@@ -67,6 +69,22 @@ impl Sharp {
             }
         }
         let sharp: Vec<[u32; 2]> = beside.into_iter().filter(|(_, n)| n.len() == 2 && n[0].dot(n[1]) < 30f64.to_radians().cos()).map(|e| e.0).collect();
+        let mut to: HashMap<u32, u32> = HashMap::new();
+        fn root(to: &mut HashMap<u32, u32>, mut a: u32) -> u32 {
+            while let Some(b) = to.get(&a).copied().filter(|b| *b != a) {
+                a = b;
+            }
+            a
+        }
+        for [a, b] in &sharp {
+            let (x, y) = (root(&mut to, *a), root(&mut to, *b));
+            to.insert(x.max(y), x.min(y));
+        }
+        let mut long: HashMap<u32, f64> = HashMap::new();
+        for [a, b] in &sharp {
+            *long.entry(root(&mut to, *a)).or_default() += at(*a).distance(at(*b));
+        }
+        let sharp: Vec<[u32; 2]> = sharp.into_iter().filter(|e| long[&root(&mut to, e[0])] > least).collect();
         let mut ways: std::collections::BTreeMap<u32, Vec<DVec3>> = Default::default();
         for [a, b] in &sharp {
             let d = (at(*b) - at(*a)).normalize_or_zero();
@@ -340,7 +358,7 @@ pub(crate) fn filled(mesh: &TriMesh, size: f64) -> Result<(TetMesh, usize), Stri
             points[v] = from;
         }
     }
-    let sharp = Sharp::of(mesh);
+    let sharp = Sharp::of(mesh, 3.0 * size);
     let (there, left) = sharpen(&mut points, &tets, &round, &outer, &surface, &sharp, size);
     let mut m = TetMesh::from_corners(points, &tets);
     // the middles of outer edges as well: these bend the elements, back again where one is bent too much
@@ -532,5 +550,14 @@ pub(crate) mod tests {
             println!("cubes at {size}: {} nodes, highest von Mises {:.0} MPa of 231, {:.0?}\n{say}", r.nodes.len(), r.max_von_mises, from.elapsed());
         }
         assert!(worst[1] < 0.6 * worst[0] && worst[1] < 8.0, "{worst:?}");
+    }
+
+    /// Short lines are roughness, long ones are edges.
+    #[test]
+    fn short_sharp_lines_do_not_count() {
+        let b = block(DVec3::ZERO, DVec3::splat(10.0));
+        let many = |least: f64| { let s = Sharp::of(&b, least); (s.lines.len(), s.corners.len()) };
+        // twelve edges of 10 mm that hang together
+        assert_eq!((many(119.0), many(121.0)), ((12, 8), (0, 0)));
     }
 }
