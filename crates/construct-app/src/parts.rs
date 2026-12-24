@@ -196,6 +196,7 @@ impl App {
             | FeatureKind::Coil { sketch, profiles, .. }
             | FeatureKind::Sweep { sketch, profiles, .. }
             | FeatureKind::Rest { sketch, profiles, .. }
+            | FeatureKind::Emboss { sketch, profiles, .. }
             | FeatureKind::Patch { sketch, profiles } => *profiles = self.sel_profiles(*sketch),
             FeatureKind::Hole { sketch, points, .. } | FeatureKind::Boss { sketch, points, .. } | FeatureKind::Snap { sketch, points, .. } => *points = self.sel_points(*sketch),
             FeatureKind::SurfaceExtrude { sketch, curves, .. } | FeatureKind::Rib { sketch, curves, .. } | FeatureKind::ContourFlange { sketch, curves, .. } => *curves = self.sel_curves(*sketch),

@@ -96,6 +96,7 @@ pub const TOOLS: &[ToolDef] = &[
     ToolDef { key: "cone", label: "Cone", tip: "Cone primitive" },
     ToolDef { key: "torus", label: "Torus", tip: "Torus primitive" },
     ToolDef { key: "text", label: "Text", tip: "Emboss or engrave text" },
+    ToolDef { key: "emboss", label: "Emboss", tip: "Raise sketch profiles on flat or curved faces, or sink them in" },
     ToolDef { key: "pattern", label: "Rectangular Pattern", tip: "Copies of bodies in a row along an axis" },
     ToolDef { key: "circpattern", label: "Circular Pattern", tip: "Copies of bodies round an axis" },
     ToolDef { key: "pathpattern", label: "Pattern on Path", tip: "Copies of bodies spaced along a sketch path, optionally turning with it" },
@@ -289,7 +290,7 @@ pub type Groups = &'static [(&'static str, &'static [&'static str])];
 pub fn groups(space: Space) -> Groups {
     match space {
         Space::Design => &[
-            ("CREATE", &["sketch", "extrude", "revolve", "sweep", "loft", "rib", "web", "boss", "snap", "lip", "rest", "hole", "thread", "coil", "pipe", "box", "cylinder", "sphere", "cone", "torus", "text", "pattern", "circpattern", "pathpattern", "mirror", "featpattern", "featmirror", "facepattern", "facemirror", "thicken", "bfill"]),
+            ("CREATE", &["sketch", "extrude", "revolve", "sweep", "loft", "rib", "web", "emboss", "boss", "snap", "lip", "rest", "hole", "thread", "coil", "pipe", "box", "cylinder", "sphere", "cone", "torus", "text", "pattern", "circpattern", "pathpattern", "mirror", "featpattern", "featmirror", "facepattern", "facemirror", "thicken", "bfill"]),
             ("MODIFY", &["presspull", "fillet", "chamfer", "shell", "draft", "scale", "combine", "splitface", "split", "silhouette", "offsetbody", "replaceface", "deleteface", "move", "align", "repair", "params", "bake", "lattice"]),
             ("ASSEMBLE", &["component", "occurrence", "joint", "asbuilt", "constrain", "motion", "parts"]),
             ("CONSTRUCT", &["plane", "midplane", "plane_angle", "plane_tangent", "plane_3pt", "plane_path", "axis", "axis_cyl", "axis_normal", "axis_points", "point", "planepattern"]),

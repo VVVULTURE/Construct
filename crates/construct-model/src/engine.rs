@@ -327,6 +327,45 @@ pub struct Interference {
     pub points: Option<(DVec3, DVec3)>,
 }
 
+/// How much of pad `i` is first met going along z, and how much of it is met twice; shares of
+/// its area across z, by lines through the middles of its triangles. Hits nearer than `same`
+/// are one: next to its rim, the flat triangles of a round pad fold over a little.
+fn pad_seen(pads: &[Vec<[DVec3; 3]>], i: usize, same: f64) -> (f64, f64) {
+    let across = |t: &[DVec3; 3]| (t[1] - t[0]).truncate().perp_dot((t[2] - t[0]).truncate());
+    // what stands on edge has no way through it to measure
+    let caps: Vec<Vec<([DVec3; 3], f64)>> = pads
+        .iter()
+        .map(|p| p.iter().map(|t| (*t, across(t))).filter(|(t, a)| a.abs() > 1e-3 * (t[1] - t[0]).cross(t[2] - t[0]).length()).collect())
+        .collect();
+    let hits = |p: &[([DVec3; 3], f64)], q: DVec2| -> Vec<f64> {
+        let mut v: Vec<f64> = p
+            .iter()
+            .filter_map(|(t, a)| {
+                let w = [0, 1, 2].map(|k| (t[(k + 1) % 3].truncate() - q).perp_dot(t[(k + 2) % 3].truncate() - q) / a);
+                (w.iter().all(|w| *w >= -1e-9)).then(|| t[0].z * w[0] + t[1].z * w[1] + t[2].z * w[2])
+            })
+            .collect();
+        v.sort_by(f64::total_cmp);
+        v.dedup_by(|a, b| (*a - *b).abs() < same);
+        v
+    };
+    let step = caps[i].len().div_ceil(500).max(1);
+    let (mut all, mut seen, mut twice) = (0.0, 0.0, 0.0);
+    for (t, a) in caps[i].iter().step_by(step) {
+        let q = ((t[0] + t[1] + t[2]) / 3.0).truncate();
+        let own = hits(&caps[i], q);
+        let Some(first) = own.first() else { continue };
+        all += a.abs();
+        if own.len() > 2 {
+            twice += a.abs();
+        }
+        if caps.iter().enumerate().all(|(k, c)| k == i || hits(c, q).first().is_none_or(|h| h > first)) {
+            seen += a.abs();
+        }
+    }
+    if all > 0.0 { (seen / all, twice / all) } else { (0.0, 0.0) }
+}
+
 impl Engine {
     pub fn new(make: KernelFactory) -> Engine {
         let kernel = make();
@@ -2297,6 +2336,142 @@ impl Engine {
         }
     }
 
+    /// Raises each region on `faces` by `d`, or sinks it in when `d` is negative. A region goes
+    /// along the plane's normal (against it, `flip`) to the first place where it meets the faces;
+    /// the walls of the pads run that way, their tops lie `d` from the faces.
+    #[allow(clippy::too_many_arguments)]
+    fn emboss(&mut self, st: &mut State, fid: FeatureId, plane: Frame3, regions: &[PRegion], faces: &[FaceRef], d: f64, flip: bool, status: &mut FeatureStatus) -> FResult<()> {
+        if d.abs() < 1e-6 {
+            return Err("the depth must not be zero".into());
+        }
+        let Some(body) = faces.first().map(|f| f.body) else { return Err("choose the faces to emboss".into()) };
+        if faces.iter().any(|f| f.body != body) {
+            return Err("the faces must all belong to one body".into());
+        }
+        let mut b = st.bodies.get(&body).ok_or_else(|| format!("body {body} is not available"))?.clone();
+        let mut hs: Vec<FaceH> = Vec::new();
+        for r in faces {
+            let h = self.face(st, r, status)?;
+            if !hs.contains(&h) {
+                hs.push(h);
+            }
+        }
+        // the skins the pads are cut from, one for faces that touch; all faces of a body close up,
+        // and have no edge to thicken from
+        let mut skins = Vec::new();
+        if hs.len() == self.kernel.faces(b.h).map_err(ke)?.len() {
+            let other = self.kernel.offset_body(b.h, d, false).map_err(ke)?;
+            let names = self.name(fid, &other, vec![&b.names])?;
+            let (big, small) = if d > 0.0 { (other.body, b.h) } else { (b.h, other.body) };
+            let out = self.kernel.boolean(big, small, BoolOp::Subtract).map_err(ke)?;
+            let names = self.name(fid, &out, vec![&b.names, &names])?;
+            skins.push(BodyState { h: out.body, names });
+        } else {
+            let mut sets: Vec<Vec<FaceH>> = hs.iter().map(|h| vec![*h]).collect();
+            for (_, at) in self.kernel.edge_face_map(b.h).map_err(ke)? {
+                let (touching, rest): (Vec<_>, Vec<_>) = sets.into_iter().partition(|s| s.iter().any(|f| at.contains(f)));
+                sets = rest;
+                sets.extend((!touching.is_empty()).then(|| touching.concat()));
+            }
+            for set in sets {
+                let out = self.kernel.thicken(&set, d, false).map_err(|e| format!("the faces cannot be offset by this depth: {}", ke(e)))?;
+                status.warnings.extend(out.warnings.iter().cloned());
+                let names = self.name(fid, &out, vec![&b.names])?;
+                skins.push(BodyState { h: out.body, names });
+            }
+        }
+        let dir = if flip { -plane.z() } else { plane.z() };
+        let (lo, hi) = self.kernel.bounds(b.h).map_err(ke)?;
+        let far = (0..8).map(|i| (DVec3::new([lo.x, hi.x][i & 1], [lo.y, hi.y][i >> 1 & 1], [lo.z, hi.z][i >> 2]) - plane.origin).dot(dir)).fold(0.0, f64::max) + d.abs() + 1.0;
+        // a sketch on the faces has the pads before it
+        let spare = 0.01 + 0.05 * d.abs();
+        let near = d.abs() + spare;
+        let (from, to) = if flip { (-far, near) } else { (-near, far) };
+        let count = self.kernel.solids(b.h).map_err(ke)?.len();
+        let op = if d > 0.0 { BoolOp::Union } else { BoolOp::Subtract };
+        for r in regions {
+            let column = self.kernel.extrude(&plane, std::slice::from_ref(r), from, to).map_err(ke)?;
+            let column_names = self.name(fid, &column, vec![])?;
+            let mut pieces = Vec::new();
+            for skin in &skins {
+                if let Some(met) = self.shared(skin.h, column.body)? {
+                    let names = self.name(fid, &met, vec![&skin.names, &column_names])?;
+                    pieces.extend(self.kernel.solids(met.body).map_err(ke)?.into_iter().map(|p| (p, names.clone())));
+                }
+            }
+            if pieces.is_empty() {
+                return Err("a profile does not meet the faces: turn the direction round, or move the sketch".into());
+            }
+            let chord = (d.abs() / 20.0).min(0.05);
+            let mut lines = Vec::new();
+            for (p, _) in &pieces {
+                lines.push(self.pad_lines(p.body, &plane, dir, chord)?);
+            }
+            if lines.iter().flatten().any(|t: &[DVec3; 3]| t.iter().any(|p| p.z < spare / 4.0 - near)) {
+                return Err("the faces run through the plane of the sketch under a profile: draw it in front of them".into());
+            }
+            let mut put = false;
+            for (i, (p, names)) in pieces.iter().enumerate() {
+                let (seen, twice) = pad_seen(&lines, i, 4.0 * chord);
+                if twice > 0.01 {
+                    return Err("a profile reaches round the side of the faces, where it meets them twice: make it smaller or move it".into());
+                }
+                if seen < 0.01 {
+                    continue; // behind another
+                }
+                if seen < 0.99 {
+                    return Err("a profile meets faces that lie partly behind each other: choose fewer faces or split the profile".into());
+                }
+                put = true;
+                let pad = self.name(fid, p, vec![names])?;
+                let before = self.kernel.mass(b.h).map_err(ke)?.volume;
+                let all = self.kernel.mass(p.body).map_err(ke)?.volume;
+                let out = self.kernel.boolean(b.h, p.body, op).map_err(ke)?;
+                let names = self.name(fid, &out, vec![&b.names, &pad])?;
+                b = BodyState { h: out.body, names };
+                let change = (self.kernel.mass(b.h).map_err(ke)?.volume - before) * d.signum();
+                let slack = 1e-5 * (before + all);
+                if change > all + slack || change < -slack {
+                    return Err("the profile does not join the faces cleanly: move it or change the depth".into());
+                }
+            }
+            if !put {
+                return Err("a profile only meets faces seen edge on: turn or move the sketch to face them".into());
+            }
+        }
+        if self.kernel.solids(b.h).map_err(ke)?.len() > count {
+            return Err("the depth cuts the body apart: make it smaller".into());
+        }
+        if self.kernel.check(b.h).is_ok_and(|p| !p.is_empty()) {
+            return Err("the profiles do not join the faces cleanly: move them or change the depth".into());
+        }
+        st.bodies.insert(body, b);
+        Ok(())
+    }
+
+    /// The triangles of a body, seen along `dir`, without the walls that run that way: x and y in
+    /// the plane, z the way gone from it.
+    fn pad_lines(&mut self, body: BodyH, plane: &Frame3, dir: DVec3, chord: f64) -> FResult<Vec<[DVec3; 3]>> {
+        let m = self.kernel.tessellate(body, Quality { chord, angle: 0.2 }).map_err(ke)?;
+        let at = |i: u32| {
+            let p = DVec3::from(m.positions[i as usize].map(f64::from)) - plane.origin;
+            DVec3::new(p.dot(plane.x), p.dot(plane.y), p.dot(dir))
+        };
+        let mut wall = Vec::new();
+        for f in &m.faces {
+            wall.push(self.kernel.face_sample(*f).map_err(ke)?.1.dot(dir).abs() < 1e-6);
+        }
+        // a round side seen edge on in the middle of it is no wall: it has more to it
+        for (t, f) in m.indices.chunks_exact(3).zip(&m.tri_face) {
+            let [a, b, c] = [at(t[0]), at(t[1]), at(t[2])];
+            let n = (b - a).cross(c - a);
+            if n.z.abs() > 0.2 * n.length() {
+                wall[*f as usize] = false;
+            }
+        }
+        Ok(m.indices.chunks_exact(3).zip(&m.tri_face).filter(|(_, f)| !wall[**f as usize]).map(|(t, _)| [at(t[0]), at(t[1]), at(t[2])]).collect())
+    }
+
     /// A landing `t` thick over each region, its top `at` above the plane. The first wall of the
     /// body met from above is opened there and joined to it by walls round the region.
     #[allow(clippy::too_many_arguments)]
@@ -3804,6 +3979,27 @@ impl Engine {
                 let t = Self::len(ev, thickness)?;
                 let at = if offset.trim().is_empty() { 0.0 } else { Self::len(ev, offset)? };
                 self.rests(st, fid, *body, plane, &regions, t, *side, at, *flip)?;
+            }
+            FeatureKind::Emboss { sketch, profiles, faces, depth, flip, shift, turn } => {
+                let (plane, regions) = self.regions(st, *sketch, profiles)?;
+                let mut by = [0.0; 2];
+                for (v, s) in by.iter_mut().zip(shift).filter(|(_, s)| !s.trim().is_empty()) {
+                    *v = Self::len(ev, s)?;
+                }
+                let turn = if turn.trim().is_empty() { 0.0 } else { Self::ang(ev, turn)? };
+                // the middle of the profiles by their area, which a turn leaves in its place
+                let of = &st.sketches[sketch].regions;
+                let (mut c, mut all) = (DVec2::ZERO, 0.0);
+                for r in of.iter().filter(|r| profiles.is_empty() || profiles.contains(&r.key)) {
+                    c += DVec2::from(r.centroid) * r.area;
+                    all += r.area;
+                }
+                let c = if all > 0.0 { c / all } else { c };
+                let (sin, cos) = turn.sin_cos();
+                let (x, y) = (plane.x * cos + plane.y * sin, plane.y * cos - plane.x * sin);
+                let plane = Frame3 { origin: plane.to_world(c + DVec2::from(by)) - x * c.x - y * c.y, x, y };
+                let d = Self::len(ev, depth)?;
+                self.emboss(st, fid, plane, &regions, faces, d, *flip, status)?;
             }
             FeatureKind::Rib { body, sketch, curves, thickness, flip, web } => {
                 let t = Self::len(ev, thickness)?;

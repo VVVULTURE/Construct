@@ -773,6 +773,7 @@ fn check_refs(doc: &Document, kind: &FeatureKind, at: usize) -> Result<(), Comma
         | FeatureKind::Revolve { sketch, .. }
         | FeatureKind::SurfaceExtrude { sketch, .. }
         | FeatureKind::SurfaceRevolve { sketch, .. }
+        | FeatureKind::Emboss { sketch, .. }
         | FeatureKind::Patch { sketch, .. } => {
             if !matches!(
                 doc.feature(*sketch).map(|f| &f.kind),
@@ -962,6 +963,10 @@ fn for_each_expr_mut(kind: &mut FeatureKind, f: &mut dyn FnMut(&mut String)) {
         FeatureKind::Lip { width, height, gap, .. } => [width, height, gap].into_iter().for_each(&mut *f),
         FeatureKind::Snap { shape, .. } => shape.texts_mut().into_iter().for_each(&mut *f),
         FeatureKind::Boss { shape, .. } => shape.texts_mut().into_iter().for_each(&mut *f),
+        FeatureKind::Emboss { depth, shift, turn, .. } => {
+            f(depth);
+            shift.iter_mut().chain([turn]).filter(|s| !s.trim().is_empty()).for_each(f);
+        }
         FeatureKind::Rest { thickness, offset, .. } => {
             f(thickness);
             if !offset.is_empty() {

@@ -1549,6 +1549,27 @@ pub enum FeatureKind {
         #[serde(default)]
         flip: bool,
     },
+    /// Sketch profiles raised on faces of a body, flat or curved, or sunk into them. A profile
+    /// goes straight from its sketch to the first place where it meets the faces.
+    Emboss {
+        sketch: FeatureId,
+        /// Region keys; empty means all of them.
+        #[serde(default)]
+        profiles: Vec<String>,
+        /// Of one body.
+        faces: Vec<FaceRef>,
+        /// Square to the faces; negative sinks the profiles in.
+        depth: String,
+        /// The faces lie on the other side of the sketch, against its normal.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        flip: bool,
+        /// Moves the profiles in the sketch's x and y; empty: not at all.
+        #[serde(default, skip_serializing_if = "unsaid")]
+        shift: [String; 2],
+        /// Turns them about their middle; empty: not at all.
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        turn: String,
+    },
     /// Holes at sketch points, drilled against the sketch plane's normal.
     Hole {
         /// Not looked at when `place` says where the holes go.
@@ -2055,6 +2076,7 @@ impl FeatureKind {
             FeatureKind::SurfaceSweep { .. } => "Surface Sweep",
             FeatureKind::Boss { .. } => "Boss",
             FeatureKind::Rest { .. } => "Rest",
+            FeatureKind::Emboss { .. } => "Emboss",
             FeatureKind::Snap { .. } => "Snap Fit",
             FeatureKind::Lip { .. } => "Lip",
             FeatureKind::Hole { .. } => "Hole",
@@ -2181,6 +2203,10 @@ impl FeatureKind {
             }
             FeatureKind::Draft { angle, .. } => v.push(angle),
             FeatureKind::Boss { shape, .. } => v.extend(shape.texts()),
+            FeatureKind::Emboss { depth, shift, turn, .. } => {
+                v.push(depth);
+                v.extend(shift.iter().chain([turn]).map(|s| s.as_str()).filter(|s| !s.trim().is_empty()));
+            }
             FeatureKind::Rest { thickness, offset, .. } => {
                 v.push(thickness);
                 if !offset.is_empty() {
@@ -2622,6 +2648,10 @@ impl FeatureKind {
             FeatureKind::Boss { body, sketch, .. } | FeatureKind::Rest { body, sketch, .. } | FeatureKind::Rib { body, sketch, .. } => {
                 d.insert(body.0);
                 d.insert(*sketch);
+            }
+            FeatureKind::Emboss { sketch, faces, .. } => {
+                d.insert(*sketch);
+                d.extend(faces.iter().map(|f| f.body.0));
             }
             FeatureKind::SurfaceExtrude { sketch, .. } | FeatureKind::Patch { sketch, .. } => {
                 d.insert(*sketch);

@@ -1822,6 +1822,17 @@ impl App {
                 ),
                 _ => self.error("Rest needs a thin-walled body and a sketch with a closed profile over the wall."),
             },
+            "emboss" => {
+                let drawn = self.sketches_with(|p| matches!(p, Part::Profile(_)));
+                match drawn.first().copied().or_else(|| self.sel_sketch()).or_else(|| self.fresh_sketch()).or_else(|| self.last_sketch()) {
+                    Some(sketch) => {
+                        let faces = self.sel_faces();
+                        let flip = faces.first().is_some_and(|f| self.behind(sketch, f));
+                        self.open_dialog(FeatureKind::Emboss { sketch, profiles: vec![], faces, depth: "1 mm".into(), flip, shift: Default::default(), turn: String::new() }, Field::Faces);
+                    }
+                    None => self.error("Emboss needs a sketch with a closed profile in front of the faces."),
+                }
+            }
             "rib" => match (self.last_sketch(), self.sel_bodies().first().copied().or_else(|| self.scene.as_ref().and_then(|s| s.bodies.first().map(|b| b.id)))) {
                 (Some(sk), Some(body)) => self.open_dialog(FeatureKind::Rib { body, sketch: sk, curves: vec![], thickness: "2 mm".into(), flip: false, web: false }, Field::Body),
                 _ => self.error("Rib needs a body and a sketch with an open line or chain across it."),
@@ -2144,7 +2155,7 @@ impl App {
                     FeatureKind::Patch { .. } => Field::Profiles,
                     FeatureKind::FeaturePattern { faces: Some(_), .. } | FeatureKind::FeatureMirror { faces: Some(_), .. } => Field::Faces,
                     FeatureKind::Boss { .. } | FeatureKind::Rest { .. } | FeatureKind::ReverseNormal { .. } | FeatureKind::FeaturePattern { .. } | FeatureKind::FeatureMirror { .. } => Field::Body,
-                    FeatureKind::Draft { .. } | FeatureKind::PressPull { .. } | FeatureKind::DeleteFace { .. } | FeatureKind::SplitFace { .. } | FeatureKind::Untrim { .. } => Field::Faces,
+                    FeatureKind::Draft { .. } | FeatureKind::PressPull { .. } | FeatureKind::DeleteFace { .. } | FeatureKind::SplitFace { .. } | FeatureKind::Untrim { .. } | FeatureKind::Emboss { .. } => Field::Faces,
                     FeatureKind::Thread { .. } | FeatureKind::Lip { .. } | FeatureKind::Rip { along: RipAlong::Face(_), .. } => Field::Face,
                     FeatureKind::Rip { .. } | FeatureKind::JoinByBend { .. } | FeatureKind::CornerClosure { .. } => Field::AxisEdge,
                     FeatureKind::ReplaceFace { .. } | FeatureKind::Snap { .. } => Field::Tools,
@@ -2410,6 +2421,14 @@ impl App {
         self.dialog_take(sel, px);
     }
 
+    /// Does a face lie behind a sketch, against its normal? On its plane: does it look the same way?
+    fn behind(&self, sketch: FeatureId, f: &FaceRef) -> bool {
+        let frame = self.scene.as_ref().and_then(|s| s.sketches.get(&sketch)).map(|s| s.frame);
+        let (Some(fr), Some(h)) = (frame, f.hint) else { return false };
+        let way = (h.point - fr.origin).dot(fr.z());
+        if way.abs() > 1e-6 { way < 0.0 } else { h.dir.dot(fr.z()) > 0.0 }
+    }
+
     /// Is it part of a body the open dialog's feature itself makes (its preview)?
     fn own_result(&self, s: &Sel) -> bool {
         let Some(d) = &self.dialog else { return false };
@@ -2473,6 +2492,17 @@ impl App {
         if self.hole_take(&sel) {
             return;
         }
+        // the first face says which way a new emboss goes
+        if field == Field::Faces
+            && let Some(Sel::Face { body, name, hint }) = &sel
+            && let Some(Dialog { kind: FeatureKind::Emboss { sketch, faces, .. }, edit: None, .. }) = &self.dialog
+            && faces.is_empty()
+        {
+            let way = self.behind(*sketch, &FaceRef { body: *body, name: name.clone(), hint: Some(*hint) });
+            if let Some(Dialog { kind: FeatureKind::Emboss { flip, .. }, .. }) = &mut self.dialog {
+                *flip = way;
+            }
+        }
         let scene = self.scene.as_deref();
         let d = self.dialog.as_mut().unwrap();
         let toggle = |v: &mut Vec<BodyId>, b: BodyId| {
@@ -2516,6 +2546,7 @@ impl App {
                     sketch, profiles, ..
                 }
                 | FeatureKind::Rest { sketch, profiles, .. }
+                | FeatureKind::Emboss { sketch, profiles, .. }
                 | FeatureKind::Patch { sketch, profiles },
                 Field::Profiles,
             ) => {
@@ -2834,7 +2865,8 @@ impl App {
                 | FeatureKind::Thicken { faces, .. }
                 | FeatureKind::OffsetSurface { faces, .. }
                 | FeatureKind::SplitFace { faces, .. }
-                | FeatureKind::Untrim { faces, .. },
+                | FeatureKind::Untrim { faces, .. }
+                | FeatureKind::Emboss { faces, .. },
                 Field::Faces,
             ) => {
                 if let Some(Sel::Face { body, name, hint }) = sel {
@@ -3412,6 +3444,7 @@ impl App {
                 sketch, profiles, ..
             }
             | FeatureKind::Rest { sketch, profiles, .. }
+            | FeatureKind::Emboss { sketch, profiles, .. }
             | FeatureKind::Patch { sketch, profiles } = &d.kind
                 && let Some(ss) = s.sketches.get(sketch)
             {
@@ -4401,7 +4434,7 @@ impl App {
             | FeatureKind::Loft { targets, .. }
             | FeatureKind::Sweep { targets, .. }
             | FeatureKind::Coil { targets, .. } => targets.contains(&body),
-            FeatureKind::Draft { faces, .. } | FeatureKind::PressPull { faces, .. } | FeatureKind::DeleteFace { faces } | FeatureKind::SplitFace { faces, .. } | FeatureKind::Untrim { faces, .. } => {
+            FeatureKind::Draft { faces, .. } | FeatureKind::PressPull { faces, .. } | FeatureKind::DeleteFace { faces } | FeatureKind::SplitFace { faces, .. } | FeatureKind::Untrim { faces, .. } | FeatureKind::Emboss { faces, .. } => {
                 faces.iter().any(|f| f.body == body && f.name == name)
             }
             FeatureKind::Hole { place: Some(p), .. } => p.face.body == body && p.face.name == name,
@@ -6545,6 +6578,24 @@ impl App {
                         let r = ui.checkbox(flip, "Outside is on the other side of the sketch");
                         split_marks.push(("rest-flip".into(), r.rect));
                         changed |= r.changed();
+                    }
+                    FeatureKind::Emboss { sketch, profiles, faces, depth, flip, shift, turn } => {
+                        let old = *sketch;
+                        changed |= sketch_combo(ui, sketch, &sketches);
+                        if *sketch != old {
+                            profiles.clear();
+                        }
+                        field_btn(ui, Field::Profiles, if profiles.is_empty() { "Profiles: all".into() } else { format!("Profiles: {}", profiles.len()) }, &mut d);
+                        field_btn(ui, Field::Faces, format!("Faces: {}", faces.len()), &mut d);
+                        changed |= expr_field(ui, "Depth", depth, sc, Dim::LENGTH);
+                        ui.label(RichText::new("A negative depth sinks the profiles in.").small().weak());
+                        let r = ui.checkbox(flip, "The faces are on the other side of the sketch");
+                        split_marks.push(("emboss-flip".into(), r.rect));
+                        changed |= r.changed();
+                        let [x, y] = shift;
+                        changed |= optional_field(ui, "Move across", x, "not moved", sc, Dim::LENGTH);
+                        changed |= optional_field(ui, "Move up", y, "not moved", sc, Dim::LENGTH);
+                        changed |= optional_field(ui, "Turn", turn, "not turned", sc, Dim::ANGLE);
                     }
                     FeatureKind::Rib { body, sketch, curves, thickness, flip, web } => {
                         field_btn(ui, Field::Body, format!("Body: {}", body_label(body)), &mut d);
@@ -11595,6 +11646,7 @@ fn feature_icon(k: &FeatureKind) -> &'static str {
         FeatureKind::SurfaceSweep { .. } => "surf_sweep",
         FeatureKind::Boss { .. } => "boss",
         FeatureKind::Rest { .. } => "rest",
+        FeatureKind::Emboss { .. } => "emboss",
         FeatureKind::Snap { .. } => "snap",
         FeatureKind::Lip { .. } => "lip",
         FeatureKind::Hole { .. } => "hole",
