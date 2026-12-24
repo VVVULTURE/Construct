@@ -10985,7 +10985,9 @@ impl App {
     fn status_bar(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
             if let Some(s) = &self.scene {
-                let errs = s.errors();
+                // what an open dialog only tries out says in the dialog what it lacks
+                let tried = self.dialog.as_ref().map(|d| d.edit.unwrap_or(FeatureId(self.doc.next_feature)));
+                let errs = s.errors() - tried.and_then(|id| s.status.get(&id)).map_or(0, |t| t.errors.len());
                 ui.label(format!(
                     "ogeom · recompute {:.0} ms ({} computed, {} reused)",
                     s.stats.millis, s.stats.computed, s.stats.reused

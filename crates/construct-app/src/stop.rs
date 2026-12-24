@@ -94,7 +94,7 @@ impl App {
             return;
         }
         ui.label(format!("{for_:.0} s"));
-        let r = ui.button("Stop").on_hover_text("Ends this and takes the design back to what it was before. Some steps, such as Mesh to B-Rep and Lattice, and the check of a body end only when they are done.");
+        let r = ui.button("Stop").on_hover_text("Ends this and takes the design back to what it was before. Most steps listen to it within a second or so; some, and the check of a body, end only when they are done.");
         self.mark_handles(vec![("stop".into(), r.rect)]);
         if r.clicked() {
             self.stop_work();

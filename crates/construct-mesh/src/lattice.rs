@@ -187,10 +187,20 @@ pub fn expected(mesh: &TriMesh, s: &Settings) -> Result<usize, String> {
 /// Fills a closed mesh with a lattice. Flat sides stay where they are; sharp edges come out
 /// blunted by less than half the distance between samples.
 pub fn fill(mesh: &TriMesh, s: &Settings) -> Result<Filled, String> {
+    fill_until(mesh, s, &|| false)
+}
+
+/// Whether to give up, asked now and then, from several threads.
+pub type Quit<'a> = &'a (dyn Fn() -> bool + Sync);
+
+/// [`fill`], given up soon after `quit` says so.
+pub fn fill_until(mesh: &TriMesh, s: &Settings, quit: Quit) -> Result<Filled, String> {
+    let go_on = || if quit() { Err("stopped".to_string()) } else { Ok(()) };
     let Plan { step, o, n } = plan(&analyse(mesh, 45.0), s)?;
     let far = 2.0 * step;
-    let deep = depth(mesh, o, step, n, s.skin + far);
-    let field: Vec<f32> = layers(n, |i, j, k| {
+    let deep = depth_until(mesh, o, step, n, s.skin + far, quit);
+    go_on()?;
+    let field: Vec<f32> = layers(n, quit, |i, j, k| {
         let d = deep[(k * n[1] + j) * n[0] + i] as f64;
         if d < -far {
             return far as f32;
@@ -199,8 +209,12 @@ pub fn fill(mesh: &TriMesh, s: &Settings) -> Result<Filled, String> {
         let solid = if s.skin > 0.0 { walls.min(d - s.skin) } else { walls };
         solid.max(-d).clamp(-far, far) as f32
     });
-    let whole = surface(&field, o, step, n);
-    let (mesh, crumbs, hollows) = tidy(thin_out(whole, step));
+    go_on()?;
+    let whole = surface(&field, o, step, n, quit);
+    go_on()?;
+    let thinner = thin_out(whole, step, quit);
+    go_on()?;
+    let (mesh, crumbs, hollows) = tidy(thinner);
     if mesh.indices.is_empty() {
         return Err("nothing is left of the part: take smaller cells or a skin".into());
     }
@@ -211,11 +225,11 @@ pub fn fill(mesh: &TriMesh, s: &Settings) -> Result<Filled, String> {
 /// samples, with fewer corners where it is flat, and without loose crumbs. The outermost samples have
 /// to be outside. Beside the mesh the crumbs left out and the closed hollows.
 pub fn from_field(field: &[f32], o: DVec3, step: f64, n: [usize; 3]) -> (TriMesh, usize, usize) {
-    tidy(thin_out(surface(field, o, step, n), step))
+    tidy(thin_out(surface(field, o, step, n, &|| false), step, &|| false))
 }
 
 /// A value for every sample, worked out on all of the computer's processors.
-fn layers(n: [usize; 3], f: impl Fn(usize, usize, usize) -> f32 + Sync) -> Vec<f32> {
+fn layers(n: [usize; 3], quit: Quit, f: impl Fn(usize, usize, usize) -> f32 + Sync) -> Vec<f32> {
     let mut out = vec![0f32; n[0] * n[1] * n[2]];
     let threads = std::thread::available_parallelism().map_or(4, |t| t.get());
     let each = n[2].div_ceil(threads).max(1);
@@ -224,6 +238,9 @@ fn layers(n: [usize; 3], f: impl Fn(usize, usize, usize) -> f32 + Sync) -> Vec<f
         for (b, part) in out.chunks_mut(each * n[0] * n[1]).enumerate() {
             sc.spawn(move || {
                 for (at, v) in part.iter_mut().enumerate() {
+                    if at % 4096 == 0 && quit() {
+                        return;
+                    }
                     *v = f(at % n[0], at / n[0] % n[1], b * each + at / n[0] / n[1]);
                 }
             });
@@ -234,6 +251,10 @@ fn layers(n: [usize; 3], f: impl Fn(usize, usize, usize) -> f32 + Sync) -> Vec<f
 
 /// How deep inside the part every sample is, negative outside; right up to `far` either way.
 pub fn depth(mesh: &TriMesh, o: DVec3, step: f64, n: [usize; 3], far: f64) -> Vec<f32> {
+    depth_until(mesh, o, step, n, far, &|| false)
+}
+
+fn depth_until(mesh: &TriMesh, o: DVec3, step: f64, n: [usize; 3], far: f64, quit: Quit) -> Vec<f32> {
     let tris: Vec<[DVec3; 3]> = (0..mesh.triangle_count()).map(|t| mesh.tri(t)).collect();
     let cells = |lo: f64, hi: f64, a: usize| {
         let at = |v: f64| ((v - o[a]) / step).clamp(0.0, (n[a] - 1) as f64);
@@ -257,6 +278,9 @@ pub fn depth(mesh: &TriMesh, o: DVec3, step: f64, n: [usize; 3], far: f64) -> Ve
                     let ((x0, x1), (y0, y1)) = (cells(lo.x, hi.x, 0), cells(lo.y, hi.y, 1));
                     let normal = (t[1] - t[0]).cross(t[2] - t[0]).normalize_or_zero();
                     for k in z0.max(k0)..=z1.min(k1 - 1).min(n[2] - 1) {
+                        if quit() {
+                            return;
+                        }
                         for j in y0..=y1 {
                             for i in x0..=x1 {
                                 let p = o + DVec3::new(i as f64, j as f64, k as f64) * step;
@@ -329,7 +353,7 @@ fn to_triangle(p: DVec3, t: &[DVec3; 3]) -> f64 {
 /// The surface where the field is zero, the material being where it is below. Each cube of
 /// samples is cut into the six tetrahedra round its long diagonal, the same way in every cube,
 /// so neighbours share whole faces.
-fn surface(field: &[f32], o: DVec3, step: f64, n: [usize; 3]) -> TriMesh {
+fn surface(field: &[f32], o: DVec3, step: f64, n: [usize; 3], quit: Quit) -> TriMesh {
     const CUBE: [[usize; 3]; 8] = [[0, 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0], [0, 0, 1], [1, 0, 1], [1, 1, 1], [0, 1, 1]];
     const TETS: [[usize; 4]; 6] = [[0, 1, 2, 6], [0, 2, 3, 6], [0, 3, 7, 6], [0, 7, 4, 6], [0, 4, 5, 6], [0, 5, 1, 6]];
     // never on a sample or right beside one, where triangles would shrink to nothing
@@ -339,6 +363,9 @@ fn surface(field: &[f32], o: DVec3, step: f64, n: [usize; 3]) -> TriMesh {
     // the corners made so far, by the two samples they lie between; only those of two layers
     let mut made: [HashMap<(usize, usize), u32>; 2] = Default::default();
     for k in 0..n[2] - 1 {
+        if quit() {
+            break;
+        }
         made.swap(0, 1);
         made[1].clear();
         for j in 0..n[1] - 1 {
@@ -401,7 +428,7 @@ fn surface(field: &[f32], o: DVec3, step: f64, n: [usize; 3]) -> TriMesh {
 /// Merges corners where the surface hardly changes by it: no place moves more than a twentieth of
 /// the step, and what was closed stays closed. The mesh is shared out in slabs, one a thread;
 /// corners between slabs wait for the second turn, when the slabs lie elsewhere.
-fn thin_out(m: TriMesh, step: f64) -> TriMesh {
+fn thin_out(m: TriMesh, step: f64, quit: Quit) -> TriMesh {
     let mut at: Vec<DVec3> = m.positions.iter().map(|p| DVec3::new(p[0] as f64, p[1] as f64, p[2] as f64)).collect();
     let mut tris: Vec<[u32; 3]> = m.indices.chunks_exact(3).map(|t| [t[0], t[1], t[2]]).collect();
     // how far the surface by each corner has moved so far, at the most
@@ -438,7 +465,7 @@ fn thin_out(m: TriMesh, step: f64) -> TriMesh {
                             *c = corners.binary_search(c).expect("listed above") as u32;
                         }
                         let fixed: Vec<bool> = corners.iter().map(|c| slab_of[*c as usize] == u32::MAX - 1).collect();
-                        let piece = merge_corners(corners.iter().map(|c| at_now[*c as usize]).collect(), corners.iter().map(|c| moved_now[*c as usize]).collect(), tris, &fixed, step);
+                        let piece = merge_corners(corners.iter().map(|c| at_now[*c as usize]).collect(), corners.iter().map(|c| moved_now[*c as usize]).collect(), tris, &fixed, step, quit);
                         (corners, piece)
                     })
                 })
@@ -474,7 +501,7 @@ struct Piece {
 }
 
 /// Merges every corner that is not `fixed` along its shortest edges.
-fn merge_corners(mut at: Vec<DVec3>, mut moved: Vec<f64>, mut tris: Vec<[u32; 3]>, fixed: &[bool], step: f64) -> Piece {
+fn merge_corners(mut at: Vec<DVec3>, mut moved: Vec<f64>, mut tris: Vec<[u32; 3]>, fixed: &[bool], step: f64, quit: Quit) -> Piece {
     let most = step * 0.05;
     let n = at.len();
     let mut round: Vec<Vec<u32>> = vec![Vec::new(); n];
@@ -490,6 +517,9 @@ fn merge_corners(mut at: Vec<DVec3>, mut moved: Vec<f64>, mut tris: Vec<[u32; 3]
     for _ in 0..2 {
         let mut merged = 0;
         for a in 0..n as u32 {
+            if a % 1024 == 0 && quit() {
+                break;
+            }
             if fixed[a as usize] || round[a as usize].is_empty() {
                 continue;
             }
@@ -652,12 +682,12 @@ mod tests {
         let step = size / n as f64;
         let o = DVec3::splat(-1.5 * step);
         let dims = [n + 4; 3];
-        let field = layers(dims, |i, j, k| {
+        let field = layers(dims, &|| false, |i, j, k| {
             let p = o + DVec3::new(i as f64, j as f64, k as f64) * step;
             let side = (p - DVec3::splat(size / 2.0)).abs().max_element() - size / 2.0;
             f(p).max(side).clamp(-2.0 * step, 2.0 * step) as f32
         });
-        surface(&field, o, step, dims)
+        surface(&field, o, step, dims, &|| false)
     }
 
     #[test]
@@ -680,12 +710,12 @@ mod tests {
         let (mid, step) = (DVec3::new(12.1, 11.8, 12.3), 24.0 / 60.0);
         let whole = taken(24.0, 60, |p| p.distance(mid) - 9.0);
         let off = |m: &TriMesh| (0..m.triangle_count()).flat_map(|i| m.tri(i)).map(|p| (p.distance(mid) - 9.0).abs()).fold(0.0, f64::max);
-        let m = thin_out(whole.clone(), step);
+        let m = thin_out(whole.clone(), step, &|| false);
         let (a, b) = (sound(&whole), sound(&m));
         println!("ball {} {} off {} {}", a.triangles, b.triangles, off(&whole), off(&m));
         assert!(b.triangles * 5 < a.triangles * 2 && off(&m) < off(&whole) + 0.05 * step && (b.volume / a.volume - 1.0).abs() < 2e-3);
         let whole = taken(24.0, 60, |_| -1.0);
-        let m = thin_out(whole.clone(), step);
+        let m = thin_out(whole.clone(), step, &|| false);
         let (a, b) = (sound(&whole), sound(&m));
         println!("cube {} {}", a.triangles, b.triangles);
         assert!(b.triangles * 4 < a.triangles && (b.volume / a.volume - 1.0).abs() < 1e-4);
@@ -826,5 +856,26 @@ mod tests {
             }
         }
         assert!(expected(&box_, &Settings { wall: 5.0, ..Default::default() }).is_err());
+    }
+
+    /// Asked to give up at any point, it does, and does little more before.
+    #[test]
+    fn a_lattice_can_be_given_up() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let part = boxed([0.0; 3], [30.0; 3]);
+        let s = Settings { kind: Kind::Gyroid, cell: 10.0, wall: 1.0, skin: 1.0, step: 0.5 };
+        let asked = AtomicUsize::new(0);
+        fill_until(&part, &s, &|| { asked.fetch_add(1, Ordering::Relaxed); false }).unwrap();
+        let all = asked.load(Ordering::Relaxed);
+        assert!(all > 100, "{all}");
+        let threads = std::thread::available_parallelism().map_or(4, |t| t.get());
+        for part_of in 0..10 {
+            let after = all * part_of / 10;
+            let asked = AtomicUsize::new(0);
+            let r = fill_until(&part, &s, &|| asked.fetch_add(1, Ordering::Relaxed) >= after);
+            assert_eq!(r.err().as_deref(), Some("stopped"));
+            // each thread once more, and the steps between
+            assert!(asked.load(Ordering::Relaxed) <= after + 2 * threads + 8, "{} {after}", asked.load(Ordering::Relaxed));
+        }
     }
 }

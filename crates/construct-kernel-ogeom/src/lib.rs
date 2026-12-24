@@ -5,6 +5,8 @@
 //! adapter interns ogeom shapes behind integer handles and turns that history into the
 //! backend-neutral [`Lineage`] Construct's naming layer consumes.
 
+mod facets;
+
 mod weigh;
 
 mod stepfile;
@@ -22,8 +24,7 @@ use std::collections::HashMap;
 const T: Tolerances = Tolerances::millimetres();
 
 /// Ends what runs under it early, from any thread. Not every step listens all the way through:
-/// sewing facets into a solid, joining faces on one plane and finding which way the faces of a
-/// solid look end only when they are done.
+/// finding which way the faces of a solid look ends only when it is done.
 #[derive(Clone)]
 pub struct Stop {
     watch: std::sync::Arc<ogeom::core::progress::Watch>,
@@ -3555,12 +3556,23 @@ impl KernelSession for OgeomSession {
 
     fn mesh_to_brep(&mut self, positions: &[DVec3], triangles: &[[usize; 3]], merge: bool) -> KResult<OpOut> {
         let pts: Vec<Point> = positions.iter().map(|v| p(*v)).collect();
-        let rings: Vec<Vec<usize>> = triangles.iter().map(|t| t.to_vec()).collect();
-        let (built, _) = ogeom::algo::make_faceted_solid(&mut self.model, &pts, &rings, &[], T).map_err(err)?;
-        let mut shape = built.shape;
-        if merge {
-            shape = ogeom::heal::unify_same_domain(&mut self.model, &shape, T).map_err(err)?.0.shape;
+        let mut made = None;
+        if merge && let Some(f) = facets::together(positions, triangles).map_err(err)? {
+            made = ogeom::algo::make_faceted_solid_with_holes(&mut self.model, &pts, &f.rings, &f.planes, T).map(|b| b.0.shape).ok();
+            if f.straight && let Some(s) = &made {
+                made = ogeom::heal::merge_edges(&mut self.model, s, T).map(|b| b.0.shape).ok();
+            }
+            // (stopped, and not in need of the other way)
+            ogeom::core::progress::checkpoint().map_err(err)?;
         }
+        let shape = match made {
+            Some(s) => s,
+            None => {
+                let rings: Vec<Vec<usize>> = triangles.iter().map(|t| t.to_vec()).collect();
+                let (built, _) = ogeom::algo::make_faceted_solid(&mut self.model, &pts, &rings, &[], T).map_err(err)?;
+                if merge { ogeom::heal::unify_same_domain(&mut self.model, &built.shape, T).map_err(err)?.0.shape } else { built.shape }
+            }
+        };
         let body = self.intern_body(&shape)?;
         let faces = self.faces(body)?;
         Ok(OpOut { body, lineage: Lineage { faces: faces.into_iter().map(|f| (f, vec![])).collect() }, warnings: vec![] })

@@ -682,6 +682,9 @@ fn faceted_faces(
     let mut edge_of: ogeom_core::FastMap<(usize, usize), Shape> = ogeom_core::FastMap::default();
     let mut faces = Vec::with_capacity(faces_rings.len());
     for (index, loops) in faces_rings.iter().enumerate() {
+        if index % 256 == 0 {
+            ogeom_core::progress::checkpoint()?;
+        }
         let ring_corners = loops[0];
         let origin = points[ring_corners[0]];
         let normal = Direction::new(ring_normal(points, ring_corners), tol)?;

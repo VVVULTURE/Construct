@@ -4506,7 +4506,7 @@ impl Engine {
                 st.bodies.insert(*body, BodyState { h: out.body, names });
             }
             FeatureKind::MeshEdit { body, op: MeshOp::Lattice { surface, cell, wall, skin, detail, large } } => {
-                use construct_mesh::lattice::{Kind, Settings, expected, fill};
+                use construct_mesh::lattice::{Kind, Settings, expected, fill_until};
                 let s = Settings {
                     kind: match surface {
                         crate::LatticeSurface::Gyroid => Kind::Gyroid,
@@ -4540,7 +4540,8 @@ impl Engine {
                         ));
                     }
                 }
-                let f = fill(&part, &s)?;
+                let stop = self.stop.clone();
+                let f = fill_until(&part, &s, &|| stop.load(std::sync::atomic::Ordering::Relaxed))?;
                 if f.hollows > 0 {
                     status.warnings.push(format!("{} closed hollow{} inside: powder or resin cannot get out unless you make a hole, or leave the skin out", f.hollows, if f.hollows == 1 { "" } else { "s" }));
                 }

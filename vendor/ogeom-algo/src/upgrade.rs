@@ -218,7 +218,10 @@ fn unify_own(
     // decides the grouping, and the chart it was stored in, which is where
     // any carried or synthesized pcurve has to land.
     let mut carriers: Vec<Option<Carrier>> = Vec::with_capacity(faces.len());
-    for (face, &playing) in faces.iter().zip(&in_play) {
+    for (i, (face, &playing)) in faces.iter().zip(&in_play).enumerate() {
+        if i % 256 == 0 {
+            ogeom_core::progress::checkpoint()?;
+        }
         carriers.push(if playing {
             carrier_of(model, face, tol)?
         } else {
@@ -272,7 +275,10 @@ fn unify_own(
     // Each merged face's first member and the members it took in, whose
     // image is the merged face, not nothing.
     let mut absorbed: Vec<(usize, Vec<usize>)> = Vec::new();
-    for members in &clusters {
+    for (c, members) in clusters.iter().enumerate() {
+        if c % 256 == 0 {
+            ogeom_core::progress::checkpoint()?;
+        }
         if members.len() < 2 {
             continue;
         }
@@ -1020,7 +1026,10 @@ fn merge_pass(
     let mut reshape = Reshape::new();
     let mut merged_nodes: FastSet<TShapeId> = FastSet::default();
     let mut pairs_joined: Vec<(Shape, Shape)> = Vec::new();
-    for wire in &wires {
+    for (w, wire) in wires.iter().enumerate() {
+        if w % 256 == 0 {
+            ogeom_core::progress::checkpoint()?;
+        }
         let edges = model.ordered_children_of(wire)?;
         if edges.len() < 2 {
             continue;

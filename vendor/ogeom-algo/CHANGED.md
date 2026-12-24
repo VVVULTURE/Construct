@@ -21,4 +21,7 @@ fitted anew, a little differently each time, and some bodies that could be cut c
 And `check_crossings` is new (`src/check.rs`): the part of `check` that looks for a boundary passing
 through itself, alone.
 
+Making a solid of facets (`src/primitive.rs`) and joining faces and edges (`src/upgrade.rs`) can be
+stopped while they run (`checkpoint` in their loops); `construct-kernel-ogeom/tests/stops.rs`.
+
 Construct's tests of both are in `construct-kernel-ogeom/tests/moved.rs`.
