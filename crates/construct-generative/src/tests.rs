@@ -427,7 +427,8 @@ fn a_load_on_its_own_support_is_refused() {
     assert!(go(&p, &s).compliance[0] > 0.0);
 }
 
-/// A step shows as many cells as it has material for, the fullest, and not those that have to stay.
+/// A step shows as many cells as it has material for, the fullest, and not those that have to stay nor
+/// what lies against them and leads nowhere.
 #[test]
 fn a_step_shows_its_fullest_cells() {
     let look = |density: Vec<f32>, kept: usize| {
@@ -435,8 +436,10 @@ fn a_step_shows_its_fullest_cells() {
         Look { origin: DVec3::ZERO, cell: 1.0, dims: [n, 1, 1], density: std::sync::Arc::new(density), kept: std::sync::Arc::new((0..n).map(|e| e == kept).collect()) }
     };
     let volume = |l: Look| construct_mesh::analyse(&l.shape(), 45.0).volume;
-    // 0.4 + 0.3 + 0.2 + 0.1 = 1 cell beside the one that stays: the first; full ones show as they are
+    // 0.4 + 0.3 + 0.2 + 0.1 = 1 cell beside the one that stays: the fullest, two cells away from that
     assert!((volume(look(vec![0.4, 0.1, 1.0, 0.3, 0.2], 2)) - 1.0).abs() < 1e-6);
-    assert!((volume(look(vec![1.0, 0.0, 1.0, 1.0, 0.0], 2)) - 2.0).abs() < 1e-6);
+    // full ones show as they are: with what leads to them, and without a lump on the other side
+    assert!((volume(look(vec![1.0, 1.0, 1.0, 1.0, 0.0], 2)) - 2.0).abs() < 1e-6);
+    assert!(look(vec![0.0, 1.0, 1.0, 1.0, 0.0], 2).shape().indices.is_empty());
     assert!(look(vec![0.0, 0.0, 1.0], 2).shape().indices.is_empty());
 }

@@ -1,9 +1,10 @@
 //! Join, several answers: a study worked out for several materials, ways of making and thicknesses,
 //! one after another in the background, and the outcomes side by side.
 use super::light::{Growing, Num, wishes_missing};
+use super::outcomes::{Order, chart, compared, ordered, picture};
 use super::sim::{BAD, DONE, NEED, Step, amount_field, mark, step};
 use super::*;
-use construct_io::generative::{made_words, SolidPart, outcome_mesh, outcome_solid, outcomes_csv, stamp_now, time_a_step, work_out};
+use construct_io::generative::{made_words, SolidPart, outcome_cells, outcome_mesh, outcome_solid, outcomes_csv, stamp_now, time_a_step, work_out};
 use construct_model::generative::{JoinOutcome, JoinStudy, Made, Verdict, Way};
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::mpsc::{Receiver, channel};
@@ -31,6 +32,15 @@ pub(super) struct TriesUi {
     adding: Option<Adding>,
     /// A solid leaves the bodies it lies between as they are.
     keep: bool,
+    order: Order,
+    /// Only those that hold.
+    holding: bool,
+    /// The outcomes ticked to be compared, two at most.
+    compare: Vec<String>,
+    /// The outcome on show in the view, and its shape.
+    view: Option<(String, u64, Arc<construct_mesh::TriMesh>)>,
+    /// A small picture of each outcome, once it is made.
+    pictures: std::collections::HashMap<String, Picture>,
     /// Which kept outcomes are up to date, at a state of the design.
     fresh: Option<((u64, String), Vec<bool>)>,
 }
@@ -38,14 +48,33 @@ pub(super) struct TriesUi {
 /// The outcome whose shape is being made to be added.
 struct Adding {
     outcome: usize,
-    solid: bool,
+    what: What,
     /// The design it is made for: the numbers of its steps count on that one.
     design: u64,
     stop: Arc<AtomicBool>,
     rx: Receiver<Result<Part, String>>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum What {
+    Show,
+    Mesh,
+    Solid,
+}
+
+enum Picture {
+    Making(Receiver<egui::ColorImage>),
+    Made(egui::TextureHandle),
+    None,
+}
+
+/// Tells an outcome from the others: what was tried, and what it was made from.
+fn key(o: &JoinOutcome) -> String {
+    format!("{}{:?}{}{}", o.material, o.wishes, o.stamp, o.study)
+}
+
 enum Part {
+    Show(String, construct_mesh::TriMesh),
     Mesh(construct_mesh::TriMesh),
     Solid(Box<SolidPart>),
 }
@@ -63,12 +92,46 @@ impl Drop for TriesUi {
 }
 
 impl TriesUi {
+    /// The shape of the outcome on show, while there is that outcome.
+    pub fn shown(&self, all: &[JoinOutcome]) -> Option<(u64, Arc<construct_mesh::TriMesh>)> {
+        self.view.as_ref().filter(|v| all.iter().any(|o| key(o) == v.0)).map(|v| (v.1, v.2.clone()))
+    }
     /// The shape of the one that runs, as it grows.
     pub fn grown(&self) -> Option<(u64, Arc<construct_mesh::TriMesh>)> {
         self.queue.front().filter(|_| self.rx.is_some())?.progress.shape()
     }
     pub fn running(&self) -> bool {
         self.rx.is_some() || self.timing.is_some() || self.adding.is_some() || !self.queue.is_empty()
+    }
+}
+
+/// How large the pictures are made; they are shown at half of it, for sharp screens.
+const PICTURE: [usize; 2] = [240, 160];
+
+impl TriesUi {
+    /// The small picture of an outcome, which is made on a thread of its own the first time.
+    fn picture(&mut self, ctx: &egui::Context, o: &JoinOutcome) -> Option<egui::TextureHandle> {
+        let k = key(o);
+        let p = self.pictures.entry(k.clone()).or_insert_with(|| {
+            let (tx, rx) = channel();
+            let (o, ctx) = (o.clone(), ctx.clone());
+            std::thread::spawn(move || {
+                if let Some(m) = outcome_cells(&o) {
+                    let _ = tx.send(picture(&m, PICTURE));
+                }
+                drop(tx);
+                ctx.request_repaint();
+            });
+            Picture::Making(rx)
+        });
+        if let Picture::Making(rx) = p {
+            match rx.try_recv() {
+                Ok(i) => *p = Picture::Made(ctx.load_texture(format!("outcome:{k}"), i, egui::TextureOptions::LINEAR)),
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => *p = Picture::None,
+                Err(_) => {}
+            }
+        }
+        if let Picture::Made(t) = p { Some(t.clone()) } else { None }
     }
 }
 
@@ -170,13 +233,18 @@ impl App {
             let design = t.adding.take().map(|a| a.design);
             match r {
                 Ok(Part::Solid(..)) if design != Some(self.design_hash()) => self.error("The design changed while the solid was made: add it again."),
-                Ok(Part::Solid(f)) => match self.hist.apply_all(&mut self.doc, "Joining part as a solid", &f.steps) {
+                Ok(Part::Solid(f)) => match {
+                    // it would lie in the solid
+                    t.view = None;
+                    self.hist.apply_all(&mut self.doc, "Joining part as a solid", &f.steps)
+                } {
                     Ok(_) => {
                         self.want += 1;
                         self.info(solid_words(&f));
                     }
                     Err(e) => self.error(e.to_string()),
                 },
+                Ok(Part::Show(k, m)) => t.view = Some((k, super::light::next_shape(), Arc::new(m))),
                 Ok(Part::Mesh(m)) => drop(self.add_shape(&m, "Joining part", vec![], "The new part is in the design as a mesh body. The places it joins stay bodies of their own.")),
                 Err(e) => self.error(format!("This shape cannot be added: {e}.")),
             }
@@ -317,10 +385,10 @@ impl App {
         if !all.iter().any(|o| o.study == study) {
             return;
         }
-        let key = (self.design_hash(), format!("{:?}{}", self.doc.joins, all.iter().map(|o| o.stamp.as_str()).collect::<String>()));
-        if t.fresh.as_ref().is_none_or(|f| f.0 != key) {
+        let now = (self.design_hash(), format!("{:?}{}", self.doc.joins, all.iter().map(|o| o.stamp.as_str()).collect::<String>()));
+        if t.fresh.as_ref().is_none_or(|f| f.0 != now) {
             let Some(sc) = self.scene.clone() else { return };
-            t.fresh = Some((key, all.iter().map(|o| o.failed.is_empty() && stamp_now(&sc, &self.doc, o).as_ref() == Some(&o.stamp)).collect()));
+            t.fresh = Some((now, all.iter().map(|o| o.failed.is_empty() && stamp_now(&sc, &self.doc, o).as_ref() == Some(&o.stamp)).collect()));
         }
         let fresh = t.fresh.as_ref().map(|f| f.1.clone()).unwrap_or_default();
         ui.separator();
@@ -329,12 +397,29 @@ impl App {
             head.scroll_to_me(Some(egui::Align::Min));
         }
         let (mut remove, mut add) = (None, None);
-        for (i, o) in all.iter().enumerate().filter(|(_, o)| o.study == study) {
+        let many = all.iter().filter(|o| o.study == study).count();
+        if many > 1 {
+            ui.horizontal_wrapped(|ui| {
+                for (o, words) in Order::ALL {
+                    let r = ui.selectable_value(&mut t.order, o, words);
+                    mark(ui, &format!("try-order-{words}"), &r);
+                }
+                let r = ui.checkbox(&mut t.holding, "only what holds");
+                mark(ui, "try-holding", &r);
+            });
+        }
+        let list = ordered(&all, study, t.order, t.holding);
+        let on_show = t.view.as_ref().and_then(|v| all.iter().position(|o| key(o) == v.0));
+        let mut show = chart(ui, &all, &list, on_show);
+        if list.is_empty() {
+            ui.label(RichText::new("None of them holds.").weak());
+        }
+        for (i, o) in list.iter().map(|i| (*i, &all[*i])) {
             let best = all.iter().enumerate().find(|(_, q)| q.study == study && q.beats(o));
             egui::Frame::new().fill(Color32::from_rgb(38, 41, 49)).corner_radius(6.0).inner_margin(6.0).show(ui, |ui| {
                 ui.set_min_width(ui.available_width());
                 ui.horizontal(|ui| {
-                    ui.strong(short(&o.material, &o.wishes.made, &o.wishes.member));
+                    ui.strong(format!("{}. {}", i + 1, short(&o.material, &o.wishes.made, &o.wishes.member)));
                     if ui.small_button("Remove").clicked() {
                         remove = Some(i);
                     }
@@ -342,6 +427,13 @@ impl App {
                 if !o.failed.is_empty() {
                     ui.colored_label(BAD, format!("No shape: {}", o.failed));
                     return;
+                }
+                if let Some(tex) = t.picture(ui.ctx(), o) {
+                    let r = ui.add(egui::Button::image(egui::Image::new(&tex).fit_to_exact_size(egui::vec2(PICTURE[0] as f32 / 2.0, PICTURE[1] as f32 / 2.0))).selected(on_show == Some(i))).on_hover_text(if on_show == Some(i) { "click to take it out of the view" } else { "click to see it in the view" });
+                    mark(ui, &format!("try-show-{i}"), &r);
+                    if r.clicked() {
+                        show = Some(i);
+                    }
                 }
                 let words = match o.worst() {
                     Some((s, m)) => format!("{:.2} g   safety {s:.2}   moves {m:.4} mm", o.mass),
@@ -359,27 +451,65 @@ impl App {
                 ui.label(RichText::new(format!("{} mm³, thinnest {:.2} mm, {} steps{}, {}{}", grouped(o.volume.round() as usize), o.thinnest, o.steps, if o.settled { "" } else { " (its limit)" }, while_words(o.seconds), if o.hanging > 0 { format!(", {} cells hang free if printed upwards", o.hanging) } else { String::new() })).weak().small());
                 if let Some(s) = &o.smooth {
                     let finer = s.finer.map_or(String::new(), |f| format!(", safety {f:.2} with cells half as large"));
-                    let fuller = if s.fuller > 0.0 { format!(", made {:.2} mm fuller to hold", s.fuller) } else { String::new() };
+                    let fuller = if s.fuller > 0.0 { format!(", made {:.2} mm fuller{}", s.fuller, if o.holds { " to hold" } else { " in vain" }) } else { String::new() };
                     ui.label(RichText::new(format!("smooth, up to {:.2} mm from its cells{fuller}{finer}", s.off)).weak().small());
                 } else {
                     ui.label(RichText::new("with the steps of its cells").weak().small());
                 }
-                let making = t.adding.as_ref().map(|a| (a.outcome, a.solid));
+                let making = t.adding.as_ref().map(|a| (a.outcome, a.what));
+                let mut ticked = t.compare.contains(&key(o));
+                let r = ui.checkbox(&mut ticked, "compare");
+                mark(ui, &format!("try-compare-{i}"), &r);
+                if r.changed() {
+                    t.compare.retain(|k| *k != key(o));
+                    if ticked {
+                        t.compare.push(key(o));
+                        // the last two
+                        let from = t.compare.len().saturating_sub(2);
+                        t.compare.drain(..from);
+                    }
+                }
                 ui.horizontal_wrapped(|ui| {
-                    let r = ui.add_enabled(making.is_none(), egui::Button::new(if making == Some((i, false)) { "Making the shape…" } else { "Add the shape to the design" }).small());
+                    let r = ui.add_enabled(making.is_none(), egui::Button::new(if making == Some((i, What::Mesh)) { "Making the shape…" } else { "Add the shape to the design" }).small());
                     mark(ui, &format!("try-add-{i}"), &r);
                     if r.clicked() {
-                        add = Some((i, false));
+                        add = Some((i, What::Mesh));
                     }
                     if o.smooth.is_some() && !matches!(o.wishes.made, Made::Plate { .. }) {
-                        let r = ui.add_enabled(making.is_none(), egui::Button::new(if making == Some((i, true)) { "Making the solid…" } else { "Add as a solid" }).small()).on_hover_text("as a form whose cage can be worked on, joined with the places it lies between into one solid; takes some seconds");
+                        let r = ui.add_enabled(making.is_none(), egui::Button::new(if making == Some((i, What::Solid)) { "Making the solid…" } else { "Add as a solid" }).small()).on_hover_text("as a form whose cage can be worked on, joined with the places it lies between into one solid; takes some seconds");
                         mark(ui, &format!("try-solid-{i}"), &r);
                         if r.clicked() {
-                            add = Some((i, true));
+                            add = Some((i, What::Solid));
                         }
                     }
                 });
             });
+        }
+        let two: Vec<usize> = t.compare.iter().filter_map(|k| all.iter().position(|o| o.study == study && key(o) == *k)).collect();
+        if let [a, b] = two[..] {
+            ui.separator();
+            ui.strong("Compared");
+            egui::Grid::new("try-compared").num_columns(3).striped(true).show(ui, |ui| {
+                ui.label("");
+                for i in [a, b] {
+                    ui.strong(format!("{}", i + 1)).on_hover_text(short(&all[i].material, &all[i].wishes.made, &all[i].wishes.member));
+                }
+                ui.end_row();
+                for (name, v, better) in compared(&all[a], &all[b]) {
+                    ui.label(name);
+                    for (k, v) in v.into_iter().enumerate() {
+                        if better == Some(k) { ui.colored_label(DONE, v) } else { ui.label(v) };
+                    }
+                    ui.end_row();
+                }
+            });
+        }
+        if let Some(i) = show.filter(|_| t.adding.is_none() && add.is_none()) {
+            if on_show == Some(i) {
+                t.view = None;
+            } else {
+                add = Some((i, What::Show));
+            }
         }
         let r = ui.checkbox(&mut t.keep, "solids leave the places as bodies of their own").on_hover_text("the solid takes copies of them, and the study still fits the design");
         mark(ui, "try-keep", &r);
@@ -400,7 +530,7 @@ impl App {
             let mut all = all.clone();
             all.remove(i);
             self.apply(Command::SetOutcomes { outcomes: all });
-        } else if let Some((i, solid)) = add {
+        } else if let Some((i, what)) = add {
             // a quarter of a second for a bracket of 40,000 cells, seconds for a large part
             let (tx, rx) = channel();
             let (doc, o, ctx) = (self.doc.clone(), all[i].clone(), ui.ctx().clone());
@@ -410,12 +540,17 @@ impl App {
             std::thread::spawn(move || {
                 let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                     let sc = super::sim::fresh_scene(&doc);
-                    if solid { outcome_solid(&sc, &doc, &o, keep, &halt, &super::sim::fresh_scene).map(|f| Part::Solid(Box::new(f))) } else { outcome_mesh(&sc, &doc, &o).map(Part::Mesh) }
+                    match what {
+                        What::Solid => outcome_solid(&sc, &doc, &o, keep, &halt, &super::sim::fresh_scene).map(|f| Part::Solid(Box::new(f))),
+                        What::Mesh => outcome_mesh(&sc, &doc, &o).map(Part::Mesh),
+                        // out of date it can still be looked at, with the steps of its cells
+                        What::Show => outcome_mesh(&sc, &doc, &o).or_else(|e| outcome_cells(&o).ok_or(e)).map(|m| Part::Show(key(&o), m)),
+                    }
                 }));
                 let _ = tx.send(r.unwrap_or_else(|_| Err("making it failed".into())));
                 ctx.request_repaint();
             });
-            t.adding = Some(Adding { outcome: i, solid, design: self.design_hash(), stop, rx });
+            t.adding = Some(Adding { outcome: i, what, design: self.design_hash(), stop, rx });
         }
     }
 

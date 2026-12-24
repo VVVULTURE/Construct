@@ -315,6 +315,10 @@ impl Growing {
 /// Tells the shapes of all runs apart.
 static SHAPES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
+pub(super) fn next_shape() -> u64 {
+    SHAPES.fetch_add(1, Relaxed)
+}
+
 impl Drop for Running {
     fn drop(&mut self) {
         self.stop.store(true, Relaxed);

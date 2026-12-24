@@ -83,7 +83,7 @@ impl App {
 
     /// The part as it grows, with a number that changes with it.
     fn grown(&self) -> Option<(u64, Arc<construct_mesh::TriMesh>)> {
-        self.sim.join.work.grown().or_else(|| self.sim.tries.grown())
+        self.sim.join.work.grown().or_else(|| self.sim.tries.grown()).or_else(|| self.sim.tries.shown(&self.doc.outcomes))
     }
 
     pub(super) fn generative_draw(&self, dd: &mut DrawData, tris: &mut Vec<Vtx>) {
@@ -121,6 +121,7 @@ impl App {
         let Some(c) = s.cases.get(case) else { return };
         let Some(sc) = self.scene.clone() else { return };
         let running = self.sim.join.running();
+        self.other_loads(painter, rect, size, &s, c);
         for (n, a) in c.acts.iter().enumerate() {
             let Some(f) = &a.force else { continue };
             let Some((lo, hi)) = self.places_box(&s, Some(a.place)) else { continue };
@@ -157,6 +158,70 @@ impl App {
                         f[k] = text;
                     }
                 }
+            }
+        }
+    }
+
+    /// Moments as arrows that go round, pressures as arrows on their faces, and the weight.
+    fn other_loads(&self, painter: &egui::Painter, rect: egui::Rect, size: DVec2, s: &JoinStudy, c: &construct_model::generative::JoinLoads) {
+        let Some(sc) = &self.scene else { return };
+        let to = |p: DVec3| self.cam.project(p, size).map(|q| rect.min + egui::vec2(q.x as f32, q.y as f32));
+        let num = |t: &str| sc.params.eval_field(t, Dim::NONE).ok().filter(|v| v.is_finite());
+        let three = |t: &[String; 3]| Some(DVec3::new(num(&t[0])?, num(&t[1])?, num(&t[2])?)).filter(|v| v.length() > 0.0);
+        // so many mm are as long as an arrow there
+        let long = |p: DVec3| (self.cam.eye() - p).length() * 0.09;
+        let head = |tail: egui::Pos2, tip: egui::Pos2| {
+            let d = tip - tail;
+            if d.length() > 0.5 {
+                let (u, w) = (d.normalized(), egui::vec2(-d.y, d.x).normalized());
+                painter.add(egui::Shape::convex_polygon(vec![tip + u * 7.0, tip - u * 5.0 + w * 6.0, tip - u * 5.0 - w * 6.0], PUSH, egui::Stroke::NONE));
+            }
+        };
+        let label = |at: egui::Pos2, t: String| {
+            let words = painter.layout_no_wrap(t, egui::FontId::proportional(13.0), Color32::WHITE);
+            painter.rect_filled(egui::Rect::from_min_size(at, words.size()).expand2(egui::vec2(5.0, 2.0)), 3.0, Color32::from_black_alpha(170));
+            painter.galley(at, words, Color32::WHITE);
+        };
+        let line = egui::Stroke::new(3.0, PUSH);
+        for a in &c.acts {
+            let Some((lo, hi)) = self.places_box(s, Some(a.place)) else { continue };
+            let at = (lo + hi) / 2.0;
+            if let Some(m) = a.moment.as_ref().and_then(three) {
+                let way = m.normalize();
+                let x = way.any_orthonormal_vector();
+                let y = way.cross(x);
+                let r = long(at) * 0.8;
+                let round: Vec<egui::Pos2> = turn_of(x, y).filter_map(|d| to(at + d * r)).collect();
+                if let [.., p, q] = round[..] {
+                    painter.add(egui::Shape::line(round.clone(), line));
+                    head(p, q);
+                    label(q + egui::vec2(12.0, -8.0), format!("{} N·mm", super::sim::trim((m.length() * 100.0).round() / 100.0)));
+                }
+            }
+            if let (Some(p), JoinSpot::Faces(f)) = (num(&a.pressure).filter(|p| *p != 0.0), &s.places[a.place].spot) {
+                for (k, f) in f.iter().enumerate() {
+                    let Some(b) = sc.body(f.body) else { continue };
+                    let Some((_, mid, n)) = b.face_names.iter().position(|x| *x == f.name).and_then(|i| face_area_centre_normal(&b.mesh, i as u32)) else { continue };
+                    let far = mid + n * long(mid);
+                    // it presses the new part away from the face; less than none draws it there
+                    let (from, on) = if p > 0.0 { (mid, far) } else { (far, mid) };
+                    if let (Some(a), Some(b)) = (to(from), to(on)) {
+                        painter.line_segment([a, b], line);
+                        head(a, b);
+                        if k == 0 {
+                            label(a + egui::vec2(8.0, -8.0), format!("{} MPa", super::sim::trim(p)));
+                        }
+                    }
+                }
+            }
+        }
+        if let (Some(g), Some((lo, hi))) = (c.gravity.as_ref().and_then(three), self.places_box(s, None)) {
+            // beside the places, as it is of no one of them
+            let from = DVec3::new(lo.x, lo.y, hi.z);
+            if let (Some(a), Some(b)) = (to(from), to(from + g.normalize() * long(from))) {
+                painter.line_segment([a, b], line);
+                head(a, b);
+                label(a + egui::vec2(10.0, -8.0), format!("weight, {} m/s²", super::sim::trim((g.length() * 100.0).round() / 100.0)));
             }
         }
     }
@@ -200,9 +265,23 @@ impl App {
     }
 }
 
+/// Three quarters of a turn from `x` over `y`, in small steps.
+fn turn_of(x: DVec3, y: DVec3) -> impl Iterator<Item = DVec3> {
+    (0..=27).map(move |k| { let (s, c) = (k as f64 * 10.0).to_radians().sin_cos(); x * c + y * s })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Seen from the tip of its axis a positive moment turns counter-clockwise.
+    #[test]
+    fn a_moment_goes_round_its_axis_by_the_right_hand() {
+        let way = DVec3::new(1.0, 2.0, -0.5).normalize();
+        let x = way.any_orthonormal_vector();
+        let all: Vec<DVec3> = turn_of(x, way.cross(x)).collect();
+        assert!(all.windows(2).all(|w| w[0].cross(w[1]).dot(way) > 0.1));
+    }
 
     #[test]
     fn a_dragged_force_is_a_round_number() {

@@ -131,12 +131,18 @@ impl Look {
     }
 
     /// The outside of the fullest cells, as many as there is material for, without those that have to
-    /// stay: in the first steps nothing is quite full yet.
+    /// stay: in the first steps nothing is quite full yet. What only lies against those, and leads nowhere, is
+    /// left out too.
     pub fn shape(&self) -> TriMesh {
         let mut free: Vec<f32> = self.density.iter().zip(self.kept.iter()).filter(|c| !c.1).map(|c| *c.0).collect();
         let many = free.iter().map(|d| *d as f64).sum::<f64>().round() as usize;
         let least = if many == 0 || many >= free.len() { 0.5 } else { *free.select_nth_unstable_by(many, |a, b| b.total_cmp(a)).1 };
-        let solid: Vec<bool> = self.density.iter().zip(self.kept.iter()).map(|(d, k)| *d > least.clamp(1e-3, 0.5) && !k).collect();
+        let mut solid: Vec<bool> = self.density.iter().zip(self.kept.iter()).map(|(d, k)| *d > least.clamp(1e-3, 0.5) && !k).collect();
+        // (1.8 cells: also those that touch at an edge or a corner)
+        let against = near(&self.kept, self.dims, 1.8, true);
+        let away: Vec<bool> = solid.iter().zip(&against).map(|(s, a)| *s && !a).collect();
+        let leads = near(&away, self.dims, 1.8, true);
+        solid.iter_mut().zip(against.iter().zip(leads)).for_each(|(s, (a, l))| *s &= !a || l);
         shape_of(self.origin, self.cell, self.dims, &solid)
     }
 }

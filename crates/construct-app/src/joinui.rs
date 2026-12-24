@@ -441,7 +441,7 @@ impl App {
                     };
                     let mut said = format!("The shape is smooth, and the figures are those of a stress study of it with the cells it was found with. Its surface is up to {:.2} mm from theirs.", s.off);
                     if s.fuller > 0.0 {
-                        said += &format!(" It was made {:.2} mm fuller than they are, to keep the limits.", s.fuller);
+                        said += &format!(" It was made {:.2} mm fuller than they are{}", s.fuller, if s.holds { ", to keep the limits." } else { ", and still does not keep the limits." });
                     }
                     if let Some(f) = construct_io::generative::least_safety(&s) {
                         said += &format!(" With cells half as large the safety is {f:.2}: those see higher peaks in corners, and at the steps cells have on a slope. Check the final part again.");

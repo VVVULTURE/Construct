@@ -58,7 +58,7 @@ pub fn run(args: &[String], scene: &Scene, doc: &Document) -> Result<(), String>
         }
         crate::lightest::tell(&r, &l);
         if let Some(s) = &smooth {
-            let fuller = if s.fuller > 0.0 { format!("; made {:.2} mm fuller to keep the limits", s.fuller) } else { String::new() };
+            let fuller = if s.fuller > 0.0 { format!("; made {:.2} mm fuller{}", s.fuller, if s.holds { " to keep the limits" } else { ", in vain" }) } else { String::new() };
             println!("  that is the smooth part, up to {:.2} mm from its cells, which weigh {cells:.2} g{fuller}", s.off);
             if let Some(f) = construct_io::generative::least_safety(s) {
                 println!("  with cells half as large its safety is {f:.2}");

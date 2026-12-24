@@ -62,8 +62,8 @@ USAGE:
                   (one outline through the plate) [--print +z=45] (nothing
                   leans more than 45 degrees from the way up without something beneath) [--mill +z,-z=3] (straight tools of 3 mm
                   radius from these sides reach every pocket) [--thickest MM] [--iterations N] [--solid ..] [--empty ..] [--threads N] [--shape out.stl]
-  construct join <file.construct> [--study NAME] [--check] [--iterations N] [--threads N] [--shape out.stl [--cells]] [--solid out.construct [--keep-places]] [--overwrite]   the lightest part
-                  between the places of the design's join studies, from nothing (--check only says whether all is there);
+  construct generative <file.construct> [--study NAME] [--check] [--iterations N] [--threads N] [--shape out.stl [--cells]] [--solid out.construct [--keep-places]] [--overwrite]   the lightest part
+                  between the places of the design's join studies, from nothing (--check only says whether all is there; `construct join` is the same);
                   --all [--csv out.csv] [--keep out.construct] works out every combination a study says to try and compares them
   construct thermal <file.construct> [--body f2.0 --temp FACE[,FACE]=C --flow FACE[,FACE]=W
                   --convect FACE[,FACE]=H,AMBIENT --cell MM --material NAME]   (no flags: saved thermal studies)
@@ -1037,7 +1037,7 @@ fn main() -> ExitCode {
             }
             Ok(ExitCode::SUCCESS)
         }
-        "join" => {
+        "join" | "generative" => {
             let doc = load(args.get(1).ok_or("missing file")?)?;
             let scene = engine().recompute(&doc);
             if scene.errors() > 0 {

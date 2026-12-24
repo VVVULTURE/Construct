@@ -314,6 +314,54 @@ impl Server {
                     None => Ok(out),
                 }
             }
+            "run_generative" => {
+                use construct_io::generative::{made_words, outcome_solid, work_out};
+                let (one, solid) = (s("study"), a.get("solid").and_then(Value::as_bool).unwrap_or(false));
+                let variants: Vec<_> = self.doc.joins.iter().filter(|j| one.as_ref().is_none_or(|n| *n == j.name)).flat_map(|j| j.variants()).collect();
+                if variants.is_empty() {
+                    return Err(match one {
+                        Some(n) => format!("there is no study called {n}"),
+                        None => "no studies that join places: add one with a set_joins command".into(),
+                    });
+                }
+                self.scene();
+                let scene = self.scene.take().unwrap();
+                let stop = Default::default();
+                let done: Vec<_> = variants.iter().filter_map(|v| work_out(&scene, &self.doc, v, 0, &stop, &mut |_| true)).collect();
+                let mut out = String::new();
+                for (i, o) in done.iter().enumerate() {
+                    let what = format!("{}. {}: {}, {}, {}", i + 1, o.study, if o.material.is_empty() { "own material" } else { &o.material }, made_words(&o.wishes.made), o.wishes.member);
+                    out += &match o.worst() {
+                        _ if !o.failed.is_empty() => format!("{what}: no shape: {}\n", o.failed),
+                        Some((s, m)) => format!("{what}: {:.2} g, safety {s:.2}, moves {m:.4} mm, {}\n", o.mass, o.verdict().words()),
+                        None => format!("{what}: does not carry its loads\n"),
+                    };
+                }
+                let mut all = self.doc.outcomes.clone();
+                all.retain(|o| !done.iter().any(|n| (&n.study, &n.material, &n.wishes) == (&o.study, &o.material, &o.wishes)));
+                all.extend(done.iter().cloned());
+                let mut cmds = vec![Command::SetOutcomes { outcomes: all }];
+                // of those that hold as surely as any the lightest
+                let best = done.iter().enumerate().filter(|(_, o)| o.holds).min_by(|a, b| b.1.verdict().cmp(&a.1.verdict()).then(a.1.mass.total_cmp(&b.1.mass)));
+                if solid {
+                    match best {
+                        None => out += "no solid was added: none of them holds\n",
+                        Some((i, o)) => match outcome_solid(&scene, &self.doc, o, false, &stop, &|d| crate::engine().recompute(d)) {
+                            Err(e) => out += &format!("no solid was added of number {}: {e}\n", i + 1),
+                            Ok(p) => {
+                                out += &format!("number {} added as a solid: {:.2} g{}\n", i + 1, p.form.mass, p.apart.map_or(String::new(), |w| format!(", not joined with its places: {w}")));
+                                cmds.extend(p.steps);
+                            }
+                        },
+                    }
+                }
+                self.scene = Some(scene);
+                self.history.apply_all(&mut self.doc, "generative", &cmds).map_err(|e| format!("refused, nothing changed: {e}"))?;
+                if cmds.len() > 1 {
+                    self.scene = None;
+                }
+                Ok(out + "the outcomes are kept with the document\n")
+            }
             "run_modes" => {
                 let count = a.get("count").and_then(|v| v.as_u64()).unwrap_or(6).clamp(1, 30) as usize;
                 self.scene();
@@ -467,6 +515,7 @@ fn tools() -> Vec<Value> {
             &[],
         ),
         tool("run_topology", "Topology optimisation of the first study's body: keeps volume_fraction of it where it stiffens the part most under the study's supports and loads; optionally writes the shape as STL (a new file).", json!({ "volume_fraction": { "type": "number" }, "iterations": { "type": "integer" }, "shape_stl": { "type": "string" } }), &["volume_fraction"]),
+        tool("run_generative", "Make the lightest new part between the places of the document's join studies (add them with set_joins), for every material, way of making and thickness a study says to try. Keeps the outcomes with the document. Takes from seconds to many minutes.", json!({ "study": { "type": "string", "description": "one study by name; without it all" }, "solid": { "type": "boolean", "description": "add the best one that holds to the timeline as a solid joined with its places" } }), &[]),
         tool("run_buckling", "Linear buckling load factors of the first study (its loads times the factor buckle the part), lowest first.", json!({ "count": { "type": "integer" } }), &[]),
         tool("run_modes", "Lowest natural frequencies (Hz) of the first study's body with its fixed faces.", json!({ "count": { "type": "integer" } }), &[]),
         tool(
@@ -603,6 +652,30 @@ mod tests {
         assert_eq!(crate::guarded(|| Ok(5)), Ok(5));
         assert_eq!(crate::guarded::<()>(|| Err("no file".into())), Err("no file".into()));
         assert_eq!(crate::guarded::<()>(|| panic!("a test")), Err(crate::BROKE_DOWN.into()));
+    }
+
+    /// Two plates pulled apart get a part between them, which is added as one solid and undone again.
+    #[test]
+    fn a_part_is_made_between_places() {
+        let mut s = Server::new(crate::engine());
+        assert_eq!(call(&mut s, 1, "run_generative", json!({}))["result"]["isError"], true);
+        let plate = |x: &str| json!({ "cmd": "add_feature", "kind": { "Primitive": { "kind": { "Box": { "x": "5", "y": "20", "z": "20" } }, "plane": { "Origin": "XY" }, "origin": [x, "0", "0"], "op": "NewBody", "targets": [] } } });
+        let study = |force: &str| json!({ "cmd": "set_joins", "joins": [{ "name": "Tie", "places": [{ "name": "a", "spot": { "Body": [1, 0] } }, { "name": "b", "spot": { "Body": [2, 0] } }],
+            "cases": [{ "name": "pull", "acts": [{ "place": 0, "hold": [true, true, true] }, { "place": 1, "force": [force, "0", "0"] }] }], "room": { "Round": "5" }, "cell": "5", "wishes": { "member": "8 mm", "steps": 15 } }] });
+        let r = call(&mut s, 2, "apply_commands", json!({ "commands": [plate("0"), plate("45"), study("2000")] }));
+        assert_eq!(r["result"]["isError"], false, "{}", text(&r));
+        assert!(text(&call(&mut s, 3, "run_generative", json!({ "study": "Tea" }))).contains("no study called Tea"));
+        let r = call(&mut s, 4, "run_generative", json!({ "solid": true }));
+        assert!(text(&r).contains("1. Tie: ") && text(&r).contains("added as a solid") && !text(&r).contains("not joined"), "{}", text(&r));
+        assert_eq!((s.doc.outcomes.len(), s.doc.features.len()), (1, 4));
+        assert!(text(&call(&mut s, 5, "get_summary", json!({}))).contains("0 error(s)"));
+        call(&mut s, 6, "undo", json!({}));
+        assert_eq!((s.doc.outcomes.len(), s.doc.features.len()), (0, 2));
+        // what nothing can carry says so, and adds nothing
+        call(&mut s, 7, "apply_commands", json!({ "commands": [study("1e8")] }));
+        let r = call(&mut s, 8, "run_generative", json!({ "solid": true }));
+        assert!(text(&r).contains("limits not met") && text(&r).contains("no solid was added"), "{}", text(&r));
+        assert_eq!((s.doc.outcomes.len(), s.doc.features.len()), (1, 2));
     }
 
     /// A 10 x 10 bar pulled by 1000 N reads 10 MPa in the middle, and nothing off the part.

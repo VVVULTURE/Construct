@@ -34,6 +34,8 @@ mod inplace;
 mod joinui;
 #[path = "generative.rs"]
 mod generative;
+#[path = "outcomes.rs"]
+mod outcomes;
 #[path = "tries.rs"]
 mod tries;
 #[path = "motion.rs"]
