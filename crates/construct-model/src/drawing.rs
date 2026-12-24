@@ -246,8 +246,8 @@ impl Drawing {
         }
         for n in &self.notes {
             let table = matches!(n.kind, AnnotationKind::Table { .. });
-            if n.at == NoteAt::Sheet && !table && !matches!(n.kind, AnnotationKind::Note { .. }) {
-                return bad("only a note or a table can stand on the sheet by itself".into());
+            if n.at == NoteAt::Sheet && !table && !matches!(n.kind, AnnotationKind::Note { .. } | AnnotationKind::Revision { .. }) {
+                return bad("only a note, a table or a revision can stand on the sheet by itself".into());
             }
             if n.kind == AnnotationKind::Holes && !matches!(n.at, NoteAt::Point(..)) {
                 return bad("a hole table measures from a corner or centre: it needs one to stand on".into());

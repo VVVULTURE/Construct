@@ -112,6 +112,7 @@ Every push to `main` publishes a GitHub Release, versioned `<crate version>.<bui
 * Fixed: with overall sizes on, the line of a section ran into the size under or beside its view.
 * Fixed: a long parts list or revision table shrank the views to almost nothing and then ran off the sheet. It now goes on in columns side by side, and a sheet too small for it says so. Short lists stay as they were.
 * Parts lists on drawings: choose the columns and their order under Columns of the list, properties of the parts among them.
+* Revision marks on drawings: SYMBOLS > Revision puts the letter of a revision in a circle beside what it changed.
 * Aligned sections in drawings: DRAWING VIEWS > Aligned Section, a cutting line with a bend, such as at the middle of a round part. The second leg is turned into the plane of the first. One bend; a size that goes round it is refused.
 * Sections can be drawn on other sections and on auxiliary views. They cut the whole part, not only what the first section left.
 * Fixed: a half section along a line going up a view was cut square to where it should be, and an offset section along such a line was refused.

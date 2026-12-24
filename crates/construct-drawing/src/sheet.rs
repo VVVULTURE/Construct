@@ -707,6 +707,7 @@ pub fn mark(standard: Standard, tip: Option<DVec2>, id: usize, offset: DVec2, ki
         (Some(tip), _) => annotate(&mut items, standard, tip, tip + offset, kind),
         (None, AnnotationKind::Note { text }) => note_lines(&mut items, offset, text),
         (None, AnnotationKind::Table { rows }) => table_lines(&mut items, offset, rows),
+        (None, AnnotationKind::Revision { rev }) => revision_mark(&mut items, offset, rev),
         (None, _) => return Err("this symbol needs an edge or a point to stand on".into()),
     }
     let (mut lo, mut hi) = (DVec2::MAX, DVec2::MIN);
@@ -2170,6 +2171,27 @@ mod tests {
         // off for every standard, and not written where it is off
         assert!([Standard::Plain, Standard::Iso, Standard::Asme].iter().all(|s| !Spec { standard: *s, ..Default::default() }.comma));
         assert!(!serde_json::to_string(&Spec::default()).unwrap().contains("comma"));
+    }
+
+    /// A revision's letter stands in a circle where it was put: on the sheet, or as far from
+    /// an edge or corner as it was dragged, and without a leader.
+    #[test]
+    fn a_revision_is_marked_beside_what_changed() {
+        let kind = |rev: &str| AnnotationKind::Revision { rev: rev.into() };
+        for (tip, at) in [(None, DVec2::new(100.0, 50.0)), (Some(DVec2::new(90.0, 45.0)), DVec2::new(100.0, 50.0))] {
+            let (items, b) = mark(Standard::Plain, tip, 3, at - tip.unwrap_or(DVec2::ZERO), &kind("B")).unwrap();
+            let [Item::Line { pts, pen: Pen::Thin }, Item::Text { text, at: t, height, anchor: Anchor::Middle, .. }] = &items[..] else { panic!("{items:?}") };
+            assert!(pts.iter().all(|p| (p.distance(at) - 3.5).abs() < 1e-9) && pts[0].distance(*pts.last().unwrap()) < 1e-9);
+            assert!(text == "B" && t.distance(at - DVec2::new(0.0, 1.26)) < 1e-9 && *height == 3.5);
+            assert!(b.id == 3 && b.centre.distance(at) < 0.1);
+        }
+        // four letters: 4 x 2.1 = 8.4 wide, so 4.2 and 1 mm more to the circle
+        let (items, _) = mark(Standard::Plain, None, 0, DVec2::ZERO, &kind("AB12")).unwrap();
+        assert!(matches!(&items[0], Item::Line { pts, .. } if (pts[0].length() - 5.2).abs() < 1e-9));
+        // in every way out
+        let spec = Spec { marks: vec![Mark { id: 0, at: None, offset: DVec2::new(100.0, 200.0), kind: kind("Q") }], ..Default::default() };
+        let (page, faults) = compose(&block(), &spec).unwrap();
+        assert!(faults.is_empty() && crate::to_svg(&page).contains(">Q<") && crate::to_dxf(&page).contains("\nQ\n"));
     }
 
     /// Chosen columns stand in their order, as wide together as the title block.

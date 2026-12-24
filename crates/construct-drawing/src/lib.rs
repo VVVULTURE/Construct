@@ -297,6 +297,8 @@ pub enum AnnotationKind {
     /// A weld symbol: reference line, arrow, the weld on the arrow side, the other side, or both.
     Weld { kind: WeldKind, size: String, #[serde(default)] arrow_side: bool, #[serde(default)] other_side: bool, #[serde(default)] all_around: bool },
     Note { text: String },
+    /// What a revision changed is here: its letter in a circle, without a leader.
+    Revision { rev: String },
     /// A table of one's own: rows of cells, the first row its heading.
     Table { rows: Vec<Vec<String>> },
     /// A table of the round holes that open toward its view, worked out from the model each
@@ -697,6 +699,14 @@ fn table_lines(items: &mut Vec<Item>, at: DVec2, rows: &[Vec<String>]) {
     }
 }
 
+/// A revision's letter in a circle about `c`, as large as it needs.
+fn revision_mark(items: &mut Vec<Item>, c: DVec2, rev: &str) {
+    const TH: f64 = 3.5;
+    let rad = (rev.chars().count() as f64 * TH * 0.3 + 1.0).max(TH);
+    items.push(Item::Line { pts: circle(c, rad, 0.0, std::f64::consts::TAU, 32), pen: Pen::Thin });
+    items.push(Item::Text { at: c - DVec2::new(0.0, TH * 0.36), height: TH, text: rev.into(), anchor: Anchor::Middle, turn: 0.0 });
+}
+
 fn annotate(items: &mut Vec<Item>, standard: Standard, at: DVec2, to: DVec2, kind: &AnnotationKind) {
     const TH: f64 = 3.5; // text height
     const CW: f64 = TH * 0.6; // about a character's width
@@ -793,6 +803,7 @@ fn annotate(items: &mut Vec<Item>, standard: Standard, at: DVec2, to: DVec2, kin
                 }
             }
         }
+        AnnotationKind::Revision { rev } => revision_mark(items, to, rev),
         AnnotationKind::Table { rows } => table_lines(items, to, rows),
         // its rows are known only with the model: the heading stands for it until then
         AnnotationKind::Holes => table_lines(items, to, &[sheet::HOLES.map(String::from).to_vec()]),

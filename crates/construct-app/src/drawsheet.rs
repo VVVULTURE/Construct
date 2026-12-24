@@ -39,6 +39,7 @@ enum SheetTool {
     Datum,
     Texture,
     Weld,
+    Revision,
 }
 
 impl SheetTool {
@@ -63,6 +64,7 @@ impl SheetTool {
             "draw_datum" => SheetTool::Datum,
             "draw_texture" => SheetTool::Texture,
             "draw_weld" => SheetTool::Weld,
+            "draw_revision" => SheetTool::Revision,
             _ => SheetTool::Dim,
         }
     }
@@ -74,6 +76,7 @@ impl SheetTool {
             SheetTool::Holes => AnnotationKind::Holes,
             SheetTool::Table => AnnotationKind::Table { rows: vec![vec!["ITEM".into(), "VALUE".into()], vec![String::new(); 2], vec![String::new(); 2]] },
             SheetTool::Frame => AnnotationKind::FeatureControl { characteristic: Characteristic::Position, tolerance: "0.1".into(), diameter: false, condition: None, datums: vec![] },
+            SheetTool::Revision => AnnotationKind::Revision { rev: d.spec.revisions.last().map_or("A".into(), |r| r.rev.clone()) },
             SheetTool::Datum => AnnotationKind::Datum { letter: next_datum(d).to_string() },
             SheetTool::Texture => AnnotationKind::SurfaceTexture { roughness: "Ra 3.2".into(), removal: Removal::Required },
             SheetTool::Weld => AnnotationKind::Weld { kind: WeldKind::Fillet, size: "3".into(), arrow_side: true, other_side: false, all_around: false },
@@ -970,10 +973,11 @@ impl App {
                                     Pick::Edge(i, e) => NoteAt::Edge(v.kind, e.clone(), part_way(drawn, &d, &v, *i, c)),
                                 });
                             }
-                        } else if click && matches!(tool, SheetTool::Note | SheetTool::Table) && c.cmpge(DVec2::ZERO).all() && c.cmple(size).all() {
+                        } else if click && matches!(tool, SheetTool::Note | SheetTool::Table | SheetTool::Revision) && c.cmpge(DVec2::ZERO).all() && c.cmple(size).all() {
                             done = Some(DrawingNote { at: NoteAt::Sheet, offset: c.to_array(), kind });
                         }
                         status = Some(match tool {
+                            SheetTool::Revision => "Click the edge or corner that changed, or an empty place on the sheet",
                             SheetTool::Note => "Click the edge or corner it is about, or an empty place on the sheet",
                             SheetTool::Table => "Click where its top left corner goes",
                             SheetTool::Holes => "Hole table: click the corner or centre that counts as 0, on the view that shows the holes",
@@ -1532,6 +1536,22 @@ impl App {
                         }
                     });
                 }
+                AnnotationKind::Revision { rev } => {
+                    row(ui, "Revision", &mut |ui| {
+                        let r = ui.add(egui::TextEdit::singleline(rev).desired_width(40.0));
+                        first(&mut marks, r);
+                        for x in d.spec.revisions.iter().filter(|x| !x.rev.is_empty()) {
+                            let r = ui.selectable_label(*rev == x.rev, &x.rev);
+                            marks.push((format!("mark-rev-{}", x.rev), r.rect));
+                            if r.clicked() {
+                                *rev = x.rev.clone();
+                            }
+                        }
+                    });
+                    if !d.spec.revisions.iter().any(|x| x.rev == *rev) {
+                        ui.label(RichText::new("The revision table has no such row.").small().weak());
+                    }
+                }
                 AnnotationKind::Datum { letter } => row(ui, "Letter", &mut |ui| {
                     let r = ui.add(egui::TextEdit::singleline(letter).desired_width(30.0));
                     first(&mut marks, r);
@@ -1688,6 +1708,7 @@ impl App {
                 ("draw_datum", SheetTool::Datum, "Datum", "name an edge as a datum"),
                 ("draw_texture", SheetTool::Texture, "Finish", "a surface texture symbol"),
                 ("draw_weld", SheetTool::Weld, "Weld", "a weld symbol"),
+                ("draw_revision", SheetTool::Revision, "Revision", "the letter of a revision beside what it changed"),
                 ("draw_dim", SheetTool::Dim, "Dimension (D)", "click an edge, two points, or two edges, then where it goes"),
                 ("draw_chain", SheetTool::Chain, "Chain", "dimensions end to end in one line"),
                 ("draw_baseline", SheetTool::Baseline, "Baseline", "dimensions stacked up, all from the same point"),

@@ -220,6 +220,7 @@ pub const TOOLS: &[ToolDef] = &[
     ToolDef { key: "draw_datum", label: "Datum", tip: "Name an edge as a datum for tolerance frames" },
     ToolDef { key: "draw_texture", label: "Finish", tip: "A surface texture symbol with its roughness" },
     ToolDef { key: "draw_weld", label: "Weld", tip: "A weld symbol" },
+    ToolDef { key: "draw_revision", label: "Revision", tip: "Mark what a revision changed: its letter in a circle" },
     ToolDef { key: "export_drawing", label: "Export", tip: "Save the drawing as PDF, SVG or DXF" },
     ToolDef { key: "export_exploded", label: "Exploded", tip: "Export an exploded isometric drawing" },
     ToolDef { key: "fit", label: "Fit", tip: "Fit the model in the view (F)" },
@@ -319,7 +320,7 @@ pub fn groups(space: Space) -> Groups {
         Space::Simulation => &[("STUDIES", &["stress", "thermal", "interference"]), ("INSPECT", &["measure"])],
         Space::Manufacture => &[("ADDITIVE", &["print"]), ("MILLING", &["mill"]), ("INSPECT", &["measure"])],
         Space::Render => &[("SETUP", &["appearance", "scene"]), ("RENDER", &["capture"])],
-        Space::Drawing => &[("DRAWING VIEWS", &["draw_section", "draw_offset", "draw_aligned", "draw_aux", "draw_detail", "draw_break"]), ("DIMENSIONS", &["draw_dim", "draw_arc", "draw_chamfer", "draw_jog", "draw_chain", "draw_baseline", "draw_ordinate"]), ("SYMBOLS", &["draw_note", "draw_table", "draw_holes", "draw_frame", "draw_datum", "draw_texture", "draw_weld"]), ("EXPORT", &["export_drawing", "export_exploded"])],
+        Space::Drawing => &[("DRAWING VIEWS", &["draw_section", "draw_offset", "draw_aligned", "draw_aux", "draw_detail", "draw_break"]), ("DIMENSIONS", &["draw_dim", "draw_arc", "draw_chamfer", "draw_jog", "draw_chain", "draw_baseline", "draw_ordinate"]), ("SYMBOLS", &["draw_note", "draw_table", "draw_holes", "draw_frame", "draw_datum", "draw_texture", "draw_weld", "draw_revision"]), ("EXPORT", &["export_drawing", "export_exploded"])],
     }
 }
 
