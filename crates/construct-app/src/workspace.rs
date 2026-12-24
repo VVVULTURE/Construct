@@ -144,6 +144,8 @@ pub const TOOLS: &[ToolDef] = &[
     ToolDef { key: "form_pipe", label: "Pipe", tip: "A round pipe along a line of a sketch: click a curve of it" },
     ToolDef { key: "form_draw", label: "Draw Sketch", tip: "Draw a sketch's line out square to it: click a curve of it" },
     ToolDef { key: "form_turn", label: "Turn Sketch", tip: "Turn a sketch's line about an axis: click a curve of it" },
+    ToolDef { key: "form_sweep", label: "Sweep Sketch", tip: "Carry a line of a sketch along another: click the line, then the path" },
+    ToolDef { key: "form_loft", label: "Loft Sketches", tip: "A skin through lines of sketches: click them in turn, then Make it" },
     ToolDef { key: "form_extrude", label: "Extrude", tip: "Draw the picked faces out of the form" },
     ToolDef { key: "form_insert", label: "Insert Edge", tip: "A new line of edges across the picked edge, right round the form" },
     ToolDef { key: "form_point", label: "Insert Point", tip: "A point on each picked edge, joined where two lie on one face; or join two picked points across a face" },
@@ -353,7 +355,7 @@ pub fn search(query: &str, current: Space, limit: usize) -> Vec<Found> {
 
 /// The toolbar while a form is open.
 pub const FORM_TOOLS: &[(&str, &[&str])] = &[
-    ("CREATE", &["form_box", "form_plane", "form_cylinder", "form_ball", "form_ring", "form_pipe", "form_draw", "form_turn"]),
+    ("CREATE", &["form_box", "form_plane", "form_cylinder", "form_ball", "form_ring", "form_pipe", "form_draw", "form_turn", "form_sweep", "form_loft"]),
     ("SYMMETRY", &["form_mirror", "form_round"]),
     ("CLOSE", &["form_fill", "form_thicken"]),
     ("MODIFY", &["form_extrude", "form_insert", "form_point", "form_slide", "form_bevel", "form_subdivide", "form_bridge", "form_delete"]),

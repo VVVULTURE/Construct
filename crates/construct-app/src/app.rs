@@ -7650,6 +7650,7 @@ impl App {
             return;
         }
         self.mark_handles(split_marks);
+        let loft = std::mem::take(&mut self.form.make);
         if let FeatureKind::Custom { script, .. } = &mut d.kind {
             if scripted.take {
                 *script = self.script.text().into();
@@ -7662,6 +7663,9 @@ impl App {
             }
         }
         self.dialog = Some(d);
+        if loft {
+            self.form_over_lines("form_loft");
+        }
         if let Some(to) = hole_to {
             return self.switch_hole(to);
         }

@@ -12,22 +12,35 @@ pub struct Line {
     pub round: bool,
 }
 
+fn long(p: &[DVec3]) -> f64 {
+    p.windows(2).map(|w| w[0].distance(w[1])).sum()
+}
+
 impl Line {
     /// Some `n` places along pieces that follow each other, each given closely spaced; every end
     /// of a piece is one of them, a corner where the way turns by more than 20 degrees.
     pub fn along(pieces: &[Vec<DVec3>], n: u32) -> Result<Line, String> {
-        let long = |p: &[DVec3]| p.windows(2).map(|w| w[0].distance(w[1])).sum::<f64>();
+        Line::with_counts(pieces, &Line::counts(pieces, n)?)
+    }
+
+    /// How many faces each piece gets of `n` in all.
+    pub(crate) fn counts(pieces: &[Vec<DVec3>], n: u32) -> Result<Vec<usize>, String> {
         let whole: f64 = pieces.iter().map(|p| long(p)).sum();
         if pieces.iter().any(|p| p.len() < 2) || !(whole > 1e-6) {
             return Err("the line has no length".into());
         }
+        Ok(pieces.iter().map(|p| (long(p) / whole * f64::from(n)).round().max(1.0) as usize).collect())
+    }
+
+    /// The same with so many faces to each piece.
+    pub(crate) fn with_counts(pieces: &[Vec<DVec3>], counts: &[usize]) -> Result<Line, String> {
         let mut l = Line::default();
         let ways: Vec<(DVec3, DVec3)> = pieces.iter().map(|p| ((p[1] - p[0]).normalize_or_zero(), (p[p.len() - 1] - p[p.len() - 2]).normalize_or_zero())).collect();
         l.round = pieces[0][0].distance(pieces[pieces.len() - 1][pieces[pieces.len() - 1].len() - 1]) < 1e-6;
         let bent = |a: DVec3, b: DVec3| a.dot(b) < 0.94;
         for (i, p) in pieces.iter().enumerate() {
             let all = long(p);
-            let k = (all / whole * f64::from(n)).round().max(1.0) as usize;
+            let k = counts[i];
             let before = if i > 0 { Some(ways[i - 1].1) } else { l.round.then(|| ways[ways.len() - 1].1) };
             let (mut at, mut gone) = (0, 0.0);
             for j in 0..k {
@@ -115,14 +128,22 @@ impl Cage {
     /// A line carried from place to place, its corners staying sharp, the ends closed (and sharp)
     /// if it goes round and that is wanted. The surface goes through every place.
     fn carried(line: &Line, rows: &[Vec<DVec3>], round: bool, ends: bool) -> Result<Cage, String> {
-        let n = line.places.len();
-        let ends = ends && line.round && !round;
+        Cage::carried_over(&vec![line.corner.clone(); rows.len()], &vec![false; rows.len()], line.round, rows, round, ends)
+    }
+
+    /// The same where each row has its own corners, and some rows are sharp all along.
+    pub(crate) fn carried_over(corner: &[Vec<bool>], sharp: &[bool], closed: bool, rows: &[Vec<DVec3>], round: bool, ends: bool) -> Result<Cage, String> {
+        let n = rows[0].len();
+        let ends = ends && closed && !round;
         let mut c = Cage { points: rows.concat(), ..Default::default() };
         let at = |k: usize, i: usize| (k % rows.len() * n + i % n) as u32;
-        let (along, across) = (if line.round { n } else { n - 1 }, if round { rows.len() } else { rows.len() - 1 });
+        let (along, across) = (if closed { n } else { n - 1 }, if round { rows.len() } else { rows.len() - 1 });
         for k in 0..across {
             c.faces.extend((0..along).map(|i| vec![at(k, i), at(k, i + 1), at(k + 1, i + 1), at(k + 1, i)]));
-            c.creases.extend((0..n).filter(|i| line.corner[*i]).map(|i| (edge(at(k, i), at(k + 1, i)), SHARP)));
+            c.creases.extend((0..n).filter(|i| corner[k][*i] && corner[(k + 1) % rows.len()][*i]).map(|i| (edge(at(k, i), at(k + 1, i)), SHARP)));
+        }
+        for k in (0..rows.len()).filter(|k| sharp[*k]) {
+            c.creases.extend((0..along).map(|i| (edge(at(k, i), at(k, i + 1)), SHARP)));
         }
         if ends {
             c.faces.push((0..n).rev().map(|i| at(0, i)).collect());

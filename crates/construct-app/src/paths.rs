@@ -87,6 +87,7 @@ impl App {
             }
             FeatureKind::Sweep { path, way, .. } => [path].into_iter().chain(&way.guide).collect(),
             FeatureKind::Pipe { path, .. } => vec![path],
+            FeatureKind::Form { .. } => self.form_line_parts().iter().collect(),
             FeatureKind::Loft { way, .. } => way.rails.iter().chain(&way.centre).collect(),
             _ => vec![],
         };

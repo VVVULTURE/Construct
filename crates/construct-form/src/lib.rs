@@ -10,6 +10,7 @@ use std::collections::BTreeMap;
 mod edges;
 mod change;
 mod lines;
+mod carry;
 mod make;
 mod patch;
 pub use make::Line;

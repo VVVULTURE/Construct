@@ -47,7 +47,7 @@ const SHAPES: [(&str, Shape); 5] = [
 ];
 
 /// The tools that want a curve of a sketch.
-const FROM_SKETCH: [&str; 3] = ["form_pipe", "form_draw", "form_turn"];
+const FROM_SKETCH: [&str; 5] = ["form_pipe", "form_draw", "form_turn", "form_sweep", "form_loft"];
 
 impl Shape {
     fn cage(&self) -> Cage {
@@ -79,6 +79,13 @@ pub(super) struct FormUi {
     ahead: Vec<(Cage, Picked)>,
     /// A tool that waits for what it is to work on.
     pub pending: Option<&'static str>,
+    /// What was clicked for the tool that wants several lines: a sketch, its curves.
+    lines: Vec<PathRef>,
+    /// Faces along the path of a sweep, and whether a loft comes back to its first line.
+    path: u32,
+    back_round: bool,
+    /// Its button was clicked.
+    pub make: bool,
     shape: Shape,
     /// Where on its plane it begins.
     at: [f64; 2],
@@ -120,7 +127,7 @@ struct Known {
 
 impl Default for FormUi {
     fn default() -> Self {
-        FormUi { picked: Picked::default(), want: 0, grip: Grip::Move, soft: 0.0, alike: None, round: (2, 6), slide: 0.3, bevel: 0.25, back: vec![], ahead: vec![], pending: None, shape: SHAPES[0].1, at: [0.0; 2], fresh: true, out: 5.0, cut: 0.5, sharp: SHARP, rows: 1, wall: 2.0, line: (8, 2), high: 20.0, angle: 360.0, about: 2, pipe: 3.0, ends: true, by: [0.0; 3], turn: (2, 0.0), scale: 1.0, moving: None, free: None, typing: false, known: Default::default() }
+        FormUi { picked: Picked::default(), want: 0, grip: Grip::Move, soft: 0.0, alike: None, round: (2, 6), slide: 0.3, bevel: 0.25, back: vec![], ahead: vec![], pending: None, lines: vec![], path: 8, back_round: false, make: false, shape: SHAPES[0].1, at: [0.0; 2], fresh: true, out: 5.0, cut: 0.5, sharp: SHARP, rows: 1, wall: 2.0, line: (8, 2), high: 20.0, angle: 360.0, about: 2, pipe: 3.0, ends: true, by: [0.0; 3], turn: (2, 0.0), scale: 1.0, moving: None, free: None, typing: false, known: Default::default() }
     }
 }
 
@@ -424,6 +431,7 @@ impl App {
             self.form.shape = *s;
             return self.form_shape(if self.form.fresh { self.form.begun() } else { s.cage() });
         }
+        self.form.lines.clear();
         if FROM_SKETCH.contains(&k) {
             self.form.pending = Some(k);
             return self.info("Click a curve of a sketch: what is joined to it comes along");
@@ -473,24 +481,7 @@ impl App {
             let fr = self.form_frame().ok_or("the form's plane is not known")?;
             let s = self.scene.as_ref().and_then(|s| s.sketches.get(&sketch)).ok_or("the sketch is not there")?;
             let ids = paths::joined(&s.sketch, curve);
-            let ids = if ids.is_empty() { s.sketch.curves.iter().filter(|c| !c.construction).map(|c| c.id).collect() } else { ids };
-            let own = |p: [f64; 2]| {
-                let d = s.frame.to_world(DVec2::from(p)) - fr.origin;
-                DVec3::new(d.dot(fr.x), d.dot(fr.y), d.dot(fr.z()))
-            };
-            let pieces: Vec<Vec<DVec3>> = s
-                .sketch
-                .chain(&ids)?
-                .iter()
-                .map(|g| {
-                    let mut p: Vec<DVec3> = g.sample(1440).into_iter().map(own).collect();
-                    // a circle is given without its end
-                    if g.is_closed() && p[0].distance(p[p.len() - 1]) > 1e-9 {
-                        p.push(p[0]);
-                    }
-                    p
-                })
-                .collect();
+            let pieces = self.form_pieces(&fr, &PathRef { sketch, curves: ids })?;
             let ui = &self.form;
             let line = construct_form::Line::along(&pieces, ui.line.0)?;
             let away = s.frame.z();
@@ -506,6 +497,73 @@ impl App {
                 _ => Cage::turned(&line, DVec3::ZERO, DVec3::AXES[ui.about], ui.angle.to_radians(), ui.line.1.max(if ui.angle.abs() > 359.999 { 8 } else { 1 }), ui.ends),
             }
         })();
+        self.form_made(made);
+    }
+
+    /// The curves of a sketch in the form's own places, each a piece.
+    fn form_pieces(&self, fr: &construct_geom::Frame3, of: &PathRef) -> Result<Vec<Vec<DVec3>>, String> {
+        let s = self.scene.as_ref().and_then(|s| s.sketches.get(&of.sketch)).ok_or("the sketch is not there")?;
+        let ids = if of.curves.is_empty() { s.sketch.curves.iter().filter(|c| !c.construction).map(|c| c.id).collect() } else { of.curves.clone() };
+        let own = |p: [f64; 2]| {
+            let d = s.frame.to_world(DVec2::from(p)) - fr.origin;
+            DVec3::new(d.dot(fr.x), d.dot(fr.y), d.dot(fr.z()))
+        };
+        Ok(s.sketch
+            .chain(&ids)?
+            .iter()
+            .map(|g| {
+                let mut p: Vec<DVec3> = g.sample(1440).into_iter().map(own).collect();
+                // a circle is given without its end
+                if g.is_closed() && p[0].distance(p[p.len() - 1]) > 1e-9 {
+                    p.push(p[0]);
+                }
+                p
+            })
+            .collect())
+    }
+
+    /// A click for a tool that wants several lines: one more, or one out again. A sweep goes on
+    /// by itself with the second.
+    fn form_line(&mut self, k: &'static str, sketch: FeatureId, curve: u32) {
+        let Some(s) = self.scene.as_ref().and_then(|s| s.sketches.get(&sketch)) else { return };
+        let line = PathRef { sketch, curves: paths::joined(&s.sketch, curve) };
+        match self.form.lines.iter().position(|l| *l == line) {
+            Some(i) => drop(self.form.lines.remove(i)),
+            None => self.form.lines.push(line),
+        }
+        match (k, self.form.lines.len()) {
+            ("form_sweep", 2) => self.form_over_lines(k),
+            ("form_sweep", _) => self.info("Click the line to carry it along"),
+            (_, n) if n < 2 => self.info("Click the next line, in their order"),
+            (_, n) => self.info(format!("{n} lines: click the next one, or Make it, in the form's panel")),
+        }
+    }
+
+    /// A line carried along another, or a skin through several.
+    pub(super) fn form_over_lines(&mut self, k: &str) {
+        let made = (|| {
+            let fr = self.form_frame().ok_or("the form's plane is not known")?;
+            let all: Vec<Vec<Vec<DVec3>>> = self.form.lines.iter().map(|l| self.form_pieces(&fr, l)).collect::<Result<_, _>>()?;
+            let ui = &self.form;
+            if k == "form_sweep" {
+                let [line, path] = &all[..] else { return Err("a sweep takes a line and a path".to_string()) };
+                Cage::swept(&construct_form::Line::along(line, ui.line.0)?, &construct_form::Line::along(path, ui.path)?, ui.ends)
+            } else {
+                Cage::lofted(&construct_form::Line::alike(&all, ui.line.0)?, ui.line.1, ui.back_round, ui.ends)
+            }
+        })();
+        self.form.pending = None;
+        self.form.lines.clear();
+        self.form_made(made);
+    }
+
+    /// The curves clicked so far, to be shown.
+    pub(super) fn form_line_parts(&self) -> &[PathRef] {
+        if matches!(self.dialog, Some(Dialog { kind: FeatureKind::Form { .. }, .. })) { &self.form.lines } else { &[] }
+    }
+
+    /// Puts what came out of sketches into the form.
+    fn form_made(&mut self, made: Result<Cage, String>) {
         match made {
             Err(e) => self.error(e),
             Ok(c) if self.form.fresh => {
@@ -647,8 +705,12 @@ impl App {
             let hidden = |f: FeatureId| self.doc.hidden_sketches.contains(&f);
             let found = self.scene.as_ref().and_then(|s| pick::pick_sketch_part(s, &self.cam, px, size, 8.0, &hidden, want));
             if let Some((sketch, Err(curve), _)) = found {
-                self.form.pending = None;
-                self.form_from_sketch(k, sketch, curve);
+                if matches!(k, "form_sweep" | "form_loft") {
+                    self.form_line(k, sketch, curve);
+                } else {
+                    self.form.pending = None;
+                    self.form_from_sketch(k, sketch, curve);
+                }
             }
             return;
         }
@@ -922,6 +984,16 @@ fn ray_triangle(o: DVec3, d: DVec3, [a, b, c]: [DVec3; 3]) -> Option<f64> {
 /// The form's part of its panel. Whether the cage changed.
 pub(super) fn panel(ui: &mut egui::Ui, f: &mut FormUi, cage: &mut Cage, marks: &mut Vec<(String, egui::Rect)>) -> bool {
     let mut changed = false;
+    // first, where it is seen without scrolling
+    if f.pending == Some("form_loft") {
+        ui.horizontal(|ui| {
+            let r = ui.add_enabled(f.lines.len() > if f.back_round { 2 } else { 1 }, egui::Button::new(format!("Make it of {} lines", f.lines.len())));
+            marks.push(("form-loft-make".into(), r.rect));
+            f.make |= r.clicked();
+            let r = ui.checkbox(&mut f.back_round, "Back to the first");
+            marks.push(("form-loft-round".into(), r.rect));
+        });
+    }
     if f.fresh {
         let mut s = f.shape;
         ui.horizontal(|ui| {
@@ -1124,6 +1196,7 @@ pub(super) fn panel(ui: &mut egui::Ui, f: &mut FormUi, cage: &mut Cage, marks: &
                 ui.end_row();
             };
             row(ui, "Faces along a line", "form-line", egui::DragValue::new(&mut f.line.0).range(1..=64).speed(0.05));
+            row(ui, "Faces along a path", "form-path", egui::DragValue::new(&mut f.path).range(1..=64).speed(0.05));
             row(ui, "Rows of them", "form-line-rows", egui::DragValue::new(&mut f.line.1).range(1..=64).speed(0.05));
             row(ui, "Draw Sketch by", "form-high", egui::DragValue::new(&mut f.high).speed(0.1).suffix(" mm"));
             row(ui, "Turn Sketch by", "form-angle", egui::DragValue::new(&mut f.angle).range(-360.0..=360.0).suffix("°"));
@@ -1288,6 +1361,55 @@ mod tests {
         assert_eq!(r.a.scene.as_ref().unwrap().bodies.len(), 2);
         assert!(r.a.form_step(false));
         assert!((volume(&mut r) - 2000.0).abs() < 1e-6);
+    }
+
+    /// A square carried along a line with a corner, by two clicks; then a skin through three
+    /// lines, by three and a button.
+    #[test]
+    fn sweeps_and_lofts_by_clicks() {
+        let mut r = Run::new();
+        let sketch = |r: &mut Run, plane: PlaneRef, draw: &dyn Fn(&mut construct_sketch::Sketch2d)| {
+            let mut s = construct_sketch::Sketch2d::default();
+            draw(&mut s);
+            r.a.apply(Command::AddFeature { name: None, kind: FeatureKind::Sketch { plane, sketch: s, projected: vec![] }, index: None });
+        };
+        let square = |h: f64| move |s: &mut construct_sketch::Sketch2d| { s.add_polygon(&[[-h, -h], [h, -h], [h, h], [-h, h]]); };
+        sketch(&mut r, PlaneRef::Origin(OriginPlane::XY), &square(5.0));
+        sketch(&mut r, PlaneRef::Origin(OriginPlane::XZ), &|s| {
+            let (_, _, b) = s.add_line_xy([0.0, 0.0], [0.0, 30.0]);
+            let c = s.add_point(40.0, 30.0);
+            s.add_line(b, c);
+        });
+        r.shown();
+        r.a.run_tool("form");
+        volume(&mut r);
+        r.a.form_tool("form_sweep");
+        frames(&mut r);
+        r.click_on(DVec3::new(0.0, -5.0, 0.0));
+        assert_eq!((r.a.form.pending, r.a.form.lines.len()), (Some("form_sweep"), 1));
+        r.click_on(DVec3::new(0.0, 0.0, 12.0));
+        let v = volume(&mut r);
+        assert!((v - 7000.0).abs() < 1e-4 && r.a.form.pending.is_none() && r.a.form.lines.is_empty(), "{v} {:?} {:?} {:?}", r.a.form.pending, r.a.form.lines, r.a.log.last());
+
+        let mut r = Run::new();
+        for (z, h) in [("0", 5.0), ("8", 5.0), ("16", 5.0)] {
+            let p = r.a.apply(Command::AddFeature { name: None, kind: FeatureKind::ConstructionPlane { base: PlaneRef::Origin(OriginPlane::XY), offset: z.into() }, index: None }).unwrap().feature.unwrap();
+            sketch(&mut r, PlaneRef::Construction(p), &square(h));
+        }
+        r.shown();
+        r.a.run_tool("form");
+        volume(&mut r);
+        r.a.form_tool("form_loft");
+        frames(&mut r);
+        for z in [0.0, 8.0, 16.0] {
+            r.click_on(DVec3::new(2.0, -5.0, z));
+            frames(&mut r);
+        }
+        assert_eq!(r.a.form.lines.len(), 3);
+        r.click("form-loft-make");
+        frames(&mut r);
+        let v = volume(&mut r);
+        assert!((v - 1600.0).abs() < 1e-4 && r.a.form.pending.is_none(), "{v} {:?} {:?} {:?}", r.a.form.pending, r.a.log.last(), r.a.handle_rects.get("form-loft-make"));
     }
 
     #[test]
