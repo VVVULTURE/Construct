@@ -959,7 +959,7 @@ pub fn optimisation(scene: &Scene, doc: &Document, studies: &[construct_model::S
         if s.temperature.is_some() {
             return Err(format!("{}: heat cannot be a load here: leave the temperature out", st.name));
         }
-        let p = out.get_or_insert_with(|| construct_generative::Problem { part, material: s.material, cell: s.cell, cases: vec![], solid: vec![], empty: vec![] });
+        let p = out.get_or_insert_with(|| construct_generative::Problem { part, material: s.material, cell: s.cell, cases: vec![], solid: vec![], empty: vec![], together: vec![] });
         if st.body != studies[0].body || s.material != p.material || s.cell != p.cell {
             return Err(format!("{} and {} have to be about the same body, material and cell size to be optimised together", studies[0].name, st.name));
         }

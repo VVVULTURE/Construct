@@ -30,7 +30,7 @@ pub fn arm(size: DVec3, cell: f64, forces: &[DVec3]) -> Problem {
     let far = flat(v(size.x, 0.0, 0.0), size);
     let near = flat(DVec3::ZERO, v(0.0, size.y, size.z));
     let cases = forces.iter().enumerate().map(|(i, f)| case(&format!("{i}"), vec![near.clone()], vec![Load::Force { patch: far.clone(), force: *f }])).collect();
-    Problem { part: block(DVec3::ZERO, size), material: STEEL, cell, cases, solid: vec![], empty: vec![] }
+    Problem { part: block(DVec3::ZERO, size), material: STEEL, cell, cases, solid: vec![], empty: vec![], together: vec![] }
 }
 
 fn go(p: &Problem, s: &Settings) -> Outcome {
@@ -94,7 +94,7 @@ fn slopes_agree_with_differences() {
     // so heavy that the weight is most of what it carries
     let own = Load::Gravity { acceleration: v(1e6, 0.0, -9.81e6) };
     let part = block(DVec3::ZERO, size);
-    let of = |cases: Vec<Case>| Problem { part: part.clone(), material: STEEL, cell: 1.0, cases, solid: vec![], empty: vec![] };
+    let of = |cases: Vec<Case>| Problem { part: part.clone(), material: STEEL, cell: 1.0, cases, solid: vec![], empty: vec![], together: vec![] };
     let mut slides = case("slides", vec![], vec![push.clone()]);
     slides.sliding = vec![SlidingSupport::new(near.clone(), true, false, true), SlidingSupport::new(flat(DVec3::ZERO, v(12.0, 0.0, 8.0)), false, true, false)];
     let mut mixed = of(vec![case("a", vec![near.clone()], vec![push.clone()]), case("b", vec![far.clone()], vec![Load::Force { patch: near.clone(), force: v(0.0, 50.0, 10.0) }, own.clone()])]);
@@ -220,7 +220,7 @@ fn a_turned_problem_gets_the_turned_design() {
     // x to y, y to −x
     let near = flat(DVec3::ZERO, v(8.0, 0.0, 16.0));
     let far = flat(v(0.0, 24.0, 0.0), v(8.0, 24.0, 16.0));
-    let p = Problem { part: block(DVec3::ZERO, v(8.0, 24.0, 16.0)), material: STEEL, cell: 1.0, cases: vec![case("", vec![near], vec![Load::Force { patch: far, force: v(-300.0, 0.0, -1000.0) }])], solid: vec![], empty: vec![] };
+    let p = Problem { part: block(DVec3::ZERO, v(8.0, 24.0, 16.0)), material: STEEL, cell: 1.0, cases: vec![case("", vec![near], vec![Load::Force { patch: far, force: v(-300.0, 0.0, -1000.0) }])], solid: vec![], empty: vec![], together: vec![] };
     let b = go(&p, &s);
     let far = (0..a.density.len()).map(|e| [e % 24, e / 24 % 8, e / 192]).map(|[i, j, k]| f64::abs(a.density[(k * 8 + j) * 24 + i] - b.density[(k * 24 + i) * 8 + 7 - j])).fold(0.0, f64::max);
     assert!(far < 1e-3, "{far}");

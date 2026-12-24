@@ -67,6 +67,8 @@ const JUMP: f64 = 0.5;
 const SOFTER: f64 = 8.0;
 /// How many times as soft thinning may make the whole part before its room is called cramped.
 const CRAMPED: f64 = 4.0;
+/// The same for cases that only keep the design together.
+const TOGETHER: f64 = 1000.0;
 /// The same for a printed design as it comes out.
 const PRINTED: f64 = 30.0;
 /// What missing a limit by its whole size costs, in rooms full of material.
@@ -126,8 +128,9 @@ struct Round {
     solves: usize,
 }
 
-/// `aim` is what the gathered stress of each case is multiplied with.
-fn look(m: &mut Model, x: &[f64], sharp: f64, allowed: f64, aim: &mut [f64], fresh: &[f64], still: &[Still], above: &mut Option<Above>, within: Option<&Filter>, whole: &[f64], stop: &AtomicBool) -> Result<Round, String> {
+/// Only the first `real` cases have limits of their own, the others only have to be carried. `aim` is
+/// what the gathered stress of each case is multiplied with.
+fn look(m: &mut Model, x: &[f64], sharp: f64, allowed: f64, aim: &mut [f64], fresh: &[f64], still: &[Still], above: &mut Option<Above>, within: Option<&Filter>, whole: &[f64], real: usize, stop: &AtomicBool) -> Result<Round, String> {
     let soft = m.soft(x);
     let room = m.room as f64;
     let stiff = |m: &Model, d: &[f64]| -> (Vec<f64>, Vec<f64>) { d.iter().zip(&m.cells).map(|(v, c)| if *c == Cell::Off { (0.0, 0.0) } else { stiffness(*v) }).unzip() };
@@ -139,7 +142,7 @@ fn look(m: &mut Model, x: &[f64], sharp: f64, allowed: f64, aim: &mut [f64], fre
     let (compliance, mut solves) = m.carry(&scale, even, 1e-6, stop)?;
     let worth: Vec<Vec<f64>> = if m.printed() { (0..m.cases.len()).map(|n| m.worth_of(n, &scale_slope)).collect() } else { vec![] };
     let kept: Vec<Vec<f64>> = m.cases.iter().map(|c| c.moved.clone()).collect();
-    for n in 0..m.cases.len() {
+    for n in 0..real {
         let s = m.stresses(n, even, &scale_slope, allowed, 1e-5, stop)?;
         if s.value > 0.0 {
             // the gathered figure is somewhat above the largest stress: held to that, bit by bit
@@ -183,7 +186,8 @@ fn look(m: &mut Model, x: &[f64], sharp: f64, allowed: f64, aim: &mut [f64], fre
     solves += more;
     for n in 0..m.cases.len() {
         let a = m.unshaped(&thin, &m.worth_of(n, &scale_slope).iter().map(|v| v / thinned[n]).collect::<Vec<_>>());
-        limits.push(((thinned[n] / whole[n] / FLOOR).ln(), a));
+        let floor = if n < real { FLOOR } else { TOGETHER };
+        limits.push(((thinned[n] / whole[n] / floor).ln(), a));
         if m.printed() {
             // the thinned one is not printed, so it says nothing about what has fallen off
             limits.push(((compliance[n] / whole[n] / PRINTED).ln(), m.unshaped(&made, &worth[n].iter().map(|v| v / compliance[n]).collect::<Vec<_>>())));
@@ -222,6 +226,7 @@ fn run(p: &Problem, l: &Light, stop: &AtomicBool, on: &mut (dyn FnMut(&Progress)
     // a place nothing pulls at would be left loose, and then its limit says nothing: it gets a
     // small pull of its own, so that something joins it to what is held
     let mut all = p.clone();
+    all.cases.extend(p.together.iter().cloned());
     if !places.is_empty() {
         let grids = p.cases.iter().map(|c| construct_fea::grid_case(&p.part, &p.material, p.cell, &c.fixed, &c.sliding, &c.loads)).collect::<Result<Vec<_>, _>>()?;
         for ((patch, _), hold) in l.still.iter().zip(&places) {
@@ -276,7 +281,7 @@ fn run(p: &Problem, l: &Light, stop: &AtomicBool, on: &mut (dyn FnMut(&Progress)
     let mut pause = stage;
     let wait = (l.steps / 10).clamp(6, 40);
     while steps < l.steps {
-        let w = match look(&mut m, &x, sharp, allowed, &mut aim, &fresh, &still, &mut above, room.as_ref(), &whole, stop) {
+        let w = match look(&mut m, &x, sharp, allowed, &mut aim, &fresh, &still, &mut above, room.as_ref(), &whole, p.cases.len(), stop) {
             Ok(w) => Some(w),
             // a design in pieces can be more than the solver takes
             Err(_) if before.is_some() => None,

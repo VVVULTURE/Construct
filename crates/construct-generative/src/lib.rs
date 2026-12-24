@@ -11,6 +11,7 @@
 //! finished shape have to come from a stress study of it.
 
 mod filter;
+mod join;
 mod making;
 mod lightest;
 mod limits;
@@ -23,6 +24,7 @@ mod swing;
 pub use making::{Build, Making, Milling};
 pub use milling::unreached;
 pub use printing::unheld;
+pub use join::{Clear, Join, JoinCase, Joined, Place, Push, Room, Spot, join};
 pub use lightest::{Checked, Light, Lightest, lightest};
 
 use construct_fea::{GridCase, HOLD_ALL, Load, Material, Patch, SlidingSupport, TopologyResult};
@@ -57,6 +59,8 @@ pub struct Problem {
     pub solid: Vec<TriMesh>,
     /// And in these nothing is left.
     pub empty: Vec<TriMesh>,
+    /// Cases that only keep the design together: it has to carry them, their figures are not told.
+    pub together: Vec<Case>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -156,9 +160,7 @@ impl Outcome {
 
     /// The outside of the finished cells as a closed mesh.
     pub fn shape(&self) -> TriMesh {
-        let [nx, ny, _] = self.dims;
-        let elements: Vec<[usize; 3]> = (0..self.solid.len()).filter(|e| self.solid[*e]).map(|e| [e % nx, e / nx % ny, e / nx / ny]).collect();
-        TopologyResult { origin: self.origin, cell: self.cell, dims: self.dims, density: vec![1.0; elements.len()], elements, compliance: vec![], solid_compliance: 0.0, solid_fraction: self.kept, iterations: self.steps, converged: self.why == Why::Settled }.shape(0.5)
+        shape_of(self.origin, self.cell, self.dims, &self.solid)
     }
 
     /// How thick (mm) everything in the finished design is at least, measured up to `size` in
@@ -202,6 +204,12 @@ impl Outcome {
         let covered = near(&balls, wide, r + 3f64.sqrt(), true);
         (0..self.solid.len()).filter(|e| self.solid[*e] && !covered[at(*e)]).collect()
     }
+}
+
+/// The outside of some cells of a box as a closed mesh.
+fn shape_of(origin: DVec3, cell: f64, dims: [usize; 3], cells: &[bool]) -> TriMesh {
+    let elements: Vec<[usize; 3]> = (0..cells.len()).filter(|e| cells[*e]).map(|e| [e % dims[0], e / dims[0] % dims[1], e / dims[0] / dims[1]]).collect();
+    TopologyResult { origin, cell, dims, density: vec![1.0; elements.len()], elements, compliance: vec![], solid_compliance: 0.0, solid_fraction: 1.0, iterations: 0, converged: true }.shape(0.5)
 }
 
 /// The cells with one that is `what` nearer than `r` cells; outside the box all are not.
@@ -348,7 +356,11 @@ impl Model {
         let corners = |e: usize| -> [[usize; 3]; 8] { let [i, j, k] = place(e); std::array::from_fn(|q| [i + (q & 1), j + (q >> 1 & 1), k + (q >> 2)]) };
         // what is under a support or a load stays, half a member deep whatever the cells
         let touched: Vec<bool> = (0..g.solid.len()).map(|e| g.solid[e] && !go[e] && corners(e).iter().any(|c| grids.iter().any(|g| g.hold[node(*c)] != 0 || g.force[node(*c)] != DVec3::ZERO) || places.iter().any(|h| h[node(*c)] != 0))).collect();
-        let under = near(&touched, dims, (s.member / 2.0 / p.cell).round().max(1.0), true);
+        // where a region that stays is held or pushed itself, it has no need of more round it
+        let mut own = vec![false; (nx + 1) * (ny + 1) * (nz + 1)];
+        (0..stay.len()).filter(|e| stay[*e] && g.solid[*e]).for_each(|e| corners(e).iter().for_each(|c| own[node(*c)] = true));
+        let bare: Vec<bool> = (0..touched.len()).map(|e| touched[e] && !stay[e] && corners(e).iter().any(|c| !own[node(*c)] && (grids.iter().any(|g| g.hold[node(*c)] != 0 || g.force[node(*c)] != DVec3::ZERO) || places.iter().any(|h| h[node(*c)] != 0)))).collect();
+        let under = near(&bare, dims, (s.member / 2.0 / p.cell).round().max(1.0), true);
         let mut cells: Vec<Cell> = (0..g.solid.len())
             .map(|e| {
                 if !g.solid[e] || go[e] {
@@ -404,7 +416,7 @@ impl Model {
         let within = |[i, j, k]: [i64; 3]| (i >= 0 && j >= 0 && k >= 0 && i < nx as i64 && j < ny as i64 && k < nz as i64).then(|| ((k as usize) * ny + j as usize) * nx + i as usize);
         let mut around = vec![false; (wide[0] * wide[1] * wide[2]) as usize];
         let ball: Vec<[i64; 3]> = (0..(2 * r + 1).pow(3)).map(|q| [q % (2 * r + 1) - r, q / (2 * r + 1) % (2 * r + 1) - r, q / (2 * r + 1).pow(2) - r]).filter(|d| ((d[0] * d[0] + d[1] * d[1] + d[2] * d[2]) as f64) < radius * radius).collect();
-        for e in (0..cells.len()).filter(|e| touched[*e]) {
+        for e in (0..cells.len()).filter(|e| touched[*e] && cells[*e] == Cell::Kept) {
             let c = place(e).map(|v| v as i64);
             ball.iter().for_each(|d| around[at([0, 1, 2].map(|a| c[a] + d[a]))] = true);
         }

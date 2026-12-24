@@ -425,37 +425,42 @@ fn fill(mesh: &TriMesh, lo: DVec3, h: f64, n: [usize; 3]) -> Vec<bool> {
 }
 
 fn dist_point_tri(p: DVec3, t: &[DVec3; 3]) -> f64 {
+    (p - nearest_on_triangle(p, t)).length()
+}
+
+/// The point of a triangle nearest to `p`.
+pub fn nearest_on_triangle(p: DVec3, t: &[DVec3; 3]) -> DVec3 {
     // Ericson, Real-Time Collision Detection 5.1.5
     let (a, b, c) = (t[0], t[1], t[2]);
     let (ab, ac, ap) = (b - a, c - a, p - a);
     let (d1, d2) = (ab.dot(ap), ac.dot(ap));
     if d1 <= 0.0 && d2 <= 0.0 {
-        return (p - a).length();
+        return a;
     }
     let bp = p - b;
     let (d3, d4) = (ab.dot(bp), ac.dot(bp));
     if d3 >= 0.0 && d4 <= d3 {
-        return (p - b).length();
+        return b;
     }
     let vc = d1 * d4 - d3 * d2;
     if vc <= 0.0 && d1 >= 0.0 && d3 <= 0.0 {
-        return (p - (a + ab * (d1 / (d1 - d3)))).length();
+        return a + ab * (d1 / (d1 - d3));
     }
     let cp = p - c;
     let (d5, d6) = (ab.dot(cp), ac.dot(cp));
     if d6 >= 0.0 && d5 <= d6 {
-        return (p - c).length();
+        return c;
     }
     let vb = d5 * d2 - d1 * d6;
     if vb <= 0.0 && d2 >= 0.0 && d6 <= 0.0 {
-        return (p - (a + ac * (d2 / (d2 - d6)))).length();
+        return a + ac * (d2 / (d2 - d6));
     }
     let va = d3 * d6 - d5 * d4;
     if va <= 0.0 && (d4 - d3) >= 0.0 && (d5 - d6) >= 0.0 {
-        return (p - (b + (c - b) * ((d4 - d3) / ((d4 - d3) + (d5 - d6))))).length();
+        return b + (c - b) * ((d4 - d3) / ((d4 - d3) + (d5 - d6)));
     }
     let den = 1.0 / (va + vb + vc);
-    (p - (a + ab * (vb * den) + ac * (vc * den))).length()
+    a + ab * (vb * den) + ac * (vc * den)
 }
 
 /// Whether a voxel boundary face (centre `p`, outward `normal`) lies on the patch: within `r`
