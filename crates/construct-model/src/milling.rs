@@ -200,6 +200,10 @@ pub struct Finish {
     pub stepover: String,
     pub along_y: bool,
     pub tolerance: String,
+    /// What is steeper than this angle is done in level rounds instead, as far apart in height as
+    /// the lines are from each other; empty: lines everywhere.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub steep: String,
 }
 
 impl Default for MillSetup {
@@ -269,7 +273,7 @@ impl Default for Drill {
 }
 impl Default for Finish {
     fn default() -> Self {
-        Finish { stepover: "0.5 mm".into(), along_y: false, tolerance: "0.005 mm".into() }
+        Finish { stepover: "0.5 mm".into(), along_y: false, tolerance: "0.005 mm".into(), steep: String::new() }
     }
 }
 
@@ -311,7 +315,7 @@ impl MillSetup {
                 MillKind::Clear(c) => t.extend([&mut c.stepdown, &mut c.leave, &mut c.bottom]),
                 MillKind::Walls(w) => t.extend([&mut w.stepdown, &mut w.leave, &mut w.bottom]),
                 MillKind::Drill(d) => t.extend([&mut d.largest, &mut d.peck]),
-                MillKind::Finish(f) => t.extend([&mut f.stepover, &mut f.tolerance]),
+                MillKind::Finish(f) => t.extend([&mut f.stepover, &mut f.tolerance, &mut f.steep]),
             }
         }
         t
@@ -585,6 +589,11 @@ mod tests {
         assert!(!serde_json::from_str::<Clear>(&plain).unwrap().even);
         let even = Clear { even: true, ..Default::default() };
         assert_eq!(serde_json::from_str::<Clear>(&serde_json::to_string(&even).unwrap()).unwrap(), even);
+        // and so with rounds on steep places
+        let plain = serde_json::to_string(&Finish::default()).unwrap();
+        assert!(!plain.contains("steep") && serde_json::from_str::<Finish>(&plain).unwrap().steep.is_empty(), "{plain}");
+        let steep = Finish { steep: "45 deg".into(), ..Default::default() };
+        assert_eq!(serde_json::from_str::<Finish>(&serde_json::to_string(&steep).unwrap()).unwrap(), steep);
     }
 
     #[test]

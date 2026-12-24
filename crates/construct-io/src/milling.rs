@@ -159,7 +159,7 @@ fn operation(n: &Numbers, o: &MillOperation) -> Result<Operation, String> {
         MillKind::Clear(c) => Kind::Clear { even: c.even, stepover: c.stepover, stepdown: more("the stepdown", of("the stepdown", &c.stepdown)?)?, leave: not_less("what stays on the walls", maybe("what stays on the walls", &c.leave)?)?, bottom: maybe("how deep to go", &c.bottom)? },
         MillKind::Walls(w) => Kind::Walls { stepdown: more("the stepdown", of("the stepdown", &w.stepdown)?)?, leave: not_less("what stays on the walls", maybe("what stays on the walls", &w.leave)?)?, bottom: maybe("how deep to go", &w.bottom)? },
         MillKind::Drill(d) => Kind::Drill { largest: maybe("the largest hole", &d.largest)?.map(|v| more("the largest hole", v)).transpose()?, peck: more("the peck", of("the peck", &d.peck)?)? },
-        MillKind::Finish(f) => Kind::Finish { stepover: more("the stepover", of("the stepover", &f.stepover)?)?, along_y: f.along_y, tolerance: more("the tolerance", of("the tolerance", &f.tolerance)?)? },
+        MillKind::Finish(f) => Kind::Finish { stepover: more("the stepover", of("the stepover", &f.stepover)?)?, along_y: f.along_y, tolerance: more("the tolerance", of("the tolerance", &f.tolerance)?)?, steep: n.maybe(&format!("{}: what counts as steep", o.name), &f.steep, Dim::ANGLE)? },
     };
     Ok(Operation { name: o.name.clone(), cutter: cutter(&o.cutter), rpm: o.rpm, feed: o.feed, plunge: o.plunge, kind })
 }

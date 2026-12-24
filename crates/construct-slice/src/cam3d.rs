@@ -31,11 +31,15 @@ pub struct Finish3d {
     pub clearance: f64,
     /// Points that stay within this of a straight line are dropped (mm).
     pub tolerance: f64,
+    /// What is steeper than this (rad) is done in level rounds, a stepover apart in height, and
+    /// not in lines.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub steep: Option<f64>,
 }
 
 impl Default for Finish3d {
     fn default() -> Self {
-        Finish3d { cutter: Cutter::Ball, diameter: 6.0, stepover: 0.5, step: 0.25, along_y: false, floor: f64::NEG_INFINITY, margin: 0.0, feed: 1200.0, plunge_feed: 300.0, spindle_rpm: 15000.0, clearance: 5.0, tolerance: 0.005 }
+        Finish3d { cutter: Cutter::Ball, diameter: 6.0, stepover: 0.5, step: 0.25, along_y: false, floor: f64::NEG_INFINITY, margin: 0.0, feed: 1200.0, plunge_feed: 300.0, spindle_rpm: 15000.0, clearance: 5.0, tolerance: 0.005, steep: None }
     }
 }
 
@@ -44,7 +48,7 @@ impl Default for Finish3d {
 pub struct Path3d {
     pub lines: Vec<Vec<DVec3>>,
     /// For each line, the height at which the tool can go straight to it from the end of the one
-    /// before.
+    /// before; infinite where it lifts in between.
     pub over: Vec<f64>,
     pub settings: Finish3d,
     pub top: f64,
@@ -57,6 +61,7 @@ struct Tri {
     n: DVec3,
     lo: DVec2,
     hi: DVec2,
+    top: f64,
 }
 
 fn inside_xy(p: DVec2, t: &Tri) -> bool {
@@ -200,7 +205,7 @@ impl Dropper {
                 let n = n.try_normalize()?;
                 // only the side seen from above matters to a tool coming down
                 let n = if n.z < 0.0 { -n } else { n };
-                Some(Tri { a, b, c, n, lo: a.truncate().min(b.truncate()).min(c.truncate()), hi: a.truncate().max(b.truncate()).max(c.truncate()) })
+                Some(Tri { a, b, c, n, lo: a.truncate().min(b.truncate()).min(c.truncate()), hi: a.truncate().max(b.truncate()).max(c.truncate()), top: a.z.max(b.z).max(c.z) })
             })
             .collect();
         let (lo, hi) = tris.iter().fold((DVec3::splat(f64::INFINITY), DVec3::splat(f64::NEG_INFINITY)), |(l, h), t| (l.min(t.a).min(t.b).min(t.c), h.max(t.a).max(t.b).max(t.c)));
@@ -220,6 +225,8 @@ impl Dropper {
                 }
             }
         }
+        // the highest first: once the tip stands over the next one, no other can hold it up
+        bins.iter_mut().for_each(|b| b.sort_by(|x, y| tris[*y as usize].top.total_cmp(&tris[*x as usize].top)));
         Ok(Dropper { tris, bins, size: (gx, gy), cell, lo, hi, floor, r, cutter: s.cutter })
     }
 
@@ -233,6 +240,9 @@ impl Dropper {
         }
         for &k in &bins[bin(p.y, lo.y, cell, *gy) * gx + bin(p.x, lo.x, cell, *gx)] {
             let t = &tris[k as usize];
+            if t.top <= z {
+                break;
+            }
             if p.x + r < t.lo.x || p.x - r > t.hi.x || p.y + r < t.lo.y || p.y - r > t.hi.y {
                 continue;
             }
@@ -266,6 +276,33 @@ pub(crate) fn finish_round(mesh: &TriMesh, fixtures: Option<(&TriMesh, f64)>, s:
     let drop = |p: DVec2| held.iter().map(|(h, away)| h.drop(p) + away).fold(part.drop(p), f64::max);
     let m = s.margin.max(0.0);
     let (a0, a1, b0, b1) = if s.along_y { (lo.y - m, hi.y + m, lo.x - m, hi.x + m) } else { (lo.x - m, hi.x + m, lo.y - m, hi.y + m) };
+    let heights = |q: DVec2| DVec3::new(q.x, q.y, drop(q));
+    let near = (s.tolerance * 0.5).max(1e-5);
+    let slopes = match s.steep {
+        Some(limit) if !(10f64.to_radians()..=80f64.to_radians()).contains(&limit) => return Err(format!("what counts as steep begins between 10 and 80 degrees, not at {:.0}", limit.to_degrees())),
+        Some(limit) => {
+            let pos: Vec<DVec3> = mesh.positions.iter().map(|p| DVec3::new(p[0] as f64, p[1] as f64, p[2] as f64)).collect();
+            let faces: Vec<f64> = cam::floors(&pos, &mesh.indices).iter().map(|f| f.0).collect();
+            Some((limit, faces))
+        }
+        None => None,
+    };
+    let bare = |p: DVec2| part.drop(p);
+    let ground = slopes.as_ref().map(|(limit, faces)| steep::Ground {
+        drop: &drop,
+        part: held.is_some().then_some(&bare),
+        lo: lo.truncate(),
+        hi: hi.truncate(),
+        beyond: s.diameter / 2.0 + 3.0 * s.stepover,
+        top: hi.z,
+        floor: part.floor,
+        faces,
+        stepover: s.stepover,
+        limit: *limit,
+        tolerance: s.tolerance.max(1e-4),
+        stop,
+    });
+    let slopes = ground.as_ref().map(steep::Slopes::new);
     let nl = ((b1 - b0) / s.stepover).ceil() as usize + 1;
     let np = ((a1 - a0) / s.step).ceil() as usize + 1;
     let lines = par_map(nl, |li| {
@@ -282,7 +319,10 @@ pub(crate) fn finish_round(mesh: &TriMesh, fixtures: Option<(&TriMesh, f64)>, s:
         // tool needs at its middle, put the middle in (to a depth of 8 halvings)
         let mut pts = vec![samples[0]];
         for w in samples.windows(2) {
-            refine(w[0], w[1], &|q: DVec2| DVec3::new(q.x, q.y, drop(q)), (s.tolerance * 0.5).max(1e-5), 8, &mut pts);
+            refine(w[0], w[1], &heights, near, 8, &mut pts);
+        }
+        if slopes.is_some() {
+            return pts;
         }
         if li % 2 == 1 {
             pts.reverse();
@@ -293,8 +333,22 @@ pub(crate) fn finish_round(mesh: &TriMesh, fixtures: Option<(&TriMesh, f64)>, s:
     if stop.load(std::sync::atomic::Ordering::Relaxed) {
         return Err(mill::STOPPED.into());
     }
+    // whether each goes on from the one before: between neighbouring lines, if the step is short
+    let (lines, joined): (Vec<Vec<DVec3>>, Vec<bool>) = match (&ground, &slopes) {
+        (Some(w), Some(g)) => {
+            let ways: Vec<steep::Way> = g.rounds(w).into_iter().chain(steep::lines(lines.iter().map(|l| g.gentle(l)).collect(), s.stepover)).collect();
+            (par_map(ways.len(), |k| simplify(&ways[k].pts, s.tolerance * 0.5)), ways.iter().map(|w| w.joined).collect())
+        }
+        _ => {
+            let joined = (0..lines.len()).map(|k| k > 0 && (lines[k][0] - *lines[k - 1].last().unwrap()).truncate().length() <= s.stepover * 1.5 + 1e-9).collect();
+            (lines, joined)
+        }
+    };
+    if stop.load(std::sync::atomic::Ordering::Relaxed) {
+        return Err(mill::STOPPED.into());
+    }
     let mut over = vec![f64::INFINITY; lines.len()];
-    for k in 1..lines.len() {
+    for k in (1..lines.len()).filter(|k| joined[*k]) {
         let (a, b): (DVec3, DVec3) = (*lines[k - 1].last().unwrap(), lines[k][0]);
         let n = ((b - a).truncate().length() / s.step.min(0.1)).ceil().max(1.0) as usize;
         over[k] = (0..=n).map(|i| drop(a.truncate().lerp(b.truncate(), i as f64 / n as f64))).fold(a.z.max(b.z), f64::max);
@@ -347,15 +401,14 @@ pub fn finish_gcode(p: &Path3d) -> (String, f64) {
     let s = &p.settings;
     let safe = p.top + s.clearance;
     let mut o = String::new();
-    let _ = writeln!(o, "(generated by Construct {}: 3D parallel finish, {} {:.3} mm, stepover {} mm)", env!("CARGO_PKG_VERSION"), if s.cutter == Cutter::Ball { "ball" } else { "flat" }, s.diameter, s.stepover);
+    let _ = writeln!(o, "(generated by Construct {}: 3D {} finish, {} {:.3} mm, stepover {} mm)", env!("CARGO_PKG_VERSION"), if s.steep.is_some() { "steep and shallow" } else { "parallel" }, if s.cutter == Cutter::Ball { "ball" } else { "flat" }, s.diameter, s.stepover);
     o += "G21 G90 G17 G94\n";
     let _ = writeln!(o, "M3 S{:.0}", s.spindle_rpm);
     let _ = writeln!(o, "G0 Z{safe:.3}");
     let mut len = 0.0;
     for (i, l) in p.lines.iter().enumerate() {
         let Some(first) = l.first() else { continue };
-        // stay down between neighbouring zig-zag lines when the step across is short
-        let linked = i > 0 && p.lines[i - 1].last().is_some_and(|q| (q.truncate() - first.truncate()).length() <= s.stepover * 1.5 + 1e-9);
+        let linked = i > 0 && p.over[i].is_finite();
         if linked {
             let q = p.lines[i - 1].last().unwrap();
             let z = p.over[i];

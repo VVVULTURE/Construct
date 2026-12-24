@@ -771,6 +771,15 @@ impl App {
             MillKind::Finish(k) => {
                 field(ui, "mill-over-by", "from line to line", &mut k.stepover, scene, mm);
                 ui.checkbox(&mut k.along_y, "lines along Y");
+                let mut steep = !k.steep.trim().is_empty();
+                let r = ui.checkbox(&mut steep, "level rounds where it is steep").on_hover_text("Lines are far apart on steep slopes and leave ridges there. With this, what is steep is gone round level by level, from the top down, and lines go over the rest.");
+                mark(ui, "mill-steep", &r);
+                if r.changed() {
+                    k.steep = if steep { "45 deg".into() } else { String::new() };
+                }
+                if steep {
+                    field(ui, "mill-steep-from", "steeper than", &mut k.steep, scene, Dim::ANGLE);
+                }
                 field(ui, "mill-tolerance", "tolerance", &mut k.tolerance, scene, mm);
             }
         }
@@ -1121,6 +1130,37 @@ mod tests {
             still(&mut r);
             assert!(r.a.log.last().unwrap().0.contains("Stopped") && r.a.mills.found.is_none(), "{by_hand}: {:?} after {:?}", r.a.log.last(), t.elapsed());
         }
+    }
+
+    #[test]
+    fn steep_places_are_gone_round_when_it_is_ticked() {
+        let (mut r, ..) = plate();
+        click(&mut r, "mill-add");
+        let mut all = r.a.doc.mill_setups.clone();
+        all[0].operations = vec![MillOperation { id: 1, name: "Fine".into(), cutter: Cutter { shape: CutterShape::Ball, diameter: 4.0, ..Default::default() }, kind: MillKind::Finish(Finish { stepover: "1 mm".into(), ..Default::default() }), ..Default::default() }];
+        r.a.mills_take(all);
+        r.a.mills.op = Some(1);
+        still(&mut r);
+        // rounds: ways at one height that end where they began
+        let rounds = |r: &mut Run| {
+            click(r, "mill-run");
+            let m = r.a.mills.found.as_ref().unwrap().is.as_ref().unwrap();
+            m.work.done[0].lines.iter().filter(|l| l.len() > 4 && l[0] == l[l.len() - 1] && l.iter().all(|p| p.z == l[0].z)).count()
+        };
+        assert_eq!(rounds(&mut r), 0);
+        click(&mut r, "mill-steep");
+        let steep = |r: &Run| match &setup(r).operations[0].kind { MillKind::Finish(f) => f.steep.clone(), k => panic!("{k:?}") };
+        assert_eq!(steep(&r), "45 deg");
+        // the plate is 10 mm high with a pocket of 4 in it, and the block beside it 14: round each
+        // of them, a millimetre apart
+        assert_eq!(rounds(&mut r), 10 + 4 + 14);
+        typed(&mut r, "mill-steep-from", "95 deg");
+        r.click_at(egui::pos2(3390.0, 2190.0));
+        still(&mut r);
+        click(&mut r, "mill-run");
+        assert!(r.a.mills.found.as_ref().unwrap().is.as_ref().is_err_and(|e| e.contains("between 10 and 80 degrees")));
+        click(&mut r, "mill-steep");
+        assert_eq!((steep(&r).as_str(), rounds(&mut r)), ("", 0));
     }
 
     #[test]

@@ -394,6 +394,8 @@ layers towards the part, so that they break off, and end in some denser layers f
 2. Say which way is up and where zero is. The view shows the stock as a box and zero with X, Y and Z.
 3. Put the operations in order: **Clear** takes the material away, **Walls** goes round the walls, **Drill**
    drills upright holes that go through, **Finish** goes over slopes and round shapes. Each has its own cutter.
+   Finish goes in lines. On steep slopes lines lie far apart and leave ridges; with **level rounds where it is steep**
+   those places are gone round level by level, from the top down, and lines go over the rest.
    With **even load**, Clear never has the cutter in more material than its stepover has along a straight wall,
    also in corners and slots; that stepover is at most half the cutter. It goes in curves, and down into a closed pocket in a helix. The last of tight
    inner corners stays for Walls or for a second Clear with a smaller cutter, which takes only what is left.

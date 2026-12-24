@@ -537,9 +537,11 @@ fn setups(d: &mut Dice, s: &Scene) -> Vec<construct_model::milling::MillSetup> {
                 0 | 1 => (CutterShape::Flat, MillKind::Clear(Clear { even: d.below(3) == 0, stepover: 0.1 + 0.1 * d.below(5) as f64 + if d.below(4) == 0 { 0.5 } else { 0.0 }, stepdown: step, leave: mm(0.1 * d.below(6) as f64), bottom: String::new() })),
                 2 | 3 => (CutterShape::Flat, MillKind::Walls(Walls { stepdown: step, ..Default::default() })),
                 4 => (CutterShape::Drill, MillKind::Drill(Drill { largest: ["", "12 mm"][d.below(2)].into(), peck: step })),
-                _ => ([CutterShape::Flat, CutterShape::Ball][d.below(2)], MillKind::Finish(Finish { stepover: mm(0.5 + d.below(4) as f64 / 2.0), along_y: d.below(2) == 0, ..Default::default() })),
+                _ => ([CutterShape::Flat, CutterShape::Ball][d.below(2)], MillKind::Finish(Finish { stepover: mm(0.5 + d.below(4) as f64 / 2.0), along_y: d.below(2) == 0, steep: ["", "", "45 deg", "30 deg", "70 deg"][d.below(5)].into(), ..Default::default() })),
             };
             let diameter = [2.0, 3.0, 6.0, 8.0, 10.0][d.below(5)];
+            // (an even load with a thin one takes the machine a day, and the planner minutes)
+            let diameter = if matches!(kind, MillKind::Clear(Clear { even: true, .. })) { f64::max(diameter, 6.0) } else { diameter };
             // (a number for each sort and size)
             let number = 100 * shape as u32 + diameter as u32;
             operations.push(MillOperation { id: n, name: format!("Step {n}"), off: d.below(6) == 0, cutter: Cutter { name: "any".into(), shape, diameter, flute_length: 80.0, number, ..Default::default() }, kind, ..Default::default() });

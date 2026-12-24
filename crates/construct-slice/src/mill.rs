@@ -50,7 +50,8 @@ pub enum Kind {
     Walls { stepdown: f64, leave: f64, bottom: Option<f64> },
     /// Round holes that go through, up to `largest`; none: as wide as the drill.
     Drill { largest: Option<f64>, peck: f64 },
-    Finish { stepover: f64, along_y: bool, tolerance: f64 },
+    /// In lines, or in level rounds on what is steeper than `steep` (rad).
+    Finish { stepover: f64, along_y: bool, tolerance: f64, steep: Option<f64> },
 }
 
 /// What one operation does.
@@ -303,7 +304,7 @@ fn plan_one(held: &Held, o: &Operation, stock: [DVec3; 2], part: [DVec3; 2], the
             let most = largest.unwrap_or(c.diameter * 1.02 + 0.1);
             (MillSettings { stepdown: *peck, drill_max_diameter: most, tool: cam::Tool { flute_length: f64::INFINITY, ..base.tool.clone() }, ..base }, Room { drill: true, ..room(None) })
         }
-        Kind::Finish { stepover, along_y, tolerance } => {
+        Kind::Finish { stepover, along_y, tolerance, steep } => {
             let f = Finish3d {
                 cutter: if c.kind == CutterKind::BallEnd { cam3d::Cutter::Ball } else { cam3d::Cutter::Flat },
                 diameter: c.diameter,
@@ -315,6 +316,7 @@ fn plan_one(held: &Held, o: &Operation, stock: [DVec3; 2], part: [DVec3; 2], the
                 spindle_rpm: o.rpm,
                 clearance: held.clearance,
                 tolerance: *tolerance,
+                steep: *steep,
                 ..Default::default()
             };
             let mut path = cam3d::finish_round(&held.part, held.fixtures.as_ref().map(|f| (f, CLEAR)), &f, stop)?;
@@ -865,7 +867,7 @@ mod tests {
         // one beside the stock and higher than it, one on it
         let clamps = [(v(-20.0, 10.0, 0.0), v(-4.5, 20.0, 30.0)), (v(42.0, 12.0, 0.0), v(60.0, 18.0, 16.0))];
         let h = Held { fixtures: Some(all(&clamps.map(|(a, b)| block(a, b)))), ..held(step(), stock) };
-        let finish = op("Over", cutter(CutterKind::BallEnd, 6.0, 2), Kind::Finish { stepover: 1.0, along_y: false, tolerance: 0.01 });
+        let finish = op("Over", cutter(CutterKind::BallEnd, 6.0, 2), Kind::Finish { stepover: 1.0, along_y: false, tolerance: 0.01, steep: None });
         let w = work(&h, &[clear(6.0, 1), walls(6.0, 1), finish], 54, Post::Generic, &[]).unwrap();
         let mut near = f64::INFINITY;
         let text = &w.programs[0].text;
@@ -963,11 +965,12 @@ mod tests {
         let hills = hills(400, 200.0);
         println!("{} triangles", hills.indices.len() / 3);
         let h = held(hills, block(v(-3.0, -3.0, 0.0), v(203.0, 203.0, 26.0)));
-        let over = op("Over", cutter(CutterKind::BallEnd, 6.0, 3), Kind::Finish { stepover: 0.5, along_y: false, tolerance: 0.01 });
-        for ops in [vec![clear(8.0, 1)], vec![walls(6.0, 2)], vec![over.clone()], vec![clear(8.0, 1), walls(6.0, 2), over]] {
+        let over = op("Over", cutter(CutterKind::BallEnd, 6.0, 3), Kind::Finish { stepover: 0.5, along_y: false, tolerance: 0.01, steep: None });
+        let round = op("Round", over.cutter.clone(), Kind::Finish { stepover: 0.5, along_y: false, tolerance: 0.01, steep: Some(0.5) });
+        for ops in [vec![clear(8.0, 1)], vec![walls(6.0, 2)], vec![over.clone()], vec![round], vec![clear(8.0, 1), walls(6.0, 2), over]] {
             let t = std::time::Instant::now();
             let w = work(&h, &ops, 54, Post::Generic, &[]).unwrap();
-            println!("{:?}: {:.1} s, {} lines", ops.iter().map(|o| &o.name).collect::<Vec<_>>(), t.elapsed().as_secs_f64(), w.programs[0].text.lines().count());
+            println!("LONG {:?}: {:.1} s, {} lines", ops.iter().map(|o| &o.name).collect::<Vec<_>>(), t.elapsed().as_secs_f64(), w.programs[0].text.lines().count());
         }
     }
 
@@ -1155,7 +1158,7 @@ mod tests {
             let ops = [
                 op("Clear", cutter(CutterKind::FlatEnd, d, 1), Kind::Clear { even: n % 3 == 1, stepover: (0.25 + 0.25 * dice(4) as f64) * if n % 3 == 1 { 0.5 } else { 1.0 }, stepdown: 0.8 + dice(4) as f64, leave: 0.1 * dice(5) as f64, bottom: None }),
                 walls(3.0, 2),
-                op("Over", cutter(ball, 4.0, 3), Kind::Finish { stepover: 0.8 + 0.4 * dice(3) as f64, along_y: dice(2) == 0, tolerance: 0.01 }),
+                op("Over", cutter(ball, 4.0, 3), Kind::Finish { stepover: 0.8 + 0.4 * dice(3) as f64, along_y: dice(2) == 0, tolerance: 0.01, steep: (n % 2 == 0).then(|| (30.0 + 10.0 * dice(4) as f64).to_radians()) }),
             ];
             let post = Post::ALL[dice(Post::ALL.len() as u64) as usize];
             let fixtures = (!clamps.is_empty()).then(|| all(&clamps.iter().map(|c| block(c.0, c.1)).collect::<Vec<_>>()));
@@ -1179,7 +1182,7 @@ mod tests {
         let stock = block(v(-4.0, -4.0, 0.0), v(44.0, 34.0, 13.0));
         let clamp = block(v(42.0, 12.0, 0.0), v(60.0, 18.0, 16.0));
         let h = Held { fixtures: Some(clamp), ..held(step(), stock.clone()) };
-        let ops = [clear(6.0, 1), op("Over", cutter(CutterKind::BallEnd, 6.0, 2), Kind::Finish { stepover: 1.5, along_y: false, tolerance: 0.01 })];
+        let ops = [clear(6.0, 1), op("Over", cutter(CutterKind::BallEnd, 6.0, 2), Kind::Finish { stepover: 1.5, along_y: false, tolerance: 0.01, steep: None })];
         let text = work(&h, &ops, 54, Post::Generic, &[]).unwrap().programs[0].text.clone();
         let second = text.lines().position(|l| l.starts_with("(Over")).unwrap() + 1;
         let first = text.lines().position(|l| l.starts_with("(Clear")).unwrap() + 1;
@@ -1235,7 +1238,7 @@ mod tests {
     #[test]
     fn what_a_finish_may_take_is_not_held_against_the_next() {
         let h = held(step(), block(v(-4.0, -4.0, 0.0), v(44.0, 34.0, 13.0)));
-        let over = op("Over", cutter(CutterKind::BallEnd, 6.0, 2), Kind::Finish { stepover: 1.0, along_y: false, tolerance: 0.01 });
+        let over = op("Over", cutter(CutterKind::BallEnd, 6.0, 2), Kind::Finish { stepover: 1.0, along_y: false, tolerance: 0.01, steep: None });
         let ops = [over, walls(6.0, 1)];
         let first = work(&h, &ops, 54, Post::Generic, &[]).unwrap().programs[0].text.clone();
         // as if the finish had gone 0.01 mm too deep over the step, which it may
@@ -1251,7 +1254,7 @@ mod tests {
     #[test]
     fn it_can_be_stopped_at_any_time() {
         let h = held(hills(60, 40.0), block(v(-3.0, -3.0, 0.0), v(43.0, 43.0, 26.0)));
-        let over = op("Over", cutter(CutterKind::BallEnd, 6.0, 3), Kind::Finish { stepover: 0.4, along_y: false, tolerance: 0.01 });
+        let over = op("Over", cutter(CutterKind::BallEnd, 6.0, 3), Kind::Finish { stepover: 0.4, along_y: false, tolerance: 0.01, steep: None });
         let even = op("Even", cutter(CutterKind::FlatEnd, 4.0, 4), Kind::Clear { even: true, stepover: 0.2, stepdown: 3.0, leave: 0.0, bottom: None });
         let ops = [clear(8.0, 1), clear(8.0, 1), even, walls(6.0, 2), over];
         let t = std::time::Instant::now();

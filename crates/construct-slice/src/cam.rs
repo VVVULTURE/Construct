@@ -271,7 +271,7 @@ fn rings(g: &Grid, d: &[f64], limit: &[f64], first: f64, so: f64, r: f64) -> Vec
 }
 
 /// Level faces that look up, by height: where each is seen from above, as triangles.
-fn floors(pos: &[DVec3], idx: &[u32]) -> Vec<(f64, Vec<[DVec2; 3]>)> {
+pub(crate) fn floors(pos: &[DVec3], idx: &[u32]) -> Vec<(f64, Vec<[DVec2; 3]>)> {
     let mut all: Vec<(f64, [DVec2; 3])> = idx
         .chunks_exact(3)
         .map(|t| [pos[t[0] as usize], pos[t[1] as usize], pos[t[2] as usize]])

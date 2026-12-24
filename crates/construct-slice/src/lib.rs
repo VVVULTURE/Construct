@@ -18,6 +18,7 @@ pub mod sheet;
 pub mod cam3d;
 pub mod even;
 pub mod mill;
+mod steep;
 mod thin;
 pub use thin::LeftOut;
 pub mod turn;
