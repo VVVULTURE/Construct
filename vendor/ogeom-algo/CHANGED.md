@@ -10,6 +10,9 @@ An edge's curve in the chart of a surface was straightened where it jumps across
 but not in `v` (`fit_pcurve_at`). A torus closes both ways, so an edge across its outer equator got a
 curve that ran back through the whole chart: its tolerance came to the thickness of the ring, 10 mm for
 one of 5 mm radius, checking such a body took a minute, and it could not be cut.
+And a curve that starts on the closure is moved by whole turns to where its middle lies in the chart, in
+`u` and in `v`. Before, it could lie a turn beside its neighbours; a mirrored or scaled body could then
+not be cut, and the volume of a stretched one came out 0.2 % too small.
 
 A face that is only put somewhere else, not mirrored or scaled, now keeps the curves its edges had in its
 chart, as long as each lies on its edge (`has_every_pcurve`, `pcurves_that_hold`). Before, they were

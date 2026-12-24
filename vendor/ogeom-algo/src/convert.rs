@@ -1241,6 +1241,31 @@ fn fit_pcurve_at(
             trace[i].y -= turns * rows;
         }
     }
+    // An edge that starts on the closure is read there on either side of the
+    // chart, and the rest was laid out from that: it belongs where its
+    // middle is in the chart.
+    let turns_out = |at: f64, lo: f64, hi: f64| -> f64 {
+        let width = hi - lo;
+        if at < lo - width * 1e-9 {
+            ((lo - at) / width).ceil() * width
+        } else if at > hi + width * 1e-9 {
+            -((at - hi) / width).ceil() * width
+        } else {
+            0.0
+        }
+    };
+    let middle = trace[trace.len() / 2];
+    let round_u =
+        span.is_finite() && span > 0.0 && (surface.is_periodic_u() || surface.is_closed_u(tol));
+    let shift = (
+        if round_u { turns_out(middle.x, u0, u1) } else { 0.0 },
+        if round_v { turns_out(middle.y, v0, v1) } else { 0.0 },
+    );
+    if shift != (0.0, 0.0) {
+        for p in &mut trace {
+            *p = Point2::new(p.x + shift.0, p.y + shift.1);
+        }
+    }
     // Ring corners are shared property: every edge meeting a vertex uses the
     // vertex's own chart image, projected once per face, so the ring closes
     // exactly instead of to each fit's own rounding. A vertex on the

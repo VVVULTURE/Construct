@@ -69,16 +69,24 @@ fn a_moved_body_is_as_good_as_it_was() {
 
 /// These need other curves on their surfaces, which are worked out anew.
 #[test]
-fn a_mirrored_or_scaled_body_has_no_loose_edges() {
+fn a_mirrored_or_scaled_body_is_as_good_as_it_was() {
     let mirror = DMat4::from_scale(DVec3::new(-1.0, 1.0, 1.0));
     let twice = DMat4::from_scale(DVec3::splat(2.0));
     let stretch = DMat4::from_scale(DVec3::new(1.0, 1.3, 0.8));
     bodies(|name, s, one| {
-        let was = loosest(s, one);
-        for (how, m) in [("mirrored", mirror), ("scaled", twice), ("stretched", stretch)] {
+        let (was, volume) = (loosest(s, one), s.mass(one).unwrap().volume);
+        let left = cut(s, one, &DMat4::IDENTITY).unwrap();
+        for (how, m, times) in [("mirrored", mirror, 1.0), ("scaled", twice, 8.0), ("stretched", stretch, 1.04)] {
             let two = s.transform(one, &m).unwrap().body;
             let now = loosest(s, two);
             assert!(now < 1e-3, "{name} {how}: an edge is off by {now:e}, before by {was:e}");
+            let v = s.mass(two).unwrap().volume / times;
+            assert!((v - volume).abs() < 1e-5 * volume, "{name} {how}: a volume of {v}, and {volume} before");
+            // (stretched, every surface is a spline, and those the kernel cannot always cut)
+            if how != "stretched" {
+                let l = cut(s, two, &m).map(|l| l / times);
+                assert!(l.as_ref().is_ok_and(|l| (l - left).abs() < 1e-3 * left), "{name} {how}: cut it is {l:?}, and {left} before");
+            }
         }
     });
 }
