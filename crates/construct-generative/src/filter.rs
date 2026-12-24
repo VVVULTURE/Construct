@@ -72,6 +72,12 @@ impl Filter {
         self.rows = flat.chunks(span).enumerate().filter(|(_, w)| w.iter().any(|w| *w > 0.0)).map(|(e, w)| ([e / span, e % span], w.to_vec())).collect();
     }
 
+    /// From now on this cell of the box counts as full, not as one to be designed.
+    pub fn keep(&mut self, [i, j, k]: [usize; 3]) {
+        let at = self.within([i, j, k]);
+        self.fixed[at] = 1.0;
+    }
+
     /// The box of cells within the wide one.
     fn within(&self, [i, j, k]: [usize; 3]) -> usize {
         ((k + self.reach) * self.wide[1] + j + self.reach) * self.wide[0] + i + self.reach

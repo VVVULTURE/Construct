@@ -136,7 +136,7 @@ pub struct Outcome {
     /// The compliance of the finished design with full and empty cells only, for each case
     /// (N·mm); none when the run was stopped.
     pub compliance: Vec<f64>,
-    /// The same of the whole part.
+    /// The same of the whole part; none when the run was stopped.
     pub whole: Vec<f64>,
     /// How far from full and empty the densities are: 0 not at all, 1 all half full.
     pub grey: f64,
@@ -327,6 +327,11 @@ fn check(p: &Problem, s: &Settings) -> Result<(), String> {
 
 impl Model {
     fn new(p: &Problem, s: &Settings) -> Result<(Model, DVec3), String> {
+        Model::with(p, s, &[])
+    }
+
+    /// `places` are more nodes whose cells have to be there, each set as a support holds it.
+    fn with(p: &Problem, s: &Settings, places: &[Vec<u8>]) -> Result<(Model, DVec3), String> {
         check(p, s)?;
         let grids: Vec<GridCase> = p.cases.iter().map(|c| construct_fea::grid_case(&p.part, &p.material, p.cell, &c.fixed, &c.sliding, &c.loads).map_err(|e| if p.cases.len() > 1 { format!("load case {}: {e}", c.name) } else { e })).collect::<Result<_, _>>()?;
         let g = &grids[0];
@@ -342,7 +347,7 @@ impl Model {
         let place = |e: usize| [e % nx, e / nx % ny, e / nx / ny];
         let corners = |e: usize| -> [[usize; 3]; 8] { let [i, j, k] = place(e); std::array::from_fn(|q| [i + (q & 1), j + (q >> 1 & 1), k + (q >> 2)]) };
         // what is under a support or a load stays, half a member deep whatever the cells
-        let touched: Vec<bool> = (0..g.solid.len()).map(|e| g.solid[e] && !go[e] && corners(e).iter().any(|c| grids.iter().any(|g| g.hold[node(*c)] != 0 || g.force[node(*c)] != DVec3::ZERO))).collect();
+        let touched: Vec<bool> = (0..g.solid.len()).map(|e| g.solid[e] && !go[e] && corners(e).iter().any(|c| grids.iter().any(|g| g.hold[node(*c)] != 0 || g.force[node(*c)] != DVec3::ZERO) || places.iter().any(|h| h[node(*c)] != 0))).collect();
         let under = near(&touched, dims, (s.member / 2.0 / p.cell).round().max(1.0), true);
         let mut cells: Vec<Cell> = (0..g.solid.len())
             .map(|e| {
@@ -359,6 +364,9 @@ impl Model {
         (0..cells.len()).filter(|e| cells[*e] != Cell::Off).for_each(|e| corners(e).iter().for_each(|c| there[node(*c)] = true));
         if grids.iter().any(|g| g.force.iter().zip(&there).any(|(f, t)| *f != DVec3::ZERO && !t)) {
             return Err("a load acts on a region that stays empty".into());
+        }
+        if places.iter().any(|h| h.iter().zip(&there).all(|(h, t)| *h == 0 || !t)) {
+            return Err("a limit on movement is on a region that stays empty".into());
         }
         // each piece has to be held; one that nothing needs is left out
         let (piece, count) = pieces(&cells.iter().map(|c| *c != Cell::Off).collect::<Vec<_>>(), dims);
@@ -420,6 +428,9 @@ impl Model {
             all_nodes(dims).for_each(|n| (0..3).for_each(|a| force[shape.at(a, n)] = g.force[node(n)][a]));
             if g.gravity == DVec3::ZERO && force.iter().all(|f| *f == 0.0) {
                 return Err(format!("load case {} pulls nowhere: its loads are 0", c.name));
+            }
+            if g.gravity == DVec3::ZERO && g.hold.iter().zip(&g.force).all(|(h, f)| (0..3).all(|a| h >> a & 1 == 1 || f[a] == 0.0)) {
+                return Err(format!("load case {}: its loads act only on what is held, so nothing has to carry them", c.name));
             }
             cases.push(Loaded { weight: c.weight, solver, force, own: g.gravity * own, moved: vec![0.0; shape.len()] });
         }
@@ -553,7 +564,7 @@ fn run(p: &Problem, s: &Settings, stop: &AtomicBool, on: &mut (dyn FnMut(&Progre
     // the figure after each step at this sharpness
     let mut had: Vec<f64> = vec![];
     let mut w = m.worth(&x, sharp, 1e-5, stop)?;
-    let why = loop {
+    let mut why = loop {
         if stop.load(Relaxed) {
             break Why::Stopped;
         }
@@ -600,7 +611,7 @@ fn run(p: &Problem, s: &Settings, stop: &AtomicBool, on: &mut (dyn FnMut(&Progre
     let (density, _) = m.density(&soft, sharp, EVEN);
     let solid: Vec<bool> = density.iter().map(|d| *d >= 0.5).collect();
     let full = |s: &bool, c: &Cell| if *c == Cell::Off { 0.0 } else if *s { 1.0 } else { EMPTY };
-    let (whole, compliance) = if why == Why::Stopped {
+    let (mut whole, mut compliance) = if why == Why::Stopped {
         (vec![], vec![])
     } else {
         let all: Vec<f64> = m.cells.iter().map(|c| (*c != Cell::Off) as u8 as f64).collect();
@@ -609,6 +620,10 @@ fn run(p: &Problem, s: &Settings, stop: &AtomicBool, on: &mut (dyn FnMut(&Progre
         let weight: Vec<f64> = solid.iter().map(|s| *s as u8 as f64).collect();
         (whole, m.carry(&scale, &weight, 1e-8, stop)?.0)
     };
+    if stop.load(Relaxed) {
+        // told to while these were worked out: they are not
+        (why, whole, compliance) = (Why::Stopped, vec![], vec![]);
+    }
     let kept = solid.iter().filter(|s| **s).count() as f64 / m.room as f64;
     let grey = density.iter().map(|d| 4.0 * d * (1.0 - d)).sum::<f64>() / m.room as f64;
     let pieces = pieces(&solid, m.dims).1;

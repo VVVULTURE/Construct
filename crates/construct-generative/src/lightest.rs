@@ -45,7 +45,7 @@ pub struct Lightest {
     pub outcome: Outcome,
     /// Of the finished shape (g).
     pub mass: f64,
-    /// Empty when it was stopped.
+    /// One for each case.
     pub checked: Vec<Checked>,
     /// The room is hardly thicker than a member in places it needs, so members there come out much
     /// heavier than the limits ask: smaller members help, or [`Making::plate`] if it is one.
@@ -217,7 +217,22 @@ impl Model {
 
 fn run(p: &Problem, l: &Light, stop: &AtomicBool, on: &mut (dyn FnMut(&Progress) -> bool + Send)) -> Result<Lightest, String> {
     let s = Settings { keep: 1.0, member: l.member, steps: l.steps, threads: l.threads, aim: Aim::Sum };
-    let (mut m, origin) = Model::new(p, &s)?;
+    // the nodes a support on each place would hold; what they are on has to be there
+    let places: Vec<Vec<u8>> = l.still.iter().map(|(patch, _)| Ok(construct_fea::grid_case(&p.part, &p.material, p.cell, std::slice::from_ref(patch), &[], &[])?.hold)).collect::<Result<_, String>>()?;
+    // a place nothing pulls at would be left loose, and then its limit says nothing: it gets a
+    // small pull of its own, so that something joins it to what is held
+    let mut all = p.clone();
+    if !places.is_empty() {
+        let grids = p.cases.iter().map(|c| construct_fea::grid_case(&p.part, &p.material, p.cell, &c.fixed, &c.sliding, &c.loads)).collect::<Result<Vec<_>, _>>()?;
+        for ((patch, _), hold) in l.still.iter().zip(&places) {
+            if !grids.is_empty() && !grids.iter().any(|g| (0..hold.len()).any(|n| hold[n] != 0 && (g.hold[n] != 0 || g.force[n] != DVec3::ZERO))) {
+                let most = grids.iter().map(|g| g.force.iter().map(|f| f.length()).sum::<f64>()).fold(0.0, f64::max);
+                let loads = vec![Load::Force { patch: patch.clone(), force: DVec3::splat(if most > 0.0 { 0.01 * most } else { 1.0 }) }];
+                all.cases.push(Case { name: "to hold on to a place with a limit".into(), loads, ..p.cases[0].clone() });
+            }
+        }
+    }
+    let (mut m, origin) = Model::with(&all, &s, &places)?;
     m.make(&l.making, p.cell)?;
     let allowed = p.material.yield_strength / l.safety;
     let free: Vec<usize> = (0..m.design.len()).filter(|e| m.design[*e]).collect();
@@ -226,10 +241,8 @@ fn run(p: &Problem, l: &Light, stop: &AtomicBool, on: &mut (dyn FnMut(&Progress)
         m.carry(&all, &all, 1e-6, stop)?.0
     };
     let mut still = Vec::new();
-    for (patch, most) in &l.still {
-        // the nodes a support on it would hold
-        let g = construct_fea::grid_case(&p.part, &p.material, p.cell, std::slice::from_ref(patch), &[], &[])?;
-        let nodes: Vec<[usize; 3]> = all_nodes(m.dims).zip(&g.hold).filter(|(_, h)| **h != 0).map(|(n, _)| n).collect();
+    for (hold, (_, most)) in places.iter().zip(&l.still) {
+        let nodes: Vec<[usize; 3]> = all_nodes(m.dims).zip(hold).filter(|(_, h)| **h != 0).map(|(n, _)| n).collect();
         // without weight more material never moves more, so the whole part says what can be had
         for (c, case) in m.cases.iter().zip(&p.cases).filter(|(c, _)| c.own == DVec3::ZERO) {
             let far = nodes.iter().map(|n| DVec3::from_array([0, 1, 2].map(|a| c.moved[m.shape.at(a, *n)])).length()).fold(0.0, f64::max);
@@ -294,7 +307,7 @@ fn run(p: &Problem, l: &Light, stop: &AtomicBool, on: &mut (dyn FnMut(&Progress)
         let change = free.iter().map(|e| (next[*e] - x[*e]).abs()).fold(0.0, f64::max);
         let met = w.limits.iter().all(|g| g.0 < 0.01);
         (steps, since) = (steps + 1, since + 1);
-        if !on(&Progress { step: steps, steps: l.steps, compliance: w.compliance, kept: w.value, change, solves: w.solves }) {
+        if !on(&Progress { step: steps, steps: l.steps, compliance: w.compliance[..p.cases.len()].to_vec(), kept: w.value, change, solves: w.solves }) {
             why = Why::Stopped;
             break;
         }
@@ -322,7 +335,18 @@ fn run(p: &Problem, l: &Light, stop: &AtomicBool, on: &mut (dyn FnMut(&Progress)
             // the finished shape as it is now, in an ordinary study
             let found = check(p, l, &m, &x, sharp, 0.5, origin, &whole, &still, steps)?;
             // in the order of `fresh`: the stresses, each case's movements, the frequencies, the thickness
-            let stress: Vec<f64> = found.checked.iter().map(|c| c.stress / allowed).chain(found.checked.iter().flat_map(|c| c.still.iter().zip(&still).map(|(a, s)| a / s.most))).chain(above.iter().flat_map(|a| a.on.iter().map(|(n, _)| (a.asked / found.checked[*n].frequency.unwrap_or(0.0).max(0.1 * a.asked)).powi(2)))).chain(room.iter().map(|_| if found.too_thick > 0 { 1.03 } else { 0.985 })).collect();
+            let mut stress = vec![0.0; count];
+            for (n, c) in found.checked.iter().enumerate() {
+                stress[n] = c.stress / allowed;
+                c.still.iter().zip(&still).enumerate().for_each(|(q, (a, s))| stress[m.cases.len() + n * still.len() + q] = a / s.most);
+            }
+            let first = m.cases.len() * (1 + still.len());
+            if let Some(a) = &above {
+                a.on.iter().enumerate().for_each(|(q, (n, _))| stress[first + q] = (a.asked / found.checked[*n].frequency.unwrap_or(0.0).max(0.1 * a.asked)).powi(2));
+            }
+            if room.is_some() {
+                stress[count - 1] = if found.too_thick > 0 { 1.03 } else { 0.985 };
+            }
             let holds = found.holds;
             let lighter = best.as_ref().is_none_or(|b| (holds, -found.mass) > (b.holds, -b.mass));
             if lighter {
@@ -363,6 +387,7 @@ fn run(p: &Problem, l: &Light, stop: &AtomicBool, on: &mut (dyn FnMut(&Progress)
             }
         }
     }
+    out.outcome.whole.truncate(p.cases.len());
     (out.outcome.why, out.outcome.steps, out.cramped) = (why, steps, cramped);
     Ok(out)
 }
@@ -462,7 +487,11 @@ fn check(p: &Problem, l: &Light, m: &Model, x: &[f64], sharp: f64, full: f64, or
             Some(_) => Some(construct_fea::modes(&shape, &p.material, p.cell, &c.fixed, &c.sliding, 1)?.frequencies[0]),
             None => None,
         };
-        let far = |s: &Still| s.nodes.iter().filter_map(|n| r.nodes.iter().position(|q| q == n)).map(|i| r.displacement[i].length()).fold(0.0, f64::max);
+        // the study's grid begins where the shape does, which may be further in than the room; a
+        // place that is not there at all holds nothing still
+        let off = ((r.origin - origin) / p.cell).round();
+        let at: std::collections::HashMap<[i64; 3], usize> = r.nodes.iter().enumerate().map(|(i, n)| ([0, 1, 2].map(|a| n[a] as i64 + off[a] as i64), i)).collect();
+        let far = |s: &Still| s.nodes.iter().filter_map(|n| at.get(&n.map(|v| v as i64))).map(|i| r.displacement[*i].length()).reduce(f64::max).unwrap_or(f64::INFINITY);
         checked.push(Checked { name: c.name.clone(), stress: r.max_von_mises, movement: r.max_displacement, safety: p.material.yield_strength / r.max_von_mises, still: still.iter().map(far).collect(), frequency });
     }
     o.compliance = vec![];
@@ -648,5 +677,51 @@ mod tests {
         assert!(r.holds && r.checked[0].frequency.unwrap() >= 4600.0, "{:?}", r.checked);
         assert!(on(0..10) > on(10..20));
         assert!(lightest(&p, &Light { above: Some(f64::NAN), ..l }, &AtomicBool::new(false), &mut |_| true).unwrap_err().contains("frequency"));
+    }
+
+    /// A limit on movement is judged by the place itself, wherever the finished shape begins: here
+    /// the lowest 10 of 24 mm stay empty.
+    #[test]
+    fn a_place_moves_as_far_as_a_study_says() {
+        let size = v(30.0, 6.0, 24.0);
+        let mut p = arm(size, 1.0, &[v(0.0, 0.0, -300.0)]);
+        let end = flat(v(30.0, 0.0, 12.0), v(30.0, 6.0, 16.0));
+        p.cases[0].loads = vec![Load::Force { patch: end.clone(), force: v(0.0, 0.0, -300.0) }];
+        p.empty = vec![block(v(-1.0, -1.0, -1.0), v(31.0, 7.0, 10.0))];
+        let l = Light { safety: 1.5, still: vec![(end, 0.5)], above: None, making: Making::default(), member: 3.0, thickest: None, steps: 30, threads: 0 };
+        let r = lightest(&p, &l, &AtomicBool::new(false), &mut |_| true).unwrap();
+        let mut study = construct_fea::Study::new(p.material, 1.0);
+        (study.fixed, study.loads) = (p.cases[0].fixed.clone(), p.cases[0].loads.clone());
+        let q = construct_fea::solve(&r.outcome.shape(), &study).unwrap();
+        // a support takes the cells' faces up to 0.87 of a cell beside its place
+        let far = (0..q.nodes.len()).filter(|n| { let at = q.node_position(*n); at.x > 29.9 && at.z > 10.9 && at.z < 17.1 }).map(|n| q.displacement[n].length()).fold(0.0, f64::max);
+        assert!(far > 0.01 && (r.checked[0].still[0] / far - 1.0).abs() < 1e-6, "{} {far}", r.checked[0].still[0]);
+        // on what stays empty nothing can be held still
+        let low = flat(v(30.0, 0.0, 2.0), v(30.0, 6.0, 6.0));
+        let e = lightest(&p, &Light { still: vec![(low, 0.5)], ..l }, &AtomicBool::new(false), &mut |_| true).unwrap_err();
+        assert!(e.contains("stays empty"), "{e}");
+    }
+
+    /// A place that may only move so far has to be there, if nothing pulls at it either.
+    #[test]
+    fn a_place_with_a_limit_is_not_designed_away() {
+        let mut p = arm(v(30.0, 6.0, 20.0), 1.0, &[v(0.0, 0.0, -300.0)]);
+        p.cases[0].loads = vec![Load::Force { patch: flat(v(30.0, 0.0, 0.0), v(30.0, 6.0, 3.0)), force: v(0.0, 0.0, -300.0) }];
+        let top = flat(v(24.0, 0.0, 20.0), v(30.0, 6.0, 20.0));
+        let l = Light { safety: 1.5, still: vec![(top, 0.2)], above: None, making: Making::default(), member: 3.0, thickest: None, steps: 60, threads: 0 };
+        let r = lightest(&p, &l, &AtomicBool::new(false), &mut |_| true).unwrap();
+        let o = &r.outcome;
+        let there = (0..o.solid.len()).filter(|e| o.solid[*e] && e / 180 == 19 && e % 30 >= 24).count();
+        println!("{:?} {:.2} g, {} pieces", r.checked, r.mass, o.pieces);
+        assert!(there == 36 && r.holds && r.checked[0].still[0] > 0.0 && o.pieces == 1, "{there} {:?} {}", r.checked, o.pieces);
+    }
+
+    /// Stopped before any shape was studied there is none to show.
+    #[test]
+    fn a_stopped_search_says_nothing_about_strength() {
+        let p = arm(v(20.0, 6.0, 10.0), 1.0, &[v(0.0, 0.0, -100.0)]);
+        let l = Light { safety: 1.5, still: vec![], above: None, making: Making::default(), member: 2.0, thickest: None, steps: 60, threads: 0 };
+        assert_eq!(lightest(&p, &l, &AtomicBool::new(false), &mut |g| g.step < 3).unwrap_err(), construct_fea::STOPPED);
+        assert_eq!(lightest(&p, &l, &AtomicBool::new(true), &mut |_| true).unwrap_err(), construct_fea::STOPPED);
     }
 }

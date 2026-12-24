@@ -404,3 +404,25 @@ fn block_timing() {
         std::fs::write(out, r.solid.iter().map(|s| *s as u8).collect::<Vec<_>>()).unwrap();
     }
 }
+
+/// Told to stop at its last step, it has no figures to show, rather than half worked out ones.
+#[test]
+fn a_stop_at_the_very_end_gives_no_figures() {
+    let p = arm(v(20.0, 6.0, 10.0), 1.0, &[v(0.0, 0.0, -100.0)]);
+    let stop = AtomicBool::new(false);
+    let r = optimise(&p, &Settings { member: 2.0, keep: 0.5, steps: 12, ..Default::default() }, &stop, &mut |g| { if g.step == 12 { stop.store(true, Relaxed) } true }).unwrap();
+    assert_eq!((r.why, r.steps, r.compliance.len(), r.whole.len(), r.carries()), (Why::Stopped, 12, 0, 0, false));
+}
+
+/// A load on nothing but the support itself has no way through the part to look for.
+#[test]
+fn a_load_on_its_own_support_is_refused() {
+    let wall = flat(DVec3::ZERO, v(0.0, 6.0, 10.0));
+    let mut p = arm(v(20.0, 6.0, 10.0), 1.0, &[v(0.0, 0.0, -100.0)]);
+    p.cases[0].loads = vec![Load::Force { patch: wall, force: v(0.0, 0.0, -100.0) }];
+    let s = Settings { member: 2.0, keep: 0.5, steps: 12, ..Default::default() };
+    assert!(optimise(&p, &s, &AtomicBool::new(false), &mut |_| true).unwrap_err().contains("only on what is held"));
+    // with its own weight there is
+    p.cases[0].loads.push(Load::Gravity { acceleration: v(0.0, 0.0, -9810.0) });
+    assert!(go(&p, &s).compliance[0] > 0.0);
+}

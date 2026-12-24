@@ -114,6 +114,7 @@ impl Model {
         for (e, g) in groups.iter().enumerate() {
             if self.cells[e] == Cell::Design && stays[*g as usize] {
                 (self.cells[e], self.design[e]) = (Cell::Kept, false);
+                self.filter.keep([e % n[0], e / n[0] % n[1], e / n[0] / n[1]]);
             }
         }
         if !self.design.contains(&true) {
@@ -141,7 +142,12 @@ impl Model {
     /// only there to keep members whole and is not printed: its feet are smaller, and all above
     /// them would fall.
     pub fn shaped(&self, soft: &[f64], sharp: f64, thinned: bool) -> Shaped {
-        let (wanted, step) = self.density(soft, sharp, if thinned { THIN } else { EVEN });
+        self.shaped_at(soft, sharp, if thinned { THIN } else { EVEN }, thinned)
+    }
+
+    /// The same with its step at another height of the field: lower is thicker.
+    pub fn shaped_at(&self, soft: &[f64], sharp: f64, at: f64, thinned: bool) -> Shaped {
+        let (wanted, step) = self.density(soft, sharp, at);
         let Some(maker) = self.maker.as_ref().filter(|_| !thinned) else { return Shaped { density: wanted, step, made: None } };
         let off = |density: &mut Vec<f64>| density.iter_mut().zip(&self.cells).filter(|c| *c.1 == Cell::Off).for_each(|c| *c.0 = 0.0);
         let (density, made) = match maker {
@@ -408,5 +414,35 @@ mod tests {
         }
         assert!(m.make(&Making { mirror: [false, false, true], ..mill(vec![(2, true)], 2.0) }, 2.0).unwrap_err().contains("from both"));
         assert!(m.make(&Making { print: Some(Build { axis: 2, down: false, overhang: 45.0 }), ..mill(vec![(2, true)], 2.0) }, 2.0).unwrap_err().contains("not both"));
+    }
+
+    /// How many steps it gets decides whether a design just meets its limit or just misses it. One
+    /// that misses is made a little thicker: at 130 steps this one used to end at 131 MPa of 125.
+    #[test]
+    #[ignore = "a quarter of a minute optimised"]
+    fn a_design_that_just_misses_is_made_thicker() {
+        for steps in [30, 60, 130] {
+            let r = made(Making { mirror: [false; 3], plate: Some(1), print: None, mill: None }, steps);
+            assert!(r.holds && r.checked[0].stress <= 125.0 && r.mass < 45.0, "{steps}: {:?} {}", r.checked, r.mass);
+        }
+    }
+
+    /// What stays on one side stays on the other, and is as full to the cells beside it: with
+    /// everything full, all of them are.
+    #[test]
+    fn what_stays_for_the_other_side_counts_as_full() {
+        let mut p = arm(v(30.0, 10.0, 20.0), 1.0, &[v(0.0, 0.0, -100.0)]);
+        p.cases[0].loads = vec![Load::Force { patch: flat(v(30.0, 0.0, 0.0), v(30.0, 2.0, 4.0)), force: v(0.0, 0.0, -100.0) }];
+        p.solid = vec![block(v(14.0, 4.0, 0.0), v(18.0, 8.0, 4.0))];
+        for making in [Making { mirror: [false, false, true], plate: None, print: None, mill: None }, Making { mirror: [false; 3], plate: Some(1), print: None, mill: None }] {
+            let (mut m, _) = Model::new(&p, &Settings { member: 4.0, keep: 1.0, ..Default::default() }).unwrap();
+            m.make(&making, 1.0).unwrap();
+            let x: Vec<f64> = m.design.iter().map(|d| *d as u8 as f64).collect();
+            let soft = m.soft(&x);
+            for at in [[13, 5, 5], [13, 5, 14], [8, 5, 10]] {
+                let v = soft[(at[2] * 10 + at[1]) * 30 + at[0]];
+                assert!((v - 1.0).abs() < 1e-9, "{making:?} {at:?}: {v}");
+            }
+        }
     }
 }
