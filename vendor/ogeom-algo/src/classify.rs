@@ -1938,8 +1938,18 @@ impl SolidBoundary {
             if let Ok(found) = project_on_surface(surface, local, 16, tol) {
                 aims.push(found.parameters);
             }
+            // Construct: drawn no finer than a boundary usually is, nor than
+            // a hundred thousandth of the face. A caller asking again in a
+            // band of a millionth of a millimetre got a curved face drawn to
+            // that, in hundreds of millions of points, for three to aim at.
+            let aim_deflection = Deflection {
+                chord: ring_chord
+                    .max(exact_ring_chord(tol))
+                    .max(prepared.own.diagonal() * 1e-5),
+                ..ring_deflection
+            };
             if let Ok(mesh) =
-                ogeom_mesh::triangulate_face(model, &prepared.face, ring_deflection, tol)
+                ogeom_mesh::triangulate_face(model, &prepared.face, aim_deflection, tol)
                 && mesh.has_parameters()
             {
                 let mut middles: Vec<(f64, (f64, f64))> = mesh

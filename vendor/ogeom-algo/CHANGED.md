@@ -18,6 +18,12 @@ A face that is only put somewhere else, not mirrored or scaled, now keeps the cu
 chart, as long as each lies on its edge (`has_every_pcurve`, `pcurves_that_hold`). Before, they were
 fitted anew, a little differently each time, and some bodies that could be cut could not be once moved.
 
+Asked on which side of a solid a point lies (`reached` in `src/classify.rs`), it draws each face to have three
+points to aim at. It drew it as fine as the band it was asked for, and `ogeom-bool` asks a second time in one of
+a millionth of a millimetre: rounding an edge at a torus took over 60 GB. The faces are now drawn no finer than
+in the usual band, nor than a hundred thousandth of their size; what is aimed at is tested as before. 0.27.0 has
+this fault too. The test is `construct-kernel-ogeom/tests/memory.rs`.
+
 And `check_crossings` is new (`src/check.rs`): the part of `check` that looks for a boundary passing
 through itself, alone.
 
