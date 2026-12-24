@@ -48,7 +48,7 @@ USAGE:
   construct interference <file.construct> [--clearance MM]
   construct import-sketch <in.construct> <drawing.dxf|svg> <out.construct> [--force]
   construct stress <file.construct> [--body f2.0 --fixed FACE[,FACE] --force FACE[,FACE]=FX,FY,FZ
-                  --pressure FACE[,FACE]=MPA --cell MM --material NAME
+                  --pressure FACE[,FACE]=MPA --cell MM --material NAME [--elements auto|cubes|surface]
                   --slide FACE[,FACE]=xy (held along x and y, free along z) --gravity 0,0,-9.81 (m/s2)
                   --remote FACE[,FACE]=FX,FY,FZ@X,Y,Z (a force at a point off the part)] [--modes N] [--buckling N]   (no flags: runs the saved studies;
                   --modes lists the N lowest natural frequencies with the study's supports instead;
@@ -1120,7 +1120,17 @@ fn main() -> ExitCode {
                     loads,
                     delta_t: opt(&args, "--delta-t").unwrap_or_default(),
                     thermal: None,
+                    elements: Default::default(),
                 }];
+            }
+            if let Some(e) = opt(&args, "--elements") {
+                let e = match e.as_str() {
+                    "auto" => construct_model::StudyElements::Auto,
+                    "cubes" => construct_model::StudyElements::Cubes,
+                    "surface" => construct_model::StudyElements::Surface,
+                    _ => return Err(format!("--elements is auto, cubes or surface, not {e}")),
+                };
+                studies.iter_mut().for_each(|s| s.elements = e);
             }
             if studies.is_empty() {
                 return Err("the document has no stress studies; define one with --body, --fixed and --force".into());
@@ -1227,18 +1237,19 @@ fn main() -> ExitCode {
                 return Ok(ExitCode::SUCCESS);
             }
             for st in &studies {
-                let r = construct_io::stress(&scene, &doc, st)?;
+                let r = construct_io::stress_answer(&scene, &doc, st)?;
                 println!(
-                    "{}: {} elements ({} mm cells), max displacement {:.6} mm, max von Mises {:.3} MPa, safety factor {:.2}, {} CG iterations{}",
+                    "{}: {}, max displacement {:.6} mm, max von Mises {:.3} MPa, safety factor {:.2}{}",
                     st.name,
-                    r.elements.len(),
-                    r.cell,
+                    r.made_with(),
                     r.max_displacement,
                     r.max_von_mises,
                     r.safety_factor,
-                    r.iterations,
                     if r.converged { "" } else { " (NOT converged)" }
                 );
+                for n in &r.notes {
+                    println!("  note: {n}");
+                }
             }
             Ok(ExitCode::SUCCESS)
         }

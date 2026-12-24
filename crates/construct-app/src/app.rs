@@ -324,10 +324,10 @@ pub struct App {
     /// The mouse, while it is held by the view cube.
     cube_hold: Option<hold::Hold>,
     study_draft: Option<StressStudy>,
-    stress_rx: Option<std::sync::mpsc::Receiver<Result<construct_fea::Results, String>>>,
+    stress_rx: Option<std::sync::mpsc::Receiver<Result<construct_fea::Answer, String>>>,
     buckle_rx: Option<std::sync::mpsc::Receiver<Result<Vec<f64>, String>>>,
     buckle_factors: Vec<f64>,
-    stress_result: Option<std::sync::Arc<construct_fea::Results>>,
+    stress_result: Option<std::sync::Arc<construct_fea::Answer>>,
     stress_view: bool,
     auto_orient: bool,
     /// Lay the bodies out on the bed instead of printing them where they stand.

@@ -31,3 +31,60 @@ fn the_example_bracket_is_filled_and_studied() {
     assert!(r.at.converged && (r.max_displacement / c.max_displacement - 1.0).abs() < 0.1);
     assert!((r.mass_g / (a.volume * 7.85e-3) - 1.0).abs() < 0.002);
 }
+
+/// A bar of 10 × 10 with a hole of 5 through it, pulled by 1000 N.
+fn bar(cell: &str) -> (construct_model::Document, construct_model::engine::Scene) {
+    use construct_model::command::{Command, History};
+    let text = r#"[
+        {"cmd":"add_feature","kind":{"Primitive":{"kind":{"Box":{"x":"60","y":"10","z":"10"}},"plane":{"Origin":"XY"},"origin":["0","0","0"],"op":"NewBody","targets":[]}}},
+        {"cmd":"add_feature","kind":{"Primitive":{"kind":{"Cylinder":{"radius":"2.5","height":"20"}},"plane":{"Origin":"XY"},"origin":["30","5","-5"],"op":"Cut","targets":[[1,0]]}}},
+        {"cmd":"set_studies","studies":[{"name":"Pull","body":[1,0],"cell":"CELL","fixed":[{"body":[1,0],"name":"f1:-x"}],"loads":[{"Force":{"faces":[{"body":[1,0],"name":"f1:+x"}],"force":["1000","0","0"]}}]}]}]"#;
+    let mut doc = construct_model::Document::new("bar");
+    let all: Vec<Command> = serde_json::from_str(&text.replace("CELL", cell)).unwrap();
+    History::new().apply_all(&mut doc, "bar", &all).unwrap();
+    let mut e = Engine::new(Box::new(|| Box::new(construct_kernel_ogeom::OgeomSession::new())));
+    let sc = e.recompute(&doc);
+    assert_eq!(sc.errors(), 0);
+    (doc, sc)
+}
+
+/// A study of an earlier version says nothing of its elements, and takes the best there are; it can ask for
+/// one kind; and where those on the surface cannot be, it says why it took cubes.
+#[test]
+fn a_study_takes_the_best_elements_it_can() {
+    use construct_fea::Kind;
+    use construct_model::StudyElements;
+    let (doc, sc) = bar("1 mm");
+    let mut st = doc.studies[0].clone();
+    assert_eq!(st.elements, StudyElements::Auto);
+    let text = serde_json::to_string(&st).unwrap();
+    assert!(!text.contains("elements"), "a design is read by earlier versions as it was: {text}");
+    let of = |st: &construct_model::StressStudy| construct_io::stress_answer(&sc, &doc, st);
+    let best = of(&st).unwrap();
+    // the net section carries 20 MPa, the hole makes 2.156 times that (Pilkey, as in tet.rs, d/D = 0.5)
+    println!("{} {:.2} of 43.1 MPa, {:?}", best.made_with(), best.max_von_mises, best.notes);
+    assert!(best.kind == Kind::Surface && (best.max_von_mises / 43.1 - 1.0).abs() < 0.12);
+    assert!((best.mass_g / ((6000.0 - 62.5 * std::f64::consts::PI) * 7.85e-3) - 1.0).abs() < 0.005);
+    st.elements = StudyElements::Cubes;
+    let cubes = of(&st).unwrap();
+    assert!(cubes.kind == Kind::Cubes && cubes.notes.is_empty());
+    assert_eq!(cubes.max_von_mises, construct_io::stress(&sc, &doc, &st).unwrap().max_von_mises);
+    assert!(serde_json::from_str::<construct_model::StressStudy>(&serde_json::to_string(&st).unwrap()).unwrap() == st);
+    // larger than the part is thick: elements on the surface miss too much of it, cubes do not care
+    let (doc, sc) = bar("9 mm");
+    let mut st = doc.studies[0].clone();
+    let of = |st: &construct_model::StressStudy| construct_io::stress_answer(&sc, &doc, st);
+    st.elements = StudyElements::Surface;
+    match of(&st) {
+        Ok(a) => assert!(!a.notes.is_empty(), "so large elements are not right without a word"),
+        Err(e) => {
+            st.elements = StudyElements::Auto;
+            let a = of(&st).unwrap();
+            assert!(a.kind == Kind::Cubes && a.notes[0].contains(&e), "{:?}", a.notes);
+        }
+    }
+    // what is wrong with the study is said whichever is asked for
+    for e in [StudyElements::Auto, StudyElements::Cubes, StudyElements::Surface] {
+        assert!(of(&construct_model::StressStudy { fixed: vec![], elements: e, ..st.clone() }).err().is_some_and(|e| e.contains("held fixed")));
+    }
+}

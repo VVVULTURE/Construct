@@ -35,9 +35,13 @@ pub fn solve_on_surface(part: &TriMesh, study: &Study) -> Result<SurfaceResults,
         return Err("hold at least one face fixed: an unsupported part has no single answer".into());
     }
     let size = study.cell;
+    let real = construct_mesh::analyse(part, 45.0).volume;
+    // about seven nodes for each cube of that size
+    if size > 0.0 && 7.0 * real / size.powi(3) > 2.5e6 {
+        return Err(format!("this takes about {:.0} million nodes, 2.5 are the most: take a larger size", 7e-6 * real / size.powi(3)));
+    }
     let (mesh, left) = filled(part, size)?;
     // what is thinner than the elements can be missed without a trace
-    let real = construct_mesh::analyse(part, 45.0).volume;
     let missed = 100.0 * (1.0 - mesh.volume() / real);
     if missed.abs() > MISSED {
         return Err(format!("elements of {size} mm {} {:.0} % of the part's volume: take a smaller size", if missed > 0.0 { "miss" } else { "add" }, missed.abs()));

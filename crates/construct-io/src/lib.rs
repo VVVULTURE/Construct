@@ -1003,6 +1003,25 @@ pub fn optimisation(scene: &Scene, doc: &Document, studies: &[construct_model::S
 }
 
 /// Runs a stress study on its body as the scene has it.
+/// Works a stress study out with the elements it asks for. Left to choose it takes those that follow the
+/// surface, and cubes where they cannot be used; then a note says why.
+pub fn stress_answer(scene: &Scene, doc: &Document, study: &construct_model::StressStudy) -> Result<construct_fea::Answer, String> {
+    use construct_fea::Answer;
+    use construct_model::StudyElements;
+    let (s, tm) = fea_setup(scene, doc, study)?;
+    let cubes = || construct_fea::solve(&tm, &s).map(|r| Answer::of_cubes(&r));
+    if study.elements == StudyElements::Cubes {
+        return cubes();
+    }
+    match construct_fea::solve_on_surface(&tm, &s) {
+        Ok(r) => Ok(Answer::of_surface(r, s.cell)),
+        Err(e) if study.elements == StudyElements::Surface || e == construct_fea::STOPPED => Err(e),
+        // what is wrong with the study itself the cubes say as well
+        Err(e) => cubes().map(|mut a| { a.notes.push(format!("made with cubes, as elements that follow the surface could not be used: {e}")); a }),
+    }
+}
+
+/// The same always with cubes, and all that is known of them.
 pub fn stress(scene: &Scene, doc: &Document, study: &construct_model::StressStudy) -> Result<construct_fea::Results, String> {
     let (s, tm) = fea_setup(scene, doc, study)?;
     construct_fea::solve(&tm, &s)

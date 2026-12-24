@@ -1188,3 +1188,54 @@ fn words_that_stand_aside_are_dragged_from_there() {
     assert!((a2.min.y - a.min.y - (b.min.y - a.min.y) / 2.0).abs() < 1.0 && (a2.min.x - a.min.x).abs() < 1.0, "{a:?} {b:?} {a2:?}");
     assert_ne!(r.a.doc.callouts[0].offset, r.a.doc.callouts[1].offset);
 }
+
+/// A strength study by clicks: with the elements it takes by itself, then with cubes. The answer says which,
+/// has both to compare, and its report as well.
+#[test]
+fn a_strength_study_says_what_it_was_made_with() {
+    let mut r = Run::new();
+    r.size = egui::vec2(1400.0, 2200.0);
+    let id = r.add("20");
+    r.shown();
+    let face = |n: &str| FaceRef { body: BodyId(id, 0), name: format!("{id}:{n}"), hint: None };
+    let study = StressStudy {
+        name: "Press".into(),
+        body: BodyId(id, 0),
+        cell: "5 mm".into(),
+        material: "Steel".into(),
+        fixed: vec![face("-z")],
+        sliding: vec![],
+        loads: vec![StudyLoad::Force { faces: vec![face("+z")], force: ["0", "0", "-1000"].map(String::from) }],
+        delta_t: String::new(),
+        thermal: None,
+        elements: Default::default(),
+    };
+    r.a.apply(Command::SetStudies { studies: vec![study] });
+    r.shown();
+    r.a.run_tool("stress");
+    let run = |r: &mut Run| {
+        (0..3).for_each(|_| r.frame(vec![]));
+        r.click("sim-run");
+        let since = Instant::now();
+        while r.a.stress_rx.is_some() || r.a.stress_result.is_none() {
+            r.frame(vec![]);
+            // it grows with the computer's load, not with what it does
+            assert!(since.elapsed().as_secs() < 300);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        (0..3).for_each(|_| r.frame(vec![]));
+        r.a.stress_result.clone().unwrap()
+    };
+    let first = run(&mut r);
+    assert_eq!(first.kind, construct_fea::Kind::Surface);
+    assert!(r.a.report().unwrap().1.contains("elements on the surface"));
+    r.click("stress-elements-cubes");
+    assert_eq!(r.a.study_draft.as_ref().unwrap().elements, construct_model::StudyElements::Cubes);
+    let second = run(&mut r);
+    assert_eq!((second.kind, second.elements), (construct_fea::Kind::Cubes, 64));
+    assert!(r.a.report().unwrap().1.contains("cubes of 5.000 mm"));
+    // 1000 N on 400 mm² make 2.5 MPa, a little more at the held edge
+    for a in [&first, &second] {
+        assert!((2.0..6.0).contains(&a.max_von_mises), "{}", a.max_von_mises);
+    }
+}

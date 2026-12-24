@@ -446,19 +446,19 @@ impl Server {
                     err = Some("no studies: add one with apply_commands [{\"cmd\":\"set_studies\",\"studies\":[...]}]".to_string());
                 }
                 for st in &self.doc.studies {
-                    match construct_io::stress(&scene, &self.doc, st) {
+                    match construct_io::stress_answer(&scene, &self.doc, st) {
                         Ok(r) => {
                             out += &format!(
-                                "{}: {} elements ({} mm), max displacement {:.6} mm, max von Mises {:.3} MPa, safety factor {:.2}{}\n",
+                                "{}: {}, max displacement {:.6} mm, max von Mises {:.3} MPa, safety factor {:.2}{}\n",
                                 st.name,
-                                r.elements.len(),
-                                r.cell,
+                                r.made_with(),
                                 r.max_displacement,
                                 r.max_von_mises,
                                 r.safety_factor,
                                 if r.converged { "" } else { " (not converged)" }
                             );
-                            let (s, d) = (construct_fea::Field::stress(&r), construct_fea::Field::movement(&r));
+                            r.notes.iter().for_each(|n| out += &format!("  note: {n}\n"));
+                            let (s, d) = (&r.stress, &r.movement);
                             for p in &points {
                                 let [x, y, z] = p.to_array();
                                 out += &match (s.at(*p), d.at(*p)) {
@@ -532,7 +532,7 @@ fn tools() -> Vec<Value> {
         tool("run_modes", "Lowest natural frequencies (Hz) of the first study's body with its fixed faces.", json!({ "count": { "type": "integer" } }), &[]),
         tool(
             "run_stress",
-            "Run the document's linear static stress studies (set them with a set_studies command: {\"cmd\":\"set_studies\",\"studies\":[{\"name\":\"s\",\"body\":[2,0],\"cell\":\"1 mm\",\"material\":\"Steel\",\"fixed\":[FaceRef],\"loads\":[{\"Force\":{\"faces\":[FaceRef],\"force\":[\"0\",\"0\",\"-100\"]}}]}]}). Other loads: Pressure {faces, pressure}, Gravity {acceleration: [m/s2 x, y, z]} (the part's own weight), Remote {faces, force, at: [x, y, z]} (a force at a point off the part). sliding: [{faces, hold: [x, y, z] booleans}] holds faces in some directions only. Units mm, N, MPa. points reads the stress and movement at places on the part.",
+            "Run the document's linear static stress studies, on elements that follow the surface, or on cubes where those cannot be used (\"elements\":\"Cubes\" or \"Surface\" in a study asks for one kind; set them with a set_studies command: {\"cmd\":\"set_studies\",\"studies\":[{\"name\":\"s\",\"body\":[2,0],\"cell\":\"1 mm\",\"material\":\"Steel\",\"fixed\":[FaceRef],\"loads\":[{\"Force\":{\"faces\":[FaceRef],\"force\":[\"0\",\"0\",\"-100\"]}}]}]}). Other loads: Pressure {faces, pressure}, Gravity {acceleration: [m/s2 x, y, z]} (the part's own weight), Remote {faces, force, at: [x, y, z]} (a force at a point off the part). sliding: [{faces, hold: [x, y, z] booleans}] holds faces in some directions only. Units mm, N, MPa. points reads the stress and movement at places on the part.",
             json!({ "points": { "type": "array", "items": { "type": "array", "items": { "type": "number" } }, "description": "optional places [x, y, z] in mm to read the result at" } }),
             &[],
         ),

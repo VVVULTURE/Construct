@@ -23,6 +23,8 @@ mod tet;
 mod fill;
 mod surface;
 mod multigrid;
+mod answer;
+pub use answer::{Answer, Kind};
 pub use fill::tetrahedra;
 pub use surface::{SurfaceResults, solve_on_surface};
 pub use tet::{TetMesh, TetResults, push_on, solve_tets};
@@ -181,12 +183,15 @@ impl Results {
 }
 
 /// Values at the corners of a solver's cells, to read anywhere on the part.
+#[derive(Clone)]
 pub struct Field {
     pub origin: DVec3,
     pub cell: f64,
     pub values: std::collections::HashMap<[i64; 3], f64>,
     pub low: f64,
     pub high: f64,
+    /// Values at the nodes of elements that follow the surface, in the place of those above.
+    pub on: Option<std::sync::Arc<answer::OnTets>>,
 }
 
 impl Field {
@@ -200,21 +205,24 @@ impl Field {
                 *s = (s.0 + v, s.1 + 1.0);
             }
         }
-        Field { origin: r.origin, cell: r.cell, values: sums.into_iter().map(|(k, (s, n))| (k, s / n)).collect(), low: 0.0, high: r.max_von_mises }
+        Field { origin: r.origin, cell: r.cell, values: sums.into_iter().map(|(k, (s, n))| (k, s / n)).collect(), low: 0.0, high: r.max_von_mises, on: None }
     }
 
     /// How far each point moves (mm).
     pub fn movement(r: &Results) -> Field {
-        Field { origin: r.origin, cell: r.cell, values: r.nodes.iter().zip(&r.displacement).map(|(n, d)| (n.map(|x| x as i64), d.length())).collect(), low: 0.0, high: r.max_displacement }
+        Field { origin: r.origin, cell: r.cell, values: r.nodes.iter().zip(&r.displacement).map(|(n, d)| (n.map(|x| x as i64), d.length())).collect(), low: 0.0, high: r.max_displacement, on: None }
     }
 
     pub fn heat(r: &ThermalResults) -> Field {
-        Field { origin: r.origin, cell: r.cell, values: r.nodes.iter().zip(&r.temperature).map(|(n, t)| (n.map(|x| x as i64), *t)).collect(), low: r.min, high: r.max }
+        Field { origin: r.origin, cell: r.cell, values: r.nodes.iter().zip(&r.temperature).map(|(n, t)| (n.map(|x| x as i64), *t)).collect(), low: r.min, high: r.max, on: None }
     }
 
     /// The value at a point: blended from the corners round it that belong to the part, else
     /// the nearest corner's (the surface of a curved part is not quite on the cells).
     pub fn at(&self, p: DVec3) -> Option<f64> {
+        if let Some(t) = &self.on {
+            return t.at(p);
+        }
         let q = (p - self.origin) / self.cell;
         let b = q.floor();
         let f = q - b;

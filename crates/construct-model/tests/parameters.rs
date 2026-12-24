@@ -59,6 +59,7 @@ fn used() -> Document {
         ],
         delta_t: w(),
         thermal: Some(("Heat".into(), w())),
+        elements: Default::default(),
     };
     let loads = vec![ThermalLoadDef::Temperature { faces: vec![], celsius: w() }, ThermalLoadDef::HeatFlow { faces: vec![], watts: w() }, ThermalLoadDef::Convection { faces: vec![], coefficient: w(), ambient: w() }];
     doc.studies.push(study);

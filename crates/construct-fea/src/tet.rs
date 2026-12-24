@@ -39,7 +39,7 @@ fn slopes(l: [f64; 4]) -> [[f64; 3]; 10] {
     by.map(|d| [d[0] - d[3], d[1] - d[3], d[2] - d[3]])
 }
 
-fn weights(l: [f64; 4]) -> [f64; 10] {
+pub(crate) fn weights(l: [f64; 4]) -> [f64; 10] {
     std::array::from_fn(|n| if n < 4 { l[n] * (2.0 * l[n] - 1.0) } else { let [a, b] = MIDDLE[n - 4]; 4.0 * l[a] * l[b] })
 }
 

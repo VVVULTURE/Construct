@@ -32,7 +32,7 @@ pub(super) enum SimPick {
 struct Run {
     study: StressStudy,
     design: u64,
-    result: Arc<construct_fea::Results>,
+    result: Arc<construct_fea::Answer>,
 }
 
 /// How many stress runs are kept.
@@ -619,7 +619,7 @@ impl App {
             self.study_draft = self.doc.studies.first().cloned().or_else(|| {
                 let body = self.part_to_study()?;
                 let (v, s) = self.part_size(body)?;
-                Some(StressStudy { name: "Study 1".into(), body, cell: cell_for(v, s, DETAIL[1].1), material: String::new(), fixed: vec![], sliding: vec![], loads: vec![], delta_t: String::new(), thermal: None })
+                Some(StressStudy { name: "Study 1".into(), body, cell: cell_for(v, s, DETAIL[1].1), material: String::new(), fixed: vec![], sliding: vec![], loads: vec![], delta_t: String::new(), thermal: None, elements: Default::default() })
             });
         }
         let Some(mut st) = self.study_draft.clone() else {
@@ -637,7 +637,7 @@ impl App {
         if let Some(b) = self.part_step(ui, part.map(|_| st.body), &missing)
             && let Some((v, s)) = self.part_size(b)
         {
-            st = StressStudy { name: st.name.clone(), body: b, cell: cell_for(v, s, DETAIL[1].1), material: String::new(), fixed: vec![], sliding: vec![], loads: vec![], delta_t: String::new(), thermal: None };
+            st = StressStudy { name: st.name.clone(), body: b, cell: cell_for(v, s, DETAIL[1].1), material: String::new(), fixed: vec![], sliding: vec![], loads: vec![], delta_t: String::new(), thermal: None, elements: Default::default() };
             pick = None;
         }
         let own = self.own_material(st.body);
@@ -751,7 +751,20 @@ impl App {
                 }
             });
         });
-        step(ui, 5, "Detail", step_state(&missing, 5), |ui| detail_ui(ui, "stress-detail", &mut st.cell, part));
+        step(ui, 5, "Detail", step_state(&missing, 5), |ui| {
+            detail_ui(ui, "stress-detail", &mut st.cell, part);
+            ui.horizontal_wrapped(|ui| {
+                use construct_model::StudyElements::{Auto, Cubes, Surface};
+                for (e, key, words, tip) in [
+                    (Auto, "auto", "Best", "elements that follow the surface where the part can be filled with them, else cubes; the result says which"),
+                    (Surface, "surface", "On the surface", "only elements that follow the surface: right at curved faces and sharp edges"),
+                    (Cubes, "cubes", "Cubes", "equal cubes, as in earlier versions: they make steps on curved faces, and the stress there can be far off"),
+                ] {
+                    let b = ui.selectable_value(&mut st.elements, e, words).on_hover_text(tip);
+                    mark(ui, &format!("stress-elements-{key}"), &b);
+                }
+            });
+        });
         egui::CollapsingHeader::new("More (optional): temperature").id_salt("stress-more").show(ui, |ui| {
             ui.horizontal_wrapped(|ui| {
                 ui.label("Heated evenly by");
@@ -803,7 +816,7 @@ impl App {
                 let (tx, rx) = std::sync::mpsc::channel();
                 std::thread::spawn(move || {
                     let sc = fresh_scene(&doc);
-                    let _ = tx.send(construct_fea::with_stop(stop, || construct_io::stress(&sc, &doc, &study)));
+                    let _ = tx.send(construct_fea::with_stop(stop, || construct_io::stress_answer(&sc, &doc, &study)));
                 });
                 self.stress_rx = Some(rx);
             } else {
@@ -891,7 +904,7 @@ impl App {
         println!("sim study: {}", serde_json::to_string(&self.study_draft).unwrap_or_default());
         println!("sim thermal: {}", serde_json::to_string(&self.thermal_draft).unwrap_or_default());
         if let Some(r) = &self.stress_result {
-            println!("sim stress: {} cells, max {:.4} MPa, moves {:.6} mm, safety {:.3}", r.elements.len(), r.max_von_mises, r.max_displacement, r.safety_factor);
+            println!("sim stress: {}, max {:.4} MPa, moves {:.6} mm, safety {:.3}, notes {:?}", r.made_with(), r.max_von_mises, r.max_displacement, r.safety_factor, r.notes);
         }
         if let Some(r) = &self.thermal_result {
             println!("sim heat: {:.3} to {:.3} C", r.min, r.max);
@@ -942,6 +955,9 @@ impl App {
         if !r.converged {
             ui.colored_label(BAD, "The solver did not settle, so these numbers cannot be trusted. Try a coarser detail.");
         }
+        for n in &r.notes {
+            ui.colored_label(NEED, format!("Note: {n}."));
+        }
         let sf = r.safety_factor;
         let (col, text) = stress_verdict(&r);
         if r.converged {
@@ -952,7 +968,7 @@ impl App {
                 ("Safety factor", format!("{sf:.2}  (strength ÷ highest stress)")),
                 ("Highest stress", format!("{:.3} MPa (von Mises)", r.max_von_mises)),
                 ("Moves at most", format!("{} mm", neat(r.max_displacement))),
-                ("Cells", format!("{} of {:.3} mm", grouped(r.elements.len()), r.cell)),
+                ("Made with", made_with(&r)),
             ] {
                 ui.label(a);
                 ui.label(b);
@@ -1031,7 +1047,7 @@ impl App {
     }
 
     /// The runs kept so far, side by side, and whether the numbers have settled.
-    fn runs_ui(&mut self, ui: &mut egui::Ui, now: &Arc<construct_fea::Results>, stale: bool) {
+    fn runs_ui(&mut self, ui: &mut egui::Ui, now: &Arc<construct_fea::Answer>, stale: bool) {
         if self.sim.runs.len() < 2 {
             return;
         }
@@ -1080,13 +1096,13 @@ impl App {
     }
 
     /// This result against the run with the nearest other detail, all else the same.
-    fn settling(&self, now: &Arc<construct_fea::Results>) -> Option<(bool, String)> {
+    fn settling(&self, now: &Arc<construct_fea::Answer>) -> Option<(bool, String)> {
         let me = self.sim.runs.iter().find(|r| Arc::ptr_eq(&r.result, now))?;
         let far = |r: &Run| (r.result.cell / now.cell).ln().abs();
-        let other = self.sim.runs.iter().filter(|r| r.design == me.design && same_but_detail(&r.study, &me.study) && far(r) > 0.05).min_by(|a, b| far(a).total_cmp(&far(b)))?;
+        let other = self.sim.runs.iter().filter(|r| r.design == me.design && r.result.kind == now.kind && same_but_detail(&r.study, &me.study) && far(r) > 0.05).min_by(|a, b| far(a).total_cmp(&far(b)))?;
         let o = &other.result;
         let (ok, t) = settled((now.max_von_mises, o.max_von_mises), (now.max_displacement, o.max_displacement));
-        Some((ok, format!("Against {:.3} mm cells: {t}", o.cell)))
+        Some((ok, format!("Against {} of {:.3} mm: {t}", if o.kind == construct_fea::Kind::Cubes { "cubes" } else { "elements" }, o.cell)))
     }
 
     /// Saves the study on show as a page.
@@ -1111,7 +1127,7 @@ impl App {
     }
 
     /// The report's name and page.
-    fn report(&self) -> Option<(String, String)> {
+    pub(super) fn report(&self) -> Option<(String, String)> {
         let part = |b: BodyId| self.scene.as_ref().and_then(|s| s.body(b)).map(|b| b.name.clone()).unwrap_or_else(|| b.to_string());
         let row = |a: &str, b: String| vec![a.to_string(), b];
         let words = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
@@ -1145,8 +1161,10 @@ impl App {
                 row("Safety factor", format!("{:.2}", r.safety_factor)),
                 row("Highest stress (von Mises)", format!("{:.3} MPa", r.max_von_mises)),
                 row("Moves at most", format!("{} mm", neat(r.max_displacement))),
-                row("Cells", format!("{} of {:.3} mm", grouped(r.elements.len()), r.cell)),
+                row("Made with", made_with(r)),
             ];
+            let mut answer = answer;
+            answer.extend(r.notes.iter().map(|n| row("Note", n.clone())));
             let mut t = vec![("Set up".into(), vec![], setup), ("Result".into(), vec![], answer)];
             if self.sim.runs.len() > 1 {
                 let rows = self.sim.runs.iter().map(|x| {
@@ -1174,7 +1192,8 @@ impl App {
             let rows = points.into_iter().enumerate().map(|(i, (p, v))| vec![(i + 1).to_string(), format!("{:.3}, {:.3}, {:.3}", p.x, p.y, p.z), v]);
             tables.push(("Values at points".into(), words(&["Point", "Place (mm)", "Value"]), rows.collect()));
         }
-        let mut notes = vec!["Made with Construct. An estimate from a model cut into small cubes: check it with a finer detail, and with a real test before relying on it."];
+        let cubes = self.sim.tab != 0 || self.stress_result.as_ref().is_some_and(|r| r.kind == construct_fea::Kind::Cubes);
+        let mut notes = vec![if cubes { "Made with Construct. An estimate from a model cut into small cubes: check it with a finer detail, and with a real test before relying on it." } else { "Made with Construct. An estimate from a model divided into small elements that follow the surface: check it with a finer detail, and with a real test before relying on it." }];
         if self.sim.tab == 0 {
             notes.push("It assumes small bending and a material that springs back.");
         }
@@ -1574,7 +1593,7 @@ impl App {
         }
         let f = Arc::new(if self.sim.tab == 0 {
             let r = self.stress_result.as_ref()?;
-            vec![Field::stress(r), Field::movement(r)]
+            vec![r.stress.clone(), r.movement.clone()]
         } else {
             vec![Field::heat(self.thermal_result.as_ref()?)]
         });
@@ -1731,10 +1750,18 @@ fn neat(v: f64) -> String {
     format!("{v:.*}", (3 - v.abs().log10().floor() as i32).clamp(0, 12) as usize)
 }
 
+/// The elements of an answer in a few words.
+fn made_with(r: &construct_fea::Answer) -> String {
+    match r.kind {
+        construct_fea::Kind::Cubes => format!("{} cubes of {:.3} mm", grouped(r.elements), r.cell),
+        construct_fea::Kind::Surface => format!("{} elements on the surface, {:.3} mm", grouped(r.elements), r.cell),
+    }
+}
+
 const NOT_SETTLED: &str = "The solver did not settle, so these numbers cannot be trusted";
 
 /// The stress result in a sentence, and its colour.
-fn stress_verdict(r: &construct_fea::Results) -> (Color32, &'static str) {
+fn stress_verdict(r: &construct_fea::Answer) -> (Color32, &'static str) {
     if !r.converged {
         (BAD, NOT_SETTLED)
     } else if r.safety_factor >= 2.0 {
@@ -1819,7 +1846,7 @@ mod tests {
         FaceRef { body: BodyId(FeatureId(1), 0), name: n.into(), hint: None }
     }
     fn study() -> StressStudy {
-        StressStudy { name: "s".into(), body: BodyId(FeatureId(1), 0), cell: "2 mm".into(), material: String::new(), fixed: vec![], sliding: vec![], loads: vec![], delta_t: String::new(), thermal: None }
+        StressStudy { name: "s".into(), body: BodyId(FeatureId(1), 0), cell: "2 mm".into(), material: String::new(), fixed: vec![], sliding: vec![], loads: vec![], delta_t: String::new(), thermal: None, elements: Default::default() }
     }
 
     #[test]
@@ -1909,7 +1936,7 @@ mod tests {
                 }
             }
         }
-        let f = Field { origin: DVec3::ZERO, cell: 1.0, values, low: 0.0, high: 10.0 };
+        let f = Field { origin: DVec3::ZERO, cell: 1.0, values, low: 0.0, high: 10.0, on: None };
         for x in [0.0, 0.25, 3.5, 9.99, 10.0] {
             assert!((f.at(DVec3::new(x, 2.3, 0.4)).unwrap() - x).abs() < 1e-9);
         }

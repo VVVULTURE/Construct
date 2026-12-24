@@ -1,0 +1,150 @@
+//! What a static study found, whichever elements it was made with.
+
+use super::*;
+use std::collections::HashMap;
+use std::sync::Arc;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    /// Equal cubes.
+    Cubes,
+    /// Tetrahedra that follow the surface.
+    Surface,
+}
+
+pub struct Answer {
+    pub kind: Kind,
+    /// How many elements, about how long (mm).
+    pub elements: usize,
+    pub cell: f64,
+    pub converged: bool,
+    pub max_displacement: f64,
+    pub max_von_mises: f64,
+    pub safety_factor: f64,
+    pub mass_g: f64,
+    /// What to know before the figures are relied on.
+    pub notes: Vec<String>,
+    /// Von Mises stress (MPa) and movement (mm), to read anywhere on the part.
+    pub stress: Field,
+    pub movement: Field,
+}
+
+/// Values at the nodes of a mesh of tetrahedra.
+pub struct OnTets {
+    mesh: Arc<TetMesh>,
+    /// The elements by the cells of a grid they reach into.
+    by: Arc<HashMap<[i64; 3], Vec<u32>>>,
+    size: f64,
+    values: Vec<f64>,
+}
+
+impl OnTets {
+    /// The value at a place: of the element it is in, or right beside the part of the one it is nearest to.
+    pub fn at(&self, p: DVec3) -> Option<f64> {
+        let near = self.by.get(&cell(p, self.size))?;
+        // the four weights by the corners; the least of them says how far outside it is
+        let best = near
+            .iter()
+            .map(|t| {
+                let c = [0, 1, 2, 3].map(|k| self.mesh.nodes[self.mesh.tets[*t as usize][k] as usize]);
+                let six = |a: DVec3, b: DVec3, c: DVec3, d: DVec3| (b - a).cross(c - a).dot(d - a);
+                let v = six(c[0], c[1], c[2], c[3]);
+                let l = [six(p, c[1], c[2], c[3]) / v, six(c[0], p, c[2], c[3]) / v, six(c[0], c[1], p, c[3]) / v, six(c[0], c[1], c[2], p) / v];
+                (l.iter().copied().fold(f64::INFINITY, f64::min), *t, l)
+            })
+            .max_by(|a, b| a.0.total_cmp(&b.0).then(b.1.cmp(&a.1)))?;
+        // curved sides reach out of the straight ones, but not by a third of the element
+        if best.0 < -0.35 {
+            return None;
+        }
+        let l = best.2.map(|v| v.max(0.0));
+        let whole: f64 = l.iter().sum();
+        let w = tet::weights(l.map(|v| v / whole));
+        Some(self.mesh.tets[best.1 as usize].iter().zip(w).map(|(n, w)| self.values[*n as usize] * w).sum())
+    }
+}
+
+fn cell(p: DVec3, size: f64) -> [i64; 3] {
+    (p / size).floor().to_array().map(|v| v as i64)
+}
+
+impl Answer {
+    pub fn of_cubes(r: &Results) -> Answer {
+        Answer {
+            kind: Kind::Cubes,
+            elements: r.elements.len(),
+            cell: r.cell,
+            converged: r.converged,
+            max_displacement: r.max_displacement,
+            max_von_mises: r.max_von_mises,
+            safety_factor: r.safety_factor,
+            mass_g: r.mass_g,
+            notes: vec![],
+            stress: Field::stress(r),
+            movement: Field::movement(r),
+        }
+    }
+
+    pub fn of_surface(r: SurfaceResults, size: f64) -> Answer {
+        let mesh = Arc::new(r.mesh);
+        let mut by: HashMap<[i64; 3], Vec<u32>> = HashMap::new();
+        for (i, t) in mesh.tets.iter().enumerate() {
+            let p = t.map(|n| mesh.nodes[n as usize]);
+            let (lo, hi) = p.iter().fold((p[0], p[0]), |(a, b), p| (a.min(*p), b.max(*p)));
+            let (lo, hi) = (cell(lo - 0.1 * size, size), cell(hi + 0.1 * size, size));
+            for z in lo[2]..=hi[2] {
+                for y in lo[1]..=hi[1] {
+                    (lo[0]..=hi[0]).for_each(|x| by.entry([x, y, z]).or_default().push(i as u32));
+                }
+            }
+        }
+        let by = Arc::new(by);
+        let field = |values: Vec<f64>, high: f64| Field { origin: DVec3::ZERO, cell: size, values: Default::default(), low: 0.0, high, on: Some(Arc::new(OnTets { mesh: mesh.clone(), by: by.clone(), size, values })) };
+        Answer {
+            kind: Kind::Surface,
+            elements: mesh.tets.len(),
+            cell: size,
+            converged: r.at.converged,
+            max_displacement: r.max_displacement,
+            max_von_mises: r.max_von_mises,
+            safety_factor: r.safety_factor,
+            mass_g: r.mass_g,
+            notes: r.notes,
+            stress: field(r.at.von_mises, r.max_von_mises),
+            movement: field(r.at.displacement.iter().map(|u| u.length()).collect(), r.max_displacement),
+        }
+    }
+
+    /// What it was made with, in words.
+    pub fn made_with(&self) -> String {
+        match self.kind {
+            Kind::Cubes => format!("{} cubes of {:.3} mm", self.elements, self.cell),
+            Kind::Surface => format!("{} elements that follow the surface, about {:.3} mm", self.elements, self.cell),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::fill::tests::block;
+    use super::*;
+
+    /// A hanging bar: its stress is read right at any place in it, on its skin, and nowhere off it.
+    #[test]
+    fn a_field_on_elements_is_read_anywhere() {
+        let b = block(DVec3::ZERO, DVec3::new(60.0, 10.0, 10.0));
+        let end: Patch = (0..b.triangle_count()).map(|t| b.tri(t)).filter(|t| t.iter().all(|p| p.x < 1e-6)).collect();
+        let mut s = Study::new(Material { poisson: 0.0, ..Material::STEEL }, 4.0);
+        s.fixed = vec![end];
+        s.loads = vec![Load::Gravity { acceleration: DVec3::X * 9_810_000.0 }];
+        let a = Answer::of_surface(solve_on_surface(&b, &s).unwrap(), 4.0);
+        assert_eq!(a.kind, Kind::Surface);
+        for p in [DVec3::new(20.3, 4.1, 7.7), DVec3::new(0.0, 0.0, 0.0), DVec3::new(33.0, 10.0, 5.0), DVec3::new(59.0, 9.9, 0.1)] {
+            let expected = 7.85e-9 * 9.81e6 * (60.0 - p.x);
+            assert!((a.stress.at(p).unwrap() - expected).abs() < 1e-3, "{p}: {:?} {expected}", a.stress.at(p));
+        }
+        assert!(a.stress.at(DVec3::new(20.0, 14.0, 5.0)).is_none() && a.stress.at(DVec3::splat(500.0)).is_none());
+        assert!((a.movement.at(DVec3::new(60.0, 5.0, 5.0)).unwrap() - a.max_displacement).abs() < 1e-9);
+        assert!(a.made_with().contains("follow the surface"));
+    }
+}

@@ -1064,6 +1064,7 @@ fn stress_study_on_a_modelled_cantilever() {
         loads: vec![StudyLoad::Force { faces: vec![face("+x")], force: ["0".into(), "0".into(), "-100".into()] }],
         delta_t: String::new(),
         thermal: None,
+        elements: Default::default(),
     });
     let mut e = engine();
     let scene = e.recompute(&doc);
@@ -1149,6 +1150,7 @@ fn thermal_study_and_thermal_stress_on_a_modelled_bar() {
         loads: vec![],
         delta_t: String::new(),
         thermal: Some(("heat".into(), "100".into())),
+        elements: Default::default(),
     };
     let r = construct_io::stress(&scene, &doc, &st).unwrap();
     // growth of the free end: α ∫ΔT dx = α · (ΔT_end / 2) · L (linear profile from 0)
@@ -1156,6 +1158,10 @@ fn thermal_study_and_thermal_stress_on_a_modelled_bar() {
     let tip: Vec<f64> = r.nodes.iter().zip(&r.displacement).filter(|(n, _)| n[0] == 50).map(|(_, d)| d.x).collect();
     let mean = tip.iter().sum::<f64>() / tip.len() as f64;
     assert!((mean - grow).abs() / grow < 0.03, "{mean} vs {grow}");
+    // its temperatures are on cubes: so is the study, and it says so
+    let by = construct_io::stress_answer(&scene, &doc, &st).unwrap();
+    assert!(by.kind == construct_fea::Kind::Cubes && by.notes[0].contains("heat study"), "{:?}", by.notes);
+    assert_eq!(by.max_von_mises, r.max_von_mises);
     // a thermal study on another cell size is refused rather than mismatched
     let mut bad = st.clone();
     bad.cell = "1 mm".into();
@@ -1784,7 +1790,7 @@ fn materials_of_ones_own() {
     assert_eq!(construct_io::body_finish(&doc, b), brass.1);
     // a configuration and a study hold on to it as well
     h.apply(&mut doc, &Command::CaptureConfiguration { name: "Light".into() }).unwrap();
-    let study = StressStudy { name: "Bend".into(), body: b, cell: "2".into(), material: "Shop alloy".into(), fixed: vec![], sliding: vec![], loads: vec![], delta_t: String::new(), thermal: None };
+    let study = StressStudy { name: "Bend".into(), body: b, cell: "2".into(), material: "Shop alloy".into(), fixed: vec![], sliding: vec![], loads: vec![], delta_t: String::new(), thermal: None, elements: Default::default() };
     h.apply(&mut doc, &Command::SetStudies { studies: vec![study] }).unwrap();
     let d = tmpdir("materials");
     let p = d.join("m.construct");
@@ -3158,6 +3164,7 @@ fn studies_take_weight_sliding_supports_and_far_forces() {
         loads: vec![StudyLoad::Gravity { acceleration: three("9.80665", "0", "0") }],
         delta_t: String::new(),
         thermal: None,
+        elements: Default::default(),
     };
     let mut off = hang.clone();
     off.name = "arm".into();

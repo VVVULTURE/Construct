@@ -26,6 +26,7 @@ fn document() -> (Document, BodyId) {
         loads: vec![StudyLoad::Force { faces: vec![face("+x")], force: force.map(String::from) }],
         delta_t: String::new(),
         thermal: None,
+        elements: Default::default(),
     };
     let mut down = study("down", ["0", "0", "-1000"]);
     down.loads.push(StudyLoad::Gravity { acceleration: ["0", "0", "-9.81"].map(String::from) });

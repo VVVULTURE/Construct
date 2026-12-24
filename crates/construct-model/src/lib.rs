@@ -639,6 +639,25 @@ pub struct StressStudy {
     /// temperature (°C).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub thermal: Option<(String, String)>,
+    /// What the part is divided into.
+    #[serde(default, skip_serializing_if = "StudyElements::is_auto")]
+    pub elements: StudyElements,
+}
+
+/// The elements a stress study is made with.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum StudyElements {
+    /// Those that follow the surface where the part can be filled with them, else cubes. The result says which.
+    #[default]
+    Auto,
+    Cubes,
+    Surface,
+}
+
+impl StudyElements {
+    pub fn is_auto(&self) -> bool {
+        *self == StudyElements::Auto
+    }
 }
 
 /// Faces that cannot move along some of X, Y and Z, and slide freely along the others.
