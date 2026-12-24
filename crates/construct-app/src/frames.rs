@@ -53,7 +53,7 @@ impl Screen {
             })
         };
         let many = texture(rs.target_format, gpu::MSAA, wgpu::TextureUsages::RENDER_ATTACHMENT).create_view(&Default::default());
-        let depth = texture(gpu::DEPTH, gpu::MSAA, wgpu::TextureUsages::RENDER_ATTACHMENT).create_view(&Default::default());
+        let depth = texture(gpu::DEPTH, gpu::MSAA, egui_wgpu::winit::DEPTH_USAGE).create_view(&Default::default());
         let one = texture(rs.target_format, 1, wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC);
         Screen { rs, many, depth, one }
     }
@@ -104,6 +104,42 @@ impl Screen {
     /// Draws, and gives the picture as red, green and blue.
     pub fn see(&self, a: &App) -> Vec<[u8; 3]> {
         self.draw(a);
+        self.read()
+    }
+
+    /// The whole window as eframe draws it, and its picture.
+    pub fn window(&self, r: &mut Run) -> Vec<[u8; 3]> {
+        let (rs, screen) = (&self.rs, egui_wgpu::ScreenDescriptor { size_in_pixels: SIZE, pixels_per_point: 1.0 });
+        let (jobs, mut textures) = r.painted();
+        let mut enc = rs.device.create_command_encoder(&Default::default());
+        let mut own = {
+            let mut renderer = rs.renderer.write();
+            for (id, all) in textures.set.drain() {
+                all.iter().for_each(|d| renderer.update_texture(&rs.device, &rs.queue, id, d));
+            }
+            textures.clear();
+            renderer.update_buffers(&rs.device, &rs.queue, &mut enc, &jobs, &screen)
+        };
+        {
+            let one = self.one.create_view(&Default::default());
+            let mut pass = enc
+                .begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: None,
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment { view: &self.many, resolve_target: Some(&one), ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::BLACK), store: wgpu::StoreOp::Store }, depth_slice: None })],
+                    depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment { view: &self.depth, depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(1.0), store: wgpu::StoreOp::Discard }), stencil_ops: None }),
+                    timestamp_writes: None,
+                    occlusion_query_set: None,
+                    multiview_mask: None,
+                })
+                .forget_lifetime();
+            rs.renderer.read().render(&mut pass, &jobs, &screen);
+        }
+        own.push(enc.finish());
+        rs.queue.submit(own);
+        self.read()
+    }
+
+    fn read(&self) -> Vec<[u8; 3]> {
         let [w, h] = SIZE;
         let row = (w * 4).next_multiple_of(256);
         let d = &self.rs.device;
@@ -204,6 +240,30 @@ fn a_black_picture_has_no_specks() {
     let at: Vec<usize> = (210..690).flat_map(|y| (460..940).map(move |x| y * SIZE[0] as usize + x)).collect();
     let specks = at.iter().filter(|i| (0..3).any(|k| p[**i][k].abs_diff(p[**i + 1][k]) > 4)).count();
     assert!(specks == 0 && p[at[0]].iter().max() > Some(&20), "{specks} of {} are not as the one beside them, as {:?}", at.len(), p[at[0]]);
+}
+
+/// The whole window, buttons and view, drawn as eframe does it: on OpenGL it is as on the card's
+/// own backend. The depth texture is used as egui makes the window's.
+#[test]
+fn the_whole_window_is_drawn_on_opengl() {
+    let limits = wgpu::Limits { max_texture_dimension_2d: 8192, ..wgpu::Limits::downlevel_webgl2_defaults() };
+    let seen = [wgpu::Backends::PRIMARY, wgpu::Backends::GL].map(|backends| {
+        let rs = card_with(limits.clone(), backends).filter(|rs| construct_render::gpu::can_trace(&rs.adapter))?;
+        let mut r = Run::new();
+        r.textures = Some(Default::default());
+        r.a.apply(Command::AddFeature { name: None, kind: super::logic::sized("10"), index: None });
+        r.a.wgpu = Some(rs.clone());
+        r.shown();
+        (0..5).for_each(|_| r.frame(vec![]));
+        // nothing on it can trace: that is not tried
+        assert!(r.a.card().is_none());
+        // the time it took to work out the design is written at the bottom
+        Some(Screen::new(rs).window(&mut r)[..(860 * SIZE[0]) as usize].to_vec())
+    });
+    let [Some(own), Some(gl)] = seen else { return eprintln!("not both on this computer: not tested") };
+    let other = own.iter().zip(&gl).filter(|(a, b)| (0..3).any(|k| a[k].abs_diff(b[k]) > 8)).count();
+    assert!(own.iter().collect::<std::collections::HashSet<_>>().len() > 1000);
+    assert!(other < own.len() / 200, "{other} of {} pixels are others", own.len());
 }
 
 /// A device as egui-wgpu asks the OpenGL backend for one, without storage buffers: the view

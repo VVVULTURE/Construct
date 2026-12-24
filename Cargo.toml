@@ -42,6 +42,8 @@ zune-jpeg = { version = "0.5.15", default-features = false, features = ["std"] }
 [patch.crates-io]
 ogeom-hlr = { path = "vendor/ogeom-hlr" }
 ogeom-offset = { path = "vendor/ogeom-offset" }
+# see vendor/egui-wgpu/CHANGED.md
+egui-wgpu = { path = "vendor/egui-wgpu" }
 
 [profile.dev.package."*"]
 opt-level = 2

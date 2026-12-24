@@ -9990,9 +9990,10 @@ impl App {
         self.raytrace.session = Some(RenderSession { by, cam: self.cam, target, running: true, started: std::time::Instant::now(), secs: 0.0 });
     }
 
-    /// The graphics card, if there is one that renders.
+    /// The graphics card, if there is one that renders. On OpenGL the window has it without the
+    /// means to compute.
     fn card(&self) -> Option<egui_wgpu::RenderState> {
-        self.wgpu.as_ref().filter(|rs| self.raytrace.failed.is_none() && construct_render::gpu::can_trace(&rs.adapter)).cloned()
+        self.wgpu.as_ref().filter(|rs| self.raytrace.failed.is_none() && construct_render::gpu::can_trace(&rs.adapter) && rs.device.limits().max_compute_workgroups_per_dimension > 0).cloned()
     }
 
     /// The graphics card failed: from here on renders are made on the processor.

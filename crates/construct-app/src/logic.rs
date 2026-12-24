@@ -7,6 +7,9 @@ pub(super) struct Run {
     time: f64,
     /// Where the last click was.
     pub last: egui::Pos2,
+    /// What the frames so far drew with, once `painted` is to be asked.
+    pub textures: Option<egui::TexturesDelta>,
+    shapes: Vec<egui::epaint::ClippedShape>,
 }
 
 pub(super) fn sized(side: &str) -> FeatureKind {
@@ -64,7 +67,7 @@ impl Run {
         // no test starts a program
         a.slicers = Some(vec![]);
         a.recovery = crate::recovery::Copies::new(Some(copies()), folder("old"));
-        Run { a, ctx, time: 0.0, last: egui::Pos2::ZERO }
+        Run { a, ctx, time: 0.0, last: egui::Pos2::ZERO, textures: None, shapes: vec![] }
     }
     fn add(&mut self, side: &str) -> FeatureId {
         self.a.apply(Command::AddFeature { name: None, kind: sized(side), index: None }).unwrap().feature.unwrap()
@@ -85,7 +88,16 @@ impl Run {
         self.time += 0.1;
         let raw = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1400.0, 900.0))), time: Some(self.time), focused: true, events, ..Default::default() };
         let a = &mut self.a;
-        self.ctx.run_ui(raw, |ui| eframe::App::ui(a, ui, &mut eframe::Frame::_new_kittest())).textures_delta.clear();
+        let mut out = self.ctx.run_ui(raw, |ui| eframe::App::ui(a, ui, &mut eframe::Frame::_new_kittest()));
+        match &mut self.textures {
+            Some(all) => all.append(std::mem::take(&mut out.textures_delta)),
+            None => out.textures_delta.clear(),
+        }
+        self.shapes = std::mem::take(&mut out.shapes);
+    }
+    /// The last frame, as egui's renderer takes it: triangles, and every texture since the start.
+    pub fn painted(&mut self) -> (Vec<egui::ClippedPrimitive>, egui::TexturesDelta) {
+        (self.ctx.tessellate(std::mem::take(&mut self.shapes), 1.0), self.textures.take().expect("asked for before the first frame"))
     }
     pub fn key(&mut self, key: egui::Key, modifiers: egui::Modifiers) {
         for pressed in [true, false] {
