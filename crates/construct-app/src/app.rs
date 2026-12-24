@@ -2081,7 +2081,7 @@ impl App {
                     self.error("This needs two sketches (two sections, or a profile and a path).");
                 } else if t == "surf_loft" {
                     let sections = sk[sk.len() - 2..].iter().map(|s| (*s, vec![])).collect();
-                    self.open_dialog(FeatureKind::SurfaceLoft { sections, ruled: false }, Field::None);
+                    self.open_dialog(FeatureKind::SurfaceLoft { sections, ruled: false, closed: false, rails: vec![] }, Field::None);
                 } else {
                     self.open_dialog(FeatureKind::SurfaceSweep { sketch: sk[sk.len() - 2], curves: vec![], path_sketch: sk[sk.len() - 1], path_curves: vec![] }, Field::None);
                 }
@@ -6881,12 +6881,19 @@ impl App {
                             _ => {}
                         }
                     }
-                    FeatureKind::SurfaceLoft { sections, ruled } => {
+                    FeatureKind::SurfaceLoft { sections, ruled, closed, rails } => {
+                        field_btn(ui, Field::Curves(paths::SECTIONS), format!("Sections: {}", sections.len()), &mut d);
                         let mut drop = None;
                         for (i, sec) in sections.iter_mut().enumerate() {
                             ui.push_id(("surf-loft-sec", i), |ui| {
                                 ui.horizontal(|ui| {
-                                    changed |= sketch_combo(ui, &mut sec.0, &sketches);
+                                    if sketch_combo(ui, &mut sec.0, &sketches) {
+                                        sec.1.clear();
+                                        changed = true;
+                                    }
+                                    if !sec.1.is_empty() {
+                                        ui.label(RichText::new(format!("{} curve{}", sec.1.len(), if sec.1.len() == 1 { "" } else { "s" })).weak());
+                                    }
                                     if ui.small_button("×").on_hover_text("remove this section").clicked() {
                                         drop = Some(i);
                                     }
@@ -6906,7 +6913,8 @@ impl App {
                             changed = true;
                         }
                         changed |= ui.checkbox(ruled, "Ruled (straight between sections)").changed();
-                        ui.label(RichText::new("Each section uses all of its sketch's curves, open or closed.").weak().small());
+                        changed |= paths::rails_ui(ui, rails, closed, ruled, sections.len(), &mut d.field, &mut split_marks);
+                        ui.label(RichText::new("With Sections or Rails chosen, click curves in the view; again takes one out. Two curves and two rails that meet at their ends make a surface within four edges.").weak().small());
                     }
                     FeatureKind::SurfaceSweep { sketch, path_sketch, .. } => {
                         ui.push_id("surf-sweep-prof", |ui| changed |= sketch_combo(ui, sketch, &sketches));

@@ -735,7 +735,7 @@ pub trait KernelSession: Send {
     }
     /// A sheet lofted through chains of curves (open or closed), straight between them when
     /// `ruled`.
-    fn sheet_loft(&mut self, _sections: &[(Frame3, Vec<PSeg>)], _ruled: bool) -> KResult<OpOut> {
+    fn sheet_loft(&mut self, _sections: &[(Frame3, Vec<PSeg>)], _how: &LoftHow) -> KResult<OpOut> {
         Err(KernelError::Unsupported("surface loft".into()))
     }
     /// A sheet swept from a chain of curves along a path.

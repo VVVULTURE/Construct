@@ -2257,7 +2257,7 @@ fn surface_loft_ruled_and_sweep() {
     c2.add_circle([0.0, 0.0], 10.0);
     let s1 = sketch_on(&mut doc, &mut h, PlaneRef::Origin(OriginPlane::XY), c1);
     let s2 = sketch_on(&mut doc, &mut h, PlaneRef::Construction(up), c2);
-    let frustum = add(&mut doc, &mut h, FeatureKind::SurfaceLoft { sections: vec![(s1, vec![]), (s2, vec![])], ruled: true });
+    let frustum = add(&mut doc, &mut h, FeatureKind::SurfaceLoft { sections: vec![(s1, vec![]), (s2, vec![])], ruled: true, closed: false, rails: vec![] });
     // ruled between two parallel 10 mm lines, 5 apart sideways and 10 up: a flat strip
     let mut l1 = Sketch2d::default();
     l1.add_line_xy([50.0, 0.0], [60.0, 0.0]);
@@ -2265,7 +2265,7 @@ fn surface_loft_ruled_and_sweep() {
     l2.add_line_xy([50.0, 5.0], [60.0, 5.0]);
     let sl1 = sketch_on(&mut doc, &mut h, PlaneRef::Origin(OriginPlane::XY), l1);
     let sl2 = sketch_on(&mut doc, &mut h, PlaneRef::Construction(up), l2);
-    let strip = add(&mut doc, &mut h, FeatureKind::SurfaceLoft { sections: vec![(sl1, vec![]), (sl2, vec![])], ruled: true });
+    let strip = add(&mut doc, &mut h, FeatureKind::SurfaceLoft { sections: vec![(sl1, vec![]), (sl2, vec![])], ruled: true, closed: false, rails: vec![] });
     // a 10 mm line along Y swept along a quarter arc of radius 20 in the XZ plane
     let mut prof = Sketch2d::default();
     prof.add_line_xy([0.0, -5.0], [0.0, 5.0]);
@@ -2284,7 +2284,7 @@ fn surface_loft_ruled_and_sweep() {
     let r0 = ring(&mut doc, &mut h, PlaneRef::Origin(OriginPlane::XY));
     let r1 = ring(&mut doc, &mut h, PlaneRef::Construction(up));
     let r2 = ring(&mut doc, &mut h, PlaneRef::Construction(up2));
-    let tube = add(&mut doc, &mut h, FeatureKind::SurfaceLoft { sections: vec![(r0, vec![]), (r1, vec![]), (r2, vec![])], ruled: false });
+    let tube = add(&mut doc, &mut h, FeatureKind::SurfaceLoft { sections: vec![(r0, vec![]), (r1, vec![]), (r2, vec![])], ruled: false, closed: false, rails: vec![] });
     let mut e = engine();
     let s = e.recompute(&doc);
     assert_eq!(s.errors(), 0, "{:?}", s.status);
@@ -5741,7 +5741,7 @@ fn untrim_makes_faces_whole() {
         sk.add_line_xy([300.0, z0], [320.0, z1]);
         sketch_on(&mut doc, &mut h, PlaneRef::Construction(pl), sk)
     }).collect();
-    let free = BodyId(add(&mut doc, &mut h, FeatureKind::SurfaceLoft { sections: ids.iter().map(|i| (*i, vec![])).collect(), ruled: false }), 0);
+    let free = BodyId(add(&mut doc, &mut h, FeatureKind::SurfaceLoft { sections: ids.iter().map(|i| (*i, vec![])).collect(), ruled: false, closed: false, rails: vec![] }), 0);
     let s = e.recompute(&doc);
     assert_eq!(s.errors(), 0, "{:?}", s.status);
     let full = sheet_area(&s, free);
@@ -6736,4 +6736,88 @@ fn designs_from_before_find_the_faces_of_a_pattern() {
             assert!((middle.abs() - x).abs() < 10.0, "clicked at {x}, found at {middle}");
         }
     }
+}
+
+/// Surfaces within curves that cross: a saddle from four straight edges, a half pipe from two
+/// lines and two arcs, a rail through the middle, a ring; and what cannot be.
+#[test]
+fn a_surface_follows_its_rails() {
+    use glam::DVec3;
+    let at = |doc: &mut Document, h: &mut History, plane: OriginPlane, offset: f64, draw: &dyn Fn(&mut Sketch2d)| {
+        let p = add(doc, h, FeatureKind::ConstructionPlane { base: PlaneRef::Origin(plane), offset: offset.to_string() });
+        let mut s = Sketch2d::default();
+        draw(&mut s);
+        sketch_on(doc, h, PlaneRef::Construction(p), s)
+    };
+    let rail = |sketch| PathRef { sketch, curves: vec![] };
+    let loft = |a: &[FeatureId], rails: &[FeatureId]| FeatureKind::SurfaceLoft { sections: a.iter().map(|s| (*s, vec![])).collect(), ruled: false, closed: false, rails: rails.iter().map(|r| rail(*r)).collect() };
+    // where a point of each plane's sketch is
+    let (mut doc, mut h) = (Document::new("rails"), History::new());
+    let probe = [(DVec3::Y, DVec3::Z), (DVec3::X, DVec3::Z)].map(|(x, y)| construct_geom::Frame3 { origin: DVec3::ZERO, x, y });
+    let to = |f: &construct_geom::Frame3, p: DVec3| { let d = p - f.origin; [d.dot(f.x), d.dot(f.y)] };
+    let side = |f: usize, p: DVec3| probe[f].normalized().z().dot(p);
+    let line = |doc: &mut Document, h: &mut History, f: usize, a: DVec3, b: DVec3| {
+        let plane = [OriginPlane::YZ, OriginPlane::XZ][f];
+        at(doc, h, plane, side(f, a), &|s| { s.add_line_xy(to(&probe[f], a), to(&probe[f], b)); })
+    };
+    // z = x/2 + y/2 - xy/10 over a square of 10
+    let z = |x: f64, y: f64| x / 2.0 + y / 2.0 - x * y / 10.0;
+    let c = |x: f64, y: f64| DVec3::new(x, y, z(x, y));
+    let (a, b) = (line(&mut doc, &mut h, 0, c(0.0, 0.0), c(0.0, 10.0)), line(&mut doc, &mut h, 0, c(10.0, 0.0), c(10.0, 10.0)));
+    let (u, v) = (line(&mut doc, &mut h, 1, c(0.0, 0.0), c(10.0, 0.0)), line(&mut doc, &mut h, 1, c(0.0, 10.0), c(10.0, 10.0)));
+    let saddle = add(&mut doc, &mut h, loft(&[a, b], &[u, v]));
+    let mut e = engine();
+    let s = e.recompute(&doc);
+    assert_eq!(s.errors(), 0, "{:?}", s.status);
+    let n = 400;
+    let mut want = 0.0;
+    for i in 0..n {
+        for j in 0..n {
+            let (x, y) = ((i as f64 + 0.5) * 10.0 / n as f64, (j as f64 + 0.5) * 10.0 / n as f64);
+            want += (1.0 + (0.5 - y / 10.0).powi(2) + (0.5 - x / 10.0).powi(2)).sqrt() * (10.0 / n as f64).powi(2);
+        }
+    }
+    let got = sheet_area(&s, BodyId(saddle, 0));
+    assert!((got - want).abs() < 1e-4, "{got} {want}");
+    for p in &s.body(BodyId(saddle, 0)).unwrap().mesh.positions {
+        assert!((p[2] as f64 - z(p[0] as f64, p[1] as f64)).abs() < 1e-5, "{p:?}");
+    }
+    // a rail more, through the middle of the first two and up between them
+    let mid = {
+        let f = probe[1];
+        let (p, q, m) = (to(&f, DVec3::new(0.0, 5.0, z(0.0, 5.0))), to(&f, DVec3::new(10.0, 5.0, z(10.0, 5.0))), to(&f, DVec3::new(5.0, 5.0, 6.0)));
+        at(&mut doc, &mut h, OriginPlane::XZ, side(1, DVec3::new(0.0, 5.0, 0.0)), &|s| { s.add_spline(&[p, m, q], false); })
+    };
+    Command::EditFeature { id: saddle, kind: loft(&[a, b], &[u, mid, v]) }.apply(&mut doc).unwrap();
+    let s = e.recompute(&doc);
+    assert_eq!(s.errors(), 0, "{:?}", s.status);
+    let m = &s.body(BodyId(saddle, 0)).unwrap().mesh;
+    let top = m.positions.iter().map(|p| p[2]).fold(0.0, f32::max);
+    assert!((top - 6.0).abs() < 0.05, "{top}");
+    // its outline is the same four edges
+    let on = |p: &[f32; 3]| p[0].abs() < 1e-4 || (p[0] - 10.0).abs() < 1e-4 || p[1].abs() < 1e-4 || (p[1] - 10.0).abs() < 1e-4;
+    assert!(m.positions.iter().filter(|p| on(p)).all(|p| (p[2] as f64 - z(p[0] as f64, p[1] as f64)).abs() < 1e-4 || (p[1] - 5.0).abs() > 1e-3));
+    // a rail that passes the second line by
+    let short = line(&mut doc, &mut h, 1, c(0.0, 0.0), DVec3::new(9.0, 0.0, 4.0));
+    let told = |doc: &mut Document, e: &mut Engine, kind| { Command::EditFeature { id: saddle, kind }.apply(doc).unwrap(); let s = e.recompute(doc); s.status[&saddle].errors.join("; ") };
+    let t = told(&mut doc, &mut e, loft(&[a, b], &[short, v]));
+    assert!(t.contains("has to cross the outline"), "{t}");
+    let FeatureKind::SurfaceLoft { sections, rails, .. } = loft(&[a, b], &[u, v]) else { unreachable!() };
+    let t = told(&mut doc, &mut e, FeatureKind::SurfaceLoft { sections: sections.clone(), ruled: true, closed: false, rails });
+    assert!(t.contains("neither ruled nor closed"), "{t}");
+    let t = told(&mut doc, &mut e, FeatureKind::SurfaceLoft { sections, ruled: false, closed: true, rails: vec![] });
+    assert!(t.contains("three sections"), "{t}");
+
+    // four circles round an axis, closed: near a ring
+    let (mut doc, mut h) = (Document::new("ring"), History::new());
+    let mut secs = vec![];
+    for (f, sign) in [(1, 1.0), (0, 1.0), (1, -1.0), (0, -1.0)] {
+        let out = [DVec3::Y, DVec3::X][f] * 20.0 * sign;
+        secs.push((at(&mut doc, &mut h, [OriginPlane::YZ, OriginPlane::XZ][f], 0.0, &|s| { s.add_circle(to(&probe[f], out), 5.0); }), vec![]));
+    }
+    let ring = add(&mut doc, &mut h, FeatureKind::SurfaceLoft { sections: secs, ruled: false, closed: true, rails: vec![] });
+    let s = e.recompute(&doc);
+    assert_eq!(s.errors(), 0, "{:?}", s.status);
+    let (got, torus) = (sheet_area(&s, BodyId(ring, 0)), 4.0 * PI * PI * 100.0);
+    assert!((got / torus - 1.0).abs() < 0.03, "{got} {torus}");
 }

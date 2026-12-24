@@ -4731,14 +4731,21 @@ impl Engine {
                 }
                 st.meshes.insert(*body, Arc::new(MeshBody { positions: out.positions, indices: out.indices, groups }));
             }
-            FeatureKind::SurfaceLoft { sections, ruled } => {
+            FeatureKind::SurfaceLoft { sections, ruled, closed, rails } => {
                 let mut secs = Vec::new();
                 for (sketch, curves) in sections {
                     let sk = st.sketches.get(sketch).ok_or_else(|| format!("sketch {sketch} is not available"))?.clone();
                     let chain = sk.sketch.chain(&all_if_empty(&sk.sketch, curves))?;
                     secs.push((sk.frame, chain.iter().map(to_pseg).collect::<Vec<PSeg>>()));
                 }
-                let out = self.kernel.sheet_loft(&crate::loft::aligned(&secs), *ruled).map_err(ke)?;
+                let secs = crate::loft::aligned(&secs);
+                let mut how = LoftHow { ruled: *ruled, closed: *closed, ..Default::default() };
+                if let [first, .., last] = &secs[..] {
+                    for r in rails {
+                        how.rails.push(crate::loft::from_near(&self.path(st, r)?, crate::loft::middle(first), crate::loft::middle(last)));
+                    }
+                }
+                let out = self.kernel.sheet_loft(&secs, &how).map_err(|e| loft_error(ke(e), &how))?;
                 let names = self.name(fid, &out, vec![])?;
                 let id = Self::new_body_id(st, fid);
                 st.bodies.insert(id, BodyState { h: out.body, names });

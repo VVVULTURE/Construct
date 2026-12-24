@@ -1597,6 +1597,12 @@ pub enum FeatureKind {
         /// (sketch, curves; empty = all of the sketch's curves)
         sections: Vec<(FeatureId, Vec<u32>)>,
         ruled: bool,
+        /// From the last section back to the first.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        closed: bool,
+        /// Curves the surface follows; each crosses every section.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        rails: Vec<PathRef>,
     },
     /// A surface swept from a profile chain along a path chain.
     SurfaceSweep {
@@ -2812,7 +2818,7 @@ impl FeatureKind {
                 }
                 d.extend(targets.iter().map(|b| b.0));
             }
-            FeatureKind::SurfaceLoft { sections, .. } => d.extend(sections.iter().map(|s| s.0)),
+            FeatureKind::SurfaceLoft { sections, rails, .. } => d.extend(sections.iter().map(|s| s.0).chain(rails.iter().map(|r| r.sketch))),
             FeatureKind::MeshEdit { body, op } => {
                 d.insert(body.0);
                 if let MeshOp::PlaneCut { plane: p, .. } = op {

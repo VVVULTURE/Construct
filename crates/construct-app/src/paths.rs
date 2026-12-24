@@ -9,6 +9,8 @@ pub(super) const PATH: u8 = 0;
 pub(super) const GUIDE: u8 = 1;
 pub(super) const RAILS: u8 = 2;
 pub(super) const CENTRE: u8 = 3;
+/// The curves of a Surface Loft.
+pub(super) const SECTIONS: u8 = 4;
 
 /// A curve and all that is joined to it end to end, as a path; the curve alone where the others
 /// branch. None listed stands for all of the sketch's.
@@ -59,9 +61,14 @@ impl App {
             (FeatureKind::Sweep { way, .. }, Field::Curves(GUIDE)) => on(&mut way.guide),
             (FeatureKind::Loft { way, .. }, Field::Curves(CENTRE)) => on(&mut way.centre),
             // clicked again it is taken out
-            (FeatureKind::Loft { way, .. }, Field::Curves(RAILS)) => match way.rails.iter().position(|r| *r == path) {
-                Some(i) => drop(way.rails.remove(i)),
-                None => way.rails.push(path),
+            (FeatureKind::Loft { way: LoftWay { rails, .. }, .. } | FeatureKind::SurfaceLoft { rails, .. }, Field::Curves(RAILS)) => match rails.iter().position(|r| *r == path) {
+                Some(i) => drop(rails.remove(i)),
+                None => rails.push(path),
+            },
+            (FeatureKind::SurfaceLoft { sections, .. }, Field::Curves(SECTIONS)) => match sections.iter().position(|s| s.0 == path.sketch && s.1 == path.curves) {
+                Some(i) if sections.len() > 2 => drop(sections.remove(i)),
+                Some(_) => return,
+                None => sections.push((path.sketch, path.curves)),
             },
             _ => return,
         }
@@ -72,7 +79,12 @@ impl App {
     /// The curves of the open dialog's paths.
     pub(super) fn path_parts(&self) -> Vec<Sel> {
         let (Some(d), Some(sc)) = (&self.dialog, &self.scene) else { return vec![] };
+        let of: Vec<PathRef>;
         let all: Vec<&PathRef> = match &d.kind {
+            FeatureKind::SurfaceLoft { sections, rails, .. } => {
+                of = sections.iter().map(|(sketch, curves)| PathRef { sketch: *sketch, curves: curves.clone() }).chain(rails.iter().cloned()).collect();
+                of.iter().collect()
+            }
             FeatureKind::Sweep { path, way, .. } => [path].into_iter().chain(&way.guide).collect(),
             FeatureKind::Pipe { path, .. } => vec![path],
             FeatureKind::Loft { way, .. } => way.rails.iter().chain(&way.centre).collect(),
@@ -115,6 +127,36 @@ pub(super) fn sweep_ui(doc: &Document, sc: Option<&Scene>, ui: &mut egui::Ui, wa
             text.clear();
             changed = true;
         }
+    }
+    changed
+}
+
+/// Rails of a Surface Loft, and whether it closes on itself.
+pub(super) fn rails_ui(ui: &mut egui::Ui, rails: &mut Vec<PathRef>, closed: &mut bool, ruled: &bool, sections: usize, field: &mut Field, marks: &mut Vec<(String, egui::Rect)>) -> bool {
+    let mut changed = false;
+    if !*ruled && !*closed {
+        ui.horizontal(|ui| {
+            let r = ui.selectable_label(*field == Field::Curves(RAILS), if rails.is_empty() { "Rails: none".into() } else { format!("Rails: {}", rails.len()) }).on_hover_text("click, then click curves in the view that cross every section; again takes one out");
+            marks.push(("loft-rails".into(), r.rect));
+            if r.clicked() {
+                *field = Field::Curves(RAILS);
+            }
+            if !rails.is_empty() && ui.small_button("×").on_hover_text("no rails").clicked() {
+                rails.clear();
+                changed = true;
+            }
+        });
+    } else if !rails.is_empty() {
+        rails.clear();
+        changed = true;
+    }
+    if rails.is_empty() && sections > 2 {
+        let r = ui.checkbox(closed, "Close: from the last section back to the first");
+        marks.push(("loft-closed".into(), r.rect));
+        changed |= r.changed();
+    } else if *closed {
+        *closed = false;
+        changed = true;
     }
     changed
 }
@@ -258,6 +300,41 @@ mod tests {
         for _ in 0..4 {
             r.frame(vec![]);
         }
+    }
+
+    /// A surface within four edges: two arches and two rails, all clicked in the view.
+    #[test]
+    fn a_surface_loft_takes_sections_and_rails_from_clicks() {
+        let mut r = Run::new();
+        // two lines over the ground, and over them two half circles from one to the other
+        let ground = PlaneRef::Origin(OriginPlane::XY);
+        let lines = sketch(&mut r, ground, &|s| {
+            s.add_line_xy([-10.0, 0.0], [-10.0, 30.0]);
+            s.add_line_xy([10.0, 0.0], [10.0, 30.0]);
+        });
+        let arch = |s: &mut Sketch2d| { s.add_arc([0.0, 0.0], 10.0, 0.0, std::f64::consts::PI); };
+        sketch(&mut r, PlaneRef::Origin(OriginPlane::XZ), &arch);
+        let far = r.a.apply(Command::AddFeature { name: None, kind: FeatureKind::ConstructionPlane { base: PlaneRef::Origin(OriginPlane::XZ), offset: "-30".into() }, index: None }).unwrap().feature.unwrap();
+        sketch(&mut r, PlaneRef::Construction(far), &arch);
+        open(&mut r, "surf_loft");
+        let kind = |r: &Run| r.a.dialog.as_ref().unwrap().kind.clone();
+        // it begins with the last two sketches: the arches; the lines become its rails
+        r.click("loft-rails");
+        r.shown();
+        r.click_on(DVec3::new(-10.0, 15.0, 0.0));
+        r.shown();
+        r.frame(vec![]);
+        r.click_on(DVec3::new(10.0, 15.0, 0.0));
+        r.shown();
+        let FeatureKind::SurfaceLoft { sections, rails, .. } = kind(&r) else { panic!() };
+        assert!(sections.len() == 2 && rails.len() == 2 && rails.iter().all(|p| p.sketch == lines && p.curves.len() == 1), "{sections:?} {rails:?}");
+        let s = r.a.scene.as_ref().unwrap();
+        assert_eq!(s.errors(), 0, "{:?}", s.status);
+        let SceneBodyKind::Sheet { area, .. } = &s.bodies[0].kind else { panic!("{:?}", s.bodies[0].kind) };
+        assert!((area - 300.0 * std::f64::consts::PI).abs() < 0.05, "{area}");
+        r.key(egui::Key::Enter, Default::default());
+        r.shown();
+        assert!(r.a.dialog.is_none() && r.a.scene.as_ref().unwrap().bodies.len() == 1);
     }
 
     /// Rails and a centreline are clicked in the view, and clicked again are out.

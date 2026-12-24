@@ -2741,9 +2741,18 @@ impl KernelSession for OgeomSession {
         self.sheet_out(built, &tagged)
     }
 
-    fn sheet_loft(&mut self, sections: &[(Frame3, Vec<PSeg>)], ruled: bool) -> KResult<OpOut> {
+    fn sheet_loft(&mut self, sections: &[(Frame3, Vec<PSeg>)], how: &LoftHow) -> KResult<OpOut> {
         if sections.len() < 2 {
             return Err(KernelError::Invalid("a loft needs at least two sections".into()));
+        }
+        if how.closed && sections.len() < 3 {
+            return Err(KernelError::Invalid("a loft that closes on itself needs at least three sections".into()));
+        }
+        if !how.rails.is_empty() && (how.ruled || how.closed) {
+            return Err(KernelError::Invalid("with rails a loft is neither ruled nor closed on itself".into()));
+        }
+        if how.ends != [None, None] || how.on != [None, None] || how.centre.is_some() {
+            return Err(KernelError::Invalid("a loft of surfaces takes no centreline or directions at its ends".into()));
         }
         let mut wires = Vec::new();
         let mut first = Vec::new();
@@ -2758,7 +2767,12 @@ impl KernelSession for OgeomSession {
             }
             wires.push(w.shape);
         }
-        let built = ogeom::offset::make_loft_surface(&mut self.model, &wires, false, &[], ruled, T).map_err(err)?;
+        let mut rails = Vec::new();
+        for (fr, segs) in &how.rails {
+            let segs: Vec<PSeg> = segs.iter().map(unweighted).collect();
+            rails.push(self.path_wire(fr, &segs)?);
+        }
+        let built = ogeom::offset::make_loft_surface(&mut self.model, &wires, how.closed, &rails, how.ruled, T).map_err(err)?;
         self.sheet_out(built, &first)
     }
 
