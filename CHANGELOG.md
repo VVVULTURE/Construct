@@ -116,6 +116,7 @@ Every push to `main` publishes a GitHub Release, versioned `<crate version>.<bui
 * Storyboards of large designs play smoothly: parts are drawn at another place instead of being made there anew.
 * Simulation has a tab Join: the lightest part between chosen places, from nothing, for several materials, ways of making and thicknesses side by side. The wishes of Lightest are saved.
 * Fixed: copies of bodies with a ring joined to them were damaged (edges off by up to 10 mm), could not be cut, and took a minute to check. Mirrored, scaled and stretched ones too.
+* Parts made by Join can be added as a solid: a form whose cage can be edited, joined with the parts it lies between.
 * Parts made by Join are smooth: holes, flat sides and distances to stay clear are exact, plates have straight cut sides, and the figures are those of the smooth part.
 * Fixed: Save G-code refused programs for parts whose floors lie between two thousandths of a millimetre.
 * Create Form: forms of many faces are made in a third of the time, and one that passes through itself says so.
