@@ -53,6 +53,7 @@ struct Params {
     misc: [f32; 4],    // x: extent, y: ground reflection, z: exposure, w: node count
     lens: [f32; 4],    // x: lens radius, y: focus distance
     dims: [u32; 4],    // width, height, samples so far, samples this dispatch
+    lamps: [[f32; 4]; 2 * crate::LIGHTS], // place (w: radius) and strength × distance², lens.z of them
 }
 
 /// A progressive GPU render of one scene at one size.
@@ -68,6 +69,8 @@ pub struct GpuTracer {
     width: u32,
     height: u32,
     samples: u32,
+    /// The middle of the model, which the lights go by.
+    centre: Vec3,
 }
 
 fn v4(v: Vec3, w: f32) -> [f32; 4] {
@@ -197,7 +200,7 @@ impl GpuTracer {
         base.misc = [scene.extent, 0.0, 1.0, scene.nodes.len() as f32];
         base.ground[3] = scene.ground_z;
         base.dims = [width, height, 0, 1];
-        Ok(GpuTracer { device: device.clone(), queue: queue.clone(), pipeline, bind, params, acc, out, base, width, height, samples: 0 })
+        Ok(GpuTracer { device: device.clone(), queue: queue.clone(), pipeline, bind, params, acc, out, base, width, height, samples: 0, centre: scene.centre })
     }
 
     pub fn size(&self) -> (u32, u32) {
@@ -238,7 +241,13 @@ impl GpuTracer {
         p.misc[1] = s.ground_reflection.clamp(0.0, 1.0);
         p.misc[2] = s.exposure;
         let focus = s.focus_distance.unwrap_or((cam.target - cam.eye).length()).max(1e-6);
-        p.lens = [s.depth_of_field.max(0.0) * focus, focus, 0.0, 0.0];
+        p.lamps = [[0.0; 4]; 2 * crate::LIGHTS];
+        let mut n = 0;
+        for l in crate::lamps(s, self.centre, p.misc[0]) {
+            (p.lamps[2 * n], p.lamps[2 * n + 1]) = (v4(l.at, l.radius), v4(l.power, 0.0));
+            n += 1;
+        }
+        p.lens = [s.depth_of_field.max(0.0) * focus, focus, n as f32, 0.0];
         self.samples = 0;
         let mut enc = self.device.create_command_encoder(&Default::default());
         enc.clear_buffer(&self.acc, 0, None);

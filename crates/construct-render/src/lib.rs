@@ -360,6 +360,8 @@ impl Environment {
 
 #[derive(Debug, Clone, Copy)]
 pub struct Settings {
+    /// Lights besides the sun.
+    pub lights: [Option<Light>; LIGHTS],
     pub width: usize,
     pub height: usize,
     /// Samples per pixel.
@@ -411,6 +413,7 @@ impl Settings {
 impl Default for Settings {
     fn default() -> Self {
         Settings {
+            lights: [None; LIGHTS],
             width: 960,
             height: 640,
             samples: 16,
@@ -429,6 +432,88 @@ impl Default for Settings {
             threads: std::thread::available_parallelism().map(|n| n.get().saturating_sub(1).max(1)).unwrap_or(2),
         }
     }
+}
+
+/// The most lights a render may have besides the sun.
+pub const LIGHTS: usize = 4;
+
+/// A round light aimed at the model from any side; it falls off with the square of the
+/// distance and is not seen itself. Its place and size go by the model's, so it suits any.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Light {
+    /// Degrees round Z from +X, and above the level of the model's middle.
+    pub azimuth: f32,
+    pub elevation: f32,
+    /// From the model's middle, in lengths of the model's diagonal.
+    pub distance: f32,
+    /// Its radius, in the same measure: larger gives softer shadows.
+    pub radius: f32,
+    /// Linear RGB, 0..1.
+    pub color: Vec3,
+    /// How bright it is at the model's middle, on the scale of the sun's strength.
+    pub strength: f32,
+}
+
+impl Default for Light {
+    fn default() -> Self {
+        Light { azimuth: 30.0, elevation: 35.0, distance: 1.5, radius: 0.2, color: Vec3::ONE, strength: 1.0 }
+    }
+}
+
+impl Light {
+    /// From azimuth, elevation, distance, radius and strength with commas between, and perhaps
+    /// a colour as RRGGBB; `None` if that is not what it says or no light can be so.
+    pub fn parse(text: &str) -> Option<Light> {
+        let parts: Vec<&str> = text.split(',').map(str::trim).collect();
+        let n: Vec<f32> = parts.iter().take(5).map(|p| p.parse().ok()).collect::<Option<_>>()?;
+        let color = match parts.get(5).map(|c| c.trim_start_matches('#')) {
+            None => Vec3::ONE,
+            Some(c) if c.len() == 6 && c.bytes().all(|b| b.is_ascii_hexdigit()) => {
+                let v = u32::from_str_radix(c, 16).ok()?;
+                Light::linear([(v >> 16) as u8, (v >> 8) as u8, v as u8])
+            }
+            Some(_) => return None,
+        };
+        let l = Light { azimuth: *n.first()?, elevation: *n.get(1)?, distance: *n.get(2)?, radius: *n.get(3)?, strength: *n.get(4)?, color };
+        (parts.len() <= 6 && l.is_valid()).then_some(l)
+    }
+
+    /// A colour as shown on a screen, for `color`.
+    pub fn linear(rgb: [u8; 3]) -> Vec3 {
+        Vec3::from(rgb.map(|c| (c as f32 / 255.0).powf(2.2)))
+    }
+
+    /// Whether every number is one a render can use.
+    pub fn is_valid(&self) -> bool {
+        let all = [self.azimuth, self.elevation, self.distance, self.radius, self.strength, self.color.x, self.color.y, self.color.z];
+        all.iter().all(|x| x.is_finite()) && self.distance > 0.0 && self.distance <= 100.0 && self.radius >= 0.0 && self.radius < self.distance && self.strength >= 0.0 && self.color.min_element() >= 0.0
+    }
+
+    /// Where it stands beside a model, its radius, and its strength times the distance squared.
+    fn stand(&self, centre: Vec3, extent: f32) -> Lamp {
+        let (az, el, far) = (self.azimuth.to_radians(), self.elevation.to_radians(), self.distance * extent);
+        Lamp { at: centre + Vec3::new(el.cos() * az.cos(), el.cos() * az.sin(), el.sin()) * far, radius: self.radius * extent, power: self.color * (self.strength * far * far) }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Lamp {
+    at: Vec3,
+    radius: f32,
+    power: Vec3,
+}
+
+impl Lamp {
+    /// The way to it from `p`, how far it is, and how bright it is there facing it.
+    fn seen(&self, p: Vec3) -> (Vec3, f32, Vec3) {
+        let (to, far) = (self.at - p, self.at.distance(p));
+        (to / far.max(1e-9), far, self.power / (far * far).max(self.radius * self.radius).max(1e-9))
+    }
+}
+
+/// The lights that can be used, standing beside the model.
+fn lamps(s: &Settings, centre: Vec3, extent: f32) -> impl Iterator<Item = Lamp> {
+    s.lights.iter().flatten().filter(|l| l.is_valid()).map(move |l| l.stand(centre, extent))
 }
 
 /// An 8-bit RGBA image, top row first.
@@ -504,6 +589,7 @@ pub struct Scene {
     finishes: Vec<Finish>,
     ground_z: f32,
     extent: f32,
+    centre: Vec3,
 }
 
 struct Hit {
@@ -564,6 +650,7 @@ impl Scene {
             finishes: meshes.iter().map(|m| m.finish).collect(),
             ground_z: mn.z - (mx - mn).length() * 1e-4,
             extent: (mx - mn).length().max(1e-3),
+            centre: (mn + mx) / 2.0,
         };
         s.build();
         s
@@ -681,12 +768,12 @@ impl Scene {
     }
 
     /// How much light gets through along a ray: 1 when clear, 0 when blocked, between for
-    /// light passing through clear bodies (tinted by their colour).
-    fn transmittance(&self, o: Vec3, d: Vec3, eps: f32) -> Vec3 {
-        let mut o = o;
+    /// light passing through clear bodies (tinted by their colour); nothing past `far` counts.
+    fn transmittance(&self, o: Vec3, d: Vec3, eps: f32, far: f32) -> Vec3 {
+        let (mut o, mut far) = (o, far);
         let mut tr = Vec3::ONE;
         for _ in 0..8 {
-            let Some((i, t, ..)) = self.trace_tri(o, d, f32::INFINITY) else { return tr };
+            let Some((i, t, ..)) = self.trace_tri(o, d, far) else { return tr };
             let m = self.tris[i].mesh as usize;
             let f = self.finishes[m];
             if f.transmission <= 0.0 {
@@ -698,6 +785,7 @@ impl Scene {
                 return Vec3::ZERO;
             }
             o += d * (t + eps);
+            far -= t + eps;
         }
         tr
     }
@@ -773,6 +861,21 @@ fn sun_sample(s: &Settings, r: &mut Rng) -> Vec3 {
     (s.sun + t * (rad * phi.cos()) + b * (rad * phi.sin())).normalize()
 }
 
+/// What the lights besides the sun give at `p`, each from a point of its disc.
+fn lamp_light(sc: &Scene, s: &Settings, p: Vec3, n: Vec3, eps: f32, r: &mut Rng) -> Vec3 {
+    let mut sum = Vec3::ZERO;
+    for l in lamps(s, sc.centre, sc.extent) {
+        let (t, b) = basis(l.seen(p).0);
+        let (rad, phi) = (l.radius * r.next().sqrt(), std::f32::consts::TAU * r.next());
+        let (d, far, light) = Lamp { at: l.at + t * (rad * phi.cos()) + b * (rad * phi.sin()), ..l }.seen(p);
+        let ndl = n.dot(d);
+        if ndl > 0.0 {
+            sum += sc.transmittance(p, d, eps, far) * light * ndl;
+        }
+    }
+    sum
+}
+
 /// A direction around `r` spread by roughness (a cosine-power lobe).
 fn glossy_dir(r: Vec3, n: Vec3, rough: f32, rng: &mut Rng) -> Vec3 {
     if rough < 0.01 {
@@ -810,7 +913,7 @@ fn radiance(sc: &Scene, s: &Settings, o: Vec3, d: Vec3, r: &mut Rng, depth: u32)
     // sun, through any clear bodies on the way
     let l = sun_sample(s, r);
     let ndl = h.n.dot(l).max(0.0);
-    let sun = if ndl > 0.0 { sc.transmittance(po, l, eps) * (ndl * s.sun_strength) } else { Vec3::ZERO };
+    let sun = if ndl > 0.0 { sc.transmittance(po, l, eps, f32::INFINITY) * (ndl * s.sun_strength) } else { Vec3::ZERO };
     // diffuse: sky and one bounce (only from the first hit, to keep it quick)
     let diffuse_w = (1.0 - f.metal) * (1.0 - f.transmission);
     let mut c = Vec3::ZERO;
@@ -824,12 +927,13 @@ fn radiance(sc: &Scene, s: &Settings, o: Vec3, d: Vec3, r: &mut Rng, depth: u32)
                 Some(h2) => {
                     let p2 = po + bd * h2.t + h2.n * eps;
                     let l2 = sun_sample(s, r);
-                    let lit = if h2.n.dot(l2) > 0.0 { sc.transmittance(p2, l2, eps) * (h2.n.dot(l2) * s.sun_strength) } else { Vec3::ZERO };
+                    let lit = if h2.n.dot(l2) > 0.0 { sc.transmittance(p2, l2, eps, f32::INFINITY) * (h2.n.dot(l2) * s.sun_strength) } else { Vec3::ZERO };
+                    let lit = lit + lamp_light(sc, s, p2, h2.n, eps, r);
                     h2.color * (lit + Vec3::splat(0.25)) * 0.8
                 }
             }
         };
-        c += h.color * (sun + indirect) * diffuse_w;
+        c += h.color * (sun + lamp_light(sc, s, po, h.n, eps, r) + indirect) * diffuse_w;
     }
     if h.ground {
         if s.ground_reflection > 0.0 && !deep {
@@ -853,7 +957,15 @@ fn radiance(sc: &Scene, s: &Settings, o: Vec3, d: Vec3, r: &mut Rng, depth: u32)
     // the sun's own highlight, wider when rough
     let shin = 2.0 / (f.roughness * f.roughness).max(2e-3);
     let hl = (rd.dot(s.sun).max(0.0)).powf(shin) * (shin + 2.0) / 8.0 * sun.max_element().min(s.sun_strength) * 0.25;
-    let spec = (refl + Vec3::splat(hl)) * fres;
+    let mut shine = Vec3::splat(hl);
+    for l in lamps(s, sc.centre, sc.extent) {
+        let (to, far, light) = l.seen(po);
+        let hl = rd.dot(to).max(0.0).powf(shin) * (shin + 2.0) / 8.0 * 0.25;
+        if hl > 1e-4 {
+            shine += light * hl * sc.transmittance(po, to, eps, far);
+        }
+    }
+    let spec = (refl + shine) * fres;
     // clear bodies: what lies behind, tinted, where the light is not reflected
     if f.transmission > 0.0 {
         let through = if deep { sky(s, d) } else { radiance(sc, s, p - h.n * eps, d, r, depth + 1) };
@@ -978,6 +1090,83 @@ mod tests {
             indices.extend([base, base + 1, base + 2, base, base + 2, base + 3]);
         }
         Mesh { positions, indices, color: [0.7, 0.72, 0.78], finish: Finish::default() }
+    }
+
+    /// A light on an empty floor, on both tracers, against the square of the distance and the
+    /// slant worked out by hand; then a block under the light, and one behind it.
+    #[test]
+    fn a_light_falls_off_with_the_square_of_the_distance() {
+        // the block is 2 wide, its diagonal 2√3 and its middle at the origin
+        let extent = 12f32.sqrt();
+        let light = Light { azimuth: 0.0, elevation: 90.0, distance: 10.0 / extent, radius: 0.0, color: Vec3::new(1.0, 0.5, 0.25), strength: 2.0 };
+        let grey = Vec3::splat(0.4);
+        let s = Settings {
+            lights: [Some(light), None, None, None],
+            width: 65,
+            height: 65,
+            samples: 16,
+            sun_strength: 0.0,
+            sky_top: Vec3::ZERO,
+            sky_horizon: Vec3::ZERO,
+            ground_color: grey,
+            ..Default::default()
+        };
+        // straight down, 32.5 to the edge: a pixel is 1 wide, the middle one at 0
+        let cam = Camera { eye: Vec3::new(0.0, 0.0, 30.0), target: Vec3::ZERO, up: Vec3::Y, fov_y: 0.5, ortho_half_height: Some(32.5) };
+        let gpu = gpu::headless_device();
+        let render = |sc: &Scene, s: &Settings| -> Vec<Image> {
+            let mut all = vec![render_scene(sc, &cam, s, None)];
+            if let Ok((d, q, _)) = &gpu {
+                all.push(gpu::render_gpu(d, q, sc, &cam, s).unwrap());
+            }
+            all
+        };
+        let block = Scene::new(&[cube(Vec3::ZERO, 2.0)]);
+        // the floor is 1 below the middle, so 11 below the light
+        let floor = |x: f32, s: &Settings| {
+            let d2 = x * x + 121.0;
+            tonemap(grey * light.color * light.strength * 100.0 / d2 * (11.0 / d2.sqrt()) * s.exposure)
+        };
+        let close = |a: [u8; 4], b: [u8; 3], what: &str| assert!((0..3).all(|i| (a[i] as i32 - b[i] as i32).abs() <= 3), "{what}: {a:?} {b:?}");
+        for im in render(&block, &s) {
+            for x in [5usize, 11, 20] {
+                close(im.pixel(32 + x, 32), floor(x as f32, &s), "beside the block");
+                close(im.pixel(32, 32 - x), floor(x as f32, &s), "above it in the picture");
+            }
+        }
+        // twice as far: half the slant's height and a quarter of the light are in the numbers
+        // above; here a wide plate over the floor keeps the light off, and one over the light
+        // does not
+        let plate = |z: f32| {
+            let mut m = cube(Vec3::ZERO, 2.0);
+            m.positions.iter_mut().for_each(|p| *p = [p[0] * 4.0, p[1] * 4.0, p[2] * 0.1 + z]);
+            m
+        };
+        for (z, dark) in [(5.0, true), (15.0, false)] {
+            // seen from under the plate, so that it does not hide the floor
+            let mut sc = Scene::new(&[plate(z)]);
+            (sc.centre, sc.extent, sc.ground_z) = (Vec3::ZERO, extent, -1.0);
+            let cam = Camera { eye: Vec3::new(0.0, 0.0, 3.0), ..cam };
+            let mut all = vec![render_scene(&sc, &cam, &s, None)];
+            if let Ok((d, q, _)) = &gpu {
+                all.push(gpu::render_gpu(d, q, &sc, &cam, &s).unwrap());
+            }
+            for im in all {
+                // light comes back from the plate's underside only where the floor is lit
+                let p = im.pixel(34, 32);
+                if dark { assert!(p[0] <= 25, "in the shadow: {p:?}") } else { assert!(p[0] as i32 >= floor(2.0, &s)[0] as i32 - 3, "{p:?}") }
+            }
+        }
+        assert_eq!(Light::parse("30, 35,1.5,0.2,1"), Some(Light::default()));
+        assert_eq!(Light::parse("0,90,2,0,3,#ff0000").map(|l| l.color), Some(Vec3::X));
+        for bad in ["", "1,2,3,4", "30,35,0,0,1", "30,35,1,2,1", "30,35,1.5,0.2,-1", "30,35,1.5,0.2,1,red", "30,35,1.5,0.2,1,ffffff,1", "nan,35,1.5,0.2,1"] {
+            assert_eq!(Light::parse(bad), None, "{bad}");
+        }
+        // no light, or one that makes no sense, changes nothing
+        let none = Settings { lights: [None; LIGHTS], ..s };
+        let odd = Settings { lights: [Some(Light { distance: f32::NAN, ..light }), Some(Light { radius: 9.0, distance: 1.0, ..light }), None, None], ..s };
+        assert_eq!(render(&block, &none), render(&block, &odd));
+        assert!(render(&block, &none).iter().all(|i| i.pixel(43, 32)[..3] == [0, 0, 0]));
     }
 
     #[test]

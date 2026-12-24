@@ -59,6 +59,7 @@ USAGE:
                    [--quality draft|normal|excellent | --samples N] [--cpu]
                    [--environment Studio|\"Sharp highlights\"|Overcast|\"Warm light\"|\"Cool light\"|\"Dark sky\"]
                    [--exposure X] [--ground-reflection 0..1] [--background R,G,B] [--no-ground]
+                   [--light DIRECTION,HEIGHT,DISTANCE,SIZE,BRIGHTNESS[,RRGGBB]]... (up to 4; degrees, then parts of the model's diagonal)
                    [--dof AMOUNT (lens radius / focus distance, e.g. 0.02)] [--gif (turntable.gif too)] [--force]
                    (path-traced on the GPU, or the CPU with --cpu or when there is no GPU; a turntable
                    writes frame_000.png .. into FOLDER)
@@ -393,6 +394,13 @@ fn main() -> ExitCode {
                     return Err("--background is R,G,B (0-255)".into());
                 }
                 st.background = Some(glam::Vec3::new(c[0], c[1], c[2]) / 255.0);
+            }
+            let given: Vec<&String> = args.iter().zip(args.iter().skip(1)).filter(|(a, _)| *a == "--light").map(|(_, v)| v).collect();
+            if args.last().is_some_and(|a| a == "--light") || given.len() > construct_render::LIGHTS {
+                return Err(format!("--light needs its numbers, and {} lights are the most", construct_render::LIGHTS));
+            }
+            for (l, v) in st.lights.iter_mut().zip(given) {
+                *l = Some(construct_render::Light::parse(v).ok_or_else(|| format!("--light {v}: DIRECTION,HEIGHT,DISTANCE,SIZE,BRIGHTNESS and perhaps a colour as RRGGBB, such as 30,35,1.5,0.2,1,FFD0A0"))?);
             }
             if let Some(v) = opt(&args, "--dof") {
                 st.depth_of_field = v.parse::<f32>().ok().filter(|x| (0.0..=0.5).contains(x)).ok_or("--dof is between 0 and 0.5")?;

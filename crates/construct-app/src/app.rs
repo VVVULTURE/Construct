@@ -49,6 +49,8 @@ pub use parts::Part;
 mod mats;
 #[path = "props.rs"]
 mod props;
+#[path = "lights.rs"]
+mod lights;
 #[path = "looks.rs"]
 mod looks;
 #[path = "drawsheet.rs"]
@@ -9512,13 +9514,16 @@ impl App {
                     rt.sun_strength = e.sun_strength;
                 }
             });
-            egui::CollapsingHeader::new("Scene settings").default_open(false).show(ui, |ui| {
+            let head = egui::CollapsingHeader::new("Scene settings").default_open(false).show(ui, |ui| {
                 ui.add(egui::Slider::new(&mut rt.sun_az, -180.0..=180.0).text("Sun direction °"));
                 ui.add(egui::Slider::new(&mut rt.sun_el, 5.0..=90.0).text("Sun height °"));
                 ui.add(egui::Slider::new(&mut rt.sun_strength, 0.2..=4.0).text("Sun brightness"));
                 ui.add(egui::Slider::new(&mut rt.exposure, 0.25..=4.0).logarithmic(true).text("Exposure"));
                 ui.checkbox(&mut rt.ground, "Ground plane and shadow");
                 ui.add_enabled(rt.ground, egui::Slider::new(&mut rt.ground_reflection, 0.0..=1.0).text("Ground reflections"));
+                ui.separator();
+                lights::lights_ui(ui, &mut rt.lights, &mut self.handle_rects);
+                ui.separator();
                 ui.horizontal(|ui| {
                     ui.checkbox(&mut rt.solid_bg, "Solid background");
                     ui.add_enabled_ui(rt.solid_bg, |ui| ui.color_edit_button_srgba(&mut rt.bg));
@@ -9540,6 +9545,7 @@ impl App {
                     ui.label(RichText::new("Orthographic view: switch to perspective (navigation bar) for focal length and depth of field.").small().weak());
                 }
             });
+            self.handle_rects.insert("render-scene".into(), head.header_response.rect);
         });
         ui.add_space(4.0);
         let mut start = false;
@@ -9566,7 +9572,9 @@ impl App {
                 ui.label(RichText::new("The view stays where it is until you stop.").small().weak());
             }
             other => {
-                if icon_button(ui, "Start render", true).clicked() {
+                let r = icon_button(ui, "Start render", true);
+                self.handle_rects.insert("render-start".into(), r.rect);
+                if r.clicked() {
                     start = true;
                 }
                 if let Some(s) = other {
@@ -12387,6 +12395,7 @@ struct RayTrace {
     sun_az: f32,
     sun_el: f32,
     sun_strength: f32,
+    lights: Vec<lights::Shown>,
     ground: bool,
     /// Index into construct_render::ENVIRONMENTS.
     env: usize,
@@ -12413,6 +12422,7 @@ impl Default for RayTrace {
             sun_az: -127.0,
             sun_el: 50.0,
             sun_strength: 1.7,
+            lights: vec![],
             ground: true,
             env: 0,
             exposure: 1.0,
@@ -12462,6 +12472,7 @@ impl RayTrace {
             width: w,
             height: h,
             samples: construct_render::QUALITY[self.quality].1.unwrap_or(512) as usize,
+            lights: lights::lights(&self.lights),
             ground: self.ground,
             ground_reflection: self.ground_reflection,
             exposure: self.exposure,

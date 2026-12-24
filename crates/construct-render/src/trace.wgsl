@@ -15,6 +15,8 @@ struct Params {
     misc: vec4f,
     lens: vec4f,
     dims: vec4u,
+    // lens.z lights: place (w: radius), then strength times the distance squared
+    lamps: array<vec4f, 8>,
 };
 
 @group(0) @binding(0) var<uniform> p: Params;
@@ -196,12 +198,13 @@ fn glossy_dir(r: vec3f, n: vec3f, rough: f32) -> vec3f {
     return select(d, r, dot(d, n) <= 0.0);
 }
 
-// Light let through towards the sun: 0 behind opaque bodies, tinted through clear ones.
-fn transmittance(o0: vec3f, d: vec3f, eps: f32) -> vec3f {
+// Light let through towards a light `far` away: 0 behind opaque bodies, tinted through clear ones.
+fn transmittance(o0: vec3f, d: vec3f, eps: f32, far0: f32) -> vec3f {
     var o = o0;
+    var far = far0;
     var tr = vec3f(1.0);
     for (var k = 0; k < 8; k += 1) {
-        let h = trace(o, d, BIG);
+        let h = trace(o, d, far);
         if (h.i < 0) { return tr; }
         let m = bitcast<u32>(tris[u32(h.i) * 6u].w);
         let m0 = mats[m * 2u];
@@ -210,6 +213,7 @@ fn transmittance(o0: vec3f, d: vec3f, eps: f32) -> vec3f {
         tr *= mix(m0.xyz, vec3f(1.0), 0.5) * sqrt(tm);
         if (max(tr.x, max(tr.y, tr.z)) < 0.01) { return vec3f(0.0); }
         o += d * (h.t + eps);
+        far -= h.t + eps;
     }
     return tr;
 }
@@ -218,7 +222,32 @@ fn sun_light(po: vec3f, n: vec3f, eps: f32) -> vec3f {
     let l = sun_dir();
     let ndl = dot(n, l);
     if (ndl <= 0.0) { return vec3f(0.0); }
-    return transmittance(po, l, eps) * (ndl * p.sun.w);
+    return transmittance(po, l, eps, BIG) * (ndl * p.sun.w);
+}
+
+// How bright light k is at a point `far` away from it, facing it.
+fn lamp_at(k: u32, far: f32) -> vec3f {
+    let r = p.lamps[2u * k].w;
+    return p.lamps[2u * k + 1u].xyz / max(max(far * far, r * r), 1e-9);
+}
+
+// The sun and the other lights, each from a point of its disc.
+fn direct_light(po: vec3f, n: vec3f, eps: f32) -> vec3f {
+    var sum = sun_light(po, n, eps);
+    for (var k = 0u; k < u32(p.lens.z); k += 1u) {
+        let c = p.lamps[2u * k];
+        let t = basis_t(normalize(c.xyz - po));
+        let b = cross(normalize(c.xyz - po), t);
+        let rad = c.w * sqrt(rnd());
+        let phi = TAU * rnd();
+        let to = c.xyz + t * (rad * cos(phi)) + b * (rad * sin(phi)) - po;
+        let far = length(to);
+        let ndl = dot(n, to / far);
+        if (ndl > 0.0) {
+            sum += transmittance(po, to / far, eps, far) * lamp_at(k, far) * ndl;
+        }
+    }
+    return sum;
 }
 
 fn mean(v: vec3f) -> f32 {
@@ -258,7 +287,7 @@ fn radiance(o0: vec3f, d0: vec3f) -> vec4f {
                 }
             }
             thr *= h.color;
-            col += thr * sun_light(po, h.n, eps);
+            col += thr * direct_light(po, h.n, eps);
             o = po;
             d = cosine_dir(h.n);
         } else {
@@ -272,7 +301,15 @@ fn radiance(o0: vec3f, d0: vec3f) -> vec4f {
                 let shin = 2.0 / max(h.rough * h.rough, 2e-3);
                 let hl = pow(max(dot(rd, p.sun.xyz), 0.0), shin) * (shin + 2.0) / 8.0;
                 if (hl > 1e-4) {
-                    col += thr * hl * p.sun.w * 0.25 * mean(transmittance(po, p.sun.xyz, eps));
+                    col += thr * hl * p.sun.w * 0.25 * mean(transmittance(po, p.sun.xyz, eps, BIG));
+                }
+                for (var k = 0u; k < u32(p.lens.z); k += 1u) {
+                    let to = p.lamps[2u * k].xyz - po;
+                    let far = length(to);
+                    let shine = pow(max(dot(rd, to / far), 0.0), shin) * (shin + 2.0) / 8.0;
+                    if (shine > 1e-4) {
+                        col += thr * shine * 0.25 * lamp_at(k, far) * transmittance(po, to / far, eps, far);
+                    }
                 }
                 o = po;
                 d = glossy_dir(rd, h.n, h.rough);
@@ -285,7 +322,7 @@ fn radiance(o0: vec3f, d0: vec3f) -> vec4f {
                     continue;
                 }
                 thr *= rest * h.color;
-                col += thr * sun_light(po, h.n, eps);
+                col += thr * direct_light(po, h.n, eps);
                 o = po;
                 d = cosine_dir(h.n);
             }
