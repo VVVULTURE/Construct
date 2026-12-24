@@ -295,6 +295,8 @@ pub(crate) struct Room<'a> {
     /// What the walls keep of the stock.
     pub walls: Option<f64>,
     pub drill: bool,
+    /// Set from elsewhere, it ends the work.
+    pub stop: &'a std::sync::atomic::AtomicBool,
 }
 
 /// How far the cutter stays away from what holds the part, beside it and over it (mm).
@@ -314,6 +316,7 @@ pub fn plan(mesh: &TriMesh, s: &MillSettings) -> Result<Toolpath, String> {
         rough: true,
         walls: s.finish.then_some(0.0),
         drill: s.drill_max_diameter > 0.0,
+        stop: &std::sync::atomic::AtomicBool::new(false),
     };
     plan_in(mesh, s, &room)
 }
@@ -376,12 +379,19 @@ pub(crate) fn plan_in(mesh: &TriMesh, s: &MillSettings, room: &Room) -> Result<T
     };
     // the shadow of what is between each level and the one above, just over the level: the tool may
     // rest on a floor. A section alone misses whatever lies between two levels.
+    let stopped = || room.stop.load(std::sync::atomic::Ordering::Relaxed);
     let slabs: Vec<Bits> = par_map(levels.len(), |k| {
+        if stopped() {
+            return Default::default();
+        }
         let mut m = section_at(levels[k] + 1e-4);
         shadow(&g, &pos, &mesh.indices, levels[k] + 1e-4, if k == 0 { f64::INFINITY } else { levels[k - 1] + 1e-4 }, &mut m);
         hold(levels[k], &mut m);
         m
     });
+    if stopped() {
+        return Err(mill::STOPPED.into());
+    }
     // what the tool must avoid at each level: everything above it
     let mut keep_out: Vec<Bits> = Vec::with_capacity(levels.len());
     let mut acc = vec![0u64; slabs[0].len()];
@@ -423,6 +433,9 @@ pub(crate) fn plan_in(mesh: &TriMesh, s: &MillSettings, room: &Room) -> Result<T
         (rough, walls)
     };
     let per_level = par_map(levels.len(), |k| {
+        if stopped() {
+            return Default::default();
+        }
         let over = if k == 0 { top } else { levels[k - 1] };
         let (mut rough, mut walls) = (Vec::new(), Vec::new());
         // floors between this level and the one above are cut at their own height: the level
@@ -450,6 +463,9 @@ pub(crate) fn plan_in(mesh: &TriMesh, s: &MillSettings, room: &Room) -> Result<T
         walls.extend(b);
         (rough, walls)
     });
+    if stopped() {
+        return Err(mill::STOPPED.into());
+    }
     let (rough, walls): (Vec<_>, Vec<_>) = per_level.into_iter().unzip();
     let mut passes: Vec<Pass> = rough.into_iter().chain(walls).flatten().collect();
     let mut holes = Vec::new();

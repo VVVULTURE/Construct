@@ -8,7 +8,11 @@ use super::*;
 use cam::{CLEAR, Crash, Field, Machine, MillSettings, MoveKind, OpStats, Room, Shape, Toolpath};
 use cam3d::Finish3d;
 use std::fmt::Write as _;
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use tools::{CutterKind, LibTool, Post};
+
+/// What work that was stopped says.
+pub const STOPPED: &str = "it was stopped";
 
 /// What is on the machine.
 #[derive(Debug, Clone)]
@@ -250,7 +254,7 @@ fn inner(code: &str) -> impl Iterator<Item = &str> {
 
 /// Plans one operation: its lines, what they look like, and what they take.
 /// With `there`, the material as it is by then, loops that would only cut air are left out.
-fn plan_one(held: &Held, o: &Operation, stock: [DVec3; 2], part: [DVec3; 2], there: Option<&Field>) -> Result<(String, Done, Vec<(DVec2, f64)>), String> {
+fn plan_one(held: &Held, o: &Operation, stock: [DVec3; 2], part: [DVec3; 2], there: Option<&Field>, stop: &AtomicBool) -> Result<(String, Done, Vec<(DVec2, f64)>), String> {
     let c = &o.cutter;
     let needs = match &o.kind {
         Kind::Clear { .. } | Kind::Walls { .. } => c.kind == CutterKind::FlatEnd,
@@ -262,7 +266,7 @@ fn plan_one(held: &Held, o: &Operation, stock: [DVec3; 2], part: [DVec3; 2], the
     }
     let base = MillSettings { tool: c.cam_tool(), spindle_rpm: o.rpm, feed: o.feed, plunge_feed: o.plunge, clearance: held.clearance, finish: false, drill_max_diameter: 0.0, ..Default::default() };
     let down_to = |bottom: Option<f64>| DVec3::new(stock[0].x, stock[0].y, bottom.unwrap_or(part[0].z).max(stock[0].z));
-    let room = |bottom: Option<f64>| Room { stock_min: down_to(bottom), stock_max: stock[1], fixtures: held.fixtures.as_ref(), rough: false, walls: None, drill: false };
+    let room = |bottom: Option<f64>| Room { stock_min: down_to(bottom), stock_max: stock[1], fixtures: held.fixtures.as_ref(), rough: false, walls: None, drill: false, stop };
     let (s, room) = match &o.kind {
         Kind::Clear { stepover, stepdown, leave, bottom } => (MillSettings { stepover: *stepover, stepdown: *stepdown, allowance: *leave, ..base }, Room { rough: true, ..room(*bottom) }),
         Kind::Walls { stepdown, leave, bottom } => (MillSettings { stepdown: *stepdown, ..base }, Room { walls: Some(*leave), ..room(*bottom) }),
@@ -285,7 +289,7 @@ fn plan_one(held: &Held, o: &Operation, stock: [DVec3; 2], part: [DVec3; 2], the
                 tolerance: *tolerance,
                 ..Default::default()
             };
-            let mut path = cam3d::finish_round(&held.part, held.fixtures.as_ref().map(|f| (f, CLEAR)), &f)?;
+            let mut path = cam3d::finish_round(&held.part, held.fixtures.as_ref().map(|f| (f, CLEAR)), &f, stop)?;
             path.top = path.top.max(top_of(held, stock));
             let (code, length) = cam3d::finish_gcode(&path);
             let lowest = path.lines.iter().flatten().map(|p| p.z).fold(f64::INFINITY, f64::min);
@@ -338,8 +342,9 @@ fn top_of(held: &Held, stock: [DVec3; 2]) -> f64 {
 }
 
 /// Works out a setup. `head` goes to the top of each program as comments: which setup it is,
-/// where zero is, which way is up. An error says why no program may be written.
-pub fn work(held: &Held, ops: &[Operation], wcs: u8, post: Post, head: &[String]) -> Result<Work, String> {
+/// where zero is, which way is up. An error says why no program may be written. `stop`, set from
+/// elsewhere, ends it soon with [`STOPPED`].
+pub fn work(held: &Held, ops: &[Operation], wcs: u8, post: Post, head: &[String], stop: &AtomicBool) -> Result<Work, String> {
     if held.part.indices.is_empty() {
         return Err("there is no part to make".into());
     }
@@ -385,7 +390,7 @@ pub fn work(held: &Held, ops: &[Operation], wcs: u8, post: Post, head: &[String]
         if rest && there.is_none() {
             there = Some(grid(held, ops, stock).2);
         }
-        let (code, d, holes) = plan_one(held, o, stock, part, there.as_ref().filter(|_| rest)).map_err(|e| format!("{}: {e}", o.name))?;
+        let (code, d, holes) = plan_one(held, o, stock, part, there.as_ref().filter(|_| rest), stop).map_err(|e| if e == STOPPED { e } else { format!("{}: {e}", o.name) })?;
         if let Kind::Clear { leave, bottom: None, .. } = o.kind {
             cleared = Some(cleared.map_or(leave, |c| c.min(leave)));
         }
@@ -394,6 +399,9 @@ pub fn work(held: &Held, ops: &[Operation], wcs: u8, post: Post, head: &[String]
             let (mut by, mut m) = (vec![0; f.z.len()], Machine { at: DVec3::new(f.lo.x, f.lo.y, f64::INFINITY), rapid: true });
             let tool = Shape { r: o.cutter.diameter / 2.0, ball: o.cutter.kind == CutterKind::BallEnd };
             for l in inner(&code) {
+                if stop.load(Relaxed) {
+                    return Err(STOPPED.into());
+                }
                 m.line(f, 0, l, tool, &|_| None, &mut by, &mut vec![])?;
             }
         }
@@ -449,7 +457,7 @@ pub fn work(held: &Held, ops: &[Operation], wcs: u8, post: Post, head: &[String]
         texts.push((if post == Post::Fanuc { o.to_ascii_uppercase() } else { o }, from));
     }
 
-    let left = Left { cleared, ..follow(held, ops, &drilled, &texts, stock)? };
+    let left = Left { cleared, ..follow(held, ops, &drilled, &texts, stock, stop)? };
     let programs = texts.into_iter().zip(runs).map(|((text, _), run)| Program { text, cutters: run.iter().map(|i| ops[*i].cutter.number).fold(vec![], |mut v, n| { if v.last() != Some(&n) { v.push(n); } v }), ops: run }).collect();
     Ok(Work { done, programs, left, stock, part })
 }
@@ -472,7 +480,7 @@ fn grid(held: &Held, ops: &[Operation], stock: [DVec3; 2]) -> ([usize; 2], Vec<f
 
 /// Follows the programs through the stock, one after the other. An error says what must not
 /// happen, and where.
-fn follow(held: &Held, ops: &[Operation], drilled: &[Vec<(DVec2, f64)>], texts: &[(String, Vec<(usize, usize)>)], stock: [DVec3; 2]) -> Result<Left, String> {
+fn follow(held: &Held, ops: &[Operation], drilled: &[Vec<(DVec2, f64)>], texts: &[(String, Vec<(usize, usize)>)], stock: [DVec3; 2], stop: &AtomicBool) -> Result<Left, String> {
     let (dims, material, mut field) = grid(held, ops, stock);
     let ([nx, ny], lo, cell, floor) = (dims, field.lo, field.cell, stock[0].z);
     // a hair smaller, as a wall right on the edge of a cell is a matter of the last digit
@@ -508,6 +516,9 @@ fn follow(held: &Held, ops: &[Operation], drilled: &[Vec<(DVec2, f64)>], texts: 
         let mut crashes: Vec<Crash> = Vec::new();
         let lines: Vec<&str> = text.lines().collect();
         for (k, line) in lines.iter().enumerate() {
+            if stop.load(Relaxed) {
+                return Err(STOPPED.into());
+            }
             let op = from.iter().rev().find(|f| f.0 <= k + 1).map(|f| f.1);
             // before the first operation nothing moves
             let o = &ops[op.unwrap_or(from[0].1)];
@@ -576,6 +587,10 @@ fn follow(held: &Held, ops: &[Operation], drilled: &[Vec<(DVec2, f64)>], texts: 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn work(held: &Held, ops: &[Operation], wcs: u8, post: Post, head: &[String]) -> Result<Work, String> {
+        super::work(held, ops, wcs, post, head, &AtomicBool::new(false))
+    }
 
     fn cutter(kind: CutterKind, diameter: f64, number: u32) -> LibTool {
         LibTool { name: format!("{diameter} mm"), kind, diameter, flutes: 2, flute_length: 40.0, stickout: 0.0, carbide: true, number }
@@ -791,6 +806,43 @@ mod tests {
         let turned = Held { about: w.left.exact(), cleared: w.left.cleared, ..held(over(&h.part), over(&w.left.mesh())) };
         work(&turned, &[clear(10.0, 1), walls(6.0, 2)], 54, Post::Generic, &[]).unwrap();
         println!("the other side: {:?}", t.elapsed());
+        // and one of very many triangles
+        let hills = hills(400, 200.0);
+        println!("{} triangles", hills.indices.len() / 3);
+        let h = held(hills, block(v(-3.0, -3.0, 0.0), v(203.0, 203.0, 26.0)));
+        let over = op("Over", cutter(CutterKind::BallEnd, 6.0, 3), Kind::Finish { stepover: 0.5, along_y: false, tolerance: 0.01 });
+        for ops in [vec![clear(8.0, 1)], vec![walls(6.0, 2)], vec![over.clone()], vec![clear(8.0, 1), walls(6.0, 2), over]] {
+            let t = std::time::Instant::now();
+            let w = work(&h, &ops, 54, Post::Generic, &[]).unwrap();
+            println!("{:?}: {:.1} s, {} lines", ops.iter().map(|o| &o.name).collect::<Vec<_>>(), t.elapsed().as_secs_f64(), w.programs[0].text.lines().count());
+        }
+    }
+
+    /// Hills on a square of that side, on a flat bottom: `n` by `n` cells of two triangles.
+    fn hills(n: u32, side: f64) -> TriMesh {
+        let mut m = TriMesh::default();
+        let at = |k: u32| k as f64 / n as f64;
+        let high = |x: f64, y: f64| 14.0 + 5.0 * (x * 17.0).sin() * (y * 13.0).cos() + 3.0 * (x * 41.0 + y * 23.0).sin();
+        for top in [false, true] {
+            for j in 0..=n {
+                for i in 0..=n {
+                    m.positions.push([(at(i) * side) as f32, (at(j) * side) as f32, if top { high(at(i), at(j)) as f32 } else { 0.0 }]);
+                }
+            }
+        }
+        let (w, up) = (n + 1, (n + 1) * (n + 1));
+        for j in 0..n {
+            for i in 0..n {
+                let (a, b, c, d) = (j * w + i, j * w + i + 1, (j + 1) * w + i + 1, (j + 1) * w + i);
+                m.indices.extend([a, c, b, a, d, c, up + a, up + b, up + c, up + a, up + c, up + d]);
+            }
+        }
+        for k in 0..n {
+            for (a, b) in [(k, k + 1), (k * w + n, (k + 1) * w + n), (n * w + k + 1, n * w + k), ((k + 1) * w, k * w)] {
+                m.indices.extend([a, b, up + b, a, up + b, up + a]);
+            }
+        }
+        m
     }
 
     #[test]
@@ -860,7 +912,7 @@ mod tests {
         let text = work(&h, &ops, 54, Post::Generic, &[]).unwrap().programs[0].text.clone();
         let second = text.lines().position(|l| l.starts_with("(Over")).unwrap() + 1;
         let first = text.lines().position(|l| l.starts_with("(Clear")).unwrap() + 1;
-        let tried = |t: String| follow(&h, &ops, &[vec![], vec![]], &[(t, vec![(first, 0), (second, 1)])], bounds(&stock)).map(|_| ());
+        let tried = |t: String| follow(&h, &ops, &[vec![], vec![]], &[(t, vec![(first, 0), (second, 1)])], bounds(&stock), &AtomicBool::new(false)).map(|_| ());
         assert_eq!(tried(text.clone()), Ok(()));
         let put = |after: usize, line: &str| { let mut l: Vec<&str> = text.lines().collect(); l.insert(after, line); l.remove(after + 1); l.join("\n") };
         let plunge = text.lines().position(|l| l.starts_with("G1 Z")).unwrap();
@@ -917,9 +969,33 @@ mod tests {
         assert_ne!(first, text);
         let at = |what: &str| text.lines().position(|l| l.starts_with(what)).unwrap() + 1;
         let from = vec![(at("(Over"), 0), (at("(Walls"), 1)];
-        let gouge = follow(&h, &ops, &[vec![], vec![]], &[(text.clone(), from)], bounds(&h.stock)).unwrap().gouge;
+        let gouge = follow(&h, &ops, &[vec![], vec![]], &[(text.clone(), from)], bounds(&h.stock), &AtomicBool::new(false)).unwrap().gouge;
         // (the tip of the ball passes a little beside the middle of a cell)
         assert!((0.008..0.0101).contains(&gouge), "{gouge}");
+    }
+
+    #[test]
+    fn it_can_be_stopped_at_any_time() {
+        let h = held(hills(60, 40.0), block(v(-3.0, -3.0, 0.0), v(43.0, 43.0, 26.0)));
+        let over = op("Over", cutter(CutterKind::BallEnd, 6.0, 3), Kind::Finish { stepover: 0.4, along_y: false, tolerance: 0.01 });
+        let ops = [clear(8.0, 1), clear(8.0, 1), walls(6.0, 2), over];
+        let t = std::time::Instant::now();
+        work(&h, &ops, 54, Post::Generic, &[]).unwrap();
+        let whole = t.elapsed();
+        for k in 0..12 {
+            let stop = AtomicBool::new(false);
+            let (r, late) = std::thread::scope(|s| {
+                let run = s.spawn(|| super::work(&h, &ops, 54, Post::Generic, &[], &stop).map(|_| ()));
+                std::thread::sleep(whole * k / 14);
+                stop.store(true, Relaxed);
+                let t = std::time::Instant::now();
+                (run.join().unwrap(), t.elapsed())
+            });
+            // (a machine with much to do may be late to begin with)
+            assert!(late < whole / 2 + std::time::Duration::from_millis(300), "{k}: {late:?} of {whole:?}");
+            assert!(r.is_ok() || r == Err(STOPPED.into()), "{r:?}");
+            assert!(k > 0 || r.is_err(), "it went on to the end");
+        }
     }
 
     #[test]

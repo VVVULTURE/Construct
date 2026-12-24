@@ -953,10 +953,10 @@ impl App {
             }
         }
         if mn.is_finite() {
-            self.cam.fit(mn, mx);
+            self.cam.fit_in(mn, mx, self.viewport_size);
             self.fitted = true;
         } else {
-            self.cam.fit(DVec3::splat(-50.0), DVec3::splat(50.0));
+            self.cam.fit_in(DVec3::splat(-50.0), DVec3::splat(50.0), self.viewport_size);
         }
     }
 

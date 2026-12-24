@@ -3,9 +3,10 @@
 //! sense; a program is only written from what is in the design.
 use super::sim::{BAD, DONE, NEED, Step, amount_field, mark, step};
 use super::*;
-use construct_io::milling::{Job as Given, Milled, file_names};
+use construct_io::milling::{Job as Given, Milled, STOPPED, file_names};
 use construct_model::milling::*;
 use construct_slice::tools::{CutterKind, LibTool, Post};
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
 
 /// What clicks in the view go to.
@@ -39,6 +40,8 @@ pub(super) struct Mills {
     asked: Option<(u64, u32)>,
     given: Option<Result<Box<Given>, String>>,
     run: Option<(Receiver<Result<Box<Milled>, String>>, u32, String, Post)>,
+    /// Ends what is being worked out.
+    stop: Arc<AtomicBool>,
     found: Option<Found>,
     /// What the setups' programs hang on, by the state of the design.
     marks: Option<(u64, Vec<(u32, String)>)>,
@@ -600,11 +603,23 @@ impl App {
             let (tx, rx) = channel();
             let g = g.clone();
             let ctx = ui.ctx().clone();
+            let stop = Arc::new(AtomicBool::new(false));
+            self.mills.stop = stop.clone();
             std::thread::spawn(move || {
-                let _ = tx.send(g.work(post).map(Box::new));
+                let _ = tx.send(g.work_until(post, &stop).map(Box::new));
                 ctx.request_repaint();
             });
             self.mills.run = Some((rx, id, now.clone(), post));
+        }
+        if running {
+            ui.horizontal(|ui| {
+                ui.spinner();
+                let r = ui.button("Stop");
+                mark(ui, "mill-stop", &r);
+                if r.clicked() {
+                    self.mills.stop.store(true, Relaxed);
+                }
+            });
         }
         if let Some(w) = &self.doc.mill_setups.iter().find(|s| s.id == id).and_then(|s| s.written.clone()) {
             if w.mark == now {
@@ -861,6 +876,12 @@ impl App {
     }
 
     fn mills_pump(&mut self, ui: &egui::Ui) {
+        let Some((_, id, mark, _)) = &self.mills.run else { return };
+        // nobody waits for the programs of a design that has changed
+        let (id, mark) = (*id, mark.clone());
+        if self.mill_mark(id) != mark {
+            self.mills.stop.store(true, Relaxed);
+        }
         let Some((rx, ..)) = &self.mills.run else { return };
         let is = match rx.try_recv() {
             Err(TryRecvError::Empty) => {
@@ -871,6 +892,9 @@ impl App {
             Ok(r) => r,
         };
         let (_, id, mark, post) = self.mills.run.take().unwrap();
+        if is.as_ref().is_err_and(|e| e == STOPPED) {
+            return self.info("Stopped working out the programs.");
+        }
         self.mills.found = Some(Found { id, mark, post, is });
         self.cam_rev += 1;
         ui.ctx().request_repaint();
@@ -1062,6 +1086,30 @@ mod tests {
         assert!(said.1 && said.0.contains("there already"), "{said:?}");
         assert!(!files[0].exists() && std::fs::read_to_string(&theirs).unwrap().contains("Lid"));
         rfd::files(None, 0);
+    }
+
+    #[test]
+    fn a_long_one_is_stopped_by_hand_and_by_a_change() {
+        let (mut r, ..) = plate();
+        click(&mut r, "mill-add");
+        let mut all = r.a.doc.mill_setups.clone();
+        // some seconds of work
+        all[0].operations = vec![MillOperation { id: 1, name: "Fine".into(), cutter: Cutter { shape: CutterShape::Ball, ..Default::default() }, kind: MillKind::Finish(Finish { stepover: "0.004 mm".into(), ..Default::default() }), ..Default::default() }];
+        r.a.mills_take(all);
+        still(&mut r);
+        for by_hand in [true, false] {
+            let t = Instant::now();
+            r.click("mill-run");
+            r.frame(vec![]);
+            assert!(r.a.milling());
+            if by_hand {
+                r.click("mill-stop");
+            } else {
+                r.a.apply(Command::SetParam { name: "x".into(), expr: "1".into(), comment: String::new() });
+            }
+            still(&mut r);
+            assert!(r.a.log.last().unwrap().0.contains("Stopped") && r.a.mills.found.is_none(), "{by_hand}: {:?} after {:?}", r.a.log.last(), t.elapsed());
+        }
     }
 
     #[test]

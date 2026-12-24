@@ -248,11 +248,11 @@ impl Dropper {
 
 /// Plans parallel finishing over the part.
 pub fn finish(mesh: &TriMesh, s: &Finish3d) -> Result<Path3d, String> {
-    finish_round(mesh, None, s)
+    finish_round(mesh, None, s, &std::sync::atomic::AtomicBool::new(false))
 }
 
 /// The same, over what holds the part too, that far away from it.
-pub(crate) fn finish_round(mesh: &TriMesh, fixtures: Option<(&TriMesh, f64)>, s: &Finish3d) -> Result<Path3d, String> {
+pub(crate) fn finish_round(mesh: &TriMesh, fixtures: Option<(&TriMesh, f64)>, s: &Finish3d, stop: &std::sync::atomic::AtomicBool) -> Result<Path3d, String> {
     if !(s.diameter > 0.0 && s.stepover > 0.0 && s.step > 0.0) {
         return Err("the tool diameter, stepover and step must be positive".into());
     }
@@ -268,8 +268,10 @@ pub(crate) fn finish_round(mesh: &TriMesh, fixtures: Option<(&TriMesh, f64)>, s:
     let (a0, a1, b0, b1) = if s.along_y { (lo.y - m, hi.y + m, lo.x - m, hi.x + m) } else { (lo.x - m, hi.x + m, lo.y - m, hi.y + m) };
     let nl = ((b1 - b0) / s.stepover).ceil() as usize + 1;
     let np = ((a1 - a0) / s.step).ceil() as usize + 1;
-    let mut lines = Vec::with_capacity(nl);
-    for li in 0..nl {
+    let lines = par_map(nl, |li| {
+        if stop.load(std::sync::atomic::Ordering::Relaxed) {
+            return vec![];
+        }
         let b = (b0 + li as f64 * s.stepover).min(b1);
         let at = |a: f64| {
             let p = if s.along_y { DVec2::new(b, a) } else { DVec2::new(a, b) };
@@ -286,7 +288,10 @@ pub(crate) fn finish_round(mesh: &TriMesh, fixtures: Option<(&TriMesh, f64)>, s:
             pts.reverse();
         }
         // half the tolerance for the chords between samples, half for simplifying
-        lines.push(simplify(&pts, s.tolerance * 0.5));
+        simplify(&pts, s.tolerance * 0.5)
+    });
+    if stop.load(std::sync::atomic::Ordering::Relaxed) {
+        return Err(mill::STOPPED.into());
     }
     let mut over = vec![f64::INFINITY; lines.len()];
     for k in 1..lines.len() {

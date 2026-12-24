@@ -215,19 +215,50 @@ impl Camera {
         self.distance = new_dist;
     }
 
+    #[cfg(test)]
     pub fn fit(&mut self, min: DVec3, max: DVec3) {
+        self.fit_in(min, max, DVec2::ONE);
+    }
+
+    /// Brings a box into a view of that size, whichever of its sides is the shorter.
+    pub fn fit_in(&mut self, min: DVec3, max: DVec3, size: DVec2) {
         if !min.is_finite() || !max.is_finite() {
             return;
         }
         let r = ((max - min).length() * 0.5).max(1.0);
         self.target = (min + max) * 0.5;
-        self.distance = r / (self.fov_y / 2.0).sin() * 1.1;
+        let up = self.fov_y / 2.0;
+        // before the first frame the view has no size
+        let aspect = if size.min_element() > 0.0 { (size.x / size.y).min(1.0) } else { 1.0 };
+        let half = if aspect < 1.0 { (up.tan() * aspect).atan() } else { up };
+        self.distance = r / half.sin() * 1.1;
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn what_is_fitted_is_inside_whatever_the_view() {
+        let (lo, hi) = (DVec3::new(-30.0, 0.0, 0.0), DVec3::new(40.0, 30.0, 14.0));
+        for (w, h) in [(1400.0, 900.0), (600.0, 600.0), (800.0, 2000.0), (300.0, 1500.0)] {
+            for (ortho, view) in [(false, View::Iso), (true, View::Iso), (false, View::Front), (true, View::Top)] {
+                let mut c = Camera { ortho, ..Default::default() };
+                c.set_view(view);
+                c.fit_in(lo, hi, DVec2::new(w, h));
+                for k in 0..8 {
+                    let p = DVec3::new(if k & 1 == 0 { lo.x } else { hi.x }, if k & 2 == 0 { lo.y } else { hi.y }, if k & 4 == 0 { lo.z } else { hi.z });
+                    let q = c.project(p, DVec2::new(w, h)).unwrap();
+                    assert!(q.x > 0.0 && q.x < w && q.y > 0.0 && q.y < h, "{p} at {q} in {w} x {h}, {ortho} {view:?}");
+                }
+            }
+        }
+        // a wide view is as it always was
+        let mut c = Camera::default();
+        c.fit_in(lo, hi, DVec2::new(1400.0, 900.0));
+        assert_eq!(c.distance, (hi - lo).length() * 0.5 / (c.fov_y / 2.0).sin() * 1.1);
+    }
+
     #[test]
     fn project_and_ray_agree() {
         let mut c = Camera::default();

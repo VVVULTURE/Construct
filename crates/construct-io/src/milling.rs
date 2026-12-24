@@ -10,6 +10,9 @@ use construct_params::Dim;
 use construct_slice::mill::{self, Held, Kind, Operation, Work};
 use construct_slice::tools::{CutterKind, LibTool, Post};
 use glam::{DMat3, DMat4, DVec3};
+use std::sync::atomic::AtomicBool;
+
+pub use construct_slice::mill::STOPPED;
 
 /// A setup with its numbers and places worked out, and those it starts from before it.
 #[derive(Debug, Clone)]
@@ -255,7 +258,7 @@ impl Given {
     }
 
     /// `left` is what the setup before leaves, as the design has it.
-    fn work(&self, design: &str, left: Option<&(TriMesh, f64, Option<f64>)>, post: Post) -> Result<Milled, String> {
+    fn work(&self, design: &str, left: Option<&(TriMesh, f64, Option<f64>)>, post: Post, stop: &AtomicBool) -> Result<Milled, String> {
         let left = left.filter(|_| self.stock.is_none());
         let stock = match (&self.stock, left) {
             (Some(s), _) => s.clone(),
@@ -270,7 +273,7 @@ impl Given {
         let set = |m: &TriMesh| moved(m, |p| p - at);
         let held = Held { part: set(&self.part), stock: set(&stock), fixtures: self.fixtures.as_ref().map(set), clearance: self.clearance, about: left.map_or(0.0, |l| l.1), cleared: left.and_then(|l| l.2) };
         let head = [format!("{design}: {}", self.name), format!("zero, G{}: {zero}", self.wcs), format!("up: {}", self.up)];
-        let work = mill::work(&held, &self.operations, self.wcs, post, &head)?;
+        let work = mill::work(&held, &self.operations, self.wcs, post, &head, stop)?;
         let to = DMat4::from_translation(-at) * DMat4::from_mat3(self.turn);
         let (right, back) = (way(self.turn.row(0)), way(self.turn.row(1)));
         Ok(Milled { name: self.name.clone(), work, held, operations: self.operations.clone(), wcs: self.wcs, zero, up: self.up.clone(), right, back, to })
@@ -311,13 +314,18 @@ impl Job {
 
     /// Works it out, with all setups it starts from. An error in one of those is one here too.
     pub fn work(&self, post: Post) -> Result<Milled, String> {
+        self.work_until(post, &AtomicBool::new(false))
+    }
+
+    /// The same, until `stop` is set from elsewhere: then it ends soon with [`STOPPED`].
+    pub fn work_until(&self, post: Post, stop: &AtomicBool) -> Result<Milled, String> {
         let mut done: Option<Milled> = None;
         for g in &self.chain {
             let left = done.map(|d| {
                 let back = d.to.inverse();
                 (moved(&d.work.left.mesh(), |p| back.transform_point3(p)), d.work.left.exact(), d.work.left.cleared)
             });
-            done = Some(g.work(&self.design, left.as_ref(), post).map_err(|e| format!("{}: {e}", g.name))?);
+            done = Some(g.work(&self.design, left.as_ref(), post, stop).map_err(|e| if e == STOPPED { e } else { format!("{}: {e}", g.name) })?);
         }
         done.ok_or_else(|| "there is no setup".into())
     }
