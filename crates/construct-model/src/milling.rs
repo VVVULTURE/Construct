@@ -28,9 +28,22 @@ pub struct MillSetup {
     /// How far over the stock rapid moves go.
     pub clearance: String,
     pub operations: Vec<MillOperation>,
+    /// What was last written from it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub written: Option<Written>,
     /// As it was in the file, where this version cannot read it: it is kept, and written back so.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub unread: Option<serde_json::Value>,
+}
+
+/// The programs written from a setup, to tell when the design has changed since.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Written {
+    /// The names of the files, without their folder.
+    pub files: Vec<String>,
+    /// What [`mark`] gave then.
+    pub mark: String,
 }
 
 /// What there is before the first cut.
@@ -199,6 +212,7 @@ impl Default for MillSetup {
             wcs: 54,
             clearance: "5 mm".into(),
             operations: vec![],
+            written: None,
             unread: None,
         }
     }
@@ -383,6 +397,26 @@ pub fn check(all: &[MillSetup]) -> Result<(), String> {
     Ok(())
 }
 
+/// Stands for all that a setup's programs are made from: the setup and those it starts from, and
+/// the design as far as it shapes bodies. While it stays the same, the programs are still right;
+/// it may change though they are, such as with a feature the part does not use.
+pub fn mark(doc: &crate::Document, id: u32) -> String {
+    let mut chain = Vec::new();
+    let mut next = Some(id);
+    while let Some(s) = next.and_then(|n| doc.mill_setups.iter().find(|s| s.id == n)).filter(|s| chain.iter().all(|c: &MillSetup| c.id != s.id)) {
+        next = if let Stock::LeftBy(of) = s.stock { Some(of) } else { None };
+        chain.push(MillSetup { written: None, ..s.clone() });
+    }
+    // names change no shape
+    let features: Vec<_> = doc.features.iter().map(|f| (f.id, f.suppressed, &f.kind)).collect();
+    // with no bodies named, it is those on show, and none that has a part in a setup
+    let shown = chain.iter().any(|s| s.bodies.is_empty()).then(|| (&doc.hidden_bodies, doc.mill_setups.iter().map(|s| (&s.fixtures, if let Stock::Body(b) = s.stock { Some(b) } else { None })).collect::<Vec<_>>()));
+    let all = serde_json::to_vec(&(chain, &doc.params, features, doc.rollback, shown)).expect("a design can be written");
+    // FNV-1a: the same in every version and on every machine
+    let sum = all.iter().fold(0xcbf2_9ce4_8422_2325u64, |h, b| (h ^ *b as u64).wrapping_mul(0x100_0000_01b3));
+    format!("{sum:016x}")
+}
+
 /// A number no setup has.
 pub fn free_id(all: &[MillSetup]) -> u32 {
     all.iter().map(|s| s.id).max().unwrap_or(0).saturating_add(1)
@@ -511,6 +545,32 @@ mod tests {
         h.apply(&mut doc, &Command::RenameParam { from: "wide".into(), to: "broad".into() }).unwrap();
         let left: Vec<String> = doc.mill_setups.iter_mut().flat_map(|s| s.expressions()).filter(|t| t.contains("wide") || t.contains("broad")).map(|t| t.clone()).collect();
         assert_eq!(left, ["broad + 10 mm", "broad", "broad / 8"]);
+    }
+
+    #[test]
+    fn the_mark_tells_what_changes_a_program() {
+        let (mut doc, mut h) = design();
+        h.apply(&mut doc, &Command::SetMillSetups { setups: setups() }).unwrap();
+        let (first, second) = (mark(&doc, 1), mark(&doc, 2));
+        assert_ne!(first, second);
+        // that programs were written, and the name of a feature, change nothing
+        let mut all = setups();
+        all[0].written = Some(Written { files: vec!["a.nc".into()], mark: first.clone() });
+        h.apply(&mut doc, &Command::SetMillSetups { setups: all.clone() }).unwrap();
+        assert_eq!((mark(&doc, 1), Document::from_json(&doc.to_json()).map(|d| mark(&d, 1)).unwrap()), (first.clone(), first.clone()));
+        // the first changes both, the second only itself
+        all[1].turned = "0 deg".into();
+        h.apply(&mut doc, &Command::SetMillSetups { setups: all.clone() }).unwrap();
+        assert!(mark(&doc, 1) == first && mark(&doc, 2) != second);
+        all = setups();
+        all[0].operations[0].feed = 500.0;
+        h.apply(&mut doc, &Command::SetMillSetups { setups: all }).unwrap();
+        assert!(mark(&doc, 1) != first && mark(&doc, 2) != second);
+        h.undo(&mut doc).unwrap();
+        h.undo(&mut doc).unwrap();
+        // and so does a parameter
+        h.apply(&mut doc, &Command::SetParam { name: "wide".into(), expr: "17 mm".into(), comment: String::new() }).unwrap();
+        assert!(mark(&doc, 1) != first);
     }
 
     #[test]

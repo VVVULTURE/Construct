@@ -12,6 +12,8 @@ pub(super) struct Run {
     shapes: Vec<egui::epaint::ClippedShape>,
     /// What the last frame says of its widgets, once `there` was asked.
     nodes: Vec<egui::accesskit::Node>,
+    /// The window.
+    pub size: egui::Vec2,
 }
 
 /// Something on the window that can be clicked or typed into.
@@ -77,7 +79,7 @@ impl Run {
         // no test starts a program
         a.slicers = Some(vec![]);
         a.recovery = crate::recovery::Copies::new(Some(copies()), folder("old"));
-        Run { a, ctx, time: 0.0, last: egui::Pos2::ZERO, textures: None, shapes: vec![], nodes: vec![] }
+        Run { a, ctx, time: 0.0, last: egui::Pos2::ZERO, textures: None, shapes: vec![], nodes: vec![], size: egui::vec2(1400.0, 900.0) }
     }
     fn add(&mut self, side: &str) -> FeatureId {
         self.a.apply(Command::AddFeature { name: None, kind: sized(side), index: None }).unwrap().feature.unwrap()
@@ -99,7 +101,7 @@ impl Run {
     }
     pub fn frame(&mut self, events: Vec<egui::Event>) {
         self.time += 0.1;
-        let raw = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1400.0, 900.0))), time: Some(self.time), focused: true, events, ..Default::default() };
+        let raw = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, self.size)), time: Some(self.time), focused: true, events, ..Default::default() };
         let a = &mut self.a;
         let mut out = self.ctx.run_ui(raw, |ui| eframe::App::ui(a, ui, &mut eframe::Frame::_new_kittest()));
         match &mut self.textures {
@@ -113,7 +115,7 @@ impl Run {
     pub fn there(&mut self) -> Vec<Widget> {
         self.ctx.enable_accesskit();
         self.frame(vec![]);
-        let window = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1400.0, 900.0));
+        let window = egui::Rect::from_min_size(egui::Pos2::ZERO, self.size);
         let of = |n: &egui::accesskit::Node| {
             let b = n.bounds()?;
             let rect = egui::Rect::from_min_max(egui::pos2(b.x0 as f32, b.y0 as f32), egui::pos2(b.x1 as f32, b.y1 as f32));

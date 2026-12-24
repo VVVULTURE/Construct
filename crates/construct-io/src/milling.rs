@@ -161,6 +161,22 @@ fn operation(n: &Numbers, o: &MillOperation) -> Result<Operation, String> {
     Ok(Operation { name: o.name.clone(), cutter: cutter(&o.cutter), rpm: o.rpm, feed: o.feed, plunge: o.plunge, kind })
 }
 
+/// How a setup is clamped, as far as it is known before it is worked out. Places are as it is
+/// clamped, turned about the design's origin.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Look {
+    pub turn: DMat3,
+    pub part: [DVec3; 2],
+    /// None: what the setup before leaves.
+    pub stock: Option<[DVec3; 2]>,
+    /// None: it is on what the setup before leaves.
+    pub at: Option<DVec3>,
+    pub zero: String,
+    pub up: String,
+    pub right: String,
+    pub back: String,
+}
+
 impl Given {
     fn new(all: &[MillSetup], scene: &Scene, engine: &mut Engine, s: &MillSetup) -> Result<Given, String> {
         if s.unread.is_some() {
@@ -281,6 +297,17 @@ pub fn job(doc: &Document, scene: &Scene, engine: &mut Engine, name: &str) -> Re
 }
 
 impl Job {
+    pub fn look(&self) -> Look {
+        let g = self.chain.last().expect("a job has a setup");
+        let (part, stock) = (bounds(&g.part), g.stock.as_ref().map(bounds));
+        let (at, zero) = match &g.zero {
+            ZeroAt::Stock(at) => (stock.map(|s| place(s, at)), in_words(at, "stock")),
+            ZeroAt::Part(at) => (Some(place(part, at)), in_words(at, "part")),
+            ZeroAt::At(p, what) => (Some(*p), what.to_string()),
+        };
+        Look { turn: g.turn, part, stock, at, zero, up: g.up.clone(), right: way(g.turn.row(0)), back: way(g.turn.row(1)) }
+    }
+
     /// Works it out, with all setups it starts from. An error in one of those is one here too.
     pub fn work(&self, post: Post) -> Result<Milled, String> {
         let mut done: Option<Milled> = None;

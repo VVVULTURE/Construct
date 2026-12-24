@@ -19,6 +19,12 @@ pub enum Job {
         doc: Box<Document>,
         ask: construct_io::analysis::Ask,
     },
+    /// The part, stock and zero of a milling setup.
+    Mill {
+        number: u64,
+        doc: Box<Document>,
+        name: String,
+    },
     /// What the body of a face is as a sheet.
     Sheet {
         doc: Box<Document>,
@@ -44,6 +50,7 @@ pub enum Done {
     Stopped { rev: u64 },
     Message(Result<String, String>),
     Sheet { face: construct_model::FaceRef, result: Result<construct_model::engine::SheetCheck, String> },
+    Milling { number: u64, result: Result<construct_io::milling::Job, String> },
     Analysed { number: u64, result: Result<construct_io::analysis::Found, String> },
     Measured { number: u64, result: Result<construct_model::measure::Measured, String> },
 }
@@ -136,6 +143,17 @@ fn run(engine: &mut Engine, job: Job, done: &Sender<Done>, now: &Mutex<Now>) {
                 "the geometry kernel failed".to_string()
             });
             let _ = done.send(Done::Analysed { number, result });
+        }
+        Job::Mill { number, doc, name } => {
+            let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let scene = engine.recompute(&doc);
+                construct_io::milling::job(&doc, &scene, engine, &name)
+            }));
+            let result = r.unwrap_or_else(|_| {
+                engine.reset();
+                Err("the geometry kernel failed".into())
+            });
+            let _ = done.send(Done::Milling { number, result });
         }
         Job::Sheet { doc, face } => {
             let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {

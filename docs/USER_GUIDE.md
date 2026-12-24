@@ -311,7 +311,23 @@ allows steps that come to more triangles than the app shows without asking (see 
 In MANUFACTURE, **3D Print** checks that a part is closed, can turn it to need least support and lay several on
 the bed, and either exports it for your slicer or slices it to G-code itself. Supports can leave empty
 layers towards the part, so that they break off, and end in some denser layers for a smoother side.
-**Milling** makes 2.5D toolpaths.
+**Milling** works in setups, which are kept with the design. A setup is the part clamped one way:
+
+1. **+ Setup**, then say what the part is, the stock (a box, a round bar, a body, or what another setup
+   leaves) and what holds it. The cutter stays 1 mm away from what holds it.
+2. Say which way is up and where zero is. The view shows the stock as a box and zero with X, Y and Z.
+3. Put the operations in order: **Clear** takes the material away, **Walls** goes round the walls, **Drill**
+   drills upright holes that go through, **Finish** goes over slopes and round shapes. Each has its own cutter.
+4. **Work out the programs** follows every line of them through the stock. If one would cut into the part or a
+   clamp, or move fast into material, there is no program, and you read which line it is.
+5. **Save programs** and **Setup sheet**, the page to take to the machine: how it is clamped, where zero is, the cutters
+   and each step. GRBL gets a file for each cutter, as it cannot change them.
+
+**+ Other side** makes the setup for the part turned over, with what the first one leaves as its stock.
+When the design or a setup has changed since its programs were written, the list says so.
+`construct mill part.construct out.nc --setup "Setup 1"` does the same without the window.
+
+The programs are checked by reading them, not on a machine: watch the first run, and run it above the stock first.
 
 The command line program `construct` can do more: `construct nest` lays flat parts out on sheets for a
 laser or router and lists what does not fit, and `construct help` shows the rest.

@@ -565,7 +565,7 @@ impl App {
 
     /// Hands the marked buttons to scripted input.
     pub(super) fn take_marks(&mut self, ui: &egui::Ui) {
-        if self.shot.is_some()
+        if (self.shot.is_some() || cfg!(test))
             && let Some(m) = ui.data(|d| d.get_temp::<std::collections::BTreeMap<String, egui::Rect>>(egui::Id::unique("sim-marks")))
         {
             self.handle_rects.extend(m);
@@ -1419,7 +1419,7 @@ impl App {
 
     /// True while a study is being solved.
     pub(super) fn solving(&self) -> bool {
-        self.stress_rx.is_some() || self.thermal_rx.is_some() || self.buckle_rx.is_some() || self.interference_rx.is_some() || self.sim.light.running() || self.sim.join.running() || self.sim.tries.running()
+        self.stress_rx.is_some() || self.thermal_rx.is_some() || self.buckle_rx.is_some() || self.interference_rx.is_some() || self.milling() || self.sim.light.running() || self.sim.join.running() || self.sim.tries.running()
     }
 
     /// A click on the model while a step is picking its faces. False when none is.

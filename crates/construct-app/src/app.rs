@@ -22,6 +22,8 @@ use std::time::Instant;
 mod sim;
 #[path = "light.rs"]
 mod light;
+#[path = "millui.rs"]
+mod millui;
 #[path = "joinui.rs"]
 mod joinui;
 #[path = "tries.rs"]
@@ -286,6 +288,7 @@ pub struct App {
     convert: Option<sheetrule::ConvertUi>,
     mill_settings: construct_slice::cam::MillSettings,
     cam_preview: Option<construct_slice::cam::Toolpath>,
+    mills: millui::Mills,
     sim_rx: Option<std::sync::mpsc::Receiver<Result<construct_slice::cam::Simulation, String>>>,
     /// The last stock simulation, with the settings and the model (`scene_rev`) it was run for.
     simulated: Option<(construct_slice::cam::MillSettings, u64, Option<construct_slice::cam::Simulation>)>,
@@ -608,6 +611,7 @@ impl App {
             convert: None,
             mill_settings: construct_slice::cam::MillSettings::default(),
             cam_preview: None,
+            mills: Default::default(),
             sim_rx: None,
             simulated: None,
             cut_kerf: 0.2,
@@ -908,6 +912,7 @@ impl App {
                 }
                 Done::Stopped { rev } => self.work_stopped(rev),
                 Done::Sheet { face, result } => self.sheet_checked(face, result),
+                Done::Milling { number, result } => self.mills_given(number, result),
                 Done::Measured { number, result } => self.measured(number, result),
                 Done::Analysed { number, result } => self.analysed(number, result),
                 Done::Message(Ok(m)) => self.info(m),
@@ -3642,7 +3647,7 @@ impl App {
                     self.dialog_pick(hit, local(p));
                 } else if self.select.boundary.is_some() {
                     self.bound_click(&hit);
-                } else if self.sim_click(&hit) || self.look_click(&hit) {
+                } else if self.sim_click(&hit) || self.mills_click(&hit) || self.look_click(&hit) {
                 } else if let Some(x) = self.over_part.take() {
                     self.toggle_sel(x, modifiers.shift || modifiers.ctrl);
                 } else if let Some(f) = self.over_feature {
@@ -3867,7 +3872,7 @@ impl App {
         self.radial_menu(ui);
         self.feed_waiting();
         self.sim_arrows(&painter);
-        if let Some(t) = self.sim_prompt() {
+        if let Some(t) = self.sim_prompt().or_else(|| self.mills_prompt()) {
             painter.text(rect.center_top() + egui::vec2(0.0, 18.0), egui::Align2::CENTER_CENTER, t, egui::FontId::proportional(15.0), Color32::from_rgb(255, 220, 120));
         }
         if let Some((_, what)) = &self.waiting {
@@ -4886,6 +4891,7 @@ impl App {
         self.drawn_of().hash(&mut h);
         format!("{}{}{}{:?}", self.ui_cfg.visual_style, self.overhang_view, self.overhang_deg, self.section).hash(&mut h);
         self.cam_rev.hash(&mut h);
+        self.mills_key().hash(&mut h);
         // (bodies that only stand elsewhere are drawn as they are, where they stand)
         (self.stage.on, if self.stage.quick { 0 } else { self.stage.count }).hash(&mut h);
         (self.ui_cfg.space == Space::Simulation).hash(&mut h);
@@ -5064,6 +5070,7 @@ impl App {
                     }
                 }
             }
+            self.mills_draw(&mut dd);
             // CAM toolpath preview
             if let Some(tp) = &self.cam_preview {
                 for p in &tp.passes {
@@ -8157,9 +8164,18 @@ impl App {
         ui.separator();
         if self.camlib.tab == 1 {
             ui.heading("Make · Mill");
-            ui.label(RichText::new("2.5D roughing, wall finishing and drilling for a 3-axis mill.").weak().small());
             let Some(s) = self.scene.clone() else { return };
-            self.mill_ui(ui, &s);
+            self.mills_ui(ui, &s);
+            ui.separator();
+            egui::CollapsingHeader::new("Without a setup").default_open(self.doc.mill_setups.is_empty()).show(ui, |ui| {
+                ui.label(RichText::new("2.5D roughing, wall finishing and drilling with one cutter, Z up and zero at the design's origin. These settings are not kept with the design.").weak().small());
+                let r = ui.button("Keep as a setup").on_hover_text("a setup in the design with this stock, cutter and these speeds");
+                sim::mark(ui, "mill-keep", &r);
+                if r.clicked() {
+                    self.keep_as_setup();
+                }
+                self.mill_ui(ui, &s);
+            });
             return;
         }
         ui.heading("Make · 3D print");
@@ -9448,6 +9464,7 @@ impl App {
         if self.ui_cfg.space != sp {
             self.ui_cfg.space = sp;
             self.sim.pick = None;
+            self.mills_leave();
             self.looks.brush = None;
             self.overhang_view = sp == Space::Manufacture && self.overhang_view;
             self.save_ui();
@@ -10839,6 +10856,9 @@ impl App {
                     self.pick_sketch_plane = false;
                     self.waiting = None;
                     self.sim.pick = None;
+                    if self.mills_leave() {
+                        continue;
+                    }
                     self.sim.join.stop_picking();
                     self.measuring.on = false;
                     if self.looks.brush.take().is_none() && self.dialog.is_none() {
