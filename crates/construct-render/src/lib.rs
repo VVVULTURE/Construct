@@ -203,7 +203,8 @@ pub fn pattern_shade(pattern: Pattern, p: Vec3, n: Vec3, color: Vec3, rough: f32
             let (u, v) = (u / cell, v / cell);
             let across = (u.floor() as i64 + v.floor() as i64).rem_euclid(2) == 0;
             // each tow is brightest along its middle and dark at its edges and in the gaps
-            let side = if across { v.fract() } else { u.fract() };
+            // (`fract` would be below 0 left of the origin)
+            let side = if across { v - v.floor() } else { u - u.floor() };
             let tow = (std::f32::consts::PI * side).sin();
             let sheen = if across { 1.0 } else { 0.72 };
             (color * (0.45 + 0.9 * tow * sheen), (rough * (1.6 - tow)).clamp(0.05, 1.0))
@@ -261,6 +262,25 @@ impl Camera {
         let dir = Vec3::new(p.cos() * y.cos(), p.cos() * y.sin(), p.sin());
         let d = r / (fov / 2.0).sin() * 1.08;
         Camera { eye: c + dir * d, target: c, up: Vec3::Z, fov_y: fov, ortho_half_height: None }
+    }
+
+    /// This camera, which fits a picture as wide as high or wider, for one of `width` x `height`:
+    /// farther away when that is upright, so the model's sides are not cut off.
+    pub fn for_size(self, width: usize, height: usize) -> Camera {
+        let aspect = width.max(1) as f32 / height.max(1) as f32;
+        if aspect >= 1.0 {
+            return self;
+        }
+        let half = self.fov_y / 2.0;
+        let by = half.sin() / (aspect * half.tan()).atan().sin();
+        Camera { eye: self.target + (self.eye - self.target) * by, ortho_half_height: self.ortho_half_height.map(|h| h / aspect), ..self }
+    }
+
+    /// Where the rays begin: at the eye, or for a parallel view, which has no place of its own,
+    /// far enough back that nothing of the model lies behind.
+    fn start(&self, fwd: Vec3, centre: Vec3, extent: f32) -> Vec3 {
+        let back = 0.51 * extent - (centre - self.eye).dot(fwd);
+        if self.ortho_half_height.is_some() && back > 0.0 { self.eye - fwd * back } else { self.eye }
     }
 
     /// The camera carried `angle` radians round the vertical through its target (a turntable
@@ -599,6 +619,8 @@ pub struct Scene {
     ground_z: f32,
     extent: f32,
     centre: Vec3,
+    /// How far off a surface the next ray begins.
+    eps: f32,
 }
 
 struct Hit {
@@ -664,6 +686,8 @@ impl Scene {
             ground_z: mn.z - (mx - mn).length() * 1e-4,
             extent: (mx - mn).length().max(1e-3),
             centre: (mn + mx) / 2.0,
+            // far from the origin a place is only known to the last bit of its largest number
+            eps: (mx - mn).length().max(1e-3) * 2e-5 + 1e-5 + mn.abs().max(mx.abs()).max_element() * 2.5e-7,
         };
         s.build();
         s
@@ -785,7 +809,7 @@ impl Scene {
     fn transmittance(&self, o: Vec3, d: Vec3, eps: f32, far: f32) -> Vec3 {
         let (mut o, mut far) = (o, far);
         let mut tr = Vec3::ONE;
-        for _ in 0..8 {
+        for _ in 0..CLEAR {
             let Some((i, t, ..)) = self.trace_tri(o, d, far) else { return tr };
             let m = self.tris[i].mesh as usize;
             let f = self.finishes[m];
@@ -800,7 +824,7 @@ impl Scene {
             o += d * (t + eps);
             far -= t + eps;
         }
-        tr
+        Vec3::ZERO
     }
 
     fn hit(&self, o: Vec3, d: Vec3, ground: bool, ground_color: Vec3) -> Option<Hit> {
@@ -849,6 +873,9 @@ impl Scene {
         }
     }
 }
+
+/// The most surfaces of clear bodies light goes through.
+const CLEAR: u32 = 64;
 
 // ---- shading --------------------------------------------------------------------------------
 
@@ -929,17 +956,24 @@ fn shade(sc: &Scene, s: &Settings, o: Vec3, d: Vec3, r: &mut Rng) -> Option<Vec3
     if s.background.is_some() && sc.hit(o, d, s.ground, s.ground_color).is_none() {
         return None;
     }
-    Some(radiance(sc, s, o, d, r, 0))
+    Some(radiance(sc, s, o, d, r, 0, 0))
 }
 
-fn radiance(sc: &Scene, s: &Settings, o: Vec3, d: Vec3, r: &mut Rng, depth: u32) -> Vec3 {
-    let Some(mut h) = sc.hit(o, d, s.ground, s.ground_color) else { return sky(s, d) };
+/// `depth` counts reflections, `clear` the surfaces of clear bodies gone straight through.
+fn radiance(sc: &Scene, s: &Settings, o: Vec3, d: Vec3, r: &mut Rng, depth: u32, clear: u32) -> Vec3 {
+    let Some(mut h) = sc.hit(o, d, s.ground, s.ground_color) else {
+        return match s.background {
+            // the backdrop through clear bodies
+            Some(b) if depth == 0 => untone(b) / s.exposure.max(1e-6),
+            _ => sky(s, d),
+        };
+    };
     let p = o + d * h.t;
     if h.finish.pattern != Pattern::None {
         (h.color, h.finish.roughness) = pattern_shade(h.finish.pattern, p, h.n, h.color, h.finish.roughness, sc.extent);
     }
     sc.lay(&mut h, p);
-    let eps = sc.extent * 2e-5 + 1e-5;
+    let eps = sc.eps;
     let po = p + h.n * eps;
     let f = h.finish;
     let deep = depth >= 3;
@@ -948,7 +982,12 @@ fn radiance(sc: &Scene, s: &Settings, o: Vec3, d: Vec3, r: &mut Rng, depth: u32)
     let ndl = h.n.dot(l).max(0.0);
     let sun = if ndl > 0.0 { sc.transmittance(po, l, eps, f32::INFINITY) * (ndl * s.sun_strength) } else { Vec3::ZERO };
     // diffuse: sky and one bounce (only from the first hit, to keep it quick)
-    let diffuse_w = (1.0 - f.metal) * (1.0 - f.transmission);
+    let mut diffuse_w = (1.0 - f.metal) * (1.0 - f.transmission);
+    // the little that a clear body scatters, by chance behind the first few: it costs as much as a lot
+    if f.transmission > 0.0 && depth + clear >= 3 && diffuse_w > 0.0 {
+        let p = diffuse_w.max(0.1);
+        diffuse_w = if r.next() < p { diffuse_w / p } else { 0.0 };
+    }
     let mut c = Vec3::ZERO;
     if diffuse_w > 0.0 {
         let indirect = if deep {
@@ -977,7 +1016,7 @@ fn radiance(sc: &Scene, s: &Settings, o: Vec3, d: Vec3, r: &mut Rng, depth: u32)
             let k = s.ground_reflection.clamp(0.0, 1.0);
             let fres = k * (0.04 + 0.96 * (1.0 - cos).powi(5)).max(0.35 * k);
             let rd = d - h.n * 2.0 * d.dot(h.n);
-            let refl = radiance(sc, s, po, rd, r, depth + 1);
+            let refl = radiance(sc, s, po, rd, r, depth + 1, clear);
             return c * (1.0 - fres) + refl * fres;
         }
         return c;
@@ -988,7 +1027,15 @@ fn radiance(sc: &Scene, s: &Settings, o: Vec3, d: Vec3, r: &mut Rng, depth: u32)
     let fres = f0 + (Vec3::ONE - f0) * (1.0 - cos).powi(5);
     let rd = d - h.n * 2.0 * d.dot(h.n);
     let gd = glossy_dir(rd, h.n, f.roughness, r);
-    let refl = if deep { sky(s, gd) * 0.5 } else { radiance(sc, s, po, gd, r, depth + 1) };
+    // through several clear surfaces either what is mirrored or what is behind, by chance, as both
+    // at each of them would take for ever
+    let (mirrored, behind) = if f.transmission > 0.0 && depth + clear >= 3 {
+        let p = (fres.element_sum() / 3.0).clamp(0.05, 0.95);
+        if r.next() < p { (1.0 / p, 0.0) } else { (0.0, 1.0 / (1.0 - p)) }
+    } else {
+        (1.0, 1.0)
+    };
+    let refl = if mirrored == 0.0 { Vec3::ZERO } else if deep { sky(s, gd) * 0.5 } else { radiance(sc, s, po, gd, r, depth + 1, clear) } * mirrored;
     // the sun's own highlight, wider when rough
     let shin = 2.0 / (f.roughness * f.roughness).max(2e-3);
     let hl = (rd.dot(s.sun).max(0.0)).powf(shin) * (shin + 2.0) / 8.0 * sun.max_element().min(s.sun_strength) * 0.25;
@@ -1003,7 +1050,7 @@ fn radiance(sc: &Scene, s: &Settings, o: Vec3, d: Vec3, r: &mut Rng, depth: u32)
     let spec = (refl + shine) * fres;
     // clear bodies: what lies behind, tinted, where the light is not reflected
     if f.transmission > 0.0 {
-        let through = if deep { sky(s, d) } else { radiance(sc, s, p - h.n * eps, d, r, depth + 1) };
+        let through = if behind == 0.0 { Vec3::ZERO } else if clear >= CLEAR { sky(s, d) } else { radiance(sc, s, p - h.n * eps, d, r, depth, clear + 1) } * behind;
         let tint = h.color.lerp(Vec3::ONE, 0.5);
         c += through * tint * f.transmission * (Vec3::ONE - fres);
         return c + spec;
@@ -1032,6 +1079,17 @@ fn tonemap(c: Vec3) -> [u8; 3] {
         ((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14)).clamp(0.0, 1.0)
     };
     [c.x, c.y, c.z].map(|v| (f(v).powf(1.0 / 2.2) * 255.0 + 0.5) as u8)
+}
+
+/// The light that [`tonemap`] shows as this display colour.
+fn untone(c: Vec3) -> Vec3 {
+    let f = |v: f32| {
+        let y = v.clamp(0.0, 1.0).powf(2.2);
+        // y = x (2.51 x + 0.03) / (x (2.43 x + 0.59) + 0.14) solved for x
+        let (a, b, c) = (2.51 - 2.43 * y, 0.03 - 0.59 * y, -0.14 * y);
+        (-b + (b * b - 4.0 * a * c).sqrt()) / (2.0 * a) / 0.8
+    };
+    Vec3::new(f(c.x), f(c.y), f(c.z))
 }
 
 /// Renders the meshes. `progress`, when given, counts finished rows (for a progress bar).
@@ -1068,6 +1126,7 @@ impl Tally {
         let fwd = (cam.target - cam.eye).normalize();
         let right = fwd.cross(cam.up).normalize_or(Vec3::X);
         let up = right.cross(fwd);
+        let start = cam.start(fwd, sc.centre, sc.extent);
         let aspect = w as f32 / h as f32;
         let half_h = match cam.ortho_half_height {
             Some(hh) => hh,
@@ -1099,7 +1158,7 @@ impl Tally {
                                 let sx = ((x as f32 + jx) / w as f32 * 2.0 - 1.0) * aspect * half_h;
                                 let sy = (1.0 - (y as f32 + jy) / h as f32 * 2.0) * half_h;
                                 let (o, d) = match cam.ortho_half_height {
-                                    Some(_) => (cam.eye + right * sx + up * sy, fwd),
+                                    Some(_) => (start + right * sx + up * sy, fwd),
                                     None => lens_ray(cam.eye, fwd, right, up, (fwd + right * sx + up * sy).normalize(), focus, lens_r, &mut rng),
                                 };
                                 match shade(sc, s, o, d, &mut rng) {
@@ -1158,6 +1217,123 @@ mod tests {
             indices.extend([base, base + 1, base + 2, base, base + 2, base + 3]);
         }
         Mesh { positions, indices, color: [0.7, 0.72, 0.78], finish: Finish::default(), cover: None, layers: vec![] }
+    }
+
+    /// The mean colour of the picture's middle, on each tracer there is.
+    fn middle(sc: &Scene, cam: &Camera, s: &Settings) -> Vec<[f32; 3]> {
+        let mut all = vec![render_scene(sc, cam, s, None)];
+        if let Ok((d, q, _)) = gpu::headless_device() {
+            all.push(gpu::render_gpu(&d, &q, sc, cam, s).unwrap());
+        }
+        let near = |im: &Image, c: usize| (25..35).flat_map(|y| (25..35).map(move |x| (x, y))).map(|(x, y)| im.pixel(x, y)[c] as f32).sum::<f32>() / 100.0;
+        all.iter().map(|im| [0, 1, 2].map(|c| near(im, c))).collect()
+    }
+
+    fn on_magenta() -> Settings {
+        Settings { width: 60, height: 60, samples: 64, ground: false, background: Some(Vec3::new(1.0, 0.0, 1.0)), ..Default::default() }
+    }
+
+    /// 20 x 20, a little thick, at a height: clear, or matte.
+    fn slab(z: f32, clear: bool) -> Mesh {
+        let mut m = cube(Vec3::ZERO, 2.0);
+        m.positions.iter_mut().for_each(|p| *p = [p[0] * 10.0, p[1] * 10.0, z + p[2] * 0.2]);
+        (m.color, m.finish) = ([1.0; 3], if clear { Finish::clear(1.0) } else { Finish::MATTE });
+        m
+    }
+
+    const ABOVE: Camera = Camera { eye: Vec3::new(0.0, 0.0, 60.0), target: Vec3::ZERO, up: Vec3::Y, fov_y: 0.2, ortho_half_height: None };
+
+    /// The weave goes on the same on both sides of the origin: it repeats every two cells of 3 mm.
+    #[test]
+    fn carbon_is_the_same_left_of_the_origin() {
+        let at = |x: f32, y: f32| pattern_shade(Pattern::Carbon, Vec3::new(x, y, 0.0), Vec3::Z, Vec3::splat(0.5), 0.3, 10.0);
+        for (x, y) in [(1.5, 1.0), (4.5, 1.0), (0.5, 5.0), (5.5, 2.5)] {
+            let (a, b) = (at(x, y), at(x - 12.0, y - 6.0));
+            assert!((a.0 - b.0).length() < 1e-4 && (a.1 - b.1).abs() < 1e-4 && b.0.min_element() > 0.0, "{x} {y}: {a:?} {b:?}");
+        }
+    }
+
+    #[test]
+    fn an_upright_picture_shows_the_whole_model() {
+        let mut long = cube(Vec3::ZERO, 2.0);
+        long.positions.iter_mut().for_each(|p| p[0] *= 50.0);
+        let s = Settings { width: 40, height: 80, samples: 8, ..on_magenta() };
+        let m = [long];
+        for ortho in [None, Some(60.0)] {
+            let cam = Camera { ortho_half_height: ortho, ..Camera::fit(&m, -90.0, 0.0) }.for_size(40, 80);
+            let im = render(&m, &cam, &s, None);
+            let seen = |x: usize| (0..80).any(|y| im.pixel(x, y) != [255, 0, 255, 255]);
+            assert!(!seen(0) && !seen(39) && seen(4) && seen(35), "{ortho:?}");
+        }
+    }
+
+    /// Four clear plates have eight surfaces: a lid beyond them still keeps the light away.
+    #[test]
+    fn nothing_shines_through_a_lid_behind_many_clear_plates() {
+        for clear in [3, 4, 9] {
+            let mut m: Vec<Mesh> = (0..clear).map(|k| slab(5.0 + k as f32, true)).collect();
+            let through = |m: &[Mesh]| Scene::new(m).transmittance(Vec3::ZERO, Vec3::Z, 1e-3, f32::INFINITY);
+            assert!((through(&m) - Vec3::ONE).length() < 1e-4, "{clear}");
+            m.push(slab(20.0, false));
+            assert_eq!(through(&m), Vec3::ZERO, "{clear}");
+        }
+    }
+
+    /// Red stays red behind clear plates, and so does a backdrop, on both tracers.
+    #[test]
+    fn what_is_behind_clear_bodies_is_seen() {
+        let mut red = slab(0.0, false);
+        red.color = [0.8, 0.02, 0.02];
+        for clear in [1, 2, 3, 6] {
+            let mut m: Vec<Mesh> = (0..clear).map(|k| slab(5.0 + k as f32, true)).collect();
+            for [r, g, b] in middle(&Scene::new(&m), &ABOVE, &on_magenta()) {
+                assert!(r > 200.0 && b > 200.0 && g < 170.0, "backdrop behind {clear}: {r} {g} {b}");
+            }
+            m.push(red.clone());
+            let all = middle(&Scene::new(&m), &ABOVE, &on_magenta());
+            println!("red behind {clear}: {all:?}");
+            for [r, g, b] in all {
+                assert!(r > 180.0 && r > g + 50.0 && r > b + 50.0, "red behind {clear}: {r} {g} {b}");
+            }
+        }
+        // a backdrop's light is shown as the backdrop's colour
+        for c in [[0u8, 0, 0], [255, 0, 255], [30, 128, 200]] {
+            let back = tonemap(untone(Vec3::from(c.map(|v| v as f32 / 255.0))));
+            assert!((0..3).all(|i| back[i].abs_diff(c[i]) <= 1), "{c:?} {back:?}");
+        }
+    }
+
+    /// A parallel view shows the same from however near.
+    #[test]
+    fn a_parallel_view_cuts_nothing_off() {
+        let sc = Scene::new(&[cube(Vec3::ZERO, 10.0)]);
+        let from = |d: f32| middle(&sc, &Camera { eye: Vec3::new(0.0, -d, 0.0), target: Vec3::ZERO, up: Vec3::Z, fov_y: 0.5, ortho_half_height: Some(8.0) }, &on_magenta());
+        for (a, b) in from(40.0).into_iter().zip(from(3.0)) {
+            assert!((0..3).all(|c| (a[c] - b[c]).abs() < 2.0), "{a:?} {b:?}");
+        }
+    }
+
+    /// A part does not shade itself for being far from the origin.
+    #[test]
+    fn far_from_the_origin_a_part_looks_the_same() {
+        let turn = glam::Quat::from_rotation_z(0.4) * glam::Quat::from_rotation_x(0.3);
+        let at = |far: f32| {
+            let mut m = [cube(Vec3::ZERO, 10.0)];
+            m[0].positions.iter_mut().for_each(|p| *p = (turn * Vec3::from(*p) + Vec3::splat(far)).to_array());
+            middle(&Scene::new(&m), &Camera::fit(&m, -100.0, 20.0), &on_magenta())
+        };
+        for (a, b) in at(0.0).into_iter().zip(at(10_000.0)) {
+            assert!((0..3).all(|c| (a[c] - b[c]).abs() < 3.0), "{a:?} {b:?}");
+        }
+    }
+
+    /// 4000 x 3000 takes more than the 128 MB a buffer has at the least: it is made or refused.
+    #[test]
+    fn a_large_picture_is_made_or_refused() {
+        let Ok((d, q, _)) = gpu::headless_device() else { return };
+        let sc = Scene::new(&[cube(Vec3::ZERO, 2.0)]);
+        let large = gpu::GpuTracer::new(&d, &q, &sc, 4000, 3000).map(|_| ());
+        assert_eq!(large.is_ok(), 4000 * 3000 * 16 <= d.limits().max_storage_buffer_binding_size as u64, "{large:?}");
     }
 
     /// A light on an empty floor, on both tracers, against the square of the distance and the

@@ -74,9 +74,13 @@ pub fn headless_device() -> Result<(wgpu::Device, wgpu::Queue, String), String> 
     if !can_trace(&adapter) {
         return Err(format!("no graphics card, only software ({name})"));
     }
+    // as much memory at a time as there is: a large picture needs more than the least
+    let (most, mut limits) = (adapter.limits(), wgpu::Limits::downlevel_defaults().using_resolution(adapter.limits()));
+    limits.max_storage_buffer_binding_size = most.max_storage_buffer_binding_size;
+    limits.max_buffer_size = most.max_buffer_size;
     let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
         label: Some("construct-render"),
-        required_limits: wgpu::Limits::downlevel_defaults().using_resolution(adapter.limits()),
+        required_limits: limits,
         ..Default::default()
     }))
     .map_err(|e| format!("GPU device: {e}"))?;
@@ -96,7 +100,7 @@ struct Params {
     ground: [f32; 4],  // w: ground height
     bg: [f32; 4],      // w: 1 when there is a solid backdrop
     misc: [f32; 4],    // x: extent, y: ground reflection, z: exposure, w: node count
-    lens: [f32; 4],    // x: lens radius, y: focus distance
+    lens: [f32; 4],    // x: lens radius, y: focus distance, z: lights, w: how far off a surface a ray begins
     dims: [u32; 4],    // width, height, samples so far, samples this dispatch
     lamps: [[f32; 4]; 2 * crate::LIGHTS], // place (w: radius) and strength × distance², lens.z of them
 }
@@ -114,8 +118,10 @@ pub struct GpuTracer {
     width: u32,
     height: u32,
     samples: u32,
-    /// The middle of the model, which the lights go by.
+    /// The middle of the model, which the lights go by, its size, and how far off a surface a ray begins.
     centre: Vec3,
+    extent: f32,
+    eps: f32,
 }
 
 /// What is on a surface: a picture all over it, and those laid on.
@@ -202,6 +208,11 @@ impl GpuTracer {
         if width > lim.max_texture_dimension_2d || height > lim.max_texture_dimension_2d {
             return Err(format!("{width}×{height} is larger than this GPU's {} pixel limit", lim.max_texture_dimension_2d));
         }
+        // the samples' sums, and the picture on its way back
+        let (sums, back) = (width as u64 * height as u64 * 16, (width as u64 * 4).next_multiple_of(256) * height as u64);
+        if sums > lim.max_storage_buffer_binding_size as u64 || sums.max(back) > lim.max_buffer_size {
+            return Err(format!("{width}×{height} takes more memory at a time than this GPU gives ({} MB of {} MB)", sums >> 20, (lim.max_storage_buffer_binding_size as u64).min(lim.max_buffer_size) >> 20));
+        }
         // triangles: a(+mesh), e1, e2, na, nb, nc; nodes: min(+first), max(+count); materials
         let mut tris: Vec<[f32; 4]> = Vec::with_capacity(scene.tris.len() * 6 + 6);
         for t in &scene.tris {
@@ -235,7 +246,7 @@ impl GpuTracer {
         if mats.is_empty() {
             mats.push([0; 4]);
         }
-        let biggest = (tris.len() * 16) as u64;
+        let biggest = (tris.len().max(nodes.len()) * 16) as u64;
         if biggest > lim.max_storage_buffer_binding_size as u64 {
             return Err(format!("the model has too many triangles for this GPU ({} MB of {} MB)", biggest >> 20, lim.max_storage_buffer_binding_size >> 20));
         }
@@ -332,7 +343,7 @@ impl GpuTracer {
         base.misc = [scene.extent, 0.0, 1.0, scene.nodes.len() as f32];
         base.ground[3] = scene.ground_z;
         base.dims = [width, height, 0, 1];
-        Ok(GpuTracer { device: device.clone(), queue: queue.clone(), pipeline, bind, params, acc, out, base, width, height, samples: 0, centre: scene.centre })
+        Ok(GpuTracer { device: device.clone(), queue: queue.clone(), pipeline, bind, params, acc, out, base, width, height, samples: 0, centre: scene.centre, extent: scene.extent, eps: scene.eps })
     }
 
     pub fn size(&self) -> (u32, u32) {
@@ -358,7 +369,7 @@ impl GpuTracer {
         let up = right.cross(fwd);
         let half_h = cam.ortho_half_height.unwrap_or((cam.fov_y / 2.0).tan());
         let p = &mut self.base;
-        p.eye = v4(cam.eye, 0.0);
+        p.eye = v4(cam.start(fwd, self.centre, self.extent), 0.0);
         p.fwd = v4(fwd, half_h);
         p.right = v4(right, self.width as f32 / self.height as f32);
         p.up = v4(up, if cam.ortho_half_height.is_some() { 1.0 } else { 0.0 });
@@ -379,7 +390,7 @@ impl GpuTracer {
             (p.lamps[2 * n], p.lamps[2 * n + 1]) = (v4(l.at, l.radius), v4(l.power, 0.0));
             n += 1;
         }
-        p.lens = [s.depth_of_field.max(0.0) * focus, focus, n as f32, 0.0];
+        p.lens = [s.depth_of_field.max(0.0) * focus, focus, n as f32, self.eps];
         self.samples = 0;
         guarded(&self.device, || {
             let mut enc = self.device.create_command_encoder(&Default::default());

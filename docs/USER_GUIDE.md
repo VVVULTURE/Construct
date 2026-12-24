@@ -137,7 +137,8 @@ Face Pattern, Feature Mirror, Face Mirror.
 **Changing a body:** Fillet, Chamfer, Shell (hollow it out), Draft (tilt faces),
 Scale, Combine (join, cut or intersect), Split Body, Split Face, Thicken, Press Pull, Offset, Offset Body, Replace
 Face, Delete Face, Move/Copy, Align, Lattice (fill a part with a light pattern under a solid skin; it
-becomes a mesh).
+becomes a mesh). A Mesh to B-Rep of more than 100,000 triangles, or a Lattice that by an estimate comes to
+more than 3,000,000, is not shown beforehand: its dialog says how many, and OK makes it.
 
 **Mending a damaged import:** Repair turns faces that look the wrong way, sews gaps, covers missing flat
 faces and makes a closed skin a solid. It lists what it mended and what is left.
@@ -256,7 +257,8 @@ A face has `kind` (`"flat"`, `"cylinder"`, `"cone"`, `"ball"`, `"ring"`, `"free"
 `"free"`), `length`, `start`, `end`, `middle`, and `radius`, `centre` and `axis` where it is a circle.
 Both can be given as they are to the words that want faces or edges.
 
-`construct run design.construct script.rhai --input count=8` does the same without the window.
+`construct run design.construct script.rhai --input count=8` does the same without the window. `--large`
+allows steps that come to more triangles than the app shows without asking (see Mesh to B-Rep and Lattice).
 
 ## Printing and cutting
 

@@ -200,6 +200,8 @@ pub struct FeatureStatus {
     pub spin: Option<(DVec3, DVec3, DVec3)>,
     /// The plane a mesh cut works from, before its offset.
     pub plane: Option<Frame3>,
+    /// How many triangles a step was not made for, see [`crate::MOST_UNASKED`].
+    pub triangles: Option<usize>,
 }
 
 /// One region a Boundary Fill found.
@@ -305,9 +307,14 @@ pub struct Engine {
     last: State,
     /// Whether to tessellate bodies into the scene (the CLI turns this off).
     pub tessellate: bool,
+    /// Makes every step as if it were allowed to come to any number of triangles.
+    pub large: bool,
 }
 
 type FResult<T> = Result<T, String>;
+
+/// How a step is allowed to come to more triangles than [`crate::MOST_UNASKED`].
+const ALLOW: &str = "OK in its dialog, --large with 'construct run', or \"large\": true in a command";
 
 /// What a body is as a sheet: see `Engine::check_sheet`.
 #[derive(Debug, Clone, PartialEq)]
@@ -434,6 +441,7 @@ impl Engine {
             mesh_decoder: None,
             last: State::default(),
             tessellate: true,
+            large: false,
         }
     }
 
@@ -4348,8 +4356,17 @@ impl Engine {
                 let id = Self::new_body_id(st, fid);
                 st.bodies.insert(id, BodyState { h: out.body, names });
             }
-            FeatureKind::MeshToBrep { body, merge_planar } => {
+            FeatureKind::MeshToBrep { body, merge_planar, large } => {
                 let mb = st.meshes.get(body).ok_or_else(|| format!("{body} is not a mesh body"))?.clone();
+                let n = mb.indices.len() / 3;
+                if n > crate::MOST_UNASKED && *large == Some(false) && !self.large {
+                    status.triangles = Some(n);
+                    return Err(format!(
+                        "the mesh has {n} triangles, and more than {} have to be allowed. Measured on one PC, 626994 took 112 s to turn into a solid, and every step after it is slow as well; this one takes about {:.0} GB of memory. Make it lighter first (Mesh Edit > Reduce), or allow it: {ALLOW}",
+                        crate::MOST_UNASKED,
+                        crate::solid_memory_gb(n).max(1.0)
+                    ));
+                }
                 let tm = construct_mesh::repair(&construct_mesh::TriMesh { positions: mb.positions.clone(), indices: mb.indices.clone() });
                 let tris = tm.indices.len() / 3;
                 if tris > crate::MANY_TRIANGLES {
@@ -4365,8 +4382,8 @@ impl Engine {
                 st.meshes.remove(body);
                 st.bodies.insert(*body, BodyState { h: out.body, names });
             }
-            FeatureKind::MeshEdit { body, op: MeshOp::Lattice { surface, cell, wall, skin, detail } } => {
-                use construct_mesh::lattice::{Kind, Settings, fill};
+            FeatureKind::MeshEdit { body, op: MeshOp::Lattice { surface, cell, wall, skin, detail, large } } => {
+                use construct_mesh::lattice::{Kind, Settings, expected, fill};
                 let s = Settings {
                     kind: match surface {
                         crate::LatticeSurface::Gyroid => Kind::Gyroid,
@@ -4388,7 +4405,19 @@ impl Engine {
                     let m = self.kernel.tessellate(b.h, Default::default()).map_err(ke)?;
                     (m.positions, m.indices)
                 };
-                let f = fill(&construct_mesh::TriMesh { positions, indices }, &s)?;
+                let part = construct_mesh::TriMesh { positions, indices };
+                if *large == Some(false) && !self.large {
+                    let n = expected(&part, &s)?;
+                    if n > crate::MOST_LATTICE {
+                        status.triangles = Some(n);
+                        return Err(format!(
+                            "this comes to about {n} triangles (an estimate), and more than {} have to be allowed: a file of it takes about {:.0} MB, and what is done with it afterwards is slow. Take larger cells, thicker walls or a coarser detail, or allow it: {ALLOW}",
+                            crate::MOST_LATTICE,
+                            n as f64 * 50e-6
+                        ));
+                    }
+                }
+                let f = fill(&part, &s)?;
                 if f.hollows > 0 {
                     status.warnings.push(format!("{} closed hollow{} inside: powder or resin cannot get out unless you make a hole, or leave the skin out", f.hollows, if f.hollows == 1 { "" } else { "s" }));
                 }

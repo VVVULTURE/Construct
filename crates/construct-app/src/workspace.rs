@@ -124,6 +124,7 @@ pub const TOOLS: &[ToolDef] = &[
     ToolDef { key: "move", label: "Move/Copy", tip: "Move or rotate bodies" },
     ToolDef { key: "align", label: "Align", tip: "Move a body so one of its faces or edges lands on one of another body" },
     ToolDef { key: "params", label: "Parameters", tip: "Change the named parameters and configurations" },
+    ToolDef { key: "configs", label: "Configurations", tip: "A table of variants of the design: other sizes, features left out, other materials" },
     ToolDef { key: "component", label: "New Component", tip: "Group the selected bodies: they move together and count as one part" },
     ToolDef { key: "occurrence", label: "Place Again", tip: "Another of the selected component or bodies; it follows every change to the original" },
     ToolDef { key: "asbuilt", label: "As-Built Joint", tip: "Let a body turn or slide from where it already is: click the body, then the hole or face it moves about" },
@@ -294,7 +295,7 @@ pub fn groups(space: Space) -> Groups {
     match space {
         Space::Design => &[
             ("CREATE", &["sketch", "extrude", "revolve", "sweep", "loft", "rib", "web", "emboss", "boss", "snap", "lip", "rest", "hole", "thread", "coil", "pipe", "box", "cylinder", "sphere", "cone", "torus", "text", "pattern", "circpattern", "pathpattern", "mirror", "featpattern", "featmirror", "facepattern", "facemirror", "thicken", "bfill"]),
-            ("MODIFY", &["presspull", "fillet", "chamfer", "shell", "draft", "scale", "combine", "splitface", "split", "silhouette", "offsetbody", "replaceface", "deleteface", "move", "align", "repair", "params", "bake", "lattice"]),
+            ("MODIFY", &["presspull", "fillet", "chamfer", "shell", "draft", "scale", "combine", "splitface", "split", "silhouette", "offsetbody", "replaceface", "deleteface", "move", "align", "repair", "params", "configs", "bake", "lattice"]),
             ("ASSEMBLE", &["component", "occurrence", "joint", "asbuilt", "constrain", "motion", "parts"]),
             ("CONSTRUCT", &["plane", "midplane", "plane_angle", "plane_tangent", "plane_3pt", "plane_path", "axis", "axis_cyl", "axis_normal", "axis_points", "point", "planepattern"]),
             ("INSPECT", &["measure", "interference", "zebra", "envana", "draftana", "curvana", "combana", "isoana", "reachana", "toolana"]),
@@ -309,7 +310,7 @@ pub fn groups(space: Space) -> Groups {
         ],
         Space::SheetMetal => &[
             ("CREATE", &["sketch", "flange", "edge_flange", "bend", "to_sheet", "extrude", "hole"]),
-            ("MODIFY", &["sheet_rule", "corner", "join_bend", "rip", "unfold", "fillet", "chamfer", "combine", "move", "params"]),
+            ("MODIFY", &["sheet_rule", "corner", "join_bend", "rip", "unfold", "fillet", "chamfer", "combine", "move", "params", "configs"]),
             ("CONSTRUCT", &["plane", "midplane", "plane_angle", "plane_tangent", "plane_path", "axis", "axis_cyl", "axis_normal", "axis_points", "point", "planepattern"]),
             ("INSPECT", &["measure"]),
         ],

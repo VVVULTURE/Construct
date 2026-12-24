@@ -112,6 +112,10 @@ Every push to `main` publishes a GitHub Release, versioned `<crate version>.<bui
 * Printing: walls too thin for two lines get one line down their middle (0.25 to 0.45 mm walls were left out, 0.6 mm got half as much again as needed). What is still too thin to print is said, with layer and place.
 * Fixed: bodies that overlap came out hollow where they overlap, in printing, resin, milling and profile cutting.
 * Fixed: Repair and Mesh to BRep filled the hollow of a part that is inside out as a whole. Printing, resin, milling and cutting no longer mind faces of an imported mesh that look the wrong way.
+* Configurations, under MODIFY: all configurations in a table, with a column for every parameter, feature and material that differs. Type a size, tick a feature off or choose a material in any row; the row in use changes the design.
+* Mesh to B-Rep above 100,000 triangles and Lattice above an estimated 3 million say so before they are made, and are made on OK; `construct run` takes `--large` for them.
+* The slicers say when a closed surface inside another is taken as solid.
+* Render: clear bodies let what is behind them be seen, however many there are; carbon fibre looks alike on the processor and the graphics card; parallel views no longer cut the model open near by; upright pictures show all of a wide model; pictures of any size on the graphics card.
 * Loft between flat faces of bodies, clicked like profiles. Smooth, at its start or end, goes on from the faces beside that one without a crease.
 * Fixed: a loft with rails through round profiles came out lopsided, with creases along the first rail and at the quarters of the circle.
 * Fixed: single empty rows in sliced layers where an edge lay exactly on a row.

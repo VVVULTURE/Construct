@@ -184,6 +184,17 @@ pub struct Sliced {
     pub max: DVec3,
     /// What is too thin to print, 2 line widths long or more.
     pub left_out: Vec<LeftOut>,
+    /// What was taken for solid and may have been meant as a hollow.
+    pub inside_text: Option<String>,
+}
+
+/// Says so when a closed surface inside another faces out: it is taken as solid.
+fn inside_text(mesh: &TriMesh) -> Option<String> {
+    match construct_mesh::solids_inside(mesh) {
+        0 => None,
+        1 => Some("a closed surface inside another faces out: taken as solid, not as a hollow".into()),
+        n => Some(format!("{n} closed surfaces inside others face out: taken as solid, not as hollows")),
+    }
 }
 
 impl Sliced {
@@ -927,7 +938,7 @@ pub fn slice(mesh: &TriMesh, s: &Settings) -> Result<Sliced, String> {
         (Layer { z, height: h, paths }, left_out)
     };
     let (layers, left_out): (Vec<Layer>, Vec<Vec<LeftOut>>) = par_map(n, one).into_iter().unzip();
-    Ok(Sliced { layers, settings: s.clone(), min, max, left_out: left_out.concat() })
+    Ok(Sliced { layers, settings: s.clone(), min, max, left_out: left_out.concat(), inside_text: inside_text(mesh) })
 }
 
 /// Marlin G-code for a sliced part, with statistics.

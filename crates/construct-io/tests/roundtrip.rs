@@ -1610,7 +1610,7 @@ fn mesh_to_brep_gives_a_solid_to_model_on() {
         h.apply(&mut doc, &c).unwrap();
     }
     let body = BodyId(doc.features.last().unwrap().id, 0);
-    let conv = h.apply(&mut doc, &Command::AddFeature { name: None, kind: FeatureKind::MeshToBrep { body, merge_planar: true }, index: None }).unwrap().feature.unwrap();
+    let conv = h.apply(&mut doc, &Command::AddFeature { name: None, kind: FeatureKind::MeshToBrep { body, merge_planar: true, large: None }, index: None }).unwrap().feature.unwrap();
     let mut e = engine();
     let sc = e.recompute(&doc);
     assert_eq!(sc.errors(), 0, "{:?}", sc.status);
@@ -1621,10 +1621,10 @@ fn mesh_to_brep_gives_a_solid_to_model_on() {
     let SceneBodyKind::Solid { mass: Some(m), .. } = &b.kind else { panic!() };
     assert!((m.volume - 750.0).abs() < 1e-6, "{}", m.volume);
     // without merging, a face per triangle
-    h.apply(&mut doc, &Command::EditFeature { id: conv, kind: FeatureKind::MeshToBrep { body, merge_planar: false } }).unwrap();
+    h.apply(&mut doc, &Command::EditFeature { id: conv, kind: FeatureKind::MeshToBrep { body, merge_planar: false, large: None } }).unwrap();
     let sc = e.recompute(&doc);
     assert_eq!(sc.body(body).unwrap().face_names.len(), 20);
-    h.apply(&mut doc, &Command::EditFeature { id: conv, kind: FeatureKind::MeshToBrep { body, merge_planar: true } }).unwrap();
+    h.apply(&mut doc, &Command::EditFeature { id: conv, kind: FeatureKind::MeshToBrep { body, merge_planar: true, large: None } }).unwrap();
     // a real solid: drill it
     h.apply(&mut doc, &Command::AddFeature { name: None, kind: FeatureKind::Primitive { kind: PrimitiveKind::Cylinder { radius: "2".into(), height: "20".into() }, plane: PlaneRef::Origin(OriginPlane::XY), origin: ["15".into(), "5".into(), "-5".into()], op: BodyOp::Cut, targets: vec![body] }, index: None }).unwrap();
     let sc = e.recompute(&doc);
@@ -2797,7 +2797,7 @@ fn a_part_becomes_a_lattice() {
         targets: vec![],
     };
     let body = BodyId(add(&mut doc, &mut h, cyl), 0);
-    let op = |skin: &str, cell: &str| MeshOp::Lattice { surface: LatticeSurface::Gyroid, cell: cell.into(), wall: "wall".into(), skin: skin.into(), detail: String::new() };
+    let op = |skin: &str, cell: &str| MeshOp::Lattice { surface: LatticeSurface::Gyroid, cell: cell.into(), wall: "wall".into(), skin: skin.into(), detail: String::new(), large: None };
     let f = add(&mut doc, &mut h, FeatureKind::MeshEdit { body, op: op("wall", "10 mm") });
     let look = |e: &mut Engine, doc: &Document| {
         let s = e.recompute(doc);
@@ -2999,7 +2999,7 @@ fn meshes_are_placed_and_copied_like_solids() {
         assert_eq!((look(&s, b).0, look(&s, b).1), (true, 400.0), "{b}");
     }
     assert_eq!(look(&s, BodyId(plain, 0)).1, 1000.0);
-    add(&mut doc, &mut h, FeatureKind::MeshToBrep { body: mesh, merge_planar: true });
+    add(&mut doc, &mut h, FeatureKind::MeshToBrep { body: mesh, merge_planar: true, large: None });
     let s = e.recompute(&doc);
     assert_eq!(s.errors(), 0, "{:?}", s.status);
     for b in [mesh, BodyId(two, 0), BodyId(image, 0)] {

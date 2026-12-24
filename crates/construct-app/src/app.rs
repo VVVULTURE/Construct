@@ -57,6 +57,8 @@ pub use parts::Part;
 mod mats;
 #[path = "props.rs"]
 mod props;
+#[path = "configs.rs"]
+mod configs;
 #[path = "card.rs"]
 mod card;
 pub use card::Kept;
@@ -161,6 +163,19 @@ struct Dialog {
     /// Opening the dialog also made something (a sketch before it, or the copy it places);
     /// cancelling undoes that, while it is the last thing done: the history's revision after it.
     made_sketch: Option<u64>,
+    /// How many triangles it would come to, where that has to be allowed, as it was then.
+    many: Option<(FeatureKind, usize)>,
+}
+
+impl Dialog {
+    /// The step but for whether it may come to many triangles.
+    fn plain(&self) -> FeatureKind {
+        let mut k = self.kind.clone();
+        if let Some(l) = k.large_mut() {
+            *l = None;
+        }
+        k
+    }
 }
 
 
@@ -277,6 +292,7 @@ pub struct App {
     section: Option<f32>,
     log: Vec<(String, bool)>,
     show_params: bool,
+    configs: configs::ConfigUi,
     new_param: (String, String),
     renaming: Option<(FeatureId, String)>,
     /// The timeline's drag and playback state.
@@ -571,6 +587,7 @@ impl App {
                 false,
             )],
             show_params: false,
+            configs: Default::default(),
             new_param: (String::new(), String::new()),
             renaming: None,
             play: None,
@@ -770,8 +787,8 @@ impl App {
         if let Some(i) = &self.isolated {
             i.over(&mut d.hidden_bodies);
         }
-        // a huge mesh converts when OK is pressed, not as a preview the moment the dialog opens
-        let held = |dl: &Dialog| dl.edit.is_none() && self.scene.as_ref().is_some_and(|s| many_triangles(s, &dl.kind).is_some());
+        // what comes to very many triangles is made when OK is pressed, not as a preview the moment it is allowed
+        let held = |dl: &Dialog| dl.kind.is_large() && dl.edit.and_then(|id| self.doc.feature(id)).is_none_or(|f| f.kind != dl.kind);
         if let Some(dl) = self.dialog.as_ref().filter(|dl| !held(dl) && !(dl.edit.is_none() && picks_openings(dl))) {
             let cmd = match dl.edit {
                 Some(id) if picks_openings(dl) => Command::SuppressFeature { id, suppressed: true },
@@ -1420,6 +1437,7 @@ impl App {
             kind,
             field,
             made_sketch: None,
+            many: None,
         });
         self.want += 1;
     }
@@ -1892,7 +1910,7 @@ impl App {
             "mesh2brep" => {
                 let mesh = self.sel_bodies().into_iter().find(|b| self.scene.as_ref().and_then(|s| s.body(*b)).is_some_and(|x| matches!(x.kind, SceneBodyKind::Mesh)));
                 match mesh {
-                    Some(body) => self.open_dialog(FeatureKind::MeshToBrep { body, merge_planar: true }, Field::Body),
+                    Some(body) => self.open_dialog(FeatureKind::MeshToBrep { body, merge_planar: true, large: None }, Field::Body),
                     None => self.wait_for(t, "a closed mesh body"),
                 }
             }
@@ -1932,7 +1950,7 @@ impl App {
                 });
                 match found {
                     Some((body, (cell, wall))) => {
-                        let op = MeshOp::Lattice { surface: Default::default(), cell, wall: wall.clone(), skin: wall, detail: String::new() };
+                        let op = MeshOp::Lattice { surface: Default::default(), cell, wall: wall.clone(), skin: wall, detail: String::new(), large: None };
                         self.open_dialog(FeatureKind::MeshEdit { body, op }, Field::Body)
                     }
                     None => self.wait_for(t, "the part to fill"),
@@ -2397,6 +2415,7 @@ impl App {
                     kind,
                     field,
                     made_sketch: None,
+                    many: None,
                 });
                 self.want += 1;
             }
@@ -2448,6 +2467,14 @@ impl App {
         }
         if self.dialog.as_ref().is_some_and(|d| d.name.trim().is_empty()) {
             return self.error("Give it a name first.");
+        }
+        // the dialog has said how many triangles it comes to: OK allows them, and does so when it
+        // is pressed before that is known
+        let known = self.scene_rev == self.want;
+        if let Some(d) = self.dialog.as_mut().filter(|d| !known || d.many.as_ref().is_some_and(|m| m.0 == d.plain()))
+            && let Some(l) = d.kind.large_mut()
+        {
+            *l = Some(true);
         }
         let Some(d) = self.dialog.take() else { return };
         // refused, it stays open with all that was put in
@@ -6468,17 +6495,11 @@ impl App {
                         changed |= paths::sweep_ui(&self.doc, sc, ui, way, &mut d.field, &mut split_marks);
                         changed |= op_combo(ui, op);
                     }
-                    FeatureKind::MeshToBrep { body, merge_planar } => {
+                    FeatureKind::MeshToBrep { body, merge_planar, .. } => {
                         field_btn(ui, Field::Body, format!("Mesh: {}", body_label(body)), &mut d);
                         changed |= ui.checkbox(merge_planar, "Merge faces on the same plane").changed();
-                        if let Some(n) = sc.and_then(|s| many_triangles(s, &d.kind)) {
-                            ui.colored_label(
-                                Color32::from_rgb(240, 200, 90),
-                                format!("{} triangles: converting can take minutes and about {:.0} GB of memory, and the solid will be slow to work with. Press OK to convert anyway, or make the mesh lighter first (Mesh Edit > Reduce).", grouped(n), (construct_model::solid_memory_gb(n)).max(1.0)),
-                            );
-                        }
                     }
-                    FeatureKind::MeshEdit { body, op: MeshOp::Lattice { surface, cell, wall, skin, detail } } => {
+                    FeatureKind::MeshEdit { body, op: MeshOp::Lattice { surface, cell, wall, skin, detail, .. } } => {
                         use construct_model::LatticeSurface as L;
                         field_btn(ui, Field::Body, format!("Part: {}", body_label(body)), &mut d);
                         ui.horizontal(|ui| {
@@ -7256,8 +7277,24 @@ impl App {
                     d.kind = kind;
                     changed = true;
                 }
+                // allowed is what was asked about, not what it is changed to after that
+                if d.many.as_ref().is_some_and(|m| m.0 != d.plain()) {
+                    d.many = None;
+                    if d.kind.is_large() && let Some(l) = d.kind.large_mut() {
+                        *l = Some(false);
+                        changed = true;
+                    }
+                }
+                let made = sc.filter(|_| self.scene_rev == self.want).and_then(|s| s.status.get(&d.edit.unwrap_or(FeatureId(self.doc.next_feature))));
+                if let Some(n) = made.and_then(|s| s.triangles) {
+                    d.many = Some((d.plain(), n));
+                }
+                if let Some((_, n)) = d.many {
+                    let r = ui.colored_label(Color32::from_rgb(240, 200, 90), format!("{} triangles: not shown beforehand. OK makes it all the same; that can take minutes, and what comes after it is slow. Or make it lighter.", grouped(n)));
+                    split_marks.push(("dialog-large".into(), r.rect));
+                }
                 // live status of the preview
-                if let Some(s) = sc {
+                if let Some(s) = sc.filter(|_| d.many.is_none() && (!d.kind.is_large() || d.edit.is_some())) {
                     let id = d.edit.or_else(|| Some(FeatureId(self.doc.next_feature)));
                     if let Some(st) = id.and_then(|i| s.status.get(&i)) {
                         for e in &st.errors {
@@ -8117,7 +8154,8 @@ impl App {
                 };
                 let r = mesh.and_then(|m| construct_slice::slice(&m, &settings)).map(|sl| {
                     let (g, st) = construct_slice::gcode(&sl);
-                    (g, st, sl.left_out_text())
+                    let said: Vec<String> = sl.left_out_text().into_iter().chain(sl.inside_text).collect();
+                    (g, st, (!said.is_empty()).then(|| said.join("; ")))
                 });
                 let _ = tx.send(r);
             });
@@ -8416,6 +8454,9 @@ impl App {
                 {
                     let rest: Vec<_> = self.doc.configurations.iter().filter(|c| c.name != a).cloned().collect();
                     cmds.push(Command::SetConfigurations { configurations: rest });
+                }
+                if ui.button("Table…").on_hover_text("all configurations side by side").clicked() {
+                    self.configs.open = true;
                 }
             });
             ui.separator();
@@ -9110,13 +9151,14 @@ impl App {
 
     /// Tools that work while a sketch or dialog is open.
     fn always_enabled(&self, k: &str) -> bool {
-        matches!(k, "measure" | "params" | "fit" | "capture" | "scene" | "appearance" | "zebra" | "draftana" | "curvana" | "envana" | "combana" | "isoana" | "toolana" | "reachana")
+        matches!(k, "measure" | "params" | "configs" | "fit" | "capture" | "scene" | "appearance" | "zebra" | "draftana" | "curvana" | "envana" | "combana" | "isoana" | "toolana" | "reachana")
     }
 
     fn tool_active(&self, k: &str) -> bool {
         match k {
             "measure" => self.measuring.on,
             "params" => self.show_params,
+            "configs" => self.configs.open,
             "sheet_rule" => self.rule_ui.open,
             "parts" => self.parts.open,
             "motion" => self.motion.open,
@@ -9198,6 +9240,7 @@ impl App {
                 self.measuring.picks.clear();
             }
             "params" => self.show_params = !self.show_params,
+            "configs" => self.configs.open = !self.configs.open,
             "sheet_rule" => self.rule_ui.open = !self.rule_ui.open,
             "parts" => self.parts.open = !self.parts.open,
             "motion" => self.motion.open = !self.motion.open,
@@ -10866,12 +10909,6 @@ fn lattice_sizes(positions: &[[f32; 3]]) -> (String, String) {
     (neat(cell.max(wall * 6.0)), neat(wall))
 }
 
-fn many_triangles(s: &Scene, kind: &FeatureKind) -> Option<usize> {
-    let FeatureKind::MeshToBrep { body, .. } = kind else { return None };
-    let b = s.body(*body).filter(|b| matches!(b.kind, SceneBodyKind::Mesh))?;
-    Some(b.mesh.indices.len() / 3).filter(|n| *n > construct_model::MANY_TRIANGLES)
-}
-
 /// 1234567 as "1,234,567".
 fn grouped(n: usize) -> String {
     let t = n.to_string();
@@ -11277,6 +11314,7 @@ impl eframe::App for App {
         if self.show_params {
             self.params_window(&ctx);
         }
+        self.configs_window(&ctx);
         if let Some((id, mut name)) = self.renaming.take() {
             let mut keep = true;
             egui::Window::new("Rename feature")

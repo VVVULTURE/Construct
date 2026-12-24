@@ -94,9 +94,15 @@ pub struct Filled {
     pub step: f64,
 }
 
-/// Fills a closed mesh with a lattice. Flat sides stay where they are; sharp edges come out
-/// blunted by less than half the distance between samples.
-pub fn fill(mesh: &TriMesh, s: &Settings) -> Result<Filled, String> {
+/// Where the samples of a fill are: their distance, the first and how many there are each way.
+struct Plan {
+    step: f64,
+    o: DVec3,
+    n: [usize; 3],
+}
+
+/// What a fill of a mesh takes, or why there can be none.
+fn plan(a: &Analysis, s: &Settings) -> Result<Plan, String> {
     if !(s.cell > 0.0 && s.cell.is_finite()) || !(s.wall > 0.0 && s.wall.is_finite()) {
         return Err("the lattice needs a cell size and a wall thickness above 0".into());
     }
@@ -111,7 +117,6 @@ pub fn fill(mesh: &TriMesh, s: &Settings) -> Result<Filled, String> {
     if s.wall >= s.cell / 4.0 {
         return Err(format!("walls of {} mm leave no room in cells of {} mm: take cells over {} mm", s.wall, s.cell, s.wall * 4.0));
     }
-    let a = analyse(mesh, 45.0);
     if a.triangles == 0 || !a.watertight() {
         return Err(format!("the part is not closed ({} open edges), so it has no inside to fill", a.boundary_edges + a.non_manifold_edges));
     }
@@ -126,6 +131,63 @@ pub fn fill(mesh: &TriMesh, s: &Settings) -> Result<Filled, String> {
         let fits = up(step * (samples / MOST_SAMPLES as f64).cbrt() * 1.02);
         return Err(format!("this takes {:.0} million samples, {} million are the most: take a detail of {fits:.2} mm and walls of {:.2} mm or more", samples / 1e6, MOST_SAMPLES / 1_000_000, up(fits * 1.5)));
     }
+    Ok(Plan { step, o, n })
+}
+
+/// About how many triangles a [`fill`] would come to, in a small part of the time it takes. From
+/// how much wall the pattern has in the part and how fine it is sampled. Against 432 fills of
+/// blocks, rods and a ball it was mostly within a third; where a skin leaves little room for the pattern
+/// it was from a third of the real number to three times that.
+pub fn expected(mesh: &TriMesh, s: &Settings) -> Result<usize, String> {
+    let a = analyse(mesh, 45.0);
+    let step = plan(&a, s)?.step;
+    // how the surface bends: over every edge in all, and where it is curved
+    let w = mesh.welded(mesh.slack());
+    let normal = |t: usize| {
+        let [a, b, c] = w.tri(t);
+        (b - a).cross(c - a)
+    };
+    let mut by_edge: HashMap<(u32, u32), usize> = HashMap::new();
+    let (mut bend, mut round, mut curved) = (0.0, 0.0, vec![false; w.triangle_count()]);
+    for t in 0..w.triangle_count() {
+        for k in 0..3 {
+            let (u, v) = (w.indices[3 * t + k], w.indices[3 * t + (k + 1) % 3]);
+            let Some(q) = by_edge.insert((u.min(v), u.max(v)), t) else { continue };
+            let (m, n) = (normal(t).normalize_or_zero(), normal(q).normalize_or_zero());
+            if m == DVec3::ZERO || n == DVec3::ZERO {
+                continue;
+            }
+            let angle = m.dot(n).clamp(-1.0, 1.0).acos();
+            let of = |k: u32| DVec3::from(w.positions[k as usize].map(f64::from));
+            let (long, other) = (of(u).distance(of(v)), w.indices[3 * q..3 * q + 3].iter().find(|c| **c != u && **c != v));
+            let out = other.is_none_or(|c| m.dot(of(*c) - of(u)) <= 0.0);
+            bend += if out { long * angle } else { -long * angle };
+            if angle > 0.01 && angle < 0.6 {
+                round += long * angle;
+                (curved[t], curved[q]) = (true, true);
+            }
+        }
+    }
+    let wall_area = match s.kind {
+        Kind::Gyroid => 3.09,
+        Kind::SchwarzP => 2.35,
+        Kind::Diamond => 3.84,
+    };
+    // on each square of the detail, by how much of a bend's repeat that is; from measured fills
+    let dense = |repeat: f64| 7.0 * (5.3 * (step / repeat).sqrt() * (step / s.wall).powf(0.35)).tanh() / (step * step);
+    let within = (a.volume - a.area * s.skin + bend * s.skin * s.skin * (2.0 / std::f64::consts::PI)).clamp(0.0, a.volume);
+    let walls = 2.0 * wall_area * within / s.cell;
+    let area: f64 = curved.iter().enumerate().filter(|(_, c)| **c).map(|(t, _)| normal(t).length() / 2.0).sum();
+    // a skin has two sides; without one the outside is only what the walls show of it
+    let sides = if s.skin > 0.0 { 2.0 } else { (wall_area * s.wall / s.cell).min(1.0) };
+    let outside = if round > 0.0 { sides * area * dense(5.0 * area / round) } else { 0.0 };
+    Ok((walls * dense(s.cell) + outside) as usize)
+}
+
+/// Fills a closed mesh with a lattice. Flat sides stay where they are; sharp edges come out
+/// blunted by less than half the distance between samples.
+pub fn fill(mesh: &TriMesh, s: &Settings) -> Result<Filled, String> {
+    let Plan { step, o, n } = plan(&analyse(mesh, 45.0), s)?;
     let far = 2.0 * step;
     let deep = depth(mesh, o, step, n, s.skin + far);
     let field: Vec<f32> = layers(n, |i, j, k| {
@@ -739,5 +801,23 @@ mod tests {
         open.indices.truncate(33);
         assert!(fill(&open, &d()).map(|_| ()).unwrap_err().contains("not closed"));
         assert!(fill(&TriMesh::default(), &d()).is_err());
+    }
+
+    /// The estimate against the real thing, for a block and a rod, open and with a skin.
+    #[test]
+    fn the_estimate_is_near_enough_to_ask() {
+        let mut box_ = TriMesh::default();
+        for i in 0..8 {
+            box_.positions.push([i & 1, i >> 1 & 1, i >> 2].map(|b| 30.0 * b as f32));
+        }
+        box_.indices = vec![0, 2, 3, 0, 3, 1, 4, 5, 7, 4, 7, 6, 0, 1, 5, 0, 5, 4, 2, 6, 7, 2, 7, 3, 0, 4, 6, 0, 6, 2, 1, 3, 7, 1, 7, 5];
+        for kind in Kind::ALL {
+            for (cell, wall, skin) in [(6.0, 0.7, 0.0), (6.0, 0.7, 0.7), (10.0, 1.2, 0.0), (10.0, 1.2, 1.2)] {
+                let s = Settings { kind, cell, wall, skin, step: 0.0 };
+                let (e, n) = (expected(&box_, &s).unwrap() as f64, fill(&box_, &s).unwrap().mesh.triangle_count() as f64);
+                assert!((0.6..1.5).contains(&(e / n)), "{s:?}: {e} for {n}");
+            }
+        }
+        assert!(expected(&box_, &Settings { wall: 5.0, ..Default::default() }).is_err());
     }
 }

@@ -44,7 +44,7 @@ fn engine_run(n: usize, merge: bool) {
     let mut h = History::new();
     let f = h.apply(&mut doc, &Command::AddFeature { name: None, kind: FeatureKind::ImportMesh { attachment: n.to_string() }, index: None }).unwrap().feature.unwrap();
     e.recompute(&doc);
-    h.apply(&mut doc, &Command::AddFeature { name: None, kind: FeatureKind::MeshToBrep { body: BodyId(f, 0), merge_planar: merge }, index: None }).unwrap();
+    h.apply(&mut doc, &Command::AddFeature { name: None, kind: FeatureKind::MeshToBrep { body: BodyId(f, 0), merge_planar: merge, large: None }, index: None }).unwrap();
     let c = Instant::now();
     let sc = e.recompute(&doc);
     let b = &sc.bodies[0];

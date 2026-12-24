@@ -313,6 +313,20 @@ pub struct Configuration {
     pub styles: Option<Vec<BodyStyle>>,
 }
 
+impl Configuration {
+    /// The design's parameters with those of this one put in, all of them together.
+    pub fn table(&self, doc: &Document) -> Result<ParamTable, String> {
+        let mut table = doc.params.clone();
+        for (pn, expr) in &self.params {
+            let Some(q) = table.params.iter_mut().find(|q| q.name == *pn) else {
+                return Err(format!("configuration {}: parameter {pn} no longer exists", self.name));
+            };
+            q.expr.clone_from(expr);
+        }
+        Ok(table)
+    }
+}
+
 /// What a configuration keeps of a body besides its shape; a blank is "none of its own".
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct BodyStyle {
@@ -561,7 +575,16 @@ pub enum MeshOp {
     /// Fill the part with the walls of a repeating surface, under a solid skin. Takes a solid as
     /// well, which becomes a mesh. `detail` is the finest size made; empty takes half of the
     /// thinnest wall.
-    Lattice { surface: LatticeSurface, cell: String, wall: String, skin: String, detail: String },
+    Lattice {
+        surface: LatticeSurface,
+        cell: String,
+        wall: String,
+        skin: String,
+        detail: String,
+        /// See [`FeatureKind::large_mut`].
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        large: Option<bool>,
+    },
 }
 
 /// The repeating surface whose walls a lattice is made of.
@@ -2085,6 +2108,9 @@ pub enum FeatureKind {
         body: BodyId,
         #[serde(default)]
         merge_planar: bool,
+        /// See [`FeatureKind::large_mut`].
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        large: Option<bool>,
     },
     /// Scale of bodies about a point: uniform by `factor`, or non-uniform by `xyz` along the
     /// world axes when it is set (circles become ellipses, so faces turn into exact NURBS).
@@ -2132,6 +2158,12 @@ pub enum FeatureKind {
         attachment: String,
     },
 }
+
+/// More triangles than this a new Mesh to B-Rep only comes to when it is allowed.
+pub const MOST_UNASKED: usize = 100_000;
+
+/// The same for a Lattice, by its estimate.
+pub const MOST_LATTICE: usize = 3_000_000;
 
 /// Above this many triangles a mesh still converts to a solid, with a warning that it is slow.
 pub const MANY_TRIANGLES: usize = 200_000;
@@ -2475,6 +2507,21 @@ impl FeatureKind {
             | FeatureKind::ImportMesh { .. } => {}
         }
         v
+    }
+
+    /// For the steps that may come to more triangles than a computer copes with: whether more than
+    /// [`MOST_UNASKED`] or [`MOST_LATTICE`] are allowed. Nothing said is a step from before there was a limit, which is
+    /// made as it always was; one that is added has it said.
+    pub fn large_mut(&mut self) -> Option<&mut Option<bool>> {
+        match self {
+            FeatureKind::MeshToBrep { large, .. } | FeatureKind::MeshEdit { op: MeshOp::Lattice { large, .. }, .. } => Some(large),
+            _ => None,
+        }
+    }
+
+    /// Whether it is one of those and allowed to.
+    pub fn is_large(&self) -> bool {
+        matches!(self, FeatureKind::MeshToBrep { large: Some(true), .. } | FeatureKind::MeshEdit { op: MeshOp::Lattice { large: Some(true), .. }, .. })
     }
 
     /// For a feature that holds a copy of another design: the embedded file, and where it came

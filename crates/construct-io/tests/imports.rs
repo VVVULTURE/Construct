@@ -177,7 +177,7 @@ fn a_hollow_mesh_makes_a_hollow_solid() {
         let mut doc = Document::new("x");
         doc.attachments.insert("a.stl".into(), construct_mesh::write_stl_binary(&m, "x"));
         let id = add(&mut doc, FeatureKind::ImportMesh { attachment: "a.stl".into() });
-        add(&mut doc, FeatureKind::MeshToBrep { body: BodyId(id, 0), merge_planar });
+        add(&mut doc, FeatureKind::MeshToBrep { body: BodyId(id, 0), merge_planar, large: None });
         let (v, errors, _) = made(&doc);
         assert!(errors.is_empty(), "{errors:?}");
         is(&v, &[784.0]);

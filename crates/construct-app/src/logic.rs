@@ -939,3 +939,36 @@ fn escape_ends_a_pick_with_a_drawing_sheet_shown() {
         assert!(!waits(&r.a), "{tool}");
     }
 }
+
+/// A step that comes to very many triangles asks first, in the dialog, and is made on OK alone.
+#[test]
+fn very_many_triangles_are_said_first() {
+    let mut r = Run::new();
+    let body = BodyId(r.add("30"), 0);
+    let op = |cell: &str, wall: &str| MeshOp::Lattice { surface: Default::default(), cell: cell.into(), wall: wall.into(), skin: "0".into(), detail: String::new(), large: None };
+    r.a.open_dialog(FeatureKind::MeshEdit { body, op: op("15", "3") }, Field::Body);
+    r.shown();
+    r.frame(vec![]);
+    assert!(!r.a.handle_rects.contains_key("dialog-large"), "a coarse one asks nothing");
+    r.a.dialog.as_mut().unwrap().kind = FeatureKind::MeshEdit { body, op: op("4", "0.45") };
+    r.a.want += 1;
+    r.shown();
+    r.frame(vec![]);
+    r.frame(vec![]);
+    let had = r.a.doc.features.len();
+    assert!(r.a.handle_rects.contains_key("dialog-large") && r.a.dialog.as_ref().unwrap().many.is_some());
+    let triangles = |r: &Run| r.a.scene.as_ref().unwrap().bodies.iter().map(|b| b.mesh.indices.len() / 3).sum::<usize>();
+    assert_eq!(triangles(&r), 12, "not made as a preview");
+    // another size is another question
+    if let FeatureKind::MeshEdit { op: MeshOp::Lattice { cell, .. }, .. } = &mut r.a.dialog.as_mut().unwrap().kind { *cell = "3.9".into(); }
+    r.a.want += 1;
+    r.frame(vec![]);
+    assert!(r.a.dialog.as_ref().unwrap().many.is_none());
+    r.shown();
+    r.frame(vec![]);
+    assert!(r.a.dialog.as_ref().unwrap().many.is_some());
+    r.a.commit_dialog();
+    assert!(r.a.dialog.is_none() && r.a.doc.features.len() == had + 1);
+    r.shown();
+    assert!(triangles(&r) > construct_model::MOST_LATTICE, "{}", triangles(&r));
+}

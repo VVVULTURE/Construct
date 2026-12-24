@@ -23,7 +23,7 @@ USAGE:
   construct restore <file.construct> <N> <out.construct>   write version N to a new file
   construct check <file.construct> [--overhang DEG]   exit 1 if any feature fails
   construct set <file.construct> NAME=EXPR...          set parameters, recompute, save
-  construct run <file.construct> <script.json|script.rhai> [-o OUT] [--input NAME=VALUE]...   apply a JSON command list or add-in, or run a script (see docs/USER_GUIDE.md)
+  construct run <file.construct> <script.json|script.rhai> [-o OUT] [--input NAME=VALUE]... [--large]   apply a JSON command list or add-in, or run a script (see docs/USER_GUIDE.md)
   construct import <file.construct> <part.step|iges|stl|obj|3mf>
   construct export <file.construct> <out.stl|obj|3mf|step|iges> [--ascii] [--chord MM]
   construct drawing <file.construct> <out.svg|dxf|pdf> [--sheet A4|A3|A2|A1|letter|tabloid] [--portrait]
@@ -372,9 +372,8 @@ fn main() -> ExitCode {
             if let Some(g) = &gif_path
                 && g.exists()
             {
-                if args.iter().any(|a| a == "--force") {
-                    std::fs::remove_file(g).map_err(|e| format!("{}: {e}", g.display()))?;
-                } else {
+                // with --force it goes once there is something to put in its place
+                if !args.iter().any(|a| a == "--force") {
                     return Err(format!("{} already exists; refusing to overwrite (use --force)", g.display()));
                 }
             }
@@ -459,12 +458,25 @@ fn main() -> ExitCode {
             let scene = e.recompute(&doc);
             let t = std::time::Instant::now();
             let (meshes, cam) = construct_io::render_setup(&scene, &doc, &view)?;
+            let cam = cam.for_size(st.width, st.height);
             let sc = construct_render::Scene::new(&meshes);
             let n = outs.len();
+            if let Some((dev, q, _)) = &gpu
+                && let Err(e) = construct_render::gpu::GpuTracer::new(dev, q, &sc, st.width as u32, st.height as u32)
+            {
+                eprintln!("{e}; rendering on the CPU");
+                gpu = None;
+                if !args.iter().any(|a| a == "--quality" || a == "--samples") {
+                    st.samples = 16;
+                }
+            }
             let mut on = match &gpu {
                 Some((.., name)) => format!("GPU ({name})"),
                 None => "CPU".to_string(),
             };
+            if let Some(g) = gif_path.as_ref().filter(|g| g.exists()) {
+                std::fs::remove_file(g).map_err(|e| format!("{}: {e}", g.display()))?;
+            }
             let mut gif = match &gif_path {
                 Some(g) => Some(construct_render::GifWriter::create(g, st.width, st.height, 800, 12.0)?),
                 None => None,
@@ -1346,6 +1358,9 @@ fn main() -> ExitCode {
             let name = Path::new(p).file_stem().and_then(|s| s.to_str()).unwrap_or("construct");
             std::fs::write(out, construct_slice::resin::write_zip(&job, name)?).map_err(|e| e.to_string())?;
             println!("{} layers of {}x{} px, {:.2} ml of resin, about {:.0} min -> {out}", job.layers.len(), r.resolution[0], r.resolution[1], job.volume_ml, job.print_seconds / 60.0);
+            if let Some(t) = &job.inside_text {
+                eprintln!("warning: {t}");
+            }
             Ok(ExitCode::SUCCESS)
         }
         "turn" => {
@@ -1619,7 +1634,7 @@ fn main() -> ExitCode {
                 st.volume / 1000.0,
                 st.time / 60.0
             );
-            if let Some(t) = sl.left_out_text() {
+            for t in sl.left_out_text().iter().chain(&sl.inside_text) {
                 eprintln!("warning: {t}");
             }
             Ok(ExitCode::SUCCESS)
@@ -1811,9 +1826,17 @@ fn main() -> ExitCode {
                     vals[at] = v.to_string();
                 }
             }
-            let cmds: Vec<Command> = match (&program, &addin) {
+            // steps may come to more triangles than it takes a tick for in the app
+            let large = args.iter().any(|a| a == "--large");
+            let mut cmds: Vec<Command> = match (&program, &addin) {
                 (Some(p), _) => {
-                    let done = p.run(&vals, &doc, engine, &Default::default());
+                    // as it is made there, so it has to be allowed there
+                    let make = move || {
+                        let mut e = engine();
+                        e.large = large;
+                        e
+                    };
+                    let done = p.run(&vals, &doc, make, &Default::default());
                     let said = done.as_ref().map_or_else(|e| &e.printed, |d| &d.printed);
                     said.iter().for_each(|l| println!("{l}"));
                     done.map_err(|e| format!("{script}: {e} (nothing changed)"))?.commands
@@ -1821,6 +1844,9 @@ fn main() -> ExitCode {
                 (_, Some(a)) => a.commands(&vals).map_err(|e| format!("{script}: {e}"))?,
                 _ => vec![],
             };
+            if large {
+                cmds.iter_mut().for_each(Command::allow_large);
+            }
             let mut h = History::new();
             h.apply_all(&mut doc, "script", &cmds)
                 .map_err(|e| format!("script refused, nothing changed: {e}"))?;

@@ -58,3 +58,28 @@ fn nothing_is_printed_between_two_cubes() {
     let (right, turned) = (used(&[], &[]), used(&[5], &[3]));
     assert!((right / turned - 1.0).abs() < 1e-9, "{turned} for {right}");
 }
+
+/// A closed surface in another that faces out as well is filled, and said to be.
+#[test]
+fn a_solid_in_a_solid_is_named() {
+    let z = [0.0; 3];
+    let said = |cubes: Cubes| {
+        let m = mesh(&cubes);
+        let s = ResinSettings { resolution: [800, 400], pixel: 0.05, layer_height: 1.0, ..Default::default() };
+        let (a, b) = (resin::slice(&m, &s).unwrap().inside_text, construct_slice::slice(&m, &Default::default()).unwrap().inside_text);
+        assert_eq!(a, b);
+        a.unwrap_or_default()
+    };
+    assert!(said(vec![(z, 10.0, &[]), ([2.0; 3], 6.0, &[])]).starts_with("a closed surface inside another"));
+    assert!(said(vec![(z, 10.0, &[]), ([1.0; 3], 3.0, &[]), ([5.0; 3], 3.0, &[])]).starts_with("2 closed surfaces"));
+    // a hollow, a solid in a hollow, bodies that overlap or touch, and a part inside out as a whole
+    for cubes in [
+        vec![(z, 10.0, &[][..]), ([2.0; 3], 6.0, ALL)],
+        vec![(z, 10.0, &[][..]), ([2.0; 3], 6.0, ALL), ([4.0; 3], 2.0, &[][..])],
+        vec![(z, 10.0, &[][..]), ([6.0, 0.0, 0.0], 10.0, &[][..])],
+        vec![(z, 10.0, &[][..]), ([10.0, 0.0, 0.0], 10.0, &[][..])],
+        vec![(z, 10.0, ALL), ([2.0; 3], 6.0, &[][..])],
+    ] {
+        assert_eq!(said(cubes), "");
+    }
+}

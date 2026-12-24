@@ -28,6 +28,8 @@ struct Params {
 
 const TAU: f32 = 6.28318530718;
 const BIG: f32 = 3.0e38;
+// the most surfaces of clear bodies light goes through
+const CLEAR: u32 = 64u;
 
 var<private> seed: u32;
 
@@ -219,7 +221,7 @@ fn transmittance(o0: vec3f, d: vec3f, eps: f32, far0: f32) -> vec3f {
     var o = o0;
     var far = far0;
     var tr = vec3f(1.0);
-    for (var k = 0; k < 8; k += 1) {
+    for (var k = 0u; k < CLEAR; k += 1u) {
         let h = trace(o, d, far);
         if (h.i < 0) { return tr; }
         let m = bitcast<u32>(tris[u32(h.i) * 6u].w);
@@ -231,7 +233,7 @@ fn transmittance(o0: vec3f, d: vec3f, eps: f32, far0: f32) -> vec3f {
         o += d * (h.t + eps);
         far -= h.t + eps;
     }
-    return tr;
+    return vec3f(0.0);
 }
 
 // How bright light k is at a point `far` away from it, facing it.
@@ -286,18 +288,33 @@ fn lit(po: vec3f, n: vec3f, eps: f32, rd: vec3f, shin: f32) -> vec3f {
     return sum;
 }
 
+// The light that is shown as this display colour: aces and the gamma, backwards.
+fn untone(c: vec3f) -> vec3f {
+    let y = pow(clamp(c, vec3f(0.0), vec3f(1.0)), vec3f(2.2));
+    let a = vec3f(2.51) - 2.43 * y;
+    let b = vec3f(0.03) - 0.59 * y;
+    return (sqrt(b * b + 4.0 * a * 0.14 * y) - b) / (2.0 * a) / 0.8;
+}
+
 // One path from the camera. w = 1 when a solid backdrop is set and the ray misses everything.
 fn radiance(o0: vec3f, d0: vec3f) -> vec4f {
     var o = o0;
     var d = d0;
     var thr = vec3f(1.0);
     var col = vec3f(0.0);
-    let eps = p.misc.x * 2e-5 + 1e-5;
-    for (var bounce = 0; bounce < 6; bounce += 1) {
+    let eps = p.lens.w;
+    var bounce = 0;
+    // surfaces of clear bodies gone straight through: they are no bounces
+    var clear = 0u;
+    while (bounce < 6) {
         var h = hit(o, d);
         if (!h.ok) {
-            if (bounce == 0 && p.bg.w > 0.5) { return vec4f(0.0, 0.0, 0.0, 1.0); }
-            col += thr * sky(d);
+            if (bounce == 0 && p.bg.w > 0.5) {
+                if (clear == 0u) { return vec4f(0.0, 0.0, 0.0, 1.0); }
+                col += thr * untone(p.bg.xyz) / max(p.misc.z, 1e-6);
+            } else {
+                col += thr * sky(d);
+            }
             break;
         }
         let pt = o + d * h.t;
@@ -320,6 +337,7 @@ fn radiance(o0: vec3f, d0: vec3f) -> vec4f {
                 if (rnd() < fres) {
                     o = po;
                     d = reflect(d, h.n);
+                    bounce += 1;
                     continue;
                 }
             }
@@ -338,6 +356,8 @@ fn radiance(o0: vec3f, d0: vec3f) -> vec4f {
                     // clear bodies let what lies behind through, tinted
                     thr *= rest * mix(h.color, vec3f(1.0), 0.5);
                     o = pt - h.n * eps;
+                    clear += 1u;
+                    if (clear > CLEAR) { break; }
                     continue;
                 }
             }
@@ -356,6 +376,7 @@ fn radiance(o0: vec3f, d0: vec3f) -> vec4f {
             if (rnd() > q) { break; }
             thr /= q;
         }
+        bounce += 1;
     }
     return vec4f(col, 0.0);
 }

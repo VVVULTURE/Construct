@@ -221,6 +221,15 @@ pub struct Applied {
 }
 
 impl Command {
+    /// Lets the step it adds or changes come to any number of triangles.
+    pub fn allow_large(&mut self) {
+        if let Command::AddFeature { kind, .. } | Command::EditFeature { kind, .. } = self
+            && let Some(l) = kind.large_mut()
+        {
+            *l = Some(true);
+        }
+    }
+
     pub fn apply(&self, doc: &mut Document) -> Result<Applied, CommandError> {
         let was = doc.laid_out();
         let before = doc.places_again().then(|| (doc.components.clone(), doc.features.iter().map(|f| f.id).collect::<Vec<_>>()));
@@ -341,13 +350,17 @@ impl Command {
                     .clone()
                     .unwrap_or_else(|| doc.next_name(kind.type_name()));
                 let at = index.unwrap_or(doc.active().len()).min(doc.features.len());
+                let mut kind = kind.clone();
+                if let Some(l) = kind.large_mut() {
+                    l.get_or_insert(false);
+                }
                 doc.features.insert(
                     at,
                     Feature {
                         id,
                         name,
                         suppressed: false,
-                        kind: kind.clone(),
+                        kind,
                         home: None,
                     },
                 );
@@ -365,7 +378,12 @@ impl Command {
                     return Err(inv("a feature's type cannot change".into()));
                 }
                 check_refs(doc, kind, i)?;
-                doc.features[i].kind = kind.clone();
+                let mut kind = kind.clone();
+                // where nothing is said of it, it stays as allowed as it was
+                if let (Some(new @ None), Some(old)) = (kind.large_mut(), doc.features[i].kind.large_mut()) {
+                    *new = *old;
+                }
+                doc.features[i].kind = kind;
                 doc.inherit(*id);
                 out.feature = Some(*id);
             }
@@ -702,13 +720,7 @@ impl Command {
             Command::ApplyConfiguration { name } => {
                 let c = doc.configurations.iter().find(|x| x.name == *name).cloned().ok_or_else(|| inv(format!("no configuration named {name}")))?;
                 // all of them together: one by one, two that change places look like a circle
-                let mut table = doc.params.clone();
-                for (pn, expr) in &c.params {
-                    let Some(q) = table.params.iter_mut().find(|q| q.name == *pn) else {
-                        return Err(inv(format!("configuration {name}: parameter {pn} no longer exists")));
-                    };
-                    q.expr.clone_from(expr);
-                }
+                let table = c.table(doc).map_err(inv)?;
                 let now = table.evaluate(doc.units);
                 for (pn, _) in &c.params {
                     if let Some(Err(e)) = now.values.get(pn) {

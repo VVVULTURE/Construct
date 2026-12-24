@@ -356,9 +356,12 @@ mod tests {
         let FeatureKind::Loft { sections, .. } = &r.a.dialog.as_ref().unwrap().kind else { panic!() };
         assert_eq!((sections.len(), sections[0].sketch, sections[1].sketch, sections[2].face.is_some()), (3, s, t, true));
         assert_eq!(part(&r).2, BodyOp::Join);
+        // joined it is not there to be clicked again
         r.shown();
-        r.click_on(DVec3::new(1.0, 1.0, 20.0));
-        assert_eq!(part(&r).0, 0, "clicked again it is out");
+        (r.frame(vec![]), r.frame(vec![]));
+        r.click("loft-out-2");
+        r.frame(vec![]);
+        assert_eq!(part(&r).0, 0);
     }
 
     /// Twist, size and distance typed, and a guide clicked.

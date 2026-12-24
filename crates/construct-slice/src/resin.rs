@@ -61,6 +61,8 @@ pub struct ResinJob {
     /// Resin used (ml), from the lit pixels.
     pub volume_ml: f64,
     pub print_seconds: f64,
+    /// What was taken for solid and may have been meant as a hollow.
+    pub inside_text: Option<String>,
 }
 
 /// Slices the part (centred on the screen, standing on z = its lowest point).
@@ -139,7 +141,7 @@ pub fn slice(mesh: &TriMesh, s: &ResinSettings) -> Result<ResinJob, String> {
     let bottom = (s.bottom_layers as usize).min(n);
     // exposure plus about 5 s of peel and settle per layer
     let print_seconds = bottom as f64 * s.bottom_exposure + (n - bottom) as f64 * s.exposure + n as f64 * 5.0;
-    Ok(ResinJob { layers, settings: s.clone(), volume_ml: volume / 1000.0, print_seconds })
+    Ok(ResinJob { layers, settings: s.clone(), volume_ml: volume / 1000.0, print_seconds, inside_text: super::inside_text(mesh) })
 }
 
 /// The job as an SL1-style zip: config.ini and `<job>NNNNN.png` per layer.

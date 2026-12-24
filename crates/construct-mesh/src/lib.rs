@@ -618,6 +618,38 @@ pub fn facing(m: &TriMesh) -> TriMesh {
     out
 }
 
+/// How many closed surfaces lie inside another with material all round and yet face out: a solid
+/// in a solid, or a hollow that was drawn facing the wrong way. Not looked for among thousands.
+pub fn solids_inside(m: &TriMesh) -> usize {
+    let w = facing(m).welded(m.slack());
+    let tris: Vec<[u32; 3]> = w.indices.chunks_exact(3).map(|t| [t[0], t[1], t[2]]).filter(|t| t[0] != t[1] && t[1] != t[2] && t[0] != t[2]).collect();
+    let mut up: Vec<usize> = (0..w.positions.len()).collect();
+    fn root(up: &mut [usize], mut x: usize) -> usize {
+        while up[x] != x {
+            up[x] = up[up[x]];
+            x = up[x];
+        }
+        x
+    }
+    for t in &tris {
+        for k in 1..3 {
+            let (a, b) = (root(&mut up, t[0] as usize), root(&mut up, t[k] as usize));
+            up[a] = b;
+        }
+    }
+    let mut of: std::collections::BTreeMap<usize, Vec<usize>> = Default::default();
+    for (i, t) in tris.iter().enumerate() {
+        of.entry(root(&mut up, t[0] as usize)).or_default().push(i);
+    }
+    if of.len() < 2 || of.len() > 3000 {
+        return 0;
+    }
+    let at = |k: u32| DVec3::from(w.positions[k as usize].map(f64::from));
+    let shells: Vec<Shell> = of.into_values().map(|l| Shell::new(l, &tris, &at)).filter(|s| s.shut && s.volume != 0.0).collect();
+    let inside = |s: &Shell, o: &Shell| s.min.cmpgt(o.min).all() && s.max.cmplt(o.max).all() && s.tris.iter().step_by(s.tris.len().div_ceil(50)).all(|&t| o.holds(tris[t].iter().map(|&k| at(k)).sum::<DVec3>() / 3.0, &tris, &at));
+    shells.iter().enumerate().filter(|(i, s)| s.volume > 0.0 && shells.iter().enumerate().filter(|(j, o)| j != i && inside(s, o)).map(|(_, o)| o.volume.signum()).sum::<f64>() > 0.0).count()
+}
+
 /// Takes out triangles whose corners lie in a line: the triangle beyond the long side is parted at
 /// the corner in the middle instead, so the surface stays as closed as it was.
 fn without_slivers(tris: &mut Vec<[u32; 3]>, slack: f64, at: &dyn Fn(u32) -> DVec3) {
