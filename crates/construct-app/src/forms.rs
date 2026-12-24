@@ -99,11 +99,13 @@ pub(super) struct FormUi {
     /// While dragging: the cage as it was, which handle, and how far it is.
     moving: Option<(Cage, String, f64)>,
     free: Option<DVec3>,
+    /// Something was being typed in the frame before.
+    pub typing: bool,
 }
 
 impl Default for FormUi {
     fn default() -> Self {
-        FormUi { picked: Picked::default(), want: 0, grip: Grip::Move, soft: 0.0, mirror: None, back: vec![], ahead: vec![], pending: None, shape: SHAPES[0].1, at: [0.0; 2], fresh: true, out: 5.0, cut: 0.5, sharp: SHARP, rows: 1, wall: 2.0, line: (8, 2), high: 20.0, angle: 360.0, about: 2, pipe: 3.0, ends: true, by: [0.0; 3], turn: (2, 0.0), scale: 1.0, moving: None, free: None }
+        FormUi { picked: Picked::default(), want: 0, grip: Grip::Move, soft: 0.0, mirror: None, back: vec![], ahead: vec![], pending: None, shape: SHAPES[0].1, at: [0.0; 2], fresh: true, out: 5.0, cut: 0.5, sharp: SHARP, rows: 1, wall: 2.0, line: (8, 2), high: 20.0, angle: 360.0, about: 2, pipe: 3.0, ends: true, by: [0.0; 3], turn: (2, 0.0), scale: 1.0, moving: None, free: None, typing: false }
     }
 }
 
@@ -1032,6 +1034,17 @@ mod tests {
         frames(&mut r);
         let first = volume(&mut r);
         assert!(first > 2000.0 && first < 8000.0, "{first}");
+        // a size is typed: Enter ends that and not the form
+        r.click("form-size2");
+        r.key(egui::Key::A, egui::Modifiers::COMMAND);
+        r.frame(vec![egui::Event::Text("30".into())]);
+        r.key(egui::Key::Enter, egui::Modifiers::NONE);
+        frames(&mut r);
+        assert!(r.a.form_open() && cage(&r).points.iter().any(|p| p.z == 30.0));
+        r.key(egui::Key::Z, egui::Modifiers::COMMAND);
+        r.a.dialog = None;
+        r.a.run_tool("form");
+        assert_eq!(volume(&mut r), first);
         // a point is picked and dragged: one step, however many frames it took
         let top = point(&r, [0.0, 0.0, 20.0]);
         r.click(&format!("form-point{top}"));

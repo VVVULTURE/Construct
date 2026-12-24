@@ -7349,7 +7349,9 @@ impl App {
                 });
             });
         let asked = self.confirm.is_some();
-        if ctx.input(|i| i.key_pressed(egui::Key::Enter)) && !ctx.egui_wants_keyboard_input() && !asked {
+        // Enter in a number ends the typing, and not the form with it
+        let typed = std::mem::replace(&mut form.typing, ctx.egui_wants_keyboard_input());
+        if ctx.input(|i| i.key_pressed(egui::Key::Enter)) && !ctx.egui_wants_keyboard_input() && !asked && !(typed && matches!(d.kind, FeatureKind::Form { .. })) {
             ok = true;
         }
         if let Some(w) = &window {
